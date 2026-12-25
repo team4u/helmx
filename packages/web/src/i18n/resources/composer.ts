@@ -40,6 +40,8 @@ export const composerMessages = defineMessages({
   'composer.standby.switchProfileTargetOccupiedBody': ['Existing draft not overwritten; your previous draft remains preserved under the original profile', '未覆盖该草稿；原草稿仍保留在原角色下'],
   'composer.standby.fixEnvFirst': ['Fix the starting environment first', '请先修正起始环境'],
   'composer.standby.sendFailedRetryTitle': ['Send failed; retry available (conversation created)', '发送失败，可重试（会话已创建）'],
+  'composer.standby.prefillCustomEnv': ['Kept your custom environment and draft. No new text or references were added.', '已保留自定义环境和原草稿，未插入新内容或引用。'],
+  'composer.standby.prefillPreserved': ['Existing draft kept. No new text or references were added.', '已保留原草稿，未插入新内容或引用。'],
   'composer.standby.createFailedTitle': ['Failed to create conversation; draft preserved', '创建会话失败，草稿已保留'],
   'composer.standby.anchoredNotice': ['Conversation #{id} created: starting environment is locked with it; you can still adjust the model, text, or attachments and retry', '已创建会话 #{id}：起始环境已随会话锁定，仍可调整模型、正文或附件后重试'],
   'composer.standby.startOver': ['Start over', '重新开始'],

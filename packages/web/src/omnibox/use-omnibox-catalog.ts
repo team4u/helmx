@@ -369,7 +369,7 @@ export function useOmniboxCatalog({
         ? { ...(nav.split ? { split: true } : {}), ...(nav.highlightEntryId !== undefined ? { highlightEntryId: nav.highlightEntryId } : {}) }
         : undefined
       if (nav.target.kind === 'agent') {
-        openNewTopic({ target: nav.target, panel: nav.split ? 'split' : 'primary', openTarget: (target, openOpts) => { close(); actions.openTarget(target, openOpts) }, t, pushNotice: actions.pushNotice, getWorkspaceTabs: () => externalStore?.getWorkspaceTabs(), getRightStage: () => externalStore?.getRightStage() })
+        openNewTopic({ target: nav.target, panel: nav.split ? 'split' : 'primary', openTarget: (target, openOpts) => { close(); actions.openTarget(target, openOpts) }, t, pushNotice: actions.pushNotice, store: externalStore })
         return
       }
       close()

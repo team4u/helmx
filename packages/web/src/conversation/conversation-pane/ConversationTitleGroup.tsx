@@ -31,6 +31,7 @@ function ConversationTitleFacts({ conversation, profileLabel, nodeId }: { conver
 
 export interface ConversationTitleGroupProps {
   leading?: ReactNode
+  titlePrefix?: ReactNode
   conversation: ConversationSummary; profileLabel: string; currentNodeId: string; renaming: boolean; titleDraft: string
   onTitleDraftChange: (next: string) => void; onRenameCommit: () => void; onRenameCancel: () => void
   parentConversationId?: number; hideParentLink?: boolean; parentTitle: string; onOpenParent: () => void
@@ -38,7 +39,7 @@ export interface ConversationTitleGroupProps {
 }
 
 export function ConversationTitleGroup({
-  leading, conversation, profileLabel, currentNodeId, renaming, titleDraft, onTitleDraftChange, onRenameCommit, onRenameCancel,
+  leading, titlePrefix, conversation, profileLabel, currentNodeId, renaming, titleDraft, onTitleDraftChange, onRenameCommit, onRenameCancel,
   parentConversationId, hideParentLink = false, parentTitle, onOpenParent, forkedFrom, forkSourceTitle, onOpenForkSource,
 }: ConversationTitleGroupProps) {
   const { t } = useWebLocale()
@@ -68,6 +69,7 @@ export function ConversationTitleGroup({
           <HelmxIcon name="arrow-left" size={11} /><span>{parentTitle}</span>
         </button>
       ) : null}
+      {titlePrefix}
       {renaming ? (
         <Input
           size="sm" className="pane-title-rename-input" aria-label={t('conv.pane.renameConversation')} value={titleDraft} autoFocus

@@ -166,6 +166,21 @@ function ConversationDialog({ project, item, compact, close, saved, revision }: 
   </ModalDialog>
 }
 
+function useInlineWorkbench(compact: boolean) {
+  const [inline, setInline] = useState(false)
+  useEffect(() => {
+    if (!compact || !window.matchMedia) return
+    // Match the host's inline right stage. A narrow workbench overlays the conversation.
+    const query = '(min-width: 1024px)'
+    const desktop = window.matchMedia(query)
+    const update = () => setInline(window.matchMedia(query).matches)
+    setInline(desktop.matches)
+    desktop.addEventListener('change', update)
+    return () => desktop.removeEventListener('change', update)
+  }, [compact])
+  return compact && inline
+}
+
 export function ProjectConversations({ project, directory, refresh, revision, currentId, selectedId, select }: {
   project: Project; directory?: ProjectDirectory; refresh: () => void; revision: string
   currentId?: number; selectedId?: number; select: (id?: number) => void
@@ -174,6 +189,7 @@ export function ProjectConversations({ project, directory, refresh, revision, cu
   const ctx = usePluginContext()
   const conversations = useConversations()
   const compact = currentId !== undefined
+  const inline = useInlineWorkbench(compact)
   const [offset, setOffset] = useState(0)
   const limit = 100
   const activity = useQuery<ProjectActivity>('activity', { projectId: project.id, offset, limit }, { revision })
@@ -200,42 +216,56 @@ export function ProjectConversations({ project, directory, refresh, revision, cu
     return () => clearTimeout(timer)
   }, [changes, seen, retry])
   useEffect(() => { if (data && offset > 0 && offset >= data.total) setOffset(0) }, [data, offset])
-  if (!data) return <QueryState query={activity} />
   const labels = bucketLabels(t)
-  const latest = byId
-  const items = data.items.map(item => {
+  const items = (data?.items ?? []).map(item => {
     const current = item.conversation
-    const live = latest.get(current.id)
+    const live = byId.get(current.id)
     if (live && (live.updatedAt > current.updatedAt || (live.updatedAt === current.updatedAt && live.stateChangeSeq > current.stateChangeSeq))) {
       return { ...item, conversation: live }
     }
     return item
   }).sort((a, b) => b.conversation.updatedAt - a.conversation.updatedAt)
   const selected = items.find(i => i.conversation.id === selectedId)
+  const mainId = compact ? project.mainConversationId : undefined
+  // The main conversation can be outside this page. Only show review and details from a real activity item.
+  const row = (id: number, item?: ProjectActivityItem) => {
+    const c = item?.conversation ?? byId.get(id)
+    const reviewId = item?.bucket === 'attention' ? item.targetConversationId : undefined
+    const approval = reviewId && (byId.get(reviewId)?.pendingAskCount ?? c?.pendingAskCount ?? 0) > 0
+    return <ListRow key={id} data-conversation-id={id} selected={currentId === id}
+      leading={project.mainConversationId === id && <Badge tone="accent">{t('Main', '主会话')}</Badge>}
+      title={c?.title || `#${id}`}
+      meta={!compact && c && <span className="tabular-nums">#{id} · {c.profileId} · {formatTime(c.updatedAt)}</span>}
+      description={c?.lastError || c?.doing || item?.report?.summary || item?.executions[0]?.title}
+      onSelect={() => ctx.openScreen(target(id))}
+      trailing={<>
+        {reviewId && <Button size="xs" onClick={() => ctx.openScreen(target(reviewId))}>
+          {approval ? t('Review approval', '前往审批') : t('Review', '前往处理')}
+        </Button>}
+        {inline && id !== currentId && <IconButton size="xs" icon="panel-right" label={t(`Open #${id} in split view`, `分屏对照 #${id}`)}
+          onClick={() => ctx.openConversationInSplit(id)} />}
+        {item && <IconButton size="xs" icon="info" label={t(`Conversation details #${id}`, `会话详情 #${id}`)} onClick={() => select(id)} />}
+      </>}
+      status={c && <StatusLight status={c.status} label={item && labels[item.bucket]} />} />
+  }
   return <Stack gap={compact ? 'sm' : 'md'}>
-    {!!data.unavailable.length && <Callout tone="warn">{t('Unavailable', '暂不可用')} · {data.unavailable.join(', ')} <Button variant="inline" size="xs" onClick={retry}>{t('Retry', '重试')}</Button></Callout>}
-    {!data.total && <EmptyState compact icon="message-square" title={t('No conversations yet', '还没有会话')}
-      hint={project.archivedAt === undefined ? t('Start a conversation or link an existing one.', '新建会话或关联已有会话。') : undefined} />}
-    {buckets.map(bucket => {
-      const rows = items.filter(i => i.bucket === bucket)
-      if (!rows.length) return null
-      return <ScreenSection key={bucket} collapsible rule title={labels[bucket]} count={rows.length}>
-        <List density={compact ? 'compact' : 'default'} label={labels[bucket]}>{rows.map(({ conversation: c, targetConversationId, report, executions }) => {
-          const review = (latest.get(targetConversationId)?.pendingAskCount ?? c.pendingAskCount) > 0 ? t('Review approval', '前往审批') : t('Review', '前往处理')
-          return <ListRow key={c.id} data-conversation-id={c.id} selected={currentId === c.id}
-            title={<>{project.mainConversationId === c.id && <Badge tone="accent" icon="pin">{t('Main', '主会话')}</Badge>} {c.title || `#${c.id}`}</>}
-            meta={compact ? undefined : <span className="tabular-nums">#{c.id} · {c.profileId} · {formatTime(c.updatedAt)}</span>}
-            description={c.lastError || c.doing || report?.summary || executions[0]?.title}
-            onSelect={() => ctx.openScreen(target(c.id))}
-            trailing={<>
-              {bucket === 'attention' && <Button size="xs" onClick={() => ctx.openScreen(target(targetConversationId))}>{review}</Button>}
-              <IconButton size="xs" icon="info" label={t(`Conversation details #${c.id}`, `会话详情 #${c.id}`)} onClick={() => select(c.id)} />
-            </>}
-            status={<StatusLight status={c.status} label={labels[bucket]} />} />
-        })}</List>
-      </ScreenSection>
-    })}
-    <Pager offset={offset} size={limit} more={offset + limit < data.total} change={setOffset} />
+    {mainId && <List density="compact" label={t('Main conversation', '主会话')}>
+      {row(mainId, items.find(i => i.conversation.id === mainId))}
+    </List>}
+    {!data ? <QueryState query={activity} /> : <>
+      {!!data.unavailable.length && <Callout tone="warn">{t('Unavailable', '暂不可用')} · {data.unavailable.join(', ')} <Button variant="inline" size="xs" onClick={retry}>{t('Retry', '重试')}</Button></Callout>}
+      {!data.total && <EmptyState compact icon="message-square" title={t('No conversations yet', '还没有会话')}
+        hint={project.archivedAt === undefined ? t('Start a conversation or link an existing one.', '新建会话或关联已有会话。') : undefined} />}
+      {buckets.map(bucket => {
+        const rows = items.filter(i => i.conversation.id !== mainId && i.bucket === bucket)
+        if (!rows.length) return null
+        return <ScreenSection key={bucket} collapsible rule title={labels[bucket]} count={rows.length}
+          defaultOpen={!compact || bucket !== 'resolved' || rows.some(i => i.conversation.id === currentId)}>
+          <List density={compact ? 'compact' : 'default'} label={labels[bucket]}>{rows.map(i => row(i.conversation.id, i))}</List>
+        </ScreenSection>
+      })}
+      <Pager offset={offset} size={limit} more={offset + limit < data.total} change={setOffset} />
+    </>}
     {selected && <ConversationDialog key={selected.conversation.id} project={project} item={selected} revision={revision} compact={compact} close={() => select()}
       saved={() => { select(); retry(); refresh() }} />}
   </Stack>

@@ -3,7 +3,8 @@ import assert from 'node:assert/strict'
 import { fileURLToPath } from 'node:url'
 import { act, type ComponentType } from 'react'
 import { beforeAll, beforeEach, test } from 'vitest'
-import { useScreenParams } from '@helmx/plugin-client'
+import { PluginClientContext, useScreenParams } from '@helmx/plugin-client'
+import { ScreenHostContext, type ScreenBeforeTabCloseHandler } from '@helmx/ui'
 import type { HostNodesSlice, HostProfilesSlice, ScreenProps, WorkbenchPanelProps } from '@helmx/protocol/browser'
 import type { Project, ProjectActivityItem, ProjectDirectory } from '../../plugins/src/projects/contracts.js'
 import { createBuiltinHostHarness, mountSharedPluginNamespaces } from './helpers/builtin-clients.js'
@@ -293,6 +294,54 @@ test('resource links use the right node, preserve note targets, expose memory, a
   }, resources)
 })
 
+test('project resources keep the Memory draft through collapse, view changes and failed refresh, and guard leaving', async () => {
+  const h = setup()
+  const root = fileURLToPath(new URL('../../plugins/src/memory/client', import.meta.url))
+  const client = await importCompiledPluginClient('builtin:memory', root)
+  const Memory = client.ProjectMemorySection as ComponentType<Record<string, unknown>>
+  const ctx = { ...h.ctx, pluginId: 'builtin:memory', callAction: async (action: string) => {
+    if (action === 'get') return { ...detail, enabled: true, content: 'Saved', topics: [] }
+    if (action === 'dream_status') return { ...detail, config: { enabled: true, hour: 8, timezone: 'UTC' }, globalEnabled: true,
+      running: [], projects: [{ ...detail, autoEnabled: true, candidateCount: 2 }] }
+    throw new Error(`Unexpected memory action ${action}`)
+  } }
+  h.port.slots.renderItem = (_, { slotProps }) => <PluginClientContext.Provider value={ctx}><Memory {...slotProps} /></PluginClientContext.Provider>
+  let guard: ScreenBeforeTabCloseHandler | null = null
+  let dirty = false
+  let closed = false
+  const host = <ScreenHostContext.Provider value={{ hosted: true, setBeforeTabClose: handler => { guard = handler },
+    onTabMetaChange: meta => { dirty = !!meta.dirty }, onCloseTab: options => { closed = !!options?.force } }}><Page /></ScreenHostContext.Provider>
+  await h.withMount(host, async ({ container }) => {
+    const toggle = () => click(/Project memory/, container)
+    const slug = () => mustQuery<HTMLInputElement>(container, 'input[aria-label="Topic slug"]')
+    assert.ok(!container.querySelector('.helmx-md-root'))
+    await toggle()
+    await click('New topic')
+    await actType(slug(), 'draft')
+    assert.ok(dirty)
+    await toggle()
+    assert.match(container.textContent!, /Unsaved changes/)
+    await click('Conversations')
+    assert.ok(container.querySelector('[data-conversation-id]'))
+    await click('Resources')
+    h.state.failure = 'get'
+    await h.revise()
+    assert.match(container.textContent!, /project_conflict/)
+    h.state.failure = ''
+    await click('Retry')
+    await actClick(labeled('All projects'))
+    await click('Cancel', confirm())
+    await toggle()
+    assert.equal(slug().value, 'draft')
+    await act(async () => { assert.equal(guard?.(), false) })
+    assert.ok(!closed)
+    await click('Discard', confirm())
+    assert.ok(closed)
+    await click('Cancel', container)
+    assert.ok(!dirty && !guard)
+  }, resources)
+})
+
 test('resource editor saves named remote paths and canonical Notes completions and clears a removed default atomically', async () => {
   const h = setup()
   await h.withMount(<Page />, async () => {
@@ -329,6 +378,48 @@ test('resource editor saves named remote paths and canonical Notes completions a
   }, resources)
 })
 
+test('desktop workbench promotes main once and compares roots without redirecting approval or detail links', async () => {
+  let desktop = true
+  const viewport = mockMatchMedia(q => desktop && q.includes('min-width'), { innerWidth: 1280 })
+  try {
+    const h = setup()
+    const splits: number[] = []
+    h.ctx.openConversationInSplit = id => splits.push(id)
+    const current = initialItems[2]!.conversation
+    await h.withMount(<Panel conversation={current} />, async ({ container }) => {
+      const rows = () => [...container.querySelectorAll<HTMLElement>('[data-conversation-id]')].map(row => row.dataset.conversationId)
+      assert.deepEqual(rows(), ['1', '2', '3', '4', '6'])
+      assert.ok(!container.querySelector('button[aria-label="Open #3 in split view"]'))
+      await click(/Design/)
+      await actClick(labeled('Open #1 in split view'))
+      await actClick(labeled('Open #2 in split view'))
+      assert.deepEqual(splits, [1, 2])
+      await click('Review approval')
+      await actClick(labeled('Conversation details #2'))
+      await click('View source', dialog())
+      await actClick(labeled('Conversation details #2'))
+      await click('Build details', dialog())
+      assert.deepEqual(h.logs.screens, ['conversation:1', 'conversation:9', 'conversation:2?entry=25', 'screen:builtin:workflow/library?run=job'])
+      await click(/Resolved/)
+      assert.ok(rows().includes('5'))
+      desktop = false
+      await act(async () => { await viewport.notify() })
+      assert.ok(!container.querySelector('button[aria-label$="in split view"]'))
+      h.state.items = initialItems.slice(1)
+      await h.revise()
+      assert.equal(rows()[0], '1')
+      await click(/Design/)
+      assert.equal(h.logs.screens.at(-1), 'conversation:1')
+      h.state.project = { ...project, mainConversationId: 2 }
+      await h.revise()
+      assert.equal(rows()[0], '2')
+      assert.ok(!rows().includes('1'))
+      await click('Review approval')
+      assert.equal(h.logs.screens.at(-1), 'conversation:9')
+    })
+  } finally { viewport.restore() }
+})
+
 test('compact mobile workbench joins an unassigned conversation and reuses the live project roster', async () => {
   const viewport = mockMatchMedia(q => /max-width|coarse/.test(q), { innerWidth: 390 })
   try {
@@ -340,6 +431,7 @@ test('compact mobile workbench joins an unassigned conversation and reuses the l
       await click(/Alpha/)
       assert.deepEqual(h.last('attach'), { projectId: project.id, conversationId: 1 })
       assert.ok(container.querySelector('.helmx-list-compact [data-conversation-id="1"] button[aria-pressed="true"]'))
+      assert.ok(!container.querySelector('button[aria-label^="分屏对照"]'))
       await actClick(labeled('打开项目'))
       await actClick(labeled('资料'))
       await click('前往审批')

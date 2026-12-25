@@ -2,7 +2,8 @@ import assert from 'node:assert/strict'
 import { writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { test } from 'vitest'
-import { fauxAssistantMessage } from '@earendil-works/pi-ai/providers/faux'
+import { getCurrentTools } from '@earendil-works/pi-ai/utils/transcript'
+import { fauxAssistantMessage, fauxToolCall } from '@earendil-works/pi-ai/providers/faux'
 import type { PluginDefinition } from '@helmx/protocol'
 import {
   PROJECTS_PLUGIN_ID as pluginId, PROJECT_MEMBERSHIP_DOC, PROJECT_DIRECTORY_DOC, type ProjectDirectory, type Project,
@@ -11,6 +12,7 @@ import { createWorktreePlugin } from '../src/worktree.js'
 import type { DispatchIdentity, ReportOutput } from '../src/projects/dispatch-actions.js'
 import { createNotesPlugin } from '../src/notes.js'
 import { createMemoryPlugin } from '../src/memory.js'
+import { DISCUSSION_TOOL, type DiscussionDestination } from '../src/projects/discussion.js'
 import { createProjectsPlugin } from '../src/projects.js'
 import { createProjectStore } from '../src/projects/store.js'
 import { assertRejectsCode, createGitTemplate, deferred, openMinimalRuntime, useTempDir, waitFor } from './helpers/plugin-test-env.js'
@@ -302,4 +304,95 @@ test('真实目录、UTF-8 文件和笔记按需读取，资料预览按实际�
   assert.match((await read('specs')).content, /来自共享笔记/)
   await plugins.disable('builtin:notes')
   await assertRejectsCode(() => read('specs'), 'reference_provider_unavailable')
+})
+
+test('a discussion proposal is an inert timeline entry, scoped to its source and an optional peer', async t => {
+  const { kernel, faux } = await openMinimalRuntime([createProjectsPlugin()], { t })
+  const { plugins, conversations } = kernel
+  const act = <T = unknown>(action: string, input: unknown) => plugins.invokeAction(pluginId, action, input) as Promise<T>
+  const { id: projectId } = await act<Project>('create', { name: 'Client', defaultWorkspaceId: 'web', resources: [
+    { id: 'web', kind: 'workspace', name: 'Browser', nodeId: 'local', cwd: '/web' },
+  ] })
+  const { id } = await conversations.createConversation({ title: 'Planning' })
+  const { id: targetConversationId } = await conversations.createConversation({ title: 'Mobile' })
+  const other = await conversations.createConversation({ title: 'Independent' })
+  const child = await conversations.createConversation({ parentConversationId: id })
+  for (const conversationId of [id, targetConversationId]) await act('attach', { projectId, conversationId })
+  const suggestion = { projectId, title: 'Touch input', draft: 'Which gestures should be available on mobile?' }
+  const proposed = { ...suggestion, conversationId: id, targetConversationId }
+  const commands = (conversationId: number) => plugins.invokeAction(pluginId, 'suggest_discussion', { ...suggestion, conversationId }, { conversationId })
+  const before = conversations.listConversations().map(c => c.id)
+  const peerBefore = conversations.getConversation(targetConversationId)
+  const directory = () => plugins.getPublicDoc(pluginId, PROJECT_DIRECTORY_DOC).value
+  const original = directory()
+  const toolVisibility: boolean[] = []
+  faux.setResponses([
+    ctx => {
+      toolVisibility.push(getCurrentTools(ctx.messages as never).some(tool => tool.name === DISCUSSION_TOOL))
+      return fauxAssistantMessage([fauxToolCall(DISCUSSION_TOOL, proposed)], { stopReason: 'toolUse' })
+    },
+    fauxAssistantMessage('You can continue in the mobile conversation or open a new discussion.'),
+  ])
+  await conversations.submitInput(id, 'Can we talk about gestures separately?')
+  await conversations.waitForIdle(id)
+  const entries = (await conversations.getConversationDetail(id)).entries
+  const last = entries.find(e => e.kind === 'pi.tool-result')?.model?.[0] as { details?: unknown; isError?: boolean }
+  assert.ok(last && !last.isError)
+  assert.deepEqual(last.details, proposed)
+  const next = await commands(id) as DiscussionDestination
+  assert.deepEqual(next.reference, { provider: pluginId, id: `${projectId}/${id}`, target: `conversation:${id}`, label: 'Planning', icon: 'message-square' })
+  assert.deepEqual([next.profileId, next.nodeId, next.cwd], ['assistant', 'local', '/web'])
+  assert.equal((await act<DiscussionDestination>('suggest_discussion', last.details)).targetConversationId, targetConversationId)
+  assert.deepEqual(conversations.listConversations().map(c => c.id), before)
+  assert.deepEqual(conversations.getConversation(targetConversationId), peerBefore)
+  assert.deepEqual(directory(), original)
+  assert.deepEqual(await act('dispatches', { projectId }), { total: 0, dispatches: [] })
+  await assertRejectsCode(() => commands(other.id), 'conversation_scope_violation')
+  await assertRejectsCode(() => commands(child.id), 'conversation_scope_violation')
+  await assertRejectsCode(() => plugins.invokeAction(pluginId, 'suggest_discussion', { ...suggestion, conversationId: targetConversationId }, { conversationId: id }), 'validation_error')
+  const propose = (patch: object) => act('suggest_discussion', { ...suggestion, conversationId: id, ...patch })
+  for (const patch of [{ draft: ' /clear' }, { title: '  ' }, { targetConversationId: id }]) await assertRejectsCode(() => propose(patch), 'validation_error')
+  for (const c of [other, child]) await assertRejectsCode(() => propose({ targetConversationId: c.id }), 'conversation_scope_violation')
+  await act('detach', { projectId, conversationId: targetConversationId })
+  await assertRejectsCode(() => propose({ targetConversationId }), 'conversation_scope_violation')
+  await act('archive', { projectId })
+  await assertRejectsCode(() => commands(id), 'project_archived')
+  for (const cid of [id, other.id]) {
+    faux.setResponses([ctx => {
+      toolVisibility.push(getCurrentTools(ctx.messages as never).some(tool => tool.name === DISCUSSION_TOOL))
+      return fauxAssistantMessage('OK')
+    }])
+    await conversations.submitInput(cid, 'Continue here.')
+    await conversations.waitForIdle(cid)
+  }
+  assert.deepEqual(toolVisibility, [true, false, false])
+})
+
+test('discussion references bind both conversations to the original project and survive a safe retry', async t => {
+  const { kernel: { conversations, plugins }, faux } = await openMinimalRuntime([createProjectsPlugin()], { t })
+  const act = <T = unknown>(action: string, input: unknown) => plugins.invokeAction(pluginId, action, input) as Promise<T>
+  const { id: projectId } = await act<Project>('create', { name: 'Design' })
+  const other = await act<Project>('create', { name: 'Elsewhere' })
+  const { id } = await conversations.createConversation({ title: 'a'.repeat(179) + ' b' })
+  await act('attach', { projectId, conversationId: id })
+  const { reference } = await act<DiscussionDestination>('suggest_discussion', { projectId, conversationId: id, title: 'Focus', draft: 'What should receive focus?' })
+  assert.equal(reference.label, 'a'.repeat(179))
+  const draft = { meta: { [pluginId]: { scopeId: projectId } }, references: [reference] }
+  const receiver = await conversations.createConversation({})
+  const first = await conversations.createConversation({})
+  const send = (cid: number, payload: typeof draft) => conversations.submitInput(cid, 'Discuss only', payload)
+  let prompt = ''
+  faux.setResponses([ctx => { prompt = JSON.stringify(ctx); return fauxAssistantMessage('OK') }, fauxAssistantMessage('OK')])
+  await send(first.id, draft)
+  await conversations.waitForIdle(first.id)
+  assert.ok(prompt.includes(`Discussion source: conversation:${id}`))
+  await assertRejectsCode(() => send(receiver.id, { ...draft, meta: { [pluginId]: { scopeId: other.id } } }), 'input_blocked')
+  await assertRejectsCode(() => send(receiver.id, { ...draft, references: [{ ...reference, id: `${reference.id}/extra` }] }), 'input_blocked')
+  await act('attach', { projectId: other.id, fromProjectId: projectId, conversationId: id })
+  await assertRejectsCode(() => send(receiver.id, draft), 'input_blocked')
+  await assertRejectsCode(() => conversations.submitInput(first.id, 'resend', { references: [reference] }), 'input_blocked')
+  assert.equal((await act<{ project: Project | null }>('current', { conversationId: receiver.id })).project, null)
+  await send(receiver.id, { ...draft, references: [] })
+  await conversations.waitForIdle(receiver.id)
+  assert.equal((await act<{ project: Project }>('current', { conversationId: receiver.id })).project.id, projectId)
 })

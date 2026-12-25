@@ -36,7 +36,7 @@ flowchart LR
 | 分组 | 插件 ID | 名称 | 核心职责与关键能力 | 深度文档 |
 | :--- | :--- | :--- | :--- | :--- |
 | 协作与编排 | `builtin:plan` | 计划模式 | 只读调研、结构化澄清问答、计划草拟与 `AskDoc` 审批、产物归档与可选新上下文/模型/跨角色交接（含独立 `/handoff`）；`CONVERSATION_ACTION_GUARD_CAPABILITY_ID` 在规划期拦截非幂等写动作 | [plan](plan.md) |
-| 协作与编排 | `builtin:projects` | 项目 | 共享指令、资料和记忆的独立顶层会话，支持可选主会话、委托与回报 | [projects](projects.md) |
+| 协作与编排 | `builtin:projects` | 项目 | 独立讨论与续聊，共享指令、资料和记忆，支持可选主会话、委托与回报 | [projects](projects.md) |
 | 协作与编排 | `builtin:swarm` | Swarm 对等协同 | 会话内扁平序号黑板、正交唤醒、`turn_settled` 纯事件防掉棒自愈、受管会话删除保护与按会话编排面板 | [swarm](swarm.md) |
 | 协作与编排 | `builtin:workflow` | 工作流与子代理 | `subagent` / `SubagentWorkflow` 工具、确定性 JS DSL 引擎、持久化账本与跨重启恢复 | [workflow](workflow.md) |
 | 协作与编排 | `builtin:worktree` | 受管工作树 | 当前会话经 `worktree_attach_current` / `worktree_detach_current` 原地取得 / 释放隔离 Git Worktree（不派子代理）；经 `agent_spawn` around 钩子为子代理分配、持久租约与持有锁（`ctx.kv`）、`cleanup_worktree` 工具与 `worktrees` CLI | [worktree](worktree.md) |

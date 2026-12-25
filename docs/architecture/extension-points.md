@@ -5,7 +5,7 @@
 > - **解决的问题**：定义微内核向插件开放的全部后端生命周期、动作、存储、安全边界与前端 UI 挂载契约，使功能可以热插拔且不向内核渗漏业务特判。
 > - **核心速览**：
 >   - **后端四 Hook + 三类核心存储**：`input`、`before_turn`、`agent_spawn`（around）、`turn_settled` 覆盖完整推理周期；状态与数据按高频会话（`ctx.sessionDoc`）、低频全局（`ctx.doc` <= 2 MiB）与键值对（`ctx.kv` <= 256 KiB）分层。
->   - **10 种 `ctx.ui` 表面 + 9 个宿主保留插槽**：前端统一收口于 `client.tsx` 单轨 ESM 构建；待命态（Standby）与已落库会话共享斜杠命令、快捷键与输入区扩展插槽。
+>   - **10 种 `ctx.ui` 表面 + 10 个宿主保留插槽**：前端统一收口于 `client.tsx` 单轨 ESM 构建；待命态（Standby）与已落库会话共享斜杠命令、快捷键与输入区扩展插槽。
 >   - **能力总线与出站护栏**：`ctx.provide` / `ctx.consume` 实现插件解耦协作；`ctx.humanChannel` 与 `CONVERSATION_ACTION_GUARD_CAPABILITY_ID` 守住人类渠道来源诚实与只读规划边界；`ctx.host` 暴露跨节点受控文件/目录树/只读 Git 历史基座与无状态 `completeText` 单次模型补全；流式动态路由纳入 `liveTasks` 并全链路脱敏。
 
 ---
@@ -111,7 +111,7 @@ flowchart LR
 
 ---
 
-## 6. 前端 `ctx.ui` 10 大表面与 9 个宿主插槽
+## 6. 前端 `ctx.ui` 10 大表面与 10 个宿主插槽
 
 插件前端遵循单轨 React 构建原则：唯一入口 `client.tsx` 经 `@helmx/plugin-build` 打包为 ESM，运行期通过 `UI_SHARED_EXPORTS`（`@helmx/ui`：React 原语、`Screen`、`ScreenToolbar`、`ScreenSection`、`ModalDialog`、`ZoomPanStage` 等；`ScreenFrame` 为宿主专用，不向插件导出）与 `PLUGIN_CLIENT_SHARED_EXPORTS`（`@helmx/plugin-client`：`usePluginContext`、`usePluginDoc`、`usePluginSessionDoc`、`useConversations`、`useTimelineToolCalls`、`ModelPickerControl`、`MarkdownView`、`PluginSlot` 等）共享宿主实例，与 `@helmx/web` 完全解耦。
 
@@ -123,12 +123,12 @@ flowchart LR
 | `screen` | `'screen'` | 完整独立管理或工作区页面；插件内复用 `@helmx/ui` 的 `<Screen>` / `<ScreenToolbar>` / `<ScreenSection>` 排版。支持声明可选 `workspaceTabs`（多文档平级标签与 `itemStatus` 实时灯）或互斥的 `activity: ScreenActivitySpec`（单页屏离散活动源，发布 `ScreenActivityItem[]` 到任务视图「活动」范围、命令面板 `activity` Scope 与标签状态灯，可选 `quietNotify` 后台通知，由 `validateScreenSpec` 校验并与 `workspaceTabs.itemStatus` 互斥）；可选 `activityPreview: ScreenActivityPreviewSpec`（`{ export, screenParam, workbenchPanel? }`）：任务视图卡片对插件页面**只加载这个只读摘要组件、绝不渲染完整页面**——组件须由与 `client` 相同的客户端模块导出，接收 `ScreenActivityPreviewProps { surface: 'screen' \| 'workbench', params? }`；`screenParam` 限定只在携带该非空参数的页面目标上提供摘要，`workbenchPanel` 可选把摘要扩展到该插件的工作台面板；未命中时宿主回退到页面描述 / 摘要 / 路径。 |
 | `timelineRenderer` | `'timeline.renderer'` | 接管会话时间线中的特定协议消息卡片渲染；单行卡头统一用 `<TimelineRow>`（四区 Leading / Content / Result / Actions 由公共行约束）并自管 `disclosure` 折叠态，跳转经 `navigation`，复制 / 插槽动作各包 `<TimelineRowAction>`。 |
 | `markdownCodeBlock` | `'markdown.codeBlock'` | 自定义 fenced code block（如 Mermaid、JSON Render）可视化渲染器。 |
-| `toolView` | `'tool.view'` | 定制工具调用的时间线摘要和详情正文。用 `client` 注册行组件，用可选的 `detailClient` 注册详情组件。`replaceRow: true` 时向 `<TimelineRow>` 透传宿主的 `props.detail`。宿主管理详情容器、连续浏览和原始诊断。详情组件消费 `ToolDetailProps`，业务事实来自 `input` 与 `presentationMeta`。 |
+| `toolView` | `'tool.view'` | 定制工具调用的时间线摘要和详情正文。可通过 `actionId` 匹配本插件经 `run_action` 或 MCP 执行的动作。用 `client` 注册行组件，用可选的 `detailClient` 注册详情组件。`replaceRow: true` 时向 `<TimelineRow>` 透传宿主的 `props.detail`。宿主管理详情容器、连续浏览和原始诊断。详情组件消费 `ToolDetailProps`，业务事实来自 `input` 与 `presentationMeta`。 |
 | `composerCompleter` | `'composer.completer'` | 声明 `@`、`#`、`:` 补全数据源。候选可回写文本，或附带结构化 `ContextReference`。宿主按数据源分组，在草稿中插入引用并保留其他正文。 |
 | `workbenchPanel` | `'workbench.panel'` | 右侧统一舞台工作台标签页。`visibleFor: { doc, byConversationField }` 按公开文档中的会话映射控制可见性。支持 `layout: 'padded' \| 'full-bleed'`、`preferredWidth: 'compact' \| 'wide'` 自适应宿主容器、可选语义能力声明 `purpose: 'workspace-changes'` 供宿主零硬编码深链路由、右栏会话内联页签切换，以及通过 `WorkbenchPanelProps.onDirtyChange` 向右舞台页签与版本自动刷新门控上报未保存编辑态。 |
 | `command` | `'commandPalette'` | 命令面板动作、斜杠命令、可选快捷键和移动端全局「新建」入口。`surfaces` / `screenIds` 声明 Omnibox 上下文亲和度。 |
 | `settingsPanel` | `'settings.panel'` | 插件中心 / 设置页中的配置面板视图。 |
-| `slot` | `'plugin.slot'` | 精准注入宿主预留的 9 个界面扩展插槽之一。 |
+| `slot` | `'plugin.slot'` | 精准注入宿主预留的 10 个界面扩展插槽之一。 |
 
 ### 6.2 输入框资源引用
 
@@ -146,7 +146,7 @@ ctx.provide('helmx.context-resolver', { resolve: resolveDocumentReference })
 
 原生工具、`run_action` 和绑定会话的进程令牌调用可在 `context.turnReferences` 读取当前回合人类输入中的结构化引用。插件按实际操作决定是否需要确认。人工调用和插件内部 Action 调用仍用各自的操作上下文。
 
-### 6.3 宿主保留插槽全表（`HOST_SLOT_CATALOG` 全部 9 项）
+### 6.3 宿主保留插槽全表（`HOST_SLOT_CATALOG` 全部 10 项）
 
 定义真源见 [ui.ts](../../packages/protocol/src/ui.ts)：
 
@@ -159,6 +159,7 @@ ctx.provide('helmx.context-resolver', { resolve: resolveDocumentReference })
 | `COMPOSER_TOOLBAR_SLOT` | `builtin:composer/toolbar` | `ComposerToolbarSlotProps` (扩展 `draftScope?`、`setDraftScope?`、`draftMeta?`, `setDraftMeta?`, `disabled?`) | `optional` | 输入框底部 `.composer-toolbar-left` 内紧邻 `ModelPicker` 的紧凑状态胶囊或工具条按钮（支持待命态草稿绑定） |
 | `COMPOSER_MENU_SLOT` | `builtin:composer/menu` | `ComposerMenuSlotProps` (`onCloseMenu?` 等，继承 Toolbar Props) | `optional` | 输入框 `+` 统一菜单中的开关与动作项（支持待命态与已有会话） |
 | `COMPOSER_DOCK_SLOT` | `builtin:composer/dock` | `ComposerScopeProps` (`conversation`, `composer`) | `required` | 会话输入区上方（`AskDock` 之上）停靠托盘（如 `builtin:steps`、`builtin:plan`、`builtin:workflow` / `builtin:swarm`） |
+| `CONVERSATION_HEADER_SLOT` | `builtin:conversation/header` | `ConversationHeaderSlotProps` (`conversation`, `isSplit`, `mobile`, `menuOpen`, `registerMenuItems`) | `required` | 会话标题前的快捷导航和「更多会话操作」菜单。菜单打开时注册操作，关闭和卸载时注销。 |
 | `OVERVIEW_CARD_META_SLOT` | `builtin:overview/card-meta` | `OverviewCardMetaSlotProps` (`rootConversation`, `memberIds`) | `required` | 多智能体总览卡片的扩展元信息条 |
 | `PREVIEW_TOOLBAR_SLOT` | `builtin:preview/toolbar` | `PreviewToolbarSlotProps` (`source`, `name`, `mime`, `markdown`, `loaded`, `textExceeded?`, `surface`, `onFeedback?`) | `optional` | 产物与工作区文件预览工具栏（弹窗与右侧舞台共享）的紧凑动作区（如 `builtin:notes` 转为笔记按钮） |
 

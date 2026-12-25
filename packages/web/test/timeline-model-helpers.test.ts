@@ -11,6 +11,7 @@ import {
   buildSettledTimelinePrefix,
   buildTimelineItems,
   buildToolViewProps,
+  findToolView,
   resolveAssistantAnchorEntry,
   toolStatusIcon,
   type AssistantTurn,
@@ -50,6 +51,81 @@ test('toolStatusIcon 与 buildToolViewProps 映射及可选字段省略', () => 
     presentationMeta: { files: 2 }, startedAt: 123, durationMs: 456, artifactRef: 'art_x',
   })
   assert.ok(!('structuredOutput' in full) && !('siblingCalls' in full))
+})
+
+const actionView = { pluginId: 'builtin:demo', spec: { id: 'suggest', toolNames: ['demo_suggest'], actionId: 'suggest_discussion', replaceRow: true } }
+const actionInput = { actionId: 'builtin:demo.suggest_discussion', input: { topic: 'test' } }
+
+test('toolView 只匹配本插件的动作执行和显式启用的直接 MCP 工具，按优先级和声明顺序选择', () => {
+  const other = { pluginId: 'other', spec: { ...actionView.spec, toolNames: ['other_suggest'], priority: 10 } }
+  const plain = { pluginId: 'plain', spec: { id: 'plain', toolNames: ['read'] } }
+  const views = [other, plain, actionView]
+  for (const name of ['run_action', 'helmx_action', 'mcp__helmx__helmx_action']) {
+    assert.equal(findToolView(name, views, actionInput), actionView)
+    assert.equal(findToolView(name, views, { ...actionInput, describe: false, discover: false }), actionView)
+    assert.equal(findToolView(name, views, { actionId: 'other.suggest_discussion' }), other)
+    for (const input of [
+      { ...actionInput, describe: true }, { ...actionInput, discover: true }, { actionId: 'suggest_discussion' },
+      { actionId: 'unknown.suggest_discussion' }, { actionId: actionInput.actionId + ' ' }, { actionId: 'plain.read' },
+      { actionId: 42 }, { input: actionInput }, JSON.stringify(actionInput), null,
+    ]) assert.equal(findToolView(name, views, input), undefined)
+  }
+  for (const name of ['demo_suggest', 'mcp__helmx__demo_suggest']) assert.equal(findToolView(name, views), actionView)
+  for (const name of ['mcp__other__demo_suggest', 'mcp__helmx__read', 'mcp__helmx__run_action', 'unrelated']) {
+    assert.equal(findToolView(name, views, actionInput), undefined)
+  }
+  const generic = { pluginId: 'generic', spec: { id: 'generic', toolNames: ['run_action'] } }
+  assert.equal(findToolView('run_action', [generic, actionView], actionInput), generic)
+  assert.equal(findToolView('run_action', [actionView, generic], actionInput), actionView)
+  assert.equal(findToolView('run_action', [generic, other], { actionId: 'other.suggest_discussion' }), other)
+  assert.equal(findToolView('run_action', [actionView, generic], { ...actionInput, describe: true }), generic)
+})
+
+test('原生与外部追踪使用相同工具视图，保留原始调用、结果和详情数据', () => {
+  const toolViews = [actionView]
+  const result = 'raw output'
+  const presentationMeta = { count: 2 }
+  const native = buildTimelineItems([
+    entry(1, 'pi.assistant', { model: [{ role: 'assistant', content: [{ type: 'toolCall', id: 'c', name: 'run_action', arguments: actionInput }] }] }),
+    entry(2, 'pi.tool-result', { model: [{ role: 'toolResult', toolCallId: 'c', content: [{ type: 'text', text: result }], details: presentationMeta }] }),
+  ], { toolViews })
+  const toolName = 'mcp__helmx__helmx_action'
+  const external = buildTimelineItems([entry(1, 'pi.assistant', { model: [{ role: 'assistant', responseId: 'turn', content: [] }] })], {
+    toolViews, externalTraces: { settled: [{ turnId: 'turn', toolSteps: [{ callId: 'c', toolName, input: actionInput, resultText: result, presentationMeta, status: 'done' }] }] },
+  })
+  for (const [items, name] of [[native, 'run_action'], [external, toolName]] as const) {
+    const turn = items[0]
+    assert.ok(turn?.kind === 'assistant')
+    const segment = turn.segments[0]
+    assert.ok(segment?.kind === 'tool')
+    assert.equal(segment.tool.toolView, actionView)
+    assert.deepEqual(buildToolViewProps(segment.tool, 1), { conversationId: 1, callId: 'c', toolName: name, input: actionInput, result, presentationMeta, status: 'done', isError: false })
+  }
+})
+
+test('缺失调用输入时不从结果文本推断动作', () => {
+  const [turn] = buildTimelineItems([
+    entry(1, 'pi.tool-result', { model: [{ role: 'toolResult', toolCallId: 'c', toolName: 'run_action', content: [{ type: 'text', text: JSON.stringify(actionInput) }] }] }),
+  ], { toolViews: [actionView] })
+  assert.ok(turn?.kind === 'assistant' && turn.segments[0]?.kind === 'step-group')
+  const step = turn.segments[0].steps[0]
+  assert.ok(step?.kind === 'tool')
+  assert.equal(step.tool.toolView, undefined)
+})
+
+test('实时调用补齐输入后匹配动作，外部直接 MCP 工具保留原名', () => {
+  const items = buildTimelineItems([
+    entry(1, 'pi.assistant', { model: [{ role: 'assistant', content: [{ type: 'toolCall', id: 'c', name: 'run_action' }] }] }),
+  ], {
+    toolViews: [actionView],
+    live: { conversationId: 1, text: '', updatedAt: 1, tools: [{ callId: 'c', toolName: 'run_action', input: actionInput, status: 'running' }] },
+    externalTraces: { live: { turnId: 'live', toolSteps: [{ callId: 'd', toolName: 'mcp__helmx__demo_suggest', input: actionInput.input, status: 'running' }] } },
+  })
+  const turn = items[0]
+  assert.ok(turn?.kind === 'assistant')
+  assert.deepEqual(turn.segments.map((s) => s.kind === 'tool' && [s.tool.toolName, s.tool.input, s.tool.toolView]), [
+    ['run_action', actionInput, actionView], ['mcp__helmx__demo_suggest', actionInput.input, actionView],
+  ])
 })
 
 test('buildActiveEntryIndex 与 resolveAssistantAnchorEntry', () => {

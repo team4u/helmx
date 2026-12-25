@@ -136,6 +136,48 @@ test('contributed grouping and scope keep complete attention trees, leave both p
   assert.ok(!container.textContent?.includes('Alpha'))
 })
 
+test('a scoped main tree leads the working set once, including keyboard, search and batch selection', async () => {
+  const fixture = groupDirectoryFixture()
+  const directory = fixture.pluginDocs['demo:teams/roster']
+  const store = makeTestStore({ ...fixture, profiles: DEFAULT_PROFILES, pluginDocs: { 'demo:teams/roster': {
+    ...directory, groups: [{ ...directory.groups[0], mainConversationId: 1 }], byConversation: { 1: 'a', 2: 'a', 4: 'a' },
+  } }, conversations: [
+    conv({ id: 1, title: 'Design', pinned: true }), conv({ id: 11, title: 'Approval', parentConversationId: 1, status: 'blocked', pendingAskCount: 1 }),
+    conv({ id: 2, title: 'Build', pinned: true }), conv({ id: 3, title: 'Outside' }), conv({ id: 4, title: 'Review' }),
+  ] })
+  const container = await renderList(store)
+  const picker = () => container.querySelector<HTMLButtonElement>('.sidebar-scope-trigger')!
+  const rows = () => [...container.querySelectorAll<HTMLElement>('[data-conversation-id]')].map(row => Number(row.dataset.conversationId))
+  const root = () => findRowByTitle(container, 'Design')
+  assert.ok(!root().textContent?.includes('Main'))
+  await actClick(picker())
+  await actClick(buttonByText(document, /Alpha/))
+  assert.deepEqual(rows(), [1, 11, 2, 4])
+  assert.deepEqual(store.getSidebarWorkingSet(), [11, 2, 4])
+  assert.ok(root().textContent?.includes('Main') && root().querySelector('.sidebar-pin-indicator'))
+  assert.ok(findRowByTitle(container, 'Build').closest('[data-group-key="pinned"]'))
+  await actClick(container.querySelector('.sidebar-filter-toggle'))
+  const input = container.querySelector<HTMLInputElement>('.sidebar-search-input')!
+  await actKey(input, 'ArrowDown')
+  assert.ok(document.activeElement === root().querySelector('.nav-open'))
+  await actKey(document.activeElement!, 'ArrowDown')
+  assert.ok(document.activeElement === container.querySelector('[data-conversation-id="11"] .nav-open'))
+  await actType(input, 'Build')
+  assert.deepEqual(rows(), [2])
+  await actType(input, 'Approval')
+  assert.deepEqual(rows(), [1, 11])
+  await actType(input, '')
+  await setSidebarBatchMode(true)
+  await actClick(root())
+  await actClick(findRowByTitle(container, 'Review'), { shiftKey: true })
+  assert.equal(container.querySelectorAll('.sidebar-overview-open[aria-pressed="true"]').length, 3)
+  await setSidebarBatchMode(false)
+  await actClick(picker())
+  await actClick(buttonByText(document, 'Unlinked'))
+  assert.deepEqual(rows(), [3])
+  assert.ok(!container.textContent?.includes('Main'))
+})
+
 test('手机侧栏恢复所选范围，加载失败时锁定列表并可重试，新建会话聚焦同一范围且能找回旧草稿', async () => {
   const media = mockMatchMedia((q) => q.includes('max-width'), { innerWidth: 390 })
   try {

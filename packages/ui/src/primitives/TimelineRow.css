@@ -51,10 +51,10 @@
 .helmx-timeline-row-action:not(:has(button, a, [role='button'])) { display: none; }
 .helmx-timeline-row-navigation, .helmx-timeline-row-actions :is(button, a) {
   height: var(--timeline-row-action-target); min-width: var(--timeline-row-action-target);
-  min-height: var(--timeline-row-action-target); padding: 0; border-radius: var(--timeline-row-action-radius);
+  min-height: var(--timeline-row-action-target); border-radius: var(--timeline-row-action-radius);
   font-size: var(--control-font-xs); line-height: 1; box-sizing: border-box;
 }
-.helmx-timeline-row-navigation, .helmx-timeline-row-actions :is(button, a):not(:has(> .btn-label)) { width: var(--timeline-row-action-target); justify-content: center; }
+.helmx-timeline-row-navigation, .helmx-timeline-row-actions :is(button, a):not(:has(> .btn-label)) { width: var(--timeline-row-action-target); padding: 0; justify-content: center; }
 .helmx-timeline-row-navigation:focus-visible, .helmx-timeline-row-actions :is(button, a):focus-visible { outline: 1px solid var(--border-focus); outline-offset: -1px; }
 
 .helmx-timeline-row-navigation { flex: none; margin-inline-start: calc(var(--timeline-row-trailing-gap) - var(--timeline-row-action-pad)); }

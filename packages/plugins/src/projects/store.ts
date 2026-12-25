@@ -9,6 +9,7 @@ import {
   projectIdSchema, type Project, type ProjectContextCapability, type ProjectDirectory, type ProjectMembership,
 } from './contracts.js'
 import type { ProjectCoordination, ProjectStore } from './ports.js'
+import { discussionSource } from './discussion.js'
 import { collectTrees } from './activity.js'
 import { withProjectWrite } from './write.js'
 import { validateProject } from './store-fields.js'
@@ -264,13 +265,16 @@ export function createProjectStore(ctx: HelmxPluginContext, deps: {
   registerProjectActions(ctx, store, { create, update, archive, remove, join, detach, setMain, setTracking })
 
   ctx.hook.onInput(async ({ input, conversationId }) => {
-    if (!input.meta || !Object.hasOwn(input.meta, PROJECTS_PLUGIN_ID)) return
-    const scope = input.meta[PROJECTS_PLUGIN_ID]
-    if (!checkSchema(inputScope, scope)) return { action: 'block', reason: 'Invalid builtin:projects metadata. Supply only a valid scopeId.' }
+    const scope = input.meta?.[PROJECTS_PLUGIN_ID]
+    const sources = input.references?.filter(ref => ref.provider === PROJECTS_PLUGIN_ID)
+    if (scope === undefined && !sources?.length) return
+    if (scope !== undefined && !checkSchema(inputScope, scope)) return { action: 'block', reason: 'Invalid builtin:projects metadata. Supply only a valid scopeId.' }
     try {
       // Dispatch can submit the input while holding exclusive after attaching the target.
       const existing = membership(conversationId)
-      const { scopeId } = scope
+      const scopeId = scope === undefined ? existing?.projectId : scope.scopeId
+      for (const ref of sources ?? []) discussionSource(store, scopeId, ref.id)
+      if (scopeId === undefined) return
       if (scopeId === null) {
         if (existing) return { action: 'block', reason: 'Project membership changed. Review the draft before sending.' }
         return

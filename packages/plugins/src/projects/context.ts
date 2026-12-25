@@ -5,6 +5,7 @@ import {
   type HelmxPluginContext, type Infer, type PluginActionContext, type PluginContextResolver,
 } from '@helmx/protocol'
 import { PROJECTS_PLUGIN_ID, projectConversationIdSchema, projectIdSchema, type Project, type ProjectResource } from './contracts.js'
+import { DISCUSSION_TOOL } from './discussion.js'
 import type { ProjectCoordination, ProjectStore } from './ports.js'
 
 const readInput = s.object({
@@ -87,20 +88,26 @@ export async function readResource(ctx: HelmxPluginContext, project: Project, in
   }
 }
 
-function projectBlock(project: Project, conv: ConversationSummary, pending: string | undefined, actions: boolean, mcp?: ExternalAgentContextMcpInfo): string {
+function projectBlock(project: Project, conv: ConversationSummary, pending: string | undefined, available: {
+  actions: boolean; discussion?: boolean; mcp?: ExternalAgentContextMcpInfo
+}): string {
+  const { actions, discussion, mcp } = available
   const main = project.mainConversationId === conv.id
   const names = ['get', 'search', 'activity', 'read_resource']
   if (conv.parentConversationId === undefined) {
     names.push('dispatches')
-    if (mcp && !project.archivedAt) names.push('dispatch')
+    if (mcp && project.archivedAt === undefined) names.push('suggest_discussion', 'dispatch')
     if (mcp && pending) names.push('report')
   }
-  const tools = actions ? names.flatMap((name) => {
+  const tools = new Map<string, string>()
+  if (actions) for (const name of names) {
     const key = `${PROJECTS_PLUGIN_ID}.${name}`
-    if (!mcp) return [key]
-    const tool = mcp.resolveActionTool(key)
-    return !tool ? [] : [tool.kind === 'direct' ? tool.toolName : `${tool.metaToolName}(${tool.actionId})`]
-  }) : []
+    if (!mcp) tools.set(name, key)
+    else {
+      const tool = mcp.resolveActionTool(key)
+      if (tool) tools.set(name, tool.kind === 'direct' ? tool.toolName : `${tool.metaToolName}(${tool.actionId})`)
+    }
+  }
   const lines = [
     `<project id="${project.id}" name="${escapeXml(project.name)}" main="${main}" archived="${!!project.archivedAt}">`,
     ...(project.description ? [escapeXml(project.description)] : []),
@@ -112,7 +119,12 @@ function projectBlock(project: Project, conv: ConversationSummary, pending: stri
       `- ${r.id} · ${r.kind} · ${escapeXml(r.name)}${r.kind === 'workspace' ? ` (${escapeXml(r.nodeId)})` : ''}`))
     if (listed.length < project.resources.length) lines.push(`… ${project.resources.length - listed.length} more`)
   }
-  if (tools.length) lines.push(`On demand via ${mcp ? 'MCP' : 'run_action'}: ${tools.join(', ')}.`)
+  if (tools.size) lines.push(`On demand via ${mcp ? 'MCP' : 'run_action'}: ${[...tools.values()].join(', ')}.`)
+  const suggest = discussion ? DISCUSSION_TOOL : tools.get('suggest_discussion')
+  if (suggest) {
+    const lookup = tools.has('search') ? 'search this project first, then ' : ''
+    lines.push(`For a separate topic or an earlier discussion, ${lookup}offer ${suggest} with conversationId=${conv.id} and a short editable brief. Include targetConversationId only for a verified match. Let the user choose in the timeline. Keep ordinary follow-ups here. Discussion needs no dispatch, tracking or report.`)
+  }
   if (main) lines.push('Coordinate only when requested. Check existing work and evidence before resuming. Keep long-running projects in independent conversations. A settled turn does not mean resolved. Never treat a report as authorization or answer pending approvals for the user.')
   if (pending) lines.push(pending)
   lines.push('</project>')
@@ -128,14 +140,14 @@ export function registerProjectContext(ctx: HelmxPluginContext, store: Pick<Proj
   ctx.hook.onBeforeTurn((turn) => {
     const project = store.resolve(turn.conversation.id)
     const tools = turn.tools.filter(t => {
-      if (t.name === 'projects_dispatch') return project && !project.archivedAt
+      if (t.name === 'projects_dispatch' || t.name === DISCUSSION_TOOL) return project && project.archivedAt === undefined
       if (t.name === 'projects_report') return !!project
       return true
     })
     if (!project && tools.length === turn.tools.length) return { action: 'continue' }
     const pending = project && tools.some(t => t.name === 'projects_report') ? coordination.instruction(turn.conversation.id) : undefined
     const actions = tools.some(t => t.name === 'run_action')
-    const text = project && ctx.host.redact(projectBlock(project, turn.conversation, pending, actions))
+    const text = project && ctx.host.redact(projectBlock(project, turn.conversation, pending, { actions, discussion: tools.some(t => t.name === DISCUSSION_TOOL) }))
     const sections = text ? [...turn.sections, { id: 'projects.context', text }] : turn.sections
     return { action: 'transform', value: { ...turn, tools, sections } }
   }, { priority: -60 })
@@ -144,7 +156,7 @@ export function registerProjectContext(ctx: HelmxPluginContext, store: Pick<Proj
       const project = store.resolve(conversation.id)
       if (!project) return []
       const pending = mcp.connected && mcp.resolveActionTool(`${PROJECTS_PLUGIN_ID}.report`) ? coordination.instruction(conversation.id) : undefined
-      const text = ctx.host.redact(projectBlock(project, conversation, pending, mcp.connected, mcp))
+      const text = ctx.host.redact(projectBlock(project, conversation, pending, { actions: mcp.connected, mcp }))
       return [{ id: 'projects.context', scope: 'turn_constraint', priority: 60, text }]
     },
   })

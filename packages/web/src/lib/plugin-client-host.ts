@@ -143,19 +143,26 @@ export function createPluginClientHostPort(store: HelmxExternalStore): PluginCli
       const split = resolveSplit(options?.split === true)
       const hasRefs = Array.isArray(options?.references) && options.references.length > 0
       const hasAppend = typeof options?.appendText === 'string' && options.appendText.trim() !== ''
+      const t = createWebTranslator(store.getLocale())
       openNewTopic({
         target, panel: split ? 'split' : 'primary', openTarget: store.actions.openTarget,
-        t: createWebTranslator(store.getLocale()), pushNotice: store.actions.pushNotice,
-        getWorkspaceTabs: store.getWorkspaceTabs, getRightStage: store.getRightStage,
+        t, pushNotice: store.actions.pushNotice,
+        store,
       }, {
         flush: false, caret: 'end',
         prefill: (coordinate) => {
           if (!hasRefs && !hasAppend) return
           const draftKey = standbyDraftKey(coordinate)
           const cur = getStandbyDraft(draftKey)
-          if (cur.sending || cur.conversationId !== undefined) return
           // A plugin can prefill a restored tab before its composer has mounted.
-          const saved = canRestoreStandbyDraft(cur) ? readSavedComposerDraft(store.uiState, standbyDraftScopeKey(draftKey)) : null
+          const restorable = canRestoreStandbyDraft(cur)
+          const saved = restorable ? readSavedComposerDraft(store.uiState, standbyDraftScopeKey(draftKey)) : null
+          if (options?.onlyIfEmpty && (saved || !restorable || cur.inputMeta || cur.envCustomized)) {
+            const title = cur.envCustomized ? 'composer.standby.prefillCustomEnv' : 'composer.standby.prefillPreserved'
+            store.actions.pushNotice({ type: 'notification', level: 'info', title: t(title) })
+            return
+          }
+          if (cur.sending || cur.conversationId !== undefined) return
           const patch: Partial<StandbyDraftState> = saved ? { text: saved.text, references: saved.references } : {}
           if (hasRefs && options?.references) {
             const m = mergeContextReferences(patch.references ?? cur.references, options.references)
@@ -165,7 +172,12 @@ export function createPluginClientHostPort(store: HelmxExternalStore): PluginCli
             const m = mergeStandbyDraftAppendText(patch.text ?? cur.text, options.appendText, options.dedupeToken)
             if (m.changed) { patch.text = m.text; patch.templateSession = undefined }
           }
-          if (Object.keys(patch).length > 0) updateStandbyDraft(draftKey, patch)
+          if (Object.keys(patch).length === 0) return
+          if (options?.onlyIfEmpty) {
+            patch.error = null
+            patch.uneditedPrefill = true
+          }
+          updateStandbyDraft(draftKey, patch)
         },
       })
     },

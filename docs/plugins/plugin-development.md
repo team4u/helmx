@@ -493,9 +493,9 @@ function PanelBody(): ReactNode {
 5. **32 KiB 上限与 LRU 淘汰**：单条序列化值默认上限 **32 KiB UTF-8**（`maxBytes`）；超限时值仅保留在内存态且同步清除磁盘旧副本（既不触发存储配额错误，也不在刷新后复活旧数据）。带 `scopeKey` 的条目按 `(owner, key)` 维度执行 `maxScopes`（默认 30）LRU 淘汰。
 6. **防僵尸 `clear()` 与降级行为**：`debounceMs` 防抖写入会在 `pagehide` / `visibilitychange(hidden)` 时自动刷盘；重置或清空状态时调用返回的第三个函数 `clear()`，会**同步取消在途防抖定时器并立即删除存储键**，彻底避免清空后立即刷新导致旧值复活。支持 `enabled: false` 按条件关闭持久化（如分屏预览态）；在无 `<UiStateProvider>` 的单测或 SSR 环境中自动退化为普通 React `useState`。可折叠区块可直接通过 `<ScreenSection collapsible persistKey="..." persistTier="local">` 复用同一基座。
 
-### 9 个宿主保留插槽（`HOST_SLOT_CATALOG`）
+### 10 个宿主保留插槽（`HOST_SLOT_CATALOG`）
 
-通过 `ctx.ui.slot({ id, target, order?, priority?, client })` 可把组件精确注入宿主的 9 个保留扩展区（定义于 `packages/protocol/src/ui.ts`；这些虚拟目标名不对应同名内置插件）：
+通过 `ctx.ui.slot({ id, target, order?, priority?, client })` 可把组件精确注入宿主的 10 个保留扩展区（定义于 `packages/protocol/src/ui.ts`；这些虚拟目标名不对应同名内置插件）：
 
 | 协议常量 | 目标标识 | 会话上下文 | 组件接收 Props 与使用纪律 |
 | :--- | :--- | :--- | :--- |
@@ -506,6 +506,7 @@ function PanelBody(): ReactNode {
 | `COMPOSER_TOOLBAR_SLOT` | `builtin:composer/toolbar` | `optional` | `ComposerToolbarSlotProps`（含 `draftMeta`、`setDraftMeta`、`disabled`）；仅放紧凑激活态胶囊或微控件 |
 | `COMPOSER_MENU_SLOT` | `builtin:composer/menu` | `optional` | `ComposerMenuSlotProps`（在 `ComposerToolbarSlotProps` 基础上增加 `onCloseMenu`）；挂载进输入框 `+` 菜单，优先用 `<DropdownMenuItem>` |
 | `COMPOSER_DOCK_SLOT` | `builtin:composer/dock` | `required` | `ComposerScopeProps` (`{ conversation, composer }`)；显示在输入框上方、AskDock 之上，无内容时返回 `null` 归零高度 |
+| `CONVERSATION_HEADER_SLOT` | `builtin:conversation/header` | `required` | `ConversationHeaderSlotProps` 接收当前会话、`isSplit`、`mobile` 和 `menuOpen`。在菜单打开期间通过副作用调用 `registerMenuItems(items)`，将返回值用作清理函数。后续确认弹窗放在标题组件内，菜单关闭时仍可操作。 |
 | `OVERVIEW_CARD_META_SLOT` | `builtin:overview/card-meta` | `required` | `OverviewCardMetaSlotProps` (`{ rootConversation, memberIds }`)；仅放只读徽章/跳转胶囊 |
 | `PREVIEW_TOOLBAR_SLOT` | `builtin:preview/toolbar` | `optional` | `PreviewToolbarSlotProps` (`{ source, name, mime, markdown, loaded, textExceeded?, surface, onFeedback? }`)。挂载在产物与工作区文件预览工具栏，仅放 `sm (28px)` 动作按钮。弹窗提供 `onFeedback(message, tone, body?)`，调用它可就地显示操作结果或错误。内联预览可使用 `ctx.notify` |
 
@@ -545,7 +546,7 @@ ctx.ui.command({
    - `no-raw-control-class`：禁止在原生小写 JSX 标签上使用已废弃类名（`.btn*`、`.input` / `.input-sm`、`.section-flat`、`.form-grid`、`.kv-list`、`.tabs-bar`、`.tab-btn`、`modal` / `modal-*`、`.dropdown-panel`、`.kbd-hint`、`.card`）；
    - `hover-media-gate`：任何 `:hover` CSS 规则必须置于 `@media (hover: hover)` 或 `@media (hover: none)` 内。
 3. **代码分割**：重型图表、编辑器或解析库请用标准 ESM 动态导入 `const mod = await import('./heavy.ts')`（切勿手写 `globalThis.__helmx_import_chunk` 或拼接 `/api/plugins/:id/client.mjs` URL）。构建器自动生成带 `contentHash` 与 `.gz` 的独立 chunk 并经 Bearer 鉴权按需下发；可用 `helmx plugins client <id> --module index.tsx --chunk <name> --json` 查看产物体积。内置 Mermaid 的沙箱渲染入口通过 `PluginDefinition.clientEntries` 以 `{ module, export }` 声明，随同 UI 入口预编译和校验，由宿主代取模块资源。
-4. **工具卡片与输入补全**：`ctx.ui.toolView` 直接读取 `props.presentationMeta`（严禁 `JSON.parse(props.result)`），需关联同时间线同类工具调用时使用 `useTimelineToolCalls(toolName)`。可选的 `detailClient: { module, export }` 注册详情正文组件。它接收 `ToolDetailProps`，用共享 UI 组件展示业务内容，跳转前调用 `onClose()`。移动端面板、连续切换、原始输入输出、错误和截断诊断由宿主提供。`ctx.ui.composerCompleter` 支持触发符 `@` / `#` / `:`（`/` 保留给指令与技能），数据源为 `{ kind: 'doc' | 'sessionDoc', name, itemsField }` 或 `{ kind: 'action', actionId }`（目标动作必须标 `idempotent: true`，接收 `{ query, conversationId?, profileId? }` 并返回 `{ items: [{ id, label, insertText, hint?, icon? }] }`）。
+4. **工具卡片与输入补全**：`ctx.ui.toolView` 直接读取 `props.presentationMeta` 或结构化 `props.input`（严禁 `JSON.parse(props.result)`）。设置插件内的 `actionId` 后，宿主按完整动作名匹配 `run_action`、`helmx_action` 和 `mcp__helmx__helmx_action` 的执行调用，并识别 `toolNames` 的 `mcp__helmx__` 前缀。查询和描述动作不会触发匹配。宿主保留原始入参，包装调用的动作参数在 `props.input.input` 中。需关联同时间线同类工具调用时使用 `useTimelineToolCalls(toolName)`。可选的 `detailClient: { module, export }` 注册详情正文组件。它接收 `ToolDetailProps`，用共享 UI 组件展示业务内容，跳转前调用 `onClose()`。移动端面板、连续切换、原始输入输出、错误和截断诊断由宿主提供。`ctx.ui.composerCompleter` 支持触发符 `@` / `#` / `:`（`/` 保留给指令与技能），数据源为 `{ kind: 'doc' | 'sessionDoc', name, itemsField }` 或 `{ kind: 'action', actionId }`（目标动作必须标 `idempotent: true`，接收 `{ query, conversationId?, profileId? }` 并返回 `{ items: [{ id, label, insertText, hint?, icon? }] }`）。
 
 ### 人类交互渠道插件（`ctx.humanChannel`：微信 / 飞书 / Telegram / Discord）
 
