@@ -17,7 +17,7 @@ import {
   resolveCharsPerLine,
 } from './timeline-containment-model.js'
 import type { TimelineItem } from './timeline-model.js'
-import { captureTimelineScrollAnchor, restoreTimelineScrollAnchor, type TimelineScrollAnchor } from './timeline-scroll-anchor.js'
+import { captureReflowAnchor, captureTimelineScrollAnchor, restoreReflowAnchor, restoreTimelineScrollAnchor, type TimelineScrollAnchor } from './timeline-scroll-anchor.js'
 
 const TURN_HEADING_SELECTOR =
   '.msg-ai-block > .msg-ai-body h1:not(.sr-only), .msg-ai-block > .msg-ai-body h2:not(.sr-only), .msg-ai-block > .msg-ai-body h3:not(.sr-only)'
@@ -230,7 +230,7 @@ export function useTimelineScroll({
   const conversationInitRef = useRef(conversationId)
   const wakeScrollTopRef = useRef<number | null>(null)
   const viewportWidthRef = useRef(0)
-  const widthAnchorRef = useRef<{ element: HTMLElement; offset: number } | undefined>(undefined)
+  const widthAnchorRef = useRef<ReturnType<typeof captureReflowAnchor>>(undefined)
 
   // Outline reading-anchor tracking refs
   const lastOutlineTickRef = useRef<number | null>(null)
@@ -343,7 +343,7 @@ export function useTimelineScroll({
   const scheduleActivation = useCallback((): void => {
     const wantOutline = anchorTrackingEnabled && outlineOpenRef.current
     const wantReading = isReadingHistory()
-    if (!wantReading) widthAnchorRef.current = undefined
+    if (!wantReading && scrollRef.current?.clientWidth === viewportWidthRef.current) widthAnchorRef.current = undefined
     if (!wantOutline && !wantReading) return
     if (activationFrameRef.current !== 0) return
     activationFrameRef.current = requestAnimationFrame(() => {
@@ -352,8 +352,7 @@ export function useTimelineScroll({
       const scroller = scrollRef.current
       // A pending animation frame may see the new layout before ResizeObserver corrects it.
       if (scroller && isReadingHistory() && scroller.clientWidth === viewportWidthRef.current && scroller.clientWidth > 0) {
-        const anchor = captureTimelineScrollAnchor(scroller)
-        widthAnchorRef.current = anchor && { element: anchor.element, offset: anchor.top - scroller.getBoundingClientRect().top }
+        widthAnchorRef.current = captureReflowAnchor(scroller)
       }
       if (anchorTrackingEnabled && outlineOpenRef.current && !outlineJumpAnchorRef.current) publishAnchor(resolveReadingAnchor())
     })
@@ -625,12 +624,13 @@ export function useTimelineScroll({
     const onScroll = (): void => {
       const top = el.scrollTop
       wakeScrollTopRef.current = top
-      scheduleActivation()
       if (initialBottomRef.current.active) {
         lastScrollTopRef.current = top
         setShowScrollBottom(false)
         return
       }
+      // A width change can clamp scrollTop before ResizeObserver runs. Keep the old anchor until then.
+      if (widthAnchorRef.current && el.clientWidth !== viewportWidthRef.current) return
       const maxTop = el.scrollHeight - el.clientHeight
       const distanceFromBottom = maxTop - top
       const disclosureScrolling = el.hasAttribute(DISCLOSURE_SCROLLING_ATTR)
@@ -642,6 +642,7 @@ export function useTimelineScroll({
       }
       lastScrollTopRef.current = top
       syncScrollBottomVisibility(el)
+      scheduleActivation()
     }
     const onWheel = (e: WheelEvent): void => { if (e.deltaY < 0) stopFollowingBottom() }
     const onKeyDown = (e: KeyboardEvent): void => {
@@ -666,13 +667,8 @@ export function useTimelineScroll({
       const width = scroller.clientWidth
       if (width > 0 && width !== viewportWidthRef.current) {
         viewportWidthRef.current = width
-        // Reflow above the viewport can move the current message even when scrollTop is unchanged.
-        const anchor = widthAnchorRef.current
-        if (anchor && scroller.contains(anchor.element) && !scroller.hasAttribute(DISCLOSURE_SCROLLING_ATTR)) {
-          const rect = anchor.element.getBoundingClientRect()
-          const offset = Math.min(scroller.clientHeight - 1, Math.max(1 - rect.height, anchor.offset))
-          const delta = rect.top - scroller.getBoundingClientRect().top - offset
-          if (Math.abs(delta) > 1) scroller.scrollTop += delta
+        if (widthAnchorRef.current && !scroller.hasAttribute(DISCLOSURE_SCROLLING_ATTR)) {
+          restoreReflowAnchor(scroller, widthAnchorRef.current)
           lastScrollTopRef.current = scroller.scrollTop
         }
         const next = resolveCharsPerLine(width)

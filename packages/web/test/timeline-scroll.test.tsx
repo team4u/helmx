@@ -147,11 +147,13 @@ describe('timeline-scroll', () => {
     row.getBoundingClientRect = () => makeRect({ top: 60 + previousHeight - scroll.top(), height: 820, width })
     await withElementFromPoint(row, async () => {
       await act(() => { exhaustInitial(raf); innerRO().trigger() })
-      await act(() => { scroller.dispatchEvent(wheelUp()); scroller.scrollTop = 415; raf.flush(2) })
+      // A single scrollbar jump can detach without a wheel or a second scroll event.
+      await act(() => { scroller.scrollTop = 415; raf.flush(2) })
       await act(() => { width = 530; previousHeight = 540; innerRO().trigger(); raf.flush(2) })
       assert.equal(scroll.top(), 555)
       await act(() => { scroller.scrollTop = 645; raf.flush(2) })
-      await act(() => { width = 920; previousHeight = 400; innerRO().trigger(); raf.flush(2) })
+      // Increasing the width also clamps the scroll position before the resize callback.
+      await act(() => { width = 920; previousHeight = 400; scroll.setHeight(1200); raf.flush(1); innerRO().trigger(); raf.flush(2) })
       assert.equal(scroll.top(), 505)
       await act(() => { width = 0; previousHeight = 0; innerRO().trigger() })
       assert.equal(scroll.top(), 505)
