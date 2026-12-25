@@ -321,12 +321,12 @@ test('resolveSidebarTargetPresence / getConversationPresence / activeConversatio
 test('SSR 渲染回归：Sidebar 控件、无 Emoji、状态圆点、Activity Rail、设置空间与待命/分屏高亮', () => {
   const html = renderToString(e(HostStoreProviders, { value: makeTestStore() }, e(Sidebar)))
   for (const s of [
-    'aria-label="Conversation overview"', 'sidebar-new-topic-btn', 'aria-label="Filter conversations"', 'aria-label="Manage conversation list"',
+    'aria-label="Conversation overview"', 'sidebar-new-topic-btn', 'aria-label="Filter conversations"', 'aria-label="Locate current conversation"', 'View all conversations',
     'activity-rail', 'aria-label="Conversations space"', 'aria-label="Views space"', 'aria-label="Settings space"',
     'sidebar-overview-group', 'rail-more-toggle', 'data-testid="rail-more-toggle"', 'aria-label="More tools"',
   ]) assert.ok(html.includes(s), `missing ${s}`)
-  // 轨道底部只保留一个「更多工具」菜单触发器：不再并排快捷键 / 偏好 / 版本三个重复按钮，菜单项在打开时才渲染；侧栏列表的分组 / 定位 / 批量入口收进单个「管理会话列表」菜单。
-  for (const s of ['activity-rail-centers', '>视图</div>', 'settings-nav', 'sidebar-search-input', 'sidebar-footer', 'sidebar-appearance-toggle', 'sidebar-shortcuts-toggle', 'sidebar-changelog-toggle', 'aria-label="Preferences"', 'rail-tools-menu', 'sidebar-group-by-btn', 'sidebar-batch-toggle']) assert.ok(!html.includes(s), `unexpected ${s}`)
+  // 轨道底部只保留一个「更多工具」菜单触发器：不再并排快捷键 / 偏好 / 版本三个重复按钮，菜单项在打开时才渲染。
+  for (const s of ['activity-rail-centers', '>视图</div>', 'settings-nav', 'sidebar-search-input', 'sidebar-footer', 'sidebar-appearance-toggle', 'sidebar-shortcuts-toggle', 'sidebar-changelog-toggle', 'aria-label="Preferences"', 'rail-tools-menu']) assert.ok(!html.includes(s), `unexpected ${s}`)
   assert.equal((html.match(/class="activity-rail-footer"[\s\S]*?<\/div>/)?.[0].match(/<button/g) ?? []).length, 1)
   const EMOJI_RE = /[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}\u{2B00}-\u{2BFF}\u{FE0F}\u{2190}-\u{21FF}\u{2700}-\u{27BF}]/u
   assert.ok(!EMOJI_RE.test(html) && !html.includes('✓') && !html.includes('✗') && !html.includes('▸'))
