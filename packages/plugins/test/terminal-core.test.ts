@@ -271,6 +271,15 @@ describe('builtin:terminal tmux-protocol byte framer & parser', () => {
     let overflowed = 0
     new ByteLineFramer(16).push(enc.encode('0123456789abcdef012345\n'), () => undefined, () => { overflowed += 1 })
     assert.equal(overflowed, 1)
+
+    const lines: string[] = []
+    const framer = new ByteLineFramer(3)
+    const accept = (line: Uint8Array) => lines.push(new TextDecoder().decode(line))
+    const prefix = enc.encode('ab')
+    framer.push(prefix, accept)
+    prefix.fill(0)
+    framer.push(enc.encode('c\nlong\nok\n'), accept, (bytes) => lines.push(`overflow:${bytes}`))
+    assert.deepEqual(lines, ['abc', 'overflow:4', 'ok'])
   })
 })
 

@@ -32,7 +32,7 @@ export interface AcpTurnUsage {
   totalTokens: number
 }
 
-export interface AcpTurnTrace extends ExternalTurnTrace {
+export interface AcpTurnTrace extends ExternalTurnTrace, AcpBindingSummary {
   /** Stable turn ID (also emitted as `AssistantMessage.responseId`). */
   turnId: string
   taskId: number
@@ -45,24 +45,15 @@ export interface AcpTurnTrace extends ExternalTurnTrace {
   toolSteps: ExternalTurnToolStep[]
   /** Mid-turn steered user entries absorbed during this turn, anchored by `afterContentIndex`. */
   steeredInputs?: ExternalTurnSteeredInput[]
-  agentId: string
-  agentName: string
   /** Canonical model ref (`acp/<agentId>/<modelId>`). */
   model: string
   /** Upstream raw model ID (or `'default'`). */
   upstreamModelId: string
   thinkingLevel?: string
-  nodeId: string
-  cwd: string
   status: AcpTurnStatus
   usage?: AcpTurnUsage
-  /** Latest rolling upstream context occupancy (`usage_update.used` / `usage_update.size`) observed for this turn. */
-  contextUsed?: number
-  contextSize?: number
   lastError?: string
-  mcpStatus: AcpMcpStatus
   startedAt: number
-  updatedAt: number
   finishedAt?: number
   /**
    * `completionSeq` of the ordinary LLM run that received this turn's workspace summary; written when the
@@ -77,6 +68,7 @@ export interface AcpBindingSummary {
   nodeId: string
   cwd: string
   mcpStatus: AcpMcpStatus
+  /** Latest rolling upstream context occupancy (`usage_update.used` / `usage_update.size`). */
   contextUsed?: number
   contextSize?: number
   updatedAt: number
@@ -98,17 +90,9 @@ export interface AcpTurnsSessionDoc extends ExternalTurnArchiveDoc {
  * Public ephemeral sessionDoc (`acp_runtime`, `{ public: true, durable: false }`).
  * Holds live process/MCP/occupancy state and the in-flight `activeTurn` (null when idle).
  */
-export interface AcpSessionRuntimeDoc extends ExternalTurnLiveDoc {
-  agentId: string
-  agentName: string
-  nodeId: string
-  cwd: string
+export interface AcpSessionRuntimeDoc extends ExternalTurnLiveDoc, AcpBindingSummary {
   processState: AcpProcessState
-  mcpStatus: AcpMcpStatus
-  contextUsed?: number
-  contextSize?: number
   activeTurn: AcpTurnTrace | null
-  updatedAt: number
 }
 
 /** Private durable sessionDoc (`acp_session`, `{ public: false, durable: true }`). */

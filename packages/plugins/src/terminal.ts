@@ -20,44 +20,16 @@ import {
   type PluginSearchItem,
   type PluginSearchProvider,
   type Profile,
+  type Schema,
 } from '@helmx/protocol'
 import { loadManagedSkillAsset, resolvePluginClientAssets } from './asset-paths.js'
 import { createWorkspaceFileCache, posixBasename, rankWorkspaceFiles, scanWorkspaceFiles, workspaceFileIcon } from './mentions/workspace-files.js'
 import { compactOneLine, descendingSuggestScore, normalizeSearchLimit, rankSearchCandidates } from './search-utils.js'
 import { TERMINAL_WORKSPACE_RESOLVER_CAPABILITY_ID, type TerminalWorkspaceResolverCapability } from './contracts.js'
-import { getConversationOrUndefined } from './shared-helpers.js'
+import { createSerialQueue, getConversationOrUndefined } from './shared-helpers.js'
 import { MAX_TERMINAL_ATTACHMENT_BYTES, TERMINAL_ATTACHMENT_ROUTE_PATH, TerminalAttachmentStore, readAttachmentUploadStreamWithLimit } from './terminal/attachments.js'
 import { TerminalManager, type TerminalExecResult, type TerminalNodeDescriptor, type TerminalPipeProvider } from './terminal/actor.js'
 import * as C from './terminal/contracts.js'
-import type {
-  CreateTerminalInput,
-  DuplicateTerminalInput,
-  PresetSaveInput,
-  ReadTerminalInput,
-  SendTerminalInput,
-  TerminalChannelGrantedScope,
-  TerminalClearResult,
-  TerminalCompletionItem,
-  TerminalIdentityDoc,
-  TerminalLaunchDoc,
-  TerminalPreferencesDoc,
-  TerminalPreferencesSaveInput,
-  TerminalPublicPreset,
-  TerminalPresetModelsResult,
-  TerminalPresetsDoc,
-  TerminalProbeNodeResult,
-  TerminalPruneExitedResult,
-  TerminalReadResult,
-  TerminalRecentWorkspaceItem,
-  TerminalRecentWorkspaceSource,
-  TerminalRecentWorkspacesResult,
-  TerminalSessionsDoc,
-  TerminalSummaryDoc,
-  TerminalViewItem,
-  TerminalWaitResult,
-  TerminalWorkspaceFileItem,
-  WaitTerminalInput,
-} from './terminal/contracts.js'
 import { applyPreferencesSave, extractTerminalFolderName, filterTerminalsByScope, normalizePreferencesDoc, normalizeWorkspaceCwd, type TerminalScopeGuardContext } from './terminal/presets.js'
 import { streamTerminalPreview, TERMINAL_PREVIEW_ROUTE } from './terminal/preview-stream.js'
 import { TERMINAL_SHORTCUTS } from './terminal/shortcuts.js'
@@ -235,7 +207,7 @@ export function createHostTerminalPipeProvider(ctx: HelmxPluginContext): Termina
   }
 }
 
-function searchPriorityOf(item: TerminalViewItem): number {
+function searchPriorityOf(item: C.TerminalViewItem): number {
   if (item.agentSignal.kind === 'needs_attention') return 0
   if (item.unreadAttention) return 1
   if (item.processState === 'running' && item.agentSignal.kind === 'working') return 2
@@ -271,13 +243,13 @@ export function createTerminalPlugin(): PluginDefinition {
     clientEntries: [TERMINAL_PREVIEW_CLIENT],
     ...(assets.prebuiltClientDir === undefined ? { npmDependencies: buildSourceModeNpmDependencies() } : {}),
     definePlugin(ctx) {
-      const identityDoc = ctx.doc<TerminalIdentityDoc>(C.TERMINAL_IDENTITY_DOC, { ownerId: '', createdAt: 0 }, { public: false, durable: true })
-      const sessionsDoc = ctx.doc<TerminalSessionsDoc>(C.TERMINAL_SESSIONS_DOC, { items: [] }, { public: true, durable: true })
-      const presetsDoc = ctx.doc<TerminalPresetsDoc>(C.TERMINAL_PRESETS_DOC, { items: [] }, { public: true, durable: true })
-      const launchDoc = ctx.doc<TerminalLaunchDoc>(C.TERMINAL_LAUNCH_DOC, { sessions: {}, presets: {} }, { public: false, durable: true })
-      const summaryDoc = ctx.doc<TerminalSummaryDoc>(C.TERMINAL_SUMMARY_DOC, { attentionCount: 0, attentionTone: 'neutral', hasWorking: false, terminals: [] }, { public: true, durable: false })
-      const preferencesDoc = ctx.doc<TerminalPreferencesDoc>(C.TERMINAL_PREFERENCES_DOC, C.DEFAULT_TERMINAL_PREFERENCES_DOC, { public: true, durable: true })
-      let preferencesWriteTail: Promise<unknown> = Promise.resolve()
+      const identityDoc = ctx.doc<C.TerminalIdentityDoc>(C.TERMINAL_IDENTITY_DOC, { ownerId: '', createdAt: 0 }, { public: false, durable: true })
+      const sessionsDoc = ctx.doc<C.TerminalSessionsDoc>(C.TERMINAL_SESSIONS_DOC, { items: [] }, { public: true, durable: true })
+      const presetsDoc = ctx.doc<C.TerminalPresetsDoc>(C.TERMINAL_PRESETS_DOC, { items: [] }, { public: true, durable: true })
+      const launchDoc = ctx.doc<C.TerminalLaunchDoc>(C.TERMINAL_LAUNCH_DOC, { sessions: {}, presets: {} }, { public: false, durable: true })
+      const summaryDoc = ctx.doc<C.TerminalSummaryDoc>(C.TERMINAL_SUMMARY_DOC, { attentionCount: 0, attentionTone: 'neutral', hasWorking: false, terminals: [] }, { public: true, durable: false })
+      const preferencesDoc = ctx.doc<C.TerminalPreferencesDoc>(C.TERMINAL_PREFERENCES_DOC, C.DEFAULT_TERMINAL_PREFERENCES_DOC, { public: true, durable: true })
+      const preferencesWrites = createSerialQueue()
 
       const workspaceFileCache = createWorkspaceFileCache()
       const provider = createHostTerminalPipeProvider(ctx)
@@ -318,13 +290,6 @@ export function createTerminalPlugin(): PluginDefinition {
         return resolveScopeGuardForConversation(conv)
       }
 
-      const assertGlobalConfigWriteAllowed = async (context: PluginActionContext, actionName: string): Promise<void> => {
-        const scope = await resolveScopeGuard(context)
-        if (scope?.restricted === true) {
-          throw new HelmxError('path_outside_workspace', `path_outside_workspace: ${actionName} modifies global terminal configuration and is not allowed under Profile.restrictToCwd (conversation #${context.conversationId})`, 403, { conversationId: context.conversationId, action: actionName })
-        }
-      }
-
       const assertNodeOnlineForSession = (session: { id: string; nodeId: string }, reason: string): void => {
         const nodeInfo = provider.getNodeInfo(session.nodeId)
         if (!nodeInfo?.online || (session.nodeId !== 'local' && !ctx.host.nodeIpc.isOnline(session.nodeId))) {
@@ -333,7 +298,7 @@ export function createTerminalPlugin(): PluginDefinition {
       }
 
       // Interactive WebSocket Channel (`builtin:terminal` / `attach`)
-      ctx.channel<TerminalChannelGrantedScope>({
+      ctx.channel<C.TerminalChannelGrantedScope>({
         id: C.TERMINAL_CHANNEL_ID,
         authorizeTicket(rawScope) {
           if (rawScope === null || typeof rawScope !== 'object' || Array.isArray(rawScope)) {
@@ -393,7 +358,7 @@ export function createTerminalPlugin(): PluginDefinition {
         },
         async stop() {
           await manager.stop()
-          await preferencesWriteTail.catch(() => undefined)
+          await preferencesWrites.drain()
           await preferencesDoc.flush()
         },
         liveTasks: () => manager.liveTasks(),
@@ -401,26 +366,39 @@ export function createTerminalPlugin(): PluginDefinition {
         nodeBusyReason: (nodeId) => manager.nodeBusyReason(nodeId),
       })
 
-      // 21 Public Actions (`visibility: 'public'`, `exposeToPrompt: false`)
-      type ActionTuple<TIn, TOut> = [
+      // Schemas determine both sides of every handler. Global writes must check the
+      // caller's profile even though they have no individual terminal to scope.
+      const reg = <TIn, TOut>(
         id: string, cliSub: string, idempotent: boolean,
         description: string, cliDescription: string,
-        inputSchema: Record<string, unknown>, outputSchema: Record<string, unknown>,
-        handler: (input: TIn, scope: TerminalScopeGuardContext | undefined, context: PluginActionContext) => Promise<TOut> | TOut,
-        scoped?: boolean,
-      ]
-      const reg = <TIn, TOut>(...t: ActionTuple<TIn, TOut>): void => {
-        const [id, cliSub, idempotent, description, cliDescription, inputSchema, outputSchema, handler, scoped = true] = t
+        inputSchema: Schema<TIn>, outputSchema: Schema<TOut>,
+        handler: (input: NoInfer<TIn>, scope: TerminalScopeGuardContext | undefined, context: PluginActionContext) => Promise<NoInfer<TOut>> | NoInfer<TOut>,
+        access: 'session' | 'global-write' | 'unscoped' = 'session',
+      ): void => {
         ctx.action<TIn, TOut>({
           id, description, visibility: 'public', exposeToPrompt: false, idempotent, inputSchema, outputSchema,
           cli: { command: ['terminal', cliSub], description: cliDescription },
-          handler: scoped
-            ? async (input, context) => handler(input, await resolveScopeGuard(context), context)
-            : (input, context) => handler(input, undefined, context),
+          handler: access === 'unscoped'
+            ? (input, context) => handler(input, undefined, context)
+            : async (input, context) => {
+                const scope = await resolveScopeGuard(context)
+                if (access === 'global-write' && scope?.restricted === true) {
+                  throw new HelmxError(
+                    'path_outside_workspace',
+                    `path_outside_workspace: ${id} modifies global terminal configuration and is not allowed under Profile.restrictToCwd (conversation #${context.conversationId})`,
+                    403, { conversationId: context.conversationId, action: id },
+                  )
+                }
+                return handler(input, scope, context)
+              },
         })
       }
 
-      reg<{ nodeId?: string; conversationId?: number }, { items: TerminalViewItem[] }>(
+      const redactSignal = (signal: C.TerminalAgentSignal): C.TerminalAgentSignal =>
+        signal.summary === undefined ? { ...signal } : { ...signal, summary: ctx.host.redact(signal.summary) }
+      const workspaceLimit = (limit = 20) => Math.max(1, Math.min(50, Math.floor(Number.isFinite(limit) ? limit : 20)))
+
+      reg(
         'list', 'list', true,
         'List persistent terminals with live three-axis runtime status',
         'List persistent terminals with live runtime status',
@@ -431,20 +409,17 @@ export function createTerminalPlugin(): PluginDefinition {
             title: ctx.host.redact(item.title),
             ...(item.paneTitle !== undefined ? { paneTitle: ctx.host.redact(item.paneTitle) } : {}),
             ...(item.errorMessage !== undefined ? { errorMessage: ctx.host.redact(item.errorMessage) } : {}),
-            agentSignal: {
-              ...item.agentSignal,
-              ...(item.agentSignal.summary !== undefined ? { summary: ctx.host.redact(item.agentSignal.summary) } : {}),
-            },
+            agentSignal: redactSignal(item.agentSignal),
           })),
         }),
       )
 
-      reg<{ id?: string; all?: boolean }, { cleared: number }>(
+      reg(
         'mark_read', 'mark-read', true, 'Clear terminal unread badge', 'Clear unread attention indicator on one or all terminals',
         C.MARK_READ_INPUT_SCHEMA, C.MARK_READ_OUTPUT_SCHEMA, (input, scope) => manager.markRead(input, scope),
       )
 
-      reg<{ nodeId: string; refresh?: boolean }, TerminalProbeNodeResult>(
+      reg(
         'probe_node', 'probe', true,
         'Probe a compute node for terminal multiplexer capabilities (tmux on POSIX, psmux on Windows) and installed CLI presets',
         'Probe a compute node for terminal multiplexer capabilities and installed CLI presets',
@@ -457,7 +432,7 @@ export function createTerminalPlugin(): PluginDefinition {
         },
       )
 
-      reg<CreateTerminalInput, { item: TerminalViewItem; deduplicated: boolean }>(
+      reg(
         'create', 'create', false,
         'Create a persistent terminal on a local or remote compute node (tmux on POSIX, psmux on Windows)',
         'Create a persistent terminal on a local or remote compute node',
@@ -468,7 +443,7 @@ export function createTerminalPlugin(): PluginDefinition {
         ),
       )
 
-      reg<ReadTerminalInput, TerminalReadResult>(
+      reg(
         'read', 'read', true,
         'Read terminal scrollback with deterministic pagination, linear substring grep, and alternateScreen detection (live tmux when online, cached tail offline for plain tail reads)',
         'Read or search scrollback output from a persistent terminal',
@@ -479,7 +454,7 @@ export function createTerminalPlugin(): PluginDefinition {
         },
       )
 
-      reg<SendTerminalInput, { id: string; accepted: boolean; deduplicated: boolean; generation: number }>(
+      reg(
         'send', 'send', false,
         'Send literal text (with safe auto bracketed paste and submit delay), allowlisted named keys, or controlled multi-step sequences to a terminal',
         'Send literal text, allowlisted named keys, or multi-step input sequences to a persistent terminal',
@@ -487,7 +462,7 @@ export function createTerminalPlugin(): PluginDefinition {
         (input, scope, context) => manager.send(input, scope, context.signal),
       )
 
-      reg<WaitTerminalInput, TerminalWaitResult>(
+      reg(
         'wait', 'wait', true,
         'Wait for a terminal to match linear substring matchText or reach needs_attention, idle_hint, exited, or offline',
         'Wait until a persistent terminal matches output text, reaches a target state, or times out',
@@ -498,47 +473,44 @@ export function createTerminalPlugin(): PluginDefinition {
             ...res,
             ...(res.matchedLine !== undefined ? { matchedLine: ctx.host.redact(res.matchedLine) } : {}),
             ...(res.tail !== undefined ? { tail: ctx.host.redact(res.tail) } : {}),
-            agentSignal: {
-              ...res.agentSignal,
-              ...(res.agentSignal.summary !== undefined ? { summary: ctx.host.redact(res.agentSignal.summary) } : {}),
-            },
+            agentSignal: redactSignal(res.agentSignal),
           }
         },
       )
 
-      reg<{ id: string; expectedGeneration?: number }, { item: TerminalViewItem }>(
+      reg(
         'restart', 'restart', false, 'Restart a terminal pane and increment generation', 'Restart a persistent terminal and increment its generation counter',
         C.RESTART_INPUT_SCHEMA, C.RESTART_OUTPUT_SCHEMA, (input, scope) => manager.restart(input, scope),
       )
 
-      reg<{ id: string; title: string }, { item: TerminalViewItem }>(
+      reg(
         'rename', 'rename', false, 'Rename a terminal title', 'Update the display title of a persistent terminal',
         C.RENAME_INPUT_SCHEMA, C.RENAME_OUTPUT_SCHEMA, (input, scope) => manager.rename(input, scope),
       )
 
-      reg<{ id: string }, { id: string; closed: boolean; tombstoned: boolean }>(
+      reg(
         'close', 'close', false, 'Close a terminal and destroy its isolated tmux session', 'Close a persistent terminal and terminate its tmux session',
         C.CLOSE_INPUT_SCHEMA, C.CLOSE_OUTPUT_SCHEMA, (input, scope) => manager.close(input, scope),
       )
 
-      reg<Record<string, never>, { items: TerminalPublicPreset[] }>(
+      reg(
         'presets_list', 'presets', true, 'List built-in and custom terminal presets', 'List effective built-in and custom terminal presets',
-        C.PRESETS_LIST_INPUT_SCHEMA, C.PRESETS_LIST_OUTPUT_SCHEMA, () => manager.presetsList(), false,
+        C.PRESETS_LIST_INPUT_SCHEMA, C.PRESETS_LIST_OUTPUT_SCHEMA, () => manager.presetsList(), 'unscoped',
       )
 
-      reg<PresetSaveInput, { item: TerminalPublicPreset }>(
+      reg(
         'preset_save', 'preset-save', false, 'Save or override a declarative CLI terminal preset', 'Save or override a declarative terminal preset',
         C.PRESET_SAVE_INPUT_SCHEMA, C.PRESET_SAVE_OUTPUT_SCHEMA,
-        async (input, _scope, context) => { await assertGlobalConfigWriteAllowed(context, 'preset_save'); return manager.presetSave(input) }, false,
+        (input) => manager.presetSave(input), 'global-write',
       )
 
-      reg<{ id: string }, { id: string; deleted: boolean; resetToBuiltin: boolean }>(
+      reg(
         'preset_delete', 'preset-delete', false, 'Delete a custom preset or reset a built-in override', 'Delete a custom terminal preset or reset a built-in override',
         C.PRESET_DELETE_INPUT_SCHEMA, C.PRESET_DELETE_OUTPUT_SCHEMA,
-        async (input, _scope, context) => { await assertGlobalConfigWriteAllowed(context, 'preset_delete'); return manager.presetDelete(input) }, false,
+        (input) => manager.presetDelete(input), 'global-write',
       )
 
-      reg<{ query?: string; limit?: number; nodeId?: string; conversationId?: number }, { items: TerminalCompletionItem[] }>(
+      reg(
         'complete_terminals', 'complete', true,
         'List terminals for @ composer context reference completion',
         'List structured @ reference completion candidates for active terminals',
@@ -555,17 +527,17 @@ export function createTerminalPlugin(): PluginDefinition {
               reference: { ...item.reference, label: ctx.host.redact(item.reference.label), hint: ctx.host.redact(item.reference.hint) },
             })),
           }
-        }, false,
+        }, 'unscoped',
       )
 
-      reg<{ presetId: string; nodeId?: string; refresh?: boolean }, TerminalPresetModelsResult>(
+      reg(
         'preset_models', 'preset-models', true,
         'List static and live-probed CLI model options for a terminal preset',
         'List static and live-probed CLI models available for a terminal preset',
         C.PRESET_MODELS_INPUT_SCHEMA, C.PRESET_MODELS_OUTPUT_SCHEMA, (input, scope) => manager.presetModels(input, scope),
       )
 
-      reg<{ id: string; query?: string; limit?: number }, { items: TerminalWorkspaceFileItem[] }>(
+      reg(
         'list_workspace_files', 'workspace-files', true,
         'List workspace files in a terminal directory',
         'List workspace files in a persistent terminal working directory',
@@ -573,8 +545,7 @@ export function createTerminalPlugin(): PluginDefinition {
         async (input, scope, context) => {
           const session = manager.getOpenSession(input.id, scope)
           assertNodeOnlineForSession(session, 'cannot list workspace files')
-          const rawLimit = input.limit ?? 20
-          const limit = Math.max(1, Math.min(50, Math.floor(Number.isFinite(rawLimit) ? rawLimit : 20)))
+          const limit = workspaceLimit(input.limit)
           let files = workspaceFileCache.get(session.nodeId, session.cwd)
           if (files === undefined) {
             files = await scanWorkspaceFiles(
@@ -596,76 +567,67 @@ export function createTerminalPlugin(): PluginDefinition {
         },
       )
 
-      reg<Record<string, never>, TerminalPreferencesDoc>(
+      reg(
         'preferences_get', 'preferences', true,
         'Get terminal keybindings and mobile toolbar preferences',
         'Get server-synced terminal keybindings and mobile toolbar preferences',
-        C.PREFERENCES_GET_INPUT_SCHEMA, C.PREFERENCES_OUTPUT_SCHEMA, () => normalizePreferencesDoc(preferencesDoc.get()), false,
+        C.PREFERENCES_GET_INPUT_SCHEMA, C.PREFERENCES_OUTPUT_SCHEMA, () => normalizePreferencesDoc(preferencesDoc.get()), 'unscoped',
       )
 
-      reg<TerminalPreferencesSaveInput, TerminalPreferencesDoc>(
+      reg(
         'preferences_save', 'preferences-save', false,
         'Save terminal keybindings and mobile toolbar preferences',
         'Save server-synced terminal keybindings and mobile toolbar preferences',
         C.PREFERENCES_SAVE_INPUT_SCHEMA, C.PREFERENCES_OUTPUT_SCHEMA,
-        async (input, _scope, context) => {
-          await assertGlobalConfigWriteAllowed(context, 'preferences_save')
-          const run = preferencesWriteTail.then(async () => {
-            const next = applyPreferencesSave(preferencesDoc.get(), input, Date.now())
-            preferencesDoc.set(next)
-            await preferencesDoc.flush()
-            return normalizePreferencesDoc(next)
-          })
-          preferencesWriteTail = run.catch(() => undefined)
-          return run
-        }, false,
+        (input) => preferencesWrites.enqueue(async () => {
+          const next = applyPreferencesSave(preferencesDoc.get(), input, Date.now())
+          preferencesDoc.set(next)
+          await preferencesDoc.flush()
+          return normalizePreferencesDoc(next)
+        }), 'global-write',
       )
 
-      reg<{ id: string }, TerminalClearResult>(
+      reg(
         'clear', 'clear', false,
         'Clear terminal viewport and tmux scrollback history (redraws only when alternate screen is active)',
         'Clear screen and tmux scrollback history for a persistent terminal',
         C.CLEAR_INPUT_SCHEMA, C.CLEAR_OUTPUT_SCHEMA, (input, scope) => manager.clear(input, scope),
       )
 
-      reg<{ nodeId?: string; onlyClean?: boolean }, TerminalPruneExitedResult>(
+      reg(
         'prune_exited', 'prune-exited', false,
         'Close all exited persistent terminals (optionally filtered by nodeId or clean exitCode === 0)',
         'Close exited persistent terminals and destroy their isolated tmux sessions',
         C.PRUNE_EXITED_INPUT_SCHEMA, C.PRUNE_EXITED_OUTPUT_SCHEMA, (input, scope) => manager.pruneExited(input, scope),
       )
 
-      reg<DuplicateTerminalInput, { item: TerminalViewItem; deduplicated: boolean }>(
+      reg(
         'duplicate', 'duplicate', false,
         'Duplicate an existing open terminal in the same node and working directory, preserving its preset, model, and private launch configuration with a unique auto-generated title',
         'Duplicate an existing persistent terminal with the same node, directory, preset, and launch config',
         C.DUPLICATE_INPUT_SCHEMA, C.DUPLICATE_OUTPUT_SCHEMA, (input, scope, context) => manager.duplicate(input, scope, context.conversationId),
       )
 
-      reg<{ nodeId?: string; limit?: number }, TerminalRecentWorkspacesResult>(
+      reg(
         'recent_workspaces', 'workspaces', true,
         'List deduplicated workspace directories discovered from active terminals and agent profiles',
         'List recent workspace directories across active terminals and profiles',
         C.RECENT_WORKSPACES_INPUT_SCHEMA, C.RECENT_WORKSPACES_OUTPUT_SCHEMA,
         async (input, scope) => {
           const filterNode = input.nodeId?.trim() || undefined
-          const rawLimit = input.limit ?? 20
-          const limit = Math.max(1, Math.min(50, Math.floor(Number.isFinite(rawLimit) ? rawLimit : 20)))
-          const byKey = new Map<string, { id: string; nodeId: string; cwd: string; sources: Set<TerminalRecentWorkspaceSource>; lastUsedAt: number; activeTerminalCount: number }>()
-          const add = (rawNodeId: string | undefined, rawCwd: string | undefined, source: TerminalRecentWorkspaceSource, ts: number, isActive: boolean): void => {
+          const limit = workspaceLimit(input.limit)
+          const byKey = new Map<string, { id: string; nodeId: string; cwd: string; sources: Set<C.TerminalRecentWorkspaceSource>; lastUsedAt: number; activeTerminalCount: number }>()
+          const add = (rawNodeId: string | undefined, rawCwd: string | undefined, source: C.TerminalRecentWorkspaceSource, ts: number, isActive: boolean): void => {
             const nodeId = rawNodeId?.trim() || 'local'
             if (filterNode !== undefined && nodeId !== filterNode) return
             const cwd = normalizeWorkspaceCwd(rawCwd ?? '')
             if (cwd.length === 0) return
             const key = `${nodeId}\0${cwd}`
-            const ex = byKey.get(key)
-            if (ex) {
-              ex.sources.add(source)
-              if (ts > ex.lastUsedAt) ex.lastUsedAt = ts
-              if (isActive) ex.activeTerminalCount += 1
-            } else {
-              byKey.set(key, { id: key, nodeId, cwd, sources: new Set([source]), lastUsedAt: ts, activeTerminalCount: isActive ? 1 : 0 })
-            }
+            const entry = byKey.get(key) ?? { id: key, nodeId, cwd, sources: new Set<C.TerminalRecentWorkspaceSource>(), lastUsedAt: ts, activeTerminalCount: 0 }
+            entry.sources.add(source)
+            if (ts > entry.lastUsedAt) entry.lastUsedAt = ts
+            if (isActive) entry.activeTerminalCount += 1
+            byKey.set(key, entry)
           }
           for (const term of manager.list(filterNode !== undefined ? { nodeId: filterNode } : undefined, scope).items) {
             add(term.nodeId, term.cwd, 'terminal', Math.max(term.lastActivityAt ?? 0, term.createdAt), true)
@@ -674,7 +636,7 @@ export function createTerminalPlugin(): PluginDefinition {
           const scoped = filterTerminalsByScope(scope, Array.from(byKey.values())).sort(
             (a, b) => b.lastUsedAt - a.lastUsedAt || b.activeTerminalCount - a.activeTerminalCount || a.cwd.localeCompare(b.cwd),
           )
-          const items: TerminalRecentWorkspaceItem[] = scoped.slice(0, limit).map((e) => {
+          const items: C.TerminalRecentWorkspaceItem[] = scoped.slice(0, limit).map((e) => {
             const cwd = ctx.host.redact(e.cwd)
             return { nodeId: e.nodeId, cwd, folder: extractTerminalFolderName(cwd), sources: Array.from(e.sources), lastUsedAt: e.lastUsedAt, activeTerminalCount: e.activeTerminalCount }
           })
@@ -750,7 +712,7 @@ export function createTerminalPlugin(): PluginDefinition {
         },
       })
 
-      const toTerminalSearchItem = (item: TerminalViewItem, score: number): PluginSearchItem => {
+      const toTerminalSearchItem = (item: C.TerminalViewItem, score: number): PluginSearchItem => {
         const title = compactOneLine(ctx.host.redact(item.title)) ?? item.id
         const signalSummary = item.agentSignal.summary ? compactOneLine(ctx.host.redact(item.agentSignal.summary), 80) : undefined
         const subtitleParts = [item.nodeId, item.cwd, item.presetId, ...(signalSummary ? [signalSummary] : [])]
@@ -785,7 +747,7 @@ export function createTerminalPlugin(): PluginDefinition {
           const scope = await resolveSearchScope(input.surface?.conversationId ?? input.conversationId)
           if (signal.aborted) return []
           const activeNodeId = input.surface?.kind === 'nodes' ? input.surface.entityId : undefined
-          return rankSearchCandidates<TerminalViewItem, PluginSearchItem>({
+          return rankSearchCandidates<C.TerminalViewItem, PluginSearchItem>({
             query: input.query, limit: input.limit, signal, items: manager.list(undefined, scope).items,
             fields: (item) => ({
               primary: [compactOneLine(ctx.host.redact(item.title)), item.id],

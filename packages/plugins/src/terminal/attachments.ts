@@ -6,6 +6,7 @@ import { randomBytes } from 'node:crypto'
 import { mkdir, readdir, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import { HelmxError, type ScopedFsTarget, type ScopedNodeFs } from '@helmx/protocol'
+import { createKeyedQueue } from '../shared-helpers.js'
 import type { TerminalExecResult, TerminalNodeDescriptor } from './actor.js'
 import type { TerminalSession } from './contracts.js'
 
@@ -193,7 +194,7 @@ export class TerminalAttachmentStore {
   readonly #maxBytes: number
   readonly #remoteCacheRoots = new Map<string, string>()
   readonly #trackedLocations = new Map<string, TrackedAttachmentLocation[]>()
-  readonly #sessionLocks = new Map<string, Promise<void>>()
+  readonly #sessionLocks = createKeyedQueue()
 
   constructor(deps: TerminalAttachmentStoreDeps) {
     this.#deps = deps
@@ -213,7 +214,7 @@ export class TerminalAttachmentStore {
     }
     if (bytes.byteLength > this.#maxBytes) throw attachmentTooLargeError(this.#maxBytes, { size: bytes.byteLength })
 
-    return this.#withSessionLock(session.id, async () => {
+    return this.#sessionLocks.enqueue(session.id, async () => {
       if (signal?.aborted) throw new HelmxError('aborted', 'Attachment upload aborted', 499)
       assertSessionStillOpen?.()
       const nodeInfo = this.#deps.getNodeInfo(session.nodeId)
@@ -250,7 +251,7 @@ export class TerminalAttachmentStore {
 
   async cleanupSessions(sessions: ReadonlyArray<TerminalSession>): Promise<void> {
     for (const session of sessions) {
-      await this.#withSessionLock(session.id, async () => {
+      await this.#sessionLocks.enqueue(session.id, async () => {
         let safeId: string
         try { safeId = sanitizeTerminalDirSegment(session.id) } catch { return }
         if (session.nodeId === 'local') await rm(join(this.localCacheRoot, safeId), { recursive: true, force: true }).catch(() => undefined)
@@ -270,18 +271,6 @@ export class TerminalAttachmentStore {
       if (entry.isDirectory() && SAFE_DIR_SEGMENT_RE.test(entry.name) && !activeSessionIds.has(entry.name)) {
         await rm(join(this.localCacheRoot, entry.name), { recursive: true, force: true }).catch(() => undefined)
       }
-    }
-  }
-
-  async #withSessionLock<T>(sessionId: string, fn: () => Promise<T>): Promise<T> {
-    const prev = this.#sessionLocks.get(sessionId) ?? Promise.resolve()
-    let release!: () => void
-    const gate = new Promise<void>((r) => { release = r })
-    const tail = prev.then(() => gate)
-    this.#sessionLocks.set(sessionId, tail)
-    try { await prev; return await fn() } finally {
-      release()
-      if (this.#sessionLocks.get(sessionId) === tail) this.#sessionLocks.delete(sessionId)
     }
   }
 

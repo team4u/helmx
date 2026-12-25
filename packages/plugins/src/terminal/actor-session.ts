@@ -5,7 +5,7 @@
  * and event-driven screen/process-tree inspection.
  */
 import { randomUUID } from 'node:crypto'
-import { pickDefinedFields, HelmxError } from '@helmx/protocol'
+import { HelmxError } from '@helmx/protocol'
 import { errorMessageOf } from '../shared-helpers.js'
 import {
   BG_PROCESS_PROBE_TIMEOUT_MS,
@@ -62,6 +62,7 @@ import {
   clampRows,
   parseHydrationQueryOutput,
   parseSubscriptionMetadata,
+  type PaneSubscriptionMetadata,
   wrapBracketedPaste,
 } from './tmux-commands.js'
 import { TmuxControlParser, type TmuxCommandResult } from './tmux-protocol.js'
@@ -128,15 +129,7 @@ interface ClientAttachment {
   rehydrateTimer?: ReturnType<typeof setTimeout>
 }
 
-export interface TerminalActorOptions {
-  session: TerminalSession
-  preset: TerminalPreset | undefined
-  launch?: TerminalLaunchConfig
-  capabilities: NodeTmuxCapabilities
-  adapter?: MultiplexerAdapter
-  runtimeContext?: NodeTerminalRuntimeContext
-  runtimeContextStale?: boolean
-  provider: TerminalPipeProvider
+export interface TerminalActorTiming {
   debounceMs?: number
   pendingIdleMs?: number
   sendGraceMs?: number
@@ -145,9 +138,31 @@ export interface TerminalActorOptions {
   bgProcessWatchIntervalMs?: number
   controlCommandTimeoutMs?: number
   reconnectBackoffMs?: readonly number[]
+  timers?: Partial<StateMachineTimers>
+}
+
+interface ActorInput {
+  text?: string | Uint8Array
+  enter?: boolean
+  keys?: readonly string[]
+  bracketedPaste?: TerminalBracketedPasteMode
+  enterDelayMs?: number
+  steps?: readonly TerminalSendStep[]
+  humanInteraction?: boolean
+  signal?: AbortSignal
+}
+
+export interface TerminalActorOptions extends TerminalActorTiming {
+  session: TerminalSession
+  preset: TerminalPreset | undefined
+  launch?: TerminalLaunchConfig
+  capabilities: NodeTmuxCapabilities
+  adapter?: MultiplexerAdapter
+  runtimeContext?: NodeTerminalRuntimeContext
+  runtimeContextStale?: boolean
+  provider: TerminalPipeProvider
   psmuxNamedKeySettleMs?: number
   ensureRuntimeContext?: () => Promise<{ capabilities?: NodeTmuxCapabilities; runtimeContext: NodeTerminalRuntimeContext; adapter: MultiplexerAdapter } | undefined>
-  timers?: Partial<StateMachineTimers>
   resolveForegroundPresetPolicy?: (command: string) => TerminalPresetPolicy | null
   onStateChange: (actor: TerminalActor, discreteChanged: boolean) => void
   onClientCountChange: (actor: TerminalActor) => void
@@ -316,13 +331,12 @@ export class TerminalActor {
   }
 
   getDetailedRuntime(): TerminalDetailedRuntime {
-    const s = this.#stateMachine.snapshot
     return {
-      id: this.#session.id, processState: s.processState, agentSignal: s.agentSignal,
-      unreadAttention: s.unreadAttention, attachedClients: this.#clients.size,
-      ...pickDefinedFields(s, 'foregroundCommand', 'activeProcess', 'paneTitle'),
-      cols: this.#cols, rows: this.#rows,
-      ...pickDefinedFields(s, 'exitCode', 'lastActivityAt', 'errorMessage'),
+      id: this.#session.id,
+      ...this.#stateMachine.snapshot,
+      attachedClients: this.#clients.size,
+      cols: this.#cols,
+      rows: this.#rows,
     }
   }
 
@@ -412,11 +426,7 @@ export class TerminalActor {
       onSubscriptionChanged: (ev) => {
         if (ev.name !== SUBSCRIPTION_NAME) return
         const parsed = parseSubscriptionMetadata(ev.value)
-        if (!parsed) return
-        const prevFg = this.#stateMachine.snapshot.foregroundCommand
-        if (parsed.foregroundCommand !== prevFg) this.#syncRuntimePresetPolicy(parsed.foregroundCommand)
-        this.#stateMachine.onTmuxMetadata(parsed)
-        if (parsed.foregroundCommand !== prevFg) this.#handleForegroundTransition(parsed.foregroundCommand)
+        if (parsed) this.#updateForeground(parsed, true)
       },
       onPause: (paneId) => { void this.#sendControlCommand(buildControlContinuePaneCommand(paneId)).catch(() => undefined) },
       onExit: () => undefined,
@@ -441,10 +451,7 @@ export class TerminalActor {
       this.#rehydrateAllClients()
     } catch (err) {
       if (this.#pipe === pipe) {
-        this.#pipe = undefined; this.#parser = undefined
-        parser.failPendingCommands(err instanceof Error ? err : new HelmxError('node_pipe_closed', String(err), 503))
-        this.#releaseControlEpoch()
-        try { pipe.close() } catch { /* best effort */ }
+        this.#releasePipe(err instanceof Error ? err : new HelmxError('node_pipe_closed', String(err), 503), true)
       }
       if (!this.#disposed && this.#session.desiredState !== 'closing' && isRetryableAttachError(err) && this.#provider.getNodeInfo(this.#session.nodeId)?.online) {
         this.#scheduleReconnect()
@@ -453,12 +460,23 @@ export class TerminalActor {
     }
   }
 
+  #releasePipe(error: Error, close: boolean): void {
+    const pipe = this.#pipe
+    const parser = this.#parser
+    this.#pipe = undefined
+    this.#parser = undefined
+    parser?.failPendingCommands(error)
+    this.#namedKeySettleWait = undefined
+    this.#controlEpoch.abort()
+    this.#controlEpoch = new AbortController()
+    if (close) {
+      try { pipe?.close() } catch { /* best effort */ }
+    }
+  }
+
   #handlePipeDisconnected(pipe: TerminalPipeHandle, isTransportDrop: boolean): void {
     if (this.#pipe !== pipe) return
-    this.#pipe = undefined
-    const parser = this.#parser; this.#parser = undefined
-    parser?.failPendingCommands(new HelmxError('node_pipe_closed', 'tmux control pipe disconnected', 503))
-    this.#releaseControlEpoch()
+    this.#releasePipe(new HelmxError('node_pipe_closed', 'tmux control pipe disconnected', 503), false)
     if (this.#disposed || this.#session.desiredState === 'closing') return
     const online = this.#provider.getNodeInfo(this.#session.nodeId)?.online === true
     if (!online || isTransportDrop) {
@@ -482,11 +500,7 @@ export class TerminalActor {
   detach(): void {
     this.#clearTimer('reconnect'); this.#clearTimer('resize'); this.#clearInspectTimers()
     this.#runtimeProbeSeq += 1
-    const pipe = this.#pipe, parser = this.#parser
-    this.#pipe = undefined; this.#parser = undefined
-    parser?.failPendingCommands(new HelmxError('terminal_detached', 'Terminal actor detached', 409))
-    this.#releaseControlEpoch()
-    try { pipe?.close() } catch { /* best effort */ }
+    this.#releasePipe(new HelmxError('terminal_detached', 'Terminal actor detached', 409), true)
   }
 
   dispose(wsCloseCode = 4009, wsCloseReason = 'plugin_stopped'): void {
@@ -546,19 +560,30 @@ export class TerminalActor {
     client.hydration = undefined
   }
 
-  async refreshMetadata(): Promise<void> {
-    if (!this.#pipe) return
-    const res = await this.#sendControlCommand(this.#adapter.buildControlHydrationQueryCommand(this.#paneTarget()))
-    const meta = parseHydrationQueryOutput(res.lines[0] ?? '')
+  #applyPaneGeometry(result: TmuxCommandResult) {
+    const meta = parseHydrationQueryOutput(result.lines[0] ?? '')
     if (!meta) return
     if (meta.paneId) this.#paneId = meta.paneId
     if (meta.panePid !== undefined) this.#setPanePid(meta.panePid)
-    this.#alternateOn = meta.alternateOn; this.#cols = meta.cols; this.#rows = meta.rows
-    const prevFg = this.#stateMachine.snapshot.foregroundCommand
-    if (meta.foregroundCommand !== prevFg) this.#syncRuntimePresetPolicy(meta.foregroundCommand)
-    this.#stateMachine.onTmuxMetadata({ foregroundCommand: meta.foregroundCommand, paneTitle: meta.paneTitle, paneDead: meta.paneDead, exitCode: meta.exitCode, hookStateRaw: meta.hookStateRaw })
+    this.#alternateOn = meta.alternateOn
+    this.#cols = meta.cols
+    this.#rows = meta.rows
+    return meta
+  }
+
+  #updateForeground(meta: PaneSubscriptionMetadata, inspect: boolean): void {
+    const changed = meta.foregroundCommand !== this.#stateMachine.snapshot.foregroundCommand
+    if (changed) this.#syncRuntimePresetPolicy(meta.foregroundCommand)
+    this.#stateMachine.onTmuxMetadata(meta)
+    if (changed && inspect) this.#handleForegroundTransition(meta.foregroundCommand)
+  }
+
+  async refreshMetadata(): Promise<void> {
+    if (!this.#pipe) return
+    const meta = this.#applyPaneGeometry(await this.#sendControlCommand(this.#adapter.buildControlHydrationQueryCommand(this.#paneTarget())))
+    if (!meta) return
+    this.#updateForeground(meta, !meta.paneDead)
     if (!meta.paneDead) {
-      if (meta.foregroundCommand !== prevFg) this.#handleForegroundTransition(meta.foregroundCommand)
       if (this.#stateMachine.isHeuristicAgentActive()) await this.#inspectScreen().catch(() => undefined)
       else if (this.#pendingShellBgCheck) {
         this.#pendingShellBgCheck = false
@@ -600,36 +625,28 @@ export class TerminalActor {
     if (this.#provider.getNodeInfo(this.#session.nodeId)?.online && this.#pipe !== undefined) {
       const target = this.#paneTarget()
       try {
-        const meta = parseHydrationQueryOutput((await this.#sendControlCommand(this.#adapter.buildControlHydrationQueryCommand(target))).lines[0] ?? '')
-        if (meta) {
-          if (meta.paneId) this.#paneId = meta.paneId
-          if (meta.panePid !== undefined) this.#setPanePid(meta.panePid)
-          this.#alternateOn = meta.alternateOn; this.#cols = meta.cols; this.#rows = meta.rows
-        }
+        this.#applyPaneGeometry(await this.#sendControlCommand(this.#adapter.buildControlHydrationQueryCommand(target)))
         const allLines = [...(await this.#sendControlCommand(this.#adapter.buildControlCapturePaneCommand(target, { ansi, startLine: '-', endLine: '-' }))).lines]
         while (allLines.length > 0 && allLines[allLines.length - 1] === '') allLines.pop()
         if (grep === undefined) return paginateLive(allLines)
 
         const needle = caseSensitive ? grep : grep.toLowerCase()
-        const matched: number[] = []
-        for (let i = 0; i < allLines.length; i += 1) {
-          const src = ansi ? stripAnsiAndControl(allLines[i]!, false) : allLines[i]!
-          const b = src.length > MAX_LINE_SCAN_CHARS ? src.slice(0, MAX_LINE_SCAN_CHARS) : src
-          if ((caseSensitive ? b : b.toLowerCase()).includes(needle)) matched.push(i)
-        }
-        const intervals: Array<[number, number]> = []
-        for (const idx of matched) {
-          const lo = Math.max(0, idx - contextLines), hi = Math.min(allLines.length - 1, idx + contextLines)
-          const prev = intervals[intervals.length - 1]
-          if (prev && lo <= prev[1] + 1) prev[1] = Math.max(prev[1], hi)
-          else intervals.push([lo, hi])
-        }
         const excerpt: string[] = []
-        intervals.forEach(([lo, hi], h) => {
-          if (h > 0) excerpt.push('---')
-          for (let i = lo; i <= hi; i += 1) excerpt.push(`L${i + 1}: ${allLines[i]!}`)
-        })
-        return paginateLive(excerpt, matched.length)
+        let matches = 0
+        let nextLine = 0
+        for (const [index, line] of allLines.entries()) {
+          const text = (ansi ? stripAnsiAndControl(line, false) : line).slice(0, MAX_LINE_SCAN_CHARS)
+          if (!(caseSensitive ? text : text.toLowerCase()).includes(needle)) continue
+          const start = Math.max(0, index - contextLines)
+          if (matches && start > nextLine) excerpt.push('---')
+          matches += 1
+          nextLine = Math.max(start, nextLine)
+          while (nextLine <= index + contextLines && nextLine < allLines.length) {
+            excerpt.push(`L${nextLine + 1}: ${allLines[nextLine]}`)
+            nextLine += 1
+          }
+        }
+        return paginateLive(excerpt, matches)
       } catch {
         if (hasHistoryQuery) throw new HelmxError('node_offline', `Terminal '${this.#session.id}' lost live tmux connection; history pagination and grep require an online attached terminal`, 409, { id: this.#session.id, nodeId: this.#session.nodeId })
       }
@@ -643,10 +660,7 @@ export class TerminalActor {
     }
   }
 
-  async sendInput(input: {
-    text?: string | Uint8Array; enter?: boolean; keys?: readonly string[]; bracketedPaste?: TerminalBracketedPasteMode
-    enterDelayMs?: number; steps?: readonly TerminalSendStep[]; humanInteraction?: boolean; signal?: AbortSignal
-  }): Promise<void> {
+  async sendInput(input: ActorInput): Promise<void> {
     if (this.#pendingInputs >= MAX_PENDING_TERMINAL_INPUTS) {
       throw new HelmxError('terminal_input_queue_full', `Terminal '${this.#session.id}' input queue is full`, 429, { id: this.#session.id, maxPendingInputs: MAX_PENDING_TERMINAL_INPUTS })
     }
@@ -671,10 +685,7 @@ export class TerminalActor {
     return { commands: this.#adapter.buildControlSendLiteralCommands(target, bytes, this.#capabilities.supportsSendKeysHexUtf8), usedBracketedPaste, interrupt: false }
   }
 
-  async #sendInputNow(input: {
-    text?: string | Uint8Array; enter?: boolean; keys?: readonly string[]; bracketedPaste?: TerminalBracketedPasteMode
-    enterDelayMs?: number; steps?: readonly TerminalSendStep[]; humanInteraction?: boolean; signal?: AbortSignal
-  }): Promise<void> {
+  async #sendInputNow(input: ActorInput): Promise<void> {
     const linked = linkAbortSignals([input.signal, this.#disposeController.signal])
     const assertLive = () => { if (linked.signal.aborted || this.#disposed) throw new HelmxError('aborted', 'Terminal send aborted', 499) }
     const sleepOrAbort = async (ms: number) => {
@@ -835,14 +846,12 @@ export class TerminalActor {
         }
         const metaRes = await this.#sendControlCommand(this.#adapter.buildControlHydrationQueryCommand(target))
         if (!isCurrent()) return
-        const meta = parseHydrationQueryOutput(metaRes.lines[0] ?? '')
-        if (meta?.paneId) this.#paneId = meta.paneId
-        if (meta?.panePid !== undefined) this.#setPanePid(meta.panePid)
-        const alternateOn = meta?.alternateOn ?? false
-        const cols = meta?.cols ?? this.#cols, rows = meta?.rows ?? this.#rows
+        const meta = this.#applyPaneGeometry(metaRes)
+        if (!meta) this.#alternateOn = false
+        const alternateOn = this.#alternateOn
+        const cols = this.#cols, rows = this.#rows
         const cursorX = meta?.cursorX ?? 0, cursorY = meta?.cursorY ?? 0, cursorVisible = meta?.cursorVisible ?? true
-        this.#alternateOn = alternateOn; this.#cols = cols; this.#rows = rows
-        if (meta) this.#stateMachine.onTmuxMetadata({ foregroundCommand: meta.foregroundCommand, paneTitle: meta.paneTitle, paneDead: meta.paneDead, exitCode: meta.exitCode, hookStateRaw: meta.hookStateRaw })
+        if (meta) this.#stateMachine.onTmuxMetadata(meta)
 
         let snapshotSeq = this.#seq
         const capRes = await this.#sendControlCommand(
@@ -942,8 +951,6 @@ export class TerminalActor {
     if (elapsed !== undefined && this.#namedKeySettleWait === pending) this.#namedKeySettleWait = undefined
     if (callerSignal.aborted || this.#disposed) throw new HelmxError('aborted', 'Terminal send aborted', 499)
   }
-
-  #releaseControlEpoch(): void { this.#namedKeySettleWait = undefined; this.#controlEpoch.abort(); this.#controlEpoch = new AbortController() }
 
   #sendControlCommand(commandLine: string, onSettledSync?: () => void): Promise<TmuxCommandResult> {
     const pipe = this.#pipe, parser = this.#parser

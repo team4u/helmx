@@ -250,26 +250,15 @@ export function settleAcpUsage(raw: unknown): AcpUsage | undefined {
   const cacheWriteTokens = readInt('cacheWriteTokens', 'cachedWriteTokens', 'cache_write_tokens', 'cache_creation_input_tokens')
   const thoughtTokens = readInt('thoughtTokens', 'thought_tokens', 'reasoningTokens', 'reasoning_tokens')
 
-  if (
-    inputTokens === undefined &&
-    outputTokens === undefined &&
-    cacheReadTokens === undefined &&
-    cacheWriteTokens === undefined &&
-    thoughtTokens === undefined
-  ) {
-    return undefined
-  }
-  const safeInput = inputTokens ?? 0
-  const safeOutput = outputTokens ?? 0
-  const safeCacheRead = cacheReadTokens ?? 0
-  const safeCacheWrite = cacheWriteTokens ?? 0
+  const counts = [inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens]
+  if (thoughtTokens === undefined && counts.every((count) => count === undefined)) return undefined
   return {
-    inputTokens: safeInput,
-    outputTokens: safeOutput,
-    ...(cacheReadTokens !== undefined ? { cacheReadTokens: safeCacheRead } : {}),
-    ...(cacheWriteTokens !== undefined ? { cacheWriteTokens: safeCacheWrite } : {}),
+    inputTokens: inputTokens ?? 0,
+    outputTokens: outputTokens ?? 0,
+    ...(cacheReadTokens !== undefined ? { cacheReadTokens } : {}),
+    ...(cacheWriteTokens !== undefined ? { cacheWriteTokens } : {}),
     ...(thoughtTokens !== undefined ? { thoughtTokens } : {}),
-    totalTokens: safeInput + safeCacheRead + safeCacheWrite + safeOutput,
+    totalTokens: (inputTokens ?? 0) + (cacheReadTokens ?? 0) + (cacheWriteTokens ?? 0) + (outputTokens ?? 0),
   }
 }
 
@@ -324,53 +313,27 @@ function parseRawModelArray(
   if (!Array.isArray(rawList)) return { models: [], explicitThinkingModelIds }
   const models: AcpModelOption[] = []
 
-  for (const item of rawList) {
-    if (typeof item === 'string') {
-      const id = item.trim()
-      if (id === '') continue
-      const inline = extractInlineModelEffort(id) !== undefined
-      models.push({
-        id,
-        ...(!inline && sharedThinking?.optionId ? { thinkingOptionId: sharedThinking.optionId } : {}),
-        ...(!inline && sharedThinking?.values?.length ? { supportedThinkingValues: [...sharedThinking.values] } : {}),
-      })
-      continue
-    }
+  for (const raw of rawList) {
+    const item = typeof raw === 'string' ? { id: raw } : raw
     if (!isJsonObject(item)) continue
     const id = readTrimmed(item, ['modelId', 'id', 'value'])
     if (!id) continue
-    const inline = extractInlineModelEffort(id) !== undefined
     const meta = isJsonObject(item['_meta']) ? item['_meta'] : undefined
-    const displayName = readTrimmed(item, ['name', 'displayName', 'label'])
-    let contextWindow: number | undefined
+    const model: AcpModelOption = { id, displayName: readTrimmed(item, ['name', 'displayName', 'label']) }
     for (const src of [item, meta]) {
-      for (const k of CONTEXT_WINDOW_KEYS) contextWindow ??= asPositiveInt(src?.[k])
+      for (const key of CONTEXT_WINDOW_KEYS) model.contextWindow ??= asPositiveInt(src?.[key])
     }
-    const perModelThinking = readTrimmedArray(item, THINKING_VALUE_KEYS) ?? readTrimmedArray(meta, THINKING_VALUE_KEYS)
-    if (!inline && perModelThinking !== undefined) explicitThinkingModelIds.add(id)
-
-    const supportedThinkingValues = inline
-      ? undefined
-      : perModelThinking !== undefined
-        ? perModelThinking.length > 0 ? perModelThinking : undefined
-        : sharedThinking?.values
-    const hasThinking = Boolean(supportedThinkingValues?.length)
-    const thinkingOptionId =
-      inline || (perModelThinking !== undefined && perModelThinking.length === 0)
-        ? undefined
-        : readTrimmed(item, ['thinkingOptionId']) ?? readTrimmed(meta, ['thinkingOptionId']) ?? sharedThinking?.optionId
-    const defaultEffort = hasThinking
-      ? (readTrimmed(item, DEFAULT_EFFORT_KEYS) ?? readTrimmed(meta, DEFAULT_EFFORT_KEYS))?.toLowerCase()
-      : undefined
-
-    models.push({
-      id,
-      ...(displayName !== undefined ? { displayName } : {}),
-      ...(thinkingOptionId !== undefined ? { thinkingOptionId } : {}),
-      ...(hasThinking ? { supportedThinkingValues: [...supportedThinkingValues!] } : {}),
-      ...(defaultEffort !== undefined ? { defaultEffort } : {}),
-      ...(contextWindow !== undefined ? { contextWindow } : {}),
-    })
+    if (!extractInlineModelEffort(id)) {
+      // An explicit empty list opts out of the session's shared thinking levels.
+      const local = readTrimmedArray(item, THINKING_VALUE_KEYS) ?? readTrimmedArray(meta, THINKING_VALUE_KEYS)
+      if (local) explicitThinkingModelIds.add(id)
+      if (local?.length !== 0) {
+        model.thinkingOptionId = readTrimmed(item, ['thinkingOptionId']) ?? readTrimmed(meta, ['thinkingOptionId']) ?? sharedThinking?.optionId
+        model.supportedThinkingValues = local ?? sharedThinking?.values
+        model.defaultEffort = readTrimmed(item, DEFAULT_EFFORT_KEYS) ?? readTrimmed(meta, DEFAULT_EFFORT_KEYS)
+      }
+    }
+    models.push(model)
   }
   return { models: sanitizeModelOptions(models), explicitThinkingModelIds }
 }
@@ -420,45 +383,18 @@ export function extractConfigOptionsState(raw: unknown): AcpConfigOptionsState |
   return state
 }
 
-function parseConfigOptions(rawOptions: unknown) {
-  if (!Array.isArray(rawOptions)) {
-    return { models: [] as AcpModelOption[], explicitThinkingModelIds: new Set<string>(), hasConfigOptions: false }
+function parseConfigOptions(raw: unknown) {
+  const options = Array.isArray(raw) ? raw : []
+  const state = Array.isArray(raw) ? extractConfigOptionsState(raw) : undefined
+  const model = options.findLast((opt): opt is Record<string, unknown> => isJsonObject(opt) && (opt['category'] === 'model' || opt['id'] === 'model'))
+  const shared = { optionId: state?.thinkingConfigOptionId, values: state?.thinkingValues }
+  const parsed = parseRawModelArray(flattenConfigSelectOptions(model?.options), shared)
+  const current = parsed.models.find((m) => m.id === state?.currentModelId)
+  const effort = state?.currentThinkingValue?.trim().toLowerCase()
+  if (current && effort && !isLockedInlineEffortModel(current) && current.supportedThinkingValues?.some((v) => v.toLowerCase() === effort)) {
+    current.defaultEffort ??= effort
   }
-  const state = extractConfigOptionsState(rawOptions)
-  let rawModelItems: unknown[] = []
-  for (const opt of rawOptions) {
-    if (isJsonObject(opt) && (opt['category'] === 'model' || opt['id'] === 'model')) {
-      rawModelItems = flattenConfigSelectOptions(opt['options'])
-    }
-  }
-
-  const parsed = parseRawModelArray(rawModelItems, {
-    ...(state?.thinkingConfigOptionId ? { optionId: state.thinkingConfigOptionId } : {}),
-    ...(state?.thinkingValues ? { values: state.thinkingValues } : {}),
-  })
-  const curThinking = state?.currentThinkingValue?.trim().toLowerCase()
-  const models =
-    state?.currentModelId && curThinking
-      ? parsed.models.map((m) =>
-          m.id === state.currentModelId &&
-          !isLockedInlineEffortModel(m) &&
-          m.defaultEffort === undefined &&
-          m.supportedThinkingValues?.some((v) => v.trim().toLowerCase() === curThinking)
-            ? { ...m, defaultEffort: curThinking }
-            : m,
-        )
-      : parsed.models
-
-  return {
-    models,
-    explicitThinkingModelIds: parsed.explicitThinkingModelIds,
-    ...(state !== undefined ? { state } : {}),
-    hasConfigOptions: rawOptions.length > 0,
-    ...(state?.currentModelId ? { currentModelId: state.currentModelId } : {}),
-    ...(state?.modelConfigOptionId ? { modelConfigOptionId: state.modelConfigOptionId } : {}),
-    ...(state?.thinkingConfigOptionId ? { thinkingConfigOptionId: state.thinkingConfigOptionId } : {}),
-    ...(state?.thinkingValues ? { thinkingValues: state.thinkingValues } : {}),
-  }
+  return { ...parsed, state, shared, hasConfigOptions: options.length > 0 }
 }
 
 export function parseInitializeResult(raw: unknown): ParsedInitializeInfo {
@@ -468,8 +404,9 @@ export function parseInitializeResult(raw: unknown): ParsedInitializeInfo {
   const authMethods: Array<{ id: string; name?: string }> = []
   if (Array.isArray(obj['authMethods'])) {
     for (const m of obj['authMethods']) {
-      const id = isJsonObject(m) ? readTrimmed(m, ['id']) : undefined
-      if (id) authMethods.push({ id, ...(typeof (m as Record<string, unknown>)['name'] === 'string' ? { name: (m as Record<string, unknown>)['name'] as string } : {}) })
+      if (!isJsonObject(m)) continue
+      const id = readTrimmed(m, ['id'])
+      if (id) authMethods.push({ id, ...(typeof m['name'] === 'string' ? { name: m['name'] } : {}) })
     }
   }
 
@@ -501,22 +438,11 @@ export function parseInitializeResult(raw: unknown): ParsedInitializeInfo {
 function parseSessionModesState(rawModes: unknown): { availableModes?: AcpSessionModeOption[]; currentModeId?: string } {
   if (!isJsonObject(rawModes)) return {}
   const currentModeId = readTrimmed(rawModes, ['currentModeId'])
-  const rawList = Array.isArray(rawModes['availableModes'])
-    ? rawModes['availableModes']
-    : Array.isArray(rawModes['modes'])
-      ? rawModes['modes']
-      : []
+  const rawList = [rawModes['availableModes'], rawModes['modes']].find(Array.isArray) ?? []
   const seen = new Set<string>()
   const availableModes: AcpSessionModeOption[] = []
-  for (const item of rawList) {
-    if (typeof item === 'string') {
-      const id = item.trim()
-      if (id && !seen.has(id)) {
-        seen.add(id)
-        availableModes.push({ id })
-      }
-      continue
-    }
+  for (const raw of rawList) {
+    const item = typeof raw === 'string' ? { id: raw } : raw
     if (!isJsonObject(item)) continue
     const id = readTrimmed(item, ['id', 'modeId'])
     if (!id || seen.has(id)) continue
@@ -601,123 +527,70 @@ export function parseSessionOpenResult(
   const fromConfig = parseConfigOptions(obj['configOptions'])
   const modesState = parseSessionModesState(obj['modes'])
 
-  const sharedThinking = {
-    ...(fromConfig.thinkingConfigOptionId ? { optionId: fromConfig.thinkingConfigOptionId } : {}),
-    ...(fromConfig.thinkingValues ? { values: fromConfig.thinkingValues } : {}),
-  }
+  const { state, shared } = fromConfig
   const modelsFieldObj = isJsonObject(obj['models']) ? obj['models'] : undefined
   const modelsFieldCurrentId = readTrimmed(modelsFieldObj, ['currentModelId', 'currentModel'])
   const rawModelsSource = modelsFieldObj ? (modelsFieldObj['availableModels'] ?? modelsFieldObj['models']) : Array.isArray(obj['models']) ? obj['models'] : undefined
-  const parsedModelsField = parseRawModelArray(rawModelsSource, sharedThinking)
+  const parsedModelsField = parseRawModelArray(rawModelsSource, shared)
 
-  const explicitThinkingModelIds = new Set<string>(fromConfig.explicitThinkingModelIds)
-  let primaryModels: AcpModelOption[]
-  if (fromConfig.models.length > 0) {
-    const exactLegacyById = new Map<string, AcpModelOption>()
-    const suffixedContextBackfill = new Map<string, number>()
-    const configModelIds = new Set(fromConfig.models.map((m) => m.id))
+  // Config options define the selectable list. Legacy entries can fill metadata,
+  // but may not reintroduce models hidden by the active configuration.
+  const primary = fromConfig.models.length ? fromConfig : parsedModelsField
+  const { explicitThinkingModelIds } = primary
+  if (fromConfig.models.length) {
+    const byId = new Map(fromConfig.models.map((model) => [model.id, model]))
+    const backfill = new Map<string, number>()
     for (const legacy of parsedModelsField.models) {
-      if (configModelIds.has(legacy.id)) {
-        exactLegacyById.set(legacy.id, legacy)
-      } else {
-        const inline = extractInlineModelEffort(legacy.id)
-        if (inline && configModelIds.has(inline.baseId) && legacy.contextWindow !== undefined && !suffixedContextBackfill.has(inline.baseId)) {
-          suffixedContextBackfill.set(inline.baseId, legacy.contextWindow)
-        }
+      const model = byId.get(legacy.id)
+      if (!model) {
+        const base = extractInlineModelEffort(legacy.id)?.baseId
+        if (base && legacy.contextWindow !== undefined && !backfill.has(base)) backfill.set(base, legacy.contextWindow)
+        continue
+      }
+      model.contextWindow ??= legacy.contextWindow
+      model.displayName ??= legacy.displayName
+      if (!isLockedInlineEffortModel(model) && !explicitThinkingModelIds.has(model.id) && parsedModelsField.explicitThinkingModelIds.has(model.id)) {
+        explicitThinkingModelIds.add(model.id)
+        model.thinkingOptionId = legacy.thinkingOptionId
+        model.supportedThinkingValues = legacy.supportedThinkingValues
+        model.defaultEffort = legacy.defaultEffort
       }
     }
-
-    primaryModels = fromConfig.models.map((m) => {
-      const exact = exactLegacyById.get(m.id)
-      const backfilledWindow = m.contextWindow ?? exact?.contextWindow ?? suffixedContextBackfill.get(m.id)
-      const backfilledName = m.displayName ?? exact?.displayName
-      const adoptLegacyExplicitThinking =
-        exact !== undefined &&
-        !isLockedInlineEffortModel(m) &&
-        !fromConfig.explicitThinkingModelIds.has(m.id) &&
-        parsedModelsField.explicitThinkingModelIds.has(m.id)
-      if (adoptLegacyExplicitThinking) explicitThinkingModelIds.add(m.id)
-
-      const next: AcpModelOption = {
-        ...m,
-        ...(backfilledName !== undefined ? { displayName: backfilledName } : {}),
-        ...(backfilledWindow !== undefined ? { contextWindow: backfilledWindow } : {}),
-      }
-      if (adoptLegacyExplicitThinking) {
-        delete next.thinkingOptionId
-        delete next.supportedThinkingValues
-        delete next.defaultEffort
-        if (exact.supportedThinkingValues?.length) {
-          next.supportedThinkingValues = [...exact.supportedThinkingValues]
-          if (exact.thinkingOptionId !== undefined) next.thinkingOptionId = exact.thinkingOptionId
-          if (exact.defaultEffort !== undefined) next.defaultEffort = exact.defaultEffort
-        }
-      }
-      return next
-    })
-  } else {
-    primaryModels = parsedModelsField.models
-    for (const id of parsedModelsField.explicitThinkingModelIds) explicitThinkingModelIds.add(id)
+    for (const model of fromConfig.models) model.contextWindow ??= backfill.get(model.id)
   }
-
-  const merged = mergeModelOptions(
-    primaryModels,
-    fallbackModels,
-    fromConfig.thinkingConfigOptionId,
-    fromConfig.thinkingValues,
-    explicitThinkingModelIds,
-  )
-  const currentModelId = fromConfig.currentModelId ?? modelsFieldCurrentId
+  const merged = mergeModelOptions(primary.models.length ? primary.models : fallbackModels, shared, explicitThinkingModelIds)
+  const currentModelId = state?.currentModelId ?? modelsFieldCurrentId
 
   return {
     sessionId,
     models: aggregateEffortModelFamilies(merged),
     ...(currentModelId ? { currentModelId } : {}),
-    ...(fromConfig.modelConfigOptionId ? { modelConfigOptionId: fromConfig.modelConfigOptionId } : {}),
-    ...(fromConfig.thinkingConfigOptionId ? { thinkingConfigOptionId: fromConfig.thinkingConfigOptionId } : {}),
-    ...(fromConfig.state !== undefined ? { configOptionsState: fromConfig.state } : {}),
+    ...(state?.modelConfigOptionId ? { modelConfigOptionId: state.modelConfigOptionId } : {}),
+    ...(state?.thinkingConfigOptionId ? { thinkingConfigOptionId: state.thinkingConfigOptionId } : {}),
+    ...(state !== undefined ? { configOptionsState: state } : {}),
     ...(fromConfig.hasConfigOptions ? { hasConfigOptions: true } : {}),
     ...(explicitThinkingModelIds.size > 0 ? { explicitThinkingModelIds: [...explicitThinkingModelIds] } : {}),
-    ...(modesState.availableModes !== undefined ? { availableModes: modesState.availableModes } : {}),
-    ...(modesState.currentModeId !== undefined ? { currentModeId: modesState.currentModeId } : {}),
+    ...modesState,
   }
 }
 
 function mergeModelOptions(
-  primary: readonly AcpModelOption[],
-  fallback: readonly AcpModelOption[],
-  sharedThinkingOptionId?: string,
-  sharedThinkingValues?: string[],
-  explicitThinkingModelIds?: ReadonlySet<string>,
+  models: readonly AcpModelOption[],
+  shared: { optionId?: string; values?: string[] },
+  explicitThinkingModelIds: ReadonlySet<string>,
 ): AcpModelOption[] {
   const byId = new Map<string, AcpModelOption>()
-  const ingest = (list: readonly AcpModelOption[]): void => {
-    for (const m of list) {
-      const allowShared = !isLockedInlineEffortModel(m) && explicitThinkingModelIds?.has(m.id) !== true
-      const existing = byId.get(m.id)
-      if (!existing) {
-        byId.set(m.id, {
-          ...m,
-          ...(allowShared && m.thinkingOptionId === undefined && sharedThinkingOptionId ? { thinkingOptionId: sharedThinkingOptionId } : {}),
-          ...(allowShared && m.supportedThinkingValues === undefined && sharedThinkingValues?.length
-            ? { supportedThinkingValues: [...sharedThinkingValues] }
-            : {}),
-        })
-      } else {
-        byId.set(m.id, {
-          ...existing,
-          ...(existing.displayName === undefined && m.displayName !== undefined ? { displayName: m.displayName } : {}),
-          ...(allowShared && existing.thinkingOptionId === undefined && m.thinkingOptionId !== undefined ? { thinkingOptionId: m.thinkingOptionId } : {}),
-          ...(allowShared && existing.supportedThinkingValues === undefined && m.supportedThinkingValues !== undefined
-            ? { supportedThinkingValues: [...m.supportedThinkingValues] }
-            : {}),
-          ...(existing.contextWindow === undefined && m.contextWindow !== undefined ? { contextWindow: m.contextWindow } : {}),
-        })
-      }
+  for (const model of models) {
+    const existing = byId.get(model.id)
+    const next = existing ?? { ...model }
+    next.displayName ??= model.displayName
+    next.contextWindow ??= model.contextWindow
+    if (!isLockedInlineEffortModel(model) && !explicitThinkingModelIds.has(model.id)) {
+      next.thinkingOptionId ??= existing ? model.thinkingOptionId : shared.optionId
+      next.supportedThinkingValues ??= existing ? model.supportedThinkingValues : shared.values
     }
+    byId.set(model.id, next)
   }
-  ingest(primary)
-  if (byId.size === 0) ingest(fallback)
   return sanitizeModelOptions([...byId.values()])
 }
 

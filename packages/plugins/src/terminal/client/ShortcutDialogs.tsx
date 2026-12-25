@@ -16,14 +16,14 @@ import { formatErrorMessage, type TerminalPreset } from './types.ts'
 import {
   cloneDefaultKeybindings, DEFAULT_MOBILE_TOOLBAR_IDS, MAX_KEYBINDING_STEPS, TERMINAL_INPUT_COPY,
   buildMacroStepsFromChord, buildMacroStepsFromCommand, clampDelayMs, collectConfiguredProcessScopes,
-  createKeybindingRunner, extractKeybindingSendBoxText, formatKeybindingStepsSummary, inferMacroEditorDraft,
+  extractKeybindingSendBoxText, formatKeybindingStepsSummary, inferMacroEditorDraft,
   keyboardEventToKeyStep, normalizeProcessScope, parseDesktopShortcutPinned, partitionKeybindingsByProcess,
   resolveShortcutIcon, suggestMacroLabel,
-  type KeybindingQuickTemplate, type KeybindingRunner, type MacroChordDraft, type MacroCommandDraft,
+  type KeybindingQuickTemplate, type MacroChordDraft, type MacroCommandDraft,
   type MacroEditorMode, type TerminalKeybinding, type TerminalKeybindingStep, type TerminalKeybindingTarget,
   type TerminalPreferencesDoc,
 } from './keybindings.ts'
-import { useTerminalPreferences } from './live-docs.ts'
+import { useKeybindingRunnerState, useTerminalPreferences } from './live-docs.ts'
 import { isTerminalElementVisible } from './parse-helpers.ts'
 import { moveArrayItem } from './shortcut-reorder.ts'
 import { KeybindingChipList, ProcessScopeChips, type KeybindingChipSection } from './shortcut-shared.tsx'
@@ -47,30 +47,6 @@ const isCoarsePointerDevice = (): boolean => {
 const syncToolbarToken = (ids: readonly string[], token: string, want: boolean): string[] | undefined => {
   const has = ids.includes(token)
   return want && !has ? [...ids, token] : !want && has ? ids.filter((id) => id !== token) : undefined
-}
-
-function useKeybindingRunnerState(
-  onSendSequence: (seq: string) => void, disabled: boolean, onInsertToSendBox?: (text: string) => void,
-  hooks?: { onBeforeSendBox?: () => void; onAfterRun?: () => void },
-): { runningId: string | null; runBinding: (binding: TerminalKeybinding) => void } {
-  const [runningId, setRunningId] = useState<string | null>(null)
-  const sendRef = useRef(onSendSequence); sendRef.current = onSendSequence
-  const hooksRef = useRef(hooks); hooksRef.current = hooks
-  const runnerRef = useRef<KeybindingRunner | null>(null)
-  if (!runnerRef.current) runnerRef.current = createKeybindingRunner((seq) => sendRef.current(seq), { onStateChange: setRunningId })
-  useEffect(() => () => runnerRef.current?.cancel(), [])
-  useEffect(() => { if (disabled) runnerRef.current?.cancel() }, [disabled])
-  const runBinding = useCallback((binding: TerminalKeybinding): void => {
-    if (disabled) return
-    if (binding.target === 'sendbox' && onInsertToSendBox) {
-      hooksRef.current?.onBeforeSendBox?.(); onInsertToSendBox(extractKeybindingSendBoxText(binding)); return
-    }
-    const runner = runnerRef.current
-    if (!runner) return
-    if (runner.activeId() === binding.id) { runner.cancel(); return }
-    void runner.run(binding); hooksRef.current?.onAfterRun?.()
-  }, [disabled, onInsertToSendBox])
-  return { runningId, runBinding }
 }
 
 // --- DesktopShortcutPopover & DesktopMacroStrip ---

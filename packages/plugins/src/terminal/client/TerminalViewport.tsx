@@ -5,21 +5,17 @@
  * Exports only PascalCase React components and TS types (strict Fast Refresh).
  */
 import './terminal-input.css'
-import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useSyncExternalStore, type ReactNode, type RefObject } from 'react'
-import { useKeepAliveBoundary, usePersistedState, useScreenTabHost } from '@helmx/ui'
+import { useCallback, useEffect, useId, useMemo, useRef, useSyncExternalStore, type ReactNode, type RefObject } from 'react'
+import { useIsomorphicLayoutEffect, useKeepAliveBoundary, useScreenTabHost } from '@helmx/ui'
 import { useHostProfiles, usePanelShortcut, usePluginContext, usePluginTranslator, usePlugins, useScreenParams, type HelmxPanel } from '@helmx/plugin-client'
 import {
-  TERMINAL_COPY, TERMINAL_DESKTOP_DEFAULT_FONT_SIZE, TERMINAL_DESKTOP_FONT_SIZE_KEY,
-  TERMINAL_MOBILE_DEFAULT_FONT_SIZE, TERMINAL_MOBILE_FONT_SIZE_KEY, isPluginActive,
-  nextTerminalThemeMode, parsePersistedBoolean, parsePersistedFontSize,
-  parsePersistedKeybarVisibility, parsePersistedTerminalThemeMode,
-  resolveDefaultTerminalFontSize, resolveEffectiveTerminalTheme,
+  TERMINAL_COPY, isPluginActive, nextTerminalThemeMode, resolveEffectiveTerminalTheme,
   type KeybarVisibilityOverride, type TerminalListItem, type TerminalRuntimeDetail, type TerminalThemeMode,
 } from './types.ts'
 import type { TerminalWsClientOptions } from './ws-client.ts'
 import { isTerminalElementVisible } from './parse-helpers.ts'
 import type { XtermAddonConstructors } from './xterm-manager.ts'
-import { useIsMobileLayout } from './live-docs.ts'
+import { useTerminalAppearance } from './live-docs.ts'
 import type { TerminalPreferencesDoc } from './keybindings.ts'
 import {
   DEFAULT_RECONNECT_GRACE_MS, TerminalViewportSession, deriveViewportStatusPill, resolveMobileLinkMeta, type ViewportSessionHost,
@@ -34,8 +30,6 @@ import {
 } from './ViewportOverlays.tsx'
 
 export { TerminalMoreMenu, TextSelectionOverlay, type TerminalMoreMenuProps, type TextSelectionOverlayProps }
-
-const useIsomorphicLayoutEffect = typeof window !== 'undefined' ? useLayoutEffect : useEffect
 
 export interface TerminalViewportUiState {
   desktopSendBoxOpen: boolean
@@ -112,16 +106,10 @@ export function TerminalViewport(props: TerminalViewportProps): ReactNode {
   const keepAliveBoundary = useKeepAliveBoundary()
 
   const portForwardActive = useMemo(() => isPluginActive(plugins, 'builtin:port-forward'), [plugins])
-  const isMobileLayout = useIsMobileLayout()
-  const [desktopFontSize, setDesktopFontSize] = usePersistedState<number>(TERMINAL_DESKTOP_FONT_SIZE_KEY, TERMINAL_DESKTOP_DEFAULT_FONT_SIZE, { tier: 'local', parse: parsePersistedFontSize })
-  const [mobileFontSize, setMobileFontSize] = usePersistedState<number>(TERMINAL_MOBILE_FONT_SIZE_KEY, TERMINAL_MOBILE_DEFAULT_FONT_SIZE, { tier: 'local', parse: parsePersistedFontSize })
-  const [copyOnSelect] = usePersistedState<boolean>('copy-on-select', true, { tier: 'local', parse: parsePersistedBoolean })
-  const [keybarVisibility, setKeybarVisibility] = usePersistedState<KeybarVisibilityOverride>('terminal-keybar-visibility', 'auto', { tier: 'local', parse: parsePersistedKeybarVisibility })
-  const [themeMode, setThemeMode] = usePersistedState<TerminalThemeMode>('terminal-theme-mode', 'follow', { tier: 'local', parse: parsePersistedTerminalThemeMode })
-
-  const defaultFontSize = resolveDefaultTerminalFontSize(isMobileLayout)
-  const fontSize = isMobileLayout ? mobileFontSize : desktopFontSize
-  const setFontSize = isMobileLayout ? setMobileFontSize : setDesktopFontSize
+  const {
+    isMobileLayout, fontSize, setFontSize, defaultFontSize, copyOnSelect,
+    keybarVisibility, setKeybarVisibility, themeMode, setThemeMode,
+  } = useTerminalAppearance()
   const effectiveTerminalTheme = resolveEffectiveTerminalTheme(themeMode, ctx.theme)
   const keybarChecked = keybarVisibility === 'show' || (keybarVisibility === 'auto' && isMobileLayout)
 
