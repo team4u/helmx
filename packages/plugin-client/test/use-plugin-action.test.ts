@@ -1,5 +1,7 @@
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
+import { deferred } from '@helmx/test-kit'
+import { Activity } from 'react'
 import { afterEach, test } from 'vitest'
 import { usePluginAction } from '../src/ui/use-plugin-action.js'
 import { actRender, e, makeStubPluginCtx, resetHappyDom, withMountedRoot, withPluginCtx } from './helpers/dom-harness.js'
@@ -48,6 +50,76 @@ test('usePluginAction DOM: mutex prevents double submit, exposes pendingKey/erro
     assert.deepEqual(notices, [{ msg: 'remove: boom from server', tone: 'error' }])
     await actRender(() => api.clearError())
     assert.equal(attrs(host).err, '')
+  })
+})
+
+test.each(['success', 'failure'])('usePluginAction Activity: hidden %s releases pending without replaying callbacks', async (outcome) => {
+  const request = deferred<string>()
+  const effects: string[] = []
+  let calls = 0
+  const ctx = makeStubPluginCtx('builtin:act-demo', {
+    callAction: () => ++calls === 1 ? request.promise : Promise.resolve('retry'),
+    notify: () => effects.push('notify'),
+  })
+  let api!: ReturnType<typeof usePluginAction>
+  const Harness = () => {
+    api = usePluginAction({
+      notifyError: true,
+      onSuccess: () => effects.push('hook success'),
+      onError: () => effects.push('hook error'),
+    })
+    return renderState(api)
+  }
+  const view = (mode: 'visible' | 'hidden') => withPluginCtx(ctx, e(Activity, { mode, children: e(Harness) }))
+  await withMountedRoot(view('visible'), async ({ host, rerender }) => {
+    let result!: Promise<unknown>
+    await actRender(() => {
+      result = api.run('open', undefined, {
+        key: 'resume', onSuccess: () => effects.push('navigate'), onError: () => effects.push('call error'),
+      })
+    })
+    assert.deepEqual(attrs(host), { pending: 'true', key: 'resume', err: '' })
+    await rerender(view('hidden'))
+    await actRender(async () => {
+      if (outcome === 'success') request.resolve('target')
+      else request.reject(new Error('failed'))
+      assert.equal(await result, outcome === 'success' ? 'target' : undefined)
+    })
+    assert.deepEqual(effects, [])
+    await rerender(view('visible'))
+    assert.deepEqual(attrs(host), { pending: 'false', key: '', err: '' })
+    assert.deepEqual(effects, [])
+    await actRender(async () => { assert.equal(await api.run('open'), 'retry') })
+    assert.deepEqual(effects, ['hook success'])
+  })
+})
+
+test('usePluginAction Activity: restoring an in-flight action preserves its key and mutex until settlement', async () => {
+  const request = deferred<string>()
+  const calls: string[] = [], opened: string[] = []
+  const ctx = makeStubPluginCtx('builtin:act-demo', {
+    callAction: (id: string) => { calls.push(id); return request.promise },
+  })
+  let api!: ReturnType<typeof usePluginAction>
+  const Harness = () => {
+    api = usePluginAction()
+    return renderState(api)
+  }
+  const view = (mode: 'visible' | 'hidden') => withPluginCtx(ctx, e(Activity, { mode, children: e(Harness) }))
+  await withMountedRoot(view('visible'), async ({ host, rerender }) => {
+    let result!: Promise<unknown>, duplicate!: Promise<unknown>
+    await actRender(() => {
+      result = api.run<string>('open', undefined, { key: 'resume', onSuccess: target => opened.push(target) })
+    })
+    await rerender(view('hidden'))
+    await rerender(view('visible'))
+    assert.deepEqual(attrs(host), { pending: 'true', key: 'resume', err: '' })
+    await actRender(() => { duplicate = api.run('new') })
+    assert.deepEqual(calls, ['open'])
+    assert.equal(await duplicate, undefined)
+    await actRender(async () => { request.resolve('target'); assert.equal(await result, 'target') })
+    assert.deepEqual(opened, ['target'])
+    assert.deepEqual(attrs(host), { pending: 'false', key: '', err: '' })
   })
 })
 
