@@ -268,14 +268,14 @@ function BoundWorkbenchContent({ conversationId, tab, params, visible, onDirtyCh
   )
 }
 
-function RightStageConversationFrameHost({ frameKey, conversationId, isActive }: {
-  frameKey: string; conversationId: number; isActive: boolean
+function RightStageConversationFrameHost({ conversationId, isActive }: {
+  conversationId: number; isActive: boolean
 }): ReactNode {
   const { loadConversationDetail } = useStoreActions()
   const { placements, returnToPage } = usePaneHost()
   const key = `c/${conversationId}`
   const floating = placements.has(key)
-  const dirtySink = useActivityFrameLifecycle({ frameDirtyKey: `right-stage:${frameKey}`, conversationId, visible: isActive, loadConversationDetail })
+  const dirtySink = useActivityFrameLifecycle({ panel: 'split', conversationId, visible: isActive, loadConversationDetail })
   return (
     <ConversationDirtySinkContext.Provider value={dirtySink}>
       <RightStageFrameWrapper active={isActive} visible={isActive}>
@@ -554,14 +554,14 @@ export function RightStageShell({
         {inline
           ? convWindows.map((win) => {
               const key = `c:${win.conversationId}`
-              return <RightStageConversationFrameHost key={key} frameKey={key} conversationId={win.conversationId} isActive={isVisibleStage && key === rightStage.activeKey} />
+              return <RightStageConversationFrameHost key={key} conversationId={win.conversationId} isActive={isVisibleStage && key === rightStage.activeKey} />
             })
           : null}
         {[...rightStage.tabs, ...rememberedDrafts].map((frame) => {
           if (frame.kind === 'conversation') {
             if (inline || !keptAliveKeys.has(rightStageFrameKey(frame))) return null
             const key = rightStageFrameKey(frame)
-            return <RightStageConversationFrameHost key={key} frameKey={key} conversationId={frame.conversationId} isActive={isVisibleStage && key === rightStage.activeKey} />
+            return <RightStageConversationFrameHost key={key} conversationId={frame.conversationId} isActive={isVisibleStage && key === rightStage.activeKey} />
           }
           const key = rightStageFrameKey(frame)
           return keptAliveKeys.has(key) || dirtyTabKeySet.has(key) ? renderAuxFrame(frame, key) : null

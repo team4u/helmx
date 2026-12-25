@@ -15,7 +15,7 @@ export interface ConversationWindowStageProps { activeConversationId: number | n
 
 const ConversationWindowFrame = memo(function ConversationWindowFrame({ conversationId, visible, placement }: { conversationId: number; visible: boolean; placement?: PanePlacement }) {
   const { loadConversationDetail } = useStoreActions()
-  const dirtySink = useActivityFrameLifecycle({ frameDirtyKey: `conversation-window:${conversationId}`, conversationId, visible, loadConversationDetail })
+  const dirtySink = useActivityFrameLifecycle({ panel: 'primary', conversationId, visible, loadConversationDetail })
   return (
     <PageFrame placement={placement}>
       <ConversationDirtySinkContext.Provider value={dirtySink}>
