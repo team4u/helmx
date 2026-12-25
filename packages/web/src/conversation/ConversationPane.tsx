@@ -1,6 +1,8 @@
 /** Conversation pane: top bar (title / actions), timeline + outline, Composer (with AskDock), and confirm dialogs. */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
+import { PluginSlot } from '@helmx/plugin-client'
+import { CONVERSATION_HEADER_SLOT, type ConversationHeaderSlotProps, type ConversationMenuItem } from '@helmx/protocol/browser'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { useScreenTopbarNavigation, useWindowHeader } from '@helmx/ui'
 import {
@@ -69,6 +71,16 @@ export function ConversationPane({ conversationId, isSplit, onOpenPaneWorkbench,
   const [renaming, setRenaming] = useState(false)
   const [titleDraft, setTitleDraft] = useState('')
   const [moreOpen, setMoreOpen] = useState(false)
+  const [menuGroups, setMenuGroups] = useState<readonly (readonly ConversationMenuItem[])[]>([])
+  const registerMenuItems = useCallback<ConversationHeaderSlotProps['registerMenuItems']>((items) => {
+    setMenuGroups(groups => [...groups, items])
+    return () => setMenuGroups(groups => groups.filter(group => group !== items))
+  }, [])
+  const titlePrefix = useMemo(() => conversation && staged && !renaming ? (
+    <PluginSlot key={conversation.id} ownerPluginId="builtin:conversation" name={CONVERSATION_HEADER_SLOT}
+      className="conversation-header-slot" conversationId={conversation.id}
+      slotProps={{ conversation, isSplit: !!isSplit, mobile, menuOpen: moreOpen, registerMenuItems } satisfies ConversationHeaderSlotProps} />
+  ) : null, [conversation, staged, renaming, isSplit, mobile, moreOpen, registerMenuItems])
   const [prefill, setPrefill] = useState<ComposerPrefill | null>(null)
   const [editingEntryId, setEditingEntryId] = useState<number | null>(null)
   const [sendingInFlight, setSendingInFlight] = useState(false)
@@ -193,7 +205,7 @@ export function ConversationPane({ conversationId, isSplit, onOpenPaneWorkbench,
   const header = (
     <header ref={headerRef} className="pane-topbar conversation-topbar">
       <ConversationTitleGroup
-        leading={hostNavigation.leading}
+        leading={hostNavigation.leading} titlePrefix={titlePrefix}
         conversation={conversation} profileLabel={profile?.name?.trim() || conversation.profileId} currentNodeId={currentNodeId} renaming={renaming} titleDraft={titleDraft}
         onTitleDraftChange={setTitleDraft} onRenameCommit={() => { setRenaming(false); void actions.saveTitle(titleDraft) }}
         onRenameCancel={() => setRenaming(false)} parentConversationId={parentConversationId} hideParentLink={isSplit === true}
@@ -208,7 +220,7 @@ export function ConversationPane({ conversationId, isSplit, onOpenPaneWorkbench,
         outline={outline} timelineHasItems={outlineTimelineItems.length > 0}
         workbench={{ tabs: workbenchTabs, active: useGlobalWorkbench ? workbenchActive : undefined }}
         onRestoreRightStage={restoreRightStage ? expandRightStage : undefined}
-        moreOpen={moreOpen} onMoreOpenChange={setMoreOpen} runAction={actions.runAction}
+        menuGroups={menuGroups} moreOpen={moreOpen} onMoreOpenChange={setMoreOpen} runAction={actions.runAction}
         onToggleArchive={() => void actions.toggleArchive()} onRename={() => { setTitleDraft(conversation.title); setRenaming(true) }}
         onNewThread={startNewThread} onOpenWorkbench={onOpenPaneWorkbench ?? (useGlobalWorkbench ? toggleWorkbench : undefined)}
         onRequestReset={() => setConfirmAction('reset')} onRequestDelete={() => setConfirmAction('delete')}

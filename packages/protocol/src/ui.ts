@@ -291,13 +291,14 @@ export const COMPOSER_STATUS_SLOT = 'builtin:composer/status' as const
 export const COMPOSER_TOOLBAR_SLOT = 'builtin:composer/toolbar' as const
 export const COMPOSER_MENU_SLOT = 'builtin:composer/menu' as const
 export const COMPOSER_DOCK_SLOT = 'builtin:composer/dock' as const
+export const CONVERSATION_HEADER_SLOT = 'builtin:conversation/header' as const
 export const OVERVIEW_CARD_META_SLOT = 'builtin:overview/card-meta' as const
 export const PREVIEW_TOOLBAR_SLOT = 'builtin:preview/toolbar' as const
 
 export const HOST_SLOT_TARGETS = [
   PROFILE_DETAIL_SECTION_SLOT, MODEL_PROVIDER_DETAIL_SECTION_SLOT, NODE_DETAIL_SECTION_SLOT,
   COMPOSER_STATUS_SLOT, COMPOSER_TOOLBAR_SLOT, COMPOSER_MENU_SLOT,
-  COMPOSER_DOCK_SLOT, OVERVIEW_CARD_META_SLOT, PREVIEW_TOOLBAR_SLOT,
+  COMPOSER_DOCK_SLOT, CONVERSATION_HEADER_SLOT, OVERVIEW_CARD_META_SLOT, PREVIEW_TOOLBAR_SLOT,
 ] as const
 export type HostSlotTarget = (typeof HOST_SLOT_TARGETS)[number]
 
@@ -324,6 +325,7 @@ export const HOST_SLOT_CATALOG = Object.freeze([
   hostSlot(COMPOSER_TOOLBAR_SLOT, 'builtin:composer', 'toolbar', 'ComposerToolbarSlotProps', 'optional', 'Compact interactive input controls inside composer toolbar (persisted conversation or standby draft)'),
   hostSlot(COMPOSER_MENU_SLOT, 'builtin:composer', 'menu', 'ComposerMenuSlotProps', 'optional', 'Action and mode items inside the composer unified + dropdown menu (persisted conversation or standby draft)'),
   hostSlot(COMPOSER_DOCK_SLOT, 'builtin:composer', 'dock', 'ComposerScopeProps', 'required', 'In-flight activity tray directly above AskDock in the composer'),
+  hostSlot(CONVERSATION_HEADER_SLOT, 'builtin:conversation', 'header', 'ConversationHeaderSlotProps', 'required', 'Inline title prefix and actions in the conversation More menu'),
   hostSlot(OVERVIEW_CARD_META_SLOT, 'builtin:overview', 'card-meta', 'OverviewCardMetaSlotProps', 'required', 'Read-only metadata pill area on conversation overview cards'),
   hostSlot(PREVIEW_TOOLBAR_SLOT, 'builtin:preview', 'toolbar', 'PreviewToolbarSlotProps', 'optional', 'Compact toolbar actions inside artifact and workspace-file previews (modal and right-stage surface)'),
 ] as const satisfies readonly HostSlotCatalogEntry[])
@@ -350,6 +352,23 @@ export interface ProfileDetailSlotProps {
   profileId: string
   isNew: boolean
   disabled: boolean
+}
+
+export interface ConversationMenuItem {
+  id: string
+  label: string
+  icon?: string
+  disabled?: boolean
+  onSelect: () => void
+}
+
+export interface ConversationHeaderSlotProps {
+  conversation: ConversationSummary
+  isSplit: boolean
+  mobile: boolean
+  menuOpen: boolean
+  /** Register from an effect and return its disposer. Dialogs stay mounted in the header after menu dismissal. */
+  registerMenuItems: (items: readonly ConversationMenuItem[]) => () => void
 }
 
 export interface OverviewCardMetaSlotProps {

@@ -1,4 +1,4 @@
-import { COMPOSER_MENU_SLOT, COMPOSER_TOOLBAR_SLOT, type PluginDefinition } from '@helmx/protocol'
+import { COMPOSER_MENU_SLOT, COMPOSER_TOOLBAR_SLOT, CONVERSATION_HEADER_SLOT, type PluginDefinition } from '@helmx/protocol'
 import { loadManagedSkillAsset, resolvePluginClientAssets } from './asset-paths.js'
 import { hasProjectExecutions, registerProjectQueries } from './projects/activity.js'
 import { registerProjectContext } from './projects/context.js'
@@ -54,6 +54,7 @@ export function createProjectsPlugin(): PluginDefinition {
       })
       ctx.ui.slot({ id: 'project-picker', target: COMPOSER_TOOLBAR_SLOT, order: 10, client: { module: 'composer.tsx', export: 'ProjectComposer' } })
       ctx.ui.slot({ id: 'project-menu', target: COMPOSER_MENU_SLOT, order: 24, client: { module: 'composer.tsx', export: 'ProjectMenuItem' } })
+      ctx.ui.slot({ id: 'project-header', target: CONVERSATION_HEADER_SLOT, scope: { topLevelOnly: true }, order: 10, client: { module: 'composer.tsx', export: 'ProjectHeader' } })
       ctx.ui.toolView({
         id: 'project-coordination', toolNames: ['projects_dispatch', 'projects_report'], replaceRow: true,
         client: { module: 'timeline.tsx', export: 'ProjectDispatchRow' },
