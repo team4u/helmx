@@ -19,7 +19,7 @@ import {
 } from './models.ts'
 import {
   BTW_ACTION_ASK, BTW_ACTION_DISMISS, BTW_ACTION_JOIN, BTW_ACTION_KEEP, BTW_ACTION_STOP, BTW_ACTION_TURNS,
-  BTW_COMMAND_ID, BTW_SESSION_DOC, type BtwTurn, type BtwTurnsOutput,
+  BTW_COMMAND_ID, BTW_SESSION_DOC, type BtwSessionState, type BtwTurn, type BtwTurnsOutput,
 } from './types.ts'
 
 function useBtwAction(verb: BtwActionVerb) {
