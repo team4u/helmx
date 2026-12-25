@@ -158,7 +158,8 @@ export function createNotesPlugin(): PluginDefinition {
       let unsubProfileChanged: (() => void) | null = null
       let unsubNodeChanged: (() => void) | null = null
       let bootstrapTask: Promise<void> | undefined
-      const pendingTurnSettledSyncs = new Set<Promise<void>>()
+      const pendingDefaultSyncs = new Set<Promise<void>>()
+      let defaultController = new AbortController()
 
       const getConfig = (): C.NotesPluginConfig => ctx.getConfig() as C.NotesPluginConfig
       const redact = (text: string): string => ctx.host.redact(text)
@@ -169,7 +170,8 @@ export function createNotesPlugin(): PluginDefinition {
       const indexSync = Idx.createNotesIndexSync({
         dataDir: ctx.dataDir,
         host: ctx.host,
-        listAllVaults: (signal) => registry.listAllVaults(signal),
+        listAllVaults: registry.listAllVaults,
+        resolveDefaultVaultCoordinates: registry.resolveDefaultVaultCoordinates,
       })
       const watches = registerVaultWatches(ctx, registry, indexSync)
       const bumpMetaRev = (): void => {
@@ -273,41 +275,67 @@ export function createNotesPlugin(): PluginDefinition {
       // The host can begin closing before it reaches this plugin's stop callback.
       const stopping = (signal: AbortSignal) => signal.aborted || ctx.host.isClosing
 
-      const reconcileDefaultVaultOnTurnSettled = async (signal: AbortSignal): Promise<void> => {
+      // A profile rebind cancels only default work, including jobs waiting in the index queue.
+      const defaultSignal = (signal: AbortSignal) => AbortSignal.any([signal, defaultController.signal])
+      const reconcileDefaultVault = async (signal: AbortSignal, rebind: boolean): Promise<void> => {
+        const id = C.NOTES_DEFAULT_VAULT_ID
         try {
-          if (indexSync.isWatched(C.NOTES_DEFAULT_VAULT_ID)) return
+          if (rebind) {
+            watches.release(id)
+            // Drop the old root after earlier writers. Equal paths, sizes and mtimes can hide different content.
+            await indexSync.run(async index => {
+              if (stopping(signal)) return
+              indexSync.invalidateSyncTtl([id])
+              index.removeVault(id)
+            })
+          } else if (indexSync.isWatched(id)) return
+          if (stopping(signal)) return
           const { nodeId, vaultDir } = await registry.resolveDefaultVaultCoordinates()
           if (stopping(signal) || !registry.isNodeOnline(nodeId)) return
-          await indexSync.syncVault({ id: C.NOTES_DEFAULT_VAULT_ID, nodeId, path: vaultDir }, signal)
-          if (!stopping(signal)) bumpMetaRev()
+          if (rebind) await registry.ensureDefaultVaultSubdirsIfOnline(nodeId, vaultDir, signal)
+          if (stopping(signal)) return
+          await indexSync.syncVault({ id, nodeId, path: vaultDir }, signal)
+          if (!rebind && !stopping(signal)) bumpMetaRev()
         } catch (err) {
           if (!stopping(signal)) console.warn(`[builtin:notes] reconcile failed: ${redact(String(err))}`)
+        } finally {
+          // Clients must drop the old root even if the new one is offline or inaccessible.
+          if (rebind && !stopping(signal)) bumpMetaRev()
         }
+      }
+
+      const refreshDefaultVault = (signal: AbortSignal, reason: 'profile' | 'turn') => {
+        const rebind = reason === 'profile'
+        if (rebind) {
+          defaultController.abort()
+          defaultController = new AbortController()
+        }
+        const task = reconcileDefaultVault(defaultSignal(signal), rebind).finally(() => { pendingDefaultSyncs.delete(task) })
+        pendingDefaultSyncs.add(task)
+        return task
       }
 
       const reconcileNode = async (nodeId: string, online: boolean, replaced: boolean, signal: AbortSignal) => {
         if (stopping(signal)) return
-        const profile = await ctx.host.profiles.get(C.NOTES_PROFILE_ID).catch(() => undefined)
+        const bound = defaultSignal(signal)
+        const target = await registry.resolveDefaultVaultCoordinates().catch(() => undefined)
         if (stopping(signal)) return
-        const isDefault = profile?.nodeId?.trim() === nodeId
-        const cwd = profile?.cwd?.trim()
-        if (online && isDefault && cwd) {
-          await registry.ensureDefaultVaultSubdirsIfOnline(nodeId, cwd, signal).catch(() => undefined)
+        if (online && !bound.aborted && target?.nodeId === nodeId) {
+          await registry.ensureDefaultVaultSubdirsIfOnline(nodeId, target.vaultDir, bound).catch(() => undefined)
           if (stopping(signal)) return
         }
         const vaults: Pick<C.NotesVaultSource, 'id' | 'nodeId' | 'path'>[] =
           Src.readVaultSources(sourcesDoc.get()).filter(src => src.nodeId === nodeId)
-        const affectedIds = vaults.map(v => v.id)
-        if (isDefault) {
-          affectedIds.push(C.NOTES_DEFAULT_VAULT_ID)
-          if (cwd) vaults.push({ id: C.NOTES_DEFAULT_VAULT_ID, nodeId, path: cwd })
+        if (!bound.aborted && target?.nodeId === nodeId) {
+          vaults.push({ id: C.NOTES_DEFAULT_VAULT_ID, nodeId, path: target.vaultDir })
         }
-        if (!affectedIds.length) return
+        if (!vaults.length) return
+        const affectedIds = vaults.map(v => v.id)
         indexSync.invalidateSyncTtl(affectedIds)
         if (!online || replaced) for (const id of affectedIds) watches.release(id)
         if (online) {
           // A scan of the previous connection may still be in the index queue and refresh its TTL.
-          await Promise.allSettled(vaults.map(v => indexSync.syncVault(v, signal)))
+          await Promise.allSettled(vaults.map(v => indexSync.syncVault(v, v.id === C.NOTES_DEFAULT_VAULT_ID ? bound : signal)))
         }
         if (!stopping(signal)) bumpMetaRev()
       }
@@ -322,6 +350,12 @@ export function createNotesPlugin(): PluginDefinition {
           if (removed) nodes.delete(node.id)
           else {
             if (previous?.online === node.online && (!node.online || previous.connectedAt === node.connectedAt)) return
+            // A late heartbeat can look like a reconnect. The snapshot may also be ahead of
+            // two ordered replacements, so compare with the connection we already handled.
+            if (node.online && ctx.host.nodeIpc.listNodes) {
+              const current = ctx.host.nodeIpc.listNodes().find(n => n.id === node.id)
+              if (!current?.online || (previous?.online && current.connectedAt === previous.connectedAt)) return
+            }
             nodes.set(node.id, node)
           }
           return nodeChanges.enqueue(() => reconcileNode(node.id, node.online && !removed, previous?.online === true, signal))
@@ -333,7 +367,7 @@ export function createNotesPlugin(): PluginDefinition {
         serviceController = undefined
         unsubProfileChanged?.(); unsubProfileChanged = null
         unsubNodeChanged?.(); unsubNodeChanged = null
-        await Promise.allSettled([nodeChanges.drain(), bootstrapTask, ...pendingTurnSettledSyncs])
+        await Promise.allSettled([nodeChanges.drain(), bootstrapTask, ...pendingDefaultSyncs])
         bootstrapTask = undefined
         await watches.stop()
         indexSync.stop()
@@ -353,13 +387,16 @@ export function createNotesPlugin(): PluginDefinition {
             bootstrapTask = bootstrapNotesProfile({ host: ctx.host, registry })
             await bootstrapTask
             if (stopping(signal)) return
+            let previous = await ctx.host.profiles.get(C.NOTES_PROFILE_ID)
+            if (stopping(signal)) return
             indexSync.get()
             bootstrapTask = indexSync.syncAllVaults(signal, { force: true }).then(() => undefined, () => undefined)
             unsubProfileChanged = ctx.host.onEvent('profile.changed', event => {
-              if (!stopping(signal) && event.profile.id === C.NOTES_PROFILE_ID) {
-                watches.release(C.NOTES_DEFAULT_VAULT_ID)
-                bumpMetaRev()
-              }
+              if (stopping(signal) || event.profile.id !== C.NOTES_PROFILE_ID) return
+              const profile = event.removed ? undefined : event.profile
+              if (previous?.nodeId === profile?.nodeId && previous?.cwd === profile?.cwd) return
+              previous = profile
+              return refreshDefaultVault(signal, 'profile')
             })
           } catch (error) {
             await stopService()
@@ -388,9 +425,7 @@ export function createNotesPlugin(): PluginDefinition {
         const signal = serviceController?.signal
         if (!signal || stopping(signal)) return
         if ((getConversationOrUndefined(ctx.host, payload.conversation.id) ?? payload.conversation).profileId !== C.NOTES_PROFILE_ID) return
-        const task = reconcileDefaultVaultOnTurnSettled(signal).finally(() => { pendingTurnSettledSyncs.delete(task) })
-        pendingTurnSettledSyncs.add(task)
-        await task
+        await refreshDefaultVault(signal, 'turn')
       })
 
       // Vault registry actions
