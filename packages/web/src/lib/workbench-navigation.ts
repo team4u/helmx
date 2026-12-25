@@ -28,9 +28,13 @@ export function canCompareConversations(state: HelmxZustandState, inline = isInl
 
 /** Reuse the editor holding the draft even if it now prevents opening new comparisons. */
 export function resolveConversationSplit(store: HelmxExternalStore, conversationId: number, preferSplit: boolean): boolean {
-  return getComposerDirtySummary().conversationIds.includes(conversationId)
-    ? store.getRightStage().tabs.some(frame => frame.kind === 'conversation' && frame.conversationId === conversationId)
-    : preferSplit
+  const panel = store.getConversationDraftPanel(conversationId)
+  if (panel === 'primary') return false
+  if (!panel && !getComposerDirtySummary().conversationIds.includes(conversationId)) return preferSplit
+  const state = store.getState()
+  if (state.nav.rightStage.tabs.some(frame => frame.kind === 'conversation' && frame.conversationId === conversationId)) return true
+  // A remembered frame shares the same editor, but adding its tab here still requires an available split.
+  return panel === 'split' && state.rememberedRightConversationIds.includes(conversationId) && canCompareConversations(state)
 }
 
 export function openConversationLink(store: HelmxExternalStore, conversationId: number, entryId?: number): void {
