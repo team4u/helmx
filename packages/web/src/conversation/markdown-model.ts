@@ -203,7 +203,7 @@ export function extractBlockHeadingStats(source: string): BlockHeadingStats {
   return { headingCount, baseSlugs }
 }
 
-const CONTAINER_PREFIX_RE = /^(?: {0,3}> ?| {1,8}|[-*+] |\d{1,9}[.\)] )/
+const CONTAINER_PREFIX_RE = /^(?:>|[ \t]+|(?:[-*+]|\d{1,9}[.)])[ \t])/
 const BLOCKQUOTE_PREFIX_RE = /^ {0,3}>/
 const RAW_HTML_BLOCK_START_RE = /^ {0,3}<[A-Za-z!?/]/
 const STANDALONE_BR_LINE_RE = /^ {0,3}<br\s*\/?\s*>[ \t]*$/i
@@ -234,11 +234,13 @@ export function extractTableMarkdownSource(source: string, position: MarkdownNod
   return source.slice(start, end).split('\n').map((line) => line.replace(BLOCKQUOTE_MARKS_RE, '')).join('\n')
 }
 
-export function isFencedCodeBlockClosed(blockText: string, position: MarkdownNodePosition): boolean {
-  const lines = blockText.split('\n')
+export function isFencedCodeBlockClosed(blockText: string, position: MarkdownNodePosition | undefined, codeLines: number): boolean {
+  // 闭合行必须在解析出的代码正文之后，否则剥去缩进或引用前缀会把正文误判为围栏。
+  if (!position || position.end.line !== position.start.line + codeLines + 1) return false
+  const lines = blockText.split(/\r\n?|\n/)
   const rawOpen = lines[position.start.line - 1]
   const rawEnd = lines[position.end.line - 1]
-  if (rawOpen === undefined || rawEnd === undefined) return true
+  if (rawOpen === undefined || rawEnd === undefined) return false
   const openFence = matchMarkdownFenceOpen(stripContainerPrefixes(rawOpen))
   if (openFence === null) return false
   return isMarkdownFenceClose(stripContainerPrefixes(rawEnd), openFence)

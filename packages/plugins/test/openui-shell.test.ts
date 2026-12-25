@@ -157,6 +157,27 @@ test('streaming and preview are inert, interrupted source stays readable, only f
   assert.deepEqual(actions, [])
 })
 
+test('card Markdown never embeds state in media requests during streaming, preview, history or edits', async (t) => {
+  const code = `root = Card([TextInput("Region", $region), Markdown("**Region** " + $region + " ![map](https://example.invalid/map?q=" + $region + ") [Guide](https://example.org/guide)")])
+$region = "west"`
+  const { host, update, actions } = await mount(t, code, { streaming: true })
+  const check = (region: string) => {
+    const markdown = mustQuery(host, '.jr-markdown')
+    assert.ok(!markdown.querySelector('img, picture, audio, video, source, iframe, object, embed, link, [src], [srcset]'))
+    assert.equal(markdown.querySelector('strong')?.textContent, 'Region')
+    assert.ok(markdown.textContent?.includes(`${region} map`))
+    assert.equal(markdown.querySelector('a')?.getAttribute('href'), 'https://example.org/guide')
+  }
+  check('west')
+  await update({ readOnlyPreview: true })
+  check('west')
+  await update({})
+  check('west')
+  await dom.actType(mustQuery<HTMLInputElement>(host, 'input'), 'east')
+  check('east')
+  assert.deepEqual(actions, [])
+})
+
 test('refresh is explicit, a program switch discards stale controls and no invalid or unscoped program can pin', async (t) => {
   const { host, actions, update } = await mount(t, refreshable)
   assert.deepEqual(actions, [])

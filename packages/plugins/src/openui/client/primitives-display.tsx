@@ -42,7 +42,9 @@ function formatOptionalMetricValue(rawValue: unknown, container: Record<string, 
 
 export function MarkdownImpl({ resolved: p }: SpecImplProps) {
   const rawText = p['text']
-  return <div className="jr-markdown msg-ai-body"><MarkdownText text={typeof rawText === 'string' ? rawText : formatSpecText(rawText)} /></div>
+  // URLs can include live state. Even inert previews would fetch embedded media.
+  const text = typeof rawText === 'string' ? rawText : formatSpecText(rawText)
+  return <div className="jr-markdown msg-ai-body"><MarkdownText text={text} disableMedia /></div>
 }
 
 export function MetricCardImpl({ node, ctx, resolved: p }: SpecImplProps): ReactNode {

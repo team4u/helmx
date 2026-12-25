@@ -12,6 +12,7 @@ import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import type { ConversationEntry, PluginUiContribution } from '@helmx/protocol'
 import type { MarkdownCodeBlockProps } from '@helmx/protocol/browser'
+import { MarkdownView as PluginMarkdownView } from '@helmx/plugin-client'
 import { isFencedCodeBlockClosed, splitStreamingMarkdownBlocks } from '../src/conversation/markdown-model.js'
 import { MarkdownView } from '../src/conversation/MarkdownView.js'
 import { buildTimelineItems, type AssistantTurn } from '../src/conversation/timeline-model.js'
@@ -83,36 +84,36 @@ describe('isFencedCodeBlockClosed 纯函数', () => {
   const pos = (startLine: number, endLine: number) => ({ start: { line: startLine, column: 1 }, end: { line: endLine, column: 1 } })
 
   test('闭合围栏：反引号/波浪线/缩进/后跟正文', () => {
-    assert.ok(isFencedCodeBlockClosed('```ui\n{"a":1}\n```', pos(1, 3)))
-    assert.ok(isFencedCodeBlockClosed('~~~ui\n{"a":1}\n~~~', pos(1, 3)))
-    assert.ok(isFencedCodeBlockClosed('  ```ui\n{"a":1}\n  ```', pos(1, 3)))
-    assert.ok(isFencedCodeBlockClosed('```ui\n{"a":1}\n```   \n\n尾段', pos(1, 3)))
-    assert.ok(isFencedCodeBlockClosed('````ui\n{"a":1}\n`````\n', pos(1, 3)))
-    assert.ok(isFencedCodeBlockClosed('```ui\n{"a":1}\n```\n', pos(1, 3)))
+    assert.ok(isFencedCodeBlockClosed('```ui\n{"a":1}\n```', pos(1, 3), 1))
+    assert.ok(isFencedCodeBlockClosed('~~~ui\n{"a":1}\n~~~', pos(1, 3), 1))
+    assert.ok(isFencedCodeBlockClosed('  ```ui\n{"a":1}\n  ```', pos(1, 3), 1))
+    assert.ok(isFencedCodeBlockClosed('```ui\n{"a":1}\n```   \n\n尾段', pos(1, 3), 1))
+    assert.ok(isFencedCodeBlockClosed('````ui\n{"a":1}\n`````\n', pos(1, 3), 1))
+    assert.ok(isFencedCodeBlockClosed('```ui\n{"a":1}\n```\n', pos(1, 3), 1))
   })
 
   test('未闭合围栏：内容行、尾随空行、尾随换行、长度不足或字符不一致', () => {
-    assert.ok(!isFencedCodeBlockClosed('```ui\n{"a":1', pos(1, 2)))
-    assert.ok(!isFencedCodeBlockClosed('```ui\n{"a":1}\n', pos(1, 3)))
-    assert.ok(!isFencedCodeBlockClosed('```ui\n{"a":1', pos(1, 2)))
-    assert.ok(!isFencedCodeBlockClosed('````ui\n{"a":1}\n```', pos(1, 3)))
-    assert.ok(!isFencedCodeBlockClosed('~~~ui\n{"a":1}\n```', pos(1, 3)))
-    assert.ok(!isFencedCodeBlockClosed('```ui\n```ui\n', pos(1, 2)))
+    assert.ok(!isFencedCodeBlockClosed('```ui\n{"a":1', pos(1, 2), 1))
+    assert.ok(!isFencedCodeBlockClosed('```ui\n{"a":1}\n', pos(1, 3), 1))
+    assert.ok(!isFencedCodeBlockClosed('````ui\n{"a":1}\n```', pos(1, 3), 1))
+    assert.ok(!isFencedCodeBlockClosed('~~~ui\n{"a":1}\n```', pos(1, 3), 1))
+    assert.ok(!isFencedCodeBlockClosed('```ui\n```ui\n', pos(1, 2), 1))
   })
 
   test('引用块 / 列表项内的围栏：已闭合判定为闭合，截断判定为未闭合', () => {
-    assert.ok(isFencedCodeBlockClosed('> ```ui\n> {"a":1}\n> ```', pos(1, 3)))
-    assert.ok(isFencedCodeBlockClosed('- ```ui\n  {"a":1}\n  ```', pos(1, 3)))
-    assert.ok(isFencedCodeBlockClosed('1. ```ui\n   {"a":1}\n   ```', pos(1, 3)))
-    assert.ok(isFencedCodeBlockClosed('> 引用\n>\n> ```ui\n> {"a":1}\n> ```   \n\n尾段', pos(3, 5)))
-    assert.ok(!isFencedCodeBlockClosed('> ```ui\n> {"a":1', pos(1, 2)))
-    assert.ok(!isFencedCodeBlockClosed('- ```ui\n  {"a":1', pos(1, 2)))
-    assert.ok(!isFencedCodeBlockClosed('> ```ui\n> {"a":1}\n> ~~~', pos(1, 3)))
+    assert.ok(isFencedCodeBlockClosed('> ```ui\n> {"a":1}\n> ```', pos(1, 3), 1))
+    assert.ok(isFencedCodeBlockClosed('- ```ui\n  {"a":1}\n  ```', pos(1, 3), 1))
+    assert.ok(isFencedCodeBlockClosed('1. ```ui\n   {"a":1}\n   ```', pos(1, 3), 1))
+    assert.ok(isFencedCodeBlockClosed('> 引用\n>\n> ```ui\n> {"a":1}\n> ```   \n\n尾段', pos(3, 5), 1))
+    assert.ok(!isFencedCodeBlockClosed('> ```ui\n> {"a":1', pos(1, 2), 1))
+    assert.ok(!isFencedCodeBlockClosed('- ```ui\n  {"a":1', pos(1, 2), 1))
+    assert.ok(!isFencedCodeBlockClosed('> ```ui\n> {"a":1}\n> ~~~', pos(1, 3), 1))
   })
 
-  test('position 越界视为闭合（非流式整篇路径的空块原文）', () => {
-    assert.ok(isFencedCodeBlockClosed('', pos(1, 3)))
-    assert.ok(isFencedCodeBlockClosed('```ui\n```', pos(1, 9)))
+  test('缺少原文或有效位置时不得认定围栏已闭合', () => {
+    assert.ok(!isFencedCodeBlockClosed('', pos(1, 3), 1))
+    assert.ok(!isFencedCodeBlockClosed('```ui\n```', pos(1, 3), 1))
+    assert.ok(!isFencedCodeBlockClosed('```ui\n```', undefined, 0))
   })
 
   test('与 splitStreamingMarkdownBlocks 协同：未闭合围栏归并尾块，闭合后下一帧成为冻结前缀块', () => {
@@ -156,6 +157,45 @@ describe('MarkdownView → markdown.codeBlock 扩展：streaming / interrupted �
     }
   })
 
+  test('流式停止但没有中断标志时，保留已闭合块，只将未闭合块转为中断', async () => {
+    resetProbe()
+    const text = '```ui\nroot = Text("first")\n```\n\n~~~ui\nroot = Text("second")'
+    const view = await mountView({ text, streaming: true })
+    try {
+      assert.deepEqual(flowsInDom(view.host), ['complete', 'streaming'])
+      const before = mounts
+      await view.render({ text, streaming: false, interrupted: false })
+      assert.deepEqual(flowsInDom(view.host), ['complete', 'interrupted'])
+      assert.equal(mounts, before)
+      await view.render({ text: `${text}\n~~~` })
+      assert.deepEqual(flowsInDom(view.host), ['complete', 'complete'])
+    } finally { view.unmount() }
+  })
+
+  test('插件 MarkdownView 的整篇文档按正文判定围栏，兼容 frontmatter、引用与不同换行符', async () => {
+    resetProbe()
+    const store = makeTestStore({ uiContributions: [probeContribution] })
+    const render = (text: string) => e(HostStoreProviders, { value: store }, e(PluginMarkdownView, { text, sourcePositions: true }))
+    const text = '---\ntitle: Test\n---\n> ~~~ui\n> root = Text("test")'
+    const view = await mountDomRoot(render(text))
+    try {
+      assert.deepEqual(flowsInDom(view.host), ['interrupted'])
+      await view.rerender(render(`${text}\n> ~~~\n正文`.replaceAll('\n', '\r\n')))
+      assert.deepEqual(flowsInDom(view.host), ['complete'])
+      await view.rerender(render('~~~ui\rroot = Text("test")'))
+      assert.deepEqual(flowsInDom(view.host), ['interrupted'])
+    } finally { view.unmount() }
+  })
+
+  test('正文中的缩进或引用标记不闭合外层围栏', async () => {
+    const view = await mountView({ text: '~~~ui\nroot = Text("test")\n    ~~~' })
+    try {
+      assert.deepEqual(flowsInDom(view.host), ['interrupted'])
+      await view.render({ text: '~~~ui\nroot = Text("test")\n> ~~~' })
+      assert.deepEqual(flowsInDom(view.host), ['interrupted'])
+    } finally { view.unmount() }
+  })
+
   test('中断后历史帧（streaming=false, interrupted=true）→ interrupted=true，且首帧即走分块路径', async () => {
     resetProbe()
     const text = '说明\n\n```ui\n{"component":"Card","title":"被截断'
@@ -187,6 +227,7 @@ describe('MarkdownView → markdown.codeBlock 扩展：streaming / interrupted �
     for (const text of [
       '> ```ui\n> {"component":"Card","title":"引用内卡片"}\n> ```',
       '- ```ui\n  {"component":"Card","title":"列表内卡片"}\n  ```',
+      '-\t~~~ui\n\troot = Text("tab")\n\t~~~',
     ]) {
       resetProbe()
       const view = await mountView({ text, interrupted: true })
@@ -325,6 +366,21 @@ describe('集成验收：真实 index.tsx::OpenUiCodeBlock 作为 markdown.codeB
       assert.ok(m.host.querySelector('.jr-card-wrap[inert]') !== null, '渐进预览 inert 零交互')
       assert.ok(!isRealCard(m.host) && m.host.querySelector('.openui-shell[data-card-id]') === null, '闭合前不挂载卡片外壳/工具栏')
       assert.ok(m.host.querySelector('.openui-shell-toolbar') === null, '闭合前无固定/全屏等工具栏入口')
+    } finally { m.unmount(); resetPluginClientCache() }
+  })
+
+  test('普通历史消息即使程序完整也要等围栏闭合才能交互', async () => {
+    const store = await seedIndex()
+    const text = `概览\n\n~~~ui\n${card}`
+    const m = await mountDomRoot(tree(store, text, false, false))
+    try {
+      await waitForCondition(() => m.host.querySelector('.openui-source, .openui-shell') !== null)
+      assert.equal(m.host.querySelector('.openui-source code')?.textContent, card)
+      assert.match(m.host.textContent ?? '', /生成已中断|Generation stopped/)
+      assert.ok(!m.host.querySelector('.openui-shell, .jr-card-wrap'))
+      await m.rerender(tree(store, `${text}\n~~~`))
+      await waitForCondition(() => isRealCard(m.host))
+      assert.ok(!m.host.querySelector('.openui-source'))
     } finally { m.unmount(); resetPluginClientCache() }
   })
 
