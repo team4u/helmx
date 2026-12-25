@@ -1,4 +1,4 @@
-import sha256 from 'fast-sha256'
+import { hash as sha256 } from 'fast-sha256'
 import { useMemo, type ComponentType } from 'react'
 import type { MarkdownCodeBlockProps, ToolViewProps } from '@helmx/protocol/browser'
 import { TimelineRow } from '@helmx/ui'
