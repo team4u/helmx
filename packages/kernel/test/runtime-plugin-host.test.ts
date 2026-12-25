@@ -400,7 +400,8 @@ describe('real PluginHost integration', () => {
     } })
     await assertRejectsCode(() => send(123), 'input_blocked', 400)
     await assertRejectsCode(() => send('a'), 'input_blocked', 409)
-    assert.equal(hooks, 1)
+    await assertRejectsCode(() => send(null), 'input_blocked', 409)
+    assert.equal(hooks, 2)
     assert.ok(!(await kernel.conversations.getConversationDetail(1)).entries.some(entry => entry.kind === 'helmx.input'))
     kernel.__faux.setResponses([fauxAssistantMessage('accepted'), fauxAssistantMessage('ordinary')])
     await send('b')
@@ -409,7 +410,7 @@ describe('real PluginHost integration', () => {
     for (const scope of ['b', null]) await assertRejectsCode(() => send(scope), 'input_blocked', 409)
     await kernel.conversations.submitInput(1, 'ordinary', { meta: { [pluginId]: { trace: 'ok' } } })
     await kernel.conversations.waitForIdle(1)
-    assert.equal(hooks, 3)
+    assert.equal(hooks, 4)
     assert.equal(await kernel.conversations.getLastAssistantText(1), 'ordinary')
   })
 

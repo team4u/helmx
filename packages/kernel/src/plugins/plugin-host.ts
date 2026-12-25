@@ -488,11 +488,13 @@ export class PluginHost {
       checks.push(() => {
         const current = this.getPluginLifecycle(pluginId);
         if (!current?.enabled || current.identity !== provider.identity || current.epoch !== provider.epoch) throw unavailable();
-        if (scopeId === null) return;
-        const confirmed = docs.some(name => {
+        const matches = (name: string) => {
           const doc = this.getPublicDoc(pluginId, name).value;
-          return isPlainObject(doc) && isPlainObject(doc.byConversation) && ownValue(doc.byConversation, String(conversationId)) === scopeId;
-        });
+          if (!isPlainObject(doc) || !isPlainObject(doc.byConversation)) return false;
+          const actual = ownValue(doc.byConversation, String(conversationId));
+          return scopeId === null ? actual === undefined : actual === scopeId;
+        };
+        const confirmed = scopeId === null ? docs.every(matches) : docs.some(matches);
         if (!confirmed) throw new HelmxError('input_blocked', `Conversation ${conversationId} does not belong to the requested group for ${pluginId}. Refresh before sending.`, 409);
       });
     }

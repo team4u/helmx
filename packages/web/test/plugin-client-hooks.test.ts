@@ -177,7 +177,7 @@ test('openAgentStandby scopes plugin prefill, resolves duplicate split to primar
   assert.throws(() => ctx.openAgentStandby('coder', { draftScope: { pluginId: '__proto__', id: 'x' } }), /draftScope/)
 })
 
-test('插件跨目录预填只写入实际分屏坐标，恢复同范围的纯附件草稿不重放预填', () => {
+test('插件跨目录预填只写入目标项目目录，左右栏共享同一稿件，恢复同范围的纯附件草稿不重放预填', () => {
   const store = makeTestStore()
   const old = { kind: 'agent' as const, profileId: 'coder', draftScope: { pluginId: 'team', id: 'one/two' }, cwd: '/first' }
   const next = { ...old, cwd: '/next' }
@@ -189,7 +189,7 @@ test('插件跨目录预填只写入实际分屏坐标，恢复同范围的纯�
   withMatchMedia(false, () => port.openAgentStandby('coder', { ...next, split: true, appendText: 'only next' }))
   assert.deepEqual(store.getRightTarget(), next)
   assert.equal(getStandbyDraft(standbyDraftKey({ ...next, panel: 'split' })).text, 'only next')
-  assert.equal(getStandbyDraft(standbyDraftKey({ ...next, panel: 'primary' })).text, '')
+  assert.equal(getStandbyDraft(standbyDraftKey({ ...next, panel: 'primary' })).text, 'only next')
   const recovery = store.getNotices().at(-1)?.action
   assert.ok(recovery)
   recovery.onAction()

@@ -79,6 +79,7 @@ export interface ComposerPrefill {
 }
 
 export interface ComposerSendInput {
+  confirmGroupChange: (question: string) => Promise<boolean>
   conversation: ConversationSummary
   prefill: ComposerPrefill | null
   onSendingChange?: (sending: boolean) => void
@@ -713,7 +714,9 @@ export function useComposerSend(input: ComposerSendInput, tOverride?: WebMessage
     if (before.groups && !sameComposerGroups(before.groups, current.groups)) {
       const label = (groups: DraftScope[]) => composerGroupLabels(externalStore, groups) || t('composer.send.ungrouped')
       const question = t('composer.send.groupChanged', { from: label(before.groups), to: label(current.groups) })
-      if (!window.confirm(question)) {
+      const confirmed = await input.confirmGroupChange(question)
+      if (!confirmed || !isActiveMountedConv(targetId) || draftRef.current !== before || isBusy() ||
+          !sameComposerGroups(current.groups, readComposerGroups(externalStore, targetId).groups)) {
         if (strict) throw new Error(t('composer.send.groupCancelled'))
         return
       }

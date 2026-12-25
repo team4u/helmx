@@ -34,11 +34,13 @@ interface HostProps {
 async function mount(props: HostProps) {
   const store = makeTestStore({ conversations: [props.conversation] })
   let current = props
+  const confirmation = { questions: [] as string[], accept: false }
   let latest!: ComposerSendApi
   const textarea = document.createElement('textarea')
   const textareaRef = { current: textarea as HTMLTextAreaElement | null }
   const Probe = (): React.ReactNode => {
     latest = useComposerSend({
+      confirmGroupChange: async message => { confirmation.questions.push(message); return confirmation.accept },
       conversation: current.conversation, prefill: current.prefill, textareaRef,
       slashPluginCommands: current.slashPluginCommands ?? [], envConfigurable: current.envConfigurable ?? false, working: current.working ?? false,
       ...(current.onSendingChange ? { onSendingChange: current.onSendingChange } : {}),
@@ -51,7 +53,7 @@ async function mount(props: HostProps) {
   const m = await mountDomRoot(tree())
   m.host.appendChild(textarea)
   return {
-    store, api: () => latest, notices: () => store.getNotices(),
+    store, confirmation, api: () => latest, notices: () => store.getNotices(),
     rerender: async (patch: Partial<HostProps>) => { current = { ...current, ...patch }; await m.rerender(tree()) },
     detachTextarea: () => { textareaRef.current = null }, unmount: m.unmount,
   }
@@ -171,10 +173,7 @@ test('a moved draft keeps its original group through edits, cancellation, sessio
   const opts: { submitError?: Error } = {}
   const api = stubApi(opts)
   const h = await mount({ conversation: conv(1), prefill: null })
-  const original = window.confirm
-  const questions: string[] = []
-  let confirm = false
-  window.confirm = message => { questions.push(String(message)); return confirm }
+  const { questions } = h.confirmation
   try {
     setGroup(h, 'a')
     act(() => h.api().setDraftState('first'))
@@ -189,7 +188,7 @@ test('a moved draft keeps its original group through edits, cancellation, sessio
     act(() => h.api().restoreSavedSessionDraft())
     await act(async () => { await assert.rejects(() => h.api().send(undefined, true), /cancelled/) })
     assert.equal(questions[1], questions[0])
-    confirm = true
+    h.confirmation.accept = true
     opts.submitError = new Error('stale directory')
     await actSend(h)
     assert.equal(h.api().text, 'first edited')
@@ -200,15 +199,13 @@ test('a moved draft keeps its original group through edits, cancellation, sessio
     assert.match(questions.at(-1)!, /Alpha.*No group/)
     assert.deepEqual(api.submits[1]?.payload.meta, { 'test:teams': { scopeId: null } })
     assert.equal(h.api().text, '')
-  } finally { window.confirm = original; api.restore(); h.unmount() }
+  } finally { api.restore(); h.unmount() }
 })
 
 test('references alone pin membership, and only real group changes require confirmation', async () => {
   const api = stubApi()
   const h = await mount({ conversation: conv(1), prefill: null })
-  const original = window.confirm
-  const questions: string[] = []
-  window.confirm = message => { questions.push(String(message)); return false }
+  const { questions } = h.confirmation
   const reference = { provider: 'core:workspace-file', id: 'spec.md', label: 'Spec' }
   try {
     setGroup(h, 'a')
@@ -236,17 +233,15 @@ test('references alone pin membership, and only real group changes require confi
     assert.deepEqual(api.submits[2]?.payload.meta, { 'test:teams': { scopeId: 'b' } })
     assert.equal(api.submits[2]?.payload.entryId, 8)
     assert.equal(questions.length, 2)
-  } finally { window.confirm = original; api.restore(); h.unmount() }
+  } finally { api.restore(); h.unmount() }
 })
 
 test('a file selected before a move retains its original group during upload', async () => {
   const api = stubApi()
   const h = await mount({ conversation: conv(1), prefill: null })
-  const originalConfirm = window.confirm
   const originalUpload = conversationsApi.uploadArtifact
   const gate = deferred<void>()
-  const questions: string[] = []
-  window.confirm = message => { questions.push(String(message)); return false }
+  const { questions } = h.confirmation
   conversationsApi.uploadArtifact = async (conversationId, file) => {
     await gate.promise
     return { id: 'art', conversationId, kind: 'upload', name: file.name, path: file.name, mimeType: 'text/plain', size: file.size, createdAt: 1 }
@@ -261,7 +256,7 @@ test('a file selected before a move retains its original group during upload', a
     assert.match(questions[0]!, /Alpha.*Beta/)
     assert.equal(api.submits.length, 0)
     assert.equal(h.api().attachments[0]?.artifactId, 'art')
-  } finally { window.confirm = originalConfirm; conversationsApi.uploadArtifact = originalUpload; api.restore(); h.unmount() }
+  } finally { conversationsApi.uploadArtifact = originalUpload; api.restore(); h.unmount() }
 })
 
 test('keeps the temporary model with the draft on failure and on queue withdrawal', async () => {
