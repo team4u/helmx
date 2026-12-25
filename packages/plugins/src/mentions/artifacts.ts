@@ -1,4 +1,5 @@
 /** Conversation artifact completion & bounded context-reference resolution for `builtin:mentions`. */
+import { truncateUtf8 } from '@helmx/env-io'
 import {
   HelmxError,
   sniffBinaryMime,
@@ -160,7 +161,7 @@ function fitSummaryToBudget(input: {
   }
   const redactedCompact = redact(compactText)
   return {
-    content: boundMentionContent(redactedCompact, maxBytes, safeHint).content,
+    content: truncateUtf8(redactedCompact, maxBytes),
     totalBytes: Math.max(totalBytes, Buffer.byteLength(redactedFull, 'utf8')),
     readMoreHint: safeHint,
   }

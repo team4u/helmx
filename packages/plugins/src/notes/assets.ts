@@ -19,7 +19,8 @@ import {
   type SniffedBinaryMime,
   type TargetPathRef,
 } from '@helmx/protocol'
-import { truncateUtf8CodepointSafe } from './markdown-headings.js'
+import { truncateUtf8 } from '@helmx/env-io'
+import { readBoundedUpload } from '../bounded-upload.js'
 import { hasControlChar } from '../shared-helpers.js'
 import { extractNoteAssetReferences } from './asset-refs.js'
 import { VAULT_ID_PARAM_SCHEMA } from './contracts.js'
@@ -180,7 +181,7 @@ export function sanitizeAssetFilename(rawName: string): string {
     const { stem, ext } = splitFilenameStemAndExt(cleaned)
     const safeExt = ext && Buffer.byteLength(ext, 'utf-8') <= MAX_EXTENSION_UTF8_BYTES ? ext : ''
     const stemBudget = Math.max(1, MAX_SAFE_FILENAME_UTF8_BYTES - Buffer.byteLength(safeExt, 'utf-8'))
-    cleaned = `${truncateUtf8CodepointSafe(stem, stemBudget).replace(/[.\s]+$/g, '') || 'attachment'}${safeExt}`
+    cleaned = `${truncateUtf8(stem, stemBudget).replace(/[.\s]+$/g, '') || 'attachment'}${safeExt}`
   }
   assertNotMarkdownFilename(cleaned, rawName)
   return cleaned
@@ -235,52 +236,8 @@ function buildBinaryResponse(
   })
 }
 
-export async function readAssetUploadStreamWithLimit(request: Request, maxBytes = NOTES_MAX_ASSET_BYTES): Promise<Uint8Array> {
-  const declaredHeader = request.headers.get('content-length')?.trim()
-  if (declaredHeader) {
-    const declared = Number(declaredHeader)
-    if (Number.isFinite(declared) && declared > maxBytes) {
-      await request.body?.cancel().catch(() => {})
-      throw assetTooLargeError(maxBytes, { declaredBytes: declared })
-    }
-  }
-  if (request.body === null) return new Uint8Array(0)
-
-  const reader = request.body.getReader()
-  try {
-    return await readBoundedBytes(reader, maxBytes, async () => {
-      await reader.cancel().catch(() => {})
-      throw assetTooLargeError(maxBytes)
-    })
-  } catch (err) {
-    if (!(err instanceof HelmxError && err.code === 'notes_asset_too_large')) await reader.cancel(err).catch(() => {})
-    throw err
-  } finally {
-    try { reader.releaseLock() } catch {}
-  }
-}
-
-// HTTP uploads own cancellation. For node streams the caller closes the scoped file handle.
-export async function readBoundedBytes(
-  reader: ReadableStreamDefaultReader<Uint8Array>, maxBytes: number, overflow: (total: number) => Promise<never> | never,
-): Promise<Uint8Array> {
-  const chunks: Uint8Array[] = []
-  let total = 0
-  for (;;) {
-    const { done, value } = await reader.read()
-    if (done) break
-    if (!value?.byteLength) continue
-    total += value.byteLength
-    if (total > maxBytes) return overflow(total)
-    chunks.push(value)
-  }
-  const out = new Uint8Array(total)
-  let offset = 0
-  for (const chunk of chunks) {
-    out.set(chunk, offset)
-    offset += chunk.byteLength
-  }
-  return out
+export function readAssetUploadStreamWithLimit(request: Request, maxBytes = NOTES_MAX_ASSET_BYTES): Promise<Uint8Array> {
+  return readBoundedUpload(request, maxBytes, assetTooLargeError)
 }
 
 function mapScopedFsAssetError(err: unknown, relPath?: string): never {

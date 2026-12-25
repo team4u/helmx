@@ -1,3 +1,4 @@
+import { truncateUtf8 } from '@helmx/env-io'
 import {
   pickDefinedFields,
   CONTEXT_REF_MAX_SINGLE_BYTES,
@@ -72,25 +73,10 @@ export function redactAndDedupeContextReferences(references: ReadonlyArray<Conte
   return dedupeContextReferences(references.map((r) => redactContextReference(r, redact)))
 }
 
-export function truncateUtf8Safe(text: string, maxBytes: number): string {
-  if (maxBytes <= 0 || text.length === 0) return ''
-  if (Buffer.byteLength(text, 'utf8') <= maxBytes) return text
-  let bytes = 0, cut = 0
-  for (let i = 0; i < text.length; ) {
-    const cp = text.codePointAt(i)!
-    const utf8Len = cp <= 0x7f ? 1 : cp <= 0x7ff ? 2 : cp <= 0xffff ? 3 : 4
-    if (bytes + utf8Len > maxBytes) break
-    bytes += utf8Len
-    i += cp > 0xffff ? 2 : 1
-    cut = i
-  }
-  return text.slice(0, cut)
-}
-
 function formatBoundedHint(raw: string | undefined, redact: (text: string) => string): string {
   if (raw === undefined) return ''
   const clean = redact(raw).replace(/--/g, '- -').replace(/[\r\n]+/g, ' ').trim()
-  return clean ? truncateUtf8Safe(clean, CONTEXT_REF_MAX_HINT_BYTES).trim() : ''
+  return clean ? truncateUtf8(clean, CONTEXT_REF_MAX_HINT_BYTES).trim() : ''
 }
 
 function formatContextReferenceXml(
@@ -174,7 +160,7 @@ export async function resolveContextReferencesBlock(deps: ResolveContextReferenc
     if (budget <= 0) { blocks.push(formatContextReferenceXml(ref, '', true, deps.redact, { readMoreHint })); return }
     const bytes = Buffer.byteLength(text, 'utf8')
     const truncated = bytes > budget || forceTruncated
-    const finalContent = bytes > budget ? truncateUtf8Safe(text, budget) : text
+    const finalContent = bytes > budget ? truncateUtf8(text, budget) : text
     remainingBytes = Math.max(0, remainingBytes - Buffer.byteLength(finalContent, 'utf8'))
     blocks.push(formatContextReferenceXml(ref, finalContent, truncated, deps.redact, truncated ? { readMoreHint } : { contextHint }))
   }

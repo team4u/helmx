@@ -1,3 +1,4 @@
+import { truncateUtf8 as utf8Prefix } from '@helmx/env-io'
 import type { ScanPosts } from './board-storage.js'
 /**
  * builtin:swarm pure single-board routing, wakeup/report envelopes, and view synthesis.
@@ -85,13 +86,7 @@ const MAX_RECEIPT_BYTES = 24 * 1024
 export function truncateUtf8(value: string, bytes: number): string {
   if (Buffer.byteLength(value) <= bytes) return value
   if (bytes < 3) return ''
-  let end = 0, size = 3
-  for (const ch of value) {
-    size += Buffer.byteLength(ch)
-    if (size > bytes) break
-    end += ch.length
-  }
-  return `${value.slice(0, end)}…`
+  return `${utf8Prefix(value, bytes - 3)}…`
 }
 
 export function findMemberBrief(scan: ScanPosts, group: CollabGroupRecord, member: GroupMemberState): BoardPost | undefined {

@@ -3,6 +3,7 @@
  * per-Hub isolated `tmux`/`psmux` control mode over EnvFabric `openPipeProcess`
  * and transport-neutral `ctx.channel`.
  */
+import { truncateUtf8 } from '@helmx/env-io'
 import { existsSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -68,23 +69,18 @@ function buildSourceModeNpmDependencies(): Record<string, string> {
 
 const buildTerminalDeepLink = (id: string) => `screen:${C.TERMINAL_PLUGIN_ID}/${C.TERMINAL_SCREEN_ID}?id=${encodeURIComponent(id)}`
 
-function truncateUtf8ToBudget(text: string, maxBytes: number): { content: string; truncated: boolean } {
-  if (maxBytes <= 0) return { content: '', truncated: text.length > 0 }
-  if (Buffer.byteLength(text, 'utf8') <= maxBytes) return { content: text, truncated: false }
-  const lines = text.split('\n')
-  const kept: string[] = []
-  let used = 0
-  for (let i = lines.length - 1; i >= 0; i -= 1) {
-    const line = lines[i]!
-    const lineBytes = Buffer.byteLength(line, 'utf8') + (kept.length > 0 ? 1 : 0)
-    if (used + lineBytes > maxBytes) {
-      if (kept.length === 0) kept.unshift(Buffer.from(line, 'utf8').subarray(0, maxBytes).toString('utf8'))
-      break
-    }
-    kept.unshift(line)
-    used += lineBytes
+function terminalExcerpt(text: string, maxBytes: number): string {
+  if (maxBytes <= 0) return ''
+  let start = text.lastIndexOf('\n') + 1
+  let remaining = maxBytes - Buffer.byteLength(text.slice(start))
+  if (remaining < 0) return truncateUtf8(text.slice(start), maxBytes)
+  while (start > 0) {
+    const prev = start > 1 ? text.lastIndexOf('\n', start - 2) + 1 : 0
+    remaining -= Buffer.byteLength(text.slice(prev, start))
+    if (remaining < 0) break
+    start = prev
   }
-  return { content: kept.join('\n'), truncated: true }
+  return text.slice(start)
 }
 
 function collectBoundedStream(stream: NodeJS.ReadableStream & { readableEnded?: boolean; destroyed?: boolean }) {
@@ -707,8 +703,9 @@ export function createTerminalPlugin(): PluginDefinition {
           const totalBytes = Buffer.byteLength(full, 'utf8')
           const readMoreHint = `Use run_action with builtin:terminal.read ${JSON.stringify({ id: result.id, lines: 300 })} to read more terminal scrollback.`
           if (totalBytes <= maxBytes) return { content: full, totalBytes, readMoreHint }
-          const truncated = truncateUtf8ToBudget(redacted, Math.max(0, maxBytes - Buffer.byteLength(header, 'utf8')))
-          return { content: `${header}${truncated.content}`, totalBytes, readMoreHint }
+          const budget = maxBytes - Buffer.byteLength(header)
+          const content = budget <= 0 ? truncateUtf8(header, maxBytes) : header + terminalExcerpt(redacted, budget)
+          return { content, totalBytes, readMoreHint }
         },
       })
 

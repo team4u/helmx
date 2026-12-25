@@ -2,6 +2,7 @@
  * Pure Markdown ATX heading extractor, UTF-8 line-aligned truncation helper,
  * and bounded remaining-sections outline formatter for `builtin:notes`.
  */
+import { truncateUtf8 } from '@helmx/env-io'
 import { advanceLiteralFence, type MarkdownFence } from './text-primitives.js'
 import { normalizeNoteSourceText } from './note-markdown.js'
 
@@ -22,18 +23,6 @@ const DEFAULT_OUTLINE_MAX_ITEMS = 12
 const DEFAULT_OUTLINE_MAX_BYTES = 512
 
 export const utf8ByteLength = (text: string): number => Buffer.byteLength(text, 'utf8')
-
-export function truncateUtf8CodepointSafe(text: string, maxBytes: number): string {
-  if (maxBytes <= 0) return ''
-  if (utf8ByteLength(text) <= maxBytes) return text
-  let end = 0
-  for (const ch of text) {
-    maxBytes -= utf8ByteLength(ch)
-    if (maxBytes < 0) break
-    end += ch.length
-  }
-  return text.slice(0, end)
-}
 
 export function cleanHeadingDisplayText(raw: string): string {
   return raw
@@ -112,7 +101,7 @@ export function truncateLinesToUtf8Budget(lines: readonly string[], maxBytes: nu
   }
   const firstBytes = utf8ByteLength(lines[0]!)
   if (firstBytes > maxBytes) {
-    return { content: truncateUtf8CodepointSafe(lines[0]!, maxBytes), endLine: startLine, partialFirstLine: true, nextOffset: startLine, fittedAll: false }
+    return { content: truncateUtf8(lines[0]!, maxBytes), endLine: startLine, partialFirstLine: true, nextOffset: startLine, fittedAll: false }
   }
   let usedBytes = firstBytes
   let count = 1
@@ -157,7 +146,7 @@ export function formatRemainingSectionsOutline(
     if (included.length === 0) {
       const marker = `L${h.line} ${'#'.repeat(h.level)} `
       const avail = maxBytes - prefixBytes - utf8ByteLength(marker) - utf8ByteLength('…') - suffixBytes
-      if (avail > 0) included.push(`${marker}${truncateUtf8CodepointSafe(safeTitle, avail).trimEnd()}…`)
+      if (avail > 0) included.push(`${marker}${truncateUtf8(safeTitle, avail).trimEnd()}…`)
     }
     break
   }

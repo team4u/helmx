@@ -1,3 +1,4 @@
+import { truncateUtf8 } from '@helmx/env-io'
 import { HelmxError, type ResolvedContextReferenceContent } from '@helmx/protocol'
 
 export function parseMentionReferenceId(
@@ -37,14 +38,5 @@ export function buildMentionCompletion<Icon extends string>(input: {
 }
 
 export function boundMentionContent(content: string, maxBytes: number, readMoreHint: string): ResolvedContextReferenceContent {
-  const totalBytes = Buffer.byteLength(content)
-  if (totalBytes <= maxBytes) return { content, totalBytes, readMoreHint }
-  let end = 0
-  let bytes = 0
-  for (const char of content) {
-    bytes += Buffer.byteLength(char)
-    if (bytes > maxBytes) break
-    end += char.length
-  }
-  return { content: content.slice(0, end), totalBytes, readMoreHint }
+  return { content: truncateUtf8(content, maxBytes), totalBytes: Buffer.byteLength(content), readMoreHint }
 }

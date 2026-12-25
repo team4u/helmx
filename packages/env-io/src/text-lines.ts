@@ -26,3 +26,16 @@ export function commonEdges(a: string | readonly string[], b: string | readonly 
   while (suffix < limit - prefix && a[a.length - 1 - suffix] === b[b.length - 1 - suffix]) suffix++
   return { prefix, suffix }
 }
+
+/** Slice the original string so a byte limit cannot introduce a replacement character. */
+export function truncateUtf8(text: string, maxBytes: number): string {
+  if (maxBytes <= 0) return ''
+  if (Buffer.byteLength(text) <= maxBytes) return text
+  let end = 0
+  for (const ch of text) {
+    maxBytes -= Buffer.byteLength(ch)
+    if (maxBytes < 0) break
+    end += ch.length
+  }
+  return text.slice(0, end)
+}

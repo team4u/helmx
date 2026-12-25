@@ -296,7 +296,9 @@ test('builtin:terminal full-stack E2E (POSIX tmux): local+remote node, WS ticket
   await assert.rejects(termAction(kernel, 'list_workspace_files', { id: 'term_missing' }), isErr('not_found', 404))
 
   const termResolver = kernel.plugins.consumeCapability<PluginContextResolver>(HELMX_CONTEXT_RESOLVER_CAPABILITY_ID).find((r) => r.pluginId === TERMINAL_PLUGIN_ID)!.impl
-  const resolvedCtx = await termResolver.resolve({ reference: comp.items[0]!.reference, conversation: makeConversationSummary({ id: 1, cwd: workDir }), maxBytes: 16_384 })
+  const readContext = (maxBytes: number) => termResolver.resolve({ reference: comp.items[0]!.reference, conversation: makeConversationSummary({ id: 1, cwd: workDir }), maxBytes })
+  const resolvedCtx = await readContext(16_384)
+  assert.equal((await readContext(5)).content, '[Term')
   assert.ok(resolvedCtx.content.includes('READ_OK_中文') && !resolvedCtx.content.includes(SECRET))
 
   const termSearch = kernel.plugins.consumeCapability<PluginSearchProvider>(HELMX_SEARCH_CAPABILITY_ID).find((p) => p.pluginId === TERMINAL_PLUGIN_ID)!.impl

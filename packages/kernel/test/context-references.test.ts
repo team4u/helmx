@@ -22,7 +22,6 @@ import {
   dedupeContextReferences,
   parseWorkspaceReferenceId,
   resolveContextReferencesBlock,
-  truncateUtf8Safe,
 } from '../src/runtime/context-references.js'
 import { deriveConversationLive, type InboxItemLike } from '../src/runtime/entries.js'
 import { assertRejectsCode, deferred, makeConversationSummary, useTempDir, waitFor } from './helpers.js'
@@ -38,7 +37,7 @@ function lastUserPromptText(messages: ReadonlyArray<{ role?: string; content?: u
 }
 
 describe('context-references pure helpers', () => {
-  it('parseWorkspaceReferenceId, truncateUtf8Safe, dedupeContextReferences, and deriveConversationLive', () => {
+  it('parseWorkspaceReferenceId, dedupeContextReferences, and deriveConversationLive', () => {
     const validIds: Array<[string, ReturnType<typeof parseWorkspaceReferenceId>]> = [
       ['src/index.ts', { path: 'src/index.ts' }],
       ['notes/c#.md', { path: 'notes/c#.md' }],
@@ -50,12 +49,6 @@ describe('context-references pure helpers', () => {
     for (const bad of ['#L1-L2', '   #L1', 'src/a.ts#L0', 'src/a.ts#L10-L5']) {
       assert.throws(() => parseWorkspaceReferenceId(bad), (e: unknown) => e instanceof HelmxError && e.status === 400)
     }
-
-    for (const [max, exp] of [[0, ''], [1, 'A'], [3, 'A'], [4, 'A你'], [7, 'A你'], [8, 'A你🚀'], [9, 'A你🚀B']] as const) {
-      assert.equal(truncateUtf8Safe('A你🚀B', max), exp)
-    }
-    const emoji = truncateUtf8Safe('🚀'.repeat(100), 15)
-    assert.ok(Buffer.byteLength(emoji, 'utf8') <= 15 && emoji === '🚀'.repeat(3))
 
     const deduped = dedupeContextReferences([
       { provider: CORE_WORKSPACE_REF_PROVIDER, id: 'a.ts', label: 'A1' },

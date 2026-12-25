@@ -1,6 +1,7 @@
 /**
  * builtin:plan cross-profile handoff, standalone `/handoff` orchestration, and goal-driven draft distillation.
  */
+import { truncateUtf8 } from '@helmx/env-io'
 import {
   HelmxError, MODEL_THINKING_LEVELS, escapeXml, isJsonObject, isPluginSummaryActive, isProfileOwnerActive,
   type ArtifactMetadata, type ConversationEntry, type ConversationSummary, type HelmxPluginContext, type Profile,
@@ -42,21 +43,6 @@ export interface ResolvedHandoffRequest {
   goal: string
   model?: string
   thinkingLevel?: string
-}
-
-/** Truncate UTF-8 text cleanly without splitting multi-byte sequences or surrogate pairs. */
-export function truncateUtf8(text: string, maxBytes: number): string {
-  if (maxBytes <= 0) return ''
-  if (Buffer.byteLength(text, 'utf8') <= maxBytes) return text
-  let end = 0
-  let used = 0
-  for (const ch of text) {
-    const bytes = Buffer.byteLength(ch, 'utf8')
-    if (used + bytes > maxBytes) break
-    used += bytes
-    end += ch.length
-  }
-  return text.slice(0, end)
 }
 
 const truncateChars = (text: string, maxChars: number, suffix = ''): string =>

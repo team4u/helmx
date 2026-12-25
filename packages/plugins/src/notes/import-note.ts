@@ -10,7 +10,7 @@ import {
   type ScopedNodeFs,
 } from '@helmx/protocol'
 import { getConversationOrUndefined, hasControlChar } from '../shared-helpers.js'
-import { readBoundedBytes } from './assets.js'
+import { readBoundedBytes } from '../bounded-upload.js'
 import { NOTES_MAX_FILE_BYTES, type ImportNoteInput } from './contracts.js'
 import {
   assertConversationCwdGuard,
