@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
+import { useContext, useLayoutEffect, useEffect, useRef, useState, type ReactNode } from 'react'
 import type { ConversationMenuItem, ConversationSummary } from '@helmx/protocol/browser'
 import {
   ConfirmDialog, DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuPortal,
@@ -15,8 +15,7 @@ import { executeSingleArchiveWithUndo } from '../shell/archive-ops.js'
 import { DeleteImpactSummary } from '../shell/DeleteImpactSummary.js'
 import { isConversationArchivable, isConversationDeletable, isConversationPinnable, isConversationRenamable } from '../shell/sidebar-model.js'
 import { ConversationMenuGroups } from './ConversationMenuGroups.js'
-import { ConversationRowMenuPlugins } from './ConversationRowMenuPlugins.js'
-import { useConversationMenuItems } from './use-conversation-menu-items.js'
+import { RowMenuContext, useConversationMenuItems } from './use-conversation-menu-items.js'
 
 export interface RowMenuPrependItem { key: string; icon: string; label: string; shortcut?: ReactNode; onSelect: () => void }
 
@@ -42,14 +41,12 @@ export function ConversationRowActionsMenu({
   useEffect(() => { if (contextMenuOpen) setButtonOpen(false) }, [contextMenuOpen])
 
   const { menuGroups, registerMenuItems } = useConversationMenuItems()
-  const [retainedCount, setRetainedCount] = useState(0)
-  const retainMenu = useCallback(() => {
-    setRetainedCount(n => n + 1)
-    return () => setRetainedCount(n => n - 1)
-  }, [])
+  const mountMenu = useContext(RowMenuContext)
   const [selection, setSelection] = useState<{ item: ConversationMenuItem; target: HTMLElement | null }>()
   const menuOpen = buttonOpen || contextMenuOpen
-  const pluginMenuOpen = menuOpen || selection !== undefined
+  const pluginMenuOpen = conversation.parentConversationId === undefined && (menuOpen || selection !== undefined)
+  useLayoutEffect(() => pluginMenuOpen ? mountMenu?.(conversation.id, registerMenuItems) : undefined,
+    [pluginMenuOpen, mountMenu, conversation.id, registerMenuItems])
   useEffect(() => {
     if (!selection || menuOpen) return
     // The point menu traps focus until it unmounts. Hand the dialog a surviving return target.
@@ -152,10 +149,6 @@ export function ConversationRowActionsMenu({
       </DropdownMenu>
       {contextMenu !== undefined && (
         <PointDropdownMenu {...contextMenu} className="pane-more-popover conversation-menu-content" aria-label={menuAriaLabel} onCloseAutoFocus={handleCloseAutoFocus}>{menuItems}</PointDropdownMenu>
-      )}
-      {conversation.parentConversationId === undefined && (pluginMenuOpen || retainedCount > 0) && (
-        <ConversationRowMenuPlugins key={conversation.id} conversation={conversation} menuOpen={pluginMenuOpen}
-          registerMenuItems={registerMenuItems} retainMenu={retainMenu} />
       )}
       {canDelete && (
         <ConfirmDialog

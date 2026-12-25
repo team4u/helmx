@@ -1,4 +1,4 @@
-import { useCallback, useState } from 'react'
+import { createContext, useCallback, useState } from 'react'
 import type { ConversationHeaderSlotProps, ConversationMenuItem } from '@helmx/protocol/browser'
 
 export function useConversationMenuItems() {
@@ -9,3 +9,6 @@ export function useConversationMenuItems() {
   }, [])
   return { menuGroups, registerMenuItems }
 }
+
+export type RegisterMenuItems = ConversationHeaderSlotProps['registerMenuItems']
+export const RowMenuContext = createContext<((id: number, register: RegisterMenuItems) => () => void) | null>(null)

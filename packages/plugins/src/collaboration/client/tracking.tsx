@@ -6,7 +6,7 @@ import type { Tracking } from '../contracts.ts'
 import { DispatchDialog } from './history.tsx'
 import { useText } from './model.ts'
 
-export function TrackingHeader({ conversation, menuOpen, registerMenuItems, retainMenu }: ConversationHeaderSlotProps) {
+export function TrackingHeader({ conversation, menuOpen, registerMenuItems, retainMenu, onNavigate }: ConversationHeaderSlotProps) {
   const t = useText()
   const conversationId = conversation.id
   const [history, setHistory] = useState(false)
@@ -30,7 +30,7 @@ export function TrackingHeader({ conversation, menuOpen, registerMenuItems, reta
     items.push({ id: 'dispatches', label: requests, icon: 'history', onSelect: () => setHistory(true) })
     return registerMenuItems(items)
   }, [menuOpen, registerMenuItems, conversationId, run, pending, status, retry, data, label, clear, requests])
-  return history ? <DispatchDialog conversationId={conversationId} close={() => setHistory(false)} /> : null
+  return history ? <DispatchDialog conversationId={conversationId} onNavigate={onNavigate} close={() => setHistory(false)} /> : null
 }
 TrackingHeader.supportsMenuOnly = true
 

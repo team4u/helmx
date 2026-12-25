@@ -1,11 +1,11 @@
-import { useState } from 'react'
-import { Button, Callout, LoadingState } from '@helmx/ui'
-import type { DraftScope } from '@helmx/protocol/browser'
+import { useEffect } from 'react'
+import { Button, Callout, LoadingState, usePersistedState } from '@helmx/ui'
+import { isPlainObject, type DraftScope } from '@helmx/protocol/browser'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { draftGroup } from '../lib/conversation-directory.js'
 import { useGroupedUi, useHelmxExternalStore, usePluginDocsSubset, useProfilesSlice, useStoreActions } from '../lib/store-context.js'
 import { defaultTopicProfile } from '../shell/contextual-new-topic.js'
-import { canRestoreStandbyDraft, standbyDraftKey, useStandbyDraft } from './conversation-stores.js'
+import { canRestoreStandbyDraft, isStandbyDraftDirty, standbyDraftKey, useStandbyDraft } from './conversation-stores.js'
 import { AgentStandbyPane } from './AgentStandbyPane.js'
 
 export function GroupComposerHost({ draftScope, isSplit }: { draftScope: DraftScope; isSplit: boolean }) {
@@ -26,12 +26,23 @@ export function GroupComposerHost({ draftScope, isSplit }: { draftScope: DraftSc
 
 // Empty editors follow updated defaults. An in-progress draft keeps its original destination.
 function GroupDraft({ isSplit, ...defaults }: { draftScope: DraftScope; profileId: string; nodeId?: string; cwd?: string; isSplit: boolean }) {
-  const [target, setTarget] = useState(defaults)
+  const { draftScope } = defaults
+  // Keep only the address. The editor and the full standby page share the actual draft.
+  const [saved, save, clear] = usePersistedState<Pick<typeof defaults, 'profileId' | 'cwd' | 'nodeId'> | null>('group-draft-target', null, {
+    scopeKey: `${draftScope.pluginId}/${draftScope.id}`, tier: 'session',
+    parse: value => isPlainObject(value) && typeof value.profileId === 'string' && value.profileId
+      && (value.cwd === undefined || typeof value.cwd === 'string') && (value.nodeId === undefined || typeof value.nodeId === 'string')
+      ? { profileId: value.profileId, nodeId: value.nodeId, cwd: value.cwd } : undefined,
+  })
+  const target = saved ? { ...saved, draftScope } : defaults
   const key = standbyDraftKey({ panel: 'primary', ...target })
   const draft = useStandbyDraft(key)
-  if (key !== standbyDraftKey({ panel: 'primary', ...defaults }) && canRestoreStandbyDraft(draft)
-      && !draft.envCustomized && !draft.inputMeta && !draft.model && !draft.thinkingLevel && !draft.nextTurnModel && !draft.nextTurnThinkingLevel) {
-    setTarget(defaults)
-  }
+  const empty = canRestoreStandbyDraft(draft) && !draft.envCustomized && !draft.inputMeta && !draft.model && !draft.thinkingLevel
+    && !draft.nextTurnModel && !draft.nextTurnThinkingLevel
+  useEffect(() => {
+    // The child may have hydrated its saved text in the same commit.
+    if (empty && saved && !isStandbyDraftDirty(key)) clear()
+    if (!empty && !saved) save({ profileId: target.profileId, nodeId: target.nodeId, cwd: target.cwd })
+  }, [empty, target, key, saved, save, clear])
   return <AgentStandbyPane {...target} isSplit={isSplit} embedded />
 }

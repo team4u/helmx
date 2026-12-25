@@ -5,9 +5,11 @@ import { act } from 'react'
 import { afterEach, beforeAll, test } from 'vitest'
 import { CONVERSATION_HEADER_SLOT } from '@helmx/protocol/browser'
 import { resetPluginClientCache, seedPluginClientModule } from '../src/lib/plugin-client.js'
+import { ConversationOverview } from '../src/overview/ConversationOverview.js'
 import { useHelmxStore } from '../src/lib/store-context.js'
 import { ScreenSidebarSlotProvider } from '../src/shell/ScreenSidebarSlotProvider.js'
-import { SidebarConversationList } from '../src/shell/SidebarConversationList.js'
+import { SidebarConversationBrowser, SidebarScopeTabs } from '../src/shell/SidebarConversationGroups.js'
+import { useSidebarNavigation } from '../src/shell/use-sidebar-navigation.js'
 import { mountSharedPluginNamespaces } from './helpers/builtin-clients.js'
 import { actClick, actEvent, actKey, buttonByText, ensureHappyDom, mockMatchMedia, mustQuery, resetHappyDom, waitForCondition } from './helpers/dom-harness.js'
 import { actPointerDown, clickMenuItem, getByRole, queryByRole } from './helpers/dom-interactions.js'
@@ -31,7 +33,10 @@ beforeAll(async () => {
 afterEach(() => { resetPluginClientCache(); resetHappyDom() })
 
 function SidebarRows() {
-  return <SidebarConversationList store={useHelmxStore()} background={new Map()} viewedConversationIds={new Set()} />
+  const store = useHelmxStore()
+  const navigation = useSidebarNavigation(store.primaryTarget)
+  const props = { store, navigation, background: new Map(), viewedConversationIds: new Set<number>() }
+  return <>{!!navigation.directories.length && <SidebarScopeTabs {...props} />}<SidebarConversationBrowser {...props} /></>
 }
 
 function setup(pending?: Promise<void>) {
@@ -188,6 +193,30 @@ test('mobile project picker stays in the drawer, navigation dismisses it and dis
   } finally { viewport.restore() }
 })
 
+test('the overview row menu opens project pages in its own split panel', async () => {
+  const h = setup()
+  await withStoreRoot(h.store, <ConversationOverview isSplit />, async ({ host }) => {
+    await actPointerDown(mustQuery(host, '.overview-card-actions button[aria-haspopup="menu"]'))
+    await choose('Project home')
+    assert.deepEqual(h.targets, [['screen:builtin:projects/projects?projectId=a&tab=home', { split: true }]])
+    assert.deepEqual(h.store.getPrimaryTarget(), { kind: 'conversation', conversationId: 1 })
+  }, { tooltip: true })
+})
+
+test('a project picker survives the root moving from pending to recent', async () => {
+  const h = setup()
+  await withStoreRoot(h.store, h.view, async () => {
+    const original = row(2)
+    await rightClick(original)
+    await choose('Move to another project')
+    const dialog = mustQuery(document.body, '[role="dialog"]')
+    await act(async () => h.store.updateLive(s => ({ ...s, conversations: s.conversations.filter(c => c.id !== 4) })))
+    assert.ok(!original.isConnected && row(2) && dialog.isConnected)
+    await actClick(buttonByText(dialog, 'Beta'))
+    assert.ok(document.querySelector('[role="alertdialog"]'))
+  }, { tooltip: true })
+})
+
 test('a directory update can move the row out of its group before the write settles without leaving a dialog or losing sidebar focus', async () => {
   const gate = deferred<void>()
   const h = setup(gate.promise)
@@ -199,7 +228,7 @@ test('a directory update can move the row out of its group before the write sett
   }] }))
   await withStoreRoot(h.store, h.view, async ({ host }) => {
     const original = row(2)
-    assert.ok(original.closest('[data-sidebar-group]'))
+    assert.equal(host.querySelector('.sidebar-directory-heading .sidebar-directory-name')?.textContent, 'Alpha')
     await rightClick(original)
     await choose('Move to another project')
     await actClick(buttonByText(mustQuery(document.body, '[role="dialog"]'), 'Beta'))
@@ -209,6 +238,7 @@ test('a directory update can move the row out of its group before the write sett
       [`${projects}/directory`]: { ...directory, revision: 2, byConversation: { 1: 'a', 2: 'b' } },
     } })))
     assert.ok(!original.isConnected && !document.querySelector('[role="dialog"], [role="alertdialog"]'))
+    assert.ok(!host.querySelector('[data-conversation-id="2"]') && host.querySelector('[data-conversation-id="1"]'))
     await act(async () => gate.resolve())
     await waitForCondition(() => host.contains(document.activeElement))
     assert.equal(h.listeners.size, 0)

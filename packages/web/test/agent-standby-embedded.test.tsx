@@ -72,6 +72,8 @@ test('group host follows changed defaults only after the current draft is clear'
   await root.rerender(<HostStoreProviders value={store}><GroupComposerHost draftScope={draft.draftScope} isSplit={false} /></HostStoreProviders>)
   await actType(await waitForComposerEditor(root.host), 'scoped draft')
   await setDefault('coder', '/new')
+  await root.rerender(<HostStoreProviders value={store}><div>Resources</div></HostStoreProviders>)
+  await root.rerender(<HostStoreProviders value={store}><GroupComposerHost draftScope={draft.draftScope} isSplit={false} /></HostStoreProviders>)
   assert.equal(getStandbyDraft(key).text, 'scoped draft')
   assert.ok(root.host.querySelector('[data-agent="assistant"]'))
   await act(async () => { updateStandbyDraft(key, { text: '' }) })

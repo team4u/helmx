@@ -221,6 +221,8 @@ test('各范围独立记住分组、筛选、折叠和滚动，独立会话的�
   await actClick(container.querySelector('.sidebar-filter-toggle'))
   const input = () => container.querySelector<HTMLInputElement>('.sidebar-search-input')!
   await actType(input(), 'tools')
+  await actClick(container.querySelector('.sidebar-topic-actions button'))
+  assert.deepEqual(store.getPrimaryTarget(), { kind: 'overview' })
   await actKey(input(), 'Enter')
   assert.deepEqual(store.getPrimaryTarget(), { kind: 'overview', params: { q: 'tools', scope: 'groups:demo:teams/roster/' } })
   await withOverview(store, ({ container: overview }) => {
@@ -613,13 +615,13 @@ test('touch gestures: long-press opens quick menu without click leak; left-swipe
 
 test('idle rows are single-line; role label only when ambiguous; remote node kept on attention rows; local node hidden in hover preview', async () => {
   const single = makeTestStore({
-    locale: 'zh-CN', profiles: [{ id: 'assistant', name: '个人助理' }], primaryTarget: { kind: 'profile' },
+    locale: 'zh-CN', profiles: [{ id: 'assistant', name: '个人助理' }], primaryTarget: { kind: 'overview' },
     conversations: [
       conv({ id: 1, title: '唯一的安静会话', status: 'idle', updatedAt: 5000 }),
       conv({ id: 2, title: '唯一角色在跑', status: 'working', doing: 'thinking...', updatedAt: 6000 }),
       conv({ id: 3, title: '未读完的会话', status: 'done', unread: true, updatedAt: 7000 }),
     ],
-  } as never)
+  })
   try {
     const container = await renderList(single)
     assert.ok(container.querySelector('.sidebar-overview-meta-profile') === null)

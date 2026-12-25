@@ -69,6 +69,7 @@ import {
   type SidebarOverviewDescendantsSlice,
 } from '../overview/overview-model.js'
 import { ConversationBatchCheckbox, ConversationItemHeadMeta, ConversationUpdatedTime } from '../ui/ConversationItemPrimitives.js'
+import { ConversationRowMenuHost } from '../ui/ConversationRowMenuPlugins.js'
 import { ConversationRowActionsMenu, type RowMenuPrependItem } from '../ui/ConversationRowActionsMenu.js'
 import { ConversationStatusLight } from '../ui/ConversationStatusLight.js'
 import { executeSingleArchiveWithUndo } from './archive-ops.js'
@@ -76,8 +77,8 @@ import type { ConversationBackgroundIndex } from './conversation-status-model.js
 import { ConversationBatchBar } from './ConversationBatchBar.js'
 import { ElapsedTimer } from './ElapsedTimer.js'
 import { hasActiveTextSelection, hasBlockingOverlay } from './mobile-drawer-gesture.js'
-import { conversationScopeKey, type ConversationDirectory } from '../overview/conversation-groups.js'
-import { isIndependent, type SidebarScope } from '../overview/sidebar-conversation-groups.js'
+import { conversationScopeKey, isIndependent, type ConversationDirectory } from '../overview/conversation-groups.js'
+import type { SidebarScope } from '../overview/sidebar-conversation-groups.js'
 import { useSidebarTracking } from '../overview/use-sidebar-tracking.js'
 import { useSidebarPosition } from './use-sidebar-navigation.js'
 import { NewTopicButton } from './NewTopicButton.js'
@@ -650,7 +651,7 @@ const SidebarWorkingSetTreeItem = memo(function SidebarWorkingSetTreeItem({
             titleLeading={<>
               {main && <Badge tone="accent" className="shrink-0">{locale === 'zh-CN' ? '主会话' : 'Main'}</Badge>}
               {tracking && <span className="sidebar-tracking" title={t(tracking === 'open' ? 'shell.sidebar.following' : 'shell.sidebar.resolved')}>
-                <HelmxIcon name={tracking === 'open' ? 'flag' : 'circle-check'} size={12} />
+                <HelmxIcon name={tracking === 'open' ? 'bookmark-plus' : 'check-circle'} size={12} />
               </span>}
               {card.root.pinned && <HelmxIcon name="pin" size={11} className="sidebar-pin-indicator" aria-hidden="true" />}
             </>}
@@ -722,8 +723,9 @@ const SidebarWorkingSetTreeItem = memo(function SidebarWorkingSetTreeItem({
 
 const NO_DIRECTORIES: readonly ConversationDirectory[] = []
 
-export function SidebarConversationList({ store, background, viewedConversationIds, onNavigate, scopeKey = 'all', scope, directories = NO_DIRECTORIES }: SidebarConversationListProps & {
+export function SidebarConversationList({ store, background, viewedConversationIds, onNavigate, scopeKey = 'all', scope, followPrimary, directories = NO_DIRECTORIES }: SidebarConversationListProps & {
   scopeKey?: string
+  followPrimary?: boolean
   scope?: SidebarScope
   directories?: readonly ConversationDirectory[]
 }): ReactNode {
@@ -838,9 +840,9 @@ export function SidebarConversationList({ store, background, viewedConversationI
   const { activeCollapsedKeys, toggleGroupCollapsed, normalizedQuery } = useCollapsibleGroups(search, { persistKey: 'sidebar-collapsed-groups', scopeKey, tier: 'local' })
   const mainConversationId = scope?.group.mainConversationId
   const workingSet = useMemo(() => buildSidebarGroupedWorkingSet({
-    groupBy, mainConversationId, tracking, cards: allCards, activeConversationIds, agentStandings, nowMs: groupingDay, t,
-    query: search, recentLimit: Infinity, perGroupQuietLimit: Infinity,
-  }), [groupBy, mainConversationId, tracking, allCards, activeConversationIds, agentStandings, groupingDay, t, search])
+    groupBy, mainConversationId, tracking, directories, cards: allCards, agentStandings, nowMs: groupingDay, t,
+    query: search,
+  }), [groupBy, mainConversationId, tracking, directories, allCards, agentStandings, groupingDay, t, search])
   const cardGroups = workingSet.groups
   const renderedCards = useMemo(() => cardGroups.flatMap(g => activeCollapsedKeys.has(g.key) ? [] : g.cards), [cardGroups, activeCollapsedKeys])
   const batchRoots = useMemo(() => renderedCards.map(c => c.root), [renderedCards])
@@ -1016,8 +1018,11 @@ export function SidebarConversationList({ store, background, viewedConversationI
     setPendingLocate(null)
   }, [pendingLocate, cardGroups, activeCollapsedKeys, toggleGroupCollapsed])
 
-  const primaryId = navigation.primaryTarget.kind === 'conversation' ? navigation.primaryTarget.conversationId : undefined
-  const lastPrimary = useRef(primaryId)
+  const primary = navigation.primaryTarget
+  const primaryId = primary.kind === 'conversation' ? primary.conversationId : undefined
+  const topicProfile = primary.kind === 'agent' && primary.draftScope?.id === scope?.group.id && primary.draftScope?.pluginId === scope?.directory.pluginId
+    ? primary.profileId : primaryId && allCards.some(c => c.memberIds.includes(primaryId)) ? externalStore?.getConversationSummary(primaryId)?.profileId : undefined
+  const lastPrimary = useRef(followPrimary ? undefined : primaryId)
   useEffect(() => {
     if (primaryId !== undefined && lastPrimary.current !== primaryId) {
       rovingContainerRef.current?.querySelector<HTMLElement>(`[data-conversation-id="${primaryId}"]`)?.scrollIntoView?.({ block: 'nearest' })
@@ -1056,11 +1061,11 @@ export function SidebarConversationList({ store, background, viewedConversationI
   useSidebarPosition(scopeKey, rovingContainerRef, dataReady)
   const showListControls = workingSet.totalRootCount > 0 || archivedCount > 0 || filterOpen || batch.batchMode || cardGroups.length > 0
   const hasVisibleMatchedCards = cardGroups.some(g => g.cards.length > 0)
-  const overviewScope = scope ? scopeKey : directories.length === 1 && directories[0]!.groups.size ? conversationScopeKey(directories[0]!) : undefined
-  const showOverview = () => {
+  const overviewScope = scope ? scopeKey : directories.length === 1 ? conversationScopeKey(directories[0]!) : directories.length ? 'independent' : undefined
+  const showOverview = (matches = true) => {
     const params = {
-      ...(overviewScope && (workingSet.searchActive || scope) ? { scope: overviewScope } : {}),
-      ...(workingSet.searchActive ? { q: normalizedQuery } : {}),
+      ...(overviewScope && matches ? { scope: overviewScope } : {}),
+      ...(matches && workingSet.searchActive ? { q: normalizedQuery } : {}),
       ...(groupBy !== 'status' && groupBy !== 'date' ? { group: groupBy } : {}),
     }
     openOverview(Object.keys(params).length > 0 ? params : undefined)
@@ -1076,12 +1081,12 @@ export function SidebarConversationList({ store, background, viewedConversationI
         icon="activity"
         aria-label={t('shell.overview.title')}
         aria-current={overviewActive ? 'page' : undefined}
-        title={t(workingSet.searchActive ? 'shell.sidebar.viewMatchesInOverview' : 'shell.overview.title')}
-        onClick={showOverview}
+        title={t('shell.overview.title')}
+        onClick={() => showOverview(false)}
       >
         {t('shell.sidebar.overview')}
       </Button>}
-      {!scope?.group.archived && <NewTopicButton scope={scope} panel="primary" variant="sidebar" className={newTopicButtonClass} candidates={newTopicCandidates} profiles={store.profiles} active={standbyPresence.active} onNavigate={onNavigate} />}
+      {!scope?.group.archived && <NewTopicButton profileId={topicProfile} scope={scope} panel="primary" variant="sidebar" className={newTopicButtonClass} candidates={newTopicCandidates} profiles={store.profiles} active={standbyPresence.active} onNavigate={onNavigate} />}
     </WorkingSetActionBar>
   )
 
@@ -1375,12 +1380,14 @@ export function SidebarConversationList({ store, background, viewedConversationI
       )}
 
       {workingSet.searchActive && (hasVisibleMatchedCards || archivedCount > 0) && (
-        <button type="button" className="sidebar-view-all-btn" onClick={showOverview}>
+        <button type="button" className="sidebar-view-all-btn" onClick={() => showOverview()}>
           <span>{t('shell.sidebar.viewMatchesInOverview')}</span>
           {!batch.batchMode && <Kbd size="sm" desktopOnly>Enter</Kbd>}
         </button>
       )}
     </div>
   )
-  return <div className="sidebar-group sidebar-overview-group">{topicActions}{list}</div>
+  return <ConversationRowMenuHost roots={batchRoots}>
+    <div className="sidebar-group sidebar-overview-group">{topicActions}{list}</div>
+  </ConversationRowMenuHost>
 }

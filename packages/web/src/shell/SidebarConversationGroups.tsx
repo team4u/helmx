@@ -36,8 +36,8 @@ export function SidebarScopeTabs({ navigation, background, viewedConversationIds
   return <SegmentedControl size="sm" rootClassName="sidebar-scope-tabs" aria-label={t('shell.sidebar.navigationScope')}
     value={grouped ? 'grouped' : 'independent'} onValueChange={value => select(value === 'grouped' ? lastGroup : 'independent')}
     items={[
-      { value: 'independent', label: t('shell.sidebar.conversations'), badge: <Attention indicator={attention?.independent} /> },
-      { value: 'grouped', label: name, badge: <Attention indicator={attention?.grouped} /> },
+      { value: 'independent', label: t('shell.mobileNav.conversations'), badge: <Attention indicator={attention?.independent} /> },
+      { value: 'grouped', label: <span className="truncate">{directories.length === 1 ? directories[0]!.tabLabel : name}</span>, badge: <Attention indicator={attention?.grouped} /> },
     ]} />
 }
 
@@ -168,6 +168,6 @@ export function SidebarConversationBrowser(props: NavigationProps) {
       <Button className="sidebar-directory-back" variant="ghost" size="sm" icon="arrow-left" onClick={() => select('catalog')}>{t('shell.sidebar.allGroups', { name })}</Button>
       <GroupRow {...scope} navigation={navigation} pinned={pinned.includes(key)} togglePin={togglePin} heading onNavigate={onNavigate} />
     </div>}
-    <SidebarConversationList key={key} {...props} directories={directories} scope={scope} scopeKey={key} />
+    <SidebarConversationList key={key} {...props} directories={directories} scope={scope} scopeKey={key} followPrimary={navigation.followPrimary} />
   </>
 }

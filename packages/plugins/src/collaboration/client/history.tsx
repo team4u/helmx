@@ -16,11 +16,11 @@ export function DispatchHistory({ targetConversationId, scope, directoryDoc, jum
   return <Requests {...props} scope={scope} conversationId={targetConversationId} jump={jump} members={directory.data?.byConversation} />
 }
 
-export function DispatchDialog({ conversationId, close }: { conversationId: number; close: () => void }) {
+export function DispatchDialog({ conversationId, close, onNavigate }: { conversationId: number; close: () => void; onNavigate?: () => void }) {
   const t = useText()
   const open = useConversationLink()
   const changes = usePluginDocState<{ revision: number }>('revision')
-  const jump = (target: string) => { close(); open(target) }
+  const jump = (target: string) => { close(); open(target); onNavigate?.() }
   return <ModalDialog open fullscreenOnMobile title={t('Request history', '委托记录')} meta={<MonoId value={`#${conversationId}`} />} onClose={close}>
     {changes.status !== 'ready' ? <PluginQueryState query={changes} /> : <Stack gap="md">
       <Requests conversationId={conversationId} revision={changes.data?.revision} jump={jump} />

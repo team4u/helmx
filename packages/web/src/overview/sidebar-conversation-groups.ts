@@ -2,17 +2,13 @@ import type { ConversationGroup } from '../lib/conversation-directory.js'
 import type { ResolvedTarget } from '../lib/types.js'
 import { summarizeAttentionTrees, type AttentionTreeAggregate } from '../shell/attention-model.js'
 import type { ConversationBackgroundIndex } from '../shell/conversation-status-model.js'
-import { conversationGroupMatchesQuery, conversationScopeKey, summarizeConversationGroupAttention, type ConversationDirectory, type ConversationScope } from './conversation-groups.js'
+import { conversationGroupMatchesQuery, conversationScopeKey, isIndependent, resolveConversationScope, summarizeConversationGroupAttention, type ConversationDirectory, type ConversationScope } from './conversation-groups.js'
 
 export type SidebarScope = ConversationScope & { group: ConversationGroup }
 
 export function sidebarScope(directories: readonly ConversationDirectory[], key: string): SidebarScope | undefined {
-  for (const directory of directories) {
-    const prefix = conversationScopeKey(directory)
-    if (!key.startsWith(prefix)) continue
-    const group = directory.groups.get(key.slice(prefix.length))
-    if (group) return { directory, group }
-  }
+  const scope = resolveConversationScope(directories, key)
+  if (scope?.group) return { directory: scope.directory, group: scope.group }
 }
 
 export function sidebarDestination(directories: readonly ConversationDirectory[], target: ResolvedTarget, rootId?: number) {
@@ -41,9 +37,6 @@ export function sidebarDestination(directories: readonly ConversationDirectory[]
     return sidebarScope(directories, key) ? key : 'independent'
   }
 }
-
-export const isIndependent = (directories: readonly ConversationDirectory[], rootId: number) =>
-  !directories.some(directory => directory.byConversation.has(rootId))
 
 export function sidebarAttention(directories: readonly ConversationDirectory[], trees: readonly AttentionTreeAggregate[], background: ConversationBackgroundIndex, viewed: ReadonlySet<number>) {
   if (!directories.length) return

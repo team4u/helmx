@@ -5,7 +5,6 @@ import * as React from 'react'
 import { act } from 'react'
 import type { ConversationSummary, PluginUiContribution } from '@helmx/protocol'
 import { ARCHIVED_TAG } from '../src/conversation/archive-model.js'
-import { SIDEBAR_RECENT_QUIET_LIMIT } from '../src/overview/overview-model.js'
 import { actClick, actKey, actType, buttonByText, flushMicrotasks, mountDomRoot, waitForCondition, type MountedDomRoot } from './helpers/dom-harness.js'
 import { actPointerDown, clickMenuItem, findByRole, getByRole, getByText, openMenuAndClick, queryAllByRole } from './helpers/dom-interactions.js'
 import { jsonOk, stubFetchJson, type RecordedFetchCall } from './helpers/fetch-stub.js'
@@ -116,7 +115,7 @@ test('Sidebar 空间切换：全局搜索、会话总览 MRU 恢复、视图空�
 })
 
 test('Sidebar 完整工作集、搜索透传、归档入口与单/多角色新话题入口', async () => {
-  const quietConvs = Array.from({ length: SIDEBAR_RECENT_QUIET_LIMIT + 3 }, (_, idx) =>
+  const quietConvs = Array.from({ length: 11 }, (_, idx) =>
     conv({ id: idx + 100, title: `历史会话 ${idx + 100}`, profileId: idx === 0 ? 'coder' : 'assistant', createdAt: (idx + 100) * 1000, updatedAt: (idx + 100) * 1000 }))
   const store = makeTestStore({
     locale: 'zh-CN', profiles: DEFAULT_PROFILES, primaryTarget: { kind: 'conversation', conversationId: 100 },
@@ -377,7 +376,7 @@ test('Sidebar Rail 更多工具菜单（偏好 / 快捷键 / 版本）、Command
 })
 
 test('Sidebar 批量管理（单选/全选/折叠收敛/搜索/归档/删除）与键盘全流程', async () => {
-  const quietConvs = Array.from({ length: SIDEBAR_RECENT_QUIET_LIMIT + 2 }, (_, i) => conv({ id: i + 100, title: `近期对话 ${i + 100}`, createdAt: (i + 100) * 1000, updatedAt: (i + 100) * 1000 }))
+  const quietConvs = Array.from({ length: 10 }, (_, i) => conv({ id: i + 100, title: `近期对话 ${i + 100}`, createdAt: (i + 100) * 1000, updatedAt: (i + 100) * 1000 }))
   const store = makeTestStore({
     locale: 'zh-CN', profiles: [{ id: 'assistant', name: '个人助理' }], primaryTarget: { kind: 'conversation', conversationId: 10 },
     conversations: [
