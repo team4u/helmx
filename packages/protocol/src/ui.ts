@@ -297,11 +297,13 @@ export interface SettingsPanelSpec extends UiSpecBase {
 export type ConversationTracking = 'open' | 'resolved'
 export interface ConversationTrackingDoc {
   byConversation: Record<number, ConversationTracking>
+  /** Open follow-ups needing attention while idle. null denotes an unscoped request. */
+  attentionScopes?: Record<number, (DraftScope | null)[]>
 }
 
 export interface PluginSlotContributionSpec extends UiSpecBase {
   target: string
-  /** OVERVIEW_CARD_META_SLOT only. Names a public ConversationTrackingDoc for sidebar grouping. */
+  /** OVERVIEW_CARD_META_SLOT only. Names a public ConversationTrackingDoc for overview and sidebar grouping. */
   trackingDoc?: string
   client: ClientComponentRef
   order?: number

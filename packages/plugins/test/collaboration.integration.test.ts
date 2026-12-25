@@ -2,12 +2,13 @@ import assert from 'node:assert/strict'
 import { test, type TestContext } from 'vitest'
 import { fauxAssistantMessage } from '@earendil-works/pi-ai/providers/faux'
 import { getCurrentTools } from '@earendil-works/pi-ai/utils/transcript'
-import { HELMX_CONTEXT_RESOLVER_CAPABILITY_ID, HELMX_EXTERNAL_AGENT_CONTEXT_CAPABILITY_ID, type ExternalAgentContextCapability, type PluginContextResolver } from '@helmx/protocol'
+import { HELMX_CONTEXT_RESOLVER_CAPABILITY_ID, HELMX_EXTERNAL_AGENT_CONTEXT_CAPABILITY_ID, type ConversationTrackingDoc, type ExternalAgentContextCapability, type PluginContextResolver } from '@helmx/protocol'
 import { COLLABORATION_PLUGIN_ID as work, createCollaborationPlugin } from '../src/collaboration.js'
 import type { ConversationActivity } from '../src/collaboration/activity.js'
 import type { ConversationArtifactPage } from '../src/collaboration/artifacts.js'
 import type { DispatchIdentity, DispatchList, ReportOutput } from '../src/collaboration/dispatch-actions.js'
 import type { DiscussionDestination } from '../src/collaboration/discussion.js'
+import { TRACKING_DOC } from '../src/collaboration/tracking.js'
 import { createMemoryPlugin } from '../src/memory.js'
 import { PROJECTS_PLUGIN_ID as projects, createProjectsPlugin } from '../src/projects.js'
 import type { Project } from '../src/projects/contracts.js'
@@ -125,8 +126,55 @@ test('停用项目后，独立会话仍可提议讨论、跟进、委托回报�
   assert.deepEqual(directory(), { pluginId: projects, doc: 'directory' })
 })
 
+test('项目预览只列前三条，跟进索引保留全部四条阻塞并随回报、手动跟进和重新激活更新', async t => {
+  const { plugins, source, target, project, call, conversations, faux } = await fixture(t)
+  const { id: projectId } = await project('create', { name: 'Release' })
+  const scope = { pluginId: projects, id: projectId }
+  const index = () => plugins.getPublicDoc(work, TRACKING_DOC).value as ConversationTrackingDoc
+  const targets = [target]
+  while (targets.length < 4) targets.push((await conversations.createConversation({})).id)
+  for (const conversationId of [source, ...targets]) await project('attach', { projectId, conversationId })
+  const requests = new Map<number, string>()
+  for (const conversationId of targets) {
+    faux.setResponses([fauxAssistantMessage('Received.'), fauxAssistantMessage('Acknowledged.')])
+    const { dispatchId } = await call<DispatchIdentity>('dispatch', { targetConversationId: conversationId, text: 'Check release' }, source)
+    requests.set(conversationId, dispatchId)
+    await conversations.waitForIdle(conversationId)
+    await call('report', { dispatchId, kind: 'blocked', summary: 'Need input' }, conversationId)
+    await conversations.waitForIdle(source)
+  }
+  assert.ok(targets.every(id => conversations.getConversation(id).status === 'done' && conversations.getConversation(id).unread))
+  const attention = async (previewLimit?: number) => (await project<ConversationActivity>('activity', {
+    projectId, ...(previewLimit && { previewLimit }),
+  })).items.filter(item => item.bucket === 'attention').map(item => item.conversation.id)
+  const preview = await attention(3)
+  assert.equal(preview.length, 3)
+  assert.deepEqual(new Set(await attention()), new Set(targets))
+  const scopes = Object.fromEntries(targets.map(id => [id, [scope]]))
+  assert.deepEqual(index().attentionScopes, scopes)
+  const missing = targets.find(id => !preview.includes(id))!
+  const track = (tracking: string) => call('track', { conversationId: missing, tracking })
+  await track('resolved')
+  assert.equal(index().attentionScopes?.[missing], undefined)
+  await track('open')
+  assert.deepEqual(index().attentionScopes, scopes)
+  await plugins.disable(work)
+  assert.deepEqual(await attention(), [])
+  await project('detach', { projectId, conversationId: missing })
+  await plugins.enable(work)
+  delete scopes[missing]
+  assert.deepEqual(index().attentionScopes, scopes)
+  const [finished, closed, remaining] = preview
+  assert.ok(finished && closed && remaining)
+  faux.setResponses([fauxAssistantMessage('Acknowledged.')])
+  await call('report', { dispatchId: requests.get(finished), kind: 'result', summary: 'Done' }, finished)
+  await conversations.waitForIdle(source)
+  await call('close_dispatch', { dispatchId: requests.get(closed) })
+  assert.deepEqual(index().attentionScopes, { [remaining]: [scope] })
+})
+
 test('跨项目委托只传工作要求，换主不改变直接回报的收件人，项目视图不混入外部回报', async t => {
-  const { plugins, source, target, project, dispatch, report, conversations, call } = await fixture(t)
+  const { plugins, source, target, project, dispatch, report, conversations, call, faux } = await fixture(t)
   const a = await project('create', { name: 'A', instructions: 'sender-instructions', resources: [{ kind: 'workspace', name: 'sender-files', id: 'root', nodeId: 'local', cwd: '/sender' }] })
   const b = await project('create', { name: 'B', instructions: 'receiver-instructions' })
   const other = await conversations.createConversation({ title: 'New main' })
@@ -140,6 +188,12 @@ test('跨项目委托只传工作要求，换主不改变直接回报的收件�
   assert.match(prompt, /receiver-instructions/)
   assert.match(prompt, /receiver-knowledge/)
   assert.doesNotMatch(prompt, /sender-knowledge|sender-instructions|sender-files/)
+  faux.setResponses([fauxAssistantMessage('Acknowledged.')])
+  await call('report', { dispatchId: request.dispatchId, kind: 'blocked', summary: 'External request' }, target)
+  await conversations.waitForIdle(source)
+  const index = plugins.getPublicDoc(work, TRACKING_DOC).value as ConversationTrackingDoc
+  assert.deepEqual(index.attentionScopes?.[target], [null])
+  assert.equal((await project<ConversationActivity>('activity', { projectId: b.id })).items[0]?.bucket, 'tracking')
   await project('set_main', { projectId: a.id, conversationId: other.id })
   await report(request.dispatchId)
   assert.equal(conversations.getConversation(other.id).completionSeq, 0)

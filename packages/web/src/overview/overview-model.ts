@@ -209,6 +209,7 @@ const compareOverviewCards = (a: OverviewCard, b: OverviewCard): number =>
 
 const orderedCards = new WeakMap<readonly AttentionTreeAggregate[], {
   profiles: AttentionTreeInput['profiles']
+  attention?: ReadonlySet<number>
   t: WebMessageTranslator
   cards: OverviewCard[]
 }>()
@@ -230,11 +231,12 @@ const directRank = (d: OverviewDescendant) => ((d.subtreeErrorCount ?? 0) > 0 ||
 
 export function buildOverviewCards(input: AttentionTreeInput & {
   viewedConversationIds?: ReadonlySet<number>
+  attention?: ReadonlySet<number>
   t: WebMessageTranslator
 }): OverviewCard[] {
   const trees = collectAttentionTrees(input)
   const previous = orderedCards.get(trees)
-  if (previous?.profiles === input.profiles && previous.t === input.t) {
+  if (previous?.profiles === input.profiles && previous.t === input.t && previous.attention === input.attention) {
     return input.viewedConversationIds ? projectViewedOverviewCards(previous.cards, input.viewedConversationIds) : previous.cards
   }
   const profileNames = new Map(input.profiles.map((p) => [p.id, p.name] as const))
@@ -278,10 +280,14 @@ export function buildOverviewCards(input: AttentionTreeInput & {
       }
       cardsByTree.set(agg, { t: input.t, card })
     }
+    // The cached card belongs to the execution tree, which is shared across scopes.
+    if ((card.bucket === 'quiet' || card.bucket === 'unread_done') && input.attention?.has(card.root.id)) {
+      card = { ...card, bucket: 'needs_attention' }
+    }
     partitions[CARD_BUCKET_ORDER[card.bucket] * 2 + (card.root.pinned ? 0 : 1)]!.push(card)
   }
   const cards = partitions.flat()
-  if (!input.includeRoot) orderedCards.set(trees, { profiles: input.profiles, t: input.t, cards })
+  if (!input.includeRoot) orderedCards.set(trees, { profiles: input.profiles, attention: input.attention, t: input.t, cards })
   return input.viewedConversationIds === undefined ? cards : projectViewedOverviewCards(cards, input.viewedConversationIds)
 }
 

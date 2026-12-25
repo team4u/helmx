@@ -1,8 +1,8 @@
 import { createHash, randomUUID } from 'node:crypto'
-import { HelmxError, type ConversationInit, type HelmxPluginContext } from '@helmx/protocol'
+import { HelmxError, type ConversationInit, type DraftScope, type HelmxPluginContext } from '@helmx/protocol'
 import { listAllKvEntries } from '../shared-helpers.js'
 import type { DispatchIdentity, DispatchList, ReportOutput } from './dispatch-actions.js'
-import type { ConversationReport } from './contracts.js'
+import { sameScope, type ConversationReport } from './contracts.js'
 
 export const keyOf = (...fields: unknown[]) => createHash('sha256').update(JSON.stringify(fields)).digest('hex').slice(0, 32)
 export const submissionKey = (task: DispatchIdentity) => `collaboration:dispatch:${task.dispatchId}`
@@ -42,6 +42,16 @@ export function createLedger(ctx: HelmxPluginContext) {
     let peers = byTarget.get(task.targetConversationId)
     if (!peers) byTarget.set(task.targetConversationId, peers = new Set())
     peers.add(task)
+  }
+  function blockedScopes(id: number) {
+    const scopes: (DraftScope | null)[] = []
+    for (const task of byTarget.get(id) ?? []) {
+      const last = task.reports.at(-1)
+      // A generated ask blocker is already represented by pendingAskCount and expires with it.
+      if (!active(task) || last?.kind !== 'blocked' || last.askKey) continue
+      if (!scopes.some(s => sameScope(s, task.scope))) scopes.push(task.scope ?? null)
+    }
+    return scopes
   }
   const reportKey = (r: Report) => `${r.dispatchId}:${r.reportId}`
   // Creation has no host requestId. A unique tag bridges the crash window before
@@ -103,5 +113,5 @@ export function createLedger(ctx: HelmxPluginContext) {
     }
     await Promise.all([tasks.flush(), reports.flush()])
   }
-  return { prepare, records, outbox, byTarget, save, saveReport, removeIf, createPeer }
+  return { prepare, records, outbox, byTarget, blockedScopes, save, saveReport, removeIf, createPeer }
 }

@@ -2,8 +2,9 @@ import { isPlainObject, OVERVIEW_CARD_META_SLOT, type ConversationTracking } fro
 import { useEffect, useMemo } from 'react'
 import { useAuthenticated, useGroupedUi, usePluginDocsSubset, usePlugins, useStoreActions } from '../lib/store-context.js'
 import { collectEnabledPluginIds } from '../shell/conversation-status-model.js'
+import type { ConversationDirectory, ConversationScope } from './conversation-groups.js'
 
-export function useConversationTracking(): ReadonlyMap<number, ConversationTracking> {
+export function useConversationTracking(directories: readonly ConversationDirectory[], scope?: ConversationScope) {
   const { pluginSlots } = useGroupedUi()
   const plugins = usePlugins()
   const authenticated = useAuthenticated()
@@ -26,15 +27,25 @@ export function useConversationTracking(): ReadonlyMap<number, ConversationTrack
   }, [authenticated, sources, docs, ensurePluginDoc])
   return useMemo(() => {
     const tracking = new Map<number, ConversationTracking>()
+    const attention = new Set<number>()
     for (const doc of Object.values(docs)) {
       if (!isPlainObject(doc) || !isPlainObject(doc.byConversation)) continue
+      const scopes = isPlainObject(doc.attentionScopes) ? doc.attentionScopes : undefined
       for (const [key, value] of Object.entries(doc.byConversation)) {
         const id = Number(key)
         if (!Number.isSafeInteger(id) || id <= 0 || String(id) !== key) continue
         // A conversation stays open while any contributing provider still follows it.
         if (value === 'open' || (value === 'resolved' && !tracking.has(id))) tracking.set(id, value)
+        const requests = scopes?.[key]
+        if (value !== 'open' || !Array.isArray(requests)) continue
+        if (requests.some(request => {
+          if (request === null) return !scope?.group
+          if (!isPlainObject(request) || typeof request.id !== 'string') return false
+          if (scope && scope.group?.id !== request.id) return false
+          return directories.some(d => (!scope || d === scope.directory) && d.pluginId === request.pluginId && d.byConversation.get(id)?.id === request.id)
+        })) attention.add(id)
       }
     }
-    return tracking
-  }, [docs])
+    return { tracking, attention }
+  }, [docs, directories, scope])
 }

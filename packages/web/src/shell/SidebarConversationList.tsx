@@ -478,6 +478,10 @@ const SidebarWorkingSetTreeItem = memo(function SidebarWorkingSetTreeItem({
   const trailingParts: ReactNode[] = []
   let statusSummaryText = ''
   if (card.bucket === 'needs_attention') {
+    if (!card.hasWaiting && !card.hasError) {
+      statusSummaryText = t('status.needsAttention')
+      leadingParts.push(<span key="attention" className="sidebar-overview-meta-warn">{statusSummaryText}</span>)
+    }
     if (card.hasWaiting) {
       statusSummaryText = t('shell.overview.waitingForYou')
       leadingParts.push(<ElapsedTimer key="attention" since={waitingSince} prefixLabel={t('shell.overview.waitingForYou')} className="sidebar-overview-meta-warn tabular-nums" />)
@@ -700,7 +704,7 @@ export function SidebarConversationList({ store, background, viewedConversationI
 
   const [search, setSearch] = usePersistedState('sidebar-filter', '', { scopeKey, tier: 'session', parse: v => typeof v === 'string' ? v : undefined })
   const [searchOpen, setSearchOpen] = useState(false)
-  const tracking = useConversationTracking()
+  const { tracking, attention } = useConversationTracking(directories, scope)
   const [expandedCardIdList, setExpandedCardIdList] = usePersistedState<number[]>('sidebar-expanded-trees', EMPTY_EXPANDED_IDS, { tier: 'session', scopeKey, parse: parsePositiveIntArray })
   const expandedCardIds = useMemo<ReadonlySet<number>>(() => (expandedCardIdList.length === 0 ? EMPTY_EXPANDED_ID_SET : new Set(expandedCardIdList)), [expandedCardIdList])
 
@@ -766,8 +770,8 @@ export function SidebarConversationList({ store, background, viewedConversationI
 
   const includeRoot = useMemo(() => conversationRootFilter(scope, directories), [scope, directories])
   const baseCards = useMemo(
-    () => buildOverviewCards({ conversations: effectiveConversations, background, profiles: store.profiles, plugins: store.plugins, t, includeRoot }),
-    [effectiveConversations, background, store.profiles, store.plugins, t, includeRoot],
+    () => buildOverviewCards({ conversations: effectiveConversations, background, profiles: store.profiles, plugins: store.plugins, t, includeRoot, attention }),
+    [effectiveConversations, background, store.profiles, store.plugins, t, includeRoot, attention],
   )
   const allCards = useMemo(() => projectViewedOverviewCards(baseCards, effectiveViewedIds), [baseCards, effectiveViewedIds])
   // 仅一个角色时角色名可由上下文推导，行内不再重复显示

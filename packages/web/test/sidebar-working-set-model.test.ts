@@ -4,7 +4,7 @@ import type { ConversationDetail, ConversationLive, ConversationSummary, Profile
 import { ARCHIVED_TAG } from '../src/conversation/archive-model.js'
 import { createWebTranslator } from '../src/i18n/catalog.js'
 import {
-  buildOverviewCards, buildSidebarGroupedWorkingSet, groupOverviewCards, resolveDateBucket, overviewProjectKey,
+  buildOverviewCards, buildSidebarGroupedWorkingSet, filterOverviewCards, groupOverviewCards, overviewBucketCounts, resolveDateBucket, overviewProjectKey,
   overviewProjectLabel,
 } from '../src/overview/overview-model.js'
 import {
@@ -62,6 +62,32 @@ test('sidebar promotes main, pinned and active trees before splitting quiet root
   assert.deepEqual(ws.groups.slice(0, 5).map(g => tracking.get(g.cards[0]!.root.id)), ['resolved', 'open', 'resolved', 'open', 'resolved'])
   const search = buildSidebarGroupedWorkingSet({ ...input, query: '会话' })
   assert.deepEqual(search.groups.at(-2)?.cards.map(c => c.root.id), [11, 10, 9])
+})
+
+test('open blockers outrank unread completions in overview filters, counts and the sidebar', () => {
+  const tracking = new Map<number, 'open' | 'resolved'>([1, 2, 3, 4, 5, 6, 7].map(id => [id, 'open']))
+  tracking.set(8, 'resolved')
+  const input = {
+    conversations: [1, 2, 3, 4, 5, 6, 7, 8].map(id => conv({ id, status: 'done', unread: id <= 4 }))
+      .concat(conv({ id: 60, parentConversationId: 6, status: 'working' }), conv({ id: 9, status: 'done', unread: true })),
+    background: new Map([[7, { active: true, summary: 'workflow' }]]), profiles: PROFILES, plugins: [], t: enT,
+  }
+  const attention = new Set([1, 2, 3, 4, 6, 7])
+  const base = buildOverviewCards(input)
+  assert.equal(overviewBucketCounts(base).unread_done, 5)
+  const cards = buildOverviewCards({ ...input, attention })
+  assert.deepEqual(overviewBucketCounts(cards), { all: 9, needs_attention: 4, running: 2, unread_done: 1, archived: 0 })
+  const pending = filterOverviewCards(cards, { bucket: 'needs_attention', profileId: '', nodeId: '' })
+  assert.deepEqual(pending.map(c => c.root.id), [4, 3, 2, 1])
+  assert.ok(pending.every(c => !c.hasWaiting && !c.hasError && c.targetConversationId === c.root.id))
+  assert.equal(overviewBucketCounts(cards, { query: '#1' }).needs_attention, 1)
+  for (const groups of [groupOverviewCards(cards, 'status', enT, { tracking }), buildSidebarGroupedWorkingSet({ cards, tracking, t: enT }).groups]) {
+    assert.deepEqual(groups.map(g => [g.key, g.cards.map(c => c.root.id)]), [
+      ['bucket:needs_attention', [4, 3, 2, 1]], ['bucket:unread_done', [9]], ['bucket:running', [7, 6]], ['bucket:following', [5]], ['bucket:resolved', [8]],
+    ])
+  }
+  assert.equal(overviewBucketCounts(base).needs_attention, 0)
+  assert.deepEqual(buildOverviewCards(input), base)
 })
 
 test('quiet caps retain opened roots and nested children, while search and all active sections are complete', () => {

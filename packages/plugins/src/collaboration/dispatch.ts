@@ -1,13 +1,13 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { randomUUID } from 'node:crypto'
 import {
-  HelmxError, errorMessageOf, type ConversationSubmissionInfo, type ConversationSummary, type DraftScope,
+  HelmxError, errorMessageOf, type ConversationSubmissionInfo, type ConversationSummary,
   type HelmxPluginContext, type PluginActionContext, type TurnSettledPayload,
 } from '@helmx/protocol'
 import { asDeletedConversationId, createSerialQueue, getConversationOrUndefined, reportPluginError } from '../shared-helpers.js'
-import { COLLABORATION_SCOPE_CAPABILITY_ID, scopeProvider, type ConversationReport, type Coordination, type FollowUps } from './contracts.js'
+import { COLLABORATION_SCOPE_CAPABILITY_ID, sameScope, scopeProvider, type ConversationReport, type Coordination, type FollowUps } from './contracts.js'
 import { dispatchMeta, registerDispatchActions, reportMeta, type DispatchInput, type ReportInput } from './dispatch-actions.js'
-import { active, createLedger, identity, keyOf, reportHistory, reportView, status, submissionKey, type Dispatch, type Draft, type Report } from './dispatch-ledger.js'
+import { active, type createLedger, identity, keyOf, reportHistory, reportView, status, submissionKey, type Dispatch, type Draft, type Report } from './dispatch-ledger.js'
 import { assertAvailable, assertCanDispatch, assertOnline, isolatePeer, resolvePeer } from './dispatch-target.js'
 import { caller, topLevel } from './member.js'
 
@@ -15,12 +15,10 @@ export type { DispatchIdentity, DispatchList, ReportOutput } from './dispatch-ac
 
 const guidance = 'Report obstacles as blocked and the verified final outcome as result. Never report back on a report.'
 const conflict = () => new HelmxError('request_id_conflict', 'That requestId already identifies a different operation', 409)
-const sameScope = (a?: DraftScope, b?: DraftScope) => a?.pluginId === b?.pluginId && a?.id === b?.id
 const scopeChanged = () => new HelmxError('dispatch_scope_changed', 'Scope changed during dispatch. Review the target and start a new request.', 409)
 
-export function registerCoordination(ctx: HelmxPluginContext, followUps: FollowUps, changed: () => void): Coordination {
+export function registerCoordination(ctx: HelmxPluginContext, followUps: FollowUps, ledger: ReturnType<typeof createLedger>, changed: () => void): Coordination {
   const { host } = ctx
-  const ledger = createLedger(ctx)
   const tasks = () => [...ledger.records.values()]
   const outstanding = (id: number) => [...ledger.byTarget.get(id) ?? []].filter(active)
   const diagnostic = (error: unknown) => host.redact(error instanceof HelmxError ? `${error.code}: ${error.message}` : errorMessageOf(error)).slice(0, 500)
@@ -79,8 +77,9 @@ export function registerCoordination(ctx: HelmxPluginContext, followUps: FollowU
     const previous = followUps.get(id)
     const state = outstanding(id).length ? 'open' : task.state === 'closed' ? null : 'resolved'
     // Opening is an admission event. Replaying it would undo manual untracking or resolution.
-    if (state === 'open' ? !admitted : !task.autoTracked || previous !== 'open') return
-    if ((previous ?? null) !== state) await followUps.set(id, state)
+    const automatic = state === 'open' ? admitted : task.autoTracked && previous === 'open'
+    if (automatic && previous !== state) await followUps.set(id, state)
+    else if (!admitted) followUps.refresh(id)
   }
 
   async function closeTask(task: Dispatch) {
