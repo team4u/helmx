@@ -1,4 +1,5 @@
 /** Projects owns membership. Other plugins observe the active provider instead of copying it. */
+import { NOTES_VAULT_ID_RE } from '../notes/navigation.js'
 import type { ConversationExecution } from '../contracts-types.js'
 import { CONVERSATION_DTO_SCHEMAS, s, type ContextReference, type Infer, type Schema, type ConversationSummary } from '@helmx/protocol'
 
@@ -23,7 +24,7 @@ export const projectResourceSchema = s.union([
   s.object({ ...resourceProps, kind: s.literal('reference'), reference: projectReferenceSchema }),
   s.object({
     ...resourceProps, kind: s.literal('noteScope'),
-    vault: s.string({ minLength: 2, maxLength: 32, pattern: '^[a-z0-9][a-z0-9_-]+$', description: 'Notes vault ID from notes.vaults.' }),
+    vault: s.string({ pattern: NOTES_VAULT_ID_RE.source, description: 'Notes vault ID from notes.vaults.' }),
     folder: s.string({ maxLength: 512, description: 'Vault-relative folder without a trailing slash. Use the empty string for the entire vault.' }),
     nodeId: coordinate.nodeId, vaultPath: coordinate.path,
   }),

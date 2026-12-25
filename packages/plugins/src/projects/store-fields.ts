@@ -2,6 +2,7 @@ import {
   HelmxError, assertProfileId, isAbsoluteTargetPath, isPluginSummaryActive, isProfileOwnerActive, isValidNodeId,
   type HelmxHostApi, type HelmxPluginContext, type Profile,
 } from '@helmx/protocol'
+import { NOTES_PLUGIN_ID } from '../notes/navigation.js'
 import { NOTES_SCOPE_CAPABILITY_ID, type NotesScopeReader } from '../notes/scope-contract.js'
 import { hasControlChar } from '../shared-helpers.js'
 import { nameKey } from './resource-names.js'
@@ -12,7 +13,7 @@ function invalid(message: string): never {
 }
 
 export function notesScopeReader(ctx: HelmxPluginContext): NotesScopeReader {
-  const reader = ctx.consume<NotesScopeReader>(NOTES_SCOPE_CAPABILITY_ID).find(p => p.pluginId === 'builtin:notes')
+  const reader = ctx.consume<NotesScopeReader>(NOTES_SCOPE_CAPABILITY_ID).find(p => p.pluginId === NOTES_PLUGIN_ID)
   if (!reader) throw new HelmxError('reference_provider_unavailable', '笔记插件不可用', 409)
   return reader.impl
 }
@@ -39,9 +40,9 @@ async function validateResources(ctx: HelmxPluginContext, resources: ProjectReso
     if (resource.kind === 'noteScope') {
       const { vault, nodeId, vaultPath, folder } = resource
       if (!isAbsoluteTargetPath(vaultPath) || hasControlChar(vaultPath) || hasControlChar(folder)) invalid('Invalid Notes location')
-      const key = JSON.stringify([vault, nodeId, vaultPath, folder])
-      if (scopes.has(key)) invalid('Duplicate Notes scope')
-      scopes.add(key)
+      const scopeKey = JSON.stringify([vault, nodeId, vaultPath, folder])
+      if (scopes.has(scopeKey)) invalid('Duplicate Notes scope')
+      scopes.add(scopeKey)
       // A disconnected source must not prevent editing other resources or removing a stale link.
       const old = previous?.resources.find(r => r.id === resource.id)
       if (old?.kind !== 'noteScope' || old.vault !== vault || old.nodeId !== nodeId || old.vaultPath !== vaultPath || old.folder !== folder) {
