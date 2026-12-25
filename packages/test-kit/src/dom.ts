@@ -41,16 +41,16 @@ let baseline: ReturnType<typeof captureBaseline> | undefined
 
 function captureBaseline() {
   const restorers: Array<() => void> = []
-  function snapshot(target: object, ...keys: string[]) {
+  function snapshot(target: () => object, ...keys: string[]) {
     for (const key of keys) {
-      const descriptor = Object.getOwnPropertyDescriptor(target, key)
-      restorers.push(() => restoreProperty(target, key, descriptor))
+      const descriptor = Object.getOwnPropertyDescriptor(target(), key)
+      restorers.push(() => restoreProperty(target(), key, descriptor))
     }
   }
   // Preserve inherited properties and accessors, including globals that did not exist yet.
-  snapshot(globalThis, 'IntersectionObserver', 'Notification')
-  snapshot(document, 'hidden', 'visibilityState')
-  snapshot(navigator, 'language', 'languages', 'clipboard')
+  snapshot(() => globalThis, 'IntersectionObserver', 'Notification')
+  snapshot(() => document, 'hidden', 'visibilityState')
+  snapshot(() => navigator, 'language', 'languages', 'clipboard')
   const { fetch, Blob } = globalThis
   const { createObjectURL, revokeObjectURL } = URL
   const { matchMedia } = window
@@ -505,3 +505,6 @@ export function createReactDomHarness<TRoot extends ReactRootLike = ReactRootLik
     waitForCondition,
   }
 }
+
+export type ReactDomHarness<TRoot extends ReactRootLike = ReactRootLike, TElement = unknown> =
+  ReturnType<typeof createReactDomHarness<TRoot, TElement>>

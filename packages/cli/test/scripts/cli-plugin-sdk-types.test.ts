@@ -120,7 +120,11 @@ test('plugins init: all three templates pass real standalone tsc --noEmit outsid
   cpSync(dirs.app, coexistDir, { recursive: true })
   await fsp.writeFile(path.join(dirs.app, 'client/shim-aria-probe.tsx'), SHIM_ARIA_PROBE, 'utf8')
   await fsp.writeFile(path.join(dirs.app, 'client/host-event-probe.ts'), `
-import type { HostEventMap } from '@helmx/protocol/browser'
+import { CORE_HTTP_ROUTES, type HostEventMap } from '@helmx/protocol/browser'
+export const list = CORE_HTTP_ROUTES['asks.list']
+export const copy = { ...CORE_HTTP_ROUTES['auth.status'] }
+export function route() { return CORE_HTTP_ROUTES['conversations.send'] }
+const data: Record<string, unknown> = list
 export function deletedId(event: HostEventMap['conversation.deleted']): number {
   // @ts-expect-error The offline SDK must preserve the inferred number type.
   const invalid: string = event.conversationId
@@ -136,6 +140,9 @@ export function deletedId(event: HostEventMap['conversation.deleted']): number {
   const appTsconfig = path.join(dirs.app, 'tsconfig.json')
   const coexistPromise = runChildAsync(process.execPath, [tscCliScript, '--noEmit', '-p', path.join(coexistDir, 'tsconfig.json')], { cwd: coexistDir, timeoutMs: 50_000 })
   const appAndShimRes = runTscNoEmitInProcess(appTsconfig)
+  const probe = appAndShimRes.program?.getSourceFile(path.join(dirs.app, 'client/host-event-probe.ts'))
+  assert.ok(probe)
+  assert.deepEqual(appAndShimRes.program!.getDeclarationDiagnostics(probe).map(d => d.messageText), [])
   const checkVariant = (overrides: [string, string][]) => runTscNoEmitInProcess(appTsconfig, { oldProgram: appAndShimRes.program, fileOverrides: new Map(overrides) })
 
   const minimalRes = checkVariant([[path.join(dirs.app, 'index.ts'), minimalIndex]])

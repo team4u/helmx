@@ -111,7 +111,7 @@ function rpc<I, O>() {
     ({ method, path, bodyMode: 'none', ...opts })
 }
 
-export const CORE_HTTP_ROUTES = {
+const routes = {
   'asks.list': rpc<AskListFilter, AskSpec[]>()('GET', '/api/asks', { queryParams: ['conversationId', 'status'] }),
   'asks.cancel': rpc<IdInput, OkResponse>()('POST', '/api/asks/:askId/cancel', { pathParams: ASK_P }),
   'asks.answer': rpc<{ id: string } & AskResponse, OkResponse>()('POST', '/api/asks/:askId/answer', { pathParams: ASK_P, ...REQUIRED }),
@@ -260,8 +260,14 @@ export const CORE_HTTP_ROUTES = {
   'preferences.ui_update': rpc<UiPreferences, UiPreferences>()('PUT', '/api/preferences/ui', REQUIRED),
 } as const satisfies Record<string, CoreHttpRouteDescriptor>
 
-export type CoreHttpRouteKey = keyof typeof CORE_HTTP_ROUTES
+export type CoreHttpRouteKey = keyof typeof routes
+// Consumers can re-export individual descriptors without naming the private contract marker.
+export const CORE_HTTP_ROUTES: {
+  readonly [K in CoreHttpRouteKey]: {
+    [P in keyof (typeof routes)[K] as Exclude<P, typeof contract>]: (typeof routes)[K][P]
+  }
+} = routes
 type RouteContracts = {
-  [K in CoreHttpRouteKey]: NonNullable<(typeof CORE_HTTP_ROUTES)[K][typeof contract]>
+  [K in CoreHttpRouteKey]: NonNullable<(typeof routes)[K][typeof contract]>
 }
 export interface CoreRpcContract extends RouteContracts {}

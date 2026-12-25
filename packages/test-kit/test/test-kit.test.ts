@@ -758,6 +758,17 @@ test('@helmx/test-kit/dom: idempotent happy-dom registration, baseline fetch, an
   assert.ok(g.React === fakeReact)
   assert.equal(g.IS_REACT_ACT_ENVIRONMENT, true)
   assert.equal(navigator.language, baselineLang)
+
+  const original = Object.getOwnPropertyDescriptor(globalThis, 'navigator')!
+  try {
+    const replacement = Object.create(navigator)
+    Object.defineProperty(replacement, 'language', { configurable: true, value: 'ja-JP' })
+    Object.defineProperty(globalThis, 'navigator', { configurable: true, value: replacement })
+    resetHappyDom()
+    assert.equal(navigator.language, baselineLang)
+  } finally {
+    Object.defineProperty(globalThis, 'navigator', original)
+  }
 })
 
 // ---------------------------------------------------------------------------
