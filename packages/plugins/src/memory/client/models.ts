@@ -14,8 +14,8 @@ export interface MemoryTopicSummary {
   chars: number
   updatedAt: number
 }
-export interface MemoryGetResult {
-  profileId: string
+export type MemoryScope = { profileId: string } | { projectId: string }
+export type MemoryGetResult = MemoryScope & {
   enabled: boolean
   content: string
   initialized: boolean
@@ -23,22 +23,16 @@ export interface MemoryGetResult {
   topic?: string
   description?: string
 }
-export interface DreamStatusResult {
-  profileId?: string
+export interface DreamChange { before: string; after: string; at: number }
+export interface DreamStatus {
   config: { enabled: boolean; hour: number; timezone: string }
   nextRunAt?: number
-  running: string[]
-  profiles: Array<{
-    profileId: string
-    enabled?: boolean
-    candidateCount: number
-    memoryChars: number | null
-    topicCount?: number
-    lastRun?: { lastRunAt?: number; ran: boolean; applied?: boolean; conflict?: boolean; reason?: string; error?: string }
-  }>
+  running: boolean
+  candidateCount: number
+  lastRun?: { lastRunAt?: number; ran: boolean; applied?: boolean; conflict?: boolean; reason?: string; error?: string }
+  lastChange?: DreamChange
 }
-export interface DreamRunResult {
-  profileId: string
+export type DreamRunResult = MemoryScope & {
   ran: boolean
   reason?: string
   applied?: boolean
@@ -49,17 +43,57 @@ export interface DreamRunResult {
   topicCount?: number
 }
 
-export function isDreamStatusResult(value: unknown): value is DreamStatusResult {
-  if (value === null || typeof value !== 'object') return false
-  const v = value as Record<string, unknown>
-  const c = v.config as Record<string, unknown> | null | undefined
-  return (
-    c !== null &&
-    typeof c === 'object' &&
-    typeof c.enabled === 'boolean' &&
-    typeof c.hour === 'number' &&
-    typeof c.timezone === 'string' &&
-    Array.isArray(v.running) &&
-    Array.isArray(v.profiles)
-  )
+function record(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object'
+}
+
+function matchesScope(value: unknown, scope: MemoryScope): boolean {
+  return record(value) && ('projectId' in scope ? value.projectId === scope.projectId : value.profileId === scope.profileId)
+}
+
+export function isMemoryResult(value: unknown, scope: MemoryScope, topic?: string): value is MemoryGetResult {
+  return record(value) && matchesScope(value, scope) && value.topic === topic &&
+    typeof value.enabled === 'boolean' && typeof value.content === 'string' &&
+    (value.description === undefined || typeof value.description === 'string') &&
+    (value.topics === undefined || (Array.isArray(value.topics) && value.topics.every((item) =>
+      record(item) && typeof item.topic === 'string' && Number.isFinite(item.chars))))
+}
+
+export function isDreamRun(value: unknown, scope: MemoryScope): value is DreamRunResult {
+  return record(value) && matchesScope(value, scope) && typeof value.ran === 'boolean' &&
+    (value.applied === undefined || typeof value.applied === 'boolean') &&
+    (value.conflict === undefined || typeof value.conflict === 'boolean') &&
+    (value.reason === undefined || typeof value.reason === 'string')
+}
+
+export interface SearchHit { target: string; matches: { preview: string }[] }
+export function readSearchHits(value: unknown, projectId: string): SearchHit[] | null {
+  if (!record(value) || value.projectId !== projectId || !Array.isArray(value.results)) return null
+  return value.results.every((hit) => record(hit) && typeof hit.target === 'string' &&
+    (hit.projectId === undefined || hit.projectId === projectId) && Array.isArray(hit.matches) &&
+    hit.matches.every((match) => record(match) && typeof match.preview === 'string')) ? value.results : null
+}
+
+export function readDreamStatus(value: unknown, scope: MemoryScope): DreamStatus | null {
+  if (!record(value) || !record(value.config) || !Array.isArray(value.running)) return null
+  const { enabled, hour, timezone } = value.config
+  const project = 'projectId' in scope
+  if ((project ? value.projectId : value.profileId) !== undefined && !matchesScope(value, scope)) return null
+  const rows = project ? value.projects : value.profiles
+  if (!Array.isArray(rows)) return null
+  const row: unknown = rows.find((item) => matchesScope(item, scope))
+  if (!record(row) || typeof row.candidateCount !== 'number' || typeof enabled !== 'boolean' ||
+      typeof hour !== 'number' || typeof timezone !== 'string' ||
+      (value.nextRunAt !== undefined && typeof value.nextRunAt !== 'number')) return null
+  const lastRun = row.lastRun
+  if (lastRun !== undefined && (!record(lastRun) || typeof lastRun.ran !== 'boolean' ||
+      (lastRun.reason !== undefined && typeof lastRun.reason !== 'string') ||
+      (lastRun.error !== undefined && typeof lastRun.error !== 'string'))) return null
+  const change = project ? row.lastChange : undefined
+  if (change !== undefined && (!record(change) || typeof change.before !== 'string' || typeof change.after !== 'string' || !Number.isFinite(change.at))) return null
+  return {
+    config: { enabled, hour, timezone }, nextRunAt: value.nextRunAt,
+    running: value.running.includes(project ? scope.projectId : scope.profileId),
+    candidateCount: row.candidateCount, lastRun: lastRun as DreamStatus['lastRun'], lastChange: change as DreamChange | undefined,
+  }
 }

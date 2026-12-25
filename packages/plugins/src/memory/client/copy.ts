@@ -1,10 +1,23 @@
-/** Display copy for the builtin:memory profile section (Fast Refresh friendly). */
+/** Display copy for the builtin:memory sections (Fast Refresh friendly). */
 import { pad2 } from '@helmx/plugin-client'
 import { resolveLocalizedText, type HelmxLocale, type LocalizedText } from '@helmx/ui'
 import { DREAM_SKIP_REASON_AGENT_TURN_UNSUPPORTED, MAX_MEMORY_CHARS, MAX_TOPIC_CHARS } from './models.js'
 
 export const MEMORY_COPY = {
   sectionTitle: { en: 'Long-term memory (MEMORY.md)', 'zh-CN': '长期记忆 (MEMORY.md)' },
+  projectTitle: { en: 'Project memory', 'zh-CN': '项目记忆' },
+  projectSwitch: { en: 'Enable project memory', 'zh-CN': '启用项目记忆' },
+  projectPlaceholder: { en: 'Shared decisions and conventions for this project…', 'zh-CN': '记录项目共用的决策与约定…' },
+  projectDisabled: { en: 'Project memory is off. Saved content is kept.', 'zh-CN': '项目记忆已关闭，已保存的内容会保留。' },
+  projectLoadFailed: { en: 'Could not load project memory.', 'zh-CN': '无法读取项目记忆。' },
+  projectDirty: { en: 'Unsaved changes', 'zh-CN': '有未保存的修改' },
+  memoryMalformed: { en: 'Invalid memory response.', 'zh-CN': '记忆响应格式或归属不正确。' },
+  duplicateTopic: { en: 'This topic already exists. Select it to edit.', 'zh-CN': '主题已存在，请从目录中选择后编辑。' },
+  removedTopic: { en: 'This topic was removed. Saving your draft will recreate it.', 'zh-CN': '此主题已被移除，保存草稿会重新创建该主题。' },
+  search: { en: 'Search project memory', 'zh-CN': '搜索项目记忆' },
+  searchSaved: { en: 'Search saved memory…', 'zh-CN': '搜索已保存的记忆…' },
+  searchSubmit: { en: 'Search', 'zh-CN': '搜索' },
+  noMatches: { en: 'No matching memories', 'zh-CN': '没有匹配的记忆' },
   newProfileHint: { en: 'After saving and creating the profile, you can enable or disable its long-term memory here and edit MEMORY.md.', 'zh-CN': '保存并创建角色后，可在此开启或关闭该角色的长期记忆并编辑 MEMORY.md。' },
   switchLabel: { en: 'Enable long-term memory', 'zh-CN': '启用长期记忆' },
   loading: { en: 'Loading memory…', 'zh-CN': '加载记忆中…' },
@@ -47,16 +60,22 @@ export const MEMORY_COPY = {
   dreamResume: { en: 'Resume auto', 'zh-CN': '恢复自动' },
   dreamPausedNotice: { en: 'Daily auto-organize paused.', 'zh-CN': '已暂停每日自动整理。' },
   dreamResumedNotice: { en: 'Daily auto-organize resumed.', 'zh-CN': '已恢复每日自动整理。' },
+  projectDreamHint: { en: 'Pausing only affects this project. You can still organize it manually.', 'zh-CN': '暂停仅对本项目生效，仍可手动整理。' },
+  dreamRefresh: { en: 'Refresh Dream status', 'zh-CN': '刷新整理状态' },
+  dreamChanges: { en: 'Latest Dream changes', 'zh-CN': '最近一次整理改动' },
+  dreamNoChanges: { en: 'No text changes', 'zh-CN': '没有文本改动' },
+  dreamPartial: { en: 'Showing part of the saved comparison.', 'zh-CN': '仅展示部分整理前后文本。' },
+  dreamStillPaused: { en: 'Automatic organizing is still paused for this project.', 'zh-CN': '本项目的自动整理仍处于暂停状态。' },
   dreamGlobalHint: { en: 'The schedule is global for all profiles; pausing stops the daily consolidation only (collection keeps running, manual "Organize now" still works).', 'zh-CN': '调度为全角色共用；暂停仅停止每日自动整理（候选照常收集，可随时手动「立即整理」）。' },
   dreamLoadFailed: { en: 'Dream status unavailable; manual organizing still works.', 'zh-CN': '整理状态暂不可用；手动「立即整理」不受影响。' },
   dreamStatusLoading: { en: 'Loading dream status…', 'zh-CN': '整理状态加载中…' },
   dreamMalformed: { en: 'Dream status response is malformed.', 'zh-CN': '整理状态响应格式不正确。' },
   dreamAgentTurnUnsupportedTitle: { en: 'Dream skipped: ACP model unsupported', 'zh-CN': '已跳过自动整理：ACP 模型不支持' },
-  dreamAgentTurnUnsupportedNotice: { en: 'The active model is an external ACP (agent_turn) model, which does not support stateless Dream consolidation. Configure a dedicated standard LLM in builtin:memory plugin settings (dreamModel) to enable Dream for this profile.', 'zh-CN': '当前生效模型为外部 ACP（agent_turn）模型，不支持无状态 Dream 整理。请在 builtin:memory 插件设置中配置专用标准 LLM（dreamModel）以启用自动整理。' },
+  dreamAgentTurnUnsupportedNotice: { en: 'The active model is an external ACP (agent_turn) model, which does not support stateless Dream consolidation. Configure a dedicated standard LLM in builtin:memory plugin settings (dreamModel) to enable Dream.', 'zh-CN': '当前生效模型为外部 ACP（agent_turn）模型，不支持无状态 Dream 整理。请在 builtin:memory 插件设置中配置专用标准 LLM（dreamModel）以启用自动整理。' },
 } as const satisfies Record<string, LocalizedText>
 
 const loc = (en: string, zh: string, locale: HelmxLocale): string => resolveLocalizedText({ en, 'zh-CN': zh }, locale)
-const formatDreamTime = (ms: number, locale: HelmxLocale): string => (Number.isFinite(ms) ? new Date(ms).toLocaleString(locale) : String(ms))
+export const formatDreamTime = (ms: number, locale: HelmxLocale): string => (Number.isFinite(ms) ? new Date(ms).toLocaleString(locale) : String(ms))
 
 export const memoryCharCount = (chars: number, locale: HelmxLocale): string =>
   loc(`${chars} / ${MAX_MEMORY_CHARS} chars`, `${chars} / ${MAX_MEMORY_CHARS} 字符`, locale)
@@ -66,7 +85,7 @@ export const memoryTopicCount = (count: number, locale: HelmxLocale): string =>
   loc(`${count} topic${count === 1 ? '' : 's'}`, `${count} 篇主题`, locale)
 export const memoryConfirmDeleteTopicBody = (topic: string, locale: HelmxLocale): string =>
   loc(`Delete topic "${topic}" (memory/${topic}.md)? This cannot be undone.`, `确认删除主题 "${topic}"（memory/${topic}.md）？此操作不可撤销。`, locale)
-export const memoryLineCount = (lines: number, locale: HelmxLocale): string => loc(` · ${lines} lines`, ` · ${lines} 行`, locale)
+export const memoryLineCount = (lines: number, locale: HelmxLocale): string => loc(` · ${lines} line${lines === 1 ? '' : 's'}`, ` · ${lines} 行`, locale)
 
 export function memoryDreamSchedule(config: { enabled: boolean; hour: number; timezone: string }, locale: HelmxLocale): string {
   if (!config.enabled) return loc('paused', '已暂停', locale)
@@ -98,7 +117,7 @@ export function memoryDreamLastRun(
     const reasonText = record.reason && LAST_RUN_SKIP_REASONS[record.reason]
       ? resolveLocalizedText(LAST_RUN_SKIP_REASONS[record.reason]!, locale)
       : record.reason
-    return `${head}: ${loc('skipped', '跳过', locale)} (${reasonText})`
+    return `${head}: ${loc('skipped', '跳过', locale)}${reasonText ? ` (${reasonText})` : ''}`
   }
   if (record.conflict) return `${head}: ${loc('abandoned (memory edited during the dream)', '放弃写回（整理期间记忆被修改）', locale)}`
   if (record.applied) return `${head}: ${loc('applied', '已应用', locale)}`
@@ -107,7 +126,7 @@ export function memoryDreamLastRun(
 
 const RUN_RESULT_SKIP_MESSAGES: Record<string, LocalizedText> = {
   no_candidates: { en: 'No candidates to organize yet.', 'zh-CN': '暂无可整理的候选。' },
-  no_conversation_for_model: { en: 'No conversation of this profile exists to resolve the model; dream skipped.', 'zh-CN': '该角色暂无会话可解析生效模型，已跳过整理。' },
+  no_conversation_for_model: { en: 'No conversation is available to resolve the model. Dream skipped.', 'zh-CN': '暂无会话可解析生效模型，已跳过整理。' },
   memory_missing: { en: 'MEMORY.md does not exist; dream skipped.', 'zh-CN': 'MEMORY.md 不存在，已跳过整理。' },
   [DREAM_SKIP_REASON_AGENT_TURN_UNSUPPORTED]: MEMORY_COPY.dreamAgentTurnUnsupportedNotice,
 }
