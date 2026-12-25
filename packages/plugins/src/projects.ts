@@ -3,7 +3,7 @@ import { loadManagedSkillAsset, resolvePluginClientAssets } from './asset-paths.
 import { hasProjectExecutions, registerProjectQueries } from './projects/activity.js'
 import { registerProjectContext } from './projects/context.js'
 import { PROJECT_DIRECTORY_DOC, PROJECTS_PANEL_ID, PROJECTS_PLUGIN_ID, PROJECTS_SCREEN_ID } from './projects/contracts.js'
-import { DISCUSSION_TOOL, registerDiscussion } from './projects/discussion.js'
+import { DISCUSSION_ACTION, DISCUSSION_TOOL, registerDiscussion } from './projects/discussion.js'
 import { createProjectCoordination } from './projects/dispatch.js'
 import { createProjectStore } from './projects/store.js'
 
@@ -60,7 +60,7 @@ export function createProjectsPlugin(): PluginDefinition {
         client: { module: 'timeline.tsx', export: 'ProjectDispatchRow' },
       })
       ctx.ui.toolView({
-        id: 'project-discussion', toolNames: [DISCUSSION_TOOL], replaceRow: true,
+        id: 'project-discussion', actionId: DISCUSSION_ACTION, toolNames: [DISCUSSION_TOOL], replaceRow: true,
         client: { module: 'discussion.tsx', export: 'DiscussionRow' },
       })
       for (const kind of ['dispatch', 'report']) {
