@@ -7,6 +7,11 @@ import { conversationGroupMatchesQuery, conversationScopeKey, isIndependent, res
 
 export type SidebarScope = ConversationScope & { group: ConversationGroup }
 
+export function sidebarOverviewTarget(scopeKey: string, query = ''): ResolvedTarget {
+  const params = { ...(scopeKey !== 'all' && { scope: scopeKey, fixed: '1' }), ...(query && { q: query }) }
+  return Object.keys(params).length ? { kind: 'overview', params } : { kind: 'overview' }
+}
+
 export function sidebarScope(directories: readonly ConversationDirectory[], key: string): SidebarScope | undefined {
   const scope = resolveConversationScope(directories, key)
   if (scope?.group) return { directory: scope.directory, group: scope.group }

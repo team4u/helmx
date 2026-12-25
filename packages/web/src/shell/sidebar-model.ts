@@ -88,8 +88,6 @@ export type SidebarStoreView = Pick<
   'primaryTarget' | 'rightTarget' | 'rightOpen' | 'focusedPanel' | 'conversations' | 'profiles' | 'plugins' | 'groupedUi' | 'locale' | 'openTarget' | 'pushNotice'
 > & { uiPreferences?: UiPreferences }
 
-export type SidebarDateBucket = 'today' | 'yesterday' | 'earlier'
-
 export interface ConversationHoverPreviewData {
   title: string
   idText: string
@@ -139,14 +137,6 @@ export const isConversationPinnable = (c: Pick<ConversationSummary, 'parentConve
   c.parentConversationId === undefined && (c.ownedBy ?? 'human') === 'human'
 
 export const isConversationRenamable = (c: Pick<ConversationSummary, 'ownedBy'>): boolean => (c.ownedBy ?? 'human') === 'human'
-
-export function resolveDateBucket(timestampMs: number, nowMs = Date.now()): SidebarDateBucket {
-  if (!Number.isFinite(timestampMs) || timestampMs <= 0) return 'earlier'
-  const now = new Date(nowMs)
-  if (timestampMs >= new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime()) return 'today'
-  if (timestampMs >= new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1).getTime()) return 'yesterday'
-  return 'earlier'
-}
 
 function extractEntryText(entry: ConversationDetail['entries'][number]): string {
   if (entry.kind === 'helmx.input' && entry.data && typeof entry.data === 'object') {

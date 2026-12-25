@@ -25,7 +25,6 @@ import { actClick, mustQuery } from './helpers/dom-harness.js'
 import { withFetchJson } from './helpers/fetch-stub.js'
 import { makeConversation, makePlugin } from './helpers/fixtures.js'
 import { withStoreRoot } from './helpers/host-store.js'
-import { setSidebarBatchMode } from './helpers/overview-harness.js'
 import { HelmxExternalStoreContext, makeTestStore, type TestStoreOverrides } from './helpers/store.js'
 import type { HelmxExternalStore } from '../src/lib/helmx-store.js'
 
@@ -274,7 +273,7 @@ test('Sidebar SSR single-light semantics: exclusive states, idle/done background
   assert.ok(compactCombo.includes('status-dot-background') && compactCombo.includes('title="Idle · background task: 2 Running · Compacting context"') && countLights(compactCombo) === 1)
 })
 
-test('trailing status slot, descendant/batch DOM interaction, on-demand badge doc fetch, and live compacting update', async () => {
+test('trailing status slot, descendant DOM interaction, on-demand badge doc fetch, and live compacting update', async () => {
   const store = sidebarStore({
     conversations: [
       conv({ id: 1, title: '当前在跑', status: 'working', doing: '正在思考方案', createdAt: 9000, updatedAt: 9000 }),
@@ -300,10 +299,6 @@ test('trailing status slot, descendant/batch DOM interaction, on-demand badge do
   await withStoreRoot(store, e(Sidebar), async ({ container }) => {
     await actClick(mustQuery<HTMLButtonElement>(container, '.sidebar-overview-desc-toggle'))
     assert.ok(indicatorAfterLabel(mustQuery(container, '.sidebar-overview-descendant'), '.status-dot-working'))
-
-    await setSidebarBatchMode(true)
-    const batchRow = [...container.querySelectorAll('.sidebar-overview-item')].find((el) => el.textContent?.includes('当前在跑'))!
-    assert.ok(batchRow.querySelector('.nav-item-row-actions') === null && batchRow.querySelector('.sidebar-overview-head-meta .sidebar-status-slot .status-dot-working') !== null)
   })
 
   // On-demand ensurePluginDoc on mount
@@ -388,16 +383,16 @@ test('ViewNavGroup & SettingsNavGroup split double-open, locale wiring, and Acti
     locale: 'zh-CN',
     conversations: [conv({ id: 1, title: '活跃会话' }), conv({ id: 77, title: '已归档历史', tags: [ARCHIVED_TAG] })],
   }))
-  assert.ok(!zhHtml.includes('sidebar-overview-open-btn') && zhHtml.includes('aria-label="管理会话列表"') && zhHtml.includes('筛选会话') && !zhHtml.includes('已归档历史') && !zhHtml.includes('By status') && !zhHtml.includes('sidebar-group-by-btn'))
+  assert.ok(zhHtml.includes('查看全部会话') && zhHtml.includes('筛选会话') && !zhHtml.includes('已归档历史'))
 
   const localeStore = sidebarStore({ locale: 'en', conversations: [conv({ id: 1, title: 'Project' })] })
   try {
     await withStoreRoot(localeStore, e(Sidebar), async ({ host }) => {
-      assert.equal(mustQuery(host, '.sidebar-overview-group .sidebar-manage-btn').getAttribute('aria-label'), 'Manage conversation list')
+      assert.equal(mustQuery(host, '.sidebar-overview-group .sidebar-view-all-btn').textContent, 'View all conversations')
       await act(async () => { localeStore.setLocale('zh-CN') })
-      assert.ok(localeStore.getPrefsSlice().locale === 'zh-CN' && mustQuery(host, '.sidebar-overview-group .sidebar-manage-btn').getAttribute('aria-label') === '管理会话列表')
+      assert.ok(localeStore.getPrefsSlice().locale === 'zh-CN' && mustQuery(host, '.sidebar-overview-group .sidebar-view-all-btn').textContent === '查看全部会话')
       await act(async () => { localeStore.setLocale('en') })
-      assert.ok(localeStore.getPrefsSlice().locale === 'en' && mustQuery(host, '.sidebar-overview-group .sidebar-manage-btn').getAttribute('aria-label') === 'Manage conversation list')
+      assert.ok(localeStore.getPrefsSlice().locale === 'en' && mustQuery(host, '.sidebar-overview-group .sidebar-view-all-btn').textContent === 'View all conversations')
     })
   } finally {
     localStorage.removeItem('helmx:locale')

@@ -139,20 +139,6 @@ export async function openOverviewFilters(scope: ParentNode): Promise<HTMLElemen
   return mustQuery<HTMLElement>(document.body, '.overview-filter-popover')
 }
 
-/** 打开侧栏会话列表「管理」菜单并点击指定项（分组方式 / 定位当前 / 批量管理）。 */
-export async function clickSidebarManageMenuItem(itemSelector: string): Promise<void> {
-  const trigger = mustQuery<HTMLButtonElement>(document.body, '.sidebar-manage-btn')
-  await openDropdownTrigger(trigger)
-  await flushMicrotasks()
-  await clickDropdownMenuItem(itemSelector, trigger)
-}
-
-/** 侧栏批量模式统一经管理菜单进出；已处于目标状态时不重复操作。 */
-export async function setSidebarBatchMode(on: boolean): Promise<void> {
-  if ((document.body.querySelector('.sidebar-batch-bar') !== null) === on) return
-  await clickSidebarManageMenuItem('[data-sidebar-action="batch"]')
-}
-
 export const dropdownMenuItems = (): HTMLElement[] =>
   [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].filter((el) => el.closest('.helmx-dropdown-content') !== null)
 

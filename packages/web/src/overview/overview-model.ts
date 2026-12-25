@@ -3,7 +3,6 @@ import type { WebMessageKey, WebMessageTranslator } from '../i18n/catalog.js'
 import { collectAttentionTrees, composeHonestTreeSummary, type AttentionBucket, type AttentionTreeAggregate } from '../shell/attention-model.js'
 import type { ConversationBackgroundIndex } from '../shell/conversation-status-model.js'
 import { groupVisibleTrees, visibleRootFilter, type AttentionTreeInput } from '../shell/attention-tree-index.js'
-import { resolveDateBucket, type AgentStanding, type SidebarDateBucket } from '../shell/sidebar-model.js'
 import { conversationGroupMatchesQuery, conversationScopeKey, isConversationGroupKey, type ConversationDirectory, type ConversationGroupKey, type ConversationScope } from './conversation-groups.js'
 import { overviewProjectKey, overviewProjectLabel } from './project-path-model.js'
 
@@ -16,14 +15,13 @@ export type OverviewCardBucket = AttentionBucket | 'quiet' | 'archived'
 export type OverviewBucketFilter = 'all' | AttentionBucket | 'archived'
 export type OverviewSourceFilter = 'human' | 'automated' | 'all'
 export type OverviewGroupBy = ConversationGroupKey | 'status' | 'profile' | 'node' | 'project' | 'date'
-export type SidebarGroupBy = OverviewGroupBy | 'date'
 
 export function conversationGroupOptions(directories: readonly ConversationDirectory[], t: WebMessageTranslator) {
   const options: Array<{ value: OverviewGroupBy; label: string; icon: string }> = [
     { value: 'status', label: t('shell.overview.groupByStatus'), icon: 'activity' },
     ...directories.map((d) => ({ value: d.key, label: t('shell.scope.by', { name: d.label }), icon: d.icon })),
     { value: 'project', label: t('shell.overview.groupByProject'), icon: 'folder' },
-    { value: 'date', label: t('shell.sidebar.groupByDate'), icon: 'clock' },
+    { value: 'date', label: t('shell.overview.groupByDate'), icon: 'clock' },
     { value: 'profile', label: t('shell.overview.groupByProfile'), icon: 'bot' },
     { value: 'node', label: t('shell.overview.groupByNode'), icon: 'server' },
   ]
@@ -92,11 +90,12 @@ export interface OverviewFilterState {
   groupBy: OverviewGroupBy
 }
 
-export interface SidebarWorkingSetGroup extends Omit<OverviewCardGroup, 'kind'> {
-  kind: OverviewCardGroup['kind'] | 'main' | 'pinned' | 'date'
-  profileId?: string
-  canCreateConversation?: boolean
-  dateBucket?: SidebarDateBucket
+export interface SidebarWorkingSetGroup {
+  key: string
+  kind: 'bucket' | 'main' | 'pinned'
+  bucket?: OverviewCardBucket
+  label: string
+  cards: OverviewCard[]
 }
 
 export interface SidebarGroupedWorkingSet {
@@ -132,11 +131,20 @@ const VALID_PARAM_SETS = {
 }
 const isOverviewGrouping = (value: string): value is OverviewGroupBy =>
   value === 'date' || value === 'profile' || value === 'node' || value === 'project' || isConversationGroupKey(value)
-const DATE_BUCKET_ORDER: readonly SidebarDateBucket[] = ['today', 'yesterday', 'earlier']
-const DATE_BUCKET_LABEL_KEYS: Record<SidebarDateBucket, WebMessageKey> = {
-  today: 'shell.sidebar.dateToday',
-  yesterday: 'shell.sidebar.dateYesterday',
-  earlier: 'shell.sidebar.dateEarlier',
+type DateBucket = 'today' | 'yesterday' | 'earlier'
+const DATE_BUCKET_ORDER: readonly DateBucket[] = ['today', 'yesterday', 'earlier']
+const DATE_BUCKET_LABEL_KEYS: Record<DateBucket, WebMessageKey> = {
+  today: 'shell.overview.dateToday',
+  yesterday: 'shell.overview.dateYesterday',
+  earlier: 'shell.overview.dateEarlier',
+}
+
+export function resolveDateBucket(timestampMs: number, nowMs = Date.now()): DateBucket {
+  if (!Number.isFinite(timestampMs) || timestampMs <= 0) return 'earlier'
+  const now = new Date(nowMs)
+  if (timestampMs >= new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime()) return 'today'
+  if (timestampMs >= new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1).getTime()) return 'yesterday'
+  return 'earlier'
 }
 
 export const isOverviewDescendantActive = ({ conv, backgroundActive }: OverviewDescendant): boolean =>
@@ -566,124 +574,62 @@ export function overviewFilterParamsRepair(params: Record<string, string> | unde
   return needed ? deletions : null
 }
 
-const sortSidebarCards = (cards: ReadonlyArray<OverviewCard>): OverviewCard[] =>
-  [...cards].sort((a, b) => Number(!!b.root.pinned) - Number(!!a.root.pinned) ||
-    CARD_BUCKET_ORDER[a.bucket] - CARD_BUCKET_ORDER[b.bucket] || b.root.updatedAt - a.root.updatedAt || b.root.createdAt - a.root.createdAt || b.root.id - a.root.id)
+const sidebarRecency = (a: OverviewCard, b: OverviewCard) =>
+  b.root.updatedAt - a.root.updatedAt || b.root.createdAt - a.root.createdAt || b.root.id - a.root.id
 
 export function buildSidebarGroupedWorkingSet(input: {
-  groupBy: SidebarGroupBy
   mainConversationId?: number
+  retainedIds?: ReadonlySet<number>
   tracking?: ReadonlyMap<number, ConversationTracking>
   directories?: readonly ConversationDirectory[]
   cards: ReadonlyArray<OverviewCard>
-  agentStandings?: ReadonlyArray<AgentStanding>
   query?: string
-  nowMs?: number
   t: WebMessageTranslator
 }): SidebarGroupedWorkingSet {
-  const { directories, cards, agentStandings, query = '', nowMs, t } = input
-  const directory = directories?.find(d => d.key === input.groupBy)
-  const groupBy = isConversationGroupKey(input.groupBy) && !directory ? 'status' : input.groupBy
-  const roots = cards.filter((c) => !c.automated)
-  const totalRootCount = roots.length
-  const needle = query.trim().toLowerCase()
+  const { directories, cards, retainedIds, t } = input
+  const needle = input.query?.trim().toLowerCase() ?? ''
   const searchActive = needle !== ''
-
-  // Promote a complete matching tree before pinning, keeping one order for navigation and selection.
-  const matches = searchActive ? roots.filter(card => overviewCardMatchesQuery(card, needle, directories)) : roots
-  const main = input.mainConversationId === undefined ? undefined : matches.find(c => c.root.id === input.mainConversationId)
-  const scoped = main ? matches.filter(c => c !== main) : matches
-  const result = (groups: SidebarWorkingSetGroup[]): SidebarGroupedWorkingSet => {
-    if (main) groups.unshift({ key: 'main', kind: 'main', label: main.root.title, cards: [main] })
-    return { groups, totalRootCount, searchActive }
-  }
-
-  if (groupBy === 'status' || groupBy === 'project' || groupBy === 'date') {
-    const pinned = sortSidebarCards(scoped.filter((c) => c.root.pinned))
-    const unpinned = scoped.filter((c) => !c.root.pinned)
-    const groups: SidebarWorkingSetGroup[] = pinned.length
-      ? [{ key: 'pinned', kind: 'pinned', label: t('shell.sidebar.pinnedGroup'), cards: pinned }]
-      : []
-    const pushBucket = (meta: Omit<SidebarWorkingSetGroup, 'cards'>, raw: OverviewCard[]) => {
-      if (raw.length) groups.push({ ...meta, cards: sortSidebarCards(raw) })
-    }
-
-    if (groupBy === 'status') {
-      for (const group of groupOverviewCards(unpinned, 'status', t)) {
-        if (group.bucket !== 'quiet') {
-          groups.push(group)
-          continue
-        }
-        const following: OverviewCard[] = []
-        const recent: OverviewCard[] = []
-        const resolved: OverviewCard[] = []
-        for (const card of group.cards) {
-          const state = input.tracking?.get(card.root.id)
-          if (state === 'open') following.push(card)
-          else if (state === 'resolved') resolved.push(card)
-          else recent.push(card)
-        }
-        pushBucket({ key: 'bucket:following', kind: 'bucket', label: t('shell.sidebar.following') }, following)
-        pushBucket({ key: group.key, kind: 'bucket', bucket: 'quiet', label: t('shell.sidebar.recent') }, recent)
-        pushBucket({ key: 'bucket:resolved', kind: 'bucket', label: t('shell.sidebar.resolved') }, resolved)
-      }
-    } else if (groupBy === 'date') {
-      const byBucket = new Map<SidebarDateBucket, OverviewCard[]>()
-      for (const c of unpinned) {
-        const b = resolveDateBucket(Math.max(c.root.updatedAt, c.representative.updatedAt), nowMs)
-        const list = byBucket.get(b)
-        if (list) list.push(c)
-        else byBucket.set(b, [c])
-      }
-      for (const b of DATE_BUCKET_ORDER) {
-        const raw = byBucket.get(b)
-        if (raw?.length) pushBucket({ key: `date:${b}`, kind: 'date', dateBucket: b, label: t(DATE_BUCKET_LABEL_KEYS[b]) }, raw)
-      }
-    } else {
-      const byProject = new Map<string, OverviewCard[]>()
-      for (const c of unpinned) {
-        const pk = overviewProjectKey(c.root)
-        const list = byProject.get(pk)
-        if (list) list.push(c)
-        else byProject.set(pk, [c])
-      }
-      const labels = projectLabels(byProject.keys())
-      const entries = [...byProject.entries()].sort(([a, ca], [b, cb]) => {
-        if ((a === '') !== (b === '')) return a === '' ? 1 : -1
-        const actA = ca.some((c) => c.bucket !== 'quiet')
-        const actB = cb.some((c) => c.bucket !== 'quiet')
-        if (actA !== actB) return actA ? -1 : 1
-        return Math.max(...cb.map((c) => c.root.updatedAt)) - Math.max(...ca.map((c) => c.root.updatedAt)) || a.localeCompare(b)
-      })
-      for (const [pk, raw] of entries) {
-        pushBucket({ key: pk ? `project:${pk}` : 'project:none', kind: 'project', projectKey: pk, label: pk ? labels.get(pk)! : t('shell.overview.noProject') }, raw)
-      }
-    }
-    return result(groups)
-  }
-
-  if (groupBy !== 'profile') {
-    return result(groupOverviewCards(scoped, groupBy, t, directory).map(group => ({ ...group, cards: sortSidebarCards(group.cards) })))
-  }
-
-  const byProfile = new Map<string, OverviewCard[]>()
-  for (const c of scoped) {
-    const list = byProfile.get(c.root.profileId)
-    if (list) list.push(c)
-    else byProfile.set(c.root.profileId, [c])
-  }
-  const seen = new Set<string>()
+  let totalRootCount = 0
   const groups: SidebarWorkingSetGroup[] = []
-  const appendProfile = (profileId: string, label: string, canCreateConversation: boolean, raw: OverviewCard[]) => {
-    groups.push({ key: `profile:${profileId}`, kind: 'profile', profileId, label, canCreateConversation, cards: sortSidebarCards(raw) })
-    seen.add(profileId)
+  const pinned: OverviewCard[] = []
+  const active: OverviewCard[] = []
+  const following: OverviewCard[] = []
+  const recent: OverviewCard[] = []
+  const resolved: OverviewCard[] = []
+  for (const card of cards) {
+    if (card.automated) continue
+    totalRootCount++
+    if (searchActive && !overviewCardMatchesQuery(card, needle, directories)) continue
+    if (card.root.id === input.mainConversationId) {
+      groups.push({ key: 'main', kind: 'main', label: card.root.title, cards: [card] })
+    } else if (card.root.pinned) pinned.push(card)
+    else if (card.bucket !== 'quiet') active.push(card)
+    else {
+      const state = input.tracking?.get(card.root.id)
+      if (state === 'open') following.push(card)
+      else if (state === 'resolved') resolved.push(card)
+      else recent.push(card)
+    }
   }
-  for (const s of agentStandings ?? []) {
-    const raw = byProfile.get(s.profileId) ?? []
-    if (raw.length > 0 || (!searchActive && s.canCreateConversation)) appendProfile(s.profileId, s.label, s.canCreateConversation, raw)
+  if (pinned.length) {
+    pinned.sort((a, b) => CARD_BUCKET_ORDER[a.bucket] - CARD_BUCKET_ORDER[b.bucket] || sidebarRecency(a, b))
+    groups.push({ key: 'pinned', kind: 'pinned', label: t('shell.sidebar.pinnedGroup'), cards: pinned })
   }
-  for (const [pid, raw] of byProfile) if (!seen.has(pid)) appendProfile(pid, raw[0]!.profileLabel || pid, false, raw)
-  return result([...groups.filter((g) => g.cards.length > 0), ...groups.filter((g) => g.cards.length === 0)])
+  for (const { key, bucket, label, cards } of groupOverviewCards(active, 'status', t)) {
+    groups.push({ key, bucket, label, cards, kind: 'bucket' })
+  }
+  const append = (key: string, label: WebMessageKey, rows: OverviewCard[], limit?: number) => {
+    if (!rows.length) return
+    rows.sort(sidebarRecency)
+    // The open panes and an inline rename must survive a change in recency, including a deep child.
+    const visible = searchActive || !limit || rows.length <= limit ? rows : rows.filter((card, index) =>
+      index < limit || (retainedIds?.size && card.memberIds.some(id => retainedIds.has(id))))
+    groups.push({ key: `bucket:${key}`, kind: 'bucket', ...(key === 'quiet' && { bucket: 'quiet' }), label: t(label), cards: visible })
+  }
+  append('following', 'shell.sidebar.following', following)
+  append('quiet', 'shell.sidebar.recent', recent, 8)
+  append('resolved', 'shell.sidebar.resolved', resolved, 5)
+  return { groups, totalRootCount, searchActive }
 }
 
 export function resolveSidebarOverviewDescendants(input: {

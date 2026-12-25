@@ -75,13 +75,9 @@ test('sidebar-keyboard: ArrowRight/Left row actions, split toggle, header collap
   })
 })
 
-test('sidebar-keyboard: traverses profile +, descendant-expand pill, group batch check, and never hijacks rename inputs', () => {
+test('sidebar-keyboard: traverses descendant-expand pill and never hijacks rename inputs', () => {
   withHtml(`
     <section>
-      <div class="sidebar-overview-section-head">
-        <button type="button" class="sidebar-overview-section-toggle" aria-expanded="true">Coder</button>
-        <button type="button" class="sidebar-section-new-topic-btn" tabindex="-1">+</button>
-      </div>
       <div class="sidebar-overview-list">
         <div class="nav-item sidebar-overview-item">
           <button type="button" class="nav-item-main nav-open">Root Topic</button>
@@ -91,15 +87,10 @@ test('sidebar-keyboard: traverses profile +, descendant-expand pill, group batch
       </div>
     </section>
   `, (root) => {
-    const toggle = root.querySelector<HTMLButtonElement>('.sidebar-overview-section-toggle')!
-    const plusBtn = root.querySelector<HTMLButtonElement>('.sidebar-section-new-topic-btn')!
     const main = root.querySelector<HTMLButtonElement>('.nav-open')!
     const menuBtn = root.querySelector<HTMLButtonElement>('.nav-item-row-actions button')!
     const descBtn = root.querySelector<HTMLButtonElement>('.sidebar-overview-desc-toggle')!
 
-    toggle.focus()
-    assert.ok(press(toggle, { key: 'ArrowRight' }).handled && document.activeElement === plusBtn)
-    assert.ok(press(plusBtn, { key: 'ArrowLeft' }).handled && document.activeElement === toggle)
     main.focus()
     assert.ok(press(main, { key: 'ArrowRight' }).handled && document.activeElement === menuBtn)
     assert.ok(press(menuBtn, { key: 'ArrowRight' }).handled && document.activeElement === descBtn)
@@ -109,10 +100,6 @@ test('sidebar-keyboard: traverses profile +, descendant-expand pill, group batch
 
   withHtml(`
     <section>
-      <div class="sidebar-overview-section-head">
-        <button type="button" class="sidebar-overview-section-toggle" aria-expanded="true">Today</button>
-        <button type="button" class="sidebar-group-batch-check" tabindex="-1">Select</button>
-      </div>
       <div class="sidebar-overview-list">
         <div class="nav-item sidebar-overview-item is-renaming">
           <input type="text" class="sidebar-rename-input" value="Draft Title" />
@@ -121,12 +108,7 @@ test('sidebar-keyboard: traverses profile +, descendant-expand pill, group batch
       </div>
     </section>
   `, (root) => {
-    const toggle = root.querySelector<HTMLButtonElement>('.sidebar-overview-section-toggle')!
-    const batchCheck = root.querySelector<HTMLButtonElement>('.sidebar-group-batch-check')!
     const input = root.querySelector<HTMLInputElement>('.sidebar-rename-input')!
-    toggle.focus()
-    assert.ok(press(toggle, { key: 'ArrowRight' }).handled && document.activeElement === batchCheck)
-    assert.ok(press(batchCheck, { key: 'ArrowLeft' }).handled && document.activeElement === toggle)
     input.focus()
     assert.ok(!press(input, { key: 'ArrowLeft' }).handled && !press(input, { key: 'ArrowRight' }).handled && document.activeElement === input)
   })

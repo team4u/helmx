@@ -20,7 +20,7 @@ import {
   type OverviewCard,
 } from '../src/overview/overview-model.js'
 import { conversationScopeKey, readConversationDirectory, resolveConversationScope, scopedAgentTarget, conversationRootFilter } from '../src/overview/conversation-groups.js'
-import { buildAgentStandings, buildNewTopicCandidates } from '../src/shell/sidebar-model.js'
+import { buildNewTopicCandidates } from '../src/shell/sidebar-model.js'
 import { formatLocationHash, hashHasPrimaryTarget, parseLocationHash, shouldPushLocationHistory } from '../src/lib/url-hash-model.js'
 import { spaceForTarget } from '../src/lib/types.js'
 
@@ -126,11 +126,12 @@ test('parseOverviewFilterParams / Repair / groupOverviewCards / URL hash 往返'
   for (const [p, k, v] of [
     [{ source: 'all' }, 'source', 'all'], [{ bucket: 'archived' }, 'bucket', 'archived'], [{ bucket: 'bogus' }, 'bucket', 'all'],
     [{ bucket: 'all' }, 'bucket', 'all'], [{ source: 'weird' }, 'source', 'human'], [{ group: 'status' }, 'groupBy', 'status'],
-    [{ group: 'project' }, 'groupBy', 'project'], [{ group: 'weird' }, 'groupBy', 'status'], [{ group: 'node' }, 'groupBy', 'node'],
+    [{ group: 'date' }, 'groupBy', 'date'], [{ group: 'project' }, 'groupBy', 'project'], [{ group: 'weird' }, 'groupBy', 'status'], [{ group: 'node' }, 'groupBy', 'node'],
     [{ profile: 'some-stale-id' }, 'profileId', 'some-stale-id'],
   ] as const) assert.equal(parseOverviewFilterParams(p)[k], v)
 
   for (const [p, exp] of [
+    [{ fixed: '1', scope: 'independent', group: 'date' }, null], [{ fixed: '1' }, { fixed: undefined }],
     [undefined, null], [{ bucket: 'archived' }, null], [{ bucket: 'running', profile: 'coder', project: '/code/helm', source: 'automated', q: 'x', group: 'project' }, null],
     [{ bucket: 'bogus', q: 'x' }, { bucket: undefined }], [{ bucket: 'all', source: 'human', group: 'status' }, { bucket: undefined, source: undefined, group: undefined }],
     [{ source: 'weird' }, { source: undefined }], [{ group: 'invalid' }, { group: undefined }], [{ tab: 'runs' }, { tab: undefined }],
@@ -315,30 +316,20 @@ test('buildNewTopicCandidates / buildSidebarGroupedWorkingSet 与分组持久化
   const profiles = [...BASE_PROFILES, { id: 'researcher', name: '调研专员' }, { id: 'hidden-bot', name: '已停用插件角色', managedByPlugin: 'builtin:off' }]
   const plugins = [{ id: 'builtin:off', enabled: false }]
   const grpCards = buildCards(grpConvs, new Map(), { profiles, plugins })
-  const agentStandings = [...buildAgentStandings({ profiles, conversations: grpConvs, plugins, locale: 'zh-CN' }), { profileId: 'non-creatable-empty', label: '空不可创建角色', order: 150, canCreateConversation: false, conversations: [], primaryConversation: null }]
-
-  const byProfile = buildSidebarGroupedWorkingSet({ groupBy: 'profile', cards: grpCards, agentStandings, t: enT })
-  assert.deepEqual(byProfile.groups.map((g) => [g.profileId, g.cards.length]), [['assistant', 1], ['coder', coderQuiet.length], ['researcher', 0]])
-  assert.equal(byProfile.groups[2]!.canCreateConversation, true)
-
-  const popFirst = buildSidebarGroupedWorkingSet({ groupBy: 'profile', cards: buildCards(coderQuiet.slice(0, 1), new Map(), { profiles, plugins }), agentStandings: buildAgentStandings({ profiles, conversations: coderQuiet.slice(0, 1), plugins, locale: 'zh-CN' }), t: enT })
-  assert.deepEqual(popFirst.groups.map((g) => g.profileId), ['coder', 'assistant', 'researcher'])
-
-  const profSearch = buildSidebarGroupedWorkingSet({ groupBy: 'profile', cards: grpCards, agentStandings, query: 'Coder 历史 1', t: enT })
-  assert.deepEqual([profSearch.searchActive, profSearch.groups.map((g) => g.profileId), idsOf(profSearch.groups[0]!.cards)], [true, ['coder'], [101]])
-
-  const byNode = buildSidebarGroupedWorkingSet({ groupBy: 'node', cards: grpCards, agentStandings, t: enT })
-  assert.deepEqual([byNode.groups.map((g) => g.nodeId).sort(), byNode.groups.find((g) => g.nodeId === 'local')!.cards.length], [['local', 'remote-gpu'], coderQuiet.length])
+  const byProfile = groupOverviewCards(grpCards, 'profile', enT)
+  assert.equal(byProfile.find(g => g.key === 'profile:coder')?.cards.length, coderQuiet.length + 1)
+  const byNode = groupOverviewCards(grpCards, 'node', enT)
+  assert.deepEqual(byNode.map(g => g.nodeId).sort(), ['local', 'remote-gpu'])
+  const search = buildSidebarGroupedWorkingSet({ cards: grpCards, query: 'Coder 历史 1', t: enT })
+  assert.deepEqual([search.searchActive, idsOf(search.groups[0]!.cards)], [true, [101]])
 })
 
-test('a visible main conversation leads every grouping and still respects search', () => {
+test('a visible main conversation leads the sidebar and still respects search', () => {
   const cards = buildCards([conv({ id: 1 }), conv({ id: 2 }), conv({ id: 3 }), conv({ id: 4, ownedBy: 'helmx' })])
-  for (const groupBy of ['status', 'date', 'node', 'project', 'profile'] as const) {
-    const input = { groupBy, cards, t: enT }
-    const result = buildSidebarGroupedWorkingSet({ ...input, mainConversationId: 1 })
-    assert.deepEqual([result.totalRootCount, idsOf(result.groups.flatMap(g => g.cards))], [3, [1, 3, 2]])
-    const baseline = buildSidebarGroupedWorkingSet(input)
-    for (const mainConversationId of [4, 999]) assert.deepEqual(buildSidebarGroupedWorkingSet({ ...input, mainConversationId }), baseline)
-    assert.deepEqual(buildSidebarGroupedWorkingSet({ ...input, mainConversationId: 1, query: '#2' }).groups.map(g => idsOf(g.cards)), [[2]])
-  }
+  const input = { cards, t: enT }
+  const result = buildSidebarGroupedWorkingSet({ ...input, mainConversationId: 1 })
+  assert.deepEqual([result.totalRootCount, idsOf(result.groups.flatMap(g => g.cards))], [3, [1, 3, 2]])
+  const baseline = buildSidebarGroupedWorkingSet(input)
+  for (const mainConversationId of [4, 999]) assert.deepEqual(buildSidebarGroupedWorkingSet({ ...input, mainConversationId }), baseline)
+  assert.deepEqual(buildSidebarGroupedWorkingSet({ ...input, mainConversationId: 1, query: '#2' }).groups.map(g => idsOf(g.cards)), [[2]])
 })

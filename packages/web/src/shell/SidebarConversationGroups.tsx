@@ -8,7 +8,7 @@ import { useWebLocale } from '../i18n/use-web-locale.js'
 import { useHelmxExternalStore, useStoreActions } from '../lib/store-context.js'
 import { conversationGroupTarget, conversationScopeKey, type ConversationDirectory } from '../overview/conversation-groups.js'
 import { ConversationScopeStatus } from '../overview/ConversationScopeStatus.js'
-import { sidebarAttention, sidebarDirectoryRows, type SidebarScope } from '../overview/sidebar-conversation-groups.js'
+import { sidebarAttention, sidebarDirectoryRows, sidebarOverviewTarget, type SidebarScope } from '../overview/sidebar-conversation-groups.js'
 import { composeAttentionSummary, type GlobalAttentionIndicator } from './attention-model.js'
 import { startNewTopic } from './contextual-new-topic.js'
 import { SidebarConversationList, type SidebarConversationListProps } from './SidebarConversationList.js'
@@ -69,10 +69,10 @@ function GroupRow({ directory, group, pinned, togglePin, navigation, onNavigate,
         {t(pinned ? 'shell.sidebar.unpinGroup' : 'shell.sidebar.pinGroup', { name: directory.label })}
       </DropdownMenuItem>
       {directory.links?.map((link, i) => <DropdownMenuItem key={i} icon={link.icon} onSelect={() => open(link.params)}>{link.label}</DropdownMenuItem>)}
-      <DropdownMenuItem icon="activity" onSelect={() => { openTarget({ kind: 'overview', params: { scope: key } }); onNavigate?.() }}>
-        {t('shell.sidebar.groupOverview')}
-      </DropdownMenuItem>
     </>}
+    {!heading && <DropdownMenuItem icon="activity" onSelect={() => { openTarget(sidebarOverviewTarget(key)); onNavigate?.() }}>
+      {t('shell.sidebar.viewAll')}
+    </DropdownMenuItem>}
   </>
   return <div data-sidebar-group={key} className={`sidebar-directory-row${heading ? ' sidebar-directory-heading' : ''}`} {...contextMenu.triggerProps}>
     <button type="button" className="sidebar-directory-name" title={title} aria-current={!heading && navigation.destination === key ? 'page' : undefined}

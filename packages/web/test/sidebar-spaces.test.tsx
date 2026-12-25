@@ -7,8 +7,6 @@ import type { ConversationSummary, PluginUiContribution } from '@helmx/protocol'
 import { ARCHIVED_TAG } from '../src/conversation/archive-model.js'
 import { actClick, actKey, actType, buttonByText, flushMicrotasks, mountDomRoot, waitForCondition, type MountedDomRoot } from './helpers/dom-harness.js'
 import { actPointerDown, clickMenuItem, findByRole, getByRole, getByText, openMenuAndClick, queryAllByRole } from './helpers/dom-interactions.js'
-import { jsonOk, stubFetchJson, type RecordedFetchCall } from './helpers/fetch-stub.js'
-import { clickSidebarManageMenuItem, setSidebarBatchMode } from './helpers/overview-harness.js'
 import { makeConversation, makeTestStore, stubStoreActions } from './helpers/fixtures.js'
 import type { HelmxExternalStore } from '../src/lib/helmx-store.js'
 
@@ -57,32 +55,6 @@ async function render(store: HelmxExternalStore, element: React.ReactElement): P
 }
 const findRow = (needle: string): HTMLElement => getByText(document.body, needle, '.sidebar-overview-item')
 
-test.each([
-  { verb: '标为已读', failureOnly: false, title: '部分会话标为已读失败', level: 'warning' },
-  { verb: '标为已读', failureOnly: true, title: '标为已读失败', level: 'error' },
-  { verb: '置顶', failureOnly: false, title: '部分会话置顶状态更新失败', level: 'warning' },
-])('批量$verb 只报告一条实际结果（全部失败：$failureOnly）', async ({ verb, failureOnly, title, level }) => {
-  const store = makeTestStore({
-    locale: 'zh-CN', profiles: DEFAULT_PROFILES, primaryTarget: { kind: 'conversation', conversationId: 1 },
-    conversations: [conv({ id: 1, unread: true }), conv({ id: 2, unread: true })],
-  })
-  const fetchStub = stubFetchJson([
-    { match: /^\/api\/conversations\/(1|2)$/, method: 'PATCH', respond: ({ url }: RecordedFetchCall) =>
-      failureOnly || url.endsWith('/2') ? jsonOk({ error: { code: 'conflict', message: '会话已更新' } }, 409) : conv({ id: 1 }),
-    },
-  ], { fallback: {} })
-  try {
-    await render(store, e(LiveSidebar))
-    await setSidebarBatchMode(true)
-    const bar = document.querySelector('.sidebar-batch-bar')!
-    await actClick(buttonByText(bar, /^全选$/))
-    await actClick(buttonByText(document.querySelector('.sidebar-batch-quick-actions')!, new RegExp(`^${verb} \\(2\\)$`)))
-    await waitForCondition(() => store.getNotices().length > 0)
-    assert.deepEqual(store.getNotices().map((n) => [n.level, n.title]), [[level, title]])
-    assert.match(store.getNotices()[0]!.body ?? '', /会话已更新/)
-  } finally { fetchStub.restore() }
-})
-
 test('Sidebar 空间切换：全局搜索、会话总览 MRU 恢复、视图空间与设置空间跳转', async () => {
   const store = makeStore()
   await render(store, e(LiveSidebar))
@@ -92,7 +64,7 @@ test('Sidebar 空间切换：全局搜索、会话总览 MRU 恢复、视图空�
 
   await actClick(body.querySelector<HTMLButtonElement>('.activity-rail button.rail-search-btn')!)
   assert.deepEqual(store.getActiveModal(), { kind: 'command-palette' })
-  store.actions.setActiveModal(null)
+  await act(async () => { store.actions.setActiveModal(null) })
 
   const overview = body.querySelector<HTMLButtonElement>('button[aria-label="Conversation overview"]')!
   assert.ok(!body.textContent!.includes('Herdr 终端'))
@@ -114,7 +86,7 @@ test('Sidebar 空间切换：全局搜索、会话总览 MRU 恢复、视图空�
   assert.equal(store.getRightTarget(), null)
 })
 
-test('Sidebar 完整工作集、搜索透传、归档入口与单/多角色新话题入口', async () => {
+test('Sidebar 当前会话保留、搜索透传、总览入口与单/多角色新话题入口', async () => {
   const quietConvs = Array.from({ length: 11 }, (_, idx) =>
     conv({ id: idx + 100, title: `历史会话 ${idx + 100}`, profileId: idx === 0 ? 'coder' : 'assistant', createdAt: (idx + 100) * 1000, updatedAt: (idx + 100) * 1000 }))
   const store = makeTestStore({
@@ -123,7 +95,7 @@ test('Sidebar 完整工作集、搜索透传、归档入口与单/多角色新�
   })
   let closeCount = 0
   await render(store, e(LiveSidebar, { onClose: () => { closeCount += 1 } }))
-  assert.ok(document.body.querySelectorAll('.sidebar-overview-item').length === 12 && document.body.textContent!.includes('历史会话 100') && document.body.textContent!.includes('历史会话 101'))
+  assert.ok(document.body.querySelectorAll('.sidebar-overview-item').length === 10 && document.body.textContent!.includes('历史会话 100') && !document.body.textContent!.includes('历史会话 101'))
 
   await actClick(document.body.querySelector('button[aria-label="筛选会话"]'))
   const input = document.body.querySelector<HTMLInputElement>('.sidebar-search-input')!
@@ -144,7 +116,7 @@ test('Sidebar 完整工作集、搜索透传、归档入口与单/多角色新�
   await actKey(input, 'Escape')
   assert.ok(input.value === '' && document.body.querySelector('.sidebar-search-input') !== null)
   await actKey(input, 'Escape')
-  assert.ok(document.body.querySelector('.sidebar-search-input') === null && document.body.querySelector('.sidebar-view-archived-btn') === null)
+  assert.ok(document.body.querySelector('.sidebar-search-input') === null)
 
   // Archived entry & search fallback
   const archStore = makeTestStore({
@@ -159,15 +131,12 @@ test('Sidebar 完整工作集、搜索透传、归档入口与单/多角色新�
   })
   closeCount = 0
   await render(archStore, e(LiveSidebar, { onClose: () => { closeCount += 1 } }))
-  await actPointerDown(document.body.querySelector('.sidebar-manage-btn'))
-  const archivedBtn = document.body.querySelector<HTMLElement>('.sidebar-view-archived-btn')!
-  assert.ok(archivedBtn?.textContent?.includes('已归档会话 (2)'))
-  await actClick(archivedBtn)
-  assert.deepEqual(archStore.getPrimaryTarget(), { kind: 'overview', params: { bucket: 'archived' } })
+  await actClick(buttonByText(document.body, '查看全部会话'))
+  assert.deepEqual(archStore.getPrimaryTarget(), { kind: 'overview' })
   assert.equal(closeCount, 1)
   await actClick(document.body.querySelector('button[aria-label="筛选会话"]'))
   await actType(document.body.querySelector<HTMLInputElement>('.sidebar-search-input')!, '旧方案封存')
-  assert.ok(document.body.querySelectorAll('.sidebar-overview-item').length === 0 && document.body.querySelector('.sidebar-view-archived-btn') === null)
+  assert.ok(document.body.querySelectorAll('.sidebar-overview-item').length === 0)
   await actClick(document.body.querySelector<HTMLButtonElement>('.sidebar-view-all-btn')!)
   assert.deepEqual(archStore.getPrimaryTarget(), { kind: 'overview', params: { q: '旧方案封存' } })
   assert.equal(closeCount, 2)
@@ -177,7 +146,7 @@ test('Sidebar 完整工作集、搜索透传、归档入口与单/多角色新�
   closeCount = 0
   await render(singleStore, e(LiveSidebar, { onClose: () => { closeCount += 1 } }))
   const singleBtn = document.body.querySelector<HTMLButtonElement>('.sidebar-new-topic-btn')!
-  assert.ok(document.body.querySelector('.sidebar-overview-empty') !== null && document.body.querySelector('.sidebar-batch-toggle') === null && document.body.querySelectorAll('button[aria-label="新话题"]').length === 1 && singleBtn.classList.contains('is-active'))
+  assert.ok(document.body.querySelector('.sidebar-overview-empty') !== null && document.body.querySelectorAll('button[aria-label="新话题"]').length === 1 && singleBtn.classList.contains('is-active'))
   await actClick(singleBtn)
   assert.deepEqual(singleStore.getPrimaryTarget(), { kind: 'agent', profileId: 'assistant' })
   assert.equal(closeCount, 1)
@@ -266,7 +235,7 @@ test('Sidebar 工作集态势分节、分屏焦点、后代展开、全行命中
   assert.equal(queryAllByRole(document, 'menuitem').length, 0)
 })
 
-test('Sidebar Rail 更多工具菜单（偏好 / 快捷键 / 版本）、CommandPaletteModal/ScreenHost 双语与分组切换', async () => {
+test('Sidebar Rail 更多工具菜单（偏好 / 快捷键 / 版本）、CommandPaletteModal/ScreenHost 双语切换', async () => {
   const prefCalls: string[] = []
   const store = makeTestStore({
     conversations: [conv({ id: 1, title: '个人助理' }), conv({ id: 40, title: '重构方案', profileId: 'coder' })],
@@ -315,7 +284,8 @@ test('Sidebar Rail 更多工具菜单（偏好 / 快捷键 / 版本）、Command
   await openMenuAndClick(moreBtn, '版本与更新', { clickTrigger: true }); await flushMicrotasks()
   await waitForCondition(() => store.getActiveModal()?.kind === 'hub-changelog')
   await act(async () => store.actions.setActiveModal(null))
-  assert.ok(document.body.querySelector('.sidebar-overview-open-btn') === null && document.body.querySelector('.sidebar-context-title')?.textContent === '会话' && document.body.querySelector<HTMLButtonElement>('.sidebar-manage-btn')?.getAttribute('aria-label') === '管理会话列表')
+  assert.equal(document.body.querySelector('.sidebar-context-title')?.textContent, '会话')
+  assert.ok(buttonByText(document.body, '查看全部会话'))
   const navDesc = Object.getOwnPropertyDescriptor(Navigator.prototype, 'languages') ?? Object.getOwnPropertyDescriptor(navigator, 'languages')
   Object.defineProperty(navigator, 'languages', { value: ['zh-CN'], configurable: true })
   try { await act(async () => store.setLocalePreference('auto')) } finally {
@@ -334,161 +304,26 @@ test('Sidebar Rail 更多工具菜单（偏好 / 快捷键 / 版本）、Command
 
   await render(makeTestStore({ locale: 'zh-CN', primaryTarget: { kind: 'screen', pluginId: 'ext:missing', screenId: 'overview' } }), e(ScreenHost, { pluginId: 'ext:missing', screenId: 'overview' }))
   assert.ok(document.body.textContent?.includes('未找到视图 ext:missing/overview'))
-
-  // Group-by switching (status -> profile -> node)
-  const coderQuiet = Array.from({ length: 7 }, (_, i) => conv({ id: 200 + i, title: `编码历史 ${i + 1}`, profileId: 'coder', nodeId: i === 0 ? 'gpu-1' : undefined, createdAt: 50_000 + i * 1000, updatedAt: 50_000 + i * 1000 }))
-  const grpStore = makeTestStore({
-    locale: 'zh-CN', primaryTarget: { kind: 'conversation', conversationId: 206 },
-    conversations: [conv({ id: 10, title: '助理早期话题', createdAt: 1000, updatedAt: 1000 }), ...coderQuiet],
-    profiles: [...DEFAULT_PROFILES, { id: 'researcher', name: '调研专员' }],
-  })
-  let closeCount = 0, navBubble = 0
-  await render(grpStore, e(NavBubbleWrap, { onBubble: () => { navBubble += 1 } }, e(LiveSidebar, { onClose: () => { closeCount += 1 } })))
-  // 分组方式收进单个管理菜单（不再常驻分组触发器、定位与批量按钮）
-  const manageBtn = document.body.querySelector<HTMLButtonElement>('.sidebar-manage-btn')!
-  assert.ok(document.body.querySelector('.sidebar-group-by-btn') === null && document.body.querySelector('button.sidebar-batch-toggle') === null && manageBtn.getAttribute('aria-haspopup') === 'menu')
-  await actPointerDown(manageBtn); await actClick(manageBtn)
-  assert.equal(navBubble, 0)
-  assert.ok(document.querySelector('[data-group-by-option="status"]')?.getAttribute('aria-checked') === 'true')
-  await actClick(document.querySelector('[data-group-by-option="profile"]'))
-  assert.ok(grpStore.uiState.get<string>({ owner: 'host', key: 'sidebar-group-by', scopeKey: 'all' }, 'status') === 'profile' && manageBtn.getAttribute('aria-expanded') === 'false')
-
-  const profileSections = [...document.body.querySelectorAll<HTMLElement>('.sidebar-overview-section-profile')]
-  const coderSection = profileSections.find((s) => s.dataset.groupKey === 'profile:coder')!
-  assert.ok(profileSections.length === 3 && document.body.textContent!.includes('助理早期话题') && document.body.textContent!.includes('调研专员'))
-  assert.ok(coderSection.querySelectorAll('.sidebar-overview-meta-profile').length === 0 && coderSection.querySelectorAll('.sidebar-overview-item').length === 7 && coderSection.querySelector('.sidebar-overview-section-count') === null)
-  const coderToggle = coderSection.querySelector<HTMLButtonElement>('.sidebar-overview-section-toggle')!
-  await actClick(coderToggle)
-  assert.equal(coderSection.querySelector('.sidebar-overview-section-count')?.textContent, '7')
-  await actClick(coderToggle)
-  await actClick(document.body.querySelector('.sidebar-overview-section-empty-agent'))
-  assert.deepEqual(grpStore.getPrimaryTarget(), { kind: 'agent', profileId: 'researcher' })
-  await actClick(coderSection.querySelector('.sidebar-section-new-topic-btn'))
-  assert.deepEqual(grpStore.getPrimaryTarget(), { kind: 'agent', profileId: 'coder' })
-  assert.equal(closeCount, 2)
-  await actClick(document.body.querySelector('.sidebar-topic-actions button'))
-  assert.deepEqual(grpStore.getPrimaryTarget(), { kind: 'overview', params: { group: 'profile' } })
-
-  await clickSidebarManageMenuItem('[data-group-by-option="node"]')
-  assert.ok(grpStore.uiState.get<string>({ owner: 'host', key: 'sidebar-group-by', scopeKey: 'all' }, 'status') === 'node')
-  const nodeKeys = [...document.body.querySelectorAll<HTMLElement>('.sidebar-overview-section-node')].map((s) => s.dataset.groupKey)
-  assert.ok(nodeKeys.includes('node:gpu-1') && nodeKeys.includes('node:local') && document.body.querySelector<HTMLElement>('[data-group-key="node:gpu-1"]')!.querySelectorAll('.sidebar-overview-meta-node').length === 0)
 })
 
-test('Sidebar 批量管理（单选/全选/折叠收敛/搜索/归档/删除）与键盘全流程', async () => {
-  const quietConvs = Array.from({ length: 10 }, (_, i) => conv({ id: i + 100, title: `近期对话 ${i + 100}`, createdAt: (i + 100) * 1000, updatedAt: (i + 100) * 1000 }))
-  const store = makeTestStore({
-    locale: 'zh-CN', profiles: [{ id: 'assistant', name: '个人助理' }], primaryTarget: { kind: 'conversation', conversationId: 10 },
-    conversations: [
-      conv({ id: 10, title: '在跑主线', status: 'working', doing: '处理中', createdAt: 500_000, updatedAt: 500_000 }),
-      conv({ id: 11, parentConversationId: 10, title: '运行子会话', status: 'blocked', pendingAskCount: 1, createdAt: 500_100, updatedAt: 500_100 }),
-      ...quietConvs,
-    ],
-  })
-  let closeCount = 0, navBubble = 0
-  await render(store, e(NavBubbleWrap, { onBubble: () => { navBubble += 1 } }, e(LiveSidebar, { onClose: () => { closeCount += 1 } })))
-  assert.ok(document.body.querySelector('.sidebar-batch-bar') === null)
-  await setSidebarBatchMode(true)
-  const batchBar = document.body.querySelector<HTMLElement>('.sidebar-batch-bar')!
-  assert.ok(document.body.querySelector<HTMLButtonElement>('.sidebar-manage-btn')?.classList.contains('is-active') === true && document.body.querySelectorAll('.sidebar-batch-checkbox').length === 11 && document.body.querySelectorAll('.nav-item-row-actions').length === 0)
-
-  const runningRow = findRow('在跑主线')
-  const runningOpen = runningRow.querySelector<HTMLButtonElement>('.sidebar-overview-open')!
-  const runningCheck = runningRow.querySelector<HTMLButtonElement>('.sidebar-batch-checkbox [role="checkbox"]')!
-  await actClick(runningOpen)
-  assert.ok(runningRow.classList.contains('is-selected') && runningOpen.getAttribute('aria-pressed') === 'true' && runningCheck.getAttribute('aria-checked') === 'true' && closeCount === 0 && navBubble === 0)
-  await actClick(document.body.querySelector<HTMLElement>('.sidebar-overview-descendant')!)
-  assert.ok(!runningRow.classList.contains('is-selected') && closeCount === 0 && navBubble === 0)
-  await actClick(runningRow)
-  assert.ok(runningRow.classList.contains('is-selected'))
-  await actClick(runningCheck)
-  assert.ok(!runningRow.classList.contains('is-selected') && !findRow('近期对话 109').classList.contains('is-selected'))
-  const descToggle = runningRow.querySelector<HTMLButtonElement>('button.sidebar-overview-desc-toggle')!
-  await actClick(descToggle)
-  assert.ok(descToggle.getAttribute('aria-expanded') === 'true' && closeCount === 0 && navBubble === 0)
-
-  await actClick(buttonByText(batchBar, /^全选$/))
-  assert.ok(batchBar.textContent?.includes('已选择 11 项'))
-  const recentToggle = getByText<HTMLButtonElement>(document.body, '最近', '.sidebar-overview-section-toggle')
-  await actClick(recentToggle)
-  assert.ok(batchBar.textContent?.includes('已选择 1 项'))
-  await actClick(recentToggle)
-  assert.ok(batchBar.textContent?.includes('已选择 1 项'))
-  await actClick(buttonByText(batchBar, /^全选$/))
-  assert.ok(batchBar.textContent?.includes('已选择 11 项'))
-  await actClick(buttonByText(batchBar, /^清空$/))
-  assert.ok(batchBar.textContent?.includes('已选择 0 项'))
-
-  await actClick(document.body.querySelector('button[aria-label="筛选会话"]'))
-  await actType(document.body.querySelector<HTMLInputElement>('.sidebar-search-input')!, '近期对话')
-  assert.equal(document.body.querySelectorAll('.sidebar-overview-item').length, 10)
-  await actClick(buttonByText(document.body.querySelector('.sidebar-batch-bar')!, /^全选$/))
-  assert.ok(document.body.querySelector('.sidebar-batch-bar')?.textContent?.includes('已选择 10 项'))
-  await actClick(buttonByText(document.body.querySelector('.sidebar-batch-bar')!, /^退出$/))
-  assert.ok(document.body.querySelector('.sidebar-batch-bar') === null && document.body.querySelectorAll('.sidebar-batch-checkbox').length === 0)
-  await actClick(findRow('近期对话 101'))
-  assert.deepEqual(store.getPrimaryTarget(), { kind: 'conversation', conversationId: 101 })
-  assert.equal(closeCount, 1)
-
-  // Batch archive + bulk delete
-  const patches: Array<{ id: number; tags?: string[] }> = [], bulkDeletes: number[][] = []
-  const fetchStub = stubFetchJson([
-    { match: /^\/api\/conversations\/(\d+)$/, method: 'PATCH', respond: ({ url, json }: RecordedFetchCall) => { const id = Number(/^\/api\/conversations\/(\d+)$/.exec(url)![1]); const tags = (json as { tags?: string[] })?.tags; patches.push({ id, tags }); return { id, tags: tags ?? [] } } },
-    { match: '/api/conversations/bulk-delete', method: 'POST', respond: ({ json }: RecordedFetchCall) => { const ids = (json as { ids?: number[] })?.ids ?? []; bulkDeletes.push(ids); return { deleted: ids, failures: [] } } },
-  ], { fallback: {} })
-  const batchStore = makeTestStore({
-    locale: 'zh-CN', profiles: [{ id: 'assistant', name: '个人助理' }], primaryTarget: { kind: 'conversation', conversationId: 1 },
-    conversations: [conv({ id: 1, title: '会话一', tags: ['keep'], createdAt: 1000, updatedAt: 1000 }), conv({ id: 2, title: '会话二', tags: [], createdAt: 2000, updatedAt: 2000 })],
-  })
-  try {
-    await render(batchStore, e(LiveSidebar))
-    await setSidebarBatchMode(true)
-    const bar1 = document.body.querySelector('.sidebar-batch-bar')!
-    await actClick(buttonByText(bar1, /^全选$/))
-    await actClick(buttonByText(bar1, /^归档 \(2\)$/))
-    await flushMicrotasks()
-    assert.deepEqual(patches.sort((a, b) => a.id - b.id), [{ id: 1, tags: ['keep', 'helmx:archived'] }, { id: 2, tags: ['helmx:archived'] }])
-    assert.ok(batchStore.getNotices().some((n) => n.title === '已归档 2 个会话') && document.body.querySelector('.sidebar-batch-bar') === null)
-
-    await setSidebarBatchMode(true)
-    const bar2 = document.body.querySelector('.sidebar-batch-bar')!
-    await actClick(buttonByText(bar2, /^全选$/))
-    const delBtn = buttonByText(bar2, /^删除 \(2\)$/)
-    assert.equal(delBtn.disabled, false)
-    await actClick(delBtn)
-    await actClick(buttonByText(document.querySelector('[role="alertdialog"]')!, /^取消$/))
-    assert.deepEqual(bulkDeletes, [])
-    await actClick(delBtn)
-    await actClick(buttonByText(document.querySelector('[role="alertdialog"]')!, /^删除会话$/))
-    await flushMicrotasks()
-    assert.deepEqual(bulkDeletes.map((ids) => [...ids].sort((a, b) => a - b)), [[1, 2]])
-    assert.ok(batchStore.getNotices().some((n) => n.level === 'success' && n.title === '已删除 2 个会话') && document.body.querySelector('.sidebar-batch-bar') === null)
-  } finally { fetchStub.restore() }
-
-  // Full keyboard flow
+test('侧栏键盘焦点、筛选与分屏导航', async () => {
   const kbStore = makeTestStore({
     profiles: DEFAULT_PROFILES, uiContributions: [HERDR_VIEW], primaryTarget: { kind: 'conversation', conversationId: 1 },
     conversations: [conv({ id: 1, title: '主对话', updatedAt: 10_000 }), conv({ id: 2, title: '子任务', parentConversationId: 1, updatedAt: 9500 }), conv({ id: 3, title: '代码评审', profileId: 'coder', updatedAt: 9000 })],
   })
   await render(kbStore, e(LiveSidebar))
-  await clickSidebarManageMenuItem('[data-group-by-option="profile"]')
   const railBtns = [...document.body.querySelectorAll<HTMLButtonElement>('.activity-rail button.rail-btn, .activity-rail .activity-rail-footer button')]
   assert.ok(railBtns.length >= 4 && railBtns.filter((b) => b.tabIndex === 0).length === 1)
-  railBtns[0]!.focus()
+  await act(async () => railBtns[0]!.focus())
   await actKey(railBtns[0]!, 'ArrowDown')
   assert.ok(document.activeElement === railBtns[1])
 
-  assert.ok([...document.body.querySelectorAll<HTMLButtonElement>('.sidebar-section-new-topic-btn')].every((b) => b.tabIndex === -1))
   assert.ok([...document.body.querySelectorAll<HTMLButtonElement>('.sidebar-overview-desc-toggle')].every((b) => b.tabIndex === -1))
-  const kbManage = document.body.querySelector<HTMLButtonElement>('.sidebar-manage-btn')!
-  assert.ok(kbManage.tabIndex === 0)
-  await setSidebarBatchMode(true)
-  assert.ok([...document.body.querySelectorAll<HTMLElement>('.sidebar-batch-check button[role="checkbox"]')].every((b) => b.tabIndex === -1))
-  await setSidebarBatchMode(false)
+  assert.equal(document.body.querySelector<HTMLButtonElement>('[data-sidebar-action="locate"]')?.tabIndex, 0)
 
   await actClick(document.body.querySelector('.sidebar-filter-toggle'))
   const fInput = document.body.querySelector<HTMLInputElement>('.sidebar-search-input')!
-  fInput.focus()
+  await act(async () => fInput.focus())
   await actKey(fInput, 'Escape', { isComposing: true })
   assert.ok(document.body.querySelector('.sidebar-search-input') !== null)
   await actKey(fInput, 'Escape')

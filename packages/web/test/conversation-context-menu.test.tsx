@@ -14,7 +14,7 @@ import { actClick, actEvent, actKey, buttonByText, ensureHappyDom, flushMacrotas
 import { actPointerDown, clickMenuItem, getByRole, queryAllByRole } from './helpers/dom-interactions.js'
 import { jsonOk, withFetchStub } from './helpers/fetch-stub.js'
 import { deferred } from './helpers/fixtures.js'
-import { batchScenarioStore, cardById, clickSidebarManageMenuItem, conv, disposeOverviewTestEnv, installConversationMutationStub, mountOverview, overviewSettle, overviewStore, setOverviewBatchMode } from './helpers/overview-harness.js'
+import { batchScenarioStore, cardById, conv, disposeOverviewTestEnv, installConversationMutationStub, mountOverview, overviewSettle, overviewStore, setOverviewBatchMode } from './helpers/overview-harness.js'
 
 ensureHappyDom()
 const e = React.createElement
@@ -46,7 +46,7 @@ async function withSidebarList(conversations: ConversationSummary[], fn: (ctx: {
 
 afterEach(() => disposeOverviewTestEnv())
 
-test('SidebarConversationList: root/descendant menus, shared ··· state, delete dialog, loading state, and input/selection/Shift+F10/batch guards', async () => {
+test('SidebarConversationList: root/descendant menus, shared ··· state, delete dialog, loading state, and input/selection/Shift+F10 guards', async () => {
   const stub = installConversationMutationStub()
   try {
     await withSidebarList(
@@ -104,7 +104,7 @@ test('SidebarConversationList: root/descendant menus, shared ··· state, delet
     })
   })
 
-  // Guards: Shift+Right-click, editable target, text selection, Shift+F10, batch mode
+  // Guards: Shift+Right-click, editable target, text selection, Shift+F10
   await withSidebarList([conv({ id: 2, title: '护栏验证会话', createdAt: 9000, updatedAt: 9000 })], async ({ container }) => {
     const rootBtn = container.querySelector<HTMLButtonElement>('button.sidebar-overview-open[title="护栏验证会话"]')!
     const rootRow = rootBtn.closest<HTMLElement>('.nav-item.sidebar-overview-item')!
@@ -125,9 +125,6 @@ test('SidebarConversationList: root/descendant menus, shared ··· state, delet
     const anchor = document.body.querySelector<HTMLElement>('.helmx-context-menu-anchor')!
     assert.deepEqual([anchor.style.getPropertyValue('--helmx-context-x'), anchor.style.getPropertyValue('--helmx-context-y')], ['24px', '82px'])
     await dismissMenu(); assert.ok(document.activeElement === rootBtn)
-
-    await clickSidebarManageMenuItem('[data-sidebar-action="batch"]')
-    assert.ok(rootRow.classList.contains('is-batch-mode') && !(await rightClick(rootRow)).defaultPrevented && menuCount() === 0)
   })
 })
 

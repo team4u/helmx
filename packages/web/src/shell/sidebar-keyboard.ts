@@ -4,12 +4,8 @@ import { isImeComposingEvent } from '@helmx/ui'
 export const SIDEBAR_WORKING_SET_ROVING_SELECTOR = '.sidebar-overview-section-toggle, .nav-item-main.nav-open'
 export const SIDEBAR_WORKING_SET_ROW_SELECTOR = '.sidebar-overview-section-head, .nav-item'
 export const SIDEBAR_WORKING_SET_ROW_ACTION_SELECTOR =
-  '.sidebar-section-new-topic-btn, .sidebar-group-batch-check, .nav-item-row-actions button, .sidebar-split-action button, .sidebar-overview-desc-toggle, .sidebar-batch-check button[role="checkbox"]'
+  '.nav-item-row-actions button, .sidebar-split-action button, .sidebar-overview-desc-toggle'
 export const SIDEBAR_NAV_GROUP_ROVING_SELECTOR = '.nav-item-main.nav-open'
-
-const ROW_ACTION_SEL =
-  '.nav-item-row-actions button, .sidebar-split-action button, .sidebar-overview-desc-toggle, .sidebar-batch-check button[role="checkbox"]'
-const SECTION_AUX_SEL = '.sidebar-section-new-topic-btn:not([disabled]), .sidebar-group-batch-check:not([disabled])'
 
 function isEditableTarget(target: Element): boolean {
   if (target.closest('textarea, [contenteditable="true"], [contenteditable=""]') !== null) return true
@@ -34,40 +30,20 @@ export function handleSidebarNavKeys(event: ReactKeyboardEvent<HTMLElement>): bo
   if (!(target instanceof Element) || isEditableTarget(target)) return false
   const right = key === 'ArrowRight'
 
-  const sectionHead = target.closest('.sidebar-overview-section-head')
-  if (sectionHead) {
-    const toggle = target.closest('.sidebar-overview-section-toggle')
-    if (toggle) {
-      if (right !== (toggle.getAttribute('aria-expanded') === 'true')) {
-        event.preventDefault()
-        ;(toggle as HTMLButtonElement).click()
-        return true
-      }
-      const aux = right ? sectionHead.querySelector<HTMLButtonElement>(SECTION_AUX_SEL) : null
-      if (aux) {
-        event.preventDefault()
-        aux.focus()
-        return true
-      }
-      return false
-    }
-    if (!right && target.closest(SECTION_AUX_SEL)) {
-      const btn = sectionHead.querySelector<HTMLButtonElement>('.sidebar-overview-section-toggle')
-      if (btn) {
-        event.preventDefault()
-        btn.focus()
-        return true
-      }
-    }
-    return false
+  const toggle = target.closest<HTMLButtonElement>('.sidebar-overview-section-toggle')
+  if (toggle) {
+    if (right === (toggle.getAttribute('aria-expanded') === 'true')) return false
+    event.preventDefault()
+    toggle.click()
+    return true
   }
 
   const row = target.closest('.nav-item')
   if (!row) return false
-  const actions = Array.from(row.querySelectorAll<HTMLButtonElement>(ROW_ACTION_SEL)).filter(
+  const actions = Array.from(row.querySelectorAll<HTMLButtonElement>(SIDEBAR_WORKING_SET_ROW_ACTION_SELECTOR)).filter(
     (b) => !b.disabled && b.getAttribute('aria-disabled') !== 'true',
   )
-  const cur = target.closest<HTMLButtonElement>(ROW_ACTION_SEL)
+  const cur = target.closest<HTMLButtonElement>(SIDEBAR_WORKING_SET_ROW_ACTION_SELECTOR)
   const idx = cur ? actions.indexOf(cur) : -1
   const next = right
     ? idx >= 0

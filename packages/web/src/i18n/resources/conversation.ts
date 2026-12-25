@@ -480,6 +480,6 @@ export const conversationMessages = defineMessages({
   'conv.row.pluginActions': ['Plugin conversation actions', '插件会话操作'],
   'conv.row.actions': ['Conversation actions', '会话操作'],
   'conv.row.menuAria': ['Conversation #{id} {label}', '会话 #{id} {label}'],
-  'conv.row.archiveTitle': ['Archive moves it from the agent list to the Archived group in the sidebar', '归档后从智能体列表移入侧栏「已归档」分组'],
-  'conv.row.restoreTitle': ['Restore to the original agent conversation list', '恢复到原智能体的会话列表'],
+  'conv.row.archiveTitle': ['View archived conversations in the conversation overview', '归档后可在会话总览的「已归档」中查看'],
+  'conv.row.restoreTitle': ['Restore to the conversation list', '恢复到会话列表'],
 })
