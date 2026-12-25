@@ -107,6 +107,8 @@ export interface PluginClientDocsPort extends PluginClientLoadErrorPort {
 }
 
 export interface PluginClientActionPort {
+  subscribeActionCatalog(listener: () => void): () => void
+  isActionCatalogReady(): boolean
   /** Read a current action contract without invoking it or issuing a request. */
   getActionManifest(qualifiedId: string): ActionManifest | undefined
   /** `opts.intent: 'query'` asks the server to run only `readOnly: true` actions (403 `action_not_read_only` otherwise). */

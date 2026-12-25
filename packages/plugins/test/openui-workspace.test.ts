@@ -32,6 +32,7 @@ async function mount(t: TestContext, initialEntryId?: string, first = a) {
   const actions: string[] = []
   const port = createProxyMock<PluginClientHostPort>({
     getTheme: () => 'light', getLocale: () => 'en', subscribePrefs: () => () => {}, notify: () => {},
+    subscribeActionCatalog: () => () => {}, isActionCatalogReady: () => true,
     invokePluginAction: async () => { actions.push('call') },
     submitConversationInput: async () => { actions.push('send') },
   } satisfies Partial<PluginClientHostPort>, () => undefined)

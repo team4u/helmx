@@ -54,6 +54,8 @@ export async function setupOpenUiFixtures() {
         getTheme: () => 'light',
         getLocale: () => options.locale ?? 'en',
         subscribePrefs: () => () => {},
+        subscribeActionCatalog: () => () => {},
+        isActionCatalogReady: () => true,
         getActionManifest: id => actions.get(id),
         ...options.host,
         invokePluginAction: async (pluginId, actionId, input, conversationId, opts) => {

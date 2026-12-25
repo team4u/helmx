@@ -6,7 +6,8 @@ import {
 } from '@helmx/ui'
 import type { ToolViewProps } from '@helmx/protocol/browser'
 import { CardLayoutPreview, CodeBlockView, usePluginContext, usePluginLocale } from '@helmx/plugin-client'
-import { OpenUiCardView, type CardRefreshState } from './card-view.tsx'
+import type { CardProgram } from './use-card-program.ts'
+import { OpenUiCardView, PreparedCardView, type CardRefreshState } from './card-view.tsx'
 import { CardModalFeedbackContext } from './primitive-context.ts'
 import { shellTr } from './shell-copy.ts'
 import { pickPinnableParams, type CardParams } from './workspace/pinned-model.ts'
@@ -19,8 +20,7 @@ interface CardShellProps {
   conversationId?: number
   detail?: ToolViewProps['detail']
   embedded?: boolean
-  valid: boolean
-  bindKeys: ReadonlySet<string>
+  program: CardProgram
   pinned?: boolean
   onTogglePin?: (params: CardParams) => void
   workbench?: {
@@ -37,7 +37,9 @@ const subscribe = () => () => {}
 const clientSnapshot = () => true
 const serverSnapshot = () => false
 
-export function CardShell({ cardId, code, title, conversationId, detail, embedded, valid, bindKeys, pinned, onTogglePin, workbench }: CardShellProps): ReactNode {
+export function CardShell({ cardId, code, title, conversationId, detail, embedded, program, pinned, onTogglePin, workbench }: CardShellProps): ReactNode {
+  const valid = !!program.ready && !program.waiting && !program.paramError
+  const bindKeys = program.ready?.bindKeys
   const locale = usePluginLocale()
   const ctx = usePluginContext()
   const bodyId = useId()
@@ -54,7 +56,7 @@ export function CardShell({ cardId, code, title, conversationId, detail, embedde
   }, [workbench?.initialState])
   const onStateChange = useCallback((state: Readonly<Record<string, unknown>>) => {
     // The runtime reports deliberate edits only. Preserve untouched bindings from the saved snapshot.
-    params.current = pickPinnableParams({ ...workbench?.initialState, ...state }, bindKeys)
+    if (bindKeys) params.current = pickPinnableParams({ ...workbench?.initialState, ...state }, bindKeys)
   }, [bindKeys, workbench?.initialState])
 
   // A portal keeps its React identity only while the target stays the same. Move the target itself
@@ -126,7 +128,7 @@ export function CardShell({ cardId, code, title, conversationId, detail, embedde
   )
   const view = (
     <CardModalFeedbackContext.Provider value={fullscreen}>
-      <OpenUiCardView key={workbench?.revision} code={code} conversationId={conversationId} chrome="embedded"
+      <PreparedCardView result={program} key={workbench?.revision} code={code} conversationId={conversationId} chrome="embedded"
         initialState={workbench?.initialState} onStateChange={onStateChange}
         onRefreshStateChange={setRefresh} refreshHandleRef={refreshHandle} />
     </CardModalFeedbackContext.Provider>

@@ -12,7 +12,8 @@ import {
 import type { UiNoticeLevel } from '@helmx/protocol/browser'
 import { Callout, useKeepAliveCleanup } from '@helmx/ui'
 import { CodeBlockView, usePluginClientHost, usePluginContext, usePluginLocale } from '@helmx/plugin-client'
-import { checkTree, prepareProgram, type ReadyProgram } from '../program.js'
+import { useCardProgram, type CardProgram } from './use-card-program.ts'
+import { checkTree, type ReadyProgram } from '../program.js'
 import { CardModalFeedbackContext, type EvalScope, type SpecActionOutcome, type SpecRenderContext } from './primitive-context.ts'
 import { SequenceGate, setStatus, type StateMap, type StatusMap } from './card-runtime.ts'
 import { jrCopy, jrTr } from './copy.ts'
@@ -39,36 +40,31 @@ export interface OpenUiCardViewProps {
 }
 
 export function OpenUiCardView(props: OpenUiCardViewProps): ReactNode {
-  const { code, initialState, conversationId, readOnlyPreview } = props
+  const result = useCardProgram(props.code, props.conversationId, props.initialState, props.streaming)
+  return <PreparedCardView {...props} result={result} />
+}
+
+export function PreparedCardView({ result, ...props }: OpenUiCardViewProps & { result: CardProgram }) {
+  const { code, conversationId, readOnlyPreview, streaming } = props
   const locale = usePluginLocale()
-  const result = useMemo(() => {
-    if (props.streaming) return null
-    const parsed = prepareProgram(code)
-    if (parsed.ready && initialState) {
-      try {
-        for (const [key, value] of Object.entries(pickPinnableParams(initialState, parsed.ready.bindKeys))) parsed.ready.write(key, value)
-      } catch (error) {
-        return { paramError: String(error) }
-      }
-    }
-    return parsed
-  }, [code, props.streaming, initialState, conversationId])
-  if (!result) return <CodeBlockView.Pending label={shellTr(locale, 'pending')} title={pendingTitle(code)} />
+  if (result.waiting || (streaming && (!result.ready || result.issues.length)))
+    return <CodeBlockView.Pending label={shellTr(locale, 'pending')} title={pendingTitle(code)} />
   const block = { code, language: 'ui', conversationId, readOnlyPreview }
-  if ('paramError' in result) return <CodeBlockView.Failure {...block} summary={shellTr(locale, 'paramsFailed')}
+  if (result.paramError) return <CodeBlockView.Failure {...block} summary={shellTr(locale, 'paramsFailed')}
     diagnostic="invalid_saved_parameters" localDetail={result.paramError} />
   const { ready, issues } = result
   if (!ready) {
     const errors = issues.filter(issue => issue.severity === 'error')
-    const diagnostic = errors.map(issue => `${issue.code} · ${issue.path} · ${issue.message}`).join('\n') || 'Missing root'
+    const diagnostic = errors.map(issue => `L${issue.line}:${issue.column} · ${issue.code} · ${issue.path} · ${issue.message} · ${issue.suggestion}`).join('\n') || 'Missing root'
     return <CodeBlockView.Failure {...block} summary={shellTr(locale, issueSummary(errors[0]?.code))} diagnostic={diagnostic}
       sensitiveSource={errors.some(issue => issue.code === 'invalid_secret')} />
   }
-  return <ActiveCard key={`${props.conversationId}:${code}`} {...props} program={ready} />
+  const view = <ActiveCard key={`${conversationId}:${code}`} {...props} catalog={result.catalog} program={ready} />
+  return streaming ? <div inert aria-busy="true">{view}</div> : view
 }
 
 function ActiveCard({
-  program,
+  program, catalog, streaming,
   code,
   conversationId,
   readOnlyPreview,
@@ -76,13 +72,13 @@ function ActiveCard({
   onStateChange,
   onRefreshStateChange,
   refreshHandleRef,
-}: OpenUiCardViewProps & { program: ReadyProgram }) {
+}: OpenUiCardViewProps & { program: ReadyProgram; catalog: CardProgram['catalog'] }) {
   const host = usePluginContext()
   const { getActionManifest } = usePluginClientHost()
   const locale = usePluginLocale()
   const { store } = program.view
   const snapshot = useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot)
-  const readOnly = readOnlyPreview === true
+  const readOnly = streaming || readOnlyPreview === true
   const block = { code, language: 'ui', conversationId, readOnlyPreview }
   const inline = useContext(CardModalFeedbackContext)
   const [notice, setNotice] = useState<{ message: string; tone: UiNoticeLevel }>()
@@ -113,12 +109,12 @@ function ActiveCard({
   const frame = useMemo(() => {
     try {
       const root = program.render()
-      checkTree(root, store, program.defaults)
+      if (!streaming) checkTree(root, store, program.defaults, catalog)
       return { root }
     } catch (error) {
       return { error: error instanceof Error ? error.message : String(error) }
     }
-  }, [program, store, snapshot])
+  }, [program, store, snapshot, streaming, catalog])
   blocked.current = readOnly || !frame.root
   // Only deliberate control edits may become pinned parameters. Result slots, @Set, forms and secrets never report state.
   const edits = useRef<StateMap>(Object.fromEntries([...program.bindKeys].map(key => [key, program.get(key)])))

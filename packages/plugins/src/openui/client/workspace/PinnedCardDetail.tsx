@@ -1,8 +1,8 @@
 import { useMemo, useState, type ReactNode } from 'react'
 import { CodeBlockView } from '@helmx/plugin-client'
-import { inspectProgram } from '../../program.js'
+import { useCardProgram } from '../use-card-program.ts'
 import { CardShell } from '../card-shell.tsx'
-import { pickPinnableParams, type CardParams, type PinnedCardEntry } from './pinned-model.ts'
+import type { CardParams, PinnedCardEntry } from './pinned-model.ts'
 import { ParamsEditorDialog } from './ParamsEditorDialog.tsx'
 import '../styles.css'
 
@@ -13,8 +13,8 @@ export function PinnedCardDetail({ entry, onBack, onSaveParams }: {
 }): ReactNode {
   const [revision, setRevision] = useState(0)
   const [editing, setEditing] = useState<CardParams>()
-  const { ok, bindKeys, title } = useMemo(() => inspectProgram(entry.code), [entry.code])
-  const initialState = useMemo(() => pickPinnableParams(entry.params, bindKeys), [entry.params, bindKeys])
+  const initialState = useMemo(() => ({ ...entry.params }), [entry.params, revision])
+  const program = useCardProgram(entry.code, entry.conversationId, initialState)
   const save = (params: CardParams): boolean => {
     if (!onSaveParams(params)) return false
     // Reinitialize the runtime only, keeping the fullscreen window and shell in place.
@@ -24,9 +24,9 @@ export function PinnedCardDetail({ entry, onBack, onSaveParams }: {
   return (
     <div className="openui-detail" data-entry-id={entry.id}>
       <CodeBlockView.Boundary language="ui" code={entry.code} conversationId={entry.conversationId}>
-        <CardShell cardId={entry.id} title={entry.title} valid={ok} bindKeys={bindKeys}
+        <CardShell cardId={entry.id} title={entry.title} program={program}
           code={entry.code} conversationId={entry.conversationId} embedded
-          workbench={{ customTitle: entry.title === title ? undefined : entry.title, revision, initialState, onBack, onEditParams: setEditing }} />
+          workbench={{ customTitle: entry.title === program.ready?.title ? undefined : entry.title, revision, initialState, onBack, onEditParams: setEditing }} />
       </CodeBlockView.Boundary>
       {editing && <ParamsEditorDialog initialParams={editing} onClose={() => setEditing(undefined)} onSave={save} />}
     </div>

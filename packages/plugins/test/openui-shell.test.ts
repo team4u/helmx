@@ -69,6 +69,8 @@ async function mount(t: TestContext, code: string, overrides: Partial<Block> = {
   const actions: string[] = []
   const port = createProxyMock<PluginClientHostPort>({
     getTheme: () => 'light', getLocale: () => 'en', subscribePrefs: () => () => {},
+    subscribeActionCatalog: () => () => {},
+    isActionCatalogReady: () => true,
     getActionManifest: id => id === 'builtin:nodes:quota' ? { pluginId: 'builtin:nodes', id: 'quota', description: 'Quota', readOnly: true, inputSchema: {}, outputSchema: {} } : undefined,
     invokePluginAction: async (_plugin, id) => { actions.push(id); return 'Updated' },
     submitConversationInput: async () => { actions.push('send') },
@@ -143,8 +145,9 @@ test('source dialog and clipboard use the original program, fullscreen moves one
 test('streaming and preview are inert, interrupted source stays readable, only fence closure enables actions', async (t) => {
   const { host, actions, update } = await mount(t, plain, { streaming: true })
   assert.ok(host.querySelector('[aria-busy="true"]'))
-  assert.match(host.textContent!, /Generating interactive card…Welcome/)
-  assert.ok(!host.querySelector('button, pre, .jr-card-wrap'))
+  assert.ok(host.querySelector('[inert] .jr-card-wrap'))
+  assert.match(host.textContent!, /Welcome.*Hello/)
+  assert.ok(!host.querySelector('button, pre'))
   assert.ok(!host.querySelector('[data-card-id]'))
   const partial = 'root = Card([Text("Hello'
   await update({ interrupted: true, code: partial })
@@ -172,7 +175,8 @@ $region = "west"`
     assert.ok(markdown.textContent?.includes(`${region} map`))
     assert.equal(markdown.querySelector('a')?.getAttribute('href'), 'https://example.org/guide')
   }
-  assert.ok(!host.querySelector('.jr-markdown, img, input, a'))
+  assert.ok(host.querySelector('[inert]'))
+  check('west')
   await update({ readOnlyPreview: true })
   check('west')
   await update({})
