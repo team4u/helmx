@@ -75,8 +75,9 @@ describe('timeline-scroll', () => {
 
   test('resizing a detached conversation keeps the visible entry at the same viewport offset', async () => {
     const raf = installManualRaf()
-    const scroller = await renderTimeline(makeConv(10), [hEntry(1, 'question'), aEntry(2, 'answer')])
-    const scroll = setupClampedScroll(scroller, { scrollHeight: 3000, clientHeight: 600, scrollTop: 2400 })
+    const scroll = await renderTimeline({ conv: makeConv(10), entries: [hEntry(1, 'question'), aEntry(2, 'answer')] },
+      { scrollHeight: 3000, clientHeight: 600, scrollTop: 2400 })
+    const { scroller } = scroll
     let width = 920, previousHeight = 400
     Object.defineProperty(scroller, 'clientWidth', { get: () => width })
     scroller.getBoundingClientRect = () => makeRect({ top: 60, height: 600, width })
