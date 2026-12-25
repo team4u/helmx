@@ -3,7 +3,7 @@ import { useTempDir as makeDir, type CleanupRegistrar } from '@helmx/test-kit/no
 import { scanPluginCssUiHygiene, scanPluginTsxUiHygiene } from '@helmx/plugin-build'
 import assert from 'node:assert/strict'
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process'
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { cpSync, existsSync, mkdtempSync, readFileSync, rmSync, utimesSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -135,7 +135,7 @@ test('test-only changes select only that package; non-test package files (includ
   const t1 = computeAffectedPackages(['packages/kernel/test/foo.test.ts'], SYNTH_PKGS)
   assert.deepEqual([[...t1.affected], t1.fullTier], [['kernel'], false])
   assert.deepEqual([...computeAffectedPackages(['packages/kernel/test/helpers.ts'], SYNTH_PKGS).affected].sort(), ['cli', 'hub', 'kernel', 'payload', 'plugins'])
-  for (const trigger of ['pnpm-lock.yaml', 'scripts/lib/spawn-checked.mjs']) {
+  for (const trigger of ['pnpm-lock.yaml', 'scripts/lib/spawn-checked.mjs', 'scripts/typecheck/package.json']) {
     const res = computeAffectedPackages([trigger], SYNTH_PKGS)
     assert.deepEqual([res.fullTier, res.affected.size], [true, SYNTH_PKGS.length])
   }
@@ -289,12 +289,17 @@ test('hygiene: Windows backslash paths normalize to POSIX repo-relative paths an
 
 // ---------------------------------------------------------------- CLI exit code & spawn-checked
 
-test('check-test-hygiene CLI: exits 1 on violations and 2 on unknown arguments', () => {
-  const dir = path.join(repoRoot, 'node_modules', '.helmx-hygiene-cli-fixtures')
-  mkdirSync(dir, { recursive: true })
+test('check-test-hygiene CLI: rejects same-size violations with restored mtime and unknown arguments', () => {
+  const dir = mkdtempSync(path.join(repoRoot, '.helmx', 'hygiene-'))
   try {
-    const bad = writeRel(dir, 'bad.test.ts', "import test from 'node:test'\ntest('x', () => {})\n")
-    const r1 = runScriptSync('check-test-hygiene.mjs', ['--files', bad], { timeout: 120_000 })
+    const check = (module: string) => {
+      const file = writeRel(dir, 'probe.test.ts', `import '${module}'\n`)
+      utimesSync(file, 1, 1)
+      return runScriptSync('check-test-hygiene.mjs', ['--files', file], { timeout: 120_000 })
+    }
+    const clean = check('node:path')
+    assert.equal(clean.status, 0, clean.stderr)
+    const r1 = check('node:test')
     assert.ok(r1.status === 1 && r1.stderr.includes('[no-node-test-import]'), r1.stderr)
     const unknown = runScriptSync('check-test-hygiene.mjs', ['--wat'], { timeout: 120_000 })
     assert.ok(unknown.status === 2 && unknown.stderr.includes('Unknown argument'))

@@ -11,7 +11,7 @@
  * baseline exemptions and fail unconditionally.
  *
  * Static per-file AST and CSS results are cached on disk (`node_modules/.cache/helmx-test-hygiene-cache.json`)
- * keyed by `(mtimeMs, size)` and invalidated automatically whenever the schema version or the
+ * keyed by content SHA-256 and invalidated automatically whenever the schema version or the
  * hygiene rule scripts change. Warm whole-repo runs avoid
  * loading TypeScript, @babel/parser, and PostCSS completely.
  *
@@ -25,7 +25,8 @@
  * Exit codes: 0 clean; 1 violations found; 2 usage/baseline error. No HELMX_* env vars are
  * injected.
  */
-import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, statSync, writeFileSync } from 'node:fs';
+import { hash } from 'node:crypto';
+import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -43,7 +44,7 @@ import {
 } from './lib/test-hygiene.mjs';
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const HYGIENE_CACHE_SCHEMA_VERSION = 7;
+const HYGIENE_CACHE_SCHEMA_VERSION = 8;
 const HYGIENE_CACHE_PATH = path.join(repoRoot, 'node_modules', '.cache', 'helmx-test-hygiene-cache.json');
 const RULE_SOURCE_FILES = [
   'scripts/check-test-hygiene.mjs',
@@ -59,53 +60,32 @@ function tryRealpathNative(filePath) {
   }
 }
 
-function statFingerprint(absPath) {
+function readSource(rel) {
   try {
-    const st = statSync(absPath);
-    if (!st.isFile()) return null;
-    return { mtimeMs: st.mtimeMs, size: st.size };
-  } catch {
-    return null;
+    return readFileSync(path.resolve(repoRoot, rel));
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    console.error(`[check-hygiene] cannot read ${rel}: ${msg}`);
+    process.exit(2);
   }
 }
 
-function computeRuleFingerprints() {
-  /** @type {Record<string, { mtimeMs: number, size: number }>} */
-  const out = {};
-  for (const rel of RULE_SOURCE_FILES) {
-    const fp = statFingerprint(path.join(repoRoot, rel));
-    if (!fp) return null;
-    out[rel] = fp;
-  }
-  return out;
-}
-
-function ruleFingerprintsMatch(expected, actual) {
-  if (!expected || !actual || typeof actual !== 'object') return false;
-  for (const rel of RULE_SOURCE_FILES) {
-    const a = expected[rel];
-    const b = actual[rel];
-    if (!a || !b || a.mtimeMs !== b.mtimeMs || a.size !== b.size) return false;
-  }
-  return true;
-}
-
-function loadHygieneCache(ruleFingerprints) {
+function loadHygieneCache(rulesHash) {
   const empty = {
     schemaVersion: HYGIENE_CACHE_SCHEMA_VERSION,
-    ruleFingerprints,
+    rulesHash,
     testEntries: {},
     cssEntries: {},
     uiEntries: {},
   };
-  if (!ruleFingerprints || !existsSync(HYGIENE_CACHE_PATH)) return empty;
+  if (!existsSync(HYGIENE_CACHE_PATH)) return empty;
   try {
     const parsed = JSON.parse(readFileSync(HYGIENE_CACHE_PATH, 'utf8'));
     if (
       !parsed ||
       typeof parsed !== 'object' ||
       parsed.schemaVersion !== HYGIENE_CACHE_SCHEMA_VERSION ||
-      !ruleFingerprintsMatch(ruleFingerprints, parsed.ruleFingerprints) ||
+      parsed.rulesHash !== rulesHash ||
       !parsed.testEntries ||
       typeof parsed.testEntries !== 'object' ||
       Array.isArray(parsed.testEntries) ||
@@ -120,7 +100,7 @@ function loadHygieneCache(ruleFingerprints) {
     }
     return {
       schemaVersion: HYGIENE_CACHE_SCHEMA_VERSION,
-      ruleFingerprints,
+      rulesHash,
       testEntries: parsed.testEntries,
       cssEntries: parsed.cssEntries,
       uiEntries: parsed.uiEntries,
@@ -131,7 +111,6 @@ function loadHygieneCache(ruleFingerprints) {
 }
 
 function saveHygieneCache(cache) {
-  if (!cache.ruleFingerprints) return;
   try {
     mkdirSync(path.dirname(HYGIENE_CACHE_PATH), { recursive: true });
     const tmp = `${HYGIENE_CACHE_PATH}.${process.pid}.${Math.random().toString(36).slice(2, 8)}.tmp`;
@@ -142,9 +121,8 @@ function saveHygieneCache(cache) {
   }
 }
 
-function isValidTestCacheEntry(entry, fp) {
-  if (!entry || typeof entry !== 'object' || !fp) return false;
-  if (entry.mtimeMs !== fp.mtimeMs || entry.size !== fp.size) return false;
+function isValidTestCacheEntry(entry, digest) {
+  if (entry?.digest !== digest) return false;
   if (!Array.isArray(entry.violations) || !entry.stats || typeof entry.stats !== 'object') return false;
   return (
     typeof entry.stats.testCalls === 'number' &&
@@ -154,15 +132,16 @@ function isValidTestCacheEntry(entry, fp) {
   );
 }
 
-function isValidCssCacheEntry(entry, fp) {
-  return Boolean(
-    entry &&
-      typeof entry === 'object' &&
-      fp &&
-      entry.mtimeMs === fp.mtimeMs &&
-      entry.size === fp.size &&
-      Array.isArray(entry.violations),
-  );
+function cachedUiViolations(entries, rel, scan) {
+  const source = readSource(rel);
+  const digest = hash('sha256', source);
+  const key = toPosixPath(rel);
+  const entry = entries[key];
+  if (entry?.digest === digest && Array.isArray(entry.violations)) return entry.violations;
+  const violations = scan(rel, source.toString('utf8'));
+  entries[key] = { digest, violations };
+  cacheDirty = true;
+  return violations;
 }
 
 function isCacheableRepoFile(rel) {
@@ -267,8 +246,8 @@ const getTs = () => {
   return cachedTs;
 };
 
-const ruleFingerprints = computeRuleFingerprints();
-const cache = loadHygieneCache(ruleFingerprints);
+const rulesHash = RULE_SOURCE_FILES.map((rel) => hash('sha256', readSource(rel))).join('');
+const cache = loadHygieneCache(rulesHash);
 let cacheDirty = false;
 
 /** @type {Array<{ file: string, line: number, rule: string, message: string }>} */
@@ -276,35 +255,16 @@ const allViolations = [];
 const totals = { testCalls: 0, skipCalls: 0, todoCalls: 0, helperImports: 0 };
 
 for (const rel of files) {
-  const abs = path.isAbsolute(rel) ? rel : path.join(repoRoot, rel);
+  const source = readSource(rel);
   const cacheKey = toPosixPath(rel);
-  const canCache = isCacheableRepoFile(rel);
-  const fp = canCache ? statFingerprint(abs) : null;
-  const cachedEntry = canCache ? cache.testEntries[cacheKey] : null;
-  const staticHit = Boolean(canCache && isValidTestCacheEntry(cachedEntry, fp));
-
-  let report;
-  if (staticHit) {
-    report = { violations: cachedEntry.violations, stats: cachedEntry.stats };
-  } else {
-    let source;
-    try {
-      source = readFileSync(abs, 'utf8');
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      console.error(`[check-hygiene] cannot read ${rel}: ${msg}`);
-      process.exit(2);
-    }
+  const digest = isCacheableRepoFile(rel) ? hash('sha256', source) : null;
+  let report = cache.testEntries[cacheKey];
+  if (!digest || !isValidTestCacheEntry(report, digest)) {
     const ts = getTs();
-    const sourceFile = parseTestSourceFile(ts, rel, source);
-    report = analyzeTestSource(ts, rel, source, sourceFile);
-    if (canCache && fp) {
-      cache.testEntries[cacheKey] = {
-        mtimeMs: fp.mtimeMs,
-        size: fp.size,
-        violations: report.violations,
-        stats: report.stats,
-      };
+    const text = source.toString('utf8');
+    report = analyzeTestSource(ts, rel, text, parseTestSourceFile(ts, rel, text));
+    if (digest) {
+      cache.testEntries[cacheKey] = { digest, violations: report.violations, stats: report.stats };
       cacheDirty = true;
     }
   }
@@ -321,32 +281,7 @@ const cssFiles = collectSourceCssFiles(repoRoot);
 let ungatedHoverRules = 0;
 let focusRingErasureRules = 0;
 for (const rel of cssFiles) {
-  const abs = path.join(repoRoot, rel);
-  const cacheKey = toPosixPath(rel);
-  const fp = statFingerprint(abs);
-  const cachedCss = cache.cssEntries[cacheKey];
-  let cssViolations;
-  if (isValidCssCacheEntry(cachedCss, fp)) {
-    cssViolations = cachedCss.violations;
-  } else {
-    let source;
-    try {
-      source = readFileSync(abs, 'utf8');
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      console.error(`[check-hygiene] cannot read ${rel}: ${msg}`);
-      process.exit(2);
-    }
-    cssViolations = scanPluginCssUiHygiene(rel, source);
-    if (fp) {
-      cache.cssEntries[cacheKey] = {
-        mtimeMs: fp.mtimeMs,
-        size: fp.size,
-        violations: cssViolations,
-      };
-      cacheDirty = true;
-    }
-  }
+  const cssViolations = cachedUiViolations(cache.cssEntries, rel, scanPluginCssUiHygiene);
   for (const violation of cssViolations) {
     if (violation.rule === 'hover-media-gate') ungatedHoverRules += 1;
     else if (violation.rule === 'focus-ring-erasure') focusRingErasureRules += 1;
@@ -358,32 +293,7 @@ for (const rel of cssFiles) {
 const uiFiles = collectSourceUiFiles(repoRoot);
 let uiViolationCount = 0;
 for (const rel of uiFiles) {
-  const abs = path.join(repoRoot, rel);
-  const cacheKey = toPosixPath(rel);
-  const fp = statFingerprint(abs);
-  const cachedUi = cache.uiEntries[cacheKey];
-  let uiViolations;
-  if (isValidCssCacheEntry(cachedUi, fp)) {
-    uiViolations = cachedUi.violations;
-  } else {
-    let source;
-    try {
-      source = readFileSync(abs, 'utf8');
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      console.error(`[check-hygiene] cannot read ${rel}: ${msg}`);
-      process.exit(2);
-    }
-    uiViolations = scanPluginTsxUiHygiene(rel, source);
-    if (fp) {
-      cache.uiEntries[cacheKey] = {
-        mtimeMs: fp.mtimeMs,
-        size: fp.size,
-        violations: uiViolations,
-      };
-      cacheDirty = true;
-    }
-  }
+  const uiViolations = cachedUiViolations(cache.uiEntries, rel, scanPluginTsxUiHygiene);
   for (const violation of uiViolations) {
     uiViolationCount += 1;
     allViolations.push(violation);
