@@ -1,6 +1,6 @@
 import { useMemo } from 'react'
-import type { ConversationSummary } from '@helmx/protocol/browser'
-import { formatErrorMessage, useConversations, useHostNodes, useHostProfiles, usePluginContext, usePluginLocale, useScreenParams, useWorkbenchNavigation } from '@helmx/plugin-client'
+import type { AskSpec, ConversationSummary, HelmxLocale } from '@helmx/protocol/browser'
+import { extractSchemaFormFields, formatErrorMessage, isConversationArchived, useConversations, useHostNodes, useHostProfiles, usePluginContext, usePluginLocale, useScreenParams, useWorkbenchNavigation } from '@helmx/plugin-client'
 import type { HostNodesSlice } from '@helmx/plugin-client'
 import type { Project, ProjectDirectory, ProjectResource } from '../contracts.ts'
 
@@ -95,7 +95,7 @@ function summarize(directory: ProjectDirectory | undefined, conversations: Conve
     const group = groups.get(id)
     if (!group || archived || !mainConversationId || directory.byConversation[mainConversationId] !== id) continue
     const main = byId.get(mainConversationId)
-    if (main && main.parentConversationId === undefined) group.mainId = mainConversationId
+    if (main && main.parentConversationId === undefined && !isConversationArchived(main)) group.mainId = mainConversationId
   }
   for (const c of conversations) {
     let root = c
@@ -108,7 +108,7 @@ function summarize(directory: ProjectDirectory | undefined, conversations: Conve
     }
     const id = directory.byConversation[root.id]
     const group = id && groups.get(id)
-    if (!group) continue
+    if (!group || isConversationArchived(root)) continue
     if (c === root && (!group.recent || c.updatedAt > group.recent.updatedAt)) group.recent = c
     if (c.pendingAskCount > 0 && (!group.waiting || c.updatedAt > group.waiting.updatedAt)) group.waiting = c
     if (c.status === 'working') group.running++
@@ -120,4 +120,10 @@ function summarize(directory: ProjectDirectory | undefined, conversations: Conve
 export function useProjectSummaries(directory?: ProjectDirectory) {
   const conversations = useConversations()
   return useMemo(() => summarize(directory, conversations), [directory, conversations])
+}
+
+export function questionLabel(ask: AskSpec, locale: HelmxLocale) {
+  if (ask.kind !== 'question') return
+  const field = extractSchemaFormFields(ask.inputSchema, { locale }).fields[0]
+  return field && field.label !== field.key ? field.label : undefined
 }

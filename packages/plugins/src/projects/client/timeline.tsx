@@ -4,7 +4,7 @@ import { useConversation, usePluginDocState, usePluginLocale, usePluginQuery } f
 import { Button, IconButton, resolveLocalizedText, StatusLight, TimelineDetail, TimelineRow, TimelineRowAction, ToolDetailText } from '@helmx/ui'
 import type { ProjectDirectory } from '../contracts.ts'
 import type { DispatchList } from '../dispatch-actions.ts'
-import { useProjectConversationLink, useText } from './project-model.ts'
+import { questionLabel, useProjectConversationLink, useText } from './project-model.ts'
 
 function record(value: unknown): Record<string, unknown> {
   return value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {}
@@ -91,23 +91,25 @@ function WorkCard({ conversationId, title, detail, incoming, report, meta }: {
     blocked: t('Waiting for input', '等待答复'), working: t('Working', '进行中'), idle: t('Idle', '空闲'),
     done: t('Turn ended', '本轮结束'), error: t('Error', '异常'),
   })[state]
-  const progress = ask ? resolveLocalizedText(ask.title, locale) : state === 'error' ? worker?.lastError
+  const progress = ask ? questionLabel(ask, locale) ?? resolveLocalizedText(ask.title, locale) : state === 'error' ? worker?.lastError
     : state === 'working' ? live?.text.trim().slice(-240) || worker?.doing : undefined
   const closed = !report && task.status === 'closed'
-  const label = closed ? t('Request closed', '委托已关闭') : receipt?.kind === 'blocked' ? t('Blocker', '遇到阻塞')
+  // A delivered report has its own timeline entry. Keep the original request visible alongside it.
+  const delivered = !report && receipt?.delivery === 'delivered' && receipt.recipientConversationId === conversationId
+  const label = delivered ? t('Delegated', '已委托') : closed ? t('Request closed', '委托已关闭') : receipt?.kind === 'blocked' ? t('Blocker', '遇到阻塞')
     : receipt ? t('Result', '工作回报') : incoming ? t('Request', '收到委托') : t('Progress', '工作进展')
   const route = !destination || destination === target ? `#${target}`
     : report ? `#${target} → #${destination}` : `#${destination} → #${target}`
   const delivery = report && !incoming && receipt && (receipt.delivery === 'pending' ? t('Pending', '待投递')
     : receipt.delivery === 'stored' ? t('Saved', '已保存') : t('Delivered', '已送达'))
-  const text = receipt?.summary || task.error || (!closed && progress) || task.text
+  const text = delivered ? task.text : receipt?.summary || task.error || (!closed && progress) || task.text
   const name = destination === target ? worker?.title : other?.title
-  const entry = receipt?.entryId
+  const entry = delivered ? undefined : receipt?.entryId
   const navigation = destination ? { label: t(`Open conversation #${destination}`, `打开会话 #${destination}`), onClick: () => jump(`conversation:${destination}`) } : undefined
   // Keep the row itself as the conversation link and the host's full detail dialog as a separate action.
   return <TimelineRow title={`${label} · ${route}`} icon={icon} stacked
     secondary={name && <span className="truncate">{name}</span>} summary={text.replace(/\s+/g, ' ').trim().slice(0, 240)}
-    status={[delivery, status].filter(Boolean).join(' · ') || undefined}
+    status={delivered ? undefined : [delivery, status].filter(Boolean).join(' · ') || undefined}
     statusLight={state && <StatusLight status={state} label={t(`Conversation #${target} · ${status}`, `会话 #${target} · ${status}`)} />}
     navigation={navigation} detail={navigation ? undefined : detail} actions={<>
       {entry !== undefined && <TimelineRowAction><Button size="xs" variant="inline" onClick={() => jump(`conversation:${target}?entry=${entry}`)}>{t('View source', '查看原文')}</Button></TimelineRowAction>}

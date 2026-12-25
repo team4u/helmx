@@ -105,7 +105,7 @@ function TopicRow({ item, detail, canResume, pending, pendingKey, open }: {
   const { summary: target } = useConversation(canResume ? targetConversationId : undefined, { includeLive: false, includeDetail: false })
   const destination = targetConversationId && (canResume ? target?.title || `#${targetConversationId}` : t('Original conversation unavailable', '原会话不可用'))
   return <TimelineRow title={title} detail={detail} icon={detail ? 'message-square' : undefined} stacked
-    summary={[destination, draft.replace(/\s+/g, ' ').slice(0, 140)].filter(Boolean).join(' · ')} actions={<>
+    summary={[destination !== title && destination, draft.replace(/\s+/g, ' ').slice(0, 140)].filter(Boolean).join(' · ')} actions={<>
       <TimelineRowAction><Button size="xs" variant={canResume ? 'ghost' : 'secondary'} disabled={pending} pending={pendingKey === 'new'}
         onClick={() => open(false)}>{targetConversationId ? t('Start new', '另开会话') : t('Start discussion', '开始讨论')}</Button></TimelineRowAction>
       {canResume && <TimelineRowAction><Button size="xs" variant="secondary" disabled={pending} pending={pendingKey === 'resume'}

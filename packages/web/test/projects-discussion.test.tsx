@@ -225,16 +225,20 @@ test('work updates from the assigned conversation and the matching dispatch, wit
     await h.updateConversation(makeConversation(2, { status: 'done' }))
     assert.match(container.textContent!, /本轮结束/)
     assert.doesNotMatch(container.textContent!, /工作回报/)
-    h.state.task = { ...dispatch, status: 'blocked', reports: [blocker] }
+    h.state.task = { ...dispatch, status: 'blocked', reports: [{ ...blocker, delivery: 'pending' }] }
     await h.revise({})
     await h.updateConversation(makeConversation(2, { status: 'working', pendingAskCount: 1 }))
     assert.match(container.textContent!, /遇到阻塞.*Missing test device.*等待答复/)
     await actClick(buttonByText(container, '查看原文'))
-    h.state.task = { ...dispatch, status: 'result', reports: [blocker, result] }
+    h.state.task = { ...dispatch, status: 'result', reports: [blocker, { ...result, delivery: 'pending' }] }
     await h.revise({})
     assert.match(container.textContent!, /工作回报.*Passed on tablet/)
     await actClick(buttonByText(container, '查看原文'))
     assert.deepEqual(h.logs.splitScreens, ['conversation:2', 'conversation:2?entry=17', 'conversation:2?entry=26'])
+    h.state.task = { ...dispatch, status: 'result', reports: [blocker, result] }
+    await h.revise({})
+    assert.match(container.textContent!, /已委托.*Check release/)
+    assert.doesNotMatch(container.textContent!, /Passed on tablet|查看原文/)
     await h.move(2)
     assert.doesNotMatch(container.textContent!, /Passed on tablet|查看原文|Tablet/)
   })

@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import { PluginQueryState, usePluginQuery, useConversation, useConversations, usePluginAction, usePluginTranslator } from '@helmx/plugin-client'
+import { PluginQueryState, usePluginQuery, useConversation, useConversations, usePluginAction, usePluginLocale, usePluginTranslator } from '@helmx/plugin-client'
 import type { AskSpec, ConversationSearchResponse, ConversationSummary } from '@helmx/protocol/browser'
 import {
   Badge, Button, Callout, ConfirmDialog, EmptyState, HelmxIcon, IconButton, KvGrid, List, ListRow, ModalDialog,
@@ -7,7 +7,7 @@ import {
 } from '@helmx/ui'
 import type { DispatchList } from '../dispatch-actions.ts'
 import type { Project, ProjectActivity, ProjectActivityItem, ProjectDirectory } from '../contracts.ts'
-import { useProjectLink, useText, type Text } from './project-model.ts'
+import { questionLabel, useProjectLink, useText, type Text } from './project-model.ts'
 
 const buckets = ['attention', 'running', 'tracking', 'recent', 'resolved'] as const
 const bucketLabels = (t: Text) => ({
@@ -220,6 +220,7 @@ export function ProjectConversations({ project, directory, refresh, revision, cu
 }) {
   const t = useText()
   const translate = usePluginTranslator()
+  const locale = usePluginLocale()
   const openLink = useProjectLink()
   const compact = currentId !== undefined
   const jump = compact && openConversation ? openConversation : openLink
@@ -256,7 +257,7 @@ export function ProjectConversations({ project, directory, refresh, revision, cu
     const render = (ask?: AskSpec) => {
       const pending = (subject?.pendingAskCount ?? 0) > 0
       const review = ask?.kind === 'question' ? t('Answer', '前往回答') : ask || pending ? t('Review approval', '前往审批') : t('Review', '前往处理')
-      const reason = (ask && translate(ask.title)) || (subject?.status === 'error' && subject.lastError)
+      const reason = (ask && (questionLabel(ask, locale) ?? translate(ask.title))) || (subject?.status === 'error' && subject.lastError)
         || (reviewId && item?.report?.kind === 'blocked' && item.report.summary)
         || (reviewId && pending && t('Awaiting a response', '等待回复'))
         || subject?.doing || item?.executions[0]?.title || item?.report?.summary

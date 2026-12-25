@@ -1,6 +1,6 @@
-import { useEffect, useLayoutEffect, useState } from 'react'
+import { useContext, useEffect, useLayoutEffect, useState } from 'react'
 import type { ConversationHeaderSlotProps, ConversationMenuItem } from '@helmx/protocol/browser'
-import { useWorkbenchNavigation, usePluginAction, usePluginContext, usePluginDocState, usePluginLocale, usePluginSessionDocState } from '@helmx/plugin-client'
+import { PaneShortcutContext, useWorkbenchNavigation, usePluginAction, usePluginContext, usePluginDocState, usePluginLocale, usePluginSessionDocState } from '@helmx/plugin-client'
 import {
   Button, ConfirmDialog, Dialog, DialogTitle, HelmxIcon, MobileSheet, ModalDialog,
   PopoverItem, SearchBox, Stack, useArrowItemNavigation, usePersistedState,
@@ -51,6 +51,7 @@ function ProjectNavigation({ group, directory, conversation, isSplit, mobile }: 
   const t = useText()
   const ctx = usePluginContext()
   const { active, toggle, openIfEmpty } = useWorkbenchNavigation('projects')
+  const pane = useContext(PaneShortcutContext)
   const [sheet, setSheet] = useState(false)
   const summary = useProjectSummaries(directory).get(group.id)
   const count = summary?.attention.size ?? 0
@@ -69,18 +70,19 @@ function ProjectNavigation({ group, directory, conversation, isSplit, mobile }: 
   const openScreen = isSplit ? ctx.openSplitScreen : ctx.openScreen
   const open = () => {
     if (mobile) { setSheet(true); return }
+    if (pane !== undefined) { openScreen(`${projectTarget(group.id)}&tab=overview`); return }
     if (!seen) setSeen(true)
     toggle()
   }
   return <>
-    <span className="project-title-prefix">
+    <span className="project-title-prefix" data-main={main || undefined}>
       <Button size="sm" variant="ghost" className="project-title-trigger" title={title} aria-label={title}
         onClick={main ? open : () => openScreen(mainId ? `conversation:${mainId}` : projectTarget(group.id))}>
-        {main && <HelmxIcon name="star" size={12} />}<span className="truncate">{group.label}</span>
+        {main ? <HelmxIcon name="star" size={12} /> : <HelmxIcon className="project-small-icon" name="folder" size={14} />}<span className="truncate">{group.label}</span>
       </Button>
       <span aria-hidden="true">/</span>
     </span>
-    <Button size="sm" variant="ghost" className="project-overview-trigger" icon="layout-list" aria-label={overview} title={overview}
+    <Button size="sm" variant="ghost" className="project-overview-trigger" icon={mobile && main ? 'folder' : 'layout-list'} aria-label={overview} title={overview}
       aria-expanded={mobile ? sheet : active} aria-haspopup={mobile ? 'dialog' : undefined} onClick={open}>
       <span className="pane-action-label">{t('Overview', '总览')}</span>
       {count > 0 && <span className="project-attention-count tabular-nums">{count}</span>}

@@ -289,6 +289,16 @@ test('a transferred main or archived project stays on the project screen', async
   })
 })
 
+test('archiving the main conversation keeps the catalog and direct project link on the home page', async () => {
+  const h = setup()
+  await h.withMount(<Page />, async ({ container }) => {
+    await h.updateConversation({ ...conversation, tags: ['helmx:archived'] })
+    await click(/Alpha/)
+    assert.ok(container.querySelector('[data-group-composer]'))
+    assert.deepEqual(h.logs.screens, [])
+  })
+})
+
 test('project links to settings, attachment, conversation details and search stay in management after closing', async () => {
   const h = setup()
   await h.withMount(<Page />, async ({ container, setParams }) => {
@@ -1039,7 +1049,8 @@ test('mobile overview dismisses its sheet on navigation and hands details off to
 test('project activity shows the actual question, live progress and report without promoting tool errors', async () => {
   const h = setup()
   const { makeAsk } = await import('./helpers/fixtures.js')
-  const questions = [makeAsk({ conversationId: 9, kind: 'question', title: 'Which branch should we merge?' })]
+  const questions = [makeAsk({ conversationId: 9, kind: 'question', title: 'Clarifying Questions',
+    inputSchema: { type: 'object', properties: { q1: { type: 'string', title: 'Which branch should we merge?' } } } })]
   const getAsks = h.port.getConversationPendingAsks
   h.port.getConversationPendingAsks = id => id === 9 ? questions : getAsks(id)
   h.port.loadConversationDetail = async () => { assert.fail('The roster must not fetch conversation details') }

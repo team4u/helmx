@@ -10,6 +10,14 @@ import { isOmniboxSurfaceKind, type OmniboxSurfaceKind } from './search.js'
 import { isReservedPluginCommandShortcut, parsePluginCommandShortcut } from './shortcut.js'
 import { isPlainObject } from './utils.js'
 
+/** 人工归档 tag（Web 宿主命名空间标记，不参与插件 sidebar.section 规则）。 */
+export const ARCHIVED_TAG = 'helmx:archived'
+
+/** 会话是否已人工归档。 */
+export function isConversationArchived(conv: Pick<ConversationSummary, 'tags'>): boolean {
+  return conv.tags.includes(ARCHIVED_TAG)
+}
+
 export const UI_CLIENT_REF_FIELDS = ['client', 'detailClient'] as const
 
 export const PLUGIN_CLIENT_CSS_EXPORT = '__helmxClientCss' as const
@@ -798,7 +806,7 @@ export const PLUGIN_CLIENT_SHARED_EXPORTS = [
   'extractSchemaFormFields', 'buildSchemaFormInitialState', 'buildSchemaFormInitialValues',
   'validateAndBuildSchemaFormPayload', 'serializeSchemaFormValuesToJson', 'hydrateSchemaFormValuesFromJson', 'schemaFormErrorsFrom', 'isSchemaTimezoneValue', 'readSchemaValuePath', 'schemaValuePath',
   'resolveBrowseNodeTarget', 'resolveDirectoryPickerCopy', 'cleanStringListValues',
-  'PaneShortcutContext', 'usePanelShortcut', 'usePluginCommand', 'useComposerCommand', 'useWorkbenchNavigation',
+  'PaneShortcutContext', 'usePanelShortcut', 'usePluginCommand', 'useComposerCommand', 'useWorkbenchNavigation', 'isConversationArchived',
   'PluginSlot', 'PluginScope', 'MarkdownView', 'MarkdownText', 'CodeBlockView', 'ConversationActivityLine', 'GroupComposer', 'ToolCallDetails',
   'formatNavigationTargetHash', 'parseNavigationTarget', 'readMarkdownDocumentHeadings', 'slugifyMarkdownHeading',
   'isRecord', 'asRecord', 'isPosInt', 'isNonNegInt',
