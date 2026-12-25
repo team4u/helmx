@@ -12,9 +12,6 @@ import {
   type OmniboxSuggestQuery,
   type ProcessTokenScope,
   type ProviderConfig,
-  type SkillKitExportInput,
-  type SkillKitRecordInput,
-  type SkillKitsStatusResponse,
 } from '@helmx/protocol'
 import {
   createAskCommands,
@@ -61,11 +58,9 @@ import {
 } from '@helmx/kernel'
 import {
   bindCoreOperationCommands,
-  coreOperationResponse,
   createCoreOperationRouter,
   httpOperationCaller,
   type CoreOperationHttpHandlerFn,
-  type CoreOperationHttpHandlerObject,
 } from './core-operation-router.js'
 import {
   assertPort,
@@ -74,6 +69,7 @@ import {
   dispatchOrNotFound,
   errorResponse,
   isSetupOriginAllowed,
+  jsonOk,
   routeNotFound,
   type JsonRedactor,
   type RouteContext,
@@ -142,16 +138,12 @@ export async function verifyBearerToken(kernel: AuthRoutesTarget, token: string)
   return (await requireAccount(kernel).verifyToken(token)) === true ? { kind: 'user' } : null
 }
 
-function strictWaitHandler(command: CoreOperationCommand): CoreOperationHttpHandlerObject {
-  return {
-    validate: (_input, ctx) => {
-      const w = ctx.route.url.searchParams.get('wait')
-      if (w !== null && w !== '1' && w !== 'true') throw new ValidationError('wait must be 1 (e.g. ?wait=1)')
-    },
-    handle: async (input, ctx) => {
-      const result = await command(input, httpOperationCaller(ctx))
-      return input.wait === true ? coreOperationResponse({ status: 200, body: result }) : result
-    },
+function strictWaitHandler(command: CoreOperationCommand): CoreOperationHttpHandlerFn {
+  return async (input, ctx) => {
+    const wait = ctx.route.url.searchParams.get('wait')
+    if (wait !== null && wait !== '1' && wait !== 'true') throw new ValidationError('wait must be 1 (e.g. ?wait=1)')
+    const result = await command(input, httpOperationCaller(ctx))
+    return input.wait === true ? jsonOk(ctx.redactor, result) : result
   }
 }
 
@@ -173,8 +165,8 @@ const dispatchCoreOperations = createCoreOperationRouter(CORE_OPERATIONS, (kerne
     redact: kernel.stash ? (text) => kernel.stash!.redact(text) : undefined,
   })
   const profileReplace = createProfileReplaceCommand(kernel)
-  const invokeSkillAction = (actionId: string, input: unknown, route: RouteContext) =>
-    kernel.plugins.invokeAction('core:skills', actionId, input, route.processScope ? { conversationId: route.processScope.conversationId } : undefined, { surface: 'http' })
+  const skillAction = (id: string): CoreOperationHttpHandlerFn => (input, { route }) =>
+    kernel.plugins.invokeAction('core:skills', id, input, route.processScope ? { conversationId: route.processScope.conversationId } : undefined, { surface: 'http' })
   const omniboxOptions = (request: Request) => ({
     signal: request.signal,
     surfaceParamsFirst: true,
@@ -239,9 +231,9 @@ const dispatchCoreOperations = createCoreOperationRouter(CORE_OPERATIONS, (kerne
     'auth.login': async (input) => ({ token: (await requireAccount(kernel).login(input.password as string)).token }),
 
     ...bindCoreOperationCommands(createSkillCommands(kernel)),
-    'skills.kits_status': (input, { route }) => invokeSkillAction('kits_status', input, route) as Promise<SkillKitsStatusResponse>,
-    'skills.kits_record': (input, { route }) => invokeSkillAction('kits_record', input as unknown as SkillKitRecordInput, route),
-    'skills.kits_export': (input, { route }) => invokeSkillAction('kits_export', input as unknown as SkillKitExportInput, route),
+    'skills.kits_status': skillAction('kits_status'),
+    'skills.kits_record': skillAction('kits_record'),
+    'skills.kits_export': skillAction('kits_export'),
 
     'omnibox.search': {
       validate: (input) => {

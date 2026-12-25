@@ -9,7 +9,6 @@ import {
   isValidForwardId,
   isValidNodeId,
   type CoreHandlerOperationKey,
-  type CoreOperationHttpMethod,
   type CoreOperationParamValidator,
   type CoreOperationSpec,
   type JsonSchema,
@@ -25,7 +24,7 @@ import {
 } from '@helmx/kernel'
 import {
   decodeSegment,
-  errorResponse,
+  routeNotFound,
   jsonOk,
   methodNotAllowed,
   parseOptionalBooleanFlag,
@@ -40,8 +39,6 @@ export const CORE_OPERATION_BY_ACTION: ReadonlyMap<string, CoreOperationSpec> = 
   CORE_OPERATIONS.map((op) => [`core:${op.domain}:${op.id}`, op] as const),
 )
 
-const CUSTOM_RESPONSE_TAG = Symbol('CoreOperationHttpCustomResponse')
-
 export interface CoreOperationHttpHandlerContext {
   readonly route: RouteContext
   readonly redactor: JsonRedactor | undefined
@@ -50,14 +47,6 @@ export interface CoreOperationHttpHandlerContext {
   readonly path: Readonly<Record<string, unknown>>
 }
 
-export interface CoreOperationHttpCustomResponse {
-  readonly status?: number
-  readonly headers?: Readonly<Record<string, string>>
-  readonly body: unknown
-  readonly redactResponse?: boolean
-}
-
-type TaggedCustomResponse = CoreOperationHttpCustomResponse & { readonly [CUSTOM_RESPONSE_TAG]: true }
 export type CoreOperationHttpHandlerFn<TInput = Record<string, unknown>, TResult = unknown> = (
   input: TInput,
   ctx: CoreOperationHttpHandlerContext,
@@ -73,9 +62,6 @@ export type CoreOperationHttpHandlers<TOps extends readonly CoreOperationSpec[]>
   readonly [K in TOps[number]['key']]: CoreOperationHttpHandler
 }
 export interface CoreOperationRouterOptions { readonly defaultMethodNotAllowed?: boolean }
-
-export const coreOperationResponse = (response: CoreOperationHttpCustomResponse): CoreOperationHttpCustomResponse =>
-  ({ ...response, [CUSTOM_RESPONSE_TAG]: true }) as TaggedCustomResponse
 
 export function httpOperationCaller(ctx: CoreOperationHttpHandlerContext): CoreOperationCaller {
   const isProcess = ctx.route.authKind === 'process'
@@ -98,38 +84,41 @@ export function bindCoreOperationCommands<const TOps extends readonly CoreOperat
   return bound as { readonly [K in CoreHandlerOperationKey<TOps>]: CoreOperationHttpHandlerFn }
 }
 
-type CompiledSegment =
-  | { readonly kind: 'literal'; readonly value: string }
-  | { readonly kind: 'param'; readonly fieldName: string; readonly validator?: CoreOperationParamValidator }
-
-interface CompiledRouteGroup {
-  readonly segments: readonly CompiledSegment[]
-  readonly literalCount: number
-  readonly paramCount: number
-  readonly literalBitmask: number
-  readonly routes: Map<CoreOperationHttpMethod, { readonly spec: CoreOperationSpec; readonly segments: readonly CompiledSegment[] }>
+interface RouteGroup {
+  pattern: string[]
+  literalCount: number
+  literalPriority: number
   methodNotAllowed: boolean
+  routes: Map<string, { spec: CoreOperationSpec; parts: string[] }>
 }
 
-function compilePatternSegments(spec: CoreOperationSpec) {
-  const rawParts = spec.http.path.split('/').filter((s) => s.length > 0)
-  if (rawParts[0] === 'api') rawParts.shift()
-  const segments: CompiledSegment[] = []
-  const keyParts: string[] = []
-  let literalCount = 0, paramCount = 0, literalBitmask = 0
-  for (let i = 0; i < rawParts.length; i++) {
-    const part = rawParts[i]!
-    if (part.startsWith(':')) {
-      const name = part.slice(1)
-      const validator = spec.http.pathValidators?.[name]
-      segments.push({ kind: 'param', fieldName: spec.http.pathParams?.[name] ?? name, ...(validator ? { validator } : {}) })
-      paramCount++; keyParts.push('*')
-    } else {
-      segments.push({ kind: 'literal', value: part })
-      literalCount++; literalBitmask += 2 ** Math.max(0, 30 - i); keyParts.push(`=${part}`)
+/** Choose the most specific path before checking the method, even when another path would accept it. */
+function groupRoutes(operations: readonly CoreOperationSpec[], defaultMethodNotAllowed = false) {
+  const groups = new Map<string, RouteGroup>()
+  for (const spec of operations) {
+    const { http } = spec
+    const parts = http.path.split('/').filter(Boolean)
+    if (parts[0] === 'api') parts.shift()
+    const pattern = parts.map(part => part.startsWith(':') ? '' : part)
+    const key = JSON.stringify(pattern)
+    let group = groups.get(key)
+    if (!group) {
+      group = {
+        pattern,
+        literalCount: pattern.filter(Boolean).length,
+        literalPriority: pattern.reduce((sum, literal, i) => literal ? sum + 2 ** Math.max(0, 30 - i) : sum, 0),
+        methodNotAllowed: false,
+        routes: new Map(),
+      }
+      groups.set(key, group)
     }
+    group.methodNotAllowed ||= http.methodNotAllowed ?? defaultMethodNotAllowed
+    group.routes.set(http.method, { spec, parts })
   }
-  return { patternKey: keyParts.join('/'), segments, literalCount, paramCount, literalBitmask }
+  const sorted = [...groups.values()].sort((a, b) => b.literalCount - a.literalCount || b.literalPriority - a.literalPriority)
+  const byLength: RouteGroup[][] = []
+  for (const group of sorted) (byLength[group.pattern.length] ??= []).push(group)
+  return byLength
 }
 
 function validatePathParam(raw: string, fieldName: string, validator?: CoreOperationParamValidator): string | number {
@@ -189,77 +178,63 @@ export function createCoreOperationRouter<const TOps extends readonly CoreOperat
   handlers: (kernel: TKernel) => CoreOperationHttpHandlers<TOps>,
   options: CoreOperationRouterOptions = {},
 ): (kernel: TKernel) => (ctx: RouteContext, redactor: JsonRedactor | undefined) => Promise<Response | undefined> {
-  const defaultMna = options.defaultMethodNotAllowed === true
-  const groupsByKey = new Map<string, CompiledRouteGroup>()
-  for (const spec of operations) {
-    const c = compilePatternSegments(spec)
-    let g = groupsByKey.get(c.patternKey)
-    if (!g) { g = { ...c, routes: new Map(), methodNotAllowed: false }; groupsByKey.set(c.patternKey, g) }
-    if (spec.http.methodNotAllowed ?? defaultMna) g.methodNotAllowed = true
-    g.routes.set(spec.http.method, { spec, segments: c.segments })
-  }
-  const orderedGroups = [...groupsByKey.values()].sort(
-    (a, b) => (b.literalCount - a.literalCount) || (b.literalBitmask - a.literalBitmask) || (a.paramCount - b.paramCount),
-  )
+  const groups = groupRoutes(operations, options.defaultMethodNotAllowed)
 
   return (kernel: TKernel) => {
     let handlerRecord: Record<string, CoreOperationHttpHandler> | undefined
     return async (ctx: RouteContext, redactor: JsonRedactor | undefined): Promise<Response | undefined> => {
-      for (const group of orderedGroups) {
-        if (ctx.segments.length !== group.segments.length) continue
-        if (!group.segments.every((s, i) => s.kind !== 'literal' || ctx.segments[i] === s.value)) continue
+      const group = groups[ctx.segments.length]?.find(({ pattern }) =>
+        pattern.every((literal, i) => !literal || ctx.segments[i] === literal))
+      if (!group) return undefined
+      const route = group.routes.get(ctx.method)
+      if (!route) return group.methodNotAllowed ? methodNotAllowed(redactor, ctx.method) : routeNotFound(redactor)
+      const { spec, parts } = route
+      const { http, key } = spec
+      handlerRecord ??= handlers(kernel) as Record<string, CoreOperationHttpHandler>
+      const handler = handlerRecord[key]
+      if (!handler) throw new HelmxError('internal_error', `core operation ${key} has no HTTP handler`, 500)
+      const { validate, handle } = typeof handler === 'function' ? { validate: undefined, handle: handler } : handler
 
-        const route = group.routes.get(ctx.method as CoreOperationHttpMethod)
-        if (!route) return group.methodNotAllowed ? methodNotAllowed(redactor, ctx.method) : errorResponse(redactor, 404, 'not_found', 'route not found')
-        handlerRecord ??= handlers(kernel) as Record<string, CoreOperationHttpHandler>
-        const handler = handlerRecord[route.spec.key]
-        if (!handler) throw new HelmxError('internal_error', `core operation ${route.spec.key} has no HTTP handler`, 500)
-        const { validate, handle } = typeof handler === 'function' ? { validate: undefined, handle: handler } : handler
+      await assertProcessRequestAuth(ctx, http.processAuth ?? 'allow', {
+        pluginId: `core:${spec.domain}`,
+        actionId: spec.id,
+        idempotent: http.method === 'GET' || (spec.action !== false && spec.action.idempotent === true),
+      })
 
-        await assertProcessRequestAuth(ctx, route.spec.http.processAuth ?? 'allow', {
-          pluginId: `core:${route.spec.domain}`,
-          actionId: route.spec.id,
-          idempotent: route.spec.http.method === 'GET' || (route.spec.action !== false && route.spec.action.idempotent === true),
-        })
-
-        const pathObj: Record<string, string | number> = {}
-        for (let i = 0; i < route.segments.length; i++) {
-          const seg = route.segments[i]!
-          if (seg.kind === 'param') pathObj[seg.fieldName] = validatePathParam(ctx.segments[i]!, seg.fieldName, seg.validator)
-        }
-
-        const bodyMode = coreHttpBodyMode(route.spec.http)
-        const controlFields = route.spec.http.controlBodyFields ?? []
-        const bodyObj = bodyMode === 'optional' || (bodyMode === 'none' && controlFields.length > 0)
-          ? await readOptionalJsonBody(ctx.request)
-          : bodyMode === 'none' ? {} : await readJsonBody(ctx.request)
-
-        if (bodyMode === 'none' && Object.keys(bodyObj).some((field) => !controlFields.includes(field))) {
-          throw new ValidationError(`${route.spec.key} body only allows ${controlFields.join(', ')}`)
-        }
-        for (const fieldName of Object.keys(pathObj)) {
-          if (Object.hasOwn(bodyObj, fieldName)) throw new ValidationError(`${route.spec.key} body does not allow unknown field ${fieldName}`)
-        }
-        if (route.spec.http.bodySchema) assertBodySchema(route.spec.http.bodySchema, bodyObj, `${route.spec.key} body`)
-
-        const queryObj = extractQueryParams(route.spec, ctx.url)
-        const merged = { ...bodyObj, ...queryObj, ...pathObj }
-        assertBodySchema(route.spec.inputSchema, merged, `${route.spec.key} request`)
-        const handlerCtx: CoreOperationHttpHandlerContext = { route: ctx, redactor, body: bodyObj, query: queryObj, path: pathObj }
-        const result = await handle(validate ? (validate(merged, handlerCtx) ?? merged) : merged, handlerCtx)
-        if (result instanceof Response) return result
-
-        const custom = typeof result === 'object' && result !== null && (result as Record<symbol, unknown>)[CUSTOM_RESPONSE_TAG] === true
-          ? (result as TaggedCustomResponse) : undefined
-        const status = custom?.status ?? route.spec.http.status ?? 200
-        const headers = custom?.headers ?? route.spec.http.responseHeaders
-        const body = custom ? custom.body : result
-        if ((custom?.redactResponse ?? route.spec.http.redactResponse !== false) === false) {
-          return new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json; charset=utf-8', ...(headers ?? {}) } })
-        }
-        return jsonOk(redactor, body, { status, ...(headers ? { headers: { ...headers } } : {}) })
+      const pathObj: Record<string, string | number> = {}
+      for (const [index, part] of parts.entries()) {
+        if (!part.startsWith(':')) continue
+        const name = part.slice(1)
+        const field = http.pathParams?.[name] ?? name
+        pathObj[field] = validatePathParam(ctx.segments[index]!, field, http.pathValidators?.[name])
       }
-      return undefined
+
+      const bodyMode = coreHttpBodyMode(http)
+      const controlFields = http.controlBodyFields ?? []
+      const bodyObj = bodyMode === 'optional' || (bodyMode === 'none' && controlFields.length > 0)
+        ? await readOptionalJsonBody(ctx.request)
+        : bodyMode === 'none' ? {} : await readJsonBody(ctx.request)
+
+      if (bodyMode === 'none' && Object.keys(bodyObj).some((field) => !controlFields.includes(field))) {
+        throw new ValidationError(`${key} body only allows ${controlFields.join(', ')}`)
+      }
+      for (const fieldName of Object.keys(pathObj)) {
+        if (Object.hasOwn(bodyObj, fieldName)) throw new ValidationError(`${key} body does not allow unknown field ${fieldName}`)
+      }
+      if (http.bodySchema) assertBodySchema(http.bodySchema, bodyObj, `${key} body`)
+
+      const queryObj = extractQueryParams(spec, ctx.url)
+      const merged = { ...bodyObj, ...queryObj, ...pathObj }
+      assertBodySchema(spec.inputSchema, merged, `${key} request`)
+      const handlerCtx: CoreOperationHttpHandlerContext = { route: ctx, redactor, body: bodyObj, query: queryObj, path: pathObj }
+      const result = await handle(validate ? (validate(merged, handlerCtx) ?? merged) : merged, handlerCtx)
+      if (result instanceof Response) return result
+
+      const { status = 200, responseHeaders } = http
+      if (http.redactResponse === false) {
+        return new Response(JSON.stringify(result), { status, headers: { 'content-type': 'application/json; charset=utf-8', ...responseHeaders } })
+      }
+      return jsonOk(redactor, result, { status, headers: responseHeaders })
     }
   }
 }
