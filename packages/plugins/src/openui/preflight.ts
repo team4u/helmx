@@ -1,4 +1,6 @@
 import { createParser, type ASTNode, type Library } from '@openuidev/lang-core'
+import { checkDeclarations, type ActionCatalog } from './preflight-actions.js'
+import type { DataSize } from './state-data.js'
 import { OPENUI_LIMITS, readProgram, Rejection } from './preflight-source.js'
 
 export { OPENUI_LIMITS }
@@ -78,10 +80,6 @@ function checkCall(path: string, call: Call, library: Library): 'component' | 'r
         throw new Rejection(path,'invalid_target','Use an explicit conversation ID, current or @Event')
       }
     }
-    if (name === 'Call' || name === 'Refresh') {
-      if (args[0]?.k !== 'Str' || (args[2] && args[2].k !== 'Str')) throw new Rejection(path,'invalid_action','Expected a literal action ID and result key')
-      if (args[1] && args[1].k !== 'Obj' && args[1].k !== 'Ref' && !(args[1].k === 'Comp' && args[1].name === 'Event')) throw new Rejection(path,'invalid_input','Use an input object or @Event')
-    }
     return 'registered'
   } else if (!fn && Object.hasOwn(library.components, name)) return 'component'
   else throw new Rejection(path, fn ? 'unknown-function' : 'unknown-component', `Unknown call ${fn ? '@' : ''}${name}`)
@@ -94,17 +92,24 @@ type Bound = {
   nodes: number
   depth: number
   work: number
+  items: number
+  event?: boolean
+  refresh?: boolean
   chars: number
   literal: boolean
   deferred?: boolean
   rows?: number
+  arrayLength?: number
 }
-const leaf = (): Bound => ({ nodes: 0, depth: 1, work: 1, chars: 0, literal: true })
+const leaf = (): Bound => ({ nodes: 0, depth: 1, work: 1, items: 0, chars: 0, literal: true })
 
 function add(total: Bound, part: Bound, times = 1) {
   total.nodes += part.nodes * times
   total.depth = Math.max(total.depth, 1 + part.depth)
   total.work += part.work * times
+  total.items += part.items * times
+  total.event ||= part.event
+  total.refresh ||= part.refresh
   total.chars += part.chars * times
   total.literal &&= part.literal
   total.deferred ||= part.deferred
@@ -113,11 +118,11 @@ function add(total: Bound, part: Bound, times = 1) {
 function enforce(path: string, size: Bound) {
   if (size.depth > OPENUI_LIMITS.maxDepth) throw new Rejection(path, 'depth_exceeded', `Maximum depth is ${OPENUI_LIMITS.maxDepth}`)
   if (size.nodes > OPENUI_LIMITS.maxNodes) throw new Rejection(path, 'node_limit_exceeded', `Maximum component count is ${OPENUI_LIMITS.maxNodes}`)
-  if (size.work > OPENUI_LIMITS.maxWork) throw new Rejection(path, 'work_limit', 'Expression expansion exceeds the work budget')
+  if (size.work + size.items > OPENUI_LIMITS.maxWork) throw new Rejection(path, 'work_limit', 'Expression expansion exceeds the work budget')
   if (size.chars > OPENUI_LIMITS.maxExpandedChars) throw new Rejection(path, 'string_limit', 'Expanded text exceeds the character budget')
 }
 
-function inspect(definitions: Map<string, ASTNode>, library: Library, streaming:boolean) {
+function inspect(definitions: Map<string, ASTNode>, library: Library, streaming: boolean, state?: ReadonlyMap<string, DataSize>) {
   const memo = new Map<string, Bound>()
   const active = new Set<string>()
   const referenced = new Set<string>()
@@ -130,7 +135,10 @@ function inspect(definitions: Map<string, ASTNode>, library: Library, streaming:
     if (cached) return cached
     if (active.has(name)) throw new Rejection(path, 'cycle', `Circular reference to ${name}`)
     active.add(name)
-    const size = visit(definitions.get(name)!, path, level, new Map())
+    // A default expression runs once. After initialization, substitute the
+    // current data size at every use, never its original initializer's size.
+    const data = state?.get(name)
+    const size = data ? { ...leaf(), ...data, literal: false } : visit(definitions.get(name)!, path, level, new Map())
     // The renderer serializes all defaults. Elements and deferred assignments
     // would retain ASTs, including duplicate args/mappedProps subtrees.
     if (name.startsWith('$') && (size.nodes || size.deferred)) {
@@ -163,6 +171,7 @@ function inspect(definitions: Map<string, ASTNode>, library: Library, streaming:
         referenced.add(node.n)
         const value = declare(node.n, level + 1)
         add(size, value)
+        size.arrayLength = value.arrayLength
         if (node.k === 'Ref') size.rows = value.rows
         else size.literal = false // mutable state can never certify an iteration bound
         break
@@ -170,9 +179,11 @@ function inspect(definitions: Map<string, ASTNode>, library: Library, streaming:
       case 'Obj':
         checkObject(path, node.entries)
         for (const [key, value] of node.entries) { size.chars += key.length; child(value) }
+        size.chars = Math.max(size.chars, '[object Object]'.length)
         break
       case 'Arr':
         node.els.forEach(child)
+        size.chars += Math.max(0, node.els.length - 1)
         if (size.literal) size.rows = node.els.length
         break
       case 'Str':
@@ -186,11 +197,20 @@ function inspect(definitions: Map<string, ASTNode>, library: Library, streaming:
         if (kind === 'component') { components.add(node.name); size.nodes++ }
         size.literal = false
         if (node.name !== 'Each') {
-          const [first, field, , value] = node.args.map(child)
+          const [first, field, third, value] = node.args.map(child)
+          if (node.name === 'Event') size.event = true
+          if (node.name === 'Set' || Object.hasOwn(library.actions ?? {}, node.name)) size.event = false
+          if (size.refresh && node.name === 'Card' && third?.refresh && !first?.refresh && !field?.refresh) {
+            size.refresh = false
+          } else if (size.refresh) throw new Rejection(path, 'invalid_refresh', 'Use @Refresh only on the root Card')
+          if (node.name === 'Refresh') size.refresh = true
           if (node.name === 'Filter' || node.name === 'Sort') {
-            size.rows = first?.rows
-            // The built-ins split the path and coerce the comparison value per row.
-            size.chars += (size.rows ?? first!.work) * (field!.chars + (value?.chars ?? 0))
+            size.rows = first!.rows
+            // A mutable array has a known cost in this frame, but cannot
+            // certify the static bound required by @Each.
+            size.arrayLength = first!.arrayLength
+            const comparisons = size.rows ?? size.arrayLength ?? (first!.work + first!.items)
+            size.chars += comparisons * (field!.chars + (value?.chars ?? 0))
           }
           // walkAST and @Each substitution traverse both args and mappedProps.
           if (node.name !== 'Set' && node.name !== 'Reset') size.work = 2 * size.work - 1
@@ -208,7 +228,10 @@ function inspect(definitions: Map<string, ASTNode>, library: Library, streaming:
         // source across all rows. Check even an empty array's template once.
         const times = Math.max(1, source.rows)
         const inner = new Map(scope)
-        inner.set(name, { ...source, rows: undefined, work: Math.ceil(source.work / times), chars: Math.ceil(source.chars / times) })
+        inner.set(name, {
+          ...source, rows: undefined, arrayLength: undefined,
+          work: Math.ceil(source.work / times), items: Math.ceil(source.items / times), chars: Math.ceil(source.chars / times),
+        })
         add(size, visit(node.args[2]!, path, level + 1, inner), times)
         break
       }
@@ -239,6 +262,9 @@ function inspect(definitions: Map<string, ASTNode>, library: Library, streaming:
         break
       default: throw new Rejection(path, 'syntax', 'Unexpected runtime reference')
     }
+    if (size.event && !(node.k === 'Obj' || node.k === 'Arr' || node.k === 'Ref' || (node.k === 'Comp' && node.name === 'Event'))) {
+      throw new Rejection(path, 'invalid_event', 'Use @Event directly inside an action')
+    }
     enforce(path, size)
     return size
   }
@@ -249,13 +275,19 @@ function inspect(definitions: Map<string, ASTNode>, library: Library, streaming:
     if (!referenced.has(name) || name === 'root' || name.startsWith('$')) add(total, size)
   }
   total.depth-- // exclude the synthetic program container
+  if (total.event) throw new Rejection('/', 'invalid_event', 'Use @Event directly inside an action')
+  if (total.refresh) throw new Rejection('/', 'invalid_refresh', 'Use @Refresh only on the root Card')
   enforce('/', total)
   return { nodes: total.nodes, depth: total.depth, components: [...components], calls }
 }
 
-export function preflight(code: string, library: Library, streaming = false) {
+type Analysis = ReturnType<typeof checkDeclarations> & {
+  checkState(state: ReadonlyMap<string, DataSize>): void
+}
+
+export function preflight(code: string, library: Library, streaming = false, catalog?: ActionCatalog) {
   const issues: Issue[] = []
-  const result = { program: '', issues, nodes: 0, depth: 0, components: [] as string[] }
+  const result = { program: '', issues, nodes: 0, depth: 0, components: [] as string[], analysis: undefined as Analysis | undefined }
   try {
     const { definitions, program, pending } = readProgram(code, streaming)
     if (pending) issues.push({ path: '/', code: 'incomplete', message: 'Waiting for the rest of the statement', severity: 'warning' })
@@ -265,6 +297,10 @@ export function preflight(code: string, library: Library, streaming = false) {
     }
     const { nodes, depth, components, calls } = inspect(definitions, library, streaming)
     Object.assign(result, { nodes, depth, components })
+    result.analysis = {
+      ...checkDeclarations(definitions, calls, library, streaming, catalog),
+      checkState: state => { inspect(definitions, library, streaming, state) },
+    }
     // createParser can evaluate state defaults. Only call it after checking the
     // entire graph, including unreachable statements and both ternary branches.
     const schema = library.toJSONSchema()
