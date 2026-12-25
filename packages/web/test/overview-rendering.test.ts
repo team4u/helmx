@@ -3,16 +3,17 @@
  */
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
-import { afterEach, test } from 'vitest'
+import { afterEach, test, vi } from 'vitest'
 import * as React from 'react'
 import { act } from 'react'
 import { renderToString } from 'react-dom/server'
 import { getStandbyFocusRequest, resetStandbyDrafts, standbyDraftKey, updateStandbyDraft } from '../src/conversation/conversation-stores.js'
 import { ARCHIVED_TAG } from '../src/conversation/archive-model.js'
-import { OVERVIEW_DESCENDANT_LIMIT } from '../src/overview/overview-model.js'
+import { OVERVIEW_DESCENDANT_LIMIT, patchOverviewSearchDebounceMs } from '../src/overview/overview-model.js'
 import { parseLocationHash } from '../src/lib/url-hash-model.js'
-import { actClick, actKey, actType, buttonByText, flushMacrotask, makeRect, mockMatchMedia, withMountedRoot } from './helpers/dom-harness.js'
+import { actClick, actKey, actType, buttonByText, flushMacrotask, makeRect, waitForCondition, mockMatchMedia, withMountedRoot } from './helpers/dom-harness.js'
 import { cardById, clickOverviewViewMenuItem, conv, disposeOverviewTestEnv, groupDirectoryFixture, mountOverview, openDropdownTrigger, openOverviewFilters, overviewScenarioStore, overviewSettle, overviewStore, setOverviewBatchMode, withArchiveOverview, withOverview } from './helpers/overview-harness.js'
+import { clickMenuItem } from './helpers/dom-interactions.js'
 import { HelmxExternalStoreContext } from './helpers/store.js'
 
 const e = React.createElement
@@ -65,6 +66,115 @@ test('contributed overview groups, URL scope and bucket totals track directory c
     await runAct(() => store.updateLive((prev) => ({ ...prev, uiContributions: [] })))
     assert.ok(!container.textContent?.includes('Alpha'))
   })
+})
+
+test('固定范围隐藏切换和重复分组，清空搜索、筛选和切换归档保留范围', async () => {
+  const params = { fixed: '1', scope: 'groups:demo:teams/roster/a' }
+  const store = overviewStore({
+    ...groupDirectoryFixture(), primaryTarget: { kind: 'overview', params: { ...params, group: 'groups:demo:teams/roster', source: 'all' } },
+    conversations: [conv({ id: 1 }), conv({ id: 2 }), conv({ id: 4, tags: [ARCHIVED_TAG] }), conv({ id: 5, tags: [ARCHIVED_TAG] })],
+  })
+  patchOverviewSearchDebounceMs(5)
+  await withArchiveOverview(store, async ({ container }) => {
+    assert.match(container.querySelector('.pane-title')!.textContent!, /Team Alpha/)
+    assert.deepEqual(store.getPrimaryTarget(), { kind: 'overview', params: { ...params, source: 'all' } })
+    assert.equal(container.querySelectorAll('.overview-filter-chip').length, 1)
+    const filters = await openOverviewFilters(container)
+    assert.ok(!filters.querySelector('[aria-label="Team"]'))
+    await actKey(filters, 'Escape')
+    await actClick(container.querySelector('.overview-clear-filters-inline'))
+    assert.deepEqual(store.getPrimaryTarget(), { kind: 'overview', params })
+    assert.ok(!container.querySelector('.overview-filter-trigger, .overview-filter-chip'))
+    assert.ok(cardsCount(container) === 1 && cardById(container, 1))
+    await actType(container.querySelector<HTMLInputElement>('.overview-search-box input')!, 'unknown')
+    await waitForCondition(() => { const target = store.getPrimaryTarget(); return target.kind === 'overview' && target.params?.q === 'unknown' })
+    await actClick(container.querySelector('.overview-clear-filters'))
+    assert.deepEqual(store.getPrimaryTarget(), { kind: 'overview', params })
+    await actClick(segTab(container, 'Archived'))
+    assert.deepEqual(store.getPrimaryTarget(), { kind: 'overview', params: { ...params, bucket: 'archived' } })
+    assert.ok(cardsCount(container) === 1 && cardById(container, 4))
+    await openDropdownTrigger(container.querySelector<HTMLButtonElement>('.overview-view-menu-btn')!)
+    assert.ok(!document.querySelector('[data-group-by-option="groups:demo:teams/roster"]'))
+    await clickMenuItem(document.querySelector('[data-group-by-option="date"]'))
+    assert.deepEqual(sectionGroupKeys(container), ['date:earlier'])
+    await setOverviewBatchMode(container, true)
+    await actClick(buttonByText(container, 'Select all'))
+    assert.ok(buttonByText(container, 'Restore (1)'))
+    assert.deepEqual(store.getPrimaryTarget(), { kind: 'overview', params: { ...params, bucket: 'archived', group: 'date' } })
+  })
+})
+
+test('同一总览标签切换固定项目、独立与全局时重置选择和待提交的搜索，失效范围只允许显式退出', async () => {
+  const fixture = groupDirectoryFixture()
+  const store = overviewStore({
+    ...fixture, primaryTarget: { kind: 'overview', params: { fixed: '1', scope: 'groups:demo:teams/roster/a' } },
+    conversations: [conv({ id: 1 }), conv({ id: 2 }), conv({ id: 3 })],
+  })
+  await withOverview(store, async ({ container }) => {
+    await setOverviewBatchMode(container, true)
+    await actClick(cardById(container, 1))
+    const search = () => container.querySelector<HTMLInputElement>('.overview-search-box input')!
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      await actType(search(), 'Alpha')
+      await runAct(() => store.actions.openTarget({ kind: 'overview', params: { fixed: '1', scope: 'groups:demo:teams/roster/b' } }))
+      await runAct(() => { vi.advanceTimersByTime(500) })
+      assert.ok(cardsCount(container) === 1 && cardById(container, 2))
+      assert.equal(search().value, '')
+      assert.ok(!container.querySelector('.overview-batch-bar'))
+    } finally { vi.useRealTimers() }
+    await applyHash(store, '#/overview?sp.scope=independent&sp.fixed=1&sp.group=groups%3Ademo%3Ateams%2Froster')
+    assert.match(container.querySelector('.pane-title')!.textContent!, /Independent conversations/)
+    assert.ok(cardsCount(container) === 1 && cardById(container, 3))
+    assert.ok(!container.querySelector('.overview-filter-trigger, .overview-filter-chip'))
+    await setOverviewBatchMode(container, true)
+    await actClick(cardById(container, 3))
+    await applyHash(store, '#/overview?sp.fixed=1')
+    assert.deepEqual(store.getPrimaryTarget(), { kind: 'overview' })
+    assert.ok(cardsCount(container) === 3 && !container.querySelector('.overview-batch-bar'))
+    await applyHash(store, '#/overview?sp.scope=independent&sp.fixed=1')
+    await runAct(() => store.updateLive(prev => ({ ...prev, uiContributions: [] })))
+    assert.equal(cardsCount(container), 0)
+    assert.deepEqual(store.getPrimaryTarget(), { kind: 'overview', params: { scope: 'independent', fixed: '1' } })
+    await actClick(buttonByText(container, 'All conversations'))
+    assert.ok(cardsCount(container) === 3)
+  })
+})
+
+test('分屏固定项目删除后保留参数并明确提示，返回全局只作用于分屏', async () => {
+  const fixture = groupDirectoryFixture()
+  const params = { scope: 'groups:demo:teams/roster/a', fixed: '1' }
+  const store = overviewStore({ ...fixture, rightTarget: { kind: 'overview', params }, conversations: [conv({ id: 1 }), conv({ id: 2 })] })
+  await withOverview(store, async ({ container }) => {
+    await actClick(segTab(container, 'Running'))
+    await actClick(container.querySelector('.overview-clear-filters'))
+    await setOverviewBatchMode(container, true)
+    await actClick(cardById(container, 1))
+    await runAct(() => store.actions.setScreenParams({ q: 'Alpha' }, { split: true }))
+    const doc = fixture.pluginDocs['demo:teams/roster']
+    await runAct(() => store.updateLive(prev => ({ ...prev, pluginDocs: { 'demo:teams/roster': { ...doc, groups: doc.groups.slice(1) } } })))
+    assert.ok(!container.querySelector('.overview-card, .overview-batch-bar, .overview-view-menu-btn'))
+    assert.match(container.textContent!, /no longer exists/)
+    assert.deepEqual(store.getRightTarget(), { kind: 'overview', params: { ...params, q: 'Alpha' } })
+    await actClick(buttonByText(container, 'All conversations'))
+    assert.deepEqual(store.getRightTarget(), { kind: 'overview' })
+    assert.deepEqual(store.getPrimaryTarget(), { kind: 'conversation', conversationId: 1 })
+    assert.equal(cardsCount(container), 2)
+  }, true)
+})
+
+test('按日期分组在本地午夜更新，跨日不依赖新会话或活动秒表', async () => {
+  const now = new Date(2026, 6, 12, 23, 59, 59)
+  const store = overviewStore({ conversations: [conv({ id: 1, updatedAt: now.getTime() }), conv({ id: 2, updatedAt: new Date(2026, 6, 11, 18).getTime() })],
+    primaryTarget: { kind: 'overview', params: { group: 'date' } } })
+  vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'], now })
+  try {
+    await withOverview(store, async ({ container }) => {
+      assert.deepEqual(sectionGroupKeys(container), ['date:today', 'date:yesterday'])
+      await runAct(() => { vi.advanceTimersByTime(1000) })
+      assert.deepEqual(sectionGroupKeys(container), ['date:yesterday', 'date:earlier'])
+    })
+  } finally { vi.useRealTimers() }
 })
 
 test('项目搜索同步运行和归档计数，目录更新及显式范围仍约束结果', async () => {
@@ -317,10 +427,15 @@ test('ConversationOverview：卡片 meta slot 卸载零残留与侧栏总览入�
   })
   await withMountedRoot(e(HelmxExternalStoreContext.Provider, { value: sidebarStore }, e(Sidebar)), async ({ container }) => {
     for (const sel of ['.rail-overview-btn', '.sidebar-overview-entry', '.sidebar-overview-open-btn', '.overview-count-badge']) assert.ok(container.querySelector(sel) === null)
-    await openDropdownTrigger(container.querySelector<HTMLButtonElement>('.sidebar-manage-btn')!)
-    const archivedBtn = document.querySelector<HTMLElement>('.sidebar-view-archived-btn')!
-    assert.ok(archivedBtn.textContent?.includes('Archived conversations (1)'))
-    await actClick(archivedBtn)
+    await actClick(container.querySelector('.sidebar-filter-toggle'))
+    await actType(container.querySelector<HTMLInputElement>('.sidebar-search-input')!, '会话 60')
+    await actClick(container.querySelector('.sidebar-view-all-btn'))
+    assert.deepEqual(sidebarStore.getPrimaryTarget(), { kind: 'overview', params: { q: '会话 60' } })
+    await withArchiveOverview(sidebarStore, async ({ container: overview }) => {
+      await actClick(segTab(overview, 'Archived'))
+      assert.ok(cardById(overview, 60))
+      await actClick(overview.querySelector('.overview-search-box .search-box-clear'))
+    })
     assert.deepEqual(sidebarStore.getPrimaryTarget(), { kind: 'overview', params: { bucket: 'archived' } })
 
     const convBtn = container.querySelector<HTMLButtonElement>('button[aria-label="Conversations space"]')!

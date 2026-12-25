@@ -4,7 +4,7 @@ import { OVERVIEW_CARD_META_SLOT, type AskSpec, type ConversationDetail, type Co
 import { PluginSlot, useSharedNowMs } from '@helmx/plugin-client'
 import {
   Button, DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuPortal, DropdownMenuSeparator, DropdownMenuTrigger,
-  HelmxIcon, IconButton, LoadingState, Popover, PopoverContent, PopoverHeader, PopoverPortal, PopoverTrigger, Screen, ScreenSection, ScreenToolbar,
+  EmptyState, HelmxIcon, IconButton, LoadingState, Popover, PopoverContent, PopoverHeader, PopoverPortal, PopoverTrigger, Screen, ScreenSection, ScreenToolbar,
   isImeComposingEvent,
   SearchBox, SegmentedControl, Select, StatusLight, TabCount, Tooltip, ToggleChip,
   TRIAGE_CARD_ACTION_SELECTOR, TRIAGE_CARD_SELECTOR, TRIAGE_CARD_TRIGGER_SELECTOR,
@@ -15,21 +15,22 @@ import {
 import { OverviewAskCards, OverviewAskList } from '../conversation/ask-dock/OverviewAskCards.js'
 import { conversationScopeKey } from './conversation-groups.js'
 import { ConversationScopeStatus } from './ConversationScopeStatus.js'
+import { useOverviewBatch } from './use-overview-batch.js'
 import { useArchivedOverview } from './use-archived-overview.js'
-import { useConversationGrouping } from './use-conversation-grouping.js'
+import { useConversationGrouping, type ScopeIssue } from './use-conversation-grouping.js'
 import { useLastCreatedProfileId } from '../profiles/last-created-profile.js'
 import { useWebLocale } from '../i18n/use-web-locale.js'
+import { serverNow } from '../lib/server-clock.js'
 import { formatDurationMs, formatFullTimestamp, formatStopwatchMs } from '../lib/format.js'
 import {
   useAuthConnection, useConversations, useGroupedUi, useHelmxExternalStore, useLocationTargets,
-  usePendingAsks, usePlugins, useProfilesSlice, useStoreActions,
+  usePendingAsks, usePluginCatalogReady, usePlugins, useProfilesSlice, useStoreActions,
 } from '../lib/store-context.js'
 import { ConversationBatchBar } from '../shell/ConversationBatchBar.js'
 import { ElapsedTimer } from '../shell/ElapsedTimer.js'
 import { NewTopicButton } from '../shell/NewTopicButton.js'
 import { buildNewTopicCandidates, isConversationBulkSelectable } from '../shell/sidebar-model.js'
 import { useGlobalAttention } from '../shell/use-attention-indicator.js'
-import { useBulkArchive } from '../shell/use-bulk-archive.js'
 import { parsePositiveIntArray, useCollapsibleGroups } from '../shell/use-collapsible-groups.js'
 import { ConversationBatchCheckbox, ConversationUpdatedTime, ConversationViewActionsMenu } from '../ui/ConversationItemPrimitives.js'
 import { ConversationRowMenuHost } from '../ui/ConversationRowMenuPlugins.js'
@@ -44,7 +45,7 @@ import {
   overviewShouldShowSectionHeaders, parseOverviewFilterParams, resolveErrorJumpTarget,
   resolveOverviewCardTiming, resolveUnreadFinalResultTarget,
   type ConversationOpenRequest, type OverviewBucketFilter, type OverviewCard, type OverviewCardBucket, type OverviewCardGroup,
-  type OverviewFilterParamKey, type OverviewSourceFilter,
+  type OverviewFilterParamKey, type OverviewFilterState, type OverviewGroupBy, type OverviewSourceFilter,
 } from './overview-model.js'
 
 export interface ConversationOverviewProps { isSplit?: boolean }
@@ -57,7 +58,9 @@ const SECTION_BUCKET_TONE: Record<Exclude<OverviewCardBucket, 'archived'>, Statu
 }
 
 interface OverviewSection extends VirtualGridSection<OverviewCard> {
-  group?: OverviewCardGroup & { count: number }
+  group?: Omit<OverviewCardGroup, 'cards'>
+  /** Includes matching roots on pages that have not been fetched yet. */
+  rows: readonly Pick<OverviewCard, 'root'>[]
 }
 
 const cardKey = (card: OverviewCard) => card.root.id
@@ -77,7 +80,7 @@ interface OverviewCardCtx {
   onSelectProject: (projectKey: string) => void
   onClearErrors: (members: ReadonlyArray<ConversationSummary>) => Promise<void>
   onMarkRead: (conv: ConversationSummary) => Promise<void>
-  onToggleSelect: (id: number) => void
+  onToggleSelect: (id: number, shiftKey?: boolean) => void
   onToggleExpanded: (rootId: number) => void
 }
 
@@ -162,7 +165,7 @@ const OverviewCardView = memo(function OverviewCardView({
     <OverviewLiveDurationReadout waitingSince={waitingSince} runningSince={runningSince} priorRunDurationMs={card.root.runDurationMs} leadingSeparator={leadingParts.length > 0} trailingSeparator={trailingSummary !== null} />
   ) : null
 
-  const toggleCardSelect = () => { if (selectable) ctx.onToggleSelect(card.root.id) }
+  const toggleCardSelect = (shiftKey: boolean) => { if (selectable) ctx.onToggleSelect(card.root.id, shiftKey) }
   const openPrimary = () => {
     if (isUnreadDone) return ctx.onOpenTarget(resolveUnreadFinalResultTarget(card.root, getDetail?.(card.root.id)))
     if (card.hasError && !card.hasWaiting && card.errorMembers.length > 0) {
@@ -194,7 +197,8 @@ const OverviewCardView = memo(function OverviewCardView({
       tone={cardToneOf(card.bucket)}
       quiet={collapseByDefault}
       selected={selected}
-      onActivate={() => (batchMode ? toggleCardSelect() : openPrimary())}
+      data-batch={batchMode || undefined}
+      onActivate={event => batchMode ? toggleCardSelect(event.shiftKey) : openPrimary()}
       onSplitOpen={batchMode ? undefined : () => ctx.onOpenSplit(card.targetConversationId)}
       headClassName="overview-card-head"
       batchCheckbox={batchMode ? <ConversationBatchCheckbox className="overview-card-batch-check" conversationId={card.root.id} titleText={titleText} selectable={selectable} selected={selected} onToggleSelect={ctx.onToggleSelect} /> : undefined}
@@ -291,7 +295,7 @@ const OverviewCardView = memo(function OverviewCardView({
                 type="button"
                 className="overview-chip"
                 title={t('shell.attention.openConversation', { id: descendant.conv.id })}
-                onClick={(e) => { e.stopPropagation(); if (batchMode) toggleCardSelect(); else ctx.onOpenConversation(descendant.conv.id) }}
+                onClick={(e) => { e.stopPropagation(); if (batchMode) toggleCardSelect(e.shiftKey); else ctx.onOpenConversation(descendant.conv.id) }}
               >
                 <span className="overview-chip-label">{dm.titleText}</span>
                 {subCount > 0 && <span className="overview-chip-elapsed tabular-nums" title={t('shell.sidebar.overviewDirectSubBadge', { count: subCount })}>{subCount}</span>}
@@ -317,7 +321,67 @@ const OverviewCardView = memo(function OverviewCardView({
   )
 })
 
+function useGroupingDay(active: boolean) {
+  const [day, setDay] = useState<number>()
+  useEffect(() => {
+    if (!active) return
+    let timer: ReturnType<typeof setTimeout>
+    const refresh = () => {
+      const now = serverNow()
+      setDay(new Date(now).setHours(0, 0, 0, 0))
+      timer = setTimeout(refresh, new Date(now).setHours(24, 0, 0, 0) - now)
+    }
+    refresh()
+    return () => clearTimeout(timer)
+  }, [active])
+  return active ? day : undefined
+}
+
 export function ConversationOverview({ isSplit = false }: ConversationOverviewProps): ReactNode {
+  const { t } = useWebLocale()
+  const { primaryTarget, rightTarget } = useLocationTargets()
+  const { openTarget, setScreenParams } = useStoreActions()
+  const target = isSplit ? rightTarget : primaryTarget
+  const params = target?.kind === 'overview' ? target.params : undefined
+  const fixedScope = params?.fixed === '1' ? params.scope || undefined : undefined
+  const filters = useMemo(() => parseOverviewFilterParams(params), [params])
+  const grouping = useConversationGrouping(filters.groupBy, params?.scope)
+  const { scope, independent, all } = grouping
+  const catalogReady = usePluginCatalogReady()
+  // Without a directory the independent filter would silently accept every root.
+  let issue: ScopeIssue | undefined = grouping.scopeIssue
+  if (!issue && fixedScope && independent && !all.length) issue = { status: catalogReady ? 'invalid' : 'loading' }
+  const redundantGroup = !!fixedScope && !!grouping.groupingDirectory && (independent || filters.groupBy === scope?.directory.key)
+  useEffect(() => {
+    const repair = overviewFilterParamsRepair(params)
+    if (!fixedScope && issue?.status === 'invalid') setScreenParams({ ...repair, scope: undefined }, { split: isSplit })
+    else if (redundantGroup) setScreenParams({ ...repair, group: undefined }, { split: isSplit })
+    else if (repair) setScreenParams(repair, { split: isSplit })
+  }, [params, fixedScope, issue?.status, redundantGroup, setScreenParams, isSplit])
+
+  const scopeLabel = independent ? t('shell.overview.independent')
+    : scope ? `${scope.directory.label} ${scope.group?.label ?? t('shell.scope.unlinked')}` : fixedScope
+  const title = fixedScope ? `${scopeLabel} · ${t('shell.overview.title')}` : t('shell.overview.title')
+  if (issue) return (
+    <Screen topbar className={`conversation-overview${isSplit ? ' is-split' : ''}`} dataView="conversation-overview" icon="activity" title={title}>
+      <ConversationScopeStatus issue={issue} onClear={() => fixedScope
+        ? openTarget({ kind: 'overview' }, { split: isSplit })
+        : setScreenParams({ scope: undefined }, { split: isSplit })} />
+    </Screen>
+  )
+
+  // A fixed scope is a different working set even when the host reuses the same overview tab.
+  return <OverviewContent key={fixedScope} isSplit={isSplit} title={title} fixedScope={fixedScope} params={params} filters={filters} grouping={grouping} />
+}
+
+function OverviewContent({ isSplit, title, fixedScope, params: overviewParams, filters: routeFilters, grouping }: {
+  isSplit: boolean
+  title: string
+  fixedScope?: string
+  params?: Record<string, string>
+  filters: OverviewFilterState
+  grouping: ReturnType<typeof useConversationGrouping<OverviewGroupBy>>
+}): ReactNode {
   const { locale, t } = useWebLocale()
   const externalStore = useHelmxExternalStore()
   const { openTarget, openRightConversation, setScreenParams, pushNotice } = useStoreActions()
@@ -327,18 +391,15 @@ export function ConversationOverview({ isSplit = false }: ConversationOverviewPr
   const plugins = usePlugins()
   const groupedUi = useGroupedUi()
   const { profiles, assetsLoaded } = useProfilesSlice()
-  const { primaryTarget, rightTarget } = useLocationTargets()
   const { sseConnected } = useAuthConnection()
   const [markingAllRead, setMarkingAllRead] = useState(false)
-  const [markingSelectedRead, setMarkingSelectedRead] = useState(false)
   const [expandedCardIdList, setExpandedCardIdList] = usePersistedState<number[]>(isSplit ? 'overview-split-expanded-cards' : 'overview-expanded-cards', EMPTY_EXPANDED_IDS, { tier: 'session', parse: parsePositiveIntArray })
   const expandedCardIds = useMemo<ReadonlySet<number>>(() => (expandedCardIdList.length === 0 ? EMPTY_EXPANDED_ID_SET : new Set(expandedCardIdList)), [expandedCardIdList])
   const sectionIdPrefix = useId()
 
-  const routeTarget = isSplit ? rightTarget : primaryTarget
-  const overviewParams = routeTarget?.kind === 'overview' ? routeTarget.params : undefined
-  const { bucket: bucketFilter, profileId: profileFilter, nodeId: nodeFilter, project: projectFilter, source: sourceFilter, query: routeQueryFilter, groupBy: requestedGroupBy } = useMemo(() => parseOverviewFilterParams(overviewParams), [overviewParams])
-  const { directories, groupingDirectory, groupBy, scope, scopeIssue, independent, includeRoot } = useConversationGrouping(requestedGroupBy, overviewParams?.scope)
+  const { bucket: bucketFilter, profileId: profileFilter, nodeId: nodeFilter, project: projectFilter, source: sourceFilter, query: routeQueryFilter } = routeFilters
+  const { directories, groupingDirectory, groupBy, scope, independent, includeRoot } = grouping
+  const groupDirectories = fixedScope ? directories.filter(d => !independent && d !== scope?.directory) : directories
   const [searchDraft, setSearchDraft] = useState(routeQueryFilter)
   const searchTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const prevRouteQueryRef = useRef(routeQueryFilter)
@@ -397,14 +458,8 @@ export function ConversationOverview({ isSplit = false }: ConversationOverviewPr
   const clearAllFilters = useCallback(() => {
     clearSearchTimer()
     setSearchDraft('')
-    applyFilterParam({ bucket: undefined, profile: undefined, node: undefined, project: undefined, scope: undefined, source: undefined, q: undefined })
-  }, [applyFilterParam, clearSearchTimer])
-
-  useEffect(() => {
-    const repair = overviewFilterParamsRepair(overviewParams)
-    if (scopeIssue?.status === 'invalid') setScreenParams({ ...repair, scope: undefined }, { split: isSplit })
-    else if (repair) setScreenParams(repair, { split: isSplit })
-  }, [overviewParams, isSplit, setScreenParams, scopeIssue?.status])
+    applyFilterParam({ bucket: undefined, profile: undefined, node: undefined, project: undefined, source: undefined, q: undefined, scope: fixedScope })
+  }, [applyFilterParam, clearSearchTimer, fixedScope])
 
   const cards = useMemo(() => buildOverviewCards({ conversations, background, profiles, plugins, viewedConversationIds, t, includeRoot }),
     [conversations, background, profiles, plugins, viewedConversationIds, t, includeRoot])
@@ -425,7 +480,7 @@ export function ConversationOverview({ isSplit = false }: ConversationOverviewPr
   }), [profileFilter, nodeFilter, projectFilter, sourceFilter, searchDraft, directories])
   const searchPending = searchDraft.trim() !== routeQueryFilter.trim()
   const archivePage = useArchivedOverview({
-    conversations, background, profiles, plugins, filters, includeRoot, enabled: isArchivedView && !scopeIssue && !searchPending,
+    conversations, background, profiles, plugins, filters, includeRoot, enabled: isArchivedView && !searchPending,
   })
   const visibleCards = useMemo(
     () => isArchivedView ? archivePage.cards : filterOverviewCards(cards, { ...filters, bucket: bucketFilter }),
@@ -436,31 +491,29 @@ export function ConversationOverview({ isSplit = false }: ConversationOverviewPr
   const humanVisibleCards = useMemo(() => (splitAuto ? visibleCards.filter((c) => !c.automated) : visibleCards), [visibleCards, splitAuto])
 
   const showSectionHeaders = groupBy !== scope?.directory.key && overviewShouldShowSectionHeaders({ bucket: bucketFilter, profileId: profileFilter, nodeId: nodeFilter, project: projectFilter, groupBy })
-  const archiveGroups = useMemo(() => isArchivedView && showSectionHeaders
-    ? groupOverviewCards(archivePage.matching, groupBy, t, groupingDirectory) : [],
-  [isArchivedView, showSectionHeaders, archivePage.matching, groupBy, t, groupingDirectory])
-  const cardGroups = useMemo(() => {
-    if (!showSectionHeaders) return []
-    if (!isArchivedView) return groupOverviewCards(humanVisibleCards, groupBy, t, groupingDirectory).map(g => ({ ...g, count: g.cards.length }))
-    const loaded = new Map(humanVisibleCards.map(card => [card.root.id, card]))
-    return archiveGroups.map(group => ({
-      ...group, count: group.cards.length,
-      cards: group.cards.map(({ root }) => loaded.get(root.id)).filter(card => card !== undefined),
-    }))
-  }, [showSectionHeaders, isArchivedView, humanVisibleCards, groupBy, t, groupingDirectory, archiveGroups])
-  const { activeCollapsedKeys, toggleGroupCollapsed } = useCollapsibleGroups(searchDraft, { persistKey: isSplit ? 'overview-split-collapsed-groups' : 'overview-collapsed-groups', tier: 'local' })
-
-  // Selection and menus use every expanded card, independently of the mounted window.
+  const groupingDay = useGroupingDay(groupBy === 'date')
+  const { activeCollapsedKeys, toggleGroupCollapsed } = useCollapsibleGroups(searchDraft, { persistKey: isSplit ? 'overview-split-collapsed-groups' : 'overview-collapsed-groups', scopeKey: fixedScope, tier: 'local' })
   const sections = useMemo(() => {
-    const list: OverviewSection[] = showSectionHeaders
-      ? cardGroups.map(group => ({ key: group.key, group, items: group.cards, collapsed: activeCollapsedKeys.has(group.key) }))
-      : humanVisibleCards.length > 0 ? [{ key: 'flat', items: humanVisibleCards }] : []
+    const list: OverviewSection[] = []
+    if (!showSectionHeaders) {
+      if (isArchivedView || humanVisibleCards.length) list.push({ key: 'flat', items: humanVisibleCards, rows: isArchivedView ? archivePage.matching : humanVisibleCards })
+    } else if (isArchivedView) {
+      const loaded = new Map(humanVisibleCards.map(card => [card.root.id, card]))
+      for (const group of groupOverviewCards(archivePage.matching, groupBy, t, groupingDirectory, groupingDay)) {
+        const items = group.cards.map(({ root }) => loaded.get(root.id)).filter(card => card !== undefined)
+        list.push({ key: group.key, group, items, rows: group.cards, collapsed: activeCollapsedKeys.has(group.key) })
+      }
+    } else {
+      for (const group of groupOverviewCards(humanVisibleCards, groupBy, t, groupingDirectory, groupingDay)) {
+        list.push({ key: group.key, group, items: group.cards, rows: group.cards, collapsed: activeCollapsedKeys.has(group.key) })
+      }
+    }
     if (partitionAutomatedCards.length > 0) {
       const key = 'partition:automated'
-      list.push({ key, items: partitionAutomatedCards, collapsed: activeCollapsedKeys.has(key) })
+      list.push({ key, items: partitionAutomatedCards, rows: partitionAutomatedCards, collapsed: activeCollapsedKeys.has(key) })
     }
     return list
-  }, [showSectionHeaders, cardGroups, humanVisibleCards, partitionAutomatedCards, activeCollapsedKeys])
+  }, [showSectionHeaders, isArchivedView, humanVisibleCards, archivePage.matching, groupBy, t, groupingDirectory, groupingDay, partitionAutomatedCards, activeCollapsedKeys])
   const renderedCards = useMemo(() => sections.flatMap(section => section.collapsed ? [] : section.items), [sections])
 
   const dataReady = (conversations.length > 0 || (assetsLoaded && sseConnected)) &&
@@ -474,8 +527,8 @@ export function ConversationOverview({ isSplit = false }: ConversationOverviewPr
   const automatedNeedsAttentionCount = useMemo(() => cards.filter((c) => c.automated && c.bucket === 'needs_attention').length, [cards])
   const sourcePoolTotal = isArchivedView ? archivePage.roots.length : sourceFilter === 'human' ? cards.length - automatedCount : sourceFilter === 'automated' ? automatedCount : cards.length
   const activeFilters = useMemo(
-    () => buildOverviewActiveFilters({ scope, independent, project: projectFilter, profileId: profileFilter, nodeId: nodeFilter, source: sourceFilter, archivedView: isArchivedView, profileOptions, t }),
-    [scope, independent, projectFilter, profileFilter, nodeFilter, sourceFilter, isArchivedView, profileOptions, t],
+    () => buildOverviewActiveFilters({ ...(!fixedScope && { scope, independent }), project: projectFilter, profileId: profileFilter, nodeId: nodeFilter, source: sourceFilter, archivedView: isArchivedView, profileOptions, t }),
+    [fixedScope, scope, independent, projectFilter, profileFilter, nodeFilter, sourceFilter, isArchivedView, profileOptions, t],
   )
   const anySubFilterActive = activeFilters.length > 0 || searchDraft.trim() !== ''
   const anyFilterActive = bucketFilter !== 'all' || anySubFilterActive
@@ -496,15 +549,10 @@ export function ConversationOverview({ isSplit = false }: ConversationOverviewPr
   const bucketCounts = useMemo(() => ({ ...overviewBucketCounts(cards, filters), archived: archivePage.matching.length }), [cards, filters, archivePage.matching])
   const unreadVisibleCards = useMemo(() => visibleCards.filter((c) => c.bucket === 'unread_done' && c.root.unread), [visibleCards])
   const renderedRoots = useMemo(() => renderedCards.map((c) => c.root), [renderedCards])
-  // Select all covers every matching root across pages, excluding collapsed sections just as in the active view.
-  const batchRoots = useMemo(() => {
-    if (!isArchivedView) return renderedRoots
-    const rows = showSectionHeaders ? archiveGroups.flatMap(g => activeCollapsedKeys.has(g.key) ? [] : g.cards) : archivePage.matching
-    return rows.map(row => row.root)
-  }, [isArchivedView, renderedRoots, showSectionHeaders, archiveGroups, activeCollapsedKeys, archivePage.matching])
-  const batch = useBulkArchive({ renderedRoots: batchRoots, targetArchived: !isArchivedView, pushNotice, t })
-  useEffect(() => { if (scopeIssue && batch.batchMode) batch.exitBatchMode() }, [scopeIssue, batch.batchMode, batch.exitBatchMode])
-  const selectedUnreadRoots = useMemo(() => batchRoots.filter((r) => batch.selectedIds.has(r.id) && r.unread), [batchRoots, batch.selectedIds])
+  const batchRoots = useMemo(() => isArchivedView
+    ? sections.flatMap(section => section.collapsed ? [] : section.rows.map(row => row.root))
+    : renderedRoots, [isArchivedView, sections, renderedRoots])
+  const batch = useOverviewBatch(batchRoots, isArchivedView)
 
   const toggleCardExpanded = useCallback((id: number) => setExpandedCardIdList((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id])), [setExpandedCardIdList])
   const openConversation = useCallback((id: number) => openTarget({ kind: 'conversation', conversationId: id }, isSplit ? { split: true } : undefined), [openTarget, isSplit])
@@ -529,16 +577,6 @@ export function ConversationOverview({ isSplit = false }: ConversationOverviewPr
       if (outcome.attempted > 0) pushNotice(markReadBatchNotice(outcome, t))
     } finally { setMarkingAllRead(false) }
   }, [markingAllRead, unreadVisibleCards, pushNotice, t])
-  const handleMarkSelectedRead = useCallback(async () => {
-    if (markingSelectedRead || selectedUnreadRoots.length === 0) return
-    setMarkingSelectedRead(true)
-    try {
-      const outcome = await markConversationsRead(selectedUnreadRoots)
-      if (outcome.attempted > 0) pushNotice(markReadBatchNotice(outcome, t))
-      if (outcome.rejected === 0) batch.exitBatchMode()
-    } finally { setMarkingSelectedRead(false) }
-  }, [markingSelectedRead, selectedUnreadRoots, pushNotice, t, batch])
-
   const lastCreatedProfileId = useLastCreatedProfileId()
   const newTopicCandidates = useMemo(() => buildNewTopicCandidates({ profiles, conversations, plugins, sidebarItems: groupedUi.sidebarItems, locale }, lastCreatedProfileId), [profiles, conversations, plugins, groupedUi.sidebarItems, locale, lastCreatedProfileId])
 
@@ -583,7 +621,7 @@ export function ConversationOverview({ isSplit = false }: ConversationOverviewPr
   const showProfileFilter = filterAvailability.profile || profileFilter !== ''
   const showNodeFilter = filterAvailability.node || nodeFilter !== ''
   const showSourceFilter = !isArchivedView && (filterAvailability.source || sourceFilter !== 'human')
-  const showFilterEntry = directories.length > 0 || showProjectFilter || showProfileFilter || showNodeFilter || showSourceFilter
+  const showFilterEntry = (!fixedScope && directories.length > 0) || showProjectFilter || showProfileFilter || showNodeFilter || showSourceFilter
 
   const markAllReadButton = unreadVisibleCards.length > 0 && !batch.batchMode ? (
     <Button variant="secondary" size="xs" icon="check" pending={markingAllRead} className="overview-mark-all-read-btn" onClick={() => void handleMarkAllRead()}>
@@ -605,6 +643,17 @@ export function ConversationOverview({ isSplit = false }: ConversationOverviewPr
     )
     if (!first || key === 'flat') return grid
     const automation = group === undefined
+    const label = group?.label ?? t('shell.overview.automationPartition')
+    const groupIds = batch.batchMode && !section.collapsed ? section.rows.map(row => row.root.id).filter(id => batch.selectable.has(id)) : []
+    const allSelected = groupIds.length > 0 && groupIds.every(id => batch.selectedIds.has(id))
+    const groupCheck = groupIds.length > 0 && (
+      <IconButton
+        size="xs" className="overview-group-batch-check" disabled={batch.busy}
+        icon={<HelmxIcon name={allSelected ? 'check-square' : 'square'} size={12} />}
+        aria-label={t(allSelected ? 'shell.sidebar.deselectGroup' : 'shell.sidebar.selectGroup', { label })}
+        aria-pressed={allSelected} onClick={() => batch.setRangeSelected(groupIds, !allSelected)}
+      />
+    )
     const className = automation ? 'overview-automation-partition' : `overview-section-${group.kind}${group.bucket ? ` overview-section-${group.bucket}` : ''}`
     return (
       <ScreenSection
@@ -619,18 +668,19 @@ export function ConversationOverview({ isSplit = false }: ConversationOverviewPr
           automation ? <HelmxIcon name="cpu" size={12} className="overview-section-icon" />
           : group.kind === 'bucket' && group.bucket && group.bucket !== 'archived'
             ? <StatusLight tone={SECTION_BUCKET_TONE[group.bucket]} size="sm" decorative />
+          : group.kind === 'date' ? <HelmxIcon name="clock" size={12} className="overview-section-icon" />
           : group.kind === 'profile' ? <HelmxIcon name="bot" size={12} className="overview-section-icon" />
           : group.kind === 'linked' ? <HelmxIcon name={groupingDirectory?.icon ?? 'layers'} size={12} className="overview-section-icon" />
           : group.kind === 'project' ? <HelmxIcon name="folder" size={12} className="overview-section-icon" />
           : group.kind === 'node' ? <HelmxIcon name={group.nodeId === 'local' ? 'laptop' : 'server'} size={12} className="overview-section-icon" />
           : undefined
         }
-        title={group?.label ?? t('shell.overview.automationPartition')}
+        title={label}
         titleClassName={group?.kind === 'node' && group.nodeId !== 'local' ? 'mono' : undefined}
-        count={group?.count ?? section.items.length}
-        titleExtra={automation ? (
+        count={section.rows.length}
+        titleExtra={batch.batchMode ? groupCheck : automation ? (
           <>
-            {showSectionHeaders && markAllReadButton && !cardGroups.some(g => g.bucket === 'unread_done') && markAllReadButton}
+            {showSectionHeaders && markAllReadButton && !sections.some(s => s.group?.bucket === 'unread_done') && markAllReadButton}
             <Button variant="inline" size="xs" className="overview-automation-view-all" onClick={() => applyFilterParam({ source: 'automated' })}>
               {t('shell.overview.viewAllAutomated')}
             </Button>
@@ -642,12 +692,6 @@ export function ConversationOverview({ isSplit = false }: ConversationOverviewPr
     )
   }
 
-  if (scopeIssue) return (
-    <Screen topbar className={`conversation-overview${isSplit ? ' is-split' : ''}`} dataView="conversation-overview" icon="activity" title={t('shell.overview.title')}>
-      <ConversationScopeStatus issue={scopeIssue} onClear={() => applyFilterParam({ scope: undefined })} />
-    </Screen>
-  )
-
   return (
     <ConversationRowMenuHost roots={renderedRoots} isSplit={isSplit}>
     <Screen
@@ -656,13 +700,13 @@ export function ConversationOverview({ isSplit = false }: ConversationOverviewPr
       className={`conversation-overview${isSplit ? ' is-split' : ''}`}
       dataView="conversation-overview"
       icon="activity"
-      title={t('shell.overview.title')}
+      title={title}
       subtitle={<span className="tabular-nums">{statsSubtitle}</span>}
       actions={!scope?.group?.archived && <NewTopicButton variant="toolbar" scope={scope} className={scope?.group ? 'overview-scoped-newtopic-btn' : 'overview-newtopic-btn'} candidates={newTopicCandidates} profiles={profiles} panel={isSplit ? 'split' : 'primary'} />}
       toolbar={
         <ScreenToolbar
           className="overview-toolbar"
-          label={t('shell.overview.title')}
+          label={title}
           actions={
             <div className="overview-toolbar-entries" data-search-open={searchOpen ? 'true' : undefined}>
               {showFilterEntry && (
@@ -684,7 +728,7 @@ export function ConversationOverview({ isSplit = false }: ConversationOverviewPr
                     <PopoverContent className="overview-filter-popover" align="end" sideOffset={4} aria-label={t('shell.overview.advancedFilters')}>
                       <PopoverHeader title={t('shell.overview.advancedFilters')} divider />
                       <div className="overview-filter-fields">
-                        {directories.map((directory) => (
+                        {!fixedScope && directories.map((directory) => (
                           <Select
                             key={directory.key} size="sm" searchable className="overview-filter-select" aria-label={directory.label}
                             value={scope?.directory === directory ? conversationScopeKey(directory, scope.group?.id) : ''}
@@ -747,7 +791,7 @@ export function ConversationOverview({ isSplit = false }: ConversationOverviewPr
                 <DropdownMenuPortal>
                   <DropdownMenuContent className="pane-more-popover" align="end" sideOffset={4}>
                     <DropdownMenuLabel>{t('shell.overview.groupByLabel')}</DropdownMenuLabel>
-                    {conversationGroupOptions(directories, t).map((opt) => (
+                    {conversationGroupOptions(groupDirectories, t).map((opt) => (
                       <DropdownMenuItem
                         key={opt.value}
                         icon={opt.icon}
@@ -760,7 +804,7 @@ export function ConversationOverview({ isSplit = false }: ConversationOverviewPr
                       </DropdownMenuItem>
                     ))}
                     <DropdownMenuSeparator />
-                    <DropdownMenuItem icon="check-square" checked={batch.batchMode} aria-checked={batch.batchMode} data-overview-action="batch" onSelect={() => batch.toggleBatchMode()}>
+                    <DropdownMenuItem icon="check-square" checked={batch.batchMode} aria-checked={batch.batchMode} data-overview-action="batch" disabled={batch.busy} onSelect={() => batch.toggleBatchMode()}>
                       {batchModeToggleLabel(batch.batchMode, t)}
                     </DropdownMenuItem>
                   </DropdownMenuContent>
@@ -834,14 +878,20 @@ export function ConversationOverview({ isSplit = false }: ConversationOverviewPr
     >
       {batch.batchMode && (
         <div className="overview-batch-bar-wrap">
-          <ConversationBatchBar className="overview-batch-bar" batch={batch} restore={isArchivedView} />
-          {selectedUnreadRoots.length > 0 && (
-            <div className="overview-batch-extra">
-              <Button variant="secondary" size="sm" icon="check" pending={markingSelectedRead} className="overview-batch-mark-read-btn" onClick={() => void handleMarkSelectedRead()}>
-                {t('shell.overview.markSelectedRead', { count: selectedUnreadRoots.length })}
-              </Button>
-            </div>
-          )}
+          <ConversationBatchBar className="overview-batch-bar" batch={batch} restore={isArchivedView} busy={!!batch.patching} extraActions={
+            <>
+              {batch.pinTargets.length > 0 && (
+                <Button size="sm" icon={batch.pin ? 'pin' : 'pin-off'} disabled={batch.busy} pending={batch.patching === 'pin'} onClick={() => void batch.patch('pin')}>
+                  {t(batch.pin ? 'shell.sidebar.batchPin' : 'shell.sidebar.batchUnpin', { count: batch.pinTargets.length })}
+                </Button>
+              )}
+              {batch.unread.length > 0 && (
+                <Button size="sm" icon="check" className="overview-batch-mark-read-btn" disabled={batch.busy} pending={batch.patching === 'read'} onClick={() => void batch.patch('read')}>
+                  {t('shell.overview.markSelectedRead', { count: batch.unread.length })}
+                </Button>
+              )}
+            </>
+          } />
         </div>
       )}
 
@@ -853,7 +903,7 @@ export function ConversationOverview({ isSplit = false }: ConversationOverviewPr
       ) : isArchivedView && archivePage.hasMore && !visibleCards.length ? null : visibleCards.length === 0 ? (
         <TriageCardGrid className="overview-grid" keyboardNav={false}>
           {!isArchivedView && !anyFilterActive && sourcePoolTotal === 0 ? (
-            <div className="overview-empty">{t('shell.overview.emptySystem')}</div>
+            <EmptyState compact className="overview-empty" title={t(fixedScope ? 'shell.overview.emptyScope' : 'shell.overview.emptySystem')} />
           ) : (
             <div className="overview-empty">
               <span>{t(isArchivedView && archivePage.roots.length === 0 ? 'shell.overview.emptyArchived' : 'shell.overview.emptyFiltered')}</span>
