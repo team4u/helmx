@@ -360,6 +360,21 @@ test('ModelPickerControl keyboard & ARIA: combobox, Home/End, level cycling, mod
     await actKey(popover, 'Home')
     assert.equal(searchInput.getAttribute('aria-activedescendant'), options[0]!.id)
 
+    // Keyboard navigation can move the list underneath a stationary pointer.
+    const pointer = (index: number, type: string, x: number) => actRender(() => {
+      options[index]!.dispatchEvent(new MouseEvent(type, { bubbles: true, clientX: x, clientY: 12 }))
+    })
+    await actKey(searchInput, 'ArrowRight')
+    await pointer(1, 'mouseover', 20)
+    await pointer(1, 'mousemove', 20)
+    assert.equal(searchInput.getAttribute('aria-activedescendant'), options[0]!.id)
+    assert.equal(options[0]!.querySelector('[data-kbd-active="true"]')?.textContent, 'off')
+    await pointer(0, 'mousemove', 21)
+    assert.ok(options[0]!.querySelector('[data-kbd-active="true"]') === null)
+    await pointer(1, 'mouseover', 22)
+    assert.equal(searchInput.getAttribute('aria-activedescendant'), options[1]!.id)
+    await actKey(popover, 'Home')
+
     for (const [k, exp] of [['ArrowRight', 'off'], ['ArrowRight', 'low'], ['ArrowLeft', 'off'], ['ArrowLeft', 'high']] as const) {
       await actKey(searchInput, k)
       assert.equal(options[0]!.querySelector('[data-kbd-active="true"]')?.textContent, exp)

@@ -1,21 +1,30 @@
-import { useCallback, type ComponentPropsWithoutRef, type ForwardedRef } from 'react'
-import { assignRef } from '../has-renderable.js'
+import { type ComponentPropsWithoutRef, type ForwardedRef } from 'react'
+import { useMergedRef } from '../has-renderable.js'
 import { useArrowItemNavigation, type UseArrowItemNavigationOptions } from './roving-nav.js'
 
-type DivHandlers = Pick<ComponentPropsWithoutRef<'div'>, 'onKeyDown' | 'onFocusCapture'>
+export interface RovingListProps extends ComponentPropsWithoutRef<'div'> {
+  keyboardNav?: boolean
+  itemSelector?: string
+  rowSelector?: string
+  rowActionSelector?: string
+}
 
 export function useRovingListProps(
   ref: ForwardedRef<HTMLDivElement>,
-  { onKeyDown, onFocusCapture }: DivHandlers,
-  options: Omit<UseArrowItemNavigationOptions, 'roving'>,
-): DivHandlers & { ref: ForwardedRef<HTMLDivElement> } {
-  const nav = useArrowItemNavigation({ ...options, roving: true })
-  const attach = useCallback((node: HTMLDivElement | null) => {
-    nav.containerRef.current = node
-    assignRef(ref, node)
-  }, [nav.containerRef, ref])
+  props: RovingListProps,
+  defaults: Required<Pick<UseArrowItemNavigationOptions, 'orientation' | 'itemSelector' | 'rowSelector' | 'rowActionSelector'>>,
+) {
+  const {
+    keyboardNav = true, itemSelector = defaults.itemSelector, rowSelector = defaults.rowSelector,
+    rowActionSelector = defaults.rowActionSelector, onKeyDown, onFocusCapture, ...rest
+  } = props
+  const nav = useArrowItemNavigation({
+    itemSelector, rowSelector, rowActionSelector, orientation: defaults.orientation, enabled: keyboardNav, roving: true,
+  })
+  const attach = useMergedRef(nav.containerRef, ref)
 
   return {
+    ...rest,
     ref: attach,
     onKeyDown: (event) => {
       onKeyDown?.(event)
@@ -25,5 +34,5 @@ export function useRovingListProps(
       onFocusCapture?.(event)
       nav.onFocusCapture(event)
     },
-  }
+  } satisfies React.ComponentPropsWithRef<'div'>
 }

@@ -53,10 +53,8 @@ export function ModelPickerControl(props: ModelPickerControlProps) {
     return { modelsById: byId, modelLevelsById: levelsById }
   }, [models])
 
-  const triggerModel = state.hasStagedNextTurn ? (state.stagedNextTurnModel ?? resolvedEffectiveModel) : resolvedEffectiveModel
-  const triggerThinkingInput = state.hasStagedNextTurn
-    ? (state.stagedNextTurnThinking ?? (state.stagedNextTurnModel !== undefined ? '' : activeThinkingLevel))
-    : activeThinkingLevel
+  const triggerModel = state.stagedNextTurnModel ?? resolvedEffectiveModel
+  const triggerThinkingInput = state.stagedNextTurnThinking ?? (state.stagedNextTurnModel !== undefined ? '' : activeThinkingLevel)
   const canRefresh = host.refreshModels !== undefined
   const isPresetScope = presetScopeMode !== undefined
   const isHeaderNextTurnMode = isPresetScope ? presetScopeMode.scope === 'nextTurn' : state.activeNextTurnTab
@@ -68,9 +66,7 @@ export function ModelPickerControl(props: ModelPickerControlProps) {
   const listEffectiveModel = isNextTurnOnly
     ? (state.stagedNextTurnModel ?? effectiveTierRef ?? resolvedEffectiveModel)
     : (effectiveTierRef ?? resolvedEffectiveModel)
-  const listActiveThinkingLevel = isNextTurnOnly
-    ? (state.stagedNextTurnThinking ?? (state.stagedNextTurnModel !== undefined ? '' : activeThinkingLevel))
-    : activeThinkingLevel
+  const listActiveThinkingLevel = isNextTurnOnly ? triggerThinkingInput : activeThinkingLevel
 
   const isFieldVariant = variant === 'field'
   const hasRuntimeOverride = !isFieldVariant && runtimeOverride && !state.hasStagedNextTurn
@@ -184,6 +180,9 @@ export function ModelPickerControl(props: ModelPickerControlProps) {
   const showThinkingHint = !isFieldVariant && !isHeaderNextTurnMode && showThinkingLevels &&
     state.filtered.filteredModels.some((model) => model.thinkingLevels?.some((level) => level !== 'off'))
 
+  const selectRow = (id: string, level: string | null = null) => (event: ReactMouseEvent<HTMLButtonElement>) => {
+    state.applySelection(id, level, event.shiftKey && nextTurnMode !== undefined && !isPresetScope)
+  }
   const rowProps = (idx: number, isCurrent: boolean, isAgentTurn: boolean) => ({
     id: optionIdFor(idx),
     role: 'option' as const,
@@ -369,7 +368,7 @@ export function ModelPickerControl(props: ModelPickerControlProps) {
                           type="button" tabIndex={-1} className="composer-model-row-main" disabled={disabled}
                           title={formatModelPickerCopy(copy.tierRowTitle, { tier: tierRef, model: target.title })}
                           aria-current={isCurrent ? 'true' : undefined}
-                          onClick={(e) => state.applySelection(tierRef, null, e.shiftKey && nextTurnMode !== undefined && !isPresetScope)}
+                          onClick={selectRow(tierRef)}
                         >
                           <span className="composer-model-row-name-line">
                             <HelmxIcon name="layers" size={12} className="composer-model-tier-icon" />
@@ -401,7 +400,7 @@ export function ModelPickerControl(props: ModelPickerControlProps) {
                       type="button" tabIndex={-1} className="composer-model-row-main" disabled={disabled}
                       title={formatModelPickerCopy(copy.rowDefaultTitle, { model: title })}
                       aria-current={isCurrent ? 'true' : undefined}
-                      onClick={(e) => state.applySelection(model.id, null, e.shiftKey && nextTurnMode !== undefined && !isPresetScope)}
+                      onClick={selectRow(model.id)}
                     >
                       <span className="composer-model-row-name-line">
                         <span className="mono composer-model-row-name">{display.name}</span>
@@ -420,7 +419,7 @@ export function ModelPickerControl(props: ModelPickerControlProps) {
                               data-kbd-active={isKbdActive ? 'true' : undefined}
                               aria-pressed={isCurrent && level === activeRowLevel ? 'true' : undefined}
                               title={formatModelPickerCopy(copy.levelChipTitle, { model: title, level })}
-                              onClick={(e) => state.applySelection(model.id, level, e.shiftKey && nextTurnMode !== undefined && !isPresetScope)}
+                              onClick={selectRow(model.id, level)}
                             >
                               {level}
                             </button>

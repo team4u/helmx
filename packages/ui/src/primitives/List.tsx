@@ -44,15 +44,14 @@ const LIST_ROW_TONE_CLASS: Record<ListRowTone, string | undefined> = {
 }
 
 export const List = React.forwardRef<HTMLDivElement, ListProps>(function List(
-  { density = 'default', label, keyboardNav = true, 'aria-label': ariaLabel, role = 'list', className, onKeyDown, onFocusCapture, children, ...rest },
+  { density = 'default', label, 'aria-label': ariaLabel, role = 'list', className, ...props },
   ref,
 ) {
-  const navProps = useRovingListProps(ref, { onKeyDown, onFocusCapture }, {
+  const navProps = useRovingListProps(ref, props, {
     itemSelector: '.helmx-list-row-trigger',
     rowSelector: '.helmx-list-row',
     rowActionSelector: LIST_ROW_ACTION_SELECTOR,
     orientation: 'vertical',
-    enabled: keyboardNav,
   })
   return (
     <div
@@ -60,10 +59,7 @@ export const List = React.forwardRef<HTMLDivElement, ListProps>(function List(
       role={role}
       aria-label={ariaLabel ?? label}
       className={joinClass('helmx-list', density === 'compact' ? 'helmx-list-compact' : undefined, className)}
-      {...rest}
-    >
-      {children}
-    </div>
+    />
   )
 })
 

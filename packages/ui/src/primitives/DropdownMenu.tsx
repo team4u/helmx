@@ -1,10 +1,8 @@
 import * as React from 'react'
 import * as DropdownMenuPrimitive from '@radix-ui/react-dropdown-menu'
 import { HelmxIcon } from '../icons.js'
-import { useOverlayChildStyle } from './primitive-helpers.js'
+import { usePopperProps } from './primitive-helpers.js'
 import { useFloatingPortalContainer } from './floating-portal-container.js'
-import { useWindowCollisionPadding } from './window-viewport.js'
-import { useUiScopeId } from '../ui-scope-context.js'
 import { joinClass } from '../join-class.js'
 import { hasRenderable } from '../has-renderable.js'
 
@@ -30,20 +28,9 @@ export interface DropdownMenuContentProps extends React.ComponentPropsWithoutRef
 }
 
 export const DropdownMenuContent = React.forwardRef<React.ComponentRef<typeof DropdownMenuPrimitive.Content>, DropdownMenuContentProps>(
-  ({ className = '', sideOffset = 4, align = 'end', portalled = false, inline = false, children, style, collisionPadding, ...props }, ref) => {
+  ({ sideOffset = 4, align = 'end', portalled = false, inline = false, ...props }, ref) => {
     const content = (
-      <DropdownMenuPrimitive.Content
-        ref={ref}
-        sideOffset={sideOffset}
-        align={align}
-        data-plugin-id={useUiScopeId()}
-        className={joinClass('helmx-dropdown-content', className)}
-        style={useOverlayChildStyle(style)}
-        collisionPadding={useWindowCollisionPadding(collisionPadding)}
-        {...props}
-      >
-        {children}
-      </DropdownMenuPrimitive.Content>
+      <DropdownMenuPrimitive.Content ref={ref} sideOffset={sideOffset} align={align} {...usePopperProps('helmx-dropdown-content', props)} />
     )
     return portalled ? <DropdownMenuPortal inline={inline}>{content}</DropdownMenuPortal> : content
   },

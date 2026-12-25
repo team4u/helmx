@@ -42,14 +42,10 @@ function renderIconNode(icon: string | React.ReactNode | undefined, pending: boo
   return typeof icon === 'string' ? <HelmxIcon name={icon} size={px} /> : icon
 }
 
-function renderButtonChildren(children: React.ReactNode): React.ReactNode {
-  if (children === undefined || children === null || typeof children === 'boolean') return null
+export function ControlLabel({ children, className }: { children: React.ReactNode; className: string }): React.ReactNode {
   const items = React.Children.toArray(children)
-  if (items.length === 0) return null
-  if (items.every((item) => typeof item === 'string' || typeof item === 'number')) {
-    return items.some((item) => String(item) !== '') ? <span className="btn-label">{children}</span> : null
-  }
-  return children
+  if (items.some((item) => typeof item !== 'string' && typeof item !== 'number')) return children
+  return items.some((item) => String(item) !== '') ? <span className={className}>{children}</span> : null
 }
 
 export const Button = React.forwardRef<HTMLButtonElement, ButtonProps>(function Button(
@@ -67,7 +63,7 @@ export const Button = React.forwardRef<HTMLButtonElement, ButtonProps>(function 
       aria-busy={pending ? true : ariaBusy}
     >
       {renderIconNode(icon, pending, variant === 'inline' && size === undefined ? 11 : ICON_PX[resolvedSize])}
-      {renderButtonChildren(children)}
+      <ControlLabel className="btn-label">{children}</ControlLabel>
     </button>
   )
 })

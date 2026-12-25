@@ -126,23 +126,19 @@ export const SelectCard = React.forwardRef<HTMLElement, SelectCardProps>(functio
 })
 
 export const CardGrid = React.forwardRef<HTMLDivElement, CardGridProps>(function CardGrid(
-  { minWidth = 'md', gap = 'md', className, children, keyboardNav = true, onKeyDown, onFocusCapture, ...rest },
+  { minWidth = 'md', gap = 'md', className, ...props },
   ref,
 ) {
-  const navProps = useRovingListProps(ref, { onKeyDown, onFocusCapture }, {
+  const navProps = useRovingListProps(ref, props, {
     itemSelector: '.helmx-select-card-trigger',
     rowSelector: '.helmx-select-card',
     rowActionSelector: SELECT_CARD_ACTION_SELECTOR,
     orientation: 'grid',
-    enabled: keyboardNav,
   })
   return (
     <div
       {...navProps}
       className={joinClass('helmx-card-grid', CARD_GRID_MIN_WIDTH_CLASS[minWidth], CARD_GRID_GAP_CLASS[gap], className)}
-      {...rest}
-    >
-      {children}
-    </div>
+    />
   )
 })

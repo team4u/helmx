@@ -2,9 +2,10 @@ import * as React from 'react'
 import { HelmxIcon } from '../icons.js'
 import { hasRenderable } from '../has-renderable.js'
 import { joinClass } from '../join-class.js'
-import { isSplitOpenKey } from './navigation-gestures.js'
+import { RowHeader } from './RowHeader.js'
+import { splitRowHeader, type DataAttributes, type RowHeaderProps } from './row-header-props.js'
 import { shouldTriggerSurfaceClick } from './primitive-helpers.js'
-import { useRovingListProps } from './use-roving-list-props.js'
+import { useRovingListProps, type RovingListProps } from './use-roving-list-props.js'
 import {
   WORKING_SET_ROW_ACTION_SELECTOR,
   WORKING_SET_ROW_SELECTOR,
@@ -12,7 +13,6 @@ import {
 } from './working-set-selectors.js'
 
 export type WorkingSetListVariant = 'list' | 'sections'
-type DataAttributes = { [key: `data-${string}`]: string | number | boolean | undefined }
 export type WorkingSetActionBarProps = React.ComponentPropsWithoutRef<'div'>
 
 export interface WorkingSetControlRowProps extends React.ComponentPropsWithoutRef<'div'> {
@@ -51,22 +51,15 @@ export interface WorkingSetSectionProps extends Omit<React.ComponentPropsWithout
   contentClassName?: string
 }
 
-export interface WorkingSetListProps extends React.ComponentPropsWithoutRef<'div'> {
+export interface WorkingSetListProps extends RovingListProps {
   variant?: WorkingSetListVariant
-  keyboardNav?: boolean
-  itemSelector?: string
-  rowSelector?: string
-  rowActionSelector?: string
 }
 
-export interface WorkingSetRowProps extends Omit<React.ComponentPropsWithoutRef<'div'>, 'title'> {
+export interface WorkingSetRowProps extends Omit<React.ComponentPropsWithoutRef<'div'>, 'title'>, RowHeaderProps {
   title?: React.ReactNode
   titleSlot?: React.ReactNode
   titleLeading?: React.ReactNode
   leading?: React.ReactNode
-  headLeading?: React.ReactNode
-  status?: React.ReactNode
-  actions?: React.ReactNode
   meta?: React.ReactNode
   metaTrailing?: React.ReactNode
   quiet?: boolean
@@ -75,17 +68,7 @@ export interface WorkingSetRowProps extends Omit<React.ComponentPropsWithoutRef<
   selected?: boolean
   located?: boolean
   renaming?: boolean
-  titleTitle?: string
   onActivate?: () => void
-  onSplitOpen?: () => void
-  headClassName?: string
-  triggerClassName?: string
-  triggerProps?: Omit<React.ComponentPropsWithoutRef<'button'>, 'type' | 'className' | 'children'> & DataAttributes
-  titleClassName?: string
-  headMetaClassName?: string
-  statusSlotClassName?: string
-  actionsClassName?: string
-  actionsProps?: Omit<React.ComponentPropsWithoutRef<'div'>, 'className' | 'children'> & DataAttributes
   metaClassName?: string
   metaTextClassName?: string
   metaTrailingClassName?: string
@@ -190,100 +173,39 @@ export const WorkingSetSection = React.forwardRef<HTMLElement, WorkingSetSection
 })
 
 export const WorkingSetList = React.forwardRef<HTMLDivElement, WorkingSetListProps>(function WorkingSetList(
-  {
-    variant = 'list',
-    keyboardNav = true,
-    itemSelector = WORKING_SET_ROW_TRIGGER_SELECTOR,
-    rowSelector = WORKING_SET_ROW_SELECTOR,
-    rowActionSelector = WORKING_SET_ROW_ACTION_SELECTOR,
-    className,
-    onKeyDown,
-    onFocusCapture,
-    children,
-    ...rest
-  },
-  ref,
+  { variant = 'list', className, ...props }, ref,
 ) {
-  const navProps = useRovingListProps(ref, { onKeyDown, onFocusCapture }, {
-    itemSelector,
-    rowSelector,
-    rowActionSelector,
+  const list = useRovingListProps(ref, props, {
+    itemSelector: WORKING_SET_ROW_TRIGGER_SELECTOR,
+    rowSelector: WORKING_SET_ROW_SELECTOR,
+    rowActionSelector: WORKING_SET_ROW_ACTION_SELECTOR,
     orientation: 'vertical',
-    enabled: keyboardNav,
   })
-  return (
-    <div
-      {...navProps}
-      className={joinClass('helmx-working-set-list', variant === 'sections' ? 'helmx-working-set-sections' : undefined, className)}
-      {...rest}
-    >
-      {children}
-    </div>
-  )
+  return <div {...list} className={joinClass('helmx-working-set-list', variant === 'sections' && 'helmx-working-set-sections', className)} />
 })
 
 export const WorkingSetRow = React.forwardRef<HTMLDivElement, WorkingSetRowProps>(function WorkingSetRow(
   {
+    titleSlot, titleLeading, leading, meta, metaTrailing, quiet = false, active = false, split = false,
+    selected = false, located = false, renaming = false, onActivate, className, onClick,
+    metaClassName, metaTextClassName, metaTrailingClassName,
     title,
-    titleSlot,
-    titleLeading,
-    leading,
-    headLeading,
-    status,
-    actions,
-    meta,
-    metaTrailing,
-    quiet = false,
-    active = false,
-    split = false,
-    selected = false,
-    located = false,
-    renaming = false,
-    titleTitle,
-    onActivate,
-    onSplitOpen,
-    className,
-    headClassName,
-    triggerClassName,
-    triggerProps,
-    titleClassName,
-    headMetaClassName,
-    statusSlotClassName,
-    actionsClassName,
-    actionsProps,
-    metaClassName,
-    metaTextClassName,
-    metaTrailingClassName,
-    onClick,
-    ...rest
+    ...rowProps
   },
   ref,
 ) {
-  const hasLeading = hasRenderable(leading)
-  const hasHeadLeading = hasRenderable(headLeading)
-  const hasStatus = hasRenderable(status)
-  const hasActions = hasRenderable(actions)
+  const { header, rest } = splitRowHeader(rowProps)
+  const { triggerProps } = header
   const hasMeta = hasRenderable(meta)
   const hasMetaTrailing = hasRenderable(metaTrailing)
-
-  const {
-    onClick: triggerOnClick,
-    onKeyDown: triggerOnKeyDown,
-    title: triggerPropTitle,
-    'aria-current': triggerAriaCurrent,
-    ...restTriggerProps
-  } = triggerProps ?? {}
-  const resolvedAriaCurrent =
-    triggerProps !== undefined && 'aria-current' in triggerProps ? triggerAriaCurrent : active ? ('page' as const) : undefined
-  const { onClick: actionsOnClick, ...restActionsProps } = actionsProps ?? {}
-
+  const canActivate = !renaming && triggerProps?.disabled !== true && onActivate !== undefined
   return (
     <div
       ref={ref}
       className={joinClass(
         'helmx-working-set-row',
         quiet ? 'helmx-working-set-row-quiet' : undefined,
-        hasLeading ? 'helmx-working-set-row-has-leading' : undefined,
+        hasRenderable(leading) ? 'helmx-working-set-row-has-leading' : undefined,
         active ? 'is-active' : undefined,
         split ? 'is-split' : undefined,
         selected ? 'is-selected' : undefined,
@@ -293,61 +215,29 @@ export const WorkingSetRow = React.forwardRef<HTMLDivElement, WorkingSetRowProps
       )}
       onClick={(e) => {
         onClick?.(e)
-        if (onActivate !== undefined && !renaming && triggerProps?.disabled !== true && shouldTriggerSurfaceClick(e)) onActivate()
+        if (canActivate && shouldTriggerSurfaceClick(e)) onActivate()
       }}
       {...rest}
     >
-      <div className={joinClass('helmx-working-set-row-head', headClassName)}>
-        {hasLeading ? leading : null}
-        {hasRenderable(titleSlot) ? (
-          titleSlot
-        ) : (
-          <button
-            type="button"
-            {...restTriggerProps}
-            className={joinClass('helmx-working-set-row-open', triggerClassName)}
-            title={triggerPropTitle ?? titleTitle}
-            aria-current={resolvedAriaCurrent}
-            onClick={(e) => {
-              triggerOnClick?.(e)
-              if (onActivate === undefined || e.defaultPrevented || renaming || triggerProps?.disabled === true) return
-              e.stopPropagation()
-              onActivate()
-            }}
-            onKeyDown={(e) => {
-              triggerOnKeyDown?.(e)
-              if (onSplitOpen === undefined || e.defaultPrevented || renaming || triggerProps?.disabled === true || !isSplitOpenKey(e)) return
-              e.preventDefault()
-              e.stopPropagation()
-              onSplitOpen()
-            }}
-          >
-            {titleLeading}
-            <span className={joinClass('helmx-working-set-row-title', titleClassName)}>{title}</span>
-          </button>
-        )}
-        {(hasHeadLeading || hasStatus || hasActions) ? (
-          <div
-            className={joinClass(
-              'helmx-working-set-row-head-meta',
-              !hasHeadLeading && !hasStatus && hasActions ? 'helmx-working-set-row-head-meta-actions-only' : undefined,
-              headMetaClassName,
-            )}
-          >
-            {headLeading}
-            {hasStatus ? <span className={joinClass('helmx-working-set-row-status-slot', statusSlotClassName)}>{status}</span> : null}
-            {hasActions ? (
-              <div
-                {...restActionsProps}
-                className={joinClass('helmx-working-set-row-actions', actionsClassName)}
-                onClick={(e) => { e.stopPropagation(); actionsOnClick?.(e) }}
-              >
-                {actions}
-              </div>
-            ) : null}
-          </div>
-        ) : null}
-      </div>
+      <RowHeader
+        {...header}
+        prefix="helmx-working-set-row"
+        beforeTrigger={leading}
+        titleSlot={titleSlot}
+        titleLeading={titleLeading}
+        title={title}
+        onSplitOpen={renaming ? undefined : header.onSplitOpen}
+        triggerProps={{
+          'aria-current': active ? 'page' : undefined,
+          ...triggerProps,
+          onClick: (event) => {
+            triggerProps?.onClick?.(event)
+            if (!canActivate || event.defaultPrevented) return
+            event.stopPropagation()
+            onActivate()
+          },
+        }}
+      />
       {(hasMeta || hasMetaTrailing) ? (
         <div className={joinClass('helmx-working-set-row-meta', metaClassName)}>
           {hasMeta ? <div className={joinClass('helmx-working-set-row-meta-text', metaTextClassName)}>{meta}</div> : null}

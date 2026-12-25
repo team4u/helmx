@@ -1,5 +1,5 @@
-import { useCallback, useContext, useRef, type AriaAttributes, type AriaRole, type CSSProperties, type KeyboardEvent, type ReactNode, type Ref } from 'react'
-import { assignRef } from '../has-renderable.js'
+import { useContext, useRef, type AriaAttributes, type AriaRole, type CSSProperties, type KeyboardEvent, type ReactNode, type Ref } from 'react'
+import { useMergedRef } from '../has-renderable.js'
 import { HelmxIcon } from '../icons.js'
 import { useUiTranslator } from '../ui-locale-context.js'
 import { uiCopy } from '../ui-copy.js'
@@ -58,10 +58,7 @@ export function SearchBox({
   const t = useUiTranslator()
   const inScreenToolbar = useContext(ScreenToolbarContext)
   const internalInputRef = useRef<HTMLInputElement | null>(null)
-  const assignInputRef = useCallback((node: HTMLInputElement | null) => {
-    internalInputRef.current = node
-    assignRef(inputRef, node)
-  }, [inputRef])
+  const assignInputRef = useMergedRef(internalInputRef, inputRef)
   const escapeClearEnabled = clearOnEscape ?? (variant === 'toolbar' || inScreenToolbar)
   const resolvedClearLabel = clearLabel ?? t(uiCopy.clear)
   const containerClass = mergeUniqueClasses(VARIANT_CLASS[variant], SURFACE_CLASS[surface], className, size === 'sm' ? 'search-box-sm' : undefined)

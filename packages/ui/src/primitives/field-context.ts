@@ -6,7 +6,7 @@
  * Kept in a standalone .ts module so .tsx component files only export React
  * components and TS types (Fast Refresh contract).
  */
-import { createContext, useContext, type AriaAttributes, type ComponentPropsWithoutRef } from 'react'
+import { createContext, useContext, useId, type AriaAttributes, type ComponentPropsWithoutRef } from 'react'
 
 export interface FieldContextValue {
   /** Generated or explicit control ID associated with <Field>'s <label htmlFor>. Undefined in htmlFor={false} group mode. */
@@ -84,5 +84,19 @@ export function useFieldControlProps(overrides: FieldControlOverrides): FieldCon
     required: overrides.required ?? (field?.required === true ? true : undefined),
     'aria-invalid': resolveAriaInvalid(overrides.invalid, overrides['aria-invalid'], field?.invalid),
     'aria-describedby': mergeAriaDescribedBy(overrides['aria-describedby'], field?.describedBy),
+  }
+}
+
+/** Button-based choices use aria-required and need a stable id even outside a Field. */
+export function useChoiceControlProps(props: Omit<Partial<FieldControlOverrides>, 'aria-invalid'>, ownLabel = false) {
+  const generatedId = useId()
+  const { required, id, ...aria } = useFieldControlProps({
+    id: props.id, required: props.required, invalid: props.invalid,
+    'aria-invalid': undefined, 'aria-describedby': props['aria-describedby'],
+  })
+  return {
+    id: (ownLabel ? props.id : id) ?? generatedId,
+    ...aria,
+    'aria-required': required,
   }
 }

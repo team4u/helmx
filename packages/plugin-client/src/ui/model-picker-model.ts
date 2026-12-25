@@ -290,23 +290,16 @@ export function useModelPickerState(
   const open = isControlled ? openProp : uncontrolledOpen
   const openRef = useLatest(open)
 
-  const setOpen = useCallback(
-    (next: boolean | ((prev: boolean) => boolean)): void => {
-      const resolved = typeof next === 'function' ? next(openRef.current) : next
-      if (!resolved) setPickerScope('default')
-      if (!isControlled) setUncontrolledOpen(resolved)
-      onOpenChange?.(resolved)
-    },
-    [isControlled, onOpenChange, openRef],
-  )
+  const setOpen = useCallback((next: boolean): void => {
+    if (!next) setPickerScope('default')
+    if (!isControlled) setUncontrolledOpen(next)
+    onOpenChange?.(next)
+  }, [isControlled, onOpenChange])
 
-  const handlePopoverOpenChange = useCallback(
-    (nextOpen: boolean): void => {
-      setPickerScope(nextOpen ? defaultOpenScope : 'default')
-      setOpen(nextOpen)
-    },
-    [defaultOpenScope, setOpen],
-  )
+  const handlePopoverOpenChange = useCallback((next: boolean): void => {
+    if (next) setPickerScope(defaultOpenScope)
+    setOpen(next)
+  }, [defaultOpenScope, setOpen])
 
   const refreshReq = useAsyncRequest()
   const [query, setQuery] = useState('')
@@ -316,27 +309,15 @@ export function useModelPickerState(
   const itemRefs = useRef<Array<HTMLElement | null>>([])
   const interactedOutsideRef = useRef(false)
 
-  usePanelShortcut(
-    rootRef,
-    'toggle-model-picker',
-    () => {
-      if (!enableShortcut) return
-      if (disabled || pending) {
-        setPickerScope('default')
-        setOpen(false)
-        return
-      }
-      setPickerScope(!openRef.current ? defaultOpenScope : 'default')
-      setOpen((prev) => !prev)
-    },
-    fallbackPanel,
-  )
+  usePanelShortcut(rootRef, 'toggle-model-picker', () => {
+    if (enableShortcut) handlePopoverOpenChange(!disabled && !pending && !openRef.current)
+  }, fallbackPanel)
 
   useEffect(() => {
     if (open && pickerScope === 'nextTurn' && (nextTurnMode === undefined || isNextTurnDisabled)) setOpen(false)
   }, [open, pickerScope, nextTurnMode, isNextTurnDisabled, setOpen])
 
-  const rawTiers = useMemo(() => (allowTiers ? (catalog?.modelTiers ?? EMPTY_TIERS) : EMPTY_TIERS), [allowTiers, catalog?.modelTiers])
+  const rawTiers = allowTiers ? catalog?.modelTiers ?? EMPTY_TIERS : EMPTY_TIERS
   const filtered = useMemo(
     () => filterModelPickerCatalog(open, query, rawTiers, models, excludeAgentTurnModels),
     [open, query, rawTiers, models, excludeAgentTurnModels],
@@ -345,8 +326,7 @@ export function useModelPickerState(
   const [activeLevelIndex, setActiveLevelIndex] = useState(-1)
   const skipNextScrollRef = useRef(false)
   const hoverGuard = useListHoverGuard()
-  const navCountRef = useRef(filtered.navItems.length)
-  navCountRef.current = filtered.navItems.length
+  const navCountRef = useLatest(filtered.navItems.length)
 
   useEffect(() => {
     setQuery(''); setActiveLevelIndex(-1)
@@ -356,7 +336,7 @@ export function useModelPickerState(
   useEffect(() => {
     skipNextScrollRef.current = false
     hoverGuard.unlock()
-    setActiveIndex(filtered.syncKey === '' ? -1 : filtered.initialActiveIndex)
+    setActiveIndex(filtered.initialActiveIndex)
     setActiveLevelIndex(-1)
   }, [filtered.syncKey, filtered.initialActiveIndex, hoverGuard])
   useEffect(() => {
@@ -373,7 +353,7 @@ export function useModelPickerState(
 
   const refreshCatalog = async (): Promise<void> => {
     if (host.refreshModels === undefined) return
-    const { gen, isCurrent } = refreshReq.start()
+    const { isCurrent, finish } = refreshReq.start()
     try {
       const res = await host.refreshModels()
       if (!isCurrent()) return
@@ -384,7 +364,7 @@ export function useModelPickerState(
     } catch (err) {
       if (isCurrent()) onNotice?.(copy.catalogRefreshFailed, 'error', formatErrorMessage(err))
     } finally {
-      refreshReq.finish(gen)
+      finish()
     }
   }
 
@@ -427,37 +407,19 @@ export function useModelPickerState(
       !target.classList.contains('composer-model-row-main') &&
       !target.classList.contains('composer-model-level-chip')
 
-    const lockHoverForKeyboard = (): void => {
+    const jump = event.key === 'Home' || event.key === 'End'
+    if (jump || event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+      const count = filtered.navItems.length
+      if ((jump && inModeBar) || !count) return
+      event.preventDefault()
+      skipNextScrollRef.current = false
       hoverGuard.lock((target) => {
         if (!(target instanceof Node)) return
-        const len = navCountRef.current
-        for (let i = 0; i < len; i += 1) {
-          const el = itemRefs.current[i]
-          if (el !== null && el !== undefined && el.isConnected && el.contains(target)) {
-            skipNextScrollRef.current = true
-            setActiveIndex(i)
-            setActiveLevelIndex(-1)
-            return
-          }
-        }
+        const index = itemRefs.current.findIndex((el, i) => i < navCountRef.current && !!el?.isConnected && el.contains(target))
+        if (index >= 0) hoverItem(index)
       })
-    }
-
-    if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
-      if (filtered.navItems.length === 0) return
-      event.preventDefault()
-      skipNextScrollRef.current = false
-      lockHoverForKeyboard()
-      setActiveIndex((prev) => stepActiveIndex(prev, filtered.navItems.length, event.key === 'ArrowDown' ? 1 : -1))
-      setActiveLevelIndex(-1)
-      return
-    }
-    if (event.key === 'Home' || event.key === 'End') {
-      if (inModeBar || filtered.navItems.length === 0) return
-      event.preventDefault()
-      skipNextScrollRef.current = false
-      lockHoverForKeyboard()
-      setActiveIndex(event.key === 'Home' ? 0 : filtered.navItems.length - 1)
+      if (jump) setActiveIndex(event.key === 'Home' ? 0 : count - 1)
+      else setActiveIndex((prev) => stepActiveIndex(prev, count, event.key === 'ArrowDown' ? 1 : -1))
       setActiveLevelIndex(-1)
       return
     }

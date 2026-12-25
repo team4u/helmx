@@ -1,7 +1,9 @@
 import * as React from 'react'
-import { createContext, useCallback, useId, useRef, type KeyboardEvent, type ReactNode } from 'react'
+import { createContext, useCallback, useRef, type ReactNode } from 'react'
+import { joinClass } from '../join-class.js'
+import { useUiScopeId } from '../ui-scope-context.js'
+import { useWindowCollisionPadding } from './window-viewport.js'
 import { useIsomorphicLayoutEffect } from '../use-isomorphic-layout-effect.js'
-import { mergeAriaDescribedBy, useFieldContext } from './field-context.js'
 
 export interface ImeComposingEventLike {
   isComposing?: boolean
@@ -98,6 +100,21 @@ export function useOverlayLayer(open: boolean): readonly [OverlayLayer | null, (
 export function useOverlayChildStyle(style?: React.CSSProperties): React.CSSProperties | undefined {
   const layer = React.useContext(OverlayLayerContext)
   return layer === null ? style : { ...style, zIndex: layer.contentZIndex + 1 }
+}
+
+/** Apply the same plugin scope, overlay layer and window insets to Radix poppers. */
+export function usePopperProps<P extends {
+  className?: string
+  style?: React.CSSProperties
+  collisionPadding?: Parameters<typeof useWindowCollisionPadding>[0]
+}>(base: string, { className, style, collisionPadding, ...rest }: P) {
+  return {
+    'data-plugin-id': useUiScopeId(),
+    className: joinClass(base, className),
+    style: useOverlayChildStyle(style),
+    collisionPadding: useWindowCollisionPadding(collisionPadding),
+    ...rest,
+  }
 }
 
 export interface DialogFocusReturnOptions {
@@ -297,54 +314,6 @@ export function shouldTriggerSurfaceClick(event: React.MouseEvent<HTMLElement>):
 }
 
 export const ScreenToolbarContext = createContext(false)
-
-export interface ToggleControlOptions {
-  checked: boolean
-  onChange: (checked: boolean) => void
-  disabled?: boolean
-  invalid?: boolean
-  required?: boolean
-  label?: ReactNode
-  id?: string
-  'aria-label'?: string
-  'aria-describedby'?: string
-}
-
-export interface ToggleControl {
-  hasOwnLabel: boolean
-  controlId: string
-  ariaLabel: string | undefined
-  ariaInvalid: true | undefined
-  ariaRequired: boolean | undefined
-  ariaDescribedBy: string | undefined
-  onClick: () => void
-  onKeyDown: (event: KeyboardEvent) => void
-}
-
-export function useToggleControl(options: ToggleControlOptions): ToggleControl {
-  const { checked, onChange, disabled = false, invalid, required, label, id } = options
-  const generatedId = useId()
-  const field = useFieldContext()
-  const hasOwnLabel = label !== undefined && label !== null && label !== ''
-  const controlId = id ?? (hasOwnLabel ? generatedId : (field?.controlId ?? generatedId))
-
-  return {
-    hasOwnLabel,
-    controlId,
-    ariaLabel: options['aria-label'] ?? (typeof label === 'string' ? label : undefined),
-    ariaInvalid: (invalid ?? field?.invalid ?? false) ? true : undefined,
-    ariaRequired: required ?? (field?.required === true ? true : undefined),
-    ariaDescribedBy: mergeAriaDescribedBy(options['aria-describedby'], field?.describedBy),
-    onClick: () => { if (!disabled) onChange(!checked) },
-    onKeyDown: (event) => {
-      if (disabled || event.defaultPrevented || isImeComposingEvent(event) || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return
-      if (event.key === ' ' || event.key === 'Enter') {
-        event.preventDefault()
-        onChange(!checked)
-      }
-    },
-  }
-}
 
 export type TabsVariant = 'underline' | 'segmented' | 'pills'
 export type TabsSize = 'sm' | 'md'

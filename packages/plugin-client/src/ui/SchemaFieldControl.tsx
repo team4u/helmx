@@ -5,7 +5,7 @@
  */
 import React, { useContext, useId, useMemo, useState } from 'react'
 import type { HelmxLocale, UiNoticeLevel } from '@helmx/protocol/browser'
-import { Badge, Button, IconButton, Input, isImeComposingEvent, MultiSelect, Select, Stack, Switch, Textarea } from '@helmx/ui'
+import { Badge, Button, IconButton, Input, isImeComposingEvent, MultiSelect, Select, Stack, Switch, Textarea, type SingleSelectProps } from '@helmx/ui'
 import { PluginClientHostContext } from '../host-port.js'
 import { usePluginLocale } from '../i18n.js'
 import { UNDEFINED_SNAPSHOT, useHostSubscription, useResolvedCopy } from '../internal/hooks.js'
@@ -41,27 +41,21 @@ export interface SchemaFieldControlProps {
   onNotice?: (message: string, tone: UiNoticeLevel, body?: string) => void
 }
 
-interface SelectBase {
-  id?: string; ariaLabel?: string; placeholder?: string; size: 'sm' | 'md'
-  invalid?: boolean; disabled: boolean; inline: boolean; popoverClassName: string
-  value: string; onChange: (next: string) => void
+type SelectBase = Omit<SingleSelectProps, 'options'>
+
+interface CatalogProps {
+  base: SelectBase
+  spec: Extract<SchemaFieldSpec, { kind: 'node' | 'profile' | 'conversation' | 'timezone' }>
+  copy: SchemaFieldControlCopy
 }
 
 function CatalogSelectField({ base, options, searchable = options.length > 4 }: {
   base: SelectBase; options: ReadonlyArray<SchemaFieldSelectOption>; searchable?: boolean
 }) {
-  return (
-    <Select
-      id={base.id} size={base.size} inline={base.inline} invalid={base.invalid} disabled={base.disabled}
-      popoverClassName={base.popoverClassName} aria-label={base.ariaLabel} placeholder={base.placeholder}
-      searchable={searchable} value={base.value} options={options} onChange={(e) => base.onChange(e.target.value)}
-    />
-  )
+  return <Select {...base} searchable={searchable} options={options} />
 }
 
-function TimezoneField({ spec, copy, base, locale }: {
-  spec: Extract<SchemaFieldSpec, { kind: 'timezone' }>; copy: SchemaFieldControlCopy; base: SelectBase; locale: HelmxLocale
-}) {
+function TimezoneField({ spec, copy, base, locale }: CatalogProps & { locale: HelmxLocale }) {
   const zones = useMemo(() => ['UTC', ...(Intl.supportedValuesOf?.('timeZone') ?? []).filter((zone) => zone !== 'UTC')], [])
   const options = useMemo(() => {
     // A saved identifier may be an alias or come from a runtime with a different IANA catalog.
@@ -74,7 +68,7 @@ function TimezoneField({ spec, copy, base, locale }: {
   return <CatalogSelectField base={{ ...base, placeholder }} options={options} searchable />
 }
 
-function NodeCatalogField({ spec, copy, base }: { spec: Extract<SchemaFieldSpec, { kind: 'node' }>; copy: SchemaFieldControlCopy; base: SelectBase }) {
+function NodeCatalogField({ spec, copy, base }: CatalogProps) {
   const nodes = useOptionalHostNodes() ?? []
   const options = useMemo(
     () => buildNodeSelectOptions(nodes, base.value, copy, { allowUnset: spec.allowUnset, unsetLabel: spec.unsetLabel }),
@@ -83,7 +77,7 @@ function NodeCatalogField({ spec, copy, base }: { spec: Extract<SchemaFieldSpec,
   return <CatalogSelectField base={base} options={options} />
 }
 
-function ProfileCatalogField({ spec, copy, base }: { spec: Extract<SchemaFieldSpec, { kind: 'profile' }>; copy: SchemaFieldControlCopy; base: SelectBase }) {
+function ProfileCatalogField({ spec, copy, base }: CatalogProps) {
   const profiles = useOptionalHostProfiles() ?? []
   const options = useMemo(
     () => buildProfileSelectOptions(profiles, base.value, copy, { allowUnset: spec.allowUnset, unsetLabel: spec.unsetLabel }),
@@ -92,7 +86,7 @@ function ProfileCatalogField({ spec, copy, base }: { spec: Extract<SchemaFieldSp
   return <CatalogSelectField base={base} options={options} />
 }
 
-function ConversationCatalogField({ spec, copy, base }: { spec: Extract<SchemaFieldSpec, { kind: 'conversation' }>; copy: SchemaFieldControlCopy; base: SelectBase }) {
+function ConversationCatalogField({ spec, copy, base }: CatalogProps) {
   const port = useContext(PluginClientHostContext)
   const conversations = useHostSubscription(port, port?.subscribeConversations, port?.getConversations, undefined, UNDEFINED_SNAPSHOT)
   const options = useMemo(() => buildResourceSelectOptions(
@@ -100,6 +94,13 @@ function ConversationCatalogField({ spec, copy, base }: { spec: Extract<SchemaFi
     base.value, { allowUnset: spec.allowUnset, unsetLabel: spec.unsetLabel ?? copy.unsetOption },
   ), [conversations, base.value, spec.allowUnset, spec.unsetLabel, copy.unsetOption])
   return <CatalogSelectField base={base} options={options} />
+}
+
+const catalogs = {
+  node: NodeCatalogField,
+  profile: ProfileCatalogField,
+  conversation: ConversationCatalogField,
+  timezone: TimezoneField,
 }
 
 const UNIT_MS = { ms: 1, s: 1000, min: 60000, h: 3600000 } as const
@@ -268,19 +269,13 @@ export function SchemaFieldControl({
   const scalar = formatScalarDraft(value)
 
   if (spec.kind === 'select' || spec.kind === 'node' || spec.kind === 'profile' || spec.kind === 'conversation' || spec.kind === 'timezone') {
-    const base: SelectBase = { id, ariaLabel, placeholder, size, invalid, disabled, inline, popoverClassName, value: scalar, onChange }
-    if (spec.kind === 'timezone') return <TimezoneField spec={spec} copy={copy} base={base} locale={locale} />
-    if (spec.kind === 'node') return <NodeCatalogField spec={spec} copy={copy} base={base} />
-    if (spec.kind === 'conversation') return <ConversationCatalogField spec={spec} copy={copy} base={base} />
-    if (spec.kind === 'profile') return <ProfileCatalogField spec={spec} copy={copy} base={base} />
-    return (
-      <CatalogSelectField
-        base={base}
-        options={buildEnumSelectOptions(spec.options, scalar === '' ? [] : [scalar], copy, {
-          allowUnset: spec.allowUnset, unsetValue: spec.unsetValue, unsetLabel: spec.unsetLabel,
-        })}
-      />
-    )
+    const base: SelectBase = { ...common, size, inline, popoverClassName, value: scalar, onChange: (e) => onChange(e.target.value) }
+    if (spec.kind === 'select') {
+      const options = buildEnumSelectOptions(spec.options, scalar === '' ? [] : [scalar], copy, spec)
+      return <CatalogSelectField base={base} options={options} />
+    }
+    const Catalog = catalogs[spec.kind]
+    return <Catalog spec={spec} copy={copy} base={base} locale={locale} />
   }
 
   if (spec.kind === 'number') {

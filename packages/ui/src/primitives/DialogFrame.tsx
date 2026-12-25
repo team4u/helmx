@@ -2,13 +2,8 @@ import { useWindowHeader } from './window-viewport.js'
 import React, { type CSSProperties, type ReactNode } from 'react'
 import type * as RadixDialog from '@radix-ui/react-dialog'
 import { HelmxIcon } from '../icons.js'
-
-type PointerDownOutsideHandler = React.ComponentPropsWithoutRef<typeof RadixDialog.Content>['onPointerDownOutside']
-type InteractOutsideHandler = React.ComponentPropsWithoutRef<typeof RadixDialog.Content>['onInteractOutside']
-type PointerDownOutsideEvent = Parameters<NonNullable<PointerDownOutsideHandler>>[0]
-type InteractOutsideEvent = Parameters<NonNullable<InteractOutsideHandler>>[0]
 import { joinClass } from '../join-class.js'
-import { assignRef, hasRenderable } from '../has-renderable.js'
+import { useMergedRef, hasRenderable } from '../has-renderable.js'
 import { useUiScopeId } from '../ui-scope-context.js'
 import { dispatchCloseWatcherEscape, isNonTooltipPopper, useCloseWatcher } from './close-watcher.js'
 import { FloatingPortalContainerContext } from './floating-portal-container.js'
@@ -51,29 +46,19 @@ function layeredZStyle(style: CSSProperties | undefined, z: number | undefined):
   return z === undefined ? style : ({ ...style, zIndex: z, '--dialog-layer-z': z } as CSSProperties)
 }
 
-export interface DialogFrameRootProps {
-  Root: React.ElementType
+export interface DialogFrameOptions {
+  /** Force inline rendering (skip DOM portal); automatic under SSR. */
   inline?: boolean
-  overlayActive?: boolean
+  /** Bind a mobile `CloseWatcher` while open. Disable for URL-hash-driven overlays. */
   closeWatcher?: boolean
-  open?: boolean
-  defaultOpen?: boolean
-  onOpenChange?: (open: boolean) => void
-  children?: ReactNode
-  restProps: Record<string, unknown>
 }
 
-export function DialogFrameRoot({
-  Root,
-  inline = false,
-  overlayActive,
-  closeWatcher = true,
-  open,
-  defaultOpen,
-  onOpenChange,
-  children,
-  restProps,
-}: DialogFrameRootProps): ReactNode {
+export function DialogFrameRoot({ Root, overlayActive, props }: {
+  Root: React.FC<RadixDialog.DialogProps>
+  overlayActive?: boolean
+  props: RadixDialog.DialogProps & DialogFrameOptions
+}) {
+  const { inline = false, closeWatcher = true, open, defaultOpen, onOpenChange, children, ...restProps } = props
   const [uncontrolledOpen, setUncontrolledOpen] = React.useState(defaultOpen ?? false)
   const isOverlayOpen = overlayActive ?? (open ?? uncontrolledOpen)
   const [layer, setContent] = useOverlayLayer(isOverlayOpen)
@@ -97,17 +82,11 @@ export function DialogFrameRoot({
   )
 }
 
-export function DialogFramePortal({
-  Portal,
-  inline,
-  children,
-  restProps,
-}: {
-  Portal: React.ElementType
-  inline?: boolean
-  children?: ReactNode
-  restProps: Record<string, unknown>
-}): ReactNode {
+export function DialogFramePortal({ Portal, props }: {
+  Portal: React.FC<RadixDialog.DialogPortalProps>
+  props: RadixDialog.DialogPortalProps & { inline?: boolean }
+}) {
+  const { inline, children, ...restProps } = props
   const contextInline = React.useContext(DialogInlineContext)
   if (inline || contextInline || typeof window === 'undefined') return <>{children}</>
   // A portalled dialog opens a new overlay surface. Its layers must escape the parent host.
@@ -118,10 +97,21 @@ export function DialogFramePortal({
   )
 }
 
-export const DialogFrameOverlay = React.forwardRef<
-  HTMLDivElement,
-  { Overlay: React.ElementType; className?: string; style?: CSSProperties; restProps: Record<string, unknown> }
->(function DialogFrameOverlay({ Overlay, className, style, restProps }, ref) {
+export function DialogFrameTitle({ Title, className, style, ...props }: React.ComponentPropsWithRef<typeof RadixDialog.Title> & {
+  Title: typeof RadixDialog.Title
+}) {
+  return <Title className={className ?? 'helmx-modal-title'} style={{ margin: 0, ...style }} {...props} />
+}
+
+export function DialogFrameDescription({ Description, style, ...props }: React.ComponentPropsWithRef<typeof RadixDialog.Description> & {
+  Description: typeof RadixDialog.Description
+}) {
+  return <Description style={{ margin: 0, ...style }} {...props} />
+}
+
+export const DialogFrameOverlay = React.forwardRef<HTMLDivElement, React.ComponentPropsWithoutRef<typeof RadixDialog.Overlay> & {
+  Overlay: typeof RadixDialog.Overlay
+}>(function DialogFrameOverlay({ Overlay, className, style, ...restProps }, ref) {
   const layer = React.useContext(OverlayLayerContext)
   const pluginScopeId = useUiScopeId()
   return (
@@ -135,67 +125,32 @@ export const DialogFrameOverlay = React.forwardRef<
   )
 })
 
-export const DialogFrameContent = React.forwardRef<
-  HTMLDivElement,
-  {
-    Content: React.ElementType
-    focusContainerOnOpen: boolean
-    exemptOutsideEvents: boolean
-    className?: string
-    style?: CSSProperties
-    tabIndex?: number
-    onOpenAutoFocus?: (event: Event) => void
-    onCloseAutoFocus?: (event: Event) => void
-    onEscapeKeyDown?: (event: KeyboardEvent) => void
-    onPointerDownOutside?: PointerDownOutsideHandler
-    onInteractOutside?: InteractOutsideHandler
-    restProps: Record<string, unknown>
-  }
->(function DialogFrameContent(
-  {
-    Content,
-    focusContainerOnOpen,
-    exemptOutsideEvents,
-    className,
-    style,
-    tabIndex,
-    onOpenAutoFocus,
-    onCloseAutoFocus,
-    onEscapeKeyDown,
-    onPointerDownOutside,
-    onInteractOutside,
-    restProps,
-  },
-  ref,
-) {
+export const DialogFrameContent = React.forwardRef<HTMLDivElement, React.ComponentPropsWithoutRef<typeof RadixDialog.Content> & {
+  Content: typeof RadixDialog.Content
+  alert?: boolean
+}>(function DialogFrameContent({
+  Content, alert = false, className, style, tabIndex, onOpenAutoFocus, onCloseAutoFocus,
+  onEscapeKeyDown, onPointerDownOutside, onInteractOutside, ...restProps
+}, ref) {
   const layer = React.useContext(OverlayLayerContext)
   const closeWatcherActive = React.useContext(DialogCloseWatcherContext)
   const setOverlayContent = React.useContext(DialogContentRefContext)
   const pluginScopeId = useUiScopeId()
   const contentRef = React.useRef<HTMLDivElement | null>(null)
-  const focusReturn = useDialogFocusReturn({ onOpenAutoFocus, onCloseAutoFocus, focusContainerOnOpen, contentRef })
+  const focusReturn = useDialogFocusReturn({ onOpenAutoFocus, onCloseAutoFocus, focusContainerOnOpen: !alert, contentRef })
   useRegisterFloatingLayer(contentRef)
   useCloseWatcher(closeWatcherActive, () => { dispatchCloseWatcherEscape(contentRef.current) })
-  const attach = React.useCallback(
-    (node: HTMLDivElement | null) => {
-      contentRef.current = node
-      setOverlayContent?.(node)
-      assignRef(ref, node)
+  const attach = useMergedRef(contentRef, setOverlayContent, ref)
+  const outsideProps: Pick<RadixDialog.DialogContentProps, 'onPointerDownOutside' | 'onInteractOutside'> = alert ? {} : {
+    onPointerDownOutside(event) {
+      if (shouldExemptOutsideEvent(contentRef.current, event)) event.preventDefault()
+      onPointerDownOutside?.(event)
     },
-    [ref, setOverlayContent],
-  )
-  const outsideProps = exemptOutsideEvents
-    ? {
-        onPointerDownOutside: (event: PointerDownOutsideEvent) => {
-          if (shouldExemptOutsideEvent(contentRef.current, event)) event.preventDefault()
-          onPointerDownOutside?.(event)
-        },
-        onInteractOutside: (event: InteractOutsideEvent) => {
-          if (shouldExemptOutsideEvent(contentRef.current, event)) event.preventDefault()
-          onInteractOutside?.(event)
-        },
-      }
-    : {}
+    onInteractOutside(event) {
+      if (shouldExemptOutsideEvent(contentRef.current, event)) event.preventDefault()
+      onInteractOutside?.(event)
+    },
+  }
   return (
     <Content
       ref={attach}

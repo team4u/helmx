@@ -1,9 +1,7 @@
 import * as React from 'react'
 import * as TooltipPrimitive from '@radix-ui/react-tooltip'
-import { useOverlayChildStyle } from './primitive-helpers.js'
+import { usePopperProps } from './primitive-helpers.js'
 import { useFloatingPortalContainer } from './floating-portal-container.js'
-import { useWindowCollisionPadding } from './window-viewport.js'
-import { useUiScopeId } from '../ui-scope-context.js'
 import { joinClass } from '../join-class.js'
 
 export interface TooltipProviderProps extends TooltipPrimitive.TooltipProviderProps {}
@@ -60,20 +58,8 @@ export function TooltipPortal({ children, container, inline = false }: TooltipPo
 export interface TooltipContentProps extends React.ComponentPropsWithoutRef<typeof TooltipPrimitive.Content> {}
 
 export const TooltipContent = React.forwardRef<React.ComponentRef<typeof TooltipPrimitive.Content>, TooltipContentProps>(
-  ({ className = '', sideOffset = 5, side = 'top', align = 'center', children, style, collisionPadding, ...props }, ref) => (
-    <TooltipPrimitive.Content
-      ref={ref}
-      side={side}
-      sideOffset={sideOffset}
-      align={align}
-      data-plugin-id={useUiScopeId()}
-      className={joinClass('helmx-tooltip-content', className)}
-      style={useOverlayChildStyle(style)}
-      collisionPadding={useWindowCollisionPadding(collisionPadding)}
-      {...props}
-    >
-      {children}
-    </TooltipPrimitive.Content>
+  ({ sideOffset = 5, side = 'top', align = 'center', ...props }, ref) => (
+    <TooltipPrimitive.Content ref={ref} side={side} sideOffset={sideOffset} align={align} {...usePopperProps('helmx-tooltip-content', props)} />
   ),
 )
 TooltipContent.displayName = 'TooltipContent'
