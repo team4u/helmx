@@ -50,6 +50,7 @@ export interface ToolTrace {
   resultText?: string
   resultTruncation?: ToolResultTruncation
   resultEntryId?: number
+  inputEntryId?: number
   startedAt?: number
   endedAt?: number
   durationMs?: number
@@ -771,6 +772,7 @@ function makeToolTrace(key: string, toolName: string, opts: Partial<Omit<ToolTra
     ...(opts.resultText !== undefined ? { resultText: opts.resultText } : {}),
     ...(opts.resultTruncation !== undefined ? { resultTruncation: opts.resultTruncation } : {}),
     ...(opts.resultEntryId !== undefined ? { resultEntryId: opts.resultEntryId } : {}),
+    ...(opts.inputEntryId !== undefined ? { inputEntryId: opts.inputEntryId } : {}),
     ...(opts.presentationMeta !== undefined ? { presentationMeta: opts.presentationMeta } : {}),
     ...(opts.durationMs !== undefined ? { durationMs: opts.durationMs } : {}),
     ...(opts.startedAt !== undefined ? { startedAt: opts.startedAt } : {}),
@@ -1111,6 +1113,8 @@ function appendAssistantEntry(
           const tool = makeToolTrace(toolKey, typeof b.name === 'string' ? b.name : '(unknown tool)', {
             callId,
             input: 'arguments' in b ? b.arguments : b.input,
+            ...(isStringRecord(entry.data) && entry.data.truncated === true && isStringRecord(b.arguments) && b.arguments._truncated === true
+              ? { inputEntryId: entry.id } : {}),
             startedAt: ts !== undefined && durationMs !== undefined ? ts + durationMs : entry.createdAt,
             lookupToolView,
           })

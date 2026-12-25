@@ -126,7 +126,12 @@ function projectCompactAssistantMessage(message: unknown): unknown {
         ...(name !== undefined ? { name } : {}),
         ...(json === undefined ? {} : {
           arguments: json.length > COMPACT_TOOL_ARGS_MAX_CHARS
-            ? { _summary: `${json.slice(0, COMPACT_TOOL_ARGS_MAX_CHARS)}…`, _truncated: true, _totalChars: json.length }
+            ? {
+                _summary: `${json.slice(0, COMPACT_TOOL_ARGS_MAX_CHARS)}…`, _truncated: true, _totalChars: json.length,
+                // Preserve routing when a large call needs on-demand hydration by an answer view.
+                ...(isObj(args) && typeof args.actionId === 'string' && args.actionId.length <= 256 && !args.describe && !args.discover
+                  ? { actionId: args.actionId } : {}),
+              }
             : args,
         }),
       })
