@@ -146,6 +146,43 @@ describe('agent-standby-commands', () => {
     assert.equal(state.createCalls.length + state.submitCalls.length, 0)
   })
 
+  test('a disabled reference provider preserves the scoped draft before creation and during creation', async () => {
+    seedTeams()
+    const provider = 'ext:discussion'
+    state.plugins.push(makePlugin({ id: provider, enabled: true }))
+    const target = { kind: 'agent' as const, profileId: 'assistant', draftScope: { pluginId: 'team', id: 'alpha' } }
+    const key = standbyDraftKey({ panel: 'primary', ...target })
+    const store = await mountStandbyPane(target)
+    const input = textarea(MAIN_LABEL)
+    const references = [{ provider: 'core:conversation', id: '1', label: 'Context' }, { provider, id: '1/team/alpha', label: 'Source', target: 'conversation:1' }]
+    typeText(input, 'Discuss')
+    act(() => { updateStandbyDraft(key, { references }) })
+    const enable = (enabled: boolean) => act(() => store.updateLive(s => ({ ...s, plugins: s.plugins.map(p => p.id === provider ? { ...p, enabled } : p) })))
+    enable(false)
+    await sendEnter(input)
+    assert.deepEqual([state.createCalls, state.submitCalls], [[], []])
+    assert.ok(hasNotice(store, 'draft preserved'))
+    assert.match(getStandbyDraft(key).error ?? '', /ext:discussion/)
+    assert.deepEqual(getStandbyDraft(key).references, references)
+    assert.equal(getStandbyDraft(key).text, 'Discuss')
+    enable(true)
+    state.createGate = makeGate()
+    await sendEnter(input)
+    await waitForCondition(() => state.createCalls.length === 1)
+    await act(async () => { store.actions.openTarget({ kind: 'conversation', conversationId: 1 }) })
+    enable(false)
+    await act(async () => { state.createGate!.resolve() })
+    await waitForCondition(() => !getStandbyDraft(key).sending)
+    assert.equal(state.submitCalls.length, 0)
+    assert.match(getStandbyDraft(key).error ?? '', /ext:discussion/)
+    const retry = await openTarget(store, target)
+    act(() => { updateStandbyDraft(key, { references: references.slice(0, 1) }) })
+    await sendEnter(retry)
+    await waitForCondition(() => state.submitCalls.length === 1)
+    assert.deepEqual(state.submitCalls[0]?.body.references, references.slice(0, 1))
+    assert.equal(state.createCalls.length, 1)
+  })
+
   test('missing, malformed, unknown and archived groups fail closed, including a group removed during create', async () => {
     seedTeams()
     const target = { kind: 'agent' as const, profileId: 'assistant', draftScope: { pluginId: 'team', id: 'alpha' } }

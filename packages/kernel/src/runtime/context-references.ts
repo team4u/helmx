@@ -149,9 +149,25 @@ function formatConversationPointer(summary: ConversationSummary, artifacts: Read
   return lines.join('\n')
 }
 
-export async function resolveContextReferencesBlock(deps: ResolveContextReferencesDeps): Promise<string | undefined> {
+type ResolverLookup = ResolveContextReferencesDeps['resolvePluginContextResolver']
+
+function requireResolver(lookup: ResolverLookup, ref: ContextReference, expected?: PluginContextResolver): PluginContextResolver {
+  const resolver = lookup?.(ref.provider)
+  if (!resolver || typeof resolver.resolve !== 'function' || (expected && resolver !== expected)) {
+    throw new HelmxError('reference_provider_unavailable', `context reference provider '${ref.provider}' is unavailable or changed`, 404, { provider: ref.provider, id: ref.id })
+  }
+  return resolver
+}
+
+export function assertReferenceProviders(references: readonly ContextReference[], lookup: ResolverLookup): void {
+  for (const ref of references) {
+    if (ref.provider !== CORE_WORKSPACE_REF_PROVIDER && ref.provider !== CORE_CONVERSATION_REF_PROVIDER) requireResolver(lookup, ref)
+  }
+}
+
+export async function resolveContextReferencesBlock(deps: ResolveContextReferencesDeps) {
   const unique = dedupeContextReferences(deps.references)
-  if (unique.length === 0) return undefined
+  const checks: Array<() => void> = []
 
   let remainingBytes: number = CONTEXT_REF_MAX_TOTAL_BYTES
   const blocks: string[] = []
@@ -206,10 +222,15 @@ export async function resolveContextReferencesBlock(deps: ResolveContextReferenc
       continue
     }
 
-    const resolver = deps.resolvePluginContextResolver?.(ref.provider)
-    if (!resolver || typeof resolver.resolve !== 'function') {
-      throw new HelmxError('reference_provider_unavailable', `context reference provider '${ref.provider}' is unavailable or disabled`, 404, { provider: ref.provider, id: ref.id })
-    }
+    const resolver = requireResolver(deps.resolvePluginContextResolver, ref)
+    checks.push(() => {
+      requireResolver(deps.resolvePluginContextResolver, ref, resolver)
+      const result: unknown = resolver.assertBeforeCommit?.({ reference: { ...ref }, conversationId: deps.conversation.id })
+      if (result !== undefined) {
+        if (result instanceof Promise) void result.catch(() => {})
+        throw new HelmxError('invalid_context_reference_result', `context resolver '${ref.provider}' must check references synchronously without returning a value`, 500)
+      }
+    })
     if (budget <= 0) {
       consume(ref, '', 0, `Total context reference budget (${CONTEXT_REF_MAX_TOTAL_BYTES} bytes) exhausted; inspect '${ref.id}' via '${ref.provider}' directly.`)
       continue
@@ -224,5 +245,8 @@ export async function resolveContextReferencesBlock(deps: ResolveContextReferenc
     consume(ref, redactedContent, budget, hint, resolved.contextHint, resolved.totalBytes !== undefined && resolved.totalBytes > redactedBytes)
   }
 
-  return `<referenced_context>\n${blocks.join('\n')}\n</referenced_context>`
+  return {
+    block: blocks.length ? `<referenced_context>\n${blocks.join('\n')}\n</referenced_context>` : undefined,
+    assertBeforeCommit() { for (const check of checks) check() },
+  }
 }

@@ -151,7 +151,7 @@ describe('prompt template autoSend', () => {
     const draftKey = standbyDraftKey({ panel: 'primary', profileId: 'assistant' })
 
     try {
-      updateStandbyDraft(draftKey, { references: [{ provider: 'workspace', id: 'README.md', label: 'README.md' }] })
+      updateStandbyDraft(draftKey, { references: [{ provider: 'core:workspace', id: 'README.md', label: 'README.md' }] })
       const s1 = makeTestStore({ locale: 'en', profiles: [profile], models: BASE_MODELS, primaryTarget: { kind: 'agent', profileId: 'assistant' } })
       await withStoreRoot(s1, e(AgentStandbyPane, { profileId: 'assistant' }), async ({ host }) => {
         await waitForComposerEditor(host)
@@ -160,7 +160,7 @@ describe('prompt template autoSend', () => {
         assert.equal(creates.length, 1)
         assert.deepEqual(submits[0], {
           id: 901,
-          body: { text: 'Say hello right now.', model: 'anthropic/claude-opus-4-6', thinkingLevel: 'high', references: [{ provider: 'workspace', id: 'README.md', label: 'README.md' }] },
+          body: { text: 'Say hello right now.', model: 'anthropic/claude-opus-4-6', thinkingLevel: 'high', references: [{ provider: 'core:workspace', id: 'README.md', label: 'README.md' }] },
         })
       })
 

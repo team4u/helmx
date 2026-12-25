@@ -18,7 +18,7 @@ import {
   type GuardedMutationExpectation, type InputOrigin, type PromptModelScope, type WhenBusy, type WhenPendingAsk,
 } from '@helmx/protocol'
 import { contextReferencesViolation, conversationInputViolation } from '../../shared/conversation-shape.js'
-import { redactAndDedupeContextReferences, resolveContextReferencesBlock } from '../context-references.js'
+import { assertReferenceProviders, redactAndDedupeContextReferences, resolveContextReferencesBlock } from '../context-references.js'
 import { requireConv } from '../conversation-require.js'
 import { assertConversationExpectedStateSeq } from '../guards/conversation-guards.js'
 import { loadTurnInputsSince } from '../conversation-tracker-helpers.js'
@@ -389,12 +389,13 @@ function channelsEqual(expected: ConversationInputChannel | undefined, actual: u
 
 interface PrepareInputHost {
   readonly stash: { redact(text: string): string }
+  readonly resolvePluginContextResolver?: ConversationCtx['o']['resolvePluginContextResolver']
   readonly runInputHook: ConversationCtx['o']['runInputHook']
   readonly resolveAuthorizedAttachments: (conversationId: number, ids: string[]) => Promise<Array<{ ref: ConversationAttachmentRef; metadata: ArtifactMetadata }>>
 }
 
 export async function prepareInput(
-  { stash, runInputHook, resolveAuthorizedAttachments: resolveAtts }: PrepareInputHost,
+  { stash, runInputHook, resolvePluginContextResolver, resolveAuthorizedAttachments: resolveAtts }: PrepareInputHost,
   id: number, text: string, opts: SubmitInputOptions | undefined,
   initialAttachments: Array<{ ref: ConversationAttachmentRef; metadata: ArtifactMetadata }> | undefined,
 ) {
@@ -425,6 +426,8 @@ export async function prepareInput(
       ...(safeChannel !== undefined ? { channel: { ...safeChannel } } : {}),
     },
   }
+  // Input hooks may persist membership before the final, transformed references are resolved.
+  if (safeReferences) assertReferenceProviders(safeReferences, resolvePluginContextResolver)
   const hookOutcome = await runInputHook(payload)
   if (hookOutcome?.action === 'block') throw new HelmxError('input_blocked', hookOutcome.reason ?? 'input blocked by input hook')
   if (hookOutcome?.action === 'handled') return { kind: 'handled' as const }
@@ -580,10 +583,12 @@ export async function submitInput(ctx: ConversationCtx, id: number, text: string
   ctx.assertOpen()
   let expectedSeq = opts?.expectedStateSeq
   let assertInputScopes: (() => void) | undefined
+  let assertReferences: (() => void) | undefined
   const assertBeforeCommit = (): void => {
     assertConversationExpectedStateSeq((cid) => ctx.summaryWithOwnership(cid), id, expectedSeq)
     opts?.assertBeforeCommit?.()
     assertInputScopes?.()
+    assertReferences?.()
   }
   if (opts?.requestId === undefined) assertBeforeCommit()
   const { trimmedOneTurnModel, normalizedOneTurnThinking, hasModelOverride, effectiveModelScope } = normalizeSubmitOverrides(opts)
@@ -647,6 +652,7 @@ export async function submitInput(ctx: ConversationCtx, id: number, text: string
   const prepared = await prepareInput({
     stash: ctx.stash,
     runInputHook: ctx.o.runInputHook,
+    resolvePluginContextResolver: ctx.o.resolvePluginContextResolver,
     resolveAuthorizedAttachments: (convId, ids) => resolveAuthorizedAttachments(ctx, convId, ids),
   }, id, text, opts, initialAttachments)
   if (opts?.mutationGuard !== undefined) ctx.assertMutationGuard(id, opts.mutationGuard)
@@ -665,7 +671,7 @@ export async function submitInput(ctx: ConversationCtx, id: number, text: string
   const { skillBlock, userBody } = await expandLeadingSkills(ctx, id, prepared.finalInput.origin, prepared.effectiveText, assertPostIoGuards)
   let referencesBlock: string | undefined
   if (prepared.finalInput.references?.length) {
-    referencesBlock = await resolveContextReferencesBlock({
+    const resolved = await resolveContextReferencesBlock({
       references: prepared.finalInput.references,
       conversation: ctx.summaryWithOwnership(id),
       readWorkspaceFile: (rawPath, signal) => ctx.readConversationFile(id, rawPath, { scope: 'workspace', ...(signal !== undefined ? { signal } : {}) }),
@@ -674,6 +680,8 @@ export async function submitInput(ctx: ConversationCtx, id: number, text: string
       resolvePluginContextResolver: ctx.o.resolvePluginContextResolver,
       redact: (t) => ctx.stash.redact(t),
     })
+    referencesBlock = resolved.block
+    assertReferences = resolved.assertBeforeCommit
     assertPostIoGuards()
   }
 

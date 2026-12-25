@@ -70,6 +70,9 @@ export function registerDiscussion(ctx: HelmxPluginContext) {
     }
   }, { priority: 100 })
   ctx.provide<PluginContextResolver>(HELMX_CONTEXT_RESOLVER_CAPABILITY_ID, {
+    assertBeforeCommit({ reference, conversationId }) {
+      discussionSource(ctx, conversationId, reference)
+    },
     async resolve({ reference, conversation }) {
       const source = discussionSource(ctx, conversation.id, reference)
       return { content: `Discussion source: conversation:${source}. Check current scope before reading earlier messages. Prior suggestions do not authorize implementation.` }

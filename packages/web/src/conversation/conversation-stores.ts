@@ -5,6 +5,7 @@
  */
 import { useCallback, useContext, useEffect, useMemo, useRef, useSyncExternalStore } from 'react'
 import {
+  isCoreNamespace, isPluginSummaryActive,
   MODEL_TIER_PREFIX,
   MODEL_THINKING_LEVELS,
   MODEL_REF_PATTERN,
@@ -33,6 +34,7 @@ import { isElementVisibleInDocument } from '../lib/dom-visibility.js'
 import { errorText } from '../lib/error-text.js'
 import { matchesVisiblePaneShortcut, PaneShortcutContext } from '../lib/pane-shortcuts.js'
 import { resolveFocusedPanel } from '../lib/panel-focus.js'
+import { useHelmxExternalStore } from '../lib/store-context.js'
 import type { AgentTarget } from '../lib/target-path-model.js'
 import type { ActiveModal, FocusedPanel } from '../lib/types.js'
 import { hasDialogOpen, type HelmxShortcutDetail } from '../shell/shortcuts-model.js'
@@ -427,7 +429,7 @@ interface StandbyEditor {
 }
 
 interface StandbyStoreState {
-  readonly editors: readonly StandbyEditor[]
+  readonly editors: readonly (StandbyEditor & { isProviderActive: (id: string) => boolean })[]
   readonly drafts: ReadonlyMap<string, StandbyDraftState>
   readonly focus: StandbyFocusRequest | null
   readonly focusSeq: number
@@ -513,16 +515,21 @@ export function standbyDraftKey(c: StandbyCoordinate): string {
 }
 
 // A visible full page takes precedence over an embed. Activity disconnects the registration on hide.
+const standbyEditorFor = (key: string) => standbyStore.getState().editors.find(entry => entry.key === key)
 const subscribeEditors = (listener: () => void) => standbyStore.subscribe(state => state.editors, listener)
 export function useOtherStandbyEditor({ key, panel, embedded, focus }: StandbyEditor, active: boolean): StandbyEditor | null {
-  const editor = useMemo(() => ({ key, panel, embedded, focus }), [key, panel, embedded, focus])
+  const store = useHelmxExternalStore()
+  const editor = useMemo(() => ({
+    key, panel, embedded, focus,
+    isProviderActive: (id: string) => !!store?.getPlugins().some(p => p.id === id && isPluginSummaryActive(p)),
+  }), [key, panel, embedded, focus, store])
   useIsomorphicLayoutEffect(() => {
     if (!active) return
     standbyStore.setState(({ editors }) => ({ editors: [...editors, editor].sort((a, b) =>
       Number(a.embedded) - Number(b.embedded) || Number(a.panel === 'split') - Number(b.panel === 'split')) }))
     return () => standbyStore.setState(({ editors }) => ({ editors: editors.filter(entry => entry !== editor) }))
   }, [active, editor])
-  const owner = useSyncExternalStore(subscribeEditors, () => standbyStore.getState().editors.find(entry => entry.key === key), () => undefined)
+  const owner = useSyncExternalStore(subscribeEditors, () => standbyEditorFor(key), () => undefined)
   return owner && owner !== editor ? owner : null
 }
 
@@ -934,7 +941,11 @@ export async function executeStandbySend(
   const epoch = currentStandbyDraftEpoch()
   const stale = (): boolean => epoch !== currentStandbyDraftEpoch()
   let conversationId = record.conversationId
-  const checkScope = (draft: StandbyDraftState): void => {
+  // Keep the live getter even if the editor moves or closes during an upload.
+  const editor = standbyEditorFor(key)
+  const checkProviders = (draft: StandbyDraftState, references: readonly ContextReference[]): void => {
+    const missing = editor && references.find(ref => !isCoreNamespace(ref.provider) && !editor.isProviderActive(ref.provider))
+    if (missing) throw new Error(t('conv.attachment.targetUnavailable', { target: `${missing.label} · ${missing.provider}` }))
     if (!scope) return
     if (!deps.isScopeAvailable(scope)) throw new Error(`${t('shell.nav.targetNotReady')} · ${scope.pluginId}`)
     if (draft.inputMeta && Object.hasOwn(draft.inputMeta, scope.pluginId)) {
@@ -942,7 +953,7 @@ export async function executeStandbySend(
     }
   }
   try {
-    checkScope(record)
+    checkProviders(record, initialRefs)
     if (conversationId === undefined) {
       const created = await deps.create(buildStandbyCreateInit(profileId, record, modelDefaultEnv, profile))
       if (stale()) return 'stale'
@@ -970,7 +981,7 @@ export async function executeStandbySend(
     const nextTurnModel = latest.nextTurnModel?.trim()
     const nextTurnThinkingLevel = MODEL_THINKING_LEVELS.find(level => level === latest.nextTurnThinkingLevel?.trim())
     // Creation and uploads can outlive the plugin that owns this draft.
-    checkScope(latest)
+    checkProviders(latest, references)
     const meta = scope ? { ...latest.inputMeta, [scope.pluginId]: { scopeId: scope.id } } : latest.inputMeta
     await deps.submit(conversationId, {
       text: payload,

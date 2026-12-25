@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { test, type TestContext } from 'vitest'
 import { fauxAssistantMessage } from '@earendil-works/pi-ai/providers/faux'
 import { getCurrentTools } from '@earendil-works/pi-ai/utils/transcript'
-import { HELMX_EXTERNAL_AGENT_CONTEXT_CAPABILITY_ID, type ExternalAgentContextCapability } from '@helmx/protocol'
+import { HELMX_CONTEXT_RESOLVER_CAPABILITY_ID, HELMX_EXTERNAL_AGENT_CONTEXT_CAPABILITY_ID, type ExternalAgentContextCapability, type PluginContextResolver } from '@helmx/protocol'
 import { COLLABORATION_PLUGIN_ID as work, createCollaborationPlugin } from '../src/collaboration.js'
 import type { ConversationActivity } from '../src/collaboration/activity.js'
 import type { ConversationArtifactPage } from '../src/collaboration/artifacts.js'
@@ -11,7 +11,7 @@ import type { DiscussionDestination } from '../src/collaboration/discussion.js'
 import { createMemoryPlugin } from '../src/memory.js'
 import { PROJECTS_PLUGIN_ID as projects, createProjectsPlugin } from '../src/projects.js'
 import type { Project } from '../src/projects/contracts.js'
-import { openMinimalRuntime } from './helpers/plugin-test-env.js'
+import { assertRejectsCode, openMinimalRuntime } from './helpers/plugin-test-env.js'
 
 async function fixture(t: TestContext) {
   const { kernel, faux } = await openMinimalRuntime([createCollaborationPlugin(), createProjectsPlugin(), createMemoryPlugin()], { t })
@@ -38,6 +38,42 @@ async function fixture(t: TestContext) {
   }
   return { kernel, conversations, plugins, faux, source, target, project, call, follow, dispatch, report }
 }
+
+test.for(['move', 'disable', 'reload', 'disabled before send'])('discussion source guard during submission (%s)', async (change, t) => {
+  const { plugins, source, target, project, call, conversations, faux } = await fixture(t)
+  const { id: projectId } = await project('create', { name: 'Design' })
+  await project('attach', { projectId, conversationId: source })
+  const { reference } = await call<DiscussionDestination>('suggest_discussion', {
+    conversationId: source, suggestions: [{ title: 'Focus', draft: 'What should receive focus?' }],
+  }, source)
+  const meta = { [projects]: { scopeId: projectId } }
+  if (change === 'disabled before send') {
+    await plugins.disable(work)
+    await assertRejectsCode(() => conversations.submitInput(target, 'Discuss', { references: [reference], meta }), 'reference_provider_unavailable')
+    assert.equal((await project<{ project: Project | null }>('current', { conversationId: target })).project, null)
+    return
+  }
+  // The last resolver holds the submission open until the source or its provider has changed.
+  const last = { provider: 'ext:slow', id: 'last', label: 'Last' }
+  await plugins.register({ id: last.provider, definePlugin(ctx) {
+    ctx.provide<PluginContextResolver>(HELMX_CONTEXT_RESOLVER_CAPABILITY_ID, {
+      async resolve() {
+        if (change === 'move') {
+          const other = await project('create', { name: 'Other' })
+          await project('attach', { projectId: other.id, fromProjectId: projectId, conversationId: source })
+        } else {
+          await plugins.disable(work)
+          if (change === 'reload') await plugins.enable(work)
+        }
+        return { content: 'done' }
+      },
+    })
+  } })
+  faux.setResponses([fauxAssistantMessage('Unexpected input')])
+  await assertRejectsCode(() => conversations.submitInput(target, 'Discuss', { references: [reference, last], meta }),
+    change === 'move' ? 'discussion_source_changed' : 'reference_provider_unavailable')
+  assert.ok(!(await conversations.getConversationDetail(target)).entries.some(e => e.kind === 'helmx.input'))
+})
 
 test('停用项目后，独立会话仍可提议讨论、跟进、委托回报、查活动和成果', async t => {
   const { kernel, plugins, source, target, call, follow, dispatch, report, conversations, faux } = await fixture(t)
