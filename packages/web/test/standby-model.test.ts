@@ -150,6 +150,34 @@ describe('standby-model', () => {
     assert.deepEqual(ovLog.submits, [{ id: 9, payload: { text: '单轮覆盖首发', model: 'anthropic/claude-opus-4-6', thinkingLevel: 'max' } as DepLog['submits'][number]['payload'] }])
   })
 
+  test('scoped send resolves manual edits before route and model defaults, then rechecks metadata after creation', async () => {
+    const coord = { ...assistant, nodeId: 'remote', cwd: '/project', draftScope: { pluginId: 'team', id: 'alpha' } }
+    const key = standbyDraftKey(coord)
+    assert.equal(standbyDraftKey({ ...coord, panel: 'split' }), key)
+    for (const alternative of [{ nodeId: 'local' }, { cwd: '/another' }, { profileId: 'coder' },
+      { draftScope: { pluginId: 'another', id: 'alpha' } }, { draftScope: { pluginId: 'team', id: 'beta' } }]) {
+      assert.notEqual(standbyDraftKey({ ...coord, ...alternative }), key)
+    }
+    const log = makeLog()
+    const deps = makeDeps(log)
+    const send = () => executeStandbySend(coord, deps, enT, { nodeId: 'model', cwd: '/model' }, undefined, { nodeId: 'profile', cwd: '/profile' })
+    updateStandbyDraft(key, { text: 'manual', envCustomized: true, envNodeId: 'custom', envCwd: '/edited' })
+    assert.equal(await send(), 'sent')
+    assert.deepEqual(log.creates[0], { profileId: 'assistant', nodeId: 'custom', cwd: '/edited' })
+    const plan = { mode: 'planning' }
+    updateStandbyDraft(key, { text: 'route', inputMeta: { 'builtin:plan': plan } })
+    const pending = send()
+    setStandbyDraftInputMeta(key, 'team', { other: true })
+    assert.equal(await pending, 'failed')
+    assert.deepEqual(log.creates[1], { profileId: 'assistant', nodeId: 'remote', cwd: '/project' })
+    assert.equal(log.submits.length, 1)
+    assert.deepEqual(getStandbyDraft(key).inputMeta, { 'builtin:plan': plan, team: { other: true } })
+    setStandbyDraftInputMeta(key, 'team', undefined)
+    assert.equal(await send(), 'sent')
+    assert.equal(log.creates.length, 2)
+    assert.deepEqual(log.submits[1]?.payload.meta, { 'builtin:plan': plan, team: { scopeId: 'alpha' } })
+  })
+
   test('failure recovery, retry reuse, thinkingLevelSynced, preflight block, and epoch voiding', async () => {
     const key = standbyDraftKey({ panel: 'primary', profileId: 'assistant' })
 

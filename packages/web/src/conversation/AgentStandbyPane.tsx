@@ -9,6 +9,7 @@ import {
   useConversations,
   useGroupedUi,
   useHelmxExternalStore,
+  useHelmxSelector,
   useLoadError,
   useModelDefaults,
   usePlugins,
@@ -16,7 +17,7 @@ import {
   useStoreActions,
 } from '../lib/store-context.js'
 import type { AgentTarget } from '../lib/target-path-model.js'
-import { shouldOpenCenterInRightSplit } from '../lib/types.js'
+import { isSameResolvedTarget, shouldOpenCenterInRightSplit } from '../lib/types.js'
 import { useIsMobileViewport } from '../lib/use-media-query.js'
 import { useLastCreatedProfileId } from '../profiles/last-created-profile.js'
 import { collectEnabledPluginIds, isHumanSelectableProfile } from '../shell/conversation-status-model.js'
@@ -25,11 +26,11 @@ import {
   buildStandbyProfileOptions,
   detachAnchoredStandbyDraft,
   focusComposerInput,
-  getStandbyDraft,
   inheritedEnvOf,
   isAnchoredConversationProgressed,
   isCoarseTouchViewport,
   resolveStandbyDefaultEnv,
+  resolveStandbyDraft,
   resolveStandbyEffectiveModel,
   resolveStandbyModelDefaultEnv,
   resolveStandbyModelReadiness,
@@ -39,6 +40,7 @@ import {
   useStandbyDraft,
 } from './conversation-stores.js'
 import { selectEmptyPinnedStarters } from './prompt-templates-model.js'
+import { openStandbyWithFocus } from './standby-focus.js'
 import { StandbyEnvBar } from './StandbyControls.js'
 import { StandbyProfilePicker } from './StandbyProfilePicker.js'
 import { StarterPromptList } from './StarterPromptList.js'
@@ -67,7 +69,7 @@ export function AgentStandbyPane({ profileId, nodeId, cwd, draftScope, isSplit }
   const plugins = usePlugins()
   const conversations = useConversations()
   const groupedUi = useGroupedUi()
-  const { invokePluginAction, openTarget, pushNotice, refreshAssets } = useStoreActions()
+  const { invokePluginAction, openTarget, pushNotice, refreshAssets, collapseRightStage } = useStoreActions()
   const { locale, t } = useWebLocale()
   const isMobile = useIsMobileViewport()
   const panel: 'primary' | 'split' = isSplit ? 'split' : 'primary'
@@ -75,7 +77,9 @@ export function AgentStandbyPane({ profileId, nodeId, cwd, draftScope, isSplit }
     kind: 'agent', profileId, ...inheritedEnvOf({ nodeId, cwd }), ...(draftScope && { draftScope }),
   }), [profileId, nodeId, cwd, draftScope])
   const draftKey = standbyDraftKey({ panel, ...target })
-  const draft = useStandbyDraft(draftKey)
+  const draft = resolveStandbyDraft(useStandbyDraft(draftKey), target)
+  // A locked split can be expanded again after navigation collapsed a duplicate.
+  const duplicate = useHelmxSelector(({ nav }) => !!isSplit && !!draftScope && isSameResolvedTarget(nav.primaryTarget, target))
   const paneRef = useRef<HTMLDivElement | null>(null)
   const textareaRef = useRef<HTMLTextAreaElement | null>(null)
   const templateHandleRef = useRef<TemplateSlotComposerHandle | null>(null)
@@ -90,7 +94,7 @@ export function AgentStandbyPane({ profileId, nodeId, cwd, draftScope, isSplit }
     [profiles, conversations, plugins, groupedUi.sidebarItems, locale, lastCreatedProfileId],
   )
   const standbyProfileOptions = useMemo(() => buildStandbyProfileOptions(profileCandidates, profiles), [profileCandidates, profiles])
-  const standbyReady = assetsLoaded && profile !== undefined && humanSelectable
+  const standbyReady = !duplicate && assetsLoaded && profile !== undefined && humanSelectable
   const label = profile?.name || profileId
 
   useStandbyFocus({
@@ -116,13 +120,6 @@ export function AgentStandbyPane({ profileId, nodeId, cwd, draftScope, isSplit }
     }),
     [groupedUi.commands, anchoredConversation, standbyScopeTarget, commands.commandRegistry, commands.commandRegistryVersion],
   )
-
-  useEffect(() => {
-    if (getStandbyDraft(draftKey).envCustomized) return
-    if (target.nodeId !== undefined || target.cwd !== undefined) {
-      updateStandbyDraft(draftKey, { envCustomized: true, envNodeId: target.nodeId, envCwd: target.cwd })
-    }
-  }, [draftKey, target.nodeId, target.cwd])
 
   const envError = standbyEnvError(draft, t)
   const modelDefaultEnv = useMemo(() => resolveStandbyModelDefaultEnv(draftEffectiveModel, hostModels), [draftEffectiveModel, hostModels])
@@ -196,7 +193,13 @@ export function AgentStandbyPane({ profileId, nodeId, cwd, draftScope, isSplit }
         ) : null}
       </header>
       <div className="agent-standby-body">
-        {profilesLoadError !== undefined ? (
+        {duplicate ? (
+          <div className="timeline-empty-state">
+            <Button size="sm" onClick={() => openStandbyWithFocus({ panel: 'primary', ...target }, collapseRightStage)}>
+              {t('shell.pane.main')}
+            </Button>
+          </div>
+        ) : profilesLoadError !== undefined ? (
           <div className="timeline-empty-state" role="alert">
             <HelmxIcon name="alert-triangle" size={20} />
             <span>{t('composer.standby.profileLoadFailed', { error: profilesLoadError })}</span>
