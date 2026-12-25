@@ -46,6 +46,6 @@ export function registerCardPresentation<L extends string>(ctx: HelmxPluginConte
   })
   ctx.ui.toolView({
     id: 'present', actionId: 'present', toolNames: [options.tool], replaceRow: true, placement: 'answer',
-    client: { module: 'presentation.tsx', export: 'CardAnswer' },
+    client: { module: 'index.tsx', export: 'CardAnswer' },
   })
 }

@@ -1,5 +1,5 @@
 import type { ReactNode } from 'react'
-import { CodeBlockView, usePluginContext, usePluginLocale } from '@helmx/plugin-client'
+import { CodeBlockView, PresentedCard, usePluginContext, usePluginLocale } from '@helmx/plugin-client'
 import type { MarkdownCodeBlockProps, ToolViewProps } from '@helmx/protocol/browser'
 import { useCardProgram } from './use-card-program.ts'
 import { OpenUiCardView } from './card-view.tsx'
@@ -46,3 +46,7 @@ function ConversationCard({ code, conversationId, chrome, detail }: BlockProps):
 }
 
 export { OpenUiWorkbenchPanel } from './workspace/workbench.tsx'
+
+export function CardAnswer(call: ToolViewProps) {
+  return <PresentedCard call={call} languages={['ui']} render={OpenUiCodeBlock} />
+}

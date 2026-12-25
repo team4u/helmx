@@ -211,3 +211,33 @@ $value = "initial"`
   assert.ok(h.sends[0]!.text.includes(code))
   assert.doesNotMatch(h.sends[0]!.text, /runtime-value|private/)
 })
+
+test('catalog readiness, revocation and restoration update the mounted card without running an action', async t => {
+  let ready = false
+  let enabled = false
+  let report = () => {}
+  const code = `root = Card([TextInput("Draft", $value), Button("Run", @Call("test:jobs.read", {}))])
+$value = "start"`
+  const h = await mount(t, code, { host: {
+    isActionCatalogReady: () => ready,
+    subscribeActionCatalog: listener => { report = listener; return () => {} },
+    getActionManifest: () => enabled ? { pluginId: 'test:jobs', id: 'read', description: 'Read', readOnly: true, inputSchema: {}, outputSchema: {} } : undefined,
+  } })
+  assert.ok(h.container.querySelector('[aria-busy="true"]') && !h.container.querySelector('input'))
+  ready = true
+  enabled = true
+  await dom.actRender(report)
+  const input = mustQuery<HTMLInputElement>(h.container, 'input')
+  await dom.actType(input, 'kept')
+  await dom.actRender(report)
+  assert.equal(mustQuery<HTMLInputElement>(h.container, 'input').value, 'kept')
+  enabled = false
+  await dom.actRender(report)
+  assert.ok(!h.container.querySelector('input'))
+  assert.match(h.container.textContent, /unavailable or invalid action/)
+  enabled = true
+  await dom.actRender(report)
+  assert.ok(h.container.querySelector('input'))
+  assert.deepEqual(h.calls, [])
+  assert.deepEqual(h.sends, [])
+})

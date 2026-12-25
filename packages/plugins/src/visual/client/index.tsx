@@ -1,5 +1,5 @@
 import { useCallback, useMemo, useRef, useState } from 'react'
-import { CodeBlockView, usePluginContext, usePluginTranslator } from '@helmx/plugin-client'
+import { CodeBlockView, PresentedCard, usePluginContext, usePluginTranslator } from '@helmx/plugin-client'
 import type { MarkdownCodeBlockProps, ToolViewProps, WorkbenchPanelProps } from '@helmx/protocol/browser'
 import {
   CardSurface, ConfirmDialog, CopyButton, DropdownMenu, EmptyState, IconButton, ModalDialog, PointDropdownMenu, useContextMenuTrigger,
@@ -146,4 +146,8 @@ function Panel({ conversationId, entryId }: { conversationId?: number; entryId: 
         }} />
     </div>
   )
+}
+
+export function CardAnswer(call: ToolViewProps) {
+  return <PresentedCard call={call} languages={['visual', 'svg']} render={VisualCodeBlock} />
 }
