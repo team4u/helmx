@@ -88,7 +88,7 @@ describe('agent-standby', () => {
       await actKey(existingInput, 'Enter')
       assert.deepEqual(state.submitCalls.map((call) => call.id), [9, 1])
       await actClick(q('.workspace-tab-add-btn'))
-      await waitForCondition(() => window.location.hash === '#/a/coder')
+      await waitForCondition(() => window.location.hash === '#/a/assistant')
     } finally { history.replaceState = origReplace }
     resetStandbyHarness(false)
 
