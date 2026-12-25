@@ -108,7 +108,7 @@ export function planVerifyStages(options = {}) {
       ? null
       : {
           cmd: execPath,
-          args: [path.join(repoRoot, 'scripts', 'test-suites.mjs'), 'all'],
+          args: [path.join(repoRoot, 'scripts', 'test-suites.mjs'), 'all', '--use-dist'],
           label: 'test:all',
         },
   };
@@ -138,7 +138,7 @@ export async function runVerify(options = {}) {
   const totalStart = Date.now();
   const repoRoot = path.resolve(options.repoRoot ?? defaultRepoRoot);
   const execPath = options.execPath ?? process.execPath;
-  const tscBin = options.tscBin ?? defaultTscBin;
+  const tscBin = options.tscBin;
   const env = options.env ?? process.env;
   const plan = planVerifyStages(options);
   const { buildPlan, quiet } = plan;
@@ -325,8 +325,8 @@ export async function runVerify(options = {}) {
         timingsMs.tests = Date.now() - testStart;
       } else {
         let effectiveTestsCommand = plan.testsCommand;
-        if (testCasPlan.enabled && !testCasPlan.runAll && testCasPlan.cachedUnits.length > 0) {
-          const cachedFileCount = testCasPlan.cachedUnits.reduce((sum, u) => sum + u.files.length, 0);
+        if (testCasPlan.enabled && !testCasPlan.runAll) {
+          const cachedFileCount = testCasPlan.totalFiles - testCasPlan.filesToRun.length;
           const missedLabels = testCasPlan.missedUnits.map((u) => u.id).join(', ');
           if (!quiet) {
             console.error(
@@ -336,7 +336,7 @@ export async function runVerify(options = {}) {
           }
           effectiveTestsCommand = {
             cmd: plan.testsCommand.cmd,
-            args: [path.join(repoRoot, 'scripts', 'test-suites.mjs'), '--files', ...testCasPlan.filesToRun],
+            args: [path.join(repoRoot, 'scripts', 'test-suites.mjs'), '--use-dist', '--files', ...testCasPlan.filesToRun],
             label: `test:cas(${testCasPlan.filesToRun.length})`,
           };
         }

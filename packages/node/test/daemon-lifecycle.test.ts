@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { test } from 'vitest';
-import { sleep as delay } from '@helmx/test-kit';
+import { sleep as delay, waitFor, withTimeout } from '@helmx/test-kit';
 import { sanitizedHostEnv, useTempDir as makeDir, type CleanupRegistrar } from '@helmx/test-kit/node';
 import type { NodeRegisterInput, NodeRegisterResult } from '@helmx/protocol';
 import { bindIdentityFromJoinToken, createNodeDaemon, parseJoinToken, readNodeIdentity, writeNodeIdentity } from '../src/daemon/index.js';
@@ -40,9 +40,9 @@ test('reconnects after initial connection failure when Hub starts late', async (
   const dir = makeDir(t, 'helmx-dlc-firstfail-');
   const port = await reservePort();
   const logs: string[] = [];
-  const daemon = await createNodeDaemon({ hubUrl: `http://127.0.0.1:${port}`, identity: { nodeId: 'ff-1', token: 'ff-1:sec' }, dataDir: dir, reconnectBaseDelayMs: 60, reconnectMaxDelayMs: 300, log: (m) => logs.push(m) });
+  const daemon = await createNodeDaemon({ hubUrl: `http://127.0.0.1:${port}`, identity: { nodeId: 'ff-1', token: 'ff-1:sec' }, dataDir: dir, reconnectBaseDelayMs: 20, reconnectMaxDelayMs: 60, log: (m) => logs.push(m) });
   t.onTestFinished(() => daemon.close());
-  await delay(300);
+  await waitFor(() => logs.filter((line) => line.includes('reconnecting')).length >= 3, { timeoutMs: 10_000, message: 'multiple offline retries before Hub starts' });
   assert.deepEqual([daemon.isConnected(), await daemon.waitUntilRegistered(50)], [false, false]);
 
   const hub = await openTokenHub(t, { port, register: ACCEPT_ALL });
@@ -67,38 +67,37 @@ test('waitUntilRegistered returns false after disconnect and flips true on recon
   assert.ok(daemon.isConnected() && hub.registrations.length > before);
 });
 
-test('keeps at most one connection during repeated register rejections and stays alive across offline backoff', async (t) => {
+test('keeps at most one connection during repeated register rejections and recovers', async (t) => {
   let ack: RegisterAck = () => ({ ok: false, heartbeatMs: 0, reason: 'rejected' });
-  const { hub, daemon } = await openConnectedDaemon(t, { prefix: 'helmx-dlc-reject-', nodeId: 'r-1', token: 'r-1:wrong', ack: (i) => ack(i), reconnectBaseDelayMs: 30, reconnectMaxDelayMs: 100 });
-  assert.equal(await daemon.waitUntilRegistered(400), false);
-  for (let i = 0; i < 6; i += 1) { await delay(50); assert.ok(hub.openSockets.size <= 1); }
-  assert.ok(hub.registrations.length >= 2 && !daemon.isConnected());
+  const { hub, daemon } = await openConnectedDaemon(t, {
+    prefix: 'helmx-dlc-reject-', nodeId: 'r-1', token: 'r-1:wrong', ack: (i) => ack(i),
+    reconnectBaseDelayMs: 20, reconnectMaxDelayMs: 50,
+  });
+  assert.equal(await daemon.waitUntilRegistered(5_000), false);
+  await waitFor(() => {
+    assert.ok(hub.openSockets.size <= 1);
+    assert.equal(daemon.isConnected(), false);
+    return hub.registrations.length >= 4;
+  }, { timeoutMs: 5_000, intervalMs: 10, message: 'repeated registration attempts' });
   ack = ACCEPT_ALL;
   assert.equal(await waitUntilReconnected(daemon), true);
-
-  const dir = makeDir(t, 'helmx-dlc-alive-');
-  const port = await reservePort();
-  const d2 = await createNodeDaemon({ hubUrl: `http://127.0.0.1:${port}`, identity: { nodeId: 'a-1', token: 'a-1:sec' }, dataDir: dir, reconnectBaseDelayMs: 40, reconnectMaxDelayMs: 120 });
-  t.onTestFinished(() => d2.close());
-  const start = Date.now();
-  while (Date.now() - start < 900) { await delay(80); assert.equal(d2.isConnected(), false); }
-  assert.ok(Date.now() - start >= 700);
-  await openTokenHub(t, { port, register: ACCEPT_ALL });
-  assert.equal(await waitUntilReconnected(d2), true);
 });
 
 test('close awaits generation cleanup (kills active envExec) and daemon shellEnv carries HELMX_HUB_URL/HELMX_DATA_DIR', async (t) => {
-  const { hub, daemon } = await openConnectedDaemon(t, { prefix: 'helmx-dlc-close-', nodeId: 'c-1' });
+  const { dir, hub, daemon } = await openConnectedDaemon(t, { prefix: 'helmx-dlc-close-', nodeId: 'c-1' });
   assert.equal(await daemon.waitUntilRegistered(10_000), true);
   const rpc = hub.nodeRpc()!;
-  assert.equal((await rpc.envExec({ execId: 'helmx-path-3', command: 'echo hub=$HELMX_HUB_URL data=$HELMX_DATA_DIR', timeout: 30 })).ok, true);
-
-  const pending = rpc.envExec({ execId: 'long-1', command: 'sleep 60', timeout: 120 }).catch((e: unknown) => ({ ok: false as const, error: { code: 'closed', message: String(e) } }));
-  await delay(250);
+  const pending = rpc.envExec({
+    execId: 'long-1', timeout: 120,
+    command: [process.execPath, '-e', 'console.log(JSON.stringify([process.env.HELMX_HUB_URL, process.env.HELMX_DATA_DIR])); setInterval(() => {}, 1000)'],
+  }).catch((e: unknown) => ({ ok: false as const, error: { code: 'closed', message: String(e) } }));
+  const output = () => hub.execOutputs.filter((e) => e.stream === 'stdout').map((e) => e.text).join('');
+  await waitFor(() => output().includes('\n'), { timeoutMs: 10_000, message: 'envExec must be running before close' });
+  assert.deepEqual(JSON.parse(output()), [hub.url, dir]);
   const start = Date.now();
   await daemon.close();
   assert.ok(Date.now() - start < 15_000);
-  const result = await Promise.race([pending, new Promise<{ ok: true }>((res) => { setTimeout(() => res({ ok: true }), 8_000).unref?.(); })]);
+  const result = await withTimeout(pending, 8_000, 'envExec must settle after close');
   assert.equal(result.ok, false);
   await daemon.close();
 });

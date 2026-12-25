@@ -5,7 +5,8 @@
  * 原始 JSON 解析失败诊断、与同源契约一致的路径诊断、按实时动作目录诊断未注册/internal 动作、输出形状（limits/components/actionTypes）。
  */
 import assert from 'node:assert/strict'
-import { test } from 'vitest'
+import { beforeAll, test } from 'vitest'
+import { cleanupDir, makeTempDir } from '@helmx/test-kit/node'
 import { SPEC_LIMITS, SPEC_COMPONENT_NAMES, SPEC_ACTION_TYPES } from '../src/json-render/spec-contract.js'
 import { startHub } from '@helmx/hub-http'
 import { openHelmxApp } from './helpers/hub-app-harness.js'
@@ -19,11 +20,26 @@ interface ValidateOutput {
   actionTypes: string[]
 }
 
+// Catalog and validation are read-only. The authenticated HTTP test owns a separate Hub.
+let app: Awaited<ReturnType<typeof openHelmxApp>>
+beforeAll(async () => {
+  const dataDir = await makeTempDir('helmx-jr-validate-')
+  try {
+    app = await openHelmxApp({ dataDir })
+  } catch (error) {
+    await cleanupDir(dataDir)
+    throw error
+  }
+  return async () => {
+    await app.close()
+    await cleanupDir(dataDir)
+  }
+})
+
 const invoke = (app: Awaited<ReturnType<typeof openHelmxApp>>, input: unknown): Promise<ValidateOutput> =>
   app.kernel.plugins.invokeAction('builtin:json-render', 'validate_spec', input) as Promise<ValidateOutput>
 
-test('validate_spec 注册为 public 幂等动作，带 CLI（json-render validate + --spec-file），默认不进提示词', async (t) => {
-  const app = await openHelmxApp({ t, prefix: 'helmx-jr-validate-' })
+test('validate_spec 注册为 public 幂等动作，带 CLI（json-render validate + --spec-file），默认不进提示词', async () => {
   const manifest = app.kernel.plugins.listActions().find((a) => a.pluginId === 'builtin:json-render' && a.id === 'validate_spec')
   assert.ok(manifest, 'validate_spec must be registered')
   assert.equal(manifest.visibility, 'public')
@@ -43,8 +59,7 @@ test('validate_spec 注册为 public 幂等动作，带 CLI（json-render valida
   assert.deepEqual(spec['label'], { en: 'JSON Cards', 'zh-CN': 'JSON 卡片' })
 })
 
-test('validate_spec：spec 对象 / specJson 原文均可，二者互斥且至少一个；原文解析失败成为 spec_not_object 诊断', async (t) => {
-  const app = await openHelmxApp({ t, prefix: 'helmx-jr-validate-' })
+test('validate_spec：spec 对象 / specJson 原文均可，二者互斥且至少一个；原文解析失败成为 spec_not_object 诊断', async () => {
   const good = await invoke(app, { spec: { component: 'Card', title: 't', children: ['hello', { component: 'Text', text: 'x' }] } })
   assert.equal(good.ok, true)
   assert.deepEqual(good.issues, [])
@@ -70,8 +85,7 @@ test('validate_spec：spec 对象 / specJson 原文均可，二者互斥且至�
   assert.deepEqual(output.actionTypes, [...SPEC_ACTION_TYPES])
 })
 
-test('validate_spec：根 refresh 用真实 ActionManifest.readOnly 给静态前置反馈（只读无提示、非只读 warning、checkActions=false 纯结构）', async (t) => {
-  const app = await openHelmxApp({ t, prefix: 'helmx-jr-validate-' })
+test('validate_spec：根 refresh 用真实 ActionManifest.readOnly 给静态前置反馈（只读无提示、非只读 warning、checkActions=false 纯结构）', async () => {
   const nodesList = app.kernel.plugins.listActions().find((a) => a.pluginId === 'core:nodes' && a.id === 'list')
   assert.ok(nodesList, 'core:nodes.list must be registered')
   assert.equal(nodesList.readOnly, true, '@querygate marks core:nodes.list readOnly')
@@ -132,8 +146,7 @@ test('根 refresh 真实传输路径：文档示例 core:nodes.list 经真实 Hu
   }
 })
 
-test('validate_spec：按实时动作目录诊断 helmx:action 引用——未注册告警、internal 动作阻断、checkActions=false 跳过', async (t) => {
-  const app = await openHelmxApp({ t, prefix: 'helmx-jr-validate-' })
+test('validate_spec：按实时动作目录诊断 helmx:action 引用——未注册告警、internal 动作阻断、checkActions=false 跳过', async () => {
   const live = app.kernel.plugins.listActions()
   const internal = live.find((a) => a.visibility === 'internal')
   assert.ok(internal, 'fixture expects at least one internal action (builtin:worktree.acquire_worktree)')

@@ -1,18 +1,14 @@
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
-import { dirname, join, resolve } from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { join } from 'node:path'
 import { transformSync } from 'esbuild'
 import { test } from 'vitest'
 import { createPluginBuildProvider } from '@helmx/plugin-build'
 import { useTempDir } from '@helmx/test-kit/node'
-import { collectSourceCssFiles, collectSourceUiFiles } from '../../../scripts/lib/test-hygiene.mjs'
 import { doctorPluginDir } from '../src/plugin-doctor.js'
 import { scanPluginCssUiHygiene, scanPluginTsxUiHygiene } from '../src/plugin-ui-hygiene.js'
 import { makeStubDoctorHost } from './helpers/management-host-stub.js'
 import { writeFiles, writeJson } from './helpers/plugin-fixtures.js'
 
-const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..', '..')
 const rulesOf = (vs: ReadonlyArray<{ line: number; rule: string }>) => vs.map((v) => [v.line, v.rule] as const)
 const FOUR_STAGES = ['manifest', 'backend', 'register', 'client']
 
@@ -84,34 +80,45 @@ test('doctor 验证工具详情模块的导出，即使插件沿用宿主时间�
 test('doctorPluginDir: each UI/CSS hygiene violation fails client check with plugin_client_ui_hygiene_failed and exact file:line:rule', async (t) => {
   const baseDir = useTempDir(t, 'helmx-doctor-ui-fail-')
   const buildProvider = createPluginBuildProvider()
-  const cases: ReadonlyArray<[id: string, tsx: string, loc: string, rule: string, css?: string]> = [
-    ['ext-bad-select', 'export function MainScreen() {\n  return <select value="a" onChange={() => {}}><option value="a">A</option></select>\n}\n', 'client/index.tsx:2:no-native-select', 'no-native-select'],
-    ['ext-bad-search', 'export function MainScreen() {\n  return <div><input type="search" placeholder="Find" /></div>\n}\n', 'client/index.tsx:2:no-search-input', 'no-search-input'],
-    ['ext-bad-search-expr', "export function MainScreen() {\n  return <div><input type={'search'} /></div>\n}\n", 'client/index.tsx:2:no-search-input', 'no-search-input'],
-    ['ext-bad-emoji-jsx', 'export function MainScreen() {\n  return <div><span>Deploy 🚀 now</span></div>\n}\n', 'client/index.tsx:2:no-ui-emoji', 'no-ui-emoji'],
-    ['ext-bad-emoji-string', "export function MainScreen() {\n  const title = 'Status ✅ ok'\n  return <div>{title}</div>\n}\n", 'client/index.tsx:2:no-ui-emoji', 'no-ui-emoji'],
-    ['ext-bad-handmade-trace-row', 'export function MainScreen() {\n  return <div className="trace-entry"><button type="button" className="trace-row trace-row-left"><span className="trace-tool-name">Dispatch</span></button></div>\n}\n', 'client/index.tsx:2:no-raw-control-class', 'no-raw-control-class'],
-    ['ext-bad-handmade-group-summary', 'export function MainScreen() {\n  return <button type="button" className="trace-group-summary trace-group-summary-multi">Steps</button>\n}\n', 'client/index.tsx:2:no-raw-control-class', 'no-raw-control-class'],
-    ['ext-bad-raw-btn', 'export function MainScreen() {\n  return <button type="button" className="btn btn-primary btn-sm">Save</button>\n}\n', 'client/index.tsx:2:no-raw-control-class', 'no-raw-control-class'],
-    ['ext-bad-raw-input', 'export function MainScreen() {\n  return <input type="text" className="input input-sm" />\n}\n', 'client/index.tsx:2:no-raw-control-class', 'no-raw-control-class'],
-    ['ext-bad-legacy-modal', 'export function MainScreen() {\n  return <div className="modal-header custom-header"><span>Title</span></div>\n}\n', 'client/index.tsx:2:no-raw-control-class', 'no-raw-control-class'],
-    ['ext-bad-legacy-modal-shell', 'export function MainScreen() {\n  return <div className="modal-backdrop"><div className="modal modal-confirm"><h2 className="modal-title">Title</h2><div className="modal-body modal-fullscreen">Body</div></div></div>\n}\n', 'client/index.tsx:2:no-raw-control-class', 'no-raw-control-class'],
-    ['ext-bad-legacy-card-kbd', 'export function MainScreen() {\n  return <div className="section-flat"><div className="card"><kbd className="kbd-hint">Esc</kbd></div></div>\n}\n', 'client/index.tsx:2:no-raw-control-class', 'no-raw-control-class'],
-    ['ext-bad-css-hover', "import './styles.css'\nexport function MainScreen() { return <div className=\"row\">Row</div> }\n", 'client/styles.css:2:hover-media-gate', 'hover-media-gate', '.row { color: inherit; }\n.row:hover { color: var(--accent); }\n'],
-    ['ext-bad-css-focus-ring-erasure', "import './styles.css'\nexport function MainScreen() { return <button type=\"button\" className=\"row-btn\">Row</button> }\n", 'client/styles.css:1:focus-ring-erasure', 'focus-ring-erasure', '.row-btn:focus-visible { outline: none; box-shadow: none; }\n'],
-    ['ext-bad-positive-tabindex', 'export function MainScreen() {\n  return <div tabIndex={2}>Bad tab order</div>\n}\n', 'client/index.tsx:2:no-positive-tabindex', 'no-positive-tabindex'],
-    ['ext-bad-nested-interactive', "import { Button, IconButton } from '@helmx/ui'\nexport function MainScreen() {\n  return <Button>\n    <IconButton icon=\"x\" label=\"Remove\" />\n  </Button>\n}\n", 'client/index.tsx:4:no-nested-interactive', 'no-nested-interactive'],
-    ['ext-bad-unconditional-keydown-stop', 'export function MainScreen() {\n  return <div onKeyDown={(e) => e.stopPropagation()}>Content</div>\n}\n', 'client/index.tsx:2:no-unconditional-keydown-stop', 'no-unconditional-keydown-stop'],
-    ['ext-bad-raw-global-keydown', "import { useEffect } from 'react'\nexport function MainScreen() {\n  useEffect(() => {\n    const fn = () => {}\n    window.addEventListener('keydown', fn)\n    return () => window.removeEventListener('keydown', fn)\n  }, [])\n  return <div>View</div>\n}\n", 'client/index.tsx:5:no-raw-global-keydown-in-plugin', 'no-raw-global-keydown-in-plugin'],
+  const cases: ReadonlyArray<[id: string, tsx: string, line: number, rule: string, css?: string]> = [
+    ['ext-bad-select', 'export function MainScreen() {\n  return <select value="a" onChange={() => {}}><option value="a">A</option></select>\n}\n', 2, 'no-native-select'],
+    ['ext-bad-search', 'export function MainScreen() {\n  return <div><input type="search" placeholder="Find" /></div>\n}\n', 2, 'no-search-input'],
+    ['ext-bad-search-expr', "export function MainScreen() {\n  return <div><input type={'search'} /></div>\n}\n", 2, 'no-search-input'],
+    ['ext-bad-emoji-jsx', 'export function MainScreen() {\n  return <div><span>Deploy 🚀 now</span></div>\n}\n', 2, 'no-ui-emoji'],
+    ['ext-bad-emoji-string', "export function MainScreen() {\n  const title = 'Status ✅ ok'\n  return <div>{title}</div>\n}\n", 2, 'no-ui-emoji'],
+    ['ext-bad-handmade-trace-row', 'export function MainScreen() {\n  return <div className="trace-entry"><button type="button" className="trace-row trace-row-left"><span className="trace-tool-name">Dispatch</span></button></div>\n}\n', 2, 'no-raw-control-class'],
+    ['ext-bad-handmade-group-summary', 'export function MainScreen() {\n  return <button type="button" className="trace-group-summary trace-group-summary-multi">Steps</button>\n}\n', 2, 'no-raw-control-class'],
+    ['ext-bad-raw-btn', 'export function MainScreen() {\n  return <button type="button" className="btn btn-primary btn-sm">Save</button>\n}\n', 2, 'no-raw-control-class'],
+    ['ext-bad-raw-input', 'export function MainScreen() {\n  return <input type="text" className="input input-sm" />\n}\n', 2, 'no-raw-control-class'],
+    ['ext-bad-legacy-modal', 'export function MainScreen() {\n  return <div className="modal-header custom-header"><span>Title</span></div>\n}\n', 2, 'no-raw-control-class'],
+    ['ext-bad-legacy-modal-shell', 'export function MainScreen() {\n  return <div className="modal-backdrop"><div className="modal modal-confirm"><h2 className="modal-title">Title</h2><div className="modal-body modal-fullscreen">Body</div></div></div>\n}\n', 2, 'no-raw-control-class'],
+    ['ext-bad-legacy-card-kbd', 'export function MainScreen() {\n  return <div className="section-flat"><div className="card"><kbd className="kbd-hint">Esc</kbd></div></div>\n}\n', 2, 'no-raw-control-class'],
+    ['ext-bad-css-hover', "import './styles.css'\nexport function MainScreen() { return <div className=\"row\">Row</div> }\n", 2, 'hover-media-gate', '.row { color: inherit; }\n.row:hover { color: var(--accent); }\n'],
+    ['ext-bad-css-focus-ring-erasure', "import './styles.css'\nexport function MainScreen() { return <button type=\"button\" className=\"row-btn\">Row</button> }\n", 1, 'focus-ring-erasure', '.row-btn:focus-visible { outline: none; box-shadow: none; }\n'],
+    ['ext-bad-positive-tabindex', 'export function MainScreen() {\n  return <div tabIndex={2}>Bad tab order</div>\n}\n', 2, 'no-positive-tabindex'],
+    ['ext-bad-nested-interactive', "import { Button, IconButton } from '@helmx/ui'\nexport function MainScreen() {\n  return <Button>\n    <IconButton icon=\"x\" label=\"Remove\" />\n  </Button>\n}\n", 4, 'no-nested-interactive'],
+    ['ext-bad-unconditional-keydown-stop', 'export function MainScreen() {\n  return <div onKeyDown={(e) => e.stopPropagation()}>Content</div>\n}\n', 2, 'no-unconditional-keydown-stop'],
+    ['ext-bad-raw-global-keydown', "import { useEffect } from 'react'\nexport function MainScreen() {\n  useEffect(() => {\n    const fn = () => {}\n    window.addEventListener('keydown', fn)\n    return () => window.removeEventListener('keydown', fn)\n  }, [])\n  return <div>View</div>\n}\n", 5, 'no-raw-global-keydown-in-plugin'],
   ]
-  for (const [id, tsx, loc, rule, css] of cases) {
-    const report = await doctorPluginDir(writeExternalClientPlugin(baseDir, id, { tsx, css }), { buildProvider, createDoctorHost: makeStubDoctorHost })
-    assert.equal(report.ok, false, id)
-    assert.deepEqual(report.checks.map((c) => c.id), FOUR_STAGES, id)
-    const err = report.checks.find((c) => c.id === 'client')?.error
-    assert.equal(err?.code, 'plugin_client_ui_hygiene_failed', id)
+  // Doctor scans the entire client directory. Keep a distinct location for every failing sample.
+  const extraFiles: Record<string, string> = {}
+  for (const [id, tsx, , , css] of cases) {
+    extraFiles[`${id}/index.tsx`] = tsx
+    if (css !== undefined) extraFiles[`${id}/styles.css`] = css
+  }
+  const dir = writeExternalClientPlugin(baseDir, 'ext-ui-fail', {
+    tsx: 'export function MainScreen() { return null }', extraFiles,
+  })
+  const report = await doctorPluginDir(dir, { buildProvider, createDoctorHost: makeStubDoctorHost })
+  assert.equal(report.ok, false)
+  assert.deepEqual(report.checks.map((c) => c.id), FOUR_STAGES)
+  const err = report.checks.find((c) => c.id === 'client')?.error
+  assert.equal(err?.code, 'plugin_client_ui_hygiene_failed')
+  const details = err?.details as UiHygieneDetails | undefined
+  assert.equal(details?.pluginId, 'ext-ui-fail')
+  for (const [id, , line, rule, css] of cases) {
+    const loc = `client/${id}/${css === undefined ? 'index.tsx' : 'styles.css'}:${line}:${rule}`
     assert.ok(err?.message.includes(loc), `${id}: ${err?.message}`)
-    const details = err?.details as UiHygieneDetails | undefined
     assert.ok(details?.violations.some((v) => v.location === loc && v.rule === rule), `${id}: ${JSON.stringify(details?.violations)}`)
   }
 })
@@ -167,7 +174,7 @@ export function EdgeCorpus({ active, variant, suffix }: { active: boolean; varia
   assert.deepEqual(rulesOf(scanPluginTsxUiHygiene('client/edge.tsx', edgeCorpus)), [3, 4, 5, 6, 7, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20].map((l) => [l, 'no-raw-control-class']))
 })
 
-test('plugin-ui-hygiene keyboard TSX & CSS scanners (focus-ring, hover, ellipsis-vertical-clip) and repo-wide UI/CSS scan', () => {
+test('plugin-ui-hygiene keyboard TSX & CSS scanners (focus-ring, hover, ellipsis-vertical-clip)', () => {
   const kbCorpus = `import { Button, IconButton, Screen } from '@helmx/ui'
 export function KbCorpus({ active, el }: { active: boolean; el: HTMLElement | null }) {
   window.addEventListener('keydown', () => {})
@@ -220,12 +227,6 @@ export function KbCorpus({ active, el }: { active: boolean; el: HTMLElement | nu
     [1, 'focus-ring-erasure'], [2, 'focus-ring-erasure'], [10, 'hover-media-gate'],
     [11, 'ellipsis-vertical-clip'], [12, 'ellipsis-vertical-clip'], [13, 'ellipsis-vertical-clip'], [14, 'ellipsis-vertical-clip'], [15, 'ellipsis-vertical-clip'],
   ])
-
-  for (const [label, files, scan] of [['UI', collectSourceUiFiles(repoRoot), scanPluginTsxUiHygiene], ['CSS', collectSourceCssFiles(repoRoot), scanPluginCssUiHygiene]] as const) {
-    assert.ok(files.length > 0, `expected repo ${label} files`)
-    const violations = files.flatMap((rel) => { const found = scan(rel, readFileSync(join(repoRoot, rel), 'utf8')); return found.length > 0 ? [`${rel}: ${JSON.stringify(found)}`] : [] })
-    assert.deepEqual(violations, [], `repo ${label} hygiene violations:\n${violations.join('\n')}`)
-  }
 })
 
 test('plugin-ui-hygiene AST edge cases, decorators, keydown declarations, entity/escape line mapping, and malformed input rejection', () => {

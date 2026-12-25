@@ -6,10 +6,10 @@
  * - During daily edits or cross-worktree merges, most packages' full input closure (source, test
  *   files, transitive workspace dependencies, scripts, configs, lockfile, Node version, runner mode)
  *   is byte-for-byte identical to a verified passing run.
- * - Each package's cache key is a strict SHA-256 over its complete input closure; any 1-byte edit
- *   anywhere in that closure misses and runs the package. Cross-repo invariant tests that scan all
- *   packages (`REPO_WIDE_GUARD_FILES`) are tracked in a dedicated repo-wide guard unit keyed over
- *   all package sources, helpers and the test file list. Leaf edits still run these guards.
+ * - A package key covers its production dependency closure, test helpers and file list. Each
+ *   independent test entry is hashed separately within that key, so changing one test need not
+ *   run its siblings. Repo guards depend on all package sources, helpers and the test file list.
+ *   The architecture check also reads test bodies.
  * - Bypassed unconditionally on `--force` / `HELMX_CLEAN_DIST=1` / `HELMX_TEST_CAS=0` /
  *   `HELMX_SHARED_CAS=0` / `CI=true|1`. Never writes cache entries on non-zero Vitest exit.
  */
@@ -25,7 +25,7 @@ import {
 import { readCasJson, resolveSharedCasRoot, writeCasJson } from './shared-cas.mjs';
 import { loadWorkspacePackages, testFilesOfPackage } from './workspace-meta.mjs';
 
-export const TEST_CAS_SCHEMA_VERSION = 1;
+export const TEST_CAS_SCHEMA_VERSION = 2;
 export const TEST_CAS_NAMESPACE = 'test-pkg-pass';
 export const REPO_GUARDS_UNIT_ID = '__repo-guards';
 const MAX_TEST_CAS_ENTRIES = 128;
@@ -266,12 +266,13 @@ export function planTestCasRun(opts) {
     sourceHashByPkg.set(pkg.dir, h.digest('hex'));
   }
 
-  /** @type {Array<{ id: string, kind: 'package' | 'repo-guards', fingerprint: string, files: string[] }>} */
+  /** @type {Array<{ id: string, kind: 'package' | 'repo-guards', fingerprint: string, files: string[], entries: Record<string, string> }>} */
   const units = [];
   /** @type {string[]} */
   const allTestFiles = [];
   /** @type {string[]} */
   const presentGuardFiles = [];
+  const testBodies = createHash('sha256');
 
   for (const pkg of pkgs) {
     const pkgAllTests = testFilesOfPackage(repoRoot, pkg.dir);
@@ -296,9 +297,18 @@ export function planTestCasRun(opts) {
       `packages/${pkg.dir}/test`,
       path.join(repoRoot, 'packages', pkg.dir, 'test'),
       `packages/${pkg.dir}/test`,
-      guardSet,
+      new Set(pkgAllTests),
     );
+    h.update(`tests:${pkgTests.join('\0')}\0`);
+    const entries = Object.fromEntries(pkgTests.map((file) => {
+      const digest = createHash('sha256');
+      hashFileInto(digest, file, path.join(repoRoot, file));
+      const key = digest.digest('hex');
+      testBodies.update(key);
+      return [file, key];
+    }));
     units.push({
+      entries,
       id: pkg.dir,
       kind: 'package',
       fingerprint: h.digest('hex'),
@@ -312,6 +322,7 @@ export function planTestCasRun(opts) {
   if (presentGuardFiles.length > 0) {
     const h = createHash('sha256');
     h.update(`repo-guards-unit\0global:${globalHash}\0`);
+    for (const rel of ['Dockerfile', '.github/workflows/isolation.yml']) hashFileInto(h, rel, path.join(repoRoot, rel));
     const tests = new Set(allTestFiles);
     for (const pkg of pkgs) {
       h.update(`src:${pkg.dir}=${sourceHashByPkg.get(pkg.dir) ?? 'missing'}\0`);
@@ -319,10 +330,19 @@ export function planTestCasRun(opts) {
       hashTestDirExcluding(h, rel, path.join(repoRoot, rel), rel, tests);
     }
     h.update(`all-tests:${allTestFiles.length}\0${allTestFiles.join('\0')}\0`);
-    for (const rel of presentGuardFiles) {
-      hashFileInto(h, rel, path.join(repoRoot, rel));
-    }
+    const testDigest = testBodies.digest('hex');
+    const entries = Object.fromEntries(presentGuardFiles.map((file) => {
+      const digest = createHash('sha256');
+      hashFileInto(digest, file, path.join(repoRoot, file));
+      // The boundary guard reads sibling test sources as well as production code.
+      if (file === 'packages/kernel/test/package-boundaries.test.ts') {
+        digest.update(testDigest);
+        for (const guard of presentGuardFiles) hashFileInto(digest, guard, path.join(repoRoot, guard));
+      }
+      return [file, digest.digest('hex')];
+    }));
     units.push({
+      entries,
       id: REPO_GUARDS_UNIT_ID,
       kind: 'repo-guards',
       fingerprint: h.digest('hex'),
@@ -335,12 +355,13 @@ export function planTestCasRun(opts) {
   /** @type {typeof units} */
   const missedUnits = [];
 
+  const filesToRun = [];
   for (const unit of units) {
-    let hit = false;
+    let pending = unit.files;
     // Network acceptance must exercise the current registry even after a local pass.
     const networkSmoke = unit.id === 'payload' && env.PAYLOAD_NPM_SMOKE === '1';
     if (!bypassRead && !networkSmoke && casRoot) {
-      const rec = /** @type {{ schemaVersion?: number, pkg?: string, fingerprint?: string, fileCount?: number } | null} */ (
+      const rec = /** @type {{ schemaVersion?: number, pkg?: string, fingerprint?: string, fileCount?: number, entries?: Record<string, string> } | null} */ (
         readCasJson({
           casRoot,
           namespace: TEST_CAS_NAMESPACE,
@@ -354,16 +375,19 @@ export function planTestCasRun(opts) {
         rec.fingerprint === unit.fingerprint &&
         rec.fileCount === unit.files.length
       ) {
-        hit = true;
+        pending = unit.files.filter((file) => rec.entries?.[file] !== unit.entries[file]);
       }
     }
-    if (hit) cachedUnits.push(unit);
-    else missedUnits.push(unit);
+    if (pending.length === 0) cachedUnits.push(unit);
+    else {
+      missedUnits.push(unit);
+      filesToRun.push(...pending);
+    }
   }
 
-  const filesToRun = missedUnits.flatMap((u) => u.files).sort(compareAscii);
+  filesToRun.sort(compareAscii);
   const runAll =
-    missedUnits.length === units.length ||
+    filesToRun.length === allTestFiles.length ||
     (process.platform === 'win32' && filesToRun.length >= RUN_ALL_FILE_THRESHOLD);
 
   return {
@@ -401,6 +425,7 @@ export function recordTestCasPass(plan) {
         pkg: unit.id,
         fingerprint: unit.fingerprint,
         fileCount: unit.files.length,
+        entries: unit.entries,
         passedAt,
       },
       maxEntries: MAX_TEST_CAS_ENTRIES,

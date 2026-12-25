@@ -117,6 +117,7 @@ async function openHubApp(t: TestContext, options: {
   const { faux, nodeAutoUpgradePolicy, ...hubOptions } = options
   const env = await openHubHttpEnv({
     ...hubOptions,
+    builtinFactories: [],
     prefix: options.prefix ?? 'helmx-auto-upg-',
     ...(faux ? { providers: [faux.provider] } : {}),
     externalSkillRoots: [],

@@ -599,12 +599,13 @@ test('nested Git history, onTurnSettled index reconciliation and agent_turn capt
   // agent_turn guard: capture_conversation returns 409 without explicit LLM, succeeds with explicit LLM
   const atDir = await openNotesTestDir(t, 'helmx-notes-agent-turn-')
   let acpCalls = 0
+  const faux = fauxProvider()
   const fakeAcp = fauxProvider({ provider: 'acp', models: [{ id: 'fake/m1', name: 'Fake ACP' }] })
   fakeAcp.setResponses([() => { acpCalls += 1; return fauxAssistantMessage('never') }])
   const rtAt = await openMinimalRuntime([{
     id: 'test:agent-turn', name: 'AT', description: 'AT', version: '0.1.0',
     definePlugin(ctx: { provider: (p: unknown, o?: unknown) => void }) { ctx.provider(fakeAcp.provider, { executionMode: 'agent_turn', disableAutoCompaction: true, statelessCompletionErrorCode: 'acp_stateless_completion_unsupported' }) },
-  } as never, createNotesPlugin()], { dataDir: atDir })
+  } as never, createNotesPlugin()], { dataDir: atDir, faux, providers: [faux.provider] })
   t.onTestFinished(() => rtAt.close())
   const atConv = await rtAt.kernel.conversations.createConversation({ profileId: 'assistant', title: 'ACP guard' })
   rtAt.faux.setResponses([fauxAssistantMessage('Stateless guard answer.')])

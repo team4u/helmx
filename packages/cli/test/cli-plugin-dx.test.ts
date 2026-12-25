@@ -290,10 +290,10 @@ test('plugins init: full & minimal templates, HIG primitives, invalid names, non
   assert.ok(!client.includes('className="loading-state"') && !client.includes('DataTable') && !/\b(font-medium|text-subtle|text-xs)\b/.test(client))
   assert.ok(await fsp.stat(path.join(body.dir, 'README.md')))
 
-  assertMatches((await ok(['plugins', 'init', 'another-one'])).out, ['Next steps', 'helmx plugins enable another-one'])
-
   // minimal template
-  const mini = await json<{ dir: string; files: string[]; template: string }>(['plugins', 'init', 'mini-pl', '--template', 'minimal'])
+  const parent = path.join(dataDir, 'custom-parent')
+  const mini = await json<{ dir: string; files: string[]; template: string }>(['plugins', 'init', 'mini-pl', '--template', 'minimal', '--dir', parent])
+  assert.equal(mini.dir, path.join(parent, 'mini-pl'))
   assert.equal(mini.template, 'minimal')
   for (const f of ['plugin.json', 'index.ts', 'tsconfig.json', 'README.md']) assert.ok(mini.files.includes(f))
   assert.ok(!mini.files.some((f) => f.startsWith('client/')))
@@ -305,14 +305,10 @@ test('plugins init: full & minimal templates, HIG primitives, invalid names, non
     assert.notEqual((await run(bad)).code, 0)
   }
 
-  await ok(['plugins', 'init', 'dup-pl'])
-  const dup = await run(['plugins', 'init', 'dup-pl'])
+  const dup = await run(['plugins', 'init', 'my-plugin'])
   assert.notEqual(dup.code, 0)
   assert.ok(dup.err.includes('non-empty') || dup.err.includes('conflict'))
-  await ok(['plugins', 'init', 'dup-pl', '--force'])
-
-  const parent = path.join(dataDir, 'custom-parent')
-  assert.ok((await json<{ dir: string }>(['plugins', 'init', 'x-pl', '--dir', parent])).dir.startsWith(parent))
+  assertMatches((await ok(['plugins', 'init', 'my-plugin', '--force'])).out, ['Next steps', 'helmx plugins enable my-plugin'])
 })
 
 test('plugins build: prebuilt dist-client, --out/--module, clientDependencies, containment guards, and --bundle standalone', async (t) => {
@@ -380,7 +376,8 @@ test('plugins build: prebuilt dist-client, --out/--module, clientDependencies, c
   await fail(['plugins', 'build', fileParent], 'invalid_plugin_definition', { match: /parent is not a directory/ })
 
   // --bundle standalone build + mutual exclusion + 4-stage doctor failure
-  const { dir: bundleSrc } = await json<{ dir: string }>(['plugins', 'init', 'bundle-demo', '--dir', dataDir])
+  const bundleSrc = path.join(dataDir, 'bundle-demo')
+  await fsp.mkdir(path.join(bundleSrc, 'client'), { recursive: true })
   await writeFakeDep(bundleSrc, 'tiny-back-helper', 'export const formatTag = (v) => `standalone:${v}`\n', { type: 'module' })
   await writeFakeDep(bundleSrc, 'tiny-ui-helper', 'export const uiMarker = "standalone-ui-marker"\n', { type: 'module' })
   await fsp.writeFile(path.join(bundleSrc, 'plugin.json'), JSON.stringify({ id: 'bundle-demo', name: 'Bundle Demo', version: '0.3.0', main: 'index.ts', clientRoot: './client', clientDependencies: ['tiny-ui-helper'] }))

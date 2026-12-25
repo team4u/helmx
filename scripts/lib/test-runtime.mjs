@@ -22,7 +22,6 @@ export const DEFAULT_SUITE_TIMEOUT_MS = 10 * 60 * 1000;
  * 45-minute job timeout, so the runner's own diagnostic fires before GitHub cancels the job.
  */
 export const ISOLATED_SUITE_TIMEOUT_MS = 30 * 60 * 1000;
-export const DEFAULT_TEST_HEAP_MB = 1536;
 
 /**
  * Format a runner diagnostic line with a uniform `[<prefix>] <message>` tag.
@@ -142,11 +141,7 @@ export function buildTestWorkerEnv(opts) {
   if (useDist && env.VITEST_USE_DIST === undefined) {
     env.VITEST_USE_DIST = '1';
   }
-  const existing = env.NODE_OPTIONS?.trim() ?? '';
-  if (!/(?:^|\s)--max-old-space-size(?:=|\s|$)/.test(existing)) {
-    env.NODE_OPTIONS = existing
-      ? `${existing} --max-old-space-size=${DEFAULT_TEST_HEAP_MB}`
-      : `--max-old-space-size=${DEFAULT_TEST_HEAP_MB}`;
-  }
+  // A process-wide --max-old-space-size overrides the per-Worker V8 heap limit,
+  // including the workflow sandbox. Leave explicit user settings alone.
   return env;
 }

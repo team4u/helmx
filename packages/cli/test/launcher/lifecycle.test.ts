@@ -54,10 +54,14 @@ describe('launcher lifecycle', { concurrent: true }, () => {
   });
 
   test('a banner naming a different port is not this candidate readiness', async (t) => {
-    const h = await setupRelease(t, 'helmx-launcher-life-', { mode: 'wrong-port-banner' });
-    await assert.rejects(startHub(h.root, h.io, { flags: { port: h.port }, healthTimeoutMs: 400, pollMs: 25 }), /readiness timed out.*no "Helmx Hub: " listen line/s);
+    const h = await setupRelease(t, 'helmx-launcher-life-', { mode: 'never-ready' });
+    const log = path.join(h.root, 'logs', 'hub.log');
+    // Append after the launcher captures the offset, without racing child startup against the timeout.
+    await assert.rejects(startHub(h.root, h.io, {
+      flags: { port: h.port }, healthTimeoutMs: 0,
+      onSpawn: () => appendFileSync(log, 'Helmx Hub: http://127.0.0.1:1\n'),
+    }), /readiness timed out.*no "Helmx Hub: " listen line.*Helmx Hub: http:\/\/127\.0\.0\.1:1\b/s);
     assert.equal(await readPidRecord(h.root), null);
-    assert.match(readFileSync(path.join(h.root, 'logs', 'hub.log'), 'utf8'), /Helmx Hub: http:\/\/127\.0\.0\.1:1\b/);
   });
 
   test('start rejects a data directory nested inside the install root (and vice versa)', async (t) => {
@@ -138,7 +142,10 @@ describe('launcher lifecycle', { concurrent: true }, () => {
 
   test('start failure paths never leave a pid record and surface hub log tails', async (t) => {
     const neverReady = await setupRelease(t, 'helmx-launcher-life-', { mode: 'never-ready' });
-    await assert.rejects(startHub(neverReady.root, neverReady.io, { flags: { port: neverReady.port }, healthTimeoutMs: 400, pollMs: 25 }), /hub failed to become ready:.*readiness timed out.*last 40 lines/s);
+    await assert.rejects(startHub(neverReady.root, neverReady.io, {
+      flags: { port: neverReady.port }, healthTimeoutMs: 0,
+      onSpawn: () => appendFileSync(path.join(neverReady.root, 'logs', 'hub.log'), 'fixture never becoming ready\n'),
+    }), /hub failed to become ready:.*readiness timed out.*last 40 lines.*fixture never becoming ready/s);
     assert.equal(await readPidRecord(neverReady.root), null);
     assert.ok(existsSync(path.join(neverReady.root, 'logs', 'hub.log')));
     assert.match(readFileSync(path.join(neverReady.root, 'logs', 'hub.log'), 'utf8'), /never becoming ready/);

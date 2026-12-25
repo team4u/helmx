@@ -30,7 +30,7 @@ beforeAll(async () => {
 afterAll(async () => { await sharedEnv?.closeAll() })
 
 const openColdRestartTiersKernel = (t: TestContext, dataDir: string, faux: FauxProviderHandle, autoStart = true) =>
-  openMinimalRuntime([createTiersPlugin()], { t, dataDir, faux, model: '', autoStart })
+  openMinimalRuntime([createTiersPlugin()], { t, dataDir, faux, providers: [faux.provider], model: '', autoStart })
 
 async function openTiersPluginHost(t: TestContext, prefix: string, listModels: () => Promise<Record<string, unknown>>, docs = new MemoryDocStore()) {
   const base = createPluginHostBackendFixture()

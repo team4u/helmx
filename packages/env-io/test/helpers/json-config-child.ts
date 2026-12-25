@@ -12,6 +12,7 @@ if (!configFile || !barrierDir || !keyPrefix || !Number.isSafeInteger(updates) |
   process.exit(2)
 }
 
+const { JsonConfigFile } = (await import(envIoModuleUrl)) as typeof import('../../src/json-config-file.js')
 await writeFile(join(barrierDir, `${process.pid}.ready`), '', 'utf8')
 const goMarker = join(barrierDir, 'go')
 const deadline = Date.now() + 20_000
@@ -24,7 +25,6 @@ while (!existsSync(goMarker)) {
 }
 
 try {
-  const { JsonConfigFile } = (await import(envIoModuleUrl)) as typeof import('../../src/index.js')
   const file = new JsonConfigFile(configFile)
   let last: Record<string, unknown> = {}
   for (let i = 0; i < updates; i += 1) {

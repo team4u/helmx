@@ -89,6 +89,7 @@ test('data-contract: 纯模块零依赖、枚举/上限单一真源且与 data-e
   assert.equal(isExportFormat('xlsx'), false)
   assert.equal(CONTRACT_DEPTH, MAX_EXPR_DEPTH)
   assert.equal(CONTRACT_NODES, MAX_EXPR_NODES)
+  assert.equal(isSafeStateKey, contractIsSafeStateKey)
   assert.equal(contractIsSafeStateKey('ok_key-1'), true)
   assert.equal(contractIsSafeStateKey('__proto__'), false)
 })

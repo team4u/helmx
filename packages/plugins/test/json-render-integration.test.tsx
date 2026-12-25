@@ -7,6 +7,8 @@
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
 import { test } from 'vitest'
+import type { PluginClientHostPort } from '@helmx/plugin-client'
+import { createProxyMock } from '@helmx/test-kit'
 import { resetHappyDom } from '@helmx/test-kit/dom'
 
 import { setupJsonRenderClient } from './helpers/json-render-client.js'
@@ -21,7 +23,7 @@ interface Dispatch { actionId: string; input: unknown; conversationId?: number; 
 function mount(t: { onTestFinished: (fn: () => void | Promise<void>) => void }, readOnlyPreview = false) {
   const dispatched: Dispatch[] = []
   const notices: string[] = []
-  const port = {
+  const port = createProxyMock<PluginClientHostPort>({
     getAuthenticated: () => true, subscribeAuthenticated: () => () => {},
     getTheme: () => 'light' as const, getLocale: () => 'en' as const, subscribePrefs: () => () => {},
     invokePluginAction: async (pluginId: string, actionId: string, input: unknown, conversationId?: number) => {
@@ -32,7 +34,7 @@ function mount(t: { onTestFinished: (fn: () => void | Promise<void>) => void }, 
     setWorkbenchOpen: () => {},
     setWorkbenchTab: () => {},
     notify: (message: string) => { notices.push(message) },
-  } as unknown as Parameters<typeof HelmxPluginClient.createPluginClientContext>[0]
+  } satisfies Partial<PluginClientHostPort>, () => undefined)
   const pluginCtx = HelmxPluginClient.createPluginClientContext(port, 'builtin:json-render', 19)
   const container = document.createElement('div')
   document.body.appendChild(container)

@@ -3,7 +3,7 @@ import { useTempDir as makeDir, type CleanupRegistrar } from '@helmx/test-kit/no
 import { scanPluginCssUiHygiene, scanPluginTsxUiHygiene } from '@helmx/plugin-build'
 import assert from 'node:assert/strict'
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process'
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { cpSync, existsSync, mkdtempSync, readFileSync, rmSync, utimesSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -135,7 +135,7 @@ test('test-only changes select only that package; non-test package files (includ
   const t1 = computeAffectedPackages(['packages/kernel/test/foo.test.ts'], SYNTH_PKGS)
   assert.deepEqual([[...t1.affected], t1.fullTier], [['kernel'], false])
   assert.deepEqual([...computeAffectedPackages(['packages/kernel/test/helpers.ts'], SYNTH_PKGS).affected].sort(), ['cli', 'hub', 'kernel', 'payload', 'plugins'])
-  for (const trigger of ['pnpm-lock.yaml', 'scripts/lib/spawn-checked.mjs']) {
+  for (const trigger of ['pnpm-lock.yaml', 'scripts/lib/spawn-checked.mjs', 'scripts/typecheck/package.json']) {
     const res = computeAffectedPackages([trigger], SYNTH_PKGS)
     assert.deepEqual([res.fullTier, res.affected.size], [true, SYNTH_PKGS.length])
   }
@@ -289,29 +289,34 @@ test('hygiene: Windows backslash paths normalize to POSIX repo-relative paths an
 
 // ---------------------------------------------------------------- CLI exit code & spawn-checked
 
-test('check-test-hygiene CLI: exits 1 on violations, 0 on clean files, and 2 on unknown arguments', () => {
-  const dir = path.join(repoRoot, 'node_modules', '.helmx-hygiene-cli-fixtures')
-  mkdirSync(dir, { recursive: true })
+test('check-test-hygiene CLI: rejects same-size violations with restored mtime and unknown arguments', () => {
+  const dir = mkdtempSync(path.join(repoRoot, '.helmx', 'hygiene-'))
   try {
-    const bad = writeRel(dir, 'bad.test.ts', "import test from 'node:test'\ntest('x', () => {})\n")
-    const good = writeRel(dir, 'good.test.ts', "import { test } from 'vitest'\ntest('x', () => {})\n")
-    const r1 = runScriptSync('check-test-hygiene.mjs', ['--files', bad], { timeout: 120_000 })
+    const check = (module: string) => {
+      const file = writeRel(dir, 'probe.test.ts', `import '${module}'\n`)
+      utimesSync(file, 1, 1)
+      return runScriptSync('check-test-hygiene.mjs', ['--files', file], { timeout: 120_000 })
+    }
+    const clean = check('node:path')
+    assert.equal(clean.status, 0, clean.stderr)
+    const r1 = check('node:test')
     assert.ok(r1.status === 1 && r1.stderr.includes('[no-node-test-import]'), r1.stderr)
-    assert.equal(runScriptSync('check-test-hygiene.mjs', ['--files', good], { timeout: 120_000 }).status, 0)
-    const r3 = runScriptSync('check-test-hygiene.mjs', ['--wat'], { timeout: 120_000 })
-    assert.ok(r3.status === 2 && r3.stderr.includes('Unknown argument'))
+    const unknown = runScriptSync('check-test-hygiene.mjs', ['--wat'], { timeout: 120_000 })
+    assert.ok(unknown.status === 2 && unknown.stderr.includes('Unknown argument'))
   } finally { rmSync(dir, { recursive: true, force: true }) }
 })
 
-test('check-changed CLI: exits 2 on missing --base ref; --list prints selection without running commands', () => {
+test('check-changed CLI: exits 2 on missing --base ref; --list prints selection without running commands', (t) => {
   const r1 = runScriptSync('check-changed.mjs', ['--base', 'no-such-ref', '--list'], { timeout: 120_000 })
   assert.ok(r1.status === 2 && r1.stderr.includes('--base'), r1.stderr)
-  const r2 = runScriptSync('check-changed.mjs', ['--list', '--base', 'HEAD'], { timeout: 120_000 })
-  assert.equal(r2.status, 0, r2.stderr)
-  for (const s of ['[check-changed] baseline:', 'Commands to run', '[check-changed] --list mode: printed the selection only; no commands executed']) assert.ok(r2.stderr.includes(s))
   assert.equal(runScriptSync('check-changed.mjs', ['--bogus'], { timeout: 120_000 }).status, 2)
-  const r4 = runScriptSync('check-changed.mjs', ['--list', '--base', '4d7afc427'], { timeout: 120_000 })
-  if (r4.status === 0) assert.ok(r4.stderr.includes('<') && r4.stderr.includes(' files: '))
+  const dir = makeFixtureRepo(t)
+  writeRel(dir, 'packages/cli/test/probe.test.ts')
+  const preview = runScriptSync('check-changed.mjs', ['--list', '--base', 'HEAD'], {
+    env: { ...process.env, GIT_DIR: path.join(dir, '.git'), GIT_WORK_TREE: dir },
+  })
+  assert.equal(preview.status, 0, preview.stderr)
+  assert.match(preview.stderr, /--files <\d+ files: packages\/cli\/test\//)
 })
 
 test('runSequentiallyDetailed: records per-stage durationMs and short-circuits on first failure', async () => {
@@ -335,13 +340,14 @@ test('check-test-hygiene CLI: exits 2 for out-of-repo paths and empty --files ra
   const r4 = runScriptSync('check-test-hygiene.mjs', ['--files', 'packages/cli/test/cli.test.ts'], { timeout: 120_000 })
   assert.equal(r4.status, 0, r4.stderr)
   const statsLine = (stderr: string) => stderr.split('\n').find((l) => l.includes('[check-hygiene] stats:'))
+  assert.match(statsLine(r3.stderr) ?? '', /css files: [1-9]\d*.*ui files: [1-9]\d*.*ui violations: 0/)
   assert.equal(statsLine(r4.stderr), statsLine(r3.stderr))
 })
 
 test('pnpm real invocation: pnpm check:changed -- --base HEAD --list strips leading -- separator', () => {
   const pm = resolvePackageManagerInvoke(process.env)
   const res = spawnSync(pm.cmd, [...pm.args, 'check:changed', '--', '--base', 'HEAD', '--list'], { cwd: repoRoot, encoding: 'utf8', timeout: 120_000 })
-  assert.ok(res.status === 0 && res.stderr.includes('[check-changed] baseline:') && res.stderr.includes('[check-changed] --list mode: printed the selection only; no commands executed'), res.stderr)
+  assert.ok(res.status === 0 && res.stderr.includes('[check-changed] baseline:') && res.stderr.includes('Commands to run') && res.stderr.includes('[check-changed] --list mode: printed the selection only; no commands executed'), res.stderr)
 })
 
 test('resolvePackageManagerInvoke: executes via Node after validating npm_execpath suffix; falls back to PATH pnpm otherwise', () => {
@@ -403,8 +409,7 @@ function spawnWithStderr(args: string[], cwd: string, env?: NodeJS.ProcessEnv) {
 const spawnCheckedHref = pathToFileURL(path.join(scriptsDir, 'lib', 'spawn-checked.mjs')).href
 
 function writeHolderTest(dirName: string, testName: string, signals: readonly string[]) {
-  const dir = path.join(repoRoot, '.helmx', 'test-scratch', dirName)
-  rmSync(dir, { recursive: true, force: true }); mkdirSync(dir, { recursive: true })
+  const dir = path.join(repoRoot, '.helmx', 'test-scratch', `${dirName}-${process.pid}`)
   const marker = path.join(dir, 'grandchild.pid')
   const holder = writeRel(dir, 'hold.test.ts', `import { test } from 'vitest'\nimport { spawn } from 'node:child_process'\ntest(${JSON.stringify(testName)}, () => {\n  const g = spawn(process.execPath, ['-e', ${JSON.stringify(makeGrandchildCode(marker, signals))}], { stdio: 'ignore' })\n  if (g.pid == null) throw new Error('grandchild spawn failed')\n  return new Promise(() => {})\n})\n`)
   return { dir, marker, holder }
@@ -419,7 +424,7 @@ describe('process discipline and concurrent watchdog teardown', { concurrent: tr
     const dir = makeDir(t, 'helmx-orphan-')
     const marker = path.join(dir, 'grandchild.pid')
     const childScript = writeRel(dir, 'child.mjs', `import { spawn } from 'node:child_process'\nconst g = spawn(process.execPath, ['-e', ${JSON.stringify(makeGrandchildCode(marker))}], { stdio: 'ignore' })\nif (g.pid == null) process.exit(9)\nsetInterval(() => {}, 1000)\n`)
-    const wrapperCode = `const m = await import(${JSON.stringify(spawnCheckedHref)}); process.exit(await m.runManagedCommand({ cmd: process.execPath, args: [${JSON.stringify(childScript)}], label: 't-tree' }, { cwd: ${JSON.stringify(dir)}, timings: { pollMs: 50, cleanupGraceMs: 800, lastResortMs: 8000 } }))`
+    const wrapperCode = `const m = await import(${JSON.stringify(spawnCheckedHref)}); process.exit(await m.runManagedCommand({ cmd: process.execPath, args: [${JSON.stringify(childScript)}], label: 't-tree' }, { cwd: ${JSON.stringify(dir)}, timings: { pollMs: 50, cleanupGraceMs: 150, lastResortMs: 8000 } }))`
     const { child: wrapper, getStderr } = spawnWithStderr(['--input-type=module', '-e', wrapperCode], dir)
     try {
       const grandchildPid = await waitForPidMarker(marker, 15_000)

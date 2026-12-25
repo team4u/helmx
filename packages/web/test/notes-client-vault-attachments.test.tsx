@@ -8,7 +8,7 @@ import { act } from 'react'
 import { importBuiltinClientModule, setBuiltinClientStub } from './helpers/builtin-clients.js'
 import {
   EMOJI_RE, MODIFIED_LINKED_MS, MODIFIED_OVERVIEW_MS, actClick, actType, activeSurface, buttonByText,
-  clickAndSettle, clickMenuItemByText, clickTabMenuItem, createNotesMemoryActions, dispatchNotesCommand, findByText,
+  clickMenuItemByText, clickTabMenuItem, createNotesMemoryActions, dispatchNotesCommand, findByText,
   findCardMain, findTabTrigger, flushAct, makeNoteFixture, makeNotesIndex, makePngResponse,
   makeStandbyCall, makeUploadResponse, makeVault, noteLineMeta, openDropdownMenu, queryTabMenuBtn,
   setWysiwygBody, settle, setupNotesTestSuite, uploadFileInput, waitForCondition, waitForProseMirror,
@@ -17,7 +17,7 @@ import {
 } from './helpers/notes-client-harness.js'
 
 const makeAssetEntry = (path: string, referencedBy: string[]) => ({ path, name: path.split('/').at(-1)!, mime: 'image/png', inlineSafe: true, size: 10, modifiedAt: 1, existsOnDisk: true, referencedBy })
-const openSwitcherAndPick = async (sidebar: ParentNode, label: string) => { await clickAndSettle(sidebar.querySelector('.notes-vault-switcher-trigger')); await clickAndSettle(findByText(document, '.popover-item', label)) }
+const openSwitcherAndPick = async (sidebar: ParentNode, label: string) => { await actClick(sidebar.querySelector('.notes-vault-switcher-trigger')); await actClick(findByText(document, '.popover-item', label)) }
 const singleNoteIndex = (vaultDir: string, path: string, title: string, modifiedAt = Date.now(), size = 20) =>
   makeNotesIndex(vaultDir, [{ path, title, excerpt: 'Body.', tags: [], modifiedAt, size, folder: '' }], [])
 
@@ -87,14 +87,14 @@ describe('notes-client-vault-attachments', () => {
     await withNotesMounted(emptyOpts(false), {}, async ({ stageHost, getParams }) => {
       const btns = [...stageHost.querySelectorAll('.empty-state button')]
       assert.ok(btns.some((b) => (b.textContent ?? '').includes('New Note')) && btns.some((b) => (b.textContent ?? '').includes('Assistant')))
-      await clickAndSettle(btns.find((b) => (b.textContent ?? '').includes('New Note')))
+      await actClick(btns.find((b) => (b.textContent ?? '').includes('New Note')))
       assert.ok(seq === 1 && getParams()['path'] === 'inbox/2026-12/note-1.md')
       assert.deepEqual(createdPayloads[0], { title: 'Untitled' })
     })
 
     const mem = createNotesMemoryActions({ notes: noteStore, onCreate: createNote })
     await withNotesMounted({ locale: 'en', hostedSidebar: true, autoSaveDelayMs: 60_000, metaRev: 1, onAction: mem.onAction }, { folder: 'projects' }, async ({ stageHost, getParams }) => {
-      await clickAndSettle(buttonByText(stageHost, 'New Note'))
+      await actClick(buttonByText(stageHost, 'New Note'))
       assert.ok(seq === 2 && getParams()['path'] === 'projects/note-2.md')
       assert.deepEqual(createdPayloads[1], { folder: 'projects', title: 'Untitled' })
     })
@@ -124,7 +124,7 @@ describe('notes-client-vault-attachments', () => {
 
     await withBlobUrlMock('notes-lifecycle', async ({ revoked }) => {
       await withNotesHost({
-        locale: 'en', isSplit: false, hostedSidebar: true, autoSaveDelayMs: 60, metaRev: 0,
+        autoSaveDelayMs: 60, metaRev: 0,
         onAction: async (id, input) => {
           if (id === 'index') return structuredClone(customIndex)
           if (id === 'read') return structuredClone(notesDb[String(input['path'] ?? '')])
@@ -158,9 +158,7 @@ describe('notes-client-vault-attachments', () => {
         },
       }, { path: noteAPath }, async ({ host, pane, harness, openNote }) => {
         const countEditAttachments = () => activeSurface(pane()).querySelectorAll('.notes-wysiwyg-attachments .notes-attachment-item').length
-        await settle()
-        await openNote()
-        await clickAndSettle(findCardMain(pane(), 'Draft B'))
+        await openNote(noteBPath)
         await actClick(buttonByText(pane(), 'Edit')); await waitForProseMirror(activeSurface(pane()))
         await setWysiwygBody(activeSurface(pane()), `# Draft B\n\n![InDraft](../${sharedDraftAsset})`)
 
@@ -216,15 +214,14 @@ describe('notes-client-vault-attachments', () => {
 
         const confirmBtn = pane().querySelector<HTMLButtonElement>('button.btn-danger')!
         assert.equal(confirmBtn.disabled, false)
-        await clickAndSettle(confirmBtn)
+        await actClick(confirmBtn)
         assert.deepEqual(deleteNoteCalls, [{ path: noteAPath, deleteOrphanAssets: true, excludeAssets: [sharedDraftAsset] }])
 
-        await openNote()
-        await clickAndSettle(findCardMain(pane(), 'Note C'))
+        await openNote(noteCPath)
         await clickTabMenuItem(pane(), 'Delete'); await settle()
         const optOut = pane().querySelector<HTMLButtonElement>('button[role="checkbox"]')!
         await actClick(optOut); assert.equal(optOut.getAttribute('aria-checked'), 'false')
-        await clickAndSettle(pane().querySelector('button.btn-danger'))
+        await actClick(pane().querySelector('button.btn-danger'))
         assert.deepEqual(deleteNoteCalls[1], { path: noteCPath })
       })
     })
@@ -255,7 +252,7 @@ describe('notes-client-vault-attachments', () => {
 
       await openSwitcherAndPick(sidebarSlot, 'Work Docs')
       assert.ok(savedCalls.length === 1 && savedCalls[0]!['vault'] === undefined && getParams()['vault'] === 'work')
-      await clickAndSettle(findCardMain(stageHost, 'Work Readme'))
+      await actClick(findCardMain(stageHost, 'Work Readme'))
       assert.ok((stageHost.textContent ?? '').includes('Work body.'))
 
       const tabMenuBtn = queryTabMenuBtn(stageHost)
@@ -266,7 +263,7 @@ describe('notes-client-vault-attachments', () => {
       await openSwitcherAndPick(sidebarSlot, 'Link folder')
       await actType(stageHost.querySelector<HTMLInputElement>('input[placeholder="/path/to/your/notes"]')!, '/vaults/personal')
       await actType(stageHost.querySelector<HTMLInputElement>('input[placeholder="Defaults to folder name"]')!, 'Personal KB')
-      await clickAndSettle(buttonByText(stageHost, 'Link Folder'))
+      await actClick(buttonByText(stageHost, 'Link Folder'))
       assert.deepEqual(crud.addedCalls, [{ path: '/vaults/personal', label: 'Personal KB' }])
       assert.equal(getParams()['vault'], 'personal')
 
@@ -275,12 +272,12 @@ describe('notes-client-vault-attachments', () => {
       assert.equal(renameBtns.length, 2)
       await actClick(renameBtns[1])
       await actType(stageHost.querySelector<HTMLInputElement>('input[aria-label="Vault display name"]')!, 'My KB')
-      await clickAndSettle(buttonByText(stageHost, 'Save'))
+      await actClick(buttonByText(stageHost, 'Save'))
       assert.deepEqual(crud.updatedCalls, [{ id: 'personal', label: 'My KB' }])
 
-      await clickAndSettle(stageHost.querySelectorAll<HTMLButtonElement>('button[aria-label="Unlink"]')[1])
+      await actClick(stageHost.querySelectorAll<HTMLButtonElement>('button[aria-label="Unlink"]')[1])
       assert.ok((stageHost.textContent ?? '').includes('NOT be deleted'))
-      await clickAndSettle(buttonByText(stageHost, 'Unlink'))
+      await actClick(buttonByText(stageHost, 'Unlink'))
       assert.deepEqual(crud.removedCalls, [{ id: 'personal' }])
       assert.equal(getParams()['vault'], undefined)
     })
@@ -318,8 +315,8 @@ describe('notes-client-vault-attachments', () => {
 
       await clickTabMenuItem(stageHost, 'Version History'); await settle()
       assert.ok((stageHost.textContent ?? '').includes('Initial architecture spec'))
-      await clickAndSettle(buttonByText(stageHost, 'Restore this version'))
-      await clickAndSettle(buttonByText(stageHost, 'Restore version'))
+      await actClick(buttonByText(stageHost, 'Restore this version'))
+      await actClick(buttonByText(stageHost, 'Restore version'))
       assert.ok(saveCalls.length === 1 && saveCalls[0]!['expectedSha256'] === 'sha-current-v2')
 
       const closeBtn = stageHost.querySelector('button[aria-label="Close"]')
@@ -350,20 +347,20 @@ describe('notes-client-vault-attachments', () => {
     })
 
     await withNotesMounted({ locale: 'en', hostedSidebar: true, autoSaveDelayMs: 60_000, onAction: crud.onAction }, {}, async ({ stageHost, sidebarSlot }) => {
-      await clickAndSettle(sidebarSlot!.querySelector('.notes-vault-switcher-trigger'))
+      await actClick(sidebarSlot!.querySelector('.notes-vault-switcher-trigger'))
       const pop = document.body.textContent ?? ''
       assert.ok(pop.includes('gpu-box · /srv/kb') && pop.includes('mac-mini · /Users/dev/kb') && pop.includes('Offline'))
-      await clickAndSettle(findByText(document, '.popover-item', 'Offline KB'))
+      await actClick(findByText(document, '.popover-item', 'Offline KB'))
       const off = stageHost.textContent ?? ''
       assert.ok(off.includes('Remote node is offline') && off.includes('mac-mini') && !EMOJI_RE.test(off))
 
       await openSwitcherAndPick(sidebarSlot!, 'Link folder')
       assert.equal(stageHost.querySelectorAll('select').length, 0)
-      await clickAndSettle(stageHost.querySelector('[role="combobox"], button.ui-select-trigger, [data-select-trigger]'))
-      await clickAndSettle(findByText(document, '[role="option"]', 'gpu-box'))
+      await actClick(stageHost.querySelector('[role="combobox"], button.ui-select-trigger, [data-select-trigger]'))
+      await actClick(findByText(document, '[role="option"]', 'gpu-box'))
       await actType(stageHost.querySelector<HTMLInputElement>('input[placeholder="/path/to/your/notes"]')!, '/srv/remote-docs')
       await actType(stageHost.querySelector<HTMLInputElement>('input[placeholder="Defaults to folder name"]')!, 'Remote Docs')
-      await clickAndSettle(buttonByText(stageHost, 'Link Folder'))
+      await actClick(buttonByText(stageHost, 'Link Folder'))
       assert.deepEqual(crud.addedCalls, [{ nodeId: 'gpu-box', path: '/srv/remote-docs', label: 'Remote Docs' }])
     })
   })
@@ -423,7 +420,7 @@ describe('notes-client-vault-attachments', () => {
         await waitForCondition(() => menuTrigger.getAttribute('aria-expanded') === 'true' && stageHost.querySelector('[role="menu"]') !== null)
         await clickMenuItemByText(stageHost, 'Version History')
         await waitForCondition(() => stageHost.textContent?.includes('Initialize Git') === true)
-        await clickAndSettle(buttonByText(stageHost, 'Initialize Git'))
+        await actClick(buttonByText(stageHost, 'Initialize Git'))
         return waitForHistory()
       }
       const closeHistory = async (panel: HTMLElement, focusTarget: HTMLElement): Promise<void> => {

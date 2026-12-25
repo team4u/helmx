@@ -234,6 +234,14 @@ export function planBuildStages(options = {}) {
     label: 'copy-core-skill-assets',
   };
 
+  // CLI scaffolding is part of the unit tier. Generate the verified offline bundle once
+  // instead of making every CLI worker independently run a declaration emit.
+  const sdkTypesCommand = {
+    cmd: execPath,
+    args: [path.join(repoRoot, 'packages/cli/scripts/generate-sdk-types.mjs'), ...forceArgs],
+    label: 'generate-sdk-types',
+  };
+
   if (mode === 'unit-deps') {
     return {
       mode,
@@ -245,7 +253,7 @@ export function planBuildStages(options = {}) {
         label: 'tsc -b packages/platform packages/plugin-build packages/kernel',
       },
       webCommand: null,
-      postTscCommands: [coreSkillAssetsCommand],
+      postTscCommands: [coreSkillAssetsCommand, sdkTypesCommand],
       payloadCommand: null,
     };
   }
@@ -294,11 +302,7 @@ export function planBuildStages(options = {}) {
         args: [path.join(repoRoot, 'packages/plugins/scripts/copy-plugin-clients.mjs'), ...forceArgs, ...quietArgs],
         label: 'copy-plugin-clients',
       },
-      {
-        cmd: execPath,
-        args: [path.join(repoRoot, 'packages/cli/scripts/generate-sdk-types.mjs'), ...forceArgs],
-        label: 'generate-sdk-types',
-      },
+      sdkTypesCommand,
     ],
     payloadCommand:
       mode === 'full'

@@ -42,7 +42,10 @@ async function* walLines(handle: Awaited<ReturnType<typeof open>>, groupId: stri
 /** The index is derived from the WAL. Reads always use the head committed in meta.json. */
 export function createBoardStorage(path: string) {
   const db = new DatabaseSync(path)
+  // The index and its checkpoint can be replayed together from board.jsonl at the committed head.
   db.exec(`
+    PRAGMA journal_mode = WAL;
+    PRAGMA synchronous = NORMAL;
     PRAGMA cache_size = -2048;
     PRAGMA temp_store = FILE;
     CREATE TABLE IF NOT EXISTS board_index (

@@ -18,8 +18,7 @@ import {
   MemoryDocStore, MemoryKvStore, MemorySessionDocStore,
   assertRejectsCode, cleanupDir, fauxToolMsg, makeConversationSummary, makeTempDir, waitFor,
 } from './helpers/plugin-test-env.js'
-import { openHelmxApp } from './helpers/hub-app-harness.js'
-import { WorkflowPluginBackendStub } from './helpers/workflow-plugin-host-harness.js'
+import { WorkflowPluginBackendStub, openWorkflowRuntime } from './helpers/workflow-plugin-host-harness.js'
 
 interface RecordedSteer {
   conversationId: number
@@ -306,7 +305,8 @@ describe('workflow 插件 steer 动作（端到端）', () => {
 })
 
 it('真实内核：在工具挂起期间纠偏，子代理读到新指令并将最终结果交回后台 run', async (t) => {
-  const { faux, app } = await openHelmxApp({ t, prefix: 'wf-steer-native-' })
+  const app = await openWorkflowRuntime({ t, autoStart: true, prefix: 'wf-steer-native-' })
+  const { faux } = app
   let releaseTool!: () => void
   const toolGate = new Promise<void>((resolve) => { releaseTool = resolve })
   try {

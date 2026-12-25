@@ -1,6 +1,6 @@
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
-import { afterEach, test } from 'vitest'
+import { afterEach, test, vi } from 'vitest'
 import * as React from 'react'
 import { actKey, actRender, flushMacrotask, makeRect, mustQuery, resetHappyDom, withMountedRoot } from './helpers/dom-harness.js'
 import {
@@ -205,7 +205,7 @@ test('DialogContent focus return: unmounted trigger fallback, trigger-less opene
     const [pane, scrollRegion] = [mustQuery<HTMLElement>(host, '.helmx-primary-pane'), mustQuery<HTMLElement>(host, '.timeline-scroll')]
     let focusVisible = false
     const origMatches = scrollRegion.matches.bind(scrollRegion)
-    scrollRegion.matches = (sel: string) => (sel === ':focus-visible' ? focusVisible : origMatches(sel))
+    vi.spyOn(scrollRegion, 'matches').mockImplementation((sel) => sel === ':focus-visible' ? focusVisible : origMatches(sel))
     for (const [visible, expected] of [[false, pane], [true, scrollRegion]] as const) {
       focusVisible = visible
       await actRender(() => scrollRegion.focus()); assert.ok(document.activeElement === scrollRegion)

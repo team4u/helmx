@@ -9,6 +9,7 @@ import { ConversationPane } from '../src/conversation/ConversationPane.js'
 import { resetPluginClientCache, seedPluginClientModule } from '../src/lib/plugin-client.js'
 import { createBuiltinHostHarness, mountSharedPluginNamespaces } from './helpers/builtin-clients.js'
 import { actClick, buttonByText, ensureHappyDom, mustQuery, resetHappyDom, waitForCondition } from './helpers/dom-harness.js'
+import { clickMenuItem } from './helpers/dom-interactions.js'
 import { makeConversation, makePlugin, makeTestStore } from './helpers/fixtures.js'
 import { withStoreRoot } from './helpers/host-store.js'
 import { importCompiledPluginClient } from './helpers/plugin-namespace.js'
@@ -75,7 +76,7 @@ test('the top-level menu subscribes only while open, targets its own pane and re
     assert.ok(menuItem('Loading follow-up…')?.hasAttribute('data-disabled'))
     for (const [value, label] of [[null, 'Follow up'], ['open', 'Mark resolved'], ['resolved', 'Reopen'], ['open', 'Stop following']] as const) {
       await h.update(value)
-      await actClick(menuItem(label))
+      await clickMenuItem(menuItem(label))
       assert.equal(h.listeners.size, 0)
       await openMenu(split)
     }

@@ -414,20 +414,27 @@ function isTextEditableTarget(target: EventTarget | null): boolean {
   return false
 }
 
-function isElementNavigable(element: HTMLElement, boundary: HTMLElement): boolean {
+function isElementNavigable(element: HTMLElement, boundary: HTMLElement, visible: Set<HTMLElement>): boolean {
   if (element.closest('[hidden], [inert], [aria-hidden="true"]') !== null) return false
   if ((element as HTMLButtonElement).disabled === true || element.getAttribute('aria-disabled') === 'true') return false
   if (typeof window !== 'undefined' && typeof window.getComputedStyle === 'function') {
     for (let cur: HTMLElement | null = element; cur !== null; cur = cur === boundary ? null : cur.parentElement) {
+      if (visible.has(cur)) break
       const s = window.getComputedStyle(cur)
       if (s.display === 'none' || s.visibility === 'hidden' || s.visibility === 'collapse') return false
+    }
+    // Only share verified paths within this synchronous scan. A later render can hide any ancestor.
+    for (let cur: HTMLElement | null = element; cur && !visible.has(cur); cur = cur.parentElement) {
+      visible.add(cur)
+      if (cur === boundary) break
     }
   }
   return true
 }
 
 export function collectArrowNavigationItems(container: HTMLElement, itemSelector: string): HTMLElement[] {
-  return Array.from(container.querySelectorAll<HTMLElement>(itemSelector)).filter((el) => isElementNavigable(el, container))
+  const visible = new Set<HTMLElement>()
+  return Array.from(container.querySelectorAll<HTMLElement>(itemSelector)).filter((el) => isElementNavigable(el, container, visible))
 }
 
 function collectRowActions(
@@ -436,8 +443,9 @@ function collectRowActions(
   rowActionSelector: string,
   primaryTrigger: HTMLElement | null,
 ): HTMLElement[] {
+  const visible = new Set<HTMLElement>()
   return Array.from(row.querySelectorAll<HTMLElement>(rowActionSelector)).filter(
-    (el) => el !== primaryTrigger && !(primaryTrigger !== null && primaryTrigger.contains(el)) && isElementNavigable(el, container),
+    (el) => el !== primaryTrigger && !(primaryTrigger !== null && primaryTrigger.contains(el)) && isElementNavigable(el, container, visible),
   )
 }
 
@@ -527,7 +535,9 @@ export function useArrowItemNavigation<T extends HTMLElement = HTMLDivElement>(
     (container: HTMLElement, items: ReadonlyArray<HTMLElement>, preferred?: HTMLElement | null) => {
       lastStopRef.current = applyRovingTabIndex(items, preferred)
       if (!hasRowActions) return
-      for (const row of Array.from(container.querySelectorAll<HTMLElement>(rowSelector))) {
+      for (const row of container.querySelectorAll<HTMLElement>(rowSelector)) {
+        // Most rows have no actions. Avoid a second computed-style scan of their primary triggers.
+        if (!row.querySelector(rowActionSelector)) continue
         const primary = collectArrowNavigationItems(row, itemSelector)[0] ?? null
         if (primary === null) continue
         for (const action of collectRowActions(row, container, rowActionSelector, primary)) {

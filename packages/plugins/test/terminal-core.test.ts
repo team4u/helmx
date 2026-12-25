@@ -11,7 +11,7 @@ import { mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { PassThrough } from 'node:stream'
-import { describe, it } from 'vitest'
+import { describe, it, vi } from 'vitest'
 import { HelmxError, validateOrThrow, type ScopedFsTarget, type ScopedNodeFs } from '@helmx/protocol'
 import {
   FakeChannelClient,
@@ -1614,7 +1614,14 @@ describe('builtin:terminal hydration scrollback & pre-hydration resize invariant
   })
 
   it('TerminalActor holds working while ephemeral background child processes exist (agent + daemon promotion + shell) with detachable ps probes', async () => {
-    const waitMs = (ms: number) => new Promise((r) => setTimeout(r, ms))
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] })
+    const untilSignal = async (actor: TerminalActor, kind: 'working' | 'idle_hint') => {
+      for (let elapsed = 0; elapsed < 2_500; elapsed += 20) {
+        if (actor.getDetailedRuntime().agentSignal.kind === kind) return
+        await vi.advanceTimersByTimeAsync(20)
+      }
+      assert.equal(actor.getDetailedRuntime().agentSignal.kind, kind)
+    }
     let psOut = '1000 1 Ss\n1001 1000 Sl+\n1002 1001 Sl'
     let scr = '> Idle prompt\n? for shortcuts'
     const psOpts: Array<Parameters<TerminalPipeProvider['exec']>[3]> = []
@@ -1631,30 +1638,30 @@ describe('builtin:terminal hydration scrollback & pre-hydration resize invariant
     try {
       await agentActor.attach()
       const pipe = agentTmux.lastPipe()!
-      await waitMs(40)
+      await vi.advanceTimersByTimeAsync(40)
       assert.equal(agentActor.getDetailedRuntime().agentSignal.kind, 'idle_hint')
 
       scr = '⠋ Running command...\nesc to cancel'; psOut = '1000 1 Ss\n1001 1000 Sl+\n1002 1001 Sl\n2001 1001 S'
       pipe.pushStdout('%output %0 working\\012\n')
-      await waitForCondition(() => agentActor.getDetailedRuntime().agentSignal.kind === 'working', 2_500)
+      await untilSignal(agentActor, 'working')
 
       scr = '> Waiting...\n? for shortcuts'; pipe.pushStdout('%output %0 paused\\012\n')
-      await waitMs(700)
+      await vi.advanceTimersByTimeAsync(700)
       assert.deepEqual([agentActor.getDetailedRuntime().agentSignal.kind, agentActor.getDetailedRuntime().unreadAttention], ['working', false])
 
       psOut = '1000 1 Ss\n1001 1000 Sl+\n1002 1001 Sl'
-      await waitForCondition(() => agentActor.getDetailedRuntime().agentSignal.kind === 'idle_hint', 2_500)
+      await untilSignal(agentActor, 'idle_hint')
       assert.equal(agentActor.getDetailedRuntime().unreadAttention, true)
 
       // Daemon promotion on new turn
       scr = '⠋ Starting dev server...'; psOut = '1000 1 Ss\n1001 1000 Sl+\n1002 1001 Sl\n3001 1001 S'
       pipe.pushStdout('%output %0 start-daemon\\012\n')
-      await waitForCondition(() => agentActor.getDetailedRuntime().agentSignal.kind === 'working', 2_500)
+      await untilSignal(agentActor, 'working')
       scr = '> Dev server started\n? for shortcuts'; pipe.pushStdout('%output %0 daemon-idle\\012\n')
-      await waitMs(700)
+      await vi.advanceTimersByTimeAsync(700)
       assert.equal(agentActor.getDetailedRuntime().agentSignal.kind, 'working')
       await agentActor.sendInput({ text: 'check status', enter: true })
-      await waitForCondition(() => agentActor.getDetailedRuntime().agentSignal.kind === 'idle_hint', 2_500)
+      await untilSignal(agentActor, 'idle_hint')
       assert.equal(agentActor.getDetailedRuntime().unreadAttention, true)
     } finally { agentActor.dispose() }
     assert.ok(psOpts.length > 0 && psOpts.every((o) => o?.detachable === true))
@@ -1672,12 +1679,12 @@ describe('builtin:terminal hydration scrollback & pre-hydration resize invariant
     })
     try {
       await shActor.attach()
-      await waitMs(40)
+      await vi.advanceTimersByTimeAsync(40)
       shPs = '5000 1 Ss\n5001 5000 S\n'
       await shActor.sendInput({ text: 'sleep 10 &', enter: true })
-      await waitForCondition(() => shActor.getDetailedRuntime().agentSignal.kind === 'working', 2_500)
+      await untilSignal(shActor, 'working')
       shPs = '5000 1 Ss\n'
-      await waitForCondition(() => shActor.getDetailedRuntime().agentSignal.kind === 'idle_hint', 2_500)
+      await untilSignal(shActor, 'idle_hint')
       assert.equal(shActor.getDetailedRuntime().unreadAttention, true)
     } finally { shActor.dispose() }
     assert.ok(shOpts.length > 0 && shOpts.every((o) => o?.detachable === true))

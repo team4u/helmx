@@ -1,10 +1,10 @@
 /**
- * Real-Hub integration tests for `builtin:acp` Phase 2A (first-class runtime model provider):
+ * Kernel and full Hub integration tests for `builtin:acp` Phase 2A (first-class runtime model provider):
  * Covers Test Matrix T1–T7, T12–T14, T16–T22 plus strict location rule, `priority: 250` model-inheritance
  * target alignment, and `429 acp_nested_capacity_risk`.
  */
 import assert from 'node:assert/strict'
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, test } from 'vitest'
@@ -304,13 +304,22 @@ describe('builtin:acp runtime model provider (T1–T7, T12–T14, T16–T22)', (
   test('T12 + priority:250 inheritance & nested capacity guard: liveTasks blocks disable, idle disable cleans catalog, delete cascades sessionDocs, nested sync 429', () =>
     withStack('helmx-acp-t12-', async ({ kernel, rootDir, dataDir, rootConvId, save, getRuntime }) => {
       const [stateFile, gateFile, defaultCwd] = [join(rootDir, 't12.json'), join(rootDir, 't12.gate'), join(rootDir, 'agent-default-cwd')]
-      mkdirSync(defaultCwd, { recursive: true })
+      initGitRepo(defaultCwd, { 'agent.txt': 'cap1' })
       await save({ id: 'cap1', defaultCwd, maxConcurrentSessions: 1, env: { FAKE_ACP_STATE_FILE: stateFile, FAKE_ACP_LIVE_GATE_FILE: gateFile } })
 
       await kernel.models.setDefaultModel('acp/cap1/fake-model-1')
       let seenReq: AgentSpawnRequest | undefined
       await kernel.plugins.runHookAround('agent_spawn', { parentConversationId: rootConvId, prompt: 'pre-worktree check' } satisfies AgentSpawnRequest, async (req) => { seenReq = req; return 'ok' })
       assert.deepEqual([seenReq?.nodeId, seenReq?.cwd], ['local', defaultCwd])
+      // Only the ACP default directory is a Git repo. Worktree isolation must see it before allocating.
+      const marker = await kernel.plugins.runHookAround('agent_spawn', {
+        parentConversationId: rootConvId, prompt: 'isolated child', isolation: 'worktree',
+      } satisfies AgentSpawnRequest, async (req) => {
+        assert.ok(req.cwd && req.cwd !== defaultCwd)
+        assert.equal(req.isolation, undefined)
+        return readFileSync(join(req.cwd, 'agent.txt'), 'utf8')
+      })
+      assert.equal(marker, 'cap1')
       await kernel.models.setDefaultModel('faux/faux-1')
 
       const conv2 = await kernel.conversations.createConversation({ title: 't12-conv', model: 'acp/cap1/fake-model-1' })
@@ -334,7 +343,7 @@ describe('builtin:acp runtime model provider (T1–T7, T12–T14, T16–T22)', (
         catch (err) { if (err instanceof HelmxError && err.code === 'plugin_has_live_tasks') return false; throw err }
       }, { timeoutMs: 5_000 })
       assert.equal((await kernel.models.listModels()).models.some((m) => m.provider === 'acp'), false)
-    }))
+    }, { fullHub: true }))
 
   test('T13 & T14: probe contextWindow + full-lifecycle usage_update (live, idle, park, turn-2+ soft error, session/load, rewind/reset)', () =>
     withStack('helmx-acp-t13-14-', async ({ kernel, rootDir, dataDir, save, getRuntime, getTurns }) => {
@@ -462,7 +471,7 @@ describe('builtin:acp runtime model provider (T1–T7, T12–T14, T16–T22)', (
       assert.ok(planPrompt.includes('<plan_mode>') && !planPrompt.includes('<read_only_mode>'))
       for (const forbidden of ['ask_user', 'plan_save', 'plan_propose']) assert.equal(planPrompt.includes(forbidden), false)
       assert.equal(String(prompts[2]!['promptText']).includes('<plan_mode>'), false)
-    }))
+    }, { fullHub: true }))
 
   test('project memory changes invalidate the ACP binding before warm reuse or cold resume', () =>
     withStack('helmx-acp-projects-', async ({ kernel, rootDir, dataDir, save }) => {
@@ -521,7 +530,7 @@ describe('builtin:acp runtime model provider (T1–T7, T12–T14, T16–T22)', (
       await plugins.disable('builtin:projects')
       await turn('new')
       await turn('warm')
-    }))
+    }, { fullHub: true }))
 
   test('T17 & T18: first-turn session context, memory refresh, fork deep-copy, mcpAllowKey rebuild notice, and inline-suffixed effort lock in Hub catalog', () =>
     withStack('helmx-acp-t17-18-', async ({ kernel, rootDir, dataDir, notifications, save, getTurns }) => {
@@ -597,7 +606,7 @@ describe('builtin:acp runtime model provider (T1–T7, T12–T14, T16–T22)', (
       assert.equal((await waitForConvIdle(kernel, conv18.id, 2)).status, 'done')
       const prAll = readStateEvents(t18File).filter((e) => e['event'] === 'session/prompt')
       assert.deepEqual([prAll.length, prAll[1]!['sessionId'], prAll[1]!['model'], prAll[1]!['thinking']], [2, prAll[0]!['sessionId'], 'claude-fast', ''])
-    }))
+    }, { fullHub: true }))
 
   test('T19 E2E steer relay edge cases: rapid multi-steer batching, withdraw during cancel drain, hung cancel fallback, and awaiting_ask supersede', () =>
     withStack('helmx-acp-t19-', async ({ kernel, rootDir, save, getTurns }) => {
@@ -739,7 +748,7 @@ describe('builtin:acp runtime model provider (T1–T7, T12–T14, T16–T22)', (
     const rootDir = mkdtempSync(join(tmpdir(), 'helmx-acp-t21-'))
     const [dataDir, repoDir, stateFile, gateFile] = [join(rootDir, 'data'), join(rootDir, 'repo'), join(rootDir, 't21.json'), join(rootDir, 't21.gate')]
     try {
-      const stack1 = await openHubStack('helmx-acp-t21a-', { dataDir, repoDir })
+      const stack1 = await openHubStack('helmx-acp-t21a-', { dataDir, repoDir, fullHub: true })
       const convId = stack1.rootConvId
       let originalSessionId = ''
       try {
@@ -767,7 +776,7 @@ describe('builtin:acp runtime model provider (T1–T7, T12–T14, T16–T22)', (
       assert.deepEqual([tShut.turns.length, tShut.turns[0]!.status], [1, 'completed'])
 
       writeFileSync(gateFile, 'OK', 'utf8')
-      const stack2 = await openHubStack('helmx-acp-t21b-', { dataDir, repoDir })
+      const stack2 = await openHubStack('helmx-acp-t21b-', { dataDir, repoDir, fullHub: true })
       try {
         assert.equal((await waitForConvIdle(stack2.kernel, convId, 2)).status, 'done')
         const evs = readStateEvents(stateFile)
@@ -819,7 +828,7 @@ describe('builtin:acp runtime model provider (T1–T7, T12–T14, T16–T22)', (
       }
 
       await stack.close(true)
-      const restarted = await openHubStack('helmx-acp-ask-reopened-', { dataDir: stack.dataDir, repoDir: stack.repoDir })
+      const restarted = await openHubStack('helmx-acp-ask-reopened-', { dataDir: stack.dataDir, repoDir: stack.repoDir, fullHub: true })
       try {
         for (const ask of asks) {
           assert.equal(restarted.kernel.asks.getAsk(ask.id)?.status, 'superseded')
@@ -828,7 +837,7 @@ describe('builtin:acp runtime model provider (T1–T7, T12–T14, T16–T22)', (
       } finally {
         await restarted.close()
       }
-    }))
+    }, { fullHub: true }))
 
   test('T22 E2E external-agent context capability pipeline: memory (mounted vs unsupported), plan, swarm coordinator, worktree & forked subagent', () =>
     withStack('helmx-acp-t22-', async ({ kernel, faux, rootDir, repoDir, rootConvId, save, getRuntime }) => {
@@ -906,5 +915,5 @@ describe('builtin:acp runtime model provider (T1–T7, T12–T14, T16–T22)', (
       assert.equal(subRes.ok, true)
       const pFork = String(readStateEvents(files.fork).find((e) => e['event'] === 'session/prompt')!['promptText'])
       assert.ok(pFork.includes('<helmx_session_context>') && pFork.includes('<forked_subagent_context>'))
-    }))
+    }, { fullHub: true }))
 })

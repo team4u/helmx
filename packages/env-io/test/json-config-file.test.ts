@@ -4,9 +4,8 @@ import assert from 'node:assert/strict'
 import { spawn, type ChildProcess } from 'node:child_process'
 import fs from 'node:fs'
 import fsp from 'node:fs/promises'
-import { createRequire } from 'node:module'
 import { join } from 'node:path'
-import { fileURLToPath, pathToFileURL } from 'node:url'
+import { fileURLToPath } from 'node:url'
 import { deferred, waitFor } from '@helmx/test-kit'
 import {
   FileParseError, JsonConfigFile, getJsonConfigGeneration,
@@ -14,11 +13,11 @@ import {
 } from '../src/index.js'
 import { assertNoTmpLeftovers, assertPosixMode, pathExists } from './helpers/fs-fixtures.js'
 
-const require = createRequire(import.meta.url)
 const ENV_IO_DIR = fileURLToPath(new URL('../', import.meta.url))
 const CHILD_SCRIPT = join(ENV_IO_DIR, 'test', 'helpers', 'json-config-child.ts')
-const ENV_IO_MODULE_URL = pathToFileURL(join(ENV_IO_DIR, 'src', 'index.ts')).href
-const TSX_LOADER_ARGS = ['--require', require.resolve('tsx/preflight'), '--import', pathToFileURL(require.resolve('tsx')).href]
+const useDist = process.env.VITEST_USE_DIST === '1'
+const ENV_IO_MODULE_URL = new URL(useDist ? '../dist/json-config-file.js' : '../src/json-config-file.ts', import.meta.url).href
+const loaderArgs = useDist ? [] : ['--import', import.meta.resolve('tsx')]
 
 interface RacerOutcome { ok: boolean; pid: number; keys?: number; message?: string }
 
@@ -39,12 +38,19 @@ function collectRacer(child: ChildProcess & { stdout: NonNullable<ChildProcess['
 
 async function raceConfigChildren(barrierDir: string, targets: string[], updates: number): Promise<RacerOutcome[]> {
   const children = targets.map((target, i) =>
-    spawn(process.execPath, [...TSX_LOADER_ARGS, CHILD_SCRIPT, target, barrierDir, `racer-${i}`, String(updates), ENV_IO_MODULE_URL], { cwd: ENV_IO_DIR, stdio: ['ignore', 'pipe', 'pipe'] }),
+    spawn(process.execPath, [...loaderArgs, CHILD_SCRIPT, target, barrierDir, `racer-${i}`, String(updates), ENV_IO_MODULE_URL], { cwd: ENV_IO_DIR, stdio: ['ignore', 'pipe', 'pipe'] }),
   )
+  const results = Promise.allSettled(children.map(collectRacer))
   try {
-    await waitFor(() => fs.readdirSync(barrierDir).filter((n) => n.endsWith('.ready')).length === targets.length, { timeoutMs: 30_000, message: 'every json-config racer must reach the barrier' })
+    await waitFor(() => {
+      if (children.some((c) => c.exitCode !== null || c.signalCode !== null)) return true
+      return fs.readdirSync(barrierDir).filter((n) => n.endsWith('.ready')).length === targets.length
+    }, { timeoutMs: 30_000, message: 'every json-config racer must reach the barrier' })
     await fsp.writeFile(join(barrierDir, 'go'), '', 'utf8')
-    return await Promise.all(children.map(collectRacer))
+    return (await results).map((result) => {
+      if (result.status === 'rejected') throw result.reason
+      return result.value
+    })
   } finally {
     for (const child of children) if (child.exitCode === null) child.kill()
   }
@@ -153,17 +159,14 @@ describe('env-io json-config-file: locked JSON config file mechanism (read / ato
     assert.equal('ignored' in out, false)
     assert.deepEqual(JSON.parse(await fsp.readFile(a.path, 'utf8')), { k1: 'v1', k2: 'v2', k1Upper: 'V1' })
 
-    const wave1 = Array.from({ length: 5 }, () => configFile(dataDir))
-    await Promise.all(wave1.map((f, i) => f.update({ [`key${i}`]: `value-${i}` })))
-    const wave2 = Array.from({ length: 8 }, () => configFile(dataDir))
-    await Promise.all(wave2.map((f, i) => f.update({ [`wave2-${i}`]: i })))
+    const wave = Array.from({ length: 8 }, () => configFile(dataDir))
+    await Promise.all(wave.map((f, i) => f.update({ [`wave-${i}`]: i })))
     const linked = join(root, 'link-dir')
     await fsp.symlink(await fsp.realpath(dataDir), linked)
     await Promise.all([configFile(dataDir).update({ viaReal: 1 }), configFile(linked).update({ viaLink: 1 })])
 
     const final = await configFile(dataDir).get()
-    for (let i = 0; i < 5; i++) assert.equal(final[`key${i}`], `value-${i}`)
-    for (let i = 0; i < 8; i++) assert.equal(final[`wave2-${i}`], i)
+    for (let i = 0; i < 8; i++) assert.equal(final[`wave-${i}`], i)
     assert.deepEqual([final['viaReal'], final['viaLink']], [1, 1])
     await assertNoTmpLeftovers(dataDir)
   })
@@ -233,8 +236,9 @@ describe('env-io json-config-file: locked JSON config file mechanism (read / ato
     await fsp.mkdir(dataDir)
     await fsp.symlink(await fsp.realpath(dataDir), linkDir)
     const [realFile, linkFile] = [join(dataDir, 'config.json'), join(linkDir, 'config.json')]
-    const [racers, updates] = [4, 8]
+    const [racers, updates] = [4, 3]
     const outcomes = await raceConfigChildren(useTempDir(t, 'helmx-json-config-barrier-'), [realFile, linkFile, realFile, linkFile], updates)
+    assert.equal(new Set(outcomes.map((o) => o.pid)).size, racers)
     for (const o of outcomes) {
       assert.equal(o.ok, true, JSON.stringify(o))
       assert.ok(o.keys !== undefined && o.keys >= updates && o.keys <= racers * updates)

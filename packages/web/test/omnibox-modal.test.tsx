@@ -67,12 +67,13 @@ describe('omnibox-modal', () => {
   let restoreFetch: (() => void) | undefined
 
   const setFetch = (impl: Parameters<typeof stubFetch>[0]) => { restoreFetch?.(); restoreFetch = stubFetch(impl) }
-  const mountEl = async (el: React.ReactElement, settleMs = 0) => { mounted?.unmount(); mounted = await mountDomRoot(el); await flushMacrotask(settleMs); return mounted }
-  const mountModal = (store: HelmxExternalStore, props: Partial<React.ComponentProps<typeof OmniboxModal>> = {}, settleMs = 0) =>
-    mountEl(<HostStoreProviders value={store}><OmniboxModal onClose={() => {}} searchDebounceMs={20} {...props} /></HostStoreProviders>, settleMs)
+  const unmount = () => { mounted?.unmount(); mounted = undefined }
+  const mountEl = async (el: React.ReactElement) => { unmount(); mounted = await mountDomRoot(el); return mounted }
+  const mountModal = (store: HelmxExternalStore, props: Partial<React.ComponentProps<typeof OmniboxModal>> = {}) =>
+    mountEl(<HostStoreProviders value={store}><OmniboxModal onClose={() => {}} searchDebounceMs={0} {...props} /></HostStoreProviders>)
 
   beforeEach(() => { resetHappyDom(); clearOmniboxSuggestCache(); clearOmniboxQueryHistory(); window.localStorage.removeItem(OMNIBOX_FRECENCY_STORAGE_KEY) })
-  afterEach(() => { restoreFetch?.(); restoreFetch = undefined; clearOmniboxSuggestCache(); clearOmniboxQueryHistory(); mounted?.unmount(); mounted = undefined })
+  afterEach(() => { restoreFetch?.(); restoreFetch = undefined; clearOmniboxSuggestCache(); clearOmniboxQueryHistory(); unmount() })
 
   test('scope tabs (Tab/Shift+Tab/ArrowLeft/ArrowRight), View all jump, and primary/split/secondary row actions', async () => {
     setFetch(async () => emptySearch('skill'))
@@ -96,7 +97,6 @@ describe('omnibox-modal', () => {
 
     // Non-empty query preserves ArrowLeft for caret editing; Tab still cycles; View all jumps
     await actType(input, 'Skill Alpha')
-    await flushMacrotask(40)
     assert.ok((document.querySelector('.palette-footer-hints')?.textContent ?? '').includes('Tab'))
     assert.equal((await actKey(input, 'ArrowLeft')).defaultPrevented, false)
     assert.ok(document.querySelector('.omnibox-view-all-btn')?.textContent?.includes('View all 8'))
@@ -113,7 +113,7 @@ describe('omnibox-modal', () => {
     const origOpen = store.actions.openTarget
     stubStoreActions(store, { openTarget: (t, o) => { opened.push({ target: t, opts: o }); origOpen(t, o) } })
     let closedCount = 0
-    const openCoder = async () => { await mountModal(store, { onClose: () => { closedCount++ } }); const inp = getInput(); await actType(inp, 'coder'); await flushMacrotask(); return inp }
+    const openCoder = async () => { await mountModal(store, { onClose: () => { closedCount++ } }); const inp = getInput(); await actType(inp, 'coder'); return inp }
 
     await actKey(await openCoder(), 'Enter', { altKey: true })
     assert.deepEqual([closedCount, opened[0]?.target], [1, { kind: 'profiles', profileId: 'coder' }])
@@ -265,7 +265,7 @@ describe('omnibox-modal', () => {
 
     const input = getInput()
     await actType(input, 'dep')
-    await flushMacrotask(40)
+    await waitForCondition(() => requests.length === 1)
     assert.equal(requests.length, 1)
     for (const part of ['/api/omnibox/search', 'surface=conversation', 'conversationId=1', 'profileId=coder']) assert.ok(requests[0]!.url.includes(part))
 
@@ -273,7 +273,7 @@ describe('omnibox-modal', () => {
     assert.equal(requests[0]!.signal?.aborted, true)
     await actKey(input, 'ArrowDown')
     assert.equal(selectedId(), 'skill:deploy-one')
-    await flushMacrotask(40)
+    await waitForCondition(() => requests.length === 2)
 
     await act(async () => {
       requests[1]!.resolve(jsonOk({
@@ -284,7 +284,6 @@ describe('omnibox-modal', () => {
       } satisfies OmniboxSearchResponse))
       await Promise.resolve()
     })
-    await flushMacrotask()
     assert.equal(selectedId(), 'skill:deploy-one')
     assert.ok(document.querySelector('.omnibox-zone-divider') && document.querySelectorAll('.palette-listbox script').length === 0)
     assert.deepEqual([...document.querySelectorAll('.palette-hit-snippet mark.palette-highlight')].map((m) => m.textContent), ['deploy'])
@@ -367,31 +366,28 @@ describe('omnibox-modal', () => {
     fakeNow += 35_000; deferSuggest = true; await open()
     assert.deepEqual([suggestCount, hasRow('plugin-hit:ext:notes/recent-1')], [2, true])
     await act(async () => { pendingSuggest!(new Response('{}')); await Promise.resolve() })
-    await flushMacrotask()
     assert.equal(hasRow('plugin-hit:ext:notes/recent-2'), true)
 
     // 2. First-Paint Anchor anti-race on initial & non-prefix edit
     const input = getInput()
     await actType(input, 'deploy')
-    await flushMacrotask(35)
+    await waitForCondition(() => pendingSearch !== undefined)
     assert.equal(selectedId(), 'skill:deploy-skill')
     await act(async () => { pendingSearch!(jsonOk({ query: 'deploy', messages: [], pluginItems: [{ id: 'ext:notes/deploy-doc', pluginId: 'ext:notes', itemId: 'deploy-doc', kind: 'resource', title: 'Deploy Note', target: 'screen:ext:notes/library?note=deploy-doc', score: 96, contextMatch: 'primary' }] } satisfies OmniboxSearchResponse)); await Promise.resolve() })
-    await flushMacrotask()
     assert.deepEqual([getRows()[0]?.dataset.omniboxId, getRows()[1]?.dataset.omniboxId, selectedId()], ['plugin-hit:ext:notes/deploy-doc', 'skill:deploy-skill', 'skill:deploy-skill'])
 
     pendingSearch = undefined
     await actType(input, 'beta')
     assert.deepEqual([hasRow('plugin-hit:ext:notes/deploy-doc'), selectedId()], [false, 'skill:beta-skill'])
-    await flushMacrotask(35)
+    await waitForCondition(() => pendingSearch !== undefined)
     await act(async () => { pendingSearch!(jsonOk({ query: 'beta', messages: [], pluginItems: [{ id: 'ext:notes/note-beta', pluginId: 'ext:notes', itemId: 'note-beta', kind: 'resource', title: 'Beta Note', target: 'screen:ext:notes/library?note=beta', score: 96, contextMatch: 'primary' }] } satisfies OmniboxSearchResponse)); await Promise.resolve() })
-    await flushMacrotask()
     assert.deepEqual([getRows()[0]?.dataset.omniboxId, selectedId()], ['plugin-hit:ext:notes/note-beta', 'skill:beta-skill'])
 
     // 3. Context Pill UI, > prefix suspend, Backspace clear, Tab + layered Esc
     await actKey(input, 'ArrowUp')
     assert.equal(selectedId(), 'plugin-hit:ext:notes/note-beta')
     await actClick(document.querySelector('[data-omnibox-section-filter="true"]'))
-    await flushMacrotask(35)
+    await waitForCondition(() => !!fetchLog.at(-1)?.includes('contextOnly=true'))
     assert.ok(document.querySelector('[data-omnibox-context-pill="active"]')?.textContent?.includes('In Notes Library'))
     assert.ok(fetchLog.at(-1)!.includes('contextOnly=true') && !hasRow('skill:beta-skill'))
     await actType(input, '> theme')
@@ -406,6 +402,7 @@ describe('omnibox-modal', () => {
     await actKey(input, 'Escape'); assert.equal(closed, true)
 
     // 4. Partial-failure SWR retry + surface switch zero-flash
+    unmount()
     store.navActions.applyPrimaryTarget({ kind: 'screen', pluginId: 'ext:notes', screenId: 'partial' })
     await open()
     assert.deepEqual([partialCalls, hasRow('plugin-hit:ext:notes/partial-1')], [1, true])
@@ -415,12 +412,11 @@ describe('omnibox-modal', () => {
     await act(async () => { store.navActions.applyPrimaryTarget({ kind: 'screen', pluginId: 'ext:other', screenId: 'board' }) })
     assert.equal(hasRow('plugin-hit:ext:notes/recovered-2'), false)
     await act(async () => { pendingSuggest!(new Response('{}')); await Promise.resolve() })
-    await flushMacrotask()
     assert.equal(hasRow('plugin-hit:ext:other/board-1'), true)
 
     // 5. Models 503 degraded notice + plugin-disable SWR invalidation
     models503 = true
-    await mountModal(makeTestStore({ activeModal: { kind: 'command-palette' }, primaryTarget: { kind: 'models' }, providers: [{ id: 'acme-gw', label: 'Acme Gateway', baseUrl: 'https://acme.example.com/v1', protocol: 'openai', models: ['gpt-5'], enabled: true }], credentials: [{ id: 'acme-gw', configured: true }] }), {}, 20)
+    await mountModal(makeTestStore({ activeModal: { kind: 'command-palette' }, primaryTarget: { kind: 'models' }, providers: [{ id: 'acme-gw', label: 'Acme Gateway', baseUrl: 'https://acme.example.com/v1', protocol: 'openai', models: ['gpt-5'], enabled: true }], credentials: [{ id: 'acme-gw', configured: true }] }))
     const mIds = getRows().map((r) => r.dataset.omniboxId)
     assert.ok(mIds.includes('builtin:create-model-gateway') && mIds.includes('builtin:open-models-defaults') && mIds.includes('provider:acme-gw'))
     assert.ok(document.querySelector('.palette-status-notice')?.textContent?.includes('Contextual suggestions are temporarily unavailable'))
@@ -479,8 +475,7 @@ describe('omnibox-modal', () => {
     await actClick(rowById('plugin-config:builtin:memory/retentionDays'))
     assert.deepEqual([store.getPrimaryTarget(), store.getNavSlice().searchFocusAnchor?.anchorId, formatLocationHash({ primaryTarget: store.getPrimaryTarget(), rightFrame: null, activeModal: null })], [{ kind: 'plugins', pluginId: 'builtin:memory' }, 'config:builtin:memory/retentionDays', '#/settings/plugins/builtin:memory'])
     await m.rerender(<HostStoreProviders value={store}><LandingView showAnchor={true} /></HostStoreProviders>)
-    await flushMacrotask(30)
-    assert.equal(scrolled, true)
+    await waitForCondition(() => scrolled)
     assert.equal(document.querySelector('[data-search-anchor="config:builtin:memory/retentionDays"]')?.classList.contains(SEARCH_FOCUS_HIGHLIGHT_CLASS), true)
 
     // P2-2: OmniboxRow title tooltip, breadcrumb shrinks first, quick menu split icon
@@ -531,14 +526,13 @@ describe('omnibox-modal', () => {
     await actClick(rowById('closed-tab:c/3'))
     assert.deepEqual([closeCount, store.getPrimaryTarget()], [1, { kind: 'conversation', conversationId: 3 }])
 
-    closeCount = 0; mounted?.unmount(); mounted = undefined
+    closeCount = 0; unmount()
     store.actions.openTarget({ kind: 'overview' })
     store.registerWorkspaceTabCloseGuard('c/3', async () => false)
     store.setWorkspaceTabDynamicMeta('c/3', { dirty: true })
     try {
       await mountModal(store, { onClose: () => { closeCount++ } })
       await actKey(getInput(), 'w', { code: 'KeyW', altKey: true })
-      await flushMacrotask(20)
       assert.deepEqual([closeCount, store.getWorkspaceTabs().strip.activeKey], [1, 'c/3'])
     } finally { store.registerWorkspaceTabCloseGuard('c/3', null) }
 
@@ -548,8 +542,10 @@ describe('omnibox-modal', () => {
     const openedTargets: Array<{ target: unknown }> = []
     setFetch(async (input) => {
       const url = urlStrOf(input); requestedUrls.push(url)
+      const query = new URL(url, 'http://localhost').searchParams.get('q') ?? ''
+      if (!query.includes('rate limit')) return emptySearch(query)
       const count = url.includes('limit=100') ? 30 : 20
-      return jsonOk({ query: new URL(url, 'http://localhost').searchParams.get('q') ?? '', messages: Array.from({ length: count }, (_, i) => ({ conversationId: 200 + i, entryId: i + 1, title: `Incident ${i + 1}`, snippet: `rate limit hit #${i + 1}` })), pluginItems: [] } satisfies OmniboxSearchResponse)
+      return jsonOk({ query, messages: Array.from({ length: count }, (_, i) => ({ conversationId: 200 + i, entryId: i + 1, title: `Incident ${i + 1}`, snippet: `rate limit hit #${i + 1}` })), pluginItems: [] } satisfies OmniboxSearchResponse)
     })
     const kbStore = makeTestStore({
       activeModal: { kind: 'command-palette' }, primaryTarget: { kind: 'skills' },
@@ -563,7 +559,7 @@ describe('omnibox-modal', () => {
     stubStoreActions(kbStore, { openTarget: (t, o) => { openedTargets.push({ target: t }); origOpenKb(t, o) } })
 
     let kbClosed = 0
-    await mountModal(kbStore, { onClose: () => { kbClosed++ }, searchDebounceMs: 10 }, 20)
+    await mountModal(kbStore, { onClose: () => { kbClosed++ } })
     const kbIn = getInput()
     assert.ok(document.querySelector('[data-omnibox-context-toggle="true"] kbd'))
     await actKey(kbIn, 'ç', { code: 'KeyC', altKey: true })
@@ -571,7 +567,7 @@ describe('omnibox-modal', () => {
     await actKey(kbIn, 'c', { code: 'KeyC', altKey: true })
     assert.ok(!document.querySelector('[data-omnibox-context-pill="active"]'))
 
-    await actType(kbIn, 'Inspect Tool'); await flushMacrotask(30)
+    await actType(kbIn, 'Inspect Tool')
     await actClick(rowById('plugin:demo:tools/inspect'))
     const prevEl = document.querySelector<HTMLElement>('.palette-preview')!
     assert.ok(prevEl.contains(document.activeElement))
@@ -582,7 +578,7 @@ describe('omnibox-modal', () => {
     await actKey(document.querySelector('.palette-preview')!, 'Enter', { ctrlKey: true })
     assert.deepEqual([kbClosed, invokedActions], [1, [{ pluginId: 'demo:tools', actionId: 'run-inspect' }]])
 
-    await actType(kbIn, 'Agent Alpha'); await flushMacrotask(30)
+    await actType(kbIn, 'Agent Alpha')
     const viewAllOpt = document.querySelector<HTMLButtonElement>('.omnibox-view-all-btn[role="option"]')!
     await actKey(kbIn, 'End')
     assert.equal([...document.querySelectorAll<HTMLElement>('.palette-listbox [role="option"][data-idx]')].at(-1)?.getAttribute('aria-selected'), 'true')
@@ -593,18 +589,21 @@ describe('omnibox-modal', () => {
     assert.ok(isScopeActive('pages') || isScopeActive('commands'))
 
     await actClick(document.querySelector('[data-omnibox-scope="conversations"]'))
-    await actType(kbIn, '"rate limit"'); await flushMacrotask(40)
+    await actType(kbIn, '"rate limit"')
+    const messageCount = () => document.querySelectorAll('[data-omnibox-kind="message"]').length
+    await waitForCondition(() => messageCount() === 20)
     const loadMoreOpt = document.querySelector<HTMLButtonElement>('[data-omnibox-load-more="true"][role="option"]')!
     await actKey(kbIn, 'End')
     assert.equal(loadMoreOpt.getAttribute('aria-selected'), 'true')
-    await actKey(kbIn, 'Enter'); await flushMacrotask(40)
-    assert.ok(requestedUrls.some((u) => u.includes('limit=100')) && document.querySelectorAll('[data-omnibox-kind="message"]').length === 30)
+    await actKey(kbIn, 'Enter')
+    await waitForCondition(() => messageCount() === 30)
+    assert.ok(requestedUrls.some((u) => u.includes('limit=100')))
     await actClick(document.querySelector('[data-omnibox-directory-btn="true"]'))
     assert.deepEqual(openedTargets.at(-1)?.target, { kind: 'overview', params: { q: 'rate limit' } })
 
     // In-memory Alt+Up/Down query recall (never persists to storage)
     await mountModal(kbStore, { onClose: () => {} })
-    await actType(getInput(), 'triage'); await flushMacrotask(30); await actKey(getInput(), 'Enter')
+    await actType(getInput(), 'triage'); await actKey(getInput(), 'Enter')
     assert.equal(window.sessionStorage.length, 0)
     await mountModal(kbStore, { onClose: () => {} })
     const in3 = getInput()
@@ -635,20 +634,21 @@ describe('omnibox-modal', () => {
       },
     })
     let cc = 0
-    const openDeploy = async () => { await mountModal(actStore, { onClose: () => { cc++ }, searchDebounceMs: 10 }, 20); await actType(getInput(), 'deploy'); await flushMacrotask(35) }
+    const openDeploy = async () => {
+      await mountModal(actStore, { onClose: () => { cc++ } })
+      await actType(getInput(), 'deploy')
+      await waitForCondition(() => hasRow('plugin-hit:builtin:workflow/fast'))
+    }
     await openDeploy()
     await actClick(rowById('plugin-hit:builtin:workflow/fast')?.querySelector('.omnibox-secondary-btn'))
-    await flushMacrotask()
     assert.deepEqual([cc, openedTargets.length, notices.length, invoked[0]], [1, 0, 0, { pluginId: 'builtin:workflow', actionId: 'run', input: { preset: 'fast' }, conversationId: undefined }])
 
     await openDeploy()
     await actClick(rowById('plugin-hit:builtin:workflow/prod')?.querySelector('.omnibox-secondary-btn'))
-    await flushMacrotask()
     assert.deepEqual([invoked.length, cc], [1, 1])
     const dlg = document.querySelector<HTMLElement>('[role="alertdialog"]')!
     assert.match(dlg.textContent ?? '', /确认运行预设/)
     await actClick([...dlg.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent?.trim() === '确认运行'))
-    await flushMacrotask()
     assert.deepEqual([cc, openedTargets.length, invoked[1]?.input], [2, 0, { preset: 'prod' }])
 
     // 2. Workspace files: pinyin snapshot cache, joint search + Alt+P preview + openFilePreview, missing capability & disable/logout purge
@@ -676,8 +676,8 @@ describe('omnibox-modal', () => {
 
     // Without capability -> zero workspace requests
     const notesUi: PluginUiContribution = { pluginId: 'custom:notes', surface: 'screen', spec: { id: 'home', label: 'Notes Home' } }
-    await mountModal(makeTestStore({ activeModal: { kind: 'command-palette' }, primaryTarget: { kind: 'conversation', conversationId: 1 }, conversations: [makeConv(1, { cwd: '/repo' })], plugins: [makePlugin('custom:notes', 'Notes')], uiContributions: [notesUi] }), { searchDebounceMs: 10 })
-    await actType(getInput(), 'matcher'); await flushMacrotask(30)
+    await mountModal(makeTestStore({ activeModal: { kind: 'command-palette' }, primaryTarget: { kind: 'conversation', conversationId: 1 }, conversations: [makeConv(1, { cwd: '/repo' })], plugins: [makePlugin('custom:notes', 'Notes')], uiContributions: [notesUi] }))
+    await actType(getInput(), 'matcher'); await flushMacrotask()
     assert.equal(actReqs.length, 0)
 
     const ws = wsCompleter('custom:files', 'search_files')
@@ -689,7 +689,7 @@ describe('omnibox-modal', () => {
     })
     stubStoreActions(wsStore, { openFilePreview: (o) => { fileOpens.push(o) } })
     let wsClosed = 0
-    await mountModal(wsStore, { onClose: () => { wsClosed++ }, searchDebounceMs: 0 })
+    await mountModal(wsStore, { onClose: () => { wsClosed++ } })
     const wsIn = getInput()
     const wsIds = () => getRows().flatMap((r) => r.dataset.omniboxId?.startsWith('workspace-file:') ? [r.dataset.omniboxId] : []).sort()
 
@@ -699,16 +699,16 @@ describe('omnibox-modal', () => {
     assert.deepEqual([wsIds(), snapReqs], [['workspace-file:1:工具手册.md'], [1]])
 
     // Joint search + Alt+P file preview + Esc + click openFilePreview
-    await actType(wsIn, 'matcher'); await flushMacrotask(30)
+    await actType(wsIn, 'matcher')
+    await waitForCondition(() => hasRow('msg:1:42') && hasRow('workspace-file:1:src/omnibox/matcher.ts'))
     const fileRow = rowById('workspace-file:1:src/omnibox/matcher.ts')!
     assert.ok(rowById('msg:1:42') && fileRow.querySelector('.omnibox-subtitle mark.palette-highlight')?.textContent?.toLowerCase() === 'matcher')
     for (let i = 0; i < Number(fileRow.dataset.idx); i++) await actKey(wsIn, 'ArrowDown')
     assert.equal((await actKey(wsIn, 'π', { code: 'KeyP', altKey: true })).defaultPrevented, true)
-    await flushMacrotask(30)
     assert.ok(document.querySelector('[data-testid="omnibox-item-preview"]')?.textContent?.includes('scoreOmniboxItem'))
     await actKey(wsIn, 'Escape')
     assert.ok(!document.querySelector('[data-testid="omnibox-item-preview"]') && wsIn.value === 'matcher' && wsClosed === 0)
-    await actClick(fileRow); await flushMacrotask(30)
+    await actClick(fileRow)
     assert.deepEqual([wsClosed, fileOpens[0]], [1, { conversationId: 1, path: 'src/omnibox/matcher.ts' }])
 
     // Switching conv refreshes snapshot; disabling plugin clears rows; logout purges suggest cache
@@ -717,16 +717,16 @@ describe('omnibox-modal', () => {
     assert.deepEqual(snapReqs, [1, 2])
     const callsBeforeDisable = actReqs.length
     act(() => wsStore.updateLive((p) => ({ ...p, plugins: p.plugins.map((pl) => pl.id === 'custom:files' ? { ...pl, enabled: false } : pl) })))
-    await flushMacrotask(30)
+    await flushMacrotask()
     assert.deepEqual([hasRow('workspace-file:2:工具清单.md'), actReqs.length], [false, callsBeforeDisable])
 
     act(() => { wsStore.actions.openTarget({ kind: 'screen', pluginId: 'custom:notes', screenId: 'home' }); wsStore.updateLive((p) => ({ ...p, plugins: p.plugins.map((pl) => pl.id === 'custom:files' ? { ...pl, enabled: true } : pl) })) })
-    await actType(wsIn, ''); await flushMacrotask(30)
+    await actType(wsIn, ''); await flushMacrotask()
     assert.deepEqual([suggestReqs, hasRow('plugin-hit:custom:notes/n1')], [1, true])
     const internal = wsStore as unknown as { patchAuth: (p: { authenticated: boolean }) => void }
-    act(() => internal.patchAuth({ authenticated: false })); await flushMacrotask(20)
+    act(() => internal.patchAuth({ authenticated: false })); await flushMacrotask()
     assert.equal(hasRow('plugin-hit:custom:notes/n1'), false)
-    act(() => internal.patchAuth({ authenticated: true })); await flushMacrotask(20)
+    act(() => internal.patchAuth({ authenticated: true })); await flushMacrotask()
     assert.equal(suggestReqs, 2)
 
     // 3. Inline rename (F2/IME/Esc/Alt+R/PATCH), Archive+Undo, closed tab restore, and preview error/unread/revision isolation
@@ -758,32 +758,33 @@ describe('omnibox-modal', () => {
     qaStore.actions.closeWorkspaceTab('c/3')
 
     let qaClosed = 0
-    await mountModal(qaStore, { onClose: () => { qaClosed++ }, searchDebounceMs: 10 })
+    await mountModal(qaStore, { onClose: () => { qaClosed++ } })
     assert.ok(hasRow('closed-tab:c/3'))
     const qaIn = getInput()
 
     // Preview isolation + unread preserved + live revision bump + explicit error on conv 2
-    await actType(qaIn, 'Thread'); await flushMacrotask(30)
+    await actType(qaIn, 'Thread')
     assert.equal(selectedId(), 'conv:1')
-    await actKey(qaIn, 'p', { code: 'KeyP', altKey: true }); await flushMacrotask(30)
+    await actKey(qaIn, 'p', { code: 'KeyP', altKey: true })
     assert.ok(document.querySelector('[data-testid="omnibox-item-preview"]')?.textContent?.includes('First message turn'))
     assert.equal(patches.length, 0)
     act(() => qaStore.updateLive((p) => ({ ...p, conversations: p.conversations.map((c) => c.id === 1 ? { ...c, lastEntryId: 11, updatedAt: 2000 } : c) })))
-    await flushMacrotask(30)
+    await flushMacrotask()
     assert.ok(document.querySelector('[data-testid="omnibox-item-preview"]')?.textContent?.includes('Updated streaming turn'))
     await actKey(qaIn, 'ArrowDown')
     assert.equal(document.querySelector('[data-testid="omnibox-item-preview"]')?.textContent?.includes('Updated streaming turn'), false)
-    await flushMacrotask(30)
+    await flushMacrotask()
     assert.ok(document.querySelector('[data-testid="omnibox-item-preview"]')?.textContent?.includes('Unable to load preview'))
     await actKey(qaIn, 'Escape')
 
     // Inline rename F2/IME/Esc + Alt+R submit + Archive + Undo
+    unmount()
     qaStore.actions.openTarget({ kind: 'conversation', conversationId: 1 })
-    await mountModal(qaStore, { onClose: () => { qaClosed++ }, searchDebounceMs: 10 })
+    await mountModal(qaStore, { onClose: () => { qaClosed++ } })
     const renIn = getInput()
-    await actType(renIn, 'Beta'); await flushMacrotask(30)
+    await actType(renIn, 'Beta')
     assert.equal(selectedId(), 'conv:2')
-    await actKey(renIn, 'F2'); await flushMacrotask(10)
+    await actKey(renIn, 'F2')
     const rIn = document.querySelector<HTMLInputElement>('.omnibox-rename-form input')!
     await act(async () => { rIn.dispatchEvent(new Event('compositionstart')); rIn.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', isComposing: true, bubbles: true, cancelable: true })) })
     assert.ok(document.querySelector('.omnibox-rename-form input'))
@@ -791,18 +792,16 @@ describe('omnibox-modal', () => {
     await actKey(rIn, 'Escape')
     assert.ok(!document.querySelector('.omnibox-rename-form input') && qaClosed === 0)
 
-    await actKey(renIn, 'r', { code: 'KeyR', altKey: true }); await flushMacrotask(10)
+    await actKey(renIn, 'r', { code: 'KeyR', altKey: true })
     const rIn2 = document.querySelector<HTMLInputElement>('.omnibox-rename-form input')!
     await actType(rIn2, 'Beta Renamed')
     await act(async () => { rIn2.closest('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })) })
-    await flushMacrotask(20)
     assert.deepEqual(patches[0]?.body, { title: 'Beta Renamed' })
     assert.match(document.querySelector('.palette-status-notice [role="status"]')?.textContent ?? '', /Conversation renamed/)
     assert.deepEqual(qaStore.getNotices(), [])
 
-    await actKey(renIn, 'p', { code: 'KeyP', altKey: true }); await flushMacrotask(10)
+    await actKey(renIn, 'p', { code: 'KeyP', altKey: true })
     await actClick([...document.querySelectorAll<HTMLButtonElement>('.omnibox-item-preview-actions button')].find((b) => b.textContent?.trim() === 'Archive'))
-    await flushMacrotask(20)
     assert.ok((patches[1]?.body.tags as string[]).includes('helmx:archived'))
     assert.match(document.querySelector('.palette-status-notice [role="status"]')?.textContent ?? '', /Conversation #2 archived/)
     assert.deepEqual(qaStore.getNotices(), [])
@@ -812,13 +811,11 @@ describe('omnibox-modal', () => {
     assert.ok(document.activeElement === undo)
     assert.equal((await actKey(undo, 'Enter')).defaultPrevented, false)
     await actClick(undo)
-    await flushMacrotask(20)
     assert.match(document.querySelector('.palette-status-notice [role="status"]')?.textContent ?? '', /Undid archive/)
     assert.equal((patches[2]?.body.tags as string[]).includes('helmx:archived'), false)
     await actClick([...document.querySelectorAll<HTMLButtonElement>('.omnibox-item-preview-actions button')].find((b) => b.textContent?.trim() === 'Archive'))
-    await flushMacrotask(20)
     assert.ok((patches[3]?.body.tags as string[]).includes('helmx:archived'))
-    await act(async () => { mounted?.unmount(); mounted = undefined })
+    await act(async () => { unmount() })
     const [pendingUndo] = qaStore.getNotices()
     assert.equal(qaStore.getNotices().length, 1)
     assert.match(pendingUndo?.title ?? '', /Conversation #2 archived/)

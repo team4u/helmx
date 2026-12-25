@@ -30,7 +30,7 @@ test('删除初始人类会话成功且重启不复活，零会话下仍可新�
 })
 
 test('HTTP 删除、受管保护与触发器路由契约（默认投递 / 删空按需重建 / 失效显式目标 404 不改投）', async () => {
-  const env = await openHubHttpEnv({ prefix: 'helmx-initial-http-' })
+  const env = await openHubHttpEnv({ builtinFactories: [], prefix: 'helmx-initial-http-' })
   try {
     const initial = initialConvOf(env.app)
     const release = env.kernel.ownership.manage(initial.id, 'test:owner')

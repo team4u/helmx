@@ -10,7 +10,7 @@ import { resetHappyDom } from '@helmx/test-kit/dom'
 import { ScreenFrame, ScreenHostContext, type ScreenHostState } from '@helmx/ui'
 import {
   actClick, actFlush, assertTextMatches, makeScreenDocs, createFakeXtermAddonConstructors, createTerminalHostPort as createHarness,
-  makeTerminalViewItem, mustQuery, withMountedTerminal,
+  makeTerminalViewItem, mustQuery, offlineWs, withMountedTerminal,
 } from './helpers/terminal-test-harness.js'
 
 const {
@@ -117,7 +117,7 @@ describe('TerminalTitlePopover & topbar title popover', () => {
       <HostedScreenShell title="终端" multiDocHosted>
         <TerminalWorkspaceScreen
           params={{ id: 'term-1' }} inlineDialog xtermCtors={createMinimalXtermCtors()}
-          wsOptionsOverride={{ fetchTicket: async () => { throw new Error('offline-test') }, reconnect: false }}
+          wsOptionsOverride={offlineWs}
         />
       </HostedScreenShell>,
       harness,
@@ -177,7 +177,7 @@ describe('TerminalTitlePopover & topbar title popover', () => {
       <HostedScreenShell title="终端" multiDocHosted={false}>
         <TerminalWorkspaceScreen
           params={{ id: 'term-1' }} isSplit inlineDialog xtermCtors={createMinimalXtermCtors()}
-          wsOptionsOverride={{ fetchTicket: async () => { throw new Error('offline-test') }, reconnect: false }}
+          wsOptionsOverride={offlineWs}
         />
       </HostedScreenShell>,
       harness,

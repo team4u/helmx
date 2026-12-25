@@ -17,6 +17,7 @@ WORKDIR /app
 # 1. Copy only the workspace dependency manifests to maximize Docker layer caching for pnpm install
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
 COPY patches ./patches
+COPY scripts/typecheck/package.json scripts/typecheck/
 COPY packages/cli/package.json packages/cli/
 COPY packages/env-io/package.json packages/env-io/
 COPY packages/envfabric/package.json packages/envfabric/
@@ -51,7 +52,7 @@ ENV NODE_ENV=production \
     HELMX_DATA_DIR=/data/.helmx \
     NODE_COMPILE_CACHE=/app/.node-compile-cache
 
-RUN node -e "import('./packages/hub/dist/app.js')" \
+RUN node --input-type=module -e "await Promise.all([import('./packages/hub/dist/app.js'), import('./packages/hub/dist/builtin-plugins.js')])" \
   && mkdir -p /data/.helmx /home/node \
   && chown -R node:node /data/.helmx /home/node /app/.node-compile-cache
 

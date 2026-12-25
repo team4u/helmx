@@ -4,6 +4,7 @@
  * 2. Restores process.env keys, console.{log,warn,error}, globalThis.fetch, mocks, and fake timers after each test;
  * 3. Resets shared Happy-DOM state and builtin plugin client buses between files when running inside a DOM worker.
  */
+import './lib/vitest-native.mjs';
 import './lib/safe-test-assert.mjs';
 import { afterAll, afterEach, vi } from 'vitest';
 

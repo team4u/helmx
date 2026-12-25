@@ -18,6 +18,7 @@ import {
   actClick, actFlush, actKey, actType, createTerminalHostPort as createHarness,
   makeKeybindingItem, mustQuery, setNativeControlValue, withMountedTerminal,
 } from './helpers/terminal-test-harness.js'
+import { drainTerminalClock, startTerminalClock } from './helpers/terminal-dom-clock.js'
 import type { TerminalKeybinding, TerminalPreferencesDoc } from '../src/terminal/contracts.js'
 
 const { TERMINAL_PLUGIN_ID } = await import('../src/terminal/client/types.ts')
@@ -92,7 +93,10 @@ const mountMobile = (
 ) => withMountedTerminal(React.createElement(MobileControls, props), harness, async ({ container }) => fn({ container, root: byTestId(container, 'terminal-mobile-controls') }))
 
 describe('builtin:terminal tern-style flow mobile keybar, 3-modifier engine, ShortcutDialogs, virtual keyboard & Composer SendBox', () => {
-  afterEach(() => resetHappyDom())
+  afterEach(async () => {
+    await drainTerminalClock()
+    resetHappyDom()
+  })
 
   test('syncXtermTextareaMobileLock hard-locks and unlocks xterm helper textarea cleanly', () => {
     ensureHappyDom({ react: React })
@@ -288,6 +292,7 @@ describe('builtin:terminal tern-style flow mobile keybar, 3-modifier engine, Sho
   })
 
   test('MobileVirtualKeyboard supports 3 layouts (abc/123/sym), 3-state Shift, Backspace repeat, and slide-off cancel', async () => {
+    const advance = startTerminalClock()
     const inputs: string[] = []
     let backspaces = 0, enters = 0
     await withMountedTerminal(
@@ -319,9 +324,13 @@ describe('builtin:terminal tern-style flow mobile keybar, 3-modifier engine, Sho
 
         const bsBtn = byTestId<HTMLButtonElement>(vk, 'vk-backspace-key')
         await act(async () => { bsBtn.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true, pointerId: 9, clientX: 50, clientY: 50 })) })
-        assert.equal(backspaces, 1); await actFlush(460)
+        assert.equal(backspaces, 1)
+        await advance(460)
         await act(async () => { bsBtn.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, pointerId: 9 })) })
         assert.ok(backspaces >= 2)
+        const released = backspaces
+        await advance(460)
+        assert.equal(backspaces, released)
 
         await actClick(mustQuery<HTMLButtonElement>(vk, 'button[aria-label="Enter"]')); assert.equal(enters, 1)
         assert.equal(hasTestId(vk, 'vk-fn-arrows'), false)
@@ -366,6 +375,7 @@ describe('builtin:terminal tern-style flow mobile keybar, 3-modifier engine, Sho
   })
 
   test('attachVisualViewportSync resets stray window scroll, toggles data-keyboard-visible, and mobilePanBus drives dropdown pan + reset', async () => {
+    const advance = startTerminalClock()
     ensureHappyDom({ react: React })
     const target = document.createElement('div'); document.body.appendChild(target)
     const scrollToCalls: Array<[number, number]> = [], resizeEvents: Array<{ height: number; keyboardOpen: boolean; offsetTop: number }> = []
@@ -395,12 +405,12 @@ describe('builtin:terminal tern-style flow mobile keybar, 3-modifier engine, Sho
       assert.deepEqual([target.style.getPropertyValue('--term-vv-height'), target.style.getPropertyValue('--term-vv-offset-top'), target.hasAttribute('data-keyboard-visible')], ['844px', '12px', false])
       assert.ok(scrollResetCalls >= 1)
 
-      mockScrollY = 90; mockVv.height = 500; mockVv.offsetTop = 24; mockVv.emit('resize'); await new Promise((r) => setTimeout(r, 30))
+      mockScrollY = 90; mockVv.height = 500; mockVv.offsetTop = 24; mockVv.emit('resize'); await advance(30)
       assert.deepEqual([target.hasAttribute('data-keyboard-visible'), target.style.getPropertyValue('--term-vv-height'), target.style.getPropertyValue('--term-vv-offset-top'), resizeEvents.at(-1)?.keyboardOpen], [true, '500px', '24px', true])
       assert.ok(scrollToCalls.length >= 2)
 
       mockScrollY = 30; mockVv.emit('scroll'); assert.equal(mockScrollY, 0)
-      mockVv.height = 844; mockVv.offsetTop = 0; mockVv.emit('resize'); await new Promise((r) => setTimeout(r, 30))
+      mockVv.height = 844; mockVv.offsetTop = 0; mockVv.emit('resize'); await advance(30)
       assert.deepEqual([target.hasAttribute('data-keyboard-visible'), resizeEvents.at(-1)?.keyboardOpen], [false, false])
 
       detachVv()
@@ -412,7 +422,7 @@ describe('builtin:terminal tern-style flow mobile keybar, 3-modifier engine, Sho
       try {
         assert.deepEqual([target.hasAttribute('data-keyboard-visible'), wakeEvents.at(-1)?.keyboardOpen], [true, true])
         mockVv.height = 844; Object.defineProperty(window, 'innerHeight', { value: 844, configurable: true })
-        window.dispatchEvent(new Event('resize')); await new Promise((r) => setTimeout(r, 30))
+        window.dispatchEvent(new Event('resize')); await advance(30)
         assert.deepEqual([target.hasAttribute('data-keyboard-visible'), wakeEvents.at(-1)?.keyboardOpen], [false, false])
       } finally { detachWake() }
 
@@ -446,6 +456,7 @@ describe('builtin:terminal tern-style flow mobile keybar, 3-modifier engine, Sho
   })
 
   test('Single-row SendBox omits standalone @/close/insert buttons, triggers @ file mentions via typing, and supports split-send dropdown (Send vs Insert)', async () => {
+    const advance = startTerminalClock()
     const sent: string[] = []
     let closeCount = 0
     const harness = makeWorkspaceFilesHarness([
@@ -464,18 +475,19 @@ describe('builtin:terminal tern-style flow mobile keybar, 3-modifier engine, Sho
         const splitMenuTrigger = byTestId<HTMLButtonElement>(container, 'terminal-sendbox-send-menu')
         assert.ok(sendBtn.disabled && splitMenuTrigger.disabled)
 
-        await actType(textarea, '@', 30); assert.equal(hasTestId(document.body, 'terminal-sendbox-mentions'), true)
+        await actType(textarea, '@'); await advance(30); assert.equal(hasTestId(document.body, 'terminal-sendbox-mentions'), true)
         await actKey(textarea, 'Escape'); assert.ok(!hasTestId(document.body, 'terminal-sendbox-mentions') && closeCount === 0)
 
-        await actType(textarea, 'inspect @act', 35)
+        await actType(textarea, 'inspect @act'); await advance(35)
         assert.ok(harness.actionCalls.some((c) => c.actionId === 'list_workspace_files' && (c.input as { query?: string }).query === 'act'))
         const option = mustQuery<HTMLButtonElement>(byTestId(document.body, 'terminal-sendbox-mentions'), 'button[role="option"]')
         assert.ok((option.textContent ?? '').includes('packages/plugins/src/terminal/actor.ts'))
         await actClick(option)
         assert.ok(textarea.value === 'inspect @packages/plugins/src/terminal/actor.ts ' && !hasTestId(document.body, 'terminal-sendbox-mentions') && !sendBtn.disabled && !splitMenuTrigger.disabled)
 
-        await actClick(sendBtn, 60)
-        assert.ok(sent.length === 2 && sent[0]!.includes('inspect @packages/plugins/src/terminal/actor.ts ') && sent[1] === '\r' && textarea.value === '')
+        await actClick(sendBtn); await advance(60)
+        assert.ok(sent.length === 2 && sent[0]!.includes('inspect @packages/plugins/src/terminal/actor.ts ') && sent[1] === '\r')
+        assert.equal(textarea.value, '')
         sent.length = 0
 
         await actType(textarea, 'git status --short'); await openPointerTrigger(splitMenuTrigger)
@@ -483,11 +495,11 @@ describe('builtin:terminal tern-style flow mobile keybar, 3-modifier engine, Sho
         assert.ok((byTestId(dropdown, 'terminal-sendbox-menu-send').textContent ?? '').includes('发送'))
         const menuInsert = byTestId(dropdown, 'terminal-sendbox-menu-insert')
         assert.ok((menuInsert.textContent ?? '').includes('仅插入'))
-        await actClick(menuInsert, 60)
+        await actClick(menuInsert); await advance(60)
         assert.deepEqual(sent.splice(0), ['\x1b[200~git status --short\x1b[201~']); assert.equal(textarea.value, '')
 
         await actType(textarea, 'pwd'); await openPointerTrigger(splitMenuTrigger)
-        await clickTestId(document.body, 'terminal-sendbox-menu-send', 60)
+        await clickTestId(document.body, 'terminal-sendbox-menu-send'); await advance(60)
         assert.deepEqual(sent, ['\x1b[200~pwd\x1b[201~', '\r']); assert.equal(textarea.value, '')
         await actKey(textarea, 'Escape'); assert.equal(closeCount, 1)
 
@@ -567,6 +579,7 @@ describe('builtin:terminal tern-style flow mobile keybar, 3-modifier engine, Sho
   })
 
   test('SendBox intercepts native beforeinput under active modifiers without polluting draft text and respects 30ms dedup', async () => {
+    const advance = startTerminalClock()
     const intercepted: string[] = []
     let consumedCount = 0
     const Wrapper = () => {
@@ -590,13 +603,13 @@ describe('builtin:terminal tern-style flow mobile keybar, 3-modifier engine, Sho
       assert.ok(consumedCount === 1 && ta.value === '' && !hasTestId(container, 'terminal-sendbox-modifier-banner'))
       assert.deepEqual(intercepted, ['\x03'])
 
-      await clickTestId(container, 'lock-alt', 40)
+      await clickTestId(container, 'lock-alt'); await advance(40)
       assert.equal((await fire({ inputType: 'deleteContentBackward' })).defaultPrevented, true)
       assert.deepEqual(intercepted, ['\x03', '\x1b\x7f'])
       assert.equal((await fire({ inputType: 'insertText', data: 'x' })).defaultPrevented, true)
       assert.deepEqual(intercepted, ['\x03', '\x1b\x7f'])
 
-      await actFlush(40)
+      await advance(40)
       assert.equal((await fire({ inputType: 'insertLineBreak' })).defaultPrevented, true)
       assert.deepEqual(intercepted, ['\x03', '\x1b\x7f', '\x1b\r'])
       assert.ok(ta.value === '' && hasTestId(container, 'terminal-sendbox-modifier-banner'))
@@ -776,7 +789,7 @@ describe('builtin:terminal tern-style flow mobile keybar, 3-modifier engine, Sho
     const harness = createHarness({ locale: 'zh-CN' })
     const sent: string[] = []
     const prefs = { ...kb.parsePreferencesDoc(undefined), mobileToolbarIds: ['shortcuts', 'kb:kb-shift-tab', 'ctrl-c'] }
-    const waitUntil = async (pred: () => boolean, ms = 3_000) => { const d = Date.now() + ms; while (!pred()) { if (Date.now() > d) throw new Error('Timed out'); await actFlush(15) } }
+    const advance = startTerminalClock()
 
     await mountMobile({ terminalId: 'term-pin-test', onSendSequence: (s) => sent.push(s), preferences: prefs }, harness, async ({ container, root }) => {
       const shortcutsToggle = byTestId<HTMLButtonElement>(root, 'terminal-keybar-shortcuts-toggle')
@@ -786,8 +799,10 @@ describe('builtin:terminal tern-style flow mobile keybar, 3-modifier engine, Sho
 
       await clickTestId(root, 'terminal-shortcut-deck-item-kb-yes-enter')
       assertPanelState(root, container, 'sendbox', { absent: ['terminal-mobile-shortcut-deck'] })
-      // 步间 40ms 延迟走真实计时器，慢机器上 act 自身可能超过 40ms，因此不断言“运行中”的瞬时态，只断言宏跑完的终态
-      await waitUntil(() => sent.length >= 2 && shortcutsToggle.getAttribute('data-running') === null)
+      assert.equal(shortcutsToggle.getAttribute('data-running'), 'true')
+      assert.deepEqual(sent, ['y'])
+      await advance(40)
+      assert.ok(!shortcutsToggle.hasAttribute('data-running'))
       assert.deepEqual(sent.splice(0), ['y', '\r'])
       // 由宏触发的收起不自动聚焦输入框（避免唤起软键盘）
       assert.ok(document.activeElement !== container.querySelector('[data-testid="terminal-sendbox-input"]'))
@@ -889,7 +904,8 @@ describe('builtin:terminal tern-style flow mobile keybar, 3-modifier engine, Sho
           await actClick(toggleBtn); assert.equal(hasTestId(container, 'terminal-sendbox-input'), false)
           await actClick(toggleBtn); const ta3 = byTestId<HTMLTextAreaElement>(container, 'terminal-sendbox-input'); assert.equal(ta3.value, 'pnpm vitest --watch')
           await actKey(ta3, 'Enter'); await actFlush(60)
-          assert.ok(ta3.value === '' && ![...rawStorage.keys()].some((k) => k.includes('sendbox-draft')))
+          assert.equal(ta3.value, '')
+          assert.ok(![...rawStorage.keys()].some((k) => k.includes('sendbox-draft')))
         })
       } finally { reloaded.uiStore.dispose() }
     } finally { harness.uiStore.dispose() }
@@ -919,6 +935,7 @@ describe('builtin:terminal tern-style flow mobile keybar, 3-modifier engine, Sho
   })
 
   test('SendBox expands slotted sendbox snippets into shared TemplateSlotComposer via + menu and / completion, validates, dispatches, and supports edit-as-text', async () => {
+    const advance = startTerminalClock()
     const sent: string[] = []
     let savedDraftText: string | null = null, openedManagerCount = 0
     const prefs: TerminalPreferencesDoc = {
@@ -945,18 +962,18 @@ describe('builtin:terminal tern-style flow mobile keybar, 3-modifier engine, Sho
           mustQuery(slotComposer, '[data-slot-name="branch"][data-slot-kind="enum"]'); mustQuery(slotComposer, '[data-slot-name="target"][data-slot-format="file"]')
 
           const sendBtn = byTestId<HTMLButtonElement>(container, 'terminal-sendbox-send')
-          assert.equal(sendBtn.disabled, false); await actClick(sendBtn, 50)
+          assert.equal(sendBtn.disabled, false); await actClick(sendBtn); await advance(50)
           assert.ok(sent.length === 0 && (slotComposer.querySelector('.template-slot-error')?.textContent ?? '').includes('target'))
 
           await actType(mustQuery<HTMLInputElement>(slotComposer, '[data-slot-name="target"] input'), 'src/index.ts')
           await actType(mustQuery<HTMLInputElement>(slotComposer, 'input[data-slot-name="topic"]'), 'error handling')
-          await actClick(sendBtn, 60)
+          await actClick(sendBtn); await advance(60)
           assert.ok(sent.some((c) => c.includes('Review main file src/index.ts focus error handling')) && sent.includes('\r') && !hasTestId(container, 'terminal-sendbox-template-slots'))
 
           const addBtn = byTestId<HTMLButtonElement>(container, 'terminal-sendbox-add-menu')
           await openPointerTrigger(addBtn, true); await clickTestId(document.body, 'terminal-sendbox-snippet-kb-slot-diff')
           byTestId(container, 'terminal-sendbox-template-slots')
-          await actClick(mustQuery<HTMLButtonElement>(container, '.template-slot-edit-btn'), 15)
+          await actClick(mustQuery<HTMLButtonElement>(container, '.template-slot-edit-btn')); await advance(15)
           assert.equal(byTestId<HTMLTextAreaElement>(container, 'terminal-sendbox-input').value, 'Review main file  focus ')
 
           await openPointerTrigger(addBtn); await clickTestId(document.body, 'terminal-sendbox-save-snippet')

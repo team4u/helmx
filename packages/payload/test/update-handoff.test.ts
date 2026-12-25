@@ -104,7 +104,7 @@ async function setupAndRunHandoff(
   return { root, dataDir, port, v1, v2, previousRecord, result };
 }
 
-test('update-handoff: switches cleanly over control channel, verifies listen URL, writes hub.pid atomically, and clears ready/blocked', async (t) => {
+test.concurrent('update-handoff: switches cleanly over control channel, verifies listen URL, writes hub.pid atomically, and clears ready/blocked', async (t) => {
   const { root, dataDir, port, v2, result } = await setupAndRunHandoff(t, {
     prefix: 'ok', launchId: 'handoff-launch-ok',
     beforeRun: (r) => writeBlockedRelease(r, { version: '0.9.0', reason: 'stale block', at: new Date().toISOString() }),
@@ -125,7 +125,7 @@ test('update-handoff: switches cleanly over control channel, verifies listen URL
   assert.equal(await readBlockedRelease(root), null);
 });
 
-test('update-handoff: rejects mismatched listen URL (assertListenUrlMatches), rolls back current.json, restarts previous, and blocks target', async (t) => {
+test.concurrent('update-handoff: rejects mismatched listen URL (assertListenUrlMatches), rolls back current.json, restarts previous, and blocks target', async (t) => {
   const { root, v1, previousRecord, result } = await setupAndRunHandoff(t, {
     prefix: 'mismatch', launchId: 'handoff-launch-mismatch',
     v2Options: () => ({ bannerUrl: (p) => `http://10.0.0.9:${p}` }),
@@ -142,8 +142,7 @@ test('update-handoff: rejects mismatched listen URL (assertListenUrlMatches), ro
   assert.match(blocked?.reason ?? '', /launch configuration expects/);
 });
 
-test('update-handoff: clearBlockedRelease failure after startup does not roll back, and writeHubPidRecord failure kills spawned child before rollback', async (t) => {
-  // 1. Failing clearBlockedRelease warns non-fatally, keeps 1.1.0 running, and clears update-ready.json.
+test.concurrent('update-handoff: clearBlockedRelease failure after startup does not roll back', async (t) => {
   const warn = await setupAndRunHandoff(t, {
     prefix: 'clearwarn', launchId: 'handoff-clearwarn',
     beforeRun: async (r) => { await fsp.mkdir(path.join(r, 'update-blocked.json', 'nested'), { recursive: true }); },
@@ -153,8 +152,9 @@ test('update-handoff: clearBlockedRelease failure after startup does not roll ba
   assert.equal((await readCurrentRelease(warn.root))?.version, '1.1.0');
   assert.equal(await readUpdateReady(warn.root), null);
   assert.match(warn.result.stderr, /warning: hub 1\.1\.0 started, but failed to clear update-blocked\.json/);
+});
 
-  // 2. Failing writeHubPidRecord after spawn kills the newly spawned target child before rolling back current.json.
+test.concurrent('update-handoff: writeHubPidRecord failure kills spawned child before rollback', async (t) => {
   let spawnedTargetPidFile = '';
   const fail = await setupAndRunHandoff(t, {
     prefix: 'pidfail', launchId: 'handoff-pidfail',

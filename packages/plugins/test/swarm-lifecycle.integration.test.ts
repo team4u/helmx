@@ -5,7 +5,7 @@
  * 3) 动态 nodeId/forkFrom/restrictToCwd、skills 白名单、有界索引懒加载与工具 presentationMeta 信封。
  */
 import assert from 'node:assert/strict'
-import { mkdirSync } from 'node:fs'
+import { mkdirSync, writeFileSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -16,7 +16,7 @@ import { testRegistryOf } from '@helmx/envfabric/testing'
 import { actionToolResult } from '@helmx/kernel/testing'
 import { compilePluginClientModule } from '@helmx/plugin-build'
 import { HelmxError, validateOrThrow } from '@helmx/protocol'
-import { sleep } from '@helmx/test-kit'
+import { sleep, waitFor } from '@helmx/test-kit'
 import { createGitTemplate } from '@helmx/test-kit/git'
 import { useTempDir } from '@helmx/test-kit/node'
 import { assertRejectsCode } from './helpers/plugin-test-env.js'
@@ -26,8 +26,8 @@ import {
   useSharedSwarmEnv, waitSwarmIdle, type SwarmTestEnv,
 } from './helpers/swarm-integration-env.js'
 import {
-  COORDINATOR_TAG, SWARM_PLUGIN_ID, SWARM_SKILL_ID, SWARM_TOOL_NAMES, WORKER_TAG,
-  type BoardPost, type BoardViewDoc, type SwarmIndexDoc,
+  BOARD_STATE_DOC_NAME, COORDINATOR_TAG, SWARM_PLUGIN_ID, SWARM_SKILL_ID, SWARM_TOOL_NAMES, WORKER_TAG,
+  type BoardPost, type BoardStateDoc, type BoardViewDoc, type CollabGroupRecord, type SwarmIndexDoc,
 } from '../src/swarm.js'
 import { swarmToolPresentationMetaSchema } from '../src/swarm/action-schemas.js'
 
@@ -599,17 +599,43 @@ describe('builtin:swarm lifecycle, activation & index governance', { concurrent:
       await waitSwarmIdle(kernel, evictedWorker.workerConversationId, evictedCoord.id)
       await env.closeGroup({ groupId: evictedGroup.groupId }, evictedCoord.id)
 
-      for (let i = 0; i < 51; i += 1) {
-        const c = await env.createCoord(`Hist ${i}`)
-        const g = await env.createGroup(c.id, `Hist Group ${i}`)
-        await env.closeGroup({ groupId: g.groupId }, c.id)
-      }
-
+      // Fill the closed index on reload, then cross the limit through the live action path.
       await kernel.plugins.disable(SWARM_PLUGIN_ID, { force: true })
+      const historyCoord = await env.createCoord('Historical coordinator')
+      const closedAt = Date.now() + 1
+      const history = Array.from({ length: 50 }, (_, i) => `history-${i}`)
+      for (const [i, id] of history.entries()) {
+        const record: CollabGroupRecord = {
+          id, title: `Hist Group ${i}`, coordinatorConversationId: historyCoord.id,
+          status: 'closed', headSeq: 0, members: [], coordinatorNotifiedSeq: 0, coordinatorPendingSeq: 0,
+          createdAt: closedAt - i, updatedAt: closedAt, closedAt,
+        }
+        const dir = join(env.dataDir, 'plugins', encodeURIComponent(SWARM_PLUGIN_ID), 'groups', record.id)
+        mkdirSync(dir)
+        writeFileSync(join(dir, 'meta.json'), JSON.stringify(record))
+      }
       await kernel.plugins.enable(SWARM_PLUGIN_ID)
-      const idxAfterReload = kernel.plugins.getPublicDoc(SWARM_PLUGIN_ID, 'index').value as SwarmIndexDoc
-      assert.ok(idxAfterReload.groups.length <= 50, `closed groups must be bounded to <= 50 (got ${idxAfterReload.groups.length})`)
-      assert.equal(idxAfterReload.groups.some((g) => g.id === evictedGroup.groupId), false)
+      const indexedGroups = () => (kernel.plugins.getPublicDoc(SWARM_PLUGIN_ID, 'index').value as SwarmIndexDoc).groups
+      const indexedIds = () => indexedGroups().map((g) => g.id)
+      assert.deepEqual(indexedIds(), history)
+
+      const liveCoord = await env.createCoord('Index boundary coordinator')
+      const boardState = () => kernel.plugins.getPublicSessionDoc(SWARM_PLUGIN_ID, BOARD_STATE_DOC_NAME, liveCoord.id).value as BoardStateDoc | null
+      await waitFor(() => Date.now() > closedAt)
+      const live = await env.createGroup(liveCoord.id, 'Index boundary group')
+      assert.equal(activeGroupOf(kernel, liveCoord.id)?.id, live.groupId)
+      assert.deepEqual(indexedIds(), [live.groupId, ...history])
+      assert.equal(boardState()?.group.id, live.groupId)
+      assert.equal(boardState()?.group.status, 'active')
+
+      await env.closeGroup({ groupId: live.groupId }, liveCoord.id)
+      assert.equal(activeGroupOf(kernel, liveCoord.id), undefined)
+      assert.equal(boardState(), null)
+      assert.deepEqual(indexedIds(), [live.groupId, ...history.slice(0, -1)])
+      assert.ok(indexedGroups().every((g) => g.status === 'closed'))
+      assert.equal((await env.boardStatus(live.groupId)).group.status, 'closed')
+      assert.equal((await env.boardStatus(history.at(-1)!)).group.title, 'Hist Group 49')
+      assert.equal(boardState(), null, 'reading history must not restore the live projection')
 
       const byArchivedCoord = await env.invoke<BoardViewDoc>('board_status', {}, evictedCoord.id)
       assert.equal(byArchivedCoord.group.id, evictedGroup.groupId)

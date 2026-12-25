@@ -7,13 +7,12 @@
     "disableSourceOfProjectReferenceRedirect": true,
     "allowImportingTsExtensions": true,
     "jsx": "react-jsx",
-    "baseUrl": ".",
     "paths": {
       "@helmx/test-kit": [
-        "packages/test-kit/src/index.ts"
+        "./packages/test-kit/src/index.ts"
       ],
       "@helmx/test-kit/*": [
-        "packages/test-kit/src/*.ts"
+        "./packages/test-kit/src/*.ts"
       ]
     }
   },
@@ -41,6 +40,7 @@
     "packages/hub-http/test/**/*.ts",
     "packages/plugins/src/client-css.d.ts",
     "packages/plugins/test/**/*.ts",
+    "packages/plugins/test/**/*.tsx",
     "packages/hub/test/**/*.ts",
     "packages/node/test/**/*.ts",
     "packages/cli/src/**/*.ts",

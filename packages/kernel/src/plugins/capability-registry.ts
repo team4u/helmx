@@ -17,9 +17,9 @@ import {
   type PluginToolTextBlock,
 } from '@helmx/protocol';
 import {
-  CORE_CLI_COMMAND_SEGMENT_LIST,
   KERNEL_TOOL_NAME_SET,
   PROVIDER_SAFE_TOOL_NAME,
+  assertNoCoreCliConflict,
   cliPathsConflict,
   cloneScope,
   resolveActionCliCommand,
@@ -438,7 +438,7 @@ export class CapabilityRegistry {
 
   assertCrossPluginUnique(pluginId: string, activePluginIds: Iterable<string>): void {
     const toolOwners = new Map<string, string>();
-    const cliOwners: Array<{ pluginId: string; actionId: string; command: readonly string[] }> = [];
+    const cliOwners = new Map<string, Array<{ pluginId: string; actionId: string; command: readonly string[] }>>();
     const claimTool = (toolName: string, ownerPluginId: string, actionId?: string): void => {
       const subject = actionId === undefined ? `tool "${toolName}"` : `action ${actionId} tool name "${toolName}"`;
       const origin = { pluginId: ownerPluginId, ...(actionId !== undefined ? { actionId } : {}) };
@@ -454,21 +454,19 @@ export class CapabilityRegistry {
     const claimCli = (ownerPluginId: string, action: SiblingActionView): void => {
       const cmd = resolveActionCliCommand(ownerPluginId, action.id, action.visibility, action.cli);
       if (cmd === undefined) return;
-      for (const corePath of CORE_CLI_COMMAND_SEGMENT_LIST) {
-        if (cliPathsConflict(corePath, cmd)) {
-          throw new HelmxError('duplicate_cli_command', `Plugin ${ownerPluginId} action ${action.id} CLI command "helmx ${cmd.join(' ')}" conflicts with core CLI command "helmx ${corePath.join(' ')}"`, 409, {
-            pluginId: ownerPluginId, actionId: action.id, command: [...cmd], conflictingCommand: [...corePath], owner: 'core',
-          });
-        }
-      }
-      for (const prev of cliOwners) {
+      assertNoCoreCliConflict(ownerPluginId, action.id, cmd);
+      // Prefix conflicts are possible only within the same top-level command.
+      const root = cmd[0]!;
+      let owners = cliOwners.get(root);
+      if (!owners) cliOwners.set(root, (owners = []));
+      for (const prev of owners) {
         if (cliPathsConflict(prev.command, cmd)) {
           throw new HelmxError('duplicate_cli_command', `Plugin ${ownerPluginId} action ${action.id} CLI command "helmx ${cmd.join(' ')}" conflicts with plugin ${prev.pluginId} action ${prev.actionId} ("helmx ${prev.command.join(' ')}")`, 409, {
             pluginId: ownerPluginId, actionId: action.id, command: [...cmd], ownerPluginId: prev.pluginId, conflictingActionId: prev.actionId, conflictingCommand: [...prev.command],
           });
         }
       }
-      cliOwners.push({ pluginId: ownerPluginId, actionId: action.id, command: cmd });
+      owners.push({ pluginId: ownerPluginId, actionId: action.id, command: cmd });
     };
     const sweep = (ownerPluginId: string): void => {
       for (const toolName of this.tools.entriesOf(ownerPluginId).keys()) claimTool(toolName, ownerPluginId);

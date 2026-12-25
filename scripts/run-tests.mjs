@@ -4,7 +4,10 @@
  * Usage: node scripts/run-tests.mjs [--force-process-isolation] [--kill-grace-ms=<ms>] <files-or-vitest-flags...>
  */
 import { spawn } from 'node:child_process';
+import { availableParallelism } from 'node:os';
 import path from 'node:path';
+import { resolveTestConcurrency } from './lib/test-concurrency.mjs';
+import { acquireWorktreeRunnerBudget } from './lib/worktree-concurrency.mjs';
 import { fileURLToPath } from 'node:url';
 import { generateUiHig } from './generate-ui-hig.mjs';
 import {
@@ -29,6 +32,21 @@ import {
 const LAST_RESORT_MS = 15_000;
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const log = createDiagLogger('run-tests');
+
+/** Register once per CLI, including when an isolated pool shares the same suite. */
+export function configureTestConcurrency() {
+  const raw = process.env.TEST_CONCURRENCY;
+  const baseBudget = resolveTestConcurrency(raw, availableParallelism());
+  const lease = acquireWorktreeRunnerBudget({
+    repoRoot, kind: 'test-suites', baseBudget, explicitOverride: !!raw,
+  });
+  process.once('exit', lease.release);
+  if (lease.budget !== baseBudget) {
+    process.env.TEST_CONCURRENCY = String(lease.budget);
+    log(`active test runners: ${lease.activePeers}, worker budget reduced from ${baseBudget} to ${lease.budget}`);
+  }
+  return lease.budget;
+}
 
 /**
  * Run Vitest under unified suite timeout, signal forwarding, parent-death watchdog, and process-tree drain.
@@ -58,7 +76,7 @@ export async function runVitestSupervised({
 
   const child = spawn(
     process.execPath,
-    [vitestCli, 'run', '--config', path.join(repoRoot, 'vitest.config.ts'), ...argv],
+    ['--max-semi-space-size=48', '--v8-pool-size=3', vitestCli, 'run', '--config', path.join(repoRoot, 'vitest.config.ts'), ...argv],
     {
       cwd: repoRoot,
       env,
@@ -237,6 +255,7 @@ if (path.resolve(process.argv[1] ?? '') === fileURLToPath(import.meta.url)) {
     log('usage: node scripts/run-tests.mjs <test-file-or-vitest-arg...>');
     process.exit(2);
   }
+  configureTestConcurrency();
   const code = await runVitestSupervised({ argv: passthrough, forceIsolate, useDist, killGraceMs, prefix: 'run-tests' });
   process.exit(code);
 }

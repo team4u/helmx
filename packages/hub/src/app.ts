@@ -7,46 +7,13 @@ import { hubVersion, KernelRuntime, type CliBinDirectoryPort, type EnvFabricFact
 import { createPluginBuildProvider, createPluginManagement } from '@helmx/plugin-build'
 import { createPlatform, defaultExternalSkillRoots } from '@helmx/platform'
 import { createEnvFabric } from '@helmx/envfabric'
-import { HelmxError, type PluginManagementProvider } from '@helmx/protocol'
-import { createMentionsPlugin } from '@helmx/plugins/mentions'
-import { createWorkflowPlugin } from '@helmx/plugins/workflow'
-import { createWorktreePlugin } from '@helmx/plugins/worktree'
-import { createChangesPlugin } from '@helmx/plugins/changes'
-import { createSwarmPlugin } from '@helmx/plugins/swarm'
-import { createCollaborationPlugin } from '@helmx/plugins/collaboration'
-import { createProjectsPlugin } from '@helmx/plugins/projects'
-import { createMemoryPlugin } from '@helmx/plugins/memory'
-import { createJsonRenderPlugin } from '@helmx/plugins/json-render'
-import { createMermaidPlugin } from '@helmx/plugins/mermaid'
-import { createTriggersPlugin } from '@helmx/plugins/triggers'
-import { createMagpiePlugin } from '@helmx/plugins/magpie'
-import { createTokenSpeedPlugin } from '@helmx/plugins/token-speed'
-import { createContextReceiptPlugin } from '@helmx/plugins/context-receipt'
-import { createTiersPlugin } from '@helmx/plugins/tiers'
-import { createTitlePlugin } from '@helmx/plugins/title'
-import { createPlanPlugin } from '@helmx/plugins/plan'
-import { createStepsPlugin } from '@helmx/plugins/steps'
-import { createPortForwardPlugin } from '@helmx/plugins/port-forward'
-import { createNotesPlugin } from '@helmx/plugins/notes'
-import { createSkillKitsPlugin } from '@helmx/plugins/skill-kits'
-import { createBtwPlugin } from '@helmx/plugins/btw'
-import { createTerminalPlugin } from '@helmx/plugins/terminal'
-import { createAcpPlugin } from '@helmx/plugins/acp'
+import { HelmxError, type PluginDefinition, type PluginManagementProvider } from '@helmx/protocol'
 import { installCliBinDir } from './cli-bin-installer.js'
 import {
   NodeAutoUpgradeCoordinator,
   resolveAutoUpgradeNodesEnabled,
   type NodeAutoUpgradeRetryPolicy,
 } from './node-auto-upgrade.js'
-
-const BUILTIN_PLUGIN_FACTORIES = [
-  createMentionsPlugin, createWorkflowPlugin, createWorktreePlugin, createChangesPlugin,
-  createSwarmPlugin, createCollaborationPlugin, createProjectsPlugin, createMemoryPlugin, createJsonRenderPlugin, createMermaidPlugin,
-  createTriggersPlugin, createMagpiePlugin, createTokenSpeedPlugin, createContextReceiptPlugin,
-  createTiersPlugin, createTitlePlugin, createPlanPlugin, createStepsPlugin,
-  createPortForwardPlugin, createNotesPlugin, createSkillKitsPlugin, createBtwPlugin,
-  createTerminalPlugin, createAcpPlugin,
-] as const
 
 export type HelmxOptions = Omit<NonNullable<Parameters<typeof KernelRuntime.open>[0]>, 'autoResume' | 'platform' | 'execution'> & {
   platform?: NonNullable<Parameters<typeof KernelRuntime.open>[0]>['platform']
@@ -60,6 +27,12 @@ export type HelmxOptions = Omit<NonNullable<Parameters<typeof KernelRuntime.open
 }
 
 export async function createHelmx(options: HelmxOptions = {}) {
+  const { BUILTIN_PLUGIN_FACTORIES } = await import('./builtin-plugins.js')
+  return assembleHub(options, BUILTIN_PLUGIN_FACTORIES)
+}
+
+/** Internal composition seam. Each Hub owns fresh plugin instances and all lifecycle hooks. */
+export async function assembleHub(options: HelmxOptions, factories: readonly (() => PluginDefinition)[]) {
   const {
     autoStart = true,
     autoUpgradeNodes,
@@ -117,7 +90,7 @@ export async function createHelmx(options: HelmxOptions = {}) {
   offClose = kernel.onClose(disposeAutoUpgrade)
 
   try {
-    for (const createPlugin of BUILTIN_PLUGIN_FACTORIES) await kernel.plugins.register(createPlugin())
+    for (const createPlugin of factories) await kernel.plugins.register(createPlugin())
     if (kernel.pluginManagement === undefined) {
       throw new HelmxError(
         'unsupported_plugin_management',

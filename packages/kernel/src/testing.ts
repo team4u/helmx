@@ -33,6 +33,7 @@ export {
   type ArtifactReadHandle,
 } from './runtime/tools.js';
 // PluginHost test fixtures (shared with sibling package HTTP route suites, e.g. `@helmx/hub-http`).
+export { seedCoreSkills } from './testing/core-skills.js';
 export { MemoryDocStore } from './testing/memory-doc-store.js';
 export {
   fauxToolMsg,

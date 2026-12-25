@@ -18,7 +18,7 @@ import { stopHubGraceful, type GracefulStopResult, type StopHubOptions } from '.
 
 export const FAKE_PKG = '@fake/hub-payload';
 export const siblingDataDir = (root: string): string => path.join(path.dirname(root), `${path.basename(root)}-user-data`);
-export type FakePayloadMode = 'ok' | 'crash' | 'never-ready' | 'ignore-signal' | 'wrong-port-banner' | 'check-fail' | 'check-hang' | 'die-after-banner';
+export type FakePayloadMode = 'ok' | 'crash' | 'never-ready' | 'ignore-signal' | 'check-fail' | 'check-hang' | 'die-after-banner';
 
 const START_MJS = `#!/usr/bin/env node
 import { createServer } from 'node:http';
@@ -41,7 +41,6 @@ else {
   if (mode === 'ignore-signal') { process.on('SIGTERM', () => console.log('[fake-payload] ignoring SIGTERM')); process.on('SIGINT', () => {}); }
   const port = Number(process.env.HELMX_PORT ?? '3202'), host = process.env.HELMX_HOST ?? '127.0.0.1';
   const displayHost = host === '0.0.0.0' || host === '::' ? '127.0.0.1' : host;
-  const bannerPort = mode === 'wrong-port-banner' ? (port === 1 ? 2 : 1) : port;
   const activityFile = process.env.HELMX_FIXTURE_ACTIVITY_FILE ?? (process.env.HELMX_DATA_DIR ? path.join(process.env.HELMX_DATA_DIR, 'hub-activity.json') : null);
   const stateFile = process.env.HELMX_FIXTURE_ACTIVITY_STATE ?? null;
   const startTimeSelf = (() => { try { const s = readFileSync('/proc/self/stat', 'utf8'); const raw = s.slice(s.lastIndexOf(')') + 2).trim().split(/\\s+/)[19]; return raw && /^\\d+$/.test(raw) ? Number(raw) : null; } catch { return null; } })();
@@ -62,7 +61,7 @@ else {
     if (req.url === '/__version') { res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify({ version })); return; }
     res.writeHead(404); res.end();
   });
-  server.listen(port, host, () => { writeActivity(); console.log(\`Helmx Hub: http://\${displayHost}:\${bannerPort}\`); });
+  server.listen(port, host, () => { writeActivity(); console.log(\`Helmx Hub: http://\${displayHost}:\${port}\`); });
   if (mode === 'die-after-banner') setTimeout(() => process.exit(9), 150);
   const rawMs = Number(process.env.FIXTURE_ACTIVITY_INTERVAL_MS);
   if (activityFile && mode !== 'ignore-signal') setInterval(writeActivity, Number.isFinite(rawMs) && rawMs > 0 ? Math.floor(rawMs) : 300).unref?.();
@@ -113,7 +112,7 @@ export async function commitFixtureRelease(root: string, version: string, opts: 
   return { payloadDir, entryPath };
 }
 
-export async function packPayloadTarball(payloadDir: string): Promise<string> {
+async function packPayloadTarball(payloadDir: string): Promise<string> {
   const npm = resolveNpmCommand();
   const res = await new Promise<{ code: number | null; error?: Error; stdout: string; stderr: string }>((resolve) => {
     let stdout = '', stderr = '', settled = false;
@@ -277,7 +276,7 @@ export async function prepareNestedDepPayload(root: string, version: string, pkg
     fsp.writeFile(path.join(depDir, 'package.json'), `${JSON.stringify({ name: '@fake/dep', version: '1.0.0', main: 'index.js' })}\n`),
     fsp.writeFile(path.join(depDir, 'index.js'), `export const marker = 'dep-of-${version}';\n`, 'utf8'),
   ]);
-  const depTarball = await packPayloadTarball(depDir), depTgzName = path.basename(depTarball);
+  const depTarball = await fixtureTarballPacker()(depDir), depTgzName = path.basename(depTarball);
   const payloadDir = path.join(root, `nested-payload-${version}`);
   await writeFakePayload({ dir: payloadDir, pkgName, version, dependencies: { '@fake/dep': `file:./${depTgzName}` } });
   await fsp.copyFile(depTarball, path.join(payloadDir, depTgzName));

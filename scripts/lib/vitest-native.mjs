@@ -1,0 +1,58 @@
+/** Native ESM keeps application modules, dynamically loaded plugins and test helpers in
+ * the same module graph. Always leave third-party code and external plugin loaders alone. */
+import { existsSync, readFileSync } from 'node:fs';
+import { registerHooks } from 'node:module';
+import { fileURLToPath } from 'node:url';
+import { transformSync } from 'oxc-transform';
+
+const packages = new URL('../../packages/', import.meta.url).href;
+const useDist = process.env.VITEST_USE_DIST === '1';
+const built = /^(?:protocol|env-io|envfabric|platform|plugin-build|kernel|hub-http)\/src\//;
+const workspace = (url) => url?.startsWith(packages) && !url.slice(packages.length).includes('/node_modules/');
+
+registerHooks({
+  resolve(specifier, context, next) {
+    const parent = context.parentURL;
+    if (!workspace(parent)) return next(specifier, context);
+    // Entry files have independent CAS records. Shared fixtures belong in a helper module.
+    if (/\.test(?:\.[jt]sx?)?$/.test(specifier)) throw new Error(`Test entry imported by ${parent}: ${specifier}`);
+    // CSS is a side effect only in browser modules. Preserve native import errors elsewhere.
+    if (specifier.endsWith('.css') && /^(?:(?:web|ui|plugin-client)\/src|plugins\/src\/[^/]+\/client)\//.test(parent.slice(packages.length))) {
+      const resolved = next(specifier, context);
+      return { url: `data:text/javascript,export%20{}#${encodeURIComponent(resolved.url)}`, shortCircuit: true };
+    }
+    if (specifier.startsWith('@helmx/')) {
+      const [, pkg, ...parts] = specifier.split('/');
+      // Plugin tests compile undeclared client entries and share contracts with frontend sources.
+      if (pkg === 'test-kit' || pkg === 'plugins' || (!useDist && (pkg === 'kernel' || pkg === 'platform'))) {
+        return next(`${packages}${pkg}/src/${parts.join('/') || 'index'}.ts`, context);
+      }
+    }
+    if (specifier.startsWith('.') && specifier.endsWith('.js')) {
+      const url = new URL(specifier, parent).href;
+      if (workspace(url)) {
+        const rel = url.slice(packages.length);
+        if (useDist && built.test(rel)) {
+          return next(packages + rel.replace('/src/', '/dist/'), context);
+        }
+        if (!rel.includes('/dist/')) {
+          for (const ext of ['ts', 'tsx']) {
+            const source = url.slice(0, -2) + ext;
+            if (existsSync(new URL(source))) return next(source, context);
+          }
+        }
+      }
+    }
+    return next(specifier, context);
+  },
+  load(url, context, next) {
+    if (!workspace(url) || !/\.tsx?$/.test(url)) return next(url, context);
+    const file = fileURLToPath(url);
+    const result = transformSync(file, readFileSync(file, 'utf8'), {
+      sourceType: 'module', jsx: { runtime: 'automatic' }, sourcemap: true,
+    });
+    if (result.errors.length) throw new SyntaxError(`${file}: ${result.errors[0].message}`);
+    const map = Buffer.from(JSON.stringify(result.map)).toString('base64');
+    return { format: 'module', shortCircuit: true, source: `${result.code}\n//# sourceMappingURL=data:application/json;base64,${map}` };
+  },
+});

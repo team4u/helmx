@@ -7,8 +7,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { list as tarList } from 'tar';
-import { PluginHost, type PluginDocStore, type PluginHostBackend } from '@helmx/kernel';
-import { createPluginHostBackendFixture } from '@helmx/kernel/testing';
+import type { PluginHost, PluginDocStore, PluginHostBackend } from '@helmx/kernel';
 
 export const payloadPkgRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 export const repoRoot = path.resolve(payloadPkgRoot, '../..');
@@ -88,6 +87,13 @@ export function tarMemberBytes(tgz: string, member: string): Buffer {
   const bytes = readTgzArchive(tgz).files.get(member);
   assert.ok(bytes !== undefined, `tar member not found in ${tgz}: ${member}`);
   return bytes;
+}
+
+export function manifestEntryBytes(rel: string): Buffer {
+  const prefix = 'node_modules/@helmx/';
+  if (!rel.startsWith(prefix)) return readFileSync(path.join(stagingDir, rel));
+  const [pkg, ...parts] = rel.slice(prefix.length).split('/');
+  return tarMemberBytes(path.join(stagingDir, `${pkg}.tgz`), `package/${parts.join('/')}`);
 }
 
 export function packArtifact(srcDir: string, packDir: string): string {
@@ -173,7 +179,9 @@ export function expectedPluginSubdirs(subNames: readonly string[]): string[] {
     .sort();
 }
 
-export function createInMemoryPluginHost(dataDir: string): PluginHost {
+export async function createInMemoryPluginHost(dataDir: string): Promise<PluginHost> {
+  const { PluginHost } = await import('@helmx/kernel');
+  const { createPluginHostBackendFixture } = await import('@helmx/kernel/testing');
   const docMap = new Map<string, unknown>();
   const docs: PluginDocStore = {
     get: <T>(k: string, initial: T): T => (docMap.has(k) ? (docMap.get(k) as T) : initial),

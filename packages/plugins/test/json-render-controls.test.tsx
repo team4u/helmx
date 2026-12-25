@@ -6,6 +6,8 @@
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
 import { test } from 'vitest'
+import type { PluginClientHostPort } from '@helmx/plugin-client'
+import { createProxyMock } from '@helmx/test-kit'
 import { resetHappyDom } from '@helmx/test-kit/dom'
 import type { EvalScope } from '../src/json-render/client/evaluator.js'
 import type { SpecActionOutcome, SpecRenderContext } from '../src/json-render/client/primitive-context.js'
@@ -17,9 +19,7 @@ import {
 import { setupJsonRenderClient } from './helpers/json-render-client.js'
 
 const { React, ReactDOMClient, HelmxPluginClient, loadBundle } = await setupJsonRenderClient()
-const { SpecNodeList } = await loadBundle<{
-  SpecNodeList: React.ComponentType<{ nodes: Array<Record<string, unknown>>; ctx: Record<string, unknown> }>
-}>('spec-primitives.tsx')
+const { SpecNodeList } = await loadBundle<typeof import('../src/json-render/client/spec-primitives.js')>('spec-primitives.tsx')
 // The real chat entry (index.tsx -> JsonCardView -> primitives) for end-to-end binding tests (#207).
 const { JsonRenderCodeBlock } = await loadBundle<{
   JsonRenderCodeBlock: React.ComponentType<{ language: string; code: string; conversationId?: number; chrome?: 'standalone' | 'embedded'; readOnlyPreview?: boolean }>
@@ -59,7 +59,7 @@ function mount(t: { onTestFinished: (fn: () => void | Promise<void>) => void }, 
     scope: baseScope,
     locale: options.locale ?? EN,
     readOnly: options.readOnly === true,
-    renderChildren: (children) => React.createElement(SpecNodeList, { nodes: children as Array<Record<string, unknown>>, ctx: ctx as unknown as Record<string, unknown> }),
+    renderChildren: (children) => React.createElement(SpecNodeList, { nodes: children, ctx }),
     runAction: (raw, scope, key) => {
       // Mirror the runtime: read-only preview hard-blocks every dispatch and explains itself (#35/#19).
       if (ctx.readOnly === true) { notices.push({ message: 'Preview only: interactive actions are disabled while editing.', tone: 'info' }); return }
@@ -97,12 +97,13 @@ function mount(t: { onTestFinished: (fn: () => void | Promise<void>) => void }, 
   // Specs are given in tree shorthand and normalized exactly like the card view does.
   const render = (nextSpec: unknown, nextScope?: EvalScope) => React.act(() => {
     lastSpec = nextSpec
-    if (nextScope) (ctx as { scope: EvalScope }).scope = nextScope
+    if (nextScope) ctx.scope = nextScope
     // Accept either a raw spec (normalized exactly once, like the card view) or an already-normalized node
     // (re-normalizing a node would run the tree-shorthand path and strip `type` as the component alias).
-    const isNormalized = nextSpec !== null && typeof nextSpec === 'object' && 'children' in (nextSpec as object) && 'props' in (nextSpec as object)
-    const node = isNormalized ? (nextSpec as unknown as NormalizedSpecNode) : normalizeSpec(nextSpec, options.locale ?? EN).root as NormalizedSpecNode
-    root.render(React.createElement(SpecNodeList, { nodes: [node], ctx: ctx as unknown as Record<string, unknown> }))
+    const isNormalized = nextSpec !== null && typeof nextSpec === 'object' && 'children' in nextSpec && 'props' in nextSpec && 'component' in nextSpec
+    const node = isNormalized ? (nextSpec as NormalizedSpecNode) : normalizeSpec(nextSpec, options.locale ?? EN).root
+    assert.ok(node)
+    root.render(React.createElement(SpecNodeList, { nodes: [node], ctx }))
   })
   rerender = () => render(lastSpec)
   render(spec)
@@ -228,7 +229,7 @@ test('Switch：只读预览禁用且不发动作；secret TextInput 不绑定也
   assert.match(h.container.textContent ?? '', /Read-only preview/)
 })
 
-test('CheckboxGroup：默认延后统一提交，点击 Apply 才派发一次完整选择', (t) => {
+test('CheckboxGroup：默认延后统一提交，点击 Apply 才派发一次完整选择', async (t) => {
   const h = mount(t, {
     component: 'CheckboxGroup', label: 'Tags', value: [], options: [{ label: 'X', value: 'x' }, { label: 'Y', value: 'y' }],
     action: { type: 'helmx:action', actionId: 'save_tags', input: { tags: '{$value}' } },
@@ -237,7 +238,7 @@ test('CheckboxGroup：默认延后统一提交，点击 Apply 才派发一次完
   React.act(() => boxes[0]!.click())
   React.act(() => boxes[1]!.click())
   assert.equal(h.dispatched.length, 0, 'toggling alone must not dispatch in deferred mode')
-  React.act(() => buttonByText(h.container, 'Apply').click())
+  await React.act(async () => buttonByText(h.container, 'Apply').click())
   assert.equal(h.dispatched.length, 1)
   assert.deepEqual((h.dispatched[0]!.scope as EvalScope).$value, ['x', 'y'])
 })
@@ -613,13 +614,13 @@ test('端到端（真实 index.tsx）：图表点击 state:set 联动表格 filt
   const root = ReactDOMClient.createRoot(container)
   t.onTestFinished(() => { React.act(() => root.unmount()); container.remove() })
   const dispatched: Array<{ raw: unknown; scope: EvalScope }> = []
-  const port = {
+  const port = createProxyMock<PluginClientHostPort>({
     getAuthenticated: () => true, subscribeAuthenticated: () => () => {},
     getTheme: () => 'light' as const, getLocale: () => 'en' as const, subscribePrefs: () => () => {},
     invokePluginAction: async (pluginId: string, actionId: string, input: unknown, cid?: number) => { dispatched.push({ raw: { pluginId, actionId, input, cid }, scope: {} }); return { ok: true } },
     submitConversationInput: async () => {},
     notify: () => {},
-  } as unknown as Parameters<typeof HelmxPluginClient.createPluginClientContext>[0]
+  } satisfies Partial<PluginClientHostPort>, () => undefined)
   const pluginCtx = HelmxPluginClient.createPluginClientContext(port, 'builtin:json-render', 19)
 
   const render = (code: string) => React.act(async () => {

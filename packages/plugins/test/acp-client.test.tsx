@@ -27,6 +27,7 @@ import {
 } from '@helmx/ui'
 import { PluginClientContext, PluginClientHostContext, type PluginClientHostPort } from '@helmx/plugin-client'
 import type { NodeInfo, PluginClientContext as PluginClientContextType } from '@helmx/protocol/browser'
+import type { AcpAgentConfig } from '../src/acp/client/models.ts'
 
 const { AcpAgentsScreen } = await import('../src/acp/client/screen.tsx')
 const { AcpComposerStatus } = await import('../src/acp/client/composer-status.tsx')
@@ -47,6 +48,7 @@ const {
   ACP_AGENTS_DOC,
   ACP_AGENT_PRESETS,
   ACP_PLUGIN_ID,
+  ACP_SCREEN_ID,
   ACP_STATUS_DOC,
   agentToDraft,
   allocateUniqueAgentId,
@@ -154,13 +156,13 @@ async function withMountedUi<T>(
   const container = document.createElement('div')
   document.body.appendChild(container)
   const root: Root = createRoot(container)
-  const screenHostState = { title: 'ACP Agents', actions: null, toolbar: null, setMeta: () => {} } as unknown as ScreenHostState
+  const screenHostState: ScreenHostState = { hosted: false, headerTitle: 'ACP Agents' }
   act(() => {
     root.render(
       React.createElement(UiLocaleProvider, { locale: harness.ctx.locale },
         React.createElement(UiStateProvider, { store: harness.uiStore },
-          React.createElement(UiScope, { scope: 'test' },
-            React.createElement(UiStateScope, { scope: 'test' },
+          React.createElement(UiScope, { scopeId: ACP_PLUGIN_ID },
+            React.createElement(UiStateScope, { scopeKey: 'test' },
               React.createElement(PluginClientHostContext.Provider, { value: harness.hostPort },
                 React.createElement(PluginClientContext.Provider, { value: harness.ctx },
                   React.createElement(ScreenHostContext.Provider, { value: screenHostState }, element),
@@ -181,11 +183,12 @@ const btnByText = (scope: ParentNode, text: string, exact = false) => {
   assert.ok(b !== undefined, `missing button ${exact ? 'exact ' : ''}"${text}"`)
   return b
 }
-const makeAcpAgent = (overrides: Record<string, unknown> = {}) => ({
+const acpScreen = { pluginId: ACP_PLUGIN_ID, screenId: ACP_SCREEN_ID, isSplit: false, inlineDialog: true }
+const makeAcpAgent = (overrides: Partial<AcpAgentConfig> = {}): AcpAgentConfig => ({
   id: 'agy', name: 'Antigravity CLI', enabled: true, defaultNodeId: 'local', command: 'agy', args: ['acp'],
   env: {}, secretEnvKeys: [], approvalMode: 'auto', idleTimeoutSec: 600, maxConcurrentSessions: 4, selectedModels: [], ...overrides,
 })
-const makeAcpDocs = (agents: Record<string, unknown>[], byAgent: Record<string, unknown> = {}) => ({
+const makeAcpDocs = (agents: AcpAgentConfig[], byAgent: Record<string, unknown> = {}) => ({
   [`${ACP_PLUGIN_ID}/${ACP_AGENTS_DOC}`]: { version: 1, agents },
   [`${ACP_PLUGIN_ID}/${ACP_STATUS_DOC}`]: { byAgent },
 })
@@ -221,7 +224,7 @@ describe('builtin:acp Web UI & bundle checks', () => {
       },
     })
 
-    await withMountedUi(React.createElement(AcpAgentsScreen, { screenId: 'acp', params: { edit: 'agy' }, inlineDialog: true, setParams: () => {} }), harness, async (container) => {
+    await withMountedUi(React.createElement(AcpAgentsScreen, { ...acpScreen, params: { edit: 'agy' }, setParams: () => {} }), harness, async (container) => {
       const text = container.textContent ?? ''
       for (const s of ['Antigravity CLI', 'acp:agy', '/srv/remote-repo', 'API_TOKEN']) assert.ok(text.includes(s))
       assert.equal(container.querySelectorAll('select').length, 0)
@@ -265,7 +268,7 @@ describe('builtin:acp Web UI & bundle checks', () => {
     const harness = createAcpUiHarness({ docs: makeAcpDocs([]) })
     await withMountedUi(
       React.createElement(AcpAgentsScreen, {
-        screenId: 'acp', params: paramsState, inlineDialog: true,
+        ...acpScreen, params: paramsState,
         setParams: (patch: Record<string, string | undefined>) => {
           const next = { ...paramsState }
           for (const [k, v] of Object.entries(patch)) { if (v === undefined) delete next[k]; else next[k] = v }
@@ -280,7 +283,7 @@ describe('builtin:acp Web UI & bundle checks', () => {
       },
     )
 
-    await withMountedUi(React.createElement(AcpAgentsScreen, { screenId: 'acp', params: { create: '1', preset: 'claude' }, inlineDialog: true, setParams: () => {} }), harness, async (container) => {
+    await withMountedUi(React.createElement(AcpAgentsScreen, { ...acpScreen, params: { create: '1', preset: 'claude' }, setParams: () => {} }), harness, async (container) => {
       assert.ok((container.textContent ?? '').includes('Quick Presets') && (container.textContent ?? '').includes('npm i -g @agentclientprotocol/claude-agent-acp'))
       assert.ok([...container.querySelectorAll<HTMLInputElement>('input')].some((i) => i.value === 'claude-agent-acp'))
       const presetBar = container.querySelector('.acp-preset-bar')!
@@ -480,7 +483,7 @@ describe('builtin:acp Web UI & bundle checks', () => {
       } : actionId === 'save' ? { agent: { id: 'agy' }, parkedProcesses: 0 } : {},
     })
 
-    await withMountedUi(React.createElement(AcpAgentsScreen, { screenId: 'acp', params: { edit: 'agy' }, inlineDialog: true, setParams: () => {} }), harness, async (container) => {
+    await withMountedUi(React.createElement(AcpAgentsScreen, { ...acpScreen, params: { edit: 'agy' }, setParams: () => {} }), harness, async (container) => {
       const readBadges = () => [...container.querySelectorAll('.acp-model-meta')].map((el) => el.textContent?.trim() ?? '').filter(Boolean)
       assert.deepEqual(readBadges(), [])
       const drawerText = container.textContent ?? ''

@@ -3,6 +3,7 @@
   "compilerOptions": {
     "module": "ESNext",
     "moduleResolution": "Bundler",
+    "types": ["node", "react", "react-dom"],
     "jsx": "react-jsx",
     "noEmit": true,
     "incremental": true,

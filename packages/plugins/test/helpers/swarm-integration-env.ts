@@ -11,7 +11,7 @@ import { createPluginBuildProvider } from '@helmx/plugin-build'
 import { HelmxError } from '@helmx/protocol'
 import { disableMemoryDreamSchedule } from '@helmx/test-kit'
 import type { CleanupRegistrar } from '@helmx/test-kit/node'
-import { createHelmx } from '../../../hub/src/app.js'
+import { withLocalSkillHome } from '@helmx/envfabric/testing'
 import { createMentionsPlugin } from '../../src/mentions.js'
 import { createSwarmPlugin, SWARM_PLUGIN_ID, type BoardPost, type BoardViewDoc } from '../../src/swarm.js'
 import { createWorkflowPlugin } from '../../src/workflow.js'
@@ -56,7 +56,7 @@ export interface OpenSwarmRuntimeOptions {
 export async function openSwarmRuntime(options: OpenSwarmRuntimeOptions): Promise<SwarmRuntimeApp> {
   const { dataDir, cwd, faux, autoStart = true, hubPlatform, fullHub = false } = options
   let createdFabric: EnvFabric | undefined
-  const execution: EnvFabricFactory = (ports) => { createdFabric = createEnvFabric(ports); return createdFabric }
+  const execution: EnvFabricFactory = (ports) => { createdFabric = withLocalSkillHome(createEnvFabric(ports), dataDir); return createdFabric }
   const fabricOf = (): EnvFabric => { if (createdFabric === undefined) throw new Error('swarm test env: kernel did not create its EnvFabric'); return createdFabric }
   const installFastLocalPathUsage = (kernel: KernelRuntime): void => {
     if (hubPlatform !== undefined || process.platform !== 'linux') return
@@ -69,7 +69,8 @@ export async function openSwarmRuntime(options: OpenSwarmRuntimeOptions): Promis
   }
   const common = { dataDir, cwd, execution, hubPlatform, autoStart }
   if (fullHub) {
-    const app = await createHelmx({ ...common, buildProvider: createPluginBuildProvider(), model: 'faux/faux-1', providers: [faux.provider] })
+    const { createHelmx } = await import('../../../hub/src/app.js')
+    const app = await createHelmx({ ...common, externalSkillRoots: [], buildProvider: createPluginBuildProvider(), model: 'faux/faux-1', providers: [faux.provider] })
     try {
       installFastLocalPathUsage(app.kernel)
       if (app.kernel.plugins.get('builtin:title')?.enabled) await app.kernel.plugins.setConfig('builtin:title', { autoTitle: false })
