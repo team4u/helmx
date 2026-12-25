@@ -10,7 +10,6 @@ export interface BatchActionBarProps {
   deleting: boolean
   deleteDisabled?: boolean
   busy?: boolean
-  exitTitle?: string
   onExit: () => void
   onToggleSelectAll: () => void
   extraActions?: ReactNode
@@ -23,7 +22,7 @@ export interface BatchActionBarProps {
 
 export function BatchActionBar({
   className, selectedCount, selectableCount, isAllSelected, deleting, deleteDisabled, busy = false,
-  exitTitle, onExit, onToggleSelectAll, extraActions, confirmOpen,
+  onExit, onToggleSelectAll, extraActions, confirmOpen,
   onConfirmOpenChange, onRequestDelete, onConfirmDelete, deleteConfirmChildren,
 }: BatchActionBarProps): ReactNode {
   const { t } = useWebLocale()
@@ -33,7 +32,7 @@ export function BatchActionBar({
       <BatchBar
         className={className} selectedCount={selectedCount}
         selectedLabel={t('shell.batch.selected', { count: selectedCount })}
-        exitLabel={t('shell.batch.exit')} exitTitle={exitTitle} exitDisabled={anyBusy} onExit={onExit}
+        exitLabel={t('shell.batch.exit')} exitTitle={t('shell.agents.exitBulk')} exitDisabled={anyBusy} onExit={onExit}
         actions={
           <>
             <Button size="sm" disabled={selectableCount === 0 || anyBusy} onClick={onToggleSelectAll}>

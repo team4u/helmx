@@ -24,14 +24,12 @@ export function BatchArchiveButton({ batch, restore = false, busy }: { batch: Us
 export function ConversationBatchBar({
   batch,
   className,
-  exitTitle,
   busy,
   extraActions,
   restore = false,
 }: {
   batch: UseBulkArchiveResult
   className?: string
-  exitTitle?: string
   busy?: boolean
   extraActions?: ReactNode
   restore?: boolean
@@ -46,7 +44,6 @@ export function ConversationBatchBar({
       deleting={batch.deleting}
       deleteDisabled={batch.deleteDisabled}
       busy={busy || batch.archiving}
-      exitTitle={exitTitle}
       onExit={batch.exitBatchMode}
       onToggleSelectAll={batch.toggleSelectAll}
       extraActions={<>{extraActions}<BatchArchiveButton batch={batch} restore={restore} busy={busy} /></>}

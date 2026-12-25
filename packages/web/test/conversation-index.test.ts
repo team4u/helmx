@@ -7,7 +7,7 @@ import { ARCHIVED_TAG } from '../src/conversation/archive-model.js'
 import { createWebTranslator } from '../src/i18n/catalog.js'
 import { conversationIndex } from '../src/lib/conversation-index.js'
 import { applyEventFrame, applySnapshot, applyTransientLiveFrame, emptyLiveState } from '../src/lib/live-state.js'
-import { buildArchivedOverviewCards, buildOverviewCards, countArchivedOverviewRoots, groupOverviewCards, overviewCardMatchesQuery, overviewProjectOptions } from '../src/overview/overview-model.js'
+import { buildArchivedOverviewCards, buildOverviewCards, groupOverviewCards, overviewCardMatchesQuery, overviewProjectOptions } from '../src/overview/overview-model.js'
 import { collectAttentionTrees, summarizeAttentionTrees } from '../src/shell/attention-model.js'
 import { directoryAttentionIndex } from '../src/shell/directory-attention-index.js'
 import { selectAttentionTrees } from '../src/shell/use-attention-indicator.js'
@@ -117,13 +117,12 @@ test('activity mutations, viewed children, project recency, visibility and archi
   const scoped = buildOverviewCards({ ...ctx, includeRoot: c => c.id === 2 })
   assert.deepEqual(scoped.map(c => c.memberIds), [[4, 2]])
   assert.deepEqual(collectAttentionTrees(ctx).map(tree => tree.root.id), [5, 3, 2, 1])
-  assert.equal(countArchivedOverviewRoots(ctx), 1)
   const archived = buildArchivedOverviewCards(ctx)
   assert.deepEqual(archived.map(c => c.memberIds), [[7, 6]])
   assert.equal(overviewCardMatchesQuery(archived[0]!, '#7'), true)
-  assert.equal(countArchivedOverviewRoots({ ...ctx, includeRoot: () => false }), 0)
+  assert.equal(buildArchivedOverviewCards({ ...ctx, includeRoot: () => false }).length, 0)
   const hidden = { ...ctx, profiles: [{ id: 'assistant', managedByPlugin: 'demo' }] }
-  assert.equal(countArchivedOverviewRoots(hidden), 0)
+  assert.equal(buildArchivedOverviewCards(hidden).length, 0)
   assert.equal(buildOverviewCards(hidden).length, 0)
 })
 

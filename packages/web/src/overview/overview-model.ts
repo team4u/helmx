@@ -2,7 +2,7 @@ import type { ConversationSummary, ConversationTracking } from '@helmx/protocol/
 import type { WebMessageKey, WebMessageTranslator } from '../i18n/catalog.js'
 import { collectAttentionTrees, composeHonestTreeSummary, type AttentionBucket, type AttentionTreeAggregate } from '../shell/attention-model.js'
 import type { ConversationBackgroundIndex } from '../shell/conversation-status-model.js'
-import { groupVisibleTrees, visibleRootFilter, type AttentionTreeInput } from '../shell/attention-tree-index.js'
+import { groupVisibleTrees, type AttentionTreeInput } from '../shell/attention-tree-index.js'
 import { conversationGroupMatchesQuery, conversationScopeKey, isConversationGroupKey, type ConversationDirectory, type ConversationGroupKey, type ConversationScope } from './conversation-groups.js'
 import { overviewProjectKey, overviewProjectLabel } from './project-path-model.js'
 
@@ -283,13 +283,6 @@ export function buildOverviewCards(input: AttentionTreeInput & {
   const cards = partitions.flat()
   if (!input.includeRoot) orderedCards.set(trees, { profiles: input.profiles, t: input.t, cards })
   return input.viewedConversationIds === undefined ? cards : projectViewedOverviewCards(cards, input.viewedConversationIds)
-}
-
-export function countArchivedOverviewRoots(input: Omit<AttentionTreeInput, 'background'>): number {
-  const accept = visibleRootFilter(input, true)
-  let count = 0
-  for (const root of input.conversations) if (accept(root)) count++
-  return count
 }
 
 export function buildArchivedOverviewCards(input: AttentionTreeInput): OverviewCard[] {
