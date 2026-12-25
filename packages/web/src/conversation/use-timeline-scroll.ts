@@ -626,6 +626,7 @@ export function useTimelineScroll({
       wakeScrollTopRef.current = top
       if (initialBottomRef.current.active) {
         lastScrollTopRef.current = top
+        scheduleActivation()
         setShowScrollBottom(false)
         return
       }
