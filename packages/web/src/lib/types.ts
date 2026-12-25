@@ -1,7 +1,7 @@
 import type {
   ActionManifest, PublicArtifactMetadata, AskSpec, CommandSpec, ComposerCompleterSpec, ConversationDetail,
   ConversationEntry, ConversationLive, ConversationScope, ConversationScopeTarget, ConversationSummary,
-  CredentialSummary, HelmxLocale, MarkdownCodeBlockSpec, NodeInfo, NotificationEvent, PluginConfigCatalogEntry,
+  CredentialSummary, DraftScope, HelmxLocale, MarkdownCodeBlockSpec, NodeInfo, NotificationEvent, PluginConfigCatalogEntry,
   PluginSlotContributionSpec, PluginSummary, PluginUiContribution, Profile, PromptTemplate, ProviderConfig,
   ScreenSpec, SettingsPanelSpec, SidebarItemSpec, SidebarViewsPreference, SkillSummary, TimelineRendererSpec,
   ToolViewSpec, UiNoticeLevel, UiPreferences, WorkbenchPanelSpec,
@@ -39,7 +39,7 @@ export type ResolvedTarget =
    * shareable, but never part of tab identity (`isSameResolvedTarget`, `targetByKey`, persisted scene tokens).
    */
   | { kind: 'conversation'; conversationId: number; entryId?: number }
-  | { kind: 'agent'; profileId: string; nodeId?: string; cwd?: string }
+  | { kind: 'agent'; profileId: string; nodeId?: string; cwd?: string; draftScope?: DraftScope }
   | { kind: 'screen'; pluginId: string; screenId: string; params?: Record<string, string> }
   | { kind: 'group'; groupId: string }
   | { kind: 'overview'; params?: Record<string, string> }
@@ -180,7 +180,11 @@ export function isSameResolvedTarget(a: ResolvedTarget | null, b: ResolvedTarget
   if (a.kind !== b.kind) return false
   switch (a.kind) {
     case 'conversation': return a.conversationId === (b as typeof a).conversationId
-    case 'agent': { const x = b as typeof a; return a.profileId === x.profileId && (a.nodeId ?? undefined) === (x.nodeId ?? undefined) && (a.cwd ?? undefined) === (x.cwd ?? undefined) }
+    case 'agent': {
+      const x = b as typeof a
+      return a.profileId === x.profileId && a.nodeId === x.nodeId && a.cwd === x.cwd &&
+        a.draftScope?.pluginId === x.draftScope?.pluginId && a.draftScope?.id === x.draftScope?.id
+    }
     case 'screen': { const x = b as typeof a; return a.pluginId === x.pluginId && a.screenId === x.screenId && sameParams(a.params, x.params) }
     case 'group': return a.groupId === (b as typeof a).groupId
     case 'overview': return sameParams(a.params, (b as typeof a).params)

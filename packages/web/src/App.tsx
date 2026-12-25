@@ -168,7 +168,7 @@ function renderPaneTarget(target: ResolvedTarget, options: { panel: 'primary' | 
   switch (target.kind) {
     case 'group': return <SplitGroupStage />
     case 'conversation': return null
-    case 'agent': return <AgentStandbyPane key={standbyDraftKey({ panel, ...target })} profileId={target.profileId} nodeId={target.nodeId} cwd={target.cwd} {...splitProps} />
+    case 'agent': return <AgentStandbyPane key={standbyDraftKey({ panel, ...target })} {...target} {...splitProps} />
     case 'screen': return panel === 'split' ? (
       <ScreenHost key={`${target.pluginId}/${target.screenId}`} pluginId={target.pluginId} screenId={target.screenId} targetOverride={target} isSplit {...tabOptions} />
     ) : null

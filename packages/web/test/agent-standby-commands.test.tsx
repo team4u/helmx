@@ -8,8 +8,9 @@ import { afterEach, describe, test } from 'vitest'
 import * as React from 'react'
 import { act } from 'react'
 import { COMPOSER_TOOLBAR_SLOT, type ComposerToolbarSlotProps } from '@helmx/protocol'
+import { conversationNewTopicTarget } from '../src/conversation/agent-standby/conversation-draft-scope.js'
 import { patchCompletionQueryDebounceMs } from '../src/conversation/composer-completion-model.js'
-import { getStandbyDraft, standbyDraftKey } from '../src/conversation/conversation-stores.js'
+import { getStandbyDraft, standbyDraftKey, updateStandbyDraft } from '../src/conversation/conversation-stores.js'
 import { seedPluginClientModule } from '../src/lib/plugin-client.js'
 import { actClick, actKey, buttonByText, ensureHappyDom, flushMacrotask, flushMicrotasks, waitForCondition } from './helpers/dom-harness.js'
 import { makePlugin as baseMakePlugin } from './helpers/fixtures.js'
@@ -65,6 +66,156 @@ describe('agent-standby-commands', () => {
     assert.ok(readInputText(input) === '' && state.createCalls.length + state.submitCalls.length === 0)
     typeText(input, '/clear'); await sendEnter(input, 2); await settle()
     assert.ok(readInputText(input) === '/clear' && hasNotice(store, 'requires an existing conversation') && state.createCalls.length + state.submitCalls.length === 0)
+  })
+
+  test('/new inherits the active group environment independently of the conversation worktree and group default role', async () => {
+    state.plugins = [makePlugin({ id: 'team', name: 'Team', enabled: true })]
+    state.ui = [{ pluginId: 'team', surface: 'sidebar.item', spec: {
+      id: 'team-nav', label: 'Teams', conversationGroups: { doc: 'groups', label: 'Team', groupParam: 'team' },
+    } }]
+    state.docs['team/groups'] = {
+      revision: 2, byConversation: { '1': 'alpha' },
+      groups: [{ id: 'alpha', label: 'Alpha', nodeId: 'remote-1', cwd: '/base', profileId: 'coder' }],
+    }
+    await mountStandbyApp('#/c/1')
+    const input = await waitForComposerEditor(document, 'textarea.composer-textarea[aria-label="Type a message"]')
+    typeText(input, '/new'); await sendEnter(input, 2)
+    await waitForCondition(() => window.location.hash.startsWith('#/a/'))
+    assert.equal(window.location.hash, '#/a/assistant/scope/team/alpha?node=remote-1&cwd=%2Fbase')
+    assert.equal(state.createCalls.length, 0)
+  })
+
+  test('/new ignores archived, unrelated and malformed groups and never borrows a conversation cwd', () => {
+    const providers = [{ pluginId: 'team', doc: 'groups' }]
+    const conversation = state.conversations[0]!
+    const target = { kind: 'agent', profileId: conversation.profileId }
+    const group = { id: 'a', label: 'Group A' }
+    const doc = { revision: 1, groups: [group], byConversation: { '1': 'a' } }
+    for (const bad of [null, { ...doc, byConversation: {} }, { ...doc, groups: [null, 12] },
+      { ...doc, groups: [{ ...group, archived: true }] }, { ...doc, groups: [{ ...group, nodeId: 14 }] }]) {
+      assert.deepEqual(conversationNewTopicTarget(conversation, providers, () => bad), target)
+    }
+    assert.deepEqual(conversationNewTopicTarget(conversation, providers, () => doc), {
+      ...target, draftScope: { pluginId: 'team', id: 'a' },
+    })
+  })
+
+  test('background split send keeps its initial scope when another scope opens at the same path', async () => {
+    state.plugins = [makePlugin({ id: 'team', name: 'Team', enabled: true })]
+    state.createGate = makeGate()
+    const a = { kind: 'agent' as const, profileId: 'assistant', cwd: '/same', draftScope: { pluginId: 'team', id: 'a' } }
+    const b = { ...a, draftScope: { pluginId: 'team', id: 'b' } }
+    const store = await mountStandbyPane({ kind: 'conversation', conversationId: 1 }, { rightTarget: a, focusedPanel: 'split' })
+    const input = textarea(MAIN_LABEL)
+    typeText(input, 'alpha'); await sendEnter(input)
+    await waitForCondition(() => state.createCalls.length === 1)
+    await act(async () => { store.actions.openTarget(b, { split: true }) })
+    const next = await waitForComposerEditor(document, MAIN_SEL)
+    typeText(next, 'beta')
+    await act(async () => { state.createGate!.resolve() })
+    await waitForCondition(() => state.submitCalls.length === 1 && hasNotice(store, 'Sent and conversation created'))
+    assert.deepEqual(state.submitCalls[0]?.body, { text: 'alpha', meta: { team: { scopeId: 'a' } } })
+    assert.deepEqual(store.getRightTarget(), b)
+    assert.equal(readInputText(next), 'beta')
+  })
+
+  test('toolbar scope changes and clear select independent drafts, then send replaces only the scoped tab', async () => {
+    const env = { nodeId: 'remote-1', cwd: '/base' }
+    const a = { pluginId: 'team', id: 'alpha' }
+    const b = { pluginId: 'team', id: 'beta' }
+    const key = (draftScope: typeof a) => standbyDraftKey({ panel: 'primary', profileId: 'assistant', ...env, draftScope })
+    function ScopeProbe(props: ComposerToolbarSlotProps) {
+      return e('div', { 'data-active-scope': props.draftScope?.id ?? 'none' },
+        ...[a, b, undefined].map((scope) => e('button', {
+          type: 'button', key: scope?.id ?? 'none', onClick: () => props.setDraftScope?.(scope, scope && env),
+        }, scope?.id ?? 'none')))
+    }
+    seedPluginClientModule('team', 'index.tsx', { ScopeProbe })
+    state.plugins = [makePlugin({ id: 'team', name: 'Team', enabled: true, clientHashes: { 'index.tsx': 'seeded' } })]
+    state.ui = [{ pluginId: 'team', surface: 'plugin.slot', spec: {
+      id: 'scope', target: COMPOSER_TOOLBAR_SLOT, client: { module: 'index.tsx', export: 'ScopeProbe' },
+    } }]
+    const store = await mountStandbyPane()
+    const select = async (id: string) => {
+      await waitForCondition(() => !!q('[data-active-scope]'))
+      await actClick(buttonByText(document, new RegExp(`^${id}$`)))
+      await waitForCondition(() => !!q(`[data-active-scope="${id}"]`))
+      return waitForComposerEditor(document, MAIN_SEL)
+    }
+    typeText(textarea(MAIN_LABEL), 'plain')
+    updateStandbyDraft(key(b), { text: 'beta draft' })
+    const alpha = await select('alpha')
+    assert.equal(readInputText(alpha), '')
+    typeText(alpha, 'alpha draft')
+    act(() => { updateStandbyDraft(key(a), { inputMeta: { other: { keep: true }, team: { scopeId: 'wrong' } } }) })
+    assert.equal(readInputText(await select('beta')), 'beta draft')
+    assert.equal(readInputText(await select('none')), 'plain')
+    const restored = await select('alpha')
+    assert.equal(readInputText(restored), 'alpha draft')
+    await sendEnter(restored)
+    await waitForCondition(() => store.getPrimaryTarget().kind === 'conversation')
+    assert.deepEqual(state.createCalls, [{ profileId: 'assistant', ...env }])
+    assert.deepEqual(state.submitCalls[0]?.body, { text: 'alpha draft', meta: { team: { scopeId: 'alpha' }, other: { keep: true } } })
+    assert.equal(getStandbyDraft(key(a)).text, '')
+    assert.equal(getStandbyDraft(key(b)).text, 'beta draft')
+    assert.equal(getStandbyDraft(PRIMARY_KEY).text, 'plain')
+    // This pane harness has no SSE stream. Deliver the late directory update after the HTTP response.
+    act(() => store.updateLive((live) => ({ ...live, conversations: state.conversations })))
+    const tabs = store.getWorkspaceTabs().strip.tabs.map((tab) => tab.key)
+    assert.ok(tabs.includes('c/9'))
+    assert.ok(tabs.includes('agent:assistant') && tabs.includes('agent:assistant/scope/team/beta'))
+    assert.ok(!tabs.includes('agent:assistant/scope/team/alpha'))
+  })
+
+  test('scoped profile switch, occupied target and environment reset keep the scope and preserve other drafts', async () => {
+    const draftScope = { pluginId: 'team', id: 'alpha' }
+    const target = { kind: 'agent' as const, profileId: 'assistant', nodeId: 'remote-1', cwd: '/base', draftScope }
+    const store = await mountStandbyPane(target)
+    const switchProfile = async (id: string) => {
+      await actClick(q('button.agent-standby-profile-trigger')!)
+      await waitForCondition(() => !!q(`[data-profile-id="${id}"]`))
+      await actClick(q(`.agent-standby-profile-item[data-profile-id="${id}"]`)!)
+      await settle()
+      return waitForComposerEditor(document)
+    }
+    typeText(textarea(MAIN_LABEL), 'follow role')
+    const coder = { ...target, profileId: 'coder' }
+    const key = standbyDraftKey({ panel: 'primary', ...coder })
+    assert.equal(readInputText(await switchProfile('coder')), 'follow role')
+    assert.deepEqual(store.getPrimaryTarget(), coder)
+    act(() => { updateStandbyDraft(standbyDraftKey({ panel: 'primary', ...target }), { text: 'occupied' }) })
+    assert.equal(readInputText(await switchProfile('assistant')), 'occupied')
+    assert.equal(getStandbyDraft(key).text, 'follow role')
+    await actClick(buttonByText(document, /^Restore defaults$/)); await settle()
+    assert.deepEqual(store.getPrimaryTarget(), { kind: 'agent', profileId: 'assistant', draftScope })
+    assert.equal(readInputText(await waitForComposerEditor(document, MAIN_SEL)), 'occupied')
+    assert.equal(getStandbyDraft(PRIMARY_KEY).text, '')
+  })
+
+  test('missing scope plugin blocks creation and deactivation during create blocks submit until retry', async () => {
+    const draftScope = { pluginId: 'team', id: 'alpha' }
+    const target = { kind: 'agent' as const, profileId: 'assistant', draftScope }
+    const store = await mountStandbyPane(target)
+    const input = textarea(MAIN_LABEL)
+    typeText(input, 'keep this draft'); await sendEnter(input); await settle()
+    assert.equal(state.createCalls.length, 0)
+    const key = standbyDraftKey({ panel: 'primary', ...target })
+    assert.match(getStandbyDraft(key).error ?? '', /team/)
+    const enable = (enabled: boolean) => act(() => store.updateLive((s) => ({ ...s, plugins: [baseMakePlugin({ id: 'team', name: 'Team', enabled })] })))
+    enable(true)
+    state.createGate = makeGate()
+    await sendEnter(input)
+    await waitForCondition(() => state.createCalls.length === 1)
+    enable(false)
+    await act(async () => { state.createGate!.resolve() })
+    await waitForCondition(() => !getStandbyDraft(key).sending)
+    assert.equal(state.submitCalls.length, 0)
+    assert.equal(getStandbyDraft(key).text, 'keep this draft')
+    enable(true)
+    await sendEnter(input)
+    await waitForCondition(() => state.submitCalls.length === 1)
+    assert.equal(state.createCalls.length, 1)
+    assert.deepEqual(state.submitCalls[0]?.body.meta, { team: { scopeId: 'alpha' } })
   })
 
   test('coordinate draft isolation, mid-send env switch, and restore defaults (clean & conflict)', async () => {

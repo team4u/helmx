@@ -35,6 +35,7 @@ import {
 import { mergeContextReferences, removeContextReference } from '../context-references.js'
 import {
   buildMergedInputHistory,
+  canRestoreStandbyDraft,
   clearStandbyDraft,
   getStandbyDraft,
   recallComposerHistory,
@@ -54,7 +55,7 @@ import { TemplateSlotComposer, type TemplateSlotComposerHandle } from '../Templa
 import { useLocalFilePreviewUrls } from '../preview-blob-hooks.js'
 import { buildStandbyAttachmentItems } from './standby-hooks.js'
 
-interface StandbyComposerProps {
+interface StandbyComposerProps extends Pick<ComposerToolbarSlotProps, 'draftScope' | 'setDraftScope'> {
   draftKey: string
   draft: StandbyDraftState
   profile: Profile
@@ -80,6 +81,8 @@ interface StandbyComposerProps {
 }
 
 export function StandbyComposer({
+  draftScope,
+  setDraftScope,
   draftKey,
   draft,
   profile,
@@ -150,8 +153,7 @@ export function StandbyComposer({
     if (restoredScopeRef.current === persistenceScopeKey) return
     restoredScopeRef.current = persistenceScopeKey
     const current = getStandbyDraft(draftKey)
-    const occupied = current.text !== '' || current.references.length > 0 || current.localFiles.length > 0 || current.uploaded.length > 0 || current.templateSession !== undefined || current.sending || current.conversationId !== undefined
-    const saved = occupied ? null : draftPersistence.readSavedDraft(persistenceScopeKey)
+    const saved = canRestoreStandbyDraft(current) ? draftPersistence.readSavedDraft(persistenceScopeKey) : null
     if (saved !== null) updateStandbyDraft(draftKey, { text: saved.text, references: saved.references })
     setRestoredSessionDraft(saved !== null)
   }, [draftKey, draftPersistence, persistenceScopeKey])
@@ -210,7 +212,7 @@ export function StandbyComposer({
   const browseNodeId = draft.envCustomized ? (draft.envNodeId || 'local') : (modelDefaultEnv?.nodeId || profile.nodeId || 'local')
   const standbyScope = useMemo(() => standbySkillScope(draft, profile), [draft.envCustomized, draft.envNodeId, draft.envCwd, profile])
   const slotBase = { ownerPluginId: 'builtin:composer', conversationId: anchoredConversation?.id, scopeTarget }
-  const draftSlotProps = { effectiveModel, profileId: profile.id, draftMeta: draft.inputMeta, setDraftMeta, disabled: busy || anchored }
+  const draftSlotProps = { effectiveModel, profileId: profile.id, draftMeta: draft.inputMeta, setDraftMeta, draftScope, setDraftScope, disabled: inFlight || anchored }
 
   const wiring = useComposerShellWiring({
     textareaRef,

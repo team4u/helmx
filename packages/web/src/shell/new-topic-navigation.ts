@@ -4,18 +4,19 @@
  * `resolveNewTopicTarget` and navigate from here.
  *
  * It also keeps an unsent standby draft reachable when the new topic displaces it. The standby
- * tab key is `agent:<profileId>` (the split frame key `a:<profileId>`) regardless of node/cwd, so
+ * tab key includes the agent and draft scope but excludes node/cwd, so
  * opening the same agent under another environment re-targets that tab and the draft written
  * under the previous coordinates would drop out of sight without a trace. The new topic keeps its
  * node/cwd exactly as resolved; the displaced draft stays at its own coordinates and a warning
  * bound to exactly those coordinates leads back to it. The open slot is read through live getters
  * again when that action runs, so recovering one draft never swaps a newer one out unnoticed.
  */
-import { getStandbyDraft, isStandbyDraftDirty, standbyDraftKey, type StandbyDraftState } from '../conversation/conversation-stores.js'
+import { getStandbyDraft, isStandbyDraftDirty, standbyDraftKey, type StandbyCoordinate, type StandbyDraftState } from '../conversation/conversation-stores.js'
 import { openStandbyWithFocus } from '../conversation/standby-focus.js'
 import type { WebMessageTranslator } from '../i18n/catalog.js'
+import { agentSlot } from '../lib/target-path-model.js'
 import type { RightStageState } from '../lib/right-stage-model.js'
-import type { ResolvedTarget, ToastNotice } from '../lib/types.js'
+import { isSameResolvedTarget, type ResolvedTarget, type ToastNotice } from '../lib/types.js'
 import { resolveWorkspaceTabTarget, type WorkspaceTabsControllerState } from './workspace-tabs-model.js'
 
 export type NewTopicOpenTarget = (target: ResolvedTarget, opts?: { split?: boolean; history?: 'push' | 'replace' }) => void
@@ -36,15 +37,10 @@ export interface OpenNewTopicInput {
   getRightStage?: () => RightStageState | undefined
 }
 
-export interface StandbyDraftCoordinate {
-  panel: 'primary' | 'split'
-  profileId: string
-  nodeId?: string
-  cwd?: string
-}
+export type StandbyDraftCoordinate = StandbyCoordinate
 
-const coordinateOf = (panel: 'primary' | 'split', target: Extract<ResolvedTarget, { kind: 'agent' }>): StandbyDraftCoordinate =>
-  ({ panel, profileId: target.profileId, ...(target.nodeId !== undefined ? { nodeId: target.nodeId } : {}), ...(target.cwd !== undefined ? { cwd: target.cwd } : {}) })
+const coordinateOf = (panel: 'primary' | 'split', { kind: _, ...coord }: Extract<ResolvedTarget, { kind: 'agent' }>): StandbyDraftCoordinate =>
+  ({ panel, ...coord })
 
 /**
  * The standby tab (primary) or split frame whose unsent draft the new `target` pushes out of its
@@ -60,13 +56,13 @@ export function findDisplacedStandbyDraft(input: {
   const { target } = input
   const open: Extract<ResolvedTarget, { kind: 'agent' }> | null = (() => {
     if (target.panel === 'primary') {
-      const key = `agent:${target.profileId}`
+      const key = `agent:${agentSlot(target)}`
       const tabs = input.workspaceTabs
       if (tabs === undefined || !tabs.strip.tabs.some((tab) => tab.key === key)) return null
       const resolved = resolveWorkspaceTabTarget(tabs, key)
       return resolved?.kind === 'agent' ? resolved : null
     }
-    const frame = input.rightStage?.tabs.find((f) => f.kind === 'agent' && f.profileId === target.profileId)
+    const frame = input.rightStage?.tabs.find((f) => f.kind === 'agent' && agentSlot(f) === agentSlot(target))
     return frame !== undefined && frame.kind === 'agent' ? frame : null
   })()
   if (open === null) return null
@@ -91,8 +87,7 @@ export function describeStandbyEnvironment(coord: StandbyDraftCoordinate, draft:
   return parts.length > 0 ? parts.join(' · ') : t('conv.pane.newTopicDraftDefaultEnv')
 }
 
-const agentTargetOf = (coord: StandbyDraftCoordinate): ResolvedTarget =>
-  ({ kind: 'agent', profileId: coord.profileId, ...(coord.nodeId !== undefined ? { nodeId: coord.nodeId } : {}), ...(coord.cwd !== undefined ? { cwd: coord.cwd } : {}) })
+const agentTargetOf = ({ panel: _, ...coord }: StandbyDraftCoordinate): ResolvedTarget => ({ kind: 'agent', ...coord })
 
 /** Navigate to a resolved new-topic target (standby page, or the profiles center when no agent qualifies). */
 export function openNewTopic(input: OpenNewTopicInput): void {
@@ -100,7 +95,11 @@ export function openNewTopic(input: OpenNewTopicInput): void {
   const opts = panel === 'split' ? { split: true } : undefined
   if (target.kind !== 'agent') { openTarget(target, opts); return }
   // Read the slot now (this call) — the action below re-reads it through the same getters when run.
-  const displaced = findDisplacedStandbyDraft({ target: coordinateOf(panel, target), workspaceTabs: getWorkspaceTabs?.(), rightStage: getRightStage?.() })
+  const workspaceTabs = getWorkspaceTabs?.()
+  const primary = workspaceTabs && resolveWorkspaceTabTarget(workspaceTabs, workspaceTabs.strip.activeKey)
+  // The navigation store reveals an identical primary target instead of opening a duplicate split.
+  const destination = panel === 'split' && primary && isSameResolvedTarget(primary, target) ? 'primary' : panel
+  const displaced = findDisplacedStandbyDraft({ target: coordinateOf(destination, target), workspaceTabs, rightStage: getRightStage?.() })
   if (displaced !== null) {
     pushNotice?.({
       type: 'notification', level: 'warning',
@@ -115,5 +114,5 @@ export function openNewTopic(input: OpenNewTopicInput): void {
       },
     })
   }
-  openStandbyWithFocus({ panel, profileId: target.profileId }, () => openTarget(target, opts))
+  openStandbyWithFocus({ panel: destination, ...target }, () => openTarget(target, opts))
 }

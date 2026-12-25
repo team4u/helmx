@@ -4,6 +4,7 @@ import {
   type TabStripState,
 } from '@helmx/ui'
 import { screenDocumentQuery } from './screen-document-key.js'
+import { agentSlot } from './target-path-model.js'
 import { normalizeTabMru } from './tab-mru.js'
 import {
   isPrototypeParamKey,
@@ -163,7 +164,7 @@ export function rightStageFrameKey(frame: RightStageFrame): string {
     case 'workbench': return `wb:${frame.conversationId ?? 'primary'}:${normalizeWorkbenchTab(frame.tab)}`
     case 'file': return `file:${frame.conversationId}:${frame.path.trim()}`
     case 'artifact': return `artifact:${frame.artifactId.trim()}`
-    case 'agent': return `a:${frame.profileId}`
+    case 'agent': return `a:${agentSlot(frame)}`
     case 'screen': return frame.rightStageKey ?? `views:${frame.pluginId}/${frame.screenId}`
     case 'overview': return 'overview'
     default: return `settings:${frame.kind}`

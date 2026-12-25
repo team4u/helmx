@@ -38,6 +38,7 @@ import {
   type RightStageFrame,
   type RightStageState,
 } from '../lib/right-stage-model.js'
+import { agentSlot, parseAgentSlot } from '../lib/target-path-model.js'
 import { normalizeTabMru } from '../lib/tab-mru.js'
 import { screenDocumentQuery } from '../lib/screen-document-key.js'
 import {
@@ -335,7 +336,7 @@ export function isAutoReplaceableNavTarget(
 export function targetToWorkspaceTabKey(target: ResolvedTarget, screens?: ScreenEntries): string {
   switch (target.kind) {
     case 'conversation': return `c/${target.conversationId}`
-    case 'agent': return `agent:${target.profileId}`
+    case 'agent': return `agent:${agentSlot(target)}`
     case 'overview': return 'overview'
     case 'group': return `group:${target.groupId}`
     case 'screen': {
@@ -361,8 +362,8 @@ export function parseWorkspaceTabKeyToTarget(key: string): ResolvedTarget | null
     return id !== null ? { kind: 'conversation', conversationId: id } : null
   }
   if (key.startsWith('agent:')) {
-    const profileId = key.slice(6)
-    return isCleanIdentifierSegment(profileId) && !profileId.includes('/') ? { kind: 'agent', profileId } : null
+    const agent = parseAgentSlot(key.slice(6))
+    return agent && isCleanIdentifierSegment(agent.profileId) && targetToWorkspaceTabKey(agent) === key ? agent : null
   }
   if (key.startsWith('screen:')) {
     const parsed = parseScreenTabKey(key)
@@ -560,7 +561,9 @@ export function buildWorkspaceTabItem(
     }
   }
   if (key.startsWith('agent:')) {
-    const label = catalog.t('shell.tabs.newTopicWithProfile', { profile: resolveAgentProfileLabel(key.slice(6), catalog) })
+    const agent = parseAgentSlot(key.slice(6))
+    const topic = catalog.t('shell.tabs.newTopicWithProfile', { profile: resolveAgentProfileLabel(agent?.profileId ?? key, catalog) })
+    const label = agent?.draftScope ? `${topic} · ${agent.draftScope.id}` : topic
     return { key, label, icon: 'plus', title: label }
   }
   if (key.startsWith('group:')) {
@@ -655,7 +658,7 @@ export function isWorkspaceTabKeyPruned(key: string, catalog: WorkspaceTabsCatal
     return !parsed || isPluginContributionPruned(parsed.pluginId, parsed.screenId, catalog.groupedUi.screens, catalog)
   }
   if (key.startsWith('agent:')) {
-    const profileId = key.slice(6)
+    const profileId = parseAgentSlot(key.slice(6))?.profileId
     if (!profileId) return true
     if (catalog.pluginsLoaded && catalog.profiles.length > 0) {
       const profile = catalog.profiles.find((p) => p.id === profileId)
@@ -675,7 +678,7 @@ export function isPluginRightStageFramePruned(frame: RightStageFrame, catalog: W
     return pluginTab !== null && isPluginContributionPruned(pluginTab.pluginId, pluginTab.panelId, catalog.groupedUi.workbenchPanels ?? [], catalog)
   }
   if (frame.kind === 'screen') return isWorkspaceTabKeyPruned(`screen:${frame.pluginId}/${frame.screenId}`, catalog)
-  if (frame.kind === 'agent') return isWorkspaceTabKeyPruned(`agent:${frame.profileId}`, catalog)
+  if (frame.kind === 'agent') return isWorkspaceTabKeyPruned(targetToWorkspaceTabKey(frame), catalog)
   return false
 }
 
@@ -699,7 +702,7 @@ export function isWorkspaceTabKeySoftPruned(
     return isClosed || softPrune.removedScreenItemIds?.get(coord)?.has(itemId) === true || (softPrune.hydratedScreenCoords?.has(coord) === true && !isProtected)
   }
   if (key.startsWith('agent:')) {
-    const profileId = key.slice(6)
+    const profileId = parseAgentSlot(key.slice(6))?.profileId
     if (!profileId || catalog.profilesReady !== true || catalog.profiles.some((p) => p.id === profileId)) return false
     return isClosed || softPrune.deletedProfileIds?.has(profileId) === true || (softPrune.hydratedProfiles === true && !isProtected)
   }
@@ -714,7 +717,7 @@ export function isRightStageFrameSoftPruned(
 ): boolean {
   if (!softPrune) return false
   if (frame.kind === 'screen') return isWorkspaceTabKeySoftPruned(targetToWorkspaceTabKey(frame, catalog.groupedUi.screens), catalog, softPrune, options)
-  return frame.kind === 'agent' ? isWorkspaceTabKeySoftPruned(`agent:${frame.profileId}`, catalog, softPrune, options) : false
+  return frame.kind === 'agent' ? isWorkspaceTabKeySoftPruned(targetToWorkspaceTabKey(frame), catalog, softPrune, options) : false
 }
 
 export function isRightStageFramePruned(frame: RightStageFrame, catalog: WorkspaceTabsCatalog): boolean {

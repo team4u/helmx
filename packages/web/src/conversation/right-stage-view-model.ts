@@ -125,7 +125,7 @@ export function resolveRightFrameLabel({
     const name = artifactNames?.get(frame.artifactId)?.trim()
     return name || t('conv.rightStage.artifactLabel', { id: frame.artifactId })
   }
-  if (frame.kind === 'agent') return `@${frame.profileId}`
+  if (frame.kind === 'agent') return frame.draftScope ? `@${frame.profileId} · ${frame.draftScope.id}` : `@${frame.profileId}`
   if (frame.kind === 'screen') {
     const matched = matchScreenSpec(frame, groupedUi)
     // Unmounted (evicted keep-alive) document frames keep their document title instead of

@@ -236,6 +236,41 @@ describe('WorkspaceScene pure codec, schema safety, and URL-vs-Scene resolution'
 describe('WorkspaceScene store single-source lifecycle & multi-tab companion right stages', () => {
   afterEach(cleanupDom)
 
+  it('isolates scoped standby tabs and their right frames through hash and session restore', () => {
+    const uiState = makeUiState()
+    const agent = { kind: 'agent' as const, profileId: 'coder', nodeId: 'remote-1', cwd: '/same' }
+    const a = { ...agent, draftScope: { pluginId: 'org:team', id: 'x/y?中文#1' } }
+    const b = { ...agent, draftScope: { pluginId: 'org:team', id: 'x%2Fy?中文#1' } }
+    const c = { ...agent, draftScope: { pluginId: 'other', id: a.draftScope.id } }
+    const loc = { primaryTarget: a, rightFrame: b, activeModal: null }
+    const hash = formatLocationHash(loc)
+    assert.deepEqual(parseLocationHash(hash), loc)
+    assert.ok(shouldPushLocationHistory(loc, { ...loc, primaryTarget: c }))
+    assert.ok(!shouldPushLocationHistory(loc, { ...loc, primaryTarget: { ...a, cwd: '/new' } }))
+    for (const bad of ['a/coder/scope/team', 'a/coder/scope//x', 'a/coder/scope/__proto__/id', 'a/coder/scope/team/%00']) {
+      assert.equal(parseResolvedTargetToken(bad), null)
+      assert.equal(parseRightFrameToken(bad), null)
+    }
+    const store = seedAuthenticatedStore('#/c/1', { uiState })
+    store.actions.openTarget(a, { tabMode: 'pinned' })
+    store.actions.openTarget(b, { split: true })
+    store.actions.openTarget(c, { split: true })
+    const firstKey = store.getWorkspaceTabs().strip.activeKey
+    assert.deepEqual(store.getRightStage().tabs, [b, c])
+    store.actions.openTarget(b, { tabMode: 'pinned' })
+    assert.notEqual(store.getWorkspaceTabs().strip.activeKey, firstKey)
+    assert.equal(store.getRightStage().tabs.length, 0)
+    store.actions.openTarget(a, { tabMode: 'pinned' })
+    assert.deepEqual(store.getRightStage().tabs, [b, c])
+    store.dispose()
+    const restored = seedAuthenticatedStore(hash, { uiState })
+    assert.deepEqual(restored.getPrimaryTarget(), a)
+    assert.deepEqual(restored.getRightTarget(), b)
+    assert.deepEqual(restored.getRightStage().tabs, [b, c])
+    assert.deepEqual(restored.getWorkspaceTabs().targetByKey[firstKey], a)
+    restored.dispose()
+  })
+
   it('saves and restores companion right stages across ALL 5 primary tab kinds and reopenLastClosedTab', () => {
     setViewportWidth(1280)
     const store = seedAuthenticatedStore('#/c/1', { uiState: makeUiState() })
