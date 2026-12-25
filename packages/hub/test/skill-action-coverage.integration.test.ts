@@ -26,6 +26,7 @@ const NON_AGENT_PUBLIC_ACTIONS: Readonly<Record<string, string>> = {
   'builtin:btw.stop': 'Human /btw abort control for Web dock tray / CLI',
   'builtin:btw.dismiss': 'Human /btw discard & cleanup for Web dock tray / CLI',
   'builtin:btw.keep': 'Human /btw promotion to permanent human conversation',
+  'builtin:btw.turns': 'Human /btw turn picker for Web and CLI',
   'builtin:btw.join': 'Human /btw selective join back to parent conversation',
   'builtin:workflow.mark_read': 'Human unread-clear control for standalone workflow runs',
 }

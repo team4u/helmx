@@ -16,6 +16,7 @@ export const BTW_ACTION_ASK = 'ask' as const
 export const BTW_ACTION_STOP = 'stop' as const
 export const BTW_ACTION_DISMISS = 'dismiss' as const
 export const BTW_ACTION_KEEP = 'keep' as const
+export const BTW_ACTION_TURNS = 'turns' as const
 export const BTW_ACTION_JOIN = 'join' as const
 
 export const BTW_DEFAULT_TIMEOUT_MS = 120_000 as const
@@ -29,8 +30,7 @@ export const BTW_MAX_ERROR_CHARS = 500 as const
 export const BTW_MAX_TOOL_SUMMARY_CHARS = 160 as const
 export const BTW_MAX_TITLE_QUESTION_CHARS = 48 as const
 export const BTW_MAX_NOTE_CHARS = 4_000 as const
-export const BTW_MAX_SELECTED_ITEMS = 50 as const
-export const BTW_MAX_SELECTED_ITEM_CHARS = 2_000 as const
+export const BTW_MAX_JOIN_TURNS = 50 as const
 export const BTW_MAX_JOIN_PAYLOAD_CHARS = 32_000 as const
 export const BTW_UPSTREAM_CONTEXT_MAX_TURNS = 10 as const
 export const BTW_UPSTREAM_TRANSCRIPT_MAX_CHARS = 12_000 as const
@@ -54,6 +54,7 @@ export interface BtwSessionState {
   profileId?: string
   parentProfileId?: string
   baselineEntryId?: number
+  interruption?: 'aborted' | 'timeout'
 }
 
 export interface BtwPluginConfig {
@@ -83,6 +84,8 @@ export interface BtwKvRecord {
   profileId?: string
   parentProfileId?: string
   initialBaselineEntryId?: number
+  interruption?: BtwSessionState['interruption']
+  timeout?: { deadlineAt: number; completionSeq: number }
   orphaned?: boolean
 }
 
@@ -146,7 +149,7 @@ export const BTW_ASK_INPUT_SCHEMA = s.object({
   conversationId: CONVERSATION_ID_PROP,
   profileId: s.optional(s.string({ minLength: 1, maxLength: 64, description: 'Optional target Profile ID for cross-profile inline assist (omitted or matching parent keeps the same-profile prefix-cached fork)' })),
   model: s.optional(s.string({ minLength: 1, description: 'Optional model override for this side question (defaults to config or parent conversation model)' })),
-  timeoutMs: s.optional(s.integer({ minimum: BTW_MIN_TIMEOUT_MS, maximum: BTW_MAX_TIMEOUT_MS, description: 'Maximum execution timeout in milliseconds before aborting (5000-600000)' })),
+  timeoutMs: s.optional(s.integer({ minimum: BTW_MIN_TIMEOUT_MS, maximum: BTW_MAX_TIMEOUT_MS, description: 'Limit the initial turn in milliseconds (5000-600000). Defaults to the configured timeout for one-shot questions and no limit with keepOpen.' })),
   wait: s.optional(s.boolean({ description: 'When true (default), waits for turn settlement; pass false to return immediately with btwConversationId' })),
   keepOpen: s.optional(s.boolean({ description: 'When true, keeps the forked #btw conversation open after settlement for follow-up or promotion; when false (default), reaps #btw immediately after settlement' })),
 })
@@ -182,15 +185,28 @@ export const BTW_KEEP_OUTPUT_SCHEMA = s.object({
 })
 export type BtwKeepOutput = Infer<typeof BTW_KEEP_OUTPUT_SCHEMA>
 
+export const BTW_TURNS_INPUT_SCHEMA = s.object({ conversationId: CONVERSATION_ID_PROP })
+export type BtwTurnsInput = Infer<typeof BTW_TURNS_INPUT_SCHEMA>
+
+const BTW_TURN_SCHEMA = s.object({
+  id: s.integer({ minimum: 1, description: 'Entry ID of the final answer' }),
+  question: s.string(),
+  answer: s.string(),
+})
+export type BtwTurn = Infer<typeof BTW_TURN_SCHEMA>
+export const BTW_TURNS_OUTPUT_SCHEMA = s.object({
+  btwConversationId: s.integer({ minimum: 1 }),
+  turns: s.array(BTW_TURN_SCHEMA, { description: 'Completed side-thread questions and final answers in chronological order' }),
+})
+export type BtwTurnsOutput = Infer<typeof BTW_TURNS_OUTPUT_SCHEMA>
+
 export const BTW_JOIN_INPUT_SCHEMA = s.object({
   conversationId: CONVERSATION_ID_PROP,
-  note: s.optional(s.string({ maxLength: BTW_MAX_NOTE_CHARS, description: 'Optional human note prepended to the peer assist report delivered to the parent conversation' })),
-  selected: s.optional(
-    s.array(
-      s.string({ minLength: 1, maxLength: BTW_MAX_SELECTED_ITEM_CHARS, description: 'Selected checklist point or excerpt to send back to the parent conversation' }),
-      { minItems: 1, maxItems: BTW_MAX_SELECTED_ITEMS, description: 'Optional subset of selected items/excerpts to send instead of the full latest settled reply (JSON string array in CLI)' },
-    ),
-  ),
+  note: s.optional(s.string({ maxLength: BTW_MAX_NOTE_CHARS, description: 'Optional note prepended to the report' })),
+  turnIds: s.optional(s.array(s.integer({ minimum: 1 }), {
+    minItems: 1, maxItems: BTW_MAX_JOIN_TURNS, uniqueItems: true,
+    description: 'IDs from btw turns (JSON array). Sends these questions and answers in chronological order. Defaults to the latest completed turn.',
+  })),
   dismiss: s.optional(s.boolean({ description: 'When true, dismisses and deletes the temporary #btw thread after delivering the report to the parent' })),
 })
 export type BtwJoinInput = Infer<typeof BTW_JOIN_INPUT_SCHEMA>
@@ -202,7 +218,7 @@ export const BTW_JOIN_OUTPUT_SCHEMA = s.object({
   fromProfileId: s.string({ description: 'Profile ID of the #btw conversation that produced the reply' }),
   dismissed: s.boolean({ description: 'Whether the temporary #btw conversation was dismissed after joining' }),
   requestId: s.string({ description: 'Idempotent delivery request ID passed to deliverAgentReport' }),
-  selectedCount: s.optional(s.integer({ minimum: 1, description: 'Number of selected points delivered when selective join was used' })),
+  turnCount: s.integer({ minimum: 1, description: 'Number of completed turns delivered' }),
 })
 export type BtwJoinOutput = Infer<typeof BTW_JOIN_OUTPUT_SCHEMA>
 

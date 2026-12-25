@@ -14,7 +14,7 @@ import {
   BTW_DEFAULT_IDLE_TTL_MS, BTW_DISALLOWED_SIDE_EFFECT_TOOLS, BTW_JOIN_REPORT_RENDERER,
   BTW_MAX_IDLE_TTL_MS, BTW_MAX_TIMEOUT_MS, BTW_MIN_IDLE_TTL_MS, BTW_MIN_TIMEOUT_MS,
   BTW_PLAN_MODE_SECTION_ID, BTW_PLUGIN_ID, BTW_TAG, buildCrossProfileBtwPrompt,
-  extractBtwTurnSnapshot, extractEntryToolUpdates, extractLatestSettledAssistantReply,
+  extractBtwTurnSnapshot, extractEntryToolUpdates, extractBtwTurns,
   formatBtwJoinPayload, formatBtwTempTitle, mergeToolCalls, normalizeBtwIdleTtlMs,
   normalizeBtwModel, normalizeBtwTimeoutMs, parseBtwAskQuery, parseUpstreamPlanView,
   resolvePromotedBtwTitle, sliceEntriesAfterBaseline, type BtwKvRecord, type BtwSessionState,
@@ -23,7 +23,7 @@ import { PROJECT_CONTEXT_CAPABILITY_ID } from '../src/contracts.js'
 import { BtwRunner } from '../src/btw/runner.js'
 import {
   btwParentTrayStatusLight, deriveBtwTraySnippet, extractBtwConversationId,
-  extractLatestBtwReplyFromDetail, extractMarkdownChecklistItems, isBtwConversation,
+  isBtwConversation,
   parseBtwJoinReportEntry, parseBtwParentPointer, parseBtwSessionState, parseBtwSlashArgs,
   resolveBtwCrossProfileId, shouldShowBtwParentTray,
 } from '../src/btw/client/models.ts'
@@ -112,9 +112,11 @@ describe('btw-plugin pure helpers & client models', () => {
     assert.deepEqual(parseBtwSlashArgs('@reviewer check race'), { profileId: 'reviewer', question: 'check race' })
     assert.equal(resolveBtwCrossProfileId({ ...ptr, profileId: 'reviewer', parentProfileId: 'assistant' }), 'reviewer')
     assert.equal(resolveBtwCrossProfileId({ ...ptr, profileId: 'assistant', parentProfileId: 'assistant' }), undefined)
-    assert.deepEqual(extractMarkdownChecklistItems('- A\n* [x] B\n1. C\n```ts\n- nope\n```\n- D'), ['A', 'B', 'C', 'D'])
-    assert.equal(extractLatestBtwReplyFromDetail({ ...makeConv(88), entries: [{ id: 1, kind: 'pi.assistant', model: [{ role: 'assistant', stopReason: 'stop', content: [{ type: 'text', text: 'Old' }] }] }] }, { ...ptr, baselineEntryId: 1 }), '')
-    assert.deepEqual(parseBtwJoinReportEntry({ id: 1, kind: 'helmx.input', data: { text: '<peer_assist>B</peer_assist>', meta: { renderer: BTW_JOIN_REPORT_RENDERER, fromProfileId: 'reviewer', btwConversationId: 88, question: 'Q', selected: ['A'], dismissed: false } } }).selected, ['A'])
+    assert.equal(parseBtwSessionState({ ...ptr, interruption: 'unknown' }), null)
+    assert.equal(shouldShowBtwParentTray(makeConv(88, { status: 'idle' }), { ...ptr, interruption: 'timeout' }), true)
+    assert.equal(deriveBtwTraySnippet({ ...ptr, interruption: 'aborted' }, makeConv(88, { status: 'idle' }), 'zh-CN'), '已停止 · 发消息继续')
+    const turns = [{ id: 3, question: 'Q', answer: 'A' }]
+    assert.deepEqual(parseBtwJoinReportEntry({ id: 1, kind: 'helmx.input', data: { meta: { renderer: BTW_JOIN_REPORT_RENDERER, fromProfileId: 'reviewer', btwConversationId: 88, turns } } }).turns, turns)
 
     // Cross-profile prompt & join payload
     const plan = parseUpstreamPlanView({ mode: 'planning', awaitingApproval: false, draft: { title: `Mig ${sec}`, markdown: `Tok ${sec}`, version: 2, updatedAt: 1 }, approved: { title: 'Prev', version: 1, artifactId: 'a1', artifactName: 'p.md', approvedAt: 1, handoffUsed: false } })!
@@ -123,9 +125,19 @@ describe('btw-plugin pure helpers & client models', () => {
       parentEntries: [{ id: 1, kind: 'helmx.input', data: { origin: 'human', text: 'PRE_RESET' } }, { id: 2, kind: 'pi.reset' }, { id: 1, kind: 'helmx.input', data: { origin: 'human', text: `Key ${sec}` } }, { id: 1, kind: 'pi.assistant', model: [{ role: 'assistant', stopReason: 'stop', content: [{ type: 'text', text: `Safe ${sec}` }] }] }],
     })
     assert.ok(prompt.includes('parent_conversation_id="10"') && prompt.includes('Migration [REDACTED]'.replace('Migration', 'Mig')) && prompt.includes('artifact_id="a1"') && !prompt.includes('PRE_RESET') && !prompt.includes(sec) && prompt.endsWith('\n\nSafe?'))
-    assert.equal(extractLatestSettledAssistantReply([{ id: 1, kind: 'pi.assistant', model: [{ role: 'assistant', stopReason: 'stop', content: [{ type: 'text', text: `Ok ${sec}` }] }] }, { id: 2, kind: 'pi.assistant', model: [{ role: 'assistant', stopReason: 'error', content: [{ type: 'text', text: 'bad' }] }] }], redact), 'Ok [REDACTED]')
-    const jp = formatBtwJoinPayload({ fromProfileId: 'reviewer', btwConversationId: 88, question: 'Q', body: 'B', note: 'N', selected: ['S1', 'S2'] })
-    assert.ok(jp.includes('<peer_assist from="@reviewer" btw_conversation_id="88"') && jp.includes('<human_note>\nN\n</human_note>') && jp.includes('<selected_points count="2">\n- S1\n- S2\n</selected_points>'))
+    const session = { runId: 'r1', question: `Review ${sec}` }
+    const start = { id: 3, kind: 'helmx.input', data: { id: 'btw:r1', origin: 'agent', text: '<upstream_context>private</upstream_context>' } }
+    const done = { id: 6, question: 'Review [REDACTED]', answer: '0.8.0' }
+    assert.deepEqual(extractBtwTurns([start, ...turnEntries.slice(1, -1)], session, redact), [])
+    assert.deepEqual(extractBtwTurns([start, ...turnEntries.slice(1),
+      { id: 7, kind: 'helmx.input', data: { origin: 'human', text: 'Later?' } },
+      { id: 8, kind: 'pi.assistant', model: [{ role: 'assistant', stopReason: 'aborted', content: [{ type: 'text', text: 'partial' }] }] },
+    ], session, redact), [done])
+    assert.deepEqual(extractBtwTurns([start, ...turnEntries.slice(1), { id: 7, kind: 'pi.reset' }], session, redact), [])
+    const jp = formatBtwJoinPayload({ fromProfileId: 'reviewer', btwConversationId: 88, turns: [done], note: 'N <x>' })
+    assert.ok(jp.includes('<peer_assist from="@reviewer" btw_conversation_id="88"') && jp.includes('<human_note>N &lt;x&gt;</human_note>') && jp.includes('<question>Review [REDACTED]</question>\n<answer>0.8.0</answer>'))
+    assert.throws(() => formatBtwJoinPayload({ fromProfileId: 'reviewer', btwConversationId: 88, turns: [{ ...done, answer: 'x'.repeat(32_000) }] }), /exceeds/)
+
   })
 })
 
@@ -301,6 +313,60 @@ describe('BtwRunner lifecycle & guards', () => {
     assert.ok(!h.convs.has(b5) && h.kvMap.size === 0)
   })
 
+  test('interactive turns run without a deadline, including blocked and resumed turns, while one-shot calls time out', async () => {
+    const h = createRunnerHarness({ config: { timeoutMs: 7_000 }, isClosing: true })
+    const w = await h.runner.ask(10, { question: 'Long question', keepOpen: true, wait: false })
+    const id = w.btwConversationId!
+    assert.deepEqual(h.fakeTimers.activeTimers(), [])
+    h.setNow(500_000)
+    h.convs.set(id, { ...h.convs.get(id)!, status: 'blocked' })
+    await h.runner.stopAll()
+    const restored = h.makeRunner()
+    restored.hydrateFromKv()
+    assert.deepEqual(h.fakeTimers.activeTimers(), [])
+    assert.equal(h.managedLocks.get(id), 1)
+    h.convs.set(id, { ...h.convs.get(id)!, status: 'idle' })
+    restored.handleTurnSettled(id, 'aborted')
+    assert.equal(h.docMap.get(id)?.interruption, 'aborted')
+    assert.deepEqual(h.fakeTimers.activeTimers().map(t => t.ms), [BTW_DEFAULT_IDLE_TTL_MS])
+    await restored.dismiss(10)
+    const oneShot = restored.ask(10, { question: 'Short question' })
+    while (h.submitted.length < 2) await new Promise(resolve => setImmediate(resolve))
+    const cliId = h.submitted.at(-1)!.id
+    h.fakeTimers.fireLatest(7_000)
+    assert.deepEqual(h.abortedIds, [cliId])
+    restored.handleTurnSettled(cliId, 'aborted')
+    assert.equal((await oneShot).status, 'timeout')
+    assert.ok(!h.convs.has(cliId))
+  })
+
+  test('explicit first-turn timeout survives restart with remaining budget and clears on the next turn', async () => {
+    const h = createRunnerHarness({ isClosing: true })
+    const w = await h.runner.ask(10, { question: 'Bounded', keepOpen: true, wait: false, timeoutMs: 8_000 })
+    const id = w.btwConversationId!
+    assert.deepEqual(h.fakeTimers.activeTimers().map(t => t.ms), [8_000])
+    await h.runner.stopAll()
+    h.setNow(11_000)
+    const restored = h.makeRunner()
+    restored.hydrateFromKv()
+    h.fakeTimers.fireLatest(2_000)
+    assert.deepEqual(h.abortedIds, [id])
+    h.convs.set(id, { ...h.convs.get(id)!, status: 'idle', completionSeq: 2 })
+    restored.handleTurnSettled(id, 'aborted')
+    assert.equal(h.docMap.get(10)?.interruption, 'timeout')
+    assert.equal(h.kvMap.get(String(id))?.timeout, undefined)
+    await restored.stopAll()
+    const resumed = h.makeRunner()
+    resumed.hydrateFromKv()
+    assert.equal(h.docMap.get(id)?.interruption, 'timeout')
+    resumed.handleConversationUpsert({ conversation: { ...h.convs.get(id), status: 'working' } })
+    assert.equal(h.docMap.get(10)?.interruption, undefined)
+    assert.deepEqual(h.fakeTimers.activeTimers(), [])
+    resumed.handleTurnSettled(id, 'completed')
+    assert.equal(h.docMap.get(id)?.interruption, undefined)
+    assert.equal(h.managedLocks.has(id), false)
+  })
+
   test('KV persistence before submit, hydrateFromKv (idle + in-flight), reconcileOrphanedSessions, and stopAll', async () => {
     const sec = 'sk-secret-btw-kv'
     const h = createRunnerHarness({ idleTtlMs: 30_000, config: { timeoutMs: 45_000 }, redact: (s) => s.replaceAll(sec, '[REDACTED]') })
@@ -364,9 +430,9 @@ describe('BtwRunner lifecycle & guards', () => {
     assert.deepEqual([...h.deletedIds].sort((a, b) => a - b), [901, 903, 904, 905, 907])
     assert.ok(h.convs.has(906) && h.convs.has(902) && h.convs.has(950))
 
-    // Firing safety timer aborts 950; settling releases lock; remaining 10_000ms timer reaps 902
-    h.fakeTimers.fireLatest(45_000); await new Promise((r) => setImmediate(r))
-    assert.ok(h.abortedIds.includes(950))
+    // Only the idle session has a timer. Resuming a live interactive turn must not impose the one-shot timeout.
+    assert.deepEqual(h.fakeTimers.activeTimers().map(t => t.ms), [10_000])
+    assert.ok(!h.abortedIds.includes(950))
     h.convs.set(950, { ...h.convs.get(950)!, status: 'idle' })
     fresh.handleTurnSettled(950, 'aborted'); await new Promise((r) => setImmediate(r))
     assert.equal(h.managedLocks.has(950), false)
@@ -409,11 +475,22 @@ describe('BtwRunner lifecycle & guards', () => {
     h.convs.set(btwId, { ...h.convs.get(btwId)!, status: 'idle' })
     h.runner.handleTurnSettled(btwId, 'aborted'); await new Promise((r) => setImmediate(r))
     await assertRejectsCode(() => h.runner.join(btwId), 'btw_no_reply', 409)
-    h.entriesByConv.set(btwId, [{ id: 1, kind: 'pi.assistant', model: [{ role: 'assistant', stopReason: 'stop', content: [{ type: 'text', text: '- Fix lock\n- Add test' }] }] }])
+    const reply = (id: number, text: string): ConversationEntry => ({ id, kind: 'pi.assistant', model: [{ role: 'assistant', stopReason: 'stop', content: [{ type: 'text', text }] }] })
+    h.entriesByConv.set(btwId, [
+      { id: 2, kind: 'helmx.input', data: { id: `btw:${cross.id}`, origin: 'agent', text: 'upstream packet' } }, reply(3, '- Fix lock\n- Add test'),
+      { id: 4, kind: 'helmx.input', data: { origin: 'human', text: 'Extra?' } }, reply(5, 'Use CAS'),
+    ])
+    h.runner.handleTurnSettled(btwId, 'completed')
+    assert.deepEqual((await h.runner.turns(10)).turns.map(t => t.id), [3, 5])
+    await assertRejectsCode(() => h.runner.join(btwId, { turnIds: [3, 99], dismiss: true }), 'btw_turns_changed', 409)
+    await assertRejectsCode(() => h.runner.join(btwId, { turnIds: [3, 3] }), 'validation_error', 400)
+    assert.equal(h.deliveredReports.length, 0)
     const j1 = await h.runner.join(10, { note: 'Review' })
-    assert.ok(j1.joined && !j1.dismissed && h.convs.has(btwId) && h.deliveredReports[0]!.text.includes('<peer_assist from="@reviewer"'))
-    const j2 = await h.runner.join(btwId, { selected: ['Fix lock'], dismiss: true })
-    assert.ok(j2.joined && j2.selectedCount === 1 && j2.dismissed && !h.convs.has(btwId))
+    assert.ok(j1.joined && !j1.dismissed && h.convs.has(btwId) && h.deliveredReports[0]!.text.includes('Use CAS') && !h.deliveredReports[0]!.text.includes('Fix lock'))
+    const j2 = await h.runner.join(btwId, { turnIds: [5, 3], dismiss: true })
+    const report = h.deliveredReports[1]!.text
+    assert.ok(j2.joined && j2.turnCount === 2 && j2.dismissed && !h.convs.has(btwId))
+    assert.ok(report.includes('Check lock ordering') && !report.includes('upstream packet') && report.indexOf('Fix lock') < report.indexOf('Use CAS'))
 
     // T8 agent_turn model guard
     const modelCatalog: ModelCatalog = {

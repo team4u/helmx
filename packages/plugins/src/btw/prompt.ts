@@ -1,9 +1,9 @@
 /** Pure prompt-guard constants and timeline-entry extraction helpers for `builtin:btw`. */
-import { escapeXml, isJsonObject, type ConversationEntry } from '@helmx/protocol'
+import { escapeXml, HelmxError, isJsonObject, type ConversationEntry } from '@helmx/protocol'
 import {
   BTW_MAX_ERROR_CHARS, BTW_MAX_JOIN_PAYLOAD_CHARS, BTW_MAX_TOOL_SUMMARY_CHARS,
   BTW_UPSTREAM_CONTEXT_MAX_TURNS, BTW_UPSTREAM_PLAN_MAX_CHARS, BTW_UPSTREAM_TRANSCRIPT_MAX_CHARS,
-  type BtwToolCallSummary, type BtwUsageSummary,
+  type BtwToolCallSummary, type BtwTurn, type BtwUsageSummary,
 } from './contracts.js'
 
 export const BTW_PLAN_MODE_SECTION_ID = 'btw.plan-mode' as const
@@ -183,14 +183,30 @@ function extractEntryAssistantText(entry: ConversationEntry, redact: (text: stri
   return chunks.join('\n\n').trim()
 }
 
-export function extractLatestSettledAssistantReply(btwEntries: ReadonlyArray<ConversationEntry>, redact: (text: string) => string): string {
-  for (let i = btwEntries.length - 1; i >= 0; i -= 1) {
-    const entry = btwEntries[i]!
-    if (entry.kind !== 'pi.assistant') continue
-    const text = extractEntryAssistantText(entry, redact)
-    if (text !== '') return text
+/** The initial cross-profile input contains a private upstream packet. Use the original question instead. */
+export function extractBtwTurns(
+  entries: readonly ConversationEntry[], session: { runId: string; question: string }, redact: (text: string) => string,
+): BtwTurn[] {
+  const turns: BtwTurn[] = []
+  let question: string | undefined
+  for (const entry of entries) {
+    if (entry.kind === 'pi.reset') { turns.length = 0; question = undefined; continue }
+    if (entry.kind === 'helmx.input') {
+      const input = isJsonObject(entry.data) ? entry.data : undefined
+      question = input?.['id'] === `btw:${session.runId}` ? session.question
+        : input?.['origin'] === 'human' && typeof input['text'] === 'string' ? input['text'].trim() : undefined
+      continue
+    }
+    if (entry.kind !== 'pi.assistant' || question === undefined || !Array.isArray(entry.model)) continue
+    for (const msg of entry.model) {
+      if (!isJsonObject(msg) || msg['role'] !== 'assistant' || msg['stopReason'] !== 'stop') continue
+      const answer = collectAssistantMsgText(msg, redact)?.trim()
+      if (answer) turns.push({ id: entry.id, question: redact(question), answer })
+      question = undefined
+      break
+    }
   }
-  return ''
+  return turns
 }
 
 export interface UpstreamPlanContext {
@@ -283,29 +299,24 @@ export function buildCrossProfileBtwPrompt(input: CrossProfileBtwPromptInput): s
 }
 
 export interface FormatBtwJoinPayloadInput {
-  fromProfileId: string; btwConversationId: number; question: string; body: string
-  note?: string; selected?: ReadonlyArray<string>; maxChars?: number
+  fromProfileId: string; btwConversationId: number; turns: readonly BtwTurn[]; note?: string
 }
 
 export function formatBtwJoinPayload(input: FormatBtwJoinPayloadInput): string {
-  const maxChars = input.maxChars ?? BTW_MAX_JOIN_PAYLOAD_CHARS
-  const header = `<peer_assist from="@${escapeXml(input.fromProfileId)}" btw_conversation_id="${input.btwConversationId}" question="${escapeXml(truncateText(input.question.replace(/\s+/g, ' ').trim(), 200))}">`
-  const footer = '</peer_assist>'
-  const parts: string[] = [header]
-  if (input.note?.trim()) parts.push('<human_note>', input.note.trim(), '</human_note>')
-  if (input.selected && input.selected.length > 0) {
-    parts.push(`<selected_points count="${input.selected.length}">`, input.selected.map((item) => `- ${item}`).join('\n'), '</selected_points>')
-  } else {
-    parts.push(input.body.trim())
+  const parts = [`<peer_assist from="@${escapeXml(input.fromProfileId)}" btw_conversation_id="${input.btwConversationId}">`]
+  if (input.note) parts.push(`<human_note>${escapeXml(input.note)}</human_note>`)
+  for (const turn of input.turns) {
+    parts.push('<turn>', `<question>${escapeXml(turn.question)}</question>`, `<answer>${escapeXml(turn.answer)}</answer>`, '</turn>')
   }
-  parts.push(footer)
-  const full = parts.join('\n')
-  if (full.length <= maxChars) return full
-  const innerBudget = Math.max(120, maxChars - (header.length + footer.length + 32))
-  return `${header}\n${truncateText(parts.slice(1, -1).join('\n'), innerBudget)}\n${footer}`
+  parts.push('</peer_assist>')
+  const payload = parts.join('\n')
+  if (payload.length > BTW_MAX_JOIN_PAYLOAD_CHARS) {
+    throw new HelmxError('btw_report_too_large', `Report exceeds ${BTW_MAX_JOIN_PAYLOAD_CHARS} characters. Select fewer or shorter turns.`, 413)
+  }
+  return payload
 }
 
-export function summarizeBtwJoinPreview(input: { note?: string; selected?: ReadonlyArray<string>; body: string }): string {
-  const raw = input.note?.trim() ? input.note : input.selected && input.selected.length > 0 ? input.selected.join(' · ') : input.body
+export function summarizeBtwJoinPreview(input: { note?: string; turns: readonly BtwTurn[] }): string {
+  const raw = input.note ?? input.turns[0]?.answer ?? ''
   return truncateText(raw.replace(/\s+/g, ' ').trim(), 180)
 }

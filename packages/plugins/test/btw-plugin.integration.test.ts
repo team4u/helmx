@@ -13,10 +13,10 @@ import { fauxAssistantMessage } from '@earendil-works/pi-ai/providers/faux'
 import { COMPOSER_DOCK_SLOT, HelmxError, type ConversationTurnContextEvent } from '@helmx/protocol'
 import type { KernelRuntime } from '@helmx/kernel'
 import {
-  BTW_ACTION_ASK, BTW_ACTION_DISMISS, BTW_ACTION_JOIN, BTW_ACTION_KEEP, BTW_ACTION_STOP,
+  BTW_ACTION_ASK, BTW_ACTION_DISMISS, BTW_ACTION_JOIN, BTW_ACTION_KEEP, BTW_ACTION_STOP, BTW_ACTION_TURNS,
   BTW_COMMAND_SLASH, BTW_JOIN_RENDERER_ID, BTW_JOIN_REPORT_RENDERER, BTW_KV_NAMESPACE,
   BTW_PLUGIN_ID, BTW_SESSION_DOC, BTW_SLOT_ID, BTW_TAG, type BtwAskResult, type BtwDismissOutput,
-  type BtwJoinOutput, type BtwKeepOutput, type BtwKvRecord, type BtwSessionState, type BtwStopOutput,
+  type BtwJoinOutput, type BtwKeepOutput, type BtwKvRecord, type BtwSessionState, type BtwStopOutput, type BtwTurnsOutput,
 } from '../src/btw.js'
 import { PLAN_PLUGIN_ID } from '../src/plan.js'
 import {
@@ -185,7 +185,14 @@ test('keepOpen cache reuse, keep promotion, dismiss FTS5 cleanup, CLI busy/reset
     const st = await btwInvoke<BtwStopOutput>(kernel, BTW_ACTION_STOP, { conversationId: p3.id })
     env.holdToolDeferred.current = undefined
     assert.deepEqual({ stopped: st.stopped, keptOpen: st.keptOpen, exists: kernel.conversations.listConversations().some((c) => c.id === w.btwConversationId!) }, { stopped: true, keptOpen: keepOpen, exists: keepOpen })
-    if (keepOpen) await btwInvoke(kernel, BTW_ACTION_DISMISS, { conversationId: w.btwConversationId! })
+    if (keepOpen) {
+      assert.equal(readBtwDocOn(kernel, p3.id)?.interruption, 'aborted')
+      assert.equal(readBtwDocOn(kernel, w.btwConversationId!)?.interruption, 'aborted')
+      env.faux.setResponses([fauxAssistantMessage('Now done.')])
+      await seedTurn(kernel, w.btwConversationId!, 'Continue')
+      assert.equal(readBtwDocOn(kernel, p3.id)?.interruption, undefined)
+      await btwInvoke(kernel, BTW_ACTION_DISMISS, { conversationId: w.btwConversationId! })
+    }
   }
   await kernel.plugins.disable(BTW_PLUGIN_ID)
   assert.equal(kernel.plugins.listUi().some((u) => u.pluginId === BTW_PLUGIN_ID), false)
@@ -301,9 +308,14 @@ test('cross-profile /btw @reviewer, selective join, and pi.reset isolation', asy
   assert.ok((await findJoinReportText(kernel, parent.id)).includes('Adopt findings'))
 
   await seedTurn(kernel, cross.btwConversationId!, 'Any test?')
-  const j2 = await btwInvoke<BtwJoinOutput>(kernel, BTW_ACTION_JOIN, { conversationId: parent.id, selected: ['Add regression test'], dismiss: true })
-  assert.ok(j2.joined && j2.selectedCount === 1 && j2.dismissed && !kernel.conversations.listConversations().some((c) => c.id === cross.btwConversationId!))
+  const { turns } = await btwInvoke<BtwTurnsOutput>(kernel, BTW_ACTION_TURNS, { conversationId: parent.id })
+  assert.deepEqual(turns.map(t => [t.question, t.answer]), [['Audit lock plan', '- Invert lock order\n- Clear timers'], ['Any test?', '- Add regression test']])
+  const j2 = await btwInvoke<BtwJoinOutput>(kernel, BTW_ACTION_JOIN, { conversationId: parent.id, turnIds: [turns[0]!.id], dismiss: true })
+  assert.ok(j2.joined && j2.turnCount === 1 && j2.dismissed && !kernel.conversations.listConversations().some((c) => c.id === cross.btwConversationId!))
   await kernel.conversations.waitForIdle(parent.id)
+
+  const text = await findJoinReportText(kernel, parent.id)
+  assert.ok(text.includes('Audit lock plan') && text.includes('Clear timers') && !text.includes('Any test?') && !text.includes('upstream_context'))
 
   // pi.reset blocks pre-reset history from leaking into cross-profile <upstream_context>
   await kernel.conversations.resetConversation(parent.id)
@@ -363,6 +375,7 @@ test('Hub restart hydration: idle survival, pre-fork join guard, expired/keepOpe
   await b2.kernel.conversations.waitForIdle(pA.id)
   const jTxt = await findJoinReportText(b2.kernel, pA.id)
   assert.ok(jTxt.includes('POST_A') && !jTxt.includes('PRE_A'))
+  assert.equal(readBtwDocOn(b2.kernel, btwBId)?.interruption, 'aborted')
   await assertRejectsCode(() => btwInvoke(b2.kernel, BTW_ACTION_JOIN, { conversationId: btwBId }), 'btw_no_reply', 409)
 
   // inUse blocks disable; --force marks orphaned; re-enable reaps helmx A while preserving externally promoted human B

@@ -1413,7 +1413,7 @@
         "conversationId",
         "dismiss",
         "note",
-        "selected"
+        "turnIds"
       ]
     },
     {
@@ -1425,6 +1425,13 @@
     },
     {
       "qualifiedId": "builtin:btw:stop",
+      "visibility": "public",
+      "inputFields": [
+        "conversationId"
+      ]
+    },
+    {
+      "qualifiedId": "builtin:btw:turns",
       "visibility": "public",
       "inputFields": [
         "conversationId"

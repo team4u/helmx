@@ -2,26 +2,24 @@
  * Composer-dock entry & attention-gated HUD (`COMPOSER_DOCK_SLOT`) for `builtin:btw`.
  * Exports only React components and TS types (Fast Refresh compliant).
  */
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import type { ComposerScopeProps, ConversationSummary } from '@helmx/protocol/browser'
 import {
-  Badge, Button, Checkbox, DockTrayRow, HelmxIcon, IconButton, Input,
-  PopoverContent, PopoverHeader, PopoverRoot, PopoverTrigger, formatStopwatchMs,
+  Badge, Button, Callout, Checkbox, DockTrayRow, HelmxIcon, IconButton, Input, ModalDialog, Stack, formatStopwatchMs,
 } from '@helmx/ui'
 import {
-  ConversationActivityLine, truncateText, useComposerCommand, useConversation, useConversations, usePluginAction, usePluginContext,
+  ConversationActivityLine, MarkdownView, truncateText, useComposerCommand, useConversation, useConversations, usePluginAction, usePluginContext,
   usePluginLocale, usePluginSessionDocState, usePluginTranslator, useSharedNowMs,
   type ComposerCommandInvokeMeta,
 } from '@helmx/plugin-client'
-import { BTW_COPY, btwActionFailedNotice, btwTrayOpenAria, type BtwActionVerb } from './copy.ts'
+import { BTW_COPY, btwActionFailedNotice, btwJoinSelectedCountLabel, btwTrayOpenAria, btwTurnLabel, type BtwActionVerb } from './copy.ts'
 import {
-  btwParentTrayStatusLabel, btwParentTrayStatusLight, deriveBtwTraySnippet, extractBtwConversationId,
-  extractLatestBtwReplyFromDetail, extractMarkdownChecklistItems, isBtwConversation,
-  parseBtwParentPointer, parseBtwSessionState, parseBtwSlashArgs, resolveBtwCrossProfileId, shouldShowBtwParentTray,
+  btwInterruptionHint, btwParentTrayStatusLabel, btwParentTrayStatusLight, deriveBtwTraySnippet, extractBtwConversationId,
+  isBtwConversation, parseBtwParentPointer, parseBtwSessionState, parseBtwSlashArgs, resolveBtwCrossProfileId, shouldShowBtwParentTray,
 } from './models.ts'
 import {
-  BTW_ACTION_ASK, BTW_ACTION_DISMISS, BTW_ACTION_JOIN, BTW_ACTION_KEEP, BTW_ACTION_STOP,
-  BTW_COMMAND_ID, BTW_SESSION_DOC, type BtwSessionState,
+  BTW_ACTION_ASK, BTW_ACTION_DISMISS, BTW_ACTION_JOIN, BTW_ACTION_KEEP, BTW_ACTION_STOP, BTW_ACTION_TURNS,
+  BTW_COMMAND_ID, BTW_SESSION_DOC, type BtwTurn, type BtwTurnsOutput,
 } from './types.ts'
 
 function useBtwAction(verb: BtwActionVerb) {
@@ -47,95 +45,79 @@ function useBtwAsk(conversationId: number): { ask: (rawArgs: string) => void; pe
   return { ask, pending: askCtl.pending }
 }
 
-function BtwJoinPopover(props: { conversationId: number; crossProfileId?: string; latestReply: string; disabled: boolean }): ReactNode {
-  const { conversationId, crossProfileId, latestReply, disabled } = props
+function TurnAnswer({ answer, conversationId }: { answer: string; conversationId: number }) {
+  const t = usePluginTranslator()
+  const [expanded, setExpanded] = useState(false)
+  const preview = truncateText(answer, 180, { trimEnd: true })
+  return <div className="btw-answer text-sm break-word">
+    {expanded || answer === preview
+      ? <MarkdownView text={answer} conversationId={conversationId} />
+      : <div className="text-muted">{preview}</div>}
+    {answer !== preview && <Button size="xs" variant="inline" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
+      {t(expanded ? BTW_COPY.joinCollapse : BTW_COPY.joinExpand)}
+    </Button>}
+  </div>
+}
+
+function BtwJoinButton({ conversationId, crossProfileId, disabled }: { conversationId: number; crossProfileId?: string; disabled: boolean }) {
   const ctx = usePluginContext()
   const t = usePluginTranslator()
-  const joinCtl = useBtwAction('join')
-  const [open, setOpen] = useState(false)
+  const locale = usePluginLocale()
+  const list = useBtwAction('turns')
+  const join = usePluginAction()
+  const [turns, setTurns] = useState<BtwTurn[]>()
+  const [selected, setSelected] = useState<number[]>([])
   const [note, setNote] = useState('')
-  const [dismissAfter, setDismissAfter] = useState(false)
-  const [uncheckedIndices, setUncheckedIndices] = useState<ReadonlySet<number>>(() => new Set())
-
-  const checklistItems = useMemo(() => extractMarkdownChecklistItems(latestReply), [latestReply])
-  const hasChecklist = checklistItems.length > 0
-  const selectedItems = useMemo(() => checklistItems.filter((_, i) => !uncheckedIndices.has(i)), [checklistItems, uncheckedIndices])
-  const canSubmit = !disabled && !joinCtl.pending && (!hasChecklist || selectedItems.length > 0)
-
-  const toggleItem = (index: number, checked: boolean): void => {
-    setUncheckedIndices((prev) => { const next = new Set(prev); if (checked) next.delete(index); else next.add(index); return next })
-  }
-
-  const handleSubmit = (): void => {
+  const [dismiss, setDismiss] = useState(false)
+  const canSubmit = !disabled && !join.pending && selected.length > 0
+  const open = () => void list.run<BtwTurnsOutput>(BTW_ACTION_TURNS, { conversationId }, {
+    conversationId,
+    onSuccess: result => {
+      const last = result.turns.at(-1)
+      if (!last) { ctx.notify(t(BTW_COPY.joinEmpty), 'info'); return }
+      join.clearError()
+      setTurns(result.turns)
+      setSelected([last.id])
+    },
+  })
+  const submit = () => {
     if (!canSubmit) return
-    const payload: Record<string, unknown> = { conversationId }
-    if (note.trim() !== '') payload['note'] = note.trim()
-    if (hasChecklist && selectedItems.length < checklistItems.length) payload['selected'] = selectedItems
-    if (dismissAfter) payload['dismiss'] = true
-    void joinCtl.run(BTW_ACTION_JOIN, payload, {
+    void join.run(BTW_ACTION_JOIN, {
+      conversationId, turnIds: selected, ...(note.trim() ? { note: note.trim() } : {}), ...(dismiss ? { dismiss } : {}),
+    }, {
       conversationId,
       onSuccess: () => {
-        setOpen(false); setNote(''); setDismissAfter(false); setUncheckedIndices(new Set())
+        setTurns(undefined); setNote(''); setDismiss(false)
         ctx.notify(t(BTW_COPY.joinSentNotice), 'info')
       },
     })
   }
-
-  return (
-    <PopoverRoot open={open} onOpenChange={(next) => { setOpen(next); if (next) setUncheckedIndices(new Set()) }}>
-      <PopoverTrigger asChild>
-        <Button type="button" variant="secondary" size="xs" icon="corner-down-left" pending={joinCtl.pending} disabled={disabled || joinCtl.pending}>
-          {t(BTW_COPY.joinBtn)}
+  return <>
+    <Button variant="secondary" size="xs" icon="corner-down-left" pending={list.pending} disabled={disabled || list.pending} onClick={open}>
+      {t(BTW_COPY.joinBtn)}
+    </Button>
+    {turns && <ModalDialog open fullscreenOnMobile title={t(BTW_COPY.joinTitle)} description={t(BTW_COPY.joinDescription)}
+      titleExtra={crossProfileId && <Badge tone="accent" mono>{`@${crossProfileId}`}</Badge>}
+      onClose={() => setTurns(undefined)} closeDisabled={join.pending} onSubmit={canSubmit ? submit : undefined}
+      footer={<>
+        <Button variant="ghost" size="sm" disabled={join.pending} onClick={() => setTurns(undefined)}>{t(BTW_COPY.joinCancelBtn)}</Button>
+        <Button variant="primary" size="sm" icon="send" pending={join.pending} disabled={!canSubmit} onClick={submit}>
+          {t(BTW_COPY.joinSubmitBtn)} {btwJoinSelectedCountLabel(selected.length, locale)}
         </Button>
-      </PopoverTrigger>
-      <PopoverContent side="top" align="end" className="btw-join-popover">
-        <PopoverHeader
-          title={t(BTW_COPY.joinPopoverTitle)}
-          subtitle={t(hasChecklist ? BTW_COPY.joinPopoverSubtitle : BTW_COPY.joinPopoverPlainSubtitle)}
-          trailing={crossProfileId !== undefined ? <Badge tone="accent" mono>{`@${crossProfileId}`}</Badge> : undefined}
-          divider
-        />
-        <div className="btw-join-body flex-col gap-2">
-          {hasChecklist ? (
-            <div className="btw-join-checklist-section flex-col gap-1">
-              <div className="flex-between text-xs text-muted">
-                <span>{t(BTW_COPY.joinChecklistHeading)}</span>
-                <span className="tabular-nums">{`${selectedItems.length}/${checklistItems.length}`}</span>
-              </div>
-              <div className="btw-join-checklist flex-col gap-1" tabIndex={0} role="region" aria-label={t(BTW_COPY.joinChecklistHeading)}>
-                {checklistItems.map((item, idx) => (
-                  <Checkbox key={`${idx}:${item.slice(0, 32)}`} checked={!uncheckedIndices.has(idx)} onChange={(c) => toggleItem(idx, c)} label={item} className="btw-join-check-item" />
-                ))}
-              </div>
-              {selectedItems.length === 0 ? <div className="btw-join-hint text-xs text-muted">{t(BTW_COPY.joinSelectNoneHint)}</div> : null}
-            </div>
-          ) : (
-            <div className="btw-join-preview text-xs text-muted break-word">
-              {truncateText(latestReply, 220, { trimEnd: true })}
-            </div>
-          )}
-
-          <Input
-            type="text" size="sm" value={note} placeholder={t(BTW_COPY.joinNotePlaceholder)} aria-label={t(BTW_COPY.joinNoteAria)}
-            onChange={(ev) => setNote(ev.target.value)}
-            onKeyDown={(ev) => {
-              if (ev.nativeEvent?.isComposing || ev.keyCode === 229 || ev.nativeEvent?.keyCode === 229) return
-              if (ev.key === 'Enter' && !ev.altKey && !ev.shiftKey && !ev.metaKey && !ev.ctrlKey && canSubmit) { ev.preventDefault(); handleSubmit() }
-            }}
-          />
-          <Checkbox checked={dismissAfter} onChange={setDismissAfter} label={t(BTW_COPY.joinDismissAfter)} className="btw-join-dismiss-opt" />
-
-          <div className="btw-join-footer flex-row-sm">
-            <div className="flex-1" />
-            <Button type="button" variant="ghost" size="sm" onClick={() => setOpen(false)}>{t(BTW_COPY.joinCancelBtn)}</Button>
-            <Button type="button" variant="primary" size="sm" icon="send" pending={joinCtl.pending} disabled={!canSubmit} onClick={handleSubmit}>
-              {t(BTW_COPY.joinSubmitBtn)}
-            </Button>
-          </div>
-        </div>
-      </PopoverContent>
-    </PopoverRoot>
-  )
+      </>}>
+      <Stack gap="md">
+        <div>{turns.toReversed().map((turn, i) => <div key={turn.id} className="btw-turn flex-col gap-1">
+          <Checkbox className="btw-question" checked={selected.includes(turn.id)} disabled={join.pending}
+            onChange={checked => setSelected(prev => checked ? [...prev, turn.id] : prev.filter(id => id !== turn.id))}
+            label={<><span className="text-muted">{btwTurnLabel(turns.length - i, locale)} · </span>{turn.question || t(BTW_COPY.joinNoText)}</>} />
+          <TurnAnswer conversationId={conversationId} answer={turn.answer} />
+        </div>)}</div>
+        <Input value={note} disabled={join.pending} placeholder={t(BTW_COPY.joinNotePlaceholder)} aria-label={t(BTW_COPY.joinNoteAria)} onChange={e => setNote(e.target.value)} />
+        <Checkbox checked={dismiss} disabled={join.pending} onChange={setDismiss} label={t(BTW_COPY.joinDismissAfter)} />
+        {join.error && <Callout tone="err">{join.error}</Callout>}
+      </Stack>
+    </ModalDialog>}
+  </>
 }
 
 function BtwSessionStrip({ conversationId, conversation }: { conversationId: number; conversation?: ConversationSummary }): ReactNode {
@@ -145,8 +127,9 @@ function BtwSessionStrip({ conversationId, conversation }: { conversationId: num
   const btwConv = useConversation(conversationId, { includeDetail: false, includeLive: false })
   const summary = btwConv.summary ?? conversation
   const crossProfileId = resolveBtwCrossProfileId(pointer, undefined, summary?.profileId)
-  const latestReply = useMemo(() => extractLatestBtwReplyFromDetail(btwConv.detail, pointer), [btwConv.detail, pointer])
-  const canJoin = summary !== undefined && summary.status !== 'working' && summary.status !== 'blocked' && latestReply !== ''
+  const interruption = btwInterruptionHint(pointer, summary)
+  const canJoin = pointer !== null && summary && summary.status !== 'working' && summary.status !== 'blocked' &&
+    summary.completionSeq > (interruption || summary.status === 'error' ? 1 : 0)
 
   const { ask, pending: askPending } = useBtwAsk(conversationId)
   const keepCtl = useBtwAction('keep')
@@ -159,17 +142,18 @@ function BtwSessionStrip({ conversationId, conversation }: { conversationId: num
     if (!askPending) ask(args)
   }, [ask, askPending]))
 
-  const hintText = t(pointer?.readOnly ? BTW_COPY.sessionReadOnlyHint : crossProfileId !== undefined ? BTW_COPY.sessionCrossProfileHint : BTW_COPY.sessionTempHint)
+  const sessionHint = pointer?.readOnly ? BTW_COPY.sessionReadOnlyHint : crossProfileId !== undefined ? BTW_COPY.sessionCrossProfileHint : BTW_COPY.sessionTempHint
+  const hintText = t(interruption ?? (summary?.status === 'error' ? BTW_COPY.statusError : sessionHint))
 
   return (
     <section className="btw-session-strip flex-between w-full text-sm" aria-label={t(BTW_COPY.sessionStripAria)}>
       <div className="flex-row flex-1 min-w-0">
         <HelmxIcon name="message-square" size={13} className="btw-session-strip-icon shrink-0" />
         {crossProfileId !== undefined ? <Badge tone="accent" mono className="btw-profile-badge shrink-0">{`@${crossProfileId}`}</Badge> : null}
-        <span className="truncate" title={hintText}>{hintText}</span>
+        <span className="truncate" role="status" title={summary?.status === 'error' ? summary.lastError ?? hintText : hintText}>{hintText}</span>
       </div>
       <div className="flex-row-sm shrink-0">
-        {canJoin ? <BtwJoinPopover conversationId={conversationId} crossProfileId={crossProfileId} latestReply={latestReply} disabled={busy} /> : null}
+        {canJoin ? <BtwJoinButton key={conversationId} conversationId={conversationId} crossProfileId={crossProfileId} disabled={busy} /> : null}
         <Button type="button" variant="secondary" size="xs" pending={keepCtl.pending} disabled={busy} onClick={() => { if (!busy) void keepCtl.run(BTW_ACTION_KEEP, { conversationId }, { conversationId }) }}>
           {t(BTW_COPY.keepBtn)}
         </Button>
@@ -206,6 +190,7 @@ function BtwParentTrayRow(props: { parentConversationId: number; parentProfileId
   const dismissCtl = useBtwAction('dismiss')
   const activeCtl = isRunning ? stopCtl : dismissCtl
   const activeAction = isRunning ? BTW_ACTION_STOP : BTW_ACTION_DISMISS
+  const interruption = btwInterruptionHint(pointer, summary)
   const snippet = isRunning ? undefined : deriveBtwTraySnippet(pointer, summary, locale)
   const crossProfileId = resolveBtwCrossProfileId(pointer, parentProfileId, summary.profileId)
   const rootClass = isBlocked ? 'dock-tray btw-dock-tray dock-tray-warn' : isError ? 'dock-tray btw-dock-tray btw-dock-error' : 'dock-tray btw-dock-tray'
@@ -214,8 +199,8 @@ function BtwParentTrayRow(props: { parentConversationId: number; parentProfileId
     <div className={rootClass} role="region" aria-label={t(BTW_COPY.trayRegionAria)} data-status={summary.status}>
       <DockTrayRow
         classPrefix="btw-tray"
-        status={btwParentTrayStatusLight(summary)}
-        statusLabel={btwParentTrayStatusLabel(summary, locale)}
+        status={interruption ? 'aborted' : btwParentTrayStatusLight(summary)}
+        statusLabel={interruption ? t(interruption) : btwParentTrayStatusLabel(summary, locale)}
         title={t(BTW_COPY.trayTitle)}
         badge={crossProfileId !== undefined ? <Badge tone="accent" mono>{`@${crossProfileId}`}</Badge> : undefined}
         elapsed={isWorking && nowMs !== undefined ? formatStopwatchMs(Math.max(0, nowMs - turnStartedAt)) : undefined}
@@ -223,7 +208,7 @@ function BtwParentTrayRow(props: { parentConversationId: number; parentProfileId
           <ConversationActivityLine conversationId={pointer.btwConversationId} status={isBlocked ? 'blocked' : 'working'} className="dock-tray-row-live" />
         ) : <span className="dock-tray-row-live" title={snippet}>{snippet}</span>}
         onOpen={() => ctx.openConversationInSplit(pointer.btwConversationId)}
-        openAriaLabel={btwTrayOpenAria(pointer.question, locale)}
+        openAriaLabel={btwTrayOpenAria(interruption ? `${t(interruption)} · ${pointer.question}` : pointer.question, locale)}
         actions={
           <IconButton
             type="button" variant="ghost" size="xs" icon={isRunning ? 'square' : 'x'} className="dock-tray-row-abort"
@@ -252,7 +237,7 @@ function BtwParentDock({ conversationId, parentProfileId }: { conversationId: nu
     return false
   }, [ask, askPending, btwSummary, ctx, pointer]))
 
-  if (pointer === null || !shouldShowBtwParentTray(btwSummary)) return null
+  if (pointer === null || !shouldShowBtwParentTray(btwSummary, pointer)) return null
   return <BtwParentTrayRow parentConversationId={conversationId} parentProfileId={parentProfileId} pointer={pointer} summary={btwSummary!} />
 }
 

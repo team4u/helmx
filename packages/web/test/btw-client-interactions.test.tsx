@@ -49,6 +49,10 @@ const makeSpyCtx = (overrides: Partial<PluginClientContextType> = {}, nextBtwId 
       if (actionId === 'dismiss') return { dismissed: true, btwConversationId: nextBtwId }
       if (actionId === 'stop') return { stopped: true, btwConversationId: nextBtwId, keptOpen: true }
       if (actionId === 'keep') return { kept: true, conversationId: nextBtwId, title: 'Saved title' }
+      if (actionId === 'turns') return { btwConversationId: 88, turns: [
+        { id: 12, question: 'Check lock order', answer: '- Invert lock order A->B\n- Add unit test' },
+        { id: 18, question: 'Why?', answer: 'Long explanation. '.repeat(18) + 'End of answer.' },
+      ] }
       if (actionId === 'join') {
         return { joined: true, parentConversationId: 10, btwConversationId: nextBtwId, fromProfileId: 'reviewer', dismissed: Boolean((input as { dismiss?: boolean } | undefined)?.dismiss), requestId: 'btw-join:req-1' }
       }
@@ -203,6 +207,13 @@ describe('btw-client-interactions', () => {
 
       await act(async () => harness.setConversationSummary(makeConv(88, { ownedBy: 'helmx', tags: [BTW_TAG], status: 'error', lastError: 'Model timeout', unread: false })))
       assert.ok(host.querySelector('.btw-dock-error') && host.textContent?.includes('Model timeout'))
+      await act(async () => {
+        harness.setDocValue(10, makeBtwState({ interruption: 'timeout' }))
+        harness.setConversationSummary(makeConv(88, { status: 'idle', unread: false }))
+      })
+      assert.ok(host.textContent?.includes('Timed out') && !host.textContent?.includes('Ready'))
+      await act(async () => harness.setConversationSummary(makeConv(88, { status: 'working' })))
+      assert.ok(!host.textContent?.includes('Timed out'))
     })
   })
 
@@ -214,6 +225,8 @@ describe('btw-client-interactions', () => {
       await act(async () => harness.setDocValue(88, makeBtwState({ id: 'run-ro', question: 'read only q', readOnly: true })))
       assert.ok(host.textContent?.includes('只读旁问 · 继承计划模式'))
 
+      await act(async () => harness.setDocValue(88, makeBtwState({ interruption: 'aborted' })))
+      assert.ok(host.textContent?.includes('已停止 · 发消息继续') && !host.textContent.includes('回灌主对话'))
       await actClick(buttonByText(host, '保存为对话'))
       await actClick(buttonByText(host, '销毁'))
       await act(async () => { commandRegistry.invoke(BTW_PLUGIN_ID, BTW_COMMAND_ID, { args: 'fresh side question', source: 'slash' }) })
@@ -226,7 +239,7 @@ describe('btw-client-interactions', () => {
     })
   })
 
-  test('Cross-profile /btw @reviewer ask, parent tray badge, #btw Send to main checklist Popover, and BtwJoinReportCard', async () => {
+  test('Cross-profile /btw @reviewer ask, parent tray badge, #btw Send to main turn selection, and BtwJoinReportCard', async () => {
     const crossState = makeBtwState({ id: 'run-cross', profileId: 'reviewer', parentProfileId: 'assistant' })
     const parentCtx = makeSpyCtx({ conversationId: 10, locale: 'en' }, 88)
     await withTray(parentCtx, { conversation: makeConv(10, { profileId: 'assistant' }), composer: makeComposer('') }, async ({ host, harness, commandRegistry }) => {
@@ -246,13 +259,6 @@ describe('btw-client-interactions', () => {
     await withTray(btwCtx, { conversation: btwConvWorking, composer: makeComposer('') }, async ({ host, harness }) => {
       await act(async () => {
         harness.setDocValue(88, crossState)
-        harness.setConversationDetail(88, {
-          ...btwConvWorking,
-          entries: [
-            { id: 1, kind: 'helmx.input', data: { text: 'Check lock order' } },
-            { id: 1, kind: 'pi.assistant', model: [{ role: 'assistant', stopReason: 'stop', content: [{ type: 'text', text: '- Invert lock order A->B\n- Clear timeout on error\n- Add unit test' }] }] },
-          ],
-        })
       })
       assert.ok(host.textContent?.includes('@reviewer') && host.textContent?.includes('跨角色旁问 · 不记入主对话'))
       assert.equal([...host.querySelectorAll('button')].some((b) => (b.textContent ?? '').includes('回灌主对话')), false)
@@ -260,15 +266,23 @@ describe('btw-client-interactions', () => {
       await act(async () => harness.setConversationSummary(makeConv(88, { ownedBy: 'helmx', profileId: 'reviewer', tags: [BTW_TAG], status: 'idle' })))
       await actClick(buttonByText(host, '回灌主对话'))
 
-      const checkboxes = [...host.querySelectorAll<HTMLButtonElement>('button[role="checkbox"]')]
-      assert.deepEqual(checkboxes.map((c) => c.getAttribute('aria-checked')), ['true', 'true', 'true', 'false'])
+      const dialog = mustQuery<HTMLElement>(document.body, '[role="dialog"]')
+      assert.ok(dialog.textContent?.includes('第 2 轮') && dialog.textContent.includes('Why?') && dialog.textContent.includes('Add unit test'))
+      assert.ok(!dialog.textContent?.includes('End of answer.'))
+      await actClick(buttonByText(dialog, '展开完整答复'))
+      assert.ok(dialog.textContent?.includes('End of answer.'))
+      const checkboxes = [...dialog.querySelectorAll<HTMLButtonElement>('button[role="checkbox"]')]
+      assert.deepEqual(checkboxes.map(c => c.getAttribute('aria-checked')), ['true', 'false', 'false'])
+      await actClick(checkboxes[0]!)
+      assert.ok(buttonByText(dialog, '发送 0 轮').disabled)
+      await actClick(checkboxes[0]!)
       await actClick(checkboxes[1]!)
-      assert.equal(checkboxes[1]!.getAttribute('aria-checked'), 'false')
-      await actType(mustQuery<HTMLInputElement>(host, 'input[type="text"]'), '先落这两条')
-      await actClick([...host.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent?.trim() === '发送')!)
-      assert.deepEqual(btwCtx.actionCalls, [{
-        actionId: 'join', input: { conversationId: 88, note: '先落这两条', selected: ['Invert lock order A->B', 'Add unit test'] }, options: { conversationId: 88 },
-      }])
+      await actType(mustQuery<HTMLInputElement>(dialog, 'input[aria-label="回灌主对话的可选附注"]'), '先看这两轮')
+      await actClick(buttonByText(dialog, '发送 2 轮'))
+      assert.deepEqual(btwCtx.actionCalls, [
+        { actionId: 'turns', input: { conversationId: 88 }, options: { conversationId: 88 } },
+        { actionId: 'join', input: { conversationId: 88, note: '先看这两轮', turnIds: [18, 12] }, options: { conversationId: 88 } },
+      ])
       assert.ok(btwCtx.notifyCalls.length === 1 && !EMOJI_RE.test(host.textContent ?? ''))
     })
 
@@ -281,8 +295,10 @@ describe('btw-client-interactions', () => {
         text: '<peer_assist from="@reviewer">Body</peer_assist>',
         meta: {
           renderer: BTW_JOIN_REPORT_RENDERER, fromProfileId: 'reviewer', btwConversationId: 88, question: 'Check lock order',
-          note: 'Focus on item 1', selected: ['Invert lock order A->B', 'Add unit test'],
-          excerpt: '- Invert lock order A->B\n- Add unit test', summary: 'Focus on item 1', dismissed: false,
+          note: 'Focus on item 1', summary: 'Focus on item 1', turns: [
+            { id: 12, question: 'Check lock order', answer: 'Invert lock order A->B' },
+            { id: 18, question: 'Any test?', answer: 'Add unit test' },
+          ],
         },
       },
     }
@@ -291,18 +307,19 @@ describe('btw-client-interactions', () => {
         e(PluginClientContext.Provider, { value: cardCtx }, e(BtwJoinReportCard, { entry, conversationId: 10 })))
 
     await withMountedRoot(renderCard(joinEntry), async ({ host, rerender }) => {
-      for (const s of ['Peer assist', '@reviewer', '2 points', 'Focus on item 1']) assert.ok(host.textContent?.includes(s), s)
+      for (const s of ['Peer assist', '@reviewer', '2 turns', 'Focus on item 1']) assert.ok(host.textContent?.includes(s), s)
       assert.equal(EMOJI_RE.test(host.textContent ?? ''), false)
 
       const trigger = mustQuery<HTMLButtonElement>(host, 'button.helmx-timeline-row-body[aria-haspopup="dialog"]')
       await actClick(trigger)
       const dialog = mustQuery<HTMLElement>(document.body, '.helmx-timeline-detail[role="dialog"]')
-      assert.ok(!trigger.querySelector('.helmx-timeline-row-chevron') && dialog.textContent?.includes('Invert lock order A->B') && dialog.textContent?.includes('#88'))
+      assert.ok(!trigger.querySelector('.helmx-timeline-row-chevron') && dialog.textContent?.includes('Invert lock order A->B') && dialog.textContent?.includes('#88') && dialog.textContent.includes('Any test?') && dialog.textContent.includes('Add unit test'))
       await actClick(mustQuery<HTMLButtonElement>(dialog, 'button[aria-label="Close"]'))
       await actClick(mustQuery<HTMLButtonElement>(host, 'button.helmx-timeline-row-navigation[title="Open side thread"]'))
       assert.deepEqual(cardCtx.openConversationInSplitCalls, [88])
 
-      await rerender(renderCard({ ...joinEntry, data: { ...joinEntry.data, meta: { ...joinEntry.data.meta, dismissed: true } } }))
+      await act(async () => cardHarness.setConversationSummary(undefined, 88))
+      await rerender(renderCard(joinEntry))
       assert.ok(host.querySelector('button.helmx-timeline-row-navigation[title="Open side thread"]') === null)
     })
   })

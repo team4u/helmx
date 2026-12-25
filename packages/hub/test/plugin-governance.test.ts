@@ -379,7 +379,7 @@ test('createHelmx 全部 23 个内置插件的只读契约投影完整暴露 pre
     assert.ok(receipt.actions.every((a) => a.visibility === 'public' && a.exposeToPrompt === false && a.idempotent === true))
 
     const btw = get('builtin:btw')
-    assert.deepEqual([btw.tools.length, docFlags('builtin:btw', 'btw'), btw.actions.map((a) => a.id).sort()], [0, [false, true], ['ask', 'dismiss', 'join', 'keep', 'stop']])
+    assert.deepEqual([btw.tools.length, docFlags('builtin:btw', 'btw'), btw.actions.map((a) => a.id).sort()], [0, [false, true], ['ask', 'dismiss', 'join', 'keep', 'stop', 'turns']])
     assert.ok(btw.actions.every((a) => a.visibility === 'public' && a.exposeToPrompt === false && a.cli?.command?.[0] === 'btw'))
     const btwCmd = uiSpec('builtin:btw', 'commandPalette')
     assert.deepEqual([btwCmd?.slash, btwCmd?.acceptsArgs, btwCmd?.argField, btwCmd?.actionId, uiSpec('builtin:btw', 'plugin.slot')?.target, uiSpec('builtin:btw', 'timeline.renderer')?.id], ['btw', true, 'question', 'ask', 'builtin:composer/dock', 'btw-join-report'])

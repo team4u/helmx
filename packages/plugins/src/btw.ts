@@ -11,7 +11,7 @@ import {
 import { resolvePluginClientAssets } from './asset-paths.js'
 import { resolveTargetConversationId } from './shared-helpers.js'
 import {
-  BTW_ACTION_ASK, BTW_ACTION_DISMISS, BTW_ACTION_JOIN, BTW_ACTION_KEEP, BTW_ACTION_STOP,
+  BTW_ACTION_ASK, BTW_ACTION_DISMISS, BTW_ACTION_JOIN, BTW_ACTION_KEEP, BTW_ACTION_STOP, BTW_ACTION_TURNS,
   BTW_ASK_INPUT_SCHEMA, BTW_ASK_OUTPUT_SCHEMA, BTW_COMMAND_DESCRIPTION, BTW_COMMAND_ID,
   BTW_COMMAND_SHORTCUT, BTW_COMMAND_SLASH, BTW_COMMAND_TITLE, BTW_DEFAULT_IDLE_TTL_MS,
   BTW_DEFAULT_TIMEOUT_MS, BTW_DISMISS_INPUT_SCHEMA, BTW_DISMISS_OUTPUT_SCHEMA, BTW_ELIGIBLE_SCOPE,
@@ -19,34 +19,34 @@ import {
   BTW_JOIN_REPORT_RENDERER, BTW_KEEP_INPUT_SCHEMA, BTW_KEEP_OUTPUT_SCHEMA, BTW_KV_NAMESPACE,
   BTW_MAX_IDLE_TTL_MS, BTW_MAX_TIMEOUT_MS, BTW_MIN_IDLE_TTL_MS, BTW_MIN_TIMEOUT_MS,
   BTW_PLUGIN_DESCRIPTION, BTW_PLUGIN_ID, BTW_PLUGIN_NAME, BTW_SESSION_DOC, BTW_SLOT_ID,
-  BTW_STOP_INPUT_SCHEMA, BTW_STOP_OUTPUT_SCHEMA,
+  BTW_STOP_INPUT_SCHEMA, BTW_STOP_OUTPUT_SCHEMA, BTW_TURNS_INPUT_SCHEMA, BTW_TURNS_OUTPUT_SCHEMA,
   type BtwAskInput, type BtwAskResult, type BtwDismissInput, type BtwDismissOutput,
   type BtwJoinInput, type BtwJoinOutput, type BtwKeepInput, type BtwKeepOutput,
   type BtwKvRecord, type BtwPluginConfig, type BtwPluginOptions, type BtwSessionState,
-  type BtwStopInput, type BtwStopOutput,
+  type BtwStopInput, type BtwStopOutput, type BtwTurnsInput, type BtwTurnsOutput,
 } from './btw/contracts.js'
 import { BtwRunner } from './btw/runner.js'
 
 export {
-  BTW_ACTION_ASK, BTW_ACTION_DISMISS, BTW_ACTION_JOIN, BTW_ACTION_KEEP, BTW_ACTION_STOP,
+  BTW_ACTION_ASK, BTW_ACTION_DISMISS, BTW_ACTION_JOIN, BTW_ACTION_KEEP, BTW_ACTION_STOP, BTW_ACTION_TURNS,
   BTW_ASK_INPUT_SCHEMA, BTW_ASK_OUTPUT_SCHEMA, BTW_COMMAND_ID, BTW_COMMAND_SHORTCUT, BTW_COMMAND_SLASH,
   BTW_DEFAULT_IDLE_TTL_MS, BTW_DEFAULT_TIMEOUT_MS, BTW_DISMISS_INPUT_SCHEMA, BTW_DISMISS_OUTPUT_SCHEMA,
   BTW_ELIGIBLE_SCOPE, BTW_JOIN_INPUT_SCHEMA, BTW_JOIN_OUTPUT_SCHEMA, BTW_JOIN_RENDERER_ID, BTW_JOIN_REPORT_RENDERER,
   BTW_KEEP_INPUT_SCHEMA, BTW_KEEP_OUTPUT_SCHEMA, BTW_KV_NAMESPACE, BTW_MAX_ERROR_CHARS, BTW_MAX_IDLE_TTL_MS,
-  BTW_MAX_JOIN_PAYLOAD_CHARS, BTW_MAX_NOTE_CHARS, BTW_MAX_QUESTION_CHARS, BTW_MAX_SELECTED_ITEMS,
-  BTW_MAX_SELECTED_ITEM_CHARS, BTW_MAX_TIMEOUT_MS, BTW_MAX_TITLE_QUESTION_CHARS, BTW_MAX_TOOL_SUMMARY_CHARS,
+  BTW_MAX_JOIN_PAYLOAD_CHARS, BTW_MAX_NOTE_CHARS, BTW_MAX_QUESTION_CHARS, BTW_MAX_JOIN_TURNS,
+  BTW_MAX_TIMEOUT_MS, BTW_MAX_TITLE_QUESTION_CHARS, BTW_MAX_TOOL_SUMMARY_CHARS,
   BTW_MIN_IDLE_TTL_MS, BTW_MIN_TIMEOUT_MS, BTW_PLUGIN_ID, BTW_READ_ONLY_TOOLS, BTW_SESSION_DOC, BTW_SLOT_ID,
-  BTW_STOP_INPUT_SCHEMA, BTW_STOP_OUTPUT_SCHEMA, BTW_TAG, BTW_TEMP_TITLE_PREFIX, BTW_UPSTREAM_CONTEXT_MAX_TURNS,
+  BTW_STOP_INPUT_SCHEMA, BTW_STOP_OUTPUT_SCHEMA, BTW_TURNS_INPUT_SCHEMA, BTW_TURNS_OUTPUT_SCHEMA, BTW_TAG, BTW_TEMP_TITLE_PREFIX, BTW_UPSTREAM_CONTEXT_MAX_TURNS,
   BTW_UPSTREAM_PLAN_MAX_CHARS, BTW_UPSTREAM_TRANSCRIPT_MAX_CHARS, formatBtwTempTitle, normalizeBtwIdleTtlMs,
   normalizeBtwModel, normalizeBtwTimeoutMs, parseBtwAskQuery, resolvePromotedBtwTitle,
   type BtwAskInput, type BtwAskResult, type BtwDismissInput, type BtwDismissOutput, type BtwJoinInput,
   type BtwJoinOutput, type BtwKeepInput, type BtwKeepOutput, type BtwKvRecord, type BtwPluginConfig,
-  type BtwPluginOptions, type BtwSessionState, type BtwStatus, type BtwStopInput, type BtwStopOutput,
-  type BtwToolCallStatus, type BtwToolCallSummary, type BtwUsageSummary, type ParsedBtwAskQuery,
+  type BtwPluginOptions, type BtwSessionState, type BtwStatus, type BtwStopInput, type BtwStopOutput, type BtwTurnsInput, type BtwTurnsOutput,
+  type BtwTurn, type BtwToolCallStatus, type BtwToolCallSummary, type BtwUsageSummary, type ParsedBtwAskQuery,
 } from './btw/contracts.js'
 export {
   BTW_DISALLOWED_SIDE_EFFECT_TOOLS, BTW_PLAN_MODE_SECTION, BTW_PLAN_MODE_SECTION_ID,
-  buildCrossProfileBtwPrompt, extractBtwTurnSnapshot, extractEntryToolUpdates, extractLatestSettledAssistantReply,
+  buildCrossProfileBtwPrompt, extractBtwTurnSnapshot, extractEntryToolUpdates, extractBtwTurns,
   formatBtwJoinPayload, mergeToolCalls, parseUpstreamPlanView, sliceEntriesAfterBaseline, summarizeBtwJoinPreview,
   type CrossProfileBtwPromptInput, type ExtractedBtwTurnSnapshot, type FormatBtwJoinPayloadInput, type UpstreamPlanContext,
 } from './btw/prompt.js'
@@ -78,8 +78,8 @@ export function createBtwPlugin(options: BtwPluginOptions = {}): PluginDefinitio
           minimum: BTW_MIN_TIMEOUT_MS,
           maximum: BTW_MAX_TIMEOUT_MS,
           'x-helmx': {
-            title: { en: 'Turn timeout (ms)', 'zh-CN': '单轮超时（毫秒）' },
-            description: { en: 'Maximum execution duration in milliseconds before an active /btw turn aborts (5000-600000).', 'zh-CN': '单轮 /btw 提问在被中止前允许的最长执行毫秒数（5000–600000）。' },
+            title: { en: 'One-shot timeout (ms)', 'zh-CN': '一次性旁问超时（毫秒）' },
+            description: { en: 'Default time limit for one-shot questions (5000-600000 ms). Interactive side threads have no default time limit.', 'zh-CN': '一次性旁问的默认执行时限（5000–600000 毫秒）。交互式旁问默认不限时。' },
           },
         })),
         idleTtlMs: s.optional(s.integer({
@@ -175,10 +175,18 @@ export function createBtwPlugin(options: BtwPluginOptions = {}): PluginDefinitio
         handler: withTarget((targetId) => runner.keep(targetId)),
       })
 
+      ctx.action<BtwTurnsInput, BtwTurnsOutput>({
+        id: BTW_ACTION_TURNS, visibility: 'public', exposeToPrompt: false, idempotent: true, readOnly: true,
+        description: 'List completed /btw questions and final answers with their turn IDs (--conversation-id or --current)',
+        cli: { command: ['btw', 'turns'], description: 'List completed side-thread turns for btw join' },
+        inputSchema: BTW_TURNS_INPUT_SCHEMA, outputSchema: BTW_TURNS_OUTPUT_SCHEMA,
+        handler: withTarget((targetId) => runner.turns(targetId)),
+      })
+
       ctx.action<BtwJoinInput, BtwJoinOutput>({
         id: BTW_ACTION_JOIN, visibility: 'public', exposeToPrompt: false, idempotent: false,
-        description: 'Deliver the latest settled #btw reply (or selected points + optional note) back to the parent conversation as a peer assist report (--conversation-id or --current)',
-        cli: { command: ['btw', 'join'], description: 'Send the settled /btw answer (or selected points) back to the parent conversation' },
+        description: 'Deliver selected completed /btw turns (default latest) with an optional note back to the parent conversation as a peer assist report (--conversation-id or --current)',
+        cli: { command: ['btw', 'join'], description: 'Send completed /btw turns to the parent conversation (--turn-ids from btw turns, default latest)' },
         inputSchema: BTW_JOIN_INPUT_SCHEMA, outputSchema: BTW_JOIN_OUTPUT_SCHEMA,
         handler: withTarget((targetId, input) => runner.join(targetId, input)),
       })

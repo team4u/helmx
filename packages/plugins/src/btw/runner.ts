@@ -18,17 +18,16 @@ import {
   listAllKvEntries, resolveCatalogExecutionMode,
 } from '../shared-helpers.js'
 import {
-  BTW_ACTION_ASK, BTW_JOIN_REPORT_RENDERER, BTW_MAX_ERROR_CHARS, BTW_MAX_JOIN_PAYLOAD_CHARS,
-  BTW_MAX_NOTE_CHARS, BTW_MAX_SELECTED_ITEMS, BTW_MAX_SELECTED_ITEM_CHARS, BTW_PLUGIN_ID,
+  BTW_ACTION_ASK, BTW_JOIN_REPORT_RENDERER, BTW_MAX_ERROR_CHARS, BTW_MAX_JOIN_TURNS, BTW_MAX_NOTE_CHARS, BTW_PLUGIN_ID,
   BTW_READ_ONLY_TOOLS, BTW_TAG, formatBtwTempTitle, normalizeBtwIdleTtlMs, normalizeBtwModel,
   normalizeBtwTimeoutMs, parseBtwAskQuery, resolvePromotedBtwTitle,
   type BtwAskInput, type BtwAskResult, type BtwDismissOutput, type BtwJoinInput, type BtwJoinOutput,
   type BtwKeepOutput, type BtwKvRecord, type BtwPluginConfig, type BtwSessionState, type BtwStopOutput,
-  type BtwToolCallSummary,
+  type BtwToolCallSummary, type BtwTurnsOutput,
 } from './contracts.js'
 import {
   BTW_DISALLOWED_SIDE_EFFECT_TOOLS, BTW_PLAN_MODE_SECTION, BTW_PLAN_MODE_SECTION_ID,
-  buildCrossProfileBtwPrompt, extractBtwTurnSnapshot, extractEntryToolUpdates, extractLatestSettledAssistantReply,
+  buildCrossProfileBtwPrompt, extractBtwTurnSnapshot, extractEntryToolUpdates, extractBtwTurns,
   formatBtwJoinPayload, mergeToolCalls, parseUpstreamPlanView, sliceEntriesAfterBaseline, summarizeBtwJoinPreview,
   type UpstreamPlanContext,
 } from './prompt.js'
@@ -40,6 +39,7 @@ interface ActiveBtwRun {
   readonly runId: string
   readonly startedAt: number
   baselineEntryId: number | undefined
+  readonly timeout?: BtwKvRecord['timeout']
   timer: ReturnType<typeof setTimeout> | undefined
   toolCalls: BtwToolCallSummary[]
   forcedOutcome: 'aborted' | 'timeout' | undefined
@@ -66,7 +66,7 @@ interface ManagedBtwSession {
   initialBaselineEntryId: number | undefined
   lastActivityAt: number
   idleTimer: ReturnType<typeof setTimeout> | undefined
-  resumedTurnTimer: ReturnType<typeof setTimeout> | undefined
+  interruption?: BtwSessionState['interruption']
   releaseManage: (() => void) | undefined
   inFlightTurn: boolean
   activeRun: ActiveBtwRun | undefined
@@ -123,33 +123,19 @@ function isValidHydratableRecord(raw: Partial<BtwKvRecord> | null | undefined, b
     isPositiveInt(raw.parentConversationId) && raw.parentConversationId !== btwId &&
     typeof raw.startedAt === 'number' && Number.isFinite(raw.startedAt) &&
     typeof raw.lastActivityAt === 'number' && Number.isFinite(raw.lastActivityAt) &&
-    typeof raw.initialTempTitle === 'string'
+    typeof raw.initialTempTitle === 'string' &&
+    (raw.interruption === undefined || raw.interruption === 'timeout' || raw.interruption === 'aborted') &&
+    (raw.timeout === undefined || (isPositiveInt(raw.timeout?.deadlineAt) && Number.isSafeInteger(raw.timeout.completionSeq) && raw.timeout.completionSeq >= 0))
   )
 }
 
-function validateJoinInput(input: BtwJoinInput): { note?: string; selected?: string[] } {
-  let note: string | undefined
-  if (input.note !== undefined) {
-    if (typeof input.note !== 'string') throw new HelmxError('validation_error', 'note must be a string', 400)
-    const trimmed = input.note.trim()
-    if (trimmed.length > BTW_MAX_NOTE_CHARS) throw new HelmxError('validation_error', `note must be within ${BTW_MAX_NOTE_CHARS} characters`, 400)
-    if (trimmed !== '') note = trimmed
+function createRun(runId: string, startedAt: number, timeout?: BtwKvRecord['timeout']): ActiveBtwRun {
+  let resolveSettle!: (result: BtwAskResult) => void
+  const settlePromise = new Promise<BtwAskResult>((resolve) => { resolveSettle = resolve })
+  return {
+    runId, startedAt, timeout, baselineEntryId: undefined, timer: undefined, toolCalls: [], forcedOutcome: undefined,
+    settled: false, finalizePromise: undefined, settlePromise, resolveSettle,
   }
-  let selected: string[] | undefined
-  if (input.selected !== undefined) {
-    if (!Array.isArray(input.selected) || input.selected.length === 0 || input.selected.length > BTW_MAX_SELECTED_ITEMS) {
-      throw new HelmxError('validation_error', `selected must be a non-empty array of 1..${BTW_MAX_SELECTED_ITEMS} strings`, 400)
-    }
-    selected = input.selected.map((rawItem) => {
-      if (typeof rawItem !== 'string') throw new HelmxError('validation_error', 'every selected item must be a non-empty string', 400)
-      const trimmed = rawItem.trim()
-      if (trimmed === '' || trimmed.length > BTW_MAX_SELECTED_ITEM_CHARS) {
-        throw new HelmxError('validation_error', `each selected item must be 1..${BTW_MAX_SELECTED_ITEM_CHARS} characters`, 400)
-      }
-      return trimmed
-    })
-  }
-  return { ...(note !== undefined ? { note } : {}), ...(selected !== undefined ? { selected } : {}) }
 }
 
 function buildAskResult(
@@ -182,6 +168,7 @@ function buildAskResult(
 const toSessionState = (s: ManagedBtwSession): BtwSessionState => ({
   id: s.runId, parentConversationId: s.parentConversationId, btwConversationId: s.btwConversationId,
   question: s.question, readOnly: s.readOnly, startedAt: s.startedAt, profileId: s.profileId, parentProfileId: s.parentProfileId,
+  ...(s.interruption ? { interruption: s.interruption } : {}),
   ...(s.initialBaselineEntryId !== undefined ? { baselineEntryId: s.initialBaselineEntryId } : {}),
 })
 
@@ -189,6 +176,8 @@ const toKvRecord = (s: ManagedBtwSession): BtwKvRecord => ({
   runId: s.runId, parentConversationId: s.parentConversationId, btwConversationId: s.btwConversationId,
   question: s.question, readOnly: s.readOnly, keepOpen: s.keepOpen, startedAt: s.startedAt,
   lastActivityAt: s.lastActivityAt, initialTempTitle: s.initialTempTitle, profileId: s.profileId, parentProfileId: s.parentProfileId,
+  ...(s.interruption ? { interruption: s.interruption } : {}),
+  ...(s.activeRun?.timeout ? { timeout: s.activeRun.timeout } : {}),
   ...(s.initialBaselineEntryId !== undefined ? { initialBaselineEntryId: s.initialBaselineEntryId } : {}),
 })
 
@@ -222,9 +211,18 @@ export class BtwRunner {
     if (run?.timer !== undefined) { this.clearTimer(run.timer); run.timer = undefined }
   }
 
-  private clearSessionTimers(session: ManagedBtwSession): void {
-    if (session.idleTimer !== undefined) { this.clearTimer(session.idleTimer); session.idleTimer = undefined }
-    if (session.resumedTurnTimer !== undefined) { this.clearTimer(session.resumedTurnTimer); session.resumedTurnTimer = undefined }
+  private armRunTimer(session: ManagedBtwSession): void {
+    const run = session.activeRun
+    const timeout = run?.timeout
+    if (!run || !timeout) return
+    run.timer = this.scheduleTimer(() => {
+      run.timer = undefined
+      if (this.stopping || this.managedByChild.get(session.btwConversationId) !== session || session.activeRun !== run) return
+      // The settlement hook may arrive after the next turn has already started.
+      const conv = getConversationOrUndefined(this.deps.ctx.host, session.btwConversationId)
+      if (conv?.completionSeq !== timeout.completionSeq || !isBusyStatus(conv.status)) return
+      void this.cancelActiveRun(session, run, 'timeout').catch(() => undefined)
+    }, Math.max(0, timeout.deadlineAt - this.deps.now()))
   }
 
   private effectiveIdleTtlMs(): number {
@@ -284,14 +282,10 @@ export class BtwRunner {
     }, delayMs ?? this.effectiveIdleTtlMs())
   }
 
-  private armResumedTurnTimer(session: ManagedBtwSession): void {
-    if (session.resumedTurnTimer !== undefined) { this.clearTimer(session.resumedTurnTimer); session.resumedTurnTimer = undefined }
-    if (this.stopping || !session.inFlightTurn || session.activeRun !== undefined || this.managedByChild.get(session.btwConversationId) !== session) return
-    session.resumedTurnTimer = this.scheduleTimer(() => {
-      session.resumedTurnTimer = undefined
-      if (this.stopping || this.managedByChild.get(session.btwConversationId) !== session || !session.inFlightTurn) return
-      void this.deps.ctx.host.abortConversationGuarded(session.btwConversationId, { expectedOwnership: 'helmx' }).catch(() => undefined)
-    }, normalizeBtwTimeoutMs(this.deps.getConfig().timeoutMs))
+  private setInterruption(session: ManagedBtwSession, interruption: BtwSessionState['interruption']): void {
+    if (session.interruption === interruption) return
+    session.interruption = interruption
+    this.setBtwDocPointer(session)
   }
 
   private touchSessionActivity(session: ManagedBtwSession): void {
@@ -323,7 +317,9 @@ export class BtwRunner {
   }
 
   private detachSessionMaps(session: ManagedBtwSession): void {
-    this.clearSessionTimers(session)
+    this.clearRunTimer(session.activeRun)
+    this.clearTimer(session.idleTimer)
+    session.idleTimer = undefined
     if (this.managedByParent.get(session.parentConversationId) === session) this.managedByParent.delete(session.parentConversationId)
     if (this.managedByChild.get(session.btwConversationId) === session) this.managedByChild.delete(session.btwConversationId)
   }
@@ -429,13 +425,22 @@ export class BtwRunner {
       if (session.activeRun === run) session.activeRun = undefined
       session.inFlightTurn = false
 
+      const finalStatus: BtwAskResult['status'] =
+        run.forcedOutcome === 'timeout' ? 'timeout'
+          : run.forcedOutcome === 'aborted' || outcome === 'aborted' ? 'aborted'
+            : outcome === 'failed' ? 'error' : 'completed'
+
+      if (session.keepOpen && this.managedByChild.get(session.btwConversationId) === session) {
+        this.releaseManageLock(session)
+        this.setInterruption(session, finalStatus === 'timeout' || finalStatus === 'aborted' ? finalStatus : undefined)
+        this.touchSessionActivity(session)
+      }
       const settledAt = this.deps.now()
       const redact = (text: string): string => this.deps.ctx.host.redact(text)
       let extracted: ReturnType<typeof extractBtwTurnSnapshot> = { answer: '', toolCalls: [] }
       try {
         extracted = extractBtwTurnSnapshot(await this.fetchTurnEntries(session.btwConversationId, run.baselineEntryId), redact)
       } catch { /* keep fallback empty answer/tools if detail read raced deletion */ } finally {
-        this.releaseManageLock(session)
         if (!session.keepOpen) {
           this.detachSessionMaps(session)
           await this.deleteBtwRecordAndSession(session.btwConversationId, session)
@@ -443,12 +448,6 @@ export class BtwRunner {
       }
 
       const stillManaged = session.keepOpen && this.managedByChild.get(session.btwConversationId) === session
-      if (stillManaged) this.touchSessionActivity(session)
-
-      const finalStatus: BtwAskResult['status'] =
-        run.forcedOutcome === 'timeout' ? 'timeout'
-          : run.forcedOutcome === 'aborted' || outcome === 'aborted' ? 'aborted'
-            : outcome === 'failed' ? 'error' : 'completed'
 
       const fallbackAnswer = assistantText?.trim() ? redact(assistantText.trim()) : ''
       const rawError = turnError?.trim() || extracted.error
@@ -563,7 +562,7 @@ export class BtwRunner {
       const project = projects?.impl.resolve(parentConversationId)
       const config = this.deps.getConfig()
       const effectiveModel = normalizeBtwModel(input.model) ?? normalizeBtwModel(config.model)
-      const timeoutMs = normalizeBtwTimeoutMs(input.timeoutMs, normalizeBtwTimeoutMs(config.timeoutMs))
+      const timeoutMs = input.timeoutMs ?? (keepOpen ? undefined : normalizeBtwTimeoutMs(config.timeoutMs))
       const effectiveProfileId = parsedQuery.profileId ?? parent.profileId
       const isCrossProfile = effectiveProfileId !== parent.profileId
 
@@ -624,21 +623,18 @@ export class BtwRunner {
       }
 
       const btwId = btwSummary.id
-      let resolveSettle!: (result: BtwAskResult) => void
-      const settlePromise = new Promise<BtwAskResult>((resolve) => { resolveSettle = resolve })
       const startedAt = this.deps.now()
       const runId = randomUUID()
-      const runRecord: ActiveBtwRun = {
-        runId, startedAt, baselineEntryId: undefined, timer: undefined, toolCalls: [], forcedOutcome: undefined,
-        settled: false, finalizePromise: undefined, settlePromise, resolveSettle,
-      }
+      const runRecord = createRun(runId, startedAt, timeoutMs === undefined ? undefined : {
+        deadlineAt: startedAt + timeoutMs, completionSeq: btwSummary.completionSeq,
+      })
       const sessionRecord: ManagedBtwSession = {
         runId, parentConversationId, btwConversationId: btwId, profileId: effectiveProfileId, parentProfileId: parent.profileId,
         crossProfile: isCrossProfile, question: this.deps.ctx.host.redact(rawQuestion), readOnly, keepOpen,
         effectiveModel: effectiveModel ?? btwSummary.model ?? (isCrossProfile ? undefined : parent.model),
         prefixInherited: !isCrossProfile && forkedFromHistory && requestInheritPrefix,
         startedAt, initialTempTitle: tempTitle, initialBaselineEntryId: undefined, lastActivityAt: startedAt,
-        idleTimer: undefined, resumedTurnTimer: undefined, releaseManage: undefined, inFlightTurn: true, activeRun: runRecord,
+        idleTimer: undefined, releaseManage: undefined, inFlightTurn: true, activeRun: runRecord,
       }
       this.managedByParent.set(parentConversationId, sessionRecord)
       this.managedByChild.set(btwId, sessionRecord)
@@ -673,11 +669,6 @@ export class BtwRunner {
         }
         if (keepOpen) this.setBtwDocPointer(sessionRecord)
 
-        runRecord.timer = this.scheduleTimer(() => {
-          runRecord.timer = undefined
-          void this.cancelActiveRun(sessionRecord, runRecord, 'timeout').catch(() => undefined)
-        }, timeoutMs)
-
         const submittedText = isCrossProfile
           ? buildCrossProfileBtwPrompt({
               parentConversationId, parentProfileId: parent.profileId, targetProfileId: effectiveProfileId,
@@ -691,6 +682,7 @@ export class BtwRunner {
           throw new HelmxError('project_membership_changed', 'Project membership changed while opening /btw. Retry the question.', 409)
         }
         await this.deps.ctx.host.submitInputGuarded(btwId, submittedText, { origin: 'agent', whenBusy: 'reject', requestId: `btw:${runId}` }, { expectedOwnership: 'helmx' })
+        this.armRunTimer(sessionRecord)
         return { session: sessionRecord, run: runRecord }
       } catch (err: unknown) {
         await this.teardownSession(sessionRecord, {
@@ -769,67 +761,84 @@ export class BtwRunner {
     })
   }
 
-  async join(targetConversationId: number, input: BtwJoinInput = {}): Promise<BtwJoinOutput> {
+  private requireSession(targetId: number): ManagedBtwSession {
     if (this.stopping) throw new HelmxError('plugin_stopping', 'builtin:btw plugin is stopping', 409)
-    const { note: normalizedNote, selected: normalizedSelected } = validateJoinInput(input)
-    const session = this.findManagedByTarget(targetConversationId)
-    if (session === undefined) throw new HelmxError('btw_not_found', `No active /btw session found for conversation #${targetConversationId}`, 404, { conversationId: targetConversationId })
+    const session = this.findManagedByTarget(targetId)
+    if (!session) throw new HelmxError('btw_not_found', `No active /btw session found for conversation #${targetId}`, 404)
+    return session
+  }
 
+  private settledConversation(session: ManagedBtwSession): ConversationSummary {
+    const id = session.btwConversationId
+    if (this.managedByChild.get(id) !== session) throw new HelmxError('btw_not_found', `Side thread #${id} is no longer open`, 404)
+    const conv = this.deps.ctx.host.getConversation(id)
+    if (session.inFlightTurn || session.activeRun || isBusyStatus(conv.status)) {
+      throw new HelmxError('btw_in_flight', `Cannot join /btw conversation #${id} while it is running`, 409)
+    }
+    return conv
+  }
+
+  private async readTurns(session: ManagedBtwSession) {
+    const before = this.settledConversation(session)
+    // A single tool-heavy turn can span many pages. Retain only questions and assistant entries.
+    const entries: ConversationEntry[] = []
+    let cursor: string | undefined
+    do {
+      const page = await this.deps.ctx.host.getConversationDetail(before.id, { limit: 200, cursor })
+      const boundary = page.entries.findLastIndex(e => e.id === session.initialBaselineEntryId || e.kind === 'pi.reset')
+      entries.unshift(...page.entries.slice(boundary + 1).filter(e => e.kind === 'helmx.input' || e.kind === 'pi.assistant'))
+      if (boundary >= 0) break
+      cursor = page.nextCursor
+    } while (cursor)
+    const conv = this.settledConversation(session)
+    if (conv.lastEntryId !== before.lastEntryId || conv.completionSeq !== before.completionSeq) {
+      throw new HelmxError('btw_turns_changed', 'The side thread changed. Reopen the turn list.', 409)
+    }
+    const turns = extractBtwTurns(entries, session, text => this.deps.ctx.host.redact(text))
+    return { conv, turns }
+  }
+
+  async turns(targetConversationId: number): Promise<BtwTurnsOutput> {
+    const { conv, turns } = await this.readTurns(this.requireSession(targetConversationId))
+    return { btwConversationId: conv.id, turns }
+  }
+
+  async join(targetConversationId: number, input: BtwJoinInput = {}): Promise<BtwJoinOutput> {
+    const session = this.requireSession(targetConversationId)
+    const ids = input.turnIds
+    if (ids && (!ids.length || ids.length > BTW_MAX_JOIN_TURNS || new Set(ids).size !== ids.length)) {
+      throw new HelmxError('validation_error', `Select 1 to ${BTW_MAX_JOIN_TURNS} distinct turns.`, 400)
+    }
+    const note = input.note?.trim()
+    if (note && note.length > BTW_MAX_NOTE_CHARS) throw new HelmxError('validation_error', `Note exceeds ${BTW_MAX_NOTE_CHARS} characters.`, 400)
     return this.parentQueue.enqueue(session.parentConversationId, async () => {
-      if (this.stopping) throw new HelmxError('plugin_stopping', 'builtin:btw plugin is stopping', 409)
-      if (this.managedByChild.get(session.btwConversationId) !== session) {
-        throw new HelmxError('btw_not_found', `No active /btw session found for conversation #${targetConversationId}`, 404, { conversationId: targetConversationId })
+      const { conv, turns } = await this.readTurns(session)
+      const selected = ids ? turns.filter(turn => ids.includes(turn.id)) : turns.slice(-1)
+      if (ids && selected.length !== ids.length) {
+        throw new HelmxError('btw_turns_changed', 'A selected turn is unavailable. Reopen the turn list.', 409)
       }
-      const btwConv = getConversationOrUndefined(this.deps.ctx.host, session.btwConversationId)
-      if (btwConv === undefined) {
-        await this.teardownSession(session, { kind: 'detach' })
-        throw new HelmxError('btw_not_found', `Temporary /btw conversation #${session.btwConversationId} no longer exists`, 404, { btwConversationId: session.btwConversationId })
+      if (!selected.length) throw new HelmxError('btw_no_reply', 'No completed side-thread turn is available.', 409)
+      const report = {
+        fromProfileId: conv.profileId, btwConversationId: conv.id, turns: selected,
+        ...(note ? { note: this.deps.ctx.host.redact(note) } : {}),
       }
-      this.deps.ctx.host.getConversation(session.parentConversationId)
-      if (session.inFlightTurn || session.activeRun !== undefined || isBusyStatus(btwConv.status)) {
-        throw new HelmxError('btw_in_flight', `Cannot join /btw conversation #${session.btwConversationId} while it is ${btwConv.status === 'blocked' ? 'blocked' : 'working'}`, 409, { btwConversationId: session.btwConversationId, status: btwConv.status })
-      }
-
-      const redact = (text: string): string => this.deps.ctx.host.redact(text)
-      const latestReply = extractLatestSettledAssistantReply(await this.fetchTurnEntries(session.btwConversationId, session.initialBaselineEntryId), redact)
-      if (latestReply === '') {
-        throw new HelmxError('btw_no_reply', `No settled assistant reply available yet in /btw conversation #${session.btwConversationId}`, 409, { btwConversationId: session.btwConversationId })
-      }
-
-      const safeNote = normalizedNote !== undefined ? redact(normalizedNote) : undefined
-      const safeSelected = normalizedSelected?.map(redact)
-      const fromProfileId = btwConv.profileId || session.profileId
-      const bodyForDisplay = safeSelected !== undefined ? safeSelected.map((item) => `- ${item}`).join('\n') : latestReply
-      const boundedExcerpt = bodyForDisplay.length <= BTW_MAX_JOIN_PAYLOAD_CHARS ? bodyForDisplay : `${bodyForDisplay.slice(0, BTW_MAX_JOIN_PAYLOAD_CHARS - 1).trimEnd()}…`
-
-      const payload = formatBtwJoinPayload({
-        fromProfileId, btwConversationId: session.btwConversationId, question: session.question, body: latestReply,
-        ...(safeNote !== undefined ? { note: safeNote } : {}), ...(safeSelected !== undefined ? { selected: safeSelected } : {}),
-      })
-      const summary = summarizeBtwJoinPreview({
-        ...(safeNote !== undefined ? { note: safeNote } : {}), ...(safeSelected !== undefined ? { selected: safeSelected } : {}), body: latestReply,
-      })
-
-      const shouldDismiss = input.dismiss === true
       const requestId = `btw-join:${session.runId}:${randomUUID()}`
-      await this.deps.ctx.host.deliverAgentReport(session.parentConversationId, payload, {
+      await this.deps.ctx.host.deliverAgentReport(session.parentConversationId, formatBtwJoinPayload(report), {
         whenBusy: 'followUp', requestId,
         meta: {
-          renderer: BTW_JOIN_REPORT_RENDERER, fromProfileId, parentProfileId: session.parentProfileId,
-          btwConversationId: session.btwConversationId, question: session.question,
-          ...(safeNote !== undefined ? { note: safeNote } : {}),
-          ...(safeSelected !== undefined ? { selected: safeSelected, selectedCount: safeSelected.length } : {}),
-          excerpt: boundedExcerpt, summary, dismissed: shouldDismiss,
+          renderer: BTW_JOIN_REPORT_RENDERER, ...report, parentProfileId: session.parentProfileId,
+          summary: summarizeBtwJoinPreview(report),
         },
       })
 
-      if (shouldDismiss) await this.teardownSession(session, { kind: 'destroy', abortIfInFlight: true })
+      const current = getConversationOrUndefined(this.deps.ctx.host, conv.id)
+      const dismissed = input.dismiss === true && this.managedByChild.get(conv.id) === session && current !== undefined &&
+        !session.inFlightTurn && !isBusyStatus(current.status) && current.lastEntryId === conv.lastEntryId
+      if (dismissed) await this.teardownSession(session, { kind: 'destroy', abortIfInFlight: false })
       else this.touchSessionActivity(session)
-
       return {
-        joined: true, parentConversationId: session.parentConversationId, btwConversationId: session.btwConversationId,
-        fromProfileId, dismissed: shouldDismiss, requestId,
-        ...(safeSelected !== undefined ? { selectedCount: safeSelected.length } : {}),
+        joined: true, parentConversationId: session.parentConversationId, btwConversationId: conv.id,
+        fromProfileId: conv.profileId, dismissed, requestId, turnCount: selected.length,
       }
     })
   }
@@ -842,7 +851,7 @@ export class BtwRunner {
       void this.finalizeActiveRun(session, session.activeRun, outcome, error, assistantText).catch(() => undefined)
       return
     }
-    if (session.resumedTurnTimer !== undefined) { this.clearTimer(session.resumedTurnTimer); session.resumedTurnTimer = undefined }
+    this.setInterruption(session, outcome === 'aborted' ? 'aborted' : undefined)
     session.inFlightTurn = false
     this.releaseManageLock(session)
     this.touchSessionActivity(session)
@@ -861,13 +870,16 @@ export class BtwRunner {
     }
     if (isBusyStatus(conv.status)) {
       session.inFlightTurn = true
+      if (session.interruption) {
+        this.setInterruption(session, undefined)
+        this.touchSessionActivity(session)
+      }
       this.acquireManageLock(session)
       if (session.idleTimer !== undefined) { this.clearTimer(session.idleTimer); session.idleTimer = undefined }
       return
     }
     if (session.activeRun === undefined) {
       const wasInFlight = session.inFlightTurn
-      if (session.resumedTurnTimer !== undefined) { this.clearTimer(session.resumedTurnTimer); session.resumedTurnTimer = undefined }
       session.inFlightTurn = false
       this.releaseManageLock(session)
       if (wasInFlight) this.touchSessionActivity(session)
@@ -967,6 +979,9 @@ export class BtwRunner {
       if (this.managedByParent.has(record.parentConversationId) || this.managedByChild.has(record.btwConversationId)) continue
       const effectiveProfileId = record.profileId?.trim() || btwConv.profileId
       const parentProfileId = record.parentProfileId?.trim() || parentConv.profileId
+      const activeRun = inFlightTurn && record.timeout?.completionSeq === btwConv.completionSeq
+        ? createRun(record.runId, record.startedAt, record.timeout) : undefined
+      if (activeRun) activeRun.baselineEntryId = record.initialBaselineEntryId
       const session: ManagedBtwSession = {
         runId: record.runId, parentConversationId: record.parentConversationId, btwConversationId: record.btwConversationId,
         profileId: effectiveProfileId, parentProfileId, crossProfile: effectiveProfileId !== parentProfileId,
@@ -974,13 +989,13 @@ export class BtwRunner {
         effectiveModel: btwConv.model, prefixInherited: false, startedAt: record.startedAt,
         initialTempTitle: record.initialTempTitle,
         initialBaselineEntryId: record.initialBaselineEntryId || undefined,
-        lastActivityAt: record.lastActivityAt, idleTimer: undefined, resumedTurnTimer: undefined,
-        releaseManage: undefined, inFlightTurn, activeRun: undefined,
+        lastActivityAt: record.lastActivityAt, idleTimer: undefined, interruption: inFlightTurn ? undefined : record.interruption,
+        releaseManage: undefined, inFlightTurn, activeRun,
       }
       this.managedByParent.set(session.parentConversationId, session)
       this.managedByChild.set(session.btwConversationId, session)
       this.setBtwDocPointer(session)
-      if (inFlightTurn) { this.acquireManageLock(session); this.armResumedTurnTimer(session) }
+      if (inFlightTurn) { this.acquireManageLock(session); this.armRunTimer(session) }
       else this.armIdleTimer(session, Math.max(1_000, idleTtlMs - Math.max(0, now - session.lastActivityAt)))
     }
   }

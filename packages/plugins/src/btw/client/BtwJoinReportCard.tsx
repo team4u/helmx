@@ -16,13 +16,11 @@ export function BtwJoinReportCard(props: TimelineRendererProps): ReactNode {
   const conversations = useConversations()
   const view = useMemo(() => parseBtwJoinReportEntry(props.entry), [props.entry])
 
-  const canOpenSource = view.btwConversationId !== undefined && !view.dismissed && conversations.some((c) => c.id === view.btwConversationId)
+  const canOpenSource = view.btwConversationId !== undefined && conversations.some((c) => c.id === view.btwConversationId)
   const kvItems: Array<{ key: ReactNode; value: ReactNode }> = [
     ...(view.fromProfileId !== undefined ? [{ key: t(BTW_COPY.joinCardKvFrom), value: <span className="mono">{`@${view.fromProfileId}`}</span> }] : []),
     ...(view.btwConversationId !== undefined ? [{ key: t(BTW_COPY.joinCardKvSource), value: <span className="mono tabular-nums">{`#${view.btwConversationId}`}</span> }] : []),
-    ...(view.question !== undefined ? [{ key: t(BTW_COPY.joinCardKvQuestion), value: view.question }] : []),
   ]
-  const markdownBody = view.selected.length > 0 ? view.selected.map((item) => `- ${item}`).join('\n') : view.excerpt
 
   return (
     <div className="btw-join-card">
@@ -31,9 +29,9 @@ export function BtwJoinReportCard(props: TimelineRendererProps): ReactNode {
         icon="corner-down-left"
         stacked
         badges={view.fromProfileId !== undefined ? <Badge tone="accent" mono>{`@${view.fromProfileId}`}</Badge> : undefined}
-        secondary={view.question}
+        secondary={view.turns[0]?.question}
         summary={view.summary}
-        status={view.selected.length > 0 ? <Badge tone="neutral">{btwJoinSelectedCountLabel(view.selected.length, locale)}</Badge> : undefined}
+        status={view.turns.length > 0 ? <Badge tone="neutral">{btwJoinSelectedCountLabel(view.turns.length, locale)}</Badge> : undefined}
         statusLight={<StatusLight status="done" label={t(BTW_COPY.joinCardDelivered)} />}
         navigation={canOpenSource ? { label: t(BTW_COPY.joinCardOpenSource), onClick: () => ctx.openConversationInSplit(view.btwConversationId!) } : undefined}
       >
@@ -45,12 +43,12 @@ export function BtwJoinReportCard(props: TimelineRendererProps): ReactNode {
               <div className="text-sm break-word">{view.note}</div>
             </div>
           ) : null}
-          {markdownBody !== '' ? (
-            <div className="btw-join-content flex-col gap-1">
-              {view.selected.length > 0 ? <div className="trace-section-label">{t(BTW_COPY.joinCardSelectedLabel)}</div> : null}
-              <MarkdownView text={markdownBody} conversationId={props.conversationId ?? ctx.conversationId} className="btw-join-markdown min-w-0 break-word" />
+          {view.turns.map(turn => (
+            <div key={turn.id} className="btw-turn flex-col gap-1">
+              <strong className="text-sm break-word">{turn.question || t(BTW_COPY.joinNoText)}</strong>
+              <MarkdownView text={turn.answer} conversationId={props.conversationId ?? ctx.conversationId} className="btw-join-markdown min-w-0 break-word" />
             </div>
-          ) : null}
+          ))}
         </div>
       </TimelineDetailRow>
     </div>
