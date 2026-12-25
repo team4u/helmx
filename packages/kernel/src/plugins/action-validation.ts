@@ -16,6 +16,7 @@ import {
   type ConversationScope,
   type PluginActionSpec,
   type PluginActionVisibility,
+  type PluginPromptFields,
   type PluginToolTextBlock,
 } from '@helmx/protocol';
 import { assertConversationScope, assertValidId } from './shared.js';
@@ -79,7 +80,7 @@ export function validatedPromptFields(
   what: string,
   fields: { promptSnippet?: unknown; promptGuidelines?: unknown },
   code: 'invalid_tool_spec' | 'invalid_action_spec',
-): { promptSnippet?: string; promptGuidelines?: string[] } {
+): PluginPromptFields {
   if (fields.promptSnippet !== undefined && (typeof fields.promptSnippet !== 'string' || fields.promptSnippet.trim().length === 0)) {
     throw new HelmxError(code, `${what} promptSnippet must be a non-empty non-whitespace string`, 400);
   }
@@ -93,7 +94,15 @@ export function validatedPromptFields(
   };
 }
 
-export function cloneScope(scope: ConversationScope): ConversationScope {
+export function clonePromptAndScope({ promptSnippet, promptGuidelines, scope }: PluginPromptFields & { scope?: ConversationScope }) {
+  return {
+    ...(scope !== undefined ? { scope: cloneScope(scope) } : {}),
+    ...(promptSnippet !== undefined ? { promptSnippet } : {}),
+    ...(promptGuidelines !== undefined ? { promptGuidelines: [...promptGuidelines] } : {}),
+  };
+}
+
+function cloneScope(scope: ConversationScope): ConversationScope {
   return {
     ...(scope.conversationIds !== undefined ? { conversationIds: [...scope.conversationIds] } : {}),
     ...(scope.tags !== undefined ? { tags: [...scope.tags] } : {}),
@@ -161,7 +170,7 @@ export function validateActionVisibilityAndMeta<TIn, TOut>(
   pluginId: string,
   spec: RegistrableActionSpec<TIn, TOut>,
   exposeAsToolEnabled: boolean,
-): { visibility: PluginActionVisibility; prompt: { promptSnippet?: string; promptGuidelines?: string[] } } {
+): { visibility: PluginActionVisibility; prompt: PluginPromptFields } {
   const prefix = `Plugin ${pluginId} action ${spec.id}`;
   assertConversationScope(pluginId, prefix, spec.scope);
   const visibility: PluginActionVisibility = spec.visibility !== undefined ? parseActionShape(VISIBILITY_VALIDATOR, spec.visibility, `${prefix} visibility`) : 'public';

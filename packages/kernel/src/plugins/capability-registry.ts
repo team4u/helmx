@@ -10,6 +10,7 @@ import {
   type MaybePromise,
   type PluginActionContext,
   type PluginActionVisibility,
+  type PluginManifestTool,
   type PluginRouteContext,
   type PluginRouteMethod,
   type PluginRouteSpec,
@@ -22,7 +23,7 @@ import {
   PROVIDER_SAFE_TOOL_NAME,
   assertNoCoreCliConflict,
   cliPathsConflict,
-  cloneScope,
+  clonePromptAndScope,
   resolveActionCliCommand,
   validatedPromptFields,
   type SiblingActionView,
@@ -49,21 +50,10 @@ export {
   type RegistrableActionSpec,
 } from './capability-registry/action-registry.js';
 
-export interface CapabilityDescriptor {
-  name: string;
-  description: string;
-  inputSchema: JsonSchema;
-  structuredOutputSchema?: JsonSchema;
-  presentationMetaSchema?: JsonSchema;
+export interface CapabilityDescriptor extends PluginManifestTool {
   projectPresentationMeta?: (input: unknown, output: unknown) => Record<string, unknown> | undefined;
   formatOutput?: (input: unknown, output: unknown) => string | PluginToolTextBlock[];
-  replay?: 'safe' | 'unsafe';
-  scope?: ConversationScope;
-  promptSnippet?: string;
-  promptGuidelines?: string[];
   sourcePluginId: string;
-  sourceKind: 'action' | 'tool';
-  qualifiedId?: string;
 }
 
 export interface CapabilitySchemas {
@@ -106,9 +96,7 @@ function toolDescriptor(pluginId: string, { spec }: ToolEntry): CapabilityDescri
   return {
     name: spec.name, description: spec.description, inputSchema: spec.inputSchema,
     ...pickDefinedFields(spec, 'structuredOutputSchema', 'presentationMetaSchema', 'replay'),
-    ...(spec.scope !== undefined ? { scope: cloneScope(spec.scope) } : {}),
-    ...(spec.promptSnippet !== undefined ? { promptSnippet: spec.promptSnippet } : {}),
-    ...(spec.promptGuidelines !== undefined ? { promptGuidelines: [...spec.promptGuidelines] } : {}),
+    ...clonePromptAndScope(spec),
     sourcePluginId: pluginId, sourceKind: 'tool',
   };
 }
@@ -125,9 +113,7 @@ function actionDescriptor(pluginId: string, action: ActionEntry): CapabilityDesc
       ? { formatOutput: action.formatOutput as (input: unknown, output: unknown) => string | PluginToolTextBlock[] }
       : {}),
     ...(action.toolReplay !== undefined ? { replay: action.toolReplay } : {}),
-    ...(action.scope !== undefined ? { scope: cloneScope(action.scope) } : {}),
-    ...(action.promptSnippet !== undefined ? { promptSnippet: action.promptSnippet } : {}),
-    ...(action.promptGuidelines !== undefined ? { promptGuidelines: [...action.promptGuidelines] } : {}),
+    ...clonePromptAndScope(action),
     sourcePluginId: pluginId, sourceKind: 'action', qualifiedId: `${pluginId}.${action.id}`,
   };
 }
@@ -135,17 +121,13 @@ function actionDescriptor(pluginId: string, action: ActionEntry): CapabilityDesc
 export function descriptorSchemas(
   descriptor: Pick<CapabilityDescriptor, 'structuredOutputSchema' | 'presentationMetaSchema'>,
 ): CapabilitySchemas {
-  return {
-    ...(descriptor.structuredOutputSchema !== undefined ? { structuredOutputSchema: descriptor.structuredOutputSchema } : {}),
-    ...(descriptor.presentationMetaSchema !== undefined ? { presentationMetaSchema: descriptor.presentationMetaSchema } : {}),
-  };
+  return pickDefinedFields(descriptor, 'structuredOutputSchema', 'presentationMetaSchema');
 }
 
 function cloneDescriptorList(list: ReadonlyArray<CapabilityDescriptor>): CapabilityDescriptor[] {
   return list.map((d) => ({
     ...d,
-    ...(d.scope !== undefined ? { scope: cloneScope(d.scope) } : {}),
-    ...(d.promptGuidelines !== undefined ? { promptGuidelines: [...d.promptGuidelines] } : {}),
+    ...clonePromptAndScope(d),
   }));
 }
 

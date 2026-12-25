@@ -4,10 +4,7 @@ import {
   HelmxError,
   stripBuiltinNamespace,
   type ActionManifest,
-  type ConversationScope,
-  type JsonSchema,
   type PluginActionContext,
-  type PluginActionSpec,
   type PluginActionVisibility,
   type PluginToolTextBlock,
 } from '@helmx/protocol';
@@ -15,7 +12,7 @@ import { assertSchemaCompilable } from '../schema.js';
 import { jsonClone } from '../shared.js';
 import {
   assertNoIntraPluginActionConflicts,
-  cloneScope,
+  clonePromptAndScope,
   parseExposeAsToolSpec,
   resolveActionCliCommand,
   validateActionBasics,
@@ -46,27 +43,14 @@ export interface ActionDelegate {
   readonly actionId: string;
 }
 
-export interface ActionEntry {
-  pluginId: string;
-  id: string;
-  description: string;
-  inputSchema: JsonSchema;
-  outputSchema: JsonSchema;
+export interface ActionEntry extends Omit<ActionManifest, 'toolName'> {
   visibility: PluginActionVisibility;
-  cli?: PluginActionSpec<unknown, unknown>['cli'];
   exposeAsTool: boolean;
   toolDescription?: string;
   toolReplay?: 'safe' | 'unsafe';
   formatOutput?: (input: never, output: never) => string | PluginToolTextBlock[];
-  presentationMetaSchema?: JsonSchema;
   projectPresentationMeta?: (input: never, output: never) => Record<string, unknown> | undefined;
-  exposeToPrompt?: boolean;
-  idempotent?: boolean;
-  readOnly?: boolean;
-  promptSnippet?: string;
-  promptGuidelines?: string[];
   toolAlias: string;
-  scope?: ConversationScope;
   handler?: (input: never, context: PluginActionContext) => unknown;
   delegate?: ActionDelegate;
 }
@@ -133,16 +117,10 @@ export class ActionRegistry extends PluginEntryRegistry<ActionEntry> {
       visibility, cli: spec.cli !== undefined ? jsonClone(spec.cli) : undefined,
       exposeAsTool: tool.enabled, toolAlias: toolName,
       ...pickDefinedFields(tool, 'toolDescription', 'toolReplay', 'formatOutput'),
-      ...(spec.presentationMetaSchema !== undefined ? { presentationMetaSchema: spec.presentationMetaSchema } : {}),
-      ...(spec.projectPresentationMeta !== undefined
-        ? { projectPresentationMeta: spec.projectPresentationMeta as (input: never, output: never) => Record<string, unknown> | undefined }
-        : {}),
-      ...pickDefinedFields(spec, 'exposeToPrompt', 'idempotent', 'readOnly'),
-      ...(prompt.promptSnippet !== undefined ? { promptSnippet: prompt.promptSnippet } : {}),
-      ...(prompt.promptGuidelines !== undefined ? { promptGuidelines: prompt.promptGuidelines } : {}),
-      ...(spec.scope !== undefined ? { scope: spec.scope } : {}),
+      ...pickDefinedFields(spec, 'presentationMetaSchema', 'projectPresentationMeta', 'exposeToPrompt', 'idempotent', 'readOnly', 'scope'),
+      ...prompt,
       ...(spec.handler !== undefined
-        ? { handler: spec.handler as (input: never, context: PluginActionContext) => unknown }
+        ? { handler: spec.handler }
         : { delegate: delegate as ActionDelegate }),
     });
   }
@@ -168,11 +146,8 @@ export class ActionRegistry extends PluginEntryRegistry<ActionEntry> {
           inputSchema: e.inputSchema, outputSchema: e.outputSchema,
           visibility: e.visibility, exposeAsTool: e.exposeAsTool,
           ...(e.exposeAsTool ? { toolName: e.toolAlias } : {}),
-          ...(e.presentationMetaSchema !== undefined ? { presentationMetaSchema: e.presentationMetaSchema } : {}),
-          ...(e.exposeToPrompt !== undefined ? { exposeToPrompt: e.exposeToPrompt } : {}),
-          ...(e.scope !== undefined ? { scope: cloneScope(e.scope) } : {}),
-          ...pickDefinedFields(e, 'idempotent', 'readOnly', 'promptSnippet'),
-          ...(e.promptGuidelines !== undefined ? { promptGuidelines: [...e.promptGuidelines] } : {}),
+          ...pickDefinedFields(e, 'presentationMetaSchema', 'exposeToPrompt', 'idempotent', 'readOnly'),
+          ...clonePromptAndScope(e),
         };
         if (e.cli) m.cli = e.cli;
         out.push(m);

@@ -1,14 +1,7 @@
 /** Cross-end serializable plugin DTOs and constants (browser-safe). */
 import type { WhenBusy } from './conversation.js'
-import type { LocalizedText } from './locale.js'
 import type { AgentNamespacedMeta } from './meta.js'
-import type {
-  HookName,
-  JsonSchema,
-  PluginDiagnosticError,
-  PluginHumanChannelInfo,
-  PluginStatus,
-} from './plugin-contract-types.js'
+import type { JsonSchema } from './plugin-contract-types.js'
 import type { PluginManifestProjection } from './plugin-manifest.js'
 
 export * from './plugin-contract-types.js'
@@ -91,18 +84,9 @@ export interface GuardedMutationExpectation {
   rejectIfPendingAsk?: boolean
 }
 
-export interface PluginSummary {
-  id: string
-  name: LocalizedText
-  description?: LocalizedText
-  icon?: string
-  version?: string
-  dependencies?: string[]
-  humanChannel?: PluginHumanChannelInfo
-  enabled: boolean
-  status?: PluginStatus
-  error?: PluginDiagnosticError
-  hooks: HookName[]
+export interface PluginSummary extends Pick<PluginManifestProjection,
+  'id' | 'name' | 'description' | 'icon' | 'version' | 'humanChannel' | 'enabled' | 'error' | 'hooks'
+>, Partial<Pick<PluginManifestProjection, 'dependencies' | 'status'>> {
   actions: string[]
   tools: string[]
   managed?: PluginManagedMeta

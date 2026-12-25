@@ -79,6 +79,8 @@ export interface ActionManifest extends PluginPromptFields {
   presentationMetaSchema?: JsonSchema
   exposeToPrompt?: boolean
   idempotent?: boolean
+  /** Declares the handler has no persistent side effects (no doc/kv/sessionDoc writes, no events, no conversation mutation, no external write API).
+   * Requires `idempotent: true`. Consumed by the server-side `intent: 'query'` gate, which refuses to run non-`readOnly` actions. */
   readOnly?: boolean
   cli?: PluginActionCliSpec
   scope?: ConversationScope

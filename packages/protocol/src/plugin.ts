@@ -26,7 +26,6 @@ import type {
   ConversationListFilter,
   ConversationOwnership,
   ConversationPatch,
-  ConversationScope,
   ConversationSubmissionInfo,
   ConversationSummary,
   InputOrigin,
@@ -61,18 +60,16 @@ import type {
   HookName,
   JsonSchema,
   MaybePromise,
-  PluginActionCliSpec,
-  PluginActionVisibility,
   PluginDocOptions,
   PluginDoctorReport,
   PluginHumanChannelInfo,
   PluginInUseItem,
   PluginPackageRecord,
-  PluginPromptFields,
   PluginRouteMethod,
   PluginSummary,
   PluginToolTextBlock,
 } from './plugin-dto.js'
+import type { PluginManifestTool } from './plugin-manifest.js'
 import type { HelmxHostReadOnlyGitHistoryApi, ScopedFsTarget, ScopedNodeFs, TargetPathRef } from './scoped-fs.js'
 import type { KitSyncScope } from './skill-kits.js'
 import type { ClientComponentRef, PluginUiContribution, PluginUiRegistry } from './ui.js'
@@ -169,22 +166,9 @@ export interface PluginActionToolSpec<TIn = unknown, TOut = unknown> {
   formatOutput?(input: TIn, output: TOut): string | PluginToolTextBlock[]
 }
 
-export interface PluginActionSpec<TIn, TOut> extends PluginPromptFields {
-  id: string
-  description: string
-  inputSchema: JsonSchema
-  outputSchema: JsonSchema
-  visibility?: PluginActionVisibility
-  cli?: PluginActionCliSpec
+export interface PluginActionSpec<TIn, TOut> extends Omit<ActionManifest, 'pluginId' | 'toolName' | 'exposeAsTool'> {
   exposeAsTool?: boolean | PluginActionToolSpec<NoInfer<TIn>, NoInfer<TOut>>
-  presentationMetaSchema?: JsonSchema
   projectPresentationMeta?(input: NoInfer<TIn>, output: NoInfer<TOut>): Record<string, unknown> | undefined
-  exposeToPrompt?: boolean
-  idempotent?: boolean
-  /** Declares the handler has no persistent side effects (no doc/kv/sessionDoc writes, no events, no conversation mutation, no external write API).
-   * Requires `idempotent: true`. Consumed by the server-side `intent: 'query'` gate, which refuses to run non-`readOnly` actions. */
-  readOnly?: boolean
-  scope?: ConversationScope
   handler(input: TIn, context: PluginActionContext): MaybePromise<TOut>
 }
 
@@ -202,14 +186,7 @@ export interface PluginToolContext {
   onUpdate?(partial: { output: string | Array<{ type: 'text'; text: string }>; isError?: boolean }): void
 }
 
-export interface PluginToolSpec<TIn = Record<string, unknown>> extends PluginPromptFields {
-  name: string
-  description: string
-  inputSchema: JsonSchema
-  structuredOutputSchema?: JsonSchema
-  presentationMetaSchema?: JsonSchema
-  scope?: ConversationScope
-  replay?: 'safe' | 'unsafe'
+export interface PluginToolSpec<TIn = Record<string, unknown>> extends Omit<PluginManifestTool, 'sourceKind' | 'qualifiedId'> {
   execute(input: TIn, context: PluginToolContext): MaybePromise<unknown>
 }
 
