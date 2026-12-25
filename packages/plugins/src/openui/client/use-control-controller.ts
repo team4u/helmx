@@ -6,7 +6,7 @@
 import { useRef, useState } from 'react'
 import type { SpecRenderContext } from './primitive-context.ts'
 import { isSafeStateKey } from './primitive-context.ts'
-import { jrCopy } from './copy.ts'
+import { cardCopy } from './copy.ts'
 import type { EvalScope } from './primitive-context.ts'
 
 export interface ControlController<T> {
@@ -77,7 +77,7 @@ export function useControlController<T>(options: Options<T>): ControlController<
 
   function commit(next: T, action: unknown, buildScope: (value: T) => EvalScope) {
     if (readOnly) {
-      ctx.notify?.(jrCopy('previewReadonly', ctx.locale), 'info')
+      ctx.notify?.(cardCopy('previewReadonly', ctx.locale), 'info')
       return
     }
     if (pending) return

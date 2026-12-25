@@ -42,7 +42,7 @@ $status = "all"
 controls = Stack([Button("done", @Set($status, "done")), Button("all", @Reset($status))])
 tasks = [{title:"a",status:"done"},{title:"b",status:"open"}]
 visible = $status == "all" ? tasks : @Filter(tasks, "status", "==", $status)
-list = Stack(@Each(visible, "row", Button(row.title, @Call("plugin:run", {id: row.title, value: @Event("row.id")}))))`
+list = Stack(@Each(visible, "row", Button(row.title, @Call("plugin.run", {id: row.title, value: @Event("row.id")}))))`
   const result = accept(code)
   assert.equal(result.program, code)
   assert.equal(result.nodes, 8)
@@ -142,8 +142,14 @@ test('state reads and action targets must be declared even in unreachable expres
   accept('root = Stack([Button("Reset",@Reset($x))])\n$x = "default"')
 })
 
+test('calls require a complete pluginId.actionId even without a live catalog', () => {
+  for (const id of ['core:nodes:list', 'core:nodes.', '.list', 'core:nodes.list.extra', 'core:nodes.list ', 'core:nodes.list:more']) {
+    denyBeforeParser(`root = Stack([Button("Go", @Call("${id}", {}))])`, 'invalid_action')
+  }
+})
+
 test('event placeholders survive only as direct action parameters and nested data leaves', () => {
-  const program = (input: string) => `root = Stack([Button("OK",@Call("test:go",${input}))])\nevent = @Event("value")`
+  const program = (input: string) => `root = Stack([Button("OK",@Call("test.go",${input}))])\nevent = @Event("value")`
   accept(program('event'))
   accept(program('{items:[{value:event}]}'))
   for (const expr of ['"prefix" + event', 'event.name', 'event[0]', 'event ? 1 : 2', 'false ? event : 1',
@@ -151,5 +157,5 @@ test('event placeholders survive only as direct action parameters and nested dat
     denyBeforeParser(program(`{x:${expr}}`), 'invalid_event')
   }
   denyBeforeParser('root = Text(@Event("value"))', 'invalid_event')
-  denyBeforeParser('root = Button("OK", @Call("test:go", args))\nargs = other\nother = null', 'invalid_input')
+  denyBeforeParser('root = Button("OK", @Call("test.go", args))\nargs = other\nother = null', 'invalid_input')
 })

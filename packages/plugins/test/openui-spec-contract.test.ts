@@ -28,14 +28,14 @@ test('invalid input is diagnosed before controls are made available', () => {
   for (const child of [
     'Button("Click", @Open("javascript:alert(1)"))',
     'Button("Click", @Call("no-scope", {}))',
-    'Button("Click", @Refresh("test:jobs:list", {}, "result"))',
+    'Button("Click", @Refresh("test:jobs.list", {}, "result"))',
     'Button("Click", @Send("message", null))',
     'Button("Click", @Send("message", $missing))',
     'Button("Click", @Send("message", ""))',
     'Switch("Option",true)',
-    'TextInput("Password", $result, @Call("test:jobs:go", {}), {secret:true})',
+    'TextInput("Password", $result, @Call("test:jobs.go", {}), {secret:true})',
     'TextInput("Password",null,@Send(@Event("value")),{secret:true})',
-    'TextInput("Password",null,@Call("test:jobs:go", {}, "result"),{secret:true})',
+    'TextInput("Password",null,@Call("test:jobs.go", {}, "result"),{secret:true})',
     'SchemaForm({type:"object",properties:{pass:{type:"string",format:"password"}}},@Send("no"))',
     'Table([],[],{onSelectionChange:@Send("unsafe")})',
     'Grid([], 9)',
@@ -63,13 +63,13 @@ rows = Column(@Each(@Filter(items, "state", "==", $state), "task", Text(task.tit
 })
 
 const catalog: ActionCatalog = {
-  knownActions: new Set(['test:read', 'test:write', 'test:internal']),
-  forbiddenActions: new Set(['test:internal']),
+  knownActions: new Set(['test.read', 'test.write', 'test.internal']),
+  forbiddenActions: new Set(['test.internal']),
   actionReadOnly: new Map([
-    ['test:read', true],
-    ['test:write', false],
+    ['test.read', true],
+    ['test.write', false],
   ]),
-  secretFields: new Map([['test:write', new Set(['token'])]]),
+  secretFields: new Map([['test.write', new Set(['token'])]]),
 }
 
 test('inactive branches and orphan declarations cannot hide action or binding violations', () => {
@@ -79,25 +79,25 @@ $name = ""
 $result = {}
 hidden = ${child}`
   for (const [child, diagnostic] of [
-    ['Button("x", @Call("test:unknown", {}))', /Unknown action/],
-    ['Button("x", @Call("test:internal", {}))', /Internal action/],
-    ['Button("x", @Call("test:write", {}, "name"))', /cannot be an input/],
-    ['Button("x", @Call("test:write", {}, "missing"))', /Undeclared binding/],
+    ['Button("x", @Call("test.unknown", {}))', /Unknown action/],
+    ['Button("x", @Call("test.internal", {}))', /Internal action/],
+    ['Button("x", @Call("test.write", {}, "name"))', /cannot be an input/],
+    ['Button("x", @Call("test.write", {}, "missing"))', /Undeclared binding/],
     ['Button("x", @Set($missing, 1))', /Undeclared binding/],
-    ['Button("x", @Refresh("test:read", {}, "result"))', /root Card/],
+    ['Button("x", @Refresh("test.read", {}, "result"))', /root Card/],
     ['SchemaForm({}, @Send("go"), {bind:"missing"})', /Undeclared binding/],
-    ['SchemaForm({}, @Call("test:write", {}, "result"), {bind:"result"})', /cannot be an input/],
+    ['SchemaForm({}, @Call("test.write", {}, "result"), {bind:"result"})', /cannot be an input/],
     ['Switch("x", $missing)', /Undeclared binding/],
   ] as const) {
     const result = inspectProgram(hidden(child), false, catalog)
     assert.ok(!result.ok, child)
     assert.match(result.issues[0]!.message, diagnostic, child)
   }
-  const refresh = `root = Card([], "Refresh", true ? @Refresh("test:read", {}, "result") : other)
+  const refresh = `root = Card([], "Refresh", true ? @Refresh("test.read", {}, "result") : other)
 $result = []
-other = @Refresh("test:write", {}, "result")`
+other = @Refresh("test.write", {}, "result")`
   assert.match(inspectProgram(refresh, false, catalog).issues[0]!.message, /read-only/)
-  assert.match(inspectProgram('root = Card([])\nunused = @Call("test:unknown", {})', false, catalog).issues[0]!.message, /Unknown action/)
+  assert.match(inspectProgram('root = Card([])\nunused = @Call("test.unknown", {})', false, catalog).issues[0]!.message, /Unknown action/)
 })
 
 test('binding discovery includes inactive controls and aliases but never pins submitted forms', () => {
@@ -124,11 +124,11 @@ $y = "b"`
   assert.ok(ready, JSON.stringify(issues))
   assert.deepEqual(ready.bindKeys, new Set(['x', 'y']))
   assert.throws(() => ready.write('value', 'synthetic'), /undeclared/)
-  assert.ok(!inspectProgram(`${code}\nother = @Call("test:write", {}, "y")`).ok)
+  assert.ok(!inspectProgram(`${code}\nother = @Call("test.write", {}, "y")`).ok)
 })
 
 test('secret mode and its receiving action are fixed before an inactive input is shown', () => {
-  const action = '@Call("test:write", {token:@Event("value")})'
+  const action = '@Call("test.write", {token:@Event("value")})'
   const source = (
     options: string,
     submit = action,
@@ -147,11 +147,11 @@ $out = ""`
     source(fixed, `$flag ? ${action} : @Send("no")`),
     source(fixed, action, '"default"'),
     source(fixed, action, '$out'),
-    source(fixed, '@Call("test:write", {token:@Event("value")}, "out")'),
+    source(fixed, '@Call("test.write", {token:@Event("value")}, "out")'),
     source(fixed, '@Send(@Event("value"))'),
-    source(fixed, '@Call("test:write", {name:@Event("value")})'),
-    source(fixed, '@Call("test:read", {token:@Event("value")})'),
-    source(fixed, '@Call("test:write", {})'),
+    source(fixed, '@Call("test.write", {name:@Event("value")})'),
+    source(fixed, '@Call("test.read", {token:@Event("value")})'),
+    source(fixed, '@Call("test.write", {})'),
     source('{secret:true,inputType:$out}'),
     source('{secret:true,disabled:$flag}'),
   ]) {
@@ -163,7 +163,7 @@ $out = ""`
 test('object defaults, deferred Set, Reset, action results and form writes all retain value and sibling fields', () => {
   const { ready, issues } = prepareProgram(`root = Card([Text($data.name), Text($data.value), submit, update, reset, form])
 $data = {value:1,name:"initial"}
-submit = Button("Submit", @Call("test:write", {data:$data}))
+submit = Button("Submit", @Call("test.write", {data:$data}))
 update = Button("Update", @Set($data, {value:$data.value + 1, name:"set"}))
 reset = Button("Reset", @Reset($data))
 form = SchemaForm({type:"object",properties:{}}, @Send("ok"), {bind:"data",initialValues:$data})`)

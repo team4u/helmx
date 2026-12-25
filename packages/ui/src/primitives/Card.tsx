@@ -10,6 +10,20 @@ export type CardTone = 'default' | 'warn' | 'danger'
 export type CardGridMinWidth = 'sm' | 'md' | 'lg'
 export type CardGridGap = 'sm' | 'md' | 'lg'
 
+export interface CardSurfaceProps extends React.ComponentPropsWithoutRef<'div'> {
+  actions?: React.ReactNode
+}
+
+/** Keep untitled content full-width. Touch tools follow it, pointer tools appear on hover or focus. */
+export function CardSurface({ actions, children, className, ...rest }: CardSurfaceProps) {
+  return (
+    <div {...rest} className={joinClass('helmx-card-surface', className)}>
+      {children}
+      {hasRenderable(actions) && <div className="helmx-card-surface-actions">{actions}</div>}
+    </div>
+  )
+}
+
 export interface CardProps extends Omit<React.ComponentPropsWithoutRef<'section'>, 'title'> {
   variant?: CardVariant
   tone?: CardTone

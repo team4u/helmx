@@ -112,7 +112,7 @@ export const readLimit = (props: ChartProps, key: string, fallback: number, max:
 
 export function ChartDiagnostics({ messages }: { locale: Locale; messages: string[] }): ReactNode | null {
   if (messages.length === 0) return null
-  return <div className="jr-chart-diagnostic">{messages.map((m, i) => <span key={i}>{m}</span>)}</div>
+  return <div className="openui-chart-diagnostic">{messages.map((m, i) => <span key={i}>{m}</span>)}</div>
 }
 
 /* ------------------------------------------------------------------ selection dispatch */
@@ -163,33 +163,33 @@ export function ChartLegend({ items, locale, onToggle, label, vertical }: {
 }): ReactNode | null {
   if (items.length === 0) return null
   const hiddenCount = items.filter((i) => i.hidden).length
-  const listClass = ['jr-chart-legend', vertical ? 'jr-chart-legend--vertical' : ''].filter(Boolean).join(' ')
+  const listClass = ['openui-chart-legend', vertical ? 'openui-chart-legend--vertical' : ''].filter(Boolean).join(' ')
   if (onToggle === undefined) {
     return (
       <ul className={listClass} aria-label={label}>
         {items.map((item) => (
-          <li key={item.key} className={item.hidden ? 'jr-chart-legend-item jr-chart-legend-item--hidden' : 'jr-chart-legend-item'} aria-hidden={item.hidden || undefined}>
-            <span className="jr-chart-swatch" style={{ background: item.color }} aria-hidden="true" />
-            <span className="jr-chart-legend-label">{item.label}</span>
-            {item.value !== undefined && <span className="jr-chart-legend-value tabular-nums">{item.value}</span>}
+          <li key={item.key} className={item.hidden ? 'openui-chart-legend-item openui-chart-legend-item--hidden' : 'openui-chart-legend-item'} aria-hidden={item.hidden || undefined}>
+            <span className="openui-chart-swatch" style={{ background: item.color }} aria-hidden="true" />
+            <span className="openui-chart-legend-label">{item.label}</span>
+            {item.value !== undefined && <span className="openui-chart-legend-value tabular-nums">{item.value}</span>}
           </li>
         ))}
       </ul>
     )
   }
   return (
-    <div role="group" aria-label={label ?? chartText(locale, 'legendToggle')} className={`${listClass} jr-chart-legend--toggle`}>
+    <div role="group" aria-label={label ?? chartText(locale, 'legendToggle')} className={`${listClass} openui-chart-legend--toggle`}>
       {items.map((item) => (
         <Tooltip key={item.key} content={item.hidden ? chartText(locale, 'seriesHidden', { label: item.label }) : item.value} disabled={!item.value && !item.hidden}>
           <button
             type="button"
-            className={item.hidden ? 'jr-chart-legend-btn jr-chart-legend-btn--hidden' : 'jr-chart-legend-btn'}
+            className={item.hidden ? 'openui-chart-legend-btn openui-chart-legend-btn--hidden' : 'openui-chart-legend-btn'}
             aria-pressed={!item.hidden}
             onClick={() => onToggle(item.key)}
           >
-            <span className="jr-chart-swatch" style={{ background: item.color, opacity: item.hidden ? 0.35 : 1 }} aria-hidden="true" />
-            <span className="jr-chart-legend-label">{item.label}</span>
-            {item.value !== undefined && <span className="jr-chart-legend-value tabular-nums">{item.value}</span>}
+            <span className="openui-chart-swatch" style={{ background: item.color, opacity: item.hidden ? 0.35 : 1 }} aria-hidden="true" />
+            <span className="openui-chart-legend-label">{item.label}</span>
+            {item.value !== undefined && <span className="openui-chart-legend-value tabular-nums">{item.value}</span>}
           </button>
         </Tooltip>
       ))}
@@ -210,13 +210,13 @@ export function useChartItemKeys(count: number, onSelect: (index: number) => voi
   const containerRef = useRef<HTMLDivElement | null>(null)
   // Keep the roving index in sync with pointer focus so arrow keys continue from the item the user clicked.
   const onFocus = (e: React.FocusEvent<HTMLDivElement>) => {
-    const idx = (e.target as HTMLElement).dataset['jrIndex']
+    const idx = (e.target as HTMLElement).dataset['openuiIndex']
     if (idx !== undefined && Number(idx) !== active) setFocused(Number(idx))
   }
   const focusIndex = (next: number) => {
     const clamped = Math.max(0, Math.min(count - 1, next))
     setFocused(clamped)
-    const el = containerRef.current?.querySelector<HTMLElement>(`[data-jr-index="${clamped}"]`)
+    const el = containerRef.current?.querySelector<HTMLElement>(`[data-openui-index="${clamped}"]`)
     el?.focus()
   }
   const onKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
@@ -226,7 +226,7 @@ export function useChartItemKeys(count: number, onSelect: (index: number) => voi
       case 'ArrowLeft': case 'ArrowUp': e.preventDefault(); focusIndex(Math.max(0, active - 1)); break
       case 'Home': e.preventDefault(); focusIndex(0); break
       case 'End': e.preventDefault(); focusIndex(count - 1); break
-      case 'Enter': case ' ': if (e.target === e.currentTarget || (e.target as HTMLElement).dataset['jrIndex'] !== undefined) { e.preventDefault(); onSelect(active) } break
+      case 'Enter': case ' ': if (e.target === e.currentTarget || (e.target as HTMLElement).dataset['openuiIndex'] !== undefined) { e.preventDefault(); onSelect(active) } break
       default: break
     }
   }
@@ -250,19 +250,19 @@ export function ChartHoverTip({ point, width, height, followY = false }: {
     : '6px'
   return (
     <div
-      className={flipLeft ? 'jr-chart-tip jr-chart-tip--left' : 'jr-chart-tip jr-chart-tip--right'}
+      className={flipLeft ? 'openui-chart-tip openui-chart-tip--left' : 'openui-chart-tip openui-chart-tip--right'}
       role="status"
       style={{
         left: `calc(${leftPct.toFixed(2)}% ${flipLeft ? '-' : '+'} 10px)`,
         top: topStyle,
       }}
     >
-      <span className="jr-chart-tip-title">{point.title}</span>
+      <span className="openui-chart-tip-title">{point.title}</span>
       {point.lines.map((l, i) => (
-        <span key={i} className="jr-chart-tip-line">
-          {l.color && <span className="jr-chart-swatch" style={{ background: l.color }} aria-hidden="true" />}
-          <span className="jr-chart-tip-label">{l.label}</span>
-          <span className="jr-chart-tip-value tabular-nums">{l.value}</span>
+        <span key={i} className="openui-chart-tip-line">
+          {l.color && <span className="openui-chart-swatch" style={{ background: l.color }} aria-hidden="true" />}
+          <span className="openui-chart-tip-label">{l.label}</span>
+          <span className="openui-chart-tip-value tabular-nums">{l.value}</span>
         </span>
       ))}
     </div>
@@ -272,15 +272,15 @@ export function ChartHoverTip({ point, width, height, followY = false }: {
 /* ------------------------------------------------------------------ empty + frame */
 
 export function ChartEmpty({ locale, message }: { locale: Locale; message?: string }): ReactNode {
-  return <div className="jr-chart-empty">{message ?? chartText(locale, 'noData')}</div>
+  return <div className="openui-chart-empty">{message ?? chartText(locale, 'noData')}</div>
 }
 
 export function ChartFrame({ title, ariaLabel, children, footer, className }: {
   title?: string; ariaLabel: string; children: ReactNode; footer?: ReactNode; className?: string
 }): ReactNode {
   return (
-    <section className={['jr-chart', className].filter(Boolean).join(' ')} aria-label={ariaLabel}>
-      {title && <div className="jr-chart-title">{title}</div>}
+    <section className={['openui-chart', className].filter(Boolean).join(' ')} aria-label={ariaLabel}>
+      {title && <div className="openui-chart-title">{title}</div>}
       {children}
       {footer}
     </section>
@@ -291,7 +291,7 @@ export function ChartFrame({ title, ariaLabel, children, footer, className }: {
 
 export function ChartDataTable({ headers, rows, caption }: { headers: string[]; rows: string[][]; caption: string }): ReactNode {
   return (
-    <table className="sr-only jr-chart-data-table">
+    <table className="sr-only openui-chart-data-table">
       <caption>{caption}</caption>
       <thead><tr>{headers.map((h, i) => <th key={i} scope="col">{h}</th>)}</tr></thead>
       <tbody>{rows.map((r, i) => <tr key={i}>{r.map((c, j) => <td key={j}>{c}</td>)}</tr>)}</tbody>

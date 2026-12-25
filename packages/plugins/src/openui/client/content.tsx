@@ -15,6 +15,7 @@ type ContentNode = { [K in keyof Schemas]: { name: K; props: Props<K> } }[keyof 
 export interface ContentProps {
   name: keyof Schemas
   props: Record<string, unknown>
+  headerActions?: ReactNode
   render: (children: unknown) => ReactNode
   readOnly: boolean
   setValue: (value: unknown) => void
@@ -23,7 +24,7 @@ export interface ContentProps {
 function ContentIcon({ name, tone = 'neutral' }: Props<'Icon'>) {
   const icon = contentSchemas.Icon.shape.name.parse(name)
   return (
-    <span aria-hidden="true" className="oui-icon" data-tone={tone}>
+    <span aria-hidden="true" className="openui-icon" data-tone={tone}>
       {icon === 'map'
         ? <MapIcon size={18} strokeWidth={1.75} />
         : <HelmxIcon name={icon satisfies HelmxIconName} size={18} />}
@@ -32,14 +33,14 @@ function ContentIcon({ name, tone = 'neutral' }: Props<'Icon'>) {
 }
 
 function ContentBadge({ text, tone }: Props<'Badge'>) {
-  return <Badge tone={tone} className="oui-badge">{text}</Badge>
+  return <Badge tone={tone} className="openui-badge">{text}</Badge>
 }
 
 function ItemText({ title, description }: Pick<Props<'ListItem'>, 'title' | 'description'>) {
   return (
-    <span className="oui-item-text">
-      <span className="oui-heading">{title}</span>
-      {description && <span className="oui-muted">{description}</span>}
+    <span className="openui-item-text">
+      <span className="openui-heading">{title}</span>
+      {description && <span className="openui-muted">{description}</span>}
     </span>
   )
 }
@@ -61,12 +62,12 @@ function ChoiceGroup({ options, value, readOnly, setValue }: Props<'ChoiceGroup'
         if (multiple) {
           const checked = value.includes(option.value)
           return (
-            <Checkbox key={option.value} className="oui-check" label={copy} disabled={readOnly} checked={checked}
+            <Checkbox key={option.value} className="openui-check" label={copy} disabled={readOnly} checked={checked}
               onChange={next => setValue(next ? [...value, option.value] : value.filter(item => item !== option.value))} />
           )
         }
         return (
-          <label key={option.value} className="oui-radio">
+          <label key={option.value} className="openui-radio">
             <input type="radio" name={group} value={option.value} checked={value === option.value}
               disabled={readOnly} onChange={() => setValue(option.value)} />
             {copy}
@@ -83,7 +84,7 @@ function ContentTabs({ tabs, render }: Props<'Tabs'> & Pick<ContentProps, 'rende
   const current = tabs[Number(selected)] ? selected : '0'
   const [visited, setVisited] = useState(() => new Set(['0']))
   return (
-    <Tabs variant="segmented" size="sm" value={current} onValueChange={next => { setVisited(prev => new Set([...prev,next])); setSelected(next) }} className="oui-tabs">
+    <Tabs variant="segmented" size="sm" value={current} onValueChange={next => { setVisited(prev => new Set([...prev,next])); setSelected(next) }} className="openui-tabs">
       <TabsList scrollable aria-label={zh ? '内容视图' : 'Content views'}>
         {tabs.map(({ label }, i) => <TabsTrigger key={i} value={String(i)}>{label}</TabsTrigger>)}
       </TabsList>
@@ -102,33 +103,33 @@ export function Content(input: ContentProps): ReactNode {
   const { render, readOnly, setValue } = input
   switch (name) {
     case 'Card':
-      return <Card className="oui-card" title={props.title}>{render(props.children)}</Card>
+      return <Card className="openui-card" title={props.title} actions={input.headerActions}>{render(props.children)}</Card>
     case 'Row':
     case 'Column': {
       const { grow, gap, align, justify, wrap } = props.config ?? {}
       const row = name === 'Row'
       return (
         <Stack direction={row ? 'horizontal' : 'vertical'} gap={gap ?? 'sm'} align={align ?? (row ? 'center' : 'stretch')}
-          justify={justify} wrap={wrap} className={grow ? 'oui-grow' : undefined}>
+          justify={justify} wrap={wrap} className={grow ? 'openui-grow' : undefined}>
           {render(props.children)}
         </Stack>
       )
     }
     case 'Grid':
-      return <div className="oui-grid" data-columns={props.columns}>{render(props.children)}</div>
+      return <div className="openui-grid" data-columns={props.columns}>{render(props.children)}</div>
     case 'Box':
-      return <Stack className="oui-box">{render(props.children)}</Stack>
+      return <Stack className="openui-box">{render(props.children)}</Stack>
     case 'Text':
-      return <div className="oui-text" data-variant={props.variant ?? 'body'}>{String(props.text)}</div>
+      return <div className="openui-text" data-variant={props.variant ?? 'body'}>{String(props.text)}</div>
     case 'Icon':
       return <ContentIcon {...props} />
     case 'Badge':
       return <ContentBadge {...props} />
     case 'Divider':
-      return <div className="oui-divider" role="separator" />
+      return <div className="openui-divider" role="separator" />
     case 'ListItem':
       return (
-        <Stack direction="horizontal" align="center" className="oui-item">
+        <Stack direction="horizontal" align="center" className="openui-item">
           {props.iconName && <ContentIcon name={props.iconName} />}
           <ItemText title={props.title} description={props.description} />
           {props.badgeText && <ContentBadge text={props.badgeText} tone={props.tone} />}
@@ -136,7 +137,7 @@ export function Content(input: ContentProps): ReactNode {
       )
     case 'Tile':
       return (
-        <Stack className="oui-box oui-tile">
+        <Stack className="openui-box openui-tile">
           {props.iconName && <ContentIcon name={props.iconName} tone="accent" />}
           <ItemText title={props.title} description={props.description} />
         </Stack>
@@ -145,7 +146,7 @@ export function Content(input: ContentProps): ReactNode {
       return <ChoiceGroup {...props} readOnly={readOnly} setValue={setValue} />
     case 'Accordion':
       return (
-        <ScreenSection collapsible className="oui-accordion" title={props.title} defaultOpen={props.defaultOpen ?? false}>
+        <ScreenSection collapsible className="openui-accordion" title={props.title} defaultOpen={props.defaultOpen ?? false}>
           {render(props.children)}
         </ScreenSection>
       )

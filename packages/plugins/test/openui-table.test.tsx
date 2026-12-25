@@ -99,7 +99,7 @@ const columns = [
   { key: 'startedAt', label: 'Started', format: 'date', sortable: true, filterable: true },
 ]
 const bodyText = (c: HTMLElement) => c.querySelector('tbody')?.textContent ?? ''
-const rowCount = (c: HTMLElement) => c.querySelectorAll('tbody tr.jr-row').length
+const rowCount = (c: HTMLElement) => c.querySelectorAll('tbody tr.openui-row').length
 const click = (el: Element) => React.act(() => { (el as HTMLElement).click() })
 const setInput = (input: HTMLInputElement, value: string) => React.act(() => {
   Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, value)
@@ -125,11 +125,11 @@ test('基础渲染：列推断、格式化、Badge/进度条、summary 行、空
   assert.ok(container.querySelector('tbody .badge.badge-ok') !== null, 'online → ok badge')
   assert.ok(container.querySelector('tbody .badge.badge-err') !== null, 'offline → err badge')
   assert.ok(container.querySelector('tbody .badge.badge-warn') !== null, 'degraded → warn badge')
-  assert.ok(container.querySelector('.jr-progress-fill') !== null, 'progress 条')
+  assert.ok(container.querySelector('.openui-progress-fill') !== null, 'progress 条')
   assert.match(textOf(container.querySelector('tfoot')), /Summary/)
   assert.match(textOf(container.querySelector('tfoot')), /\$2,867\.50/, 'cost 求和')
   assert.match(textOf(container.querySelector('tfoot')), /7/, 'diskGb 非空计数')
-  assert.ok(container.querySelector('.jr-table-wrap.jr-table-dense') !== null)
+  assert.ok(container.querySelector('.openui-table-wrap.openui-table-dense') !== null)
 
   root.render({ rows: [], columns }, makeCtx())
   assert.match(bodyText(container), /No data/)
@@ -150,8 +150,8 @@ test('基础渲染：列推断、格式化、Badge/进度条、summary 行、空
 test('排序：表头点击切换 asc/desc/none，数值与日期按类型比较，aria-sort 同步', (t) => {
   const { container, root } = mount(t)
   root.render({ rowKey: 'id', rows, columns }, makeCtx())
-  const sortBtn = (label: string) => [...container.querySelectorAll('.jr-th-btn')].find((b) => (b.textContent ?? '').includes(label))!
-  const firstCell = () => container.querySelector('tbody tr.jr-row td:nth-child(3)')?.textContent ?? ''
+  const sortBtn = (label: string) => [...container.querySelectorAll('.openui-th-btn')].find((b) => (b.textContent ?? '').includes(label))!
+  const firstCell = () => container.querySelector('tbody tr.openui-row td:nth-child(3)')?.textContent ?? ''
   assert.ok(firstCell() === '$1,200.00')
   click(sortBtn('Cost'))
   assert.ok(container.querySelector('th[aria-sort]')?.getAttribute('aria-sort') === 'ascending')
@@ -162,10 +162,10 @@ test('排序：表头点击切换 asc/desc/none，数值与日期按类型比较
   click(sortBtn('Cost'))
   assert.ok(container.querySelector('th[aria-sort]') === null, '第三次点击清除排序')
   click(sortBtn('Started'))
-  assert.ok(container.querySelector('tbody tr.jr-row td:nth-child(1)')?.textContent === 'node-h', '日期升序（diskGb 列因 progress 不参与）')
+  assert.ok(container.querySelector('tbody tr.openui-row td:nth-child(1)')?.textContent === 'node-h', '日期升序（diskGb 列因 progress 不参与）')
   root.render({ rowKey: 'id', rows, columns: [{ key: 'name', label: 'Name' }], defaultSort: { key: 'name', order: 'desc' }, sortable: true }, makeCtx())
   assert.ok(container.querySelector('th[aria-sort]')?.getAttribute('aria-sort') === 'descending')
-  assert.ok(container.querySelector('tbody tr.jr-row td:nth-child(1)')?.textContent === '节点-c', 'en collation 下 CJK 排在 latin 之后，desc 在前')
+  assert.ok(container.querySelector('tbody tr.openui-row td:nth-child(1)')?.textContent === '节点-c', 'en collation 下 CJK 排在 latin 之后，desc 在前')
 })
 
 test('即时搜索与列筛选：搜索即筛、枚举多选、数值范围、日期范围，筛选行只在点击后出现', (t) => {
@@ -185,30 +185,30 @@ test('即时搜索与列筛选：搜索即筛、枚举多选、数值范围、�
   assert.match(bodyText(container), /No rows match the current filters/)
   setInput(search, '')
   assert.ok(rowCount(container) === 8)
-  assert.ok(container.querySelector('.jr-filter-row') === null, '筛选面板默认不渲染')
+  assert.ok(container.querySelector('.openui-filter-row') === null, '筛选面板默认不渲染')
 
-  const filterBtns = [...container.querySelectorAll('.jr-th-filter')] as HTMLButtonElement[]
+  const filterBtns = [...container.querySelectorAll('.openui-th-filter')] as HTMLButtonElement[]
   assert.ok(filterBtns.length === 3, 'status/cost/startedAt 可筛选')
   click(filterBtns[0]!)
-  assert.ok(container.querySelector('.jr-filter-panel') !== null)
-  const boxes = [...container.querySelectorAll('.jr-filter-options [role="checkbox"]')] as HTMLButtonElement[]
+  assert.ok(container.querySelector('.openui-filter-panel') !== null)
+  const boxes = [...container.querySelectorAll('.openui-filter-options [role="checkbox"]')] as HTMLButtonElement[]
   assert.ok(boxes.length === 3)
   click(boxes[0]!)
   const apply = findButton(container, 'Apply')!
   assert.ok(apply.disabled === false)
   click(apply)
   assert.ok(rowCount(container) === 4, 'online 4 行')
-  assert.ok(container.querySelector('.jr-filter-panel') === null, '应用后面板收起')
+  assert.ok(container.querySelector('.openui-filter-panel') === null, '应用后面板收起')
   assert.ok(filterBtns[0]!.getAttribute('aria-pressed') === 'true')
 
   click(filterBtns[1]!)
-  const [min, max] = [...container.querySelectorAll('.jr-filter-range input')] as HTMLInputElement[]
+  const [min, max] = [...container.querySelectorAll('.openui-filter-range input')] as HTMLInputElement[]
   setInput(min!, '50')
   setInput(max!, '1300')
   click(findButton(container, 'Apply')!)
   assert.ok(rowCount(container) === 3, 'online 且 50..1300 → a(1200)/d(99)/e(50)')
   click(filterBtns[1]!)
-  const [min2, max2] = [...container.querySelectorAll('.jr-filter-range input')] as HTMLInputElement[]
+  const [min2, max2] = [...container.querySelectorAll('.openui-filter-range input')] as HTMLInputElement[]
   assert.ok(min2!.value === '50', '重新打开时回显生效中的范围')
   assert.ok(max2!.value === '1300')
   setInput(min2!, '500')
@@ -221,11 +221,11 @@ test('即时搜索与列筛选：搜索即筛、枚举多选、数值范围、�
   assert.ok(rowCount(container) === 4, '清除 cost 筛选后仍保留 status 筛选')
 
   click(filterBtns[2]!)
-  const [from] = [...container.querySelectorAll('.jr-filter-range input')] as HTMLInputElement[]
+  const [from] = [...container.querySelectorAll('.openui-filter-range input')] as HTMLInputElement[]
   setInput(from!, '2026-09-01')
   click(findButton(container, 'Apply')!)
   assert.ok(rowCount(container) === 3, 'online 且 9 月之后：a(12-01)、d(10-01)、e(09-01)')
-  assert.match(textOf(container.querySelector('.jr-toolbar-meta')), /2/, '活动筛选计数')
+  assert.match(textOf(container.querySelector('.openui-toolbar-meta')), /2/, '活动筛选计数')
 })
 
 test('外部联动 filter 与 onFilterChange：state:set 本地写回，非本地指令被拒并提示，挂载不派发', (t) => {
@@ -300,7 +300,7 @@ test('多选/批量：全选半选反选、跨页保留、危险批量经 Confir
 
   // 翻页：跨页保留
   click(container.querySelector('button[aria-label="Next page"]')!)
-  assert.ok(textOf(container.querySelector('.jr-table-pagination')).includes('4–6 of 8'))
+  assert.ok(textOf(container.querySelector('.openui-table-pagination')).includes('4–6 of 8'))
   click(rowBoxes()[0]!)
   assert.ok(textOf(container.querySelector('.batch-bar')).includes('4 selected'), '跨页保留 a/b/c + d')
   click(findButton(container, 'Invert selection')!)
@@ -348,7 +348,7 @@ test('rowActions：$row 作用域派发、危险动作经 ConfirmDialog、只读
   const retried: Dispatch[] = []
   const errCtx = { ...makeCtx({ onDispatch: d => retried.push(d) }), actionError: (key: string) => key.endsWith('-row-a-0') ? 'boom' : undefined }
   root.render({ rowKey: 'id', rows, rowActions: [{ label: 'Go', action: {steps:[{type:'custom_action',name:'Send',params:{text:'x'}}]} }] }, errCtx)
-  const inline = container.querySelector('.jr-row-action .jr-inline-error')
+  const inline = container.querySelector('.openui-row-action .openui-inline-error')
   assert.ok(inline !== null, '使用共享 InlineActionError')
   assert.match(textOf(inline), /boom/)
   click([...inline!.querySelectorAll('button')].find((b) => (b.textContent ?? '').includes('Retry'))!)
@@ -358,17 +358,17 @@ test('rowActions：$row 作用域派发、危险动作经 ConfirmDialog、只读
   const ro = makeCtx({ readOnly: true, onDispatch: (d) => dispatched.push(d) })
   root.render({ rowKey: 'id', rows, columns, rowActions: [{ label: 'X', variant: 'danger', action: {steps:[{type:'custom_action',name:'Send',params:{text:'x'}}]} }], sortable: true, selectable: true, expandable: true, searchable: true, exportable: true }, ro)
   assert.ok(findButton(container, 'X')!.disabled === true)
-  assert.ok(container.querySelector('.jr-th-btn') === null, '只读时表头不可排序')
+  assert.ok(container.querySelector('.openui-th-btn') === null, '只读时表头不可排序')
   assert.ok((container.querySelector('tbody [role="checkbox"]') as HTMLButtonElement).disabled === true)
   assert.ok(container.querySelector('tbody button[aria-expanded]')!.hasAttribute('disabled') === true)
   assert.ok((container.querySelector('.search-box input') as HTMLInputElement).disabled === true, '只读时搜索框禁用')
-  assert.ok(container.querySelector('.jr-toolbar-actions') === null, '只读时导出入口隐藏')
+  assert.ok(container.querySelector('.openui-toolbar-actions') === null, '只读时导出入口隐藏')
   click(findButton(container, 'X')!)
   assert.ok(document.body.querySelector('[role="alertdialog"]') === null, '只读时不弹确认框也不派发')
 
   const roErr: Record<string, unknown> = { ...makeCtx({ readOnly: true }), actionError: () => 'boom' }
   root.render({ rowKey: 'id', rows, rowActions: [{ label: 'Go', action: {steps:[{type:'custom_action',name:'Send',params:{text:'x'}}]} }] }, roErr)
-  assert.ok(container.querySelector('.jr-inline-error button') === null, '只读时不渲染重试按钮')
+  assert.ok(container.querySelector('.openui-inline-error button') === null, '只读时不渲染重试按钮')
 })
 
 test('描述符层 confirm（rowActions[].confirm / batchActions[].confirm）：无 danger 变体也必须弹确认，确认后作用域不变', (t) => {
@@ -419,9 +419,9 @@ test('行展开：expandable.fields 与 expandable.children 两形态各自生�
 
   // fields 形态：嵌套 key label
   root.render({ rowKey: 'id', rows, columns, expandable: { fields: [{ key: 'meta.region', label: 'Region' }, { key: 'id' }] } }, ctx)
-  assert.ok(container.querySelector('tbody tr.jr-row-details') === null)
+  assert.ok(container.querySelector('tbody tr.openui-row-details') === null)
   click(container.querySelector('tbody button[aria-expanded]')!)
-  const details = container.querySelector('tbody tr.jr-row-details')
+  const details = container.querySelector('tbody tr.openui-row-details')
   assert.ok(details !== null)
   const kvText = textOf(details.querySelector('.kv-grid'))
   assert.ok(kvText.includes('Region'), 'fields[].label 作为键名')
@@ -458,7 +458,7 @@ test('行操作键跟随原始行身份，重复引用、替换同位置的行�
     rowActions: [{ label: 'Open', action: { steps: [{ type: 'custom_action', name: 'Send', params: { text: 'x' } }] } }],
   })
   const invoke = (index: number) => {
-    click(container.querySelectorAll('.jr-row-action button')[index]!)
+    click(container.querySelectorAll('.openui-row-action button')[index]!)
     return dispatches.at(-1)!.key
   }
   const row = { name: 'a', meta: { region: 'east', tier: 1 } }
@@ -519,55 +519,55 @@ test('批量确认期间目标消失，不能再提交旧选中键', (t) => {
 test('稳定行键：同一实例刷新保留仍存在的选中/展开并剔除消失行；无稳定键数据集变化必须清理', (t) => {
   // 同一挂载实例上更新 props，模拟刷新；验证状态按 rowKey 对齐而不是按索引。
   const { container, update } = mountUpdatingTable(t)
-  const checkedKeys = () => [...container.querySelectorAll('tbody tr.jr-row')].filter((tr) => tr.querySelector('[role="checkbox"]')?.getAttribute('aria-checked') === 'true').map((tr) => tr.getAttribute('data-row-key'))
+  const checkedKeys = () => [...container.querySelectorAll('tbody tr.openui-row')].filter((tr) => tr.querySelector('[role="checkbox"]')?.getAttribute('aria-checked') === 'true').map((tr) => tr.getAttribute('data-row-key'))
   update({ rowKey: 'id', rows, columns, selectable: true, expandable: true })
   const rowBoxes = () => [...container.querySelectorAll('tbody [role="checkbox"]')] as HTMLButtonElement[]
   click(rowBoxes()[0]!) // a
   click(rowBoxes()[2]!) // c
-  click(container.querySelector('tbody tr.jr-row[data-row-key="a"] button[aria-expanded]')!)
+  click(container.querySelector('tbody tr.openui-row[data-row-key="a"] button[aria-expanded]')!)
   assert.deepEqual(checkedKeys(), ['a', 'c'])
-  assert.ok(container.querySelectorAll('tr.jr-row-details').length === 1)
+  assert.ok(container.querySelectorAll('tr.openui-row-details').length === 1)
   // 刷新：c 消失、其余顺序不变 → a 保留、c 剔除、展开保留
   update({ rowKey: 'id', rows: rows.filter((r) => r.id !== 'c'), columns, selectable: true, expandable: true })
   assert.deepEqual(checkedKeys(), ['a'], 'a 仍选中、c 被剔除')
-  assert.ok(container.querySelectorAll('tr.jr-row-details').length === 1, 'a 展开保留')
+  assert.ok(container.querySelectorAll('tr.openui-row-details').length === 1, 'a 展开保留')
   // 刷新：顺序打乱 → 选中仍跟随 rowKey 而非索引
   update({ rowKey: 'id', rows: [...rows].reverse().filter((r) => r.id !== 'c'), columns, selectable: true, expandable: true })
   assert.deepEqual(checkedKeys(), ['a'], '顺序变化后选中仍绑定 a')
-  assert.ok(container.querySelector('tr.jr-row-expanded')?.getAttribute('data-row-key') === 'a', '展开仍绑定 a')
+  assert.ok(container.querySelector('tr.openui-row-expanded')?.getAttribute('data-row-key') === 'a', '展开仍绑定 a')
 
   // 无稳定键（索引键）：数据变化时必须清理，避免旧索引命中新行
   update({ rows: [{ name: 'a' }, { name: 'b' }], selectable: true, expandable: true })
-  assert.match(textOf(container.querySelector('.jr-table-hint')), /no stable rowKey/)
+  assert.match(textOf(container.querySelector('.openui-table-hint')), /no stable rowKey/)
   click(rowBoxes()[0]!)
   click(container.querySelector('tbody button[aria-expanded]')!)
   update({ rows: [{ name: 'a' }, { name: 'b' }], selectable: true, expandable: true })
   assert.ok(rowBoxes()[0]!.getAttribute('aria-checked') === 'true', '等值重算保留索引选择')
-  assert.ok(container.querySelectorAll('tr.jr-row-details').length === 1)
+  assert.ok(container.querySelectorAll('tr.openui-row-details').length === 1)
   update({ rows: [{ name: 'c' }, { name: 'd' }], selectable: true, expandable: true })
   assert.ok(checkedKeys().length === 0, '无稳定键时选中不保留（索引 0 不再指向新行）')
-  assert.ok(container.querySelectorAll('tr.jr-row-details').length === 0, '无稳定键时展开清理')
+  assert.ok(container.querySelectorAll('tr.openui-row-details').length === 0, '无稳定键时展开清理')
   // 重复键：同样不稳定
   update({ rows: [{ id: 1 }, { id: 1 }], expandable: true })
-  assert.match(textOf(container.querySelector('.jr-table-hint')), /not unique/)
+  assert.match(textOf(container.querySelector('.openui-table-hint')), /not unique/)
   click(container.querySelector('tbody button[aria-expanded]')!)
-  assert.ok(container.querySelectorAll('tr.jr-row-details').length === 1)
+  assert.ok(container.querySelectorAll('tr.openui-row-details').length === 1)
   update({ rows: [{ id: 1 }, { id: 2 }], expandable: true })
-  assert.ok(container.querySelectorAll('tr.jr-row-details').length === 0, '数据变化后展开态清理')
+  assert.ok(container.querySelectorAll('tr.openui-row-details').length === 0, '数据变化后展开态清理')
 })
 
 test('分页：范围文案、页码夹取、每页条数切换、双语', (t) => {
   const { container, root } = mount(t)
   root.render({ rowKey: 'id', rows, pagination: true }, makeCtx())
   assert.ok(rowCount(container) === 8, '8 行一页放下')
-  assert.ok(textOf(container.querySelector('.jr-table-pagination')).includes('1–8 of 8'))
+  assert.ok(textOf(container.querySelector('.openui-table-pagination')).includes('1–8 of 8'))
   root.render({ rowKey: 'id', rows, pagination: { pageSize: 2 } }, makeCtx())
-  assert.ok(textOf(container.querySelector('.jr-table-pagination')).includes('Page 1 of 4'))
+  assert.ok(textOf(container.querySelector('.openui-table-pagination')).includes('Page 1 of 4'))
   click(container.querySelector('button[aria-label="Next page"]')!)
   click(container.querySelector('button[aria-label="Next page"]')!)
-  assert.ok(textOf(container.querySelector('.jr-table-pagination')).includes('5–6 of 8'))
+  assert.ok(textOf(container.querySelector('.openui-table-pagination')).includes('5–6 of 8'))
   root.render({ rowKey: 'id', rows, pagination: { pageSize: 2 } }, makeCtx({ locale: 'zh-CN' }))
-  assert.ok(textOf(container.querySelector('.jr-table-pagination')).includes('第 1–2 / 共 8 条'))
+  assert.ok(textOf(container.querySelector('.openui-table-pagination')).includes('第 1–2 / 共 8 条'))
   assert.ok(findButton(container, '下一页') !== undefined)
 })
 
@@ -580,8 +580,8 @@ test('导出：点击时才序列化（渲染不预造），单格式直接复�
   t.onTestFinished(() => { if (origClipboard === undefined) delete (globalThis.navigator as { clipboard?: unknown }).clipboard; else Object.defineProperty(globalThis.navigator, 'clipboard', { configurable: true, value: origClipboard }) })
   const ctx = makeCtx()
   root.render({ rowKey: 'id', rows, columns, exportable: true, filter: { field: 'status', value: 'online', allValue: 'all' } }, ctx)
-  assert.ok(container.querySelector('.jr-toolbar-actions button') !== null)
-  const menuTrigger = container.querySelector('.jr-toolbar-actions button')!
+  assert.ok(container.querySelector('.openui-toolbar-actions button') !== null)
+  const menuTrigger = container.querySelector('.openui-toolbar-actions button')!
   React.act(() => { menuTrigger.dispatchEvent(new PointerEvent('pointerdown', { button: 0, bubbles: true, cancelable: true })) })
   assert.equal(copied.length, 0, '打开菜单不复制')
   const menuItems = [...document.querySelectorAll('[role="menuitem"]')]
@@ -592,10 +592,10 @@ test('导出：点击时才序列化（渲染不预造），单格式直接复�
   assert.deepEqual(ctx.notices, [{ message: 'Table data copied', tone: 'success' }])
 
   root.render({ rowKey: 'id', rows, columns, exportable: false }, makeCtx())
-  assert.ok(container.querySelector('.jr-toolbar-actions') === null)
+  assert.ok(container.querySelector('.openui-toolbar-actions') === null)
   root.render({ rowKey: 'id', rows, columns, exportable: ['json'] }, makeCtx())
-  assert.ok(container.querySelector('.jr-toolbar-actions button') !== null, '单选项渲染直接按钮')
-  const exportButton = container.querySelector<HTMLButtonElement>('.jr-toolbar-actions button')!
+  assert.ok(container.querySelector('.openui-toolbar-actions button') !== null, '单选项渲染直接按钮')
+  const exportButton = container.querySelector<HTMLButtonElement>('.openui-toolbar-actions button')!
   await React.act(async () => { exportButton.click(); exportButton.click() })
   assert.equal(copied.length, 2)
   assert.ok(exportButton.disabled)
@@ -609,7 +609,7 @@ test('只读：搜索/过滤/选择/展开/导出全部禁用或隐藏，但内�
   root.render({ rowKey: 'id', rows, columns, searchable: true, selectable: true, exportable: true, pagination: { pageSize: 2 }, expandable: { children: [{ component: 'Text', text: 'x' }] } }, makeCtx({ readOnly: true }))
   assert.ok(rowCount(container) === 2, '内容仍可浏览')
   assert.ok((container.querySelector('.search-box input') as HTMLInputElement).disabled === true)
-  assert.ok(container.querySelector('.jr-toolbar-actions') === null)
+  assert.ok(container.querySelector('.openui-toolbar-actions') === null)
   assert.ok(container.querySelector('thead [role="checkbox"]')?.hasAttribute('disabled') === true)
   assert.ok(container.querySelector('tbody button[aria-expanded]')?.hasAttribute('disabled') === true)
   assert.ok(container.querySelector('.batch-bar') === null)
@@ -650,7 +650,7 @@ test('窄容器：表头控件和筛选面板在堆叠布局仍可见，切换�
   assert.ok(container.querySelector('tbody tr')?.getAttribute('data-row-key') === 'h')
   const filter = button('Filter Cost')
   click(filter)
-  const panel = container.querySelector('.jr-filter-panel')!
+  const panel = container.querySelector('.openui-filter-panel')!
   assert.ok(panel.checkVisibility() && document.activeElement === panel)
   assert.ok(filter.getAttribute('aria-expanded') === 'true')
   const input = panel.querySelector('input')!
@@ -671,7 +671,7 @@ test('zh-CN：工具栏、筛选、批量、空态文案切换', (t) => {
   const { container, root } = mount(t)
   root.render({ rowKey: 'id', rows, columns, searchable: true, selectable: true, exportable: true, batchActions: [{ label: '批量', action: {steps:[{type:'custom_action',name:'Send',params:{text:'x'}}]} }] }, makeCtx({ locale: 'zh-CN' }))
   assert.ok((container.querySelector('.search-box input') as HTMLInputElement).placeholder === '搜索…')
-  assert.ok(textOf(container.querySelector('.jr-table-toolbar')).includes('导出'))
+  assert.ok(textOf(container.querySelector('.openui-table-toolbar')).includes('导出'))
   const boxes = [...container.querySelectorAll('tbody [role="checkbox"]')] as HTMLButtonElement[]
   click(boxes[0]!)
   assert.ok(textOf(container.querySelector('.batch-bar')).includes('已选 1 项'))
