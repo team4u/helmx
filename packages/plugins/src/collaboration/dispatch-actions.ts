@@ -31,9 +31,9 @@ const reportFields = {
 const reportOutput = s.object(reportFields)
 const dispatchOutput = s.object({ ...identity, worktreeId: s.optional(s.string()) })
 const listOutput = s.object({ total: s.integer(), dispatches: s.array(s.object({
-  ...identity, createdAt: s.number(), text: s.string(), route: s.enum(['main', 'source']), worktreeId: s.optional(s.string()),
+  ...identity, independent: s.optional(s.literal(true)), createdAt: s.number(), text: s.string(), route: s.enum(['main', 'source']), worktreeId: s.optional(s.string()),
   status: s.enum(['preparing', 'sending', 'failed', 'pending', 'blocked', 'result', 'closed']), error: s.optional(s.string()),
-  reports: s.array(s.object({ ...reportFields, createdAt: s.number(), summary: s.string() })),
+  reports: s.array(s.object({ ...reportFields, createdAt: s.number(), summary: s.string(), automaticAsk: s.optional(s.literal(true)) })),
 })) })
 export type DispatchInput = Infer<typeof dispatchInput>
 export type ReportInput = Infer<typeof reportInput>

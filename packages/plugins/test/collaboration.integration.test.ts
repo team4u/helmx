@@ -3,7 +3,7 @@ import { test, type TestContext } from 'vitest'
 import { fauxAssistantMessage } from '@earendil-works/pi-ai/providers/faux'
 import { getCurrentTools } from '@earendil-works/pi-ai/utils/transcript'
 import { HELMX_CONTEXT_RESOLVER_CAPABILITY_ID, HELMX_EXTERNAL_AGENT_CONTEXT_CAPABILITY_ID, isJsonObject, type ConversationTrackingDoc, type ExternalAgentContextCapability, type PluginContextResolver } from '@helmx/protocol'
-import { COLLABORATION_PLUGIN_ID as work, createCollaborationPlugin } from '../src/collaboration.js'
+import { COLLABORATION_PLUGIN_ID as work, createCollaborationPlugin, type CollaborationRevision } from '../src/collaboration.js'
 import type { ConversationActivity } from '../src/collaboration/activity.js'
 import type { ConversationArtifactPage } from '../src/collaboration/artifacts.js'
 import type { DispatchIdentity, DispatchList, ReportOutput } from '../src/collaboration/dispatch-actions.js'
@@ -274,4 +274,23 @@ test('外部代理只收到当前已投影的协作工具指引，不依赖项�
   assert.deepEqual(await provider.buildContext({ ...assigned, readOnly: true }), [])
   await report(request.dispatchId)
   assert.deepEqual(await provider.buildContext(assigned), [])
+})
+
+test('协作 revision 区分跟进与委托更新，回报重放不重复发布，重新激活更换代次', async t => {
+  const { plugins, call, source, dispatch, report } = await fixture(t)
+  const changes = () => plugins.getPublicDoc(work, 'revision').value as CollaborationRevision
+  const initial = changes()
+  await call('track', { conversationId: source, tracking: 'open' })
+  assert.equal(changes().recent.at(-1), '')
+  const { request } = await dispatch()
+  assert.equal(changes().recent.at(-1), request.dispatchId)
+  await report(request.dispatchId)
+  const delivered = changes()
+  assert.equal(delivered.recent.at(-1), request.dispatchId)
+  assert.equal(delivered.generation, initial.generation)
+  await report(request.dispatchId)
+  assert.deepEqual(changes(), delivered)
+  await plugins.disable(work)
+  await plugins.enable(work)
+  assert.notEqual(changes().generation, delivered.generation)
 })
