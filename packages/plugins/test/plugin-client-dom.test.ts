@@ -160,6 +160,40 @@ function createFakeMermaidFrameController(opts: { errMsg: string; svg: string })
   return ctrl
 }
 
+async function retryMermaidRender(
+  harness: Pick<ReturnType<typeof createComponentHarness>, 'ui' | 'getStateUpdates'>,
+  ctrl: ReturnType<typeof createFakeMermaidFrameController>,
+  render: () => unknown,
+  loading: RegExp,
+  error: RegExp,
+  checkInitial?: (tree: unknown) => void,
+) {
+  let tree = render()
+  checkInitial?.(tree)
+  assert.match(String(collectNodes(tree, (n) => n.type === harness.ui.LoadingState)[0]?.props.label ?? ''), loading)
+
+  await ctrl.callDeferred.promise
+  await waitFor(() => harness.getStateUpdates() >= 1)
+  assert.equal(ctrl.calls, 1)
+
+  tree = render()
+  assert.equal(collectNodes(tree, (n) => n.type === harness.ui.Callout && n.props.tone === 'err').length, 1)
+  assert.match(collectText(tree), error)
+  const retryBtn = collectNodes(tree, (n) => (n.type === 'button' || n.type === harness.ui.Button) && collectText(n).includes('Retry'))[0]!
+
+  ctrl.mode = 'succeed'
+  ctrl.resetCall()
+  ;(retryBtn.props.onClick as () => void)()
+  tree = render()
+  assert.match(String(collectNodes(tree, (n) => n.type === harness.ui.LoadingState)[0]?.props.label ?? ''), loading)
+  const beforeRetry = harness.getStateUpdates()
+  await ctrl.callDeferred.promise
+  await waitFor(() => harness.getStateUpdates() > beforeRetry)
+  assert.equal(ctrl.calls, 2)
+
+  return render()
+}
+
 async function assertUnmountStaleGuard<P>(
   code: string,
   exportName: string,
@@ -326,29 +360,8 @@ test('MermaidCodeBlock 交互态（加载/失败重试/unmount 守卫）与 chro
   const harness = createComponentHarness({ language: 'mermaid', code: 'graph TD;\nRETRY-->TEST;' })
   try {
     const mod = await importFromCode<{ MermaidCodeBlock: (p: { language: string; code: string; chrome?: 'standalone' | 'embedded' }) => unknown }>(result.code, true)
-    let tree = harness.render(mod.MermaidCodeBlock)
-    assert.match(String(collectNodes(tree, (n) => n.type === harness.ui.LoadingState)[0]?.props.label ?? ''), /Rendering Mermaid diagram/)
-
-    await ctrl.callDeferred.promise
-    await waitFor(() => harness.getStateUpdates() >= 1)
-    assert.equal(ctrl.calls, 1)
-
-    tree = harness.render(mod.MermaidCodeBlock)
-    assert.equal(collectNodes(tree, (n) => n.type === harness.ui.Callout && n.props.tone === 'err').length, 1)
-    assert.match(collectText(tree), /chunk offline/)
-    const retryBtn = collectNodes(tree, (n) => (n.type === 'button' || n.type === harness.ui.Button) && collectText(n).includes('Retry'))[0]!
-
-    ctrl.mode = 'succeed'
-    ctrl.resetCall()
-    ;(retryBtn.props.onClick as () => void)()
-    tree = harness.render(mod.MermaidCodeBlock)
-    assert.match(String(collectNodes(tree, (n) => n.type === harness.ui.LoadingState)[0]?.props.label ?? ''), /Rendering Mermaid diagram/)
-    const beforeRetry = harness.getStateUpdates()
-    await ctrl.callDeferred.promise
-    await waitFor(() => harness.getStateUpdates() > beforeRetry)
-    assert.equal(ctrl.calls, 2)
-
-    tree = harness.render(mod.MermaidCodeBlock)
+    const render = () => harness.render(mod.MermaidCodeBlock)
+    const tree = await retryMermaidRender(harness, ctrl, render, /Rendering Mermaid diagram/, /chunk offline/)
     const svgHost = collectNodes(tree, (n) => n.type === 'div' && n.props.className === 'mermaid-svg-host')[0]!
     assert.equal((svgHost.props.dangerouslySetInnerHTML as { __html?: string })?.__html, '<svg data-ok="inline"></svg>')
 
@@ -391,31 +404,11 @@ test('MermaidPreviewModal：独立按需加载、失败重试、SVG 归一化、
   const harness = createComponentHarness({ code: 'graph TD;\nM1-->M2;', svg: null as string | null, onClose: () => {} })
   try {
     const mod = await importFromCode<{ MermaidPreviewModal: (p: { code: string; svg?: string | null; onClose: () => void }) => unknown }>(modalResult.code, true)
-    let tree = harness.render(mod.MermaidPreviewModal)
-    const modal = collectNodes(tree, (n) => n.type === harness.ui.ModalDialog)[0]!
-    assert.deepEqual({ size: modal.props.size, flushBody: modal.props.flushBody }, { size: 'fullscreen', flushBody: true })
-    assert.match(String(collectNodes(tree, (n) => n.type === harness.ui.LoadingState)[0]?.props.label ?? ''), /Rendering/)
-
-    await ctrl.callDeferred.promise
-    await waitFor(() => harness.getStateUpdates() >= 1)
-    assert.equal(ctrl.calls, 1)
-
-    tree = harness.render(mod.MermaidPreviewModal)
-    assert.equal(collectNodes(tree, (n) => n.type === harness.ui.Callout && n.props.tone === 'err').length, 1)
-    assert.match(collectText(tree), /modal chunk failed/)
-    const retryBtn = collectNodes(tree, (n) => (n.type === 'button' || n.type === harness.ui.Button) && collectText(n).includes('Retry'))[0]!
-
-    ctrl.mode = 'succeed'
-    ctrl.resetCall()
-    ;(retryBtn.props.onClick as () => void)()
-    tree = harness.render(mod.MermaidPreviewModal)
-    assert.match(String(collectNodes(tree, (n) => n.type === harness.ui.LoadingState)[0]?.props.label ?? ''), /Rendering/)
-    const beforeRetry = harness.getStateUpdates()
-    await ctrl.callDeferred.promise
-    await waitFor(() => harness.getStateUpdates() > beforeRetry)
-    assert.equal(ctrl.calls, 2)
-
-    tree = harness.render(mod.MermaidPreviewModal)
+    const render = () => harness.render(mod.MermaidPreviewModal)
+    let tree = await retryMermaidRender(harness, ctrl, render, /Rendering/, /modal chunk failed/, initial => {
+      const modal = collectNodes(initial, (n) => n.type === harness.ui.ModalDialog)[0]!
+      assert.deepEqual({ size: modal.props.size, flushBody: modal.props.flushBody }, { size: 'fullscreen', flushBody: true })
+    })
     const html = (collectNodes(tree, (n) => n.type === 'div' && n.props.className === 'mermaid-svg-layer')[0]!.props.dangerouslySetInnerHTML as { __html?: string })?.__html ?? ''
     assert.doesNotMatch(html.match(/<svg[^>]*>/)?.[0] ?? '', /max-width\s*:/i)
     assert.match(html, /<div style="max-width: 200px;">Node<\/div>/)
@@ -431,7 +424,7 @@ test('MermaidPreviewModal：独立按需加载、失败重试、SVG 归一化、
     const zoomIn = collectNodes(toolbar.props.actions, (n) => n.type === harness.ui.IconButton && n.props.icon === 'zoom-in')[0]!
     ;(zoomIn.props.onClick as () => void)()
     ;(zoomIn.props.onClick as () => void)()
-    tree = harness.render(mod.MermaidPreviewModal)
+    tree = render()
     assert.equal(collectNodes(tree, (n) => n.type === harness.ui.ZoomPanStage)[0]?.props.scale, 1.4)
 
     const seg = collectNodes(toolbar.props.start, (n) => n.type === harness.ui.SegmentedControl)[0]!
@@ -440,7 +433,7 @@ test('MermaidPreviewModal：独立按需加载、失败重试、SVG 归一化、
     assert.deepEqual({ resp: copyBtn.props.responsiveLabel, cls: copyBtn.props.className }, { resp: true, cls: 'btn btn-secondary btn-sm' })
 
     ;(seg.props.onValueChange as (v: 'diagram' | 'source') => void)('source')
-    tree = harness.render(mod.MermaidPreviewModal)
+    tree = render()
     assert.ok(collectNodes(tree, (n) => n.type === 'pre' && String(n.props.className ?? '').includes('mermaid-source-pre')).length === 1)
     const srcToolbar = collectNodes(collectNodes(tree, (n) => n.type === harness.ui.ModalDialog)[0]?.props.toolbar, (n) => n.type === harness.ui.PaneToolbar)[0]!
     assert.equal(collectNodes(srcToolbar.props.start, (n) => n.type === harness.ui.SegmentedControl)[0]?.props.value, 'source')

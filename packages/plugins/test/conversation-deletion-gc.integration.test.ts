@@ -10,8 +10,8 @@
 import assert from 'node:assert/strict'
 import { existsSync } from 'node:fs'
 import { join } from 'node:path'
-import { test } from 'vitest'
-import { fauxAssistantMessage, fauxToolCall } from '@earendil-works/pi-ai/providers/faux'
+import { test, type TestContext } from 'vitest'
+import { fauxAssistantMessage } from '@earendil-works/pi-ai/providers/faux'
 import {
   PLAN_PLUGIN_ID,
   PLAN_RECORD_DOC,
@@ -34,300 +34,185 @@ import {
   type ManagedWorktreeRecord,
   type WorktreeAgentBinding,
 } from '../src/worktree/worktree-store.js'
-import { cleanupDir, makeTempDir, openMinimalRuntime, waitFor } from './helpers/plugin-test-env.js'
+import { waitSwarmIdle } from './helpers/swarm-integration-env.js'
+import { fauxToolMsg, openMinimalRuntime, waitFor } from './helpers/plugin-test-env.js'
 
-test('single-session durable sessionDoc (plan, steps, workflow/depth) cascades on delete even while plugins are disabled', async () => {
-  const dataDir = await makeTempDir('helmx-del-disabled-sdoc-')
-  const rt = await openMinimalRuntime(
-    [createWorkflowPlugin(), createWorktreePlugin(), createPlanPlugin(), createStepsPlugin()],
-    { dataDir, fauxOptions: { models: [{ id: 'faux-1' }] } },
-  )
-  try {
-    const { kernel, faux } = rt
-    const conv = await kernel.conversations.createConversation({ title: 'Single-session state owner' })
-    const cid = conv.id
+function openRuntime(t: TestContext, ...plugins: Parameters<typeof openMinimalRuntime>[0]) {
+  return openMinimalRuntime([createWorkflowPlugin(), createWorktreePlugin(), ...plugins], {
+    t, prefix: 'helmx-del-', fauxOptions: { models: [{ id: 'faux-1' }] },
+  })
+}
 
-    // Seed builtin:steps via real tool call.
-    faux.setResponses([
-      () =>
-        fauxAssistantMessage(
-          [
-            fauxToolCall(STEPS_TOOL_UPDATE, {
-              steps: [
-                { title: 'Step one', status: 'done' },
-                { title: 'Step two', status: 'in_progress' },
-                { title: 'Step three', status: 'pending' },
-              ],
-            }),
-          ],
-          { stopReason: 'toolUse' },
-        ),
-      () => fauxAssistantMessage('Working on step two.'),
-    ])
-    await kernel.conversations.submitInput(cid, 'Start tracked task')
-    await kernel.conversations.waitForIdle(cid)
+test('single-session durable sessionDoc (plan, steps, workflow/depth) cascades on delete even while plugins are disabled', async t => {
+  const { kernel, faux } = await openRuntime(t, createPlanPlugin(), createStepsPlugin())
+  const conv = await kernel.conversations.createConversation({ title: 'Single-session state owner' })
+  const cid = conv.id
 
-    // Seed builtin:plan planning mode.
-    await kernel.plugins.invokeAction(PLAN_PLUGIN_ID, 'set_mode', { conversationId: cid, mode: 'planning' })
+  // Seed builtin:steps via real tool call.
+  faux.setResponses([
+    () => fauxToolMsg(STEPS_TOOL_UPDATE, {
+      steps: [
+        { title: 'Step one', status: 'done' },
+        { title: 'Step two', status: 'in_progress' },
+        { title: 'Step three', status: 'pending' },
+      ],
+    }),
+    () => fauxAssistantMessage('Working on step two.'),
+  ])
+  await kernel.conversations.submitInput(cid, 'Start tracked task')
+  await kernel.conversations.waitForIdle(cid)
 
-    // Seed builtin:workflow depth record on a child conversation.
-    const child = await kernel.conversations.createConversation({
-      title: 'Subagent depth target',
-      parentConversationId: cid,
-      ownedBy: 'helmx',
-    })
-    kernel.sessionDocStore.put(
-      WORKFLOW_PLUGIN_ID,
-      'depth',
-      child.id,
-      JSON.stringify({
-        depth: 1,
-        parentConversationId: cid,
-        maxSubagentDepth: 2,
-        createdAt: Date.now(),
-      }),
-    )
-    await kernel.sessionDocStore.flush()
+  // Seed builtin:plan planning mode.
+  await kernel.plugins.invokeAction(PLAN_PLUGIN_ID, 'set_mode', { conversationId: cid, mode: 'planning' })
 
-    assert.ok(kernel.sessionDocStore.get(PLAN_PLUGIN_ID, PLAN_RECORD_DOC, cid) !== undefined)
-    assert.ok(kernel.sessionDocStore.get(STEPS_PLUGIN_ID, STEPS_RECORD_DOC, cid) !== undefined)
-    assert.ok(kernel.sessionDocStore.get(WORKFLOW_PLUGIN_ID, 'depth', child.id) !== undefined)
+  // Seed builtin:workflow depth record on a child conversation.
+  const child = await kernel.conversations.createConversation({
+    title: 'Subagent depth target',
+    parentConversationId: cid,
+    ownedBy: 'helmx',
+  })
+  kernel.sessionDocStore.put(WORKFLOW_PLUGIN_ID, 'depth', child.id, JSON.stringify({
+    depth: 1, parentConversationId: cid, maxSubagentDepth: 2, createdAt: Date.now(),
+  }))
+  await kernel.sessionDocStore.flush()
 
-    // Disable all three plugins BEFORE deleting the conversation.
-    await kernel.plugins.disable(PLAN_PLUGIN_ID, { force: true })
-    await kernel.plugins.disable(STEPS_PLUGIN_ID)
-    await kernel.plugins.disable(WORKFLOW_PLUGIN_ID)
+  const records = [
+    [PLAN_PLUGIN_ID, PLAN_RECORD_DOC, cid],
+    [STEPS_PLUGIN_ID, STEPS_RECORD_DOC, cid],
+    [WORKFLOW_PLUGIN_ID, 'depth', child.id],
+  ] as const
+  for (const [plugin, name, id] of records) assert.ok(kernel.sessionDocStore.get(plugin, name, id) !== undefined, plugin)
 
-    // Delete parent (cascades child): kernel must atomically purge all durable sessionDocs even with plugins disabled.
-    await kernel.conversations.deleteConversation(cid)
+  // Disable all three plugins BEFORE deleting the conversation.
+  await kernel.plugins.disable(PLAN_PLUGIN_ID, { force: true })
+  await kernel.plugins.disable(STEPS_PLUGIN_ID)
+  await kernel.plugins.disable(WORKFLOW_PLUGIN_ID)
 
-    assert.equal(kernel.sessionDocStore.get(PLAN_PLUGIN_ID, PLAN_RECORD_DOC, cid), undefined)
-    assert.equal(kernel.sessionDocStore.get(STEPS_PLUGIN_ID, STEPS_RECORD_DOC, cid), undefined)
-    assert.equal(kernel.sessionDocStore.get(WORKFLOW_PLUGIN_ID, 'depth', child.id), undefined)
+  // Delete parent (cascades child): kernel must atomically purge all durable sessionDocs even with plugins disabled.
+  await kernel.conversations.deleteConversation(cid)
 
-    // Re-enabling plugins hydrates cleanly with zero zombie badges or stale records.
-    await kernel.plugins.enable(WORKFLOW_PLUGIN_ID)
-    await kernel.plugins.enable(PLAN_PLUGIN_ID)
-    await kernel.plugins.enable(STEPS_PLUGIN_ID)
+  for (const [plugin, name, id] of records) assert.equal(kernel.sessionDocStore.get(plugin, name, id), undefined, plugin)
 
-    const planBadges = kernel.plugins.getPublicDoc(PLAN_PLUGIN_ID, 'plan-badges').value as {
-      byConversation: Record<string, unknown>
-    }
-    assert.equal(planBadges.byConversation[String(cid)], undefined)
-    assert.throws(() => kernel.plugins.getPublicSessionDoc(PLAN_PLUGIN_ID, PLAN_SESSION_DOC, cid))
-  } finally {
-    await rt.close()
-    await cleanupDir(dataDir)
+  // Re-enabling plugins hydrates cleanly with zero zombie badges or stale records.
+  await kernel.plugins.enable(WORKFLOW_PLUGIN_ID)
+  await kernel.plugins.enable(PLAN_PLUGIN_ID)
+  await kernel.plugins.enable(STEPS_PLUGIN_ID)
+
+  const planBadges = kernel.plugins.getPublicDoc(PLAN_PLUGIN_ID, 'plan-badges').value as {
+    byConversation: Record<string, unknown>
   }
+  assert.equal(planBadges.byConversation[String(cid)], undefined)
+  assert.throws(() => kernel.plugins.getPublicSessionDoc(PLAN_PLUGIN_ID, PLAN_SESSION_DOC, cid))
 })
 
-test('builtin:swarm purges orphaned group directory once coordinator and all members are deleted (live and disabled-period reconcile)', async () => {
-  const dataDir = await makeTempDir('helmx-del-swarm-gc-')
-  const rt = await openMinimalRuntime(
-    [createWorkflowPlugin(), createWorktreePlugin(), createSwarmPlugin()],
-    { dataDir, fauxOptions: { models: [{ id: 'faux-1' }] } },
-  )
-  try {
-    const { kernel, faux } = rt
-    const groupDirOf = (groupId: string) => join(dataDir, 'plugins', 'builtin%3Aswarm', 'groups', groupId)
-    // The purge removes the group directory and then re-syncs the public index; both are part of "purged".
-    const indexHas = (groupId: string): boolean =>
-      (kernel.plugins.getPublicDoc(SWARM_PLUGIN_ID, 'index').value as { groups: Array<{ id: string }> }).groups.some(
-        (g) => g.id === groupId,
-      )
-    const waitForPurged = (groupId: string) => waitFor(() => !existsSync(groupDirOf(groupId)) && !indexHas(groupId))
-
-    // --- Scenario A: live deletion ---
-    const coordA = await kernel.conversations.createConversation({ title: 'Swarm Coord A' })
-    const createdA = (await kernel.plugins.invokeAction(
-      SWARM_PLUGIN_ID,
-      'create_group',
-      { title: 'Group A' },
-      { conversationId: coordA.id },
-    )) as { groupId: string }
-
-    faux.setResponses([fauxAssistantMessage('worker A done')])
-    const dispatchedA = (await kernel.plugins.invokeAction(
-      SWARM_PLUGIN_ID,
-      'dispatch_worker',
-      { groupId: createdA.groupId, name: 'w1', prompt: 'do task A', isolation: 'inherit' },
-      { conversationId: coordA.id },
-    )) as { workerConversationId: number }
-    await kernel.conversations.waitForIdle(dispatchedA.workerConversationId)
-
-    await kernel.plugins.invokeAction(
-      SWARM_PLUGIN_ID,
-      'close_group',
-      { groupId: createdA.groupId, summary: 'done A' },
-      { conversationId: coordA.id },
-    )
-    assert.equal(existsSync(groupDirOf(createdA.groupId)), true)
-
-    // Delete member conversation first: coordinator is still alive, so group directory & index must remain.
-    await kernel.conversations.deleteConversation(dispatchedA.workerConversationId)
-    await waitFor(() => {
-      try {
-        kernel.conversations.getConversation(dispatchedA.workerConversationId)
-        return false
-      } catch {
-        return true
-      }
-    })
-    assert.equal(existsSync(groupDirOf(createdA.groupId)), true)
-
-    // Delete coordinator conversation (last remaining participant): group becomes unreachable and its directory + index must be purged.
-    await kernel.conversations.deleteConversation(coordA.id)
-    await waitForPurged(createdA.groupId)
-    assert.equal(existsSync(groupDirOf(createdA.groupId)), false)
-    assert.equal(indexHas(createdA.groupId), false)
-
-    // --- Scenario B: deleted while builtin:swarm is disabled -> cleaned on re-enable reconcile ---
-    const coordB = await kernel.conversations.createConversation({ title: 'Swarm Coord B' })
-    const createdB = (await kernel.plugins.invokeAction(
-      SWARM_PLUGIN_ID,
-      'create_group',
-      { title: 'Group B' },
-      { conversationId: coordB.id },
-    )) as { groupId: string }
-    await kernel.plugins.invokeAction(
-      SWARM_PLUGIN_ID,
-      'close_group',
-      { groupId: createdB.groupId, summary: 'done B' },
-      { conversationId: coordB.id },
-    )
-    assert.equal(existsSync(groupDirOf(createdB.groupId)), true)
-
-    await kernel.plugins.disable(SWARM_PLUGIN_ID)
-    await kernel.conversations.deleteConversation(coordB.id)
-    assert.equal(existsSync(groupDirOf(createdB.groupId)), true, 'disabled plugin does not run live hooks')
-
-    await kernel.plugins.enable(SWARM_PLUGIN_ID)
-    await waitForPurged(createdB.groupId)
-    assert.equal(existsSync(groupDirOf(createdB.groupId)), false)
-    assert.equal(indexHas(createdB.groupId), false)
-  } finally {
-    await rt.close()
-    await cleanupDir(dataDir)
+test('builtin:swarm purges orphaned group directory once coordinator and all members are deleted (live and disabled-period reconcile)', async t => {
+  const { kernel, faux, dataDir } = await openRuntime(t, createSwarmPlugin())
+  const groupDirOf = (groupId: string) => join(dataDir, 'plugins', 'builtin%3Aswarm', 'groups', groupId)
+  const indexHas = (id: string) => {
+    const index = kernel.plugins.getPublicDoc(SWARM_PLUGIN_ID, 'index').value as { groups: Array<{ id: string }> }
+    return index.groups.some(g => g.id === id)
   }
+  const assertPurged = async (id: string) => {
+    await waitFor(() => !existsSync(groupDirOf(id)) && !indexHas(id))
+    assert.equal(existsSync(groupDirOf(id)), false)
+    assert.equal(indexHas(id), false)
+  }
+  const createGroup = async (name: string) => {
+    const coord = await kernel.conversations.createConversation({ title: `Swarm Coord ${name}` })
+    const invoke = (action: string, input: object) => kernel.plugins.invokeAction(SWARM_PLUGIN_ID, action, input, { conversationId: coord.id })
+    const { groupId } = await invoke('create_group', { title: `Group ${name}` }) as { groupId: string }
+    const close = async () => {
+      await invoke('close_group', { groupId, summary: `done ${name}` })
+      assert.equal(existsSync(groupDirOf(groupId)), true)
+    }
+    return { coord, groupId, invoke, close }
+  }
+
+  // Live deletion keeps the group until the last participant disappears.
+  const a = await createGroup('A')
+  faux.setResponses([fauxAssistantMessage('worker A done')])
+  const worker = await a.invoke('dispatch_worker', {
+    groupId: a.groupId, name: 'w1', prompt: 'do task A', isolation: 'inherit',
+  }) as { workerConversationId: number }
+  const { workerConversationId } = worker
+  // A conversation can go idle before Swarm finishes settling its worker.
+  await waitSwarmIdle(kernel, workerConversationId)
+  await a.close()
+  await kernel.conversations.deleteConversation(workerConversationId)
+  await waitFor(() => {
+    try { kernel.conversations.getConversation(workerConversationId); return false } catch { return true }
+  })
+  assert.equal(existsSync(groupDirOf(a.groupId)), true)
+  await kernel.conversations.deleteConversation(a.coord.id)
+  await assertPurged(a.groupId)
+
+  // Disabled-period deletion is reconciled only on re-enable.
+  const b = await createGroup('B')
+  await b.close()
+  await kernel.plugins.disable(SWARM_PLUGIN_ID)
+  await kernel.conversations.deleteConversation(b.coord.id)
+  assert.equal(existsSync(groupDirOf(b.groupId)), true, 'disabled plugin does not run live hooks')
+  await kernel.plugins.enable(SWARM_PLUGIN_ID)
+  await assertPurged(b.groupId)
 })
 
-test('builtin:workflow and builtin:worktree reconcile orphaned terminal runs and stale worktree records deleted while disabled', async () => {
-  const dataDir = await makeTempDir('helmx-del-wf-wt-reconcile-')
-  const rt = await openMinimalRuntime(
-    [createWorkflowPlugin(), createWorktreePlugin()],
-    { dataDir, fauxOptions: { models: [{ id: 'faux-1' }] } },
-  )
-  try {
-    const { kernel } = rt
-    const convDead = await kernel.conversations.createConversation({ title: 'Will Be Deleted' })
-    const convLive = await kernel.conversations.createConversation({ title: 'Stays Alive' })
+test('builtin:workflow and builtin:worktree reconcile orphaned terminal runs and stale worktree records deleted while disabled', async t => {
+  const { kernel, dataDir } = await openRuntime(t)
+  const convDead = await kernel.conversations.createConversation({ title: 'Will Be Deleted' })
+  const convLive = await kernel.conversations.createConversation({ title: 'Stays Alive' })
 
-    // Seed a terminal workflow run bound to convDead, plus a standalone run with no bound conversation.
-    const orphanRunId = 'run-orphan-disabled-1'
-    const standaloneRunId = 'run-standalone-keep-1'
-    kernel.kvStore.put(
-      WORKFLOW_PLUGIN_ID,
-      'runs',
-      orphanRunId,
-      JSON.stringify({
-        id: orphanRunId,
-        name: 'orphan-subagent',
-        kind: 'subagent',
-        status: 'completed',
-        phase: 'settled',
-        conversationId: convDead.id,
-        label: 'orphan-subagent',
-        createdAt: 100,
-        updatedAt: 200,
-        finishedAt: 200,
-      }),
-    )
-    kernel.kvStore.put(
-      WORKFLOW_PLUGIN_ID,
-      'runs',
-      standaloneRunId,
-      JSON.stringify({
-        id: standaloneRunId,
-        kind: 'workflow',
-        status: 'completed',
-        phase: 'settled',
-        name: 'standalone-wf',
-        journalPath: join(dataDir, 'standalone-wf.jsonl'),
-        createdAt: 100,
-        updatedAt: 200,
-        finishedAt: 200,
-      }),
-    )
+  // Seed a terminal workflow run bound to convDead, plus a standalone run with no bound conversation.
+  const orphanRunId = 'run-orphan-disabled-1'
+  const standaloneRunId = 'run-standalone-keep-1'
+  const settled = { status: 'completed', phase: 'settled', createdAt: 100, updatedAt: 200, finishedAt: 200 }
+  for (const run of [
+    { id: orphanRunId, kind: 'subagent', name: 'orphan-subagent', label: 'orphan-subagent', conversationId: convDead.id },
+    { id: standaloneRunId, kind: 'workflow', name: 'standalone-wf', journalPath: join(dataDir, 'standalone-wf.jsonl') },
+  ]) kernel.kvStore.put(WORKFLOW_PLUGIN_ID, 'runs', run.id, JSON.stringify({ ...settled, ...run }))
 
-    // Seed worktree bindings + removed record for convDead, plus an active record and live binding to preserve.
-    const deadBinding: WorktreeAgentBinding = { childId: convDead.id, parentConversationId: convLive.id }
-    const liveBinding: WorktreeAgentBinding = { childId: convLive.id, parentConversationId: 1 }
-    kernel.kvStore.put(WORKTREE_PLUGIN_ID, AGENT_BINDINGS_KV_NAMESPACE, 'agent-dead', JSON.stringify(deadBinding))
-    kernel.kvStore.put(WORKTREE_PLUGIN_ID, AGENT_BINDINGS_KV_NAMESPACE, 'agent-live', JSON.stringify(liveBinding))
+  // Seed worktree bindings + removed record for convDead, plus an active record and live binding to preserve.
+  const deadBinding: WorktreeAgentBinding = { childId: convDead.id, parentConversationId: convLive.id }
+  const liveBinding: WorktreeAgentBinding = { childId: convLive.id, parentConversationId: 1 }
+  kernel.kvStore.put(WORKTREE_PLUGIN_ID, AGENT_BINDINGS_KV_NAMESPACE, 'agent-dead', JSON.stringify(deadBinding))
+  kernel.kvStore.put(WORKTREE_PLUGIN_ID, AGENT_BINDINGS_KV_NAMESPACE, 'agent-live', JSON.stringify(liveBinding))
 
-    const removedRec: ManagedWorktreeRecord = {
-      id: 'local:/wt/removed-dead',
-      nodeId: 'local',
-      repoRoot: '/repo',
-      path: '/wt/removed-dead',
-      branch: 'helmx/spawn-dead',
-      baseBranch: 'main',
-      baseCommit: 'abc1234',
-      dirtySource: false,
-      parentConversationId: convDead.id,
-      conversationId: convDead.id,
-      origin: 'native',
-      status: 'removed',
-      createdAt: 10,
-      removedAt: 20,
+  for (const status of ['removed', 'active'] as const) {
+    const path = `/wt/${status}-dead`
+    const record: ManagedWorktreeRecord = {
+      id: `local:${path}`, nodeId: 'local', repoRoot: '/repo', path,
+      branch: status === 'removed' ? 'helmx/spawn-dead' : 'helmx/spawn-active',
+      baseBranch: 'main', baseCommit: 'abc1234', dirtySource: false,
+      parentConversationId: convDead.id, conversationId: convDead.id, origin: 'native', status,
+      createdAt: 10, ...(status === 'removed' ? { removedAt: 20 } : {}),
     }
-    const activeRec: ManagedWorktreeRecord = {
-      id: 'local:/wt/active-dead',
-      nodeId: 'local',
-      repoRoot: '/repo',
-      path: '/wt/active-dead',
-      branch: 'helmx/spawn-active',
-      baseBranch: 'main',
-      baseCommit: 'abc1234',
-      dirtySource: false,
-      parentConversationId: convDead.id,
-      conversationId: convDead.id,
-      origin: 'native',
-      status: 'active',
-      createdAt: 10,
-    }
-    kernel.kvStore.put(WORKTREE_PLUGIN_ID, WORKTREES_KV_NAMESPACE, 'local:/wt/removed-dead', JSON.stringify(removedRec))
-    kernel.kvStore.put(WORKTREE_PLUGIN_ID, WORKTREES_KV_NAMESPACE, 'local:/wt/active-dead', JSON.stringify(activeRec))
-    await kernel.kvStore.flush()
-
-    // Disable both plugins, delete convDead, then re-enable to trigger reconcile().
-    await kernel.plugins.disable(WORKFLOW_PLUGIN_ID)
-    await kernel.plugins.disable(WORKTREE_PLUGIN_ID)
-    await kernel.conversations.deleteConversation(convDead.id)
-
-    await kernel.plugins.enable(WORKTREE_PLUGIN_ID)
-    await kernel.plugins.enable(WORKFLOW_PLUGIN_ID)
-
-    await waitFor(
-      () =>
-        kernel.kvStore.get(WORKFLOW_PLUGIN_ID, 'runs', orphanRunId) === undefined &&
-        kernel.kvStore.get(WORKTREE_PLUGIN_ID, AGENT_BINDINGS_KV_NAMESPACE, 'agent-dead') === undefined &&
-        kernel.kvStore.get(WORKTREE_PLUGIN_ID, WORKTREES_KV_NAMESPACE, 'local:/wt/removed-dead') === undefined,
-    )
-    assert.ok(
-      kernel.kvStore.get(WORKFLOW_PLUGIN_ID, 'runs', standaloneRunId) !== undefined,
-      'standalone runs with no bound conversation must be preserved',
-    )
-    assert.ok(
-      kernel.kvStore.get(WORKTREE_PLUGIN_ID, AGENT_BINDINGS_KV_NAMESPACE, 'agent-live') !== undefined,
-      'bindings for live conversations must be preserved',
-    )
-    assert.ok(
-      kernel.kvStore.get(WORKTREE_PLUGIN_ID, WORKTREES_KV_NAMESPACE, 'local:/wt/active-dead') !== undefined,
-      'active worktree records must never be silently dropped on reconcile',
-    )
-  } finally {
-    await rt.close()
-    await cleanupDir(dataDir)
+    kernel.kvStore.put(WORKTREE_PLUGIN_ID, WORKTREES_KV_NAMESPACE, record.id, JSON.stringify(record))
   }
+  await kernel.kvStore.flush()
+
+  // Disable both plugins, delete convDead, then re-enable to trigger reconcile().
+  await kernel.plugins.disable(WORKFLOW_PLUGIN_ID)
+  await kernel.plugins.disable(WORKTREE_PLUGIN_ID)
+  await kernel.conversations.deleteConversation(convDead.id)
+
+  await kernel.plugins.enable(WORKTREE_PLUGIN_ID)
+  await kernel.plugins.enable(WORKFLOW_PLUGIN_ID)
+
+  await waitFor(
+    () =>
+      kernel.kvStore.get(WORKFLOW_PLUGIN_ID, 'runs', orphanRunId) === undefined &&
+      kernel.kvStore.get(WORKTREE_PLUGIN_ID, AGENT_BINDINGS_KV_NAMESPACE, 'agent-dead') === undefined &&
+      kernel.kvStore.get(WORKTREE_PLUGIN_ID, WORKTREES_KV_NAMESPACE, 'local:/wt/removed-dead') === undefined,
+  )
+  assert.ok(
+    kernel.kvStore.get(WORKFLOW_PLUGIN_ID, 'runs', standaloneRunId) !== undefined,
+    'standalone runs with no bound conversation must be preserved',
+  )
+  assert.ok(
+    kernel.kvStore.get(WORKTREE_PLUGIN_ID, AGENT_BINDINGS_KV_NAMESPACE, 'agent-live') !== undefined,
+    'bindings for live conversations must be preserved',
+  )
+  assert.ok(
+    kernel.kvStore.get(WORKTREE_PLUGIN_ID, WORKTREES_KV_NAMESPACE, 'local:/wt/active-dead') !== undefined,
+    'active worktree records must never be silently dropped on reconcile',
+  )
 })
