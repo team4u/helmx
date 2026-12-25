@@ -121,6 +121,7 @@ function setup(locale: 'en' | 'zh-CN' = 'en', initial: Project = project) {
         case 'dispatches': return args.targetConversationId === 4
           ? { total: 1, dispatches: [{ dispatchId: 'review', text: 'Review code', status: 'pending', sourceConversationId: 1, reports: [] }] }
           : { total: 0, dispatches: [] }
+        case 'artifacts': return { total: 0, items: [] }
         case 'activity': return { items: state.items, total: state.items.length, unavailable: state.unavailable }
         case 'search': return { hits: [{ title: 'Indexed result', snippet: 'matching words', conversationId: 2, entryId: 33 }], hasMore: false }
         case 'read_resource': return { content: `Page from ${args.offset}`, totalLines: 242, truncated: args.offset === 1, nextOffset: args.offset === 1 ? 77 : undefined }
@@ -1007,9 +1008,6 @@ test('mobile overview dismisses its sheet on navigation and hands details off to
     </Dialog>
   }
   const h = setup()
-  const invoke = h.port.invokePluginAction
-  h.port.invokePluginAction = async (plugin, action, input, id) => action === 'artifacts'
-    ? { total: 0, items: [] } : invoke(plugin, action, input, id)
   const viewport = mockMatchMedia(q => /max-width|coarse/.test(q), { innerWidth: 390 })
   try {
     await h.withMount(<Sheet />, async ({ rerender }) => {

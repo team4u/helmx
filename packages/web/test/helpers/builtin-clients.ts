@@ -294,7 +294,9 @@ export function createBuiltinHostHarness(options: {
   const pluginsSnapshot = { plugins: options.plugins ?? [], screens: [] }
   const docState = { hasValue: false, deleted: false, connected: true, value: undefined }
 
+  const navigation = { active: false, canCompare: false, toggle() {}, openIfEmpty: () => false }
   const port: HelmxPluginClient.PluginClientHostPort = {
+    workbenchNavigation: () => ({ getSnapshot: () => navigation, subscribe: NOOP_SUBSCRIBE }),
     getAuthenticated: () => true,
     subscribeAuthenticated: NOOP_SUBSCRIBE,
     getTheme: () => 'dark',
