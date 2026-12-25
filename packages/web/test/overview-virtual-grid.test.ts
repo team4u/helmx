@@ -7,7 +7,7 @@ import { deferred, makeAsk } from './helpers/fixtures.js'
 import { jsonOk, withFetchJson } from './helpers/fetch-stub.js'
 import { getComposerDirtySummary } from '../src/conversation/conversation-stores.js'
 import { clickMenuItem, getByRole } from './helpers/dom-interactions.js'
-import { conv, disposeOverviewTestEnv, installConversationMutationStub, overviewStore, setOverviewBatchMode, withOverview } from './helpers/overview-harness.js'
+import { conv, disposeOverviewTestEnv, groupDirectoryFixture, installConversationMutationStub, overviewStore, setOverviewBatchMode, withOverview } from './helpers/overview-harness.js'
 
 afterEach(disposeOverviewTestEnv)
 
@@ -164,6 +164,20 @@ const wizard = makeAsk({ id: 'wizard', conversationId: 2, kind: 'question', inpu
   type: 'object', additionalProperties: false, properties: { first: { type: 'string' }, second: { type: 'string' } },
 } })
 const waiting = (id: number) => conv({ id, status: 'blocked', pendingAskCount: 1 })
+
+test('总览切换范围重置选择，但回到同一审批保留未提交的回答', async () => {
+  const store = overviewStore({ ...groupDirectoryFixture(), conversations: [1, 2, 3].map(waiting), pendingAsks: [wizard], primaryTarget: { kind: 'overview' } })
+  await withOverview(store, async ({ container }) => {
+    const step = () => container.querySelector<HTMLInputElement>('.ask-dock--question .ask-dock-step-panel:not([hidden]) input')
+    const switchScope = (scope: string) => act(async () => { store.actions.openTarget({ kind: 'overview', params: { scope, fixed: '1' } }) })
+    await actType(step()!, 'draft')
+    await switchScope('independent')
+    assert.ok(!step())
+    await switchScope('groups:demo:teams/roster/b')
+    assert.equal(step()?.value, 'draft')
+  })
+  assert.equal(getComposerDirtySummary().anyDirty, false)
+})
 
 test('总览审批跨行和排序保留分步答案、未完成的 JSON 和 SchemaForm，结算和关闭释放草稿', async () => {
   const json = makeAsk({ id: 'json', conversationId: 3, inputSchema: { type: 'object' } })

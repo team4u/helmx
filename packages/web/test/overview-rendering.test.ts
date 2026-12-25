@@ -155,6 +155,7 @@ test('分屏固定项目删除后保留参数并明确提示，返回全局只�
     await runAct(() => store.updateLive(prev => ({ ...prev, pluginDocs: { 'demo:teams/roster': { ...doc, groups: doc.groups.slice(1) } } })))
     assert.ok(!container.querySelector('.overview-card, .overview-batch-bar, .overview-view-menu-btn'))
     assert.match(container.textContent!, /no longer exists/)
+    assert.equal(container.querySelector('.pane-title')?.textContent, 'Conversation overview')
     assert.deepEqual(store.getRightTarget(), { kind: 'overview', params: { ...params, q: 'Alpha' } })
     await actClick(buttonByText(container, 'All conversations'))
     assert.deepEqual(store.getRightTarget(), { kind: 'overview' })

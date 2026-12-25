@@ -340,7 +340,9 @@ function useGroupingDay(active: boolean) {
 export function ConversationOverview({ isSplit = false }: ConversationOverviewProps): ReactNode {
   const { t } = useWebLocale()
   const { primaryTarget, rightTarget } = useLocationTargets()
-  const { openTarget, setScreenParams } = useStoreActions()
+  const { openTarget, openRightConversation, setScreenParams } = useStoreActions()
+  const pendingAsks = usePendingAsks()
+  const openConversation = useCallback((id: number) => openTarget({ kind: 'conversation', conversationId: id }, isSplit ? { split: true } : undefined), [openTarget, isSplit])
   const target = isSplit ? rightTarget : primaryTarget
   const params = target?.kind === 'overview' ? target.params : undefined
   const fixedScope = params?.fixed === '1' ? params.scope || undefined : undefined
@@ -360,21 +362,28 @@ export function ConversationOverview({ isSplit = false }: ConversationOverviewPr
   }, [params, fixedScope, issue?.status, redundantGroup, setScreenParams, isSplit])
 
   const scopeLabel = independent ? t('shell.overview.independent')
-    : scope ? `${scope.directory.label} ${scope.group?.label ?? t('shell.scope.unlinked')}` : fixedScope
-  const title = fixedScope ? `${scopeLabel} · ${t('shell.overview.title')}` : t('shell.overview.title')
-  if (issue) return (
-    <Screen topbar className={`conversation-overview${isSplit ? ' is-split' : ''}`} dataView="conversation-overview" icon="activity" title={title}>
-      <ConversationScopeStatus issue={issue} onClear={() => fixedScope
-        ? openTarget({ kind: 'overview' }, { split: isSplit })
-        : setScreenParams({ scope: undefined }, { split: isSplit })} />
-    </Screen>
+    : scope && `${scope.directory.label} ${scope.group?.label ?? t('shell.scope.unlinked')}`
+  const title = fixedScope && scopeLabel ? `${scopeLabel} · ${t('shell.overview.title')}` : t('shell.overview.title')
+  // Selection and search belong to the scope. An in-progress answer belongs to the pending request.
+  return (
+    <OverviewAskCards pendingAsks={pendingAsks} isSplit={isSplit} onOpenSource={isSplit ? openConversation : openRightConversation}>
+      {issue ? (
+        <Screen topbar className={`conversation-overview${isSplit ? ' is-split' : ''}`} dataView="conversation-overview" icon="activity" title={title}>
+          <ConversationScopeStatus issue={issue} onClear={() => fixedScope
+            ? openTarget({ kind: 'overview' }, { split: isSplit })
+            : setScreenParams({ scope: undefined }, { split: isSplit })} />
+        </Screen>
+      ) : (
+        <OverviewContent key={fixedScope} isSplit={isSplit} title={title} fixedScope={fixedScope} params={params}
+          filters={filters} grouping={grouping} pendingAsks={pendingAsks} openConversation={openConversation} />
+      )}
+    </OverviewAskCards>
   )
-
-  // A fixed scope is a different working set even when the host reuses the same overview tab.
-  return <OverviewContent key={fixedScope} isSplit={isSplit} title={title} fixedScope={fixedScope} params={params} filters={filters} grouping={grouping} />
 }
 
-function OverviewContent({ isSplit, title, fixedScope, params: overviewParams, filters: routeFilters, grouping }: {
+function OverviewContent({ isSplit, title, fixedScope, params: overviewParams, filters: routeFilters, grouping, pendingAsks, openConversation }: {
+  openConversation: (id: number) => void
+  pendingAsks: readonly AskSpec[]
   isSplit: boolean
   title: string
   fixedScope?: string
@@ -387,7 +396,6 @@ function OverviewContent({ isSplit, title, fixedScope, params: overviewParams, f
   const { openTarget, openRightConversation, setScreenParams, pushNotice } = useStoreActions()
   const { background, viewedConversationIds } = useGlobalAttention()
   const conversations = useConversations()
-  const pendingAsks = usePendingAsks()
   const plugins = usePlugins()
   const groupedUi = useGroupedUi()
   const { profiles, assetsLoaded } = useProfilesSlice()
@@ -555,7 +563,6 @@ function OverviewContent({ isSplit, title, fixedScope, params: overviewParams, f
   const batch = useOverviewBatch(batchRoots, isArchivedView)
 
   const toggleCardExpanded = useCallback((id: number) => setExpandedCardIdList((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id])), [setExpandedCardIdList])
-  const openConversation = useCallback((id: number) => openTarget({ kind: 'conversation', conversationId: id }, isSplit ? { split: true } : undefined), [openTarget, isSplit])
   const openTargetRequest = useCallback(
     (req: ConversationOpenRequest) => openTarget({ kind: 'conversation', conversationId: req.conversationId }, { ...(isSplit ? { split: true } : {}), ...(req.highlightEntryId !== undefined ? { highlightEntryId: req.highlightEntryId } : {}) }),
     [openTarget, isSplit],
@@ -895,7 +902,6 @@ function OverviewContent({ isSplit, title, fixedScope, params: overviewParams, f
         </div>
       )}
 
-      <OverviewAskCards pendingAsks={pendingAsks} isSplit={isSplit} onOpenSource={isSplit ? openConversation : openRightConversation}>
       {!dataReady ? (
         <TriageCardGrid className="overview-grid" keyboardNav={false}>
           <div className="overview-empty overview-loading"><LoadingState label={t('shell.overview.loading')} iconSize={13} /></div>
@@ -930,7 +936,6 @@ function OverviewContent({ isSplit, title, fixedScope, params: overviewParams, f
           />
         </>
       )}
-      </OverviewAskCards>
       {isArchivedView && archivePage.hasMore && dataReady && (
         <div className="overview-empty">
           {archivePage.error && <span role="alert">{archivePage.error}</span>}
