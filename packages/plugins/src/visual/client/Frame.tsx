@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { usePluginContext, usePluginTranslator } from '@helmx/plugin-client'
 import { cardDocument, cardHeight, themeCss } from './document.ts'
-import type { CleanCard } from './sanitize.ts'
+import type { CleanCard } from '../sanitize.js'
 import { copy } from './copy.ts'
 
 export function Frame({ card, expanded = false, onFailure }: { card: CleanCard; expanded?: boolean; onFailure: () => void }) {

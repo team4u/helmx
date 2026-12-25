@@ -1,0 +1,53 @@
+import { functions, presentation, properties, units } from './css.js'
+import { limits, VisualError } from './policy.js'
+import { referenceRules, svgTags } from './references.js'
+import { common, geometry, htmlAttrs, htmlTags, inspectCard, resourceAttrs, svgAttrs, type CardSource } from './sanitize.js'
+
+export interface VisualIssue {
+  code: string
+  message: string
+  severity: 'error' | 'warning'
+  line?: number
+  column?: number
+  hint?: string
+}
+
+function capabilities() {
+  return {
+    htmlElements: [...htmlTags], svgElements: [...svgTags],
+    commonAttributes: ['id', 'style', ...common], htmlAttributes: [...htmlAttrs],
+    svgAttributes: ['xmlns', 'viewBox', 'd', 'points', 'transform', 'gradientTransform', ...geometry, ...svgAttrs],
+    presentation: [...presentation], cssProperties: [...properties], cssFunctions: [...functions], cssUnits: [...units],
+    resourceAttributes: Object.fromEntries([...resourceAttrs].map(([name, values]) => [name, [...values]])),
+    referenceSources: Object.fromEntries([...referenceRules].map(([name, rule]) => [name, [...rule.sources]])),
+    referenceTargets: Object.fromEntries([...referenceRules].map(([name, rule]) => [name, [...rule.targets]])),
+  }
+}
+
+export function visualReference() {
+  const { resourceAttributes, referenceSources, referenceTargets, ...lists } = capabilities()
+  return [
+    '# Visual card capabilities',
+    'Pass unfenced visual or svg source to validate. Line and column numbers start at 1.',
+    '## Local SVG references',
+    'Use url(#id) as a single presentation attribute or inline style value. Use href="#id" only on use.',
+    'Keep IDs unique across the card. Targets must be in the same svg and contain no further references. Stylesheet URLs are blocked.',
+    ...Object.entries(referenceTargets).map(([property, targets]) => `- \`${property}\` on ${referenceSources[property]!.join(', ')} → ${targets.join(', ')}`),
+    '## SVG definition attributes',
+    ...Object.entries(resourceAttributes).map(([tag, attrs]) => `- \`${tag}\` · ${attrs.join(', ')}`),
+    ...Object.entries(lists).flatMap(([key, values]) => [`## ${key}`, values.join(', ')]),
+    '## Limits',
+    ...Object.entries(limits).map(([key, value]) => `- ${key} · ${value}`),
+  ].join('\n')
+}
+
+/** Share the rendering decision without returning executable markup or echoing the source. */
+export function validateVisual(source: CardSource) {
+  const { card, stats } = inspectCard(source)
+  const issues: VisualIssue[] = []
+  if (card instanceof VisualError) {
+    const { code, message, line, column, hint } = card
+    issues.push({ code, message, severity: 'error', line, column, hint })
+  }
+  return { ok: !issues.some(issue => issue.severity === 'error'), issues, stats, limits: { ...limits }, capabilities: capabilities() }
+}

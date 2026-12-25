@@ -1,5 +1,5 @@
 import { usePersistedState } from '@helmx/ui'
-import { MAX_SOURCE, type CardSource } from './sanitize.ts'
+import { MAX_SOURCE, type CardSource } from '../sanitize.js'
 
 export interface Pin extends CardSource { id: string; title: string }
 const maxBytes = 192 * 1024

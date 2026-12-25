@@ -1,4 +1,4 @@
-import type { CleanCard } from './sanitize.ts'
+import type { CleanCard } from '../sanitize.js'
 
 // Each new document gets a private port. No global listener in the host, no content or executable input on the wire.
 const measure = `addEventListener('message', function connect(event) {

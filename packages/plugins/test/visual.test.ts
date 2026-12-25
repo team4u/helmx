@@ -3,8 +3,9 @@ import { createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { test } from 'vitest'
 import { cardDocument, cardHeight } from '../src/visual/client/document.js'
-import { VisualError } from '../src/visual/client/policy.js'
-import { MAX_SOURCE, validateCard, type Format } from '../src/visual/client/sanitize.js'
+import { limits, VisualError } from '../src/visual/policy.js'
+import { validateVisual } from '../src/visual/validate.js'
+import { MAX_SOURCE, validateCard, type Format } from '../src/visual/sanitize.js'
 
 function clean(code: string, language: Format = 'visual') {
   const card = validateCard({ code, language })
@@ -13,7 +14,12 @@ function clean(code: string, language: Format = 'visual') {
 }
 
 function rejected(code: string, language: Format = 'visual') {
-  assert.ok(validateCard({ code, language }) instanceof VisualError, code.slice(0, 120))
+  const error = validateCard({ code, language })
+  assert.ok(error instanceof VisualError, code.slice(0, 120))
+  const { ok, issues } = validateVisual({ code, language })
+  assert.ok(!ok && error.hint && error.line && error.column)
+  assert.deepEqual(issues[0], { severity: 'error', code: error.code, message: error.message, line: error.line, column: error.column, hint: error.hint })
+  return error
 }
 
 test('all complete examples validate and remain safe on a second parse', () => {
@@ -132,4 +138,107 @@ test('SVG export preserves structural selectors, presentation attributes and red
   assert.ok(exported.indexOf('<rect') < exported.indexOf('<style>'))
   assert.ok(exported.includes(':root:not([color])') && exported.includes('prefers-reduced-motion:no-preference'))
   assert.ok(exported.includes('@keyframes rise-in'))
+})
+
+test('a flow diagram preserves forward marker references, inline styles and reusable shapes in both formats', () => {
+  const code = `<svg viewBox="0 0 360 140" aria-label="从采集到发布">
+    <path d="M90 70H160" fill="none" stroke="var(--accent)" stroke-width="2" marker-end="url(#arrow)"/>
+    <polyline points="180,70 240,70 270,70" stroke="currentColor" marker-start="url(#arrow)" marker-mid="url(#dot)" style="marker-end:url('#arrow')"/>
+    <defs>
+      <marker id="arrow" viewBox="0 0 10 10" markerWidth="7" markerHeight="7" refX="9" refY="5" orient="auto-start-reverse" markerUnits="strokeWidth">
+        <path d="M0,0 L10,5 L0,10 Z" fill="var(--accent)"/>
+      </marker>
+      <marker id="dot" markerUnits="userSpaceOnUse" refX="3" refY="3" markerWidth="6" markerHeight="6" orient="auto"><circle cx="3" cy="3" r="3"/></marker>
+      <g id="station"><rect width="70" height="36" rx="8" fill="var(--surface)"/></g>
+    </defs>
+    <use href="#station" x="15" y="52"/><use href="#station" x="275" y="52"/>
+    <text x="34" y="75">采集</text><text x="293" y="75">发布</text>
+  </svg>`
+  for (const language of ['svg', 'visual'] as const) {
+    const source = language === 'visual' ? `<figure>${code}</figure>` : code
+    const card = clean(source, language)
+    assert.ok(card.markup.includes('marker-end="url(#arrow)"') && card.markup.includes('refX="9"'))
+    assert.ok(card.markup.includes('style="marker-end:url(#arrow)"') && card.markup.includes('href="#station"'))
+    assert.deepEqual(clean(card.markup, language), card)
+    const report = validateVisual({ language, code: source })
+    assert.ok(report.ok)
+    assert.equal(report.stats.references, 6)
+    assert.equal(report.stats.bytes, Buffer.byteLength(source))
+    assert.ok(report.stats.expandedCost > 6 && report.stats.nodes > 10)
+  }
+})
+
+test('a clipped progress bar uses a local mask and a patterned fill with a gradient stroke', () => {
+  const code = `<svg viewBox="0 0 300 30" aria-label="完成 80%"><defs>
+    <clipPath id="round" clipPathUnits="userSpaceOnUse"><rect x="0" width="300" height="30" rx="15"/></clipPath>
+    <pattern id="stripes" width="8" height="8" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
+      <rect width="4" height="8" fill="var(--success)"/>
+    </pattern>
+    <mask id="partial" maskUnits="userSpaceOnUse" maskContentUnits="userSpaceOnUse"><rect width="240" height="30" fill="white"/></mask>
+    <radialGradient id="rim"><stop stop-color="white"/></radialGradient>
+  </defs><g clip-path="url(#round)"><rect width="300" height="30" mask="url(#partial)" fill="url(#stripes)" stroke="url(#rim)"/></g></svg>`
+  const card = clean(code, 'svg')
+  assert.deepEqual(clean(card.markup, 'svg'), card)
+  assert.ok(cardDocument(card, '', 'export').includes('clip-path="url(#round)"'))
+})
+
+test('references resolve once within the nearest svg and cannot load resources or cross namespaces', () => {
+  const wrap = (child: string) => `<svg viewBox="0 0 10 10">${child}</svg>`
+  for (const child of [
+    '<path marker-end="url(#missing)"/>', '<path fill="url(#missing)"/>', '<marker id="a"/><path stroke="url(#a)"/>',
+    '<linearGradient id="a"/><line marker-end="url(#a)"/>', '<clipPath id="a"/><path mask="url(#a)"/>',
+    '<mask id="a"/><path clip-path="url(#a)"/>', '<marker id="a"/><use href="#a"/>', '<path id="a"/><use xlink:href="#a"/>',
+    '<path id="a"/><use href="other.svg#a"/>', '<use href="javascript:f()"/>', '<use href="data:image/svg+xml,a"/>',
+    '<use href="//example.invalid#a"/>', '<use/>', '<path href="#a"/>', '<pattern href="#p" width="1" height="1"/>',
+    '<path marker-end="url(https://example.invalid#a)"/>', '<line marker-start="url(&#47;&#47;example.invalid#a)"/>',
+    '<rect style="mask:url(data:image/svg+xml,a)"/>', '<rect clip-path="url(//example.invalid)"/>', '<path filter="url(#x)"/>',
+    '<marker id="a"/><line marker-end="url(#a) url(#a)"/>', '<marker id="a"/><line style="--a:url(#a);marker-end:var(--a)"/>',
+    '<marker id="a"/><style>path{marker-end:url(#a)}</style>', '<path id="a"/><g id="a"/>',
+    '<path id="a"/><svg><use href="#a"/></svg>', '<marker id="m"/><g marker-end="url(#m)"><path/></g>',
+    '<marker id="m"/><rect marker-end="url(#m)"/>', '<marker id="m"/><line marker-end="url(#m)"><path/></line>',
+    '<pattern id="p" width="8" height="8"/><g fill="url(#p)"><svg><rect/></svg></g>', '<marker id="a" markerWidth="999"/>', '<marker orient="url(#x)"/>',
+    '<pattern width=".00001" height="1"/>', '<pattern patternUnits="userSpaceOnUse" width=".01" height="1"/>',
+    '<mask maskUnits="invalid"/>', '<marker refX="1" onload="f()"/>', '<clipPath><script>f()</script></clipPath>',
+  ]) rejected(wrap(child), 'svg')
+  rejected(wrap('<path id="a"/>') + wrap('<use href="#a"/>'))
+  rejected('<div id="a"></div>' + wrap('<path id="a"/><use href="#a"/>'))
+  rejected('<div style="fill:url(#a)"></div>' + wrap('<linearGradient id="a"/>'))
+})
+
+test('references cannot recurse, chain through presentation attributes or amplify a large target', () => {
+  for (const child of [
+    '<use id="a" href="#a"/>', '<g id="a"><use href="#a"/></g>',
+    '<g id="a"><use href="#b"/></g><g id="b"><use href="#a"/></g>',
+    '<g id="a"><use href="#b"/><use href="#b"/></g><rect id="b"/><use href="#a"/>',
+    '<marker id="m"><path style="marker-end:url(#m)"/></marker>',
+    '<pattern id="p" width="8" height="8"><rect fill="url(#p)"/></pattern>',
+    '<g fill="url(#p)"><pattern id="p" width="1" height="1"><rect/></pattern></g>',
+    '<clipPath id="c"><path mask="url(#m)"/></clipPath><mask id="m"><path clip-path="url(#c)"/></mask>',
+    `<rect id="r"/>${'<use href="#r"/>'.repeat(limits.references + 1)}`,
+    `<g id="many">${'<circle/>'.repeat(100)}</g>${'<use href="#many"/>'.repeat(90)}`,
+    `<pattern id="tile" width="8" height="8">${'<path d="M0 0 L8 8"/>'.repeat(10)}</pattern><g fill="url(#tile)">${'<rect/>'.repeat(100)}</g>`,
+    `<marker id="m"><path d="M0 0 L1 1 Z"/></marker><path marker-mid="url(#m)" points="0,0" d="M0 0${'H1'.repeat(500)}"/>`,
+    `<marker id="m"><path d="M0 0 L1 1 Z"/></marker><polyline marker-mid="url(#m)" points="${'1,1 '.repeat(200)}"/>`,
+  ]) rejected(`<svg viewBox="0 0 10 10">${child}</svg>`, 'svg')
+})
+
+test('diagnostics point into the original fragment, including CRLF stylesheets and decoded attributes', () => {
+  for (const [source, token, category] of [
+    ['<section>\n  <script>bad()</script>\n</section>', '<script>', 'element'],
+    ['<section>\n  <p title="字" onclick="f()">x</p></section>', 'onclick', 'attribute'],
+    ['<style>\r\n.x {color:red;\r\n    filter:blur(10px)}\r\n</style><p>x</p>', 'filter', 'css'],
+    ['<p style="font-family:&quot;abc&quot;; filter:blur(1px)">x</p>', 'filter', 'css'],
+    ['<div style="color:blue;\n  position:fixed">text</div>', 'position', 'css'],
+    ['<svg\n viewBox="0 0 0 1"/>', 'viewBox', 'svg'],
+    ['<svg viewBox="0 0 10 10">\n  <line marker-end="url(#x)"/></svg>', 'marker-end', 'svg_reference'],
+    ['<svg viewBox="0 0 10 10">\n  <path style="fill:url(#x)"/></svg>', 'url', 'svg_reference'],
+    ['<div>ok</div>\n  <p>incomplete', '<p>', 'syntax'],
+    [`<p>${'x'.repeat(MAX_SOURCE - 4)}\ny</p>`, 'y', 'size'],
+  ] as const) {
+    const error = rejected(source)
+    const before = source.slice(0, source.indexOf(token)).split(/\r?\n/)
+    assert.equal(error.line, before.length, source)
+    assert.equal(error.column, before.at(-1)!.length + 1, source)
+    assert.equal(error.code, category, source)
+  }
 })
