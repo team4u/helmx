@@ -397,18 +397,20 @@ export function createStoreNavActions(
 
       if (!opts?.split) {
         if (!resolvedReplace && tabs.revealRightDraft(anchored)) return
-        if (!resolvedReplace && opts?.tabMode === 'pinned' && isSameResolvedTarget(nav.primaryTarget, anchored)) {
+        const samePrimary = isSameResolvedTarget(nav.primaryTarget, anchored)
+        if (!resolvedReplace && opts?.tabMode === 'pinned' && samePrimary) {
           tabs.pinTab(targetToWorkspaceTabKey(anchored, store.getGroupedUi().screens))
           patchNav({ primaryTarget: anchored, ...(opts.focus !== false ? { focusedPanel: 'primary' as const } : {}), ...(highlightedEntry ? { highlightedEntry } : {}) })
-          return
+        } else {
+          tabs.openPrimary(anchored, {
+            ...(opts?.tabMode ? { mode: opts.tabMode } : {}),
+            ...(resolvedReplace ? { replaceTarget: resolvedReplace } : {}),
+            ...(opts?.focus === false ? { focus: false } : {}),
+          })
         }
-        tabs.openPrimary(anchored, {
-          ...(opts?.tabMode ? { mode: opts.tabMode } : {}),
-          ...(resolvedReplace ? { replaceTarget: resolvedReplace } : {}),
-          ...(opts?.focus === false ? { focus: false } : {}),
-        })
-        // A locked overlay should survive navigation without obscuring the requested primary target.
-        if (nav.rightLocked && nav.rightOpen && opts?.focus !== false && (!isInlineRightStageViewport() || nav.rightMaximized)) {
+        // A locked panel or the same conversation's workbench can still cover the requested source entry.
+        const retainsRight = nav.rightLocked || (samePrimary && anchored.kind === 'conversation')
+        if (retainsRight && nav.rightOpen && opts?.focus !== false && (!isInlineRightStageViewport() || nav.rightMaximized)) {
           const current = store.getNavSlice()
           if (isSameResolvedTarget(current.primaryTarget, anchored)) revealPrimaryTargetFromSplit(current, true)
         }

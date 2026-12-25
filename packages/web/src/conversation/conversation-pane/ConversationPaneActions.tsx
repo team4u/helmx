@@ -7,10 +7,29 @@ import {
 } from '@helmx/ui'
 import { useWebLocale } from '../../i18n/use-web-locale.js'
 import { conversationsApi } from '../../lib/api.js'
+import { useHelmxSelector, useStoreActions } from '../../lib/store-context.js'
+import { RIGHT_STAGE_INLINE_MIN_WIDTH } from '../../lib/types.js'
+import { useMinWidthMediaQuery } from '../../lib/use-media-query.js'
+import { canCompareConversations } from '../../lib/workbench-navigation.js'
 import { isConversationDeletable } from '../../shell/sidebar-model.js'
 import { ConversationOutlinePopover } from '../ConversationOutlinePopover.js'
 import { describeWorkbenchPanels, type WorkbenchTab } from '../workbench-model.js'
 import type { ConversationPaneActions as ConversationPaneActionsApi, ConversationPaneOutline } from './pane-hooks.js'
+
+function CompareConversationItem({ conversationId, onSelect }: { conversationId: number; onSelect: () => void }) {
+  const { t } = useWebLocale()
+  const { setActiveModal } = useStoreActions()
+  const inline = useMinWidthMediaQuery(RIGHT_STAGE_INLINE_MIN_WIDTH)
+  const available = useHelmxSelector(state => state.nav.primaryTarget.kind === 'conversation'
+    && state.nav.primaryTarget.conversationId === conversationId && canCompareConversations(state, inline))
+  if (!available) return null
+  return (
+    <DropdownMenuItem icon="columns" onSelect={() => {
+      onSelect()
+      setActiveModal({ kind: 'command-palette', initialScope: 'conversations', splitMode: true })
+    }}>{t('conv.pane.compareConversation')}</DropdownMenuItem>
+  )
+}
 
 export interface ConversationPaneActionsProps {
   conversation: ConversationSummary; isSplit?: boolean; isCompacting: boolean; compactPending: boolean
@@ -36,6 +55,11 @@ export function ConversationPaneActions({
   const moreInteractedOutsideRef = useRef(false)
   const suppressCloseFocusRef = useRef(false)
 
+  const prepareDialog = () => {
+    // A follow-up dialog needs a focus return target that survives menu dismissal.
+    suppressCloseFocusRef.current = true
+    moreButtonRef.current?.focus({ preventScroll: true })
+  }
   const archivePending = actionPending === 'archive' || actionPending === 'restore-archive'
   const workbenchPanels = describeWorkbenchPanels(workbench.tabs)
   const workbenchLabel = workbenchPanels === '' ? t('common.workbench') : t('conv.pane.workbenchWithPanels', { panels: workbenchPanels })
@@ -84,6 +108,7 @@ export function ConversationPaneActions({
               <DropdownMenuItem className="popover-item" onSelect={() => { suppressCloseFocusRef.current = true; onNewThread() }}>
                 <span className="pane-more-item-label"><HelmxIcon name="plus" size={13} />{t('conv.pane.newTopicCmd')}</span>
               </DropdownMenuItem>
+              {!isSplit && <CompareConversationItem conversationId={conversation.id} onSelect={prepareDialog} />}
               <DropdownMenuItem className="popover-item" onSelect={() => { suppressCloseFocusRef.current = true; onRename() }}>
                 <span className="pane-more-item-label"><HelmxIcon name="edit" size={13} />{t('conv.pane.renameConversation')}</span>
               </DropdownMenuItem>
@@ -106,9 +131,7 @@ export function ConversationPaneActions({
                   <DropdownMenuSeparator />
                   {items.map(item => (
                     <DropdownMenuItem key={item.id} icon={item.icon} disabled={item.disabled || actionPending !== null} onSelect={() => {
-                      // A follow-up dialog needs a focus return target that survives menu dismissal.
-                      suppressCloseFocusRef.current = true
-                      moreButtonRef.current?.focus({ preventScroll: true })
+                      prepareDialog()
                       item.onSelect()
                     }}>{item.label}</DropdownMenuItem>
                   ))}

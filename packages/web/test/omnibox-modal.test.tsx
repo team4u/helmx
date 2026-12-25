@@ -19,6 +19,7 @@ import {
   actType,
   ensureHappyDom,
   flushMacrotask,
+  mockMatchMedia,
   mountDomRoot,
   resetHappyDom,
   waitForCondition,
@@ -130,6 +131,54 @@ describe('omnibox-modal', () => {
   }
   const workbench = { kind: 'workbench', conversationId: 1, tab: 'artifacts' } as const
   const topicRow = () => rowById('builtin:new-conversation')
+
+  test('primary conversation menu searches all conversations for comparison and respects current right panel availability', async t => {
+    const { ConversationPane } = await import('../src/conversation/ConversationPane.js')
+    let wide = true
+    const media = mockMatchMedia(q => wide && q.includes('min-width: 1024px'))
+    t.onTestFinished(media.restore)
+    const store = makeTestStore({ ...topicOptions, conversationDetails: { 2: { ...topicOptions.conversations[1]!, entries: [] } } })
+    function Harness() {
+      const modal = useActiveModal()
+      return <>
+        <ConversationPane conversationId={2} />
+        {modal?.kind === 'command-palette' && <OmniboxModal {...modal} onClose={() => store.actions.setActiveModal(null)} />}
+      </>
+    }
+    await mountEl(<HostStoreProviders value={store}><Harness /></HostStoreProviders>)
+    const more = document.querySelector<HTMLButtonElement>('button[aria-label="More conversation actions"]')!
+    const compare = () => [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find(el => el.textContent === 'Compare with another conversation')
+    await actPointerDown(more)
+    await actClick(compare())
+    assert.ok(isScopeActive('conversations'))
+    assert.ok(document.activeElement === getInput())
+    await actKey(getInput(), 'Escape')
+    await waitForCondition(() => document.activeElement === more)
+    await actPointerDown(more)
+    await actClick(compare())
+    await actType(getInput(), '#1')
+    await actKey(getInput(), 'Enter')
+    assert.deepEqual(store.getPrimaryTarget(), topicOptions.primaryTarget)
+    assert.deepEqual(store.getRightTarget(), { kind: 'conversation', conversationId: 1 })
+    assert.equal(store.getFocusedPanel(), 'split')
+    act(() => store.actions.setRightLocked(true))
+    await actPointerDown(more)
+    assert.ok(!compare())
+    act(() => store.actions.setRightLocked(false))
+    assert.ok(compare())
+    wide = false
+    await act(async () => media.notify())
+    assert.ok(!compare())
+    wide = true
+    await act(async () => media.notify())
+    await actClick(compare())
+    await actType(getInput(), '#1')
+    wide = false
+    await act(async () => media.notify())
+    await actKey(getInput(), 'Enter')
+    assert.deepEqual(store.getPrimaryTarget(), { kind: 'conversation', conversationId: 1 })
+    assert.ok(!store.getRightOpen())
+  })
 
   test('new topic exposes its split hint and menu and opens the active role in the right panel', async () => {
     const store = makeTestStore(topicOptions)

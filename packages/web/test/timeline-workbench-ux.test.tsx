@@ -15,6 +15,7 @@ import {
   ensureHappyDom,
   flushMacrotask,
   flushMicrotasks,
+  mockMatchMedia,
   mountDomRoot,
   setNativeControlValue,
   waitForCondition,
@@ -883,7 +884,8 @@ describe('timeline-workbench-ux', () => {
     assert.deepEqual(store.getRightStage().tabs, [{ kind: 'conversation', conversationId: 2 }])
   })
 
-  test('ArtifactsTab 分类筛选/搜索、关联回合跳转、引用回填/拖放与父子任务关联分组（含未授权跨会话回退）', async () => {
+  test('ArtifactsTab 分类筛选/搜索、关联回合跳转、引用回填/拖放与父子任务关联分组（含未授权跨会话回退）', async t => {
+    t.onTestFinished(mockMatchMedia(q => q.includes('min-width: 1024px')).restore)
     clearPendingComposerInserts()
     const delivered: NormalizedComposerInsertPayload[] = []
     const unregister = registerComposerInsertTarget({
@@ -913,7 +915,10 @@ describe('timeline-workbench-ux', () => {
       const store = makeTestStore({
         conversations: [parentConv, childConv, unrelatedConv],
         primaryTarget: { kind: 'conversation', conversationId: 1 },
-        conversationDetails: { 1: detail1 },
+        conversationDetails: { 1: detail1, 2: { ...childConv, entries: [
+          { id: 31, kind: 'helmx.input', data: { text: 'review' } },
+          { id: 32, kind: 'pi.assistant', model: [{ role: 'assistant', content: '[Review](artifact:art-child)' }] },
+        ] } },
         conversationArtifacts: { 1: arts1, 2: [makeArtifact('art-child', 'registered', 'sub-result.md', 'text/markdown', 90, 2)] },
         workbenchOpen: true, workbenchTab: 'artifacts',
       })
@@ -944,7 +949,9 @@ describe('timeline-workbench-ux', () => {
       const rowReg1 = ui.host.querySelector<HTMLElement>('[data-artifact-id="art-r1"]')!
       assert.match(rowReg1.textContent ?? '', /Turn #1/)
       await actClick(rowReg1.querySelector<HTMLButtonElement>('button[aria-label="Locate in conversation"]'))
-      assert.deepEqual(store.zustand.getState().nav.highlightedEntry, { conversationId: 1, entryId: 10 })
+      assert.deepEqual(store.zustand.getState().nav.highlightedEntry, { conversationId: 1, entryId: 11 })
+      assert.equal(store.getFocusedPanel(), 'primary')
+      assert.ok(!ui.host.querySelector('[data-artifact-id="art-r2"] button[aria-label="Locate in conversation"]'))
 
       await actClick(rowReg1.querySelector<HTMLButtonElement>('button[aria-label="Reference in composer"]'))
       assert.equal(delivered.length, 1)
@@ -970,6 +977,12 @@ describe('timeline-workbench-ux', () => {
       assert.equal(delivered.length, 2)
       assert.equal(delivered[1]!.attachments.length, 0)
       assert.match(delivered[1]!.insertText ?? '', /artifact:art-child/)
+
+      await actClick(ui.host.querySelector<HTMLButtonElement>('[data-artifact-id="art-child"] button[aria-label="Locate in conversation"]'))
+      assert.deepEqual(store.getNavSlice().highlightedEntry, { conversationId: 2, entryId: 32 })
+      assert.deepEqual(store.getLocationState().rightFrame, { kind: 'conversation', conversationId: 2, entryId: 32 })
+      assert.equal(store.getFocusedPanel(), 'split')
+      assert.equal(store.getRightStage().tabs.length, 2)
 
       // 子会话工作台从父会话产物列表引用时，目标是子会话，血缘授权仍生效。
       const childInserts: NormalizedComposerInsertPayload[] = []

@@ -123,7 +123,7 @@ export interface WorkbenchNavigation {
 }
 
 export interface PluginClientNavigationPort {
-  workbenchNavigation?(source: { pluginId: string; tab: string; conversationId?: number; isSplit?: boolean }): {
+  workbenchNavigation?(source: { pluginId: string; tab?: string; conversationId?: number; isSplit?: boolean }): {
     subscribe(listener: () => void): () => void
     getSnapshot(): WorkbenchNavigation
   }
