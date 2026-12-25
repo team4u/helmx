@@ -6,36 +6,34 @@ import {
 } from '@helmx/protocol'
 import { CONVERSATION_SPAWN_GUARD_CAPABILITY_ID, WORKTREE_PLUGIN_ID } from '../src/contracts.js'
 import { createSerialQueue } from '../src/shared-helpers.js'
-import { PROJECTS_PLUGIN_ID, type Project, type ProjectMembership } from '../src/projects/contracts.js'
-import type { ProjectCoordination, ProjectStore } from '../src/projects/ports.js'
-import { createProjectCoordination } from '../src/projects/dispatch.js'
-import type { DispatchIdentity, DispatchList, ReportOutput } from '../src/projects/dispatch-actions.js'
+import {
+  COLLABORATION_PLUGIN_ID, COLLABORATION_SCOPE_CAPABILITY_ID, type Coordination, type CollaborationScope, type ScopeProvider, type Tracking,
+} from '../src/collaboration/contracts.js'
+import { registerCoordination, type DispatchIdentity, type DispatchList, type ReportOutput } from '../src/collaboration/dispatch.js'
 import { assertRejectsCode, deferred, makeConversationSummary, MemoryKvStore, openPluginHostHarness } from './helpers/plugin-test-env.js'
 
-const projectId = 'example'
+const scope = { pluginId: 'test:scope', id: 'example' }
 const peer = (id: number, patch: Partial<ConversationSummary> = {}) => makeConversationSummary({ id, cwd: '/repo', nodeId: 'remote', ...patch })
-const request = { projectId, text: 'review', requestId: 'r1', targetConversationId: 2 }
+const request = { text: 'review', requestId: 'r1', targetConversationId: 2 }
 type Delivery = { id: number; text: string; opts: HelmxAgentReportOptions & { whenPendingAsk?: string; expectedStateSeq?: number } }
 
 function fixture(t: TestContext) {
-  const project: Project = {
-    id: projectId, name: 'Example', mainConversationId: 1, createdAt: 1, updatedAt: 1,
-    defaultProfileId: 'reviewer', defaultWorkspaceId: 'repo',
-    resources: [{ id: 'repo', name: 'Repo', kind: 'workspace', nodeId: 'remote', cwd: '/repo/app' }],
+  const group: CollaborationScope = {
+    id: scope.id, mainConversationId: 1, defaultProfileId: 'reviewer', defaultWorkspaceId: 'repo',
+    workspaces: [{ id: 'repo', nodeId: 'remote', cwd: '/repo/app' }],
   }
-  const members = new Map<number, ProjectMembership>([1, 2, 3, 4].map(id => [id, { projectId, joinedAt: 1 }]))
+  const members = new Map([1, 2, 3, 4].map(id => [id, group]))
+  const tracking = new Map<number, Tracking>()
   const kv = new MemoryKvStore({ defaultListLimit: 1 })
   const submissions = new Map<string, ConversationSubmissionInfo>()
   const sent: Delivery[] = []
   const queue = createSerialQueue()
   let locked = false
-  const store: ProjectStore = {
-    get: id => id === projectId ? project : undefined,
-    require(id) { if (id !== project.id) throw new HelmxError('not_found', id, 404); return project },
-    list: () => [project], resolve: id => members.has(id) ? project : undefined,
-    membership: id => members.get(id), members: () => [...members.keys()], changed() {},
-    async attach(pid, id, tracking) { assert.ok(locked); members.set(id, { projectId: pid, tracking, joinedAt: Date.now() }) },
-    async track(pid, id, tracking) { assert.ok(locked); assert.equal(pid, projectId); members.get(id)!.tracking = tracking ?? undefined },
+  const store: ScopeProvider = {
+    directoryDoc: 'directory',
+    get: id => id === scope.id ? group : undefined,
+    resolve: id => members.get(id),
+    async attach(pid, id) { assert.ok(locked); assert.equal(pid, scope.id); members.set(id, group) },
     exclusive: fn => queue.enqueue(async () => { locked = true; try { return await fn() } finally { locked = false } }),
   }
   const options = {
@@ -61,8 +59,8 @@ function fixture(t: TestContext) {
       })
     },
   }
-  async function boot() {
-    let coordination!: ProjectCoordination
+  async function boot(withScope = true) {
+    let coordination!: Coordination
     const h = await openPluginHostHarness(t, {
       kv, seedConversations: [...conversations.values()], seedProfiles: [{ id: 'assistant' }, { id: 'reviewer' }], onlineNodes: new Set(['remote']),
       backend: {
@@ -75,9 +73,11 @@ function fixture(t: TestContext) {
           return submissions.get(`${id}/${key}`)
         },
       },
-      plugins: [provider, {
-        id: PROJECTS_PLUGIN_ID, version: '1.0.0', definePlugin(ctx) {
-          coordination = createProjectCoordination({ ...ctx, host: {
+      plugins: [provider, ...(withScope ? [{
+        id: scope.pluginId, version: '1.0.0', definePlugin(ctx) { ctx.provide(COLLABORATION_SCOPE_CAPABILITY_ID, store) },
+      } satisfies PluginDefinition] : []), {
+        id: COLLABORATION_PLUGIN_ID, version: '1.0.0', definePlugin(ctx) {
+          coordination = registerCoordination({ ...ctx, host: {
             ...ctx.host,
             async deliverAgentReport(id, text, opts) {
               const delivery: Delivery = { id, text, opts: structuredClone(opts) }
@@ -90,20 +90,23 @@ function fixture(t: TestContext) {
               submissions.set(key, { id: sent.length, requestId: opts.requestId, status: 'placed' })
               await options.after(delivery)
             },
-          } }, store)
-          ctx.service({ id: 'store', start() {}, stop() {}, reconcile: () => store.exclusive(coordination.reconcile) })
+          } }, {
+            get: id => tracking.get(id),
+            async set(id, value) { if (value) tracking.set(id, value); else tracking.delete(id) },
+          }, () => {})
         },
       }],
     })
     conversations = h.conversations
     await h.host.start()
     await h.host.reconcile()
-    const invoke = (action: string, input: unknown, conversationId?: number) => h.host.invokeAction(PROJECTS_PLUGIN_ID, action, input, { conversationId })
+    const invoke = (action: string, input: unknown, conversationId?: number) => h.host.invokeAction(COLLABORATION_PLUGIN_ID, action, input, { conversationId })
     return {
       ...h, coordination,
       dispatch: (input: object = request, id = 1) => invoke('dispatch', input, id) as Promise<DispatchIdentity>,
       report: (dispatchId: string, summary: string, extra: object = {}, id = 2) => invoke('report', { dispatchId, kind: 'result', summary, ...extra }, id) as Promise<ReportOutput>,
-      list: (extra: object = {}) => invoke('dispatches', { projectId, ...extra }) as Promise<DispatchList>,
+      list: (extra: object = {}) => invoke('dispatches', extra) as Promise<DispatchList>,
+      deleted: (conversationId: number) => h.dispatchEvent('conversation.deleted', { type: 'conversation.deleted', conversationId }),
       upsert: (id: number, patch: Partial<ConversationSummary>) => {
         const conversation = Object.assign(conversations.get(id)!, patch)
         return h.dispatchEvent('conversation.upsert', { type: 'conversation.upsert', conversation })
@@ -114,38 +117,38 @@ function fixture(t: TestContext) {
       }),
     }
   }
-  return { boot, project, members, store, submissions, sent, options, kv, worktrees }
+  return { boot, group, members, tracking, store, submissions, sent, options, kv, worktrees, drain: queue.drain }
 }
 
-test('dispatch creates one foreground peer using the project defaults, tracks, isolates and resumes the same target', async t => {
+test('dispatch creates one foreground peer using the scope defaults, tracks, isolates and resumes the same target', async t => {
   const f = fixture(t), h = await f.boot()
-  const input = { projectId, text: 'implement', title: 'Worker', isolation: 'worktree', requestId: 'create' }
+  const input = { text: 'implement', title: 'Worker', isolation: 'worktree', requestId: 'create' }
   const [first, second] = await Promise.all([h.dispatch(input), h.dispatch(input)])
   assert.deepEqual(second, first)
   const id = first.targetConversationId
   assert.deepEqual(h.createdConversations.map(({ init: { tags: _, ...init } }) => init), [{ title: 'Worker', ownedBy: 'human', profileId: 'reviewer', nodeId: 'remote', cwd: '/repo/app' }])
   assert.equal(first.worktreeId, `remote:/trees/${id}`)
-  assert.equal(f.members.get(id)?.tracking, 'open')
+  assert.equal(f.tracking.get(id), 'open')
   assert.ok(h.coordination.instruction(id)?.includes(first.dispatchId))
   assert.equal(f.sent.length, 1)
-  assert.deepEqual(f.sent[0]?.opts.meta, { renderer: 'projects:dispatch', projectId, dispatchId: first.dispatchId, sourceConversationId: 1, targetConversationId: id })
+  assert.deepEqual(f.sent[0]?.opts.meta, { renderer: 'collaboration:dispatch', scope, dispatchId: first.dispatchId, sourceConversationId: 1, targetConversationId: id })
   await assertRejectsCode(() => h.dispatch({ ...input, text: 'different' }), 'request_id_conflict')
   const next = await h.dispatch({ ...request, targetConversationId: id, isolation: 'worktree' })
   assert.equal(next.worktreeId, first.worktreeId)
   assert.equal(f.worktrees.size, 1)
   await h.report(first.dispatchId, 'one', {}, id)
-  assert.equal(f.members.get(id)?.tracking, 'open')
+  assert.equal(f.tracking.get(id), 'open')
   await h.report(next.dispatchId, 'two', {}, id)
-  assert.equal(f.members.get(id)?.tracking, 'resolved')
+  assert.equal(f.tracking.get(id), 'resolved')
   assert.equal(h.coordination.instruction(id), undefined)
   assert.equal((await h.list()).total, 2)
 })
 
-test('only top-level project peers can delegate or report, and the dispatch guard, node, ask, busy and directory checks precede admission', async t => {
+test('only top-level peers can delegate or report, and the dispatch guard, node, ask, busy and directory checks precede admission', async t => {
   const f = fixture(t), h = await f.boot()
   await assertRejectsCode(() => h.dispatch(request, 4), 'conversation_scope_violation')
   await assertRejectsCode(() => h.dispatch({ ...request, sourceConversationId: 3 }), 'validation_error')
-  for (const targetConversationId of [4, 5]) await assertRejectsCode(() => h.dispatch({ ...request, targetConversationId }), 'conversation_scope_violation')
+  await assertRejectsCode(() => h.dispatch({ ...request, targetConversationId: 4 }), 'conversation_scope_violation')
   await assertRejectsCode(() => h.dispatch({ ...request, targetConversationId: 1 }), 'validation_error')
   f.options.guard = true
   await assertRejectsCode(() => h.dispatch(), 'spawn_denied')
@@ -178,24 +181,24 @@ test('reports are durable before delivery and move to the new main across deleti
   const { dispatchId } = await h.dispatch()
   const blocked = { kind: 'blocked', entryId: 10, requestId: 'wait' }
   let persisted = false
-  f.options.before = async () => { persisted = f.kv.list(PROJECTS_PLUGIN_ID, 'dispatch-reports', {}).items.length === 1 }
+  f.options.before = async () => { persisted = f.kv.list(COLLABORATION_PLUGIN_ID, 'dispatch-reports', {}).items.length === 1 }
   const a = await h.report(dispatchId, 'need input', blocked)
   assert.ok(persisted)
   assert.deepEqual(await h.report(dispatchId, 'need input', blocked), a)
-  assert.equal(h.coordination.latest(projectId, 2)?.kind, 'blocked')
+  assert.equal(h.coordination.latest(2, scope)?.kind, 'blocked')
   assert.ok(h.coordination.pending(2))
   await h.settle(2, f.sent[0]!.opts.meta)
   await h.settle(1, f.sent[1]!.opts.meta)
   assert.equal(f.sent.length, 2)
-  delete f.project.mainConversationId
+  delete f.group.mainConversationId
   f.members.delete(1)
   h.conversations.delete(1)
-  await f.store.exclusive(() => h.coordination.removeConversation(1))
+  await h.deleted(1)
   const b = await h.report(dispatchId, 'another blocker', { kind: 'blocked' })
   assert.equal(b.delivery, 'pending')
   assert.equal((await h.list()).dispatches[0]?.reports.length, 2)
   await h.host.dispose()
-  f.project.mainConversationId = 3
+  f.group.mainConversationId = 3
   const resumed = await f.boot()
   assert.ok(resumed.coordination.pending(2))
   assert.equal(f.sent.at(-1)?.id, 3)
@@ -208,11 +211,13 @@ test('reports are durable before delivery and move to the new main across deleti
   assert.equal(f.sent.length, 4)
   assert.equal(resumed.coordination.pending(2), false)
   assert.deepEqual(f.sent.at(-1)?.opts.meta, {
-    renderer: 'projects:report', projectId, dispatchId, sourceConversationId: 1, targetConversationId: 2,
+    renderer: 'collaboration:report', scope, dispatchId, sourceConversationId: 1, targetConversationId: 2,
     reportId: c.reportId, kind: 'result', entryId: 23, recipientConversationId: 3,
   })
   assert.equal((await resumed.list()).dispatches[0]?.reports.length, 3)
-  await f.store.exclusive(resumed.coordination.reconcile)
+  assert.deepEqual((await resumed.list()).dispatches[0]!.reports.map(r => r.recipientConversationId), [1, 3, 3])
+  await resumed.host.dispose()
+  await f.boot()
   assert.equal(f.sent.length, 4)
 })
 
@@ -221,9 +226,9 @@ test('direct requests return to their source, never to a replacement main. Ordin
   await h.settle(2, {})
   assert.equal(f.sent.length, 0)
   const { dispatchId } = await h.dispatch(request, 3)
-  f.project.mainConversationId = 2
+  f.group.mainConversationId = 2
   const meta = f.sent[0]!.opts.meta
-  await h.settle(2, { ...meta, renderer: 'projects:report' })
+  await h.settle(2, { ...meta, renderer: 'collaboration:report' })
   await h.settle(2, {})
   const key = `2/${f.sent[0]!.opts.requestId}`
   const submission = f.submissions.get(key)!
@@ -235,7 +240,7 @@ test('direct requests return to their source, never to a replacement main. Ordin
   await h.upsert(2, { pendingAskCount: 1 })
   assert.equal(f.sent.length, 2)
   assert.equal(f.sent[1]?.id, 3)
-  assert.equal(h.coordination.latest(projectId, 2)?.kind, 'blocked')
+  assert.equal(h.coordination.latest(2, scope)?.kind, 'blocked')
   await h.upsert(2, { pendingAskCount: 0 })
   await h.report(dispatchId, 'fixed')
   assert.equal(f.sent.length, 3)
@@ -244,20 +249,21 @@ test('direct requests return to their source, never to a replacement main. Ordin
   await h.settle(2, meta)
   await h.settle(3, f.sent.at(-1)!.opts.meta)
   assert.equal(f.sent.length, 3)
-  await f.store.exclusive(() => h.coordination.removeConversation(3))
+  h.conversations.delete(3)
+  await h.deleted(3)
   assert.equal((await h.list()).total, 0)
 })
 
 test('a settled turn is not a final result. A main receiving its own explicit result just retains the report', async t => {
   const f = fixture(t), h = await f.boot()
   const { dispatchId } = await h.dispatch()
-  f.project.mainConversationId = 2
+  f.group.mainConversationId = 2
   const meta = f.sent[0]!.opts.meta
   await h.settle(3, meta)
   await h.settle(2, { ...meta, dispatchId: 'missing' })
-  assert.equal(h.coordination.latest(projectId, 2), undefined)
+  assert.equal(h.coordination.latest(2, scope), undefined)
   await h.settle(2, meta)
-  assert.equal(h.coordination.latest(projectId, 2), undefined)
+  assert.equal(h.coordination.latest(2, scope), undefined)
   assert.ok(h.coordination.pending(2))
   await h.report(dispatchId, 'finished')
   assert.equal(f.sent.length, 1)
@@ -281,7 +287,9 @@ test('ambiguous dispatch and report admissions are reconciled against the origin
   assert.equal(resumed.coordination.pending(2), true)
   const receipt = await resumed.report(dispatchId, 'ready')
   assert.equal(receipt.delivery, 'pending')
-  f.project.mainConversationId = 3
+  assert.equal(receipt.recipientConversationId, undefined)
+  assert.equal((await resumed.list()).dispatches[0]!.reports[0]!.recipientConversationId, undefined)
+  f.group.mainConversationId = 3
   f.options.failLookup = false
   await resumed.host.dispose()
   const again = await f.boot()
@@ -292,9 +300,9 @@ test('ambiguous dispatch and report admissions are reconciled against the origin
   assert.equal(f.sent.length, 2)
 })
 
-test('uncommitted tasks require explicit retry and use the reserved target. Deleted targets and project removal purge dispatches and all report pages', async t => {
+test('uncommitted tasks require explicit retry and use the reserved target. Deleted targets purge dispatches and all report pages', async t => {
   const f = fixture(t), h = await f.boot()
-  const input = { projectId, text: 'create', requestId: 'new' }
+  const input = { text: 'create', requestId: 'new' }
   f.options.before = async () => { throw new HelmxError('conversation_state_conflict', 'state changed', 409) }
   await assertRejectsCode(() => h.dispatch(input), 'conversation_state_conflict')
   const failed = (await h.list()).dispatches[0]!
@@ -311,32 +319,36 @@ test('uncommitted tasks require explicit retry and use the reserved target. Dele
   await resumed.report(other.dispatchId, 'first', { kind: 'blocked' })
   await resumed.report(other.dispatchId, 'second')
   resumed.conversations.delete(retry.targetConversationId)
-  await f.store.exclusive(resumed.coordination.reconcile)
-  assert.equal((await resumed.list()).total, 1)
-  await f.store.exclusive(() => resumed.coordination.removeProject(projectId))
-  assert.equal((await resumed.list()).total, 0)
-  for (const ns of ['dispatches', 'dispatch-reports']) assert.equal(f.kv.list(PROJECTS_PLUGIN_ID, ns, {}).items.length, 0)
+  await resumed.host.dispose()
+  const again = await f.boot()
+  assert.equal((await again.list()).total, 1)
+  await again.deleted(2)
+  assert.equal((await again.list()).total, 1)
+  again.conversations.delete(2)
+  await again.deleted(2)
+  assert.equal((await again.list()).total, 0)
+  for (const ns of ['dispatches', 'dispatch-reports']) assert.equal(f.kv.list(COLLABORATION_PLUGIN_ID, ns, {}).items.length, 0)
 })
 
 test('service tracks in-flight directory change redelivery until admission', async t => {
   const f = fixture(t), h = await f.boot()
   const { dispatchId } = await h.dispatch()
-  delete f.project.mainConversationId
+  delete f.group.mainConversationId
   await h.report(dispatchId, 'ready')
-  f.project.mainConversationId = 3
+  f.group.mainConversationId = 3
   const admitted = deferred<void>(), release = deferred<void>()
   f.options.before = async () => { admitted.resolve(); await release.promise }
-  const wake = h.dispatchEvent('plugin.doc.updated', { doc: { pluginId: PROJECTS_PLUGIN_ID, name: 'directory' } })
+  await f.store.exclusive(() => h.dispatchEvent('plugin.doc.updated', { doc: { pluginId: scope.pluginId, name: 'directory' } }))
   await admitted.promise
-  try { await assertRejectsCode(() => h.host.disable(PROJECTS_PLUGIN_ID, { force: true }), 'plugin_has_live_tasks') }
-  finally { release.resolve(); await wake }
+  try { await assertRejectsCode(() => h.host.disable(COLLABORATION_PLUGIN_ID, { force: true }), 'plugin_has_live_tasks') }
+  finally { release.resolve(); await f.drain() }
   assert.equal(f.sent.at(-1)?.id, 3)
   assert.equal((await h.list()).dispatches[0]?.reports[0]?.delivery, 'delivered')
 })
 
 test('creation receipt lost before attach is repaired on restart without creating another conversation or submitting automatically', async t => {
   const f = fixture(t), h = await f.boot()
-  const input = { projectId, requestId: 'create', text: 'long job' }
+  const input = { requestId: 'create', text: 'long job' }
   h.hooks.createConversation = async init => {
     h.conversations.set(7, peer(7, { tags: init.tags, profileId: init.profileId, cwd: init.cwd, ownedBy: 'human' }))
     throw new Error('creation response lost')
@@ -345,7 +357,7 @@ test('creation receipt lost before attach is repaired on restart without creatin
   assert.equal(f.members.has(7), false)
   await h.host.dispose()
   const resumed = await f.boot()
-  assert.equal(f.members.get(7)?.projectId, projectId)
+  assert.equal(f.members.get(7)?.id, scope.id)
   assert.equal(f.sent.length, 0)
   assert.equal((await resumed.dispatch(input)).targetConversationId, 7)
   assert.equal(resumed.createdConversations.length, 0)
@@ -375,11 +387,11 @@ test('an interrupted dispatch is reported once across duplicate settlement and s
 test('derived tools project only timeline metadata and do not leak text or re-dispatch on a replayed call', async t => {
   const f = fixture(t), h = await f.boot()
   const tools = h.host.listTools(h.conversations.get(1))
-  const dispatch = tools.find(tool => tool.name === 'projects_dispatch')!
-  const report = tools.find(tool => tool.name === 'projects_report')!
+  const dispatch = tools.find(tool => tool.name === 'collaboration_dispatch')!
+  const report = tools.find(tool => tool.name === 'collaboration_report')!
   assert.ok(dispatch && report)
   assert.ok(!h.host.listTools(h.conversations.get(4)).some(tool => tool.name === dispatch.name || tool.name === report.name))
-  const input = { projectId, targetConversationId: 2, text: 'private work', whenBusy: 'reject' }
+  const input = { targetConversationId: 2, text: 'private work', whenBusy: 'reject' }
   const act = () => h.host.executeTool(dispatch.name, input, { conversationId: 1, callId: 'a' }) as Promise<DispatchIdentity>
   const output = await act()
   assert.deepEqual(await act(), output)
@@ -394,28 +406,30 @@ test('derived tools project only timeline metadata and do not leak text or re-di
 test('保留未投递成果直至换主，跳过已失效阻塞，重启后不要求原目标仍在', async t => {
   const f = fixture(t), h = await f.boot()
   const { dispatchId } = await h.dispatch()
-  delete f.project.mainConversationId
+  delete f.group.mainConversationId
   await h.report(dispatchId, 'wait', { kind: 'blocked' })
   await h.report(dispatchId, 'done')
   assert.ok(h.coordination.pending(2))
   f.members.delete(2)
   h.conversations.delete(2)
-  await f.store.exclusive(() => h.coordination.removeConversation(2))
+  await h.deleted(2)
+  assert.ok(h.coordination.pendingMain(scope))
   await h.host.dispose()
-  f.project.mainConversationId = 3
+  f.group.mainConversationId = 3
   const resumed = await f.boot()
   assert.deepEqual(f.sent.map(d => d.id), [2, 3])
   assert.match(f.sent[1]!.text, /done/)
+  assert.equal(resumed.coordination.pendingMain(scope), false)
   assert.equal(resumed.coordination.pending(2), false)
 })
 
 test('重试时拒绝更换过角色或目录的目标，首次投递失败不会创建跟进', async t => {
   const f = fixture(t), h = await f.boot()
   f.options.before = async () => { throw new HelmxError('node_offline', 'Node went offline', 409) }
-  const input = { projectId, text: 'New', requestId: 'never-accepted' }
+  const input = { text: 'New', requestId: 'never-accepted' }
   await assertRejectsCode(() => h.dispatch(input), 'node_offline')
   const target = (await h.list()).dispatches[0]!.targetConversationId
-  assert.equal(f.members.get(target)?.tracking, undefined)
+  assert.equal(f.tracking.get(target), undefined)
   f.options.before = async () => {}
   await h.upsert(target, { cwd: '/other' })
   await assertRejectsCode(() => h.dispatch(input), 'dispatch_target_changed')
@@ -424,18 +438,18 @@ test('重试时拒绝更换过角色或目录的目标，首次投递失败不�
 
 test('一条委托完成不隐藏其他阻塞，用户可以关闭未完成请求并保留手动跟进', async t => {
   const f = fixture(t), h = await f.boot()
-  f.members.get(2)!.tracking = 'open'
+  f.tracking.set(2, 'open')
   const first = await h.dispatch(), second = await h.dispatch({ ...request, requestId: 'also', text: 'two' })
   await h.report(first.dispatchId, 'Need help', { kind: 'blocked' })
   await h.report(second.dispatchId, 'Done')
-  assert.equal(h.coordination.latest(projectId, 2)?.summary, 'Need help')
-  await h.host.invokeAction(PROJECTS_PLUGIN_ID, 'close_dispatch', { projectId, dispatchId: first.dispatchId })
+  assert.equal(h.coordination.latest(2, scope)?.summary, 'Need help')
+  await h.host.invokeAction(COLLABORATION_PLUGIN_ID, 'close_dispatch', { dispatchId: first.dispatchId })
   assert.equal(h.coordination.pending(2), false)
-  assert.equal(f.members.get(2)?.tracking, 'open')
+  assert.equal(f.tracking.get(2), 'open')
   await assertRejectsCode(() => h.dispatch(), 'dispatch_closed')
 })
 
-test('用户撤回排队输入后解除占用；忙碌主会话的回报保留在项目中直至可送达', async t => {
+test('用户撤回排队输入后解除占用；忙碌主会话的回报保留在发件箱中直至可送达', async t => {
   const f = fixture(t), h = await f.boot()
   f.options.after = async d => {
     const key = `${d.id}/${d.opts.requestId}`
@@ -447,14 +461,161 @@ test('用户撤回排队输入后解除占用；忙碌主会话的回报保留�
   await h.upsert(2, { status: 'idle' })
   assert.equal((await h.list()).dispatches[0]!.status, 'closed')
   assert.equal(h.coordination.pending(2), false)
-  assert.equal(f.members.get(2)?.tracking, undefined)
+  assert.equal(f.tracking.get(2), undefined)
   f.options.after = async () => {}
   const next = await h.dispatch({ ...request, requestId: 'second' })
   await h.upsert(1, { status: 'working' })
   assert.equal((await h.report(next.dispatchId, 'Done')).delivery, 'pending')
   assert.equal(f.sent.length, 2)
-  f.project.mainConversationId = 3
+  f.group.mainConversationId = 3
   await h.upsert(3, { status: 'idle' })
   assert.equal(f.sent.at(-1)?.id, 3)
   assert.equal(f.sent.at(-1)?.opts.whenBusy, 'reject')
+})
+
+test('显式跨范围委托仅投递文本和必要身份，回原会话，范围和会话过滤严格相交', async t => {
+  const f = fixture(t), h = await f.boot()
+  f.members.set(5, { id: 'other', workspaces: [], mainConversationId: 5 })
+  const direct = await h.dispatch({ ...request, targetConversationId: 5 })
+  const scoped = await h.dispatch({ ...request, requestId: 'same' })
+  assert.equal(direct.scope, undefined)
+  assert.deepEqual(scoped.scope, scope)
+  assert.deepEqual(f.sent[0]!.opts.meta, {
+    renderer: 'collaboration:dispatch', dispatchId: direct.dispatchId, sourceConversationId: 1, targetConversationId: 5,
+  })
+  assert.equal(f.members.get(5)?.id, 'other')
+  assert.equal(h.createdConversations.length, 0)
+  f.group.mainConversationId = 3
+  const result = await h.report(direct.dispatchId, 'ready', {}, 5)
+  assert.equal(result.scope, undefined)
+  assert.equal(result.recipientConversationId, 1)
+  assert.equal(f.sent.at(-1)?.id, 1)
+  assert.equal(h.coordination.latest(5, scope), undefined)
+  assert.equal(h.coordination.latest(5)?.summary, 'ready')
+  assert.equal((await h.list({ sourceConversationId: 1 })).total, 2)
+  assert.equal((await h.list({ targetConversationId: 5 })).dispatches[0]?.route, 'source')
+  assert.equal((await h.list({ scope })).dispatches[0]?.dispatchId, scoped.dispatchId)
+  for (const filter of [{ scope: { ...scope, pluginId: 'other' } }, { scope: { ...scope, id: 'other' } },
+    { scope, targetConversationId: 5 }, { scope, dispatchId: direct.dispatchId }, { sourceConversationId: 3 }]) {
+    assert.deepEqual(await h.list(filter), { total: 0, dispatches: [] })
+  }
+  assert.ok(h.coordination.pendingMain(scope))
+  assert.equal(h.coordination.pendingMain({ ...scope, pluginId: 'other' }), false)
+  await h.report(scoped.dispatchId, 'verified')
+  assert.equal(h.coordination.pendingMain(scope), false)
+  f.members.clear()
+  f.store.get = () => undefined
+  await h.host.dispose()
+  const again = await f.boot()
+  assert.equal((await again.list({ scope })).total, 1)
+  assert.equal((await again.list()).total, 2)
+  assert.equal(f.tracking.get(2), 'resolved')
+  assert.equal(again.coordination.latest(2)?.summary, 'verified')
+})
+
+test('无范围提供者时可以新建和复用会话，拒绝无效工作区、伪造范围和钩子重入', async t => {
+  const f = fixture(t), h = await f.boot(false)
+  await assertRejectsCode(() => h.dispatch({ ...request, scope }), 'validation_error')
+  await assertRejectsCode(() => h.dispatch({ text: 'new', workspaceId: 'repo' }), 'validation_error')
+  f.options.before = async () => { await assertRejectsCode(() => h.dispatch(), 'dispatch_write_reentrant') }
+  const [first, again] = await Promise.all([h.dispatch(), h.dispatch()])
+  assert.deepEqual(again, first)
+  assert.equal(first.scope, undefined)
+  assert.equal(f.sent.length, 1)
+  assert.equal((await h.report(first.dispatchId, 'done')).recipientConversationId, 1)
+  const task = await h.dispatch({ text: 'new' })
+  assert.equal(task.scope, undefined)
+  assert.equal(f.members.has(task.targetConversationId), false)
+  assert.equal(h.createdConversations[0]?.init.profileId, 'assistant')
+  assert.equal(h.createdConversations[0]?.init.cwd, '/repo')
+  assert.equal((await h.list({ scope })).total, 0)
+  assert.equal(f.tracking.get(task.targetConversationId), 'open')
+})
+
+test('提供者停用期间主路由不回退，直接委托独立运行，复启与重复通知仅送达一次', async t => {
+  const f = fixture(t), h = await f.boot()
+  const main = await h.dispatch()
+  await h.host.disable(scope.pluginId)
+  assert.deepEqual(await h.dispatch(), main)
+  const report = await h.report(main.dispatchId, 'ready')
+  assert.equal(report.delivery, 'pending')
+  assert.equal(report.recipientConversationId, undefined)
+  assert.ok(h.coordination.pendingMain(scope))
+  const direct = await h.dispatch({ ...request, requestId: 'direct' })
+  assert.equal(direct.scope, undefined)
+  f.group.mainConversationId = 3
+  assert.equal((await h.report(direct.dispatchId, 'direct')).recipientConversationId, 1)
+  assert.deepEqual(f.sent.map(d => d.id), [2, 2, 1])
+  await h.host.enable(scope.pluginId)
+  await Promise.all([
+    h.dispatchEvent('plugin.changed', { plugin: { id: scope.pluginId } }),
+    h.dispatchEvent('plugin.doc.updated', { doc: { pluginId: scope.pluginId, name: 'directory' } }),
+  ])
+  assert.equal(h.coordination.pendingMain(scope), false)
+  assert.equal((await h.report(main.dispatchId, 'ready')).recipientConversationId, 3)
+  await h.host.disable(COLLABORATION_PLUGIN_ID)
+  await h.host.enable(COLLABORATION_PLUGIN_ID)
+  assert.deepEqual(f.sent.map(d => d.id), [2, 2, 1, 3])
+  assert.equal((await h.list({ dispatchId: main.dispatchId })).dispatches[0]?.reports[0]?.recipientConversationId, 3)
+})
+
+test('隐式新会话更换范围后不能借重试变成跨范围投递', async t => {
+  const f = fixture(t), h = await f.boot()
+  f.options.before = async () => { throw new Error('failed before admission') }
+  const input = { text: 'new', requestId: 'reserved' }
+  await assert.rejects(h.dispatch(input), /failed before admission/)
+  const target = (await h.list()).dispatches[0]!.targetConversationId
+  f.members.set(target, { id: 'other', workspaces: [] })
+  f.options.before = async () => {}
+  await assertRejectsCode(() => h.dispatch(input), 'dispatch_scope_changed')
+  assert.equal(f.sent.length, 0)
+  assert.equal(h.createdConversations.length, 1)
+})
+
+test('跨范围自动阻塞回报不转发目标的错误内容或无关条目', async t => {
+  const f = fixture(t), h = await f.boot()
+  const { dispatchId } = await h.dispatch({ ...request, targetConversationId: 5 })
+  const meta = f.sent[0]!.opts.meta
+  const conversation = h.conversations.get(5)!
+  await h.host.runHook('turn_settled', {
+    conversation: { ...conversation, lastEntryId: 42 }, inputs: [{ id: 'in', origin: 'agent', text: 'x', meta, createdAt: 2 }],
+    outcome: 'failed', error: 'other private context', settledAt: 3,
+  })
+  const report = (await h.list({ dispatchId })).dispatches[0]!.reports[0]!
+  assert.equal(report.kind, 'blocked')
+  assert.equal(report.entryId, undefined)
+  assert.doesNotMatch(report.summary, /private context/)
+  assert.doesNotMatch(f.sent.at(-1)!.text, /private context/)
+})
+
+test('删除目标后保留未投递的成果，目录换主触发投递后清理历史并解除删除守卫', async t => {
+  const f = fixture(t), h = await f.boot()
+  const { dispatchId } = await h.dispatch()
+  delete f.group.mainConversationId
+  await h.report(dispatchId, 'verified')
+  h.conversations.delete(2)
+  await h.deleted(2)
+  assert.ok(h.coordination.pendingMain(scope))
+  f.group.mainConversationId = 3
+  await h.dispatchEvent('plugin.doc.updated', { doc: { pluginId: scope.pluginId, name: 'directory' } })
+  await f.drain()
+  assert.deepEqual(f.sent.map(d => d.id), [2, 3])
+  assert.equal(h.coordination.pendingMain(scope), false)
+  assert.equal((await h.list()).total, 0)
+})
+
+test('协作插件停用期间范围被删除，复启后保留成果，不把原来源当成主会话', async t => {
+  const f = fixture(t), h = await f.boot()
+  const { dispatchId } = await h.dispatch()
+  delete f.group.mainConversationId
+  await h.report(dispatchId, 'verified')
+  await h.host.disable(COLLABORATION_PLUGIN_ID)
+  f.members.clear()
+  f.store.get = () => undefined
+  await h.host.enable(COLLABORATION_PLUGIN_ID)
+  const { reports } = (await h.list({ scope })).dispatches[0]!
+  assert.equal(reports[0]?.delivery, 'stored')
+  assert.equal(reports[0]?.recipientConversationId, undefined)
+  assert.equal(f.tracking.get(2), 'resolved')
+  assert.equal(f.sent.length, 1)
 })
