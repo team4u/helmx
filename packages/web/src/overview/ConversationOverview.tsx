@@ -13,10 +13,11 @@ import {
   type StatusLightTone, type TriageCardTone,
 } from '@helmx/ui'
 import { AskCard } from '../conversation/ask-dock/AskCard.js'
-import { conversationScopeKey, scopedAgentTarget, scopeOverviewCards } from './conversation-groups.js'
+import { conversationScopeKey, scopedAgentTarget } from './conversation-groups.js'
+import { ConversationScopeStatus } from './ConversationScopeStatus.js'
 import { useConversationGrouping } from './use-conversation-grouping.js'
 import { useLastCreatedProfileId } from '../profiles/last-created-profile.js'
-import { openStandbyWithFocus } from '../conversation/standby-focus.js'
+import { openNewTopic } from '../shell/new-topic-navigation.js'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { formatDurationMs, formatFullTimestamp, formatStopwatchMs } from '../lib/format.js'
 import {
@@ -346,7 +347,7 @@ export function ConversationOverview({ isSplit = false }: ConversationOverviewPr
   const routeTarget = isSplit ? rightTarget : primaryTarget
   const overviewParams = routeTarget?.kind === 'overview' ? routeTarget.params : undefined
   const { bucket: bucketFilter, profileId: profileFilter, nodeId: nodeFilter, project: projectFilter, source: sourceFilter, query: routeQueryFilter, groupBy: requestedGroupBy } = useMemo(() => parseOverviewFilterParams(overviewParams), [overviewParams])
-  const { directories, groupingDirectory, groupBy, scope } = useConversationGrouping(requestedGroupBy, overviewParams?.scope)
+  const { directories, groupingDirectory, groupBy, scope, scopeIssue, filterCards } = useConversationGrouping(requestedGroupBy, overviewParams?.scope)
   const [searchDraft, setSearchDraft] = useState(routeQueryFilter)
   const searchTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const prevRouteQueryRef = useRef(routeQueryFilter)
@@ -410,13 +411,14 @@ export function ConversationOverview({ isSplit = false }: ConversationOverviewPr
 
   useEffect(() => {
     const repair = overviewFilterParamsRepair(overviewParams)
-    if (repair) setScreenParams(repair, { split: isSplit })
-  }, [overviewParams, isSplit, setScreenParams])
+    if (scopeIssue?.status === 'invalid') setScreenParams({ ...repair, scope: undefined }, { split: isSplit })
+    else if (repair) setScreenParams(repair, { split: isSplit })
+  }, [overviewParams, isSplit, setScreenParams, scopeIssue?.status])
 
   const allCards = useMemo(() => buildOverviewCards({ conversations, background, profiles, plugins, viewedConversationIds, t }), [conversations, background, profiles, plugins, viewedConversationIds, t])
   const allArchivedCards = useMemo(() => buildArchivedOverviewCards({ conversations, background, profiles, plugins }), [conversations, background, profiles, plugins])
-  const cards = useMemo(() => scopeOverviewCards(allCards, scope), [allCards, scope])
-  const archivedCards = useMemo(() => scopeOverviewCards(allArchivedCards, scope), [allArchivedCards, scope])
+  const cards = useMemo(() => filterCards(allCards), [allCards, filterCards])
+  const archivedCards = useMemo(() => filterCards(allArchivedCards), [allArchivedCards, filterCards])
   const pendingAsksByConv = useMemo(() => {
     const map = new Map<number, AskSpec[]>()
     for (const ask of pendingAsks) {
@@ -485,6 +487,7 @@ export function ConversationOverview({ isSplit = false }: ConversationOverviewPr
   const renderedRoots = useMemo(() => renderedCards.map((c) => c.root), [renderedCards])
   const archiveSourceRoots = useMemo(() => activePoolCards.map((c) => c.root), [activePoolCards])
   const batch = useBulkArchive({ renderedRoots, archiveSourceRoots, targetArchived: !isArchivedView, pushNotice, t })
+  useEffect(() => { if (scopeIssue && batch.batchMode) batch.exitBatchMode() }, [scopeIssue, batch.batchMode, batch.exitBatchMode])
   const selectedUnreadRoots = useMemo(() => renderedRoots.filter((r) => batch.selectedIds.has(r.id) && r.unread), [renderedRoots, batch.selectedIds])
 
   const toggleCardExpanded = useCallback((id: number) => setExpandedCardIdList((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id])), [setExpandedCardIdList])
@@ -525,10 +528,12 @@ export function ConversationOverview({ isSplit = false }: ConversationOverviewPr
   })
   const lastCreatedProfileId = useLastCreatedProfileId()
   const newTopicCandidates = useMemo(() => buildNewTopicCandidates({ profiles, conversations, plugins, sidebarItems: groupedUi.sidebarItems, locale }, lastCreatedProfileId), [profiles, conversations, plugins, groupedUi.sidebarItems, locale, lastCreatedProfileId])
-  const openNewTopic = useCallback(
-    (profileId: string, opts?: { flush?: boolean }) => openStandbyWithFocus({ panel: isSplit ? 'split' : 'primary', profileId }, () => openTarget(scopedAgentTarget(profileId, scope), isSplit ? { split: true } : undefined), opts),
-    [isSplit, openTarget, scope],
-  )
+  const openStandby = useCallback((profileId: string, opts?: { flush?: boolean }) => {
+    openNewTopic({
+      target: scopedAgentTarget(profileId, scope), panel: isSplit ? 'split' : 'primary', openTarget, t, pushNotice,
+      getWorkspaceTabs: externalStore?.getWorkspaceTabs, getRightStage: externalStore?.getRightStage,
+    }, opts)
+  }, [isSplit, openTarget, scope, t, pushNotice, externalStore])
 
   const statsSubtitle = isArchivedView
     ? anySubFilterActive ? t('shell.overview.statsArchivedFiltered', { count: visibleCards.length, total: archivedCards.length }) : t('shell.overview.statsArchived', { count: visibleCards.length })
@@ -604,6 +609,12 @@ export function ConversationOverview({ isSplit = false }: ConversationOverviewPr
     </ScreenSection>
   ) : null
 
+  if (scopeIssue) return (
+    <Screen topbar className={`conversation-overview${isSplit ? ' is-split' : ''}`} dataView="conversation-overview" icon="activity" title={t('shell.overview.title')}>
+      <ConversationScopeStatus issue={scopeIssue} onClear={() => applyFilterParam({ scope: undefined })} />
+    </Screen>
+  )
+
   return (
     <Screen
       topbar
@@ -613,7 +624,7 @@ export function ConversationOverview({ isSplit = false }: ConversationOverviewPr
       icon="activity"
       title={t('shell.overview.title')}
       subtitle={<span className="tabular-nums">{statsSubtitle}</span>}
-      actions={<NewTopicButton variant="toolbar" scope={scope} className={scope?.group ? 'overview-scoped-newtopic-btn' : 'overview-newtopic-btn'} candidates={newTopicCandidates} profiles={profiles} onSelectProfile={openNewTopic} />}
+      actions={<NewTopicButton variant="toolbar" scope={scope} className={scope?.group ? 'overview-scoped-newtopic-btn' : 'overview-newtopic-btn'} candidates={newTopicCandidates} profiles={profiles} onSelectProfile={openStandby} />}
       toolbar={
         <ScreenToolbar
           className="overview-toolbar"

@@ -20,7 +20,6 @@ import type { PluginActivityLike } from '../lib/live-state.js'
 import { resolveFocusedPanel } from '../lib/panel-focus.js'
 import { collectQuickEntryScreenKeys, isQuickEntryScreenTarget, matchesScreenEntryTarget } from '../lib/space-navigation.js'
 import { CENTER_TARGETS, resolveTargetString, type HelmxStoreValue, type QualifiedUiSpec, type ResolvedTarget } from '../lib/types.js'
-import { scopedAgentTarget, type ConversationScope } from '../overview/conversation-groups.js'
 import type { OverviewCard } from '../overview/overview-model.js'
 import { overviewProjectKey } from '../overview/project-path-model.js'
 import { collectEnabledPluginIds, isHumanSelectableProfile, isProfileVisible } from './conversation-status-model.js'
@@ -462,11 +461,6 @@ export function activeConversationIdsOf(store: Pick<HelmxStoreValue, 'primaryTar
   if (store.primaryTarget.kind === 'conversation') ids.add(store.primaryTarget.conversationId)
   if (store.rightTarget?.kind === 'conversation') ids.add(store.rightTarget.conversationId)
   return ids
-}
-
-export function openAgentStandby(store: Pick<HelmxStoreValue, 'openTarget'>, profileId: string, onNavigate?: () => void, scope?: ConversationScope): void {
-  store.openTarget(scopedAgentTarget(profileId, scope))
-  onNavigate?.()
 }
 
 export function shouldSkipNavRowClick(target: EventTarget | null, rowElement: HTMLElement): boolean {

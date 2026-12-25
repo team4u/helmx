@@ -177,6 +177,30 @@ test('openAgentStandby scopes plugin prefill, resolves duplicate split to primar
   assert.throws(() => ctx.openAgentStandby('coder', { draftScope: { pluginId: '__proto__', id: 'x' } }), /draftScope/)
 })
 
+test('插件跨目录预填只写入实际分屏坐标，恢复同范围的纯附件草稿不重放预填', () => {
+  const store = makeTestStore()
+  const old = { kind: 'agent' as const, profileId: 'coder', draftScope: { pluginId: 'team', id: 'one/two' }, cwd: '/first' }
+  const next = { ...old, cwd: '/next' }
+  const oldKey = standbyDraftKey({ ...old, panel: 'split' })
+  const uploaded = [{ artifactId: 'file1', name: 'notes.txt', size: 3, mimeType: 'text/plain' }]
+  store.actions.openTarget(old, { split: true })
+  updateStandbyDraft(oldKey, { uploaded })
+  const port = createPluginClientHostPort(store)
+  withMatchMedia(false, () => port.openAgentStandby('coder', { ...next, split: true, appendText: 'only next' }))
+  assert.deepEqual(store.getRightTarget(), next)
+  assert.equal(getStandbyDraft(standbyDraftKey({ ...next, panel: 'split' })).text, 'only next')
+  assert.equal(getStandbyDraft(standbyDraftKey({ ...next, panel: 'primary' })).text, '')
+  const recovery = store.getNotices().at(-1)?.action
+  assert.ok(recovery)
+  recovery.onAction()
+  assert.deepEqual(store.getRightTarget(), old)
+  assert.deepEqual(getStandbyDraft(oldKey).uploaded, uploaded)
+  assert.equal(getStandbyDraft(oldKey).text, '')
+  assert.equal(getStandbyFocusRequest()?.panel, 'split')
+  assert.deepEqual(getStandbyFocusRequest()?.draftScope, old.draftScope)
+  assert.ok(store.getNotices().at(-1)?.body?.includes('/next'))
+})
+
 test('openAgentStandby：分屏/窄屏退化、幂等草稿与引用、replaceTarget、在途保护与 nodeId/cwd 环境坐标绑定', () => {
   // 1) 幂等追加草稿 + 清空模板 + 聚焦
   const storeDesktop = makeTestStore({ rightTarget: null })

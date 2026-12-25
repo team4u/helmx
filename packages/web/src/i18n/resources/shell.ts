@@ -242,6 +242,8 @@ export const shellMessages = defineMessages({
   'shell.overview.groupByStatus': ['By status', '按状态'],
   'shell.overview.groupByProject': ['By directory', '按目录'],
   'shell.scope.by': ['By {name}', '按{name}'],
+  'shell.scope.loading': ['Loading conversation scope…', '正在加载会话范围…'],
+  'shell.scope.loadFailed': ['Could not load the selected scope', '无法加载所选会话范围'],
   'shell.scope.all': ['All conversations', '全部会话'],
   'shell.scope.unlinked': ['Unlinked', '未关联'],
   'shell.scope.switch': ['Switch {name}', '切换{name}'],

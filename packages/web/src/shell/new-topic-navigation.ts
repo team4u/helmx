@@ -12,7 +12,7 @@
  * again when that action runs, so recovering one draft never swaps a newer one out unnoticed.
  */
 import { getStandbyDraft, isStandbyDraftDirty, standbyDraftKey, type StandbyCoordinate, type StandbyDraftState } from '../conversation/conversation-stores.js'
-import { openStandbyWithFocus } from '../conversation/standby-focus.js'
+import { openStandbyWithFocus, type OpenStandbyFocusOptions } from '../conversation/standby-focus.js'
 import type { WebMessageTranslator } from '../i18n/catalog.js'
 import { agentSlot } from '../lib/target-path-model.js'
 import type { RightStageState } from '../lib/right-stage-model.js'
@@ -90,7 +90,11 @@ export function describeStandbyEnvironment(coord: StandbyDraftCoordinate, draft:
 const agentTargetOf = ({ panel: _, ...coord }: StandbyDraftCoordinate): ResolvedTarget => ({ kind: 'agent', ...coord })
 
 /** Navigate to a resolved new-topic target (standby page, or the profiles center when no agent qualifies). */
-export function openNewTopic(input: OpenNewTopicInput): void {
+export function openNewTopic(input: OpenNewTopicInput, options?: OpenStandbyFocusOptions & {
+  caret?: 'start' | 'end'
+  onNavigate?: () => void
+  prefill?: (coordinate: StandbyDraftCoordinate) => void
+}): void {
   const { target, panel, openTarget, t, pushNotice, getWorkspaceTabs, getRightStage } = input
   const opts = panel === 'split' ? { split: true } : undefined
   if (target.kind !== 'agent') { openTarget(target, opts); return }
@@ -99,7 +103,8 @@ export function openNewTopic(input: OpenNewTopicInput): void {
   const primary = workspaceTabs && resolveWorkspaceTabTarget(workspaceTabs, workspaceTabs.strip.activeKey)
   // The navigation store reveals an identical primary target instead of opening a duplicate split.
   const destination = panel === 'split' && primary && isSameResolvedTarget(primary, target) ? 'primary' : panel
-  const displaced = findDisplacedStandbyDraft({ target: coordinateOf(destination, target), workspaceTabs, rightStage: getRightStage?.() })
+  const coordinate = coordinateOf(destination, target)
+  const displaced = findDisplacedStandbyDraft({ target: coordinate, workspaceTabs, rightStage: getRightStage?.() })
   if (displaced !== null) {
     pushNotice?.({
       type: 'notification', level: 'warning',
@@ -114,5 +119,10 @@ export function openNewTopic(input: OpenNewTopicInput): void {
       },
     })
   }
-  openStandbyWithFocus({ panel: destination, ...target }, () => openTarget(target, opts))
+  // Prefill belongs only to this navigation, never to the recovery action above.
+  options?.prefill?.(coordinate)
+  openStandbyWithFocus({ ...coordinate, caret: options?.caret }, () => {
+    openTarget(target, opts)
+    options?.onNavigate?.()
+  }, options)
 }
