@@ -12,6 +12,7 @@ import { ensureHappyDom, resetHappyDom } from '@helmx/test-kit/dom'
 import { useTempDir } from '@helmx/test-kit/node'
 import { UiStateProvider, UiStateScope, UiStateStore } from '@helmx/ui'
 import { VisualCodeBlock, VisualWorkbenchPanel } from '../src/visual/client/index.tsx'
+import { themeCss } from '../src/visual/client/document.ts'
 import { newPin, parsePins, type Pin } from '../src/visual/client/pins.ts'
 
 const pluginId = 'builtin:visual'
@@ -25,6 +26,19 @@ test('the production client compiler resolves both exports with only the declare
     npmRoots: [{ packageRoot: dir, specifiers: ['parse5', 'css-tree'] }],
   })
   assert.ok(result.exports.includes('VisualCodeBlock') && result.exports.includes('VisualWorkbenchPanel'))
+})
+
+test('the sandbox receives a concrete foreground color and never inherits arbitrary custom properties', () => {
+  ensureHappyDom()
+  const root = document.documentElement
+  const saved = root.style.cssText
+  try {
+    root.style.setProperty('--fg', '#e4e5ea')
+    root.style.setProperty('--private', 'do-not-copy')
+    const styles = themeCss('dark')
+    assert.ok(styles.includes('--text:#e4e5ea;'))
+    assert.ok(!styles.includes('do-not-copy'))
+  } finally { root.style.cssText = saved }
 })
 
 function mount(t: TestContext, detached = false) {
