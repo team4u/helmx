@@ -325,6 +325,15 @@ const WORKBENCH_PANEL_RULES: readonly PathRule[] = [
 ];
 
 function validateWorkbenchPanelSpec(spec: Record<string, unknown>, id: string, ctx: UiSpecContext): void {
+  if (spec['visibleFor'] !== undefined) {
+    const selector = spec['visibleFor'];
+    if (!isPlainObject(selector)) failCtx(ctx, 'visibleFor requires a public doc and a byConversationField');
+    for (const key of ['doc', 'byConversationField']) {
+      const field = selector[key];
+      if (typeof field !== 'string' || !field.trim()) failCtx(ctx, `visibleFor.${key} must be a non-empty string`);
+      assertSafeKey(field, ctx, `visibleFor.${key} must be a safe key`, { id, key });
+    }
+  }
   const badgeFallback = ' badge only allows { doc, countField?, toneField?, byConversationField? }';
   if (spec['badge'] !== undefined && !isPlainObject(spec['badge'])) failCtx(ctx, badgeFallback);
   validateWithRules('workbench.panel', spec, id, ctx, WORKBENCH_PANEL_RULES, badgeFallback, false);

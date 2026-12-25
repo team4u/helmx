@@ -1,4 +1,4 @@
-import type { ConversationSummary, HelmxLocale, Profile, ScreenSpec, SidebarItemBadgeSpec } from '@helmx/protocol/browser'
+import { summarizeConversationActivity, type ConversationSummary, type HelmxLocale, type Profile, type ScreenSpec, type SidebarItemBadgeSpec } from '@helmx/protocol/browser'
 import { STATUS_LIGHT_PRIORITY, type StatusLightTone } from '@helmx/ui'
 import { isConversationArchived } from '../conversation/archive-model.js'
 import type { WebMessageTranslator } from '../i18n/catalog.js'
@@ -90,18 +90,8 @@ export function collectAttentionTrees(input: AttentionTreeInput): ReadonlyArray<
     const profile = input.profiles.find((p) => p.id === root.profileId)
     if (profile && !isProfileVisible(profile, enabledPluginIds)) continue
 
-    let hasError = false
-    let hasWaiting = false
-    let hasMachineActive = false
-    let activeDescendantCount = 0
-    for (const m of members) {
-      if (m.status === 'error') hasError = true
-      if (isWaitingForHuman(m)) hasWaiting = true
-      if (isMachineActive(m, input.background)) hasMachineActive = true
-      if (m.id !== root.id && (m.status === 'working' || m.status === 'blocked' || input.background.get(m.id)?.active === true)) {
-        activeDescendantCount += 1
-      }
-    }
+    const { hasError, hasWaiting, hasMachineActive, activeDescendantCount, targetConversationId } =
+      summarizeConversationActivity(root, members, (id) => input.background.get(id)?.active === true)
     const bucket: AttentionBucket | null =
       hasError || hasWaiting
         ? 'needs_attention'
@@ -114,14 +104,6 @@ export function collectAttentionTrees(input: AttentionTreeInput): ReadonlyArray<
     const standing = resolveStandingStatusIndicator([...members].sort((a, b) => b.updatedAt - a.updatedAt || b.id - a.id), input.background)
     if (!standing) continue
 
-    let targetConversationId = root.id
-    for (const m of members) {
-      if (!isWaitingForHuman(m)) continue
-      const cur = byId.get(targetConversationId)
-      if (!cur || !isWaitingForHuman(cur) || m.updatedAt > cur.updatedAt || (m.updatedAt === cur.updatedAt && m.id > cur.id)) {
-        targetConversationId = m.id
-      }
-    }
     out.push({
       root,
       members,

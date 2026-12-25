@@ -249,3 +249,11 @@ export interface WorkflowPresetView extends WorkflowPreset {
   health: WorkflowPresetHealth
   lastRun?: WorkflowPresetLastRun
 }
+
+export interface ConversationExecution {
+  kind: 'workflow' | 'subagent' | 'swarm'
+  id: string
+  title: string
+  status: string
+  target?: string
+}

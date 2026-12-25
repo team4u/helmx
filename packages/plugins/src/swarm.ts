@@ -11,6 +11,7 @@ import {
 import { loadManagedSkillAsset, resolvePluginClientAssets } from './asset-paths.js'
 import { asDeletedConversationId, createKeyedQueue, getConversationOrUndefined, reportPluginError } from './shared-helpers.js'
 import {
+  CONVERSATION_ACTIVITY_CAPABILITY_ID, type ConversationActivityCapability,
   CONVERSATION_DEPTH_CAPABILITY_ID, CONVERSATION_SPAWN_GUARD_CAPABILITY_ID, DISPATCH_TOOLS_CAPABILITY_ID,
   EXTERNAL_MCP_EXTRA_ACTIONS_CAPABILITY_ID, PLANNING_ORCHESTRATION_TOOLS_CAPABILITY_ID, WORKFLOW_PLUGIN_ID, WORKTREE_PLUGIN_ID,
   type ConversationDepthCapability, type ConversationSpawnGuardCapability, type ExternalMcpExtraActionsCapability,
@@ -155,6 +156,12 @@ export function createSwarmPlugin(): PluginDefinition {
             }),
           )
         },
+      })
+      ctx.provide<ConversationActivityCapability>(CONVERSATION_ACTIVITY_CAPABILITY_ID, {
+        active: (ids) => [...groupsRuntime.activeGroups()].flatMap(({ id, title, status, coordinatorConversationId }) =>
+          ids.has(coordinatorConversationId)
+            ? [{ conversationId: coordinatorConversationId, execution: { kind: 'swarm', id, title, status, target: `conversation:${coordinatorConversationId}` } }]
+            : []),
       })
       ctx.provide<DispatchToolsCapability>(DISPATCH_TOOLS_CAPABILITY_ID, { toolNames: ['swarm_dispatch_worker'] })
       ctx.provide<PlanningOrchestrationToolsCapability>(PLANNING_ORCHESTRATION_TOOLS_CAPABILITY_ID, { toolNames: [...SWARM_TOOL_NAMES] })

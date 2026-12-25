@@ -32,6 +32,7 @@ import {
 } from '@helmx/protocol'
 import { WORKFLOW_PLUGIN_ID } from './workflow/reference-model.js'
 import type {
+  ConversationExecution,
   GitDiffCommitEntry,
   GitDiffFileEntry,
   GitDiffSummary,
@@ -53,6 +54,7 @@ export {
   WORKFLOW_NON_RESUMABLE_CODES,
   WORKFLOW_RUNS_SIGNAL_DOC,
   isWorkflowNonResumableCode,
+  type ConversationExecution,
   type WorkflowDateRule,
   type WorkflowNodeState,
   type WorkflowNodeStatus,
@@ -620,3 +622,9 @@ export function collectCapabilityToolNames(
 }
 
 export { PROJECT_CONTEXT_CAPABILITY_ID, PROJECT_DELETED_EVENT, PROJECT_MEMORY_SLOT, PROJECTS_PLUGIN_ID, type ProjectContextCapability } from './projects/contracts.js'
+
+/** Read-only projections for cross-conversation views, without exposing journals or group internals. */
+export const CONVERSATION_ACTIVITY_CAPABILITY_ID = 'helmx.conversation-activity' as const
+export interface ConversationActivityCapability {
+  active(conversationIds: ReadonlySet<number>): Array<{ conversationId: number; execution: ConversationExecution }>
+}

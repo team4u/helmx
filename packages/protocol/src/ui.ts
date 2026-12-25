@@ -236,6 +236,8 @@ export interface WorkbenchPanelSpec extends UiSpecBase {
   preferredWidth?: WorkbenchPanelWidth
   purpose?: WorkbenchPanelPurpose
   badge?: WorkbenchPanelBadgeSpec
+  /** Only offer the panel when this conversation has an entry in the public document. */
+  visibleFor?: { doc: string; byConversationField: string }
 }
 
 export interface CommandSpec extends UiSpecBase {

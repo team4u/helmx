@@ -1,4 +1,5 @@
 /** Projects owns membership. Other plugins observe the active provider instead of copying it. */
+import type { ConversationExecution } from '../contracts-types.js'
 import { s, type Infer, type ConversationSummary } from '@helmx/protocol/browser'
 
 export const PROJECTS_PLUGIN_ID = 'builtin:projects' as const
@@ -60,7 +61,7 @@ export interface ProjectActivityItem {
   bucket: 'attention' | 'running' | 'tracking' | 'recent' | 'resolved'
   targetConversationId: number
   report?: ProjectReport
-  executions: Array<{ kind: 'workflow' | 'subagent' | 'swarm'; id: string; title: string; status: string; target?: string }>
+  executions: ConversationExecution[]
 }
 export interface ProjectActivity {
   items: ProjectActivityItem[]

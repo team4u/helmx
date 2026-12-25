@@ -152,6 +152,7 @@ export const UI_SPEC_SCHEMAS = Object.freeze({
     preferredWidth: TB.opt(TB.en(WORKBENCH_PANEL_WIDTHS)),
     purpose: TB.opt(TB.en(WORKBENCH_PANEL_PURPOSES)),
     badge: TB.opt(WorkbenchBadgeSchema),
+    visibleFor: TB.opt(TB.strictObj({ doc: TB.nonEmpty, byConversationField: TB.nonEmpty })),
   }),
   commandPalette: TB.obj({
     slash: TB.opt(TB.pattern(UI_SPEC_PATTERNS.commandSlash)),
@@ -188,7 +189,7 @@ type _UiLocks = [
   AssertExact<Static<typeof UI_SPEC_SCHEMAS['composer.completer']>, Pick<ComposerCompleterSpec, 'trigger' | 'source' | 'purpose'>>,
   AssertExact<Static<typeof COMPOSER_COMPLETION_ITEM_SCHEMA>, ComposerCompletionItem>,
   AssertExact<Static<typeof WorkbenchBadgeSchema>, WorkbenchPanelBadgeSpec>,
-  AssertExact<Static<typeof UI_SPEC_SCHEMAS['workbench.panel']>, Pick<WorkbenchPanelSpec, 'layout' | 'preferredWidth' | 'purpose' | 'badge'>>,
+  AssertExact<Static<typeof UI_SPEC_SCHEMAS['workbench.panel']>, Pick<WorkbenchPanelSpec, 'layout' | 'preferredWidth' | 'purpose' | 'badge' | 'visibleFor'>>,
   AssertExact<Static<typeof SidebarBadgeSchema>, SidebarItemBadgeSpec>,
   AssertExact<Static<typeof UI_SPEC_SCHEMAS['sidebar.item']>, Pick<SidebarItemSpec, 'badge'>>,
 ]
