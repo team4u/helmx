@@ -88,7 +88,7 @@ test('only same-scope peers qualify, and a disabled provider leaves standalone d
   const h = await setup(t, true)
   const input = { ...suggestion, suggestions: [peer] }
   const scoped = await h.act(input)
-  assert.deepEqual([scoped.scope, scoped.directory, scoped.profileId, scoped.nodeId, scoped.cwd], [scope, directory, 'design', 'local', '/web'])
+  assert.deepEqual([scoped.scope, h.host.getPublicDoc(pluginId, 'scope-directory').value, scoped.profileId, scoped.nodeId, scoped.cwd], [scope, directory, 'design', 'local', '/web'])
   for (const [conversationId, targetConversationId] of [[1, 3], [1, 4], [4, 1]]) {
     await assertRejectsCode(() => h.act({ conversationId, suggestions: [{ ...topic, targetConversationId }] }), 'conversation_scope_violation')
   }

@@ -125,7 +125,7 @@ function ConversationDialog({ project, item, compact, close, saved, revision, op
       {report && <Callout tone={report.kind === 'blocked' ? 'warn' : 'info'}>{report.summary} {report.entryId &&
         <Button variant="inline" size="xs" onClick={() => jump(target(c.id, report.entryId))}>{t('View source', '查看原文')}</Button>}</Callout>}
       <PluginSlot name="builtin:collaboration/requests" conversationId={c.id} slotProps={{
-        scope: { pluginId: 'builtin:projects', id: project.id }, targetConversationId: c.id, jump, revision, saved,
+        scope: { pluginId: 'builtin:projects', id: project.id }, directoryDoc: 'directory', targetConversationId: c.id, jump, revision, saved,
       }} />
       {!!executions.length && <List density="compact" label={t('Executions', '执行详情')}>{executions.map(e => <ListRow key={`${e.kind}:${e.id}`}
         title={e.title} meta={e.kind} description={e.status} onSelect={e.target ? () => jump(e.target!) : undefined} />)}</List>}

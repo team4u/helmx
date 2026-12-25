@@ -315,7 +315,7 @@ test('conversation deletion repairs main after cascade, project deletion removes
 })
 
 test('reconcile retries interrupted project deletion and prunes stale memberships and main references after downtime', async t => {
-  const h = await setup(t, { backend: { emitEvent(type) { if (type === PROJECT_DELETED_EVENT) throw new Error('interrupted cleanup') } } })
+  const h = await setup(t, { backend: { emitEvent(type: string) { if (type === PROJECT_DELETED_EVENT) throw new Error('interrupted cleanup') } } })
   const a = await h.create('A'), b = await h.create('B')
   await h.act('attach', { projectId: a.id, conversationId: 1 })
   await h.act('attach', { projectId: b.id, conversationId: 2 })
@@ -342,7 +342,7 @@ test('reconcile retries interrupted project deletion and prunes stale membership
 
 test('project disappears from all reads while its deletion event is pending', async t => {
   const entered = deferred(), finish = deferred()
-  const h = await setup(t, { backend: { async emitEvent(type) {
+  const h = await setup(t, { backend: { async emitEvent(type: string) {
     if (type === PROJECT_DELETED_EVENT) { entered.resolve(); await finish.promise }
   } } })
   const { id } = await h.create('Temporary')

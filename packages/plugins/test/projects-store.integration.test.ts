@@ -245,7 +245,7 @@ test('真实排队委托主动撤回与解除跟进均不开始新回合，输�
     ctx.hook.onInput(async ({ conversationId, input }) => {
       if (input.meta?.renderer !== 'collaboration:dispatch') return
       await assertRejectsCode(() => ctx.host.invokeAction(pluginId, 'set_main', {
-        projectId: (input.meta.scope as { id: string }).id, conversationId,
+        projectId: (input.meta?.scope as { id: string }).id, conversationId,
       }), 'project_write_reentrant', 409)
       nested = true
     })
@@ -405,7 +405,7 @@ test('a discussion proposal is an inert timeline entry, scoped to its source and
   const entries = (await conversations.getConversationDetail(id)).entries
   const last = entries.find(e => e.kind === 'pi.tool-result')?.model?.[0] as { details?: unknown; isError?: boolean }
   assert.ok(last && !last.isError)
-  assert.deepEqual(last.details, { ...proposed, scope: { pluginId, id: projectId }, directory: { pluginId, doc: PROJECT_DIRECTORY_DOC } })
+  assert.deepEqual(last.details, { ...proposed, scope: { pluginId, id: projectId } })
   const next = await commands(id) as DiscussionDestination
   assert.equal(next.reference.provider, collaboration)
   assert.equal(next.reference.target, `conversation:${id}`)

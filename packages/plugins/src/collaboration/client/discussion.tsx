@@ -1,8 +1,8 @@
 import { useRef } from 'react'
 import type { ToolViewProps } from '@helmx/protocol/browser'
-import { formatErrorMessage, useConversation, usePluginAction, usePluginContext, usePluginDocState, usePlugins } from '@helmx/plugin-client'
+import { formatErrorMessage, useConversation, usePluginAction, usePluginContext, usePluginDocState } from '@helmx/plugin-client'
 import { Button, TimelineRow, TimelineRowAction } from '@helmx/ui'
-import type { DiscussionDestination, DiscussionProposal, DiscussionSuggestion } from '../discussion.ts'
+import type { DiscussionDestination, DiscussionProposal, DiscussionSuggestion, ScopeDirectory } from '../discussion.ts'
 import { useComparison, useConversationLink, useEnvironmentCheck, useText } from './model.ts'
 
 type Topic = DiscussionSuggestion['suggestions'][number]
@@ -32,18 +32,16 @@ function readProposal({ conversationId, presentationMeta, input, result }: ToolV
     try { raw = JSON.parse(raw) } catch { return }
   }
   if (!raw || typeof raw !== 'object') return
-  const { conversationId: source, suggestions, scope, directory } = raw as Partial<DiscussionProposal>
+  const { conversationId: source, suggestions, scope } = raw as Partial<DiscussionProposal>
   const proposal = { conversationId: source, suggestions }
   if (!isSuggestion(proposal) || source !== conversationId) return
-  if (directory !== undefined && (!directory || typeof directory.pluginId !== 'string' || !/^[A-Za-z0-9:_-]{1,128}$/.test(directory.pluginId)
-    || typeof directory.doc !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(directory.doc))) return
-  if (scope !== null && (!scope || !directory || scope.pluginId !== directory.pluginId || typeof scope.id !== 'string' || !scope.id.trim() || scope.id.length > 128)) return
+  if (scope !== null && (!scope || typeof scope.pluginId !== 'string' || !scope.pluginId || typeof scope.id !== 'string' || !scope.id.trim() || scope.id.length > 128)) return
   if (!presentationMeta) {
     const args = input && typeof input === 'object' && 'input' in input ? input.input : input
     if (!isSuggestion(args) || args.conversationId !== source || args.suggestions.length !== proposal.suggestions.length
       || !args.suggestions.every((choice, i) => sameTopic(proposal.suggestions[i]!, choice))) return
   }
-  return { ...proposal, scope, directory }
+  return { ...proposal, scope }
 }
 
 type Directory = {
@@ -55,21 +53,22 @@ type RowProps = { proposal: DiscussionProposal; detail: ToolViewProps['detail'] 
 export function DiscussionRow(props: ToolViewProps) {
   const { callId, detail, status, isError } = props
   const t = useText()
-  const { plugins } = usePlugins()
+  const binding = usePluginDocState<ScopeDirectory | null>('scope-directory')
   const label = t('Discussion suggestions', '讨论建议')
   if (isError || status === 'error') return <TimelineRow title={label} detail={detail} icon="x" error errorLabel={t('Suggestion failed', '建议生成失败')} />
   if (status === 'running') return <TimelineRow title={label} detail={detail} icon="loader" spinning />
   const proposal = readProposal(props)
-  const directory = proposal?.directory
-  const provider = directory && plugins.find(p => p.id === directory.pluginId)
-  if (proposal && directory && provider?.enabled && (!provider.status || provider.status === 'active') && !provider.error) {
+  if (binding.status !== 'ready') return <TimelineRow title={label} detail={detail} icon="message-square" summary={binding.error ?? t('Checking membership…', '正在核对归属…')}
+    actions={binding.error && <TimelineRowAction><Button variant="inline" size="xs" onClick={binding.retry}>{t('Retry', '重试')}</Button></TimelineRowAction>} />
+  const directory = binding.data
+  if (proposal && directory && (!proposal.scope || proposal.scope.pluginId === directory.pluginId)) {
     return <DirectoryRow key={callId} proposal={proposal} detail={detail} directory={directory} />
   }
   if (proposal?.scope === null) return <DiscussionActions key={callId} proposal={proposal} detail={detail} />
   return <TimelineRow title={label} detail={detail} icon="message-square" summary={t('Unavailable here', '当前会话不可用')} />
 }
 
-function DirectoryRow({ proposal, detail, directory }: RowProps & { directory: NonNullable<DiscussionProposal['directory']> }) {
+function DirectoryRow({ proposal, detail, directory }: RowProps & { directory: ScopeDirectory }) {
   const t = useText()
   const { data, error, retry, status } = usePluginDocState<Directory>(directory.doc, directory.pluginId)
   const { conversationId, scope } = proposal

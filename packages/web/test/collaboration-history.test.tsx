@@ -14,7 +14,7 @@ const scope = { pluginId: 'builtin:projects', id: 'alpha' }
 const task = { dispatchId: 'a'.repeat(32), sourceConversationId: 1, targetConversationId: 2, status: 'pending', text: 'Review design', reports: [] }
 const confirm = () => mustQuery(document.body, '[role="alertdialog"]')
 let History: ComponentType<{
-  scope: typeof scope; targetConversationId: number; revision: string; saved: () => void; jump: (target: string) => void
+  scope: typeof scope; directoryDoc: string; targetConversationId: number; revision: string; saved: () => void; jump: (target: string) => void
 }>
 let Dialog: ComponentType<{ conversationId: number; close: () => void }>
 beforeAll(async () => {
@@ -35,7 +35,7 @@ test('scoped history distinguishes the original sender from the actual recipient
   })
   let directory = { byConversation: { 1: scope.id, 2: scope.id } }
   h.port.getPluginDocValue = key => key === `${scope.pluginId}/directory` ? directory : undefined
-  const props = { scope, targetConversationId: 2, saved: () => { saves++ }, jump: (target: string) => jumps.push(target) }
+  const props = { scope, directoryDoc: 'directory', targetConversationId: 2, saved: () => { saves++ }, jump: (target: string) => jumps.push(target) }
   await h.withMount(<History {...props} revision="1" />, async ({ container, rerender }) => {
     assert.match(container.textContent!, /Blocked.*Delivered to #3.*Waiting for input/)
     await actClick(buttonByText(container, /Review design/))
@@ -65,7 +65,7 @@ test('a missing sender is not replaced with the recipient, and stored or pending
   }) })
   const directory = { byConversation: { 1: scope.id, 2: scope.id } }
   h.port.getPluginDocValue = () => directory
-  const props = { scope, targetConversationId: 2, saved() {}, jump: () => assert.fail('Cannot redirect to another conversation') }
+  const props = { scope, directoryDoc: 'directory', targetConversationId: 2, saved() {}, jump: () => assert.fail('Cannot redirect to another conversation') }
   await h.withMount(<History {...props} revision="1" />, async ({ container, rerender }) => {
     assert.match(container.textContent!, /Report saved.*Conversation unavailable/)
     assert.ok(!container.querySelector('button'))

@@ -75,7 +75,7 @@ function WorkCard({ conversationId, title, detail, incoming, report, meta }: {
     && d.sourceConversationId === source && d.targetConversationId === target
     && d.scope?.pluginId === scope?.pluginId && d.scope?.id === scope?.id) : undefined
   const receipt = report ? task?.reports.find(r => r.reportId === reportId
-    && (!incoming || (r.delivery === 'delivered' && r.recipientConversationId === conversationId))) : task?.reports.at(-1)
+    && (!incoming || (r.delivery === 'delivered' && r.recipientConversationId === conversationId))) : incoming ? undefined : task?.reports.at(-1)
   const verified = task && (!report || receipt !== undefined)
   const recipient = receipt?.delivery === 'delivered' ? receipt.recipientConversationId : undefined
   const peer = report ? (incoming ? target : recipient) : (incoming ? source : target)
@@ -106,7 +106,7 @@ function WorkCard({ conversationId, title, detail, incoming, report, meta }: {
   const delivery = receipt && (receipt.delivery === 'pending' ? t('Pending', '待投递')
     : receipt.delivery === 'stored' ? t('Saved', '已保存') : report ? t('Delivered', '已送达')
     : recipient && t(`Delivered to #${recipient}`, `已送达 #${recipient}`))
-  const text = delivered ? task.text : receipt?.summary || task.error || (!closed && progress) || task.text
+  const text = incoming && !report || delivered ? task.text : receipt?.summary || task.error || (!closed && progress) || task.text
   const destination = peer === target ? worker : other?.parentConversationId === undefined ? other : undefined
   const name = destination?.title
   const entry = delivered ? undefined : receipt?.entryId

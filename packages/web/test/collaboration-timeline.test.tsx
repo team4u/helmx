@@ -103,6 +103,9 @@ test('incoming requests link to the sender, routed reports link to the reporting
     await actClick(buttonByText(container, /收到委托/))
     const routed = { ...blocker, recipientConversationId: 3 }
     h.state.task = { ...dispatch, status: 'result', reports: [routed, result] }
+    await h.revise()
+    assert.match(container.textContent!, /收到委托.*#1 → #2.*Check release/)
+    assert.doesNotMatch(container.textContent!, /工作回报|Passed on tablet|查看原文/)
     await h.remove(1)
     await h.revise()
     assert.doesNotMatch(container.textContent!, /Planning/)

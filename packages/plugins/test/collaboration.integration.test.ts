@@ -11,7 +11,7 @@ import type { DiscussionDestination } from '../src/collaboration/discussion.js'
 import { createMemoryPlugin } from '../src/memory.js'
 import { PROJECTS_PLUGIN_ID as projects, createProjectsPlugin } from '../src/projects.js'
 import type { Project } from '../src/projects/contracts.js'
-import { openMinimalRuntime } from './helpers/plugin-test-env.js'
+import { openMinimalRuntime, waitFor } from './helpers/plugin-test-env.js'
 
 async function fixture(t: TestContext) {
   const { kernel, faux } = await openMinimalRuntime([createCollaborationPlugin(), createProjectsPlugin(), createMemoryPlugin()], { t })
@@ -41,7 +41,10 @@ async function fixture(t: TestContext) {
 
 test('停用项目后，独立会话仍可提议讨论、跟进、委托回报、查活动和成果', async t => {
   const { kernel, plugins, source, target, call, follow, dispatch, report, conversations, faux } = await fixture(t)
+  const directory = () => plugins.getPublicDoc(work, 'scope-directory').value
+  assert.deepEqual(directory(), { pluginId: projects, doc: 'directory' })
   await plugins.disable(projects)
+  await waitFor(() => directory() === null)
   const proposal = await call<DiscussionDestination>('suggest_discussion', {
     conversationId: source, suggestions: [{ title: 'Build settings', draft: 'Which profiles?', targetConversationId: target }],
   }, source)
@@ -80,6 +83,9 @@ test('停用项目后，独立会话仍可提议讨论、跟进、委托回报�
   await plugins.enable(work)
   assert.equal(follow(source), 'open')
   assert.equal((await call<DispatchList>('dispatches', { sourceConversationId: source })).total, 0)
+  await plugins.enable(projects)
+  await waitFor(() => directory() !== null)
+  assert.deepEqual(directory(), { pluginId: projects, doc: 'directory' })
 })
 
 test('跨项目委托只传工作要求，换主不改变直接回报的收件人，项目视图不混入外部回报', async t => {

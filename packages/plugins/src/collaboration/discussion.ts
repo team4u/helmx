@@ -14,10 +14,8 @@ const item = s.object({
 const fields = { conversationId: cid, suggestions: s.array(item, { minItems: 1, maxItems: 5 }) }
 const suggestion = s.object(fields)
 // An explicit null distinguishes a standalone proposal from a replay missing its original scope.
-const proposal = {
-  ...fields, scope: s.nullable(scopeSchema),
-  directory: s.optional(s.object({ pluginId: s.string(), doc: s.string() })),
-}
+const proposal = { ...fields, scope: s.nullable(scopeSchema) }
+export type ScopeDirectory = { pluginId: string; doc: string }
 const presentation = s.object(proposal)
 const output = s.object({
   ...proposal, reference: CONVERSATION_DTO_SCHEMAS.contextReference as unknown as Schema<ContextReference>,
@@ -58,6 +56,19 @@ function discussionSource(ctx: HelmxPluginContext, receiver: number, ref: Contex
 
 /** A proposal is a read. Web revalidates only the chosen destination before opening it. */
 export function registerDiscussion(ctx: HelmxPluginContext) {
+  // The proposal freezes the membership, but the provider can be enabled long after the proposal was written.
+  const directory = ctx.doc<ScopeDirectory | null>('scope-directory', null, { public: true, durable: false })
+  function refreshDirectory() {
+    if (ctx.host.isClosing) return
+    const provider = scopeProvider(ctx)
+    const prior = directory.get()
+    if (prior?.pluginId !== provider?.pluginId || prior?.doc !== provider?.impl.directoryDoc) {
+      directory.set(provider ? { pluginId: provider.pluginId, doc: provider.impl.directoryDoc } : null)
+    }
+  }
+  ctx.service({ id: 'discussion-directory', start: refreshDirectory, stop() {} })
+  ctx.host.onEvent('plugin.changed', refreshDirectory)
+
   // Run before the scope provider's default-priority join, regardless of plugin order.
   ctx.hook.onInput(({ input, conversationId }) => {
     try {
@@ -83,7 +94,7 @@ export function registerDiscussion(ctx: HelmxPluginContext) {
       name: DISCUSSION_TOOL, replay: 'safe',
       formatOutput: (_, result) => `Suggested discussions: ${result.suggestions.map(item => item.title).join(' · ')}. The user chooses which to open. Nothing was sent or started.`,
     },
-    projectPresentationMeta: (_, { conversationId, suggestions, scope, directory }) => ({ conversationId, suggestions, scope, ...(directory && { directory }) }),
+    projectPresentationMeta: (_, { conversationId, suggestions, scope }) => ({ conversationId, suggestions, scope }),
     handler({ conversationId, suggestions }, context) {
       const id = caller(conversationId, context)
       const source = topLevel(ctx, id)
@@ -104,7 +115,6 @@ export function registerDiscussion(ctx: HelmxPluginContext) {
       if (group?.defaultWorkspaceId && !workspace) throw new HelmxError('workspace_unavailable', 'Default workspace unavailable.', 409)
       return {
         conversationId: id, suggestions: checked, scope,
-        ...(provider && { directory: { pluginId: provider.pluginId, doc: provider.impl.directoryDoc } }),
         profileId: group?.defaultProfileId ?? source.profileId,
         ...(workspace && { nodeId: workspace.nodeId, cwd: workspace.cwd }),
         reference: {

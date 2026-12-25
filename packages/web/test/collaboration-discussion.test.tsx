@@ -20,7 +20,8 @@ beforeAll(async () => {
 beforeEach(() => resetHappyDom())
 const topic = { title: 'Release', draft: 'Which platforms should we support?' }
 const scope = { pluginId: 'builtin:groups', id: 'alpha' }
-const binding = { scope, directory: { pluginId: scope.pluginId, doc: 'groups' } }
+const binding = { scope }
+const provider = { pluginId: scope.pluginId, doc: 'groups' }
 const suggestion = { conversationId: 1, suggestions: [topic] }
 const existing = { ...suggestion, suggestions: [{ ...topic, targetConversationId: 2 }] }
 const reference = { provider: pluginId, id: '1/builtin:groups/alpha', label: 'Planning', target: 'conversation:1' }
@@ -51,6 +52,7 @@ function fixture(canCompare = false, mode: 'scoped' | 'standalone' | 'disabled' 
   const opens: unknown[] = []
   const listeners = new Set<() => void>()
   h.port.getPluginDocValue = key => {
+    if (key === `${pluginId}/scope-directory`) return mode === 'disabled' ? null : provider
     assert.notEqual(mode, 'disabled')
     assert.equal(key, 'builtin:groups/groups')
     return directory
@@ -205,21 +207,19 @@ test('a malformed or oversized group cannot expose even the first action in repl
 })
 
 test('standalone discussions can open or resume without any group directory, including after the provider is disabled', async () => {
-  for (const directory of [undefined, binding.directory]) {
-    const h = fixture(false, 'disabled')
-    const proposal = { ...existing, scope: null, directory }
-    await h.withMount(<Row {...props} presentationMeta={proposal} />, async ({ container, rerender }) => {
-      assert.doesNotMatch(container.textContent!, /Release targets/)
-      await actClick(buttonByText(container, '继续讨论'))
-      assert.deepEqual([h.logs.screens, h.opens], [['conversation:2'], []])
-      await actClick(buttonByText(container, '另开会话'))
-      assert.deepEqual(h.opens, [{ profileId: 'author', options: { onlyIfEmpty: true, appendText: topic.draft, references: [{ ...reference, id: '1' }] } }])
-      assert.deepEqual(h.logs.actions.map(a => a.input), [existing, suggestion])
-      assert.deepEqual(h.logs.submissions, [])
-      await rerender(<Row {...props} />)
-      assert.doesNotMatch(container.textContent!, /开始讨论/)
-    })
-  }
+  const h = fixture(false, 'disabled')
+  const proposal = { ...existing, scope: null }
+  await h.withMount(<Row {...props} presentationMeta={proposal} />, async ({ container, rerender }) => {
+    assert.doesNotMatch(container.textContent!, /Release targets/)
+    await actClick(buttonByText(container, '继续讨论'))
+    assert.deepEqual([h.logs.screens, h.opens], [['conversation:2'], []])
+    await actClick(buttonByText(container, '另开会话'))
+    assert.deepEqual(h.opens, [{ profileId: 'author', options: { onlyIfEmpty: true, appendText: topic.draft, references: [{ ...reference, id: '1' }] } }])
+    assert.deepEqual(h.logs.actions.map(a => a.input), [existing, suggestion])
+    assert.deepEqual(h.logs.submissions, [])
+    await rerender(<Row {...props} />)
+    assert.doesNotMatch(container.textContent!, /开始讨论/)
+  })
 })
 
 test('a changed scope returned on click cannot redirect a standalone or scoped proposal, even when both peers moved together', async () => {
@@ -240,7 +240,7 @@ test('wrapped results must match the original input and include a scope snapshot
   const h = fixture()
   const row = { ...props, toolName: 'run_action', presentationMeta: undefined, input: { actionId: 'builtin:collaboration.suggest_discussion', input: existing } }
   await h.withMount(<Row {...row} />, async ({ container, rerender }) => {
-    for (const result of ['truncated', existing, { ...existing, ...binding, conversationId: 2 }, { ...suggestion, ...binding }, { ...existing, scope }]) {
+    for (const result of ['truncated', existing, { ...existing, ...binding, conversationId: 2 }, { ...suggestion, ...binding }, { ...existing, scope: {} }]) {
       await rerender(<Row {...row} result={JSON.stringify(result)} />)
       assert.doesNotMatch(container.textContent!, /继续讨论|另开会话|Release targets/)
     }
@@ -254,7 +254,7 @@ test('wrapped results must match the original input and include a scope snapshot
 
 test('a standalone proposal follows the active directory until either participant joins a group', async () => {
   const h = fixture(false, 'standalone')
-  const proposal = { ...existing, scope: null, directory: binding.directory }
+  const proposal = { ...existing, scope: null }
   await h.withMount(<Row {...props} presentationMeta={proposal} />, async ({ container }) => {
     await actClick(buttonByText(container, '继续讨论'))
     assert.deepEqual(h.logs.screens, ['conversation:2'])

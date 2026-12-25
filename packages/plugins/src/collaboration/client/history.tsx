@@ -6,12 +6,12 @@ import type { DispatchList } from '../dispatch-actions.ts'
 import { useConversationLink, useText } from './model.ts'
 
 type HistoryProps = {
-  targetConversationId: number; scope: DraftScope; revision: string; jump: (target: string) => void; saved: () => void
+  targetConversationId: number; scope: DraftScope; directoryDoc: string; revision: string; jump: (target: string) => void; saved: () => void
 }
 
-export function DispatchHistory({ targetConversationId, scope, jump, ...props }: HistoryProps) {
+export function DispatchHistory({ targetConversationId, scope, directoryDoc, jump, ...props }: HistoryProps) {
   // Embedded history retains the source number when a sender leaves the directory.
-  const directory = usePluginDocState<{ byConversation: Record<string, string> }>('directory', scope.pluginId)
+  const directory = usePluginDocState<{ byConversation: Record<string, string> }>(directoryDoc, scope.pluginId)
   if (directory.status !== 'ready') return <PluginQueryState query={directory} />
   return <Requests {...props} scope={scope} conversationId={targetConversationId} jump={jump} members={directory.data?.byConversation} />
 }
