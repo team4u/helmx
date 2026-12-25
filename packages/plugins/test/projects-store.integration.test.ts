@@ -320,7 +320,7 @@ test('项目引用整库或空目录只保存一个范围，按需列举、搜�
   const project = await run<Project>('create', { name: 'Research', resources: [folder] })
   const book = await run<Project>('create', { name: 'Manuals', resources: [root] })
   const read = (input: object = {}) => run<{ content: string; nextOffset?: number }>('read_resource', { projectId: project.id, resourceId: folder.id, ...input })
-  assert.equal((await read()).content, '')
+  assert.equal((await read()).content, '目录\treview/')
   await assert.rejects(run('update', { projectId: project.id, name: 'Invalid edit', resources: [{ ...folder, folder: 'missing' }] }))
   assert.deepEqual(await run('get', { projectId: project.id }), project)
   await notes('create', { vault: source.id, title: 'First', folder: 'review', content: 'bodyneedle inside' })

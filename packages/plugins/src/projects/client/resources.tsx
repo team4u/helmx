@@ -23,7 +23,7 @@ const scopeLabel = ({ vault, folder }: ScopeResource | NoteScopeChoice) => folde
 const scopeChoice = ({ vault, folder, nodeId, vaultPath, name }: ScopeResource): NoteScopeChoice => ({
   kind: 'noteScope', vault, folder, nodeId, vaultPath, label: name,
 })
-const selectionLabel = (item: NoteSelection) => 'reference' in item ? item.reference.label : item.label
+const selectionLabel = (item: NoteSelection) => 'reference' in item ? item.reference.label : item.folder.split('/').at(-1) || item.label
 const selectionHint = (item: NoteSelection) => 'reference' in item ? item.reference.hint ?? item.reference.id : scopeLabel(item)
 function changedSelection(item: ProjectResource, choice?: NoteSelection) {
   if (!choice) return false
@@ -111,10 +111,6 @@ function ResourceEditor({ project, item, close, saved, notesEnabled }: {
           <DirectoryInput key={node} value={path} onChange={setPath} nodeId={node} mode={workspace ? 'directory' : 'file'} disabled={!node || !!issue} />
         </Field>
       </>}
-      {reference && notesEnabled && <span className="text-muted">{t(
-        'Each vault or folder counts as one resource and includes future notes.',
-        '勾选笔记库或目录只占一项，自动包含后续新增的笔记。',
-      )}</span>}
       {reference && <PluginSlot name={`${notesId}/picker`} mode="single"
         fallback={<Callout tone="warn">{t('Notes is unavailable.', '笔记插件不可用。')}</Callout>}
         slotProps={{

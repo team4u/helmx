@@ -1,5 +1,5 @@
-import { useEffect, useMemo, useRef, useState, type Dispatch, type SetStateAction } from 'react'
-import { formatErrorMessage, PluginQueryState, useHostNodes, usePluginContext, usePluginDoc, usePluginLocale, type HostNodesSlice } from '@helmx/plugin-client'
+import { useMemo, useRef, useState, type Dispatch, type SetStateAction } from 'react'
+import { PluginQueryState, useHostNodes, usePluginQuery, usePluginDoc, usePluginLocale, type HostNodesSlice } from '@helmx/plugin-client'
 import { Button, Callout, Checkbox, EmptyState, HelmxIcon, SearchBox, Stack, TreeSelect, useIsomorphicLayoutEffect } from '@helmx/ui'
 import type { NoteScopeChoice, NoteSelection, NotesPickerProps, NotesIndexResult, NotesVaultInfo, NotesVaultsResult, SearchNotesResult } from '../contracts.js'
 import { NOTES_META_DOC, NOTES_SOURCES_DOC, readVaultSources } from '../navigation.js'
@@ -14,36 +14,6 @@ function useText() {
 
 const noMatches = new Set<string>()
 
-// Keep the last successful snapshot through a probe, outage or failed refresh. Only the
-// current request can authorize a change, and a different search never inherits old hits.
-function usePickerQuery<T>(action: string, input: object, revision: number, enabled = true, delay = 0) {
-  const { callAction } = usePluginContext()
-  const body = JSON.stringify(input)
-  const [attempt, setAttempt] = useState(0)
-  const request = useMemo(() => ({ body, revision, attempt }), [body, revision, attempt])
-  const [result, setResult] = useState<{ request: typeof request; data?: T; error?: string }>()
-  const current = result?.request === request
-  useEffect(() => {
-    if (!enabled || current) return
-    let active = true
-    const load = async () => {
-      try {
-        const data = await callAction(action, JSON.parse(request.body)) as T
-        if (active) setResult({ request, data })
-      } catch (error) {
-        if (active) setResult(prev => ({ request, data: prev?.request.body === request.body ? prev.data : undefined, error: formatErrorMessage(error) }))
-      }
-    }
-    const timer = delay ? setTimeout(load, delay) : undefined
-    if (!delay) void load()
-    return () => { active = false; clearTimeout(timer) }
-  }, [action, callAction, request, delay, enabled, current])
-  return {
-    data: result?.request.body === body ? result.data : undefined, ready: enabled && current && !result.error,
-    error: current ? result.error : undefined, retry: () => setAttempt(n => n + 1),
-  }
-}
-
 function nodeOnline(vault: NotesVaultInfo, nodes: HostNodesSlice | undefined) {
   if (vault.nodeId === 'local' || !nodes) return vault.online
   return nodes.some(n => n.id === vault.nodeId && n.online)
@@ -56,7 +26,7 @@ function usePickerVaults() {
   const version = useMemo(() => JSON.stringify([meta, readVaultSources(sources)]), [meta, sources])
   const [request, setRequest] = useState({ version, nodes, revision: 0 })
   // A source edit or a reconnect can publish both a doc change and a meta revision.
-  const query = usePickerQuery<NotesVaultsResult>('vaults', {}, request.revision, true, request.revision ? 80 : 0)
+  const query = usePluginQuery<NotesVaultsResult>('vaults', {}, { revision: request.revision, delay: request.revision ? 80 : 0, retainData: true })
   const vaults = query.data?.vaults
   const [initial, setInitial] = useState(vaults)
   if (vaults && !initial) setInitial(vaults)
@@ -98,7 +68,7 @@ function Vault({
   const expand = () => matches ? setCollapsedSearch(open ? filterKey : '') : setBrowseOpen(!open)
   const issue = !vault.online ? t('Offline', '离线') : !vault.exists ? t('Folder unavailable', '目录不可用') : undefined
   const visible = open && matches?.size !== 0
-  const index = usePickerQuery<NotesIndexResult>('index', { vault: vault.id, live: true }, revision, ready && visible && !issue)
+  const index = usePluginQuery<NotesIndexResult>('index', { vault: vault.id, live: true }, { revision, enabled: ready && visible && !issue, retainData: true })
   const expanded = open && (!issue || !!index.data)
   const refreshing = visible && !!index.data && (!ready || (!issue && !index.ready))
   useIsomorphicLayoutEffect(() => {
@@ -174,7 +144,9 @@ export function NotesPicker(props: NotesPickerProps) {
   const [query, setQuery] = useState('')
   const text = query.trim()
   const vaults = usePickerVaults()
-  const search = usePickerQuery<SearchNotesResult>('search', { query: text, limit: 100 }, vaults.revision, vaults.ready && !!text, 200)
+  const search = usePluginQuery<SearchNotesResult>('search', { query: text, limit: 100 }, {
+    revision: vaults.revision, enabled: vaults.ready && !!text, delay: 200, retainData: true,
+  })
   const unavailable = unavailableChoices(value, vaults.ready ? vaults.rows : undefined, vaults.initial)
   const affected = [...new Set(Array.from(unavailable, choiceVaultId))].join(', ')
   const [refreshing, setRefreshing] = useState(0)
@@ -199,7 +171,7 @@ export function NotesPicker(props: NotesPickerProps) {
     <SearchBox value={query} onChange={setQuery} placeholder={t('Search titles, paths and contents', '搜索标题、路径和正文')} ariaLabel={label} clearOnEscape />
     {includeScopes && <span className="text-muted">{text
       ? t('Only matching notes can be selected.', '搜索时只能选择匹配的笔记。')
-      : t('Vaults and folders include future notes.', '选择笔记库或目录会包含以后新增的笔记。')}</span>}
+      : t('Each vault or folder counts as one item and includes future notes.', '整库或目录各占一项，自动包含新增笔记。')}</span>}
     <div className="notes-picker-tree" role="group" aria-label={t('Notes', '笔记')} aria-busy={!ready && !vaults.error && !search.error}>
       <PluginQueryState query={vaults} />
       {!!text && <PluginQueryState query={search} />}

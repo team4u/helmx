@@ -80,7 +80,7 @@ export async function readResource(ctx: HelmxPluginContext, project: Project, in
     if (sourceTruncated) readMoreHint = result.readMoreHint
   }
   // Redact before slicing so a multi-line credential cannot leak through either page.
-  const lines = content === '' && resource.kind === 'noteScope' && !path ? [] : ctx.host.redact(content).split(/\r?\n/)
+  const lines = ctx.host.redact(content).split(/\r?\n/)
   const start = (input.offset ?? 1) - 1
   const selected: string[] = []
   let remaining = MAX_PAGE_CHARS
