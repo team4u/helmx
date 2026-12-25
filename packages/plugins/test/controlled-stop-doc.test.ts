@@ -185,8 +185,8 @@ test('flush 契约：flush 阻塞/失败时零 spawn 且错误上抛；受控 st
   kv = new MemoryKvStore({ onFlush })
   const writes = vi.spyOn(kv, 'put')
   const host = makeHost()
-  let spawnCalls = 0
-  backend.spawnAgent = () => { spawnCalls += 1; return Promise.resolve('spawned-result') }
+  const spawn = vi.fn(async () => 'spawned-result')
+  backend.spawnAgent = spawn
   await host.register(createWorkflowPlugin())
 
   // 1) flushGate 挂起时不得 spawn
@@ -196,15 +196,17 @@ test('flush 契约：flush 阻塞/失败时零 spawn 且错误上抛；受控 st
     await release.promise
   })
   const gated = host.invokeAction('builtin:workflow', 'run', {
-    script: 'export const meta = { name: "flush-gate", description: "d" }\nreturn 1',
+    script: 'export const meta = { name: "flush-gate", description: "d" }\nreturn await agent("gated task")', wait: true,
   }, { conversationId: 1 })
   await entered.promise
   try {
-    assert.equal(spawnCalls, 0)
+    assert.equal(spawn.mock.calls.length, 0)
   } finally {
     release.resolve()
   }
   await gated
+  assert.equal(spawn.mock.calls.length, 1)
+  spawn.mockClear()
   assert.ok(kv.flushCount >= 1)
 
   // 2) flushFail 时 run 显式失败且零 spawn
@@ -213,9 +215,9 @@ test('flush 契约：flush 阻塞/失败时零 spawn 且错误上抛；受控 st
     () => host.invokeAction('builtin:workflow', 'run', {
       script: 'export const meta = { name: "bg-flush-fail", description: "d" }\nreturn await agent("bg 任务")',
     }, { conversationId: 1 }),
-    (e: unknown) => e instanceof HelmxError,
+    (e: unknown) => e instanceof HelmxError && e.code === 'store_flush_failed',
   )
-  assert.equal(spawnCalls, 0)
+  assert.equal(spawn.mock.calls.length, 0)
   onFlush.mockReset()
 
   // 3) 受控 stop 末尾 await kv.flush 且瞬态投影零持久写

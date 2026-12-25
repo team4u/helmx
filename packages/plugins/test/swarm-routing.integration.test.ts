@@ -575,7 +575,7 @@ describe('builtin:swarm board routing, settlement & self-healing', { concurrent:
       members: [{ name: 'mute', conversationId: workerConvId, profileId: 'assistant', access: 'readwrite', isolation: 'inherit', nodeId: 'local', cwd: dataDir, lifecycle: 'active', readCursorSeq: 0, pendingWakeupSeq: 0, createdAt: 1 }],
       headSeq: 0, coordinatorNotifiedSeq: 0, coordinatorPendingSeq: 0, createdAt: 1, updatedAt: 1,
     })
-    const { runtime } = makeMockCollabRuntime(dataDir, {
+    const { runtime } = makeMockCollabRuntime(t, dataDir, {
       settlingWorkers,
       reportError: (title, detail) => { errors.push({ title, detail }) },
       readConv: (id) => {

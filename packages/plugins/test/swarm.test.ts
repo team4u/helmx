@@ -851,7 +851,7 @@ test('swarm-unit15: createCollabGroupRuntime appendPost closed-group lock re-che
   const sessionDocCalls: number[] = []
   const locks = new Map<string, Promise<unknown>>()
   const makeRuntime = () =>
-    makeMockCollabRuntime(dataDir, {
+    makeMockCollabRuntime(t, dataDir, {
       locks,
       onBoardViewSet: (cid) => { sessionDocCalls.push(cid); if (throwInSessionDoc) throw new Error('simulated sessionDoc 413') },
       host: {
@@ -917,7 +917,7 @@ test('swarm-unit15b: commit boundary — pre-commit refusal & meta failure roll 
   const reported: Array<{ title: string; detail: unknown }> = []
   const locks = new Map<string, Promise<unknown>>()
   const makeRuntime = () =>
-    makeMockCollabRuntime(dataDir, {
+    makeMockCollabRuntime(t, dataDir, {
       locks,
       reportError: (title, detail) => { reported.push({ title, detail }) },
       readConv: (id) => (hiddenConvs.has(id) ? undefined : makeMockConvSummary(id, dataDir)),
@@ -1044,7 +1044,7 @@ test('swarm-unit16: unanswered recovery preserves cursors, retries with distinct
   const subKey = (cid: number, reqId: string) => `${cid}:${reqId}`
 
   const makeHarness = () =>
-    makeMockCollabRuntime(dataDir, {
+    makeMockCollabRuntime(t, dataDir, {
       locks,
       reportError: (title, detail) => { errors.push({ title, detail }) },
       readConv: (id) => { const e = existingConvs.get(id); return e ? makeMockConvSummary(e.id, dataDir, { status: e.status, completionSeq: e.completionSeq }) : undefined },
@@ -1240,7 +1240,7 @@ test('swarm-unit18: concurrent createGroup serializes per coordinatorConversatio
   let writeCount = 0
   const gate1 = deferred<void>()
   const gate2 = deferred<void>()
-  const { runtime } = makeMockCollabRuntime(dir, {
+  const { runtime } = makeMockCollabRuntime(t, dir, {
     host: {
       withFileLock: async <T>(_p: string, fn: () => Promise<T>) => fn(),
       atomicWriteFile: async (filePath: string, content: string) => {
@@ -1864,7 +1864,7 @@ test('swarm-unit27: hydrateFromDisk + collectRecoveryNodeIds reports strictly re
   let active = false
   const managedIds: number[] = []
   let lockCalls = 0
-  const { runtime } = makeMockCollabRuntime(dir, {
+  const { runtime } = makeMockCollabRuntime(t, dir, {
     isActive: () => active,
     readConv: (id) => convs.get(id) as ConversationSummary | undefined,
     host: {
@@ -1904,7 +1904,7 @@ test('large persisted unread ranges deliver bounded wake and report receipts, wi
   }), posts)
   const deliveries: Array<{ text: string; opts: { requestId: string; meta: { postCount: number; posts: BoardReceiptPost[]; truncatedPostsCount: number } } }> = []
   const record = async (_id: number, text: string, opts: (typeof deliveries)[number]['opts']) => { deliveries.push({ text, opts }) }
-  const { runtime, fakeCtx } = makeMockCollabRuntime(dir, { host: { submitInputGuarded: record, deliverAgentReport: record } })
+  const { runtime, fakeCtx } = makeMockCollabRuntime(t, dir, { host: { submitInputGuarded: record, deliverAgentReport: record } })
   await runtime.loadAllFromDisk()
   await runtime.reconcileRecoveredGroups()
   assert.deepEqual(deliveries.map((d) => d.opts.requestId), [`swarm-wakeup:${id}:verifier:1-220`, `swarm-report:${id}:1-220`])
@@ -2189,7 +2189,7 @@ test('startup reconciles only the wake intent it classified', async () => {
 test('group write admission rejects queued bytes and releases capacity after a blocked write', async (t) => {
   const dir = useTempDir(t, 'helmx-swarm-admission-')
   const gate = deferred<void>()
-  const { runtime } = makeMockCollabRuntime(dir)
+  const { runtime } = makeMockCollabRuntime(t, dir)
   await runtime.loadAllFromDisk()
   const group = await runtime.createGroup({ coordinatorConversationId: 1, title: 'Pending writes' })
   const mutation = runtime.updateGroupMeta(group.id, async () => { await gate.promise })
@@ -2212,7 +2212,7 @@ test('startup streams a large inline archive and retains oversized historical po
   }))
   const giant = makePost(1, { groupId: id, body: '旧帖🙂<&'.repeat(30_000) })
   writeGroupFixture(dir, makeGroup({ id, status: 'closed', headSeq: 2, members }), [giant, makePost(2, { groupId: id })])
-  const { runtime, fakeCtx } = makeMockCollabRuntime(dir)
+  const { runtime, fakeCtx } = makeMockCollabRuntime(t, dir)
   await runtime.loadAllFromDisk()
   const group = runtime.getGroup(id)!
   assert.deepEqual([group.members.length, group.archivedMemberCount, runtime.findMember(group, 'past_0')?.cwd], [0, 220, members[0]?.cwd])
@@ -2238,7 +2238,7 @@ test('board_post reserves sampling capacity before worktree inspection across gr
   const dir = useTempDir(t, 'helmx-swarm-sample-admission-')
   const gate = deferred<void>()
   let inspections = 0
-  const { runtime, fakeCtx } = makeMockCollabRuntime(dir, { host: {
+  const { runtime, fakeCtx } = makeMockCollabRuntime(t, dir, { host: {
     invokeAction: async () => {
       inspections += 1
       await gate.promise
@@ -2269,7 +2269,7 @@ test('board_post reserves sampling capacity before worktree inspection across gr
 
 test('a committed close stays readable when the catalog write fails and is repaired on list', async (t) => {
   const dir = useTempDir(t, 'helmx-swarm-catalog-repair-')
-  const { runtime } = makeMockCollabRuntime(dir)
+  const { runtime } = makeMockCollabRuntime(t, dir)
   const group = await runtime.createGroup({ coordinatorConversationId: 1, title: 'Close with catalog failure' })
   const catalog = new DatabaseSync(join(dir, 'group-catalog.sqlite'))
   try {
@@ -2291,7 +2291,7 @@ test('test harness: a runtime from makeMockCollabRuntime is stopped before its t
   let stopped = false
   // `onTestFinished` 逆序执行：本断言晚于夹具的 stopAndClear、早于 useTempDir 的目录移除。
   t.onTestFinished(() => assert.equal(stopped, true))
-  const { runtime } = makeMockCollabRuntime(dir)
+  const { runtime } = makeMockCollabRuntime(t, dir)
   await runtime.createGroup({ coordinatorConversationId: 1, title: 'Lifecycle' })
   const stop = runtime.stopAndClear.bind(runtime)
   runtime.stopAndClear = async () => { stopped = true; await stop() }
