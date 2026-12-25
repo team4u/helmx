@@ -6,6 +6,7 @@
  */
 import path from 'node:path'
 import {
+  pickDefinedFields,
   s,
   COMPOSER_MENU_SLOT,
   HELMX_CONTEXT_RESOLVER_CAPABILITY_ID,
@@ -550,10 +551,7 @@ export function createNotesPlugin(): PluginDefinition {
           const vaultNodeMap = new Map(vaults.map((v) => [v.id, v.nodeId]))
           const page = indexSync.get().searchPage({
             query: rawQuery,
-            ...(input.vault !== undefined ? { vault: input.vault } : {}),
-            ...(input.folder !== undefined ? { folder: input.folder } : {}),
-            ...(input.limit !== undefined ? { limit: input.limit } : {}),
-            ...(input.offset !== undefined ? { offset: input.offset } : {}),
+            ...pickDefinedFields(input, 'vault', 'folder', 'limit', 'offset'),
           })
           return { hits: page.hits.map((h) => Idx.redactSearchHit(h, redact, vaultNodeMap.get(h.vault) ?? 'local')), hasMore: page.hasMore }
         },

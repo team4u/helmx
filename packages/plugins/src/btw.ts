@@ -4,6 +4,7 @@
  * composer dock tray, in-place promotion (`keep`), explicit `dismiss`, and idle TTL reaping.
  */
 import {
+  pickDefinedFields,
   s,
   COMPOSER_DOCK_SLOT, CONVERSATION_ACTION_GUARD_CAPABILITY_ID, HelmxError,
   type ConversationActionGuardCapability, type PluginActionContext, type PluginDefinition,
@@ -92,9 +93,7 @@ export function createBtwPlugin(options: BtwPluginOptions = {}): PluginDefinitio
       const btwDoc = ctx.sessionDoc<BtwSessionState | null>(BTW_SESSION_DOC, null, { public: true, durable: false })
       const runner = new BtwRunner({
         ctx, kv, btwDoc, now, getConfig: () => ctx.getConfig() as BtwPluginConfig,
-        ...(options.idleTtlMs !== undefined ? { idleTtlMs: options.idleTtlMs } : {}),
-        ...(options.scheduleTimer !== undefined ? { scheduleTimer: options.scheduleTimer } : {}),
-        ...(options.clearScheduledTimer !== undefined ? { clearScheduledTimer: options.clearScheduledTimer } : {}),
+        ...pickDefinedFields(options, 'idleTtlMs', 'scheduleTimer', 'clearScheduledTimer'),
       })
 
       ctx.service({

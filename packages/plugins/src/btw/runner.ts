@@ -7,6 +7,7 @@
  */
 import { randomUUID } from 'node:crypto'
 import {
+  pickDefinedFields,
   CONVERSATION_ACTION_GUARD_CAPABILITY_ID, HelmxError, isPluginSummaryActive, isProfileOwnerActive,
   type ConversationActionGuardCapability, type ConversationEntry, type ConversationSummary,
   type HelmxPluginContext, type ModelCatalog, type PluginKvHandle, type PluginSessionDocHandle, type TurnOutcome,
@@ -158,10 +159,7 @@ function buildAskResult(
     crossProfile: session.crossProfile,
     prefixInherited: session.prefixInherited,
     startedAt: run.startedAt,
-    ...(fields.settledAt !== undefined ? { settledAt: fields.settledAt } : {}),
-    ...(fields.durationMs !== undefined ? { durationMs: fields.durationMs } : {}),
-    ...(fields.usage !== undefined ? { usage: fields.usage } : {}),
-    ...(fields.error !== undefined ? { error: fields.error } : {}),
+    ...pickDefinedFields(fields, 'settledAt', 'durationMs', 'usage', 'error'),
   }
 }
 

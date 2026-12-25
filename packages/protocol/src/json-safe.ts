@@ -15,6 +15,16 @@ export function definePlainJsonProperty(target: Record<string, unknown>, key: st
   Object.defineProperty(target, key, { value, enumerable: true, writable: true, configurable: true })
 }
 
+/** Project only named fields, omitting undefined without dropping false, zero or null. */
+export function pickDefinedFields<T extends object, K extends keyof T & string>(source: T, ...keys: K[]): Partial<Pick<T, K>> {
+  const result: Record<string, unknown> = {}
+  for (const key of keys) {
+    const value = source[key]
+    if (value !== undefined) definePlainJsonProperty(result, key, value)
+  }
+  return result as Partial<Pick<T, K>>
+}
+
 export function assertNoForbiddenJsonKeys(target: object, path: string, opts: PlainJsonGuardOptions): void {
   for (const forbidden of FORBIDDEN_JSON_KEYS) {
     if (Object.hasOwn(target, forbidden)) {

@@ -1,4 +1,5 @@
 import {
+  pickDefinedFields,
   resolveLocalizedText,
   type ConversationSummary,
   type HelmxLocale,
@@ -389,12 +390,7 @@ export function buildActivityScopeOmniboxItem(
       openTabKey: item.openTabKey,
       ...(item.rootConversationId !== undefined ? { rootConversationId: item.rootConversationId, rootTitle: item.title } : {}),
       ...(item.conversationId !== undefined ? { targetConversationId: item.conversationId } : {}),
-      ...(item.previewConversationId !== undefined ? { previewConversationId: item.previewConversationId } : {}),
-      ...(item.erroredConversationIds !== undefined ? { erroredConversationIds: item.erroredConversationIds } : {}),
-      ...(item.unreadConversationId !== undefined ? { unreadConversationId: item.unreadConversationId } : {}),
-      ...(item.pluginId !== undefined ? { pluginId: item.pluginId } : {}),
-      ...(item.pluginItemId !== undefined ? { pluginItemId: item.pluginItemId } : {}),
-      ...(item.markRead !== undefined ? { markRead: item.markRead } : {}),
+      ...pickDefinedFields(item, 'previewConversationId', 'erroredConversationIds', 'unreadConversationId', 'pluginId', 'pluginItemId', 'markRead'),
     },
     affinity:
       item.sourceKind === 'conversation'

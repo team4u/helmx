@@ -1,5 +1,5 @@
 /** Update orchestration: staging, busy gate, atomic stop->commit->start, and rollback. */
-import { compareStrictSemver, isStrictSemver, type HubActivityCounts } from '@helmx/protocol'
+import { pickDefinedFields, compareStrictSemver, isStrictSemver, type HubActivityCounts } from '@helmx/protocol'
 import {
   commitAndSwitchHubRelease, isBlockedVersionActive, readBlockedRelease, readCurrentRelease,
   resolveBlockedCooldownMs, withUpdateLock,
@@ -51,9 +51,7 @@ export interface HubUpgradeCheckResult {
 
 async function fetchLatestSemver(opts: { pkgName: string; registryUrl?: string; tag?: string; fetchFn?: typeof fetch; core?: HubUpdateCore }): Promise<string> {
   const latest = await (opts.core ?? defaultHubUpdateCore()).fetchLatestVersion(opts.pkgName, {
-    ...(opts.registryUrl !== undefined ? { registryUrl: opts.registryUrl } : {}),
-    ...(opts.fetchFn !== undefined ? { fetchFn: opts.fetchFn } : {}),
-    ...(opts.tag !== undefined ? { tag: opts.tag } : {}),
+    ...pickDefinedFields(opts, 'registryUrl', 'fetchFn', 'tag'),
   })
   if (!isStrictSemver(latest)) throw new Error(`registry latest version is not strict SemVer: "${latest}"`)
   return latest
@@ -128,9 +126,7 @@ export async function performHubUpdate(options: PerformUpdateOptions): Promise<U
 
       const startOpts = {
         ...(options.launchFlags !== undefined ? { flags: options.launchFlags } : {}),
-        ...(options.healthTimeoutMs !== undefined ? { healthTimeoutMs: options.healthTimeoutMs } : {}),
-        ...(options.pollMs !== undefined ? { pollMs: options.pollMs } : {}),
-        ...(options.fetchFn !== undefined ? { fetchFn: options.fetchFn } : {}),
+        ...pickDefinedFields(options, 'healthTimeoutMs', 'pollMs', 'fetchFn'),
       }
       const rollbackStartOpts = options.rollbackHealthTimeoutMs !== undefined ? { ...startOpts, healthTimeoutMs: options.rollbackHealthTimeoutMs } : startOpts
       const { started } = await commitAndSwitchHubRelease({

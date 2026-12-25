@@ -1,4 +1,5 @@
 /** Launcher commands: check / update / start / stop / restart + local Hub snapshot. */
+import { pickDefinedFields } from '@helmx/protocol'
 import { readCurrentRelease, readBlockedRelease } from '@helmx/env-io'
 import type { HubUpdateCore } from '@helmx/env-io/hub-payload'
 import { assertDistTag, pathsOf, resolvePayloadPackageName, resolveRegistryUrl } from './layout.js'
@@ -36,11 +37,7 @@ const tagOf = (flags: CommandFlags, env: NodeJS.ProcessEnv): string | undefined 
   flags.tag !== undefined ? assertDistTag(flags.tag) : env.HELMX_HUB_UPDATE_TAG ? assertDistTag(env.HELMX_HUB_UPDATE_TAG) : undefined
 
 const launchFlagsOf = (f: CommandFlags) => ({
-  ...(f.port !== undefined ? { port: f.port } : {}),
-  ...(f.host !== undefined ? { host: f.host } : {}),
-  ...(f.dataDir !== undefined ? { dataDir: f.dataDir } : {}),
-  ...(f.model !== undefined ? { model: f.model } : {}),
-  ...(f.webDistDir !== undefined ? { webDistDir: f.webDistDir } : {}),
+  ...pickDefinedFields(f, 'port', 'host', 'dataDir', 'model', 'webDistDir'),
 })
 
 const sharedUpdateOpts = (ctx: CommandContext, flags: CommandFlags) => {

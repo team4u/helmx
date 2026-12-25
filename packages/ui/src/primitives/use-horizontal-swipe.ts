@@ -1,3 +1,4 @@
+import { pickDefinedFields } from '@helmx/protocol/browser'
 import { useEffect, useRef, type RefObject } from 'react'
 import {
   beginHorizontalSwipe,
@@ -65,9 +66,7 @@ export function useHorizontalSwipe(target: HorizontalSwipeTarget, options: UseHo
       session = beginHorizontalSwipe({
         x: touch.clientX, y: touch.clientY, timeMs: eventTime(e), viewportWidth: win?.innerWidth ?? el.clientWidth,
         canSwipeLeft, canSwipeRight,
-        ...(cur.edgeGuardPx !== undefined ? { edgeGuardPx: cur.edgeGuardPx } : {}),
-        ...(cur.directionRatio !== undefined ? { directionRatio: cur.directionRatio } : {}),
-        ...(cur.thresholdPx !== undefined ? { thresholdPx: cur.thresholdPx } : {}),
+        ...pickDefinedFields(cur, 'edgeGuardPx', 'directionRatio', 'thresholdPx'),
       })
     }
 

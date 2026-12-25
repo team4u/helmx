@@ -6,6 +6,7 @@ import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context'
 import type { AgentChange, Harness } from '@earendil-works/pi-durable'
 import type { ModelThinkingLevel } from '@earendil-works/pi-ai'
 import {
+  pickDefinedFields,
   HelmxError, MODEL_TIER_PREFIX, NODE_ID_PATTERN, assertProfileId, isPlainObject, isValidNodeId, parseModelTierRef,
   type ConversationBulkDeleteFailure, type ConversationBulkDeleteResponse, type ConversationInit,
   type ConversationOwnership, type ConversationPatch, type ConversationSummary,
@@ -336,10 +337,7 @@ export async function updateConversationConfiguration(
   const latest = requireConv(ctx.store, id)
   ctx.store.upsertConv({
     ...latest,
-    ...(patch.title !== undefined ? { title: patch.title } : {}),
-    ...(patch.profileId !== undefined ? { profileId: patch.profileId } : {}),
-    ...(patch.tags !== undefined ? { tags: patch.tags } : {}),
-    ...(patch.nodeId !== undefined ? { nodeId: patch.nodeId } : {}),
+    ...pickDefinedFields(patch, 'title', 'profileId', 'tags', 'nodeId'),
     ...(effectivePatchCwd !== undefined ? { cwd: effectivePatchCwd } : {}),
     model: effectiveModel ?? '', thinkingLevel: nextThinking ?? '', thinkingLevelOverride: clampedOverride, modelOverride: nextOverride,
     ...(patch.pinned !== undefined ? { pinned: patch.pinned } : {}),

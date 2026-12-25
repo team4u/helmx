@@ -7,6 +7,7 @@ import { mkdirSync, unlinkSync } from 'node:fs'
 import path from 'node:path'
 import { DatabaseSync, type StatementSync } from 'node:sqlite'
 import {
+  pickDefinedFields,
   HelmxError,
   splitSearchTerms,
   type ComposerCompletionItem,
@@ -479,9 +480,7 @@ export class NotesSearchIndex {
         } else if (candidate.body !== undefined || candidate.searchBody !== undefined || candidate.excerpt !== undefined || candidate.title !== undefined) {
           toUpsert.push(prepareNoteRow(normVault, relPath, {
             body: candidate.body ?? candidate.searchBody ?? '',
-            ...(candidate.title !== undefined ? { title: candidate.title } : {}),
-            ...(candidate.excerpt !== undefined ? { excerpt: candidate.excerpt } : {}),
-            ...(candidate.preview !== undefined ? { preview: candidate.preview } : {}),
+            ...pickDefinedFields(candidate, 'title', 'excerpt', 'preview'),
             modifiedAt: candidate.modifiedAt, mtimeMs, size,
           }))
         } else {
@@ -550,12 +549,7 @@ export class NotesSearchIndex {
   upsertSingleNote(vaultId: string, note: UpsertSingleNoteInput): void {
     this.assertOpen()
     const prepared = prepareNoteRow(normalizeVaultIdParam(vaultId), normalizeNoteRelPath(note.path), {
-      ...(note.content !== undefined ? { content: note.content } : {}),
-      ...(note.body !== undefined ? { body: note.body } : {}),
-      ...(note.title !== undefined ? { title: note.title } : {}),
-      ...(note.excerpt !== undefined ? { excerpt: note.excerpt } : {}),
-      ...(note.preview !== undefined ? { preview: note.preview } : {}),
-      ...(note.sha256 !== undefined ? { sha256: note.sha256 } : {}),
+      ...pickDefinedFields(note, 'content', 'body', 'title', 'excerpt', 'preview', 'sha256'),
       modifiedAt: note.modifiedAt, mtimeMs: note.mtimeMs ?? note.modifiedAt, size: note.size,
     })
     this.runInTransaction(() => this.writePreparedRow(prepared))
@@ -708,9 +702,7 @@ export function redactSearchHit(hit: NotesSearchHit, redact: (text: string) => s
   return {
     vault: hit.vault, nodeId, path: hit.path, target: hitTarget(hit),
     title: compactOneLine(redact(hit.title)) ?? redact(hit.path), excerpt: redact(hit.excerpt), snippet: redact(hit.snippet),
-    ...(hit.line !== undefined ? { line: hit.line } : {}),
-    ...(hit.endLine !== undefined ? { endLine: hit.endLine } : {}),
-    ...(hit.revision !== undefined ? { revision: hit.revision } : {}),
+    ...pickDefinedFields(hit, 'line', 'endLine', 'revision'),
     modifiedAt: hit.modifiedAt, score: hit.score,
   }
 }

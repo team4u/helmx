@@ -2,7 +2,7 @@
  * cron action input/output JSON schemas, update validation, and updated-job builder.
  */
 import { randomUUID } from 'node:crypto'
-import { HelmxError, s, type Infer } from '@helmx/protocol'
+import { pickDefinedFields, HelmxError, s, type Infer } from '@helmx/protocol'
 import {
   DEFAULT_TRIGGER_KEEP_LAST, MAX_DESCRIPTION, MAX_TRIGGER_KEEP_LAST,
   assertTriggerTargetPatchSyntax, mergeTriggerTargetPatch, pickTriggerTarget,
@@ -116,8 +116,6 @@ export function buildUpdatedCronJob(
     ...pickTriggerTarget(nextTarget),
     ...(prevJob.lastRunAt !== undefined ? { lastRunAt: prevJob.lastRunAt } : {}),
     ...(nextRunAt !== undefined ? { nextRunAt } : {}),
-    ...(prevJob.lastError !== undefined ? { lastError: prevJob.lastError } : {}),
-    ...(prevJob.lastSkippedAt !== undefined ? { lastSkippedAt: prevJob.lastSkippedAt } : {}),
-    ...(prevJob.lastSkipReason !== undefined ? { lastSkipReason: prevJob.lastSkipReason } : {}),
+    ...pickDefinedFields(prevJob, 'lastError', 'lastSkippedAt', 'lastSkipReason'),
   }
 }

@@ -2,7 +2,7 @@
  * Timeline normalization, helpers, folding, and types (plain .ts, zero React/DOM deps).
  * Converts backend `ConversationEntry[]` + live `ConversationLive` into structured render items.
  */
-import { MCP_META_TOOL_NAME, TURN_FAILURE_ENTRY_KIND, formatModelDisplay, formatModelShortName, type ModelDisplayResolver } from '@helmx/protocol/browser'
+import { pickDefinedFields, MCP_META_TOOL_NAME, TURN_FAILURE_ENTRY_KIND, formatModelDisplay, formatModelShortName, type ModelDisplayResolver } from '@helmx/protocol/browser'
 import type {
   ContextReference,
   ConversationAttachmentRef,
@@ -549,9 +549,7 @@ export function buildToolViewProps(tool: ToolTrace, conversationId: number): Too
     ...(tool.resultTruncation !== undefined ? { resultTruncation: tool.resultTruncation } : {}),
     ...(tool.presentationMeta !== undefined ? { presentationMeta: tool.presentationMeta } : {}),
     isError: tool.isError,
-    ...(tool.startedAt !== undefined ? { startedAt: tool.startedAt } : {}),
-    ...(tool.durationMs !== undefined ? { durationMs: tool.durationMs } : {}),
-    ...(tool.artifactRef !== undefined ? { artifactRef: tool.artifactRef } : {}),
+    ...pickDefinedFields(tool, 'startedAt', 'durationMs', 'artifactRef'),
     conversationId,
   }
 }
@@ -768,13 +766,7 @@ function makeToolTrace(key: string, toolName: string, opts: Partial<Omit<ToolTra
     ...(opts.input !== undefined ? { input: opts.input } : {}),
     status,
     isError: opts.isError ?? status === 'error',
-    ...(opts.resultText !== undefined ? { resultText: opts.resultText } : {}),
-    ...(opts.resultTruncation !== undefined ? { resultTruncation: opts.resultTruncation } : {}),
-    ...(opts.resultEntryId !== undefined ? { resultEntryId: opts.resultEntryId } : {}),
-    ...(opts.presentationMeta !== undefined ? { presentationMeta: opts.presentationMeta } : {}),
-    ...(opts.durationMs !== undefined ? { durationMs: opts.durationMs } : {}),
-    ...(opts.startedAt !== undefined ? { startedAt: opts.startedAt } : {}),
-    ...(opts.endedAt !== undefined ? { endedAt: opts.endedAt } : {}),
+    ...pickDefinedFields(opts, 'resultText', 'resultTruncation', 'resultEntryId', 'presentationMeta', 'durationMs', 'startedAt', 'endedAt'),
     ...(toolView !== undefined ? { toolView } : {}),
   }
 }

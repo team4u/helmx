@@ -2,6 +2,7 @@
  * builtin:triggers shared contracts: dependency ports, public doc shapes, session modes, and boundary validation.
  */
 import {
+  pickDefinedFields,
   HelmxError, isJsonObject,
   type ConversationInit, type ConversationListFilter, type ConversationSummary, type HelmxHostApi,
 } from '@helmx/protocol'
@@ -94,11 +95,7 @@ export interface TriggerTargetState extends NormalizedTriggerTarget {
 export type TriggerTargetPatch = NormalizedTriggerTarget
 
 export const pickTriggerTarget = (src: TriggerTargetState): TriggerTargetState => ({
-  ...(src.targetConversationId !== undefined ? { targetConversationId: src.targetConversationId } : {}),
-  ...(src.mode !== undefined ? { mode: src.mode } : {}),
-  ...(src.profileId !== undefined ? { profileId: src.profileId } : {}),
-  ...(src.keepLast !== undefined ? { keepLast: src.keepLast } : {}),
-  ...(src.dedicatedConversationId !== undefined ? { dedicatedConversationId: src.dedicatedConversationId } : {}),
+  ...pickDefinedFields(src, 'targetConversationId', 'mode', 'profileId', 'keepLast', 'dedicatedConversationId'),
 })
 
 export function assertTriggerTargetPatchSyntax(patch: TriggerTargetPatch): void {

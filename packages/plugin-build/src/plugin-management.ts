@@ -11,7 +11,7 @@ import type {
   PluginPackagesConfigPort,
   PluginReloadResult,
 } from '@helmx/protocol';
-import { assertDoctorTargetDir, HelmxError } from '@helmx/protocol';
+import { pickDefinedFields, assertDoctorTargetDir, HelmxError } from '@helmx/protocol';
 import { findSourceDirByPluginId, reloadExternalPlugin, requirePluginSummary } from './external-loader.js';
 import { externalPluginsDir } from './installed-plugins-dir.js';
 import { doctorPluginDir, type PluginDoctorOptions } from './plugin-doctor.js';
@@ -118,10 +118,7 @@ export function createPluginManagement(options: CreatePluginManagementOptions): 
     store: new PluginPackageManagerStore(options.config),
     host: options.host,
     reloadInstalledPlugin: async (pluginId) => (await reload(pluginId, { doctor: false })).summary,
-    ...(options.buildProvider !== undefined ? { buildProvider: options.buildProvider } : {}),
-    ...(options.runner !== undefined ? { runner: options.runner } : {}),
-    ...(options.commandTimeoutMs !== undefined ? { commandTimeoutMs: options.commandTimeoutMs } : {}),
-    ...(options.rename !== undefined ? { rename: options.rename } : {}),
+    ...pickDefinedFields(options, 'buildProvider', 'runner', 'commandTimeoutMs', 'rename'),
   });
 
   return {

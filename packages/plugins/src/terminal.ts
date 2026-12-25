@@ -7,6 +7,7 @@ import { existsSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import {
+  pickDefinedFields,
   HELMX_CONTEXT_RESOLVER_CAPABILITY_ID,
   HELMX_SEARCH_CAPABILITY_ID,
   HelmxError,
@@ -217,9 +218,7 @@ export function createHostTerminalPipeProvider(ctx: HelmxPluginContext): Termina
     exec,
     execEnv: (req, opts) => ctx.host.execEnv({
       command: req.command,
-      ...(req.nodeId !== undefined ? { nodeId: req.nodeId } : {}),
-      ...(req.cwd !== undefined ? { cwd: req.cwd } : {}),
-      ...(req.timeoutMs !== undefined ? { timeoutMs: req.timeoutMs } : {}),
+      ...pickDefinedFields(req, 'nodeId', 'cwd', 'timeoutMs'),
     }, opts),
     canonicalizePath: (nodeId, targetPath) => ctx.host.scopedFs({ nodeId, rootPath: targetPath }).canonicalRoot(),
     readTextFileTail: async (nodeId, dirPath, fileName, maxBytes = DEFAULT_DIAGNOSTIC_LOG_TAIL_BYTES) => {

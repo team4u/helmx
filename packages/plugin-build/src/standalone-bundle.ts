@@ -7,6 +7,7 @@ import { builtinModules } from 'node:module';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
+  pickDefinedFields,
   HelmxError,
   PREBUILT_CLIENT_DIR_NAME,
   PREBUILT_CLIENT_MANIFEST_FILE,
@@ -459,9 +460,7 @@ export async function buildPluginStandaloneBundle(options: BuildPluginStandalone
     await writeBundleFile(join(stagingOut, BACKEND_ENTRY_FILE), backend.code);
     const slimManifest: Record<string, unknown> = {
       id: source.pluginId,
-      ...(source.name !== undefined ? { name: source.name } : {}),
-      ...(source.description !== undefined ? { description: source.description } : {}),
-      ...(source.version !== undefined ? { version: source.version } : {}),
+      ...pickDefinedFields(source, 'name', 'description', 'version'),
       main: BACKEND_ENTRY_FILE,
       ...(hasClient ? { clientDist: `./${PREBUILT_CLIENT_DIR_NAME}` } : {}),
       ...(source.dependencies.length ? { dependencies: [...source.dependencies] } : {}),

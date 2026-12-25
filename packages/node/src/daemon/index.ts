@@ -2,6 +2,7 @@
  * Managed node daemon facade composing identity persistence, upgrade RPC state machine,
  * and per-generation WS+birpc connection lifecycle.
  */
+import { pickDefinedFields } from '@helmx/protocol'
 import type {
   NodeConnectInput,
   NodeInstallMode,
@@ -146,11 +147,7 @@ export async function runNodeDaemonHandle(
     hubUrl: input.hubUrl,
     identity,
     dataDir,
-    ...(options.prepareUpgradeReplacement !== undefined ? { prepareUpgradeReplacement: options.prepareUpgradeReplacement } : {}),
-    ...(options.onUpgradeReplaced !== undefined ? { onUpgradeReplaced: options.onUpgradeReplaced } : {}),
-    ...(options.upgradeAttemptId !== undefined ? { upgradeAttemptId: options.upgradeAttemptId } : {}),
-    ...(options.pendingActivation !== undefined ? { pendingActivation: options.pendingActivation } : {}),
-    ...(options.installMode !== undefined ? { installMode: options.installMode } : {}),
+    ...pickDefinedFields(options, 'prepareUpgradeReplacement', 'onUpgradeReplaced', 'upgradeAttemptId', 'pendingActivation', 'installMode'),
   });
   if (options.signal) {
     const signal = options.signal;

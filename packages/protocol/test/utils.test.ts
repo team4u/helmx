@@ -21,6 +21,12 @@ test('protocol utils: browser/root parity, errorMessageOf, and object type guard
     assert.equal(browserEntry[key], { errorMessageOf, isRecord, isJsonObject, isPlainObject, formatModelShortName, assertProfileId, cwdNotFoundError, assertDirectoryOnEnv, resolveConversationTiming }[key])
   }
 
+  const projected = browserEntry.pickDefinedFields(
+    { count: 0, flag: false, value: null, missing: undefined, extra: 1, ['__proto__']: 'data' },
+    'count', 'flag', 'value', 'missing', '__proto__',
+  )
+  assert.deepEqual(projected, { count: 0, flag: false, value: null, ['__proto__']: 'data' })
+
   const nullProto = Object.assign(Object.create(null) as Record<string, unknown>, { code: 'x' })
   const throwingToString = { toString(): string { throw new Error('toString failed') } }
   for (const [val, expected] of [

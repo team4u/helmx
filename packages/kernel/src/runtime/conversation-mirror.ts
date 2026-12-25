@@ -3,6 +3,7 @@
  * so `stopObserving` reclaims all state in a single `Map.delete`.
  */
 import {
+  pickDefinedFields,
   MAX_CONTEXT_REFERENCES_PER_INPUT, isPlainObject,
   type ContextReference, type ConversationInput, type ConversationInputChannel,
   type ConversationLive, type InputOrigin, type QueuedConversationInput, type WhenBusy,
@@ -125,9 +126,7 @@ export function normalizeContextReferences(raw: unknown): ContextReference[] | u
     seen.add(key)
     out.push({
       provider: ref.provider, id: ref.id, label: ref.label,
-      ...(ref.hint !== undefined ? { hint: ref.hint } : {}),
-      ...(ref.icon !== undefined ? { icon: ref.icon } : {}),
-      ...(ref.target !== undefined ? { target: ref.target } : {}),
+      ...pickDefinedFields(ref, 'hint', 'icon', 'target'),
     })
   }
   return out.length > 0 ? out : undefined

@@ -3,6 +3,7 @@
  */
 import { randomUUID } from 'node:crypto'
 import {
+  pickDefinedFields,
   HelmxError, MODEL_THINKING_LEVELS, isPlainObject, s,
   type AskCreateSpec, type JsonSchema, type AskResult, type ConversationSummary,
   type HelmxPluginContext, type Infer, type PluginToolResultEnvelope, type Profile,
@@ -40,11 +41,7 @@ const proposeMeta = (draft: PlanDraftSummary, outcome: PlanProposeOutcome, extra
   if (!extra) return base
   return {
     ...base,
-    ...(extra.artifactId !== undefined ? { artifactId: extra.artifactId } : {}),
-    ...(extra.artifactName !== undefined ? { artifactName: extra.artifactName } : {}),
-    ...(extra.executionModel !== undefined ? { executionModel: extra.executionModel } : {}),
-    ...(extra.executionProfileId !== undefined ? { executionProfileId: extra.executionProfileId } : {}),
-    ...(extra.handoffConversationId !== undefined ? { handoffConversationId: extra.handoffConversationId } : {}),
+    ...pickDefinedFields(extra, 'artifactId', 'artifactName', 'executionModel', 'executionProfileId', 'handoffConversationId'),
   }
 }
 

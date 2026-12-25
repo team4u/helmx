@@ -1,4 +1,5 @@
 /** Declarative Core Operation Contract driving Hub HTTP API + `core:*` Actions + Static Core CLI (server/CLI-only). */
+import { pickDefinedFields } from '../json-safe.js'
 import type { TSchema } from 'typebox'
 import type { ConversationScope } from '../conversation.js'
 import { FORWARD_ID_PATTERN } from '../core-input-rules.js'
@@ -117,10 +118,7 @@ export function extendCoreObjectSchema(
     properties: { ...extraProperties, ...baseProps },
     ...(required.length > 0 ? { required } : {}),
     additionalProperties: false,
-    ...(schema.oneOf !== undefined ? { oneOf: schema.oneOf } : {}),
-    ...(schema.anyOf !== undefined ? { anyOf: schema.anyOf } : {}),
-    ...(schema.allOf !== undefined ? { allOf: schema.allOf } : {}),
-    ...(schema.not !== undefined ? { not: schema.not } : {}),
+    ...pickDefinedFields(schema, 'oneOf', 'anyOf', 'allOf', 'not'),
   }
 }
 

@@ -6,7 +6,7 @@
  */
 import { resolvePublicPresets } from './public-presets.js'
 import { randomBytes, randomUUID } from 'node:crypto'
-import { HelmxError, normalizeTargetPath, type PluginInUseItem } from '@helmx/protocol'
+import { pickDefinedFields, HelmxError, normalizeTargetPath, type PluginInUseItem } from '@helmx/protocol'
 import { createKeyedQueue, errorMessageOf } from '../shared-helpers.js'
 import {
   ACTIVE_INTERACTION_BUSY_WINDOW_MS,
@@ -200,13 +200,7 @@ type RemoteKillStatus = 'killed' | 'absent' | 'unconfirmed'
 function toWindowsCapabilities(r: WindowsProbeResult): NodeTmuxCapabilities {
   return {
     platform: 'win32', supported: r.errorCode !== 'terminal_platform_unsupported', backend: 'psmux', status: r.status, available: r.available,
-    ...(r.version !== undefined ? { version: r.version } : {}),
-    ...(r.arch !== undefined ? { arch: r.arch } : {}),
-    ...(r.buildCommit !== undefined ? { buildCommit: r.buildCommit } : {}),
-    ...(r.buildDate !== undefined ? { buildDate: r.buildDate } : {}),
-    ...(r.defaultShell !== undefined ? { defaultShell: r.defaultShell } : {}),
-    ...(r.managedBinDir !== undefined ? { managedBinDir: r.managedBinDir } : {}),
-    ...(r.installHint !== undefined ? { installHint: r.installHint } : {}),
+    ...pickDefinedFields(r, 'version', 'arch', 'buildCommit', 'buildDate', 'defaultShell', 'managedBinDir', 'installHint'),
     supportsControlMode: r.available, supportsExtendedKeys: false, supportsAllowPassthrough: false,
     supportsSubscription: false, supportsPauseAfter: false, supportsSendKeysHexUtf8: r.available,
     installedBinaries: r.installedBinaries, probedAt: r.probedAt,

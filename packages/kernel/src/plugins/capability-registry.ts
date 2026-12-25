@@ -1,4 +1,5 @@
 import {
+  pickDefinedFields,
   HelmxError,
   isJsonObject,
   matchesConversationScope,
@@ -104,9 +105,7 @@ const EMPTY_ROUTE_CONTEXT: PluginRouteContext = Object.freeze({ params: Object.f
 function toolDescriptor(pluginId: string, { spec }: ToolEntry): CapabilityDescriptor {
   return {
     name: spec.name, description: spec.description, inputSchema: spec.inputSchema,
-    ...(spec.structuredOutputSchema !== undefined ? { structuredOutputSchema: spec.structuredOutputSchema } : {}),
-    ...(spec.presentationMetaSchema !== undefined ? { presentationMetaSchema: spec.presentationMetaSchema } : {}),
-    ...(spec.replay !== undefined ? { replay: spec.replay } : {}),
+    ...pickDefinedFields(spec, 'structuredOutputSchema', 'presentationMetaSchema', 'replay'),
     ...(spec.scope !== undefined ? { scope: cloneScope(spec.scope) } : {}),
     ...(spec.promptSnippet !== undefined ? { promptSnippet: spec.promptSnippet } : {}),
     ...(spec.promptGuidelines !== undefined ? { promptGuidelines: [...spec.promptGuidelines] } : {}),

@@ -2,6 +2,7 @@
  * Unified preview blob/resource loaders, file-preview text/outline hooks,
  * workspace prefetch/opener, and artifact/workspace preview controllers.
  */
+import { pickDefinedFields } from '@helmx/protocol/browser'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject, type SyntheticEvent } from 'react'
 import type { PublicArtifactMetadata } from '@helmx/protocol/browser'
 import {
@@ -424,11 +425,7 @@ export async function openWorkspaceFileVerified(
     primeWorkspaceFilePrefetch(deps.openFilePreview, workspaceFileRequestKey({ ...req, path: canonicalPath }), result)
     deps.openFilePreview({
       conversationId: req.conversationId, path: canonicalPath,
-      ...(req.startLine !== undefined ? { startLine: req.startLine } : {}),
-      ...(req.endLine !== undefined ? { endLine: req.endLine } : {}),
-      ...(req.mode !== undefined ? { mode: req.mode } : {}),
-      ...(req.source !== undefined ? { source: req.source } : {}),
-      ...(req.onPromote !== undefined ? { onPromote: req.onPromote } : {}),
+      ...pickDefinedFields(req, 'startLine', 'endLine', 'mode', 'source', 'onPromote'),
     })
     return { ok: true, path: canonicalPath }
   } catch (error: unknown) {

@@ -3,6 +3,7 @@
  * `Helmx Hub: <url>` readiness gating, detached release spawning, verified control-channel shutdown,
  * and atomic commit -> start -> rollback -> blocked transaction.
  */
+import { pickDefinedFields } from '@helmx/protocol'
 import { spawn, type ChildProcess } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import fsp from 'node:fs/promises';
@@ -172,9 +173,7 @@ export function persistableLaunchConfig(config: EffectiveLaunchConfig): LaunchCo
   return {
     port: config.port,
     host: config.host,
-    ...(config.dataDir !== undefined ? { dataDir: config.dataDir } : {}),
-    ...(config.model !== undefined ? { model: config.model } : {}),
-    ...(config.webDistDir !== undefined ? { webDistDir: config.webDistDir } : {}),
+    ...pickDefinedFields(config, 'dataDir', 'model', 'webDistDir'),
   };
 }
 

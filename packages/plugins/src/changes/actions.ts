@@ -2,7 +2,7 @@
  * `builtin:changes` actions (`inspect_workspace` / `inspect_workspace_file`).
  * Resolves `(nodeId, cwd)` strictly from conversation or registered terminal; never runs full-repo `git diff`.
  */
-import { HelmxError, s, type HelmxPluginContext, type Infer, type PluginActionContext } from '@helmx/protocol'
+import { pickDefinedFields, HelmxError, s, type HelmxPluginContext, type Infer, type PluginActionContext } from '@helmx/protocol'
 import {
   TERMINAL_WORKSPACE_RESOLVER_CAPABILITY_ID,
   type GitDiffFileResult,
@@ -137,10 +137,7 @@ export function registerChangesActions(ctx: HelmxPluginContext): void {
       return {
         isGitRepo: true, nodeId, cwd: ctx.host.redact(cwd), repoRoot: ctx.host.redact(repoProbe.repoRoot),
         currentBranch: res.currentBranch,
-        ...(res.currentHead !== undefined ? { currentHead: res.currentHead } : {}),
-        ...(res.upstream !== undefined ? { upstream: res.upstream } : {}),
-        ...(res.commitsAheadOfUpstream !== undefined ? { commitsAheadOfUpstream: res.commitsAheadOfUpstream } : {}),
-        ...(res.commitsBehindUpstream !== undefined ? { commitsBehindUpstream: res.commitsBehindUpstream } : {}),
+        ...pickDefinedFields(res, 'currentHead', 'upstream', 'commitsAheadOfUpstream', 'commitsBehindUpstream'),
         scope, diffBase: res.diffBase as (typeof WORKSPACE_DIFF_BASES)[number],
         ...(res.selectedCommit !== undefined ? { selectedCommit: res.selectedCommit } : {}),
         ...(res.baseCommit !== undefined ? { baseCommit: res.baseCommit } : {}),

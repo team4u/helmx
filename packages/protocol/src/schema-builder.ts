@@ -10,6 +10,7 @@
  *   zero non-standard properties or symbols.
  */
 import { NODE_ID_PATTERN } from './agent-exec.js'
+import { pickDefinedFields } from './json-safe.js'
 import type { JsonSchema, PluginConfigMetadata } from './plugin-contract-types.js'
 
 declare const SCHEMA_TYPE: unique symbol
@@ -202,19 +203,9 @@ export const s = {
       if (optionalRegistry.has(propSchema)) requiredSet.delete(key)
       else requiredSet.add(key)
     }
-    const mergedOpts: ObjectSchemaOptions = {
-      ...(base['additionalProperties'] !== undefined
-        ? { additionalProperties: base['additionalProperties'] as boolean | JsonSchema }
-        : {}),
-      ...(base['oneOf'] !== undefined ? { oneOf: base['oneOf'] as readonly JsonSchema[] } : {}),
-      ...(base['anyOf'] !== undefined ? { anyOf: base['anyOf'] as readonly JsonSchema[] } : {}),
-      ...(base['allOf'] !== undefined ? { allOf: base['allOf'] as readonly JsonSchema[] } : {}),
-      ...(base['not'] !== undefined ? { not: base['not'] as JsonSchema } : {}),
-      ...(base['if'] !== undefined ? { if: base['if'] as JsonSchema } : {}),
-      // eslint-disable-next-line unicorn/no-thenable -- JSON Schema keyword with an object value.
-      ...(base['then'] !== undefined ? { then: base['then'] as JsonSchema } : {}),
-      ...(base['else'] !== undefined ? { else: base['else'] as JsonSchema } : {}),
-      ...(opts ?? {}),
+    const mergedOpts = {
+      ...pickDefinedFields(base, 'additionalProperties', 'oneOf', 'anyOf', 'allOf', 'not', 'if', 'then', 'else') as ObjectSchemaOptions,
+      ...opts,
     }
     return asSchema<Expand<Omit<Infer<B>, keyof E> & ObjectInfer<E>>>(
       buildObjectSchema(mergedProps, [...requiredSet], mergedOpts),

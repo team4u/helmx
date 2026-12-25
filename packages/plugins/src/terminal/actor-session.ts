@@ -5,7 +5,7 @@
  * and event-driven screen/process-tree inspection.
  */
 import { randomUUID } from 'node:crypto'
-import { HelmxError } from '@helmx/protocol'
+import { pickDefinedFields, HelmxError } from '@helmx/protocol'
 import { errorMessageOf } from '../shared-helpers.js'
 import {
   BG_PROCESS_PROBE_TIMEOUT_MS,
@@ -320,13 +320,9 @@ export class TerminalActor {
     return {
       id: this.#session.id, processState: s.processState, agentSignal: s.agentSignal,
       unreadAttention: s.unreadAttention, attachedClients: this.#clients.size,
-      ...(s.foregroundCommand !== undefined ? { foregroundCommand: s.foregroundCommand } : {}),
-      ...(s.activeProcess !== undefined ? { activeProcess: s.activeProcess } : {}),
-      ...(s.paneTitle !== undefined ? { paneTitle: s.paneTitle } : {}),
+      ...pickDefinedFields(s, 'foregroundCommand', 'activeProcess', 'paneTitle'),
       cols: this.#cols, rows: this.#rows,
-      ...(s.exitCode !== undefined ? { exitCode: s.exitCode } : {}),
-      ...(s.lastActivityAt !== undefined ? { lastActivityAt: s.lastActivityAt } : {}),
-      ...(s.errorMessage !== undefined ? { errorMessage: s.errorMessage } : {}),
+      ...pickDefinedFields(s, 'exitCode', 'lastActivityAt', 'errorMessage'),
     }
   }
 

@@ -7,6 +7,7 @@ import type { Duplex } from 'node:stream'
 import type { WebSocket as WsSocket } from 'ws'
 import type { BirpcReturn } from 'birpc'
 import {
+  pickDefinedFields,
   HelmxError,
   type EnvExecOutputEvent,
   type EnvWatchEvent,
@@ -149,10 +150,7 @@ export function projectNodeMetadata(conn: NodeConnection): NodeMetadata {
     nodeId: conn.nodeId,
     hostname: conn.hostname,
     platform: conn.platform,
-    ...(conn.version !== undefined ? { version: conn.version } : {}),
-    ...(conn.installMode !== undefined ? { installMode: conn.installMode } : {}),
-    ...(conn.upgradeAttemptId !== undefined ? { upgradeAttemptId: conn.upgradeAttemptId } : {}),
-    ...(conn.hubUrl !== undefined ? { hubUrl: conn.hubUrl } : {}),
+    ...pickDefinedFields(conn, 'version', 'installMode', 'upgradeAttemptId', 'hubUrl'),
     connectedAt: conn.connectedAt,
     lastSeenAt: conn.lastSeenAt,
     ...(conn.health !== undefined ? { health: structuredClone(conn.health) } : {}),
@@ -339,9 +337,7 @@ export class NodeRegistry {
       ...(capabilities !== undefined ? {
         capabilities: {
           upgrades: capabilities.upgrades,
-          ...(capabilities.pipeProcess !== undefined ? { pipeProcess: capabilities.pipeProcess } : {}),
-          ...(capabilities.envWatch !== undefined ? { envWatch: capabilities.envWatch } : {}),
-          ...(capabilities.envScanTree !== undefined ? { envScanTree: capabilities.envScanTree } : {}),
+          ...pickDefinedFields(capabilities, 'pipeProcess', 'envWatch', 'envScanTree'),
         },
       } : {}),
     }

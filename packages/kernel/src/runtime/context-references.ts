@@ -1,4 +1,5 @@
 import {
+  pickDefinedFields,
   CONTEXT_REF_MAX_SINGLE_BYTES,
   CONTEXT_REF_MAX_TOTAL_BYTES,
   CORE_CONVERSATION_REF_PROVIDER,
@@ -52,9 +53,7 @@ export function dedupeContextReferences(references: ReadonlyArray<ContextReferen
     seen.add(key)
     out.push({
       provider: r.provider, id: r.id, label: r.label,
-      ...(r.hint !== undefined ? { hint: r.hint } : {}),
-      ...(r.icon !== undefined ? { icon: r.icon } : {}),
-      ...(r.target !== undefined ? { target: r.target } : {}),
+      ...pickDefinedFields(r, 'hint', 'icon', 'target'),
     })
   }
   return out

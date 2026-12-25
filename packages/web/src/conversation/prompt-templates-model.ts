@@ -1,5 +1,5 @@
 /** Pure prompt-template composition and filtering helpers. */
-import { PROFILE_STARTERS_EMPTY_PIN_LIMIT, formatModelDisplay, type ModelDisplayResolver, type ProfileStarterPrompt, type PromptModelScope, type PromptTemplate } from '@helmx/protocol/browser'
+import { pickDefinedFields, PROFILE_STARTERS_EMPTY_PIN_LIMIT, formatModelDisplay, type ModelDisplayResolver, type ProfileStarterPrompt, type PromptModelScope, type PromptTemplate } from '@helmx/protocol/browser'
 
 export interface PromptTemplateModelPreset { model?: string; thinkingLevel?: string; modelScope?: PromptModelScope }
 export interface ApplyStarterOptions { readonly onlyIfEmpty?: boolean; readonly autoSend?: boolean }
@@ -24,9 +24,7 @@ export const selectEmptyPinnedStarters = (starters: ReadonlyArray<ProfileStarter
 const pickTemplateFields = (s: Pick<ProfileStarterPrompt, 'label' | 'prompt' | 'autoSend' | 'model' | 'thinkingLevel' | 'modelScope'>) => ({
   label: s.label, prompt: s.prompt,
   ...(s.autoSend === true ? { autoSend: true } : {}),
-  ...(s.model !== undefined ? { model: s.model } : {}),
-  ...(s.thinkingLevel !== undefined ? { thinkingLevel: s.thinkingLevel } : {}),
-  ...(s.modelScope !== undefined ? { modelScope: s.modelScope } : {}),
+  ...pickDefinedFields(s, 'model', 'thinkingLevel', 'modelScope'),
 })
 
 export function mergePromptTemplates(

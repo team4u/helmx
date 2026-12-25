@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import {
+  pickDefinedFields,
   HelmxError,
   stripBuiltinNamespace,
   type ActionManifest,
@@ -131,16 +132,12 @@ export class ActionRegistry extends PluginEntryRegistry<ActionEntry> {
       inputSchema: spec.inputSchema, outputSchema: spec.outputSchema,
       visibility, cli: spec.cli !== undefined ? jsonClone(spec.cli) : undefined,
       exposeAsTool: tool.enabled, toolAlias: toolName,
-      ...(tool.toolDescription !== undefined ? { toolDescription: tool.toolDescription } : {}),
-      ...(tool.toolReplay !== undefined ? { toolReplay: tool.toolReplay } : {}),
-      ...(tool.formatOutput !== undefined ? { formatOutput: tool.formatOutput } : {}),
+      ...pickDefinedFields(tool, 'toolDescription', 'toolReplay', 'formatOutput'),
       ...(spec.presentationMetaSchema !== undefined ? { presentationMetaSchema: spec.presentationMetaSchema } : {}),
       ...(spec.projectPresentationMeta !== undefined
         ? { projectPresentationMeta: spec.projectPresentationMeta as (input: never, output: never) => Record<string, unknown> | undefined }
         : {}),
-      ...(spec.exposeToPrompt !== undefined ? { exposeToPrompt: spec.exposeToPrompt } : {}),
-      ...(spec.idempotent !== undefined ? { idempotent: spec.idempotent } : {}),
-      ...(spec.readOnly !== undefined ? { readOnly: spec.readOnly } : {}),
+      ...pickDefinedFields(spec, 'exposeToPrompt', 'idempotent', 'readOnly'),
       ...(prompt.promptSnippet !== undefined ? { promptSnippet: prompt.promptSnippet } : {}),
       ...(prompt.promptGuidelines !== undefined ? { promptGuidelines: prompt.promptGuidelines } : {}),
       ...(spec.scope !== undefined ? { scope: spec.scope } : {}),
@@ -174,9 +171,7 @@ export class ActionRegistry extends PluginEntryRegistry<ActionEntry> {
           ...(e.presentationMetaSchema !== undefined ? { presentationMetaSchema: e.presentationMetaSchema } : {}),
           ...(e.exposeToPrompt !== undefined ? { exposeToPrompt: e.exposeToPrompt } : {}),
           ...(e.scope !== undefined ? { scope: cloneScope(e.scope) } : {}),
-          ...(e.idempotent !== undefined ? { idempotent: e.idempotent } : {}),
-          ...(e.readOnly !== undefined ? { readOnly: e.readOnly } : {}),
-          ...(e.promptSnippet !== undefined ? { promptSnippet: e.promptSnippet } : {}),
+          ...pickDefinedFields(e, 'idempotent', 'readOnly', 'promptSnippet'),
           ...(e.promptGuidelines !== undefined ? { promptGuidelines: [...e.promptGuidelines] } : {}),
         };
         if (e.cli) m.cli = e.cli;
