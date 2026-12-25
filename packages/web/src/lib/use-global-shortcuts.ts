@@ -259,7 +259,7 @@ export function useGlobalShortcuts(store: HelmxExternalStore): void {
         }
         if (scope) return
         const target = resolveNewTopicTarget({ conversations: store.getConversations(), profiles, plugins, sidebarItems: store.getGroupedUi().sidebarItems, locale: store.getLocale() }, getLastCreatedProfileId(store.uiState))
-        openNewTopic({ target, panel, openTarget: store.actions.openTarget, t: createWebTranslator(store.getLocale()), pushNotice: store.actions.pushNotice, getWorkspaceTabs: () => store.getWorkspaceTabs(), getRightStage: () => store.getRightStage() })
+        openNewTopic({ target, panel, openTarget: store.actions.openTarget, t: createWebTranslator(store.getLocale()), pushNotice: store.actions.pushNotice, store })
         return
       }
 

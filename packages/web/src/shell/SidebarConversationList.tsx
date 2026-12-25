@@ -911,7 +911,7 @@ export function SidebarConversationList({ store, background, viewedConversationI
   const openStandby = useCallback((profileId: string, opts?: { flush?: boolean }) => {
     openNewTopic({
       target: scopedAgentTarget(profileId, scope), panel: 'primary', openTarget, t, pushNotice,
-      getWorkspaceTabs: externalStore?.getWorkspaceTabs, getRightStage: externalStore?.getRightStage,
+      store: externalStore,
     }, { ...opts, onNavigate })
   }, [openTarget, onNavigate, scope, t, pushNotice, externalStore])
   const openConversation = useCallback((conversationId: number, opts?: { pinned?: boolean }) => {

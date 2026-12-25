@@ -816,7 +816,7 @@ describe('<WorkspaceTabBar /> & App Stage Integration', () => {
       const openConv = async (id: number) => { await actDo(() => store.actions.openTarget(convT(id))) }
       // [+] never lends a conversation's environment, so a standby on another environment is always opened
       // explicitly (plugin `ctx.ui.openStandby`, a `?cwd=` deep link, or the recovery notice below).
-      const openEnv = (cwd: string) => actDo(() => openNewTopic({ target: agentT('coder', env(cwd)), panel: 'primary', openTarget: store.actions.openTarget, t: en, pushNotice: store.actions.pushNotice, getWorkspaceTabs: () => store.getWorkspaceTabs(), getRightStage: () => store.getRightStage() }))
+      const openEnv = (cwd: string) => actDo(() => openNewTopic({ target: agentT('coder', env(cwd)), panel: 'primary', openTarget: store.actions.openTarget, t: en, pushNotice: store.actions.pushNotice, store }))
 
       // /srv/review-1: opened explicitly, receives draft A.
       await openEnv('/srv/review-1')
@@ -881,7 +881,7 @@ describe('<WorkspaceTabBar /> & App Stage Integration', () => {
       await actDo(() => { store.actions.openTarget(agentT('coder', env('/srv/review-2')), { split: true }) })
       updateStandbyDraft(standbyDraftKey({ panel: 'split', profileId: 'coder', ...env('/srv/review-2') }), { text: 'split draft' })
       previous = lastNotice()
-      await actDo(() => openNewTopic({ target: agentT('coder', env('/srv/review-3')), panel: 'split', openTarget: store.actions.openTarget, t: en, pushNotice: store.actions.pushNotice, getWorkspaceTabs: () => store.getWorkspaceTabs(), getRightStage: () => store.getRightStage() }))
+      await actDo(() => openNewTopic({ target: agentT('coder', env('/srv/review-3')), panel: 'split', openTarget: store.actions.openTarget, t: en, pushNotice: store.actions.pushNotice, store }))
       notice = lastNotice()!
       assert.deepEqual([notice.id !== previous?.id, notice.body], [true, bodyFor('/srv/review-2')])
       assert.ok(store.getRightStage().tabs.some((f) => f.kind === 'agent' && f.cwd === '/srv/review-3'))

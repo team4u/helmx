@@ -169,7 +169,7 @@ export function ConversationPane({ conversationId, isSplit, onOpenPaneWorkbench,
     openNewTopic({
       target: conversationNewTopicTarget({ id: rootId, profileId: conversation.profileId }, providers, externalStore.getPluginDoc),
       panel: isSplit ? 'split' : 'primary', openTarget, t, pushNotice,
-      uiState: externalStore.uiState, getWorkspaceTabs: externalStore.getWorkspaceTabs, getRightStage: externalStore.getRightStage,
+      store: externalStore,
     })
   })
 

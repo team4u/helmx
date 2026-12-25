@@ -147,7 +147,7 @@ export function createPluginClientHostPort(store: HelmxExternalStore): PluginCli
       openNewTopic({
         target, panel: split ? 'split' : 'primary', openTarget: store.actions.openTarget,
         t, pushNotice: store.actions.pushNotice,
-        uiState: store.uiState, getWorkspaceTabs: store.getWorkspaceTabs, getRightStage: store.getRightStage,
+        store,
       }, {
         flush: false, caret: 'end',
         prefill: (coordinate) => {

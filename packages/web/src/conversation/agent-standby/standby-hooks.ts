@@ -433,8 +433,7 @@ export function useStandbyProfileNavigation(input: {
       if (draft.envCustomized && !draft.sending && draft.conversationId === undefined) resetEnvStandbyDraft(key, key)
     }
     openNewTopic({
-      target: next, panel, openTarget, t, pushNotice, uiState: store?.uiState,
-      getWorkspaceTabs: () => store?.getWorkspaceTabs(), getRightStage: () => store?.getRightStage(),
+      target: next, panel, openTarget, t, pushNotice, store,
     })
   }
 
