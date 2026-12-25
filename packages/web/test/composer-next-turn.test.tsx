@@ -32,6 +32,26 @@ const TEST_TIERS: ModelTierCatalogEntry[] = [
 const makeConv = (id: number, patch: Partial<ConversationSummary> = {}): ConversationSummary =>
   makeConversation(id, { title: `会话 ${id}`, cwd: '/tmp', model: 'faux/glm-4.6', thinkingLevel: 'low', createdAt: 0, updatedAt: 0, ...patch })
 
+const draftAddress = (id: number) => ({ owner: 'host', key: 'composer-draft', scopeKey: `conv:${id}` })
+const render = (conversation: ConversationSummary, prefill: React.ComponentProps<typeof Composer>['prefill'] = null) => e(Composer, { conversation, prefill })
+function controls({ host, rerender }: MountedDomRoot, store: ReturnType<typeof makeTestStore>, id: number) {
+  const ta = () => findVisibleComposerEditor(host)!
+  return {
+    host, ta,
+    readSavedText: () => store.uiState.get(draftAddress(id), { text: '' }, { tier: 'session' }).text,
+    queueInput: () => act(() => store.updateLive(live => ({ ...live, conversationLives: {
+      [id]: { conversationId: id, updatedAt: 1, text: '', tools: [], queuedInputs: [
+        { id: 'queued', submissionId: 1, mode: 'followUp', origin: 'human', text: 'already queued', createdAt: 1 },
+      ] },
+    } }))),
+    rerender: (...args: Parameters<typeof render>) => rerender(render(...args)),
+    send: async (text: string, init?: KeyboardEventInit) => {
+      act(() => setComposerText(ta(), text))
+      await actKey(ta(), 'Enter', init)
+    },
+  }
+}
+
 async function withComposerApp(
   initialConv: ConversationSummary,
   run: (h: ReturnType<typeof controls>, api: ReturnType<typeof modelApi>) => Promise<void>,
@@ -43,29 +63,10 @@ async function withComposerApp(
     ...(extraTiers.length > 0 ? { modelDefaults: { modelTiers: extraTiers } } : {}),
     primaryTarget: { kind: 'conversation', conversationId: initialConv.id },
   })
-  const draftAddress = { owner: 'host', key: 'composer-draft', scopeKey: `conv:${initialConv.id}` }
-  if (savedText !== undefined) store.uiState.set(draftAddress, { text: savedText, references: [], updatedAt: 1 }, { tier: 'session' })
-  const render = (conversation: ConversationSummary, prefill: React.ComponentProps<typeof Composer>['prefill'] = null) => e(Composer, { conversation, prefill })
-  function controls({ host, rerender }: MountedDomRoot) {
-    const ta = () => findVisibleComposerEditor(host)!
-    return {
-      host, ta,
-      readSavedText: () => store.uiState.get(draftAddress, { text: '' }, { tier: 'session' }).text,
-      queueInput: () => act(() => store.updateLive(live => ({ ...live, conversationLives: {
-        [initialConv.id]: { conversationId: initialConv.id, updatedAt: 1, text: '', tools: [], queuedInputs: [
-          { id: 'queued', submissionId: 1, mode: 'followUp', origin: 'human', text: 'already queued', createdAt: 1 },
-        ] },
-      } }))),
-      rerender: (...args: Parameters<typeof render>) => rerender(render(...args)),
-      send: async (text: string, init?: KeyboardEventInit) => {
-        act(() => setComposerText(ta(), text))
-        await actKey(ta(), 'Enter', init)
-      },
-    }
-  }
+  if (savedText !== undefined) store.uiState.set(draftAddress(initialConv.id), { text: savedText, references: [], updatedAt: 1 }, { tier: 'session' })
   await withApiStubs(conversationsApi, api.stubs, () => withStoreRoot(store, render(initialConv), async mounted => {
     await waitForComposerEditor(mounted.host)
-    await run(controls(mounted), api)
+    await run(controls(mounted, store, initialConv.id), api)
   }))
 }
 
