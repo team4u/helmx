@@ -39,6 +39,7 @@ function setup(loading = false) {
     conversations, conversationDetails: Object.fromEntries(conversations.map(c => [c.id, { ...c, entries: [] }])),
     plugins: [makePlugin({ id: pluginId, clientHashes: { [module]: 'seeded' } })], pluginDocs: loading ? {} : { [`${pluginId}/directory`]: directory },
     uiContributions: [
+      { pluginId, surface: 'workbench.panel', spec: { id: 'projects', label: 'Project', client: { module: 'index.tsx', export: 'ProjectsPanel' } } },
       { pluginId, surface: 'plugin.slot', spec: { id: 'project-header', target: CONVERSATION_HEADER_SLOT, scope: { topLevelOnly: true }, client: { module, export: 'ProjectHeader' } } },
       { pluginId, surface: 'plugin.slot', spec: { id: 'project-picker', target: COMPOSER_TOOLBAR_SLOT, client: { module, export: 'ProjectComposer' } } },
     ],
@@ -62,7 +63,7 @@ async function openMenu(root: ParentNode) {
   await waitForCondition(() => !!menuItem('New topic (/new)'))
 }
 
-test('project breadcrumb opens the project home in its own pane and marks the main conversation', async () => {
+test('project breadcrumb follows a verified main conversation in its own pane and drops stale or archived targets', async () => {
   const { store, targets } = setup()
   await withStoreRoot(store, <><ConversationPane conversationId={1}/><ConversationPane conversationId={2} isSplit/></>, async ({ host }) => {
     const [primary, split] = host.querySelectorAll<HTMLElement>('.conversation-topbar')
@@ -73,11 +74,73 @@ test('project breadcrumb opens the project home in its own pane and marks the ma
     assert.equal(review.getAttribute('aria-label'), 'Alpha')
     assert.equal(split!.querySelector('.project-title-prefix')?.textContent, 'Alpha/')
     assert.equal(split!.querySelector('.pane-title-btn')?.textContent, 'Review')
-    await actClick(main)
+    await actClick(review)
+    const replace = (group: ProjectDirectory['groups'][number]) => act(async () => store.updateLive(s => ({ ...s,
+      pluginDocs: { [`${pluginId}/directory`]: { ...directory, groups: [group] } },
+    })))
+    await replace({ ...alpha, mainConversationId: 3 })
+    await actClick(review)
+    await replace({ ...alpha, mainConversationId: 4 })
+    await actClick(review)
+    await replace({ ...alpha, archived: true })
     await actClick(review)
     const target = 'screen:builtin:projects/projects?projectId=alpha'
-    assert.deepEqual(targets, [[target, undefined], [target, { split: true }]])
+    assert.deepEqual(targets, ['conversation:1', 'conversation:3', target, target].map(link => [link, { split: true }]))
   })
+})
+
+test('desktop main opens the project overview once, keeps primary focus and respects a collapsed or closed panel', async () => {
+  const viewport = mockMatchMedia(q => q.includes('min-width'), { innerWidth: 1320 })
+  try {
+    const { store } = setup()
+    await withStoreRoot(store, <ConversationPane conversationId={1}/>, async ({ host, rerender }) => {
+      const overview = () => mustQuery<HTMLButtonElement>(host, '.project-overview-trigger')
+      await waitForCondition(() => overview().getAttribute('aria-expanded') === 'true')
+      assert.equal(store.getNavSlice().focusedPanel, 'primary')
+      assert.equal(store.getNavSlice().rightStage.tabs.length, 1)
+      await actClick(overview())
+      assert.ok(!store.getNavSlice().rightOpen)
+      await rerender(<ConversationPane conversationId={2}/>)
+      await rerender(<ConversationPane conversationId={1}/>)
+      assert.ok(!store.getNavSlice().rightOpen)
+      await actClick(overview())
+      assert.equal(store.getNavSlice().rightStage.tabs.length, 1)
+      await act(async () => store.actions.closeRightStage())
+      await rerender(<ConversationPane conversationId={2}/>)
+      await rerender(<ConversationPane conversationId={1}/>)
+      assert.ok(!store.getNavSlice().rightOpen)
+    })
+  } finally { viewport.restore() }
+})
+
+test('project header counts waiting trees once and opens a single mobile sheet without starting a split', async () => {
+  const viewport = mockMatchMedia(q => q.includes('max-width'), { innerWidth: 375 })
+  try {
+    const { store, targets } = setup()
+    const project = { ...alpha, name: 'Alpha', createdAt: 1, updatedAt: 1, resources: [] }
+    stubStoreActions(store, { invokePluginAction: async (_, id) => {
+      if (id === 'current') return { project, membership: { projectId: 'alpha', joinedAt: 1 } }
+      if (id === 'activity') return { total: 0, items: [], unavailable: [] }
+      throw new Error(`Unexpected action ${id}`)
+    } })
+    store.updateLive(s => ({ ...s, conversations: [
+      ...conversations, makeConversation(5, { parentConversationId: 2, pendingAskCount: 1 }),
+      makeConversation(6, { parentConversationId: 2, status: 'blocked' }), makeConversation(7, { parentConversationId: 4, status: 'error' }),
+    ] }))
+    await withStoreRoot(store, <ConversationPane conversationId={1}/>, async ({ host }) => {
+      const overview = mustQuery<HTMLButtonElement>(host, '.project-overview-trigger')
+      assert.match(overview.getAttribute('aria-label')!, /1 need attention/)
+      assert.ok(!store.getNavSlice().rightOpen)
+      await actClick(overview)
+      const sheet = mustQuery<HTMLElement>(document.body, '.helmx-mobile-sheet')
+      assert.match(sheet.textContent!, /Alpha/)
+      assert.equal(document.querySelectorAll('[role="dialog"]').length, 1)
+      assert.ok(!store.getNavSlice().rightOpen)
+      await act(async () => store.updateLive(s => ({ ...s, pluginDocs: { [`${pluginId}/directory`]: { ...directory, byConversation: {} } } })))
+      assert.ok(!document.querySelector('.helmx-mobile-sheet') && !host.querySelector('.project-overview-trigger'))
+      assert.deepEqual(targets, [])
+    })
+  } finally { viewport.restore() }
 })
 
 test('more menu binds tracking and membership changes to its own conversation and confirms a move after menu dismissal', async () => {
@@ -167,7 +230,7 @@ test('loading, unassigned and disabled states keep the original title and clean 
       assert.deepEqual(calls, [['attach', { projectId: 'alpha', conversationId: 4 }, 4]])
       await setDirectory({ ...directory, byConversation: { ...directory.byConversation, 4: 'alpha' } })
       await actClick(prefix())
-      assert.deepEqual(targets, [['screen:builtin:projects/projects?projectId=alpha', undefined]])
+      assert.deepEqual(targets, [['conversation:1', undefined]])
       await openMenu(host)
       await actClick(menuItem('Move to another project'))
       assert.ok(buttonByText(mustQuery(document.body, '.helmx-mobile-sheet'), 'Beta'))
