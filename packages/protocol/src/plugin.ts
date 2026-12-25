@@ -444,7 +444,10 @@ export interface HelmxHostTriggerApi {
 
 export interface HelmxAgentReportOptions {
   requestId: string
-  whenBusy?: 'followUp' | 'steer'
+  whenBusy?: WhenBusy
+  whenPendingAsk?: 'reject'
+  /** Checked for new submissions only. An accepted requestId remains idempotent. */
+  expectedStateSeq?: number
   meta: { renderer: string; [key: string]: unknown }
 }
 

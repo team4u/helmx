@@ -165,6 +165,11 @@ describe('Core actions (core:*) parity, discovery, and security invariants', () 
     assert.equal(manifest.id, 'search')
     assert.deepEqual(manifest.cli?.command, ['search'])
     assert.ok((manifest.inputSchema.properties as Record<string, unknown>).maxPerConversation)
+    assert.ok((manifest.inputSchema.properties as Record<string, unknown>).conversationIds)
+    assert.doesNotThrow(() => validateOrThrow(manifest.outputSchema, { hits: [{ conversationId: 1, snippet: 'ok' }], hasMore: false }, 'invalid search page'))
+    for (const invalid of [{}, { hits: [{ conversationId: '1', snippet: 'bad' }], hasMore: false }, { hits: [], hasMore: false, extra: 1 }]) {
+      assert.throws(() => validateOrThrow(manifest.outputSchema, invalid, 'invalid search page'), HelmxError)
+    }
     assert.equal((await runActionTool(k, { describe: true, actionId: 'core:skills.read' }, 1)).isError, undefined)
 
     // The history hint is tool guidance. The action catalog still excludes core:* manifests.
@@ -230,6 +235,19 @@ describe('Core actions (core:*) parity, discovery, and security invariants', () 
     assert.equal(toolBody.hasMore, false)
     for (const hit of toolBody.hits) {
       assert.ok(typeof hit.entryId === 'number' && hit.entryId > 0 && typeof hit.profileId === 'string' && hit.ownedBy === 'human' && typeof hit.updatedAt === 'number')
+    }
+
+    const scope = { q: 'quantumtoken', conversationIds: [1, convA.id, convA.id], tag: 'alpha', limit: 1, offset: 1 }
+    const scoped = await runActionTool(k, { actionId: 'core:conversations.search', input: scope }, 1)
+    assert.equal(scoped.isError, undefined)
+    assert.deepEqual(JSON.parse(scoped.text), { hits: toolBody.hits.slice(1), hasMore: false })
+    const params = new URLSearchParams({ q: scope.q, conversationIds: JSON.stringify(scope.conversationIds), tag: 'alpha', limit: '1', offset: '1' })
+    assert.deepEqual(await apiOk(k, 'GET', `/api/search?${params}`), JSON.parse(scoped.text))
+    for (const conversationIds of [[], [1]]) {
+      assert.deepEqual(await postOk(k, 'conversations', 'search', { q: scope.q, conversationIds }), { hits: [], hasMore: false })
+    }
+    for (const invalid of [{ conversationIds: [], conversationId: convA.id }, { conversationIds: ['1'] }, { conversationIds: [0] }, { conversationIds: Array(1001).fill(1) }, { conversationIds: [], extra: true }]) {
+      await postErr(k, 'conversations', 'search', { q: scope.q, ...invalid }, 400, 'validation_error')
     }
 
     const sp1 = await postOk(k, 'conversations', 'search', { q: 'quantumtoken', conversationId: convA.id, maxPerConversation: 3, limit: 1, offset: 0 })
@@ -341,6 +359,10 @@ describe('Core actions (core:*) parity, discovery, and security invariants', () 
     }
 
     await postErr(k, 'conversations', 'send', { conversationId: helmxCaller.id, text: 'self wait', wait: true }, 409, 'self_wait_forbidden', helmxCaller.id)
+
+    const withRequestId = { text: 'internal only', requestId: 'client-supplied' }
+    await postErr(k, 'conversations', 'send', { conversationId: helmxTarget.id, ...withRequestId }, 400, 'validation_error')
+    await apiErr(k, 'POST', `/api/conversations/${helmxTarget.id}/input`, 400, 'validation_error', withRequestId)
 
     // 3. Honest origin: session context forces 'agent', direct HTTP uses 'human'
     const observedOrigins: string[] = []

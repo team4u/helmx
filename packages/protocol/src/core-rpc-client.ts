@@ -83,7 +83,7 @@ export function buildCoreHttpRequestTarget(
   const qs = new URLSearchParams()
   for (const [queryKey, field] of coreHttpQueryEntries(route.queryParams)) {
     const val = input[field]
-    if (val !== undefined) qs.set(queryKey, String(val))
+    if (val !== undefined) qs.set(queryKey, Array.isArray(val) ? JSON.stringify(val) : String(val))
     consumed.add(field)
   }
   const queryStr = qs.toString()

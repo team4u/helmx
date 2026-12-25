@@ -131,7 +131,7 @@ export const CORE_HTTP_ROUTES = {
   'auth.login': post('/api/auth/login', { bodyMode: 'required' }),
 
   'conversations.search': get('/api/search', {
-    queryParams: ['q', 'conversationId', 'limit', 'offset', 'maxPerConversation', 'profileId', 'ownedBy', 'topLevelOnly', 'tag', 'updatedAfter', 'updatedBefore'] as const,
+    queryParams: ['q', 'conversationId', 'conversationIds', 'limit', 'offset', 'maxPerConversation', 'profileId', 'ownedBy', 'topLevelOnly', 'tag', 'updatedAfter', 'updatedBefore'] as const,
   }),
   'conversations.list': get('/api/conversations', {
     queryParams: ['profileId', 'status', 'tag', 'ownedBy', 'parentConversationId', 'level', 'q', 'nodeId', 'cwd', 'sort', 'limit', 'cursor'] as const,

@@ -57,7 +57,7 @@ export function resolveConversationMutationAccess(
   return { expectedStateSeq, assertExpectedStateSeq }
 }
 
-const SEARCH_OPTION_KEYS = ['conversationId', 'profileId', 'ownedBy', 'topLevelOnly', 'tag', 'updatedAfter', 'updatedBefore', 'limit', 'offset', 'maxPerConversation'] as const
+const SEARCH_OPTION_KEYS = ['conversationId', 'conversationIds', 'profileId', 'ownedBy', 'topLevelOnly', 'tag', 'updatedAfter', 'updatedBefore', 'limit', 'offset', 'maxPerConversation'] as const
 
 export function normalizeConversationSearchInput(query: unknown, options?: SearchOptions): { query: string; options: SearchOptions | undefined } {
   if (typeof query !== 'string') throw new HelmxError('validation_error', 'search query must be a string', 400)

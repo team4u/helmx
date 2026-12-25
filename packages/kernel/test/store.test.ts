@@ -359,6 +359,11 @@ describe('HelmxStore durability layer (real SQLite)', () => {
     assert.deepEqual(idsOf((await f.store.search('pipeline')).hits), [1, 2, 3, 4, 99])
     assert.deepEqual(idsOf((await f.store.search('部署')).hits), [1, 2, 3, 4, 99])
     for (const q of ['pipeline', '部署', 'pipeline 部署']) {
+      assert.deepEqual(idsOf((await f.store.search(q, { conversationIds: [1, 2, 4], ownedBy: 'human' })).hits), [1, 4])
+      assert.deepEqual(idsOf((await f.store.search(q, {
+        conversationIds: [2, 3, 4, 99], profileId: 'ops', ownedBy: 'helmx', topLevelOnly: true, tag: 'prod', updatedAfter: 3000, updatedBefore: 3000,
+      })).hits), [3])
+      assert.deepEqual(idsOf((await f.store.search(q, { conversationIds: [1, 2, 4], tag: 'prod', updatedAfter: 2000 })).hits), [])
       assert.deepEqual(idsOf((await f.store.search(q, { profileId: 'ops' })).hits), [3, 4])
       assert.deepEqual(idsOf((await f.store.search(q, { topLevelOnly: true })).hits), [1, 3])
     }

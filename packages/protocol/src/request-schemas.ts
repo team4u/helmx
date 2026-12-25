@@ -15,7 +15,7 @@ import {
 } from './conversation.js'
 import { CONVERSATION_DTO_SCHEMAS } from './conversation-schemas.js'
 import { ENV_EXEC_MAX_TIMEOUT_MS, type EnvExecRequest, type NodeUpgradeInput } from './env-rpc.js'
-import { CONVERSATION_GREP_ROLES, CONVERSATION_GREP_TOOL_PHASES, type ConversationGrepOptions, type ConversationRuntimeModelRequest, type ConversationSearchOptions, type SkillSaveRequest } from './http.js'
+import { CONVERSATION_GREP_ROLES, CONVERSATION_GREP_TOOL_PHASES, MAX_SEARCH_CONVERSATION_IDS, type ConversationGrepOptions, type ConversationRuntimeModelRequest, type ConversationSearchOptions, type SkillSaveRequest } from './http.js'
 import { HELMX_LOCALES } from './locale.js'
 import { OMNIBOX_MAX_QUERY_LIMIT, OMNIBOX_MAX_SURFACE_PARAMS_LENGTH, OMNIBOX_SURFACE_KINDS, type OmniboxSearchQuery, type OmniboxSuggestQuery } from './search.js'
 import { SKILL_ID_PATTERN } from './skill-contract.js'
@@ -172,6 +172,10 @@ export const REQUEST_SCHEMAS = Object.freeze({
   conversationSearchQuery: TB.strictObj({
     q: TB.nonWhitespace,
     conversationId: TB.optPosInt,
+    conversationIds: TB.opt(TB.arr(TB.safePosInt, {
+      maxItems: MAX_SEARCH_CONVERSATION_IDS,
+      description: `JSON array of up to ${MAX_SEARCH_CONVERSATION_IDS} positive conversation IDs. Duplicates count once. [] matches nothing. Mutually exclusive with conversationId.`,
+    })),
     limit: TB.opt(Type.Integer({ minimum: 1, maximum: 100, description: 'Maximum hits on this page (default: 20)' })),
     offset: TB.opt(Type.Integer({ minimum: 0, maximum: 10_000 })),
     maxPerConversation: TB.opt(Type.Integer({ minimum: 1, maximum: 20, description: 'Per-conversation cap (default: 2 across conversations, uncapped with --conversation)' })),
@@ -181,7 +185,7 @@ export const REQUEST_SCHEMAS = Object.freeze({
     tag: TB.optNonEmpty,
     updatedAfter: TB.optNonNegInt,
     updatedBefore: TB.optNonNegInt,
-  }),
+  }, { not: { required: ['conversationId', 'conversationIds'] } }),
   omniboxSearchQuery: TB.strictObj({ q: TB.nonWhitespace, surface: TB.opt(OmniboxSurfaceKindSchema), ...OMNIBOX_CONTEXT_PROPS, contextOnly: TB.optBool }),
   omniboxSuggestQuery: TB.strictObj({ surface: OmniboxSurfaceKindSchema, ...OMNIBOX_CONTEXT_PROPS }),
   conversationListQuery: TB.strictObj({

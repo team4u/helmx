@@ -212,6 +212,8 @@ test('search, models list/providers/refresh/test/filter, plugins, status, and st
     'GET /api/search?q=hello+world': () => ({ body: { hits: [{ conversationId: 1, entryId: 2, title: 'Greeting', snippet: 'hello world snippet', highlights: [{ start: 0, end: 5 }, { start: 6, end: 11 }] }], hasMore: false } }),
     'GET /api/search?q=hello+world&limit=10&profileId=worker&ownedBy=helmx&topLevelOnly=true': () => ({ body: { hits: [{ conversationId: 2, entryId: 5, title: 'Worker', snippet: 'hello world worker', highlights: [{ start: 0, end: 11 }] }], hasMore: false } }),
     'GET /api/search?q=hello+world&limit=10&maxPerConversation=3&profileId=worker&ownedBy=helmx&topLevelOnly=true': () => ({ body: { hits: [{ conversationId: 2, entryId: 5, title: 'Worker', snippet: 'hello world worker', highlights: [{ start: 0, end: 11 }] }], hasMore: false } }),
+    'GET /api/search?q=hello&conversationIds=%5B1%2C2%2C1%5D&limit=5': () => ({ body: { hits: [], hasMore: false } }),
+    'GET /api/search?q=hello&conversationIds=%5B%5D': () => ({ body: { hits: [], hasMore: false } }),
     'GET /api/search?q=hello&limit=5&ownedBy=human': () => ({ body: { hits: [], hasMore: false } }),
     'GET /api/search?q=hello&maxPerConversation=20': () => ({ body: { hits: [], hasMore: false } }),
     'GET /api/search?q=q&limit=25': () => ({ body: { hits: [], hasMore: false } }),
@@ -247,6 +249,8 @@ test('search, models list/providers/refresh/test/filter, plugins, status, and st
     [['search', 'hello', 'world', '--profile', 'worker', '--owned-by', 'helmx', '--top-level', '--limit', '10'], '/api/search?q=hello+world&limit=10&profileId=worker&ownedBy=helmx&topLevelOnly=true'],
     [['search', 'hello', '--owned-by', 'human', '--limit', '5'], '/api/search?q=hello&limit=5&ownedBy=human'],
     [['search', 'hello', 'world', '--profile', 'worker', '--owned-by', 'helmx', '--top-level', '--limit', '10', '--max-per-conversation', '3'], '/api/search?q=hello+world&limit=10&maxPerConversation=3&profileId=worker&ownedBy=helmx&topLevelOnly=true'],
+    [['search', 'hello', '--conversation-ids', '[1, 2, 1]', '--limit', '5'], '/api/search?q=hello&conversationIds=%5B1%2C2%2C1%5D&limit=5'],
+    [['search', 'hello', '--conversation-ids', '[]'], '/api/search?q=hello&conversationIds=%5B%5D'],
     [['search', 'hello', '--max-per-conversation=20'], '/api/search?q=hello&maxPerConversation=20'],
   ] as const) {
     await json(argv)
@@ -261,6 +265,9 @@ test('search, models list/providers/refresh/test/filter, plugins, status, and st
     ['search', 'hello', '--max-per-conversation', '0', '--json'], ['search', 'hello', '--max-per-conversation', '-1', '--json'],
     ['search', 'hello', '--max-per-conversation', '21', '--json'], ['search', 'hello', '--max-per-conversation', '1.5', '--json'],
     ['search', 'hello', '--max-per-conversation', 'abc', '--json'], ['search', 'hello', '--max-per-conversation=', '--json'],
+    ['search', 'hello', '--conversation-ids', '[1]', '--conversation', '2'],
+    ['search', 'hello', '--conversation-ids', '1,2'], ['search', 'hello', '--conversation-ids', '[0]'],
+    ['search', 'hello', '--conversation-ids', '["1"]'], ['search', 'hello', '--conversation-ids', JSON.stringify(Array(1001).fill(1))],
     ['search', 'hello', '--updated-after', '200', '--updated-before', '100', '--json'],
   ]) assert.equal((await run(argv)).code, 1, argv.join(' '))
   await fail(['search', '   '], 'missing_query')

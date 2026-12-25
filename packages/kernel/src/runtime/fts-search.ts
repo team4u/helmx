@@ -1,4 +1,4 @@
-import { HelmxError, splitSearchTerms, type ConversationOwnership, type ConversationSearchOptions, type SearchHighlightRange } from '@helmx/protocol'
+import { HelmxError, MAX_SEARCH_CONVERSATION_IDS, splitSearchTerms, type ConversationSearchOptions, type SearchHighlightRange } from '@helmx/protocol'
 
 export const DEFAULT_SEARCH_LIMIT = 20
 export const MAX_SEARCH_TERMS = 32
@@ -12,18 +12,7 @@ const SNIPPET_LEAD_CHARS = 36
 const WORD_SNAP_MAX = 16
 const MAX_ANCHOR_HITS_PER_TERM = 16
 
-export interface SearchOptions extends ConversationSearchOptions {
-  limit?: number
-  offset?: number
-  maxPerConversation?: number
-  conversationId?: number
-  profileId?: string
-  ownedBy?: ConversationOwnership
-  topLevelOnly?: boolean
-  tag?: string
-  updatedAfter?: number
-  updatedBefore?: number
-}
+export type SearchOptions = ConversationSearchOptions
 
 export interface ParsedSearchQuery { terms: string[]; trigramTerms: string[]; shortTerms: string[] }
 export interface FtsSqlQuery { sql: string; params: Array<string | number>; limit: number }
@@ -38,6 +27,16 @@ export function validateSearchOptions(options?: SearchOptions): SearchOptions | 
   }
   const fail = (msg: string, details: Record<string, unknown>): never => { throw new HelmxError('validation_error', msg, 400, details) }
   if (options.conversationId !== undefined && !isIntInRange(options.conversationId, 1)) fail('conversationId must be a positive safe integer', { conversationId: options.conversationId })
+  const ids = options.conversationIds
+  if (ids !== undefined) {
+    if (options.conversationId !== undefined) fail('conversationId and conversationIds are mutually exclusive', {})
+    if (!Array.isArray(ids) || ids.length > MAX_SEARCH_CONVERSATION_IDS) {
+      fail(`conversationIds must be an array of at most ${MAX_SEARCH_CONVERSATION_IDS} IDs`, { maxItems: MAX_SEARCH_CONVERSATION_IDS })
+    }
+    for (const id of ids) {
+      if (!isIntInRange(id, 1)) fail('conversationIds must contain only positive safe integers', { conversationId: id })
+    }
+  }
   if (options.profileId !== undefined && (typeof options.profileId !== 'string' || options.profileId.trim() === '')) fail('profileId must be a non-empty string', { profileId: options.profileId })
   if (options.ownedBy !== undefined && options.ownedBy !== 'human' && options.ownedBy !== 'helmx') fail("ownedBy must be 'human' or 'helmx'", { ownedBy: options.ownedBy })
   if (options.topLevelOnly !== undefined && typeof options.topLevelOnly !== 'boolean') fail('topLevelOnly must be a boolean', { topLevelOnly: options.topLevelOnly })
@@ -56,7 +55,7 @@ export function validateSearchOptions(options?: SearchOptions): SearchOptions | 
   if (options.maxPerConversation !== undefined && !isIntInRange(options.maxPerConversation, 1, MAX_SEARCH_PER_CONVERSATION)) {
     fail(`maxPerConversation must be an integer between 1 and ${MAX_SEARCH_PER_CONVERSATION}`, { maxPerConversation: options.maxPerConversation, min: 1, max: MAX_SEARCH_PER_CONVERSATION })
   }
-  return options
+  return ids === undefined ? options : { ...options, conversationIds: [...new Set(ids)] }
 }
 
 const asciiLower = (t: string): string => t.replace(/[A-Z]/g, (ch) => ch.toLowerCase())
@@ -86,7 +85,7 @@ export function parseSearchTerms(query: string): ParsedSearchQuery {
 
 export function buildFtsSearchSql(parsed: ParsedSearchQuery, options?: SearchOptions): FtsSqlQuery | undefined {
   const v = validateSearchOptions(options)
-  if (parsed.terms.length === 0) return undefined
+  if (parsed.terms.length === 0 || v?.conversationIds?.length === 0) return undefined
   const limit = v?.limit ?? DEFAULT_SEARCH_LIMIT
   const offset = v?.offset ?? 0
   const maxPerConv = v?.maxPerConversation ?? (v?.conversationId === undefined ? DEFAULT_MAX_PER_CONVERSATION : undefined)
@@ -96,6 +95,7 @@ export function buildFtsSearchSql(parsed: ParsedSearchQuery, options?: SearchOpt
   const convParams: Array<string | number> = []
   const addFilter = (clause: string, param?: string | number) => { convClauses.push(clause); if (param !== undefined) convParams.push(param) }
   if (v?.conversationId !== undefined) addFilter('AND helmx_conversation_fts.conversation_id = ?', v.conversationId)
+  if (v?.conversationIds !== undefined) addFilter('AND helmx_conversation_fts.conversation_id IN (SELECT value FROM json_each(?))', JSON.stringify(v.conversationIds))
   if (v?.profileId !== undefined) addFilter('AND c.profile_id = ?', v.profileId)
   if (v?.ownedBy !== undefined) addFilter("AND COALESCE(c.owned_by, 'human') = ?", v.ownedBy)
   if (v?.topLevelOnly === true) addFilter('AND c.parent_conversation_id IS NULL')

@@ -41,8 +41,10 @@ const WAIT = s.boolean({ description: 'Wait for the reply. Defaults to returning
 export const CONVERSATION_CORE_OPERATIONS = [
   defineCoreOp('conversations.search', {
     description:
-      'Full-text FTS5 search across conversation titles and message bodies (supports optional conversationId, profileId, ownedBy, topLevelOnly, tag, updatedAfter, updatedBefore, limit, offset, maxPerConversation; scoped searches use a per-conversation cap only when supplied; returns { hits, hasMore })',
+      'Full-text FTS5 search across conversation titles and message bodies (supports conversationId or conversationIds, profileId, ownedBy, topLevelOnly, tag, updatedAfter, updatedBefore, limit, offset, maxPerConversation). Returns { hits, hasMore } (default cap of two hits per conversation unless conversationId is supplied)',
     inputSchema: REQUEST_SCHEMAS.conversationSearchQuery,
+    outputSchema: CONVERSATION_READ_OUTPUT_SCHEMAS.search,
+    http: { strictQuery: true },
     cli: { command: ['search'], positional: reqPos('q', 'query'), flagAliases: { conversationId: 'conversation', profileId: 'profile', topLevelOnly: 'top-level' } },
     action: { idempotent: true, readOnly: true },
   }),

@@ -410,12 +410,16 @@ export class ConversationService {
     this.ctx.assertOpen()
     const normalized = normalizeAgentReportOptions(id, text, opts)
     requireConv(this.ctx.store, id)
-    return submitInput(this.ctx, id, text, {
-      origin: 'agent',
-      whenBusy: normalized.whenBusy,
-      requestId: normalized.requestId,
-      meta: normalized.meta,
-    })
+    try {
+      return await submitInput(this.ctx, id, text, { ...normalized, origin: 'agent', preserveRejectPolicies: true })
+    } catch (error) {
+      // A concurrent delivery can win while input hooks run, advancing the watermark before our final checks.
+      if (error instanceof HelmxError && (error.code === 'state_seq_conflict' || error.code === 'ask_pending')) {
+        const previous = await this.getConversationSubmission(id, normalized.requestId)
+        if (previous) return { status: 'accepted', submissionId: previous.id }
+      }
+      throw error
+    }
   }
   continueConversation(id: number, opts?: { assertBeforeCommit?: () => void }): Promise<ConversationSubmissionAccepted> {
     return continueConversation(this.ctx, id, opts)

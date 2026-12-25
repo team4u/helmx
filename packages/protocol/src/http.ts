@@ -47,8 +47,12 @@ export interface ConversationBulkDeleteFailure { id: number; code: string; messa
 export interface ConversationBulkDeleteResponse { deleted: number[]; failures: ConversationBulkDeleteFailure[] }
 export interface SearchHighlightRange { start: number; end: number }
 
+export const MAX_SEARCH_CONVERSATION_IDS = 1000
+
 export interface ConversationSearchOptions {
   conversationId?: number
+  /** Mutually exclusive with conversationId. An empty array matches nothing. */
+  conversationIds?: number[]
   profileId?: string
   ownedBy?: ConversationOwnership
   topLevelOnly?: boolean

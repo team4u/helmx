@@ -119,8 +119,8 @@ test('composite commands expose protocol-derived flag types, offline --help, des
 
   // Migrated table-driven commands preserve descriptions & flag order
   assert.equal(byPath.get('conversations entry')?.description, 'Get a single timeline entry (GET /api/conversations/:id/entries/:entryId; returns full untruncated entry)')
-  assert.equal(byPath.get('search')?.description, 'Full-text search across conversations (GET /api/search?q=; supports --conversation, --profile, --owned-by, --top-level, --tag, --updated-after, --updated-before, --limit, --offset, --max-per-conversation)')
-  assert.deepEqual((byPath.get('search')?.flags ?? []).map((f) => f.name), ['conversation', 'profile', 'owned-by', 'top-level', 'tag', 'updated-after', 'updated-before', 'limit', 'offset', 'max-per-conversation'])
+  assert.equal(byPath.get('search')?.description, 'Full-text search across conversations (GET /api/search?q=; supports --conversation, --conversation-ids, --profile, --owned-by, --top-level, --tag, --updated-after, --updated-before, --limit, --offset, --max-per-conversation)')
+  assert.deepEqual((byPath.get('search')?.flags ?? []).map((f) => f.name), ['conversation', 'conversation-ids', 'profile', 'owned-by', 'top-level', 'tag', 'updated-after', 'updated-before', 'limit', 'offset', 'max-per-conversation'])
   assert.equal(byPath.get('omnibox search')?.description, 'Unified context-aware Omnibox search across conversation messages and active plugin search providers (GET /api/omnibox/search?q=)')
   assert.deepEqual((byPath.get('omnibox search')?.flags ?? []).map((f) => f.name), ['surface', 'plugin', 'screen', 'profile', 'entity', 'surface-params', 'context-only', 'limit', 'locale', 'conversation', 'current'])
   assert.equal(byPath.get('omnibox suggest')?.description, 'Context-aware Omnibox empty-state suggestions from surface-matched active plugin search providers (GET /api/omnibox/suggest?surface=)')
