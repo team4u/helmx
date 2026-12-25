@@ -1,5 +1,5 @@
-import { rightStageFrameAsResolvedTarget } from './right-stage-model.js'
-import type { FocusedPanel, ResolvedTarget, RightStageFrame } from './types.js'
+import type { LocationTargetsSlice } from './helmx-store.js'
+import { isInlineRightStageViewport, type FocusedPanel, type ResolvedTarget, type RightStageFrame } from './types.js'
 
 export interface ResolveComposerShortcutPanelInput {
   panel: FocusedPanel
@@ -30,14 +30,12 @@ export const activeTargetForPanel = (
   rightOpen = rightTarget !== null,
 ): ResolvedTarget => (resolveFocusedPanel(focusedPanel, rightOpen) === 'split' && rightTarget !== null ? rightTarget : primaryTarget)
 
-export function resolvedTargetForShortcutPanel(
-  primaryTarget: ResolvedTarget,
-  rightTarget: ResolvedTarget | null,
-  panel: FocusedPanel,
-  rightOpen: boolean,
-  scopedTarget?: RightStageFrame,
-): ResolvedTarget {
-  return (scopedTarget && rightStageFrameAsResolvedTarget(scopedTarget)) ?? activeTargetForPanel(primaryTarget, rightTarget, panel, rightOpen)
+/** An overlay or maximized right stage owns the viewport even before it receives DOM focus. */
+export function resolveVisiblePanel(
+  nav: Pick<LocationTargetsSlice, 'focusedPanel' | 'rightOpen' | 'rightMaximized'>,
+  inline = isInlineRightStageViewport(),
+): FocusedPanel {
+  return nav.rightOpen && (nav.focusedPanel === 'split' || nav.rightMaximized || !inline) ? 'split' : 'primary'
 }
 
 export function resolveComposerShortcutPanel(input: ResolveComposerShortcutPanelInput): FocusedPanel | null {

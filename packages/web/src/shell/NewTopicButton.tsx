@@ -3,8 +3,9 @@ import type { Profile } from '@helmx/protocol/browser'
 import { Button, SplitButton } from '@helmx/ui'
 import { buildStandbyProfileOptions } from '../conversation/conversation-stores.js'
 import { useWebLocale } from '../i18n/use-web-locale.js'
+import { useCommandFocus } from '../lib/command-focus.js'
 import { draftGroup } from '../lib/conversation-directory.js'
-import { useHelmxExternalStore, useLocationTargets } from '../lib/store-context.js'
+import { useHelmxExternalStore } from '../lib/store-context.js'
 import type { FocusedPanel } from '../lib/types.js'
 import type { ConversationScope } from '../overview/conversation-groups.js'
 import { ProfilePickerRoot } from '../profiles/ProfilePicker.js'
@@ -26,13 +27,12 @@ export interface NewTopicButtonProps {
 export function NewTopicButton({ candidates, profiles, variant, className, active, scope, panel, onNavigate }: NewTopicButtonProps): ReactNode {
   const { t } = useWebLocale()
   const store = useHelmxExternalStore()
-  const { primaryTarget, rightTarget } = useLocationTargets()
+  const focus = useCommandFocus()
   const [open, setOpen] = useState(false)
   if (!candidates.length) return null
   const sidebar = variant === 'sidebar'
-  const source = sidebar ? undefined : panel === 'split' ? rightTarget ?? primaryTarget : primaryTarget
-  const origin = { source, scope: sidebar ? undefined : scope ?? null, panel, onNavigate }
-  const target = store && contextualTopicTarget(store, origin)
+  const origin = { scope: sidebar ? undefined : scope ?? null, panel, onNavigate }
+  const target = store && contextualTopicTarget(store, { ...origin, source: focus.target })
   const group = target?.kind === 'agent' && target.draftScope && store
     ? draftGroup(target.draftScope, store.getGroupedUi().sidebarItems, store.getPluginDoc) : undefined
   const text = t('conv.pane.newTopic')

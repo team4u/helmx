@@ -39,7 +39,7 @@ export function dedupeStrings(values: ReadonlyArray<string | undefined | null>):
 }
 
 export function canSplitOmniboxItem(item: OmniboxItem): boolean {
-  if (item.intent.type === 'navigate' || item.intent.type === 'workspace-file') return true
+  if (item.intent.type === 'new-topic' || item.intent.type === 'navigate' || item.intent.type === 'workspace-file') return true
   return (item.intent.type === 'activate-tab' || item.intent.type === 'reopen-closed-tab') && item.intent.splitTarget !== undefined
 }
 

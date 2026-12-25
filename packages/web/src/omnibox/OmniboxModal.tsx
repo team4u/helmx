@@ -7,9 +7,7 @@ import { StatusCallout } from '../centers/CenterPrimitives.js'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { isImeComposing } from '../lib/ime.js'
 import { paneLabel } from '../shell/pane-actions.js'
-import { focusedPaneShortcutScope } from '../lib/pane-shortcuts.js'
-import { resolvedTargetForShortcutPanel, resolveFocusedPanel } from '../lib/panel-focus.js'
-import { useAuthConnection, useCatalogActions, useConversations, useGroupedUi, useHelmxExternalStore, useLocationTargets, usePlugins } from '../lib/store-context.js'
+import { useAuthConnection, useCatalogActions, useGroupedUi, usePrimaryTarget, usePlugins } from '../lib/store-context.js'
 import { focusVisibleElementInContainer, formatModShortcut, isAltCloseTabKey, isAltShiftActivityKey } from '../shell/shortcuts-model.js'
 import { canPreviewOmniboxItem, resolveOmniboxItemDismissAction } from './item-helpers.js'
 import { resolveNextOmniboxScope, resolveOmniboxEscapeAction } from './matcher.js'
@@ -18,9 +16,8 @@ import { OmniboxFooter, OmniboxHeader, OmniboxPreview, OmniboxScopeBar } from '.
 import { OmniboxItemPreview } from './OmniboxItemPreview.js'
 import { OmniboxList } from './OmniboxList.js'
 import { getOmniboxQueryHistory } from './query-history.js'
-import { resolveOmniboxSurfaceContext } from './surface-protocol.js'
 import { OMNIBOX_SCOPES, type DedicatedOmniboxScope, type OmniboxItem, type OmniboxScope } from './types.js'
-import { useOmniboxCatalog } from './use-omnibox-catalog.js'
+import { useOmniboxCatalog, useOmniboxContext } from './use-omnibox-catalog.js'
 import {
   OMNIBOX_CONTEXT_ONLY_REMOTE_LIMIT, OMNIBOX_DEFAULT_MESSAGES_THRESHOLD,
   OMNIBOX_DEFAULT_PLUGIN_THRESHOLD, OMNIBOX_PRIMARY_PLUGIN_THRESHOLD, useOmniboxSearch,
@@ -55,10 +52,8 @@ export interface OmniboxModalProps {
 export function OmniboxModal({ onClose, splitMode = false, initialScope, searchDebounceMs = 200, suggestNow }: OmniboxModalProps) {
   const { locale, t } = useWebLocale()
   const { authenticated } = useAuthConnection()
-  const { primaryTarget, rightTarget, rightOpen, focusedPanel } = useLocationTargets()
-  const store = useHelmxExternalStore()
-  const paneTarget = store ? focusedPaneShortcutScope(store)?.target : undefined
-  const conversations = useConversations()
+  const primaryTarget = usePrimaryTarget()
+  const context = useOmniboxContext()
   const plugins = usePlugins()
   const groupedUi = useGroupedUi()
   const catalogActions = useCatalogActions(authenticated)
@@ -107,19 +102,8 @@ export function OmniboxModal({ onClose, splitMode = false, initialScope, searchD
     return () => { vv.removeEventListener('resize', sync); vv.removeEventListener('scroll', sync); modalEl.style.removeProperty('--palette-vvh') }
   }, [modalEl])
 
-  const { activeConversation, activeConversationId, activeWorkspaceKey, activeSurface } = useMemo(() => {
-    const panel = paneTarget ? 'primary' : resolveFocusedPanel(focusedPanel ?? 'primary', rightOpen)
-    const activeTarget = resolvedTargetForShortcutPanel(primaryTarget, rightTarget, panel, rightOpen, paneTarget)
-    const frame = paneTarget ?? activeTarget
-    const activeConv = frame.kind === 'conversation' ? conversations.find((c) => c.id === frame.conversationId) : undefined
-    return {
-      activeConversation: activeConv,
-      activeConversationId: frame.kind === 'conversation' ? frame.conversationId : undefined,
-      activeWorkspaceKey: activeConv ? `${activeConv.id}:${activeConv.nodeId ?? ''}:${activeConv.cwd}` : '',
-      activeSurface: resolveOmniboxSurfaceContext(activeTarget, activeConv),
-    }
-  }, [focusedPanel, primaryTarget, rightTarget, rightOpen, paneTarget, conversations])
-
+  const { activeConversation, activeConversationId, activeSurface } = context
+  const activeWorkspaceKey = activeConversation ? `${activeConversation.id}:${activeConversation.nodeId ?? ''}:${activeConversation.cwd}` : ''
   const workspaceFileProviders = useMemo(
     () => resolveWorkspaceFileSearchProviders({ composerCompleters: groupedUi.composerCompleters, plugins, actions: catalogActions, activeConversation }),
     [groupedUi.composerCompleters, plugins, catalogActions, activeConversation],
@@ -134,7 +118,7 @@ export function OmniboxModal({ onClose, splitMode = false, initialScope, searchD
   const { setQuery } = search
 
   const catalog = useOmniboxCatalog({
-    onClose, query: search.query, scope, contextOnly, expanded,
+    context, onClose, query: search.query, scope, contextOnly, expanded,
     asyncMessages: search.messages, asyncPluginHits: search.pluginItems,
     asyncWorkspaceFiles: search.workspaceFiles, asyncSuggestHits: search.suggestItems,
   })
