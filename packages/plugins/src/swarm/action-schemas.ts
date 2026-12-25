@@ -284,6 +284,7 @@ export type DispatchInput = Infer<typeof dispatchInputSchema>
 export type CreateGroupInput = Infer<typeof createGroupInputSchema>
 export type UpdateGroupInput = Infer<typeof updateGroupInputSchema>
 export type BoardPostInput = Infer<typeof boardPostInputSchema>
+export type BoardReadPage = Infer<typeof boardReadOutputSchema>
 export type BoardReadInput = Infer<typeof boardReadInputSchema>
 export type BoardStatusInput = Infer<typeof boardStatusInputSchema>
 export type ListGroupsInput = Infer<typeof listGroupsInputSchema>
@@ -292,6 +293,7 @@ export type ArchiveWorkerInput = Infer<typeof archiveWorkerInputSchema>
 export type CloseGroupInput = Infer<typeof closeGroupInputSchema>
 export type CompleterInput = Infer<typeof completerInputSchema>
 
+export type GroupResult = Infer<typeof createGroupOutputSchema>
 export type DispatchWorkerResult = Infer<typeof dispatchWorkerOutputSchema>
 export type ListGroupSummary = Infer<typeof listGroupSummarySchema>
 export type InspectWorkerResult = Infer<typeof inspectWorkerOutputSchema>

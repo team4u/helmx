@@ -44,10 +44,16 @@ export const toRetainedWorktreeInfo = (
   memberName, nodeId, worktreeId, branch: inspected.currentBranch ?? inspected.record.branch, path: inspected.record.path, commitsAhead: unmergedCommits,
 })
 
+export const hasUnmergedWork = (item: CheckedMemberWorktree): boolean =>
+  item.inspected.exists && (item.isDirty || item.unmergedCommits > 0)
+
+export const unmergedCount = (inspection: WorktreeInspectResult): number =>
+  inspection.exists ? inspection.unmergedCommits ?? inspection.commitsAhead ?? 0 : 0
+
 export async function checkMemberWorktree(ctx: HelmxPluginContext, member: GroupMemberState, signal?: AbortSignal): Promise<CheckedMemberWorktree | undefined> {
   if (member.worktreeId === undefined) return undefined
   const inspected = await inspectManagedWorktree(ctx, member.worktreeId, signal)
-  const unmergedCommits = inspected.exists ? (inspected.unmergedCommits ?? inspected.commitsAhead ?? 0) : 0
+  const unmergedCommits = unmergedCount(inspected)
   return { member, worktreeId: member.worktreeId, inspected, unmergedCommits, isDirty: inspected.exists && inspected.summary.dirtyFileCount > 0 }
 }
 
@@ -73,28 +79,24 @@ export async function settleMemberWorktree(
   ctx: HelmxPluginContext, groupId: string, item: CheckedMemberWorktree,
   opts: { keepWorktree: boolean; force: boolean; allowUnverifiedUsage?: boolean; cleanupCleanWhenKeeping?: boolean; signal?: AbortSignal },
 ): Promise<{ retained?: RetainedWorktreeInfo; uncleaned?: UncleanedWorktreeInfo }> {
-  if (!item.inspected.exists) { await releaseWorktreeHold(ctx, groupId, item.member.name, item.worktreeId, opts.signal); return {} }
-  if (opts.keepWorktree && (item.isDirty || item.unmergedCommits > 0)) {
-    await releaseWorktreeHold(ctx, groupId, item.member.name, item.worktreeId, opts.signal)
-    return { retained: toRetainedWorktreeInfo(item.member.name, item.member.nodeId, item.worktreeId, item.inspected, item.unmergedCommits) }
-  }
-  if (!opts.keepWorktree || opts.cleanupCleanWhenKeeping === true) {
+  const { member, inspected, worktreeId, unmergedCommits } = item
+  const retain = opts.keepWorktree && hasUnmergedWork(item)
+  const cleanup = inspected.exists && !retain && (!opts.keepWorktree || opts.cleanupCleanWhenKeeping === true)
+  if (cleanup) {
     try {
-      await cleanupManagedWorktree(ctx, item.worktreeId, { force: opts.force, allowUnverifiedUsage: opts.allowUnverifiedUsage, signal: opts.signal })
+      await cleanupManagedWorktree(ctx, worktreeId, opts)
       return {}
-    } catch (err) {
-      if (isUsageUnverifiableWorktreeError(err)) {
-        await releaseWorktreeHold(ctx, groupId, item.member.name, item.worktreeId, opts.signal)
-        return {
-          uncleaned: {
-            memberName: item.member.name, nodeId: item.member.nodeId, worktreeId: item.worktreeId,
-            branch: item.inspected.currentBranch ?? item.inspected.record.branch, path: item.inspected.record.path, reason: 'usage_unverifiable',
-          },
-        }
-      }
-      throw err
+    } catch (error) {
+      if (!isUsageUnverifiableWorktreeError(error)) throw error
     }
   }
-  await releaseWorktreeHold(ctx, groupId, item.member.name, item.worktreeId, opts.signal)
-  return {}
+  await releaseWorktreeHold(ctx, groupId, member.name, worktreeId, opts.signal)
+  if (retain) return { retained: toRetainedWorktreeInfo(member.name, member.nodeId, worktreeId, inspected, unmergedCommits) }
+  if (!cleanup) return {}
+  return {
+    uncleaned: {
+      memberName: member.name, nodeId: member.nodeId, worktreeId,
+      branch: inspected.currentBranch ?? inspected.record.branch, path: inspected.record.path, reason: 'usage_unverifiable',
+    },
+  }
 }

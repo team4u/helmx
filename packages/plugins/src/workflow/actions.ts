@@ -9,11 +9,13 @@ import {
   type HelmxPluginContext,
   type Infer,
   type PluginActionCliPositionalSpec,
+  type PluginActionSpec,
+  type Schema,
 } from '@helmx/protocol'
 import { WORKFLOW_DATE_RULES_SCHEMA, type WorkflowRunSummary } from '../contracts.js'
-import type { BackgroundPolicy } from './background.js'
 import {
-  InflightSubagentRegistry,
+  dispatchCoreDeps,
+  type WorkflowDispatchDeps,
   executeSubagentDispatch,
   executeWorkflowGraphDispatch,
   subagentInputSchema,
@@ -25,35 +27,27 @@ import { WORKFLOW_REFERENCE_INPUT } from './references.js'
 import type { RunsProjection } from './projection.js'
 import { WORKFLOW_SKILL_SOURCE_SCHEMA, type WorkflowService } from './runs/index.js'
 import { compactObj } from './runs/run-repository.js'
-import { steerBackgroundSubagent } from './steer.js'
-import { switchWorkflowModel, type SwitchModelActionOutput } from './switch-model.js'
+import { STEER_INPUT_SCHEMA, STEER_OUTPUT_SCHEMA, steerBackgroundSubagent } from './steer.js'
+import { SWITCH_MODEL_INPUT_SCHEMA, SWITCH_MODEL_OUTPUT_SCHEMA, switchModelPresentationMetaSchema, switchWorkflowModel } from './switch-model.js'
 
 export const WORKFLOW_STEER_TOOL_NAME = 'workflow_steer' as const
 export const WORKFLOW_SWITCH_MODEL_TOOL_NAME = 'workflow_switch_model' as const
 
-const switchModelPresentationMetaSchema = s.object({
-  runId: s.string(),
-  nodeId: s.string(),
-  conversationId: s.number(),
-  model: s.string(),
-  effort: s.optional(s.string()),
-  appliedMode: s.enum(['live', 'restarted', 'idle'] as const),
-  attempt: s.optional(s.number()),
-})
-
 const RUN_ID_INPUT_SCHEMA = s.object({ runId: s.string({ description: 'Run ID' }) })
-const RUN_OUTPUT_SCHEMA = s.object({ run: s.anyObject() })
+// Summary interfaces intentionally have no index signature. The wire schema only requires an object.
+const summaryObject: Schema<object> = s.anyObject()
+const RUN_OUTPUT_SCHEMA = s.object({ run: summaryObject })
 const WORKFLOW_NAME_INPUT_SCHEMA = s.object({ name: s.string({ description: 'Saved workflow name' }) })
-const LIST_OUTPUT_SCHEMA = s.object({ workflows: s.array(s.anyObject()) })
-const GET_OUTPUT_SCHEMA = s.object({ workflow: s.anyObject() })
-const SAVE_OUTPUT_SCHEMA = s.object({ created: s.boolean(), workflow: s.anyObject() })
+const LIST_OUTPUT_SCHEMA = s.object({ workflows: s.array(summaryObject) })
+const GET_OUTPUT_SCHEMA = s.object({ workflow: summaryObject })
+const SAVE_OUTPUT_SCHEMA = s.object({ created: s.boolean(), workflow: summaryObject })
 const DELETE_OUTPUT_SCHEMA = s.object({ deleted: s.literal(true), name: s.string(), path: s.string() })
-const PRESET_LIST_OUTPUT_SCHEMA = s.object({ presets: s.array(s.anyObject()) })
-const PRESET_SAVE_OUTPUT_SCHEMA = s.object({ created: s.boolean(), preset: s.anyObject() })
+const PRESET_LIST_OUTPUT_SCHEMA = s.object({ presets: s.array(summaryObject) })
+const PRESET_SAVE_OUTPUT_SCHEMA = s.object({ created: s.boolean(), preset: summaryObject })
 const PRESET_DELETE_INPUT_SCHEMA = s.object({ id: s.string({ minLength: 1, description: 'Preset ID to delete' }) })
 const PRESET_DELETE_OUTPUT_SCHEMA = s.object({ deleted: s.literal(true), id: s.string() })
 const RUNS_OUTPUT_SCHEMA = s.object({
-  runs: s.array(s.anyObject()),
+  runs: s.array(summaryObject),
   hasMore: s.boolean({ description: 'Whether additional matching runs exist beyond offset + runs.length' }),
 })
 const MARK_READ_OUTPUT_SCHEMA = s.object({
@@ -124,32 +118,6 @@ const PRESET_SAVE_INPUT_SCHEMA = s.object({
   fromRunId: s.optional(s.string({ minLength: 1, description: 'Clone workflowName, target, and unredacted args from an existing workflow run' })),
 })
 
-const STEER_INPUT_SCHEMA = s.object({
-  runId: s.string({ description: 'Running background subagent runId' }),
-  text: s.string({ description: 'Non-empty guidance text to inject' }),
-})
-
-const STEER_OUTPUT_SCHEMA = s.object({
-  steered: s.literal(true),
-  runId: s.string(),
-  targetKind: s.literal('native'),
-  conversationId: s.number({ description: 'Steered native sub-conversation ID' }),
-  ownership: s.literal('helmx'),
-  stateChangeSeq: s.number({ description: 'Authoritative watermark that passed the recheck at commit' }),
-  guardLevel: s.literal('cas', { description: 'Guard level (kernel CAS recheck)' }),
-})
-
-const SWITCH_MODEL_INPUT_SCHEMA = s.object({
-  runId: s.string({ minLength: 1, description: 'Target subagent or workflow runId' }),
-  model: s.string({ minLength: 1, maxLength: 200, description: "Target model: semantic tier 'tier/<id>' or concrete 'provider/model'" }),
-  nodeId: s.optional(s.string({ minLength: 1, description: 'Optional target native agent nodeId inside a DSL workflow run (omit for single subagent or when only one native agent node is running)' })),
-  effort: s.optional(s.string({ minLength: 1, maxLength: 32, description: 'Optional thinking/reasoning level override applied alongside the model switch' })),
-  restart: s.optional(s.boolean({ description: 'Only for running kind=subagent runs: abort the current in-flight turn, switch model, and resume immediately under the same runId (defaults to false for live hot-switch)' })),
-  prompt: s.optional(s.string({ minLength: 1, description: 'Optional resume prompt when restart: true (rejected when restart is false; use workflow_steer for mid-run guidance)' })),
-})
-
-const SWITCH_MODEL_OUTPUT_SCHEMA = s.extend(switchModelPresentationMetaSchema, { switched: s.literal(true) })
-
 const RESUME_FAILED_INPUT_SCHEMA = s.object({
   conversationId: s.optional(s.integer({ minimum: 1, description: 'Target conversation ID (CLI supports --current auto-injection; mutually exclusive with all and standalone)' })),
   standalone: s.optional(s.boolean({ description: 'Scan recoverable failed standalone runs (mutually exclusive with conversationId and all)' })),
@@ -157,7 +125,7 @@ const RESUME_FAILED_INPUT_SCHEMA = s.object({
 })
 
 const RESUME_FAILED_OUTPUT_SCHEMA = s.object({
-  resumed: s.array(s.anyObject()),
+  resumed: s.array(summaryObject),
   skipped: s.array(s.object({ runId: s.string(), reason: s.string(), kind: s.enum(['not_resumable', 'failed'] as const) })),
 })
 
@@ -184,12 +152,7 @@ function runViewById(workflows: WorkflowService, runId: string): { run: Workflow
   }
 }
 
-export interface WorkflowActionDeps {
-  workflows: WorkflowService
-  assertCanSpawn(conversationId: number): void
-  resolveBackground: BackgroundPolicy['resolveBackground']
-  inflightSubagents?: InflightSubagentRegistry
-  syncRunsDoc?: () => void
+export interface WorkflowActionDeps extends WorkflowDispatchDeps {
   projection?: Pick<RunsProjection, 'markStandaloneRunRead' | 'markAllStandaloneRunsRead'>
 }
 
@@ -205,9 +168,20 @@ function assertConversationIdConsistent(inputConvId: number | undefined, context
 }
 
 export function registerWorkflowActions(ctx: HelmxPluginContext, deps: WorkflowActionDeps): void {
-  const { workflows, assertCanSpawn, resolveBackground, syncRunsDoc } = deps
-  const inflightSubagents = deps.inflightSubagents ?? new InflightSubagentRegistry()
-  const dispatchDeps = { workflows, assertCanSpawn, resolveBackground, inflightSubagents, syncRunsDoc }
+  const dispatchDeps = dispatchCoreDeps(deps)
+  const { workflows, assertCanSpawn, syncRunsDoc } = dispatchDeps
+
+  function action<I, O>(
+    id: string, inputSchema: Schema<I>, outputSchema: Schema<O>,
+    spec: Omit<PluginActionSpec<NoInfer<I>, NoInfer<O>>, 'id' | 'inputSchema' | 'outputSchema'>,
+  ): void {
+    ctx.action<I, O>({
+      id, inputSchema, outputSchema,
+      ...(spec.exposeAsTool ? {} : { exposeToPrompt: false }),
+      ...spec,
+      cli: { command: ['workflows', id.replaceAll('_', '-')], ...spec.cli },
+    })
+  }
 
   const requireTargetConversationId = (inputConvId: number | undefined, contextConvId: number | undefined): number => {
     assertConversationIdConsistent(inputConvId, contextConvId)
@@ -218,25 +192,17 @@ export function registerWorkflowActions(ctx: HelmxPluginContext, deps: WorkflowA
     return target
   }
 
-  ctx.action({
-    id: 'list',
+  action('list', SCHEMA_PRIMITIVES.emptyObject, LIST_OUTPUT_SCHEMA, {
     description: 'List saved workflows',
-    exposeToPrompt: false,
     idempotent: true,
-    inputSchema: SCHEMA_PRIMITIVES.emptyObject,
-    outputSchema: LIST_OUTPUT_SCHEMA,
-    cli: { command: ['workflows', 'list'], description: 'List saved workflow definitions' },
+    cli: { description: 'List saved workflow definitions' },
     handler: async () => ({ workflows: workflows.list() }),
   })
 
-  ctx.action<Infer<typeof WORKFLOW_NAME_INPUT_SCHEMA>, unknown>({
-    id: 'get',
+  action('get', WORKFLOW_NAME_INPUT_SCHEMA, GET_OUTPUT_SCHEMA, {
     description: 'Read the full definition of a saved workflow (read-only source and metadata; Web/AI are read-only, no editing)',
-    exposeToPrompt: false,
     idempotent: true,
-    inputSchema: WORKFLOW_NAME_INPUT_SCHEMA,
-    outputSchema: GET_OUTPUT_SCHEMA,
-    cli: { command: ['workflows', 'get'], description: 'Read a saved workflow definition (read-only source and metadata)', positional: [{ field: 'name', required: true }] },
+    cli: { description: 'Read a saved workflow definition (read-only source and metadata)', positional: [{ field: 'name', required: true }] },
     async handler(input) {
       try {
         return { workflow: workflows.get(input.name) }
@@ -249,14 +215,9 @@ export function registerWorkflowActions(ctx: HelmxPluginContext, deps: WorkflowA
     },
   })
 
-  ctx.action<Infer<typeof SAVE_INPUT_SCHEMA>, unknown>({
-    id: 'save',
+  action('save', SAVE_INPUT_SCHEMA, SAVE_OUTPUT_SCHEMA, {
     description: 'Save a workflow definition as a cross-conversation asset from exactly one of script (inline), scriptPath (cross-node file path), or skill ({ skillId, path }); default name comes from meta.name and overwriting is refused unless overwrite: true',
-    exposeToPrompt: false,
-    inputSchema: SAVE_INPUT_SCHEMA,
-    outputSchema: SAVE_OUTPUT_SCHEMA,
     cli: {
-      command: ['workflows', 'save'],
       description: 'Save a workflow definition (positional reads a local script file; also supports --script-path, --skill, --node-id, --cwd)',
       positional: [{ field: 'name', readFileInto: 'script' }],
     },
@@ -264,24 +225,16 @@ export function registerWorkflowActions(ctx: HelmxPluginContext, deps: WorkflowA
       workflows.save(input, context.conversationId !== undefined ? { conversationId: context.conversationId } : undefined),
   })
 
-  ctx.action<Infer<typeof WORKFLOW_NAME_INPUT_SCHEMA>, unknown>({
-    id: 'delete',
+  action('delete', WORKFLOW_NAME_INPUT_SCHEMA, DELETE_OUTPUT_SCHEMA, {
     description: 'Delete a saved workflow definition file (historical run records are unaffected)',
-    exposeToPrompt: false,
-    inputSchema: WORKFLOW_NAME_INPUT_SCHEMA,
-    outputSchema: DELETE_OUTPUT_SCHEMA,
-    cli: { command: ['workflows', 'delete'], description: 'Delete a saved workflow definition file (historical run records are unaffected)', positional: [{ field: 'name', required: true }] },
+    cli: { description: 'Delete a saved workflow definition file (historical run records are unaffected)', positional: [{ field: 'name', required: true }] },
     handler: async (input) => workflows.delete(input.name),
   })
 
-  ctx.action<Infer<typeof RUNS_INPUT_SCHEMA>, unknown>({
-    id: 'runs',
+  action('runs', RUNS_INPUT_SCHEMA, RUNS_OUTPUT_SCHEMA, {
     description: 'List workflow and subagent run records with optional conversationId, savedName, presetId, standalone, status, query, and pagination filters',
-    exposeToPrompt: false,
     idempotent: true,
-    inputSchema: RUNS_INPUT_SCHEMA,
-    outputSchema: RUNS_OUTPUT_SCHEMA,
-    cli: { command: ['workflows', 'runs'], description: 'List workflow run records' },
+    cli: { description: 'List workflow run records' },
     async handler(input, context) {
       const { conversationId, savedName, presetId, standalone, status, q, limit, offset: rawOffset } = input
       assertConversationIdConsistent(conversationId, context.conversationId)
@@ -308,24 +261,16 @@ export function registerWorkflowActions(ctx: HelmxPluginContext, deps: WorkflowA
     },
   })
 
-  ctx.action<Infer<typeof RUN_ID_INPUT_SCHEMA>, unknown>({
-    id: 'inspect',
+  action('inspect', RUN_ID_INPUT_SCHEMA, RUN_OUTPUT_SCHEMA, {
     description: 'Inspect a single workflow or subagent run by runId (status, steps, child executions, result, and error)',
-    exposeToPrompt: false,
     idempotent: true,
-    inputSchema: RUN_ID_INPUT_SCHEMA,
-    outputSchema: RUN_OUTPUT_SCHEMA,
-    cli: { command: ['workflows', 'inspect'], description: 'Inspect a single workflow run', positional: RUN_ID_POSITIONAL },
+    cli: { description: 'Inspect a single workflow run', positional: RUN_ID_POSITIONAL },
     handler: async (input) => runViewById(workflows, input.runId),
   })
 
-  ctx.action<Infer<typeof RUN_ID_INPUT_SCHEMA>, unknown>({
-    id: 'abort',
+  action('abort', RUN_ID_INPUT_SCHEMA, RUN_OUTPUT_SCHEMA, {
     description: 'Abort an active workflow or background subagent run by runId and return its updated run state',
-    exposeToPrompt: false,
-    inputSchema: RUN_ID_INPUT_SCHEMA,
-    outputSchema: RUN_OUTPUT_SCHEMA,
-    cli: { command: ['workflows', 'abort'], description: 'Abort a workflow run', positional: RUN_ID_POSITIONAL },
+    cli: { description: 'Abort a workflow run', positional: RUN_ID_POSITIONAL },
     async handler(input) {
       await workflows.abort(input.runId)
       syncRunsDoc?.()
@@ -333,14 +278,9 @@ export function registerWorkflowActions(ctx: HelmxPluginContext, deps: WorkflowA
     },
   })
 
-  ctx.action<Infer<typeof RUN_ACTION_INPUT_SCHEMA>, unknown>({
-    id: 'run',
+  action('run', RUN_ACTION_INPUT_SCHEMA, RUN_OUTPUT_SCHEMA, {
     description: 'Start a workflow run (standalone by default when conversationId is omitted; pass conversationId or CLI --current to attach to a conversation)',
-    exposeToPrompt: false,
-    inputSchema: RUN_ACTION_INPUT_SCHEMA,
-    outputSchema: RUN_OUTPUT_SCHEMA,
     cli: {
-      command: ['workflows', 'run'],
       description: 'Start a workflow run (standalone by default; pass --current or --conversation-id to attach a conversation)',
       positional: [{ field: 'name', readFileInto: 'script' }],
       timeoutMs: 0,
@@ -378,43 +318,35 @@ export function registerWorkflowActions(ctx: HelmxPluginContext, deps: WorkflowA
     },
   })
 
-  ctx.action({
-    id: 'preset_list',
+  action('preset_list', SCHEMA_PRIMITIVES.emptyObject, PRESET_LIST_OUTPUT_SCHEMA, {
     description: 'List saved workflow launch presets with O(1) lastRun summary and live health status',
-    exposeToPrompt: false,
     idempotent: true,
-    inputSchema: SCHEMA_PRIMITIVES.emptyObject,
-    outputSchema: PRESET_LIST_OUTPUT_SCHEMA,
     cli: { command: ['workflows', 'presets'], description: 'List saved workflow launch presets' },
     handler: async () => ({ presets: workflows.listPresets() }),
   })
 
-  ctx.action<Infer<typeof PRESET_SAVE_INPUT_SCHEMA>, unknown>({
-    id: 'preset_save',
+  action('preset_save', PRESET_SAVE_INPUT_SCHEMA, PRESET_SAVE_OUTPUT_SCHEMA, {
     description: 'Create or update a saved workflow launch preset (supports cloning target and unredacted args from an existing run via fromRunId)',
-    exposeToPrompt: false,
-    inputSchema: PRESET_SAVE_INPUT_SCHEMA,
-    outputSchema: PRESET_SAVE_OUTPUT_SCHEMA,
-    cli: { command: ['workflows', 'preset-save'], description: 'Save a workflow launch preset (or clone from an existing run via --from-run-id)', jsonFileFields: ['args'] },
+    cli: { description: 'Save a workflow launch preset (or clone from an existing run via --from-run-id)', jsonFileFields: ['args'] },
     handler: (input) => workflows.savePreset(input),
   })
 
-  ctx.action<Infer<typeof PRESET_DELETE_INPUT_SCHEMA>, unknown>({
-    id: 'preset_delete',
+  action('preset_delete', PRESET_DELETE_INPUT_SCHEMA, PRESET_DELETE_OUTPUT_SCHEMA, {
     description: 'Delete a saved workflow launch preset (historical run records and workflow definitions are unaffected)',
-    exposeToPrompt: false,
-    inputSchema: PRESET_DELETE_INPUT_SCHEMA,
-    outputSchema: PRESET_DELETE_OUTPUT_SCHEMA,
-    cli: { command: ['workflows', 'preset-delete'], description: 'Delete a saved workflow launch preset', positional: [{ field: 'id', required: true }] },
+    cli: { description: 'Delete a saved workflow launch preset', positional: [{ field: 'id', required: true }] },
     handler: (input) => workflows.deletePreset(input.id),
   })
 
-  ctx.action<Infer<typeof STEER_INPUT_SCHEMA>, unknown>({
-    id: 'steer',
+  const runPorts = {
+    getRun: (id: string) => workflows.getRun(id),
+    isConversationCancelling: (id: number) => workflows.isConversationCancelling(id),
+    getConversation: (id: number) => ctx.host.getConversation(id),
+    getConversationOwnership: (id: number) => ctx.host.getConversationOwnership(id),
+  }
+
+  action('steer', STEER_INPUT_SCHEMA, STEER_OUTPUT_SCHEMA, {
     description: 'Add mid-run guidance to a running background subagent: native sub-conversations go through the kernel guarded port with atomic ownership and CAS watermark rechecks. Only runs with kind=subagent and status=running are supported; DSL workflows and human ownership are rejected. Within a conversation only the initiating conversation itself or its ancestors may steer. steered=true only means delivery succeeded, not that the guidance was executed; timeouts and disconnects are not retried automatically.',
-    inputSchema: STEER_INPUT_SCHEMA,
-    outputSchema: STEER_OUTPUT_SCHEMA,
-    cli: { command: ['workflows', 'steer'], description: 'Steer a running background subagent back on course', positional: RUN_ID_POSITIONAL },
+    cli: { description: 'Steer a running background subagent back on course', positional: RUN_ID_POSITIONAL },
     exposeAsTool: {
       name: WORKFLOW_STEER_TOOL_NAME,
       description: 'Inject mid-run guidance into a running background subagent (kind=subagent, status=running) initiated by this conversation or a descendant.',
@@ -422,10 +354,7 @@ export function registerWorkflowActions(ctx: HelmxPluginContext, deps: WorkflowA
     handler: (input, context) =>
       steerBackgroundSubagent(
         {
-          getRun: (id) => workflows.getRun(id),
-          isConversationCancelling: (id) => workflows.isConversationCancelling(id),
-          getConversation: (id) => ctx.host.getConversation(id),
-          getConversationOwnership: (id) => ctx.host.getConversationOwnership(id),
+          ...runPorts,
           submitInputGuarded: (id, prompt, opts, guard) => ctx.host.submitInputGuarded(id, prompt, opts, guard),
         },
         input,
@@ -433,17 +362,13 @@ export function registerWorkflowActions(ctx: HelmxPluginContext, deps: WorkflowA
       ),
   })
 
-  ctx.action<Infer<typeof SWITCH_MODEL_INPUT_SCHEMA>, unknown>({
-    id: 'switch_model',
+  action('switch_model', SWITCH_MODEL_INPUT_SCHEMA, SWITCH_MODEL_OUTPUT_SCHEMA, {
     description: 'Switch the model (and optional thinking effort) of a background subagent or a running native agent node inside a DSL workflow run. By default (restart: false) hot-switches live via kernel guarded update so the next LLM request uses the new model without interrupting in-flight tools (atomically rejecting 409 ask_pending if waiting on human approval). Pass restart: true on a running single subagent to abort only the in-flight turn, switch model, and resume immediately under the same runId while preserving worktree holds.',
-    inputSchema: SWITCH_MODEL_INPUT_SCHEMA,
-    outputSchema: SWITCH_MODEL_OUTPUT_SCHEMA,
-    cli: { command: ['workflows', 'switch-model'], description: 'Switch the model of a subagent or running workflow agent node (live hot-switch or same-runId restart)', positional: RUN_ID_POSITIONAL },
+    cli: { description: 'Switch the model of a subagent or running workflow agent node (live hot-switch or same-runId restart)', positional: RUN_ID_POSITIONAL },
     exposeAsTool: {
       name: WORKFLOW_SWITCH_MODEL_TOOL_NAME,
       description: 'Switch the model (or tier/<id>) and optional thinking effort of a background subagent (live hot-switch or restart: true under the same runId) or a running native agent node in a DSL workflow run.',
-      formatOutput: (_i, raw) => {
-        const r = raw as SwitchModelActionOutput
+      formatOutput: (_i, r) => {
         const modeText =
           r.appliedMode === 'live'
             ? ' (live hot-switch: takes effect on the next LLM request)'
@@ -454,19 +379,15 @@ export function registerWorkflowActions(ctx: HelmxPluginContext, deps: WorkflowA
       },
     },
     presentationMetaSchema: switchModelPresentationMetaSchema,
-    projectPresentationMeta: (_i, raw) => {
-      const r = raw as SwitchModelActionOutput
+    projectPresentationMeta: (_i, r) => {
       return compactObj({ runId: r.runId, nodeId: r.nodeId, conversationId: r.conversationId, model: r.model, appliedMode: r.appliedMode, effort: r.effort, attempt: r.attempt })
     },
     async handler(input, context) {
       const result = await switchWorkflowModel(
         {
-          getRun: (id) => workflows.getRun(id),
-          isConversationCancelling: (id) => workflows.isConversationCancelling(id),
+          ...runPorts,
           syncNodeModel: (id, nodeId, spec) => workflows.syncNodeModel(id, nodeId, spec),
           restartActiveSubagent: (id, opts) => workflows.restartActiveSubagent(id, opts),
-          getConversation: (id) => ctx.host.getConversation(id),
-          getConversationOwnership: (id) => ctx.host.getConversationOwnership(id),
           updateConversationGuarded: (id, patch, guard) => ctx.host.updateConversationGuarded(id, patch, guard),
         },
         input,
@@ -477,13 +398,9 @@ export function registerWorkflowActions(ctx: HelmxPluginContext, deps: WorkflowA
     },
   })
 
-  ctx.action<Infer<typeof RESUME_FAILED_INPUT_SCHEMA>, unknown>({
-    id: 'resume_failed',
+  action('resume_failed', RESUME_FAILED_INPUT_SCHEMA, RESUME_FAILED_OUTPUT_SCHEMA, {
     description: 'Batch resume recoverable failed workflows and background subagents for a conversation, standalone runs, or across all runs. Entries in skipped include a reason and distinguish ineligible runs (not_resumable) from errors during recovery (failed).',
-    exposeToPrompt: false,
-    inputSchema: RESUME_FAILED_INPUT_SCHEMA,
-    outputSchema: RESUME_FAILED_OUTPUT_SCHEMA,
-    cli: { command: ['workflows', 'resume-failed'], description: 'Batch resume recoverable failed workflows and background subagents for a conversation, standalone runs, or globally' },
+    cli: { description: 'Batch resume recoverable failed workflows and background subagents for a conversation, standalone runs, or globally' },
     async handler(input, context) {
       const { conversationId: reqConvId, standalone, all } = input
       assertConversationIdConsistent(reqConvId, context.conversationId)
@@ -501,7 +418,7 @@ export function registerWorkflowActions(ctx: HelmxPluginContext, deps: WorkflowA
         .filter((item) => item.status === 'failed' && (all === true || (standalone === true ? item.conversationId === undefined : item.conversationId === explicitConvId)))
         .sort((a, b) => a.createdAt - b.createdAt)
 
-      const resumed: Array<Record<string, unknown>> = []
+      const resumed: WorkflowRunSummary[] = []
       const skipped: Infer<typeof RESUME_FAILED_OUTPUT_SCHEMA>['skipped'] = []
       for (const item of summaries) {
         try {
@@ -511,7 +428,7 @@ export function registerWorkflowActions(ctx: HelmxPluginContext, deps: WorkflowA
             continue
           }
           if (item.conversationId !== undefined) assertCanSpawn(item.conversationId)
-          resumed.push((await workflows.run({ resumeFromRunId: item.id })) as unknown as Record<string, unknown>)
+          resumed.push(await workflows.run({ resumeFromRunId: item.id }))
         } catch (error) {
           skipped.push({ runId: item.id, reason: error instanceof Error ? error.message : String(error), kind: 'failed' })
         }
@@ -521,51 +438,39 @@ export function registerWorkflowActions(ctx: HelmxPluginContext, deps: WorkflowA
     },
   })
 
-  ctx.action<Infer<typeof SUBAGENT_ACTION_INPUT_SCHEMA>, unknown>({
-    id: 'subagent',
+  action('subagent', SUBAGENT_ACTION_INPUT_SCHEMA, subagentOutputSchema, {
     description: 'Spawn a single subagent for a self-contained subtask (MCP/CLI/HTTP parity action for the native subagent tool; human-owned top-level conversations default to background async execution returning runId immediately and auto-reporting on completion, while automated sessions run synchronously)',
-    exposeToPrompt: false,
-    inputSchema: SUBAGENT_ACTION_INPUT_SCHEMA,
-    outputSchema: subagentOutputSchema,
-    cli: { command: ['workflows', 'subagent'], description: 'Spawn a subagent for a self-contained task attached to a conversation (--current or --conversation-id)', timeoutMs: 0 },
+    cli: { description: 'Spawn a subagent for a self-contained task attached to a conversation (--current or --conversation-id)', timeoutMs: 0 },
     async handler(input, context) {
       const { conversationId: inputConvId, ...rest } = input
       const outcome = await executeSubagentDispatch(
         ctx,
         dispatchDeps,
-        rest as Record<string, unknown>,
+        rest,
         compactObj({ conversationId: requireTargetConversationId(inputConvId, context.conversationId), signal: context.signal }),
       )
       return outcome.payload
     },
   })
 
-  ctx.action<Infer<typeof RUN_GRAPH_ACTION_INPUT_SCHEMA>, unknown>({
-    id: 'run_graph',
+  action('run_graph', RUN_GRAPH_ACTION_INPUT_SCHEMA, workflowOutputSchema, {
     description: 'Execute a deterministic SubagentWorkflow JS graph in a conversation (MCP/CLI/HTTP parity action for the native SubagentWorkflow tool; human-owned conversations default to background async execution returning the run handle immediately and auto-reporting on completion, while automated sessions run synchronously)',
-    exposeToPrompt: false,
-    inputSchema: RUN_GRAPH_ACTION_INPUT_SCHEMA,
-    outputSchema: workflowOutputSchema,
-    cli: { command: ['workflows', 'run-graph'], description: 'Run a deterministic SubagentWorkflow graph attached to a conversation (--current or --conversation-id)', timeoutMs: 0, jsonFileFields: ['args'] },
+    cli: { description: 'Run a deterministic SubagentWorkflow graph attached to a conversation (--current or --conversation-id)', timeoutMs: 0, jsonFileFields: ['args'] },
     async handler(input, context) {
       const { conversationId: inputConvId, ...rest } = input
       const outcome = await executeWorkflowGraphDispatch(
         dispatchDeps,
-        rest as Record<string, unknown>,
+        rest,
         compactObj({ conversationId: requireTargetConversationId(inputConvId, context.conversationId), signal: context.signal, turnReferences: context.turnReferences }),
       )
       return outcome.payload
     },
   })
 
-  ctx.action<Infer<typeof MARK_READ_INPUT_SCHEMA>, Infer<typeof MARK_READ_OUTPUT_SCHEMA>>({
-    id: 'mark_read',
+  action('mark_read', MARK_READ_INPUT_SCHEMA, MARK_READ_OUTPUT_SCHEMA, {
     description: 'Mark one or all unread settled standalone workflow runs as read',
-    exposeToPrompt: false,
     idempotent: true,
-    inputSchema: MARK_READ_INPUT_SCHEMA,
-    outputSchema: MARK_READ_OUTPUT_SCHEMA,
-    cli: { command: ['workflows', 'mark-read'], description: 'Mark one or all unread settled standalone workflow runs as read', positional: [{ field: 'runId' }] },
+    cli: { description: 'Mark one or all unread settled standalone workflow runs as read', positional: [{ field: 'runId' }] },
     async handler(input) {
       const trimmedRunId = input.runId?.trim()
       const hasRunId = trimmedRunId !== undefined && trimmedRunId !== ''

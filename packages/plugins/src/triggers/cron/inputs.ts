@@ -4,17 +4,19 @@
 import { randomUUID } from 'node:crypto'
 import { HelmxError, s, type Infer } from '@helmx/protocol'
 import {
+  TRIGGER_DELETE_OUTPUT, TRIGGER_ID_INPUT, TRIGGER_ID_SCHEMA, hasTargetPatch,
   DEFAULT_TRIGGER_KEEP_LAST, MAX_DESCRIPTION, MAX_TRIGGER_KEEP_LAST,
   assertTriggerTargetPatchSyntax, mergeTriggerTargetPatch, pickTriggerTarget,
 } from '../contracts.js'
 import { failValidation, type CronJob } from './contracts.js'
 import { assertValidSchedule, nextFireTime } from './parse.js'
 
-export const CRON_ID_PROP = s.string({ pattern: '^[A-Za-z0-9_-]{1,64}$' })
-export const CRON_ID_INPUT_SCHEMA = s.object({ id: CRON_ID_PROP })
-export const CRON_LIST_OUTPUT_SCHEMA = s.object({ jobs: s.array(s.anyObject()) })
-export const CRON_JOB_OUTPUT_SCHEMA = s.object({ job: s.anyObject() })
-export const CRON_DELETE_OUTPUT_SCHEMA = s.object({ deleted: s.boolean() })
+export const CRON_ID_PROP = TRIGGER_ID_SCHEMA
+export const CRON_ID_INPUT_SCHEMA = TRIGGER_ID_INPUT
+const job = s.anyObject()
+export const CRON_LIST_OUTPUT_SCHEMA = s.object({ jobs: s.array(job) })
+export const CRON_JOB_OUTPUT_SCHEMA = s.object({ job })
+export const CRON_DELETE_OUTPUT_SCHEMA = TRIGGER_DELETE_OUTPUT
 export const CRON_TRIGGER_OUTPUT_SCHEMA = s.object({ triggered: s.boolean(), conversationId: s.integer() })
 
 const CRON_BASE_INPUT_SCHEMA = s.object({
@@ -40,15 +42,14 @@ const CRON_BASE_INPUT_SCHEMA = s.object({
   })),
 })
 
-export const CRON_CREATE_INPUT_SCHEMA = s.extend(CRON_BASE_INPUT_SCHEMA, {
-  schedule: s.string({ description: 'Standard 5-field cron expression (min hour day month weekday, e.g. "*/30 * * * *")' }),
-  text: s.string({ minLength: 1, description: 'Self-contained task text delivered when triggered' }),
-})
+const schedule = s.string({ description: 'Standard 5-field cron expression (min hour day month weekday, e.g. "*/30 * * * *")' })
+const text = s.string({ minLength: 1, description: 'Self-contained task text delivered when triggered' })
+export const CRON_CREATE_INPUT_SCHEMA = s.extend(CRON_BASE_INPUT_SCHEMA, { schedule, text })
 export type CronCreateInput = Infer<typeof CRON_CREATE_INPUT_SCHEMA>
 
 export const CRON_UPDATE_INPUT_SCHEMA = s.extend(CRON_BASE_INPUT_SCHEMA, {
-  schedule: s.optional(s.string({ description: 'Standard 5-field cron expression (min hour day month weekday, e.g. "*/30 * * * *")' })),
-  text: s.optional(s.string({ minLength: 1, description: 'Self-contained task text delivered when triggered' })),
+  schedule: s.optional(schedule),
+  text: s.optional(text),
 })
 export type CronUpdateInput = Infer<typeof CRON_UPDATE_INPUT_SCHEMA>
 
@@ -56,13 +57,11 @@ export function parseCronUpdateInput(input: CronUpdateInput): CronUpdateInput {
   const hasPatch =
     input.description !== undefined || input.schedule !== undefined || input.timezone !== undefined ||
     input.text !== undefined || input.enabled !== undefined || input.catchUp !== undefined ||
-    input.mode !== undefined || input.profileId !== undefined || input.keepLast !== undefined || input.targetConversationId !== undefined
+    hasTargetPatch(input)
   if (!hasPatch) failValidation('cron_update requires at least one updatable field besides id', 'id')
   if (input.timezone !== undefined && input.timezone.length === 0) failValidation('cron timezone must not be empty (an IANA zone name; defaults to UTC)', 'timezone')
   if (input.text !== undefined && input.text.trim().length === 0) failValidation('cron text must not be empty (the payload text delivered at trigger time)', 'text')
-  assertTriggerTargetPatchSyntax({
-    targetConversationId: input.targetConversationId, mode: input.mode, profileId: input.profileId, keepLast: input.keepLast,
-  })
+  assertTriggerTargetPatchSyntax(input)
   return input
 }
 
@@ -88,9 +87,7 @@ export function buildUpdatedCronJob(
   const nextTimezone = input.timezone ?? prevJob.timezone
   assertValidSchedule(nextScheduleRaw, nextTimezone)
   const nextSchedule = nextScheduleRaw.trim()
-  const nextTarget = mergeTriggerTargetPatch(prevJob, {
-    targetConversationId: input.targetConversationId, mode: input.mode, profileId: input.profileId, keepLast: input.keepLast,
-  })
+  const nextTarget = mergeTriggerTargetPatch(prevJob, input)
   const nextDescription =
     input.description === undefined
       ? prevJob.description === undefined ? undefined : sanitizeCronDescription(prevJob.description, redact)

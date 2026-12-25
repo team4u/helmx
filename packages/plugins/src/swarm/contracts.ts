@@ -2,14 +2,14 @@ import type { ScanPosts } from './board-storage.js'
 import {
   HelmxError, isJsonObject, s, validateOrThrow,
   type ConversationScope, type ConversationStatus, type ConversationSummary, type HelmxPluginContext,
-  type MaybePromise, type PluginActionContext, type PluginDocHandle, type PluginSessionDocHandle, type TurnOutcome,
+  type Infer, type MaybePromise, type PluginActionContext, type PluginDocHandle, type PluginSessionDocHandle, type TurnOutcome,
 } from '@helmx/protocol'
 import { SWARM_PLUGIN_ID } from '../contracts.js'
 import {
-  BOARD_POST_KINDS,
-  type BoardBadgesDoc, type BoardPost, type BoardPostKind, type BoardStateDoc, type BoardViewDoc, type CollabGroupStatus,
-  type CollabGroupSummary, type GroupMemberState, type InflightReportIntent, type RetainedWorktreeInfo,
-  type SwarmIndexDoc, type UnansweredRecoveryState, type WorktreeHandoffSnapshot,
+  BOARD_POST_KINDS, hasStandbyBrief, type StandbyMember, type MemberLiveState,
+  type BoardBadgesDoc, type BoardPost, type BoardPostKind, type BoardStateDoc, type BoardViewDoc,
+  type CollabGroupSummary, type GroupMemberState,
+  type SwarmIndexDoc,
 } from './contracts-types.js'
 
 export * from './contracts-types.js'
@@ -44,7 +44,6 @@ const GROUP_ID_RE = new RegExp(GROUP_ID_PATTERN)
 export const ACTIONABLE_WAKE_KINDS: ReadonlySet<BoardPostKind> = new Set(['brief', 'handoff', 'review'])
 export const COORDINATOR_ESCALATION_KINDS: ReadonlySet<BoardPostKind> = new Set(['blocker', 'stall'])
 export const COORDINATOR_BATCH_WINDOW_MS = 50
-export const MAX_INDEX_CLOSED_GROUPS = 50
 export const MAX_BOARD_POST_BODY_CHARS = 32_768
 /** Maximum automatic recovery redelivery attempts after an inflight submission settles as 'unanswered'. */
 export const MAX_UNANSWERED_RECOVERY_RETRIES = 1
@@ -63,20 +62,11 @@ export const DEFAULT_SWARM_CONFIG: SwarmConfig = {
 }
 
 export interface SwarmConfig { maxWorkersPerGroup: number; boardPreviewLimit: number; maxPeerHopsWithoutCoordinator: number }
-export interface CollabGroupRecord {
-  id: string; title: string; objective?: string; coordinatorConversationId: number; createKey?: string
-  status: CollabGroupStatus; members: GroupMemberState[]; headSeq: number; archivedMemberCount?: number
-  coordinatorNotifiedSeq: number; coordinatorPendingSeq: number
-  inflightReport?: InflightReportIntent; reportRecovery?: UnansweredRecoveryState
-  lastReportHadActiveWorkers?: boolean; lastStallWatermark?: string
-  peerHopsSinceCoordinator?: number; coordinatorDetached?: boolean; retainedWorktrees?: RetainedWorktreeInfo[]
-  createdAt: number; updatedAt: number; closedAt?: number; closeSummary?: string
-  pendingWorkerErrorAcks?: 'all' | number[]
-}
+export interface CollabGroupRecord extends Infer<typeof collabGroupRecordSchema> {}
 export interface SwarmDocs { index: PluginDocHandle<SwarmIndexDoc>; boardBadges: PluginDocHandle<BoardBadgesDoc>; boardState: PluginSessionDocHandle<BoardStateDoc | null> }
-export interface AppendPostDraft {
-  from: string; to: string[]; resolvedTargets: string[]; wake: boolean; kind: BoardPostKind; refs: number[]; body: string
-  idempotencyKey?: string; worktreeSnapshot?: WorktreeHandoffSnapshot; lastStallWatermarkAfterPost?: string; deferDelivery?: boolean
+export interface AppendPostDraft extends Omit<BoardPost, 'seq' | 'groupId' | 'createdAt'> {
+  lastStallWatermarkAfterPost?: string
+  deferDelivery?: boolean
 }
 export type MemberRuntimeKey = string
 export interface MemberRuntimeSummary {
@@ -247,7 +237,7 @@ const collabGroupRecordSchema = s.object({
   createdAt: nonNegNum(), updatedAt: nonNegNum(), closedAt: s.optional(nonNegNum()), closeSummary: s.optional(s.string()),
 })
 
-const swarmIndexDocSchema = s.object({
+export const swarmIndexDocSchema = s.object({
   workers: s.array(s.object({
     conversationId: posInt(), coordinatorConversationId: posInt(),
     profileId: nonEmptyStr(), groupId: nonEmptyStr(), name: nonEmptyStr(), createdAt: nonNegNum(),
@@ -268,20 +258,8 @@ export const isBoardPostKind = (v: unknown): v is BoardPostKind => typeof v === 
 export const isStandbyBriefPost = (post: Pick<BoardPost, 'from' | 'kind' | 'wake'>): boolean =>
   post.from === 'coordinator' && post.kind === 'brief' && !post.wake
 
-export function isMemberStandby(
-  member: Pick<GroupMemberState, 'lifecycle' | 'briefPostSeq' | 'lastWakeTaskSeq' | 'pendingWakeupSeq' | 'readCursorSeq' | 'turnCount'> & {
-    liveState?: 'idle' | 'working' | 'blocked' | 'done' | 'error' | 'missing'
-  },
-): boolean {
-  return (
-    member.lifecycle === 'active' &&
-    (member.liveState === undefined || member.liveState === 'idle') &&
-    member.briefPostSeq !== undefined &&
-    member.readCursorSeq < member.briefPostSeq &&
-    member.lastWakeTaskSeq === undefined &&
-    member.pendingWakeupSeq <= member.readCursorSeq &&
-    (member.turnCount ?? 0) === 0
-  )
+export function isMemberStandby(member: StandbyMember & { liveState?: MemberLiveState }): boolean {
+  return (member.liveState === undefined || member.liveState === 'idle') && hasStandbyBrief(member)
 }
 
 export const isEnoent = (err: unknown): boolean => typeof err === 'object' && err !== null && (err as { code?: unknown }).code === 'ENOENT'

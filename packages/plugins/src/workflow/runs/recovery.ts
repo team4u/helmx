@@ -13,6 +13,7 @@ import {
   type JournalReadResult,
   type WorkflowJournalEntry,
 } from '../dsl/index.js'
+import { executionResumeRef } from '../dsl/boundary.js'
 import { MAX_JOURNAL_ANCESTORS, MAX_JOURNAL_BYTES, MAX_JOURNAL_ROWS, MAX_PROCESS_RUNS, tryReserveRun } from '../budgets.js'
 import type { DslRunDriver } from './dsl-driver.js'
 import { writeRedactedStderr, type RunCoordinatorCore } from './run-coordinator.js'
@@ -298,7 +299,7 @@ export function inspectRunResumability(
         return notResumable('validation_error', `后台子代理 ${header.id} 当前状态为 ${header.status}，仅 failed/aborted 状态支持 resumeFromRunId 续接`)
       }
       const exec = subagentExecutionOf(header, detail)
-      const resumeRef = exec?.executionId ?? (exec?.conversationId !== undefined ? String(exec.conversationId) : undefined)
+      const resumeRef = executionResumeRef(exec)
       if (detail.subagentSpec === undefined || resumeRef === undefined) {
         return notResumable('validation_error', `后台子代理 ${header.id} 缺少可续接执行句柄或持久化规格（无法执行 resumeFromRunId）`)
       }

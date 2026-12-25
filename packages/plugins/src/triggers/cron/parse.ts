@@ -9,8 +9,8 @@ import { advanceCronAfterFire, parseNextCronTime } from '../../durable-scheduler
 import { errorMessageOf } from '../../shared-helpers.js'
 import {
   MAX_DESCRIPTION, assertStoredTriggerTarget, normalizeTriggerTargetInput, pickTriggerTarget,
-  type TriggerSessionMode,
 } from '../contracts.js'
+import type { CronCreateInput } from './inputs.js'
 import { ID_PATTERN, failCorrupt, failValidation, type CronDoc, type CronJob } from './contracts.js'
 
 function assertNextTimeAvailable(schedule: string, timezone: string, afterMs: number, err: unknown): never {
@@ -60,10 +60,7 @@ export function advanceAfterFire(schedule: string, timezone: string, fireAt: num
 }
 
 /** Normalize creation input into a CronJob (pure; no doc writes or time computation). */
-export function normalizeCronInput(input: {
-  id: string; schedule: string; text: string; description?: string; timezone?: string; enabled?: boolean; catchUp?: boolean
-  targetConversationId?: number; mode?: TriggerSessionMode; profileId?: string; keepLast?: number
-}): CronJob {
+export function normalizeCronInput(input: CronCreateInput): CronJob {
   if (typeof input.id !== 'string' || !ID_PATTERN.test(input.id)) {
     failValidation(`invalid cron id (1..64 chars, alphanumeric _ - allowed, dots forbidden): ${String(input.id)}`, 'id')
   }
@@ -75,9 +72,7 @@ export function normalizeCronInput(input: {
   }
   const timezone = input.timezone ?? 'UTC'
   assertValidSchedule(input.schedule, timezone)
-  const target = normalizeTriggerTargetInput({
-    targetConversationId: input.targetConversationId, mode: input.mode, profileId: input.profileId, keepLast: input.keepLast,
-  })
+  const target = normalizeTriggerTargetInput(input)
   if (input.enabled !== undefined && typeof input.enabled !== 'boolean') failValidation('enabled must be a boolean', 'enabled')
   if (input.catchUp !== undefined && typeof input.catchUp !== 'boolean') failValidation('catchUp must be a boolean', 'catchUp')
 

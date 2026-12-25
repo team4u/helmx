@@ -12,12 +12,7 @@ import {
   buildSwarmMemberCompletionItem,
   type SwarmMemberCompletionItem,
 } from './context-reference.js'
-import type { BoardPostInput, BoardReadInput, BoardStatusInput, CompleterInput, CompleterOutput } from './action-schemas.js'
-
-interface BoardReadPage {
-  groupId: string; headSeq: number; posts: BoardPost[]; nextSinceSeq?: number; nextBeforeSeq?: number
-  excerptedSeqs?: number[]; postChunk?: { seq: number; text: string; nextOffset?: number }
-}
+import type { BoardPostInput, BoardReadInput, BoardReadPage, BoardStatusInput, CompleterInput, CompleterOutput } from './action-schemas.js'
 
 export function createBoardHandlers(ctx: HelmxPluginContext, coordinator: SwarmCoordinator) {
   const { groups } = coordinator

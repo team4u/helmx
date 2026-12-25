@@ -47,6 +47,7 @@ export interface ValidateWorkflowInputArgsOptions {
   applyDefaults?: boolean
 }
 
+/** Strip `undefined`-valued own properties while preserving key order and exact object shape. */
 export function omitUndefined<T extends object>(obj: T): T {
   const out: Record<string, unknown> = {}
   for (const [k, v] of Object.entries(obj)) if (v !== undefined) out[k] = v
@@ -568,6 +569,10 @@ export type ValidatedNodeWorkflowCallOptions = ParsedOf<typeof NODE_WF_PARSERS>
 export function validateNodeWorkflowCallOptions(rawOpts: unknown): ValidatedNodeWorkflowCallOptions {
   return parseOpts(rawOpts, 'workflow() opts must be an object.', NODE_WF_PARSERS,
     (k) => `workflow() opts contains unknown key '${k}' (allowed: nodeId, cwd, timeoutMs, idempotent, label, phase).`)
+}
+
+export function executionResumeRef(info?: Pick<JournalAgentExecution, 'executionId' | 'conversationId'>): string | undefined {
+  return info?.executionId ?? (info?.conversationId === undefined ? undefined : String(info.conversationId))
 }
 
 export function executionSnapshotOf(node: {

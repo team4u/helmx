@@ -29,13 +29,13 @@ export interface ExecutionNode {
   summary?: ConversationSummary; label?: string; status: ExecutionStatus; children: ExecutionNode[]; aggregated: ExecutionAggregate; updatedAt: number
 }
 
-const STATUS_META: Record<ExecutionStatus, { priority: number; bucket: number; light: string; node: WorkflowNodeState['status']; active: boolean }> = {
-  blocked: { priority: 0, bucket: 0, light: 'blocked', node: 'running', active: true },
-  working: { priority: 1, bucket: 1, light: 'running', node: 'running', active: true },
-  error: { priority: 2, bucket: 2, light: 'failed', node: 'failed', active: false },
-  aborted: { priority: 3, bucket: 2, light: 'aborted', node: 'aborted', active: false },
-  pending: { priority: 4, bucket: 2, light: 'pending', node: 'pending', active: false },
-  done: { priority: 5, bucket: 2, light: 'completed', node: 'done', active: false },
+const STATUS_META: Record<ExecutionStatus, { bucket: number; light: string; node: WorkflowNodeState['status']; active: boolean }> = {
+  blocked: { bucket: 0, light: 'blocked', node: 'running', active: true },
+  working: { bucket: 1, light: 'running', node: 'running', active: true },
+  error: { bucket: 2, light: 'failed', node: 'failed', active: false },
+  aborted: { bucket: 2, light: 'aborted', node: 'aborted', active: false },
+  pending: { bucket: 2, light: 'pending', node: 'pending', active: false },
+  done: { bucket: 2, light: 'completed', node: 'done', active: false },
 }
 const RUN_STATUS_MAP: Record<WorkflowRunSummary['status'], ExecutionStatus> = { running: 'working', completed: 'done', aborted: 'aborted', failed: 'error' }
 const NODE_STATUS_MAP: Record<WorkflowNodeState['status'], ExecutionStatus> = { running: 'working', done: 'done', aborted: 'aborted', failed: 'error', pending: 'pending' }

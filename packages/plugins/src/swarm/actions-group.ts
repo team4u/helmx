@@ -4,16 +4,16 @@ import {
   ARCHIVED_COORDINATOR_TAG, ARCHIVED_WORKER_TAG, COORDINATOR_TAG, WORKER_TAG,
   assertGroupId, groupClosedError, groupNotFoundError, isPosIntId, isStateSeqConflictError, isStatusActiveRun,
   memberDisplayRef, memberRuntimeKeyOf, normalizeThinkingLevel, setConversationTags, snapshotMemberTiming, swarmError,
-  type BoardViewDoc, type CollabGroupRecord, type GroupMemberState, type MemberRuntimeKey, type MemberRuntimeSummary,
+  type CollabGroupRecord, type GroupMemberState, type MemberRuntimeKey, type MemberRuntimeSummary,
   type RetainedWorktreeInfo, type SwarmCoordinator, type UncleanedWorktreeInfo,
 } from './contracts.js'
 import type {
-  CloseGroupInput, CreateGroupInput, DispatchWorkerResult, ListGroupSummary, ListGroupsInput, UpdateGroupInput,
+  CloseGroupInput, CreateGroupInput, GroupResult, DispatchWorkerResult, ListGroupSummary, ListGroupsInput, UpdateGroupInput,
 } from './action-schemas.js'
 import { computeStallWatermark } from './board-stall.js'
 import { clearMemberTaskFields } from './recovery.js'
 import {
-  checkMemberWorktree, inspectManagedWorktree, isIgnorableWorktreeError, settleMemberWorktree, toRetainedWorktreeInfo,
+  checkMemberWorktree, hasUnmergedWork, unmergedCount, inspectManagedWorktree, isIgnorableWorktreeError, settleMemberWorktree, toRetainedWorktreeInfo,
   type CheckedMemberWorktree,
 } from './worktree-bridge.js'
 
@@ -199,7 +199,7 @@ export async function ensureCoordinatorGroup(
   ctx: HelmxPluginContext,
   coordinator: SwarmCoordinator,
   input: EnsureCoordinatorGroupInput,
-): Promise<{ groupId: string; group: BoardViewDoc['group']; maxWorkersPerGroup: number }> {
+): Promise<GroupResult> {
   const { readConversationOrUndefined, enqueueDispatch, groups, getConfig } = coordinator
   const targetId = input.conversationId
   const conv = readConversationOrUndefined(targetId)
@@ -381,7 +381,7 @@ async function inspectRetainedWorktree(closing: GroupClosing, prev: RetainedWork
     if (!isIgnorableWorktreeError(err)) throw err
     return undefined
   }
-  const unmergedCommits = inspected.exists ? (inspected.unmergedCommits ?? inspected.commitsAhead ?? 0) : 0
+  const unmergedCommits = unmergedCount(inspected)
   return inspected.exists && (inspected.summary.dirtyFileCount > 0 || unmergedCommits > 0)
     ? toRetainedWorktreeInfo(prev.memberName, prev.nodeId, prev.worktreeId, inspected, unmergedCommits)
     : undefined
@@ -389,7 +389,7 @@ async function inspectRetainedWorktree(closing: GroupClosing, prev: RetainedWork
 
 function assertNoUnmergedWorktrees(closing: GroupClosing, freshGroup: CollabGroupRecord, checks: CheckedMemberWorktree[]): void {
   if (closing.keepWorktree || closing.force) return
-  const unmerged = checks.filter((i) => i.inspected.exists && (i.isDirty || i.unmergedCommits > 0))
+  const unmerged = checks.filter(hasUnmergedWork)
   if (unmerged.length === 0) return
   const branches = unmerged.map((i) => `@${i.member.name}:${i.inspected.currentBranch ?? i.inspected.record.branch}`).join(', ')
   throw swarmError(
@@ -415,7 +415,7 @@ export function createGroupHandlers(
 
   const createGroup = async (
     input: CreateGroupInput, contextConvId: number | undefined, idempotencyKey?: string, callerPrincipal?: string,
-  ): Promise<{ groupId: string; group: BoardViewDoc['group']; maxWorkersPerGroup: number }> => {
+  ): Promise<GroupResult> => {
     if (contextConvId === undefined && callerPrincipal !== undefined) {
       throw swarmError('conversation_scope_violation', `受限主体 '${callerPrincipal}' 未绑定会话，无权创建协作组`, 403, { callerPrincipal })
     }
@@ -434,7 +434,7 @@ export function createGroupHandlers(
 
   const updateGroup = async (
     input: UpdateGroupInput, conversationId: number | undefined, callerPrincipal?: string,
-  ): Promise<{ groupId: string; group: BoardViewDoc['group']; maxWorkersPerGroup: number }> => {
+  ): Promise<GroupResult> => {
     const group = resolveCoordinatorGroup(groups, input.groupId, conversationId, true, callerPrincipal)
     if (input.title !== undefined && (typeof input.title !== 'string' || !input.title.trim())) throw new HelmxError('validation_error', 'title 必须是非空字符串', 400, {})
     if (input.objective !== undefined && typeof input.objective !== 'string') throw new HelmxError('validation_error', 'objective 必须是字符串', 400, {})

@@ -1,6 +1,15 @@
-import { usePluginLocale } from '@helmx/plugin-client'
+import { useConversation, usePluginLocale } from '@helmx/plugin-client'
 import type { ReportOutput } from '../dispatch-actions.ts'
 export { questionLabel, useConversationLink, useConversationComparison as useComparison, useEnvironmentCheck } from '@helmx/plugin-client'
+
+export function usePeerSummary(id: number | undefined) {
+  return useConversation(id, { includeLive: false, includeDetail: false }).summary
+}
+
+export function decodeActionResult(value: unknown): unknown {
+  if (typeof value !== 'string') return value
+  try { return JSON.parse(value) } catch { return undefined }
+}
 
 export function useText() {
   const locale = usePluginLocale()

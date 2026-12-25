@@ -1,7 +1,7 @@
 /**
  * builtin:workflow — Deterministic multi-agent orchestration & subagent plugin.
  */
-import { availableParallelism } from 'node:os'
+import { defaultWorkflowConcurrency } from './workflow/dsl/index.js'
 import {
   COMPOSER_DOCK_SLOT,
   HELMX_EXTERNAL_AGENT_CONTEXT_CAPABILITY_ID,
@@ -84,21 +84,17 @@ function registerWorkflowUi(ctx: HelmxPluginContext): void {
   const libraryTarget = WORKFLOW_LIBRARY_TARGET
   ctx.ui.timelineRenderer({ id: 'background-report', kinds: ['helmx.input'], matchMeta: { renderer: BACKGROUND_REPORT_RENDERER }, client: { module: 'index.tsx', export: 'BackgroundReportCard' } })
   ctx.ui.timelineRenderer({ id: 'subagent-steer', kinds: ['helmx.input'], matchMeta: { renderer: SUBAGENT_STEER_RENDERER }, client: { module: 'index.tsx', export: 'SubagentSteerCard' } })
-  ctx.ui.toolView({
-    id: 'subagent-card', toolNames: [SUBAGENT_TOOL_NAME], replaceRow: true,
-    client: { module: 'index.tsx', export: 'SubagentToolView' },
-    detailClient: { module: 'index.tsx', export: 'SubagentToolDetail' },
-  })
-  ctx.ui.toolView({
-    id: 'workflow-card', toolNames: [SUBAGENT_WORKFLOW_TOOL_NAME], replaceRow: true,
-    client: { module: 'index.tsx', export: 'WorkflowToolView' },
-    detailClient: { module: 'index.tsx', export: 'WorkflowToolDetail' },
-  })
-  ctx.ui.toolView({
-    id: 'switch-model-card', toolNames: [WORKFLOW_SWITCH_MODEL_TOOL_NAME], replaceRow: true,
-    client: { module: 'index.tsx', export: 'WorkflowSwitchModelToolView' },
-    detailClient: { module: 'index.tsx', export: 'WorkflowSwitchModelToolDetail' },
-  })
+  for (const [id, toolName, component] of [
+    ['subagent-card', SUBAGENT_TOOL_NAME, 'Subagent'],
+    ['workflow-card', SUBAGENT_WORKFLOW_TOOL_NAME, 'Workflow'],
+    ['switch-model-card', WORKFLOW_SWITCH_MODEL_TOOL_NAME, 'WorkflowSwitchModel'],
+  ] as const) {
+    ctx.ui.toolView({
+      id, toolNames: [toolName], replaceRow: true,
+      client: { module: 'index.tsx', export: `${component}ToolView` },
+      detailClient: { module: 'index.tsx', export: `${component}ToolDetail` },
+    })
+  }
   ctx.ui.slot({ id: 'active-tray', target: COMPOSER_DOCK_SLOT, client: { module: 'index.tsx', export: 'WorkflowActiveTray' } })
   ctx.ui.workbenchPanel({
     id: 'tasks',
@@ -189,7 +185,7 @@ export function createWorkflowPlugin(): PluginDefinition {
       const presetsKv = ctx.kv<WorkflowPreset>('presets')
       const depthDoc = ctx.sessionDoc<ManagedSubagentEntry | null>('depth', null, { public: false, durable: true })
 
-      const defaultConcurrency = Math.max(2, Math.min(32, availableParallelism() * 2))
+      const defaultConcurrency = defaultWorkflowConcurrency()
       ctx.configSchema({
         type: 'object',
         additionalProperties: false,

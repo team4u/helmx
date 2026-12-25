@@ -13,6 +13,7 @@ import {
   applySchema,
   compileJsonSchema,
   derivedLabel,
+  executionResumeRef,
   executionSnapshotOf,
   omitUndefined,
   readCallScope,
@@ -281,9 +282,7 @@ class AgentCallRunner {
       }
       run.emitNode(cfg.index, node)
 
-      const persistedHandle =
-        failed.execution?.executionId ??
-        (failed.execution?.conversationId !== undefined ? String(failed.execution.conversationId) : undefined)
+      const persistedHandle = executionResumeRef(failed.execution)
       if (!(this.attempt < attemptLimit && persistedHandle !== undefined && run.host.resumeAgent !== undefined &&
         (run.retryFailedCalls || !redactedError.startsWith('[model_quota_exhausted]')))) {
         if (run.replay.history(scope, this.attempt + 1) !== undefined) {
@@ -520,7 +519,7 @@ class AgentCallRunner {
         return
       }
 
-      const resumeRef = node.executionId ?? (node.conversationId !== undefined ? String(node.conversationId) : undefined)
+      const resumeRef = executionResumeRef(node)
       const failureHandle = resumeRef !== undefined ? this.completedChild({ resumeRef }) : undefined
       if (failureHandle !== undefined) this.recordCompleted({ resumeRef })
       const redactedErr = run.redactText((result.error ?? 'Agent failed.').slice(0, 8192))

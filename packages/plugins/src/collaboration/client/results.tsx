@@ -1,10 +1,10 @@
 import { useEffect, useState } from 'react'
 import type { DraftScope } from '@helmx/protocol/browser'
-import { PluginQueryState, PluginSlot, useConversation, usePluginDocState, usePluginQuery } from '@helmx/plugin-client'
+import { PluginQueryState, PluginSlot, usePluginDocState, usePluginQuery } from '@helmx/plugin-client'
 import { Button, Callout, EmptyState, List, ListRow, ModalDialog, MonoId, ScreenSection, Stack, ToolDetailText, formatTime } from '@helmx/ui'
 import type { DispatchList } from '../dispatch-actions.ts'
 import { DispatchPager } from './history.tsx'
-import { deliveryLabel, useText } from './model.ts'
+import { deliveryLabel, usePeerSummary, useText } from './model.ts'
 
 type Props = {
   scope: DraftScope; directoryDoc: string; compact: boolean; jump: (target: string) => void
@@ -81,7 +81,7 @@ function ResultRows({ data, select }: { data: DispatchList; select: (selection: 
 function ResultRow({ task, select }: { task: Request; select: (selection: Selection) => void }) {
   const t = useText()
   const { dispatchId, targetConversationId } = task
-  const { summary } = useConversation(targetConversationId, { includeDetail: false, includeLive: false })
+  const summary = usePeerSummary(targetConversationId)
   const report = task.reports.at(-1)!
   return <ListRow title={summary?.title || `#${targetConversationId}`}
     meta={<span className="truncate">{report.summary}</span>}
@@ -128,7 +128,7 @@ function ResultsDialog({ scope, revision, visible, view, setView, close, jump }:
 function ResultDetail({ task, jump }: { task: Request; jump: Props['jump'] }) {
   const t = useText()
   const id = task.targetConversationId
-  const { summary } = useConversation(id, { includeDetail: false, includeLive: false })
+  const summary = usePeerSummary(id)
   if (!summary || summary.parentConversationId !== undefined) return <EmptyState compact title={t('Conversation unavailable', '会话不可用')} />
   const report = task.reports.at(-1)!
   return <>

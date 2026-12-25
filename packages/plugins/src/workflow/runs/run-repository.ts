@@ -30,6 +30,8 @@ import {
   type WorkflowRunSummary,
 } from '../../contracts.js'
 import { checkJsonBudget, encodeBoundedJson, MAX_DETAIL_BYTES, MAX_DETAIL_CACHE_BYTES } from '../budgets.js'
+import { previewLine } from '../preview.js'
+import { omitUndefined as compactObj } from '../dsl/boundary.js'
 import type { RunProgressSnapshot } from '../dsl/progress.js'
 import type { DslWorkflowRunHeader, PersistedSubagentSpec, RunDetail, RunHeader, RunPhase, SubagentRunHeader } from './types.js'
 
@@ -51,14 +53,7 @@ const MAX_HEADER_PHASES = 32
 export type WorkflowKvStore<T = RunHeader> = PluginKvHandle<T>
 export type AnyWorkflowKvStore = PluginKvHandle<RunHeader> | PluginKvHandle<unknown>
 
-/** Strip `undefined`-valued own properties while preserving key order and exact object shape. */
-export function compactObj<T extends object>(obj: T): T {
-  const out: Record<string, unknown> = {}
-  for (const [k, v] of Object.entries(obj)) {
-    if (v !== undefined) out[k] = v
-  }
-  return out as T
-}
+export { compactObj }
 
 export function newRunId(): string {
   return `wf_${randomUUID().replaceAll('-', '').slice(0, 12)}`
@@ -83,51 +78,13 @@ export function containsRedactedMarker(value: unknown): boolean {
   return visit(value)
 }
 
-function cleanInlinePreviewText(text: string): string {
-  return text
-    .replace(/^\s*(?:[-*+>]|\d+\.)\s+/g, '')
-    .replace(/`([^`]+)`/g, '$1')
-    .replace(/\*\*([^*]+)\*\*/g, '$1')
-    .replace(/\*([^*]+)\*/g, '$1')
-    .replace(/\s+/g, ' ')
-    .trim()
-}
-
 export function formatResultPreview(result: unknown, maxChars = RESULT_PREVIEW_MAX_CHARS): string {
   if (typeof result !== 'string') {
     try { return truncateText(encodeBoundedJson(result, MAX_DETAIL_BYTES, 'result preview') ?? String(result), maxChars) }
     catch { return '' }
   }
-  const stripped = result.slice(0, 16_384).replace(/<structured_output_contract>[\s\S]*?<\/structured_output_contract>/gi, '').trim()
-  if (stripped === '') return ''
-  let inFence = false
-  let firstHeadingLine: string | undefined
-  let firstCodeLine: string | undefined
-  for (const raw of stripped.split(/\r?\n/)) {
-    const trimmed = raw.trim()
-    if (/^(?:```|~~~)/.test(trimmed)) {
-      inFence = !inFence
-      continue
-    }
-    if (inFence) {
-      if (trimmed !== '' && firstCodeLine === undefined) firstCodeLine = trimmed.replace(/\s+/g, ' ')
-      continue
-    }
-    if (trimmed === '' || /^[-=_*#]{2,}$/.test(trimmed)) continue
-    const headingMatch = /^\s*#{1,6}(?:\s+(.*))?$/.exec(trimmed)
-    if (headingMatch !== null) {
-      const headingClean = cleanInlinePreviewText(headingMatch[1] ?? '')
-      if (headingClean !== '' && !/^[-=_*#]{2,}$/.test(headingClean) && firstHeadingLine === undefined) {
-        firstHeadingLine = headingClean
-      }
-      continue
-    }
-    const cleaned = cleanInlinePreviewText(raw)
-    if (cleaned === '' || /^[-=_*#]{2,}$/.test(cleaned)) continue
-    return truncateText(cleaned, maxChars)
-  }
-  const fallback = firstHeadingLine ?? firstCodeLine ?? ''
-  return fallback === '' ? '' : truncateText(fallback, maxChars)
+  const line = previewLine(result.slice(0, 16_384), false)
+  return line ? truncateText(line, maxChars) : ''
 }
 
 function boundNodeTexts(node: WorkflowNodeState, maxPrompt: number, maxText: number): WorkflowNodeState {
