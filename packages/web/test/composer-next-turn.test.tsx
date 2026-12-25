@@ -20,6 +20,7 @@ const { Composer } = await import('../src/conversation/Composer.js')
 const e = React.createElement
 
 const BASE_MODELS = [
+  { id: 'external/ValetVipImageModel1', provider: 'external', modelId: 'ValetVipImageModel1', label: 'DeepSeek-V4.1-Flash', available: true, thinkingLevels: ['off'] },
   { id: 'faux/glm-4.6', provider: 'faux', modelId: 'glm-4.6', available: true, thinkingLevels: ['off', 'low', 'high'] },
   { id: 'anthropic/claude-opus-4-6', provider: 'anthropic', modelId: 'claude-opus-4-6', available: true, thinkingLevels: ['off', 'medium', 'max'] },
   { id: 'anthropic/claude-3-7-sonnet', provider: 'anthropic', modelId: 'claude-3-7-sonnet', available: true, thinkingLevels: ['off', 'high'] },
@@ -153,7 +154,7 @@ describe('Composer one-turn override & runtimeModelOverride', () => {
       const standard = openPopover(h.host)
       const names = rowNames(standard)
       assert.equal(standard.dataset.mode, 'default')
-      assert.deepEqual(names, ['tier/claude-auto', ...BASE_MODELS.map((model) => model.modelId)])
+      assert.deepEqual(names, ['tier/claude-auto', ...BASE_MODELS.map((model) => model.label ?? model.modelId)])
       await actKey(standard.querySelector('input'), 'Escape')
       await rightClick()
       const temporary = picker()!
@@ -326,6 +327,23 @@ describe('Composer one-turn override & runtimeModelOverride', () => {
       await actClick(banner.querySelector('button'))
       assert.equal(readComposerText(h.ta()), '上次保留的正文')
       assertTempBadge(h.host)
+    } finally { h.unmount() }
+  })
+
+  test('composer uses catalog labels for current, staged and runtime models while preserving the full reference in titles', async () => {
+    const ref = 'external/ValetVipImageModel1'
+    const label = 'DeepSeek-V4.1-Flash'
+    const h = await mountComposerApp(makeConv(1, { model: ref }))
+    try {
+      const btn = h.host.querySelector<HTMLButtonElement>('button.composer-model-button')!
+      assert.equal(labelAndLevel(h.host)[0], label)
+      assert.ok(btn.title.includes(`${label} (${ref})`))
+      await h.rerender(makeConv(1, { model: ref, runtimeModelOverride: true, modelOverride: 'faux/glm-4.6' }))
+      assert.ok(btn.title.includes(`${label} (${ref})`) && btn.getAttribute('aria-label')?.includes(label))
+      await h.rerender(makeConv(1))
+      await pickTemp(h.host, ref)
+      assert.equal(labelAndLevel(h.host)[0], label)
+      assert.ok(btn.title.includes(`${label} (${ref})`) && btn.title.includes('faux/glm-4.6'))
     } finally { h.unmount() }
   })
 

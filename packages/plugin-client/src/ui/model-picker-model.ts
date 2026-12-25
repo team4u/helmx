@@ -26,15 +26,15 @@ export { formatModelShortName }
 
 export interface ModelRowDisplay { name: string; source: string }
 
-export function formatModelRowDisplay(model: { provider: string; modelId: string }): ModelRowDisplay {
+export function formatModelRowDisplay(model: Pick<HostModelEntry, 'provider' | 'modelId' | 'label'>): ModelRowDisplay {
   const provider = model.provider.trim()
   const rawModelId = model.modelId.trim()
   const slashIdx = rawModelId.lastIndexOf('/')
   if (slashIdx >= 0 && slashIdx < rawModelId.length - 1) {
     const prefix = rawModelId.slice(0, slashIdx)
-    return { name: rawModelId.slice(slashIdx + 1), source: prefix !== '' ? (provider !== '' ? `${provider}/${prefix}` : prefix) : provider }
+    return { name: model.label || rawModelId.slice(slashIdx + 1), source: prefix !== '' ? (provider !== '' ? `${provider}/${prefix}` : prefix) : provider }
   }
-  return { name: rawModelId !== '' ? rawModelId : provider, source: provider }
+  return { name: model.label || rawModelId || provider, source: provider }
 }
 
 const THINKING_LEVEL_ORDER: ReadonlyArray<string> = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max']
@@ -239,12 +239,13 @@ export function filterModelPickerCatalog(
   const modelsById = new Map(models.map((m) => [m.id, m]))
   const eligibleTiers = excludeAgentTurnModels ? rawTiers.filter((t) => !isAgentTurnTierEntry(t, modelsById)) : rawTiers
   const eligibleModels = excludeAgentTurnModels ? models.filter((m) => !isAgentTurnModelEntry(m)) : models
+  const matchesModel = (ref: string, label?: string) => ref.toLowerCase().includes(q) || label?.toLowerCase().includes(q)
   const filteredTiers = eligibleTiers.filter(
     (t) =>
       t.available && t.disabled !== true &&
-      (q === '' || `${MODEL_TIER_PREFIX}/${t.id}`.toLowerCase().includes(q) || t.model.toLowerCase().includes(q) || (t.description?.toLowerCase().includes(q) ?? false)),
+      (q === '' || `${MODEL_TIER_PREFIX}/${t.id}`.toLowerCase().includes(q) || matchesModel(t.model, modelsById.get(t.model)?.label) || (t.description?.toLowerCase().includes(q) ?? false)),
   )
-  const filteredModels = eligibleModels.filter((m) => m.available && m.disabled !== true && m.id.toLowerCase().includes(q))
+  const filteredModels = eligibleModels.filter((m) => m.available && m.disabled !== true && matchesModel(m.id, m.label))
   const navItems = [
     ...filteredTiers.map((t) => ({ id: `${MODEL_TIER_PREFIX}/${t.id}` })),
     ...filteredModels.map((m) => ({ id: m.id })),

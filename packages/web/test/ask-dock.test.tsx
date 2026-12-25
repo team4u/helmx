@@ -394,7 +394,8 @@ describe('ask-dock', () => {
     assert.equal(document.querySelector('.ask-dock-hint')?.textContent, 'Reply directly in composer to skip.')
     await actClick(radiosIn()[1])
     const modelBtn = document.querySelector<HTMLButtonElement>('button.composer-model-button')!
-    assert.match(modelBtn.textContent ?? '', /gpt-5/)
+    assert.equal(modelBtn.textContent?.trim(), 'GPT-5')
+    assert.equal(modelBtn.title, 'GPT-5 (openai/gpt-5)')
     await actClick(modelBtn)
     const chips = [...document.querySelectorAll<HTMLButtonElement>('.composer-model-level-chip')]
     assert.deepEqual(chips.map((c) => c.textContent?.trim()), ['off', 'low', 'medium', 'high'])

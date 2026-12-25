@@ -184,7 +184,7 @@
 
 | 命令 | 说明与参数 |
 | --- | --- |
-| `helmx models list` | 列出已聚合的可用模型目录；`--q <keywords>` 按 `provider`、`modelId` 或 `provider/modelId` 过滤（`thinkingLevels` 同步只保留命中模型） |
+| `helmx models list` | 列出模型目录，显示名与 ID 不同时附带 `label`。`--q <keywords>` 按 `label`、`provider`、`modelId` 或 `provider/modelId` 过滤（`thinkingLevels` 同步只保留命中模型） |
 | `helmx models default` | 无写标志为读取当前全局默认配置；写入支持 `--set <provider/model\|''>`、`--thinking <level\|''>`、`--model-thinking <provider/model=level>`、`--compaction <provider/model\|''>`、`--compaction-thinking <level\|''>`（传空字符串清空对应覆写） |
 | `helmx models providers` | 列出模型网关 Provider 摘要（认证方式、是否动态目录） |
 | `helmx models refresh` | `--provider <id>`、`--providers <csv\|json>`（二者互斥）、`--force`（跳过缓存 TTL） |

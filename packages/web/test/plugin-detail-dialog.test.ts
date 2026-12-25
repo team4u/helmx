@@ -274,9 +274,11 @@ test('PluginConfigForm：model/node/profile/string[]/enum/directory/file 特殊�
       assert.ok(popover.querySelector('button.composer-model-level-chip') === null)
       assert.ok([...popover.querySelectorAll('button.composer-model-reset')].some((b) => (b.textContent ?? '').includes('未选择模型')))
       const rows = [...popover.querySelectorAll<HTMLElement>('button.composer-model-row-main')]
-      const texts = rows.map((el) => el.textContent ?? '')
-      assert.ok(texts.some((t) => t.includes('gpt-5') && t.includes('openai')) && !texts.some((t) => t.includes('claude-disabled') || t.includes('gemini-unconfigured')))
-      await actClick(rows.find((el) => (el.textContent ?? '').includes('gpt-5'))!)
+      assert.equal(rows.length, 1)
+      assert.equal(rows[0]!.querySelector('.composer-model-row-name')?.textContent, 'GPT-5')
+      assert.equal(rows[0]!.querySelector('.composer-model-row-source')?.textContent, 'openai')
+      await actClick(rows[0]!)
+      assert.equal(trigger.title, 'GPT-5 (openai/gpt-5)')
       await actClick(buttonByText(container, '保存配置')!)
     }, {
       models: [

@@ -41,6 +41,13 @@ export function formatModelShortName(modelRef: string | undefined): string {
   return trimmed
 }
 
+export function formatModelDisplay(ref: string | undefined, label?: string): { name: string; title: string } {
+  return {
+    name: label || formatModelShortName(ref),
+    title: label && ref ? `${label} (${ref})` : ref ?? '',
+  }
+}
+
 export const compareCodeUnit = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0)
 
 export function codePointLength(text: string): number {

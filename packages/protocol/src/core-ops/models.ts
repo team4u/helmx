@@ -15,7 +15,7 @@ export const MODEL_CORE_OPERATIONS = [
   defineCoreOp('models.list', {
     description: 'List the available model catalog, thinking levels, and current defaults (supports optional keyword filter q)',
     inputSchema: s.object({
-      q: s.optional(s.string({ minLength: 1, description: 'Optional case-insensitive whitespace-tokenized AND filter matching provider or modelId' })),
+      q: s.optional(s.string({ minLength: 1, description: 'Optional case-insensitive whitespace-tokenized AND filter matching provider, modelId, provider/modelId or display label' })),
     }),
     cli: { command: ['models', 'list'] },
     action: { idempotent: true },

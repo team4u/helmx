@@ -217,7 +217,7 @@ test('search, models list/providers/refresh/test/filter, plugins, status, and st
     'GET /api/search?q=hello&limit=5&ownedBy=human': () => ({ body: { hits: [], hasMore: false } }),
     'GET /api/search?q=hello&maxPerConversation=20': () => ({ body: { hits: [], hasMore: false } }),
     'GET /api/search?q=q&limit=25': () => ({ body: { hits: [], hasMore: false } }),
-    'GET /api/models': () => ({ body: { models: [{ provider: 'openai', modelId: 'gpt', available: true }, { provider: 'anthropic', modelId: 'sonnet', available: true }], thinkingLevels: {} } }),
+    'GET /api/models': () => ({ body: { models: [{ provider: 'openai', modelId: 'gpt', available: true }, { provider: 'anthropic', modelId: 'sonnet', label: 'Claude Sonnet', available: true }], thinkingLevels: {} } }),
     'GET /api/models/providers': () => ({ body: [{ id: 'deepseek', name: 'DeepSeek', modelCount: 2, authMethods: [{ type: 'api_key', label: 'API Key' }] }] }),
     'POST /api/models/refresh': (body) => {
       const p = body as { provider?: string; providers?: string[] }
@@ -274,8 +274,8 @@ test('search, models list/providers/refresh/test/filter, plugins, status, and st
   assert.equal(hub.hits.length, hitsBeforeBadSearch)
 
   // models list/providers/refresh/test
-  assert.deepEqual(await json(['models', 'list']), { models: [{ provider: 'openai', modelId: 'gpt', available: true }, { provider: 'anthropic', modelId: 'sonnet', available: true }], thinkingLevels: {} })
-  assertMatches((await ok(['models', 'list'])).out, [/provider\s+modelId\s+available/, /openai\s+gpt\s+true/])
+  assert.deepEqual(await json(['models', 'list']), { models: [{ provider: 'openai', modelId: 'gpt', available: true }, { provider: 'anthropic', modelId: 'sonnet', label: 'Claude Sonnet', available: true }], thinkingLevels: {} })
+  assertMatches((await ok(['models', 'list'])).out, [/provider\s+modelId\s+available\s+label/, /openai\s+gpt\s+true/, /anthropic\s+sonnet\s+true\s+Claude Sonnet/])
   assert.equal((await json<Array<{ id: string }>>(['models', 'providers']))[0]?.id, 'deepseek')
 
   for (const [argv, expectedBody, expectedProviders] of [

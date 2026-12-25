@@ -331,7 +331,8 @@ test('ProfileDetailDialog: per-model thinking default, SSE refresh preservation,
     { models: mockModels, modelDefaults: { modelThinkingLevels: { 'claude-3-7-sonnet': 'high' } }, skills: mockSkills },
     ({ container }) => {
       const trigger = container.querySelector<HTMLButtonElement>('#profile-form-model')!
-      assertMatches(trigger.textContent ?? '', ['claude-3-7-sonnet', '· high'])
+      assertMatches(trigger.textContent ?? '', ['Claude 3.7 Sonnet', '· high'])
+      assert.ok(trigger.title.includes('Claude 3.7 Sonnet (claude-3-7-sonnet)'))
       assert.doesNotMatch(trigger.textContent ?? '', /· low/)
     },
   )

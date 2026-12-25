@@ -1,13 +1,16 @@
 /** Host adapter for shared ModelPickerControl (i18n copy + notice + models center). */
 import { useCallback, useMemo } from 'react'
 import { resolveModelPickerCopy, type ModelPickerControlCopy } from '@helmx/plugin-client'
-import type { HelmxLocale, UiNoticeLevel } from '@helmx/protocol/browser'
+import { formatModelDisplay, type HelmxLocale, type HostModelEntry, type UiNoticeLevel } from '@helmx/protocol/browser'
 import type { WebMessageTranslator } from '../i18n/catalog.js'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { useHelmxExternalStore, useOptionalStoreActions } from '../lib/store-context.js'
 import { shouldOpenCenterInRightSplit } from '../lib/types.js'
 import { useHideKeyboardHints } from '../lib/use-media-query.js'
 import { COMPOSER_SHORTCUTS } from './keybindings-model.js'
+
+export const resolveModelDisplay = (models: readonly HostModelEntry[] | undefined, ref: string | undefined) =>
+  formatModelDisplay(ref, ref ? models?.find((m) => m.id === ref)?.label : undefined)
 
 export const useModelPickerShortcutHint = (): string =>
   useHideKeyboardHints() ? '' : ` (${COMPOSER_SHORTCUTS.toggleModelPicker})`

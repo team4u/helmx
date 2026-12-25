@@ -152,7 +152,7 @@ export const sortProvidersConfiguredFirst = (providers: ProviderItem[]): Provide
 
 export function summarizeCardModels(provider: ProviderItem, maxPreview = 3): { previewNames: string[]; remainingCount: number } {
   const available = (provider.models ?? []).filter((m) => m.enabled !== false)
-  const previewNames = available.slice(0, maxPreview).map((m) => formatModelShortName(m.name || m.id))
+  const previewNames = available.slice(0, maxPreview).map((m) => m.name && m.name !== m.id ? m.name : formatModelShortName(m.id))
   return { previewNames, remainingCount: Math.max(0, available.length - previewNames.length) }
 }
 

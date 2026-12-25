@@ -10,7 +10,7 @@ import type { ApiKeyAuth, MutableModels, Provider } from '@earendil-works/pi-ai'
 import { createModels } from '@earendil-works/pi-ai/models'
 import { builtinProviders } from '@earendil-works/pi-ai/providers/all'
 import { fauxAssistantMessage, fauxProvider, type FauxResponseFactory } from '@earendil-works/pi-ai/providers/faux'
-import { HelmxError, type ProviderConfig } from '@helmx/protocol'
+import { filterModelCatalog, HelmxError, type ProviderConfig } from '@helmx/protocol'
 import { probeProviderConnection } from '../src/runtime/model-connection-test.js'
 import {
   buildModels,
@@ -108,6 +108,24 @@ async function drainStream(stream: AsyncIterable<unknown>) {
 }
 
 describe('compatible gateways (openai & anthropic protocols)', () => {
+  test('catalog exposes distinct display names and searches them without changing model references', async () => {
+    const models = createModels()
+    const list = [
+      makeTestModel('gateway', 'ValetVipImageModel1', { name: '  DeepSeek-V4.1-Flash  ' }),
+      makeTestModel('gateway', 'family/plain'),
+      makeTestModel('gateway', 'blank', { name: '  ' }),
+      makeTestModel('gateway', 'gpt', { name: 'GPT' }),
+    ]
+    models.setProvider({ id: 'gateway', name: 'Gateway', baseUrl: 'http://gateway.local', auth: {}, getModels: () => list, getAllModels: () => list } as unknown as Provider)
+    const catalog = await listModelCatalog(models)
+    assert.deepEqual(catalog.models.map((m) => m.label), ['DeepSeek-V4.1-Flash', undefined, undefined, 'GPT'])
+    for (const query of ['gateway deepseek', 'gateway/ValetVipImageModel1']) {
+      const filtered = filterModelCatalog(catalog, query)
+      assert.deepEqual(filtered.models, [catalog.models[0]])
+      assert.deepEqual(Object.keys(filtered.thinkingLevels), ['gateway/ValetVipImageModel1'])
+    }
+  })
+
   test('static model window is marked unknown; listModelCatalog projects only real known windows', async () => {
     const compat = buildModels({ providers: [openaiCompatConfig('http://127.0.0.1:9/v1')], apiKeys: () => ({}) })
     const model = compat.getModel('gw-openai', 'gw-openai-model')!

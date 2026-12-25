@@ -26,7 +26,7 @@ import {
   type StandbyDefaultEnv,
   type StandbyDraftState,
 } from './conversation-stores.js'
-import { useModelPickerControlAdapter, useModelPickerShortcutHint } from './model-picker-adapter.js'
+import { resolveModelDisplay, useModelPickerControlAdapter, useModelPickerShortcutHint } from './model-picker-adapter.js'
 import { useEnvNodeHome } from './use-env-node-home.js'
 
 export interface StandbyModelPickerProps {
@@ -81,6 +81,7 @@ export function StandbyModelPicker({
 
   const stagedModel = draft.nextTurnModel || undefined
   const stagedThinking = draft.nextTurnThinkingLevel || undefined
+  const currentDisplay = resolveModelDisplay(models, effectiveModel)
   let buttonTitle: string
   if (pickerDisabled) {
     buttonTitle = t('composer.model.lockedNote')
@@ -89,11 +90,11 @@ export function StandbyModelPicker({
     const levels = (targetModel ? models.find((m) => m.id === targetModel)?.thinkingLevels : undefined) ?? findTier(targetModel)?.thinkingLevels ?? ['off']
     const stagedLevel = resolveEffectiveThinkingLevel(levels, stagedThinking ?? (stagedModel ? '' : effectiveThinkingLevel))
     const stagedSuffix = levels.some((l) => l !== 'off') && stagedLevel && stagedLevel !== 'off' ? t('composer.model.thinkingSuffix', { level: stagedLevel }) : ''
-    const baseline = effectiveModel || t('composer.model.baselineDefault')
-    buttonTitle = t('composer.model.nextTurnTitle', { model: targetModel ?? baseline, thinking: stagedSuffix, baseline, shortcut })
+    const baseline = currentDisplay.title || t('composer.model.baselineDefault')
+    buttonTitle = t('composer.model.nextTurnTitle', { model: resolveModelDisplay(models, targetModel).title || baseline, thinking: stagedSuffix, baseline, shortcut })
   } else {
     buttonTitle = effectiveModel
-      ? t('composer.model.currentTitle', { model: effectiveModel, thinking: thinkingSuffix, shortcut })
+      ? t('composer.model.currentTitle', { model: currentDisplay.title, thinking: thinkingSuffix, shortcut })
       : t('composer.model.followsDefaultTitle', { thinking: thinkingSuffix, shortcut })
   }
 
@@ -137,7 +138,7 @@ export function StandbyModelPicker({
             error: null,
           }),
       }}
-      resetLabel={profile.model ? t('composer.model.followProfileDefaultModel', { model: profile.model }) : t('composer.model.followProfileDefault')}
+      resetLabel={profile.model ? t('composer.model.followProfileDefaultModel', { model: resolveModelDisplay(models, profile.model).title }) : t('composer.model.followProfileDefault')}
       resetTitle={t('composer.model.standbyResetTitle')}
       buttonTitle={buttonTitle}
       disabled={pickerDisabled}

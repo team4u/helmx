@@ -3,7 +3,7 @@
  * Exports only `ModelPickerControl` and TypeScript types (Fast Refresh compliant).
  */
 import { useEffect, useId, useMemo, useRef, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent } from 'react'
-import { MODEL_TIER_PREFIX, type HostModelEntry } from '@helmx/protocol/browser'
+import { MODEL_TIER_PREFIX, formatModelDisplay, type HostModelEntry } from '@helmx/protocol/browser'
 import {
   Badge, Button, HelmxIcon, IconButton, Kbd, Popover, PopoverAnchor, PopoverContent, PopoverHeader,
   PopoverPortal, PopoverTrigger, SearchBox, SegmentedControl, Tooltip, shouldBypassContextMenu,
@@ -14,7 +14,7 @@ import { usePluginClientHost } from '../host-port.js'
 import { usePanelShortcut } from './pane-shortcut.js'
 import {
   EMPTY_MODELS, EMPTY_TIERS, MODEL_PICKER_COPY, formatModelPickerCopy, formatModelRowDisplay,
-  formatModelShortName, isAgentTurnModelEntry, isAgentTurnTierEntry, resolveEffectiveThinkingLevel,
+  isAgentTurnModelEntry, isAgentTurnTierEntry, resolveEffectiveThinkingLevel,
   useModelPickerState,
   type ModelPickerControlProps, type ModelPickerInitialMode, type ModelPickerNextTurnMode,
   type ModelPickerPresetScopeMode, type ModelPickerSize, type ModelPickerVariant,
@@ -92,7 +92,7 @@ export function ModelPickerControl(props: ModelPickerControlProps) {
     ? tiers.find((t) => `${MODEL_TIER_PREFIX}/${t.id}` === triggerModel)
     : undefined
   const isTriggerAgentTurn = isAgentTurnModelEntry(currentModel) || isAgentTurnTierEntry(currentTier, modelsById)
-  const rawShortName = formatModelShortName(triggerModel)
+  const { name: rawShortName, title: modelTitle } = formatModelDisplay(triggerModel, currentModel?.label)
   const shortName = rawShortName !== '' ? rawShortName : (placeholderLabel ?? copy.defaultLabel)
   const modelChars = Array.from(shortName)
   const suffixLength = Math.min(7, Math.floor(modelChars.length / 3))
@@ -104,6 +104,7 @@ export function ModelPickerControl(props: ModelPickerControlProps) {
   const showLevel =
     showThinkingLevels && currentLevels.some((l) => l !== 'off') && effectiveLevel !== '' && effectiveLevel !== 'off'
 
+  const triggerTitle = buttonTitle ?? (modelTitle && showLevel ? `${modelTitle} · ${effectiveLevel}` : modelTitle || placeholderLabel)
   const canOpenNextTurn = !isFieldVariant && !isPresetScope && renderTrigger === undefined &&
     nextTurnMode !== undefined && !state.isNextTurnDisabled && !disabled && !pending
   const triggerRef = useRef<HTMLButtonElement>(null)
@@ -240,7 +241,7 @@ export function ModelPickerControl(props: ModelPickerControlProps) {
               aria-expanded={state.open}
               aria-describedby={isFieldVariant ? fieldProps['aria-describedby'] : undefined}
               aria-label={resolvedTriggerAriaLabel}
-              title={canOpenNextTurn && enableShortcut ? [buttonTitle, copy.nextTurnShortcutHint].filter(Boolean).join('\n') : buttonTitle}
+              title={canOpenNextTurn && enableShortcut ? [triggerTitle, copy.nextTurnShortcutHint].filter(Boolean).join('\n') : triggerTitle}
               data-next-turn-trigger={canOpenNextTurn ? 'true' : undefined}
               aria-keyshortcuts={canOpenNextTurn && enableShortcut ? 'Control+Shift+L' : undefined}
               onContextMenu={handleNextTurnContextMenu}
@@ -357,6 +358,7 @@ export function ModelPickerControl(props: ModelPickerControlProps) {
                   {state.filtered.filteredTiers.map((tier, idx) => {
                     const tierRef = `${MODEL_TIER_PREFIX}/${tier.id}`
                     const isCurrent = tierRef === listEffectiveModel
+                    const target = formatModelDisplay(tier.model, modelsById.get(tier.model)?.label)
                     const requested = tier.thinkingLevel || (catalog?.modelThinkingLevels?.[tier.model] ?? '').trim()
                     const levels = tier.thinkingLevels ?? modelLevelsById.get(tier.model)
                     const tierPresetBadge = levels === undefined || levels.some((level) => level !== 'off')
@@ -365,14 +367,14 @@ export function ModelPickerControl(props: ModelPickerControlProps) {
                       <div key={tierRef} {...rowProps(idx, isCurrent, isAgentTurnTierEntry(tier, modelsById))}>
                         <button
                           type="button" tabIndex={-1} className="composer-model-row-main" disabled={disabled}
-                          title={formatModelPickerCopy(copy.tierRowTitle, { tier: tierRef, model: tier.model })}
+                          title={formatModelPickerCopy(copy.tierRowTitle, { tier: tierRef, model: target.title })}
                           aria-current={isCurrent ? 'true' : undefined}
                           onClick={(e) => state.applySelection(tierRef, null, e.shiftKey && nextTurnMode !== undefined && !isPresetScope)}
                         >
                           <span className="composer-model-row-name-line">
                             <HelmxIcon name="layers" size={12} className="composer-model-tier-icon" />
                             <span className="mono composer-model-row-name">{tierRef}</span>
-                            <span className="popover-item-meta">· {formatModelShortName(tier.model)}</span>
+                            <span className="popover-item-meta">· {target.name}</span>
                             {isCurrent ? <HelmxIcon name="check" size={12} className="composer-model-row-check" /> : null}
                           </span>
                           <span className="popover-item-meta composer-model-row-source">{tier.description || tier.model}</span>
@@ -392,11 +394,12 @@ export function ModelPickerControl(props: ModelPickerControlProps) {
                 const rowSupportsThinking = showThinkingLevels && levels.some((l) => l !== 'off')
                 const activeRowLevel = isCurrent ? resolveEffectiveThinkingLevel(levels, listActiveThinkingLevel) : ''
                 const display = formatModelRowDisplay(model)
+                const { title } = formatModelDisplay(model.id, model.label)
                 return (
                   <div key={model.id} {...rowProps(idx, isCurrent, isAgentTurnModelEntry(model))}>
                     <button
                       type="button" tabIndex={-1} className="composer-model-row-main" disabled={disabled}
-                      title={formatModelPickerCopy(copy.rowDefaultTitle, { model: model.id })}
+                      title={formatModelPickerCopy(copy.rowDefaultTitle, { model: title })}
                       aria-current={isCurrent ? 'true' : undefined}
                       onClick={(e) => state.applySelection(model.id, null, e.shiftKey && nextTurnMode !== undefined && !isPresetScope)}
                     >
@@ -416,7 +419,7 @@ export function ModelPickerControl(props: ModelPickerControlProps) {
                               className={isKbdActive ? 'segmented-control-btn composer-model-level-chip is-active' : 'segmented-control-btn composer-model-level-chip'}
                               data-kbd-active={isKbdActive ? 'true' : undefined}
                               aria-pressed={isCurrent && level === activeRowLevel ? 'true' : undefined}
-                              title={formatModelPickerCopy(copy.levelChipTitle, { model: model.id, level })}
+                              title={formatModelPickerCopy(copy.levelChipTitle, { model: title, level })}
                               onClick={(e) => state.applySelection(model.id, level, e.shiftKey && nextTurnMode !== undefined && !isPresetScope)}
                             >
                               {level}

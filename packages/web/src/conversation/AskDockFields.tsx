@@ -2,12 +2,12 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import type * as React from 'react'
 import { resolveLocalizedText, type AskAnswers, type AskJsonValue, type AskKind } from '@helmx/protocol/browser'
 import { Button, HelmxIcon, Input, Select, Stack, Textarea } from '@helmx/ui'
-import { ModelPickerControl } from '@helmx/plugin-client'
+import { ModelPickerControl, useHostModels } from '@helmx/plugin-client'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { isImeComposing } from '../lib/ime.js'
 import { composeMultiChoiceValues, isMultiChoiceField } from './ask-dock-model.js'
 import type { AskDisplayField } from './ask-dock/schema-model.js'
-import { useModelPickerControlAdapter } from './model-picker-adapter.js'
+import { resolveModelDisplay, useModelPickerControlAdapter } from './model-picker-adapter.js'
 
 export interface FocusChoiceOptionRequest { index: number; seq: number }
 
@@ -213,7 +213,8 @@ function AskModelField({ conversationId, field, fieldId, fieldLabel, stringValue
   const placeholder = t('composer.ask.modelKeepCurrent')
   const thinkingField = typeof field.thinkingLevelField === 'string' && field.thinkingLevelField !== '' ? field.thinkingLevelField : undefined
   const activeThinking = thinkingField !== undefined ? (thinkingLevelValue ?? '') : ''
-  const displayTitle = stringValue ? (activeThinking ? `${stringValue} · ${activeThinking}` : stringValue) : placeholder
+  const { title } = resolveModelDisplay(useHostModels()?.models, stringValue)
+  const displayTitle = title && activeThinking ? `${title} · ${activeThinking}` : title || placeholder
   const patchModel = (id: string, level = '') => onPatchAnswers(thinkingField !== undefined ? { [field.name]: id, [thinkingField]: level } : { [field.name]: id })
 
   return (

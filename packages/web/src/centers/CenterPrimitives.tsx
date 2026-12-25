@@ -88,7 +88,7 @@ export function CenterModelPicker({
   return (
     <>
       <ModelPickerControl
-        variant="field" size={size} buttonId={buttonId} buttonAriaLabel={ariaLabel} buttonTitle={model || placeholder}
+        variant="field" size={size} buttonId={buttonId} buttonAriaLabel={ariaLabel}
         placeholderLabel={placeholder} effectiveModel={model} activeThinkingLevel={activeThinkingLevel}
         resetLabel={effectiveReset} resetTitle={effectiveReset} enableShortcut={false} allowTiers={allowTiers}
         excludeAgentTurnModels={excludeAgentTurnModels} presetScopeMode={presetScopeMode} disabled={disabled}

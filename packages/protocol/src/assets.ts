@@ -187,6 +187,7 @@ export interface ModelTierCatalogEntry extends ModelTierSpec {
 export interface ModelCatalogEntry {
   provider: string
   modelId: string
+  label?: string
   available: boolean
   contextWindow?: number
   disabled?: boolean

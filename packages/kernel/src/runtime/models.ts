@@ -203,6 +203,7 @@ export async function listModelCatalog(
     const executionMode = defaults?.executionModeOf?.(provider.id)
     const turnTrace = defaults?.turnTraceOf?.(provider.id)
     for (const model of models.getModels(provider.id)) {
+      const label = nonBlank(model.name)
       const contextWindow = knownContextWindowOf(model)
       const meta = model as Model<Api> & HelmxModelSourceMeta
       const defaultNodeId = nonBlank(meta.helmxDefaultNodeId)
@@ -210,6 +211,7 @@ export async function listModelCatalog(
       entries.push({
         provider: provider.id,
         modelId: model.id,
+        ...(label && label !== model.id ? { label } : {}),
         available,
         ...(contextWindow !== undefined ? { contextWindow } : {}),
         ...(disabled?.includes(model.id) ? { disabled: true } : {}),

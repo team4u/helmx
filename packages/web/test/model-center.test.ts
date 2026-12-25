@@ -12,7 +12,7 @@ import { ModelCard } from '../src/models/ModelCard.js'
 import { ModelCenter } from '../src/models/ModelCenter.js'
 import {
   buildDefaultProviders, buildMergedProviders, buildProviderCategoryCounts,
-  filterProviders, isProviderFilterEligible, parseCustomModelIds, sortProvidersConfiguredFirst,
+  filterProviders, isProviderFilterEligible, listProviderDefaultCandidates, parseCustomModelIds, sortProvidersConfiguredFirst,
   summarizeCardModels, validateProviderDialogDraft, type ProviderItem,
 } from '../src/models/model-center-model.js'
 import { ModelDetailDialog } from '../src/models/ModelDetailDialog.js'
@@ -112,6 +112,13 @@ test('model-center-model: presets, custom validation, filter eligibility, fuzzy 
   assert.deepEqual([anth?.configured, anth?.modelsCount, anth?.models?.[0]?.name], [true, 1, 'Claude 3.7 Sonnet (Remote)'])
   const vllm = mergedGw.find((p) => p.id === 'custom-vllm')
   assert.deepEqual([vllm?.name, vllm?.configured], ['本地 vLLM', true])
+
+  const labeled = [makeModel('magpie', 'm/auto/sol', { label: 'GPT / Sol' })]
+  const [provider] = buildMergedProviders([], [], [], labeled, [{ id: 'magpie', name: 'Magpie', modelCount: 1, authMethods: [] }], enT)
+  assert.deepEqual(summarizeCardModels(provider!).previewNames, ['GPT / Sol'])
+  assert.deepEqual(listProviderDefaultCandidates(provider, provider!.models!, labeled), [
+    { id: 'magpie/m/auto/sol', label: 'GPT / Sol (m/auto/sol)' },
+  ])
 
   // Context window & thinking tags
   const tagged = buildMergedProviders(

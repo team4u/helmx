@@ -392,19 +392,20 @@ test('plugin.changed / omitPluginDocLoadErrors / reconcilePluginsState 活跃态
 
 test('normalizeModelCatalogInfo、assetsApi.setModelFilter、submitInput 单轮参数与 authTokenEpoch 401 防误踢', async () => {
   const cat = normalizeModelCatalogInfo({
-    models: [{ provider: 'gateway', modelId: 'family/model', available: true, contextWindow: 200_000 }, { provider: 'anthropic', modelId: 'claude', available: false }],
+    models: [{ provider: 'gateway', modelId: 'family/model', label: 'Family Model', available: true, contextWindow: 200_000 }, { provider: 'anthropic', modelId: 'claude', available: false }],
     thinkingLevels: { 'gateway/family/model': ['off', 'low', 'high'] },
     defaultModel: 'magpie/group/smart', defaultCompactionModel: 'openai/gpt-4o-mini', defaultCompactionThinkingLevel: 'low',
     modelTiers: [{ id: 'auto', model: 'anthropic/claude', available: true, thinkingLevel: 'high', thinkingLevels: ['off', 'high'], description: 'Auto', executorModel: 'faux/legacy', maxExecutionSteps: 30 }],
   })
   assert.deepEqual(cat.models, [
-    { id: 'gateway/family/model', provider: 'gateway', modelId: 'family/model', available: true, contextWindow: 200_000, thinkingLevels: ['off', 'low', 'high'] },
+    { id: 'gateway/family/model', provider: 'gateway', modelId: 'family/model', label: 'Family Model', available: true, contextWindow: 200_000, thinkingLevels: ['off', 'low', 'high'] },
     { id: 'anthropic/claude', provider: 'anthropic', modelId: 'claude', available: false, thinkingLevels: ['off'] },
   ])
   assert.equal('contextWindow' in cat.models[1]!, false)
   assert.deepEqual([cat.defaultModel, cat.defaultCompactionModel, cat.defaultCompactionThinkingLevel], ['magpie/group/smart', 'openai/gpt-4o-mini', 'low'])
   assert.deepEqual(cat.modelTiers, [{ id: 'auto', model: 'anthropic/claude', available: true, thinkingLevel: 'high', thinkingLevels: ['off', 'high'], description: 'Auto' }])
   assert.equal(normalizeModelCatalogInfo({ models: [] }).models.length, 0)
+  assert.throws(() => normalizeModelCatalogInfo({ models: [{ ...cat.models[0], label: 1 }] }), /Invalid model catalog entry/)
   for (const bad of [{ models: [{ id: 'fake' }] }, [1, 2], ...[0, -128_000, Number.POSITIVE_INFINITY, '200000'].map((cw) => ({ models: [{ provider: 'm', modelId: 'b', available: true, contextWindow: cw }] }))]) {
     assert.throws(() => normalizeModelCatalogInfo(bad), /[Ii]nvalid/)
   }

@@ -1,5 +1,5 @@
 /** Frontend UI extension contracts, surface registry (`UI_SURFACES`), and shared SDK export lists (browser-safe). */
-import type { ModelCatalog, ModelExecutionMode, ModelTurnTraceSource, Profile } from './assets.js'
+import type { ModelCatalog, ModelCatalogEntry, Profile } from './assets.js'
 import type { ContextReference } from './context-reference.js'
 import type { ConversationAttachmentRef, ConversationEntry, ConversationScope, ConversationSummary, ToolResultTruncation, WhenBusy } from './conversation.js'
 import type { NotificationEvent } from './events.js'
@@ -709,19 +709,9 @@ export interface UsePluginsResult {
   screens: Array<{ pluginId: string; spec: ScreenSpec }>
 }
 
-export interface HostModelEntry {
+export interface HostModelEntry extends ModelCatalogEntry {
   id: string
-  provider: string
-  modelId: string
-  available: boolean
-  disabled?: boolean
-  label?: string
   thinkingLevels: readonly string[]
-  contextWindow?: number
-  executionMode?: ModelExecutionMode
-  defaultNodeId?: string
-  defaultCwd?: string
-  turnTrace?: ModelTurnTraceSource
 }
 
 export interface HostModelsSlice extends Omit<ModelCatalog, 'models' | 'thinkingLevels'> {

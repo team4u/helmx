@@ -3,7 +3,6 @@ import { useIsomorphicLayoutEffect, useKeepAliveBoundary } from '@helmx/ui'
 import { MODEL_TIER_PREFIX, parseModelTierRef, type ConversationSummary } from '@helmx/protocol/browser'
 import {
   ModelPickerControl,
-  formatModelShortName,
   resolveEffectiveThinkingLevel,
   useHostModels,
   type ModelPickerNextTurnMode,
@@ -11,7 +10,7 @@ import {
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { conversationsApi } from '../lib/api.js'
 import { useModels, useStoreActions } from '../lib/store-context.js'
-import { useModelPickerControlAdapter, useModelPickerShortcutHint } from './model-picker-adapter.js'
+import { resolveModelDisplay, useModelPickerControlAdapter, useModelPickerShortcutHint } from './model-picker-adapter.js'
 
 const nonBlank = (v: string | undefined): string | undefined => (v && v !== '' ? v : undefined)
 
@@ -44,7 +43,8 @@ export function ModelPicker({ conversation, isSplit, nextTurnMode, onSessionChan
   const tierRef = nonBlank(conversation.effectiveModelRef) ?? persistedTierRef
   const displayEffectiveModel = nonBlank(conversation.model) ?? persistedOverride ?? tierRef ?? ''
   const knownBaseline = isRuntimeOverrideActive ? persistedOverride : (persistedOverride ?? tierRef ?? nonBlank(conversation.model))
-  const baselineLabel = knownBaseline ?? t('composer.model.baselineDefault')
+  const baseline = resolveModelDisplay(models, knownBaseline)
+  const baselineLabel = baseline.title || t('composer.model.baselineDefault')
 
   const stagedModel = nonBlank(nextTurnMode?.model)
   const stagedThinking = nonBlank(nextTurnMode?.thinkingLevel)
@@ -81,7 +81,8 @@ export function ModelPicker({ conversation, isSplit, nextTurnMode, onSessionChan
   }
 
   const current = formatThinkingSuffix(resolveLevelsFor(conversation.model || displayEffectiveModel), conversation.thinkingLevel)
-  const titleModel = tierRef && tierRef !== displayEffectiveModel ? `${tierRef} (${displayEffectiveModel})` : displayEffectiveModel
+  const currentDisplay = resolveModelDisplay(models, displayEffectiveModel)
+  const titleModel = tierRef && tierRef !== displayEffectiveModel ? `${tierRef} (${currentDisplay.title})` : currentDisplay.title
 
   let buttonTitle: string
   let buttonAriaLabel: string | undefined
@@ -89,17 +90,17 @@ export function ModelPicker({ conversation, isSplit, nextTurnMode, onSessionChan
     const targetModel = stagedModel ?? displayEffectiveModel
     const staged = formatThinkingSuffix(resolveLevelsFor(targetModel), stagedThinking ?? (stagedModel ? '' : conversation.thinkingLevel))
     buttonTitle = t(nextTurnMode?.scope === 'session' ? 'composer.model.stagedSessionTitle' : 'composer.model.nextTurnTitle', {
-      model: targetModel,
+      model: resolveModelDisplay(models, targetModel).title,
       thinking: staged.suffix,
       baseline: baselineLabel,
       shortcut,
     })
   } else if (isRuntimeOverride) {
-    const shortEffective = formatModelShortName(displayEffectiveModel) || displayEffectiveModel || t('composer.model.defaultLabel')
+    const shortEffective = currentDisplay.name || t('composer.model.defaultLabel')
     const levelAriaSuffix = current.show ? t('composer.model.levelSuffix', { level: current.level }) : ''
     if (knownBaseline !== undefined) {
-      buttonTitle = t('composer.model.runtimeOverrideTitle', { model: titleModel, thinking: current.suffix, baseline: knownBaseline, shortcut })
-      buttonAriaLabel = t('composer.model.runtimeOverrideAria', { model: shortEffective, level: levelAriaSuffix, baseline: formatModelShortName(knownBaseline) || knownBaseline })
+      buttonTitle = t('composer.model.runtimeOverrideTitle', { model: titleModel, thinking: current.suffix, baseline: baseline.title, shortcut })
+      buttonAriaLabel = t('composer.model.runtimeOverrideAria', { model: shortEffective, level: levelAriaSuffix, baseline: baseline.name })
     } else {
       buttonTitle = t('composer.model.runtimeOverrideDefaultTitle', { model: titleModel, thinking: current.suffix, shortcut })
       buttonAriaLabel = t('composer.model.runtimeOverrideDefaultAria', { model: shortEffective, level: levelAriaSuffix })

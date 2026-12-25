@@ -234,7 +234,7 @@ export function matchesSearchQuery(fields: ReadonlyArray<string | undefined>, qu
 
 export function filterModelCatalog(catalog: ModelCatalog, query: string | undefined): ModelCatalog {
   if (query === undefined || splitSearchTerms(query).length === 0) return catalog
-  const models = catalog.models.filter((e) => matchesSearchQuery([e.provider, e.modelId, `${e.provider}/${e.modelId}`], query))
+  const models = catalog.models.filter((e) => matchesSearchQuery([e.provider, e.modelId, e.label, `${e.provider}/${e.modelId}`], query))
   const refs = new Set(models.map((e) => `${e.provider}/${e.modelId}`))
   const thinkingLevels: Record<string, string[]> = {}
   for (const [ref, levels] of Object.entries(catalog.thinkingLevels)) if (refs.has(ref)) thinkingLevels[ref] = levels

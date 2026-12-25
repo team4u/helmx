@@ -51,7 +51,7 @@ managedByPlugin: core:host
 - **In-session `run_action` (`core:models.*`, Action-first)**: `core:models.list`, `core:models.providers` (sanitized summaries), `core:models.refresh`, `core:models.test`, `core:models.default_get`, `core:models.default`, `core:models.filter` (disable set).
 - **CLI-only (`action: false`)**: `providers.*` and `credentials.*` are never exposed as `core:*` actions.
 - **Terminal CLI reference**:
-  - `helmx models list` / `helmx models default [--set <provider/model>] [--thinking <level>] [--model-thinking <provider/model=level>] [--compaction <provider/model>] [--compaction-thinking <level>]` / `helmx models providers` / `helmx models refresh [--provider <id>] [--providers <list>] [--force]` / `helmx models test <provider>` / `helmx models filter [--provider <id> [--disable <modelId>... | --clear]]`
+  - `helmx models list [--q <keywords>]` (search by display label, provider or model ID, use `provider/modelId` for selection) / `helmx models default [--set <provider/model>] [--thinking <level>] [--model-thinking <provider/model=level>] [--compaction <provider/model>] [--compaction-thinking <level>]` / `helmx models providers` / `helmx models refresh [--provider <id>] [--providers <list>] [--force]` / `helmx models test <provider>` / `helmx models filter [--provider <id> [--disable <modelId>... | --clear]]`
   - `helmx providers list` / `helmx providers set --input <json>` (CLI-only, zero secrets) / `helmx credentials list` / `helmx credentials set <id> [--value <value>]` / `helmx credentials delete <id>` (CLI-only)
 
 ### Nodes and cross-machine execution

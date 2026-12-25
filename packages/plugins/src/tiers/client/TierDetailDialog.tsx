@@ -34,7 +34,6 @@ export function TierDetailDialog({
   const availablePresets = mode === 'create' ? starterPresets.filter((p) => !existingIds.has(p.id)) : []
   const displayLevel = resolveDefaultChainThinkingLevel(hostModels, draft.model, draft.thinkingLevel, 'tier')
   const placeholder = !draft.model && draft.suggestedThinkingLevel ? tiersPickModelWithHint(draft.suggestedThinkingLevel, locale) : t(C.pickModel)
-  const buttonTitle = draft.model ? (displayLevel && displayLevel !== 'off' ? `${draft.model} · ${displayLevel}` : draft.model) : placeholder
   const statusBadge = editingItem !== undefined ? STATUS_BADGE[editingItem.status] : undefined
   const canSave = !busy && (mode === 'create' || dirty)
 
@@ -97,7 +96,7 @@ export function TierDetailDialog({
                 variant="field" size="md"
                 buttonAriaLabel={`${t(C.fieldModel)}${draft.id.trim() ? ` · tier/${draft.id.trim()}` : ''}`}
                 effectiveModel={draft.model || undefined} activeThinkingLevel={displayLevel}
-                placeholderLabel={placeholder} buttonTitle={buttonTitle}
+                placeholderLabel={placeholder}
                 resetLabel={t(C.clearModel)} resetTitle={t(C.clearModel)}
                 enableShortcut={false} allowTiers={false} disabled={busy} copy={pickerCopy}
                 onNotice={(message, tone, body) => setNotice({ message, tone, body })}

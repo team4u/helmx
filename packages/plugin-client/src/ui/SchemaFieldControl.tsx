@@ -216,7 +216,7 @@ function ModelFieldControl({
   return (
     <ModelPickerControl
       variant="field" size={size} invalid={invalid} buttonId={id} buttonAriaLabel={ariaLabel}
-      buttonTitle={value || unsetText} placeholderLabel={unsetText} effectiveModel={value || undefined}
+      placeholderLabel={unsetText} effectiveModel={value || undefined}
       activeThinkingLevel="" showResetDefault={spec.allowReset !== false}
       resetLabel={spec.resetLabel ?? copy.modelUnset} resetTitle={spec.resetTitle ?? copy.modelResetTitle}
       enableShortcut={false} showThinkingLevels={false} disabled={disabled} copy={copy.modelPicker}

@@ -280,18 +280,23 @@ export function normalizeModelCatalogInfo(raw: unknown): ModelCatalogInfo {
   const models = body.models.map((item): ModelDescriptor => {
     if (!item || typeof item !== 'object') throw new Error('Invalid model catalog entry format')
     const e = item as Partial<ModelCatalogEntry>
-    if (typeof e.provider !== 'string' || typeof e.modelId !== 'string' || typeof e.available !== 'boolean') {
+    if (
+      typeof e.provider !== 'string' || typeof e.modelId !== 'string' || typeof e.available !== 'boolean' ||
+      (e.label !== undefined && typeof e.label !== 'string')
+    ) {
       throw new Error('Invalid model catalog entry format')
     }
     if (e.contextWindow !== undefined && (typeof e.contextWindow !== 'number' || !Number.isFinite(e.contextWindow) || e.contextWindow <= 0)) {
       throw new Error('Invalid model catalog entry format')
     }
+    const label = nonEmptyTrimmed(e.label)
     const id = `${e.provider}/${e.modelId}`
     const levels = levelsRaw[id]
     return {
       id,
       provider: e.provider,
       modelId: e.modelId,
+      ...(label && label !== e.modelId ? { label } : {}),
       available: e.available,
       ...commonModelMeta(e),
       ...(e.contextWindow !== undefined ? { contextWindow: e.contextWindow } : {}),

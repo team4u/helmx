@@ -255,6 +255,30 @@ test('ModelPickerControl reports cancelled, failed, partial and completed catalo
   }, { refreshModels: async () => result })
 })
 
+test('display labels preserve source paths, tier identity, search by ID and selection of same-name models', async () => {
+  const one = mkModel('magpie/m/auto/gpt-6.2-sol', ['off'], { label: 'GPT-6.2 Sol' })
+  const two = mkModel('external/opaque', ['off'], { label: one.label })
+  const applied: string[] = []
+  await withPicker({ models: [one, two], modelTiers: [{ id: 'coder', model: one.id, available: true }] }, {
+    effectiveModel: one.id, activeThinkingLevel: 'off', buttonTitle: undefined, variant: 'field', onApply: (ref) => { applied.push(ref) },
+  }, async ({ trigger, openPopover }) => {
+    assert.equal(trigger.textContent?.trim(), one.label)
+    assert.equal(trigger.title, `GPT-6.2 Sol (${one.id})`)
+    const pop = await openPopover()
+    const search = mustQuery<HTMLInputElement>(pop, '.composer-model-search-input input')
+    await actType(search, 'gpt-6.2 sol')
+    const rows = Array.from(pop.querySelectorAll<HTMLButtonElement>('.composer-model-row-main'))
+    assert.deepEqual(rows.map((r) => r.querySelector('.composer-model-row-name')?.textContent), ['tier/coder', one.label, two.label])
+    assert.ok(rows[0]?.textContent?.includes('GPT-6.2 Sol'))
+    assert.equal(rows[1]?.querySelector('.composer-model-row-source')?.textContent, 'magpie/m/auto')
+    assert.ok(rows[1]?.title.includes(`GPT-6.2 Sol (${one.id})`))
+    await actType(search, 'EXTERNAL/opaque')
+    assert.equal(pop.querySelectorAll('.composer-model-row-main').length, 1)
+    await actClick(mustQuery<HTMLButtonElement>(pop, '.composer-model-row-main'))
+    assert.deepEqual(applied, [two.id])
+  })
+})
+
 test('ModelPickerControl nextTurnMode: one-turn tab, badge, clear, busy, initialMode, override, field', async () => {
   const slice: HostModelsSlice = { models: CATALOG_MODELS, modelTiers: [{ id: 'coder', model: 'anthropic/claude-3-7-sonnet', thinkingLevel: 'high', available: true }] }
   const applied: Array<{ model: string; thinkingLevel: string | null }> = []
