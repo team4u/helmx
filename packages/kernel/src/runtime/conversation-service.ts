@@ -189,7 +189,7 @@ export class ConversationService {
   }
   effectiveModelRefOf(id: number): string | undefined { return this.ctx.effectiveModelRefs.get(id) }
   setEffectiveModelRef(id: number, rawRef: string | undefined): void { this.ctx.setEffectiveModelRef(id, rawRef) }
-  isConversationBusy(id: number): boolean { return this.ctx.tracker.isConversationBusy(id) }
+  isConversationBusy(id: number): boolean { return this.ctx.tracker.isConversationBusy(id) || this.ctx.tracker.hasQueuedInputs(id) }
   activitySnapshot(): HubActivityCounts { return this.ctx.tracker.activitySnapshot() }
   onActivityBusyEntered(listener: () => void): () => void { return this.ctx.tracker.onActivityBusyEntered(listener) }
 

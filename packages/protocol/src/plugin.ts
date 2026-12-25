@@ -506,7 +506,7 @@ export interface HelmxHostConversationApi {
   listConversations(filter?: ConversationListFilter): ConversationSummary[]
   searchConversations(query: string, options?: ConversationSearchOptions): Promise<ConversationSearchResponse>
   getConversation(id: number): ConversationSummary
-  /** Includes in-flight turn_settled hooks even when the conversation already displays as done. */
+  /** Includes retained inputs and in-flight turn_settled hooks even when the conversation already displays as done. */
   isConversationBusy(id: number): boolean
   getConversationDetail(
     id: number,

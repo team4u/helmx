@@ -157,7 +157,7 @@ function prepareAdmission(conversationId: number, input: ConversationInput, cont
 
 function assertNoQueuedModelInput(id: number, items: readonly InboxItem[]): void {
   if (items.some((item) => item.mode !== 'write' || item.entry.model !== undefined)) {
-    throw new HelmxError('conversation_busy', `Conversation ${id} still has queued submissions; run or withdraw them before sending with a model selection`, 409, { conversationId: id })
+    throw new HelmxError('conversation_busy', `Conversation ${id} still has queued submissions; run or withdraw them before this submission`, 409, { conversationId: id })
   }
 }
 
@@ -195,7 +195,7 @@ export async function submitDurableInput(options: DurableInputSubmitOptions): Pr
       const running = live.run !== undefined
       if (requireEmptyInbox || oneTurnModel !== undefined) {
         if (running || (live.compactions?.length ?? 0) > 0) {
-          throw new HelmxError('conversation_busy', `Conversation ${conversationId} must be idle before sending with a model selection`, 409, { conversationId })
+          throw new HelmxError('conversation_busy', `Conversation ${conversationId} must be idle before this submission`, 409, { conversationId })
         }
         assertNoQueuedModelInput(conversationId, inbox.items)
       }
@@ -774,7 +774,7 @@ export async function submitInput(ctx: ConversationCtx, id: number, text: string
         harness: ctx.harness, conversation, conversationId: id,
         input: { ...prepared.finalInput, text: prepared.effectiveText, whenBusy: prepared.finalWhenBusy, attachments: prepared.resolvedAttachments?.map((r) => r.ref) },
         whenBusy: prepared.finalWhenBusy, content, requestId: opts?.requestId ?? prepared.finalInput.id,
-        whenIdle: opts?.whenIdle, onAbort, tracker: ctx.tracker, requireEmptyInbox: sessionPatch !== undefined, oneTurnModel,
+        whenIdle: opts?.whenIdle, onAbort, tracker: ctx.tracker, requireEmptyInbox: sessionPatch !== undefined || (opts?.preserveRejectPolicies && prepared.finalWhenBusy === 'reject'), oneTurnModel,
         assertMutationGuard: () => {
           if (effectiveGuard !== undefined) ctx.assertMutationGuard(id, effectiveGuard)
           combinedBeforeCommit()

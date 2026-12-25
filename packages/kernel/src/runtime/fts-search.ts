@@ -1,4 +1,4 @@
-import { HelmxError, MAX_SEARCH_CONVERSATION_IDS, splitSearchTerms, type ConversationSearchOptions, type SearchHighlightRange } from '@helmx/protocol'
+import { HelmxError, splitSearchTerms, type ConversationSearchOptions, type SearchHighlightRange } from '@helmx/protocol'
 
 export const DEFAULT_SEARCH_LIMIT = 20
 export const MAX_SEARCH_TERMS = 32
@@ -30,9 +30,8 @@ export function validateSearchOptions(options?: SearchOptions): SearchOptions | 
   const ids = options.conversationIds
   if (ids !== undefined) {
     if (options.conversationId !== undefined) fail('conversationId and conversationIds are mutually exclusive', {})
-    if (!Array.isArray(ids) || ids.length > MAX_SEARCH_CONVERSATION_IDS) {
-      fail(`conversationIds must be an array of at most ${MAX_SEARCH_CONVERSATION_IDS} IDs`, { maxItems: MAX_SEARCH_CONVERSATION_IDS })
-    }
+    // Public requests are bounded by the operation schema. Internal callers may scope a whole subtree.
+    if (!Array.isArray(ids)) fail('conversationIds must be an array', {})
     for (const id of ids) {
       if (!isIntInRange(id, 1)) fail('conversationIds must contain only positive safe integers', { conversationId: id })
     }

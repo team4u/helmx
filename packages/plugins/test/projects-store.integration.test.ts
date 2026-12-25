@@ -90,6 +90,7 @@ test('同角色同目录的两个项目首轮注入各自记忆，Dream、原文
   const second = await talk(b, '这个产品需要单独管理多语言文档，保留历史标识 trace-stone。')
   assert.doesNotMatch(first.prompt, /beta-knowledge|Instructions-B/)
   assert.doesNotMatch(second.prompt, /alpha-knowledge|Instructions-A/)
+  assert.equal((await projects<{ total: number }>('activity', scope)).total, 1)
   const counts = () => memory<{ projects: { candidateCount: number }[] }>('dream_status', scope)
   await waitFor(async () => (await counts()).projects[0]?.candidateCount === 1)
   const profileStatus = await memory<{ profiles: { candidateCount: number }[] }>('dream_status', profile)

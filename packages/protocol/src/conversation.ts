@@ -310,6 +310,8 @@ export interface ConversationSubmissionInfo {
   readonly id: number
   readonly requestId: string
   readonly status: ConversationSubmissionStatus
+  /** Terminal input never placed in history, e.g. a withdrawn queued message. */
+  readonly unplaced?: true
 }
 
 export interface TurnSettledPayload {

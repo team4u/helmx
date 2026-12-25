@@ -1,5 +1,5 @@
 import {
-  CONVERSATION_DTO_SCHEMAS, CONVERSATION_READ_OUTPUT_SCHEMAS, HELMX_SEARCH_CAPABILITY_ID, HelmxError, s, summarizeConversationActivity,
+  CONVERSATION_DTO_SCHEMAS, CONVERSATION_READ_OUTPUT_SCHEMAS, HELMX_SEARCH_CAPABILITY_ID, HelmxError, redactJsonValue, s, summarizeConversationActivity,
   type ConversationSearchResponse, type ConversationSummary, type HelmxPluginContext, type Infer, type PluginSearchProvider, type Schema,
 } from '@helmx/protocol'
 import {
@@ -102,7 +102,9 @@ export function readProjectActivity(ctx: HelmxPluginContext, store: ActivityStor
     items.push({ conversation: root, membership, bucket, targetConversationId, executions, ...(report && { report }) })
   }
   items.sort((a, b) => rank[a.bucket] - rank[b.bucket] || b.conversation.updatedAt - a.conversation.updatedAt || b.conversation.id - a.conversation.id)
-  return { items: items.slice(offset, offset + limit), unavailable, total: items.length }
+  // In-memory summaries contain unset optional fields. The action boundary requires JSON DTOs.
+  const page = redactJsonValue(items.slice(offset, offset + limit), text => ctx.host.redact(text), { stripUndefined: 'plain' }) as ProjectActivityItem[]
+  return { items: page, unavailable, total: items.length }
 }
 
 export function registerProjectQueries(ctx: HelmxPluginContext, store: ActivityStore, coordination: Pick<ProjectCoordination, 'latest'>): void {

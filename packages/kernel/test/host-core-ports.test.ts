@@ -617,7 +617,9 @@ describe('host public mechanism suite', () => {
     const scoped = await realHost.searchConversations('shared_search_needle', { conversationIds: [conv.id, childConv.id, conv.id], ownedBy: 'human' })
     assert.deepEqual(scoped.hits.map(h => h.conversationId), [conv.id])
     assert.deepEqual(await realHost.searchConversations('shared_search_needle', { conversationIds: [] }), { hits: [], hasMore: false })
-    for (const conversationIds of [null, '1', [0], [-1], [1.5], [Number.NaN], [Number.MAX_SAFE_INTEGER + 1], ['2'], Array(1), Array(1001).fill(1)]) {
+    const wide = [...Array.from({ length: 1001 }, (_, i) => i + 100_000), conv.id]
+    assert.deepEqual((await realHost.searchConversations('shared_search_needle', { conversationIds: wide })).hits.map(h => h.conversationId), [conv.id])
+    for (const conversationIds of [null, '1', [0], [-1], [1.5], [Number.NaN], [Number.MAX_SAFE_INTEGER + 1], ['2'], Array(1)]) {
       await rejectsCode(() => realHost.searchConversations('shared_search_needle', { conversationIds: conversationIds as number[] }), 'validation_error', 400)
     }
     await rejectsCode(() => realHost.searchConversations('shared_search_needle', { conversationId: conv.id, conversationIds: [] }), 'validation_error', 400)
