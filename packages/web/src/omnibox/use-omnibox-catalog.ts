@@ -12,16 +12,16 @@ import { conversationsApi } from '../lib/api.js'
 import { errorText } from '../lib/error-text.js'
 import { commandsForConversation, executePluginSlashAction, type QualifiedCommand } from '../lib/commands-model.js'
 import { focusedPaneShortcutScope } from '../lib/pane-shortcuts.js'
-import { resolvedTargetForShortcutPanel, resolveFocusedPanel } from '../lib/panel-focus.js'
+import { useCommandFocus } from '../lib/command-focus.js'
 import {
-  useAuthConnection, useCatalogActions, useConversationBackgroundSlice, useConversations,
+  useAuthConnection, useCatalogActions, useConversationBackgroundSlice, useConversations, useConversationSummary,
   useCredentials, useGroupedUi, useHelmxExternalStore, useLocationTargets, useModels,
   useNodes, usePluginConfigCatalog, usePlugins, useProfilesSlice, useProviders,
   useRightStage, useSidebarCollapsed, useSkills, useStoreActions, useTemplates,
   useThemePreferencesState, useWorkbenchState, useWorkspaceTabs,
 } from '../lib/store-context.js'
 import type { HelmxStoreActions } from '../lib/helmx-store.js'
-import type { ResolvedTarget } from '../lib/types.js'
+import type { FocusedPanel, ResolvedTarget } from '../lib/types.js'
 import { executeSingleArchiveWithUndo } from '../shell/archive-ops.js'
 import { collectEnabledPluginIds } from '../shell/conversation-status-model.js'
 import { isConversationArchivable } from '../shell/sidebar-model.js'
@@ -47,7 +47,17 @@ import { buildAsyncWorkspaceFileItems, type OmniboxWorkspaceFileHit } from './wo
 const HELMX_SHORTCUT_EVENT = 'helmx:shortcut' as const
 type OmniboxFeedback = Parameters<HelmxStoreActions['pushNotice']>[0]
 
+/** Remote search and local actions must refer to the same pane and conversation. */
+export function useOmniboxContext() {
+  const { target: activeTarget, panel: activePanel, paneId: activePaneId } = useCommandFocus()
+  const activeConversationId = activeTarget.kind === 'conversation' ? activeTarget.conversationId : undefined
+  const activeConversation = useConversationSummary(activeConversationId)
+  const activeSurface = useMemo(() => resolveOmniboxSurfaceContext(activeTarget, activeConversation), [activeTarget, activeConversation])
+  return { activeTarget, activePanel, activePaneId, activeConversationId, activeConversation, activeSurface }
+}
+
 export interface UseOmniboxCatalogOptions {
+  context: ReturnType<typeof useOmniboxContext>
   onClose: () => void
   query: string
   scope: OmniboxScope
@@ -68,7 +78,7 @@ export interface OmniboxCatalog {
   groupActive: boolean
   feedback: OmniboxFeedback | null
   runFeedbackAction: () => Promise<void>
-  activePanel: ReturnType<typeof resolveFocusedPanel>
+  activePanel: FocusedPanel
   activeSurface: OmniboxSurfaceContext
   activeSurfaceSpec: OmniboxActiveSurfaceSpec
   background: ReturnType<typeof useConversationBackgroundSlice>['snapshot']['byConversation']
@@ -102,12 +112,12 @@ export interface OmniboxCatalog {
 }
 
 export function useOmniboxCatalog({
-  onClose, query, scope, contextOnly, expanded = false,
+  context, onClose, query, scope, contextOnly, expanded = false,
   asyncMessages, asyncPluginHits, asyncWorkspaceFiles = [], asyncSuggestHits,
 }: UseOmniboxCatalogOptions): OmniboxCatalog {
   const conversations = useConversations()
   const { authenticated } = useAuthConnection()
-  const { primaryTarget, rightTarget, rightOpen, rightLocked, focusedPanel } = useLocationTargets()
+  const { primaryTarget, rightOpen, rightLocked } = useLocationTargets()
   const rightStage = useRightStage()
   const { workbenchOpen } = useWorkbenchState()
   const sidebarCollapsed = useSidebarCollapsed()
@@ -193,23 +203,8 @@ export function useOmniboxCatalog({
     close()
     run()
   }, [close])
-  const paneScope = externalStore ? focusedPaneShortcutScope(externalStore) : undefined
-  const activePaneId = paneScope?.id
-  const activePanel = paneScope ? 'primary' : resolveFocusedPanel(focusedPanel ?? 'primary', rightOpen)
-  const paneTarget = paneScope?.target
-  const activeTarget = useMemo(
-    () => resolvedTargetForShortcutPanel(primaryTarget, rightTarget, activePanel, rightOpen, paneTarget),
-    [paneTarget, primaryTarget, rightTarget, activePanel, rightOpen],
-  )
+  const { activeTarget, activePanel, activePaneId, activeConversation, activeSurface } = context
   const enabledPluginIds = useMemo(() => collectEnabledPluginIds(plugins), [plugins])
-  const activeConversation = useMemo(
-    () => {
-      const frame = paneTarget ?? activeTarget
-      return frame.kind === 'conversation' ? conversations.find((c) => c.id === frame.conversationId) : undefined
-    },
-    [activeTarget, conversations, paneTarget],
-  )
-  const activeSurface = useMemo(() => resolveOmniboxSurfaceContext(activeTarget, activeConversation), [activeTarget, activeConversation])
 
   const openShortcutsModal = useCallback(() => {
     skipCloseAutoFocusRef.current = true
@@ -245,9 +240,10 @@ export function useOmniboxCatalog({
     ? splitPaneTargets(workspaceTabs, rightStage, groupedUi.screens, primaryTarget.kind === 'conversation' ? primaryTarget.conversationId : undefined)
     : [], [paneActions, rightOpen, workspaceTabs, rightStage, groupedUi.screens, primaryTarget])
   const setWorkbenchOpen = useCallback((open: boolean) => {
-    if (paneScope) paneScope.workbench?.()
-    else actions.setWorkbenchOpen(open)
-  }, [actions, paneScope])
+    if (!activePaneId) { actions.setWorkbenchOpen(open); return }
+    const scope = externalStore && focusedPaneShortcutScope(externalStore)
+    if (scope?.id === activePaneId) scope.workbench?.()
+  }, [actions, activePaneId, externalStore])
 
   const workbenchPanels = useVisibleWorkbenchPanels(groupedUi.workbenchPanels, activeConversation?.id)
   const domainCatalog = useMemo(() => collectOmniboxDomainCatalog({

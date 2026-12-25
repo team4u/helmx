@@ -1,10 +1,9 @@
 import { isPluginSummaryActive } from '@helmx/protocol/browser'
 import { conversationDraftProviders, conversationNewTopicTarget } from '../conversation/agent-standby/conversation-draft-scope.js'
 import { createWebTranslator } from '../i18n/catalog.js'
+import { isSameCommandFocus, resolveCommandFocus } from '../lib/command-focus.js'
 import { draftGroup, readGroupDirectory } from '../lib/conversation-directory.js'
 import type { HelmxExternalStore } from '../lib/helmx-store.js'
-import { resolvedTargetForShortcutPanel } from '../lib/panel-focus.js'
-import { focusedPaneShortcutScope } from '../lib/pane-shortcuts.js'
 import { agentStandbyTarget } from '../lib/target-path-model.js'
 import type { FocusedPanel, ResolvedTarget } from '../lib/types.js'
 import { readConversationDirectory, resolveConversationScope, scopedAgentTarget, type ConversationScope } from '../overview/conversation-groups.js'
@@ -24,11 +23,6 @@ interface TopicOptions {
   flush?: boolean
 }
 
-function activeSource(store: HelmxExternalStore) {
-  const { primaryTarget, rightTarget, focusedPanel, rightOpen } = store.getNavSlice()
-  return resolvedTargetForShortcutPanel(primaryTarget, rightTarget, focusedPanel, rightOpen, focusedPaneShortcutScope(store)?.target)
-}
-
 export function defaultTopicProfile(store: HelmxExternalStore) {
   const fallback = resolveNewTopicTarget({
     profiles: store.getProfilesSlice().profiles, conversations: store.getConversations(), plugins: store.getPlugins(),
@@ -39,7 +33,7 @@ export function defaultTopicProfile(store: HelmxExternalStore) {
 
 /** Resolve explicit membership from live plugin directories, never from the working directory. */
 export function contextualTopicTarget(store: HelmxExternalStore, options: TopicOptions = {}): ResolvedTarget | undefined {
-  const source = options.source ?? activeSource(store)
+  const source = options.source ?? resolveCommandFocus(store).target
   const items = store.getGroupedUi().sidebarItems
   const profile = options.profileId
   const standalone = (preferred?: string): ResolvedTarget => {
@@ -93,13 +87,14 @@ export async function startNewTopic(store: HelmxExternalStore | null, options: T
   if (!store) return
   const t = createWebTranslator(store.getLocale())
   const { openTarget, pushNotice, ensurePluginDoc } = store.actions
-  const source = options.source ?? activeSource(store)
+  const focus = resolveCommandFocus(store)
+  const source = options.source ?? focus.target
   if (options.scope === undefined && (source.kind === 'conversation' || source.kind === 'screen' || source.kind === 'agent' && source.draftScope || source.kind === 'overview' && source.params?.scope)) {
     const missing = conversationDraftProviders(store).filter(({ pluginId, doc }) => !store.hasPluginDoc(`${pluginId}/${doc}`))
     if (missing.length) {
       const nav = store.getNavSlice()
       await Promise.all(missing.map(({ pluginId, doc }) => ensurePluginDoc(pluginId, doc)))
-      if (nav !== store.getNavSlice()) return
+      if (nav !== store.getNavSlice() || !isSameCommandFocus(focus, resolveCommandFocus(store))) return
     }
   }
   const target = contextualTopicTarget(store, { ...options, source })
@@ -107,5 +102,5 @@ export async function startNewTopic(store: HelmxExternalStore | null, options: T
     pushNotice({ type: 'notification', level: 'error', title: t('shell.scope.loadFailed') })
     return
   }
-  openNewTopic({ target, panel: options.panel ?? 'primary', openTarget, t, pushNotice, store }, { flush: options.flush, onNavigate: options.onNavigate })
+  openNewTopic({ target, panel: options.panel ?? focus.panel, openTarget, t, pushNotice, store }, { flush: options.flush, onNavigate: options.onNavigate })
 }

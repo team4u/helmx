@@ -24,6 +24,8 @@ import {
   waitForCondition,
   type MountedDomRoot,
 } from './helpers/dom-harness.js'
+import { dispatchWindowKey, modInit } from './helpers/shortcuts-harness.js'
+import { actPointerDown } from './helpers/dom-interactions.js'
 import { jsonOk, stubFetch } from './helpers/fetch-stub.js'
 import { makeConversation as makeBaseConv, makePlugin as makeBasePlugin } from './helpers/fixtures.js'
 import { makeTestStore, stubStoreActions } from './helpers/store.js'
@@ -37,7 +39,9 @@ const { OmniboxModal } = await import('../src/omnibox/OmniboxModal.js')
 const { clearOmniboxSuggestCache } = await import('../src/omnibox/use-omnibox-search.js')
 const { clearOmniboxQueryHistory } = await import('../src/omnibox/query-history.js')
 const { useSearchFocusAnchor, SEARCH_FOCUS_HIGHLIGHT_CLASS } = await import('../src/lib/use-search-focus-anchor.js')
-const { formatLocationHash } = await import('../src/lib/url-hash-model.js')
+const { useGlobalShortcuts } = await import('../src/lib/use-global-shortcuts.js')
+const { useActiveModal } = await import('../src/lib/store-context.js')
+const { formatLocationHash, parseLocationHash } = await import('../src/lib/url-hash-model.js')
 const { OMNIBOX_FRECENCY_STORAGE_KEY } = await import('../src/omnibox/frecency.js')
 
 const makeConv = (id: number, overrides: Partial<ConversationSummary> = {}): ConversationSummary =>
@@ -117,6 +121,86 @@ describe('omnibox-modal', () => {
     assert.deepEqual([closedCount, opened[1]?.target], [2, { kind: 'profiles', profileId: 'coder' }])
     await actKey(await openCoder(), 'Enter', { ctrlKey: true })
     assert.deepEqual([closedCount, opened[2]?.target, opened[2]?.opts], [3, { kind: 'agent', profileId: 'coder' }, { split: true }])
+  })
+
+  const topicOptions = {
+    primaryTarget: { kind: 'conversation' as const, conversationId: 2 },
+    conversations: [makeConv(1), makeConv(2, { profileId: 'assistant' })],
+    profiles: [{ id: 'assistant', name: 'Assistant' }, { id: 'coder', name: 'Coder' }],
+  }
+  const workbench = { kind: 'workbench', conversationId: 1, tab: 'artifacts' } as const
+  const topicRow = () => rowById('builtin:new-conversation')
+
+  test('new topic exposes its split hint and menu and opens the active role in the right panel', async () => {
+    const store = makeTestStore(topicOptions)
+    await mountModal(store)
+    assert.ok(topicRow()?.title.includes('open in right panel'))
+    await actPointerDown(topicRow()?.querySelector('.omnibox-row-more-btn'))
+    const split = [...document.querySelectorAll('[role="menuitem"]')].find(el => el.textContent?.includes('Open in right panel'))
+    await actClick(split)
+    assert.deepEqual(store.getRightTarget(), { kind: 'agent', profileId: 'assistant' })
+    assert.deepEqual(store.getPrimaryTarget(), topicOptions.primaryTarget)
+  })
+
+  test('search and new topic share the locked workbench owner', async () => {
+    const requests: string[] = []
+    setFetch(async url => { requests.push(urlStrOf(url)); return emptySearch('new topic') })
+    const store = makeTestStore(topicOptions)
+    store.actions.openRightWorkbench({ conversationId: 1, tab: workbench.tab })
+    store.actions.setRightLocked(true)
+    store.actions.setFocusedPanel('split')
+    await mountModal(store)
+    await actType(getInput(), 'new topic')
+    await waitForCondition(() => requests.some(url => url.includes('/api/omnibox/search')))
+    assert.ok(requests.some(url => url.includes('conversationId=1') && url.includes('profileId=coder')))
+    await actClick(topicRow())
+    assert.deepEqual(store.getRightTarget(), { kind: 'agent', profileId: 'coder' })
+    assert.deepEqual(store.getPrimaryTarget(), topicOptions.primaryTarget)
+  })
+
+  test('tiled workbench supplies the new topic role and forbids split actions', async () => {
+    const store = makeTestStore(topicOptions)
+    store.actions.createSplitGroup([workbench, topicOptions.primaryTarget])
+    await mountModal(store, { splitMode: true })
+    const row = topicRow()
+    assert.ok(row && !row.title && !row.querySelector('.omnibox-row-more-btn'))
+    await actClick(row)
+    assert.deepEqual(store.getPrimaryTarget(), { kind: 'agent', profileId: 'coder' })
+    assert.equal(store.getRightOpen(), false)
+  })
+
+  test('Mod+K on a narrow project deep link opens the right project standby and preserves the left conversation', async () => {
+    const { happyDOM } = window as Window & { happyDOM?: { setViewport(size: { width: number; height: number }): void } }
+    assert.ok(happyDOM)
+    const viewport = { width: window.innerWidth, height: window.innerHeight }
+    happyDOM.setViewport({ width: 375, height: 760 })
+    try {
+      const pluginId = 'builtin:projects'
+      const store = makeTestStore({
+        ...topicOptions, plugins: [makePlugin(pluginId, 'Projects')],
+        uiContributions: [
+          { pluginId, surface: 'screen', spec: { id: 'projects', label: 'Projects', workspaceTabs: { keyParams: ['projectId'] } } },
+          { pluginId, surface: 'sidebar.item', spec: {
+            id: 'projects', label: 'Projects', target: 'screen:builtin:projects/projects',
+            conversationGroups: { doc: 'directory', label: 'Project', groupParam: 'projectId' },
+          } },
+        ],
+        pluginDocs: { 'builtin:projects/directory': {
+          revision: 1, byConversation: { '2': 'alpha' },
+          groups: [{ id: 'alpha', label: 'Alpha' }, { id: 'beta', label: 'Beta', profileId: 'coder' }],
+        } },
+      })
+      store.navActions.applyExternalLocation(parseLocationHash('#/c/2?right=views/builtin:projects/projects&ssp.projectId=beta'))
+      assert.equal(store.getFocusedPanel(), 'primary')
+      function Palette() {
+        useGlobalShortcuts(store)
+        return useActiveModal()?.kind === 'command-palette' ? <OmniboxModal onClose={() => store.actions.setActiveModal(null)} /> : null
+      }
+      await mountEl(<HostStoreProviders value={store}><Palette /></HostStoreProviders>)
+      dispatchWindowKey(modInit('k'))
+      await actClick(topicRow())
+      assert.equal(decodeURIComponent(formatLocationHash(store.getLocationState())), '#/c/2?right=a/coder/scope/builtin:projects/beta')
+    } finally { happyDOM.setViewport(viewport) }
   })
 
   test('async search: Sync-Upper pinning, surface params, AbortController, safe <mark>, degraded notice, #id no-remote', async () => {
