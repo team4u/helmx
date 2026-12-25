@@ -73,7 +73,7 @@ helmx visual validate '<svg viewBox="0 0 120 60"><circle cx="60" cy="30" r="24"/
 
 - 把结论留在正文，图里标出数字、单位和比较基准。使用 Grid、Flex、简单选择器、内联样式或 `<style>`。可用 `@media(max-width:440px)` 按卡片实际宽度重排。使用 `rem` 跟随阅读字号。SVG 设置正尺寸 `viewBox`，保留文本边距并提供可读标签。更多完整示例见 [visual-cards 技能](../../packages/plugins/src/visual/skill/SKILL.md)。
 - 可用变量为 `--bg`、`--surface`、`--surface-2`、`--surface-3`、`--text`、`--muted`、`--border`、`--accent`、`--success`、`--warning`、`--danger`、`--font-sans`、`--font-mono`。例如 `color:var(--text)`。浅色、深色和阅读字号改变时重新应用。
-- 片段必须显式闭合。解析先在纯数据结构中完成，按元素、属性和 CSS 语法树白名单重建。拒绝事件、脚本、表单、链接、图片、嵌入页面、外部引用、CSS 转义、自定义动画、滤镜与 `foreignObject` 等。可以用 `fill="url(#wash)"` 指向同图渐变或图案，用 `marker-end="url(#arrow)"` 画箭头。支持 `clipPath`、`mask` 和 `use href="#id"`。引用仅限同图、类型匹配的单层目标，全卡 ID 唯一，禁止样式表 URL、外部引用和递归展开。遇到诊断请简化图形、样式或拆分卡片。
+- 片段必须显式闭合。解析先在纯数据结构中完成，按元素、属性和 CSS 语法树白名单重建。拒绝事件、脚本、表单、链接、图片、嵌入页面、外部引用、CSS 转义、自定义动画、滤镜与 `foreignObject` 等。可以用 `fill="url(#wash)"` 指向同图渐变或图案，用 `marker-end="url(#arrow)"` 画箭头。支持 `clipPath`、`mask` 和 `use href="#id"`。引用仅限同图、类型匹配的单层目标，全卡 ID 唯一，禁止样式表 URL、外部引用、上下文绘制和递归展开。CSS 网格线使用 −64 到 64 之间的非零整数字面量，数学函数只支持加减运算。遇到诊断请简化图形、样式或拆分卡片。
 - 每张最多 48 KiB、1200 个节点、24 层、5000 个几何数值。正文高度限制在 32 至 760 像素，超出时在卡内滚动。靠近视口时才挂载沙箱，远离时释放资源。复杂度限制降低异常输入的开销，无法保证所有浏览器的绘制成本。
 - 独立 `sandbox` iframe 使用不透明来源，CSP 禁止网络、嵌入和表单提交。行内预览和布局检查只按哈希放行固定测量逻辑，通过专属 `MessageChannel` 报告整数高度或有上限的数值指标。放大预览不运行脚本。宿主页不解析卡片标记，源码只显示为纯文本。
 

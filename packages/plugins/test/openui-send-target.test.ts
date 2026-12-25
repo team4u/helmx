@@ -60,6 +60,10 @@ $result = []`
   actions.set('test:jobs.run', { ...run, visibility: 'internal' })
   assert.throws(frame, /Internal action/)
   await assert.rejects(dispatch(button), /Internal action/)
+  actions.set('test:jobs.run', { ...run, inputSchema: {
+    properties: { config: { properties: { token: { type: 'string', 'x-helmx': { secret: true } } } } },
+  } })
+  await assert.rejects(dispatch(button), /secret/i)
   actions.set('test:jobs.run', run)
   actions.set('test:jobs.list', { ...list, readOnly: false })
   assert.equal(prepareProgram(code, false, catalog).ready, null)

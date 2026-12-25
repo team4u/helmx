@@ -9,6 +9,7 @@ const library = createLibrary({
   components: [
     defineComponent({ name: 'Text', props: z.object({ body: z.string() }), component: null, description: '' }),
     defineComponent({ name: 'Stack', props: z.object({ children: z.array(z.unknown()) }), component: null, description: '' }),
+    defineComponent({ name: 'SchemaForm', props: z.object({ schema: z.object({}), action: action() }), component: null, description: '' }),
     defineComponent({ name: 'Button', props: z.object({ label: z.string(), action: action() }), component: null, description: '' }),
   ],
   actions: [defineAction({ name: 'Call', description: '', params: z.object({ id: z.string(), input: z.unknown().optional() }) })],
@@ -42,7 +43,7 @@ $status = "all"
 controls = Stack([Button("done", @Set($status, "done")), Button("all", @Reset($status))])
 tasks = [{title:"a",status:"done"},{title:"b",status:"open"}]
 visible = $status == "all" ? tasks : @Filter(tasks, "status", "==", $status)
-list = Stack(@Each(visible, "row", Button(row.title, @Call("plugin.run", {id: row.title, value: @Event("row.id")}))))`
+list = Stack(@Each(visible, "row", Button(row.title, @Call("plugin.run", {id: row.title, value: row.status}))))`
   const result = accept(code)
   assert.equal(result.program, code)
   assert.equal(result.nodes, 8)
@@ -149,7 +150,7 @@ test('calls require a complete pluginId.actionId even without a live catalog', (
 })
 
 test('event placeholders survive only as direct action parameters and nested data leaves', () => {
-  const program = (input: string) => `root = Stack([Button("OK",@Call("test.go",${input}))])\nevent = @Event("value")`
+  const program = (input: string) => `root = Stack([SchemaForm({},@Call("test.go",${input}))])\nevent = @Event("value")`
   accept(program('event'))
   accept(program('{items:[{value:event}]}'))
   for (const expr of ['"prefix" + event', 'event.name', 'event[0]', 'event ? 1 : 2', 'false ? event : 1',

@@ -121,10 +121,16 @@ export function safeCss(source: string, context: 'stylesheet' | 'declarationList
           // A single alias has constant output size. Concatenating aliases can expand exponentially.
           if (prop.startsWith('--')) check(this.declaration && generate(this.declaration.value) === `var(${variable.name})`, 'css', name)
         }
-        if (name === 'calc') check(!/[*/]/.test(generate(node)), 'complexity')
+        // Grid line numbers allocate implicit tracks. Only literal positions have a predictable bound.
+        check(!/^grid-(?:area|row|column)(?:-start|-end)?$/.test(prop), 'complexity', prop, 'Use literal grid lines between -64 and 64.')
+        if (['calc', 'min', 'max', 'clamp'].includes(name)) check(!/[*/]/.test(generate(node)), 'complexity')
         if (name === 'repeat') check(prop.startsWith('grid') && boundedRepeat(generate(node)), 'complexity')
         break
       }
+      case 'Identifier':
+        // Context paint would let a marker reuse a resource without a counted local URL.
+        check(!/^context-(?:fill|stroke)$/i.test(node.name), 'css', node.name, 'Use a solid color or a theme variable inside markers.')
+        break
       case 'Url':
         // Stylesheets can match arbitrary elements across SVG boundaries, including the target itself.
         check(ctx.reference && generate(this.declaration?.value ?? ast) === generate(node), 'css', 'url',

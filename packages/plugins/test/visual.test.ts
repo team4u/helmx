@@ -242,3 +242,14 @@ test('diagnostics point into the original fragment, including CRLF stylesheets a
     assert.equal(error.code, category, source)
   }
 })
+
+test('grid positions remain bounded and marker paints cannot inherit an uncounted resource', () => {
+  clean('<div style="display:grid;grid-template-columns:minmax(0,1fr) 2fr"><p style="grid-column:1 / -1;width:min(100%,40rem)">ok</p></div>')
+  for (const rule of ['grid-column:min(64 * 64 * 64)', 'grid-row-end:calc(64 + 64)', 'grid-area:var(--row)',
+    'grid-column-start:clamp(1,64 + 64,64)', 'width:max(1px,4096px * 4096)', 'width:clamp(1px,64px / 0,100px)']) {
+    rejected(`<div style="${rule}">bad</div>`)
+  }
+  for (const paint of ['fill="context-stroke"', 'style="fill:CONTEXT-fill"', 'style="--ink:context-stroke;fill:var(--ink)"']) {
+    rejected(`<svg viewBox="0 0 32 32"><marker id="m"><path ${paint} d="M0 0L1 1Z"/></marker><path d="M0 0L10 10" marker-end="url(#m)"/></svg>`, 'svg')
+  }
+})

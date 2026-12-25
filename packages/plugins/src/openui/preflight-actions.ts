@@ -53,6 +53,27 @@ export function checkDeclarations(
       yield* branches(node.else)
     } else if (node) yield node
   }
+  // Follow immutable references, including shared plans used by different controls.
+  function checkEvents(node: ASTNode | undefined, path: string, slot: string, fields: string[]) {
+    if (!node) return
+    const seen = new Set<ASTNode>()
+    function visit(expr: ASTNode) {
+      if (seen.has(expr)) return
+      seen.add(expr)
+      walkAST(expr, part => {
+        if (part.k === 'Ref') {
+          const ref = definitions.get(part.n)
+          if (ref) visit(ref)
+        }
+        if (part.k !== 'Comp' || part.name !== 'Event') return
+        const arg = part.args[0]
+        if (arg?.k !== 'Str' || fields.includes(arg.v.split('.')[0]!)) return
+        throw new Rejection(path, 'invalid_event', `${slot} cannot provide @Event("${arg.v}")`, arg,
+          fields.length ? `Use an event field from ${fields.join(', ')}.` : 'Use a declared $variable or a literal instead of @Event.')
+      })
+    }
+    visit(node)
+  }
   const roots = new Set(branches(definitions.get('root')))
   function declared(path: string, name: string, source?: ASTNode) {
     if (!name.startsWith('$') || !isSafeStateKey(name.slice(1))) throw new Rejection(path, 'invalid_state', `Invalid binding ${name}`, source)
@@ -92,7 +113,18 @@ export function checkDeclarations(
     if (!shape) continue
     const keys = Object.keys(shape)
     const prop = (key: string) => resolve(args[keys.indexOf(key)])
+    checkEvents(prop('action'), path, name, name === 'SchemaForm' ? ['form', 'value'] : name === 'Button' ? [] : ['value'])
+    for (const config of branches(prop('config'))) {
+      if (config.k !== 'Obj') continue
+      for (const [slot, plan] of config.entries) {
+        if (slot === 'onSelect') checkEvents(plan, path, slot, ['category', 'series', 'item', 'index', 'value'])
+        if (slot === 'rowActions') checkEvents(plan, path, slot, ['row'])
+        if (slot === 'batchActions' || slot === 'onSelectionChange') checkEvents(plan, path, slot, ['rows', 'selection'])
+        if (slot === 'onFilterChange') checkEvents(plan, path, slot, ['filter'])
+      }
+    }
     if (name === 'Card') {
+      checkEvents(prop('refresh'), path, 'Refresh', [])
       for (const plan of branches(prop('refresh'))) {
         if (plan.k === 'Null' || (streaming && plan.k === 'Ref')) continue
         if (!roots.has(call) || plan.k !== 'Comp' || plan.name !== 'Refresh')
@@ -157,8 +189,8 @@ export function checkDeclarations(
     if (result) results.add(declared(path, `$${result.v}`, result))
     const manifest = checkDestination(name, id.v, catalog, `${path}/actionId`, id)
     if (!manifest || streaming) continue
+    const fields = secretFields(manifest, `${path}/actionId`, id)
     if (payload?.k === 'Obj') {
-      const fields = secretFields(manifest)
       for (const [key, raw] of payload.entries) {
         if (!fields.has(key)) continue
         const field = resolve(raw)

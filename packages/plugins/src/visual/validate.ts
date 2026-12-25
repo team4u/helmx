@@ -29,6 +29,7 @@ export function visualReference() {
   return [
     '# Visual card capabilities',
     'Pass unfenced visual or svg source to validate. Line and column numbers start at 1.',
+    'Use literal grid positions from -64 to 64. Keep CSS math additive. Use solid colors or theme variables in markers. Context paint is unsupported.',
     '## Local SVG references',
     'Use url(#id) as a single presentation attribute or inline style value. Use href="#id" only on use.',
     'Keep IDs unique across the card. Targets must be in the same svg and contain no further references. Stylesheet URLs are blocked.',

@@ -53,7 +53,7 @@ table = Table($nodes, [{key:"id",label:"节点"},{key:"online",label:"在线"}],
 helmx openui validate 'root = Card([Text("Hello")])' --json
 ```
 
-校验器返回 `ok`、`issues`、`stats`、`limits`、`components` 和 `actionTypes`。`checkActions` 默认为真，核对当前动作目录、可见性和刷新权限。传 `false` 可跳过普通动作的目录核对。机密接收字段始终要通过校验。助手直接提交 `present` 时始终核对目录。卡片在浏览器内重新检查，派发前再次核对动作。校验不执行任何业务动作。技能参考文件 `components.md` 由组件注册表生成。
+校验器返回 `ok`、`issues`、`stats`、`limits`、`components` 和 `actionTypes`。`checkActions` 默认为真，核对当前动作目录、可见性和刷新权限。传 `false` 只允许普通动作暂时缺失。已知动作仍会检查可见性、刷新权限和可确定的输入约束。机密接收字段始终要通过校验。助手直接提交 `present` 时始终核对目录。卡片在浏览器内重新检查，派发前再次核对动作。校验不执行任何业务动作。技能参考文件 `components.md` 由组件注册表生成。
 
 ## 动作与数据边界
 
@@ -61,8 +61,8 @@ helmx openui validate 'root = Card([Text("Hello")])' --json
 
 - `@Call("插件标识.动作名", 输入对象, "结果变量名")` 在用户操作后调用已注册的动作。结果变量要预先声明。输入与授权由宿主再次检查。危险按钮会请求确认，同一控件在途防重，迟到回复不能覆盖较新的结果。
 - `@Open` 打开 Helmx 目标，`@Send` 向当前会话或指定会话发送文本，`@Export` 在本地导出 CSV、JSON 或 Markdown。`@Set` 和 `@Reset` 只更新当前卡片。
-- 用 `@Event("row.id")`、`@Event("selection.keys")`、`@Event("form")` 或 `@Event("value")` 读取本次操作的数据。字段缺失时停止派发。表格筛选、选择变化只允许本地动作。
-- 用 `TextInput` 的 `secret:true` 收集机密。接收动作的输入 Schema 必须在顶层字符串字段上声明 `x-helmx.secret: true`。只能在 `@Call` 的输入对象中直接用一次 `@Event("value")` 给该字段赋值，不能有预填值、状态绑定或结果变量。未声明接收字段时，请使用凭据设置页。不要把凭据放入源码。`SchemaForm` 拒绝声明机密的字段。
+- 用 `@Event("row.id")`、`@Event("selection.keys")`、`@Event("form")` 或 `@Event("value")` 读取本次操作的数据。按钮和刷新动作没有事件字段，使用字面值或已声明的变量。校验器会拒绝控件无法提供的事件来源。实际数据缺失时停止派发。表格筛选、选择变化只允许本地动作。
+- 用 `TextInput` 的 `secret:true` 收集机密。接收动作的输入 Schema 必须在顶层字符串字段上声明 `x-helmx.secret: true`。只能在 `@Call` 的输入对象中直接用一次 `@Event("value")` 给该字段赋值，不能有预填值、状态绑定或结果变量。含嵌套或条件机密字段的动作不能用于交互卡片。未声明接收字段时，请使用凭据设置页。不要把凭据放入源码。`SchemaForm` 拒绝声明机密的字段。
 - 卡片只执行允许的 OpenUI 语句。禁用自动查询、轮询、任意脚本和多步宿主动作。单卡最多 128 KiB、展开后最多 1000 个组件、结构深度最多 32 层，另有计算与数据预算。未闭合时只预览，输出中断保留源码。
 
 ## 固定与重开
