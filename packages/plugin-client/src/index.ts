@@ -159,3 +159,5 @@ export {
   putBoundedCacheEntry, readEnumValue, readNonEmptyString, readString, readTrimmedString,
   readTrimmedStrings, truncateText, utf8ByteLength,
 } from './client-utils.js'
+
+export { nodeIssue, questionLabel, useEnvironmentCheck } from './conversation-context.js'

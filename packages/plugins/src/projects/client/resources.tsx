@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react'
 import {
-  PluginQueryState, PluginSlot, usePluginQuery,
+  PluginQueryState, PluginSlot, nodeIssue, usePluginQuery,
   DirectoryInput, DirectoryPickerModal, buildNodeSelectOptions, formatErrorMessage, resolveSchemaFieldCopy, useConversations,
   useHostNodes, useHostProfiles, usePluginAction, usePluginClientHost, usePluginContext, usePluginDoc, usePluginDocState, usePlugins, type UseScreenDialogResult,
 } from '@helmx/plugin-client'
@@ -11,7 +11,7 @@ import {
 import type { Project, ProjectDirectory, ProjectResource } from '../contracts.ts'
 import { nameKey, suggestResourceNames } from '../resource-names.js'
 import type { NoteScopeChoice, NoteSelection, NotesPickerProps, NotesSourcesDoc, NotesVaultsResult } from '../../notes/contracts.js'
-import { nodeIssue, projectTarget, useProjectLink, useProjectStandby, useText, type Workspace } from './project-model.ts'
+import { projectTarget, useProjectLink, useProjectStandby, useText, type Workspace } from './project-model.ts'
 import { ProjectArtifacts } from './artifacts.tsx'
 import { SaveButtons } from './shared.tsx'
 

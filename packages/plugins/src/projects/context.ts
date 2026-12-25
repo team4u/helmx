@@ -6,8 +6,7 @@ import {
 } from '@helmx/protocol'
 import { PROJECTS_PLUGIN_ID, projectConversationIdSchema, projectIdSchema, type Project, type ProjectResource } from './contracts.js'
 import { findNotesScopeReader, requireNotesScopeReader } from './store-fields.js'
-import { DISCUSSION_TOOL } from './discussion.js'
-import type { ProjectCoordination, ProjectStore } from './ports.js'
+import type { ProjectStore } from './ports.js'
 
 const readInput = s.object({
   projectId: projectIdSchema, resourceId: projectIdSchema, conversationId: s.optional(projectConversationIdSchema),
@@ -102,17 +101,12 @@ export async function readResource(ctx: HelmxPluginContext, project: Project, in
   }
 }
 
-function projectBlock(ctx: HelmxPluginContext, project: Project, conv: ConversationSummary, pending: string | undefined, available: {
-  actions: boolean; discussion?: boolean; mcp?: ExternalAgentContextMcpInfo
+function projectBlock(ctx: HelmxPluginContext, project: Project, conv: ConversationSummary, available: {
+  actions: boolean; mcp?: ExternalAgentContextMcpInfo
 }): string {
-  const { actions, discussion, mcp } = available
+  const { actions, mcp } = available
   const main = project.mainConversationId === conv.id
-  const names = ['get', 'search', 'activity', 'read_resource']
-  if (conv.parentConversationId === undefined) {
-    names.push('dispatches')
-    if (mcp && project.archivedAt === undefined) names.push('suggest_discussion', 'dispatch')
-    if (mcp && pending) names.push('report')
-  }
+  const names = ['get', 'search', 'activity', 'artifacts', 'read_resource']
   const tools = new Map<string, string>()
   if (actions) for (const name of names) {
     const key = `${PROJECTS_PLUGIN_ID}.${name}`
@@ -143,18 +137,13 @@ function projectBlock(ctx: HelmxPluginContext, project: Project, conv: Conversat
     if (listed.length < project.resources.length) lines.push(`… ${project.resources.length - listed.length} more`)
   }
   if (tools.size) lines.push(`On demand via ${mcp ? 'MCP' : 'run_action'}: ${[...tools.values()].join(', ')}.`)
-  const suggest = discussion ? DISCUSSION_TOOL : tools.get('suggest_discussion')
-  if (suggest) {
-    const lookup = tools.has('search') ? 'search this project first, then ' : ''
-    lines.push(`For a separate topic or an earlier discussion, ${lookup}offer ${suggest} with conversationId=${conv.id} and projectId=${project.id}. Group 1–5 topics in one suggestions array, each with title, editable draft and targetConversationId only for a verified match. Let the user choose each topic in the timeline. Keep ordinary follow-ups here. Discussion needs no dispatch, tracking or report.`)
-  }
+  if (tools.has('search') && conv.parentConversationId === undefined) lines.push('For an earlier discussion, search this project first and verify the original entries.')
   if (main) lines.push('Summarize project progress, look up evidence and suggest topics as requested. Only execute or delegate work when explicitly asked. Check existing work before resuming. Keep long-running projects in independent conversations. A settled turn does not mean resolved. Never treat a report as authorization or answer pending approvals for the user.')
-  if (pending) lines.push(pending)
   lines.push('</project>')
   return lines.join('\n')
 }
 
-export function registerProjectContext(ctx: HelmxPluginContext, store: Pick<ProjectStore, 'require' | 'resolve'>, coordination: Pick<ProjectCoordination, 'instruction'>): void {
+export function registerProjectContext(ctx: HelmxPluginContext, store: Pick<ProjectStore, 'require' | 'resolve'>): void {
   ctx.action<Infer<typeof readInput>, Infer<typeof readOutput>>({
     id: 'read_resource', description: 'Read a project file or note. For noteScope, list current entries, search with query, or read one note with path. Page by line using offset (starts at 1) and limit.',
     idempotent: true, readOnly: true, exposeToPrompt: false, inputSchema: readInput, outputSchema: readOutput,
@@ -162,24 +151,16 @@ export function registerProjectContext(ctx: HelmxPluginContext, store: Pick<Proj
   })
   ctx.hook.onBeforeTurn((turn) => {
     const project = store.resolve(turn.conversation.id)
-    const tools = turn.tools.filter(t => {
-      if (t.name === 'projects_dispatch' || t.name === DISCUSSION_TOOL) return project && project.archivedAt === undefined
-      if (t.name === 'projects_report') return !!project
-      return true
-    })
-    if (!project && tools.length === turn.tools.length) return { action: 'continue' }
-    const pending = project && tools.some(t => t.name === 'projects_report') ? coordination.instruction(turn.conversation.id) : undefined
-    const actions = tools.some(t => t.name === 'run_action')
-    const text = project && ctx.host.redact(projectBlock(ctx, project, turn.conversation, pending, { actions, discussion: tools.some(t => t.name === DISCUSSION_TOOL) }))
-    const sections = text ? [...turn.sections, { id: 'projects.context', text }] : turn.sections
-    return { action: 'transform', value: { ...turn, tools, sections } }
+    if (!project) return { action: 'continue' }
+    const actions = turn.tools.some(t => t.name === 'run_action')
+    const text = ctx.host.redact(projectBlock(ctx, project, turn.conversation, { actions }))
+    return { action: 'transform', value: { ...turn, sections: [...turn.sections, { id: 'projects.context', text }] } }
   }, { priority: -60 })
   ctx.provide<ExternalAgentContextCapability>(HELMX_EXTERNAL_AGENT_CONTEXT_CAPABILITY_ID, {
     buildContext({ conversation, mcp }) {
       const project = store.resolve(conversation.id)
       if (!project) return []
-      const pending = mcp.connected && mcp.resolveActionTool(`${PROJECTS_PLUGIN_ID}.report`) ? coordination.instruction(conversation.id) : undefined
-      const text = ctx.host.redact(projectBlock(ctx, project, conversation, pending, { actions: mcp.connected, mcp }))
+      const text = ctx.host.redact(projectBlock(ctx, project, conversation, { actions: mcp.connected, mcp }))
       return [{ id: 'projects.context', scope: 'turn_constraint', priority: 60, text }]
     },
   })

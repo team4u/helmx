@@ -20,6 +20,8 @@ const pluginId = 'builtin:projects'
 let Screen: ComponentType<ScreenProps>
 let Picker: ComponentType<Record<string, unknown>>
 let Panel: ComponentType<WorkbenchPanelProps>
+const collaborationId = 'builtin:collaboration'
+let Tracking: ComponentType<Record<string, unknown>>, History: ComponentType<Record<string, unknown>>
 beforeAll(async () => {
   mountSharedPluginNamespaces({ realHooks: true })
   const root = fileURLToPath(new URL('../../plugins/src/projects/client', import.meta.url))
@@ -27,6 +29,9 @@ beforeAll(async () => {
   Screen = client.ProjectsScreen as typeof Screen
   Picker = (await importBuiltinClientModule('builtin:notes', 'notes-picker.tsx')).NotesPicker as typeof Picker
   Panel = client.ProjectsPanel as typeof Panel
+  const collaboration = fileURLToPath(new URL('../../plugins/src/collaboration/client', import.meta.url))
+  Tracking = (await importCompiledPluginClient(collaborationId, collaboration, 'tracking.tsx')).TrackingActions as typeof Tracking
+  History = (await importCompiledPluginClient(collaborationId, collaboration, 'history.tsx')).DispatchHistory as typeof History
 })
 beforeEach(() => resetHappyDom())
 function Page() {
@@ -84,8 +89,8 @@ const initialItems: ProjectActivityItem[] = [
   item(conversation, 'recent'), { ...item(review, 'attention'), targetConversationId: 9, report: { kind: 'blocked', summary: 'Approval required', entryId: 25, createdAt: 1 },
     executions: [{ kind: 'workflow', title: 'Build details', id: 'job', status: 'running', target: 'screen:builtin:workflow/library?run=job' }] },
   item(makeConversation(3, { title: 'Running build', status: 'working' }), 'running'),
-  { ...item(makeConversation(4, { title: 'Monitor' }), 'tracking'), membership: { ...member, tracking: 'open' } },
-  { ...item(makeConversation(5, { title: 'Done' }), 'resolved'), membership: { ...member, tracking: 'resolved' } },
+  { ...item(makeConversation(4, { title: 'Monitor' }), 'tracking'), tracking: 'open' },
+  { ...item(makeConversation(5, { title: 'Done' }), 'resolved'), tracking: 'resolved' },
   item(makeConversation(6, { title: 'Newer', updatedAt: 75 }), 'recent'),
 ]
 const noMain = { ...project, mainConversationId: undefined }
@@ -101,7 +106,7 @@ function setup(locale: 'en' | 'zh-CN' = 'en', initial: Project = project) {
   const archive = { ...project, id: 'old', name: 'Old project', archivedAt: 4 }
   const standby: unknown[] = []
   const h = createBuiltinHostHarness({ pluginId, locale, conversations: [conversation, review, makeConversation(7, { title: 'Transferred' }), makeConversation(8, { title: 'Unassigned' })],
-    plugins: [makePlugin({ id: 'builtin:notes' })], onAction: (_id, action, args) => {
+    plugins: [makePlugin({ id: 'builtin:notes' }), makePlugin({ id: collaborationId })], onAction: (_id, action, args) => {
       if (action === state.failure) throw new Error('project_conflict')
       if (_id === note.provider) {
         if (action === 'vaults') return { vaults: libraryVaults }
@@ -111,6 +116,7 @@ function setup(locale: 'en' | 'zh-CN' = 'en', initial: Project = project) {
         ] : [], hasMore: false }
         throw new Error(`Unexpected Notes action ${action}`)
       }
+      if (['dispatches', 'close_dispatch', 'track'].includes(action)) assert.equal(_id, collaborationId)
       switch (action) {
         case 'get': return args.projectId === 'old' ? archive : state.project
         case 'list': return { projects: [archive, state.project] }
@@ -119,7 +125,7 @@ function setup(locale: 'en' | 'zh-CN' = 'en', initial: Project = project) {
         case 'attach': state.assigned = true; return {}
         case 'close_dispatch': return { closed: true }
         case 'dispatches': return args.targetConversationId === 4
-          ? { total: 1, dispatches: [{ dispatchId: 'review', text: 'Review code', status: 'pending', sourceConversationId: 1, reports: [] }] }
+          ? { total: 1, dispatches: [{ dispatchId: 'review', text: 'Review code', status: 'pending', scope: { pluginId, id: 'alpha' }, sourceConversationId: 1, targetConversationId: 4, reports: [] }] }
           : { total: 0, dispatches: [] }
         case 'artifacts': return { total: 0, items: [] }
         case 'activity': {
@@ -146,7 +152,7 @@ function setup(locale: 'en' | 'zh-CN' = 'en', initial: Project = project) {
   let registry = h.port.getPluginsSnapshot()
   h.port.getPluginsSnapshot = () => registry
   const enableNotes = (enabled: boolean) => act(async () => {
-    registry = { ...registry, plugins: [makePlugin({ id: note.provider, enabled })] }
+    registry = { ...registry, plugins: [makePlugin({ id: note.provider, enabled }), makePlugin({ id: collaborationId })] }
     for (const listener of listeners) listener()
   })
   const setVaults = (next: typeof vaults) => act(async () => {
@@ -164,13 +170,18 @@ function setup(locale: 'en' | 'zh-CN' = 'en', initial: Project = project) {
     for (const listener of listeners) listener()
   })
   const notesContext = { ...h.ctx, pluginId: note.provider, callAction: (id: string, input: unknown) => h.ctx.callAction(id, input, { pluginId: note.provider }) }
+  const collaborationContext = { ...h.ctx, pluginId: collaborationId, callAction: (id: string, input: unknown) => h.ctx.callAction(id, input, { pluginId: collaborationId }) }
   h.port.slots = {
-    collectItems: target => target === 'builtin:projects/memory'
+    collectItems: target => target.startsWith(`${collaborationId}/`) && registry.plugins.some(p => p.id === collaborationId && p.enabled)
+      ? [{ pluginId: collaborationId, contributionId: target, spec: { id: target, target, client: { module: 'test', export: 'Component' } } }]
+      : target === 'builtin:projects/memory'
       ? [{ pluginId: 'builtin:memory', contributionId: 'p', spec: { id: 'p', target, client: { module: 'test', export: 'Memory' } } }]
       : target === 'builtin:notes/picker' && registry.plugins[0]!.enabled
         ? [{ pluginId: note.provider, contributionId: 'notes-picker', spec: { id: 'notes-picker', target, client: { module: 'notes-picker.tsx', export: 'NotesPicker' } } }]
         : [],
-    renderItem: (item, { slotProps }) => item.pluginId === note.provider
+    renderItem: (item, { slotProps }) => item.pluginId === collaborationId
+      ? <PluginClientContext.Provider value={collaborationContext}>{item.spec.target === `${collaborationId}/tracking` ? <Tracking {...slotProps}/> : <History {...slotProps}/>}</PluginClientContext.Provider>
+      : item.pluginId === note.provider
       ? <PluginClientContext.Provider value={notesContext}><Picker {...slotProps} /></PluginClientContext.Provider>
       : <div>Memory for {String(slotProps?.projectId)}</div>,
   }
@@ -482,12 +493,12 @@ test('conversation details support replacing or clearing main, tracking, resolvi
     await manage(4, 'Stop following')
     await manage(5, 'Reopen')
     assert.deepEqual(h.logs.actions.filter(a => a.actionId === 'track').map(a => a.input), [
-      { ...detail, conversationId: 2, tracking: 'open' }, { ...detail, conversationId: 4, tracking: 'resolved' },
-      { ...detail, conversationId: 4, tracking: null }, { ...detail, conversationId: 5, tracking: null },
+      { conversationId: 2, tracking: 'open' }, { conversationId: 4, tracking: 'resolved' },
+      { conversationId: 4, tracking: null }, { conversationId: 5, tracking: null },
     ])
     await manage(4, 'Close request')
     await click('Close request', confirm())
-    assert.deepEqual(h.last('close_dispatch'), { ...detail, dispatchId: 'review' })
+    assert.deepEqual(h.last('close_dispatch'), { dispatchId: 'review' })
     await manage(4, 'Remove from project')
     assert.ok(!h.last('detach'))
     await click('Remove', confirm())
@@ -993,7 +1004,7 @@ test('workbench links an unassigned conversation and keeps settings, linking and
       `${projectManagement}&dialog=attach`, projectManagement, 'screen:builtin:projects/projects?projectId=alpha&tab=resources'])
     await actClick(labeled('会话详情 #4'))
     await click('取消跟进', dialog())
-    assert.deepEqual(h.last('track'), { ...detail, conversationId: 4, tracking: null })
+    assert.deepEqual(h.last('track'), { conversationId: 4, tracking: null })
     assert.equal(h.logs.paramUpdates.length, 0)
     h.state.project = { ...project, defaultWorkspaceId: 'src', resources: [{ kind: 'workspace', id: 'src', name: 'Blocked', nodeId: 'away', cwd: '/work' }] }
     await h.revise()

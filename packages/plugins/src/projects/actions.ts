@@ -32,7 +32,6 @@ interface Management {
   archive(projectId: string, archived: boolean): Promise<Project>
   remove(projectId: string): Promise<void>
   join(projectId: string, conversationId: number, fromProjectId?: string): Promise<ProjectMembership>
-  setTracking(projectId: string, conversationId: number, tracking: 'open' | 'resolved' | null): Promise<ProjectMembership>
   detach(projectId: string, conversationId: number): Promise<void>
   setMain(projectId: string, conversationId: number | null): Promise<Project>
 }
@@ -82,7 +81,4 @@ export function registerProjectActions(ctx: HelmxPluginContext, store: ProjectSt
   write('set_main', 'Choose a member as the main conversation, or pass null to clear it.',
     s.object({ ...project, conversationId: s.nullable(projectConversationIdSchema) }), projectSchema,
     input => manage.setMain(input.projectId, input.conversationId))
-  write('track', 'Mark a member open or resolved, or pass null to stop tracking.',
-    s.object({ ...member, tracking: s.nullable(s.enum(['open', 'resolved'])) }), membershipSchema,
-    input => manage.setTracking(input.projectId, input.conversationId, input.tracking))
 }

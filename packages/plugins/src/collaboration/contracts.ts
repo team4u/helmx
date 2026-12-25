@@ -14,6 +14,7 @@ export interface FollowUps {
 }
 export interface Coordination {
   pending(id: number): boolean
+  pendingMain(scope: DraftScope): boolean
   latest(id: number, scope?: DraftScope): ConversationReport | undefined
   instruction(id: number): string | undefined
 }

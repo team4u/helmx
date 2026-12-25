@@ -18,6 +18,10 @@
       "types": "./dist/mentions.d.ts",
       "import": "./dist/mentions.js"
     },
+    "./collaboration": {
+      "types": "./dist/collaboration.d.ts",
+      "import": "./dist/collaboration.js"
+    },
     "./projects": {
       "types": "./dist/projects.d.ts",
       "import": "./dist/projects.js"

@@ -1,9 +1,9 @@
 import { useEffect, useMemo, useState } from 'react'
-import { PluginQueryState, useConversations, usePluginContext, usePluginDoc, usePluginQuery } from '@helmx/plugin-client'
+import { PluginQueryState, useConversationLink, useConversations, usePluginContext, usePluginDoc, usePluginQuery } from '@helmx/plugin-client'
 import { Badge, Button, CopyButton, EmptyState, HelmxIcon, IconButton, List, ListRow, ScreenSection, SearchBox, Stack, formatBytes, formatTime } from '@helmx/ui'
 import type { ProjectArtifactPage } from '../artifacts.ts'
 import type { ProjectDirectory } from '../contracts.ts'
-import { projectTarget, useProjectConversationLink, useProjectLink, useText } from './project-model.ts'
+import { projectTarget, useProjectLink, useText } from './project-model.ts'
 
 interface ArtifactProps { projectId: string; compact: boolean; onNavigate?: () => void }
 
@@ -14,7 +14,7 @@ export function ProjectArtifacts(props: ArtifactProps) {
 function ArtifactList({ projectId, compact, onNavigate }: ArtifactProps) {
   const ctx = usePluginContext()
   const t = useText()
-  const openSource = useProjectConversationLink()
+  const openSource = useConversationLink()
   const openPage = useProjectLink()
   const [offset, setOffset] = useState(0)
   const [search, setSearch] = useState('')

@@ -4,6 +4,7 @@ import {
   HELMX_EXTERNAL_AGENT_CONTEXT_CAPABILITY_ID, HELMX_SEARCH_CAPABILITY_ID, type ExternalAgentContextCapability,
   type HelmxPluginContext, type PluginSearchProvider,
 } from '@helmx/protocol'
+import { COLLABORATION_CAPABILITY_ID, type Collaboration } from '../src/collaboration/contracts.js'
 import { CONVERSATION_ACTIVITY_CAPABILITY_ID, WORKFLOW_PLUGIN_ID, type ConversationActivityCapability } from '../src/contracts.js'
 import { NOTES_SCOPE_CAPABILITY_ID, type NotesScopeReader } from '../src/notes/scope-contract.js'
 import { collectTrees, hasProjectExecutions, registerProjectQueries } from '../src/projects/activity.js'
@@ -27,7 +28,7 @@ async function fixture(t: TestContext) {
   const store = {
     require: () => project, members: () => memberIds, list: () => [project],
     resolve: (id: number) => id <= 5 ? project : undefined,
-    membership: (id: number) => ({ projectId: project.id, joinedAt: 1, ...(id === 1 ? { tracking: 'resolved' as const } : {}) }),
+    membership: () => ({ projectId: project.id, joinedAt: 1 }),
   }
   let projects!: HelmxPluginContext
   const queries: unknown[] = []
@@ -39,6 +40,12 @@ async function fixture(t: TestContext) {
     seedConversations: seed, seedProfiles: [makeProfile({ restrictToCwd: true })],
     backend: { async searchConversations(_, options) { queries.push(options); return { hits: [{ conversationId: 5, entryId: 12, snippet: 'original' }], hasMore: false } } },
     plugins: [
+      { id: 'test:collaboration', definePlugin(ctx) {
+        ctx.provide<Collaboration>(COLLABORATION_CAPABILITY_ID, {
+          tracking: id => id === 1 ? 'resolved' : undefined, latest: () => undefined, instruction: () => undefined,
+          pending: () => false, pendingMain: () => false,
+        })
+      } },
       { id: 'builtin:notes', name: 'Notes', definePlugin(ctx) {
         ctx.provide<NotesScopeReader>(NOTES_SCOPE_CAPABILITY_ID, {
           async check() { assert.fail('Building context must not probe the vault') },
@@ -52,8 +59,8 @@ async function fixture(t: TestContext) {
       } },
       { id: PROJECTS_PLUGIN_ID, name: 'Projects', definePlugin(ctx) {
         projects = ctx
-        registerProjectContext(ctx, store, { instruction: () => undefined })
-        registerProjectQueries(ctx, store, { latest: () => undefined })
+        registerProjectContext(ctx, store)
+        registerProjectQueries(ctx, store)
       } },
     ],
   })
@@ -124,12 +131,12 @@ test('原生与 ACP 动态读取项目说明，不自动加载资料；跨目录
   assert.equal(parts[0]!.scope, 'turn_constraint')
   assert.ok(parts[0]!.text.includes('Revised') && !parts[0]!.text.includes('run_action'))
   assert.deepEqual(await cap.buildContext({ ...external, conversation: f.conversations.get(6)! }), [])
-  const mcp = { connected: true, resolveActionTool: (key: string) => key === 'builtin:projects.suggest_discussion'
-    ? { kind: 'direct' as const, toolName: 'suggest_topic' } : undefined }
+  const mcp = { connected: true, resolveActionTool: (key: string) => key === 'builtin:projects.search'
+    ? { kind: 'direct' as const, toolName: 'search_project' } : undefined }
   const suggestion = (await cap.buildContext({ ...external, mcp }))[0]!.text
-  assert.ok(suggestion.includes(`offer suggest_topic with conversationId=${conversation.id}`))
-  assert.doesNotMatch(suggestion, /search this project|projects_suggest_discussion/)
-  assert.doesNotMatch((await cap.buildContext({ ...external, mcp, conversation: f.conversations.get(4)! }))[0]!.text, /suggest_topic/)
+  assert.match(suggestion, /search_project/)
+  assert.match(suggestion, /search this project first/)
+  assert.doesNotMatch((await cap.buildContext({ ...external, mcp, conversation: f.conversations.get(4)! }))[0]!.text, /search this project first/)
   const reader = { connected: true, resolveActionTool: (key: string) => key === 'builtin:projects.read_resource'
     ? { kind: 'direct' as const, toolName: 'inspect_resource' } : undefined }
   const scoped = (await cap.buildContext({ ...external, mcp: reader }))[0]!.text

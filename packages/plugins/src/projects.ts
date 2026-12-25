@@ -4,8 +4,6 @@ import { hasProjectExecutions, registerProjectQueries } from './projects/activit
 import { registerProjectArtifacts } from './projects/artifacts.js'
 import { registerProjectContext } from './projects/context.js'
 import { PROJECT_DIRECTORY_DOC, PROJECTS_PANEL_ID, PROJECTS_PLUGIN_ID, PROJECTS_SCREEN_ID } from './projects/contracts.js'
-import { DISCUSSION_ACTION, DISCUSSION_TOOL, registerDiscussion } from './projects/discussion.js'
-import { createProjectCoordination } from './projects/dispatch.js'
 import { createProjectStore } from './projects/store.js'
 
 export { PROJECTS_PLUGIN_ID }
@@ -30,14 +28,11 @@ export function createProjectsPlugin(): PluginDefinition {
         },
       })
       const store = createProjectStore(ctx, {
-        coordination: () => coordination,
         busy: ids => hasProjectExecutions(ctx, ids),
       })
-      const coordination = createProjectCoordination(ctx, store)
-      registerProjectQueries(ctx, store, coordination)
+      registerProjectQueries(ctx, store)
       registerProjectArtifacts(ctx, store)
-      registerProjectContext(ctx, store, coordination)
-      registerDiscussion(ctx, store)
+      registerProjectContext(ctx, store)
 
       ctx.ui.sidebarItem({
         id: 'projects', label, icon: 'folder', order: 15,
@@ -57,20 +52,6 @@ export function createProjectsPlugin(): PluginDefinition {
       ctx.ui.slot({ id: 'project-picker', target: COMPOSER_TOOLBAR_SLOT, order: 10, client: { module: 'composer.tsx', export: 'ProjectComposer' } })
       ctx.ui.slot({ id: 'project-menu', target: COMPOSER_MENU_SLOT, order: 24, client: { module: 'composer.tsx', export: 'ProjectMenuItem' } })
       ctx.ui.slot({ id: 'project-header', target: CONVERSATION_HEADER_SLOT, scope: { topLevelOnly: true }, order: 10, client: { module: 'composer.tsx', export: 'ProjectHeader' } })
-      ctx.ui.toolView({
-        id: 'project-discussion', actionId: DISCUSSION_ACTION, toolNames: [DISCUSSION_TOOL], replaceRow: true,
-        client: { module: 'discussion.tsx', export: 'DiscussionRow' },
-      })
-      for (const kind of ['dispatch', 'report']) {
-        ctx.ui.toolView({
-          id: `project-coordination-${kind}`, actionId: kind, toolNames: [`projects_${kind}`], replaceRow: true,
-          client: { module: 'timeline.tsx', export: 'ProjectDispatchRow' },
-        })
-        ctx.ui.timelineRenderer({
-          id: `project-${kind}`, kinds: ['helmx.input'], matchMeta: { renderer: `projects:${kind}` },
-          client: { module: 'timeline.tsx', export: 'ProjectMessage' },
-        })
-      }
     },
   }
 }

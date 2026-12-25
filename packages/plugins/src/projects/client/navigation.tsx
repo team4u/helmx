@@ -1,11 +1,11 @@
 import { useContext, useEffect, useLayoutEffect, useState } from 'react'
 import type { ConversationHeaderSlotProps, ConversationMenuItem } from '@helmx/protocol/browser'
-import { PaneShortcutContext, useWorkbenchNavigation, usePluginAction, usePluginContext, usePluginDocState, usePluginLocale, usePluginSessionDocState } from '@helmx/plugin-client'
+import { PaneShortcutContext, useWorkbenchNavigation, usePluginAction, usePluginContext, usePluginDocState, usePluginLocale } from '@helmx/plugin-client'
 import {
   Button, ConfirmDialog, Dialog, DialogTitle, HelmxIcon, MobileSheet, ModalDialog,
   PopoverItem, SearchBox, Stack, useArrowItemNavigation, usePersistedState,
 } from '@helmx/ui'
-import type { ProjectDirectory, ProjectMembership } from '../contracts.js'
+import type { ProjectDirectory } from '../contracts.js'
 import { ProjectOverview } from './overview.tsx'
 import { projectsTarget, projectTarget, useProjectSummaries, useText } from './project-model.ts'
 
@@ -104,7 +104,6 @@ export function ProjectHeader({ conversation, isSplit, mobile, menuOpen, registe
   const openScreen = isSplit ? ctx.openSplitScreen : ctx.openScreen
   const [picker, setPicker] = useState<{ fromProjectId?: string }>()
   const { run, pending } = usePluginAction({ notifyError: true })
-  const membership = usePluginSessionDocState<ProjectMembership | null>(menuOpen && group && !group.archived ? 'membership' : '', conversationId)
 
   useLayoutEffect(() => {
     if (!menuOpen) return
@@ -123,17 +122,11 @@ export function ProjectHeader({ conversation, isSplit, mobile, menuOpen, registe
       if (group && !group.archived) {
         add('main', 'star', main ? t('Unset main conversation', '取消主会话') : t('Set as main conversation', '设为主会话'),
           () => void run('set_main', { projectId, conversationId: main ? null : conversationId }))
-        if (membership.status === 'error') add('track', 'rotate-ccw', t('Retry loading follow-up', '重试加载跟进状态'), membership.retry)
-        else if (membership.data?.projectId === group.id) {
-          const tracking = membership.data.tracking
-          add('track', 'check-square', tracking === 'open' ? t('Mark resolved', '标记已解决') : tracking === 'resolved' ? t('Reopen', '重新打开') : t('Follow up', '加入跟进'),
-            () => void run('track', { projectId, conversationId, tracking: tracking === 'open' ? 'resolved' : 'open' }))
-        } else add('track', 'loader', t('Loading follow-up…', '正在加载跟进状态…'), membership.retry, true)
       }
       if (group) add('detach', 'x', t('Remove from project', '移出项目'), () => void run('detach', { projectId, conversationId }))
     }
     return registerMenuItems(items)
-  }, [menuOpen, registerMenuItems, conversationId, projectId, group, main, data, status, retry, membership, pending, run, openScreen, locale])
+  }, [menuOpen, registerMenuItems, conversationId, projectId, group, main, data, status, retry, pending, run, openScreen, locale])
 
   return <>
     {group && data && <ProjectNavigation key={group.id} conversation={conversation} group={group} directory={data} isSplit={isSplit} mobile={mobile} />}
