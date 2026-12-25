@@ -13,7 +13,7 @@ import {
   type StatusLightTone, type TriageCardTone,
 } from '@helmx/ui'
 import { EMPTY_COMPOSER_DIRTY_SUMMARY, getComposerDirtySummary, subscribeComposerDirty } from '../conversation/conversation-stores.js'
-import { AskCard } from '../conversation/ask-dock/AskCard.js'
+import { OverviewAskCards, OverviewAskList } from '../conversation/ask-dock/OverviewAskCards.js'
 import { conversationScopeKey } from './conversation-groups.js'
 import { ConversationScopeStatus } from './ConversationScopeStatus.js'
 import { useArchivedOverview } from './use-archived-overview.js'
@@ -69,7 +69,6 @@ const estimateOverviewRow = ({ first, section, items }: VirtualGridRow<OverviewC
 }
 
 interface OverviewCardCtx {
-  isSplit: boolean
   batchMode: boolean
   viewedConversationIds: ReadonlySet<number>
   getDetail?: (id: number) => ConversationDetail | undefined
@@ -134,10 +133,9 @@ const OverviewCardView = memo(function OverviewCardView({
 }): ReactNode {
   const { t } = useWebLocale()
   const attentionId = useId()
-  const [asksExpanded, setAsksExpanded] = useState(false)
   const [clearingError, setClearingError] = useState(false)
   const [markingRead, setMarkingRead] = useState(false)
-  const { isSplit, batchMode, viewedConversationIds, getDetail } = ctx
+  const { batchMode, viewedConversationIds, getDetail } = ctx
 
   const needsAttention = card.bucket === 'needs_attention'
   const isUnreadDone = card.bucket === 'unread_done'
@@ -188,8 +186,6 @@ const OverviewCardView = memo(function OverviewCardView({
 
   const hasActions = hasConversationRowActions({ conversation: card.root, enableDelete: true, prependItemsCount: 1 })
   const contextMenu = useContextMenuTrigger({ returnFocusSelector: TRIAGE_CARD_TRIGGER_SELECTOR, disabled: batchMode || !hasActions })
-  const visibleAsks = asksExpanded ? cardPendingAsks : cardPendingAsks.slice(0, 1)
-  const hiddenAsksCount = Math.max(0, cardPendingAsks.length - visibleAsks.length)
   const isHeadActionsOnly = !card.root.pinned && !status.hasLight && !batchMode
   const hasSubtitle = leadingParts.length > 0 || liveTimerNode !== null || trailingSummary !== null
 
@@ -277,30 +273,12 @@ const OverviewCardView = memo(function OverviewCardView({
           </Button>
         </div>
       )}
-      {needsAttention && visibleAsks.length > 0 && !batchMode && (
-        <div className="overview-card-asks" onClick={(e) => e.stopPropagation()}>
-          {visibleAsks.map((ask) => (
-            <AskCard
-              key={ask.id}
-              ask={ask}
-              hostConversationId={card.root.id}
-              isPrimaryCard={false}
-              hasNextPendingAsk={cardPendingAsks.length > 1}
-              shortcutPanel={isSplit ? 'split' : 'primary'}
-              shortcutActive={false}
-              compact
-              onOpenSource={isSplit ? ctx.onOpenConversation : ctx.onOpenSplit}
-              {...(ask.conversationId !== card.root.id
-                ? { source: { conversationId: ask.conversationId, title: card.descendants.find((d) => d.conv.id === ask.conversationId)?.conv.title ?? '' } }
-                : {})}
-            />
-          ))}
-          {(hiddenAsksCount > 0 || asksExpanded) && cardPendingAsks.length > 1 && (
-            <Button variant="inline" size="xs" className="overview-card-asks-toggle" onClick={() => setAsksExpanded((p) => !p)}>
-              {asksExpanded ? t('shell.overview.collapsePendingAsks') : t('shell.overview.morePendingAsks', { count: hiddenAsksCount })}
-            </Button>
-          )}
-        </div>
+      {needsAttention && cardPendingAsks.length > 0 && !batchMode && (
+        <OverviewAskList
+          asks={cardPendingAsks}
+          hostConversationId={card.root.id}
+          sourceTitle={id => card.descendants.find(d => d.conv.id === id)?.conv.title ?? ''}
+        />
       )}
       <PluginSlot ownerPluginId="builtin:overview" name={OVERVIEW_CARD_META_SLOT} conversationId={card.root.id} slotProps={{ rootConversation: card.root, memberIds: card.memberIds }} className="overview-card-meta-slot" />
       {descendants.length > 0 && (
@@ -571,11 +549,11 @@ export function ConversationOverview({ isSplit = false }: ConversationOverviewPr
     : anyFilterActive ? t('shell.overview.statsFiltered', { count: visibleCards.length, total: sourcePoolTotal }) : t('shell.overview.stats', { count: visibleCards.length })
 
   const cardCtx = useMemo<OverviewCardCtx>(() => ({
-    isSplit, batchMode: batch.batchMode, viewedConversationIds, getDetail: externalStore?.getConversationDetail,
+    batchMode: batch.batchMode, viewedConversationIds, getDetail: externalStore?.getConversationDetail,
     onOpenConversation: openConversation, onOpenTarget: openTargetRequest, onOpenSplit: openRightConversation,
     onSelectProject: handleSelectProject, onClearErrors: handleClearErrors, onMarkRead: handleMarkOneRead,
     onToggleSelect: batch.toggleSelect, onToggleExpanded: toggleCardExpanded,
-  }), [isSplit, batch.batchMode, batch.toggleSelect, viewedConversationIds, externalStore, openConversation, openTargetRequest, openRightConversation, handleSelectProject, handleClearErrors, handleMarkOneRead, toggleCardExpanded])
+  }), [batch.batchMode, batch.toggleSelect, viewedConversationIds, externalStore, openConversation, openTargetRequest, openRightConversation, handleSelectProject, handleClearErrors, handleMarkOneRead, toggleCardExpanded])
 
   const renderCards = (list: ReadonlyArray<OverviewCard>, tabStop?: OverviewCard) => list.map((card) => {
     const pk = overviewProjectKey(card.root)
@@ -869,6 +847,7 @@ export function ConversationOverview({ isSplit = false }: ConversationOverviewPr
         </div>
       )}
 
+      <OverviewAskCards pendingAsks={pendingAsks} isSplit={isSplit} onOpenSource={isSplit ? openConversation : openRightConversation}>
       {!dataReady ? (
         <TriageCardGrid className="overview-grid" keyboardNav={false}>
           <div className="overview-empty overview-loading"><LoadingState label={t('shell.overview.loading')} iconSize={13} /></div>
@@ -904,6 +883,7 @@ export function ConversationOverview({ isSplit = false }: ConversationOverviewPr
           />
         </>
       )}
+      </OverviewAskCards>
       {isArchivedView && archivePage.hasMore && dataReady && (
         <div className="overview-empty">
           {archivePage.error && <span role="alert">{archivePage.error}</span>}
