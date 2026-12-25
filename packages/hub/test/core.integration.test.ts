@@ -256,7 +256,7 @@ test('核心协同 2：load_skill 读取与路径防护、Profile skills 白名�
   ])
   assert.ok(loadedViaTool.includes('see references/.') && loadedViaTool.includes('<skill_files>') && loadedViaTool.includes('references/db-migrate.md'))
   const defaultCatalog = capturedRequests[0]!.systemSections.find((s) => s.includes('<available_skills>'))!
-  for (const item of ['deploy-playbook', 'helmx-cli', 'alpha-guide', 'beta-guide', 'generative-ui']) assert.ok(defaultCatalog.includes(`- ${item}`))
+  for (const item of ['deploy-playbook', 'helmx-cli', 'alpha-guide', 'beta-guide', 'generative-ui', 'visual-cards']) assert.ok(defaultCatalog.includes(`- ${item}`))
   assert.ok(!defaultCatalog.includes('references/db-migrate.md') && !defaultCatalog.includes('<references>') && !capturedRequests[0]!.systemSections.join('\n').includes('MetricGrid'))
 
   await kernel.profiles.save({ id: 'white-profile', name: 'whitelist', tags: [], skills: ['alpha-guide', 'managed-guide'] })
@@ -791,7 +791,8 @@ test('跨重启持久闭环：helmx-cli 受管技能篡改恢复与只读门禁�
     assert.equal(byId('conversations')?.managedByPlugin, 'core:conversations')
     assert.equal(byId('profiles')?.managedByPlugin, 'core:profiles')
     assert.equal(byId('profile'), undefined)
-    assert.equal(byId('generative-ui')?.managedByPlugin, 'builtin:json-render')
+    assert.equal(byId('generative-ui')?.managedByPlugin, 'builtin:openui')
+    assert.equal(byId('visual-cards')?.managedByPlugin, 'builtin:visual')
 
     writeFileSync(join(dataDir, 'skills', 'helmx-cli', 'SKILL.md'), '---\nname: helmx-cli\ndescription: tampered\n---\ntampered\n')
     rmSync(join(dataDir, 'skills', 'helmx-cli', 'references', 'skill-authoring.md'))

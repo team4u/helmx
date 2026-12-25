@@ -1,15 +1,10 @@
-/**
- * Shared render context, prop evaluators, and remote-synced state hook for builtin:json-render primitives.
- * `SpecRenderContext` is the contract every primitive consumes; the card runtime (card-runtime.ts) implements it.
- */
 import { createContext, useEffect, useRef, useState, type Dispatch, type ReactNode, type SetStateAction } from 'react'
 import type { UiNoticeLevel } from '@helmx/protocol/browser'
 import { resolveLocalizedText, type HelmxLocale, type LocalizedText } from '@helmx/ui'
-import { evaluateSpecValue, type EvalScope } from './evaluator.ts'
-import type { NormalizedSpecNode } from './spec-normalize.ts'
-
-// Single source (#65 / #67-1): the key rule lives in evaluator.ts; re-exported here so existing importers keep working.
-export { isSafeStateKey } from './evaluator.ts'
+import type { ElementNode } from '@openuidev/lang-core'
+export { isSafeStateKey } from '../data-contract.js'
+export type EvalScope = Record<string, unknown>
+export type ControlNode = Pick<ElementNode, 'props'>
 
 export const CardModalFeedbackContext = createContext(false)
 
@@ -24,7 +19,7 @@ export interface SpecActionState {
 }
 
 export interface SpecRenderContext {
-  /** Evaluation scope for this subtree: `$data` (immutable root), `$state`, `$result`, plus local `$row`/`$value`/`$form`. */
+  /** Gesture values are provided only while handling the corresponding event. */
   scope: EvalScope
   locale: HelmxLocale
   conversationId?: number
@@ -36,7 +31,7 @@ export interface SpecRenderContext {
   refreshing?: boolean
   /** ISO timestamp of the snapshot currently displayed (initial or last successful refresh); undefined when never refreshed. */
   snapshotAt?: string
-  renderChildren(children: NormalizedSpecNode[]): ReactNode
+  renderChildren(children: unknown, scope?: EvalScope): ReactNode
   /** Fire-and-forget dispatch (legacy path). Kept void for existing callers; prefer `runActionAsync` when a rollback is needed. */
   runAction(rawAction: unknown, scope: EvalScope, pendingKey: string, feedback?: 'inline'): void
   /** Awaited dispatch resolving to the action outcome; rejections are captured (never thrown) so callers can roll back. */
@@ -63,11 +58,7 @@ export const ownProp = <T,>(record: Record<string, T>, key: string): T | undefin
   Object.prototype.hasOwnProperty.call(record, key) ? record[key] : undefined
 export const asPlainObject = (v: unknown): Record<string, unknown> | null =>
   v !== null && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : null
-export const evalIn = <T,>(template: unknown, scope: EvalScope): T => evaluateSpecValue<T>(template, scope)
-export const evalProp = <T = unknown,>(node: NormalizedSpecNode, ctx: SpecRenderContext, key: string): T =>
-  evaluateSpecValue<T>(node.props[key], ctx.scope)
-export const propStr = (node: NormalizedSpecNode, ctx: SpecRenderContext, key: string, fallback = ''): string =>
-  str(evaluateSpecValue(node.props[key], ctx.scope), fallback)
+export const propStr = (node: ControlNode, _ctx: SpecRenderContext, key: string, fallback = ''): string => str(node.props[key], fallback)
 export const isComposingKey = (e: { keyCode?: number; nativeEvent?: { isComposing?: boolean; keyCode?: number } }): boolean =>
   Boolean(e.nativeEvent?.isComposing || e.keyCode === 229 || e.nativeEvent?.keyCode === 229)
 
@@ -82,4 +73,12 @@ export function useRemoteSyncedState<T>(remote: T, areEqual: (a: T, b: T) => boo
     }
   }, [remote, areEqual])
   return [local, setLocal]
+}
+
+export function formatSpecText(value: unknown): string {
+  if (value === undefined) return '—'
+  if (value === null) return 'null'
+  if (typeof value === 'string') return value
+  if (typeof value === 'number' || typeof value === 'boolean') return String(value)
+  try { return JSON.stringify(value) ?? '—' } catch { return String(value) }
 }

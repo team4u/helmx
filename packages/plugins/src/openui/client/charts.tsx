@@ -7,7 +7,6 @@ import { useMemo, useState, type ReactNode } from 'react'
 import { truncateText } from '@helmx/plugin-client'
 import { Badge, Callout, HelmxIcon, Tooltip } from '@helmx/ui'
 import { str } from './primitive-context.ts'
-import { evaluateComputedValue } from './data-expr.ts'
 import { formatChartValue, formatGroupedNumber } from './data-format.ts'
 import {
   applyChartLimit, estimateTextWidth, isChartTone, linearScale, MAX_CHART_POINTS, MAX_CHART_SERIES, MAX_HEATMAP_COLS, MAX_HEATMAP_ROWS,
@@ -633,10 +632,10 @@ export function ProgressImpl({ ctx, resolved }: SpecImplProps): ReactNode {
   const segments = Array.isArray(segmentsRaw) && segmentsRaw.length > 0
     ? segmentsRaw.map((s, i) => {
         const rec = s !== null && typeof s === 'object' ? (s as ChartRecord) : {}
-        const segVal = num(evaluateComputedValue(rec['value'], ctx.scope)) ?? 0
-        const segToneRaw = evaluateComputedValue(rec['tone'], ctx.scope)
+        const segVal = num(rec['value']) ?? 0
+        const segToneRaw = rec['tone']
         const segTone = isChartTone(segToneRaw) ? segToneRaw : undefined
-        const segLabel = str(evaluateComputedValue(rec['label'], ctx.scope), `#${i + 1}`)
+        const segLabel = str(rec['label'], `#${i + 1}`)
         return { value: segVal, color: seriesColorVariable(segTone, i), label: segLabel }
       })
     : [{ value, color: toneVariable(tone), label }]

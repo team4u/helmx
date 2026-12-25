@@ -5,8 +5,7 @@
  */
 import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from 'react'
 import { Tooltip, resolveLocalizedText, type LocalizedText } from '@helmx/ui'
-import type { EvalScope } from './evaluator.ts'
-import type { NormalizedSpecNode } from './spec-normalize.ts'
+import type { EvalScope, ControlNode } from './primitive-context.ts'
 import { readBool } from './prop-resolver.ts'
 import { str, type SpecRenderContext } from './primitive-context.ts'
 import { clampNumber, isChartFormat, readChartTone, type ChartFormat, type ChartLocale, type ChartRecord, type ChartSeries, type ChartTone } from './chart-model.ts'
@@ -142,7 +141,7 @@ export interface SelectDispatcher {
 }
 
 /** `onSelect` prop presence turns the chart into an interactive control; each data item gets its own pending key. */
-export function useChartSelection(node: NormalizedSpecNode, ctx: SpecRenderContext): SelectDispatcher {
+export function useChartSelection(node: ControlNode, ctx: SpecRenderContext): SelectDispatcher {
   const action = node.props['onSelect']
   const baseKey = useId()
   const readOnly = ctx.readOnly === true

@@ -1,66 +1,12 @@
-/**
- * Contract-driven prop & action-descriptor resolver for builtin:json-render (pure TS, zero React).
- *
- * Why: `SPEC_COMPONENTS` in `../spec-contract.ts` already declares which props accept `computed` objects,
- * binding `expr` strings, or deferred actions. Driving render-time evaluation from that same table eliminates
- * contract/runtime drift (missing `computed` evaluation, diverged `confirm` parsing across Button/ActionBar/Table).
- */
 import type { ButtonVariant } from '@helmx/ui'
-import { lookupPropRule, type PropRule } from '../spec-contract.js'
-import { evaluateCondition, evaluateComputedValue, type ConditionExpr } from './data-expr.ts'
-import { evaluateSpecValue, type EvalScope } from './evaluator.ts'
-import { evalVisibleProp, resolveDangerConfirm } from './control-model.ts'
-import { asPlainObject, ownProp, str } from './primitive-context.ts'
-
-/** Props whose templates must stay raw at render time (evaluated at dispatch with `$value`/`$row`/`$category`, or normalized as subtrees). */
-const DEFERRED_PROPS: ReadonlySet<string> = new Set([
-  'action', 'actions', 'onSelect', 'rowActions', 'batchActions', 'onFilterChange', 'onSelectionChange',
-  'visible', 'bind', 'expandable', 'tabs',
-])
+import { ownProp, str, type EvalScope } from './primitive-context.ts'
+import { eventValues } from './events.ts'
 
 const BUTTON_VARIANTS: Readonly<Record<string, ButtonVariant>> = {
   primary: 'primary', secondary: 'secondary', danger: 'danger', ghost: 'ghost', inline: 'inline',
 }
 const TONE_ACTION_VARIANTS: Readonly<Record<string, ButtonVariant>> = {
   ...BUTTON_VARIANTS, err: 'danger', accent: 'primary',
-}
-
-function ruleAcceptsComputed(rule: PropRule | undefined): boolean {
-  if (!rule) return false
-  return Array.isArray(rule.kind) ? rule.kind.includes('computed') : rule.kind === 'computed'
-}
-
-// These table parsers already accept computed values as a render-time recovery path.
-const TABLE_RECOVERABLE_PROPS = new Set([
-  'columns', 'sortable', 'defaultSort', 'searchable', 'searchKeys', 'selectable', 'pagination',
-  'summary', 'exportable', 'dense', 'loading', 'filter', 'rowActionsExpanded', 'selectedKeys', 'filters',
-])
-
-/** Evaluate a single prop value according to its `SPEC_COMPONENTS` contract (`computed` vs `expr` vs literal). */
-export function evalPropByContract(component: string, key: string, raw: unknown, scope: EvalScope): unknown {
-  if (raw === undefined || raw === null) return raw
-  const rule = lookupPropRule(component, key)
-  const computed = ruleAcceptsComputed(rule) || (component === 'Table' && TABLE_RECOVERABLE_PROPS.has(key))
-  return computed ? evaluateComputedValue(raw, scope) : evaluateSpecValue(raw, scope)
-}
-
-/**
- * Resolve all eager props of a component node using `SPEC_COMPONENTS` as the single source of truth.
- * Deferred props (actions, `visible`, `bind`, nested child subtrees) pass through untouched.
- */
-export function resolveComponentProps(
-  component: string,
-  rawProps: Readonly<Record<string, unknown>>,
-  scope: EvalScope,
-  previous?: { raw: Readonly<Record<string, unknown>>; resolved: Record<string, unknown> },
-): Record<string, unknown> {
-  const out: Record<string, unknown> = {}
-  for (const [key, raw] of Object.entries(rawProps)) {
-    out[key] = DEFERRED_PROPS.has(key) ? raw
-      : previous && Object.hasOwn(previous.raw, key) && previous.raw[key] === raw ? previous.resolved[key]
-      : evalPropByContract(component, key, raw, scope)
-  }
-  return out
 }
 
 export const readStr = (props: Readonly<Record<string, unknown>>, key: string, fallback = ''): string =>
@@ -118,20 +64,18 @@ export function resolveActionDescriptor(
   scope: EvalScope,
   opts: ActionDescriptorOptions,
 ): ResolvedActionDescriptor {
-  const label = str(evaluateSpecValue(raw['label'], scope), opts.fallbackLabel)
-  const iconStr = str(evaluateSpecValue(raw['icon'], scope))
+  const label = str(eventValues(raw['label'], scope), opts.fallbackLabel)
+  const iconStr = str(eventValues(raw['icon'], scope))
   const rawVariantExpr = opts.allowToneAlias ? (raw['variant'] ?? raw['tone']) : raw['variant']
-  const rawVariant = evaluateSpecValue(rawVariantExpr, scope)
+  const rawVariant = eventValues(rawVariantExpr, scope)
   const variantTable = opts.allowToneAlias ? TONE_ACTION_VARIANTS : BUTTON_VARIANTS
   const variant = (typeof rawVariant === 'string' ? ownProp(variantTable as Record<string, ButtonVariant>, rawVariant) : undefined)
     ?? opts.defaultVariant
     ?? 'secondary'
-  const confirmRaw = evaluateSpecValue(raw['confirm'] ?? raw['dangerConfirm'], scope)
-  const confirm = resolveDangerConfirm(
-    { variant: rawVariant, action: raw['action'], label, confirm: confirmRaw },
-    opts.confirmFallbackTitle,
-  )
-  const vis = evalVisibleProp(raw['visible'], scope, evaluateSpecValue, (expr, s) => evaluateCondition(expr as ConditionExpr, s))
+  const confirmation = eventValues(raw['confirm'], scope)
+  const confirm = rawVariant === 'danger' || confirmation
+    ? { title: opts.confirmFallbackTitle, ...(typeof confirmation === 'string' ? { description: confirmation } : {}) }
+    : undefined
   return {
     label,
     icon: iconStr || undefined,
@@ -139,22 +83,8 @@ export function resolveActionDescriptor(
     rawVariant,
     action: raw['action'],
     confirm,
-    visible: vis.visible && vis.error === undefined,
+    visible: raw['visible'] !== false,
     raw: raw as Record<string, unknown>,
   }
 }
 
-/** Resolve an action-descriptor list (accepts literal array or binding expression); skips non-object or hidden entries. */
-export function resolveActionList(
-  rawList: unknown,
-  scope: EvalScope,
-  opts: ActionDescriptorOptions & { maxItems?: number },
-): ResolvedActionDescriptor[] {
-  const evaluated = typeof rawList === 'string' ? evaluateSpecValue(rawList, scope) : rawList
-  if (!Array.isArray(evaluated)) return []
-  const items = evaluated.map(asPlainObject).filter((entry): entry is Record<string, unknown> => entry !== null)
-  const bounded = opts.maxItems !== undefined ? items.slice(0, opts.maxItems) : items
-  return bounded
-    .map((entry) => resolveActionDescriptor(entry, scope, opts))
-    .filter((desc) => desc.visible)
-}

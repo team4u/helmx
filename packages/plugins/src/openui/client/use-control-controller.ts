@@ -7,10 +7,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import type { SpecRenderContext, SpecActionOutcome } from './primitive-context.ts'
 import { isSafeStateKey } from './primitive-context.ts'
 import { jrCopy } from './copy.ts'
-import { evalVisibleProp, type VisibleResult } from './control-model.ts'
-import type { EvalScope } from './evaluator.ts'
-import { evaluateSpecValue } from './evaluator.ts'
-import { evaluateCondition } from './data-expr.ts'
+import type { EvalScope } from './primitive-context.ts'
 
 export interface ControlController<T> {
   /** Current committed value (from bind or evaluated prop). */
@@ -182,18 +179,3 @@ export function useControlController<T>(options: Options<T>): ControlController<
   }
 }
 
-/**
- * Universal `visible` gate. Path/binding strings resolve through the shared evaluator; condition objects
- * (`{op:'eq',...}`, `{and|or|not}`) go through the shared `evaluateCondition` so `visible` and `validate_spec`
- * agree on the same predicate semantics. A predicate that **throws** is returned as an error so the caller
- * degrades the node to a local diagnostic (#176): it must neither be shown (it may be an action meant to be
- * hidden) nor silently dropped without a reason. Diagnostics are rendered in place, never `notify`-ed, so a
- * failing predicate cannot fan out repeated notifications on every render.
- */
-export function useVisibleResult(node: { props: Record<string, unknown> }, ctx: SpecRenderContext): VisibleResult {
-  return evalVisibleProp(
-    node.props['visible'], ctx.scope,
-    (expr, scope) => evaluateSpecValue(expr, scope),
-    (expr, scope) => evaluateCondition(expr as Parameters<typeof evaluateCondition>[0], scope),
-  )
-}

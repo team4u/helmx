@@ -62,9 +62,13 @@
       "types": "./dist/magpie/contracts.d.ts",
       "import": "./dist/magpie/contracts.js"
     },
-    "./json-render": {
-      "types": "./dist/json-render.d.ts",
-      "import": "./dist/json-render.js"
+    "./openui": {
+      "types": "./dist/openui.d.ts",
+      "import": "./dist/openui.js"
+    },
+    "./visual": {
+      "types": "./dist/visual.d.ts",
+      "import": "./dist/visual.js"
     },
     "./mermaid": {
       "types": "./dist/mermaid.d.ts",

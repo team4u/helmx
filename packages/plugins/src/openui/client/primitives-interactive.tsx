@@ -4,16 +4,15 @@
  */
 import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react'
 import {
-  Button, Callout, Checkbox, Field, HelmxIcon, Input, Select, Stack, Switch, Tabs, TabsList, TabsTrigger,
+  Button, Callout, Checkbox, Field, HelmxIcon, Input, Select, Stack, Switch,
 } from '@helmx/ui'
-import { PluginSlot } from '@helmx/plugin-client'
-import { JR_COPY, jrCopy, jrFormat, jrTr, jsonRenderTabFallbackTitle } from './copy.ts'
-import { formatSpecText, normalizeSpec, type NormalizedSpecNode } from './spec-normalize.ts'
+import { JR_COPY, jrCopy, jrFormat, jrTr } from './copy.ts'
+import { formatSpecText, type ControlNode } from './primitive-context.ts'
 import {
-  readBool, readNum, readStr, resolveActionDescriptor, resolveActionList, resolveComponentProps,
+  readBool, readNum, readStr, resolveActionDescriptor,
 } from './prop-resolver.ts'
 import {
-  asPlainObject, bool, evalIn, isComposingKey, str, tr,
+  bool, isComposingKey, str, tr,
   useRemoteSyncedState,
 } from './primitive-context.ts'
 
@@ -25,10 +24,7 @@ import { ActionConfirmation, ControlDiagnostic, InlineActionError, bindDiagnosti
 import type { SpecRenderContext } from './primitive-context.ts'
 import { useControlController } from './use-control-controller.ts'
 
-interface PrimitiveProps { node: NormalizedSpecNode; ctx: SpecRenderContext; resolved?: Record<string, unknown> }
-
-const propsOf = (node: NormalizedSpecNode, ctx: SpecRenderContext, resolved?: Record<string, unknown>): Record<string, unknown> =>
-  resolved ?? resolveComponentProps(node.component, node.props, ctx.scope)
+interface PrimitiveProps { node: ControlNode; ctx: SpecRenderContext; resolved?: Record<string, unknown> }
 
 const parseSpecOptions = (raw: unknown): Array<{ label: string; value: string }> =>
   Array.isArray(raw) ? (raw as Array<Record<string, unknown>>).map((o) => ({ label: str(o['label']), value: str(o['value']) })) : []
@@ -60,14 +56,8 @@ const NUMBER_MESSAGES = (ctx: SpecRenderContext) => ({
 })
 
 export function TextInputImpl({ node, ctx, resolved }: PrimitiveProps): ReactNode {
-  const p = propsOf(node, ctx, resolved)
+  const p = resolved ?? node.props
   const label = readStr(p, 'label')
-  // The contract allows `inputType: 'text'|'number'` only (#176): a password is declared with `secret: true`,
-  // never with an input type, so `password` is an *unsupported* value rather than a secret alias.
-  // `type` is *only* the component-name alias (#219) — the contract diagnoses a `type` that clashes with an
-  // explicit `component`, so this primitive deliberately reads no `type` fallback (no compatibility path for a
-  // spelling outside the contract). Anything but text|number is rejected with a local diagnostic instead of
-  // silently rendering as plain text (AGENTS §3).
   const rawInputType = readStr(p, 'inputType')
   const inputType = rawInputType === 'number' ? 'number' : rawInputType === '' || rawInputType === 'text' ? 'text' : 'unsupported'
   const unsupportedType = inputType === 'unsupported' ? rawInputType : undefined
@@ -81,10 +71,10 @@ export function TextInputImpl({ node, ctx, resolved }: PrimitiveProps): ReactNod
     : undefined
   const evaluatedValue = p['value']
   // Secret inputs never bind: the value stays local to this control and only flows into the action payload (#19).
-  const bind = secret ? undefined : evalIn(node.props['bind'], ctx.scope)
+  const bind = secret ? undefined : node.props['bind']
   const pendingKey = useId()
   const controller = useControlController<string>({
-    ctx, bind, value: typeof evaluatedValue === 'string' ? evaluatedValue : formatSpecText(evaluatedValue),
+    ctx, bind, decodeBoundValue: (v) => typeof v === 'number' ? String(v) : typeof v === 'string' ? v : undefined, value: typeof evaluatedValue === 'string' ? evaluatedValue : formatSpecText(evaluatedValue),
     areEqual: (a, b) => a === b, pendingKey, secret,
     formatError: (m) => m,
   })
@@ -100,7 +90,7 @@ export function TextInputImpl({ node, ctx, resolved }: PrimitiveProps): ReactNod
   const messages = NUMBER_MESSAGES(ctx)
 
   const submit = (): void => {
-    if (controller.pending || controller.readOnly) return
+    if (controller.pending || controller.readOnly || readBool(p,'disabled') || readBool(p,'readOnly')) return
     let payload: string | number = draft
     if (numeric !== undefined) {
       const parsed = parseNumericInput(draft, numeric, messages)
@@ -149,7 +139,20 @@ export function TextInputImpl({ node, ctx, resolved }: PrimitiveProps): ReactNod
             placeholder={secret && draft !== '' ? jrCopy('secretValuePlaceholder', ctx.locale) : readStr(p, 'placeholder')}
             autoComplete="off" spellCheck={false} disabled={controller.readOnly || readBool(p, 'disabled') || readBool(p, 'readOnly')}
             aria-invalid={invalid || undefined} aria-describedby={invalid ? errorId : undefined}
-            onChange={(e) => { setDraft(e.target.value); if (localError !== undefined) setLocalError(undefined); if (controller.error !== undefined) controller.clearError() }}
+            onChange={(e) => {
+              const next = e.target.value
+              setDraft(next)
+              if (localError !== undefined) setLocalError(undefined)
+              if (controller.error !== undefined) controller.clearError()
+              if (action === undefined && controller.bindKey) {
+                if (!numeric) ctx.setState?.(controller.bindKey, next)
+                else {
+                  const parsed = parseNumericInput(next, numeric, messages)
+                  if (parsed.ok) ctx.setState?.(controller.bindKey, parsed.value)
+                  else setLocalError(parsed.message)
+                }
+              }
+            }}
             onKeyDown={(e) => {
               if (!isComposingKey(e) && e.key === 'Enter' && !e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey && action !== undefined && !controller.pending) {
                 e.preventDefault(); submit()
@@ -157,7 +160,7 @@ export function TextInputImpl({ node, ctx, resolved }: PrimitiveProps): ReactNod
             }}
           />
           {action !== undefined && (
-            <Button variant="secondary" size="sm" pending={controller.pending} disabled={controller.readOnly}
+            <Button variant="secondary" size="sm" pending={controller.pending} disabled={controller.readOnly || controller.pending || readBool(p, 'disabled') || readBool(p, 'readOnly')}
               icon={ctx.isSucceeded?.(pendingKey) === true ? 'check' : undefined} onClick={submit}>
               {tr(ctx, controller.pending ? JR_COPY.inputSubmitting : ctx.isSucceeded?.(pendingKey) === true ? JR_COPY.inputSubmitted : JR_COPY.inputSubmit)}
             </Button>
@@ -171,9 +174,9 @@ export function TextInputImpl({ node, ctx, resolved }: PrimitiveProps): ReactNod
 }
 
 export function SelectImpl({ node, ctx, resolved }: PrimitiveProps): ReactNode {
-  const p = propsOf(node, ctx, resolved)
+  const p = resolved ?? node.props
   const evaluatedValue = p['value']
-  const bind = evalIn(node.props['bind'], ctx.scope)
+  const bind = node.props['bind']
   const pendingKey = useId()
   const controller = useControlController<string>({
     ctx, bind, value: typeof evaluatedValue === 'string' ? evaluatedValue : formatSpecText(evaluatedValue),
@@ -188,8 +191,8 @@ export function SelectImpl({ node, ctx, resolved }: PrimitiveProps): ReactNode {
       <Field label={readStr(p, 'label') || undefined} hint={controller.readOnly ? readOnlyTitle(ctx) : undefined}
         error={error !== undefined ? <InlineActionError ctx={ctx} message={error} onRetry={controller.retry} pending={controller.pending} /> : undefined}>
         <Select
-          size="sm" value={controller.shown} options={parseSpecOptions(p['options'])}
-          disabled={controller.readOnly || controller.pending}
+          size="sm" value={controller.shown} placeholder={readStr(p, 'placeholder') || undefined} options={parseSpecOptions(p['options'])}
+          disabled={controller.readOnly || readBool(p, 'disabled') || controller.pending}
           onChange={(e) => {
             const next = e.target.value
             if (action === undefined) { controller.commit(next, undefined, (v) => ({ ...ctx.scope, $value: v })); return }
@@ -204,10 +207,10 @@ export function SelectImpl({ node, ctx, resolved }: PrimitiveProps): ReactNode {
 }
 
 export function SwitchImpl({ node, ctx, resolved }: PrimitiveProps): ReactNode {
-  const p = propsOf(node, ctx, resolved)
+  const p = resolved ?? node.props
   const label = readStr(p, 'label')
   const evaluated = p['value']
-  const bind = evalIn(node.props['bind'], ctx.scope)
+  const bind = node.props['bind']
   const pendingKey = useId()
   const controller = useControlController<boolean>({
     ctx, bind, value: typeof evaluated === 'boolean' ? evaluated : bool(evaluated),
@@ -220,7 +223,7 @@ export function SwitchImpl({ node, ctx, resolved }: PrimitiveProps): ReactNode {
     <>
       <Switch
         checked={controller.shown}
-        disabled={controller.readOnly || controller.pending || action === undefined}
+        disabled={controller.readOnly || readBool(p, 'disabled') || controller.pending || (action === undefined && bind === undefined)}
         invalid={controller.error !== undefined}
         onChange={() => gate(() => controller.commit(!controller.shown, action, (v) => ({ ...ctx.scope, $value: v })))}
         label={controller.pending || label ? <Stack direction="horizontal" gap="xs" align="center" inline>
@@ -243,10 +246,10 @@ const sameSelection = (a: readonly string[], b: readonly string[]): boolean =>
   a.length === b.length && a.every((value) => b.includes(value))
 
 export function CheckboxGroupImpl({ node, ctx, resolved }: PrimitiveProps): ReactNode {
-  const p = propsOf(node, ctx, resolved)
+  const p = resolved ?? node.props
   const options = parseSpecOptions(p['options'])
   const evaluatedValue = p['value']
-  const bind = evalIn(node.props['bind'], ctx.scope)
+  const bind = node.props['bind']
   const submitMode = resolveCheckboxSubmitMode(p['submitOn'])
   const initial = useMemo(() => checkboxValues(evaluatedValue)?.sort() ?? [], [evaluatedValue])
   const pendingKey = useId()
@@ -268,7 +271,7 @@ export function CheckboxGroupImpl({ node, ctx, resolved }: PrimitiveProps): Reac
   const toggle = (value: string, checked: boolean): void => {
     const next = checked ? (draft.includes(value) ? draft : [...draft, value]) : draft.filter((item) => item !== value)
     setDraft(next)
-    if (submitMode === 'change' && action !== undefined) {
+    if (submitMode === 'change' || action === undefined) {
       gate(() => controller.commit(next, action, (v) => ({ ...ctx.scope, $value: v })))
     }
   }
@@ -287,13 +290,13 @@ export function CheckboxGroupImpl({ node, ctx, resolved }: PrimitiveProps): Reac
         <Stack gap="xs">
           {options.map((o) => (
             <Checkbox
-              key={o.value} checked={draft.includes(o.value)} label={o.label} disabled={controller.readOnly}
+              key={o.value} checked={draft.includes(o.value)} label={o.label} disabled={controller.readOnly || controller.pending || readBool(p, 'disabled') || readBool(p, 'readOnly')}
               onChange={(checked) => toggle(o.value, checked)}
             />
           ))}
           {submitMode === 'deferred' && action !== undefined && (
             <Stack direction="horizontal" gap="xs" align="center">
-              <Button variant="secondary" size="xs" pending={controller.pending} disabled={controller.readOnly}
+              <Button variant="secondary" size="xs" pending={controller.pending} disabled={controller.readOnly || controller.pending || readBool(p, 'disabled') || readBool(p, 'readOnly')}
                 icon={applied ? 'check' : undefined} onClick={apply}>
                 {applied ? jrCopy('checkboxApplied', ctx.locale) : jrCopy('checkboxApply', ctx.locale)}
               </Button>
@@ -309,7 +312,7 @@ export function CheckboxGroupImpl({ node, ctx, resolved }: PrimitiveProps): Reac
 }
 
 export function ButtonImpl({ node, ctx, resolved }: PrimitiveProps): ReactNode {
-  const p = propsOf(node, ctx, resolved)
+  const p = resolved ?? node.props
   const pendingKey = useId()
   const pending = ctx.isPending(pendingKey)
   const readOnly = ctx.readOnly === true
@@ -335,118 +338,3 @@ export function ButtonImpl({ node, ctx, resolved }: PrimitiveProps): ReactNode {
   )
 }
 
-export function ActionBarImpl({ node, ctx }: PrimitiveProps): ReactNode {
-  const actionBarId = useId()
-  const readOnly = ctx.readOnly === true
-  const [confirmIdx, setConfirmIdx] = useState<number | undefined>(undefined)
-  const actions = resolveActionList(node.props['actions'], ctx.scope, {
-    fallbackLabel: tr(ctx, JR_COPY.actionFallback),
-    confirmFallbackTitle: jrCopy('confirmTitle', ctx.locale),
-  })
-  if (actions.length === 0) {
-    return <Stack direction="horizontal" gap="xs" wrap align="center">{ctx.renderChildren(node.children)}</Stack>
-  }
-  const confirmed = confirmIdx !== undefined ? actions[confirmIdx] : undefined
-  return (
-    <>
-      <Stack direction="horizontal" gap="xs" wrap align="center" className="jr-action-bar">
-        {actions.map((a, i) => {
-          const key = `${actionBarId}-${i}`
-          return (
-            <Button
-              key={i} size="sm"
-              variant={a.variant}
-              pending={ctx.isPending(key)} disabled={readOnly} icon={ctx.isSucceeded?.(key) === true ? 'check' : a.icon}
-              title={readOnly ? readOnlyTitle(ctx) : undefined}
-              onClick={() => {
-                if (a.confirm !== undefined) { setConfirmIdx(i); return }
-                ctx.runAction(a.action, ctx.scope, key)
-              }}
-            >
-              {a.label}
-            </Button>
-          )
-        })}
-      </Stack>
-      <ActionConfirmation locale={ctx.locale} confirm={confirmed?.confirm}
-        open={confirmIdx !== undefined} onOpenChange={(open) => { if (!open) setConfirmIdx(undefined) }}
-        onConfirm={() => {
-          const idx = confirmIdx
-          setConfirmIdx(undefined)
-          if (idx === undefined) return
-          const a = actions[idx]
-          if (a !== undefined) ctx.runAction(a.action, ctx.scope, `${actionBarId}-${idx}`)
-        }}
-      />
-    </>
-  )
-}
-
-/**
- * Tab panel host: keeps *visited* subtrees mounted (hidden via `hidden`) so local drafts survive tab
- * switches while never mounting untouched tabs. Hidden panels are inert (`inert`) so they cannot fire
- * actions, and hook counts stay stable across tab changes (#19).
- */
-function KeptTabPanel({ id, activeId, childrenRaw, ctx }: { id: string; activeId: string | undefined; childrenRaw: unknown; ctx: SpecRenderContext }): ReactNode {
-  const normalized = useMemo(
-    () => (Array.isArray(childrenRaw) ? normalizeSpec({ component: 'Stack', children: childrenRaw }, ctx.locale) : null),
-    [childrenRaw, ctx.locale],
-  )
-  const active = id === activeId
-  return (
-    <div
-      className="jr-tabs-panel" role="tabpanel" id={`${id}-panel`} aria-labelledby={`${id}-tab`}
-      hidden={!active} data-active={active ? 'true' : 'false'} inert={!active}
-    >
-      {normalized?.root ? <>{ctx.renderChildren(normalized.root.children)}</> : null}
-    </div>
-  )
-}
-
-export function TabsImpl({ node, ctx }: PrimitiveProps): ReactNode {
-  const tabsProp = node.props['tabs']
-  const rawTabs = typeof tabsProp === 'string' ? evalIn<unknown>(tabsProp, ctx.scope) : tabsProp
-  const tabs = Array.isArray(rawTabs)
-    ? rawTabs.flatMap((entry, i) => {
-        const t = asPlainObject(entry)
-        return t ? [{
-          id: str(evalIn(t['id'], ctx.scope), `tab-${i}`),
-          label: str(evalIn(t['label'] ?? t['title'], ctx.scope), jsonRenderTabFallbackTitle(i + 1, ctx.locale)),
-          childrenRaw: t['children'],
-        }] : []
-      })
-    : []
-  const tabsKey = tabs.map((t) => t.id).join('\0')
-  const [activeId, setActiveId] = useState<string | undefined>(tabs[0]?.id)
-  const [visited, setVisited] = useState<ReadonlySet<string>>(() => new Set(tabs[0] ? [tabs[0].id] : []))
-  // Reset to the first tab only when the tab set itself changes; otherwise keep the user's selection.
-  useEffect(() => { setActiveId(tabs[0]?.id); setVisited(new Set(tabs[0] ? [tabs[0].id] : [])) }, [tabsKey])
-  const active = tabs.find((t) => t.id === activeId) ?? tabs[0]
-  const selectTab = (id: string): void => {
-    setActiveId(id)
-    setVisited((prev) => (prev.has(id) ? prev : new Set(prev).add(id)))
-  }
-  return (
-    <Tabs value={active?.id ?? ''} onValueChange={selectTab} variant="underline" size="sm" className="flex-col">
-      <TabsList scrollable>{tabs.map((t) => <TabsTrigger key={t.id} value={t.id} id={`${t.id}-tab`}>{t.label}</TabsTrigger>)}</TabsList>
-      {tabs.filter((t) => visited.has(t.id)).map((t) => <KeptTabPanel key={t.id} id={t.id} activeId={active?.id} childrenRaw={t.childrenRaw} ctx={ctx} />)}
-    </Tabs>
-  )
-}
-
-export function SlotImpl({ node, ctx, resolved }: PrimitiveProps): ReactNode {
-  const p = propsOf(node, ctx, resolved)
-  const name = readStr(p, 'name')
-  if (!name) return <Callout tone="warn"><span>{tr(ctx, JR_COPY.slotMissingName)}</span></Callout>
-  if (ctx.pluginId === undefined) return <Callout tone="warn"><span>{tr(ctx, JR_COPY.slotNoHost)}</span></Callout>
-  return (
-    <PluginSlot
-      name={name}
-      mode={readStr(p, 'mode', 'list') === 'single' ? 'single' : 'list'}
-      fallback={node.children.length > 0 ? <>{ctx.renderChildren(node.children)}</> : undefined}
-      slotProps={{ ...(ctx.scope['$data'] as Record<string, unknown> | undefined) }}
-      conversationId={ctx.conversationId}
-      ownerPluginId={ctx.pluginId}
-    />
-  )
-}

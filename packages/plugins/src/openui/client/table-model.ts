@@ -2,8 +2,7 @@
 import { asRecord } from '@helmx/plugin-client'
 import type { HelmxLocale } from '@helmx/ui'
 import { SPEC_LIMITS } from '../spec-contract.js'
-import { readRowField } from './data-expr.ts'
-import { evaluateSpecValue } from './evaluator.ts'
+import { readRowField } from './events.ts'
 import { formatSpecValue, isSpecValueFormat, type SpecValueFormat } from './data-format.ts'
 import { serializeExport, EXPORT_FORMATS, type ExportFormat } from './data-export.ts'
 
@@ -390,7 +389,7 @@ export function parseFilters(raw: unknown, columns: ColumnSpec[]): Map<string, F
     const column = byKey.get(str(rec['key']))
     if (!column) continue
     const op = str(rec['op'], column.format === 'text' || column.format === 'date' ? 'eq' : 'eq')
-    const value = evaluateSpecValue(rec['value'], {})
+    const value = rec['value']
     out.set(column.key, { op: FILTER_OPS.has(op) ? op as FilterOp : 'eq', value })
   }
   return out

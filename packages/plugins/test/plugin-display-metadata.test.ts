@@ -22,7 +22,8 @@ import { createSwarmPlugin } from '../src/swarm.js'
 import { createCollaborationPlugin } from '../src/collaboration.js'
 import { createProjectsPlugin } from '../src/projects.js'
 import { createMemoryPlugin } from '../src/memory.js'
-import { createJsonRenderPlugin } from '../src/json-render.js'
+import { createOpenUiPlugin } from '../src/openui.js'
+import { createVisualPlugin } from '../src/visual.js'
 import { createMermaidPlugin } from '../src/mermaid.js'
 import { createTriggersPlugin } from '../src/triggers.js'
 import { createMagpiePlugin } from '../src/magpie.js'
@@ -49,7 +50,7 @@ const FACTORIES: ReadonlyArray<() => PluginDefinition> = [
   createCollaborationPlugin,
   createProjectsPlugin,
   createMemoryPlugin,
-  createJsonRenderPlugin,
+  createOpenUiPlugin, createVisualPlugin,
   createMermaidPlugin,
   createTriggersPlugin,
   createMagpiePlugin,

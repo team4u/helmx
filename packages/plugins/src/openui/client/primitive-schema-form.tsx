@@ -7,9 +7,9 @@ import {
 } from '@helmx/plugin-client'
 import { inspectSchemaFieldTree, SPEC_LIMITS } from '../spec-contract.js'
 import { JR_COPY } from './copy.ts'
-import { asPlainObject, evalIn, evalProp, isComposingKey, isSafeStateKey, propStr, tr, useRemoteSyncedState, type SpecRenderContext } from './primitive-context.ts'
+import { asPlainObject, isComposingKey, isSafeStateKey, propStr, tr, useRemoteSyncedState, type SpecRenderContext } from './primitive-context.ts'
 import { InlineActionError, readOnlyTitle } from './control-feedback.tsx'
-import type { NormalizedSpecNode } from './spec-normalize.ts'
+import type { ControlNode } from './primitive-context.ts'
 
 interface SchemaFormDraftState {
   seedKey: string
@@ -22,9 +22,8 @@ interface SchemaFormDraftState {
 
 const sameSeed = (a: SchemaFormDraftState, b: SchemaFormDraftState): boolean => a.seedKey === b.seedKey
 
-export function SchemaFormImpl({ node, ctx }: { node: NormalizedSpecNode; ctx: SpecRenderContext }): ReactNode {
-  const schemaProp = node.props['schema']
-  const rawSchema = typeof schemaProp === 'string' ? evalIn<unknown>(schemaProp, ctx.scope) : schemaProp
+export function SchemaFormImpl({ node, ctx }: { node: ControlNode; ctx: SpecRenderContext }): ReactNode {
+  const rawSchema = node.props['schema']
   const schemaRecord = asPlainObject(rawSchema)
   const schemaIssue = useMemo(() => schemaRecord ? inspectSchemaFieldTree(schemaRecord) : undefined, [schemaRecord])
   const extracted = useMemo(() => schemaIssue ? { supported: false, fields: [], issue: 'unsupported_field_tree' }
@@ -34,7 +33,7 @@ export function SchemaFormImpl({ node, ctx }: { node: NormalizedSpecNode; ctx: S
   const description = propStr(node, ctx, 'description')
   const submitLabel = propStr(node, ctx, 'submitLabel')
   const browseNodeId = propStr(node, ctx, 'browseNodeId').trim() || ctx.browseNodeId
-  const rawInitialValues = evalProp(node, ctx, 'initialValues')
+  const rawInitialValues = node.props['initialValues']
 
   const remoteDraft = useMemo<SchemaFormDraftState>(() => {
     if (!extracted.supported) return { seedKey: '', values: {}, touched: {}, fieldErrors: {} }
@@ -56,7 +55,7 @@ export function SchemaFormImpl({ node, ctx }: { node: NormalizedSpecNode; ctx: S
   const readOnly = ctx.readOnly === true
   const actionError = ctx.actionError?.(pendingKey)
   // `bind` stores the validated payload object under a safe top-level key (never for secret-bearing schemas).
-  const bindRaw = evalProp(node, ctx, 'bind')
+  const bindRaw = node.props['bind']
   const bindKey = isSafeStateKey(bindRaw) ? bindRaw : undefined
 
   if (!extracted.supported || draft.invalidSeed) {

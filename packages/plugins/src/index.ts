@@ -1,5 +1,5 @@
 /**
- * @helmx/plugins 聚合出口：二十二个内置插件的生产者侧工厂与公开契约。
+ * @helmx/plugins 聚合出口：内置插件的生产者侧工厂与公开契约。
  *
  * 消费方向（包拓扑铁律）：本包只依赖 @helmx/protocol、@helmx/env-io 与外部 SDK，绝不依赖
  * @helmx/kernel 或 @helmx/envfabric 实现；产品组合（注册顺序与缺省启停）由 @helmx/hub 负责。
@@ -28,7 +28,8 @@ export {
 } from './contracts.js';
 export { createSwarmPlugin, SWARM_PLUGIN_ID } from './swarm.js';
 export { createTriggersPlugin, TRIGGERS_PLUGIN_ID, TRIGGERS_SKILL_ID } from './triggers.js';
-export { createJsonRenderPlugin } from './json-render.js'
+export { createOpenUiPlugin } from './openui.js'
+export { createVisualPlugin } from './visual.js'
 export { createMermaidPlugin } from './mermaid.js'
 export { createMagpiePlugin, MAGPIE_PLUGIN_ID } from './magpie.js';
 export { MAGPIE_PROVIDER_ID, type MagpiePluginConfig, type MagpieStatusDoc } from './magpie/contracts.js';

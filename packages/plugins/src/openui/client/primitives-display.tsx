@@ -1,21 +1,18 @@
 /** Layout and display primitives (13 components) for builtin:json-render (Fast Refresh compliant). */
-import { useState, type ReactNode } from 'react'
+import type { ReactNode } from 'react'
 import {
-  Badge, Callout, Card, HelmxIcon, KvGrid, List, ListRow, Stack,
+  Badge, Callout, HelmxIcon, KvGrid, List, ListRow, Stack,
   type BadgeTone, type CalloutProps,
 } from '@helmx/ui'
 import { MarkdownText } from '@helmx/plugin-client'
-import { evaluateComputedValue } from './data-expr.ts'
 import { formatSpecValue, isSpecValueFormat, toFiniteNumber } from './data-format.ts'
 import { jsonRenderStepFallbackTitle } from './copy.ts'
-import { formatSpecText } from './spec-normalize.ts'
-import { readBool, readEnum, readNum, readStr } from './prop-resolver.ts'
+import { formatSpecText } from './primitive-context.ts'
+import { readEnum, readStr } from './prop-resolver.ts'
 import { asPlainObject, ownProp, str, type SpecRenderContext } from './primitive-context.ts'
 
 import type { SpecImplProps } from './spec-primitives.tsx'
 
-const TEXT_VARIANT_CLASS: Readonly<Record<string, string>> = { body: '', title: 'jr-text-title', muted: 'jr-text-muted', mono: 'jr-text-mono' }
-const BADGE_TONES: Readonly<Record<string, BadgeTone>> = { neutral: 'neutral', accent: 'accent', ok: 'ok', warn: 'warn', err: 'err' }
 const METRIC_TONE_CLASS: Readonly<Record<string, string>> = { ok: 'jr-metric-tone-ok', warn: 'jr-metric-tone-warn', err: 'jr-metric-tone-err', accent: 'jr-metric-tone-accent' }
 const CALLOUT_TONES: Readonly<Record<string, NonNullable<CalloutProps['tone']>>> = { info: 'info', warn: 'warn', err: 'err', ok: 'ok' }
 const STEP_META: Record<string, { icon: string; tone: BadgeTone }> = {
@@ -25,29 +22,11 @@ const STEP_META: Record<string, { icon: string; tone: BadgeTone }> = {
   failed: { icon: 'x', tone: 'err' },
 }
 
-const densityClass = (p: Record<string, unknown>): string =>
-  readStr(p, 'density') === 'compact' ? 'jr-density-compact' : ''
-
-export function StackImpl({ node, ctx, resolved: p }: SpecImplProps) {
-  const gap = readNum(p, 'gap')
-  return (
-    <Stack
-      direction={readStr(p, 'direction', 'vertical') === 'horizontal' ? 'horizontal' : 'vertical'} gap="md"
-      className={densityClass(p) || undefined}
-      style={gap !== undefined ? { gap } : undefined}
-    >
-      {ctx.renderChildren(node.children)}
-    </Stack>
-  )
-}
-
-const evalComputed = (raw: unknown, ctx: SpecRenderContext): unknown => evaluateComputedValue(raw, ctx.scope)
-
 function formatOptionalMetricValue(rawValue: unknown, container: Record<string, unknown>, ctx: SpecRenderContext): string {
-  const formatProp = evalComputed(container['format'], ctx)
-  const decimals = evalComputed(container['decimals'], ctx)
-  const prefix = str(evalComputed(container['prefix'], ctx))
-  const suffix = str(evalComputed(container['suffix'], ctx))
+  const formatProp = container['format']
+  const decimals = container['decimals']
+  const prefix = str(container['prefix'])
+  const suffix = str(container['suffix'])
   const format = isSpecValueFormat(formatProp) ? formatProp : undefined
   const decimalsNum = typeof decimals === 'number' && Number.isInteger(decimals) && decimals >= 0 && decimals <= 6 ? decimals : undefined
   return format !== undefined || decimalsNum !== undefined || prefix !== '' || suffix !== ''
@@ -61,49 +40,11 @@ function formatOptionalMetricValue(rawValue: unknown, container: Record<string, 
     : formatSpecText(rawValue)
 }
 
-export function CardImpl({ node, ctx, resolved: p }: SpecImplProps) {
-  return (
-    <Card className={densityClass(p) || undefined} title={readStr(p, 'title') || undefined} subtitle={readStr(p, 'subtitle') || undefined}>
-      {ctx.renderChildren(node.children)}
-    </Card>
-  )
-}
-
-export function TextImpl({ resolved: p }: SpecImplProps) {
-  const rawText = p['text']
-  const lineClamp = readNum(p, 'lineClamp')
-  const hasClamp = lineClamp !== undefined && lineClamp > 0
-  const className = [readEnum(p, 'variant', TEXT_VARIANT_CLASS, ''), hasClamp ? 'jr-text-clamp' : ''].filter(Boolean).join(' ')
-  return (
-    <div className={className || undefined} style={hasClamp ? { WebkitLineClamp: lineClamp } : undefined}>
-      {typeof rawText === 'string' ? rawText : formatSpecText(rawText)}
-    </div>
-  )
-}
-
-export function BadgeImpl({ resolved: p }: SpecImplProps) {
-  return (
-    <Badge tone={readEnum(p, 'tone', BADGE_TONES, 'neutral')} icon={readStr(p, 'icon') || undefined}>
-      {formatSpecText(p['text'])}
-    </Badge>
-  )
-}
-
 export function MarkdownImpl({ resolved: p }: SpecImplProps) {
   const rawText = p['text']
   return <div className="jr-markdown msg-ai-body"><MarkdownText text={typeof rawText === 'string' ? rawText : formatSpecText(rawText)} /></div>
 }
 
-export function MetricGridImpl({ node, ctx, resolved: p }: SpecImplProps) {
-  const cols = readNum(p, 'cols')
-  return (
-    <div className="jr-metric-grid" style={cols !== undefined && cols > 0 ? { gridTemplateColumns: `repeat(${Math.min(6, Math.floor(cols))}, minmax(0, 1fr))` } : undefined}>
-      {ctx.renderChildren(node.children)}
-    </div>
-  )
-}
-
-/** @json-render `MetricCard`: value via the shared computed-value evaluator, formatting via the shared formatter. */
 export function MetricCardImpl({ node, ctx, resolved: p }: SpecImplProps): ReactNode {
   const hint = readStr(p, 'hint')
   const toneClass = readEnum(p, 'tone', METRIC_TONE_CLASS, '')
@@ -117,20 +58,11 @@ export function MetricCardImpl({ node, ctx, resolved: p }: SpecImplProps): React
   )
 }
 
-const isKvBindingStr = (v: unknown): v is string =>
-  typeof v === 'string' && (v.trim().startsWith('/$') || v.includes('{$'))
-
 export function KeyValueListImpl({ ctx, resolved: p }: SpecImplProps) {
   const items = Array.isArray(p['items']) ? p['items'].flatMap((entry) => {
     const item = asPlainObject(entry)
     if (!item) return []
-    const label = str(evalComputed(item['label'], ctx))
-    const rawKey = item['key']
-    const hasValue = item['value'] !== undefined
-    const keyBinding = !hasValue && isKvBindingStr(rawKey) ? rawKey.trim() : undefined
-    const key = keyBinding ?? (typeof rawKey === 'string' ? rawKey : '')
-    const value = hasValue ? evalComputed(item['value'], ctx) : keyBinding !== undefined ? evalComputed(keyBinding, ctx) : rawKey
-    return [{ key: label || key, value: formatOptionalMetricValue(value, item, ctx) }]
+    return [{ key: str(item['label']), value: formatOptionalMetricValue(item['value'], item, ctx) }]
   }) : []
   return <KvGrid items={items} />
 }
@@ -140,7 +72,7 @@ export function CalloutImpl({ node, ctx, resolved: p }: SpecImplProps) {
   return (
     <Callout tone={readEnum(p, 'tone', CALLOUT_TONES, 'info')} title={readStr(p, 'title') || undefined}>
       {text && <div>{text}</div>}
-      {ctx.renderChildren(node.children)}
+      {ctx.renderChildren(node.props['children'])}
     </Callout>
   )
 }
@@ -152,9 +84,9 @@ export function StepsImpl({ ctx, resolved: p }: SpecImplProps) {
         .map(asPlainObject)
         .filter((r): r is Record<string, unknown> => r !== null)
         .map((raw, i) => ({
-          title: str(evalComputed(raw['title'] ?? raw['label'], ctx), jsonRenderStepFallbackTitle(i + 1, ctx.locale)),
-          detail: str(evalComputed(raw['detail'], ctx)),
-          status: str(evalComputed(raw['status'], ctx), 'pending'),
+          title: str(raw['title'] ?? raw['label'], jsonRenderStepFallbackTitle(i + 1, ctx.locale)),
+          detail: str(raw['detail']),
+          status: str(raw['status'], 'pending'),
         }))
     : []
   return (
@@ -182,10 +114,10 @@ export function BarListImpl({ ctx, resolved: p }: SpecImplProps) {
         .map(asPlainObject)
         .filter((r): r is Record<string, unknown> => r !== null)
         .map((raw) => {
-          const v = toFiniteNumber(evalComputed(raw['value'], ctx))
-          const m = raw['max'] !== undefined ? toFiniteNumber(evalComputed(raw['max'], ctx)) : null
+          const v = toFiniteNumber(raw['value'])
+          const m = raw['max'] !== undefined ? toFiniteNumber(raw['max']) : null
           return {
-            label: str(evalComputed(raw['label'] ?? raw['name'], ctx)),
+            label: str(raw['label'] ?? raw['name']),
             value: v,
             max: m !== null && m > 0 ? m : undefined,
           }
@@ -211,27 +143,3 @@ export function BarListImpl({ ctx, resolved: p }: SpecImplProps) {
   )
 }
 
-export function AccordionImpl({ node, ctx, resolved: p }: SpecImplProps): ReactNode {
-  const [open, setOpen] = useState(p['defaultOpen'] === undefined ? true : readBool(p, 'defaultOpen'))
-  const [visited, setVisited] = useState(open)
-  const toggle = (): void => {
-    setOpen((v) => {
-      const next = !v
-      if (next) setVisited(true)
-      return next
-    })
-  }
-  return (
-    <Card className="jr-accordion">
-      <button type="button" className="jr-accordion-trigger flex-row w-full" aria-expanded={open} onClick={toggle}>
-        <HelmxIcon name={open ? 'chevron-down' : 'chevron-right'} size={13} />
-        {readStr(p, 'title')}
-      </button>
-      {visited && (
-        <div className="jr-accordion-body" hidden={!open} inert={!open}>
-          {ctx.renderChildren(node.children)}
-        </div>
-      )}
-    </Card>
-  )
-}
