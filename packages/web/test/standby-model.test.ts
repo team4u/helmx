@@ -60,6 +60,7 @@ const makeLog = (): DepLog => ({ creates: [], patches: [], uploads: [], submits:
 
 function makeDeps(log: DepLog, nextId = { value: 9 }): StandbySendDeps {
   return {
+    isProviderActive: () => true,
     isScopeAvailable: () => true,
     create: async (init) => {
       log.creates.push(init)

@@ -143,7 +143,9 @@ describe('KernelRuntime unified @ Context References', () => {
     kernel.stash.addRedaction('sk-top-secret-token-xyz')
 
     const calls: Array<{ id: string; maxBytes: number }> = []
+    const checked = new Set<string>()
     const resolver: PluginContextResolver = {
+      assertBeforeCommit({ reference }) { checked.add(reference.id) },
       async resolve({ reference, maxBytes }) {
         calls.push({ id: reference.id, maxBytes })
         return { content: 'x'.repeat(30 * 1024), totalBytes: 30 * 1024, readMoreHint: `Use ext_read("${reference.id}") for sk-top-secret-token-xyz remainder` }
@@ -167,6 +169,7 @@ describe('KernelRuntime unified @ Context References', () => {
       { id: 'big-2', maxBytes: CONTEXT_REF_MAX_SINGLE_BYTES },
       { id: 'big-3', maxBytes: CONTEXT_REF_MAX_TOTAL_BYTES - 2 * CONTEXT_REF_MAX_SINGLE_BYTES },
     ])
+    assert.deepEqual([...checked], ['big-1', 'big-2', 'big-3', 'big-4-overflow'])
     const prompt = prompts[0]!
     assert.ok(!prompt.includes('sk-top-secret-token-xyz'))
     for (const s of ['id="big-1" label="Big 1" truncated="true"', 'id="big-2" label="Big 2" truncated="true"', 'id="big-3" label="Big 3" truncated="true"', 'id="big-4-overflow" label="Overflow [REDACTED]" truncated="true"', 'budget (65536 bytes) exhausted', 'Use ext_read("big-1") for [REDACTED] remainder']) {
@@ -177,6 +180,19 @@ describe('KernelRuntime unified @ Context References', () => {
 
     await kernel.plugins.disable('ext:notes-demo')
     await assertRejectsCode(() => kernel.conversations.submitInput(conv.id, 'after disable', { references: [{ provider: 'ext:notes-demo', id: 'big-1', label: 'Big 1' }] }), 'reference_provider_unavailable', 404)
+  })
+
+  it('rejects async plugin checks instead of admitting an unchecked reference', async t => {
+    const kernel = await openTestRuntime(t)
+    const { id } = await kernel.conversations.createConversation({})
+    const reference = { provider: 'ext:invalid-check', id: 'doc', label: 'Document' }
+    await kernel.plugins.register({ id: reference.provider, definePlugin(ctx) {
+      ctx.provide(HELMX_CONTEXT_RESOLVER_CAPABILITY_ID, {
+        async resolve() { return { content: 'ok' } },
+        async assertBeforeCommit() { throw new Error('too late') },
+      })
+    } })
+    await assertRejectsCode(() => kernel.conversations.submitInput(id, 'read', { references: [reference] }), 'invalid_context_reference_result', 500)
   })
 
   it('preserves references across queued pi.inbox live snapshots and turn_settled, and validates/renders contextHint', async (t) => {
@@ -230,7 +246,7 @@ describe('KernelRuntime unified @ Context References', () => {
       readWorkspaceFile: unusedRead,
       resolvePluginContextResolver: () => ({ async resolve({ reference }) { return results[reference.id]! } }),
       redact,
-    }))!
+    })).block!
 
     assert.ok(block.includes('id="excerpt" label="excerpt" truncated="false"') && block.includes('<!-- Excerpt L10- -L11 secret [REDACTED] -->'))
     assert.ok(!block.includes('SHOULD_NOT_APPEAR_WHEN_NOT_TRUNCATED') && !block.includes('SHOULD_NOT_APPEAR_WHEN_TRUNCATED') && !block.includes('sk-hint-secret'))

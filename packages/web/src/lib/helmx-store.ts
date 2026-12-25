@@ -284,6 +284,8 @@ export class HelmxExternalStore {
   detachWindowStage(token: symbol): void { this.cache.detachWindowStage(token) }
   syncRetainedConversationWindows(token: symbol, ids: readonly number[]): void { this.cache.syncRetainedConversationWindows(token, ids) }
   setWorkspaceTabDynamicMeta = (key: string, meta: ScreenTabMetaUpdate | null, panel: FocusedPanel = 'primary'): void => this.workspaceTabs.setTabDynamicMeta(key, meta, panel)
+  registerConversationEditor = (id: number, panel: FocusedPanel, isDirty: () => boolean): (() => void) => this.workspaceTabs.registerConversationEditor(id, panel, isDirty)
+  getConversationDraftPanel = (id: number): FocusedPanel | undefined => this.workspaceTabs.getConversationDraftPanel(id)
   registerWorkspaceTabCloseGuard = (key: string, handler: ScreenBeforeTabCloseHandler | null, panel: FocusedPanel = 'primary'): void => this.workspaceTabs.registerTabCloseGuard(key, handler, panel)
   translate = (text: LocalizedText): string => resolveLocalizedText(text, this.getLocale())
 

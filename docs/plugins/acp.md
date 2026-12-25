@@ -73,12 +73,14 @@ helmx acp remove --id agy
 - **剔除 `role === 'system'` 的游标哈希与插件无关外部上下文组装**：在私有持久 `ctx.sessionDoc('acp_session', null, { public: false, durable: true })` 保存 `{ agentId, acpSessionId, nodeId, cwd, syncedNonSystemCount, syncedNonSystemHash, mcpAllowKey, mcpStatus, inFlight, resumable, loadable }`，过滤全部 `role === 'system'` 消息以避免动态系统段或记忆更新误触发重建。外部上下文通过通用能力 **`HELMX_EXTERNAL_AGENT_CONTEXT_CAPABILITY_ID`**（`helmx.external-agent-context`，零插件 ID 硬编码，按 `(priority DESC, pluginId ASC, id ASC)` 确定性排序、逐块脱敏与 UTF-8 公平配额分配，且单插件故障隔离、中止信号透传）分两类作用域注入：
   - **`session_open`（`<= 8 KiB`）**：仅在全新 `session/new` 槽位就绪并确认真实 `slot.mcpStatus === 'mounted'` 后收集，与 Profile 系统提示一同封装为 `<helmx_session_context>`（热复用与冷恢复绝不重复注入）；
   - **`turn_constraint`（`<= 4 KiB`）**：每次普通回合、冷恢复与回合内 Steer 接力实时刷新并前置至当轮请求，无需重启热保活进程；当会话处于只读态且无非空贡献声明 `coversReadOnly: true` 时自动回退前置通用 `<read_only_mode>`。
-  - **已接入的 5 个内置插件提供方**（均严格不泄漏 `update_memory`、`run_action`、`load_skill`、`ask_user`、`plan_save`、`plan_propose` 等宿主原生工具名）：
+  - **已接入的 7 个内置插件提供方**（均严格不泄漏 `update_memory`、`run_action`、`load_skill`、`ask_user`、`plan_save`、`plan_propose` 等宿主原生工具名）：
     1. `builtin:memory`（`session_open`，`priority: 100`）：顶层启用记忆会话注入 `<memory>`、`<memory_topics>`、`<memory_assets_missing>` 及按真实 MCP 投影适配的调用指引（MCP 未挂载时零幻影提示，空白记忆仅在 MCP 连通时注入 `<memory_guide>`）；
     2. `builtin:plan`（`turn_constraint`，`priority: 100`，`coversReadOnly: true`）：规划只读模式下注入外部代理专用 `<plan_mode>` 约束并覆盖通用 `<read_only_mode>`；
     3. `builtin:swarm`（`priority: 80`）：活跃组内 Worker 经 `session_open` 注入角色协作规则，Coordinator 经 `turn_constraint` 热切换 `<active_swarm_group role="coordinator">`（按需指引 `core:skills.read` 与真实 MCP 工具名）；
     4. `builtin:worktree`（`session_open`，`priority: 60`）：按 `conversationId` 或 `(nodeId, cwd)` 为受管工作树会话注入 `<worktree_context>`；
-    5. `builtin:workflow`（`session_open`，`priority: 50`）：为受管分叉子代理注入 `<forked_subagent_context>`。
+    5. `builtin:projects`（`turn_constraint`，`priority: 60`）为项目成员提供当前项目的共享说明、资源索引与可用查询入口。
+    6. `builtin:collaboration`（`priority: 59`）仅在 `session_open` 说明如何提议讨论。只有当前会话有待回报委托且可使用回报工具时，才通过 `turn_constraint` 提醒回报。
+    7. `builtin:workflow`（`session_open`，`priority: 50`）：为受管分叉子代理注入 `<forked_subagent_context>`。
   - **浏览器安全 MCP 工具投影单真源**：`@helmx/protocol`（同步经 `@helmx/protocol/browser` 导出）提供纯 JS、零 Node/TypeBox/pi 依赖的 `resolveMcpToolProjection` 与 `createExternalMcpActionToolResolver`（`MCP_DIRECT_TOOL_LIMIT = 12`、`MCP_META_TOOL_NAME = 'helmx_action'`），由 `@helmx/hub-http` `/api/mcp` 与 `builtin:acp` 共同消费，确保外部上下文指引的直接工具名或 `helmx_action` 元工具调用方式与 `/api/mcp` 实际暴露清单完全一致。
 - **四路确定性路由**：
   1. **正常连续多轮**：`inFlight === false`、身份/权限一致、前缀哈希吻合且尾部仅新增用户输入 → 优先热复用（或 `session/resume` / `session/load` 冷恢复），仅发增量用户输入；

@@ -20,7 +20,7 @@ export type {
 export {
   PluginClientContext, assertValidPluginRoutePath, createPluginClientContext, resolveWorkbenchPanelTabId, usePluginContext,
 } from './plugin-context.js'
-export { useWorkbenchNavigation } from './workbench-navigation.js'
+export { useConversationComparison, useConversationLink, useWorkbenchNavigation } from './workbench-navigation.js'
 export { ScreenParamsContext, useScreenParams } from './screen-params.js'
 export type { ScreenParamsScope } from '@helmx/protocol/browser'
 
@@ -159,3 +159,5 @@ export {
   putBoundedCacheEntry, readEnumValue, readNonEmptyString, readString, readTrimmedString,
   readTrimmedStrings, truncateText, utf8ByteLength,
 } from './client-utils.js'
+
+export { nodeIssue, questionLabel, useEnvironmentCheck } from './conversation-context.js'

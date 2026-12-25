@@ -1,7 +1,7 @@
 /** Projects owns membership. Other plugins observe the active provider instead of copying it. */
+import type { ConversationActivityItem } from '../collaboration/activity.js'
 import { NOTES_VAULT_ID_RE } from '../notes/navigation.js'
-import type { ConversationExecution } from '../contracts-types.js'
-import { CONVERSATION_DTO_SCHEMAS, s, type ContextReference, type Infer, type Schema, type ConversationSummary } from '@helmx/protocol'
+import { CONVERSATION_DTO_SCHEMAS, s, type ContextReference, type Infer, type Schema } from '@helmx/protocol'
 
 export const PROJECTS_PLUGIN_ID = 'builtin:projects' as const
 export const PROJECTS_SCREEN_ID = 'projects' as const
@@ -38,7 +38,7 @@ export const projectSchema = s.object({
   ...projectFields, resources: s.array(projectResourceSchema, { maxItems: 64 }), id: projectIdSchema,
   mainConversationId: s.optional(projectConversationIdSchema), archivedAt: s.optional(s.number()), createdAt: s.number(), updatedAt: s.number(),
 })
-export const membershipSchema = s.object({ projectId: projectIdSchema, joinedAt: s.number(), tracking: s.optional(s.enum(['open', 'resolved'])) })
+export const membershipSchema = s.object({ projectId: projectIdSchema, joinedAt: s.number() })
 export type ProjectResource = Infer<typeof projectResourceSchema>
 export type Project = Infer<typeof projectSchema>
 export type ProjectMembership = Infer<typeof membershipSchema>
@@ -52,20 +52,7 @@ export interface ProjectContextCapability {
   get(projectId: string): Project | undefined
   list(): Project[]
 }
-export interface ProjectReport {
-  kind: 'result' | 'blocked'
-  summary: string
-  createdAt: number
-  entryId?: number
-}
-export interface ProjectActivityItem {
-  conversation: ConversationSummary
-  membership: ProjectMembership
-  bucket: 'attention' | 'running' | 'tracking' | 'recent' | 'resolved'
-  targetConversationId: number
-  report?: ProjectReport
-  executions: ConversationExecution[]
-}
+export type ProjectActivityItem = ConversationActivityItem & { membership: ProjectMembership }
 export interface ProjectActivity {
   items: ProjectActivityItem[]
   unavailable: string[]

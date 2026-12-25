@@ -5,6 +5,8 @@ import {
   HelmxError,
   errorMessageOf,
   isJsonObject,
+  isPluginSummaryActive,
+  isProfileOwnerActive,
   parseModelTierRef,
   type ConversationSummary,
   type HelmxHostApi,
@@ -12,9 +14,20 @@ import {
   type ModelExecutionMode,
   type PluginActionContext,
   type PluginKvHandle,
+  type Profile,
 } from '@helmx/protocol'
 
 export { errorMessageOf }
+
+export function assertProfileActive(host: HelmxHostApi, { id, managedByPlugin }: Profile): void {
+  if (managedByPlugin === undefined) return
+  const active = new Set(host.listPlugins().filter(isPluginSummaryActive).map(plugin => plugin.id))
+  if (!isProfileOwnerActive(managedByPlugin, active)) {
+    throw new HelmxError('profile_inactive', `Profile '${id}' is unavailable because plugin '${managedByPlugin}' is inactive`, 400, {
+      profileId: id, managedByPlugin,
+    })
+  }
+}
 
 const isPositiveInt = (value: unknown): value is number =>
   typeof value === 'number' && Number.isSafeInteger(value) && value >= 1

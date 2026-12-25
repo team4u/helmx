@@ -1,10 +1,10 @@
 import {
-  HelmxError, assertProfileId, isAbsoluteTargetPath, isPluginSummaryActive, isProfileOwnerActive, isValidNodeId,
-  type HelmxHostApi, type HelmxPluginContext, type Profile,
+  HelmxError, assertProfileId, isAbsoluteTargetPath, isValidNodeId,
+  type HelmxPluginContext,
 } from '@helmx/protocol'
 import { NOTES_PLUGIN_ID } from '../notes/navigation.js'
 import { NOTES_SCOPE_CAPABILITY_ID, type NotesScopeReader } from '../notes/scope-contract.js'
-import { hasControlChar } from '../shared-helpers.js'
+import { assertProfileActive, hasControlChar } from '../shared-helpers.js'
 import { nameKey } from './resource-names.js'
 import type { Project, ProjectResource } from './contracts.js'
 
@@ -61,16 +61,6 @@ async function validateResources(ctx: HelmxPluginContext, resources: ProjectReso
   }
 }
 
-export function assertProjectProfileActive(host: HelmxHostApi, { id, managedByPlugin }: Profile): void {
-  if (managedByPlugin === undefined) return
-  const active = new Set(host.listPlugins().filter(isPluginSummaryActive).map(plugin => plugin.id))
-  if (!isProfileOwnerActive(managedByPlugin, active)) {
-    throw new HelmxError('profile_inactive', `Profile '${id}' is unavailable because plugin '${managedByPlugin}' is inactive`, 400, {
-      profileId: id, managedByPlugin,
-    })
-  }
-}
-
 export async function validateProject(ctx: HelmxPluginContext, project: Project, projects: Project[], previous?: Project): Promise<void> {
   project.name = project.name.trim()
   if (!project.name) invalid('Project name cannot be blank')
@@ -88,6 +78,6 @@ export async function validateProject(ctx: HelmxPluginContext, project: Project,
     if (!profile) {
       throw new HelmxError('profile_not_found', `Profile '${project.defaultProfileId}' does not exist`, 404)
     }
-    assertProjectProfileActive(ctx.host, profile)
+    assertProfileActive(ctx.host, profile)
   }
 }

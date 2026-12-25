@@ -24,22 +24,27 @@ const directory: ProjectDirectory = {
   byConversation: { 1: 'alpha', 2: 'alpha', 3: 'alpha' },
 }
 const conversations = ['Design', 'Review', 'Recent notes', 'Unassigned'].map((title, i) => makeConversation(i + 1, { title }))
+const collaboration = 'builtin:collaboration'
+let tracking: Record<string, unknown>
 let client: Record<string, unknown>
 beforeAll(async () => {
   mountSharedPluginNamespaces({ realHooks: true })
+  tracking = await importCompiledPluginClient(collaboration, fileURLToPath(new URL('../../plugins/src/collaboration/client', import.meta.url)), 'tracking.tsx')
   client = await importCompiledPluginClient(pluginId, fileURLToPath(new URL('../../plugins/src/projects/client', import.meta.url)), module)
 })
 afterEach(() => { resetPluginClientCache(); resetHappyDom() })
 
-function setup(loading = false) {
+function setup(loading = false, followUps = false) {
   const calls: unknown[] = [], targets: unknown[] = []
   const subscriptions = new Set<number>()
-  const membership = { connected: true, hasValue: true, deleted: false, value: { projectId: 'alpha', tracking: 'open' } }
+  const membership = { connected: true, hasValue: true, deleted: false, value: { projectId: 'alpha', joinedAt: 1 } }
+  const tracked = { ...membership, value: 'open' }
   const store = makeTestStore({
     profiles: [{ id: 'design' }], nodes: [{ id: 'build', kind: 'byom', online: true }],
     conversations, conversationDetails: Object.fromEntries(conversations.map(c => [c.id, { ...c, entries: [] }])),
-    plugins: [makePlugin({ id: pluginId, clientHashes: { [module]: 'seeded' } })], pluginDocs: loading ? {} : { [`${pluginId}/directory`]: directory },
+    plugins: [makePlugin({ id: pluginId, clientHashes: { [module]: 'seeded' } }), ...(followUps ? [makePlugin({ id: collaboration, clientHashes: { 'tracking.tsx': 'seeded' } })] : [])], pluginDocs: loading ? {} : { [`${pluginId}/directory`]: directory },
     uiContributions: [
+      ...(followUps ? [{ pluginId: collaboration, surface: 'plugin.slot' as const, spec: { id: 'follow-up-menu', target: CONVERSATION_HEADER_SLOT, scope: { topLevelOnly: true }, client: { module: 'tracking.tsx', export: 'TrackingHeader' } } }] : []),
       { pluginId, surface: 'workbench.panel', spec: { id: 'projects', label: 'Project', client: { module: 'index.tsx', export: 'ProjectsPanel' } } },
       { pluginId, surface: 'plugin.slot', spec: { id: 'project-header', target: CONVERSATION_HEADER_SLOT, scope: { topLevelOnly: true }, client: { module, export: 'ProjectHeader' } } },
       { pluginId, surface: 'plugin.slot', spec: { id: 'project-picker', target: COMPOSER_TOOLBAR_SLOT, client: { module, export: 'ProjectComposer' } } },
@@ -49,10 +54,11 @@ function setup(loading = false) {
       openTarget: (target, opts) => { targets.push([target, opts]) },
       invokePluginAction: async (_plugin, action, input, id) => { calls.push([action, input, id]); return {} },
       subscribeSessionDoc: key => { subscriptions.add(key.conversationId); return () => { subscriptions.delete(key.conversationId) } },
-      getSessionDocState: () => membership,
+      getSessionDocState: key => key.pluginId === collaboration ? tracked : membership,
     },
   })
   seedPluginClientModule(pluginId, module, client)
+  if (followUps) seedPluginClientModule(collaboration, 'tracking.tsx', tracking)
   return { store, calls, targets, subscriptions }
 }
 const button = (text: string | RegExp) => buttonByText(document.body, text)
@@ -148,7 +154,7 @@ test('project header counts waiting trees once and opens a single mobile sheet w
 })
 
 test('more menu binds tracking and membership changes to its own conversation and confirms a move after menu dismissal', async () => {
-  const { store, calls, subscriptions } = setup()
+  const { store, calls, subscriptions } = setup(false, true)
   await withStoreRoot(store, <><ConversationPane conversationId={1}/><ConversationPane conversationId={2} isSplit/></>, async ({ host }) => {
     const [primary, split] = host.querySelectorAll<HTMLElement>('.conversation-topbar')
     assert.equal(subscriptions.size, 0)
@@ -178,7 +184,7 @@ test('more menu binds tracking and membership changes to its own conversation an
     await openMenu(split!)
     await clickMenuItem(menuItem('Remove from project'), more(split!))
     assert.deepEqual(calls, [
-      ['track', { projectId: 'alpha', conversationId: 2, tracking: 'resolved' }, 2],
+      ['track', { conversationId: 2, tracking: 'resolved' }, 2],
       ['set_main', { projectId: 'alpha', conversationId: null }, 1],
       ['set_main', { projectId: 'alpha', conversationId: 2 }, 2],
       ['attach', { projectId: 'beta', conversationId: 2, fromProjectId: 'alpha' }, 2],
@@ -187,31 +193,19 @@ test('more menu binds tracking and membership changes to its own conversation an
   })
 })
 
-test('follow-up waits for the matching session document and disappears from an open menu on plugin disable', async () => {
-  const { store, calls } = setup()
-  const listeners = new Set<() => void>()
-  let snapshot = { connected: true, hasValue: false, deleted: false, value: { projectId: '', tracking: '' } }
-  stubStoreActions(store, {
-    subscribeSessionDoc: (_key, listener) => { listeners.add(listener); return () => { listeners.delete(listener) } },
-    getSessionDocState: () => snapshot,
-  })
-  const update = async (projectId: string, tracking: string) => {
-    snapshot = { ...snapshot, value: { projectId, tracking }, hasValue: true }
-    await act(async () => { for (const listener of listeners) listener() })
-  }
-  await withStoreRoot(store, <ConversationPane conversationId={2}/>, async ({ host }) => {
+test('disabling Projects leaves the independent follow-up menu active', async () => {
+  const { store, calls } = setup(false, true)
+  await withStoreRoot(store, <ConversationPane conversationId={1}/>, async ({ host }) => {
     await openMenu(host)
-    assert.ok(menuItem('Loading follow-up…')?.hasAttribute('data-disabled'))
-    await update('beta', 'resolved')
-    assert.ok(!menuItem('Reopen'))
-    await update('alpha', 'resolved')
-    await clickMenuItem(menuItem('Reopen'), more(host))
-    assert.deepEqual(calls, [['track', { projectId: 'alpha', conversationId: 2, tracking: 'open' }, 2]])
+    assert.ok(menuItem('Remove from project') && menuItem('Mark resolved'))
+    await act(async () => store.updateLive(s => ({ ...s, plugins: s.plugins.filter(p => p.id !== pluginId),
+      uiContributions: s.uiContributions.filter(item => item.pluginId !== pluginId) })))
+    assert.ok(!menuItem('Remove from project') && menuItem('Mark resolved'))
+    await clickMenuItem(menuItem('Mark resolved'), more(host))
+    assert.deepEqual(calls, [['track', { conversationId: 1, tracking: 'resolved' }, 1]])
     await openMenu(host)
-    assert.ok(menuItem('Remove from project'))
     await act(async () => store.updateLive(s => ({ ...s, plugins: [], uiContributions: [] })))
-    assert.equal(listeners.size, 0)
-    assert.ok(!menuItem('Remove from project') && menuItem('New topic (/new)'))
+    assert.ok(!menuItem('Mark resolved') && menuItem('New topic (/new)'))
   })
 })
 

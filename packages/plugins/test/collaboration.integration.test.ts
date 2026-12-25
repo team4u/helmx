@@ -1,0 +1,198 @@
+import assert from 'node:assert/strict'
+import { test, type TestContext } from 'vitest'
+import { fauxAssistantMessage } from '@earendil-works/pi-ai/providers/faux'
+import { getCurrentTools } from '@earendil-works/pi-ai/utils/transcript'
+import { HELMX_CONTEXT_RESOLVER_CAPABILITY_ID, HELMX_EXTERNAL_AGENT_CONTEXT_CAPABILITY_ID, type ExternalAgentContextCapability, type PluginContextResolver } from '@helmx/protocol'
+import { COLLABORATION_PLUGIN_ID as work, createCollaborationPlugin } from '../src/collaboration.js'
+import type { ConversationActivity } from '../src/collaboration/activity.js'
+import type { ConversationArtifactPage } from '../src/collaboration/artifacts.js'
+import type { DispatchIdentity, DispatchList, ReportOutput } from '../src/collaboration/dispatch-actions.js'
+import type { DiscussionDestination } from '../src/collaboration/discussion.js'
+import { createMemoryPlugin } from '../src/memory.js'
+import { PROJECTS_PLUGIN_ID as projects, createProjectsPlugin } from '../src/projects.js'
+import type { Project } from '../src/projects/contracts.js'
+import { assertRejectsCode, openMinimalRuntime, waitFor } from './helpers/plugin-test-env.js'
+
+async function fixture(t: TestContext) {
+  const { kernel, faux } = await openMinimalRuntime([createCollaborationPlugin(), createProjectsPlugin(), createMemoryPlugin()], { t })
+  const { conversations, plugins } = kernel
+  const project = <T = Project>(action: string, input: object) => plugins.invokeAction(projects, action, input) as Promise<T>
+  const call = <T = unknown>(action: string, input: object, conversationId?: number) => plugins.invokeAction(work, action, input, { conversationId }) as Promise<T>
+  const { id: source } = await conversations.createConversation({ title: 'Source' })
+  const { id: target } = await conversations.createConversation({ title: 'Target' })
+  const follow = (id: number) => plugins.getPublicSessionDoc(work, 'tracking', id).value
+  const dispatch = async () => {
+    let prompt = ''
+    faux.setResponses([ctx => { prompt = JSON.stringify(ctx); return fauxAssistantMessage('Received.') }])
+    const request = await call<DispatchIdentity>('dispatch', { targetConversationId: target, text: 'Inspect build settings.', requestId: 'check' }, source)
+    await conversations.waitForIdle(target)
+    assert.equal(conversations.getConversation(target).status, 'done')
+    return { request, prompt }
+  }
+  const report = async (dispatchId: string) => {
+    faux.setResponses([fauxAssistantMessage('Acknowledged.')])
+    const receipt = await call<ReportOutput>('report', { dispatchId, summary: 'Checked settings.', kind: 'result', requestId: 'done' }, target)
+    assert.equal(receipt.delivery, 'delivered')
+    assert.equal(receipt.recipientConversationId, source)
+    await conversations.waitForIdle(source)
+  }
+  return { kernel, conversations, plugins, faux, source, target, project, call, follow, dispatch, report }
+}
+
+test.for(['move', 'disable', 'reload', 'disabled before send'])('discussion source guard during submission (%s)', async (change, t) => {
+  const { plugins, source, target, project, call, conversations, faux } = await fixture(t)
+  const { id: projectId } = await project('create', { name: 'Design' })
+  await project('attach', { projectId, conversationId: source })
+  const { reference } = await call<DiscussionDestination>('suggest_discussion', {
+    conversationId: source, suggestions: [{ title: 'Focus', draft: 'What should receive focus?' }],
+  }, source)
+  const meta = { [projects]: { scopeId: projectId } }
+  if (change === 'disabled before send') {
+    await plugins.disable(work)
+    await assertRejectsCode(() => conversations.submitInput(target, 'Discuss', { references: [reference], meta }), 'reference_provider_unavailable')
+    assert.equal((await project<{ project: Project | null }>('current', { conversationId: target })).project, null)
+    return
+  }
+  // The last resolver holds the submission open until the source or its provider has changed.
+  const last = { provider: 'ext:slow', id: 'last', label: 'Last' }
+  await plugins.register({ id: last.provider, definePlugin(ctx) {
+    ctx.provide<PluginContextResolver>(HELMX_CONTEXT_RESOLVER_CAPABILITY_ID, {
+      async resolve() {
+        if (change === 'move') {
+          const other = await project('create', { name: 'Other' })
+          await project('attach', { projectId: other.id, fromProjectId: projectId, conversationId: source })
+        } else {
+          await plugins.disable(work)
+          if (change === 'reload') await plugins.enable(work)
+        }
+        return { content: 'done' }
+      },
+    })
+  } })
+  faux.setResponses([fauxAssistantMessage('Unexpected input')])
+  await assertRejectsCode(() => conversations.submitInput(target, 'Discuss', { references: [reference, last], meta }),
+    change === 'move' ? 'discussion_source_changed' : 'reference_provider_unavailable')
+  assert.ok(!(await conversations.getConversationDetail(target)).entries.some(e => e.kind === 'helmx.input'))
+})
+
+test('停用项目后，独立会话仍可提议讨论、跟进、委托回报、查活动和成果', async t => {
+  const { kernel, plugins, source, target, call, follow, dispatch, report, conversations, faux } = await fixture(t)
+  const directory = () => plugins.getPublicDoc(work, 'scope-directory').value
+  assert.deepEqual(directory(), { pluginId: projects, doc: 'directory' })
+  await plugins.disable(projects)
+  await waitFor(() => directory() === null)
+  const proposal = await call<DiscussionDestination>('suggest_discussion', {
+    conversationId: source, suggestions: [{ title: 'Build settings', draft: 'Which profiles?', targetConversationId: target }],
+  }, source)
+  assert.equal(proposal.scope, null)
+  assert.equal(proposal.reference.provider, work)
+  assert.equal(conversations.getConversation(target).completionSeq, 0)
+  await call('track', { conversationId: source, tracking: 'open' })
+  assert.equal(follow(source), 'open')
+  const { request } = await dispatch()
+  assert.equal(follow(target), 'open')
+  await assertRejectsCode(() => call('report', { dispatchId: request.dispatchId, kind: 'result', summary: 'Invalid', entryId: 999999 }, target), 'not_found', 404)
+  await report(request.dispatchId)
+  assert.equal(follow(target), 'resolved')
+  const { items } = await call<ConversationActivity>('activity', { conversationIds: [source, target] })
+  assert.equal(items.find(i => i.conversation.id === target)?.report?.summary, 'Checked settings.')
+  const upload = await kernel.artifacts.writeUploaded(target, { name: 'evidence.txt', bytes: Buffer.from('reviewed') })
+  const artifacts = await call<ConversationArtifactPage>('artifacts', { conversationIds: [target] })
+  assert.deepEqual(artifacts.items.map(i => i.artifact.id), [upload.id])
+  const tools: string[][] = []
+  const turn = async () => {
+    const { id } = await conversations.createConversation({ title: 'Probe' })
+    faux.setResponses([ctx => {
+      tools.push(getCurrentTools(ctx.messages as never).map(tool => tool.name).filter(n => n.startsWith('collaboration_')).sort())
+      return fauxAssistantMessage('OK')
+    }])
+    await conversations.submitInput(id, 'Check available tools.')
+    await conversations.waitForIdle(id)
+  }
+  await turn()
+  await plugins.disable(work)
+  await turn()
+  assert.deepEqual(tools, [['collaboration_dispatch', 'collaboration_report', 'collaboration_suggest_discussion'], []])
+  assert.ok(!plugins.listActions().some(a => a.pluginId === work))
+  assert.ok(!plugins.listUi().some(u => u.pluginId === work))
+  await conversations.deleteConversation(target)
+  assert.equal(kernel.sessionDocStore.get(work, 'tracking', target), undefined)
+  await plugins.enable(work)
+  assert.equal(follow(source), 'open')
+  assert.equal((await call<DispatchList>('dispatches', { sourceConversationId: source })).total, 0)
+  await plugins.enable(projects)
+  await waitFor(() => directory() !== null)
+  assert.deepEqual(directory(), { pluginId: projects, doc: 'directory' })
+})
+
+test('跨项目委托只传工作要求，换主不改变直接回报的收件人，项目视图不混入外部回报', async t => {
+  const { plugins, source, target, project, dispatch, report, conversations, call } = await fixture(t)
+  const a = await project('create', { name: 'A', instructions: 'sender-instructions', resources: [{ kind: 'workspace', name: 'sender-files', id: 'root', nodeId: 'local', cwd: '/sender' }] })
+  const b = await project('create', { name: 'B', instructions: 'receiver-instructions' })
+  const other = await conversations.createConversation({ title: 'New main' })
+  for (const [id, group] of [[source, a], [target, b], [other.id, a]] as const) await project('attach', { projectId: group.id, conversationId: id })
+  await project('set_main', { projectId: a.id, conversationId: source })
+  for (const [group, text] of [[a, 'sender-knowledge'], [b, 'receiver-knowledge']] as const) {
+    await plugins.invokeAction('builtin:memory', 'set', { projectId: group.id, text })
+  }
+  const { request, prompt } = await dispatch()
+  assert.match(prompt, /Inspect build settings/)
+  assert.match(prompt, /receiver-instructions/)
+  assert.match(prompt, /receiver-knowledge/)
+  assert.doesNotMatch(prompt, /sender-knowledge|sender-instructions|sender-files/)
+  await project('set_main', { projectId: a.id, conversationId: other.id })
+  await report(request.dispatchId)
+  assert.equal(conversations.getConversation(other.id).completionSeq, 0)
+  const history = await call<DispatchList>('dispatches', { targetConversationId: target })
+  assert.equal(history.dispatches[0]?.route, 'source')
+  assert.equal(history.dispatches[0]?.reports[0]?.recipientConversationId, source)
+  assert.equal((await project<ConversationActivity>('activity', { projectId: b.id })).items[0]?.report, undefined)
+  assert.equal((await call<DispatchList>('dispatches', { scope: { pluginId: projects, id: b.id } })).total, 0)
+})
+
+test('跟进随会话在项目间移动，停用协作后项目活动、归属与成果查询仍然可用', async t => {
+  const { project, source, follow, plugins, call } = await fixture(t)
+  const a = await project('create', { name: 'A' })
+  const b = await project('create', { name: 'B' })
+  const track = { conversationId: source, tracking: 'open' }
+  await call('track', track)
+  await project('attach', { projectId: a.id, conversationId: source })
+  const read = async (projectId: string) => (await project<ConversationActivity>('activity', { projectId })).items[0]!
+  assert.equal((await read(a.id)).tracking, 'open')
+  await project('attach', { projectId: b.id, fromProjectId: a.id, conversationId: source })
+  assert.equal((await read(b.id)).bucket, 'tracking')
+  await project('detach', { projectId: b.id, conversationId: source })
+  assert.equal(follow(source), 'open')
+  await project('attach', { projectId: b.id, conversationId: source })
+  await plugins.disable(work)
+  assert.equal((await read(b.id)).bucket, 'recent')
+  assert.deepEqual(await project('artifacts', { projectId: b.id }), { total: 0, items: [] })
+  await plugins.enable(work)
+  assert.equal((await read(b.id)).bucket, 'tracking')
+  await project('delete', { projectId: b.id })
+  assert.equal(follow(source), 'open')
+})
+
+test('外部代理只收到当前已投影的协作工具指引，不依赖项目上下文', async t => {
+  const { conversations, plugins, source, target, dispatch, report } = await fixture(t)
+  await plugins.disable(projects)
+  const provider = plugins.consumeCapability<ExternalAgentContextCapability>(HELMX_EXTERNAL_AGENT_CONTEXT_CAPABILITY_ID).find(p => p.pluginId === work)!.impl
+  const base = { conversation: conversations.getConversation(source), nodeId: 'local', cwd: '/', isTopLevel: true, readOnly: false }
+  const mcp = { connected: true, resolveActionTool: (key: string) => key === `${work}.suggest_discussion` ? { kind: 'direct' as const, toolName: 'offer_topic' } : undefined }
+  const parts = await provider.buildContext({ ...base, mcp })
+  assert.deepEqual(parts.map(p => p.scope), ['session_open'])
+  assert.match(parts[0]!.text, /offer_topic/)
+  assert.doesNotMatch(parts[0]!.text, /projects|collaboration_report/)
+  assert.deepEqual(await provider.buildContext({ ...base, isTopLevel: false, mcp }), [])
+  assert.deepEqual(await provider.buildContext({ ...base, mcp: { ...mcp, connected: false } }), [])
+  const { request } = await dispatch()
+  const assigned = { ...base, conversation: conversations.getConversation(target), mcp: {
+    connected: true, resolveActionTool: (key: string) => key === `${work}.report` ? { kind: 'meta' as const, metaToolName: 'invoke', actionId: key } : undefined,
+  } }
+  const pending = await provider.buildContext(assigned)
+  assert.deepEqual(pending.map(p => p.scope), ['turn_constraint'])
+  assert.ok(pending[0]!.text.includes(request.dispatchId) && pending[0]!.text.includes(`invoke(${work}.report)`))
+  assert.deepEqual(await provider.buildContext({ ...assigned, readOnly: true }), [])
+  await report(request.dispatchId)
+  assert.deepEqual(await provider.buildContext(assigned), [])
+})

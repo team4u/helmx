@@ -22,7 +22,9 @@ const { DEFAULT_CONVERSATION_WINDOW_LIMIT, touchConversationWindows } = await im
 const { RIGHT_STAGE_INLINE_MIN_WIDTH } = await import('../src/lib/types.js')
 const { HelmxStoreProvider } = await import('../src/lib/HelmxStoreProvider.js')
 const { HelmxExternalStoreContext, useHasRememberedRightConversations, useHelmxStore, useRightStage } = await import('../src/lib/store-context.js')
-const { getComposerDirtySummary } = await import('../src/conversation/conversation-stores.js')
+const { createPluginClientHostPort } = await import('../src/lib/plugin-client-host.js')
+const { openConversationLink } = await import('../src/lib/workbench-navigation.js')
+const { dispatchComposerInsert, getComposerDirtySummary } = await import('../src/conversation/conversation-stores.js')
 const { App: HelmxApp } = await import('../src/App.js')
 const e = React.createElement
 
@@ -106,7 +108,8 @@ const mount = (hash: string, opts: { strictMode?: boolean; limit?: number; right
   return mountTree(hash, e(HelmxStoreProvider, null, opts.strictMode ? e(React.StrictMode, null, tree) : tree))
 }
 const mountRealApp = (hash: string) => mountTree(hash, e(HelmxApp))
-const findPane = (cid: number) => [...document.querySelectorAll<HTMLElement>('.helmx-pane')].find((p) => p.querySelector('.pane-title-btn')?.textContent?.includes(`keepalive-c${cid}`)) ?? null
+const findPanes = (cid: number) => [...document.querySelectorAll<HTMLElement>('.helmx-pane')].filter((p) => p.querySelector('.pane-title-btn')?.textContent?.includes(`keepalive-c${cid}`))
+const findPane = (cid: number) => findPanes(cid)[0] ?? null
 const paneScroller = (p: HTMLElement) => p.querySelector<HTMLElement>('.timeline-scroll')!
 const paneTextarea = (p: HTMLElement) => findVisibleComposerEditor(p)!
 const setScrollAt = (sc: HTMLElement, top: number) => {
@@ -256,6 +259,62 @@ describe('conversation-window-keepalive', () => {
     assert.equal(getComposerDirtySummary().anyDirty, true)
   })
 
+  test.each(['附件', '历史编辑'])('切换主标签后对照和会话链接复用保活的右栏%s草稿', async kind => {
+    mockDesktopInlineViewport()
+    detailEntriesOverride = { 2: [makeUserEntry('original', { id: 42 })] }
+    await mount('#/c/1?right=c/2', { rightStageShell: true })
+    const store = storeRef!
+    const pane = findPane(2)!
+    const editor = await waitForComposerEditor(pane)
+    if (kind === '附件') {
+      const file = { name: 'unsent.txt', mimeType: 'text/plain', size: 24 }
+      await act(async () => {
+        store.setConversationArtifacts({ 2: [{ ...file, id: 'art-unsent', conversationId: 2, kind: 'upload', createdAt: 1 }] })
+        assert.ok(dispatchComposerInsert({ conversationId: 2, panel: 'split', attachments: [{ ...file, artifactId: 'art-unsent', sourceConversationId: 2 }] }))
+      })
+      assert.equal(pane.querySelector('.attachment-chip-name')?.textContent, file.name)
+    } else {
+      await openMenuAndClick(pane.querySelector('.msg-human-footer .msg-more-trigger'), 'Edit and resend')
+      assert.ok(pane.querySelector('.composer-edit-banner'))
+    }
+    await act(async () => store.actions.openTarget('conversation:3', { tabMode: 'pinned' }))
+    assert.deepEqual(store.getState().rememberedRightConversationIds, [2])
+    assert.ok(getComposerDirtySummary().conversationIds.includes(2))
+    assert.ok(pane.isConnected && !store.getRightOpen())
+    await act(async () => {
+      if (kind === '附件') openConversationLink(store, 2, 42)
+      else createPluginClientHostPort(store).openTarget('conversation:2?entry=42', { split: true })
+    })
+    await waitForVisiblePaneEditors()
+    assert.equal(findPanes(2).length, 1)
+    assert.deepEqual(store.getPrimaryTarget(), { kind: 'conversation', conversationId: 3 })
+    assert.deepEqual(store.getLocationState().rightFrame, { kind: 'conversation', conversationId: 2, entryId: 42 })
+    assert.equal(store.getFocusedPanel(), 'split')
+    assert.ok(findPane(2) === pane && paneTextarea(pane) === editor && pane.dataset.conversationStaged === 'true')
+    if (kind === '附件') assert.equal(pane.querySelector('.attachment-chip-name')?.textContent, 'unsent.txt')
+    else assert.ok(pane.querySelector('.composer-edit-banner') && readComposerText(paneTextarea(pane)) === 'original')
+  })
+
+  test('同一会话在两栏都保活时，干净的右栏不会遮住主栏历史编辑', async () => {
+    mockDesktopInlineViewport()
+    detailEntriesOverride = { 2: [makeUserEntry('edit in primary', { id: 42 })] }
+    await mount('#/c/1?right=c/2', { rightStageShell: true, strictMode: true })
+    const store = storeRef!
+    const right = findPane(2)!
+    await openConv(2)
+    const primary = findPanes(2).find(pane => pane !== right)!
+    await openMenuAndClick(primary.querySelector('.msg-human-footer .msg-more-trigger'), 'Edit and resend')
+    for (const id of [3, 1]) {
+      await openConv(id)
+      assert.ok(right.isConnected && primary.isConnected)
+      assert.equal(store.getRightOpen(), id === 1)
+      await act(async () => openConversationLink(store, 2, 42))
+      assert.deepEqual(store.getPrimaryTarget(), { kind: 'conversation', conversationId: 2, entryId: 42 })
+      assert.equal(store.getFocusedPanel(), 'primary')
+      assert.ok(primary.dataset.conversationStaged === 'true' && primary.querySelector('.composer-edit-banner'))
+    }
+  })
+
   test('pendingEntries 忽略未加载空闲会话并在 detail abort / HTTP 500 清理；右舞台 worker 跨 tab 保活与双层 LRU', async () => {
     await mount('#/c/1', { limit: 2 })
     await pushEvent(2, { type: 'conversation.entry', conversationId: 4, entry: { id: 401, kind: 'pi.assistant' } })
@@ -320,6 +379,7 @@ describe('conversation-window-keepalive', () => {
 
     await act(async () => storeRef!.actions.activateWorkspaceTab('c/2')); await flushMicrotasks()
     await act(async () => storeRef!.actions.closeWorkspaceTab('c/1', { force: true })); await flushMicrotasks()
+    assert.equal(storeRef!.getConversationDraftPanel(4), undefined)
     assert.ok(!wp.isConnected && !storeRef!.getConversationDetail(4) && !storeRef!.getConversationArtifactsMap()[4] && !getComposerDirtySummary().anyDirty)
 
     conversations = [summary(1), summary(2), summary(3), summary(4, { title: 'worker-busy', status: 'working' }), summary(5, { title: 'worker-idle-a' }), summary(6, { title: 'worker-idle-b' })]

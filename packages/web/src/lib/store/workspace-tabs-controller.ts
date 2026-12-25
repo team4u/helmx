@@ -141,6 +141,7 @@ type TabCloseGuard = ScreenBeforeTabCloseHandler & { canCommit?: () => boolean }
 class TabSideTables {
   readonly rightMemory: Map<string, RememberedTabRightStage>
   readonly dynamicMeta = new Map<string, ScreenTabMetaUpdate>()
+  readonly conversationEditors = { primary: new Map<number, () => boolean>(), split: new Map<number, () => boolean>() }
   readonly closeGuards = { primary: new Map<string, TabCloseGuard>(), split: new Map<string, ScreenBeforeTabCloseHandler>() }
   readonly inFlight = { primary: new Map<string, symbol>(), split: new Map<string, symbol>() }
   readonly preCatalogUnpinnedScreens = new Set<string>()
@@ -163,6 +164,7 @@ class TabSideTables {
 
   clearPerTabTransient(): void {
     this.dynamicMeta.clear()
+    for (const editors of Object.values(this.conversationEditors)) editors.clear()
     for (const guards of Object.values(this.closeGuards)) guards.clear()
     for (const pending of Object.values(this.inFlight)) pending.clear()
     this.preCatalogUnpinnedScreens.clear()
@@ -254,6 +256,19 @@ export class StoreWorkspaceTabsController {
     } else if (!this.reconciling) {
       this.emitWorkspaceTabsState(applyWorkspaceTabDynamicMeta(this.getState(), key, meta, this.buildCatalog()))
     }
+  }
+
+  registerConversationEditor(id: number, panel: FocusedPanel, isDirty: () => boolean): () => void {
+    const editors = this.tabs.conversationEditors[panel]
+    editors.set(id, isDirty)
+    return () => { if (editors.get(id) === isDirty) editors.delete(id) }
+  }
+
+  getConversationDraftPanel(id: number): FocusedPanel | undefined {
+    const { primary, split } = this.tabs.conversationEditors
+    if (primary.get(id)?.()) return 'primary'
+    if (split.get(id)?.()) return 'split'
+    return undefined
   }
 
   registerTabCloseGuard(key: string, handler: ScreenBeforeTabCloseHandler | null, panel: FocusedPanel): void {

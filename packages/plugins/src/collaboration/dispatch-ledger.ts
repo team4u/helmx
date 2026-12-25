@@ -2,11 +2,11 @@ import { createHash, randomUUID } from 'node:crypto'
 import { HelmxError, type ConversationInit, type HelmxPluginContext } from '@helmx/protocol'
 import { listAllKvEntries } from '../shared-helpers.js'
 import type { DispatchIdentity, DispatchList, ReportOutput } from './dispatch-actions.js'
-import type { ProjectReport } from './contracts.js'
+import type { ConversationReport } from './contracts.js'
 
 export const keyOf = (...fields: unknown[]) => createHash('sha256').update(JSON.stringify(fields)).digest('hex').slice(0, 32)
-export const submissionKey = (task: DispatchIdentity) => `projects:dispatch:${task.dispatchId}`
-export type Report = ReportOutput & ProjectReport & { askKey?: string }
+export const submissionKey = (task: DispatchIdentity) => `collaboration:dispatch:${task.dispatchId}`
+export type Report = ReportOutput & ConversationReport & { askKey?: string; attemptedConversationId?: number }
 export type Dispatch = Omit<DispatchList['dispatches'][number], 'reports' | 'status'> & {
   fingerprint: string
   state: 'preparing' | 'sending' | 'failed' | 'pending' | 'closed'
@@ -18,12 +18,16 @@ type Row = Omit<Dispatch, 'reports'>
 export type Draft = Omit<Row, 'targetConversationId'>
 
 export function identity(task: DispatchIdentity): DispatchIdentity {
-  const { dispatchId, projectId, sourceConversationId, targetConversationId } = task
-  return { dispatchId, projectId, sourceConversationId, targetConversationId, ...(task.worktreeId ? { worktreeId: task.worktreeId } : {}) }
+  const { dispatchId, scope, sourceConversationId, targetConversationId } = task
+  return { dispatchId, ...(scope && { scope }), sourceConversationId, targetConversationId, ...(task.worktreeId ? { worktreeId: task.worktreeId } : {}) }
 }
 export const status = (task: Dispatch) => task.state === 'closed' ? 'closed' : task.reports.at(-1)?.kind ?? task.state
 export const active = (task: Dispatch) => task.state === 'pending' && status(task) !== 'result'
-export function reportView({ summary: _summary, createdAt: _createdAt, askKey: _askKey, ...view }: Report): ReportOutput { return view }
+export function reportHistory({ askKey: _ask, attemptedConversationId: _attempt, ...view }: Report) { return view }
+export function reportView(report: Report): ReportOutput {
+  const { summary: _summary, createdAt: _createdAt, ...view } = reportHistory(report)
+  return view
+}
 
 // Separate rows keep a long series of blockers below the per-value KV limit. The report
 // itself is the state transition and the delivery intent, so neither can be lost alone.
@@ -44,14 +48,14 @@ export function createLedger(ctx: HelmxPluginContext) {
   // createConversation returns the peer id. It never grants membership on its own.
   function recoverCreation({ tag, ...draft }: Draft & { tag: string }) {
     const peers = ctx.host.listConversations({ tag, level: 'top', ownedBy: 'human' }).filter(c => c.tags.includes(tag))
-    if (peers.length > 1) throw new HelmxError('project_dispatch_ambiguous', `Multiple conversations for ${draft.dispatchId}`, 409)
+    if (peers.length > 1) throw new HelmxError('dispatch_ambiguous', `Multiple conversations for ${draft.dispatchId}`, 409)
     if (!peers[0]) { tasks.delete(draft.dispatchId); return }
     const row = { ...draft, targetConversationId: peers[0].id }
     tasks.set(draft.dispatchId, row)
     index({ ...row, reports: [] })
   }
   async function createPeer(draft: Draft, init: ConversationInit) {
-    const intent = { ...draft, tag: `project-${randomUUID()}` }
+    const intent = { ...draft, tag: `collaboration-${randomUUID()}` }
     tasks.set(draft.dispatchId, intent)
     await tasks.flush()
     try { return await ctx.host.createConversation({ ...init, tags: [intent.tag] }) }

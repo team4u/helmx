@@ -1,13 +1,12 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import { PluginQueryState, usePluginDoc, usePluginQuery, useConversation, useConversations, usePluginAction, usePluginLocale, usePluginTranslator } from '@helmx/plugin-client'
+import { PluginQueryState, PluginSlot, questionLabel, usePlugins, usePluginDoc, usePluginQuery, useConversation, useConversations, usePluginAction, usePluginLocale, usePluginTranslator } from '@helmx/plugin-client'
 import type { AskSpec, ConversationSearchResponse, ConversationSummary } from '@helmx/protocol/browser'
 import {
   Badge, Button, Callout, ConfirmDialog, EmptyState, HelmxIcon, IconButton, KvGrid, List, ListRow, ModalDialog,
   MonoId, ScreenSection, SearchBox, Stack, StatusLight, formatTime,
 } from '@helmx/ui'
-import type { DispatchList } from '../dispatch-actions.ts'
 import type { Project, ProjectActivity, ProjectActivityItem, ProjectDirectory } from '../contracts.ts'
-import { questionLabel, useProjectLink, useText, type Text } from './project-model.ts'
+import { useProjectLink, useText, type Text } from './project-model.ts'
 
 const buckets = ['attention', 'running', 'tracking', 'recent', 'resolved'] as const
 const bucketLabels = (t: Text) => ({
@@ -83,43 +82,6 @@ export function AttachConversation({ project, directory, close, saved }: {
   </ModalDialog>
 }
 
-function DispatchHistory({ projectId, targetConversationId, revision, saved, jump }: {
-  projectId: string; targetConversationId: number; revision: string; saved: () => void; jump: ConversationLink
-}) {
-  const t = useText()
-  const [offset, setOffset] = useState(0)
-  const [closing, setClosing] = useState<string>()
-  const action = usePluginAction({ onSuccess: saved })
-  const limit = 10
-  const directory = usePluginDoc<ProjectDirectory>('directory')
-  const history = usePluginQuery<DispatchList>('dispatches', { projectId, targetConversationId, limit, offset }, { revision })
-  if (!history.data) return <PluginQueryState query={history} />
-  if (!history.data.total) return null
-  const labels = {
-    preparing: t('Preparing', '准备中'), sending: t('Sending', '投递中'), failed: t('Failed', '投递失败'),
-    pending: t('Awaiting report', '等待回报'), blocked: t('Blocked', '遇到阻塞'), result: t('Reported', '已回报'), closed: t('Closed', '已结束'),
-  }
-  const close = t('Close request', '结束委托')
-  return <ScreenSection title={t('Requests', '委托记录')} count={history.data.total} rule>
-    {action.error && <Callout tone="err">{action.error}</Callout>}
-    <List density="compact" label={t('Requests', '委托记录')}>{history.data.dispatches.map(d => {
-      const report = d.reports.at(-1)
-      const source = directory?.byConversation[d.sourceConversationId] === projectId
-      const recipient = report?.delivery === 'delivered' ? report.recipientConversationId : undefined
-      const pending = report?.delivery === 'pending'
-      const status = pending ? t('Report delivery pending', '回报待投递') : labels[d.status]
-      const receiver = recipient ? t(`Delivered to #${recipient}`, `已送达 #${recipient}`) : undefined
-      return <ListRow key={d.dispatchId} title={d.text} meta={[status, receiver].filter(Boolean).join(' · ')} description={d.error ?? report?.error ?? report?.summary}
-        leading={<span className="mono">#{d.sourceConversationId}</span>} onSelect={source ? () => jump(target(d.sourceConversationId)) : undefined}
-        trailing={(d.status === 'pending' || d.status === 'blocked') && <Button size="xs" disabled={action.pending} onClick={() => setClosing(d.dispatchId)}>{close}</Button>} />
-    })}</List>
-    <Pager offset={offset} size={limit} more={offset + limit < history.data.total} change={setOffset} />
-    <ConfirmDialog open={!!closing} title={close} confirmText={close} onOpenChange={open => { if (!open) setClosing(undefined) }}
-      description={t('Stop waiting for a report and withdraw this request if still queued. Running work will continue.', '停止等待回报，并撤回仍在排队的委托。已经开始的工作会继续。')}
-      onConfirm={() => { if (closing) void action.run('close_dispatch', { projectId, dispatchId: closing }); setClosing(undefined) }} />
-  </ScreenSection>
-}
-
 function ConversationDialog({ project, item, compact, close, saved, revision, openConversation }: {
   project: Project; item: ProjectActivityItem; compact: boolean; openConversation: ConversationLink; revision: string; close: () => void; saved: () => void
 }) {
@@ -127,7 +89,7 @@ function ConversationDialog({ project, item, compact, close, saved, revision, op
   const openLink = useProjectLink()
   const [detach, setDetach] = useState(false)
   const action = usePluginAction({ onSuccess: saved })
-  const { conversation: c, membership, targetConversationId, report, executions } = item
+  const { conversation: c, tracking, targetConversationId, report, executions } = item
   const main = project.mainConversationId === c.id
   const canEdit = project.archivedAt === undefined
   const ids = { projectId: project.id, conversationId: c.id }
@@ -155,18 +117,16 @@ function ConversationDialog({ project, item, compact, close, saved, revision, op
       ]} />
       {canEdit && <Stack direction="horizontal" wrap>
         <Button size="sm" icon="pin" disabled={action.pending} onClick={() => void action.run('set_main', { ...ids, conversationId: main ? null : c.id })}>{setMain}</Button>
-        {membership.tracking !== 'open' && <Button size="sm" icon="bookmark-plus" disabled={action.pending} onClick={() => void action.run('track', { ...ids, tracking: 'open' })}>{t('Follow up', '跟进')}</Button>}
-        {membership.tracking !== 'resolved' && <Button size="sm" icon="check" disabled={action.pending} onClick={() => void action.run('track', { ...ids, tracking: 'resolved' })}>{t('Resolve', '标为已解决')}</Button>}
-        {membership.tracking && <Button size="sm" disabled={action.pending} onClick={() => void action.run('track', { ...ids, tracking: null })}>
-          {membership.tracking === 'open' ? t('Stop following', '取消跟进') : t('Reopen', '取消已解决')}
-        </Button>}
+        <PluginSlot name="builtin:collaboration/tracking" conversationId={c.id} inline slotProps={{ conversationId: c.id, tracking, saved }} />
       </Stack>}
       {c.lastError && <Callout tone="err">{c.lastError}</Callout>}
       {(item.bucket === 'attention' || targetConversationId !== c.id) && <Button size="sm" onClick={() => jump(target(targetConversationId))}>
         {t(`Review #${targetConversationId}`, `前往处理 #${targetConversationId}`)}</Button>}
       {report && <Callout tone={report.kind === 'blocked' ? 'warn' : 'info'}>{report.summary} {report.entryId &&
         <Button variant="inline" size="xs" onClick={() => jump(target(c.id, report.entryId))}>{t('View source', '查看原文')}</Button>}</Callout>}
-      <DispatchHistory jump={jump} projectId={project.id} targetConversationId={c.id} revision={revision} saved={saved} />
+      <PluginSlot name="builtin:collaboration/requests" conversationId={c.id} slotProps={{
+        scope: { pluginId: 'builtin:projects', id: project.id }, directoryDoc: 'directory', targetConversationId: c.id, jump, revision, saved,
+      }} />
       {!!executions.length && <List density="compact" label={t('Executions', '执行详情')}>{executions.map(e => <ListRow key={`${e.kind}:${e.id}`}
         title={e.title} meta={e.kind} description={e.status} onSelect={e.target ? () => jump(e.target!) : undefined} />)}</List>}
     </Stack>
@@ -218,10 +178,23 @@ function AttentionRow({ id, render }: { id: number; render: (ask?: AskSpec) => R
   return render(pendingAsks[0])
 }
 
-export function ProjectConversations({ project, directory, refresh, revision, currentId, selectedId, select, home, openConversation }: {
+interface RosterProps {
   project: Project; directory?: ProjectDirectory; refresh: () => void; revision: string
   currentId?: number; selectedId?: number; select: (id?: number) => void; home?: boolean; openConversation?: ConversationLink
-}) {
+}
+
+export function ProjectConversations(props: RosterProps) {
+  const { plugins } = usePlugins()
+  return plugins.some(p => p.id === 'builtin:collaboration' && p.enabled)
+    ? <CollaborativeRoster {...props} /> : <Roster {...props} />
+}
+
+function CollaborativeRoster(props: RosterProps) {
+  const changes = usePluginDoc<{ revision: number }>('revision', 'builtin:collaboration')
+  return <Roster {...props} revision={`${props.revision}/${changes?.revision}`} />
+}
+
+function Roster({ project, directory, refresh, revision, currentId, selectedId, select, home, openConversation }: RosterProps) {
   const t = useText()
   const translate = usePluginTranslator()
   const locale = usePluginLocale()

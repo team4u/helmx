@@ -7,9 +7,9 @@ import {
   CONVERSATION_SPAWN_GUARD_CAPABILITY_ID, WORKTREE_PLUGIN_ID,
   type AcquireWorktreeResult, type ConversationSpawnGuardCapability,
 } from '../contracts.js'
-import type { Project } from './contracts.js'
+import { assertProfileActive } from '../shared-helpers.js'
+import type { CollaborationScope } from './contracts.js'
 import type { DispatchInput } from './dispatch-actions.js'
-import { assertProjectProfileActive } from './store-fields.js'
 
 export function assertCanDispatch(ctx: HelmxPluginContext, sourceId: number) {
   for (const guard of ctx.consume<ConversationSpawnGuardCapability>(CONVERSATION_SPAWN_GUARD_CAPABILITY_ID)) {
@@ -43,28 +43,28 @@ function inheritedLocation(ctx: HelmxPluginContext, source: ConversationSummary,
 }
 
 export async function resolvePeer(
-  ctx: HelmxPluginContext, project: Project, source: ConversationSummary, input: DispatchInput,
+  ctx: HelmxPluginContext, scope: CollaborationScope | undefined, source: ConversationSummary, input: DispatchInput,
   existing: ConversationSummary | undefined, create: (init: ConversationInit) => Promise<ConversationSummary>, signal?: AbortSignal,
 ) {
   if (input.targetConversationId !== undefined && (input.title !== undefined || input.workspaceId !== undefined || input.profileId !== undefined)) {
     throw new HelmxError('validation_error', 'title, workspaceId and profileId apply only when creating a conversation', 400)
   }
-  const workspaceId = existing ? undefined : input.workspaceId ?? project.defaultWorkspaceId
-  const workspace = project.resources.find(resource => resource.id === workspaceId)
-  if (workspaceId !== undefined && workspace?.kind !== 'workspace') throw new HelmxError('validation_error', `Unknown project workspace ${workspaceId}`, 400)
-  const profileId = existing?.profileId ?? input.profileId ?? project.defaultProfileId ?? source.profileId
+  const workspaceId = existing ? undefined : input.workspaceId ?? scope?.defaultWorkspaceId
+  const workspace = scope?.workspaces.find(w => w.id === workspaceId)
+  if (workspaceId !== undefined && !workspace) throw new HelmxError('validation_error', `Unknown scope workspace ${workspaceId}`, 400)
+  const profileId = existing?.profileId ?? input.profileId ?? scope?.defaultProfileId ?? source.profileId
   assertProfileId(profileId)
   const { host } = ctx
   const profile = await host.profiles.get(profileId)
   if (!profile) throw new HelmxError('not_found', `Profile ${profileId} not found`, 404)
-  assertProjectProfileActive(host, profile)
+  assertProfileActive(host, profile)
   const parent = profileId === source.profileId ? profile : await host.profiles.get(source.profileId)
   if (!parent) throw new HelmxError('not_found', `Profile ${source.profileId} not found`, 404)
   if (input.isolation === 'worktree') {
     if (parent.restrictToCwd || profile.restrictToCwd) throw new HelmxError('path_outside_workspace', 'restrictToCwd prohibits a separate worktree', 403)
     host.prepareAction(WORKTREE_PLUGIN_ID, 'worktree_attach_current', {})
   }
-  const location = existing ?? (workspace?.kind === 'workspace' ? workspace : inheritedLocation(ctx, source, profile))
+  const location = existing ?? workspace ?? inheritedLocation(ctx, source, profile)
   const { nodeId, sourceCwd: cwd } = await host.resolveSpawnTarget({
     parentConversationId: source.id, profileId,
     ...(location ? { requestNodeId: location.nodeId ?? 'local', requestCwd: location.cwd } : {}),

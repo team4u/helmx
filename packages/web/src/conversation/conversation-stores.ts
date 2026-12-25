@@ -5,6 +5,7 @@
  */
 import { useCallback, useContext, useEffect, useMemo, useRef, useSyncExternalStore } from 'react'
 import {
+  CORE_CONVERSATION_REF_PROVIDER, CORE_WORKSPACE_REF_PROVIDER,
   MODEL_TIER_PREFIX,
   MODEL_THINKING_LEVELS,
   MODEL_REF_PATTERN,
@@ -872,6 +873,7 @@ export function buildStandbyCreateInit(
 }
 
 export interface StandbySendDeps {
+  isProviderActive: (pluginId: string) => boolean
   isScopeAvailable: (scope: DraftScope) => boolean
   create: (init: ConversationInit) => Promise<ConversationSummary>
   patchThinkingLevel: (conversationId: number, thinkingLevel: string) => Promise<unknown>
@@ -934,7 +936,10 @@ export async function executeStandbySend(
   const epoch = currentStandbyDraftEpoch()
   const stale = (): boolean => epoch !== currentStandbyDraftEpoch()
   let conversationId = record.conversationId
-  const checkScope = (draft: StandbyDraftState): void => {
+  const checkProviders = (draft: StandbyDraftState, references: readonly ContextReference[]): void => {
+    const missing = references.find(({ provider }) => provider !== CORE_WORKSPACE_REF_PROVIDER
+      && provider !== CORE_CONVERSATION_REF_PROVIDER && !deps.isProviderActive(provider))
+    if (missing) throw new Error(t('conv.attachment.targetUnavailable', { target: `${missing.label} · ${missing.provider}` }))
     if (!scope) return
     if (!deps.isScopeAvailable(scope)) throw new Error(`${t('shell.nav.targetNotReady')} · ${scope.pluginId}`)
     if (draft.inputMeta && Object.hasOwn(draft.inputMeta, scope.pluginId)) {
@@ -942,7 +947,7 @@ export async function executeStandbySend(
     }
   }
   try {
-    checkScope(record)
+    checkProviders(record, initialRefs)
     if (conversationId === undefined) {
       const created = await deps.create(buildStandbyCreateInit(profileId, record, modelDefaultEnv, profile))
       if (stale()) return 'stale'
@@ -970,7 +975,7 @@ export async function executeStandbySend(
     const nextTurnModel = latest.nextTurnModel?.trim()
     const nextTurnThinkingLevel = MODEL_THINKING_LEVELS.find(level => level === latest.nextTurnThinkingLevel?.trim())
     // Creation and uploads can outlive the plugin that owns this draft.
-    checkScope(latest)
+    checkProviders(latest, references)
     const meta = scope ? { ...latest.inputMeta, [scope.pluginId]: { scopeId: scope.id } } : latest.inputMeta
     await deps.submit(conversationId, {
       text: payload,

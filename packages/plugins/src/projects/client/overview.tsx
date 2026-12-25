@@ -1,7 +1,7 @@
 import { useCallback, useRef, useState } from 'react'
 import type { ConversationSummary, WorkbenchPanelProps } from '@helmx/protocol/browser'
 import {
-  PluginQueryState, usePluginAction, usePluginContext, usePluginDocState, usePluginQuery, usePluginSessionDocState,
+  PluginQueryState, useConversationLink, usePluginAction, usePluginContext, usePluginDocState, usePluginQuery, usePluginSessionDocState,
 } from '@helmx/plugin-client'
 import {
   Badge, Button, Callout, DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger,
@@ -10,7 +10,7 @@ import {
 } from '@helmx/ui'
 import type { Project, ProjectDirectory, ProjectMembership } from '../contracts.ts'
 import { ProjectConversations, ProjectHistory } from './activity.tsx'
-import { projectTarget, projectsTarget, useProjectConversationLink, useProjectStandby, useText } from './project-model.ts'
+import { projectTarget, projectsTarget, useProjectStandby, useText } from './project-model.ts'
 import { ProjectQuickResources } from './resources.tsx'
 
 type OverviewProps = { conversation: ConversationSummary; mobile?: boolean; onNavigate?: () => void }
@@ -43,7 +43,7 @@ function OverviewBody({ conversation, project, directory, revision, refresh, mob
   project: Project; directory?: ProjectDirectory; revision: string; refresh: () => void; open: (target: string) => void
 }) {
   const t = useText()
-  const link = useProjectConversationLink()
+  const link = useConversationLink()
   const standby = useProjectStandby(project)
   const [selected, select] = useState<number>()
   const [tab, setTab] = usePersistedState<OverviewTab>('overview-tab', 'overview', {
@@ -111,7 +111,7 @@ export function ProjectOverview(props: OverviewProps) {
   const t = useText()
   const directory = usePluginDocState<ProjectDirectory>('directory')
   const membership = usePluginSessionDocState<ProjectMembership>('membership', conversation.id)
-  const revision = `${directory.data?.revision}/${membership.data?.projectId}/${membership.data?.tracking}`
+  const revision = `${directory.data?.revision}/${membership.data?.projectId}`
   const current = usePluginQuery<{ project: Project | null; membership: ProjectMembership | null }>('current', { conversationId: conversation.id }, { revision })
   const candidate = current.data?.project
   const root = directory.data?.byConversation[conversation.id]

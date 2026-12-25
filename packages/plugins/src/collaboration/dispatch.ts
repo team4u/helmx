@@ -1,0 +1,514 @@
+import { AsyncLocalStorage } from 'node:async_hooks'
+import { randomUUID } from 'node:crypto'
+import {
+  HelmxError, errorMessageOf, type ConversationSubmissionInfo, type ConversationSummary, type DraftScope,
+  type HelmxPluginContext, type PluginActionContext, type TurnSettledPayload,
+} from '@helmx/protocol'
+import { asDeletedConversationId, createSerialQueue, getConversationOrUndefined, reportPluginError } from '../shared-helpers.js'
+import { COLLABORATION_SCOPE_CAPABILITY_ID, scopeProvider, type ConversationReport, type Coordination, type FollowUps } from './contracts.js'
+import { dispatchMeta, registerDispatchActions, reportMeta, type DispatchInput, type ReportInput } from './dispatch-actions.js'
+import { active, createLedger, identity, keyOf, reportHistory, reportView, status, submissionKey, type Dispatch, type Draft, type Report } from './dispatch-ledger.js'
+import { assertAvailable, assertCanDispatch, assertOnline, isolatePeer, resolvePeer } from './dispatch-target.js'
+import { caller, topLevel } from './member.js'
+
+export type { DispatchIdentity, DispatchList, ReportOutput } from './dispatch-actions.js'
+
+const guidance = 'Report obstacles as blocked and the verified final outcome as result. Never report back on a report.'
+const conflict = () => new HelmxError('request_id_conflict', 'That requestId already identifies a different operation', 409)
+const sameScope = (a?: DraftScope, b?: DraftScope) => a?.pluginId === b?.pluginId && a?.id === b?.id
+const scopeChanged = () => new HelmxError('dispatch_scope_changed', 'Scope changed during dispatch. Review the target and start a new request.', 409)
+
+export function registerCoordination(ctx: HelmxPluginContext, followUps: FollowUps, changed: () => void): Coordination {
+  const { host } = ctx
+  const ledger = createLedger(ctx)
+  const tasks = () => [...ledger.records.values()]
+  const outstanding = (id: number) => [...ledger.byTarget.get(id) ?? []].filter(active)
+  const diagnostic = (error: unknown) => host.redact(error instanceof HelmxError ? `${error.code}: ${error.message}` : errorMessageOf(error)).slice(0, 500)
+  const exists = (id: number) => !!getConversationOrUndefined(host, id)
+  const pending = (task: Dispatch) => ledger.outbox.has(task) || active(task) || task.state === 'sending'
+  // A scoped conversation can move or its group can disappear while the ledger is offline.
+  function leftScope(task: Dispatch) {
+    if (!task.scope) return false
+    const { pluginId, id } = task.scope
+    const owner = scopeProvider(ctx, pluginId)?.impl
+    if (!owner) return false
+    const moved = (conversationId: number) => exists(conversationId) && owner.resolve(conversationId)?.id !== id
+    return !owner.get(id) || moved(task.targetConversationId) || (task.route === 'source' && moved(task.sourceConversationId))
+  }
+  function recipient(task: Dispatch) {
+    if (task.scope && (!scopeProvider(ctx, task.scope.pluginId) || leftScope(task))) return
+    if (task.route === 'source') return task.sourceConversationId
+    if (!task.scope) return
+    const provider = scopeProvider(ctx, task.scope.pluginId)?.impl
+    const id = provider?.get(task.scope.id)?.mainConversationId
+    if (id !== undefined && provider?.resolve(id)?.id === task.scope.id) return id
+  }
+
+  // Keep a single ledger writer even when the scope owner is disabled or reloaded.
+  const writes = createSerialQueue()
+  const writer = new AsyncLocalStorage<{ running: boolean }>()
+  const scopeReplaced = Symbol('scope replaced while waiting')
+  async function exclusive<T>(fn: () => Promise<T>, recovery = false): Promise<T> {
+    if (writer.getStore()?.running) throw new HelmxError('dispatch_write_reentrant', 'Cannot change dispatches from a hook invoked by their own write', 409)
+    for (;;) {
+      const provider = scopeProvider(ctx)?.impl
+      const run = () => writes.enqueue(async (): Promise<T | typeof scopeReplaced> => {
+        if (provider !== scopeProvider(ctx)?.impl) return scopeReplaced
+        const token = { running: true }
+        try { return await writer.run(token, fn) } finally { token.running = false }
+      })
+      const result = await (provider ? provider.exclusive(run) : run())
+      if (result !== scopeReplaced) return result
+      // Reacquire the new owner's lock only for a recovery job that has not started.
+      if (!recovery || host.isClosing) throw scopeChanged()
+    }
+  }
+
+  const queued = new Set<Dispatch>()
+  const environment = (c: ConversationSummary) => ({ profileId: c.profileId, nodeId: c.nodeId ?? 'local', cwd: c.cwd })
+  function verifyEnvironment(task: Dispatch, c: ConversationSummary) {
+    const expected = task.environment
+    if (expected && (expected.profileId !== c.profileId || expected.nodeId !== (c.nodeId ?? 'local') || expected.cwd !== c.cwd)) {
+      throw new HelmxError('dispatch_target_changed', `The environment of conversation #${c.id} changed. Review it before starting a new request.`, 409)
+    }
+  }
+
+  async function track(task: Dispatch, admitted = false) {
+    const id = task.targetConversationId
+    if (!exists(id)) return
+    const previous = followUps.get(id)
+    const state = outstanding(id).length ? 'open' : task.state === 'closed' ? null : 'resolved'
+    // Opening is an admission event. Replaying it would undo manual untracking or resolution.
+    if (state === 'open' ? !admitted : !task.autoTracked || previous !== 'open') return
+    if ((previous ?? null) !== state) await followUps.set(id, state)
+  }
+
+  async function closeTask(task: Dispatch) {
+    if (task.state === 'closed') return
+    const sub = await host.getConversationSubmission(task.targetConversationId, submissionKey(task))
+    if (sub?.status === 'queued') {
+      await host.invokeAction('core:conversations', 'withdraw', { conversationId: task.targetConversationId, submissionId: sub.id })
+    }
+    task.state = 'closed'
+    queued.delete(task)
+    await ledger.save(task)
+    await track(task)
+    await drain(task)
+    changed()
+  }
+
+  async function confirm(task: Dispatch) {
+    const submission = await host.getConversationSubmission(task.targetConversationId, submissionKey(task))
+    if (!submission) return false
+    if (submission.unplaced) { await closeTask(task); return true }
+    if (submission.status === 'queued') queued.add(task)
+    const others = outstanding(task.targetConversationId)
+    task.autoTracked ??= followUps.get(task.targetConversationId) !== 'open' || others.some(t => t.autoTracked)
+    task.state = 'pending'
+    delete task.error
+    await ledger.save(task)
+    await track(task, true)
+    return true
+  }
+
+  async function dispatch(input: DispatchInput, context: PluginActionContext) {
+    const sourceConversationId = caller(input.sourceConversationId, context)
+    const { targetConversationId: requested, whenBusy = 'followUp', isolation = 'inherit' } = input
+    const source = topLevel(ctx, sourceConversationId)
+    if (requested === source.id) throw new HelmxError('validation_error', 'Dispatch requires a different target conversation', 400)
+    const dispatchId = keyOf(source.id, input.requestId ?? context.callId ?? randomUUID())
+    const fingerprint = keyOf(requested, input.title, input.workspaceId, input.profileId, input.text, whenBusy, isolation)
+    const previous = ledger.records.get(dispatchId)
+    if (previous && previous.fingerprint !== fingerprint) throw conflict()
+    if (previous?.state === 'closed') throw new HelmxError('dispatch_closed', 'This request has already been closed', 409)
+    assertCanDispatch(ctx, source.id)
+    const targetId = previous?.targetConversationId ?? requested
+    const existing = targetId === undefined ? undefined : topLevel(ctx, targetId)
+    if (previous && (previous.state === 'pending' || await confirm(previous))) {
+      if (status(previous) === 'closed') throw new HelmxError('dispatch_closed', 'This request has already been closed', 409)
+      return identity(previous)
+    }
+    if (existing && previous) verifyEnvironment(previous, existing)
+    const provider = scopeProvider(ctx)
+    const origin = provider?.impl.resolve(source.id)
+    const targetScope = existing && provider?.impl.resolve(existing.id)
+    const shared = requested === undefined || targetScope?.id === origin?.id ? origin : undefined
+    const scope = shared && provider ? { pluginId: provider.pluginId, id: shared.id } : undefined
+    if (previous && !sameScope(scope, previous.scope)) throw scopeChanged()
+    if (origin?.archived || targetScope?.archived) throw new HelmxError('scope_archived', 'Restore the archived scope before dispatching', 409)
+    if (previous?.state === 'preparing' && provider && shared && !targetScope) await provider.impl.attach(shared.id, previous.targetConversationId)
+    if (existing && requested === undefined && provider?.impl.resolve(existing.id)?.id !== shared?.id) throw scopeChanged()
+    const draft: Draft = {
+      ...(scope && { scope }), dispatchId, fingerprint, sourceConversationId, route: shared?.mainConversationId === source.id ? 'main' : 'source',
+      createdAt: Date.now(), text: host.redact(input.text), state: 'preparing',
+    }
+    const peer = await resolvePeer(ctx, shared, source, input, existing, init => ledger.createPeer({
+      ...draft, environment: { profileId: init.profileId!, nodeId: init.nodeId!, cwd: init.cwd! },
+    }, init), context.signal)
+    const task: Dispatch = previous ?? { ...draft, targetConversationId: peer.id, environment: environment(peer), reports: [] }
+    if (!existing) {
+      await ledger.save(task)
+      if (provider && shared) await provider.impl.attach(shared.id, peer.id)
+    }
+    try {
+      let target = peer
+      if (isolation === 'worktree') {
+        const isolated = await isolatePeer(ctx, peer, context.signal)
+        task.worktreeId = isolated.worktreeId
+        target = isolated.target
+        task.environment = environment(target)
+      }
+      task.state = 'sending'
+      delete task.error
+      await ledger.save(task)
+      context.signal?.throwIfAborted()
+      const current = topLevel(ctx, target.id)
+      if (provider?.impl !== scopeProvider(ctx)?.impl || provider?.impl.resolve(source.id)?.id !== origin?.id
+        || provider?.impl.resolve(target.id)?.id !== (requested === undefined ? shared?.id : targetScope?.id)) throw scopeChanged()
+      if (current.stateChangeSeq !== target.stateChangeSeq || topLevel(ctx, source.id).stateChangeSeq !== source.stateChangeSeq) {
+        throw new HelmxError('conversation_state_conflict', 'Conversation changed during dispatch preparation', 409)
+      }
+      assertCanDispatch(ctx, source.id)
+      verifyEnvironment(task, current)
+      assertAvailable(current, whenBusy === 'reject')
+      assertOnline(ctx, current.nodeId ?? 'local')
+      const opts = {
+        requestId: submissionKey(task), meta: dispatchMeta(task), whenBusy,
+        whenPendingAsk: 'reject' as const, expectedStateSeq: current.stateChangeSeq,
+      }
+      await host.deliverAgentReport(target.id, `[Dispatch from #${source.id}]\n${task.text}\n\nDispatch ID ${dispatchId}. ${guidance}`, opts)
+      if (!await confirm(task)) throw new HelmxError('dispatch_not_admitted', `No submission recorded for dispatch ${dispatchId}`, 409)
+    } catch (error) {
+      if (task.state === 'sending' && await confirm(task)) return identity(task)
+      if (task.state !== 'pending' && status(task) !== 'closed') {
+        task.state = 'failed'
+        task.error = diagnostic(error)
+        await ledger.save(task)
+      }
+      throw error
+    } finally { changed() }
+    return identity(task)
+  }
+
+  // A crash after host admission may leave the old main as the attempted recipient.
+  // Confirm its receipt before routing an uncommitted report to the current main.
+  async function deliver(task: Dispatch, report: Report) {
+    const requestId = `collaboration:report:${report.reportId}`
+    function admit(id: number, receipt: ConversationSubmissionInfo) {
+      if (receipt.status === 'queued') return
+      report.delivery = receipt.unplaced ? 'stored' : 'delivered'
+      if (!receipt.unplaced) report.recipientConversationId = id
+    }
+    const received = (id: number) => exists(id) ? host.getConversationSubmission(id, requestId) : undefined
+    try {
+      const prior = report.attemptedConversationId
+      const receipt = prior !== undefined ? await received(prior) : undefined
+      const id = receipt ? prior : recipient(task)
+      if (prior !== undefined && receipt) {
+        admit(prior, receipt)
+      } else if (report.kind === 'blocked' && (!exists(task.targetConversationId) || !active(task) || task.reports.at(-1) !== report || !currentBlocker(task, report))) {
+        report.delivery = 'stored'
+      } else if (id === undefined || !exists(id)) {
+        if (leftScope(task) || (task.route === 'source' && !exists(task.sourceConversationId))) report.delivery = 'stored'
+        else report.error = 'No verified recipient available in the original scope'
+      } else if (id === task.targetConversationId) {
+        report.delivery = 'stored'
+      } else {
+        const target = topLevel(ctx, id)
+        assertAvailable(target, true)
+        assertOnline(ctx, target.nodeId ?? 'local')
+        report.attemptedConversationId = id
+        await ledger.saveReport(task, report)
+        if (id !== recipient(task)) throw scopeChanged()
+        const opts = {
+          requestId, meta: reportMeta({ ...report, recipientConversationId: id }),
+          whenBusy: 'reject' as const, whenPendingAsk: 'reject' as const, expectedStateSeq: target.stateChangeSeq,
+        }
+        await host.deliverAgentReport(id, `[${report.kind} from #${task.targetConversationId}]\n${report.summary}\n\nReport for dispatch ${task.dispatchId}. No reply required.`, opts)
+        const accepted = await received(id)
+        if (!accepted) throw new HelmxError('report_not_admitted', `No submission recorded for report ${report.reportId}`, 409)
+        admit(id, accepted)
+      }
+    } catch (error) { report.error = diagnostic(error) }
+    if (report.delivery !== 'pending') {
+      delete report.error
+      delete report.attemptedConversationId
+    }
+    await ledger.saveReport(task, report)
+    if (report.delivery !== 'pending') changed()
+  }
+
+  function currentBlocker(task: Dispatch, report: Report) {
+    if (!report.askKey) return true
+    const target = getConversationOrUndefined(host, task.targetConversationId)
+    return !!target?.pendingAskCount && report.askKey === keyOf('ask', target.pendingAskSince ?? target.stateChangeSeq)
+  }
+
+  async function drain(task: Dispatch) {
+    for (const report of task.reports) {
+      if (report.delivery !== 'pending') continue
+      await deliver(task, report)
+      if (report.delivery === 'pending') return
+    }
+    if (orphaned(task)) await ledger.removeIf(t => t === task)
+  }
+
+  function orphaned(task: Dispatch) {
+    return !ledger.outbox.has(task) && (!exists(task.targetConversationId)
+      || task.route === 'source' && !active(task) && !exists(task.sourceConversationId) && task.reports.at(-1)?.delivery !== 'stored')
+  }
+
+  async function record(task: Dispatch, input: ReportInput, requestId: string, askKey?: string) {
+    const reportId = keyOf(task.dispatchId, requestId)
+    const summary = host.redact(input.summary)
+    let report = task.reports.find(r => r.reportId === reportId)
+    if (report) {
+      if (report.kind !== input.kind || report.entryId !== input.entryId || report.summary !== summary) throw conflict()
+    } else {
+      if (!active(task)) throw new HelmxError('dispatch_not_pending', `Dispatch ${task.dispatchId} is not waiting for a report`, 409)
+      if (leftScope(task)) throw scopeChanged()
+      const { scope, dispatchId, sourceConversationId, targetConversationId } = task
+      const last = task.reports.at(-1)
+      report = {
+        ...(scope && { scope }), dispatchId, sourceConversationId, targetConversationId, reportId, kind: input.kind, summary,
+        createdAt: Math.max(Date.now(), (last?.createdAt ?? 0) + 1), delivery: 'pending',
+        ...(askKey && { askKey }),
+        ...(input.entryId !== undefined ? { entryId: input.entryId } : {}),
+      }
+      await ledger.saveReport(task, report)
+      await track(task)
+      changed()
+    }
+    await drain(task)
+    return reportView(report)
+  }
+
+  registerDispatchActions(ctx, {
+    dispatch: (input, context) => exclusive(() => dispatch(input, context)),
+    close: ({ dispatchId }) => exclusive(async () => {
+      const task = ledger.records.get(dispatchId)
+      if (!task) throw new HelmxError('not_found', 'Unknown dispatch', 404)
+      if (active(task)) await closeTask(task)
+      else if (task.state !== 'closed') throw new HelmxError('dispatch_not_pending', 'This request is not awaiting a report', 409)
+      return { closed: true as const }
+    }),
+    report: (input, context) => exclusive(async () => {
+      const id = caller(input.conversationId, context)
+      const task = ledger.records.get(input.dispatchId)
+      if (!task) throw new HelmxError('not_found', `Unknown dispatch ${input.dispatchId}`, 404)
+      if (task.targetConversationId !== id) throw new HelmxError('conversation_scope_violation', `Dispatch ${task.dispatchId} is not assigned to #${id}`, 403)
+      topLevel(ctx, id)
+      if (task.state === 'sending') await confirm(task)
+      const requestId = keyOf('report', input.requestId ?? context.callId ?? keyOf(input.kind, input.summary, input.entryId))
+      if (active(task) && !task.reports.some(r => r.reportId === keyOf(task.dispatchId, requestId))) {
+        const submission = await host.getConversationSubmission(id, submissionKey(task))
+        if (submission?.unplaced) await closeTask(task)
+        if (!submission || submission.unplaced || submission.status === 'queued') {
+          throw new HelmxError('dispatch_not_placed', 'The assigned input has not reached the target conversation.', 409)
+        }
+        if (input.entryId !== undefined) await host.invokeAction('core:conversations', 'entry', { conversationId: id, entryId: input.entryId })
+      }
+      return record(task, input, requestId)
+    }),
+    list({ scope, dispatchId, sourceConversationId, targetConversationId, offset = 0, limit = 30 }) {
+      const matches = tasks().filter(t => (!scope || sameScope(t.scope, scope)) && (!dispatchId || t.dispatchId === dispatchId)
+        && (!sourceConversationId || t.sourceConversationId === sourceConversationId) && (!targetConversationId || t.targetConversationId === targetConversationId))
+        .sort((a, b) => b.createdAt - a.createdAt)
+      return { total: matches.length, dispatches: matches.slice(offset, offset + limit).map(task => {
+        const { state: _, fingerprint: _fingerprint, autoTracked: _auto, environment: _env, reports, ...view } = task
+        return { ...view, status: status(task), reports: reports.map(reportHistory) }
+      }) }
+    },
+  })
+
+  // A completed turn can be just a progress update. Only the assignee can declare a result.
+  async function settle({ conversation, inputs, outcome }: TurnSettledPayload) {
+    for (const input of inputs) {
+      if (input.origin !== 'agent' || input.meta?.['renderer'] !== 'collaboration:dispatch') continue
+      const id = input.meta['dispatchId']
+      const task = typeof id === 'string' && ledger.records.get(id)
+      if (!task || !active(task) || task.targetConversationId !== conversation.id || task.reports.length || input.id !== submissionKey(task)) continue
+      // A turn may contain other inputs. Only explicit reports can cite private text and evidence.
+      await record(task, { dispatchId: task.dispatchId, kind: 'blocked', summary: `Turn ${outcome}` }, 'interrupted')
+    }
+  }
+
+  async function checkBlocker(task: Dispatch, recovering = false) {
+    if (!active(task)) return
+    const target = getConversationOrUndefined(host, task.targetConversationId)
+    if (!target) return
+    const submission = await host.getConversationSubmission(target.id, submissionKey(task))
+    if (submission?.unplaced) { await closeTask(task); return }
+    if (submission?.status === 'queued') queued.add(task)
+    else queued.delete(task)
+    const waiting = target.pendingAskCount > 0 && submission?.status === 'placed'
+    const failed = (recovering || target.status === 'error') && submission?.status === 'unanswered' && !task.reports.length
+    if (!waiting && !failed) return
+    const requestId = waiting ? keyOf('ask', target.pendingAskSince ?? target.stateChangeSeq) : 'interrupted'
+    if (task.reports.some(r => r.reportId === keyOf(task.dispatchId, requestId))) return
+    const summary = waiting ? `Conversation #${target.id} is waiting for an answer.`
+      : `Dispatch to #${target.id} was interrupted without an answer.`
+    await record(task, {
+      dispatchId: task.dispatchId, kind: 'blocked', summary: summary.slice(0, 8000),
+    }, requestId, waiting ? requestId : undefined)
+  }
+
+  async function handleMissingSource(task: Dispatch) {
+    if (!exists(task.targetConversationId)) return
+    if (task.state === 'sending') await confirm(task)
+    if (active(task)) {
+      const sub = await host.getConversationSubmission(task.targetConversationId, submissionKey(task))
+      if (sub?.status === 'queued' || sub?.unplaced) return closeTask(task)
+    }
+    if (ledger.outbox.has(task)) await drain(task)
+  }
+
+  // Notifications can originate inside a scope write. Queue their work outside that write's async context.
+  const outsideWrite = AsyncLocalStorage.snapshot()
+  const live = new Set<Promise<void>>()
+  let running = false
+  function background(fn: () => Promise<void>) {
+    if (!running || host.isClosing) return
+    const job = outsideWrite(() => exclusive(fn, true)).catch(detail => {
+      reportPluginError(host, { logTag: 'collaboration', title: 'Dispatch recovery failed', detail })
+    }).finally(() => live.delete(job))
+    live.add(job)
+    if (!writer.getStore()?.running) return job
+  }
+  const hasPendingReports = () => running && !host.isClosing && ledger.outbox.size > 0
+  function retry(id?: number) {
+    if (!hasPendingReports()) return
+    const relevant = (task: Dispatch) => id === undefined || recipient(task) === id
+    if ([...ledger.outbox].some(relevant)) return background(async () => {
+      for (const task of ledger.outbox) if (relevant(task)) await drain(task)
+    })
+  }
+  ctx.hook.onTurnSettled(payload => {
+    if (payload.outcome !== 'completed' && payload.inputs.some(input => input.meta?.['renderer'] === 'collaboration:dispatch')) return background(() => settle(payload))
+  })
+  const unsub: Array<() => void> = []
+  ctx.service({
+    id: 'collaboration-dispatch', prepare: ledger.prepare, reconcile: () => exclusive(reconcile, true),
+    start() {
+      running = true
+      unsub.push(host.onEvent('conversation.upsert', ({ conversation }) => {
+        const { id, pendingAskCount, status } = conversation
+        if ((pendingAskCount || status === 'error' || queued.size) && outstanding(id).length) return background(async () => {
+          for (const task of outstanding(id)) await checkBlocker(task)
+          if (!pendingAskCount) for (const task of ledger.outbox) if (recipient(task) === id) await drain(task)
+        })
+        if (!pendingAskCount) return retry(id)
+      }), host.onEvent('conversation.live', ({ live }) => {
+        const idle = !live.queuedInputs?.length && hasPendingReports() && getConversationOrUndefined(host, live.conversationId)
+        const delivery = idle && idle.status !== 'working' && !idle.pendingAskCount ? retry(live.conversationId) : undefined
+        if (!queued.size) return delivery
+        const removed = [...queued].filter(t => t.targetConversationId === live.conversationId && !live.queuedInputs?.some(i => i.meta?.dispatchId === t.dispatchId))
+        if (removed.length) return background(async () => {
+          for (const task of removed) if (queued.has(task)) await checkBlocker(task)
+        })
+        return delivery
+      }), host.onEvent('node.changed', ({ node }) => { if (node.online) return retry() }),
+      host.onEvent('plugin.doc.updated', ({ doc }) => {
+        // Directory notifications can be awaited by the scope writer that owns the queue.
+        if (hasPendingReports() && doc.name === scopeProvider(ctx, doc.pluginId)?.impl.directoryDoc) void retry()
+      }), ctx.onCapabilityChanged(COLLABORATION_SCOPE_CAPABILITY_ID, () => {
+        if (running && !host.isClosing && ledger.records.size && scopeProvider(ctx)) void background(reconcile)
+      }), host.onEvent('conversation.deleted', payload => {
+        const id = asDeletedConversationId(payload)
+        if (id !== undefined) return background(() => removeConversation(id))
+      }))
+    },
+    liveTasks: () => live.size ? [`collaboration-dispatch:${live.size}`] : [],
+    async stop() {
+      running = false
+      for (const off of unsub.splice(0)) off()
+      await Promise.all(live)
+      queued.clear()
+    },
+  })
+
+  const assertRunning = () => {
+    if (!running) throw new HelmxError('plugin_context_expired', 'This collaboration instance is no longer active.', 409)
+  }
+  return {
+    pendingMain(scope) {
+      assertRunning()
+      return tasks().some(t => t.route === 'main' && sameScope(scope, t.scope) && pending(t))
+    },
+    pending(id) {
+      assertRunning()
+      return tasks().some(t => pending(t) && (t.targetConversationId === id || t.route === 'source' && t.sourceConversationId === id))
+    },
+    instruction(id) {
+      assertRunning()
+      const open = outstanding(id)
+      if (!open.length) return undefined
+      return `Pending dispatches: ${open.map(t => `${t.dispatchId} (${status(t)})`).join(', ')}. ${guidance}`
+    },
+    latest(id, scope) {
+      assertRunning()
+      let latest: ConversationReport | undefined
+      let blocker: ConversationReport | undefined
+      for (const task of ledger.byTarget.get(id) ?? []) {
+        if (scope && !sameScope(task.scope, scope)) continue
+        const last = task.reports.at(-1)
+        if (task.state === 'closed') continue
+        if (last?.kind === 'blocked') {
+          if (!active(task) || !currentBlocker(task, last)) continue
+          if (!blocker || last.createdAt > blocker.createdAt) blocker = last
+        }
+        if (last && (!latest || last.createdAt >= latest.createdAt)) latest = last
+      }
+      latest = blocker ?? latest
+      if (!latest) return undefined
+      const { kind, summary, createdAt, entryId } = latest
+      return { kind, summary, createdAt, ...(entryId !== undefined ? { entryId } : {}) }
+    },
+  }
+
+  async function removeConversation(id: number) {
+    if (exists(id)) return
+    for (const task of tasks()) {
+      if (task.targetConversationId === id) {
+        queued.delete(task)
+        if (ledger.outbox.has(task)) await drain(task)
+      }
+      if (task.route === 'source' && task.sourceConversationId === id) await handleMissingSource(task)
+    }
+    await ledger.removeIf(t => (t.targetConversationId === id || t.sourceConversationId === id) && orphaned(t))
+  }
+
+  async function reconcile() {
+    for (const task of ledger.records.values()) {
+      if (task.state === 'closed' || !exists(task.targetConversationId)) {
+        if (ledger.outbox.has(task)) await drain(task)
+        continue
+      }
+      if (task.route === 'source' && !exists(task.sourceConversationId)) {
+        await handleMissingSource(task)
+        if (!active(task)) continue
+      }
+      if (task.state === 'preparing' && task.scope) {
+        const provider = scopeProvider(ctx, task.scope.pluginId)?.impl
+        if (!provider) continue
+        const scope = provider.get(task.scope.id)
+        if (scope && !scope.archived && !provider.resolve(task.targetConversationId)) await provider.attach(scope.id, task.targetConversationId)
+      }
+      if (task.state !== 'pending' && !await confirm(task)) {
+        // Missing evidence is not authorization to dispatch again after a restart.
+        task.state = 'failed'
+        task.error ??= 'No recorded submission. Retry the original request explicitly.'
+        await ledger.save(task)
+        continue
+      }
+      if (active(task) && leftScope(task)) {
+        await closeTask(task)
+        continue
+      }
+      if (ledger.outbox.has(task)) await track(task)
+      if (active(task)) await checkBlocker(task, true)
+      if (ledger.outbox.has(task)) await drain(task)
+    }
+    await ledger.removeIf(orphaned)
+  }
+}

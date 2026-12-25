@@ -3,13 +3,15 @@ import assert from 'node:assert/strict'
 import { act } from 'react'
 import { afterEach, test, vi } from 'vitest'
 import {
-  createPluginClientContext, PluginClientContext, useWorkbenchNavigation, type WorkbenchNavigation,
+  createPluginClientContext, PluginClientContext, ScreenParamsContext, useConversationComparison, useConversationLink,
+  useWorkbenchNavigation, type WorkbenchNavigation,
 } from '@helmx/plugin-client'
 import type { PluginUiContribution } from '@helmx/protocol/browser'
 import { setConversationFormDirty } from '../src/conversation/conversation-stores.js'
 import { createPluginClientHostPort } from '../src/lib/plugin-client-host.js'
 import { applyTransientLiveFrame } from '../src/lib/live-state.js'
 import { formatLocationHash, parseLocationHash } from '../src/lib/url-hash-model.js'
+import { openConversationLink } from '../src/lib/workbench-navigation.js'
 import { ensureHappyDom, mockMatchMedia, resetHappyDom } from './helpers/dom-harness.js'
 import { makeConversation, makePlugin, makeTestStore } from './helpers/fixtures.js'
 import { withStoreRoot } from './helpers/host-store.js'
@@ -206,6 +208,29 @@ test('重复打开对照会话时复用有草稿的右栏，原文定位仍生�
   } finally { setConversationFormDirty('right-draft', false, 2) }
 })
 
+test('选择目标前右栏被锁定或视口变窄时，后台右栏草稿不会强制开启对照', t => {
+  let wide = true
+  t.onTestFinished(mockMatchMedia(q => wide && q.includes('min-width: 1024px')).restore)
+  for (const locked of [true, false]) {
+    wide = true
+    const store = makeTestStore({ ...fixture, conversations: [...fixture.conversations, makeConversation(3)] })
+    store.actions.openRightConversation(2)
+    const release = store.registerConversationEditor(2, 'split', () => true)
+    store.actions.openTarget('conversation:3')
+    assert.deepEqual(store.getState().rememberedRightConversationIds, [2])
+    assert.ok(bind(store, 3)().canCompare)
+    if (locked) {
+      store.actions.openRightWorkbench({ conversationId: 1, tab })
+      store.actions.setRightLocked(true)
+    } else wide = false
+    openConversationLink(store, 2, 42)
+    assert.deepEqual(store.getPrimaryTarget(), { kind: 'conversation', conversationId: 2, entryId: 42 })
+    assert.equal(store.getNavSlice().rightLocked, locked)
+    assert.deepEqual(store.getRightStage().tabs, locked ? [panel] : [])
+    release()
+  }
+})
+
 test('锁定的覆盖层和最大化右栏无损收起，主区的原文能立即看到', t => {
   let wide = false
   t.onTestFinished(mockMatchMedia(q => wide && q.includes('min-width: 1024px')).restore)
@@ -221,4 +246,56 @@ test('锁定的覆盖层和最大化右栏无损收起，主区的原文能立�
     assert.ok(store.getNavSlice().rightLocked && !store.getNavSlice().rightOpen)
     assert.deepEqual(store.getRightStage().tabs, [panel])
   }
+})
+
+test('通用会话链接按调用来源和点击时的布局对照，面板无须提供标识', async t => {
+  let wide = true
+  const media = mockMatchMedia(q => wide && q.includes('min-width: 1024px'))
+  t.onTestFinished(media.restore)
+  const store = makeTestStore(fixture)
+  const host = createPluginClientHostPort(store)
+  const ctx = createPluginClientContext(host, pluginId, 1)
+  let link!: ReturnType<typeof useConversationLink>
+  let compare!: boolean
+  function Probe() {
+    link = useConversationLink()
+    compare = useConversationComparison()
+    return null
+  }
+  const render = (isSplit: boolean) => (
+    <PluginClientContext.Provider value={ctx}>
+      <ScreenParamsContext.Provider value={{ isSplit, params: {}, setParams() {} }}><Probe /></ScreenParamsContext.Provider>
+    </PluginClientContext.Provider>
+  )
+  await withStoreRoot(store, render(false), async ({ rerender }) => {
+    assert.ok(compare)
+    act(() => store.actions.openRightWorkbench({ conversationId: 1, tab }))
+    await rerender(render(true))
+    assert.ok(compare)
+    assert.ok(!host.workbenchNavigation!({ pluginId: 'other', conversationId: 1, isSplit: true }).getSnapshot().canCompare)
+    act(() => link('conversation:2?entry=45', { tabMode: 'preview' }))
+    assert.ok(!compare)
+    assert.equal(store.getRightStage().previewKey, 'c:2')
+    assert.deepEqual(store.getLocationState().rightFrame, { kind: 'conversation', conversationId: 2, entryId: 45 })
+    act(() => store.actions.openRightWorkbench({ conversationId: 1, tab }))
+    assert.ok(compare)
+    const saved = link
+    act(() => setConversationFormDirty('comparison', true, 2))
+    try { assert.ok(!compare) } finally { act(() => setConversationFormDirty('comparison', false, 2)) }
+    assert.ok(compare)
+    act(() => store.actions.setRightLocked(true))
+    assert.ok(!compare)
+    act(() => saved('conversation:1?entry=22'))
+    assert.deepEqual(store.getLocationState().rightFrame, panel)
+    assert.equal(store.getFocusedPanel(), 'primary')
+    act(() => store.actions.setRightLocked(false))
+    assert.ok(compare)
+    wide = false
+    await act(async () => media.notify())
+    assert.ok(!compare)
+    act(() => saved('conversation:1?entry=23'))
+    assert.ok(!store.getRightOpen())
+    assert.equal(store.getRightStage().tabs.length, 2)
+    assert.equal(formatLocationHash(store.getLocationState()), '#/c/1?entry=23')
+  })
 })

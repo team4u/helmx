@@ -628,3 +628,5 @@ export const CONVERSATION_ACTIVITY_CAPABILITY_ID = 'helmx.conversation-activity'
 export interface ConversationActivityCapability {
   active(conversationIds: ReadonlySet<number>): Array<{ conversationId: number; execution: ConversationExecution }>
 }
+
+export { COLLABORATION_PLUGIN_ID, COLLABORATION_CAPABILITY_ID, COLLABORATION_SCOPE_CAPABILITY_ID, type Collaboration, type ScopeProvider, type Tracking, type ConversationReport } from './collaboration/contracts.js'

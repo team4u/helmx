@@ -11,6 +11,7 @@ export {
   MENTIONS_CATALOG_SECTION_ID,
   MENTIONS_COMPLETER_ID,
 } from './mentions.js';
+export { createCollaborationPlugin, COLLABORATION_PLUGIN_ID } from './collaboration.js';
 export { createProjectsPlugin, PROJECTS_PLUGIN_ID } from './projects.js';
 export { createMemoryPlugin, MEMORY_PLUGIN_ID } from './memory.js';
 export { createWorkflowPlugin, WORKFLOW_PLUGIN_ID } from './workflow.js';

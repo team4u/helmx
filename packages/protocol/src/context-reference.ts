@@ -32,5 +32,7 @@ export interface PluginContextResolverInput {
 }
 
 export interface PluginContextResolver {
+  /** Recheck mutable constraints synchronously. May run repeatedly, even for references beyond the byte budget. Throw to reject. */
+  assertBeforeCommit?(input: { reference: ContextReference; conversationId: number }): undefined
   resolve(input: PluginContextResolverInput): Promise<ResolvedContextReferenceContent>
 }
