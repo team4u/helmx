@@ -27,7 +27,8 @@ const here = dirname(fileURLToPath(import.meta.url))
 mountPluginNamespaceGlobals(await import('@helmx/plugin-client'))
 const { CodeBlockRenderer } = await import('../src/conversation/CodeBlockRenderer.js')
 
-const JSON_RENDER_ROOT = resolve(here, '../../plugins/src/json-render/client')
+const OPENUI_ROOT = resolve(here, '../../plugins/src/openui/client')
+const openUiDeps = { npmRoots:[{packageRoot: resolve(OPENUI_ROOT,'../../..'),specifiers:['@openuidev/lang-core','@openuidev/lang-core/runtime','zod/v4']}] }
 const MERMAID_ROOT = resolve(here, '../../plugins/src/mermaid/client')
 const PLUGINS_ROOT = resolve(here, '../../plugins')
 const CACHE = PLUGIN_CLIENT_CACHE_DIR
@@ -35,13 +36,13 @@ mkdirSync(CACHE, { recursive: true })
 
 const cbContrib = (pluginId: string, id: string, languages: string[], extra: Record<string, unknown> = {}): PluginUiContribution =>
   ({ pluginId, surface: 'markdown.codeBlock', spec: { id, languages, ...extra } })
-const jsonContribs = [cbContrib('builtin:json-render', 'json-cards', ['ui', 'json-render'], { client: { module: 'index.tsx', export: 'JsonRenderCodeBlock' } })]
+const openUiContribs = [cbContrib('builtin:openui', 'interactive-cards', ['ui'], { client: { module: 'index.tsx', export: 'OpenUiCodeBlock' } })]
 
 const compiledCache = new Map<string, Promise<Record<string, unknown>>>()
 async function importCompiled(root: string, pluginId: string, npmRoots?: Array<{ specifiers: string[]; packageRoot: string }>) {
-  if (npmRoots === undefined && pluginId === 'builtin:json-render') {
+  if (npmRoots === undefined && pluginId === 'builtin:openui') {
     let p = compiledCache.get(pluginId)
-    if (!p) { p = importCompiledPluginClient(pluginId, JSON_RENDER_ROOT, 'index.tsx', CACHE); compiledCache.set(pluginId, p) }
+    if (!p) { p = importCompiledPluginClient(pluginId, OPENUI_ROOT, 'index.tsx', CACHE, openUiDeps); compiledCache.set(pluginId, p) }
     return p
   }
   const { compilePluginClientModule } = await import('@helmx/plugin-build')
@@ -50,8 +51,8 @@ async function importCompiled(root: string, pluginId: string, npmRoots?: Array<{
 }
 
 test('matchMarkdownCodeBlock 与未命中回退普通代码块', async () => {
-  const contribs = [cbContrib('builtin:json-render', 'json-cards', ['ui', 'json-render'])]
-  assert.ok(matchMarkdownCodeBlock(contribs, 'ui') !== null && matchMarkdownCodeBlock(contribs, 'json-render') !== null)
+  const contribs = [cbContrib('builtin:openui', 'interactive-cards', ['ui'])]
+  assert.ok(matchMarkdownCodeBlock(contribs, 'ui') !== null)
   assert.equal(matchMarkdownCodeBlock(contribs, 'mermaid'), null)
   assert.equal(matchMarkdownCodeBlock(contribs, 'uix'), null)
   assert.equal(matchMarkdownCodeBlock([], 'ui'), null)
@@ -66,34 +67,28 @@ test('matchMarkdownCodeBlock 与未命中回退普通代码块', async () => {
   })
 })
 
-test('json-render & mermaid 真实编译、合法/非法 JSON 渲染与 deps.json 清单', { timeout: 120_000 }, async () => {
-  const jrMod = await importCompiled(JSON_RENDER_ROOT, 'builtin:json-render')
-  assert.equal(typeof jrMod['JsonRenderCodeBlock'], 'function')
-  assert.ok(typeof jrMod['__helmxClientCss'] === 'string' && jrMod['__helmxClientCss'].includes('.jr-card') && jrMod['__helmxClientCss'].includes('.jr-metric-grid'))
+test('openui & mermaid 真实编译、合法/非法 OpenUI 渲染与 deps.json 清单', { timeout: 120_000 }, async () => {
+  const jrMod = await importCompiled(OPENUI_ROOT, 'builtin:openui')
+  assert.equal(typeof jrMod['OpenUiCodeBlock'], 'function')
+  assert.ok(typeof jrMod['__helmxClientCss'] === 'string' && jrMod['__helmxClientCss'].includes('.jr-card') && jrMod['__helmxClientCss'].includes('.jr-metric-card'))
 
   ;(globalThis as Record<string, unknown>).__helmx_shared_mermaid = undefined
   const mmdMod = await importCompiled(MERMAID_ROOT, 'builtin:mermaid', [{ specifiers: ['mermaid/dist/mermaid.esm.min.mjs'], packageRoot: PLUGINS_ROOT }])
   assert.equal(typeof mmdMod['MermaidCodeBlock'], 'function')
 
-  seedPluginClientModule('builtin:json-render', 'index.tsx', jrMod)
-  const spec = JSON.stringify({
-    component: 'Card', title: '指标',
-    children: [
-      { component: 'MetricGrid', cols: 2, children: [{ component: 'MetricCard', label: '在线', value: '3', tone: 'ok' }, { component: 'MetricCard', label: '离线', value: '1', tone: 'err' }] },
-      { component: 'Text', text: 'hello-spec' },
-    ],
-  })
-  await withStoreRoot(makeTestStore({ uiContributions: jsonContribs }), e(CodeBlockRenderer, { language: 'ui', code: spec, conversationId: 1 }), ({ host }) => {
+  seedPluginClientModule('builtin:openui', 'index.tsx', jrMod)
+  const spec = 'root = Card([Grid([Metric("在线", 3), Metric("离线", 1)], 2), Text("hello-spec")], "指标")'
+  await withStoreRoot(makeTestStore({ uiContributions: openUiContribs }), e(CodeBlockRenderer, { language: 'ui', code: spec, conversationId: 1 }), ({ host }) => {
     const t = host.textContent ?? ''
     assert.ok(/指标/.test(t) && /hello-spec/.test(t) && /在线/.test(t))
   })
-  await withStoreRoot(makeTestStore({ uiContributions: jsonContribs }), e(CodeBlockRenderer, { language: 'ui', code: '{"component": "Card", "title": "流式截断', conversationId: 1 }), ({ host }) => {
+  await withStoreRoot(makeTestStore({ uiContributions: openUiContribs }), e(CodeBlockRenderer, { language: 'ui', code: 'root = Card([Text("流式截断', conversationId: 1 }), ({ host }) => {
     const t = host.textContent ?? ''
-    assert.ok(/流式截断/.test(t) && !t.includes('界面声明无效'))
+    assert.ok(/Invalid|失败|无效|Unclosed|syntax/i.test(t), t)
   })
 
   const baseName = safeFileName('index.tsx')
-  for (const pluginId of ['builtin:json-render', 'builtin:mermaid']) {
+  for (const pluginId of ['builtin:openui', 'builtin:mermaid']) {
     const depsPath = join(CACHE, 'plugin-staging', safeDirName(pluginId), `${baseName}.deps.json`)
     assert.ok(existsSync(depsPath))
     const manifest = JSON.parse(readFileSync(depsPath, 'utf8')) as { module?: string; contentHash?: string }
@@ -104,14 +99,14 @@ test('json-render & mermaid 真实编译、合法/非法 JSON 渲染与 deps.jso
 test('CodeBlockRenderer：加载失败显式诊断、clientHashes O(1) 缓存命中/变更重拉、embedded+readOnlyPreview', async () => {
   // 1. 404 加载失败显式诊断 + 保留源码
   resetPluginClientCache()
-  const errStore = makeTestStore({ uiContributions: jsonContribs })
-  const code = '{"component": "Text", "text": "x"}'
+  const errStore = makeTestStore({ uiContributions: openUiContribs })
+  const code = 'root = Card([Text("x")])'
   await withFetchStub(async () => new Response('{"error":{"message":"not found"}}', { status: 404 }), async () => {
     await withStoreRoot(errStore, e(CodeBlockRenderer, { language: 'ui', code }), async ({ host, rerender }) => {
       await waitForCondition(() => /render failed|Failed to load/.test(host.textContent ?? ''))
       await rerender(e(CodeBlockRenderer, { language: 'ui', code }))
       const t = host.textContent ?? ''
-      assert.ok(/render failed|Failed to load/.test(t) && /not found|404/.test(t) && t.includes('"component"'))
+      assert.ok(/render failed|Failed to load/.test(t) && /not found|404/.test(t) && t.includes(code))
     })
   })
 
@@ -127,7 +122,7 @@ test('CodeBlockRenderer：加载失败显式诊断、clientHashes O(1) 缓存命
       })
       await withStoreRoot(storeHit, e(CodeBlockRenderer, { language: 'customlang', code: 'ok' }), async ({ host, rerender }) => {
         assert.ok(host.querySelector('.custom-hash-cb')?.textContent === 'ok' && requestedUrls.length === 0)
-        storeHit.updateLive((prev) => ({ ...prev, plugins: prev.plugins.map((p) => (p.id === 'cb-hash-plugin' ? { ...p, clientHashes: { 'index.tsx': 'cb-hash-2' } } : p)) }))
+        await act(async () => storeHit.updateLive((prev) => ({ ...prev, plugins: prev.plugins.map((p) => (p.id === 'cb-hash-plugin' ? { ...p, clientHashes: { 'index.tsx': 'cb-hash-2' } } : p)) })))
         await rerender(e(CodeBlockRenderer, { language: 'customlang', code: 'ok' }))
         await waitForCondition(() => requestedUrls.some((u) => u.includes('module=index.tsx&hash=cb-hash-2')))
       })

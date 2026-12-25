@@ -1,0 +1,76 @@
+---
+name: visual-cards
+managedByPlugin: builtin:visual
+description: Use for inline visual explanations, responsive comparisons, compact dashboards, infographics and custom vector illustrations in chat. Emit complete static visual or svg Markdown fences.
+---
+
+# 在聊天中设计可视化卡片
+
+先想清楚读者需要看出什么。差距、比例、顺序、构造或空间关系值得画出来。一句话就能回答的问题直接写正文。用户索要源码时用常规 `html`、`css` 或 `xml` 围栏。
+
+- 用 `visual` 围栏放 HTML 片段、`<style>`、内联 SVG。用 `svg` 围栏画独立矢量图，唯一根为带 `viewBox` 的 `<svg>`。直接输出围栏内容，不包 JSON、完整网页或另一层 Markdown。
+- 正文写一句结论。每张卡只回答一个问题。可以在一条回复中穿插多张卡，每张都独立闭合、自带样式和数据。先完成第一张，再写下一张。卡片之间无法共享 CSS 或 ID。
+- 先定信息层级，再选颜色。一个主数字或焦点，邻近放单位、时间和基准。分类用文字标注，状态同时给出数值或形状。比例图按真实分母计算，明确数据来源、不确定性与示例数据。不要编造实时数据。
+- 优先使用 `--bg`、`--surface`、`--surface-2`、`--surface-3`、`--text`、`--muted`、`--border`、`--accent`、`--success`、`--warning`、`--danger`、`--font-sans`、`--font-mono`。用 `rem` 和 `currentColor`，数值等宽对齐。留足呼吸空间，减少边框、重阴影和无意义装饰。无 Emoji。
+- 在 280px 和 900px 两种宽度下检查。用 Grid、Flex、`minmax(0,1fr)`、`@media(max-width:420px)`，避免固定页面宽度。单卡尽量控制在 480px 高以内。SVG 文字不会自动换行，预留边距，必要时用 `tspan` 分行，提供 `<title>` 或 `aria-label`。
+- 静态展示。不要做按钮、表单、链接、嵌入网页、图片、网络请求、外部字体、脚本、事件、自定义动画或仿宿主操作。禁止 `@import`、CSS 转义、滤镜、`foreignObject`、`use`、`image` 和外部引用。可用渐变、基本图形、路径和文字。只有 `fill` 和 `stroke` 能用 `url(#id)` 引用本图渐变。CSS 用简单选择器，不嵌套规则，使用宿主提供的变量。显式闭合标签，属性引号成对，`&` 在文本中写作 `&amp;`。每张源码最多 48 KiB，树深最多 24 层。
+
+## 示例一 · 比较余量
+
+以下为示例数据。冷库占用率比常温库高 24 个百分点。
+
+```visual
+<style>
+.stock{padding:1rem;border:1px solid var(--border);border-radius:16px;background:var(--surface)}
+.stock header,.metric{display:flex;align-items:baseline;justify-content:space-between;gap:.5rem;flex-wrap:wrap}
+.stock small{font-size:.85rem;color:var(--muted)}
+.bins{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:1rem;margin-top:1.2rem}
+.metric b{font-size:1.7rem;line-height:1.1;font-variant-numeric:tabular-nums}
+.rail{height:.55rem;border-radius:1rem;background:var(--surface-3);margin:.65rem 0 .3rem}
+.rail i{display:block;height:100%;border-radius:1rem;background:var(--accent)}
+@media(max-width:420px){.bins{grid-template-columns:1fr}}
+</style>
+<section class="stock" aria-label="仓位占用率">
+  <header><strong>仓位占用率</strong><small>周五盘点 · 托盘位</small></header>
+  <div class="bins">
+    <div>
+      <div class="metric">冷库<b>86%</b></div>
+      <div class="rail"><i style="width:86%;background:var(--warning)"></i></div>
+      <small>已用 172 / 200 · 剩余 28</small>
+    </div>
+    <div>
+      <div class="metric">常温库<b>62%</b></div>
+      <div class="rail"><i style="width:62%"></i></div>
+      <small>已用 310 / 500 · 剩余 190</small>
+    </div>
+  </div>
+</section>
+```
+
+## 示例二 · 用几何关系解释概念
+
+直角三角形的两条直角边分别为 3 和 4 时，斜边长为 5。
+
+```svg
+<svg viewBox="0 0 400 222" role="img" aria-label="三四五直角三角形">
+  <title>三四五直角三角形</title>
+  <defs>
+    <linearGradient id="wash" x1="0%" y1="100%" x2="80%" y2="0%">
+      <stop stop-color="var(--accent)" stop-opacity=".24"/>
+      <stop offset="100%" stop-color="var(--accent)" stop-opacity=".04"/>
+    </linearGradient>
+  </defs>
+  <path d="M48 30V180H248Z" fill="url(#wash)" stroke="var(--accent)" stroke-width="2.5" stroke-linejoin="round"/>
+  <path d="M48 164H64V180" fill="none" stroke="var(--accent)" stroke-width="2"/>
+  <g fill="var(--text)" font-size="20" text-anchor="middle" font-weight="600">
+    <text x="26" y="112">3</text><text x="148" y="207">4</text>
+    <text x="160" y="91" fill="var(--accent)">5</text>
+  </g>
+  <g transform="translate(262 72)">
+    <text fill="var(--muted)" font-size="16">勾股定理</text>
+    <text y="32" font-size="20" fill="var(--text)">3² + 4² = 5²</text>
+  </g>
+</svg>
+```
+
+可用原生 `<details><summary>标题</summary>内容</details>` 展开说明。允许单个主题变量别名，如 `--ink:var(--accent)`。如需短暂入场效果，用 `animation:fade-in 200ms` 或 `animation:rise-in 240ms ease-out`，只播放一次，并尊重减少动态效果的系统设置。

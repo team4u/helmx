@@ -6,7 +6,8 @@ import { createSwarmPlugin } from '@helmx/plugins/swarm'
 import { createCollaborationPlugin } from '@helmx/plugins/collaboration'
 import { createProjectsPlugin } from '@helmx/plugins/projects'
 import { createMemoryPlugin } from '@helmx/plugins/memory'
-import { createJsonRenderPlugin } from '@helmx/plugins/json-render'
+import { createOpenUiPlugin } from '@helmx/plugins/openui'
+import { createVisualPlugin } from '@helmx/plugins/visual'
 import { createMermaidPlugin } from '@helmx/plugins/mermaid'
 import { createTriggersPlugin } from '@helmx/plugins/triggers'
 import { createMagpiePlugin } from '@helmx/plugins/magpie'
@@ -25,7 +26,7 @@ import { createAcpPlugin } from '@helmx/plugins/acp'
 
 export const BUILTIN_PLUGIN_FACTORIES = [
   createMentionsPlugin, createWorkflowPlugin, createWorktreePlugin, createChangesPlugin,
-  createSwarmPlugin, createCollaborationPlugin, createProjectsPlugin, createMemoryPlugin, createJsonRenderPlugin, createMermaidPlugin,
+  createSwarmPlugin, createCollaborationPlugin, createProjectsPlugin, createMemoryPlugin, createOpenUiPlugin, createVisualPlugin, createMermaidPlugin,
   createTriggersPlugin, createMagpiePlugin, createTokenSpeedPlugin, createContextReceiptPlugin,
   createTiersPlugin, createTitlePlugin, createPlanPlugin, createStepsPlugin,
   createPortForwardPlugin, createNotesPlugin, createSkillKitsPlugin, createBtwPlugin,

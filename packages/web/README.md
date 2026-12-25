@@ -8,7 +8,7 @@ Helmx 面向人类的响应式主控台（React 19 + Vite 6）。本文只覆盖
 - 经 `PluginClientHostContext` 向 `@helmx/plugin-client` 浏览器 SDK 注入真实数据与宿主能力，动态加载并渲染全部插件 `client.tsx` 编译产物（`<PluginUiView />`）；
 - 消费 SSE 全局快照/增量（`src/lib/live-state.ts`）与按会话分片的插件会话文档专用 SSE（`src/lib/session-docs.ts`）。
 
-本包不承载业务能力：声明式 JSON 卡片与 Mermaid 图表分别是 `builtin:json-render` / `builtin:mermaid` 插件经 `markdownCodeBlock` 扩展点提供；Web 自身不反向依赖任何插件。SDK 也不得依赖本包。
+本包不承载业务能力：视觉卡片、交互卡片和 Mermaid 图表由 `builtin:visual` / `builtin:openui` / `builtin:mermaid` 插件经 `markdownCodeBlock` 扩展点提供；Web 自身不反向依赖任何插件。SDK 也不得依赖本包。
 
 ## 开发命令
 

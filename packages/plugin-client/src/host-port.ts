@@ -5,7 +5,7 @@
 import { createContext, useContext, type ComponentType, type MouseEvent, type ReactElement, type ReactNode } from 'react'
 import type { CardVariant } from '@helmx/ui'
 import type {
-  AskSpec, CloseScreenOptions, ComposerController, ConversationDetail, ConversationLive,
+  ActionManifest, AskSpec, CloseScreenOptions, ComposerController, ConversationDetail, ConversationLive,
   ConversationScopeTarget, ConversationSummary, DraftScope, HelmxLocale, HostModelsSlice, HostNodesSlice,
   HostProfilesSlice, LocaleTranslator, ModelProvidersRefreshResult, NodeDirectoryListing, OpenAgentStandbyOptions,
   OpenScreenOptions, PluginNotifyOptions, PluginSlotContributionSpec, UiNoticeLevel, UsePluginsResult, WhenBusy,
@@ -107,6 +107,8 @@ export interface PluginClientDocsPort extends PluginClientLoadErrorPort {
 }
 
 export interface PluginClientActionPort {
+  /** Read a current action contract without invoking it or issuing a request. */
+  getActionManifest(qualifiedId: string): ActionManifest | undefined
   /** `opts.intent: 'query'` asks the server to run only `readOnly: true` actions (403 `action_not_read_only` otherwise). */
   invokePluginAction(pluginId: string, actionId: string, input: unknown, conversationId?: number, opts?: { intent?: 'query' }): Promise<unknown>
   fetchPluginRoute?(pluginId: string, path: string, init?: RequestInit): Promise<Response>

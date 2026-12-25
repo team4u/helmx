@@ -2,13 +2,13 @@
 
 Helmx 采用微内核 + 全业务插件化架构：内核包（`@helmx/kernel`）只保留持久会话与通用 Profile/技能底座、跨节点执行底座（EnvFabric）、Model/Auth 与插件宿主（`PluginHost`）四块通用机制；协作编排、记忆、界面渲染与运维连接器全部以插件形态承载，由产品组合根（`packages/hub/src/app.ts` 的 `createHelmx`）装配并开放统一扩展面。
 
-本文面向内核/插件贡献者与技术选型开发者，系统说明 24 个内置插件生态、`definePlugin(ctx)` 完整契约、`ctx.action` 六端映射（含 `/api/mcp`）、`ctx.host` 八大切片与安全/协作边界、存储与能力共享机制，以及依赖与两段式停用守卫。端到端开发教程见[插件与微应用开发实战](plugin-development.md)，4 个 Hook 与 10 个 UI surface 的逐项契约见[生命周期 Hook 与全界面扩展点](../architecture/extension-points.md)。
+本文面向内核/插件贡献者与技术选型开发者，系统说明 25 个内置插件生态、`definePlugin(ctx)` 完整契约、`ctx.action` 六端映射（含 `/api/mcp`）、`ctx.host` 八大切片与安全/协作边界、存储与能力共享机制，以及依赖与两段式停用守卫。端到端开发教程见[插件与微应用开发实战](plugin-development.md)，4 个 Hook 与 10 个 UI surface 的逐项契约见[生命周期 Hook 与全界面扩展点](../architecture/extension-points.md)。
 
 ```mermaid
 flowchart LR
   P["@helmx/protocol (跨端契约、零重依赖)"]
   K["@helmx/kernel (PluginHost 与四大通用机制)"]
-  PL["@helmx/plugins (24 个内置插件与业务契约)"]
+  PL["@helmx/plugins (25 个内置插件与业务契约)"]
   PB["@helmx/plugin-build (外部插件管理 / TS 转译 / client 构建)"]
   H["@helmx/hub (createHelmx 组合根)"]
   EXT["external plugins (dataDir/installed-plugins/)"]
@@ -29,7 +29,7 @@ flowchart LR
 
 ## 当前状态
 
-`packages/hub/src/app.ts` 中的 `createHelmx` 共注册 **24 个官方内置插件**（全部默认启用，且均支持按需停用），随后调用 `kernel.pluginManagement.scan()`（`@helmx/plugin-build` 外部插件管理端口，经 `PluginHost.managementHost()` 驱动通用宿主）扫描并加载 `<dataDir>/installed-plugins/` 下的外部插件（首次发现默认停用；与运行期数据目录 `<dataDir>/plugins/<id>/` 物理隔离）。内核包 `@helmx/kernel` 自身不注册任何内置插件，也不含任何外部插件管理策略：未装配 `pluginManagementProvider` 时 doctor / reload / rescan / install / update / remove 一律显式 `501 unsupported_plugin_management`。
+`packages/hub/src/app.ts` 中的 `createHelmx` 共注册 **25 个官方内置插件**（全部默认启用，且均支持按需停用），随后调用 `kernel.pluginManagement.scan()`（`@helmx/plugin-build` 外部插件管理端口，经 `PluginHost.managementHost()` 驱动通用宿主）扫描并加载 `<dataDir>/installed-plugins/` 下的外部插件（首次发现默认停用；与运行期数据目录 `<dataDir>/plugins/<id>/` 物理隔离）。内核包 `@helmx/kernel` 自身不注册任何内置插件，也不含任何外部插件管理策略：未装配 `pluginManagementProvider` 时 doctor / reload / rescan / install / update / remove 一律显式 `501 unsupported_plugin_management`。
 
 按生态分工分组总览如下：
 
@@ -53,7 +53,8 @@ flowchart LR
 | 助手与模型治理 | `builtin:context-receipt` | 上下文回执 | 每次请求的四桶上下文结构拆解、Prompt 前缀 SHA-256 稳定性对比（按模型与边界防误报）、近期历史查看与状态胶囊浮层 | [context-receipt](context-receipt.md) |
 | 界面渲染与过程 | `builtin:steps` | 实时步骤清单 | 由 `update_steps` 工具驱动的可折叠步骤进度条（`COMPOSER_DOCK_SLOT`）与紧凑时间线轨迹 | [steps](steps.md) |
 | 界面渲染与过程 | `builtin:changes` | 通用改动检视 | 工作台 `Changes` 面板（单文件彩色 Diff、会话内工作区/工作树切换）、分屏检视台与跨插件槽位贡献 | [changes](changes.md) |
-| 界面渲染与过程 | `builtin:json-render` | JSON 卡片渲染 | 接管 `ui` / `json-render` 代码围栏渲染安全声明式卡片（29 原语、状态/刷新、表格图表联动），`validate_spec` 同源校验，工作台固定复用，自举 `generative-ui` 受管技能 | [json-render](json-render.md) |
+| 界面渲染与过程 | `builtin:visual` | 视觉卡片 | `visual` 和 `svg` 围栏在隔离环境内排版绘图，配套 `visual-cards` 技能 | [visual](visual.md) |
+| 界面渲染与过程 | `builtin:openui` | 交互卡片 | `ui` 围栏用 OpenUI Lang 驱动原生控件、表格、图表和宿主动作，配套工作台、`generative-ui` 技能与 `validate_spec` | [openui](openui.md) |
 | 界面渲染与过程 | `builtin:mermaid` | Mermaid 图表 | 接管 `mermaid` 代码围栏，将 Mermaid 文本渲染为可缩放矢量图表 | [mermaid](mermaid.md) |
 | 自动化与运维 | `builtin:triggers` | 触发器 | Cron 定时与防重放 Webhook 签名（`x-helmx-timestamp` + `x-helmx-delivery-id`）入站连接器，投递防逃逸信封，并提供 Profile 详情触发器插槽 | [triggers](triggers.md) |
 | 自动化与运维 | `builtin:port-forward` | 端口映射 | 基于 EnvFabric `openTunnel` 的持久化 Hub 到本地/远程节点 TCP 端口映射与节点详情插槽 | [port-forward](port-forward.md) |
@@ -222,7 +223,7 @@ helmx plugins config release-notifier --input '{"delivery":{"timeoutMs":null}}'
 
 ## 相关文档
 
-- 各内置插件深度文档：[mentions](mentions.md) · [projects](projects.md) · [collaboration](collaboration.md) · [workflow](workflow.md) · [worktree](worktree.md) · [changes](changes.md) · [swarm](swarm.md) · [memory](memory.md) · [notes](notes.md) · [triggers](triggers.md) · [magpie](magpie.md) · [json-render](json-render.md) · [mermaid](mermaid.md) · [token-speed](token-speed.md) · [context-receipt](context-receipt.md) · [tiers](tiers.md) · [title](title.md) · [plan](plan.md) · [steps](steps.md) · [port-forward](port-forward.md)
+- 各内置插件深度文档：[mentions](mentions.md) · [projects](projects.md) · [collaboration](collaboration.md) · [workflow](workflow.md) · [worktree](worktree.md) · [changes](changes.md) · [swarm](swarm.md) · [memory](memory.md) · [notes](notes.md) · [triggers](triggers.md) · [magpie](magpie.md) · [visual](visual.md) · [openui](openui.md) · [mermaid](mermaid.md) · [token-speed](token-speed.md) · [context-receipt](context-receipt.md) · [tiers](tiers.md) · [title](title.md) · [plan](plan.md) · [steps](steps.md) · [port-forward](port-forward.md)
 - [插件与微应用开发实战](plugin-development.md)：脚手架、后端、`client.tsx`、8 大宿主插槽、`ctx.humanChannel` 与 DX 闭环
 - [生命周期 Hook 与全界面扩展点](../architecture/extension-points.md)：4 个 Hook 与 10 个 UI surface 逐项契约
 - [微内核架构总览](../architecture/overview.md)：微内核四块机制与单向依赖图

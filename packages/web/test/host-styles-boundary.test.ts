@@ -33,6 +33,7 @@ const SDK_SEMANTIC_CLASS_ALLOWLIST: Readonly<Record<string, string>> = {
 }
 
 const RUNTIME_CSS_VAR_ALLOWLIST: Readonly<Record<string, string>> = {
+  '--text': 'Visual card documents copy --fg into their private --text token via themeCss()',
   '--palette-vvh': 'OmniboxModal.tsx sets --palette-vvh dynamically from visualViewport.height',
   '--dialog-layer-z': '@helmx/ui Dialog/AlertDialog sets --dialog-layer-z inline for nested overlays',
   '--helmx-split-ratio': 'App.tsx sets --helmx-split-ratio inline for desktop resizable split panes',

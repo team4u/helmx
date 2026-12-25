@@ -55,7 +55,7 @@
 
 ## 背后是谁在配合
 
-触发器（专用会话）、角色、交互卡片、提问卡片、笔记。手册：[Cron 与 Webhook](../plugins/triggers.md) · [JSON 卡片渲染](../plugins/json-render.md)
+触发器（专用会话）、角色、交互卡片、提问卡片、笔记。手册：[Cron 与 Webhook](../plugins/triggers.md) · [交互卡片](../plugins/openui.md)
 
 ## 容易卡住的地方
 

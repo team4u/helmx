@@ -130,7 +130,7 @@ Helmx 根据会话所在的节点和工作目录发现技能。同名技能按�
   - `conversations`：会话检索、条目回溯与精简读取（命中后先核对是否在最近一次 `/clear` 之前、之后有没有被纠正或撤销、验证说法背后有没有真实工具结果，再当作当前事实）；
   - `profiles`：角色配置与护栏管理；
   - `nodes`：计算节点排查、升级与跨节点命令执行。
-- **插件受管技能**：由内置插件按自身启停动态维护（如 `memory`、`triggers`、`port-forward`、`generative-ui`、`model-tiers`、`swarm`、`skill-kits` 等）；插件一旦停用，其受管技能立即不可加载，不留失效说明。其中 `skill-kits`（`builtin:skill-kits`）是伴生技能套件（`helmx/kit.json`）同步更新与脱敏导出规程。
+- **插件受管技能**：由内置插件按自身启停动态维护（如 `memory`、`triggers`、`port-forward`、`generative-ui`、`visual-cards`、`model-tiers`、`swarm`、`skill-kits` 等）；插件一旦停用，其受管技能立即不可加载，不留失效说明。其中 `skill-kits`（`builtin:skill-kits`）是伴生技能套件（`helmx/kit.json`）同步更新与脱敏导出规程。
 
 ### 4. 在「技能中心」跨节点浏览与在对话中调用
 

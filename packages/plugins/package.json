@@ -62,9 +62,13 @@
       "types": "./dist/magpie/contracts.d.ts",
       "import": "./dist/magpie/contracts.js"
     },
-    "./json-render": {
-      "types": "./dist/json-render.d.ts",
-      "import": "./dist/json-render.js"
+    "./openui": {
+      "types": "./dist/openui.d.ts",
+      "import": "./dist/openui.js"
+    },
+    "./visual": {
+      "types": "./dist/visual.d.ts",
+      "import": "./dist/visual.js"
     },
     "./mermaid": {
       "types": "./dist/mermaid.d.ts",
@@ -175,11 +179,14 @@
     "@earendil-works/pi-durable": "1.11.0",
     "@helmx/env-io": "workspace:*",
     "@helmx/protocol": "workspace:*",
+    "@openuidev/lang-core": "1.4.2",
     "cron-parser": "^5.10.4",
-    "diff": "8.0.4"
+    "diff": "8.0.4",
+    "zod": "4.6.7"
   },
   "devDependencies": {
     "@happy-dom/global-registrator": "^21.0.4",
+    "@helmx/envfabric": "workspace:*",
     "@helmx/hub-http": "workspace:*",
     "@helmx/kernel": "workspace:*",
     "@helmx/platform": "workspace:*",
@@ -187,6 +194,7 @@
     "@helmx/plugin-client": "workspace:*",
     "@helmx/test-kit": "workspace:*",
     "@helmx/ui": "workspace:*",
+    "@types/css-tree": "^2.3.11",
     "@types/react": "^19.0.0",
     "@types/react-dom": "^19.0.0",
     "@xterm/addon-fit": "0.12.0-beta.336",
@@ -194,10 +202,11 @@
     "@xterm/addon-web-links": "0.13.0-beta.334",
     "@xterm/addon-webgl": "0.20.0-beta.333",
     "@xterm/xterm": "6.1.0-beta.340",
+    "css-tree": "^3.2.1",
     "lucide-react": "^1.66.0",
     "mermaid": "^12.2.0",
+    "parse5": "^8.1.1",
     "react": "^19.0.0",
-    "react-dom": "^19.0.0",
-    "@helmx/envfabric": "workspace:*"
+    "react-dom": "^19.0.0"
   }
 }

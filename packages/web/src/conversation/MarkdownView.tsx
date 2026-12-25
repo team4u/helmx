@@ -53,8 +53,6 @@ const SAFE_MEDIA_PREFIXES = ['blob:', 'data:image/', 'data:audio/', 'data:video/
 const DeferWorkspaceMediaContext = createContext(false)
 /** 当前 `<Markdown>` 实例渲染的源文本：流式分块路径为块原文，整篇路径为去 frontmatter 后的正文；`pre` 据此判定围栏闭合，`table` 据此切出源码供复制。 */
 const MarkdownSourceContext = createContext('')
-/** 所属助手输出已中断：经 Context 传递而非 components 依赖，避免流式→中断切换时重建 `pre` 组件导致子树重挂载。 */
-const InterruptedContext = createContext(false)
 const InsideMarkdownLinkContext = createContext(false)
 const MarkdownBlockAccessoryContext = createContext<MarkdownViewProps['blockAccessory']>(undefined)
 
@@ -180,12 +178,6 @@ function resolveInlineLinkDescriptor(href: string | undefined, wsCtx: Parameters
   return safeHref === '' ? { kind: 'empty' } : { kind: 'link', safeHref }
 }
 
-/** 围栏未闭合 = 该块仍在流式生成或所属输出已中断；闭合块两者皆为 undefined，交给普通渲染路径。 */
-export function resolveCodeBlockFlow(blockSource: string, position: MarkdownNodePosition | undefined, streaming: boolean, interrupted: boolean): { streaming: boolean; interrupted: boolean } {
-  if (position === undefined || isFencedCodeBlockClosed(blockSource, position)) return { streaming: false, interrupted: false }
-  return { streaming, interrupted: interrupted && !streaming }
-}
-
 interface MarkdownCodeBlockPreProps {
   node?: unknown
   children?: ReactNode
@@ -196,12 +188,12 @@ interface MarkdownCodeBlockPreProps {
 function MarkdownCodeBlockPre({ node, children, conversationId }: MarkdownCodeBlockPreProps): ReactNode {
   const streamingTail = useContext(DeferWorkspaceMediaContext)
   const blockSource = useContext(MarkdownSourceContext)
-  const interrupted = useContext(InterruptedContext)
   const block = extractCodeBlock(node)
   if (block === null) return <pre tabIndex={0} className="msg-md-pre-fallback code-block-pre selectable">{children}</pre>
   const position = (node as { position?: MarkdownNodePosition } | null)?.position
-  const flow = resolveCodeBlockFlow(blockSource, position, streamingTail, interrupted)
-  const estimatedHeight = Math.min(420, Math.max(72, block.code.split('\n').length * 20 + 40))
+  const codeLines = block.code.split(/\r\n?|\n/).length
+  const closed = isFencedCodeBlockClosed(blockSource, position, codeLines)
+  const estimatedHeight = Math.min(420, Math.max(72, codeLines * 20 + 40))
   return (
     <LazyMount
       minHeight={estimatedHeight}
@@ -215,7 +207,7 @@ function MarkdownCodeBlockPre({ node, children, conversationId }: MarkdownCodeBl
     >
       <CodeBlockRenderer
         language={block.language} code={block.code} conversationId={conversationId} disableAutoFold={streamingTail}
-        streaming={flow.streaming} interrupted={flow.interrupted}
+        streaming={!closed && streamingTail} interrupted={!closed && !streamingTail}
       />
     </LazyMount>
   )
@@ -792,9 +784,7 @@ export const MarkdownView = memo(function MarkdownView({
   const lastSplitTextRef = useRef<string | null>(null)
   const headingCacheRef = useRef<Map<string, BlockHeadingStats> | null>(null)
   const lastSplitText = lastSplitTextRef.current
-  // 中断输出也走分块路径：只有分块渲染才能把块原文交给 `pre` 判定围栏是否闭合。
-  const isInterrupted = interrupted === true
-  const useBlocks = streaming === true || isInterrupted || (lastSplitText !== null && (text.startsWith(lastSplitText) || lastSplitText.startsWith(text)))
+  const useBlocks = streaming === true || interrupted === true || (lastSplitText !== null && (text.startsWith(lastSplitText) || lastSplitText.startsWith(text)))
 
   if (!useBlocks) {
     lastSplitTextRef.current = null
@@ -802,7 +792,6 @@ export const MarkdownView = memo(function MarkdownView({
     const frontmatter = extractMarkdownFrontmatter(text)
     const bodyText = frontmatter !== null ? frontmatter.body : text
     return (
-      <InterruptedContext.Provider value={isInterrupted}>
       <MarkdownBlockAccessoryContext.Provider value={blockAccessory}>
       <div className={rootClass}>
         {frontmatter !== null && frontmatter.fields.length > 0 ? (
@@ -820,7 +809,6 @@ export const MarkdownView = memo(function MarkdownView({
         ) : null}
       </div>
       </MarkdownBlockAccessoryContext.Provider>
-      </InterruptedContext.Provider>
     )
   }
 
@@ -849,7 +837,6 @@ export const MarkdownView = memo(function MarkdownView({
   for (const source of headingCache.keys()) if (!liveSources.has(source)) headingCache.delete(source)
 
   return (
-    <InterruptedContext.Provider value={isInterrupted}>
     <MarkdownBlockAccessoryContext.Provider value={blockAccessory}>
     <div className={rootClass}>
       {blocks.map((block, index) => (
@@ -867,6 +854,5 @@ export const MarkdownView = memo(function MarkdownView({
       ))}
     </div>
     </MarkdownBlockAccessoryContext.Provider>
-    </InterruptedContext.Provider>
   )
 })

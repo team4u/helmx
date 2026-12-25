@@ -1,0 +1,23 @@
+const label = (en: string, zh: string) => ({ en, 'zh-CN': zh })
+export const copy = {
+  preview: label('Visual card', '可视化卡片'), more: label('Card options', '卡片操作'),
+  expand: label('Enlarge', '放大预览'), source: label('View source', '查看源码'),
+  copy: label('Copy source', '复制源码'), copied: label('Source copied', '已复制源码'),
+  copyError: label('Could not copy source', '复制源码失败'), download: label('Export', '导出'),
+  downloadError: label('Could not export card', '导出卡片失败'),
+  pin: label('Pin to workbench', '固定到工作台'), open: label('Open in workbench', '在工作台打开'),
+  remove: label('Remove pin', '取消固定'), confirm: label('Remove this pinned card?', '取消固定这张卡片？'),
+  keep: label('The original message stays in this conversation.', '原消息仍保留在当前会话中。'),
+  empty: label('No pinned cards', '还没有固定的卡片'),
+  hint: label('Pin a card from its options menu in this conversation.', '在本会话的卡片菜单中选择“固定到工作台”。'),
+  full: label('Remove a pin to make space for this card.', '固定空间已满，请先取消固定其他卡片。'),
+  generating: label('Generating visual…', '正在生成卡片…'),
+  interrupted: label('Generation stopped before the fence closed.', '生成已中断，代码围栏未闭合。'),
+  failed: label('The isolated preview did not load.', '隔离预览加载失败。'),
+  size: label('Card exceeds 48 KiB.', '卡片超过 48 KiB。'),
+  complexity: label('Card exceeds the layout or drawing limits.', '卡片超出布局或绘图复杂度限制。'),
+  element: label('Blocked element', '元素不在允许范围内'), attribute: label('Blocked attribute', '属性不在允许范围内'),
+  syntax: label('Invalid or incomplete fragment', '片段格式错误或未闭合'),
+  css: label('Invalid or unsupported CSS', 'CSS 格式错误或不受支持'),
+  svg: label('Check SVG geometry and provide one root with a viewBox.', '请检查 SVG 几何属性，并为唯一根节点提供 viewBox。'),
+}

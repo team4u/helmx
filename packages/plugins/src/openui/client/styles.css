@@ -1,0 +1,36 @@
+/* builtin:openui plugin styles (compiled into __helmxClientCss; flat CSS). */
+.jr-markdown { user-select: text; cursor: var(--cursor-text, text); }
+
+.jr-metric-card { background: var(--bg-subtle); border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 10px 12px; min-width: 0; }
+.jr-metric-label { font-size: 11px; color: var(--fg-muted); }
+.jr-metric-value { font-size: 18px; font-weight: 600; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.jr-metric-tone-ok { color: var(--ok); }
+.jr-metric-tone-warn { color: var(--warn); }
+.jr-metric-tone-err { color: var(--err); }
+.jr-metric-tone-accent { color: var(--accent); }
+
+.jr-bar-list { gap: 6px; }
+.jr-bar-label { width: 120px; font-size: 12px; color: var(--fg-secondary); }
+.jr-bar-track { height: 8px; border-radius: 999px; background: var(--bg-muted); overflow: hidden; }
+.jr-bar-fill { height: 100%; border-radius: 999px; background: var(--accent); }
+.jr-bar-value { font-size: 11.5px; color: var(--fg-muted); min-width: 40px; text-align: right; }
+
+.jr-secret-tag { color: var(--warn); }
+.jr-unit-tag { color: var(--fg-muted); font-size: 11px; margin-left: 4px; }
+.jr-tabs-panel { padding: 12px 4px; }
+.jr-tabs-panel[hidden] { display: none; }
+.jr-schema-form-actions { justify-content: flex-end; }
+.jr-card-wrap { margin: 8px 0; width: 100%; container-type: inline-size; }
+.jr-card-wrap--embedded { margin: 0; }
+.jr-embedded-fallback-pre { border-radius: var(--radius-xs); }
+.jr-card-wrap > .helmx-card { margin: 0; width: 100%; box-sizing: border-box; }
+
+/* Inline action feedback: error text + retry, compact and non-blocking. */
+.jr-inline-error { align-items: flex-start; gap: 4px; margin-top: 4px; font-size: 11.5px; color: var(--err); }
+.jr-inline-error-icon { margin-top: 3px; }
+.jr-inline-error-text { margin: 0; flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.jr-control-diagnostic { margin-top: 4px; }
+
+@container (max-width: 480px) {
+  .jr-bar-label { width: 84px; }
+}
