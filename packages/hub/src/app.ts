@@ -1,6 +1,6 @@
 /**
  * Hub composition root (`createHelmx`): assembles `KernelRuntime` with platform services,
- * EnvFabric, CLI bin installer, plugin build/management providers, 22 built-in plugins, and
+ * EnvFabric, CLI bin installer, plugin build/management providers, 23 built-in plugins, and
  * the Hub-side `NodeAutoUpgradeCoordinator`.
  */
 import { hubVersion, KernelRuntime, type CliBinDirectoryPort, type EnvFabricFactory } from '@helmx/kernel'
@@ -13,6 +13,7 @@ import { createWorkflowPlugin } from '@helmx/plugins/workflow'
 import { createWorktreePlugin } from '@helmx/plugins/worktree'
 import { createChangesPlugin } from '@helmx/plugins/changes'
 import { createSwarmPlugin } from '@helmx/plugins/swarm'
+import { createProjectsPlugin } from '@helmx/plugins/projects'
 import { createMemoryPlugin } from '@helmx/plugins/memory'
 import { createJsonRenderPlugin } from '@helmx/plugins/json-render'
 import { createMermaidPlugin } from '@helmx/plugins/mermaid'
@@ -39,7 +40,7 @@ import {
 
 const BUILTIN_PLUGIN_FACTORIES = [
   createMentionsPlugin, createWorkflowPlugin, createWorktreePlugin, createChangesPlugin,
-  createSwarmPlugin, createMemoryPlugin, createJsonRenderPlugin, createMermaidPlugin,
+  createSwarmPlugin, createProjectsPlugin, createMemoryPlugin, createJsonRenderPlugin, createMermaidPlugin,
   createTriggersPlugin, createMagpiePlugin, createTokenSpeedPlugin, createContextReceiptPlugin,
   createTiersPlugin, createTitlePlugin, createPlanPlugin, createStepsPlugin,
   createPortForwardPlugin, createNotesPlugin, createSkillKitsPlugin, createBtwPlugin,

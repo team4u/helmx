@@ -52,19 +52,19 @@ export function registerDispatchActions(ctx: HelmxPluginContext, handlers: {
 }) {
   ctx.provide<DispatchToolsCapability>(DISPATCH_TOOLS_CAPABILITY_ID, { toolNames: ['projects_dispatch'] })
   ctx.action<DispatchInput, DispatchIdentity>({
-    id: 'dispatch', description: 'Delegate long-running project work to a peer. Set targetConversationId to continue an existing project conversation, or omit it to create a peer with optional title, profileId and workspaceId. Reuse requestId on retries. Returns immediately after admission. Do not poll.',
+    id: 'dispatch', exposeToPrompt: false, description: 'Delegate long-running project work to a peer. Set targetConversationId to continue an existing project conversation, or omit it to create a peer with optional title, profileId and workspaceId. Reuse requestId on retries. Returns immediately after admission. Do not poll.',
     inputSchema: dispatchInput, outputSchema: dispatchOutput, exposeAsTool: { name: 'projects_dispatch' }, scope: { topLevelOnly: true },
     promptGuidelines: [DIRECT_WORK_GUIDELINE], handler: handlers.dispatch,
     presentationMetaSchema: s.object({ ...identity, renderer: s.literal('projects:dispatch') }), projectPresentationMeta: (_, out) => dispatchMeta(out),
   })
   ctx.action<ReportInput, ReportOutput>({
-    id: 'report', description: 'Report only on a project dispatch assigned to this conversation. Use blocked for a concrete obstacle and result for completed work. Reuse requestId on retries. A report is not a new assignment.',
+    id: 'report', exposeToPrompt: false, description: 'Report only on a project dispatch assigned to this conversation. Use blocked for a concrete obstacle and result for completed work. Reuse requestId on retries. A report is not a new assignment.',
     inputSchema: reportInput, outputSchema: reportOutput, exposeAsTool: { name: 'projects_report' }, scope: { topLevelOnly: true },
-    presentationMetaSchema: s.object({ ...identity, renderer: s.literal('projects:report'), reportId: id, kind, entryId, recipientConversationId: s.optional(cid) }),
-    projectPresentationMeta: (_, out) => reportMeta(out), handler: handlers.report,
+    presentationMetaSchema: s.object({ ...identity, renderer: s.literal('projects:report'), delivery: reportFields.delivery, reportId: id, kind, entryId, recipientConversationId: s.optional(cid) }),
+    projectPresentationMeta: (_, out) => ({ ...reportMeta(out), delivery: out.delivery }), handler: handlers.report,
   })
   ctx.action<Infer<typeof listInput>, DispatchList>({
-    id: 'dispatches', description: 'List project dispatches and their reports, newest dispatch first, including undelivered reports.',
+    id: 'dispatches', exposeToPrompt: false, description: 'List project dispatches and their reports, newest dispatch first, including undelivered reports.',
     inputSchema: listInput, outputSchema: listOutput, idempotent: true, readOnly: true, handler: handlers.list,
   })
 }

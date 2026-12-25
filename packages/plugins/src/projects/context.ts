@@ -126,8 +126,10 @@ export function registerProjectContext(ctx: HelmxPluginContext, store: Pick<Proj
   }
   ctx.hook.onBeforeTurn((turn) => {
     const text = render(turn.conversation, turn.tools.some((tool) => tool.name === 'run_action'))
-    if (!text) return { action: 'continue' }
-    return { action: 'transform', value: { ...turn, sections: [...turn.sections, { id: 'projects.context', text }] } }
+    const tools = turn.tools.filter(t => (t.name !== 'projects_dispatch' && t.name !== 'projects_report') || !!text)
+    if (!text && tools.length === turn.tools.length) return { action: 'continue' }
+    const sections = text ? [...turn.sections, { id: 'projects.context', text }] : turn.sections
+    return { action: 'transform', value: { ...turn, tools, sections } }
   })
   ctx.provide<ExternalAgentContextCapability>(HELMX_EXTERNAL_AGENT_CONTEXT_CAPABILITY_ID, {
     buildContext(input) {

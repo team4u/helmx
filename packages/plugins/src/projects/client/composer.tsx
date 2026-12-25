@@ -1,14 +1,21 @@
 import { useEffect, useState } from 'react'
-import type { ComposerToolbarSlotProps } from '@helmx/protocol/browser'
+import type { ComposerMenuSlotProps, ComposerToolbarSlotProps } from '@helmx/protocol/browser'
 import { formatErrorMessage, useConversations, usePluginAction, usePluginContext, usePluginDocState, usePluginLocale, usePluginSessionDoc } from '@helmx/plugin-client'
-import { ConfirmDialog, Dialog, DialogTitle, DialogTrigger, ErrorText, HelmxIcon, MobileSheet, Popover, PopoverContent, PopoverHeader, PopoverItem, PopoverTrigger, SearchBox, Stack } from '@helmx/ui'
+import { ConfirmDialog, Dialog, DialogTitle, DialogTrigger, DropdownMenuItem, ErrorText, HelmxIcon, MobileSheet, Popover, PopoverContent, PopoverHeader, PopoverItem, PopoverTrigger, SearchBox, Stack } from '@helmx/ui'
+import { projectsTarget, projectTarget as projectUrl, useText } from './project-model.ts'
 import type { Project, ProjectDirectory, ProjectMembership } from '../contracts.js'
 import './composer.css'
 
 type Group = ProjectDirectory['groups'][number]
-type ToolbarProps = ComposerToolbarSlotProps & {
-  draftScope?: { pluginId: string; id: string }
-  setDraftScope?: (scope: { pluginId: string; id: string } | undefined, environment?: { nodeId?: string; cwd?: string }) => void
+export function ProjectMenuItem({ conversation, draftScope, onCloseMenu, disabled }: ComposerMenuSlotProps) {
+  const ctx = usePluginContext()
+  const t = useText()
+  const { data } = usePluginDocState<ProjectDirectory>('directory')
+  if (!data || conversation?.parentConversationId !== undefined || draftScope || data.groups.some(g => !g.archived)) return null
+  return <DropdownMenuItem icon="folder" disabled={disabled} onSelect={() => {
+    onCloseMenu?.()
+    ctx.openScreen(`${projectsTarget}?dialog=create`)
+  }}>{t('New project', '新建项目')}</DropdownMenuItem>
 }
 
 function RecentProjectConversations({ directory, group, open }: { directory: ProjectDirectory; group: Group; open: (id: number) => void }) {
@@ -39,7 +46,7 @@ function DraftDirectories({ group, choose }: { group: Group; choose: (nodeId?: s
   </>
 }
 
-export function ProjectComposer(props: ToolbarProps) {
+export function ProjectComposer(props: ComposerToolbarSlotProps) {
   const { conversation, draftScope, setDraftScope, disabled } = props
   const ctx = usePluginContext(), zh = usePluginLocale() === 'zh-CN'
   const { data, error } = usePluginDocState<ProjectDirectory>('directory')
@@ -68,8 +75,7 @@ export function ProjectComposer(props: ToolbarProps) {
   }
   const go = (target: string) => { change(false); ctx.openScreen(target) }
   const openConversation = (id: number) => go(`conversation:${id}`)
-  const base = `screen:${ctx.pluginId}/projects`
-  const projectTarget = `${base}?projectId=${encodeURIComponent(scopeId ?? '')}`
+  const projectTarget = projectUrl(scopeId ?? '')
   const action = (id: string, args: Record<string, unknown>) => {
     void act.run(id, args, { onSuccess: () => { change(false); setMoving(undefined) } })
   }
@@ -96,7 +102,7 @@ export function ProjectComposer(props: ToolbarProps) {
       {data && data.groups.length > 5 ? <SearchBox size="sm" ariaLabel={title} placeholder={zh ? '搜索项目' : 'Search projects'} value={query} onChange={setQuery}/> : null}
       {data?.groups.filter(pick).map((item) => <PopoverItem key={item.id} icon="folder" onClick={() => choose(item)} disabled={act.pending}>{item.label}</PopoverItem>)}
       {scopeId && !conversation ? <PopoverItem icon="x" onClick={() => choose()}>{zh ? '不关联项目' : 'No project'}</PopoverItem> : null}
-      <PopoverItem icon="plus" onClick={() => go(`${base}?dialog=create`)}>{zh ? '新建项目' : 'New project'}</PopoverItem>
+      <PopoverItem icon="plus" onClick={() => go(`${projectsTarget}?dialog=create`)}>{zh ? '新建项目' : 'New project'}</PopoverItem>
     </> : <>
       {conversation && !group.archived ? <PopoverItem icon="plus" onClick={() => {
         change(false)

@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { HelmxError, errorMessageOf, type HelmxAgentReportOptions, type HelmxPluginContext, type PluginActionContext, type TurnSettledPayload } from '@helmx/protocol'
+import { HelmxError, errorMessageOf, type HelmxPluginContext, type PluginActionContext, type TurnSettledPayload } from '@helmx/protocol'
 import { getConversationOrUndefined, reportPluginError, resolveTargetConversationId } from '../shared-helpers.js'
 import { PROJECT_DIRECTORY_DOC, type ProjectReport } from './contracts.js'
 import { dispatchMeta, registerDispatchActions, reportMeta, type DispatchInput, type ReportInput } from './dispatch-actions.js'
@@ -89,7 +89,7 @@ export function createProjectCoordination(ctx: HelmxPluginContext, store: Projec
         requestId: submissionKey(task), meta: dispatchMeta(task), whenBusy,
         whenPendingAsk: 'reject' as const, expectedStateSeq: current.stateChangeSeq,
       }
-      await host.deliverAgentReport(target.id, `[Project dispatch from #${source.id}]\n${task.text}\n\nDispatch ID ${dispatchId}. ${guidance}`, opts as HelmxAgentReportOptions)
+      await host.deliverAgentReport(target.id, `[Project dispatch from #${source.id}]\n${task.text}\n\nDispatch ID ${dispatchId}. ${guidance}`, opts)
       if (!await confirm(task)) throw new HelmxError('dispatch_not_admitted', `No submission recorded for dispatch ${dispatchId}`, 409)
     } catch (error) {
       if (task.state === 'sending' && await confirm(task)) return identity(task)

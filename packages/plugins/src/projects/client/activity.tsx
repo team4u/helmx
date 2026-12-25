@@ -53,7 +53,7 @@ export function AttachConversation({ project, directory, close, saved }: {
   const [limit, setLimit] = useState(50)
   const [move, setMove] = useState<{ conversation: ConversationSummary; from: string }>()
   const action = usePluginAction({ onSuccess: saved })
-  const rows = conversations.filter(c => directory?.byConversation[c.id] !== project.id
+  const rows = conversations.filter(c => c.parentConversationId === undefined && directory?.byConversation[c.id] !== project.id
     && `#${c.id} ${c.title} ${c.profileId} ${c.cwd}`.toLowerCase().includes(query.trim().toLowerCase()))
     .sort((a, b) => b.updatedAt - a.updatedAt)
   const group = (id: string) => directory?.groups.find(g => g.id === id)?.label ?? id
@@ -74,7 +74,7 @@ export function AttachConversation({ project, directory, close, saved }: {
       {rows.length > limit && <Button size="sm" onClick={() => setLimit(limit + 50)}>{t('Show more', '显示更多')}</Button>}
     </Stack>
     {move && <ConfirmDialog open onOpenChange={open => { if (!open) setMove(undefined) }} title={t('Move conversation', '移动会话')}
-      description={t(`Move #${move.conversation.id} from “${group(move.from)}” to “${project.name}”?`, `将 #${move.conversation.id} 从「${group(move.from)}」移至「${project.name}」？`)}
+      description={t(`Move #${move.conversation.id} from “${group(move.from)}” to “${project.name}”? All its messages will be searchable there.`, `将 #${move.conversation.id} 从「${group(move.from)}」移至「${project.name}」？新项目将能检索这段会话的全部历史。`)}
       confirmText={t('Move', '移动')} cancelText={t('Cancel', '取消')} onConfirm={() => { attach(move.conversation.id, move.from); setMove(undefined) }} />}
   </ModalDialog>
 }

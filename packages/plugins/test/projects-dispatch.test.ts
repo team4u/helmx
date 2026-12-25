@@ -386,6 +386,6 @@ test('derived tools project only timeline metadata and do not leak text or re-di
   assert.deepEqual(dispatch.projectPresentationMeta?.(input, output), f.sent[0]?.opts.meta)
   const reply = { dispatchId: output.dispatchId, kind: 'result', summary: 'private result' }
   const receipt = await h.host.executeTool(report.name, reply, { conversationId: 2, callId: 'b' })
-  assert.deepEqual(report.projectPresentationMeta?.(reply, receipt), f.sent[1]?.opts.meta)
+  assert.deepEqual(report.projectPresentationMeta?.(reply, receipt), { ...f.sent[1]?.opts.meta, delivery: 'delivered' })
   assert.equal(f.sent.length, 2)
 })

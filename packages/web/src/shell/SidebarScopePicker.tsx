@@ -64,7 +64,7 @@ function ScopeOptions({ directories, scope, onSelect, onManage }: ScopePickerPro
           onKeyDown={(e) => { if (!isImeComposingEvent(e) && ['Enter', 'ArrowDown', 'ArrowUp'].includes(e.key)) nav.onKeyDown(e) }}
         />
       </div>
-      <div className="sidebar-scope-options" id={listId} ref={listRef} role="listbox" aria-label={t('shell.scope.all')} onKeyDown={nav.onKeyDown}>
+      <div className="sidebar-scope-options" id={listId} ref={listRef} role="listbox" tabIndex={-1} aria-label={t('shell.scope.all')} onKeyDown={nav.onKeyDown}>
         {!filtered.length && <EmptyState compact title={t('shell.scope.noMatches')} />}
         {filtered.map(({ key, label, icon, attention, detail }, index) => (
           <PopoverItem

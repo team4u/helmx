@@ -104,17 +104,18 @@ function ResourceEditor({ project, item, close, saved, notesEnabled }: {
 
 function FileReader({ projectId, file, close }: { projectId: string; file: FileResource; close: () => void }) {
   const t = useText()
-  const [offset, setOffset] = useState(1)
+  const [pages, setPages] = useState([1])
+  const offset = pages.at(-1)!
   const limit = 200
-  const query = useQuery<{ content: string; totalLines: number; truncated: boolean }>('read_resource', { projectId, resourceId: file.id, offset, limit })
+  const query = useQuery<{ content: string; totalLines: number; truncated: boolean; nextOffset?: number }>('read_resource', { projectId, resourceId: file.id, offset, limit })
   const { data } = query
   return <ModalDialog open fullscreenOnMobile size="lg" dockable closeWatcher={false} title={file.name} onClose={close}
     meta={<span className="mono">{file.nodeId} · {file.path}</span>}
     footer={<>
-      {data && <span className="tabular-nums">{data.totalLines ? `${offset}–${Math.min(data.totalLines, offset + limit - 1)} / ` : ''}{data.totalLines}</span>}
+      {data && <span className="tabular-nums">{data.totalLines ? `${offset}–${(data.nextOffset ?? data.totalLines + 1) - 1} / ` : ''}{data.totalLines}</span>}
       <div className="flex-1" />
-      <IconButton size="sm" label={t('Previous page', '上一页')} disabled={offset === 1} icon="chevron-left" onClick={() => setOffset(offset - limit)} />
-      <IconButton size="sm" label={t('Next page', '下一页')} disabled={!data || offset + limit > data.totalLines} icon="chevron-right" onClick={() => setOffset(offset + limit)} />
+      <IconButton size="sm" label={t('Previous page', '上一页')} disabled={offset === 1} icon="chevron-left" onClick={() => setPages(pages.slice(0, -1))} />
+      <IconButton size="sm" label={t('Next page', '下一页')} disabled={!data?.nextOffset} icon="chevron-right" onClick={() => { if (data?.nextOffset) setPages([...pages, data.nextOffset]) }} />
     </>}>
     <QueryState query={query} />
     {data && <><pre className="mono" style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{data.content}</pre>

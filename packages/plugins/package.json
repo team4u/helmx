@@ -18,6 +18,10 @@
       "types": "./dist/mentions.d.ts",
       "import": "./dist/mentions.js"
     },
+    "./projects": {
+      "types": "./dist/projects.d.ts",
+      "import": "./dist/projects.js"
+    },
     "./memory": {
       "types": "./dist/memory.d.ts",
       "import": "./dist/memory.js"

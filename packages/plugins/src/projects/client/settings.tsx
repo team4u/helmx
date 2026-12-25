@@ -74,8 +74,8 @@ export function ProjectSettings({ project, close, saved, deleted }: {
     </Stack>
     <ConfirmDialog open={!!confirm} danger={deleting} onOpenChange={open => { if (!open) setConfirm(undefined) }}
       title={deleting ? remove : archive} confirmText={deleting ? remove : archive} cancelText={t('Cancel', '取消')}
-      description={deleting ? t(`Delete “${project.name}” and its project data permanently? Conversations and source files will remain.`, `永久删除「${project.name}」及项目数据？会话和源文件会保留。`)
-        : t(`Archive “${project.name}”? You can restore it from Archived.`, `归档「${project.name}」？稍后可从已归档列表恢复。`)}
+      description={deleting ? t(`Delete “${project.name}” including its project memory and reports? Conversations and source files will remain.`, `永久删除「${project.name}」及其项目记忆和回报记录？会话和源文件会保留。`)
+        : t(`Archive “${project.name}”? Running work will continue. You can restore it from Archived.`, `归档「${project.name}」？正在执行的工作会继续，稍后可从已归档列表恢复。`)}
       onConfirm={() => { if (confirm) void action.run(confirm, { projectId: project.id }); setConfirm(undefined) }} />
   </ModalDialog>
 }

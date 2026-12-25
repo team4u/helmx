@@ -79,7 +79,7 @@ function setup(locale: 'en' | 'zh-CN' = 'en') {
         case 'activity': return { items: state.items, total: state.items.length, unavailable: state.unavailable }
         case 'search': return { hits: [{ title: 'Indexed result', snippet: 'matching words', conversationId: 2, entryId: 33 }], hasMore: false }
         case 'complete_notes': return { items: [{ reference: note }] }
-        case 'read_resource': return { content: `Page from ${args.offset}`, totalLines: 242, truncated: args.offset === 1 }
+        case 'read_resource': return { content: `Page from ${args.offset}`, totalLines: 242, truncated: args.offset === 1, nextOffset: args.offset === 1 ? 77 : undefined }
         case 'archive': case 'restore': case 'delete': case 'update': case 'set_main': case 'track': case 'detach': return {}
         default: throw new Error(`Unexpected action ${action}`)
       }
@@ -279,8 +279,10 @@ test('resource links use the right node, preserve note targets, expose memory, a
     assert.deepEqual(h.last('read_resource'), { ...detail, resourceId: 'guide', offset: 1, limit: 200 })
     assert.match(dialog().textContent!, /Page from 1/)
     await actClick(labeled('Next page'))
-    assert.match(dialog().textContent!, /Page from 201/)
+    assert.match(dialog().textContent!, /Page from 77/)
     assert.ok(labeled('Next page').disabled)
+    await actClick(labeled('Previous page'))
+    assert.match(dialog().textContent!, /Page from 1/)
   }, resources)
 })
 

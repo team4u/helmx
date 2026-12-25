@@ -1,12 +1,17 @@
 import assert from 'node:assert/strict'
+import { join } from 'node:path'
 import { test } from 'vitest'
 import { fauxAssistantMessage } from '@earendil-works/pi-ai/providers/faux'
 import type { PluginDefinition } from '@helmx/protocol'
 import {
   PROJECTS_PLUGIN_ID as pluginId, PROJECT_MEMBERSHIP_DOC, PROJECT_DIRECTORY_DOC, type ProjectDirectory, type Project,
 } from '../src/projects/contracts.js'
+import { createWorktreePlugin } from '../src/worktree.js'
+import type { DispatchIdentity, ReportOutput } from '../src/projects/dispatch-actions.js'
+import { createMemoryPlugin } from '../src/memory.js'
+import { createProjectsPlugin } from '../src/projects.js'
 import { createProjectStore } from '../src/projects/store.js'
-import { assertRejectsCode, openMinimalRuntime, useTempDir, waitFor } from './helpers/plugin-test-env.js'
+import { assertRejectsCode, createGitTemplate, openMinimalRuntime, useTempDir, waitFor } from './helpers/plugin-test-env.js'
 
 test('real first input, durable project and membership, disabled cascade and reactivation repair', async t => {
   const dataDir = await useTempDir(t, 'helmx-project-store-')
@@ -56,4 +61,102 @@ test('real first input, durable project and membership, disabled cascade and rea
   await kernel.conversations.deleteConversation(next.id)
   await waitFor(() => removed.includes(next.id))
   assert.deepEqual(directory().byConversation, {})
+})
+
+test('同角色同目录的两个项目首轮注入各自记忆，Dream、原文检索、主会话删除与停用对账互不串用', async t => {
+  const { kernel, faux } = await openMinimalRuntime([createProjectsPlugin(), createMemoryPlugin()], { t })
+  const { plugins, conversations } = kernel
+  const memory = <T>(action: string, args: object) => plugins.invokeAction('builtin:memory', action, args) as Promise<T>
+  const projects = <T>(action: string, args: object) => plugins.invokeAction(pluginId, action, args) as Promise<T>
+  const a = await projects<Project>('create', { name: 'Alpha', instructions: 'Instructions-A' })
+  const b = await projects<Project>('create', { name: 'Beta', instructions: 'Instructions-B' })
+  const scope = { projectId: a.id }
+  const profile = { profileId: 'assistant' }
+  await memory('set', { ...profile, text: 'profile-knowledge' })
+  await memory('set', { ...scope, text: 'alpha-knowledge' })
+  await memory('set', { projectId: b.id, text: 'beta-knowledge' })
+  const talk = async (project: Project, text: string) => {
+    const { id } = await conversations.createConversation({ ...profile, title: project.name })
+    let prompt = ''
+    faux.setResponses([ctx => { prompt = JSON.stringify(ctx); return fauxAssistantMessage('Received.') }])
+    await conversations.submitInput(id, text, { origin: 'human', meta: { [pluginId]: { scopeId: project.id } } })
+    await conversations.waitForIdle(id)
+    assert.match(prompt, /profile-knowledge/)
+    assert.ok(prompt.includes(project.instructions!))
+    assert.ok(prompt.includes(`${project.name.toLowerCase()}-knowledge`))
+    return { id, prompt }
+  }
+  const first = await talk(a, '本项目长期使用独立发布流程，保留历史标识 trace-stone。')
+  const second = await talk(b, '这个产品需要单独管理多语言文档，保留历史标识 trace-stone。')
+  assert.doesNotMatch(first.prompt, /beta-knowledge|Instructions-B/)
+  assert.doesNotMatch(second.prompt, /alpha-knowledge|Instructions-A/)
+  const counts = () => memory<{ projects: { candidateCount: number }[] }>('dream_status', scope)
+  await waitFor(async () => (await counts()).projects[0]?.candidateCount === 1)
+  const profileStatus = await memory<{ profiles: { candidateCount: number }[] }>('dream_status', profile)
+  assert.equal(profileStatus.profiles[0]?.candidateCount, 0)
+  const query = async () => (await projects<{ hits: { conversationId: number }[] }>('search', { ...scope, q: 'trace-stone' })).hits
+  await waitFor(async () => (await query()).length > 0)
+  assert.ok((await query()).every(hit => hit.conversationId === first.id))
+  faux.setResponses([fauxAssistantMessage('{"memory":"alpha-knowledge consolidated"}')])
+  assert.ok((await memory<{ applied: boolean }>('dream', scope)).applied)
+  assert.equal((await memory<{ content: string }>('get', scope)).content, 'alpha-knowledge consolidated')
+  const other = await conversations.createConversation(profile)
+  await projects('attach', { ...scope, conversationId: other.id })
+  await projects('set_main', { ...scope, conversationId: first.id })
+  await conversations.deleteConversation(first.id)
+  await waitFor(async () => !(await projects<Project>('get', scope)).mainConversationId)
+  assert.equal((await projects<Project>('set_main', { ...scope, conversationId: other.id })).mainConversationId, other.id)
+  await plugins.disable('builtin:memory')
+  await projects('delete', scope)
+  await plugins.enable('builtin:memory')
+  assert.equal((await projects<{ project: Project | null }>('current', { conversationId: other.id })).project, null)
+  await assertRejectsCode(() => memory('get', scope), 'project_not_found')
+  assert.equal((await memory<{ content: string }>('get', { projectId: b.id })).content, 'beta-knowledge')
+  assert.equal((await memory<{ content: string }>('get', profile)).content, 'profile-knowledge')
+})
+
+test('真实 Worktree 委托创建独立顶层会话，旧主会话删除后保留成果并向新主会话只投递一次', async t => {
+  const root = await useTempDir(t, 'helmx-project-peer-')
+  const repo = join(root, 'repo')
+  const git = createGitTemplate()
+  t.onTestFinished(() => git.cleanup())
+  git.cloneTo(repo)
+  const { kernel, faux } = await openMinimalRuntime([createWorktreePlugin(), createProjectsPlugin()], { t, cwd: repo })
+  const { plugins, conversations } = kernel
+  const act = <T>(name: string, args: object, conversationId?: number) => plugins.invokeAction(pluginId, name, args, { conversationId }) as Promise<T>
+  const { id: projectId } = await act<Project>('create', { name: 'Work', resources: [{ id: 'repo', kind: 'workspace', name: 'Source', nodeId: 'local', cwd: repo }] })
+  const source = await conversations.createConversation({ title: 'First main' })
+  const next = await conversations.createConversation({ title: 'New main' })
+  for (const { id } of [source, next]) await act('attach', { projectId, conversationId: id })
+  await act('set_main', { projectId, conversationId: source.id })
+  faux.setResponses([fauxAssistantMessage('Started')])
+  const input = { projectId, workspaceId: 'repo', text: 'Check the release.', isolation: 'worktree', requestId: 'dispatch-test' }
+  const delegated = await act<DispatchIdentity>('dispatch', input, source.id)
+  const { dispatchId, targetConversationId: peerId } = delegated
+  await conversations.waitForIdle(peerId)
+  assert.deepEqual(await act('dispatch', input, source.id), delegated)
+  const peer = conversations.getConversation(peerId)
+  assert.ok(delegated.worktreeId && peer.cwd !== repo && peer.status !== 'error')
+  assert.equal(peer.parentConversationId, undefined)
+  assert.equal(peer.ownedBy, 'human')
+  assert.equal((await act<{ membership: { tracking: string } }>('current', { conversationId: peerId })).membership.tracking, 'open')
+  await conversations.deleteConversation(source.id)
+  await waitFor(async () => !(await act<Project>('get', { projectId })).mainConversationId)
+  const report = { dispatchId, kind: 'result', summary: 'Verified release', requestId: 'report-test' }
+  assert.equal((await act<ReportOutput>('report', report, peerId)).delivery, 'pending')
+  faux.setResponses([fauxAssistantMessage('Read')])
+  await act('set_main', { projectId, conversationId: next.id })
+  await waitFor(async () => (await conversations.getConversationDetail(next.id)).entries.some(e => e.kind === 'helmx.input'))
+  await conversations.waitForIdle(next.id)
+  const receipt = await act<ReportOutput>('report', report, peerId)
+  assert.equal(receipt.delivery, 'delivered')
+  assert.equal(receipt.recipientConversationId, next.id)
+  const [entry, ...duplicates] = (await conversations.getConversationDetail(next.id)).entries.filter(e => e.kind === 'helmx.input')
+  assert.equal(duplicates.length, 0)
+  const data = entry!.data as { origin: string; meta: { renderer: string }; text: string }
+  assert.equal(data.origin, 'agent')
+  assert.equal(data.meta.renderer, 'projects:report')
+  assert.match(data.text, /Verified release/)
+  assert.equal((await act<{ membership: { tracking: string } }>('current', { conversationId: peerId })).membership.tracking, 'resolved')
+  await plugins.invokeAction('builtin:worktree', 'worktree_detach_current', { cleanup: true, deleteBranch: true }, { conversationId: peerId })
 })

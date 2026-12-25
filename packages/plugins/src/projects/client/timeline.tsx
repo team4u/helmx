@@ -33,8 +33,13 @@ export function ProjectMessage({ entry, conversationId }: TimelineRendererProps)
 
 export function ProjectDispatchRow(props: ToolViewProps) {
   const failed = props.isError || props.status === 'error'
-  const { zh, title, ...link } = useConversationLink(failed ? undefined : props.presentationMeta?.targetConversationId)
-  const label = failed ? (zh ? '转交失败' : 'Dispatch failed') : props.status === 'running' ? (zh ? '正在转交' : 'Dispatching') : (zh ? '已转交' : 'Sent to')
+  const report = props.toolName === 'projects_report'
+  const meta = props.presentationMeta
+  const { zh, title, ...link } = useConversationLink(failed ? undefined : report ? meta?.recipientConversationId : meta?.targetConversationId)
+  const label = report
+    ? failed ? (zh ? '回报失败' : 'Report failed') : props.status === 'running' ? (zh ? '正在回报' : 'Reporting')
+      : meta?.delivery === 'delivered' ? (zh ? '已回报' : 'Reported to') : meta?.delivery === 'pending' ? (zh ? '回报待投递' : 'Delivery pending') : (zh ? '回报已保存' : 'Report saved')
+    : failed ? (zh ? '转交失败' : 'Dispatch failed') : props.status === 'running' ? (zh ? '正在转交' : 'Dispatching') : (zh ? '已转交' : 'Sent to')
   return <TimelineRow {...link} title={`${label} ${title}`.trim()} icon={failed ? 'x' : 'arrow-right'} error={failed} errorLabel={failed ? label : undefined}
     detail={props.detail} stacked spinning={props.status === 'running'}/>
 }
