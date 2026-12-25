@@ -39,6 +39,18 @@
 
 一次性的执行任务可使用[子代理和工作流](workflow.md)。多人持续协商可以使用 [Swarm](swarm.md)。
 
+## 最近回报
+
+项目首页的「最近回报」最多显示三条最终结果。点「查看全部」或工作台项目总览中的「最近回报」计数按钮，可按每页十条翻阅。没有结果时隐藏入口。同一个会话完成多次委托时，每次委托各占一条。阻塞、结束委托和普通回合结束都不会计入。
+
+点一条回报可读完整结果和委托内容。「回报待投递」表示仍在等待投递，详情会显示已记录的原因。「回报已保存」表示仅留存记录。「已送达」显示实际收件会话编号。可以打开目标会话，回报附有经核验的 `entryId` 时还可查看原文。仅当委托明确关联的受管工作树仍有效且改动检视可用时，详情才提供「查看改动」。该入口展示关联工作树的当前改动，无法还原回报时的快照。
+
+`builtin:collaboration.dispatches` 默认按委托创建时间倒序返回完整回报历史。传入 `orderBy: "resultAt"` 后，`reports` 只含该委托的最终 `result`，按这条回报的 `createdAt` 降序排列，同一时间按 `dispatchId` 升序排列。未送达的结果也保留。`scope`、`dispatchId`、`sourceConversationId` 和 `targetConversationId` 同时生效。查询会先核验目标会话仍存在且属于委托原有范围，再计算 `total` 并应用 `offset` 和 `limit`。移到其他项目后，原项目和新项目都不会展示这条历史结果。跨项目委托没有共享范围，仅能在项目结果页之外查询。
+
+`limit: 0` 只查总数。在 `resultAt` 模式下，`preview: true` 将委托内容和回报摘要缩短为最多 100 和 180 个字符。打开详情时用 `dispatchId` 查询全文。连续翻页时，将本页最后一条回报的 `createdAt` 和 `dispatchId` 作为 `afterResult` 传入，省略 `offset`。此时 `total` 表示该位置之后仍符合条件的记录数。这样即使首页有新增回报，也不会挤掉下一页的旧记录。
+
+Projects 在首页和工作台复用 `builtin:collaboration/results` 插槽，传入 `scope`、`directoryDoc`、`compact` 和导航回调 `jump(target)`。首页通过 `route` 将回报弹窗交给项目页面的 `dialog` 参数管理。插槽订阅项目目录和协作 `revision`，切换项目时清除选中项和页码。
+
 ## CLI 示例
 
 ```bash
@@ -50,6 +62,7 @@ helmx collaboration activity --conversation-ids '[12,18]' --json
 helmx collaboration artifacts --conversation-ids '[12,18]' --q '设计' --limit 10 --json
 helmx collaboration dispatch --source-conversation-id 12 --target-conversation-id 18 --text '核对设计与实现，回报差异' --request-id review-1 --json
 helmx collaboration dispatches --source-conversation-id 12 --json
+helmx collaboration dispatches --input '{"scope":{"pluginId":"builtin:projects","id":"release"},"orderBy":"resultAt","limit":3}' --json
 helmx collaboration report --conversation-id 18 --dispatch-id "$DISPATCH_ID" --kind result --summary '已核对，差异见原文' --request-id result-1 --json
 helmx collaboration close_dispatch --dispatch-id "$PENDING_ID" --json
 ```

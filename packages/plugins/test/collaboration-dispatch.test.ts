@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { test, type TestContext } from 'vitest'
+import { test, vi, type TestContext } from 'vitest'
 import {
   HelmxError, s, type ConversationSubmissionInfo, type ConversationSummary, type HelmxAgentReportOptions,
   type PluginDefinition, type ScopedNodeFs,
@@ -31,7 +31,7 @@ function fixture(t: TestContext) {
   const queue = createSerialQueue()
   let locked = false
   const store: ScopeProvider = {
-    directoryDoc: 'directory',
+    directoryDoc: 'directory', rootScopeId: id => members.get(id)?.id,
     get: id => id === scope.id ? group : undefined,
     resolve: id => members.get(id),
     async attach(pid, id) { assert.ok(locked); assert.equal(pid, scope.id); members.set(id, group) },
@@ -61,6 +61,7 @@ function fixture(t: TestContext) {
     },
   }
   async function boot(withScope = true) {
+    let revision = 0
     let coordination!: Coordination
     let ledger!: ReturnType<typeof createLedger>
     const h = await openPluginHostHarness(t, {
@@ -105,7 +106,7 @@ function fixture(t: TestContext) {
           } }, {
             get: id => tracking.get(id), refresh() {},
             async set(id, value) { if (value) tracking.set(id, value); else tracking.delete(id) },
-          }, ledger, () => {})
+          }, ledger, () => { revision++ })
         },
       }],
     })
@@ -114,7 +115,7 @@ function fixture(t: TestContext) {
     await h.host.reconcile()
     const invoke = (action: string, input: unknown, conversationId?: number) => h.host.invokeAction(COLLABORATION_PLUGIN_ID, action, input, { conversationId })
     return {
-      ...h, coordination, blockedScopes: ledger.blockedScopes,
+      ...h, coordination, blockedScopes: ledger.blockedScopes, revision: () => revision,
       dispatch: (input: object = request, id = 1) => invoke('dispatch', input, id) as Promise<DispatchIdentity>,
       report: (dispatchId: string, summary: string, extra: object = {}, id = 2) => invoke('report', { dispatchId, kind: 'result', summary, ...extra }, id) as Promise<ReportOutput>,
       list: (extra: object = {}) => invoke('dispatches', extra) as Promise<DispatchList>,
@@ -528,6 +529,70 @@ test('显式跨范围委托仅投递文本和必要身份，回原会话，范�
   assert.equal(again.coordination.latest(2)?.summary, 'verified')
 })
 
+test('最近回报按最终回报时间和委托 ID 分页，同一会话的各次委托独立保留真实投递状态', async t => {
+  const f = fixture(t), h = await f.boot()
+  const clock = vi.spyOn(Date, 'now').mockReturnValue(100)
+  t.onTestFinished(() => { clock.mockRestore() })
+  const first = await h.dispatch()
+  await h.report(first.dispatchId, 'earlier issue', { kind: 'blocked' })
+  clock.mockReturnValue(200)
+  const second = await h.dispatch({ ...request, requestId: 'second' })
+  const third = await h.dispatch({ ...request, requestId: 'third' })
+  const waiting = await h.dispatch({ ...request, requestId: 'waiting' })
+  await h.report(waiting.dispatchId, 'still waiting', { kind: 'blocked' })
+  await h.dispatch({ ...request, requestId: 'no report' })
+  const tied = [second.dispatchId, third.dispatchId].sort()
+  clock.mockReturnValue(300)
+  await h.report(tied[1]!, 'sent')
+  f.group.mainConversationId = 2
+  await h.report(tied[0]!, 'saved')
+  clock.mockReturnValue(400)
+  delete f.group.mainConversationId
+  await h.report(first.dispatchId, 'final', { entryId: 23 })
+  const query = { scope, orderBy: 'resultAt', limit: 2 }
+  const page = await h.list(query)
+  assert.equal(page.total, 3)
+  assert.deepEqual(page.dispatches.map(d => d.dispatchId), [first.dispatchId, tied[0]])
+  assert.deepEqual(page.dispatches.flatMap(d => d.reports.map(r => [r.kind, r.summary, r.createdAt, r.delivery, r.entryId])), [
+    ['result', 'final', 400, 'pending', 23], ['result', 'saved', 300, 'stored', undefined],
+  ])
+  const last = await h.list({ ...query, offset: 2 })
+  assert.deepEqual(await h.list({ ...query, afterResult: { createdAt: 300, dispatchId: tied[0] } }), { ...last, total: 1 })
+  assert.deepEqual(last.dispatches.map(d => d.dispatchId), [tied[1]])
+  assert.equal(last.dispatches[0]?.reports[0]?.recipientConversationId, 1)
+  assert.equal(last.dispatches[0]?.reports[0]?.delivery, 'delivered')
+  const history = await h.list({ scope })
+  assert.equal(history.total, 5)
+  assert.deepEqual(history.dispatches.at(-1)?.reports.map(r => r.kind), ['blocked', 'result'])
+  await assertRejectsCode(() => h.list({ orderBy: 'invalid' }), 'validation_error')
+})
+
+test('最近回报先核验原范围和当前目标，再计数分页，不能用委托 ID 绕过归属校验', async t => {
+  const f = fixture(t), h = await f.boot()
+  const kept = await h.dispatch()
+  const moved = await h.dispatch({ ...request, requestId: 'moved', targetConversationId: 3 })
+  const direct = await h.dispatch({ ...request, requestId: 'direct', targetConversationId: 5 })
+  await h.report(kept.dispatchId, 'kept')
+  await h.report(moved.dispatchId, 'blocker', { kind: 'blocked' }, 3)
+  await h.report(moved.dispatchId, 'private', {}, 3)
+  await h.report(direct.dispatchId, 'cross-scope', {}, 5)
+  f.members.set(3, { id: 'other', workspaces: [] })
+  f.members.delete(1)
+  const query = { scope, orderBy: 'resultAt', limit: 1 }
+  const page = await h.list(query)
+  assert.equal(page.total, 1)
+  assert.deepEqual(page.dispatches.map(d => d.dispatchId), [kept.dispatchId])
+  for (const filter of [{ dispatchId: moved.dispatchId }, { targetConversationId: 3 }, { sourceConversationId: 3 },
+    { scope: { ...scope, id: 'other' } }, { scope: { ...scope, pluginId: 'other' } }]) {
+    assert.deepEqual(await h.list({ ...query, ...filter }), { total: 0, dispatches: [] })
+  }
+  assert.equal((await h.list({ orderBy: 'resultAt', dispatchId: moved.dispatchId })).total, 0)
+  assert.equal((await h.list({ orderBy: 'resultAt', dispatchId: direct.dispatchId })).total, 1)
+  assert.equal((await h.list({ scope })).total, 2)
+  await h.host.disable(scope.pluginId)
+  assert.deepEqual(await h.list(query), { total: 0, dispatches: [] })
+})
+
 test('无范围提供者时可以新建和复用会话，拒绝无效工作区、伪造范围和钩子重入', async t => {
   const f = fixture(t), h = await f.boot(false)
   await assertRejectsCode(() => h.dispatch({ ...request, scope }), 'validation_error')
@@ -612,6 +677,7 @@ test('删除目标后保留未投递的成果，目录换主触发投递后清�
   h.conversations.delete(2)
   await h.deleted(2)
   assert.ok(h.coordination.pendingMain(scope))
+  assert.deepEqual(await h.list({ scope, orderBy: 'resultAt' }), { total: 0, dispatches: [] })
   f.group.mainConversationId = 3
   await h.dispatchEvent('plugin.doc.updated', { doc: { pluginId: scope.pluginId, name: 'directory' } })
   await f.drain()
@@ -735,4 +801,54 @@ test('a deletion queued during a scope provider change reacquires its lock and r
   assert.equal((await h.list({ dispatchId: first.dispatchId })).total, 0)
   assert.equal(h.coordination.pending(2), false)
   assert.ok(!h.emittedEvents.some(e => e.type === 'notification'))
+})
+
+test('回报翻页锚定最后一项，新增和移出目标都不会挤掉尚未查看的结果', async t => {
+  const f = fixture(t), h = await f.boot()
+  const clock = vi.spyOn(Date, 'now').mockReturnValue(100)
+  t.onTestFinished(() => { clock.mockRestore() })
+  const query = { scope, orderBy: 'resultAt', limit: 1 }
+  const older = await h.dispatch({ ...request, text: 'a'.repeat(32000) })
+  await h.report(older.dispatchId, 'b'.repeat(8000))
+  clock.mockReturnValue(200)
+  const top = await h.dispatch({ ...request, targetConversationId: 3, requestId: 'top' })
+  await h.report(top.dispatchId, 'top', {}, 3)
+  const afterResult = { createdAt: 200, dispatchId: top.dispatchId }
+  assert.deepEqual((await h.list(query)).dispatches.map(d => d.dispatchId), [top.dispatchId])
+  clock.mockReturnValue(300)
+  const inserted = await h.dispatch({ ...request, requestId: 'inserted' })
+  await h.report(inserted.dispatchId, 'inserted')
+  const get = vi.spyOn(f.store, 'get'), resolve = vi.spyOn(f.store, 'resolve')
+  assert.deepEqual(await h.list({ ...query, limit: 0 }), { total: 3, dispatches: [] })
+  assert.equal(get.mock.calls.length, 1)
+  assert.equal(resolve.mock.calls.length, 0)
+  const next = await h.list({ ...query, afterResult, preview: true })
+  assert.deepEqual(next.dispatches.map(d => d.dispatchId), [older.dispatchId])
+  assert.ok(JSON.stringify(next).length < 1024)
+  f.members.delete(3)
+  assert.deepEqual(await h.list({ ...query, afterResult, preview: true }), next)
+  const full = (await h.list({ ...query, dispatchId: older.dispatchId })).dispatches[0]!
+  assert.equal(full.text.length, 32000)
+  assert.equal(full.reports[0]?.summary.length, 8000)
+  await assertRejectsCode(() => h.list({ afterResult }), 'validation_error')
+  await assertRejectsCode(() => h.list({ ...query, afterResult, offset: 1 }), 'validation_error')
+})
+
+test('pending delivery diagnostics and history removal publish revisions only for visible changes', async t => {
+  const f = fixture(t), h = await f.boot(false)
+  const { dispatchId } = await h.dispatch()
+  await h.upsert(1, { status: 'working' })
+  assert.equal((await h.report(dispatchId, 'ready')).delivery, 'pending')
+  const busy = h.revision()
+  await h.upsert(1, { status: 'working' })
+  assert.equal(h.revision(), busy)
+  await h.upsert(1, { status: 'idle', nodeId: 'offline' })
+  assert.match((await h.list()).dispatches[0]!.reports[0]!.error!, /node_offline/)
+  assert.equal(h.revision(), busy + 1)
+  await h.upsert(1, { status: 'idle', nodeId: 'remote' })
+  const delivered = h.revision()
+  h.conversations.delete(1)
+  await h.deleted(1)
+  assert.equal((await h.list()).total, 0)
+  assert.equal(h.revision(), delivered + 1)
 })

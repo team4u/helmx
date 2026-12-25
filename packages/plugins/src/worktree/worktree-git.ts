@@ -3,6 +3,7 @@
  */
 import type { ExecutionEnv, FileError, Result } from '@earendil-works/pi-durable/env'
 import { HelmxError, pathRulesForShape, targetPathShape } from '@helmx/protocol'
+import type { ManagedWorktreeRecord } from '../contracts.js'
 import { errorMessageOf } from '../shared-helpers.js'
 
 export interface WorktreeExecOptions { timeoutMs?: number; signal?: AbortSignal }
@@ -141,6 +142,12 @@ export async function canonicalPathOnNode(ports: WorktreeNodePorts, nodeId: stri
   return result.value
 }
 
+export async function probeWorktreeSource(ports: WorktreeNodePorts, nodeId: string, cwd: string, signal?: AbortSignal) {
+  const rev = await gitExec(ports, nodeId, cwd, ['rev-parse', '--path-format=absolute', '--is-bare-repository', '--git-common-dir', '--show-toplevel'], signal)
+  const [bareFlag = '', commonDir = '', sourceToplevel = ''] = rev.output.split(/\r?\n/, 3)
+  return { rev, bareFlag: bareFlag.trim(), commonDir, sourceToplevel }
+}
+
 async function readCommonDir(ports: WorktreeNodePorts, nodeId: string, cwd: string, signal?: AbortSignal): Promise<string> {
   const redact = redactOf(ports)
   const common = await gitExec(ports, nodeId, cwd, ['rev-parse', '--path-format=absolute', '--git-common-dir'], signal)
@@ -195,6 +202,24 @@ export async function resolveRepoAuthority(
     )
   }
   return { mainPath: main.path, commonDir, canonicalCommonDir: await canonicalPathOnNode(ports, nodeId, commonDir), entries }
+}
+
+export async function verifyRegisteredWorktree(
+  record: ManagedWorktreeRecord,
+  authority: RepoAuthority,
+  mismatch: (reason: string) => HelmxError,
+  readTree: () => Promise<{ commonDir: string; sourceToplevel: string }>,
+): Promise<void> {
+  if (normalizePathValue(authority.mainPath) !== normalizePathValue(record.repoRoot)) throw mismatch('源仓库已变更')
+  const entry = matchWorktreeEntry(authority.entries, record.path)
+  if (!entry || entry.prunable || entry === authority.entries[0]) throw mismatch('原仓库中没有对应的有效工作树登记')
+
+  // 目录被另一个仓库替换后，原仓库仍可能保留旧路径登记。
+  const tree = await readTree()
+  if (normalizePathValue(tree.commonDir) !== normalizePathValue(authority.commonDir)
+    || normalizePathValue(tree.sourceToplevel) !== normalizePathValue(record.path)) {
+    throw mismatch('登记目录已被替换')
+  }
 }
 
 export async function pruneWorktreeRegistrations(

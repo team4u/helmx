@@ -229,6 +229,12 @@ export function projectViewedOverviewCards(cards: OverviewCard[], viewed: Readon
 const byRecency = (a: ConversationSummary, b: ConversationSummary) => b.updatedAt - a.updatedAt || b.id - a.id
 const directRank = (d: OverviewDescendant) => ((d.subtreeErrorCount ?? 0) > 0 || (d.subtreeWaitingCount ?? 0) > 0 ? 1 : (d.subtreeActiveCount ?? 0) > 0 ? 0 : -1)
 
+// The execution tree is shared across scopes. Only an idle tree can be promoted by a scoped blocker.
+export function overviewTreeBucket(tree: AttentionTreeAggregate, attention?: ReadonlySet<number>) {
+  if ((!tree.bucket || tree.bucket === 'unread_done') && attention?.has(tree.root.id)) return 'needs_attention'
+  return tree.bucket ?? 'quiet'
+}
+
 export function buildOverviewCards(input: AttentionTreeInput & {
   viewedConversationIds?: ReadonlySet<number>
   attention?: ReadonlySet<number>
@@ -280,10 +286,8 @@ export function buildOverviewCards(input: AttentionTreeInput & {
       }
       cardsByTree.set(agg, { t: input.t, card })
     }
-    // The cached card belongs to the execution tree, which is shared across scopes.
-    if ((card.bucket === 'quiet' || card.bucket === 'unread_done') && input.attention?.has(card.root.id)) {
-      card = { ...card, bucket: 'needs_attention' }
-    }
+    const bucket = overviewTreeBucket(agg, input.attention)
+    if (card.bucket !== bucket) card = { ...card, bucket }
     partitions[CARD_BUCKET_ORDER[card.bucket] * 2 + (card.root.pinned ? 0 : 1)]!.push(card)
   }
   const cards = partitions.flat()

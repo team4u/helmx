@@ -72,7 +72,7 @@ test('真实内核在范围插件复启后唤醒发件箱，换主后只投递�
   const { kernel: { plugins, conversations }, faux } = await openMinimalRuntime([{
     id: providerId, definePlugin(ctx) {
       ctx.provide<ScopeProvider>(COLLABORATION_SCOPE_CAPABILITY_ID, {
-        get: () => group, resolve: () => group, directoryDoc: 'directory',
+        get: () => group, rootScopeId: () => group.id, resolve: () => group, directoryDoc: 'directory',
         exclusive: fn => fn(), async attach() { assert.fail('dispatch must reuse the existing conversation') },
       })
     },

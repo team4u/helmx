@@ -1,11 +1,12 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { randomUUID } from 'node:crypto'
 import {
-  HelmxError, errorMessageOf, type ConversationSubmissionInfo, type ConversationSummary,
+  HelmxError, compareCodeUnit, errorMessageOf, type ConversationSubmissionInfo, type ConversationSummary,
   type HelmxPluginContext, type PluginActionContext, type TurnSettledPayload,
 } from '@helmx/protocol'
+import { compactOneLine } from '../search-utils.js'
 import { asDeletedConversationId, createSerialQueue, getConversationOrUndefined, reportPluginError } from '../shared-helpers.js'
-import { COLLABORATION_SCOPE_CAPABILITY_ID, sameScope, scopeProvider, type ConversationReport, type Coordination, type FollowUps } from './contracts.js'
+import { COLLABORATION_SCOPE_CAPABILITY_ID, sameScope, scopeProvider, type ConversationReport, type Coordination, type FollowUps, type ScopeProvider } from './contracts.js'
 import { dispatchMeta, registerDispatchActions, reportMeta, type DispatchInput, type ReportInput } from './dispatch-actions.js'
 import { active, type createLedger, identity, keyOf, reportHistory, reportView, status, submissionKey, type Dispatch, type Draft, type Report } from './dispatch-ledger.js'
 import { assertAvailable, assertCanDispatch, assertOnline, isolatePeer, resolvePeer } from './dispatch-target.js'
@@ -192,6 +193,7 @@ export function registerCoordination(ctx: HelmxPluginContext, followUps: FollowU
   // A crash after host admission may leave the old main as the attempted recipient.
   // Confirm its receipt before routing an uncommitted report to the current main.
   async function deliver(task: Dispatch, report: Report) {
+    const previousError = report.error
     const requestId = `collaboration:report:${report.reportId}`
     function admit(id: number, receipt: ConversationSubmissionInfo) {
       if (receipt.status === 'queued') return
@@ -234,7 +236,7 @@ export function registerCoordination(ctx: HelmxPluginContext, followUps: FollowU
       delete report.attemptedConversationId
     }
     await ledger.saveReport(task, report)
-    if (report.delivery !== 'pending') changed()
+    if (report.delivery !== 'pending' || report.error !== previousError) changed()
   }
 
   function currentBlocker(task: Dispatch, report: Report) {
@@ -249,7 +251,7 @@ export function registerCoordination(ctx: HelmxPluginContext, followUps: FollowU
       await deliver(task, report)
       if (report.delivery === 'pending') return
     }
-    if (orphaned(task)) await ledger.removeIf(t => t === task)
+    if (orphaned(task) && await ledger.removeIf(t => t === task)) changed()
   }
 
   function orphaned(task: Dispatch) {
@@ -309,13 +311,52 @@ export function registerCoordination(ctx: HelmxPluginContext, followUps: FollowU
       }
       return record(task, input, requestId)
     }),
-    list({ scope, dispatchId, sourceConversationId, targetConversationId, offset = 0, limit = 30 }) {
-      const matches = tasks().filter(t => (!scope || sameScope(t.scope, scope)) && (!dispatchId || t.dispatchId === dispatchId)
-        && (!sourceConversationId || t.sourceConversationId === sourceConversationId) && (!targetConversationId || t.targetConversationId === targetConversationId))
-        .sort((a, b) => b.createdAt - a.createdAt)
+    list({ scope, dispatchId, sourceConversationId, targetConversationId, orderBy, preview, afterResult, offset = 0, limit = 30 }) {
+      const results = orderBy === 'resultAt'
+      if ((!results && (preview || afterResult)) || (afterResult && offset)) {
+        throw new HelmxError('validation_error', 'Use preview and afterResult with orderBy=resultAt. Choose afterResult or offset.', 400)
+      }
+      const owners = new Map<string, ScopeProvider | undefined>()
+      const members = new Map<string, boolean>()
+      function eligible(task: Dispatch) {
+        if (status(task) !== 'result') return false
+        const resultAt = task.reports.at(-1)!.createdAt
+        if (afterResult && (resultAt > afterResult.createdAt || (resultAt === afterResult.createdAt && task.dispatchId <= afterResult.dispatchId))) return false
+        // One placement lookup per scope and one membership check per root, even for long histories.
+        const { scope: origin, targetConversationId: id } = task
+        const key = JSON.stringify([origin?.pluginId, origin?.id, id])
+        if (!members.has(key)) {
+          const target = getConversationOrUndefined(host, id)
+          let valid = !!target && target.parentConversationId === undefined
+          if (valid && origin) {
+            const group = JSON.stringify([origin.pluginId, origin.id])
+            if (!owners.has(group)) {
+              const owner = scopeProvider(ctx, origin.pluginId)?.impl
+              owners.set(group, owner?.get(origin.id)?.id === origin.id ? owner : undefined)
+            }
+            valid = owners.get(group)?.rootScopeId(id) === origin.id
+          }
+          members.set(key, valid)
+        }
+        return members.get(key)
+      }
+      const item = dispatchId && ledger.records.get(dispatchId)
+      const candidates = dispatchId ? (item ? [item] : []) : tasks()
+      const matches = candidates.filter(t => (!scope || sameScope(t.scope, scope))
+        && (!sourceConversationId || t.sourceConversationId === sourceConversationId) && (!targetConversationId || t.targetConversationId === targetConversationId)
+        && (!results || eligible(t)))
+      if (!limit) return { total: matches.length, dispatches: [] }
+      matches.sort((a, b) => results
+        ? b.reports.at(-1)!.createdAt - a.reports.at(-1)!.createdAt || compareCodeUnit(a.dispatchId, b.dispatchId)
+        : b.createdAt - a.createdAt)
       return { total: matches.length, dispatches: matches.slice(offset, offset + limit).map(task => {
         const { state: _, fingerprint: _fingerprint, autoTracked: _auto, environment: _env, reports, ...view } = task
-        return { ...view, status: status(task), reports: reports.map(reportHistory) }
+        const history = (results ? reports.slice(-1) : reports).map(reportHistory)
+        if (preview) {
+          view.text = compactOneLine(view.text, 100) ?? ''
+          for (const report of history) report.summary = compactOneLine(report.summary, 180) ?? ''
+        }
+        return { ...view, status: status(task), reports: history }
       }) }
     },
   })
@@ -474,7 +515,7 @@ export function registerCoordination(ctx: HelmxPluginContext, followUps: FollowU
       }
       if (task.route === 'source' && task.sourceConversationId === id) await handleMissingSource(task)
     }
-    await ledger.removeIf(t => (t.targetConversationId === id || t.sourceConversationId === id) && orphaned(t))
+    if (await ledger.removeIf(t => (t.targetConversationId === id || t.sourceConversationId === id) && orphaned(t))) changed()
   }
 
   async function reconcile() {
@@ -508,6 +549,6 @@ export function registerCoordination(ctx: HelmxPluginContext, followUps: FollowU
       if (active(task)) await checkBlocker(task, true)
       if (ledger.outbox.has(task)) await drain(task)
     }
-    await ledger.removeIf(orphaned)
+    if (await ledger.removeIf(orphaned)) changed()
   }
 }

@@ -81,6 +81,7 @@ export function createCollaborationPlugin(): PluginDefinition {
       ctx.ui.slot({ id: 'follow-up-badge', target: OVERVIEW_CARD_META_SLOT, trackingDoc: TRACKING_DOC, scope: { topLevelOnly: true }, client: { module: 'tracking.tsx', export: 'TrackingBadge' } })
       ctx.ui.slot({ id: 'tracking', target: `${ctx.pluginId}/tracking`, client: { module: 'tracking.tsx', export: 'TrackingActions' } })
       ctx.ui.slot({ id: 'requests', target: `${ctx.pluginId}/requests`, client: { module: 'history.tsx', export: 'DispatchHistory' } })
+      ctx.ui.slot({ id: 'results', target: `${ctx.pluginId}/results`, client: { module: 'results.tsx', export: 'RecentResults' } })
       ctx.ui.toolView({
         id: 'discussion', actionId: DISCUSSION_ACTION, toolNames: [DISCUSSION_TOOL], replaceRow: true, placement: 'answer',
         client: { module: 'discussion.tsx', export: 'DiscussionRow' },

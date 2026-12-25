@@ -21,7 +21,7 @@ async function setup(t: Parameters<typeof openPluginHostHarness>[0], withProvide
     id: providerId,
     definePlugin(ctx) {
       ctx.provide<ScopeProvider>(COLLABORATION_SCOPE_CAPABILITY_ID, {
-        directoryDoc: directory.doc, resolve: id => members.get(id), get: id => [group, other].find(g => g.id === id),
+        directoryDoc: directory.doc, rootScopeId: id => members.get(id)?.id, resolve: id => members.get(id), get: id => [group, other].find(g => g.id === id),
         exclusive: fn => fn(), async attach() { assert.fail('suggestions must not attach a conversation') },
       })
       // Register the joining hook first to prove validation runs before any membership write.

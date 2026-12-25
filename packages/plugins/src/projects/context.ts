@@ -4,6 +4,7 @@ import {
   s, targetPathShape, type ConversationSummary, type ExternalAgentContextCapability, type ExternalAgentContextMcpInfo,
   type HelmxPluginContext, type Infer, type PluginActionContext, type PluginContextResolver,
 } from '@helmx/protocol'
+import { COLLABORATION_CAPABILITY_ID, COLLABORATION_PLUGIN_ID } from '../collaboration/contracts.js'
 import { PROJECTS_PLUGIN_ID, projectConversationIdSchema, projectIdSchema, type Project, type ProjectResource } from './contracts.js'
 import { findNotesScopeReader, requireNotesScopeReader } from './store-fields.js'
 import type { ProjectStore } from './ports.js'
@@ -107,14 +108,16 @@ function projectBlock(ctx: HelmxPluginContext, project: Project, conv: Conversat
   const { actions, mcp } = available
   const main = project.mainConversationId === conv.id
   const names = ['get', 'search', 'activity', 'artifacts', 'read_resource']
+  const resolve = (key: string) => {
+    if (!actions) return
+    if (!mcp) return key
+    const tool = mcp.resolveActionTool(key)
+    if (tool) return tool.kind === 'direct' ? tool.toolName : `${tool.metaToolName}(${tool.actionId})`
+  }
   const tools = new Map<string, string>()
-  if (actions) for (const name of names) {
-    const key = `${PROJECTS_PLUGIN_ID}.${name}`
-    if (!mcp) tools.set(name, key)
-    else {
-      const tool = mcp.resolveActionTool(key)
-      if (tool) tools.set(name, tool.kind === 'direct' ? tool.toolName : `${tool.metaToolName}(${tool.actionId})`)
-    }
+  for (const name of names) {
+    const tool = resolve(`${PROJECTS_PLUGIN_ID}.${name}`)
+    if (tool) tools.set(name, tool)
   }
   const lines = [
     `<project id="${project.id}" name="${escapeXml(project.name)}" main="${main}" archived="${!!project.archivedAt}">`,
@@ -138,7 +141,13 @@ function projectBlock(ctx: HelmxPluginContext, project: Project, conv: Conversat
   }
   if (tools.size) lines.push(`On demand via ${mcp ? 'MCP' : 'run_action'}: ${[...tools.values()].join(', ')}.`)
   if (tools.has('search') && conv.parentConversationId === undefined) lines.push('For an earlier discussion, search this project first and verify the original entries.')
-  if (main) lines.push('Summarize project progress and verify evidence in the original conversations. Check existing work before resuming. Only start work when explicitly asked. Leave pending approvals to the user.')
+  if (main) {
+    lines.push('Answer questions directly. Before resuming a discussion, check existing work and later corrections. Execute or delegate only as requested. Leave approvals to the user. For progress, cite sources and separate blockers, running work and reported results from verified outcomes.')
+    if (actions && ctx.consume(COLLABORATION_CAPABILITY_ID).some(p => p.pluginId === COLLABORATION_PLUGIN_ID)) {
+      const history = resolve(`${COLLABORATION_PLUGIN_ID}.dispatches`)
+      if (history) lines.push(`Check ${history} with scope=${JSON.stringify({ pluginId: PROJECTS_PLUGIN_ID, id: project.id })} before delegating. Add orderBy="resultAt" for recent results.`)
+    }
+  }
   lines.push('</project>')
   return lines.join('\n')
 }

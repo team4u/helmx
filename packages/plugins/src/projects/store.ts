@@ -248,7 +248,7 @@ export function createProjectStore(ctx: HelmxPluginContext, deps: {
     }
   }
   ctx.provide<ScopeProvider>(COLLABORATION_SCOPE_CAPABILITY_ID, {
-    directoryDoc: PROJECT_DIRECTORY_DOC,
+    directoryDoc: PROJECT_DIRECTORY_DOC, rootScopeId: id => membership(id)?.projectId,
     get: id => scope(get(id)), resolve: id => scope(resolve(id)),
     // A dispatch owns the write queue through admission. Calling the public attach action here would deadlock.
     exclusive: fn => projectAction(store, fn),

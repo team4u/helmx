@@ -7,7 +7,8 @@ export const projectsTarget = 'screen:builtin:projects/projects'
 export const projectTarget = (id: string) => `${projectsTarget}?projectId=${encodeURIComponent(id)}`
 export const projectHomeTarget = (id: string, dialog?: 'settings' | 'attach' | `conversation-${number}`) =>
   `${projectTarget(id)}&tab=home${dialog ? `&dialog=${dialog}` : ''}`
-export const projectConversationsTarget = (id: string) => `overview?scope=${encodeURIComponent(`groups:builtin:projects/directory/${id}`)}&fixed=1`
+export const projectConversationsTarget = (id: string, bucket?: 'needs_attention' | 'running') =>
+  `overview?scope=${encodeURIComponent(`groups:builtin:projects/directory/${id}`)}&fixed=1${bucket ? `&bucket=${bucket}&source=all` : ''}`
 
 export type Workspace = Extract<ProjectResource, { kind: 'workspace' }>
 export type Text = (en: string, zh: string) => string
@@ -52,28 +53,30 @@ export function useProjectStandby(project: Project | undefined, selected?: Works
 
 export interface ProjectSummary {
   mainId?: number
-  attention: Set<number>
   count: number
   recent?: ConversationSummary
   waiting?: ConversationSummary
   running: number
 }
 
-// Keep the catalog and title bar consistent without issuing activity queries for every project.
+export function verifiedMain(group: ProjectDirectory['groups'][number], directory: ProjectDirectory, main?: ConversationSummary) {
+  if (!group.archived && main && main.id === group.mainConversationId && directory.byConversation[main.id] === group.id
+    && main.parentConversationId === undefined && !isConversationArchived(main)) return main.id
+}
+
+// The catalog needs a recent conversation and an approval target without querying every project.
 function summarize(directory: ProjectDirectory | undefined, conversations: ConversationSummary[]) {
   const groups = new Map<string, ProjectSummary>()
   if (!directory) return groups
   for (const id of Object.values(directory.byConversation)) {
-    const group = groups.get(id) ?? { count: 0, running: 0, attention: new Set<number>() }
+    const group = groups.get(id) ?? { count: 0, running: 0 }
     group.count++
     groups.set(id, group)
   }
   const byId = new Map(conversations.map(c => [c.id, c]))
-  for (const { id, archived, mainConversationId } of directory.groups) {
-    const group = groups.get(id)
-    if (!group || archived || !mainConversationId || directory.byConversation[mainConversationId] !== id) continue
-    const main = byId.get(mainConversationId)
-    if (main && main.parentConversationId === undefined && !isConversationArchived(main)) group.mainId = mainConversationId
+  for (const entry of directory.groups) {
+    const group = groups.get(entry.id)
+    if (group && entry.mainConversationId) group.mainId = verifiedMain(entry, directory, byId.get(entry.mainConversationId))
   }
   for (const c of conversations) {
     let root = c
@@ -90,7 +93,6 @@ function summarize(directory: ProjectDirectory | undefined, conversations: Conve
     if (c === root && (!group.recent || c.updatedAt > group.recent.updatedAt)) group.recent = c
     if (c.pendingAskCount > 0 && (!group.waiting || c.updatedAt > group.waiting.updatedAt)) group.waiting = c
     if (c.status === 'working') group.running++
-    if (c.pendingAskCount > 0 || c.status === 'blocked' || c.status === 'error') group.attention.add(root.id)
   }
   return groups
 }

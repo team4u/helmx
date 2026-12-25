@@ -101,6 +101,7 @@ export function createLedger(ctx: HelmxPluginContext) {
     await reports.flush()
   }
   async function removeIf(predicate: (task: Dispatch) => boolean) {
+    const previous = records.size
     for (const task of records.values()) {
       if (!predicate(task)) continue
       for (const report of task.reports) reports.delete(reportKey(report))
@@ -112,6 +113,7 @@ export function createLedger(ctx: HelmxPluginContext) {
       if (!peers?.size) byTarget.delete(task.targetConversationId)
     }
     await Promise.all([tasks.flush(), reports.flush()])
+    return records.size !== previous
   }
   return { prepare, records, outbox, byTarget, blockedScopes, save, saveReport, removeIf, createPeer }
 }

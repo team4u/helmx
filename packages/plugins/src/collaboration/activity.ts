@@ -1,5 +1,5 @@
 import {
-  CONVERSATION_DTO_SCHEMAS, HelmxError, redactJsonValue, s, summarizeConversationActivity,
+  CONVERSATION_DTO_SCHEMAS, HelmxError, isConversationArchived, redactJsonValue, s, summarizeConversationActivity,
   type ConversationSummary, type DraftScope, type HelmxPluginContext, type Infer, type Schema,
 } from '@helmx/protocol'
 import {
@@ -14,7 +14,7 @@ export const activityOptions = s.object({
   offset: s.optional(s.integer({ minimum: 0, maximum: 10000 })),
   limit: s.optional(s.integer({ minimum: 1, maximum: 500 })),
   rootId: s.optional(cid),
-  previewLimit: s.optional(s.integer({ minimum: 1, maximum: 50, description: 'Select this many newest attention and other unresolved conversations each, before pagination.' })),
+  previewLimit: s.optional(s.integer({ minimum: 1, maximum: 50, description: 'Select this many newest unarchived attention and other unresolved conversations each, before pagination.' })),
 })
 export const activityItemSchema = s.object({
   conversation: CONVERSATION_DTO_SCHEMAS.summary as unknown as Schema<ConversationSummary>,
@@ -67,6 +67,7 @@ export function readActivity<T extends object>(
   const service = collaboration(ctx)
   const items: Array<ConversationActivityItem & T> = []
   for (const { root, members } of trees) {
+    if (input.previewLimit !== undefined && isConversationArchived(root)) continue
     const fields = fieldsFor(root.id)
     if (!fields) continue
     const tracking = service?.tracking(root.id)

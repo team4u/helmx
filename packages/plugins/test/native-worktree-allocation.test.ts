@@ -4,7 +4,7 @@
 import { fauxAssistantMessage, fauxToolCall } from '@earendil-works/pi-ai/providers/faux'
 import { assertSameDir, assertSiblingWorktreeDir, gitConfigExecutablePath, nativePathFromShellOutput, removeDirSync } from '@helmx/test-kit/node'
 import { HelmxError, type AgentExecutionInfo } from '@helmx/protocol'
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { execFileSync } from 'node:child_process'
@@ -47,16 +47,19 @@ async function withHarness(name: string, fn: (ctx: { dir: string; repo: string; 
   try { await fn({ dir, repo, th }) } finally { await th.close() }
 }
 
+const stubPath = 'C:\\dev space\\wt'
+const stubId = `local:${stubPath}`
+
 function makeStubInspectAllocator(stub: ReturnType<typeof stubChunkedExec>, base: string) {
   const docs = new MemoryKvStore()
-  docs.setParsed('builtin:worktree', WORKTREES_KV_NAMESPACE, 'local:/wt', {
-    id: 'local:/wt', nodeId: 'local', repoRoot: '/repo', path: '/wt', branch: 'stub-branch',
+  docs.setParsed('builtin:worktree', WORKTREES_KV_NAMESPACE, stubId, {
+    id: stubId, nodeId: 'local', repoRoot: 'C:\\dev space\\repo', path: stubPath, branch: 'stub-branch',
     baseCommit: base, dirtySource: false, parentConversationId: 1, origin: 'native', status: 'active', createdAt: Date.now(),
   })
   return new WorktreeAllocator({
-    exec: stub.exec as never,
-    nodeExists: async () => ({ ok: true, value: true }) as never,
-    nodeCanonicalPath: async () => ({ ok: true, value: '/wt' }) as never,
+    exec: stub.exec,
+    nodeExists: async () => ({ ok: true, value: true }),
+    nodeCanonicalPath: async (_nodeId, path) => ({ ok: true, value: path }),
     inspectPathUsage: async () => { throw new HelmxError('unsupported', 'inspect 用例不扫描进程占用', 501) },
     kv: createMemoryWorktreeKv(docs),
   })
@@ -176,6 +179,35 @@ describe('原生 isolation: worktree 分配、并发、边界、resume 与嵌套
 })
 
 describe('inspect 只读检视：脱敏、diff 驱动隔离、失效基线与受限分块采集', () => {
+  it('真实 git：切换分支仍可检视，目录消失或被同基线同名分支的另一仓占用时不读取差异', async () => {
+    const dir = join(rootDir, 'inspect ownership')
+    const repo = makeGitRepo(join(dir, 'main repo'))
+    const allocator = bareAllocator(new MemoryKvStore())
+    const { id: worktreeId, path, branch, baseCommit } = await allocator.allocate({ nodeId: 'local', sourceCwd: repo, parentConversationId: 1 })
+    const inspect = () => allocator.inspect({ worktreeId })
+    const file = () => allocator.inspectFile({ worktreeId, filePath: 'draft.txt' })
+    const git = (...args: string[]) => execFileSync('git', args, { cwd: path, encoding: 'utf8' }).trim()
+
+    git('checkout', '-qb', 'other-branch')
+    writeFileSync(join(path, 'draft.txt'), 'original\n')
+    const changed = await inspect()
+    assert.deepEqual([changed.currentBranch, changed.branchChanged], ['other-branch', true])
+    assert.equal((await file()).kind, 'untracked')
+    git('checkout', '-q', branch)
+    renameSync(path, join(dir, 'moved'))
+    assert.equal((await inspect()).unavailableReason, 'directory_missing')
+    await assertHelmxReject(file, 'worktree_missing')
+
+    makeGitRepo(path)
+    git('checkout', '-qb', branch)
+    assert.equal(git('rev-parse', 'HEAD'), baseCommit)
+    assert.ok(execFileSync('git', ['worktree', 'list', '--porcelain'], { cwd: repo, encoding: 'utf8' }).includes(`branch refs/heads/${branch}`))
+    writeFileSync(join(path, 'draft.txt'), 'foreign\n')
+    for (const probe of [inspect, file]) {
+      await assertHelmxReject(probe, 'worktree_mismatch', e => assert.equal(e.status, 409))
+    }
+  })
+
   it('真实 git：脱敏、--no-ext-diff/--no-textconv 隔离与失效 baseCommit 拒绝', async () => {
     const dir = join(rootDir, 't16-17')
     const repo = makeGitRepo(join(dir, 'repo'))
@@ -223,8 +255,34 @@ describe('inspect 只读检视：脱敏、diff 驱动隔离、失效基线与受
     await assertHelmxReject(() => allocator.inspect({ worktreeId: rec.id }), 'worktree_check_failed', (e) => assert.match(e.message, /bad object|unknown revision|fatal/i))
   })
 
+  const base = 'a1b2c3d4'.repeat(5), head = 'e5f6a7b8'.repeat(5)
+  const mainEntry = `worktree C:/dev space/repo\0HEAD ${base}\0branch refs/heads/main\0\0`
+  const treeEntry = `worktree C:/dev space/wt\0HEAD ${head}\0branch refs/heads/stub-branch\0\0`
+  const listCommand = 'worktree list --porcelain -z'
+  const rootProbe = 'rev-parse --path-format=absolute --is-bare-repository --git-common-dir --show-toplevel'
+  const authority: Record<string, string> = {
+    'rev-parse --path-format=absolute --git-common-dir': 'C:/dev space/repo/.git\r\n',
+    [listCommand]: mainEntry + treeEntry,
+    [rootProbe]: 'false\r\nC:\\dev space\\repo\\.git\r\nC:/dev space/wt\r\n',
+  }
+
+  it('受控 exec：Windows 登记缺失、可修剪、树根不符或探测输出残缺时，摘要和文件均在读取差异前中止', async () => {
+    for (const [invalid, code] of [
+      [{ [listCommand]: mainEntry }, 'worktree_mismatch'],
+      [{ [listCommand]: mainEntry + treeEntry.slice(0, -1) + 'prunable broken link\0\0' }, 'worktree_mismatch'],
+      [{ [rootProbe]: 'false\nC:/dev space/repo/.git\nC:/dev space\n' }, 'worktree_mismatch'],
+      [{ [rootProbe]: 'false\n' }, 'worktree_check_failed'],
+    ] as const) {
+      const responses: Record<string, string> = { ...authority, ...invalid }
+      const rejected = stubChunkedExec(args => ({ output: responses[args.join(' ')] ?? '' }))
+      const allocator = makeStubInspectAllocator(rejected, base)
+      await assertHelmxReject(() => allocator.inspect({ worktreeId: stubId }), code)
+      await assertHelmxReject(() => allocator.inspectFile({ worktreeId: stubId, filePath: 'big.ts' }), code)
+      assert.ok(rejected.seen.every(args => args.includes('rev-parse') || args.includes('worktree')))
+    }
+  })
+
   it('受控 exec：-z 截断超 500 文件、inspectFile 行预算拒绝与 git 失败诊断 2000 字符截断', async () => {
-    const base = 'a1b2c3d4'.repeat(5), head = 'e5f6a7b8'.repeat(5)
     const diffBase = `diff --no-ext-diff --no-textconv --find-renames ${base}`
     const statusTokens = [`# branch.oid ${head}`, '# branch.head stub-branch', '1 .M N... 100644 100644 100644 aaaaaaaa bbbbbbbb big.ts', ...Array.from({ length: 550 }, (_, i) => `? file-${String(i).padStart(3, '0')}.txt`)]
     const responses: Record<string, string> = {
@@ -232,8 +290,7 @@ describe('inspect 只读检视：脱敏、diff 驱动隔离、失效基线与受
       'status --porcelain=v2 --branch --untracked-files=all -z -- huge.ts': `# branch.oid ${head}\0# branch.head stub-branch\0`,
       'status --porcelain=v2 --branch --untracked-files=all -z -- big.ts': [`# branch.oid ${head}`, '# branch.head stub-branch', '1 .M N... 100644 100644 100644 aaaaaaaa bbbbbbbb big.ts', ''].join('\0'),
       [`rev-list --count ${base}..${head}`]: '3\n',
-      'rev-parse --path-format=absolute --git-common-dir': '/repo/.git\n',
-      'worktree list --porcelain -z': `worktree /repo\0HEAD ${base}\0branch refs/heads/main\0\0`,
+      ...authority,
       [`rev-list --count ${base}..stub-branch`]: '3\n',
       [`${diffBase} --numstat -z`]: '2\t1\tbig.ts\0',
       [`${diffBase} --name-status -z`]: 'M\0big.ts\0',
@@ -251,25 +308,27 @@ describe('inspect 只读检视：脱敏、diff 驱动隔离、失效基线与受
     })
     stub.setChunkSize(7)
     const alloc = makeStubInspectAllocator(stub, base)
-    const res = await alloc.inspect({ worktreeId: 'local:/wt' })
+    const res = await alloc.inspect({ worktreeId: stubId })
     assert.deepEqual([res.summary.dirtyFileCount, res.summary.untrackedCount, res.files.length, res.filesTruncated, res.commitsAhead, res.unmergedCommits], [551, 550, 500, true, 3, 3])
     assert.equal(stub.seen.filter((a) => a.includes('diff') && !a.includes('--numstat') && !a.includes('--name-status')).length, 0)
 
-    const huge = await alloc.inspectFile({ worktreeId: 'local:/wt', filePath: 'huge.ts' })
+    const huge = await alloc.inspectFile({ worktreeId: stubId, filePath: 'huge.ts' })
     assert.ok(huge.kind === 'too_large' && huge.reason === 'line_budget_exceeded' && huge.additions === 5000)
-    const big = await alloc.inspectFile({ worktreeId: 'local:/wt', filePath: 'big.ts' })
+    const big = await alloc.inspectFile({ worktreeId: stubId, filePath: 'big.ts' })
     assert.ok(big.kind === 'diff' && big.hunks.length === 1)
     assert.ok(stub.seen.filter((a) => a.includes('diff')).every((argv) => argv.includes('--no-ext-diff') && argv.includes('--no-textconv')))
+
+    assert.equal(stub.seen.filter(args => args.includes('list')).length, 3)
+    assert.equal(stub.seen.filter(args => args.includes('--show-toplevel')).length, 3)
 
     const failStub = stubChunkedExec((args) => {
       const k = args.join(' ')
       if (k === 'status --porcelain=v2 --branch --untracked-files=all -z') return { output: `# branch.oid ${head}\0# branch.head stub-branch\0` }
-      if (k === 'rev-parse --path-format=absolute --git-common-dir') return { output: '/repo/.git\n' }
-      if (k === 'worktree list --porcelain -z') return { output: `worktree /repo\0HEAD ${base}\0branch refs/heads/main\0\0` }
+      if (k in authority) return { output: authority[k]! }
       if (k.startsWith('rev-list') || k.startsWith('diff') || k.startsWith('log')) return { output: `fatal: bad object ${base}\n${'x'.repeat(3000)}`, exitCode: 128 }
       return { output: '' }
     })
-    await assertHelmxReject(() => makeStubInspectAllocator(failStub, base).inspect({ worktreeId: 'local:/wt' }), 'worktree_check_failed', (e) => {
+    await assertHelmxReject(() => makeStubInspectAllocator(failStub, base).inspect({ worktreeId: stubId }), 'worktree_check_failed', (e) => {
       assert.ok(/bad object/.test(e.message) && e.message.length < 3000 && (e.details as { output?: string })?.output?.length === 2000)
     })
   })

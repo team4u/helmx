@@ -280,6 +280,7 @@ test('动作注册（workflow / worktree / changes）与工作流库 save/list/g
       ['workflow-worktree-inspect', 'builtin:workflow/worktree-inspect', 'slots.tsx', 'WorkflowWorktreeInspectSlot'],
       ['workflow-trace-inspect', 'builtin:workflow/worktree-trace-inspect', 'slots.tsx', 'WorktreeTraceInspectSlot'],
       ['swarm-worktree-actions', 'builtin:swarm/worktree-actions', 'slots.tsx', 'SwarmWorktreeActionsSlot'],
+      ['report-changes', 'builtin:collaboration/result-changes', 'slots.tsx', 'ReportChangesSlot'],
       ['preview-file-diff', 'builtin:preview/toolbar', 'slots.tsx', 'PreviewFileDiffSlot'],
     ],
   )

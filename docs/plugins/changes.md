@@ -63,14 +63,17 @@ flowchart LR
 - **单文件预算与路径安全**：第二阶段先通过 `--numstat` 检查，超过 `4,000` 行或 `256 KiB` 显式返回 `too_large`（并附可直接复制在节点终端运行的 `git diff` / `git show` 命令），二进制返回 `binary`，已移除或无差异返回 `absent` / `unchanged`，符号链接指向仓库外或非常规文件返回 `special_file`（`symlink_outside_repo`）。前端维护最多 `64` 项 LRU 单文件缓存（`MAX_FILE_CACHE_ENTRIES = 64`）。
 - **权威坐标锁定**：`inspect_workspace` 与 `inspect_workspace_file` 从不接受客户端传入任意系统路径，始终以 `conversationId`（或 `--current`）在后端从 `ctx.host.getConversation` 读取权威 `(nodeId, cwd)`，文件参数严格校检为仓内相对 POSIX 路径。
 
+检视受管工作树的摘要和单文件差异前，服务端核对主仓的工作树登记、目标目录的树根和 Git 公共目录。若原路径已被其他仓库占用，返回 `409 worktree_mismatch`。
+
 ### 4. 跨插件与预览只读插槽（零静态依赖）
 
-本插件共注册四个纯只读 UI 插槽：
+本插件注册五个只读 UI 插槽。
 
-- 向协同兄弟插件贡献三个工作树检视按钮，全部统一调用 `ctx.openWorkbench('plugin:builtin:changes/changes', { wt })`（无会话上下文时回退打开分屏检视 `screen:builtin:changes/inspector?wt=...`）：
+- 向 Workflow 和 Swarm 提供三个工作树检视按钮，调用 `ctx.openWorkbench('plugin:builtin:changes/changes', { wt })`（无会话上下文时回退打开分屏检视 `screen:builtin:changes/inspector?wt=...`）：
   - `builtin:workflow/worktree-inspect`（工作台任务详情条）
   - `builtin:workflow/worktree-trace-inspect`（时间线子代理轨迹行图标按钮）
   - `builtin:swarm/worktree-actions`（成员行、保留待合入分支行与看板 `worktreeSnapshot` 图标按钮）
+- `builtin:collaboration/result-changes` 在回报详情按委托登记核对关联工作树，通过所属页面的导航打开 `screen:builtin:changes/inspector?wt=...` 查看当前改动。
 - 向宿主文件预览工具栏（`builtin:preview/toolbar`，`PreviewFileDiffSlot`）贡献「查看改动」按钮：仅当预览的工作区文件按 `repoRoot` 路径对齐后确实存在于当前未提交改动列表时才渲染，点击直达工作台「改动」页签并选中该文件（非 Git 仓、仓外文件、干净文件与产物均不渲染）。
 
 ## 动作、工具与 CLI 速查

@@ -1,13 +1,13 @@
 import { useCallback, useContext, useEffect, useLayoutEffect, useState } from 'react'
 import type { ConversationHeaderSlotProps, ConversationMenuItem } from '@helmx/protocol/browser'
-import { PaneShortcutContext, useWorkbenchNavigation, usePluginAction, usePluginContext, usePluginDocState, usePluginLocale } from '@helmx/plugin-client'
+import { GroupActivity, PaneShortcutContext, useConversation, useWorkbenchNavigation, usePluginAction, usePluginContext, usePluginDocState, usePluginLocale } from '@helmx/plugin-client'
 import {
   Button, ConfirmDialog, Dialog, DialogTitle, HelmxIcon, MobileSheet, ModalDialog,
   PopoverItem, SearchBox, Stack, useArrowItemNavigation,
 } from '@helmx/ui'
 import type { ProjectDirectory } from '../contracts.js'
 import { ProjectOverview } from './overview.tsx'
-import { projectConversationsTarget, projectHomeTarget, projectsTarget, useProjectSummaries, useText } from './project-model.ts'
+import { projectConversationsTarget, projectHomeTarget, projectsTarget, useText, verifiedMain } from './project-model.ts'
 
 type Group = ProjectDirectory['groups'][number]
 
@@ -91,9 +91,8 @@ export function ProjectHeader({ conversation, isSplit, mobile, menuOnly, menuOpe
   const projectId = data?.byConversation[conversationId]
   const group = data?.groups.find(g => g.id === projectId)
   const main = group?.mainConversationId === conversationId
-  const summaries = useProjectSummaries(!menuOnly && group ? data : undefined)
-  const summary = group && summaries.get(group.id)
-  const mainId = summary?.mainId
+  const { summary } = useConversation(!menuOnly ? group?.mainConversationId : undefined, { includeLive: false, includeDetail: false })
+  const mainId = group && data && verifiedMain(group, data, summary)
   const navigate = isSplit ? ctx.openSplitScreen : ctx.openScreen
   const openScreen = useCallback((target: string) => { navigate(target); onNavigate?.() }, [navigate, onNavigate])
   const [picker, setPicker] = useState<{ fromProjectId?: string }>()
@@ -130,8 +129,10 @@ export function ProjectHeader({ conversation, isSplit, mobile, menuOnly, menuOpe
   }, [menuOpen, registerMenuItems, conversationId, projectId, group, main, mainId, data, status, retry, pending, run, openScreen, locale])
 
   return <>
-    {!menuOnly && group && data && <ProjectNavigation key={group.id} conversation={conversation} group={group}
-      main={mainId === conversationId} count={summary?.attention.size ?? 0} isSplit={isSplit} mobile={mobile} />}
+    {!menuOnly && group && data && <GroupActivity groupId={group.id} directoryDoc="directory">{counts =>
+      <ProjectNavigation key={group.id} conversation={conversation} group={group}
+        main={mainId === conversationId} count={counts?.needsAttention ?? 0} isSplit={isSplit} mobile={mobile} />}
+    </GroupActivity>}
     {data && picker && <AssignmentPicker directory={data} conversationId={conversationId} fromProjectId={picker.fromProjectId}
       mobile={mobile} create={() => openScreen(`${projectsTarget}?dialog=create`)} close={() => setPicker(undefined)} />}
   </>
