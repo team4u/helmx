@@ -13,10 +13,10 @@ import { usePluginLocale } from '../i18n.js'
 import { formatErrorMessage } from '../client-utils.js'
 import { useAsyncRequest, useLatest, useResolvedCopy } from '../internal/hooks.js'
 import {
-  DIRECTORY_PICKER_COPY, ancestorPathsOf, filterDirectoryEntries, findMatchingFileEntry,
+  DIRECTORY_PICKER_COPY, ancestorPathsOf, filterDirectoryEntries, resolveDirectorySelection,
   formatDirectoryPickerCopy, isFileDirectoryEntry, isNotDirectoryError, isTildeOrAbsolutePath,
   resolveInitialDirectoryProbe, splitPathBreadcrumbs,
-  type DirectoryPickerCopy, type DirectoryPickerMode,
+  type DirectoryPickerCopy, type DirectoryPickerMode, type InitialDirectoryProbeResult,
 } from './directory-picker-model.js'
 
 export interface DirectoryPickerModalProps {
@@ -58,8 +58,7 @@ export function DirectoryPickerModal({
   const [error, setError] = useState<string | null>(null)
   const [fallbackNotice, setFallbackNotice] = useState<string | null>(null)
 
-  const req = useAsyncRequest()
-  const { start: startReq, finish: finishReq, abort: abortReq, setLoading: setReqLoading, isAbort } = req
+  const { loading, start, abort, setLoading, isAbort } = useAsyncRequest()
   const initialPathRef = useLatest(initialPath)
   const copyRef = useLatest(copy)
   const listDirsRef = useLatest(effectiveListDirs)
@@ -69,118 +68,74 @@ export function DirectoryPickerModal({
   const breadcrumbsRef = useRef<HTMLDivElement | null>(null)
   const bodyRef = useRef<HTMLDivElement | null>(null)
 
-  const fetchDir = useCallback(
-    (listFn: NonNullable<PluginClientNodesPort['listNodeDirs']>, signal: AbortSignal, path?: string) =>
-      listFn(effectiveNodeId, {
-        ...(path !== undefined && path !== '' ? { path } : {}),
-        ...(isFileMode ? { includeFiles: true } : {}),
-        signal,
-      }),
-    [effectiveNodeId, isFileMode],
-  )
-
-  const applyListingResult = useCallback(
-    (
-      nextListing: NodeDirectoryListing,
-      opts?: { matchedFilePath?: string; matchedFileHidden?: boolean; fellBackFrom?: string },
-    ) => {
-      setListing(nextListing)
-      setPathInput(nextListing.path)
-      setQuery('')
-      if (opts?.matchedFilePath !== undefined) {
-        setSelectedFilePath(opts.matchedFilePath)
-        if (opts.matchedFileHidden === true) setShowHidden(true)
+  const loadDir = useCallback(async (targetPath?: string, initial = false) => {
+    const listFn = listDirsRef.current
+    setFallbackNotice(null)
+    if (!listFn) {
+      abort()
+      setLoading(false)
+      setError(copyRef.current.nodeUnavailableTooltip)
+      return
+    }
+    const { signal, isCurrent, finish } = start()
+    const list = (path?: string) => listFn(effectiveNodeId, {
+      ...(path !== undefined && path !== '' ? { path } : {}),
+      ...(isFileMode ? { includeFiles: true } : {}),
+      signal,
+    })
+    setError(null)
+    try {
+      let result: InitialDirectoryProbeResult
+      if (initial) {
+        result = await resolveInitialDirectoryProbe(targetPath, { isFileMode, list })
       } else {
-        setSelectedFilePath(null)
-        if (opts?.fellBackFrom !== undefined) {
-          setFallbackNotice(
-            formatDirectoryPickerCopy(copyRef.current.fallbackNotice, {
-              requested: opts.fellBackFrom,
-              resolved: nextListing.path,
-            }),
-          )
+        // An explicit jump can resolve a file in its parent, but must surface other failures.
+        try {
+          result = { listing: await list(targetPath) }
+        } catch (error) {
+          if (!isCurrent() || isAbort(error, signal)) return
+          if (!isFileMode || !targetPath || !isNotDirectoryError(error)) throw error
+          const parent = ancestorPathsOf(targetPath, undefined, 1)[0]
+          if (parent === undefined) throw error
+          const listing = await list(parent)
+          if (!isCurrent()) return
+          result = resolveDirectorySelection(listing, targetPath, true)
         }
       }
-    },
-    [copyRef],
-  )
-
-  const loadDir = useCallback(
-    async (targetPath?: string) => {
-      const listFn = listDirsRef.current
-      if (listFn === undefined) {
-        abortReq(); setReqLoading(false); setFallbackNotice(null); setError(copyRef.current.nodeUnavailableTooltip)
-        return
+      if (!isCurrent()) return
+      const { listing, matchedFilePath, matchedFileHidden, fellBackFrom } = result
+      setListing(listing)
+      setPathInput(listing.path)
+      setQuery('')
+      setSelectedFilePath(matchedFilePath ?? null)
+      if (matchedFileHidden) setShowHidden(true)
+      if (fellBackFrom !== undefined) {
+        setFallbackNotice(formatDirectoryPickerCopy(copyRef.current.fallbackNotice, { requested: fellBackFrom, resolved: listing.path }))
       }
-      const { gen, signal, isCurrent } = startReq()
-      setError(null)
-      setFallbackNotice(null)
-      try {
-        const res = await fetchDir(listFn, signal, targetPath)
-        if (isCurrent()) applyListingResult(res)
-      } catch (err) {
-        if (!isCurrent() || isAbort(err, signal)) return
-        if (isFileMode && targetPath && isNotDirectoryError(err)) {
-          const parentDir = ancestorPathsOf(targetPath, undefined, 1)[0]
-          if (parentDir !== undefined) {
-            try {
-              const parentListing = await fetchDir(listFn, signal, parentDir)
-              if (!isCurrent()) return
-              const matched = findMatchingFileEntry(parentListing.entries, targetPath, parentListing.platform)
-              applyListingResult(
-                parentListing,
-                matched !== undefined
-                  ? { matchedFilePath: matched.path, matchedFileHidden: matched.name.startsWith('.') }
-                  : { fellBackFrom: targetPath },
-              )
-              return
-            } catch (parentErr) {
-              if (isCurrent() && !isAbort(parentErr, signal)) setError(formatErrorMessage(parentErr, copyRef.current.loadFailed))
-              return
-            }
-          }
-        }
-        setError(formatErrorMessage(err, copyRef.current.loadFailed))
-      } finally {
-        finishReq(gen)
-      }
-    },
-    [abortReq, applyListingResult, copyRef, fetchDir, finishReq, isAbort, isFileMode, listDirsRef, setReqLoading, startReq],
-  )
+    } catch (error) {
+      if (isCurrent() && !isAbort(error, signal)) setError(formatErrorMessage(error, copyRef.current.loadFailed))
+    } finally {
+      finish()
+    }
+  }, [abort, copyRef, effectiveNodeId, isAbort, isFileMode, listDirsRef, setLoading, start])
 
   useEffect(() => {
+    setSelectedFilePath(null)
+    setQuery('')
     if (!open) {
-      abortReq(); setSelectedFilePath(null); setReqLoading(false); setError(null); setFallbackNotice(null); setQuery('')
+      abort()
+      setLoading(false)
+      setError(null)
+      setFallbackNotice(null)
       return
     }
-    const listFn = listDirsRef.current
-    if (!hasListDirs || listFn === undefined) {
-      abortReq(); setListing(null); setSelectedFilePath(null); setQuery(''); setShowHidden(false)
-      setFallbackNotice(null); setReqLoading(false); setError(copyRef.current.nodeUnavailableTooltip)
-      return
-    }
-    const { gen, signal, isCurrent } = startReq()
-    const rawInitial = (initialPathRef.current ?? '').trim()
-    setListing(null); setSelectedFilePath(null)
-    setPathInput(rawInitial !== '' && isTildeOrAbsolutePath(rawInitial) ? rawInitial : '')
-    setQuery(''); setShowHidden(false); setError(null); setFallbackNotice(null)
-
-    void (async () => {
-      try {
-        const result = await resolveInitialDirectoryProbe(rawInitial, {
-          isFileMode,
-          list: (path) => fetchDir(listFn, signal, path),
-        })
-        if (isCurrent()) applyListingResult(result.listing, result)
-      } catch (err) {
-        if (isCurrent() && !isAbort(err, signal)) setError(formatErrorMessage(err, copyRef.current.loadFailed))
-      } finally {
-        finishReq(gen)
-      }
-    })()
-
-    return () => abortReq()
-  }, [open, effectiveNodeId, isFileMode, hasListDirs, abortReq, applyListingResult, copyRef, fetchDir, finishReq, initialPathRef, isAbort, listDirsRef, setReqLoading, startReq])
+    setListing(null)
+    setShowHidden(false)
+    const path = (initialPathRef.current ?? '').trim()
+    if (hasListDirs) setPathInput(isTildeOrAbsolutePath(path) ? path : '')
+    void loadDir(path, true)
+    if (hasListDirs) return abort
+  }, [open, hasListDirs, abort, loadDir, initialPathRef, setLoading])
 
   useEffect(() => {
     if (!open) return
@@ -189,7 +144,6 @@ export function DirectoryPickerModal({
   }, [open, listing?.path])
 
   const filtered = useMemo(() => filterDirectoryEntries(listing?.entries ?? [], { query, showHidden }), [listing, query, showHidden])
-  const loading = req.loading
   const nav = useListKeyboardNav({
     count: filtered.visible.length,
     enabled: open && !loading && filtered.visible.length > 0,

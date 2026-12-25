@@ -1,7 +1,8 @@
 import React from 'react'
 import { HelmxIcon } from '../icons.js'
 import { joinClass } from '../join-class.js'
-import { useToggleControl } from './primitive-helpers.js'
+import { useChoiceControlProps } from './field-context.js'
+import { isImeComposingEvent } from './primitive-helpers.js'
 
 export interface SwitchProps {
   checked: boolean
@@ -23,82 +24,52 @@ export interface CheckboxProps extends SwitchProps {
   indeterminate?: boolean
 }
 
-interface ToggleFrameProps extends SwitchProps {
+function ToggleFrame({ controlRole, forwardedRef, ...props }: CheckboxProps & {
   controlRole: 'switch' | 'checkbox'
-  ariaChecked: boolean | 'mixed'
-  wrapClass: string
-  buttonClass: string
-  labelClass: string
-  indicator: React.ReactNode
   forwardedRef: React.ForwardedRef<HTMLButtonElement>
-}
-
-function ToggleFrame({
-  checked, onChange, disabled = false, invalid, required, label, id, name, title, style,
-  'aria-label': ariaLabel, 'aria-describedby': ariaDescribedBy, controlRole, ariaChecked,
-  wrapClass, buttonClass, labelClass, indicator, forwardedRef,
-}: ToggleFrameProps) {
-  const control = useToggleControl({ checked, onChange, disabled, invalid, required, label, id, 'aria-label': ariaLabel, 'aria-describedby': ariaDescribedBy })
+}) {
+  const { checked, onChange, disabled = false, label, title, name, style, className } = props
+  const hasOwnLabel = label !== undefined && label !== null && label !== ''
+  const control = useChoiceControlProps(props, hasOwnLabel)
+  const mixed = controlRole === 'checkbox' && props.indeterminate
+  const base = `helmx-${controlRole}`
+  const toggle = () => { if (!disabled) onChange(!checked) }
   return (
-    <span className={wrapClass} style={style} title={title}>
+    <span className={joinClass(`${base}-wrap`, disabled && 'is-disabled', className)} style={style} title={title}>
       <button
         ref={forwardedRef}
         type="button"
         role={controlRole}
-        id={control.controlId}
+        {...control}
         name={name}
-        aria-checked={ariaChecked}
-        aria-label={control.ariaLabel}
-        aria-invalid={control.ariaInvalid}
-        aria-required={control.ariaRequired}
-        aria-describedby={control.ariaDescribedBy}
+        aria-checked={mixed ? 'mixed' : checked}
+        aria-label={props['aria-label'] ?? (typeof label === 'string' ? label : undefined)}
         disabled={disabled}
-        className={buttonClass}
-        onClick={control.onClick}
-        onKeyDown={control.onKeyDown}
+        className={joinClass(base, checked && 'is-checked', mixed && 'is-indeterminate')}
+        onClick={toggle}
+        onKeyDown={(event) => {
+          if (disabled || event.defaultPrevented || isImeComposingEvent(event) || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return
+          if (event.key !== ' ' && event.key !== 'Enter') return
+          event.preventDefault()
+          toggle()
+        }}
         title={title}
       >
-        {indicator}
+        {controlRole === 'switch' ? <span className="helmx-switch-thumb" /> : (mixed || checked) ? (
+          <HelmxIcon name={mixed ? 'minus' : 'check'} size={10} className="helmx-checkbox-icon" />
+        ) : null}
       </button>
-      {control.hasOwnLabel ? <label htmlFor={control.controlId} className={labelClass}>{label}</label> : null}
+      {hasOwnLabel ? <label htmlFor={control.id} className={`${base}-label`}>{label}</label> : null}
     </span>
   )
 }
 
 export const Switch = React.forwardRef<HTMLButtonElement, SwitchProps>(function Switch(props, ref) {
-  return (
-    <ToggleFrame
-      {...props}
-      forwardedRef={ref}
-      controlRole="switch"
-      ariaChecked={props.checked}
-      wrapClass={joinClass('helmx-switch-wrap', props.disabled && 'is-disabled', props.className)}
-      buttonClass={joinClass('helmx-switch', props.checked && 'is-checked')}
-      labelClass="helmx-switch-label"
-      indicator={<span className="helmx-switch-thumb" />}
-    />
-  )
+  return <ToggleFrame {...props} forwardedRef={ref} controlRole="switch" />
 })
 Switch.displayName = 'Switch'
 
-export const Checkbox = React.forwardRef<HTMLButtonElement, CheckboxProps>(function Checkbox({ indeterminate = false, ...props }, ref) {
-  return (
-    <ToggleFrame
-      {...props}
-      forwardedRef={ref}
-      controlRole="checkbox"
-      ariaChecked={indeterminate ? 'mixed' : props.checked}
-      wrapClass={joinClass('helmx-checkbox-wrap', props.disabled && 'is-disabled', props.className)}
-      buttonClass={joinClass('helmx-checkbox', props.checked && 'is-checked', indeterminate && 'is-indeterminate')}
-      labelClass="helmx-checkbox-label"
-      indicator={
-        indeterminate
-          ? <HelmxIcon name="minus" size={10} className="helmx-checkbox-icon" />
-          : props.checked
-            ? <HelmxIcon name="check" size={10} className="helmx-checkbox-icon" />
-            : null
-      }
-    />
-  )
+export const Checkbox = React.forwardRef<HTMLButtonElement, CheckboxProps>(function Checkbox(props, ref) {
+  return <ToggleFrame {...props} forwardedRef={ref} controlRole="checkbox" />
 })
 Checkbox.displayName = 'Checkbox'

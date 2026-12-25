@@ -186,26 +186,25 @@ export interface InitialDirectoryProbeResult {
   readonly matchedFileHidden?: boolean
 }
 
+export function resolveDirectorySelection(listing: NodeDirectoryListing, target: string, fileMode: boolean): InitialDirectoryProbeResult {
+  const matched = fileMode ? findMatchingFileEntry(listing.entries, target, listing.platform) : undefined
+  return matched === undefined
+    ? { listing, fellBackFrom: target }
+    : { listing, matchedFilePath: matched.path, matchedFileHidden: matched.name.startsWith('.') }
+}
+
 export async function resolveInitialDirectoryProbe(
   initialPath: string | undefined,
   opts: { readonly isFileMode: boolean; readonly list: (path?: string) => Promise<NodeDirectoryListing> },
 ): Promise<InitialDirectoryProbeResult> {
   const trimmed = initialPath?.trim()
   if (!trimmed || !isTildeOrAbsolutePath(trimmed)) return { listing: await opts.list(undefined) }
-  const candidates = [trimmed, ...ancestorPathsOf(trimmed).slice(0, 4)]
-  for (let i = 0; i < candidates.length; i += 1) {
+  for (const path of [trimmed, ...ancestorPathsOf(trimmed)]) {
     try {
-      const listing = await opts.list(candidates[i]!)
-      if (i === 0) return { listing }
-      const matched = opts.isFileMode ? findMatchingFileEntry(listing.entries, trimmed, listing.platform) : undefined
-      return {
-        listing,
-        ...(matched !== undefined
-          ? { matchedFilePath: matched.path, matchedFileHidden: matched.name.startsWith('.') }
-          : { fellBackFrom: trimmed }),
-      }
+      const listing = await opts.list(path)
+      return path === trimmed ? { listing } : resolveDirectorySelection(listing, trimmed, opts.isFileMode)
     } catch (error) {
-      if (!(isMissingDirectoryError(error) || (i === 0 && opts.isFileMode && isNotDirectoryError(error)))) throw error
+      if (!isMissingDirectoryError(error)) throw error
     }
   }
   return { listing: await opts.list(undefined), fellBackFrom: trimmed }

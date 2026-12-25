@@ -1,5 +1,4 @@
 import {
-  useCallback,
   useRef,
   type AriaAttributes,
   type AriaRole,
@@ -8,7 +7,7 @@ import {
   type ReactNode,
   type Ref,
 } from 'react'
-import { assignRef } from '../has-renderable.js'
+import { useMergedRef } from '../has-renderable.js'
 import { joinClass } from '../join-class.js'
 import { Popover, PopoverAnchor, PopoverContent, PopoverPortal, type PopoverContentProps } from './Popover.js'
 import { SearchBox } from './SearchBox.js'
@@ -107,15 +106,8 @@ export function CompletionPopoverShell({
   const interactedOutsideRef = useRef(false)
   const dismissedByEscapeRef = useRef(false)
 
-  const assignContentRef = useCallback((node: HTMLDivElement | null) => {
-    internalContentRef.current = node
-    assignRef(contentRef, node)
-  }, [contentRef])
-
-  const assignSearchInputRef = useCallback((node: HTMLInputElement | null) => {
-    internalSearchInputRef.current = node
-    assignRef(search?.inputRef, node)
-  }, [search?.inputRef])
+  const assignContentRef = useMergedRef(internalContentRef, contentRef)
+  const assignSearchInputRef = useMergedRef(internalSearchInputRef, search?.inputRef)
 
   const stableVirtualAnchorRef = useRef<{ getBoundingClientRect(): DOMRect; contextElement?: Element }>({
     getBoundingClientRect: () => toDomRect(anchorValueRef.current?.getBoundingClientRect() ?? ZERO_RECT),

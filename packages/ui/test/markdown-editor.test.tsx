@@ -15,7 +15,7 @@ import { extractCodeHighlightSpans } from '../src/primitives/markdown-editor/cod
 import { extractSlashCommandQuery, filterMarkdownSlashCommands, hasTrailingDoubleBraceTrigger } from '../src/primitives/markdown-editor/config.js'
 import { extractFindSeedFromSelection, findLiteralRangesInText, isFindShortcut, isPlainPasteShortcut, isReplaceShortcut, replaceAllInPlainText } from '../src/primitives/markdown-editor/find-replace.js'
 import { applyInlineMarkToSource, applyLinkToSource, resolveEditorKeyIntent } from '../src/primitives/markdown-editor/keymap.js'
-import { hasSemanticRichHtml, isSingleHttpUrl, looksLikeMarkdownText, postProcessSerializedMarkdown } from '../src/primitives/markdown-editor/round-trip.js'
+import { hasSemanticRichHtml, isSingleHttpUrl, looksLikeMarkdownText, postProcessSerializedMarkdown, preProcessMarkdownForParse } from '../src/primitives/markdown-editor/round-trip.js'
 import {
   actClick, actKey, actMouse, actRender, actType, assertExcludesAll, assertIncludesAll,
   buttonByText, resetHappyDom, settle, waitForCondition, withMountedRoot,
@@ -139,6 +139,22 @@ describe('MarkdownEditor round-trip through the production WYSIWYG runtime & hel
     assert.match(out, /\|\s*Name\s*\|\s*Count\s*\|/)
     assert.equal(await roundTrip(out), out)
     assert.equal(postProcessSerializedMarkdown('> > \\[!TIP\\]\n> > nested'), '> > [!TIP]\n> > nested')
+  })
+
+  test('mixed backtick runs and quoted fences shield only matching code spans during both passes', () => {
+    const markdown = [
+      '``x ` {{inside}} y`` {{outside}} ` {{after}}',
+      '> ~~~text',
+      '> {{fenced}}',
+      '> ~~~',
+      'plain',
+      '  {{indented}}',
+    ].join('\n')
+    const result = preProcessMarkdownForParse(markdown, { promptSafe: true, hardBreakStyle: 'newline' })
+    assert.deepEqual([...result.slotRestoreMap.values()], ['{{outside}}', '{{after}}', '  ', '{{indented}}'])
+    assert.ok(result.markdown.includes('``x ` {{inside}} y``') && result.markdown.includes('> {{fenced}}'))
+    assert.equal(postProcessSerializedMarkdown('``a ` \\<x>`` \\<y>\n> ~~~\n> \\<z>\n> ~~~', { promptSafe: true }),
+      '``a ` \\<x>`` <y>\n> ~~~\n> \\<z>\n> ~~~')
   })
 
   test('round-trips all 5 {{...}} template slot syntaxes without backslash or autolink corruption', async () => {
@@ -412,12 +428,13 @@ describe('MarkdownEditor SSR & DOM interactions', () => {
     }
     try {
       await withMountedRoot(<Harness />, async ({ host }) => {
-        ref.current?.focus('end')
+        await actRender(() => ref.current?.focus('end'))
         await waitForCondition(() => q(host, '.helmx-md-prosemirror') !== null && q(host, '.helmx-md-host--hidden') === null)
         await waitForCondition(() => document.activeElement === q(host, '.helmx-md-prosemirror'))
         assert.equal(qa(host, '.helmx-md-mount').length, 1)
         await actRender(() => setVis(false)); await waitForCondition(() => qa(host, '.helmx-md-mount').length === 0)
-        await actRender(() => setVis(true)); ref.current?.focus('end')
+        await actRender(() => setVis(true))
+        await actRender(() => ref.current?.focus('end'))
         await waitForCondition(() => qa(host, '.helmx-md-mount').length === 1 && document.activeElement === q(host, '.helmx-md-prosemirror'))
         assert.equal(qa(host, '.helmx-md-mount').length, 1)
       })

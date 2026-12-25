@@ -1,9 +1,9 @@
-import React, { useEffect, useId, useMemo, useRef, useState } from 'react'
+import React, { useEffect, useMemo, useRef, useState } from 'react'
 import * as RadixSelect from '@radix-ui/react-select'
 import { HelmxIcon } from '../icons.js'
 import { useUiTranslator } from '../ui-locale-context.js'
 import { uiCopy } from '../ui-copy.js'
-import { FieldContext, mergeAriaDescribedBy, useFieldContext } from './field-context.js'
+import { FieldContext, useChoiceControlProps } from './field-context.js'
 import { Popover, PopoverContent, PopoverTrigger } from './Popover.js'
 import { SearchBox } from './SearchBox.js'
 import { useListKeyboardNav } from './roving-nav.js'
@@ -77,8 +77,7 @@ export function SelectPortal({
 
 function useSharedSelectState<T extends string>(props: BaseSelectProps<T>, onClose?: () => void) {
   const t = useUiTranslator()
-  const generatedId = useId()
-  const field = useFieldContext()
+  const control = useChoiceControlProps(props)
   const [internalOpen, setInternalOpen] = useState(false)
   const isControlled = props.open !== undefined
   const isOpen = isControlled ? props.open! : internalOpen
@@ -90,10 +89,15 @@ function useSharedSelectState<T extends string>(props: BaseSelectProps<T>, onClo
   return {
     t,
     resolvedPlaceholder: props.placeholder ?? t(uiCopy.select),
-    selectId: props.id ?? field?.controlId ?? generatedId,
-    resolvedInvalid: props.invalid ?? field?.invalid ?? false,
-    resolvedRequired: props.required ?? (field?.required === true ? true : undefined),
-    resolvedDescribedBy: mergeAriaDescribedBy(props['aria-describedby'], field?.describedBy),
+    trigger: {
+      ...control,
+      className: 'helmx-select-trigger',
+      disabled: props.disabled ?? false,
+      'aria-label': props['aria-label'],
+      'aria-haspopup': 'listbox' as const,
+    },
+    prefix: props.prefixIcon ? <HelmxIcon name={props.prefixIcon} size={12} className="helmx-select-prefix" /> : null,
+    chevron: <HelmxIcon name="chevron-down" size={12} className={joinClass('helmx-select-chevron', isOpen && 'helmx-select-chevron-open')} />,
     isOpen,
     handleOpenChange,
     popperSide: (props.direction === 'up' ? 'top' : props.direction === 'down' ? 'bottom' : undefined) as 'top' | 'bottom' | undefined,
@@ -108,11 +112,9 @@ function SingleSelectInner<T extends string = string>(props: SingleSelectProps<T
     options,
     onChange,
     disabled = false,
-    prefixIcon,
     className = '',
     style,
     size,
-    'aria-label': ariaLabel,
     name,
     inline = false,
     popoverClassName,
@@ -135,27 +137,18 @@ function SingleSelectInner<T extends string = string>(props: SingleSelectProps<T
         value={value}
         onValueChange={(val: string) => { if (val !== value) onChange({ target: { value: val as T, name } }) }}
         disabled={disabled}
-        required={s.resolvedRequired}
+        required={s.trigger['aria-required']}
         name={name}
         open={s.isOpen}
         onOpenChange={s.handleOpenChange}
       >
         <RadixSelect.Trigger
-          id={s.selectId}
-          className="helmx-select-trigger"
-          disabled={disabled}
-          aria-label={ariaLabel}
-          aria-invalid={s.resolvedInvalid ? true : undefined}
-          aria-required={s.resolvedRequired}
-          aria-describedby={s.resolvedDescribedBy}
-          aria-haspopup="listbox"
+          {...s.trigger}
           title={selectedOption && typeof selectedOption.label === 'string' ? selectedOption.label : undefined}
         >
-          {prefixIcon ? <HelmxIcon name={prefixIcon} size={12} className="helmx-select-prefix" /> : null}
+          {s.prefix}
           <RadixSelect.Value placeholder={displayedLabel}>{displayedLabel}</RadixSelect.Value>
-          <RadixSelect.Icon asChild>
-            <HelmxIcon name="chevron-down" size={12} className={joinClass('helmx-select-chevron', s.isOpen ? 'helmx-select-chevron-open' : undefined)} />
-          </RadixSelect.Icon>
+          <RadixSelect.Icon asChild>{s.chevron}</RadixSelect.Icon>
         </RadixSelect.Trigger>
 
         {s.isOpen || mounted ? (
@@ -207,7 +200,6 @@ function SearchSelectInner<T extends string = string>(props: MultiSelectProps<T>
     onChange,
     onValuesChange,
     disabled = false,
-    prefixIcon,
     className = '',
     style,
     size,
@@ -227,7 +219,7 @@ function SearchSelectInner<T extends string = string>(props: MultiSelectProps<T>
     setSearchTerm('')
     nav.setActiveIndex(-1)
   })
-  const listboxId = `${s.selectId}-listbox`
+  const listboxId = `${s.trigger.id}-listbox`
   useEffect(() => { if (!s.isOpen) setSearchTerm('') }, [s.isOpen])
 
   const selectedValues = useMemo(() => Array.from(value ?? []), [value])
@@ -261,7 +253,7 @@ function SearchSelectInner<T extends string = string>(props: MultiSelectProps<T>
     })
   }, [options, searchTerm])
 
-  const triggerLabel = useMemo(() => {
+  const renderLabel = () => {
     if (renderTriggerLabel) return renderTriggerLabel(selectedValues, options)
     if (selectedValues.length === 0) {
       return <span className="helmx-select-label helmx-select-placeholder">{s.resolvedPlaceholder}</span>
@@ -276,7 +268,8 @@ function SearchSelectInner<T extends string = string>(props: MultiSelectProps<T>
         ? s.t({ en: `All selected (${selectedValues.length})`, 'zh-CN': `已全选 (${selectedValues.length})` })
         : s.t({ en: `${selectedValues.length} selected`, 'zh-CN': `已选择 ${selectedValues.length} 项` })
     return <span className="helmx-select-label">{text}</span>
-  }, [renderTriggerLabel, selectedValues, options, s])
+  }
+  const triggerLabel = renderLabel()
 
   const nav = useListKeyboardNav({
     count: filteredOptions.length,
@@ -311,6 +304,21 @@ function SearchSelectInner<T extends string = string>(props: MultiSelectProps<T>
   const activeOpt = filteredOptions[activeIndex]
   const activeOptionId = activeOpt && !activeOpt.disabled ? `${listboxId}-opt-${activeIndex}` : undefined
 
+  const renderAction = (label: string, getValues: () => T[], unavailable = false) => (
+    <button
+      type="button"
+      className="btn btn-ghost btn-xs helmx-select-action-btn"
+      disabled={disabled || unavailable}
+      onClick={(event) => {
+        event.preventDefault()
+        event.stopPropagation()
+        commitChange(getValues())
+      }}
+    >
+      {label}
+    </button>
+  )
+
   const contentNode = (
     <div ref={viewportRef} className="helmx-select-viewport" style={{ maxHeight: 280, overflowY: 'auto' }} onKeyDown={handlePopoverKeyDown}>
       {searchable && options.length > 4 && (
@@ -334,30 +342,8 @@ function SearchSelectInner<T extends string = string>(props: MultiSelectProps<T>
       )}
       {showActions && !single && (
         <div className="helmx-select-actions" onClick={(e) => e.stopPropagation()}>
-          <button
-            type="button"
-            className="btn btn-ghost btn-xs helmx-select-action-btn"
-            onClick={(e) => {
-              e.preventDefault()
-              e.stopPropagation()
-              commitChange(options.filter((opt) => !opt.disabled).map((opt) => opt.value))
-            }}
-            disabled={disabled}
-          >
-            {s.t(uiCopy.selectAll)}
-          </button>
-          <button
-            type="button"
-            className="btn btn-ghost btn-xs helmx-select-action-btn"
-            onClick={(e) => {
-              e.preventDefault()
-              e.stopPropagation()
-              commitChange([])
-            }}
-            disabled={disabled || selectedValues.length === 0}
-          >
-            {s.t(uiCopy.clear)}
-          </button>
+          {renderAction(s.t(uiCopy.selectAll), () => options.filter((opt) => !opt.disabled).map((opt) => opt.value))}
+          {renderAction(s.t(uiCopy.clear), () => [], selectedValues.length === 0)}
         </div>
       )}
       <div id={listboxId} role="listbox" aria-multiselectable={single ? undefined : true} aria-label={ariaLabel} aria-activedescendant={activeOptionId} tabIndex={0}>
@@ -412,21 +398,14 @@ function SearchSelectInner<T extends string = string>(props: MultiSelectProps<T>
           <button
             type="button"
             role="combobox"
-            id={s.selectId}
-            className="helmx-select-trigger"
-            disabled={disabled}
-            aria-label={ariaLabel}
-            aria-invalid={s.resolvedInvalid ? true : undefined}
-            aria-required={s.resolvedRequired}
-            aria-describedby={s.resolvedDescribedBy}
-            aria-haspopup="listbox"
+            {...s.trigger}
             aria-expanded={s.isOpen}
             aria-controls={listboxId}
             onKeyDown={(event) => { if (s.isOpen && event.key === 'Enter' && (event.ctrlKey || event.metaKey)) event.preventDefault() }}
           >
-            {prefixIcon ? <HelmxIcon name={prefixIcon} size={12} className="helmx-select-prefix" /> : null}
+            {s.prefix}
             {triggerLabel}
-            <HelmxIcon name="chevron-down" size={12} className={joinClass('helmx-select-chevron', s.isOpen ? 'helmx-select-chevron-open' : undefined)} />
+            {s.chevron}
           </button>
         </PopoverTrigger>
         {inline ? (

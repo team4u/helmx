@@ -1,5 +1,6 @@
-import React, { createContext, forwardRef, useCallback, useContext, useEffect, useRef, useState } from 'react'
+import React, { createContext, forwardRef, useContext, useEffect, useRef, useState } from 'react'
 import * as TabsPrimitive from '@radix-ui/react-tabs'
+import { useMergedRef } from '../has-renderable.js'
 import { joinClass } from '../join-class.js'
 import { useHorizontalOverflow } from './use-horizontal-overflow.js'
 import type { SegmentedControlItem, SegmentedControlProps, TabsContextValue, TabsSize, TabsVariant } from './primitive-helpers.js'
@@ -69,14 +70,7 @@ export const TabsList = forwardRef<React.ComponentRef<typeof TabsPrimitive.List>
   const context = useContext(TabsContext)
   const resolvedVariant = variantProp ?? context.variant
   const localRef = useRef<HTMLDivElement | null>(null)
-  const setMergedRef = useCallback(
-    (node: HTMLDivElement | null) => {
-      localRef.current = node
-      if (typeof ref === 'function') ref(node)
-      else if (ref !== null) ref.current = node
-    },
-    [ref],
-  )
+  const setMergedRef = useMergedRef(localRef, ref)
   const overflow = useHorizontalOverflow(localRef, { enabled: scrollable, layoutKey: React.Children.count(children) })
   const baseClass = VARIANT_CLASSES[resolvedVariant].list
 

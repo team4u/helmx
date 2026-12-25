@@ -1,117 +1,51 @@
 import React from 'react'
 import * as RadixDialog from '@radix-ui/react-dialog'
 import {
-  DialogFrameContent,
-  DialogFrameOverlay,
-  DialogFramePortal,
-  DialogFrameRoot,
+  DialogFrameContent, DialogFrameDescription, DialogFrameOverlay, DialogFramePortal, DialogFrameRoot, DialogFrameTitle,
+  type DialogFrameOptions,
 } from './DialogFrame.js'
 
-export interface DialogProps extends RadixDialog.DialogProps {
-  /** Force inline rendering (skip DOM portal); automatic under SSR. */
-  inline?: boolean
+export interface DialogProps extends RadixDialog.DialogProps, DialogFrameOptions {
   /** Override whether this dialog occupies a modal z-index slot in `overlayStack`. */
   overlayActive?: boolean
-  /** Bind a mobile `CloseWatcher` while open. Disable for URL-hash-driven overlays. */
-  closeWatcher?: boolean
 }
 
-export function Dialog({ inline = false, overlayActive, closeWatcher, children, open, defaultOpen, onOpenChange, ...restProps }: DialogProps) {
-  return (
-    <DialogFrameRoot
-      Root={RadixDialog.Root}
-      inline={inline}
-      overlayActive={overlayActive}
-      closeWatcher={closeWatcher}
-      open={open}
-      defaultOpen={defaultOpen}
-      onOpenChange={onOpenChange}
-      restProps={restProps}
-    >
-      {children}
-    </DialogFrameRoot>
-  )
+export function Dialog({ overlayActive, ...props }: DialogProps) {
+  return <DialogFrameRoot Root={RadixDialog.Root} overlayActive={overlayActive} props={props} />
 }
 
 export interface DialogPortalProps extends RadixDialog.DialogPortalProps {
   inline?: boolean
 }
 
-export function DialogPortal({ inline, children, ...restProps }: DialogPortalProps) {
-  return (
-    <DialogFramePortal Portal={RadixDialog.Portal} inline={inline} restProps={restProps}>
-      {children}
-    </DialogFramePortal>
-  )
+export function DialogPortal(props: DialogPortalProps) {
+  return <DialogFramePortal Portal={RadixDialog.Portal} props={props} />
 }
 
 export interface DialogOverlayProps extends React.ComponentPropsWithoutRef<typeof RadixDialog.Overlay> {}
-
-export const DialogOverlay = React.forwardRef<React.ComponentRef<typeof RadixDialog.Overlay>, DialogOverlayProps>(
-  function DialogOverlay({ className, style, ...restProps }, ref) {
-    return <DialogFrameOverlay ref={ref} Overlay={RadixDialog.Overlay} className={className} style={style} restProps={restProps} />
-  },
-)
+export const DialogOverlay = React.forwardRef<HTMLDivElement, DialogOverlayProps>(function DialogOverlay(props, ref) {
+  return <DialogFrameOverlay {...props} ref={ref} Overlay={RadixDialog.Overlay} />
+})
 
 export interface DialogContentProps extends React.ComponentPropsWithoutRef<typeof RadixDialog.Content> {}
-
-export const DialogContent = React.forwardRef<React.ComponentRef<typeof RadixDialog.Content>, DialogContentProps>(
-  function DialogContent(
-    { className, style, tabIndex, onOpenAutoFocus, onCloseAutoFocus, onEscapeKeyDown, onPointerDownOutside, onInteractOutside, ...restProps },
-    ref,
-  ) {
-    return (
-      <DialogFrameContent
-        ref={ref}
-        Content={RadixDialog.Content}
-        focusContainerOnOpen
-        exemptOutsideEvents
-        className={className}
-        style={style}
-        tabIndex={tabIndex}
-        onOpenAutoFocus={onOpenAutoFocus}
-        onCloseAutoFocus={onCloseAutoFocus}
-        onEscapeKeyDown={onEscapeKeyDown}
-        onPointerDownOutside={onPointerDownOutside}
-        onInteractOutside={onInteractOutside}
-        restProps={restProps}
-      />
-    )
-  },
-)
+export const DialogContent = React.forwardRef<HTMLDivElement, DialogContentProps>(function DialogContent(props, ref) {
+  return <DialogFrameContent {...props} ref={ref} Content={RadixDialog.Content} alert={false} />
+})
 
 export interface DialogTitleProps extends React.ComponentPropsWithoutRef<typeof RadixDialog.Title> {}
-
-export const DialogTitle = React.forwardRef<React.ComponentRef<typeof RadixDialog.Title>, DialogTitleProps>(
-  function DialogTitle({ className, style, ...props }, ref) {
-    return <RadixDialog.Title ref={ref} className={className ?? 'helmx-modal-title'} style={{ margin: 0, ...style }} {...props} />
-  },
-)
+export const DialogTitle = React.forwardRef<HTMLHeadingElement, DialogTitleProps>(function DialogTitle(props, ref) {
+  return <DialogFrameTitle {...props} ref={ref} Title={RadixDialog.Title} />
+})
 
 export interface DialogDescriptionProps extends React.ComponentPropsWithoutRef<typeof RadixDialog.Description> {}
-
-export const DialogDescription = React.forwardRef<
-  React.ComponentRef<typeof RadixDialog.Description>,
-  DialogDescriptionProps
->(function DialogDescription({ className, style, ...props }, ref) {
-  return <RadixDialog.Description ref={ref} className={className} style={{ margin: 0, ...style }} {...props} />
+export const DialogDescription = React.forwardRef<HTMLParagraphElement, DialogDescriptionProps>(function DialogDescription(props, ref) {
+  return <DialogFrameDescription {...props} ref={ref} Description={RadixDialog.Description} />
 })
 
 export interface DialogCloseProps extends React.ComponentPropsWithoutRef<typeof RadixDialog.Close> {}
-
-export const DialogClose = React.forwardRef<React.ComponentRef<typeof RadixDialog.Close>, DialogCloseProps>(
-  function DialogClose(props, ref) {
-    return <RadixDialog.Close ref={ref} {...props} />
-  },
-)
-
+export const DialogClose: React.ForwardRefExoticComponent<DialogCloseProps & React.RefAttributes<HTMLButtonElement>> = RadixDialog.Close
 export interface DialogTriggerProps extends React.ComponentPropsWithoutRef<typeof RadixDialog.Trigger> {}
-
-export const DialogTrigger = React.forwardRef<React.ComponentRef<typeof RadixDialog.Trigger>, DialogTriggerProps>(
-  function DialogTrigger(props, ref) {
-    return <RadixDialog.Trigger ref={ref} {...props} />
-  },
-)
+export const DialogTrigger: React.ForwardRefExoticComponent<DialogTriggerProps & React.RefAttributes<HTMLButtonElement>> = RadixDialog.Trigger
 
 Dialog.Root = RadixDialog.Root
 Dialog.Portal = DialogPortal
