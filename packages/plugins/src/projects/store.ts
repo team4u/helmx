@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { HelmxError, checkSchema, s, type HelmxPluginContext } from '@helmx/protocol'
+import { FORK_INITIALIZER_CAPABILITY_ID, HelmxError, checkSchema, s, type ForkInitializerCapability, type HelmxPluginContext } from '@helmx/protocol'
 import {
   asDeletedConversationId, createSerialQueue, getConversationOrUndefined, ignoreConversationNotFound, listAllKvEntries,
 } from '../shared-helpers.js'
@@ -176,9 +176,12 @@ export function createProjectStore(ctx: HelmxPluginContext, deps: {
     if (deps.busy(ids)) busy(roots[0]!)
   }
 
-  async function join(projectId: string, id: number, fromProjectId?: string, tracking?: ProjectMembership['tracking']): Promise<ProjectMembership> {
-    const project = requireProject(projectId)
+  function assertJoinable(project: Project): void {
     if (project.archivedAt !== undefined) throw new HelmxError('project_archived', `Restore project '${project.name}' before attaching conversations`, 409)
+  }
+
+  async function join(projectId: string, id: number, fromProjectId?: string, tracking?: ProjectMembership['tracking']): Promise<ProjectMembership> {
+    assertJoinable(requireProject(projectId))
     topLevel(id)
     const previous = membership(id)
     if (previous?.projectId === projectId) {
@@ -248,6 +251,16 @@ export function createProjectStore(ctx: HelmxPluginContext, deps: {
     async track(projectId, id, tracking) { await setTracking(projectId, id, tracking) },
   }
   ctx.provide(PROJECT_CONTEXT_CAPABILITY_ID, capability)
+  ctx.provide<ForkInitializerCapability>(FORK_INITIALIZER_CAPABILITY_ID, {
+    initializeFork({ sourceConversationId, targetConversationId }) {
+      const project = resolve(sourceConversationId)
+      if (!project) return
+      assertJoinable(project)
+      // A fork copies history once. Its main role, tracking and subsequent moves are independent.
+      memberships.set(targetConversationId, { projectId: project.id, joinedAt: Date.now() })
+      rebuild()
+    },
+  })
   registerProjectActions(ctx, store, { create, update, archive, remove, join, detach, setMain, setTracking })
 
   ctx.hook.onInput(async ({ input, conversationId }) => {

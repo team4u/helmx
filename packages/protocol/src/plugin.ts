@@ -269,6 +269,12 @@ export interface ConversationActionGuardCapability {
   }): void
 }
 
+/** Synchronously seed session documents before a new independent fork becomes observable. Throw to reject the fork. */
+export const FORK_INITIALIZER_CAPABILITY_ID = 'helmx.fork-initializer' as const
+export interface ForkInitializerCapability {
+  initializeFork(input: { sourceConversationId: number; targetConversationId: number }): undefined
+}
+
 export const FORK_CWD_RESOLVER_CAPABILITY_ID = 'helmx.fork-cwd-resolver' as const
 export interface ForkCwdResolverCapability {
   resolveForkCwd(input: { sourceConversationId: number; nodeId: string; cwd: string }): string | undefined

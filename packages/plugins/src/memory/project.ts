@@ -2,6 +2,7 @@ import { lstat, mkdir, readdir, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import { HelmxError, type HelmxPluginContext, type PluginKvHandle } from '@helmx/protocol'
 import { PROJECT_CONTEXT_CAPABILITY_ID, PROJECTS_PLUGIN_ID, type ProjectContextCapability } from '../contracts.js'
+import { getConversationOrUndefined } from '../shared-helpers.js'
 import { PROJECT_MEMBERSHIP_DOC } from '../projects/contracts.js'
 import type { DreamChangePreview } from './store.js'
 import type { DreamProfileRunRecord } from './dream.js'
@@ -59,7 +60,17 @@ export class ProjectMemory {
     if (provider) return provider.resolve(conversationId)?.id
     // When the owner is disabled, only a confirmed absence permits automatic Profile writes.
     if (!this.ctx.host.listPlugins().some((p) => p.id === PROJECTS_PLUGIN_ID)) return undefined
-    return this.ctx.host.hasStoredSessionDoc(PROJECTS_PLUGIN_ID, PROJECT_MEMBERSHIP_DOC, conversationId) === false ? undefined : null
+    // A fork created during downtime can still contain a member's history. Do not infer a project ID.
+    const seen = new Set<number>()
+    let id: number | undefined = conversationId
+    while (id !== undefined) {
+      if (seen.has(id) || this.ctx.host.hasStoredSessionDoc(PROJECTS_PLUGIN_ID, PROJECT_MEMBERSHIP_DOC, id) !== false) return null
+      seen.add(id)
+      const source = getConversationOrUndefined(this.ctx.host, id)
+      if (!source) return null
+      id = source.parentConversationId ?? source.forkedFrom?.conversationId
+    }
+    return undefined
   }
 
   require(id?: string | null): string {

@@ -50,7 +50,8 @@ flowchart LR
 
 插件通过 `ctx.action({ id, inputSchema, outputSchema, idempotent?, ... })` 声明的动作自动同步映射到 HTTP、CLI、`run_action`、Workflow 与 Web 五端（拓扑图见 [overview.md](./overview.md)）。
 
-- **模型侧动态发现与自省**：工具 `run_action` 支持 **`{ discover: true, pluginId?, query? }`** 按插件或关键词列出当前可用动作，支持 **`{ describe: true, actionId }`** 拉取精确参数 Schema，再通过默认调用形态执行业务操作。
+- **模型侧动态发现与自省**：工具 `run_action` 支持 **`{ discover: true, pluginId?, query? }`** 列出当前可用动作，传入插件或关键词时还会返回参数摘要。支持 **`{ describe: true, actionId }`** 拉取精确参数 Schema，再通过默认调用形态执行业务操作。
+- **独立分叉初始化**（`FORK_INITIALIZER_CAPABILITY_ID`）。宿主在新顶层分叉可见前同步调用 `initializeFork({ sourceConversationId, targetConversationId })`。插件可根据来源写入目标的 `sessionDoc`，禁止异步操作。抛错会撤销新会话并清理其会话文档。具有 `parentConversationId` 的执行子会话跳过这一步。
 - **跨插件动作守卫（`CONVERSATION_ACTION_GUARD_CAPABILITY_ID`）**：能力 ID `helmx.conversation-action-guard` 允许策略插件（如 `builtin:plan` 只读规划模式）拦截会话内通过 `run_action`、委托 `invokeAction` 或该会话子进程携带 `process` Token 发起的非幂等写操作，违规时返回 **`403 action_read_only_violation`**。
 
 ---

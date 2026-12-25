@@ -648,8 +648,8 @@ export class BtwRunner {
         this.deps.kv.set(String(btwId), toKvRecord(sessionRecord))
         await this.deps.kv.flush()
 
-        // Side conversations stay top-level after keep. Establish their own membership before any input.
-        if (projects && project) {
+        // Cross-profile and empty-history conversations bypass the fork initializer.
+        if (projects && project && !forkedFromHistory) {
           await this.deps.ctx.host.invokeAction(projects.pluginId, 'attach', { projectId: project.id, conversationId: btwId })
         }
 

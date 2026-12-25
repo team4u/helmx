@@ -738,6 +738,18 @@ export async function forkConversation(
       ownedBy: effectiveOwnedBy, nodeId: sourceNodeId, cwd: effectiveCwd, model: sourceMeta.model,
       thinkingLevel: sourceMeta.thinkingLevel, modelOverride: forkedModelOverride, thinkingLevelOverride: sourceMeta.thinkingLevelOverride,
     }))
+    // Do not yield between exposing the new mirror row and initializing its session documents.
+    if (explicitParentId === undefined) {
+      try {
+        ctx.o.initializeFork({ sourceConversationId: id, targetConversationId: newId })
+      } catch (error) {
+        ctx.forkSources.delete(newId)
+        ctx.store.deleteConv(newId)
+        await ctx.store.flushPublic()
+        ctx.events.publish('conversation.deleted', { conversationId: newId })
+        throw error
+      }
+    }
   })
   await ctx.store.flushPublic()
   await alignConversationModel(ctx, newId)

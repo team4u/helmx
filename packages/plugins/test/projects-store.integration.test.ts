@@ -168,6 +168,44 @@ test('真实 Worktree 委托创建独立顶层会话，旧主会话删除后保�
   await plugins.invokeAction('builtin:worktree', 'worktree_detach_current', { cleanup: true, deleteBranch: true }, { conversationId: peerId })
 })
 
+test('独立分叉在首条输入前取得项目归属，跟进、主会话与后续移动各自独立，归档时拒绝且无残留', async t => {
+  const { kernel, faux } = await openMinimalRuntime([createProjectsPlugin(), createMemoryPlugin()], { t })
+  const { plugins, conversations } = kernel
+  const act = <T = unknown>(action: string, input: unknown) => plugins.invokeAction(pluginId, action, input) as Promise<T>
+  const { id: projectId } = await act<Project>('create', { name: 'Fork scope' })
+  const { id } = await conversations.createConversation({ title: 'Source' })
+  const source = { projectId, conversationId: id }
+  await act('attach', source)
+  await act('track', { ...source, tracking: 'open' })
+  await act('set_main', source)
+  faux.setResponses([fauxAssistantMessage('Accepted.')])
+  await conversations.submitInput(id, '项目的发布流程。')
+  await conversations.waitForIdle(id)
+  const fork = await conversations.forkConversation(id)
+  const membership = (conversationId: number) => plugins.getPublicSessionDoc(pluginId, PROJECT_MEMBERSHIP_DOC, conversationId).value as { projectId: string; tracking?: string } | null
+  assert.equal(fork.parentConversationId, undefined)
+  assert.equal(membership(fork.id)?.projectId, projectId)
+  assert.equal(membership(fork.id)?.tracking, undefined)
+  assert.equal(membership(id)?.tracking, 'open')
+  assert.equal((await act<Project>('get', { projectId })).mainConversationId, id)
+  const update = await plugins.executeTool('update_memory', { mode: 'replace', text: 'Project-only fact' }, { conversationId: fork.id }) as { presentationMeta: { projectId: string } }
+  assert.equal(update.presentationMeta.projectId, projectId)
+  const child = await conversations.forkConversation(id, { parentConversationId: id })
+  assert.equal(membership(child.id), null)
+  const independent = await conversations.forkConversation(child.id)
+  assert.equal(membership(independent.id)?.projectId, projectId)
+  await act('archive', { projectId })
+  const ids = () => conversations.listConversations().map(c => c.id)
+  const before = ids()
+  await assertRejectsCode(() => conversations.forkConversation(id), 'project_archived', 409)
+  assert.deepEqual(ids(), before)
+  await act('restore', { projectId })
+  await act('detach', source)
+  assert.equal(membership(fork.id)?.projectId, projectId)
+  assert.equal(membership(independent.id)?.projectId, projectId)
+  assert.equal(membership((await conversations.forkConversation(id)).id), null)
+})
+
 test('结算完成前不能移动归属，停用 Projects 时独立会话仍能写入角色记忆且项目成员不会串写', async t => {
   const started = deferred(), release = deferred()
   const barrier: PluginDefinition = { id: 'test:barrier', definePlugin(ctx) {
@@ -192,6 +230,8 @@ test('结算完成前不能移动归属，停用 Projects 时独立会话仍能�
   await plugins.disable(pluginId)
   const update = (conversationId: number) => plugins.executeTool('update_memory', { mode: 'replace', text: 'Scoped' }, { conversationId })
   await assertRejectsCode(() => update(id), 'project_context_unavailable')
+  const copy = await conversations.forkConversation(id)
+  await assertRejectsCode(() => update(copy.id), 'project_context_unavailable')
   assert.ok((await update(other) as { presentationMeta: { profileId: string } }).presentationMeta.profileId === 'assistant')
   await conversations.submitInput(id, '这条项目经验不能进入角色记忆。')
   await conversations.waitForIdle(id)
