@@ -1,11 +1,13 @@
 import { useEffect, useId, useMemo, useRef, useState } from 'react'
+import { useStore } from 'zustand'
 import { isPlainObject, resolveLocalizedText, type AskAnswers, type AskDecision, type AskSpec } from '@helmx/protocol/browser'
 import { Button, Callout, Dialog, DialogTitle, DialogTrigger, Field, HelmxIcon, HelperText, IconButton, MobileSheet, Stack, Textarea } from '@helmx/ui'
-import { SchemaForm, validateAndBuildSchemaFormPayload, type SchemaFormDraftValue, type SchemaFormValues } from '@helmx/plugin-client'
+import { SchemaForm, validateAndBuildSchemaFormPayload, type SchemaFormDraftValue } from '@helmx/plugin-client'
 import { useWebLocale } from '../../i18n/use-web-locale.js'
-import { useStoreActions } from '../../lib/store-context.js'
+import { useHelmxExternalStore, useStoreActions } from '../../lib/store-context.js'
 import { useIsMobileViewport } from '../../lib/use-media-query.js'
 import {
+  type AskCardAnswers,
   areAskAnswersEqual,
   extractTerminalSnapshot,
   isMultiChoiceField,
@@ -25,6 +27,7 @@ import {
 } from '../ask-dock-model.js'
 import { AskFieldInput } from '../AskDockFields.js'
 import { clearConversationFormDirty, setConversationFormDirty } from '../conversation-stores.js'
+import { askDraftKey } from './ask-drafts.js'
 import { askInputLayout } from './schema-model.js'
 import { useConversationDirtySink } from '../conversation-window-model.js'
 
@@ -39,9 +42,7 @@ export interface AskCardCollapseProps {
   onCollapsedChange: (collapsed: boolean) => void
 }
 
-export function AskCard({
-  ask, source, hostConversationId, isPrimaryCard, hasNextPendingAsk, shortcutPanel, shortcutActive, compact = false, onOpenSource, onFocusReturn, collapse, autoFocus = true, focusRequest = 0,
-}: {
+interface AskCardProps {
   ask: AskSpec; source?: AskSourceInfo; hostConversationId: number; isPrimaryCard: boolean; hasNextPendingAsk: boolean
   shortcutPanel: 'primary' | 'split'; shortcutActive: boolean; compact?: boolean
   onOpenSource?: (conversationId: number) => void; onFocusReturn?: () => void
@@ -49,7 +50,15 @@ export function AskCard({
   autoFocus?: boolean
   /** Monotonic counter: each increment moves focus into this card (see `useAskCardFocusRequest`). */
   focusRequest?: number
-}) {
+}
+
+export function AskCard(props: AskCardProps) {
+  return <AskCardForm key={askDraftKey(props.ask)} {...props} />
+}
+
+function AskCardForm({
+  ask, source, hostConversationId, isPrimaryCard, hasNextPendingAsk, shortcutPanel, shortcutActive, compact = false, onOpenSource, onFocusReturn, collapse, autoFocus = true, focusRequest = 0,
+}: AskCardProps) {
   const { openRightConversation, pushNotice } = useStoreActions()
   const { locale, t } = useWebLocale()
   const formId = useId()
@@ -64,9 +73,12 @@ export function AskCard({
   const useSheet = isMobile && (layout.kind === 'form' || layout.kind === 'json')
   const [sheetOpen, setSheetOpen] = useState(false)
   const displayAsk = useMemo(() => ({ ...ask, fields: layout.kind === 'simple' ? layout.fields : [] }), [ask, layout])
-  const [draft, setDraft] = useState(() => layout.kind === 'form' ? layout.initial : { values: {} as SchemaFormValues, touched: {} as Record<string, boolean> })
+  const drafts = useHelmxExternalStore()!.askDrafts
+  const draftStore = drafts.get(ask)
+  const { answers, form, json: jsonDraft, submitting, locked } = useStore(draftStore)
+  const draft = form ?? (layout.kind === 'form' ? layout.initial : undefined)
   const initialJson = useMemo(() => JSON.stringify(ask.initialValues, null, 2), [ask.initialValues])
-  const [json, setJson] = useState(initialJson)
+  const json = jsonDraft ?? initialJson
   const [localErrors, setLocalErrors] = useState<Record<string, string>>({})
   const [jsonError, setJsonError] = useState(false)
   const defaultDecision = ask.decisions?.find((option) => option.recommended && option.validateAnswers) ??
@@ -95,12 +107,26 @@ export function AskCard({
   const { isWindowShortcutOwner, focusStepPrimaryControl } = useAskCardFocus({
     askId: ask.id, formRef, isPrimaryCard, safeActiveStep, safeActiveStepRef, shortcutPanel, shortcutActive: shortcutActive && !collapsed, hostConversationId, autoFocus,
   })
-  const { submitting, submittingRef, submitLocked, submitLockedRef, error, fieldErrors, submitAnswers, cancel } = useAskCardSubmission({
+  const submission = useAskCardSubmission({
     ask, formRef, hasNextPendingAsk, onFocusReturn,
     onSuperseded: () => pushNotice({ type: 'notification', level: 'warning', title: t('composer.ask.supersededNotice') }),
   })
+  const { submittingRef, submitLockedRef, error, fieldErrors } = submission
+  const submitLocked = locked || submission.submitLocked
+  const runSubmission = async (kind: 'answer' | 'cancel', send: () => Promise<void>): Promise<void> => {
+    const current = draftStore.getState()
+    if (!drafts.isCurrent(ask, draftStore) || current.submitting !== null || (kind === 'answer' && current.locked)) return
+    draftStore.setState({ submitting: kind })
+    try { await send() } finally {
+      draftStore.setState({ submitting: null, locked: current.locked || submitLockedRef.current })
+    }
+  }
+  const cancel = () => runSubmission('cancel', submission.cancel)
   const submitDraft = async (simple: AskAnswers, option = defaultDecision): Promise<void> => {
     if (ask.decisions !== undefined && option === undefined) return
+    // A sibling card may have edited the draft before React committed this view.
+    const current = draftStore.getState()
+    if (current.answers !== answers && current.answers !== simple) return
     const validate = option?.validateAnswers !== false
     let payload = simple
     setLocalErrors({})
@@ -114,12 +140,13 @@ export function AskCard({
           field['enum'] === undefined && field['oneOf'] === undefined && field['anyOf'] === undefined
       }))
     } else if (layout.kind === 'form') {
-      const parsed = validateAndBuildSchemaFormPayload(layout.fields, draft.values, locale, { touched: draft.touched, partial: !validate })
+      const latest = current.form ?? layout.initial
+      const parsed = validateAndBuildSchemaFormPayload(layout.fields, latest.values, locale, { touched: latest.touched, partial: !validate })
       if (!parsed.ok && validate) { setLocalErrors(parsed.fieldErrors); return }
       payload = (parsed.ok ? parsed.payload : parsed.partialPayload ?? {}) as AskAnswers
     } else if (layout.kind === 'json') {
       try {
-        const parsed: unknown = JSON.parse(json)
+        const parsed: unknown = JSON.parse(current.json ?? initialJson)
         if (!isPlainObject(parsed)) throw new Error('expected a JSON object')
         payload = parsed as AskAnswers
       } catch {
@@ -127,16 +154,26 @@ export function AskCard({
         payload = {}
       }
     }
-    await submitAnswers(payload, option?.value)
+    await runSubmission('answer', () => submission.submitAnswers(payload, option?.value))
   }
-  const { answers, answersRef, applyFieldPatch, advanceOrSubmitFromStep, submitSingleOption, enterNextOrSubmit, submitForm } = useAskCardAnswers({
+  const { answersRef, applyFieldPatch: patchField, advanceOrSubmitFromStep, enterNextOrSubmit, submitForm } = useAskCardAnswers({
     ask: displayAsk, isStepper, isSingleConfirm, isSingleQuickChoice, lastStepIndex, submittingRef, submitLockedRef,
     submitAnswers: submitDraft, focusStepPrimaryControl, setActiveStep,
   })
+  // The stepper and keyboard read this ref synchronously, including on the same event as a patch.
+  answersRef.current = answers
+  const applyFieldPatch: AskCardAnswers['applyFieldPatch'] = (index, patch, meta) => {
+    const current = draftStore.getState()
+    if (current.submitting !== null) return current.answers
+    answersRef.current = current.answers
+    const next = patchField(index, patch, meta)
+    draftStore.setState({ answers: next })
+    return next
+  }
   const { handleSharedKeyDown, optionFocusReqs, customFocusSignals } = useAskCardKeyboard({
     ask: displayAsk, isStepper, isSingleConfirm, lastStepIndex, formRef, cancelBtnRef, safeActiveStepRef, answersRef, submittingRef,
     isWindowShortcutOwner, focusStepPrimaryControl, submitAnswers: submitDraft, applyFieldPatch, advanceOrSubmitFromStep, setActiveStep,
-    disabled: collapsed || useSheet,
+    disabled: collapsed || useSheet || submitting !== null,
   })
   useEffect(() => {
     if (!isStepper) return
@@ -147,7 +184,7 @@ export function AskCard({
 
   const dirtySink = useConversationDirtySink()
   const isDraftDirty = submitting !== null || (layout.kind === 'simple' && !areAskAnswersEqual(answers, ask.initialValues)) ||
-    (layout.kind === 'json' && json !== initialJson) || (layout.kind === 'form' && draft !== layout.initial)
+    (layout.kind === 'json' && json !== initialJson) || (layout.kind === 'form' && form !== undefined)
   const formDirtyKey = `ask-card:${formId}`
   if (dirtySink?.forms !== undefined) {
     if (isDraftDirty) dirtySink.forms.set(formDirtyKey, true)
@@ -216,7 +253,7 @@ export function AskCard({
                 focusOptionReq={optionFocusReqs[field.name]}
                 disabled={submitting !== null || (submitLocked && isSingleConfirm)}
                 onPatchAnswers={(patch, meta) => applyFieldPatch(index, patch, meta)}
-                onSingleOptionEnter={(optValue) => submitSingleOption(index, field.name, optValue)}
+                onSingleOptionEnter={(optValue) => advanceOrSubmitFromStep(index, applyFieldPatch(index, { [field.name]: optValue }))}
                 onEnterNextOrSubmit={() => enterNextOrSubmit(index)}
                 onExitTextToCard={() => formRef.current?.focus()}
               />
@@ -236,21 +273,22 @@ export function AskCard({
         </Stack>
       ) : null}
 
-      {layout.kind === 'form' && (
+      {layout.kind === 'form' && draft && (
         <SchemaForm fields={layout.fields} locale={locale} values={draft.values} touched={draft.touched}
           fieldErrors={{ ...fieldErrors, ...localErrors }} disabled={submitting !== null} inline
           onFieldChange={(key, value: SchemaFormDraftValue | undefined) => {
-            const values = { ...draft.values }
+            const current = draftStore.getState().form ?? layout.initial
+            const values = { ...current.values }
             if (value === undefined) delete values[key]
             else values[key] = value
-            setDraft({ ...draft, values, touched: { ...draft.touched, [key]: true } })
+            draftStore.setState({ form: { values, touched: { ...current.touched, [key]: true } } })
             setLocalErrors({})
           }} />
       )}
       {layout.kind === 'json' && (
         <Field label={t('composer.ask.jsonAnswers')} error={jsonError ? t('composer.ask.invalidJsonObject') : undefined}>
           <Textarea mono value={json} rows={5} invalid={jsonError} disabled={submitting !== null}
-            onChange={(event) => { setJson(event.target.value); setJsonError(false) }} />
+            onChange={(event) => { draftStore.setState({ json: event.target.value }); setJsonError(false) }} />
         </Field>
       )}
 
