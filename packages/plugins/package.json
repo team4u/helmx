@@ -175,11 +175,14 @@
     "@earendil-works/pi-durable": "1.11.0",
     "@helmx/env-io": "workspace:*",
     "@helmx/protocol": "workspace:*",
+    "@openuidev/lang-core": "1.4.2",
     "cron-parser": "^5.10.4",
-    "diff": "8.0.4"
+    "diff": "8.0.4",
+    "zod": "4.6.7"
   },
   "devDependencies": {
     "@happy-dom/global-registrator": "^21.0.4",
+    "@helmx/envfabric": "workspace:*",
     "@helmx/hub-http": "workspace:*",
     "@helmx/kernel": "workspace:*",
     "@helmx/platform": "workspace:*",
@@ -197,7 +200,6 @@
     "lucide-react": "^1.66.0",
     "mermaid": "^12.2.0",
     "react": "^19.0.0",
-    "react-dom": "^19.0.0",
-    "@helmx/envfabric": "workspace:*"
+    "react-dom": "^19.0.0"
   }
 }
