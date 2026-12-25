@@ -65,14 +65,6 @@ export function installManualRaf() {
   }
 }
 
-export function stubScrollIntoView() {
-  const original = HTMLElement.prototype.scrollIntoView
-  const calls: HTMLElement[] = []
-  HTMLElement.prototype.scrollIntoView = function () { calls.push(this) }
-  onTestFinished(() => { HTMLElement.prototype.scrollIntoView = original })
-  return calls
-}
-
 interface RenderOpts {
   conv?: ConversationSummary; entries?: ConversationEntry[]; live?: ConversationLive; detailsReady?: boolean
   nextCursor?: string; highlightedEntry?: { conversationId: number; entryId: number } | null; outlineScrollRequest?: OutlineScrollRequest | null; strict?: boolean

@@ -10,7 +10,7 @@ import { act } from 'react'
 import type { Profile } from '@helmx/protocol'
 import {
   actClick, actKey, actType, ensureHappyDom, flushMacrotask, mockMatchMedia, mountDomRoot,
-  resetHappyDom, waitForCondition, type MockMatchMediaHandle, type MountedDomRoot,
+  resetHappyDom, stubScrollIntoView, waitForCondition, type MockMatchMediaHandle, type MountedDomRoot,
 } from './helpers/dom-harness.js'
 import { makeConversation, makePlugin } from './helpers/fixtures.js'
 import { jsonOk, stubFetch } from './helpers/fetch-stub.js'
@@ -338,6 +338,22 @@ describe('standby-pane UX', () => {
       await expectFocus(await waitForComposerEditor((await mountStandby(makeStandbyStore())).host))
       assert.equal(getStandbyFocusRequest(), null)
     } finally { HTMLElement.prototype.focus = origFocus }
+  })
+
+  test('opening a portalled profile list reveals the selected role on its first mount', async () => {
+    setTouch(false)
+    const options = Array.from({ length: 40 }, (_, i) => ({ profileId: `p${i}`, label: `Role ${i}`, tags: [], remoteNodeId: null }))
+    const revealed = stubScrollIntoView()
+    function Picker() {
+      const [open, setOpen] = React.useState(false)
+      return <ProfilePickerRoot open={open} onOpenChange={setOpen} label="Role" profileId="p39" options={options}
+        trigger={<button data-role-trigger>Choose</button>} onSelectProfile={() => {}} onReturnFocus={() => false} />
+    }
+    mounted = await mountDomRoot(<HostStoreProviders value={makeStandbyStore()}><Picker /></HostStoreProviders>)
+    await actClick(q('[data-role-trigger]')!)
+    await flushRaf()
+    const current = q('[data-profile-id="p39"][aria-selected="true"]')
+    assert.ok(current && revealed.includes(current))
   })
 
   test('the shared picker footer can start a standalone topic outside the filtered options', async () => {

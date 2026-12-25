@@ -45,7 +45,7 @@ interface NotesSharedCacheStore {
   catalog: CachedVaultsSnapshot
   vaultsInFlight?: Promise<NotesVaultInfo[] | null>
   indexByVault: Map<string, CachedVaultIndexEntry>
-  indexInFlightByVault: Map<string, Promise<CachedVaultIndexEntry>>
+  indexInFlightByVault: Map<string, { metaRev?: number; request: Promise<CachedVaultIndexEntry> }>
   pendingSeedByTabKey: Map<string, DocumentSeed>
   lastMetaRev: number | null
   listeners: Set<() => void>
@@ -121,14 +121,18 @@ export async function ensureNotesVaultIndex(
   if (!force && existing?.data !== undefined && !existing.stale && (metaRev === undefined || existing.metaRev === metaRev)) return existing
   if (!force) {
     const inFlight = store.indexInFlightByVault.get(vaultId)
-    if (inFlight) return inFlight
+    if (inFlight && (metaRev === undefined || inFlight.metaRev === metaRev)) return inFlight.request
   }
 
   const { indexByVault, indexInFlightByVault } = store
+  // A synchronous client error must also settle after the in-flight entry is registered.
+  let response: Promise<unknown>
+  try { response = ctx.callAction('index', { ...vaultActionParam(vaultId), ...(options.live ? { live: true } : {}) }) }
+  catch (err) { response = Promise.reject(err) }
   const load = async (): Promise<CachedVaultIndexEntry> => {
     let next: CachedVaultIndexEntry
     try {
-      const data = await ctx.callAction('index', { ...vaultActionParam(vaultId), ...(options.live ? { live: true } : {}) }) as NotesIndexResult
+      const data = await response as NotesIndexResult
       next = { data, error: undefined, nodeOffline: false, metaRev: metaRev ?? null, stale: false }
     } catch (err) {
       const prev = indexByVault.get(vaultId)
@@ -138,18 +142,15 @@ export async function ensureNotesVaultIndex(
         nodeOffline: isNodeOfflineError(err), metaRev: metaRev ?? prev?.metaRev ?? null, stale: true,
       }
     }
-    return next
-  }
-  const request = load().then(next => {
-    if (indexInFlightByVault.get(vaultId) !== request) return next.stale ? next : indexByVault.get(vaultId) ?? next
+    if (indexInFlightByVault.get(vaultId)?.request !== request) return next.stale ? next : indexByVault.get(vaultId) ?? next
+    indexInFlightByVault.delete(vaultId)
     indexByVault.set(vaultId, next)
     emit(store)
     return next
-  })
-  indexInFlightByVault.set(vaultId, request)
-  try { return await request } finally {
-    if (indexInFlightByVault.get(vaultId) === request) indexInFlightByVault.delete(vaultId)
   }
+  const request = load()
+  indexInFlightByVault.set(vaultId, { metaRev, request })
+  return request
 }
 
 export function invalidateNotesCacheForMetaRev(metaRev: number): boolean {

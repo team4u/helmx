@@ -279,6 +279,7 @@ export function useListKeyboardNav(options: UseListKeyboardNavOptions): UseListK
 
   const itemRefs = useRef<Array<HTMLElement | null>>([])
   const refCallbacks = useRef<Map<number, (node: HTMLElement | null) => void>>(new Map())
+  const pendingScroll = useRef<(() => void) | null>(null)
   const movement = useRef<'hover' | 'keyboard' | 'programmatic' | undefined>(undefined)
   const hoverGuard = useListHoverGuard()
   const prevRef = useRef({ enabled, count, resetKey })
@@ -307,7 +308,11 @@ export function useListKeyboardNav(options: UseListKeyboardNavOptions): UseListK
     movement.current = undefined
     if (!enabled || effectiveActiveIndex < 0 || source === 'hover') return
     if (scrollActiveItem && (!scrollOnKeyboardOnly || source === 'keyboard')) {
-      scrollListItemIntoView(itemRefs.current[effectiveActiveIndex], scrollContainerRef?.current)
+      // A portal may attach its options after the list owner's effect has run.
+      const reveal = () => scrollListItemIntoView(itemRefs.current[effectiveActiveIndex], scrollContainerRef?.current)
+      if (itemRefs.current[effectiveActiveIndex]) reveal()
+      else pendingScroll.current = reveal
+      return () => { pendingScroll.current = null }
     }
   }, [scrollActiveItem, scrollOnKeyboardOnly, scrollContainerRef, enabled, effectiveActiveIndex, resetKey])
 
@@ -373,7 +378,18 @@ export function useListKeyboardNav(options: UseListKeyboardNavOptions): UseListK
   const getItemRef = useCallback((index: number) => {
     let cb = refCallbacks.current.get(index)
     if (!cb) {
-      cb = (node: HTMLElement | null) => { if (index >= 0) itemRefs.current[index] = node }
+      cb = (node: HTMLElement | null) => {
+        if (index < 0) return
+        itemRefs.current[index] = node
+        if (node && pendingScroll.current && latestRef.current.activeIndex === index) {
+          const reveal = pendingScroll.current
+          queueMicrotask(() => {
+            if (pendingScroll.current !== reveal || !node.isConnected) return
+            pendingScroll.current = null
+            reveal()
+          })
+        }
+      }
       refCallbacks.current.set(index, cb)
     }
     return cb

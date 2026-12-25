@@ -103,3 +103,21 @@ test('shared index refreshes coalesce and late responses cannot replace newer pr
     resetNotesCacheForTests()
   }
 })
+
+test('a new metadata revision refreshes the index as soon as the previous read resolves', async () => {
+  resetNotesCacheForTests()
+  const first = deferred<{ vaultDir: string }>()
+  let calls = 0
+  const ctx = createProxyMock<PluginContext>({ callAction: () => ++calls === 1 ? first.promise : Promise.resolve({ vaultDir: '/new' }) })
+  try {
+    const old = ensureNotesVaultIndex(ctx, 'work', { metaRev: 1 })
+    first.resolve({ vaultDir: '/old' })
+    await Promise.resolve()
+    const fresh = await ensureNotesVaultIndex(ctx, 'work', { metaRev: 2 })
+    await old
+    assert.equal(fresh.data?.vaultDir, '/new')
+    assert.equal(getCachedVaultIndex('work')?.metaRev, 2)
+  } finally {
+    resetNotesCacheForTests()
+  }
+})

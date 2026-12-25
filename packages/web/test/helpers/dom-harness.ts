@@ -4,6 +4,7 @@
  *   的测试可在调用 ensureHappyDom() 后再动态 import 相关模块；
  * - 复用 `@helmx/test-kit/dom` 统一原语，仅保留 Web 专有时钟/计时器重置与同步卸载适配。
  */
+import { onTestFinished } from 'vitest'
 import * as React from 'react'
 import type { Root } from 'react-dom/client'
 import { createReactDomHarness } from '@helmx/test-kit/dom'
@@ -53,4 +54,12 @@ export async function actRender(root: Root, element: React.ReactElement): Promis
   await harness.actRender(() => {
     root.render(element)
   })
+}
+
+export function stubScrollIntoView() {
+  const original = HTMLElement.prototype.scrollIntoView
+  const calls: HTMLElement[] = []
+  HTMLElement.prototype.scrollIntoView = function () { calls.push(this) }
+  onTestFinished(() => { HTMLElement.prototype.scrollIntoView = original })
+  return calls
 }

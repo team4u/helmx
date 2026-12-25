@@ -648,3 +648,20 @@ test('zh-CN：工具栏、筛选、批量、空态文案切换', (t) => {
   assert.ok(textOf(container.querySelector('.batch-bar')).includes('已选 1 项'))
   assert.ok(textOf(container.querySelector('.batch-bar')).includes('反选本页'))
 })
+
+test('an open column filter keeps independent numeric and date drafts across format changes', (t) => {
+  const { container, update } = mount(t)
+  const show = (format: string) => update({ rows, columns: [{ key: 'cost', label: 'Cost', filterable: true, format }] })
+  const lower = () => container.querySelector<HTMLInputElement>('.openui-filter-range input')!
+  show('number')
+  click(container.querySelector('.openui-th-filter')!)
+  setInput(lower(), '10')
+  show('date')
+  assert.ok(!container.querySelector('.openui-filter-error'))
+  assert.equal(lower().value, '')
+  setInput(lower(), '2026-03-01')
+  show('number')
+  assert.equal(lower().value, '10')
+  show('date')
+  assert.equal(lower().value, '2026-03-01')
+})

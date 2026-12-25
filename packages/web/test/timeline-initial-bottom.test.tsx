@@ -2,8 +2,8 @@ import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
 import { describe, test } from 'vitest'
 import { act } from 'react'
-import { makeRect } from './helpers/dom-harness.js'
-import { aEntry, hEntry, installManualRaf, makeConv, stubScrollIntoView, timelineScrollHarness } from './helpers/timeline-scroll.js'
+import { stubScrollIntoView, makeRect } from './helpers/dom-harness.js'
+import { aEntry, hEntry, installManualRaf, makeConv, timelineScrollHarness } from './helpers/timeline-scroll.js'
 
 describe('timeline-initial-bottom', () => {
   const { renderTimeline, rerenderTimeline, innerRO, resetMount } = timelineScrollHarness()

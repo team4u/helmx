@@ -2,9 +2,9 @@ import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
 import { afterEach, describe, test } from 'vitest'
 import { act } from 'react'
-import { makeRect, mountDomRoot, resetHappyDom, type MountedDomRoot } from './helpers/dom-harness.js'
+import { stubScrollIntoView, makeRect, mountDomRoot, resetHappyDom, type MountedDomRoot } from './helpers/dom-harness.js'
 import type { OutlineScrollRequest } from '../src/conversation/ConversationTimeline.js'
-import { aEntry, buildTimeline, hEntry, installManualRaf, makeConv, stubScrollIntoView } from './helpers/timeline-scroll.js'
+import { aEntry, buildTimeline, hEntry, installManualRaf, makeConv } from './helpers/timeline-scroll.js'
 
 describe('timeline-outline-calibration', () => {
   let mounted: MountedDomRoot | undefined

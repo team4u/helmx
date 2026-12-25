@@ -138,12 +138,16 @@ function FilterPanel({ column, rows, initial, locale, onApply }: {
   const date = column.format === 'date'
   const enumInfo = useMemo(() => (!numeric && !date ? enumValues(rows, column.key, column.format) : { values: [], truncated: false }), [rows, column, numeric, date])
   const [checked, setChecked] = useState<Set<string>>(() => new Set(initial?.value instanceof Set ? initial.value : initial?.value !== undefined ? [String(initial.value)] : []))
-  const bound = (key: string) => numeric || date ? String(asPlainObject(initial?.value)?.[key] ?? '') : ''
-  const [lower, setLower] = useState(() => bound(date ? 'from' : 'min'))
-  const [upper, setUpper] = useState(() => bound(date ? 'to' : 'max'))
+  const bound = (key: string) => String(asPlainObject(initial?.value)?.[key] ?? '')
+  const min = useState(() => numeric ? bound('min') : '')
+  const max = useState(() => numeric ? bound('max') : '')
+  const from = useState(() => date ? bound('from') : '')
+  const to = useState(() => date ? bound('to') : '')
+  const [lower, setLower] = date ? from : min
+  const [upper, setUpper] = date ? to : max
   const parse = date ? toDateMs : toNumber
   const invalid = (numeric || date) && [lower, upper].some(raw => raw.trim() !== '' && Number.isNaN(parse(raw)))
-  const empty = checked.size === 0 && !lower.trim() && !upper.trim()
+  const empty = checked.size === 0 && [min, max, from, to].every(([value]) => !value.trim())
   const apply = (): void => {
     if (invalid || empty) return
     const value = date ? { from: lower.trim() || undefined, to: upper.trim() || undefined }
