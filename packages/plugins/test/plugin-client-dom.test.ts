@@ -1,12 +1,12 @@
 /**
  * Happy-DOM / client-bundle execution tests split from `plugin-client.test.ts`.
  */
+import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
 import { afterAll, beforeAll, test, vi } from 'vitest'
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { ensureHappyDom } from '@helmx/test-kit/dom'
 import { PluginHost } from '@helmx/kernel'
 import { hostBackendStub } from '@helmx/kernel/testing'
 import type { MarkdownCodeBlockProps } from '@helmx/protocol/browser'
@@ -83,7 +83,10 @@ function createComponentHarness<P>(initialProps: P) {
     'ModalDialog', 'PaneToolbar', 'ZoomPanStage', 'Dialog', 'DialogPortal', 'DialogOverlay', 'DialogContent', 'DialogTitle', 'DialogClose',
   ] as const
   const ui = Object.fromEntries(uiNames.map((n) => [n, (props: Record<string, unknown>) => ({ type: n, props })])) as Record<(typeof uiNames)[number], (props: Record<string, unknown>) => VNode>
-  const makeEl = (type: unknown, props: Record<string, unknown>) => ({ type, props })
+  // Keep SDK props inspectable while rendering the bundle's own presentation components.
+  const primitives = new Set<unknown>(Object.values(ui))
+  const makeEl = (type: unknown, props: Record<string, unknown>) =>
+    typeof type === 'function' && !primitives.has(type) ? type(props) : { type, props }
   g.__helmx_shared_react_jsx_runtime = { jsx: makeEl, jsxs: makeEl, Fragment: Symbol.for('react.fragment') }
   g.__helmx_shared_ui = { resolveLocalizedText: (lt: Record<string, string>, locale: string) => lt[locale] ?? lt.en ?? '', ...ui }
   g.__helmx_shared_plugin_client = {
@@ -218,7 +221,6 @@ async function assertUnmountStaleGuard<P>(
 }
 
 beforeAll(async () => {
-  ensureHappyDom()
   dataDir = await mkdtemp(join(tmpdir(), 'helmx-plugin-client-dom-'))
   clientRoot = join(dataDir, 'fixture-plugin-src')
   await mkdir(clientRoot, { recursive: true })
