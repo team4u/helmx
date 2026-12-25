@@ -437,8 +437,7 @@ test('行展开：expandable.fields 与 expandable.children 两形态各自生�
   assert.ok(textOf(container.querySelector('.kv-grid')).includes('status'), '未列出字段推断为剩余列')
 })
 
-test('稳定行键：同一实例刷新保留仍存在的选中/展开并剔除消失行；无稳定键数据集变化必须清理', (t) => {
-  // 同一挂载实例上更新 props，模拟刷新；验证状态按 rowKey 对齐而不是按索引。
+function mountUpdatingTable(t: TestContext) {
   const container = document.createElement('div')
   document.body.appendChild(container)
   const root = ReactDOMClient.createRoot(container)
@@ -447,6 +446,77 @@ test('稳定行键：同一实例刷新保留仍存在的选中/展开并剔除�
   const update = (spec: Record<string, unknown>) => {
     React.act(() => { root.render(React.createElement(SpecNodeList, { nodes: [{type:'element', typeName:'Table', partial:false, props:spec as Record<string,unknown>}], ctx })) })
   }
+  return { container, update, dispatches: ctx.dispatches as Dispatch[] }
+}
+
+test('行操作键跟随原始行身份，重复引用、替换同位置的行与重算相同行互不混淆', (t) => {
+  const { container, update, dispatches } = mountUpdatingTable(t)
+  const render = (items: unknown[]) => update({
+    rows: items, columns: [{ key: 'name' }],
+    rowActions: [{ label: 'Open', action: { steps: [{ type: 'custom_action', name: 'Send', params: { text: 'x' } }] } }],
+  })
+  const invoke = (index: number) => {
+    click(container.querySelectorAll('.jr-row-action button')[index]!)
+    return dispatches.at(-1)!.key
+  }
+  const row = { name: 'a', meta: { region: 'east', tier: 1 } }
+  render([row, row])
+  const first = invoke(0)
+  assert.notEqual(invoke(1), first)
+  render([{ name: 'b' }, { meta: { tier: 1, region: 'east' }, name: 'a' }])
+  assert.notEqual(invoke(0), first)
+  assert.equal(invoke(1), first)
+  render([{ id: '42', name: 'a' }])
+  const keyed = invoke(0)
+  render([{ id: '43', name: 'b' }, { id: '42', name: 'renamed' }])
+  assert.equal(invoke(1), keyed)
+})
+
+test('selectedKeys 初始和外部回显都只保留全表有效键，翻页与批量派发不带失效键', (t) => {
+  const { container, update, dispatches } = mountUpdatingTable(t)
+  const spec = {
+    rows, columns, selectable: true, pagination: { pageSize: 2 },
+    onSelectionChange: { steps: [{ type: 'set', target: '$selected' }] },
+    batchActions: [{ label: 'Collect', action: { steps: [{ type: 'custom_action', name: 'Send', params: { text: 'x' } }] } }],
+  }
+  update({ ...spec, selectedKeys: ['absent'] })
+  assert.ok(!container.querySelector('.batch-bar'))
+  click(findButton(container, 'Select row a')!)
+  update({ ...spec, selectedKeys: ['other-absent'] })
+  assert.ok(!container.querySelector('.batch-bar'))
+  update({ ...spec, selectedKeys: ['d', 'missing', 'a', 'd'] })
+  assert.match(textOf(container.querySelector('.batch-bar')), /2 selected/)
+  assert.equal(dispatches.length, 1, '只有主动勾选才派发')
+  click(findButton(container, 'Next page')!)
+  click(findButton(container, 'Collect')!)
+  assert.deepEqual(dispatches.at(-1)?.scope.$selection, { keys: ['d', 'a'], rows: [rows[3], rows[0]] })
+  click(findButton(container, 'Select row d')!)
+  assert.deepEqual(dispatches.at(-1)?.scope.$selection, { keys: ['a'], rows: [rows[0]] })
+  update({ ...spec, rows: rows.slice(1), selectedKeys: ['a', 'd', 'removed'] })
+  click(findButton(container, 'Collect')!)
+  assert.deepEqual(dispatches.at(-1)?.scope.$selection, { keys: ['d'], rows: [rows[3]] })
+})
+
+test('批量确认期间目标消失，不能再提交旧选中键', (t) => {
+  const { container, update, dispatches } = mountUpdatingTable(t)
+  const spec = {
+    rows, columns, selectable: true, selectedKeys: ['a', 'b'],
+    batchActions: [{ label: 'Delete', variant: 'danger', action: { steps: [{ type: 'custom_action', name: 'Send', params: { text: 'x' } }] } }],
+  }
+  update(spec)
+  click(findButton(container, 'Delete')!)
+  assert.ok(document.querySelector('[role="alertdialog"]'))
+  update({ ...spec, rows: rows.slice(1) })
+  assert.ok(!document.querySelector('[role="alertdialog"]'))
+  assert.equal(dispatches.length, 0)
+  click(findButton(container, 'Delete')!)
+  click(findButton(document.body, 'Confirm')!)
+  assert.deepEqual(dispatches.at(-1)?.scope.$selection, { keys: ['b'], rows: [rows[1]] })
+})
+
+test('稳定行键：同一实例刷新保留仍存在的选中/展开并剔除消失行；无稳定键数据集变化必须清理', (t) => {
+  // 同一挂载实例上更新 props，模拟刷新；验证状态按 rowKey 对齐而不是按索引。
+  const { container, update } = mountUpdatingTable(t)
   const checkedKeys = () => [...container.querySelectorAll('tbody tr.jr-row')].filter((tr) => tr.querySelector('[role="checkbox"]')?.getAttribute('aria-checked') === 'true').map((tr) => tr.getAttribute('data-row-key'))
   update({ rowKey: 'id', rows, columns, selectable: true, expandable: true })
   const rowBoxes = () => [...container.querySelectorAll('tbody [role="checkbox"]')] as HTMLButtonElement[]
@@ -469,7 +539,8 @@ test('稳定行键：同一实例刷新保留仍存在的选中/展开并剔除�
   assert.match(textOf(container.querySelector('.jr-table-hint')), /no stable rowKey/)
   click(rowBoxes()[0]!)
   click(container.querySelector('tbody button[aria-expanded]')!)
-  assert.ok(rowBoxes()[0]!.getAttribute('aria-checked') === 'true', '索引键数据集内可选中')
+  update({ rows: [{ name: 'a' }, { name: 'b' }], selectable: true, expandable: true })
+  assert.ok(rowBoxes()[0]!.getAttribute('aria-checked') === 'true', '等值重算保留索引选择')
   assert.ok(container.querySelectorAll('tr.jr-row-details').length === 1)
   update({ rows: [{ name: 'c' }, { name: 'd' }], selectable: true, expandable: true })
   assert.ok(checkedKeys().length === 0, '无稳定键时选中不保留（索引 0 不再指向新行）')

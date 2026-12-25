@@ -140,7 +140,7 @@ export interface RowKeys { keys: string[]; stable: boolean; duplicate: boolean }
 /**
  * Resolve a stable row key: `rowKey` field when present and unique, else `id`, `key`, else positional index.
  * `stable` is false whenever keys are index-derived (no field / all missing / requested field missing on a row),
- * so the table can drop selection/expansion/action feedback on dataset change instead of acting on the wrong row.
+ * so the table can drop selection/expansion on dataset change instead of acting on the wrong row.
  * `duplicate` is true when a key field was requested (explicitly or by default) but its values collided.
  */
 export function resolveRowKeys(rows: Record<string, unknown>[], rowKeyProp: unknown): RowKeys {
@@ -158,6 +158,20 @@ export function resolveRowKeys(rows: Record<string, unknown>[], rowKeyProp: unkn
     if (usable && keys.length > 1) return { keys: rows.map((_, i) => String(i)), stable: false, duplicate: true }
   }
   return { keys: rows.map((_, i) => String(i)), stable: false, duplicate: preferred !== undefined }
+}
+
+/** An unkeyed row keeps its action lock across recomputation and reordering. Identical rows have separate slots. */
+export function unkeyedRowIdentities(rows: Record<string, unknown>[]): string[] {
+  const counts = new Map<string, number>()
+  return rows.map(row => {
+    const content = JSON.stringify(row, (_, value: unknown) => {
+      const record = asRecord(value)
+      return record ? Object.fromEntries(Object.keys(record).sort().map(key => [key, record[key]])) : value
+    })
+    const occurrence = counts.get(content) ?? 0
+    counts.set(content, occurrence + 1)
+    return `${occurrence}:${content}`
+  })
 }
 
 const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2})?(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?)?$/
@@ -460,8 +474,8 @@ export function toggleSelection(selected: ReadonlySet<string>, key: string): Rea
 }
 
 /** Filter selection to keys that still exist after a refresh (drop stale keys). */
-export function pruneSelection(selected: ReadonlySet<string>, validKeys: ReadonlySet<string>): ReadonlySet<string> {
+export function pruneSelection(selected: ReadonlySet<string>, validKeys: Pick<ReadonlySet<string>, 'has'>): ReadonlySet<string> {
   const next = new Set<string>()
   for (const k of selected) if (validKeys.has(k)) next.add(k)
-  return next
+  return next.size === selected.size ? selected : next
 }

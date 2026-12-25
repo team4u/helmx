@@ -184,7 +184,7 @@ export function toCsv(
   const locale = options.locale ?? 'en'
   const guard = options.formulaGuard !== false
   const numeric = options.numericCells ?? 'raw'
-  const header = table.columns.map((c) => csvQuote(c.label)).join(',')
+  const header = table.columns.map((c) => csvQuote(guard ? escapeCsvFormula(c.label) : c.label)).join(',')
   const lines = [header]
   for (const row of table.rows) {
     const cells = table.columns.map((col) => {

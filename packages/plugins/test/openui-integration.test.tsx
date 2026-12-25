@@ -1,6 +1,7 @@
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
 import { test, vi } from 'vitest'
+import { deferred } from '@helmx/test-kit'
 import { buttonByText, mustQuery, queryByText } from '@helmx/test-kit/dom'
 import { setupOpenUiFixtures } from './helpers/openui-fixtures.js'
 
@@ -58,6 +59,47 @@ details = Table(rows, [{key:"id",label:"ID"},{key:"amount",label:"Amount"}], {ro
     input: { ids: ['w1', 'e2'], rows: [REGIONS[0], REGIONS[2]], saved: ['w1', 'e2'] },
   })
   assert.deepEqual(h.sends, [])
+})
+
+test('无行键的表格重算数据时，同行保持在途，其他行可独立操作', async (t) => {
+  const pending = deferred<void>()
+  const h = await mount(t, `root = Card([Button("Recompute", @Set($region,"none")), Button("Filter", @Set($region,"west")), details])
+$region = "all"
+items = [{name:"west",region:"west"},{name:"east",region:"east"}]
+details = Table(@Filter(items,"region","!=",$region), [{key:"name"}], {rowActions:[{label:"Open",action:@Call("test:rows:open",{name:@Event("row.name")})}]})`, {
+    invoke: () => pending.promise,
+  })
+  const open = (index: number) => tableOf(h.container).querySelectorAll<HTMLButtonElement>('.jr-row-action button')[index]!
+  await dom.actClick(open(1))
+  await dom.actClick(buttonByText(h.container, /^Recompute$/))
+  await dom.actClick(open(1))
+  assert.deepEqual(h.calls.map(call => call.input), [{ name: 'east' }])
+  assert.ok(!open(0).disabled)
+  await dom.actClick(buttonByText(h.container, /^Filter$/))
+  assert.equal(tableOf(h.container).querySelectorAll('tbody tr').length, 1)
+  assert.ok(open(0).disabled)
+  await dom.actClick(open(0))
+  assert.deepEqual(h.calls.map(call => call.input), [{ name: 'east' }])
+  await dom.actRender(() => pending.resolve())
+  assert.ok(!open(0).disabled)
+})
+
+test('需确认的行和批量动作失败后只能通过原按钮再次确认', async (t) => {
+  const h = await mount(t, `root = Card([details])
+${rows}
+details = Table(rows, [{key:"id"}], {selectable:true,selectedKeys:["e1"],rowActions:[{label:"Delete",variant:"danger",action:@Call("test:rows:delete",{id:@Event("row.id")})}],batchActions:[{label:"Purge",confirm:"Purge?",action:@Call("test:rows:purge",{ids:@Event("selection.keys")})}]})`, {
+    invoke: async () => { throw new Error('Rejected') },
+  })
+  for (const label of [/^Delete$/, /^Purge$/]) {
+    const before = h.calls.length
+    await dom.actClick(buttonByText(h.container, label))
+    await respondToDialog('Confirm')
+    assert.equal(h.calls.length, before + 1)
+    assert.ok(!queryByText(h.container, /Retry/, 'button'))
+    await dom.actClick(buttonByText(h.container, label))
+    await respondToDialog('Cancel')
+    assert.equal(h.calls.length, before + 1)
+  }
 })
 
 test('只读预览禁用表格排序、选择、搜索、行操作与输入控件，点击不派发', async (t) => {

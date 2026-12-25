@@ -210,7 +210,7 @@ test('LineChart 点击与键盘选择派发 @Event，窄屏标签抽稀', async 
   const data = Array.from({ length: 20 }, (_, i) => ({ day: `D${i + 1}`, v: i }))
   const { container, calls } = await mount(t, `root = Card([trend])
 $source = "history"
-trend = LineChart(${JSON.stringify(data)}, "day", [{field:"v",label:"V"}], {showDots:false,onSelect:@Call("test:charts:pick",{day:@Event("category"),value:@Event("value"),item:@Event("item"),index:@Event("index"),source:$source})})`)
+trend = LineChart(${JSON.stringify(data)}, "day", [{field:"v",label:"V"}], {showDots:false,onSelect:@Call("test:charts:pick",{day:@Event("category"),value:@Event("value"),series:@Event("series"),item:@Event("item"),index:@Event("index"),source:$source})})`)
 
   const plot = container.querySelector('.jr-chart-plot')!
   assert.equal(plot.getAttribute('tabindex'), '0')
@@ -232,7 +232,7 @@ trend = LineChart(${JSON.stringify(data)}, "day", [{field:"v",label:"V"}], {show
   assert.ok(container.querySelector('svg circle.jr-chart-active-dot') !== null, 'hover/focus draws active dot even when showDots is false')
   await dom.actClick(hits[3])
   assert.deepEqual(calls, [{ pluginId: 'test:charts', actionId: 'pick', conversationId: 19,
-    input: { day: 'D4', value: null, item: { day: 'D4', v: 3 }, index: 3, source: 'history' } }])
+    input: { day: 'D4', value: 3, series: 'v', item: { day: 'D4', v: 3 }, index: 3, source: 'history' } }])
 
   const key = (k: string) => dom.actKey(plot, k)
   const activeIndex = () => (document.activeElement as HTMLElement | null)?.dataset['jrIndex']
@@ -248,10 +248,24 @@ trend = LineChart(${JSON.stringify(data)}, "day", [{field:"v",label:"V"}], {show
   assert.equal(activeIndex(), '1')
   await key('Enter')
   assert.equal(calls.length, 2)
-  assert.deepEqual(calls[1]!.input, { day: 'D2', value: null, item: { day: 'D2', v: 1 }, index: 1, source: 'history' })
+  assert.deepEqual(calls[1]!.input, { day: 'D2', value: 1, series: 'v', item: { day: 'D2', v: 1 }, index: 1, source: 'history' })
   await key(' ')
   assert.equal(calls.length, 3)
   assert.deepEqual(calls[2], calls[1])
+})
+
+test('BarChart 按类别命中，多系列只传完整行，单个可见系列返回字段名及实际数值', async (t) => {
+  const data = [{ day: 'Mon', a: 1, b: 0 }, { day: 'Tue', a: 2, b: -5 }, { day: 'Wed', a: 3, b: null }]
+  const { container, calls } = await mount(t, `root = Card([bars])
+bars = BarChart(${JSON.stringify(data)}, "day", [{field:"a"},{field:"b",label:"B"}], {onSelect:@Call("test:charts:pick",{category:@Event("category"),series:@Event("series"),value:@Event("value"),item:@Event("item"),index:@Event("index")})})`)
+  const hits = container.querySelectorAll('button.jr-chart-hit')
+  await dom.actClick(hits[0])
+  assert.deepEqual(calls[0]?.input, { category: 'Mon', series: null, value: null, item: data[0], index: 0 })
+  await dom.actClick(container.querySelector('.jr-chart-legend button'))
+  for (const hit of hits) await dom.actClick(hit)
+  assert.deepEqual(calls.slice(1).map(call => call.input), data.map((item, index) => ({
+    category: item.day, series: 'b', value: item.b, item, index,
+  })))
 })
 
 test('图表按数据点独立防重，在途期间仍能选择其他数据点', async (t) => {

@@ -147,6 +147,14 @@ test('data-export: 数据扁平化（数组/对象/列声明/标量）与单元�
   assert.deepEqual(flattenExportData(rows, badColumns).columns.map((c) => c.key), ['id', 'name', 'nested', 'extra'])
 })
 
+test('data-export: CSV 表头对推断键和显式列名执行公式防护，再转义引号和逗号', () => {
+  const inferred = serializeExport([{ '=x': 1, '+y': 2, '-z': -3, '@risk': 4 }], { format: 'csv' })
+  assert.equal(inferred.text, `${CSV_BOM}'=x,'+y,'-z,'@risk\r\n1,2,-3,4`)
+  const table = flattenExportData([{ x: -1 }], [{ key: 'x', label: '  =SUM("x",2)', format: 'number' }])
+  assert.equal(toCsv(table, { bom: false }), `"'  =SUM(""x"",2)"\r\n-1`)
+  assert.equal(toCsv(table, { bom: false, formulaGuard: false }), `"  =SUM(""x"",2)"\r\n-1`)
+})
+
 test('data-export: CSV 公式注入防护、引号转义、CRLF 与格式化列', () => {
   // 以 = + - @ 或 TAB/CR 开头的单元格前置单引号，其余原样
   assert.equal(escapeCsvFormula('=SUM(A1:A2)'), "'=SUM(A1:A2)")

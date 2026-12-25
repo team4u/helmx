@@ -117,18 +117,15 @@ export function ChartDiagnostics({ messages }: { locale: Locale; messages: strin
 
 /* ------------------------------------------------------------------ selection dispatch */
 
-export interface ChartSelection { category: unknown; value: number | null; series?: string; item?: ChartRecord; index: number }
+export interface ChartSelection { category: unknown; value: number | null; series: string | null; item: ChartRecord; index: number }
 
-/**
- * Selection scope for `onSelect`: `$category` / `$value` / `$series` / `$item` / `$index` are added to the card scope so
- * `state:set` can write `{$category}` and a linked table can read it through `$state.<key>`.
- */
+/** Category-wide hits use explicit nulls so @Event("series") and @Event("value") remain readable. */
 export const selectionScope = (scope: EvalScope, sel: ChartSelection): EvalScope => ({
   ...scope,
   $category: sel.category,
   $value: sel.value,
-  ...(sel.series !== undefined ? { $series: sel.series } : {}),
-  ...(sel.item !== undefined ? { $item: sel.item } : {}),
+  $series: sel.series,
+  $item: sel.item,
   $index: sel.index,
 })
 
@@ -143,7 +140,8 @@ export interface SelectDispatcher {
 /** `onSelect` prop presence turns the chart into an interactive control; each data item gets its own pending key. */
 export function useChartSelection(node: ControlNode, ctx: SpecRenderContext): SelectDispatcher {
   const action = node.props['onSelect']
-  const baseKey = useId()
+  const reactId = useId()
+  const baseKey = (ctx as SpecRenderContext & { controlId?: string }).controlId ?? reactId
   const readOnly = ctx.readOnly === true
   const onSelect = useCallback((sel: ChartSelection) => {
     if (action === undefined || readOnly) return
@@ -207,16 +205,17 @@ export function useChartItemKeys(count: number, onSelect: (index: number) => voi
   onFocus: (e: React.FocusEvent<HTMLDivElement>) => void
   active: number
 } {
-  const [active, setActive] = useState(0)
+  const [focused, setFocused] = useState(0)
+  const active = Math.max(0, Math.min(focused, count - 1))
   const containerRef = useRef<HTMLDivElement | null>(null)
   // Keep the roving index in sync with pointer focus so arrow keys continue from the item the user clicked.
   const onFocus = (e: React.FocusEvent<HTMLDivElement>) => {
     const idx = (e.target as HTMLElement).dataset['jrIndex']
-    if (idx !== undefined && Number(idx) !== active) setActive(Number(idx))
+    if (idx !== undefined && Number(idx) !== active) setFocused(Number(idx))
   }
   const focusIndex = (next: number) => {
     const clamped = Math.max(0, Math.min(count - 1, next))
-    setActive(clamped)
+    setFocused(clamped)
     const el = containerRef.current?.querySelector<HTMLElement>(`[data-jr-index="${clamped}"]`)
     el?.focus()
   }
