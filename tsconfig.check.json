@@ -7,13 +7,12 @@
     "disableSourceOfProjectReferenceRedirect": true,
     "allowImportingTsExtensions": true,
     "jsx": "react-jsx",
-    "baseUrl": ".",
     "paths": {
       "@helmx/test-kit": [
-        "packages/test-kit/src/index.ts"
+        "./packages/test-kit/src/index.ts"
       ],
       "@helmx/test-kit/*": [
-        "packages/test-kit/src/*.ts"
+        "./packages/test-kit/src/*.ts"
       ]
     }
   },

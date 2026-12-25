@@ -17,6 +17,7 @@ WORKDIR /app
 # 1. Copy only the workspace dependency manifests to maximize Docker layer caching for pnpm install
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
 COPY patches ./patches
+COPY scripts/typecheck/package.json scripts/typecheck/
 COPY packages/cli/package.json packages/cli/
 COPY packages/env-io/package.json packages/env-io/
 COPY packages/envfabric/package.json packages/envfabric/

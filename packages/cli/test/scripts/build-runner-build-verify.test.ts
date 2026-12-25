@@ -3,8 +3,9 @@ import { useTempDir } from '@helmx/test-kit/node'
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { readFileSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs'
+import { createRequire } from 'node:module'
 import path from 'node:path'
-import { test } from 'vitest'
+import { test, vi } from 'vitest'
 import { BuildArgError, buildUsageText, computeBackendTscFingerprint, parseBuildArgs, planBuildStages, prepareBuildDist } from '../../../../scripts/build.mjs'
 import { EARLY_TYPECHECK_TARGETS, POST_TSC_TYPECHECK_TARGETS, parseTypecheckArgs, runParallelTypecheck, TYPECHECK_TARGETS, TypecheckArgError, type TypecheckTargetResult } from '../../../../scripts/typecheck.mjs'
 import { VerifyArgError, parseVerifyArgs, planVerifyStages, verifyUsageText } from '../../../../scripts/verify.mjs'
@@ -143,7 +144,8 @@ test('scripts/typecheck.mjs: content SHA-256 fingerprint cache skips clean rerun
       'if (existsSync(extra) && readFileSync(extra, "utf8").includes("oops")) { console.error("src/extra.ts(1,14): error TS2322: Type string is not assignable to type number."); process.exit(1); }',
       'mkdirSync(path.join(process.cwd(), ".cache"), { recursive: true });',
       'const fileNames = ["helper.ts", "index.ts"].map((n) => path.join(process.cwd(), "src", n)).concat(existsSync(extra) ? [extra] : []).map((f) => path.relative(path.join(process.cwd(), ".cache"), f).split(path.sep).join("/"));',
-      'writeFileSync(path.join(process.cwd(), ".cache", "test.tsbuildinfo"), JSON.stringify({ program: { fileNames } }), "utf8");',
+      'const config = JSON.parse(readFileSync(process.argv.at(-1), "utf8"));',
+      'writeFileSync(config.compilerOptions.tsBuildInfoFile, JSON.stringify({ fileNames }), "utf8");',
     ].join('\n'),
     'tsconfig.json': JSON.stringify({
       compilerOptions: { target: 'ES2022', module: 'NodeNext', moduleResolution: 'NodeNext', strict: true, noEmit: true, incremental: true, tsBuildInfoFile: '.cache/test.tsbuildinfo' },
@@ -202,13 +204,70 @@ test('scripts/typecheck.mjs: content SHA-256 fingerprint cache skips clean rerun
   assert.equal(readFileSync(path.join(dir, 'seeded'), 'utf8'), previous)
   writeFileSync(path.join(dir, 'src/extra.ts'), 'export const extra: number = 9;\n')
 
+  // A changed compiler can neither reuse a previous pass nor seed from its shared graph.
+  const fake = readFileSync(fakeTscBin, 'utf8')
+  rmSync(path.join(dir, '.cache'), { recursive: true, force: true })
+  writeFileSync(fakeTscBin, 'process.exit(3)')
+  assert.equal((await runTc({ casRoot: sharedCasDir })).code, 3)
+  assert.throws(() => readFileSync(path.join(dir, '.cache/test.tsbuildinfo')), { code: 'ENOENT' })
+  writeFileSync(fakeTscBin, 'process.exit(0)')
+  assert.equal((await runTc({ casRoot: sharedCasDir })).skipped, false)
+  assert.equal((await runTc({ casRoot: sharedCasDir })).skipped, false)
+  writeFileSync(fakeTscBin, fake)
+
   // Concurrent disjoint runs merge targets without clobbering
   const secondTarget = { label: 'fixture-second', project: 'tsconfig.second.json' }
-  writeFileSync(path.join(dir, 'tsconfig.second.json'), JSON.stringify({ compilerOptions: { target: 'ES2022', module: 'NodeNext', moduleResolution: 'NodeNext', noEmit: true }, include: ['src/helper.ts'] }))
+  writeFileSync(path.join(dir, 'tsconfig.second.json'), JSON.stringify({ compilerOptions: { target: 'ES2022', module: 'NodeNext', moduleResolution: 'NodeNext', noEmit: true, incremental: true, tsBuildInfoFile: '.cache/second.tsbuildinfo' }, include: ['src/helper.ts'] }))
   const [rA, rB] = await Promise.all([runTc({ casRoot: null, force: true }), runTc({ targets: [secondTarget], casRoot: null, force: true })])
   assert.deepEqual([rA.code, rB.code], [0, 0])
   const merged = readCache()
   assert.ok(merged.targets.fixture?.fingerprint && merged.targets['fixture-second']?.fingerprint)
+})
+
+test('native typecheck tracks imported declarations and matches strict workspace diagnostics', async (t) => {
+  const dir = useTempDir(t, 'helmx-tc-native-')
+  const project = 'tsconfig.json'
+  const info = path.join(dir, '.cache/project.tsbuildinfo')
+  const dependency = 'node_modules/example/index.d.ts'
+  writeTree(dir, {
+    [modulesFile]: installManifest('today'),
+    [dependency]: 'export declare const answer: number',
+    'base.json': JSON.stringify({ compilerOptions: { strict: true, noUncheckedIndexedAccess: true, checkJs: true, allowJs: true } }),
+    [project]: JSON.stringify({
+      extends: './base.json', files: ['index.ts', 'script.mjs'],
+      compilerOptions: { target: 'ES2022', module: 'NodeNext', incremental: true, tsBuildInfoFile: '.cache/project.tsbuildinfo' },
+    }),
+    'index.ts': "import { answer } from 'example'; export const v: number = answer",
+    'script.mjs': 'export const value = 1',
+  })
+  const run = async () => {
+    const events: TypecheckTargetResult[] = []
+    const code = await runParallelTypecheck({
+      repoRoot: dir, casRoot: path.join(dir, 'shared'), targets: [{ project, label: project }], handleSignals: false,
+      onTargetResult: (result) => events.push(result),
+    })
+    return { code, skipped: events[0]?.skipped }
+  }
+  assert.deepEqual(await run(), { code: 0, skipped: false })
+  assert.match(JSON.parse(readFileSync(info, 'utf8')).version, /^7\./)
+  assert.deepEqual(await run(), { code: 0, skipped: true })
+  writeFileSync(path.join(dir, 'node_modules/example/package.json'), JSON.stringify({ types: 'index.d.ts' }))
+  assert.deepEqual(await run(), { code: 0, skipped: false })
+  writeFileSync(path.join(dir, dependency), 'export declare const answer: string')
+  const errors = vi.spyOn(console, 'error').mockImplementation(() => {})
+  try {
+    assert.notEqual((await run()).code, 0)
+    assert.match(errors.mock.calls.flat().join(' '), /TS2322/)
+    errors.mockClear()
+    writeFileSync(path.join(dir, 'script.mjs'), '/** @type {number} */ export const value = "bad"')
+    writeFileSync(path.join(dir, 'index.ts'), 'declare const xs: string[]; export const v: string = xs[0]; export function f(x) { return x }')
+    assert.notEqual((await run()).code, 0)
+    const tsc = createRequire(import.meta.url).resolve('typescript/bin/tsc')
+    const baseline = spawnSync(process.execPath, [tsc, '--noEmit', '--pretty', 'false', '-p', project], { cwd: dir, encoding: 'utf8' })
+    const codes = (text: string) => text.match(/TS\d+/g)?.sort()
+    assert.deepEqual(codes(baseline.stdout), ['TS2322', 'TS2322', 'TS7006'])
+    assert.deepEqual(codes(errors.mock.calls.flat().join(' ')), codes(baseline.stdout))
+  } finally { errors.mockRestore() }
 })
 
 test('scripts/lib/test-cas.mjs: deterministic package CAS hits, transitive invalidation, test-only isolation, repo guards, bypass flags, and cross-worktree sharing', (t) => {
