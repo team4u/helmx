@@ -140,7 +140,7 @@ export interface DefineCoreOpInput<
   readonly inputSchema?: JsonSchema | TSchema
   readonly outputSchema?: JsonSchema | TSchema
   readonly http?: Omit<CoreOperationHttpSpec, 'method' | 'path' | 'bodySchema'> & { readonly bodySchema?: JsonSchema | TSchema }
-  readonly cli: CoreOperationCliSpec
+  readonly cli?: Partial<CoreOperationCliSpec>
   readonly action?: TAction
   readonly delegate?: TDelegate
 }
@@ -155,16 +155,16 @@ export function defineCoreOp<
 ): CoreOperationSpec<K, SplitRouteKey<K>['domain'], SplitRouteKey<K>['id']> & {
   readonly action: ResolvedAction<TAction>
 } & ResolvedDelegate<TDelegate> {
-  const dot = key.indexOf('.')
+  const [domain, id] = key.split('.') as [string, string]
   return {
     key,
-    domain: key.slice(0, dot),
-    id: key.slice(dot + 1),
+    domain,
+    id,
     description: spec.description,
     inputSchema: spec.inputSchema ?? CORE_EMPTY_INPUT_SCHEMA,
     outputSchema: spec.outputSchema ?? CORE_OBJECT_OUTPUT_SCHEMA,
     http: { ...CORE_HTTP_ROUTES[key], ...spec.http },
-    cli: spec.cli,
+    cli: { ...spec.cli, command: spec.cli?.command ?? [domain, id.replaceAll('_', '-')] },
     action: spec.action === false ? false : { exposeToPrompt: false, ...spec.action },
     ...(spec.delegate !== undefined ? { delegate: spec.delegate } : {}),
   } as CoreOperationSpec<K, SplitRouteKey<K>['domain'], SplitRouteKey<K>['id']> & {

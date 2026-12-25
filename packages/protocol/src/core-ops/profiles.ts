@@ -20,28 +20,26 @@ export const PROFILE_CORE_OPERATIONS = [
     description: 'List all configured Profiles (summary metadata without SYSTEM.md body)',
     outputSchema: CORE_ARRAY_OUTPUT_SCHEMA,
     http: { methodNotAllowed: true },
-    cli: { command: ['profiles', 'list'] },
     action: { idempotent: true },
   }),
   defineCoreOp('profiles.get', {
     description: 'Get a Profile by ID including its full SYSTEM.md text',
     inputSchema: CORE_ID_INPUT_SCHEMA,
     http: ID_PATH,
-    cli: { command: ['profiles', 'get'], positional: reqPos('id') },
+    cli: { positional: reqPos('id') },
     action: { idempotent: true },
   }),
   defineCoreOp('profiles.create', {
     description: 'Create a new Profile (rejects managedByPlugin spoofing and disabled models)',
     inputSchema: REQUEST_SCHEMAS.profileCreate,
     http: { status: 201, methodNotAllowed: true },
-    cli: { command: ['profiles', 'create'], description: 'Create a Profile (POST /api/profiles; semantic flags or --input)', positional: optPos('id'), flagAliases: PROFILE_FLAGS },
+    cli: { description: 'Create a Profile (POST /api/profiles; semantic flags or --input)', positional: optPos('id'), flagAliases: PROFILE_FLAGS },
   }),
   defineCoreOp('profiles.update', {
     description: 'Partially update an existing Profile (merges provided fields onto current config; managedByPlugin is immutable)',
     inputSchema: withIdSchema(REQUEST_SCHEMAS.profileUpdate, CORE_ID_SCHEMA, 'profileId'),
     http: { ...ID_PATH, bodySchema: REQUEST_SCHEMAS.profileUpdate },
     cli: {
-      command: ['profiles', 'update'],
       description: 'Update a Profile (PUT /api/profiles/:id full replacement; semantic flags auto-GET and merge to preserve untouched fields, --input alone replaces in full)',
       positional: reqPos('id'),
       flagAliases: PROFILE_FLAGS,
@@ -53,7 +51,7 @@ export const PROFILE_CORE_OPERATIONS = [
     inputSchema: CORE_ID_INPUT_SCHEMA,
     outputSchema: CORE_OK_OUTPUT_SCHEMA,
     http: ID_PATH,
-    cli: { command: ['profiles', 'delete'], positional: reqPos('id') },
+    cli: { positional: reqPos('id') },
   }),
 ] as const satisfies readonly CoreOperationSpec[]
 

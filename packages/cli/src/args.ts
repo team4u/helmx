@@ -39,7 +39,7 @@ function coerce(spec: FlagSpec, raw: string): unknown {
   }
 }
 
-export function parseFlags(specs: readonly FlagSpec[], argv: readonly string[]): ParsedArgs {
+export function parseFlags(specs: readonly FlagSpec[], argv: readonly string[], checkRequired = true): ParsedArgs {
   const byName = new Map(specs.map((s) => [s.name, s] as const))
   const byShort = new Map(specs.filter((s) => s.short !== undefined).map((s) => [s.short!, s] as const))
   const flags = new Map<string, unknown>()
@@ -95,7 +95,7 @@ export function parseFlags(specs: readonly FlagSpec[], argv: readonly string[]):
     i += 1
   }
   for (const spec of specs) {
-    if (spec.required && !flags.has(spec.name)) throw new CliError(`missing required option --${spec.name}`, 'missing_required_flag')
+    if (checkRequired && spec.required && !flags.has(spec.name)) throw new CliError(`missing required option --${spec.name}`, 'missing_required_flag')
   }
   return { positionals, flags, ...(doubleDashIndex !== undefined ? { doubleDashIndex } : {}) }
 }

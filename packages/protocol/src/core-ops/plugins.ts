@@ -24,14 +24,12 @@ export const PLUGIN_CORE_OPERATIONS = [
   defineCoreOp('plugins.list', {
     description: 'List installed built-in and external plugins with status and capabilities',
     outputSchema: CORE_ARRAY_OUTPUT_SCHEMA,
-    cli: { command: ['plugins', 'list'] },
     action: { idempotent: true },
   }),
   defineCoreOp('plugins.config_catalog', {
     description: 'List static secret-stripped configuration schemas for all loaded plugins declaring configSchema',
     outputSchema: CORE_ARRAY_OUTPUT_SCHEMA,
     http: { methodNotAllowed: true },
-    cli: { command: ['plugins', 'config-catalog'] },
     action: { idempotent: true },
   }),
   defineCoreOp('plugins.manifest', {
@@ -39,7 +37,7 @@ export const PLUGIN_CORE_OPERATIONS = [
     inputSchema: CORE_ID_INPUT_SCHEMA,
     outputSchema: s.union([CORE_OBJECT_OUTPUT_SCHEMA, CORE_ARRAY_OUTPUT_SCHEMA]),
     http: { ...ID_PATH, methodNotAllowed: true },
-    cli: { command: ['plugins', 'manifest'], positional: ID_POS },
+    cli: { positional: ID_POS },
     action: { idempotent: true, inputSchema: s.object({ id: s.optional(CORE_ID_SCHEMA) }) },
   }),
   defineCoreOp('plugins.doc', {
@@ -47,7 +45,6 @@ export const PLUGIN_CORE_OPERATIONS = [
     inputSchema: s.object({ pluginId: CORE_ID_SCHEMA, name: DOC_NAME_SCHEMA, conversationId: s.optional(SCHEMA_PRIMITIVES.safePositiveInt) }),
     http: ID_PATH,
     cli: {
-      command: ['plugins', 'doc'],
       positional: [{ field: 'pluginId', required: true, label: 'pluginId' }, { field: 'name', required: true, label: 'name' }],
       flagAliases: { conversationId: 'conversation' },
     },
@@ -64,7 +61,6 @@ export const PLUGIN_CORE_OPERATIONS = [
   defineCoreOp('plugins.doctor', {
     description: 'Run static dry-run diagnostics on an external plugin directory or registered external plugin ID',
     inputSchema: REQUEST_SCHEMAS.pluginDoctor,
-    cli: { command: ['plugins', 'doctor'] },
     action: { idempotent: true, inputSchema: extendCoreObjectSchema(REQUEST_SCHEMAS.pluginDoctor, { target: NON_WHITESPACE_STRING_SCHEMA }) },
   }),
   defineCoreOp('plugins.config_set', {
@@ -79,43 +75,42 @@ export const PLUGIN_CORE_OPERATIONS = [
     inputSchema: CORE_ID_INPUT_SCHEMA,
     outputSchema: CORE_ARRAY_OUTPUT_SCHEMA,
     http: ID_PATH,
-    cli: { command: ['plugins', 'enable'], positional: ID_POS },
+    cli: { positional: ID_POS },
   }),
   defineCoreOp('plugins.disable', {
     description: 'Disable a registered plugin (pass force: true to bypass persistent resource-in-use warnings; live tasks still block)',
     inputSchema: withIdSchema(REQUEST_SCHEMAS.pluginDisable),
     outputSchema: CORE_ARRAY_OUTPUT_SCHEMA,
     http: { ...ID_PATH, bodySchema: REQUEST_SCHEMAS.pluginDisable },
-    cli: { command: ['plugins', 'disable'], positional: ID_POS, http: { queryParams: [] } },
+    cli: { positional: ID_POS, http: { queryParams: [] } },
   }),
   defineCoreOp('plugins.reload', {
     description: 'Hot-reload an external plugin with doctor preflight',
     inputSchema: CORE_ID_INPUT_SCHEMA,
     http: ID_PATH,
-    cli: { command: ['plugins', 'reload'], positional: ID_POS },
+    cli: { positional: ID_POS },
   }),
   defineCoreOp('plugins.rescan', {
     description: 'Incrementally rescan the external plugins directory and register newly discovered plugins as disabled',
-    cli: { command: ['plugins', 'rescan'] },
   }),
   defineCoreOp('plugins.install', {
     description: 'Install and register an external plugin package from npm, git, or local path',
     inputSchema: REQUEST_SCHEMAS.pluginInstall,
-    cli: { command: ['plugins', 'install'], positional: reqPos('source', 'source') },
+    cli: { positional: reqPos('source', 'source') },
     action: false,
   }),
   defineCoreOp('plugins.update', {
     description: 'Update an installed external plugin package and reload when files changed',
     inputSchema: withIdSchema(REQUEST_SCHEMAS.pluginUpdate),
     http: { ...ID_PATH, bodySchema: REQUEST_SCHEMAS.pluginUpdate },
-    cli: { command: ['plugins', 'update'], positional: optPos('id', 'id'), sharedCommand: true, http: { bodyMode: 'required' } },
+    cli: { positional: optPos('id', 'id'), sharedCommand: true, http: { bodyMode: 'required' } },
     action: false,
   }),
   defineCoreOp('plugins.remove', {
     description: 'Remove a managed external plugin package and delete its Hub install directory',
     inputSchema: CORE_ID_INPUT_SCHEMA,
     http: ID_PATH,
-    cli: { command: ['plugins', 'remove'], positional: ID_POS },
+    cli: { positional: ID_POS },
     action: false,
   }),
 ] as const satisfies readonly CoreOperationSpec[]

@@ -19,7 +19,7 @@ export const ASK_CORE_OPERATIONS = [
       status: s.optional(s.enum(['pending', 'answered', 'cancelled', 'superseded'] as const)),
     }),
     outputSchema: CORE_ARRAY_OUTPUT_SCHEMA,
-    cli: { command: ['asks', 'list'], flagAliases: { conversationId: 'conversation' } },
+    cli: { flagAliases: { conversationId: 'conversation' } },
     action: { idempotent: true },
   }),
   defineCoreOp('asks.cancel', {
@@ -27,14 +27,14 @@ export const ASK_CORE_OPERATIONS = [
     inputSchema: CORE_ID_INPUT_SCHEMA,
     outputSchema: CORE_OK_OUTPUT_SCHEMA,
     http: { pathValidators: { askId: 'id' } },
-    cli: { command: ['asks', 'cancel'], positional: reqPos('id', 'id') },
+    cli: { positional: reqPos('id', 'id') },
   }),
   defineCoreOp('asks.answer', {
     description: 'Answer a pending AskDoc with a JSON object and the selected decision when declared. A stale answer fails with ask_state_conflict. Answering your own conversation is forbidden.',
     inputSchema: withIdSchema(REQUEST_SCHEMAS.askAnswer),
     outputSchema: CORE_OK_OUTPUT_SCHEMA,
     http: { pathValidators: { askId: 'id' }, bodySchema: REQUEST_SCHEMAS.askAnswer },
-    cli: { command: ['asks', 'answer'], positional: reqPos('id', 'id') },
+    cli: { positional: reqPos('id', 'id') },
   }),
 ] as const satisfies readonly CoreOperationSpec[]
 

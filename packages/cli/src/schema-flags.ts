@@ -2,9 +2,10 @@
  * Unified JSON Schema <-> CLI flag / positional / --*-file / mutual-exclusion engine.
  * Shared by both dynamic plugin actions (`actions.ts`) and static core operations (`commands/from-operations.ts`).
  */
-import { ACTION_CLI_RESERVED_FLAG_NAMES, actionCliKebabCase, type JsonSchema } from '@helmx/protocol'
+import { ACTION_CLI_RESERVED_FLAG_NAMES, actionCliKebabCase, isJsonObject, type JsonSchema } from '@helmx/protocol'
 import { parseStrictDecimalNumber, type FlagSpec } from './args.js'
 import { CliError } from './errors.js'
+import { readJsonFileOrStdin, type CommandContext } from './commands/shared.js'
 
 export const RESERVED_FLAG_NAMES = ACTION_CLI_RESERVED_FLAG_NAMES
 export const kebabCase = actionCliKebabCase
@@ -12,12 +13,6 @@ export const kebabCase = actionCliKebabCase
 export interface SchemaFlagsOptions {
   readonly aliases?: Readonly<Record<string, string>>
   readonly omitFields?: ReadonlySet<string>
-}
-
-export interface JsonFileFieldBinding {
-  readonly field: string
-  readonly inlineFlag: string
-  readonly fileFlag: string
 }
 
 const primitiveFlagType = (v: unknown): 'string' | 'number' | 'boolean' | undefined =>
@@ -59,62 +54,64 @@ export function coercePositionalValue(raw: string, field: string, schema: unknow
   return raw
 }
 
-export function schemaPropertiesOf(schema: JsonSchema): Record<string, unknown> | undefined {
-  if (schema === null || typeof schema !== 'object' || Array.isArray(schema)) return undefined
-  const props = (schema as { properties?: unknown }).properties
-  return props !== null && typeof props === 'object' && !Array.isArray(props) ? (props as Record<string, unknown>) : undefined
-}
-
-const resolveFlagName = (rawName: string, options?: SchemaFlagsOptions): string => options?.aliases?.[rawName] ?? kebabCase(rawName)
-
-export function flagsFromSchema(schema: JsonSchema, options?: SchemaFlagsOptions): { flags: FlagSpec[]; skipped: string[] } {
-  if (schema === null || typeof schema !== 'object' || Array.isArray(schema)) return { flags: [], skipped: [] }
-  const properties = (schema as { properties?: unknown }).properties
-  if (properties === undefined) return { flags: [], skipped: [] }
-  if (properties === null || typeof properties !== 'object' || Array.isArray(properties)) {
+/** Compile help and the inverse input mapping together so collisions are resolved once. */
+export function flagsFromSchema(schema: JsonSchema, options?: SchemaFlagsOptions) {
+  const { properties = {}, required } = isJsonObject(schema) ? schema : {}
+  if (!isJsonObject(properties)) {
     throw new CliError('invalid action inputSchema.properties: must be an object', 'invalid_action_manifest')
   }
-  const req = (schema as { required?: unknown }).required
-  const requiredNames = new Set(Array.isArray(req) && req.every((r) => typeof r === 'string') ? (req as string[]) : [])
-  const rawNames = Object.keys(properties as Record<string, unknown>).filter((n) => !options?.omitFields?.has(n))
-  const flagCounts = new Map<string, number>()
-  for (const rawName of rawNames) {
-    const key = resolveFlagName(rawName, options)
-    flagCounts.set(key, (flagCounts.get(key) ?? 0) + 1)
-  }
+  const requiredNames = new Set(Array.isArray(required) && required.every((r) => typeof r === 'string') ? required : [])
+  const fields = new Map<string, string | undefined>()
+  const bindings = Object.keys(properties).filter(field => !options?.omitFields?.has(field)).map(field => {
+    const name = options?.aliases?.[field] ?? kebabCase(field)
+    fields.set(name, fields.has(name) ? undefined : field)
+    return { field, name }
+  })
   const flags: FlagSpec[] = []
   const skipped: string[] = []
-  for (const rawName of rawNames) {
-    const name = resolveFlagName(rawName, options)
-    const propSchema = (properties as Record<string, unknown>)[rawName]
-    const type = RESERVED_FLAG_NAMES.has(name) || (flagCounts.get(name) ?? 0) > 1 ? undefined : flagTypeOf(propSchema)
+  for (const { name, field } of bindings) {
+    const prop = properties[field]
+    const type = RESERVED_FLAG_NAMES.has(name) || fields.get(name) === undefined ? undefined : flagTypeOf(prop)
     if (type === undefined) {
-      skipped.push(rawName)
+      skipped.push(field)
       continue
     }
-    const helpParts: string[] = []
-    if (propSchema !== null && typeof propSchema === 'object' && !Array.isArray(propSchema)) {
-      const ps = propSchema as { description?: unknown; enum?: unknown }
-      if (typeof ps.description === 'string' && ps.description.trim() !== '') helpParts.push(ps.description.trim())
-      if (Array.isArray(ps.enum) && ps.enum.length > 0 && ps.enum.every((v) => primitiveFlagType(v) !== undefined)) {
-        helpParts.push(`(${ps.enum.map(String).join('|')})`)
+    const help: string[] = []
+    if (isJsonObject(prop)) {
+      if (typeof prop.description === 'string' && prop.description.trim()) help.push(prop.description.trim())
+      if (Array.isArray(prop.enum) && prop.enum.length && prop.enum.every(v => primitiveFlagType(v) !== undefined)) {
+        help.push(`(${prop.enum.map(String).join('|')})`)
       }
     }
-    flags.push({ name, type, required: requiredNames.has(rawName), ...(helpParts.length > 0 ? { help: helpParts.join(' ') } : {}) })
+    flags.push({ name, type, required: requiredNames.has(field), ...(help.length ? { help: help.join(' ') } : {}) })
   }
-  return { flags, skipped }
+  return { flags, skipped, fields, properties }
 }
 
-export function schemaPropertyNames(schema: JsonSchema, options?: SchemaFlagsOptions): Map<string, string | undefined> {
-  const map = new Map<string, string | undefined>()
-  const properties = schemaPropertiesOf(schema)
-  if (!properties) return map
-  for (const rawName of Object.keys(properties)) {
-    if (options?.omitFields?.has(rawName)) continue
-    const key = resolveFlagName(rawName, options)
-    map.set(key, map.has(key) ? undefined : rawName)
+export function compileInputFlags(schema: JsonSchema, fileFields: readonly string[] = [], options?: SchemaFlagsOptions) {
+  const compiled = flagsFromSchema(schema, options)
+  const files = fileFields.map(field => {
+    const inline = options?.aliases?.[field] ?? kebabCase(field)
+    return { field, inline, name: `${inline}-file` }
+  })
+  const fileFlags: FlagSpec[] = files.map(({ name, field }) => ({
+    name, type: 'string', help: `read JSON value for "${field}" from local file path or "-" for piped stdin`,
+  }))
+  async function apply(ctx: CommandContext, input: Record<string, unknown>, skip: ReadonlySet<string>) {
+    for (const [name, value] of ctx.flags) {
+      const field = compiled.fields.get(name)
+      if (field !== undefined && !skip.has(name)) input[field] = value
+    }
+    for (const { field, inline, name } of files) {
+      const path = ctx.flags.get(name)
+      if (path === undefined) continue
+      if (ctx.flags.has(inline) || input[field] !== undefined) {
+        throw new CliError(`--${inline} and --${name} are mutually exclusive`, 'conflicting_flags')
+      }
+      input[field] = await readJsonFileOrStdin(name, String(path), ctx)
+    }
   }
-  return map
+  return { ...compiled, fileFlags, apply }
 }
 
 export function formatPositionalSynopsis(
@@ -122,43 +119,6 @@ export function formatPositionalSynopsis(
 ): string | undefined {
   if (!positionals?.length) return undefined
   return positionals.map((p) => (p.required === true ? `<${p.label ?? p.field}>` : `[${p.label ?? p.field}]`)).join(' ')
-}
-
-export function jsonFileFlagSpecsOf(bindings: readonly JsonFileFieldBinding[]): FlagSpec[] {
-  return bindings.map(({ field, fileFlag }) => ({
-    name: fileFlag,
-    type: 'string',
-    help: `read JSON value for "${field}" from local file path or "-" for piped stdin`,
-  }))
-}
-
-export function applyFlagProperties(
-  flags: ReadonlyMap<string, unknown>,
-  propertyNames: ReadonlyMap<string, string | undefined>,
-  input: Record<string, unknown>,
-  skipFlags?: ReadonlySet<string>,
-): void {
-  for (const [flagName, value] of flags) {
-    if (skipFlags?.has(flagName)) continue
-    const propName = propertyNames.get(flagName)
-    if (propName !== undefined) input[propName] = value
-  }
-}
-
-export async function applyJsonFileFlags(
-  flags: ReadonlyMap<string, unknown>,
-  input: Record<string, unknown>,
-  bindings: readonly JsonFileFieldBinding[],
-  readJson: (flagName: string, rawPath: string) => Promise<unknown>,
-): Promise<void> {
-  for (const { field, inlineFlag, fileFlag } of bindings) {
-    const fileRaw = flags.get(fileFlag)
-    if (fileRaw === undefined) continue
-    if (flags.has(inlineFlag) || input[field] !== undefined) {
-      throw new CliError(`--${inlineFlag} and --${fileFlag} are mutually exclusive`, 'conflicting_flags')
-    }
-    input[field] = await readJson(fileFlag, String(fileRaw))
-  }
 }
 
 export function assertMutuallyExclusive(

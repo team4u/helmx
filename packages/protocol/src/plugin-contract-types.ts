@@ -5,12 +5,8 @@ import type { ExecutionText, LocalizedText } from './locale.js'
 
 export type JsonSchema = Record<string, unknown>
 
-export type HookName = 'input' | 'before_turn' | 'agent_spawn' | 'turn_settled'
-export const PLUGIN_HOOK_NAMES = ['input', 'before_turn', 'agent_spawn', 'turn_settled'] as const satisfies readonly HookName[]
-
-type _AssertAllHookNamesListed = Exclude<HookName, (typeof PLUGIN_HOOK_NAMES)[number]> extends never ? true : never
-const _assertAllHookNamesListed: _AssertAllHookNamesListed = true
-void _assertAllHookNamesListed
+export const PLUGIN_HOOK_NAMES = ['input', 'before_turn', 'agent_spawn', 'turn_settled'] as const
+export type HookName = (typeof PLUGIN_HOOK_NAMES)[number]
 
 export interface PluginActionCliPositionalSpec {
   field: string

@@ -20,7 +20,6 @@ export const OMNIBOX_CORE_OPERATIONS = [
     inputSchema: REQUEST_SCHEMAS.omniboxSearchQuery,
     http: { methodNotAllowed: true },
     cli: {
-      command: ['omnibox', 'search'],
       positional: reqPos('q', 'query'),
       flagAliases: { ...OMNIBOX_CONTEXT_FLAG_ALIASES, contextOnly: 'context-only' },
     },
@@ -31,7 +30,7 @@ export const OMNIBOX_CORE_OPERATIONS = [
       'Context-aware Omnibox empty-state suggestions from surface-matched active helmx.search plugin providers',
     inputSchema: REQUEST_SCHEMAS.omniboxSuggestQuery,
     http: { methodNotAllowed: true },
-    cli: { command: ['omnibox', 'suggest'], flagAliases: { ...OMNIBOX_CONTEXT_FLAG_ALIASES } },
+    cli: { flagAliases: { ...OMNIBOX_CONTEXT_FLAG_ALIASES } },
     action: false,
   }),
 ] as const satisfies readonly CoreOperationSpec[]
