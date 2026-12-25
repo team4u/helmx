@@ -1,12 +1,13 @@
 /**
  * @helmx/payload integration tests: assembly, npm pack, isolated installs, and launch entries
  * for Hub payload (dist/), CLI bundle (dist-cli/), and Node daemon (dist-node/).
- * All suites share the single build.mjs run in test 1.
+ * Reuse the workspace build and verify the local fingerprint hit.
  */
 import { test } from 'vitest';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { cpSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, writeFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import type { createMermaidPlugin } from '@helmx/plugins/mermaid';
@@ -40,15 +41,20 @@ test('payload assembly: missing build artifacts are rebuilt on demand, then buil
     if (!existsSync(path.join(H.repoRoot, distCheck))) H.runCommand('pnpm', ['--filter', filter, 'run', 'build'], H.repoRoot, timeoutMs);
   }
   H.tgzCache.clear();
-  H.runCommand(process.execPath, [path.join(H.payloadPkgRoot, 'build.mjs')], H.repoRoot, 120_000);
   const manifestPath = path.join(H.stagingDir, 'manifest.json');
-  assert.ok(existsSync(manifestPath), 'manifest.json was not generated');
-  const firstBuiltAt = H.readJson<H.PayloadManifest>(manifestPath).builtAt;
-
-  // Identical inputs hit SHA-256 fingerprint skip without mutating manifest.json
-  const cachedRun = H.runCommand(process.execPath, [path.join(H.payloadPkgRoot, 'build.mjs')], H.repoRoot, 120_000);
-  assert.match(cachedRun.stdout, /skipping re-assembly/);
-  assert.equal(H.readJson<H.PayloadManifest>(manifestPath).builtAt, firstBuiltAt);
+  const build = () => H.runCommand(process.execPath, [path.join(H.payloadPkgRoot, 'build.mjs')], H.repoRoot, 120_000);
+  const before = existsSync(manifestPath) ? readFileSync(manifestPath, 'utf8') : undefined;
+  const first = build();
+  const builtAt = H.readJson<H.PayloadManifest>(manifestPath).builtAt;
+  assert.ok(builtAt);
+  const cacheHit = /inputs & outputs unchanged .*skipping re-assembly/;
+  if (cacheHit.test(first.stdout)) {
+    assert.equal(readFileSync(manifestPath, 'utf8'), before);
+  } else {
+    // A fresh assembly or shared-cache restore still needs a local cache probe.
+    assert.match(build().stdout, cacheHit);
+    assert.equal(H.readJson<H.PayloadManifest>(manifestPath).builtAt, builtAt);
+  }
 });
 
 test('payload publish package contract: the dist root package.json is a standalone npm pack/publish package', () => {
@@ -90,15 +96,7 @@ test('payload manifest contract: formatVersion/version/entries/checksums all hol
   const keys = Object.keys(manifest.entries).sort();
   assert.deepEqual(Object.keys(manifest.entryChecksums).sort(), keys);
   for (const [key, rel] of Object.entries(manifest.entries)) {
-    if (rel.startsWith('node_modules/@helmx/')) {
-      const rest = rel.replace(/^node_modules\/@helmx\//, '');
-      const slash = rest.indexOf('/');
-      assert.equal(H.sha256(H.tarMemberBytes(path.join(H.stagingDir, `${rest.slice(0, slash)}.tgz`), `package/${rest.slice(slash + 1)}`)), manifest.entryChecksums[key], `entries.${key} mismatch`);
-    } else {
-      const abs = path.join(H.stagingDir, rel);
-      assert.ok(existsSync(abs), `missing entry ${key}: ${rel}`);
-      assert.equal(H.sha256(abs), manifest.entryChecksums[key], `entries.${key} checksum mismatch`);
-    }
+    assert.equal(H.sha256(H.manifestEntryBytes(rel)), manifest.entryChecksums[key], `entries.${key} checksum mismatch`);
   }
   assert.deepEqual(keys, EXPECTED_MANIFEST_KEYS);
 });
@@ -160,11 +158,16 @@ test.each([
 
 test('start.mjs check: tampered checksum or manifest path escape exits explicitly with code 1', async () => {
   await H.withTempOutsideRepo('helmx-payload-broken-', (broken) => {
-    cpSync(H.stagingDir, broken, { recursive: true });
-    for (const dir of H.ARCHIVED_PKGS) H.extractTar(path.join(broken, `${dir}.tgz`), path.join(broken, 'node_modules', '@helmx', dir), broken);
     const env = H.envWithoutNodePath();
     const manifestPath = path.join(broken, 'manifest.json');
-    const manifest = H.readJson<H.PayloadManifest>(manifestPath);
+    const manifest = H.readJson<H.PayloadManifest>(path.join(H.stagingDir, 'manifest.json'));
+    // Preflight only reads manifest entries before rejecting a bad checksum.
+    for (const rel of Object.values(manifest.entries)) {
+      const dest = path.resolve(broken, rel);
+      assert.ok(dest.startsWith(`${broken}${path.sep}`), `manifest entry outside fixture: ${rel}`);
+      mkdirSync(path.dirname(dest), { recursive: true });
+      writeFileSync(dest, H.manifestEntryBytes(rel));
+    }
     const originalChecksum = manifest.entryChecksums.kernel!;
     for (const [checksum, entryPath, expectedStderr] of [
       ['0'.repeat(64), manifest.entries.kernel!, /checksum mismatch/],
@@ -176,6 +179,7 @@ test('start.mjs check: tampered checksum or manifest path escape exits explicitl
       const res = H.spawnNode([path.join(broken, 'start.mjs'), 'check'], { cwd: broken, env });
       assert.equal(res.status, 1, `expected exit 1, got ${res.status}\nstderr: ${res.stderr}`);
       assert.match(res.stderr, expectedStderr);
+      assert.doesNotMatch(res.stderr, /file missing or unreadable/);
     }
   });
 });
@@ -198,9 +202,12 @@ test('cli bundle: help and honest error paths run for real from the single file'
     const runCli = (...args: string[]) => H.spawnNode([path.join(H.cliStagingDir, 'index.js'), ...args], {
       cwd: dataDir, env: { ...process.env, HELMX_DATA_DIR: dataDir, HELMX_HUB_URL: 'http://127.0.0.1:1' },
     });
-    const help = runCli('--help');
-    assert.equal(help.status, 0, help.stderr);
-    assert.match(help.stdout, /Usage: helmx <command>/);
+    // POSIX exercises --help via the installed bin link below.
+    if (process.platform === 'win32') {
+      const help = runCli('--help');
+      assert.equal(help.status, 0, help.stderr);
+      assert.match(help.stdout, /Usage: helmx <command>/);
+    }
     const status = runCli('status', '--json');
     assert.notEqual(status.status, 0);
     assert.match(status.stderr, /"error"/);
@@ -243,18 +250,26 @@ test('node artifact assembly contract: dist-node is a two-external-dependency pu
 test('node bundle: help, honest error paths, and release delegation run for real from the single file', async () => {
   await H.withTempOutsideRepo('helmx-node-bundle-', async (dataDir) => {
     const nodeEntry = path.join(H.nodeStagingDir, 'dist/cli.js');
-    assert.equal(typeof ((await import(pathToFileURL(nodeEntry).href)) as { runNodeCli?: unknown }).runNodeCli, 'function');
+    // Load the published JS directly so Vite never rewrites the bundle before we exercise it.
+    const { runNodeCli } = createRequire(import.meta.url)(nodeEntry) as {
+      runNodeCli(args: string[], io: { env: NodeJS.ProcessEnv; out(text: string): void; err(text: string): void }): Promise<number>;
+    };
+    assert.equal(typeof runNodeCli, 'function');
     const env = { ...process.env, HELMX_DATA_DIR: dataDir };
-    const runNode = (args: string[], runEnv: NodeJS.ProcessEnv = env) => H.spawnNode([nodeEntry, ...args], { cwd: dataDir, env: runEnv });
+    const runNode = async (...args: string[]) => {
+      let stdout = '', stderr = '';
+      const status = await runNodeCli(args, { env, out: (s) => { stdout += s; }, err: (s) => { stderr += s; } });
+      return { status, stdout, stderr };
+    };
 
-    const help = runNode(['--help']);
+    const help = await runNode('--help');
     assert.equal(help.status, 0, help.stderr);
     assert.match(help.stdout, /Usage: helmx-node <command>/);
-    const restart = runNode(['restart', '--json']);
+    const restart = await runNode('restart', '--json');
     assert.notEqual(restart.status, 0);
     assert.match(restart.stderr, /"error"/);
     assert.match(restart.stderr, /missing_identity/);
-    const status = runNode(['status', '--json']);
+    const status = await runNode('status', '--json');
     assert.equal(status.status, 0, status.stderr);
     const statusJson = JSON.parse(status.stdout) as { installMode?: string; version?: string };
     assert.equal(statusJson.installMode, 'release');
@@ -273,7 +288,7 @@ test('node bundle: help, honest error paths, and release delegation run for real
     const launcherEnv: NodeJS.ProcessEnv = { ...env };
     delete launcherEnv['HELMX_NODE_INSTANCE_ID'];
     delete launcherEnv['HELMX_NODE_CONTROL_ENDPOINT'];
-    const delegated = runNode(['status', '--json'], launcherEnv);
+    const delegated = H.spawnNode([nodeEntry, 'status', '--json'], { cwd: dataDir, env: launcherEnv });
     assert.equal(delegated.status, 0, delegated.stderr);
     const dj = JSON.parse(delegated.stdout) as { version?: string; launcherVersion?: string; launcherWarning?: string };
     assert.deepEqual({ version: dj.version, launcherVersion: dj.launcherVersion, launcherWarning: dj.launcherWarning }, { version: '0.99.0', launcherVersion: launcherPkg.version, launcherWarning: undefined });
@@ -398,7 +413,7 @@ test('payload prebuilt mermaid: unpacked plugins.tgz serves mermaid & chunks wit
       assert.equal(d.npmDependencies, undefined);
       assert.ok(d.prebuiltClientDir?.endsWith('dist-client'));
     }
-    const host = H.createInMemoryPluginHost(dataDir); // Intentionally NO buildProvider
+    const host = await H.createInMemoryPluginHost(dataDir); // Intentionally NO buildProvider
     try {
       await host.register(def, { enabled: true });
       const bundle = await host.getClientModule('builtin:mermaid', 'index.tsx');

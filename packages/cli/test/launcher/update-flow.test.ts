@@ -13,7 +13,7 @@ import { stageHubRelease } from '@helmx/env-io/hub-payload';
 import { readPidRecord, readLaunchConfig, writePidRecord } from '../../src/launcher/records.js';
 import { performHubUpdate, checkHubUpgrade, type PerformUpdateOptions } from '../../src/launcher/update.js';
 import { startHub } from '../../src/launcher/process.js';
-import { assertUsageError, captureIo, cleanupPid, createFakeCore, createFakeRegistry, FAKE_PKG, fixtureTarballPacker, freePort, getJson, packPayloadTarball, pollUntil, prepareNestedDepPayload, siblingDataDir, spawnAlienProcess, stopStartedFixtureHub, waitUntilDead, writeFakePayload, type FakePayloadMode } from './fixtures.js';
+import { assertUsageError, captureIo, cleanupPid, createFakeCore, createFakeRegistry, FAKE_PKG, fixtureTarballPacker, freePort, getJson, pollUntil, prepareNestedDepPayload, siblingDataDir, spawnAlienProcess, stopStartedFixtureHub, waitUntilDead, writeFakePayload, type FakePayloadMode } from './fixtures.js';
 
 const LINUX_ONLY = 'stopping or activity-gating a running fixture hub requires the Linux /proc start-time proof (the fixture has no control channel)';
 const packFixture = (() => { const pack = fixtureTarballPacker(); return (root: string, v: string) => pack(path.join(root, `payload-${v}`)); })();
@@ -243,42 +243,33 @@ describe('update-flow', { concurrent: true }, () => {
     assert.deepEqual([res.currentVersion, res.latestVersion, res.updateAvailable, res.blocked], ['1.0.0', '1.2.0', true, null]);
   });
 
-  test('golden path: real npm pack tarball stages through the production extractor (registry channel)', async (t) => {
-    const root = makeDir(t, 'helmx-launcher-golden-');
-    const [registry, nestedTarball, tamperedPayload] = await Promise.all([
-      createFakeRegistry(FAKE_PKG, '2.1.0'),
-      prepareNestedDepPayload(root, '2.1.0', FAKE_PKG),
-      writeFakePayload({ dir: path.join(root, 'fixture-221'), pkgName: FAKE_PKG, version: '2.2.0' }),
-    ]);
-    const tamperedPackPromise = packPayloadTarball(tamperedPayload);
-    await registry.serve('2.1.0', nestedTarball);
-    const { io } = captureIo(sanitizedHostEnv({ HELMX_PAYLOAD_PACKAGE: FAKE_PKG }));
-    const stageOpts = (version: string) => ({ env: io.env, root, version, pkgName: FAKE_PKG, dataDir: siblingDataDir(root), registryUrl: registry.registryUrl, fetchFn: registry.fetchImpl });
-
-    const [staged, tamperedTarball] = await Promise.all([stageHubRelease(stageOpts('2.1.0')), tamperedPackPromise]);
-    assert.deepEqual([staged.version, staged.reusedCached, existsSync(staged.entryPath)], ['2.1.0', false, true]);
-    assert.match(path.relative(root, staged.entryPath), /^releases[/\\]2\.1\.0[/\\][^/]+[/\\]start\.mjs$/);
-    const depEntry = path.join(staged.releaseDir, 'node_modules', '@fake', 'dep', 'index.js');
-    assert.ok(existsSync(depEntry) && /dep-of-2\.1\.0/.test(readFileSync(depEntry, 'utf8')));
-    assert.equal(existsSync(path.join(staged.releaseDir, '.downloads')), false);
-
-    await registry.serve('2.2.0', tamperedTarball, { integrity: `sha512-${'A'.repeat(86)}=` });
-    await assert.rejects(stageHubRelease(stageOpts('2.2.0')), /sha512 integrity check failed/);
-  });
-
-  test('golden path: local --tarball of a real npm pack artifact installs and self-checks', async (t) => {
+  test('golden path: registry and local --tarball independently install and check the same npm pack artifact', async (t) => {
+    const registryRoot = makeDir(t, 'helmx-launcher-golden-');
     const root = makeDir(t, 'helmx-launcher-goldentgz-');
-    const tarballPath = await prepareNestedDepPayload(root, '3.0.0', FAKE_PKG);
+    const version = '2.1.0';
+    const registry = await createFakeRegistry(FAKE_PKG, version);
+    const tarballPath = await prepareNestedDepPayload(registryRoot, version, FAKE_PKG);
     const { io } = captureIo(sanitizedHostEnv({ HELMX_PAYLOAD_PACKAGE: FAKE_PKG }));
-    const staged = await stageHubRelease({ env: io.env, root, version: '3.0.0', pkgName: FAKE_PKG, dataDir: siblingDataDir(root), tarballPath });
-    const depEntry = path.join(staged.releaseDir, 'node_modules', '@fake', 'dep', 'index.js');
-    assert.ok(staged.version === '3.0.0' && existsSync(staged.entryPath) && existsSync(depEntry) && /dep-of-3\.0\.0/.test(readFileSync(depEntry, 'utf8')));
-
-    await writeCurrentRelease(root, { version: '3.0.0', updatedAt: new Date().toISOString(), entries: { entryPath: staged.entryPath } });
+    const opts = { env: io.env, version, pkgName: FAKE_PKG };
+    const fromRegistry = () => stageHubRelease({ ...opts, root: registryRoot, dataDir: siblingDataDir(registryRoot), registryUrl: registry.registryUrl, fetchFn: registry.fetchImpl });
+    await registry.serve(version, tarballPath, { integrity: `sha512-${'A'.repeat(86)}=` });
+    await assert.rejects(fromRegistry(), /sha512 integrity check failed/);
+    await registry.serve(version, tarballPath);
+    const [downloaded, staged] = await Promise.all([
+      fromRegistry(), stageHubRelease({ ...opts, root, dataDir: siblingDataDir(root), tarballPath }),
+    ]);
+    for (const release of [downloaded, staged]) {
+      assert.deepEqual([release.version, release.reusedCached, existsSync(release.entryPath)], [version, false, true]);
+      const depEntry = path.join(release.releaseDir, 'node_modules', '@fake', 'dep', 'index.js');
+      assert.ok(readFileSync(depEntry, 'utf8').includes(`dep-of-${version}`));
+      assert.equal(existsSync(path.join(release.releaseDir, '.downloads')), false);
+    }
+    assert.match(path.relative(registryRoot, downloaded.entryPath), /^releases[/\\]2\.1\.0[/\\][^/]+[/\\]start\.mjs$/);
+    await writeCurrentRelease(root, { version, updatedAt: new Date().toISOString(), entries: { entryPath: staged.entryPath } });
     const port = await freePort();
     const started = await startHub(root, io, { flags: { port }, pollMs: 20 });
     t.onTestFinished(() => cleanupPid(started.pid));
-    assert.deepEqual(await getJson(port, '/__version'), { version: '3.0.0' });
+    assert.deepEqual(await getJson(port, '/__version'), { version });
     await stopStartedFixtureHub(root, io, started.pid);
   });
 

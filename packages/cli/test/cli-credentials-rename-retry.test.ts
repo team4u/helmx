@@ -41,19 +41,25 @@ test('Windows rename contention: transient EPERM/EACCES succeeds; persistent EPE
 
     persistent = true
     stub.mockClear()
-    const startedAt = Date.now()
     const original = `${JSON.stringify({ hubUrl: 'http://127.0.0.1:1', token: 'tok-old' }, null, 2)}\n`
     await fsp.writeFile(path.join(dir2, 'cli-token'), original, { mode: 0o600 })
-    await assert.rejects(
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] })
+    const startedAt = Date.now()
+    const failure = assert.rejects(
       updateCliCredentials(dir2, { hubUrl: 'http://127.0.0.1:2', token: 'tok-new' }),
       (e: unknown) => e instanceof CliError && e.code === 'credentials_write_failed',
     )
+    // Let the real filesystem reach rename before advancing only the retry backoff.
+    await vi.waitFor(() => assert.ok(stub.mock.calls.length > 0), { interval: 5, timeout: 10_000 })
+    await vi.runAllTimersAsync()
+    await failure
     assert.equal(await fsp.readFile(path.join(dir2, 'cli-token'), 'utf8'), original)
     await assertNoLeftovers(dir2)
     const waited = Date.now() - startedAt
     assert.ok(waited >= 1_400 && waited < 10_000, `waited ${waited}ms`)
     assert.ok(stub.mock.calls.length >= 20, `calls=${stub.mock.calls.length}`)
   } finally {
+    vi.useRealTimers()
     stub.mockRestore()
     restorePlatform()
   }

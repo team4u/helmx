@@ -2,13 +2,13 @@
  * Unit and subprocess tests for scripts/test-suites.mjs and scripts/run-tests.mjs.
  */
 import assert from 'node:assert/strict'
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, readdirSync, readFileSync, rmSync } from 'node:fs'
 import path from 'node:path'
 import { test } from 'vitest'
 import { COLD_SLOW_TEST_PRIORITY, parseShardSpec, selectShardFiles } from '../../../../scripts/lib/slow-test-weights.mjs'
 import { ISOLATED_SUITE_TIMEOUT_MS } from '../../../../scripts/lib/test-runtime.mjs'
 import { assertSuitePartitionInvariant, resolveSuiteSelection } from '../../../../scripts/test-suites.mjs'
-import { repoRoot, runChildAsync, runScriptSync, scriptsDir } from './helpers.js'
+import { repoRoot, runChildAsync, runScriptSync, scriptsDir, writeRel } from './helpers.js'
 
 const testSuitesScript = path.join(scriptsDir, 'test-suites.mjs')
 const runTestsScript = path.join(scriptsDir, 'run-tests.mjs')
@@ -71,7 +71,9 @@ test('test-suites: assertSuitePartitionInvariant and resolveSuiteSelection enfor
 
   const testKitFiles = allFiles.filter((file) => file.startsWith('packages/test-kit/test/'))
   assert.ok(testKitFiles.length > 0)
-  assert.deepEqual(resolveSuiteSelection(['--package', 'test-kit'], repoRoot).files, testKitFiles)
+  const pkg = resolveSuiteSelection(['--package', 'test-kit'], repoRoot)
+  assert.deepEqual(pkg.files, testKitFiles)
+  assert.deepEqual(pkg.vitestArgs, testKitFiles)
   const filesSel = resolveSuiteSelection(
     ['--files', 'packages/test-kit/test/test-kit.test.ts', 'packages/test-kit/test/test-kit.test.ts', '--force-process-isolation'],
     repoRoot,
@@ -82,6 +84,8 @@ test('test-suites: assertSuitePartitionInvariant and resolveSuiteSelection enfor
   for (const [argv, re] of [
     [['integration', '--shard'], /usage: --shard/],
     [['integration', '--shard=4/3'], /invalid --shard bounds/],
+    [['integration', '--shard=0/3'], /invalid --shard bounds/],
+    [['integration', '--shard=bad'], /invalid --shard value/],
     [['--package', 'does-not-exist'], /unknown workspace package/],
     [['--package', '../scripts'], /invalid --package/],
     [['--files'], /usage:/],
@@ -128,36 +132,34 @@ test('test-suites: package routing, CI wiring, exit-2 argument rejection, and in
   const jobTimeoutMs = Number(/timeout-minutes: (\d+)/.exec(isolationYml)?.[1]) * 60_000
   assert.ok(jobTimeoutMs > ISOLATED_SUITE_TIMEOUT_MS, `isolation.yml timeout-minutes (${jobTimeoutMs}ms) must exceed ISOLATED_SUITE_TIMEOUT_MS (${ISOLATED_SUITE_TIMEOUT_MS}ms)`)
 
-  const env: NodeJS.ProcessEnv = { ...process.env, TEST_CONCURRENCY: '1' }
-  for (const badArgs of [
-    ['--package', 'does-not-exist'], ['--package', '../scripts'], ['--files', '../outside.test.ts'],
-    ['--files'], ['integration', '--shard=0/3'], ['integration', '--shard=4/3'], ['integration', '--shard=bad'],
-  ]) {
-    const res = runScriptSync(testSuitesScript, badArgs, { env, timeout: 30_000 })
-    assert.equal(res.status, 2, `expected exit 2 for ${badArgs.join(' ')}, got ${res.status}: ${res.stderr}`)
-  }
-  assert.notEqual(runScriptSync(testSuitesScript, ['unit', '--bogus-unknown-runner-flag'], { env, timeout: 30_000 }).status, 0)
+  // Argument variants are covered by resolveSuiteSelection above. Exercise the CLI exit mapping once.
+  const rejected = runScriptSync(testSuitesScript, ['--files', '../outside.test.ts'])
+  assert.equal(rejected.status, 2, rejected.stderr)
+  assert.match(rejected.stderr, /missing or outside repo/)
+
+  const fileCount = resolveSuiteSelection(['--package', 'test-kit'], repoRoot).files.length
+  const invalid = runScriptSync(testSuitesScript, ['--package', 'test-kit', '--force-process-isolation', '--bogus-unknown-runner-flag'])
+  assert.equal(invalid.status, 1, invalid.stderr)
+  assert.ok(invalid.stderr.includes(`[test-suites] suite package(test-kit): ${fileCount} file(s) [force-process-isolation]`), invalid.stderr)
+  assert.match(invalid.stderr, /unknown option/i)
 })
 
-test('run-tests.mjs & test-suites.mjs: end-to-end Vitest pass, --force-process-isolation, and failure exit codes', async () => {
+test('run-tests.mjs & test-suites.mjs: real Vitest pass and isolated failure propagate exit codes', async (t) => {
   const env: NodeJS.ProcessEnv = { ...process.env, TEST_CONCURRENCY: '1' }
-  const testKitFileCount = resolveSuiteSelection(['--package', 'test-kit'], repoRoot).files.length
-  const scratchDir = path.join(repoRoot, '.helmx', 'test-scratch', `runner-e2e-${process.pid}-${Date.now()}`)
-  mkdirSync(scratchDir, { recursive: true })
-  const failingFixture = path.join(scratchDir, 'failing.test.ts')
-  writeFileSync(failingFixture, `import assert from 'node:assert/strict'\nimport { test } from 'vitest'\ntest('fails cleanly', () => { assert.equal(1, 2) })\n`, 'utf8')
-
-  try {
-    const [directRes, isoPkgRes, failRes] = await Promise.all([
-      runChildAsync(process.execPath, [runTestsScript, 'packages/test-kit/test/test-kit.test.ts'], { cwd: repoRoot, env }),
-      runChildAsync(process.execPath, [testSuitesScript, '--package', 'test-kit', '--force-process-isolation'], { cwd: repoRoot, env }),
-      runChildAsync(process.execPath, [testSuitesScript, '--files', path.relative(repoRoot, failingFixture), '--force-process-isolation'], { cwd: repoRoot, env }),
-    ])
-    assert.equal(directRes.status, 0, `run-tests.mjs failed:\n${directRes.stderr}\n${directRes.stdout}`)
-    assert.equal(isoPkgRes.status, 0, `test-suites.mjs failed:\n${isoPkgRes.stderr}\n${isoPkgRes.stdout}`)
-    assert.ok(isoPkgRes.stderr.includes(`[test-suites] suite package(test-kit): ${testKitFileCount} file(s) [force-process-isolation]`), isoPkgRes.stderr)
-    assert.notEqual(failRes.status, 0, `failing test must exit non-zero:\n${failRes.stderr}\n${failRes.stdout}`)
-  } finally {
-    rmSync(scratchDir, { recursive: true, force: true })
-  }
+  delete env.VITEST_FORCE_ISOLATE
+  const dir = path.join(repoRoot, '.helmx', 'test-scratch', `runner-e2e-${process.pid}-${Date.now()}`)
+  t.onTestFinished(() => rmSync(dir, { recursive: true, force: true }))
+  const fixture = writeRel(dir, 'probe.test.ts', `import { test } from 'vitest'
+test('runner probe', () => {
+  if (process.env.VITEST_FORCE_ISOLATE === '1') throw new Error('intentional isolated failure')
+})
+`)
+  const file = path.relative(repoRoot, fixture)
+  const [pass, fail] = await Promise.all([
+    runChildAsync(process.execPath, [runTestsScript, file], { cwd: repoRoot, env }),
+    runChildAsync(process.execPath, [testSuitesScript, '--files', file, '--force-process-isolation'], { cwd: repoRoot, env }),
+  ])
+  assert.equal(pass.status, 0, `${pass.stderr}\n${pass.stdout}`)
+  assert.equal(fail.status, 1, `${fail.stderr}\n${fail.stdout}`)
+  assert.match(fail.stderr + fail.stdout, /intentional isolated failure/)
 })

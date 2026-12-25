@@ -113,7 +113,7 @@ export async function commitFixtureRelease(root: string, version: string, opts: 
   return { payloadDir, entryPath };
 }
 
-export async function packPayloadTarball(payloadDir: string): Promise<string> {
+async function packPayloadTarball(payloadDir: string): Promise<string> {
   const npm = resolveNpmCommand();
   const res = await new Promise<{ code: number | null; error?: Error; stdout: string; stderr: string }>((resolve) => {
     let stdout = '', stderr = '', settled = false;
@@ -277,7 +277,7 @@ export async function prepareNestedDepPayload(root: string, version: string, pkg
     fsp.writeFile(path.join(depDir, 'package.json'), `${JSON.stringify({ name: '@fake/dep', version: '1.0.0', main: 'index.js' })}\n`),
     fsp.writeFile(path.join(depDir, 'index.js'), `export const marker = 'dep-of-${version}';\n`, 'utf8'),
   ]);
-  const depTarball = await packPayloadTarball(depDir), depTgzName = path.basename(depTarball);
+  const depTarball = await fixtureTarballPacker()(depDir), depTgzName = path.basename(depTarball);
   const payloadDir = path.join(root, `nested-payload-${version}`);
   await writeFakePayload({ dir: payloadDir, pkgName, version, dependencies: { '@fake/dep': `file:./${depTgzName}` } });
   await fsp.copyFile(depTarball, path.join(payloadDir, depTgzName));

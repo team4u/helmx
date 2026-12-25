@@ -6,7 +6,7 @@ import path from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { isStrictSemver } from '@helmx/protocol'
 import { afterAll, test } from 'vitest'
-import { sanitizedHostEnv, useTempDir } from '../helpers/cli-harness.js'
+import { sanitizedHostEnv, useTempDir } from '@helmx/test-kit/node'
 import { gitExec, runScriptSync, scriptsDir, writeTree } from './helpers.js'
 
 const releaseScriptSrc = path.join(scriptsDir, 'release.mjs')
@@ -16,7 +16,7 @@ const { assembleReleaseNotes } = await import(pathToFileURL(releaseNotesSrc).hre
 
 const fixtureTemplates = new Map<string, string>()
 afterAll(() => { for (const dir of fixtureTemplates.values()) rmSync(dir, { recursive: true, force: true }); fixtureTemplates.clear() })
-const gitEnv = (dir: string): NodeJS.ProcessEnv => ({ ...sanitizedHostEnv(), GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: path.join(dir, '.empty-gitconfig') })
+const gitEnv = (dir: string): NodeJS.ProcessEnv => ({ ...sanitizedHostEnv(), GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: path.join(dir, '.fixture-gitconfig') })
 
 function getFixtureTemplate(initialVersion: string, withChangelog: boolean): string {
   const key = `${initialVersion}:${withChangelog ? '1' : '0'}`
@@ -25,7 +25,8 @@ function getFixtureTemplate(initialVersion: string, withChangelog: boolean): str
   const dir = mkdtempSync(path.join(tmpdir(), 'helmx-release-tpl-'))
   const env = gitEnv(dir)
   writeTree(dir, {
-    '.empty-gitconfig': '', 'notes.txt': 'initial\n',
+    '.fixture-gitconfig': '[user]\nname = Release Test\nemail = release-test@example.com\n[maintenance]\nauto = false\n[commit]\ngpgsign = false\n[tag]\ngpgsign = false\n',
+    'notes.txt': 'initial\n',
     'packages/payload/package.json': `${JSON.stringify({ name: '@helmx/payload', private: true, version: initialVersion }, null, 2)}\n`,
     'packages/cli/package.json': `${JSON.stringify({ name: '@helmx/cli', private: true, version: initialVersion }, null, 2)}\n`,
     ...(withChangelog ? { 'CHANGELOG.md': `# Changelog\n\n## v${initialVersion} (2026-01-01)\n\n- init\n` } : {}),
@@ -34,9 +35,7 @@ function getFixtureTemplate(initialVersion: string, withChangelog: boolean): str
   copyFileSync(releaseScriptSrc, path.join(dir, 'scripts', 'release.mjs'))
   copyFileSync(releaseNotesSrc, path.join(dir, 'scripts', 'lib', 'release-notes.mjs'))
   for (const args of [
-    ['init', '-b', 'main'], ['config', 'maintenance.auto', 'false'], ['config', 'user.email', 'release-test@example.com'],
-    ['config', 'user.name', 'Release Test'], ['config', 'commit.gpgsign', 'false'], ['config', 'tag.gpgsign', 'false'],
-    ['add', '.'], ['commit', '-m', 'feat(core): initial commit'],
+    ['init', '-b', 'main'], ['add', '.'], ['commit', '-m', 'feat(core): initial commit'],
   ]) gitExec(dir, args, env)
   fixtureTemplates.set(key, dir)
   return dir
@@ -77,6 +76,7 @@ test('release.mjs: enforces strict SemVer 2.0.0 without build metadata', (t) => 
   const validPre = fixture.runRelease(['--prerelease', 'rc', '--dry-run', '--skip-verify'])
   assert.equal(validPre.status, 0, validPre.stderr)
   assert.match(validPre.stdout, /目标版本: 0\.1\.2-rc\.1/)
+  assert.match(validPre.stdout, /正式运行计划: 跳过本地门禁（--skip-verify）/)
 })
 
 test('release.mjs: checks existing tag before modifying version files, CHANGELOG.md, or committing', (t) => {
@@ -240,10 +240,6 @@ test('release.mjs --dry-run: previews without running the local gate even when -
   assert.equal(readFileSync(path.join(fixture.dir, 'packages/payload/package.json'), 'utf8'), payloadBefore)
   assert.doesNotMatch(readFileSync(path.join(fixture.dir, 'CHANGELOG.md'), 'utf8'), /## v0\.2\.0/)
   assert.equal(fixture.git(['status', '--porcelain']).trim(), '')
-
-  const skipped = fixture.runRelease(['--minor', '--dry-run', '--skip-verify'])
-  assert.equal(skipped.status, 0, skipped.stderr)
-  assert.match(skipped.stdout, /正式运行计划: 跳过本地门禁（--skip-verify）/)
 })
 
 test('assertPnpmArgsShellSafe: pnpm gate arguments stay shell-inert (the .cmd shim must go through cmd.exe)', () => {
