@@ -1,8 +1,6 @@
 import { readGroupDirectory, type ConversationGroup } from '../lib/conversation-directory.js'
 import { parseNavigationTarget, resolveLocalizedText, type HelmxLocale, type SidebarItemSpec } from '@helmx/protocol/browser'
 import type { QualifiedUiSpec, ResolvedTarget } from '../lib/types.js'
-import { summarizeAttentionTrees, type AttentionTreeAggregate } from '../shell/attention-model.js'
-import type { ConversationBackgroundIndex } from '../shell/conversation-status-model.js'
 import type { OverviewCard } from './overview-model.js'
 
 export type ConversationGroupKey = `groups:${string}/${string}`
@@ -82,18 +80,4 @@ export function conversationGroupTarget(directory: ConversationDirectory, groupI
   const { target, groupParam } = directory
   if (!groupId && !params) return target
   return { ...target, params: { ...target.params, ...params, ...(groupId && { [groupParam]: groupId }) } }
-}
-
-/** The empty key represents unlinked trees. Every root contributes once per directory. */
-export function summarizeConversationGroupAttention(
-  directory: ConversationDirectory, trees: readonly AttentionTreeAggregate[], background: ConversationBackgroundIndex, viewed: ReadonlySet<number>,
-) {
-  const byGroup = new Map<string, AttentionTreeAggregate[]>()
-  for (const tree of trees) {
-    const key = directory.byConversation.get(tree.root.id)?.id ?? ''
-    const members = byGroup.get(key)
-    if (members) members.push(tree)
-    else byGroup.set(key, [tree])
-  }
-  return new Map(Array.from(byGroup, ([key, members]) => [key, summarizeAttentionTrees(members, background, viewed)]))
 }

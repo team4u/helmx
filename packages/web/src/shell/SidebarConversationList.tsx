@@ -58,6 +58,7 @@ import {
   buildConversationTreeItemModel,
   buildOverviewCards,
   buildSidebarGroupedWorkingSet,
+  countArchivedOverviewRoots,
   conversationGroupOptions,
   hasConversationRowActions,
   projectViewedOverviewCards,
@@ -74,10 +75,9 @@ import { ConversationRowMenuHost } from '../ui/ConversationRowMenuPlugins.js'
 import { ConversationRowActionsMenu, type RowMenuPrependItem } from '../ui/ConversationRowActionsMenu.js'
 import { ConversationStatusLight } from '../ui/ConversationStatusLight.js'
 import { executeSingleArchiveWithUndo } from './archive-ops.js'
-import { isConversationArchived } from '../conversation/archive-model.js'
 import { SidebarGroupMainSetup } from './SidebarGroupMainSetup.js'
 import { useSidebarWindow } from './use-sidebar-window.js'
-import { collectEnabledPluginIds, isProfileVisible, type ConversationBackgroundIndex } from './conversation-status-model.js'
+import type { ConversationBackgroundIndex } from './conversation-status-model.js'
 import { ConversationBatchBar } from './ConversationBatchBar.js'
 import { ElapsedTimer } from './ElapsedTimer.js'
 import { hasActiveTextSelection, hasBlockingOverlay } from './mobile-drawer-gesture.js'
@@ -823,25 +823,19 @@ export function SidebarConversationList({ store, background, viewedConversationI
   const focusedTarget = activeTargetForPanel(navigation.primaryTarget, navigation.rightTarget, navigation.focusedPanel, navigation.rightOpen)
   const focusedConversationId = focusedTarget.kind === 'conversation' ? focusedTarget.conversationId : null
 
-  const inScope = useCallback((id: number) => scope
+  const includeRoot = useCallback(({ id }: ConversationSummary) => scope
     ? scope.directory.byConversation.get(id) === scope.group
     : isIndependent(directories, id), [scope, directories])
   const baseCards = useMemo(
-    () => buildOverviewCards({ conversations: effectiveConversations, background, profiles: store.profiles, plugins: store.plugins, t }).filter(card => inScope(card.root.id)),
-    [effectiveConversations, background, store.profiles, store.plugins, t, inScope],
+    () => buildOverviewCards({ conversations: effectiveConversations, background, profiles: store.profiles, plugins: store.plugins, t, includeRoot }),
+    [effectiveConversations, background, store.profiles, store.plugins, t, includeRoot],
   )
   const allCards = useMemo(() => projectViewedOverviewCards(baseCards, effectiveViewedIds), [baseCards, effectiveViewedIds])
   // 仅一个角色时角色名可由上下文推导，行内不再重复显示
   const profileAmbiguous = useMemo(() => new Set(allCards.filter((c) => !c.automated).map((c) => c.root.profileId)).size > 1, [allCards])
-  const archivedCount = useMemo(() => {
-    const enabled = collectEnabledPluginIds(store.plugins)
-    const hidden = new Set(store.profiles.filter(profile => !isProfileVisible(profile, enabled)).map(profile => profile.id))
-    let count = 0
-    for (const root of store.conversations) {
-      if (root.parentConversationId === undefined && root.ownedBy !== 'helmx' && isConversationArchived(root) && !hidden.has(root.profileId) && inScope(root.id)) count++
-    }
-    return count
-  }, [store.conversations, store.profiles, store.plugins, inScope])
+  const archivedCount = useMemo(() => countArchivedOverviewRoots({
+    conversations: store.conversations, profiles: store.profiles, plugins: store.plugins, includeRoot,
+  }), [store.conversations, store.profiles, store.plugins, includeRoot])
   const standingsInput = useMemo(
     () => ({ profiles: store.profiles, conversations: store.conversations, plugins: store.plugins, sidebarItems: store.groupedUi.sidebarItems, locale: store.locale }),
     [store.profiles, store.conversations, store.plugins, store.groupedUi.sidebarItems, store.locale],

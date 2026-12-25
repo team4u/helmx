@@ -1,8 +1,9 @@
 import type { ConversationGroup } from '../lib/conversation-directory.js'
 import type { ResolvedTarget } from '../lib/types.js'
 import { summarizeAttentionTrees, type AttentionTreeAggregate } from '../shell/attention-model.js'
+import { directoryAttentionIndex } from '../shell/directory-attention-index.js'
 import type { ConversationBackgroundIndex } from '../shell/conversation-status-model.js'
-import { conversationGroupMatchesQuery, conversationScopeKey, isIndependent, resolveConversationScope, summarizeConversationGroupAttention, type ConversationDirectory, type ConversationScope } from './conversation-groups.js'
+import { conversationGroupMatchesQuery, conversationScopeKey, isIndependent, resolveConversationScope, type ConversationDirectory, type ConversationScope } from './conversation-groups.js'
 
 export type SidebarScope = ConversationScope & { group: ConversationGroup }
 
@@ -48,19 +49,14 @@ export function sidebarAttention(directories: readonly ConversationDirectory[], 
 
 export function sidebarDirectoryRows(directory: ConversationDirectory, trees: readonly AttentionTreeAggregate[], background: ConversationBackgroundIndex,
   viewed: ReadonlySet<number>, pinned: readonly string[], query: string) {
-  const attention = summarizeConversationGroupAttention(directory, trees, background, viewed)
-  const recent = new Map<string, number>()
-  for (const tree of trees) {
-    const group = directory.byConversation.get(tree.root.id)
-    if (!group || tree.root.ownedBy === 'helmx') continue
-    recent.set(group.id, tree.members.reduce((time, member) => Math.max(time, member.updatedAt), recent.get(group.id) ?? 0))
-  }
+  const { attention, recent } = directoryAttentionIndex(directory, trees, background, viewed)
+  const pins = new Set(pinned)
   const needle = query.trim().toLowerCase()
   const rows = []
   for (const group of directory.groups.values()) {
     if (!conversationGroupMatchesQuery(group, needle)) continue
     const key = conversationScopeKey(directory, group.id)
-    rows.push({ key, group, pinned: pinned.includes(key), attention: attention.get(group.id), recent: recent.get(group.id) ?? 0 })
+    rows.push({ key, group, pinned: pins.has(key), attention: attention.get(group.id), recent: recent.get(group.id) ?? 0 })
   }
   return rows.sort((a, b) => b.recent - a.recent)
 }
