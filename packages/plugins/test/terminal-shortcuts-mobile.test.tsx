@@ -18,7 +18,7 @@ import {
   actClick, actFlush, actKey, actType, createTerminalHostPort as createHarness,
   makeKeybindingItem, mustQuery, setNativeControlValue, withMountedTerminal,
 } from './helpers/terminal-test-harness.js'
-import { startTerminalClock } from './helpers/terminal-dom-clock.js'
+import { drainTerminalClock, startTerminalClock } from './helpers/terminal-dom-clock.js'
 import type { TerminalKeybinding, TerminalPreferencesDoc } from '../src/terminal/contracts.js'
 
 const { TERMINAL_PLUGIN_ID } = await import('../src/terminal/client/types.ts')
@@ -93,7 +93,10 @@ const mountMobile = (
 ) => withMountedTerminal(React.createElement(MobileControls, props), harness, async ({ container }) => fn({ container, root: byTestId(container, 'terminal-mobile-controls') }))
 
 describe('builtin:terminal tern-style flow mobile keybar, 3-modifier engine, ShortcutDialogs, virtual keyboard & Composer SendBox', () => {
-  afterEach(() => resetHappyDom())
+  afterEach(async () => {
+    await drainTerminalClock()
+    resetHappyDom()
+  })
 
   test('syncXtermTextareaMobileLock hard-locks and unlocks xterm helper textarea cleanly', () => {
     ensureHappyDom({ react: React })

@@ -30,7 +30,7 @@ import {
   mustQuery, setNativeControlValue,
   stubMatchMedia, stubResizeObserver, withMountedTerminal,
 } from './helpers/terminal-test-harness.js'
-import { startTerminalClock } from './helpers/terminal-dom-clock.js'
+import { drainTerminalClock, startTerminalClock } from './helpers/terminal-dom-clock.js'
 import type { XtermAddonConstructors } from '../src/terminal/client/xterm-manager.ts'
 import { buildHydrationSnapshotPayload } from '../src/terminal/actor.js'
 
@@ -155,8 +155,22 @@ const mountCreateDrawer = (
 
 describe('builtin:terminal client frontend', () => {
   afterEach(async () => {
+    await drainTerminalClock()
     xm.resetWebglLeaseRegistryForTest()
     resetHappyDom({ react: React })
+  })
+
+  test('terminal teardown drains three nested zero-delay callbacks without firing later timers', async () => {
+    startTerminalClock()
+    const fired: number[] = []
+    const schedule = (turn: number) => setTimeout(() => {
+      fired.push(turn)
+      if (turn < 3) schedule(turn + 1)
+    }, 0)
+    schedule(1)
+    setTimeout(() => fired.push(4), 3)
+    await drainTerminalClock()
+    assert.deepEqual(fired, [1, 2, 3])
   })
 
   test('plugin-build bundles screen, workbench, and slots with @xterm/* devDeps and scoped local CSS', async () => {

@@ -52,7 +52,7 @@ ENV NODE_ENV=production \
     HELMX_DATA_DIR=/data/.helmx \
     NODE_COMPILE_CACHE=/app/.node-compile-cache
 
-RUN node -e "import('./packages/hub/dist/app.js')" \
+RUN node --input-type=module -e "await Promise.all([import('./packages/hub/dist/app.js'), import('./packages/hub/dist/builtin-plugins.js')])" \
   && mkdir -p /data/.helmx /home/node \
   && chown -R node:node /data/.helmx /home/node /app/.node-compile-cache
 
