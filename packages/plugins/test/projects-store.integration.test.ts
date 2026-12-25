@@ -19,6 +19,10 @@ test('real first input, durable project and membership, disabled cascade and rea
   const plugin: PluginDefinition = {
     id: pluginId,
     definePlugin(ctx) {
+      ctx.ui.sidebarItem({
+        id: 'projects', label: 'Projects', target: `screen:${pluginId}/projects`,
+        conversationGroups: { doc: PROJECT_DIRECTORY_DOC, label: 'Project', groupParam: 'projectId' },
+      })
       createProjectStore(ctx, {
         coordination: () => ({
           latest: () => undefined, instruction: () => undefined, pending: () => false,

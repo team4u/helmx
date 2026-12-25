@@ -430,6 +430,7 @@ export function assembleRuntimeServices(
       },
       markOwnership: (id, owner) => ownership.markOwnership(id, owner),
       ownershipOf: (id) => ownership.getOwnership(id),
+      guardInputScopes: (id, meta) => runtime.plugins.guardInputScopes(id, meta),
       runInputHook: (payload) => hookBridge.runHookChain('input', payload),
       isClosed: () => runtime.isClosing,
       isStarted: () => runtime.started,

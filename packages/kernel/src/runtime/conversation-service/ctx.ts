@@ -54,6 +54,7 @@ export interface ConversationServiceOptions {
   readonly supersedePendingAsks?: (id: number) => Promise<void>
   readonly markOwnership: (id: number, owner: ConversationOwnership) => void
   readonly ownershipOf: (id: number) => ConversationOwnership
+  readonly guardInputScopes: (conversationId: number, meta: Record<string, unknown>) => (() => void) | undefined
   readonly runInputHook: (payload: unknown) => Promise<{ action: string; value?: unknown; reason?: string; result?: unknown } | undefined>
   readonly isClosed: () => boolean
   readonly isStarted: () => boolean

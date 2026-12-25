@@ -6,6 +6,7 @@ import assert from 'node:assert/strict'
 import { afterEach, test } from 'vitest'
 import * as React from 'react'
 import { act } from 'react'
+import { UiStateProvider } from '@helmx/ui'
 import type { ConversationSummary } from '@helmx/protocol'
 import { conversationsApi, pluginsApi } from '../src/lib/api.js'
 import type { QualifiedCommand } from '../src/lib/commands-model.js'
@@ -15,7 +16,7 @@ import { getRecoverableDraft, resetRecoverableDrafts } from '../src/conversation
 import { useTimelineEntryActions } from '../src/conversation/timeline-actions.js'
 import type { EditRequestTarget } from '../src/conversation/timeline-model.js'
 import { ensureHappyDom, flushAct, mountDomRoot, resetHappyDom } from './helpers/dom-harness.js'
-import { deferred, makeConversation } from './helpers/fixtures.js'
+import { deferred, makeConversation, makePlugin } from './helpers/fixtures.js'
 import { HelmxExternalStoreContext, makeTestStore } from './helpers/store.js'
 
 ensureHappyDom()
@@ -45,7 +46,8 @@ async function mount(props: HostProps) {
     })
     return null
   }
-  const tree = () => React.createElement(HelmxExternalStoreContext.Provider, { value: store }, React.createElement(Probe))
+  const tree = () => React.createElement(HelmxExternalStoreContext.Provider, { value: store },
+    React.createElement(UiStateProvider, { store: store.uiState }, React.createElement(Probe)))
   const m = await mountDomRoot(tree())
   m.host.appendChild(textarea)
   return {
@@ -148,6 +150,118 @@ test('send captures the text, attachment and reference staged in the same editor
     api.restore()
     h.unmount()
   }
+})
+
+function setGroup(h: Harness, group: string | null, active = true) {
+  const pluginId = 'test:teams'
+  act(() => h.store.updateLive(live => ({
+    ...live,
+    plugins: [makePlugin({ id: pluginId, enabled: active })],
+    uiContributions: [{ pluginId, surface: 'sidebar.item', spec: {
+      id: 'teams', label: 'Teams', target: 'screen:test:teams/teams',
+      conversationGroups: { doc: 'directory', label: 'Team', groupParam: 'team' },
+    } }],
+    pluginDocs: { [`${pluginId}/directory`]: {
+      revision: 1, groups: [{ id: 'a', label: 'Alpha' }, { id: 'b', label: 'Beta' }], byConversation: group ? { 1: group } : {},
+    } },
+  })))
+}
+
+test('a moved draft keeps its original group through edits, cancellation, session restore and failed submission', async () => {
+  const opts: { submitError?: Error } = {}
+  const api = stubApi(opts)
+  const h = await mount({ conversation: conv(1), prefill: null })
+  const original = window.confirm
+  const questions: string[] = []
+  let confirm = false
+  window.confirm = message => { questions.push(String(message)); return confirm }
+  try {
+    setGroup(h, 'a')
+    act(() => h.api().setDraftState('first'))
+    setGroup(h, 'b')
+    act(() => h.api().setDraftState('first edited'))
+    await actSend(h)
+    assert.match(questions[0]!, /Alpha.*Beta/)
+    assert.equal(h.api().text, 'first edited')
+    assert.equal(api.submits.length, 0)
+    await h.rerender({ conversation: conv(2) })
+    await h.rerender({ conversation: conv(1) })
+    act(() => h.api().restoreSavedSessionDraft())
+    await act(async () => { await assert.rejects(() => h.api().send(undefined, true), /cancelled/) })
+    assert.equal(questions[1], questions[0])
+    confirm = true
+    opts.submitError = new Error('stale directory')
+    await actSend(h)
+    assert.equal(h.api().text, 'first edited')
+    assert.deepEqual(api.submits[0]?.payload, { text: 'first edited', meta: { 'test:teams': { scopeId: 'b' } } })
+    opts.submitError = undefined
+    setGroup(h, null)
+    await actSend(h)
+    assert.match(questions.at(-1)!, /Alpha.*No group/)
+    assert.deepEqual(api.submits[1]?.payload.meta, { 'test:teams': { scopeId: null } })
+    assert.equal(h.api().text, '')
+  } finally { window.confirm = original; api.restore(); h.unmount() }
+})
+
+test('references alone pin membership, and only real group changes require confirmation', async () => {
+  const api = stubApi()
+  const h = await mount({ conversation: conv(1), prefill: null })
+  const original = window.confirm
+  const questions: string[] = []
+  window.confirm = message => { questions.push(String(message)); return false }
+  const reference = { provider: 'core:workspace-file', id: 'spec.md', label: 'Spec' }
+  try {
+    setGroup(h, 'a')
+    act(() => h.api().stageReference(reference))
+    setGroup(h, null)
+    await actSend(h)
+    assert.match(questions[0]!, /Alpha.*No group/)
+    assert.deepEqual(h.api().references, [reference])
+    assert.equal(api.submits.length, 0)
+    act(() => h.api().removeReference(reference))
+    act(() => h.api().setDraftState('unlinked'))
+    setGroup(h, 'b')
+    await actSend(h)
+    assert.match(questions[1]!, /No group.*Beta/)
+    setGroup(h, null)
+    await actSend(h)
+    assert.deepEqual(api.submits[0]?.payload, { text: 'unlinked', meta: { 'test:teams': { scopeId: null } } })
+    act(() => h.api().setDraftState('ordinary'))
+    setGroup(h, 'a', false)
+    await actSend(h)
+    assert.deepEqual(api.submits[1]?.payload, { text: 'ordinary' })
+    setGroup(h, 'b')
+    await h.rerender({ prefill: { text: 'edit', entryId: 8, tick: 1 } })
+    await actSend(h)
+    assert.deepEqual(api.submits[2]?.payload.meta, { 'test:teams': { scopeId: 'b' } })
+    assert.equal(api.submits[2]?.payload.entryId, 8)
+    assert.equal(questions.length, 2)
+  } finally { window.confirm = original; api.restore(); h.unmount() }
+})
+
+test('a file selected before a move retains its original group during upload', async () => {
+  const api = stubApi()
+  const h = await mount({ conversation: conv(1), prefill: null })
+  const originalConfirm = window.confirm
+  const originalUpload = conversationsApi.uploadArtifact
+  const gate = deferred<void>()
+  const questions: string[] = []
+  window.confirm = message => { questions.push(String(message)); return false }
+  conversationsApi.uploadArtifact = async (conversationId, file) => {
+    await gate.promise
+    return { id: 'art', conversationId, kind: 'upload', name: file.name, path: file.name, mimeType: 'text/plain', size: file.size, createdAt: 1 }
+  }
+  try {
+    setGroup(h, 'a')
+    let upload!: Promise<void>
+    act(() => { upload = h.api().uploadFiles([new File(['spec'], 'spec.md')]) })
+    setGroup(h, 'b')
+    await act(async () => { gate.resolve(); await upload })
+    await actSend(h)
+    assert.match(questions[0]!, /Alpha.*Beta/)
+    assert.equal(api.submits.length, 0)
+    assert.equal(h.api().attachments[0]?.artifactId, 'art')
+  } finally { window.confirm = originalConfirm; conversationsApi.uploadArtifact = originalUpload; api.restore(); h.unmount() }
 })
 
 test('keeps the temporary model with the draft on failure and on queue withdrawal', async () => {
