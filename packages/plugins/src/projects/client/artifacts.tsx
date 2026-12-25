@@ -47,7 +47,7 @@ function ArtifactList({ projectId, compact, mode = 'modal', onNavigate }: Artifa
   return <ScreenSection title={title} count={data?.total} rule titleExtra={<>
     <IconButton size="sm" icon="refresh-cw" label={t('Refresh artifacts', '刷新成果')} onClick={query.retry} />
     {compact && <Button size="sm" variant="inline" onClick={() => { openPage(`${projectTarget(projectId)}&tab=resources`); onNavigate?.() }}>
-      {t('View all', '查看全部')}
+      {t('All artifacts', '全部成果')}
     </Button>}
   </>}>
     {!compact && <SearchBox size="sm" value={search} ariaLabel={t('Search artifacts', '搜索成果')}

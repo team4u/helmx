@@ -77,7 +77,7 @@ test('compact artifacts preview the owning conversation, copy without navigating
     assert.deepEqual(h.previews, [{ id: 'report', options: { conversationId: 9, mode: 'modal' } }])
     await actClick(labeled('View source message for report.md'))
     await actClick(labeled('Open source conversation for draft.md'))
-    await click('View all')
+    await click('All artifacts')
     assert.deepEqual(h.logs.screens, ['conversation:9?entry=89', 'conversation:9', resources])
     assert.equal(leave.mock.calls.length, 4)
   })

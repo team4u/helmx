@@ -9,19 +9,13 @@ import {
   DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger, SearchBox, Stack, useScreenTabHost,
 } from '@helmx/ui'
 import type { Project, ProjectDirectory } from '../contracts.ts'
-import { AttachConversation, ProjectConversations, ProjectHistory } from './activity.tsx'
+import { AttachConversation, ProjectConversationActivity, ProjectHistory } from './activity.tsx'
 import { ProjectArtifacts } from './artifacts.tsx'
 import { NewMainConversation } from './main.tsx'
 import { ProjectList } from './catalog.tsx'
-import { useProjectLink, useProjectStandby, useProjectSummaries, useText, type ProjectSummary } from './project-model.ts'
+import { projectConversationsTarget, useProjectLink, useProjectStandby, useProjectSummaries, useText, type ProjectSummary } from './project-model.ts'
 import { ProjectResourceLinks, ProjectResources } from './resources.tsx'
 import { CreateProject, ProjectSettings } from './settings.tsx'
-
-function PrimaryAction({ label, onClick, disabled, hint }: { label: string; onClick: () => void; disabled?: boolean; hint?: string }) {
-  return <Button variant="primary" size="sm" icon="plus" aria-label={label} title={hint ?? label} disabled={disabled} onClick={onClick}>
-    <span className="pane-action-label">{label}</span>
-  </Button>
-}
 
 function mainTarget(project: Project, summary?: ProjectSummary) {
   const id = summary?.mainId
@@ -55,11 +49,8 @@ function ProjectPage({ scope, projectId, directory, summary, dialog }: PageProps
   const q = params.q ?? ''
   const main = project && mainTarget(project, summary)
   const bare = !params.tab && !params.dialog && !q
-  const tab = params.tab === 'home' || params.tab === 'resources' || params.tab === 'overview' || params.tab === 'new-main'
-    ? params.tab : archived || (!bare && main) ? 'overview' : 'home'
+  const tab = params.tab === 'resources' || params.tab === 'new-main' ? params.tab : 'home'
   const resources = tab === 'resources'
-  const overview = tab === 'overview'
-  const home = tab === 'home'
   const newMain = tab === 'new-main'
   const [entered, setEntered] = useState(false)
   useEffect(() => {
@@ -73,7 +64,7 @@ function ProjectPage({ scope, projectId, directory, summary, dialog }: PageProps
   const [expanded, setExpanded] = useState(false)
   const requestFocus = useRef(false)
   const search = t('Search project history', '搜索项目历史')
-  const showSearch = !newMain && (overview || expanded || !!q)
+  const showSearch = !newMain && (expanded || !!q)
   const changeQuery = (value: string) => setParams({ q: value || undefined, tab })
   const toggleSearch = () => {
     if (q) changeQuery('')
@@ -84,7 +75,7 @@ function ProjectPage({ scope, projectId, directory, summary, dialog }: PageProps
     if (input && active && requestFocus.current) input.focus()
     requestFocus.current = false
   }, [active])
-  const navigate = (tab: 'home' | 'resources' | 'overview') => {
+  const navigate = (tab: 'home' | 'resources') => {
     setExpanded(false)
     setParams({ tab, dialog: undefined, q: undefined }, { push: true })
   }
@@ -99,9 +90,10 @@ function ProjectPage({ scope, projectId, directory, summary, dialog }: PageProps
   const full = (project?.resources.length ?? 0) >= 64
   const title = project?.name ?? t('Projects', '项目')
   const files = t('Resources', '资料')
+  const addResource = t('Add resource', '添加资料')
   const returnLabel = t('Project home', '项目首页')
-  const allConversations = `overview?scope=${encodeURIComponent(`groups:builtin:projects/directory/${projectId}`)}`
   const term = newMain ? '' : q.trim()
+  const showHome = tab === 'home' && !term
   // Don't start an embedded draft editor or fetch activity on the way to the main conversation.
   if (bare && main && !entered && !memoryDirty) return null
   return <Screen layout="contained" title={title} tabTitle={title} icon="folder" tabDirty={memoryDirty}
@@ -114,26 +106,25 @@ function ProjectPage({ scope, projectId, directory, summary, dialog }: PageProps
     actions={!project ? <IconButton size="sm" icon={mergedNavigation ? 'layout-grid' : 'arrow-left'} label={all} onClick={leave} /> : newMain ? null : <>
       {resources ? <Button size="sm" variant="ghost" icon="home" aria-label={returnLabel} title={returnLabel} onClick={() => navigate('home')}>
         <span className="pane-action-label">{returnLabel}</span>
-      </Button> : (overview || term) && <Button size="sm" variant="ghost" icon="folder" aria-label={files} title={files} onClick={() => navigate('resources')}>
+      </Button> : term && <Button size="sm" variant="ghost" icon="folder" aria-label={files} title={files} onClick={() => navigate('resources')}>
         <span className="pane-action-label">{files}</span>
       </Button>}
-      {!overview && <IconButton size="sm" icon="search" label={search} aria-expanded={showSearch} onClick={toggleSearch} />}
+      <IconButton size="sm" icon="search" label={search} aria-expanded={showSearch} onClick={toggleSearch} />
       {showDirectoryButton && <IconButton size="sm" icon="layout-grid" label={all} onClick={leave} />}
       <DropdownMenu>
         <DropdownMenuTrigger asChild><IconButton size="sm" icon="more-horizontal" label={t('Project actions', '项目操作')} /></DropdownMenuTrigger>
         <DropdownMenuContent portalled align="end">
           {main && <DropdownMenuItem icon="star" onSelect={() => openLink(main)}>{t('Open main conversation', '打开主会话')}</DropdownMenuItem>}
-          {!overview && <DropdownMenuItem icon="list" onSelect={() => navigate('overview')}>{t('Manage conversations', '管理会话')}</DropdownMenuItem>}
-          {overview && <DropdownMenuItem icon="home" onSelect={() => navigate('home')}>{returnLabel}</DropdownMenuItem>}
-          {home && <DropdownMenuItem icon="arrow-up-right" onSelect={() => openLink(allConversations)}>{t('View all conversations', '查看全部会话')}</DropdownMenuItem>}
+          <DropdownMenuItem icon="list" onSelect={() => openLink(projectConversationsTarget(projectId))}>{t('View all conversations', '查看全部会话')}</DropdownMenuItem>
           {!archived && <DropdownMenuItem icon="link" onSelect={() => dialog.openItem('attach', { tab })}>{t('Link conversation', '关联已有会话')}</DropdownMenuItem>}
           <DropdownMenuItem icon="settings" onSelect={() => dialog.openItem('settings', { tab })}>{t('Project settings', '项目设置')}</DropdownMenuItem>
           {!showDirectoryButton && <DropdownMenuItem icon="layout-grid" onSelect={leave}>{all}</DropdownMenuItem>}
         </DropdownMenuContent>
       </DropdownMenu>
-      {!archived && overview && <PrimaryAction label={t('New topic', '新话题')} disabled={!!standby.issue} hint={standby.issue} onClick={() => standby.open()} />}
-      {!archived && resources && <PrimaryAction label={t('Add resource', '添加资料')} disabled={full} hint={full ? t('Limit of 64 resources', '最多添加 64 项资料') : undefined}
-        onClick={() => dialog.openItem('add-resource')} />}
+      {!archived && resources && <Button variant="primary" size="sm" icon="plus" aria-label={addResource} disabled={full}
+        title={full ? t('Limit of 64 resources', '最多添加 64 项资料') : addResource} onClick={() => dialog.openItem('add-resource')}>
+        <span className="pane-action-label">{addResource}</span>
+      </Button>}
     </>}
     toolbar={project && showSearch && <ScreenToolbar label={search} actions={<SearchBox size="sm" variant="toolbar" ariaLabel={search} placeholder={search}
       inputRef={focusSearch} value={q} onChange={changeQuery} />} />}>
@@ -145,7 +136,7 @@ function ProjectPage({ scope, projectId, directory, summary, dialog }: PageProps
         {project.mainConversationId && <Callout tone="warn">{t(`Conversation #${project.mainConversationId} is already the main conversation.`, `项目已设置主会话 #${project.mainConversationId}。`)}</Callout>}
         <Button size="sm" onClick={() => navigate('home')}>{returnLabel}</Button>
       </Stack> : directory && <NewMainConversation groupId={project.id} cancel={() => setParams({ tab: 'home', q: undefined })} />)}
-      {project && home && !term && <>
+      {project && showHome && <>
         {project.description && <span className="text-muted line-clamp-2" title={project.description}>{project.description}</span>}
         {!archived && (standby.issue ? <Callout tone="warn">{standby.issue}</Callout>
           : directory && <GroupComposer groupId={project.id} />)}
@@ -159,10 +150,10 @@ function ProjectPage({ scope, projectId, directory, summary, dialog }: PageProps
         <ProjectResources project={project} directory={directory} dialog={dialog} refresh={retry} />
         <ProjectArtifacts projectId={project.id} compact={false} />
       </>}
-      {project && ((!resources && !newMain && !term) || selectedId !== undefined) && <ProjectConversations
-        home={home} project={project} directory={directory} refresh={retry} revision={revision}
+      {project && (showHome || selectedId !== undefined) && <ProjectConversationActivity
+        preview={showHome} project={project} directory={directory} refresh={retry} revision={revision}
         selectedId={selectedId} select={id => id ? dialog.openItem(`conversation-${id}`, { tab }) : closeDialog()} />}
-      {project && home && !term && <ProjectArtifacts compact projectId={project.id} />}
+      {project && showHome && <ProjectArtifacts compact projectId={project.id} />}
     </Stack>
     <ConfirmDialog open={!!discard} danger onOpenChange={open => { if (!open) setDiscard(undefined) }}
       title={t('Discard project memory edits?', '放弃项目记忆的修改？')} confirmText={t('Discard', '放弃修改')} cancelText={t('Cancel', '取消')}
