@@ -2,6 +2,7 @@ export { useWindowHeader } from './primitives/window-viewport.js'
 export { WindowViewportProvider } from './primitives/WindowViewportProvider.js'
 export { useReadingPosition, type ReadingPositionOptions } from './use-reading-position.js'
 export { useIsomorphicLayoutEffect } from './use-isomorphic-layout-effect.js'
+export { ModelDisplayContext, useModelDisplay } from './model-display.js'
 export { UiScopeContext, useUiScopeId } from './ui-scope-context.js'
 export { UiScope, type UiScopeProps } from './UiScope.js'
 export {

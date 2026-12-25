@@ -1,7 +1,7 @@
 import type * as React from 'react'
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import type { ModelProviderSummary, ProviderConfig } from '@helmx/protocol/browser'
-import { Badge, HelmxIcon, Stack, usePersistedState } from '@helmx/ui'
+import { Badge, HelmxIcon, Stack, usePersistedState, useModelDisplay } from '@helmx/ui'
 import { modelCatalogRefreshNotice, resolveModelPickerCopy, useHostModels } from '@helmx/plugin-client'
 import { resolveDefaultChainThinkingLevel } from '@helmx/plugin-client/pure'
 import { CenterTabSwitch, GuidedStepStrip, ToolbarAction } from '../centers/CenterPrimitives.js'
@@ -33,6 +33,7 @@ export interface ModelCenterProps {
 }
 
 export function ModelCenter({ isSplit = false, inlineDialog = false, providers: customProviders, onSaveProvider, onTestConnection }: ModelCenterProps): React.JSX.Element {
+  const displayModel = useModelDisplay()
   const models = useModels()
   const hostModels = useHostModels()
   const modelDefaults = useModelDefaults()
@@ -184,10 +185,10 @@ export function ModelCenter({ isSplit = false, inlineDialog = false, providers: 
             <HelmxIcon name="sliders" size={13} />
             <Badge tone={defaultModelInfo?.defaultModel ? 'ok' : 'neutral'}>{t(defaultModelInfo?.defaultModel ? 'status.configured' : 'models.defaults.notSet')}</Badge>
             {defaultModelInfo?.defaultModel ? (
-              <span>{t('models.defaults.currentPrefix')} <strong className="mono">{defaultModelInfo.defaultModel}</strong>{defaultThinkingLevel !== '' && t('models.defaults.thinkingLevelSuffix', { level: defaultThinkingLevel })}</span>
+              <span>{t('models.defaults.currentPrefix')} <strong className="mono">{displayModel(defaultModelInfo.defaultModel).title}</strong>{defaultThinkingLevel !== '' && t('models.defaults.thinkingLevelSuffix', { level: defaultThinkingLevel })}</span>
             ) : <span>{t('models.defaults.unsetHint')}</span>}
             {defaultModelInfo?.defaultCompactionModel && (
-              <span>{t('models.defaults.compactionCurrentPrefix')} <strong className="mono">{defaultModelInfo.defaultCompactionModel}</strong>{compactionThinkingLevel !== '' && t('models.defaults.thinkingLevelSuffix', { level: compactionThinkingLevel })}</span>
+              <span>{t('models.defaults.compactionCurrentPrefix')} <strong className="mono">{displayModel(defaultModelInfo.defaultCompactionModel).title}</strong>{compactionThinkingLevel !== '' && t('models.defaults.thinkingLevelSuffix', { level: compactionThinkingLevel })}</span>
             )}
             <span className="text-subtle">{t('models.defaults.inheritanceChain')}</span>
           </div>

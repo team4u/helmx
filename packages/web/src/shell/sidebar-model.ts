@@ -6,6 +6,7 @@ import {
   type ConversationSummary,
   type HelmxLocale,
   type LocalizedText,
+  type ModelDisplayResolver,
   type Profile,
   type ScreenSpec,
   type SidebarItemBadgeSpec,
@@ -184,6 +185,7 @@ export function extractCachedConversationSnippet(detail: ConversationDetail | un
 }
 
 export function buildConversationHoverPreview(input: {
+  displayModel?: ModelDisplayResolver
   card: OverviewCard
   statusText: string
   detail?: ConversationDetail
@@ -192,7 +194,9 @@ export function buildConversationHoverPreview(input: {
 }): ConversationHoverPreviewData {
   const { card, statusText, detail, live, t } = input
   const conv = card.root
-  const baseModel = conv.effectiveModelRef || conv.model || ''
+  const ref = conv.effectiveModelRef || conv.model || ''
+  const model = input.displayModel?.(conv.model)
+  const baseModel = model?.label ? (ref === conv.model ? model.title : `${ref} → ${model.title}`) : ref
   const thinking = conv.thinkingLevel && conv.thinkingLevel !== 'off' ? conv.thinkingLevel : ''
   const subCount = card.descendants.length
   return {

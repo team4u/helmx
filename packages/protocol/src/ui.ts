@@ -768,7 +768,7 @@ export const UI_SHARED_EXPORTS = [
   'resolveKeyboardContextMenuPoint', 'resolveContextMenuPoint', 'useContextMenuTrigger',
   'AlertDialog', 'AlertDialogPortal', 'AlertDialogOverlay', 'AlertDialogContent', 'AlertDialogTitle', 'AlertDialogDescription', 'AlertDialogAction', 'AlertDialogCancel', 'AlertDialogTrigger',
   'ConfirmDialog', 'KeepAliveBoundary', 'useKeepAliveBoundary', 'useKeepAliveCleanup', 'useVisibleSubscription',
-  'ViewBoundary', 'Callout', 'StatusLight', 'TimelineRow', 'TimelineRowAction', 'TimelineDetail', 'TimelineDetailRow', 'ToolDetailSection', 'ToolDetailText', 'ModelBadge', 'ExecutionCard',
+  'ViewBoundary', 'Callout', 'StatusLight', 'TimelineRow', 'TimelineRowAction', 'TimelineDetail', 'TimelineDetailRow', 'ToolDetailSection', 'ToolDetailText', 'ModelBadge', 'useModelDisplay', 'ExecutionCard',
   'STATUS_LIGHT_TONES', 'STATUS_LIGHT_PRIORITY', 'normalizeStatusLightTone', 'isKnownStatusLightStatus',
   'Button', 'IconButton', 'SplitButton', 'Badge', 'ToggleChip', 'ToggleChipGroup', 'Kbd', 'Stack', 'Input', 'Textarea',
   'MarkdownEditor', 'MarkdownFrontmatterCard', 'extractMarkdownFrontmatter', 'composeMarkdownWithFrontmatter',

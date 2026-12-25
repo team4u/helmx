@@ -1,3 +1,4 @@
+import { useModelDisplay } from '@helmx/ui'
 import { previewIntent, type PreviewModifiers } from '../lib/preview-model.js'
 /**
  * Shared `ComposerInputShell` prop-group builders and shell-wiring hooks for
@@ -291,6 +292,7 @@ export function useComposerShellWiring(input: ComposerShellWiringInput): Compose
   const plugins = usePlugins()
   const pluginCatalogReady = usePluginCatalogReady()
   const skills = useSkills()
+  const displayModel = useModelDisplay()
   const globalTemplates = useTemplates()
   const { locale, t } = useWebLocale()
   const isMobile = useIsMobileViewport()
@@ -339,10 +341,11 @@ export function useComposerShellWiring(input: ComposerShellWiringInput): Compose
   const staticSlashMenuItems = useMemo(
     () =>
       buildSlashMenuItems(availableSkills, input.slashPluginCommands, input.onRunPluginCommand, locale, t, {
+        displayModel,
         templates: input.onApplySlashTemplate !== undefined ? mergedTemplates : undefined,
         onSelectTemplate: input.onApplySlashTemplate !== undefined ? handleSelectSlashTemplate : undefined,
       }),
-    [availableSkills, input.slashPluginCommands, input.onRunPluginCommand, locale, t, input.onApplySlashTemplate, mergedTemplates, handleSelectSlashTemplate],
+    [displayModel, availableSkills, input.slashPluginCommands, input.onRunPluginCommand, locale, t, input.onApplySlashTemplate, mergedTemplates, handleSelectSlashTemplate],
   )
   const completions: UseComposerCompletionsResult = { ...popovers, slashMenuItems: staticSlashMenuItems }
 

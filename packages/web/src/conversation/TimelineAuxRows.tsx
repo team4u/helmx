@@ -4,7 +4,7 @@
  */
 import { useContext, useRef, useState, type ReactNode, type RefObject } from 'react'
 import type { ConversationSummary } from '@helmx/protocol/browser'
-import { Button, Callout, CopyButton, HelmxIcon, Stack, TimelineDetailRow, TimelineRow } from '@helmx/ui'
+import { Button, Callout, CopyButton, HelmxIcon, Stack, TimelineDetailRow, TimelineRow, useModelDisplay } from '@helmx/ui'
 import { resolveElementShortcutScope, useSharedNowMs } from '@helmx/plugin-client'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { conversationsApi } from '../lib/api.js'
@@ -186,10 +186,11 @@ export function TurnFailureHistoryRow({ failure }: { failure: TurnFailureSegment
 
 function TurnFailureDetails({ failure }: { failure: TurnFailureSegment }) {
   const { t } = useWebLocale()
+  const displayModel = useModelDisplay()
   return (
     <div className="trace-expanded-body">
       {failure.attempts.map((attempt) => {
-        const meta = [formatFullTimestamp(attempt.time), attempt.model && assistantModelFullLabel(attempt.model, t),
+        const meta = [formatFullTimestamp(attempt.time), attempt.model && assistantModelFullLabel(attempt.model, t, displayModel),
           attempt.durationMs !== undefined ? formatDurationMs(attempt.durationMs) : undefined].filter(Boolean).join(' · ')
         return (
           <Stack key={attempt.key} gap="xs">

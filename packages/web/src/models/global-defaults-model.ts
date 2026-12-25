@@ -1,4 +1,4 @@
-import type { ConversationSummary, HostModelsSlice, Profile } from '@helmx/protocol/browser'
+import type { ConversationSummary, HostModelsSlice, ModelDisplayResolver, Profile } from '@helmx/protocol/browser'
 import type { OverrideChainLayer } from '../centers/CenterPrimitives.js'
 import { countConversationModelOverrides, resolveTierModelTarget } from '../centers/center-utils.js'
 import type { WebMessageTranslator } from '../i18n/catalog.js'
@@ -60,6 +60,7 @@ export function matchGlobalDefaultsSections(query: string, t: WebMessageTranslat
 
 export function buildGlobalDefaultsOverrideOverview(
   input: {
+    displayModel?: ModelDisplayResolver
     globalModel: string; globalThinkingLevel: string; profiles: ReadonlyArray<Profile>
     conversations: ReadonlyArray<ConversationSummary>; previewProfileId?: string
     catalog?: Pick<HostModelsSlice, 'models' | 'modelTiers' | 'modelThinkingLevels'>
@@ -71,11 +72,12 @@ export function buildGlobalDefaultsOverrideOverview(
   const profileInheritCount = input.profiles.length - profileOverrideCount
   const { sessionOverrideCount, tempOverrideCount } = countConversationModelOverrides(input.conversations)
 
+  const title = (ref: string) => input.displayModel?.(ref).title ?? ref
   const fmt = (modelRef: string | undefined, level: string | undefined): string => {
     if (!modelRef) return t('models.defaults.notSet')
     const tierTarget = resolveTierModelTarget(modelRef, input.catalog)
-    const withLevel = `${modelRef}${level ? ` (${level})` : ''}`
-    return tierTarget ? `${withLevel} -> ${tierTarget}` : withLevel
+    const withLevel = `${title(modelRef)}${level ? ` (${level})` : ''}`
+    return tierTarget ? `${withLevel} -> ${title(tierTarget)}` : withLevel
   }
 
   const previewProfile = input.previewProfileId ? input.profiles.find((p) => p.id === input.previewProfileId) : undefined

@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react'
-import { Badge, Button, Card, EmptyState, Field, HelperText, IconButton, Select, Stack } from '@helmx/ui'
+import { Badge, Button, Card, EmptyState, Field, HelperText, IconButton, Select, Stack, useModelDisplay } from '@helmx/ui'
 import { useHostModels } from '@helmx/plugin-client'
 import { resolveDefaultChainThinkingLevel } from '@helmx/plugin-client/pure'
 import { CenterModelPicker, CollapsibleSettingsGroup, OverrideChainStrip, SectionTitle, StatusCallout } from '../centers/CenterPrimitives.js'
@@ -43,6 +43,7 @@ const snap = (d: DefaultsDraft | DefaultModelInfo | null): string => {
 
 export function GlobalDefaultsPanel({ defaultModelInfo, onSaved, searchQuery = '', onResetSearch }: GlobalDefaultsPanelProps): React.JSX.Element {
   const actions = useOptionalStoreActions()
+  const displayModel = useModelDisplay()
   const hostModels = useHostModels()
   const profiles = useOptionalProfiles() ?? []
   const conversations = useOptionalConversations() ?? []
@@ -89,8 +90,8 @@ export function GlobalDefaultsPanel({ defaultModelInfo, onSaved, searchQuery = '
 
   const overrideOverview = useMemo(() => buildGlobalDefaultsOverrideOverview({
     globalModel: draft.model, globalThinkingLevel: resolvedGlobalLevel,
-    profiles, conversations, previewProfileId, catalog: hostModels,
-  }, t), [draft.model, resolvedGlobalLevel, profiles, conversations, previewProfileId, hostModels, t])
+    profiles, conversations, previewProfileId, catalog: hostModels, displayModel,
+  }, t), [draft.model, resolvedGlobalLevel, profiles, conversations, previewProfileId, hostModels, displayModel, t])
 
   const handleSave = async () => {
     const isCurrent = ops.begin('save')
@@ -99,7 +100,7 @@ export function GlobalDefaultsPanel({ defaultModelInfo, onSaved, searchQuery = '
     try {
       const issue = reviewModelThinkingRows(draft.rows)
       if (issue !== null) {
-        setSaveError(t(issue.kind === 'duplicate' ? 'models.defaults.perModelDuplicate' : 'models.defaults.perModelMissingLevel', { model: issue.model }))
+        setSaveError(t(issue.kind === 'duplicate' ? 'models.defaults.perModelDuplicate' : 'models.defaults.perModelMissingLevel', { model: displayModel(issue.model).title }))
         return
       }
       const res = await assetsApi.setDefaultModel(draft.model, draft.level, draft.compactionModel, draft.compactionLevel, undefined, modelThinkingLevelsFromRows(draft.rows))

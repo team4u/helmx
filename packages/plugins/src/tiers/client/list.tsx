@@ -3,9 +3,9 @@ import type { ReactNode } from 'react'
 import type { HostModelsSlice } from '@helmx/protocol/browser'
 import {
   Badge, Button, EmptyState, HelmxIcon, IconButton, List, ListRow, ScreenSection, Stack, StatusLight,
-  formatTime, type LocalizedText, type StatusLightTone,
+  formatTime, type LocalizedText, type StatusLightTone, useModelDisplay,
 } from '@helmx/ui'
-import { formatModelShortName, resolveDefaultChainThinkingLevel, usePluginLocale, usePluginTranslator } from '@helmx/plugin-client'
+import { resolveDefaultChainThinkingLevel, usePluginLocale, usePluginTranslator } from '@helmx/plugin-client'
 import type { StarterTierPreset, TierAvailabilityStatus, TierItemView, TierTemplateView } from './models.ts'
 import { TIERS_COPY as C, tiersSuggestedLevelBadge } from './copy.ts'
 
@@ -29,6 +29,7 @@ export function TiersRoster({
   items, hasItems, hostModels, starterPresets, selectedStarterId, editingId,
   busy, pendingKey, onCreate, onEdit, onRequestDelete, onResetQuery,
 }: TiersRosterProps): ReactNode {
+  const displayModel = useModelDisplay()
   const locale = usePluginLocale()
   const t = usePluginTranslator()
 
@@ -76,6 +77,7 @@ export function TiersRoster({
       {items.map((item) => {
         const statusMeta = STATUS_META[item.status]
         const statusLabel = t(statusMeta.copy)
+        const model = displayModel(item.spec.model)
         const primaryLevel = resolveDefaultChainThinkingLevel(hostModels, item.spec.model, item.spec.thinkingLevel, 'tier')
         return (
           <ListRow
@@ -84,8 +86,8 @@ export function TiersRoster({
             title={<TierIdTitle id={item.id} />}
             meta={
               <>
-                <span className="tiers-model-endpoint min-w-0" title={item.spec.model}>
-                  <code className="tiers-model-name truncate">{formatModelShortName(item.spec.model)}</code>
+                <span className="tiers-model-endpoint min-w-0" title={model.title}>
+                  <code className="tiers-model-name truncate">{model.name}</code>
                   {primaryLevel !== '' && primaryLevel !== 'off' && <span className="tiers-model-level nowrap shrink-0">· {primaryLevel}</span>}
                 </span>
                 {item.status !== 'available' && <Badge tone="warn">{statusLabel}</Badge>}
@@ -118,6 +120,7 @@ export function TierTemplatesRoster({
 }: TierTemplatesRosterProps): ReactNode {
   const t = usePluginTranslator()
 
+  const displayModel = useModelDisplay()
   if (templates.length === 0) {
     return (
       <EmptyState
@@ -143,11 +146,14 @@ export function TierTemplatesRoster({
           }
         >
           <div className="tiers-template-tiers flex-row flex-wrap min-w-0">
-            {Object.entries(tpl.tiers).map(([tid, spec]) => (
-              <span key={tid} className="tiers-template-chip mono truncate" title={spec.model}>
-                tier/{tid} → {formatModelShortName(spec.model)}{spec.thinkingLevel ? ` · ${spec.thinkingLevel}` : ''}
-              </span>
-            ))}
+            {Object.entries(tpl.tiers).map(([tid, spec]) => {
+              const model = displayModel(spec.model)
+              return (
+                <span key={tid} className="tiers-template-chip mono truncate" title={model.title}>
+                  tier/{tid} → {model.name}{spec.thinkingLevel ? ` · ${spec.thinkingLevel}` : ''}
+                </span>
+              )
+            })}
           </div>
         </ListRow>
       ))}

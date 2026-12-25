@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { test } from 'vitest'
 import React, { act, type ComponentProps } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
-import { PROFILE_DETAIL_SECTION_SLOT, type Profile, type SkillSummary } from '@helmx/protocol'
+import { formatModelDisplay, PROFILE_DETAIL_SECTION_SLOT, type Profile, type SkillSummary } from '@helmx/protocol'
 import type { ConversationSummary, NodeInfo, PluginUiContribution } from '@helmx/protocol/browser'
 import { actClick, actType, buttonByText, ensureHappyDom } from './helpers/dom-harness.js'
 import { withFetchStub } from './helpers/fetch-stub.js'
@@ -11,7 +11,7 @@ import { deferred, makeConversation, makePlugin } from './helpers/fixtures.js'
 import { mountWithTestStore, withTestStore } from './helpers/center-harness.js'
 import {
   buildProfileCategoryCounts, filterProfiles, formatProfileLocation,
-  formatShortModelName, isProfileManagingPluginDisabled, isSystemProfile, profileIdValid,
+  isProfileManagingPluginDisabled, isSystemProfile, profileIdValid,
   resolveEffectiveProfileModel, resolveProfileModel,
 } from '../src/profiles/profile-center-model.js'
 import { ProfileCard } from '../src/profiles/ProfileCard.js'
@@ -93,7 +93,7 @@ test('profile-center-model: system detection, tabs, model resolution, filtering,
     ['openrouter/accounts/fireworks/models/deepseek-r1-0528', 'deepseek-r1-0528'],
     ['anthropic/claude-3-7-sonnet', 'claude-3-7-sonnet'], ['tier/scout', 'tier/scout'],
     ['glm-5', 'glm-5'], ['provider/', 'provider/'], ['  ', undefined], [undefined, undefined],
-  ] as const) assert.equal(formatShortModelName(inp), out)
+  ] as const) assert.equal(formatModelDisplay(inp).name || undefined, out)
 
   assert.equal(filterProfiles(mockProfiles, { query: '', categoryTab: 'all' }).length, 5)
   assert.deepEqual(filterProfiles(mockProfiles, { query: '', categoryTab: 'system' }).map((p) => p.id), ['superagent', 'watchdog', 'plugin-bot'])
@@ -285,7 +285,7 @@ test('ProfileCenter & TemplateDetailDialog: SSR en/empty/zh-CN, dual tabs, templ
   assert.doesNotMatch(emptyCenter, EMOJI_RE)
 
   const zhCenter = renderHtml(e(ProfileCenter, { isSplit: false, inlineDialog: true }), { locale: 'zh-CN', profiles: mockProfiles, models: mockModels, skills: mockSkills, primaryTarget: { kind: 'profiles' } })
-  assertMatches(zhCenter, ['智能体角色中心', '新建角色', '搜索角色名称、ID、模型、标签或技能…', 'aria-label="角色分类筛选"', '全部', '自定义', '绑定模型：claude-3-7-sonnet', '技能配置：2 个技能', '个技能', '对话'])
+  assertMatches(zhCenter, ['智能体角色中心', '新建角色', '搜索角色名称、ID、模型、标签或技能…', 'aria-label="角色分类筛选"', '全部', '自定义', '绑定模型：Claude 3.7 Sonnet (claude-3-7-sonnet)', '技能配置：2 个技能', '个技能', '对话'])
   assert.doesNotMatch(zhCenter, /Agent Profile Center|New profile/)
   assert.doesNotMatch(zhCenter, EMOJI_RE)
 

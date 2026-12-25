@@ -1,10 +1,10 @@
 import type {
-  CoreRpcInput, HostModelsSlice, PluginSummary,
+  CoreRpcInput, HostModelsSlice, ModelDisplayResolver, PluginSummary,
   Profile, ProfileStarterPrompt, PromptModelScope,
 } from '@helmx/protocol/browser'
 import {
   PROFILE_STARTERS_MAX_ITEMS, PROFILE_STARTER_LABEL_MAX_LENGTH, PROFILE_STARTER_PROMPT_MAX_LENGTH,
-  formatModelShortName, hasTemplateSlots, isValidCoreOwnerId,
+  hasTemplateSlots, isValidCoreOwnerId,
 } from '@helmx/protocol/browser'
 import { resolveDefaultChainThinkingLevel } from '@helmx/plugin-client/pure'
 import { coreRpc } from '../lib/api.js'
@@ -34,14 +34,16 @@ export interface ProfileSaveInput {
 export const PROFILE_SKILL_SEARCH_THRESHOLD = 5
 export const isSystemProfile = (p: Profile): boolean => Boolean(p.isSystem || p.managedByPlugin)
 export const resolveProfileModel = (p: Profile): string | undefined => p.defaultModel ?? p.model
-export const formatShortModelName = (model: string | undefined): string | undefined => formatModelShortName(model) || undefined
 export const profileIdValid = (id: string): boolean => id !== 'new' && id !== 'templates' && /^[a-z0-9][a-z0-9-]{0,63}$/.test(id)
 export const startersAtLimit = (drafts: StarterDraft[]): boolean => drafts.length >= PROFILE_STARTERS_MAX_ITEMS
 
-export function filterProfiles(profiles: Profile[], { query, categoryTab }: { query: string; categoryTab: ProfileCategoryTab }): Profile[] {
+export function filterProfiles(profiles: Profile[], { query, categoryTab, displayModel, defaultModel }: {
+  query: string; categoryTab: ProfileCategoryTab; displayModel?: ModelDisplayResolver; defaultModel?: string
+}): Profile[] {
   return profiles.filter((p) => {
     if ((categoryTab === 'system' && !isSystemProfile(p)) || (categoryTab === 'custom' && isSystemProfile(p))) return false
-    return matchesNormalizedQuery(query, [p.id, p.name, p.description, resolveProfileModel(p), p.system, ...(p.tags ?? []), ...(p.skills ?? [])])
+    const model = resolveProfileModel(p) || defaultModel
+    return matchesNormalizedQuery(query, [p.id, p.name, p.description, model, displayModel?.(model).label, p.system, ...(p.tags ?? []), ...(p.skills ?? [])])
   })
 }
 

@@ -1,13 +1,13 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type * as React from 'react'
 import { resolveLocalizedText, type AskAnswers, type AskJsonValue, type AskKind } from '@helmx/protocol/browser'
-import { Button, HelmxIcon, Input, Select, Stack, Textarea } from '@helmx/ui'
-import { ModelPickerControl, useHostModels } from '@helmx/plugin-client'
+import { Button, HelmxIcon, Input, Select, Stack, Textarea, useModelDisplay } from '@helmx/ui'
+import { ModelPickerControl } from '@helmx/plugin-client'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { isImeComposing } from '../lib/ime.js'
 import { composeMultiChoiceValues, isMultiChoiceField } from './ask-dock-model.js'
 import type { AskDisplayField } from './ask-dock/schema-model.js'
-import { resolveModelDisplay, useModelPickerControlAdapter } from './model-picker-adapter.js'
+import { useModelPickerControlAdapter } from './model-picker-adapter.js'
 
 export interface FocusChoiceOptionRequest { index: number; seq: number }
 
@@ -209,11 +209,12 @@ function AskModelField({ conversationId, field, fieldId, fieldLabel, stringValue
   thinkingLevelValue?: string; disabled: boolean; onPatchAnswers: (patch: AskAnswers, meta?: { fromPresetClick?: boolean }) => void
 }) {
   const { t } = useWebLocale()
+  const displayModel = useModelDisplay()
   const pickerAdapter = useModelPickerControlAdapter(conversationId)
   const placeholder = t('composer.ask.modelKeepCurrent')
   const thinkingField = typeof field.thinkingLevelField === 'string' && field.thinkingLevelField !== '' ? field.thinkingLevelField : undefined
   const activeThinking = thinkingField !== undefined ? (thinkingLevelValue ?? '') : ''
-  const { title } = resolveModelDisplay(useHostModels()?.models, stringValue)
+  const { title } = displayModel(stringValue)
   const displayTitle = title && activeThinking ? `${title} · ${activeThinking}` : title || placeholder
   const patchModel = (id: string, level = '') => onPatchAnswers(thinkingField !== undefined ? { [field.name]: id, [thinkingField]: level } : { [field.name]: id })
 

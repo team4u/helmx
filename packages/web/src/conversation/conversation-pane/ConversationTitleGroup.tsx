@@ -1,7 +1,7 @@
 /** Title group of the conversation top bar: parent/fork links, rename input or metadata popover, env subtitle. */
 import { useRef, useState, type ReactNode } from 'react'
 import type { ConversationForkSource, ConversationSummary } from '@helmx/protocol/browser'
-import { Button, CopyButton, HelmxIcon, Input, Popover, PopoverContent, PopoverTrigger } from '@helmx/ui'
+import { Button, CopyButton, HelmxIcon, Input, Popover, PopoverContent, PopoverTrigger, useModelDisplay } from '@helmx/ui'
 import { useSharedNowMs } from '@helmx/plugin-client'
 import { useWebLocale } from '../../i18n/use-web-locale.js'
 import { formatDurationMs, formatFullTimestamp, formatStopwatchMs, resolveConversationTiming } from '../../lib/format.js'
@@ -42,6 +42,8 @@ export function ConversationTitleGroup({
   leading, titlePrefix, conversation, profileLabel, currentNodeId, renaming, titleDraft, onTitleDraftChange, onRenameCommit, onRenameCancel,
   parentConversationId, hideParentLink = false, parentTitle, onOpenParent, forkedFrom, forkSourceTitle, onOpenForkSource,
 }: ConversationTitleGroupProps) {
+  const displayModel = useModelDisplay()
+  const model = displayModel(conversation.model)
   const { t } = useWebLocale()
   const [metaOpen, setMetaOpen] = useState(false)
   const popoverRef = useRef<HTMLDivElement>(null)
@@ -103,7 +105,7 @@ export function ConversationTitleGroup({
             >
               {conversation.model !== '' && (
                 <ConversationPreviewRow label={t('common.model')}>
-                  <div className="mono truncate" title={conversation.model}>{conversation.model}</div>
+                  <div className="mono truncate" title={model.title}>{model.label ?? conversation.model}</div>
                 </ConversationPreviewRow>
               )}
               <ConversationPreviewRow

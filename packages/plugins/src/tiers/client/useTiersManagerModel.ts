@@ -1,4 +1,5 @@
 /** State, dialog routing, and actions model for the `builtin:tiers` manager screen (Fast Refresh friendly). */
+import { useModelDisplay } from '@helmx/ui'
 import { useMemo, useState } from 'react'
 import type { ScreenProps } from '@helmx/protocol/browser'
 import {
@@ -25,6 +26,7 @@ export function useTiersManagerModel(props: TiersManagerScreenProps) {
   const locale = usePluginLocale()
   const t = usePluginTranslator()
   const rawDoc = usePluginDoc(TIERS_STATE_DOC)
+  const displayModel = useModelDisplay()
   const hostModels = useHostModels()
   const parsed = useMemo(() => parseTiersStateDoc(rawDoc), [rawDoc])
   const pickerCopy = useMemo(() => buildTiersPickerCopy(locale), [locale])
@@ -50,7 +52,7 @@ export function useTiersManagerModel(props: TiersManagerScreenProps) {
   const [pendingDeleteTemplate, setPendingDeleteTemplate] = useState<TierTemplateView | null>(null)
   const [pendingPreset, setPendingPreset] = useState<StarterTierPreset | undefined>(undefined)
   const tierItems = useMemo(() => synthesizeTierItems(parsed.tiers, models), [parsed.tiers, models])
-  const filteredItems = useMemo(() => filterTierItems(tierItems, { query }), [tierItems, query])
+  const filteredItems = useMemo(() => filterTierItems(tierItems, { query, displayModel }), [tierItems, query, displayModel])
   const existingIds = useMemo(() => new Set(Object.keys(parsed.tiers)), [parsed.tiers])
   const editingItem = useMemo(() => (editingId !== undefined ? tierItems.find((item) => item.id === editingId) : undefined), [tierItems, editingId])
   const dialogTargetKey = creating ? `create:${pendingPreset?.id ?? ''}` : editingId !== undefined ? `edit:${editingId}:${editingItem ? 'ready' : 'missing'}` : 'closed'
@@ -81,7 +83,7 @@ export function useTiersManagerModel(props: TiersManagerScreenProps) {
     existingIds,
     starterPresets,
     pickerCopy,
-    hostModels,
+    hostModels, displayModel,
     activeTab,
     setActiveTab,
     query,

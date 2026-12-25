@@ -1,6 +1,6 @@
 import React, { useState } from 'react'
 import { PROFILE_STARTERS_MAX_ITEMS, hasTemplateSlots } from '@helmx/protocol/browser'
-import { Badge, Button, Card, Checkbox, ErrorText, HelperText, HelmxIcon, IconButton, Input, MarkdownEditor } from '@helmx/ui'
+import { Badge, Button, Card, Checkbox, ErrorText, HelperText, HelmxIcon, IconButton, Input, MarkdownEditor, useModelDisplay } from '@helmx/ui'
 import { CenterModelPicker } from '../../centers/CenterPrimitives.js'
 import { formatTemplateModelBadge } from '../../conversation/prompt-templates-model.js'
 import { parsePromptTemplate } from '../../conversation/template-slots-model.js'
@@ -20,6 +20,7 @@ export function ProfileStartersCard({ starters, disabled, onStartersChange, onAd
     onStartersChange(starters.map((item) => (item.key === key ? { ...item, ...patch } : item)))
   const toggleExpand = (key: string) =>
     setExpandedKeys((prev) => { const next = new Set(prev); if (next.has(key)) next.delete(key); else next.add(key); return next })
+  const displayModel = useModelDisplay()
   const scopeLabels = { session: t('composer.model.defaultModeLabel'), nextTurn: t('composer.model.nextTurnModeLabel') }
 
   return (
@@ -29,7 +30,7 @@ export function ProfileStartersCard({ starters, disabled, onStartersChange, onAd
           const issue = validateStarterDraft(starter, t)
           const isExpanded = issue !== null || expandedKeys.has(starter.key)
           const parsed = parsePromptTemplate(starter.prompt)
-          const modelBadge = formatTemplateModelBadge(starter, scopeLabels)
+          const modelBadge = formatTemplateModelBadge(starter, scopeLabels, displayModel)
           const headerLabel = starter.label.trim() || t('profiles.drawer.starters.untitled', { index: index + 1 })
           return (
             <div key={starter.key} className="profile-starter-item flex-col gap-2" data-expanded={isExpanded ? 'true' : 'false'}>
@@ -43,7 +44,7 @@ export function ProfileStartersCard({ starters, disabled, onStartersChange, onAd
                   <span className="profile-starter-header-title flex-1 truncate font-medium">{headerLabel}</span>
                   {starter.pinToEmpty !== false && <Badge tone="neutral">{t('profiles.drawer.starters.pinnedBadge')}</Badge>}
                   {!parsed.hasSlots && starter.autoSend === true && <Badge tone="neutral">{t('profiles.drawer.starters.autoSendBadge')}</Badge>}
-                  {modelBadge !== undefined && <Badge tone="neutral" className="mono">{modelBadge}</Badge>}
+                  {modelBadge !== undefined && <Badge tone="neutral" className="mono" title={displayModel(starter.model).title || undefined}>{modelBadge}</Badge>}
                   {parsed.hasSlots && <Badge tone="neutral">{t('profiles.templates.slotsBadge', { count: parsed.slots.length })}</Badge>}
                 </button>
                 <IconButton

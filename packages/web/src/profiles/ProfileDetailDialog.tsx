@@ -3,7 +3,7 @@ import { PROFILE_DETAIL_SECTION_SLOT } from '@helmx/protocol/browser'
 import { DirectoryInput, PluginSlot, useHostModels } from '@helmx/plugin-client'
 import {
   Badge, Button, Card, Checkbox, ModalDialog, EmptyState, Field, HelperText,
-  Input, MonoId, SearchBox, Select, Stack, Switch,
+  Input, MonoId, SearchBox, Select, Stack, Switch, useModelDisplay,
 } from '@helmx/ui'
 import { CenterModelPicker, CollapsibleSettingsGroup, OverrideChainStrip, StatusCallout } from '../centers/CenterPrimitives.js'
 import { useEscClearInput, useOptionalModelDefaults } from '../centers/center-hooks.js'
@@ -38,6 +38,7 @@ export function ProfileDetailDialog({
   const { profiles } = useProfilesSlice()
   const conversations = useConversations()
   const modelDefaults = useOptionalModelDefaults()
+  const displayModel = useModelDisplay()
   const hostModels = useHostModels()
   const isSystem = Boolean(profile && isSystemProfile(profile))
   const existingProfileIds = useMemo(() => profiles.map((p) => p.id), [profiles])
@@ -68,7 +69,7 @@ export function ProfileDetailDialog({
   const nodeOptions = useMemo(() => buildProfileNodeSelectOptions({ nodes, selectedNodeId: form.nodeId, t }), [nodes, form.nodeId, t])
   const visibleSkills = useMemo(() => filterSkills(skills, { query: skillQuery, categoryTab: 'all' }), [skills, skillQuery])
   const fieldHints = useMemo(() => validateProfileFieldHints({ form, isNew, existingProfileIds, nodes, t }), [form, isNew, existingProfileIds, nodes, t])
-  const overrideSummary = useMemo(() => buildProfileOverrideSummary({ form, modelDefaults, catalog: hostModels, conversations, t }), [form, modelDefaults, hostModels, conversations, t])
+  const overrideSummary = useMemo(() => buildProfileOverrideSummary({ form, modelDefaults, catalog: hostModels, displayModel, conversations, t }), [form, modelDefaults, hostModels, displayModel, conversations, t])
   const isSearchingSettings = settingsQuery.trim() !== ''
   const matchedSections = useMemo(() => matchProfileDialogSections(settingsQuery, t), [settingsQuery, t])
   const titleText = isNew ? t('profiles.drawer.newTitle') : form.name || form.id || profile?.name || profile?.id || t('profiles.drawer.titleFallback')

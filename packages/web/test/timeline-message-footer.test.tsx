@@ -115,6 +115,25 @@ test('人类历史消息：时间 + 单个更多菜单（复制/编辑并重发/
   })
 })
 
+test('按每轮实际引用显示目录名称，切换同名模型时消歧，目录更新不改写历史', async () => {
+  const c = conv({ model: 'faux/current' })
+  const model = (modelId: string, label: string) => ({ id: `faux/${modelId}`, modelId, provider: 'faux', label, available: true, thinkingLevels: ['off'] })
+  const models = [model('current', 'Current'), model('ValetVipImageModel1', 'DeepSeek-V4.1-Flash'), model('m/auto/sol', 'GPT-6.2 Sol'), model('other', 'GPT-6.2 Sol')]
+  const entries = models.slice(1).flatMap(({ modelId }, i) => [humanAt(i * 2 + 1, 'q', T0), aiEntry(i * 2 + 2, 'reply', { at: T0, model: modelId })])
+  await withMountedRoot(tree(c, entries, { models }), async ({ host, rerender }) => {
+    const tag = () => host.querySelector('.msg-ai-footer .msg-time-meta .mono')?.textContent
+    assert.equal(tag(), 'DeepSeek-V4.1-Flash')
+    assert.deepEqual([...host.querySelectorAll('.model-boundary-label .mono')].map((el) => el.textContent), ['GPT-6.2 Sol', 'GPT-6.2 Sol (faux/other)'])
+    assert.ok(host.querySelector('.model-boundary')?.getAttribute('title')?.includes('GPT-6.2 Sol (faux/m/auto/sol)'))
+    await actClick(turnBlocks(host)[1]!.querySelector<HTMLButtonElement>('button.msg-meta-trigger')!)
+    await waitForCondition(() => document.body.querySelector('.msg-meta-popover')?.textContent?.includes('GPT-6.2 Sol (faux/m/auto/sol)') === true)
+    await rerender(tree(c, entries, { models: [] }))
+    assert.equal(tag(), 'ValetVipImageModel1')
+    await rerender(tree(c, entries, { models: [model('ValetVipImageModel1', 'Updated / Flash')] }))
+    assert.equal(tag(), 'Updated / Flash')
+  })
+})
+
 test('AI 历史轮：常驻只留耗时（时钟时间进浮层），模型标签仅首轮，动作收进更多；最新轮保留复制/重新生成/分叉', async () => {
   const entries = twoTurns()
   await withMockClipboard(async ({ copied }) => {

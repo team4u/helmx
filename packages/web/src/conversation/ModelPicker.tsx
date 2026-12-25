@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { useIsomorphicLayoutEffect, useKeepAliveBoundary } from '@helmx/ui'
+import { useIsomorphicLayoutEffect, useKeepAliveBoundary, useModelDisplay } from '@helmx/ui'
 import { MODEL_TIER_PREFIX, parseModelTierRef, type ConversationSummary } from '@helmx/protocol/browser'
 import {
   ModelPickerControl,
@@ -10,7 +10,7 @@ import {
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { conversationsApi } from '../lib/api.js'
 import { useModels, useStoreActions } from '../lib/store-context.js'
-import { resolveModelDisplay, useModelPickerControlAdapter, useModelPickerShortcutHint } from './model-picker-adapter.js'
+import { useModelPickerControlAdapter, useModelPickerShortcutHint } from './model-picker-adapter.js'
 
 const nonBlank = (v: string | undefined): string | undefined => (v && v !== '' ? v : undefined)
 
@@ -23,6 +23,7 @@ export interface ModelPickerProps {
 }
 
 export function ModelPicker({ conversation, isSplit, nextTurnMode, onSessionChange, onReturnFocus }: ModelPickerProps) {
+  const displayModel = useModelDisplay()
   const models = useModels()
   const hostModels = useHostModels()
   const shortcut = useModelPickerShortcutHint()
@@ -43,7 +44,7 @@ export function ModelPicker({ conversation, isSplit, nextTurnMode, onSessionChan
   const tierRef = nonBlank(conversation.effectiveModelRef) ?? persistedTierRef
   const displayEffectiveModel = nonBlank(conversation.model) ?? persistedOverride ?? tierRef ?? ''
   const knownBaseline = isRuntimeOverrideActive ? persistedOverride : (persistedOverride ?? tierRef ?? nonBlank(conversation.model))
-  const baseline = resolveModelDisplay(models, knownBaseline)
+  const baseline = displayModel(knownBaseline)
   const baselineLabel = baseline.title || t('composer.model.baselineDefault')
 
   const stagedModel = nonBlank(nextTurnMode?.model)
@@ -81,7 +82,7 @@ export function ModelPicker({ conversation, isSplit, nextTurnMode, onSessionChan
   }
 
   const current = formatThinkingSuffix(resolveLevelsFor(conversation.model || displayEffectiveModel), conversation.thinkingLevel)
-  const currentDisplay = resolveModelDisplay(models, displayEffectiveModel)
+  const currentDisplay = displayModel(displayEffectiveModel)
   const titleModel = tierRef && tierRef !== displayEffectiveModel ? `${tierRef} (${currentDisplay.title})` : currentDisplay.title
 
   let buttonTitle: string
@@ -90,7 +91,7 @@ export function ModelPicker({ conversation, isSplit, nextTurnMode, onSessionChan
     const targetModel = stagedModel ?? displayEffectiveModel
     const staged = formatThinkingSuffix(resolveLevelsFor(targetModel), stagedThinking ?? (stagedModel ? '' : conversation.thinkingLevel))
     buttonTitle = t(nextTurnMode?.scope === 'session' ? 'composer.model.stagedSessionTitle' : 'composer.model.nextTurnTitle', {
-      model: resolveModelDisplay(models, targetModel).title,
+      model: displayModel(targetModel).title,
       thinking: staged.suffix,
       baseline: baselineLabel,
       shortcut,

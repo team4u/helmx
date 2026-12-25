@@ -1,7 +1,7 @@
 import type * as React from 'react'
 import { useCallback, useMemo } from 'react'
 import type { PromptTemplate } from '@helmx/protocol/browser'
-import { Badge, Button, CopyButton, EmptyState, HelmxIcon, List, ListRow, MonoId, usePersistedState } from '@helmx/ui'
+import { Badge, Button, CopyButton, EmptyState, HelmxIcon, List, ListRow, MonoId, usePersistedState, useModelDisplay } from '@helmx/ui'
 import { CenterTabSwitch, ToolbarAction } from '../centers/CenterPrimitives.js'
 import { notify, useCenterFilters } from '../centers/center-hooks.js'
 import { formatTemplateModelBadge, templateActionIcon } from '../conversation/prompt-templates-model.js'
@@ -28,6 +28,7 @@ export interface ProfileCenterProps { isSplit?: boolean; inlineDialog?: boolean 
 export function ProfileCenter({ isSplit = false, inlineDialog = false }: ProfileCenterProps): React.JSX.Element {
   const { profiles } = useProfilesSlice()
   const templates = useTemplates()
+  const displayModel = useModelDisplay()
   const modelDefaults = useModelDefaults()
   const { refreshAssets, pushNotice } = useStoreActions()
   const { t } = useWebLocale()
@@ -59,8 +60,10 @@ export function ProfileCenter({ isSplit = false, inlineDialog = false }: Profile
       : { defaultModel: modelDefaults.defaultModel ?? '', defaultThinkingLevel: modelDefaults.defaultThinkingLevel ?? '' },
     [modelDefaults.defaultModel, modelDefaults.defaultThinkingLevel],
   )
-  const filteredProfiles = useMemo(() => filterProfiles(profiles, { query: filters.query, categoryTab: filters.activeTab }), [profiles, filters.query, filters.activeTab])
-  const filteredTemplates = useMemo(() => filterTemplates(templates, templateQuery), [templates, templateQuery])
+  const filteredProfiles = useMemo(() => filterProfiles(profiles, {
+    query: filters.query, categoryTab: filters.activeTab, displayModel, defaultModel: modelDefaults.defaultModel,
+  }), [profiles, filters.query, filters.activeTab, displayModel, modelDefaults.defaultModel])
+  const filteredTemplates = useMemo(() => filterTemplates(templates, templateQuery, displayModel), [templates, templateQuery, displayModel])
   const notifyAndRefresh = (title: string) => {
     void refreshAssets()
     notify(pushNotice, 'success', title)
@@ -71,7 +74,7 @@ export function ProfileCenter({ isSplit = false, inlineDialog = false }: Profile
       <List label={t('profiles.templates.listAria')}>
         {filteredTemplates.map((tpl) => {
           const parsed = parsePromptTemplate(tpl.prompt)
-          const modelBadge = formatTemplateModelBadge(tpl, { session: t('composer.model.defaultModeLabel'), nextTurn: t('composer.model.nextTurnModeLabel') })
+          const modelBadge = formatTemplateModelBadge(tpl, { session: t('composer.model.defaultModeLabel'), nextTurn: t('composer.model.nextTurnModeLabel') }, displayModel)
           return (
             <ListRow
               key={tpl.id} leading={<HelmxIcon name={templateActionIcon(parsed.hasSlots, tpl.autoSend)} size={14} />}
@@ -80,7 +83,7 @@ export function ProfileCenter({ isSplit = false, inlineDialog = false }: Profile
               trailing={parsed.hasSlots || tpl.autoSend === true || modelBadge !== undefined ? (
                 <span className="template-list-trailing shrink-0">
                   {!parsed.hasSlots && tpl.autoSend === true && <Badge tone="neutral">{t('profiles.templates.autoSendBadge')}</Badge>}
-                  {modelBadge !== undefined && <Badge tone="neutral" className="mono">{modelBadge}</Badge>}
+                  {modelBadge !== undefined && <Badge tone="neutral" className="mono" title={displayModel(tpl.model).title || undefined}>{modelBadge}</Badge>}
                   {parsed.hasSlots && <Badge tone="neutral">{t('profiles.templates.slotsBadge', { count: parsed.slots.length })}</Badge>}
                 </span>
               ) : undefined}
