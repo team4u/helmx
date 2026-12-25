@@ -82,13 +82,17 @@ export function ConversationBatchCheckbox({
   titleText: string
   selectable: boolean
   selected: boolean
-  onToggleSelect: (conversationId: number) => void
+  onToggleSelect: (conversationId: number, shiftKey?: boolean) => void
   className: string
   checkboxClassName?: string
 }): ReactNode {
   const { t } = useWebLocale()
   return (
-    <span className={className} onClick={(e) => e.stopPropagation()}>
+    <span className={className} onClick={(e) => e.stopPropagation()} onClickCapture={event => {
+      if (!event.shiftKey || !selectable) return
+      event.stopPropagation()
+      onToggleSelect(conversationId, true)
+    }}>
       <Checkbox
         className={checkboxClassName} checked={selected} aria-label={titleText} disabled={!selectable}
         title={selectable ? undefined : t('shell.overview.batchProtected')}

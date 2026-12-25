@@ -7,7 +7,7 @@ import { parseLocationHash } from '../src/lib/url-hash-model.js'
 import { actClick, buttonByText } from './helpers/dom-harness.js'
 import { withFetchJson, type RecordedFetchCall } from './helpers/fetch-stub.js'
 import { deferred } from './helpers/fixtures.js'
-import { archiveListFixture, conv, disposeOverviewTestEnv, overviewStore, setOverviewBatchMode, withOverview } from './helpers/overview-harness.js'
+import { archiveListFixture, conv, disposeOverviewTestEnv, groupDirectoryFixture, overviewStore, setOverviewBatchMode, withOverview } from './helpers/overview-harness.js'
 
 afterEach(disposeOverviewTestEnv)
 
@@ -65,6 +65,55 @@ test('归档按需取页，受限候选窗口继续游标，分组计数和全�
     assert.ok(!pages[4]?.has('cursor') && !container.textContent?.includes('Load more archived'))
     await actClick(buttonByText(container, 'Restore (101)')!)
     assert.deepEqual(restored.sort((a, b) => a - b), roots.map(c => c.id))
+  }))
+})
+
+test('固定范围归档按日期分组，Shift 和整组选择覆盖未加载的整组，折叠后排除该组', async () => {
+  const fixture = groupDirectoryFixture()
+  const params = { fixed: '1', scope: 'groups:demo:teams/roster/a', group: 'date', bucket: 'archived' }
+  const today = new Date().setHours(0, 0, 0, 0)
+  const roots = archived(52).map(root => ({ ...root, unread: true,
+    updatedAt: root.id === 52 ? today : root.id <= 2 ? today - 1 : root.updatedAt,
+  }))
+  const store = overviewStore({
+    ...fixture, primaryTarget: { kind: 'overview', params }, conversations: [...roots, conv({ id: 53, tags: [ARCHIVED_TAG] })],
+    pluginDocs: { 'demo:teams/roster': { ...fixture.pluginDocs['demo:teams/roster'], byConversation: Object.fromEntries(roots.map(root => [root.id, 'a'])) } },
+  })
+  const patches: number[] = []
+  await withFetchJson([
+    { match: '/api/conversations', method: 'GET', respond: (call: RecordedFetchCall) => archiveListFixture(store.getConversations(), call.search) },
+    { match: /^\/api\/conversations\/\d+$/, method: 'PATCH', respond: ({ pathname, json }: RecordedFetchCall) => {
+      const id = Number(pathname.split('/').at(-1))
+      assert.deepEqual(json, { pinned: true, expectedStateSeq: roots[id - 1]!.stateChangeSeq })
+      patches.push(id)
+      return { ...roots[id - 1], pinned: true }
+    } },
+  ], () => withOverview(store, async ({ container }) => {
+    assert.ok(more(container)?.textContent?.includes('50/52'))
+    await setOverviewBatchMode(container, true)
+    const yesterday = container.querySelector('[data-group-key="date:yesterday"]')!
+    assert.ok(!yesterday.querySelector('.overview-card'))
+    const group = () => yesterday.querySelector('.overview-group-batch-check')
+    await actClick(group())
+    assert.ok(buttonByText(container, 'Restore (2)'))
+    await actClick(group())
+    const selectRange = async () => {
+      await actClick(container.querySelector('[data-group-key="date:today"] .overview-card-open'))
+      await actClick(container.querySelector('[data-group-key="date:earlier"] .overview-card'), { shiftKey: true })
+    }
+    await selectRange()
+    assert.ok(buttonByText(container, 'Mark selected read (4)'))
+    await actClick(yesterday.querySelector('.screen-section-toggle'))
+    assert.ok(!group() && buttonByText(container, 'Restore (2)'))
+    await actClick(buttonByText(container, 'Exit'))
+    await setOverviewBatchMode(container, true)
+    await selectRange()
+    assert.ok(buttonByText(container, 'Pin (2)'))
+    await actClick(yesterday.querySelector('.screen-section-toggle'))
+    await actClick(group())
+    await actClick(buttonByText(container, 'Pin (4)'))
+    assert.deepEqual(patches.sort((a, b) => a - b), [1, 2, 51, 52])
+    assert.deepEqual(store.getPrimaryTarget(), { kind: 'overview', params })
   }))
 })
 

@@ -107,6 +107,67 @@ test('ConversationOverview 批量模式：选卡/退出、批量归档、批量�
   })
 })
 
+test('总览跨分组 Shift 选中卡片、标题与复选框，批量置顶与已读按根会话版本提交', async () => {
+  const store = overviewStore({ primaryTarget: { kind: 'overview', params: { source: 'all' } }, conversations: [
+    conv({ id: 1, status: 'done', unread: true, stateChangeSeq: 11 }),
+    conv({ id: 2, stateChangeSeq: 12 }), conv({ id: 3, pinned: true, stateChangeSeq: 13 }),
+    conv({ id: 4, ownedBy: 'helmx', status: 'working' }), conv({ id: 5, ownedBy: 'helmx' }),
+  ] })
+  await withFetchJson([{ match: /^\/api\/conversations\/\d+$/, method: 'PATCH', respond: ({ pathname, json }: RecordedFetchCall) => {
+    const id = Number(pathname.split('/').at(-1))
+    const current = store.getConversationSummary(id)!
+    const { expectedStateSeq, ...patch } = json as { expectedStateSeq: number; pinned?: boolean; unread?: boolean }
+    assert.equal(expectedStateSeq, current.stateChangeSeq)
+    const updated = { ...current, ...patch, stateChangeSeq: current.stateChangeSeq + 1 }
+    store.updateLive(prev => ({ ...prev, conversations: prev.conversations.map(c => c.id === id ? updated : c) }))
+    return updated
+  } }], stub => withOverview(store, async ({ container }) => {
+    await setOverviewBatchMode(container, true)
+    const group = () => container.querySelector('[data-group-key="bucket:quiet"] .overview-group-batch-check')!
+    await actClick(group())
+    assert.equal(group().getAttribute('aria-label'), 'Deselect group Idle')
+    assert.ok(batchBarBtn(container, 'Archive (2)'))
+    await actClick(group())
+    assert.ok(container.textContent?.includes('0 selected'))
+    await actClick(cardById(container, 1))
+    await actClick(cardById(container, 2)!.querySelector('.overview-card-open'), { shiftKey: true })
+    assert.ok(container.textContent?.includes('3 selected'))
+    await actClick(cardById(container, 5)!.querySelector('[role="checkbox"]'), { shiftKey: true })
+    assert.ok(container.textContent?.includes('4 selected') && !cardById(container, 4)?.classList.contains('is-selected'))
+    await actClick(batchBarBtn(container, 'Pin (2)'))
+    assert.deepEqual(stub.calls.map(call => call.json), [{ pinned: true, expectedStateSeq: 11 }, { pinned: true, expectedStateSeq: 12 }])
+    assert.equal(container.querySelectorAll('.overview-card-pin').length, 3)
+    assert.ok(!container.querySelector('.overview-batch-bar'))
+    await enterBatchSelectAll(container)
+    await actClick(batchBarBtn(container, 'Mark selected read (1)'))
+    assert.deepEqual(stub.calls[2]?.json, { unread: false, expectedStateSeq: 12 })
+    assert.ok(!store.getConversationSummary(1)?.unread)
+    await enterBatchSelectAll(container)
+    await actClick(batchBarBtn(container, 'Unpin (3)'))
+    assert.equal(container.querySelectorAll('.overview-card-pin').length, 0)
+    assert.equal(stub.calls.length, 6)
+    assert.ok(stub.calls.slice(3).every(call => (call.json as { pinned: boolean }).pinned === false))
+  }))
+})
+
+test.each([
+  { verb: '标为已读', failureOnly: false, title: '部分会话标为已读失败', level: 'warning' },
+  { verb: '标为已读', failureOnly: true, title: '标为已读失败', level: 'error' },
+  { verb: '置顶', failureOnly: false, title: '部分会话置顶状态更新失败', level: 'warning' },
+])('总览批量$verb 保留失败选择并报告一次实际结果（全部失败 $failureOnly）', async ({ verb, failureOnly, title, level }) => {
+  const store = overviewStore({ locale: 'zh-CN', primaryTarget: { kind: 'overview' }, conversations: [conv({ id: 1, unread: true }), conv({ id: 2, unread: true })] })
+  await withFetchJson([{ match: /^\/api\/conversations\/(1|2)$/, method: 'PATCH', respond: ({ pathname }: RecordedFetchCall) =>
+    failureOnly || pathname.endsWith('/2') ? jsonOk({ error: { code: 'conflict', message: '会话已更新' } }, 409) : conv({ id: 1 }),
+  }], () => withOverview(store, async ({ container }) => {
+    await setOverviewBatchMode(container, true)
+    await actClick(batchBarBtn(container, '全选'))
+    await actClick(batchBarBtn(container, `${verb} (2)`))
+    assert.deepEqual(store.getNotices().map(n => [n.level, n.title]), [[level, title]])
+    assert.match(store.getNotices()[0]!.body ?? '', /会话已更新/)
+    assert.ok(cardById(container, 2)?.classList.contains('is-selected'))
+  }))
+})
+
 test('归档全选覆盖未加载页，确认时断线或恢复使确认失效，滞后 SSE 由逐批服务端条件保护', async () => {
   const conversations = Array.from({ length: 1002 }, (_, i) => conv({ id: i + 1, tags: [ARCHIVED_TAG] }))
   const store = overviewStore({ conversations, primaryTarget: { kind: 'overview', params: { bucket: 'archived' } } })

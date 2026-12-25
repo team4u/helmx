@@ -5,11 +5,11 @@ import { BatchActionBar } from '../ui/BatchActionBar.js'
 import { DeleteImpactSummary } from './DeleteImpactSummary.js'
 import type { UseBulkArchiveResult } from './use-bulk-archive.js'
 
-export function BatchArchiveButton({ batch, restore = false }: { batch: UseBulkArchiveResult; restore?: boolean }): ReactNode {
+export function BatchArchiveButton({ batch, restore = false, busy }: { batch: UseBulkArchiveResult; restore?: boolean; busy?: boolean }): ReactNode {
   const { t } = useWebLocale()
   const count = batch.effectiveArchivableSelectedIds.length
   return (
-    <Button size="sm" pending={batch.archiving} disabled={count === 0 || batch.deleting} onClick={() => void batch.executeBatchArchive()}>
+    <Button size="sm" pending={batch.archiving} disabled={count === 0 || batch.deleting || busy} onClick={() => void batch.executeBatchArchive()}>
       {restore
         ? batch.archiving
           ? t('shell.archived.restoring')
@@ -25,11 +25,15 @@ export function ConversationBatchBar({
   batch,
   className,
   exitTitle,
+  busy,
+  extraActions,
   restore = false,
 }: {
   batch: UseBulkArchiveResult
   className?: string
   exitTitle?: string
+  busy?: boolean
+  extraActions?: ReactNode
   restore?: boolean
 }): ReactNode {
   const selectedIdList = useMemo(() => Array.from(batch.selectedIds), [batch.selectedIds])
@@ -41,11 +45,11 @@ export function ConversationBatchBar({
       isAllSelected={batch.isAllSelected}
       deleting={batch.deleting}
       deleteDisabled={batch.deleteDisabled}
-      busy={batch.archiving}
+      busy={busy || batch.archiving}
       exitTitle={exitTitle}
       onExit={batch.exitBatchMode}
       onToggleSelectAll={batch.toggleSelectAll}
-      extraActions={<BatchArchiveButton batch={batch} restore={restore} />}
+      extraActions={<>{extraActions}<BatchArchiveButton batch={batch} restore={restore} busy={busy} /></>}
       confirmOpen={batch.confirmOpen}
       onConfirmOpenChange={batch.setConfirmOpen}
       onRequestDelete={batch.requestDeleteConfirm}

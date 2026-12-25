@@ -36,7 +36,7 @@ export interface TriageCardProps extends Omit<React.ComponentPropsWithoutRef<'ar
   subtitle?: React.ReactNode
   context?: React.ReactNode
   children?: React.ReactNode
-  onActivate?: () => void
+  onActivate?: (event: React.MouseEvent<HTMLElement>) => void
   onSplitOpen?: () => void
   headClassName?: string
   triggerClassName?: string
@@ -169,7 +169,7 @@ export const TriageCard = React.forwardRef<HTMLElement, TriageCardProps>(functio
       )}
       onClick={(event) => {
         onClick?.(event)
-        if (!disabled && !triggerDisabled && onActivate !== undefined && shouldTriggerSurfaceClick(event)) onActivate()
+        if (!disabled && !triggerDisabled && onActivate !== undefined && shouldTriggerSurfaceClick(event)) onActivate(event)
       }}
       {...rest}
     >
@@ -185,7 +185,7 @@ export const TriageCard = React.forwardRef<HTMLElement, TriageCardProps>(functio
           onClick={(event) => {
             event.stopPropagation()
             triggerOnClick?.(event)
-            if (!event.defaultPrevented && !triggerDisabled && onActivate !== undefined) onActivate()
+            if (!event.defaultPrevented && !triggerDisabled && onActivate !== undefined) onActivate(event)
           }}
           onKeyDown={(event) => {
             triggerOnKeyDown?.(event)
