@@ -3,6 +3,7 @@
  * and sessionDoc byte-budget compaction (`turn-doc-budget.ts`).
  */
 import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
 import { describe, test } from 'vitest'
 import {
   TOOL_DIFF_MAX_ROW_CHARS,
@@ -314,6 +315,58 @@ describe('ACP sessionDoc byte-budget compaction (turn-doc-budget.ts)', () => {
     mcpStatus: 'mounted', startedAt: 1_700_000_000_000 + id * 1000, updatedAt: 1_700_000_000_500 + id * 1000, finishedAt: 1_700_000_000_500 + id * 1000,
   })
   const baseBinding = { agentId: 'agy', agentName: 'Antigravity CLI', nodeId: 'code', cwd: '/workspace/app', mcpStatus: 'mounted' as const, contextSize: 1_048_576 }
+
+  const actionId = 'example.offer'
+  const accepted = (code: string) => {
+    const input = { code, language: 'example' }
+    const inputSha256 = createHash('sha256').update(JSON.stringify(input)).digest('hex')
+    return {
+      toolCallId: 'bound', toolName: 'helmx_action', kind: 'other', rawInput: { actionId, input },
+      rawOutput: { accepted: true, inputSha256, language: input.language, warnings: ['a'.repeat(1300)] },
+    }
+  }
+
+  test('only an input matching its receipt after redaction can retain long arguments', () => {
+    const raw = accepted('中'.repeat(42000))
+    const step = normCall(raw)
+    assert.deepEqual(step.input, raw.rawInput)
+    assert.deepEqual(JSON.parse(step.resultText!), raw.rawOutput)
+    for (const bad of [
+      accepted('中'.repeat(50000)), accepted('x'.repeat(16378) + 'SUPER_SECRET'),
+      { ...raw, rawInput: { actionId, input: { ...raw.rawInput.input, code: 'a'.repeat(42000) } } },
+    ]) {
+      const unavailable = normCall(bad, { redact: secretRedact })
+      assert.deepEqual(unavailable.input, { actionId, _truncated: true })
+      assert.ok(!JSON.stringify(unavailable).includes('SUPER_SECRET'))
+    }
+    const command = normCall({ ...raw, kind: 'execute', toolName: 'bash', rawInput: { command: 'test' },
+      rawOutput: { exitCode: 1, output: JSON.stringify(raw.rawOutput) } })
+    assert.equal(command.status, 'error')
+    assert.deepEqual(command.input, { command: 'test' })
+    const ordinary = normCall({ ...raw, rawOutput: { accepted: true } })
+    assert.deepEqual(ordinary.input, { actionId, input: { language: 'example', code: '中'.repeat(16381) + '...' } })
+  })
+
+  test('runtime and archive reduce other previews first and keep only routing when a whole input no longer fits', () => {
+    const first = normCall(accepted('x'.repeat(20000)))
+    const next = normCall({ ...accepted('y'.repeat(20000)), toolCallId: 'newer' })
+    const turn = { ...makeTurn(1, 0), toolSteps: [first, next, makeBigEditStep(2)] }
+    const runtime: AcpSessionRuntimeDoc = { ...baseBinding, processState: 'running', activeTurn: turn, updatedAt: 1 }
+    const archive = { turns: [turn] }
+    for (const compact of [
+      (max: number) => compactAcpRuntimeDoc(runtime, max).activeTurn!.toolSteps,
+      (max: number) => compactAcpTurnsDoc(archive, max).turns[0]!.toolSteps,
+    ]) {
+      assert.deepEqual(compact(52000).slice(0, 2), [first, next])
+      const limited = compact(24000)
+      assert.deepEqual(limited[0]!.input, { actionId, _truncated: true })
+      assert.equal(limited[0]!.resultText, undefined)
+      assert.deepEqual(limited[1], next)
+      assert.ok(Buffer.byteLength(JSON.stringify(limited)) < 24000)
+      assert.deepEqual(compact(1800)[1]!.input, { actionId, _truncated: true })
+    }
+    assert.deepEqual(turn.toolSteps.slice(0, 2), [first, next])
+  })
 
   test('fast path returns under-budget docs untouched; oversized acp_turns and live acp_runtime compact cleanly', () => {
     const smallTurns: AcpTurnsSessionDoc = { turns: [makeTurn(1, 1)], lastBinding: { ...baseBinding, contextUsed: 12_345, updatedAt: 1_700_000_001_000 } }

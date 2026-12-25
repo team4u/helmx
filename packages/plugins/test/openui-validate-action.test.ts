@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
 import { beforeAll, test } from 'vitest'
 import { cleanupDir, makeTempDir } from '@helmx/test-kit/node'
 import type { ActionManifest } from '@helmx/protocol'
@@ -256,18 +257,24 @@ test('validate_spec 在动作启停后读取实时目录，校验成功也不调
   assert.equal(calls, 0)
 })
 
-test('直接交付只返回短确认与警告，拒绝跳过校验，失败诊断不重复整份源码', async () => {
+test('直接交付只返回短确认与警告，拒绝跳过校验，失败诊断不重复整份源码', async t => {
   const plugins = app.kernel.plugins
-  const ui = { language: 'ui', code: `root = Card([Text("${'x'.repeat(1200)}")])` }
+  const secret = 'card-redaction-test-key'
+  t.onTestFinished(app.kernel.stash.addRedaction(secret))
+  const ui = { language: 'ui', code: `root = Card([Text("${'x'.repeat(17000)}")])` }
   const svg = { language: 'svg', code: '<svg viewBox="0 0 560 100"><text font-size="11">Hello</text></svg>' }
   for (const [id, source, tool] of [['builtin:openui', ui, 'present_ui'], ['builtin:visual', svg, 'present_visual']] as const) {
     const invoke = (input: unknown) => plugins.invokeAction(id, 'present', input)
     const manifest = plugins.listActions().find(a => a.pluginId === id && a.id === 'present')
     assert.ok(manifest?.readOnly && manifest.toolName === tool)
-    const receipt = await invoke(source) as { accepted: boolean; language: string; warnings: string[] }
+    const receipt = await invoke(source) as { accepted: boolean; language: string; inputSha256: string; warnings: string[] }
     assert.ok(receipt.accepted && receipt.language === source.language && !('code' in receipt))
-    assert.deepEqual(await plugins.executeTool(tool, source, { conversationId: 1 }), receipt)
+    assert.equal(receipt.inputSha256, createHash('sha256').update(JSON.stringify({ code: source.code, language: source.language })).digest('hex'))
+    assert.ok(!JSON.stringify(receipt).includes(source.code))
+    assert.deepEqual(await plugins.executeTool(tool, { code: source.code, language: source.language }, { conversationId: 1 }), receipt)
     if (source === svg) assert.match(receipt.warnings[0]!, /small_text/)
+    const sensitive = { ...source, code: source.code.replace(source === svg ? 'Hello' : 'xxx', secret) }
+    await assert.rejects(() => invoke(sensitive), (e: Error) => /Remove secrets/.test(e.message) && !e.message.includes(secret))
     await assert.rejects(() => invoke({ ...source, checkActions: false }))
     await assert.rejects(() => invoke({ ...source, code: 'bogus' }), /Card rejected.*L1:/)
   }
