@@ -72,7 +72,6 @@ export function OmniboxRow({
     return () => clearTimeout(timer)
   }, [isRenaming, item.conv?.title, item.title])
 
-  const isNavigable = item.intent.type === 'navigate' || item.intent.type === 'activate-tab' || item.intent.type === 'reopen-closed-tab' || item.intent.type === 'workspace-file'
   const liveConvId = item.activity?.statusTone === 'working' && item.conv?.status === 'working' ? item.conv.id : undefined
   const hasSubtitle = Boolean(item.subtitle)
   const hasBreadcrumb = Boolean(item.breadcrumb?.length)
@@ -98,9 +97,9 @@ export function OmniboxRow({
   const dismissAction = onDismissIndicator !== undefined ? resolveOmniboxItemDismissAction(item) : null
   const hasQuickMenu = !isRenaming && (canPreview || canSplit || canManagePane || dismissAction !== null || canRename || canArchive || canCopyPath)
 
-  const rowTitle = canSplit && isNavigable && item.secondaryAction !== undefined
+  const rowTitle = canSplit && item.secondaryAction !== undefined
     ? t('modals.omnibox.navRowTitleWithSecondary', { modEnter: formatModShortcut('Enter'), altEnter: formatShortcutDisplay('Alt+Enter'), secondary: item.secondaryAction.label })
-    : canSplit && isNavigable ? navRowTitle : undefined
+    : canSplit ? navRowTitle : undefined
 
   const titleSegments = resolveTitleHighlightSegments(item.title, item.titleHighlights, searchText)
   const subSegments = hasSubtitle

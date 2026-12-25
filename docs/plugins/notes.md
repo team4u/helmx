@@ -15,6 +15,19 @@
 - **插件隔离 SQLite FTS5 全文检索与标准 Markdown 反向链接**：索引完全隔离在插件自有数据目录 `<ctx.dataDir>/notes-index.sqlite`（绝不污染内核 `state.sqlite`，磁盘 `.md` 仍是唯一真源，损坏或版本变更自动重建）。采用混合检索（`>=3` 码点走 FTS5 `trigram`，`1~2` 码点短中文词走参数化 `LIKE`）统一驱动 `notes.search`、`Mod+K` Omnibox 与 `@` 补全；仅解析纯标准 Markdown 链接（同库相对 `.md` 与跨库 `screen:builtin:notes/library?vault=...&path=...`，零 `[[WikiLink]]` 负担），阅读态底部安静呈现「提及此篇的笔记 (N)」，编辑态输入 `[[` 可直接搜索并插入笔记链接。在空行输入 `/`，选择「插入笔记链接」也可搜索并插入。两个入口都可输入 `笔记名#章节关键词`，为选中的章节插入带标题锚点的 Markdown 链接。通过 `/` 打开选择器后，也可点笔记旁的「选择章节」按钮。
 - **AI 原生静默对话沉淀（`/capture`）、阅读/编辑统一划词问 AI、只读 Git 历史与手动初始化**：对话输入框提供 `/capture` 斜杠命令与 `+` 菜单「沉淀到笔记」，零弹窗且不切分屏地将当前 `/clear` 后的对话（丢弃原地改写覆盖的轮次，头+中+尾预算裁剪并显式标注省略，完整保留 20+ 轮中段结论）连同工具调用 + 截断结果组成的验证证据（按 `toolCallId` 合并、不吞整段日志、不含 thinking）通过 `ctx.host.completeText` 提炼为纯标准 Markdown 笔记——提示词要求只记录多次反转后的最终状态、把未确认/失败回合标为待定、无工具输出支撑的说法写明「未验证」（模型是否遵守属模型行为，CI 只断言材料边界与引用校验），文末附标准引用链接 `> 来源：[对话 #<id>](conversation:<id>?entry=<lastEntryId>)`（`lastEntryId` 为材料内经选择器确认的最新 entry，缺失时退回整篇 `conversation:<id>`）与经服务端校验的 `· 验证证据：[entry <id>](conversation:<id>?entry=<id>)（…）`（只接受材料中真实存在的 entry，模型编造的引用被丢弃；点击按宿主 `?entry=` 语法直达分屏对话的对应 entry）并轻通知提示；阅读态在顶栏右侧提供紧凑 `28px` 大纲浮层（内置文档标题「回到顶部」入口、打开自动居中当前章节、移动端触控行高与防软键盘弹出保护）；阅读态与编辑态划词统一提供「问 AI」（桌面拖选贴选区防溢出悬浮、触屏长按或系统选词固定底部停靠避免与系统选区菜单冲突），不再提供独立的选区 AI 改写或专用差异采纳卡片——编辑态划词点「问 AI」时会先保存当前标题与正文，保存成功后退出编辑回到阅读态并携带选区引用开启 `notes` 分屏待命页（不自动发送），若保存或重命名失败则保留编辑态并提示错误；编辑态支持分层 `Esc`（先关 `[[` 补全/查找替换栏/链接编辑/代码块语言等浮层，最后保存并返回阅读态）；文档顶栏统一 `...` 菜单提供跨节点只读 Git「历史版本」抽屉（`git show` + `expectedSha256` CAS 恢复，绝不执行 `git checkout`/`reset`），`init_git` 仅初始化仓库，用户自行用 Git 提交版本；收件箱定期整理直接由 `notes` 助手的交互引导模板「整理笔记」承载，先列方案确认后再动手。
 
+## 在其他插件里选择笔记
+
+Notes 提供 `builtin:notes/picker` 插槽。项目资料用它批量添加笔记，也用它替换单篇笔记。插件可通过 `@helmx/plugin-client` 的 `PluginSlot` 嵌入该选择器。`NotesPickerProps` 和 `NoteChoice` 类型由 `@helmx/plugins/notes/contracts` 导出。
+
+```tsx
+<PluginSlot name="builtin:notes/picker" mode="single" fallback={<span>笔记选择器不可用</span>}
+  slotProps={{ value: choices, onChange: setChoices, multiple: true, disabledIds, onValidityChange: setValid }} />
+```
+
+`mode="single"` 表示只挂载一个选择器。`multiple` 控制笔记多选，默认单选。`value` 保存选中项，`onChange` 返回包含整篇笔记引用 `reference` 和所在节点 `nodeId` 的数组。`disabledIds` 可传入不可选的引用 ID，用 `disabledReason` 说明原因。通过 `onValidityChange` 同步选择是否可用。刷新中、选择失效或选择器卸载时，该回调返回 `false`。保存时还需检查数量与命名。
+
+展开笔记库和目录勾选笔记。多选时目录支持全选与半选。搜索会保留已有选择，目录勾选只作用于当前匹配项。搜索结果最多展示前 100 条，有更多结果时会提示缩小范围。离线库和不可用目录不能勾选。笔记库被移除、改换目录或离线时，可点「移除不可用项」保留其他库的选择。节点重新上线后会自动重新检查。
+
 ## 快速上手
 
 ### 1. 打开助手与使用交互引导词
@@ -133,6 +146,7 @@
 
 ### 前端扩展点与全局搜索
 
+- **[笔记选择器](#在其他插件里选择笔记)** 注册 `builtin:notes/picker`，通过 `notes-picker.tsx` 导出 `NotesPicker`，支持跨库检索、单选和目录联选。
 - **侧栏入口**：`notes-assistant`（`order: 10`，指向 `conversation:profile:notes`）、`notes-library`（`order: 19`，`quickEntry: true`，指向 `screen:builtin:notes/library`）。
 - **全屏视图**：`screen:builtin:notes/library`（`NotesLibraryScreen`，左侧栏顶部内置 `28px` 笔记本切换器及`<ModalDialog>` 关联/重命名/取消关联管理弹窗，通过 `usePersistedState` 持久活跃笔记本并与 `?vault=` URL 协同；按 `vault` 隔离编辑器会话与标签页避免同名相对路径冲突，切库前自动刷盘脏草稿；阅读/编辑态统一划词「问 AI」携带 `ContextReference` 开启 `notes` 分屏待命页且不自动发送，编辑态触发前先保存标题与正文、成功退出编辑回到阅读态，失败则保留编辑态）。
 - **输入框 `@` 补全与上下文解析**：注册 `ctx.ui.composerCompleter`（`id: 'note-references'`，`trigger: '@'`，`priority: 80`，动作源 `complete_notes`）与 `ctx.provide(HELMX_CONTEXT_RESOLVER_CAPABILITY_ID)`；默认库引用 ID 为 `<relPath>`，外挂库为 `<vaultId>:<relPath>`，支持整篇引用超预算时的整行对齐截断 + 剩余 `H1–H3` 单行有界大纲与 `builtin:notes.read`/`grep`/`edit` 续读提示，以及 `#L<start>(-L?<end>)?` 行片截取（未超预算时诚实保持 `truncated="false"` 并输出中性 `contextHint` 注释，超预算时同样整行对齐截断）。

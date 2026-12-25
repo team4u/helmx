@@ -379,9 +379,16 @@ test('vault sync reconciles explicit paths, empty directories, equal metadata, p
   assert.equal(sync.snapshot(target), undefined)
   const controller = new AbortController()
   controller.abort()
-  await assert.rejects(sync.sync(target, null, controller.signal), { name: 'AbortError' })
   watched = false
   await sync.sync(target, null)
+  assert.equal(sync.snapshot(target)?.notes.length, 2)
+  // Let the scheduled eviction run while the next scan is still queued. An aborted
+  // trailing request must not prevent eviction once the queue drains.
+  const barrier = index.run(() => new Promise<void>(resolve => setImmediate(resolve)))
+  await Promise.all([
+    barrier, sync.sync(target, null),
+    assert.rejects(sync.sync(target, null, controller.signal), { name: 'AbortError' }),
+  ])
   assert.equal(sync.snapshot(target)?.notes.length, 2)
   await new Promise(resolve => setImmediate(resolve))
   assert.equal(sync.snapshot(target), undefined)

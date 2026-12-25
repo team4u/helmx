@@ -1,36 +1,22 @@
-import { useState } from 'react'
+import { useMemo, useState } from 'react'
 import {
+  PluginQueryState, PluginSlot, usePluginQuery,
   DirectoryInput, DirectoryPickerModal, buildNodeSelectOptions, formatErrorMessage, resolveSchemaFieldCopy, useConversations,
   useHostNodes, usePluginAction, usePluginContext, usePlugins, type UseScreenDialogResult,
 } from '@helmx/plugin-client'
 import {
   Badge, Button, Callout, ConfirmDialog, EmptyState, Field, HelmxIcon, IconButton, Input, List, ListRow,
-  ModalDialog, ScreenSection, SearchBox, SegmentedControl, Select, Stack,
+  ModalDialog, ScreenSection, SegmentedControl, Select, Stack,
 } from '@helmx/ui'
 import type { Project, ProjectDirectory, ProjectResource } from '../contracts.ts'
-import { nodeIssue, useProjectStandby, useQuery, useText, type Workspace } from './project-model.ts'
-import { QueryState, SaveButtons } from './shared.tsx'
+import { nameKey, suggestResourceNames } from '../resource-names.js'
+import type { NoteChoice, NotesPickerProps } from '../../notes/contracts.js'
+import { nodeIssue, useProjectStandby, useText, type Workspace } from './project-model.ts'
+import { SaveButtons } from './shared.tsx'
 
-type Reference = Extract<ProjectResource, { kind: 'reference' }>['reference']
 type FileResource = Extract<ProjectResource, { kind: 'file' }>
 const notesId = 'builtin:notes'
-
-function NotesPicker({ selected, choose }: { selected?: Reference; choose: (note: Reference) => void }) {
-  const t = useText()
-  const [query, setQuery] = useState('')
-  const notes = useQuery<{ items: Array<{ reference: Reference }> }>('complete_notes', { query: query.trim(), limit: 20 }, {
-    pluginId: notesId, delay: query ? 200 : 0,
-  })
-  const label = t('Search existing notes', '搜索已有笔记')
-  return <Stack gap="sm">
-    <SearchBox value={query} onChange={setQuery} placeholder={label} ariaLabel={label} />
-    <QueryState query={notes} />
-    {notes.data && (!notes.data.items.length ? <EmptyState compact title={t('No notes found in online vaults', '没有在在线笔记库中找到笔记')} />
-      : <List density="compact" label={label}>{notes.data.items.map(({ reference }) => <ListRow key={reference.id}
-        leading={<HelmxIcon name="file-text" size={13} />} title={reference.label} description={reference.hint ?? reference.id}
-        selected={selected?.id === reference.id} onSelect={() => choose(reference)} />)}</List>)}
-  </Stack>
-}
+const newId = () => crypto.getRandomValues(new Uint32Array(4)).join('-')
 
 function ResourceEditor({ project, item, close, saved, notesEnabled }: {
   project: Project; item?: ProjectResource; close: () => void; saved: () => void; notesEnabled: boolean
@@ -44,25 +30,39 @@ function ResourceEditor({ project, item, close, saved, notesEnabled }: {
   const [name, setName] = useState(item?.name ?? '')
   const [node, setNode] = useState(item && item.kind !== 'reference' ? item.nodeId : '')
   const [path, setPath] = useState(item?.kind === 'workspace' ? item.cwd : item?.kind === 'file' ? item.path : '')
-  const [note, setNote] = useState(item?.kind === 'reference' ? item.reference : undefined)
+  const [choices, setChoices] = useState<NoteChoice[]>(item?.kind === 'reference' ? [{ reference: item.reference }] : [])
+  const [selectionValid, setSelectionValid] = useState(false)
+  const disabledIds = useMemo(() => base.resources.flatMap(r => r.kind === 'reference' && r.id !== original?.id && r.reference.provider === notesId
+    ? [r.reference.id] : []), [base, original])
   const [removing, setRemoving] = useState(false)
   const action = usePluginAction({ onSuccess: saved })
   const workspace = kind === 'workspace'
   const reference = kind === 'reference'
   const issue = !reference && node ? nodeIssue(nodes, node, t) : undefined
-  const display = name.trim() || (reference ? note?.label : path.trim().split(/[\\/]/).filter(Boolean).at(-1))?.slice(0, 120)
-  const changed = !original || name.trim() !== original.name || (original.kind === 'reference'
+  const note = choices.length === 1 ? choices[0]!.reference : undefined
+  const available = 64 - base.resources.length
+  const remaining = Math.max(0, available - choices.length)
+  const overLimit = !original && (reference ? choices.length : 1) > available
+  const existing = base.resources.filter(r => r.id !== original?.id).map(r => r.name)
+  const suggested = reference && !overLimit ? suggestResourceNames(existing, choices.map(c => c.reference.label)) : []
+  const display = name.trim() || (reference ? suggested[0] : path.trim().split(/[\\/]/).filter(Boolean).at(-1)?.slice(0, 120))
+  const duplicate = display && existing.some(n => nameKey(n) === nameKey(display))
+  const unchangedReference = original?.kind === 'reference' && note === original.reference
+  const changed = !original || display !== original.name || (original.kind === 'reference'
     ? note?.id !== original.reference.id : node !== original.nodeId || path.trim() !== (original.kind === 'workspace' ? original.cwd : original.path))
-  const valid = !!display && changed && (reference ? !!note : !!node && !issue && !!path.trim() && path.trim().length <= 2048)
+  const valid = !!display && changed && !overLimit && !duplicate && (reference
+    ? choices.length > 0 && (notesEnabled ? selectionValid : unchangedReference)
+    : !!node && !issue && !!path.trim() && path.trim().length <= 2048)
   const update = (resources: ProjectResource[], clearDefault = false) => void action.run('update', {
     projectId: base.id, expectedUpdatedAt: base.updatedAt, resources, ...(clearDefault ? { defaultWorkspaceId: null } : {}),
   })
   const submit = () => {
-    if (!valid || !display) return
-    const id = original?.id ?? crypto.getRandomValues(new Uint32Array(4)).join('-')
-    const resource: ProjectResource = reference ? { id, name: display, kind, reference: note! }
-      : workspace ? { id, name: display, kind, nodeId: node, cwd: path.trim() } : { id, name: display, kind, nodeId: node, path: path.trim() }
-    update(original ? base.resources.map(r => r.id === id ? resource : r) : [...base.resources, resource])
+    if (!valid || action.pending || !display) return
+    const items: ProjectResource[] = reference
+      ? choices.map(({ reference }, i) => ({ id: original?.id ?? newId(), kind: 'reference', name: note ? display : suggested[i]!, reference }))
+      : [workspace ? { id: original?.id ?? newId(), name: display, kind, nodeId: node, cwd: path.trim() }
+        : { id: original?.id ?? newId(), name: display, kind, nodeId: node, path: path.trim() }]
+    update(original ? base.resources.map(r => r.id === original.id ? items[0]! : r) : [...base.resources, ...items])
   }
   const remove = t('Remove resource', '移除资料')
   const isDefault = !!original && original.id === base.defaultWorkspaceId
@@ -75,7 +75,7 @@ function ResourceEditor({ project, item, close, saved, notesEnabled }: {
     <Stack gap="md">
       {action.error && <Callout tone="err">{action.error}</Callout>}
       {!original && <SegmentedControl<ProjectResource['kind']> value={kind} aria-label={t('Resource type', '资料类型')}
-        onValueChange={next => { setKind(next); setName(''); setPath(''); setNote(undefined) }} items={[
+        onValueChange={next => { setKind(next); setName(''); setPath(''); setChoices([]) }} items={[
           { value: 'workspace', label: t('Directory', '工作目录') }, { value: 'file', label: t('File', '文件') },
           { value: 'reference', label: t('Note', '笔记') },
         ]} />}
@@ -89,11 +89,22 @@ function ResourceEditor({ project, item, close, saved, notesEnabled }: {
           <DirectoryInput key={node} value={path} onChange={setPath} nodeId={node} mode={workspace ? 'directory' : 'file'} disabled={!node || !!issue} />
         </Field>
       </>}
-      {(!reference || note) && <Field label={t('Display name', '显示名称')} hint={reference ? note?.hint ?? note?.id : undefined}>
+      {reference && <PluginSlot name={`${notesId}/picker`} mode="single"
+        fallback={<Callout tone="warn">{t('Notes is unavailable.', '笔记插件不可用。')}</Callout>}
+        slotProps={{
+          multiple: !original, disabledIds, disabledReason: t('Already added', '已添加'), value: choices,
+          onValidityChange: setSelectionValid,
+          onChange: next => { setChoices(next); if (!original) setName('') },
+        } satisfies NotesPickerProps} />}
+      {reference && !original && <div className="flex-row">
+        <span className="text-muted tabular-nums flex-1" role="status">{t(`${choices.length} selected · ${remaining} remaining`, `已选 ${choices.length} 篇 · 剩余 ${remaining} 项`)}</span>
+        {!!choices.length && <Button size="xs" variant="ghost" onClick={() => { setChoices([]); setName('') }}>{t('Clear selection', '清空选择')}</Button>}
+      </div>}
+      {overLimit && <Callout tone="warn"><span role="alert">{t(`Limit of 64 resources. You can add ${available} more.`, `项目资料最多 64 项，还可添加 ${available} 项。`)}</span></Callout>}
+      {(!reference || note) && <Field label={t('Display name', '显示名称')} hint={reference ? note?.hint ?? note?.id : undefined}
+        error={duplicate ? t('This name is already in use.', '该名称已被使用。') : undefined}>
         <Input value={name} maxLength={120} placeholder={display} onChange={e => setName(e.target.value)} />
       </Field>}
-      {reference && (notesEnabled ? <NotesPicker selected={note} choose={next => { setNote({ ...next, label: next.label.slice(0, 120) }); setName(next.label.slice(0, 120)) }} />
-        : <Callout tone="warn">{t('Notes is unavailable.', '笔记插件不可用。')}</Callout>)}
     </Stack>
     {original && <ConfirmDialog danger open={removing} onOpenChange={setRemoving} title={remove}
       description={isDefault ? t('This also clears the default working directory. Files stay on disk.', '同时清除默认工作目录，磁盘文件会保留。')
@@ -107,7 +118,7 @@ function FileReader({ projectId, file, close }: { projectId: string; file: FileR
   const [pages, setPages] = useState([1])
   const offset = pages.at(-1)!
   const limit = 200
-  const query = useQuery<{ content: string; totalLines: number; truncated: boolean; nextOffset?: number }>('read_resource', { projectId, resourceId: file.id, offset, limit })
+  const query = usePluginQuery<{ content: string; totalLines: number; truncated: boolean; nextOffset?: number }>('read_resource', { projectId, resourceId: file.id, offset, limit })
   const { data } = query
   return <ModalDialog open fullscreenOnMobile size="lg" dockable closeWatcher={false} title={file.name} onClose={close}
     meta={<span className="mono">{file.nodeId} · {file.path}</span>}
@@ -117,7 +128,7 @@ function FileReader({ projectId, file, close }: { projectId: string; file: FileR
       <IconButton size="sm" label={t('Previous page', '上一页')} disabled={offset === 1} icon="chevron-left" onClick={() => setPages(pages.slice(0, -1))} />
       <IconButton size="sm" label={t('Next page', '下一页')} disabled={!data?.nextOffset} icon="chevron-right" onClick={() => { if (data?.nextOffset) setPages([...pages, data.nextOffset]) }} />
     </>}>
-    <QueryState query={query} />
+    <PluginQueryState query={query} />
     {data && <><pre className="mono" style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{data.content}</pre>
       {data.truncated && <Badge>{t('Partial preview', '部分预览')}</Badge>}</>}
   </ModalDialog>

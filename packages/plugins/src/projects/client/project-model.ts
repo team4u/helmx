@@ -1,5 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
-import { formatErrorMessage, useHostNodes, useHostProfiles, usePluginContext, usePluginLocale } from '@helmx/plugin-client'
+import { formatErrorMessage, useHostNodes, useHostProfiles, usePluginContext, usePluginLocale, useScreenParams } from '@helmx/plugin-client'
 import type { HostNodesSlice } from '@helmx/plugin-client'
 import type { Project, ProjectResource } from '../contracts.ts'
 
@@ -11,41 +10,6 @@ export type Text = (en: string, zh: string) => string
 export function useText(): Text {
   const locale = usePluginLocale()
   return (en, zh) => locale === 'zh-CN' ? zh : en
-}
-
-export interface Query<T> {
-  data?: T
-  error?: string
-  retry: () => void
-}
-
-// A new identity (including search text and page) must never render the previous result.
-// Refreshing the same identity keeps the list and any in-progress edits mounted.
-export function useQuery<T>(action: string, input: object, options: {
-  revision?: string | number; pluginId?: string; delay?: number
-} = {}): Query<T> {
-  const { callAction } = usePluginContext()
-  const { revision, pluginId, delay = 0 } = options
-  const body = JSON.stringify(input)
-  const key = `${pluginId}/${action}/${body}`
-  const [result, setResult] = useState<{ key: string; data?: T; error?: string }>()
-  const [attempt, setAttempt] = useState(0)
-  const retry = useCallback(() => setAttempt(n => n + 1), [])
-  useEffect(() => {
-    let active = true
-    const load = async () => {
-      try {
-        const data = await callAction(action, JSON.parse(body), pluginId ? { pluginId } : undefined) as T
-        if (active) setResult({ key, data })
-      } catch (error) {
-        if (active) setResult({ key, error: formatErrorMessage(error) })
-      }
-    }
-    const timeout = delay ? setTimeout(load, delay) : undefined
-    if (!delay) void load()
-    return () => { active = false; clearTimeout(timeout) }
-  }, [action, body, key, callAction, pluginId, revision, attempt, delay])
-  return { ...(result?.key === key ? result : {}), retry }
 }
 
 export function nodeIssue(nodes: HostNodesSlice | undefined, id: string, t: Text) {
@@ -68,9 +32,15 @@ export function useProjectEnvironmentCheck() {
   }
 }
 
+export function useProjectLink() {
+  const ctx = usePluginContext()
+  return useScreenParams()?.isSplit ? ctx.openSplitScreen : ctx.openScreen
+}
+
 export function useProjectStandby(project: Project | undefined, selected?: Workspace) {
   const ctx = usePluginContext()
   const t = useText()
+  const split = useScreenParams()?.isSplit
   const check = useProjectEnvironmentCheck()
   const workspace = selected ?? project?.resources.find((r): r is Workspace => r.kind === 'workspace' && r.id === project.defaultWorkspaceId)
   let issue: string | undefined
@@ -80,6 +50,7 @@ export function useProjectStandby(project: Project | undefined, selected?: Works
   const open = (cwd?: string) => {
     if (!project || issue) return
     const options = {
+      ...(split && { split: true }),
       ...(workspace ? { nodeId: workspace.nodeId, cwd: cwd ?? workspace.cwd } : {}),
       draftScope: { pluginId: 'builtin:projects', id: project.id } as const,
     }

@@ -20,6 +20,8 @@ Web 前端视觉体系以 [`.helmx/skills/helmx-ui/SKILL.md`](../../.helmx/skill
 | **`@helmx/plugin-client`** | 插件 `client.tsx` 唯一允许引用的运行时 SDK（导出 `usePluginContext`、`usePluginDoc`、`useTimelineToolCalls`、`ModelPickerControl`、`MarkdownView`、`PluginSlot` 等；`ScreenFrame` 属于宿主 `@helmx/ui` 而不向插件导出）；**严禁反向依赖 `@helmx/web`**。 |
 | **`@helmx/web`** | 主控制台布局、会话引擎客户端、导航状态树与弹窗编排；通过 `window.__HELMX_SHARED__` 向异步加载插件暴露共享原语实例。 |
 
+`@helmx/ui` 的 `TreeSelect` 用于在层级数据中单选或多选叶子。调用方传入 `nodes`、当前 `value`、稳定的 `getId`、`onChange` 和无障碍标签。开启 `multiple` 后，父项勾选作用于可选后代，部分选中时显示半选。筛选时传 `filterKey` 和匹配子树，保留完整 `value`，清空搜索可恢复浏览时的展开状态。需要选择笔记时可直接使用 [Notes 选择器](../plugins/notes.md#在其他插件里选择笔记)。
+
 [styles.css](../../packages/web/src/styles.css) 通过显式 CSS Cascade Layers 锁定全局样式覆盖关系：
 
 ```css

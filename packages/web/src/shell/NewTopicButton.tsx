@@ -1,88 +1,62 @@
-import { useEffect, useMemo, useState, type ReactNode } from 'react'
+import { useState, type ReactNode } from 'react'
 import type { Profile } from '@helmx/protocol/browser'
-import { Button, HelmxIcon, Popover, PopoverTrigger } from '@helmx/ui'
+import { Button, SplitButton } from '@helmx/ui'
 import { buildStandbyProfileOptions } from '../conversation/conversation-stores.js'
 import { useWebLocale } from '../i18n/use-web-locale.js'
+import { useCommandFocus } from '../lib/command-focus.js'
+import { draftGroup } from '../lib/conversation-directory.js'
+import { useHelmxExternalStore } from '../lib/store-context.js'
+import type { FocusedPanel } from '../lib/types.js'
 import type { ConversationScope } from '../overview/conversation-groups.js'
-import { ProfilePicker } from '../profiles/ProfilePicker.js'
+import { ProfilePickerRoot } from '../profiles/ProfilePicker.js'
+import { contextualTopicTarget, startNewTopic } from './contextual-new-topic.js'
 import { formatModShiftShortcut } from './shortcuts-model.js'
 import type { AgentStanding } from './sidebar-model.js'
 
 export interface NewTopicButtonProps {
   candidates: ReadonlyArray<AgentStanding>
   profiles: ReadonlyArray<Profile>
-  onSelectProfile: (profileId: string, opts?: { flush?: boolean }) => void
   variant: 'toolbar' | 'sidebar'
   className?: string
-  align?: 'start' | 'end'
   active?: boolean
   scope?: ConversationScope
+  panel?: FocusedPanel
+  onNavigate?: () => void
 }
 
-export function NewTopicButton({
-  candidates,
-  profiles,
-  onSelectProfile,
-  variant,
-  className,
-  align = 'end',
-  active = false,
-  scope,
-}: NewTopicButtonProps): ReactNode {
+export function NewTopicButton({ candidates, profiles, variant, className, active, scope, panel, onNavigate }: NewTopicButtonProps): ReactNode {
   const { t } = useWebLocale()
+  const store = useHelmxExternalStore()
+  const focus = useCommandFocus()
   const [open, setOpen] = useState(false)
-  const group = scope?.group
-  const options = useMemo(() => {
-    if (!group) return buildStandbyProfileOptions(candidates, profiles)
-    const { profileId, nodeId, cwd } = group
-    const scopedProfiles = profiles.map((profile) => ({ ...profile, nodeId: nodeId ?? profile.nodeId, cwd: cwd ?? profile.cwd }))
-    const items = buildStandbyProfileOptions(candidates, scopedProfiles)
-    const preferredIndex = items.findIndex((item) => item.profileId === profileId)
-    if (preferredIndex > 0) items.unshift(...items.splice(preferredIndex, 1))
-    return items
-  }, [candidates, profiles, group])
-  useEffect(() => { if (options.length < 2) setOpen(false) }, [options.length])
-  if (candidates.length === 0) return null
-
-  const shortcut = formatModShiftShortcut('O')
-  const single = candidates.length === 1 ? (candidates[0] ?? null) : null
-  const scopedLabel = group && t('shell.agents.newTopicUnder', { label: group.label })
-  const trigger = (
-    <Button
-      variant={variant === 'sidebar' ? 'secondary' : 'primary'}
-      size="sm"
-      className={className}
-      icon="plus"
-      aria-label={scopedLabel ?? t('conv.pane.newTopic')}
-      aria-current={active ? 'page' : undefined}
-      title={scopedLabel ?? (
-        single
-          ? t('shell.agents.newTopicUnderWithShortcut', { label: single.label, shortcut })
-          : t('conv.pane.newTopicWithShortcut', { shortcut })
-      )}
-      onClick={single ? () => onSelectProfile(single.profileId) : undefined}
-    >
-      <span className={variant === 'toolbar' ? 'pane-action-label' : undefined}>{t('conv.pane.newTopic')}</span>
-      {!single && <HelmxIcon name="chevron-down" size={11} />}
-    </Button>
+  if (!candidates.length) return null
+  const sidebar = variant === 'sidebar'
+  const origin = { scope: sidebar ? undefined : scope ?? null, panel, onNavigate }
+  const target = store && contextualTopicTarget(store, { ...origin, source: focus.target })
+  const group = target?.kind === 'agent' && target.draftScope && store
+    ? draftGroup(target.draftScope, store.getGroupedUi().sidebarItems, store.getPluginDoc) : undefined
+  const text = t('conv.pane.newTopic')
+  const label = group ? t('shell.agents.newTopicUnder', { label: group.label }) : text
+  const title = group ? label : t('conv.pane.newTopicWithShortcut', { shortcut: formatModShiftShortcut('O') })
+  const style = sidebar ? 'secondary' : 'primary'
+  const main = () => { void startNewTopic(store, origin) }
+  const current = active ? 'page' : undefined
+  const content = <span className={sidebar ? undefined : 'pane-action-label'}>{text}</span>
+  if (candidates.length === 1 && !group) return (
+    <Button variant={style} size="sm" className={className} icon="plus" aria-label={label} aria-current={current} title={title} onClick={main}>{content}</Button>
   )
-  if (single) return trigger
-
-  return (
-    <Popover open={open} onOpenChange={setOpen}>
-      <PopoverTrigger asChild>{trigger}</PopoverTrigger>
-      <ProfilePicker
-        open={open}
-        label={scopedLabel ?? t('conv.pane.newTopic')}
-        options={options}
-        align={align}
-        sideOffset={4}
-        onSelectProfile={(profileId) => {
-          setOpen(false)
-          onSelectProfile(profileId, { flush: false })
-        }}
-        onReturnFocus={(picked) => picked}
-      />
-    </Popover>
-  )
+  const options = buildStandbyProfileOptions(candidates, group ? profiles.map(p => ({
+    ...p, nodeId: group.nodeId ?? p.nodeId, cwd: group.cwd ?? p.cwd,
+  })) : profiles)
+  const pick = (profileId?: string) => {
+    setOpen(false)
+    void startNewTopic(store, { ...origin, profileId, scope: profileId ? origin.scope : null, flush: false })
+  }
+  return <SplitButton variant={style} size="sm" icon="plus" label={content} mainLabel={label} mainTitle={title}
+    mainClassName={className} mainCurrent={current} onAction={main} triggerClassName="new-topic-profile-trigger"
+    triggerLabel={t('conv.pane.chooseNewProfile')} renderPicker={trigger => (
+      <ProfilePickerRoot trigger={trigger} open={open} onOpenChange={setOpen} label={label} options={options}
+        align="end" sideOffset={4} onSelectProfile={pick} onReturnFocus={picked => picked}
+        footer={group && <Button size="sm" variant="ghost" icon="plus" onClick={() => pick()}>{t('conv.pane.newStandalone')}</Button>} />
+    )} />
 }

@@ -3,24 +3,27 @@ import assert from 'node:assert/strict'
 import { fileURLToPath } from 'node:url'
 import { act, type ComponentType } from 'react'
 import { beforeAll, beforeEach, test } from 'vitest'
-import { PluginClientContext, useScreenParams } from '@helmx/plugin-client'
+import { PluginClientContext, ScreenParamsContext, useScreenParams } from '@helmx/plugin-client'
 import { ScreenHostContext, type ScreenBeforeTabCloseHandler } from '@helmx/ui'
 import type { HostNodesSlice, HostProfilesSlice, ScreenProps, WorkbenchPanelProps } from '@helmx/protocol/browser'
 import type { Project, ProjectActivityItem, ProjectDirectory } from '../../plugins/src/projects/contracts.js'
-import { createBuiltinHostHarness, mountSharedPluginNamespaces } from './helpers/builtin-clients.js'
-import { actClick, actType, buttonByText, ensureHappyDom, mockMatchMedia, mustQuery, resetHappyDom, waitForCondition } from './helpers/dom-harness.js'
+import { createBuiltinHostHarness, importBuiltinClientModule, mountSharedPluginNamespaces } from './helpers/builtin-clients.js'
+import { actClick, actKey, actType, buttonByText, ensureHappyDom, mockMatchMedia, mustQuery, resetHappyDom, waitForCondition } from './helpers/dom-harness.js'
+import { dropdownMenuItems, openDropdownTrigger } from './helpers/overview-harness.js'
 import { makeConversation, makePlugin } from './helpers/fixtures.js'
 import { importCompiledPluginClient } from './helpers/plugin-namespace.js'
 
 ensureHappyDom()
 const pluginId = 'builtin:projects'
 let Screen: ComponentType<ScreenProps>
+let Picker: ComponentType<Record<string, unknown>>
 let Panel: ComponentType<WorkbenchPanelProps>
 beforeAll(async () => {
   mountSharedPluginNamespaces({ realHooks: true })
   const root = fileURLToPath(new URL('../../plugins/src/projects/client', import.meta.url))
   const client = await importCompiledPluginClient(pluginId, root)
   Screen = client.ProjectsScreen as typeof Screen
+  Picker = (await importBuiltinClientModule('builtin:notes', 'notes-picker.tsx')).NotesPicker as typeof Picker
   Panel = client.ProjectsPanel as typeof Panel
 })
 beforeEach(() => resetHappyDom())
@@ -36,6 +39,26 @@ const select = async (index: number, option: string) => {
   await actClick([...document.querySelectorAll('[role="option"]')].find(el => el.textContent?.includes(option)))
 }
 const note = { provider: 'builtin:notes', id: 'work:plan.md', label: 'Roadmap', hint: 'Work / plan.md', target: 'screen:builtin:notes/library?vault=work&path=plan.md' }
+const vaults = [
+  { id: 'default', label: 'Personal', path: '/notes', nodeId: 'local', isDefault: true, online: true, exists: true },
+  { id: 'work', label: 'Work', path: '/work', nodeId: 'build', isDefault: false, online: true, exists: true },
+  { id: 'away', label: 'Travel', path: '/travel', nodeId: 'away', isDefault: false, online: false, exists: false },
+]
+const library = 'screen:builtin:notes/library'
+const noteIndex = {
+  default: { vault: 'default', target: library, tree: [{
+    kind: 'dir', name: 'Research', path: 'Research', children: [
+      { kind: 'dir', name: 'Interviews', path: 'Research/Interviews', children: [
+        { kind: 'file', name: 'one & two.md', path: 'Research/Interviews/one & two.md', title: 'Guide' },
+      ] },
+      { kind: 'file', name: 'draft.md', path: 'Research/draft.md', title: 'guide' },
+    ],
+  }] },
+  work: { vault: 'work', target: `${library}?vault=work`, tree: [
+    { kind: 'file', name: 'plan.md', path: 'plan.md', title: 'Roadmap' },
+    { kind: 'file', name: 'plan 2.md', path: 'plan 2.md', title: 'Guide' },
+  ] },
+}
 const nodes: HostNodesSlice = [{ id: 'local', kind: 'local', online: true }, { id: 'build', kind: 'byom', online: true }, { id: 'away', kind: 'byom', online: false }]
 const profiles: HostProfilesSlice = [{ id: 'design' }, { id: 'editor' }]
 const project: Project = {
@@ -66,11 +89,22 @@ const initialItems: ProjectActivityItem[] = [
 function setup(locale: 'en' | 'zh-CN' = 'en') {
   let directory: ProjectDirectory = { revision: 1, groups: [{ id: 'alpha', label: 'Alpha' }, { id: 'other', label: 'Other' }], byConversation: { 1: 'alpha', 2: 'alpha', 7: 'other' } }
   const state = { project, items: initialItems, assigned: true, failure: '', unavailable: [] as string[] }
+  let libraryVaults = vaults
+  let sources = { vaults: vaults.slice(1) }
+  let hostNodes = nodes
   const archive = { ...project, id: 'old', name: 'Old project', archivedAt: 4 }
   const standby: unknown[] = []
   const h = createBuiltinHostHarness({ pluginId, locale, conversations: [conversation, review, makeConversation(7, { title: 'Transferred' }), makeConversation(8, { title: 'Unassigned' })],
     plugins: [makePlugin({ id: 'builtin:notes' })], onAction: (_id, action, args) => {
       if (action === state.failure) throw new Error('project_conflict')
+      if (_id === note.provider) {
+        if (action === 'vaults') return { vaults: libraryVaults }
+        if (action === 'index') return noteIndex[args.vault as keyof typeof noteIndex]
+        if (action === 'search') return { hits: args.query === 'body only' ? [
+          { vault: 'default', path: 'Research/Interviews/one & two.md', target: `${library}?path=Research%2FInterviews%2Fone%20%26%20two.md&anchor=L12` },
+        ] : [], hasMore: false }
+        throw new Error(`Unexpected Notes action ${action}`)
+      }
       switch (action) {
         case 'get': return args.projectId === 'old' ? archive : state.project
         case 'list': return { projects: [archive, state.project] }
@@ -83,33 +117,85 @@ function setup(locale: 'en' | 'zh-CN' = 'en') {
           : { total: 0, dispatches: [] }
         case 'activity': return { items: state.items, total: state.items.length, unavailable: state.unavailable }
         case 'search': return { hits: [{ title: 'Indexed result', snippet: 'matching words', conversationId: 2, entryId: 33 }], hasMore: false }
-        case 'complete_notes': return { items: [{ reference: note }] }
         case 'read_resource': return { content: `Page from ${args.offset}`, totalLines: 242, truncated: args.offset === 1, nextOffset: args.offset === 1 ? 77 : undefined }
         case 'archive': case 'restore': case 'delete': case 'update': case 'set_main': case 'track': case 'detach': return {}
         default: throw new Error(`Unexpected action ${action}`)
       }
     } })
+  h.port.groupComposer = ({ draftScope }) => <div data-group-composer={`${draftScope.pluginId}/${draftScope.id}`} />
   h.ctx.openAgentStandby = (profileId, opts) => standby.push({ profileId, opts })
   h.port.listNodeDirs = async (nodeId, opts) => ({ nodeId, path: opts?.path ?? '/', parent: null, entries: [], truncated: false })
-  h.port.getNodes = () => nodes
+  h.port.getNodes = () => hostNodes
   h.port.getProfiles = () => profiles
-  h.port.subscribeNodes = h.port.subscribeProfiles = () => () => {}
-  h.port.getPluginDocValue = key => key === 'builtin:projects/directory' ? directory : undefined
+  h.port.subscribeProfiles = () => () => {}
+  h.port.getPluginDocValue = key => key === 'builtin:projects/directory' ? directory : key === 'builtin:notes/sources' ? sources : undefined
   const listeners = new Set<() => void>()
-  h.port.subscribePluginDoc = (_key, listener) => { listeners.add(listener); return () => listeners.delete(listener) }
+  const subscribe = (listener: () => void) => { listeners.add(listener); return () => listeners.delete(listener) }
+  h.port.subscribeNodes = h.port.subscribePlugins = subscribe
+  h.port.subscribePluginDoc = (_key, listener) => subscribe(listener)
+  let registry = h.port.getPluginsSnapshot()
+  h.port.getPluginsSnapshot = () => registry
+  const enableNotes = (enabled: boolean) => act(async () => {
+    registry = { ...registry, plugins: [makePlugin({ id: note.provider, enabled })] }
+    for (const listener of listeners) listener()
+  })
+  const setVaults = (next: typeof vaults) => act(async () => {
+    libraryVaults = next
+    sources = { vaults: next.slice(1) }
+    for (const listener of listeners) listener()
+  })
+  const setOnline = (online: boolean) => act(async () => {
+    hostNodes = nodes.map(n => n.id === 'build' ? { ...n, online } : n)
+    libraryVaults = vaults.map(v => v.id === 'work' ? { ...v, online, exists: online } : v)
+    for (const listener of listeners) listener()
+  })
   const revise = () => act(async () => {
     directory = { ...directory, revision: directory.revision + 1 }
     for (const listener of listeners) listener()
   })
+  const notesContext = { ...h.ctx, pluginId: note.provider, callAction: (id: string, input: unknown) => h.ctx.callAction(id, input, { pluginId: note.provider }) }
   h.port.slots = {
-    collectItems: target => target === 'builtin:projects/memory' ? [{ pluginId: 'builtin:memory', contributionId: 'p', spec: { id: 'p', target, client: { module: 'test', export: 'Memory' } } }] : [],
-    renderItem: (_, { slotProps }) => <div>Memory for {String(slotProps?.projectId)}</div>,
+    collectItems: target => target === 'builtin:projects/memory'
+      ? [{ pluginId: 'builtin:memory', contributionId: 'p', spec: { id: 'p', target, client: { module: 'test', export: 'Memory' } } }]
+      : target === 'builtin:notes/picker' && registry.plugins[0]!.enabled
+        ? [{ pluginId: note.provider, contributionId: 'notes-picker', spec: { id: 'notes-picker', target, client: { module: 'notes-picker.tsx', export: 'NotesPicker' } } }]
+        : [],
+    renderItem: (item, { slotProps }) => item.pluginId === note.provider
+      ? <PluginClientContext.Provider value={notesContext}><Picker {...slotProps} /></PluginClientContext.Provider>
+      : <div>Memory for {String(slotProps?.projectId)}</div>,
   }
   const last = (id: string) => h.logs.actions.findLast(a => a.actionId === id)?.input
-  return { ...h, standby, revise, state, last }
+  return { ...h, standby, revise, state, last, setVaults, setOnline, enableNotes }
+}
+async function projectAction(label: string, menu = 'Project actions') {
+  await openDropdownTrigger(labeled(menu))
+  await actClick(dropdownMenuItems().find(item => item.textContent === label))
 }
 const detail = { projectId: 'alpha' }
 const resources = { ...detail, tab: 'resources' }
+
+test('new conversations and recent links stay in the project screen’s split panel', async () => {
+  function SplitProjects() {
+    const scope = useScreenParams()!
+    return <ScreenParamsContext.Provider value={{ ...scope, isSplit: true }}><Page /></ScreenParamsContext.Provider>
+  }
+  const h = setup()
+  await h.withMount(<SplitProjects />, async () => {
+    await actClick(labeled('Review Check tests'))
+    assert.deepEqual(h.logs.splitScreens, ['conversation:2'])
+    await actClick(labeled('New conversation in Alpha'))
+    await click(/Alpha/)
+    await click(/Design/)
+    assert.deepEqual(h.logs.splitScreens, ['conversation:2', 'conversation:1'])
+    await click('Resources')
+    await actClick(labeled('New conversation in Documents'))
+    const draftScope = { pluginId, id: 'alpha' }
+    assert.deepEqual(h.standby, [
+      { profileId: 'design', opts: { nodeId: 'build', cwd: '/code', draftScope, split: true } },
+      { profileId: 'design', opts: { nodeId: 'local', cwd: '/docs', draftScope, split: true } },
+    ])
+  })
+})
 
 test('desktop project list, filters, push navigation, standby scope and directory updates', async () => {
   const h = setup()
@@ -123,10 +209,15 @@ test('desktop project list, filters, push navigation, standby scope and director
     await actType(input, 'no match')
     assert.match(container.textContent!, /No matching projects/)
     await actType(input, '')
+    assert.match(container.textContent!, /2 conversations.*6 resources/)
+    await actClick(labeled('Review Check tests'))
+    assert.deepEqual(h.logs.screens, ['conversation:2'])
+    await actClick(labeled('New conversation in Alpha'))
+    assert.deepEqual(h.standby, [{ profileId: 'design', opts: { nodeId: 'build', cwd: '/code', draftScope: { pluginId, id: 'alpha' } } }])
+    assert.ok(!h.last('get'))
     await click(/Alpha/)
     assert.ok(h.logs.paramUpdates.at(-1)?.push && h.last('get')?.projectId === 'alpha')
-    await actClick(labeled('New conversation'))
-    assert.deepEqual(h.standby, [{ profileId: 'design', opts: { nodeId: 'build', cwd: '/code', draftScope: { pluginId, id: 'alpha' } } }])
+    assert.ok(container.querySelector('[data-group-composer="builtin:projects/alpha"]'))
     h.state.project = { ...project, name: 'Renamed' }
     await h.revise()
     assert.match(container.textContent!, /Renamed/)
@@ -150,7 +241,7 @@ test('mobile deep link opens a name-only create dialog and replaces its hash wit
       await click('资料')
       assert.equal(h.logs.paramUpdates.at(-1)?.patch.tab, 'resources')
       assert.ok(labeled('添加资料') && container.textContent?.includes('节点离线'))
-      await actClick(labeled('项目设置'))
+      await projectAction('项目设置', '项目操作')
       assert.match(dialog().textContent!, /默认工作目录/)
       await click('取消', dialog())
     }, { dialog: 'create' })
@@ -160,7 +251,7 @@ test('mobile deep link opens a name-only create dialog and replaces its hash wit
 test('settings preserve edit revision during external changes, clear optional fields and surface conflicts', async () => {
   const h = setup()
   await h.withMount(<Page />, async () => {
-    await actClick(labeled('Project settings'))
+    await projectAction('Project settings')
     assert.ok(buttonByText(dialog(), 'Save').disabled)
     const [description, instructions] = dialog().querySelectorAll('textarea')
     await actType(description!, '')
@@ -186,7 +277,7 @@ test('archive, restore and confirmed deletion use the project identity and leave
     await setParams({ projectId: 'old', dialog: 'settings' })
     await click('Restore project', dialog())
     assert.deepEqual(h.last('restore'), { projectId: 'old' })
-    await actClick(labeled('Project settings'))
+    await projectAction('Project settings')
     await click('Delete project', dialog())
     assert.ok(!h.last('delete'))
     await click('Delete project', confirm())
@@ -200,7 +291,7 @@ test('activity uses real update order and server buckets, opens approval targets
   h.state.unavailable = ['workflow']
   await h.withMount(<Page />, async ({ container }) => {
     const rows = () => [...container.querySelectorAll('[data-conversation-id]')].map(el => el.getAttribute('data-conversation-id'))
-    assert.deepEqual(rows(), ['2', '3', '4', '6', '1', '5'])
+    assert.deepEqual(rows(), ['1', '2', '3', '4', '6', '5'])
     assert.match(container.textContent!, /Unavailable · workflow/)
     await click(/Check tests/)
     await click('Review approval')
@@ -218,6 +309,7 @@ test('activity uses real update order and server buckets, opens approval targets
     const search = mustQuery<HTMLInputElement>(container, 'input[aria-label="Search project history"]')
     await actType(search, 'words')
     await waitForCondition(() => !!container.textContent?.includes('matching words'))
+    assert.ok(!container.querySelector('[data-group-composer]'))
     assert.deepEqual(h.last('search'), { ...detail, q: 'words', limit: 30, offset: 0 })
     await click(/Indexed result/)
     assert.equal(h.logs.screens.at(-1), 'conversation:2?entry=33')
@@ -256,14 +348,14 @@ test('conversation details support replacing or clearing main, tracking, resolvi
 test('link picker excludes members and requires explicit confirmation before moving from another project', async () => {
   const h = setup()
   await h.withMount(<Page />, async () => {
-    await actClick(labeled('Link conversation'))
+    await projectAction('Link conversation')
     assert.doesNotMatch(dialog().textContent!, /Check tests/)
     await click(/Transferred/, dialog())
     assert.match(confirm().textContent!, /Other/)
     assert.ok(!h.last('attach'))
     await click('Move', confirm())
     assert.deepEqual(h.last('attach'), { ...detail, conversationId: 7, fromProjectId: 'other' })
-    await actClick(labeled('Link conversation'))
+    await projectAction('Link conversation')
     await click(/Unassigned/, dialog())
     assert.deepEqual(h.last('attach'), { ...detail, conversationId: 8 })
   }, detail)
@@ -342,7 +434,7 @@ test('project resources keep the Memory draft through collapse, view changes and
   }, resources)
 })
 
-test('resource editor saves named remote paths and canonical Notes completions and clears a removed default atomically', async () => {
+test('resource editor saves named remote paths and clears a removed default atomically', async () => {
   const h = setup()
   await h.withMount(<Page />, async () => {
     for (const kind of ['workspace', 'file'] as const) {
@@ -361,20 +453,237 @@ test('resource editor saves named remote paths and canonical Notes completions a
       assert.match(last.id, /^[a-zA-Z0-9-]+$/)
       assert.deepEqual(last, { kind, id: last.id, name: 'Plan', nodeId: 'build', [kind === 'file' ? 'path' : 'cwd']: '/code/plan' })
     }
-    await actClick(labeled('Add resource'))
-    await click('Note', dialog())
-    await actType(mustQuery<HTMLInputElement>(dialog(), 'input[aria-label="Search existing notes"]'), 'plan')
-    await waitForCondition(() => h.last('complete_notes')?.query === 'plan')
-    assert.equal(h.logs.actions.at(-1)?.pluginId, note.provider)
-    await click(/Roadmap/, dialog())
-    await click('Save', dialog())
-    const added = (h.last('update')?.resources as Project['resources']).at(-1)
-    assert.ok(added?.kind === 'reference')
-    assert.deepEqual(added.reference, note)
     await actClick(labeled('Edit Source'))
     await click('Remove resource', dialog())
     await click('Remove', confirm())
     assert.deepEqual(h.last('update'), { ...detail, expectedUpdatedAt: 12, resources: project.resources.slice(1), defaultWorkspaceId: null })
+  }, resources)
+})
+
+const openNotes = async () => {
+  await actClick(labeled('Add resource'))
+  await click('Note', dialog())
+}
+const checked = (label: string) => labeled(label).getAttribute('aria-checked')
+const draft = 'guide · Personal · Research/draft.md'
+const interview = 'Guide · Personal · Research/Interviews/one & two.md'
+const workGuide = 'Guide · Work · plan 2.md'
+const folder = 'Select Personal · Research'
+
+test('project note tree selects across vaults and folders, filters by body, and writes one guarded batch of whole notes', async () => {
+  const h = setup()
+  await h.withMount(<Page />, async () => {
+    await openNotes()
+    assert.ok(labeled('Travel').disabled)
+    assert.match(dialog().textContent!, /Offline/)
+    assert.equal(labeled('Research').getAttribute('aria-expanded'), 'false')
+    await click('Research', dialog())
+    await actClick(labeled(draft))
+    assert.equal(checked(folder), 'mixed')
+    await actClick(labeled(folder))
+    assert.equal(checked(folder), 'true')
+    await actClick(labeled(folder))
+    assert.equal(checked(draft), 'false')
+    await actClick(labeled(draft))
+    await click('Research', dialog())
+    await click('Work', dialog())
+    assert.ok(labeled('Roadmap · Work · plan.md').disabled)
+    assert.match(dialog().textContent!, /Already added/)
+    await actClick(labeled(workGuide))
+    const search = mustQuery<HTMLInputElement>(dialog(), 'input[aria-label="Search existing notes"]')
+    await actType(search, 'body only')
+    await waitForCondition(() => !!dialog().querySelector(`[aria-label="${interview}"]`))
+    assert.deepEqual(h.last('search'), { query: 'body only', limit: 100 })
+    assert.equal(checked(folder), 'false')
+    await actClick(labeled(folder))
+    assert.equal(checked(interview), 'true')
+    await actType(search, '')
+    assert.equal(labeled('Research').getAttribute('aria-expanded'), 'false')
+    assert.equal(checked(folder), 'true')
+    assert.equal(checked(workGuide), 'true')
+    assert.match(dialog().textContent!, /3 selected · 55 remaining/)
+    assert.ok(!h.logs.actions.some(a => a.actionId === 'index' && a.input.vault === 'away'))
+    await click('Save', dialog())
+    assert.equal(h.logs.actions.filter(a => a.actionId === 'update').length, 1)
+    const update = h.last('update')!
+    assert.equal(update.projectId, project.id)
+    assert.equal(update.expectedUpdatedAt, project.updatedAt)
+    const all = update.resources as Project['resources']
+    assert.deepEqual(all.slice(0, -3), project.resources)
+    assert.equal(new Set(all.map(r => r.id)).size, all.length)
+    const added = all.slice(-3)
+    assert.deepEqual(added.map(r => r.name), ['guide (2)', 'Guide (3)', 'Guide (4)'])
+    assert.deepEqual(added.map(r => r.kind === 'reference' && r.reference), [
+      { provider: note.provider, id: 'Research/draft.md', label: 'guide', hint: 'Research/draft.md', icon: 'file-text', target: `${library}?path=Research%2Fdraft.md` },
+      { provider: note.provider, id: 'work:plan 2.md', label: 'Guide', hint: 'Work · plan 2.md', icon: 'file-text', target: `${library}?vault=work&path=plan%202.md` },
+      { provider: note.provider, id: 'Research/Interviews/one & two.md', label: 'Guide', hint: 'Research/Interviews/one & two.md', icon: 'file-text', target: `${library}?path=Research%2FInterviews%2Fone%20%26%20two.md` },
+    ])
+  }, resources)
+})
+
+async function pickAcrossVaults() {
+  await openNotes()
+  await click('Research', dialog())
+  await actClick(labeled(draft))
+  await click('Work', dialog())
+  await actClick(labeled(workGuide))
+  assert.ok(!buttonByText(dialog(), 'Save').disabled)
+}
+
+for (const change of ['unlinked', 'remounted'] as const) {
+  test(`batch submission is blocked after a vault is ${change} until the unavailable choices are removed`, async () => {
+    const h = setup()
+    await h.withMount(<Page />, async () => {
+      await pickAcrossVaults()
+      await click('Work', dialog())
+      await h.setVaults(change === 'unlinked' ? vaults.filter(v => v.id !== 'work')
+        : vaults.map(v => v.id === 'work' ? { ...v, path: '/other' } : v))
+      assert.ok(buttonByText(dialog(), 'Save').disabled)
+      await waitForCondition(() => !!dialog().textContent?.includes('Remove unavailable'))
+      assert.match(dialog().textContent!, /2 selected/)
+      await actKey(dialog(), 'Enter', { ctrlKey: true })
+      assert.ok(!h.last('update'))
+      await click('Remove unavailable', dialog())
+      assert.equal(checked(draft), 'true')
+      await click('Save', dialog())
+      const all = h.last('update')!.resources as Project['resources']
+      assert.deepEqual(all.slice(0, -1), project.resources)
+      const added = all.at(-1)
+      assert.ok(added?.kind === 'reference' && added.reference.id === 'Research/draft.md')
+    }, resources)
+  })
+}
+
+test('selected notes survive a node outage and become usable when the vault recovers', async () => {
+  const h = setup()
+  await h.withMount(<Page />, async () => {
+    await pickAcrossVaults()
+    await h.setOnline(false)
+    assert.ok(buttonByText(dialog(), 'Save').disabled)
+    await waitForCondition(() => !!dialog().textContent?.includes('Remove unavailable'))
+    assert.ok(labeled('Work').disabled)
+    await h.setOnline(true)
+    await waitForCondition(() => !buttonByText(dialog(), 'Save').disabled)
+    assert.equal(checked(workGuide), 'true')
+    assert.equal(checked(draft), 'true')
+    await click('Save', dialog())
+    const all = h.last('update')!.resources as Project['resources']
+    assert.deepEqual(all.slice(-2).map(r => r.kind === 'reference' && r.reference.id), ['Research/draft.md', 'work:plan 2.md'])
+  }, resources)
+})
+
+test('disabling Notes blocks new references and preserves the selection for revalidation on enable', async () => {
+  const h = setup()
+  await h.withMount(<Page />, async () => {
+    await pickAcrossVaults()
+    await h.enableNotes(false)
+    assert.match(dialog().textContent!, /Notes is unavailable/)
+    assert.ok(buttonByText(dialog(), 'Save').disabled)
+    await actKey(dialog(), 'Enter', { ctrlKey: true })
+    assert.ok(!h.last('update'))
+    await h.setVaults(vaults.filter(v => v.id !== 'work'))
+    await h.enableNotes(true)
+    assert.ok(buttonByText(dialog(), 'Save').disabled)
+    assert.match(dialog().textContent!, /2 selected/)
+    await click('Remove unavailable', dialog())
+    assert.equal(checked(draft), 'true')
+    assert.ok(!buttonByText(dialog(), 'Save').disabled)
+  }, resources)
+})
+
+test('empty search keeps selected notes, avoids unrelated vault scans and restores expanded folders', async () => {
+  const h = setup()
+  await h.withMount(<Page />, async () => {
+    await openNotes()
+    await click('Research', dialog())
+    await actClick(labeled(draft))
+    const search = mustQuery<HTMLInputElement>(dialog(), 'input[aria-label="Search existing notes"]')
+    await actType(search, 'missing')
+    await waitForCondition(() => !!dialog().textContent?.includes('No notes found'))
+    assert.match(dialog().textContent!, /1 selected/)
+    await actType(search, '')
+    assert.equal(checked(draft), 'true')
+    assert.deepEqual(h.logs.actions.filter(a => a.actionId === 'index').map(a => a.input.vault), ['default'])
+    await actType(mustQuery<HTMLInputElement>(dialog(), 'input[placeholder="guide (2)"]'), 'New title')
+    await click('Save', dialog())
+    const added = (h.last('update')!.resources as Project['resources']).at(-1)
+    assert.ok(added?.kind === 'reference' && added.name === 'New title' && added.reference.label === 'guide')
+  }, resources)
+})
+
+test('note batches respect the combined 64 resource cap and keep the selection on conflicts', async () => {
+  const h = setup()
+  const extra = Array.from({ length: 63 - project.resources.length }, (_, i) => ({ kind: 'file' as const, nodeId: 'local', path: `/file${i}`, name: `File ${i}`, id: `file${i}` }))
+  h.state.project = { ...project, resources: [...project.resources, ...extra] }
+  await h.withMount(<Page />, async () => {
+    await openNotes()
+    await actClick(labeled(folder))
+    assert.match(dialog().textContent!, /Limit of 64 resources. You can add 1 more/)
+    assert.ok(buttonByText(dialog(), 'Save').disabled)
+    assert.equal(h.last('update'), undefined)
+    await click('Clear selection', dialog())
+    await click('Research', dialog())
+    await actClick(labeled(draft))
+    const name = mustQuery<HTMLInputElement>(dialog(), 'input[placeholder="guide (2)"]')
+    await actType(name, 'GUIDE')
+    assert.ok(buttonByText(dialog(), 'Save').disabled)
+    await actType(name, 'Outline')
+    h.state.failure = 'update'
+    await click('Save', dialog())
+    assert.match(dialog().textContent!, /project_conflict/)
+    assert.equal(checked(draft), 'true')
+    assert.equal(name.value, 'Outline')
+    const all = h.last('update')!.resources as Project['resources']
+    assert.equal(all.length, 64)
+    assert.equal(all.at(-1)?.name, 'Outline')
+  }, resources)
+})
+
+test('renaming a saved note validates its original source even without node metadata', async () => {
+  const h = setup()
+  await h.withMount(<Page />, async () => {
+    await actClick(labeled('Edit Milestones'))
+    await actType(mustQuery<HTMLInputElement>(dialog(), 'input[placeholder="Milestones"]'), 'Renamed')
+    assert.ok(!buttonByText(dialog(), 'Save').disabled)
+    await h.setVaults(vaults.map(v => v.id === 'work' ? { ...v, nodeId: 'local' } : v))
+    await waitForCondition(() => !!dialog().textContent?.includes('Remove unavailable'))
+    assert.ok(buttonByText(dialog(), 'Save').disabled)
+    await click('Research', dialog())
+    await actClick(labeled(draft))
+    await click('Save', dialog())
+    const edited = (h.last('update')!.resources as Project['resources']).at(-1)
+    assert.ok(edited?.kind === 'reference' && edited.name === 'Renamed' && edited.reference.id === 'Research/draft.md')
+  }, resources)
+})
+
+test('with Notes disabled the editor still permits renaming an unchanged stored reference', async () => {
+  const h = setup()
+  await h.enableNotes(false)
+  await h.withMount(<Page />, async () => {
+    await actClick(labeled('Edit Milestones'))
+    assert.match(dialog().textContent!, /Notes is unavailable/)
+    await actType(mustQuery<HTMLInputElement>(dialog(), 'input[placeholder="Milestones"]'), 'Renamed')
+    await click('Save', dialog())
+    const edited = (h.last('update')!.resources as Project['resources']).at(-1)
+    assert.deepEqual(edited, { id: 'note', kind: 'reference', name: 'Renamed', reference: note })
+    assert.ok(!h.last('vaults'))
+  }, resources)
+})
+
+test('editing a note replaces one reference and preserves the resource ID and custom name', async () => {
+  const h = setup()
+  await h.withMount(<Page />, async () => {
+    await actClick(labeled('Edit Milestones'))
+    assert.equal(checked('Roadmap · Work · plan.md'), 'true')
+    assert.ok(buttonByText(dialog(), 'Save').disabled)
+    await actClick(labeled(workGuide))
+    assert.equal(checked('Roadmap · Work · plan.md'), 'false')
+    await click('Save', dialog())
+    const all = h.last('update')!.resources as Project['resources']
+    assert.deepEqual(all.slice(0, -1), project.resources.slice(0, -1))
+    const edited = all.at(-1)
+    assert.ok(edited?.kind === 'reference' && edited.id === 'note' && edited.name === 'Milestones')
+    assert.equal(edited.reference.id, 'work:plan 2.md')
   }, resources)
 })
 
@@ -459,10 +768,9 @@ test('empty project uses host defaults without creating a conversation, and fail
     h.state.failure = ''
     await click('Retry')
     assert.match(container.textContent!, /No conversations yet/)
-    await actClick(labeled('New conversation'))
-    assert.deepEqual(h.standby, [{ profileId: undefined, opts: { draftScope: { pluginId, id: 'alpha' } } }])
+    assert.ok(container.querySelector('[data-group-composer="builtin:projects/alpha"]'))
     assert.ok(!h.last('create') && !h.last('attach'))
-    await actClick(labeled('Link conversation'))
+    await projectAction('Link conversation')
     h.state.items = [item(makeConversation(8, { title: 'Linked just now' }), 'recent')]
     await click(/Unassigned/, dialog())
     assert.match(container.textContent!, /Linked just now/)

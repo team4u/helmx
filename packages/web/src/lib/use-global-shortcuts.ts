@@ -6,9 +6,8 @@ import { flushSync } from 'react-dom'
 import { isOmniboxSurfaceKind, matchesPluginCommandShortcut, parsePluginCommandShortcut } from '@helmx/protocol/browser'
 import { matchesPaneShortcut } from '@helmx/plugin-client'
 import { createWebTranslator } from '../i18n/catalog.js'
-import { getLastCreatedProfileId } from '../profiles/last-created-profile.js'
 import { collectEnabledPluginIds, isHumanSelectableProfile } from '../shell/conversation-status-model.js'
-import { openNewTopic } from '../shell/new-topic-navigation.js'
+import { startNewTopic } from '../shell/contextual-new-topic.js'
 import {
   collectVisibleFocusRegions, findActivePanelSearchTarget, findFocusRegionIndex, focusElementInRegion,
   hasAnyOpenOverlay, hasBlockingAlertDialog, hasDialogOpen, hasMultipleNewTopicProfiles,
@@ -18,11 +17,12 @@ import {
   isAltShiftReopenTabKey, isAltTabStepKey, isBareSlashSearchKey, isConversationAbortable,
   isDockedWindowEscapeTarget, isEditableShortcutTarget, isFocusRegionCycleKey, isInlineInputEscapeTarget,
   isModModifier, isRightStageEditableTarget, isSemicolonShortcutKey, isSlashShortcutKey,
-  resolveAdjacentConversationId, resolveNewTopicTarget, resolveShortcutKeyLower,
+  resolveAdjacentConversationId, resolveShortcutKeyLower,
   type HelmxShortcutDetail,
 } from '../shell/shortcuts-model.js'
+import { resolveCommandFocus } from './command-focus.js'
 import { commandActionPluginId } from './commands-model.js'
-import { isElementVisibleInDocument } from './dom-visibility.js'
+import { hasVisibleOverlayElement, isElementVisibleInDocument } from './dom-visibility.js'
 import type { HelmxExternalStore } from './helmx-store.js'
 import { isImeComposing } from './ime.js'
 import { focusedPaneShortcutScope, type PaneShortcutScope } from './pane-shortcuts.js'
@@ -115,6 +115,12 @@ export function useGlobalShortcuts(store: HelmxExternalStore): void {
       const overlayRightOpen = !scope && rightOpen && !isInlineRightStageViewport()
       const activeRight = rightOpen ? activeRightStageFrame(rightStage) : undefined
       const focusInput = { panel, primaryTarget, rightOpen, overlayRightOpen, rightMaximized, activeRight, scopedTarget: scope?.target }
+      const claimScreenShortcut = (action: 'toggle-plus-menu' | 'toggle-profile-picker'): boolean => {
+        const { claimablePanel } = resolveFocusInputShortcutPlan(focusInput)
+        if (!claimablePanel) return false
+        const frame = claimablePanel === 'split' ? activeRight : scope?.target ?? primaryTarget
+        return frame?.kind === 'screen' && dispatch({ action, panel: claimablePanel }, true).defaultPrevented
+      }
       const consume = (): void => { event.preventDefault(); store.navActions.clearEscAbortPrompt() }
 
       if (isMod && (keyLower === 'k' || isSlashShortcutKey(event))) {
@@ -229,8 +235,9 @@ export function useGlobalShortcuts(store: HelmxExternalStore): void {
       if (isCtrlOnly && isSemicolonShortcutKey(event)) {
         if (activeModal !== null || hasNonPlusMenuOverlayOpen() || hasNonWorkbenchDialogOpen()) return
         const targetPanel = resolveComposerShortcutPanel(focusInput)
-        if (!targetPanel) return
-        consume(); dispatch({ action: 'toggle-plus-menu', panel: targetPanel }); return
+        if (targetPanel) { consume(); dispatch({ action: 'toggle-plus-menu', panel: targetPanel }) }
+        else if (claimScreenShortcut('toggle-plus-menu')) consume()
+        return
       }
 
       if (keyLower === 'l' && event.ctrlKey && event.shiftKey && !event.metaKey && !event.altKey) {
@@ -240,27 +247,33 @@ export function useGlobalShortcuts(store: HelmxExternalStore): void {
         return
       }
 
-      if (activeModal !== null || overlayRightOpen) return
+      if (activeModal !== null) return
+      if (isModShift && keyLower === 'o') {
+        const blocked = overlayRightOpen
+          ? hasVisibleOverlayElement(document, '[role="alertdialog"], [role="dialog"]:not(.right-stage-overlay-dialog):not(.agent-standby-profile-popover)')
+          : hasNonProfilePickerDialogOpen()
+        if (blocked) return
+        if (claimScreenShortcut('toggle-profile-picker')) { consume(); return }
+        const focus = resolveCommandFocus(store)
+        const { frame } = focus
+        if (overlayRightOpen ? frame.kind === 'screen' : frame.kind !== 'agent' && hasDialogOpen()) return
+        consume()
+        const profiles = store.getProfilesSlice().profiles
+        const plugins = store.getPlugins()
+        const standbyProfile = frame.kind === 'agent' ? profiles.find(profile => profile.id === frame.profileId) : undefined
+        if (standbyProfile && isHumanSelectableProfile(standbyProfile, collectEnabledPluginIds(plugins))) {
+          dispatch({ panel: focus.panel, action: hasMultipleNewTopicProfiles(profiles, plugins) ? 'toggle-profile-picker' : 'focus-composer' })
+          return
+        }
+        void startNewTopic(store, { source: focus.target, panel: focus.panel })
+        return
+      }
+
+      if (overlayRightOpen) return
 
       if (isCtrlOnly && keyLower === 'l') {
         if (hasNonModelPickerDialogOpen()) return
         event.preventDefault(); dispatch({ action: 'toggle-model-picker' }); return
-      }
-
-      if (isModShift && keyLower === 'o') {
-        if ((scope && activeTarget.kind !== 'agent') || (activeTarget.kind === 'agent' ? hasNonProfilePickerDialogOpen() : hasDialogOpen())) return
-        consume()
-        const profiles = store.getProfilesSlice().profiles
-        const plugins = store.getPlugins()
-        const standbyProfile = activeTarget.kind === 'agent' ? profiles.find((profile) => profile.id === activeTarget.profileId) : undefined
-        if (standbyProfile && isHumanSelectableProfile(standbyProfile, collectEnabledPluginIds(plugins))) {
-          dispatch({ action: hasMultipleNewTopicProfiles(profiles, plugins) ? 'toggle-profile-picker' : 'focus-composer' })
-          return
-        }
-        if (scope) return
-        const target = resolveNewTopicTarget({ conversations: store.getConversations(), profiles, plugins, sidebarItems: store.getGroupedUi().sidebarItems, locale: store.getLocale() }, getLastCreatedProfileId(store.uiState))
-        openNewTopic({ target, panel, openTarget: store.actions.openTarget, t: createWebTranslator(store.getLocale()), pushNotice: store.actions.pushNotice, store })
-        return
       }
 
       if (hasDialogOpen()) return
@@ -337,7 +350,7 @@ export function useGlobalShortcuts(store: HelmxExternalStore): void {
         const parsed = parsePluginCommandShortcut(raw, { allowBareKey: hasScreenScope })
         if (!parsed || (parsed.bare && (inEditable || hasAnyOpenOverlay(activeModal, overlayRightOpen))) || !matchesPluginCommandShortcut(event, parsed, { allowBareKey: hasScreenScope })) continue
         consume()
-        dispatch({ action: 'run-plugin-command', pluginId: cmd.pluginId, commandId: cmd.spec.id })
+        if (dispatch({ action: 'run-plugin-command', pluginId: cmd.pluginId, commandId: cmd.spec.id }, true).defaultPrevented) return
         const activeConv = activeTarget.kind === 'conversation'
           ? (store.getConversationSummary(activeTarget.conversationId) ?? store.getConversationDetail(activeTarget.conversationId))
           : undefined

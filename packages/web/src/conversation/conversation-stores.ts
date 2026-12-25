@@ -24,7 +24,7 @@ import {
 } from '@helmx/protocol/browser'
 import { matchesPaneShortcut } from '@helmx/plugin-client'
 import { resolveEffectiveThinkingLevel } from '@helmx/plugin-client/pure'
-import { usePersistedState, useUiStateStore, type UiStateStore } from '@helmx/ui'
+import { useIsomorphicLayoutEffect, usePersistedState, useUiStateStore, type UiStateStore } from '@helmx/ui'
 import { subscribeWithSelector } from 'zustand/middleware'
 import { createStore } from 'zustand/vanilla'
 import type { WebMessageTranslator } from '../i18n/catalog.js'
@@ -419,7 +419,15 @@ const STANDBY_FILE_MAX_BYTES = 15 * 1024 * 1024
 const FORBIDDEN_META_KEYS = new Set(['__proto__', 'constructor', 'prototype'])
 export const EMPTY_STANDBY_DIRTY_KEYS: ReadonlyArray<string> = []
 
+interface StandbyEditor {
+  key: string
+  panel: FocusedPanel
+  embedded: boolean
+  focus: () => void
+}
+
 interface StandbyStoreState {
+  readonly editors: readonly StandbyEditor[]
   readonly drafts: ReadonlyMap<string, StandbyDraftState>
   readonly focus: StandbyFocusRequest | null
   readonly focusSeq: number
@@ -429,6 +437,7 @@ interface StandbyStoreState {
 
 const standbyStore = createStore<StandbyStoreState>()(subscribeWithSelector((): StandbyStoreState => ({
   drafts: new Map<string, StandbyDraftState>(),
+  editors: [],
   focus: null,
   focusSeq: 0,
   epoch: 0,
@@ -501,6 +510,20 @@ export function standbyDraftKey(c: StandbyCoordinate): string {
   if (c.nodeId) normalized.nodeId = c.nodeId
   if (c.cwd) normalized.cwd = c.cwd
   return JSON.stringify(normalized)
+}
+
+// A visible full page takes precedence over an embed. Activity disconnects the registration on hide.
+const subscribeEditors = (listener: () => void) => standbyStore.subscribe(state => state.editors, listener)
+export function useOtherStandbyEditor({ key, panel, embedded, focus }: StandbyEditor, active: boolean): StandbyEditor | null {
+  const editor = useMemo(() => ({ key, panel, embedded, focus }), [key, panel, embedded, focus])
+  useIsomorphicLayoutEffect(() => {
+    if (!active) return
+    standbyStore.setState(({ editors }) => ({ editors: [...editors, editor].sort((a, b) =>
+      Number(a.embedded) - Number(b.embedded) || Number(a.panel === 'split') - Number(b.panel === 'split')) }))
+    return () => standbyStore.setState(({ editors }) => ({ editors: editors.filter(entry => entry !== editor) }))
+  }, [active, editor])
+  const owner = useSyncExternalStore(subscribeEditors, () => standbyStore.getState().editors.find(entry => entry.key === key), () => undefined)
+  return owner && owner !== editor ? owner : null
 }
 
 export const getStandbyDraft = (key: string): StandbyDraftState => standbyStore.getState().drafts.get(key) ?? EMPTY_STANDBY_DRAFT
@@ -1091,10 +1114,12 @@ export function useFocusComposerShortcut({ textareaRef, templateComposerRef, pan
     if (!staged || typeof window === 'undefined') return
     const onShortcut = (event: Event): void => {
       const detail = (event as CustomEvent<Partial<HelmxShortcutDetail> | undefined>).detail
-      if (detail?.action !== 'focus-composer') return
+      if (event.defaultPrevented || detail?.action !== 'focus-composer') return
       const el = textareaRef.current
       if (el !== null && el.isConnected && !el.disabled) {
-        if (matchesVisiblePaneShortcut(el, detail, panel, paneId)) el.focus({ preventScroll: true })
+        if (!matchesVisiblePaneShortcut(el, detail, panel, paneId)) return
+        el.focus({ preventScroll: true })
+        if (el.ownerDocument.activeElement === el) event.preventDefault()
         return
       }
       const handle = templateComposerRef?.current ?? null
@@ -1102,6 +1127,7 @@ export function useFocusComposerShortcut({ textareaRef, templateComposerRef, pan
       const rootEl = handle.getRootElement?.() ?? null
       if (rootEl !== null ? !matchesVisiblePaneShortcut(rootEl, detail, panel, paneId) : !matchesPaneShortcut(null, detail, panel, paneId)) return
       handle.focusFirstSlot()
+      if (rootEl?.contains(rootEl.ownerDocument.activeElement)) event.preventDefault()
     }
     window.addEventListener('helmx:shortcut', onShortcut)
     return () => window.removeEventListener('helmx:shortcut', onShortcut)

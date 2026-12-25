@@ -33,7 +33,6 @@ export const modalsMessages = defineMessages({
   'modals.palette.cmd.closeWorkbench': ['Close workbench', '关闭右侧工作台'],
   'modals.palette.cmd.openWorkbench': ['Open workbench', '打开右侧工作台'],
   'modals.palette.cmd.newConversation': ['New conversation', '新建会话'],
-  'modals.palette.cmd.selectProfileFirst': ['Select a profile first', '请先选择角色'],
   'modals.palette.cmd.closeSplit': ['Close right panel', '关闭右侧面板'],
   'modals.palette.cmd.expandSplit': ['Show right panel', '展开右侧面板'],
   'modals.palette.cmd.lockSplit': ['Lock right panel across tabs', '锁定右侧面板'],

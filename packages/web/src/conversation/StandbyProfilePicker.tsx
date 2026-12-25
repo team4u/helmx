@@ -1,17 +1,16 @@
-/** Central standby-stage profile selector (Radix Popover). */
+/** Central standby-stage profile selector. */
 import { useEffect, useRef, useState, type ReactNode } from 'react'
-import { HelmxIcon, Popover, PopoverTrigger } from '@helmx/ui'
+import { Button, HelmxIcon, useScreenTabHost } from '@helmx/ui'
 import { usePanelShortcut } from '@helmx/plugin-client'
+import { isElementVisibleInDocument } from '../lib/dom-visibility.js'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { formatModShiftShortcut } from '../shell/shortcuts-model.js'
-import { RemoteNodeTag } from '../shell/SidebarPrimitives.js'
-import { ProfilePicker } from '../profiles/ProfilePicker.js'
+import { ProfilePickerRoot } from '../profiles/ProfilePicker.js'
 import type { StandbyProfileOption } from './conversation-stores.js'
 
 export interface StandbyProfilePickerProps {
   profileId: string
   label: string
-  remoteNodeId: string | null
   options: ReadonlyArray<StandbyProfileOption>
   canSwitch: boolean
   panel: 'primary' | 'split'
@@ -23,7 +22,6 @@ export interface StandbyProfilePickerProps {
 export function StandbyProfilePicker({
   profileId,
   label,
-  remoteNodeId,
   options,
   canSwitch,
   panel,
@@ -32,52 +30,54 @@ export function StandbyProfilePicker({
   onFallbackFocusComposer,
 }: StandbyProfilePickerProps): ReactNode {
   const { t } = useWebLocale()
+  const { active } = useScreenTabHost()
   const [open, setOpen] = useState(false)
   const rootRef = useRef<HTMLDivElement | null>(null)
   useEffect(() => { if (!canSwitch) setOpen(false) }, [canSwitch])
   usePanelShortcut(rootRef, 'toggle-profile-picker', () => {
-    if (!canSwitch) { setOpen(false); onFallbackFocusComposer(); return }
-    setOpen((p) => !p)
+    const root = rootRef.current
+    if (!active || !root || !isElementVisibleInDocument(root, { checkInert: true, checkVisibilityStyle: true })) return
+    // The mobile picker hides its own trigger from assistive technology while open.
+    if (!open && root.closest('[aria-hidden="true"]')) return
+    if (!canSwitch) { setOpen(false); onFallbackFocusComposer() }
+    else setOpen((p) => !p)
+    return true
   }, panel)
 
   return (
     <div ref={rootRef} className="agent-standby-profile-picker">
       {!canSwitch ? (
         <span className="agent-standby-profile-static">
-          <HelmxIcon name="bot" size={16} className="agent-standby-profile-icon" />
+          <HelmxIcon name="bot" size={13} className="agent-standby-profile-icon" />
           <span className="agent-standby-intro-name">{label}</span>
-          {remoteNodeId !== null ? <RemoteNodeTag nodeId={remoteNodeId} /> : null}
         </span>
       ) : (
-        <Popover open={open} onOpenChange={setOpen}>
-          <PopoverTrigger asChild>
-            <button
-              type="button"
+        <ProfilePickerRoot
+          open={open}
+          onOpenChange={setOpen}
+          trigger={
+            <Button
+              variant="ghost"
+              size="sm"
               className="agent-standby-profile-trigger"
               aria-label={t('composer.standby.switchProfileAria', { name: label })}
               title={t('composer.standby.switchProfileTitleWithShortcut', { shortcut: formatModShiftShortcut('O') })}
-              aria-haspopup="dialog"
-              aria-expanded={open}
+              icon="bot"
             >
-              <HelmxIcon name="bot" size={15} className="agent-standby-profile-icon" />
               <span className="agent-standby-profile-trigger-label">{label}</span>
-              {remoteNodeId !== null ? <RemoteNodeTag nodeId={remoteNodeId} /> : null}
-              <HelmxIcon name="chevron-down" size={13} className="agent-standby-profile-trigger-chevron" />
-            </button>
-          </PopoverTrigger>
-          <ProfilePicker
-            open={open}
-            className="composer-popover agent-standby-profile-popover"
-            label={t('composer.standby.switchProfileHeader')}
-            options={options}
-            profileId={profileId}
-            onSelectProfile={(nextProfileId) => {
-              if (nextProfileId !== profileId) onSelectProfile(nextProfileId, () => setOpen(false))
-              else setOpen(false)
-            }}
-            onReturnFocus={onReturnFocus}
-          />
-        </Popover>
+              <HelmxIcon name="chevron-down" size={13} />
+            </Button>
+          }
+          className="agent-standby-profile-popover"
+          label={t('composer.standby.switchProfileHeader')}
+          options={options}
+          profileId={profileId}
+          onSelectProfile={(nextProfileId) => {
+            if (nextProfileId !== profileId) onSelectProfile(nextProfileId, () => setOpen(false))
+            else setOpen(false)
+          }}
+          onReturnFocus={onReturnFocus}
+        />
       )}
     </div>
   )

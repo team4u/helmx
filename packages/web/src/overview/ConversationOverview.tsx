@@ -13,11 +13,10 @@ import {
   type StatusLightTone, type TriageCardTone,
 } from '@helmx/ui'
 import { AskCard } from '../conversation/ask-dock/AskCard.js'
-import { conversationScopeKey, scopedAgentTarget } from './conversation-groups.js'
+import { conversationScopeKey } from './conversation-groups.js'
 import { ConversationScopeStatus } from './ConversationScopeStatus.js'
 import { useConversationGrouping } from './use-conversation-grouping.js'
 import { useLastCreatedProfileId } from '../profiles/last-created-profile.js'
-import { openNewTopic } from '../shell/new-topic-navigation.js'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { formatDurationMs, formatFullTimestamp, formatStopwatchMs } from '../lib/format.js'
 import {
@@ -432,9 +431,12 @@ export function ConversationOverview({ isSplit = false }: ConversationOverviewPr
 
   const isArchivedView = bucketFilter === 'archived'
   const activePoolCards = isArchivedView ? archivedCards : cards
+  const filters = useMemo(() => ({
+    profileId: profileFilter, nodeId: nodeFilter, project: projectFilter, source: sourceFilter, query: searchDraft, directories,
+  }), [profileFilter, nodeFilter, projectFilter, sourceFilter, searchDraft, directories])
   const visibleCards = useMemo(
-    () => filterOverviewCards(activePoolCards, { bucket: isArchivedView ? 'all' : bucketFilter, profileId: profileFilter, nodeId: nodeFilter, project: projectFilter, source: isArchivedView ? 'all' : sourceFilter, query: searchDraft }),
-    [activePoolCards, isArchivedView, bucketFilter, profileFilter, nodeFilter, projectFilter, sourceFilter, searchDraft],
+    () => filterOverviewCards(activePoolCards, { ...filters, bucket: isArchivedView ? 'all' : bucketFilter, source: isArchivedView ? 'all' : filters.source }),
+    [activePoolCards, isArchivedView, bucketFilter, filters],
   )
   const splitAuto = !isArchivedView && sourceFilter === 'all'
   const partitionAutomatedCards = useMemo(() => (splitAuto ? visibleCards.filter((c) => c.automated) : []), [visibleCards, splitAuto])
@@ -479,10 +481,7 @@ export function ConversationOverview({ isSplit = false }: ConversationOverviewPr
     pendingToolbarFocusRef.current = 'filters'
     clearAllFilters()
   }, [clearAllFilters])
-  const bucketCounts = useMemo(
-    () => overviewBucketCounts(cards, { profileId: profileFilter, nodeId: nodeFilter, project: projectFilter, source: sourceFilter, query: searchDraft }, archivedCards),
-    [cards, archivedCards, profileFilter, nodeFilter, projectFilter, sourceFilter, searchDraft],
-  )
+  const bucketCounts = useMemo(() => overviewBucketCounts(cards, filters, archivedCards), [cards, filters, archivedCards])
   const unreadVisibleCards = useMemo(() => visibleCards.filter((c) => c.bucket === 'unread_done' && c.root.unread), [visibleCards])
   const renderedRoots = useMemo(() => renderedCards.map((c) => c.root), [renderedCards])
   const archiveSourceRoots = useMemo(() => activePoolCards.map((c) => c.root), [activePoolCards])
@@ -528,12 +527,6 @@ export function ConversationOverview({ isSplit = false }: ConversationOverviewPr
   })
   const lastCreatedProfileId = useLastCreatedProfileId()
   const newTopicCandidates = useMemo(() => buildNewTopicCandidates({ profiles, conversations, plugins, sidebarItems: groupedUi.sidebarItems, locale }, lastCreatedProfileId), [profiles, conversations, plugins, groupedUi.sidebarItems, locale, lastCreatedProfileId])
-  const openStandby = useCallback((profileId: string, opts?: { flush?: boolean }) => {
-    openNewTopic({
-      target: scopedAgentTarget(profileId, scope), panel: isSplit ? 'split' : 'primary', openTarget, t, pushNotice,
-      store: externalStore,
-    }, opts)
-  }, [isSplit, openTarget, scope, t, pushNotice, externalStore])
 
   const statsSubtitle = isArchivedView
     ? anySubFilterActive ? t('shell.overview.statsArchivedFiltered', { count: visibleCards.length, total: archivedCards.length }) : t('shell.overview.statsArchived', { count: visibleCards.length })
@@ -624,7 +617,7 @@ export function ConversationOverview({ isSplit = false }: ConversationOverviewPr
       icon="activity"
       title={t('shell.overview.title')}
       subtitle={<span className="tabular-nums">{statsSubtitle}</span>}
-      actions={<NewTopicButton variant="toolbar" scope={scope} className={scope?.group ? 'overview-scoped-newtopic-btn' : 'overview-newtopic-btn'} candidates={newTopicCandidates} profiles={profiles} onSelectProfile={openStandby} />}
+      actions={<NewTopicButton variant="toolbar" scope={scope} className={scope?.group ? 'overview-scoped-newtopic-btn' : 'overview-newtopic-btn'} candidates={newTopicCandidates} profiles={profiles} panel={isSplit ? 'split' : 'primary'} />}
       toolbar={
         <ScreenToolbar
           className="overview-toolbar"

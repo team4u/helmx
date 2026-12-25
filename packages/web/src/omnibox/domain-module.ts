@@ -43,7 +43,6 @@ export interface OmniboxDomainBuildContext {
   quietNotifyEnabled: boolean
   conversations: ReadonlyArray<ConversationSummary>
   background: ConversationBackgroundIndex
-  lastCreatedProfileId?: string
   profiles: ReadonlyArray<Profile>
   templates: ReadonlyArray<PromptTemplate>
   providers: ReadonlyArray<ProviderConfig>

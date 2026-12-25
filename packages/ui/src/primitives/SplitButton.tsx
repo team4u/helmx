@@ -15,6 +15,9 @@ export interface SplitButtonProps {
   label?: React.ReactNode
   mainLabel: string
   mainTitle?: string
+  mainCurrent?: React.AriaAttributes['aria-current']
+  /** For searchable selectors that own their popover or mobile sheet. */
+  renderPicker?: (trigger: React.ReactElement) => React.ReactNode
   triggerLabel: string
   triggerTitle?: string
   onAction: () => void
@@ -46,7 +49,7 @@ const preventEventDefault = (e: React.SyntheticEvent) => e.preventDefault()
 
 export const SplitButton = React.forwardRef<HTMLDivElement, SplitButtonProps>(function SplitButton(
   {
-    variant = 'secondary', size = 'md', pill = false, icon, label, mainLabel, mainTitle, triggerLabel, triggerTitle,
+    variant = 'secondary', size = 'md', pill = false, icon, label, mainLabel, mainTitle, mainCurrent, renderPicker, triggerLabel, triggerTitle,
     onAction, disabled = false, pending = false, preventFocusOnPress = false, menuAlign = 'end', menuSide = 'top',
     menuSideOffset = 6, menuClassName, menuTestId, onCloseAutoFocus, className, mainClassName, triggerClassName,
     testId, mainTestId, triggerTestId, children,
@@ -61,51 +64,57 @@ export const SplitButton = React.forwardRef<HTMLDivElement, SplitButtonProps>(fu
       ? <HelmxIcon name={icon} size={14} />
       : hasRenderable(icon) ? icon : null
 
+  const trigger = (
+    <button
+      type="button"
+      className={joinClass('helmx-split-btn-trigger', triggerClassName)}
+      disabled={effectiveDisabled}
+      aria-label={triggerLabel}
+      title={triggerTitle ?? triggerLabel}
+      data-testid={triggerTestId}
+      onMouseDown={preventFocusOnPress ? preventEventDefault : undefined}
+    >
+      <HelmxIcon name="chevron-down" size={size === 'sm' ? 11 : 12} />
+    </button>
+  )
+  const controls = (
+    <div
+      ref={ref}
+      className={joinClass(
+        'helmx-split-btn',
+        VARIANT_CLASS[variant],
+        SIZE_CLASS[size],
+        pill ? 'helmx-split-btn--pill' : undefined,
+        isIconOnly ? 'helmx-split-btn--icon-only' : undefined,
+        className,
+      )}
+      data-disabled={effectiveDisabled ? '' : undefined}
+      data-testid={testId}
+    >
+      <button
+        type="button"
+        className={joinClass('helmx-split-btn-main', mainClassName)}
+        disabled={effectiveDisabled}
+        aria-busy={pending ? true : undefined}
+        aria-label={mainLabel}
+        aria-current={mainCurrent}
+        title={mainTitle ?? mainLabel}
+        data-testid={mainTestId}
+        onPointerDown={preventFocusOnPress ? preventEventDefault : undefined}
+        onMouseDown={preventFocusOnPress ? preventEventDefault : undefined}
+        onClick={onAction}
+      >
+        {mainIcon}
+        {!isIconOnly ? label : null}
+      </button>
+      <div className="helmx-split-btn-divider" aria-hidden="true" />
+      {renderPicker ? renderPicker(trigger) : <DropdownMenuTrigger asChild>{trigger}</DropdownMenuTrigger>}
+    </div>
+  )
+  if (renderPicker) return controls
   return (
     <DropdownMenuRoot>
-      <div
-        ref={ref}
-        className={joinClass(
-          'helmx-split-btn',
-          VARIANT_CLASS[variant],
-          SIZE_CLASS[size],
-          pill ? 'helmx-split-btn--pill' : undefined,
-          isIconOnly ? 'helmx-split-btn--icon-only' : undefined,
-          className,
-        )}
-        data-disabled={effectiveDisabled ? '' : undefined}
-        data-testid={testId}
-      >
-        <button
-          type="button"
-          className={joinClass('helmx-split-btn-main', mainClassName)}
-          disabled={effectiveDisabled}
-          aria-busy={pending ? true : undefined}
-          aria-label={mainLabel}
-          title={mainTitle ?? mainLabel}
-          data-testid={mainTestId}
-          onPointerDown={preventFocusOnPress ? preventEventDefault : undefined}
-          onMouseDown={preventFocusOnPress ? preventEventDefault : undefined}
-          onClick={onAction}
-        >
-          {mainIcon}
-          {!isIconOnly ? label : null}
-        </button>
-        <div className="helmx-split-btn-divider" aria-hidden="true" />
-        <DropdownMenuTrigger asChild>
-          <button
-            type="button"
-            className={joinClass('helmx-split-btn-trigger', triggerClassName)}
-            disabled={effectiveDisabled}
-            aria-label={triggerLabel}
-            title={triggerTitle ?? triggerLabel}
-            data-testid={triggerTestId}
-            onMouseDown={preventFocusOnPress ? preventEventDefault : undefined}
-          >
-            <HelmxIcon name="chevron-down" size={size === 'sm' ? 11 : 12} />
-          </button>
-        </DropdownMenuTrigger>
-      </div>
+      {controls}
       <DropdownMenuContent
         portalled
         align={menuAlign}

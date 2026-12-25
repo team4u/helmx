@@ -24,6 +24,7 @@ import { appendComposerText, waitForComposerEditor } from './helpers/composer-ed
 ensureHappyDom()
 
 const { HostStoreProviders } = await import('./helpers/host-store.js')
+const { ProfilePickerRoot } = await import('../src/profiles/ProfilePicker.js')
 const { AgentStandbyPane } = await import('../src/conversation/AgentStandbyPane.js')
 const { conversationsApi } = await import('../src/lib/api.js')
 const { createPluginClientHostPort } = await import('../src/lib/plugin-client-host.js')
@@ -294,12 +295,12 @@ describe('standby-pane UX', () => {
       return Promise.resolve(jsonOk({}, 404))
     })
     try {
-      const clickCustom = (host: HTMLElement) => actClick(qa<HTMLButtonElement>('.agent-standby-env-bar button', host).find((b) => b.textContent?.trim() === 'Custom')!)
+      const clickCustom = (host: HTMLElement) => actClick(q('.agent-standby-env-bar', host)!)
       setTouch(false)
       const r1 = await mountStandby(makeStandbyStore())
       await clickCustom(r1.host)
-      await waitForCondition(() => q<HTMLInputElement>('input.composer-env-cwd-input', r1.host)?.value === '/root')
-      const cwdIn = q<HTMLInputElement>('input.composer-env-cwd-input', r1.host)!
+      await waitForCondition(() => q<HTMLInputElement>('input.composer-env-cwd-input')?.value === '/root')
+      const cwdIn = q<HTMLInputElement>('input.composer-env-cwd-input')!
       await expectFocus(cwdIn)
       await actType(cwdIn, '/tmp/custom'); assert.equal(cwdIn.value, '/tmp/custom')
       cleanup()
@@ -307,7 +308,7 @@ describe('standby-pane UX', () => {
       setTouch(true)
       const r2 = await mountStandby(makeStandbyStore())
       await clickCustom(r2.host); await flushRaf()
-      assert.ok(q('input.composer-env-cwd-input', r2.host) !== null && document.activeElement !== q('input.composer-env-cwd-input', r2.host))
+      assert.ok(q('input.composer-env-cwd-input') !== null && document.activeElement !== q('input.composer-env-cwd-input'))
       cleanup()
     } finally { restoreFetch() }
 
@@ -337,6 +338,79 @@ describe('standby-pane UX', () => {
       await expectFocus(await waitForComposerEditor((await mountStandby(makeStandbyStore())).host))
       assert.equal(getStandbyFocusRequest(), null)
     } finally { HTMLElement.prototype.focus = origFocus }
+  })
+
+  test('the shared picker footer can start a standalone topic outside the filtered options', async () => {
+    mediaMock = mockMatchMedia(query => query.startsWith('(max-width:'))
+    const selections: string[] = []
+    function Picker() {
+      const [open, setOpen] = React.useState(false)
+      return <ProfilePickerRoot open={open} onOpenChange={setOpen} label="Choose a role"
+        trigger={<button type="button" data-role-trigger>Choose</button>}
+        options={[{ profileId: 'coder', label: 'Coder', tags: [], remoteNodeId: null }]}
+        onSelectProfile={id => selections.push(id)} onReturnFocus={picked => picked}
+        footer={<button type="button" onClick={() => { selections.push('standalone'); setOpen(false) }}>Standalone</button>}
+      />
+    }
+    mounted = await mountDomRoot(<HostStoreProviders value={makeStandbyStore()}><Picker /></HostStoreProviders>)
+    await actClick(q('[data-role-trigger]')!)
+    await actType(q<HTMLInputElement>('.helmx-mobile-sheet input')!, 'no match')
+    assert.ok(!q('.helmx-mobile-sheet [role="option"]'))
+    await actClick(q('.helmx-mobile-sheet .profile-picker-footer button')!)
+    assert.deepEqual(selections, ['standalone'])
+    assert.ok(!q('.helmx-mobile-sheet'))
+  })
+
+  test('desktop environment popover allows browsing in the nested directory dialog and restores defaults', async () => {
+    setTouch(false)
+    const restore = stubFetch(() => Promise.resolve(jsonOk({ nodeId: 'remote-1', path: '/srv/app', parent: '/srv', entries: [], truncated: false })))
+    try {
+      const { host } = await mountStandby(makeStandbyStore(), 'coder')
+      await waitForComposerEditor(host)
+      await actClick(q('.agent-standby-env-bar', host)!)
+      const field = q<HTMLInputElement>('input.composer-env-cwd-input')!
+      await expectFocus(field)
+      await actClick(q('.composer-env-cwd-browse')!)
+      await waitForCondition(() => q('.dir-picker-footer-path')?.textContent === '/srv/app')
+      await actClick(q('.dir-picker-footer-actions .btn-primary')!)
+      await waitForCondition(() => !q('.dir-picker-modal'))
+      assert.ok(field.isConnected && field.value === '/srv/app')
+      assert.equal(q('.agent-standby-directory')?.textContent, '/srv/app')
+      await actClick(q('.agent-standby-env-actions button')!)
+      assert.equal(q('.agent-standby-directory')?.textContent, '/remote/repo')
+      assert.ok(!q('input.composer-env-cwd-input'))
+    } finally { restore() }
+  })
+
+  test('phone pickers use sheets, keep profile search usable and preserve validation and directory browsing', async () => {
+    mediaMock = mockMatchMedia(query => query.startsWith('(max-width:') || query === COARSE_QUERY)
+    const restore = stubFetch(() => Promise.resolve(jsonOk({ nodeId: 'remote-1', path: '/remote/work', home: '/remote', parent: '/', entries: [], truncated: false })))
+    try {
+      const store = makeStandbyStore({ primaryTarget: { kind: 'agent', profileId: 'coder' } })
+      const { host } = await mountStandby(store, 'coder')
+      await actClick(q('.agent-standby-profile-trigger', host)!)
+      const search = q<HTMLInputElement>('.helmx-mobile-sheet input')!
+      assert.ok(search && document.activeElement !== search)
+      await actType(search, 'Assistant')
+      assert.equal(qa('.helmx-mobile-sheet [role="option"]').length, 1)
+      await actKey(search, 'Escape')
+      await waitForCondition(() => !q('.helmx-mobile-sheet'))
+      await actType(q<HTMLTextAreaElement>('textarea.composer-textarea', host)!, 'project task')
+      await actClick(q('.agent-standby-env-bar', host)!)
+      const field = q<HTMLInputElement>('.helmx-mobile-sheet input.composer-env-cwd-input')!
+      assert.ok(field && document.activeElement !== field)
+      await actType(field, 'relative')
+      assert.ok(q<HTMLButtonElement>('.btn-send', host)?.disabled)
+      assert.equal(field.getAttribute('aria-invalid'), 'true')
+      await actClick(q('.composer-env-cwd-browse')!)
+      await waitForCondition(() => q('.dir-picker-footer-path')?.textContent === '/remote/work')
+      await actClick(q('.dir-picker-footer-actions .btn-primary')!)
+      await waitForCondition(() => !q('.dir-picker-modal'))
+      assert.equal(field.value, '/remote/work')
+      await actClick(q('.agent-standby-env-actions button:last-child')!)
+      assert.equal(q('.agent-standby-env-bar', host)?.title, 'remote-1 · /remote/work')
+      assert.ok(!q<HTMLButtonElement>('.btn-send', host)?.disabled)
+    } finally { restore() }
   })
 
   test('references chips, empty-body split send with replaceTarget, and @ completion reference capsule', async () => {
@@ -445,7 +519,7 @@ describe('standby-pane UX', () => {
     await openEnv()
     assert.equal(envStore.getRightStage().tabs.length, 1)
     assert.equal(getStandbyDraft(boundKey).text, 'Install psmux for me\n')
-    assert.equal(q<HTMLInputElement>('input.composer-env-cwd-input', splitPane)?.value, 'C:\\work\\repo')
+    assert.equal(q('.agent-standby-directory', splitPane)?.textContent, 'C:\\work\\repo')
   })
 
   test('standby profile node tag and picker options ignore last conversation node', async () => {
@@ -466,7 +540,7 @@ describe('standby-pane UX', () => {
     cleanup()
 
     const pinned = await mountStandby(makeStandbyStore(), 'coder')
-    assert.equal(q('.agent-standby-intro .remote-node-tag', pinned.host)?.textContent, '@remote-1')
+    assert.equal(q('.agent-standby-node', pinned.host)?.textContent, 'remote-1')
     cleanup()
   })
 })

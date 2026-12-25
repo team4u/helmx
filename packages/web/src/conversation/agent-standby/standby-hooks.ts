@@ -7,12 +7,14 @@ import { previewIntent, type PreviewModifiers } from '../../lib/preview-model.js
  */
 import { useCallback, useContext, useEffect, useRef, useState, useSyncExternalStore, type RefObject } from 'react'
 import { isPluginSummaryActive, type ComposerToolbarSlotProps, type DraftScope, type HelmxLocale, type Profile } from '@helmx/protocol/browser'
-import { useIsomorphicLayoutEffect } from '@helmx/ui'
+import { useIsomorphicLayoutEffect, useScreenTabHost } from '@helmx/ui'
 import { createComposerCommandRegistry, type ComposerCommandInvokeMeta, type ComposerCommandRegistry } from '@helmx/plugin-client'
 import type { WebMessageTranslator } from '../../i18n/catalog.js'
 import { conversationsApi } from '../../lib/api.js'
 import { matchPluginSlash, removeTokenBeforeCaret, type QualifiedCommand } from '../../lib/commands-model.js'
+import { resolveVisiblePanel } from '../../lib/panel-focus.js'
 import { focusedPaneShortcutScope, PaneShortcutContext } from '../../lib/pane-shortcuts.js'
+import { isElementVisibleInDocument } from '../../lib/dom-visibility.js'
 import { errorText } from '../../lib/error-text.js'
 import { draftGroup } from '../../lib/conversation-directory.js'
 import { useActiveModal, useHelmxExternalStore, useLocationTargets, useStoreActions } from '../../lib/store-context.js'
@@ -54,7 +56,6 @@ import {
 } from '../conversation-stores.js'
 import { dispatchPluginSlashCommand } from '../plugin-command-exec.js'
 import type { ApplyStarterOptions, PromptTemplateModelPreset } from '../prompt-templates-model.js'
-import { openStandbyWithFocus } from '../standby-focus.js'
 
 // ---- Attachment chips ----
 export function buildStandbyAttachmentItems(
@@ -94,6 +95,7 @@ export interface StandbyFocusInput {
   panel: 'primary' | 'split'
   profileId: string
   draftScope?: DraftScope
+  embedded?: boolean
   standbyIdentity: string
   standbyReady: boolean
   assetsLoaded: boolean
@@ -105,7 +107,7 @@ export interface StandbyFocusInput {
 }
 
 export function useStandbyFocus(input: StandbyFocusInput): void {
-  const { panel, standbyIdentity, standbyReady, assetsLoaded, humanSelectable, sending, textareaRef, templateComposerRef, paneRef } = input
+  const { panel, embedded, standbyIdentity, standbyReady, assetsLoaded, humanSelectable, sending, textareaRef, templateComposerRef, paneRef } = input
   const { focusedPanel, rightOpen, rightMaximized } = useLocationTargets()
   const externalStore = useHelmxExternalStore()
   const paneId = useContext(PaneShortcutContext)
@@ -113,7 +115,8 @@ export function useStandbyFocus(input: StandbyFocusInput): void {
   const rightOverlayOpen = rightOpen && !isInlineRightStageViewport()
   const isMobile = useIsMobileViewport()
 
-  useFocusComposerShortcut({ textareaRef, templateComposerRef, panel })
+  const { active } = useScreenTabHost()
+  useFocusComposerShortcut({ textareaRef, templateComposerRef, panel, staged: !embedded || (active && standbyReady && !sending) })
 
   const autoFocusedKeyRef = useRef<string | null>(null)
   const focusRequest = useStandbyFocusRequest()
@@ -144,16 +147,16 @@ export function useStandbyFocus(input: StandbyFocusInput): void {
   }, [externalStore, paneId, paneRef, standbyIdentity, textareaRef])
 
   useIsomorphicLayoutEffect(() => {
-    if (!matchingReq || matchingReq.seq === consumedSeqRef.current) return
+    if (embedded || !matchingReq || matchingReq.seq === consumedSeqRef.current) return
     if (!standbyReady) {
       if (assetsLoaded && !humanSelectable) clearStandbyFocusRequest(matchingReq.seq)
       return
     }
     tryFocus(matchingReq)
-  }, [standbyIdentity, standbyReady, assetsLoaded, humanSelectable, focusedPanel, rightOpen, rightMaximized, activeModal, rightOverlayOpen, matchingSeq, tryFocus])
+  }, [embedded, standbyIdentity, standbyReady, assetsLoaded, humanSelectable, focusedPanel, rightOpen, rightMaximized, activeModal, rightOverlayOpen, matchingSeq, tryFocus])
 
   useEffect(() => {
-    if (!standbyReady) return
+    if (embedded || !standbyReady) return
     const pendingReq = matchingReq && matchingReq.seq !== consumedSeqRef.current ? matchingReq : null
     if (!pendingReq && autoFocusedKeyRef.current === standbyIdentity) return
     const run = (): void => {
@@ -165,7 +168,7 @@ export function useStandbyFocus(input: StandbyFocusInput): void {
     if (typeof requestAnimationFrame !== 'function') { run(); return }
     const rafId = requestAnimationFrame(run)
     return () => cancelAnimationFrame(rafId)
-  }, [standbyIdentity, standbyReady, focusedPanel, rightOpen, rightMaximized, activeModal, rightOverlayOpen, matchingSeq, panel, slot, tryFocus])
+  }, [embedded, standbyIdentity, standbyReady, focusedPanel, rightOpen, rightMaximized, activeModal, rightOverlayOpen, matchingSeq, panel, slot, tryFocus])
 }
 
 // ---- Draft actions ----
@@ -332,27 +335,48 @@ export function useStandbySend(input: {
   modelPreflight?: StandbySendModelPreflight
   profile?: Pick<Profile, 'nodeId' | 'cwd'>
   isSplit?: boolean
+  embedded?: boolean
+  paneRef?: RefObject<HTMLDivElement | null>
   commandPendingRef: RefObject<boolean>
   executeStandbyPluginCommand: (cmd: QualifiedCommand, mode: 'token' | 'clear', invokeMeta?: ComposerCommandInvokeMeta) => void
   slashPluginCommands: ReadonlyArray<QualifiedCommand>
   pushNotice: HelmxStoreActions['pushNotice']
   t: WebMessageTranslator
 }): StandbySendActions {
-  const { draftKey, target, modelDefaultEnv, modelPreflight, profile, isSplit, commandPendingRef, executeStandbyPluginCommand, slashPluginCommands, pushNotice, t } = input
+  const { draftKey, target, modelDefaultEnv, modelPreflight, profile, isSplit, embedded, paneRef, commandPendingRef, executeStandbyPluginCommand, slashPluginCommands, pushNotice, t } = input
   const { openTarget } = useStoreActions()
   const draftPersistence = useComposerDraftPersistence()
   const store = useHelmxExternalStore()
   const uiState = store?.uiState
   const scopeKey = standbyDraftScopeKey(draftKey)
-  // While create/upload is pending, a scoped editor may have moved to the other panel.
-  const viewingPanel = useCallback(() => {
-    if (!store) return null
-    if ((!isSplit || target.draftScope) && isSameResolvedTarget(store.getPrimaryTarget(), target)) return 'primary'
-    if ((isSplit || target.draftScope) && isSameResolvedTarget(store.getRightTarget(), target)) return 'split'
-    return null
-  }, [isSplit, store, target])
-  const send = useCallback((): Promise<StandbySendResult> =>
-    executeStandbySend({ panel: isSplit ? 'split' : 'primary', ...target }, {
+  const { active } = useScreenTabHost()
+  const paneId = useContext(PaneShortcutContext)
+  const generation = useRef(0)
+  useIsomorphicLayoutEffect(() => {
+    // A hidden Activity can reappear with the same target before the request settles.
+    return () => { generation.current += 1 }
+  }, [active, draftKey, embedded, isSplit, paneId])
+
+  const send = useCallback((): Promise<StandbySendResult> => {
+    const origin = store?.getNavSlice()
+    const started = generation.current
+    const viewingPanel = () => {
+      if (!store || !origin) return null
+      if (embedded) {
+        const nav = store.getNavSlice()
+        if (!active || generation.current !== started || !isSameResolvedTarget(origin.primaryTarget, nav.primaryTarget)) return null
+        if (!isElementVisibleInDocument(paneRef?.current ?? null, { checkInert: true, checkVisibilityStyle: true })) return null
+        if (focusedPaneShortcutScope(store)?.id !== paneId) return null
+        const rightFocused = resolveVisiblePanel(nav) === 'split'
+        if (isSplit) return rightFocused && isSameResolvedTarget(origin.rightTarget, nav.rightTarget) ? 'split' : null
+        return rightFocused ? null : 'primary'
+      }
+      // While create/upload is pending, a scoped editor may have moved to the other panel.
+      if ((!isSplit || target.draftScope) && isSameResolvedTarget(store.getPrimaryTarget(), target)) return 'primary'
+      if ((isSplit || target.draftScope) && isSameResolvedTarget(store.getRightTarget(), target)) return 'split'
+      return null
+    }
+    return executeStandbySend({ panel: isSplit ? 'split' : 'primary', ...target }, {
       isScopeAvailable: scope => {
         if (!store?.getPlugins().some(p => p.id === scope.pluginId && isPluginSummaryActive(p))) return false
         const items = store.getGroupedUi().sidebarItems
@@ -365,14 +389,18 @@ export function useStandbySend(input: {
       submit: (id, payload) => conversationsApi.submitInput(id, payload).then(() => undefined),
       notifyError: (title, err, conversationId) => pushNotice({ type: 'notification', level: 'error', title, body: errorText(err), ...(conversationId !== undefined ? { target: { kind: 'conversation', conversationId } } : {}) }),
       notifySentInBackground: (conversationId) => pushNotice({ type: 'notification', level: 'info', title: t('composer.standby.sentInBackgroundTitle'), body: t('composer.standby.sentInBackgroundBody', { id: conversationId }), target: { kind: 'conversation', conversationId } }),
-      navigateToConversation: (conversationId) => openTarget({ kind: 'conversation', conversationId }, { history: 'replace', tabMode: 'pinned', ...(viewingPanel() === 'split' ? { split: true } : {}), replaceTarget: target }),
+      navigateToConversation: (conversationId) => openTarget({ kind: 'conversation', conversationId }, {
+        tabMode: 'pinned', ...(viewingPanel() === 'split' && { split: true }),
+        ...(embedded ? { history: 'push' } : { history: 'replace', replaceTarget: target }),
+      }),
       isStillViewing: () => viewingPanel() !== null,
       onCreated: uiState && ((createdProfileId) => recordLastCreatedProfile(uiState, createdProfileId)),
       onSubmitted: ({ text, references }) => {
         draftPersistence.clearSavedDraft(scopeKey)
         if (text.trim() !== '') draftPersistence.recordInputHistory(scopeKey, text, references)
       },
-    }, t, modelDefaultEnv, modelPreflight, profile), [draftPersistence, uiState, store, scopeKey, target, isSplit, viewingPanel, openTarget, pushNotice, t, modelDefaultEnv, modelPreflight, profile])
+    }, t, modelDefaultEnv, modelPreflight, profile)
+  }, [active, embedded, paneId, paneRef, draftPersistence, uiState, store, scopeKey, target, isSplit, openTarget, pushNotice, t, modelDefaultEnv, modelPreflight, profile])
 
   const submitDraft = useCallback(() => {
     const rec = getStandbyDraft(draftKey)
@@ -407,10 +435,11 @@ export function useStandbyProfileNavigation(input: {
   draftKey: string
   panel: 'primary' | 'split'
   target: AgentTarget
+  embedded?: boolean
   pushNotice: HelmxStoreActions['pushNotice']
   t: WebMessageTranslator
 }): StandbyProfileNavigation {
-  const { draftKey, panel, target, pushNotice, t } = input
+  const { draftKey, panel, target, embedded, pushNotice, t } = input
   const { profileId, draftScope } = target
   const { openTarget } = useStoreActions()
   const store = useHelmxExternalStore()
@@ -445,7 +474,8 @@ export function useStandbyProfileNavigation(input: {
     if (persistence.readSavedDraft(standbyDraftScopeKey(toKey)) || !resetEnvStandbyDraft(draftKey, toKey)) {
       pushNotice({ type: 'notification', level: 'warning', title: t('composer.standby.defaultEnvHasDraftTitle'), body: t('composer.standby.defaultEnvHasDraftBody') })
     } else persistence.clearSavedDraft(standbyDraftScopeKey(draftKey))
-    openTarget(next, isSplit ? { split: true } : undefined)
+    if (embedded) openNewTopic({ target: next, panel, openTarget, t, pushNotice, store })
+    else openTarget(next, isSplit ? { split: true } : undefined)
   }
 
   const switchProfile = (nextProfileId: string, closePicker?: () => void) => {
@@ -459,9 +489,10 @@ export function useStandbyProfileNavigation(input: {
     if (result === 'target-occupied') {
       pushNotice({ type: 'notification', level: 'warning', title: t('composer.standby.switchProfileTargetOccupiedTitle'), body: t('composer.standby.switchProfileTargetOccupiedBody') })
     } else if (result === 'moved') persistence.clearSavedDraft(standbyDraftScopeKey(draftKey))
-    openStandbyWithFocus(destination, () => {
-      closePicker?.()
-      openTarget(next, { history: 'replace', ...(isSplit ? { split: true } : {}), ...(result !== 'target-occupied' ? { replaceTarget: target } : {}) })
+    openNewTopic({ target: next, panel, openTarget, t, pushNotice, store }, {
+      onNavigate: closePicker,
+      navigation: embedded ? { history: 'push', tabMode: 'pinned' }
+        : { history: 'replace', ...(result !== 'target-occupied' && { replaceTarget: target }) },
     })
   }
 

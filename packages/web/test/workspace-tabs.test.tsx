@@ -14,6 +14,8 @@ import { annotateRightStageFrame, rightStageFrameKey, type RememberedTabRightSta
 import { groupUiContributions, type HelmxStoreValue, type ResolvedTarget } from '../src/lib/types.js'
 import type { ConversationBackgroundIndex } from '../src/shell/conversation-status-model.js'
 import type { OmniboxDomainBuildContext } from '../src/omnibox/domain-module.js'
+import { deferred } from '@helmx/test-kit'
+import { contextualTopicTarget, startNewTopic } from '../src/shell/contextual-new-topic.js'
 import { recordLastCreatedProfile } from '../src/profiles/last-created-profile.js'
 import { collectOmniboxDomainCatalog } from '../src/omnibox/domain-registry.js'
 import { resolveOmniboxSurfaceContext } from '../src/omnibox/surface-protocol.js'
@@ -48,7 +50,11 @@ import {
   type WorkspaceTabsCatalog,
   type WorkspaceTabsControllerState,
 } from '../src/shell/workspace-tabs-model.js'
-import { resolveSidebarTabTarget } from '../src/shell/sidebar-model.js'
+import { bindPaneShortcutScope } from '../src/lib/pane-shortcuts.js'
+import { useGlobalShortcuts } from '../src/lib/use-global-shortcuts.js'
+import { dispatchWindowKey, modInit } from './helpers/shortcuts-harness.js'
+import { NewTopicButton } from '../src/shell/NewTopicButton.js'
+import { buildNewTopicCandidates, resolveSidebarTabTarget } from '../src/shell/sidebar-model.js'
 import { isApplePlatform } from '../src/shell/shortcuts-model.js'
 import { createPluginClientHostPort } from '../src/lib/plugin-client-host.js'
 import {
@@ -80,6 +86,7 @@ import {
   clearWindowUiStateStorage,
   createMemoryUiStateStorage,
   makeTestStore,
+  stubStoreActions,
 } from './helpers/store.js'
 import { HostStoreProviders, withStoreRoot } from './helpers/host-store.js'
 import { hangingEventStream } from './helpers/sse-stream.js'
@@ -741,7 +748,154 @@ describe('<WorkspaceTabBar /> & App Stage Integration', () => {
     })
   })
 
-  test('trailing [+] opens the last created role in its default environment, keeps an unsent draft on that page, reports a draft on a re-targeted environment page, and a conversation keeps the only restore entry', async () => {
+  const topicProfiles = [...DEFAULT_PROFILES, { id: 'coder', name: 'Coder' }]
+  const topicConversations = [makeConv(1, { profileId: 'coder' }), makeConv(2, { profileId: 'assistant' })]
+  const workbench = { kind: 'workbench', tab: 'artifacts', conversationId: 1 } as const
+  const topicDirectory = { revision: 1, byConversation: { '1': 'alpha' }, groups: [{ id: 'alpha', label: 'Alpha', cwd: '/alpha' }] }
+  const topicStore = () => makeTestStore({
+    primaryTarget: convT(2), profiles: topicProfiles, conversations: topicConversations,
+    plugins: [mkPlugin('team', { enabled: true })], pluginDocs: { 'team/groups': topicDirectory },
+    uiContributions: [{ pluginId: 'team', surface: 'sidebar.item', spec: {
+      id: 'team-nav', label: 'Teams', target: 'screen:team/list', conversationGroups: { doc: 'groups', label: 'Team', groupParam: 'team' },
+    } }],
+  })
+  function Shortcuts({ store }: { store: HelmxExternalStore }) { useGlobalShortcuts(store); return null }
+  const alphaTopic = agentT('coder', { draftScope: { pluginId: 'team', id: 'alpha' }, cwd: '/alpha' })
+
+  test('Mod+Shift+O follows the owner of a locked workbench, file or artifact after switching the main tab', async () => {
+    cleanups.push(mockMatchMedia(q => q.includes('min-width: 1024px')).restore)
+    const store = topicStore()
+    store.actions.openTarget(convT(1))
+    store.actions.openRightWorkbench({ tab: 'artifacts' })
+    store.actions.setRightLocked(true)
+    store.actions.openTarget(convT(2))
+    store.actions.setFocusedPanel('split')
+    await withMountedRoot(<Shortcuts store={store} />, () => {
+      for (const frame of [workbench, { kind: 'file', conversationId: 1, path: 'index.ts' }, { kind: 'artifact', conversationId: 1, artifactId: 'report' }] as const) {
+        if (frame.kind === 'file') store.actions.openFilePreview({ ...frame, mode: 'pinned' })
+        if (frame.kind === 'artifact') store.actions.openArtifactPreview({ ...frame, mode: 'pinned' })
+        assert.deepEqual(store.getLocationState().rightFrame, frame)
+        assert.equal(store.getRightTarget(), null)
+        assert.equal(dispatchWindowKey({ ...modInit('o'), shiftKey: true }).defaultPrevented, true)
+        assert.deepEqual(store.getRightTarget(), alphaTopic)
+        assert.deepEqual(store.getPrimaryTarget(), convT(2))
+      }
+      store.actions.openRightWorkbench({ conversationId: 1, tab: workbench.tab })
+      store.actions.setFocusedPanel('primary')
+      assert.deepEqual(contextualTopicTarget(store), agentT('assistant'))
+      store.actions.collapseRightStage()
+      assert.deepEqual(contextualTopicTarget(store), agentT('assistant'))
+    })
+  })
+
+  test('Mod+Shift+O on a narrow deep link follows the visible conversation even before focus moves', async () => {
+    cleanups.push(mockMatchMedia(query => query.includes('max-width'), { innerWidth: 375 }).restore)
+    const store = topicStore()
+    store.actions.openTarget(convT(1), { split: true })
+    store.actions.setFocusedPanel('primary')
+    await withMountedRoot(<><Shortcuts store={store} /><div role="dialog" className="right-stage-overlay-dialog" /></>, () => {
+      assert.ok(dispatchWindowKey({ ...modInit('o'), shiftKey: true }).defaultPrevented)
+      assert.deepEqual(store.getRightTarget(), alphaTopic)
+      assert.deepEqual(store.getPrimaryTarget(), convT(2))
+    })
+  })
+
+  test('Mod+Shift+O on a tiled workbench uses its bound conversation and opens a primary tab', async () => {
+    const store = topicStore()
+    store.actions.createSplitGroup([workbench, convT(2)])
+    const group = Object.values(store.getState().splitGroups)[0]!
+    const release = bindPaneShortcutScope(store, { ...group.panes[0]!, close: () => {} })
+    try {
+      await withMountedRoot(<Shortcuts store={store} />, () => {
+        assert.equal(dispatchWindowKey({ ...modInit('o'), shiftKey: true }).defaultPrevented, true)
+        assert.deepEqual(store.getPrimaryTarget(), alphaTopic)
+        assert.equal(store.getRightOpen(), false)
+      })
+    } finally { release() }
+  })
+
+  test('sidebar topic label and click follow the focused member of a tiled group', async () => {
+    const store = topicStore()
+    store.actions.createSplitGroup([convT(2), workbench])
+    const group = Object.values(store.getState().splitGroups)[0]!
+    const candidates = buildNewTopicCandidates({ profiles: topicProfiles, conversations: topicConversations, plugins: store.getPlugins(), locale: 'en' })
+    await withStoreRoot(store, <NewTopicButton variant="sidebar" candidates={candidates} profiles={topicProfiles} />, async ({ host }) => {
+      const underAlpha = () => host.querySelector('[aria-label="Start a new topic under Alpha"]')
+      assert.ok(!underAlpha())
+      await actDo(() => store.actions.updateSplitGroup({ ...group, focusedId: group.panes[1]!.id }))
+      assert.ok(underAlpha())
+      await actClick(underAlpha())
+      assert.deepEqual(store.getPrimaryTarget(), alphaTopic)
+    })
+  })
+
+  test('late directory resolution cannot navigate after focus moves within the same group', async () => {
+    const store = topicStore()
+    const load = deferred()
+    stubStoreActions(store, { ensurePluginDoc: () => load.promise })
+    store.actions.createSplitGroup([convT(1), workbench])
+    const group = Object.values(store.getState().splitGroups)[0]!
+    const primary = store.getPrimaryTarget()
+    const bind = (index: number) => bindPaneShortcutScope(store, { ...group.panes[index]!, close: () => {} })
+    const release = bind(0)
+    store.updateLive(s => ({ ...s, pluginDocs: {} }))
+    const late = startNewTopic(store)
+    release()
+    store.actions.updateSplitGroup({ ...group, focusedId: group.panes[1]!.id })
+    const releaseNext = bind(1)
+    try {
+      store.updateLive(s => ({ ...s, pluginDocs: { 'team/groups': topicDirectory } }))
+      load.resolve()
+      await late
+      assert.deepEqual(store.getPrimaryTarget(), primary)
+    } finally { releaseNext() }
+  })
+
+  test('a visible narrow split owns new topic navigation even when the deep link left focus on primary', async () => {
+    cleanups.push(mockMatchMedia(false).restore)
+    const store = makeTestStore({ primaryTarget: convT(2), rightTarget: convT(1), focusedPanel: 'primary', profiles: topicProfiles, conversations: topicConversations })
+    assert.equal(store.getFocusedPanel(), 'primary')
+    await startNewTopic(store)
+    assert.deepEqual(store.getRightTarget(), agentT('coder'))
+    assert.deepEqual(store.getPrimaryTarget(), convT(2))
+  })
+
+  test('new topics follow the focused pane, explicit group membership and live directory without crossing tabs', async () => {
+    const pluginId = 'team'
+    const home = (team: string) => screenT(pluginId, 'list', { team })
+    const groups = [{ id: 'alpha', label: 'Alpha', nodeId: 'build', cwd: '/base' }, { id: 'beta', label: 'Beta', profileId: 'coder' }]
+    const directory = { revision: 1, byConversation: { '1': 'alpha' }, groups }
+    const load = deferred()
+    const store = makeTestStore({
+      primaryTarget: home('beta'), rightTarget: convT(3), focusedPanel: 'split',
+      profiles: [...DEFAULT_PROFILES, { id: 'coder', name: 'Coder' }], plugins: [mkPlugin(pluginId, { enabled: true })],
+      conversations: [makeConv(1), makeConv(2, { parentConversationId: 1 }), makeConv(3, { profileId: 'assistant', parentConversationId: 2, cwd: '/temp-worktree' })],
+      uiContributions: [{ pluginId, surface: 'sidebar.item', spec: {
+        id: 'team-nav', label: 'Teams', target: 'screen:team/list', conversationGroups: { doc: 'groups', label: 'Team', groupParam: 'team' },
+      } }],
+      pluginDocs: { 'team/groups': directory }, actionOverrides: { ensurePluginDoc: () => load.promise },
+    })
+    const alpha = { draftScope: { pluginId, id: 'alpha' }, nodeId: 'build', cwd: '/base' }
+    try {
+      assert.deepEqual(contextualTopicTarget(store), agentT('assistant', alpha))
+      assert.deepEqual(contextualTopicTarget(store, { scope: null }), agentT('assistant'))
+      assert.deepEqual(contextualTopicTarget(store, { profileId: 'coder' }), agentT('coder', alpha))
+      assert.deepEqual(contextualTopicTarget(store, { source: home('beta') }), agentT('coder', { draftScope: { pluginId, id: 'beta' } }))
+      assert.deepEqual(contextualTopicTarget(store, { source: home('missing') }), undefined)
+      store.updateLive(s => ({ ...s, pluginDocs: {} }))
+      assert.equal(contextualTopicTarget(store), undefined)
+      const late = startNewTopic(store)
+      store.actions.openTarget({ kind: 'overview' })
+      store.updateLive(s => ({ ...s, pluginDocs: { 'team/groups': directory } }))
+      load.resolve()
+      await late
+      assert.deepEqual(store.getPrimaryTarget(), { kind: 'overview' })
+      await startNewTopic(store, { source: home('alpha') })
+      assert.deepEqual(store.getPrimaryTarget(), agentT('assistant', alpha))
+    } finally { store.dispose() }
+  })
+
+  test('trailing [+] opens the active or last created role in its default environment, keeps an unsent draft on that page, reports a draft on a re-targeted environment page, and a conversation keeps the only restore entry', async () => {
     const profiles: Profile[] = [...DEFAULT_PROFILES, { id: 'coder', name: 'Coder', description: '', skills: [] }]
     const remote = makeConv(1, { title: 'Remote Work', profileId: 'assistant', nodeId: 'remote-box', cwd: '/srv/app' })
     const automated = makeConv(2, { title: 'Automation', profileId: 'coder', nodeId: 'remote-box', cwd: '/srv/auto', ownedBy: 'helmx', updatedAt: 9_000 })
@@ -759,8 +913,11 @@ describe('<WorkspaceTabBar /> & App Stage Integration', () => {
       assert.deepEqual(store.getPrimaryTarget(), agentT('coder'))
       assert.equal(tabKeys(store).filter((k) => k.startsWith('agent:')).length, 1)
 
-      // A human conversation with a different role and environment uses the same stored default.
+      // An existing conversation supplies the role, but never a transient working directory.
       await actDo(() => store.actions.openTarget(convT(1)))
+      await addBtn()
+      assert.deepEqual(store.getPrimaryTarget(), agentT('assistant'))
+      await actDo(() => store.actions.openTarget({ kind: 'overview' }))
       await addBtn()
       assert.deepEqual(store.getPrimaryTarget(), agentT('coder'))
 
@@ -1136,8 +1293,8 @@ describe('<WorkspaceTabBar /> & App Stage Integration', () => {
       setWorkbenchOpen: () => {}, closeRightStage: () => {}, reopenLastClosedWorkspaceTab: () => {},
       onInvokePluginCommand: () => {}, openTargetRaw: () => {}, openShortcuts: () => {}, toggleTheme: () => {}, setLocale: () => {}, setQuietNotify: async () => {},
     }
-    const catalog = collectOmniboxDomainCatalog({ ...ctx, lastCreatedProfileId: 'coder', profiles: [...ctx.profiles, { id: 'coder', name: 'Coder' }] })
-    assert.deepEqual(catalog.contextItems.find((item) => item.id === 'builtin:new-conversation')?.intent, { type: 'navigate', target: agentT('coder') })
+    const catalog = collectOmniboxDomainCatalog(ctx)
+    assert.deepEqual(catalog.contextItems.find((item) => item.id === 'builtin:new-conversation')?.intent, { type: 'new-topic' })
     const OPEN = { label: 'Open', tone: 'neutral' }
     assert.deepEqual(catalog.conversationItems.find((i) => i.id === 'conv:1')?.statusBadge, OPEN)
     assert.equal(catalog.conversationItems.find((i) => i.id === 'conv:2')?.statusBadge, undefined)

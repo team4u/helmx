@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict'
 import { mkdir, rename, rm, writeFile } from 'node:fs/promises'
 import path from 'node:path'
-import { test } from 'vitest'
+import { test, vi } from 'vitest'
 import { type PluginChannelConnection } from '@helmx/protocol'
-import { NOTES_PLUGIN_ID, type NotesIndexResult } from '../src/notes/contracts.js'
+import { NOTES_PLUGIN_ID, NOTES_PROFILE_ID, type NotesIndexResult } from '../src/notes/contracts.js'
 import { openNotesTestVault } from './helpers/notes-test-harness.js'
 import { waitFor } from './helpers/plugin-test-env.js'
 
@@ -29,6 +29,38 @@ async function attach(h: Awaited<ReturnType<typeof openNotesTestVault>>, scope: 
   await grant.attach(connection)
   return { frames, close: () => connection.close(), closed: () => closed }
 }
+
+test('concurrent live index requests without a watch each return the default Vault', async t => {
+  const h = await openNotesTestVault(t, { files: { 'alpha.md': '# Alpha', 'sub/beta.md': '# Beta' } })
+  const index = () => h.invoke<NotesIndexResult>('index', { vault: 'default', live: true })
+  const results = await Promise.all([index(), index()])
+  for (const result of results) {
+    assert.deepEqual(result.notes.map(note => note.path).sort(), ['alpha.md', 'sub/beta.md'])
+  }
+})
+
+test('switching the default Vault during index rejects the old scan and isolates the new root', async t => {
+  const h = await openNotesTestVault(t, { files: { 'old.md': '# Old' } })
+  const next = path.join(h.dataDir, 'next')
+  await h.seedFiles({ 'new.md': '# New' }, next)
+  const index = () => h.invoke<NotesIndexResult>('index', { vault: 'default', live: true })
+  await index()
+  const profile = await h.kernel.profiles.get(NOTES_PROFILE_ID)
+  assert.ok(profile)
+  const fs = h.kernel.envFabric.scopedFs({ nodeId: 'local', rootPath: h.vaultDir })
+  const scan = fs.scanTree.bind(fs)
+  fs.scanTree = async (...args) => {
+    const tree = await scan(...args)
+    await h.kernel.profiles.save({ ...profile, cwd: next })
+    return tree
+  }
+  const spy = vi.spyOn(h.kernel.envFabric, 'scopedFs').mockReturnValueOnce(fs)
+  t.onTestFinished(() => spy.mockRestore())
+  await assert.rejects(index(), { code: 'vault_changed', status: 409 })
+  const result = await index()
+  assert.equal(result.vaultDir, next)
+  assert.deepEqual(result.notes.map(note => note.path), ['new.md'])
+})
 
 test('visible Vault channels reconcile disk changes, including empty folders, atomic saves, deletes and reconnects', async t => {
   const h = await openNotesTestVault(t, { files: { 'alpha.md': '# Start' } })

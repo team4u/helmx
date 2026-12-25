@@ -1,7 +1,5 @@
 /**
- * Shared "new topic" commit for the workspace tab bar `+` and `Mod+Shift+O` (the Omnibox
- * "New conversation" command routes through it as well): both resolve one target with
- * `resolveNewTopicTarget` and navigate from here.
+ * Shared navigation for contextual new topics and explicit standby links.
  *
  * It also keeps an unsent standby draft reachable when the new topic displaces it. The standby
  * tab key includes the agent and draft scope but excludes node/cwd, so
@@ -23,7 +21,8 @@ import type { RightStageState } from '../lib/right-stage-model.js'
 import { isSameResolvedTarget, type ResolvedTarget, type ToastNotice } from '../lib/types.js'
 import { resolveWorkspaceTabTarget, type WorkspaceTabsControllerState } from './workspace-tabs-model.js'
 
-export type NewTopicOpenTarget = (target: ResolvedTarget, opts?: { split?: boolean; history?: 'push' | 'replace' }) => void
+type TopicNavigation = Pick<NonNullable<Parameters<HelmxExternalStore['actions']['openTarget']>[1]>, 'tabMode' | 'history' | 'replaceTarget'>
+export type NewTopicOpenTarget = (target: ResolvedTarget, opts?: TopicNavigation & { split?: boolean }) => void
 
 export interface OpenNewTopicInput {
   target: ResolvedTarget
@@ -92,12 +91,13 @@ const agentTargetOf = ({ panel: _, ...coord }: StandbyDraftCoordinate): Resolved
 
 /** Navigate to a resolved new-topic target (standby page, or the profiles center when no agent qualifies). */
 export function openNewTopic(input: OpenNewTopicInput, options?: OpenStandbyFocusOptions & {
+  navigation?: TopicNavigation
   caret?: 'start' | 'end'
   onNavigate?: () => void
   prefill?: (coordinate: StandbyDraftCoordinate) => void
 }): void {
   const { target, panel, openTarget, t, pushNotice, store } = input
-  const opts = panel === 'split' ? { split: true } : undefined
+  const opts = panel === 'split' ? { ...options?.navigation, split: true } : options?.navigation
   if (target.kind !== 'agent') { openTarget(target, opts); return }
   // Read the slot now (this call) — the action below re-reads it through the same getters when run.
   const workspaceTabs = store?.getWorkspaceTabs()

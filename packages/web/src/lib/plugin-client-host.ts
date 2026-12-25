@@ -1,6 +1,7 @@
 import { createElement } from 'react'
 import { assertValidPluginRoutePath, type PluginClientHostPort, type PluginSlotPortItem } from '@helmx/plugin-client'
 import { createLocaleTranslator, type HelmxLocale, type LocaleTranslator } from '@helmx/protocol/browser'
+import { GroupComposerHost } from '../conversation/GroupComposerHost.js'
 import { ConversationActivityLine } from '../conversation/ConversationActivityLine.js'
 import { mergeContextReferences } from '../conversation/context-references.js'
 import { CodeBlockView, MarkdownView } from '../conversation/MarkdownView.js'
@@ -10,8 +11,7 @@ import {
   canRestoreStandbyDraft, getStandbyDraft, mergeStandbyDraftAppendText, readSavedComposerDraft, standbyDraftKey, standbyDraftScopeKey,
   updateStandbyDraft, type StandbyDraftState,
 } from '../conversation/conversation-stores.js'
-import { getLastCreatedProfileId } from '../profiles/last-created-profile.js'
-import { buildNewTopicCandidates } from '../shell/sidebar-model.js'
+import { defaultTopicProfile } from '../shell/contextual-new-topic.js'
 import { createWebTranslator } from '../i18n/catalog.js'
 import { collectSlotItems } from '../ui/plugin-slot-model.js'
 import { PluginUiView } from '../ui/PluginUiView.js'
@@ -33,15 +33,7 @@ export function createPluginClientHostPort(store: HelmxExternalStore): PluginCli
   const resolveStandbyProfile = (profileId?: string): string => {
     const explicit = profileId?.trim()
     if (explicit) return explicit
-    const profiles = store.getProfilesSlice().profiles
-    const candidates = buildNewTopicCandidates({
-      profiles,
-      conversations: store.getConversations(),
-      plugins: store.getPlugins(),
-      sidebarItems: store.getGroupedUi().sidebarItems,
-      locale: store.getLocale(),
-    }, getLastCreatedProfileId(store.uiState))
-    const preferred = candidates[0]?.profileId
+    const preferred = defaultTopicProfile(store)
     if (!preferred) throw new Error('No selectable profile is available for a new conversation')
     return preferred
   }
@@ -213,6 +205,7 @@ export function createPluginClientHostPort(store: HelmxExternalStore): PluginCli
       },
       renderItem: (item, opts) => createElement(PluginUiView, { pluginId: item.pluginId, spec: item.spec, slotProps: opts.slotProps, conversationId: opts.conversationId, composer: opts.composer, label: opts.label }),
     },
+    groupComposer: GroupComposerHost,
     conversationActivityLine: ConversationActivityLine,
     markdown: { view: MarkdownView, codeBlock: CodeBlockView },
   }

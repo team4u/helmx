@@ -7,23 +7,21 @@ import { isPaneGroupTab, paneLabel, workspacePaneTarget } from './pane-actions.j
 import { buildGlobalActivityOmniboxItems } from './activity-model.js'
 import {
   formatAltShiftShortcut, formatModShiftShortcut, formatModShortcut,
-  resolveNewTopicTarget, type HelmxShortcutDetail,
+  type HelmxShortcutDetail,
 } from './shortcuts-model.js'
 import {
   buildWorkspaceClosedTabItems, buildWorkspaceOmniboxTabGroups, buildWorkspaceOpenTabItems,
 } from './workspace-tabs-omnibox.js'
 
 function buildShellContextCommands(ctx: OmniboxDomainBuildContext): OmniboxItem[] {
-  const { lastCreatedProfileId, conversations, profiles, plugins, groupedUi, locale, rightOpen, rightLocked, rightCollapsedTabCount, workspaceTabs, closeRightStage, expandRightStage, toggleRightLocked, moveWorkspaceTabToRightStage, t } = ctx
-  const newTopic = resolveNewTopicTarget({ conversations, profiles, plugins, sidebarItems: groupedUi.sidebarItems, locale }, lastCreatedProfileId)
+  const { locale, rightOpen, rightLocked, rightCollapsedTabCount, workspaceTabs, closeRightStage, expandRightStage, toggleRightLocked, moveWorkspaceTabToRightStage, t } = ctx
   const list: OmniboxItem[] = [
     omniboxCommandItem({
       id: 'builtin:new-conversation', group: 'context', title: t('modals.palette.cmd.newConversation'),
-      subtitle: newTopic.kind === 'agent' ? newTopic.profileId : t('modals.palette.cmd.selectProfileFirst'),
       shortcut: formatModShiftShortcut('O'), icon: 'plus', emptyStateVisible: true,
       affinity: { surfaces: ['conversation', 'agent', 'overview'] },
       search: { primary: [t('modals.palette.cmd.newConversation'), 'New conversation', 'New topic', '新建会话', '新建话题'], aliases: ['new', 'conversation', 'topic', 'chat', '新建', '会话', '话题'] },
-      intent: { type: 'navigate', target: newTopic },
+      intent: { type: 'new-topic' },
     }),
   ]
 

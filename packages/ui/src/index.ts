@@ -32,6 +32,7 @@ export {
   type FieldContextValue, type FieldControlOverrides, type FieldControlProps,
 } from './primitives/field-context.js'
 
+export { TreeSelect, type TreeSelectNode, type TreeSelectProps } from './primitives/TreeSelect.js'
 export { Switch, Checkbox, type SwitchProps, type CheckboxProps } from './primitives/ToggleControls.js'
 export {
   Select, MultiSelect,

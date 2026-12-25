@@ -20,6 +20,7 @@
 @import './primitives/MarkdownFrontmatterCard.css' layer(ui-primitives);
 @import './primitives/Field.css' layer(ui-primitives);
 @import './primitives/Toggle.css' layer(ui-primitives);
+@import './primitives/TreeSelect.css' layer(ui-primitives);
 @import './primitives/Select.css' layer(ui-primitives);
 @import './primitives/Tabs.css' layer(ui-primitives);
 @import './primitives/TabStrip.css' layer(ui-primitives);
