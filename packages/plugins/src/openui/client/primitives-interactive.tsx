@@ -99,8 +99,7 @@ export function TextInputImpl({ node, ctx, resolved }: PrimitiveProps): ReactNod
       payload = parsed.value
     }
     setLocalError(undefined)
-    // `$secret` is a runtime-owned scope flag (#70): the runtime then refuses non-`helmx:action` directives
-    // for this value, keeps it out of notifications/state and never records it for retry.
+    // Only the control can mark a submission secret. Errors never echo the payload.
     const secretScope: Record<string, unknown> = secret ? { $secret: true } : {}
     gate(() => controller.commit(payload, action, () => ({ ...ctx.scope, $value: payload, ...secretScope })))
   }
@@ -341,4 +340,3 @@ export function ButtonImpl({ node, ctx, resolved }: PrimitiveProps): ReactNode {
     </>
   )
 }
-

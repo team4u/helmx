@@ -144,4 +144,3 @@ export function BarListImpl({ resolved: p }: SpecImplProps) {
     </Stack>
   )
 }
-

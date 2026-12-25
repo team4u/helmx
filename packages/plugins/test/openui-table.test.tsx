@@ -345,13 +345,15 @@ test('rowActions：$row 作用域派发、危险动作经 ConfirmDialog、只读
   assert.deepEqual(dispatched[1]!.scope['$row'], rows[0])
   assert.ok(dispatched[1]!.key.endsWith('-row-a-1'))
 
-  const errCtx: Record<string, unknown> = { ...makeCtx(), actionError: (key: string) => (key.endsWith('-row-a-0') ? 'boom' : undefined), retryActionFor: (key: string) => () => { ((errCtx as Record<string, unknown>)['retried'] as string[] | undefined)?.push(key) ?? ((errCtx as Record<string, unknown>)['retried'] = [key]) } }
+  const retried: Dispatch[] = []
+  const errCtx = { ...makeCtx({ onDispatch: d => retried.push(d) }), actionError: (key: string) => key.endsWith('-row-a-0') ? 'boom' : undefined }
   root.render({ rowKey: 'id', rows, rowActions: [{ label: 'Go', action: {steps:[{type:'custom_action',name:'Send',params:{text:'x'}}]} }] }, errCtx)
   const inline = container.querySelector('.jr-row-action .jr-inline-error')
   assert.ok(inline !== null, '使用共享 InlineActionError')
   assert.match(textOf(inline), /boom/)
   click([...inline!.querySelectorAll('button')].find((b) => (b.textContent ?? '').includes('Retry'))!)
-  assert.ok(((errCtx as Record<string, unknown>)['retried'] as string[]).length === 1)
+  assert.equal(retried.length, 1)
+  assert.deepEqual(retried[0]!.scope['$row'], rows[0])
 
   const ro = makeCtx({ readOnly: true, onDispatch: (d) => dispatched.push(d) })
   root.render({ rowKey: 'id', rows, columns, rowActions: [{ label: 'X', variant: 'danger', action: {steps:[{type:'custom_action',name:'Send',params:{text:'x'}}]} }], sortable: true, selectable: true, expandable: true, searchable: true, exportable: true }, ro)
@@ -364,7 +366,7 @@ test('rowActions：$row 作用域派发、危险动作经 ConfirmDialog、只读
   click(findButton(container, 'X')!)
   assert.ok(document.body.querySelector('[role="alertdialog"]') === null, '只读时不弹确认框也不派发')
 
-  const roErr: Record<string, unknown> = { ...makeCtx({ readOnly: true }), actionError: () => 'boom', retryActionFor: () => () => {} }
+  const roErr: Record<string, unknown> = { ...makeCtx({ readOnly: true }), actionError: () => 'boom' }
   root.render({ rowKey: 'id', rows, rowActions: [{ label: 'Go', action: {steps:[{type:'custom_action',name:'Send',params:{text:'x'}}]} }] }, roErr)
   assert.ok(container.querySelector('.jr-inline-error button') === null, '只读时不渲染重试按钮')
 })

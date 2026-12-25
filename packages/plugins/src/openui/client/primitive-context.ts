@@ -9,15 +9,7 @@ export type ControlNode = Pick<ElementNode, 'props'>
 
 export const CardModalFeedbackContext = createContext(false)
 
-/** Result of an awaited declarative action; `result` is the raw host action output (for `resultKey` binding). */
-export type SpecActionOutcome = { ok: true; result?: unknown } | { ok: false; error: string }
-
-/** Per-control runtime status surfaced to primitives (inline error, retry, pending). */
-export interface SpecActionState {
-  pending: boolean
-  succeeded: boolean
-  error?: string
-}
+export type SpecActionOutcome = { ok: true } | { ok: false; error: string }
 
 export interface SpecRenderContext {
   controlId?: string
@@ -34,8 +26,6 @@ export interface SpecRenderContext {
   readOnly?: boolean
   /** True while a user-triggered refresh action is in flight (card shows "refreshing" state). */
   refreshing?: boolean
-  /** ISO timestamp of the snapshot currently displayed (initial or last successful refresh); undefined when never refreshed. */
-  snapshotAt?: string
   renderChildren(children: unknown, scope?: EvalScope): ReactNode
   /** Fire-and-forget dispatch (legacy path). Kept void for existing callers; prefer `runActionAsync` when a rollback is needed. */
   runAction(rawAction: unknown, scope: EvalScope, pendingKey: string, feedback?: 'inline'): void
@@ -47,8 +37,6 @@ export interface SpecRenderContext {
   actionError?(pendingKey: string): string | undefined
   /** Clear the inline error of a control (called when the user edits the value again). */
   clearActionError?(pendingKey: string): void
-  /** Retry the last failed dispatch when the action and scope can be replayed. */
-  retryActionFor?(pendingKey: string): (() => void) | undefined
   /** Read a bound top-level state key (`undefined` when unset). */
   getState?(key: string): unknown
   /** Write a bound top-level state key (validated by `isSafeStateKey`); returns false when rejected. */

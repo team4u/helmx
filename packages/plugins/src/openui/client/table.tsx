@@ -253,7 +253,7 @@ function RowDetails({ row, expandNode, detailFields, ctx }: { row: Row; expandNo
 
 export function TableImpl({ node, ctx, resolved }: SpecImplProps): ReactNode {
   const reactId = useId()
-  const tableId = (ctx as SpecRenderContext & { controlId?: string }).controlId ?? reactId
+  const tableId = ctx.controlId ?? reactId
   const locale: 'en' | 'zh-CN' = ctx.locale === 'zh-CN' ? 'zh-CN' : 'en'
   const readOnly = ctx.readOnly === true
   const copyCtx = useMemo<SpecRenderContext>(() => ({ ...ctx, locale }), [ctx, locale])
@@ -674,18 +674,19 @@ export function TableImpl({ node, ctx, resolved }: SpecImplProps): ReactNode {
                               })
                               if (!desc.visible) return null
                               const error = ctx.actionError?.(pendingKey)
+                              const run = () => gateDanger(desc.confirm, identity, () => ctx.runAction(desc.action, rowScope, pendingKey, 'inline'))
                               return (
                                 <span key={k} className="jr-row-action">
                                   <Button
                                     size="xs" disabled={readOnly} pending={ctx.isPending(pendingKey)} icon={ctx.isSucceeded?.(pendingKey) === true ? 'check' : desc.icon}
                                     variant={desc.variant}
-                                    onClick={() => gateDanger(desc.confirm, identity, () => ctx.runAction(desc.action, rowScope, pendingKey, 'inline'))}
+                                    onClick={run}
                                     title={desc.label}
                                   >
                                     {desc.label}
                                   </Button>
                                   {error !== undefined && (
-                                    <InlineActionError message={error} ctx={copyCtx} pending={ctx.isPending(pendingKey)} onRetry={readOnly || desc.confirm ? undefined : ctx.retryActionFor?.(pendingKey)} />
+                                    <InlineActionError message={error} ctx={copyCtx} pending={ctx.isPending(pendingKey)} onRetry={readOnly || desc.confirm ? undefined : run} />
                                   )}
                                 </span>
                               )

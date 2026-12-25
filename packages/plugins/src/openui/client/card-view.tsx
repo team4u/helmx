@@ -60,7 +60,6 @@ function ActiveCard({ program, conversationId, streaming, readOnlyPreview, chrom
   const [status, update] = useState<StatusMap>({})
   const gate = useRef(new SequenceGate()).current
   const pending = useRef(new Set<string>()).current
-  const retries = useRef(new Map<string, () => void>()).current
   const timers = useRef(new Map<string, ReturnType<typeof setTimeout>>()).current
   const active = useRef(false)
   const blocked = useRef(readOnly)
@@ -109,7 +108,6 @@ function ActiveCard({ program, conversationId, streaming, readOnlyPreview, chrom
     if (pending.has(key)) return {ok:false,error:'inflight'}
     pending.add(key)
     clearTimeout(timers.get(key))
-    retries.delete(key)
     update(prev => setStatus(prev,key,{pending:true,succeeded:false,error:undefined}))
     try {
       await executeAction(raw,scope,program,host,getActionManifest,conversationId,locale,gate,() => active.current && !blocked.current)
@@ -125,13 +123,12 @@ function ActiveCard({ program, conversationId, streaming, readOnlyPreview, chrom
       const secret = scope['$secret'] === true
       const message = secret ? jrTr(locale,'Secret submission failed','机密提交失败') : error instanceof Error ? error.message : String(error)
       if (active.current) {
-        if (!secret && feedback) retries.set(key, () => { void dispatch(raw,scope,key) })
         update(prev => setStatus(prev,key,{pending:false,error:message}))
         if (!feedback) notify(message,'error')
       }
       return {ok:false,error:message}
     } finally { pending.delete(key) }
-  },[program,host,getActionManifest,conversationId,locale,notify,gate,pending,retries,timers])
+  },[program,host,getActionManifest,conversationId,locale,notify,gate,pending,timers])
 
   const refresh = frame.root?.props['refresh']
   const refreshing = !!status['refresh']?.pending
@@ -153,8 +150,7 @@ function ActiveCard({ program, conversationId, streaming, readOnlyPreview, chrom
     isPending: key => !!status[key]?.pending,
     isSucceeded: key => !!status[key]?.succeeded,
     actionError: key => status[key]?.error,
-    retryActionFor: key => retries.get(key),
-    clearActionError: key => { retries.delete(key); update(prev => setStatus(prev,key,null)) },
+    clearActionError: key => { update(prev => setStatus(prev,key,null)) },
   }
   if (!frame.root) return <Callout tone="err"><span role="alert">{frame.error}</span></Callout>
   return <div className={chrome === 'embedded' ? 'jr-card-wrap jr-card-wrap--embedded' : 'jr-card-wrap'} inert={streaming || undefined} data-jr-refreshing={refreshing || undefined}>

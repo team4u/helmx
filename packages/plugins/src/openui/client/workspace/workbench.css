@@ -1,4 +1,3 @@
 .openui-workbench { min-width: 0; padding: 6px 10px 12px; }
 .openui-hint { color: var(--fg-muted); font-size: var(--control-font-xs); }
-.openui-detail .openui-hint { padding: 4px 10px; }
 .openui-detail .openui-body { padding: 0 10px 10px; }

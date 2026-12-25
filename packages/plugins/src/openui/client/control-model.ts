@@ -41,4 +41,3 @@ export type CheckboxSubmitMode = 'change' | 'deferred'
 export function resolveCheckboxSubmitMode(raw: unknown): CheckboxSubmitMode {
   return raw === 'change' ? 'change' : 'deferred'
 }
-

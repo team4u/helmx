@@ -1,16 +1,16 @@
 import { evaluate } from '@openuidev/lang-core'
 import { checkSecretDestination } from '../secret.js'
-import type { PluginClientActionPort, usePluginContext } from '@helmx/plugin-client'
+import { parseNavigationTarget, type PluginClientActionPort, type usePluginContext } from '@helmx/plugin-client'
 import type { EvalScope, SpecRenderContext } from './primitive-context.ts'
 import { downloadExport, serializeExport } from './data-export.ts'
 import { eventValues } from './events.ts'
 import { checkValue, write, type SequenceGate } from './card-runtime.ts'
-import { checkAction, isNavigationTarget, singleStep, type ReadyProgram } from '../program.js'
+import { checkAction, singleStep, type ReadyProgram } from '../program.js'
 
 const safeConversationId = (v: unknown): number | null =>
   typeof v === 'number' && Number.isSafeInteger(v) && v > 0 ? v : null
 
-/** Resolve `helmx:send` target (omitted / explicit `'current'` -> defaultConversationId; invalid -> null). */
+/** Resolve `@Send` target (omitted / explicit `'current'` -> defaultConversationId; invalid -> null). */
 export function parseSendTarget(target: unknown, defaultConversationId?: number): number | null {
   if (target === undefined) return safeConversationId(defaultConversationId)
   if (typeof target === 'number') return safeConversationId(target)
@@ -18,7 +18,10 @@ export function parseSendTarget(target: unknown, defaultConversationId?: number)
   const trimmed = target.trim()
   if (!trimmed) return null
   if (trimmed === 'current' || trimmed === 'conversation:current') return safeConversationId(defaultConversationId)
-  if (trimmed.startsWith('conversation:')) return safeConversationId(Number(trimmed.slice(13).trim()))
+  if (trimmed.startsWith('conversation:')) {
+    const parsed = parseNavigationTarget(trimmed)
+    return parsed?.kind === 'conversation' && !parsed.entryId ? parsed.conversationId : null
+  }
   return /^\d+$/.test(trimmed) ? safeConversationId(Number(trimmed)) : null
 }
 
@@ -70,8 +73,9 @@ export async function executeAction(
     }
     case 'Open': {
       const target = p['target']
-      if (typeof target !== 'string' || !isNavigationTarget(target)) throw new Error('Invalid Helmx target')
-      if (target.startsWith('artifact:')) host.openArtifact(target.slice(9))
+      const link = typeof target === 'string' && parseNavigationTarget(target)
+      if (!link || typeof target !== 'string') throw new Error('Invalid Helmx target')
+      if (link.kind === 'artifact') host.openArtifact(link.artifactId)
       else if (p['split']) host.openSplitScreen(target)
       else host.openScreen(target)
       return

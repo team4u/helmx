@@ -25,16 +25,17 @@ const event = defineFunction({
 const command = z.strictObject({ actionId, input: z.unknown().optional(), resultKey: key.optional() })
 export const actions = [
   defineAction({ name: 'Call', params: command, description: 'Call a qualified Helmx action on user request. Optional resultKey writes a declared $variable.' }),
-  defineAction({ name: 'Refresh', params: command.required({ resultKey: true }), description: 'User-requested read-only snapshot update. Use as the last argument of Card.' }),
+  defineAction({ name: 'Refresh', params: command.extend({ resultKey: key }), description: 'User-requested read-only snapshot update. Use as the last argument of Card.' }),
   defineAction({ name: 'Open', params: z.strictObject({ target: z.unknown(), split: flag }), description: 'Open a Helmx navigation target.' }),
   defineAction({ name: 'Send', params: z.strictObject({ text: z.unknown(), target: z.unknown().optional(), whenBusy: z.enum(['steer','followUp','reject']).optional() }), description: 'Send a message, defaulting to this conversation.' }),
   defineAction({ name: 'Export', params: z.strictObject({ data: z.unknown(), format: z.enum(EXPORT_FORMATS), filename: text, columns: z.array(z.union([label, exportField])).optional(), title: text }), description: 'Download local data.' }),
 ]
 
-const action = () => z.union([actionExpression(), z.strictObject({ steps: z.array(z.unknown()).length(1) })])
+const action = z.union([actionExpression(), z.strictObject({ steps: z.array(z.unknown()).length(1) })])
+tagSchemaId(action, 'SingleAction')
 const variant = z.enum(['primary', 'secondary', 'ghost', 'danger', 'inline']).optional()
 const buttonOptions = z.strictObject({ variant, icon: text, confirm: text, disabled: flag, pendingText: text })
-const rowAction = z.strictObject({ label, action: action(), icon: text, variant, confirm: text, visible: flag })
+const rowAction = z.strictObject({ label, action, icon: text, variant, confirm: text, visible: flag })
 const colTone = z.enum(['neutral', 'accent', 'ok', 'warn', 'err'])
 const column = exportField.extend({
   align: z.enum(['left','center','right']).optional(), width: z.union([z.string(),z.number()]).optional(),
@@ -49,7 +50,7 @@ const tableOptions = z.strictObject({
   selectedKeys: z.array(z.union([z.string(),z.number()])).optional(),
   filters: z.array(z.strictObject({ key: label, op: z.enum(['eq','ne','gt','gte','lt','lte','in']).optional(), value: z.unknown() })).optional(),
   filter: z.strictObject({ field: label, value: z.unknown(), allValue: scalar.optional() }).optional(),
-  onSelectionChange: action().optional(), onFilterChange: action().optional(),
+  onSelectionChange: action.optional(), onFilterChange: action.optional(),
   rowActions: z.array(rowAction).max(limits.maxBatchActions).optional(), rowActionsExpanded: flag,
   batchActions: z.array(rowAction).max(limits.maxBatchActions).optional(),
   pagination: z.union([z.boolean(), z.strictObject({ pageSize: z.int().positive().max(limits.maxPageSize).optional(), pageSizeOptions: z.array(z.int().positive()).optional(), showTotal: flag })]).optional(),
@@ -57,17 +58,16 @@ const tableOptions = z.strictObject({
   expandable: z.union([z.boolean(), z.strictObject({ fields: z.array(field).max(limits.maxExpandFields) }), z.strictObject({ children: z.array(z.unknown()) })]).optional(),
   exportable: z.union([z.boolean(),z.array(z.enum(EXPORT_FORMATS))]).optional(), maxHeight: z.number().positive().optional(),
 })
-tagSchemaId(tableOptions, 'TableOptions')
 const tableRows = z.array(record.refine(row => Object.values(row).every(value =>
   typeof value !== 'string' || value.length <= limits.maxCellChars), `Table cell exceeds ${limits.maxCellChars} characters`))
 const data = z.array(record)
-const chart = { title: text, format, onSelect: action().optional() }
+const chart = { title: text, format, onSelect: action.optional() }
 const axes = { ...chart, yMax: z.number().optional(), height: z.int().min(120).max(320).optional() }
 const series = z.array(z.strictObject({ field: label, label: text, tone })).max(limits.maxChartSeries).optional()
 const valueStyle = { format, decimals, prefix: text, suffix: text }
 const controls = z.strictObject({ disabled: flag, confirm: text })
 const options = z.array(z.strictObject({ label, value: z.string() })).min(1).max(limits.maxListItems)
-const optionalAction = action().optional()
+const optionalAction = action.optional()
 const inputOptions = controls.extend({
   placeholder: text, inputType: z.enum(['text', 'number']).optional(), readOnly: flag, secret: flag,
   min: z.number().optional(), max: z.number().optional(), step: z.number().positive().optional(), unit: text, integer: flag,
@@ -81,12 +81,12 @@ const schemas = {
   Steps: z.strictObject({ items: z.array(z.strictObject({ title: label, detail: text, status: z.enum(['pending','running','done','failed']).optional() })).max(limits.maxListItems) }).describe('Ordered progress.'),
   BarList: z.strictObject({ items: z.array(z.strictObject({ label, value: z.number(), max: z.number().positive().optional() })).max(limits.maxListItems) }).describe('Proportional bars.'),
   Callout: z.strictObject({ text: z.string(), tone: z.enum(['info','ok','warn','err']).optional(), title: text, children: z.array(z.unknown()).optional() }).describe('Notice.'),
-  Button: z.strictObject({ label, action: action(), config: buttonOptions.optional() }).describe('One explicit action. A danger button always asks for confirmation.'),
+  Button: z.strictObject({ label, action, config: buttonOptions.optional() }).describe('One explicit action. A danger button always asks for confirmation.'),
   TextInput: z.strictObject({ label, value: z.union([z.string(), z.number(), z.null()]).optional(), action: optionalAction, config: inputOptions.optional() }).describe('Bind $variable, or use null with secret:true and @Call for passwords.'),
   Select: z.strictObject({ label, options, value: z.string(), action: optionalAction, config: controls.extend({placeholder:text}).optional() }).describe('One option.'),
   Switch: z.strictObject({ label, value: z.boolean(), action: optionalAction, config: controls.optional() }).describe('Boolean setting.'),
   CheckboxGroup: z.strictObject({ label, options, value: z.array(z.string()), action: optionalAction, config: controls.extend({ submitOn: z.enum(['submit','change']).optional() }).optional() }).describe('Multiple values.'),
-  SchemaForm: z.strictObject({ schema: record, action: action(), config: z.strictObject({ title:text, description:text, initialValues:record.optional(), submitLabel:text, browseNodeId:text, bind:key.optional() }).optional() }).describe('JSON Schema form. Submit via @Event("form").'),
+  SchemaForm: z.strictObject({ schema: record, action, config: z.strictObject({ title:text, description:text, initialValues:record.optional(), submitLabel:text, browseNodeId:text, bind:key.optional() }).optional() }).describe('JSON Schema form. Submit via @Event("form").'),
   Table: z.strictObject({ rows: tableRows, columns: z.array(column).max(limits.maxTableColumns).optional(), config: tableOptions.optional() }).describe('Data table with search, filters, sort, selection, paging, export and actions.'),
   LineChart: z.strictObject({ data, x:label, series, config: z.strictObject({ ...axes, yMin:z.number().optional(), showDots:flag, showArea:flag }).optional() }).describe('Trends.'),
   BarChart: z.strictObject({ data, x:label, series, config: z.strictObject({ ...axes, layout:z.enum(['auto','vertical','horizontal']).optional(), stacked:flag }).optional() }).describe('Compare values.'),

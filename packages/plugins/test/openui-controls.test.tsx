@@ -324,3 +324,19 @@ test('only the receiving schema can authorize a single top-level secret field', 
   await dom.actClick(buttonByText(h.container,'Submit'))
   assert.equal(h.calls.length, 0)
 })
+
+
+test('the action schema is checked again immediately before sending a secret', async t => {
+  let enabled = true
+  const h = await mount(t, 'root = Card([TextInput("Token", null, @Call("test:settings:save", {token:@Event("value")}), {secret:true})])', {
+    host: { getActionManifest: () => enabled ? {
+      id: 'save', pluginId: 'test:settings', description: 'Receive a token', outputSchema: {},
+      inputSchema: {type:'object',properties:{token:{type:'string','x-helmx':{secret:true}}}},
+    } : undefined },
+  })
+  await dom.actType(h.container.querySelector('input'), 'example')
+  enabled = false
+  await dom.actClick(buttonByText(h.container, 'Submit'))
+  assert.equal(h.calls.length, 0)
+  assert.doesNotMatch(h.container.textContent, /example/)
+})

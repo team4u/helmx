@@ -22,6 +22,7 @@ interface CardShellProps {
   pinned?: boolean
   onTogglePin?: (params: CardParams) => void
   workbench?: {
+    customTitle?: string
     revision: number
     initialState: CardParams
     onBack: () => void
@@ -124,9 +125,9 @@ export function CardShell({ cardId, code, title, conversationId, embedded, valid
   return (
     <div className="openui-shell" data-embedded={embedded || undefined} data-card-id={cardId} aria-label={title} role="group" {...contextMenu.triggerProps}>
       {workbench ? (
-        <PaneToolbar density="compact" surface="transparent" border="bottom"
+        <PaneToolbar density="compact" surface="transparent" border="none" label={title}
           start={<IconButton size="sm" icon="arrow-left" label={shellTr(locale, 'pinnedClose')} onClick={workbench.onBack} />}
-          meta={<span className="helmx-pane-toolbar-title">{title}</span>} actions={!fullscreen && menu} />
+          meta={workbench.customTitle && <span className="helmx-pane-toolbar-title">{workbench.customTitle}</span>} actions={!fullscreen && menu} />
       ) : (
         <div className="openui-aside">
           {!fullscreen && menu}
@@ -135,7 +136,6 @@ export function CardShell({ cardId, code, title, conversationId, embedded, valid
         </div>
       )}
       <PointDropdownMenu {...contextMenu.menuProps} aria-label={label}>{items}</PointDropdownMenu>
-      {workbench && <div className="openui-hint">{shellTr(locale, 'pinnedReadOnlyHint')}</div>}
       <div ref={inline} id={bodyId} className="openui-body" data-folded={folded || undefined}
         style={folded ? { maxHeight: FOLD_HEIGHT } : undefined} onFocusCapture={folded ? (event) => {
           if (event.target.getBoundingClientRect().bottom > event.currentTarget.getBoundingClientRect().bottom - 40) setExpanded(true)

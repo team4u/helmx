@@ -55,7 +55,7 @@ export interface ActionDescriptorOptions {
 }
 
 /**
- * Single parser for action descriptors across `Button`, `ActionBar.actions`, `Table.rowActions`,
+ * Single parser for action descriptors across `Button`, `Table.rowActions`,
  * and `Table.batchActions`. Resolves `label`, `icon`, `variant`, `visible`, and danger `confirm`
  * (descriptor-level `confirm` winning over directive-level `action.confirm`).
  */
@@ -87,4 +87,3 @@ export function resolveActionDescriptor(
     raw: raw as Record<string, unknown>,
   }
 }
-

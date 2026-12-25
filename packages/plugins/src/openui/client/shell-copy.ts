@@ -39,7 +39,6 @@ const SHELL_COPY = {
   pinnedSaveParams: { en: 'Save parameters', 'zh-CN': '保存参数' },
   pinnedNoEdits: { en: 'Change a value on the card first, then return here to save it.', 'zh-CN': '先在卡片里修改参数，再回到这里保存。' },
   pinnedParamsHint: { en: 'Saving reloads the card with these values. Credentials cannot be saved.', 'zh-CN': '保存后将按这些参数重新加载卡片。请勿填写凭据。' },
-  pinnedReadOnlyHint: { en: 'Actions run only when you click.', 'zh-CN': '仅在点击后执行操作。' },
   pinnedConversationScope: { en: 'Only in this conversation', 'zh-CN': '仅限本会话' },
 } satisfies Record<string, LocalizedText>
 

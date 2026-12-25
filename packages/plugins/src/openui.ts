@@ -46,10 +46,10 @@ export function createOpenUiPlugin(): PluginDefinition {
             references: ['examples.md'],
           })
           const spec = library.toSpec()
-          const signatures = [spec.components, spec.actions, spec.functions].flatMap(group =>
-            Object.values(group ?? {}).map(item => `${item.signature} — ${item.description}`))
+          const signatures = [spec.components, spec.actions, spec.functions].flatMap((group, index) =>
+            Object.values(group ?? {}).map(item => `- \`${index ? '@' : ''}${item.signature}\` — ${item.description}`))
           await ctx.host.skills.ensureSkill({ ...asset, references: { ...asset.references,
-            'components.md': ['# OpenUI signatures', ...signatures.map(signature => `- \`${signature}\``)].join('\n'),
+            'components.md': ['# OpenUI signatures', 'SingleAction means one @Set, @Reset, or registered @action. Use null to skip an optional slot.', ...signatures].join('\n'),
           } })
         },
         async stop() {},

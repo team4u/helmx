@@ -141,7 +141,7 @@ export interface SelectDispatcher {
 export function useChartSelection(node: ControlNode, ctx: SpecRenderContext): SelectDispatcher {
   const action = node.props['onSelect']
   const reactId = useId()
-  const baseKey = (ctx as SpecRenderContext & { controlId?: string }).controlId ?? reactId
+  const baseKey = ctx.controlId ?? reactId
   const readOnly = ctx.readOnly === true
   const onSelect = useCallback((sel: ChartSelection) => {
     if (action === undefined || readOnly) return

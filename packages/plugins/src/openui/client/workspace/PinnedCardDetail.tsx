@@ -13,7 +13,7 @@ export function PinnedCardDetail({ entry, onBack, onSaveParams }: {
 }): ReactNode {
   const [revision, setRevision] = useState(0)
   const [editing, setEditing] = useState<CardParams>()
-  const { ok, bindKeys } = useMemo(() => inspectProgram(entry.code), [entry.code])
+  const { ok, bindKeys, title } = useMemo(() => inspectProgram(entry.code), [entry.code])
   const initialState = useMemo(() => pickPinnableParams(entry.params, bindKeys), [entry.params, bindKeys])
   const save = (params: CardParams): boolean => {
     if (!onSaveParams(params)) return false
@@ -26,7 +26,7 @@ export function PinnedCardDetail({ entry, onBack, onSaveParams }: {
       <ViewBoundary label={entry.title}>
         <CardShell cardId={entry.id} title={entry.title} valid={ok} bindKeys={bindKeys}
           code={entry.code} conversationId={entry.conversationId} embedded
-          workbench={{ revision, initialState, onBack, onEditParams: setEditing }} />
+          workbench={{ customTitle: entry.title === title ? undefined : entry.title, revision, initialState, onBack, onEditParams: setEditing }} />
       </ViewBoundary>
       {editing && <ParamsEditorDialog initialParams={editing} onClose={() => setEditing(undefined)} onSave={save} />}
     </div>
