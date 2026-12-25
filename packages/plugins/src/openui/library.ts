@@ -303,11 +303,11 @@ const schemas = {
           label: text,
           showValue: flag,
           striped: flag,
-          segments: z.array(z.strictObject({ value: z.number(), tone, label: text })).optional(),
+          segments: z.array(z.strictObject({ value: z.number().nonnegative(), tone, label: text })).max(limits.maxListItems).optional(),
         })
         .optional(),
     })
-    .describe('Progress bar.'),
+    .describe('Progress bar. Use a 0–1 fraction or provide max. Segments must be nonnegative and sum to value.'),
   Trend: z
     .strictObject({
       value: z.number(),

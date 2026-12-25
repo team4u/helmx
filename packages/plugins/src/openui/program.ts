@@ -107,6 +107,11 @@ export function checkTree(root: ElementNode, store: Pick<Store, 'get'>, declarat
         throw new Error(`${name}.${error.path.join('.')}: ${error.message}`)
       }
     }
+    if (name === 'Progress' && Array.isArray(config.segments) && config.segments.length) {
+      const total = config.segments.reduce((n: number, segment: { value: number }) => n + segment.value, 0)
+      if (!Number.isFinite(total) || Math.abs(total - Number(props.value)) > 1e-9 * Math.max(1, total))
+        throw new Error('Progress.value must equal the sum of its segments. Derive both from the same data.')
+    }
     if (!title) {
       const heading = props['title'] ?? (name === 'Text' ? (props['text'] ?? props['value']) : undefined)
       if (typeof heading === 'string') title = heading.slice(0, 80)

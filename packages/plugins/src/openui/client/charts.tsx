@@ -644,16 +644,19 @@ export function ProgressImpl({ ctx, resolved }: SpecImplProps): ReactNode {
         return { value: segVal, color: seriesColorVariable(segTone, i), label: segLabel }
       })
     : [{ value, color: toneVariable(tone), label }]
-  const sum = segments.reduce((a, s) => a + s.value, 0)
+  const sum = segments.reduce((a, s) => a + Math.max(0, s.value), 0)
+  const negativeCount = segments.filter(s => s.value < 0).length
+  // When a bar exceeds its maximum the rendered segments and accessible table share one scale.
+  const share = (n: number) => Math.max(0, n) / Math.max(safeMax, sum)
   const ratio = sum / safeMax
-  const clamped = ratio > 1 || ratio < 0
+  const clamped = ratio > 1 || negativeCount > 0
   const ratioClamped = Math.min(1, Math.max(0, ratio))
   const clampedSum = Math.min(safeMax, Math.max(0, sum))
   const valueText = hasExplicitMax
     ? `${fmtNum(clampedSum)} / ${fmtNum(safeMax)}${clamped ? ` (${chartText(locale, 'clamped', { max: fmtNum(safeMax) })})` : ''}`
     : `${formatChartValue(ratioClamped, 'percent', { locale })}${clamped ? ` (${chartText(locale, 'clamped', { max: '100%' })})` : ''}`
   const ariaLabel = `${label || chartAriaLabel('progress', undefined, `${(ratioClamped * 100).toFixed(1)}%`, locale)}: ${valueText}`
-  const diagnostics = ratio < 0 ? [chartText(locale, 'negativeIgnored', { count: segments.filter((s) => s.value < 0).length })] : []
+  const diagnostics = negativeCount ? [chartText(locale, 'negativeIgnored', { count: negativeCount })] : []
 
   return (
     <ChartFrame ariaLabel={ariaLabel} className="jr-chart--progress">
@@ -666,12 +669,12 @@ export function ProgressImpl({ ctx, resolved }: SpecImplProps): ReactNode {
       <div className="jr-chart-progress" role="progressbar" aria-valuemin={0} aria-valuemax={safeMax} aria-valuenow={clampedSum} aria-valuetext={valueText} aria-label={label}>
         {segments.map((s, i) => (
           <div key={i} className={striped ? 'jr-chart-progress-fill jr-chart-progress-fill--striped' : 'jr-chart-progress-fill'}
-            style={{ width: `${Math.min(1, Math.max(0, s.value / safeMax)) * 100}%`, background: s.color }} title={s.label || undefined} />
+            style={{ width: `${share(s.value) * 100}%`, background: s.color }} title={s.label || undefined} />
         ))}
       </div>
       {segments.length > 1 && <ChartLegend items={segments.map((s, i) => ({ key: String(i), label: s.label, color: s.color, value: fmtNum(s.value) }))} locale={locale} />}
       <ChartDiagnostics locale={locale} messages={diagnostics} />
-      <ChartDataTable caption={chartText(locale, 'dataTable')} headers={['segment', 'value', '%']} rows={segments.map((s) => [s.label, fmtNum(s.value), `${(Math.min(1, Math.max(0, s.value / safeMax)) * 100).toFixed(1)}%`])} />
+      <ChartDataTable caption={chartText(locale, 'dataTable')} headers={['segment', 'value', '%']} rows={segments.map((s) => [s.label, fmtNum(s.value), `${(share(s.value) * 100).toFixed(1)}%`])} />
     </ChartFrame>
   )
 }
