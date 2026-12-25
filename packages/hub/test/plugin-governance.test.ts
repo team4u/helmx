@@ -351,10 +351,12 @@ test('createHelmx 全部 24 个内置插件的只读契约投影完整暴露 pre
     assert.deepEqual([uiSpec('builtin:port-forward', 'screen')?.id, uiSpec('builtin:port-forward', 'sidebar.item')?.id, uiSpec('builtin:port-forward', 'settings.panel'), uiSpec('builtin:port-forward', 'plugin.slot')?.target], ['main', 'port-forward-manager', undefined, 'builtin:node/detail-section'])
 
     const changes = get('builtin:changes')
-    assert.deepEqual([uiSpec('builtin:changes', 'sidebar.item'), uiSpec('builtin:changes', 'screen')?.id, uiSpec('builtin:changes', 'workbench.panel')?.id, changes.ui.filter((u) => u.surface === 'plugin.slot').length], [undefined, 'inspector', 'changes', 4])
+    assert.deepEqual([uiSpec('builtin:changes', 'sidebar.item'), uiSpec('builtin:changes', 'screen')?.id, uiSpec('builtin:changes', 'workbench.panel')?.id, changes.ui.filter((u) => u.surface === 'plugin.slot').length], [undefined, 'inspector', 'changes', 5])
     assert.deepEqual([act('builtin:changes', 'inspect_workspace')?.idempotent, act('builtin:changes', 'inspect_workspace_file')?.idempotent], [true, true])
 
     const work = get('builtin:collaboration')
+    assert.equal(uiSpec(changes.id, 'plugin.slot', 'report-changes')?.target, `${work.id}/result-changes`)
+    assert.equal(uiSpec(work.id, 'plugin.slot', 'results')?.target, `${work.id}/results`)
     assert.deepEqual(docFlags(work.id, 'tracking'), [true, true])
     assert.deepEqual(docFlags(work.id, 'revision'), [false, true])
     assert.ok(work.actions.every(a => a.visibility === 'public'))
