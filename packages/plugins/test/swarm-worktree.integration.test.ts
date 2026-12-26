@@ -112,12 +112,11 @@ describe('builtin:swarm worktree isolation, handoff & close_group recovery', { c
       }
       const sessionState = kernel.plugins.getPublicSessionDoc(SWARM_PLUGIN_ID, 'board-state', coord.id).value as Record<string, unknown> & {
         group: { id: string; headSeq: number }
-        frontline?: { from: string; kind: string }
         members: Array<{ name: string; latestActivity?: { kind: string }; worktree?: { worktreeId: string } }>
       }
       assert.equal(sessionState.group.id, groupId)
       assert.equal('posts' in sessionState, false, 'live board-state sessionDoc must not embed the append-only posts array')
-      assert.ok(sessionState.frontline !== undefined && sessionState.group.headSeq >= 2)
+      assert.ok(sessionState.group.headSeq >= 2)
       const authorMember = sessionState.members.find((m) => m.name === 'author')
       assert.equal(authorMember?.worktree?.worktreeId, author.worktreeId)
       assert.equal(authorMember?.latestActivity?.kind, 'handoff')

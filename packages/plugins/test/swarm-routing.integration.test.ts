@@ -669,7 +669,7 @@ describe('builtin:swarm board routing, settlement & self-healing', { concurrent:
     const statusAfterFail = await env.boardStatus(groupId)
     const gammaAfterFail = statusAfterFail.members.find((m) => m.name === 'gamma')!
     assert.ok(gammaAfterFail.pendingWakeupSeq <= gammaAfterFail.readCursorSeq)
-    const gammaBlocker = statusAfterFail.posts.find((p) => p.from === 'system' && p.kind === 'blocker' && p.body.includes('@gamma'))!
+    const gammaBlocker = (await env.invoke<{ posts: BoardPost[] }>('board_read', { groupId, kind: 'blocker' })).posts.find((p) => p.from === 'system' && p.kind === 'blocker' && p.body.includes('@gamma'))!
     assert.ok(gammaBlocker !== undefined)
     assert.deepEqual(gammaBlocker.refs, [failingBrief.post.seq])
     assert.match(gammaBlocker.body, /1 pending wakeup post paused/)
@@ -695,7 +695,7 @@ describe('builtin:swarm board routing, settlement & self-healing', { concurrent:
 
     const statusAfterReconcile = await env.boardStatus(groupId)
     assert.equal(statusAfterReconcile.members.find((m) => m.name === 'delta')!.lifecycle, 'archived')
-    assert.ok(statusAfterReconcile.posts.some((p) => p.from === 'system' && p.kind === 'blocker' && p.body.includes('@delta')))
+    assert.ok((await env.invoke<{ posts: BoardPost[] }>('board_read', { groupId, kind: 'blocker' })).posts.some((p) => p.from === 'system' && p.kind === 'blocker' && p.body.includes('@delta')))
     await cleanupWorktreeLikeUser(kernel, { worktreeId: wtWorker.worktreeId, force: true })
   })
 

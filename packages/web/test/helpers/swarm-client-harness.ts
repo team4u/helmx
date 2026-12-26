@@ -34,7 +34,7 @@ export const workerConv = (id = 51, title = 'author', tags = ['swarm-worker']): 
 export const DEFAULT_SWARM_CONVERSATIONS: ConversationSummary[] = [
   convSummary(50, '主控协同任务', { tags: ['swarm-coordinator'] }),
   convSummary(51, 'author 工作区', { tags: ['swarm-worker'], status: 'working', doing: 'writing auth module' }),
-  convSummary(52, 'verifier 审阅', { tags: ['swarm-worker'] }),
+  convSummary(52, 'verifier 审阅', { tags: ['swarm-worker'], model: 'anthropic/claude-sonnet-4-5' }),
 ]
 
 // DOM scenarios use relative age and wider post intervals than the fixed-clock model cases.
@@ -61,12 +61,6 @@ function digestPostBody(body: string, maxChars = 90): string {
 function toBoardStateDoc(board: Record<string, unknown>): Record<string, unknown> {
   const { posts: rawPosts, ...rest } = board
   const posts = Array.isArray(rawPosts) ? (rawPosts as Array<Record<string, unknown>>) : []
-  const latest = posts.length > 0 ? posts[posts.length - 1] : undefined
-  const frontline = rest['frontline'] ?? (latest ? {
-    seq: latest['seq'], from: latest['from'],
-    to: (Array.isArray(latest['resolvedTargets']) && latest['resolvedTargets'][0]) || (Array.isArray(latest['to']) && latest['to'][0]) || '',
-    kind: latest['kind'], digest: digestPostBody(String(latest['body'] ?? ''), 90),
-  } : undefined)
   const members = Array.isArray(rest['members'])
     ? (rest['members'] as Array<Record<string, unknown>>).map((m) => {
       const name = String(m['name'] ?? '')
@@ -95,7 +89,12 @@ function toBoardStateDoc(board: Record<string, unknown>): Record<string, unknown
       }
     })
     : rest['members']
-  return { ...rest, members, ...(frontline !== undefined ? { frontline } : {}) }
+  return { ...rest, members }
+}
+export function boardStatusFixture({ posts: _posts, ...status }: Record<string, unknown>) { return status }
+export function boardReadFixture(board: Record<string, unknown>) {
+  const { id, headSeq } = board['group'] as { id: string; headSeq: number }
+  return { groupId: id, headSeq, posts: board['posts'] }
 }
 export const makeClosedBoard = (groupOverrides: Record<string, unknown>, o: Record<string, unknown> = {}): Record<string, unknown> =>
   boardViewFixture({

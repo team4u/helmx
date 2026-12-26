@@ -31,8 +31,8 @@ const errText = formatErrorMessage
 
 export interface SwarmBoardFallbackState { view: BoardViewDoc | undefined; loading: boolean; error: string | undefined; reload: () => void }
 export interface SwarmConversationGroupsFallbackState { groups: SwarmGroupOption[]; loading: boolean; error: string | undefined; loadOlder?: () => void; showLatest?: () => void }
-export interface SwarmBoardReadState { posts: readonly BoardPost[]; loading: boolean; loadingEarlier: boolean; hasEarlier: boolean; error: string | undefined; retry: () => void; loadEarlier: () => void; showLatest?: () => void }
-export interface SwarmBoardPeekState { posts: BoardPost[]; loading: boolean; error: string | undefined; retry: () => void }
+export interface SwarmBoardReadState { posts: readonly BoardPost[]; loading: boolean; loadingEarlier: boolean; hasEarlier: boolean; error: string | undefined; retry: () => void; loadEarlier: () => void; restorePage: () => void; showLatest?: () => void }
+export interface SwarmBoardPeekState { post: BoardPost | undefined; loading: boolean; error: string | undefined; retry: () => void }
 
 // Reads have different retention rules, but each effect owns exactly one publication.
 function useBoardQuery<T>(action: string, input: object | undefined, conversationId: number | undefined,
@@ -109,23 +109,24 @@ type BoardPage = NonNullable<ReturnType<typeof parseBoardReadPage>>
 
 export function useSwarmBoardPosts(
   groupId: string | undefined,
-  options: { conversationId?: number; headSeq?: number; live?: boolean; historyExpanded?: boolean; seedPosts?: readonly BoardPost[] } = {},
+  options: { conversationId?: number; headSeq?: number; historyExpanded?: boolean } = {},
 ): SwarmBoardReadState {
   const ctx = usePluginContext(), locale = usePluginLocale()
-  const { conversationId, live, historyExpanded, seedPosts, headSeq = 0 } = options
+  const { conversationId, historyExpanded, headSeq = 0 } = options
   const [tail, setTail] = useState<BoardPage>(), [older, setOlder] = useState<BoardPage>()
   const [loading, setLoading] = useState(false), [loadingEarlier, setLoadingEarlier] = useState(false)
   const [error, setError] = useState<string>(), [nonce, setNonce] = useState(0)
-  const session = useRef<{ active: boolean; reading: boolean; earlier: boolean; cursor?: number }>({ active: false, reading: false, earlier: false })
+  const [earlierError, setEarlierError] = useState<string>()
+  const session = useRef<{ active: boolean; reading: boolean; earlier?: Promise<BoardPage>; cursor?: number }>({ active: false, reading: false })
   const latest = useRef({ headSeq, historyExpanded })
   latest.current = { headSeq, historyExpanded }
 
   useEffect(() => {
-    const current = { active: true, reading: false, earlier: false }
+    const current = { active: true, reading: false }
     session.current = current
-    setTail(undefined); setOlder(undefined); setLoading(false); setLoadingEarlier(false); setError(undefined)
+    setTail(undefined); setOlder(undefined); setLoading(false); setLoadingEarlier(false); setError(undefined); setEarlierError(undefined)
     return () => { current.active = false }
-  }, [groupId, conversationId, live, ctx])
+  }, [groupId, conversationId, ctx])
 
   const readPage = useCallback(async (params: { limit: number; sinceSeq?: number; beforeSeq?: number }) => {
     const raw = await ctx.callAction('board_read', { groupId, ...params }, { conversationId })
@@ -136,8 +137,8 @@ export function useSwarmBoardPosts(
 
   useEffect(() => {
     const current = session.current
-    if (!groupId || !headSeq || current.reading || (!live && !historyExpanded)) return
-    if (current.cursor !== undefined && (!live || current.cursor >= headSeq)) return
+    if (!groupId || !headSeq || current.reading) return
+    if (current.cursor !== undefined && current.cursor >= headSeq) return
     current.reading = true
     if (current.cursor === undefined) setLoading(true)
     setError(undefined)
@@ -152,32 +153,43 @@ export function useSwarmBoardPosts(
         if (next === undefined || (cursor !== undefined && next <= cursor)) return
         current.cursor = next
         setTail((prev) => ({ ...page, posts: mergeBoardTail(prev?.groupId === groupId ? prev.posts : [], page.posts) }))
-      } while (live && current.cursor < latest.current.headSeq)
+      } while (current.cursor < latest.current.headSeq)
     })().catch((err: unknown) => { if (current.active) setError(errText(err)) }).finally(() => {
       current.reading = false
       if (current.active) setLoading(false)
     })
-  }, [groupId, headSeq, live, historyExpanded, nonce, readPage])
+  }, [groupId, headSeq, historyExpanded, nonce, readPage])
 
   const olderPage = historyExpanded && older?.groupId === groupId ? older : undefined
   const tailPage = tail?.groupId === groupId ? tail : undefined
-  const posts = olderPage?.posts ?? tailPage?.posts ?? seedPosts ?? EMPTY_BOARD_POSTS
+  const posts = olderPage?.posts ?? tailPage?.posts ?? EMPTY_BOARD_POSTS
   // Backward pages carry their own cursor. The live tail may have evicted older rows.
   const beforeSeq = olderPage ? olderPage.nextBeforeSeq : posts[0]?.seq
   const loadEarlier = useCallback(() => {
     const current = session.current
     if (!groupId || current.earlier || beforeSeq === undefined || beforeSeq <= 1) return
-    current.earlier = true; setLoadingEarlier(true); setError(undefined)
-    void readPage({ beforeSeq, limit: BOARD_WINDOW_POSTS })
-      .then((page) => { if (current.active) setOlder(page) })
-      .catch((err: unknown) => { if (current.active) setError(errText(err)) })
-      .finally(() => { current.earlier = false; if (current.active) setLoadingEarlier(false) })
+    const request = readPage({ beforeSeq, limit: BOARD_WINDOW_POSTS })
+    current.earlier = request
+    setLoadingEarlier(true); setEarlierError(undefined)
+    void request.then((page) => {
+      if (current.active && current.earlier === request) setOlder(page)
+    }).catch((err: unknown) => {
+      if (current.active && current.earlier === request) setEarlierError(errText(err))
+    }).finally(() => {
+      if (current.active && current.earlier === request) { current.earlier = undefined; setLoadingEarlier(false) }
+    })
   }, [groupId, beforeSeq, readPage])
 
-  useEffect(() => { if (!historyExpanded) setOlder(undefined) }, [historyExpanded])
-  const retry = useCallback(() => setNonce((n) => n + 1), [])
-  return { posts, loading, loadingEarlier, hasEarlier: historyExpanded === true && (beforeSeq ?? 0) > 1,
-    error, retry, loadEarlier, ...(olderPage ? { showLatest: () => setOlder(undefined) } : {}) }
+  const showPage = useCallback((page?: BoardPage) => {
+    session.current.earlier = undefined
+    setLoadingEarlier(false); setEarlierError(undefined); setOlder(page)
+  }, [])
+  useEffect(() => { if (!historyExpanded) showPage() }, [historyExpanded, showPage])
+  return {
+    posts, loading, loadingEarlier, hasEarlier: historyExpanded === true && (beforeSeq ?? 0) > 1,
+    error: earlierError ?? error, retry: earlierError ? loadEarlier : () => setNonce(n => n + 1), loadEarlier,
+    restorePage: () => showPage(olderPage), ...(olderPage ? { showLatest: () => showPage() } : {}),
+  }
 }
 
 export function useSwarmBoardPeekPost(
@@ -188,8 +200,8 @@ export function useSwarmBoardPeekPost(
   const { data, loading, error, retry } = useBoardQuery('board_read', input, options.conversationId, raw => {
     const page = parseBoardReadPage(raw)
     if (!page || page.groupId !== groupId) return undefined
-    return { groupId, targetSeq, posts: page.posts.filter(p => p.seq === targetSeq) }
+    return { groupId, targetSeq, post: page.posts.find(p => p.seq === targetSeq) }
   })
-  const posts = data && data.groupId === groupId && data.targetSeq === targetSeq ? data.posts : EMPTY_BOARD_POSTS
-  return { posts, loading, error, retry }
+  const post = data && data.groupId === groupId && data.targetSeq === targetSeq ? data.post : undefined
+  return { post, loading, error, retry }
 }

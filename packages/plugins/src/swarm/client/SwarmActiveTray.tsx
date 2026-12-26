@@ -8,7 +8,7 @@ import { ConversationActivityLine, useConversations, usePluginContext, usePlugin
 import { SWARM_WORKBENCH_PANEL_ID, type SwarmIndexDoc } from './models.ts'
 import { buildSwarmTraySummary, type SwarmTrayItem } from './model-tray.ts'
 import { resolveGroupTimingView, resolveTrayMemberTimingView } from './model-timing.ts'
-import { parseBoardState, resolveConversationBoardLink, type BoardStateDoc } from './board-model.ts'
+import { parseBoardView, resolveConversationBoardLink, type BoardStateDoc } from './board-model.ts'
 import { useElapsedNowMs } from './hooks.ts'
 import * as C from './copy.ts'
 
@@ -29,7 +29,7 @@ function SwarmCoordinatorTray({ conversationId, groupId }: { conversationId: num
   const ctx = usePluginContext(), locale = usePluginLocale(), conversations = useConversations(), [expanded, setExpanded] = useState(false)
   const rawBoard = usePluginSessionDoc<BoardStateDoc | null>('board-state', { conversationId })
   const board = useMemo(() => {
-    const parsed = rawBoard !== undefined ? parseBoardState(rawBoard) : undefined
+    const parsed = rawBoard !== undefined ? parseBoardView(rawBoard) : undefined
     return parsed && parsed.group.id === groupId && parsed.group.coordinatorConversationId === conversationId && parsed.group.status === 'active' ? parsed : undefined
   }, [rawBoard, conversationId, groupId])
   const summary = useMemo(() => (board ? buildSwarmTraySummary(board, conversations) : undefined), [board, conversations])

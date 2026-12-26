@@ -145,13 +145,13 @@ test('Phase 2 E2E: real Hub /api/mcp + hxr~ scoped token + Swarm external ACP me
   const status = (await swarm('board_status')) as {
     group: { id: string }
     members: Array<{ name: string; conversationId?: number; driver?: string; agentType?: string; executionId?: string; worktreeId?: string }>
-    posts: Array<{ from: string; kind: string; body: string }>
   }
   const coder = status.members.find((m) => m.name === 'acp-coder')!
   assert.equal(typeof coder.conversationId, 'number')
   assert.deepEqual([coder.driver, coder.agentType, coder.executionId], [undefined, undefined, undefined])
   assert.ok(coder.worktreeId !== undefined)
-  assert.ok(status.posts.some((p) => p.from === 'acp-coder' && p.kind === 'done' && p.body.includes('ACP MCP turn 1 complete')))
+  const read = await swarm('board_read', { groupId: status.group.id }) as { posts: Array<{ from: string; kind: string; body: string }> }
+  assert.ok(read.posts.some((p) => p.from === 'acp-coder' && p.kind === 'done' && p.body.includes('ACP MCP turn 1 complete')))
 
   const inspected = (await swarm('inspect_worker', { groupId: status.group.id, name: 'acp-coder' })) as { conversationId?: number; driver?: string; agentType?: string; executionId?: string }
   assert.deepEqual([inspected.conversationId, inspected.driver, inspected.agentType, inspected.executionId], [coder.conversationId, undefined, undefined, undefined])
@@ -307,7 +307,7 @@ test('Single-track Swarm+ACP E2E: real Hub MODEL_MCP_READINESS 409, FIFO capacit
   ])) as Array<{ workerConversationId: number }>
 
   await waitFor(async () => {
-    const st = (await swarm('board_status', { groupId: group.groupId })) as { posts: Array<{ from: string; kind: string }> }
+    const st = (await swarm('board_read', { groupId: group.groupId })) as { posts: Array<{ from: string; kind: string }> }
     const doneFrom = new Set(st.posts.filter((p) => p.kind === 'done').map((p) => p.from))
     return doneFrom.has('w1') && doneFrom.has('w2')
   }, { timeoutMs: 25_000, intervalMs: 50 })

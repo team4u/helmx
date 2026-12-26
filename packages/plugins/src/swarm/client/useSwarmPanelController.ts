@@ -1,15 +1,15 @@
 /**
  * State, subscriptions, and guarded action controller for `SwarmWorkbenchPanel`.
  */
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { WorkbenchPanelProps } from '@helmx/protocol/browser'
 import { usePersistedState } from '@helmx/ui'
 import { useConversations, usePluginContext, usePluginDoc, usePluginLocale, usePluginSessionDoc } from '@helmx/plugin-client'
 import type { SwarmIndexDoc } from './models.ts'
 import {
   SWARM_INDEX_CLOSED_GROUPS_CAP, countClosedGroupsInIndex, isPlainObject, listCoordinatorGroupOptions,
-  mergeBoardViewWithRead, mergeSwarmGroupOptions, parseBoardState, resolveConversationBoardLink,
-  type BoardStateDoc, type BoardViewDoc,
+  mergeSwarmGroupOptions, parseBoardView, resolveConversationBoardLink,
+  type BoardStateDoc, type BoardPost,
 } from './board-model.ts'
 import { buildSwarmPanelModel } from './model-panel.ts'
 import { resolveGroupTimingView } from './model-timing.ts'
@@ -18,7 +18,15 @@ import {
   useSwarmBoardStatusFallback, useSwarmConversationGroupsFallback,
 } from './hooks.ts'
 import * as C from './copy.ts'
-import { currentPeekSeq, openPostPeek, popJumpBack, popPostPeek, pushJumpBack, pushPostPeek, type PostPeekState } from './model-post-nav.ts'
+import type { PostPeekState } from './model-post-nav.ts'
+
+interface PostFocus { seq: number; post?: BoardPost; offset?: number }
+interface ReturnPoint extends PostFocus { expanded: boolean; restorePage: () => void }
+
+function rowOffset(row: HTMLElement): number | undefined {
+  const scroller = row.closest<HTMLElement>('.workbench-body')
+  return scroller ? row.getBoundingClientRect().top - scroller.getBoundingClientRect().top : undefined
+}
 
 export const SWARM_RECENT_LIMIT_COLLAPSED = 6
 
@@ -50,27 +58,25 @@ export function useSwarmPanelController(props?: Partial<WorkbenchPanelProps>) {
     { scopeKey: conversationId !== undefined ? `conv:${conversationId}` : undefined, tier: 'session', enabled: conversationId !== undefined, parse: parsePersistedSwarmWorkbenchState },
   )
 
-  const [highlightedSeq, setHighlightedSeq] = useState<number | undefined>(requestedPostSeq)
+  const [focus, setFocus] = useState<PostFocus>()
+  const highlightedSeq = focus?.seq
   const [peekState, setPeekState] = useState<PostPeekState | undefined>(undefined)
-  const [jumpBackStack, setJumpBackStack] = useState<number[]>([])
+  const [returnPoint, setReturnPoint] = useState<ReturnPoint>()
   const [busyAction, setBusyAction] = useState<string | undefined>(undefined)
   const [closeDialogOpen, setCloseDialogOpen] = useState(false)
   const [closeKeepWorktree, setCloseKeepWorktree] = useState(false)
   const [closeAbortRunning, setCloseAbortRunning] = useState(false)
   const [closeError, setCloseError] = useState<string | undefined>(undefined)
 
-  const resetOverlays = useCallback((): void => { setPeekState(undefined); setJumpBackStack([]); setCloseDialogOpen(false); setCloseError(undefined) }, [])
+  const resetOverlays = useCallback(() => {
+    setPeekState(undefined); setReturnPoint(undefined); setFocus(undefined)
+    setCloseDialogOpen(false); setCloseError(undefined)
+  }, [])
 
-  const lastSeenParamsRef = useRef<{ conversationId: number | undefined; params: unknown } | null>(null)
-  const pendingFocusPostRef = useRef<{ groupId?: string; postSeq: number } | undefined>(
-    requestedPostSeq !== undefined ? { ...(requestedGroupId !== undefined ? { groupId: requestedGroupId } : {}), postSeq: requestedPostSeq } : undefined,
-  )
-  const latestParamsSnapshotRef = useRef({ params: props?.params, groupId: requestedGroupId, postSeq: requestedPostSeq })
-  latestParamsSnapshotRef.current = { params: props?.params, groupId: requestedGroupId, postSeq: requestedPostSeq }
-
+  const lastSeenParamsRef = useRef<unknown>(null)
   // Apply explicit `props.params.groupId` synchronously before effects run so deep-links override persisted selection without stale fetches.
   const prevSeenParams = lastSeenParamsRef.current
-  const paramsPendingApply = (prevSeenParams === null || prevSeenParams.params !== props?.params) && requestedGroupId !== undefined
+  const paramsPendingApply = prevSeenParams !== props?.params && requestedGroupId !== undefined
   const selectedGroupId = paramsPendingApply ? (requestedGroupId === link?.groupId ? undefined : requestedGroupId) : workbenchState.selectedGroupId
   const historyExpanded = paramsPendingApply && requestedGroupId !== (workbenchState.selectedGroupId ?? link?.groupId) ? false : workbenchState.historyExpanded
 
@@ -86,10 +92,7 @@ export function useSwarmPanelController(props?: Partial<WorkbenchPanelProps>) {
   useEffect(() => {
     if (activeConvRef.current === conversationId) return
     activeConvRef.current = conversationId; sessionEpochRef.current += 1
-    const latest = latestParamsSnapshotRef.current
-    const paramsAreNew = lastSeenParamsRef.current === null || lastSeenParamsRef.current.params !== latest.params
-    pendingFocusPostRef.current = paramsAreNew && latest.postSeq !== undefined ? { ...(latest.groupId !== undefined ? { groupId: latest.groupId } : {}), postSeq: latest.postSeq } : undefined
-    setHighlightedSeq(paramsAreNew ? latest.postSeq : undefined); setBusyAction(undefined); resetOverlays()
+    setBusyAction(undefined); resetOverlays()
   }, [conversationId, resetOverlays])
 
   const currentConv = props?.conversation ?? conversations.find((c) => c.id === conversationId)
@@ -101,14 +104,10 @@ export function useSwarmPanelController(props?: Partial<WorkbenchPanelProps>) {
 
   const targetGroupId = selectedGroupId ?? link?.groupId
   const rawBoard = usePluginSessionDoc<BoardStateDoc | null>('board-state', link ? { conversationId: link.coordinatorConversationId } : undefined)
-  const liveBoardState = useMemo(() => {
-    const parsed = rawBoard !== undefined ? parseBoardState(rawBoard) : undefined
+  const liveBoard = useMemo(() => {
+    const parsed = rawBoard !== undefined ? parseBoardView(rawBoard) : undefined
     return parsed && (targetGroupId === undefined || parsed.group.id === targetGroupId) ? parsed : undefined
   }, [rawBoard, targetGroupId])
-  const liveBoard = useMemo<BoardViewDoc | undefined>(() => (
-    liveBoardState ? { ...liveBoardState, posts: [] } : undefined
-  ), [liveBoardState])
-
   const needsFallback = (targetGroupId !== undefined || hasArchivedTag) && liveBoard === undefined
   const fallback = useSwarmBoardStatusFallback(targetGroupId, { conversationId, enabled: needsFallback, allowConversationLookup: hasArchivedTag && targetGroupId === undefined })
   const matchedFallbackView = fallback.view !== undefined && (targetGroupId === undefined || fallback.view.group.id === targetGroupId) ? fallback.view : undefined
@@ -122,24 +121,31 @@ export function useSwarmPanelController(props?: Partial<WorkbenchPanelProps>) {
   const archivedBefore = archiveSelection.groupId === resolvedGroupId && archiveSelection.conversationId === conversationId ? archiveSelection.before : undefined
   const archivePage = useSwarmBoardStatusFallback(resolvedGroupId, { conversationId, enabled: archivedBefore !== undefined, archivedBefore })
   const archive = archivedBefore !== undefined && archivePage.view?.group.id === resolvedGroupId ? archivePage.view : undefined
-  const boardWithArchive = useMemo(() => board && archive ? { ...board,
+  const effectiveBoard = useMemo(() => board && archive ? { ...board,
     members: [...board.members.filter((member) => member.lifecycle === 'active'), ...archive.members.filter((member) => member.lifecycle === 'archived')],
     nextArchivedBefore: archive.nextArchivedBefore,
   } : board, [board, archive])
 
-  const readState = useSwarmBoardPosts(resolvedGroupId, {
-    conversationId, headSeq: board?.group.headSeq, live: Boolean(liveBoard), historyExpanded,
-    ...(matchedFallbackView && !liveBoard ? { seedPosts: matchedFallbackView.posts } : {}),
+  const readState = useSwarmBoardPosts(resolvedGroupId, { conversationId, headSeq: board?.group.headSeq, historyExpanded })
+  const headSeq = board?.group.headSeq ?? 0
+  const hasPosts = readState.posts.length > 0
+  const withinHead = highlightedSeq !== undefined && highlightedSeq <= headSeq
+  const focusMissing = highlightedSeq !== undefined && !readState.posts.some(p => p.seq === highlightedSeq)
+  const cachedFocus = focus?.post?.groupId === resolvedGroupId ? focus?.post : undefined
+  const focusRead = useSwarmBoardPeekPost(resolvedGroupId, highlightedSeq, {
+    conversationId, enabled: focusMissing && !cachedFocus && withinHead && hasPosts,
   })
-  const boardWithHistory = useMemo(() => (boardWithArchive ? { ...boardWithArchive, posts: [...readState.posts] } : undefined), [boardWithArchive, readState.posts])
-  const focusNeedsExact = highlightedSeq !== undefined && boardWithHistory !== undefined && highlightedSeq <= boardWithHistory.group.headSeq && !boardWithHistory.posts.some((p) => p.seq === highlightedSeq)
-  const focusRead = useSwarmBoardPeekPost(resolvedGroupId, highlightedSeq, { conversationId, enabled: focusNeedsExact })
-  const focusedBoard = useMemo(() => (boardWithHistory && focusRead.posts.length > 0 ? mergeBoardViewWithRead(boardWithHistory, focusRead.posts) : boardWithHistory), [boardWithHistory, focusRead.posts])
+  const extraPost = focusMissing ? cachedFocus ?? focusRead.post : undefined
+  const posts = useMemo(() => extraPost ? [...readState.posts, extraPost].sort((a, b) => a.seq - b.seq) : readState.posts, [readState.posts, extraPost])
+  const focusError = focusMissing && !extraPost && !focusRead.loading && hasPosts
+    ? focusRead.error ?? C.peekNotFoundLabel(highlightedSeq, locale) : undefined
 
-  const peekTargetSeq = peekState ? currentPeekSeq(peekState) : undefined
-  const peekNeedsExact = peekTargetSeq !== undefined && focusedBoard !== undefined && peekTargetSeq <= focusedBoard.group.headSeq && !focusedBoard.posts.some((p) => p.seq === peekTargetSeq)
-  const peekReadState = useSwarmBoardPeekPost(resolvedGroupId, peekTargetSeq, { conversationId, enabled: peekNeedsExact })
-  const effectiveBoard = focusedBoard
+  const peekTargetSeq = peekState?.targetSeq
+  const localPeek = posts.find(p => p.seq === peekTargetSeq)
+  const peekReadState = useSwarmBoardPeekPost(resolvedGroupId, peekTargetSeq, {
+    conversationId, enabled: !localPeek && peekTargetSeq !== undefined && peekTargetSeq <= headSeq,
+  })
+  const peekPost = localPeek ?? peekReadState.post
 
   const groupOptions = useMemo(() => isCoordinatorConv ? mergeSwarmGroupOptions({
     indexGroups: indexCoordinatorGroups, fallbackGroups: groupsFallback.groups, activeBoardGroup: effectiveBoard?.group,
@@ -148,49 +154,47 @@ export function useSwarmPanelController(props?: Partial<WorkbenchPanelProps>) {
   }) : [], [isCoordinatorConv, indexCoordinatorGroups, groupsFallback.groups, effectiveBoard?.group, selectedGroupId, conversationId])
   const showGroupSwitcher = isCoordinatorConv && (groupsFallback.loadOlder || groupsFallback.showLatest || groupOptions.length > 1 || (selectedGroupId !== undefined && selectedGroupId !== link?.groupId))
 
-  const model = useMemo(() => (effectiveBoard ? buildSwarmPanelModel(effectiveBoard, conversations, { recentLimit: historyExpanded ? null : SWARM_RECENT_LIMIT_COLLAPSED }) : undefined), [effectiveBoard, conversations, historyExpanded])
+  const model = useMemo(() => (effectiveBoard ? buildSwarmPanelModel(effectiveBoard, conversations, { posts, recentLimit: historyExpanded ? null : SWARM_RECENT_LIMIT_COLLAPSED }) : undefined), [effectiveBoard, conversations, historyExpanded, posts])
 
   const selectGroup = (nextGroupId: string): void => {
-    pendingFocusPostRef.current = undefined
     if (!nextGroupId || nextGroupId === resolvedGroupId) return
     const nextSelected = link?.groupId === nextGroupId ? undefined : nextGroupId
     setWorkbenchState({ ...(nextSelected !== undefined ? { selectedGroupId: nextSelected } : {}), historyExpanded: false })
-    setHighlightedSeq(undefined); setArchiveSelection({}); resetOverlays()
+    setArchiveSelection({}); resetOverlays()
   }
 
   useEffect(() => {
-    const prev = lastSeenParamsRef.current
-    const convChanged = prev !== null && prev.conversationId !== conversationId
-    const paramsChanged = prev === null || prev.params !== props?.params
-    if (!convChanged && !paramsChanged) return
-    lastSeenParamsRef.current = { conversationId, params: props?.params }
-    if (paramsChanged && requestedGroupId !== undefined) {
+    if (lastSeenParamsRef.current === props?.params) return
+    lastSeenParamsRef.current = props?.params
+    setReturnPoint(undefined); setPeekState(undefined)
+    if (requestedGroupId !== undefined) {
       const normalized = link?.groupId === requestedGroupId ? undefined : requestedGroupId
       const changingGroup = requestedGroupId !== (workbenchState.selectedGroupId ?? link?.groupId)
       const nextHistory = changingGroup ? false : workbenchState.historyExpanded
       if (workbenchState.selectedGroupId !== normalized || workbenchState.historyExpanded !== nextHistory) {
         setWorkbenchState({ ...(normalized !== undefined ? { selectedGroupId: normalized } : {}), historyExpanded: nextHistory })
       }
-      if (changingGroup && !convChanged) resetOverlays()
-      pendingFocusPostRef.current = requestedPostSeq !== undefined ? { groupId: requestedGroupId, postSeq: requestedPostSeq } : undefined
-      setHighlightedSeq(requestedPostSeq)
-    } else if (paramsChanged && requestedPostSeq !== undefined) {
-      pendingFocusPostRef.current = { postSeq: requestedPostSeq }; setHighlightedSeq(requestedPostSeq)
+      if (changingGroup) resetOverlays()
     }
-  }, [conversationId, props?.params, requestedGroupId, requestedPostSeq, link?.groupId, workbenchState.selectedGroupId, workbenchState.historyExpanded, setWorkbenchState, resetOverlays])
+    setFocus(requestedPostSeq !== undefined ? { seq: requestedPostSeq } : undefined)
+  }, [props?.params, requestedGroupId, requestedPostSeq, link?.groupId, workbenchState.selectedGroupId, workbenchState.historyExpanded, setWorkbenchState, resetOverlays])
 
-  useEffect(() => {
-    const pending = pendingFocusPostRef.current
-    if (!pending || effectiveBoard === undefined || (pending.groupId !== undefined && effectiveBoard.group.id !== pending.groupId)) return
-    if (effectiveBoard.group.headSeq > 0 && effectiveBoard.posts.length === 0 && readState.loading) return
-    pendingFocusPostRef.current = undefined
-    setHighlightedSeq(pending.postSeq)
-    if (!effectiveBoard.posts.slice(-SWARM_RECENT_LIMIT_COLLAPSED).some((p) => p.seq === pending.postSeq)) setHistoryExpanded(true)
-  }, [effectiveBoard, readState.loading, props?.params, selectedGroupId, setHistoryExpanded])
-
-  useEffect(() => {
-    if (highlightedSeq !== undefined) panelRef.current?.querySelector<HTMLElement>(`[data-post-seq="${highlightedSeq}"]`)?.scrollIntoView?.({ block: 'nearest' })
-  }, [highlightedSeq, model?.recentPosts])
+  const highlightVisible = model?.recentPosts.some(p => p.seq === highlightedSeq)
+  const appliedFocus = useRef<PostFocus | undefined>(undefined)
+  useLayoutEffect(() => {
+    if (!focus || appliedFocus.current === focus || !hasPosts || !withinHead) return
+    if (!highlightVisible) {
+      if (!historyExpanded) setHistoryExpanded(true)
+      return
+    }
+    const row = panelRef.current?.querySelector<HTMLElement>(`[data-post-seq="${focus.seq}"]`)
+    if (!row) return
+    appliedFocus.current = focus
+    const scroller = row.closest<HTMLElement>('.workbench-body')
+    if (focus.offset !== undefined && scroller) scroller.scrollTop += row.getBoundingClientRect().top - scroller.getBoundingClientRect().top - focus.offset
+    else row.scrollIntoView?.({ block: 'nearest' })
+    row.focus({ preventScroll: true })
+  }, [focus, highlightVisible, hasPosts, historyExpanded, setHistoryExpanded, withinHead])
 
   const timerActive = effectiveBoard !== undefined && effectiveBoard.group.status === 'active' &&
     (effectiveBoard.group.createdAt > 0 || effectiveBoard.members.some((m) => m.lifecycle === 'active' && (m.liveState === 'working' || m.liveState === 'blocked')))
@@ -228,28 +232,44 @@ export function useSwarmPanelController(props?: Partial<WorkbenchPanelProps>) {
       .finally(() => { if (isGuardValid(targetConvId, epoch)) setBusyAction(undefined) })
   }
 
-  const visibleSeqs = new Set(model?.recentPosts.map((p) => p.seq) ?? [])
-  const scrollAndHighlightPost = (seq: number): void => {
-    if (effectiveBoard && !visibleSeqs.has(seq) && !effectiveBoard.posts.slice(-SWARM_RECENT_LIMIT_COLLAPSED).some((p) => p.seq === seq)) setHistoryExpanded(true)
-    setHighlightedSeq(seq)
+  const handleOpenPeek = (originSeq: number, targetSeq: number, anchor: HTMLElement): void => {
+    peekAnchorRef.current = anchor
+    setPeekState({ originSeq, targetSeq })
   }
-
-  const handleOpenPeek = (originSeq: number, targetSeq: number, anchorEl: HTMLElement): void => { peekAnchorRef.current = anchorEl; setPeekState(openPostPeek(originSeq, targetSeq)) }
-  const handleLocateFromPeek = (targetSeq: number): void => { if (peekState) setJumpBackStack((prev) => pushJumpBack(prev, peekState.originSeq, targetSeq)); setPeekState(undefined); scrollAndHighlightPost(targetSeq) }
-  const handleJumpBack = (): void => { const { targetSeq, nextStack } = popJumpBack(jumpBackStack); setJumpBackStack(nextStack); if (targetSeq !== undefined) scrollAndHighlightPost(targetSeq) }
-  const peekPost = peekTargetSeq !== undefined ? (effectiveBoard?.posts.find((p) => p.seq === peekTargetSeq) ?? peekReadState.posts[0]) : undefined
+  const handleLocateFromPeek = (seq: number): void => {
+    if (peekState && peekState.originSeq !== seq) {
+      const origin = panelRef.current?.querySelector<HTMLElement>(`[data-post-seq="${peekState.originSeq}"]`)
+      setReturnPoint({
+        seq: peekState.originSeq, post: posts.find(p => p.seq === peekState.originSeq),
+        expanded: historyExpanded, restorePage: readState.restorePage, offset: origin ? rowOffset(origin) : undefined,
+      })
+    }
+    setPeekState(undefined)
+    setFocus({ seq, post: peekPost?.seq === seq ? peekPost : undefined })
+  }
+  const handleJumpBack = (): void => {
+    if (!returnPoint) return
+    returnPoint.restorePage()
+    setHistoryExpanded(returnPoint.expanded)
+    setFocus({ seq: returnPoint.seq, post: returnPoint.post, offset: returnPoint.offset })
+    setReturnPoint(undefined)
+  }
 
   return {
     ctx, locale, conversationId, panelRef, peekAnchorRef, link, targetGroupId, resolvedGroupId,
     groupOptions, showGroupSwitcher, selectGroup, groupsFallback, hasArchivedTag, loading, loadError, isFallbackData,
-    fallback, readState, peekReadState, effectiveBoard, model, nowMs, groupTiming, memberConvByName,
+    fallback, peekReadState, effectiveBoard, model, nowMs, groupTiming, memberConvByName,
+    readState: {
+      ...readState, error: focusError ?? readState.error,
+      retry: focusError ? (withinHead ? focusRead.retry : undefined) : readState.retry,
+      loadEarlier: () => { setFocus(undefined); readState.loadEarlier() },
+      showLatest: readState.showLatest && (() => { setFocus(undefined); readState.showLatest?.() }),
+    },
     archivePage, archivedBefore,
     showArchive: (before?: number) => setArchiveSelection({ groupId: resolvedGroupId, conversationId, before }),
-    historyExpanded, setHistoryExpanded, highlightedSeq, peekState, setPeekState, peekPost,
-    jumpBackStack, setJumpBackStack, busyAction, closeDialogOpen, closeKeepWorktree, setCloseKeepWorktree,
+    historyExpanded, toggleHistory: () => { setFocus(undefined); setHistoryExpanded(v => !v) }, highlightedSeq, peekState, setPeekState, peekPost,
+    returnSeq: returnPoint?.seq, setReturnPoint, busyAction, closeDialogOpen, closeKeepWorktree, setCloseKeepWorktree,
     closeAbortRunning, setCloseAbortRunning, closeError, openCloseDialog, dismissCloseDialog, confirmCloseGroup,
     handleOpenPeek, handleLocateFromPeek, handleJumpBack,
-    pushPeekRef: (seq: number) => setPeekState((prev) => (prev ? pushPostPeek(prev, seq) : prev)),
-    popPeekRef: () => setPeekState((prev) => (prev ? popPostPeek(prev) : undefined)),
   }
 }

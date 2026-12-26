@@ -56,11 +56,12 @@ export function createBoardProjections(ports: ProjectionPorts): BoardProjections
     if (group === undefined || posts === undefined) { clearCoordinatorSlot(coordId, coord, coordConv !== undefined); return }
 
     const archive = ports.getArchivedMembers?.(group)
-    const { state, digest, badge } = synthesizeBoardState({
+    const { state, badge } = synthesizeBoardState({
       group, posts, archivedMembers: archive?.members, nextArchivedBefore: archive?.next, maxWorkersPerGroup: coord.getConfig().maxWorkersPerGroup, resolveMemberLive: ports.resolveMemberLive,
     })
 
     if (coordConv !== undefined && !group.coordinatorDetached) {
+      const digest = JSON.stringify(state)
       if (writtenViewDigests.get(coordId) !== digest) {
         coord.getDocs().boardState.set(coordId, state)
         writtenViewDigests.set(coordId, digest)

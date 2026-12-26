@@ -284,8 +284,8 @@ describe('plugins-view-state-persistence', () => {
       posts: Array.from({ length: n }, (_, i) => ({ seq: i + 1, groupId: id, from: 'worker-a', to: ['coordinator'], resolvedTargets: ['coordinator'], wake: false, kind: 'comment', refs: [], body: `Post body #${i + 1} in ${id}`, createdAt: 1_700_000_000_000 + (i + 1) * 1000 })),
       activeWorkingMembers: [],
     })
-    const activeBoard = makeBoard('grp-active', 'Active Sprint', 'active', 2)
-    const closedBoard = makeBoard('grp-closed', 'Closed Archive', 'closed', 8)
+    const { posts: activePosts, ...activeBoard } = makeBoard('grp-active', 'Active Sprint', 'active', 2)
+    const { posts: closedPosts, ...closedBoard } = makeBoard('grp-closed', 'Closed Archive', 'closed', 8)
     const swarmIndex = {
       workers: [{ conversationId: 61, coordinatorConversationId: 50, profileId: 'coder', groupId: 'grp-active', name: 'worker-a', createdAt: 1_700_000_000_000 }],
       groups: [
@@ -299,7 +299,12 @@ describe('plugins-view-state-persistence', () => {
         pluginId: 'builtin:swarm', localStorage, sessionStorage, conversations: [conv50, makeConv(51, { title: 'Coordinator 51', tags: ['swarm-coordinator'] }), makeConv(61, { title: 'worker-a' })],
         docs: { index: swarmIndex },
         sessionDocs: { 'builtin:swarm/board-state/50': { hasValue: true, deleted: false, connected: true, value: activeBoard } },
-        onAction: (_p, a, inp) => a === 'board_status' ? (inp['groupId'] === 'grp-closed' ? closedBoard : activeBoard) : a === 'board_read' ? { posts: (inp['groupId'] === 'grp-closed' ? closedBoard : activeBoard).posts } : {},
+        onAction: (_p, a, inp) => {
+          const closed = inp['groupId'] === 'grp-closed'
+          const board = closed ? closedBoard : activeBoard
+          return a === 'board_status' ? board : a === 'board_read'
+            ? { groupId: board.group.id, headSeq: board.group.headSeq, posts: closed ? closedPosts : activePosts } : {}
+        },
         element: e(loaded.SwarmWorkbenchPanel, { conversation: opts.conv, ...(opts.params ? { params: opts.params } : {}) }),
       }, fn)
 

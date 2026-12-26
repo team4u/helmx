@@ -7,7 +7,7 @@ import {
 import type { TimelineRendererProps } from '@helmx/protocol/browser'
 import { BOARD_POST_KINDS, MEMBER_LIVE_STATES, hasStandbyBrief, MAX_INDEX_CLOSED_GROUPS, type StandbyMember } from '../contracts-types.js'
 import type {
-  BoardFrontlineSummary, BoardMemberActivitySummary, BoardPost, BoardPostKind, BoardReceiptPost,
+  BoardMemberActivitySummary, BoardPost, BoardPostKind, BoardReceiptPost,
   BoardStateDoc, BoardStateMember, BoardViewDoc, BoardViewHeadline, BoardViewMember,
   CollabGroupStatus, CollabGroupSummary, GroupMemberState, MemberLiveState, RetainedWorktreeInfo,
   WorkerAccess, WorkerIsolation, WorktreeHandoffSnapshot,
@@ -15,7 +15,7 @@ import type {
 import type { SwarmIndexDoc } from './models.ts'
 
 export type {
-  BoardFrontlineSummary, BoardMemberActivitySummary, BoardPost, BoardPostKind, BoardReceiptPost,
+  BoardMemberActivitySummary, BoardPost, BoardPostKind, BoardReceiptPost,
   BoardStateDoc, BoardStateMember, BoardViewDoc, CollabGroupStatus, CollabGroupSummary, GroupMemberState,
   MemberLiveState, RetainedWorktreeInfo, WorkerAccess, WorkerIsolation, WorktreeHandoffSnapshot,
 }
@@ -126,14 +126,6 @@ export function parseBoardReceiptPost(raw: unknown): BoardReceiptPost | undefine
   return base ? { ...base, ...(raw.bodyTruncated === true ? { bodyTruncated: true } : {}) } : undefined
 }
 
-function parseFrontlineSummary(raw: unknown): BoardFrontlineSummary | undefined | 'invalid' {
-  if (raw === undefined) return undefined
-  if (!isPlainObject(raw)) return 'invalid'
-  const kind = readEnum(raw.kind, POST_KINDS)
-  if (!isPosInt(raw.seq) || !isNonEmptyStr(raw.from) || !isStr(raw.to) || !kind || !isStr(raw.digest)) return 'invalid'
-  return { seq: raw.seq, from: raw.from, to: raw.to, kind, digest: raw.digest }
-}
-
 function parseMemberActivitySummary(raw: unknown): BoardMemberActivitySummary | undefined | 'invalid' {
   if (raw === undefined) return undefined
   if (!isPlainObject(raw)) return 'invalid'
@@ -185,7 +177,7 @@ function parseStrictArray<T>(raw: unknown, itemParser: (item: unknown) => T | un
   return out
 }
 
-function parseBoardEnvelope(raw: unknown): Omit<BoardStateDoc, 'frontline'> | undefined {
+export function parseBoardView(raw: unknown): BoardViewDoc | undefined {
   if (!isPlainObject(raw) || !isPlainObject(raw.group) || !isPlainObject(raw.headline)) return undefined
   const g = raw.group, h = raw.headline
   const identity = parseGroupIdentity(g, g.id)
@@ -227,36 +219,12 @@ function parseBoardEnvelope(raw: unknown): Omit<BoardStateDoc, 'frontline'> | un
   }
 }
 
-export function parseBoardState(raw: unknown): BoardStateDoc | undefined {
-  const base = parseBoardEnvelope(raw)
-  if (!base || !isPlainObject(raw)) return undefined
-  const frontline = parseFrontlineSummary(raw.frontline)
-  if (frontline === 'invalid') return undefined
-  return { ...base, ...(frontline ? { frontline } : {}) }
-}
-
-export function parseBoardView(raw: unknown): BoardViewDoc | undefined {
-  const base = parseBoardEnvelope(raw)
-  if (!base || !isPlainObject(raw)) return undefined
-  const posts = parseStrictArray(raw.posts, parseBoardPost)
-  if (!posts) return undefined
-  posts.sort((a, b) => a.seq - b.seq)
-  return { ...base, posts }
-}
-
 export function parseBoardReadPage(raw: unknown) {
   if (!isPlainObject(raw) || !isNonEmptyStr(raw.groupId) || !isNonNegInt(raw.headSeq) ||
     !opt(raw.nextSinceSeq, isPosInt) || !opt(raw.nextBeforeSeq, isPosInt)) return undefined
   const posts = parseStrictArray(raw.posts, parseBoardPost)?.sort((a, b) => a.seq - b.seq)
-  if (!posts) return undefined
+  if (!posts || posts.some(post => post.groupId !== raw.groupId)) return undefined
   return { groupId: raw.groupId, headSeq: raw.headSeq, posts, nextSinceSeq: raw.nextSinceSeq, nextBeforeSeq: raw.nextBeforeSeq }
-}
-
-export function mergeBoardViewWithRead(view: BoardViewDoc, readPosts: ReadonlyArray<BoardPost>): BoardViewDoc {
-  if (readPosts.length === 0) return view
-  const bySeq = new Map<number, BoardPost>(view.posts.map((p) => [p.seq, p]))
-  for (const p of readPosts) bySeq.set(p.seq, p)
-  return { ...view, posts: [...bySeq.values()].sort((a, b) => a.seq - b.seq) }
 }
 
 const readEntryMeta = (entryData: unknown) => {

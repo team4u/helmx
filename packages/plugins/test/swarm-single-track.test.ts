@@ -228,16 +228,16 @@ test('swarm-single-track: UI models and rendered SwarmWorkbenchPanel / SwarmActi
     group: { id: 'grp_old', title: 'Old', coordinatorConversationId: 1, status: 'active', activeWorkerCount: 1, headSeq: 0, createdAt: 1000, updatedAt: 1000 },
     headline: { kind: 'normal', tone: 'info', text: 'Working' },
     members: [{ name: 'legacy', driver: 'external', agentType: 'acp:codex', executionId: 'ext_1', profileId: 'assistant', access: 'readwrite', isolation: 'inherit', nodeId: 'local', cwd: '/tmp', lifecycle: 'active', liveState: 'working', readCursorSeq: 0, pendingWakeupSeq: 0, createdAt: 1000 }],
-    posts: [], activeWorkingMembers: ['legacy'],
+    activeWorkingMembers: ['legacy'],
   }), undefined)
 
   const validBoard = {
     group: { id: 'grp_st', title: 'Single Track Squad', coordinatorConversationId: 10, status: 'active' as const, activeWorkerCount: 1, headSeq: 1, createdAt: 1000, updatedAt: 1000 },
     headline: { kind: 'normal' as const, tone: 'info' as const, text: 'Active: @coder' },
     members: [{ name: 'coder', conversationId: 42, profileId: 'assistant', access: 'readwrite' as const, isolation: 'inherit' as const, nodeId: 'local', cwd: '/repo', model: 'acp/codex/gpt-5', thinkingLevel: 'high', lifecycle: 'active' as const, liveState: 'working' as const, doing: 'Editing file', readCursorSeq: 1, pendingWakeupSeq: 1, createdAt: 1000 }],
-    posts: [{ seq: 1, groupId: 'grp_st', from: 'coordinator', to: ['coder'], resolvedTargets: ['coder'], wake: true, kind: 'brief' as const, refs: [], body: 'Implement feature', createdAt: 1000 }],
     activeWorkingMembers: ['coder'],
   }
+  const posts = [{ seq: 1, groupId: 'grp_st', from: 'coordinator', to: ['coder'], resolvedTargets: ['coder'], wake: true, kind: 'brief' as const, refs: [], body: 'Implement feature', createdAt: 1000 }]
   const parsed = parseBoardView(validBoard)!
   const convs = [
     makeConversationSummary({ id: 10, title: 'Coord', tags: [COORDINATOR_TAG] }),
@@ -259,7 +259,7 @@ test('swarm-single-track: UI models and rendered SwarmWorkbenchPanel / SwarmActi
   const openedWorkbenches: Array<{ panelId: string; params?: Record<string, unknown> }> = []
   const clientCtx = makeSwarmClientCtx({
     conversationId: 10, theme: 'light',
-    callAction: async (actionId) => (actionId === 'board_read' ? { groupId: 'grp_st', headSeq: 1, posts: validBoard.posts } : {}),
+    callAction: async (actionId) => (actionId === 'board_read' ? { groupId: 'grp_st', headSeq: 1, posts } : {}),
     openConversationInSplit: (id) => { openedConvDrawers.push(id) },
     openWorkbench: (panelId, params) => { if (panelId !== undefined) openedWorkbenches.push({ panelId, ...(params ? { params } : {}) }) },
   })

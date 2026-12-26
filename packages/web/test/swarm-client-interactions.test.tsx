@@ -12,7 +12,7 @@ import { buildToolViewProps, type ToolTrace } from '../src/conversation/timeline
 import { importBuiltinClientModule } from './helpers/builtin-clients.js'
 import { actClick, ensureHappyDom, mustQuery } from './helpers/dom-harness.js'
 import {
-  DEFAULT_SWARM_CONVERSATIONS, T0, actionPairs, boardViewFixture, clickSel, convSummary, coordConv,
+  DEFAULT_SWARM_CONVERSATIONS, T0, actionPairs, boardReadFixture, boardStatusFixture, boardViewFixture, clickSel, convSummary, coordConv,
   coordinatorIndexFixture, createSwarmDomHarness, expectMatches, makeBoardGroup, makeBoardMember, makeBoardPost,
   makeReceiptEntry, toolViewProps, workerConv, type SwarmMountHandle, type SwarmMountOptions,
 } from './helpers/swarm-client-harness.js'
@@ -233,17 +233,22 @@ describe('swarm-client-interactions', () => {
       assert.equal(live?.querySelector('.conv-activity-text')?.textContent, 'pnpm test:unit')
     })
 
-    const evictedBoard = boardViewFixture({ group: makeBoardGroup({ id: 'grp-evicted', status: 'closed' }) })
+    const evictedBoard = boardViewFixture({
+      group: makeBoardGroup({ id: 'grp-evicted', status: 'closed', headSeq: 2 }),
+      posts: (boardViewFixture()['posts'] as object[]).map(post => ({ ...post, groupId: 'grp-evicted' })),
+    })
     h.resetDefaultStubs()
     await h.withMount(
       e(h.components.SwarmWorkbenchPanel, { conversation: workerConv(52, 'verifier archived', ['swarm-worker-archived']) }),
       async ({ host, spy }) => {
         expectMatches(host.textContent ?? '', [/Completed/, /helmx\/author/])
-        assert.deepEqual(actionPairs(spy), [{ actionId: 'board_status', input: {} }])
+        assert.deepEqual(actionPairs(spy), [
+          { actionId: 'board_status', input: {} }, { actionId: 'board_read', input: { groupId: 'grp-evicted', limit: 20 } },
+        ])
         await clickSel(host, '.sw-panel-history-toggle')
-        assert.deepEqual(actionPairs(spy)[1], { actionId: 'board_read', input: { groupId: 'grp-evicted', limit: 200 } })
+        assert.equal(spy.actionCalls.length, 2)
       },
-      { ctx: { conversationId: 52, callAction: async (id) => id === 'board_status' ? evictedBoard : id === 'board_read' ? { groupId: 'grp-evicted', headSeq: 3, posts: evictedBoard['posts'] } : {} } },
+      { ctx: { conversationId: 52, callAction: async (id) => id === 'board_status' ? boardStatusFixture(evictedBoard) : id === 'board_read' ? boardReadFixture(evictedBoard) : {} } },
     )
   })
 
