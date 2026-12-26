@@ -1,5 +1,5 @@
 /** Pure execution organization & summary model (plain .ts, zero React/DOM deps). */
-import type { ConversationLive, ToolViewSpec } from '@helmx/protocol/browser'
+import type { ToolViewSpec } from '@helmx/protocol/browser'
 import type { WebMessageTranslator } from '../i18n/catalog.js'
 import { checkEditToolResult } from './edit-diff-model.js'
 import { isStringRecord, toolAnswerPlacement, toolStatusIcon, toolSummaryText, unionDurationMs, type AssistantSegment, type AssistantTurn, type FoldableStep, type ToolTrace, type TimelineItem } from './timeline-model.js'
@@ -126,11 +126,13 @@ export function groupTurnRenderSegments(segments: ReadonlyArray<AssistantSegment
 }
 
 type AnswerBlock = Extract<AssistantSegment, { kind: 'text' | 'tool' }>
+export type TurnProcessState = 'running' | 'blocked' | 'waiting' | 'interrupted' | 'settled'
 export type AssistantTurnAnswerState = 'provisional' | 'complete' | 'interrupted' | 'empty'
 export interface AssistantTurnPresentation {
   readonly processBlocks: ReadonlyArray<TurnRenderBlock>
   readonly visibleBlocks: ReadonlyArray<TurnRenderBlock>
   readonly copyText: string
+  readonly processState: TurnProcessState
   readonly hasOpenProcess: boolean
   readonly answerState: AssistantTurnAnswerState
 }
@@ -148,11 +150,13 @@ function hasRunningTool(block: TurnRenderBlock): boolean {
  * Projects a turn into process, reply text and actionable results.
  * The projection stays in Web because persisted entries and live frames describe facts, not presentation roles.
  */
-export function presentAssistantTurn(turn: AssistantTurn, options: { blocked?: boolean; waitingForReport?: boolean; activeFailureKey?: string } = {}): AssistantTurnPresentation {
+export function presentAssistantTurn(turn: AssistantTurn, options: { blocked?: boolean; backgroundActive?: boolean; activeFailureKey?: string } = {}): AssistantTurnPresentation {
   const blocks = groupTurnRenderSegments(turn.segments)
   const hasOpenProcess = options.blocked === true || blocks.some(hasRunningTool)
+  // A child cannot override the foreground state or move a live reply into the log.
+  const waiting = options.backgroundActive && !turn.live && !hasOpenProcess && !turn.endedWithFailure
   const canPresentAnswer =
-    !turn.followedByReport && !options.waitingForReport &&
+    !turn.followedByReport && !waiting &&
     turn.isFinalChunk !== false &&
     turn.endedWithFailure !== true &&
     turn.interrupted !== true &&
@@ -205,51 +209,24 @@ export function presentAssistantTurn(turn: AssistantTurn, options: { blocked?: b
       : turn.live
         ? 'provisional'
         : 'complete'
-  return { processBlocks, visibleBlocks, copyText, hasOpenProcess, answerState }
+  const processState: TurnProcessState = turn.endedWithFailure && !failureKey ? 'interrupted'
+    : options.blocked ? 'blocked' : turn.live ? 'running' : waiting ? 'waiting' : 'settled'
+  return { processBlocks, visibleBlocks, copyText, hasOpenProcess, answerState, processState }
 }
 
 export function findLatestProcessTurnKey(items: ReadonlyArray<TimelineItem>): string | undefined {
   return items.findLast(item => item.kind === 'assistant' && presentAssistantTurn(item).processBlocks.length > 0)?.key
 }
 
-export function toolLinePresentation(tool: ToolTrace) {
+export function toolLinePresentation(tool: ToolTrace, summary = toolSummaryText(tool.toolName, tool.input)) {
   const error = isToolFailed(tool)
   return {
     title: tool.toolName,
     icon: error ? 'x' : toolStatusIcon(tool),
     spinning: tool.status === 'running' && !error,
     error,
-    summary: toolSummaryText(tool.toolName, tool.input),
+    summary,
   }
-}
-
-export type ConversationActivity =
-  | { kind: 'tool'; tool: ToolTrace }
-  | { kind: 'thinking'; text: string }
-  | { kind: 'generating'; text?: string }
-  | { kind: 'blocked'; text?: string }
-
-export function selectConversationActivity(turn: AssistantTurn | undefined, live: ConversationLive | undefined): ConversationActivity {
-  // The merged turn carries tool names, statuses and input from external traces as well as native calls.
-  for (const segment of (turn?.segments ?? []).toReversed()) {
-    if (segment.kind === 'tool' && segment.tool.status === 'running') return { kind: 'tool', tool: segment.tool }
-    if (segment.kind !== 'step-group') continue
-    const active = segment.steps.findLast((step) => step.kind === 'thinking' ? step.thinking.active : step.tool.status === 'running')
-    if (active?.kind === 'thinking') return { kind: 'thinking', text: active.thinking.text }
-    if (active?.kind === 'tool') return { kind: 'tool', tool: active.tool }
-  }
-
-  const blocks = live?.generation?.message?.content
-  const lastBlock = blocks?.at(-1)
-  const text = lastBlock?.type === 'text' ? lastBlock.text : blocks === undefined ? live?.text : undefined
-  if (text?.trim()) return { kind: 'generating', text }
-
-  const last = turn?.segments.at(-1)
-  const lastStep = last?.kind === 'step-group' ? last.steps.at(-1) : last
-  if (lastStep?.kind === 'tool' && isToolFailed(lastStep.tool) && live?.tools.some((tool) => tool.callId === lastStep.tool.callId && tool.status !== 'running')) {
-    return { kind: 'tool', tool: lastStep.tool }
-  }
-  return { kind: 'generating' }
 }
 
 export interface StepGroupDescription {

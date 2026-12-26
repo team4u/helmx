@@ -121,9 +121,9 @@ test('执行过程总开关可以收起和重新展开', async () => {
     await withMountedRoot(renderTimelineTree(working, entries.slice(0, 3), { locale: 'zh-CN' }), async ({ host, rerender }) => {
       const toggle = host.querySelector<HTMLButtonElement>('[data-process-toggle="shell"]')!
       const body = host.querySelector<HTMLElement>('.msg-ai-process-body')!
-      const preview = () => Array.from(toggle.querySelectorAll('.helmx-timeline-row-preview > span'), el => el.textContent)
+      const preview = () => Array.from(toggle.querySelectorAll('.conv-activity-text'), el => el.textContent)
       assert.ok(body.hidden)
-      assert.deepEqual(preview(), ['我先检查项目。', '最近调用 · bash'])
+      assert.deepEqual(preview(), ['我先检查项目。', 'pwd'])
       if (inspect) await actClick(toggle)
       await rerender(renderTimelineTree(working, entries, { locale: 'zh-CN' }))
       const answer = host.querySelector('[data-answer-block="text:1"]')
@@ -137,10 +137,43 @@ test('执行过程总开关可以收起和重新展开', async () => {
         assert.ok(body.querySelector('.trace-group-steps button'))
         await actClick(toggle)
       }
-      assert.deepEqual(preview(), ['我先检查项目。', '最近调用 · bash'])
+      assert.deepEqual(preview(), ['我先检查项目。', 'pwd'])
       assert.ok(body.hidden)
     })
   }
+})
+
+test('默认动态保留最后可见的命令进度，结算与重新打开历史均不预览最终工具正文', async () => {
+  const working = makeConv({ status: 'working', runStartedAt: Date.now() - 10_000 })
+  const input = { command: 'pnpm verify' }
+  const entries: ConversationEntry[] = [makeUserEntry('验证项目', { id: 1 }), {
+    id: 2, kind: 'pi.assistant', model: [{ role: 'assistant', content: [{ type: 'toolCall', id: 'check', name: 'bash', arguments: input }] }],
+  }]
+  const live = { conversationId: 1, updatedAt: Date.now(), text: '', tools: [
+    { callId: 'check', toolName: 'bash', status: 'running' as const, input, result: 'Tests 10 passed\nTests 20 passed' },
+  ] }
+  const settled = { ...working, status: 'idle' as const }
+  const complete: ConversationEntry[] = [...entries, {
+    id: 3, kind: 'pi.tool-result', model: [{ role: 'toolResult', toolCallId: 'check', toolName: 'bash', durationMs: 1000, content: [{ type: 'text', text: 'private result 100%' }] }],
+  }, makeAssistantEntry('验证完成', { id: 4 })]
+  await withMountedRoot(renderTimelineTree(working, entries, { live }), async ({ host, rerender }) => {
+    const preview = () => Array.from(host.querySelectorAll('.conv-activity-text'), el => el.textContent)
+    const lines = ['pnpm verify', 'Tests 10 passed', 'Tests 20 passed']
+    assert.deepEqual(preview(), lines)
+    assert.ok(host.querySelector('.conv-activity-feed [data-running]'))
+    assert.ok(host.querySelector('[data-process-toggle="shell"] .helmx-timeline-row-trailing')?.textContent)
+    assert.ok(!host.querySelector('.conv-activity-elapsed'))
+    await rerender(renderTimelineTree(working, complete))
+    assert.deepEqual(preview(), lines)
+    await rerender(renderTimelineTree(settled, complete))
+    assert.deepEqual(preview(), lines)
+    assert.ok(host.querySelector('.conv-activity-feed .lucide-check'))
+    assert.ok(!host.querySelector('.conv-activity-feed [data-running]'))
+  })
+  await withMountedRoot(renderTimelineTree(settled, complete), async ({ host }) => {
+    assert.ok(host.querySelector('[data-process-toggle="shell"]'))
+    assert.ok(!host.querySelector('.conv-activity-feed'))
+  })
 })
 
 test('等待处理只影响尾回合，历史回复保留正文和折叠状态', async () => {

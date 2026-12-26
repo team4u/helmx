@@ -183,6 +183,7 @@ export interface PluginToolContext {
   callId?: string
   signal?: AbortSignal
   setAbortFallback?(fallback: PluginToolAbortFallback | undefined): void
+  /** Append a progress chunk. The final result is returned separately by execute. */
   onUpdate?(partial: { output: string | Array<{ type: 'text'; text: string }>; isError?: boolean }): void
 }
 

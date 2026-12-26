@@ -209,7 +209,7 @@ export class RuntimeToolRegistry {
   }
 
   installPluginTools(specs: CapabilityDescriptor[]): void {
-    const { registry, getPluginHost, redact } = this.options
+    const { registry, getPluginHost, redact, toolDeps } = this.options
     const host = getPluginHost()
     if (!host) return
     this.pluginToolSchemas.clear()
@@ -221,6 +221,8 @@ export class RuntimeToolRegistry {
           description: spec.description,
           parameters: (spec.inputSchema ?? { type: 'object', properties: {} }) as Record<string, unknown>,
           ...(spec.structuredOutputSchema !== undefined ? { structuredOutputSchema: spec.structuredOutputSchema } : {}),
+          // pi defaults to head retention, which freezes progress once the first window fills.
+          ...(spec.sourceKind === 'tool' ? { outputLimits: { retain: 'tail' as const } } : {}),
           ...(spec.replay !== undefined ? { replay: spec.replay } : {}),
           async execute(args: unknown, api: ToolExecutionApi, context: Context): Promise<ToolExecutionResult> {
             const { conversationId } = api
@@ -235,10 +237,15 @@ export class RuntimeToolRegistry {
                   else fallbacks.set(key, { toolName: spec.name, fallback })
                 }
               }
-              if (typeof api.output === 'function') {
+              if (typeof api.output === 'function' && toolDeps.createStreamingRedactor) {
+                // Keep incomplete credentials private to this attempt. The explicit final output is redacted separately.
+                const stream = toolDeps.createStreamingRedactor()
                 call.onUpdate = (partial) => {
+                  if (context.abortSignal?.aborted) return
                   const text = typeof partial.output === 'string' ? partial.output : partial.output.map((b) => b.text).join('')
-                  try { api.output(redact(text)) }
+                  const safe = stream.push(text)
+                  if (!safe) return
+                  try { api.output(safe) }
                   catch (err) { if (!(err instanceof Error && err.message.includes('has settled'))) throw err }
                 }
               }

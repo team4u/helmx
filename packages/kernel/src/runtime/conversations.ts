@@ -370,7 +370,7 @@ export class ConversationTracker {
     if (live?.run) this.advanceLiveRun(id, mirror, live.run, runContinued)
     else if (!settledInAdopt && previousInbox !== inboxItems) this.clearQueuedTracking(id)
 
-    emitLiveThrottled(this.liveHost, id, live)
+    emitLiveThrottled(this.liveHost, id)
     this.emitRunSummary(id)
     if (!settledInAdopt && !live?.run && lastEntryAdvanced && this.o.store.getConv(id) !== undefined) {
       this.publishSummary(id, this.summaryOf(id))

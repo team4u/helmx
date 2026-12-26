@@ -4,7 +4,7 @@ import { useSharedNowMs } from '@helmx/plugin-client'
 import { ConversationActivityLineView } from '../conversation/ConversationActivityLine.js'
 import { useTimelineItems } from '../conversation/conversation-pane/pane-hooks.js'
 import { useTaskPreviewTail } from './task-preview-tail.js'
-import { selectConversationActivity } from '../conversation/tool-execution-model.js'
+import { selectConversationActivity } from '../conversation/conversation-activity-model.js'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { formatStopwatchMs, resolveConversationTiming } from '../lib/format.js'
 import type { RightStageFrame } from '../lib/right-stage-model.js'
@@ -81,7 +81,7 @@ function ConversationPreview({ id, fallback }: { id: number; fallback?: string }
   const label = compacting && tone === 'working' ? (locale === 'zh-CN' ? '压缩上下文中' : 'Compacting context') :
     t(tone === 'blocked' ? 'status.awaitingApproval' : tone === 'failed' ? 'status.failed' : tone === 'done' ? 'status.completed' : tone === 'working' ? 'status.running' : 'status.idle')
   const waitReason = ask ? resolveLocalizedText(ask.title, locale) : summary.doing
-  const activity = selectConversationActivity(turn, live)
+  const { current: activity } = selectConversationActivity(turn, live)
   const excerpt = summary.doing || (!working && !compacting ? fallback : undefined)
   return (
     <div className="task-preview-conversation">

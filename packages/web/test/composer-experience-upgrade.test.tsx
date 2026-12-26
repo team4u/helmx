@@ -10,12 +10,12 @@ import type { ModelDescriptor } from '../src/lib/api.js'
 import { HELMX_ARTIFACT_DRAG_MIME, HELMX_CONTEXT_REF_MIME, HELMX_MAX_ATTACHMENT_BYTES } from '../src/conversation/composer-drag-drop.js'
 import { clearPendingComposerInserts, consumePendingComposerInserts, dispatchComposerInsert, flushPendingComposerInserts } from '../src/conversation/conversation-stores.js'
 import { resolveContextReferenceAction } from '../src/conversation/context-references.js'
+import { containsSensitiveCredentialPattern } from '../src/conversation/credential-patterns.js'
 import { isComposerLongDraft } from '../src/conversation/composer-model-layout.js'
 import {
   COMPOSER_DRAFT_KEY,
   COMPOSER_INPUT_HISTORY_KEY,
   buildMergedInputHistory,
-  containsSensitiveCredentialPattern,
   conversationDraftScopeKey,
   pushSessionInputHistory,
   standbyDraftScopeKey,

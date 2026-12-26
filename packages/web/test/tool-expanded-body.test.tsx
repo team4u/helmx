@@ -58,6 +58,14 @@ test('未打开会话时，单行动态仍实时显示思考、工具参数、�
     await publish({ ...baseLive, tools: [{ ...read, status: 'done' }, { callId: 'c2', toolName: 'bash', input: { command: 'pnpm typecheck' }, status: 'running' }] })
     assert.equal(line().querySelector('.conv-activity-label')?.textContent, 'bash')
     assert.equal(body(), 'pnpm typecheck')
+    await withStoreRoot(activityStore, e(ConversationActivityLine, { conversationId: 45, status: 'working', maxLines: 3 }), async ({ host }) => {
+      await publish({ ...baseLive, tools: [{ ...read, status: 'done' }, {
+        callId: 'c2', toolName: 'bash', input: { command: 'cd /repo && pnpm typecheck' }, status: 'running', result: 'Loading…\nChecking 1/3\nChecking 2/3',
+      }] })
+      assert.equal(body(), 'pnpm typecheck')
+      assert.deepEqual(Array.from(host.querySelectorAll('.conv-activity-text'), row => row.textContent), ['pnpm typecheck', 'Checking 1/3', 'Checking 2/3'])
+      assert.ok(!host.querySelector('button'))
+    })
     assert.equal(activityStore.getConversationDetail(45), undefined)
     await publish({ ...baseLive, text: 'Config verified.', thinking: 'First pass', tools: [{ ...read, status: 'done' }], generation: { taskId: 1, attempt: 1, message: { content: [{ type: 'thinking', thinking: 'First pass' }, { type: 'text', text: 'Config verified.' }] } } })
     assert.equal(line().querySelector('[role=status]')?.textContent, 'Generating')
@@ -887,6 +895,8 @@ test('AssistantTurnView：子任务批处理、TurnTouchedFilesBar 联动与防�
       const toggle = () => host.querySelector<HTMLButtonElement>('.trace-tool-batch button.helmx-timeline-row-body')!
       const batchBtn = toggle()
       assert.ok(!batchBtn.closest('[hidden], .msg-ai-process'))
+      assert.equal(batchBtn.getAttribute('aria-expanded'), 'false')
+      await actClick(batchBtn)
       assert.equal(batchBtn.getAttribute('aria-expanded'), 'true')
       assert.match(batchBtn.textContent ?? '', /Subtasks \(2\)/)
       assert.doesNotMatch(batchBtn.textContent ?? '', /Parallel|并行|0\/2/)

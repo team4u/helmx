@@ -1,4 +1,5 @@
 import { BACKGROUND_CONTEXT, type Context } from '@earendil-works/chord/context'
+import { boundOutput } from '@earendil-works/chord/output'
 import type { Conversation, EntryId, EntryRecord } from '@earendil-works/pi-durable'
 import {
   omitUndefined,
@@ -188,25 +189,42 @@ export function withLiveToolArguments(
   return changed ? { ...live, tools } : live
 }
 
+type LiveToolSlot = NonNullable<LiveStateShape['tools']>[number] & { input?: unknown }
+
+// Live deltas replace the entire tools array, so parallel calls share a preview budget.
+const LIVE_OUTPUT_BYTES = 32 * 1024
+const TOOL_OUTPUT_BYTES = 4 * 1024
+
 export function deriveConversationLive(
   conversationId: number,
   live: {
     generation?: { attempt?: unknown; message?: unknown }
     run?: { taskId?: unknown }
-    tools?: ReadonlyArray<{ callId: string; name: string; status?: string; arguments?: unknown; input?: unknown }>
-    nestedTools?: ReadonlyArray<{ callId: string; name: string; status?: string; arguments?: unknown; input?: unknown }>
+    tools?: ReadonlyArray<LiveToolSlot>
+    nestedTools?: ReadonlyArray<LiveToolSlot>
   } | undefined,
   updatedAt: number,
   inboxItems?: ReadonlyArray<InboxItemLike>,
   precomputedQueuedInputs?: QueuedConversationInput[],
   activeObserved?: ObservedLiveGeneration,
+  redact: (text: string) => string = (text) => text,
 ): ConversationLive {
   const src = live ?? {}
   const tools: ConversationLive['tools'] = []
-  for (const slot of [...(src.tools ?? []), ...(src.nestedTools ?? [])]) {
+  const slots = [...(src.tools ?? []), ...(src.nestedTools ?? [])]
+  const streams = slots.filter((slot) => slot?.status === 'running' && slot.output).length
+  const maxBytes = Math.min(TOOL_OUTPUT_BYTES, Math.floor(LIVE_OUTPUT_BYTES / Math.max(1, streams)))
+  for (const slot of slots) {
     if (typeof slot?.callId !== 'string' || typeof slot?.name !== 'string') continue
     const input = 'arguments' in slot ? slot.arguments : slot.input
-    tools.push({ callId: slot.callId, toolName: slot.name, ...(input !== undefined ? { input } : {}), status: slot.status === 'done' ? 'done' : 'running' })
+    // Redact the full pi window before cutting a tail through a potential credential.
+    const result = slot.status === 'running' && typeof slot.output === 'string' && slot.output
+      ? boundOutput(redact(slot.output), { retain: 'tail', maxBytes, maxLines: 64 }).text
+      : undefined
+    tools.push({
+      callId: slot.callId, toolName: slot.name, status: slot.status === 'done' ? 'done' : 'running',
+      ...(input !== undefined ? { input } : {}), ...(result ? { result } : {}),
+    })
   }
   const thinking = concatStreamedBlocks(src.generation?.message, 'thinking')
   const runTaskId = src.run?.taskId

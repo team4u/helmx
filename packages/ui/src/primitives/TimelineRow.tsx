@@ -32,8 +32,8 @@ export interface TimelineRowProps {
   /** 红叉的 Tooltip 与读屏文案（经 `aria-labelledby` 并入可访问名称，图标本身对读屏隐藏）。 */
   errorLabel?: string
   summary?: string
-  /** Short plain-text context inside the same disclosure target. */
-  preview?: readonly string[]
+  /** Non-interactive content inside the collapsed disclosure target. */
+  preview?: ReactNode
   badges?: ReactNode
   secondary?: ReactNode
   status?: ReactNode
@@ -102,7 +102,7 @@ export function TimelineRow({
       {summary ? <span className="helmx-timeline-row-summary" id={summaryId} title={summary}>{summary}</span> : null}
     </span>
   )
-  const showPreview = disclosure && !disclosure.open && preview?.length
+  const showPreview = disclosure && !disclosure.open && preview != null
   const result = status != null || trailing != null ? (
     <span className="helmx-timeline-row-result">
       {trailing != null ? <span className="helmx-timeline-row-trailing tabular-nums" id={trailingId}>{trailing}</span> : null}
@@ -128,9 +128,7 @@ export function TimelineRow({
         {content}
         {result}
         {showPreview ? (
-          <span id={`${baseId}-preview`} className="helmx-timeline-row-preview">
-            {preview.map((line, i) => <span key={i} className="truncate">{line}</span>)}
-          </span>
+          <span id={`${baseId}-preview`} className="helmx-timeline-row-preview">{preview}</span>
         ) : null}
         {navigation !== undefined && !hasJump ? <HelmxIcon name="external-link" size={11} className="helmx-timeline-row-link" /> : null}
       </button>
