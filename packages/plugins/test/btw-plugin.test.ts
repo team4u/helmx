@@ -144,6 +144,7 @@ describe('btw-plugin pure helpers & client models', () => {
 describe('BtwRunner lifecycle & guards', () => {
   function createRunnerHarness(opts: {
     project?: { resolve: (id: number) => { id: string } | undefined; attach: () => void }
+    forkModel?: string
     onCopy?: (targetId: number) => void
     parentReadOnly?: boolean; idleTtlMs?: number; isClosing?: boolean
     config?: { model?: string; timeoutMs?: number; idleTtlMs?: number }
@@ -195,7 +196,7 @@ describe('BtwRunner lifecycle & guards', () => {
         forkConversation: async (parentId: number, forkOpts?: { title?: string; ownedBy?: 'human' | 'helmx' }) => {
           forkParents.push(parentId)
           const id = ++nextChildId
-          const child = makeConv(id, { title: forkOpts?.title ?? `btw #${id}`, ownedBy: forkOpts?.ownedBy ?? 'helmx', forkedFrom: { conversationId: parentId }, model: convs.get(parentId)!.model, status: 'working' })
+          const child = makeConv(id, { title: forkOpts?.title ?? `btw #${id}`, ownedBy: forkOpts?.ownedBy ?? 'helmx', forkedFrom: { conversationId: parentId }, model: opts.forkModel ?? convs.get(parentId)!.model, status: 'working' })
           convs.set(id, child)
           if (entriesByConv.get(parentId)?.length) entriesByConv.set(id, [...entriesByConv.get(parentId)!])
           return child
@@ -550,6 +551,13 @@ describe('BtwRunner lifecycle & guards', () => {
     assert.equal(planned.createdInits.length, 0)
     await planned.runner.stopAll()
 
+    const realigned = createRunnerHarness({ modelCatalog, forkModel: 'acp/fake/m1' })
+    await assertRejectsCode(() => realigned.runner.ask(10, {
+      question: 'Explain', nextTurnModel: 'openai/gpt-4o-mini', wait: false, keepOpen: true,
+    }), 'btw_agent_turn_model_unsupported', 409)
+    assert.deepEqual(realigned.forkParents, [10])
+    assert.deepEqual(realigned.submitted, [])
+    assert.deepEqual([...realigned.convs.keys()], [10])
     const hAcp = createRunnerHarness({ modelCatalog })
     hAcp.convs.set(10, makeConv(10, { model: 'tier/coding' }))
     await assertRejectsCode(() => hAcp.runner.ask(10, { question: 'Explain' }), 'btw_agent_turn_model_unsupported', 409)

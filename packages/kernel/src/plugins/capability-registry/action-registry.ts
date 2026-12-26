@@ -111,7 +111,7 @@ export class ActionRegistry extends PluginEntryRegistry<ActionEntry> {
         inputSchema: spec.inputSchema, outputSchema: spec.outputSchema,
         visibility, exposeAsTool: !!tool,
         ...(toolName !== undefined ? { toolName } : {}),
-        ...pickDefinedFields(spec, 'presentationMetaSchema', 'exposeToPrompt', 'idempotent', 'readOnly', 'scope'),
+        ...pickDefinedFields(spec, 'acceptsFiles', 'presentationMetaSchema', 'exposeToPrompt', 'idempotent', 'readOnly', 'scope'),
         ...prompt,
         ...(spec.cli ? { cli: jsonClone(spec.cli) } : {}),
       },

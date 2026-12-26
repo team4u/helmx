@@ -37,6 +37,7 @@ export interface TemplateSlotComposerProps {
   onNotice?: (message: string, tone: UiNoticeLevel, body?: string) => void
   handleRef?: React.RefObject<TemplateSlotComposerHandle | null>
   onSlotChange: (name: string, value: string) => void
+  requireModifierToSubmit?: boolean
   onSubmit: (event: TemplateSlotSubmitEvent) => void
   onEditAsText: () => void
   onClear: () => void
@@ -56,7 +57,7 @@ const getSlotValue = (values: Readonly<Record<string, string>>, name: string, fa
 export function TemplateSlotComposer({
   session, disabled = false, browseNodeId = 'local', inline = false, compact = false, className,
   locale: localeProp, copy: copyOverride, allowedFormats, onNotice: onNoticeProp, handleRef,
-  onSlotChange, onSubmit, onEditAsText, onClear, onPasteFiles,
+  onSlotChange, onSubmit, requireModifierToSubmit, onEditAsText, onClear, onPasteFiles,
 }: TemplateSlotComposerProps): React.JSX.Element {
   const hostPort = useContext(PluginClientHostContext)
   const hostLocale = usePluginLocale()
@@ -159,7 +160,7 @@ export function TemplateSlotComposer({
       event.preventDefault()
       event.stopPropagation()
       focusOccurrence(next)
-    } else if (!skipSubmit && isTemplateSlotSubmitEnterEvent(event)) {
+    } else if (!skipSubmit && isTemplateSlotSubmitEnterEvent(event) && (!requireModifierToSubmit || ctrlKey || metaKey)) {
       event.preventDefault()
       event.stopPropagation()
       if (!disabled && validateAndFocusMissing()) onSubmit({ metaKey, ctrlKey })

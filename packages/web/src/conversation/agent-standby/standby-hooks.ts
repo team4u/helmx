@@ -34,6 +34,7 @@ import {
   admitStandbyFiles,
   clearStandbyDraft,
   clearStandbyFocusRequest,
+  conversationDraftScopeKey,
   currentStandbyDraftEpoch,
   executeStandbySend,
   getStandbyDraft,
@@ -321,6 +322,7 @@ export function useStandbySend(input: {
       return null
     }
     return executeStandbySend({ panel: isSplit ? 'split' : 'primary', ...target, purpose: purpose?.key }, {
+      action: purpose?.action,
       assertIndependent: id => assertAssistantTarget(store, id, t),
       isProviderActive: id => !!store?.getPlugins().some(p => p.id === id && isPluginSummaryActive(p)),
       isScopeAvailable: scope => {
@@ -349,7 +351,7 @@ export function useStandbySend(input: {
         if (current.text || current.references.length) {
           if (!current.uneditedPrefill && !current.templateSession) draftPersistence.writeSavedDraft(scopeKey, current)
         } else draftPersistence.clearSavedDraft(scopeKey)
-        draftPersistence.recordInputHistory(scopeKey, text, references)
+        draftPersistence.recordInputHistory(purpose?.action ? conversationDraftScopeKey(conversationId) : scopeKey, text, references)
         if (!purpose?.isDialogOpen) purpose?.onAccepted(conversationId)
       },
     }, t, modelDefaultEnv, modelPreflight, profile).finally(() => {
@@ -364,6 +366,8 @@ export function useStandbySend(input: {
   const submitDraft = useStableCallback(() => {
     const rec = getStandbyDraft(draftKey)
     if (commandPendingRef.current || rec.sending) return
+    // Quoted commands in a task or question are user content, never local commands.
+    if (purpose?.action) { void send(); return }
     const matched = matchPluginSlash(rec.text.trim(), slashPluginCommands)
     if (matched) { executeStandbyPluginCommand(matched.cmd, 'clear', { ...(matched.args ? { args: matched.args } : {}), source: 'slash' }); return }
     const action = standbyManageAction(rec.text)

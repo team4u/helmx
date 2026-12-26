@@ -5,7 +5,7 @@ import {
   Button, HelmxIcon, Stack, UiScopeContext, UiStateScopeContext, useScreenTabHost,
   useScreenTopbarNavigation, useScreenTopbarTrailing, useWindowHeader, useModelDisplay,
 } from '@helmx/ui'
-import { ComposerCommandContext, PluginClientContext, useHostModels } from '@helmx/plugin-client'
+import { ComposerCommandContext, PluginClientContext, useHostModels, type ConversationDraftAction } from '@helmx/plugin-client'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { draftGroup } from '../lib/conversation-directory.js'
 import { pluginSlashCommandsFor } from '../lib/commands-model.js'
@@ -62,7 +62,7 @@ import type { TemplateSlotComposerHandle } from './TemplateSlotComposer.js'
 export interface AgentStandbyPaneProps extends Omit<AgentTarget, 'kind'> {
   isSplit?: boolean
   embedded?: boolean
-  purpose?: { key: string; isDialogOpen?: () => boolean; select: (target: AgentTarget) => void; onAccepted: (id: number) => void }
+  purpose?: { key: string; action?: ConversationDraftAction; isDialogOpen?: () => boolean; select: (target: AgentTarget) => void; onAccepted: (id: number) => void }
 }
 
 export function AgentStandbyPane(props: AgentStandbyPaneProps) {
@@ -107,7 +107,13 @@ function StandbyPaneContent({ profileId, nodeId, cwd, draftScope, isSplit, purpo
   const templateHandleRef = useRef<TemplateSlotComposerHandle | null>(null)
   const configLocked = draft.sending || draft.conversationId !== undefined
 
-  const profile = useMemo(() => profiles.find((p) => p.id === profileId), [profiles, profileId])
+  const action = purpose?.action
+  const defaults = action?.defaults?.(profileId)
+  const profile = useMemo(() => {
+    const current = profiles.find(p => p.id === profileId)
+    if (!current || (!defaults?.model && !defaults?.thinkingLevel)) return current
+    return { ...current, model: defaults?.model ?? current.model, thinkingLevel: defaults?.thinkingLevel ?? current.thinkingLevel }
+  }, [profiles, profileId, defaults?.model, defaults?.thinkingLevel])
   const enabledPluginIds = useMemo(() => collectEnabledPluginIds(plugins), [plugins])
   const humanSelectable = profile !== undefined && isHumanSelectableProfile(profile, enabledPluginIds)
   const lastCreatedProfileId = useLastCreatedProfileId()
@@ -184,7 +190,7 @@ function StandbyPaneContent({ profileId, nodeId, cwd, draftScope, isSplit, purpo
     if (becameConfigured && !draft.sending && draft.error !== null) updateStandbyDraft(draftKey, { error: null })
   }, [draftKey, hasConfiguredModel, draft.sending, draft.error])
 
-  const canAutoSend = () => envError === null && hasUsableModel && !commands.commandPendingRef.current
+  const canAutoSend = () => !action && envError === null && hasUsableModel && !commands.commandPendingRef.current
 
   const { submitDraft } = useStandbySend({
     draftKey, target, modelDefaultEnv, modelPreflight, profile, isSplit, embedded, paneRef, purpose,
@@ -286,7 +292,7 @@ function StandbyPaneContent({ profileId, nodeId, cwd, draftScope, isSplit, purpo
                 onReturnFocus={returnFocusToTextarea}
                 onFallbackFocusComposer={focus}
               />
-              <StandbyEnvBar key={draftKey} draftKey={draftKey} draft={draft} defaultEnv={defaultEnv} disabled={configLocked} onResetToDefault={resetEnvToDefault} />
+              {!action?.inheritedEnvironment && <StandbyEnvBar key={draftKey} draftKey={draftKey} draft={draft} defaultEnv={defaultEnv} disabled={configLocked} onResetToDefault={resetEnvToDefault} />}
             </div>
             {envError && <div className="agent-standby-env-error" role="alert">{envError}</div>}
             {modelReadiness !== 'ready' ? (
@@ -313,6 +319,7 @@ function StandbyPaneContent({ profileId, nodeId, cwd, draftScope, isSplit, purpo
         {standbyReady && profile !== undefined ? (
           <ComposerCommandContext.Provider value={commands.commandRegistry}>
             <StandbyComposer
+              action={action}
               draftScope={draftScope}
               setDraftScope={purpose ? undefined : setDraftScope}
               draftKey={draftKey}

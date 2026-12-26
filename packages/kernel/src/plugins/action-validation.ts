@@ -115,6 +115,7 @@ export function validateActionBasics<TIn, TOut>(
   if (spec.id.includes('.')) failSpec(`Plugin ${pluginId} action id cannot contain '.' (qualified names split on first '.'): ${spec.id}`);
   if (typeof spec.description !== 'string' || !spec.description) failSpec(`Plugin ${pluginId} action ${spec.id} is missing description`);
   if (!isJsonObject(spec.inputSchema) || !isJsonObject(spec.outputSchema)) failSpec(`Plugin ${pluginId} action ${spec.id} must declare both inputSchema and outputSchema`);
+  if (spec.acceptsFiles !== undefined && typeof spec.acceptsFiles !== 'boolean') failSpec(`Action ${pluginId}.${spec.id} acceptsFiles must be boolean`);
   if (!delegate && typeof spec.handler !== 'function') failSpec(`Plugin ${pluginId} action ${spec.id} is missing handler`);
   if (delegate) {
     if (spec.handler !== undefined) failSpec(`Action ${pluginId}.${spec.id} cannot declare both a handler and a delegate`, { pluginId, actionId: spec.id });

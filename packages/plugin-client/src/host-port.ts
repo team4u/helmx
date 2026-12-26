@@ -112,7 +112,7 @@ export interface PluginClientActionPort {
   /** Read a current action contract by its run_action ID (`pluginId.actionId`) without issuing a request. */
   getActionManifest(qualifiedId: string): ActionManifest | undefined
   /** `opts.intent: 'query'` asks the server to run only `readOnly: true` actions (403 `action_not_read_only` otherwise). */
-  invokePluginAction(pluginId: string, actionId: string, input: unknown, conversationId?: number, opts?: { intent?: 'query' }): Promise<unknown>
+  invokePluginAction(pluginId: string, actionId: string, input: unknown, conversationId?: number, opts?: { intent?: 'query'; files?: readonly File[] }): Promise<unknown>
   fetchPluginRoute?(pluginId: string, path: string, init?: RequestInit): Promise<Response>
   requestPluginChannelTicket?(pluginId: string, channelId: string, scope?: Record<string, unknown>): Promise<{ ticket: string; expiresAt: number }>
   submitConversationInput(conversationId: number, input: { text: string; whenBusy?: WhenBusy }): Promise<void>
@@ -184,7 +184,30 @@ export interface ConversationDraftInput {
   references: ContextReference[]
 }
 
+export interface ConversationDraftSubmission {
+  profileId: string
+  text: string
+  model?: string
+  thinkingLevel?: string
+  nextTurnModel?: string
+  nextTurnThinkingLevel?: string
+  nodeId?: string
+  cwd?: string
+  references?: ContextReference[]
+}
+
+/** A plugin owns creation and admission. The host owns editing, uploads and send lifecycle. */
+export interface ConversationDraftAction {
+  sourceConversationId: number
+  label: string
+  confirm?: boolean
+  inheritedEnvironment?: boolean
+  defaults?: (profileId: string) => { model?: string; thinkingLevel?: string }
+  submit: (draft: ConversationDraftSubmission, files: readonly File[]) => Promise<number>
+}
+
 export interface ConversationDraftProps {
+  action?: ConversationDraftAction
   initial?: ConversationDraftInput
   onAccepted: (conversationId: number) => void
   children: (editor: ReactNode, sending: boolean) => ReactNode

@@ -7,7 +7,7 @@ import {
   pickDefinedFields,
   s,
   COMPOSER_DOCK_SLOT, CONVERSATION_SELECTION_SLOT,
-  type PluginActionCliSpec, type PluginDefinition, type Schema,
+  type PluginActionContext, type PluginActionCliSpec, type PluginDefinition, type Schema,
 } from '@helmx/protocol'
 import { resolvePluginClientAssets } from './asset-paths.js'
 import { registerReadOnlyGuard } from './conversation-guards.js'
@@ -122,22 +122,22 @@ export function createBtwPlugin(options: BtwPluginOptions = {}): PluginDefinitio
       ctx.host.onEvent('conversation.deleted', (p) => runner.handleConversationDeleted(p))
 
       function register<I extends { conversationId?: number }, O>(
-        id: string, inputSchema: Schema<I>, outputSchema: Schema<O>, run: (id: number, input: NoInfer<I>) => Promise<NoInfer<O>>,
-        description: string, cliDescription: string, flags: { idempotent: boolean; readOnly?: boolean; cli?: PluginActionCliSpec },
+        id: string, inputSchema: Schema<I>, outputSchema: Schema<O>, run: (id: number, input: NoInfer<I>, files?: PluginActionContext['files']) => Promise<NoInfer<O>>,
+        description: string, cliDescription: string, flags: { acceptsFiles?: boolean; idempotent: boolean; readOnly?: boolean; cli?: PluginActionCliSpec },
       ) {
         const { cli, ...policy } = flags
         ctx.action<I, O>({
           id, visibility: 'public', exposeToPrompt: false, ...policy, inputSchema, outputSchema,
           description,
           cli: { command: ['btw', id], description: cliDescription, ...cli },
-          handler: (input, context) => run(resolveTargetConversationId(input.conversationId, context), input),
+          handler: (input, context) => run(resolveTargetConversationId(input.conversationId, context), input, context.files),
         })
       }
 
       register(BTW_ACTION_ASK, BTW_ASK_INPUT_SCHEMA, BTW_ASK_OUTPUT_SCHEMA, runner.ask.bind(runner),
         'Ask a temporary /btw side question in a same-profile forked or cross-profile (@<profileId> / --profile-id) side conversation without modifying the parent history (--conversation-id or --current; pass --keep-open to keep open)',
         'Ask a temporary /btw side question (supports --profile-id or leading @<profileId>)',
-        { idempotent: false, cli: { positional: [{ field: 'question', required: true }], timeoutMs: 0 } })
+        { acceptsFiles: true, idempotent: false, cli: { positional: [{ field: 'question', required: true }], timeoutMs: 0 } })
       register(BTW_ACTION_STOP, BTW_STOP_INPUT_SCHEMA, BTW_STOP_OUTPUT_SCHEMA, runner.stop.bind(runner),
         'Abort an in-flight /btw turn for a parent or #btw conversation (--conversation-id or --current)',
         'Abort the currently running /btw turn', { idempotent: true })

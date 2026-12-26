@@ -4,10 +4,12 @@
  * plus `/api/actions` manifest listing and invocation.
  */
 import { createBrotliDecompress, createGunzip, createInflate } from 'node:zlib'
-import { HelmxError, isPluginSummaryActive, omitUndefined, redactJsonValue, type PluginManagementPort } from '@helmx/protocol'
-import { parseActionInvokeBody, parseActionInvokeIntent, requireIdParam, ValidationError, type PluginHost, type SecretStash, type SessionDocEventHub } from '@helmx/kernel'
+import { HelmxError, isPluginSummaryActive, omitUndefined, redactJsonValue, type PluginActionContext, type PluginManagementPort } from '@helmx/protocol'
+import { MAX_ARTIFACT_BYTES, parseActionInvokeBody, parseActionInvokeIntent, requireIdParam, ValidationError, type PluginHost, type SecretStash, type SessionDocEventHub } from '@helmx/kernel'
 import { CORE_OPERATION_BY_ACTION, coreIsIdempotent } from './core-operation-router.js'
 import {
+  DEFAULT_MAX_BODY_BYTES,
+  readBinaryBodyWithLimit,
   compressGzip,
   decodeSegment,
   errorResponse,
@@ -66,6 +68,29 @@ export async function handlePluginSpecialRoute(ctx: RouteContext, kernel: Plugin
   return undefined
 }
 
+// Files travel with the action so a rejected draft never uploads to the source conversation.
+async function readActionRequest(request: Request) {
+  const type = request.headers.get('content-type') ?? ''
+  if (!/^multipart\/form-data\b/i.test(type)) return { ...parseActionInvokeBody(await readJsonBody(request)), files: undefined }
+  const bytes = await readBinaryBodyWithLimit(request, 4 * MAX_ARTIFACT_BYTES + DEFAULT_MAX_BODY_BYTES)
+  let form: FormData
+  try { form = await new Response(bytes, { headers: { 'content-type': type } }).formData() }
+  catch { throw new ValidationError('Invalid multipart action request') }
+  const parts = form.getAll('file')
+  const body = form.get('action')
+  if (!parts.length || typeof body !== 'string' || [...form.keys()].length !== parts.length + 1) {
+    throw new ValidationError('Expected one action and one or more file parts')
+  }
+  const envelope = parseActionInvokeBody(await readJsonBody(new Request(request.url, { method: 'POST', body })))
+  const files = []
+  for (const part of parts) {
+    if (typeof part === 'string' || !part.name) throw new ValidationError('Expected a named file')
+    if (part.size > MAX_ARTIFACT_BYTES) throw new HelmxError('artifact_too_large', 'File exceeds 15 MiB', 413)
+    files.push({ name: part.name, mimeType: part.type || 'application/octet-stream', bytes: new Uint8Array(await part.arrayBuffer()) })
+  }
+  return { ...envelope, files }
+}
+
 export async function handleActionsDomain(ctx: RouteContext, kernel: Pick<PluginRoutesTarget, 'plugins'>, redactor: JsonRedactor | undefined): Promise<Response> {
   const { method, segments } = ctx
   const [, second, third, fourth] = segments
@@ -103,23 +128,23 @@ export async function handleActionsDomain(ctx: RouteContext, kernel: Pick<Plugin
     }
   }
 
-  const { input, conversationId: bodyConvId } = parseActionInvokeBody(await readJsonBody(ctx.request))
+  const { input, conversationId: bodyConvId, files } = await readActionRequest(ctx.request)
   // `intent` is a transport-level control parameter, never part of the action input. Strict parse: absent ≠ empty,
   // duplicates and any non-`query` value are rejected before dispatch instead of silently downgrading to "no intent".
   const intent = parseActionInvokeIntent(ctx.url.searchParams)
-  return jsonOk(redactor, await invokeHttpAction(ctx, kernel.plugins, pluginId, actionId, input, bodyConvId, intent))
+  return jsonOk(redactor, await invokeHttpAction(ctx, kernel.plugins, pluginId, actionId, input, bodyConvId, intent, files))
 }
 
 /** Both HTTP surfaces stamp identity from verified credentials. A scoped token owns
  * the conversation field even when its grant deliberately omits a conversation. */
 export function invokeHttpAction(
   ctx: RouteContext, plugins: Pick<PluginRoutesHost, 'invokeAction'>, pluginId: string, actionId: string,
-  input: unknown, bodyConversationId?: number, intent?: 'query',
+  input: unknown, bodyConversationId?: number, intent?: 'query', files?: PluginActionContext['files'],
 ) {
   const scope = ctx.authKind === 'process' ? ctx.processScope : undefined
   const conversationId = isScopedProcessToken(scope) ? scope.conversationId : scope?.conversationId ?? bodyConversationId
   return plugins.invokeAction(pluginId, actionId, input,
-    omitUndefined({ conversationId, signal: ctx.request.signal }),
+    omitUndefined({ conversationId, signal: ctx.request.signal, files }),
     omitUndefined({ surface: 'http' as const, authKind: ctx.authKind, callerPrincipal: scope?.principal, intent }),
   )
 }

@@ -102,7 +102,7 @@ export function createPluginClientContext(
     pluginId,
     callAction: (actionId, input, options) => {
       if (options?.conversationId !== undefined) assertConversationId(options.conversationId, 'options.conversationId')
-      return port.invokePluginAction(options?.pluginId ?? pluginId, actionId, input, options?.conversationId ?? conversationId, options?.intent !== undefined ? { intent: options.intent } : undefined)
+      return port.invokePluginAction(options?.pluginId ?? pluginId, actionId, input, options?.conversationId ?? conversationId, options?.intent || options?.files?.length ? { ...(options.intent && { intent: options.intent }), ...(options.files?.length && { files: options.files }) } : undefined)
     },
     fetchRoute: async (path, init) => {
       assertValidPluginRoutePath(path)

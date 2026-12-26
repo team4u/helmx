@@ -149,6 +149,8 @@ export interface PluginHookRegistry {
 }
 
 export interface PluginActionContext {
+  /** Request-local binary parts. Never persisted in the JSON action input. */
+  readonly files?: readonly { name: string; mimeType: string; bytes: Uint8Array }[]
   /** References from human inputs in the active turn, stamped for model calls by the host. */
   readonly turnReferences?: ReadonlyArray<ContextReference>
   conversationId?: number

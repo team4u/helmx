@@ -274,6 +274,24 @@ test('invalid draft fields and foreign attachments cannot leave a side conversat
   assert.equal(readBtwDocOn(kernel, conversationId), null)
 })
 
+test('replacing a side question validates and reads its attachments before tearing it down', async () => {
+  const { kernel, faux } = env
+  const { conversations, artifacts } = kernel
+  const parent = await conversations.createConversation({ title: 'Nested question' })
+  faux.setResponses([fauxAssistantMessage('Ready'), fauxAssistantMessage('Reviewed')])
+  const first = (await askBtw(kernel, parent.id, 'Prepare', { keepOpen: true })).btwConversationId!
+  const file = await artifacts.writeUploaded(first, { name: 'side.txt', bytes: Buffer.from('side note') })
+  const foreign = await artifacts.writeUploaded(parent.id, { name: 'parent.txt', bytes: Buffer.from('parent note') })
+  const replace = (id: string) => askBtw(kernel, first, 'Review', { keepOpen: true, attachments: [id] })
+  await assertRejectsCode(() => replace(foreign.id), 'artifact_forbidden', 403)
+  assert.equal(readBtwDocOn(kernel, parent.id)?.btwConversationId, first)
+  const second = (await replace(file.id)).btwConversationId!
+  assert.ok(second !== first && !conversations.listConversations().some(c => c.id === first))
+  const [copy] = await artifacts.list(second)
+  assert.equal(Buffer.from(await artifacts.readBuffer(copy!.id)).toString(), 'side note')
+  await btwInvoke(kernel, BTW_ACTION_DISMISS, { conversationId: second })
+})
+
 test('a steering message and original question share the final answer, and reset invalidates the selection', async () => {
   const { kernel, faux } = env
   const parent = await kernel.conversations.createConversation({ title: 'Steering' })

@@ -15,11 +15,11 @@ import {
   type Profile,
 } from '@helmx/protocol/browser'
 import { Button, HelmxIcon, IconButton, Tooltip } from '@helmx/ui'
-import { PluginSlot } from '@helmx/plugin-client'
+import { PluginSlot, type ConversationDraftAction } from '@helmx/plugin-client'
 import type { ModelCatalogDefaults } from '../../lib/api.js'
 import { useWebLocale } from '../../i18n/use-web-locale.js'
 import type { QualifiedCommand } from '../../lib/commands-model.js'
-import { useStoreActions } from '../../lib/store-context.js'
+import { useConversationDetail, useStoreActions } from '../../lib/store-context.js'
 import { useHideKeyboardHints } from '../../lib/use-media-query.js'
 import { formatModShortcut } from '../../shell/shortcuts-model.js'
 import { standbySkillScope } from '../../skills/skill-scope-model.js'
@@ -33,6 +33,7 @@ import {
 import {
   buildMergedInputHistory,
   canRestoreStandbyDraft,
+  conversationDraftScopeKey,
   clearStandbyDraft,
   getStandbyDraft,
   useComposerEdits,
@@ -52,6 +53,7 @@ import { useLocalFilePreviewUrls } from '../preview-blob-hooks.js'
 import { buildStandbyAttachmentItems, type StandbyDraftActions, type StandbyPluginCommands } from './standby-hooks.js'
 
 interface StandbyComposerProps extends Pick<ComposerToolbarSlotProps, 'draftScope' | 'setDraftScope'> {
+  action?: ConversationDraftAction
   draftKey: string
   draft: StandbyDraftState
   profile: Profile
@@ -71,6 +73,7 @@ interface StandbyComposerProps extends Pick<ComposerToolbarSlotProps, 'draftScop
 }
 
 export function StandbyComposer({
+  action,
   draftScope,
   setDraftScope,
   draftKey,
@@ -97,14 +100,15 @@ export function StandbyComposer({
   const { openTarget, openArtifactPreview } = useStoreActions()
   const draftPersistence = useComposerDraftPersistence()
   const persistenceScopeKey = standbyDraftScopeKey(draftKey)
-  const sessionHistory = useComposerInputHistory(persistenceScopeKey)
-  const mergedStandbyHistory = useMemo(() => buildMergedInputHistory(sessionHistory), [sessionHistory])
+  const sessionHistory = useComposerInputHistory(action ? conversationDraftScopeKey(action.sourceConversationId) : persistenceScopeKey)
+  const history = useConversationDetail(action?.sourceConversationId)
+  const mergedStandbyHistory = useMemo(() => buildMergedInputHistory(sessionHistory, history?.entries), [sessionHistory, history?.entries])
   const [restoredSessionDraft, setRestoredSessionDraft] = useState(false)
   const restoredScopeRef = useRef<string | null>(null)
   const scopeTarget = anchoredConversation === undefined ? standbyScopeTarget : undefined
   const busy = draft.sending
   const inFlight = busy || runningCommand !== null
-  const hasContent = draft.text.trim() !== '' || draft.references.length > 0 || draft.localFiles.length > 0 || draft.uploaded.length > 0
+  const hasContent = draft.text.trim() !== '' || (!action && (draft.references.length > 0 || draft.localFiles.length > 0 || draft.uploaded.length > 0))
   const sendDisabled = inFlight || !hasContent || envError !== null
   const effectiveModel = effectiveModelProp ?? (anchoredConversation?.model || resolveStandbyEffectiveModel(draft.model, profile.model, modelDefaults.defaultModel))
 
@@ -160,7 +164,7 @@ export function StandbyComposer({
   const browseNodeId = draft.envCustomized ? (draft.envNodeId || 'local') : (modelDefaultEnv?.nodeId || profile.nodeId || 'local')
   const standbyScope = useMemo(() => standbySkillScope(draft, profile), [draft.envCustomized, draft.envNodeId, draft.envCwd, profile])
   const slotBase = { ownerPluginId: 'builtin:composer', conversationId: anchoredConversation?.id, scopeTarget }
-  const draftSlotProps = { effectiveModel, profileId: profile.id, draftMeta: draft.inputMeta, setDraftMeta, draftScope, setDraftScope, disabled: inFlight || anchored }
+  const draftSlotProps = { effectiveModel, profileId: profile.id, draftMeta: draft.inputMeta, setDraftMeta: action ? undefined : setDraftMeta, draftScope, setDraftScope, disabled: inFlight || anchored }
 
   const wiring = useComposerShellWiring({
     textareaRef,
@@ -191,6 +195,7 @@ export function StandbyComposer({
     renderMenuSlot: (closeMenu) => (
       <PluginSlot {...slotBase} name={COMPOSER_MENU_SLOT} slotProps={{ ...draftSlotProps, onCloseMenu: closeMenu } satisfies ComposerMenuSlotProps} />
     ),
+    requireModifierToSubmit: action?.confirm,
     onSubmitEnter: handleSend,
   })
 
@@ -252,7 +257,7 @@ export function StandbyComposer({
           ) : undefined,
         templateEditor:
           draft.templateSession !== undefined ? (
-            <TemplateSlotComposer handleRef={templateHandleRef} session={draft.templateSession} disabled={busy} browseNodeId={browseNodeId} onSlotChange={updateTemplateSlot} onSubmit={handleSend} onEditAsText={exitTemplateToPlainText} onClear={clearTemplateSession} onPasteFiles={wiring.shellProps.files.onPaste} />
+            <TemplateSlotComposer handleRef={templateHandleRef} session={draft.templateSession} disabled={busy} browseNodeId={browseNodeId} onSlotChange={updateTemplateSlot} requireModifierToSubmit={action?.confirm} onSubmit={handleSend} onEditAsText={exitTemplateToPlainText} onClear={clearTemplateSession} onPasteFiles={wiring.shellProps.files.onPaste} />
           ) : undefined,
         modelPicker: (
           <StandbyModelPicker draftKey={draftKey} draft={draft} profile={profile} modelDefaults={modelDefaults} anchoredConversation={anchoredConversation} disabled={busy} isSplit={isSplit} onReturnFocus={wiring.returnFocusToTextarea} />
@@ -261,7 +266,9 @@ export function StandbyComposer({
         toolbar: <PluginSlot {...slotBase} name={COMPOSER_TOOLBAR_SLOT} className="composer-toolbar-slot" slotProps={draftSlotProps satisfies ComposerToolbarSlotProps} />,
         sendControls: (
           <span className="composer-toolbar-right">
-            <IconButton variant="primary" size="md" pill pending={inFlight} disabled={sendDisabled} className="btn-send" icon={<HelmxIcon name="arrow-up" size={18} />} onClick={handleSend} title={envError ?? t(hideShortcutHints ? 'composer.standby.sendTitleMobile' : 'composer.standby.sendTitle')} aria-label={busy ? t('composer.standby.sendingAria') : runningCommand !== null ? t('composer.command.runningAria') : t('composer.sendControls.send')} />
+            {action ? <Button variant="primary" size="md" pill pending={inFlight} disabled={sendDisabled} onClick={handleSend}>
+              {action.label}
+            </Button> : <IconButton variant="primary" size="md" pill pending={inFlight} disabled={sendDisabled} className="btn-send" icon={<HelmxIcon name="arrow-up" size={18} />} onClick={handleSend} title={envError ?? t(hideShortcutHints ? 'composer.standby.sendTitleMobile' : 'composer.standby.sendTitle')} aria-label={busy ? t('composer.standby.sendingAria') : runningCommand !== null ? t('composer.command.runningAria') : t('composer.sendControls.send')} />}
           </span>
         ),
         statusRow: <PluginSlot {...slotBase} name={COMPOSER_STATUS_SLOT} className="composer-status-slot" slotProps={{ effectiveModel, profileId: profile.id } satisfies ComposerStatusSlotProps} />,

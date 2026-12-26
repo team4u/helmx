@@ -291,6 +291,9 @@ export class CapabilityRegistry {
     if (!entry) throw new HelmxError('unknown_action', `Plugin ${pluginId} action ${actionId} is not declared`, 404, { pluginId, actionId });
     const caller: ActionCallerIdentity = options.caller ?? { surface: 'http' };
     this.actions.assertInvocableBy(entry, caller);
+    if (context.files?.length && entry.manifest.acceptsFiles !== true) {
+      throw new HelmxError('validation_error', `Action ${pluginId}.${actionId} does not accept files`, 400);
+    }
     const label = toolName === undefined ? `Action ${pluginId}.${actionId}` : `Tool ${toolName}`;
     assertScopeAllows(pluginId, label, entry.manifest.scope, context.conversationId, options.getConversation);
     validatePluginInput(pluginId, toolName ?? actionId, entry.manifest.inputSchema, input);
@@ -351,7 +354,7 @@ export class CapabilityRegistry {
     const nonBlank = (v: unknown): v is string => typeof v === 'string' && v.trim().length > 0;
     const effectiveContext: PluginActionContext = {
       ...(context.turnReferences?.length ? { turnReferences: structuredClone(context.turnReferences) } : {}),
-      ...pickDefinedFields(context, 'conversationId', 'signal'),
+      ...pickDefinedFields(context, 'conversationId', 'signal', 'files'),
       ...(caller.authKind !== undefined ? { authKind: caller.authKind } : {}),
       ...(nonBlank(caller.callerPrincipal) ? { callerPrincipal: caller.callerPrincipal } : {}),
       ...((caller.surface === 'plugin' || caller.surface === 'delegate') && nonBlank(caller.callerPluginId) ? { callerPluginId: caller.callerPluginId } : {}),

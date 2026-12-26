@@ -205,6 +205,7 @@ export interface ComposerShellWiringInput extends Omit<UseComposerPopoversInput,
   /** Selection-aware template application used by the `+` menu picker (plain text replaces the selection, slots need an empty remainder). */
   applyStarter?: (prompt: string, preset?: PromptTemplateModelPreset, options?: ApplyStarterOptions) => void
   applySlashTemplate?: (prompt: string, preset?: PromptTemplateModelPreset, options?: { autoSend?: boolean }) => void
+  requireModifierToSubmit?: boolean
   onSubmitEnter: (e: React.KeyboardEvent<HTMLTextAreaElement>) => void
   onExtraKeyDown?: (e: React.KeyboardEvent<HTMLTextAreaElement>, completions: UseComposerCompletionsResult) => void
 }
@@ -305,7 +306,7 @@ export function useComposerShellWiring(input: ComposerShellWiringInput): Compose
 
   const onKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>): void => {
     if (e.defaultPrevented || e.nativeEvent.defaultPrevented || completions.shouldDeferKeyToPopover(e)) return
-    if (isComposerSubmitEnterEvent(e)) {
+    if (isComposerSubmitEnterEvent(e) && (!input.requireModifierToSubmit || e.ctrlKey || e.metaKey)) {
       if (!isImeComposing(e)) { e.preventDefault(); input.onSubmitEnter(e) }
       return
     }

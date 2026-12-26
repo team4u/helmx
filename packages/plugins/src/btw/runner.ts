@@ -10,11 +10,11 @@ import {
   pickDefinedFields,
   CONVERSATION_ACTION_GUARD_CAPABILITY_ID, HelmxError, isPluginSummaryActive, isProfileOwnerActive, MODEL_THINKING_LEVELS,
   type ConversationActionGuardCapability, type ConversationEntry, type ConversationSummary,
-  type HelmxPluginContext, type PluginKvHandle, type PluginSessionDocHandle, type TurnOutcome,
+  type HelmxPluginContext, type PluginActionContext, type PluginKvHandle, type PluginSessionDocHandle, type TurnOutcome,
 } from '@helmx/protocol'
 import { agentTurnModel, isUnsupportedOperation } from '../conversation-guards.js'
 import { matchesSourceScope } from '../collaboration/contracts.js'
-import { copyDraftAttachments } from '../draft-input.js'
+import { readDraftFiles, saveDraftFiles } from '../draft-input.js'
 import { PROJECT_CONTEXT_CAPABILITY_ID, type ProjectContextCapability } from '../contracts.js'
 import {
   asConversationEntryEvent, asDeletedConversationId, createKeyedQueue, errorMessageOf,
@@ -521,7 +521,7 @@ export class BtwRunner {
     else this.projectPrefixes.delete(conversationId)
   }
 
-  async ask(targetConversationId: number, input: BtwAskInput): Promise<BtwAskResult> {
+  async ask(targetConversationId: number, input: BtwAskInput, files?: PluginActionContext['files']): Promise<BtwAskResult> {
     this.assertRunning()
     const parsedQuery = parseBtwAskQuery(input.question, input.profileId)
     const rawQuestion = parsedQuery.question
@@ -557,9 +557,9 @@ export class BtwRunner {
         try { return (await host.profiles.get(parent.profileId))?.model }
         catch (err) { if (!isUnsupportedOperation(err)) throw err }
       }
-      const candidateModel = await agentTurnModel(host, model, profileModel)
-        ?? (nextTurnModel && nextTurnModel !== model ? await agentTurnModel(host, nextTurnModel, profileModel) : undefined)
-      if (candidateModel !== undefined) {
+      const checkModel = async (ref: string | undefined) => {
+        const candidateModel = await agentTurnModel(host, ref, profileModel)
+        if (candidateModel === undefined) return
         throw new HelmxError(
           'btw_agent_turn_model_unsupported',
           `Cannot run read-only /btw with external agent_turn model '${candidateModel}': external agents include native write tools that cannot be restricted by kernel tool filters; configure a dedicated read-only LLM model in builtin:btw settings (or pass --model <provider/model>)`,
@@ -568,9 +568,12 @@ export class BtwRunner {
         )
       }
 
+      await checkModel(model)
+      if (nextTurnModel && nextTurnModel !== model) await checkModel(nextTurnModel)
       if (project?.archivedAt !== undefined) {
         throw new HelmxError('project_archived', `Restore project '${project.name}' before opening /btw`, 409)
       }
+      const draftFiles = await readDraftFiles(this.deps.ctx, targetConversationId, input.attachments, files)
       assertSource()
       const existing = this.managedByParent.get(parentConversationId)
       if (existing !== undefined) {
@@ -646,6 +649,9 @@ export class BtwRunner {
           )
         }
 
+        // A fork realigns to persisted defaults, which can differ from the parent's active turn.
+        const actualModel = host.getConversation(btwId).model
+        if (actualModel !== model) await checkModel(actualModel)
         const baseline = await host.getConversationDetail(btwId, { limit: 1 })
         const baselineId = baseline.entries[baseline.entries.length - 1]?.id
         sessionRecord.initialBaselineEntryId = baselineId
@@ -669,8 +675,8 @@ export class BtwRunner {
         }
         assertMembership()
         let attachments: string[] | undefined
-        if (input.attachments?.length) {
-          attachments = await copyDraftAttachments(this.deps.ctx, parentConversationId, btwId, input.attachments)
+        if (draftFiles.length) {
+          attachments = await saveDraftFiles(this.deps.ctx, btwId, draftFiles)
           assertMembership()
         }
         await host.submitInputGuarded(btwId, submittedText, {

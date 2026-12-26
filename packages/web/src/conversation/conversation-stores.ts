@@ -22,7 +22,7 @@ import {
   type Profile,
   type TemplateSessionState,
 } from '@helmx/protocol/browser'
-import { matchesPaneShortcut } from '@helmx/plugin-client'
+import { matchesPaneShortcut, type ConversationDraftAction } from '@helmx/plugin-client'
 import { resolveEffectiveThinkingLevel } from '@helmx/plugin-client/pure'
 import { useIsomorphicLayoutEffect, usePersistedState, useUiStateStore, type UiStateStore } from '@helmx/ui'
 import { subscribeWithSelector } from 'zustand/middleware'
@@ -866,6 +866,7 @@ export function buildStandbyCreateInit(
 export const PERSONAL_DRAFT_PURPOSE = 'personal'
 
 export interface StandbySendDeps {
+  action?: ConversationDraftAction
   assertIndependent: (conversationId: number) => Promise<void>
   isProviderActive: (pluginId: string) => boolean
   isScopeAvailable: (scope: DraftScope) => boolean
@@ -900,7 +901,8 @@ export async function executeStandbySend(
   const record = resolveStandbyDraft(getStandbyDraft(key), coordinate)
   const payload = record.text.trim()
   const references = mergeContextReferences([], record.references).references
-  if (payload === '' && record.localFiles.length === 0 && record.uploaded.length === 0 && references.length === 0) return 'invalid'
+  const { action } = deps
+  if (payload === '' && (action || (!record.localFiles.length && !record.uploaded.length && !references.length))) return 'invalid'
   if (record.sending) return 'busy'
   const envErr = standbyEnvError(record, t)
   if (envErr !== null) {
@@ -936,6 +938,21 @@ export async function executeStandbySend(
   try {
     checkProviders(record)
     if (stale()) return 'stale'
+    if (action) {
+      const { model, thinkingLevel, nextTurnModel, nextTurnThinkingLevel } = record
+      const environment = action.inheritedEnvironment ? undefined : resolveStandbyDefaultEnv(record, profile, modelDefaultEnv)
+      const id = await action.submit({
+        text: payload, profileId, ...environment,
+        ...(references.length && { references }), ...(model && { model }), ...(thinkingLevel && { thinkingLevel }),
+        ...(nextTurnModel && { nextTurnModel }), ...(nextTurnThinkingLevel && { nextTurnThinkingLevel }),
+      }, record.localFiles.map(item => item.file))
+      if (stale()) return 'stale'
+      clearStandbyDraft(key)
+      deps.onSubmitted?.({ conversationId: id, text: payload, references })
+      if (deps.isStillViewing()) deps.navigateToConversation(id)
+      else deps.notifySentInBackground(id)
+      return 'sent'
+    }
     if (conversationId === undefined) {
       const created = await deps.create(buildStandbyCreateInit(profileId, record, modelDefaultEnv, profile))
       if (stale()) return 'stale'
@@ -995,6 +1012,10 @@ export async function executeStandbySend(
   } catch (err) {
     if (stale()) return 'stale'
     updateStandbyDraft(key, { error: errorText(err) })
+    if (action) {
+      if (!deps.isStillViewing()) deps.notifyError(action.label, err)
+      return 'failed'
+    }
     deps.notifyError(t(conversationId !== undefined ? 'composer.standby.sendFailedRetryTitle' : 'composer.standby.createFailedTitle'), err, conversationId)
     return 'failed'
   } finally {

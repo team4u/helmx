@@ -1,13 +1,14 @@
 import { fauxAssistantMessage, fauxToolCall } from '@earendil-works/pi-ai/providers/faux'
 import { getCurrentSystemPrompt, getCurrentTools } from '@earendil-works/pi-ai/utils/transcript'
 import { createHubHandler, handleApi } from '@helmx/hub-http'
+import { createCoreRpcClient } from '@helmx/protocol'
 import { SecretStash } from '@helmx/kernel'
 import { CredentialService } from '@helmx/platform'
 import assert from 'node:assert/strict'
 import { writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { afterAll, beforeAll, test } from 'vitest'
-import { createHubTestApp, openHubTestEnv, runTurn, useTempDir, type HubTestEnv } from './helpers/hub-test-env.js'
+import { createFastTestUserToken, createHubTestApp, openHubTestEnv, runTurn, useTempDir, type HubTestEnv } from './helpers/hub-test-env.js'
 
 let fixture: HubTestEnv
 beforeAll(async () => { fixture = await openHubTestEnv({ prefix: 'helmx-runtime-boundary-' }) })
@@ -66,6 +67,44 @@ test('真实组合：插件对象工具输出、全局机密脱敏、超长输�
     }])
     assert.deepEqual([sawKernelTool, reply], [true, 'checked'])
   } finally { await kernel.plugins.disable('boundary:turn') }
+})
+
+test('multipart drafts deliver files only to the admitted peer and keep retries bound to their content', async () => {
+  const { kernel, faux, dataDir } = fixture
+  const token = await createFastTestUserToken(dataDir)
+  const handle = createHubHandler(kernel)
+  const rpc = createCoreRpcClient({ baseUrl: 'http://localhost', getToken: () => token,
+    fetch: (url, init) => handle(new Request(url, init)) })
+  const source = await kernel.conversations.createConversation({ title: 'Source' })
+  const files = [new File(['review'], '说明.txt', { type: 'text/plain' }), new File(['second'], 'second.txt')]
+  const work = 'builtin:collaboration'
+  const submit = (batch: File[]) => rpc.invokeAction<{ targetConversationId: number }>(work, 'dispatch', {
+    text: 'Check the notes', requestId: 'same-work', expectedScope: null,
+  }, source.id, { files: batch })
+  await assert.rejects(rpc.invokeAction(work, 'topics', { conversationId: source.id }, source.id, { files }), { code: 'validation_error' })
+  const malformed = new FormData()
+  malformed.append('action', '{}')
+  malformed.append('action', '{}')
+  malformed.append('file', files[0]!)
+  await assert.rejects(rpc.requestRaw('POST', '/api/actions/builtin:collaboration/dispatch', { body: malformed }), { status: 400 })
+  faux.setResponses([fauxAssistantMessage('Checked')])
+  const first = await submit(files)
+  await kernel.conversations.waitForIdle(first.targetConversationId)
+  assert.deepEqual(await submit(files), first)
+  await assert.rejects(submit([new File(['changed'], '说明.txt', { type: 'text/plain' }), files[1]!]), { code: 'request_id_conflict' })
+  const names = async (id: number) => (await kernel.artifacts.list(id)).map(a => a.name).sort()
+  assert.deepEqual(await names(first.targetConversationId), ['second.txt', '说明.txt'])
+  assert.deepEqual(await names(source.id), [])
+  const ask = (conversationId: number) => rpc.invokeAction<{ btwConversationId: number }>('builtin:btw', 'ask', {
+    conversationId, question: 'Check the note', keepOpen: true, wait: true,
+  }, conversationId, { files: [files[0]!] })
+  faux.setResponses([fauxAssistantMessage('First'), fauxAssistantMessage('Second')])
+  const one = await ask(source.id)
+  const two = await ask(one.btwConversationId)
+  assert.notEqual(one.btwConversationId, two.btwConversationId)
+  assert.deepEqual(await names(two.btwConversationId), ['说明.txt'])
+  await rpc.invokeAction('builtin:btw', 'dismiss', { conversationId: two.btwConversationId })
+  assert.deepEqual(await names(source.id), [])
 })
 
 test('真实组合：关闭时停止插件服务并结束 SSE；SecretStash 直接/流式脱敏；插件配置隐藏动态机密并掩码声明机密', async (t) => {

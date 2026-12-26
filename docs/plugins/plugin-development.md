@@ -170,6 +170,7 @@ export default {
   - `'public'`：五端全开放；未开启 `exposeAsTool` 且 `exposeToPrompt !== false` 时自动进入 `<available_actions>` 目录，模型按需通过 `run_action({ discover: true, query?, pluginId? })` 检索、`run_action({ actionId, describe: true })` 查看完整 Schema，再 `run_action({ actionId, input })` 调用。
   - `'ui'`：仅供 Web 界面 / HTTP（`callAction` 与 `GET /api/actions` 清单校验）及 `ctx.host.invokeAction` 使用；隐藏出 CLI 与 `<available_actions>`，拒绝 `run_action`、Workflow DSL 与 `exposeAsTool`。
   - `'internal'`：仅供插件间 `ctx.host.invokeAction`（宿主写入不可伪造的 `context.callerPluginId`）；不进入 `GET /api/actions`，拒绝 HTTP、`run_action`、Workflow DSL、`exposeAsTool` 与 `composer.completer`。
+- **随动作提交文件**。声明 `acceptsFiles: true` 后，Web 可用 `callAction(id, input, { files })` 提交 `File[]`。HTTP 使用 `multipart/form-data`，一个 `action` 字段存放原 JSON 请求体，按顺序重复 `file` 字段。单文件上限 15 MiB，整次请求上限 61 MiB，其中 JSON 上限 1 MiB。宿主按原 Schema 校验输入，将文件交给处理函数的 `context.files`，由插件决定保存位置。未声明的动作拒收文件。
 - **`exposeAsTool` 派生直投工具**：可设为 `true` 或 `{ name?, description?, replay?, formatOutput? }`。`handler` 仍返回符合 `outputSchema` 的原始结构化对象（保证 HTTP/CLI/Web/Workflow 契约一致），同时可通过 `formatOutput(input, output)` 为模型生成精简文本，通过 `presentationMetaSchema` + `projectPresentationMeta(input, output)` 为时间线卡片生成有界展示元数据。
 - **`cli` 微调**：支持 `cli.command` 覆写命令段、`cli.hidden: true` 隐藏 CLI 入口、`cli.positional`（支持 `readFileInto` 自动把本地文件路径读取为 UTF-8 文本填入目标字段）、`cli.timeoutMs: 0` 禁用超时。
 - **`idempotent: true` 与 `scope`**：只读或可安全重跑动作务必标 `idempotent: true`，工作流据此做前缀缓存与 `resume` 重跑；`scope` 同时约束模型目录、自省与执行（人工 HTTP/CLI 不受 `scope` 限制）。

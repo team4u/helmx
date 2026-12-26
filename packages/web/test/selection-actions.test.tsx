@@ -56,6 +56,7 @@ function fixture(canCompare = true) {
       return { ...input, profileId: 'author', scope: input.expectedScope, reference: { ...reference, target: `conversation:1${entry ? `?entry=${entry}` : ''}` } }
     },
   })
+  h.port.conversationPane = ({ conversationId }) => <div data-peer={conversationId} />
   const navigation = { active: false, canCompare, toggle() {}, openIfEmpty: () => false }
   h.port.workbenchNavigation = () => ({ getSnapshot: () => navigation, subscribe: () => () => {} })
   h.port.openAgentStandby = () => assert.fail('The source page must stay open')
@@ -132,15 +133,19 @@ test('inline dispatch freezes the human source entry when the native selection d
   await h.withMount(<TimelineFixture readingActive conversation={conversation} detailEntries={entries} onRequestEdit={() => {}} />, async ({ container }) => {
     await select(mustQuery(container, '.msg-human-pill .msg-ai-body p').firstChild!)
     await click('交给 AI')
-    assert.equal(h.logs.actions.length, 0)
+    assert.deepEqual(h.logs.actions.map(a => a.actionId), ['discussion_source'])
+    assert.equal(textarea().value, 'Investigate this')
+    assert.ok(textarea().closest('.agent-standby-embedded'))
+    assert.ok(!dialog().querySelector('input[type=text]'))
     assert.ok(!container.querySelector('[data-helmx-selection-bar]'))
     await click('确认委托')
-    const call = h.logs.actions[0]!
+    const call = h.logs.actions.find(a => a.actionId === 'dispatch')!
     assert.equal(call.actionId, 'dispatch')
     assert.deepEqual(call.input, {
-      sourceConversationId: 1, expectedScope: null, placement: 'inline', sourceEntryId: 15, title: 'Investigate this', text: 'Investigate this', requestId: call.input.requestId,
+      sourceConversationId: 1, expectedScope: null, placement: 'inline', sourceEntryId: 15, profileId: 'author', nodeId: 'local', text: 'Investigate this', requestId: call.input.requestId,
     })
-    await click('查看会话')
+    assert.ok(dialog().querySelector('[data-peer="42"]'))
+    await actClick(mustQuery(dialog(), '[aria-label="打开会话"]'))
     assert.deepEqual(h.logs.screens, ['conversation:42'])
   })
 })
@@ -151,30 +156,30 @@ test('delegate requires confirmation, deduplicates pending and retried requests 
   await h.withMount(draft, async ({ container }) => {
     const open = () => openMenuAndClick(mustQuery(container, '[aria-label="草稿操作"]'), '交给 AI')
     await open()
-    await click('取消')
+    await close()
     await open()
-    assert.equal(h.logs.actions.length, 0)
+    assert.deepEqual(h.logs.actions.map(a => a.actionId), ['discussion_source', 'discussion_source'])
     await actType(textarea(), 'Research alternatives')
     const gate = deferred<void>()
     h.state.delay = gate.promise
     h.state.fail = true
     await click('确认委托')
     assert.ok(buttonByText(dialog(), '确认委托').disabled)
-    assert.equal(h.logs.actions.length, 1)
+    assert.equal(h.logs.actions.filter(a => a.actionId === 'dispatch').length, 1)
     await act(async () => { gate.resolve() })
     assert.match(dialog().textContent!, /offline/)
     h.state.fail = false
     await click('确认委托')
-    const call = h.logs.actions[0]!
+    const call = h.logs.actions.find(a => a.actionId === 'dispatch')!
     assert.equal(call.actionId, 'dispatch')
     assert.ok(call.input.requestId)
     assert.equal(call.input.text, 'Research alternatives')
     assert.equal(call.input.sourceConversationId, 1)
     assert.equal(call.input.placement, 'inline')
     assert.ok(!('sourceEntryId' in call.input))
-    assert.deepEqual(h.logs.actions[1], call)
-    assert.match(dialog().textContent!, /#42/)
-    await click('查看会话')
+    assert.deepEqual(h.logs.actions.at(-1), call)
+    assert.ok(dialog().querySelector('[data-peer="42"]'))
+    await actClick(mustQuery(dialog(), '[aria-label="打开会话"]'))
     assert.deepEqual(h.logs.splitScreens, ['conversation:42'])
   })
 })
@@ -189,10 +194,12 @@ test('preview retains Ask AI, opens native BTW, and removes disabled actions and
     assert.ok(asked)
     await click('临时问')
     assert.equal(textarea().value, 'Excerpt')
+    assert.ok(textarea().closest('.agent-standby-embedded'))
+    assert.ok(!dialog().querySelector('.agent-standby-env-bar'))
     await actType(textarea(), 'What does it mean?')
     assert.equal(h.logs.actions.length, 0)
     await click('提问')
-    assert.deepEqual(h.logs.actions, [{ pluginId: btw, actionId: 'ask', input: { conversationId: 1, expectedScope: null, question: 'What does it mean?', keepOpen: true, wait: false } }])
+    assert.deepEqual(h.logs.actions, [{ pluginId: btw, actionId: 'ask', input: { conversationId: 1, profileId: 'author', expectedScope: null, question: 'What does it mean?', keepOpen: true, wait: false } }])
     assert.deepEqual(h.logs.screens, ['conversation:53'])
     await click('交给 AI')
     await rerender(bar(2))
@@ -241,13 +248,9 @@ test('draft actions keep the original composer membership even when opened after
     for (const [label, submit] of actions) {
       await openMenuAndClick(mustQuery(container, '[aria-label="草稿操作"]'), label)
       assert.match(dialog().textContent!, /归属.*Alpha.*Beta/)
-      if (submit) {
-        assert.ok(buttonByText(dialog(), submit).disabled)
-        await click('取消')
-      } else {
-        assert.ok(!dialog().querySelector('textarea'))
-        await close()
-      }
+      if (submit === '提问') assert.ok(textarea().closest('[inert]'))
+      else assert.ok(!dialog().querySelector('textarea'))
+      await close()
     }
     assert.deepEqual(h.logs.actions, [])
   })
@@ -266,15 +269,14 @@ test('an open selection keeps its source, reacts to moves and never adopts anoth
       await rerender(bar(9))
       assert.equal(textarea().value, 'Edited')
       assert.match(dialog().textContent!, /归属.*Alpha.*Beta/)
-      if (submit) assert.ok(buttonByText(dialog(), submit).disabled)
-      else assert.ok(textarea().closest('[inert]'))
+      assert.ok(textarea().closest('[inert]'))
       h.move('a')
       if (submit) await click(submit)
       else { assert.equal(textarea().value, 'Edited'); await close() }
       const input = h.logs.actions.at(-1)!.input
       assert.deepEqual(input.expectedScope, alpha)
       if (label !== '临时问') assert.equal(input.sourceEntryId, 8)
-      if (label === '交给 AI') await click('关闭')
+      if (label === '交给 AI') await close()
       await rerender(bar(8))
     }
   })
@@ -420,3 +422,51 @@ test('only the discussion composer accepts files dropped inside its portal', asy
     assert.equal(getStandbyDraft(standbyDirtyDraftKeys()[0]!).localFiles[0]?.name, file.name)
   })
 })
+
+for (const [label, submit, actionId] of [['交给 AI', '确认委托', 'dispatch'], ['临时问', '提问', 'ask']] as const) {
+  test(`${actionId} submits the selected profile, models, files and references through the shared draft without an ordinary send`, async () => {
+    installStandbyFetch()
+    const h = fixture(false)
+    const original = '@another /clear this is quoted'
+    const bar = <ConversationSelectionBar conversationId={1} isSplit={false} text={original} placement="bottom-dock" clear={() => {}} anchorRect={null} />
+    await h.withMount(bar, async () => {
+      await click(label)
+      assert.equal(textarea().value, original)
+      const key = standbyDirtyDraftKeys()[0]!
+      const invoke = h.port.invokePluginAction
+      const sentFiles: (readonly File[] | undefined)[] = []
+      h.port.invokePluginAction = (...args) => { sentFiles.push(args[4]?.files); return invoke(...args) }
+      const file = new File(['hello'], 'notes.txt', { type: 'text/plain' })
+      const ref = { ...reference, target: 'conversation:1' }
+      await act(async () => {
+        updateStandbyDraft(key, { model: 'test/base', thinkingLevel: 'low', nextTurnModel: 'test/fast', nextTurnThinkingLevel: 'high',
+          references: [ref], localFiles: [{ key: 'one', file, name: file.name, size: file.size, mimeType: file.type }] })
+      })
+      assert.equal(standbyState.uploadCalls.length, 0)
+      assert.ok(dialog().textContent?.includes(file.name))
+      h.state.fail = true
+      await click(submit)
+      assert.equal(textarea().value, original)
+      assert.match(dialog().textContent!, /offline/)
+      h.state.fail = false
+      await click(submit)
+      const attempts = h.logs.actions.filter(a => a.actionId === actionId)
+      assert.equal(attempts.length, 2)
+      assert.deepEqual(attempts[0], attempts[1])
+      const input = attempts[1]!.input
+      assert.ok(sentFiles.length === 2 && sentFiles.every(files => files?.length === 1 && files[0] === file))
+      assert.deepEqual(input.references, [ref])
+      assert.equal(input.profileId, 'author')
+      assert.equal(input.model, 'test/base')
+      assert.equal(input.thinkingLevel, 'low')
+      assert.equal(input.nextTurnModel, 'test/fast')
+      assert.equal(input.nextTurnThinkingLevel, 'high')
+      assert.equal(input[actionId === 'ask' ? 'question' : 'text'], original)
+      assert.equal(input.nodeId, actionId === 'ask' ? undefined : 'local')
+      assert.deepEqual(standbyState.uploadCalls, [])
+      assert.equal(standbyState.createCalls.length, 0)
+      assert.equal(standbyState.submitCalls.length, 0)
+      assert.deepEqual(standbyDirtyDraftKeys(), [])
+    })
+  })
+}

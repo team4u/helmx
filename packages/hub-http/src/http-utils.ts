@@ -236,7 +236,7 @@ export async function readJsonBody(request: Request, maxBytes: number = DEFAULT_
   return requireJsonObject(await readJsonValue(request, maxBytes), invalidJson)
 }
 
-export async function readBinaryBodyWithLimit(request: Request, maxBytes: number): Promise<Uint8Array> {
+export async function readBinaryBodyWithLimit(request: Request, maxBytes: number): Promise<Uint8Array<ArrayBuffer>> {
   const overflow = () => new HelmxError('artifact_too_large', `request body exceeds ${maxBytes} byte limit`, 413, { maxBytes })
   const declared = Number(request.headers.get('content-length') ?? NaN)
   if (Number.isFinite(declared) && declared > maxBytes) throw overflow()

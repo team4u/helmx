@@ -13,6 +13,7 @@
 
 | 入口 | 行为说明 |
 | :--- | :--- |
+| 选中文字或在「草稿操作」中选「临时问」 | 用新会话草稿编辑问题，可选角色、模型和思考档位，添加引用和附件。同角色沿用父会话环境，跨角色按目标角色解析。首轮模型和思考档位只作用于首次提问。 |
 | `/btw <问题>` 回车 | 发起同角色 `ask({ question, keepOpen: true, wait: false })` 并经 `ctx.openConversationInSplit(btwConversationId)` 在右舞台打开原生 `ConversationPane` |
 | `/btw @<profileId> <问题>` 回车 | 解析目标 Profile ID 并发起跨角色 `ask({ question, profileId, keepOpen: true, wait: false })`，在右舞台以独立侧边会话打开 |
 | `Ctrl+Shift+/` · 空参数 `/btw` · `Mod+K` | 若当前会话已有存活的 `#btw`，直接重新唤出右舞台旁问；否则草稿为空时回填 `/btw ` 并聚焦，草稿已有其他内容时温和提示且绝不覆盖草稿 |

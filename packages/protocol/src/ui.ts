@@ -593,6 +593,7 @@ export interface WorkbenchPanelProps {
 export type CallActionIntent = 'query'
 
 export interface CallActionOptions {
+  files?: readonly File[]
   pluginId?: string
   conversationId?: number
   intent?: CallActionIntent

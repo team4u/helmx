@@ -86,7 +86,7 @@ export function createHubHandler(
       const publicPlugin = !publicAuth && isPublicPluginRoute(kernel, request.method, segments)
       const requiresJson = publicAuth ? request.method !== 'GET' && request.method !== 'HEAD'
         : !publicPlugin && normalized.startsWith('/api/') && isJsonEndpoint(request.method, raw)
-      if (requiresJson && !jsonContentTypeOk(request)) {
+      if (requiresJson && !jsonContentTypeOk(request, raw)) {
         return finish(errorResponse(redactor, 415, 'unsupported_media_type', 'JSON endpoint requires content-type: application/json'))
       }
       const path = segments.slice(1)
@@ -125,14 +125,15 @@ function isJsonEndpoint(method: string, segs: string[]): boolean {
   return true
 }
 
-function jsonContentTypeOk(request: Request): boolean {
+function jsonContentTypeOk(request: Request, segments: string[]): boolean {
   const raw = request.headers.get('content-type')
   if (raw === null) {
     if (request.headers.get('transfer-encoding') !== null) return false
     const cl = request.headers.get('content-length')
     return !(cl !== null && Number(cl) > 0)
   }
-  return raw.split(';')[0]!.trim().toLowerCase() === 'application/json'
+  const type = raw.split(';')[0]!.trim().toLowerCase()
+  return type === 'application/json' || (type === 'multipart/form-data' && request.method === 'POST' && segments[1] === 'actions' && segments.length === 4)
 }
 
 function isScopedProcessRouteAllowed(method: string, segments: string[]): boolean {

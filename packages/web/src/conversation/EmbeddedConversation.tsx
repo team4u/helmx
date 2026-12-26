@@ -37,7 +37,7 @@ export function EmbeddedConversation({ conversationId, entryId, staged }: { conv
 }
 
 /** Keep the draft outside the responsive dialog so switching shells never replaces the user's edits. */
-export function ConversationDraft({ initial, onAccepted, children }: ConversationDraftProps) {
+export function ConversationDraft({ initial, action, onAccepted, children }: ConversationDraftProps) {
   const purpose = useId()
   const store = useUiStateStore()
   const [selection, select] = useState<{ profileId: string; nodeId?: string; cwd?: string }>()
@@ -58,7 +58,7 @@ export function ConversationDraft({ initial, onAccepted, children }: Conversatio
     store?.evictScope(standbyDraftScopeKey(key))
   })
   const editor = address && <AgentStandbyPane embedded profileId={address.profileId} nodeId={address.nodeId} cwd={address.cwd}
-    draftScope={draftScope} purpose={{ key: purpose, isDialogOpen: () => initialized.current, onAccepted,
+    draftScope={draftScope} purpose={{ key: purpose, action, isDialogOpen: () => initialized.current, onAccepted,
       select: ({ profileId, nodeId, cwd }) => select({ profileId, nodeId, cwd }),
     }} />
   return children(editor, sending)

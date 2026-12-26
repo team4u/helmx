@@ -39,6 +39,7 @@ export interface CoreRpcCallOptions {
 
 /** Invocation intent: `'query'` narrows the call to server-trusted `readOnly` actions (see `CallActionOptions`). */
 export interface CoreRpcInvokeActionOptions extends CoreRpcCallOptions {
+  readonly files?: readonly File[]
   readonly intent?: 'query'
 }
 
@@ -171,12 +172,13 @@ export function createCoreRpcClient<TSnapshot extends CoreRpcAuthSnapshot = Core
     requestRaw,
     invokeAction<T = unknown>(pluginId: string, actionId: string, input?: unknown, conversationId?: number, opts?: CoreRpcInvokeActionOptions): Promise<T> {
       const path = `/api/actions/${encodeURIComponent(pluginId)}/${encodeURIComponent(actionId)}`
-      return request<T>(
-        'POST',
-        opts?.intent === 'query' ? `${path}?intent=query` : path,
-        { input: input ?? {}, ...(conversationId !== undefined ? { conversationId } : {}) },
-        opts,
-      )
+      const url = opts?.intent === 'query' ? `${path}?intent=query` : path
+      const envelope = { input: input ?? {}, ...(conversationId !== undefined ? { conversationId } : {}) }
+      if (!opts?.files?.length) return request<T>('POST', url, envelope, opts)
+      const body = new FormData()
+      body.append('action', JSON.stringify(envelope))
+      for (const file of opts.files) body.append('file', file)
+      return requestRaw('POST', url, { ...opts, body }).then(res => res.json() as Promise<T>)
     },
   }
 }

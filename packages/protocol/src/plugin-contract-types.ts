@@ -68,6 +68,7 @@ export interface PluginDiagnosticError {
 export type PluginActionVisibility = 'public' | 'ui' | 'internal'
 
 export interface ActionManifest extends PluginPromptFields {
+  acceptsFiles?: boolean
   pluginId: string
   id: string
   description: ExecutionText

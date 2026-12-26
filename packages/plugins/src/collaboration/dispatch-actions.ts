@@ -74,10 +74,11 @@ export function registerDispatchActions(ctx: HelmxPluginContext, handlers: {
 }) {
   ctx.provide<DispatchToolsCapability>(DISPATCH_TOOLS_CAPABILITY_ID, { toolNames: ['collaboration_dispatch'] })
   ctx.action<DispatchInput, DispatchIdentity>({
-    id: 'dispatch', exposeToPrompt: false, description: 'Delegate work to a peer only on explicit request. Set targetConversationId to continue an existing conversation (including one outside your scope), or omit it to create a peer in your scope with optional title, profileId, workspaceId or explicit nodeId/cwd. Model settings, next-turn overrides, source attachments and references apply only to new conversations. Include all necessary details in text. No history is shared. Reuse requestId on retries. Returns immediately after admission. Do not poll.',
+    id: 'dispatch', acceptsFiles: true, exposeToPrompt: false, description: 'Delegate work to a peer only on explicit request. Set targetConversationId to continue an existing conversation (including one outside your scope), or omit it to create a peer in your scope with optional title, profileId, workspaceId or explicit nodeId/cwd. Model settings, next-turn overrides, source attachments and references apply only to new conversations. Include all necessary details in text. No history is shared. Reuse requestId on retries. Returns immediately after admission. Do not poll.',
     inputSchema: dispatchInput, outputSchema: dispatchOutput, exposeAsTool: { name: 'collaboration_dispatch' }, scope: { topLevelOnly: true },
     handler(input, context) {
       if (input.targetConversationId !== undefined) {
+        if (context.files?.length) throw new HelmxError('validation_error', 'Files require a new conversation', 400)
         const key = Object.keys(input).find(k => Object.hasOwn(creationFields, k))
         if (key) throw new HelmxError('validation_error', `${key} applies only when creating a conversation`, 400)
       }

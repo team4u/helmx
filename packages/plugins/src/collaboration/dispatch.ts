@@ -1,10 +1,10 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import {
   HelmxError, compareCodeUnit, errorMessageOf, omitUndefined, type ConversationSubmissionInfo, type ConversationSummary,
   type HelmxPluginContext, type PluginActionContext, type TurnSettledPayload,
 } from '@helmx/protocol'
-import { copyDraftAttachments } from '../draft-input.js'
+import { readDraftFiles, saveDraftFiles } from '../draft-input.js'
 import { createScopeWriter } from '../scope-writes.js'
 import { compactOneLine } from '../search-utils.js'
 import { asDeletedConversationId, getConversationOrUndefined, reportPluginError } from '../shared-helpers.js'
@@ -147,6 +147,7 @@ export function registerCoordination(ctx: HelmxPluginContext, followUps: FollowU
     const dispatchId = keyOf(source.id, input.requestId ?? context.callId ?? randomUUID())
     const fingerprint = keyOf(requested, input.title, input.workspaceId, input.profileId, input.text, whenBusy, isolation, input.placement, input.sourceEntryId,
       input.nodeId, input.cwd, input.model, input.thinkingLevel, input.nextTurnModel, input.nextTurnThinkingLevel, input.attachments,
+      context.files?.map(f => [f.name, f.mimeType, createHash('sha256').update(f.bytes).digest('hex')]),
       input.references?.map(r => [r.provider, r.id, r.label, r.hint, r.icon, r.target]),
       input.expectedScope === undefined ? undefined : [input.expectedScope?.pluginId, input.expectedScope?.id])
     const previous = ledger.records.get(dispatchId)
@@ -219,9 +220,11 @@ export function registerCoordination(ctx: HelmxPluginContext, followUps: FollowU
         target = isolated.target
         task.environment.cwd = target.cwd
       }
-      if (input.attachments?.length && !task.attachmentIds) {
+      if ((input.attachments?.length || context.files?.length) && !task.attachmentIds) {
         checkTarget(target)
-        task.attachmentIds = await copyDraftAttachments(ctx, source.id, target.id, input.attachments)
+        const files = await readDraftFiles(ctx, source.id, input.attachments, context.files)
+        checkTarget(target)
+        task.attachmentIds = await saveDraftFiles(ctx, target.id, files)
       }
       task.state = 'sending'
       delete task.error

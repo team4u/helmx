@@ -344,6 +344,6 @@ export function createStoreRequestActions(store: HelmxExternalStore) {
     ensurePluginDoc,
     retryPluginDoc: (pluginId: string, name: string) => ensurePluginDoc(pluginId, name, { force: true }),
     getPluginSessionDoc: async (pluginId: string, docName: string, conversationId: number) => (await coreRpc.call('plugins.doc', { pluginId, name: docName, conversationId })).value,
-    invokePluginAction: (pluginId: string, actionId: string, input: unknown, conversationId?: number, opts?: { intent?: 'query' }) => pluginsApi.invokeAction(pluginId, actionId, input, conversationId, opts),
+    invokePluginAction: (pluginId: string, actionId: string, input: unknown, conversationId?: number, opts?: { intent?: 'query'; files?: readonly File[] }) => pluginsApi.invokeAction(pluginId, actionId, input, conversationId, opts),
   }
 }
