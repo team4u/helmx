@@ -72,7 +72,7 @@ export function AssistantPicker({ close, isSplit, onNavigate }: HistoryProps & {
           </Callout>}
           <SearchBox size="sm" value={query} onChange={value => { setLimit(40); setQuery(value) }} ariaLabel={t('shell.assistant.search')} placeholder={t('shell.assistant.search')} />
           {!choices.length ? <EmptyState compact title={t(term ? 'shell.overview.emptyFiltered' : 'shell.assistant.empty')} /> : <List label={title} density="compact">
-            {choices.slice(0, limit).map(c => <ListRow key={c.id} title={c.title || `#${c.id}`} meta={`#${c.id} · ${formatMessageTime(c.updatedAt)}`}
+            {choices.slice(0, limit).map(c => <ListRow key={c.id} title={c.title || t('shell.assistant.title')} meta={`#${c.id} · ${formatMessageTime(c.updatedAt)}`}
               selected={current?.kind === 'conversation' && current.conversationId === c.id} onSelect={() => choose(c.id)}
               trailing={<Button size="xs" tabIndex={-1} variant={home === c.id ? 'secondary' : 'ghost'} onClick={() => changeHome(home === c.id ? undefined : c.id)}>
                 {t(home === c.id ? 'shell.assistant.unset' : 'shell.assistant.set')}

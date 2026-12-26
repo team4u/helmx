@@ -36,7 +36,7 @@ describe('KernelRuntime basic lifecycle', () => {
     assert.equal((await kernel.conversations.submitInput(1, 'please say hello')).status, 'accepted')
     await kernel.conversations.waitForIdle(1)
     const conv1 = kernel.conversations.getConversation(1)
-    assert.deepEqual([conv1.status, conv1.unread, conv1.title], ['done', true, 'person assist'])
+    assert.deepEqual([conv1.status, conv1.unread, conv1.title], ['done', true, 'please say hello'])
     assert.equal(await kernel.conversations.getLastAssistantText(1), '你好, here is the answer.')
 
     const fresh = await kernel.conversations.createConversation({})

@@ -291,7 +291,7 @@ export async function ensureInitialConversation(deps: {
     const now = Date.now()
     deps.store.upsertConv({
       id,
-      title: 'person assist',
+      title: '',
       profileId: DEFAULT_PROFILE_ID,
       tags: [DEFAULT_PROFILE_ID],
       nodeId: 'local',

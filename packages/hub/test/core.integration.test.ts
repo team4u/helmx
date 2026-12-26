@@ -378,7 +378,7 @@ test('核心闭环 1 & 2：受管 bash HELMX_TOKEN 免磁盘登录直连 CLI 且
     (ctx) => { toolResults.push(JSON.stringify(ctx.messages)); return fauxAssistantMessage('done') },
   ])
   const toolCtx = toolResults[0]!
-  assert.ok(!toolCtx.includes(managedToken) && toolCtx.includes('CLI_OK') && toolCtx.includes('helmx.input') && toolCtx.includes('person assist') && toolCtx.includes('entries') && /id\\?"?\s*:\s*1\b/.test(toolCtx))
+  assert.ok(!toolCtx.includes(managedToken) && toolCtx.includes('CLI_OK') && toolCtx.includes('helmx.input') && toolCtx.includes('credentials is') && toolCtx.includes('entries') && /id\\?"?\s*:\s*1\b/.test(toolCtx))
 })
 
 test('CLI stores a relative date rule and launches a preset with concrete dates', async (t) => {
