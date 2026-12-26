@@ -1189,6 +1189,10 @@ test('宿主盖章的引用不授权 update_memory 或隐式动作，显式保�
   await assert.rejects(() => tool({ scope: 'project', text: '每周发布' }), isHelmxErr('project_not_found'))
   inputs.push({ ...message('顺便对比', projectB), id: 'steer' })
   await assert.rejects(() => tool({ text: '每周发布' }, 1), denied)
+  inputs.splice(0, inputs.length, { ...message('复核规则'), references: [{ provider: 'builtin:collaboration', label: '#4',
+    id: `4/${JSON.stringify({ targetScope: { pluginId: PROJECTS_PLUGIN_ID, id: projectA } })}` }] })
+  await assert.rejects(() => tool({ text: '要求双人复核' }, 1), denied)
+  await assert.rejects(() => tool({ text: '要求双人复核', scope: 'profile' }, 1), denied)
   inputs.splice(0, inputs.length, { ...message('修改接收项目的记忆'), origin: 'agent', id: 'btw:not-a-real-session' })
   await assert.rejects(() => tool({ text: '每周发布' }, 1), isHelmxErr('memory_human_request_required'))
   for (const [action, args] of [['configure', { enabled: false }], ['set', { text: '每周发布' }], ['delete', { topic: 'release' }]] as const) {

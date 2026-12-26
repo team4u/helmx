@@ -121,6 +121,9 @@ test('项目主会话按事件向固定助手汇报一次，禁止转发 agent �
   const prior = await brief()
   assert.ok(prior.replayed)
   assert.equal(first.submissionId, prior.submissionId)
+  await assertRejectsCode(() => call('brief_assistant', {
+    assistantConversationId: assistant, scope, sourceEntryId, summary: 'Different result',
+  }, id), 'request_id_conflict')
   const inputs = (await conversations.getConversationDetail(assistant)).entries.filter(e => e.kind === 'helmx.input')
   assert.equal(inputs.length, 1)
   assert.equal((inputs[0]!.data as { origin: string }).origin, 'agent')

@@ -52,9 +52,10 @@ export function referencesOtherProject(inputs: NonNullable<PluginActionContext['
   return inputs.some(input => input.references?.some(ref => {
     if (ref.provider === PROJECTS_PLUGIN_ID) return ref.id !== projectId
     if (ref.provider !== COLLABORATION_PLUGIN_ID) return false
+    if (!projectId) return true
     // A discussion carries only its edited brief. Do not turn that brief into a permanent project rule.
     const origin = Number(ref.id.split('/', 1)[0])
-    const base = discussionBase(origin, projectId ? { pluginId: PROJECTS_PLUGIN_ID, id: projectId } : null)
+    const base = discussionBase(origin, { pluginId: PROJECTS_PLUGIN_ID, id: projectId })
     return ref.id !== base && !ref.id.startsWith(`${base}/{`)
   }))
 }

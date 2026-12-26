@@ -396,7 +396,7 @@ test('map ranks real questions, blockers, live work, open topics and results onc
     await act(async () => late.resolve())
     assert.deepEqual(cards(container),
       ['live', 'Desktop', 'blocked', 'failed', 'late', 'Phone', 'old', 'other', 'received', 'Upstream', '9'])
-    assert.match(container.textContent!, /3 个关联话题 · 已带回 0 条结论 · 8 项工作/)
+    assert.match(container.textContent!, /3 个关联话题 · 8 项工作/)
     assert.equal(h.logs.actions.length, 3)
   })
 })
@@ -804,7 +804,7 @@ test('map labels personal cross-project links and work by verified destination a
   const groups = [...directory.groups, { id: 'beta', label: 'Delivery' }]
   h.publishDoc('groups', { ...directory, groups, byConversation: { ...directory.byConversation, 2: 'beta' } }, scope.pluginId)
   await h.withMount(<View {...props} mode="map" />, async ({ container }) => {
-    assert.match(container.textContent!, /1 个关联话题 · 已带回 0 条结论 · 1 项工作/)
+    assert.match(container.textContent!, /1 个关联话题 · 1 项工作/)
     assert.match(container.textContent!, /Verify design.*项目 · Delivery/)
     assert.doesNotMatch(container.textContent!, /Unrelated|Other project|Testing on iPad/)
     assert.equal(container.querySelectorAll('article').length, 2)

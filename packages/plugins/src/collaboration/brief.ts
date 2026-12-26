@@ -19,7 +19,7 @@ const changed = () => new HelmxError('brief_route_changed', 'Verify the current 
 /** A real user/trigger event can wake the assistant once. Dispatch results already have a recipient and their own outbox. */
 export function registerBrief(ctx: HelmxPluginContext, assistant: () => number | undefined) {
   const { host } = ctx
-  const destinations = ctx.sessionDoc<Record<string, number>>('brief-destinations', {})
+  const destinations = ctx.sessionDoc<Record<string, { target: number; fingerprint: string }>>('brief-destinations', {})
   ctx.action<Infer<typeof inputSchema>, Infer<typeof outputSchema>>({
     id: 'brief_assistant', scope: { topLevelOnly: true }, exposeToPrompt: false, inputSchema, outputSchema,
     description: 'From a project main, relay one important event explicitly requested by a user or configured trigger. Cite the original input entry. Never relay a peer message, use for routine progress or duplicate an assigned work report. A receipt confirms admission only.',
@@ -49,11 +49,13 @@ export function registerBrief(ctx: HelmxPluginContext, assistant: () => number |
         check()
         // Host request IDs only deduplicate within one recipient. Pin it before any attempt, including an interrupted one.
         const pinned = destinations.get(source)[sourceEntryId]
-        if (pinned !== undefined && pinned !== target) throw changed()
+        const fingerprint = keyOf(requestId, host.redact(input.summary.trim()))
+        if (pinned && pinned.target !== target) throw changed()
+        if (pinned && pinned.fingerprint !== fingerprint) throw new HelmxError('request_id_conflict', 'This event already has a different brief.', 409)
         if (pinned === undefined) {
-          destinations.update(source, entries => ({ ...entries, [sourceEntryId]: target }))
-          await destinations.flush()
+          destinations.update(source, entries => ({ ...entries, [sourceEntryId]: { target, fingerprint } }))
         }
+        await destinations.flush()
         const prior = await host.getConversationSubmission(target, requestId)
         const recipient = check()
         if (!prior) {

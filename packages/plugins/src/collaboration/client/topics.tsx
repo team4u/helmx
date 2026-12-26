@@ -134,8 +134,11 @@ function MapBranches({ topics, outgoing, reads, ...props }: MapProps) {
     <div className="collab-root">
       <span><HelmxIcon name="git-branch" size={15} /> {t('Current conversation', '当前会话')} · <span className="mono">#{conversation.id}</span></span>
       <h2>{conversation.title || `#${conversation.id}`}</h2>
-      {complete && !unavailable && <div className="tabular-nums">{t(`Related topics: ${topics.length} · Conclusions: ${returned} · Work: ${requests}`,
-        `${topics.length} 个关联话题 · 已带回 ${returned} 条结论 · ${requests} 项工作`)}</div>}
+      {complete && !unavailable && items.length > 0 && <div className="tabular-nums">{[
+        topics.length && t(`Related topics: ${topics.length}`, `${topics.length} 个关联话题`),
+        returned && t(`Conclusions: ${returned}`, `已带回 ${returned} 条结论`),
+        requests && t(`Work: ${requests}`, `${requests} 项工作`),
+      ].filter(Boolean).join(' · ')}</div>}
     </div>
     {query.error && <PluginQueryState query={query} />}
     {!view && !failed && <LoadingState label={t('Loading…', '加载中…')} />}
