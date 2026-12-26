@@ -21,14 +21,21 @@ beforeAll(async () => {
 })
 beforeEach(() => resetHappyDom())
 
-function fixture() {
+type Participants = {
+  sourceConversationId: number; targetConversationId: number; ownerConversationId?: number
+  scope?: typeof scope; sourceScope?: typeof scope; targetScope?: typeof scope; ownerScope?: typeof scope
+}
+const beta = { ...scope, id: 'beta' }
+const unrelated = { sourceConversationId: 6, targetConversationId: 3, scope: beta, ownerConversationId: 6, ownerScope: beta }
+const local: Participants = { sourceConversationId: 1, targetConversationId: 2, ownerConversationId: 1, scope, ownerScope: scope }
+function fixture(routes?: Participants[]) {
   const jumps: string[] = []
   const props = { scope, directoryDoc: 'directory', compact: false, jump: (target: string) => jumps.push(target) }
   const state = {
-    revision: { revision: 1 }, directory: { revision: 1, byConversation: { 2: scope.id } },
-    delay: undefined as Promise<void> | undefined, count: 11, delivery: 'pending', active: true,
+    revision: { revision: 1 }, directory: { revision: 1, byConversation: { 1: scope.id, 2: scope.id, 3: 'beta', 4: 'gamma', 6: 'beta' } },
+    delay: undefined as Promise<void> | undefined, count: routes?.length ?? 11, delivery: 'pending', active: true,
   }
-  const h = createBuiltinHostHarness({ pluginId, locale: 'zh-CN', conversations: [makeConversation(2, { cwd: '/repo/review #5' })],
+  const h = createBuiltinHostHarness({ pluginId, locale: 'zh-CN', conversations: [makeConversation(2, { cwd: '/repo/review #5' }), makeConversation(3), makeConversation(5)],
     plugins: [makePlugin({ id: 'builtin:changes', enabled: true }), makePlugin({ id: 'builtin:worktree', enabled: true, actions: ['list_worktrees', 'inspect_worktree'] })],
     onAction: async (plugin, action, input) => {
       if (plugin === 'builtin:worktree' && action === 'list_worktrees') return {
@@ -39,12 +46,12 @@ function fixture() {
       assert.equal(input.orderBy, 'resultAt')
       const cursor = input.afterResult as { createdAt: number } | undefined
       const tasks = Array.from({ length: state.count }, (_, i) => ({
-        dispatchId: i.toString(16).padStart(32, '0'), targetConversationId: 2, sourceConversationId: 1, scope,
-        status: 'result', revision: 1, ownerConversationId: 1, phase: 'review', text: `任务 ${i}`, worktreeId: i === 1 ? worktreeId : undefined,
+        dispatchId: i.toString(16).padStart(32, '0'), ...(routes?.[i] ?? local),
+        status: 'result', revision: 1, phase: 'review', text: `任务 ${i}`, worktreeId: i === 1 ? worktreeId : undefined,
         reports: [{ kind: 'result', revision: 1, dispatchId: i.toString(16).padStart(32, '0'), summary: input.preview ? `结果 ${i}。` : `结果 ${i}。${'细节'.repeat(110)}\n全文结束`, createdAt: 1700000000000 - i,
           delivery: i === 0 ? state.delivery : 'stored', recipientConversationId: state.delivery === 'delivered' && !i ? 3 : undefined,
           error: !i && state.delivery === 'pending' ? 'Recipient busy' : undefined, entryId: !i ? 21 : undefined }],
-      })).filter(task => (!input.dispatchId || task.dispatchId === input.dispatchId) && state.directory.byConversation[2] === scope.id
+      })).filter(task => (!input.dispatchId || task.dispatchId === input.dispatchId) && (routes || state.directory.byConversation[2] === scope.id)
         && (!cursor || task.reports[0]!.createdAt < cursor.createdAt) && (input.scope as typeof scope).id === scope.id)
       const offset = Number(input.offset ?? 0)
       await state.delay
@@ -60,8 +67,8 @@ function fixture() {
   h.port.getPluginDocValue = key => key === `${scope.pluginId}/directory` ? state.directory : key === `${pluginId}/revision` ? state.revision : undefined
   const listeners = new Set<() => void>()
   h.port.subscribePluginDoc = (_, listener) => { listeners.add(listener); return () => { listeners.delete(listener) } }
-  const refresh = (member?: string) => act(async () => {
-    if (member) state.directory = { revision: state.directory.revision + 1, byConversation: { 2: member } }
+  const refresh = (members?: Record<number, string>) => act(async () => {
+    if (members) state.directory = { revision: state.directory.revision + 1, byConversation: { ...state.directory.byConversation, ...members } }
     else state.revision = { revision: state.revision.revision + 1 }
     for (const listener of listeners) listener()
   })
@@ -95,6 +102,65 @@ test('首页最多显示三条，详情读取完整结果并随投递状态刷�
   })
 })
 
+test('混合回报逐条核对发出、接收和交接方，预览和翻页均不展示无关或已迁出的结果', async () => {
+  const outgoing = { sourceConversationId: 1, sourceScope: scope, targetConversationId: 3, targetScope: beta, ownerConversationId: 1, ownerScope: scope }
+  const incoming = { sourceConversationId: 3, sourceScope: beta, targetConversationId: 2, targetScope: scope, ownerConversationId: 3, ownerScope: beta }
+  const takeover = { ...unrelated, ownerConversationId: 1, ownerScope: scope }
+  const h = fixture([
+    outgoing, unrelated, incoming, takeover,
+    { ...outgoing, targetConversationId: 4 }, { ...takeover, ownerConversationId: 4 },
+    { ...takeover, ownerConversationId: undefined }, { ...outgoing, targetScope: undefined, targetConversationId: 5 },
+    { ...incoming, targetScope: { ...scope, pluginId: 'unrelated' } }, unrelated, local,
+  ])
+  await h.withMount(<Results {...h.props} />, async ({ container }) => {
+    assert.match(container.textContent!, /结果 0。.*结果 2。/)
+    assert.doesNotMatch(container.textContent!, /结果 1。/)
+    await actClick(buttonByText(container, /结果 0。/))
+    assert.match(dialog().textContent!, /结果 0。.*\n全文结束/)
+    await actClick(buttonByText(dialog(), '返回回报列表'))
+    assert.deepEqual(Array.from(dialog().querySelectorAll('[role="listitem"]'), row => row.textContent?.match(/结果 (\d+)。/)?.[1]), ['0', '2', '3', '7'])
+    await actClick(buttonByText(dialog(), /结果 3。/))
+    assert.match(dialog().textContent!, /负责人 #1.*结果 3。/)
+    await actClick(buttonByText(dialog(), '返回回报列表'))
+    await actClick(mustQuery(dialog(), '[aria-label="下一页"]'))
+    assert.match(dialog().textContent!, /结果 10。/)
+    assert.deepEqual(h.logs.actions.at(-1)?.input.afterResult, { createdAt: 1699999999991, dispatchId: '9'.padStart(32, '0') })
+  })
+})
+
+test('发出项目按原发起人归属显示，交接项目只认当前负责人，详情也要复核', async () => {
+  const sent = { sourceConversationId: 1, sourceScope: scope, targetConversationId: 3, targetScope: beta, ownerConversationId: 5 }
+  const received = { scope: beta, sourceConversationId: 6, targetConversationId: 3, ownerConversationId: 2, ownerScope: scope }
+  const routes: Participants[] = [sent, received, local]
+  const h = fixture(routes)
+  await h.withMount(<Results {...h.props} />, async ({ container }) => {
+    assert.match(container.textContent!, /结果 0。.*结果 1。/)
+    await h.refresh({ 1: 'gamma', 6: 'gamma' })
+    assert.doesNotMatch(container.textContent!, /结果 0。/)
+    await actClick(buttonByText(container, /结果 1。/))
+    assert.match(dialog().textContent!, /任务 1/)
+    await h.refresh({ 2: 'gamma' })
+    assert.ok(!document.querySelector('[role="dialog"]'))
+    assert.doesNotMatch(document.body.textContent!, /结果 1。|任务 1/)
+    await h.refresh({ 2: scope.id })
+    routes[1] = { ...received, ownerConversationId: 5, ownerScope: undefined }
+    await actClick(buttonByText(container, /结果 1。/))
+    assert.ok(!document.querySelector('[role="dialog"]'))
+    assert.doesNotMatch(document.body.textContent!, /任务 1|全文结束/)
+  })
+})
+
+test('整页被过滤时仍可按原始游标翻到有效回报', async () => {
+  const h = fixture([...Array<Participants>(10).fill(unrelated), local])
+  await h.withMount(<Results {...h.props} />, async ({ container }) => {
+    assert.doesNotMatch(container.textContent!, /结果 \d+。/)
+    await actClick(buttonByText(container, '查看全部'))
+    assert.doesNotMatch(dialog().textContent!, /结果 \d+。/)
+    await actClick(mustQuery(dialog(), '[aria-label="下一页"]'))
+    assert.match(dialog().textContent!, /结果 10。/)
+  })
+})
+
 test('紧凑入口只有计数按钮，列表按页读取，返回保留页码，总数减少后回首页，零时隐藏', async () => {
   const h = fixture()
   await h.withMount(<Results {...h.props} compact />, async ({ container }) => {
@@ -123,10 +189,10 @@ test('目录移出即时撤下详情，切换项目丢弃迟到结果，再次�
     await actClick(buttonByText(container, /结果 0。/))
     const delayed = deferred<void>()
     h.state.delay = delayed.promise
-    await h.refresh('other')
+    await h.refresh({ 2: 'other' })
     assert.doesNotMatch(document.body.textContent!, /结果 0。/)
     assert.ok(!document.querySelector('[role="dialog"]'))
-    await h.refresh(scope.id)
+    await h.refresh({ 2: scope.id })
     h.state.delay = undefined
     await rerender(<Results {...h.props} scope={{ ...scope, id: 'beta' }} />)
     await act(async () => delayed.resolve())

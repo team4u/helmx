@@ -2,7 +2,7 @@ import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
 import { act } from 'react'
 import { afterEach, test } from 'vitest'
-import { OVERVIEW_CARD_META_SLOT, type ConversationTrackingDoc } from '@helmx/protocol/browser'
+import { ARCHIVED_TAG, OVERVIEW_CARD_META_SLOT, type ConversationTrackingDoc } from '@helmx/protocol/browser'
 import { actClick, actKey, actType, buttonByText, ensureHappyDom, mustQuery, resetHappyDom, waitForCondition } from './helpers/dom-harness.js'
 import { deferred, makeAsk, makeConversation, makePlugin, makeTestStore } from './helpers/fixtures.js'
 import { jsonOk, withFetchJson } from './helpers/fetch-stub.js'
@@ -28,6 +28,7 @@ const quote: Work = { workId: 'mail', sourceConversationId: 1, ownerConversation
 const bill: Work = { ...quote, workId: 'bill', title: 'Refund', targetConversationId: 5, updatedAt: 100,
   ask: { conversationId: 5, askId: question.id } }
 const scope = { pluginId: 'directory', id: 'alpine' }
+const otherScope = { ...scope, id: 'bay' }
 const directory = { revision: 1, groups: [{ id: 'alpine', label: 'Alpine' }], byConversation: { 1: 'alpine', 2: 'alpine', 6: 'alpine' } }
 function setup(work: Work[], project = false) {
   return makeTestStore({
@@ -129,8 +130,6 @@ test('missing, wrong-worker, stale and unrelated ask links cannot surface a form
     assert.ok(!host.querySelector('.work-ask-toggle'))
     await rerender(hostFor(7))
     assert.match(toggle(host).textContent!, /Quote/)
-    act(() => store.applyServerUiPreferences({ ...store.getPrefsSlice().uiPreferences, assistantHomeConversationId: 7 }))
-    assert.match(toggle(host).textContent!, /Quote/)
     await rerender(hostFor(6, true))
     assert.match(toggle(host).textContent!, /Quote/)
     assert.equal(changes(host).title, 'Changes only · 3 pending, 3 changes in total')
@@ -145,8 +144,9 @@ test('missing, wrong-worker, stale and unrelated ask links cannot surface a form
 })
 
 test('project transfer, directory move and deactivation invalidate pending answers and cancellations before the previous render unmounts', async () => {
-  const store = setup([{ ...quote, scope, ownerConversationId: 1 }], true)
-  const moved = { ...quote, scope, ownerConversationId: 6 }
+  const original = { ...quote, scope, ownerScope: scope }
+  const store = setup([original], true)
+  const moved = { ...original, ownerConversationId: 6 }
   await withFetchJson({}, async stub => withStoreRoot(store, hostFor(1), async ({ host, rerender }) => {
     assert.equal(changes(host).title, 'Changes only · 2 pending, 2 changes in total')
     await actClick(toggle(host))
@@ -167,6 +167,81 @@ test('project transfer, directory move and deactivation invalidate pending answe
     await actClick(toggle(host))
     staleClick(() => store.updateLive(s => ({ ...s, plugins: s.plugins.filter(p => p.id !== 'tasks') })))
   }))
+})
+
+test('handoff keeps the original child approval for the independent owner, then the new project, without exposing sibling asks', async () => {
+  const independent = { ...quote, scope, ownerConversationId: 6 }
+  const store = setup([independent], true)
+  const groups = [...directory.groups, { id: 'bay', label: 'Bay' }]
+  const assign = (inProject: boolean) => store.updateLive(s => ({ ...s, pluginDocs: { ...s.pluginDocs,
+    'directory/all': { ...directory, groups, byConversation: { 2: 'alpine', 7: 'bay', ...(inProject && { 6: 'bay' }) } },
+    'tasks/live': { byConversation: {}, work: [{ ...independent, ...(inProject && { ownerScope: otherScope }) }] },
+  } }))
+  assign(false)
+  await withFetchJson({}, async stub => withStoreRoot(store, hostFor(6), async ({ host, rerender }) => {
+    assert.match(toggle(host).textContent!, /Quote.*Send quote.*#4/)
+    await rerender(hostFor(1))
+    assert.ok(!host.querySelector('.work-ask-toggle'))
+    await rerender(hostFor(7))
+    assert.equal(changes(host).title, 'Changes only · 0 pending, 0 changes in total')
+    act(() => assign(true))
+    assert.equal(changes(host).title, 'Changes only · 1 pending, 1 change in total')
+    assert.ok(!host.querySelector('.work-ask-toggle'))
+    await actClick(changes(host))
+    assert.match(dialog().textContent!, /Quote.*#4.*Send now/)
+    assert.doesNotMatch(dialog().textContent!, /Unrelated|Choose month/)
+    await actClick(mustQuery(dialog(), '[aria-label="Close"]'))
+    await rerender(hostFor(6))
+    await actClick(toggle(host))
+    await actType(mustQuery<HTMLInputElement>(host, 'input'), 'draft')
+    const send = buttonByText(host, 'Send now')
+    act(() => {
+      store.updateLive(s => ({ ...s, pluginDocs: { ...s.pluginDocs, 'directory/all': directory } }))
+      send.click()
+    })
+    assert.equal(stub.calls.length, 0)
+    assert.ok(!host.querySelector('.work-ask-toggle'))
+  }))
+})
+
+test('the sending project sees only the bound cross-project request and drops it when the worker moves', async () => {
+  const cross = { ...quote, sourceScope: scope, targetScope: otherScope, ownerScope: scope }
+  const store = setup([cross], true)
+  store.updateLive(s => ({ ...s, pluginDocs: { ...s.pluginDocs, 'directory/all': { ...directory,
+    groups: [...directory.groups, { id: 'bay', label: 'Bay' }], byConversation: { ...directory.byConversation, 2: 'bay' },
+  } } }))
+  await withStoreRoot(store, hostFor(6), async ({ host, rerender }) => {
+    assert.equal(changes(host).title, 'Changes only · 1 pending, 1 change in total')
+    await rerender(hostFor(1))
+    assert.match(toggle(host).textContent!, /Quote/)
+    act(() => store.updateLive(s => ({ ...s, pluginDocs: { ...s.pluginDocs, 'directory/all': directory } })))
+    assert.ok(!host.querySelector('.work-ask-toggle'))
+  })
+})
+
+test('archiving the execution keeps work visible without an actionable request or navigation', async () => {
+  const assigned = { ...quote, scope, ownerConversationId: 6, ownerScope: otherScope }
+  const store = setup([assigned], true)
+  store.updateLive(s => ({ ...s,
+    conversations: s.conversations.map(c => c.id === 2 ? { ...c, tags: [ARCHIVED_TAG] } : c),
+    pluginDocs: { ...s.pluginDocs, 'directory/all': { ...directory,
+      groups: [...directory.groups, { id: 'bay', label: 'Bay' }], byConversation: { ...directory.byConversation, 6: 'bay' },
+    } },
+  }))
+  await withStoreRoot(store, hostFor(6), async ({ host, rerender }) => {
+    assert.ok(!host.querySelector('.work-ask-toggle'))
+    assert.equal(changes(host).title, 'Changes only · 0 pending, 1 change in total')
+    await actClick(changes(host))
+    assert.match(dialog().textContent!, /Execution conversation unavailable.*Quote.*#2/)
+    assert.ok(!dialog().querySelector('form, [role="listitem"] button'))
+    await actClick(mustQuery(dialog(), '[aria-label="Close"]'))
+    await rerender(hostFor(1))
+    assert.equal(changes(host).title, 'Changes only · 0 pending, 1 change in total')
+    await rerender(hostFor(7))
+    await actClick(changes(host))
+    assert.match(dialog().textContent!, /Execution conversation unavailable.*Quote.*#2/)
+    assert.doesNotMatch(dialog().textContent!, /Send quote|Unrelated/)
+  })
 })
 
 test('mobile changes show live work phases alongside one copy of the existing run, blocker and pending request', async () => {
