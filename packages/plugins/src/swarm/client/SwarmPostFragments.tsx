@@ -30,14 +30,14 @@ export function PostRefButtons({ refs, locale, className, onPick }: PostRefButto
   )
 }
 
-export interface PostWorktreeLineProps { snapshot: BoardPost['worktreeSnapshot']; locale: HelmxLocale }
-export function PostWorktreeLine({ snapshot, locale }: PostWorktreeLineProps): ReactNode {
+export interface PostWorktreeLineProps { snapshot: BoardPost['worktreeSnapshot']; locale: HelmxLocale; onNavigate?: () => void }
+export function PostWorktreeLine({ snapshot, locale, onNavigate }: PostWorktreeLineProps): ReactNode {
   if (snapshot === undefined) return null
   return (
     <div className="sw-panel-post-worktree flex-row-sm text-xs">
       <HelmxIcon name="git-branch" size={11} />
       <span className="truncate">{C.panelWorktreeSummary(snapshot, locale)}</span>
-      <span className="sw-panel-post-worktree-actions shrink-0">
+      <span className="sw-panel-post-worktree-actions shrink-0" onClickCapture={onNavigate}>
         <PluginSlot name="worktree-actions" inline slotProps={{ worktreeId: snapshot.worktreeId, ...(snapshot.branch !== undefined ? { branch: snapshot.branch } : {}), mode: 'snapshot' }} />
       </span>
     </div>

@@ -365,7 +365,7 @@ export async function setupSwarmClientRuntime(cacheDir: string, entries: readonl
 const EMPTY_SESSION_STATE = { hasValue: false as const, deleted: false as const, connected: false as const }
 const EMPTY_ASKS: never[] = []
 
-export function makeSwarmClientHostPort(opts: { convs: ConversationSummary[]; indexDoc: unknown; sessionDocs: ReadonlyMap<string, unknown>; authenticated?: boolean }) {
+export function makeSwarmClientHostPort(opts: { convs: ConversationSummary[]; indexDoc: unknown; sessionDocs: ReadonlyMap<string, unknown>; authenticated?: boolean; renderWorktree?: (id: string) => React.ReactNode }) {
   const noopSub = () => () => {}
   const noopGet = () => undefined
   const cachedSessionDocs = new Map([...opts.sessionDocs.entries()].map(([k, value]) => [k, { value, hasValue: true as const, deleted: false as const, connected: true as const }]))
@@ -379,6 +379,11 @@ export function makeSwarmClientHostPort(opts: { convs: ConversationSummary[]; in
       getSessionDocState: (key: { pluginId: string; docName: string; conversationId: number }) =>
         cachedSessionDocs.get(`${key.pluginId}/${key.docName}/${key.conversationId}`) ?? EMPTY_SESSION_STATE,
       conversationActivityLine: () => null,
+      slots: {
+        collectItems: (target: string) => target === `${SWARM_PLUGIN_ID}/worktree-actions` && opts.renderWorktree
+          ? [{ pluginId: 'builtin:changes', contributionId: 'swarm-worktree-actions' }] : [],
+        renderItem: (_item: unknown, { slotProps }: { slotProps: { worktreeId: string } }) => opts.renderWorktree?.(slotProps.worktreeId),
+      },
       markdown: { view: () => null, codeBlock: () => null },
     },
     (prop) => (prop.startsWith('subscribe') ? noopSub : prop.startsWith('get') ? noopGet : undefined),

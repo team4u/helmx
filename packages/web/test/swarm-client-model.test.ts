@@ -3,14 +3,15 @@
  */
 import assert from 'node:assert/strict'
 import { describe, test } from 'vitest'
-import { COMPOSER_DOCK_SLOT, parseNonEmptyLocalizedText, type HelmxPluginContext, type LocalizedText } from '@helmx/protocol'
+import { COMPOSER_DOCK_SLOT, parseNonEmptyLocalizedText, type HelmxPluginContext, type LocalizedText, type ToolViewSpec } from '@helmx/protocol'
 import {
   SWARM_INDEX_CLOSED_GROUPS_CAP, boardProgressOf, countClosedGroupsInIndex, formatSwarmGroupOptionLabels,
   isMemberDelivered, isMemberStandby, listCoordinatorGroupOptions, mergeSwarmGroupOptions, parseBoardPost,
   parseBoardReadPage, parseBoardReportMeta, parseBoardView, parseListGroupsResponse, parseSilentExitNudgeMeta,
-  postDigestLine, summarizeBoardReportHeader,
+  summarizeBoardReportHeader,
 } from '../../plugins/src/swarm/client/board-model.js'
-import { MAX_INDEX_CLOSED_GROUPS } from '../../plugins/src/swarm/contracts.js'
+import { findToolView } from '../src/conversation/timeline-model.js'
+import { MAX_INDEX_CLOSED_GROUPS, postDigestLine } from '../../plugins/src/swarm/contracts.js'
 import { panelMemberWorktreeSummary, panelWorktreeSummary, resolvePanelHeadlineText } from '../../plugins/src/swarm/client/copy.js'
 import { linkifyPostRefs } from '../../plugins/src/swarm/client/model-post-nav.js'
 import { buildSwarmTraySummary } from '../../plugins/src/swarm/client/model-tray.js'
@@ -30,8 +31,20 @@ describe('swarm-client-model', () => {
     const byMethod = (m: string) => recorded.filter((r) => r.method === m).map((r) => r.spec)
 
     const toolViews = byMethod('toolView')
-    assert.ok(toolViews.every(view => view.foldable ? !view.client && view.detailClient : view.replaceRow))
-    assert.deepEqual(toolViews.filter(view => view.foldable).flatMap(view => view.toolNames), ['swarm_dispatch_worker'])
+    const catalog = toolViews.map(view => ({ pluginId: 'builtin:swarm', spec: view as unknown as ToolViewSpec }))
+    assert.equal(new Set(toolViews.map(view => view.id)).size, 11)
+    for (const view of toolViews) {
+      assert.ok(view.foldable === true && !view.client && !view.replaceRow && view.title)
+      assert.equal(view.summaryField, 'summary')
+      const name = `swarm_${view.actionId}`
+      assert.deepEqual(view.toolNames, [name])
+      for (const tool of [name, `mcp__helmx__${name}`]) assert.equal(findToolView(tool, catalog)?.spec.id, view.id)
+      for (const tool of ['run_action', 'helmx_action', 'mcp__helmx__helmx_action']) {
+        assert.equal(findToolView(tool, catalog, { actionId: `builtin:swarm.${view.actionId}` })?.spec.id, view.id)
+      }
+      assert.deepEqual(view.detailClient, { module: 'conversation.tsx', export: 'SwarmToolDetail' })
+    }
+    assert.deepEqual(toolViews.filter(view => view.showModel).flatMap(view => view.toolNames).sort(), ['swarm_dispatch_worker', 'swarm_switch_worker_model'])
     assert.deepEqual(toolViews.flatMap(view => view.toolNames).sort(), [
       'swarm_abort_worker', 'swarm_archive_worker', 'swarm_board_post', 'swarm_board_read', 'swarm_board_status',
       'swarm_close_group', 'swarm_create_group', 'swarm_dispatch_worker', 'swarm_inspect_worker',
@@ -236,16 +249,16 @@ describe('swarm-client-model', () => {
     })
 
     const merged = parseBoardReportMeta({ conversationId: 50, entry: e1, entries: [e1, e2] })
-    assert.deepEqual([merged.reportCount, merged.groupId, merged.fromSeq, merged.toSeq, merged.truncatedPostsCount, merged.idleCatchup, merged.postCount], [2, 'grp-1', 2, 5, 1, undefined, 4])
+    assert.deepEqual([merged.groupId, merged.fromSeq, merged.toSeq, merged.truncatedPostsCount, merged.idleCatchup, merged.postCount], ['grp-1', 2, 5, 1, undefined, 4])
     assert.deepEqual(merged.activeWorkingMembers, [])
     assert.deepEqual(merged.posts.map((p) => p.seq), [2, 3, 5])
     assert.equal(merged.posts[1]!.body, 'updated review')
 
-    const summary = summarizeBoardReportHeader(merged.posts, merged.fromSeq, merged.toSeq, merged.reportCount)
-    assert.deepEqual([summary.isAggregated, summary.seqRange, summary.speakers, summary.kindCounts.map((k) => k.kind)], [true, '#2–#5', ['author', 'verifier', 'fast'], ['blocker', 'done', 'review']])
+    const summary = summarizeBoardReportHeader(merged.posts, merged.fromSeq, merged.toSeq)
+    assert.deepEqual([summary.seqRange, summary.speakers, summary.kindCounts.map((k) => k.kind)], ['#2–#5', ['author', 'verifier', 'fast'], ['blocker', 'done', 'review']])
 
     const single = parseBoardReportMeta({ conversationId: 50, entry: e1 })
-    assert.deepEqual([single.reportCount, single.idleCatchup], [1, true])
+    assert.equal(single.idleCatchup, true)
 
     const nudge = parseSilentExitNudgeMeta({
       conversationId: 51,

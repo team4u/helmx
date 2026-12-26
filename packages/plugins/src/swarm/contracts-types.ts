@@ -5,6 +5,12 @@ import type { LocalizedText } from '@helmx/protocol/browser'
 
 export const BOARD_POST_KINDS = ['brief', 'handoff', 'review', 'comment', 'blocker', 'done', 'stall'] as const
 export type BoardPostKind = (typeof BOARD_POST_KINDS)[number]
+export const BOARD_POST_LABELS = {
+  brief: { en: 'Assignment', 'zh-CN': '派工' }, handoff: { en: 'Handoff', 'zh-CN': '交接' },
+  review: { en: 'Review', 'zh-CN': '审阅' }, comment: { en: 'Note', 'zh-CN': '留言' },
+  blocker: { en: 'Blocked', 'zh-CN': '受阻' }, done: { en: 'Delivered', 'zh-CN': '已交付' },
+  stall: { en: 'Stalled', 'zh-CN': '停滞' },
+} satisfies Record<BoardPostKind, LocalizedText>
 export const MEMBER_LIVE_STATES = ['idle', 'working', 'blocked', 'done', 'error', 'missing'] as const
 export type MemberLiveState = (typeof MEMBER_LIVE_STATES)[number]
 
