@@ -310,7 +310,7 @@ export const REQUEST_SCHEMAS = Object.freeze({
     timeoutMs: s.optional(s.integer({ minimum: 1, maximum: ENV_EXEC_MAX_TIMEOUT_MS })),
     stream: field.optBool,
   }),
-  uiPreferencesPut: UI_PREFERENCES_SCHEMA,
+  uiPreferencesPut: s.extend(UI_PREFERENCES_SCHEMA, { expected: s.optional(UI_PREFERENCES_SCHEMA) }),
 })
 
 type R = typeof REQUEST_SCHEMAS

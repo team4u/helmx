@@ -138,7 +138,7 @@ CLI 去重后按上限顺序分批，每批独立执行。存在单项失败时�
 | `helmx profiles create [id]` | `--name <n>`、`--model <m>`、`--thinking <level>`、`--node <nodeId>`、`--cwd <dir>`、`--tags <csv\|json>`、`--system <text>`、`--system-file <path>`、`--skills <jsonArray>`、`--all-skills`（与 `--skills` 互斥）、`--starters <jsonArray>`（最多 6 条）、`--restrict-to-cwd`、`--input <json>` |
 | `helmx profiles update <id>` | 同 `create` 全部语义参数；使用语义参数时先 GET 再合并字段避免丢绑定，`--restrict-to-cwd=false` 可关闭目录限制，单传 `--input` 则执行全量替换 |
 | `helmx profiles delete <id>` | 删除 Profile（受管或在用 Profile 受服务端保护） |
-| `helmx preferences ui` | 读取或更新服务端持久化的界面偏好（`GET/PUT /api/preferences/ui`，含个人助手和侧栏视图）。用 `--assistant <id>` 指定会话，`--assistant none` 解除关联。侧栏的 `--reset` 不修改助手。其余标志包括 `--input <json>`、`--pin <pluginId/screenId>`（可重复）、`--unpin <pluginId/screenId>`（可重复）、`--order <a,b,...>`（空串清空自定义排序）、`--reset`（恢复插件默认） |
+| `helmx preferences ui` | 读取或更新服务端持久化的界面偏好（`GET/PUT /api/preferences/ui`，含个人助手和侧栏视图）。用 `--assistant <id>` 指定会话，`--assistant none` 解除关联。侧栏的 `--reset` 不修改助手。选项式编辑会核对原设置，`--input` 可用 `expected` 传入上一次完整快照，冲突返回 `409 ui_preferences_conflict`。其余标志包括 `--input <json>`、`--pin <pluginId/screenId>`（可重复）、`--unpin <pluginId/screenId>`（可重复）、`--order <a,b,...>`（空串清空自定义排序）、`--reset`（恢复插件默认） |
 
 ### 插件与动作管理
 

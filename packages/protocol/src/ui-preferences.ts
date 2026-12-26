@@ -83,6 +83,12 @@ export function parseUiPreferencesStrict(raw: unknown): UiPreferences {
   return { ...(id !== undefined && { assistantConversationId: id }), sidebarViews: { pinnedOverrides, pinnedOrder } }
 }
 
+export function parseUiPreferencesUpdate(input: unknown) {
+  if (!isPlainObject(input) || !Object.hasOwn(input, 'expected')) return parseUiPreferencesStrict(input)
+  const { expected, ...preferences } = input
+  return { ...parseUiPreferencesStrict(preferences), expected: parseUiPreferencesStrict(expected) }
+}
+
 export function parseUiPreferencesOrNull(raw: unknown): UiPreferences | null {
   try { return parseUiPreferencesStrict(raw) } catch { return null }
 }

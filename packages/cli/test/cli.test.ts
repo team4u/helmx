@@ -17,7 +17,11 @@ test('personal assistant preference uses the same document as sidebar preference
   const sidebarViews = { pinnedOrder: ['builtin:notes/library'], pinnedOverrides: {} }
   const { json, fail } = await openMockHubCli(t, {
     'GET /api/preferences/ui': () => ({ body: { assistantConversationId: 5, sidebarViews } }),
-    'PUT /api/preferences/ui': body => ({ body }),
+    'PUT /api/preferences/ui': raw => {
+      const { expected, ...body } = raw as Record<string, unknown>
+      assert.deepEqual(expected, { assistantConversationId: 5, sidebarViews })
+      return { body }
+    },
   })
   const command = ['preferences', 'ui']
   assert.deepEqual(await json([...command, '--assistant', '17']), { assistantConversationId: 17, sidebarViews })

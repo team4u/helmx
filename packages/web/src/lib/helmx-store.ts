@@ -528,12 +528,16 @@ export class HelmxExternalStore {
         const target = this.uiPrefsPendingNext
         this.uiPrefsPendingNext = null
         try {
-          const saved = cloneUiPreferences(await coreRpc.call('preferences.ui_update', target))
+          const saved = cloneUiPreferences(await coreRpc.call('preferences.ui_update', { ...target, expected: this.serverUiPreferences }))
           if (this.disposed || this.uiPrefsEpoch !== epoch) return
           this.serverUiPreferences = saved
           if (this.uiPrefsPendingNext === null) this.commitUiPreferences(saved)
         } catch (err) {
           if (this.disposed || this.uiPrefsEpoch !== epoch) return
+          if (err instanceof Error && 'code' in err && err.code === 'ui_preferences_conflict') {
+            // A queued edit was based on the same stale snapshot. Reapplying it would overwrite a different device's choice.
+            this.uiPrefsPendingNext = null
+          }
           if (this.uiPrefsPendingNext === null) {
             this.commitUiPreferences(cloneUiPreferences(this.serverUiPreferences))
             this.pushNotice({ type: 'notification', level: 'error', title: this.ttInternal('shell.preferences.saveFailed'), body: errorText(err) })

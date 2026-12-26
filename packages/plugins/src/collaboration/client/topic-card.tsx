@@ -75,7 +75,7 @@ export function BranchCard({ project, relation, work, workReady, refreshWork, pe
   const summary = <>
     {project && <span className="collab-work-meta">{t(`Project · ${project}`, `项目 · ${project}`)}</span>}
     {item && <span className="collab-work-meta tabular-nums">{workMeta(item, t)}</span>}
-    {excerpt && <span className="line-clamp-2">{truncateText(excerpt, 320)}</span>}
+    {excerpt && excerpt.trim() !== name.trim() && <span className="line-clamp-2">{truncateText(excerpt, 320)}</span>}
     {!report && work?.delivery && <span className="collab-delivery">{deliveryLabel({ delivery: work.delivery }, t)}</span>}
     {report && !report.automaticAsk && (!attention || report.delivery !== 'delivered') && <span className="collab-delivery" data-error={report.error ? true : undefined}>
       {report.error ? t('Report not delivered', '回报未送达') : deliveryLabel(report, t)}

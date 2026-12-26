@@ -16,7 +16,7 @@ export const PREFERENCE_CORE_OPERATIONS = [
     action: { idempotent: true },
   }),
   defineCoreOp('preferences.ui_update', {
-    description: 'Replace server-persisted Web UI preferences (assistantConversationId and Activity Rail pinned sidebar view overrides and order)',
+    description: 'Replace UI preferences including assistantConversationId and sidebarViews. Supply the last ui_get snapshot as expected to reject a stale edit.',
     inputSchema: REQUEST_SCHEMAS.uiPreferencesPut,
     http: { bodySchema: REQUEST_SCHEMAS.uiPreferencesPut, methodNotAllowed: true },
     cli: {

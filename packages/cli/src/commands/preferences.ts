@@ -1,5 +1,5 @@
 /** Server-persisted UI preference commands: `helmx preferences ui`. */
-import { createDefaultUiPreferences, parseUiPreferencesStrict, type UiPreferences } from '@helmx/protocol'
+import { createDefaultUiPreferences, parseUiPreferencesStrict, parseUiPreferencesUpdate, type CoreRpcInput } from '@helmx/protocol'
 import { flagValue, type FlagSpec } from '../args.js'
 import { CliError } from '../errors.js'
 import { type OperationCommands, requestCoreRoute } from './from-operations.js'
@@ -29,10 +29,11 @@ async function runPreferencesUi(ctx: CommandContext): Promise<void> {
   if (reset && hasPatch) throw new CliError('--reset cannot be combined with --assistant, --pin, --unpin, or --order', 'invalid_flag_value')
   const hub = await ctx.hub()
   if (!hasInput && !hasPatch && !reset) return printResult(ctx, await requestCoreRoute(hub, 'preferences.ui_get'))
-  let next: UiPreferences
-  if (hasInput) next = parseUiPreferencesStrict(requireJsonInput(ctx.flags))
+  let next: CoreRpcInput<'preferences.ui_update'>
+  if (hasInput) next = parseUiPreferencesUpdate(requireJsonInput(ctx.flags))
   else {
-    const current = await requestCoreRoute(hub, 'preferences.ui_get')
+    const expected = await requestCoreRoute(hub, 'preferences.ui_get')
+    const current = { ...expected }
     const views = reset ? createDefaultUiPreferences().sidebarViews : current.sidebarViews
     if (assistant === 'none') delete current.assistantConversationId
     else if (assistant !== undefined) current.assistantConversationId = Number(assistant)
@@ -43,7 +44,7 @@ async function runPreferencesUi(ctx: CommandContext): Promise<void> {
     if (orderFlag !== undefined) {
       pinnedOrder = orderFlag.trim() === '' ? [] : parseStringListFlag(orderFlag, 'order', { strictNonEmpty: true, allowJson: false })
     }
-    next = parseUiPreferencesStrict({ ...current, sidebarViews: { pinnedOverrides, pinnedOrder } })
+    next = { ...parseUiPreferencesStrict({ ...current, sidebarViews: { pinnedOverrides, pinnedOrder } }), expected }
   }
   printResult(ctx, await requestCoreRoute(hub, 'preferences.ui_update', { ...next }))
 }

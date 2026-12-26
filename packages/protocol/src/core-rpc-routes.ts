@@ -248,7 +248,7 @@ const routes = {
   'templates.delete': rpc<IdInput, OkResponse>()('DELETE', '/api/templates/:id', BY_ID),
 
   'preferences.ui_get': rpc<EmptyInput, UiPreferences>()('GET', '/api/preferences/ui'),
-  'preferences.ui_update': rpc<UiPreferences, UiPreferences>()('PUT', '/api/preferences/ui', REQUIRED),
+  'preferences.ui_update': rpc<RequestBody<'uiPreferencesPut'>, UiPreferences>()('PUT', '/api/preferences/ui', REQUIRED),
 } as const satisfies Record<string, CoreHttpRouteDescriptor>
 
 export type CoreHttpRouteKey = keyof typeof routes

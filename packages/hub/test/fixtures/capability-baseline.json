@@ -1041,6 +1041,7 @@
       "cliPositionals": [],
       "inputFields": [
         "assistantConversationId",
+        "expected",
         "sidebarViews"
       ]
     },
@@ -1496,6 +1497,17 @@
       ]
     },
     {
+      "qualifiedId": "builtin:collaboration:brief_assistant",
+      "visibility": "public",
+      "inputFields": [
+        "assistantConversationId",
+        "conversationId",
+        "scope",
+        "sourceEntryId",
+        "summary"
+      ]
+    },
+    {
       "qualifiedId": "builtin:collaboration:bring_back",
       "visibility": "public",
       "inputFields": [
@@ -1507,6 +1519,7 @@
         "requestId",
         "scope",
         "sourceConversationId",
+        "targetScope",
         "text"
       ]
     },
@@ -1520,13 +1533,29 @@
       ]
     },
     {
+      "qualifiedId": "builtin:collaboration:consult",
+      "visibility": "public",
+      "inputFields": [
+        "conversationId",
+        "entryIds",
+        "requestId",
+        "resources",
+        "targetConversationId",
+        "targetScope",
+        "text"
+      ]
+    },
+    {
       "qualifiedId": "builtin:collaboration:discussion_source",
       "visibility": "public",
       "inputFields": [
         "conversationId",
         "expectedScope",
         "sourceCallId",
-        "sourceEntryId"
+        "sourceEntryId",
+        "targetConversationId",
+        "targetMain",
+        "targetScope"
       ]
     },
     {
@@ -1549,6 +1578,7 @@
         "sourceConversationId",
         "sourceEntryId",
         "targetConversationId",
+        "targetMode",
         "targetScope",
         "text",
         "thinkingLevel",
@@ -1641,6 +1671,7 @@
         "phase",
         "q",
         "range",
+        "scope",
         "workId"
       ]
     },
@@ -2293,6 +2324,13 @@
         "conversationId",
         "fromProjectId",
         "projectId"
+      ]
+    },
+    {
+      "qualifiedId": "builtin:projects:complete_projects",
+      "visibility": "public",
+      "inputFields": [
+        "query"
       ]
     },
     {
@@ -3764,6 +3802,7 @@
       "visibility": "public",
       "inputFields": [
         "assistantConversationId",
+        "expected",
         "sidebarViews"
       ]
     },
@@ -3986,9 +4025,12 @@
     "builtin:collaboration:plugin.slot:selection",
     "builtin:collaboration:plugin.slot:threads",
     "builtin:collaboration:plugin.slot:tracking",
+    "builtin:collaboration:timeline.renderer:brief",
     "builtin:collaboration:timeline.renderer:dispatch",
     "builtin:collaboration:timeline.renderer:report",
     "builtin:collaboration:timeline.renderer:work",
+    "builtin:collaboration:tool.view:brief_assistant",
+    "builtin:collaboration:tool.view:consult",
     "builtin:collaboration:tool.view:discussion",
     "builtin:collaboration:tool.view:dispatch",
     "builtin:collaboration:tool.view:report",
@@ -4039,6 +4081,7 @@
     "builtin:port-forward:plugin.slot:node-port-forwards",
     "builtin:port-forward:screen:main",
     "builtin:port-forward:sidebar.item:port-forward-manager",
+    "builtin:projects:composer.completer:project-references",
     "builtin:projects:plugin.slot:group-main-setup",
     "builtin:projects:plugin.slot:project-header",
     "builtin:projects:plugin.slot:project-menu",

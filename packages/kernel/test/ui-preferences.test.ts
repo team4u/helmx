@@ -20,6 +20,21 @@ const DEFAULT_PREFS: UiPreferences = { sidebarViews: { pinnedOverrides: {}, pinn
 const decodeFrame = (f: EventStreamFrame) => ({ name: f.name, payload: JSON.parse(DECODER.decode(f.data)) as Record<string, unknown> })
 
 describe('UiPreferencesStore, HTTP /api/preferences/ui, core:preferences actions, and SSE sync', () => {
+  it('two concurrent first messages can only bind one assistant and never store the expected snapshot', async t => {
+    const config = new JsonConfigFile(join(useTempDir(t, 'helmx-prefs-race-'), 'config.json'))
+    const store = new UiPreferencesStore({ config, assertWritable() {}, assertIndependent() {} })
+    const expected = await store.load()
+    const results = await Promise.allSettled([7, 8].map(assistantConversationId => store.update({ ...expected, assistantConversationId, expected })))
+    assert.equal(results.filter(r => r.status === 'fulfilled').length, 1)
+    const rejected = results.find(r => r.status === 'rejected')
+    assert.equal(rejected?.reason.code, 'ui_preferences_conflict')
+    const winner = store.getSnapshot()
+    assert.ok(winner.assistantConversationId)
+    assert.deepEqual((await config.get()).uiPreferences, winner)
+    await rejectsCode(() => store.update({ ...winner, expected }), 'ui_preferences_conflict', 409)
+    assert.deepEqual(await store.update({ ...DEFAULT_PREFS, expected: winner }), DEFAULT_PREFS)
+  })
+
   it('UiPreferencesStore validates strictly, persists cleanly to config.json, enforces writability, and emits only on diff', async (t) => {
     const configPath = join(useTempDir(t, 'helmx-ui-prefs-store-'), 'config.json')
     const config = new JsonConfigFile(configPath)

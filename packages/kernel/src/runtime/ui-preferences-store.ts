@@ -11,7 +11,7 @@ import {
   cloneUiPreferences,
   createDefaultUiPreferences,
   HelmxError,
-  parseUiPreferencesStrict,
+  parseUiPreferencesStrict, parseUiPreferencesUpdate,
   type UiPreferences,
   type UiPreferencesChangedEvent,
 } from '@helmx/protocol'
@@ -67,10 +67,15 @@ export class UiPreferencesStore {
   /** Validate, atomically persist `config.json.uiPreferences`, update mirror, and publish `ui_preferences.changed`. */
   async update(input: unknown): Promise<UiPreferences> {
     this.options.assertWritable()
-    const validated = parseUiPreferencesStrict(input)
+    const parsed = parseUiPreferencesUpdate(input)
+    const validated = cloneUiPreferences(parsed)
     await this.options.config.updateBy((currentConfig) => {
+      const prior = currentConfig.uiPreferences === undefined ? createDefaultUiPreferences() : parseUiPreferencesStrict(currentConfig.uiPreferences)
+      if ('expected' in parsed && !areUiPreferencesEqual(prior, parsed.expected)) {
+        throw new HelmxError('ui_preferences_conflict', 'UI preferences changed. Reload the current preferences before editing.', 409)
+      }
       const id = validated.assistantConversationId
-      if (id !== undefined && id !== this.current.assistantConversationId) this.options.assertIndependent(id)
+      if (id !== undefined && id !== prior.assistantConversationId) this.options.assertIndependent(id)
       const nextConfig = { ...currentConfig }
       if (!areUiPreferencesEqual(validated, createDefaultUiPreferences())) {
         nextConfig['uiPreferences'] = cloneUiPreferences(validated)

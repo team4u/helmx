@@ -91,14 +91,14 @@ test('HelmxExternalStore single-flight queue coalesces rapid updates, shields op
     store.actions.updateSidebarViewsPreference(edit1.sidebarViews)
     store.actions.updateSidebarViewsPreference(edit2.sidebarViews)
     store.actions.updateSidebarViewsPreference(edit3.sidebarViews)
-    assert.deepEqual(sentPayloads, [edit1])
+    assert.deepEqual(sentPayloads, [{ ...edit1, expected: cached }])
     assert.deepEqual(store.getPrefsSlice().uiPreferences, edit3)
 
     store.applyServerUiPreferences(edit1)
     assert.deepEqual(store.getPrefsSlice().uiPreferences, edit3)
 
     resolvers[0]!.resolve(jsonOk(edit1)); await flushMicrotasks()
-    assert.deepEqual(sentPayloads, [edit1, edit3])
+    assert.deepEqual(sentPayloads, [{ ...edit1, expected: cached }, { ...edit3, expected: edit1 }])
     resolvers[1]!.resolve(jsonOk(edit3)); await flushMicrotasks()
     assert.deepEqual(store.getPrefsSlice().uiPreferences, edit3)
 
@@ -142,7 +142,7 @@ test('Sidebar inline manager pins, unpins, reorders, resets, and handles all-vie
 
   await withFetchStub(async (_input, init) => {
     const body = JSON.parse(String(init?.body ?? '{}')) as UiPreferences
-    persistedBodies.push(body)
+    persistedBodies.push({ sidebarViews: body.sidebarViews })
     return jsonOk(body)
   }, async () => {
     await withMountedRoot(e(HostStoreProviders, { value: store }, e(Sidebar)), async ({ container }) => {
