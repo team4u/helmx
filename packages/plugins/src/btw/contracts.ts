@@ -1,5 +1,6 @@
 /** builtin:btw shared contracts, constants, JSON schemas, and pure validation helpers. */
 import { HelmxError, assertProfileId, s, type ConversationScope, type Infer, type LocalizedText } from '@helmx/protocol/browser'
+import { expectedScopeSchema } from '../collaboration/contracts.js'
 import type { PluginClientAssets } from '../asset-paths.js'
 
 export const BTW_PLUGIN_ID = 'builtin:btw' as const
@@ -137,6 +138,7 @@ export type BtwStatus = BtwAskResult['status']
 const CONVERSATION_ID_PROP = s.optional(s.integer({ minimum: 1, description: 'Target parent or #btw conversation ID (defaults to current conversation context)' }))
 
 export const BTW_ASK_INPUT_SCHEMA = s.object({
+  expectedScope: expectedScopeSchema,
   question: s.string({ minLength: 1, maxLength: BTW_MAX_QUESTION_CHARS, description: 'Side question text to ask without writing into the parent conversation history (supports leading "@<profileId> <question>" for cross-profile assist)' }),
   conversationId: CONVERSATION_ID_PROP,
   profileId: s.optional(s.string({ minLength: 1, maxLength: 64, description: 'Optional target Profile ID for cross-profile inline assist (omitted or matching parent keeps the same-profile prefix-cached fork)' })),

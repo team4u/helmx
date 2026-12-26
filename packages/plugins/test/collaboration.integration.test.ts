@@ -40,6 +40,26 @@ async function fixture(t: TestContext) {
   return { kernel, conversations, plugins, faux, source, target, project, call, follow, dispatch, report }
 }
 
+test('discussion and delegation distinguish an independent source from a moved or hidden member', async t => {
+  const { plugins, project, call, source } = await fixture(t)
+  const { id } = await project('create', { name: 'Alpha' })
+  const expectedScope = { pluginId: projects, id }
+  const discussion = { conversationId: source, suggestions: [{ title: 'Review', draft: 'Check it' }] }
+  const suggest = (scope: typeof expectedScope | null) => call<DiscussionDestination>('suggest_discussion', { ...discussion, expectedScope: scope }, source)
+  assert.equal((await suggest(null)).scope, null)
+  await project('attach', { projectId: id, conversationId: source })
+  await assertRejectsCode(() => suggest(null), 'discussion_source_changed', 409)
+  assert.deepEqual((await suggest(expectedScope)).scope, expectedScope)
+  const other = await project('create', { name: 'Beta' })
+  await project('attach', { projectId: other.id, fromProjectId: id, conversationId: source })
+  await assertRejectsCode(() => suggest(expectedScope), 'discussion_source_changed', 409)
+  const delegate = (scope: typeof expectedScope | null) => call('dispatch', { text: 'Check it', expectedScope: scope }, source)
+  await assertRejectsCode(() => delegate(expectedScope), 'dispatch_scope_changed', 409)
+  await plugins.disable(projects)
+  await assertRejectsCode(() => delegate(null), 'dispatch_scope_changed', 409)
+  await assertRejectsCode(() => suggest(null), 'discussion_scope_unavailable', 409)
+})
+
 test.for(['move', 'disable', 'reload', 'disabled before send'])('discussion source guard during submission (%s)', async (change, t) => {
   const { plugins, source, target, project, call, conversations, faux } = await fixture(t)
   const { id: projectId } = await project('create', { name: 'Design' })

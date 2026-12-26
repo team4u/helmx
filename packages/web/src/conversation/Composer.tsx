@@ -438,7 +438,7 @@ export const Composer = memo(function Composer({
           sendControls: (
             <span className="composer-send-controls" onMouseDown={(e) => { if (collapsedRef.current) e.preventDefault() }}>
               {!isCommand && !sendState.sending && sendState.editingEntryId === null && !sendState.templateSession && (
-                <ConversationSelection conversationId={conversation.id} isSplit={isSplit} text={sendState.text} />
+                <ConversationSelection conversationId={conversation.id} isSplit={isSplit} text={sendState.text} draftGroups={sendState.draftGroups} />
               )}
               <ComposerSendControls
                 working={working}

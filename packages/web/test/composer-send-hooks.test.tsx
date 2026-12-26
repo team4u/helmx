@@ -180,6 +180,7 @@ test('a moved draft keeps its original group through edits, cancellation, sessio
   act(() => h.api().setDraftState('first'))
   setGroup(h, 'b')
   act(() => h.api().setDraftState('first edited'))
+  assert.deepEqual(h.api().draftGroups, [{ pluginId: 'test:teams', id: 'a' }])
   await actSend(h)
   assert.match(questions[0]!, /Alpha.*Beta/)
   assert.equal(h.api().text, 'first edited')

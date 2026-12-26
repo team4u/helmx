@@ -443,7 +443,11 @@ export interface ConversationSelectionSlotProps {
   entryId?: number
   mobile: boolean
   isSplit: boolean
-  dismiss: () => void
+  /** Frozen at selection time or taken from the original composer draft. Null means independent. */
+  expectedScope: DraftScope | null
+  /** A source membership conflict blocks submission while keeping the editor available. */
+  sourceIssue?: string
+  dismiss: (navigate?: boolean) => void
   registerActions: (actions: readonly { id: string; label: string; icon: string; onSelect: () => void }[]) => () => void
 }
 
@@ -758,7 +762,8 @@ export interface PluginClientContext {
   openScreen(target: string, options?: OpenScreenOptions): void
   closeScreen?(target: string, options?: CloseScreenOptions): void
   openSplitScreen(target: string, options?: OpenScreenOptions): void
-  openAgentStandby(profileId?: string, options?: OpenAgentStandbyOptions): void
+  /** Returns false when the requested prefill was refused. With onlyIfEmpty, refusal leaves navigation unchanged. */
+  openAgentStandby(profileId?: string, options?: OpenAgentStandbyOptions): boolean
   openConversationInSplit(conversationId: number): void
   openArtifact(artifactId: string, options?: OpenPreviewOptions): void
   openWorkspaceFile?(options: OpenWorkspaceFileOptions): Promise<boolean>

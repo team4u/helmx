@@ -213,7 +213,7 @@ export function makeSpyHost(overrides: SpyHostOverrides = {}) {
   const [closeScreen, closeScreenCalls] = observe(overrides.closeScreen ?? noop,
     (target, options) => ({ target, ...optionsField(options) }))
   const [openSplitScreen, openSplitScreenCalls] = observe(overrides.openSplitScreen ?? noop, target => target)
-  const [openAgentStandby, openAgentStandbyCalls] = observe(overrides.openAgentStandby ?? noop,
+  const [openAgentStandby, openAgentStandbyCalls] = observe(overrides.openAgentStandby ?? (() => true),
     (profileId, options) => ({ profileId, ...optionsField(options) }))
   const [openConversationInSplit, openConversationInSplitCalls] = observe(overrides.openConversationInSplit ?? noop, id => id)
   const [openArtifact, openArtifactCalls] = observe(overrides.openArtifact ?? noop, id => id)

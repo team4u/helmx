@@ -256,7 +256,7 @@ export function createBuiltinHostHarness(options: BuiltinData & {
       logs.submissions.push({ conversationId, text: input.text, whenBusy: input.whenBusy })
     },
     openTarget: (target, opts) => { (opts?.split ? logs.splitScreens : logs.screens).push(target) },
-    openAgentStandby: () => {},
+    openAgentStandby: () => true,
     openConversationInSplit: () => {},
     openArtifactPreview: () => {},
     openWorkspaceFile: async (opts) => {
