@@ -12,7 +12,7 @@ import { errorMessageOf, isConversationNotFoundError } from '../shared-helpers.j
 import {
   ARCHIVED_COORDINATOR_TAG, ARCHIVED_WORKER_TAG, COORDINATOR_TAG, SWARM_PLUGIN_ID, WORKER_TAG, MAX_UNANSWERED_RECOVERY_RETRIES,
   isStatusActiveRun, setConversationTags,
-  type CollabGroupRecord, type GroupMemberState, type InflightReportIntent, type UnansweredRecoveryState,
+  type CollabGroupRuntime, type CollabGroupRecord, type GroupMemberState, type InflightReportIntent, type UnansweredRecoveryState,
 } from './contracts.js'
 import { WORKTREE_PLUGIN_ID, cleanupManagedWorktree, isUsageUnverifiableWorktreeError, releaseWorktreeHoldById } from './worktree-bridge.js'
 
@@ -171,35 +171,53 @@ export async function reconcileOrphanConversations(ctx: HelmxPluginContext, grou
   }
 }
 
+async function listSwarmHolds(ctx: HelmxPluginContext) {
+  try {
+    const { worktrees } = await ctx.host.invokeAction(WORKTREE_PLUGIN_ID, 'list_worktrees', {}) as {
+      worktrees?: Array<{ id: string; status: string; hold?: { pluginId: string; holdId: string } }>
+    }
+    return (worktrees ?? []).filter(wt => wt.status === 'active' && wt.hold?.pluginId === SWARM_PLUGIN_ID)
+  } catch (error) {
+    if (error instanceof HelmxError && (error.code === 'plugin_disabled' || error.code === 'unknown_action')) return []
+    throw error
+  }
+}
+
+// An empty store cannot authorize relabeling active conversations or reclaiming their worktrees.
+export async function assertSwarmStateAvailable(ctx: HelmxPluginContext, groups: CollabGroupRuntime): Promise<void> {
+  for (const _ of groups.listGroups()) return
+  const tagged = ctx.host.listConversations().find(c => c.tags.includes(COORDINATOR_TAG) || c.tags.includes(WORKER_TAG))
+  const resource = tagged ? `会话 #${tagged.id}` : (await listSwarmHolds(ctx))[0]?.id
+  if (resource) throw new HelmxError('swarm_state_missing', `Swarm 数据库为空，但 ${resource} 仍关联协作组。已停止恢复，请核实数据目录并恢复完整备份。`, 500)
+}
+
 export async function reconcileOrphanWorktreeHolds(
   ctx: HelmxPluginContext, groups: Iterable<CollabGroupRecord>, logDiagnostic: (message: string) => void,
-): Promise<boolean> {
-  let listed: { worktrees?: Array<{ id: string; status?: string; hold?: { pluginId?: string; holdId?: string } }> }
-  try { listed = (await ctx.host.invokeAction(WORKTREE_PLUGIN_ID, 'list_worktrees', {})) as typeof listed } catch (err) {
-    if (!(err instanceof HelmxError && (err.code === 'plugin_disabled' || err.code === 'unknown_action'))) logDiagnostic(`查询受管 worktree 失败：${errorMessageOf(err)}`)
-    return false
-  }
+): Promise<void> {
+  const holds = await listSwarmHolds(ctx)
   const activeHoldTargets = new Map<string, string>()
   for (const group of groups) {
     if (group.status !== 'active') continue
     for (const m of group.members) if (m.lifecycle === 'active' && m.worktreeId !== undefined) activeHoldTargets.set(`${group.id}:${m.name}`, m.worktreeId)
   }
-  for (const wt of listed.worktrees ?? []) {
-    if (wt.status !== 'active' || wt.hold?.pluginId !== SWARM_PLUGIN_ID) continue
-    const holdId = wt.hold.holdId ?? ''
+  for (const wt of holds) {
+    const holdId = wt.hold?.holdId ?? ''
     if (holdId !== '' && activeHoldTargets.get(holdId) === wt.id) continue
     if (holdId === '') { logDiagnostic(`跳过空 holdId 的孤儿 worktree '${wt.id}'`); continue }
     try {
-      await cleanupManagedWorktree(ctx, wt.id, { force: true })
+      await cleanupManagedWorktree(ctx, wt.id)
       logDiagnostic(`已回收孤儿 worktree '${wt.id}' (holdId=${holdId})`)
     } catch (err) {
-      if (isUsageUnverifiableWorktreeError(err)) {
-        await releaseWorktreeHoldById(ctx, holdId, wt.id).catch(() => {})
-        logDiagnostic(`已释放孤儿 worktree '${wt.id}' (holdId=${holdId}) 持有锁，但当前节点不支持进程占用扫描，目录已保留；确认无占用后可手工运行 helmx worktrees cleanup --worktree-id ${JSON.stringify(wt.id)} --delete-branch --allow-unverified-usage 回收`)
+      if (isUsageUnverifiableWorktreeError(err) || (err instanceof HelmxError && err.code === 'worktree_dirty')) {
+        try {
+          await releaseWorktreeHoldById(ctx, holdId, wt.id)
+          logDiagnostic(`已保留孤儿 worktree '${wt.id}' 并解除 Swarm 持有锁，请核实后再清理。${errorMessageOf(err)}`)
+        } catch (releaseError) {
+          logDiagnostic(`已保留孤儿 worktree '${wt.id}'，解除 Swarm 持有锁失败。${errorMessageOf(releaseError)}`)
+        }
         continue
       }
       logDiagnostic(`回收孤儿 worktree '${wt.id}' 失败（已跳过不阻断启动）：${errorMessageOf(err)}`)
     }
   }
-  return true
 }

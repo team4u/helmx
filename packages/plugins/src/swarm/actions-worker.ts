@@ -319,7 +319,7 @@ export function createWorkerHandlers(
         }
         if (acquiredWorktreeId) {
           await releaseWorktreeHold(ctx, groupId, memberName, acquiredWorktreeId).catch(() => {})
-          await cleanupManagedWorktree(ctx, acquiredWorktreeId, { force: true }).catch(() => {})
+          await cleanupManagedWorktree(ctx, acquiredWorktreeId).catch(error => reportError(`派工回滚时保留了工作树 ${acquiredWorktreeId}`, error))
         }
         throw err
       }

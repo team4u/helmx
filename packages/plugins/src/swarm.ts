@@ -24,6 +24,7 @@ import {
   type BoardBadgesDoc, type BoardStateDoc, type MemberRuntimeKey,
   type SwarmConfig, type SwarmCoordinator, type SwarmDocs, type SwarmIndexDoc, type WaitForWorkerSettledInput,
 } from './swarm/contracts.js'
+import { assertSwarmStateAvailable } from './swarm/recovery.js'
 import { createCollabGroupRuntime } from './swarm/group-store.js'
 import { registerSwarmActions } from './swarm/actions.js'
 import { isWorkerBusy } from './swarm/actions-group.js'
@@ -256,7 +257,16 @@ export function createSwarmPlugin(): PluginDefinition {
           return labels
         },
         inUse: () => (isActive() ? groupsRuntime.inUseItems() : []),
-        async prepare() { lifecycle = 'inactive'; getConfig(); readIndex(); await groupsRuntime.hydrateFromDisk() },
+        async prepare() {
+          lifecycle = 'inactive'; getConfig(); readIndex()
+          try {
+            await groupsRuntime.hydrateFromDisk()
+            await assertSwarmStateAvailable(ctx, groupsRuntime)
+          } catch (err) {
+            await groupsRuntime.stopAndClear()
+            throw err
+          }
+        },
         recoveryNodeIds: () => groupsRuntime.collectRecoveryNodeIds(),
         async start() {
           lifecycle = 'inactive'; getConfig(); readIndex()

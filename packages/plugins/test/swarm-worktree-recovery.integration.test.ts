@@ -4,7 +4,8 @@
  * 2) 真实远端节点 (`createNodeDaemon` + `startHub`) 上动态 allocation/handoff/archive/close_group 与清理。
  */
 import assert from 'node:assert/strict'
-import { existsSync, mkdirSync, readFileSync } from 'node:fs'
+import { execFileSync } from 'node:child_process'
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, test } from 'vitest'
 
@@ -14,16 +15,58 @@ import { PROCESS_SCAN_SUPPORTED } from '@helmx/test-kit/node'
 import { createNodeDaemon, type NodeDaemon } from '../../node/src/index.js'
 import { assertRejectsCode, makeFauxProvider, useTempDir } from './helpers/plugin-test-env.js'
 import {
-  PI_AI_FAUX_URL, buildSwarmSeederOpenSnippet, fauxBash, fauxBoardPost, openSwarmEnv, swarmGitTemplate,
+  WORKTREE_ID, PI_AI_FAUX_URL, buildSwarmSeederOpenSnippet, fauxBash, fauxBoardPost, openSwarmEnv, swarmGitTemplate,
   openSwarmRuntime, parseSeedLine, readBoardPosts, readGroupMeta, setSwarmRoleResponses, spawnSigkillSeeder,
   swarmInvoke, waitConvSettled, waitSwarmIdle, worktreeInvoke,
 } from './helpers/swarm-integration-env.js'
 import {
-  ARCHIVED_COORDINATOR_TAG, ARCHIVED_WORKER_TAG, COORDINATOR_TAG, WORKER_TAG,
+  SWARM_PLUGIN_ID, ARCHIVED_COORDINATOR_TAG, ARCHIVED_WORKER_TAG, COORDINATOR_TAG, WORKER_TAG,
 } from '../src/swarm.js'
 
 describe('builtin:swarm worktree SIGKILL recovery & remote node worktrees', { concurrent: true }, () => {
   const gitTemplate = swarmGitTemplate()
+
+  async function orphan(env: Awaited<ReturnType<typeof openSwarmEnv>>, parentConversationId: number, name: string) {
+    const conversationId = (await env.createCoord(name)).id
+    return await env.kernel.plugins.invokeAction(WORKTREE_ID, 'acquire_worktree', {
+      conversationId, parentConversationId, requestCwd: env.repoDir, hold: { holdId: `grp_lost:${name}`, label: name },
+    }, {}, { surface: 'plugin', callerPluginId: SWARM_PLUGIN_ID } as never) as { worktreeId: string; path: string }
+  }
+
+  test('recovery preserves dirty files and unmerged commits when a Swarm hold has no member', async (t) => {
+    const env = await openSwarmEnv(useTempDir(t, 'helmx-swarm-protect-orphans-'), gitTemplate)
+    const { dataDir, repoDir: cwd, faux } = env
+    const [dirty, unmerged] = await (async () => {
+      const coord = await env.createCoord()
+      await env.createGroup(coord.id, 'Remaining group')
+      return [await orphan(env, coord.id, 'dirty'), await orphan(env, coord.id, 'unmerged')] as const
+    })().finally(() => env.close())
+    for (const tree of [dirty, unmerged]) writeFileSync(join(tree.path, 'keep.txt'), 'valuable')
+    execFileSync('git', ['add', 'keep.txt'], { cwd: unmerged.path })
+    execFileSync('git', ['commit', '-qm', 'test: preserve work'], { cwd: unmerged.path })
+    const app = await openSwarmRuntime({ dataDir, cwd, faux })
+    t.onTestFinished(() => app.close())
+    for (const { worktreeId, path } of [dirty, unmerged]) {
+      assert.equal(readFileSync(join(path, 'keep.txt'), 'utf8'), 'valuable')
+      const inspected = await worktreeInvoke<{ record: { hold?: unknown } }>(app.kernel, 'inspect_worktree', { worktreeId })
+      assert.equal(inspected.record.hold, undefined)
+    }
+  })
+
+  test('empty board with external ownership evidence refuses recovery before changing tags or cleaning worktrees', async (t) => {
+    for (const evidence of ['tags', 'hold']) {
+      const env = await openSwarmEnv(useTempDir(t, 'helmx-swarm-empty-store-'), gitTemplate)
+      const coord = await env.createCoord('Lost group', { tags: evidence === 'tags' ? [COORDINATOR_TAG] : [] })
+      const tree = evidence === 'hold' ? await orphan(env, coord.id, 'held') : undefined
+      await env.close()
+      const app = await openSwarmRuntime({ dataDir: env.dataDir, cwd: env.repoDir, faux: env.faux, autoStart: false })
+      try {
+        await assertRejectsCode(() => app.kernel.start(), 'swarm_state_missing', 500)
+        if (tree) assert.ok(existsSync(tree.path))
+        else assert.ok(app.kernel.conversations.getConversation(coord.id).tags.includes(COORDINATOR_TAG))
+      } finally { await app.close() }
+    }
+  })
 
   test('swarm-int7: real SIGKILL mid-turn resumes streaming worktree worker with zero duplicate input, keeps worktree active, and cleans up on close_group', async (t) => {
     const root = useTempDir(t, 'helmx-swarm-sigkill-worker-')
