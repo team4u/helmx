@@ -43,6 +43,7 @@ function collectBusyActiveMemberNames(group: CollabGroupRecord, coord: SwarmCoor
 
 export function createCollabGroupRuntime(ctx: HelmxPluginContext, getCoordinator: () => SwarmCoordinator, isDispatching: (id: string, name: string) => boolean): CollabGroupRuntime {
   let stopTask: Promise<void> | undefined
+  let lifecycle = 0
   let hydratedFromDisk = false
   const isStopping = () => stopTask !== undefined
   const isAlive = (): boolean => { const c = getCoordinator(); return !isStopping() && c.isActive() && !c.isShutdown() && !ctx.host.isClosing }
@@ -211,13 +212,18 @@ export function createCollabGroupRuntime(ctx: HelmxPluginContext, getCoordinator
   }
 
   // Queue drains consume their pending entries. Concurrent stops must share the same drain.
-  const stopAndClear = (): Promise<void> => stopTask ??= Promise.resolve().then(async () => {
+  const drainAndClose = (): Promise<void> => stopTask ??= Promise.resolve().then(async () => {
     await dispatcher.drain()
     await repository.drain()
     hydratedFromDisk = false
     repository.close()
     projections.reset()
   })
+
+  const stopAndClear = () => {
+    lifecycle++
+    return drainAndClose()
+  }
 
   const isGroupOrphaned = (group: CollabGroupRecord): boolean => {
     const coord = getCoordinator()
@@ -262,7 +268,10 @@ export function createCollabGroupRuntime(ctx: HelmxPluginContext, getCoordinator
   }
 
   const hydrateFromDisk = async (): Promise<void> => {
-    if (stopTask || repository.isOpen()) await stopAndClear()
+    const loading = ++lifecycle
+    if (stopTask || repository.isOpen()) await drainAndClose()
+    // A later stop can share this drain, but must still cancel the pending reopen.
+    if (loading !== lifecycle) return
     stopTask = undefined
     try {
       repository.hydrate()

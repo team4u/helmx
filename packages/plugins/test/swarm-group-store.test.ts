@@ -96,6 +96,24 @@ test('overlapping stops wait for the same active writer and reject queued writes
   assert.equal(runtime.getGroup(id)?.title, 'Committed')
 })
 
+test('a stop during reload prevents the previous drain from reopening the repository', async (t) => {
+  const dir = useTempDir(t, 'swarm-stop-reload-')
+  const group = makeGroup()
+  writeGroupFixture(dir, group)
+  const held = new Set<number>()
+  const { runtime } = makeMockCollabRuntime(t, dir, { host: {
+    manageConversation: (id: number) => { held.add(id); return () => held.delete(id) },
+  } })
+  await runtime.loadAllFromDisk()
+  await runtime.stopAndClear()
+  await Promise.all([runtime.loadAllFromDisk(), runtime.stopAndClear()])
+  assert.equal(held.size, 0)
+  assert.deepEqual([...runtime.activeGroups()], [])
+  await assertRejectsCode(() => runtime.updateGroup(group.id, { title: 'Late' }), 'swarm_stopping', 409)
+  await runtime.loadAllFromDisk()
+  assert.equal(held.size, 2)
+})
+
 test('deletion releases protection only after archival commits and retains history while any archived conversation survives', async (t) => {
   const dir = useTempDir(t, 'swarm-delete-')
   const group = makeGroup({ members: [makeMember(), makeMember({ name: 'old', conversationId: 12, lifecycle: 'archived' })] })
