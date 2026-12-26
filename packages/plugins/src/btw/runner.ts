@@ -8,12 +8,13 @@
 import { randomUUID } from 'node:crypto'
 import {
   pickDefinedFields,
-  CONVERSATION_ACTION_GUARD_CAPABILITY_ID, HelmxError, isPluginSummaryActive, isProfileOwnerActive,
+  CONVERSATION_ACTION_GUARD_CAPABILITY_ID, HelmxError, isPluginSummaryActive, isProfileOwnerActive, MODEL_THINKING_LEVELS,
   type ConversationActionGuardCapability, type ConversationEntry, type ConversationSummary,
   type HelmxPluginContext, type PluginKvHandle, type PluginSessionDocHandle, type TurnOutcome,
 } from '@helmx/protocol'
 import { agentTurnModel, isUnsupportedOperation } from '../conversation-guards.js'
 import { matchesSourceScope } from '../collaboration/contracts.js'
+import { copyDraftAttachments } from '../draft-input.js'
 import { PROJECT_CONTEXT_CAPABILITY_ID, type ProjectContextCapability } from '../contracts.js'
 import {
   asConversationEntryEvent, asDeletedConversationId, createKeyedQueue, errorMessageOf,
@@ -543,6 +544,7 @@ export class BtwRunner {
       assertSource()
       const config = this.deps.getConfig()
       const effectiveModel = normalizeBtwModel(input.model) ?? normalizeBtwModel(config.model)
+      const nextTurnModel = normalizeBtwModel(input.nextTurnModel)
       const timeoutMs = input.timeoutMs ?? (keepOpen ? undefined : normalizeBtwTimeoutMs(config.timeoutMs))
       const effectiveProfileId = parsedQuery.profileId ?? parent.profileId
       const cross = effectiveProfileId !== parent.profileId
@@ -550,11 +552,13 @@ export class BtwRunner {
 
       // External agent_turn models carry native write tools that bypass kernel read-only filters.
       const model = effectiveModel ?? (cross ? cross.model : parent.model)
-      const candidateModel = await agentTurnModel(host, model, async () => {
+      const profileModel = async () => {
         if (cross || typeof host.profiles?.get !== 'function') return
         try { return (await host.profiles.get(parent.profileId))?.model }
         catch (err) { if (!isUnsupportedOperation(err)) throw err }
-      })
+      }
+      const candidateModel = await agentTurnModel(host, model, profileModel)
+        ?? (nextTurnModel && nextTurnModel !== model ? await agentTurnModel(host, nextTurnModel, profileModel) : undefined)
       if (candidateModel !== undefined) {
         throw new HelmxError(
           'btw_agent_turn_model_unsupported',
@@ -577,10 +581,12 @@ export class BtwRunner {
       const readOnly = isSourceReadOnlyGuarded(this.deps.ctx, parentConversationId)
       const requestInheritPrefix = !cross && !readOnly && !project && !this.projectPrefixes.has(parentConversationId)
         && (effectiveModel === undefined || effectiveModel === parent.model)
+        && (nextTurnModel === undefined || nextTurnModel === parent.model)
       const tempTitle = formatBtwTempTitle(rawQuestion, cross ? effectiveProfileId : undefined)
 
       let btwSummary: ConversationSummary
       let forkedFromHistory = false
+      let thinkingLevel = input.thinkingLevel
       if (cross) {
         btwSummary = await host.createConversation({
           profileId: effectiveProfileId, cwd: cross.cwd, nodeId: cross.nodeId,
@@ -593,9 +599,10 @@ export class BtwRunner {
         } catch (err: unknown) {
           if (!(err instanceof HelmxError) || err.code !== 'fork_empty_history') throw err
           assertSource()
+          if (model === parent.model) thinkingLevel ??= MODEL_THINKING_LEVELS.find(level => level === parent.thinkingLevel)
           btwSummary = await host.createConversation({
             profileId: parent.profileId, cwd: parent.cwd, nodeId: parent.nodeId, model: effectiveModel ?? parent.model,
-            ...(parent.thinkingLevel !== undefined ? { thinkingLevel: parent.thinkingLevel } : {}), title: tempTitle, ownedBy: 'helmx',
+            title: tempTitle, ownedBy: 'helmx',
           })
         }
       }
@@ -609,7 +616,7 @@ export class BtwRunner {
       const sessionRecord: ManagedBtwSession = {
         runId, parentConversationId, btwConversationId: btwId, profileId: effectiveProfileId, parentProfileId: parent.profileId,
         question: host.redact(rawQuestion), readOnly, keepOpen,
-        effectiveModel: effectiveModel ?? btwSummary.model ?? (cross ? undefined : parent.model),
+        effectiveModel: nextTurnModel ?? effectiveModel ?? btwSummary.model ?? (cross ? undefined : parent.model),
         prefixInherited: forkedFromHistory && requestInheritPrefix,
         startedAt, initialTempTitle: tempTitle, initialBaselineEntryId: undefined, lastActivityAt: startedAt,
         idleTimer: undefined, releaseManage: undefined, inFlightTurn: true, activeRun: runRecord,
@@ -627,10 +634,14 @@ export class BtwRunner {
 
         const needsTag = !btwSummary.tags.includes(BTW_TAG)
         const needsModel = effectiveModel !== undefined && btwSummary.model !== effectiveModel
-        if (needsTag || needsModel) {
+        if (needsTag || needsModel || thinkingLevel !== undefined) {
           await host.updateConversationGuarded(
             btwId,
-            { ...(needsTag ? { tags: [...btwSummary.tags, BTW_TAG] } : {}), ...(needsModel ? { model: effectiveModel } : {}) },
+            {
+              ...(needsTag ? { tags: [...btwSummary.tags, BTW_TAG] } : {}),
+              ...(needsModel ? { model: effectiveModel } : {}),
+              ...(thinkingLevel !== undefined ? { thinkingLevel } : {}),
+            },
             { expectedOwnership: 'helmx' },
           )
         }
@@ -649,12 +660,26 @@ export class BtwRunner {
             })
           : rawQuestion
 
-        assertSource()
-        const current = this.projectProvider?.impl
-        if (current?.resolve(parentConversationId)?.id !== project?.id || current?.resolve(btwId)?.id !== project?.id) {
-          throw new HelmxError('project_membership_changed', 'Project membership changed while opening /btw. Retry the question.', 409)
+        const assertMembership = () => {
+          assertSource()
+          const current = this.projectProvider?.impl
+          if (current?.resolve(parentConversationId)?.id !== project?.id || current?.resolve(btwId)?.id !== project?.id) {
+            throw new HelmxError('project_membership_changed', 'Project membership changed while opening /btw. Retry the question.', 409)
+          }
         }
-        await host.submitInputGuarded(btwId, submittedText, { origin: 'agent', whenBusy: 'reject', requestId: `btw:${runId}` }, { expectedOwnership: 'helmx' })
+        assertMembership()
+        let attachments: string[] | undefined
+        if (input.attachments?.length) {
+          attachments = await copyDraftAttachments(this.deps.ctx, parentConversationId, btwId, input.attachments)
+          assertMembership()
+        }
+        await host.submitInputGuarded(btwId, submittedText, {
+          origin: 'agent', whenBusy: 'reject', requestId: `btw:${runId}`,
+          ...(attachments ? { attachments } : {}),
+          ...pickDefinedFields(input, 'references'),
+          ...(nextTurnModel !== undefined ? { model: nextTurnModel } : {}),
+          ...(input.nextTurnThinkingLevel !== undefined ? { thinkingLevel: input.nextTurnThinkingLevel } : {}),
+        }, { expectedOwnership: 'helmx' })
         this.armRunTimer(sessionRecord)
         return { session: sessionRecord, run: runRecord }
       } catch (err: unknown) {

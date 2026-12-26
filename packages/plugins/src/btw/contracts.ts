@@ -1,6 +1,7 @@
 /** builtin:btw shared contracts, constants, JSON schemas, and pure validation helpers. */
 import { HelmxError, assertProfileId, s, type ConversationScope, type Infer, type LocalizedText } from '@helmx/protocol/browser'
 import { expectedScopeSchema } from '../collaboration/contracts.js'
+import { draftInputFields } from '../draft-input.js'
 import type { PluginClientAssets } from '../asset-paths.js'
 
 export const BTW_PLUGIN_ID = 'builtin:btw' as const
@@ -142,7 +143,8 @@ export const BTW_ASK_INPUT_SCHEMA = s.object({
   question: s.string({ minLength: 1, maxLength: BTW_MAX_QUESTION_CHARS, description: 'Side question text to ask without writing into the parent conversation history (supports leading "@<profileId> <question>" for cross-profile assist)' }),
   conversationId: CONVERSATION_ID_PROP,
   profileId: s.optional(s.string({ minLength: 1, maxLength: 64, description: 'Optional target Profile ID for cross-profile inline assist (omitted or matching parent keeps the same-profile prefix-cached fork)' })),
-  model: s.optional(s.string({ minLength: 1, description: 'Optional model override for this side question (defaults to config or parent conversation model)' })),
+  ...draftInputFields,
+  model: s.optional({ ...draftInputFields.model, description: 'Model for the temporary conversation (defaults to plugin config, then the parent model or target Profile)' }),
   timeoutMs: s.optional(s.integer({ minimum: BTW_MIN_TIMEOUT_MS, maximum: BTW_MAX_TIMEOUT_MS, description: 'Limit the initial turn in milliseconds (5000-600000). Defaults to the configured timeout for one-shot questions and no limit with keepOpen.' })),
   wait: s.optional(s.boolean({ description: 'When true (default), waits for turn settlement; pass false to return immediately with btwConversationId' })),
   keepOpen: s.optional(s.boolean({ description: 'When true, keeps the forked #btw conversation open after settlement for follow-up or promotion; when false (default), reaps #btw immediately after settlement' })),

@@ -10,12 +10,12 @@ import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { afterAll, beforeAll, test } from 'vitest'
 import { fauxAssistantMessage } from '@earendil-works/pi-ai/providers/faux'
-import { COMPOSER_DOCK_SLOT, HelmxError, type ConversationTurnContextEvent } from '@helmx/protocol'
+import { COMPOSER_DOCK_SLOT, HelmxError, type ConversationInput, type ConversationTurnContextEvent } from '@helmx/protocol'
 import type { KernelRuntime } from '@helmx/kernel'
 import {
   BTW_ACTION_ASK, BTW_ACTION_DISMISS, BTW_ACTION_JOIN, BTW_ACTION_KEEP, BTW_ACTION_STOP, BTW_ACTION_TURNS,
   BTW_COMMAND_SLASH, BTW_JOIN_RENDERER_ID, BTW_JOIN_REPORT_RENDERER, BTW_KV_NAMESPACE,
-  BTW_PLUGIN_ID, BTW_SESSION_DOC, BTW_SLOT_ID, BTW_TAG, type BtwAskResult, type BtwDismissOutput,
+  BTW_PLUGIN_ID, BTW_SESSION_DOC, BTW_SLOT_ID, BTW_TAG, type BtwAskInput, type BtwAskResult, type BtwDismissOutput,
   type BtwJoinOutput, type BtwKeepOutput, type BtwKvRecord, type BtwSessionState, type BtwStopOutput, type BtwTurnsOutput,
 } from '../src/btw.js'
 import { PLAN_PLUGIN_ID } from '../src/plan.js'
@@ -27,7 +27,7 @@ import { openHelmxApp, type OpenHelmxAppOptions } from './helpers/hub-app-harnes
 
 const btwInvoke = <T>(k: KernelRuntime, action: string, input: Record<string, unknown>) =>
   k.plugins.invokeAction(BTW_PLUGIN_ID, action, input) as Promise<T>
-const askBtw = (k: KernelRuntime, conversationId: number, question: string, options: { wait?: boolean; keepOpen?: boolean; profileId?: string } = {}) =>
+const askBtw = (k: KernelRuntime, conversationId: number, question: string, options: Omit<BtwAskInput, 'question' | 'conversationId'> = {}) =>
   btwInvoke<BtwAskResult>(k, BTW_ACTION_ASK, { question, conversationId, ...options })
 const readBtwDocOn = (k: KernelRuntime, cid: number): BtwSessionState | null =>
   (k.plugins.getPublicSessionDoc(BTW_PLUGIN_ID, BTW_SESSION_DOC, cid).value as BtwSessionState | null) ?? null
@@ -206,6 +206,74 @@ test('keepOpen cache reuse, keep promotion, dismiss FTS5 cleanup, CLI busy/reset
   assert.ok(ui.some((u) => u.surface === 'timeline.renderer' && (u.spec as { id?: string }).id === BTW_JOIN_RENDERER_ID))
 })
 
+test('draft uploads and references reach the side conversation, and first-turn overrides expire before follow-up', async () => {
+  const { kernel, faux } = env
+  const { conversations, artifacts } = kernel
+  const parent = await conversations.createConversation({ title: 'Draft source' })
+  const upload = await artifacts.writeUploaded(parent.id, { name: 'draft.txt', bytes: Buffer.from('draft contents') })
+  const references = [{ provider: 'core:workspace', id: 'sample-note.txt', label: 'Sample note' }]
+  await env.saveProfile({ id: 'draft-peer', model: 'faux/faux-alt' })
+  faux.setResponses([fauxAssistantMessage('Parent ready.')])
+  await seedTurn(kernel, parent.id, 'Baseline')
+  for (const cross of [false, true]) {
+    if (cross) await kernel.plugins.invokeAction(PLAN_PLUGIN_ID, 'set_mode', { conversationId: parent.id, mode: 'planning' })
+    const settings: string[][] = []
+    let firstPrompt = ''
+    const recordSettings = () => {
+      const child = conversations.getConversation(readBtwDocOn(kernel, parent.id)!.btwConversationId)
+      settings.push([child.model, child.thinkingLevel])
+      return fauxAssistantMessage('Reviewed.')
+    }
+    faux.setResponses([
+      ctx => { firstPrompt = JSON.stringify(ctx.messages.at(-1)?.content); return recordSettings() },
+      recordSettings,
+    ])
+    const result = await askBtw(kernel, parent.id, 'Check draft', {
+      keepOpen: true, expectedScope: null, attachments: [upload.id], references,
+      ...(cross ? { profileId: 'draft-peer', model: 'faux/faux-1' } : {}),
+      thinkingLevel: 'low', nextTurnModel: 'faux/faux-alt', nextTurnThinkingLevel: 'high',
+    })
+    assert.equal(result.status, 'completed', result.error)
+    assert.deepEqual([result.crossProfile, result.readOnly, result.prefixInherited, result.model], [cross, cross, false, 'faux/faux-alt'])
+    const id = result.btwConversationId!
+    const [copy] = await artifacts.list(id)
+    assert.ok(copy && copy.id !== upload.id && copy.conversationId === id)
+    assert.equal(Buffer.from(await artifacts.readBuffer(copy.id)).toString(), 'draft contents')
+    const detail = await conversations.getConversationDetail(id)
+    const input = detail.entries.findLast(e => e.kind === 'helmx.input')!.data as ConversationInput
+    assert.equal(input.origin, 'agent')
+    assert.deepEqual(input.attachments?.map(a => a.id), [copy.id])
+    assert.deepEqual(input.references, references)
+    assert.ok(firstPrompt.includes('secret-free diagnostic content') && firstPrompt.includes('draft.txt'))
+    await seedTurn(kernel, id, 'Follow up')
+    assert.deepEqual(settings, [['faux/faux-alt', 'high'], ['faux/faux-1', 'low']])
+    if (cross) {
+      const turns = env.turnContexts.filter(c => c.conversationId === id)
+      assert.ok(turns.length === 2 && turns.every(c => !c.toolNames.includes('write') && c.sections.some(s => s.id === 'btw.plan-mode')))
+    }
+    await btwInvoke(kernel, BTW_ACTION_DISMISS, { conversationId: id })
+  }
+  assert.deepEqual((await artifacts.list(parent.id)).map(a => a.id), [upload.id])
+})
+
+test('invalid draft fields and foreign attachments cannot leave a side conversation behind', async () => {
+  const { kernel } = env
+  const { conversations } = kernel
+  const { id: conversationId } = await conversations.createConversation({ title: 'Draft owner' })
+  const other = await conversations.createConversation({ title: 'Other owner' })
+  const foreign = await kernel.artifacts.writeUploaded(other.id, { name: 'other.txt', bytes: Buffer.from('private') })
+  const ids = () => conversations.listConversations().map(c => c.id).sort((a, b) => a - b)
+  const before = ids()
+  const ask = (draft: object) => btwInvoke(kernel, BTW_ACTION_ASK, { question: 'Review', conversationId, keepOpen: true, wait: false, ...draft })
+  for (const draft of [
+    { thinkingLevel: 'invalid' }, { nextTurnModel: 'missing-provider' }, { nextTurnThinkingLevel: 'invalid' },
+    { attachments: [123] }, { references: [{ provider: 'core:workspace', id: 'sample-note.txt' }] },
+  ]) await assertRejectsCode(() => ask(draft), 'validation_error', 400)
+  await assertRejectsCode(() => ask({ attachments: [foreign.id] }), 'artifact_forbidden', 403)
+  assert.deepEqual(ids(), before)
+  assert.equal(readBtwDocOn(kernel, conversationId), null)
+})
+
 test('a steering message and original question share the final answer, and reset invalidates the selection', async () => {
   const { kernel, faux } = env
   const parent = await kernel.conversations.createConversation({ title: 'Steering' })
@@ -280,10 +348,12 @@ test('project /btw covers empty history and cross-profile peers, and preserves e
   const { id: projectId } = await plugins.invokeAction('builtin:projects', 'create', { name: 'btw-empty' }) as { id: string }
   const { id: conversationId } = await conversations.createConversation({ title: 'Empty project parent' })
   await plugins.invokeAction('builtin:projects', 'attach', { projectId, conversationId })
+  await conversations.updateConversation(conversationId, { thinkingLevel: 'medium' })
   const ask = () => askBtw(kernel, conversationId, 'Context?', { keepOpen: true })
   faux.setResponses([fauxAssistantMessage('Ready.')])
   const result = await ask()
   assert.ok(!result.prefixInherited && result.btwConversationId)
+  assert.equal(conversations.getConversation(result.btwConversationId).thinkingLevel, 'medium')
   const current = await plugins.invokeAction('builtin:projects', 'current', { conversationId: result.btwConversationId }) as { membership: { projectId: string } }
   assert.equal(current.membership.projectId, projectId)
   await btwInvoke(kernel, BTW_ACTION_DISMISS, { conversationId })

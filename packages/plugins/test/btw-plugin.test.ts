@@ -144,6 +144,7 @@ describe('btw-plugin pure helpers & client models', () => {
 describe('BtwRunner lifecycle & guards', () => {
   function createRunnerHarness(opts: {
     project?: { resolve: (id: number) => { id: string } | undefined; attach: () => void }
+    onCopy?: (targetId: number) => void
     parentReadOnly?: boolean; idleTtlMs?: number; isClosing?: boolean
     config?: { model?: string; timeoutMs?: number; idleTtlMs?: number }
     profiles?: Record<string, { id: string; name?: string; managedByPlugin?: string; nodeId?: string; cwd?: string; model?: string }>
@@ -186,6 +187,8 @@ describe('BtwRunner lifecycle & guards', () => {
       },
       host: {
         get isClosing() { return isClosing },
+        readArtifact: async (conversationId: number, id: string) => ({ metadata: { conversationId, id, kind: 'upload', name: 'input.txt', mimeType: 'text/plain' }, bytes: Buffer.from('input') }),
+        createArtifact: async (id: number) => { opts.onCopy?.(id); return { id: 'copied' } },
         redact: opts.redact ?? ((s: string) => s),
         ...(opts.modelCatalog ? { listModels: async () => opts.modelCatalog! } : {}),
         getConversation: (id: number) => { const c = convs.get(id); if (!c) throw new HelmxError('not_found', `missing #${id}`, 404); return c },
@@ -274,6 +277,24 @@ describe('BtwRunner lifecycle & guards', () => {
         fail ? 'project_not_found' : 'project_membership_changed', fail ? 404 : 409)
       assert.deepEqual([...h.convs.keys()], [10])
       assert.deepEqual(h.submitted, [])
+      assert.ok(!h.kvMap.size && !h.managedLocks.size && !h.docMap.size)
+    }
+  })
+
+  test('a project move during attachment copy rolls back the side conversation before submission', async () => {
+    for (const moveSource of [true, false]) {
+      let moved: number | undefined
+      const h = createRunnerHarness({
+        project: { resolve: id => ({ id: id === moved ? 'beta' : 'alpha' }), attach() {} },
+        onCopy: targetId => { moved = moveSource ? 10 : targetId },
+      })
+      await assertRejectsCode(() => h.runner.ask(10, {
+        question: 'Review', wait: false, keepOpen: true, attachments: ['source'],
+        expectedScope: { pluginId: 'test:projects', id: 'alpha' },
+      }), 'project_membership_changed', 409)
+      assert.ok(moved !== undefined)
+      assert.deepEqual(h.submitted, [])
+      assert.deepEqual([...h.convs.keys()], [10])
       assert.ok(!h.kvMap.size && !h.managedLocks.size && !h.docMap.size)
     }
   })
@@ -456,7 +477,7 @@ describe('BtwRunner lifecycle & guards', () => {
     assert.equal(h.convs.has(902), false)
   })
 
-  test('cross-profile ask, join guardrails, and agent_turn model guard', async () => {
+  test('cross-profile ask and join guardrails', async () => {
     const h = createRunnerHarness({
       profiles: {
         assistant: { id: 'assistant', name: 'Assistant' },
@@ -507,12 +528,28 @@ describe('BtwRunner lifecycle & guards', () => {
     const report = h.deliveredReports[1]!.text
     assert.ok(j2.joined && j2.turnCount === 2 && j2.dismissed && !h.convs.has(btwId))
     assert.ok(report.includes('Check lock ordering') && !report.includes('upstream packet') && report.indexOf('Fix lock') < report.indexOf('Use CAS'))
+  })
 
-    // T8 agent_turn model guard
+  test('external session and first-turn models are rejected before replacing a side question', async () => {
     const modelCatalog: ModelCatalog = {
       models: [{ provider: 'acp', modelId: 'fake/m1', available: true, executionMode: 'agent_turn' }, { provider: 'openai', modelId: 'gpt-4o-mini', available: true }],
       thinkingLevels: {}, defaultModel: 'acp/fake/m1', modelTiers: [{ id: 'coding', model: 'acp/fake/m1', available: true, executionMode: 'agent_turn' }],
     }
+    const planned = createRunnerHarness({ modelCatalog, parentReadOnly: true })
+    const existing = await planned.open('Keep this question')
+    for (const profileId of ['assistant', 'reviewer']) {
+      for (const [model, nextTurnModel] of [
+        ['openai/gpt-4o-mini', 'acp/fake/m1'], ['openai/gpt-4o-mini', 'tier/coding'], ['tier/coding', 'openai/gpt-4o-mini'],
+      ] as const) {
+        await assertRejectsCode(() => planned.runner.ask(10, { question: 'Explain', profileId, model, nextTurnModel, wait: false }),
+          'btw_agent_turn_model_unsupported', 409)
+      }
+    }
+    assert.ok(existing.readOnly && planned.convs.has(existing.btwConversationId!))
+    assert.equal(planned.submitted.length, 1)
+    assert.equal(planned.createdInits.length, 0)
+    await planned.runner.stopAll()
+
     const hAcp = createRunnerHarness({ modelCatalog })
     hAcp.convs.set(10, makeConv(10, { model: 'tier/coding' }))
     await assertRejectsCode(() => hAcp.runner.ask(10, { question: 'Explain' }), 'btw_agent_turn_model_unsupported', 409)
