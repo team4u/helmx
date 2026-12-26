@@ -13,12 +13,7 @@ const VARIANT_CLASS: Record<SearchBoxVariant, string> = { default: 'search-box',
 const SURFACE_CLASS: Record<SearchBoxSurface, string | undefined> = { default: undefined, subtle: 'search-box-subtle', frameless: 'search-box-frameless' }
 
 function mergeUniqueClasses(...parts: Array<string | undefined>): string {
-  const seen = new Set<string>()
-  for (const part of parts) {
-    if (!part) continue
-    for (const token of part.split(/\s+/)) if (token) seen.add(token)
-  }
-  return [...seen].join(' ')
+  return [...new Set(parts.join(' ').split(/\s+/).filter(Boolean))].join(' ')
 }
 
 export interface SearchBoxProps {

@@ -20,7 +20,7 @@ import { uiCopy } from '../ui-copy.js'
 import { joinClass } from '../join-class.js'
 import { hasRenderable } from '../has-renderable.js'
 import { FieldContext } from './field-context.js'
-import { ModalShell } from './DialogFrame.js'
+import { ModalShell, type ModalShellProps } from './DialogFrame.js'
 import { useModalWindowGeometry } from './use-modal-window-geometry.js'
 import type { WindowRect } from './modal-window-geometry.js'
 import { findFallbackFocusTarget, isElementVisiblyFocusable, isImeComposingEvent, listTabStops, OverlayLayerContext } from './primitive-helpers.js'
@@ -45,18 +45,13 @@ import {
 
 export type ModalDialogSize = 'sm' | 'md' | 'lg' | 'fullscreen'
 
-export interface ModalDialogProps {
+export interface ModalDialogProps extends Omit<ModalShellProps, 'windowControls' | 'close'>,
+  Pick<DialogContentProps, 'onOpenAutoFocus' | 'onCloseAutoFocus' | 'onEscapeKeyDown'> {
   open: boolean
   onClose: () => void
-  title: ReactNode
   windowId?: string
   windowTitle?: string
   windowStatusTone?: import('./status-light-model.js').StatusLightTone
-  icon?: string | ReactNode
-  titleExtra?: ReactNode
-  meta?: ReactNode
-  description?: ReactNode
-  headerDetails?: ReactNode
   size?: ModalDialogSize
   /** Fill the viewport at widths up to 680px. */
   fullscreenOnMobile?: boolean
@@ -67,10 +62,6 @@ export interface ModalDialogProps {
   defaultWindowMode?: ModalWindowRestoreMode
   onWindowActivate?: () => void
   onWindowModeChange?: (mode: ModalWindowMode) => void
-  flushBody?: boolean
-  headerActions?: ReactNode
-  toolbar?: ReactNode
-  footer?: ReactNode
   closeDisabled?: boolean
   closeLabel?: string
   inline?: boolean
@@ -78,13 +69,9 @@ export interface ModalDialogProps {
   closeWatcher?: boolean
   className?: string
   overlayClassName?: string
-  bodyClassName?: string
   'aria-label'?: string
   initialFocus?: 'container' | 'first-field'
   onSubmit?: () => void
-  onOpenAutoFocus?: DialogContentProps['onOpenAutoFocus']
-  onCloseAutoFocus?: DialogContentProps['onCloseAutoFocus']
-  onEscapeKeyDown?: DialogContentProps['onEscapeKeyDown']
   children: ReactNode
 }
 
@@ -115,12 +102,7 @@ function findMinimizedRestoreButton(windowId: string): HTMLButtonElement | null 
   )
 }
 
-function ModalDialogShell({ props, closeLabel, windowControls, closeNode }: {
-  props: ModalDialogProps
-  closeLabel: string
-  windowControls?: ReactNode
-  closeNode?: ReactNode
-}): ReactNode {
+function renderShell(props: ModalDialogProps, close: ReactNode, windowControls?: ReactNode): ReactNode {
   const { title, description } = props
   return (
     <ModalShell
@@ -128,11 +110,7 @@ function ModalDialogShell({ props, closeLabel, windowControls, closeNode }: {
       title={<DialogTitle className="helmx-modal-title">{title}</DialogTitle>}
       description={hasRenderable(description) ? <DialogDescription className="helmx-modal-desc">{description}</DialogDescription> : undefined}
       windowControls={windowControls}
-      close={closeNode ?? (
-        <DialogClose asChild>
-          <IconButton icon="x" size="sm" label={closeLabel} disabled={props.closeDisabled} />
-        </DialogClose>
-      )}
+      close={close}
     />
   )
 }
@@ -395,15 +373,11 @@ function DockableModalDialog(props: ModalDialogProps): ReactNode {
     else requestMode(maximized ? 'modal' : 'fullscreen')
   }
   const titleLabel = props['aria-label'] || resolvedTitleText || t(uiCopy.restoreWindow)
-  const minimizeButton = () => (
-    <IconButton icon="minus" size="sm" label={t(uiCopy.minimizeWindow)} disabled={closeDisabled} onMouseDown={preserveFocus} onClick={() => requestMode('minimized')} />
-  )
-  const closeButton = () => (
-    <IconButton icon="x" size="sm" label={closeLabel} disabled={closeDisabled} onMouseDown={preserveFocus} onClick={onClose} />
-  )
+  const closeButton = <IconButton icon="x" size="sm" label={closeLabel} disabled={closeDisabled} onMouseDown={preserveFocus} onClick={onClose} />
   const windowControls = canMinimize || canDock || showFullscreenToggle ? (
     <span className="helmx-modal-window-controls">
-      {canMinimize && minimizeButton()}
+      {canMinimize && <IconButton icon="minus" size="sm" label={t(uiCopy.minimizeWindow)} disabled={closeDisabled}
+        onMouseDown={preserveFocus} onClick={() => requestMode('minimized')} />}
       {canDock && (
         <IconButton icon="panel-right" size="sm" variant={isDocked ? 'secondary' : 'ghost'} aria-pressed={isDocked}
           label={isDocked ? t(uiCopy.undockToModal) : t(uiCopy.dockToSide)} disabled={closeDisabled}
@@ -422,12 +396,11 @@ function DockableModalDialog(props: ModalDialogProps): ReactNode {
   ) : undefined
   const contentSizeClass = isDocked ? 'helmx-modal-docked' : isEffectiveFullscreen ? 'helmx-modal-fullscreen' : SIZE_CLASS[size]
   const contentProps = modalContentProps(props, contentSizeClass, contentRef, isModalSurface)
-  const className = contentProps.className
   const shell = (
     <>
       <Activity mode={hidden ? 'hidden' : 'visible'}>
         <div className="helmx-modal-main-content">
-          <ModalDialogShell props={props} closeLabel={closeLabel} windowControls={windowControls} closeNode={closeButton()} />
+          {renderShell(props, closeButton, windowControls)}
         </div>
       </Activity>
       {isFloating && !maximized && RESIZE_EDGES.map((edge) => <div key={edge} data-window-resize={edge} aria-hidden="true" />)}
@@ -482,7 +455,7 @@ function DockableModalDialog(props: ModalDialogProps): ReactNode {
                   {shellHost === null && shell}
                 </DialogContent>
               ) : (
-                <div ref={attachContent} className={className} role="complementary" tabIndex={-1} aria-label={titleLabel}
+                <div ref={attachContent} className={contentProps.className} role="complementary" tabIndex={-1} aria-label={titleLabel}
                   style={geometry.rect ? FIT_WINDOW_FRAME : undefined}
                   data-window-mode={effectiveMode} data-dragging={geometry.dragging || undefined} data-drop-to-shelf={geometry.dropping || undefined}
                 >
@@ -523,7 +496,11 @@ function StandardModalDialog(props: ModalDialogProps): ReactNode {
             onPointerDownOutside={(event) => { if (closeDisabled) event.preventDefault() }}
             onInteractOutside={(event) => { if (closeDisabled) event.preventDefault() }}
           >
-            <ModalDialogShell props={props} closeLabel={closeLabel} />
+            {renderShell(props, (
+              <DialogClose asChild>
+                <IconButton icon="x" size="sm" label={closeLabel} disabled={props.closeDisabled} />
+              </DialogClose>
+            ))}
           </DialogContent>
         </DialogOverlay>
       </DialogPortal>

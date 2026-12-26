@@ -18,14 +18,13 @@ import { extractFindSeedFromSelection, findLiteralRangesInText, isFindShortcut, 
 import { applyInlineMarkToSource, applyLinkToSource, resolveEditorKeyIntent } from '../src/primitives/markdown-editor/keymap.js'
 import { hasSemanticRichHtml, isSingleHttpUrl, looksLikeMarkdownText, postProcessSerializedMarkdown, preProcessMarkdownForParse } from '../src/primitives/markdown-editor/round-trip.js'
 import {
+  q, qa,
   actClick, actKey, actMouse, actRender, actType, assertExcludesAll, assertIncludesAll,
   buttonByText, resetHappyDom, settle, waitForCondition, withMountedRoot,
 } from './helpers/dom-harness.js'
 
 afterEach(() => resetHappyDom())
 
-const q = <T extends Element = HTMLElement>(r: ParentNode, s: string) => r.querySelector<T>(s)
-const qa = <T extends Element = HTMLElement>(r: ParentNode, s: string) => [...r.querySelectorAll<T>(s)]
 const waitQ = (r: ParentNode, s: string) => waitForCondition(() => q(r, s) !== null)
 const waitNoQ = (r: ParentNode, s: string) => waitForCondition(() => q(r, s) === null)
 const preloadLoader = () => createMarkdownEditorLoader(() => preloadMarkdownEditorRuntime())

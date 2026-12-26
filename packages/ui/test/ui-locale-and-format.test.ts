@@ -8,22 +8,11 @@ import assert from 'node:assert/strict'
 import { test } from 'vitest'
 import * as React from 'react'
 import { renderToString } from 'react-dom/server'
-import { UI_SHARED_EXPORTS, type HelmxLocale } from '@helmx/protocol'
+import { UI_SHARED_EXPORTS } from '@helmx/protocol'
 import * as HelmxUi from '../src/index.js'
-import { actClick, actRender, mustQuery, withMountedRoot } from './helpers/dom-harness.js'
+import { createLocaleStore, actClick, actRender, mustQuery, withMountedRoot } from './helpers/dom-harness.js'
 
 const e = React.createElement
-
-function createLocaleStore(initial: HelmxLocale = 'en') {
-  let cur: HelmxLocale = initial
-  const ls = new Set<() => void>()
-  return {
-    getLocale: () => cur,
-    subscribe: (l: () => void) => { ls.add(l); return () => ls.delete(l) },
-    emit: () => { for (const l of ls) l() },
-    setLocale: (next: HelmxLocale) => { cur = next; for (const l of ls) l() },
-  }
-}
 
 test('UiScope & useUiScopeId: stamps display:contents when scoped, inherits ancestor, unwraps when absent', () => {
   let out: string | undefined = 'sentinel', inside: string | undefined, override: string | undefined

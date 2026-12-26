@@ -13,17 +13,14 @@ import {
   type ScreenBeforeTabCloseHandler, type ScreenTabMetaUpdate, type StatusLightTone, type TabStripItem,
 } from '../src/index.js'
 import {
+  q, qa, childClasses, noNestedBtns,
   actClick, actEvent, actKey, actPointer, actRender, actType,
   assertExcludesAll, assertIncludesAll, flushMacrotask, mockViewport, withMountedRoot,
 } from './helpers/dom-harness.js'
 
-const q = <T extends Element = HTMLElement>(r: ParentNode, s: string) => r.querySelector<T>(s)
-const qa = <T extends Element = HTMLElement>(r: ParentNode, s: string) => [...r.querySelectorAll<T>(s)]
 const dlg = () => q(document.body, '.helmx-tab-switcher[role="dialog"]')
 const hiKey = (r: ParentNode) => q(r, '.helmx-tab-switcher-row[data-highlighted="true"]')?.getAttribute('data-tab-key')
 const rowKeys = (r: ParentNode) => qa(r, '.helmx-tab-switcher-row').map((el) => el.getAttribute('data-tab-key'))
-const childCls = (el: Element) => [...el.children].map((c) => c.classList[0])
-const noNestedBtns = (r: ParentNode) => { for (const b of qa(r, 'button')) assert.ok(b.querySelector('button') === null) }
 const withViewport = async (o: { coarse?: boolean; width?: number }, fn: () => Promise<void>) => {
   const restore = mockViewport(o)
   try { await fn() } finally { restore() }
@@ -90,11 +87,11 @@ test('TabSwitcherDialog SSR inline renders rows, metadata, headerActions, and he
   const t2 = row('t2'), t3 = row('t3')
   assert.ok(q(t2, '.helmx-tab-switcher-leading .helmx-status-light') === null && q(t2, '.helmx-tab-switcher-dirty') === null && t2.classList.contains('is-active'))
   assert.ok(q(t2, '.helmx-tab-switcher-item')?.getAttribute('aria-current') === 'true' && q(t2, '.helmx-tab-switcher-item .lucide-check') === null && q(host, '.helmx-tab-switcher-active-mark') === null)
-  assert.deepEqual(childCls(q(t2, '.helmx-tab-switcher-trailing')!), ['helmx-status-light'])
+  assert.deepEqual(childClasses(q(t2, '.helmx-tab-switcher-trailing')!), ['helmx-status-light'])
   assert.ok(q(t3, '.helmx-tab-switcher-title-line .helmx-tab-switcher-dirty') === null && q(t3, '.helmx-tab-switcher-trailing .helmx-tab-switcher-dirty') !== null)
   assert.ok(q(row('recent'), '.helmx-tab-switcher-row-actions .helmx-tab-switcher-close-placeholder') !== null)
-  assert.deepEqual(childCls(row('t1')), ['helmx-tab-switcher-item', 'btn', 'helmx-tab-switcher-row-actions'])
-  assert.deepEqual(childCls(t2), ['helmx-tab-switcher-item', 'helmx-tab-switcher-trailing', 'helmx-tab-switcher-row-actions'])
+  assert.deepEqual(childClasses(row('t1')), ['helmx-tab-switcher-item', 'btn', 'helmx-tab-switcher-row-actions'])
+  assert.deepEqual(childClasses(t2), ['helmx-tab-switcher-item', 'helmx-tab-switcher-trailing', 'helmx-tab-switcher-row-actions'])
 })
 
 test('TabSwitcherDialog DOM: order, scroll, search >= 6, focus, nav, actions, focus return', async () => {

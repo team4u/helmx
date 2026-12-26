@@ -13,14 +13,13 @@ import {
   computeAutoScrollStep, computeTabReorderGeometry, computeTabReorderOffsetX, type TabReorderSnapshotItem,
 } from '../src/primitives/use-tab-strip-reorder.js'
 import {
+  q, qa, noNestedBtns,
   actClick, actEvent, actKey, actPointer, actRender, actType,
   assertExcludesAll, assertIncludesAll, flushMacrotask, makeRect, resetHappyDom, stubResizeObserver, withMountedRoot,
 } from './helpers/dom-harness.js'
 
 afterEach(() => resetHappyDom())
 
-const q = <T extends Element = HTMLElement>(r: ParentNode, s: string) => r.querySelector<T>(s)
-const qa = <T extends Element = HTMLElement>(r: ParentNode, s: string) => [...r.querySelectorAll<T>(s)]
 const keys = (s: TabStripState) => s.tabs.map((t) => t.key)
 const itemEl = (r: ParentNode, k: string) => q<HTMLDivElement>(r, `.helmx-tab-strip-item[data-tab-key="${k}"]`)!
 const tabBtn = (r: ParentNode, k: string) => q<HTMLButtonElement>(r, `[role="tab"][data-tab-key="${k}"]`)!
@@ -30,7 +29,6 @@ const menuItems = () => qa(document.body, '[role="menuitem"]')
 const menuLabels = () => menuItems().map((el) => el.textContent?.trim())
 const ctxEv = (init: MouseEventInit) => new MouseEvent('contextmenu', { button: 2, bubbles: true, cancelable: true, ...init })
 const ptrEv = (type: string, init: PointerEventInit) => new PointerEvent(type, { bubbles: true, ...init })
-const noNestedBtns = (r: ParentNode) => { for (const b of qa(r, 'button')) assert.ok(b.querySelector('button') === null) }
 const logHandlers = (ev: string[]) => ({
   onActivate: (k: string) => ev.push(`activate:${k}`), onPin: (k: string) => ev.push(`pin:${k}`),
   onClose: (k: string) => ev.push(`close:${k}`), onCloseOthers: (k: string) => ev.push(`closeOthers:${k}`),

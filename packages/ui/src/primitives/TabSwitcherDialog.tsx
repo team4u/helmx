@@ -1,6 +1,5 @@
 /** Reusable `<TabSwitcherDialog>` primitive (`@helmx/ui`). */
 import {
-  useCallback,
   useEffect,
   useId,
   useLayoutEffect,
@@ -10,7 +9,7 @@ import {
   type KeyboardEvent as ReactKeyboardEvent,
   type ReactNode,
 } from 'react'
-import { hasRenderable } from '../has-renderable.js'
+import { hasRenderable, useMergedRef } from '../has-renderable.js'
 import { HelmxIcon, type HelmxIconName } from '../icons.js'
 import { joinClass } from '../join-class.js'
 import { uiCopy } from '../ui-copy.js'
@@ -32,10 +31,10 @@ import {
   useNavigationDismiss,
 } from './tab-group-model.js'
 import type { TabStripItem } from './tab-strip-model.js'
-import { isImeComposingEvent, type SegmentedControlItem } from './primitive-helpers.js'
+import type { SegmentedControlItem } from './primitive-helpers.js'
 import { useTabSwipe } from './use-horizontal-swipe.js'
 import { VirtualRows } from './VirtualRows.js'
-import { useListKeyboardNav } from './roving-nav.js'
+import { useListKeyboardNav, isPlainNavKey } from './roving-nav.js'
 
 export type TabSwitcherItem = TabStripItem
 
@@ -162,7 +161,7 @@ export function TabSwitcherDialog({
   const listboxId = `${baseId}-list`
   const contentRef = useRef<HTMLDivElement | null>(null)
   const [contentEl, setContentEl] = useState<HTMLDivElement | null>(null)
-  const assignContentRef = useCallback((node: HTMLDivElement | null) => { contentRef.current = node; setContentEl(node) }, [])
+  const assignContentRef = useMergedRef(contentRef, setContentEl)
   const searchInputRef = useRef<HTMLInputElement | null>(null)
   const activeRowRef = useRef<HTMLDivElement | null>(null)
   const scrolledOnOpenRef = useRef(false)
@@ -254,76 +253,57 @@ export function TabSwitcherDialog({
   const showSearch = !hasCustomBody && totalCount >= searchThreshold
   const normalizedQuery = showSearch ? query.trim().toLowerCase() : ''
 
-  const { isGrouped, groupedSections, entries } = useMemo(() => {
-    const plainSub = (i: TabStripItem): ReactNode => (getItemSubtitle ? getItemSubtitle(i) : i.subtitle)
-    const groupedSub = (i: TabStripItem): ReactNode => (getGroupedItemSubtitle ? getGroupedItemSubtitle(i) : plainSub(i))
-    const filterItems = (list: ReadonlyArray<TabStripItem>, grouped: boolean) =>
-      list.flatMap((item) => {
-        const p = plainSub(item)
-        const sub = grouped ? groupedSub(item) : p
-        return !normalizedQuery || matchesFields(normalizedQuery, item.label, item.title, item.subtitle, p, sub) ? [{ item, subtitle: sub }] : []
-      })
-
-    const rawGroups = buildTabDisplayGroups(items, groups, groupThreshold, {
+  // Use one index for filtering, virtual rows, pointer activation and keyboard selection.
+  const { entries, groupedSections, actions, rows } = useMemo(() => {
+    const groupsToShow = buildTabDisplayGroups(items, groups, groupThreshold, {
       preserveItemOrder: true, allowSingleGroup: showSingleGroup,
       makeUngrouped: (leftover) => ({ id: '__ungrouped', label: resolvedTitle ? String(resolvedTitle) : t(uiCopy.openTabs), itemKeys: leftover.map((i) => i.key) }),
     })
-    if (!rawGroups.length) return { isGrouped: false, groupedSections: [], entries: filterItems(items, false) }
-
-    const flat: Array<{ item: TabStripItem; subtitle: ReactNode }> = []
-    const sections: Array<{ group: TabSwitcherGroup; entries: Array<{ item: TabStripItem; subtitle: ReactNode }>; startIndex: number; closableCount: number }> = []
-    for (const { group, items: groupItems } of rawGroups) {
-      const matched = filterItems(groupItems, true)
-      if (matched.length > 0) {
-        sections.push({ group, entries: matched, startIndex: flat.length, closableCount: groupItems.filter((i) => !i.fixed).length })
-        flat.push(...matched)
-      }
-    }
-    return { isGrouped: true, groupedSections: sections, entries: flat }
-  }, [items, groups, groupThreshold, showSingleGroup, getItemSubtitle, getGroupedItemSubtitle, normalizedQuery, resolvedTitle, t])
-
-  const filteredExtraSections = useMemo(() => {
-    if (!extraSections?.length) return []
-    let offset = entries.length
-    return extraSections.flatMap((section) => {
-      const matched = !normalizedQuery ? section.items : section.items.filter((i) => matchesFields(normalizedQuery, i.label, i.title, i.subtitle))
-      if (matched.length === 0) return []
-      const startIndex = offset
-      offset += matched.length
-      return [{ label: section.label, onSelect: section.onSelect, items: matched, startIndex }]
+    const entries: Array<{ item: TabStripItem; subtitle: ReactNode; index: number }> = []
+    const addTabs = (tabs: readonly TabStripItem[]) => tabs.flatMap(item => {
+      const plain = getItemSubtitle ? getItemSubtitle(item) : item.subtitle
+      const subtitle = groupsToShow.length && getGroupedItemSubtitle ? getGroupedItemSubtitle(item) : plain
+      if (normalizedQuery && !matchesFields(normalizedQuery, item.label, item.title, item.subtitle, plain, subtitle)) return []
+      const entry = { item, subtitle, index: entries.length }
+      entries.push(entry)
+      return [entry]
     })
-  }, [extraSections, normalizedQuery, entries.length])
+    if (!groupsToShow.length) addTabs(items)
+    const groupedSections = groupsToShow.flatMap(({ group, items }) => {
+      const matched = addTabs(items)
+      return matched.length ? [{ group, entries: matched, closableCount: items.filter(item => !item.fixed).length }] : []
+    })
+    const rows: Array<{ item: TabSwitcherActionItem; onSelect?: TabSwitcherSection['onSelect'] }> = [...entries]
+    const actions = extraSections?.flatMap(({ label, items, onSelect }) => {
+      const matched = items.flatMap(item => {
+        if (normalizedQuery && !matchesFields(normalizedQuery, item.label, item.title, item.subtitle)) return []
+        const index = rows.length
+        rows.push({ item, onSelect })
+        return [{ item, index }]
+      })
+      return matched.length ? [{ label, items: matched }] : []
+    })
+    return { entries, groupedSections, actions, rows }
+  }, [items, groups, groupThreshold, showSingleGroup, getItemSubtitle, getGroupedItemSubtitle, normalizedQuery, resolvedTitle, t, extraSections])
 
-  const totalVisibleCount = entries.length + filteredExtraSections.reduce((acc, s) => acc + s.items.length, 0)
-  const initialIndex = useMemo(() => {
-    if (totalVisibleCount === 0) return -1
-    const activeIdx = entries.findIndex((e) => e.item.key === activeKey)
-    return activeIdx !== -1 ? activeIdx : 0
-  }, [entries, activeKey, totalVisibleCount])
-
-  const listNav = useListKeyboardNav({
-    count: totalVisibleCount,
-    initialIndex,
-    enabled: open && !hasCustomBody,
-    onSelect: (index) => {
-      if (index < entries.length) {
-        if (entries[index]) { onActivate(entries[index]!.item.key); onOpenChange(false) }
-        return
-      }
-      for (const s of filteredExtraSections) {
-        const local = index - s.startIndex
-        if (local >= 0 && local < s.items.length) { s.onSelect(s.items[local]!.key); onOpenChange(false); return }
-      }
-    },
-  })
+  const activate = (index: number) => {
+    const row = rows[index]
+    if (!row) return
+    const select = row.onSelect ?? onActivate
+    select(row.item.key)
+    onOpenChange(false)
+  }
+  const initialIndex = useMemo(() => rows.length ? Math.max(0, entries.findIndex(entry => entry.item.key === activeKey)) : -1,
+    [rows.length, entries, activeKey])
+  const listNav = useListKeyboardNav({ count: rows.length, initialIndex, enabled: open && !hasCustomBody, onSelect: activate })
 
   useEffect(() => { if (open && !hasCustomBody) listNav.setActiveIndex(initialIndex) }, [open, hasCustomBody, query, initialIndex, listNav.setActiveIndex])
 
   const getOptionId = (index: number): string => `${baseId}-opt-${index}`
-  const activeOptionId = listNav.activeIndex >= 0 && listNav.activeIndex < totalVisibleCount ? getOptionId(listNav.activeIndex) : undefined
+  const activeOptionId = rows[listNav.activeIndex] ? getOptionId(listNav.activeIndex) : undefined
 
   const handleContentKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>): void => {
-    if (hasCustomBody || event.defaultPrevented || isImeComposingEvent(event) || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return
+    if (hasCustomBody || !isPlainNavKey(event)) return
     const { target, key } = event
     const isSearchInput = searchInputRef.current !== null && target === searchInputRef.current
     const isInsideList = target instanceof Element && target.closest('.helmx-tab-switcher-list') !== null
@@ -343,16 +323,15 @@ export function TabSwitcherDialog({
   const hasAnyClosable = Boolean(onClose && items.some((entry) => !entry.fixed))
 
   const virtual = virtualize && entries.length > 60
-  const renderTabRow = (list: typeof entries, start: number, localIndex: number): ReactNode => {
-    const { item, subtitle } = list[localIndex]!
-    const index = start + localIndex
+  const renderTabRow = (list: typeof entries, localIndex: number): ReactNode => {
+    const { item, subtitle, index } = list[localIndex]!
     const isActive = item.key === activeKey
     const isHighlighted = index === listNav.activeIndex
     const isFixed = item.fixed === true
     const isPreview = item.preview === true
     const isDirty = item.dirty === true
     const listItemRef = listNav.getItemRef(index)
-    const activateAndClose = (): void => { onActivate(item.key); onOpenChange(false) }
+    const activateAndClose = () => activate(index)
 
     return (
       <div
@@ -390,11 +369,11 @@ export function TabSwitcherDialog({
     )
   }
 
-  const renderEntries = (list: typeof entries, start: number) => {
-    const renderRow = (i: number) => renderTabRow(list, start, i)
+  const renderEntries = (list: typeof entries) => {
+    const renderRow = (i: number) => renderTabRow(list, i)
     if (!virtual) return list.map((_, i) => renderRow(i))
     return <VirtualRows count={list.length} threshold={0} gap={2} getKey={(i) => list[i]!.item.key}
-      estimateSize={() => 45} pinnedIndices={[listNav.activeIndex - start]}
+      estimateSize={() => 45} pinnedIndices={[listNav.activeIndex - list[0]!.index]}
       renderRow={renderRow} />
   }
 
@@ -465,11 +444,11 @@ export function TabSwitcherDialog({
           </div>
         )}
       >
-        {hasCustomBody ? customBody : entries.length === 0 && filteredExtraSections.length === 0 ? (
+        {hasCustomBody ? customBody : rows.length === 0 ? (
           <EmptyState compact title={totalCount === 0 ? (emptyText ?? labels?.emptyText ?? t(uiCopy.noOpenTabs)) : (labels?.noResultsText ?? t(uiCopy.noMatchingTabs))} />
         ) : (
           <>
-            {entries.length > 0 && isGrouped && (
+            {groupedSections.length > 0 && (
               <div className="helmx-tab-switcher-groups">
                 {groupedSections.map((section) => {
                   const showDirectory = Boolean(section.group.onOpenDirectory && section.group.directoryLabel?.trim())
@@ -499,7 +478,7 @@ export function TabSwitcherDialog({
                         )}
                       </div>
                       <div role="list" className="helmx-tab-switcher-list">
-                        {renderEntries(section.entries, section.startIndex)}
+                        {renderEntries(section.entries)}
                       </div>
                     </div>
                   )
@@ -507,18 +486,17 @@ export function TabSwitcherDialog({
               </div>
             )}
 
-            {entries.length > 0 && !isGrouped && (
+            {entries.length > 0 && !groupedSections.length && (
               <div role="list" className="helmx-tab-switcher-list">
-                {renderEntries(entries, 0)}
+                {renderEntries(entries)}
               </div>
             )}
 
-            {filteredExtraSections.map((section, sectionIdx) => (
+            {actions?.map((section, sectionIdx) => (
               <div key={`${sectionIdx}:${section.label}`} className="helmx-tab-switcher-section">
                 <div className="helmx-tab-switcher-section-label">{section.label}</div>
                 <div role="list" className="helmx-tab-switcher-list">
-                  {section.items.map((item, itemIdx) => {
-                    const flatIndex = section.startIndex + itemIdx
+                  {section.items.map(({ item, index: flatIndex }) => {
                     const isHighlighted = flatIndex === listNav.activeIndex
                     return (
                       <div
@@ -527,7 +505,7 @@ export function TabSwitcherDialog({
                         data-section-item-key={item.key} data-highlighted={isHighlighted ? 'true' : undefined}
                         onMouseEnter={(e) => listNav.hoverIndex(flatIndex, e)}
                       >
-                        <SwitcherRowButton icon={item.icon} label={item.label} title={item.title} subtitle={item.subtitle} trailing={item.trailing} onClick={() => { section.onSelect(item.key); onOpenChange(false) }} />
+                        <SwitcherRowButton icon={item.icon} label={item.label} title={item.title} subtitle={item.subtitle} trailing={item.trailing} onClick={() => activate(flatIndex)} />
                       </div>
                     )
                   })}

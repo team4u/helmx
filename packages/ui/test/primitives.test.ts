@@ -13,7 +13,7 @@ import {
   STATUS_LIGHT_PRIORITY, STATUS_LIGHT_TONES, isKnownStatusLightStatus, normalizeStatusLightTone,
 } from '../src/index.js'
 import { statusLightDotClass } from '../src/primitives/status-light-model.js'
-import { actClick, actKey, actRender, resetHappyDom, withMountedRoot } from './helpers/dom-harness.js'
+import { assertMatchesAll, actClick, actKey, actRender, resetHappyDom, withMountedRoot } from './helpers/dom-harness.js'
 
 const e = React.createElement
 const noop = () => {}
@@ -21,7 +21,6 @@ afterEach(() => resetHappyDom())
 
 const parseHtml = (html: string): HTMLDivElement => { const d = document.createElement('div'); d.innerHTML = html; return d }
 const ssrDom = (node: React.ReactElement) => parseHtml(renderToString(node))
-const assertMatchesAll = (html: string, patterns: readonly RegExp[]) => { for (const pat of patterns) assert.match(html, pat) }
 
 test('layout primitives are in @helmx/ui and UI_SHARED_EXPORTS, and every manifest symbol is exported', () => {
   for (const name of ['Screen', 'ScreenSection', 'ScreenToolbar', 'DataTable', 'KvGrid', 'List', 'ListRow', 'TabCount', 'ModalDialog', 'Kbd']) {

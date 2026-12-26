@@ -5,7 +5,7 @@ import * as React from 'react'
 import { renderToString } from 'react-dom/server'
 import { afterEach, test } from 'vitest'
 import { Badge, Button, DISCLOSURE_SCROLLING_ATTR, IconButton, StatusLight, TimelineRow, TimelineRowAction } from '../src/index.js'
-import { actClick, actRender, mockMatchMedia, mustQuery, resetHappyDom, withMountedRoot } from './helpers/dom-harness.js'
+import { childClasses, actClick, actRender, mockMatchMedia, mustQuery, resetHappyDom, withMountedRoot } from './helpers/dom-harness.js'
 
 import { place, scroller } from './helpers/disclosure.js'
 
@@ -13,7 +13,6 @@ afterEach(() => resetHappyDom())
 
 const UI_CSS = ['primitives/TimelineRow.css', 'tokens.css', 'primitives/Button.css', 'primitives/Badge.css']
   .map((rel) => readFileSync(new URL(`../src/${rel}`, import.meta.url), 'utf8')).join('\n')
-const childClasses = (el: Element) => [...el.children].map((c) => c.classList[0])
 const noopDisc = (open = false, extra: Record<string, unknown> = {}) => ({ open, label: 'Expand', onToggle: () => {}, ...extra })
 
 async function withStyledRow(el: React.ReactElement, fn: (host: HTMLElement) => Promise<void> | void): Promise<void> {

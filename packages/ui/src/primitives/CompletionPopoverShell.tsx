@@ -1,8 +1,5 @@
 import {
   useRef,
-  type AriaAttributes,
-  type AriaRole,
-  type KeyboardEvent,
   type MouseEvent,
   type ReactNode,
   type Ref,
@@ -10,7 +7,7 @@ import {
 import { useMergedRef } from '../has-renderable.js'
 import { joinClass } from '../join-class.js'
 import { Popover, PopoverAnchor, PopoverContent, PopoverPortal, type PopoverContentProps } from './Popover.js'
-import { SearchBox } from './SearchBox.js'
+import { SearchBox, type SearchBoxProps } from './SearchBox.js'
 import { isImeComposingEvent } from './primitive-helpers.js'
 
 export interface CompletionPopoverRectLike {
@@ -31,21 +28,10 @@ export interface CompletionPopoverMeasurable {
 
 export type CompletionPopoverAnchor = HTMLElement | CompletionPopoverMeasurable
 
-export interface CompletionPopoverSearchConfig {
-  readonly value: string
-  readonly onChange: (nextValue: string) => void
-  readonly placeholder?: string
-  readonly ariaLabel?: string
-  readonly clearLabel?: string
-  readonly disabled?: boolean
-  readonly inputRef?: Ref<HTMLInputElement>
-  readonly onKeyDown?: (event: KeyboardEvent<HTMLInputElement>) => void
-  readonly inputRole?: AriaRole
-  readonly ariaAutocomplete?: AriaAttributes['aria-autocomplete']
-  readonly ariaControls?: string
-  readonly ariaExpanded?: boolean
-  readonly ariaActiveDescendant?: string
-}
+export interface CompletionPopoverSearchConfig extends Readonly<Pick<SearchBoxProps,
+  'value' | 'onChange' | 'placeholder' | 'ariaLabel' | 'clearLabel' | 'disabled' | 'inputRef' | 'onKeyDown' |
+  'inputRole' | 'ariaAutocomplete' | 'ariaControls' | 'ariaExpanded' | 'ariaActiveDescendant'
+>> {}
 
 export interface CompletionPopoverShellProps {
   open: boolean
@@ -208,23 +194,23 @@ export function CompletionPopoverShell({
       {search !== undefined ? (
         <div className="helmx-completion-search">
           <SearchBox
-            inputRef={assignSearchInputRef}
-            size="sm"
-            surface="subtle"
             value={search.value}
             onChange={search.onChange}
             onKeyDown={search.onKeyDown}
             disabled={search.disabled}
-            clearOnEscape={search.value !== ''}
-            onCleared={() => internalSearchInputRef.current?.focus({ preventScroll: true })}
             placeholder={search.placeholder}
-            ariaLabel={search.ariaLabel ?? search.placeholder}
             clearLabel={search.clearLabel}
             inputRole={search.inputRole}
             ariaAutocomplete={search.ariaAutocomplete}
             ariaControls={search.ariaControls}
             ariaExpanded={search.ariaExpanded}
             ariaActiveDescendant={search.ariaActiveDescendant}
+            inputRef={assignSearchInputRef}
+            size="sm"
+            surface="subtle"
+            clearOnEscape={search.value !== ''}
+            onCleared={() => internalSearchInputRef.current?.focus({ preventScroll: true })}
+            ariaLabel={search.ariaLabel ?? search.placeholder}
           />
         </div>
       ) : null}

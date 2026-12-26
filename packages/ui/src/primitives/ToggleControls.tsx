@@ -1,8 +1,8 @@
+import { isPlainNavKey } from './roving-nav.js'
 import React from 'react'
 import { HelmxIcon } from '../icons.js'
 import { joinClass } from '../join-class.js'
 import { useChoiceControlProps } from './field-context.js'
-import { isImeComposingEvent } from './primitive-helpers.js'
 
 export interface SwitchProps {
   checked: boolean
@@ -48,7 +48,7 @@ function ToggleFrame({ controlRole, forwardedRef, ...props }: CheckboxProps & {
         className={joinClass(base, checked && 'is-checked', mixed && 'is-indeterminate')}
         onClick={toggle}
         onKeyDown={(event) => {
-          if (disabled || event.defaultPrevented || isImeComposingEvent(event) || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return
+          if (disabled || !isPlainNavKey(event)) return
           if (event.key !== ' ' && event.key !== 'Enter') return
           event.preventDefault()
           toggle()

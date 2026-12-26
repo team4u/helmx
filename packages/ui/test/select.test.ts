@@ -3,9 +3,8 @@ import assert from 'node:assert/strict'
 import React from 'react'
 import { renderToString } from 'react-dom/server'
 import { afterEach, test } from 'vitest'
-import type { HelmxLocale } from '@helmx/protocol'
 import { MultiSelect, Select, UiLocaleProvider, type SelectChangeEvent, type SelectOption } from '../src/index.js'
-import { actClick, actKey, actRender, actType, flushMacrotask, resetHappyDom, waitForCondition, withMountedRoot } from './helpers/dom-harness.js'
+import { createLocaleStore, actClick, actKey, actRender, actType, flushMacrotask, resetHappyDom, waitForCondition, withMountedRoot } from './helpers/dom-harness.js'
 
 const e = React.createElement
 const noop = () => {}
@@ -85,12 +84,10 @@ test('Select DOM：combobox/listbox 状态机、Typeahead + Enter 与单选触�
 
 test('Select multiple DOM：单击、键盘导航、activedescendant、多语言空态与 popover Escape 两段关闭', async () => {
   const changes: string[][] = []
-  let current: string[] = [], locale: HelmxLocale = 'en'
-  const listeners = new Set<() => void>()
-  const subscribe = (l: () => void) => { listeners.add(l); return () => listeners.delete(l) }
-  const setLocale = (next: HelmxLocale) => { locale = next; for (const l of listeners) l() }
+  let current: string[] = []
+  const { subscribe, getLocale, setLocale } = createLocaleStore()
   const renderSelect = () =>
-    e(UiLocaleProvider, { subscribe, getLocale: () => locale },
+    e(UiLocaleProvider, { subscribe, getLocale },
       e(Select, { multiple: true, inline: true, open: true, value: current, options: FIVE_OPTIONS, 'aria-label': 'Test multi select', onValuesChange: (next: string[]) => { current = next; changes.push(next) } }))
 
   await withMountedRoot(renderSelect(), async ({ host, rerender }) => {

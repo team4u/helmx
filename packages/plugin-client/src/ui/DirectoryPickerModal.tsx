@@ -5,7 +5,7 @@
 import { useCallback, useContext, useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react'
 import type { HelmxLocale, NodeDirectoryListing } from '@helmx/protocol/browser'
 import {
-  Badge, Button, Callout, EmptyState, HelmxIcon, IconButton, Input,
+  Badge, Button, Callout, EmptyState, HelmxIcon, IconButton, Input, isImeComposingEvent,
   List, ListRow, LoadingState, ModalDialog, SearchBox, useListKeyboardNav,
 } from '@helmx/ui'
 import { PluginClientHostContext, type PluginClientNodesPort } from '../host-port.js'
@@ -59,9 +59,7 @@ export function DirectoryPickerModal({
   const [fallbackNotice, setFallbackNotice] = useState<string | null>(null)
 
   const { loading, start, abort, setLoading, isAbort } = useAsyncRequest()
-  const initialPathRef = useLatest(initialPath)
-  const copyRef = useLatest(copy)
-  const listDirsRef = useLatest(effectiveListDirs)
+  const latest = useLatest({ initialPath, copy, list: effectiveListDirs })
 
   const filterInputRef = useRef<HTMLInputElement | null>(null)
   const pathInputRef = useRef<HTMLInputElement | null>(null)
@@ -69,12 +67,12 @@ export function DirectoryPickerModal({
   const bodyRef = useRef<HTMLDivElement | null>(null)
 
   const loadDir = useCallback(async (targetPath?: string, initial = false) => {
-    const listFn = listDirsRef.current
+    const listFn = latest.current.list
     setFallbackNotice(null)
     if (!listFn) {
       abort()
       setLoading(false)
-      setError(copyRef.current.nodeUnavailableTooltip)
+      setError(latest.current.copy.nodeUnavailableTooltip)
       return
     }
     const { signal, isCurrent, finish } = start()
@@ -86,21 +84,16 @@ export function DirectoryPickerModal({
     setError(null)
     try {
       let result: InitialDirectoryProbeResult
-      if (initial) {
-        result = await resolveInitialDirectoryProbe(targetPath, { isFileMode, list })
-      } else {
-        // An explicit jump can resolve a file in its parent, but must surface other failures.
-        try {
-          result = { listing: await list(targetPath) }
-        } catch (error) {
-          if (!isCurrent() || isAbort(error, signal)) return
-          if (!isFileMode || !targetPath || !isNotDirectoryError(error)) throw error
-          const parent = ancestorPathsOf(targetPath, undefined, 1)[0]
-          if (parent === undefined) throw error
-          const listing = await list(parent)
-          if (!isCurrent()) return
-          result = resolveDirectorySelection(listing, targetPath, true)
-        }
+      try {
+        result = initial ? await resolveInitialDirectoryProbe(targetPath, { isFileMode, list }) : { listing: await list(targetPath) }
+      } catch (error) {
+        // Only initial probes walk ancestors. An explicit file jump may try its immediate parent once.
+        if (initial || !isCurrent() || isAbort(error, signal) || !isFileMode || !targetPath || !isNotDirectoryError(error)) throw error
+        const parent = ancestorPathsOf(targetPath, undefined, 1)[0]
+        if (parent === undefined) throw error
+        const listing = await list(parent)
+        if (!isCurrent()) return
+        result = resolveDirectorySelection(listing, targetPath, true)
       }
       if (!isCurrent()) return
       const { listing, matchedFilePath, matchedFileHidden, fellBackFrom } = result
@@ -110,14 +103,14 @@ export function DirectoryPickerModal({
       setSelectedFilePath(matchedFilePath ?? null)
       if (matchedFileHidden) setShowHidden(true)
       if (fellBackFrom !== undefined) {
-        setFallbackNotice(formatDirectoryPickerCopy(copyRef.current.fallbackNotice, { requested: fellBackFrom, resolved: listing.path }))
+        setFallbackNotice(formatDirectoryPickerCopy(latest.current.copy.fallbackNotice, { requested: fellBackFrom, resolved: listing.path }))
       }
     } catch (error) {
-      if (isCurrent() && !isAbort(error, signal)) setError(formatErrorMessage(error, copyRef.current.loadFailed))
+      if (isCurrent() && !isAbort(error, signal)) setError(formatErrorMessage(error, latest.current.copy.loadFailed))
     } finally {
       finish()
     }
-  }, [abort, copyRef, effectiveNodeId, isAbort, isFileMode, listDirsRef, setLoading, start])
+  }, [abort, effectiveNodeId, isAbort, isFileMode, latest, setLoading, start])
 
   useEffect(() => {
     setSelectedFilePath(null)
@@ -131,11 +124,11 @@ export function DirectoryPickerModal({
     }
     setListing(null)
     setShowHidden(false)
-    const path = (initialPathRef.current ?? '').trim()
+    const path = (latest.current.initialPath ?? '').trim()
     if (hasListDirs) setPathInput(isTildeOrAbsolutePath(path) ? path : '')
     void loadDir(path, true)
     if (hasListDirs) return abort
-  }, [open, hasListDirs, abort, loadDir, initialPathRef, setLoading])
+  }, [open, hasListDirs, abort, loadDir, latest, setLoading])
 
   useEffect(() => {
     if (!open) return
@@ -171,7 +164,7 @@ export function DirectoryPickerModal({
   }
 
   const handleContainerKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
-    if (event.nativeEvent?.isComposing || event.keyCode === 229) return
+    if (isImeComposingEvent(event)) return
     const goParent = () => { event.preventDefault(); event.stopPropagation(); void loadDir(listing!.parent!) }
     if (event.metaKey !== event.ctrlKey && !event.altKey && !event.shiftKey && event.key === 'Enter') {
       event.preventDefault()
@@ -198,7 +191,6 @@ export function DirectoryPickerModal({
       titleExtra={<Badge mono icon={effectiveNodeId === 'local' ? 'laptop' : 'server'}>{effectiveNodeId}</Badge>}
       onOpenAutoFocus={isNarrowOrCoarseViewport() ? undefined : (event) => { event.preventDefault(); filterInputRef.current?.focus({ preventScroll: true }) }}
       onEscapeKeyDown={(event) => {
-        if (event.isComposing || event.keyCode === 229) { event.preventDefault(); return }
         if (query !== '') { event.preventDefault(); setQuery('') }
       }}
       footer={
@@ -224,7 +216,7 @@ export function DirectoryPickerModal({
               value={pathInput} disabled={loading || !hasListDirs}
               onChange={(event) => setPathInput(event.target.value)}
               onKeyDown={(event) => {
-                if (event.key === 'Enter' && !event.nativeEvent?.isComposing && event.keyCode !== 229) {
+                if (event.key === 'Enter' && !isImeComposingEvent(event)) {
                   event.preventDefault(); event.stopPropagation(); submitJumpPath()
                 }
               }}

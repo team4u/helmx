@@ -1,6 +1,6 @@
 import * as React from 'react'
 import * as TooltipPrimitive from '@radix-ui/react-tooltip'
-import { usePopperProps } from './primitive-helpers.js'
+import { elementMatchesFocusVisible, usePopperProps } from './primitive-helpers.js'
 import { useFloatingPortalContainer } from './floating-portal-container.js'
 import { joinClass } from '../join-class.js'
 
@@ -25,9 +25,7 @@ export interface TooltipTriggerProps extends React.ComponentPropsWithoutRef<type
 
 function shouldOpenTooltipOnFocus(event: React.FocusEvent<HTMLElement>): boolean {
   if (typeof window !== 'undefined' && typeof window.matchMedia === 'function' && window.matchMedia('(hover: none)').matches) return false
-  const target = event.currentTarget
-  if (typeof target.matches !== 'function') return true
-  try { return target.matches(':focus-visible') } catch { return true }
+  return elementMatchesFocusVisible(event.currentTarget)
 }
 
 export const TooltipTrigger = React.forwardRef<React.ComponentRef<typeof TooltipPrimitive.Trigger>, TooltipTriggerProps>(

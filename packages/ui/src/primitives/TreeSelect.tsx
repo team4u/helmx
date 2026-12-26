@@ -3,8 +3,7 @@ import { HelmxIcon } from '../icons.js'
 import { useUiTranslator } from '../ui-locale-context.js'
 import { useIsomorphicLayoutEffect } from '../use-isomorphic-layout-effect.js'
 import { Button } from './Button.js'
-import { isImeComposingEvent } from './primitive-helpers.js'
-import { findEdgeEnabledIndex, findSteppedEnabledIndex } from './roving-nav.js'
+import { findEdgeEnabledIndex, findSteppedEnabledIndex, isPlainNavKey, verticalNavIndex } from './roving-nav.js'
 import { Checkbox } from './ToggleControls.js'
 
 interface TreeSelectLabel {
@@ -192,16 +191,13 @@ export function TreeSelect<T>({ nodes, value, getId, onChange, multiple = false,
     else setBrowse(next)
   }
   const navigate = (event: KeyboardEvent<HTMLDivElement>, index: number) => {
-    if (event.defaultPrevented || isImeComposingEvent(event) || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return
+    if (!isPlainNavKey(event)) return
     const item = visible[index]!
     const { row, open, parent } = item
     if (item.disabled) return
     const { key } = event
-    let target: number | undefined
-    if (key === 'Home' || key === 'End') target = findEdgeEnabledIndex(visible.length, key === 'End', disabled)
-    else if (key === 'ArrowUp' || key === 'ArrowDown') {
-      target = findSteppedEnabledIndex(visible.length, index, key === 'ArrowUp' ? -1 : 1, false, disabled)
-    } else if (key === 'ArrowLeft') {
+    let target = verticalNavIndex(key, visible.length, index, false, disabled)
+    if (key === 'ArrowLeft') {
       if (open) expand(row.id, open)
       else target = parent
     } else if (key === 'ArrowRight') {
@@ -213,7 +209,7 @@ export function TreeSelect<T>({ nodes, value, getId, onChange, multiple = false,
     } else if (key === 'Enter' || key === ' ') {
       if (open !== undefined && (key === 'Enter' || !item.hasCheckbox)) expand(row.id, open)
       else toggle(item, !item.checked)
-    } else return
+    } else if (target === undefined) return
     event.preventDefault()
     if (target !== undefined && target >= 0) itemAt(target)?.focus()
   }
