@@ -227,8 +227,11 @@ describe('BtwRunner lifecycle & guards', () => {
     } as unknown as HelmxPluginContext
 
     const makeRunner = () => new BtwRunner({ ctx: fakeCtx, kv, btwDoc, getConfig: () => opts.config ?? {}, now: () => nowValue, ...(opts.idleTtlMs !== undefined ? { idleTtlMs: opts.idleTtlMs } : {}), scheduleTimer: fakeTimers.scheduleTimer, clearScheduledTimer: fakeTimers.clearScheduledTimer })
+    const runner = makeRunner()
+    const open = (question: string, options: { profileId?: string; timeoutMs?: number } = {}, target = 10) =>
+      runner.ask(target, { question, keepOpen: true, wait: false, ...options })
     return {
-      runner: makeRunner(), makeRunner, kvMap, docMap, convs, entriesByConv, submitted, forkParents, createdInits, resolvedTargets,
+      runner, open, makeRunner, kvMap, docMap, convs, entriesByConv, submitted, forkParents, createdInits, resolvedTargets,
       deliveredReports, deletedIds, abortedIds, managedLocks, fakeTimers,
       getKvFlushCount: () => kvFlushCount, setNow: (v: number) => { nowValue = v },
       setParentReadOnly: (v: boolean) => { parentReadOnly = v }, setIsClosing: (v: boolean) => { isClosing = v },
@@ -240,7 +243,7 @@ describe('BtwRunner lifecycle & guards', () => {
       resolve: id => ({ id: id === 10 ? 'alpha' : 'beta' }),
       attach() { assert.fail('Independent forks initialize membership on creation') },
     } })
-    await assertRejectsCode(() => forked.runner.ask(10, { question: 'Project?', keepOpen: true, wait: false }), 'project_membership_changed', 409)
+    await assertRejectsCode(() => forked.open('Project?'), 'project_membership_changed', 409)
     assert.deepEqual([...forked.convs.keys()], [10])
     assert.deepEqual(forked.submitted, [])
     for (const fail of [true, false]) {
@@ -252,7 +255,7 @@ describe('BtwRunner lifecycle & guards', () => {
           parentProject = 'beta'
         },
       } })
-      await assertRejectsCode(() => h.runner.ask(10, { question: 'Project?', profileId: 'reviewer', keepOpen: true, wait: false }),
+      await assertRejectsCode(() => h.open('Project?', { profileId: 'reviewer' }),
         fail ? 'project_not_found' : 'project_membership_changed', fail ? 404 : 409)
       assert.deepEqual([...h.convs.keys()], [10])
       assert.deepEqual(h.submitted, [])
@@ -272,10 +275,8 @@ describe('BtwRunner lifecycle & guards', () => {
     assert.ok(!h.convs.has(cliBtwId) && h.kvMap.size === 0 && h.managedLocks.size === 0)
 
     // keepOpen + anti-nested replace + keep (strip prefix & preserve custom title) + dismiss
-    const r1 = await h.runner.ask(10, { question: 'check auth flow', keepOpen: true, wait: false })
-    const b1 = r1.btwConversationId!
-    const r2 = await h.runner.ask(b1, { question: 'check auth v2', keepOpen: true, wait: false })
-    const b2 = r2.btwConversationId!
+    const b1 = (await h.open('check auth flow')).btwConversationId!
+    const b2 = (await h.open('check auth v2', {}, b1)).btwConversationId!
     assert.ok(b2 !== b1 && !h.convs.has(b1) && h.forkParents.every((p) => p === 10))
     h.runner.handleTurnSettled(b2, 'completed', undefined, 'Done')
     await new Promise((r) => setImmediate(r))
@@ -284,16 +285,16 @@ describe('BtwRunner lifecycle & guards', () => {
     assert.ok(h.convs.get(b2)?.ownedBy === 'human' && !h.convs.get(b2)?.tags.includes(BTW_TAG))
     assert.doesNotThrow(() => h.runner.assertAgentSpawnAllowed(b2))
 
-    const r3 = await h.runner.ask(10, { question: 'another', keepOpen: true, wait: false })
+    const r3 = await h.open('another')
     h.convs.set(r3.btwConversationId!, { ...h.convs.get(r3.btwConversationId!)!, title: 'Custom Dive', status: 'idle' })
     assert.equal((await h.runner.keep(10)).title, 'Custom Dive')
 
-    const r4 = await h.runner.ask(10, { question: 'abortable', keepOpen: true, wait: false })
+    const r4 = await h.open('abortable')
     assert.deepEqual(await h.runner.dismiss(r4.btwConversationId!), { dismissed: true, btwConversationId: r4.btwConversationId! })
     assert.ok(h.abortedIds.includes(r4.btwConversationId!) && !h.convs.has(r4.btwConversationId!))
 
     // Idle TTL renewal, dynamic Plan Mode filter, and TTL expiry reap
-    const r5 = await h.runner.ask(10, { question: 'idle test', keepOpen: true, wait: false })
+    const r5 = await h.open('idle test')
     const b5 = r5.btwConversationId!
     h.convs.set(b5, { ...h.convs.get(b5)!, status: 'idle' })
     h.runner.handleTurnSettled(b5, 'completed', undefined, 'Turn 1')
@@ -315,7 +316,7 @@ describe('BtwRunner lifecycle & guards', () => {
 
   test('interactive turns run without a deadline, including blocked and resumed turns, while one-shot calls time out', async () => {
     const h = createRunnerHarness({ config: { timeoutMs: 7_000 }, isClosing: true })
-    const w = await h.runner.ask(10, { question: 'Long question', keepOpen: true, wait: false })
+    const w = await h.open('Long question')
     const id = w.btwConversationId!
     assert.deepEqual(h.fakeTimers.activeTimers(), [])
     h.setNow(500_000)
@@ -342,7 +343,7 @@ describe('BtwRunner lifecycle & guards', () => {
 
   test('explicit first-turn timeout survives restart with remaining budget and clears on the next turn', async () => {
     const h = createRunnerHarness({ isClosing: true })
-    const w = await h.runner.ask(10, { question: 'Bounded', keepOpen: true, wait: false, timeoutMs: 8_000 })
+    const w = await h.open('Bounded', { timeoutMs: 8_000 })
     const id = w.btwConversationId!
     assert.deepEqual(h.fakeTimers.activeTimers().map(t => t.ms), [8_000])
     await h.runner.stopAll()
@@ -374,7 +375,7 @@ describe('BtwRunner lifecycle & guards', () => {
     h.entriesByConv.set(10, [{ id: 10, kind: 'pi.assistant', model: [{ role: 'assistant', stopReason: 'stop', content: [{ type: 'text', text: 'Pre-fork' }] }] }])
 
     // Persists redacted question & initialBaselineEntryId BEFORE submitInputGuarded
-    const res = await h.runner.ask(10, { question: `Inspect ${sec}`, keepOpen: true, wait: false })
+    const res = await h.open(`Inspect ${sec}`)
     const bId = res.btwConversationId!
     assert.deepEqual({ q: h.submitted.at(-1)?.kvSnapshotAtSubmit?.question, base: h.submitted.at(-1)?.kvSnapshotAtSubmit?.initialBaselineEntryId }, { q: 'Inspect [REDACTED]', base: 10 })
     h.convs.set(bId, { ...h.convs.get(bId)!, status: 'idle' })
@@ -453,20 +454,20 @@ describe('BtwRunner lifecycle & guards', () => {
     h.entriesByConv.set(10, [{ id: 1, kind: 'helmx.input', data: { origin: 'human', text: 'Plan locks' } }, { id: 1, kind: 'pi.assistant', model: [{ role: 'assistant', stopReason: 'stop', content: [{ type: 'text', text: 'Lock B then A.' }] }] }])
 
     // Same-profile fast path + validation failures don't destroy existing #btw
-    const same = await h.runner.ask(10, { question: 'same', profileId: 'assistant', keepOpen: true, wait: false })
+    const same = await h.open('same', { profileId: 'assistant' })
     assert.ok(!same.crossProfile && same.prefixInherited && h.forkParents.length === 1)
-    await assertRejectsCode(() => h.runner.ask(10, { question: '@missing-role x', keepOpen: true, wait: false }), 'not_found', 404)
-    await assertRejectsCode(() => h.runner.ask(10, { question: 'x', profileId: 'disabled-prof', keepOpen: true, wait: false }), 'profile_owner_inactive', 409)
+    await assertRejectsCode(() => h.open('@missing-role x'), 'not_found', 404)
+    await assertRejectsCode(() => h.open('x', { profileId: 'disabled-prof' }), 'profile_owner_inactive', 409)
     assert.equal(h.convs.has(same.btwConversationId!), true)
 
     // Cross-profile ask builds <upstream_context> + <active_plan>
-    const cross = await h.runner.ask(10, { question: '@reviewer Check lock ordering', keepOpen: true, wait: false })
+    const cross = await h.open('@reviewer Check lock ordering')
     assert.ok(cross.crossProfile && cross.profileId === 'reviewer' && !cross.prefixInherited && h.createdInits[0]!['nodeId'] === 'node-r')
     assert.ok(h.submitted.at(-1)!.text.includes('<upstream_context') && h.submitted.at(-1)!.text.includes('<active_plan') && h.submitted.at(-1)!.text.endsWith('\n\nCheck lock ordering'))
 
     // Offline node fails fast
     const offH = createRunnerHarness({ resolveSpawnError: new HelmxError('node_offline', 'offline', 409) })
-    await assertRejectsCode(() => offH.runner.ask(10, { question: '@reviewer x', keepOpen: true, wait: false }), 'node_offline', 409)
+    await assertRejectsCode(() => offH.open('@reviewer x'), 'node_offline', 409)
     assert.equal(offH.createdInits.length, 0)
 
     // Join guardrails (in_flight -> no_reply -> full join -> selective join + dismiss)

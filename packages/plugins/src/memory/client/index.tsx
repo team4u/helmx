@@ -25,26 +25,33 @@ type Operation = 'load' | 'toggle' | 'save' | 'topic-load' | 'topic-delete'
 type DreamOperation = 'run' | 'auto' | 'retry' | 'status'
 type PanelPatch = Partial<PanelState> | ((prev: PanelState) => Partial<PanelState>)
 interface TargetDraft { content: string; description?: string }
-interface LoadedTopic { content: string; description: string }
+interface Editor { saved?: TargetDraft; draft?: TargetDraft }
 interface CreatingTopic { slug: string; description: string; content: string }
 
 interface PanelState {
-  memory: MemoryGetResult | null; topics: MemoryTopicSummary[]
-  activeTarget: string; loadedTopics: Record<string, LoadedTopic>; drafts: Record<string, TargetDraft>
+  enabled: boolean | null; topics: MemoryTopicSummary[]
+  activeTarget: string; editors: Map<string, Editor>
   creating: CreatingTopic | null; confirmDeleteTopic: string | null; error: string | null; busy: Operation | null
   dreamStatus: DreamStatus | null; dreamError: string | null; dreamBusy: DreamOperation | 'initial' | null; dreamRefreshFailed: boolean
   notice?: string; dreamNotice?: { text: string; tone: 'ok' | 'warn' | 'info' }
 }
 
 const emptyPanel = (): PanelState => ({
-  memory: null, topics: [], activeTarget: CORE_TARGET_VALUE, loadedTopics: {}, drafts: {},
+  enabled: null, topics: [], activeTarget: CORE_TARGET_VALUE, editors: new Map(),
   creating: null, confirmDeleteTopic: null, error: null, busy: 'load',
   dreamStatus: null, dreamError: null, dreamBusy: 'initial', dreamRefreshFailed: false,
 })
-const isCoreDirty = (memory: MemoryGetResult | null, drafts: Record<string, TargetDraft>): boolean =>
-  memory !== null && drafts[CORE_TARGET_VALUE] !== undefined && drafts[CORE_TARGET_VALUE].content !== memory.content
-const isTopicDirty = (loaded: LoadedTopic | undefined, draft: TargetDraft | undefined): boolean =>
-  loaded !== undefined && draft !== undefined && (draft.content !== loaded.content || (draft.description ?? loaded.description) !== loaded.description)
+function isDirty({ saved, draft }: Editor) {
+  return !!draft && (draft.content !== saved?.content || draft.description !== saved?.description)
+}
+
+// A save may finish after another edit. Only discard the exact submitted draft.
+function refreshEditor(editors: Map<string, Editor>, result: MemoryGetResult, submitted?: TargetDraft) {
+  const target = result.topic ?? CORE_TARGET_VALUE
+  const saved = result.topic ? { content: result.content, description: result.description ?? '' } : { content: result.content }
+  const draft = editors.get(target)?.draft
+  editors.set(target, { saved, draft: draft === submitted ? undefined : draft })
+}
 
 function MemoryMarkdownField(props: {
   editorKey: string; value: string; isTopic: boolean; dirty?: boolean; project?: boolean; placeholder: string; ariaLabel: string; disabled: boolean
@@ -124,11 +131,11 @@ function MemoryEditorBody(props: {
   const [searchOpen, setSearchOpen] = useState(false)
   const locked = disabled || view.busy !== null || dreamLocksContent
   const isCore = view.activeTarget === CORE_TARGET_VALUE
-  const activeLoadedTopic = Object.hasOwn(view.loadedTopics, view.activeTarget) ? view.loadedTopics[view.activeTarget] : undefined
-  const activeTopicDraft = Object.hasOwn(view.drafts, view.activeTarget) ? view.drafts[view.activeTarget] : undefined
-  const activeDirty = isCore ? isCoreDirty(view.memory, view.drafts) : isTopicDirty(activeLoadedTopic, activeTopicDraft)
-  const removed = Object.keys(view.loadedTopics).filter((topic) =>
-    !view.topics.some((tp) => tp.topic === topic) && isTopicDirty(view.loadedTopics[topic], view.drafts[topic]))
+  const editor = view.editors.get(view.activeTarget)
+  const value = editor?.draft ?? editor?.saved
+  const activeDirty = editor && isDirty(editor)
+  const removed = [...view.editors].flatMap(([topic, entry]) =>
+    topic !== CORE_TARGET_VALUE && isDirty(entry) && !view.topics.some(tp => tp.topic === topic) ? [topic] : [])
   const coreLabel = projectId ? C.projectTitle : C.textareaLabel
   const corePlaceholder = projectId ? C.projectPlaceholder : C.placeholder
   const targetOptions: SelectOption<string>[] = [
@@ -136,19 +143,12 @@ function MemoryEditorBody(props: {
     ...removed.map((topic) => ({ value: topic, label: `memory/${topic}.md`, meta: t(C.projectDirty) })),
     ...view.topics.map((tp) => ({ value: tp.topic, label: `memory/${tp.topic}.md`, meta: <span className="mono tabular-nums text-subtle">{tp.chars}</span> })),
   ]
-  const patchTopicDraft = (patch: Partial<TargetDraft>): void => {
-    if (!activeLoadedTopic) return
-    const targetTopic = view.activeTarget
-    onPatch((prev) => ({
-      drafts: {
-        ...prev.drafts,
-        [targetTopic]: {
-          content: patch.content ?? prev.drafts[targetTopic]?.content ?? activeLoadedTopic.content,
-          description: patch.description ?? prev.drafts[targetTopic]?.description ?? activeLoadedTopic.description,
-        },
-      },
-    }))
-  }
+  const edit = (change: Partial<TargetDraft>) => onPatch(prev => {
+    const entry = prev.editors.get(view.activeTarget)
+    if (!entry?.saved) return {}
+    const draft = { ...(entry.draft ?? entry.saved), ...change }
+    return { editors: new Map(prev.editors).set(view.activeTarget, { ...entry, draft }) }
+  })
 
   return (
     <Stack gap="sm">
@@ -166,7 +166,7 @@ function MemoryEditorBody(props: {
         <ProjectMemorySearch projectId={projectId} disabled={locked} onSelect={(target) => { setSearchOpen(false); onTargetChange(target) }} />
       )}
       {removed.includes(view.activeTarget) && <Callout tone="warn">{t(C.removedTopic)}</Callout>}
-      {!isCore && activeLoadedTopic === undefined ? (
+      {!isCore && !editor?.saved ? (
         view.busy === 'topic-load' ? <LoadingState label={t(C.topicLoading)} /> : (
           <Stack direction="horizontal" align="center" gap="sm" wrap>
             <Button variant="secondary" size="sm" disabled={locked} onClick={() => onTargetChange(view.activeTarget)}>{t(C.retry)}</Button>
@@ -176,17 +176,17 @@ function MemoryEditorBody(props: {
         <>
           {!isCore && (
             <Field label={t(C.topicDescLabel)}>
-              <Input size="sm" aria-label={t(C.topicDescLabel)} placeholder={t(C.topicDescPlaceholder)} value={activeTopicDraft?.description ?? activeLoadedTopic?.description ?? ''} disabled={disabled || view.busy === 'topic-delete'} onChange={(e) => patchTopicDraft({ description: e.target.value })} />
+              <Input size="sm" aria-label={t(C.topicDescLabel)} placeholder={t(C.topicDescPlaceholder)} value={value?.description ?? ''} disabled={disabled || view.busy === 'topic-delete'} onChange={(e) => edit({ description: e.target.value })} />
             </Field>
           )}
           <MemoryMarkdownField
             editorKey={view.activeTarget} project={!!projectId}
-            value={isCore ? (view.drafts[CORE_TARGET_VALUE]?.content ?? view.memory?.content ?? '') : (activeTopicDraft?.content ?? activeLoadedTopic?.content ?? '')}
+            value={value?.content ?? ''}
             isTopic={!isCore} dirty={activeDirty}
             placeholder={t(isCore ? corePlaceholder : C.topicPlaceholder)} ariaLabel={t(isCore ? coreLabel : C.topicTextareaLabel)}
             disabled={disabled || view.busy === 'topic-delete'}
             onSave={() => { if (!locked && activeDirty) onSave() }}
-            onChange={(content) => isCore ? onPatch((prev) => ({ drafts: { ...prev.drafts, [CORE_TARGET_VALUE]: { content } } })) : patchTopicDraft({ content })}
+            onChange={content => edit({ content })}
           />
           <Stack direction="horizontal" align="center" gap="sm" wrap>
             {!isCore && !removed.includes(view.activeTarget) && (
@@ -237,8 +237,7 @@ function MemorySection({ scope, disabled, onDirtyChange }: { scope: MemoryScope;
   const projectId = 'projectId' in scope ? scope.projectId : undefined
   const [view, setView] = useState(emptyPanel)
   const dirty = !!projectId && (
-    (view.memory ? isCoreDirty(view.memory, view.drafts) : !!view.drafts[CORE_TARGET_VALUE]) ||
-    Object.keys(view.loadedTopics).some(topic => isTopicDirty(view.loadedTopics[topic], view.drafts[topic])) ||
+    [...view.editors.values()].some(isDirty) ||
     !!(view.creating?.slug || view.creating?.description || view.creating?.content))
   useEffect(() => { onDirtyChange?.(dirty) }, [dirty, onDirtyChange])
   useKeepAliveCleanup(() => onDirtyChange?.(false))
@@ -278,12 +277,16 @@ function MemorySection({ scope, disabled, onDirtyChange }: { scope: MemoryScope;
     try {
       const memory = await get()
       if (token !== generation.current) return
-      const { drafts, memory: previous } = panel.current
-      const next = { ...drafts }
-      if (previous && !isCoreDirty(previous, drafts)) delete next[CORE_TARGET_VALUE]
-      patch({ memory, topics: memory.topics ?? [], drafts: next })
+      const editors = new Map(panel.current.editors)
+      const core = editors.get(CORE_TARGET_VALUE)
+      if (core && !isDirty(core)) editors.delete(CORE_TARGET_VALUE)
+      refreshEditor(editors, memory)
+      patch({ enabled: memory.enabled, topics: memory.topics ?? [], editors })
     } catch (err) {
-      if (token === generation.current) patch({ memory: null, error: formatErrorMessage(err) })
+      if (token !== generation.current) return
+      const editors = new Map(panel.current.editors)
+      editors.set(CORE_TARGET_VALUE, { draft: editors.get(CORE_TARGET_VALUE)?.draft })
+      patch({ enabled: null, editors, error: formatErrorMessage(err) })
     } finally {
       if (token === generation.current) patch({ busy: null })
     }
@@ -317,23 +320,22 @@ function MemorySection({ scope, disabled, onDirtyChange }: { scope: MemoryScope;
 
   const handleTargetChange = (activeTarget: string) => {
     patch({ activeTarget, error: null, notice: undefined })
-    if (activeTarget === CORE_TARGET_VALUE || Object.hasOwn(view.loadedTopics, activeTarget)) return
+    if (activeTarget === CORE_TARGET_VALUE || view.editors.has(activeTarget)) return
     void runPanelOp('topic-load', async (token) => {
       const topic = await get(activeTarget)
       if (token !== generation.current) return
-      patch({
-        topics: topic.topics ?? view.topics,
-        loadedTopics: { ...view.loadedTopics, [activeTarget]: { content: topic.content, description: topic.description ?? '' } },
-      })
+      const editors = new Map(panel.current.editors)
+      refreshEditor(editors, topic)
+      patch({ topics: topic.topics ?? view.topics, editors })
     })
   }
 
   const creatingSlug = view.creating?.slug.trim()
-  const duplicate = !!creatingSlug && (view.topics.some((tp) => tp.topic === creatingSlug) || Object.hasOwn(view.loadedTopics, creatingSlug))
+  const duplicate = !!creatingSlug && (view.topics.some((tp) => tp.topic === creatingSlug) || view.editors.has(creatingSlug))
   const handleSave = () => {
     const { creating, activeTarget } = view
     const topic = creating ? creatingSlug : activeTarget === CORE_TARGET_VALUE ? undefined : activeTarget
-    const draft = creating ?? view.drafts[activeTarget]
+    const draft = creating ?? view.editors.get(activeTarget)?.draft
     if (!draft || (creating && (!topic || duplicate))) return
     void runPanelOp('save', async (token) => {
       await callAction('set', {
@@ -343,18 +345,13 @@ function MemorySection({ scope, disabled, onDirtyChange }: { scope: MemoryScope;
       if (token !== generation.current) return
       const fresh = await get(topic)
       if (token !== generation.current) return
-      const drafts = { ...panel.current.drafts }
-      if (drafts[activeTarget] === draft) delete drafts[activeTarget]
-      const topics = fresh.topics ?? view.topics
-      if (!topic) {
-        patch({ memory: fresh, topics, drafts, notice: t(C.savedNotice) })
-      } else {
-        const loaded = { content: fresh.content, description: fresh.description ?? '' }
-        patch({
-          creating: null, activeTarget: topic, topics, drafts, loadedTopics: { ...view.loadedTopics, [topic]: loaded },
-          notice: t(creating ? C.topicCreatedNotice : C.topicSavedNotice),
-        })
-      }
+      const editors = new Map(panel.current.editors)
+      refreshEditor(editors, fresh, draft)
+      patch({
+        editors, topics: fresh.topics ?? view.topics,
+        ...(topic ? { creating: null, activeTarget: topic } : { enabled: fresh.enabled }),
+        notice: t(creating ? C.topicCreatedNotice : topic ? C.topicSavedNotice : C.savedNotice),
+      })
     })
   }
 
@@ -364,11 +361,14 @@ function MemorySection({ scope, disabled, onDirtyChange }: { scope: MemoryScope;
     void runPanelOp('topic-delete', async (token) => {
       await callAction('delete', { ...scope, topic })
       if (token !== generation.current) return
-      const { [topic]: _loaded, ...loadedTopics } = view.loadedTopics
-      const { [topic]: _draft, ...drafts } = panel.current.drafts
-      patch({ loadedTopics, drafts, topics: view.topics.filter((tp) => tp.topic !== topic), activeTarget: CORE_TARGET_VALUE })
+      const editors = new Map(panel.current.editors)
+      editors.delete(topic)
+      patch({ editors, topics: view.topics.filter(tp => tp.topic !== topic), activeTarget: CORE_TARGET_VALUE })
       const fresh = await get()
-      if (token === generation.current) patch({ memory: fresh, topics: fresh.topics ?? [], notice: t(C.topicDeletedNotice) })
+      if (token !== generation.current) return
+      const updated = new Map(panel.current.editors)
+      refreshEditor(updated, fresh)
+      patch({ enabled: fresh.enabled, editors: updated, topics: fresh.topics ?? [], notice: t(C.topicDeletedNotice) })
     })
   }
 
@@ -380,24 +380,16 @@ function MemorySection({ scope, disabled, onDirtyChange }: { scope: MemoryScope;
       const active = panel.current.activeTarget
       const fresh = topics.some((tp) => tp.topic === active) ? await get(active) : undefined
       if (token !== generation.current) return
-      const prev = panel.current
       // Inactive clean topics must be fetched again. Keep even deleted topics reachable if they have a draft.
-      const drafts: PanelState['drafts'] = {}
-      const loadedTopics: PanelState['loadedTopics'] = {}
-      for (const [target, draft] of Object.entries(prev.drafts)) {
-        if (target === CORE_TARGET_VALUE) {
-          if (isCoreDirty(prev.memory, prev.drafts)) drafts[target] = draft
-        } else if (isTopicDirty(prev.loadedTopics[target], draft)) {
-          loadedTopics[target] = prev.loadedTopics[target]!
-          drafts[target] = draft
-        }
-      }
-      if (fresh) loadedTopics[active] = { content: fresh.content, description: fresh.description ?? '' }
+      const editors = new Map([...panel.current.editors].filter(([, entry]) => isDirty(entry)))
+      const kept = editors.size > 0
+      refreshEditor(editors, memory)
+      if (fresh) refreshEditor(editors, fresh)
       patch({
-        memory, topics, drafts, loadedTopics, activeTarget: Object.hasOwn(loadedTopics, active) ? active : CORE_TARGET_VALUE,
+        enabled: memory.enabled, topics, editors, activeTarget: editors.has(active) ? active : CORE_TARGET_VALUE,
         dreamRefreshFailed: false, notice: undefined, error: null,
       })
-      return Object.keys(drafts).length > 0
+      return kept
     } catch (err) {
       if (token === generation.current) patch({ dreamRefreshFailed: true, error: formatErrorMessage(err) })
     }
@@ -456,19 +448,19 @@ function MemorySection({ scope, disabled, onDirtyChange }: { scope: MemoryScope;
 
   const switchLabel = t(projectId ? C.projectSwitch : C.switchLabel)
   const dreamLocksContent = view.dreamBusy !== null && view.dreamBusy !== 'initial'
-  const toggle = view.memory && <Switch checked={view.memory.enabled} disabled={disabled || view.busy !== null || dreamLocksContent}
+  const toggle = view.enabled !== null && <Switch checked={view.enabled} disabled={disabled || view.busy !== null || dreamLocksContent}
     onChange={handleToggle} aria-label={switchLabel} title={switchLabel} />
-  const count = view.memory && memoryTopicCount(view.topics.length, locale)
+  const count = view.enabled !== null && memoryTopicCount(view.topics.length, locale)
   const error = view.error !== null && <Callout tone="err"><ErrorText live>{view.error}</ErrorText></Callout>
   const notice = view.notice && <Callout tone="ok"><span role="status">{view.notice}</span></Callout>
-  const editor = view.memory === null ? (
+  const editor = view.enabled === null ? (
     view.busy === 'load' ? <LoadingState label={t(C.loading)} /> : view.error === null ? <HelperText>{t(C.notLoaded)}</HelperText> : (
       <Stack direction="horizontal" align="center" gap="sm" wrap>
         <HelperText>{t(projectId ? C.projectLoadFailed : C.loadFailed)}</HelperText>
         <Button variant="secondary" size="sm" disabled={view.busy !== null} onClick={() => void load(generation.current)}>{t(C.retry)}</Button>
       </Stack>
     )
-  ) : !view.memory.enabled ? (
+  ) : !view.enabled ? (
     <HelperText>{t(projectId ? C.projectDisabled : C.disabledHint)}</HelperText>
   ) : view.creating ? (
     <MemoryCreateTopicForm
@@ -482,7 +474,7 @@ function MemorySection({ scope, disabled, onDirtyChange }: { scope: MemoryScope;
       onPatch={patch} onTargetChange={handleTargetChange} onSave={handleSave}
     />
   )
-  const dream = view.memory?.enabled ? (
+  const dream = view.enabled ? (
     <MemoryDreamBlock
       project={!!projectId} disabled={disabled} status={view.dreamStatus}
       error={view.dreamError} notice={view.dreamNotice} busy={view.dreamBusy} refreshFailed={view.dreamRefreshFailed} memoryBusy={view.busy !== null}
@@ -495,15 +487,15 @@ function MemorySection({ scope, disabled, onDirtyChange }: { scope: MemoryScope;
         <ScreenSection className="memory-project" collapsible defaultOpen={false} title={t(C.projectTitle)} count={count}
           titleExtra={<>
             {dirty && <Badge tone="warn">{t(C.projectDirty)}</Badge>}
-            {view.memory?.enabled && <ProjectDreamSummary view={view} />}
+            {view.enabled && <ProjectDreamSummary view={view} />}
             {toggle && <span className="memory-project-toggle">{toggle}</span>}
           </>}>
           {notice}
-          {view.memory && editor}
+          {view.enabled !== null && editor}
           {dream}
         </ScreenSection>
         {error}
-        {!view.memory && editor}
+        {view.enabled === null && editor}
       </> : <>
         <Card variant="subtle" title={
           <Stack direction="horizontal" gap="sm" align="center" inline wrap>

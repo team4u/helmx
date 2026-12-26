@@ -121,9 +121,7 @@ export class WorktreeStore {
   private readonly kv: WorktreeKvHandles
   private readonly redact: (text: string) => string
   private readonly host: WorktreeStoreDeps['host']
-  private hydrated = false
-  private recordsById = new Map<string, ManagedWorktreeRecord>()
-  private activeCount = 0
+  private cache?: Map<string, ManagedWorktreeRecord>
   private readonly liveLeaseTokens = new Set<string>()
   private readonly worktreeQueue = createKeyedQueue<string>()
 
@@ -133,30 +131,23 @@ export class WorktreeStore {
     this.host = deps.host
   }
 
-  invalidateCache(): void {
-    this.hydrated = false
-    this.recordsById.clear()
-    this.activeCount = 0
-  }
+  invalidateCache(): void { this.cache = undefined }
 
-  private ensureHydrated(): void {
-    if (this.hydrated) return
-    const nextMap = new Map<string, ManagedWorktreeRecord>()
-    let nextActive = 0
-    for (const entry of listAllKvEntries(this.kv.worktrees)) {
-      assertPersistedRecordValid(entry.value, entry.key)
-      nextMap.set(entry.key, entry.value)
-      if (entry.value.status === 'active') nextActive += 1
+  private get recordsById() {
+    if (this.cache) return this.cache
+    const index = new Map<string, ManagedWorktreeRecord>()
+    for (const { key, value } of listAllKvEntries(this.kv.worktrees)) {
+      assertPersistedRecordValid(value, key)
+      index.set(key, value)
     }
-    this.recordsById = nextMap
-    this.activeCount = nextActive
-    this.hydrated = true
+    return this.cache = index
   }
 
-  private putCachedRecord(kvKey: string, next: ManagedWorktreeRecord): void {
-    if (this.recordsById.get(kvKey)?.status === 'active') this.activeCount -= 1
-    if (next.status === 'active') this.activeCount += 1
-    this.recordsById.set(kvKey, next)
+  private writeRecord(key: string, record: ManagedWorktreeRecord) {
+    const index = this.recordsById
+    this.kv.worktrees.set(key, record)
+    index.set(key, record)
+    return record
   }
 
   withWorktreeLock<T>(recordId: string, fn: () => Promise<T>): Promise<T> {
@@ -167,16 +158,13 @@ export class WorktreeStore {
     await Promise.all([this.kv.worktrees.flush(), this.kv.leases.flush(), this.kv.agentBindings.flush()])
   }
 
-  hasActiveRecords(): boolean { this.ensureHydrated(); return this.activeCount > 0 }
-  records(): ManagedWorktreeRecord[] { this.ensureHydrated(); return [...this.recordsById.values()] }
+  hasActiveRecords(): boolean { return this.records().some(r => r.status === 'active') }
+  records(): ManagedWorktreeRecord[] { return [...this.recordsById.values()] }
   list(): ManagedWorktreeRecord[] { return this.records().sort((a, b) => b.createdAt - a.createdAt) }
-  findById(id: string): ManagedWorktreeRecord | undefined { this.ensureHydrated(); return this.recordsById.get(worktreeKvKey(id)) }
+  findById(id: string): ManagedWorktreeRecord | undefined { return this.recordsById.get(worktreeKvKey(id)) }
 
   append(record: ManagedWorktreeRecord): void {
-    this.ensureHydrated()
-    const kvKey = worktreeKvKey(record.id)
-    this.kv.worktrees.set(kvKey, record)
-    this.putCachedRecord(kvKey, record)
+    this.writeRecord(worktreeKvKey(record.id), record)
   }
 
   requireById(id: string): ManagedWorktreeRecord {
@@ -185,13 +173,12 @@ export class WorktreeStore {
     return record
   }
 
-  updateRecord(id: string, mutate: (record: ManagedWorktreeRecord) => ManagedWorktreeRecord): void {
+  updateRecord(id: string, mutate: (record: ManagedWorktreeRecord) => ManagedWorktreeRecord): ManagedWorktreeRecord {
     const existing = this.requireById(id)
     const kvKey = worktreeKvKey(id)
     const next = mutate(existing)
     assertPersistedRecordValid(next, kvKey)
-    this.kv.worktrees.set(kvKey, next)
-    this.putCachedRecord(kvKey, next)
+    return this.writeRecord(kvKey, next)
   }
 
   assertMetadataSecretFree(fields: Record<string, string>, identity: Record<string, string | number | undefined>): void {
@@ -236,14 +223,12 @@ export class WorktreeStore {
   ): ManagedWorktreeRecord {
     assertNonBlankArg(id, 'worktreeId')
     const normalized = this.prepareHold(hold, { worktreeId: id, ...identity })
-    let updated!: ManagedWorktreeRecord
-    this.updateRecord(id, (record) => {
+    return this.updateRecord(id, (record) => {
       if (record.status === 'removed') {
         throw new HelmxError('worktree_missing', `受管 worktree '${record.path}' 已被清理，无法挂载持久持有锁`, 409, { worktreeId: id, path: record.path })
       }
-      return (updated = { ...record, hold: normalized })
+      return { ...record, hold: normalized }
     })
-    return updated
   }
 
   releaseHold(id: string, pluginId: string, holdId: string): boolean {
@@ -269,9 +254,7 @@ export class WorktreeStore {
       )
     }
     const { hold: _cleared, ...clean } = record
-    const kvKey = worktreeKvKey(id)
-    this.kv.worktrees.set(kvKey, clean)
-    this.putCachedRecord(kvKey, clean)
+    this.writeRecord(worktreeKvKey(id), clean)
     return true
   }
 
@@ -320,10 +303,6 @@ export class WorktreeStore {
       if ((cur.status === 'active') !== (best.status === 'active')) return cur.status === 'active' ? cur : best
       return cur.createdAt >= best.createdAt ? cur : best
     })
-  }
-
-  findActiveByLocation(nodeId: string, cwd: string): ManagedWorktreeRecord | undefined {
-    return this.findByLocation(nodeId, cwd, { activeOnly: true })
   }
 
   resolveRecord(input: WorktreeRecordSelector, mode: WorktreeResolveMode): ManagedWorktreeRecord {
@@ -426,22 +405,23 @@ export class WorktreeStore {
     }
   }
 
-  private async persistNewLease(record: WorktreeLeaseRecord): Promise<string> {
-    const token = randomUUID()
+  private async claimLease(record: WorktreeLeaseRecord, token: string = randomUUID(), previous?: WorktreeLeaseRecord) {
+    const wasLive = this.liveLeaseTokens.has(token)
     this.liveLeaseTokens.add(token)
     try {
       this.kv.leases.set(token, record)
       await this.kv.leases.flush()
       return token
     } catch (error) {
-      this.kv.leases.delete(token)
-      this.liveLeaseTokens.delete(token)
+      if (!wasLive) this.liveLeaseTokens.delete(token)
+      if (previous) this.kv.leases.set(token, previous)
+      else this.kv.leases.delete(token)
       throw error
     }
   }
 
   openPendingLease(target: { nodeId: string; path: string; worktreeId?: string }): Promise<string> {
-    return this.persistNewLease({
+    return this.claimLease({
       phase: 'pending',
       nodeId: target.nodeId,
       path: target.path,
@@ -463,18 +443,10 @@ export class WorktreeStore {
     // Keep the exact pre-claim snapshot for rollback if verification fails under the worktree lock.
     for (const { key: token, value: previous } of listAllKvEntries(this.kv.leases)) {
       if (previous.worktreeId !== target.worktreeId || previous.info.conversationId !== info.conversationId) continue
-      this.liveLeaseTokens.add(token)
-      this.kv.leases.set(token, {
-        ...previous,
-        phase: 'running',
-        nodeId: target.nodeId,
-        path: target.path,
-        info: { ...previous.info, ...info },
-      })
-      await this.kv.leases.flush()
+      await this.claimLease({ ...previous, ...target, phase: 'running', info: { ...previous.info, ...info } }, token, previous)
       return { token, previous }
     }
-    const token = await this.persistNewLease({ phase: 'running', nodeId: target.nodeId, path: target.path, info, worktreeId: target.worktreeId, createdAt: Date.now() })
+    const token = await this.claimLease({ ...target, phase: 'running', info, createdAt: Date.now() })
     return { token }
   }
 
@@ -499,12 +471,17 @@ export class WorktreeStore {
     if (execution.executionId !== undefined) await this.settleLease(token, true, false)
   }
 
-  async clearStaleLeases(worktreeId: string): Promise<void> {
-    let changed = false
-    for (const entry of listAllKvEntries(this.kv.leases)) {
-      if (entry.value.worktreeId === worktreeId && !this.liveLeaseTokens.has(entry.key) && this.kv.leases.delete(entry.key)) changed = true
+  private async dropInactiveLeases(entries: { key: string; value: WorktreeLeaseRecord }[], drop: (lease: WorktreeLeaseRecord) => boolean) {
+    let removed = 0
+    for (const { key, value } of entries) {
+      if (!this.liveLeaseTokens.has(key) && drop(value) && this.kv.leases.delete(key)) removed++
     }
-    if (changed) await this.kv.leases.flush()
+    if (removed) await this.kv.leases.flush()
+    return removed
+  }
+
+  async clearStaleLeases(worktreeId: string): Promise<void> {
+    await this.dropInactiveLeases(listAllKvEntries(this.kv.leases), lease => lease.worktreeId === worktreeId)
   }
 
   async reconcileStoppedNativeLeases(): Promise<number> {
@@ -518,24 +495,18 @@ export class WorktreeStore {
         const leasePath = info.nodeId !== undefined ? this.leasePathOf(lease, info.nodeId) : undefined
         return leasePath !== undefined && this.executionCoversPath(info, leasePath)
       })
-    let removed = 0
-    for (const { key: token, value: lease } of entries) {
-      if (this.liveLeaseTokens.has(token) || isLeaseActive(lease)) continue
-      let drop = lease.phase === 'pending'
-      if (!drop && lease.phase === 'running') {
-        if (lease.info.conversationId !== undefined) {
-          try { drop = !this.isConversationWorking(lease.info.conversationId) } catch (error) {
-            if (isConversationNotFoundError(error)) drop = true
-            else process.stderr.write(`builtin:worktree reconcileStoppedNativeLeases: skip lease ${lease.worktreeId} (conv ${lease.info.conversationId} lookup failed): ${errorMessageOf(error)}\n`)
-          }
-        } else if (lease.info.executionId !== undefined) {
-          drop = true
-        }
+    return this.dropInactiveLeases(entries, lease => {
+      if (isLeaseActive(lease)) return false
+      if (lease.phase === 'pending') return true
+      if (lease.phase !== 'running') return false
+      const id = lease.info.conversationId
+      if (id === undefined) return lease.info.executionId !== undefined
+      try { return !this.isConversationWorking(id) } catch (error) {
+        if (isConversationNotFoundError(error)) return true
+        process.stderr.write(`builtin:worktree reconcileStoppedNativeLeases: skip lease ${lease.worktreeId} (conv ${id} lookup failed): ${errorMessageOf(error)}\n`)
+        return false
       }
-      if (drop && this.kv.leases.delete(token)) removed += 1
-    }
-    if (removed > 0) await this.kv.leases.flush()
-    return removed
+    })
   }
 
   resolveResumeChildId(request: AgentSpawnRequest): number | undefined {
@@ -569,7 +540,6 @@ export class WorktreeStore {
     for (const entry of listAllKvEntries(this.kv.agentBindings)) {
       if (shouldDropBinding(entry.value) && this.kv.agentBindings.delete(entry.key)) pruned += 1
     }
-    this.ensureHydrated()
     if (this.recordsById.size === 0) return pruned
     const leasedIds = new Set(listAllKvEntries(this.kv.leases).map(({ value }) => value.worktreeId))
     for (const [kvKey, r] of [...this.recordsById.entries()]) {

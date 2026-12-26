@@ -137,7 +137,7 @@ describe('triggers-manager-model', () => {
     const { jobs, hooks, conversations, runs } = source
     const rosterProps = (kind: TriggerDetailSelection['kind'], overrides: Record<string, unknown> = {}) => ({
       kind, loading: false, hasItems: true, runs, selectedId: undefined, busy: false, pendingKey: undefined,
-      rows: kind === 'cron' ? jobs.map((job) => ({ kind, job })) : hooks.map((hook) => ({ kind, hook })),
+      rows: kind === 'cron' ? jobs : hooks,
       onTrigger: () => assert.fail('unexpected trigger'), onRequestDelete: () => assert.fail('unexpected delete'),
       onOpen: () => assert.fail('unexpected open'), onResetQuery: () => assert.fail('unexpected reset'), ...overrides,
     })
@@ -158,32 +158,34 @@ describe('triggers-manager-model', () => {
       assert.equal(resets, 1)
     })
 
-    const [triggers, deletes, opens]: [string[], string[], string[]] = [[], [], []]
-    await withElement(sample, ctx, e(loaded.TriggerRoster, rosterProps('cron', {
-      selectedId: 'daily-report', onTrigger: (id: string) => triggers.push(id), onRequestDelete: (target: TriggerDetailSelection) => deletes.push(target.id), onOpen: (target: TriggerDetailSelection) => opens.push(target.id),
-    })), async (host) => {
-      assert.ok(host.querySelectorAll('[data-trigger-kind="cron"]').length === 2 && host.querySelector('[data-trigger-id="daily-report"].is-selected') && /投递失败：目标会话不存在/.test(host.textContent ?? ''))
-      assert.deepEqual([...host.querySelectorAll('.helmx-status-light')].map((el) => el.getAttribute('data-tone')), ['failed', 'pending'])
-      const triggerBtns = [...host.querySelectorAll<HTMLButtonElement>('button')].filter((b) => (b.textContent ?? '').trim() === 'Trigger now')
-      await click(triggerBtns[0])
-      await click(host.querySelectorAll('button.tg-row-delete-btn')[1])
-      await click(host.querySelectorAll('.helmx-list-row-trigger')[1])
-      assert.deepEqual([triggers, deletes, opens], [['daily-report'], ['broken'], ['broken']])
-    })
+    for (const [kind, selectedId, actionId, count, content, lights] of [
+      ['cron', 'daily-report', 'broken', 2, /投递失败：目标会话不存在/, ['failed', 'pending']],
+      ['webhook', 'ci', 'ci', 1, /CI 构建/, ['working']],
+    ] as const) {
+      const triggers: string[] = [], deletes: TriggerDetailSelection[] = [], opens: TriggerDetailSelection[] = []
+      const props = rosterProps(kind, {
+        selectedId, onTrigger: (id: string) => triggers.push(id),
+        onRequestDelete: (target: TriggerDetailSelection) => deletes.push(target),
+        onOpen: (target: TriggerDetailSelection) => opens.push(target),
+      })
+      await withElement(sample, ctx, e(loaded.TriggerRoster, props), async host => {
+        assert.equal(host.querySelectorAll(`[data-trigger-kind="${kind}"]`).length, count)
+        assert.ok(host.querySelector(`[data-trigger-id="${selectedId}"].is-selected`))
+        assert.match(host.textContent ?? '', content)
+        assert.deepEqual([...host.querySelectorAll('.helmx-status-light')].map(el => el.getAttribute('data-tone')), lights)
+        if (kind === 'cron') await click(buttonByText(host, /^Trigger now$/))
+        else assert.ok(!queryByText(host, /^Trigger now$/, 'button'))
+        await click(host.querySelectorAll('button.tg-row-delete-btn')[count - 1])
+        await click(host.querySelectorAll('.helmx-list-row-trigger')[count - 1])
+        assert.deepEqual(triggers, kind === 'cron' ? [selectedId] : [])
+        for (const calls of [deletes, opens]) assert.deepEqual(calls, [{ kind, id: actionId }])
+      })
+    }
 
     await withElement(sample, ctx, e(loaded.TriggerRoster, rosterProps('cron', { busy: true, pendingKey: 'trigger:daily-report' })), (host) => {
       const actions = [...host.querySelectorAll<HTMLButtonElement>('button')].filter((b) => b.classList.contains('tg-row-delete-btn') || (b.textContent ?? '').trim() === 'Trigger now')
       assert.equal(actions.length, 4)
       for (const c of actions) assert.equal(c.disabled, true)
-    })
-
-    const [hookDeletes, hookOpens]: [string[], string[]] = [[], []]
-    await withElement(sample, ctx, e(loaded.TriggerRoster, rosterProps('webhook', { selectedId: 'ci', onRequestDelete: (target: TriggerDetailSelection) => hookDeletes.push(target.id), onOpen: (target: TriggerDetailSelection) => hookOpens.push(target.id) })), async (host) => {
-      assert.ok(host.querySelectorAll('[data-trigger-kind="webhook"]').length === 1 && host.querySelector('[data-trigger-id="ci"].is-selected') && /CI 构建/.test(host.textContent ?? ''))
-      assert.deepEqual([...host.querySelectorAll('.helmx-status-light')].map((el) => el.getAttribute('data-tone')), ['working'])
-      await click(host.querySelector('button.tg-row-delete-btn'))
-      await click(host.querySelector('.helmx-list-row-trigger'))
-      assert.deepEqual([hookDeletes, hookOpens], [['ci'], ['ci']])
     })
 
     const [requests, dTriggers]: [TriggerDetailSelection[], string[]] = [[], []]

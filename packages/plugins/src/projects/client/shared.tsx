@@ -1,5 +1,6 @@
-import type { ReactNode } from 'react'
-import { Button, Dialog, DialogTitle, IconButton, MobileSheet, ModalDialog, Stack } from '@helmx/ui'
+import { useState, type ReactNode } from 'react'
+import type { ConversationSummary } from '@helmx/protocol/browser'
+import { Button, Dialog, EmptyState, List, ListRow, DialogTitle, IconButton, MobileSheet, ModalDialog, Stack } from '@helmx/ui'
 import { useText } from './project-model.ts'
 
 export function SaveButtons({ close, submit, disabled, pending, label }: {
@@ -34,4 +35,20 @@ export function ProjectPager({ offset, size, change, ...page }: {
     <span className="tabular-nums">{offset / size + 1}{'total' in page && ` / ${Math.ceil(page.total / size)}`}</span>
     <IconButton size="sm" label={t('Next page', '下一页')} icon="chevron-right" disabled={!more} onClick={() => change(offset + size)} />
   </Stack>
+}
+
+export function ConversationChoices({ rows, label, empty, disabled, describe, select }: {
+  rows: ConversationSummary[]; label: string; empty: string; disabled: boolean
+  describe?: (conversation: ConversationSummary) => string | undefined
+  select: (conversation: ConversationSummary) => void
+}) {
+  const t = useText()
+  const [limit, setLimit] = useState(50)
+  if (!rows.length) return <EmptyState compact title={empty} />
+  return <>
+    <List density="compact" label={label}>{rows.slice(0, limit).map(c =>
+      <ListRow key={c.id} title={c.title || `#${c.id}`} meta={`#${c.id} · ${c.profileId}`} description={describe?.(c)}
+        disabled={disabled} onSelect={() => select(c)} />)}</List>
+    {rows.length > limit && <Button size="sm" onClick={() => setLimit(limit + 50)}>{t('Show more', '显示更多')}</Button>}
+  </>
 }

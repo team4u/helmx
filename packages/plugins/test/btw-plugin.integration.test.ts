@@ -27,6 +27,8 @@ import { openHelmxApp, type OpenHelmxAppOptions } from './helpers/hub-app-harnes
 
 const btwInvoke = <T>(k: KernelRuntime, action: string, input: Record<string, unknown>) =>
   k.plugins.invokeAction(BTW_PLUGIN_ID, action, input) as Promise<T>
+const askBtw = (k: KernelRuntime, conversationId: number, question: string, options: { wait?: boolean; keepOpen?: boolean; profileId?: string } = {}) =>
+  btwInvoke<BtwAskResult>(k, BTW_ACTION_ASK, { question, conversationId, ...options })
 const readBtwDocOn = (k: KernelRuntime, cid: number): BtwSessionState | null =>
   (k.plugins.getPublicSessionDoc(BTW_PLUGIN_ID, BTW_SESSION_DOC, cid).value as BtwSessionState | null) ?? null
 
@@ -117,7 +119,7 @@ test('keepOpen cache reuse, keep promotion, dismiss FTS5 cleanup, CLI busy/reset
   await seedTurn(kernel, p1.id, 'Establish baseline')
   const parentReceipt = env.turnContexts.filter((c) => c.conversationId === p1.id).at(-1)!
   const beforeIdx = env.turnContexts.length
-  const r1 = await btwInvoke<BtwAskResult>(kernel, BTW_ACTION_ASK, { question: 'Check sample-note.txt quickly', conversationId: p1.id, keepOpen: true })
+  const r1 = await askBtw(kernel, p1.id, 'Check sample-note.txt quickly', { keepOpen: true })
   assert.ok(r1.status === 'completed' && r1.keepOpen && r1.prefixInherited && seenUserTexts[0] === 'Check sample-note.txt quickly')
   const btw1 = r1.btwConversationId!
   await seedTurn(kernel, btw1, 'Follow up?')
@@ -131,8 +133,8 @@ test('keepOpen cache reuse, keep promotion, dismiss FTS5 cleanup, CLI busy/reset
   const p2 = await kernel.conversations.createConversation({ title: 'Dismissible' })
   env.faux.setResponses([fauxAssistantMessage('Base'), fauxAssistantMessage('UNIQUE_BTW_DISMISS_456'), fauxAssistantMessage('Replaced')])
   await seedTurn(kernel, p2.id, 'Hello')
-  const a1 = await btwInvoke<BtwAskResult>(kernel, BTW_ACTION_ASK, { question: 'First', conversationId: p2.id, keepOpen: true })
-  const a2 = await btwInvoke<BtwAskResult>(kernel, BTW_ACTION_ASK, { question: 'Second', conversationId: a1.btwConversationId!, keepOpen: true })
+  const a1 = await askBtw(kernel, p2.id, 'First', { keepOpen: true })
+  const a2 = await askBtw(kernel, a1.btwConversationId!, 'Second', { keepOpen: true })
   assert.ok(a2.btwConversationId !== a1.btwConversationId && a2.parentConversationId === p2.id && !kernel.conversations.listConversations().some((c) => c.id === a1.btwConversationId))
   assert.deepEqual(await btwInvoke<BtwDismissOutput>(kernel, BTW_ACTION_DISMISS, { conversationId: a2.btwConversationId! }), { dismissed: true, btwConversationId: a2.btwConversationId! })
   assert.equal((await env.searchHost('UNIQUE_BTW_DISMISS_456')).length, 0)
@@ -149,13 +151,13 @@ test('keepOpen cache reuse, keep promotion, dismiss FTS5 cleanup, CLI busy/reset
   env.faux.setResponses([route, route, route])
   await kernel.conversations.submitInput(p3.id, 'Start hold')
   await waitFor(() => holdStarted && kernel.conversations.getConversation(p3.id).status === 'working', { timeoutMs: 10_000 })
-  const busyRes = await btwInvoke<BtwAskResult>(kernel, BTW_ACTION_ASK, { question: 'UNIQUE_BUSY_Q', conversationId: p3.id })
+  const busyRes = await askBtw(kernel, p3.id, 'UNIQUE_BUSY_Q')
   assert.ok(busyRes.status === 'completed' && !busyRes.keepOpen && busyRes.btwConversationId === undefined && !parentDone)
   hold.resolve('done'); env.holdToolDeferred.current = undefined
   await kernel.conversations.waitForIdle(p3.id); assert.equal(parentDone, true)
   await kernel.conversations.resetConversation(p3.id)
   env.faux.setResponses([fauxAssistantMessage('Fallback')])
-  const afterRst = await btwInvoke<BtwAskResult>(kernel, BTW_ACTION_ASK, { question: 'After reset', conversationId: p3.id })
+  const afterRst = await askBtw(kernel, p3.id, 'After reset')
   assert.ok(!afterRst.prefixInherited && afterRst.answer === 'Fallback')
 
   // 4) Plan Mode across turns 1 & 2
@@ -166,7 +168,7 @@ test('keepOpen cache reuse, keep promotion, dismiss FTS5 cleanup, CLI busy/reset
     fauxToolMsg('run_action', { actionId: 'test:btw-observer.non_idempotent_write', input: { note: 't1' } }), fauxAssistantMessage('T1 blocked.'),
     fauxToolMsg('run_action', { actionId: 'test:btw-observer.non_idempotent_write', input: { note: 't2' } }), fauxAssistantMessage('T2 blocked.'),
   ])
-  const planRes = await btwInvoke<BtwAskResult>(kernel, BTW_ACTION_ASK, { question: 'Write in plan', conversationId: pPlan.id, keepOpen: true })
+  const planRes = await askBtw(kernel, pPlan.id, 'Write in plan', { keepOpen: true })
   assert.ok(planRes.readOnly && planRes.toolCalls.some((t) => t.name === 'run_action' && t.status === 'error'))
   await seedTurn(kernel, planRes.btwConversationId!, 'Try turn 2')
   const blockedHits = (await kernel.conversations.getConversationDetail(planRes.btwConversationId!, { limit: 100 })).entries.filter((e) => e.kind === 'pi.tool-result' && JSON.stringify(e.model).includes('Cannot execute non-idempotent action'))
@@ -180,7 +182,7 @@ test('keepOpen cache reuse, keep promotion, dismiss FTS5 cleanup, CLI busy/reset
   for (const keepOpen of [true, false] as const) {
     const hStop = deferred<string>(); env.holdToolDeferred.current = hStop
     env.faux.setResponses([fauxToolMsg('test_hold', {}), fauxAssistantMessage('Never')])
-    const w = await btwInvoke<BtwAskResult>(kernel, BTW_ACTION_ASK, { question: `Stop ${keepOpen}`, conversationId: p3.id, keepOpen, wait: false })
+    const w = await askBtw(kernel, p3.id, `Stop ${keepOpen}`, { keepOpen, wait: false })
     await waitFor(() => kernel.conversations.listConversations().some((c) => c.id === w.btwConversationId!), { timeoutMs: 10_000 })
     const st = await btwInvoke<BtwStopOutput>(kernel, BTW_ACTION_STOP, { conversationId: p3.id })
     env.holdToolDeferred.current = undefined
@@ -196,7 +198,7 @@ test('keepOpen cache reuse, keep promotion, dismiss FTS5 cleanup, CLI busy/reset
   }
   await kernel.plugins.disable(BTW_PLUGIN_ID)
   assert.equal(kernel.plugins.listUi().some((u) => u.pluginId === BTW_PLUGIN_ID), false)
-  await assert.rejects(btwInvoke(kernel, BTW_ACTION_ASK, { question: 'fail', conversationId: p3.id }))
+  await assert.rejects(askBtw(kernel, p3.id, 'fail'))
   await kernel.plugins.enable(BTW_PLUGIN_ID)
   const ui = kernel.plugins.listUi().filter((u) => u.pluginId === BTW_PLUGIN_ID)
   assert.ok(ui.some((u) => u.surface === 'commandPalette' && (u.spec as { slash?: string }).slash === BTW_COMMAND_SLASH))
@@ -210,9 +212,7 @@ test('a steering message and original question share the final answer, and reset
   const hold = deferred<string>()
   env.holdToolDeferred.current = hold
   faux.setResponses([fauxToolMsg('test_hold', {}), fauxAssistantMessage('Both answers.')])
-  const { btwConversationId: id } = await btwInvoke<BtwAskResult>(kernel, BTW_ACTION_ASK, {
-    conversationId: parent.id, question: 'Check A', keepOpen: true, wait: false,
-  })
+  const { btwConversationId: id } = await askBtw(kernel, parent.id, 'Check A', { keepOpen: true, wait: false })
   assert.ok(id)
   try {
     await waitFor(() => kernel.conversations.getConversation(id).doing?.includes('test_hold') === true)
@@ -239,7 +239,7 @@ test('project /btw rebuilds its own prefix and routes default update_memory to t
   const target = { projectId, conversationId: parent.id }
   const memory = async (scope: object) => (await plugins.invokeAction('builtin:memory', 'get', scope) as { content: string }).content
   const profile = { profileId: parent.profileId }
-  const ask = (question: string) => btwInvoke<BtwAskResult>(kernel, BTW_ACTION_ASK, { conversationId: parent.id, question, keepOpen: true })
+  const ask = (question: string) => askBtw(kernel, parent.id, question, { keepOpen: true })
   await projects('attach', target)
   await projects('set_main', target)
   await plugins.invokeAction('builtin:memory', 'set', { projectId, text: 'initial project facts' })
@@ -280,7 +280,7 @@ test('project /btw covers empty history and cross-profile peers, and preserves e
   const { id: projectId } = await plugins.invokeAction('builtin:projects', 'create', { name: 'btw-empty' }) as { id: string }
   const { id: conversationId } = await conversations.createConversation({ title: 'Empty project parent' })
   await plugins.invokeAction('builtin:projects', 'attach', { projectId, conversationId })
-  const ask = () => btwInvoke<BtwAskResult>(kernel, BTW_ACTION_ASK, { conversationId, question: 'Context?', keepOpen: true })
+  const ask = () => askBtw(kernel, conversationId, 'Context?', { keepOpen: true })
   faux.setResponses([fauxAssistantMessage('Ready.')])
   const result = await ask()
   assert.ok(!result.prefixInherited && result.btwConversationId)
@@ -289,7 +289,7 @@ test('project /btw covers empty history and cross-profile peers, and preserves e
   await btwInvoke(kernel, BTW_ACTION_DISMISS, { conversationId })
   await env.saveProfile({ id: 'observer', name: 'Observer', model: 'faux/faux-alt' })
   faux.setResponses([fauxAssistantMessage('Cross-profile reply.')])
-  const cross = await btwInvoke<BtwAskResult>(kernel, BTW_ACTION_ASK, { conversationId, question: '@observer Review', keepOpen: true })
+  const cross = await askBtw(kernel, conversationId, '@observer Review', { keepOpen: true })
   assert.ok(cross.crossProfile && !cross.prefixInherited)
   const peer = await plugins.invokeAction('builtin:projects', 'current', { conversationId: cross.btwConversationId }) as { membership: { projectId: string } }
   assert.equal(peer.membership.projectId, projectId)
@@ -314,15 +314,15 @@ test('cross-profile /btw @reviewer, selective join, and pi.reset isolation', asy
   env.faux.setResponses([fauxAssistantMessage('Parent asserts lock B then A is fine.')])
   await seedTurn(kernel, parent.id, 'Draft lock plan')
 
-  await assertRejectsCode(() => btwInvoke(kernel, BTW_ACTION_ASK, { question: '@unknown review', conversationId: parent.id, keepOpen: true }), 'not_found', 404)
-  await assertRejectsCode(() => btwInvoke(kernel, BTW_ACTION_ASK, { question: 'review', profileId: 'ghost-owner', conversationId: parent.id, keepOpen: true }), 'profile_owner_inactive', 409)
+  await assertRejectsCode(() => askBtw(kernel, parent.id, '@unknown review', { keepOpen: true }), 'not_found', 404)
+  await assertRejectsCode(() => askBtw(kernel, parent.id, 'review', { profileId: 'ghost-owner', keepOpen: true }), 'profile_owner_inactive', 409)
 
   let revCalls = 0; let captured: Array<{ role: string; content: unknown }> = []
   env.faux.setResponses([
     (ctx) => { revCalls += 1; captured = ctx.messages.map((m) => ({ role: m.role, content: m.content })); return fauxAssistantMessage('- Invert lock order\n- Clear timers') },
     fauxAssistantMessage('Parent ack join 1.'), fauxAssistantMessage('- Add regression test'), fauxAssistantMessage('Parent ack join 2.'),
   ])
-  const cross = await btwInvoke<BtwAskResult>(kernel, BTW_ACTION_ASK, { question: '@reviewer Audit lock plan', conversationId: parent.id, keepOpen: true })
+  const cross = await askBtw(kernel, parent.id, '@reviewer Audit lock plan', { keepOpen: true })
   assert.ok(revCalls === 1 && cross.crossProfile && cross.readOnly && !captured.some((m) => m.role === 'assistant'))
   const uTxt = JSON.stringify(captured.find((m) => m.role === 'user')?.content ?? '')
   assert.ok(uTxt.includes('<upstream_context') && uTxt.includes('Queue Lock Plan') && uTxt.includes('Parent asserts lock B then A is fine.'))
@@ -348,7 +348,7 @@ test('cross-profile /btw @reviewer, selective join, and pi.reset isolation', asy
   let postReset = ''
   env.faux.setResponses([fauxAssistantMessage('Fresh reply.'), (ctx) => { postReset = JSON.stringify(ctx.messages.find((m) => m.role === 'user')?.content ?? ''); return fauxAssistantMessage('Ok.') }])
   await seedTurn(kernel, parent.id, 'Fresh q')
-  await btwInvoke<BtwAskResult>(kernel, BTW_ACTION_ASK, { question: '@reviewer Check scope', conversationId: parent.id, keepOpen: false })
+  await askBtw(kernel, parent.id, '@reviewer Check scope', { keepOpen: false })
   assert.ok(postReset.includes('Fresh reply.') && !postReset.includes('Parent asserts lock B then A is fine.'))
 })
 
@@ -375,15 +375,15 @@ test('Hub restart hydration: idle survival, pre-fork join guard, expired/keepOpe
   b1.faux.setResponses([fauxAssistantMessage('PRE_A'), fauxAssistantMessage('PRE_B'), fauxAssistantMessage('PRE_C'), fauxAssistantMessage('POST_A'), fauxToolMsg('test_hold', {})])
   await seedTurn(b1.kernel, pA.id, 'sA'); await seedTurn(b1.kernel, pB.id, 'sB'); await seedTurn(b1.kernel, pC.id, 'sC')
 
-  const btwAId = (await btwInvoke<BtwAskResult>(b1.kernel, BTW_ACTION_ASK, { question: 'Idle A', conversationId: pA.id, keepOpen: true })).btwConversationId!
-  const btwBId = (await btwInvoke<BtwAskResult>(b1.kernel, BTW_ACTION_ASK, { question: 'Aborted B', conversationId: pB.id, keepOpen: true, wait: false })).btwConversationId!
+  const btwAId = (await askBtw(b1.kernel, pA.id, 'Idle A', { keepOpen: true })).btwConversationId!
+  const btwBId = (await askBtw(b1.kernel, pB.id, 'Aborted B', { keepOpen: true, wait: false })).btwConversationId!
   await waitFor(() => holdEntered, { timeoutMs: 10_000 })
   await btwInvoke(b1.kernel, BTW_ACTION_STOP, { conversationId: btwBId })
   await b1.kernel.conversations.waitForIdle(btwBId)
 
   b1.faux.setResponses([fauxAssistantMessage('C_EXP'), fauxAssistantMessage('Slow one-shot '.repeat(25))])
-  const btwCId = (await btwInvoke<BtwAskResult>(b1.kernel, BTW_ACTION_ASK, { question: 'Expired C', conversationId: pC.id, keepOpen: true })).btwConversationId!
-  const oneShotId = (await btwInvoke<BtwAskResult>(b1.kernel, BTW_ACTION_ASK, { question: 'One-shot', conversationId: pOne.id, keepOpen: false, wait: false })).btwConversationId!
+  const btwCId = (await askBtw(b1.kernel, pC.id, 'Expired C', { keepOpen: true })).btwConversationId!
+  const oneShotId = (await askBtw(b1.kernel, pOne.id, 'One-shot', { keepOpen: false, wait: false })).btwConversationId!
   await waitFor(() => b1.kernel.conversations.getConversation(oneShotId).status === 'working', { timeoutMs: 10_000 })
   await b1.close()
 
@@ -422,7 +422,7 @@ test('Hub restart hydration: idle survival, pre-fork join guard, expired/keepOpe
   const pInf = await i1.kernel.conversations.createConversation({ title: 'In-flight Plan' })
   await i1.kernel.plugins.invokeAction(PLAN_PLUGIN_ID, 'set_mode', { conversationId: pInf.id, mode: 'planning' })
   i1.faux.setResponses([fauxAssistantMessage('Streaming slowly '.repeat(25))])
-  const infId = (await btwInvoke<BtwAskResult>(i1.kernel, BTW_ACTION_ASK, { question: 'In-flight plan', conversationId: pInf.id, keepOpen: true, wait: false })).btwConversationId!
+  const infId = (await askBtw(i1.kernel, pInf.id, 'In-flight plan', { keepOpen: true, wait: false })).btwConversationId!
   await waitFor(() => tc1.some((c) => c.conversationId === infId) && i1.kernel.conversations.getConversation(infId).status === 'working', { timeoutMs: 10_000 })
   await i1.close()
 

@@ -21,30 +21,19 @@ function PlanActiveTrayInner({ conversationId }: { conversationId: number }): Re
   const { t, docState, docView, effectiveView } = usePlanSessionView(conversationId)
 
   const [expanded, setExpanded] = useState(false)
-  const prevConversationIdRef = useRef(conversationId)
-  useEffect(() => {
-    if (prevConversationIdRef.current === conversationId) return
-    prevConversationIdRef.current = conversationId
-    setExpanded(false)
-  }, [conversationId])
-
-  const settledApprovalRef = useRef<{ conversationId: number; awaitingApproval: boolean } | null>(null)
+  const settledApproval = useRef<boolean | undefined>(undefined)
+  const { awaitingApproval, draft } = effectiveView
   useEffect(() => {
     if (docState.status === 'loading' && docView === undefined) return
-    const currentAwaiting = effectiveView.awaitingApproval === true
-    const prev = settledApprovalRef.current
-    settledApprovalRef.current = { conversationId, awaitingApproval: currentAwaiting }
-    if (
-      prev && prev.conversationId === conversationId && !prev.awaitingApproval && currentAwaiting &&
-      typeof window !== 'undefined' && window.innerWidth > DESKTOP_AUTO_OPEN_MIN_WIDTH
-    ) {
+    const previous = settledApproval.current
+    settledApproval.current = awaitingApproval
+    if (previous === false && awaitingApproval && typeof window !== 'undefined' && window.innerWidth > DESKTOP_AUTO_OPEN_MIN_WIDTH) {
       ctx.openWorkbench(PLAN_PANEL_ID)
     }
-  }, [conversationId, docState.status, docView, effectiveView.awaitingApproval, ctx])
+  }, [docState.status, docView, awaitingApproval, ctx])
 
-  if (effectiveView.mode !== 'planning' || (!effectiveView.draft && !effectiveView.awaitingApproval)) return null
+  if (effectiveView.mode !== 'planning' || (!draft && !awaitingApproval)) return null
 
-  const { awaitingApproval, draft } = effectiveView
   const statusTone = awaitingApproval ? 'blocked' : 'working'
   const statusText = t(awaitingApproval ? PLAN_COPY.trayAwaitingStatus : PLAN_COPY.trayPlanningStatus)
   const draftTitle = draft?.title ?? t(PLAN_COPY.trayNoDraftHint)
@@ -74,5 +63,5 @@ export function PlanActiveTray(props: Partial<ComposerScopeProps>): ReactNode {
   const conversationId = props.conversation?.id ?? ctx.conversationId
   if (conversationId === undefined) return null
   if (props.conversation && !isPlanEligibleConversation(props.conversation)) return null
-  return <PlanActiveTrayInner conversationId={conversationId} />
+  return <PlanActiveTrayInner key={conversationId} conversationId={conversationId} />
 }

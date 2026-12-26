@@ -2,7 +2,7 @@
  * Composer-dock entry & attention-gated HUD (`COMPOSER_DOCK_SLOT`) for `builtin:btw`.
  * Exports only React components and TS types (Fast Refresh compliant).
  */
-import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import type { ComposerScopeProps, ConversationSummary } from '@helmx/protocol/browser'
 import {
   Badge, Button, Callout, Checkbox, DockTrayRow, HelmxIcon, IconButton, Input, ModalDialog, Stack, formatStopwatchMs,
@@ -10,7 +10,6 @@ import {
 import {
   ConversationActivityLine, MarkdownView, truncateText, useComposerCommand, useConversation, useConversations, usePluginAction, usePluginContext,
   usePluginLocale, usePluginSessionDocState, usePluginTranslator, useSharedNowMs,
-  type ComposerCommandInvokeMeta,
 } from '@helmx/plugin-client'
 import { BTW_COPY, btwActionFailedNotice, btwJoinSelectedCountLabel, btwTrayOpenAria, btwTurnLabel, type BtwActionVerb } from './copy.ts'
 import {
@@ -30,19 +29,25 @@ function useBtwAction(verb: BtwActionVerb) {
   })
 }
 
-function useBtwAsk(conversationId: number): { ask: (rawArgs: string) => void; pending: boolean } {
+function useBtwCommand(conversationId: number, resumeId?: number) {
   const ctx = usePluginContext()
-  const askCtl = useBtwAction('ask')
-  const ask = useCallback((rawArgs: string): void => {
-    const parsed = parseBtwSlashArgs(rawArgs)
-    const payload: Record<string, unknown> = { question: parsed.question, conversationId, keepOpen: true, wait: false }
-    if (parsed.profileId !== undefined) payload['profileId'] = parsed.profileId
-    void askCtl.run(BTW_ACTION_ASK, payload, {
+  const ask = useBtwAction('ask')
+  useComposerCommand(BTW_COMMAND_ID, meta => {
+    const args = meta?.args?.trim()
+    if (!args) {
+      if (resumeId === undefined) return false
+      ctx.openConversationInSplit(resumeId)
+      return
+    }
+    if (ask.pending) return
+    void ask.run(BTW_ACTION_ASK, { ...parseBtwSlashArgs(args), conversationId, keepOpen: true, wait: false }, {
       conversationId,
-      onSuccess: (res) => { const nextId = extractBtwConversationId(res); if (nextId !== undefined) ctx.openConversationInSplit(nextId) },
+      onSuccess: result => {
+        const nextId = extractBtwConversationId(result)
+        if (nextId !== undefined) ctx.openConversationInSplit(nextId)
+      },
     })
-  }, [askCtl, conversationId, ctx])
-  return { ask, pending: askCtl.pending }
+  })
 }
 
 function TurnAnswer({ answer, conversationId }: { answer: string; conversationId: number }) {
@@ -132,16 +137,10 @@ function BtwSessionStrip({ conversationId, conversation }: { conversationId: num
   const canJoin = pointer !== null && summary && summary.status !== 'working' && summary.status !== 'blocked' &&
     summary.completionSeq > (interruption || summary.status === 'error' ? 1 : 0)
 
-  const { ask, pending: askPending } = useBtwAsk(conversationId)
+  useBtwCommand(conversationId)
   const keepCtl = useBtwAction('keep')
   const dismissCtl = useBtwAction('dismiss')
   const busy = keepCtl.pending || dismissCtl.pending
-
-  useComposerCommand(BTW_COMMAND_ID, useCallback((meta?: ComposerCommandInvokeMeta): boolean | void => {
-    const args = meta?.args?.trim() ?? ''
-    if (args === '') return false
-    if (!askPending) ask(args)
-  }, [ask, askPending]))
 
   const sessionHint = pointer?.readOnly ? BTW_COPY.sessionReadOnlyHint : crossProfileId !== undefined ? BTW_COPY.sessionCrossProfileHint : BTW_COPY.sessionTempHint
   const hintText = t(interruption ?? (summary?.status === 'error' ? BTW_COPY.statusError : sessionHint))
@@ -223,20 +222,12 @@ function BtwParentTrayRow(props: { parentConversationId: number; parentProfileId
 }
 
 function BtwParentDock({ conversationId, parentProfileId }: { conversationId: number; parentProfileId?: string }): ReactNode {
-  const ctx = usePluginContext()
   const docState = usePluginSessionDocState<unknown>(BTW_SESSION_DOC, { conversationId })
   const pointer = parseBtwParentPointer(docState.data, conversationId)
   const conversations = useConversations()
   const btwConv = useConversation(pointer?.btwConversationId, { includeDetail: false, includeLive: false })
   const btwSummary = btwConv.summary ?? (pointer !== null ? conversations.find((c) => c.id === pointer.btwConversationId) : undefined)
-  const { ask, pending: askPending } = useBtwAsk(conversationId)
-
-  useComposerCommand(BTW_COMMAND_ID, useCallback((meta?: ComposerCommandInvokeMeta): boolean | void => {
-    const args = meta?.args?.trim() ?? ''
-    if (args !== '') { if (!askPending) ask(args); return }
-    if (pointer !== null && btwSummary !== undefined) { ctx.openConversationInSplit(pointer.btwConversationId); return }
-    return false
-  }, [ask, askPending, btwSummary, ctx, pointer]))
+  useBtwCommand(conversationId, btwSummary && pointer?.btwConversationId)
 
   if (pointer === null || !shouldShowBtwParentTray(btwSummary, pointer)) return null
   return <BtwParentTrayRow parentConversationId={conversationId} parentProfileId={parentProfileId} pointer={pointer} summary={btwSummary!} />

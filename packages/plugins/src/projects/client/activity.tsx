@@ -10,7 +10,7 @@ import {
   MonoId, ScreenSection, SearchBox, Stack, StatusLight, formatTime,
 } from '@helmx/ui'
 import type { Project, ProjectActivity, ProjectActivityItem, ProjectDirectory } from '../contracts.ts'
-import { ProjectPager } from './shared.tsx'
+import { ConversationChoices, ProjectPager } from './shared.tsx'
 import { projectAncestor, projectConversationsTarget, useProjectLink, useText, type Text } from './project-model.ts'
 
 export function ProjectResults({ projectId, dialog, jump }: {
@@ -59,7 +59,6 @@ export function AttachConversation({ project, directory, close, saved }: {
   const t = useText()
   const conversations = useConversations()
   const [query, setQuery] = useState('')
-  const [limit, setLimit] = useState(50)
   const [move, setMove] = useState<{ conversation: ConversationSummary; from: string }>()
   const action = usePluginAction({ onSuccess: saved })
   const rows = conversations.filter(c => c.parentConversationId === undefined && directory?.byConversation[c.id] !== project.id
@@ -74,13 +73,16 @@ export function AttachConversation({ project, directory, close, saved }: {
     <Stack gap="md">
       <SearchBox value={query} onChange={setQuery} ariaLabel={label} placeholder={t('Title, ID, profile or directory', '标题、编号、角色或目录')} />
       {action.error && <Callout tone="err">{action.error}</Callout>}
-      {!rows.length ? <EmptyState compact title={t('No conversations to link', '没有可关联的会话')} />
-        : <List density="compact" label={label}>{rows.slice(0, limit).map(c => {
+      <ConversationChoices rows={rows} label={label} empty={t('No conversations to link', '没有可关联的会话')} disabled={action.pending}
+        describe={c => {
           const from = directory?.byConversation[c.id]
-          return <ListRow key={c.id} title={c.title || `#${c.id}`} meta={`#${c.id} · ${c.profileId}`} description={from ? group(from) : c.cwd}
-            disabled={action.pending} onSelect={() => from ? setMove({ conversation: c, from }) : attach(c.id)} />
-        })}</List>}
-      {rows.length > limit && <Button size="sm" onClick={() => setLimit(limit + 50)}>{t('Show more', '显示更多')}</Button>}
+          return from ? group(from) : c.cwd
+        }}
+        select={conversation => {
+          const from = directory?.byConversation[conversation.id]
+          if (from) setMove({ conversation, from })
+          else attach(conversation.id)
+        }} />
     </Stack>
     {move && <ConfirmDialog open onOpenChange={open => { if (!open) setMove(undefined) }} title={t('Move conversation', '移动会话')}
       description={t(`Move #${move.conversation.id} from “${group(move.from)}” to “${project.name}”? All its messages will be searchable there.`, `将 #${move.conversation.id} 从「${group(move.from)}」移至「${project.name}」？新项目将能检索这段会话的全部历史。`)}

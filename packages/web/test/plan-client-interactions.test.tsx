@@ -64,6 +64,25 @@ async function withSessionHost<T>(
   return harness.withRoot(ctx, element, ({ host, rerender }) => fn({ host, harness, rerender }), opts.registry)
 }
 
+function planningPill(host: HTMLElement) {
+  const btn = mustQuery<HTMLButtonElement>(host, 'button.plan-toolbar-btn')
+  assert.equal(btn.getAttribute('aria-pressed'), 'true')
+  assert.equal(btn.getAttribute('data-plan-mode'), 'planning')
+  assert.ok(btn.classList.contains('plan-toolbar-btn--planning') && btn.querySelector('.plan-toolbar-btn-close') !== null)
+  assert.match(btn.textContent ?? '', /Plan/)
+  assert.match(btn.getAttribute('title') ?? '', /\(Ctrl\+\.\)/)
+  assert.equal(EMOJI_RE.test(btn.textContent ?? ''), false)
+  return btn
+}
+
+const standby = { effectiveModel: 'openai/gpt-5', profileId: 'assistant' }
+function draftMetaRecorder() {
+  const metaWrites: Array<{ key: string; value: unknown }> = []
+  const setDraftMeta = (key: string, value: unknown) => metaWrites.push({ key, value })
+  return { metaWrites, setDraftMeta }
+}
+const toggleCall = (conversationId: number) => ({ actionId: 'toggle', input: { conversationId }, options: { conversationId } })
+
 describe('plan-client-interactions', () => {
   test('locked shared contract constants, Fast Refresh exports, CSS output, and pure parsers', () => {
     assert.deepEqual(
@@ -124,17 +143,15 @@ describe('plan-client-interactions', () => {
 
   test('PlanToolbarButton: active-only compact pill across standby, ineligible, helmx, and live states', async () => {
     const spy = makeSpyCtx({ conversationId: 10 })
-    const standbyBase = { effectiveModel: 'openai/gpt-5', profileId: 'assistant' }
 
-    await withSessionHost(spy, e(C.PlanToolbarButton, standbyBase), ({ host, harness }) => {
+    await withSessionHost(spy, e(C.PlanToolbarButton, standby), ({ host, harness }) => {
       assert.equal(host.textContent ?? '', '')
       assert.ok(host.querySelector('button') === null && harness.subscribedKeys.length === 0)
     })
 
     const standbyReg = createComposerCommandRegistry()
-    const metaWrites: Array<{ key: string; value: unknown }> = []
-    const setDraftMeta = (key: string, value: unknown) => metaWrites.push({ key, value })
-    await withSessionHost(spy, e(C.PlanToolbarButton, { ...standbyBase, draftMeta: undefined, setDraftMeta }), async ({ host, harness, rerender }) => {
+    const { metaWrites, setDraftMeta } = draftMetaRecorder()
+    await withSessionHost(spy, e(C.PlanToolbarButton, { ...standby, draftMeta: undefined, setDraftMeta }), async ({ host, harness, rerender }) => {
       assert.ok(!host.querySelector('button.plan-toolbar-btn') && !host.querySelector('.plan-shortcut-anchor'))
       assert.equal(host.textContent ?? '', '')
       assert.equal(harness.subscribedKeys.length, 0)
@@ -142,19 +159,11 @@ describe('plan-client-interactions', () => {
       await act(async () => assert.equal(standbyReg.invoke(PLAN_PLUGIN_ID, PLAN_COMMAND_ID).handled, true))
       assert.deepEqual(metaWrites[0], { key: 'builtin:plan', value: { mode: 'planning' } })
 
-      await rerender(e(C.PlanToolbarButton, { ...standbyBase, draftMeta: { [PLAN_PLUGIN_ID]: { mode: 'planning' } }, setDraftMeta }))
-      const armedBtn = mustQuery<HTMLButtonElement>(host, 'button.plan-toolbar-btn')
-      assert.equal(armedBtn.getAttribute('aria-pressed'), 'true')
-      assert.equal(armedBtn.getAttribute('data-plan-mode'), 'planning')
-      assert.ok(armedBtn.classList.contains('plan-toolbar-btn--planning') && armedBtn.querySelector('.plan-toolbar-btn-close') !== null)
-      assert.match(armedBtn.textContent ?? '', /Plan/)
-      assert.match(armedBtn.getAttribute('title') ?? '', /\(Ctrl\+\.\)/)
-      assert.equal(EMOJI_RE.test(armedBtn.textContent ?? ''), false)
-
-      await actClick(armedBtn)
+      await rerender(e(C.PlanToolbarButton, { ...standby, draftMeta: { [PLAN_PLUGIN_ID]: { mode: 'planning' } }, setDraftMeta }))
+      await actClick(planningPill(host))
       assert.deepEqual(metaWrites[1], { key: 'builtin:plan', value: undefined })
 
-      await rerender(e(C.PlanToolbarButton, { ...standbyBase, draftMeta: { [PLAN_PLUGIN_ID]: { mode: 'planning' } }, setDraftMeta, disabled: true }))
+      await rerender(e(C.PlanToolbarButton, { ...standby, draftMeta: { [PLAN_PLUGIN_ID]: { mode: 'planning' } }, setDraftMeta, disabled: true }))
       assert.equal(host.querySelector<HTMLButtonElement>('button.plan-toolbar-btn')?.disabled, true)
     }, { registry: standbyReg })
 
@@ -180,19 +189,12 @@ describe('plan-client-interactions', () => {
       async ({ host, harness }) => {
         assert.ok(!host.querySelector('button.plan-toolbar-btn') && !host.querySelector('.plan-shortcut-anchor') && (host.textContent ?? '') === '')
         await act(async () => assert.equal(liveReg.invoke(PLAN_PLUGIN_ID, PLAN_COMMAND_ID).handled, true))
-        assert.deepEqual(spy.actionCalls[0], { actionId: 'toggle', input: { conversationId: 10 }, options: { conversationId: 10 } })
+        assert.deepEqual(spy.actionCalls[0], toggleCall(10))
 
         await act(async () => harness.setDocValue(10, { mode: 'planning', awaitingApproval: false }))
-        const btn = mustQuery<HTMLButtonElement>(host, 'button.plan-toolbar-btn')
-        assert.equal(btn.getAttribute('aria-pressed'), 'true')
-        assert.equal(btn.getAttribute('data-plan-mode'), 'planning')
-        assert.ok(btn.classList.contains('plan-toolbar-btn--planning') && btn.querySelector('.plan-toolbar-btn-close') !== null)
-        assert.match(btn.textContent ?? '', /Plan/)
-        assert.match(btn.getAttribute('title') ?? '', /\(Ctrl\+\.\)/)
-        assert.equal(EMOJI_RE.test(btn.textContent ?? ''), false)
-
+        const btn = planningPill(host)
         await actClick(btn)
-        assert.deepEqual(spy.actionCalls[1], { actionId: 'toggle', input: { conversationId: 10 }, options: { conversationId: 10 } })
+        assert.deepEqual(spy.actionCalls[1], toggleCall(10))
 
         await act(async () => harness.setDocValue(10, { mode: 'planning', awaitingApproval: true }))
         assert.equal(btn.getAttribute('data-plan-awaiting'), 'true')
@@ -212,9 +214,8 @@ describe('plan-client-interactions', () => {
       assert.ok(command.handled)
       await command.result
     })
-    const metaWrites: Array<{ key: string; value: unknown }> = []
-    const setDraftMeta = (key: string, value: unknown) => metaWrites.push({ key, value })
-    const standbyBase = { effectiveModel: 'openai/gpt-5', profileId: 'assistant', setDraftMeta }
+    const { metaWrites, setDraftMeta } = draftMetaRecorder()
+    const standbyBase = { ...standby, setDraftMeta }
 
     await withSessionHost(spy, e(C.PlanToolbarButton, { ...standbyBase, draftMeta: undefined }), async ({ rerender }) => {
       assert.equal(registry.has(PLAN_PLUGIN_ID, PLAN_COMMAND_ID), true)
@@ -241,7 +242,7 @@ describe('plan-client-interactions', () => {
         assert.equal(registry.has(PLAN_PLUGIN_ID, PLAN_COMMAND_ID), eligible)
         if (eligible) {
           await toggle()
-          assert.deepEqual(spy.actionCalls.at(-1), { actionId: 'toggle', input: { conversationId: conv.id }, options: { conversationId: conv.id } })
+          assert.deepEqual(spy.actionCalls.at(-1), toggleCall(conv.id))
         }
       }, { registry })
       assert.equal(registry.has(PLAN_PLUGIN_ID, PLAN_COMMAND_ID), false)
@@ -260,14 +261,9 @@ describe('plan-client-interactions', () => {
       })
     }
 
-    const metaWrites: Array<{ key: string; value: unknown }> = []
+    const { metaWrites, setDraftMeta } = draftMetaRecorder()
     let closeCount = 0
-    const standbyProps = {
-      effectiveModel: 'openai/gpt-5',
-      profileId: 'assistant',
-      setDraftMeta: (k: string, v: unknown) => metaWrites.push({ key: k, value: v }),
-      onCloseMenu: () => void (closeCount += 1),
-    }
+    const standbyProps = { ...standby, setDraftMeta, onCloseMenu: () => void (closeCount += 1) }
     await withSessionHost(spy, inDropdown(e(C.PlanMenuItem, { ...standbyProps, draftMeta: undefined })), async ({ host, rerender }) => {
       const item = mustQuery(host, '.plan-menu-item')
       assert.match(item.textContent ?? '', /Plan mode/)
@@ -291,7 +287,7 @@ describe('plan-client-interactions', () => {
         const item = mustQuery(host, '.plan-menu-item')
         if (expectActive) assert.ok(item.classList.contains('plan-menu-item--active') && item.querySelector('.helmx-dropdown-item-check') !== null)
         await actClick(item)
-        assert.deepEqual(spy.actionCalls.at(-1), { actionId: 'toggle', input: { conversationId: conv.id }, options: { conversationId: conv.id } })
+        assert.deepEqual(spy.actionCalls.at(-1), toggleCall(conv.id))
       }, { harness: liveHarness })
     }
   })
@@ -387,7 +383,7 @@ describe('plan-client-interactions', () => {
         assert.match(host.textContent ?? '', /No plan draft yet/)
         assert.ok(host.querySelector('.empty-state') !== null)
         await actClick(buttonByText(host, 'Enter plan mode'))
-        assert.deepEqual(spy.actionCalls[0], { actionId: 'toggle', input: { conversationId: 30 }, options: { conversationId: 30 } })
+        assert.deepEqual(spy.actionCalls[0], toggleCall(30))
 
         await act(async () => harness.setDocValue(30, {
           mode: 'planning', awaitingApproval: false,
@@ -587,17 +583,21 @@ describe('plan-client-interactions', () => {
     })
 
     // 失败（含 propose 的 error 结论）只保留左侧红叉：图标换 x、Tooltip/读屏「失败」并入可访问名称，不再出失败徽标与失败状态灯
+    const proposal = (callId: string, title: string, version: number, outcome: string, extra = {}): ToolViewProps => ({
+      callId, toolName: PLAN_TOOL_PROPOSE, status: 'done', conversationId: 40,
+      presentationMeta: { kind: 'propose', title, version, outcome, ...extra },
+    })
     const cases: Array<{ props: ToolViewProps; locale?: 'en' | 'zh-CN'; matches: RegExp[]; notMatches?: RegExp[]; tone?: string; failedMark?: string; statusBadge?: string }> = [
       {
-        props: { callId: 'c1', toolName: PLAN_TOOL_PROPOSE, status: 'done', conversationId: 40, durationMs: 2500, presentationMeta: { kind: 'propose', title: 'Database Migration Plan', version: 3, outcome: 'approved_handoff', artifactId: 'art_1', artifactName: 'plan.md', executionModel: 'openai/gpt-5' } },
+        props: { ...proposal('c1', 'Database Migration Plan', 3, 'approved_handoff', { artifactId: 'art_1', artifactName: 'plan.md', executionModel: 'openai/gpt-5' }), durationMs: 2500 },
         matches: [/Propose plan/, /Database Migration Plan/, /openai\/gpt-5/, /v3/, /Approved · Fresh context/], tone: 'done',
       },
       {
-        props: { callId: 'c2', toolName: PLAN_TOOL_PROPOSE, status: 'done', conversationId: 40, presentationMeta: { kind: 'propose', title: 'Same Context Model Override', version: 4, outcome: 'approved', artifactId: 'art_2', artifactName: 'plan-v4.md', executionModel: 'tier/coder' } },
+        props: proposal('c2', 'Same Context Model Override', 4, 'approved', { artifactId: 'art_2', artifactName: 'plan-v4.md', executionModel: 'tier/coder' }),
         matches: [/Same Context Model Override/, /tier\/coder/, /Approved/],
       },
       {
-        props: { callId: 'c3', toolName: PLAN_TOOL_PROPOSE, status: 'done', conversationId: 40, presentationMeta: { kind: 'propose', title: 'Retry Backoff Plan', version: 1, outcome: 'revised' } },
+        props: proposal('c3', 'Retry Backoff Plan', 1, 'revised'),
         matches: [/Revision requested/], tone: 'pending',
       },
       {
@@ -610,7 +610,7 @@ describe('plan-client-interactions', () => {
         matches: [/提交计划审批/, /plan_draft_missing: call plan_save first/], notMatches: [/stack trace line 2/], failedMark: '失败',
       },
       {
-        props: { callId: 'c8', toolName: PLAN_TOOL_PROPOSE, status: 'done', conversationId: 40, presentationMeta: { kind: 'propose', title: 'Broken Approval', version: 5, outcome: 'error' }, result: 'ask_doc_missing: approval ask not found' },
+        props: { ...proposal('c8', 'Broken Approval', 5, 'error'), result: 'ask_doc_missing: approval ask not found' },
         matches: [/Broken Approval/, /ask_doc_missing: approval ask not found/], failedMark: 'Failed', statusBadge: 'v5',
       },
       {
@@ -618,7 +618,7 @@ describe('plan-client-interactions', () => {
         matches: [/Save plan/, /Streaming Draft/], tone: 'working',
       },
       {
-        props: { callId: 'c7', toolName: PLAN_TOOL_PROPOSE, status: 'done', conversationId: 40, presentationMeta: { kind: 'propose', title: 'Cancelled Draft', version: 2, outcome: 'cancelled' } },
+        props: proposal('c7', 'Cancelled Draft', 2, 'cancelled'),
         matches: [/Cancelled/], tone: 'aborted',
       },
     ]

@@ -113,13 +113,19 @@ function fixture(t: Pick<TestContext, 'onTestFinished'>) {
     conversations = h.conversations
     await h.host.start()
     await h.host.reconcile()
+    const deleted = (conversationId: number) => h.dispatchEvent('conversation.deleted', { type: 'conversation.deleted', conversationId })
     const invoke = (action: string, input: unknown, conversationId?: number) => h.host.invokeAction(COLLABORATION_PLUGIN_ID, action, input, { conversationId })
     return {
       ...h, coordination, blockedScopes: ledger.blockedScopes, revision: () => revisions.length, revisions,
       dispatch: (input: object = request, id = 1) => invoke('dispatch', input, id) as Promise<DispatchIdentity>,
       report: (dispatchId: string, summary: string, extra: object = {}, id = 2) => invoke('report', { dispatchId, kind: 'result', summary, ...extra }, id) as Promise<ReportOutput>,
       list: (extra: object = {}) => invoke('dispatches', extra) as Promise<DispatchList>,
-      deleted: (conversationId: number) => h.dispatchEvent('conversation.deleted', { type: 'conversation.deleted', conversationId }),
+      deleted,
+      remove(id: number) {
+        h.conversations.delete(id)
+        return deleted(id)
+      },
+      directoryChanged: () => h.dispatchEvent('plugin.doc.updated', { doc: { pluginId: scope.pluginId, name: 'directory' } }),
       upsert: (id: number, patch: Partial<ConversationSummary>) => {
         const conversation = Object.assign(conversations.get(id)!, patch)
         return h.dispatchEvent('conversation.upsert', { type: 'conversation.upsert', conversation })
@@ -130,7 +136,11 @@ function fixture(t: Pick<TestContext, 'onTestFinished'>) {
       }),
     }
   }
-  return { boot, group, members, tracking, store, submissions, sent, options, kv, worktrees, drain: queue.drain }
+  async function restart(previous: { host: { dispose(): Promise<void> } }, withScope = true) {
+    await previous.host.dispose()
+    return boot(withScope)
+  }
+  return { boot, restart, group, members, tracking, store, submissions, sent, options, kv, worktrees, drain: queue.drain }
 }
 
 type DispatchFixture = ReturnType<typeof fixture>
@@ -210,8 +220,7 @@ dispatchTest('reports are durable before delivery and move to the new main acros
   assert.equal(f.sent.length, 2)
   delete f.group.mainConversationId
   f.members.delete(1)
-  h.conversations.delete(1)
-  await h.deleted(1)
+  await h.remove(1)
   const b = await h.report(dispatchId, 'another blocker', { kind: 'blocked' })
   assert.equal(b.delivery, 'pending')
   assert.equal((await h.list()).dispatches[0]?.reports.length, 2)
@@ -234,8 +243,7 @@ dispatchTest('reports are durable before delivery and move to the new main acros
   })
   assert.equal((await resumed.list()).dispatches[0]?.reports.length, 3)
   assert.deepEqual((await resumed.list()).dispatches[0]!.reports.map(r => r.recipientConversationId), [1, 3, 3])
-  await resumed.host.dispose()
-  await f.boot()
+  await f.restart(resumed)
   assert.equal(f.sent.length, 4)
 })
 
@@ -267,8 +275,7 @@ dispatchTest('direct requests return to their source, never to a replacement mai
   await h.settle(2, meta)
   await h.settle(3, f.sent.at(-1)!.opts.meta)
   assert.equal(f.sent.length, 3)
-  h.conversations.delete(3)
-  await h.deleted(3)
+  await h.remove(3)
   assert.equal((await h.list()).total, 0)
 })
 
@@ -321,8 +328,7 @@ dispatchTest('ambiguous dispatch and report admissions are reconciled against th
   await assert.rejects(h.dispatch(), /lookup failed/)
   assert.equal((await h.list()).dispatches[0]?.status, 'sending')
   f.options.failLookup = false
-  await h.host.dispose()
-  const resumed = await f.boot()
+  const resumed = await f.restart(h)
   const { dispatchId } = await resumed.dispatch()
   assert.equal(f.sent.length, 1)
   assert.equal(resumed.coordination.pending(2), true)
@@ -332,8 +338,7 @@ dispatchTest('ambiguous dispatch and report admissions are reconciled against th
   assert.equal((await resumed.list()).dispatches[0]!.reports[0]!.recipientConversationId, undefined)
   f.group.mainConversationId = 3
   f.options.failLookup = false
-  await resumed.host.dispose()
-  const again = await f.boot()
+  const again = await f.restart(resumed)
   assert.equal(f.sent.length, 2)
   const result = await again.report(dispatchId, 'ready')
   assert.equal(result.delivery, 'delivered')
@@ -359,13 +364,11 @@ dispatchTest('uncommitted tasks require explicit retry and use the reserved targ
   await resumed.report(other.dispatchId, 'first', { kind: 'blocked' })
   await resumed.report(other.dispatchId, 'second')
   resumed.conversations.delete(retry.targetConversationId)
-  await resumed.host.dispose()
-  const again = await f.boot()
+  const again = await f.restart(resumed)
   assert.equal((await again.list()).total, 1)
   await again.deleted(2)
   assert.equal((await again.list()).total, 1)
-  again.conversations.delete(2)
-  await again.deleted(2)
+  await again.remove(2)
   assert.equal((await again.list()).total, 0)
   for (const ns of ['dispatches', 'dispatch-reports']) assert.equal(f.kv.list(COLLABORATION_PLUGIN_ID, ns, {}).items.length, 0)
 })
@@ -377,7 +380,7 @@ dispatchTest('service tracks in-flight directory change redelivery until admissi
   f.group.mainConversationId = 3
   const admitted = deferred<void>(), release = deferred<void>()
   f.options.before = async () => { admitted.resolve(); await release.promise }
-  await f.store.exclusive(() => h.dispatchEvent('plugin.doc.updated', { doc: { pluginId: scope.pluginId, name: 'directory' } }))
+  await f.store.exclusive(() => h.directoryChanged())
   await admitted.promise
   try { await assertRejectsCode(() => h.host.disable(COLLABORATION_PLUGIN_ID, { force: true }), 'plugin_has_live_tasks') }
   finally { release.resolve(); await f.drain() }
@@ -393,8 +396,7 @@ dispatchTest('creation receipt lost before attach is repaired on restart without
   }
   await assert.rejects(h.dispatch(input), /creation response lost/)
   assert.equal(f.members.has(7), false)
-  await h.host.dispose()
-  const resumed = await f.boot()
+  const resumed = await f.restart(h)
   assert.equal(f.members.get(7)?.id, scope.id)
   assert.equal(f.sent.length, 0)
   assert.equal((await resumed.dispatch(input)).targetConversationId, 7)
@@ -406,8 +408,7 @@ dispatchTest('an interrupted dispatch is reported once across duplicate settleme
   const { dispatchId } = await h.dispatch()
   const key = `2/${f.sent[0]!.opts.requestId}`
   f.submissions.set(key, { ...f.submissions.get(key)!, status: 'unanswered' })
-  await h.host.dispose()
-  const resumed = await f.boot()
+  const resumed = await f.restart(h)
   assert.equal(f.sent.length, 2)
   assert.equal(f.sent[1]?.opts.meta.kind, 'blocked')
   const settlement = { conversation: resumed.conversations.get(2)!, inputs: [{ id: f.sent[0]!.opts.requestId, origin: 'agent' as const, text: 'x', meta: f.sent[0]!.opts.meta, createdAt: 2 }],
@@ -446,8 +447,7 @@ dispatchTest('保留未投递成果直至换主，跳过已失效阻塞，重启
   await h.report(dispatchId, 'done')
   assert.ok(h.coordination.pending(2))
   f.members.delete(2)
-  h.conversations.delete(2)
-  await h.deleted(2)
+  await h.remove(2)
   assert.ok(h.coordination.pendingMain(scope))
   await h.host.dispose()
   f.group.mainConversationId = 3
@@ -539,8 +539,7 @@ dispatchTest('显式跨范围委托仅投递文本和必要身份，回原会话
   assert.equal(h.coordination.pendingMain(scope), false)
   f.members.clear()
   f.store.get = () => undefined
-  await h.host.dispose()
-  const again = await f.boot()
+  const again = await f.restart(h)
   assert.equal((await again.list({ scope })).total, 1)
   assert.equal((await again.list()).total, 2)
   assert.equal(f.tracking.get(2), 'resolved')
@@ -643,7 +642,7 @@ dispatchTest('提供者停用期间主路由不回退，直接委托独立运行
   await h.host.enable(scope.pluginId)
   await Promise.all([
     h.dispatchEvent('plugin.changed', { plugin: { id: scope.pluginId } }),
-    h.dispatchEvent('plugin.doc.updated', { doc: { pluginId: scope.pluginId, name: 'directory' } }),
+    h.directoryChanged(),
   ])
   await f.drain()
   assert.equal(h.coordination.pendingMain(scope), false)
@@ -685,12 +684,11 @@ dispatchTest('删除目标后保留未投递的成果，目录换主触发投递
   const { dispatchId } = await h.dispatch()
   delete f.group.mainConversationId
   await h.report(dispatchId, 'verified')
-  h.conversations.delete(2)
-  await h.deleted(2)
+  await h.remove(2)
   assert.ok(h.coordination.pendingMain(scope))
   assert.deepEqual(await h.list({ scope, orderBy: 'resultAt' }), { total: 0, dispatches: [] })
   f.group.mainConversationId = 3
-  await h.dispatchEvent('plugin.doc.updated', { doc: { pluginId: scope.pluginId, name: 'directory' } })
+  await h.directoryChanged()
   await f.drain()
   assert.deepEqual(f.sent.map(d => d.id), [2, 3])
   assert.equal(h.coordination.pendingMain(scope), false)
@@ -767,14 +765,12 @@ test('scoped requests cannot deliver to a moved sender or carry a moved target�
 
 dispatchTest('a stored result remains inspectable by the target when a direct sender has gone away', async ({ standalone: h }) => {
   const { dispatchId } = await h.dispatch()
-  h.conversations.delete(1)
-  await h.deleted(1)
+  await h.remove(1)
   const report = await h.report(dispatchId, 'Verified')
   assert.equal(report.delivery, 'stored')
   assert.equal((await h.list()).dispatches[0]?.reports[0]?.summary, 'Verified')
   assert.deepEqual(await h.report(dispatchId, 'Verified'), report)
-  h.conversations.delete(2)
-  await h.deleted(2)
+  await h.remove(2)
   assert.equal((await h.list()).total, 0)
 })
 
@@ -798,8 +794,7 @@ dispatchTest('a deletion queued during a scope provider change reacquires its lo
   f.options.before = async () => { entered.resolve(); await release.promise }
   const sending = h.dispatch({ ...request, requestId: 'other', targetConversationId: 5 })
   await entered.promise
-  h.conversations.delete(2)
-  const deleting = h.deleted(2)
+  const deleting = h.remove(2)
   try { await h.host.enable(scope.pluginId) } finally { release.resolve() }
   await Promise.all([sending, deleting])
   await f.drain()
@@ -850,8 +845,7 @@ dispatchTest('pending delivery diagnostics and history removal publish revisions
   assert.equal(h.revision(), busy + 1)
   await h.upsert(1, { status: 'idle', nodeId: 'remote' })
   const delivered = h.revision()
-  h.conversations.delete(1)
-  await h.deleted(1)
+  await h.remove(1)
   assert.equal((await h.list()).total, 0)
   assert.equal(h.revision(), delivered + 1)
 })
@@ -869,8 +863,7 @@ dispatchTest('自动提问解除只更新对应委托，重放保留历史，不
   assert.equal(blocked.reports[0]!.automaticAsk, true)
   assert.ok(!('askKey' in blocked.reports[0]!))
   assert.equal(f.sent.length, 4)
-  await h.host.dispose()
-  const replay = await f.boot(false)
+  const replay = await f.restart(h, false)
   const before = replay.revision()
   await replay.upsert(2, { status: 'working', pendingAskCount: 0, pendingAskSince: undefined })
   await replay.upsert(2, { status: 'done' })
@@ -883,8 +876,7 @@ dispatchTest('自动提问解除只更新对应委托，重放保留历史，不
   assert.ok(replay.coordination.instruction(2)?.includes(`${second.dispatchId} (pending)`))
   assert.deepEqual(await replay.dispatch({ ...request, requestId: 'other' }), second)
   assert.equal(f.sent.length, 4)
-  await replay.host.dispose()
-  const restarted = await f.boot(false)
+  const restarted = await f.restart(replay, false)
   assert.deepEqual((await restarted.list(second)).dispatches[0], released)
   assert.equal(f.sent.length, 4)
 })

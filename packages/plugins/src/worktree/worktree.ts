@@ -93,7 +93,22 @@ export class WorktreeAllocator {
     return { onWorktree }
   }
 
-  async allocate(input: AllocateInput): Promise<ManagedWorktreeRecord> {
+  // Reserve the path under the repo lock, before Git creates it. Only a successful
+  // registration transfers the lease to the spawn or binding operation.
+  async allocatePending(input: AllocateInput) {
+    let leaseToken: string | undefined
+    try {
+      const record = await this.allocate(input, async path => {
+        leaseToken = await this.store.openPendingLease({ nodeId: input.nodeId, path })
+      })
+      return { record, leaseToken: leaseToken! }
+    } catch (error) {
+      if (leaseToken) await this.store.settleLease(leaseToken, false, true).catch(() => {})
+      throw error
+    }
+  }
+
+  async allocate(input: AllocateInput, reserve?: (path: string) => Promise<void>): Promise<ManagedWorktreeRecord> {
     const { nodeId, sourceCwd, signal } = input
     const { commonDir, sourceToplevel } = await this.readSource(nodeId, sourceCwd, signal)
     const authority = await resolveRepoAuthority(this.deps, nodeId, sourceToplevel, signal, commonDir)
@@ -143,7 +158,7 @@ export class WorktreeAllocator {
       if (parentWorktreeId !== undefined) {
         this.store.assertMetadataSecretFree({ parentWorktreeId }, { nodeId, parentConversationId: input.parentConversationId })
       }
-      await input.beforeCreate?.({ nodeId, repoRoot: authority.mainPath, path: worktreePath, branch, baseCommit, dirtySource })
+      await reserve?.(worktreePath)
       const add = await gitExec(this.deps, nodeId, authority.mainPath, ['worktree', 'add', '-b', branch, worktreePath, baseCommit], signal)
       if (!add.ok) {
         throw new HelmxError('worktree_failed', `在仓库 ${authority.mainPath}（节点 ${nodeId}）创建 worktree ${worktreePath} 失败：\n${add.output.trim()}`, 502, {
@@ -185,18 +200,12 @@ export class WorktreeAllocator {
   }
 
   unbindConversation(worktreeId: string): void { this.store.updateRecord(worktreeId, ({ conversationId: _u, ...rest }) => rest) }
-  prepareHold(hold: { pluginId: string; holdId: string; label: string; acquiredAt?: number }, identity: Record<string, string | number | undefined> = {}) { return this.store.prepareHold(hold, identity) }
   setHold(worktreeId: string, hold: { pluginId: string; holdId: string; label: string; acquiredAt?: number }, identity: Record<string, string | number | undefined> = {}): ManagedWorktreeRecord { return this.store.setHold(worktreeId, hold, identity) }
   releaseHold(worktreeId: string, pluginId: string, holdId: string): boolean { return this.store.releaseHold(worktreeId, pluginId, holdId) }
   getForConversation(conversationId: number): ManagedWorktreeRecord | undefined { return this.store.getForConversation(conversationId) }
-  getForExecution(executionId: string): ManagedWorktreeRecord | undefined { return this.store.getForExecution(executionId) }
-  findAttachable(conversationId: number): ManagedWorktreeRecord | undefined { return this.store.findAttachable(conversationId) }
-  hasActiveRecords(): boolean { return this.store.hasActiveRecords() }
   invalidateCache(): void { this.store.invalidateCache() }
   list(): ManagedWorktreeRecord[] { return this.store.list() }
   findActive(query: WorktreeRecordSelector): ManagedWorktreeRecord | undefined { return this.store.findActive(query) }
-  findActiveByLocation(nodeId: string, cwd: string): ManagedWorktreeRecord | undefined { return this.store.findActiveByLocation(nodeId, cwd) }
-  findByLocation(nodeId: string, cwd: string): ManagedWorktreeRecord | undefined { return this.store.findByLocation(nodeId, cwd) }
   inspect(input: WorktreeInspectInput, signal?: AbortSignal): Promise<WorktreeInspectResult> { return inspectWorktree(this.deps, this.store, this.redact, input, signal) }
   inspectFile(input: WorktreeInspectFileInput, signal?: AbortSignal): Promise<GitDiffFileResult> { return inspectWorktreeFile(this.deps, this.store, this.redact, input, signal) }
   verifyForResume(record: ManagedWorktreeRecord, explicitCwd?: string, signal?: AbortSignal): Promise<ManagedWorktreeRecord> { return verifyWorktreeForResume(this.deps, record, explicitCwd, signal) }

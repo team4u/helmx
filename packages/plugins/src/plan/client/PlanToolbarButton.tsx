@@ -81,7 +81,7 @@ function PlanToolbarButtonStandby({ draftMeta, setDraftMeta, disabled }: {
 
 export function PlanToolbarButton(props: ComposerToolbarSlotProps): ReactNode {
   if (props.conversation !== undefined) {
-    return isPlanEligibleConversation(props.conversation) ? <PlanToolbarButtonConversation conversationId={props.conversation.id} /> : null
+    return isPlanEligibleConversation(props.conversation) ? <PlanToolbarButtonConversation key={props.conversation.id} conversationId={props.conversation.id} /> : null
   }
   if (props.profileId === undefined || props.setDraftMeta === undefined) return null
   return <PlanToolbarButtonStandby draftMeta={props.draftMeta} setDraftMeta={props.setDraftMeta} disabled={props.disabled === true} />

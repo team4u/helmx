@@ -109,22 +109,10 @@ export async function spawnWithWorktree(
     ...(request.cwd !== undefined ? { requestCwd: request.cwd } : {}),
   })
 
-  let leaseToken = ''
-  let record: ManagedWorktreeRecord
-  try {
-    record = await ctx.allocator.allocate({
-      nodeId: target.nodeId,
-      sourceCwd: target.sourceCwd,
-      parentConversationId: request.parentConversationId,
-      signal: request.signal,
-      beforeCreate: async (pending) => {
-        leaseToken = await ctx.store.openPendingLease({ nodeId: pending.nodeId, path: pending.path })
-      },
-    })
-  } catch (error) {
-    await ctx.store.settleLease(leaseToken, false, true).catch(() => {})
-    throw error
-  }
+  const { record, leaseToken } = await ctx.allocator.allocatePending({
+    nodeId: target.nodeId, sourceCwd: target.sourceCwd,
+    parentConversationId: request.parentConversationId, signal: request.signal,
+  })
   return runNextWithWorktreeLease({ ctx, request, record, leaseToken, mode: 'spawn', next })
 }
 

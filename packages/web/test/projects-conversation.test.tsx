@@ -1,7 +1,7 @@
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
 import { act, type ComponentType } from 'react'
-import { afterEach, beforeAll, test } from 'vitest'
+import { afterEach, beforeAll, onTestFinished, test } from 'vitest'
 import { COMPOSER_TOOLBAR_SLOT, CONVERSATION_HEADER_SLOT, OVERVIEW_CARD_META_SLOT, type ComposerMenuSlotProps, type ComposerToolbarSlotProps, type ConversationHeaderSlotProps, type ConversationMenuItem } from '@helmx/protocol/browser'
 import { PaneShortcutContext } from '@helmx/plugin-client'
 import { DropdownMenu, DropdownMenuContent } from '@helmx/ui'
@@ -137,30 +137,28 @@ test('a tiled conversation keeps its project navigation outside the global right
 })
 
 test('desktop main opens the workbench only on request and respects a collapsed or closed panel', async () => {
-  const viewport = mockMatchMedia(q => q.includes('min-width'), { innerWidth: 1320 })
-  try {
-    const { store } = setup()
-    await withStoreRoot(store, <ConversationPane conversationId={1}/>, async ({ host, rerender }) => {
-      const overview = () => mustQuery<HTMLButtonElement>(host, '.project-title-trigger')
-      assert.equal(overview().getAttribute('aria-expanded'), 'false')
-      assert.equal(store.getNavSlice().rightStage.tabs.length, 0)
-      assert.equal(store.getNavSlice().focusedPanel, 'primary')
-      await actClick(overview())
-      assert.equal(overview().getAttribute('aria-expanded'), 'true')
-      assert.equal(store.getNavSlice().rightStage.tabs.length, 1)
-      await actClick(overview())
-      assert.ok(!store.getNavSlice().rightOpen)
-      await rerender(<ConversationPane conversationId={2}/>)
-      await rerender(<ConversationPane conversationId={1}/>)
-      assert.ok(!store.getNavSlice().rightOpen)
-      await actClick(overview())
-      assert.equal(store.getNavSlice().rightStage.tabs.length, 1)
-      await act(async () => store.actions.closeRightStage())
-      await rerender(<ConversationPane conversationId={2}/>)
-      await rerender(<ConversationPane conversationId={1}/>)
-      assert.ok(!store.getNavSlice().rightOpen)
-    })
-  } finally { viewport.restore() }
+  onTestFinished(mockMatchMedia(q => q.includes('min-width'), { innerWidth: 1320 }).restore)
+  const { store } = setup()
+  await withStoreRoot(store, <ConversationPane conversationId={1}/>, async ({ host, rerender }) => {
+    const overview = () => mustQuery<HTMLButtonElement>(host, '.project-title-trigger')
+    assert.equal(overview().getAttribute('aria-expanded'), 'false')
+    assert.equal(store.getNavSlice().rightStage.tabs.length, 0)
+    assert.equal(store.getNavSlice().focusedPanel, 'primary')
+    await actClick(overview())
+    assert.equal(overview().getAttribute('aria-expanded'), 'true')
+    assert.equal(store.getNavSlice().rightStage.tabs.length, 1)
+    await actClick(overview())
+    assert.ok(!store.getNavSlice().rightOpen)
+    await rerender(<ConversationPane conversationId={2}/>)
+    await rerender(<ConversationPane conversationId={1}/>)
+    assert.ok(!store.getNavSlice().rightOpen)
+    await actClick(overview())
+    assert.equal(store.getNavSlice().rightStage.tabs.length, 1)
+    await act(async () => store.actions.closeRightStage())
+    await rerender(<ConversationPane conversationId={2}/>)
+    await rerender(<ConversationPane conversationId={1}/>)
+    assert.ok(!store.getNavSlice().rightOpen)
+  })
 })
 
 function mobileOverview(followUps = false, activity?: (input: unknown) => unknown) {
@@ -178,82 +176,78 @@ function mobileOverview(followUps = false, activity?: (input: unknown) => unknow
 }
 
 test('project header counts waiting trees once and opens a single mobile sheet without starting a split', async () => {
-  const viewport = mockMatchMedia(q => q.includes('max-width'), { innerWidth: 375 })
-  try {
-    const { store, targets } = mobileOverview()
-    store.updateLive(s => ({ ...s, conversations: [
-      ...conversations, makeConversation(5, { parentConversationId: 2, pendingAskCount: 1 }),
-      makeConversation(6, { parentConversationId: 2, status: 'blocked' }), makeConversation(7, { parentConversationId: 4, status: 'error' }),
-    ] }))
-    await withStoreRoot(store, <ConversationPane conversationId={1}/>, async ({ host }) => {
-      const overview = mustQuery<HTMLButtonElement>(host, '.project-title-trigger')
-      assert.match(overview.getAttribute('aria-label')!, /1 need attention/)
-      assert.equal(overview.querySelector('.project-attention-count')?.textContent, '1')
-      assert.equal(overview.getAttribute('aria-haspopup'), 'dialog')
-      assert.ok(!store.getNavSlice().rightOpen)
-      await actClick(overview)
-      const sheet = mustQuery<HTMLElement>(document.body, '.helmx-mobile-sheet')
-      assert.match(sheet.textContent!, /Alpha/)
-      assert.match(sheet.textContent!, /Recent artifacts/)
-      assert.ok(buttonByText(sheet, 'Project home'))
-      assert.ok(buttonByText(sheet, 'Needs attention 1'))
-      assert.equal(document.querySelectorAll('[role="dialog"]').length, 1)
-      assert.ok(!store.getNavSlice().rightOpen)
-      await act(async () => store.updateLive(s => ({ ...s, pluginDocs: { [`${pluginId}/directory`]: { ...directory, byConversation: {} } } })))
-      assert.ok(!document.querySelector('.helmx-mobile-sheet') && !host.querySelector('.project-title-trigger'))
-      assert.deepEqual(targets, [])
-    })
-  } finally { viewport.restore() }
+  onTestFinished(mockMatchMedia(q => q.includes('max-width'), { innerWidth: 375 }).restore)
+  const { store, targets } = mobileOverview()
+  store.updateLive(s => ({ ...s, conversations: [
+    ...conversations, makeConversation(5, { parentConversationId: 2, pendingAskCount: 1 }),
+    makeConversation(6, { parentConversationId: 2, status: 'blocked' }), makeConversation(7, { parentConversationId: 4, status: 'error' }),
+  ] }))
+  await withStoreRoot(store, <ConversationPane conversationId={1}/>, async ({ host }) => {
+    const overview = mustQuery<HTMLButtonElement>(host, '.project-title-trigger')
+    assert.match(overview.getAttribute('aria-label')!, /1 need attention/)
+    assert.equal(overview.querySelector('.project-attention-count')?.textContent, '1')
+    assert.equal(overview.getAttribute('aria-haspopup'), 'dialog')
+    assert.ok(!store.getNavSlice().rightOpen)
+    await actClick(overview)
+    const sheet = mustQuery<HTMLElement>(document.body, '.helmx-mobile-sheet')
+    assert.match(sheet.textContent!, /Alpha/)
+    assert.match(sheet.textContent!, /Recent artifacts/)
+    assert.ok(buttonByText(sheet, 'Project home'))
+    assert.ok(buttonByText(sheet, 'Needs attention 1'))
+    assert.equal(document.querySelectorAll('[role="dialog"]').length, 1)
+    assert.ok(!store.getNavSlice().rightOpen)
+    await act(async () => store.updateLive(s => ({ ...s, pluginDocs: { [`${pluginId}/directory`]: { ...directory, byConversation: {} } } })))
+    assert.ok(!document.querySelector('.helmx-mobile-sheet') && !host.querySelector('.project-title-trigger'))
+    assert.deepEqual(targets, [])
+  })
 })
 
 test('the project sheet shows three live issues and routes to the requesting descendant without loading details', async () => {
-  const viewport = mockMatchMedia(q => q.includes('max-width'), { innerWidth: 375 })
-  try {
-    const { store, targets, reads } = mobileOverview()
-    const question = makeAsk({ conversationId: 5, kind: 'question', title: 'Clarifying Questions',
-      inputSchema: { type: 'object', properties: { q1: { type: 'string', title: 'Include private notes?' } } } })
-    const approval = makeAsk({ conversationId: 3, id: 'db', title: 'Allow database changes?' })
-    store.updateLive(s => ({ ...s, conversations: [
-      conversations[0]!, makeConversation(2, { title: 'Export', updatedAt: 90 }),
-      makeConversation(3, { title: 'Migration', updatedAt: 80, pendingAskCount: 1 }),
-      makeConversation(4, { title: 'Outside', updatedAt: 999, status: 'error' }),
-      makeConversation(5, { parentConversationId: 2, pendingAskCount: 1, updatedAt: 40 }),
-      makeConversation(6, { parentConversationId: 2, status: 'blocked', updatedAt: 50 }),
-      makeConversation(7, { title: 'Tests', updatedAt: 70, ownedBy: 'helmx' }),
-      makeConversation(8, { parentConversationId: 7, status: 'error', lastError: 'Device unavailable' }),
-      makeConversation(9, { title: 'Older', updatedAt: 60, status: 'error' }),
-      makeConversation(10, { title: 'Archived', updatedAt: 999, status: 'blocked', tags: ['helmx:archived'] }),
-    ], pendingAsks: [question, approval], pluginDocs: { [`${pluginId}/directory`]: {
-      ...directory, byConversation: { ...directory.byConversation, 7: 'alpha', 9: 'alpha', 10: 'alpha' },
-    } } }))
-    await withStoreRoot(store, <ConversationPane conversationId={1}/>, async ({ host }) => {
-      const overview = mustQuery<HTMLButtonElement>(host, '.project-title-trigger')
-      const sheet = () => mustQuery<HTMLElement>(document.body, '.helmx-mobile-sheet')
-      const list = () => mustQuery<HTMLElement>(sheet(), '[aria-label="Needs your attention"]')
-      const rows = () => [...list().querySelectorAll<HTMLElement>('[data-conversation-id]')].map(el => el.dataset.conversationId)
-      assert.deepEqual(reads, [])
-      await actClick(overview)
-      assert.ok(buttonByText(sheet(), 'Needs attention 4'))
-      assert.deepEqual(rows(), ['2', '3', '7'])
-      assert.match(list().textContent!, /Include private notes\?.*Answer.*Allow database changes\?.*Review approval.*Device unavailable/)
-      assert.deepEqual(reads.sort(), ['artifacts', 'current'])
-      const old = buttonByText(list(), 'Answer')
-      await act(async () => store.updateLive(s => ({ ...s, pendingAsks: [{ ...question, id: 'replacement' }, approval] })))
-      assert.ok(!old.isConnected)
-      await actClick(buttonByText(list(), 'Answer'))
-      assert.ok(!document.querySelector('.helmx-mobile-sheet'))
-      assert.deepEqual(targets.at(-1), ['conversation:5', undefined])
-      await actClick(overview)
-      await act(async () => store.updateLive(s => ({ ...s, pendingAsks: [approval], conversations: s.conversations.filter(c => c.parentConversationId !== 2) })))
-      assert.deepEqual(rows(), ['3', '7', '9'])
-      assert.doesNotMatch(list().textContent!, /Include private notes/)
-      await actClick(buttonByText(list(), /Device unavailable/))
-      assert.deepEqual(targets.at(-1), ['conversation:8', undefined])
-      await actClick(overview)
-      await actClick(buttonByText(list(), 'Review approval'))
-      assert.deepEqual(targets.at(-1), ['conversation:3', undefined])
-    })
-  } finally { viewport.restore() }
+  onTestFinished(mockMatchMedia(q => q.includes('max-width'), { innerWidth: 375 }).restore)
+  const { store, targets, reads } = mobileOverview()
+  const question = makeAsk({ conversationId: 5, kind: 'question', title: 'Clarifying Questions',
+    inputSchema: { type: 'object', properties: { q1: { type: 'string', title: 'Include private notes?' } } } })
+  const approval = makeAsk({ conversationId: 3, id: 'db', title: 'Allow database changes?' })
+  store.updateLive(s => ({ ...s, conversations: [
+    conversations[0]!, makeConversation(2, { title: 'Export', updatedAt: 90 }),
+    makeConversation(3, { title: 'Migration', updatedAt: 80, pendingAskCount: 1 }),
+    makeConversation(4, { title: 'Outside', updatedAt: 999, status: 'error' }),
+    makeConversation(5, { parentConversationId: 2, pendingAskCount: 1, updatedAt: 40 }),
+    makeConversation(6, { parentConversationId: 2, status: 'blocked', updatedAt: 50 }),
+    makeConversation(7, { title: 'Tests', updatedAt: 70, ownedBy: 'helmx' }),
+    makeConversation(8, { parentConversationId: 7, status: 'error', lastError: 'Device unavailable' }),
+    makeConversation(9, { title: 'Older', updatedAt: 60, status: 'error' }),
+    makeConversation(10, { title: 'Archived', updatedAt: 999, status: 'blocked', tags: ['helmx:archived'] }),
+  ], pendingAsks: [question, approval], pluginDocs: { [`${pluginId}/directory`]: {
+    ...directory, byConversation: { ...directory.byConversation, 7: 'alpha', 9: 'alpha', 10: 'alpha' },
+  } } }))
+  await withStoreRoot(store, <ConversationPane conversationId={1}/>, async ({ host }) => {
+    const overview = mustQuery<HTMLButtonElement>(host, '.project-title-trigger')
+    const sheet = () => mustQuery<HTMLElement>(document.body, '.helmx-mobile-sheet')
+    const list = () => mustQuery<HTMLElement>(sheet(), '[aria-label="Needs your attention"]')
+    const rows = () => [...list().querySelectorAll<HTMLElement>('[data-conversation-id]')].map(el => el.dataset.conversationId)
+    assert.deepEqual(reads, [])
+    await actClick(overview)
+    assert.ok(buttonByText(sheet(), 'Needs attention 4'))
+    assert.deepEqual(rows(), ['2', '3', '7'])
+    assert.match(list().textContent!, /Include private notes\?.*Answer.*Allow database changes\?.*Review approval.*Device unavailable/)
+    assert.deepEqual(reads.sort(), ['artifacts', 'current'])
+    const old = buttonByText(list(), 'Answer')
+    await act(async () => store.updateLive(s => ({ ...s, pendingAsks: [{ ...question, id: 'replacement' }, approval] })))
+    assert.ok(!old.isConnected)
+    await actClick(buttonByText(list(), 'Answer'))
+    assert.ok(!document.querySelector('.helmx-mobile-sheet'))
+    assert.deepEqual(targets.at(-1), ['conversation:5', undefined])
+    await actClick(overview)
+    await act(async () => store.updateLive(s => ({ ...s, pendingAsks: [approval], conversations: s.conversations.filter(c => c.parentConversationId !== 2) })))
+    assert.deepEqual(rows(), ['3', '7', '9'])
+    assert.doesNotMatch(list().textContent!, /Include private notes/)
+    await actClick(buttonByText(list(), /Device unavailable/))
+    assert.deepEqual(targets.at(-1), ['conversation:8', undefined])
+    await actClick(overview)
+    await actClick(buttonByText(list(), 'Review approval'))
+    assert.deepEqual(targets.at(-1), ['conversation:3', undefined])
+  })
 })
 
 test('more menu binds tracking and membership changes to its own conversation and confirms a move after menu dismissal', async () => {
@@ -340,38 +334,36 @@ test('disabling Projects leaves the independent follow-up menu active', async ()
 })
 
 test('loading, unassigned and disabled states keep the original title and clean up open project surfaces on mobile', async () => {
-  const viewport = mockMatchMedia(query => /max-width|coarse/.test(query), { innerWidth: 360 })
-  try {
-    const { store, calls, targets } = setup(true)
-    await withStoreRoot(store, <ConversationPane conversationId={4}/>, async ({ host }) => {
-      const prefix = () => host.querySelector<HTMLButtonElement>('.project-title-trigger')
-      assert.ok(!prefix())
-      await openMenu(host)
-      assert.ok(menuItem('Loading projects…')?.hasAttribute('data-disabled'))
-      const setDirectory = (data: ProjectDirectory) => act(async () => store.updateLive(s => ({ ...s, pluginDocs: { [`${pluginId}/directory`]: data } })))
-      await setDirectory(directory)
-      assert.ok(!prefix() && !menuItem('Move to another project'))
-      await clickMenuItem(menuItem('Link to project'), more(host))
-      await actClick(buttonByText(mustQuery(document.body, '.helmx-mobile-sheet'), 'Alpha'))
-      await waitForCondition(() => !document.querySelector('.helmx-mobile-sheet'))
-      await flushMacrotask(0)
-      assert.deepEqual(calls, [['attach', { projectId: 'alpha', conversationId: 4 }, 4]])
-      await setDirectory({ ...directory, byConversation: { ...directory.byConversation, 4: 'alpha' } })
-      const trigger = prefix()!
-      trigger.focus()
-      await actClick(trigger)
-      assert.deepEqual(targets, [])
-      await actKey(mustQuery(document.body, '.helmx-mobile-sheet'), 'Escape')
-      await waitForCondition(() => document.activeElement === trigger)
-      await openMenu(host, 'Move to another project')
-      assert.ok(buttonByText(mustQuery(document.body, '.helmx-mobile-sheet'), 'Beta'))
-      await act(async () => store.updateLive(s => ({ ...s, plugins: [], uiContributions: [] })))
-      assert.ok(!prefix() && !document.querySelector('.helmx-mobile-sheet'))
-      assert.equal(host.querySelector('.pane-title-btn')?.textContent, 'Unassigned')
-      await openMenu(host)
-      assert.ok(!menuItem('Remove from project') && !menuItem('Link to project'))
-    })
-  } finally { viewport.restore() }
+  onTestFinished(mockMatchMedia(query => /max-width|coarse/.test(query), { innerWidth: 360 }).restore)
+  const { store, calls, targets } = setup(true)
+  await withStoreRoot(store, <ConversationPane conversationId={4}/>, async ({ host }) => {
+    const prefix = () => host.querySelector<HTMLButtonElement>('.project-title-trigger')
+    assert.ok(!prefix())
+    await openMenu(host)
+    assert.ok(menuItem('Loading projects…')?.hasAttribute('data-disabled'))
+    const setDirectory = (data: ProjectDirectory) => act(async () => store.updateLive(s => ({ ...s, pluginDocs: { [`${pluginId}/directory`]: data } })))
+    await setDirectory(directory)
+    assert.ok(!prefix() && !menuItem('Move to another project'))
+    await clickMenuItem(menuItem('Link to project'), more(host))
+    await actClick(buttonByText(mustQuery(document.body, '.helmx-mobile-sheet'), 'Alpha'))
+    await waitForCondition(() => !document.querySelector('.helmx-mobile-sheet'))
+    await flushMacrotask(0)
+    assert.deepEqual(calls, [['attach', { projectId: 'alpha', conversationId: 4 }, 4]])
+    await setDirectory({ ...directory, byConversation: { ...directory.byConversation, 4: 'alpha' } })
+    const trigger = prefix()!
+    trigger.focus()
+    await actClick(trigger)
+    assert.deepEqual(targets, [])
+    await actKey(mustQuery(document.body, '.helmx-mobile-sheet'), 'Escape')
+    await waitForCondition(() => document.activeElement === trigger)
+    await openMenu(host, 'Move to another project')
+    assert.ok(buttonByText(mustQuery(document.body, '.helmx-mobile-sheet'), 'Beta'))
+    await act(async () => store.updateLive(s => ({ ...s, plugins: [], uiContributions: [] })))
+    assert.ok(!prefix() && !document.querySelector('.helmx-mobile-sheet'))
+    assert.equal(host.querySelector('.pane-title-btn')?.textContent, 'Unassigned')
+    await openMenu(host)
+    assert.ok(!menuItem('Remove from project') && !menuItem('Link to project'))
+  })
 })
 
 const scope = { pluginId, id: 'alpha' }
@@ -444,30 +436,28 @@ test('scoped standby offers another project, working directories, profile defaul
 })
 
 test('mobile project sheet returns focus on Escape and preserves the destination editor focus after switching', async () => {
-  const viewport = mockMatchMedia(query => /max-width|coarse/.test(query), { innerWidth: 375 })
-  try {
-    const { h, changes, picker } = standby()
-    await h.withMount(<>{picker(scope)}<textarea aria-label="New draft"/></>, async ({ container }) => {
-      const trigger = buttonByText(container, 'Alpha')
-      const editor = mustQuery<HTMLTextAreaElement>(container, 'textarea')
-      await act(async () => trigger.focus())
-      await actClick(trigger)
-      const sheet = mustQuery<HTMLElement>(document.body, '.helmx-mobile-sheet')
-      assert.ok(document.activeElement === sheet)
-      const search = mustQuery<HTMLInputElement>(sheet, '[role="combobox"]')
-      await actType(search, 'bet')
-      await actKey(search, 'Escape')
-      assert.equal(search.value, '')
-      await actKey(sheet, 'Escape')
-      await waitForCondition(() => document.activeElement === trigger)
-      await actClick(trigger)
-      await actClick(buttonByText(mustQuery(document.body, '.helmx-mobile-sheet'), 'Beta'))
-      assert.deepEqual(changes, [[{ pluginId, id: 'beta' }, { nodeId: undefined, cwd: undefined }]])
-      editor.focus()
-      await flushMacrotask()
-      assert.ok(document.activeElement === editor)
-    })
-  } finally { viewport.restore() }
+  onTestFinished(mockMatchMedia(query => /max-width|coarse/.test(query), { innerWidth: 375 }).restore)
+  const { h, changes, picker } = standby()
+  await h.withMount(<>{picker(scope)}<textarea aria-label="New draft"/></>, async ({ container }) => {
+    const trigger = buttonByText(container, 'Alpha')
+    const editor = mustQuery<HTMLTextAreaElement>(container, 'textarea')
+    await act(async () => trigger.focus())
+    await actClick(trigger)
+    const sheet = mustQuery<HTMLElement>(document.body, '.helmx-mobile-sheet')
+    assert.ok(document.activeElement === sheet)
+    const search = mustQuery<HTMLInputElement>(sheet, '[role="combobox"]')
+    await actType(search, 'bet')
+    await actKey(search, 'Escape')
+    assert.equal(search.value, '')
+    await actKey(sheet, 'Escape')
+    await waitForCondition(() => document.activeElement === trigger)
+    await actClick(trigger)
+    await actClick(buttonByText(mustQuery(document.body, '.helmx-mobile-sheet'), 'Beta'))
+    assert.deepEqual(changes, [[{ pluginId, id: 'beta' }, { nodeId: undefined, cwd: undefined }]])
+    editor.focus()
+    await flushMacrotask()
+    assert.ok(document.activeElement === editor)
+  })
 })
 
 test('loading, archived and missing project scopes can return to an independent draft without fetching stale directories', async () => {
@@ -528,55 +518,53 @@ test('archiving a project while the picker is open discards late workspace resul
 })
 
 test('mobile project shortcuts count the same roots as the scoped overview and navigate with their filters', async () => {
-  const viewport = mockMatchMedia(query => /max-width|coarse/.test(query), { innerWidth: 375 })
-  try {
-    const { store, targets } = mobileOverview(true, input => {
-      assert.deepEqual(input, { projectId: 'alpha', rootId: 3 })
-      return { items: [{ conversation: conversations[2], bucket: 'attention', targetConversationId: 3,
-        report: { kind: 'blocked', summary: 'The invoice rules need clarification' } }], total: 1, unavailable: [] }
-    })
-    const scope = { pluginId, id: alpha.id }
-    store.updateLive(s => ({ ...s, conversations: [
-      ...conversations, makeConversation(5, { parentConversationId: 2, status: 'working' }),
-      makeConversation(6, { parentConversationId: 2, status: 'working' }), makeConversation(7, { parentConversationId: 4, status: 'blocked' }),
-      makeConversation(8, { status: 'working', tags: ['helmx:archived'] }), makeConversation(9, { status: 'working', ownedBy: 'helmx' }),
-    ], uiContributions: [...s.uiContributions, {
-      pluginId: collaboration, surface: 'plugin.slot', spec: { id: 'follow-up-badge', target: OVERVIEW_CARD_META_SLOT, trackingDoc: 'tracking-index', client: { module: 'tracking.tsx', export: 'TrackingBadge' } },
-    }], pluginDocs: {
-      [`${pluginId}/directory`]: { ...directory, byConversation: { ...directory.byConversation, 8: 'alpha', 9: 'alpha' } },
-      [`${collaboration}/revision`]: { revision: 1 },
-      [`${collaboration}/tracking-index`]: { byConversation: { 1: 'open', 2: 'open', 3: 'open' }, attentionScopes: { 1: [null], 2: [scope], 3: [scope] } },
-    } }))
-    await withStoreRoot(store, <ConversationPane conversationId={1}/>, async ({ host }) => {
-      const overview = mustQuery<HTMLButtonElement>(host, '.project-title-trigger')
-      const sheet = () => mustQuery<HTMLElement>(document.body, '.helmx-mobile-sheet')
-      assert.equal(overview.querySelector('.project-attention-count')?.textContent, '1')
-      await actClick(overview)
-      assert.match(sheet().textContent!, /The invoice rules need clarification/)
-      assert.doesNotMatch(sheet().textContent!, /Answer|Review approval/)
-      const oldReview = buttonByText(sheet(), 'Review')
-      await act(async () => store.updateLive(s => ({ ...s,
-        conversations: [...s.conversations, makeConversation(13, { parentConversationId: 3, pendingAskCount: 1 })],
-        pendingAsks: [makeAsk({ conversationId: 13, kind: 'approval', title: 'Confirm invoice' })],
-      })))
-      assert.ok(!oldReview.isConnected && buttonByText(sheet(), 'Review approval'))
-      assert.doesNotMatch(sheet().textContent!, /The invoice rules/)
-      await act(async () => store.updateLive(s => ({ ...s, conversations: s.conversations.filter(c => c.id !== 13), pendingAsks: [] })))
-      assert.match(sheet().textContent!, /The invoice rules need clarification/)
-      await actClick(buttonByText(sheet(), 'Review'))
-      assert.deepEqual(targets.pop(), ['conversation:3', undefined])
-      await actClick(overview)
-      assert.ok(buttonByText(sheet(), 'Running 2'))
-      await actClick(buttonByText(sheet(), 'Needs attention 1'))
-      assert.ok(!document.querySelector('.helmx-mobile-sheet'))
-      await actClick(overview)
-      await act(async () => store.updateLive(s => ({ ...s, plugins: s.plugins.filter(p => p.id !== collaboration) })))
-      assert.ok(buttonByText(sheet(), 'Needs attention 0'))
-      assert.doesNotMatch(sheet().textContent!, /The invoice rules need clarification/)
-      await actClick(buttonByText(sheet(), 'Running 2'))
-      assert.ok(!document.querySelector('.helmx-mobile-sheet'))
-      const url = 'overview?scope=groups%3Abuiltin%3Aprojects%2Fdirectory%2Falpha&fixed=1&bucket='
-      assert.deepEqual(targets, [[url + 'needs_attention&source=all', undefined], [url + 'running&source=all', undefined]])
-    })
-  } finally { viewport.restore() }
+  onTestFinished(mockMatchMedia(query => /max-width|coarse/.test(query), { innerWidth: 375 }).restore)
+  const { store, targets } = mobileOverview(true, input => {
+    assert.deepEqual(input, { projectId: 'alpha', rootId: 3 })
+    return { items: [{ conversation: conversations[2], bucket: 'attention', targetConversationId: 3,
+      report: { kind: 'blocked', summary: 'The invoice rules need clarification' } }], total: 1, unavailable: [] }
+  })
+  const scope = { pluginId, id: alpha.id }
+  store.updateLive(s => ({ ...s, conversations: [
+    ...conversations, makeConversation(5, { parentConversationId: 2, status: 'working' }),
+    makeConversation(6, { parentConversationId: 2, status: 'working' }), makeConversation(7, { parentConversationId: 4, status: 'blocked' }),
+    makeConversation(8, { status: 'working', tags: ['helmx:archived'] }), makeConversation(9, { status: 'working', ownedBy: 'helmx' }),
+  ], uiContributions: [...s.uiContributions, {
+    pluginId: collaboration, surface: 'plugin.slot', spec: { id: 'follow-up-badge', target: OVERVIEW_CARD_META_SLOT, trackingDoc: 'tracking-index', client: { module: 'tracking.tsx', export: 'TrackingBadge' } },
+  }], pluginDocs: {
+    [`${pluginId}/directory`]: { ...directory, byConversation: { ...directory.byConversation, 8: 'alpha', 9: 'alpha' } },
+    [`${collaboration}/revision`]: { revision: 1 },
+    [`${collaboration}/tracking-index`]: { byConversation: { 1: 'open', 2: 'open', 3: 'open' }, attentionScopes: { 1: [null], 2: [scope], 3: [scope] } },
+  } }))
+  await withStoreRoot(store, <ConversationPane conversationId={1}/>, async ({ host }) => {
+    const overview = mustQuery<HTMLButtonElement>(host, '.project-title-trigger')
+    const sheet = () => mustQuery<HTMLElement>(document.body, '.helmx-mobile-sheet')
+    assert.equal(overview.querySelector('.project-attention-count')?.textContent, '1')
+    await actClick(overview)
+    assert.match(sheet().textContent!, /The invoice rules need clarification/)
+    assert.doesNotMatch(sheet().textContent!, /Answer|Review approval/)
+    const oldReview = buttonByText(sheet(), 'Review')
+    await act(async () => store.updateLive(s => ({ ...s,
+      conversations: [...s.conversations, makeConversation(13, { parentConversationId: 3, pendingAskCount: 1 })],
+      pendingAsks: [makeAsk({ conversationId: 13, kind: 'approval', title: 'Confirm invoice' })],
+    })))
+    assert.ok(!oldReview.isConnected && buttonByText(sheet(), 'Review approval'))
+    assert.doesNotMatch(sheet().textContent!, /The invoice rules/)
+    await act(async () => store.updateLive(s => ({ ...s, conversations: s.conversations.filter(c => c.id !== 13), pendingAsks: [] })))
+    assert.match(sheet().textContent!, /The invoice rules need clarification/)
+    await actClick(buttonByText(sheet(), 'Review'))
+    assert.deepEqual(targets.pop(), ['conversation:3', undefined])
+    await actClick(overview)
+    assert.ok(buttonByText(sheet(), 'Running 2'))
+    await actClick(buttonByText(sheet(), 'Needs attention 1'))
+    assert.ok(!document.querySelector('.helmx-mobile-sheet'))
+    await actClick(overview)
+    await act(async () => store.updateLive(s => ({ ...s, plugins: s.plugins.filter(p => p.id !== collaboration) })))
+    assert.ok(buttonByText(sheet(), 'Needs attention 0'))
+    assert.doesNotMatch(sheet().textContent!, /The invoice rules need clarification/)
+    await actClick(buttonByText(sheet(), 'Running 2'))
+    assert.ok(!document.querySelector('.helmx-mobile-sheet'))
+    const url = 'overview?scope=groups%3Abuiltin%3Aprojects%2Fdirectory%2Falpha&fixed=1&bucket='
+    assert.deepEqual(targets, [[url + 'needs_attention&source=all', undefined], [url + 'running&source=all', undefined]])
+  })
 })

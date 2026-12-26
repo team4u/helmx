@@ -7,7 +7,7 @@ import { errorMessageOf, getConversationOrUndefined, isConversationNotFoundError
 import {
   DEFAULT_TRIGGER_KEEP_LAST, DEFAULT_TRIGGER_PROFILE_ID, TRIGGER_DEDICATED_TAG, TRIGGER_ISOLATED_TAG, TRIGGER_TAG,
   assertTriggerProfileId, triggerSourceTag,
-  type ConversationLookup, type ProfileLookup, type TriggerKind, type TriggerSessionMode,
+  type ConversationLookup, type ProfileLookup, type TriggerKind, type TriggerTargetState,
 } from './contracts.js'
 
 export type TriggerDeliveryTarget =
@@ -21,9 +21,8 @@ export type TriggerDeliveryTarget =
 export interface TriggerDispatchResult { conversationId: number }
 export type DispatchTriggerHelper = (event: ExternalTriggerEnvelope, target: TriggerDeliveryTarget) => Promise<TriggerDispatchResult>
 
-export interface TriggerDeliverySource {
-  triggerKind: TriggerKind; id: string; description?: string; timezone?: string; targetConversationId?: number
-  mode?: TriggerSessionMode; profileId?: string; keepLast?: number; dedicatedConversationId?: number
+export interface TriggerDeliverySource extends TriggerTargetState {
+  triggerKind: TriggerKind; id: string; description?: string; timezone?: string
   onDedicatedConversationId: (conversationId: number) => Promise<void>
 }
 
@@ -157,6 +156,17 @@ const isDedicatedMatch = (c: ConversationSummary, sourceTag: string, profileId: 
   c.parentConversationId === undefined && (c.ownedBy ?? 'human') === 'helmx' && c.profileId === profileId &&
   c.tags.includes(sourceTag) && c.tags.includes(TRIGGER_DEDICATED_TAG) && !c.tags.includes(TRIGGER_ISOLATED_TAG)
 
+/** Coalesce same-key work only for the lifetime of the original promise. */
+export function runOnce<T>(tasks: Map<string, Promise<T>>, key: string, start: () => Promise<T>): Promise<T> {
+  const pending = tasks.get(key)
+  if (pending) return pending
+  const task = start().finally(() => {
+    if (tasks.get(key) === task) tasks.delete(key)
+  })
+  tasks.set(key, task)
+  return task
+}
+
 async function resolveDedicatedConversation(
   host: ConversationLookup,
   target: Extract<TriggerDeliveryTarget, { kind: 'dedicated' }>,
@@ -178,23 +188,14 @@ async function resolveDedicatedConversation(
     return discovered.id
   }
 
-  const inflight = inflightMap.get(sourceTag)
-  if (inflight) return inflight
-
-  const creation = (async () => {
+  return runOnce(inflightMap, sourceTag, async () => {
     const created = await host.createConversation({
       title: formatTriggerConversationTitle({ triggerKind: target.triggerKind, triggerId: target.triggerId, label: target.label }),
       profileId, tags: [TRIGGER_TAG, sourceTag, TRIGGER_DEDICATED_TAG], ownedBy: 'helmx',
     })
     await target.onDedicatedConversationId?.(created.id)
     return created.id
-  })()
-  inflightMap.set(sourceTag, creation)
-  try {
-    return await creation
-  } finally {
-    if (inflightMap.get(sourceTag) === creation) inflightMap.delete(sourceTag)
-  }
+  })
 }
 
 export function createDeliveryDispatch(options: {

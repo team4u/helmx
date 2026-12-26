@@ -40,14 +40,6 @@ export interface AllocateInput {
   /** 当前会话 attach 路径记录的原始执行目录（见 `ManagedWorktreeRecord.attachOrigin`）。 */
   attachOrigin?: { nodeId: string; cwd: string }
   signal?: AbortSignal
-  beforeCreate?: (pending: {
-    nodeId: string
-    repoRoot: string
-    path: string
-    branch: string
-    baseCommit: string
-    dirtySource: boolean
-  }) => Promise<void>
 }
 
 export type WorktreeCoordinates = Omit<AcquireWorktreeResult, 'baseCommit'>

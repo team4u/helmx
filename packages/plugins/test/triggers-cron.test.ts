@@ -100,6 +100,11 @@ function makeHarness(
 }
 
 type Harness = ReturnType<typeof makeHarness>
+const deliveries = (h: Harness) => h.dispatched.map(d => d.envelope.id)
+async function advance(h: Harness, ms: number) {
+  await h.clock.advance(ms)
+  await h.runtime.settle()
+}
 const cron = <T = unknown>(h: Harness, action: string, input: Record<string, unknown> = {}) =>
   h.host.invokeAction('builtin:triggers', action, input) as Promise<T>
 const createJob = (h: Harness, id: string, extra: Record<string, unknown> = {}) =>
@@ -204,41 +209,38 @@ test('CRUD/trigger、到点投递、catchUp 重启语义与 dispatch 失败恢�
   const flush0 = h.flushCalls
   await h.clock.advance(4 * MIN)
   assert.deepEqual([h.dispatched.length, h.flushCalls], [0, flush0])
-  await h.clock.advance(MIN)
-  await h.runtime.settle()
+  await advance(h, MIN)
   assert.deepEqual({ len: h.dispatched.length, id: h.dispatched[0]!.envelope.id, last: (await soleJob(h)).lastRunAt, next: (await soleJob(h)).nextRunAt }, { len: 1, id: `cron:f1:${T0_5}`, last: T0_5, next: T10 })
 
   failOnce = true
-  await h.clock.advance(5 * MIN)
-  await h.runtime.settle()
+  await advance(h, 5 * MIN)
   assert.equal(attempts, 2)
   assert.equal(h.dispatched.length, 1)
   assert.ok(String((await soleJob(h)).lastError).includes('downstream broken') && h.events.some((e) => e.type === 'notification'))
 
   failOnce = false
-  await h.clock.advance(5 * MIN)
-  await h.runtime.settle()
+  await advance(h, 5 * MIN)
   assert.equal(h.dispatched.length, 2)
   assert.equal((await soleJob(h)).lastError, undefined)
 
   // catchUp=true / catchUp=false（多时段 & 单时段错过）
   const hC1 = makeHarness(t, T0 + 12 * MIN, { version: 1, jobs: [seedJob({ id: 'c1', catchUp: true, nextRunAt: T0_5 })] })
   await hC1.registration
-  await hC1.clock.advance(0); await hC1.runtime.settle()
-  assert.deepEqual(hC1.dispatched.map((d) => d.envelope.id), [`cron:c1:${T10}`])
-  await hC1.clock.advance(3 * MIN); await hC1.runtime.settle()
-  assert.deepEqual(hC1.dispatched.map((d) => d.envelope.id), [`cron:c1:${T10}`, `cron:c1:${T15}`])
+  await advance(hC1, 0)
+  assert.deepEqual(deliveries(hC1), [`cron:c1:${T10}`])
+  await advance(hC1, 3 * MIN)
+  assert.deepEqual(deliveries(hC1), [`cron:c1:${T10}`, `cron:c1:${T15}`])
 
   const hC2 = makeHarness(t, T0 + 12 * MIN, { version: 1, jobs: [seedJob({ id: 's1', catchUp: false, nextRunAt: T0_5 })] })
   await hC2.registration
   await hC2.runtime.tickNow(); await hC2.runtime.settle()
   assert.deepEqual({ len: hC2.dispatched.length, next: (await soleJob(hC2)).nextRunAt, last: (await soleJob(hC2)).lastRunAt }, { len: 0, next: T15, last: undefined })
-  await hC2.clock.advance(3 * MIN); await hC2.runtime.settle()
-  assert.deepEqual(hC2.dispatched.map((d) => d.envelope.id), [`cron:s1:${T15}`])
+  await advance(hC2, 3 * MIN)
+  assert.deepEqual(deliveries(hC2), [`cron:s1:${T15}`])
 
   const hC3 = makeHarness(t, T0 + 6 * MIN, { version: 1, jobs: [seedJob({ catchUp: false, nextRunAt: T0_5 })] })
   await hC3.registration
-  await hC3.clock.advance(0); await hC3.runtime.settle()
+  await advance(hC3, 0)
   assert.deepEqual({ len: hC3.dispatched.length, next: (await soleJob(hC3)).nextRunAt }, { len: 0, next: T10 })
 })
 
@@ -248,7 +250,7 @@ test('落盘失败、doc/表达式中途损坏、慢任务防重入与退避恢�
   await h1.registration
   await createJob(h1, 'p1', { text: 'x' })
   h1.flushImpl = async () => { throw new HelmxError('store_flush_failed', 'drain failed', 500) }
-  await h1.clock.advance(5 * MIN); await h1.runtime.settle()
+  await advance(h1, 5 * MIN)
   assert.ok(h1.dispatched.length === 0 && h1.events.some((e) => e.type === 'notification'))
 
   const h2 = makeHarness(t, T0)
@@ -259,10 +261,10 @@ test('落盘失败、doc/表达式中途损坏、慢任务防重入与退避恢�
   const seeded = h2.docs.store.get('builtin:triggers:crons') as CronDoc
   seeded.jobs[0] = { ...seeded.jobs[0]!, nextRunAt: T0 - 5 * MIN }
   h2.docs.store.set('builtin:triggers:crons', seeded)
-  await h2.clock.advance(5 * MIN); await h2.runtime.settle()
+  await advance(h2, 5 * MIN)
   assert.deepEqual({ len: h2.dispatched.length, timers: h2.clock.activeTimers(), next: (await soleJob(h2)).nextRunAt }, { len: 0, timers: 1, next: T0 - 5 * MIN })
-  await h2.clock.advance(5 * MIN); await h2.runtime.settle()
-  assert.deepEqual(h2.dispatched.map((d) => d.envelope.id), [`cron:s2:${T10}`])
+  await advance(h2, 5 * MIN)
+  assert.deepEqual(deliveries(h2), [`cron:s2:${T10}`])
 
   const h3 = makeHarness(t, T0)
   await h3.registration
@@ -274,34 +276,33 @@ test('落盘失败、doc/表达式中途损坏、慢任务防重入与退避恢�
   const stderr: string[] = []
   const origErr = console.error
   console.error = (...args: unknown[]) => { stderr.push(args.map(String).join(' ')) }
-  try { await h3.clock.advance(5 * MIN); await h3.runtime.settle() } finally { console.error = origErr }
+  try { await advance(h3, 5 * MIN) } finally { console.error = origErr }
   assert.deepEqual({ attempts, lastErr: (await soleJob(h3)).lastError, next: (await soleJob(h3)).nextRunAt }, { attempts: 1, lastErr: undefined, next: T10 })
   assert.ok(stderr.some((l) => l.includes('lastError flush also failed')))
-  await h3.clock.advance(5 * MIN); await h3.runtime.settle()
+  await advance(h3, 5 * MIN)
   assert.equal(attempts, 2)
 
   // 2. doc 中途损坏 & 表达式写坏 60s 退避
-  const hCorrupt = makeHarness(t, T0)
-  await hCorrupt.registration
-  await createJob(hCorrupt, 'c2')
-  const snap1 = structuredClone(hCorrupt.docs.store.get('builtin:triggers:crons'))
-  hCorrupt.docs.store.set('builtin:triggers:crons', { version: 1, jobs: [{ ...seedJob({ id: 'c2' }), enabled: 'corrupt' as unknown as boolean }] })
-  await hCorrupt.clock.advance(5 * MIN); await hCorrupt.runtime.settle()
-  assert.deepEqual({ len: hCorrupt.dispatched.length, timers: hCorrupt.clock.activeTimers() }, { len: 0, timers: 0 })
-  hCorrupt.docs.store.set('builtin:triggers:crons', snap1)
-  await hCorrupt.runtime.tickNow(); await hCorrupt.runtime.settle()
-  assert.deepEqual(hCorrupt.dispatched.map((d) => d.envelope.id), [`cron:c2:${T0_5}`])
-
-  const hBadExpr = makeHarness(t, T0)
-  await hBadExpr.registration
-  await createJob(hBadExpr, 'c3')
-  const snap2 = structuredClone(hBadExpr.docs.store.get('builtin:triggers:crons'))
-  hBadExpr.docs.store.set('builtin:triggers:crons', { version: 1, jobs: [{ ...seedJob({ id: 'c3' }), schedule: '61 * * * *', nextRunAt: T0_5 }] })
-  await hBadExpr.clock.advance(5 * MIN); await hBadExpr.runtime.settle()
-  assert.equal(hBadExpr.clock.activeTimers(), 1)
-  hBadExpr.docs.store.set('builtin:triggers:crons', snap2)
-  await hBadExpr.clock.advance(60_000); await hBadExpr.runtime.settle()
-  assert.deepEqual(hBadExpr.dispatched.map((d) => d.envelope.id), [`cron:c3:${T0_5}`])
+  for (const [id, patch, timers] of [
+    ['c2', { enabled: 'corrupt' }, 0],
+    ['c3', { schedule: '61 * * * *', nextRunAt: T0_5 }, 1],
+  ] as const) {
+    const h = makeHarness(t, T0)
+    await h.registration
+    await createJob(h, id)
+    const key = 'builtin:triggers:crons'
+    const original = structuredClone(h.docs.store.get(key))
+    h.docs.store.set(key, { version: 1, jobs: [{ ...seedJob({ id }), ...patch }] })
+    await advance(h, 5 * MIN)
+    assert.deepEqual([h.dispatched.length, h.clock.activeTimers()], [0, timers], id)
+    h.docs.store.set(key, original)
+    if (timers) await advance(h, 60_000)
+    else {
+      await h.runtime.tickNow()
+      await h.runtime.settle()
+    }
+    assert.deepEqual(deliveries(h), [`cron:${id}:${T0_5}`])
+  }
 
   // 3. 慢任务防重入 + claim/overlap flush 60s 退避 + findActiveRun 抛错退避
   const hSlow = makeHarness(t, T0)
@@ -309,12 +310,12 @@ test('落盘失败、doc/表达式中途损坏、慢任务防重入与退避恢�
   await createJob(hSlow, 'slow', { text: 'inspect' })
   let activeRun: ConversationSummary | undefined = { id: 88, status: 'working' } as ConversationSummary
   hSlow.findActiveRunImpl = () => activeRun
-  await hSlow.clock.advance(5 * MIN); await hSlow.runtime.settle()
+  await advance(hSlow, 5 * MIN)
   const sk = await soleJob(hSlow)
   assert.ok(hSlow.dispatched.length === 0 && !hSlow.events.some((e) => e.type === 'notification') && sk.nextRunAt === T10 && sk.lastSkippedAt === T0_5 && /#88.*working/.test(String(sk.lastSkipReason)))
   activeRun = undefined
-  await hSlow.clock.advance(5 * MIN); await hSlow.runtime.settle()
-  assert.deepEqual(hSlow.dispatched.map((d) => d.envelope.id), [`cron:slow:${T10}`])
+  await advance(hSlow, 5 * MIN)
+  assert.deepEqual(deliveries(hSlow), [`cron:slow:${T10}`])
   assert.deepEqual([(await soleJob(hSlow)).lastSkippedAt, (await soleJob(hSlow)).lastSkipReason], [undefined, undefined])
 
   const hBack = makeHarness(t, T0)
@@ -323,16 +324,16 @@ test('落盘失败、doc/表达式中途损坏、慢任务防重入与退避恢�
   await createJob(hBack, 'job-b', { text: 'b', catchUp: true })
   let tickF = 0
   hBack.flushImpl = async () => { if (++tickF === 1) throw new HelmxError('store_flush_failed', 'job-a fail', 500) }
-  await hBack.clock.advance(5 * MIN); await hBack.runtime.settle()
-  assert.deepEqual(hBack.dispatched.map((d) => d.envelope.id), [`cron:job-b:${T0_5}`])
-  await hBack.clock.advance(30_000); await hBack.runtime.settle()
+  await advance(hBack, 5 * MIN)
+  assert.deepEqual(deliveries(hBack), [`cron:job-b:${T0_5}`])
+  await advance(hBack, 30_000)
   assert.equal(hBack.dispatched.length, 1)
-  await hBack.clock.advance(30_000); await hBack.runtime.settle()
-  assert.deepEqual(hBack.dispatched.map((d) => d.envelope.id), [`cron:job-b:${T0_5}`, `cron:job-a:${T0_5}`])
+  await advance(hBack, 30_000)
+  assert.deepEqual(deliveries(hBack), [`cron:job-b:${T0_5}`, `cron:job-a:${T0_5}`])
   hBack.findActiveRunImpl = (id) => (id === 'job-a' ? ({ id: 99, status: 'working' } as ConversationSummary) : undefined)
   let ovF = 0
   hBack.flushImpl = async () => { if (++ovF === 1) throw new HelmxError('store_flush_failed', 'ov fail', 500) }
-  await hBack.clock.advance(4 * MIN); await hBack.runtime.settle()
+  await advance(hBack, 4 * MIN)
   assert.equal(ovF, 2)
 
   const hErr = makeHarness(t, T0)
@@ -340,13 +341,13 @@ test('落盘失败、doc/表达式中途损坏、慢任务防重入与退避恢�
   await createJob(hErr, 'active-err', { text: 'ping', catchUp: true })
   let calls = 0, throwActive = true
   hErr.findActiveRunImpl = () => { calls += 1; if (throwActive) throw new Error('sqlite busy'); return undefined }
-  await hErr.clock.advance(5 * MIN); await hErr.runtime.settle()
+  await advance(hErr, 5 * MIN)
   assert.equal(calls, 1)
-  await hErr.clock.advance(30_000); await hErr.runtime.settle()
+  await advance(hErr, 30_000)
   assert.equal(calls, 1)
   throwActive = false
-  await hErr.clock.advance(30_000); await hErr.runtime.settle()
-  assert.deepEqual(hErr.dispatched.map((d) => d.envelope.id), [`cron:active-err:${T0_5}`])
+  await advance(hErr, 30_000)
+  assert.deepEqual(deliveries(hErr), [`cron:active-err:${T0_5}`])
 })
 
 test('并发/生命周期：single-flight、delete 防复活、rev 代次隔离、liveTasks 409、启停、坏文档启动回滚与大间隔', async (t) => {
@@ -402,7 +403,7 @@ test('并发/生命周期：single-flight、delete 防复活、rev 代次隔离�
   await createJob(hLong, 'monthly', { schedule: '0 0 1 * *', text: 'monthly' })
   const next = (await soleJob(hLong)).nextRunAt as number
   assert.ok(next - T0 > 2_147_483_647)
-  await hLong.clock.advance(next - T0); await hLong.runtime.settle()
+  await advance(hLong, next - T0)
   assert.ok(hLong.dispatched.length === 1 && hLong.dispatched[0]!.envelope.createdAt === next)
 })
 
@@ -429,15 +430,15 @@ test('cron_update / cron_delete：字段更新、启停重排、写锁串行、�
 
   assert.equal((await cron<{ job: CronJob }>(h2, 'cron_update', { id: 'sched', enabled: false })).job.enabled, false)
   assert.equal(h2.clock.activeTimers(), 0)
-  await h2.clock.advance(12 * MIN); await h2.runtime.settle()
+  await advance(h2, 12 * MIN)
   assert.equal(h2.dispatched.length, 0)
   const re = await cron<{ job: CronJob }>(h2, 'cron_update', { id: 'sched', enabled: true })
   assert.equal(re.job.nextRunAt, T15)
-  await h2.clock.advance(3 * MIN); await h2.runtime.settle()
-  assert.deepEqual(h2.dispatched.map((d) => d.envelope.id), [`cron:sched:${T15}`])
+  await advance(h2, 3 * MIN)
+  assert.deepEqual(deliveries(h2), [`cron:sched:${T15}`])
   await h2.clock.advance(MIN)
   await cron(h2, 'cron_update', { id: 'sched', schedule: '0 * * * *', text: 'hourly' })
-  await h2.clock.advance(44 * MIN); await h2.runtime.settle()
+  await advance(h2, 44 * MIN)
   assert.equal(h2.dispatched.at(-1)!.envelope.text, 'hourly')
 
   // 3. 并发 rev 隔离 & claim flush 写锁排队
@@ -515,7 +516,7 @@ test('cron_update / cron_delete：字段更新、启停重排、写锁串行、�
   await hRed.registration
   hRed.dispatchImpl = async () => { throw new Error('gateway rejected Bearer sk-cron-secret') }
   await createJob(hRed, 'sec-err')
-  await hRed.clock.advance(5 * MIN); await hRed.runtime.settle()
+  await advance(hRed, 5 * MIN)
   const ej = await soleJob(hRed)
   assert.ok(String(ej.lastError).includes('[REDACTED]') && !String(ej.lastError).includes('sk-cron-secret'))
   const notifBody = (hRed.events.find((e) => e.type === 'notification')?.payload as { body?: string })?.body ?? ''

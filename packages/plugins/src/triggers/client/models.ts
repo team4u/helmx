@@ -91,13 +91,10 @@ export const parseCronJobs = (doc: { jobs?: unknown } | undefined): CronJobRow[]
 export const parseWebhooks = (doc: { webhooks?: unknown } | undefined): WebhookRow[] => (Array.isArray(doc?.webhooks) ? (doc.webhooks as WebhookRow[]) : [])
 
 const DEFAULT_TRIGGER_PROFILE_ID = 'assistant'
-const selectByProfile = <T extends { mode?: TriggerSessionMode; profileId?: string }>(items: ReadonlyArray<T>, profileId: string): T[] => {
+export const selectByProfile = <T extends { mode?: TriggerSessionMode; profileId?: string }>(items: ReadonlyArray<T>, profileId: string): T[] => {
   const target = profileId.trim()
   return target === '' ? [] : items.filter((item) => item.mode !== undefined && (item.profileId ?? DEFAULT_TRIGGER_PROFILE_ID) === target)
 }
-
-export const selectProfileCronJobs = (jobs: ReadonlyArray<CronJobRow>, profileId: string): CronJobRow[] => selectByProfile(jobs, profileId)
-export const selectProfileWebhooks = (hooks: ReadonlyArray<WebhookRow>, profileId: string): WebhookRow[] => selectByProfile(hooks, profileId)
 
 export const triggerManagerScreenTarget = (selection?: TriggerDetailSelection): string =>
   selection === undefined
