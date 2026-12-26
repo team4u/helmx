@@ -392,9 +392,14 @@ test('a rename or project move requires a fresh choice, and a pending handoff lo
       await actClick(getByRole(dialog(), 'combobox', { name: 'New owner' }))
       await actClick(getByRole(document.body, 'option', { name }))
     }
-    await h.updateConversation(makeConversation(3, { title: 'Renamed' }))
+    const confirmBeforeRender = (update: () => void) => {
+      const confirm = buttonByText(dialog(), 'Confirm handoff')
+      act(() => { update(); confirm.click() })
+      assert.deepEqual(h.writes(), [])
+    }
+    confirmBeforeRender(() => h.setConversationSummary(makeConversation(3, { title: 'Renamed' })))
     await pickAgain(/Renamed.*Independent/)
-    await act(async () => publish({ 3: scope.id }))
+    confirmBeforeRender(() => publish({ 3: scope.id }))
     await pickAgain(/Renamed.*Design/)
     assert.deepEqual(h.writes(), [])
     const pending = deferred<void>()

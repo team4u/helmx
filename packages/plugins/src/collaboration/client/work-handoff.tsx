@@ -1,6 +1,6 @@
-import type { DraftScope } from '@helmx/protocol/browser'
+import type { ConversationSummary, DraftScope } from '@helmx/protocol/browser'
 import { useState } from 'react'
-import { isConversationArchived, PluginQueryState, useConversations, usePluginDocState } from '@helmx/plugin-client'
+import { isConversationArchived, PluginQueryState, useConversations, usePluginClientHost, usePluginContext, usePluginDocState } from '@helmx/plugin-client'
 import { Button, Callout, Card, EmptyState, Field, KvGrid, ScreenSection, Select, Stack, ToolDetailText } from '@helmx/ui'
 import type { ScopeDirectory } from '../discussion.ts'
 import { requestStatus, type Directory, type Request } from './topic-model.ts'
@@ -21,30 +21,50 @@ export function WorkHandoff(props: Props) {
 function ScopedPicker({ binding, ...props }: Props & { binding: ScopeDirectory }) {
   const directory = usePluginDocState<Directory>(binding.doc, binding.pluginId)
   if (directory.status !== 'ready' || !directory.data) return <PluginQueryState query={directory} />
-  return <Picker {...props} directory={directory.data} pluginId={binding.pluginId} />
+  return <Picker {...props} directory={directory.data} binding={binding} />
 }
 
-function Picker({ task, work, directory, pluginId, ownerIssue, pending, error, clearError, submit, close }: Props & { directory?: Directory; pluginId?: string }) {
+function Picker({ task, work, directory, binding, ownerIssue, pending, error, clearError, submit, close }: Props & { directory?: Directory; binding?: ScopeDirectory }) {
   const t = useText()
   const [selection, select] = useState<string>()
-  const groups = new Map(directory?.groups.map(group => [group.id, group]))
+  const host = usePluginClientHost()
+  const { pluginId } = usePluginContext()
   const conversations = useConversations()
   const describe = (id: number) => {
     const conversation = conversations.find(c => c.id === id && c.parentConversationId === undefined)
     return [`#${id}`, conversation?.title].filter(Boolean).join(' · ')
   }
-  const options = conversations.flatMap(c => {
-    if (c.id === task.ownerConversationId || c.parentConversationId !== undefined || c.ownedBy !== 'human' || isConversationArchived(c)) return []
-    const project = directory?.byConversation[c.id]
-    const group = project && groups.get(project)
-    if ((project || c.hasGroupMembership) && (!group || group.archived)) return []
-    const label = [`#${c.id}`, c.title, c.profileId, group ? group.label : t('Independent', '独立会话')].filter(Boolean).join(' · ')
-    const scope = project && pluginId ? { pluginId, id: project } : null
-    return [{ id: c.id, scope, value: JSON.stringify([c.id, scope, label]), label }]
-  })
+  const ownerOption = (doc?: Directory) => {
+    const groups = new Map(doc?.groups.map(group => [group.id, group]))
+    return (c: ConversationSummary) => {
+      if (c.id === task.ownerConversationId || c.parentConversationId !== undefined || c.ownedBy !== 'human' || isConversationArchived(c)) return []
+      const project = doc?.byConversation[c.id]
+      const group = project && groups.get(project)
+      if ((project || c.hasGroupMembership) && (!group || group.archived)) return []
+      const label = [`#${c.id}`, c.title, c.profileId, group ? group.label : t('Independent', '独立会话')].filter(Boolean).join(' · ')
+      const scope = project && binding ? { pluginId: binding.pluginId, id: project } : null
+      return [{ id: c.id, scope, value: JSON.stringify([c.id, scope, label]), label }]
+    }
+  }
+  const options = conversations.flatMap(ownerOption(directory))
   // A renamed, moved or archived destination must be selected again, even if its ID survives.
   const target = options.find(o => o.value === selection)
   if (selection && !target) select('')
+  const confirm = () => {
+    if (!target || pending) return
+    // An SSE update can precede the click in the same render batch.
+    const key = `${pluginId}/scope-directory`
+    const latest = host.getPluginDocValue(key) as ScopeDirectory | null | undefined
+    const docKey = binding && `${binding.pluginId}/${binding.doc}`
+    const current = docKey ? host.getPluginDocValue(docKey) as Directory | undefined : undefined
+    const conversation = host.getConversationSummary(target.id)
+    if (host.getLoadError(`doc:${key}`) || latest === undefined || latest?.pluginId !== binding?.pluginId || latest?.doc !== binding?.doc ||
+      (docKey && (!current || host.getLoadError(`doc:${docKey}`))) || !conversation || ownerOption(current)(conversation)[0]?.value !== selection) {
+      select('')
+      return
+    }
+    submit(target.id, target.scope)
+  }
   const title = t('New owner', '新负责会话')
   return <Stack className="w-full" gap="sm">
     {options.length ? <Field label={title}>
@@ -68,7 +88,7 @@ function Picker({ task, work, directory, pluginId, ownerIssue, pending, error, c
     {error && <Callout tone="err">{error}</Callout>}
     <Stack direction="horizontal" justify="end" wrap gap="sm">
       <Button size="sm" variant="ghost" disabled={pending} onClick={close}>{t('Cancel', '取消')}</Button>
-      <Button size="sm" variant="primary" disabled={!target} pending={pending} onClick={() => target && submit(target.id, target.scope)}>
+      <Button size="sm" variant="primary" disabled={!target} pending={pending} onClick={confirm}>
         {t('Confirm handoff', '确认交接')}
       </Button>
     </Stack>
