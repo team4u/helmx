@@ -155,7 +155,7 @@ test('执行过程耗时归属、跨阶段去重、toolView 拆分、非法/负�
   const tvTurn = buildTimelineItems([
     processEntry({ id: 1, timestamp: t0, durationMs: 1500, content: [{ type: 'thinking', thinking: '派发' }, { type: 'toolCall', id: 'c1', name: 'special', arguments: {} }] }),
     resultEntry(2, 'c1', { toolName: 'special', durationMs: 300 }),
-  ], { toolViews: [{ pluginId: 'builtin:test', spec: { id: 'special-view', toolNames: ['special'] } }] })[0] as AssistantTurn
+  ], { toolViews: [{ pluginId: 'builtin:test', spec: { id: 'special-view', toolNames: ['special'], placement: 'answer', client: { module: 'index.tsx', export: 'Card' } } }] })[0] as AssistantTurn
   const { steps: tvSteps, visibleBlocks } = presentAssistantTurn(tvTurn)
   assert.ok(tvSteps.length === 1 && tvSteps[0]?.kind === 'thinking' && tvSteps[0].thinking.responseDurationMs === 1500)
   assert.ok(visibleBlocks.length === 1 && visibleBlocks[0]?.kind === 'tool' && visibleBlocks[0].tool.durationMs === 300)

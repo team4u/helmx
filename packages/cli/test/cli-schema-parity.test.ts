@@ -111,7 +111,7 @@ const SCHEMA_CLI_MAPPINGS: Readonly<Record<string, SchemaCliMapping>> = {
   profileUpdate: { command: ['profiles', 'update'], aliases: { nodeId: 'node', thinkingLevel: 'thinking' }, positionals: { id: '<id>' }, exempt: PROFILE_EXEMPT },
   skillSave: { command: ['skills', 'save'] },
   templateSave: { command: ['templates', 'save'], aliases: { thinkingLevel: 'thinking' } },
-  uiPreferencesPut: { command: ['preferences', 'ui'], aliases: { sidebarViews: 'input', assistantConversationId: 'assistant' } },
+  uiPreferencesPut: { command: ['preferences', 'ui'], aliases: { sidebarViews: 'input', assistantConversationId: 'assistant', expected: 'input' } },
   providersPut: { command: ['providers', 'set'], aliases: { providers: 'input' } },
   credentialPut: { command: ['credentials', 'set'] },
   pluginConfigPut: { command: ['plugins', 'config'], aliases: { values: 'input' } },

@@ -57,17 +57,15 @@ function stubApi() {
   const actions: Array<{ pluginId: string; actionId: string }> = []
   conversationsApi.reset = async id => { resets.push(id); return conv(id) }
   conversationsApi.compact = (async (id: number, ins?: string) => { compacts.push(ins ?? ''); return { conversationId: id, summaryEntryId: 'e1', removedEntryIds: [] } }) as unknown as typeof conversationsApi.compact
-  pluginsApi.invokeAction = (async (pluginId: string, actionId: string) => { actions.push({ pluginId, actionId }); return { ok: true } }) as typeof pluginsApi.invokeAction
-  return { submitInput, submits: submitInput.mock.calls, actions, resets, compacts }
+  const invoke = vi.spyOn(pluginsApi, 'invokeAction').mockImplementation(async (pluginId, actionId) => { actions.push({ pluginId, actionId }); return { ok: true } })
+  return { submitInput, invoke, submits: submitInput.mock.calls, actions, resets, compacts }
 }
 
 beforeEach(() => {
   const original = { ...conversationsApi }
-  const { invokeAction } = pluginsApi
   return () => {
     vi.restoreAllMocks()
     Object.assign(conversationsApi, original)
-    pluginsApi.invokeAction = invokeAction
     unmountHooks()
     resetRecoverableDrafts()
     resetHappyDom()
@@ -586,7 +584,7 @@ test.each(['upload', 'submit', 'management', 'local', 'plugin'] as const)('prefi
   })
   api.submitInput.mockImplementationOnce(async () => { await gate.promise; return accepted })
   conversationsApi.reset = async () => { await gate.promise; return conv(1) }
-  vi.spyOn(pluginsApi, 'invokeAction').mockImplementation(async () => { await gate.promise; return {} })
+  api.invoke.mockImplementation(async () => { await gate.promise; return {} })
   const text = step === 'management' ? '/clear' : step === 'local' || step === 'plugin' ? '/ping' : 'original'
   act(() => h.api().setDraftState(text))
   await act(async () => port.openTarget('conversation:1', { draft: { text: 'project discussion' } }))

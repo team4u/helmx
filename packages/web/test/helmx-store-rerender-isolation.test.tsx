@@ -8,7 +8,7 @@ import { PluginClientContext, useConversation, usePluginContext } from '@helmx/p
 import type { ConversationLive, ConversationSummary, HelmxSnapshot } from '@helmx/protocol/browser'
 import { mountDomRoot, waitForCondition, withMountedRoot } from './helpers/dom-harness.js'
 import { jsonOk, stubFetchJson, withFetchJson, type RecordedFetchCall } from './helpers/fetch-stub.js'
-import { makeConversation, makePlugin, makeSnapshot as makeBaseSnapshot } from './helpers/fixtures.js'
+import { makeConversation, makePlugin, makeSkill, makeSnapshot as makeBaseSnapshot } from './helpers/fixtures.js'
 import { controlledEventStream, type ControlledEventStream } from './helpers/sse-stream.js'
 import { HelmxStoreProvider } from '../src/lib/HelmxStoreProvider.js'
 import { HelmxExternalStore } from '../src/lib/helmx-store.js'
@@ -88,7 +88,7 @@ describe('helmx-store-rerender-isolation', () => {
       { match: '/api/providers', respond: [{ id: 'anthropic', name: 'Anthropic', custom: false, models: [] }] },
       { match: '/api/credentials', respond: [{ id: 'anthropic', configured: true, source: 'env' }] },
       { match: '/api/models', respond: { models: [{ provider: 'anthropic', modelId: 'claude-sonnet-4-5', available: true }], thinkingLevels: { 'anthropic/claude-sonnet-4-5': ['off', 'medium'] }, defaultModel: 'anthropic/claude-sonnet-4-5', defaultThinkingLevel: 'off' } },
-      { match: '/api/skills', respond: [{ id: 'skill-a', name: 'Skill A', description: 'Skill A desc', source: 'builtin' }] },
+      { match: '/api/skills', respond: [makeSkill({ id: 'skill-a', name: 'Skill A', description: 'Skill A desc' })] },
       { match: '/api/nodes', respond: () => makeSnapshot().nodes },
       { match: /^\/api\/conversations\/[12]\/artifacts/, respond: [] },
       { match: '/api/conversations/1', respond: () => ({ ...makeConv(1, 'Streaming Conv', 'working'), entries: [], lastEntryId: null, hasMore: false }) },

@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { describe, test } from 'vitest'
+import { CORE_OPERATIONS } from '../src/index.js'
 import {
   buildCoreHttpRequestTarget,
   CORE_HTTP_ROUTES,
@@ -53,7 +54,7 @@ describe('createCoreRpcClient (@helmx/protocol/browser)', () => {
     )
   })
 
-  test('fires onUnauthorized on 401 and supports invokeAction, requestRaw, and all 84 routes', async () => {
+  test('fires onUnauthorized on 401 and supports invokeAction, requestRaw, and all registered core routes', async () => {
     const unauthorized: Array<{ path: string; snapshot: unknown }> = []
     const authMock = makeMockFetch(() => Response.json({
       error: { code: 'unauthorized', message: 'token expired', details: { reason: 'expired' } },
@@ -85,7 +86,7 @@ describe('createCoreRpcClient (@helmx/protocol/browser)', () => {
 
     const rawRes = await rpc.requestRaw('GET', '/api/raw')
     assert.deepEqual(new Uint8Array(await rawRes.arrayBuffer()), new Uint8Array([1, 2, 3]))
-    assert.equal(Object.keys(CORE_HTTP_ROUTES).length, 84)
+    assert.deepEqual(Object.keys(CORE_HTTP_ROUTES).sort(), CORE_OPERATIONS.map(op => op.key).sort())
   })
 
   test('buildCoreHttpRequestTarget: shares path/query/body construction, controlBodyFields, and custom error mapper', () => {
