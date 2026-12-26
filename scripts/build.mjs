@@ -18,7 +18,6 @@
 import { createHash } from 'node:crypto';
 import { createRequire } from 'node:module';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { generateUiHig } from './generate-ui-hig.mjs';
 import { hashDirectoryInto, hashFileInto, isRealDirectory, isRegularFile } from './lib/fs-hash.mjs';
 import { pruneDist } from './lib/prune-dist.mjs';
@@ -32,7 +31,7 @@ import {
 import { runManagedCommandDetailed } from './lib/spawn-checked.mjs';
 import { pruneStalePluginDistDirs } from '../packages/plugins/scripts/clean-dist.mjs';
 
-const defaultRepoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const defaultRepoRoot = path.resolve(import.meta.dirname, '..');
 const require = createRequire(import.meta.url);
 const defaultTscBin = require.resolve('typescript/bin/tsc');
 
@@ -360,13 +359,7 @@ export function runBuild(options = {}) {
   return runBuildPlan(planBuildStages(options), options);
 }
 
-function isMainModule() {
-  const entry = process.argv[1];
-  if (!entry) return false;
-  return path.resolve(entry) === path.resolve(fileURLToPath(import.meta.url));
-}
-
-if (isMainModule()) {
+if (import.meta.main) {
   let parsed;
   try {
     parsed = parseBuildArgs(process.argv.slice(2), process.env);

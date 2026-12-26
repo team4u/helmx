@@ -14,7 +14,6 @@ import { createHash } from 'node:crypto';
 import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { dirname, join, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import {
   collectFilesSorted,
   hashDirectoryInto,
@@ -35,7 +34,7 @@ const SCHEMA_VERSION = 2;
 const IGNORED_DIR_NAMES = new Set(['node_modules', '.git', 'dist']);
 const TREE_OPTIONS = { ignoredDirNames: IGNORED_DIR_NAMES };
 
-const defaultPkgRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+const defaultPkgRoot = resolve(import.meta.dirname, '..');
 const defaultRepoRoot = resolve(defaultPkgRoot, '../..');
 
 /**
@@ -46,7 +45,7 @@ export function computeWebBuildFingerprint(options = {}) {
   const pkgRoot = resolve(options.pkgRoot ?? defaultPkgRoot);
   const repoRoot = resolve(options.repoRoot ?? resolve(pkgRoot, '../..'));
   const env = options.env ?? process.env;
-  const scriptPath = options.scriptPath ?? fileURLToPath(import.meta.url);
+  const scriptPath = options.scriptPath ?? import.meta.filename;
 
   const hash = createHash('sha256');
   hash.update(`web-build-schema:${SCHEMA_VERSION}\0`);
@@ -417,13 +416,7 @@ export async function runWebBuild(options = {}) {
   };
 }
 
-function isMainModule() {
-  const entry = process.argv[1];
-  if (!entry) return false;
-  return resolve(entry) === resolve(fileURLToPath(import.meta.url));
-}
-
-if (isMainModule()) {
+if (import.meta.main) {
   try {
     await runWebBuild({ argv: process.argv.slice(2) });
   } catch (err) {

@@ -19,6 +19,34 @@ import { PACKAGE_TIERS, TEST_SUFFIXES } from './test-tiers.mjs';
 
 export { PACKAGE_TIERS, TEST_SUFFIXES };
 
+/**
+ * Explicitly audited cross-package test edges not declared in `package.json` `dependencies` /
+ * `devDependencies` (e.g. integration tests importing `../../cli/src/index.js` or `../../hub/src/app.js`).
+ * @type {Readonly<Record<string, readonly string[]>>}
+ */
+export const EXTRA_PACKAGE_TEST_DEPS = Object.freeze({
+  kernel: Object.freeze(['hub-http']),
+  hub: Object.freeze(['cli']),
+  plugins: Object.freeze(['hub', 'cli']),
+  cli: Object.freeze(['kernel', 'plugin-build', 'plugin-client', 'ui']),
+  payload: Object.freeze([
+    'protocol',
+    'env-io',
+    'envfabric',
+    'platform',
+    'node',
+    'plugin-build',
+    'kernel',
+    'hub-http',
+    'plugins',
+    'hub',
+    'cli',
+    'web',
+    'ui',
+    'plugin-client',
+  ]),
+});
+
 /** Root-level "affects everything" trigger files (exact paths relative to the repo root). */
 export const FULL_TIER_TRIGGERS = new Set([
   'package.json',
@@ -43,8 +71,11 @@ export const FULL_TIER_TRIGGERS = new Set([
  * @typedef {{ name: string, dir: string, workspaceDeps: string[], prodDeps?: string[], devDeps?: string[] }} WorkspacePackage
  */
 
-/** Read every package under packages/ and its @helmx/* workspace dependency edges (separating prod vs dev). */
-export function loadWorkspacePackages(repoRoot) {
+/** Both change selection and cache invalidation must see the same integration-test dependencies.
+ * @param {string} repoRoot
+ * @param {Readonly<Record<string, readonly string[]>>} [extraDeps]
+ */
+export function loadWorkspacePackages(repoRoot, extraDeps = EXTRA_PACKAGE_TEST_DEPS) {
   const packagesDir = path.join(repoRoot, 'packages');
   let entries;
   try {
@@ -63,7 +94,9 @@ export function loadWorkspacePackages(repoRoot) {
     }
     const prodDeps = Object.keys(pkg.dependencies ?? {}).filter((d) => d.startsWith('@helmx/'));
     const prodSet = new Set(prodDeps);
-    const devDeps = Object.keys(pkg.devDependencies ?? {}).filter((d) => d.startsWith('@helmx/') && !prodSet.has(d));
+    const testDeps = (extraDeps[e.name] ?? []).map((dir) => `@helmx/${dir}`);
+    const devDeps = [...new Set([...Object.keys(pkg.devDependencies ?? {}), ...testDeps])]
+      .filter((d) => d.startsWith('@helmx/') && !prodSet.has(d));
     const workspaceDeps = [...prodDeps, ...devDeps];
     pkgs.push({ name: pkg.name ?? e.name, dir: e.name, workspaceDeps, prodDeps, devDeps });
   }

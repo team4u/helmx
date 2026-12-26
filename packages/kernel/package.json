@@ -32,7 +32,6 @@
     "typebox": "^1.0.0"
   },
   "devDependencies": {
-    "@helmx/hub-http": "workspace:*",
     "@helmx/node": "workspace:*",
     "@helmx/platform": "workspace:*",
     "@helmx/plugin-build": "workspace:*",

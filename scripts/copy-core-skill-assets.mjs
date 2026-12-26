@@ -1,7 +1,6 @@
 #!/usr/bin/env node
 import { cpSync, existsSync, rmSync } from 'node:fs';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 
 export function copyCoreSkillAssets(repoRoot) {
   const source = path.join(repoRoot, 'packages/kernel/src/runtime/core-skills/assets');
@@ -11,7 +10,6 @@ export function copyCoreSkillAssets(repoRoot) {
   cpSync(source, target, { recursive: true });
 }
 
-const scriptPath = fileURLToPath(import.meta.url);
-if (process.argv[1] && path.resolve(process.argv[1]) === scriptPath) {
-  copyCoreSkillAssets(path.resolve(path.dirname(scriptPath), '..'));
+if (import.meta.main) {
+  copyCoreSkillAssets(path.resolve(import.meta.dirname, '..'));
 }

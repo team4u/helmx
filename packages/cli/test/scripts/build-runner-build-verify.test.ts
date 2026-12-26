@@ -9,8 +9,8 @@ import { test, vi } from 'vitest'
 import { BuildArgError, buildUsageText, computeBackendTscFingerprint, parseBuildArgs, planBuildStages, prepareBuildDist, runBuildPlan } from '../../../../scripts/build.mjs'
 import { EARLY_TYPECHECK_TARGETS, POST_TSC_TYPECHECK_TARGETS, parseTypecheckArgs, runParallelTypecheck, TYPECHECK_TARGETS, TypecheckArgError, type TypecheckTargetResult } from '../../../../scripts/typecheck.mjs'
 import { VerifyArgError, parseVerifyArgs, planVerifyStages, verifyUsageText } from '../../../../scripts/verify.mjs'
-import { EXTRA_PACKAGE_TEST_DEPS, forwardTestDependencyClosure, planTestCasRun, recordTestCasPass, REPO_GUARDS_UNIT_ID, REPO_WIDE_GUARD_FILES } from '../../../../scripts/lib/test-cas.mjs'
-import { classifyChange, FULL_TIER_TRIGGERS } from '../../../../scripts/lib/workspace-meta.mjs'
+import { forwardTestDependencyClosure, planTestCasRun, recordTestCasPass, REPO_GUARDS_UNIT_ID, REPO_WIDE_GUARD_FILES } from '../../../../scripts/lib/test-cas.mjs'
+import { classifyChange, computeAffectedPackages, FULL_TIER_TRIGGERS, loadWorkspacePackages } from '../../../../scripts/lib/workspace-meta.mjs'
 import { repoRoot, runScriptSync, writeTree } from './helpers.js'
 
 const modulesFile = 'node_modules/.modules.yaml'
@@ -376,7 +376,11 @@ test('scripts/lib/test-cas.mjs: deterministic package CAS hits, transitive inval
   const realPlan = planTestCasRun({ repoRoot, casRoot: null, env: {} })
   assert.ok(realPlan.totalFiles >= 600, `got ${realPlan.totalFiles}`)
   assert.deepEqual(realPlan.units.find((u) => u.id === REPO_GUARDS_UNIT_ID)?.files, [...REPO_WIDE_GUARD_FILES].sort())
-  assert.ok(EXTRA_PACKAGE_TEST_DEPS.hub?.includes('cli') && EXTRA_PACKAGE_TEST_DEPS.plugins?.includes('hub'))
+  const packages = loadWorkspacePackages(repoRoot)
+  for (const [consumer, dependency] of [['kernel', 'hub-http'], ['hub', 'cli'], ['plugins', 'hub']] as const) {
+    assert.ok(forwardTestDependencyClosure(consumer, packages).includes(dependency))
+    assert.ok(computeAffectedPackages([`packages/${dependency}/src/index.ts`], packages).affected.has(consumer))
+  }
 
   const fixtureFiles: Record<string, string> = {
     'package.json': '{"name":"fixture-monorepo","private":true}\n', 'pnpm-lock.yaml': 'lockfileVersion: 9.0\n',
@@ -400,7 +404,7 @@ test('scripts/lib/test-cas.mjs: deterministic package CAS hits, transitive inval
     { name: '@helmx/core', dir: 'core', workspaceDeps: [] },
     { name: '@helmx/app', dir: 'app', workspaceDeps: ['@helmx/core'] },
     { name: '@helmx/leaf', dir: 'leaf', workspaceDeps: ['@helmx/app'] },
-  ], {}), ['app', 'core', 'leaf'])
+  ]), ['app', 'core', 'leaf'])
 
   const plan = (opts: Partial<Parameters<typeof planTestCasRun>[0]> = {}) =>
     planTestCasRun({ repoRoot: dirA, casRoot, env: {}, repoWideGuardFiles: guards, extraDeps: {}, ...opts })

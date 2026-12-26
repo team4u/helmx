@@ -45,33 +45,6 @@ export const REPO_WIDE_GUARD_FILES = Object.freeze([
   'packages/cli/test/scripts/build-runner-build-verify.test.ts',
 ]);
 
-/**
- * Explicitly audited cross-package test edges not declared in `package.json` `dependencies` /
- * `devDependencies` (e.g. integration tests importing `../../cli/src/index.js` or `../../hub/src/app.js`).
- * @type {Readonly<Record<string, readonly string[]>>}
- */
-export const EXTRA_PACKAGE_TEST_DEPS = Object.freeze({
-  hub: Object.freeze(['cli']),
-  plugins: Object.freeze(['hub', 'cli']),
-  cli: Object.freeze(['kernel', 'plugin-build', 'plugin-client', 'ui']),
-  payload: Object.freeze([
-    'protocol',
-    'env-io',
-    'envfabric',
-    'platform',
-    'node',
-    'plugin-build',
-    'kernel',
-    'hub-http',
-    'plugins',
-    'hub',
-    'cli',
-    'web',
-    'ui',
-    'plugin-client',
-  ]),
-});
-
 const IGNORED_TREE_DIRS = new Set(['node_modules', '.git', 'dist', 'dist-cli', 'dist-node', 'dist-client']);
 const SOURCE_SKIP_TOP_LEVEL_DIRS = new Set(['test']);
 
@@ -105,11 +78,10 @@ const PACKAGE_BUILD_SCRIPTS = [
  * (including `dependencies`, `devDependencies`, and audited `EXTRA_PACKAGE_TEST_DEPS`).
  * @param {string} pkgDir
  * @param {import('./workspace-meta.d.mts').WorkspacePackage[]} pkgs
- * @param {Readonly<Record<string, readonly string[]>>} [extraDeps]
  * @returns {string[]}
  */
-export function forwardTestDependencyClosure(pkgDir, pkgs, extraDeps = EXTRA_PACKAGE_TEST_DEPS) {
-  const byDir = new Map(pkgs.map((p) => [p.dir, p]));
+export function forwardTestDependencyClosure(pkgDir, pkgs) {
+  const byDir = new Map(pkgs.map((p) => [p.dir, p.workspaceDeps]));
   const byName = new Map(pkgs.map((p) => [p.name, p.dir]));
   const visited = new Set([pkgDir]);
   const queue = [pkgDir];
@@ -117,23 +89,11 @@ export function forwardTestDependencyClosure(pkgDir, pkgs, extraDeps = EXTRA_PAC
   while (queue.length > 0) {
     const cur = queue.pop();
     if (!cur) continue;
-    const meta = byDir.get(cur);
-    if (meta) {
-      for (const depName of meta.workspaceDeps) {
-        const depDir = byName.get(depName);
-        if (depDir && !visited.has(depDir)) {
-          visited.add(depDir);
-          queue.push(depDir);
-        }
-      }
-    }
-    const extras = extraDeps[cur];
-    if (extras) {
-      for (const depDir of extras) {
-        if (byDir.has(depDir) && !visited.has(depDir)) {
-          visited.add(depDir);
-          queue.push(depDir);
-        }
+    for (const depName of byDir.get(cur) ?? []) {
+      const depDir = byName.get(depName);
+      if (depDir && !visited.has(depDir)) {
+        visited.add(depDir);
+        queue.push(depDir);
       }
     }
   }
@@ -244,7 +204,6 @@ export function planTestCasRun(opts) {
   const force = opts.force === true;
   const useDist = opts.useDist ?? env.VITEST_USE_DIST !== '0';
   const forceIsolate = opts.forceIsolate ?? env.VITEST_FORCE_ISOLATE === '1';
-  const extraDeps = opts.extraDeps ?? EXTRA_PACKAGE_TEST_DEPS;
   const guardFileList = opts.repoWideGuardFiles ?? REPO_WIDE_GUARD_FILES;
   const guardSet = new Set(guardFileList);
 
@@ -252,7 +211,7 @@ export function planTestCasRun(opts) {
   const bypassRead = shouldBypassTestCasRead(env, force);
   const allowWrite = shouldAllowTestCasWrite(env, casRoot);
 
-  const pkgs = loadWorkspacePackages(repoRoot);
+  const pkgs = loadWorkspacePackages(repoRoot, opts.extraDeps);
   const globalHash = computeGlobalTestHash({ repoRoot, pkgs, useDist, forceIsolate });
 
   /** @type {Map<string, string>} */
@@ -286,7 +245,7 @@ export function planTestCasRun(opts) {
     }
     if (pkgTests.length === 0) continue;
 
-    const closure = forwardTestDependencyClosure(pkg.dir, pkgs, extraDeps);
+    const closure = forwardTestDependencyClosure(pkg.dir, pkgs);
     const h = createHash('sha256');
     h.update(`pkg-test-unit:${pkg.dir}\0global:${globalHash}\0`);
     for (const dep of closure) {

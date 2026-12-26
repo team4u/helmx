@@ -6,8 +6,7 @@
  * Supports --force / HELMX_CLEAN_DIST=1 for a full wipe.
  */
 import { existsSync, lstatSync, readdirSync, rmdirSync, rmSync } from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { join, resolve } from 'node:path';
 import { runCleanDistCli } from '../../../scripts/lib/prune-dist.mjs';
 
 function isDir(dirPath) {
@@ -59,8 +58,8 @@ export function pruneStalePluginDistDirs(pkgRoot) {
   return removed;
 }
 
-const pkgRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
-if (resolve(process.argv[1] ?? '') === resolve(fileURLToPath(import.meta.url))) {
+const pkgRoot = resolve(import.meta.dirname, '..');
+if (import.meta.main) {
   pruneStalePluginDistDirs(pkgRoot);
   runCleanDistCli(pkgRoot, process.argv.slice(2), { preserveClients: true });
 }

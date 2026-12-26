@@ -10,7 +10,8 @@ export type { TestTier } from './test-tiers.mjs'
 export { PACKAGE_TIERS, TEST_SUFFIXES } from './test-tiers.mjs'
 
 export declare const FULL_TIER_TRIGGERS: Set<string>
-export declare function loadWorkspacePackages(repoRoot: string): WorkspacePackage[]
+export declare const EXTRA_PACKAGE_TEST_DEPS: Readonly<Record<string, readonly string[]>>
+export declare function loadWorkspacePackages(repoRoot: string, extraDeps?: Readonly<Record<string, readonly string[]>>): WorkspacePackage[]
 export declare function reverseClosure(seedDirs: string[], pkgs: WorkspacePackage[]): Set<string>
 export declare function classifyChange(file: string): {
   pkg: string | null

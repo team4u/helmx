@@ -35,7 +35,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { pathToFileURL } from 'node:url';
 import {
   PREBUILT_CLIENT_DIR_NAME,
   PREBUILT_CLIENT_MANIFEST_FILE,
@@ -63,7 +63,7 @@ import {
 const SCHEMA_VERSION = 3;
 const PACKAGE_DEP_FIELDS = ['dependencies', 'devDependencies', 'peerDependencies', 'optionalDependencies', 'overrides'];
 
-const defaultPkgRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+const defaultPkgRoot = resolve(import.meta.dirname, '..');
 
 function hashDependencyPackageJsonInto(hash, label, absPath) {
   if (!isRegularFile(absPath)) {
@@ -193,7 +193,7 @@ function captureClientRefs(def, pkgRoot) {
 export function computeSharedInputsHash(options = {}) {
   const pkgRoot = resolve(options.pkgRoot ?? defaultPkgRoot);
   const repoRoot = resolve(options.repoRoot ?? resolve(pkgRoot, '../..'));
-  const scriptPath = options.scriptPath ?? fileURLToPath(import.meta.url);
+  const scriptPath = options.scriptPath ?? import.meta.filename;
 
   const hash = createHash('sha256');
   hash.update(`plugin-clients-shared-schema:${SCHEMA_VERSION}\0`);
@@ -709,13 +709,7 @@ export async function copyAndPrebuildPluginClients(options = {}) {
   };
 }
 
-function isMainModule() {
-  const entry = process.argv[1];
-  if (!entry) return false;
-  return resolve(entry) === resolve(fileURLToPath(import.meta.url));
-}
-
-if (isMainModule()) {
+if (import.meta.main) {
   try {
     await copyAndPrebuildPluginClients({ argv: process.argv.slice(2) });
   } catch (err) {

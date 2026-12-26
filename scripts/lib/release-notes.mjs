@@ -14,7 +14,6 @@
 import { spawnSync } from 'node:child_process';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 
 // merge 提交由 `git log --no-merges` 按结构排除：英文默认标题、中文 `merge:` / `merge(x):`、
 // 以及 `fix:` / `feat:` 等普通标题的真 merge 一并覆盖，不依赖标题约定；
@@ -193,7 +192,7 @@ function main() {
 }
 
 // CLI entry only when invoked directly; the functions above stay importable for scripts/release.mjs.
-if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+if (import.meta.main) {
   try {
     main();
   } catch (err) {

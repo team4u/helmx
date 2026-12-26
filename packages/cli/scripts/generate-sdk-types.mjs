@@ -25,13 +25,11 @@ import {
   existsSync,
   mkdirSync,
   readFileSync,
-  realpathSync,
   renameSync,
   rmSync,
   writeFileSync,
 } from 'node:fs';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { deflateRawSync } from 'node:zlib';
 import ts from 'typescript';
 import {
@@ -50,7 +48,7 @@ import {
 const SCHEMA_VERSION = 2;
 const PEERS_REFERENCE = '/// <reference path="../shims/peers.d.ts" />\n';
 
-const defaultCliPkgRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const defaultCliPkgRoot = path.resolve(import.meta.dirname, '..');
 const defaultRepoRoot = path.resolve(defaultCliPkgRoot, '../..');
 
 const normalizeLineEndings = (text) => text.replace(/\r\n/g, '\n');
@@ -977,7 +975,7 @@ function resolveSnapshotLocations(options = {}) {
   return {
     cliPkgRoot,
     repoRoot,
-    scriptPath: options.scriptPath ?? fileURLToPath(import.meta.url),
+    scriptPath: options.scriptPath ?? import.meta.filename,
     outFile: path.join(cliPkgRoot, 'dist/sdk-types-snapshot.js'),
     outMapFile: path.join(cliPkgRoot, 'dist/sdk-types-snapshot.js.map'),
     cacheFile: path.join(repoRoot, 'node_modules/.cache/helmx-build/cli-sdk-types-fingerprint.json'),
@@ -1154,26 +1152,7 @@ export function writeEmbeddedSdkTypesSnapshot(options = {}) {
   };
 }
 
-function canonicalizeForCompare(filePath) {
-  const resolved = path.resolve(filePath);
-  try {
-    return realpathSync.native(resolved);
-  } catch {
-    return resolved;
-  }
-}
-
-function isMainModule() {
-  const entry = process.argv[1];
-  if (!entry) return false;
-  const actual = canonicalizeForCompare(entry);
-  const self = canonicalizeForCompare(fileURLToPath(import.meta.url));
-  return process.platform === 'win32'
-    ? actual.toLowerCase() === self.toLowerCase()
-    : actual === self;
-}
-
-if (isMainModule()) {
+if (import.meta.main) {
   try {
     const res = writeEmbeddedSdkTypesSnapshot({ force: process.argv.includes('--force') });
     console.log(

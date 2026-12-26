@@ -13,7 +13,6 @@
 import { spawnSync } from 'node:child_process';
 import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import {
   commitSubjectsSince,
   extractChangelogSection,
@@ -22,7 +21,7 @@ import {
   resolvePreviousTag,
 } from './lib/release-notes.mjs';
 
-const rootDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const rootDir = path.resolve(import.meta.dirname, '..');
 
 /**
  * 子进程执行纪律：`shell: true` 会让 cmd.exe 按 & | ( ) 空格重新切分参数，
@@ -325,7 +324,7 @@ function updatedPreviewCount() {
     }).length;
 }
 
-if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+if (import.meta.main) {
   try {
     main();
   } catch (err) {

@@ -45,8 +45,8 @@ function sourceFiles(root: string): string[] {
 }
 
 const textCache = new Map<string, string>()
-const astCache = new Map<string, ts.SourceFile>()
-const importsCache = new Map<string, Array<{ specifier: string; typeOnly: boolean }>>()
+interface ModuleEdge { specifier: string; typeOnly: boolean; deferred: boolean }
+const importsCache = new Map<string, ModuleEdge[]>()
 
 function readCachedText(file: string): string {
   let text = textCache.get(file)
@@ -58,12 +58,7 @@ function readCachedText(file: string): string {
 }
 
 function parseNoParentAst(file: string): ts.SourceFile {
-  let ast = astCache.get(file)
-  if (ast === undefined) {
-    ast = ts.createSourceFile(file, readCachedText(file), ts.ScriptTarget.Latest, false)
-    astCache.set(file, ast)
-  }
-  return ast
+  return ts.createSourceFile(file, readCachedText(file), ts.ScriptTarget.Latest, false)
 }
 
 function lineNumberAt(text: string, pos: number): number {
@@ -72,46 +67,49 @@ function lineNumberAt(text: string, pos: number): number {
   return line
 }
 
-function imports(file: string, needTypeOnly = false): Array<{ specifier: string; typeOnly: boolean }> {
-  if (!needTypeOnly) {
-    const cached = importsCache.get(file)
-    if (cached !== undefined) return cached
+function imports(file: string): ModuleEdge[] {
+  const cached = importsCache.get(file)
+  if (cached) return cached
+  const result: ModuleEdge[] = []
+  const add = (node: ts.Node | undefined, typeOnly = false, deferred = false) => {
+    if (node && ts.isStringLiteralLike(node)) result.push({ specifier: node.text, typeOnly, deferred })
   }
-  const text = readCachedText(file)
-  if (!/\b(?:import|export|require)\b/.test(text)) {
-    const empty: Array<{ specifier: string; typeOnly: boolean }> = []
-    importsCache.set(file, empty)
-    return empty
-  }
-  if (!needTypeOnly && !/\bdeclare\s+module\b/.test(text)) {
-    const result = ts.preProcessFile(text, true, true).importedFiles.map((e) => ({ specifier: e.fileName, typeOnly: false }))
-    importsCache.set(file, result)
-    return result
+  const visit = (node: ts.Node): void => {
+    if (ts.isImportDeclaration(node)) {
+      const clause = node.importClause
+      const bindings = clause?.namedBindings
+      const onlyTypes = !clause?.name && bindings && ts.isNamedImports(bindings) && bindings.elements.length > 0 && bindings.elements.every((e) => e.isTypeOnly)
+      add(node.moduleSpecifier, clause?.isTypeOnly || onlyTypes)
+    } else if (ts.isExportDeclaration(node)) {
+      const bindings = node.exportClause
+      const onlyTypes = bindings && ts.isNamedExports(bindings) && bindings.elements.length > 0 && bindings.elements.every((e) => e.isTypeOnly)
+      add(node.moduleSpecifier, node.isTypeOnly || onlyTypes)
+    } else if (ts.isImportEqualsDeclaration(node) && ts.isExternalModuleReference(node.moduleReference)) {
+      add(node.moduleReference.expression, node.isTypeOnly)
+    } else if (ts.isImportTypeNode(node) && ts.isLiteralTypeNode(node.argument)) add(node.argument.literal, true)
+    else if (ts.isCallExpression(node) && (node.expression.kind === ts.SyntaxKind.ImportKeyword || (ts.isIdentifier(node.expression) && node.expression.text === 'require'))) {
+      add(node.arguments[0], false, true)
+    }
+    ts.forEachChild(node, visit)
   }
   const source = parseNoParentAst(file)
-  const result: Array<{ specifier: string; typeOnly: boolean }> = []
-  const add = (node: ts.Node | undefined, typeOnly = false) => {
-    if (node && ts.isStringLiteralLike(node)) result.push({ specifier: node.text, typeOnly })
+  if (/\b(?:import|require)\s*\(/.test(source.text)) visit(source)
+  else for (const st of source.statements) {
+    if (ts.isImportDeclaration(st) || ts.isExportDeclaration(st) || ts.isImportEqualsDeclaration(st)) visit(st)
   }
-  if (!/\b(?:import\s*\(|require\s*\()/.test(text)) {
-    for (const st of source.statements) {
-      if (ts.isImportDeclaration(st)) add(st.moduleSpecifier, Boolean(st.importClause?.isTypeOnly))
-      else if (ts.isExportDeclaration(st)) add(st.moduleSpecifier, Boolean(st.isTypeOnly))
-    }
-  } else {
-    const visit = (node: ts.Node): void => {
-      if (ts.isImportDeclaration(node)) add(node.moduleSpecifier, Boolean(node.importClause?.isTypeOnly))
-      if (ts.isExportDeclaration(node)) add(node.moduleSpecifier, Boolean(node.isTypeOnly))
-      if (ts.isImportTypeNode(node) && ts.isLiteralTypeNode(node.argument)) add(node.argument.literal, true)
-      if (ts.isCallExpression(node) && (node.expression.kind === ts.SyntaxKind.ImportKeyword || (ts.isIdentifier(node.expression) && node.expression.text === 'require'))) {
-        add(node.arguments[0], false)
-      }
-      ts.forEachChild(node, visit)
-    }
-    visit(source)
-  }
-  if (!needTypeOnly) importsCache.set(file, result)
+  importsCache.set(file, result)
   return result
+}
+
+function assertAcyclic(graph: Map<string, string[]>): void {
+  const visited = new Set<string>()
+  const visit = (name: string, stack: string[]): void => {
+    assert.ok(!stack.includes(name), `dependency cycle: ${[...stack, name].join(' -> ')}`)
+    if (visited.has(name)) return
+    for (const dep of graph.get(name) ?? []) if (graph.has(dep)) visit(dep, [...stack, name])
+    visited.add(name)
+  }
+  for (const name of graph.keys()) visit(name, [])
 }
 
 const forbidden: Record<string, readonly string[]> = {
@@ -158,7 +156,7 @@ function stripComments(text: string): string {
     .replace(/`(?:\\.|[^`\\])*`/g, '``')
 }
 
-test('production packages maintain one-way dependencies, public-export boundaries, and acyclic graph', () => {
+test('workspace packages and static runtime modules maintain acyclic dependencies and public-export boundaries', () => {
   for (const name of ['@helmx/kernel', '@helmx/platform', '@helmx/plugins', '@helmx/hub', '@helmx/hub-http', '@helmx/ui', '@helmx/plugin-client', '@helmx/plugin-build', '@helmx/env-io', '@helmx/envfabric']) {
     requirePkg(name)
   }
@@ -176,9 +174,12 @@ test('production packages maintain one-way dependencies, public-export boundarie
     for (const name of forbidden[manifest.name] ?? []) {
       if (name in dependencies) violations.push(`${manifest.name}: forbidden dependency ${name}`)
     }
+    const modules = new Map<string, string[]>()
     for (const file of sourceFiles(join(root, 'src'))) {
+      const edges: string[] = []
+      modules.set(relative(root, file), edges)
       const isPluginsBrowserClient = manifest.name === '@helmx/plugins' && /\/src\/[^/]+\/client\//.test(file.replaceAll(sep, '/'))
-      for (const { specifier, typeOnly } of imports(file, manifest.name === '@helmx/test-kit')) {
+      for (const { specifier, typeOnly, deferred } of imports(file)) {
         const label = `${relative(packagesDir, file)}: ${specifier}`
         if (isAbsolute(specifier) || specifier.startsWith('file:')) {
           violations.push(`${label} absolute path bypasses package entry`)
@@ -186,6 +187,10 @@ test('production packages maintain one-way dependencies, public-export boundarie
         }
         if (specifier.startsWith('.')) {
           const target = relative(root, resolve(dirname(file), specifier))
+          if (!typeOnly && !deferred) {
+            const source = resolveRelativeSource(file, specifier)
+            if (source) edges.push(relative(root, source))
+          }
           if (isAbsolute(target) || target === '..' || target.startsWith(`..${sep}`)) violations.push(`${label} relative path crosses package boundary`)
           continue
         }
@@ -206,19 +211,10 @@ test('production packages maintain one-way dependencies, public-export boundarie
         if (targetManifest && !hasPublicExport(targetManifest, specifier)) violations.push(`${label} not imported via public exports`)
       }
     }
+    assertAcyclic(modules)
   }
   assert.deepEqual(violations, [], violations.join('\n'))
-
-  // Acyclic workspace dependency graph
-  const graph = new Map(packages.map(({ manifest }) => [manifest.name, Object.keys(prodDeps(manifest))]))
-  const visited = new Set<string>()
-  const visit = (name: string, stack: string[]): void => {
-    assert.ok(!stack.includes(name), `dependency cycle: ${[...stack, name].join(' -> ')}`)
-    if (visited.has(name)) return
-    for (const dep of graph.get(name) ?? []) if (graph.has(dep)) visit(dep, [...stack, name])
-    visited.add(name)
-  }
-  for (const name of graph.keys()) visit(name, [])
+  assertAcyclic(new Map(packages.map(({ manifest }) => [manifest.name, Object.keys({ ...prodDeps(manifest), ...manifest.devDependencies })])))
 })
 
 test('mechanism & policy ownership boundaries (plugins, skill-kits, envfabric, hub-http, env-io, platform, cli-bin)', () => {
@@ -332,7 +328,7 @@ function collectTransitiveLocalSources(entryFile: string, runtimeOnly = false): 
     const current = queue.pop()!
     if (visited.has(current) || !existsSync(current)) continue
     visited.add(current)
-    for (const { specifier, typeOnly } of imports(current, runtimeOnly)) {
+    for (const { specifier, typeOnly } of imports(current)) {
       if (runtimeOnly && typeOnly) continue
       if (!specifier.startsWith('.')) continue
       const target = resolveRelativeSource(current, specifier)

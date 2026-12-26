@@ -24,7 +24,6 @@ import {
 } from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { collectFilesSorted, readFingerprintBytes } from './lib/fs-hash.mjs';
 import { runManagedCommandDetailed } from './lib/spawn-checked.mjs';
 import {
@@ -36,7 +35,7 @@ import {
 } from './lib/shared-cas.mjs';
 import { acquireWorktreeRunnerBudget } from './lib/worktree-concurrency.mjs';
 
-const defaultRepoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const defaultRepoRoot = path.resolve(import.meta.dirname, '..');
 const require = createRequire(import.meta.url);
 // Both releases publish a `tsc` bin. Keep the native CLI private to this checker so
 // package scripts and the build keep using the workspace compiler and its JS API.
@@ -497,13 +496,7 @@ export async function runParallelTypecheck(options = {}) {
   }
 }
 
-function isMainModule() {
-  const entry = process.argv[1];
-  if (!entry) return false;
-  return path.resolve(entry) === path.resolve(fileURLToPath(import.meta.url));
-}
-
-if (isMainModule()) {
+if (import.meta.main) {
   let parsed;
   try {
     parsed = parseTypecheckArgs();

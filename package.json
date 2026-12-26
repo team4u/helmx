@@ -35,6 +35,7 @@
   },
   "devDependencies": {
     "@helmx/cli": "workspace:*",
+    "@helmx/hub-http": "workspace:*",
     "@helmx/node": "workspace:*",
     "@helmx/typecheck": "file:scripts/typecheck",
     "@types/node": "^24.0.0",

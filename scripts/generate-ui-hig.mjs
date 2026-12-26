@@ -1,6 +1,5 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 
 export const UI_HIG_SOURCES = ['.helmx/skills/helmx-ui/SKILL.md', '.helmx/skills/helmx-ui/references/patterns.md'];
 const UI_HIG_ASSET_DIR = ['packages', 'kernel', 'src', 'runtime', 'core-skills', 'assets', 'plugin-dev', 'references'];
@@ -26,7 +25,6 @@ export function generateUiHig(repoRoot) {
   writeIfChanged(path.join(outputDir, 'ui-patterns.md'), patterns);
 }
 
-const scriptPath = fileURLToPath(import.meta.url);
-if (process.argv[1] && path.resolve(process.argv[1]) === scriptPath) {
-  generateUiHig(path.resolve(path.dirname(scriptPath), '..'));
+if (import.meta.main) {
+  generateUiHig(path.resolve(import.meta.dirname, '..'));
 }

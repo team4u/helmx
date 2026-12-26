@@ -8,7 +8,6 @@ import { availableParallelism } from 'node:os';
 import path from 'node:path';
 import { resolveTestConcurrency } from './lib/test-concurrency.mjs';
 import { acquireWorktreeRunnerBudget } from './lib/worktree-concurrency.mjs';
-import { fileURLToPath } from 'node:url';
 import { generateUiHig } from './generate-ui-hig.mjs';
 import { createParentDeathWatchdog, DEFAULT_KILL_GRACE_MS, superviseChild } from './lib/process-supervisor.mjs';
 import {
@@ -21,7 +20,7 @@ import {
 } from './lib/test-runtime.mjs';
 
 const LAST_RESORT_MS = 15_000;
-const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const repoRoot = path.resolve(import.meta.dirname, '..');
 const log = createDiagLogger('run-tests');
 
 /** Register once per CLI, including when an isolated pool shares the same suite. */
@@ -101,7 +100,7 @@ export async function runVitestSupervised({
   }
 }
 
-if (path.resolve(process.argv[1] ?? '') === fileURLToPath(import.meta.url)) {
+if (import.meta.main) {
   const raw = process.argv.slice(2);
   let forceIsolate = false;
   let useDist = false;

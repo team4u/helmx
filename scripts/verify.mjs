@@ -19,13 +19,12 @@
  */
 import { createRequire } from 'node:module';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { planBuildStages, runBuildPlan } from './build.mjs';
 import { EARLY_TYPECHECK_TARGETS, POST_TSC_TYPECHECK_TARGETS, runParallelTypecheck } from './typecheck.mjs';
 import { runManagedCommand } from './lib/spawn-checked.mjs';
 import { planTestCasRun, recordTestCasPass } from './lib/test-cas.mjs';
 
-const defaultRepoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const defaultRepoRoot = path.resolve(import.meta.dirname, '..');
 const require = createRequire(import.meta.url);
 const defaultTscBin = require.resolve('typescript/bin/tsc');
 const defaultOxlintBin = path.join(path.dirname(require.resolve('oxlint/package.json')), 'bin', 'oxlint');
@@ -143,13 +142,7 @@ export async function runVerify(options = {}) {
   return code;
 }
 
-function isMainModule() {
-  const entry = process.argv[1];
-  if (!entry) return false;
-  return path.resolve(entry) === path.resolve(fileURLToPath(import.meta.url));
-}
-
-if (isMainModule()) {
+if (import.meta.main) {
   let parsed;
   try {
     parsed = parseVerifyArgs(process.argv.slice(2), process.env);

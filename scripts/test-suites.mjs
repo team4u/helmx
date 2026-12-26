@@ -8,14 +8,13 @@
  */
 import { existsSync, readdirSync } from 'node:fs';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { parseShardSpec, selectShardFiles } from './lib/slow-test-weights.mjs';
 import { createDiagLogger } from './lib/test-runtime.mjs';
 import { ISOLATED_FILES, SUITES, TEST_SUFFIXES } from './lib/test-tiers.mjs';
 import { testFilesOfPackage } from './lib/workspace-meta.mjs';
 import { configureTestConcurrency, runVitestSupervised } from './run-tests.mjs';
 
-const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const repoRoot = path.resolve(import.meta.dirname, '..');
 const log = createDiagLogger('test-suites');
 
 /**
@@ -222,7 +221,7 @@ export function resolveSuiteSelection(rawArgs, root = repoRoot) {
   );
 }
 
-if (path.resolve(process.argv[1] ?? '') === fileURLToPath(import.meta.url)) {
+if (import.meta.main) {
   let selection;
   try {
     selection = resolveSuiteSelection(process.argv.slice(2), repoRoot);
