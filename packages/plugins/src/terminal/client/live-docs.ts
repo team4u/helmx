@@ -333,8 +333,19 @@ export function useKeybindingRunnerState(
   return { runningId, runBinding, cancel: runner.cancel }
 }
 
+export interface TerminalItemActions {
+  onOpenSplitTerminal?: (id: string) => void
+  onRequestRestart?: (item: TerminalListItem) => void
+  onRequestNewFromTerminal?: (item: TerminalListItem) => void
+  onRequestRename: (item: TerminalListItem) => void
+  onRequestClose: (item: TerminalListItem) => void
+}
+
 /** Shared button-dropdown + right-click context-menu state for sidebar rows and overview cards. */
-export function useTerminalItemMenus(items: readonly TerminalListItem[], visibleIds: ReadonlySet<string> | null, returnFocusSelector: string) {
+export function useTerminalItemMenus(
+  actions: TerminalItemActions, testIdPrefix: string, returnFocusSelector: string,
+  items: readonly TerminalListItem[], visibleIds?: ReadonlySet<string>,
+) {
   const [openBtnMenuId, setOpenBtnMenuId] = useState<string | null>(null)
   const closeBtnMenu = useCallback(() => setOpenBtnMenuId(null), [])
   const contextMenu = useContextMenuTrigger<string>({ returnFocusSelector, onOpen: closeBtnMenu })
@@ -342,18 +353,22 @@ export function useTerminalItemMenus(items: readonly TerminalListItem[], visible
 
   const contextTargetItem = useMemo(() => {
     if (contextMenu.target === null) return null
-    if (visibleIds !== null && !visibleIds.has(contextMenu.target)) return null
+    if (visibleIds !== undefined && !visibleIds.has(contextMenu.target)) return null
     return items.find((i) => i.id === contextMenu.target) ?? null
   }, [items, visibleIds, contextMenu.target])
 
   useEffect(() => { if (contextMenu.open && contextTargetItem === null) closeContextMenu() }, [contextMenu.open, contextTargetItem, closeContextMenu])
   useEffect(() => {
     if (openBtnMenuId === null) return
-    const stillVisible = visibleIds !== null ? visibleIds.has(openBtnMenuId) : items.some((i) => i.id === openBtnMenuId)
+    const stillVisible = visibleIds !== undefined ? visibleIds.has(openBtnMenuId) : items.some((i) => i.id === openBtnMenuId)
     if (!stillVisible) setOpenBtnMenuId(null)
   }, [openBtnMenuId, visibleIds, items])
 
-  return { openBtnMenuId, setOpenBtnMenuId, closeBtnMenu, contextMenu, closeContextMenu, contextTargetItem }
+  function setButtonOpen(id: string, open: boolean) {
+    if (open) closeContextMenu()
+    setOpenBtnMenuId(open ? id : null)
+  }
+  return { actions, testIdPrefix, openBtnMenuId, setButtonOpen, closeBtnMenu, contextMenu, contextTargetItem }
 }
 
 /** Shared persisted viewport shortcut preferences (`desktop-shortcuts-pinned` + per-terminal `processOverride`). */
@@ -379,9 +394,10 @@ export function useTerminalViewportControls(
   return {
     controllerRef, viewportState, shortcutsPopoverOpen,
     toggleShortcuts: () => setShortcutsPopoverOpen((open) => !open),
-    toolbarProps: {
-      ...shared, viewportState, shortcutsPopoverOpen, onShortcutsPopoverOpenChange: setShortcutsPopoverOpen,
-      onShortcutsPinnedChange: setShortcutsPinned, onOpenCreate, onOpenManager,
+    popoverProps: {
+      processOverride, onProcessOverrideChange: setProcessOverride, preferencesOverride: preferences,
+      open: shortcutsPopoverOpen, onOpenChange: setShortcutsPopoverOpen,
+      pinned: shortcutsPinned, onPinnedChange: setShortcutsPinned, onOpenCreate, onOpenManager,
     },
     viewportProps: {
       ...shared, onUnpinShortcuts: () => setShortcutsPinned(false), onOpenShortcutsPopover: () => setShortcutsPopoverOpen(true),
@@ -390,6 +406,9 @@ export function useTerminalViewportControls(
     },
   }
 }
+
+export type TerminalViewportControls = ReturnType<typeof useTerminalViewportControls>
+export type TerminalActions = ReturnType<typeof useTerminalActions>
 
 export interface UseTerminalActionsOptions {
   requestIdPrefix: string

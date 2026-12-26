@@ -79,9 +79,9 @@ import {
   type ScopeCreateResolution,
   type TerminalScopeGuardContext,
 } from './presets.js'
-import { PSMUX_DEFAULT_UNSET_ENV, getAdapter, type MultiplexerAdapter, type NodeTerminalRuntimeContext } from './multiplexer-adapter.js'
+import { PSMUX_DEFAULT_UNSET_ENV, getAdapter, type NodeTerminalRuntimeContext } from './multiplexer-adapter.js'
 import { buildWindowsProbeScript, parseWindowsProbeJson, type WindowsProbeResult } from './windows-probe.js'
-import { NodeProbeCache, buildNodeBackendUnavailableError, makeStaleProbeCapabilities } from './node-probe-cache.js'
+import { NodeProbe, type OnlineBackend, buildNodeBackendUnavailableError, makeStaleProbeCapabilities } from './node-probe-cache.js'
 import {
   areTerminalSummariesEqual,
   normalizeCommandName,
@@ -93,8 +93,6 @@ import {
   assertValidOwnerId,
   assertValidSessionName,
   buildProbeCommandArgs,
-  clampCols,
-  clampRows,
   hasProbeOutputMarker,
   parseListSessionsOutput,
   parseProbeOutput,
@@ -104,7 +102,6 @@ import {
 import {
   findMatchingTextLine,
   identityRedact,
-  linkAbortSignals,
   mergePresetModelItems,
   parseAgyModelsOutput,
   utf8Encoder,
@@ -179,8 +176,7 @@ interface CreatePreflightReady {
   selectedModel: string | undefined; mergedEnv: Record<string, string> | undefined; explicitTitle: string | undefined
 }
 type SessionIdentity = Pick<TerminalSession, 'id' | 'ownerId' | 'tmuxSessionName' | 'nodeId'>
-interface TerminalBackend { adapter: MultiplexerAdapter; runtimeContext: NodeTerminalRuntimeContext }
-interface OnlineBackend extends TerminalBackend { capabilities: NodeTmuxCapabilities; probeEpoch: number }
+type TerminalBackend = Pick<OnlineBackend, 'adapter' | 'runtimeContext'>
 type RemoteKillStatus = 'killed' | 'absent' | 'unconfirmed'
 
 function toWindowsCapabilities(r: WindowsProbeResult): NodeTmuxCapabilities {
@@ -257,7 +253,7 @@ export class TerminalManager {
   readonly #now: () => number
   readonly #redact: TerminalRedact
   readonly #actors = new Map<string, TerminalActor>()
-  readonly #nodeProbes = new NodeProbeCache()
+  readonly #nodeProbes = new Map<string, NodeProbe>()
   readonly #agyModelProbes = new Map<string, AgyModelProbe>()
   readonly #activeWaits = new Map<string, ActiveWaitRecord>()
   readonly #activeSends = new Set<string>()
@@ -273,7 +269,7 @@ export class TerminalManager {
 
   constructor(options: TerminalManagerOptions) {
     this.#opts = options
-    this.#now = options.timers?.now ?? (() => Date.now())
+    this.#now = options.now ?? (() => Date.now())
     this.#redact = options.redact ?? identityRedact
     this.#sendDedup = new SendDedupCache(this.#now)
   }
@@ -301,7 +297,7 @@ export class TerminalManager {
   trackUnsubscribe(unsub: () => void): void { this.#unsubscribes.push(unsub) }
 
   async onNodeChanged(nodeId: string, online: boolean): Promise<void> {
-    this.#invalidateNodeRuntimeContext(nodeId)
+    this.#probe(nodeId).invalidate()
     this.#agyModelProbes.delete(nodeId)
     if (!online) {
       for (const actor of this.#actors.values()) {
@@ -335,20 +331,22 @@ export class TerminalManager {
     if (!node) throw new HelmxError('not_found', `Compute node '${nodeId}' not found`, 404, { nodeId })
     if (!node.online) throw new HelmxError('node_offline', `Compute node '${nodeId}' is offline`, 409, { nodeId })
     const presets = this.presetsList().items
-    const cached = input.refresh ? undefined : this.#nodeProbes.getCapabilities(nodeId)
+    const probe = this.#probe(nodeId)
+    if (input.refresh) probe.invalidate()
+    const cached = probe.ready?.capabilities
     if (cached !== undefined) return this.#buildProbeNodeResult(nodeId, true, cached, presets)
 
     const probeBinaries = presets.map((p) => p.probeBinary).filter((b): b is string => typeof b === 'string' && b.length > 0)
     for (let attempt = 0; attempt < 2; attempt += 1) {
-      const probeEpoch = attempt === 0 && input.refresh ? this.#invalidateNodeRuntimeContext(nodeId) : this.#nodeProbes.epochOf(nodeId)
+      const probeEpoch = probe.epoch
       const { capabilities: parsedCaps, runtimeContext } = await this.#execNodeProbe(nodeId, node, probeBinaries)
-      if (!this.#nodeProbes.isFresh(nodeId, probeEpoch, this.#stopped)) {
-        const superseded = this.#resolveSupersededProbe(nodeId, node, presets, attempt)
+      if (this.#stopped || probe.epoch !== probeEpoch) {
+        const superseded = this.#resolveSupersededProbe(probe, node, presets, attempt)
         if (superseded === 'retry') continue
         return superseded
       }
-      if (parsedCaps.status === 'ready' && runtimeContext !== undefined) this.#syncNodeRuntimeContext(nodeId, parsedCaps, runtimeContext)
-      else this.#invalidateNodeRuntimeContext(nodeId, parsedCaps)
+      if (parsedCaps.status === 'ready' && runtimeContext !== undefined) probe.accept(parsedCaps, runtimeContext)
+      else probe.invalidate(parsedCaps)
       return this.#buildProbeNodeResult(nodeId, true, parsedCaps, presets)
     }
     return this.#buildProbeNodeResult(nodeId, true, makeStaleProbeCapabilities(nodeId, node.platform, this.#now()), presets)
@@ -391,12 +389,11 @@ export class TerminalManager {
     return { capabilities, ...(capabilities.status === 'ready' ? { runtimeContext: { platform, backend: 'tmux' as const, binaryPath: 'tmux' } } : {}) }
   }
 
-  #resolveSupersededProbe(nodeId: string, node: TerminalNodeDescriptor, presets: ReadonlyArray<TerminalPublicPreset>, attempt: number): TerminalProbeNodeResult | 'retry' {
+  #resolveSupersededProbe(probe: NodeProbe, node: TerminalNodeDescriptor, presets: ReadonlyArray<TerminalPublicPreset>, attempt: number): TerminalProbeNodeResult | 'retry' {
+    const { nodeId, ready, invalid } = probe
     if (this.#stopped) throw new HelmxError('aborted', `Terminal manager stopped while probing node '${nodeId}'`, 499, { nodeId })
-    const latestReady = this.#nodeProbes.getCapabilities(nodeId)
-    if (latestReady) return this.#buildProbeNodeResult(nodeId, true, latestReady, presets)
-    const latestInvalid = this.#nodeProbes.getLatestInvalid(nodeId)
-    if (latestInvalid) return this.#buildProbeNodeResult(nodeId, this.#opts.provider.getNodeInfo(nodeId)?.online === true, latestInvalid, presets)
+    if (ready) return this.#buildProbeNodeResult(nodeId, true, ready.capabilities, presets)
+    if (invalid) return this.#buildProbeNodeResult(nodeId, this.#opts.provider.getNodeInfo(nodeId)?.online === true, invalid, presets)
     if (!this.#opts.provider.getNodeInfo(nodeId)?.online) throw new HelmxError('node_offline', `Compute node '${nodeId}' went offline during probe`, 409, { nodeId })
     return attempt === 0 ? 'retry' : this.#buildProbeNodeResult(nodeId, true, makeStaleProbeCapabilities(nodeId, node.platform, this.#now()), presets)
   }
@@ -526,16 +523,13 @@ export class TerminalManager {
     const { adapter, runtimeContext } = backend
     const { command, args, env } = launch ?? {}
     const params = { ownerId, cwd, command, args, env: this.#buildLaunchEnv(id, ownerId, env) }
-    const exec = (argv: string[]) => this.#execAdapter(nodeId, adapter, runtimeContext, argv, { cwd, env, detached: true, timeoutMs: 15_000 })
+    const exec = (argv: string[]) => this.#execAdapter(nodeId, backend, argv, { cwd, env, detached: true, timeoutMs: 15_000 })
     if (!create) {
-      const respawn = await exec(adapter.buildRespawnPaneArgs(runtimeContext, { ...params, target: tmuxSessionName }))
+      const respawn = await exec(adapter.launch(runtimeContext, { ...params, target: tmuxSessionName }))
       if (respawn.exitCode === 0) return
       this.#assertProbeEpochFresh(nodeId, backend.probeEpoch, 'terminal restart fallback')
     }
-    const result = await exec(adapter.buildNewSessionArgs(runtimeContext, {
-      ...params, sessionName: tmuxSessionName,
-      ...(create ? { cols: clampCols(create.cols), rows: clampRows(create.rows) } : {}),
-    }))
+    const result = await exec(adapter.launch(runtimeContext, { ...params, sessionName: tmuxSessionName, cols: create?.cols, rows: create?.rows }))
     if (result.exitCode !== 0) {
       const operation = create ? `start ${adapter.kind} session on node '${nodeId}'` : `restart terminal '${id}'`
       const reason = result.stderr.trim() || `exit ${result.exitCode}`
@@ -632,13 +626,12 @@ export class TerminalManager {
       validateSendInput(input)
       const settledKey = dedupKey ? `${dedupKey}:${session.generation}` : undefined
       if (settledKey && this.#sendDedup.has(settledKey)) return { id: session.id, accepted: true, deduplicated: true, generation: session.generation }
-      const linked = linkAbortSignals([callerSignal, this.#stopController.signal])
-      try {
-        await this.#ensureActor(session).sendInput({
-          text: input.text, enter: input.enter, keys: input.keys, bracketedPaste: input.bracketedPaste,
-          enterDelayMs: input.enterDelayMs, steps: input.steps, humanInteraction: false, signal: linked.signal,
-        })
-      } finally { linked.cleanup() }
+      const stop = this.#stopController.signal
+      await this.#ensureActor(session).sendInput({
+        text: input.text, enter: input.enter, keys: input.keys, bracketedPaste: input.bracketedPaste,
+        enterDelayMs: input.enterDelayMs, steps: input.steps, humanInteraction: false,
+        signal: callerSignal ? AbortSignal.any([callerSignal, stop]) : stop,
+      })
       if (settledKey) this.#sendDedup.record(settledKey)
       return { id: session.id, accepted: true, deduplicated: false, generation: session.generation }
     })
@@ -962,21 +955,21 @@ export class TerminalManager {
       }
       let caps: NodeTmuxCapabilities
       try { caps = (await this.probeNode({ nodeId })).capabilities } catch { continue }
-      const probeEpoch = this.#nodeProbes.epochOf(nodeId)
-      const runtimeContext = this.#nodeProbes.getRuntimeContext(nodeId)
-      if (!caps.available || caps.status !== 'ready' || !runtimeContext) continue
-      const adapter = getAdapter(runtimeContext.platform)
-      const listed = await this.#listRemoteSessions(nodeId, this.ownerId, adapter, runtimeContext)
-      if (listed.kind === 'error' || !this.#nodeProbes.isFresh(nodeId, probeEpoch, this.#stopped)) continue
+      const probe = this.#probe(nodeId)
+      const backend = probe.ready
+      if (!caps.available || caps.status !== 'ready' || !backend) continue
+      const { probeEpoch } = backend
+      const listed = await this.#listRemoteSessions(nodeId, this.ownerId, backend)
+      if (listed.kind === 'error' || this.#stopped || probe.epoch !== probeEpoch) continue
 
       const owned = new Map<string, ListedTmuxSession>()
       for (const e of listed.entries) if (e.ownerId === this.ownerId && e.terminalId) owned.set(e.terminalId, e)
       for (const session of nodeSessions) {
-        if (!this.#nodeProbes.isFresh(nodeId, probeEpoch, this.#stopped)) break
+        if (this.#stopped || probe.epoch !== probeEpoch) break
         const remote = owned.get(session.id)
         if (session.desiredState === 'closing') {
           if (remote && remote.ownerId === this.ownerId) {
-            const killed = await this.#killSession(nodeId, this.ownerId, remote.sessionName, { adapter, runtimeContext })
+            const killed = await this.#killSession(nodeId, this.ownerId, remote.sessionName, backend)
             if (!killed) continue
           }
           removedTombstones.add(session.id)
@@ -1025,7 +1018,8 @@ export class TerminalManager {
     for (const a of this.#actors.values()) a.dispose(4009, 'plugin_stopped')
     this.#actors.clear()
     while (this.#unsubscribes.length > 0) try { this.#unsubscribes.pop()?.() } catch { /* ignore */ }
-    this.#sendDedup.clear(); this.#inFlightSends.clear(); this.#nodeProbes.invalidateAll()
+    this.#sendDedup.clear(); this.#inFlightSends.clear()
+    for (const probe of this.#nodeProbes.values()) probe.invalidate()
     this.#agyModelProbes.clear()
     await this.#locks.drain()
     await Promise.all([this.#opts.sessionsDoc.flush(), this.#opts.presetsDoc.flush(), this.#opts.launchDoc.flush()])
@@ -1044,20 +1038,17 @@ export class TerminalManager {
     }
   }
 
+  #probe(nodeId: string): NodeProbe {
+    let probe = this.#nodeProbes.get(nodeId)
+    if (!probe) {
+      probe = new NodeProbe(nodeId, () => this.#requireOnlineTerminalNode(nodeId, false))
+      this.#nodeProbes.set(nodeId, probe)
+    }
+    return probe
+  }
+
   #assertProbeEpochFresh(nodeId: string, probeEpoch: number, phase: string): void {
-    this.#nodeProbes.assertEpochFresh(nodeId, probeEpoch, phase, { stopped: this.#stopped, isNodeOnline: this.#opts.provider.getNodeInfo(nodeId)?.online === true })
-  }
-
-  #invalidateNodeRuntimeContext(nodeId: string, invalidCaps?: NodeTmuxCapabilities): number {
-    const next = this.#nodeProbes.invalidate(nodeId, invalidCaps)
-    for (const a of this.#actors.values()) if (a.session.nodeId === nodeId) a.invalidateRuntimeContext()
-    return next
-  }
-
-  #syncNodeRuntimeContext(nodeId: string, caps: NodeTmuxCapabilities, ctx: NodeTerminalRuntimeContext): void {
-    this.#nodeProbes.syncReady(nodeId, caps, ctx)
-    const adapter = getAdapter(ctx.platform)
-    for (const a of this.#actors.values()) if (a.session.nodeId === nodeId) { a.updateCapabilities(caps); a.updateRuntimeContext(ctx, adapter) }
+    this.#probe(nodeId).assertEpochFresh(probeEpoch, phase, this.#stopped, this.#opts.provider.getNodeInfo(nodeId)?.online === true)
   }
 
   async #requireOnlineTerminalNode(nodeId: string, checkExists: boolean): Promise<OnlineBackend> {
@@ -1065,13 +1056,11 @@ export class TerminalManager {
     if (checkExists && !node) throw new HelmxError('not_found', `Compute node '${nodeId}' not found`, 404, { nodeId })
     if (!node?.online) throw new HelmxError('node_offline', `Compute node '${nodeId}' is offline`, 409, { nodeId })
     const probe = await this.probeNode({ nodeId })
-    const cachedCaps = this.#nodeProbes.getCapabilities(nodeId)
-    const runtimeContext = this.#nodeProbes.getRuntimeContext(nodeId)
-    const probeEpoch = this.#nodeProbes.epochOf(nodeId)
-    if (this.#stopped || !cachedCaps || !cachedCaps.available || cachedCaps.status !== 'ready' || !runtimeContext) {
-      throw buildNodeBackendUnavailableError(nodeId, cachedCaps ?? probe.capabilities)
+    const ready = this.#probe(nodeId).ready
+    if (this.#stopped || !ready?.capabilities.available || ready.capabilities.status !== 'ready') {
+      throw buildNodeBackendUnavailableError(nodeId, ready?.capabilities ?? probe.capabilities)
     }
-    return { capabilities: cachedCaps, runtimeContext, adapter: getAdapter(runtimeContext.platform), probeEpoch }
+    return ready
   }
 
   #buildLaunchEnv(id: string, ownerId: string, env?: Record<string, string>): Record<string, string> {
@@ -1082,12 +1071,11 @@ export class TerminalManager {
     return this.#redact(this.#opts.provider.redactText ? this.#opts.provider.redactText(text) : text)
   }
 
-  async #execAdapter(nodeId: string, adapter: MultiplexerAdapter, ctx: NodeTerminalRuntimeContext, args: readonly string[], options?: { cwd?: string; env?: Record<string, string>; detached?: boolean; timeoutMs?: number }) {
-    const { env, unsetEnv } = adapter.buildExecEnv(ctx, options?.env)
+  async #execAdapter(nodeId: string, { adapter, runtimeContext: ctx }: TerminalBackend, args: readonly string[], options?: { cwd?: string; env?: Record<string, string>; detached?: boolean; timeoutMs?: number }) {
     const cwd = options?.cwd ?? ctx.dataDir
     return this.#opts.provider.exec(nodeId, ctx.binaryPath, args, {
-      ...(cwd !== undefined ? { cwd } : {}), ...(Object.keys(env).length ? { env } : {}),
-      ...(unsetEnv.length ? { unsetEnv } : {}), ...(options?.detached ? { detached: true } : {}),
+      ...adapter.buildExecEnv(ctx, options?.env),
+      ...(cwd !== undefined ? { cwd } : {}), ...(options?.detached ? { detached: true } : {}),
       timeoutMs: options?.timeoutMs ?? 10_000,
     })
   }
@@ -1099,15 +1087,14 @@ export class TerminalManager {
   }
 
   async #resolveNodeBackend(nodeId: string): Promise<TerminalBackend | undefined> {
-    const cached = this.#nodeProbes.getRuntimeContext(nodeId)
-    if (cached) return { adapter: getAdapter(cached.platform), runtimeContext: cached }
+    const cached = this.#probe(nodeId).ready
+    if (cached) return cached
     const node = this.#opts.provider.getNodeInfo(nodeId)
     if (!node?.online) return undefined
     if (node.platform === 'win32') {
       try {
         const probe = await this.probeNode({ nodeId })
-        const fresh = this.#nodeProbes.getRuntimeContext(nodeId)
-        if (probe.capabilities.status === 'ready' && fresh) return { adapter: getAdapter(fresh.platform), runtimeContext: fresh }
+        if (probe.capabilities.status === 'ready') return this.#probe(nodeId).ready
       } catch { /* fall through */ }
       return undefined
     }
@@ -1115,8 +1102,9 @@ export class TerminalManager {
     return { adapter: getAdapter(platform), runtimeContext: { platform, backend: 'tmux', binaryPath: 'tmux' } }
   }
 
-  async #listRemoteSessions(nodeId: string, ownerId: string, adapter: MultiplexerAdapter, ctx: NodeTerminalRuntimeContext): Promise<{ kind: 'ok'; entries: ListedTmuxSession[] } | { kind: 'error'; message: string }> {
-    const res = await this.#execAdapter(nodeId, adapter, ctx, adapter.buildListSessionsArgs(ctx, ownerId), { timeoutMs: 10_000 })
+  async #listRemoteSessions(nodeId: string, ownerId: string, backend: TerminalBackend): Promise<{ kind: 'ok'; entries: ListedTmuxSession[] } | { kind: 'error'; message: string }> {
+    const { adapter } = backend
+    const res = await this.#execAdapter(nodeId, backend, adapter.buildListSessionsArgs(ownerId))
       .catch((err) => ({ stdout: '', stderr: errorMessageOf(err), exitCode: 1 as number | null }))
     const parsed = adapter.parseListSessionsResult(res.stdout, res.stderr, res.exitCode ?? 1)
     if (parsed.kind === 'empty') return { kind: 'ok', entries: [] }
@@ -1170,35 +1158,18 @@ export class TerminalManager {
   }
 
   #ensureActor(session: TerminalSession, launch?: TerminalLaunchConfig): TerminalActor {
-    const cachedCtx = this.#nodeProbes.getRuntimeContext(session.nodeId)
-    const cachedCaps = this.#nodeProbes.getCapabilities(session.nodeId)
-    const platform = (cachedCtx?.platform ?? cachedCaps?.platform ?? this.#opts.provider.getNodeInfo(session.nodeId)?.platform ?? 'linux') as NodeJS.Platform
-    const hasFresh = cachedCtx !== undefined && cachedCaps !== undefined
-    const effectiveCtx: NodeTerminalRuntimeContext = cachedCtx ?? { platform, backend: platform === 'win32' ? 'psmux' : 'tmux', binaryPath: platform === 'win32' ? 'psmux.exe' : 'tmux' }
-    const adapter = getAdapter(effectiveCtx.platform)
-
     const existing = this.#actors.get(session.id)
     if (existing) {
       existing.updateSession(session)
-      if (hasFresh) { existing.updateCapabilities(cachedCaps); existing.updateRuntimeContext(cachedCtx, adapter) }
-      else existing.invalidateRuntimeContext()
       return existing
     }
     const preset = this.#effectivePresets().find((p) => p.id === session.presetId)
     const sessionLaunch = launch ?? this.#getLaunch().sessions[session.id]
-    const fallbackCaps: NodeTmuxCapabilities = cachedCaps ?? {
-      platform, supported: true, backend: effectiveCtx.backend, status: 'ready', available: true,
-      supportsControlMode: true, supportsExtendedKeys: false, supportsAllowPassthrough: false,
-      supportsSubscription: false, supportsPauseAfter: false, supportsSendKeysHexUtf8: effectiveCtx.backend === 'psmux',
-      installedBinaries: {}, probedAt: 0,
-    }
     const actor = new TerminalActor({
-      session, preset, ...(sessionLaunch ? { launch: sessionLaunch } : {}), capabilities: fallbackCaps, adapter,
-      runtimeContext: effectiveCtx, runtimeContextStale: !hasFresh, provider: this.#opts.provider,
+      session, preset, launch: sessionLaunch, probe: this.#probe(session.nodeId), provider: this.#opts.provider,
       debounceMs: this.#opts.debounceMs, pendingIdleMs: this.#opts.pendingIdleMs, sendGraceMs: this.#opts.sendGraceMs,
-      silenceMs: this.#opts.silenceMs, resizeDebounceMs: this.#opts.resizeDebounceMs, bgProcessWatchIntervalMs: this.#opts.bgProcessWatchIntervalMs,
-      controlCommandTimeoutMs: this.#opts.controlCommandTimeoutMs, reconnectBackoffMs: this.#opts.reconnectBackoffMs, timers: this.#opts.timers,
-      ensureRuntimeContext: () => this.#requireOnlineTerminalNode(session.nodeId, false),
+      resizeDebounceMs: this.#opts.resizeDebounceMs, bgProcessWatchIntervalMs: this.#opts.bgProcessWatchIntervalMs,
+      controlCommandTimeoutMs: this.#opts.controlCommandTimeoutMs, reconnectBackoffMs: this.#opts.reconnectBackoffMs, now: this.#now,
       resolveForegroundPresetPolicy: (cmd) => this.#resolvePresetPolicyForCommand(cmd),
       onStateChange: (_a, discreteChanged) => { if (discreteChanged) this.#publishSummary() },
       onClientCountChange: () => this.#publishSummary(),
@@ -1265,39 +1236,38 @@ export class TerminalManager {
 
   async #stampSessionOptions(session: SessionIdentity, backend: OnlineBackend): Promise<void> {
     const { nodeId, ownerId, tmuxSessionName: sessionName, id: terminalId } = session
-    const { adapter, runtimeContext: ctx, capabilities: caps } = backend
+    const { adapter, capabilities: caps } = backend
     const required = [
-      adapter.buildSetOptionArgs(ctx, ownerId, sessionName, '@helmx_owner', ownerId, 'session'),
-      adapter.buildSetOptionArgs(ctx, ownerId, sessionName, '@helmx_term_id', terminalId, 'session'),
-      adapter.buildSetOptionArgs(ctx, ownerId, sessionName, 'remain-on-exit', 'on', 'window'),
+      adapter.buildSetOptionArgs(ownerId, sessionName, '@helmx_owner', ownerId, 'session'),
+      adapter.buildSetOptionArgs(ownerId, sessionName, '@helmx_term_id', terminalId, 'session'),
+      adapter.buildSetOptionArgs(ownerId, sessionName, 'remain-on-exit', 'on', 'window'),
     ]
     for (const args of required) {
-      const res = await this.#execAdapter(nodeId, adapter, ctx, args, { timeoutMs: 5_000 })
+      const res = await this.#execAdapter(nodeId, backend, args, { timeoutMs: 5_000 })
       if (res.exitCode !== 0) {
         throw new HelmxError('terminal_create_failed', `Failed to stamp ownership on ${adapter.kind} session '${sessionName}' (node '${nodeId}'): ${res.stderr.trim() || `exit ${res.exitCode}`}`, 500, { nodeId, sessionName, stderr: res.stderr })
       }
     }
     const optional: Array<[boolean, readonly string[]]> = [
-      [caps.supportsExtendedKeys, adapter.buildSetOptionArgs(ctx, ownerId, sessionName, 'extended-keys', 'on', 'session')],
-      [caps.supportsAllowPassthrough, adapter.buildSetOptionArgs(ctx, ownerId, sessionName, 'allow-passthrough', 'on', 'window')],
+      [caps.supportsExtendedKeys, adapter.buildSetOptionArgs(ownerId, sessionName, 'extended-keys', 'on', 'session')],
+      [caps.supportsAllowPassthrough, adapter.buildSetOptionArgs(ownerId, sessionName, 'allow-passthrough', 'on', 'window')],
     ]
-    for (const [on, args] of optional) if (on) await this.#execAdapter(nodeId, adapter, ctx, args, { timeoutMs: 5_000 }).catch(() => undefined)
+    for (const [on, args] of optional) if (on) await this.#execAdapter(nodeId, backend, args, { timeoutMs: 5_000 }).catch(() => undefined)
   }
 
   async #killOwnedRemoteSession(session: TerminalSession): Promise<RemoteKillStatus> {
     const resolved = await this.#resolveNodeBackend(session.nodeId)
     if (!resolved) return 'unconfirmed'
-    const { adapter, runtimeContext } = resolved
-    const listed = await this.#listRemoteSessions(session.nodeId, session.ownerId, adapter, runtimeContext)
+    const listed = await this.#listRemoteSessions(session.nodeId, session.ownerId, resolved)
     if (listed.kind === 'error') return 'unconfirmed'
     const match = listed.entries.find((e) => e.sessionName === session.tmuxSessionName && e.ownerId === session.ownerId)
     if (!match) return 'absent'
     return await this.#killSession(session.nodeId, session.ownerId, match.sessionName, resolved) ? 'killed' : 'unconfirmed'
   }
 
-  async #killSession(nodeId: string, ownerId: string, name: string, { adapter, runtimeContext }: TerminalBackend): Promise<boolean> {
-    const args = adapter.buildKillSessionArgs(runtimeContext, ownerId, name)
-    const result = await this.#execAdapter(nodeId, adapter, runtimeContext, args).catch(() => undefined)
+  async #killSession(nodeId: string, ownerId: string, name: string, backend: TerminalBackend): Promise<boolean> {
+    const args = backend.adapter.buildKillSessionArgs(ownerId, name)
+    const result = await this.#execAdapter(nodeId, backend, args).catch(() => undefined)
     return result?.exitCode === 0
   }
 }

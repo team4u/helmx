@@ -4,6 +4,7 @@
  * live `capture-pane` reads, serialized input sending (with the `psmux` 35ms settle),
  * and event-driven screen/process-tree inspection.
  */
+import { TimeoutSlots } from './timeout-slots.js'
 import { randomUUID } from 'node:crypto'
 import { HelmxError } from '@helmx/protocol'
 import { errorMessageOf } from '../shared-helpers.js'
@@ -32,7 +33,6 @@ import {
   SCREEN_INSPECT_THROTTLE_MS,
   SEND_FAST_RECHECK_MS,
   isAllowedNamedKey,
-  type NodeTmuxCapabilities,
   type TerminalBracketedPasteMode,
   type TerminalClientControlMessage,
   type TerminalDetailedRuntime,
@@ -51,10 +51,9 @@ import {
   findEphemeralDescendantPids,
   isInteractiveShellCommand,
   parseDescendantProcessPids,
-  type StateMachineTimers,
   type TerminalPresetPolicy,
 } from './state-machine.js'
-import { getAdapter, type MultiplexerAdapter, type NodeTerminalRuntimeContext } from './multiplexer-adapter.js'
+import type { NodeProbe } from './node-probe-cache.js'
 import {
   buildControlContinuePaneCommand,
   buildControlSubscriptionCommand,
@@ -71,7 +70,6 @@ import {
   boundLinesToByteBudget,
   buildHydrationSnapshotPayload,
   isPassiveTerminalInput,
-  linkAbortSignals,
   utf8Encoder,
   type TerminalChannelClient,
   type TerminalPipeHandle,
@@ -133,12 +131,11 @@ export interface TerminalActorTiming {
   debounceMs?: number
   pendingIdleMs?: number
   sendGraceMs?: number
-  silenceMs?: number
   resizeDebounceMs?: number
   bgProcessWatchIntervalMs?: number
   controlCommandTimeoutMs?: number
   reconnectBackoffMs?: readonly number[]
-  timers?: Partial<StateMachineTimers>
+  now?: () => number
 }
 
 interface ActorInput {
@@ -156,13 +153,9 @@ export interface TerminalActorOptions extends TerminalActorTiming {
   session: TerminalSession
   preset: TerminalPreset | undefined
   launch?: TerminalLaunchConfig
-  capabilities: NodeTmuxCapabilities
-  adapter?: MultiplexerAdapter
-  runtimeContext?: NodeTerminalRuntimeContext
-  runtimeContextStale?: boolean
+  probe: NodeProbe
   provider: TerminalPipeProvider
   psmuxNamedKeySettleMs?: number
-  ensureRuntimeContext?: () => Promise<{ capabilities?: NodeTmuxCapabilities; runtimeContext: NodeTerminalRuntimeContext; adapter: MultiplexerAdapter } | undefined>
   resolveForegroundPresetPolicy?: (command: string) => TerminalPresetPolicy | null
   onStateChange: (actor: TerminalActor, discreteChanged: boolean) => void
   onClientCountChange: (actor: TerminalActor) => void
@@ -177,10 +170,7 @@ function assertBoundedInt(value: number, min: number, max: number, label: string
 
 export class TerminalActor {
   #session: TerminalSession
-  #capabilities: NodeTmuxCapabilities
-  #adapter: MultiplexerAdapter
-  #runtimeContext: NodeTerminalRuntimeContext
-  #runtimeContextStale: boolean
+  readonly #probe: NodeProbe
   readonly #provider: TerminalPipeProvider
   readonly #ringBuffer = new TerminalRingBuffer()
   readonly #stateMachine: TerminalStateMachine
@@ -192,7 +182,6 @@ export class TerminalActor {
   readonly #psmuxNamedKeySettleMs: number
   #controlEpoch = new AbortController()
   #namedKeySettleWait: Promise<boolean> | undefined
-  readonly #ensureRuntimeContext?: TerminalActorOptions['ensureRuntimeContext']
   readonly #now: () => number
   readonly #resolveForegroundPresetPolicy?: (command: string) => TerminalPresetPolicy | null
   readonly #onStateChange: (actor: TerminalActor, discreteChanged: boolean) => void
@@ -200,7 +189,7 @@ export class TerminalActor {
 
   readonly #clients = new Map<string, ClientAttachment>()
   readonly #disposeController = new AbortController()
-  readonly #timers = new Map<ActorTimerSlot, ReturnType<typeof setTimeout>>()
+  readonly #timers = new TimeoutSlots<ActorTimerSlot>()
   #pipe: TerminalPipeHandle | undefined
   #parser: TmuxControlParser | undefined
   #paneId: string | undefined
@@ -214,7 +203,6 @@ export class TerminalActor {
   #attachingPromise: Promise<void> | undefined
   #inputTail: Promise<void> = Promise.resolve()
   #pendingInputs = 0
-  #pendingResize: { cols: number; rows: number } | undefined
   #reconnectAttempt = 0
   #attachConfirmedCount = 0
   #stateListeners = new Set<() => void>()
@@ -238,13 +226,7 @@ export class TerminalActor {
 
   constructor(options: TerminalActorOptions) {
     this.#session = { ...options.session }
-    this.#capabilities = options.capabilities
-    const platform = (options.runtimeContext?.platform ?? options.capabilities.platform ?? 'linux') as NodeJS.Platform
-    this.#runtimeContext = options.runtimeContext ?? {
-      platform, backend: options.capabilities.backend ?? (platform === 'win32' ? 'psmux' : 'tmux'), binaryPath: platform === 'win32' ? 'psmux.exe' : 'tmux',
-    }
-    this.#adapter = options.adapter ?? getAdapter(this.#runtimeContext.platform)
-    this.#runtimeContextStale = options.runtimeContextStale === true || (this.#adapter.kind === 'psmux' && !this.#runtimeContext.dataDir)
+    this.#probe = options.probe
     this.#provider = options.provider
     this.#statusStrategy = options.preset?.statusStrategy ?? 'shell'
     const rootCmd = options.launch?.command ?? options.preset?.command
@@ -254,11 +236,10 @@ export class TerminalActor {
     this.#reconnectBackoffMs = options.reconnectBackoffMs?.length ? options.reconnectBackoffMs : RECONNECT_BACKOFF_MS
     this.#psmuxNamedKeySettleMs = options.psmuxNamedKeySettleMs !== undefined && Number.isFinite(options.psmuxNamedKeySettleMs)
       ? Math.max(0, options.psmuxNamedKeySettleMs) : DEFAULT_PSMUX_NAMED_KEY_SETTLE_MS
-    this.#ensureRuntimeContext = options.ensureRuntimeContext
     this.#pendingIdleRecheckMs = options.pendingIdleMs && options.pendingIdleMs > 0 && options.pendingIdleMs < 250
       ? Math.max(15, Math.floor(options.pendingIdleMs / 2)) : 250
     this.#bgWatchIntervalMs = options.bgProcessWatchIntervalMs ?? BG_PROCESS_WATCH_INTERVAL_MS
-    this.#now = options.timers?.now ?? (() => Date.now())
+    this.#now = options.now ?? (() => Date.now())
     this.#resolveForegroundPresetPolicy = options.resolveForegroundPresetPolicy
     this.#onStateChange = options.onStateChange
     this.#onClientCountChange = options.onClientCountChange
@@ -267,8 +248,7 @@ export class TerminalActor {
       presetId: options.session.presetId, presetCommand: rootCmd, statusStrategy: options.preset?.statusStrategy ?? 'shell',
       blockedPatterns: options.preset?.blockedPatterns, workingPatterns: options.preset?.workingPatterns,
       debounceMs: options.debounceMs, pendingIdleMs: options.pendingIdleMs, sendGraceMs: options.sendGraceMs,
-      silenceMs: options.silenceMs, timers: options.timers,
-      getTailLines: (count) => this.#ringBuffer.getTailLines(count),
+      now: this.#now,
       onChange: (snap, discreteChanged) => {
         if (snap.agentSignal.kind === 'working') {
           this.#baselineCaptureSeq += 1
@@ -286,7 +266,7 @@ export class TerminalActor {
       },
       onPendingIdleChange: (active) => {
         if (active) { this.#schedulePendingIdleRecheck(); void this.#runBgProcessCheck('pending_idle') }
-        else this.#clearTimer('pendingIdle')
+        else this.#timers.cancel('pendingIdle')
       },
     })
   }
@@ -301,12 +281,7 @@ export class TerminalActor {
   get alternateOn(): boolean { return this.#alternateOn }
 
   updateSession(next: TerminalSession): void { this.#session = { ...next } }
-  updateCapabilities(caps: NodeTmuxCapabilities): void { this.#capabilities = caps }
-  updateRuntimeContext(ctx: NodeTerminalRuntimeContext, adapter?: MultiplexerAdapter): void {
-    this.#runtimeContext = ctx; this.#adapter = adapter ?? getAdapter(ctx.platform)
-    this.#runtimeContextStale = this.#adapter.kind === 'psmux' && !this.#runtimeContext.dataDir
-  }
-  invalidateRuntimeContext(): void { this.#runtimeContextStale = true }
+  get #adapter() { return this.#probe.control.adapter }
   isInSendGrace(): boolean { return this.#stateMachine.isInSendGrace() }
   isKnownTuiOrAgentSession(): boolean { return this.#stateMachine.isHeuristicAgentActive() || this.#stateMachine.effectiveStatusStrategy !== 'shell' }
 
@@ -382,34 +357,19 @@ export class TerminalActor {
     return run
   }
 
-  async #refreshRuntimeContextIfNeeded(): Promise<void> {
-    if (!this.#ensureRuntimeContext) return
-    if (!this.#runtimeContextStale && !(this.#adapter.kind === 'psmux' && !this.#runtimeContext.dataDir)) return
-    const ensured = await this.#ensureRuntimeContext()
-    if (this.#disposed) return
-    if (!ensured) {
-      throw new HelmxError(this.#adapter.kind === 'psmux' ? 'terminal_psmux_unavailable' : 'terminal_tmux_unavailable', `Terminal backend on node '${this.#session.nodeId}' is not ready`, 409, { id: this.#session.id, nodeId: this.#session.nodeId })
-    }
-    if (ensured.capabilities) this.#capabilities = ensured.capabilities
-    this.#runtimeContext = ensured.runtimeContext
-    this.#adapter = ensured.adapter
-    this.#runtimeContextStale = false
-  }
-
   async #doAttach(): Promise<void> {
-    this.#clearTimer('reconnect')
+    this.#timers.cancel('reconnect')
     if (!this.#provider.getNodeInfo(this.#session.nodeId)?.online) { this.#stateMachine.setProcessState('offline'); return }
     let pipe: TerminalPipeHandle
     try {
-      await this.#refreshRuntimeContextIfNeeded()
+      await this.#probe.ensureReady()
       if (this.#disposed) return
-      const args = this.#adapter.buildControlAttachArgs(this.#runtimeContext, this.#session.ownerId, this.#session.tmuxSessionName, { pauseAfterSec: this.#capabilities.supportsPauseAfter ? 5 : undefined })
-      const execEnv = this.#adapter.buildExecEnv(this.#runtimeContext)
-      const attachCwd = this.#runtimeContext.platform === 'win32' && this.#runtimeContext.dataDir ? this.#runtimeContext.dataDir : this.#session.cwd
+      const { adapter, runtimeContext, capabilities } = this.#probe.backend
+      const args = adapter.buildControlAttachArgs(this.#session.ownerId, this.#session.tmuxSessionName, capabilities.supportsPauseAfter ? 5 : undefined)
+      const attachCwd = runtimeContext.platform === 'win32' && runtimeContext.dataDir ? runtimeContext.dataDir : this.#session.cwd
       pipe = await this.#provider.openPipeProcess(this.#session.nodeId, {
-        command: this.#runtimeContext.binaryPath, args, cwd: attachCwd,
-        ...(Object.keys(execEnv.env).length ? { env: execEnv.env } : {}),
-        ...(execEnv.unsetEnv.length ? { unsetEnv: execEnv.unsetEnv } : {}),
+        command: runtimeContext.binaryPath, args, cwd: attachCwd,
+        ...adapter.buildExecEnv(runtimeContext),
         detachable: true,
       })
     } catch (err) {
@@ -445,7 +405,7 @@ export class TerminalActor {
       if (this.#pipe !== pipe) throw new HelmxError('node_pipe_closed', `${this.#adapter.kind} control pipe disconnected during initialization`, 503)
       this.#reconnectAttempt = 0
       this.#attachConfirmedCount += 1
-      if (this.#capabilities.supportsSubscription && this.#paneId) {
+      if (this.#probe.control.supportsSubscription && this.#paneId) {
         await this.#sendControlCommand(buildControlSubscriptionCommand(SUBSCRIPTION_NAME, this.#paneId)).catch(() => undefined)
       }
       this.#rehydrateAllClients()
@@ -491,14 +451,14 @@ export class TerminalActor {
   #scheduleReconnect(): void {
     if (this.#disposed || this.#timers.has('reconnect') || this.#pipe !== undefined) return
     const delay = this.#reconnectBackoffMs[Math.min(this.#reconnectAttempt++, this.#reconnectBackoffMs.length - 1)]!
-    this.#setTimer('reconnect', delay, () => {
+    this.#timers.schedule('reconnect', delay, () => {
       if (this.#disposed || this.#pipe !== undefined || !this.#provider.getNodeInfo(this.#session.nodeId)?.online) return
       void this.attach().catch((err) => { if (!this.#disposed && !this.#pipe && isRetryableAttachError(err)) this.#scheduleReconnect() })
     })
   }
 
   detach(): void {
-    this.#clearTimer('reconnect'); this.#clearTimer('resize'); this.#clearInspectTimers()
+    this.#timers.cancel('reconnect'); this.#timers.cancel('resize'); this.#clearInspectTimers()
     this.#runtimeProbeSeq += 1
     this.#releasePipe(new HelmxError('terminal_detached', 'Terminal actor detached', 409), true)
   }
@@ -670,10 +630,6 @@ export class TerminalActor {
     return run
   }
 
-  #encodeNamedKeyInput(target: string, key: string): string {
-    return key === 'C-c' ? this.#adapter.buildControlInterruptCommand(target) : this.#adapter.buildControlSendNamedKeyCommand(target, key)
-  }
-
   #encodeLiteralInput(raw: string | Uint8Array, maxBytes: number, target: string, bpMode: TerminalBracketedPasteMode) {
     const rawBytes = typeof raw === 'string' ? utf8Encoder.encode(raw) : raw
     if (rawBytes.length > maxBytes) throw new HelmxError('validation_error', `Input text exceeds maximum limit of ${maxBytes} bytes`, 400)
@@ -682,75 +638,71 @@ export class TerminalActor {
       return { commands: [this.#adapter.buildControlInterruptCommand(target)], usedBracketedPaste: false, interrupt: true }
     }
     const bytes = usedBracketedPaste ? utf8Encoder.encode(wrapBracketedPaste(raw)) : rawBytes
-    return { commands: this.#adapter.buildControlSendLiteralCommands(target, bytes, this.#capabilities.supportsSendKeysHexUtf8), usedBracketedPaste, interrupt: false }
+    return { commands: this.#adapter.buildControlSendLiteralCommands(target, bytes, this.#probe.control.supportsSendKeysHexUtf8), usedBracketedPaste, interrupt: false }
   }
 
   async #sendInputNow(input: ActorInput): Promise<void> {
-    const linked = linkAbortSignals([input.signal, this.#disposeController.signal])
-    const assertLive = () => { if (linked.signal.aborted || this.#disposed) throw new HelmxError('aborted', 'Terminal send aborted', 499) }
+    const disposed = this.#disposeController.signal
+    const signal = input.signal ? AbortSignal.any([input.signal, disposed]) : disposed
+    const assertLive = () => { if (signal.aborted || this.#disposed) throw new HelmxError('aborted', 'Terminal send aborted', 499) }
     const sleepOrAbort = async (ms: number) => {
-      if (ms > 0 && (!(await abortableSleep(ms, linked.signal)) || this.#disposed)) throw new HelmxError('aborted', 'Terminal send aborted', 499)
+      if (ms > 0 && (!(await abortableSleep(ms, signal)) || this.#disposed)) throw new HelmxError('aborted', 'Terminal send aborted', 499)
     }
-    const sendCmd = async (cmd: string) => { assertLive(); await this.#awaitNamedKeySettle(linked.signal); await this.#sendControlCommand(cmd) }
+    const sendCmd = async (cmd: string) => { assertLive(); await this.#awaitNamedKeySettle(signal); await this.#sendControlCommand(cmd) }
     const sendKey = async (cmd: string) => { await sendCmd(cmd); this.#armNamedKeySettle() }
     const sendLit = async (enc: { commands: string[]; interrupt: boolean }) => {
       if (enc.interrupt) return sendKey(enc.commands[0]!)
       for (const c of enc.commands) await sendCmd(c)
     }
-    try {
-      assertLive()
-      if (!this.#pipe) {
-        if (!this.#provider.getNodeInfo(this.#session.nodeId)?.online) throw new HelmxError('node_offline', `Node '${this.#session.nodeId}' is offline`, 409, { nodeId: this.#session.nodeId })
-        await this.attach()
-        if (!this.#pipe) throw new HelmxError('terminal_not_attached', `Terminal '${this.#session.id}' is not attached to tmux`, 409)
-      }
-      assertLive()
-      const target = this.#paneTarget()
-      const bpMode: TerminalBracketedPasteMode = input.bracketedPaste ?? (input.humanInteraction === true ? false : 'auto')
-      const encodedText = input.text !== undefined ? this.#encodeLiteralInput(input.text, MAX_SEND_TEXT_BYTES, target, bpMode) : undefined
-      const keyCmds = (input.keys ?? []).map((k) => this.#encodeNamedKeyInput(target, k))
-      const steps = input.steps ?? []
-      if (!(encodedText?.commands.length) && input.enter !== true && !keyCmds.length && !steps.length) return
-
-      const textHasEnter = input.text !== undefined && (typeof input.text === 'string' ? (input.text.includes('\r') || input.text.includes('\n')) : (input.text.includes(0x0d) || input.text.includes(0x0a)))
-      const submitted = input.enter === true || input.keys?.includes('Enter') === true || textHasEnter || steps.some((s) => s.key === 'Enter' || (s.text !== undefined && (s.text.includes('\r') || s.text.includes('\n'))))
-      if (!isPassiveTerminalInput(input)) {
-        if (input.humanInteraction) this.#lastHumanInteractionAt = this.#now()
-        if (submitted) {
-          this.#baselineCaptureSeq += 1
-          if (this.#stateMachine.isBackgroundWorkActive() && this.#lastObservedDescendantPids) this.#baselineDescendantPids = new Set(this.#lastObservedDescendantPids)
-          if (this.#stateMachine.activeAgentKind === null) this.#pendingShellBgCheck = true
-        }
-        this.#stateMachine.onUserInput({ submitted })
-      }
-
-      if (encodedText) await sendLit(encodedText)
-      if (input.enter === true) {
-        const delay = input.enterDelayMs ?? ((encodedText?.usedBracketedPaste || (typeof input.text === 'string' && input.text.includes('\n'))) ? DEFAULT_BRACKETED_ENTER_DELAY_MS : 0)
-        await sleepOrAbort(delay)
-        assertLive()
-        await sendKey(this.#adapter.buildControlSendNamedKeyCommand(target, 'Enter'))
-      }
-      for (const cmd of keyCmds) await sendKey(cmd)
-      for (const step of steps) {
-        assertLive()
-        if (step.text) await sendLit(this.#encodeLiteralInput(step.text, MAX_SEND_STEP_TEXT_BYTES, target, bpMode))
-        if (step.key) await sendKey(this.#encodeNamedKeyInput(target, step.key))
-        if (step.delayMs && step.delayMs > 0) await sleepOrAbort(step.delayMs)
-      }
-      if (submitted) this.#scheduleSendFastRecheck()
-    } finally {
-      linked.cleanup()
+    assertLive()
+    if (!this.#pipe) {
+      if (!this.#provider.getNodeInfo(this.#session.nodeId)?.online) throw new HelmxError('node_offline', `Node '${this.#session.nodeId}' is offline`, 409, { nodeId: this.#session.nodeId })
+      await this.attach()
+      if (!this.#pipe) throw new HelmxError('terminal_not_attached', `Terminal '${this.#session.id}' is not attached to tmux`, 409)
     }
+    assertLive()
+    const target = this.#paneTarget()
+    const bpMode: TerminalBracketedPasteMode = input.bracketedPaste ?? (input.humanInteraction === true ? false : 'auto')
+    const encodedText = input.text !== undefined ? this.#encodeLiteralInput(input.text, MAX_SEND_TEXT_BYTES, target, bpMode) : undefined
+    const keyCmds = (input.keys ?? []).map((k) => this.#adapter.buildControlSendNamedKeyCommand(target, k))
+    const steps = input.steps ?? []
+    if (!(encodedText?.commands.length) && input.enter !== true && !keyCmds.length && !steps.length) return
+
+    const textHasEnter = typeof input.text === 'string' ? /[\r\n]/.test(input.text) : input.text?.includes(0x0d) || input.text?.includes(0x0a)
+    const submitted = input.enter === true || input.keys?.includes('Enter') === true || textHasEnter || steps.some((s) => s.key === 'Enter' || (s.text !== undefined && /[\r\n]/.test(s.text)))
+    if (!isPassiveTerminalInput(input)) {
+      if (input.humanInteraction) this.#lastHumanInteractionAt = this.#now()
+      if (submitted) {
+        this.#baselineCaptureSeq += 1
+        if (this.#stateMachine.isBackgroundWorkActive() && this.#lastObservedDescendantPids) this.#baselineDescendantPids = new Set(this.#lastObservedDescendantPids)
+        if (this.#stateMachine.activeAgentKind === null) this.#pendingShellBgCheck = true
+      }
+      this.#stateMachine.onUserInput({ submitted })
+    }
+
+    if (encodedText) await sendLit(encodedText)
+    if (input.enter === true) {
+      const delay = input.enterDelayMs ?? ((encodedText?.usedBracketedPaste || (typeof input.text === 'string' && input.text.includes('\n'))) ? DEFAULT_BRACKETED_ENTER_DELAY_MS : 0)
+      await sleepOrAbort(delay)
+      assertLive()
+      await sendKey(this.#adapter.buildControlSendNamedKeyCommand(target, 'Enter'))
+    }
+    for (const cmd of keyCmds) await sendKey(cmd)
+    for (const step of steps) {
+      assertLive()
+      if (step.text) await sendLit(this.#encodeLiteralInput(step.text, MAX_SEND_STEP_TEXT_BYTES, target, bpMode))
+      if (step.key) await sendKey(this.#adapter.buildControlSendNamedKeyCommand(target, step.key))
+      if (step.delayMs && step.delayMs > 0) await sleepOrAbort(step.delayMs)
+    }
+    if (submitted) this.#scheduleSendFastRecheck()
   }
 
   #scheduleClientResize(client: ClientAttachment, cols: number, rows: number): void {
-    this.#pendingResize = { cols: clampCols(cols), rows: clampRows(rows) }
-    this.#setTimer('resize', this.#resizeDebounceMs, () => {
-      const p = this.#pendingResize; this.#pendingResize = undefined
-      if (!p || !client.focused || !this.#clients.has(client.id) || this.#disposed || !this.#pipe) return
-      this.#cols = p.cols; this.#rows = p.rows
-      void this.#sendControlCommand(this.#adapter.buildControlResizeCommand(p.cols, p.rows)).catch(() => undefined)
+    this.#timers.schedule('resize', this.#resizeDebounceMs, () => {
+      if (!client.focused || !this.#clients.has(client.id) || this.#disposed || !this.#pipe) return
+      this.#cols = clampCols(cols)
+      this.#rows = clampRows(rows)
+      void this.#sendControlCommand(this.#adapter.buildControlResizeCommand(this.#cols, this.#rows)).catch(() => undefined)
     })
   }
 
@@ -779,15 +731,14 @@ export class TerminalActor {
       await this.#sendControlCommand(this.#adapter.buildControlSendNamedKeyCommand(target, 'C-l')).catch(() => undefined)
     }
     if (this.#adapter.clearHistoryMode === 'exec') {
-      await this.#refreshRuntimeContextIfNeeded()
-      const execEnv = this.#adapter.buildExecEnv(this.#runtimeContext)
+      await this.#probe.ensureReady()
+      const { adapter, runtimeContext } = this.#probe.backend
       const res = await this.#provider.exec(
-        this.#session.nodeId, this.#runtimeContext.binaryPath,
-        this.#adapter.buildClearHistoryArgs(this.#runtimeContext, this.#session.ownerId, this.#session.tmuxSessionName),
+        this.#session.nodeId, runtimeContext.binaryPath,
+        adapter.buildClearHistoryArgs(this.#session.ownerId, this.#session.tmuxSessionName),
         {
-          cwd: this.#runtimeContext.dataDir ?? this.#session.cwd,
-          ...(Object.keys(execEnv.env).length ? { env: execEnv.env } : {}),
-          ...(execEnv.unsetEnv.length ? { unsetEnv: execEnv.unsetEnv } : {}),
+          cwd: runtimeContext.dataDir ?? this.#session.cwd,
+          ...adapter.buildExecEnv(runtimeContext),
           timeoutMs: 10_000,
         },
       )
@@ -838,7 +789,7 @@ export class TerminalActor {
         if (client.cols !== undefined && client.rows !== undefined && (client.focused || this.#focusedClientCount() === 0)) {
           const tc = clampCols(client.cols), tr = clampRows(client.rows)
           if (tc !== this.#cols || tr !== this.#rows) {
-            this.#clearTimer('resize'); this.#pendingResize = undefined
+            this.#timers.cancel('resize')
             await this.#sendControlCommand(this.#adapter.buildControlResizeCommand(tc, tr))
             if (!isCurrent()) return
             this.#cols = tc; this.#rows = tr
@@ -994,27 +945,17 @@ export class TerminalActor {
   #notifyWaiters(): void { for (const fn of [...this.#stateListeners]) fn() }
   #notifyOutputListeners(lines: readonly string[]): void { if (lines.length && this.#outputListeners.size) for (const fn of [...this.#outputListeners]) fn(lines) }
 
-  #setTimer(slot: ActorTimerSlot, delayMs: number, fn: () => void): void {
-    this.#clearTimer(slot)
-    const t = setTimeout(() => { this.#timers.delete(slot); fn() }, delayMs)
-    t.unref?.()
-    this.#timers.set(slot, t)
-  }
-  #clearTimer(slot: ActorTimerSlot): void {
-    const t = this.#timers.get(slot)
-    if (t !== undefined) { clearTimeout(t); this.#timers.delete(slot) }
-  }
   #clearInspectTimers(): void {
     this.#outputDirtyForInspect = false
-    for (const slot of ['inspectThrottle', 'inspectSettle', 'pendingIdle', 'bgWatch', 'sendRecheck'] as const) this.#clearTimer(slot)
+    for (const slot of ['inspectThrottle', 'inspectSettle', 'pendingIdle', 'bgWatch', 'sendRecheck'] as const) this.#timers.cancel(slot)
     this.#bgCheckSeq += 1; this.#baselineCaptureSeq += 1; this.#bgCheckInFlight = false; this.#pendingShellBgCheck = false
   }
 
   #schedulePendingIdleRecheck(): void {
     if (this.#disposed || !this.#pipe) return
-    if (!this.#stateMachine.isPendingIdleActive()) { this.#clearTimer('pendingIdle'); return }
+    if (!this.#stateMachine.isPendingIdleActive()) { this.#timers.cancel('pendingIdle'); return }
     if (this.#timers.has('pendingIdle')) return
-    this.#setTimer('pendingIdle', this.#pendingIdleRecheckMs, () => {
+    this.#timers.schedule('pendingIdle', this.#pendingIdleRecheckMs, () => {
       if (!this.#disposed && this.#pipe && this.#stateMachine.isPendingIdleActive() && this.#shouldInspectScreen()) {
         void this.#inspectScreen().catch(() => undefined)
       }
@@ -1030,27 +971,27 @@ export class TerminalActor {
 
   #scheduleThrottledScreenInspect(): void {
     const canInspect = this.#shouldInspectScreen()
-    const needsFallback = !this.#capabilities.supportsSubscription && !this.#disposed && this.#pipe !== undefined && this.#stateMachine.snapshot.processState === 'running'
+    const needsFallback = !this.#probe.control.supportsSubscription && !this.#disposed && this.#pipe !== undefined && this.#stateMachine.snapshot.processState === 'running'
     if (!canInspect && !needsFallback) return
     if (canInspect) {
       this.#outputDirtyForInspect = true
       if (!this.#timers.has('inspectThrottle') && !this.#screenInspectInFlight) {
         const elapsed = this.#now() - this.#lastScreenInspectAt
-        this.#setTimer('inspectThrottle', elapsed >= SCREEN_INSPECT_THROTTLE_MS ? 20 : SCREEN_INSPECT_THROTTLE_MS - elapsed, () => {
+        this.#timers.schedule('inspectThrottle', elapsed >= SCREEN_INSPECT_THROTTLE_MS ? 20 : SCREEN_INSPECT_THROTTLE_MS - elapsed, () => {
           if (this.#outputDirtyForInspect && this.#shouldInspectScreen()) void this.#inspectScreen().catch(() => undefined)
         })
       }
     }
-    this.#setTimer('inspectSettle', SCREEN_INSPECT_SETTLE_MS, () => {
+    this.#timers.schedule('inspectSettle', SCREEN_INSPECT_SETTLE_MS, () => {
       if (this.#disposed || !this.#pipe) return
-      if (!this.#capabilities.supportsSubscription) void this.refreshMetadata().catch(() => undefined)
+      if (!this.#probe.control.supportsSubscription) void this.refreshMetadata().catch(() => undefined)
       else if (this.#shouldInspectScreen()) void this.#inspectScreen().catch(() => undefined)
     })
   }
 
   #scheduleSendFastRecheck(): void {
     if (this.#disposed || !this.#pipe) return
-    this.#setTimer('sendRecheck', SEND_FAST_RECHECK_MS, () => { if (!this.#disposed && this.#pipe) void this.refreshMetadata().catch(() => undefined) })
+    this.#timers.schedule('sendRecheck', SEND_FAST_RECHECK_MS, () => { if (!this.#disposed && this.#pipe) void this.refreshMetadata().catch(() => undefined) })
   }
 
   async #inspectScreen(): Promise<void> {
@@ -1062,7 +1003,7 @@ export class TerminalActor {
     } finally {
       this.#screenInspectInFlight = false
       if (!this.#disposed && this.#stateMachine.isPendingIdleActive()) this.#schedulePendingIdleRecheck()
-      else this.#clearTimer('pendingIdle')
+      else this.#timers.cancel('pendingIdle')
     }
   }
 
@@ -1143,9 +1084,9 @@ export class TerminalActor {
 
   #scheduleBgProcessWatch(): void {
     if (this.#disposed || !this.#pipe) return
-    if (!this.#stateMachine.isBackgroundWorkActive()) { this.#clearTimer('bgWatch'); return }
+    if (!this.#stateMachine.isBackgroundWorkActive()) { this.#timers.cancel('bgWatch'); return }
     if (this.#timers.has('bgWatch')) return
-    this.#setTimer('bgWatch', this.#bgWatchIntervalMs, () => { void this.#pollBgProcessesOnce() })
+    this.#timers.schedule('bgWatch', this.#bgWatchIntervalMs, () => { void this.#pollBgProcessesOnce() })
   }
 
   async #pollBgProcessesOnce(): Promise<void> {

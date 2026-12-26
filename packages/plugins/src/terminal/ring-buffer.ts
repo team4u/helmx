@@ -156,15 +156,6 @@ export class TerminalRingBuffer {
   getCompletedText(limit?: number): RingBufferTextResult { return tailText(this.#lines.slice(0, -1), limit, this.#truncatedHistory) }
   getText(limit?: number): RingBufferTextResult { return tailText(this.#nonEmptyTrimmedLines(), limit, this.#truncatedHistory) }
 
-  getTailLines(count: number): string[] {
-    const all = this.#nonEmptyTrimmedLines()
-    const nonBlank: string[] = []
-    for (let i = all.length - 1; i >= 0 && nonBlank.length < count; i -= 1) {
-      if (all[i]!.trim().length > 0) nonBlank.push(all[i]!)
-    }
-    return nonBlank.reverse()
-  }
-
   #nonEmptyTrimmedLines(): string[] {
     const end = this.#lines.length > 1 && this.#lines[this.#lines.length - 1] === '' ? this.#lines.length - 1 : this.#lines.length
     return this.#lines.slice(0, end)

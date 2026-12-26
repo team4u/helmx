@@ -21,7 +21,7 @@ import {
   createTestTerminalManager, isHelmxErr, withManager,
   killTestTmuxServer,
   makeFakeTmuxProvider, type FakeTmuxProviderOptions,
-  makeNodeTmuxCapabilities,
+  makeTestActor,
   makeProbeStdout,
   makeTerminalSession,
   tmuxCmdReply,
@@ -45,7 +45,6 @@ import {
   isPassiveTerminalInput,
   mergePresetModelItems,
   parseAgyModelsOutput,
-  type TerminalActorOptions,
   type TerminalEnvExecResult,
   type TerminalExecResult,
   type TerminalPipeProvider,
@@ -82,7 +81,7 @@ import {
   TERMINAL_SUMMARY_DOC, TERMINAL_VIEW_ITEM_SCHEMA,
   WAIT_INPUT_SCHEMA, WAIT_OUTPUT_SCHEMA,
   isAllowedNamedKey,
-  type NodeTmuxCapabilities, type TerminalIdentityDoc, type TerminalLaunchDoc,
+  type TerminalIdentityDoc, type TerminalLaunchDoc,
   type TerminalPresetsDoc, type TerminalServerControlMessage, type TerminalSession,
   type TerminalSessionsDoc, type TerminalSummaryDoc, type TerminalWaitResult,
 } from '../src/terminal/contracts.js'
@@ -110,7 +109,7 @@ import {
 import { createHostTerminalPipeProvider } from '../src/terminal.js'
 import {
   buildControlCapturePaneCommand, buildControlSendLiteralCommands,
-  buildControlSendNamedKeyCommand, buildHookStateSetArgs, buildNewSessionArgs,
+  buildControlSendNamedKeyCommand, buildHookStateSetArgs,
   buildProbeCommandArgs, hasProbeOutputMarker, parseProbeOutput,
   parseTmuxVersion, sanitizeBracketedPasteText, tmuxSocketName, wrapBracketedPaste,
 } from '../src/terminal/tmux-commands.js'
@@ -118,44 +117,6 @@ import { ByteLineFramer, TmuxCommandError, TmuxControlParser, decodeTmuxOctalByt
 
 const enc = new TextEncoder()
 const dec = new TextDecoder('utf-8')
-function createFakeClock(initialNow = 10_000) {
-  let nowMs = initialNow
-  const scheduled = new Map<number, { fn: () => void; at: number }>()
-  let nextId = 1
-  return {
-    now: () => nowMs,
-    advanceBy(ms: number): void {
-      nowMs += ms
-      for (;;) {
-        const due = [...scheduled.entries()].filter(([, e]) => e.at <= nowMs).sort((a, b) => a[1].at - b[1].at)
-        if (due.length === 0) break
-        const [id, entry] = due[0]!
-        scheduled.delete(id)
-        entry.fn()
-      }
-    },
-    timers: {
-      now: () => nowMs,
-      setTimer: (fn: () => void, ms: number) => { const id = nextId++; scheduled.set(id, { fn, at: nowMs + ms }); return id },
-      clearTimer: (h: unknown) => { scheduled.delete(h as number) },
-    },
-  }
-}
-
-function makeTestActor(provider: TerminalPipeProvider, opts: Partial<Pick<TerminalActorOptions,
-  'preset' | 'launch' | 'debounceMs' | 'pendingIdleMs' | 'sendGraceMs' | 'resizeDebounceMs' | 'bgProcessWatchIntervalMs' | 'timers'
->> & { session?: Partial<TerminalSession>; capabilities?: Partial<NodeTmuxCapabilities> } = {}): TerminalActor {
-  const { session, capabilities, ...settings } = opts
-  const id = session?.id ?? 'term_test_1'
-  return new TerminalActor({
-    session: makeTerminalSession({ id, tmuxSessionName: id, ownerId: 'aabbccddeeff', createdAt: Date.now(), ...session }),
-    preset: BUILTIN_TERMINAL_PRESETS[0], ...settings,
-    capabilities: makeNodeTmuxCapabilities(capabilities), provider,
-    onStateChange: () => undefined,
-    onClientCountChange: () => undefined,
-  })
-}
-
 const decodeHexSends = (cmds: string[]): string => {
   const bytes: number[] = []
   for (const cmd of cmds) {
@@ -288,18 +249,7 @@ describe('builtin:terminal tmux-protocol byte framer & parser', () => {
 // ===========================================================================
 
 describe('builtin:terminal tmux-commands & capability probe', () => {
-  it('builds isolated pure-argv new-session, capture, bracketed paste, hook, and <=256B -H/-l send commands', () => {
-    const argv = buildNewSessionArgs({
-      ownerId: 'a1b2c3d4e5f6', sessionName: 'term_01', cwd: '/workspace/my app', cols: 100, rows: 40,
-      env: { HELMX_TERMINAL_ID: 'term_01', FOO: 'bar; rm -rf /' }, command: 'agy', args: ['--model', 'gemini; echo pwn'],
-    })
-    assert.deepEqual(argv.slice(0, 4), ['-L', 'helmx-a1b2c3d4e5f6', '-f', '/dev/null'])
-    const nsIdx = argv.indexOf('new-session')
-    const hlIdx = argv.indexOf('history-limit')
-    assert.ok(nsIdx > 0 && hlIdx > 0 && hlIdx < nsIdx && argv[hlIdx + 1] === '10000' && argv[hlIdx - 1] === '-g' && argv[hlIdx - 2] === 'set-option')
-    assert.deepEqual(argv.slice(argv.indexOf('--')), ['--', 'agy', '--model', 'gemini; echo pwn'])
-    assert.equal(argv[argv.indexOf('-c') + 1], '/workspace/my app')
-
+  it('builds capture, bracketed paste, hook, and <=256B -H/-l send commands', () => {
     assert.equal(buildControlCapturePaneCommand('%0', { ansi: false, startLine: '-', endLine: '-' }), 'capture-pane -p -S - -E - -t %0')
     assert.equal(buildControlCapturePaneCommand('%0', { ansi: true, startLine: '-', endLine: '-' }), 'capture-pane -p -e -S - -E - -t %0')
     assert.equal(sanitizeBracketedPasteText('a\x1b[201~b\x9bc\x00d\te\r\nf\rg\x7fh'), 'a[201~bcd\te\nf\ngh')
@@ -433,11 +383,13 @@ describe('builtin:terminal 3-axis state machine & summary projector', () => {
     assert.deepEqual(p.feed('\x1b]9;4;4\x07'), [{ protocol: 'osc9_4', progressState: 4 }])
   })
 
-  it('enforces state machine invariants: OSC 52/BEL echo suppression, no raw-%output working, PendingIdle 3-capture, focus/hook precedence, OSC 9;4 TTL, bgWork handoff, clearUnreadAttention, lastActivityAt', () => {
+  it('enforces state machine invariants: OSC 52/BEL echo suppression, no raw-%output working, PendingIdle 3-capture, focus/hook precedence, OSC 9;4 TTL, bgWork handoff, clearUnreadAttention, lastActivityAt', ({ onTestFinished }) => {
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] })
+    onTestFinished(() => { vi.useRealTimers() })
+    const advance = (ms: number) => vi.advanceTimersByTime(ms)
     // 1. /copy OSC 52 + BEL echo suppression vs real BEL/OSC9
-    const c1 = createFakeClock(20_000)
-    const r1 = new TerminalRingBuffer()
-    const sm1 = new TerminalStateMachine({ presetId: 'agy', presetCommand: 'agy', statusStrategy: 'agent-heuristic', debounceMs: 0, pendingIdleMs: 0, belEchoSuppressMs: 400, timers: c1.timers, getTailLines: (n) => r1.getTailLines(n) })
+    vi.setSystemTime(20_000)
+    const sm1 = new TerminalStateMachine({ presetId: 'agy', presetCommand: 'agy', statusStrategy: 'agent-heuristic', debounceMs: 0, pendingIdleMs: 0, belEchoSuppressMs: 400 })
     sm1.setProcessState('running')
     sm1.setFocusedClients(1)
     sm1.onScreenCapture(['> ', '? for shortcuts'])
@@ -446,58 +398,56 @@ describe('builtin:terminal 3-axis state machine & summary projector', () => {
     sm1.onOutputBytes(enc.encode(`> /copy\r\n\x1b]52;c;${Buffer.alloc(4_000, 'R').toString('base64')}\x07Copied.\r\n`))
     assert.notEqual(sm1.snapshot.agentSignal.kind, 'needs_attention')
     sm1.onUserInput({ submitted: false })
-    c1.advanceBy(50)
+    advance(50)
     sm1.onOutputBytes(enc.encode('\x07'))
     assert.notEqual(sm1.snapshot.agentSignal.kind, 'needs_attention')
     sm1.onOutputBytes(enc.encode('\x1b]9;Approval required\x07'))
     assert.deepEqual([sm1.snapshot.agentSignal.kind, sm1.snapshot.agentSignal.summary], ['needs_attention', 'Approval required'])
     sm1.onUserInput({ submitted: false })
-    c1.advanceBy(500)
+    advance(500)
     sm1.onOutputBytes(enc.encode('\x07'))
     assert.deepEqual([sm1.snapshot.agentSignal.kind, sm1.snapshot.agentSignal.source], ['needs_attention', 'osc_bell'])
     sm1.onScreenCapture(['⠋ Working...', 'esc to interrupt'])
     sm1.onUserInput({ submitted: false })
-    c1.advanceBy(20)
+    advance(20)
     sm1.onOutputBytes(enc.encode('\x07'))
     assert.equal(sm1.snapshot.agentSignal.kind, 'needs_attention')
     sm1.onScreenCapture(['> ', '? for shortcuts'])
     sm1.onUserInput({ submitted: true })
-    c1.advanceBy(20)
+    advance(20)
     sm1.onOutputBytes(enc.encode('\x07'))
     assert.equal(sm1.snapshot.agentSignal.kind, 'needs_attention')
     sm1.dispose()
 
     // 2. Arbitrary %output never flips working, send grace, 3-capture PendingIdle, focus/unreadAttention, hook precedence, buried-tail boundary
-    const c2 = createFakeClock(10_000)
-    const r2 = new TerminalRingBuffer()
+    vi.setSystemTime(10_000)
     let discreteEvents = 0
     const sm2 = new TerminalStateMachine({
       presetId: 'agy', presetCommand: 'agy', statusStrategy: 'agent-heuristic',
-      debounceMs: 200, pendingIdleMs: 1_200, sendGraceMs: 1_500, timers: c2.timers,
-      getTailLines: (n) => r2.getTailLines(n), onChange: (d) => { if (d) discreteEvents += 1 },
+      debounceMs: 200, pendingIdleMs: 1_200, sendGraceMs: 1_500,
+      onChange: (_snapshot, discrete) => { if (discrete) discreteEvents += 1 },
     })
     sm2.setProcessState('running')
     const banner = enc.encode('Antigravity CLI 1.5.25\n> Accept-edits mode\n')
-    r2.append(banner)
     sm2.onOutputBytes(banner)
-    c2.advanceBy(2_000)
+    advance(2_000)
     assert.notEqual(sm2.snapshot.agentSignal.kind, 'working')
 
     sm2.onScreenCapture(['Antigravity CLI 1.5.25', '> Accept-edits mode', '? for shortcuts   accept-edits'])
-    c2.advanceBy(250)
+    advance(250)
     assert.deepEqual([sm2.snapshot.agentSignal.kind, sm2.snapshot.unreadAttention], ['idle_hint', false])
 
     sm2.onUserInput({ submitted: true })
     assert.equal(sm2.isInSendGrace(), true)
-    c2.advanceBy(500)
+    advance(500)
     assert.equal(sm2.isInSendGrace(), true)
     sm2.onScreenCapture(['⠋ Thinking through changes...', 'esc to interrupt'])
-    c2.advanceBy(250)
+    advance(250)
     assert.deepEqual([sm2.snapshot.agentSignal.kind, sm2.isInSendGrace()], ['working', false])
 
     sm2.onScreenCapture(['> Ready for next prompt'])
     assert.equal(sm2.isPendingIdleActive(), true)
-    c2.advanceBy(1_500)
+    advance(1_500)
     assert.equal(sm2.snapshot.agentSignal.kind, 'working')
     sm2.onScreenCapture(['⠙ Running tests...'])
     assert.deepEqual([sm2.isPendingIdleActive(), sm2.snapshot.agentSignal.kind], [false, 'working'])
@@ -505,14 +455,14 @@ describe('builtin:terminal 3-axis state machine & summary projector', () => {
     sm2.onScreenCapture(['> Done', '? for shortcuts'])
     sm2.flushPendingTransition()
     assert.equal(sm2.snapshot.agentSignal.kind, 'working')
-    c2.advanceBy(250); sm2.onScreenCapture(['> Done', '? for shortcuts'])
+    advance(250); sm2.onScreenCapture(['> Done', '? for shortcuts'])
     assert.equal(sm2.snapshot.agentSignal.kind, 'working')
-    c2.advanceBy(250); sm2.onScreenCapture(['> Done', '? for shortcuts'])
+    advance(250); sm2.onScreenCapture(['> Done', '? for shortcuts'])
     assert.deepEqual([sm2.isPendingIdleActive(), sm2.snapshot.agentSignal.kind, sm2.snapshot.unreadAttention], [false, 'idle_hint', true])
 
     sm2.setFocusedClients(0)
     sm2.onScreenCapture(['Requesting permission for: bash(rm -rf dist)', 'Do you want to proceed?', 'Tab amend · Edit command'])
-    c2.advanceBy(250)
+    advance(250)
     assert.deepEqual([sm2.snapshot.agentSignal.kind, sm2.snapshot.agentSignal.source, sm2.snapshot.unreadAttention], ['needs_attention', 'output_heuristic', true])
     const evBeforeClear = discreteEvents
     assert.equal(sm2.clearUnreadAttention(), true)
@@ -526,17 +476,17 @@ describe('builtin:terminal 3-axis state machine & summary projector', () => {
     assert.notEqual(sm2.snapshot.agentSignal.kind, 'needs_attention')
 
     sm2.onTmuxMetadata({ hookStateRaw: 'needs_attention:Approve deploy?' })
-    c2.advanceBy(250)
+    advance(250)
     assert.deepEqual([sm2.snapshot.agentSignal.kind, sm2.snapshot.agentSignal.source, sm2.snapshot.agentSignal.confidence, sm2.snapshot.agentSignal.summary], ['needs_attention', 'hook', 'high', 'Approve deploy?'])
     sm2.onScreenCapture(['> Idle prompt'])
-    c2.advanceBy(2_000)
+    advance(2_000)
     assert.equal(sm2.snapshot.agentSignal.kind, 'needs_attention')
     assert.equal(matchBlockedTailHeuristic(['Do you want to proceed? [y/N]', ...Array.from({ length: 10 }, (_, i) => `log ${i}`)]), undefined)
     sm2.dispose()
 
     // 3. OSC 9;4 progress hold, approval preemption, 9;4;0 clear, TTL expiry, error/paused
-    const c3 = createFakeClock(40_000)
-    const sm3 = new TerminalStateMachine({ presetId: 'qwen', presetCommand: 'qwen', statusStrategy: 'agent-heuristic', blockedPatterns: ['Waiting for user confirmation'], debounceMs: 0, pendingIdleMs: 0, oscProgressTtlMs: 5_000, timers: c3.timers, getTailLines: () => [] })
+    vi.setSystemTime(40_000)
+    const sm3 = new TerminalStateMachine({ presetId: 'qwen', presetCommand: 'qwen', statusStrategy: 'agent-heuristic', blockedPatterns: ['Waiting for user confirmation'], debounceMs: 0, pendingIdleMs: 0, oscProgressTtlMs: 5_000 })
     sm3.setProcessState('running')
     sm3.onTmuxMetadata({ foregroundCommand: 'qwen', paneTitle: 'qwen', paneDead: false })
     sm3.onOutputBytes(Buffer.from('\x1b]9;4;3\x07'))
@@ -550,7 +500,7 @@ describe('builtin:terminal 3-axis state machine & summary projector', () => {
     sm3.onOutputBytes(Buffer.from('\x1b]9;4;0\x07'))
     assert.deepEqual([sm3.isOscProgressActive(), sm3.snapshot.agentSignal.kind], [false, 'idle_hint'])
     sm3.onOutputBytes(Buffer.from('\x1b]9;4;3\x07'))
-    c3.advanceBy(5_000)
+    advance(5_000)
     assert.deepEqual([sm3.isOscProgressActive(), sm3.snapshot.agentSignal.kind], [false, 'idle_hint'])
     sm3.onOutputBytes(Buffer.from('\x1b]9;4;4\x07'))
     assert.equal(sm3.snapshot.agentSignal.kind, 'idle_hint')
@@ -560,7 +510,7 @@ describe('builtin:terminal 3-axis state machine & summary projector', () => {
 
     // 4. Fast-enter working, bgWorkActive + handoff window, idleVerificationPending, stale unread clear
     let now4 = 10_000
-    const sm4 = new TerminalStateMachine({ presetId: 'agy', statusStrategy: 'agent-heuristic', debounceMs: 400, pendingIdleMs: 1_200, timers: { now: () => now4, setTimer: () => 0, clearTimer: () => undefined }, getTailLines: () => [] })
+    const sm4 = new TerminalStateMachine({ presetId: 'agy', statusStrategy: 'agent-heuristic', debounceMs: 400, pendingIdleMs: 1_200, now: () => now4 })
     sm4.setProcessState('running'); sm4.setFocusedClients(0)
     sm4.onScreenCapture(['⠋ Thinking...'])
     assert.deepEqual([sm4.snapshot.agentSignal.kind, sm4.snapshot.unreadAttention], ['working', false])
@@ -584,19 +534,19 @@ describe('builtin:terminal 3-axis state machine & summary projector', () => {
     sm4.dispose()
 
     // 5. lastActivityAt ignores idle hydration/PTY redraws and advances only on real transitions/input/exit
-    const c5 = createFakeClock(100_000)
-    const sm5 = new TerminalStateMachine({ presetId: 'agy', presetCommand: 'agy', statusStrategy: 'agent-heuristic', debounceMs: 0, pendingIdleMs: 0, sendGraceMs: 0, timers: c5.timers, getTailLines: () => [] })
+    vi.setSystemTime(100_000)
+    const sm5 = new TerminalStateMachine({ presetId: 'agy', presetCommand: 'agy', statusStrategy: 'agent-heuristic', debounceMs: 0, pendingIdleMs: 0, sendGraceMs: 0 })
     sm5.setProcessState('running')
     sm5.onTmuxMetadata({ foregroundCommand: 'agy', paneTitle: 'Agy' })
     sm5.onScreenCapture(['> Ready for prompt'])
     sm5.onOutputBytes(enc.encode('\x1b[?25l\x1b[?25h'))
     assert.equal(sm5.snapshot.lastActivityAt, undefined)
-    c5.advanceBy(5_000); sm5.onScreenCapture(['Thinking… (esc to interrupt)']); assert.equal(sm5.snapshot.lastActivityAt, 105_000)
-    c5.advanceBy(2_000); sm5.onOutputBytes(enc.encode('stream chunk')); assert.equal(sm5.snapshot.lastActivityAt, 105_000)
-    c5.advanceBy(3_000); sm5.onScreenCapture(['Done.\n> ']); assert.equal(sm5.snapshot.lastActivityAt, 110_000)
-    c5.advanceBy(4_000); sm5.onTmuxMetadata({ foregroundCommand: 'zsh', paneTitle: 'zsh' }); assert.equal(sm5.snapshot.lastActivityAt, 114_000)
-    c5.advanceBy(6_000); sm5.onUserInput({ submitted: true }); assert.equal(sm5.snapshot.lastActivityAt, 120_000)
-    c5.advanceBy(5_000); sm5.setProcessState('exited', { exitCode: 0 }); assert.equal(sm5.snapshot.lastActivityAt, 125_000)
+    advance(5_000); sm5.onScreenCapture(['Thinking… (esc to interrupt)']); assert.equal(sm5.snapshot.lastActivityAt, 105_000)
+    advance(2_000); sm5.onOutputBytes(enc.encode('stream chunk')); assert.equal(sm5.snapshot.lastActivityAt, 105_000)
+    advance(3_000); sm5.onScreenCapture(['Done.\n> ']); assert.equal(sm5.snapshot.lastActivityAt, 110_000)
+    advance(4_000); sm5.onTmuxMetadata({ foregroundCommand: 'zsh', paneTitle: 'zsh' }); assert.equal(sm5.snapshot.lastActivityAt, 114_000)
+    advance(6_000); sm5.onUserInput({ submitted: true }); assert.equal(sm5.snapshot.lastActivityAt, 120_000)
+    advance(5_000); sm5.setProcessState('exited', { exitCode: 0 }); assert.equal(sm5.snapshot.lastActivityAt, 125_000)
     sm5.dispose()
   })
 
@@ -645,7 +595,7 @@ describe('builtin:terminal 3-axis state machine & summary projector', () => {
     const smGen = new TerminalStateMachine({
       presetId: 'opencode', presetCommand: 'opencode', statusStrategy: 'agent-heuristic',
       blockedPatterns: ['Permission required'], workingPatterns: ['ctrl+c to interrupt'],
-      debounceMs: 0, pendingIdleMs: 0, timers: { now: () => now, setTimer: () => 0, clearTimer: () => undefined }, getTailLines: () => [],
+      debounceMs: 0, pendingIdleMs: 0, now: () => now,
     })
     smGen.setProcessState('running')
     smGen.onTmuxMetadata({ foregroundCommand: 'opencode', paneTitle: 'opencode', paneDead: false })
@@ -669,7 +619,7 @@ describe('builtin:terminal 3-axis state machine & summary projector', () => {
     assert.deepEqual(extractDirectChildProcessInfo('  100 1 /bin/bash\n  210 100 node /usr/local/lib/node_modules/@anthropic-ai/claude-code/cli.js\n  310 210 rg x\n', 100), { processName: 'claude', detectedAgent: 'claude' })
 
     // Shell mode transitions: zsh -> vim -> zsh
-    const smSh = new TerminalStateMachine({ presetId: 'shell', debounceMs: 0, pendingIdleMs: 0, getTailLines: () => [] })
+    const smSh = new TerminalStateMachine({ presetId: 'shell', debounceMs: 0, pendingIdleMs: 0 })
     smSh.setProcessState('running')
     smSh.onTmuxMetadata({ foregroundCommand: '-zsh', paneDead: false })
     assert.deepEqual([smSh.snapshot.agentSignal.kind, smSh.snapshot.unreadAttention], ['idle_hint', false])
@@ -681,12 +631,16 @@ describe('builtin:terminal 3-axis state machine & summary projector', () => {
   })
 
   it('projects lightweight summary doc with discrete tones/labels and zero timestamps', () => {
+    type Row = Parameters<typeof projectTerminalSummary>[0][number]
+    const row = (id: string, changes: Partial<Row>): Row => ({
+      id, processState: 'running', signalKind: 'unknown', unreadAttention: false, attachedClients: 0, ...changes,
+    })
+    const exited = (id: string, exitCode: number, unreadAttention: boolean) => row(id, { processState: 'exited', unreadAttention, exitCode })
+    const blocked = row('t1', { signalKind: 'needs_attention', attachedClients: 1 })
+    const working = row('t1', { signalKind: 'working' })
+    const pair = [blocked, { ...working, id: 't2' }]
     const s1 = projectTerminalSummary([
-      { id: 't1', processState: 'running', signalKind: 'needs_attention', unreadAttention: false, attachedClients: 1 },
-      { id: 't2', processState: 'running', signalKind: 'working', unreadAttention: false, attachedClients: 0 },
-      { id: 't3', processState: 'running', signalKind: 'idle_hint', unreadAttention: false, attachedClients: 0 },
-      { id: 't4', processState: 'offline', signalKind: 'unknown', unreadAttention: false, attachedClients: 0 },
-      { id: 't5', processState: 'error', signalKind: 'unknown', unreadAttention: false, attachedClients: 0 },
+      ...pair, row('t3', { signalKind: 'idle_hint' }), row('t4', { processState: 'offline' }), row('t5', { processState: 'error' }),
     ])
     assert.deepEqual([s1.attentionCount, s1.attentionTone, s1.hasWorking], [2, 'error', true])
     assert.deepEqual(Object.keys(s1).sort(), ['attentionCount', 'attentionTone', 'hasWorking', 'terminals'])
@@ -695,12 +649,12 @@ describe('builtin:terminal 3-axis state machine & summary projector', () => {
     assert.equal(s1.terminals[2]!.statusLabel, undefined)
 
     const toneCases: Array<[Parameters<typeof projectTerminalSummary>[0], number, string, boolean]> = [
-      [[{ id: 't1', processState: 'running', signalKind: 'needs_attention', unreadAttention: false, attachedClients: 1 }, { id: 't2', processState: 'running', signalKind: 'working', unreadAttention: false, attachedClients: 0 }], 1, 'warn', true],
-      [[{ id: 't1', processState: 'exited', signalKind: 'unknown', unreadAttention: true, attachedClients: 0, exitCode: 0 }, { id: 't2', processState: 'exited', signalKind: 'unknown', unreadAttention: false, attachedClients: 0, exitCode: 0 }, { id: 't3', processState: 'exited', signalKind: 'unknown', unreadAttention: true, attachedClients: 0, exitCode: 1 }], 2, 'error', false],
-      [[{ id: 't1', processState: 'exited', signalKind: 'unknown', unreadAttention: true, attachedClients: 0, exitCode: 0 }, { id: 't2', processState: 'exited', signalKind: 'unknown', unreadAttention: false, attachedClients: 0, exitCode: 1 }], 1, 'ok', false],
-      [[{ id: 't1', processState: 'running', signalKind: 'working', unreadAttention: false, attachedClients: 0 }], 0, 'accent', true],
-      [[{ id: 't1', processState: 'starting', signalKind: 'unknown', unreadAttention: false, attachedClients: 0 }], 0, 'accent', true],
-      [[{ id: 't1', processState: 'offline', signalKind: 'unknown', unreadAttention: false, attachedClients: 0 }], 0, 'neutral', false],
+      [pair, 1, 'warn', true],
+      [[exited('t1', 0, true), exited('t2', 0, false), exited('t3', 1, true)], 2, 'error', false],
+      [[exited('t1', 0, true), exited('t2', 1, false)], 1, 'ok', false],
+      [[working], 0, 'accent', true],
+      [[row('t1', { processState: 'starting' })], 0, 'accent', true],
+      [[row('t1', { processState: 'offline' })], 0, 'neutral', false],
     ]
     for (const [rows, count, tone, working] of toneCases) {
       const proj = projectTerminalSummary(rows)
@@ -709,10 +663,10 @@ describe('builtin:terminal 3-axis state machine & summary projector', () => {
     assert.equal(areTerminalSummariesEqual(s1, structuredClone(s1)), true)
     assert.equal(areTerminalSummariesEqual(s1, projectTerminalSummary([])), false)
 
-    const titledA = projectTerminalSummary([{ id: 't1', title: '  claude-main  ', subtitle: '  gpu-1  ', processState: 'running', signalKind: 'working', unreadAttention: false, attachedClients: 0 }])
+    const titledA = projectTerminalSummary([{ ...working, title: '  claude-main  ', subtitle: '  gpu-1  ' }])
     assert.deepEqual([titledA.terminals[0]!.title, titledA.terminals[0]!.subtitle], ['claude-main', 'gpu-1'])
-    assert.equal(areTerminalSummariesEqual(titledA, projectTerminalSummary([{ id: 't1', title: 'claude-renamed', subtitle: 'gpu-1', processState: 'running', signalKind: 'working', unreadAttention: false, attachedClients: 0 }])), false)
-    assert.equal(areTerminalSummariesEqual(titledA, projectTerminalSummary([{ id: 't1', title: 'claude-main', subtitle: 'Allow?', processState: 'running', signalKind: 'working', unreadAttention: false, attachedClients: 0 }])), false)
+    assert.equal(areTerminalSummariesEqual(titledA, projectTerminalSummary([{ ...working, title: 'claude-renamed', subtitle: 'gpu-1' }])), false)
+    assert.equal(areTerminalSummariesEqual(titledA, projectTerminalSummary([{ ...working, title: 'claude-main', subtitle: 'Allow?' }])), false)
   })
 })
 
@@ -822,7 +776,7 @@ describe('builtin:terminal actor & manager (mocked pipes)', () => {
   it('probes win32 x86 error, linux presets, negative/incomplete probe cache guards, and host exec stdout drain', async () => {
     const { provider } = makeFakeTmuxProvider({
       nodes: { 'win-x86': { id: 'win-x86', online: true, platform: 'win32' }, 'linux-box': { id: 'linux-box', online: true, platform: 'linux' } },
-      onOpenPipe: () => { throw new Error('should not open pipe') },
+      beforeOpen: () => { throw new Error('should not open pipe') },
       onExec: (nid, cmd) => (nid === 'win-x86' && cmd === 'powershell.exe' ? { exitCode: 0, stderr: '', stdout: JSON.stringify({ arch: 'x86', binDir: 'C:\\b', dataDir: 'C:\\d', configPath: 'C:\\c', defaultShell: 'powershell.exe', candidates: [], installedBinaries: {}, resolvedBinaries: {} }) } : undefined),
       probeStdout: (nid) => (nid === 'linux-box' ? makeProbeStdout({ version: 'tmux 3.4', subscription: true, pauseAfter: true, sendKeysHex: true, bins: { agy: false, claude: true, codex: true } }) : ''),
     })
@@ -844,7 +798,7 @@ describe('builtin:terminal actor & manager (mocked pipes)', () => {
       { stdout: makeProbeStdout({ subscription: true, pauseAfter: true, sendKeysHex: true, bins: { agy: true, codex: true } }), stderr: '', exitCode: 0 },
     ]
     let execCount = 0
-    const { provider: p2 } = makeFakeTmuxProvider({ nodes: { code2: { id: 'code2', online: true, platform: 'linux' } }, onOpenPipe: () => { throw new Error('unused') }, onExec: () => scripted[execCount++]! })
+    const { provider: p2 } = makeFakeTmuxProvider({ nodes: { code2: { id: 'code2', online: true, platform: 'linux' } }, beforeOpen: () => { throw new Error('unused') }, onExec: () => scripted[execCount++]! })
     await withManager(p2, { ownerId: '' }, async ({ manager }) => {
       await assert.rejects(manager.probeNode({ nodeId: 'code2' }), isHelmxErr('terminal_probe_failed', 502, 'timed out'))
       await assert.rejects(manager.probeNode({ nodeId: 'code2' }), isHelmxErr('terminal_probe_failed', 502))
@@ -1050,7 +1004,7 @@ describe('builtin:terminal actor & manager (mocked pipes)', () => {
       },
     })
 
-    await withManager(provider, { sessionsDoc, debounceMs: 10, silenceMs: 60_000 }, async ({ manager }) => {
+    await withManager(provider, { sessionsDoc, debounceMs: 10 }, async ({ manager }) => {
       const c1 = await manager.create({ nodeId: 'node-1', cwd: '/work', requestId: 'req-create-1' })
       const dup = await manager.create({ nodeId: 'node-1', cwd: '/work', requestId: 'req-create-1' })
       assert.deepEqual([c1.deduplicated, dup.deduplicated, dup.item.id], [false, true, c1.item.id])
@@ -1149,7 +1103,7 @@ describe('builtin:terminal actor & manager (mocked pipes)', () => {
     })
     const launchDoc = createMemoryDoc<TerminalLaunchDoc>({ sessions: {}, presets: {} })
     const sessionsDoc = createMemoryDoc<TerminalSessionsDoc>({ items: [] })
-    await withManager(provider, { ownerId: 'aabbccddeeff', launchDoc, sessionsDoc, timers: { now: () => nowMs } }, async ({ manager }) => {
+    await withManager(provider, { ownerId: 'aabbccddeeff', launchDoc, sessionsDoc, now: () => nowMs }, async ({ manager }) => {
       assert.deepEqual((await manager.presetModels({ presetId: 'shell' })).supported, false)
       const cm = await manager.presetModels({ presetId: 'claude' })
       assert.ok(cm.supported && !cm.probed && cm.items.every((m) => m.source === 'static') && execEnvCalls === 0)
@@ -1367,7 +1321,7 @@ describe('builtin:terminal real local tmux 3.5a & agy integration', () => {
     let revokeCalled = 0
     const { manager: managerA } = createTestTerminalManager(provider, {
       identityDoc: identityDocA, sessionsDoc: sessionsDocA, presetsDoc: presetsDocA, summaryDoc: summaryDocA,
-      debounceMs: 50, silenceMs: 60_000, onRevokeChannels: () => { revokeCalled += 1 },
+      debounceMs: 50, onRevokeChannels: () => { revokeCalled += 1 },
     })
     await managerA.start()
 
@@ -1781,7 +1735,7 @@ function createLifecycleManager(hooks: LifecycleHooks, extra?: { sessionsDoc?: R
     },
   })
   const provider = Object.assign(tmux.provider, { livePipe: () => tmux.lastPipe()! })
-  const { manager, sessionsDoc, launchDoc } = createTestTerminalManager(provider, { ownerId: 'aabbccddeeff', ...extra, debounceMs: 10, silenceMs: 60_000 })
+  const { manager, sessionsDoc, launchDoc } = createTestTerminalManager(provider, { ownerId: 'aabbccddeeff', ...extra, debounceMs: 10 })
   return { manager, provider, sessionsDoc, launchDoc }
 }
 
@@ -1992,7 +1946,7 @@ describe('builtin:terminal review regression hardening', () => {
       paneMeta: tmuxPaneMetaLine({ width: 80, height: 24 }),
       onExec: (_n, cmd, args) => (cmd === 'tmux' && (args.includes('new-session') || args.includes('respawn-pane')) ? (colorArgs.push([...args]), { exitCode: 0, stderr: '', stdout: '%0\n' }) : undefined),
     })
-    await withManager(cp.provider, { debounceMs: 10, silenceMs: 60_000 }, async ({ manager: cm }) => {
+    await withManager(cp.provider, { debounceMs: 10 }, async ({ manager: cm }) => {
       const d = await cm.create({ nodeId: 'node-1', cwd: '/work' })
       await cm.restart({ id: d.item.id, expectedGeneration: d.item.generation })
       const c = await cm.create({ nodeId: 'node-1', cwd: '/work', env: { COLORTERM: '24bit' } })
@@ -2205,7 +2159,7 @@ describe('SP-6a terminal backend refactor invariants', () => {
       paneMeta: tmuxPaneMetaLine({ paneId: '%1', width: 80, height: 24, fgCmd: 'zsh', title: 'zsh', panePid: 4000 }),
       captureBody: () => '$ ',
     })
-    const pa = makeTestActor(pp.provider, { session: { id: 't-shell-act' }, capabilities: { supportsSubscription: true, supportsPauseAfter: true }, timers: { now: () => nowMs } })
+    const pa = makeTestActor(pp.provider, { session: { id: 't-shell-act' }, capabilities: { supportsSubscription: true, supportsPauseAfter: true }, now: () => nowMs })
     const cl = new FakeChannelClient()
     const rFrames = () => cl.jsonMessages.filter((m): m is Extract<TerminalServerControlMessage, { type: 'runtime' }> => m.type === 'runtime')
     try {

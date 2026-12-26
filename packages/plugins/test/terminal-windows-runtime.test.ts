@@ -11,22 +11,19 @@ import { performance } from 'node:perf_hooks'
 import { PassThrough } from 'node:stream'
 import { describe, it } from 'vitest'
 import { createEnvFabric } from '@helmx/envfabric'
+import { deferred, withTimeout } from '@helmx/test-kit'
 import { HelmxError } from '@helmx/protocol'
 import { createHostTerminalPipeProvider } from '../src/terminal.js'
-import { TerminalActor, type TerminalPipeOpenInput } from '../src/terminal/actor.js'
+import type { TerminalActor, TerminalExecResult, TerminalPipeOpenInput } from '../src/terminal/actor.js'
 import type { TerminalSessionsDoc } from '../src/terminal/contracts.js'
-import { PSMUX_DEFAULT_UNSET_ENV, PsmuxAdapter, type NodeTerminalRuntimeContext } from '../src/terminal/multiplexer-adapter.js'
-import { BUILTIN_TERMINAL_PRESETS } from '../src/terminal/presets.js'
+import { PSMUX_DEFAULT_UNSET_ENV, type NodeTerminalRuntimeContext } from '../src/terminal/multiplexer-adapter.js'
 import { cleanupDir, makeTempDir } from './helpers/plugin-test-env.js'
 import {
   FakeChannelClient, isHelmxErr, withManager,
-  FakePipeHandle,
   createMemoryDoc,
   createTestTerminalManager,
   makeFakeTmuxProvider,
-  makeNodeTmuxCapabilities,
-  makeTerminalSession,
-  tmuxCmdReply,
+  makeTestActor,
   tmuxPaneMetaLine,
   waitForCondition,
   type FakeTmuxProviderOptions,
@@ -60,80 +57,50 @@ const makeUpgradedProbe = (exePath: string, ver = '3.4.1', commit = 'abc1234', d
   candidates: [{ path: exePath, source: 'managed', exists: true, versionOutput: `tmux ${ver}\npsmux ${ver} (${commit} ${date})`, exitCode: 0, error: null }],
 })
 
-const makeWinRuntimeCtx = (overrides: Partial<NodeTerminalRuntimeContext> = {}): NodeTerminalRuntimeContext => ({
+const winRuntime: NodeTerminalRuntimeContext = {
   platform: 'win32', arch: 'x64', backend: 'psmux',
   binaryPath: WIN_PSMUX_EXE, binDir: WIN_BIN_DIR, configPath: WIN_CONFIG_PATH,
   dataDir: WIN_DATA_DIR, defaultShell: WIN_PWSH, osBuild: 26_300,
   resolvedBinaries: { claude: WIN_CLAUDE_CMD, agy: WIN_AGY_PS1 },
-  ...overrides,
-})
-
-const makeReplyPipe = (opts?: { paneMeta?: string; captureBody?: string; onCmd?: (cmd: string, p: FakePipeHandle, seq: number) => boolean | void }) => {
-  let seq = 1
-  return new FakePipeHandle((cmdLine, p) => {
-    const s = seq++
-    if (opts?.onCmd?.(cmdLine, p, s) === true) return
-    if (cmdLine.startsWith('display-message')) p.pushStdout(tmuxCmdReply(s, opts?.paneMeta ?? tmuxPaneMetaLine({ paneId: '%1', fgCmd: 'pwsh.exe' })))
-    else if (cmdLine.startsWith('capture-pane')) p.pushStdout(tmuxCmdReply(s, opts?.captureBody ?? ''))
-    else p.pushStdout(tmuxCmdReply(s, ''))
-  })
 }
 
-function makeWinProvider(opts: FakeTmuxProviderOptions & { nodeId?: string; getProbe?: () => string; psmuxBins?: string[] } = {}) {
-  const nodeId = opts.nodeId ?? 'win-1'
-  const bins = new Set([WIN_PSMUX_EXE, ...(opts.psmuxBins ?? [])])
-  const { nodeId: _n, getProbe, psmuxBins: _b, onExec: userExec, ...rest } = opts
+// Pause at the exact I/O boundary so invalidation cannot race the test's own polling.
+function barrier<T = void>() {
+  const entered = deferred()
+  const release = deferred<T>()
+  return {
+    wait: () => withTimeout(entered.promise, 1_000, 'expected terminal operation to reach barrier'),
+    block: () => { entered.resolve(); return release.promise },
+    resume: release.resolve,
+  }
+}
+
+const winWork = { nodeId: 'win-1', cwd: 'C:\\work' }
+const winRefresh = { nodeId: winWork.nodeId, refresh: true }
+const winPipe = { paneMeta: tmuxPaneMetaLine({ paneId: '%1', fgCmd: 'pwsh.exe' }), captureBody: '' }
+
+function makeWinProvider({ nodeId = winWork.nodeId, getProbe = makeWinProbeJson, psmuxBins = [], ...opts }:
+  FakeTmuxProviderOptions & { nodeId?: string; getProbe?: () => string | Promise<string>; psmuxBins?: string[] } = {}) {
   return makeFakeTmuxProvider({
     nodes: { [nodeId]: { id: nodeId, online: true, platform: 'win32' } },
     paneMeta: tmuxPaneMetaLine({ paneId: '%1', width: 120, height: 32, fgCmd: 'pwsh.exe', title: 'pwsh' }),
-    ...rest,
-    onExec: async (nid, command, args, execOpts) => {
-      if (userExec) {
-        const custom = await userExec(nid, command, args, execOpts)
-        if (custom !== undefined) return custom
-      }
-      if (command === 'powershell.exe') return { stdout: getProbe ? getProbe() : makeWinProbeJson(), stderr: '', exitCode: 0 }
-      if (bins.has(command) && args.includes('new-session')) return { stdout: '%1\n', stderr: '', exitCode: 0 }
-      return { stdout: '', stderr: '', exitCode: 0 }
-    },
+    windows: { binaries: new Set([WIN_PSMUX_EXE, ...psmuxBins]), probe: () => getProbe() },
+    ...opts,
   })
 }
 
 function makeWinActor(
-  provider: ReturnType<typeof makeWinProvider>['provider'],
-  overrides: {
-    id?: string
-    nodeId?: string
-    ownerId?: string
-    kind?: 'psmux' | 'tmux'
-    controlCommandTimeoutMs?: number
-    reconnectBackoffMs?: number[]
-    psmuxNamedKeySettleMs?: number
-  } = {},
+  provider: Parameters<typeof makeTestActor>[0],
+  { id, nodeId = 'win-1', ownerId = 'winactor01', kind = 'psmux', ...timing }: {
+    id: string; nodeId?: string; ownerId?: string; kind?: 'psmux' | 'tmux'
+    controlCommandTimeoutMs?: number; reconnectBackoffMs?: number[]; psmuxNamedKeySettleMs?: number
+  },
 ) {
-  const kind = overrides.kind ?? 'psmux'
-  const id = overrides.id ?? 'term-win-1'
-  const nodeId = overrides.nodeId ?? 'win-1'
-  return new TerminalActor({
-    session: makeTerminalSession({
-      id, nodeId, cwd: kind === 'psmux' ? 'C:\\work' : '/work', title: id,
-      tmuxSessionName: id.replace(/-/g, '_'), ownerId: overrides.ownerId ?? 'winactor01',
-    }),
-    preset: BUILTIN_TERMINAL_PRESETS.find((p) => p.id === 'shell'),
-    capabilities: makeNodeTmuxCapabilities(
-      kind === 'psmux'
-        ? { platform: 'win32', backend: 'psmux', supportsExtendedKeys: false, supportsAllowPassthrough: false, supportsSubscription: false, supportsPauseAfter: false, supportsSendKeysHexUtf8: true }
-        : { platform: 'linux', backend: 'tmux', supportsSubscription: true },
-    ),
-    ...(kind === 'psmux'
-      ? { adapter: PsmuxAdapter, runtimeContext: makeWinRuntimeCtx() }
-      : { runtimeContext: { platform: 'linux', backend: 'tmux', binaryPath: 'tmux' } }),
-    ...(overrides.controlCommandTimeoutMs !== undefined ? { controlCommandTimeoutMs: overrides.controlCommandTimeoutMs } : {}),
-    ...(overrides.reconnectBackoffMs !== undefined ? { reconnectBackoffMs: overrides.reconnectBackoffMs } : {}),
-    ...(overrides.psmuxNamedKeySettleMs !== undefined ? { psmuxNamedKeySettleMs: overrides.psmuxNamedKeySettleMs } : {}),
-    provider,
-    onStateChange: () => undefined,
-    onClientCountChange: () => undefined,
+  return makeTestActor(provider, {
+    session: { id, nodeId, ownerId, title: id, cwd: kind === 'psmux' ? 'C:\\work' : '/work', tmuxSessionName: id.replace(/-/g, '_'), createdAt: 1000 },
+    runtimeContext: kind === 'psmux' ? winRuntime : undefined,
+    capabilities: { supportsSubscription: kind === 'tmux' },
+    ...timing,
   })
 }
 
@@ -142,7 +109,7 @@ describe('builtin:terminal Windows psmux runtime & dual-backend routing', () => 
     let probePayload = makeWinProbeJson({ candidates: [] })
     let probeCalls = 0
     const { provider, execCalls } = makeWinProvider({
-      onOpenPipe: () => { throw new Error('probe must not open a control pipe') },
+      beforeOpen: () => { throw new Error('probe must not open a control pipe') },
       onExec: (nid, cmd, args) => {
         if (nid === 'win-1' && cmd === 'powershell.exe') {
           probeCalls += 1
@@ -161,7 +128,7 @@ describe('builtin:terminal Windows psmux runtime & dual-backend routing', () => 
       })
       assert.ok(missing.capabilities.installHint?.includes('psmux.exe'))
       assert.deepEqual(execCalls[0]?.options?.unsetEnv, PSMUX_DEFAULT_UNSET_ENV)
-      await assert.rejects(manager.create({ nodeId: 'win-1', cwd: 'C:\\work' }), isHelmxErr('terminal_psmux_unavailable', 409))
+      await assert.rejects(manager.create(winWork), isHelmxErr('terminal_psmux_unavailable', 409))
       assert.equal(probeCalls, 2)
 
       // 2. Incompatible build -> not cached
@@ -170,7 +137,7 @@ describe('builtin:terminal Windows psmux runtime & dual-backend routing', () => 
       assert.equal(incomp.capabilities.status, 'incompatible')
       assert.equal(incomp.capabilities.buildCommit, '20aa1d7')
       assert.equal(incomp.capabilities.errorCode, 'terminal_psmux_incompatible')
-      await assert.rejects(manager.create({ nodeId: 'win-1', cwd: 'C:\\work' }), isHelmxErr('terminal_psmux_incompatible', 409))
+      await assert.rejects(manager.create(winWork), isHelmxErr('terminal_psmux_incompatible', 409))
 
       // 3. HELMX_PSMUX_PATH fail-closed
       probePayload = makeWinProbeJson({ overrideRejected: true, overrideRejectedPath: 'C:\\tools\\psmux-renamed.exe' })
@@ -290,19 +257,19 @@ describe('builtin:terminal Windows psmux runtime & dual-backend routing', () => 
     const { provider, lastPipe } = makeWinProvider({
       readTextFileTail: async () => 'FATAL pipe attach failed token=ATTACH_SECRET_123',
       redactText: (t) => t.replaceAll('ATTACH_SECRET_123', '[REDACTED]'),
-      onOpenPipe: () => {
+      ...winPipe,
+      beforeOpen: () => {
         if (failAttach) throw new HelmxError('node_pipe_open_failed', 'psmux control attach refused', 502)
-        return makeReplyPipe()
       },
     })
 
     await withManager(provider, { ownerId: 'winatt01' }, async ({ manager }) => {
-      const created = await manager.create({ nodeId: 'win-1', cwd: 'C:\\work' })
+      const created = await manager.create(winWork)
       assert.equal(created.item.processState, 'error')
       assert.ok(created.item.errorMessage?.includes('server-startup.log:') && created.item.errorMessage?.includes('[REDACTED]') && !created.item.errorMessage?.includes('ATTACH_SECRET_123'))
 
       failAttach = false
-      const second = await manager.create({ nodeId: 'win-1', cwd: 'C:\\work' })
+      const second = await manager.create(winWork)
       assert.equal(second.item.processState, 'running')
       const prevPipe = lastPipe()!
       prevPipe.writtenCommands.length = 0
@@ -323,14 +290,14 @@ describe('builtin:terminal Windows psmux runtime & dual-backend routing', () => 
     let openAttempts = 0
     const { provider: retryProv } = makeWinProvider({
       readTextFileTail: async () => 'transient startup race',
-      onOpenPipe: () => {
+      ...winPipe, captureBody: 'PS C:\\work> ',
+      beforeOpen: () => {
         openAttempts += 1
         if (openAttempts === 1) throw new HelmxError('node_pipe_open_failed', 'psmux server still warming up', 502)
-        return makeReplyPipe({ captureBody: 'PS C:\\work> ' })
       },
     })
     await withManager(retryProv, { ownerId: 'winretry01', reconnectBackoffMs: [20, 40] }, async ({ manager }) => {
-      const created = await manager.create({ nodeId: 'win-1', cwd: 'C:\\work' })
+      const created = await manager.create(winWork)
       assert.equal(openAttempts, 1)
       assert.equal(created.item.processState, 'error')
       await waitForCondition(() => {
@@ -346,7 +313,7 @@ describe('builtin:terminal Windows psmux runtime & dual-backend routing', () => 
     let permAttempts = 0
     const { provider: permProv } = makeWinProvider({
       nodeId: 'win-perm',
-      onOpenPipe: () => { permAttempts += 1; throw new HelmxError('terminal_psmux_incompatible', 'rejected', 409) },
+      beforeOpen: () => { permAttempts += 1; throw new HelmxError('terminal_psmux_incompatible', 'rejected', 409) },
     })
     const permActor = makeWinActor(permProv, { id: 'term-perm-1', nodeId: 'win-perm', reconnectBackoffMs: [15, 15] })
     try {
@@ -488,7 +455,7 @@ describe('builtin:terminal Windows psmux runtime & dual-backend routing', () => 
     // 1. CLI clear-history
     const { provider: clearProv, execCalls: clearExecs, lastPipe } = makeWinProvider()
     await withManager(clearProv, { ownerId: 'winclear01' }, async ({ manager }) => {
-      const created = await manager.create({ nodeId: 'win-1', cwd: 'C:\\work' })
+      const created = await manager.create(winWork)
       const pipe = lastPipe()!
       pipe.writtenCommands.length = 0
       const res = await manager.clear({ id: created.item.id })
@@ -501,16 +468,10 @@ describe('builtin:terminal Windows psmux runtime & dual-backend routing', () => 
     })
 
     // 2. Control command timeout circuit breaker
-    let pipeAttempt = 0
     let hangSend = true
-    const pipes: FakePipeHandle[] = []
-    const { provider: toProv } = makeWinProvider({
-      onOpenPipe: () => {
-        const attempt = ++pipeAttempt
-        const pipe = makeReplyPipe({ onCmd: (cmd) => attempt === 1 && hangSend && cmd.startsWith('send-keys') })
-        pipes.push(pipe)
-        return pipe
-      },
+    const { provider: toProv, pipes } = makeWinProvider({
+      ...winPipe,
+      onCommand: (cmd, _seq, pipe): boolean => pipe === pipes[0] && hangSend && cmd.startsWith('send-keys'),
     })
     const actor = makeWinActor(toProv, { id: 'term-timeout-1', controlCommandTimeoutMs: 40, reconnectBackoffMs: [20] })
     try {
@@ -540,12 +501,12 @@ describe('builtin:terminal Windows psmux runtime & dual-backend routing', () => 
       },
     })
     await withManager(listProv, { ownerId: 'winlist01', sessionsDoc }, async ({ manager }) => {
-      const first = await manager.create({ nodeId: 'win-1', cwd: 'C:\\work' })
+      const first = await manager.create(winWork)
       listMode = 'empty'
       const closedEmpty = await manager.close({ id: first.item.id })
       assert.deepEqual([closedEmpty.closed, closedEmpty.tombstoned, sessionsDoc.get().items.length], [true, false, 0])
 
-      const second = await manager.create({ nodeId: 'win-1', cwd: 'C:\\work' })
+      const second = await manager.create(winWork)
       listMode = 'error'
       const closedErr = await manager.close({ id: second.item.id })
       assert.deepEqual([closedErr.tombstoned, sessionsDoc.get().items.length, sessionsDoc.get().items[0]!.desiredState], [true, 1, 'closing'])
@@ -661,7 +622,7 @@ describe('builtin:terminal Windows psmux runtime & dual-backend routing', () => 
     // 3. Missing canonicalizePath -> 501 not_supported
     const { provider: noCanonProv, execCalls: noCanonExecs } = makeWinProvider({ canonicalizePath: null })
     await withManager(noCanonProv, { ownerId: 'winnocanon' }, async ({ manager }) => {
-      await assert.rejects(manager.create({ nodeId: 'win-1', cwd: 'C:\\work' }), isHelmxErr('not_supported', 501))
+      await assert.rejects(manager.create(winWork), isHelmxErr('not_supported', 501))
       await assert.rejects(manager.create({ nodeId: 'win-1', cwd: 'C:\\work\\sub' }, { restricted: true, conversationNodeId: 'win-1', conversationCwd: 'C:\\work', platform: 'win32' }), isHelmxErr('not_supported', 501))
       assert.equal(noCanonExecs.some((c) => c.command === WIN_PSMUX_EXE && c.args.includes('new-session')), false)
     })
@@ -683,7 +644,7 @@ describe('builtin:terminal Windows psmux runtime & dual-backend routing', () => 
       },
     })
     await withManager(staleProv, { ownerId: 'winstale01', reconnectBackoffMs: [15, 15] }, async ({ manager }) => {
-      const created = await manager.create({ nodeId: 'win-1', cwd: 'C:\\work' })
+      const created = await manager.create(winWork)
       assert.equal(staleOpens[0]!.input.command, WIN_PSMUX_EXE)
       nodeOnline = false
       await manager.onNodeChanged('win-1', false)
@@ -706,59 +667,47 @@ describe('builtin:terminal Windows psmux runtime & dual-backend routing', () => 
     })
 
     // 2. Concurrent probe epoch guard & stop() abort
-    let probeMode: 'ready' | 'defer-old' | 'incomp' | 'defer-stop' = 'ready'
-    let resolveOld: ((v: { stdout: string; stderr: string; exitCode: number }) => void) | undefined
-    let resolveStop: ((v: { stdout: string; stderr: string; exitCode: number }) => void) | undefined
-    const { provider: epochProv, openCalls: epochOpens } = makeWinProvider({
-      onExec: (_nid, cmd) => {
-        if (cmd !== 'powershell.exe') return undefined
-        if (probeMode === 'ready') return { stdout: makeWinProbeJson(), stderr: '', exitCode: 0 }
-        if (probeMode === 'incomp') return { stdout: INCOMPATIBLE_PROBE, stderr: '', exitCode: 0 }
-        return new Promise((r) => { if (probeMode === 'defer-old') resolveOld = r; else resolveStop = r })
-      },
-    })
+    const oldProbe = barrier<string>()
+    const stopProbe = barrier<string>()
+    let getProbe = () => Promise.resolve(makeWinProbeJson())
+    const { provider: epochProv, openCalls: epochOpens } = makeWinProvider({ getProbe: () => getProbe() })
     await withManager(epochProv, { ownerId: 'winepoch01' }, async ({ manager }) => {
-      const created = await manager.create({ nodeId: 'win-1', cwd: 'C:\\work' })
+      const created = await manager.create(winWork)
       await manager.onNodeChanged('win-1', false)
-      probeMode = 'defer-old'
-      const lateOld = manager.probeNode({ nodeId: 'win-1', refresh: true })
-      await waitForCondition(() => resolveOld !== undefined, 1_000)
-      probeMode = 'incomp'
-      assert.equal((await manager.probeNode({ nodeId: 'win-1', refresh: true })).capabilities.status, 'incompatible')
-      resolveOld!({ stdout: makeWinProbeJson(), stderr: '', exitCode: 0 })
+      getProbe = oldProbe.block
+      const lateOld = manager.probeNode(winRefresh)
+      await oldProbe.wait()
+      getProbe = async () => INCOMPATIBLE_PROBE
+      assert.equal((await manager.probeNode(winRefresh)).capabilities.status, 'incompatible')
+      oldProbe.resume(makeWinProbeJson())
       assert.equal((await lateOld).capabilities.status, 'incompatible')
       await assert.rejects(manager.send({ id: created.item.id, text: 'blocked' }), isHelmxErr('terminal_psmux_incompatible', 409))
       assert.equal(epochOpens.length, 1)
 
-      probeMode = 'defer-stop'
-      const atStop = manager.probeNode({ nodeId: 'win-1', refresh: true })
-      await waitForCondition(() => resolveStop !== undefined, 1_000)
+      getProbe = stopProbe.block
+      const atStop = manager.probeNode(winRefresh)
+      await stopProbe.wait()
       await manager.stop()
-      resolveStop!({ stdout: makeWinProbeJson(), stderr: '', exitCode: 0 })
+      stopProbe.resume(makeWinProbeJson())
       await assert.rejects(atStop, isHelmxErr('aborted', 499))
     })
 
     // 3. Mid-create stamp invalidation & mid-reconcile invalidation
     const UPGRADED2 = `${WIN_BIN_DIR}\\psmux-3.4.2-x64\\psmux.exe`
     let p3 = makeWinProbeJson()
-    let holdStamp = true
-    let resolveStamp: (() => void) | undefined
+    const stamp = barrier()
     let holdRecOpen = false
-    let resolveRecOpen: (() => void) | undefined
+    const recOpen = barrier()
     const sDoc3 = createMemoryDoc<TerminalSessionsDoc>({ items: [] })
     const { provider: prov3, openCalls: opens3 } = makeWinProvider({
       psmuxBins: [UPGRADED2],
       getProbe: () => p3,
-      onOpenPipe: async () => {
-        if (holdRecOpen) { holdRecOpen = false; await new Promise<void>((r) => { resolveRecOpen = r }) }
-        return makeReplyPipe()
+      ...winPipe,
+      beforeOpen: async () => {
+        if (holdRecOpen) { holdRecOpen = false; await recOpen.block() }
       },
       onExec: async (_nid, cmd, args) => {
-        if (cmd === WIN_PSMUX_EXE && args.includes('set-option') && holdStamp) {
-          holdStamp = false
-          await new Promise<void>((r) => { resolveStamp = r })
-          return { stdout: '', stderr: '', exitCode: 0 }
-        }
+        if (cmd === WIN_PSMUX_EXE && args.includes('set-option')) await stamp.block()
         if ((cmd === WIN_PSMUX_EXE || cmd === UPGRADED2) && args.includes('list-sessions')) {
           return { stdout: sDoc3.get().items.map((s) => `${s.tmuxSessionName}\t%1\t${s.ownerId}\t${s.id}\t0\t\tpwsh.exe\tpwsh`).join('\n') + '\n', stderr: '', exitCode: 0 }
         }
@@ -766,11 +715,11 @@ describe('builtin:terminal Windows psmux runtime & dual-backend routing', () => 
       },
     })
     await withManager(prov3, { ownerId: 'winstamp01', sessionsDoc: sDoc3 }, async ({ manager, identityDoc, presetsDoc, launchDoc, summaryDoc }) => {
-      const cp = manager.create({ nodeId: 'win-1', cwd: 'C:\\work' })
-      await waitForCondition(() => resolveStamp !== undefined, 1_000)
+      const cp = manager.create(winWork)
+      await stamp.wait()
       p3 = INCOMPATIBLE_PROBE
-      assert.equal((await manager.probeNode({ nodeId: 'win-1', refresh: true })).capabilities.status, 'incompatible')
-      resolveStamp!()
+      assert.equal((await manager.probeNode(winRefresh)).capabilities.status, 'incompatible')
+      stamp.resume()
       const created = await cp
       assert.equal(opens3.length, 0)
       await assert.rejects(manager.send({ id: created.item.id, text: 'blocked' }), isHelmxErr('terminal_psmux_incompatible', 409))
@@ -778,17 +727,17 @@ describe('builtin:terminal Windows psmux runtime & dual-backend routing', () => 
       p3 = makeUpgradedProbe(UPGRADED2, '3.4.2', 'def5678', '2026-12-22')
       await manager.send({ id: created.item.id, text: 'go' })
       assert.equal(opens3[0]!.input.command, UPGRADED2)
-      await manager.create({ nodeId: 'win-1', cwd: 'C:\\work' })
+      await manager.create(winWork)
       await manager.stop()
 
       await withManager(prov3, { identityDoc, sessionsDoc: sDoc3, presetsDoc, launchDoc, summaryDoc }, async ({ manager: mRec }) => {
         const before = opens3.length
         holdRecOpen = true
         const recP = mRec.reconcile('win-1')
-        await waitForCondition(() => resolveRecOpen !== undefined, 1_000)
+        await recOpen.wait()
         p3 = INCOMPATIBLE_PROBE
-        assert.equal((await mRec.probeNode({ nodeId: 'win-1', refresh: true })).capabilities.status, 'incompatible')
-        resolveRecOpen!()
+        assert.equal((await mRec.probeNode(winRefresh)).capabilities.status, 'incompatible')
+        recOpen.resume()
         await recP
         assert.equal(opens3.length - before, 1)
       })
@@ -796,47 +745,36 @@ describe('builtin:terminal Windows psmux runtime & dual-backend routing', () => 
 
     // 4. Mid-restart canonicalize & respawn invalidation
     let p4 = makeWinProbeJson()
-    let deferCanon = false
-    let resolveCanon: ((v: string) => void) | undefined
-    let deferRespawn = false
-    let resolveRespawn: ((v: { stdout: string; stderr: string; exitCode: number }) => void) | undefined
+    const canonicalize = barrier<string>()
+    const respawn = barrier<TerminalExecResult>()
+    let phase: 'create' | 'canonicalize' | 'respawn' = 'create'
     const { provider: prov4, execCalls: execs4 } = makeWinProvider({
       getProbe: () => p4,
-      canonicalizePath: async (_nid, target) => {
-        if (deferCanon) { deferCanon = false; return new Promise((r) => { resolveCanon = r }) }
-        return `\\\\?\\${target}`
-      },
-      onExec: async (_nid, cmd, args) => {
-        if (cmd === WIN_PSMUX_EXE && args.includes('respawn-pane') && deferRespawn) {
-          deferRespawn = false
-          return new Promise((r) => { resolveRespawn = r })
-        }
-        return undefined
-      },
+      canonicalizePath: async (_nid, target) => phase === 'canonicalize' ? canonicalize.block() : `\\\\?\\${target}`,
+      onExec: (_nid, cmd, args) => cmd === WIN_PSMUX_EXE && args.includes('respawn-pane') && phase === 'respawn' ? respawn.block() : undefined,
     })
     await withManager(prov4, { ownerId: 'winrst01' }, async ({ manager }) => {
-      const created = await manager.create({ nodeId: 'win-1', cwd: 'C:\\work' })
-      deferCanon = true
-      const rp1 = manager.restart({ id: created.item.id })
-      await waitForCondition(() => resolveCanon !== undefined, 1_000)
-      p4 = INCOMPATIBLE_PROBE
-      await manager.probeNode({ nodeId: 'win-1', refresh: true })
-      const respBefore = execs4.filter((c) => c.command === WIN_PSMUX_EXE && c.args.includes('respawn-pane')).length
-      resolveCanon!('\\\\?\\C:\\work')
-      await assert.rejects(rp1, isHelmxErr('terminal_psmux_incompatible', 409))
-      assert.equal(execs4.filter((c) => c.command === WIN_PSMUX_EXE && c.args.includes('respawn-pane')).length, respBefore)
-
-      p4 = makeWinProbeJson()
-      await manager.probeNode({ nodeId: 'win-1', refresh: true })
-      deferRespawn = true
-      const rp2 = manager.restart({ id: created.item.id })
-      await waitForCondition(() => resolveRespawn !== undefined, 1_000)
-      p4 = INCOMPATIBLE_PROBE
-      await manager.probeNode({ nodeId: 'win-1', refresh: true })
-      const nsBefore = execs4.filter((c) => c.command === WIN_PSMUX_EXE && c.args.includes('new-session')).length
-      resolveRespawn!({ stdout: '', stderr: "can't find session", exitCode: 1 })
-      await assert.rejects(rp2, isHelmxErr('terminal_psmux_incompatible', 409))
-      assert.equal(execs4.filter((c) => c.command === WIN_PSMUX_EXE && c.args.includes('new-session')).length, nsBefore)
+      const { item } = await manager.create(winWork)
+      for (const [boundary, gate, nextCommand] of [
+        ['canonicalize', canonicalize, 'respawn-pane'],
+        ['respawn', respawn, 'new-session'],
+      ] as const) {
+        if (boundary === 'respawn') {
+          p4 = makeWinProbeJson()
+          await manager.probeNode(winRefresh)
+        }
+        phase = boundary
+        const restart = manager.restart({ id: item.id })
+        await gate.wait()
+        p4 = INCOMPATIBLE_PROBE
+        await manager.probeNode(winRefresh)
+        const count = () => execs4.filter((c) => c.command === WIN_PSMUX_EXE && c.args.includes(nextCommand)).length
+        const before = count()
+        if (boundary === 'canonicalize') gate.resume('\\\\?\\C:\\work')
+        else gate.resume({ stdout: '', stderr: "can't find session", exitCode: 1 })
+        await assert.rejects(restart, isHelmxErr('terminal_psmux_incompatible', 409))
+        assert.equal(count(), before)
+      }
     })
   })
 
@@ -844,20 +782,19 @@ describe('builtin:terminal Windows psmux runtime & dual-backend routing', () => 
     // 1. Pre-reply exit backoff progression & reset after healthy reply
     const ts: number[] = []
     let attempts = 0
-    const pipes: FakePipeHandle[] = []
-    const { provider: bootProv } = makeWinProvider({
+    const { provider: bootProv, pipes } = makeWinProvider({
+      ...winPipe,
       readTextFileTail: async () => 'fatal: psmux control client exited token=ghp_earlyexit123456',
       redactText: (t) => t.replace(/ghp_[a-zA-Z0-9]+/g, '[REDACTED]'),
-      onOpenPipe: () => {
-        const a = ++attempts
-        ts.push(Date.now())
-        const pipe = makeReplyPipe({ onCmd: (_cmd, p) => { if (a <= 2) { p.emitExited(1); return true } return false } })
-        pipes.push(pipe)
-        return pipe
+      beforeOpen: () => { attempts += 1; ts.push(Date.now()) },
+      onCommand(_cmd, _seq, pipe): boolean {
+        if (pipes.indexOf(pipe) >= 2) return false
+        pipe.emitExited(1)
+        return true
       },
     })
     await withManager(bootProv, { ownerId: 'winboot01', reconnectBackoffMs: [40, 160, 320] }, async ({ manager }) => {
-      const created = await manager.create({ nodeId: 'win-1', cwd: 'C:\\work' })
+      const created = await manager.create(winWork)
       assert.equal(created.item.processState, 'error')
       assert.ok(created.item.errorMessage?.includes('server-startup.log:') && created.item.errorMessage?.includes('[REDACTED]') && !created.item.errorMessage?.includes('ghp_earlyexit123456'))
       await waitForCondition(() => manager.list({ nodeId: 'win-1' }).items[0]?.processState === 'running', 2_500)
@@ -875,10 +812,10 @@ describe('builtin:terminal Windows psmux runtime & dual-backend routing', () => 
     const { provider: noLogProv } = makeWinProvider({
       readTextFileTail: async () => undefined,
       redactText: (t) => t.replace(/ghp_[a-zA-Z0-9]+/g, '[REDACTED]'),
-      onOpenPipe: () => { permCalls += 1; throw new HelmxError('terminal_psmux_incompatible', 'psmux rejected token=ghp_nolog999', 409) },
+      beforeOpen: () => { permCalls += 1; throw new HelmxError('terminal_psmux_incompatible', 'psmux rejected token=ghp_nolog999', 409) },
     })
     await withManager(noLogProv, { ownerId: 'winnolog01', reconnectBackoffMs: [15, 30] }, async ({ manager }) => {
-      const created = await manager.create({ nodeId: 'win-1', cwd: 'C:\\work' })
+      const created = await manager.create(winWork)
       assert.equal(created.item.processState, 'error')
       assert.ok(created.item.errorMessage?.includes('Failed to attach psmux control pipe:') && created.item.errorMessage?.includes('[REDACTED]') && !created.item.errorMessage?.includes('ghp_nolog999') && !created.item.errorMessage?.includes('server-startup.log:'))
       await new Promise<void>((r) => setTimeout(r, 60))
@@ -887,16 +824,22 @@ describe('builtin:terminal Windows psmux runtime & dual-backend routing', () => 
 
     // 3. Slow tail read resolving after recovery never clobbers running back to error
     let slowAttempts = 0
-    let resolveSlow: ((v: string | undefined) => void) | undefined
+    const slowTail = barrier<string>()
     const { provider: slowProv } = makeWinProvider({
-      readTextFileTail: () => new Promise((r) => { resolveSlow = r }),
-      onOpenPipe: () => (++slowAttempts === 1 ? new FakePipeHandle((_c, p) => p.emitExited(1)) : makeReplyPipe()),
+      readTextFileTail: slowTail.block,
+      ...winPipe,
+      beforeOpen: () => { slowAttempts += 1 },
+      onCommand(_cmd, _seq, pipe) {
+        if (slowAttempts > 1) return false
+        pipe.emitExited(1)
+        return true
+      },
     })
     await withManager(slowProv, { ownerId: 'winslowtail', reconnectBackoffMs: [20, 40] }, async ({ manager }) => {
-      const cp = manager.create({ nodeId: 'win-1', cwd: 'C:\\work' })
-      await waitForCondition(() => resolveSlow !== undefined, 1_000)
+      const cp = manager.create(winWork)
+      await slowTail.wait()
       await waitForCondition(() => slowAttempts >= 2 && manager.list({ nodeId: 'win-1' }).items[0]?.processState === 'running', 1_500)
-      resolveSlow!('stale startup crash line')
+      slowTail.resume('stale startup crash line')
       const created = await cp
       assert.deepEqual([created.item.processState, created.item.errorMessage], ['running', undefined])
       const cur = manager.list({ nodeId: 'win-1' }).items[0]
@@ -915,7 +858,8 @@ describe('builtin:terminal Windows psmux runtime & dual-backend routing', () => 
       const nodeId = kind === 'psmux' ? 'win-settle' : 'linux-settle'
       const { provider } = makeFakeTmuxProvider({
         nodes: { [nodeId]: { id: nodeId, online: true, platform: kind === 'psmux' ? 'win32' : 'linux' } },
-        onOpenPipe: () => makeReplyPipe({ onCmd: (cmd) => { stamped.push({ cmd, at: performance.now() }); return false } }),
+        ...winPipe,
+        onCommand: (cmd) => { stamped.push({ cmd, at: performance.now() }) },
       })
       const actor = makeWinActor(provider, { id: `term_${kind}_settle`, nodeId, ownerId: `owner-${kind}-settle`, kind, psmuxNamedKeySettleMs: settleMs })
       try {

@@ -11,7 +11,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } fro
 import type { ScreenProps } from '@helmx/protocol/browser'
 import {
   Badge, Button, ConfirmDialog, DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuPortal,
-  DropdownMenuTrigger, EmptyState, HelmxIcon, IconButton, LoadingState, PointDropdownMenu, Popover,
+  DropdownMenuTrigger, EmptyState, HelmxIcon, IconButton, LoadingState, Popover,
   PopoverContent, PopoverPortal, PopoverTrigger, Screen, ScreenToolbar, SearchBox, Select, Stack, StatusLight,
   TabCount, Tabs, TabsList, TabsTrigger, Tooltip, WORKING_SET_ROW_TRIGGER_SELECTOR,
   WorkingSetActionBar, WorkingSetControlRow, WorkingSetGroupTrigger, WorkingSetList, WorkingSetRow,
@@ -35,7 +35,7 @@ import {
 } from './list-model.ts'
 import {
   buildNodeDisplayNames, getTerminalScreenRuntime,
-  useNowTick, useTerminalActions, useTerminalItemMenus, useTerminalList, useTerminalLiveDocs,
+  type TerminalItemActions, useNowTick, useTerminalActions, useTerminalItemMenus, useTerminalList, useTerminalLiveDocs,
   useTerminalPreferences, useTerminalRuntimeDetails, useTerminalViewportControls,
 } from './live-docs.ts'
 import type { TerminalWsClientOptions } from './ws-client.ts'
@@ -46,7 +46,7 @@ import { TerminalTitlePopover } from './TerminalTitlePopover.tsx'
 import { CreateTerminalDialog, PresetManagerDialog } from './TerminalDialogs.tsx'
 import { TerminalShortcutsDialog, type TerminalShortcutCreateSeed } from './ShortcutDialogs.tsx'
 import {
-  TerminalActionMenu, TerminalActionMenuItems, TerminalCloseConfirmDialog, TerminalRenameModal,
+  TerminalActionMenu, TerminalContextMenu, TerminalActionDialogs,
   TerminalStatusLight, TerminalViewportToolbarControls,
 } from './terminal-actions.tsx'
 
@@ -56,15 +56,13 @@ export interface TerminalWorkspaceScreenProps extends Partial<ScreenProps> {
   xtermCtors?: XtermAddonConstructors
 }
 
-interface SidebarListProps {
+interface SidebarListProps extends Required<TerminalItemActions> {
   items: readonly TerminalListItem[]; presets: readonly TerminalPreset[]; activeId: string; isOverviewMode: boolean
   createDialogOpen: boolean; groupBy: TerminalGroupBy; onGroupByChange: (next: TerminalGroupBy) => void
   searchQuery: string; onSearchChange: (q: string) => void; nodeNames: ReadonlyMap<string, string>
   nodeOnlineMap: ReadonlyMap<string, boolean>; collapsedGroups: Readonly<Record<string, boolean>>
   onToggleGroup: (groupKey: string) => void; onOpenOverview: () => void; onSelectTerminal: (id: string) => void
-  onOpenSplitTerminal: (id: string) => void; onRequestRestart: (item: TerminalListItem) => void
-  onRequestNewFromTerminal: (item: TerminalListItem) => void; onRequestRename: (item: TerminalListItem) => void
-  onRequestClose: (item: TerminalListItem) => void; onOpenCreate: (seed?: TerminalCreateSeed) => void
+  onOpenCreate: (seed?: TerminalCreateSeed) => void
 }
 
 function shouldSkipTerminalRowClick(target: EventTarget | null, rowEl: HTMLElement): boolean {
@@ -77,7 +75,7 @@ function TerminalSidebar(props: SidebarListProps): ReactNode {
   const {
     items, presets, activeId, isOverviewMode, createDialogOpen, groupBy, onGroupByChange, searchQuery, onSearchChange,
     nodeNames, nodeOnlineMap, collapsedGroups, onToggleGroup, onOpenOverview, onSelectTerminal, onOpenSplitTerminal,
-    onRequestRestart, onRequestNewFromTerminal, onRequestRename, onRequestClose, onOpenCreate,
+    onOpenCreate,
   } = props
   const locale = usePluginLocale()
   const t = usePluginTranslator()
@@ -107,7 +105,7 @@ function TerminalSidebar(props: SidebarListProps): ReactNode {
     return visible
   }, [groups, searchActive, collapsedGroups])
 
-  const menus = useTerminalItemMenus(filtered, visibleItemIds, WORKING_SET_ROW_TRIGGER_SELECTOR)
+  const menus = useTerminalItemMenus(props, 'terminal-sidebar', WORKING_SET_ROW_TRIGGER_SELECTOR, filtered, visibleItemIds)
   useEffect(() => { if (searchOpen) searchInputRef.current?.focus({ preventScroll: true }) }, [searchOpen])
 
   const groupByOptions: ReadonlyArray<{ value: TerminalGroupBy; label: string; icon: HelmxIconName }> = [
@@ -116,7 +114,6 @@ function TerminalSidebar(props: SidebarListProps): ReactNode {
     { value: 'node', label: t(TERMINAL_COPY.groupByNode), icon: 'server' },
   ]
   const currentGroupLabel = groupByOptions.find((o) => o.value === groupBy)?.label ?? t(TERMINAL_COPY.groupByStatus)
-  const menuActions = { testIdPrefix: 'terminal-sidebar', onOpenSplitTerminal, onRequestRestart, onRequestNewFromTerminal, onRequestRename, onRequestClose }
   const localNodeLabel = t(TERMINAL_COPY.localNode)
 
   return (
@@ -253,12 +250,7 @@ function TerminalSidebar(props: SidebarListProps): ReactNode {
                         triggerProps={{ 'data-sidebar-nav-close': 'true', ...buttonHandlers }}
                         status={d.status.tone !== null ? <TerminalStatusLight status={d.status} /> : undefined}
                         actionsProps={{ 'data-sidebar-nav-close': 'false' }}
-                        actions={
-                          <TerminalActionMenu
-                            {...menuActions} item={item} open={menus.openBtnMenuId === item.id} closeMenu={menus.closeBtnMenu}
-                            onOpenChange={(open) => { if (open) menus.closeContextMenu(); menus.setOpenBtnMenuId(open ? item.id : null) }}
-                          />
-                        }
+                        actions={<TerminalActionMenu menus={menus} item={item} />}
                         meta={metaParts.length > 0 ? metaParts : undefined}
                         metaTrailing={d.relativeTime ? <span className="term-sidebar-row-time tabular-nums">{d.relativeTime}</span> : undefined}
                         {...rowHandlers}
@@ -272,9 +264,7 @@ function TerminalSidebar(props: SidebarListProps): ReactNode {
           })
         )}
       </WorkingSetList>
-      <PointDropdownMenu {...menus.contextMenu.menuProps} aria-label={t(TERMINAL_COPY.moreActions)}>
-        {menus.contextTargetItem ? <TerminalActionMenuItems {...menuActions} item={menus.contextTargetItem} closeMenu={menus.closeContextMenu} /> : null}
-      </PointDropdownMenu>
+      <TerminalContextMenu menus={menus} />
     </div>
   )
 }
@@ -376,7 +366,7 @@ export function TerminalWorkspaceScreen(props: TerminalWorkspaceScreenProps): Re
     setPendingMacroSeed(null)
     dialog.openItem(mode)
   }, runtimeStore.update)
-  const { controllerRef, viewportState, shortcutsPopoverOpen } = viewport
+  const { controllerRef, shortcutsPopoverOpen } = viewport
 
   usePluginCommand('search-terminal', () => controllerRef.current?.openSearch(), { enabled: hasActiveTerminal })
   usePluginCommand('toggle-sendbox', () => controllerRef.current?.toggleSendBox(), { enabled: hasActiveTerminal })
@@ -450,15 +440,17 @@ export function TerminalWorkspaceScreen(props: TerminalWorkspaceScreenProps): Re
     },
   })
 
+  const itemActions = {
+    onOpenSplitTerminal: handleOpenSplitTerminal, onRequestNewFromTerminal: handleNewFromTerminal,
+    onRequestRestart: actions.restart, onRequestRename: actions.startRename, onRequestClose: actions.requestClose,
+  }
   const sidebarElement = (
     <TerminalSidebar
       items={terminals} presets={presets} activeId={activeTerminal?.id ?? ''} isOverviewMode={isOverviewMode}
       createDialogOpen={createDialogOpen} groupBy={sidebarGroupBy} onGroupByChange={setSidebarGroupBy}
       searchQuery={sidebarSearchQuery} onSearchChange={setSidebarSearchQuery} nodeNames={nodeNames} nodeOnlineMap={nodeOnlineMap}
       collapsedGroups={sidebarCollapsedGroups} onToggleGroup={(k) => setSidebarCollapsedGroups({ ...sidebarCollapsedGroups, [k]: !sidebarCollapsedGroups[k] })}
-      onOpenOverview={handleOpenOverview} onSelectTerminal={handleSelectTerminal} onOpenSplitTerminal={handleOpenSplitTerminal}
-      onRequestRestart={(item) => void actions.restart(item)} onRequestNewFromTerminal={handleNewFromTerminal}
-      onRequestRename={actions.startRename} onRequestClose={actions.requestClose}
+      onOpenOverview={handleOpenOverview} onSelectTerminal={handleSelectTerminal} {...itemActions}
       onOpenCreate={(seed) => handleOpenCreateDialog(seed?.nodeId, seed?.cwd)}
     />
   )
@@ -474,7 +466,7 @@ export function TerminalWorkspaceScreen(props: TerminalWorkspaceScreenProps): Re
       ) : null}
       {activeTerminal ? (
         <>
-          <TerminalViewportToolbarControls terminal={activeTerminal} {...viewport.toolbarProps} sendBoxDesktopOnly />
+          <TerminalViewportToolbarControls terminal={activeTerminal} viewport={viewport} sendBoxDesktopOnly />
           {changesPluginActive ? (
             <IconButton
               variant="ghost" size="sm" icon="file-diff" label={t(TERMINAL_COPY.splitChanges)} className="term-topbar-desktop-only"
@@ -485,14 +477,10 @@ export function TerminalWorkspaceScreen(props: TerminalWorkspaceScreenProps): Re
         </>
       ) : null}
       <TerminalMoreMenu
-        terminal={activeTerminal} viewportState={viewportState} controllerRef={controllerRef} inline={props.inlineDialog}
+        terminal={activeTerminal} viewport={viewport} actions={actions} inline={props.inlineDialog}
         onOpenPresets={() => dialog.openItem('presets')} onOpenShortcutsManager={() => dialog.openItem('shortcuts')}
         onOpenToolbarManager={() => dialog.openItem('toolbar')} onOpenCreate={() => handleOpenCreateDialog()}
-        onRequestDuplicate={activeTerminal ? () => void actions.duplicate(activeTerminal) : undefined}
-        onRequestNewFromTerminal={activeTerminal ? () => handleNewFromTerminal(activeTerminal) : undefined}
-        onRequestRename={activeTerminal ? () => actions.startRename(activeTerminal) : undefined}
-        onRestart={activeTerminal ? () => void actions.restart(activeTerminal) : undefined}
-        onRequestClose={activeTerminal ? () => actions.requestClose(activeTerminal) : undefined}
+        onRequestNewFromTerminal={handleNewFromTerminal}
       />
       <Button
         variant="primary" size="sm" icon="plus" className="term-topbar-new-terminal-btn" data-testid="terminal-topbar-new-terminal"
@@ -626,9 +614,7 @@ export function TerminalWorkspaceScreen(props: TerminalWorkspaceScreenProps): Re
               onToggleGroup={(k) => setOverviewCollapsedGroups({ ...overviewCollapsedGroups, [k]: !overviewCollapsedGroups[k] })}
               selectedNodeFilter={selectedNodeFilter} selectedProjectFilter={selectedProjectFilter} onSelectProjectFilter={setSelectedProjectFilter}
               statusFilter={statusFilter} searchQuery={overviewSearchQuery}
-              onSelectTerminal={handleSelectTerminal} onOpenSplitTerminal={handleOpenSplitTerminal}
-              onRequestRestart={(item) => void actions.restart(item)} onRequestNewFromTerminal={handleNewFromTerminal}
-              onRequestRename={actions.startRename} onRequestClose={actions.requestClose}
+              onSelectTerminal={handleSelectTerminal} {...itemActions}
               onPruneExited={() => actions.setConfirmPruneOpen(true)} pruningExited={actions.pruningExited}
               onResetFilters={() => { setSelectedNodeFilter('all'); setSelectedProjectFilter('all'); setStatusFilter('all'); setOverviewSearchQuery('') }}
             />
@@ -659,15 +645,7 @@ export function TerminalWorkspaceScreen(props: TerminalWorkspaceScreenProps): Re
           onConfirm={() => void actions.confirmPruneExited(selectedNodeFilter)} onCancel={() => actions.setConfirmPruneOpen(false)}
         />
 
-        <TerminalCloseConfirmDialog
-          item={actions.pendingCloseItem} pending={actions.closing} inline={props.inlineDialog} showItemContext
-          onConfirm={(item) => void actions.executeClose(item)} onClose={() => actions.setPendingCloseItem(null)}
-        />
-
-        <TerminalRenameModal
-          open={actions.renamingItem !== null} value={actions.renameDraft} pending={actions.renaming} error={actions.renameError} inline={props.inlineDialog}
-          onChange={actions.setRenameDraft} onConfirm={() => void actions.confirmRename()} onClose={() => actions.setRenamingItem(null)}
-        />
+        <TerminalActionDialogs actions={actions} inline={props.inlineDialog} showItemContext />
       </div>
     </Screen>
   )

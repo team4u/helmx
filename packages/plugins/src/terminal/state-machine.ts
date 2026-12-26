@@ -4,6 +4,7 @@
  * OSC/BEL & Hook signal parsers, `PendingIdle` confirmation, `send` startup
  * grace, and low-frequency `TerminalSummaryDoc` projector.
  */
+import { TimeoutSlots } from './timeout-slots.js'
 import {
   MAX_SUMMARY_LENGTH,
   PENDING_IDLE_CONFIRM_MS,
@@ -470,13 +471,6 @@ export function classifyAgentScreen(agentKind: DetectedAgentKind, input: { scree
   return evaluateRules(SCREEN_CLASSIFIER_RULES[agentKind], ctx, idleSource)
 }
 
-export interface StateMachineTimers { now: () => number; setTimer: (fn: () => void, ms: number) => unknown; clearTimer: (handle: unknown) => void }
-const DEFAULT_TIMERS: StateMachineTimers = {
-  now: () => Date.now(),
-  setTimer: (fn, ms) => { const t = setTimeout(fn, ms); t.unref?.(); return t },
-  clearTimer: (h) => clearTimeout(h as ReturnType<typeof setTimeout>),
-}
-
 export interface TerminalStateSnapshot {
   processState: TerminalProcessState; agentSignal: TerminalAgentSignal; unreadAttention: boolean
   foregroundCommand?: string; activeProcess?: string; paneTitle?: string; exitCode?: number | null
@@ -488,8 +482,8 @@ export interface TerminalPresetPolicy {
 export interface TerminalStateMachineOptions extends TerminalPresetPolicy {
   presetId?: string; presetCommand?: string
   debounceMs?: number; pendingIdleMs?: number; pendingIdleConfirmations?: number; pendingIdleCapMs?: number
-  sendGraceMs?: number; oscProgressTtlMs?: number; belEchoSuppressMs?: number; silenceMs?: number
-  timers?: Partial<StateMachineTimers>; getTailLines: (count: number) => string[]
+  sendGraceMs?: number; oscProgressTtlMs?: number; belEchoSuppressMs?: number
+  now?: () => number
   onChange?: (snapshot: TerminalStateSnapshot, discreteChanged: boolean) => void
   onPendingIdleChange?: (active: boolean) => void
 }
@@ -523,8 +517,8 @@ export class TerminalStateMachine {
   readonly #sendGraceMs: number
   readonly #oscProgressTtlMs: number
   readonly #belEchoSuppressMs: number
-  readonly #timers: StateMachineTimers
-  readonly #timerHandles = new Map<SmTimerSlot, unknown>()
+  readonly #now: () => number
+  readonly #timers = new TimeoutSlots<SmTimerSlot>()
   readonly #onChange?: (snapshot: TerminalStateSnapshot, discreteChanged: boolean) => void
   readonly #onPendingIdleChange?: (active: boolean) => void
   readonly #oscParser = new OscBellParser()
@@ -567,14 +561,10 @@ export class TerminalStateMachine {
     this.#sendGraceMs = options.sendGraceMs ?? SEND_STARTUP_GRACE_MS
     this.#oscProgressTtlMs = options.oscProgressTtlMs ?? DEFAULT_OSC_PROGRESS_TTL_MS
     this.#belEchoSuppressMs = options.belEchoSuppressMs ?? DEFAULT_BEL_ECHO_SUPPRESS_MS
-    this.#timers = {
-      now: options.timers?.now ?? DEFAULT_TIMERS.now,
-      setTimer: options.timers?.setTimer ?? DEFAULT_TIMERS.setTimer,
-      clearTimer: options.timers?.clearTimer ?? DEFAULT_TIMERS.clearTimer,
-    }
+    this.#now = options.now ?? (() => Date.now())
     this.#onChange = options.onChange
     this.#onPendingIdleChange = options.onPendingIdleChange
-    this.#agentSignal = { kind: 'unknown', source: 'none', confidence: 'low', updatedAt: this.#timers.now() }
+    this.#agentSignal = { kind: 'unknown', source: 'none', confidence: 'low', updatedAt: this.#now() }
   }
 
   get activeAgentKind(): DetectedAgentKind | null {
@@ -609,7 +599,7 @@ export class TerminalStateMachine {
   isOscProgressActive(): boolean { return this.#oscProgressActive }
   isPendingIdleActive(): boolean { return this.#pendingIdle !== undefined }
   isBackgroundWorkActive(): boolean { return this.#backgroundWorkActive }
-  isInSendGrace(): boolean { return this.#sendGraceUntil > 0 && this.#timers.now() < this.#sendGraceUntil }
+  isInSendGrace(): boolean { return this.#sendGraceUntil > 0 && this.#now() < this.#sendGraceUntil }
 
   get snapshot(): TerminalStateSnapshot {
     const activeProcess = this.activeProcess
@@ -661,7 +651,7 @@ export class TerminalStateMachine {
     if (this.#disposed || this.#processState !== 'running') { this.#backgroundWorkActive = false; this.#deferredIdleCandidate = undefined; return }
     if (this.#backgroundWorkActive === active) return
     this.#backgroundWorkActive = active
-    const now = this.#timers.now()
+    const now = this.#now()
     if (active) {
       this.#clearPendingIdle(); this.#deferredIdleCandidate = undefined
       if (this.#pendingSignal?.kind === 'idle_hint') this.#clearDebounce()
@@ -685,9 +675,9 @@ export class TerminalStateMachine {
       this.#clearDebounce(); this.#clearPendingIdle(); this.#clearSendGrace(); this.#clearOscProgress()
       this.#backgroundWorkActive = false; this.#idleVerifyPending = false; this.#deferredIdleCandidate = undefined
       if (nextState === 'exited' && prevProcess !== 'exited' && this.#focusedClients === 0) this.#unreadAttention = true
-      if (prevProcess === 'running' && (nextState === 'exited' || nextState === 'error')) this.#lastActivityAt = this.#timers.now()
+      if (prevProcess === 'running' && (nextState === 'exited' || nextState === 'error')) this.#lastActivityAt = this.#now()
       if (nextState === 'exited' && this.#agentSignal.kind === 'working') {
-        this.#agentSignal = { kind: 'unknown', source: 'none', confidence: 'low', updatedAt: this.#timers.now() }
+        this.#agentSignal = { kind: 'unknown', source: 'none', confidence: 'low', updatedAt: this.#now() }
       }
     }
     this.#emit(prevProcess !== this.#processState || prevUnread !== this.#unreadAttention || prevKind !== this.#agentSignal.kind)
@@ -695,7 +685,7 @@ export class TerminalStateMachine {
 
   onOutputBytes(rawBytes: Uint8Array): void {
     if (this.#disposed || rawBytes.length === 0) return
-    const now = this.#timers.now()
+    const now = this.#now()
     if (this.#processState === 'starting') this.#processState = 'running'
     const notifications = this.#oscParser.feed(rawBytes)
     if (notifications.length === 0 || this.#hasHookState) return
@@ -722,7 +712,7 @@ export class TerminalStateMachine {
 
   onUserInput(options?: { submitted?: boolean }): void {
     if (this.#disposed) return
-    const now = this.#timers.now()
+    const now = this.#now()
     this.#lastActivityAt = now
     this.#lastNonSubmitInputAt = options?.submitted === true ? -Infinity : now
     this.#hasOscAttention = false
@@ -740,7 +730,7 @@ export class TerminalStateMachine {
 
   onTmuxMetadata(meta: { foregroundCommand?: string; paneTitle?: string; paneDead?: boolean; exitCode?: number | null; hookStateRaw?: string }): void {
     if (this.#disposed) return
-    const now = this.#timers.now()
+    const now = this.#now()
     let metaChanged = false
     if (meta.foregroundCommand !== undefined && meta.foregroundCommand !== this.#foregroundCommand) {
       if (this.#foregroundCommand !== undefined) this.#lastActivityAt = now
@@ -804,7 +794,7 @@ export class TerminalStateMachine {
 
   onScreenCapture(screenLines: readonly string[]): void {
     if (this.#disposed || this.#processState !== 'running' || this.#hasHookState) return
-    const now = this.#timers.now()
+    const now = this.#now()
     let agent = this.activeAgentKind
     if (agent === null && !isInteractiveShellCommand(this.#foregroundCommand)) {
       const detected = detectAgentKindFromScreen(screenLines, this.#paneTitle)
@@ -860,14 +850,6 @@ export class TerminalStateMachine {
     return elapsed >= 0 && elapsed <= this.#belEchoSuppressMs
   }
 
-  #scheduleTimer(slot: SmTimerSlot, ms: number, fn: () => void): void {
-    this.#clearTimer(slot)
-    this.#timerHandles.set(slot, this.#timers.setTimer(() => { this.#timerHandles.delete(slot); fn() }, ms))
-  }
-  #clearTimer(slot: SmTimerSlot): void {
-    const h = this.#timerHandles.get(slot)
-    if (h !== undefined) { this.#timers.clearTimer(h); this.#timerHandles.delete(slot) }
-  }
 
   #raiseOscAttention(summary: string | undefined, now: number): void {
     this.#clearOscProgress(); this.#hasOscAttention = true; this.#clearPendingIdle(); this.#deferredIdleCandidate = undefined
@@ -883,23 +865,23 @@ export class TerminalStateMachine {
   #armOscProgress(): void {
     this.#clearOscProgress(); this.#oscProgressActive = true
     if (this.#oscProgressTtlMs <= 0) return
-    this.#scheduleTimer('oscProgress', this.#oscProgressTtlMs, () => {
+    this.#timers.schedule('oscProgress', this.#oscProgressTtlMs, () => {
       this.#oscProgressActive = false
       if (!this.#disposed && !this.#hasHookState && !this.#backgroundWorkActive && this.#agentSignal.kind === 'working' && this.#agentSignal.source === 'osc_bell') {
-        const now = this.#timers.now()
+        const now = this.#now()
         this.#handoffToIdle({ kind: 'idle_hint', source: 'osc_bell', confidence: 'low', updatedAt: now }, now)
       }
     })
   }
-  #clearOscProgress(): void { this.#oscProgressActive = false; this.#clearTimer('oscProgress') }
+  #clearOscProgress(): void { this.#oscProgressActive = false; this.#timers.cancel('oscProgress') }
 
   #armSendGrace(now: number): void {
     this.#clearSendGrace()
     if (this.#sendGraceMs <= 0) return
     this.#sendGraceUntil = now + this.#sendGraceMs
-    this.#scheduleTimer('sendGrace', this.#sendGraceMs, () => { this.#sendGraceUntil = 0; if (!this.#disposed) this.#emit(false) })
+    this.#timers.schedule('sendGrace', this.#sendGraceMs, () => { this.#sendGraceUntil = 0; if (!this.#disposed) this.#emit(false) })
   }
-  #clearSendGrace(): void { this.#sendGraceUntil = 0; this.#clearTimer('sendGrace') }
+  #clearSendGrace(): void { this.#sendGraceUntil = 0; this.#timers.cancel('sendGrace') }
 
   #confirmPendingIdleCapture(candidate: TerminalAgentSignal, now: number, options?: { requireMinDuration?: boolean }): void {
     if (this.#backgroundWorkActive) { this.#clearPendingIdle(); return }
@@ -934,7 +916,7 @@ export class TerminalStateMachine {
     if (!this.#pendingSignal && this.#agentSignal.kind === candidate.kind && this.#agentSignal.source === candidate.source && this.#agentSignal.confidence === candidate.confidence && this.#agentSignal.summary === candidate.summary) return
     if (candidate.kind === 'working' || this.#debounceMs <= 0) { this.#clearDebounce(); this.#applySignal(candidate); return }
     this.#pendingSignal = candidate
-    this.#scheduleTimer('debounce', this.#debounceMs, () => {
+    this.#timers.schedule('debounce', this.#debounceMs, () => {
       const next = this.#pendingSignal; this.#pendingSignal = undefined
       if (next) this.#applySignal(next)
     })
@@ -954,7 +936,7 @@ export class TerminalStateMachine {
     this.#emit(prevKind !== this.#agentSignal.kind || prevUnread !== this.#unreadAttention)
   }
 
-  #clearDebounce(): void { this.#pendingSignal = undefined; this.#clearTimer('debounce') }
+  #clearDebounce(): void { this.#pendingSignal = undefined; this.#timers.cancel('debounce') }
   #emit(discreteChanged: boolean): void { this.#onChange?.(this.snapshot, discreteChanged) }
 }
 

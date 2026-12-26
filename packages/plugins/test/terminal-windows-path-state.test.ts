@@ -5,7 +5,7 @@
  */
 import assert from 'node:assert/strict'
 import { describe, it } from 'vitest'
-import { HelmxError } from '@helmx/protocol'
+import { isHelmxErr } from './helpers/terminal-test-harness.js'
 import {
   BUILTIN_TERMINAL_PRESETS,
   allocateUniqueAutoTerminalTitle,
@@ -30,7 +30,7 @@ import { TmuxControlParser, decodeTmuxOctalBytes } from '../src/terminal/tmux-pr
 const enc = new TextEncoder()
 const dec = new TextDecoder('utf-8')
 const [NUL, TAB, ESC, VT, DEL] = [String.fromCharCode(0), '\t', String.fromCharCode(0x1b), String.fromCharCode(0x0b), String.fromCharCode(0x7f)]
-const isHelmxErr = (code: string, status: number) => (err: unknown) => err instanceof HelmxError && err.code === code && err.status === status
+const outside = isHelmxErr('path_outside_workspace', 403)
 
 describe('terminal Windows path safety & real-path normalization', () => {
   it('validates caller path inputs (accepts valid forms; rejects control chars, NT prefixes, drive-relative, ADS, DOS devices)', () => {
@@ -108,69 +108,39 @@ describe('terminal directory containment & Profile.restrictToCwd', () => {
     }
   })
 
-  const winScope = {
-    restricted: true,
-    conversationNodeId: 'node-win',
-    conversationCwd: 'C:\\work',
-    platform: 'win32' as const,
-    canonicalizePath: async (_nodeId: string, p: string) =>
-      p.toLowerCase().endsWith('\\junction-out') ? 'D:\\outside' : `\\\\?\\${p}`,
+  const windows = {
+    nodeId: 'node-win', cwd: 'C:\\work', presets: BUILTIN_TERMINAL_PRESETS,
+    scope: {
+      restricted: true, conversationNodeId: 'node-win', conversationCwd: 'C:\\work', platform: 'win32' as const,
+      canonicalizePath: async (_nodeId: string, p: string) =>
+        p.toLowerCase().endsWith('\\junction-out') ? 'D:\\outside' : `\\\\?\\${p}`,
+    },
   }
 
   it('enforces restrictToCwd on win32 (allow/reject cwds, node/command overrides, canonical realpath, access & list filter)', async () => {
-    for (const ok of ['C:\\work', 'c:\\WORK\\Sub', 'C:/work/sub/', 'C:\\work\\..cache', 'C:\\work\\a\\..\\b', '/c/work/sub', 'C:\\work\\junction-in']) {
-      await assertCreateAllowedByScope({ scope: winScope, nodeId: 'node-win', cwd: ok, presets: BUILTIN_TERMINAL_PRESETS })
+    const create = (overrides: Partial<Parameters<typeof assertCreateAllowedByScope>[0]>) => assertCreateAllowedByScope({ ...windows, ...overrides })
+    for (const cwd of ['C:\\work', 'c:\\WORK\\Sub', 'C:/work/sub/', 'C:\\work\\..cache', 'C:\\work\\a\\..\\b', '/c/work/sub', 'C:\\work\\junction-in']) {
+      await create({ cwd })
     }
-    for (const bad of [
+    for (const cwd of [
       'C:\\work2', 'C:\\work-evil', 'D:\\work', 'C:\\work\\..\\secret', 'C:\\work\\junction-out',
       `C:\\work\\x${NUL}y`, `C:\\work\\x${TAB}y`, 'C:\\work:ads', 'C:\\work\\NUL.txt', '/c/work/CON',
       'C:\\work\\x\x00y', 'C:\\work\\x\ty', '~/work', 'work\\sub',
-    ]) {
-      await assert.rejects(
-        assertCreateAllowedByScope({ scope: winScope, nodeId: 'node-win', cwd: bad, presets: BUILTIN_TERMINAL_PRESETS }),
-        isHelmxErr('path_outside_workspace', 403),
-        bad,
-      )
-    }
-
-    await assert.rejects(
-      assertCreateAllowedByScope({ scope: winScope, nodeId: 'node-posix', cwd: 'C:\\work', presets: BUILTIN_TERMINAL_PRESETS }),
-      isHelmxErr('path_outside_workspace', 403),
-    )
-    await assert.rejects(
-      assertCreateAllowedByScope({ scope: winScope, nodeId: 'node-win', cwd: 'C:\\work', commandOverride: 'cmd.exe', presets: BUILTIN_TERMINAL_PRESETS }),
-      isHelmxErr('path_outside_workspace', 403),
-    )
-    await assertCreateAllowedByScope({ scope: winScope, nodeId: 'node-win', cwd: 'C:\\work', commandOverride: 'claude', presets: BUILTIN_TERMINAL_PRESETS })
+    ]) await assert.rejects(create({ cwd }), outside, cwd)
+    await assert.rejects(create({ nodeId: 'node-posix' }), outside)
+    await assert.rejects(create({ commandOverride: 'cmd.exe' }), outside)
+    await create({ commandOverride: 'claude' })
 
     // Canonical path stripping & fail-closed on invalid realpath
     const canonicalCalls: string[] = []
-    await assert.rejects(
-      assertCreateAllowedByScope({
-        scope: {
-          ...winScope,
-          canonicalizePath: async (_n, p) => {
-            canonicalCalls.push(p)
-            return p.toLowerCase() === 'c:\\work\\escape' ? '\\\\?\\D:\\outside' : `\\\\?\\${p}`
-          },
-        },
-        nodeId: 'node-win',
-        cwd: 'C:\\work\\escape',
-        presets: BUILTIN_TERMINAL_PRESETS,
-      }),
-      isHelmxErr('path_outside_workspace', 403),
-    )
+    const winScope = windows.scope
+    const canonicalizePath = async (_n: string, p: string) => {
+      canonicalCalls.push(p)
+      return p.toLowerCase() === 'c:\\work\\escape' ? '\\\\?\\D:\\outside' : `\\\\?\\${p}`
+    }
+    await assert.rejects(create({ scope: { ...winScope, canonicalizePath }, cwd: 'C:\\work\\escape' }), outside)
     assert.deepEqual(canonicalCalls, ['C:\\work', 'C:\\work\\escape'])
-
-    await assert.rejects(
-      assertCreateAllowedByScope({
-        scope: { ...winScope, canonicalizePath: async () => 'C:relative-junk' },
-        nodeId: 'node-win',
-        cwd: 'C:\\work',
-        presets: BUILTIN_TERMINAL_PRESETS,
-      }),
-      isHelmxErr('path_outside_workspace', 403),
-    )
+    await assert.rejects(create({ scope: { ...winScope, canonicalizePath: async () => 'C:relative-junk' } }), outside)
 
     // Target access & list filter
     assertTerminalAccessAllowedByScope(winScope, { id: 't-in', nodeId: 'node-win', cwd: 'c:\\WORK\\Sub' })
@@ -180,7 +150,7 @@ describe('terminal directory containment & Profile.restrictToCwd', () => {
       { id: 't-unc', nodeId: 'node-win', cwd: '\\\\srv\\share' },
       { id: 't-ads', nodeId: 'node-win', cwd: 'C:\\work:ads' },
       { id: 't-node', nodeId: 'node-posix', cwd: 'C:\\work' },
-    ]) assert.throws(() => assertTerminalAccessAllowedByScope(winScope, denied), isHelmxErr('path_outside_workspace', 403))
+    ]) assert.throws(() => assertTerminalAccessAllowedByScope(winScope, denied), outside)
 
     assert.deepEqual(
       filterTerminalsByScope(winScope, [
@@ -193,15 +163,9 @@ describe('terminal directory containment & Profile.restrictToCwd', () => {
 
   it('keeps POSIX restrictToCwd behavior unchanged with backslash bypass guards', async () => {
     const posixScope = { restricted: true, conversationNodeId: 'node-a', conversationCwd: '/workspace/proj', platform: 'posix' as const }
-    for (const ok of ['/workspace/proj/packages/app', '/workspace/proj/a\\b']) {
-      await assertCreateAllowedByScope({ scope: posixScope, nodeId: 'node-a', cwd: ok, presets: BUILTIN_TERMINAL_PRESETS })
-    }
-    for (const bad of ['/workspace/proj2', '/workspace/proj\\', '/workspace/proj\\evil']) {
-      await assert.rejects(
-        assertCreateAllowedByScope({ scope: posixScope, nodeId: 'node-a', cwd: bad, presets: BUILTIN_TERMINAL_PRESETS }),
-        isHelmxErr('path_outside_workspace', 403),
-      )
-    }
+    const create = (cwd: string) => assertCreateAllowedByScope({ scope: posixScope, nodeId: 'node-a', cwd, presets: BUILTIN_TERMINAL_PRESETS })
+    for (const ok of ['/workspace/proj/packages/app', '/workspace/proj/a\\b']) await create(ok)
+    for (const bad of ['/workspace/proj2', '/workspace/proj\\', '/workspace/proj\\evil']) await assert.rejects(create(bad), outside)
   })
 })
 
@@ -251,7 +215,7 @@ describe('terminal workspace cwd normalization, folder extraction & Windows comm
       ['codex.exe', 'codex'], ['codex.cmd', 'codex'], ['agy.bat', 'agy'], ['pwsh.exe', null], ['cmd.exe', null],
     ] as const) assert.equal(detectAgentKindFromCommand(cmd), exp, cmd)
 
-    const sm = new TerminalStateMachine({ presetId: 'shell', getTailLines: () => [] })
+    const sm = new TerminalStateMachine({ presetId: 'shell' })
     sm.setProcessState('running')
     sm.onTmuxMetadata({ foregroundCommand: 'pwsh.exe' })
     assert.equal(sm.activeProcess, 'shell')

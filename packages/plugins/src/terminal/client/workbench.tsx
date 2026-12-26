@@ -24,7 +24,7 @@ import type { TerminalWsClientOptions } from './ws-client.ts'
 import type { XtermAddonConstructors } from './xterm-manager.ts'
 import { isMobileViewport } from './mobile-helpers.ts'
 import { TerminalMoreMenu, TerminalViewport } from './TerminalViewport.tsx'
-import { TerminalCloseConfirmDialog, TerminalRenameModal, TerminalViewportToolbarControls } from './terminal-actions.tsx'
+import { TerminalActionDialogs, TerminalViewportToolbarControls } from './terminal-actions.tsx'
 
 export interface TerminalWorkbenchPanelProps extends Partial<WorkbenchPanelProps> {
   inlineDialog?: boolean
@@ -73,7 +73,7 @@ export function TerminalWorkbenchPanel(props: TerminalWorkbenchPanelProps): Reac
     if (activeTerminalId) ctx.openScreen(buildTerminalScreenTarget({ id: activeTerminalId, drawer }))
   }
   const viewport = useTerminalViewportControls(activeTerminalId, preferences, openDrawerInScreen, runtimeStore.update)
-  const { controllerRef, viewportState, shortcutsPopoverOpen } = viewport
+  const { controllerRef, shortcutsPopoverOpen } = viewport
 
   useEffect(() => {
     if (explicitFocusSeq === 0 || !activeTerminalId || isMobileViewport()) return
@@ -153,17 +153,13 @@ export function TerminalWorkbenchPanel(props: TerminalWorkbenchPanelProps): Reac
 
             {activeTerminal ? (
               <>
-                <TerminalViewportToolbarControls terminal={activeTerminal} {...viewport.toolbarProps} />
+                <TerminalViewportToolbarControls terminal={activeTerminal} viewport={viewport} />
                 <TerminalMoreMenu
-                  terminal={activeTerminal} viewportState={viewportState} controllerRef={controllerRef} inline={props.inlineDialog}
+                  terminal={activeTerminal} viewport={viewport} actions={actions} inline={props.inlineDialog}
                   onOpenShortcutsManager={() => openDrawerInScreen('shortcuts')}
                   onOpenToolbarManager={() => openDrawerInScreen('toolbar')}
                   onOpenFullScreen={() => ctx.openScreen(buildTerminalScreenTarget({ id: activeTerminal.id }))}
-                  onRequestDuplicate={() => void actions.duplicate(activeTerminal)}
-                  onRequestNewFromTerminal={() => ctx.openScreen(buildTerminalScreenTarget({ node: activeTerminal.nodeId, cwd: activeTerminal.cwd, preset: activeTerminal.presetId, model: activeTerminal.model, create: true }))}
-                  onRequestRename={() => actions.startRename(activeTerminal)}
-                  onRestart={() => void actions.restart(activeTerminal)}
-                  onRequestClose={() => actions.requestClose(activeTerminal)}
+                  onRequestNewFromTerminal={(item) => ctx.openScreen(buildTerminalScreenTarget({ node: item.nodeId, cwd: item.cwd, preset: item.presetId, model: item.model, create: true }))}
                 />
               </>
             ) : null}
@@ -193,8 +189,7 @@ export function TerminalWorkbenchPanel(props: TerminalWorkbenchPanelProps): Reac
         )}
       </div>
 
-      <TerminalCloseConfirmDialog item={actions.pendingCloseItem} pending={actions.closing} inline={props.inlineDialog} onConfirm={(item) => void actions.executeClose(item)} onClose={() => actions.setPendingCloseItem(null)} />
-      <TerminalRenameModal open={actions.renamingItem !== null} value={actions.renameDraft} pending={actions.renaming} error={actions.renameError} inline={props.inlineDialog} onChange={actions.setRenameDraft} onConfirm={() => void actions.confirmRename()} onClose={() => actions.setRenamingItem(null)} />
+      <TerminalActionDialogs actions={actions} inline={props.inlineDialog} />
     </div>
   )
 }

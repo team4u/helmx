@@ -6,7 +6,6 @@ import { HelmxError } from '@helmx/protocol'
 import {
   DEFAULT_TERMINAL_COLS,
   DEFAULT_TERMINAL_ROWS,
-  DEFAULT_TMUX_HISTORY_LIMIT,
   LITERAL_CHUNK_MAX_BYTES,
   MAX_TERMINAL_COLS,
   MAX_TERMINAL_ROWS,
@@ -45,44 +44,12 @@ export function assertValidPaneTarget(target: string): string {
 }
 
 export const tmuxSocketName = (ownerId: string): string => `helmx-${assertValidOwnerId(ownerId)}`
-export const tmuxBaseArgs = (ownerId: string): string[] => ['-L', tmuxSocketName(ownerId), '-f', '/dev/null']
+
 
 const clampDim = (v: number | undefined, min: number, max: number, fb: number): number =>
   Number.isFinite(v ?? fb) ? Math.max(min, Math.min(max, Math.floor(v ?? fb))) : fb
 export const clampCols = (cols: number | undefined): number => clampDim(cols, MIN_TERMINAL_COLS, MAX_TERMINAL_COLS, DEFAULT_TERMINAL_COLS)
 export const clampRows = (rows: number | undefined): number => clampDim(rows, MIN_TERMINAL_ROWS, MAX_TERMINAL_ROWS, DEFAULT_TERMINAL_ROWS)
-
-export function appendEnvArgs(argv: string[], env?: Record<string, string>): void {
-  if (!env) return
-  for (const [k, v] of Object.entries(env)) argv.push('-e', `${k}=${v}`)
-}
-
-export function appendCommandArgs(argv: string[], command?: string, args?: readonly string[]): void {
-  if (command && command.length > 0) {
-    argv.push('--', command)
-    if (args?.length) argv.push(...args)
-  }
-}
-
-export interface BuildNewSessionInput {
-  ownerId: string; sessionName: string; cwd: string; cols?: number; rows?: number
-  env?: Record<string, string>; command?: string; args?: readonly string[]
-}
-
-export function buildNewSessionArgs(input: BuildNewSessionInput): string[] {
-  const argv: string[] = [
-    ...tmuxBaseArgs(input.ownerId),
-    'start-server', ';',
-    'set-option', '-gw', 'remain-on-exit', 'on', ';',
-    'set-option', '-g', 'history-limit', String(DEFAULT_TMUX_HISTORY_LIMIT), ';',
-    'new-session', '-d', '-s', assertValidSessionName(input.sessionName),
-    '-c', input.cwd, '-x', String(clampCols(input.cols)), '-y', String(clampRows(input.rows)),
-  ]
-  appendEnvArgs(argv, input.env)
-  argv.push('-P', '-F', '#{pane_id}')
-  appendCommandArgs(argv, input.command, input.args)
-  return argv
-}
 
 export const LIST_SESSIONS_FORMAT =
   '#{session_name}\t#{pane_id}\t#{@helmx_owner}\t#{@helmx_term_id}\t#{pane_dead}\t#{pane_dead_status}\t#{pane_current_command}\t#{pane_title}'
@@ -129,8 +96,6 @@ export function formatTmuxControlArg(arg: string): string {
   return `"${arg.replace(/\\/g, '\\\\').replace(/"/g, '\\"').replace(/\$/g, '\\$')}"`
 }
 
-interface ByteUnit { start: number; length: number; control: boolean }
-
 function vtSequenceLength(bytes: Uint8Array, index: number): number {
   const intro = bytes[index + 1]
   if (intro === undefined) return 1
@@ -150,8 +115,16 @@ function vtSequenceLength(bytes: Uint8Array, index: number): number {
   return Math.min(2, bytes.length - index)
 }
 
-function tokenizeUnits(bytes: Uint8Array): ByteUnit[] {
-  const units: ByteUnit[] = []
+// Scan complete VT sequences and UTF-8 code points once, without a per-byte token array.
+function mapLiteralChunks<T>(
+  input: Uint8Array | string, maxChunkBytes: number, splitOnControl: boolean,
+  emit: (chunk: Uint8Array, control: boolean) => T,
+): T[] {
+  const bytes = typeof input === 'string' ? utf8Encoder.encode(input) : input
+  const limit = Number.isNaN(maxChunkBytes) ? 0 : Math.max(16, Math.min(LITERAL_CHUNK_MAX_BYTES, Math.floor(maxChunkBytes)))
+  const out: T[] = []
+  let start = 0
+  let control = false
   for (let i = 0; i < bytes.length; ) {
     const first = bytes[i]!
     let length: number
@@ -162,38 +135,23 @@ function tokenizeUnits(bytes: Uint8Array): ByteUnit[] {
       length = 1
       while (length < expected && bytes[i + length] !== undefined && (bytes[i + length]! & 0xc0) === 0x80) length += 1
     }
-    units.push({ start: i, length, control: first === 0x1b || first < 0x20 || first === 0x7f })
+    const nextControl = first === 0x1b || first < 0x20 || first === 0x7f
+    if (i > start && (i + length - start > limit || (splitOnControl && nextControl !== control))) {
+      out.push(emit(bytes.subarray(start, i), control))
+      start = i
+    }
+    control = nextControl
     i += length
   }
-  return units
-}
-
-function groupUnits(bytes: Uint8Array, limit: number, splitOnControl: boolean): Array<{ slice: Uint8Array; control: boolean }> {
-  const out: Array<{ slice: Uint8Array; control: boolean }> = []
-  let start = -1
-  let end = -1
-  let ctrl = false
-  const flush = () => { if (start !== -1) out.push({ slice: bytes.subarray(start, end), control: ctrl }); start = -1; end = -1 }
-  for (const u of tokenizeUnits(bytes)) {
-    if (start !== -1 && (!splitOnControl || u.control === ctrl) && u.start + u.length - start <= limit) {
-      end = u.start + u.length
-      continue
-    }
-    flush()
-    start = u.start; end = u.start + u.length; ctrl = u.control
-  }
-  flush()
+  if (start < bytes.length) out.push(emit(bytes.subarray(start), control))
   return out
 }
 
 export function splitLiteralChunks(input: Uint8Array | string, maxChunkBytes = LITERAL_CHUNK_MAX_BYTES): Uint8Array[] {
-  const bytes = typeof input === 'string' ? utf8Encoder.encode(input) : input
-  const limit = Math.max(16, Math.min(LITERAL_CHUNK_MAX_BYTES, Math.floor(maxChunkBytes)))
-  return groupUnits(bytes, limit, false).map((g) => g.slice)
+  return mapLiteralChunks(input, maxChunkBytes, false, (chunk) => chunk)
 }
 
-const bytesToHexArgs = (bytes: Uint8Array): string =>
-  Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join(' ')
+const hex = Array.from({ length: 256 }, (_, byte) => byte.toString(16).padStart(2, '0'))
 
 export function buildControlSendLiteralCommands(
   paneTarget: string,
@@ -202,16 +160,10 @@ export function buildControlSendLiteralCommands(
   maxChunkBytes = LITERAL_CHUNK_MAX_BYTES,
 ): string[] {
   const target = assertValidPaneTarget(paneTarget)
-  const bytes = typeof input === 'string' ? utf8Encoder.encode(input) : input
-  if (bytes.length === 0) return []
-  const limit = Math.max(16, Math.min(LITERAL_CHUNK_MAX_BYTES, Math.floor(maxChunkBytes)))
-  if (supportsSendKeysHexUtf8) {
-    return groupUnits(bytes, limit, false).map((g) => `send-keys -t ${target} -H ${bytesToHexArgs(g.slice)}`)
-  }
-  return groupUnits(bytes, limit, true).map((g) =>
-    g.control
-      ? `send-keys -t ${target} -H ${bytesToHexArgs(g.slice)}`
-      : `send-keys -t ${target} -l -- ${formatTmuxControlArg(utf8Decoder.decode(g.slice))}`,
+  return mapLiteralChunks(input, maxChunkBytes, !supportsSendKeysHexUtf8, (chunk, control) =>
+    supportsSendKeysHexUtf8 || control
+      ? `send-keys -t ${target} -H ${Array.from(chunk, (b) => hex[b]).join(' ')}`
+      : `send-keys -t ${target} -l -- ${formatTmuxControlArg(utf8Decoder.decode(chunk))}`,
   )
 }
 
