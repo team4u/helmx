@@ -71,6 +71,8 @@ const COMMAND_PALETTE_RULES: readonly PathRule[] = [
 
 const TOOL_VIEW_RULES: readonly PathRule[] = [
   ['/replaceRow', (s) => ` replaceRow must be boolean value (actual:${typeof s['replaceRow']})`],
+  ['/batch', 'batch requires an id, title and icon'],
+  ['/progressField', 'progressField must name a top-level presentation metadata field'],
   ['/foldable', (s) => `foldable must be boolean value (actual:${typeof s['foldable']})`],
   ['/placement', "placement must be 'process' or 'answer'"],
   ['/toolNames', ' toolNames must be non-empty string array'],
@@ -306,6 +308,10 @@ export class UiSpecValidation {
   private 'tool.view'(): void {
     const { spec } = this;
     this.schema(TOOL_VIEW_RULES, ' toolNames must be non-empty string array');
+    if (spec.batch && (!spec.client || spec.foldable || (spec.placement && spec.placement !== 'process'))) {
+      this.reject('batch requires a standalone process view');
+    }
+    if (spec.progressField && !spec.foldable) this.reject('progressField requires a foldable view');
     if (spec.placement === 'answer' && (!spec.client || !spec.replaceRow || spec.foldable)) {
       this.reject("placement 'answer' requires a client with replaceRow: true and cannot be foldable");
     }

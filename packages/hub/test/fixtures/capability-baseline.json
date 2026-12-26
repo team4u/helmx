@@ -3892,6 +3892,7 @@
     "builtin:swarm:timeline.renderer:swarm-board-report",
     "builtin:swarm:timeline.renderer:swarm-board-wakeup",
     "builtin:swarm:timeline.renderer:swarm-silent-exit-nudge",
+    "builtin:swarm:tool.view:swarm-dispatch",
     "builtin:swarm:tool.view:swarm-tool-trace",
     "builtin:swarm:workbench.panel:groups",
     "builtin:terminal:commandPalette:clear-terminal",

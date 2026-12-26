@@ -32,6 +32,8 @@ export interface TimelineRowProps {
   /** 红叉的 Tooltip 与读屏文案（经 `aria-labelledby` 并入可访问名称，图标本身对读屏隐藏）。 */
   errorLabel?: string
   summary?: string
+  /** Short plain-text context inside the same disclosure target. */
+  preview?: readonly string[]
   badges?: ReactNode
   secondary?: ReactNode
   status?: ReactNode
@@ -56,7 +58,7 @@ export function TimelineRowAction({ children, className }: TimelineRowActionProp
 }
 
 export function TimelineRow({
-  title, icon, spinning, error, errorLabel, summary, badges, secondary, status, statusLight, stacked, trailing, actions,
+  title, icon, spinning, error, errorLabel, summary, badges, secondary, status, statusLight, stacked, trailing, actions, preview,
   disclosure, detail, navigation, tooltip, 'data-process-toggle': processToggle,
 }: TimelineRowProps): ReactNode {
   const rowRef = useRef<HTMLDivElement>(null)
@@ -100,6 +102,7 @@ export function TimelineRow({
       {summary ? <span className="helmx-timeline-row-summary" id={summaryId} title={summary}>{summary}</span> : null}
     </span>
   )
+  const showPreview = disclosure && !disclosure.open && preview?.length
   const result = status != null || trailing != null ? (
     <span className="helmx-timeline-row-result">
       {trailing != null ? <span className="helmx-timeline-row-trailing tabular-nums" id={trailingId}>{trailing}</span> : null}
@@ -115,6 +118,7 @@ export function TimelineRow({
         aria-labelledby={labelledBy}
         title={detail?.label ?? disclosure?.label ?? navigation?.label}
         aria-haspopup={detail !== undefined ? 'dialog' : undefined}
+        aria-describedby={showPreview ? `${baseId}-preview` : undefined}
         aria-expanded={disclosure?.open}
         aria-controls={disclosure?.controls}
         data-process-toggle={processToggle}
@@ -123,6 +127,11 @@ export function TimelineRow({
         {leading}
         {content}
         {result}
+        {showPreview ? (
+          <span id={`${baseId}-preview`} className="helmx-timeline-row-preview">
+            {preview.map((line, i) => <span key={i} className="truncate">{line}</span>)}
+          </span>
+        ) : null}
         {navigation !== undefined && !hasJump ? <HelmxIcon name="external-link" size={11} className="helmx-timeline-row-link" /> : null}
       </button>
     ) : (

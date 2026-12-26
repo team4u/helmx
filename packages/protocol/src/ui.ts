@@ -179,6 +179,10 @@ export interface ToolViewSpec extends UiSpecBase {
   actionId?: string
   replaceRow?: boolean
   foldable?: boolean
+  /** Top-level public text field of presentationMeta. A successful update with no text clears the previous progress. */
+  progressField?: string
+  /** Adjacent standalone views sharing this plugin-local ID form a single expandable group. */
+  batch?: { id: string; title: LocalizedText; icon: string }
   /** Successful answer views follow the reply outside process folds. Requires a non-foldable replacement client. */
   placement?: (typeof TOOL_VIEW_PLACEMENTS)[number]
   /** Optional content inside the host-owned tool detail dialog. */

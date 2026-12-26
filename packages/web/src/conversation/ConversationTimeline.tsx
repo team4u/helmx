@@ -206,11 +206,12 @@ export function ConversationTimeline({
       const anyOpen = shell?.getAttribute('aria-expanded') !== 'false' && (groups?.length
         ? Array.from(groups).some((group) => group.getAttribute('aria-expanded') === 'true')
         : shell?.getAttribute('aria-expanded') === 'true')
+      if (!anyOpen) scroll.pauseFollowingForInspection()
       setProcessToggle({ turnKey: targetTurnKey, command: { open: !anyOpen, seq: ++processToggleSeqRef.current } })
     }
     window.addEventListener('helmx:shortcut', onShortcut)
     return () => window.removeEventListener('helmx:shortcut', onShortcut)
-  }, [paneId, scroll.innerRef])
+  }, [paneId, scroll.innerRef, scroll.pauseFollowingForInspection])
 
   const highlightClass = (anchorId: string, entryIds?: ReadonlyArray<number>): string => {
     const ids = entryIds?.length ? entryIds.map(String) : [anchorId]

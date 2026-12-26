@@ -5,12 +5,11 @@ import type { FoldableStep } from './timeline-model.js'
 const BOTTOM_TOLERANCE = 8
 const distanceFromBottom = (element: HTMLElement) => element.scrollHeight - element.scrollTop - element.clientHeight
 
-export function useStepGroupScroll({ enabled, live, steps, onInspect, onReadingChange }: {
+export function useStepGroupScroll({ enabled, live, steps, onInspect }: {
   enabled: boolean
   live: boolean
   steps: readonly FoldableStep[]
   onInspect: () => void
-  onReadingChange: (reading: boolean) => void
 }) {
   const viewportRef = useRef<HTMLDivElement>(null)
   const contentRef = useRef<HTMLDivElement>(null)
@@ -30,7 +29,6 @@ export function useStepGroupScroll({ enabled, live, steps, onInspect, onReadingC
     following.current = true
     scrollToEnd()
     viewportRef.current?.focus({ preventScroll: true })
-    onReadingChange(false)
     setShowLatest(false)
   }
   const inspect = () => {
@@ -49,11 +47,9 @@ export function useStepGroupScroll({ enabled, live, steps, onInspect, onReadingC
     lastTop.current = top
     if (distanceFromBottom(element) <= BOTTOM_TOLERANCE) {
       if (moved > 0 && !programmatic) following.current = true
-      onReadingChange(false)
       setShowLatest(false)
     } else if (moved < 0 && !programmatic) {
       inspect()
-      onReadingChange(true)
     }
   }
 
@@ -87,14 +83,13 @@ export function useStepGroupScroll({ enabled, live, steps, onInspect, onReadingC
     const observer = new ResizeObserver(() => {
       if (live && following.current) scrollToEnd()
       if (distanceFromBottom(viewport) <= BOTTOM_TOLERANCE) {
-        onReadingChange(false)
         setShowLatest(false)
       }
     })
     observer.observe(viewport)
     observer.observe(content)
     return () => observer.disconnect()
-  }, [enabled, live, scrollToEnd, onReadingChange])
+  }, [enabled, live, scrollToEnd])
 
   return { viewportRef, contentRef, onScroll, onWheel, inspect, followLatest, showLatest }
 }

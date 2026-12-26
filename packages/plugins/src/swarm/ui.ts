@@ -12,12 +12,16 @@ import {
 export const SWARM_WORKBENCH_PANEL_ID = 'groups' as const
 
 export function registerSwarmUi(ctx: HelmxPluginContext): void {
-  ctx.ui.toolView({
-    id: 'swarm-tool-trace',
-    toolNames: [...SWARM_TOOL_NAMES],
+  const row = {
     replaceRow: true,
     client: { module: 'conversation.tsx', export: 'SwarmToolView' },
     detailClient: { module: 'conversation.tsx', export: 'SwarmToolDetail' },
+  }
+  const dispatch = 'swarm_dispatch_worker'
+  ctx.ui.toolView({ ...row, id: 'swarm-tool-trace', toolNames: SWARM_TOOL_NAMES.filter(name => name !== dispatch) })
+  ctx.ui.toolView({
+    ...row, id: 'swarm-dispatch', toolNames: [dispatch],
+    batch: { id: 'tasks', title: { en: 'Swarm tasks', 'zh-CN': '协作任务' }, icon: 'network' },
   })
   ctx.ui.slot({
     id: 'swarm-active-tray',

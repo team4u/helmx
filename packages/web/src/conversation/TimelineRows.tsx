@@ -10,6 +10,7 @@ import { conversationsApi } from '../lib/api.js'
 import { formatDurationMs, formatStopwatchMs } from '../lib/format.js'
 import { PluginUiView } from '../ui/PluginUiView.js'
 import { MarkdownView } from './MarkdownView.js'
+import { useProcessDisclosure } from './use-process-disclosure.js'
 import { useStepGroupScroll } from './use-step-group-scroll.js'
 import { ToolExpandedBody } from './ToolExpandedBody.js'
 import {
@@ -84,20 +85,6 @@ const ASK_OUTCOME_BADGE: Partial<Record<AskUserToolOutcome, { key: 'conv.ask.rep
   answered: { key: 'conv.ask.replied', tone: 'ok' },
   cancelled: { key: 'conv.ask.skipped', tone: 'neutral' },
   superseded: { key: 'conv.ask.outcomeSuperseded', tone: 'neutral' },
-}
-
-/** Shared open-override tracker for shortcut-driven collapsible timeline groups. A manual expand/collapse is sticky: settling, new failures or the same group turning active again never override it. */
-function useDisclosureOverride(opts: { defaultOpen: boolean; shortcutToggle?: ProcessShortcutCommand }) {
-  const [override, setOverride] = useState<boolean | null>(null)
-  const [prevSeq, setPrevSeq] = useState<number | undefined>(opts.shortcutToggle?.seq)
-
-  if (opts.shortcutToggle !== undefined && opts.shortcutToggle.seq !== prevSeq) {
-    setPrevSeq(opts.shortcutToggle.seq)
-    setOverride(opts.shortcutToggle.open)
-  }
-
-  const open = override ?? opts.defaultOpen
-  return { open, toggle: () => setOverride(!open), setOverride }
 }
 
 export interface DetailSelection {
@@ -321,18 +308,18 @@ export const SubtaskBatchGroup = memo(function SubtaskBatchGroup({
   )
   const hasActive = runningCount > 0
   // 批次分组不向上报失败：不因失败自动展开，人工收起跨结算/再次活动保持，状态灯只在全部结算成功时给出 done，部分失败仅保留中性 n/total 进度。
-  const { open, toggle, setOverride } = useDisclosureOverride({ defaultOpen: hasActive })
+  const { open, toggle, setOpen } = useProcessDisclosure(hasActive)
 
   useEffect(() => {
     const el = rootRef.current
     if (!el) return
     const onReveal = (ev: Event) => {
       const cardId = ev instanceof CustomEvent ? (ev.detail as { cardId?: unknown } | null)?.cardId : undefined
-      if (typeof cardId === 'string' && tools.some((tool) => tool.key === cardId)) setOverride(true)
+      if (typeof cardId === 'string' && tools.some((tool) => tool.key === cardId)) setOpen(true)
     }
     el.addEventListener('helmx:reveal-outline-card', onReveal)
     return () => el.removeEventListener('helmx:reveal-outline-card', onReveal)
-  }, [tools, setOverride])
+  }, [tools, setOpen])
 
   const isSubagent = batchKind === 'subagent'
   const title = t(isSubagent ? 'conv.exec.subtasksTitle' : 'conv.exec.swarmTasksTitle', { count: tools.length })
@@ -384,11 +371,10 @@ export const StepGroup = memo(function StepGroup({
   const { t } = useWebLocale()
   const bodyId = useId()
   const [full, setFull] = useState(false)
-  const [reading, setReading] = useState(false)
   const [selected, setSelected] = useState<DetailSelection | null>(null)
   const first = steps[0]
   const singleThinking = steps.length === 1 && first?.kind === 'thinking' ? first.thinking : undefined
-  const { open, toggle } = useDisclosureOverride({ defaultOpen: autoOpen || full || reading || selected !== null, shortcutToggle })
+  const { open, toggle } = useProcessDisclosure(autoOpen, shortcutToggle)
   const desc = useMemo(() => describeStepGroup(steps, t), [steps, t])
   const title = desc.title
   const summary = desc.stepSummary
@@ -398,7 +384,6 @@ export const StepGroup = memo(function StepGroup({
     live: autoOpen || active,
     steps,
     onInspect: () => onInspect?.(),
-    onReadingChange: setReading,
   })
   const inspectRow = scroll.inspect
   const openStepDetail: OpenStepDetail = (key, trigger) => {

@@ -160,9 +160,9 @@ describe('timeline-workbench-ux', () => {
     const fireCtrlO = (panel: 'primary' | 'split') =>
       act(async () => { window.dispatchEvent(new CustomEvent('helmx:shortcut', { detail: { action: 'toggle-process-groups', panel } })) })
 
-    assert.deepEqual(states(), ['false', 'false', 'false', 'true'])
+    assert.deepEqual(states(), ['false', 'false', 'false', 'false'])
     await fireCtrlO('primary')
-    assert.deepEqual(states(), ['false', 'true', 'false', 'true'])
+    assert.deepEqual(states(), ['false', 'true', 'false', 'false'])
     assert.ok(primaryRoot.querySelector('[data-latest-process-turn="true"] .trace-group-steps button[aria-haspopup="dialog"]'))
     assert.ok(!document.querySelector('.helmx-timeline-detail'))
     await fireCtrlO('primary')
@@ -185,6 +185,8 @@ describe('timeline-workbench-ux', () => {
     await ui.render(store, e('div', { 'data-helmx-panel': 'primary' },
       e(ConversationTimeline, { conversation: convPrimary, detailEntries: [], timelineItems: drawerItems, onRequestEdit: () => {} })))
     const soloShell = ui.host.querySelector('[data-process-toggle="shell"]')!
+    assert.equal(soloShell.getAttribute('aria-expanded'), 'false')
+    await fireCtrlO('primary')
     assert.equal(soloShell.getAttribute('aria-expanded'), 'true')
     assert.ok(ui.host.querySelector('button[aria-haspopup="dialog"]') && !document.querySelector('.helmx-timeline-detail'))
     await fireCtrlO('primary')

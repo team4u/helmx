@@ -343,12 +343,14 @@ describe('builtin:swarm lifecycle, activation & index governance', { concurrent:
       const env = getEnv()
       const { kernel } = env.app
       const coord = await env.createCoord('Meta Coord')
-      const toolView = kernel.plugins.listUi().find((u) => u.pluginId === SWARM_PLUGIN_ID && u.surface === 'tool.view')
-      assert.deepEqual(toolView?.spec, {
-        id: 'swarm-tool-trace', toolNames: [...SWARM_TOOL_NAMES], replaceRow: true,
-        client: { module: 'conversation.tsx', export: 'SwarmToolView' },
-        detailClient: { module: 'conversation.tsx', export: 'SwarmToolDetail' },
-      })
+      const views = kernel.plugins.listUi().flatMap(u => u.pluginId === SWARM_PLUGIN_ID && u.surface === 'tool.view' ? [u.spec] : [])
+      assert.deepEqual(views.flatMap(view => view.toolNames).sort(), [...SWARM_TOOL_NAMES].sort())
+      assert.deepEqual(views.filter(view => view.batch).flatMap(view => view.toolNames), ['swarm_dispatch_worker'])
+      for (const view of views) {
+        assert.ok(view.replaceRow)
+        assert.deepEqual(view.client, { module: 'conversation.tsx', export: 'SwarmToolView' })
+        assert.deepEqual(view.detailClient, { module: 'conversation.tsx', export: 'SwarmToolDetail' })
+      }
       const checkTool = async <TOut>(toolName: string, input: Record<string, unknown>, expectedMeta: (out: TOut) => Record<string, unknown>): Promise<TOut> => {
         const res = await execDerivedTool<TOut>(kernel, toolName, input, { conversationId: coord.id })
         validateOrThrow(swarmToolPresentationMetaSchema, res.presentationMeta, `${toolName} meta`)

@@ -629,8 +629,8 @@ const StreamingMarkdownBlock = memo(function StreamingMarkdownBlock({
 })
 
 export const MarkdownView = memo(function MarkdownView({
-  text, conversationId, streaming, interrupted, breaks, workspaceBaseDir, className, sourcePositions, blockAccessory, isInlineNavigationLink, onLinkClick, resolveImage, frontmatterTitle, frontmatterVariant,
-}: MarkdownViewProps): ReactNode {
+  text, conversationId, streaming, interrupted, breaks, workspaceBaseDir, className, answerBlock, sourcePositions, blockAccessory, isInlineNavigationLink, onLinkClick, resolveImage, frontmatterTitle, frontmatterVariant,
+}: MarkdownViewProps & { answerBlock?: number }): ReactNode {
   const mode = useContext(PreviewModeContext)
   const { openArtifactPreview, openFilePreview, pushNotice: globalNotice } = useStoreActions()
   const pushNotice = useContext(MarkdownNoticeContext) ?? globalNotice
@@ -785,7 +785,7 @@ export const MarkdownView = memo(function MarkdownView({
     const bodyText = frontmatter !== null ? frontmatter.body : text
     return (
       <MarkdownBlockAccessoryContext.Provider value={blockAccessory}>
-      <div className={rootClass}>
+      <div className={rootClass} data-answer-block={answerBlock}>
         {frontmatter !== null && frontmatter.fields.length > 0 ? (
           <MarkdownFrontmatterCard fields={frontmatter.fields} title={frontmatterTitle ?? t('conv.preview.metadataHeading')} variant={frontmatterVariant} />
         ) : null}
@@ -830,7 +830,7 @@ export const MarkdownView = memo(function MarkdownView({
 
   return (
     <MarkdownBlockAccessoryContext.Provider value={blockAccessory}>
-    <div className={rootClass}>
+    <div className={rootClass} data-answer-block={answerBlock}>
       {blocks.map((block, index) => (
         <Fragment key={index}>
           {index > 0 && '\n'}

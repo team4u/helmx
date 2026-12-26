@@ -108,7 +108,7 @@ export function createStepsPlugin(options: StepsPluginOptions = {}): PluginDefin
 
       if (hasClientAssets) {
         ctx.ui.slot({ id: 'steps-active-tray', target: COMPOSER_DOCK_SLOT, order: 15, scope: STEPS_ELIGIBLE_SCOPE, client: { module: 'index.tsx', export: 'StepsActiveTray' } })
-        ctx.ui.toolView({ id: 'steps-tool-row', toolNames: [STEPS_TOOL_UPDATE], replaceRow: true, foldable: true, client: { module: 'index.tsx', export: 'StepsToolRow' }, detailClient: { module: 'index.tsx', export: 'StepsToolDetail' } })
+        ctx.ui.toolView({ id: 'steps-tool-row', toolNames: [STEPS_TOOL_UPDATE], replaceRow: true, foldable: true, progressField: 'inProgressTitle', client: { module: 'index.tsx', export: 'StepsToolRow' }, detailClient: { module: 'index.tsx', export: 'StepsToolDetail' } })
       }
     },
   }

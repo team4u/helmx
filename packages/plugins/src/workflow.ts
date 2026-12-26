@@ -91,6 +91,7 @@ function registerWorkflowUi(ctx: HelmxPluginContext): void {
   ] as const) {
     ctx.ui.toolView({
       id, toolNames: [toolName], replaceRow: true,
+      ...(toolName === WORKFLOW_SWITCH_MODEL_TOOL_NAME ? {} : { batch: { id: 'tasks', title: { en: 'Subtasks', 'zh-CN': '子任务' }, icon: 'bot' } }),
       client: { module: 'index.tsx', export: `${component}ToolView` },
       detailClient: { module: 'index.tsx', export: `${component}ToolDetail` },
     })

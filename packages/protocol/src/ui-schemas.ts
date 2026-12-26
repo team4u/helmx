@@ -146,6 +146,8 @@ export const UI_SPEC_SCHEMAS = Object.freeze({
   'markdown.codeBlock': TB.obj({ languages: TB.arr(TB.pattern(UI_SPEC_PATTERNS.markdownLanguage), { minItems: 1 }) }),
   'tool.view': TB.obj({
     placement: TB.opt(TB.en(TOOL_VIEW_PLACEMENTS)),
+    progressField: TB.opt(TB.pattern(/^(?!(?:__proto__|constructor|prototype)$)[A-Za-z_][A-Za-z0-9_-]{0,63}$/)),
+    batch: TB.opt(TB.strictObj({ id: CompleterDocName, title: GroupLabel, icon: SearchKeyword })),
     replaceRow: TB.optBool, foldable: TB.optBool, toolNames: TB.arr(TB.nonEmpty, { minItems: 1 }),
     actionId: TB.opt(TB.pattern(UI_SPEC_PATTERNS.commandActionId)),
     detailClient: TB.opt(TB.strictObj({ module: TB.nonEmpty, export: TB.nonEmpty })),
@@ -192,7 +194,7 @@ type _UiLocks = [
   AssertExact<Static<typeof TimelineMatchMetaSchema>, NonNullable<TimelineRendererSpec['matchMeta']>>,
   AssertExact<Static<typeof UI_SPEC_SCHEMAS['timeline.renderer']>, Pick<TimelineRendererSpec, 'matchMeta' | 'coalesceAdjacent'>>,
   AssertExact<Static<typeof UI_SPEC_SCHEMAS['markdown.codeBlock']>, Pick<MarkdownCodeBlockSpec, 'languages'>>,
-  AssertExact<Static<typeof UI_SPEC_SCHEMAS['tool.view']>, Pick<ToolViewSpec, 'replaceRow' | 'foldable' | 'placement' | 'toolNames' | 'actionId' | 'detailClient'>>,
+  AssertExact<Static<typeof UI_SPEC_SCHEMAS['tool.view']>, Pick<ToolViewSpec, 'replaceRow' | 'foldable' | 'progressField' | 'batch' | 'placement' | 'toolNames' | 'actionId' | 'detailClient'>>,
   AssertExact<Static<typeof CompletionSourceSchema>, ComposerCompletionSource>,
   AssertExact<Static<typeof UI_SPEC_SCHEMAS['composer.completer']>, Pick<ComposerCompleterSpec, 'trigger' | 'source' | 'purpose'>>,
   AssertExact<Static<typeof COMPOSER_COMPLETION_ITEM_SCHEMA>, ComposerCompletionItem>,
