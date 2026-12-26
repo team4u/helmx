@@ -483,3 +483,25 @@ test.each([true, false])('登出后迟到的提交不重建会话历史或失败
   const history = h.store.uiState.get({ owner: 'host', key: 'composer-input-history', scopeKey: 'conv:1' }, [], { tier: 'session' })
   assert.deepEqual([history, getRecoverableDraft(1)], [[], null])
 })
+
+
+test('opening a conversation with background stages one unsent draft and preserves both versions on conflict', async () => {
+  const { createPluginClientHostPort } = await import('../src/lib/plugin-client-host.js')
+  const api = stubApi()
+  const h = await mount()
+  const port = createPluginClientHostPort(h.store)
+  const references = [{ provider: 'test:project', id: '1', label: 'One' }]
+  const stage = (text: string) => act(async () => port.openTarget('conversation:1', { draft: { text, references } }))
+  await stage('First topic')
+  assert.equal(h.api().text, 'First topic')
+  assert.deepEqual(h.api().references, references)
+  act(() => h.api().setDraftState('Important edits'))
+  await stage('Second topic')
+  assert.equal(h.api().text, 'Important edits')
+  assert.equal(h.api().recoverableDraft?.kind, 'prefill')
+  act(() => h.api().restoreRecoverableDraft())
+  assert.equal(h.api().text, 'Second topic')
+  act(() => h.api().restoreRecoverableDraft())
+  assert.equal(h.api().text, 'Important edits')
+  assert.equal(api.submits.length, 0)
+})

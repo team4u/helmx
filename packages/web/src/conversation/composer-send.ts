@@ -254,7 +254,7 @@ export function useComposerSend(input: ComposerSendInput, tOverride?: WebMessage
     // A kept-alive empty editor can wake after the other pane saved a draft for this conversation.
     editor.persisted = live
     const savedSessionDraft = draftPersistence.readSavedDraft(sessionScopeKey)
-    const recovered = pending?.kind === 'withdrawn' && savedSessionDraft ? null : consumeRecoverableDraft(conversationId)
+    const recovered = (pending?.kind === 'withdrawn' || pending?.kind === 'prefill') && savedSessionDraft ? null : consumeRecoverableDraft(conversationId)
     if (recovered) editor.restore(recovered)
     else if (read().savedSessionDraft !== savedSessionDraft) update({ savedSessionDraft })
   }, [editor, draftPersistence, sessionScopeKey])
@@ -310,7 +310,7 @@ export function useComposerSend(input: ComposerSendInput, tOverride?: WebMessage
   }
 
   useEffect(() => {
-    if (input.staged === false || recoverableDraft?.kind !== 'withdrawn' || recoverableDraft !== getRecoverableDraft(conversationId) ||
+    if (input.staged === false || (recoverableDraft?.kind !== 'withdrawn' && recoverableDraft?.kind !== 'prefill') || recoverableDraft !== getRecoverableDraft(conversationId) ||
       read().savedSessionDraft !== null || hasDraft(read().draft) || isBusy()) return
     const recovered = consumeRecoverableDraft(conversationId)
     if (recovered === null) return

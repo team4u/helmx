@@ -379,6 +379,7 @@ export const Composer = memo(function Composer({
                   <ComposerRecoveryBanner
                     icon="rotate-ccw"
                     text={t(sendState.recoverableDraft.kind === 'failed' ? 'composer.send.recoverableBannerFailed'
+                      : sendState.recoverableDraft.kind === 'prefill' ? 'composer.send.recoverableBannerPrefill'
                       : sendState.recoverableDraft.kind === 'withdrawn' ? 'composer.send.recoverableBannerWithdrawn' : 'composer.send.recoverableBannerDraft')}
                   >
                     <Button variant="secondary" size="xs" onClick={sendState.restoreRecoverableDraft}>{t('composer.send.restoreDraft')}</Button>

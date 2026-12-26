@@ -377,7 +377,7 @@ test('a project card locks the main conversation and keeps background edits loca
     assert.match(dialog().textContent!, /主会话 · Release targets #2/)
     assert.equal(dialog().querySelector('textarea')?.value, topic.draft)
     await actType(dialog().querySelector('textarea')!, 'Private edits')
-    assert.ok(buttonByText(dialog(), '复制背景'))
+    assert.match(dialog().textContent!, /保留已有草稿/)
     assert.deepEqual([h.logs.actions, h.logs.screens, h.opens], [[], [], []])
     await actClick(buttonByText(dialog(), '打开会话'))
     assert.deepEqual(h.logs.actions, [{ pluginId, actionId: 'discussion_source', input: {

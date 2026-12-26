@@ -187,6 +187,7 @@ export const composerMessages = defineMessages({
   'composer.send.withdrawnContentAttachments': ['Withdrawn attachments: {attachments}', '撤回附件：{attachments}'],
   'composer.send.withdrawnContentBoth': ['Withdrawn text: {text} · Attachments: {attachments}', '撤回正文：{text} · 附件：{attachments}'],
   'composer.send.recoverableBannerFailed': ['Unsent draft saved', '有未发送草稿可恢复'],
+  'composer.send.recoverableBannerPrefill': ['Another draft is available. You can restore this one later.', '有一份待填入的草稿，切换后可恢复当前内容'],
   'composer.send.recoverableBannerDraft': ['Previous draft available', '可恢复上一份草稿'],
   'composer.send.recoverableBannerWithdrawn': ['Withdrawn queued draft saved', '有已撤回草稿可恢复'],
   'composer.send.restoreDraft': ['Restore draft', '恢复草稿'],

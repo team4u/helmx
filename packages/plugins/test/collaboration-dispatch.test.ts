@@ -967,7 +967,8 @@ dispatchTest('a deletion queued during a scope provider change reacquires its lo
   await entered.promise
   const deleting = h.remove(2)
   try { await h.host.enable(scope.pluginId) } finally { release.resolve() }
-  await Promise.all([sending, deleting])
+  await Promise.all([assertRejectsCode(() => sending, 'dispatch_scope_changed'), deleting])
+  assert.equal(f.sent.length, 1)
   await f.drain()
   assert.equal((await h.list({ dispatchId: first.dispatchId })).total, 0)
   assert.equal(h.coordination.pending(2), false)

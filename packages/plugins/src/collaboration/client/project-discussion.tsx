@@ -77,17 +77,19 @@ function Editor({ title, binding, directory, conversationId, expectedScope, sour
       setError(t('Destination changed. Review your draft.', '讨论归属已变更，请核对草稿。'))
       return
     }
-    if (recipient) {
-      jump(`conversation:${recipient}`)
-      close(true)
-      return
-    }
     const { reference, profileId, nodeId, cwd } = result
     const target = `conversation:${conversationId}`
     if (reference?.provider !== ctx.pluginId || reference.label !== `#${conversationId}` || reference.hint !== undefined
       || (entryId ? reference.target !== `${target}?entry=${entryId}` : !new RegExp(`^${target}(?:\\?entry=[1-9][0-9]*)?$`).test(reference.target ?? ''))
-      || profileId !== project.profileId || nodeId !== project.nodeId || cwd !== project.cwd) {
+      || (!recipient && (profileId !== project.profileId || nodeId !== project.nodeId || cwd !== project.cwd))) {
       setError(t('Reference or project defaults changed.', '引用或项目默认设置已变更，请重新核对。'))
+      return
+    }
+    if (recipient) {
+      try {
+        jump(`conversation:${recipient}`, { draft: { text: draft, references: [reference] } })
+        close(true)
+      } catch (e) { setError(formatErrorMessage(e)) }
       return
     }
     const problem = check(profileId, nodeId)
@@ -114,7 +116,7 @@ function Editor({ title, binding, directory, conversationId, expectedScope, sour
   }
   const newTopic = t('New topic', '新话题')
   return <ModalDialog open title={title} initialFocus="first-field" onClose={() => close()} onSubmit={submit} footer={<>
-    {draft.trim() && <CopyButton text={draft} label={t('Copy background', '复制背景')} />}
+    {draft.trim() && (error || action.error) && <CopyButton text={draft} label={t('Copy background', '复制背景')} />}
     <div className="flex-1" />
     <Button size="sm" variant="ghost" onClick={() => close()}>{t('Cancel', '取消')}</Button>
     <Button size="sm" variant="primary" disabled={!canOpen} pending={action.pending} onClick={submit}>
@@ -136,9 +138,7 @@ function Editor({ title, binding, directory, conversationId, expectedScope, sour
       <Field label={t('Background', '讨论背景')}>
         <Textarea rows={6} value={draft} disabled={action.pending} onChange={e => edit(e.target.value)} />
       </Field>
-      <span className="text-muted">{recipient
-        ? t('Copy the background first, then paste it in the conversation. Its draft stays intact.', '请先复制背景，打开会话后手动粘贴。原草稿会保留。')
-        : t('Only this text goes into the draft. Keep the reference when sending to bring a conclusion back later.', '仅预填以上背景。发送时保留来源引用，之后可带回结论。')}</span>
+      <span className="text-muted">{t('The background opens as a draft. Existing drafts are preserved. Keep the reference to bring back a conclusion.', '只预填背景，保留已有草稿。发送时保留来源引用，之后可带回结论。')}</span>
       {(issue || error || action.error) && <Callout tone="warn">{issue || error || action.error}</Callout>}
     </Stack>
   </ModalDialog>

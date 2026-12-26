@@ -53,7 +53,7 @@ function fixture(canCompare = true) {
       if (actionId === 'dispatch') return { sourceConversationId: 1, targetConversationId: 42, dispatchId: 'a'.repeat(32), scope: input.expectedScope ?? undefined }
       assert.equal(actionId, 'discussion_source')
       const entry = state.wrongEntry ? 71 : input.sourceEntryId
-      return { ...input, profileId: 'author', scope: input.expectedScope, reference: { ...reference, target: `conversation:1${entry ? `?entry=${entry}` : ''}` } }
+      return { ...input, profileId: 'author', scope: input.expectedScope, reference: { ...reference, ...(input.targetScope && { label: '#1' }), target: `conversation:1${entry ? `?entry=${entry}` : ''}` } }
     },
   })
   h.port.conversationPane = ({ conversationId }) => <div data-peer={conversationId} />

@@ -122,7 +122,7 @@ export interface RecoverableComposerDraft {
   entryId?: number
   attachments: PendingAttachment[]
   references?: ContextReference[]
-  kind: 'failed' | 'withdrawn' | 'draft'
+  kind: 'failed' | 'withdrawn' | 'draft' | 'prefill'
   modelOverride?: NextTurnModelOverride
 }
 
@@ -141,7 +141,7 @@ export function setRecoverableDraft(draft: RecoverableComposerDraft): void {
     ...(references !== undefined && references.length > 0 ? { references: [...references] } : {}),
   }
   const pending = next.get(draft.conversationId) ?? []
-  next.set(draft.conversationId, draft.kind === 'draft' ? [...pending, recovered] : [recovered, ...pending])
+  next.set(draft.conversationId, draft.kind === 'draft' || draft.kind === 'prefill' ? [...pending, recovered] : [recovered, ...pending])
   recoverableDrafts.setState(next, true)
 }
 

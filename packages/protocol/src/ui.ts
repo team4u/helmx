@@ -612,6 +612,8 @@ export interface CallActionOptions {
 }
 
 export interface OpenScreenOptions {
+  /** Stage a draft in an existing conversation. Never submit it or replace an existing draft. */
+  draft?: { text: string; references?: readonly ContextReference[] }
   /** Select this pending request in the destination conversation once, without saving it in history. */
   askId?: string
   tabMode?: 'preview' | 'pinned'

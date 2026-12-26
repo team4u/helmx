@@ -10,7 +10,7 @@ import { CodeBlockView, MarkdownView } from '../conversation/MarkdownView.js'
 import { openWorkspaceFileVerified } from '../conversation/preview-blob-hooks.js'
 import { openNewTopic } from '../shell/new-topic-navigation.js'
 import {
-  canRestoreStandbyDraft, getStandbyDraft, mergeStandbyDraftAppendText, readSavedComposerDraft, standbyDraftKey, standbyDraftScopeKey,
+  setRecoverableDraft, canRestoreStandbyDraft, getStandbyDraft, mergeStandbyDraftAppendText, readSavedComposerDraft, standbyDraftKey, standbyDraftScopeKey,
   updateStandbyDraft, type StandbyDraftState,
 } from '../conversation/conversation-stores.js'
 import { defaultTopicProfile } from '../shell/contextual-new-topic.js'
@@ -139,6 +139,14 @@ export function createPluginClientHostPort(store: HelmxExternalStore): PluginCli
       }
       const open = () => store.actions.openTarget(target, Object.keys(openOpts).length > 0 ? openOpts : undefined)
       const id = options?.askId
+      const draft = options?.draft
+      if (draft) {
+        if (link?.kind !== 'conversation' || id !== undefined || !draft.text.trim() || !store.getConversationSummary(link.conversationId)) {
+          throw new Error('A draft requires an existing conversation target and non-empty text')
+        }
+        setRecoverableDraft({ conversationId: link.conversationId, kind: 'prefill', text: draft.text,
+          attachments: [], references: draft.references?.map(r => ({ ...r })) })
+      }
       if (id === undefined) return open()
       if (link?.kind !== 'conversation' || !store.getConversationPendingAsks(link.conversationId).some(a => a.id === id && a.status === 'pending')) {
         store.actions.pushNotice({ type: 'notification', level: 'warning', title: store.ttInternal('composer.ask.unavailable') })
