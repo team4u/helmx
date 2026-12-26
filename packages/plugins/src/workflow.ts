@@ -197,8 +197,8 @@ export function createWorkflowPlugin(): PluginDefinition {
             minimum: 1,
             maximum: 128,
             'x-helmx': {
-              title: { en: 'Max concurrent subagents per workflow', 'zh-CN': '工作流最大并发子代理数' },
-              description: { en: 'Per-run concurrent agent cap; defaults to CPU parallelism clamped to 2..32.', 'zh-CN': '单个工作流 Run 的并发 agent 上限，默认按 CPU 并行度计算并限制在 2..32。' },
+              title: { en: 'Concurrency per workflow run', 'zh-CN': '单次工作流最大并发数' },
+              description: { en: 'Agents and actions share this limit within each run. Set 1–128. The default is twice CPU parallelism, bounded to 2–32.', 'zh-CN': '每次运行独立计数，子代理和动作共用。可设 1–128，默认取 CPU 并行度的两倍，最低 2、最高 32。' },
             },
           },
           maxSubagentDepth: {

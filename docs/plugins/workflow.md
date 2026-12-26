@@ -179,7 +179,7 @@ helmx workflows run --preset weekly-report --wait
 
 | 配置项 | 类型 | 默认值 | 说明 |
 | :--- | :--- | :--- | :--- |
-| `maxConcurrentAgents` | `number` | 按 CPU 并行度计算（`2..32`） | 单个 run 的并发 agent 上限（整数 `1..128`） |
+| `maxConcurrentAgents` | `number` | 按 CPU 并行度计算（`2..32`） | 单次工作流中子代理与动作共用的并发数（整数 `1..128`），各次运行独立计数 |
 | `maxSubagentDepth` | `number` | `1` | 受管子代理嵌套深度上限（整数 `1..5`；主会话为 0，只影响新派生任务树） |
 | `autoRecoverOnRestart` | `boolean` | `true` | 重启后自动挂起并原位恢复在途任务；设为 `false` 或 `HELMX_AUTO_RECOVER=0` 时关停中止任务并标失败 |
 

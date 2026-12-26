@@ -59,7 +59,6 @@ export class DslRunDriver {
     detail: RunDetail,
     script: string,
     journal: RecoveryJournal,
-    releaseAdmission: () => void,
   ): Promise<void> {
     const parentId = header.conversationId ?? header.carrierConversationId
     const parent = parentId !== undefined ? this.core.host.getConversation(parentId) : undefined
@@ -68,7 +67,7 @@ export class DslRunDriver {
       maxBytes: MAX_JOURNAL_BYTES - (journal.historyBytes - journal.bytes),
       maxRows: MAX_JOURNAL_ROWS - (journal.historyRows - journal.rows),
     })
-    const run = this.core.createActiveRun(header, detail, releaseAdmission, writer)
+    const run = this.core.createActiveRun(header, detail, writer)
     this.core.active.set(header.id, run)
 
     const horizon = createRunSignal()

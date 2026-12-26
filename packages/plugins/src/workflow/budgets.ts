@@ -1,7 +1,6 @@
 import { HelmxError } from '@helmx/protocol'
 
 const MiB = 1024 * 1024
-export const MAX_PROCESS_RUNS = 8
 export const MAX_WORKER_MESSAGE_BYTES = 2 * MiB
 export const MAX_WORKER_TRANSFER_BYTES = 16 * MiB
 export const MAX_WORKER_PENDING_CALLS = 128
@@ -66,26 +65,4 @@ export function encodeBoundedJson(value: unknown, limit: number, label: string):
   const encoded = JSON.stringify(value)
   if (encoded !== undefined && Buffer.byteLength(encoded) > limit) fail()
   return encoded
-}
-
-let processRuns = 0
-
-/** No waiting queue: nested dispatch can run while its parent holds a slot. */
-export function tryReserveRun(): (() => void) | undefined {
-  if (processRuns >= MAX_PROCESS_RUNS) return undefined
-  processRuns++
-  let released = false
-  return () => {
-    if (released) return
-    released = true
-    processRuns--
-  }
-}
-
-export function reserveRun(): () => void {
-  const release = tryReserveRun()
-  if (release === undefined) {
-    throw new HelmxError('workflow_run_capacity', `工作流和后台子代理已达到进程运行上限（${MAX_PROCESS_RUNS}），请在已有运行结束后重试`, 429, { limit: MAX_PROCESS_RUNS })
-  }
-  return release
 }

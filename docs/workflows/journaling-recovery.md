@@ -77,7 +77,7 @@ flowchart TD
 
 默认配置下（`autoRecoverOnRestart: true`，可通过环境变量 `HELMX_AUTO_RECOVER=0` 或 `false` 关闭），Hub 重启时由 `builtin:workflow` 协同内核执行严格时序的恢复流程：
 
-1. **阶段一 · `prepareRecovery()`（`init` 之前）**：扫描 `RunRepository` 中所有处于 `running`、`suspended`、`cleanup_pending` 的非终态运行，校验崩溃恢复计数。连续异常恢复超过 3 次时记录 `crash_recovery_limit`。恢复候选按创建时间和 `runId` 升序占用进程名额。计划只保留运行标识、远程节点和清理所需的信息。容量用尽时，其余候选以 `workflow_recovery_capacity` 结算，并按会话归属守卫取消遗留子会话。账本仍可检查，符合条件的运行仍可显式续跑。
+1. **阶段一 · `prepareRecovery()`（`init` 之前）**：扫描 `RunRepository` 中所有处于 `running`、`suspended`、`cleanup_pending` 的非终态运行，校验崩溃恢复计数。连续异常恢复超过 3 次时记录 `crash_recovery_limit`。按创建时间和 `runId` 升序检查所有恢复候选。计划只保留运行标识、远程节点和清理所需的信息。
 2. **阶段二 · `init` 与 `reconcile()`（HTTP 对外开放前）**：
    - 启动时逐条重读获准恢复的详情和账本。原生子会话的重新挂载若超过 60 秒，运行以 `workflow_setup_timeout` 结算。
    - 先运行 `workflow` 恢复逻辑，再依 `reconcileAfter: [WORKFLOW_PLUGIN_ID]` 由 `builtin:worktree` 执行 `reconcileStoppedNativeLeases()` 校准停机遗留工作树租约。
@@ -103,9 +103,9 @@ flowchart TD
 
 相关参考：[JavaScript 工作流 DSL 手册](dsl-guide.md) · [Git Worktree、测试门禁与清理](worktree-and-gate.md) · [CLI 命令参考](../cli/reference.md)。
 
-## 六、进程与单次运行预算
+## 六、单次运行预算
 
-每个 Hub 进程最多接纳 8 个运行，涵盖 DSL 工作流、目标节点原生脚本和后台子代理。启动和结算期间占用名额。容量满时立即返回 HTTP `429 workflow_run_capacity`。底层调用收到取消后若仍在执行，会继续占用原有名额直到返回，以限制此类调用的总量。
+独立运行之间不共享并发名额。每个 DSL 工作流通过 `maxConcurrentAgents` 单独控制并发，超出该工作流并发数的调用等待空位。
 
 - 每个 DSL Worker 的 V8 老生代上限为 64 MiB，新生代上限为 16 MiB。Worker 同时最多等待 128 个宿主调用。单条消息上限为 2 MiB，两个方向各有 16 MiB 的累计预算。
 - 每个 DSL 运行最多声明 512 个执行阶段并发出 4,096 条进度。阶段或日志单行上限为 8 KiB，累计 256 KiB。单次动作和脚本返回值上限为 2 MiB，DSL 节点状态累计上限为 8 MiB。目标节点原生脚本的输出累计上限为 8 MiB，检查器继续保留有界尾部。

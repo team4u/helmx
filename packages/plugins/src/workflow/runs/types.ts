@@ -145,14 +145,12 @@ export interface ActiveRun {
   detail: RunDetail
   done: Promise<void>
   resolveDone(): void
-  releaseAdmission(): void
   writer?: JournalWriter
   readonly carrierConversationId?: number
   carrierCreatePromise?: Promise<number>
   readonly progress: RunProgress
   pendingAborts: Set<Promise<void>>
   pendingExecs: Set<Promise<unknown>>
-  pendingWork: Set<Promise<unknown>>
   childConversations: Set<number>
   lastEventAt: number
   pendingEventTimer?: ReturnType<typeof setTimeout>
