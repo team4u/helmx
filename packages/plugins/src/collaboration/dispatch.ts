@@ -1,9 +1,10 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { randomUUID } from 'node:crypto'
 import {
-  HelmxError, compareCodeUnit, errorMessageOf, type ConversationSubmissionInfo, type ConversationSummary,
+  HelmxError, compareCodeUnit, errorMessageOf, omitUndefined, type ConversationSubmissionInfo, type ConversationSummary,
   type HelmxPluginContext, type PluginActionContext, type TurnSettledPayload,
 } from '@helmx/protocol'
+import { copyDraftAttachments } from '../draft-input.js'
 import { createScopeWriter } from '../scope-writes.js'
 import { compactOneLine } from '../search-utils.js'
 import { asDeletedConversationId, getConversationOrUndefined, reportPluginError } from '../shared-helpers.js'
@@ -78,7 +79,9 @@ export function registerCoordination(ctx: HelmxPluginContext, followUps: FollowU
   const environment = (c: ConversationSummary) => ({ profileId: c.profileId, nodeId: c.nodeId ?? 'local', cwd: c.cwd })
   function verifyEnvironment(task: Dispatch, c: ConversationSummary) {
     const expected = task.environment
-    if (expected && (expected.profileId !== c.profileId || expected.nodeId !== (c.nodeId ?? 'local') || expected.cwd !== c.cwd)) {
+    if (expected.profileId !== c.profileId || expected.nodeId !== (c.nodeId ?? 'local') || expected.cwd !== c.cwd
+      || (expected.model !== undefined && expected.model !== c.model)
+      || (expected.thinkingLevel !== undefined && expected.thinkingLevel !== c.thinkingLevel)) {
       throw new HelmxError('dispatch_target_changed', `The environment of conversation #${c.id} changed. Review it before starting a new request.`, 409)
     }
   }
@@ -116,6 +119,7 @@ export function registerCoordination(ctx: HelmxPluginContext, followUps: FollowU
     const others = outstanding(task.targetConversationId)
     task.autoTracked ??= followUps.get(task.targetConversationId) !== 'open' || others.some(t => t.autoTracked)
     task.state = 'pending'
+    delete task.attachmentIds
     task.submissionId = submission.id
     if (submission.status === 'done') task.turnEnded = true
     delete task.error
@@ -142,6 +146,8 @@ export function registerCoordination(ctx: HelmxPluginContext, followUps: FollowU
     }
     const dispatchId = keyOf(source.id, input.requestId ?? context.callId ?? randomUUID())
     const fingerprint = keyOf(requested, input.title, input.workspaceId, input.profileId, input.text, whenBusy, isolation, input.placement, input.sourceEntryId,
+      input.nodeId, input.cwd, input.model, input.thinkingLevel, input.nextTurnModel, input.nextTurnThinkingLevel, input.attachments,
+      input.references?.map(r => [r.provider, r.id, r.label, r.hint, r.icon, r.target]),
       input.expectedScope === undefined ? undefined : [input.expectedScope?.pluginId, input.expectedScope?.id])
     const previous = ledger.records.get(dispatchId)
     if (previous && previous.fingerprint !== fingerprint) throw conflict()
@@ -167,7 +173,7 @@ export function registerCoordination(ctx: HelmxPluginContext, followUps: FollowU
     if (existing && requested === undefined && provider?.impl.resolve(existing.id)?.id !== shared?.id) throw scopeChanged()
     // A disabled directory may still own both conversations. Only an active provider can rule that out.
     const independent = !!provider && !origin && !targetScope
-    const draft: Draft = {
+    const draft: Omit<Draft, 'environment'> = {
       ...(input.placement && { placement: input.placement }),
       ...(input.sourceEntryId && { sourceEntryId: input.sourceEntryId }),
       ...(independent && { independent: true }),
@@ -178,22 +184,15 @@ export function registerCoordination(ctx: HelmxPluginContext, followUps: FollowU
       ...draft, environment: { profileId: init.profileId!, nodeId: init.nodeId!, cwd: init.cwd! },
     }, init, assertSource), context.signal)
     const task: Dispatch = previous ?? { ...draft, targetConversationId: peer.id, environment: environment(peer), reports: [] }
+    // A tier resolves to a concrete model. Compare the host's snapshot on retries, never the tier name.
+    if (input.model !== undefined) task.environment.model ??= peer.model
     if (!independent) delete task.independent
     if (!existing) {
       await ledger.save(task)
       if (provider && shared) await provider.impl.attach(shared.id, peer.id)
     }
-    try {
-      let target = peer
-      if (isolation === 'worktree') {
-        const isolated = await isolatePeer(ctx, peer, context.signal)
-        task.worktreeId = isolated.worktreeId
-        target = isolated.target
-        task.environment = environment(target)
-      }
-      task.state = 'sending'
-      delete task.error
-      await ledger.save(task)
+    // Copying files and changing configuration also require the original source and target placement.
+    function checkTarget(target: ConversationSummary) {
       context.signal?.throwIfAborted()
       assertSource()
       const current = topLevel(ctx, target.id)
@@ -205,7 +204,34 @@ export function registerCoordination(ctx: HelmxPluginContext, followUps: FollowU
       verifyEnvironment(task, current)
       assertAvailable(current, whenBusy === 'reject')
       assertOnline(ctx, current.nodeId ?? 'local')
+      return current
+    }
+    try {
+      let target = peer
+      if (input.thinkingLevel !== undefined && task.environment.thinkingLevel === undefined) {
+        checkTarget(peer)
+        target = await host.updateConversation(peer.id, { thinkingLevel: input.thinkingLevel })
+        task.environment.thinkingLevel = target.thinkingLevel
+      }
+      if (isolation === 'worktree') {
+        const isolated = await isolatePeer(ctx, target, context.signal)
+        task.worktreeId = isolated.worktreeId
+        target = isolated.target
+        task.environment.cwd = target.cwd
+      }
+      if (input.attachments?.length && !task.attachmentIds) {
+        checkTarget(target)
+        task.attachmentIds = await copyDraftAttachments(ctx, source.id, target.id, input.attachments)
+      }
+      task.state = 'sending'
+      delete task.error
+      await ledger.save(task)
+      const current = checkTarget(target)
       const opts = {
+        ...omitUndefined({
+          attachments: task.attachmentIds, references: input.references,
+          model: input.nextTurnModel, thinkingLevel: input.nextTurnThinkingLevel,
+        }),
         requestId: submissionKey(task), meta: dispatchMeta(task), whenBusy,
         whenPendingAsk: 'reject' as const, expectedStateSeq: current.stateChangeSeq,
       }
@@ -384,7 +410,7 @@ export function registerCoordination(ctx: HelmxPluginContext, followUps: FollowU
         ? b.reports.at(-1)!.createdAt - a.reports.at(-1)!.createdAt || compareCodeUnit(a.dispatchId, b.dispatchId)
         : b.createdAt - a.createdAt)
       return { total: matches.length, dispatches: matches.slice(offset, offset + limit).map(task => {
-        const { state: _, fingerprint: _fingerprint, autoTracked: _auto, environment: _env, reports, ...view } = task
+        const { state: _, fingerprint: _fingerprint, autoTracked: _auto, environment: _env, attachmentIds: _attachments, reports, ...view } = task
         const history = (results ? reports.slice(-1) : reports).map(report => ({
           ...reportHistory(report), ...(report.askKey && { automaticAsk: true as const }),
         }))

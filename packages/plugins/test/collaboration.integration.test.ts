@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { test, type TestContext } from 'vitest'
 import { fauxAssistantMessage } from '@earendil-works/pi-ai/providers/faux'
 import { getCurrentTools } from '@earendil-works/pi-ai/utils/transcript'
-import { HELMX_CONTEXT_RESOLVER_CAPABILITY_ID, HELMX_EXTERNAL_AGENT_CONTEXT_CAPABILITY_ID, isJsonObject, type ConversationTrackingDoc, type ExternalAgentContextCapability, type PluginContextResolver } from '@helmx/protocol'
+import { HELMX_CONTEXT_RESOLVER_CAPABILITY_ID, HELMX_EXTERNAL_AGENT_CONTEXT_CAPABILITY_ID, isJsonObject, type ConversationInput, type ConversationTrackingDoc, type ExternalAgentContextCapability, type PluginContextResolver } from '@helmx/protocol'
 import { COLLABORATION_PLUGIN_ID as work, createCollaborationPlugin, type CollaborationRevision } from '../src/collaboration.js'
 import type { ConversationActivity } from '../src/collaboration/activity.js'
 import type { ConversationArtifactPage } from '../src/collaboration/artifacts.js'
@@ -39,6 +39,47 @@ async function fixture(t: TestContext) {
   }
   return { kernel, conversations, plugins, faux, source, target, project, call, follow, dispatch, report }
 }
+
+test('委托首轮使用临时模型、目标会话附件和引用，轮次结束后恢复建会话配置', async t => {
+  const turns: string[][] = []
+  const reference = { provider: 'test:brief', id: 'spec', label: 'Specification' }
+  const { kernel: { conversations, plugins }, faux } = await openMinimalRuntime([createCollaborationPlugin(), {
+    id: reference.provider, definePlugin(ctx) {
+      ctx.provide<PluginContextResolver>(HELMX_CONTEXT_RESOLVER_CAPABILITY_ID, {
+        async resolve() { return { content: 'Resolved specification' } },
+      })
+      ctx.hook.onBeforeTurn(({ conversation }) => { turns.push([conversation.model, conversation.thinkingLevel]) })
+    },
+  }], { t, fauxOptions: { models: [{ id: 'faux-1', reasoning: true }, { id: 'faux-2', reasoning: true }] } })
+  const source = await conversations.createConversation({})
+  const file = await conversations.createArtifact(source.id, { name: 'draft.txt', bytes: Buffer.from('instructions'), mimeType: 'text/plain' })
+  let prompt = ''
+  faux.setResponses([ctx => { prompt = JSON.stringify(ctx); return fauxAssistantMessage('Received.') }])
+  const request = {
+    text: 'Check the draft', requestId: 'draft', model: 'faux/faux-1', thinkingLevel: 'low',
+    nextTurnModel: 'faux/faux-2', nextTurnThinkingLevel: 'high', references: [reference], attachments: [file.id],
+  }
+  const dispatch = () => plugins.invokeAction(work, 'dispatch', request, { conversationId: source.id }) as Promise<DispatchIdentity>
+  const result = await dispatch()
+  const id = result.targetConversationId
+  await conversations.waitForIdle(id)
+  await waitFor(() => !conversations.getConversation(id).runtimeModelOverride)
+  assert.deepEqual(turns, [['faux/faux-2', 'high']])
+  const target = conversations.getConversation(id)
+  assert.deepEqual([target.model, target.thinkingLevel], ['faux/faux-1', 'low'])
+  assert.match(prompt, /Resolved specification/)
+  assert.deepEqual(await dispatch(), result)
+  const inputs = (await conversations.getConversationDetail(id)).entries.filter(e => e.kind === 'helmx.input')
+  assert.equal(inputs.length, 1)
+  const input = inputs[0]!.data as ConversationInput
+  assert.equal(input.origin, 'agent')
+  assert.equal(input.meta?.dispatchId, result.dispatchId)
+  assert.deepEqual(input.references, [reference])
+  const copy = await conversations.readAuthorizedArtifact(id, input.attachments![0]!.id)
+  assert.notEqual(copy.metadata.id, file.id)
+  assert.equal(copy.metadata.conversationId, id)
+  assert.equal(new TextDecoder().decode(copy.bytes), 'instructions')
+})
 
 test('discussion and delegation distinguish an independent source from a moved or hidden member', async t => {
   const { plugins, project, call, source } = await fixture(t)

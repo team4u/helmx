@@ -215,6 +215,113 @@ dispatchTest('dispatch creates one foreground peer using the scope defaults, tra
   assert.equal((await h.list()).total, 2)
 })
 
+dispatchTest('新建委托分别应用会话和首轮配置，以来源会话复制附件，重放校验完整草稿', async ({ f, h }) => {
+  const upload = await h.backend.createArtifact!(1, { name: 'brief.txt', bytes: new TextEncoder().encode('instructions') })
+  const reference = { provider: 'core:workspace', id: 'src/main.ts', label: 'main.ts', hint: 'entry point' }
+  const input = {
+    text: 'Review `main.ts`', requestId: 'draft', nodeId: 'remote', cwd: '/repo/explicit',
+    model: 'faux/default', thinkingLevel: 'low', nextTurnModel: 'faux/first', nextTurnThinkingLevel: 'high',
+    attachments: [upload.id], references: [reference],
+  }
+  const result = await h.dispatch(input)
+  const id = result.targetConversationId
+  const { tags: _, ...init } = h.createdConversations[0]!.init
+  assert.deepEqual(init, {
+    title: 'Review main.ts', profileId: 'reviewer', ownedBy: 'human', nodeId: 'remote', cwd: input.cwd, model: input.model,
+  })
+  const peer = h.conversations.get(id)!
+  assert.equal(peer.thinkingLevel, 'low')
+  const copy = h.createdArtifacts[1]!
+  assert.equal(copy.conversationId, id)
+  assert.equal(copy.text, 'instructions')
+  assert.notEqual(copy.artifact.id, upload.id)
+  const { opts, text } = f.sent[0]!
+  assert.match(text, /^\[Dispatch from #1\]\nReview `main.ts`/)
+  assert.deepEqual(opts, {
+    requestId: `collaboration:dispatch:${result.dispatchId}`, meta: { renderer: 'collaboration:dispatch', ...result },
+    whenPendingAsk: 'reject', whenBusy: 'followUp', expectedStateSeq: peer.stateChangeSeq,
+    attachments: [copy.artifact.id], references: [reference], model: 'faux/first', thinkingLevel: 'high',
+  })
+  const reordered = { id: reference.id, hint: reference.hint, label: reference.label, provider: reference.provider }
+  assert.deepEqual(await h.dispatch({ ...input, references: [reordered] }), result)
+  for (const patch of [
+    { nodeId: 'local' }, { cwd: '/other' }, { model: 'faux/other' }, { thinkingLevel: 'high' },
+    { nextTurnModel: 'faux/other' }, { nextTurnThinkingLevel: 'medium' }, { attachments: ['other'] },
+    { references: [{ ...reference, hint: 'changed' }] },
+  ]) await assertRejectsCode(() => h.dispatch({ ...input, ...patch }), 'request_id_conflict', 409)
+  assert.equal(h.createdConversations.length, 1)
+  assert.equal(h.createdArtifacts.length, 2)
+  assert.equal(h.updateCalls.length, 1)
+  assert.equal(f.sent.length, 1)
+  await h.report(result.dispatchId, 'Done', {}, id)
+  for (const key of ['model', 'thinkingLevel', 'references', 'attachments']) assert.ok(!(key in f.sent[1]!.opts))
+})
+
+dispatchTest('已有会话拒绝任何建会话字段，工作区与显式环境互斥，附件不能替代必填文本', async ({ h, f }) => {
+  for (const patch of [
+    { title: 'title' }, { profileId: 'assistant' }, { workspaceId: 'repo' }, { nodeId: 'remote' }, { cwd: '/repo' },
+    { model: 'faux/default' }, { thinkingLevel: 'off' }, { nextTurnModel: 'faux/first' }, { nextTurnThinkingLevel: 'high' },
+    { attachments: [] }, { references: [] },
+  ]) await assertRejectsCode(() => h.dispatch({ ...request, ...patch }), 'validation_error', 400)
+  for (const patch of [
+    { nodeId: 'remote', workspaceId: 'repo' }, { cwd: '/repo', workspaceId: 'repo' }, { nodeId: 'bad node' },
+    { cwd: ' ' }, { text: ' ', attachments: ['upload'] }, { references: [{ provider: 'core:workspace' }] },
+    { attachments: [1] }, { nextTurnThinkingLevel: 'invalid' }, { model: 'invalid' },
+  ]) await assertRejectsCode(() => h.dispatch({ text: 'review', ...patch }), 'validation_error', 400)
+  await assertRejectsCode(() => h.dispatch({ attachments: ['upload'] }), 'validation_error', 400)
+  assert.equal(h.createdConversations.length, 0)
+  assert.equal(f.sent.length, 0)
+})
+
+dispatchTest('单独指定节点或目录跳过默认工作区，保留节点、派工和 restrictToCwd 校验', async ({ f, h }) => {
+  h.profiles.get('reviewer')!.cwd = '/repo/profile'
+  const byNode = await h.dispatch({ text: 'one', nodeId: 'local' })
+  const byCwd = await h.dispatch({ text: 'two', cwd: '/repo/sub' })
+  const a = h.conversations.get(byNode.targetConversationId)!, b = h.conversations.get(byCwd.targetConversationId)!
+  assert.deepEqual([a.nodeId, a.cwd, b.nodeId, b.cwd], ['local', '/repo/profile', 'remote', '/repo/sub'])
+  await assertRejectsCode(() => h.dispatch({ text: 'remote', nodeId: 'offline', cwd: '/repo' }), 'node_offline', 409)
+  h.profiles.get('assistant')!.restrictToCwd = true
+  await assertRejectsCode(() => h.dispatch({ text: 'escape', cwd: '/repo-other' }), 'path_outside_workspace', 403)
+  await assertRejectsCode(() => h.dispatch({ text: 'cross', nodeId: 'local', cwd: '/repo' }), 'path_outside_workspace', 403)
+  f.options.guard = true
+  await assertRejectsCode(() => h.dispatch({ text: 'guard', cwd: '/repo' }), 'spawn_denied', 409)
+  assert.equal(h.createdConversations.length, 2)
+})
+
+dispatchTest('复制附件后复核来源归属，失败重启后验证预留会话并复用已复制的附件', async ({ f, h }) => {
+  const upload = await h.backend.createArtifact!(1, { name: 'brief.txt', bytes: new Uint8Array([42]) })
+  const input = {
+    text: 'Draft', requestId: 'copy', expectedScope: scope, cwd: '/repo/sub', model: 'faux/worker', thinkingLevel: 'medium',
+    nextTurnThinkingLevel: 'high', attachments: [upload.id], isolation: 'worktree',
+  }
+  h.hooks.createArtifact = async conversationId => {
+    f.members.delete(1)
+    return { ...upload, conversationId, id: 'target-upload' }
+  }
+  await assertRejectsCode(() => h.dispatch(input), 'dispatch_scope_changed', 409)
+  assert.equal(f.sent.length, 0)
+  const failed = (await h.list()).dispatches[0]!
+  assert.equal(failed.status, 'failed')
+  assert.ok(!('attachmentIds' in failed))
+  f.members.set(1, f.group)
+  const resumed = await f.restart(h)
+  const id = failed.targetConversationId
+  await resumed.upsert(id, { model: 'faux/other' })
+  await assertRejectsCode(() => resumed.dispatch(input), 'dispatch_target_changed', 409)
+  await resumed.upsert(id, { model: input.model, thinkingLevel: 'low' })
+  await assertRejectsCode(() => resumed.dispatch(input), 'dispatch_target_changed', 409)
+  await resumed.upsert(id, { thinkingLevel: input.thinkingLevel })
+  const retry = await resumed.dispatch(input)
+  assert.equal(retry.targetConversationId, id)
+  assert.equal(retry.worktreeId, failed.worktreeId)
+  assert.equal(resumed.createdConversations.length, 0)
+  assert.equal(resumed.updateCalls.length, 0)
+  assert.equal(f.sent.length, 1)
+  assert.deepEqual(f.sent[0]!.opts.attachments, ['target-upload'])
+  assert.equal(f.sent[0]!.opts.thinkingLevel, 'high')
+  assert.equal(f.sent[0]!.opts.model, undefined)
+})
+
 dispatchTest('only top-level peers can delegate or report, and the dispatch guard, node, ask, busy and directory checks precede admission', async ({ f, h }) => {
   await assertRejectsCode(() => h.dispatch(request, 4), 'conversation_scope_violation')
   await assertRejectsCode(() => h.dispatch({ ...request, sourceConversationId: 3 }), 'validation_error')
