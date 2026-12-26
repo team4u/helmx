@@ -4,8 +4,10 @@
 }
 
 .helmx-modal-backdrop.helmx-mobile-sheet-backdrop {
-  top: var(--helmx-sheet-top, 0);
-  height: var(--helmx-sheet-height, 100dvh);
+  --helmx-sheet-top: 0px;
+  --helmx-sheet-height: 100dvh;
+  top: var(--helmx-sheet-top);
+  height: var(--helmx-sheet-height);
   justify-content: flex-end;
   padding: 0;
 }

@@ -355,15 +355,17 @@ test('HTML demo starts static, reloads the current mode and loses execution on s
 })
 
 test('HTML demo menu preserves the original file for copying, download and scoped workbench pins', async t => {
-  const { render, container, store, opens, openMenu } = mount(t)
-  const select = async (label: string) => {
-    const item = (await openMenu()).find(item => item.textContent === label)
-    assert.ok(item)
-    await React.act(async () => item.click())
+  const { render, container, store, opens, choose } = mount(t)
+  // Radix restores focus asynchronously. Reopening sooner can dismiss the next non-modal menu.
+  const chooseAndReturn = async (label: string) => {
+    const trigger = container.querySelector('button[aria-label="Card options"]')
+    assert.ok(trigger)
+    await choose(label)
+    await vi.waitFor(() => assert.ok(document.activeElement === trigger), { interval: 5 })
   }
   await render(<VisualCodeBlock {...demo} conversationId={12} />)
   await withMockClipboard(async ({ copied }) => {
-    await select('Copy source')
+    await chooseAndReturn('Copy source')
     assert.deepEqual(copied, [demo.code])
   })
   const create = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:demo')
@@ -372,17 +374,17 @@ test('HTML demo menu preserves the original file for copying, download and scope
     fileName = this.download
   })
   t.onTestFinished(() => { create.mockRestore(); click.mockRestore() })
-  await select('Download HTML source')
+  await chooseAndReturn('Download HTML source')
   assert.equal(fileName, 'demo.html')
   const file = create.mock.calls[0]?.[0]
   assert.ok(file instanceof Blob && await file.text() === demo.code)
-  await select('Pin to workbench')
+  await chooseAndReturn('Pin to workbench')
   const [entry] = store.get<Pin[]>(addr, [])
   assert.ok(entry && entry.title === 'Count' && entry.language === demo.language && entry.code === demo.code)
   assert.deepEqual(opens, [{ tab: 'visual-cards', params: { entryId: entry.id } }])
   await render(<VisualWorkbenchPanel conversation={makeConversationSummary({ id: 12 })} />)
   assert.match(container.textContent!, /Static preview/)
-  await select('View source')
+  await choose('View source')
   assert.equal(document.querySelector('[role="dialog"] code')?.textContent, demo.code)
   assert.ok(!document.querySelector('script'))
 })
