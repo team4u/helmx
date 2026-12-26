@@ -11,10 +11,10 @@
 // Value formats (single source for Table columns, chart axes, export and validate_spec)
 // ---------------------------------------------------------------------------
 
-export type SpecValueFormat = 'text' | 'number' | 'integer' | 'currency' | 'percent' | 'date' | 'datetime' | 'bytes' | 'duration' | 'compact'
-export const SPEC_VALUE_FORMATS: readonly SpecValueFormat[] = Object.freeze([
+export const SPEC_VALUE_FORMATS = Object.freeze([
   'text', 'number', 'integer', 'currency', 'percent', 'date', 'datetime', 'bytes', 'duration', 'compact',
-])
+] as const)
+export type SpecValueFormat = typeof SPEC_VALUE_FORMATS[number]
 const SPEC_VALUE_FORMAT_SET: ReadonlySet<string> = new Set(SPEC_VALUE_FORMATS)
 export const isSpecValueFormat = (v: unknown): v is SpecValueFormat => typeof v === 'string' && SPEC_VALUE_FORMAT_SET.has(v)
 
@@ -38,13 +38,19 @@ export function isSafeStateKey(key: unknown): key is string {
 // Export contract
 // ---------------------------------------------------------------------------
 
-export type ExportFormat = 'csv' | 'json' | 'markdown'
-export const EXPORT_FORMATS: readonly ExportFormat[] = Object.freeze(['csv', 'json', 'markdown'])
+export const EXPORT_FORMATS = Object.freeze(['csv', 'json', 'markdown'] as const)
+export type ExportFormat = typeof EXPORT_FORMATS[number]
 const EXPORT_FORMAT_SET: ReadonlySet<string> = new Set(EXPORT_FORMATS)
 export const isExportFormat = (v: unknown): v is ExportFormat => typeof v === 'string' && EXPORT_FORMAT_SET.has(v)
 export const extensionFor = (format: ExportFormat): string => (format === 'csv' ? '.csv' : format === 'markdown' ? '.md' : '.json')
 export const mimeTypeFor = (format: ExportFormat): string =>
   format === 'csv' ? 'text/csv;charset=utf-8' : format === 'markdown' ? 'text/markdown;charset=utf-8' : 'application/json;charset=utf-8'
+
+export const tones = ['accent', 'ok', 'warn', 'err'] as const
+export const badgeTones = ['neutral', ...tones] as const
+export const buttonVariants = ['primary', 'secondary', 'ghost', 'danger', 'inline'] as const
+export const filterOps = ['eq', 'ne', 'gt', 'gte', 'lt', 'lte', 'in'] as const
+export const aggregates = ['sum', 'count', 'avg', 'min', 'max'] as const
 
 // A private marker keeps event values out of ordinary strings and model-authored data.
 export const EVENT = Symbol('card-event')

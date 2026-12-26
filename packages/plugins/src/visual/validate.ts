@@ -16,7 +16,7 @@ function capabilities() {
   return {
     htmlElements: [...htmlTags], svgElements: [...svgTags],
     commonAttributes: ['id', 'style', ...common], htmlAttributes: [...htmlAttrs],
-    svgAttributes: ['xmlns', 'viewBox', 'd', 'points', 'transform', 'gradientTransform', ...geometry, ...svgAttrs],
+    svgAttributes: ['xmlns', ...geometry, ...svgAttrs],
     presentation: [...presentation], cssProperties: [...properties], cssFunctions: [...functions], cssUnits: [...units],
     resourceAttributes: Object.fromEntries([...resourceAttrs].map(([name, values]) => [name, [...values]])),
     referenceSources: Object.fromEntries([...referenceRules].map(([name, rule]) => [name, [...rule.sources]])),

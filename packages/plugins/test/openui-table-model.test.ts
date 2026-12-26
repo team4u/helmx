@@ -170,7 +170,7 @@ test('分页与汇总：pageSlice 夹取页码、汇总 sum/avg/count/min/max �
   assert.equal(withSeven.pageSizeOptions[0], 7, 'pageSize 不在选项中时补入')
   assert.equal(DEFAULT_PAGE_SIZE, 10)
 
-  const summary = computeSummary(rows, columns, [
+  const summary = computeSummary(rows, [
     { key: 'cost', agg: 'sum' },
     { key: 'cost', agg: 'avg' },
     { key: 'diskGb', agg: 'count' },
@@ -184,7 +184,7 @@ test('分页与汇总：pageSlice 夹取页码、汇总 sum/avg/count/min/max �
     ['cost', 'sum', 2700.5], ['cost', 'avg', 900.1666666666666], ['diskGb', 'count', 2], ['diskGb', 'max', 512], ['cost', 'min', 300.5], ['name', 'sum', undefined],
     ['nope', 'sum', undefined],
   ], '汇总字段不要求是可见列；非数值/缺列汇总为 undefined')
-  assert.equal(computeSummary(rows, columns, 'nope').cells.length, 0)
+  assert.equal(computeSummary(rows, 'nope').cells.length, 0)
 })
 
 test('导出：CSV 带公式注入防护与 BOM、JSON 保留原始类型、Markdown 转义竖线；列按定义投影', () => {

@@ -14,13 +14,13 @@ import {
   type ChartRecord, type ChartTone, type ChartTruncation, type ValueDomain,
 } from './chart-model.ts'
 import {
-  arcPath, areaPath, chartAriaLabel, chartColorVariable, chartSummary, heatScale, linePath, monotonePath,
-  seriesColorVariable, showSliceLabel, sparklinePath, toneVariable, trendText, type HeatColorScale,
+  arcPath, curvePaths, chartAriaLabel, chartColorVariable, chartSummary, heatScale,
+  seriesColorVariable, showSliceLabel, sparklineGeometry, toneVariable, trendText, type HeatColorScale,
 } from './chart-geometry.ts'
 import {
   ChartDataTable, ChartDiagnostics, ChartEmpty, ChartFrame, ChartHoverTip, ChartLegend, chartLocale, chartText,
-  hasExplicitFormat, legendToggleEnabled, makeAxisFormatter, makeFormatter, propBool, propField,
-  propFormat, propTone, readLimit, seriesPalette, useChartItemKeys, useChartSelection, usePlotWidth,
+  hasExplicitFormat, makeAxisFormatter, makeFormatter, propBool, propField,
+  propFormat, propTone, readLimit, useChartItemKeys, useChartSelection, usePlotWidth,
   type ChartSelection, type Locale, type TipPoint,
 } from './chart-shared.tsx'
 import type { SpecImplProps } from './spec-primitives.tsx'
@@ -54,32 +54,35 @@ function truncationNotices(locale: Locale, ...items: Array<{ truncated: ChartTru
   )
 }
 
-function useSeriesChart({ node, ctx, resolved }: SpecImplProps, kind: 'line' | 'bar') {
+function useChart({ node: { props }, ctx }: SpecImplProps, max: number = MAX_CHART_POINTS) {
   const locale = chartLocale(ctx.locale)
-  const data = resolved['data']
-  const seriesProp = resolved['series']
-  const rows = useMemo(() => applyChartLimit(readChartRows(data), MAX_CHART_POINTS, 'rows'), [data])
+  const rows = useMemo(() => applyChartLimit(readChartRows(props.data), max, 'rows'), [props.data, max])
+  const title = propField(props, 'title') || undefined
+  const format = propFormat(props)
+  const fmt = makeFormatter(format, locale)
+  const axisFmt = makeAxisFormatter(format, locale, hasExplicitFormat(props))
+  const diagnostics = Array.isArray(props.data) ? [] : [chartText(locale, 'invalidData')]
+  const selection = useChartSelection(props.onSelect, ctx)
+  return { locale, rows, title, format, fmt, axisFmt, diagnostics, selection }
+}
+
+function useSeriesChart(props: SpecImplProps, kind: 'line' | 'bar') {
+  const { node: { props: resolved }, ctx } = props
+  const { locale, rows, title, format, fmt, axisFmt, diagnostics, selection } = useChart(props)
+  const seriesProp = resolved.series
   const series = useMemo(() => applyChartLimit(readChartSeries(seriesProp), MAX_CHART_SERIES, 'series'), [seriesProp])
   const xField = propField(resolved, 'x')
-  const title = propField(resolved, 'title') || undefined
-  const format = propFormat(resolved)
-  const fmt = makeFormatter(format, locale)
-  const axisFmt = makeAxisFormatter(format, locale, hasExplicitFormat(resolved))
-  const diagnostics: string[] = []
-  if (!Array.isArray(data)) diagnostics.push(chartText(locale, 'invalidData'))
   if (series.items.length === 0) diagnostics.push(chartText(locale, 'invalidSeries'))
   const emptyCount = series.items.reduce((count, s) => count + rows.items.filter((r) => num(r[s.field]) === null).length, 0)
   if (emptyCount > 0) diagnostics.push(chartText(locale, 'emptyValues', { count: emptyCount }))
 
   const [hidden, setHidden] = useState<ReadonlySet<string>>(() => new Set())
-  const palette = seriesPalette(series.items)
-  const legend = series.items.map((s, i) => ({ key: s.field, label: s.label, color: palette[i]!.variable, hidden: hidden.has(s.field) }))
+  const legend = series.items.map((s, i) => ({ key: s.field, label: s.label, color: seriesColorVariable(s.tone, i), hidden: hidden.has(s.field) }))
   const visible = legend.filter(s => !s.hidden)
   const values = visible.flatMap(s => rows.items.map(r => num(r[s.key])))
-  const toggle = legendToggleEnabled(ctx) ? (key: string) => setHidden((prev) => toggleKey(prev, key, 1, visible.length)) : undefined
+  const toggle = !ctx.readOnly ? (key: string) => setHidden((prev) => toggleKey(prev, key, 1, visible.length)) : undefined
   const summary = chartSummary(values, format, locale, visible.map((s) => s.label))
   const ariaLabel = chartAriaLabel(kind, title, summary, locale)
-  const selection = useChartSelection(node, ctx)
   // One hit area spans the category. Only a single visible series identifies a specific value.
   const field = visible.length === 1 ? visible[0]!.key : null
   const selectAt = (index: number): ChartSelection => {
@@ -155,7 +158,7 @@ function withDomain(yMin: number | null, yMax: number | null, domain: ValueDomai
   return d
 }
 
-function Lines({ model, resolved }: { model: SeriesModel; resolved: SpecImplProps['resolved'] }) {
+function Lines({ model, resolved }: { model: SeriesModel; resolved: SpecImplProps['node']['props'] }) {
   const { count, rows, visible, domain, categoryCenter: x, scale: y, hover, innerH } = model
   const showDots = propBool(resolved, 'showDots', count <= 60)
   const showArea = propBool(resolved, 'showArea', false)
@@ -164,11 +167,12 @@ function Lines({ model, resolved }: { model: SeriesModel; resolved: SpecImplProp
     {hover !== null && <line x1={x(hover)} x2={x(hover)} y1={PAD_TOP} y2={PAD_TOP + innerH} className="openui-chart-cursor" />}
     {visible.map(({ key, color }) => {
       const { points, breaks } = pointsFor(rows.items, key, x, y)
+      const paths = curvePaths(points, breaks, showArea ? areaBaseY : undefined)
       const hoveredVal = hover !== null ? num(rows.items[hover]?.[key]) : null
       return (
         <g key={key}>
-          {showArea && <path d={areaPath(linePath(points, breaks), areaBaseY, points, breaks)} fill={color} opacity={0.12} stroke="none" />}
-          <path d={monotonePath(points, breaks)} fill="none" stroke={color} strokeWidth={1.75} strokeLinejoin="round" strokeLinecap="round" />
+          {showArea && <path d={paths.area} fill={color} opacity={0.12} stroke="none" />}
+          <path d={paths.line} fill="none" stroke={color} strokeWidth={1.75} strokeLinejoin="round" strokeLinecap="round" />
           {(showDots || points.length === 1) && points.map((p, i) => <circle key={i} cx={p.x} cy={p.y} r={2.4} fill={color} />)}
           {hover !== null && hoveredVal !== null && <circle cx={x(hover)} cy={y(hoveredVal)} r={3.6} fill={color} className="openui-chart-active-dot" />}
         </g>
@@ -274,7 +278,7 @@ function SeriesChart({ kind, ...props }: SpecImplProps & { kind: 'line' | 'bar' 
       >
         <svg viewBox={`0 0 ${width} ${height}`} height={height} className="openui-chart-svg" role="img" aria-hidden="true">
           {!horizontal && <SeriesAxes model={model} />}
-          {line ? <Lines model={model} resolved={props.resolved} /> : <Bars model={model} />}
+          {line ? <Lines model={model} resolved={props.node.props} /> : <Bars model={model} />}
         </svg>
         {selection.enabled && rows.items.map((_, i) => {
           const text = linesAt(i).map(s => `${s.label} ${s.value}`).join(', ')
@@ -296,32 +300,25 @@ function SeriesChart({ kind, ...props }: SpecImplProps & { kind: 'line' | 'bar' 
   )
 }
 
-export function LineChartImpl(props: SpecImplProps): ReactNode {
+export function LineChart(props: SpecImplProps<'LineChart'>): ReactNode {
   return <SeriesChart {...props} kind="line" />
 }
 
-export function BarChartImpl(props: SpecImplProps): ReactNode {
+export function BarChart(props: SpecImplProps<'BarChart'>): ReactNode {
   return <SeriesChart {...props} kind="bar" />
 }
 
 /* ====================================================================================== DonutChart */
 
-export function DonutChartImpl({ node, ctx, resolved }: SpecImplProps): ReactNode {
-  const locale = chartLocale(ctx.locale)
-  const dataRaw = resolved['data']
-  const rows = useMemo(() => applyChartLimit(readChartRows(dataRaw), 200, 'rows'), [dataRaw])
+export function DonutChart(props: SpecImplProps<'DonutChart'>): ReactNode {
+  const { node: { props: resolved }, ctx } = props
+  const { locale, rows, title, format, fmt, diagnostics, selection } = useChart(props, 200)
   const labelField = propField(resolved, 'label')
   const valueField = propField(resolved, 'value')
-  const format = propFormat(resolved)
-  const fmt = makeFormatter(format, locale)
   const size = readLimit(resolved, 'size', 140, 200)
   const innerLabel = str(resolved['innerLabel']).trim()
   const innerValueRaw = resolved['innerValue']
   const innerValue = innerValueRaw === undefined ? undefined : num(innerValueRaw) !== null ? fmt(num(innerValueRaw)!) : str(innerValueRaw)
-  const title = propField(resolved, 'title') || undefined
-  const diagnostics: string[] = []
-  if (!Array.isArray(dataRaw)) diagnostics.push(chartText(locale, 'invalidData'))
-
   const slices = useMemo(() => {
     const out: Array<{ label: string; value: number; row: ChartRecord; index: number }> = []
     let skippedNeg = 0
@@ -344,7 +341,6 @@ export function DonutChartImpl({ node, ctx, resolved }: SpecImplProps): ReactNod
   const dominant = visibleSlices.length <= 1 || visibleSlices.some((s) => s.value / (visibleTotal || 1) >= 0.995)
   const summary = chartSummary(slices.items.map((s) => s.value), format, locale, slices.items.map((s) => s.label))
   const ariaLabel = chartAriaLabel('donut', title, summary, locale)
-  const selection = useChartSelection(node, ctx)
 
   const cx = size / 2
   const cy = size / 2
@@ -391,13 +387,7 @@ export function DonutChartImpl({ node, ctx, resolved }: SpecImplProps): ReactNod
               return (
                 <path
                   key={s.index} d={s.arc.d} fill={s.color} className={cls}
-                  tabIndex={selection.enabled ? 0 : undefined} role={selection.enabled ? 'button' : undefined}
-                  aria-label={selection.enabled ? `${tip(s)}. ${chartText(locale, 'selectHint')}` : tip(s)}
-                  onMouseEnter={() => setHoverIndex(s.index)}
-                  onFocus={() => setHoverIndex(s.index)}
-                  onBlur={() => setHoverIndex(null)}
-                  onClick={() => selection.onSelect({ category: s.label, value: s.value, series: valueField, item: s.row, index: s.index })}
-                  onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); e.stopPropagation(); selection.onSelect({ category: s.label, value: s.value, series: valueField, item: s.row, index: s.index }) } }}
+                  {...selection.svgItem(tip(s), { category: s.label, value: s.value, series: valueField, item: s.row, index: s.index }, setHoverIndex)}
                 >
                   <title>{tip(s)}</title>
                 </path>
@@ -421,7 +411,7 @@ export function DonutChartImpl({ node, ctx, resolved }: SpecImplProps): ReactNod
               vertical
               items={withShare.map(s => ({ key: String(s.index), label: s.label, color: s.color, hidden: hidden.has(String(s.index)), value: `${fmt(s.value)} (${(s.share * 100).toFixed(1)}%)` }))}
               locale={locale}
-              onToggle={legendToggleEnabled(ctx) ? (key) => setHidden((prev) => toggleKey(prev, key, 1, visibleSlices.length)) : undefined}
+              onToggle={!ctx.readOnly ? (key) => setHidden((prev) => toggleKey(prev, key, 1, visibleSlices.length)) : undefined}
             />
           </div>
         )}
@@ -433,7 +423,7 @@ export function DonutChartImpl({ node, ctx, resolved }: SpecImplProps): ReactNod
 
 /* ====================================================================================== Sparkline */
 
-export function SparklineImpl({ ctx, resolved }: SpecImplProps): ReactNode {
+export function Sparkline({ node: { props: resolved }, ctx }: SpecImplProps<'Sparkline'>): ReactNode {
   const locale = chartLocale(ctx.locale)
   const raw = resolved['data']
   const valueField = propField(resolved, 'value')
@@ -449,26 +439,19 @@ export function SparklineImpl({ ctx, resolved }: SpecImplProps): ReactNode {
     const hasRecord = raw.some((r) => r !== null && typeof r === 'object')
     return hasRecord ? raw.map((r) => (r !== null && typeof r === 'object' ? num((r as ChartRecord)[valueField]) : null)) : raw.map(num)
   }, [raw, valueField])
-  const present = values.filter((v): v is number => v !== null)
-  const min = Math.min(...present, compare ?? Infinity)
-  const max = Math.max(...present, compare ?? -Infinity)
-  const span = max - min || 1
-  const y = (v: number) => 2 + (height - 4) - ((v - min) / span) * (height - 4)
-  const x = (i: number) => 2 + (values.length <= 1 ? (width - 4) / 2 : (i / (values.length - 1)) * (width - 4))
+  const geometry = sparklineGeometry(values, width, height, 2, compare)
   const summary = chartSummary(values, format, locale)
   const ariaLabel = chartAriaLabel('sparkline', undefined, summary, locale)
-  const last = present.at(-1)
-  const lastIndex = last === undefined ? -1 : values.lastIndexOf(last)
   const color = toneVariable(tone)
 
   return (
     <ChartFrame ariaLabel={ariaLabel} className="openui-chart--sparkline">
-      {present.length === 0 ? <ChartEmpty locale={locale} /> : (
+      {!geometry ? <ChartEmpty locale={locale} /> : (
         <Tooltip content={`${summary}${compare !== null ? `. ${chartText(locale, 'baselineLabel', { value: fmt(compare) })}` : ''}`}>
           <svg viewBox={`0 0 ${width} ${height}`} className="openui-chart-svg openui-chart-sparkline-svg" width={width} height={height} role="img" aria-label={ariaLabel} tabIndex={0}>
-            {compare !== null && <line x1={0} x2={width} y1={y(compare)} y2={y(compare)} className="openui-chart-baseline" strokeDasharray="3 3"><title>{chartText(locale, 'baselineLabel', { value: fmt(compare) })}</title></line>}
-            <path d={sparklinePath(values, width, height, 2, compare)} fill="none" stroke={color} strokeWidth={1.5} strokeLinejoin="round" strokeLinecap="round" />
-            {last !== undefined && <circle cx={x(lastIndex)} cy={y(last)} r={2.2} fill={color} />}
+            {compare !== null && <line x1={0} x2={width} y1={geometry.baseline} y2={geometry.baseline} className="openui-chart-baseline" strokeDasharray="3 3"><title>{chartText(locale, 'baselineLabel', { value: fmt(compare) })}</title></line>}
+            <path d={geometry.path} fill="none" stroke={color} strokeWidth={1.5} strokeLinejoin="round" strokeLinecap="round" />
+            <circle cx={geometry.last.x} cy={geometry.last.y} r={2.2} fill={color} />
           </svg>
         </Tooltip>
       )}
@@ -479,7 +462,7 @@ export function SparklineImpl({ ctx, resolved }: SpecImplProps): ReactNode {
 
 /* ====================================================================================== Progress */
 
-export function ProgressImpl({ ctx, resolved }: SpecImplProps): ReactNode {
+export function Progress({ node: { props: resolved }, ctx }: SpecImplProps<'Progress'>): ReactNode {
   const locale = chartLocale(ctx.locale)
   const value = num(resolved['value']) ?? 0
   const maxRaw = num(resolved['max'])
@@ -538,29 +521,24 @@ export function ProgressImpl({ ctx, resolved }: SpecImplProps): ReactNode {
 
 /* ====================================================================================== Heatmap */
 
-export function HeatmapImpl({ node, ctx, resolved }: SpecImplProps): ReactNode {
-  const locale = chartLocale(ctx.locale)
-  const dataRaw = resolved['data']
-  const rows = useMemo(() => readChartRows(dataRaw), [dataRaw])
+export function Heatmap(props: SpecImplProps<'Heatmap'>): ReactNode {
+  const resolved = props.node.props
+  // Heatmaps limit the two axes after duplicate coordinates have been resolved.
+  const { locale, rows: { items: rows }, title, format, fmt, axisFmt, diagnostics, selection } = useChart(props, Infinity)
   const xField = propField(resolved, 'x')
   const yField = propField(resolved, 'y')
   const valueField = propField(resolved, 'value')
   const scaleKind: HeatColorScale = str(resolved['colorScale']).trim() === 'diverging' ? 'diverging' : 'sequential'
   const cellSize = readLimit(resolved, 'cellSize', 18, 32)
-  const fmt = makeFormatter(propFormat(resolved), locale)
-  const axisFmt = makeAxisFormatter(propFormat(resolved), locale, hasExplicitFormat(resolved))
-  const title = propField(resolved, 'title') || undefined
-  const diagnostics: string[] = []
-  if (!Array.isArray(dataRaw)) diagnostics.push(chartText(locale, 'invalidData'))
-
+  const tone = propTone(resolved, 'accent')
   const topAxisH = 22
   const grid = useMemo(() => {
     const cellMap = new Map<string, { x: string; y: string; value: number }>()
     let duplicates = 0
     let skippedNeg = 0
     let empty = 0
-    const xLabels: string[] = []
-    const yLabels: string[] = []
+    const xLabels = new Set<string>()
+    const yLabels = new Set<string>()
     for (const r of rows) {
       const x = String(r[xField] ?? '')
       const y = String(r[yField] ?? '')
@@ -569,16 +547,19 @@ export function HeatmapImpl({ node, ctx, resolved }: SpecImplProps): ReactNode {
       if (scaleKind === 'sequential' && v < 0) { skippedNeg++; continue }
       const key = `${x}\u0000${y}`
       if (cellMap.has(key)) duplicates++
-      else { if (!xLabels.includes(x)) xLabels.push(x); if (!yLabels.includes(y)) yLabels.push(y) }
+      else {
+        xLabels.add(x)
+        yLabels.add(y)
+      }
       cellMap.set(key, { x, y, value: v })
     }
-    const xLimit = applyChartLimit(xLabels, MAX_HEATMAP_COLS, 'cells')
-    const yLimit = applyChartLimit(yLabels, MAX_HEATMAP_ROWS, 'cells')
+    const xLimit = applyChartLimit([...xLabels], MAX_HEATMAP_COLS, 'cells')
+    const yLimit = applyChartLimit([...yLabels], MAX_HEATMAP_ROWS, 'cells')
     const xs = xLimit.items, ys = yLimit.items
     const cells = [...cellMap.values()].filter((c) => xs.includes(c.x) && ys.includes(c.y)).sort((a, b) => ys.indexOf(a.y) - ys.indexOf(b.y) || xs.indexOf(a.x) - xs.indexOf(b.x))
     const values = cells.map((c) => c.value)
     const domain = valueDomain(values, false) ?? { min: 0, max: 1 }
-    const heat = heatScale(domain, scaleKind, propTone(resolved, 'accent'))
+    const heat = heatScale(domain, scaleKind, tone)
     const maxYW = Math.max(0, ...ys.map((y) => estimateTextWidth(truncateLabel(y, 12), 10)))
     const yAxisW = Math.min(96, Math.max(32, maxYW + 10))
     const tiles = cells.map(cell => ({
@@ -586,11 +567,10 @@ export function HeatmapImpl({ node, ctx, resolved }: SpecImplProps): ReactNode {
       color: heat.color(domain.max === domain.min ? 1 : (cell.value - domain.min) / (domain.max - domain.min)),
     }))
     return { xs, ys, cells, tiles, domain, heat, yAxisW, duplicates, skippedNeg, empty, xLimit, yLimit }
-  }, [rows, xField, yField, valueField, scaleKind, resolved, cellSize])
+  }, [rows, xField, yField, valueField, scaleKind, tone, cellSize])
 
-  const summary = chartSummary(grid.cells.map((c) => c.value), propFormat(resolved), locale, grid.xs.slice(0, 3))
+  const summary = chartSummary(grid.cells.map((c) => c.value), format, locale, grid.xs.slice(0, 3))
   const ariaLabel = chartAriaLabel('heatmap', title, summary, locale)
-  const selection = useChartSelection(node, ctx)
   const [hover, setHover] = useState<number | null>(null)
   const width = grid.xs.length * cellSize + grid.yAxisW + 4
   const height = grid.ys.length * cellSize + topAxisH + 2
@@ -645,12 +625,8 @@ export function HeatmapImpl({ node, ctx, resolved }: SpecImplProps): ReactNode {
                 return (
                   <rect key={k} x={left + gap} y={top + gap} width={cellSize - gap * 2} height={cellSize - gap * 2} rx={2}
                     fill={color} className={cls}
-                    tabIndex={selection.enabled ? 0 : undefined} role={selection.enabled ? 'button' : undefined}
-                    aria-label={selection.enabled ? `${cellText(c)}. ${chartText(locale, 'selectHint')}` : cellText(c)}
-                    onMouseEnter={() => setHover(k)} onMouseLeave={() => setHover(null)}
-                    onFocus={() => setHover(k)} onBlur={() => setHover(null)}
-                    onClick={() => selection.onSelect({ category: c.x, value: c.value, series: c.y, item: { x: c.x, y: c.y, value: c.value }, index: k })}
-                    onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); e.stopPropagation(); selection.onSelect({ category: c.x, value: c.value, series: c.y, item: { x: c.x, y: c.y, value: c.value }, index: k }) } }}>
+                    {...selection.svgItem(cellText(c), { category: c.x, value: c.value, series: c.y, item: c, index: k }, setHover)}
+                    onMouseLeave={() => setHover(null)}>
                     <title>{cellText(c)}</title>
                   </rect>
                 )
@@ -667,7 +643,7 @@ export function HeatmapImpl({ node, ctx, resolved }: SpecImplProps): ReactNode {
 
 /* ====================================================================================== Trend */
 
-export function TrendImpl({ ctx, resolved }: SpecImplProps): ReactNode {
+export function Trend({ node: { props: resolved }, ctx }: SpecImplProps<'Trend'>): ReactNode {
   const locale = chartLocale(ctx.locale)
   const valueRaw = resolved['value']
   const baselineRaw = resolved['baseline']

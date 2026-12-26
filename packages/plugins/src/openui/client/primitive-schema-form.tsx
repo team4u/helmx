@@ -7,9 +7,9 @@ import {
 } from '@helmx/plugin-client'
 import { inspectSchemaFieldTree, SPEC_LIMITS } from '../spec-contract.js'
 import { CARD_COPY } from './copy.ts'
-import { asPlainObject, isComposingKey, isSafeStateKey, propStr, tr, useRemoteSyncedState, type SpecRenderContext } from './primitive-context.ts'
+import { asPlainObject, isComposingKey, isSafeStateKey, str, tr, useRemoteSyncedState } from './primitive-context.ts'
 import { InlineActionError, readOnlyTitle } from './control-feedback.tsx'
-import type { ControlNode } from './primitive-context.ts'
+import type { SpecImplProps } from './spec-primitives.tsx'
 
 interface SchemaFormDraftState {
   seedKey: string
@@ -22,18 +22,18 @@ interface SchemaFormDraftState {
 
 const sameSeed = (a: SchemaFormDraftState, b: SchemaFormDraftState): boolean => a.seedKey === b.seedKey
 
-export function SchemaFormImpl({ node, ctx }: { node: ControlNode; ctx: SpecRenderContext }): ReactNode {
-  const rawSchema = node.props['schema']
+export function SchemaFormImpl({ node: { props }, ctx }: SpecImplProps<'SchemaForm'>): ReactNode {
+  const rawSchema = props['schema']
   const schemaRecord = asPlainObject(rawSchema)
   const schemaIssue = useMemo(() => schemaRecord ? inspectSchemaFieldTree(schemaRecord) : undefined, [schemaRecord])
   const extracted = useMemo(() => schemaIssue ? { supported: false, fields: [], issue: 'unsupported_field_tree' }
     : extractSchemaFormFields(rawSchema, { locale: ctx.locale, maxFields: SPEC_LIMITS.maxSchemaFields, maxDepth: SPEC_LIMITS.maxSchemaDepth }), [rawSchema, schemaIssue, ctx.locale])
 
-  const title = propStr(node, ctx, 'title')
-  const description = propStr(node, ctx, 'description')
-  const submitLabel = propStr(node, ctx, 'submitLabel')
-  const browseNodeId = propStr(node, ctx, 'browseNodeId').trim() || ctx.browseNodeId
-  const rawInitialValues = node.props['initialValues']
+  const title = str(props['title'])
+  const description = str(props['description'])
+  const submitLabel = str(props['submitLabel'])
+  const browseNodeId = str(props['browseNodeId']).trim() || ctx.browseNodeId
+  const rawInitialValues = props['initialValues']
 
   const remoteDraft = useMemo<SchemaFormDraftState>(() => {
     if (!extracted.supported) return { seedKey: '', values: {}, touched: {}, fieldErrors: {} }
@@ -52,11 +52,11 @@ export function SchemaFormImpl({ node, ctx }: { node: ControlNode; ctx: SpecRend
   const pendingKey = ctx.controlId ?? id
   const pending = ctx.isPending(pendingKey)
   const succeeded = ctx.isSucceeded?.(pendingKey) === true
-  const hasAction = node.props['action'] !== undefined
+  const hasAction = props['action'] !== undefined
   const readOnly = ctx.readOnly === true
   const actionError = ctx.actionError?.(pendingKey)
   // `bind` stores the validated payload object under a safe top-level key (never for secret-bearing schemas).
-  const bindRaw = node.props['bind']
+  const bindRaw = props['bind']
   const bindKey = isSafeStateKey(bindRaw) ? bindRaw : undefined
 
   if (!extracted.supported || draft.invalidSeed) {
@@ -83,11 +83,7 @@ export function SchemaFormImpl({ node, ctx }: { node: ControlNode; ctx: SpecRend
     ctx.clearActionError?.(pendingKey)
     if (bindKey !== undefined && !ctx.setState?.(bindKey, result.payload)) return
     const scope = { ...ctx.scope, $form: result.payload, $value: result.payload }
-    if (ctx.runActionAsync !== undefined) {
-      void ctx.runActionAsync(node.props['action'], scope, pendingKey)
-      return
-    }
-    ctx.runAction(node.props['action'], scope, pendingKey)
+    ctx.runAction(props['action'], scope, pendingKey, 'inline')
   }
 
   const handleFormKeyDown = (e: KeyboardEvent<HTMLFormElement>): void => {

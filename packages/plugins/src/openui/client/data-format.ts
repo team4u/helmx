@@ -6,7 +6,7 @@
  * Only this module touches `@helmx/ui` (for the host's byte/duration rounding); the enum itself stays importable
  * server-side from `data-contract.ts` without loading React.
  */
-import { pad2 } from '@helmx/plugin-client'
+import { isRecord, pad2 } from '@helmx/plugin-client'
 import { formatBytes, formatDurationMs, type HelmxLocale } from '@helmx/ui'
 import { SPEC_VALUE_FORMATS, isSpecValueFormat, type SpecValueFormat } from '../data-contract.js'
 
@@ -30,6 +30,8 @@ export interface FormatSpecValueOptions {
   unit?: string
   locale?: HelmxLocale
 }
+
+export const readDecimals = (v: unknown) => typeof v === 'number' && Number.isInteger(v) && v >= 0 && v <= 6 ? v : undefined
 
 const clampDecimals = (n: unknown, fallback: number): number =>
   typeof n === 'number' && Number.isFinite(n) ? Math.min(6, Math.max(0, Math.round(n))) : fallback
@@ -177,6 +179,8 @@ export function formatGroupedNumber(value: unknown, locale: HelmxLocale = 'en', 
   if (!fmt) { fmt = new Intl.NumberFormat(LOCALE_TAG[locale], { maximumFractionDigits: 2 }); NUMBER_INTL.set(key, fmt) }
   return fmt.format(n)
 }
+
+export const records = (raw: unknown): Record<string, unknown>[] => Array.isArray(raw) ? raw.filter(isRecord) : []
 
 export const str = (v: unknown, fallback = ''): string => (typeof v === 'string' ? v : typeof v === 'number' || typeof v === 'boolean' ? String(v) : fallback)
 

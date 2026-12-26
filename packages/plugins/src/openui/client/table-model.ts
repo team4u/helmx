@@ -1,10 +1,11 @@
 /** Pure Table model for builtin:openui: limits, column/row normalization, sorting, filtering, paging, summary and export serialization (no React). */
 import { asRecord } from '@helmx/plugin-client'
 import type { HelmxLocale } from '@helmx/ui'
+import { aggregates, badgeTones, filterOps } from '../data-contract.js'
 import { SPEC_LIMITS } from '../spec-contract.js'
 import { readRowField } from './events.ts'
-import { formatSpecText, str, formatSpecValue, isSpecValueFormat, type SpecValueFormat } from './data-format.ts'
-import { serializeExport, EXPORT_FORMATS, type ExportFormat } from './data-export.ts'
+import { formatSpecText, readDecimals, records, str, formatSpecValue, isSpecValueFormat, type SpecValueFormat } from './data-format.ts'
+import { serializeExport, type ExportFormat } from './data-export.ts'
 
 /** Single formatting enum shared with charts / MetricCard / export / validate_spec (data-contract.ts). */
 export type CellFormat = SpecValueFormat
@@ -20,14 +21,15 @@ export const DEFAULT_PAGE_SIZE = 10
 const MAX_SUMMARY_ROWS = 8
 
 export type SortOrder = 'asc' | 'desc'
-export type BadgeTone = 'neutral' | 'accent' | 'ok' | 'warn' | 'err'
-export type AggKind = 'sum' | 'avg' | 'count' | 'min' | 'max'
-export type FilterOp = 'eq' | 'ne' | 'gt' | 'gte' | 'lt' | 'lte' | 'in'
+export type BadgeTone = typeof badgeTones[number]
+export type AggKind = typeof aggregates[number]
+export type FilterOp = typeof filterOps[number]
 
-const AGG_KINDS = new Set<string>(['sum', 'avg', 'count', 'min', 'max'])
-const FILTER_OPS = new Set<string>(['eq', 'ne', 'gt', 'gte', 'lt', 'lte', 'in'])
+const AGG_KINDS = new Set<string>(aggregates)
+const FILTER_OPS = new Set<string>(filterOps)
 const ALL_FILTER_SENTINELS = new Set<string>(['*', 'all', 'All', 'ALL', 'any', ''])
-const BADGE_TONES = new Set<string>(['neutral', 'accent', 'ok', 'warn', 'err'])
+const BADGE_TONES = new Set<string>(badgeTones)
+const isBadgeTone = (v: unknown): v is BadgeTone => typeof v === 'string' && BADGE_TONES.has(v)
 
 export interface ColumnSpec {
   key: string
@@ -51,8 +53,6 @@ export interface ExternalFilter { field: string; value: unknown; allValue: unkno
 
 export const readRowPath = (row: Record<string, unknown>, path: string): unknown => readRowField(row, path, false)
 
-export const isExportFormat = (v: unknown): v is ExportFormat => (EXPORT_FORMATS as readonly string[]).includes(String(v))
-
 const parseWidth = (v: unknown): string | undefined => {
   if (typeof v === 'number' && Number.isFinite(v) && v > 0) return `${Math.min(600, Math.round(v))}px`
   if (typeof v === 'string' && /^\d{1,4}(px|rem|em|ch|%)$/.test(v.trim())) return v.trim()
@@ -61,14 +61,9 @@ const parseWidth = (v: unknown): string | undefined => {
 
 export function parseColumns(raw: unknown, rowSample: Record<string, unknown> | undefined, locale: HelmxLocale): { columns: ColumnSpec[]; notices: TableLimitsNotice[] } {
   const notices: TableLimitsNotice[] = []
-  let list: Array<Record<string, unknown>>
-  if (Array.isArray(raw)) {
-    list = raw.map(asRecord).filter((c): c is Record<string, unknown> => c !== undefined && str(c['key']) !== '')
-  } else if (rowSample) {
-    list = Object.keys(rowSample).map((key) => ({ key }))
-  } else {
-    list = []
-  }
+  let list: Record<string, unknown>[] = Array.isArray(raw)
+    ? records(raw).filter(c => str(c.key) !== '')
+    : Object.keys(rowSample ?? {}).map(key => ({ key }))
   if (list.length > MAX_TABLE_COLUMNS) {
     list = list.slice(0, MAX_TABLE_COLUMNS)
     notices.push({
@@ -76,29 +71,22 @@ export function parseColumns(raw: unknown, rowSample: Record<string, unknown> | 
       message: locale === 'zh-CN' ? `列数超过上限，仅显示前 ${MAX_TABLE_COLUMNS} 列` : `Too many columns; only the first ${MAX_TABLE_COLUMNS} are shown`,
     })
   }
-  const columns = list.map((c) => {
+  const columns = list.map<ColumnSpec>(c => {
     const format: CellFormat = isSpecValueFormat(c['format']) ? c['format'] : 'text'
-    const decimalsRaw = c['decimals']
-    const decimals = typeof decimalsRaw === 'number' && Number.isInteger(decimalsRaw) && decimalsRaw >= 0 && decimalsRaw <= 6 ? decimalsRaw : undefined
-    const alignRaw = str(c['align'])
-    const numeric = format !== 'text' && format !== 'date'
-    const align: ColumnSpec['align'] = alignRaw === 'right' || alignRaw === 'center' ? alignRaw : numeric ? 'right' : 'left'
-    const badgeRaw = c['badge']
-    let badge: ColumnSpec['badge'] = null
-    if (asRecord(badgeRaw)?.['toneMap']) {
-      const map = new Map<string, BadgeTone>()
-      for (const [k, v] of Object.entries(asRecord(asRecord(badgeRaw)!['toneMap']) ?? {})) {
-        if (typeof v === 'string' && BADGE_TONES.has(v)) map.set(k, v as BadgeTone)
+    const decimals = readDecimals(c.decimals)
+    const align = c.align === 'right' || c.align === 'center' ? c.align : format === 'text' || format === 'date' ? 'left' : 'right'
+    const tones = asRecord(c.badge)?.toneMap
+    const badge = c.badge === true || tones ? { toneMap: new Map<string, BadgeTone>() } : null
+    if (badge && tones) {
+      for (const [key, tone] of Object.entries(asRecord(tones) ?? {})) {
+        if (isBadgeTone(tone)) badge.toneMap.set(key, tone)
       }
-      badge = { toneMap: map }
-    } else if (badgeRaw === true) badge = { toneMap: new Map<string, BadgeTone>() }
-    const progressRaw = asRecord(c['progress'])
-    const progress = c['progress'] === true || progressRaw
-      ? {
-          max: typeof progressRaw?.['max'] === 'number' && Number.isFinite(progressRaw['max']) ? progressRaw['max'] : undefined,
-          tone: typeof progressRaw?.['tone'] === 'string' && BADGE_TONES.has(progressRaw['tone']) ? progressRaw['tone'] as BadgeTone : undefined,
-        }
-      : null
+    }
+    const bar = asRecord(c.progress)
+    const progress = c.progress === true || bar ? {
+      max: typeof bar?.max === 'number' && Number.isFinite(bar.max) ? bar.max : undefined,
+      tone: isBadgeTone(bar?.tone) ? bar.tone : undefined,
+    } : null
     return {
       key: str(c['key']),
       label: str(c['label'], str(c['key'])),
@@ -119,7 +107,7 @@ export function parseColumns(raw: unknown, rowSample: Record<string, unknown> | 
 /** Normalize rows: object rows only; cap at MAX_TABLE_ROWS with an explicit notice (never silently truncate). */
 export function parseRows(raw: unknown, locale: HelmxLocale): { rows: Record<string, unknown>[]; total: number; notices: TableLimitsNotice[] } {
   const list = Array.isArray(raw) ? raw : []
-  const objects = list.map(asRecord).filter((r): r is Record<string, unknown> => r !== undefined)
+  const objects = records(list)
   const notices: TableLimitsNotice[] = []
   if (list.length > MAX_TABLE_ROWS) {
     notices.push({
@@ -225,14 +213,12 @@ const SEARCHABLE_FORMATS: ReadonlySet<CellFormat> = new Set<CellFormat>(['text',
 export function matchesSearch(row: Record<string, unknown>, query: string, keys: Array<{ key: string; format: CellFormat }>): boolean {
   const q = query.trim().toLowerCase()
   if (q === '') return true
-  const haystack = keys.flatMap(({ key, format }) => {
+  return keys.some(({ key, format }) => {
     const v = readRowPath(row, key)
-    if (v === undefined || v === null) return []
-    const raw = typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean' ? String(v).toLowerCase() : JSON.stringify(v).toLowerCase()
-    if (SEARCHABLE_FORMATS.has(format)) return [raw, formatCellForSearch(v, format).toLowerCase()]
-    return [raw]
+    if (v == null) return false
+    return formatSpecTextForSort(v).toLowerCase().includes(q) ||
+      (SEARCHABLE_FORMATS.has(format) && formatCellForSearch(v, format).toLowerCase().includes(q))
   })
-  return haystack.some((text) => text.includes(q))
 }
 
 export interface FilterState extends ColumnFilter {}
@@ -318,10 +304,10 @@ const enumLabel = (v: unknown, format: CellFormat): string => {
 export interface SummaryCell { key: string; label: string; value: number | undefined; kind: AggKind }
 
 /** Compute tfoot summary cells over row fields (visible columns or any row path; count counts non-empty, others ignore non-numeric). */
-export function computeSummary(rows: Record<string, unknown>[], columns: ColumnSpec[], rawSummary: unknown): { cells: SummaryCell[]; notices: TableLimitsNotice[] } {
+export function computeSummary(rows: Record<string, unknown>[], rawSummary: unknown): { cells: SummaryCell[]; notices: TableLimitsNotice[] } {
   const notices: TableLimitsNotice[] = []
   if (!Array.isArray(rawSummary)) return { cells: [], notices }
-  const list = rawSummary.map(asRecord).filter((s): s is Record<string, unknown> => s !== undefined && str(s['key']) !== '' && AGG_KINDS.has(str(s['agg'], 'sum')))
+  const list = records(rawSummary).filter(s => str(s.key) !== '' && AGG_KINDS.has(str(s.agg, 'sum')))
   if (list.length > MAX_SUMMARY_ROWS) {
     notices.push({ kind: 'rows', message: `Too many summary definitions; only the first ${MAX_SUMMARY_ROWS} are shown` })
   }
@@ -347,8 +333,7 @@ export function computeSummary(rows: Record<string, unknown>[], columns: ColumnS
 
 /** Parse the `pagination` prop into a normalized spec (clamped to [1, MAX_PAGE_SIZE]). */
 export function parsePagination(raw: unknown): PaginationSpec | null {
-  if (raw === true) return { pageSize: DEFAULT_PAGE_SIZE, pageSizeOptions: [10, 20, 50, 100], showTotal: true }
-  const rec = asRecord(raw)
+  const rec = raw === true ? {} : asRecord(raw)
   if (!rec) return null
   const sizeRaw = rec['pageSize']
   const positive = (n: unknown): number | undefined => (typeof n === 'number' && Number.isFinite(n) && n >= 1 ? Math.min(MAX_PAGE_SIZE, Math.floor(n)) : undefined)
@@ -379,7 +364,7 @@ export function parseFilters(raw: unknown, columns: ColumnSpec[]): Map<string, F
     if (!rec) continue
     const column = byKey.get(str(rec['key']))
     if (!column) continue
-    const op = str(rec['op'], column.format === 'text' || column.format === 'date' ? 'eq' : 'eq')
+    const op = str(rec.op, 'eq')
     const value = rec['value']
     out.set(column.key, { op: FILTER_OPS.has(op) ? op as FilterOp : 'eq', value })
   }
