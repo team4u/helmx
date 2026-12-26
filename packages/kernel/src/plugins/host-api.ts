@@ -199,12 +199,16 @@ export function normalizeAgentReportOptions(
   if (typeof text !== 'string') {
     throw new HelmxError('validation_error', 'deliverAgentReport text must be a string', 400);
   }
-  if (!AGENT_REPORT_OPTIONS_VALIDATOR.check(opts)) {
-    const detail = formatValidationIssues(AGENT_REPORT_OPTIONS_VALIDATOR.errors(opts)) || 'invalid options';
+  const { assertBeforeCommit, ...payload } = opts ?? {};
+  if (assertBeforeCommit !== undefined && typeof assertBeforeCommit !== 'function') {
+    throw new HelmxError('validation_error', 'deliverAgentReport requires a synchronous commit check', 400);
+  }
+  if (!AGENT_REPORT_OPTIONS_VALIDATOR.check(payload)) {
+    const detail = formatValidationIssues(AGENT_REPORT_OPTIONS_VALIDATOR.errors(payload)) || 'invalid options';
     throw new HelmxError('validation_error', `deliverAgentReport ${detail}`, 400);
   }
   return {
-    ...pickDefinedFields(opts, 'attachments', 'references', 'model', 'thinkingLevel', 'quiet'),
+    ...pickDefinedFields(opts, 'attachments', 'references', 'model', 'thinkingLevel', 'quiet', 'assertBeforeCommit'),
     requestId: opts.requestId,
     whenBusy: opts.whenBusy ?? 'followUp',
     ...(opts.whenPendingAsk !== undefined ? { whenPendingAsk: opts.whenPendingAsk } : {}),

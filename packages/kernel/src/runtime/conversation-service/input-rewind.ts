@@ -532,7 +532,11 @@ async function preflight(ctx: ConversationCtx, id: number, text: string, opts: S
   let assertReferences: (() => void) | undefined
   const assertBeforeCommit = (): void => {
     assertConversationExpectedStateSeq(ctx.summaryWithOwnership, id, expectedSeq)
-    opts.assertBeforeCommit?.()
+    const result: unknown = opts.assertBeforeCommit?.()
+    if (result !== undefined) {
+      if (result instanceof Promise) void result.catch(() => {})
+      throw new HelmxError('invalid_commit_check', 'Input checks must complete synchronously without returning a value', 500)
+    }
     assertInputScopes?.()
     assertReferences?.()
   }

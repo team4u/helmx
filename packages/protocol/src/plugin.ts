@@ -444,6 +444,8 @@ interface PluginInputContent {
 }
 
 export interface HelmxAgentReportOptions extends PluginInputContent {
+  /** Synchronously recheck a live route after hooks, before admitting a new report. Never serialized. */
+  assertBeforeCommit?: () => undefined
   /** Internal wake-up. Only successful turns consisting entirely of quiet agent inputs settle quietly. */
   quiet?: boolean
   requestId: string

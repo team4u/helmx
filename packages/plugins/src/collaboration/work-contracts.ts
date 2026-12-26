@@ -48,6 +48,8 @@ export const workView = s.object({
   next: s.enum(['worker', 'owner', 'user', 'event', 'none']),
   updatedAt: cid,
   scope: s.optional(scopeSchema),
+  sourceScope: s.optional(scopeSchema),
+  targetScope: s.optional(scopeSchema),
   ask: s.optional(s.object({ conversationId: cid, askId: s.string() })),
   runIds: s.optional(s.array(s.string())),
   reportId: s.optional(workId),
@@ -56,6 +58,7 @@ export const workView = s.object({
 export const workQuery = s.object({
   conversationId,
   range: s.optional(s.enum(['related', 'project', 'global'])),
+  scope: s.optional(scopeSchema),
   workId: s.optional(workId),
   phase: s.optional(phase),
   q: s.optional(s.string({ pattern: /\S/, maxLength: 500 })),
