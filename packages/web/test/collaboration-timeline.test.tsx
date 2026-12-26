@@ -484,6 +484,10 @@ test('a verified live dispatch follows its execution tree, preserves root naviga
   </ConversationAttentionHost>, async ({ container }) => {
     assert.match(container.textContent!, /待审批.*Start the deploy/)
     assert.doesNotMatch(container.textContent!, /Which branch/)
+    await act(async () => h.store.setSseConnected(false))
+    assert.doesNotMatch(container.textContent!, /Start the deploy|前往审批/)
+    await act(async () => h.store.setSseConnected(true))
+    assert.match(container.textContent!, /Start the deploy/)
     await h.updateConversation({ ...child, createdAt: 2 })
     assert.doesNotMatch(container.textContent!, /Start the deploy|前往审批/)
     await h.updateConversation(child)

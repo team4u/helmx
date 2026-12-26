@@ -7,6 +7,7 @@ import { PaneShortcutContext } from '@helmx/plugin-client'
 import { DropdownMenu, DropdownMenuContent } from '@helmx/ui'
 import type { ProjectDirectory } from '../../plugins/src/projects/contracts.js'
 import { ConversationPane } from '../src/conversation/ConversationPane.js'
+import { resolveTargetString } from '../src/lib/types.js'
 import { resetPluginClientCache, seedPluginClientModule } from '../src/lib/plugin-client.js'
 import { createBuiltinHostHarness, importBuiltinClientModule } from './helpers/builtin-clients.js'
 import { actClick, actKey, actType, buttonByText, ensureHappyDom, flushMacrotask, mockMatchMedia, mustQuery, resetHappyDom, waitForCondition } from './helpers/dom-harness.js'
@@ -205,6 +206,13 @@ test('project header counts waiting trees once and opens a single mobile sheet w
 test('the project sheet shows three live issues and routes to the requesting descendant without loading details', async () => {
   onTestFinished(mockMatchMedia(q => q.includes('max-width'), { innerWidth: 375 }).restore)
   const { store, targets, reads } = mobileOverview()
+  // The host keeps an AskDock selection only while its destination is open.
+  stubStoreActions(store, { openTarget(target, opts) {
+    targets.push([target, opts])
+    const primaryTarget = typeof target === 'string' ? resolveTargetString(target, []) : target
+    assert.ok(primaryTarget)
+    store.patchNav({ primaryTarget })
+  } })
   const question = makeAsk({ conversationId: 5, kind: 'question', title: 'Clarifying Questions',
     inputSchema: { type: 'object', properties: { q1: { type: 'string', title: 'Include private notes?' } } } })
   const approval = makeAsk({ conversationId: 3, id: 'db', title: 'Allow database changes?' })
@@ -214,8 +222,8 @@ test('the project sheet shows three live issues and routes to the requesting des
     makeConversation(4, { title: 'Outside', updatedAt: 999, status: 'error' }),
     makeConversation(5, { parentConversationId: 2, pendingAskCount: 1, updatedAt: 40 }),
     makeConversation(6, { parentConversationId: 2, status: 'blocked', updatedAt: 50 }),
-    makeConversation(7, { title: 'Tests', updatedAt: 70, ownedBy: 'helmx' }),
-    makeConversation(8, { parentConversationId: 7, status: 'error', lastError: 'Device unavailable' }),
+    makeConversation(7, { title: 'Tests', updatedAt: 10, ownedBy: 'helmx' }),
+    makeConversation(8, { parentConversationId: 7, updatedAt: 70, status: 'error', lastError: 'Device unavailable' }),
     makeConversation(9, { title: 'Older', updatedAt: 60, status: 'error' }),
     makeConversation(10, { title: 'Archived', updatedAt: 999, status: 'blocked', tags: ['helmx:archived'] }),
   ], pendingAsks: [question, approval], pluginDocs: { [`${pluginId}/directory`]: {
@@ -238,6 +246,7 @@ test('the project sheet shows three live issues and routes to the requesting des
     await actClick(buttonByText(list(), 'Answer'))
     assert.ok(!document.querySelector('.helmx-mobile-sheet'))
     assert.deepEqual(targets.at(-1), ['conversation:5', undefined])
+    assert.deepEqual(store.getNavSlice().requestedAsk, { conversationId: 5, id: 'replacement' })
     await actClick(overview)
     await act(async () => store.updateLive(s => ({ ...s, pendingAsks: [approval], conversations: s.conversations.filter(c => c.parentConversationId !== 2) })))
     assert.deepEqual(rows(), ['3', '7', '9'])
@@ -247,6 +256,7 @@ test('the project sheet shows three live issues and routes to the requesting des
     await actClick(overview)
     await actClick(buttonByText(list(), 'Review approval'))
     assert.deepEqual(targets.at(-1), ['conversation:3', undefined])
+    assert.deepEqual(store.getNavSlice().requestedAsk, { conversationId: 3, id: 'db' })
   })
 })
 
