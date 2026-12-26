@@ -6,19 +6,21 @@ import { sendEvent } from './helpers/shell-api.js'
 import { afterEach, describe, test } from 'vitest'
 import * as React from 'react'
 import { act } from 'react'
+import { groupDirectoryFixture } from './helpers/overview-harness.js'
 import { screenNavPair } from './helpers/shell-catalog.js'
+import { GroupComposer } from '@helmx/plugin-client'
+import { resetPluginClientCache, seedPluginClientModule } from '../src/lib/plugin-client.js'
 import { UiStateStore } from '@helmx/ui'
 import { recordLastCreatedProfile } from '../src/profiles/last-created-profile.js'
-import { ARCHIVED_TAG } from '../src/conversation/archive-model.js'
 import {
   MOBILE_KEYBOARD_SHRINK_THRESHOLD_PX, activeMobileBottomNavTab, formatMobileNavTabCount,
-  isVisualViewportKeyboardOpen, resolveMobileConversationsJumpTarget,
+  isVisualViewportKeyboardOpen,
 } from '../src/shell/mobile-bottom-nav-model.js'
 import { getStandbyDraft, standbyDraftKey, updateStandbyDraft } from '../src/conversation/conversation-stores.js'
 import { isSwipeExcludedTarget } from '../src/shell/mobile-drawer-gesture.js'
 import { createEmptyWorkspaceTabsState } from '../src/shell/workspace-tabs-model.js'
 import { actClick, actKey, flushMacrotask, waitForCondition } from './helpers/dom-harness.js'
-import { actHashChange, actPointerDown, actSwipe, clickMenuItem, findByRole, getByRole, openMenuAndClick, queryAllByRole } from './helpers/dom-interactions.js'
+import { actHashChange, actPointerDown, actSwipe, clickMenuItem, findByRole, getByRole, openListboxAndClick, openMenuAndClick, queryAllByRole } from './helpers/dom-interactions.js'
 import { typeComposerText, waitForComposerEditor } from './helpers/composer-editor-harness.js'
 import { makeConversation, makePlugin, makeTestStore } from './helpers/fixtures.js'
 import { createShellRoot } from './helpers/shell-root.js'
@@ -47,8 +49,20 @@ async function mountChat(options: FetchHarnessOptions, ready = '[data-testid="mo
   return harness.getHost()!
 }
 
-const returnToChat = (host: HTMLElement) =>
-  clickAndWait(host.querySelector('[data-testid="mobile-nav-chats"]'), () => window.location.hash === '#/c/1')
+async function openChats(host: HTMLElement) {
+  const hash = window.location.hash
+  const count = host.querySelector('[data-testid="mobile-nav-tabs"]')!.getAttribute('data-tab-count')
+  await clickAndWait(host.querySelector('[data-testid="mobile-nav-chats"]'), () => !!host.querySelector('.sidebar-open .sidebar-topic-actions'))
+  assert.equal(window.location.hash, hash)
+  assert.equal(host.querySelector('[data-testid="mobile-nav-tabs"]')!.getAttribute('data-tab-count'), count)
+  return host.querySelector<HTMLElement>('aside.helmx-sidebar[role="dialog"]')!
+}
+
+async function returnToChat(host: HTMLElement) {
+  const drawer = await openChats(host)
+  await clickAndWait(drawer.querySelector('[data-conversation-id="1"] .sidebar-overview-open'),
+    () => window.location.hash === '#/c/1' && !host.querySelector('.sidebar-open'))
+}
 
 async function openDrawer(host: HTMLElement) {
   await clickAndWait(host.querySelector('.mobile-nav-toggle'), () => host.querySelector('.helmx-shell.sidebar-open') !== null)
@@ -91,7 +105,7 @@ afterEach(() => {
 })
 
 describe('mobile-bottom-nav', () => {
-  test('pure helpers map every ResolvedTarget, format tab counts, resolve MRU jump, and detect soft keyboard', () => {
+  test('pure helpers map every ResolvedTarget, format tab counts, and detect soft keyboard', () => {
     for (const [target, expected] of [
       [{ kind: 'conversation', conversationId: 1 }, 'conversations'],
       [{ kind: 'overview' }, null],
@@ -112,18 +126,6 @@ describe('mobile-bottom-nav', () => {
       assert.deepEqual(formatMobileNavTabCount(n), expected)
     }
 
-    const jump = resolveMobileConversationsJumpTarget({
-      workspaceTabs: {
-        strip: { activeKey: 'overview', tabs: [{ key: 'overview', label: 'Tasks', icon: 'activity' }], mru: ['c:5', 'overview'] },
-        targetByKey: { overview: { kind: 'overview' }, 'c:5': { kind: 'conversation', conversationId: 5 } },
-        persistedLabels: {}, conversationBaselines: {}, suppressedAutoPinKeys: [], recentlyClosed: [],
-      },
-      conversations: [
-        makeConversation({ id: 5, title: 'Archived', updatedAt: 9999, tags: [ARCHIVED_TAG] }),
-        makeConversation({ id: 2, title: 'Recent Human', updatedAt: 500 }),
-      ],
-    })
-    assert.deepEqual(jump, { kind: 'conversation', conversationId: 2 })
     assert.equal(isVisualViewportKeyboardOpen(844, 844 - MOBILE_KEYBOARD_SHRINK_THRESHOLD_PX - 1), true)
     assert.equal(isVisualViewportKeyboardOpen(844, 844), false)
   })
@@ -190,6 +192,90 @@ describe('mobile-bottom-nav', () => {
     await act(async () => { document.documentElement.removeAttribute('data-helmx-keyboard-open') })
     await waitForCondition(() => host.querySelector('[data-testid="mobile-bottom-nav"]') !== null)
     assert.ok(host.querySelector('.mobile-workspace-tab-btn') === null)
+  })
+
+  test('Chats opens the list over settings and standby without changing the page, draft or focus return anchor', async () => {
+    setMobileViewport()
+    const host = await mountChat({})
+    await navigateHash('#/settings/models', () => !!host.querySelector('.settings-nav'))
+    const chats = host.querySelector<HTMLButtonElement>('[data-testid="mobile-nav-chats"]')!
+    const drawer = await openChats(host)
+    assert.ok(!drawer.querySelector('.settings-nav') && document.activeElement === drawer)
+    await dismissWithEscape(drawer, () => document.activeElement === chats && !!host.querySelector('.settings-nav'))
+    assert.equal(window.location.hash, '#/settings/models')
+
+    const hash = '#/a/assistant?node=gpu&cwd=%2Fwork'
+    await navigateHash(hash, () => !!host.querySelector('.agent-standby-pane'))
+    const editor = await waitForComposerEditor(host, '.agent-standby-pane textarea.composer-textarea')
+    await typeComposerText(editor, 'keep this draft')
+    const list = await openChats(host)
+    await clickAndWait(list.querySelector('.mobile-sidebar-close'), () => document.activeElement === chats)
+    assert.ok(editor.isConnected && editor.value === 'keep this draft')
+    assert.equal(window.location.hash, hash)
+    await returnToChat(host)
+  })
+
+  test('Chats selects the active project list, then opens the independent list over a pinned app', async () => {
+    setMobileViewport()
+    const { plugins, uiContributions, pluginDocs } = groupDirectoryFixture()
+    const host = await mountChat({
+      plugins: [...plugins, makePlugin({ id: 'notes' })],
+      ui: [
+        ...uiContributions, { pluginId: 'demo:teams', surface: 'screen', spec: { id: 'list', label: 'Teams' } },
+        ...screenNavPair('notes', 'index', 'notes', { en: 'Notes', 'zh-CN': '笔记' }, {}, { quickEntry: true }),
+      ],
+      conversations: [makeShortcutConversation(1), makeShortcutConversation(3)],
+    })
+    await act(async () => sendPluginDocEvent(2, 'demo:teams', 'roster', pluginDocs['demo:teams/roster']))
+    await actHashChange('#/views/demo:teams/list?sp.teamId=a')
+    const group = await openChats(host)
+    assert.ok(group.querySelector('[data-conversation-id="1"]') && !group.querySelector('[data-conversation-id="3"]'))
+    await actClick(group.querySelector('.sidebar-directory-back'))
+    await actClick(group.querySelector('.mobile-sidebar-close'))
+    await actHashChange('#/views/notes/index?sp.folder=work')
+    const independent = await openChats(host)
+    assert.ok(independent.querySelector('[data-conversation-id="3"]') && !independent.querySelector('[data-conversation-id="1"]'))
+    await clickAndWait(independent.querySelector('.rail-quick-btn[aria-label="Notes"]'), () => !host.querySelector('.sidebar-open'))
+    assert.equal(window.location.hash, '#/views/notes/index?sp.folder=work')
+    assert.ok((await openDrawer(host)).querySelector('.sidebar-group'))
+  })
+
+  test('New from a drawer, its role picker and the create sheet returns focus to the same project editor', async t => {
+    setMobileViewport()
+    const { plugins, uiContributions, pluginDocs } = groupDirectoryFixture()
+    const pluginId = 'demo:teams'
+    seedPluginClientModule(pluginId, 'index.tsx', { Home: () => <GroupComposer groupId="a" /> })
+    t.onTestFinished(() => resetPluginClientCache())
+    const host = await mountChat({
+      plugins: [{ ...plugins[0]!, clientHashes: { 'index.tsx': 'seeded' } }],
+      profiles: [{ id: 'assistant', name: 'Assistant' }, { id: 'coder', name: 'Coder' }],
+      ui: [
+        ...uiContributions,
+        { pluginId, surface: 'screen', spec: { id: 'list', label: 'Teams', client: { module: 'index.tsx', export: 'Home' } } },
+        { pluginId, surface: 'commandPalette', spec: { id: 'create', title: 'Create team', create: true, target: 'screen:demo:teams/list?create=1' } },
+      ],
+    })
+    await act(async () => sendPluginDocEvent(2, pluginId, 'roster', pluginDocs['demo:teams/roster']))
+    await actHashChange('#/views/demo:teams/list?sp.teamId=a')
+    const editor = await waitForComposerEditor(host, '.agent-standby-embedded textarea.composer-textarea')
+    const hash = window.location.hash
+    await typeComposerText(editor, 'review this change')
+    const checkFocus = async () => {
+      await flushMacrotask(0)
+      assert.ok(!host.querySelector('.sidebar-open') && document.activeElement === editor)
+      assert.equal(window.location.hash, hash)
+      assert.equal(editor.value, 'review this change')
+    }
+    await actClick((await openChats(host)).querySelector('.sidebar-new-topic-btn'))
+    await checkFocus()
+    await openListboxAndClick((await openChats(host)).querySelector('.new-topic-profile-trigger'), 'Coder')
+    await checkFocus()
+    await actClick(host.querySelector('[data-testid="mobile-nav-new"]'))
+    await actClick(host.querySelector('.helmx-mobile-action-sheet-item'))
+    await checkFocus()
+    await openListboxAndClick((await openChats(host)).querySelector('.new-topic-profile-trigger'), 'Assistant')
+    await waitForCondition(() => !!host.querySelector('.agent-standby-pane[data-agent="assistant"]'))
+    assert.equal(window.location.hash, '#/a/assistant/scope/demo:teams/a?node=remote&cwd=%2Fwork%2Ftools')
   })
 
   test('New offers plugin creation from a chat, preserves its draft, and returns to one tap when the plugin is disabled', async () => {

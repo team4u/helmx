@@ -1,11 +1,13 @@
+import { flushSync } from 'react-dom'
 import { isPluginSummaryActive } from '@helmx/protocol/browser'
 import { conversationDraftProviders, conversationNewTopicTarget } from '../conversation/agent-standby/conversation-draft-scope.js'
+import { embeddedTopicEditor } from '../conversation/conversation-stores.js'
 import { createWebTranslator } from '../i18n/catalog.js'
 import { isSameCommandFocus, resolveCommandFocus } from '../lib/command-focus.js'
 import { draftGroup, readGroupDirectory } from '../lib/conversation-directory.js'
 import type { HelmxExternalStore } from '../lib/helmx-store.js'
-import { agentStandbyTarget } from '../lib/target-path-model.js'
-import type { FocusedPanel, ResolvedTarget } from '../lib/types.js'
+import { agentSlot, agentStandbyTarget } from '../lib/target-path-model.js'
+import { isSameResolvedTarget, type FocusedPanel, type ResolvedTarget } from '../lib/types.js'
 import { readConversationDirectory, resolveConversationScope, scopedAgentTarget, type ConversationScope } from '../overview/conversation-groups.js'
 import { getLastCreatedProfileId } from '../profiles/last-created-profile.js'
 import { openNewTopic } from './new-topic-navigation.js'
@@ -84,6 +86,15 @@ export function contextualTopicTarget(store: HelmxExternalStore, options: TopicO
   return standalone()
 }
 
+/** The sidebar only opens primary targets. Keep the global action for a focused split. */
+export function matchesWorkspaceNewTopic(store: HelmxExternalStore, target: ResolvedTarget | null | undefined): boolean {
+  if (target?.kind !== 'agent') return false
+  const focus = resolveCommandFocus(store)
+  if (focus.panel !== 'primary') return false
+  const workspace = contextualTopicTarget(store, { source: focus.target })
+  return !!workspace && isSameResolvedTarget(workspace, target)
+}
+
 export async function startNewTopic(store: HelmxExternalStore | null, options: TopicOptions = {}) {
   if (!store) return
   const t = createWebTranslator(store.getLocale())
@@ -103,5 +114,23 @@ export async function startNewTopic(store: HelmxExternalStore | null, options: T
     pushNotice({ type: 'notification', level: 'error', title: t('shell.scope.loadFailed') })
     return
   }
-  openNewTopic({ target, panel: options.panel ?? focus.panel, openTarget, t, pushNotice, store }, { flush: options.flush, onNavigate: options.onNavigate })
+  const panel = options.panel ?? focus.panel
+  let onNavigate = options.onNavigate
+  if (target.kind === 'agent' && target.draftScope) {
+    const screen = () => panel === 'split' ? store.getRightTarget() : store.getPrimaryTarget()
+    const origin = screen()
+    const slot = agentSlot(target)
+    const mounted = origin?.kind === 'screen' && embeddedTopicEditor(store, panel, slot)
+    if (mounted) {
+      // Close the drawer or picker before focusing. Until this commit the main pane is inert.
+      flushSync(() => onNavigate?.())
+      onNavigate = undefined
+      if (!isSameResolvedTarget(origin, screen()) || mounted !== embeddedTopicEditor(store, panel, slot)) return
+      if (mounted.focus()) {
+        store.actions.setFocusedPanel(mounted.panel)
+        return
+      }
+    }
+  }
+  openNewTopic({ target, panel, openTarget, t, pushNotice, store }, { flush: options.flush, onNavigate })
 }

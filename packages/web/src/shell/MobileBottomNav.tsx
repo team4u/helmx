@@ -16,7 +16,6 @@ import { useWebLocale } from '../i18n/use-web-locale.js'
 import { isConversationGroupScreen, matchesScreenEntryTarget } from '../lib/space-navigation.js'
 import {
   useActiveModal,
-  useConversations,
   useGroupedUi,
   useLocationTargets,
   useHelmxExternalStore,
@@ -26,7 +25,7 @@ import {
 import { CENTER_META, CENTER_TARGETS } from '../lib/types.js'
 import { AppearanceMenuButton } from '../ui/AppearanceMenuButton.js'
 import { resolveTabsButtonStatusLight } from './activity-model.js'
-import { activeMobileBottomNavTab, buildMobileCreateEntries, formatMobileNavTabCount, resolveMobileConversationsJumpTarget } from './mobile-bottom-nav-model.js'
+import { activeMobileBottomNavTab, buildMobileCreateEntries, formatMobileNavTabCount } from './mobile-bottom-nav-model.js'
 import { defaultTopicProfile, startNewTopic } from './contextual-new-topic.js'
 import { resolveSidebarBadgeStatusTone } from './sidebar-model.js'
 import { useAllScreenEntriesAttention, useGlobalAttention, useScreenCatalog } from './use-attention-indicator.js'
@@ -37,7 +36,7 @@ import { resolveBackgroundTabsStatusLight } from './workspace-tabs-model.js'
 export interface MobileBottomNavProps {
   tabSwitcherOpen?: boolean
   onOpenTabSwitcher?: () => void
-  onOpenConversationsDrawer?: () => void
+  onOpenConversationsDrawer?: (trigger: HTMLButtonElement | null) => void
   onMenuOpenChange?: (open: boolean) => void
   portalContainer?: HTMLElement | null
 }
@@ -52,11 +51,10 @@ export function MobileBottomNav({
   const { locale, t } = useWebLocale()
   const { primaryTarget } = useLocationTargets()
   const activeModal = useActiveModal()
-  const conversations = useConversations()
   const workspaceTabs = useWorkspaceTabs()
   const externalStore = useHelmxExternalStore()
   const groupedUi = useGroupedUi()
-  const { openTarget, openSpace, setActiveModal, toggleFocusMode } = useStoreActions()
+  const { openTarget, setActiveModal, toggleFocusMode } = useStoreActions()
   const { indicator: attention } = useGlobalAttention()
   const screenAttention = useAllScreenEntriesAttention()
   const activitySummary = useGlobalActivity()
@@ -64,6 +62,7 @@ export function MobileBottomNav({
   const [menu, setMenu] = useState<'new' | 'apps' | 'settings' | 'preferences' | null>(null)
   const createEntries = useMemo(() => buildMobileCreateEntries(groupedUi, locale), [groupedUi, locale])
   const hasCreateMenu = createEntries.length > 0
+  const chatsRef = useRef<HTMLButtonElement>(null)
   const settingsRef = useRef<HTMLButtonElement>(null)
   const pendingAction = useRef<'preferences' | 'shortcuts' | 'command-palette' | 'hub-changelog' | 'focus' | null>(null)
 
@@ -84,24 +83,13 @@ export function MobileBottomNav({
 
   const handleChatsClick = () => {
     setMenu(null)
-    if (activeTab !== 'conversations') {
-      const jump = resolveMobileConversationsJumpTarget({ workspaceTabs, conversations })
-      if (jump) { openTarget(jump); return }
-    }
-    openSpace('conversations')
-    onOpenConversationsDrawer?.()
+    onOpenConversationsDrawer?.(chatsRef.current)
   }
 
-  // 与标签栏 [+]/Mod+Shift+Omnibox 共用同一提交点：同角色在另一节点/目录留有未发送草稿时给出可回跳提示，
-  // 新话题保持本次解析出的节点/目录，不静默顶掉那份草稿的待命标签；无可建会话角色时回落到会话列表。
   const handleNewClick = () => {
+    if (!externalStore || !defaultTopicProfile(externalStore)) return handleChatsClick()
     setMenu(null)
-    if (externalStore && defaultTopicProfile(externalStore)) {
-      void startNewTopic(externalStore)
-      return
-    }
-    openSpace('conversations')
-    onOpenConversationsDrawer?.()
+    void startNewTopic(externalStore)
   }
 
   const tabsAriaLabel = t('shell.tabs.mobileSwitcherAria', { count: tabCount })
@@ -113,7 +101,7 @@ export function MobileBottomNav({
 
   return (
     <nav className="mobile-bottom-nav" aria-label={t('shell.mobileNav.ariaLabel')} data-swipe-ignore="true" data-testid="mobile-bottom-nav">
-      <button type="button" className={`mobile-bottom-nav-btn${activeTab === 'conversations' ? ' active' : ''}`} aria-label={t('shell.mobileNav.conversationsAria')} title={t('shell.mobileNav.conversations')} aria-current={activeTab === 'conversations' ? 'page' : undefined} data-testid="mobile-nav-chats" onClick={handleChatsClick}>
+      <button type="button" className={`mobile-bottom-nav-btn${activeTab === 'conversations' ? ' active' : ''}`} aria-label={t('shell.mobileNav.conversationsAria')} title={t('shell.mobileNav.conversations')} aria-current={activeTab === 'conversations' ? 'page' : undefined} ref={chatsRef} aria-haspopup="dialog" data-testid="mobile-nav-chats" onClick={handleChatsClick}>
         <span className="mobile-bottom-nav-icon">
           <HelmxIcon name="message-square" size={20} />
           {attention.tone !== null && <StatusLight tone={attention.tone} size="sm" decorative className="mobile-bottom-nav-dot" />}

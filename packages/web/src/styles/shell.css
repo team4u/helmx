@@ -100,6 +100,10 @@
   .right-stage-tab-bar .helmx-tab-strip-trailing { flex-basis: 100%; justify-content: flex-end; padding-bottom: 4px; margin: 0; }
 }
 .right-stage-lock-btn, .right-stage-maximize-btn, .right-stage-collapse-btn { flex-shrink: 0; }
+/* Keep the sidebar role picker when its primary action also covers the workspace +. */
+@media (min-width: 861px) {
+  .helmx-shell:not(.sidebar-collapsed):has(> .helmx-sidebar .sidebar-new-topic-btn.is-workspace-topic) .workspace-tab-bar .helmx-tab-strip-after-list:has(.workspace-tab-add-btn) { display: none; }
+}
 .workspace-tab-split-controls { display: inline-flex; align-items: center; gap: 4px; flex-shrink: 0; }
 .workspace-tab-split-expand-btn { position: relative; flex-shrink: 0; }
 .workspace-tab-split-expand-btn[data-badge-tone]::after { content: ''; position: absolute; top: 4px; right: 4px; width: 6px; height: 6px; border-radius: 999px; background: var(--accent); border: 1.5px solid var(--tab-rail-bg, var(--bg-subtle)); box-sizing: content-box; pointer-events: none; }

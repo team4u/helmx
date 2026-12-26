@@ -255,8 +255,8 @@ function HelmxShellInner({ connectionBannerDelayMs }: { connectionBannerDelayMs?
   const externalStore = useHelmxExternalStore()
   const { t } = useWebLocale()
 
-  const [mobileSurface, setMobileSurface] = useState<'drawer' | 'tabs' | null>(null)
-  const sidebarOpen = mobileSurface === 'drawer'
+  const [mobileSurface, setMobileSurface] = useState<'drawer' | 'conversations' | 'tabs' | null>(null)
+  const sidebarOpen = mobileSurface === 'drawer' || mobileSurface === 'conversations'
   const mobileTabSwitcherOpen = mobileSurface === 'tabs'
   const [mobileBottomNavMenuOpen, setMobileBottomNavMenuOpen] = useState(false)
 
@@ -357,11 +357,19 @@ function HelmxShellInner({ connectionBannerDelayMs }: { connectionBannerDelayMs?
   }, [authenticated, activeModal, showInlineRightStage, focusedPanel, rightStage.activeKey])
 
   const isMobileDrawerOpen = isDrawerViewport && sidebarOpen
-  const openMobileSidebar = useCallback(() => setMobileSurface('drawer'), [])
+  const drawerTrigger = useRef<HTMLButtonElement | null>(null)
+  const openMobileSidebar = useCallback(() => {
+    drawerTrigger.current = null
+    setMobileSurface('drawer')
+  }, [])
+  const openConversationsDrawer = useCallback((trigger: HTMLButtonElement | null) => {
+    drawerTrigger.current = trigger
+    setMobileSurface('conversations')
+  }, [])
   // Ignore late dismissals from the surface that just yielded to the other one.
-  const closeMobileSidebar = useCallback(() => setMobileSurface(current => current === 'drawer' ? null : current), [])
+  const closeMobileSidebar = useCallback(() => setMobileSurface(current => current === 'tabs' ? current : null), [])
   // 抽屉内打开全局浮层（命令面板 / 快捷键 / 版本与更新）：触发器会随抽屉卸载，所以先关抽屉让焦点回到
-  // 仍挂载的汉堡按钮，再挂载浮层，使它把汉堡按钮记为关闭后的回焦锚点。
+  // 仍挂载的抽屉入口，再挂载浮层，使它把入口记为关闭后的回焦锚点。
   const pendingDrawerOverlayRef = useRef<(() => void) | null>(null)
   const openOverlayFromSidebar = useCallback((open: () => void) => {
     if (!isDrawerViewport || !sidebarOpen) { open(); return }
@@ -372,7 +380,7 @@ function HelmxShellInner({ connectionBannerDelayMs }: { connectionBannerDelayMs?
     skipDrawerFocusRestoreRef.current = true
     closeMobileSidebar()
   }, [closeMobileSidebar])
-  const toggleMobileSidebar = useCallback(() => setMobileSurface(current => current === 'drawer' ? null : 'drawer'), [])
+  const toggleMobileSidebar = sidebarOpen ? closeMobileSidebar : openMobileSidebar
   const handleMobileTabSwitcherOpenChange = useCallback((open: boolean) => {
     setMobileSurface(current => open ? 'tabs' : current === 'tabs' ? null : current)
   }, [])
@@ -425,7 +433,9 @@ function HelmxShellInner({ connectionBannerDelayMs }: { connectionBannerDelayMs?
     const active = document.activeElement
     const sidebar = sidebarRef.current
     if (!active || active === document.body || (sidebar !== null && active instanceof Node && sidebar.contains(active))) {
-      mobileNavToggleRef.current?.focus({ preventScroll: true })
+      const trigger = drawerTrigger.current
+      const anchor = trigger?.isConnected ? trigger : mobileNavToggleRef.current
+      anchor?.focus({ preventScroll: true })
     }
   }, [isDrawerViewport, activeModal, showOverlayRightStage])
 
@@ -521,6 +531,7 @@ function HelmxShellInner({ connectionBannerDelayMs }: { connectionBannerDelayMs?
           id={MOBILE_SIDEBAR_ID}
           drawerMode={isDrawerViewport}
           drawerOpen={sidebarOpen}
+          drawerSpace={mobileSurface === 'conversations' ? 'conversations' : undefined}
           sidebarRef={sidebarRef}
           portalContainer={shellEl}
           onDrawerContent={assignDrawerContent}
@@ -588,7 +599,7 @@ function HelmxShellInner({ connectionBannerDelayMs }: { connectionBannerDelayMs?
             <MobileBottomNav
               tabSwitcherOpen={mobileTabSwitcherOpen}
               onOpenTabSwitcher={() => handleMobileTabSwitcherOpenChange(true)}
-              onOpenConversationsDrawer={openMobileSidebar}
+              onOpenConversationsDrawer={openConversationsDrawer}
               onMenuOpenChange={setMobileBottomNavMenuOpen}
               portalContainer={shellEl}
             />
