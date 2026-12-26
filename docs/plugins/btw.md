@@ -72,7 +72,8 @@ BTW 按受管会话 ID 提供 `helmx.conversation-tool-policy`。内核在构建
    - 发起旁问时，经脱敏的 `question` 与读取到的分叉基线 `initialBaselineEntryId` 在提交首轮输入前即落盘并 `flush` 到 `ctx.kv('btw')`，后续每次活动刷新均完整保留，确保重启后 `btw.join` 与前端基线切片绝不误把父会话历史回复当作 `#btw` 回复。
    - **优雅停机（`ctx.host.isClosing === true`）**：`service.stop()` 仅释放定时器与内存句柄并刷盘 KV，保留 `#btw` 会话与 KV 原样不销毁、不中止在途回合。
    - **`service.prepare()` 前置水合（早于 `harness.resume()`）**：内核按 `pluginHost.start()`（`prepare -> start`）→ `harness.resume()` → `pluginHost.reconcile()` 严格启动。`prepare()` 扫描 `ctx.kv('btw')`，跳过并登记待回收的记录（`keepOpen !== true` 的 CLI 单轮、`orphaned === true`、缺省/空 `question`、父或 `#btw` 会话缺失、`ownedBy !== 'helmx'`、同父重复只留最新一条、非在途且剩余 TTL 已到期）；对存活记录重新装配受管映射与 `btwDoc` 指针：
-     - 处于 `working | blocked` 的旁问恢复保护锁和守卫。交互式旁问继续不限时。若首轮显式指定了 `timeoutMs`，按原截止时间恢复剩余时限，仅对该轮生效。
+     - 待回收且仍由系统托管的旁问从 `prepare()` 起禁用全部模型工具和派生操作，直到删除完成。由用户保留的会话不受这项限制。
+     - 处于 `working | blocked` 的保留态旁问恢复保护锁和守卫。交互式旁问继续不限时。若首轮显式指定了 `timeoutMs`，按原截止时间恢复剩余时限，仅对该轮生效。
      - 若 `#btw` 处于空闲/报错态，按剩余 TTL `Math.max(1_000, idleTtlMs - Math.max(0, now - lastActivityAt))` 挂闲置定时器（不重置为完整 30 分钟）。
 5. **显式停用 `orphaned` 标记与 `reconcile()` 物理回收**：
    - **显式停用/重载（`ctx.host.isClosing === false`）**：因 `deleteConversationGuarded` 不在 `STOP_WINDOW_HOST_CALLS` 内，`service.stop()` 在 `stopWindow` 内不调删会话，而是释放内存态与 `btwDoc`、将残留 KV 标记 `orphaned: true` 并刷盘。
