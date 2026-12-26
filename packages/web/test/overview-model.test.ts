@@ -105,6 +105,8 @@ test('filterOverviewCards / overviewBucketCounts：多维 AND 组合、query 检
 
   assert.deepEqual([overviewNodeKey({ nodeId: undefined }), overviewNodeKey({ nodeId: 'remote-1' })], ['local', 'remote-1'])
   assert.deepEqual(overviewFilterOptions(cards).profileOptions.map((o) => o.id), ['assistant', 'coder'])
+  assert.deepEqual(overviewFilterOptions(cards.map(card => ({ ...card, profileLabel: '同名' }))).profileOptions,
+    [{ id: 'assistant', label: '同名 · @assistant' }, { id: 'coder', label: '同名 · @coder' }])
   assert.deepEqual(overviewFilterOptions(cards).nodeOptions.sort(), ['local', 'remote-1'])
   assert.deepEqual(overviewBucketCounts(cards), { all: 3, needs_attention: 1, running: 1, unread_done: 0, archived: 0 })
   assert.deepEqual(overviewBucketCounts(cards, { profileId: 'coder' }), { all: 2, needs_attention: 0, running: 1, unread_done: 0, archived: 0 })

@@ -20,16 +20,18 @@ const DEFAULT_PREFS: UiPreferences = { sidebarViews: { pinnedOverrides: {}, pinn
 const decodeFrame = (f: EventStreamFrame) => ({ name: f.name, payload: JSON.parse(DECODER.decode(f.data)) as Record<string, unknown> })
 
 describe('UiPreferencesStore, HTTP /api/preferences/ui, core:preferences actions, and SSE sync', () => {
-  it('two concurrent navigation edits commit one default and never store the expected snapshot', async t => {
+  it('two concurrent sidebar edits commit one update and never store the expected snapshot', async t => {
     const config = new JsonConfigFile(join(useTempDir(t, 'helmx-prefs-race-'), 'config.json'))
-    const store = new UiPreferencesStore({ config, assertWritable() {}, assertHomeConversation() {} })
+    const store = new UiPreferencesStore({ config, assertWritable() {} })
     const expected = await store.load()
-    const results = await Promise.allSettled([7, 8].map(assistantHomeConversationId => store.update({ ...expected, assistantHomeConversationId, expected })))
+    const results = await Promise.allSettled(['demo/one', 'demo/two'].map(key => store.update({
+      sidebarViews: { pinnedOverrides: { [key]: true }, pinnedOrder: [key] }, expected,
+    })))
     assert.equal(results.filter(r => r.status === 'fulfilled').length, 1)
     const rejected = results.find(r => r.status === 'rejected')
     assert.equal(rejected?.reason.code, 'ui_preferences_conflict')
     const winner = store.getSnapshot()
-    assert.ok(winner.assistantHomeConversationId)
+    assert.equal(winner.sidebarViews.pinnedOrder.length, 1)
     assert.deepEqual((await config.get()).uiPreferences, winner)
     await rejectsCode(() => store.update({ ...winner, expected }), 'ui_preferences_conflict', 409)
     assert.deepEqual(await store.update({ ...DEFAULT_PREFS, expected: winner }), DEFAULT_PREFS)
@@ -42,7 +44,6 @@ describe('UiPreferencesStore, HTTP /api/preferences/ui, core:preferences actions
     const events: HelmxEvent[] = []
     const store = new UiPreferencesStore({
       config,
-      assertHomeConversation: id => assert.equal(id, 27),
       assertWritable: () => { if (!writable) throw new HelmxError('storage_read_only', 'read-only host', 503) },
       events: { publish: (type, payload) => { events.push(assembleHelmxEvent(type, payload, (s) => s)) } },
     })
@@ -50,7 +51,6 @@ describe('UiPreferencesStore, HTTP /api/preferences/ui, core:preferences actions
     assert.deepEqual(await store.load(), DEFAULT_PREFS)
     assert.equal(events.length, 0)
     for (const bad of [
-      ...[0, -1, 1.5, "2", null].map(assistantHomeConversationId => ({ ...DEFAULT_PREFS, assistantHomeConversationId })),
       { sidebarViews: { pinnedOverrides: { badKeyNoSlash: true }, pinnedOrder: [] } },
       { sidebarViews: { pinnedOverrides: {}, pinnedOrder: ['builtin:notes/library', 'builtin:notes/library'] } },
       { sidebarViews: { pinnedOverrides: {}, pinnedOrder: [] }, extra: 1 },
@@ -86,10 +86,6 @@ describe('UiPreferencesStore, HTTP /api/preferences/ui, core:preferences actions
     await store.update(DEFAULT_PREFS)
     assert.equal('uiPreferences' in (JSON.parse(await readFile(configPath, 'utf8')) as Record<string, unknown>), false)
     assert.equal(events.length, 3)
-    const assistantOnly = { ...DEFAULT_PREFS, assistantHomeConversationId: 27 }
-    await store.update(assistantOnly)
-    assert.deepEqual(await store.load(), assistantOnly)
-
     writable = false
     await rejectsCode(() => store.update(nextPrefs), 'storage_read_only', 503)
   })
@@ -112,17 +108,7 @@ describe('UiPreferencesStore, HTTP /api/preferences/ui, core:preferences actions
     stream.goLive()
 
     const updated: UiPreferences = {
-      assistantHomeConversationId: (await rt.conversations.createConversation({ title: 'Personal' })).id,
       sidebarViews: { pinnedOverrides: { '@acme/desk/board': true, 'builtin:workflow/library': false }, pinnedOrder: ['@acme/desk/board', 'builtin:terminal/main'] },
-    }
-    assert.equal((await apiCall(rt, 'PUT', '/api/preferences/ui', { ...updated, assistantHomeConversationId: 999999 })).status, 404)
-    await apiCall(rt, 'POST', '/api/profiles', { id: 'coder', name: 'Coder' })
-    const otherProfile = await rt.conversations.createConversation({ profileId: 'coder' })
-    const automated = await rt.conversations.createConversation({ ownedBy: 'helmx' })
-    const archived = await rt.conversations.createConversation({ tags: ['helmx:archived'] })
-    const child = await rt.conversations.createConversation({ parentConversationId: updated.assistantHomeConversationId })
-    for (const c of [otherProfile, automated, archived, child]) {
-      assert.equal((await apiCall(rt, 'PUT', '/api/preferences/ui', { ...updated, assistantHomeConversationId: c.id })).status, 400)
     }
     const putRes = await apiCall(rt, 'PUT', '/api/preferences/ui', updated)
     assert.equal(putRes.status, 200)

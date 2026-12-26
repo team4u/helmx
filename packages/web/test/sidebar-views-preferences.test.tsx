@@ -113,29 +113,6 @@ test('HelmxExternalStore single-flight queue coalesces rapid updates, shields op
   })
 })
 
-test('assistant selection is independent of sidebar preferences and survives server snapshots and sidebar reset', async () => {
-  const store = makeTestStore()
-  activeStore = store
-  const saved: UiPreferences[] = []
-  await withFetchStub(async (_input, init) => {
-    const body = JSON.parse(String(init?.body)) as UiPreferences
-    saved.push(body)
-    return jsonOk(body)
-  }, async () => {
-    store.actions.setAssistantHomeConversation(7)
-    await flushMicrotasks()
-    store.actions.updateSidebarViewsPreference({ pinnedOverrides: { 'plugin/screen': true }, pinnedOrder: [] })
-    await flushMicrotasks()
-    store.actions.resetSidebarViewsPreference()
-    await flushMicrotasks()
-    assert.deepEqual(saved.map(p => p.assistantHomeConversationId), [7, 7, 7])
-    assert.equal(loadCachedUiPreferences(store.uiState).assistantHomeConversationId, 7)
-    store.actions.setAssistantHomeConversation(undefined)
-    await flushMicrotasks()
-    assert.equal(saved.at(-1)?.assistantHomeConversationId, undefined)
-  })
-})
-
 test('Sidebar inline manager pins, unpins, reorders, resets, and handles all-views-pinned via Views rail button in 1 click', async () => {
   const persistedBodies: UiPreferences[] = []
   const store = makeTestStore({ locale: 'zh-CN', uiContributions: SAMPLE_UI, primaryTarget: { kind: 'screen', pluginId: 'builtin:triggers', screenId: 'triggers' } })
@@ -184,16 +161,18 @@ test('Sidebar inline manager pins, unpins, reorders, resets, and handles all-vie
   })
 })
 
-test('a stale default edit restores the winning server snapshot without submitting coalesced edits against a different assistant', async () => {
+const pinnedView = (key: string): UiPreferences => ({ sidebarViews: { pinnedOverrides: { [key]: true }, pinnedOrder: [key] } })
+
+test('a stale sidebar edit restores the winning snapshot without resubmitting coalesced edits', async () => {
   const store = makeTestStore()
   activeStore = store
-  const current = { ...store.getPrefsSlice().uiPreferences, assistantHomeConversationId: 19 }
+  const current = pinnedView('demo/remote')
   const calls: unknown[] = []
   await withFetchStub(async (_, init) => {
     calls.push(JSON.parse(String(init?.body)))
     return jsonOk({ error: { code: 'ui_preferences_conflict', message: 'Changed', details: { current } } }, 409)
   }, async () => {
-    store.actions.setAssistantHomeConversation(8)
+    store.actions.updateSidebarViewsPreference(pinnedView('demo/local').sidebarViews)
     store.actions.updateSidebarViewsPreference({ pinnedOrder: ['plugin/screen'], pinnedOverrides: {} })
     await flushMicrotasks()
     assert.equal(calls.length, 1)
@@ -201,21 +180,21 @@ test('a stale default edit restores the winning server snapshot without submitti
   })
 })
 
-test('a newer SSE default wins over the delayed PUT response and cancels queued stale edits', async () => {
+test('a newer SSE snapshot wins over the delayed PUT response and cancels queued stale edits', async () => {
   const store = makeTestStore()
   activeStore = store
   const pending = deferred<void>()
-  const current = { ...store.getPrefsSlice().uiPreferences, assistantHomeConversationId: 17 }
-  const remote = { ...current, assistantHomeConversationId: 18 }
+  const current = pinnedView('demo/initial')
+  const remote = pinnedView('demo/remote')
   let writes = 0
   await withFetchStub(async () => {
     writes++
     await pending.promise
     return jsonOk(current)
   }, async () => {
-    store.actions.setAssistantHomeConversation(17)
+    store.actions.updateSidebarViewsPreference(current.sidebarViews)
     store.applyServerUiPreferences(current)
-    store.actions.setAssistantHomeConversation(19)
+    store.actions.updateSidebarViewsPreference(pinnedView('demo/queued').sidebarViews)
     store.applyServerUiPreferences(remote)
     pending.resolve()
     await flushMicrotasks()
@@ -226,18 +205,18 @@ test('a newer SSE default wins over the delayed PUT response and cancels queued 
   })
 })
 
-test('a failed PUT cannot rebase queued sidebar changes onto a different assistant received via SSE', async () => {
+test('a failed PUT cannot rebase queued sidebar changes onto a different snapshot received via SSE', async () => {
   const store = makeTestStore()
   activeStore = store
   const pending = deferred<void>()
-  const remote = { ...store.getPrefsSlice().uiPreferences, assistantHomeConversationId: 18 }
+  const remote = pinnedView('demo/remote')
   let writes = 0
   await withFetchStub(async () => {
     writes++
     await pending.promise
     throw new Error('offline')
   }, async () => {
-    store.actions.setAssistantHomeConversation(17)
+    store.actions.updateSidebarViewsPreference(pinnedView('demo/initial').sidebarViews)
     store.actions.updateSidebarViewsPreference({ pinnedOverrides: { 'builtin:acp/agents': true }, pinnedOrder: [] })
     store.applyServerUiPreferences(remote)
     pending.resolve()

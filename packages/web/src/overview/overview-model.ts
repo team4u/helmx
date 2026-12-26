@@ -400,20 +400,31 @@ export function overviewProjectOptions(cards: ReadonlyArray<OverviewOptionCard>)
   return Array.from(projectLabels(cards.map(c => overviewProjectKey(c.root))), ([id, label]) => ({ id, label }))
 }
 
+export function conversationProfileOptions(cards: readonly OverviewOptionCard[]) {
+  const profiles = new Map<string, string>()
+  for (const { root, profileLabel } of cards) profiles.set(root.profileId, profileLabel || root.profileId)
+  const names = new Set<string>()
+  const duplicates = new Set<string>()
+  for (const label of profiles.values()) {
+    if (names.has(label)) duplicates.add(label)
+    names.add(label)
+  }
+  return Array.from(profiles, ([id, label]) => ({ id, label: duplicates.has(label) ? `${label} · @${id}` : label }))
+}
+
 /** 全部已知卡片（含归档）决定筛选选项。未指定的目录参与计数，但不会成为下拉项。 */
 export function overviewFilterOptions(cards: readonly OverviewOptionCard[], automatedCount = 0, source: OverviewSourceFilter = 'human') {
-  const profiles = new Map<string, string>()
+  const profileOptions = conversationProfileOptions(cards)
   const nodes = new Set<string>()
   const projects = new Set<string>()
-  for (const { root, profileLabel } of cards) {
-    if (!profiles.has(root.profileId)) profiles.set(root.profileId, profileLabel)
+  for (const { root } of cards) {
     nodes.add(overviewNodeKey(root))
     projects.add(overviewProjectKey(root))
   }
   return {
-    profileOptions: Array.from(profiles, ([id, label]) => ({ id, label })),
+    profileOptions,
     nodeOptions: [...nodes], projectLabelByKey: projectLabels(projects),
-    available: { project: projects.size > 1, profile: profiles.size > 1, node: nodes.size > 1, source: automatedCount > 0 || source !== 'human' },
+    available: { project: projects.size > 1, profile: profileOptions.length > 1, node: nodes.size > 1, source: automatedCount > 0 || source !== 'human' },
   }
 }
 
@@ -581,12 +592,13 @@ export function buildSidebarGroupedWorkingSet(input: {
   tracking?: ReadonlyMap<number, ConversationTracking>
   directories?: readonly ConversationDirectory[]
   cards: ReadonlyArray<OverviewCard>
+  profileId?: string
   query?: string
   t: WebMessageTranslator
 }): SidebarGroupedWorkingSet {
-  const { directories, cards, retainedIds, t } = input
+  const { cards, retainedIds, t } = input
   const needle = input.query?.trim().toLowerCase() ?? ''
-  const searchActive = needle !== ''
+  const searchActive = needle !== '' || !!input.profileId
   let totalRootCount = 0
   const groups: SidebarWorkingSetGroup[] = []
   const pinned: OverviewCard[] = []
@@ -594,7 +606,7 @@ export function buildSidebarGroupedWorkingSet(input: {
   for (const card of cards) {
     if (card.automated) continue
     totalRootCount++
-    if (searchActive && !overviewCardMatchesQuery(card, needle, directories)) continue
+    if (searchActive && !matchesOverviewFilters(card, input, needle)) continue
     if (card.root.pinned) pinned.push(card)
     else unpinned.push(card)
   }

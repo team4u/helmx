@@ -1037,7 +1037,6 @@
       "cliCommand": "preferences ui",
       "cliPositionals": [],
       "inputFields": [
-        "assistantHomeConversationId",
         "expected",
         "sidebarViews"
       ]
@@ -3774,7 +3773,6 @@
       "qualifiedId": "core:preferences:ui_update",
       "visibility": "public",
       "inputFields": [
-        "assistantHomeConversationId",
         "expected",
         "sidebarViews"
       ]

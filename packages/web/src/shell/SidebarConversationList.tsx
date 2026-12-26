@@ -21,6 +21,7 @@ import {
   Kbd,
   LoadingState,
   SearchBox,
+  Select,
   Tooltip,
   useContextMenuTrigger,
   usePersistedState,
@@ -44,6 +45,7 @@ import {
   buildConversationTreeItemModel,
   buildOverviewCards,
   buildSidebarGroupedWorkingSet,
+  conversationProfileOptions,
   projectViewedOverviewCards,
   resolveSidebarOverviewDescendants,
   resolveSidebarOverviewPrimaryTarget,
@@ -654,7 +656,9 @@ export function SidebarConversationList({ store, background, viewedConversationI
   const searchInputRef = useRef<HTMLInputElement | null>(null)
   const filterToggleRef = useRef<HTMLButtonElement | null>(null)
 
-  const [search, setSearch] = usePersistedState('sidebar-filter', '', { scopeKey, tier: 'session', parse: v => typeof v === 'string' ? v : undefined })
+  const filterState = { scopeKey, tier: 'session' as const, parse: (v: unknown) => typeof v === 'string' ? v : undefined }
+  const [search, setSearch] = usePersistedState('sidebar-filter', '', filterState)
+  const [profileId, setProfileId] = usePersistedState('sidebar-profile-filter', '', filterState)
   const [searchOpen, setSearchOpen] = useState(false)
   const { tracking, attention } = useConversationTracking(directories, scope)
   const { expandedCardIds, toggleCardExpanded } = useExpandedCards('sidebar-expanded-trees', scopeKey)
@@ -709,7 +713,9 @@ export function SidebarConversationList({ store, background, viewedConversationI
     return changed ? next : viewedConversationIds
   }, [viewedConversationIds, heldUnreadIds, renamingId])
 
-  const filterOpen = searchOpen || search !== ''
+  const filterOpen = searchOpen || search !== '' || profileId !== ''
+  const clearFilters = () => { setSearch(''); setProfileId('') }
+  const closeFilters = () => { clearFilters(); setSearchOpen(false) }
   useEffect(() => { if (searchOpen) searchInputRef.current?.focus() }, [searchOpen])
 
   const primary = store.primaryTarget
@@ -724,15 +730,18 @@ export function SidebarConversationList({ store, background, viewedConversationI
   )
   const allCards = useMemo(() => projectViewedOverviewCards(baseCards, effectiveViewedIds), [baseCards, effectiveViewedIds])
   // 仅一个角色时角色名可由上下文推导，行内不再重复显示
-  const profileAmbiguous = useMemo(() => new Set(allCards.filter((c) => !c.automated).map((c) => c.root.profileId)).size > 1, [allCards])
+  const profiles = useMemo(() => conversationProfileOptions(baseCards.filter(c => !c.automated)), [baseCards])
+  const profileAmbiguous = !profileId && profiles.length > 1
   const lastCreatedProfileId = useLastCreatedProfileId()
   const newTopicCandidates = useMemo(() => buildNewTopicCandidates({ ...store, sidebarItems: store.groupedUi.sidebarItems }, lastCreatedProfileId),
     [store.profiles, store.conversations, store.plugins, store.groupedUi.sidebarItems, store.locale, lastCreatedProfileId])
-  const { activeCollapsedKeys, toggleGroupCollapsed, normalizedQuery } = useCollapsibleGroups(search, { persistKey: 'sidebar-collapsed-groups', scopeKey, tier: 'local' })
+  const query = search.trim()
+  const filterKey = profileId || query ? JSON.stringify([profileId, query]) : ''
+  const { activeCollapsedKeys, toggleGroupCollapsed } = useCollapsibleGroups(filterKey, { persistKey: 'sidebar-collapsed-groups', scopeKey, tier: 'local' })
   const workingSet = useMemo(() => buildSidebarGroupedWorkingSet({
-    tracking, directories, cards: allCards, query: search, t,
+    tracking, directories, cards: allCards, query, profileId, t,
     retainedIds: renamingId === null ? activeConversationIds : new Set([...activeConversationIds, renamingId]),
-  }), [tracking, directories, allCards, search, t, activeConversationIds, renamingId])
+  }), [tracking, directories, allCards, query, profileId, t, activeConversationIds, renamingId])
   const cardGroups = workingSet.groups
   const { entries, visibleByRoot, renderedRoots, workingIds } = useMemo(() => {
     const entries: ConversationRow[] = []
@@ -782,8 +791,8 @@ export function SidebarConversationList({ store, background, viewedConversationI
     openTarget({ kind: 'conversation', conversationId }, { tabMode: 'pinned' })
   }, [holdUnreadForDoubleClick, openTarget])
   const openSplit = useCallback((conversationId: number) => { openRightConversation(conversationId); onNavigate?.() }, [openRightConversation, onNavigate])
-  const openOverview = (scope = scopeKey, query = normalizedQuery) => {
-    openTarget(sidebarOverviewTarget(scope, query))
+  const openOverview = (all = false) => {
+    openTarget(all ? sidebarOverviewTarget('all') : sidebarOverviewTarget(scopeKey, query, profileId))
     onNavigate?.()
   }
 
@@ -889,7 +898,7 @@ export function SidebarConversationList({ store, background, viewedConversationI
       store.pushNotice({ type: 'notification', level: 'info', title: t(res.kind === 'archived' ? 'shell.sidebar.locateUnavailableArchived' : 'shell.sidebar.locateUnavailableAutomated') })
       return
     }
-    if (res.needsClearSearch) { setSearch(''); setSearchOpen(false) }
+    if (res.needsClearSearch) closeFilters()
     if (res.needsUncollapseGroup && res.groupKey) toggleGroupCollapsed(res.groupKey)
     if (res.needsExpandTree) toggleCardExpanded(res.rootId, true)
     setPendingLocate(res.targetId)
@@ -919,7 +928,7 @@ export function SidebarConversationList({ store, background, viewedConversationI
         aria-label={t('shell.overview.title')}
         aria-current={overviewActive ? 'page' : undefined}
         title={t('shell.overview.title')}
-        onClick={() => openOverview('all', '')}
+        onClick={() => openOverview(true)}
       >
         {t('shell.sidebar.overview')}
       </Button>}
@@ -1017,7 +1026,8 @@ export function SidebarConversationList({ store, background, viewedConversationI
                   icon={<HelmxIcon name="list-filter" size={13} />}
                   aria-label={t('shell.sidebar.overviewFilter')}
                   active={filterOpen}
-                  onClick={() => { if (filterOpen) { setSearch(''); setSearchOpen(false) } else setSearchOpen(true) }}
+                  aria-expanded={filterOpen}
+                  onClick={() => filterOpen ? closeFilters() : setSearchOpen(true)}
                 />
               </Tooltip>
               {focusedConversationId !== null && (!directories.length || allCards.some(c => c.memberIds.includes(focusedConversationId))) && (
@@ -1029,6 +1039,11 @@ export function SidebarConversationList({ store, background, viewedConversationI
         />
       )}
 
+      {filterOpen && (profiles.length > 1 || profileId) && (
+        <Select size="sm" searchable prefixIcon="bot" aria-label={t('shell.overview.profileFilterLabel')}
+          value={profileId} onChange={event => setProfileId(event.target.value)}
+          options={[{ value: '', label: t('shell.overview.profileFilter') }, ...profiles.map(({ id, label }) => ({ value: id, label }))]} />
+      )}
       {filterOpen && (
         <SearchBox
           size="sm"
@@ -1052,7 +1067,7 @@ export function SidebarConversationList({ store, background, viewedConversationI
               e.preventDefault(); openOverview()
             } else if (e.key === 'Escape') {
               e.preventDefault(); e.stopPropagation()
-              if (search) setSearch('')
+              if (search || profileId) { clearFilters(); setSearchOpen(true) }
               else { setSearchOpen(false); filterToggleRef.current?.focus({ preventScroll: true }) }
             }
           }}
@@ -1071,7 +1086,7 @@ export function SidebarConversationList({ store, background, viewedConversationI
         >
           {listWindow.enabled ? (
             <VirtualRows count={entries.length} threshold={0} scrollRef={rovingContainerRef} apiRef={listWindow.apiRef}
-              getKey={listWindow.getKey} pinnedIndices={retained} anchorKey={`${scopeKey}:${normalizedQuery}`}
+              getKey={listWindow.getKey} pinnedIndices={retained} anchorKey={`${scopeKey}:${filterKey}`}
               gap={2} estimateSize={estimateRow} renderRow={renderEntry} />
           ) : cardGroups.map(group => renderSection(group, <WorkingSetList className="sidebar-overview-list" keyboardNav={false}>
             {!activeCollapsedKeys.has(group.key) && group.cards.map(renderCard)}

@@ -2,8 +2,6 @@
 .assistant-nav .btn:first-child { justify-content: flex-start; gap: 8px; flex: 1; min-width: 0; }
 .assistant-nav .btn:first-child [role="status"] { margin-inline-start: auto; }
 .assistant-nav .btn[aria-current='page'] { background: var(--accent-bg); color: var(--accent); }
-.assistant-picker { padding-block: 4px; min-width: 0; }
-.assistant-picker .helmx-list { max-height: 50dvh; overflow-y: auto; }
 .conversation-thread-view { display: flex; flex-direction: column; min-height: 0; min-width: 0; flex: 1; overflow: auto; }
 .conversation-topic-tools { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
 .conversation-topic-tools:not(:has(button, [role="alert"])) { display: none; }

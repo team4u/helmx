@@ -6,8 +6,7 @@ import { ARCHIVED_TAG, CONVERSATION_THREADS_SLOT, OVERVIEW_CARD_META_SLOT } from
 import { actClick, actKey, actType, buttonByText, ensureHappyDom, mustQuery, resetHappyDom, waitForCondition } from './helpers/dom-harness.js'
 import { makeAsk, makeAssistantEntry, makeConversation, makeConversationDetail, makePlugin, makeTestStore, makeUserEntry } from './helpers/fixtures.js'
 import { waitForComposerEditor } from './helpers/composer-editor-harness.js'
-import { openMenuAndClick } from './helpers/dom-interactions.js'
-import { withFetchJson, type RecordedFetchCall } from './helpers/fetch-stub.js'
+import { withFetchJson } from './helpers/fetch-stub.js'
 import { createViewport } from './helpers/shell-viewport.js'
 
 ensureHappyDom()
@@ -30,7 +29,7 @@ function setup() {
   const done = makeConversation(3, { title: 'Audit', status: 'done', unread: true, lastEntryId: 32, stateChangeSeq: 14 })
   const child = makeConversation(2, { parentConversationId: 1, ownedBy: 'helmx', title: 'Review', status: 'blocked', pendingAskCount: 2 })
   return makeTestStore({
-    locale: 'zh-CN', plugins: [makePlugin({ id: pluginId })],
+    locale: 'zh-CN', profiles: [{ id: 'assistant', name: '个人助手' }, { id: 'coder', name: '编码' }], plugins: [makePlugin({ id: pluginId })],
     uiContributions: [
       { pluginId, surface: 'sidebar.item', spec: { id: 'teams', label: 'Teams', target: 'screen:team/list', conversationGroups: { doc: 'groups', label: 'Team', groupParam: 'team' } } },
       { pluginId, surface: 'plugin.slot', spec: { id: 'follow', target: OVERVIEW_CARD_META_SLOT, trackingDoc: 'follow', client: { module: 'follow.tsx', export: 'Badge' } } },
@@ -42,7 +41,7 @@ function setup() {
     conversations: [
       makeConversation(1, { title: 'Release' }), child, done, makeConversation(4, { title: 'Cross-team request' }),
       makeConversation(5, { title: 'Standalone', profileId: 'coder' }), makeConversation(6, { title: 'Lint', parentConversationId: 5, status: 'error', lastError: 'Missing types' }),
-      makeConversation(7, { title: 'Another', status: 'done', unread: true }), makeConversation(8, { title: 'Check back' }), makeConversation(9, { title: 'Settled' }),
+      makeConversation(7, { title: 'Another', status: 'done', unread: true }), makeConversation(8, { title: 'Check back', updatedAt: 100 }), makeConversation(9, { title: 'Settled' }),
     ],
     pendingAsks: [
       makeAsk({ conversationId: 2, id: 'a', title: 'Older', createdAt: 80 }),
@@ -53,11 +52,10 @@ function setup() {
   })
 }
 
-test('the fixed assistant entry reuses one real conversation tab, with a status light and one ordinary sidebar row', async () => {
+test('the assistant shortcut reuses one real conversation tab, with a status light and one ordinary sidebar row', async () => {
   viewport.set(1280)
-  const linked = makeConversation(7, { title: 'Linked', status: 'working' })
-  const store = makeTestStore({ conversations: [linked, makeConversation(8, { title: 'Independent' })], primaryTarget: { kind: 'conversation', conversationId: 8 } })
-  store.applyServerUiPreferences({ ...store.getPrefsSlice().uiPreferences, assistantHomeConversationId: 7 })
+  const linked = makeConversation(7, { title: 'Linked', status: 'working', updatedAt: 100 })
+  const store = makeTestStore({ conversations: [linked, makeConversation(8, { title: 'Independent', updatedAt: 90 })], primaryTarget: { kind: 'conversation', conversationId: 8 } })
   await withStoreRoot(store, <Sidebar />, async ({ host }) => {
     const entry = buttonByText(host, /My assistant/)
     assert.ok(entry.querySelector('[role="status"]'))
@@ -70,7 +68,7 @@ test('the fixed assistant entry reuses one real conversation tab, with a status 
     assert.deepEqual(store.getWorkspaceTabs().strip.tabs.map(tab => tab.key), ['c/8', 'c/7'])
     act(() => store.actions.openTarget('assistant', { split: true }))
     assert.equal(store.getNavSlice().rightOpen, false)
-    act(() => store.applyServerUiPreferences({ ...store.getPrefsSlice().uiPreferences, assistantHomeConversationId: 8 }))
+    act(() => store.updateLive(s => ({ ...s, conversations: s.conversations.map(c => c.id === 8 ? { ...c, updatedAt: 110 } : c) })))
     assert.deepEqual(store.getPrimaryTarget(), { kind: 'conversation', conversationId: 7 })
     assert.match(host.textContent!, /Linked/)
     assert.equal(host.querySelectorAll('[data-conversation-id="8"]').length, 1)
@@ -88,7 +86,6 @@ test('assistant chat, threads and workbench share the same tab, timeline and com
       client: { module: 'threads.tsx', export: 'Threads' } } }],
   })
   seedPluginClientModule(pluginId, 'threads.tsx', { Threads: () => null })
-  store.applyServerUiPreferences({ ...store.getPrefsSlice().uiPreferences, assistantHomeConversationId: 7 })
   await withStoreRoot(store, <ConversationPane conversationId={7} />, async ({ host }) => {
     const editor = await waitForComposerEditor(host)
     const timeline = mustQuery(host, '.timeline-scroll')
@@ -109,7 +106,6 @@ test('assistant chat, threads and workbench share the same tab, timeline and com
 test('assistant aliases resolve after the directory arrives, including a retained split and the locked source', () => {
   const store = setup()
   store.updateLive(s => ({ ...s, pluginDocs: {} }))
-  store.applyServerUiPreferences({ ...store.getPrefsSlice().uiPreferences, assistantHomeConversationId: 8 })
   store.actions.openTarget('assistant', { split: true })
   store.actions.openTarget({ kind: 'overview' })
   store.actions.openTarget('assistant')
@@ -143,42 +139,8 @@ test('a delayed catalog merges an existing conversation tab and preserves both w
   assert.equal(store.pendingHistoryMode, 'replace')
 })
 
-test('assistant history searches personal roots, switches without writing preferences and changes the default in place', async () => {
-  const one = makeConversation(1, { title: 'One', pinned: true })
-  const two = makeConversation(2, { title: 'Two', updatedAt: 10 })
-  const store = makeTestStore({ primaryTarget: { kind: 'conversation', conversationId: 1 }, conversations: [one, two,
-    makeConversation(3, { title: 'Other', profileId: 'coder' }), makeConversation(4, { title: 'Group', hasGroupMembership: true }),
-    makeConversation(5, { parentConversationId: 1 }), makeConversation(6, { tags: [ARCHIVED_TAG] }), makeConversation(7, { ownedBy: 'helmx' }),
-  ], conversationDetails: { 1: makeConversationDetail(one), 2: makeConversationDetail(two) } })
-  await withFetchJson({ 'PUT /api/preferences/ui': ({ json }: RecordedFetchCall) => json,
-    'GET /api/skills/scoped/catalog': { nodeId: 'local', skills: [], shadowedNodeSkillIds: [] },
-  }, async stub => withStoreRoot(store, <ConversationPane conversationId={1} />, async ({ host, rerender }) => {
-    await openMenuAndClick(host.querySelector('.pane-more-menu button'), 'Assistant history')
-    const picker = mustQuery(document, '.assistant-picker')
-    const rows = () => [...picker.querySelectorAll('[role="listitem"]')]
-    assert.deepEqual(rows().map(r => r.querySelector('.helmx-list-row-title')?.textContent), ['Two', 'One'])
-    const input = mustQuery<HTMLInputElement>(picker, 'input')
-    await actType(input, 'one')
-    assert.equal(rows().length, 1)
-    await actClick(buttonByText(picker, 'Set as default'))
-    assert.equal(store.getPrefsSlice().uiPreferences.assistantHomeConversationId, 1)
-    await actType(input, '#2')
-    await actClick(buttonByText(picker, /Two/))
-    assert.deepEqual(store.getPrimaryTarget(), { kind: 'conversation', conversationId: 2 })
-    assert.deepEqual(store.getWorkspaceTabs().strip.tabs.map(tab => tab.key), ['c/1', 'c/2'])
-    await rerender(<ConversationPane conversationId={2} />)
-    await openMenuAndClick(host.querySelector('.pane-more-menu button'), 'Assistant history')
-    await actClick(buttonByText(document, 'Clear default'))
-    assert.deepEqual(store.getPrimaryTarget(), { kind: 'conversation', conversationId: 2 })
-    await actClick(buttonByText(document, 'New assistant conversation'))
-    assert.deepEqual(store.getPrimaryTarget(), { kind: 'agent', profileId: 'assistant' })
-    assert.deepEqual(stub.calls.filter(c => c.method === 'PUT').map(c => (c.json as { assistantHomeConversationId?: number }).assistantHomeConversationId), [1, undefined])
-  }))
-})
-
-test('assistant shortcut ignores other profiles, non-human roots, children, archived and grouped chats, including a stale default', () => {
+test('assistant shortcut ignores other profiles, non-human roots, children, archived and grouped chats', () => {
   const store = setup()
-  store.applyServerUiPreferences({ ...store.getPrefsSlice().uiPreferences, assistantHomeConversationId: 1 })
   store.updateLive(s => ({ ...s, conversations: [
     makeConversation(1, { updatedAt: 99 }), makeConversation(2, { updatedAt: 98, parentConversationId: 1 }),
     makeConversation(3, { updatedAt: 97, hasGroupMembership: true }), makeConversation(4, { updatedAt: 96, ownedBy: 'helmx' }),
@@ -187,7 +149,7 @@ test('assistant shortcut ignores other profiles, non-human roots, children, arch
   ] }))
   store.actions.openTarget('assistant')
   assert.deepEqual(store.getPrimaryTarget(), { kind: 'conversation', conversationId: 9 })
-  store.applyServerUiPreferences({ ...store.getPrefsSlice().uiPreferences, assistantHomeConversationId: 7 })
+  store.updateLive(s => ({ ...s, conversations: s.conversations.map(c => c.id === 7 ? { ...c, updatedAt: 100 } : c) }))
   assert.deepEqual(store.getPrimaryTarget(), { kind: 'conversation', conversationId: 9 })
   store.actions.openTarget('assistant')
   assert.deepEqual(store.getPrimaryTarget(), { kind: 'conversation', conversationId: 7 })
@@ -198,43 +160,31 @@ test('assistant shortcut ignores other profiles, non-human roots, children, arch
   assert.deepEqual(store.getPrimaryTarget(), { kind: 'agent', profileId: 'assistant' })
 })
 
-test('a scoped assistant stays local while the sidebar can start a personal draft outside the project', async () => {
+test('a scoped assistant keeps project changes while the shortcut opens an independent conversation', async () => {
   const store = setup()
   store.actions.openTarget('conversation:1')
   await withStoreRoot(store, <><Sidebar /><ChangesButton conversationId={1} /></>, async ({ host }) => {
     assert.ok(host.querySelector('[aria-label="只看变化 3"]'))
-    await actClick(mustQuery(host, '[aria-label="个人助手历史"]'))
-    const history = mustQuery(document, '.assistant-picker')
-    assert.match(history.textContent!, /Another/)
-    assert.doesNotMatch(history.textContent!, /Release|Audit|Cross-team request|Standalone/)
-    await actClick(mustQuery(document, '[role="dialog"] [aria-label="关闭"]'))
-    await actClick(mustQuery(host, '[aria-label="新建个人助手会话"]'))
+    await actClick(buttonByText(host, '我的助手'))
+    assert.deepEqual(store.getPrimaryTarget(), { kind: 'conversation', conversationId: 8 })
+    await actClick(mustQuery(host, '.sidebar-new-topic-btn'))
     assert.deepEqual(store.getPrimaryTarget(), { kind: 'agent', profileId: 'assistant' })
   }, { tooltip: true })
 })
 
-test('offline assistant waits for a fresh snapshot and a stale picker action cannot overwrite another device', async () => {
-  const store = makeTestStore({ conversations: [makeConversation(7), makeConversation(8)], primaryTarget: { kind: 'assistant' }, sseConnected: false })
-  store.applyServerUiPreferences({ ...store.getPrefsSlice().uiPreferences, assistantHomeConversationId: 7 })
-  await withStoreRoot(store, <AssistantShortcut />, async ({ host, rerender }) => {
+test('offline assistant waits for a fresh snapshot before resolving the shortcut', async () => {
+  const store = makeTestStore({ conversations: [makeConversation(7)], primaryTarget: { kind: 'assistant' }, sseConnected: false })
+  await withStoreRoot(store, <AssistantShortcut />, async ({ host }) => {
     assert.ok(!host.querySelector('textarea'))
+    act(() => store.updateLive(s => ({ ...s, conversations: [makeConversation(8)] })))
+    assert.deepEqual(store.getPrimaryTarget(), { kind: 'assistant' })
     act(() => store.setSseConnected(true))
-    assert.deepEqual(store.getPrimaryTarget(), { kind: 'conversation', conversationId: 7 })
-    await rerender(<Sidebar />)
-    await actClick(mustQuery(host, '[aria-label="Assistant history"]'))
-    const clear = buttonByText(document, 'Clear default')
-    act(() => {
-      store.applyServerUiPreferences({ ...store.getPrefsSlice().uiPreferences, assistantHomeConversationId: 8 })
-      clear.click()
-    })
-    assert.equal(store.getPrefsSlice().uiPreferences.assistantHomeConversationId, 8)
-    assert.deepEqual(store.getPrimaryTarget(), { kind: 'conversation', conversationId: 7 })
-  }, { tooltip: true })
+    assert.deepEqual(store.getPrimaryTarget(), { kind: 'conversation', conversationId: 8 })
+  })
 })
 
-test('a non-default assistant includes unrelated trees and accepts the original child approval in place without a work record', async () => {
+test('an independent assistant includes unrelated trees and accepts the original child approval in place without a work record', async () => {
   const store = setup()
-  store.applyServerUiPreferences({ ...store.getPrefsSlice().uiPreferences, assistantHomeConversationId: 7 })
   store.actions.openTarget('conversation:8')
   await withFetchJson({ 'POST /api/asks/b/answer': { ok: true } }, async stub => withStoreRoot(store, <ChangesButton conversationId={8} />, async ({ host }) => {
     await actClick(mustQuery(host, '[aria-label="只看变化 6"]'))

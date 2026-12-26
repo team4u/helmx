@@ -6,7 +6,6 @@ import {
   useScreenTopbarNavigation, useScreenTopbarTrailing, useWindowHeader, useModelDisplay,
 } from '@helmx/ui'
 import { ComposerCommandContext, PluginClientContext, useHostModels, type ConversationDraftAction } from '@helmx/plugin-client'
-import { AssistantHistoryButton } from '../assistant/AssistantPicker.js'
 import { ChangesButton } from '../assistant/AssistantActivity.js'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { draftGroup } from '../lib/conversation-directory.js'
@@ -230,7 +229,7 @@ function StandbyPaneContent({ profileId, nodeId, cwd, draftScope, isSplit, purpo
           </div>
           {personal || hostNavigation.trailing !== undefined || (!isSplit && hostTopbarTrailing != null) ? (
             <div className="pane-actions">
-              {personal && <><ChangesButton /><AssistantHistoryButton isSplit={isSplit} /></>}
+              {personal && <ChangesButton />}
               {hostNavigation.trailing}
               {!isSplit && hostTopbarTrailing}
             </div>

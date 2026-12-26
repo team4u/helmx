@@ -45,7 +45,7 @@ function autoSendSpy(id: (index: number) => string) {
 describe('prompt template autoSend', () => {
   afterEach(() => { vi.restoreAllMocks(); resetStandbyDrafts(); resetHappyDom() })
 
-  test('changing the default conversation keeps the editor and never replays an auto-send starter', async () => {
+  test('opening the assistant shortcut keeps the active editor and never replays an auto-send starter', async () => {
     const { ConversationPane } = await import('../src/conversation/ConversationPane.js')
     const { submit, submits } = autoSendSpy(i => `starter-${i}`)
     const conv = makeConv(42, { profileId: 'assistant' })
@@ -53,15 +53,12 @@ describe('prompt template autoSend', () => {
       models: pickerModels, profiles: [{ id: 'assistant', name: 'Assistant', starters: [{ label: 'Instant', prompt: 'Send once', autoSend: true }] }],
       conversationDetails: { 42: makeConversationDetail(conv) },
     })
-    const prefs = store.getPrefsSlice().uiPreferences
     await withApiStubs(conversationsApi, { submitInput: submit }, async () => {
       await withStoreRoot(store, <ConversationPane conversationId={42} />, async ({ host }) => {
         const editor = await waitForComposerEditor(host)
         await actClick(await findByRole(host, 'button', { name: /Instant/ }))
         await waitForCondition(() => submits.length === 1)
-        act(() => store.applyServerUiPreferences({ ...prefs, assistantHomeConversationId: 42 }))
         act(() => store.actions.openTarget('assistant'))
-        act(() => store.applyServerUiPreferences(prefs))
         assert.equal(submits.length, 1)
         assert.ok(editor === await waitForComposerEditor(host))
       })

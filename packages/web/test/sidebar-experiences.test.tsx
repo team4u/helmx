@@ -12,7 +12,7 @@ import {
   mockMatchMedia, resetHappyDom, waitForCondition,
 } from './helpers/dom-harness.js'
 import {
-  actDoubleClick, actHover, actTouch, getByLabel, openMenuAndClick, queryByRole,
+  actDoubleClick, actHover, actTouch, getByLabel, getByRole, openMenuAndClick, queryByRole,
 } from './helpers/dom-interactions.js'
 import { getStandbyFocusRequest, resetStandbyDrafts, standbyDraftKey, updateStandbyDraft } from '../src/conversation/conversation-stores.js'
 import { stubFetchJson, type RecordedFetchCall } from './helpers/fetch-stub.js'
@@ -125,6 +125,37 @@ test('独立会话与项目列表互斥，下钻不导航，项目名、项目�
   await act(async () => store.updateLive(prev => ({ ...prev, plugins: prev.plugins.map(p => ({ ...p, enabled: false })) })))
   assert.deepEqual(rootIds(container).sort(), [1, 2, 3])
   assert.ok(!container.querySelector('.sidebar-scope-tabs, .sidebar-directory-heading'))
+})
+
+test('角色筛选按根会话匹配，保留各范围的关键字并传给总览，定位能清除冲突条件', async () => {
+  const store = makeTestStore({ ...groupDirectoryFixture(), profiles: DEFAULT_PROFILES, primaryTarget: { kind: 'conversation', conversationId: 3 },
+    conversations: [conv({ id: 1 }), conv({ id: 4, profileId: 'coder', title: 'Deploy' }),
+      conv({ id: 3, pinned: true }), conv({ id: 5, profileId: 'coder' }),
+      conv({ id: 6, parentConversationId: 5, title: 'Deploy report' }), conv({ id: 7, profileId: 'coder' })],
+  })
+  const container = await renderList(store)
+  const filter = async (role: string) => {
+    await actClick(container.querySelector('.sidebar-filter-toggle'))
+    await actClick(getByRole(container, 'combobox', { name: 'Filter by agent' }))
+    await actClick(getByRole(document.body, 'option', { name: role }))
+  }
+  await filter('编码专员')
+  assert.deepEqual(rootIds(container), [7, 5])
+  await actType(container.querySelector<HTMLInputElement>('.sidebar-search-input')!, 'Deploy')
+  assert.deepEqual(rootIds(container), [5])
+  await actClick(container.querySelector('.sidebar-view-all-btn'))
+  assert.deepEqual(store.getPrimaryTarget(), { kind: 'overview', params: { scope: 'independent', fixed: '1', profile: 'coder', q: 'Deploy' } })
+  await enter(container, 'a')
+  assert.deepEqual(rootIds(container), [4, 1])
+  await filter('个人助理')
+  assert.deepEqual(rootIds(container), [1])
+  await actKey(container.querySelector<HTMLInputElement>('.sidebar-search-input')!, 'Enter')
+  assert.deepEqual(store.getPrimaryTarget(), { kind: 'overview', params: { scope: 'groups:demo:teams/roster/a', fixed: '1', profile: 'assistant' } })
+  act(() => store.actions.openTarget('conversation:3'))
+  assert.deepEqual(rootIds(container), [5])
+  await actClick(container.querySelector('[data-sidebar-action="locate"]'))
+  assert.deepEqual(rootIds(container), [3, 7, 5])
+  assert.ok(document.activeElement === container.querySelector('[data-conversation-id="3"] .nav-open'))
 })
 
 test('置顶独立分组，最近仅列八条，搜索、当前会话和项目总览可到达范围内其余会话', async () => {

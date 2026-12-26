@@ -367,7 +367,7 @@ describe('omnibox-model', () => {
     const keyB = 'screen:builtin:notes/library?note=docs%2Froadmap.md'
 
     const catalog = collectOmniboxDomainCatalog(makeDomainCtx({
-      assistantHomeConversationId: 10, activeTarget: { kind: 'conversation', conversationId: 10 }, primaryTarget: { kind: 'conversation', conversationId: 10 },
+      recentAssistantId: 10, activeTarget: { kind: 'conversation', conversationId: 10 }, primaryTarget: { kind: 'conversation', conversationId: 10 },
       conversations: convs, plugins: [notesPlugin], groupedUi: { screens: [{ pluginId: 'builtin:notes', spec: notesSpec }] },
       workspaceTabs: {
         strip: {
