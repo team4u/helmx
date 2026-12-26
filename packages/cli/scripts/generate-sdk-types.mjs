@@ -122,36 +122,6 @@ declare module 'lucide-react' {
   export type LucideIcon = ComponentType<LucideProps>;
 }
 
-declare module '@radix-ui/react-alert-dialog' {
-  import type { CSSProperties, ComponentType, ReactNode } from 'react';
-  export interface AlertDialogProps {
-    open?: boolean;
-    defaultOpen?: boolean;
-    onOpenChange?: (open: boolean) => void;
-    children?: ReactNode;
-  }
-  export interface AlertDialogPortalProps {
-    children?: ReactNode;
-    container?: Element | DocumentFragment | null;
-    forceMount?: true;
-  }
-  export interface AlertDialogPartProps {
-    asChild?: boolean;
-    forceMount?: true;
-    className?: string;
-    style?: CSSProperties;
-    children?: ReactNode;
-    [key: string]: unknown;
-  }
-  export const Overlay: ComponentType<AlertDialogPartProps>;
-  export const Content: ComponentType<AlertDialogPartProps>;
-  export const Title: ComponentType<AlertDialogPartProps>;
-  export const Description: ComponentType<AlertDialogPartProps>;
-  export const Action: ComponentType<AlertDialogPartProps>;
-  export const Cancel: ComponentType<AlertDialogPartProps>;
-  export const Trigger: ComponentType<AlertDialogPartProps>;
-}
-
 declare module '@radix-ui/react-dialog' {
   import type { CSSProperties, ComponentType, ReactNode } from 'react';
   export interface DialogProps {
@@ -174,12 +144,36 @@ declare module '@radix-ui/react-dialog' {
     children?: ReactNode;
     [key: string]: unknown;
   }
+  export interface DialogContentProps extends DialogPartProps {
+    onOpenAutoFocus?: (event: Event) => void;
+    onCloseAutoFocus?: (event: Event) => void;
+    onEscapeKeyDown?: (event: KeyboardEvent) => void;
+  }
+  export type DialogOverlayProps = DialogPartProps;
+  export type DialogTitleProps = DialogPartProps;
+  export type DialogDescriptionProps = DialogPartProps;
+  export const Root: ComponentType<DialogProps>;
   export const Overlay: ComponentType<DialogPartProps>;
-  export const Content: ComponentType<DialogPartProps>;
+  export const Content: ComponentType<DialogContentProps>;
   export const Title: ComponentType<DialogPartProps>;
   export const Description: ComponentType<DialogPartProps>;
   export const Close: ComponentType<DialogPartProps>;
   export const Trigger: ComponentType<DialogPartProps>;
+}
+
+declare module '@radix-ui/react-alert-dialog' {
+  import type { ComponentType } from 'react';
+  import type { DialogProps, DialogPartProps } from '@radix-ui/react-dialog';
+  export type AlertDialogProps = Omit<DialogProps, 'modal'>;
+  export {
+    DialogPartProps as AlertDialogPartProps, DialogPortalProps as AlertDialogPortalProps,
+    DialogOverlayProps as AlertDialogOverlayProps, DialogContentProps as AlertDialogContentProps,
+    DialogTitleProps as AlertDialogTitleProps, DialogDescriptionProps as AlertDialogDescriptionProps,
+    Overlay, Content, Title, Description, Trigger,
+  } from '@radix-ui/react-dialog';
+  export const Root: ComponentType<AlertDialogProps>;
+  export const Action: ComponentType<DialogPartProps>;
+  export const Cancel: ComponentType<DialogPartProps>;
 }
 
 declare module '@radix-ui/react-dropdown-menu' {

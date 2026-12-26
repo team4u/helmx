@@ -116,6 +116,14 @@ test('plugins init: all three templates pass real standalone tsc --noEmit outsid
   ])
   assert.ok(origClient.includes('layout="contained"'))
 
+  await fsp.writeFile(path.join(dirs.app, 'client/modal-probe.tsx'), `
+import { ModalDialog, type ModalDialogProps } from '@helmx/ui'
+const props: ModalDialogProps = { open: true, title: 'Dialog', onClose() {}, children: 'Content' }
+export const modal = <ModalDialog {...props} onOpenAutoFocus={event => event.preventDefault()}
+  onCloseAutoFocus={event => event.preventDefault()} onEscapeKeyDown={event => event.key} />
+// @ts-expect-error The keyboard callback must keep its event type in the offline SDK.
+export const invalid = <ModalDialog {...props} onEscapeKeyDown={(event: string) => event} />
+`, 'utf8')
   const coexistDir = path.join(workDir, 'variants', 'coexist-real-types')
   cpSync(dirs.app, coexistDir, { recursive: true })
   await fsp.writeFile(path.join(dirs.app, 'client/shim-aria-probe.tsx'), SHIM_ARIA_PROBE, 'utf8')
