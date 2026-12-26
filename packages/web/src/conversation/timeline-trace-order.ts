@@ -1,26 +1,25 @@
 import { isJsonObject, type ConversationEntry, type ExternalTurnSteeredInput, type ExternalTurnToolStep, type ExternalTurnTrace } from '@helmx/protocol/browser'
+import { inputItem, parseHelmxInputData } from './timeline-input.js'
 import type { HumanInputItem, PluginCardItem, TimelineItem } from './timeline-model.js'
+import { isAssistantMessage, isFailedMsg, readPositiveTs } from './timeline-entries.js'
 
-const FAILED_STOP_REASONS: ReadonlySet<string> = new Set(['error', 'aborted', 'deferred'])
 const EXTERNAL_TRACE_TIMESTAMP_TOLERANCE_MS = 5_000
-export const readPositiveTs = (v: unknown): number | undefined => (typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : undefined)
-export const isAssistantMessage = (m: unknown): m is Record<string, unknown> => isJsonObject(m) && m.role === 'assistant'
-export const isFailedMsg = (m: Record<string, unknown>): boolean => typeof m.stopReason === 'string' && FAILED_STOP_REASONS.has(m.stopReason)
 
 export type SteeredTimelineItem = HumanInputItem | PluginCardItem
 export interface ResolvedSteeredAnchor { readonly afterContentIndex: number; readonly item: SteeredTimelineItem; readonly placementTs?: number }
 
 // The entry time orders a steer relative to tools. Its input time can be much earlier.
-const entryCreatedAtByItem = new WeakMap<TimelineItem, number>()
-
-export const recordItemCreatedAt = (item: TimelineItem, entry: ConversationEntry) => {
+export function steerPlacementTime(entry: ConversationEntry) {
   const user = entry.model?.find(message => isJsonObject(message) && message.role === 'user')
-  const ts = readPositiveTs(isJsonObject(user) ? user.timestamp : undefined) ?? readPositiveTs(entry.createdAt)
-  if (ts !== undefined) entryCreatedAtByItem.set(item, ts)
+  return readPositiveTs(isJsonObject(user) ? user.timestamp : undefined) ?? readPositiveTs(entry.createdAt)
 }
 
-export function resolveSteeredAnchors(steered: ReadonlyArray<ExternalTurnSteeredInput> | undefined, available: Map<number, SteeredTimelineItem> | undefined): ResolvedSteeredAnchor[] {
-  if (!steered?.length || !available?.size) return []
+export function resolveSteeredAnchors(
+  steered: readonly ExternalTurnSteeredInput[] | undefined,
+  available: Map<number, SteeredTimelineItem>,
+  times: ReadonlyMap<number, number>,
+): ResolvedSteeredAnchor[] {
+  if (!steered?.length || !available.size) return []
   const out: ResolvedSteeredAnchor[] = []
   for (const raw of steered) {
     const entryId = raw?.entryId
@@ -29,7 +28,7 @@ export function resolveSteeredAnchors(steered: ReadonlyArray<ExternalTurnSteered
     const item = available.get(entryId)
     if (!item) continue
     available.delete(entryId)
-    const placementTs = entryCreatedAtByItem.get(item)
+    const placementTs = times.get(entryId)
     out.push({ afterContentIndex: idx, item, placementTs })
   }
   if (out.length > 1) out.sort((a, b) => a.afterContentIndex - b.afterContentIndex)
@@ -39,6 +38,7 @@ export function resolveSteeredAnchors(steered: ReadonlyArray<ExternalTurnSteered
 function matchSettledExternalTrace(
   traces: ReadonlyArray<ExternalTurnTrace>,
   used: Set<ExternalTurnTrace>,
+  reserved: ReadonlySet<string>,
   entry: ConversationEntry,
   msg: Record<string, unknown>,
   timestamp: number | undefined,
@@ -50,6 +50,7 @@ function matchSettledExternalTrace(
   for (const trace of traces) {
     if (used.has(trace)) continue
     if (responseId && responseId === trace.turnId) return trace
+    if (reserved.has(trace.turnId)) continue
     if (taskId !== undefined && trace.taskId !== undefined) {
       if (taskId === trace.taskId && (!attempt || (trace.attempt ?? 0) >= (attempt.attempt ?? 0))) attempt = trace
       continue
@@ -65,14 +66,19 @@ function matchSettledExternalTrace(
   return attempt ?? nearest
 }
 
-const isLiftablePrefixSteered = (item: TimelineItem): item is SteeredTimelineItem & { entryId: number } =>
-  (item.kind === 'human' || (item.kind === 'plugin-card' && (item.entries?.length ?? 0) <= 1)) && item.entryId !== undefined
-
 // Claim inputs before their cards can coalesce. The same match must then supply the tools and anchors.
 export function indexSettledTraces(entries: readonly ConversationEntry[], traces?: readonly ExternalTurnTrace[]) {
   const matches = new Map<string, ExternalTurnTrace>()
   const used = new Set<ExternalTurnTrace>(), eligible = new Set<number>(), claimed = new Set<number>()
   if (!traces?.length) return { matches, claimed, used }
+  // A timestamp or task fallback must never consume a later message's exact match.
+  const reserved = new Set<string>()
+  for (const entry of entries) {
+    if (entry.kind !== 'pi.assistant' || !Array.isArray(entry.model)) continue
+    for (const msg of entry.model) {
+      if (isAssistantMessage(msg) && !isFailedMsg(msg) && typeof msg.responseId === 'string') reserved.add(msg.responseId.trim())
+    }
+  }
   for (const entry of entries) {
     if (entry.kind === 'pi.reset' || entry.kind === 'pi.compaction') { eligible.clear(); continue }
     if (entry.kind === 'helmx.input' || entry.kind === 'pi.user') { eligible.add(entry.id); continue }
@@ -81,7 +87,7 @@ export function indexSettledTraces(entries: readonly ConversationEntry[], traces
     for (const [index, msg] of entry.model.entries()) {
       if (!isAssistantMessage(msg) || isFailedMsg(msg)) continue
       hasNonFailed = true
-      const matched = matchSettledExternalTrace(traces, used, entry, msg, readPositiveTs(msg.timestamp) ?? readPositiveTs(entry.createdAt))
+      const matched = matchSettledExternalTrace(traces, used, reserved, entry, msg, readPositiveTs(msg.timestamp) ?? readPositiveTs(entry.createdAt))
       if (!matched) continue
       used.add(matched)
       matches.set(`${entry.id}:${index}`, matched)
@@ -95,17 +101,39 @@ export function indexSettledTraces(entries: readonly ConversationEntry[], traces
   return { matches, claimed, used }
 }
 
-export function liftLiveSteers(items: TimelineItem[], steered?: readonly ExternalTurnSteeredInput[]) {
+export function liftLiveSteers(items: TimelineItem[], times: ReadonlyMap<number, number>, steered?: readonly ExternalTurnSteeredInput[]) {
   if (!steered?.length) return { history: items, steers: [] }
   const available = new Map<number, SteeredTimelineItem>()
+  const requested = new Set(steered.map(s => s?.entryId))
   for (let i = items.length - 1; i >= 0; i--) {
     const item = items[i]!
     if (item.kind === 'assistant' || item.kind === 'divider') break
-    if (isLiftablePrefixSteered(item) && !available.has(item.entryId)) available.set(item.entryId, item)
+    if (item.kind === 'plugin-card' && item.entries) {
+      // The live anchor can arrive after adjacent plugin inputs were coalesced.
+      if (!item.entries.some(entry => requested.has(entry.id))) continue
+      for (const entry of item.entries) {
+        const data = entry.kind === 'helmx.input' ? parseHelmxInputData(entry.data) : undefined
+        available.set(entry.id, inputItem(entry, data, item.renderer))
+      }
+    } else if (item.entryId !== undefined) available.set(item.entryId, item)
   }
-  const steers = resolveSteeredAnchors(steered, available)
-  const lifted = new Set<TimelineItem>(steers.map(anchor => anchor.item))
-  return { history: lifted.size ? items.filter(item => !lifted.has(item)) : items, steers }
+  const steers = resolveSteeredAnchors(steered, available, times)
+  if (!steers.length) return { history: items, steers }
+  const lifted = new Set(steers.map(anchor => anchor.item.entryId))
+  const history: TimelineItem[] = []
+  for (const item of items) {
+    const group = item.kind === 'plugin-card' && item.entries
+    if (!group || !group.some(entry => lifted.has(entry.id))) {
+      if (item.kind === 'assistant' || item.kind === 'divider' || !lifted.has(item.entryId)) history.push(item)
+      continue
+    }
+    const remaining = group.filter(entry => !lifted.has(entry.id))
+    if (!remaining.length) continue
+    const first = available.get(remaining[0]!.id)!
+    if (first.kind === 'plugin-card' && remaining.length > 1) first.entries = remaining
+    history.push(first)
+  }
+  return { history, steers }
 }
 
 /** Schedule each external event once. Same-index tools straddle the whole steer group by start time. */
