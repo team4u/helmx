@@ -12,7 +12,7 @@ function buildOverviewPageItems({ t, recentAssistantId }: OmniboxDomainBuildCont
       target: recentAssistantId ? { kind: 'conversation', conversationId: recentAssistantId } : { kind: 'assistant' },
     }),
     omniboxPageItem({
-      id: 'builtin:open-overview', surface: 'overview', kind: 'page', title, icon: 'activity', emptyStateVisible: true,
+      id: 'builtin:open-overview', surface: 'overview', kind: 'page', title, icon: 'layout-grid', emptyStateVisible: true,
       search: { primary: [title, 'Conversation overview', '会话总览'], aliases: ['overview', 'dashboard', 'lobby', 'status', '总览', '大堂', '态势', '全部会话'], exactTokens: ['overview'] },
       target: { kind: 'overview' },
     }),
@@ -47,7 +47,7 @@ export const overviewOmniboxModule = defineOmniboxContributor({
       label: ctx.t('shell.assistant.title'), icon: 'orbit', sectionOrder: ['conversations', 'messages', 'pages', 'commands'],
     }) ?? omniboxSurfaceSpec(ctx, 'overview', {
       label: ctx.t('shell.overview.title'),
-      icon: 'activity',
+      icon: 'layout-grid',
       sectionOrder: ['conversations', 'messages', 'files', 'pages', 'commands', 'resources'],
       emptyStateItems: buildOverviewPageItems(ctx).filter((i) => i.id !== 'builtin:open-overview'),
     }),

@@ -1298,7 +1298,7 @@ describe('<WorkspaceTabBar /> & App Stage Integration', () => {
       ],
     }
     for (const [frame, ui, expected] of [
-      [{ kind: 'overview' }, groupedUi, 'activity'],
+      [{ kind: 'overview' }, groupedUi, 'layout-grid'],
       [notes(), groupedUi, 'notebook-pen'],
       [screenT('builtin:unknown', 'missing'), groupedUi, 'layout-grid'],
       [{ kind: 'workbench', tab: 'artifacts' }, wbGroupedUi, 'paperclip'],

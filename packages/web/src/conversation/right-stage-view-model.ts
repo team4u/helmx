@@ -25,7 +25,7 @@ export interface RightFrameParentInfo { readonly parentId: number; readonly labe
 const PLACEHOLDER_CONV_TITLE_RE = /^(?:Subagent|子代理|子会话)\s+#?\d+$/i
 const STATIC_FRAME_ICONS: Partial<Record<RightStageFrame['kind'], HelmxIconName>> = {
   conversation: 'message-square', file: 'file-text', artifact: 'paperclip', agent: 'bot',
-  assistant: 'orbit', overview: 'activity', profiles: 'bot', models: 'key', skills: 'sparkles', nodes: 'network', plugins: 'puzzle',
+  assistant: 'orbit', overview: 'layout-grid', profiles: 'bot', models: 'key', skills: 'sparkles', nodes: 'network', plugins: 'puzzle',
 }
 const STATIC_FRAME_LABEL_KEYS: Partial<Record<RightStageFrame['kind'], WebMessageKey>> = {
   assistant: 'shell.assistant.title', overview: 'shell.overview.title', profiles: 'profiles.center.title', models: 'models.title',
