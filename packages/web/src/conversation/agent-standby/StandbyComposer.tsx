@@ -16,7 +16,7 @@ import {
   type Profile,
 } from '@helmx/protocol/browser'
 import { Button, HelmxIcon, IconButton, Tooltip } from '@helmx/ui'
-import { PluginSlot, type ComposerCommandInvokeMeta, type ComposerCommandRegistry } from '@helmx/plugin-client'
+import { PluginSlot } from '@helmx/plugin-client'
 import type { ModelCatalogDefaults } from '../../lib/api.js'
 import { useWebLocale } from '../../i18n/use-web-locale.js'
 import type { QualifiedCommand } from '../../lib/commands-model.js'
@@ -27,7 +27,6 @@ import { standbySkillScope } from '../../skills/skill-scope-model.js'
 import { ComposerCommandBanner, ComposerRecoveryBanner } from '../ComposerCommandBanner.js'
 import { ComposerInputShell, type ComposerAttachmentItem } from '../ComposerInputShell.js'
 import {
-  useComposerArtifactDrop,
   useComposerShellWiring,
   useComposerTemplateControls,
   validateComposerTemplate,
@@ -49,11 +48,10 @@ import {
   type StandbyDraftState,
   type StandbyModelDefaultEnv,
 } from '../conversation-stores.js'
-import type { ApplyStarterOptions, PromptTemplateModelPreset } from '../prompt-templates-model.js'
 import { StandbyModelPicker } from '../StandbyControls.js'
 import { TemplateSlotComposer, type TemplateSlotComposerHandle } from '../TemplateSlotComposer.js'
 import { useLocalFilePreviewUrls } from '../preview-blob-hooks.js'
-import { buildStandbyAttachmentItems } from './standby-hooks.js'
+import { buildStandbyAttachmentItems, type StandbyDraftActions, type StandbyPluginCommands } from './standby-hooks.js'
 
 interface StandbyComposerProps extends Pick<ComposerToolbarSlotProps, 'draftScope' | 'setDraftScope'> {
   draftKey: string
@@ -63,21 +61,15 @@ interface StandbyComposerProps extends Pick<ComposerToolbarSlotProps, 'draftScop
   effectiveModel?: string
   modelDefaultEnv?: StandbyModelDefaultEnv
   envError: string | null
-  anchored: boolean
   anchoredConversation: ConversationSummary | undefined
   standbyScopeTarget?: ConversationScopeTarget
-  commandRegistry?: ComposerCommandRegistry
-  runningCommand: QualifiedCommand | null
+  commands: Pick<StandbyPluginCommands, 'commandRegistry' | 'runningCommand' | 'runPluginCommand' | 'runPluginCommandDirect'>
+  draftActions: Pick<StandbyDraftActions, 'addFiles' | 'applyStarter' | 'applySlashTemplate'>
   slashPluginCommands: ReadonlyArray<QualifiedCommand>
-  onRunPluginCommand: (cmd: QualifiedCommand) => void
-  onRunPluginCommandDirect?: (cmd: QualifiedCommand, meta?: ComposerCommandInvokeMeta) => void
   isSplit?: boolean
   textareaRef: RefObject<HTMLTextAreaElement | null>
   templateHandleRef?: RefObject<TemplateSlotComposerHandle | null>
   onSend: () => void
-  onAddFiles: (files: ReadonlyArray<File>) => void
-  onApplyStarter?: (prompt: string, preset?: PromptTemplateModelPreset, options?: ApplyStarterOptions) => void
-  onApplySlashTemplate?: (prompt: string, preset?: PromptTemplateModelPreset, options?: { autoSend?: boolean }) => void
 }
 
 export function StandbyComposer({
@@ -90,22 +82,18 @@ export function StandbyComposer({
   effectiveModel: effectiveModelProp,
   modelDefaultEnv,
   envError,
-  anchored,
   anchoredConversation,
   standbyScopeTarget,
-  commandRegistry,
-  runningCommand,
+  commands,
+  draftActions,
   slashPluginCommands,
-  onRunPluginCommand,
-  onRunPluginCommandDirect,
   isSplit,
   textareaRef,
   templateHandleRef: templateHandleRefProp,
   onSend,
-  onAddFiles,
-  onApplyStarter,
-  onApplySlashTemplate,
 }: StandbyComposerProps) {
+  const { runningCommand } = commands
+  const anchored = draft.conversationId !== undefined
   const { t } = useWebLocale()
   const hideShortcutHints = useHideKeyboardHints()
   const { openTarget, openArtifactPreview } = useStoreActions()
@@ -138,17 +126,6 @@ export function StandbyComposer({
     updateStandbyDraft(draftKey, { references: removeContextReference(getStandbyDraft(draftKey).references, ref) })
   }, [draftKey])
   const stageReference = useCallback((ref: ContextReference) => stageReferences([ref]), [stageReferences])
-  const { handleDropArtifacts, handleDropRejectedArtifact } = useComposerArtifactDrop({
-    targetConversationId: draft.conversationId,
-    scopeIdentity: draftKey,
-    onAccept: (att, targetId, scopeKey) => {
-      const key = String(scopeKey)
-      const current = getStandbyDraft(key)
-      if (current.conversationId !== targetId || current.uploaded.some((u) => u.artifactId === att.artifactId)) return
-      updateStandbyDraft(key, { uploaded: [...current.uploaded, att] })
-    },
-  })
-
   useEffect(() => {
     if (restoredScopeRef.current === persistenceScopeKey) return
     restoredScopeRef.current = persistenceScopeKey
@@ -216,7 +193,9 @@ export function StandbyComposer({
 
   const wiring = useComposerShellWiring({
     textareaRef,
-    draftText: draft.text,
+    ...commands,
+    ...draftActions,
+    text: draft.text,
     readLiveDraft,
     setDraftState,
     ariaLabel: t('composer.standby.firstMessageAria', { name: profile.name || profile.id }),
@@ -228,24 +207,23 @@ export function StandbyComposer({
     profile,
     skillScope: standbyScope,
     slashPluginCommands,
-    commandRegistry,
-    onRunPluginCommand,
-    onRunPluginCommandDirect: onRunPluginCommandDirect ?? onRunPluginCommand,
     resetKey: draftKey,
     references: draft.references,
-    onStageReference: stageReference,
-    onRemoveReference: removeReference,
-    onFiles: onAddFiles,
-    onDropReferences: stageReferences,
-    onDropArtifacts: handleDropArtifacts,
-    onDropRejectedArtifact: handleDropRejectedArtifact,
+    stageReference,
+    removeReference,
+    stageReferences,
+    onFiles: draftActions.addFiles,
+    targetConversationId: draft.conversationId,
+    acceptArtifact: (att, targetId) => {
+      const current = getStandbyDraft(draftKey)
+      if (current.conversationId !== targetId || current.uploaded.some(u => u.artifactId === att.artifactId)) return
+      updateStandbyDraft(draftKey, { uploaded: [...current.uploaded, att] })
+    },
     commandsDisabled: inFlight,
     startersDisabled: inFlight,
     renderMenuSlot: (closeMenu) => (
       <PluginSlot {...slotBase} name={COMPOSER_MENU_SLOT} slotProps={{ ...draftSlotProps, onCloseMenu: closeMenu } satisfies ComposerMenuSlotProps} />
     ),
-    onApplyStarter,
-    onApplySlashTemplate,
     onSubmitEnter: handleSend,
   })
 
@@ -308,7 +286,7 @@ export function StandbyComposer({
           ) : undefined,
         templateEditor:
           draft.templateSession !== undefined ? (
-            <TemplateSlotComposer handleRef={templateHandleRef} session={draft.templateSession} disabled={busy} browseNodeId={browseNodeId} onSlotChange={updateTemplateSlot} onSubmit={handleSend} onEditAsText={exitTemplateToPlainText} onClear={clearTemplateSession} onPasteFiles={wiring.onPaste} />
+            <TemplateSlotComposer handleRef={templateHandleRef} session={draft.templateSession} disabled={busy} browseNodeId={browseNodeId} onSlotChange={updateTemplateSlot} onSubmit={handleSend} onEditAsText={exitTemplateToPlainText} onClear={clearTemplateSession} onPasteFiles={wiring.shellProps.files.onPaste} />
           ) : undefined,
         modelPicker: (
           <StandbyModelPicker draftKey={draftKey} draft={draft} profile={profile} modelDefaults={modelDefaults} anchoredConversation={anchoredConversation} disabled={busy} isSplit={isSplit} onReturnFocus={wiring.returnFocusToTextarea} />

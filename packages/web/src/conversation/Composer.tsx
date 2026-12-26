@@ -20,7 +20,7 @@ import {
 } from '@helmx/plugin-client'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { conversationsApi } from '../lib/api.js'
-import { matchPluginSlash, pluginSlashCommandsFor } from '../lib/commands-model.js'
+import { pluginSlashCommandsFor } from '../lib/commands-model.js'
 import { isElementVisibleInDocument } from '../lib/dom-visibility.js'
 import { isImeComposing } from '../lib/ime.js'
 import {
@@ -37,7 +37,7 @@ import { conversationSkillScope } from '../skills/skill-scope-model.js'
 import { useAskDockPendingKey } from './ask-dock-model.js'
 import { AskDock } from './AskDock.js'
 import { ComposerCommandBanner, ComposerRecoveryBanner } from './ComposerCommandBanner.js'
-import { ComposerInputShell, type ComposerAttachmentItem, type ComposerUploadTaskItem } from './ComposerInputShell.js'
+import { ComposerInputShell, type ComposerAttachmentItem } from './ComposerInputShell.js'
 import { ComposerSendControls } from './ComposerSendControls.js'
 import { ModelPicker } from './ModelPicker.js'
 import { SessionEnvBar } from './SessionEnvBar.js'
@@ -47,13 +47,13 @@ import {
   COMPOSER_COLLAPSE_MEDIA_QUERY,
   getComposerPlaceholder,
   modelSendBlockerKey,
-  parseCompactSlashCommand,
+  resolveComposerCommand,
   resolveComposerCollapsed,
   resolveComposerEnvTelemetry,
   resolveConversationDefaultEnv,
 } from './composer-model.js'
 import { useComposerSend, type ComposerPrefill } from './composer-send.js'
-import { useComposerArtifactDrop, useComposerShellWiring, validateComposerTemplate } from './composer-shell-props.js'
+import { useComposerShellWiring, validateComposerTemplate } from './composer-shell-props.js'
 import {
   buildMergedInputHistory,
   conversationDraftScopeKey,
@@ -61,7 +61,6 @@ import {
   focusComposerInput,
   registerComposerInsertTarget,
   resolveStandbyModelDefaultEnv,
-  useComposerController,
   useComposerInputHistory,
   useFocusComposerShortcut,
 } from './conversation-stores.js'
@@ -166,9 +165,7 @@ export const Composer = memo(function Composer({
   useEffect(() => { onEditingEntryIdChange?.(sendState.editingEntryId) }, [sendState.editingEntryId, onEditingEntryIdChange])
   useEffect(() => () => onEditingEntryIdChange?.(null), [onEditingEntryIdChange])
   const draftModel = sendState.modelOverride
-  const command = sendState.text.trim()
-  const isCommand = sendState.editingEntryId === null && command.startsWith('/') &&
-    (command === '/new' || command === '/clear' || parseCompactSlashCommand(command) !== null || matchPluginSlash(command, slashPluginCommands) !== undefined)
+  const isCommand = sendState.editingEntryId === null && resolveComposerCommand(sendState.text.trim(), slashPluginCommands)
   const modelBlockerKey = isCommand ? undefined : modelSendBlockerKey(draftModel, hasQueuedInputs, working, conversation.pendingAskCount > 0)
   const modelSendBlocker = modelBlockerKey === undefined ? undefined : t(modelBlockerKey)
   const nextTurnMode: ModelPickerNextTurnMode = {
@@ -192,33 +189,15 @@ export const Composer = memo(function Composer({
     [sendState.send, sendState.templateSession, t],
   )
 
-  const handleUploadFiles = useCallback((files: File[]) => void sendState.uploadFiles(files), [sendState.uploadFiles])
-  const { handleDropArtifacts, handleDropRejectedArtifact } = useComposerArtifactDrop({
-    targetConversationId: conversation.id,
-    scopeIdentity: conversation.id,
-    onAccept: (att) => sendState.stageAttachment(att),
-  })
-  const submitDraft = useCallback((whenBusy?: WhenBusy) => sendState.send(whenBusy, true), [sendState.send])
-
-  const composer = useComposerController({
-    text: sendState.text,
-    readDraft: sendState.readLiveDraft,
-    attachments: sendState.attachments,
-    sending: sendState.sending,
-    textareaRef,
-    setDraftState: sendState.setDraftState,
-    insertTextState: sendState.insertTextState,
-    submitDraft,
-    submitExplicitText: sendState.sendExplicit,
-  })
+  const { composer } = sendState
   const composerSlotProps = useMemo<ComposerScopeProps & Record<string, unknown>>(() => ({ conversation, composer }), [conversation, composer])
   const slotBase = { ownerPluginId: 'builtin:composer', conversationId: conversation.id, composer }
 
   const wiring = useComposerShellWiring({
     textareaRef,
-    draftText: sendState.text,
-    readLiveDraft: sendState.readLiveDraft,
-    setDraftState: sendState.setDraftState,
+    ...sendState,
+    targetConversationId: conversation.id,
+    acceptArtifact: sendState.stageAttachment,
     ariaLabel: t('conv.composer.inputAria'),
     placeholder: (mobile) => modelSendBlocker !== undefined
       ? t('composer.placeholder.draft')
@@ -230,24 +209,14 @@ export const Composer = memo(function Composer({
     skillScope: conversationScope,
     slashPluginCommands,
     commandRegistry,
-    onRunPluginCommand: sendState.runPluginCommand,
-    onRunPluginCommandDirect: sendState.runPluginCommandDirect,
     resetKey: conversation.id,
-    references: sendState.references,
-    onStageReference: sendState.stageReference,
-    onRemoveReference: sendState.removeReference,
     referencesDisabled: sendState.sending,
-    onFiles: handleUploadFiles,
-    onDropReferences: sendState.stageReferences,
-    onDropArtifacts: handleDropArtifacts,
-    onDropRejectedArtifact: handleDropRejectedArtifact,
+    onFiles: sendState.uploadFiles,
     commandsDisabled: sendState.runningCommand !== null,
     startersDisabled: sendState.sendInFlight,
     renderMenuSlot: (closeMenu) => (
       <PluginSlot {...slotBase} name={COMPOSER_MENU_SLOT} slotProps={{ ...composerSlotProps, onCloseMenu: closeMenu } satisfies ComposerMenuSlotProps & Record<string, unknown>} />
     ),
-    onApplyStarter: sendState.applyStarter,
-    onApplySlashTemplate: sendState.applySlashTemplate,
     onSubmitEnter: (e) => { void sendState.send(working && (e.metaKey || e.ctrlKey) ? 'followUp' : undefined) },
     onExtraKeyDown: (e, completions) => {
       if (e.key === 'Escape' && !completions.slashOpen && !completions.completionOpen && sendState.editingEntryId !== null) {
@@ -282,11 +251,11 @@ export const Composer = memo(function Composer({
     isActive: isComposerInsertVisible,
     apply: (payload) => {
       if (payload.references.length > 0) sendState.stageReferences(payload.references)
-      if (payload.attachments.length > 0) handleDropArtifacts(payload.attachments)
+      if (payload.attachments.length > 0) void wiring.onDropArtifacts(payload.attachments)
       if (payload.insertText) sendState.insertTextState(payload.insertText)
       if (payload.focus) wiring.returnFocusToTextarea()
     },
-  }), [conversation.id, panel, isComposerInsertVisible, sendState.stageReferences, handleDropArtifacts, sendState.insertTextState, wiring.returnFocusToTextarea])
+  }), [conversation.id, panel, isComposerInsertVisible, sendState.stageReferences, wiring.onDropArtifacts, sendState.insertTextState, wiring.returnFocusToTextarea])
 
   useEffect(() => {
     const el = textareaRef.current
@@ -311,20 +280,6 @@ export const Composer = memo(function Composer({
       })),
     [sendState.attachments, imagePreviewUrls, sendState.removeAttachment, openArtifactPreview, conversation.id],
   )
-  const uploadTaskItems = useMemo<ComposerUploadTaskItem[]>(
-    () =>
-      sendState.uploadTasks.map((task) => ({
-        localId: task.key,
-        name: task.name,
-        size: task.size,
-        status: task.status,
-        error: task.error,
-        onRetry: task.status === 'failed' ? () => void sendState.retryUpload(task.key) : undefined,
-        onDismiss: () => sendState.dismissUpload(task.key),
-      })),
-    [sendState.uploadTasks, sendState.retryUpload, sendState.dismissUpload],
-  )
-
   // Read-only environment telemetry: only deviations from the profile/model default, offline nodes and worktree checkouts.
   const envNodeId = conversation.nodeId || 'local'
   const envNodeInfo = useMemo(() => nodes.find((n) => n.id === envNodeId), [nodes, envNodeId])
@@ -384,7 +339,7 @@ export const Composer = memo(function Composer({
       <ComposerInputShell
         {...wiring.shellProps}
         attachments={attachmentItems}
-        uploadTasks={uploadTaskItems}
+        uploads={sendState}
         slots={{
           aboveBox: (
             <>
@@ -466,7 +421,7 @@ export const Composer = memo(function Composer({
                 onSubmit={(ev) => void sendWithTemplateValidation(working && (ev.metaKey || ev.ctrlKey) ? 'followUp' : undefined)}
                 onEditAsText={sendState.exitTemplateToPlainText}
                 onClear={sendState.clearTemplateSession}
-                onPasteFiles={wiring.onPaste}
+                onPasteFiles={wiring.shellProps.files.onPaste}
               />
             ) : undefined,
           modelPicker: <ModelPicker conversation={conversation} isSplit={isSplit} nextTurnMode={nextTurnMode}

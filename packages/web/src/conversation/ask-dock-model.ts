@@ -283,28 +283,21 @@ export function handleEnterAdvance(kb: AskCardKeyboardBridge, e: AskKeyEvent): b
 
 // ── AskCard Hooks ─────────────────────────────────────────────────────────────
 
-export interface AskCardSubmission {
-  submitting: AskSubmitting; submittingRef: React.RefObject<AskSubmitting>
-  submitLocked: boolean; submitLockedRef: React.RefObject<boolean>
-  error: string | null; fieldErrors: Record<string, string>; submitAnswers: (payload: AskAnswers, decision?: string) => Promise<void>; cancel: () => Promise<void>
-}
+export type AskCardSubmission = ReturnType<typeof useAskCardSubmission>
 
 export function useAskCardSubmission({ ask, drafts, formRef, hasNextPendingAsk, onFocusReturn, onSuperseded }: {
   ask: AskSpec; drafts: AskDrafts; formRef: React.RefObject<HTMLFormElement | null>; hasNextPendingAsk: boolean; onFocusReturn?: () => void; onSuperseded?: () => void
-}): AskCardSubmission {
+}) {
   const externalStore = useContext(HelmxExternalStoreContext)
   const paneId = useContext(PaneShortcutContext)
   const draft = drafts.get(ask)
-  const { submitting, locked: submitLocked, error, fieldErrors } = useStore(draft)
-  const submittingRef = useRef(submitting); submittingRef.current = submitting
-  const submitLockedRef = useRef(submitLocked); submitLockedRef.current = submitLocked
+  const state = useStore(draft)
 
   const runRequest = useCallback(async (kind: Exclude<AskSubmitting, null>, req: () => Promise<unknown>): Promise<void> => {
     const current = draft.getState()
     if (!drafts.isCurrent(ask, draft) || current.submitting !== null || (kind === 'answer' && current.locked)) return
     const hadFocus = formRef.current?.contains(document.activeElement) ?? false
     draft.setState({ submitting: kind, error: null, fieldErrors: {} })
-    submittingRef.current = kind
     try {
       await req()
       const scope = externalStore === null ? undefined : focusedPaneShortcutScope(externalStore)
@@ -315,13 +308,11 @@ export function useAskCardSubmission({ ask, drafts, formRef, hasNextPendingAsk, 
       if (conflict && err instanceof ApiClientError && err.code === 'ask_state_conflict' && err.details?.['status'] === 'superseded') onSuperseded?.()
       draft.setState({ locked: conflict || current.locked, error: err instanceof Error ? err.message : String(err), fieldErrors: schemaFormErrorsFrom(err) })
     } finally {
-      submittingRef.current = null
       draft.setState({ submitting: null })
     }
   }, [ask, drafts, draft, externalStore, formRef, hasNextPendingAsk, onFocusReturn, onSuperseded, paneId])
 
   const submitAnswers = useCallback((payload: AskAnswers, decision?: string): Promise<void> => {
-    if (submitLockedRef.current) return Promise.resolve()
     return runRequest(
       'answer',
       () => coreRpc.call('asks.answer', { id: ask.id, answers: payload, ...(decision !== undefined ? { decision } : {}), ...(ask.expectedStateSeq !== undefined ? { expectedStateSeq: ask.expectedStateSeq } : {}) }),
@@ -329,83 +320,70 @@ export function useAskCardSubmission({ ask, drafts, formRef, hasNextPendingAsk, 
   }, [ask.id, ask.expectedStateSeq, runRequest])
 
   const cancel = useCallback((): Promise<void> => runRequest('cancel', () => coreRpc.call('asks.cancel', { id: ask.id })), [ask.id, runRequest])
-  return { submitting, submittingRef, submitLocked, submitLockedRef, error, fieldErrors, submitAnswers, cancel }
+  return { draft, state, submitAnswers, cancel }
 }
 
-export interface AskCardAnswers {
-  answers: AskAnswers; answersRef: React.RefObject<AskAnswers>
-  applyFieldPatch: (fieldIndex: number, patch: AskAnswers, meta?: FieldPatchMeta) => AskAnswers
-  advanceOrSubmitFromStep: (fieldIndex: number, candidateAnswers: AskAnswers) => void
-  submitSingleOption: (fieldIndex: number, fieldName: string, optValue: string) => void
-  enterNextOrSubmit: (fieldIndex: number) => void
-  submitForm: () => Promise<void>
+type AnswerOptions = Pick<AskCardKeyboardBridge, 'ask' | 'isStepper' | 'isSingleConfirm' | 'lastStepIndex' | 'submitAnswers' | 'focusStepPrimaryControl' | 'setActiveStep'> & {
+  draft: ReturnType<AskDrafts['get']>
+  isSingleQuickChoice: boolean
 }
 
-export function useAskCardAnswers({
-  ask, drafts, isStepper, isSingleConfirm, isSingleQuickChoice, lastStepIndex, submittingRef, submitLockedRef, submitAnswers, focusStepPrimaryControl, setActiveStep,
-}: {
-  ask: AskDisplaySpec; drafts: AskDrafts; isStepper: boolean; isSingleConfirm: boolean; isSingleQuickChoice: boolean; lastStepIndex: number
-  submittingRef: React.RefObject<AskSubmitting>; submitLockedRef?: React.RefObject<boolean>
-  submitAnswers: (payload: AskAnswers) => Promise<void>; focusStepPrimaryControl: (stepIndex: number) => boolean
-  setActiveStep: React.Dispatch<React.SetStateAction<number>>
-}): AskCardAnswers {
-  const draft = drafts.get(ask)
-  const answers = useStore(draft, state => state.answers)
-  const answersRef = useRef<AskAnswers>(answers); answersRef.current = answers
-
-  const applyFieldPatch = useCallback((fieldIndex: number, patch: AskAnswers, meta?: FieldPatchMeta): AskAnswers => {
+/** All cards for a request read the same answers and in-flight lock, even before React commits. */
+export function createAnswerActions(options: AnswerOptions) {
+  const { ask, draft, isStepper, isSingleConfirm, isSingleQuickChoice, lastStepIndex, submitAnswers, focusStepPrimaryControl, setActiveStep } = options
+  function applyFieldPatch(fieldIndex: number, patch: AskAnswers, meta?: FieldPatchMeta): AskAnswers {
     const current = draft.getState()
     if (current.submitting !== null) return current.answers
-    const nextAnswers: AskAnswers = { ...current.answers, ...patch }
-    answersRef.current = nextAnswers
-    draft.setState({ answers: nextAnswers })
-    if (isSingleConfirm || (isSingleQuickChoice && meta?.fromPresetClick === true)) {
-      if (submitLockedRef?.current !== true) void submitAnswers(isSingleConfirm ? patch : nextAnswers)
-      return nextAnswers
-    }
+    const answers = { ...current.answers, ...patch }
+    draft.setState({ answers })
+    const preset = meta?.fromPresetClick === true
     const field = ask.fields[fieldIndex]
-    if (isStepper && meta?.fromPresetClick === true && field?.type === 'choice' && !isMultiChoiceField(field)) {
-      const nextIdx = findNextUnansweredStep(ask, nextAnswers, fieldIndex)
-      if (nextIdx !== -1) setActiveStep(nextIdx)
+    if (isSingleConfirm || (isSingleQuickChoice && preset)) {
+      if (!draft.getState().locked) void submitAnswers(isSingleConfirm ? patch : answers)
+    } else if (isStepper && preset && field?.type === 'choice' && !isMultiChoiceField(field)) {
+      const next = findNextUnansweredStep(ask, answers, fieldIndex)
+      if (next !== -1) setActiveStep(next)
     }
-    return nextAnswers
-  }, [ask, draft, isSingleConfirm, isSingleQuickChoice, isStepper, submitAnswers, submitLockedRef, setActiveStep])
-
-  const advanceOrSubmitFromStep = useCallback((fieldIndex: number, candidateAnswers: AskAnswers): void => {
-    if (isSingleConfirm || submittingRef.current !== null) return
-    const missing = missingRequiredFields(ask, candidateAnswers)
-    if (isStepper) {
-      const nextUnanswered = findNextUnansweredStep(ask, candidateAnswers, fieldIndex)
-      if (nextUnanswered !== -1 && fieldIndex < lastStepIndex) { setActiveStep(nextUnanswered); return }
-      if (missing.length === 0) { if (submitLockedRef?.current !== true) void submitAnswers(candidateAnswers); return }
-      if (nextUnanswered !== -1) { setActiveStep(nextUnanswered); return }
-    }
-    if (missing.length === 0) { if (submitLockedRef?.current !== true) void submitAnswers(candidateAnswers); return }
-    const firstMissingIdx = ask.fields.findIndex((f) => f.name === missing[0]?.name)
-    if (firstMissingIdx >= 0) { if (isStepper) setActiveStep(firstMissingIdx); else focusStepPrimaryControl(firstMissingIdx) }
-  }, [ask, focusStepPrimaryControl, isSingleConfirm, isStepper, lastStepIndex, setActiveStep, submitAnswers, submitLockedRef, submittingRef])
-
-  const submitSingleOption = useCallback((fieldIndex: number, fieldName: string, optValue: string): void => {
-    advanceOrSubmitFromStep(fieldIndex, applyFieldPatch(fieldIndex, { [fieldName]: optValue }, { fromPresetClick: false }))
-  }, [advanceOrSubmitFromStep, applyFieldPatch])
-
-  const enterNextOrSubmit = useCallback((fieldIndex: number): void => { advanceOrSubmitFromStep(fieldIndex, answersRef.current) }, [advanceOrSubmitFromStep])
-
-  const submitForm = async (): Promise<void> => {
-    const cur = answersRef.current
-    if (isSingleConfirm || submittingRef.current !== null || submitLockedRef?.current === true || missingRequiredFields(ask, cur).length > 0) return
-    await submitAnswers(cur)
+    return answers
   }
 
-  return { answers, answersRef, applyFieldPatch, advanceOrSubmitFromStep, submitSingleOption, enterNextOrSubmit, submitForm }
+  function advanceOrSubmitFromStep(index: number, answers: AskAnswers) {
+    const { submitting, locked } = draft.getState()
+    if (isSingleConfirm || submitting !== null) return
+    const missing = missingRequiredFields(ask, answers)[0]
+    if (isStepper) {
+      const next = findNextUnansweredStep(ask, answers, index)
+      if (next !== -1 && (index < lastStepIndex || missing)) return setActiveStep(next)
+    }
+    if (!missing) {
+      if (!locked) void submitAnswers(answers)
+      return
+    }
+    const first = ask.fields.findIndex(field => field.name === missing.name)
+    if (first < 0) return
+    if (isStepper) setActiveStep(first)
+    else focusStepPrimaryControl(first)
+  }
+
+  return {
+    applyFieldPatch, advanceOrSubmitFromStep,
+    submitSingleOption(index: number, name: string, value: string) {
+      advanceOrSubmitFromStep(index, applyFieldPatch(index, { [name]: value }))
+    },
+    enterNextOrSubmit(index: number) { advanceOrSubmitFromStep(index, draft.getState().answers) },
+    async submitForm() {
+      const { submitting, locked, answers } = draft.getState()
+      if (!isSingleConfirm && submitting === null && !locked && !missingRequiredFields(ask, answers).length) await submitAnswers(answers)
+    },
+  }
 }
 
 const FOCUSABLE_STEP_CONTROL_SELECTOR =
   '[role="radio"][tabindex="0"], [role="checkbox"][tabindex="0"], [role="radio"], [role="checkbox"], input:not(:disabled), textarea:not(:disabled), .helmx-select-trigger:not(:disabled), [role="combobox"]:not(:disabled):not([aria-disabled="true"]), .ask-dock-confirm-actions button:not(:disabled), button.helmx-model-picker-trigger:not(:disabled), [data-ask-decision]:not(:disabled), .ask-dock-submit-btn:not(:disabled)'
 
-export function useAskCardFocus({ askId, formRef, isPrimaryCard, safeActiveStep, safeActiveStepRef, shortcutPanel, shortcutActive, hostConversationId, autoFocus = true }: {
+export function useAskCardFocus({ askId, formRef, isPrimaryCard, safeActiveStep, shortcutPanel, shortcutActive, hostConversationId, autoFocus = true }: {
   askId: string; formRef: React.RefObject<HTMLFormElement | null>; isPrimaryCard: boolean
-  safeActiveStep: number; safeActiveStepRef: React.RefObject<number>
+  safeActiveStep: number
   shortcutPanel: 'primary' | 'split'; shortcutActive: boolean; hostConversationId: number
   /** false when the card became primary only because the user switched to it: never steal focus from the tab strip. */
   autoFocus?: boolean
@@ -454,9 +432,9 @@ export function useAskCardFocus({ askId, formRef, isPrimaryCard, safeActiveStep,
     }
     prevAutoFocusKeyRef.current = nextKey
     if (autoFocus && isWindowShortcutOwner() && shouldAutoFocusAskDock(document.activeElement, formRef.current)) {
-      focusStepPrimaryControl(safeActiveStepRef.current)
+      focusStepPrimaryControl(safeActiveStep)
     }
-  }, [askId, isPrimaryCard, isWindowShortcutOwner, focusStepPrimaryControl, formRef, safeActiveStepRef, autoFocus])
+  }, [askId, isPrimaryCard, isWindowShortcutOwner, focusStepPrimaryControl, formRef, safeActiveStep, autoFocus])
 
   const prevStepRef = useRef<number | null>(null)
   useEffect(() => {
@@ -474,33 +452,28 @@ export function useAskCardFocus({ askId, formRef, isPrimaryCard, safeActiveStep,
  * Explicit focus hand-off into a card (e.g. the tab strip that held focus was removed).
  * Coarse pointers land on the fold button so no soft keyboard pops up; otherwise the active step's primary control.
  */
-export function useAskCardFocusRequest(request: number, focusStepPrimaryControl: (stepIndex: number) => boolean, safeActiveStepRef: React.RefObject<number>, headerBtnRef: React.RefObject<HTMLButtonElement | null>): void {
+export function useAskCardFocusRequest(request: number, focusStepPrimaryControl: (stepIndex: number) => boolean, safeActiveStep: number, headerBtnRef: React.RefObject<HTMLButtonElement | null>): void {
   const prevRequestRef = useRef(request)
   useEffect(() => {
     if (request === prevRequestRef.current) return
     prevRequestRef.current = request
     const coarse = typeof window !== 'undefined' && typeof window.matchMedia === 'function' && window.matchMedia('(pointer: coarse)').matches
     if (coarse && headerBtnRef.current !== null) { headerBtnRef.current.focus({ preventScroll: true }); return }
-    focusStepPrimaryControl(safeActiveStepRef.current)
-  }, [request, focusStepPrimaryControl, safeActiveStepRef, headerBtnRef])
+    focusStepPrimaryControl(safeActiveStep)
+  }, [request, focusStepPrimaryControl, safeActiveStep, headerBtnRef])
 }
 
-export function useAskCardKeyboard(opts: {
-  ask: AskDisplaySpec; isStepper: boolean; isSingleConfirm: boolean; lastStepIndex: number
-  formRef: React.RefObject<HTMLFormElement | null>; cancelBtnRef: React.RefObject<HTMLButtonElement | null>
-  safeActiveStepRef: React.RefObject<number>; answersRef: React.RefObject<AskAnswers>; submittingRef: React.RefObject<AskSubmitting>
-  isWindowShortcutOwner: () => boolean; focusStepPrimaryControl: (stepIndex: number) => boolean
-  submitAnswers: (payload: AskAnswers) => Promise<void>
-  applyFieldPatch: (fieldIndex: number, patch: AskAnswers, meta?: FieldPatchMeta) => AskAnswers
-  advanceOrSubmitFromStep: (fieldIndex: number, candidateAnswers: AskAnswers) => void
-  setActiveStep: React.Dispatch<React.SetStateAction<number>>
+export function useAskCardKeyboard(opts: AnswerOptions & ReturnType<typeof createAnswerActions> & {
+  formRef: React.RefObject<HTMLFormElement | null>
+  cancelBtnRef: React.RefObject<HTMLButtonElement | null>
+  safeActiveStep: number
+  isWindowShortcutOwner: () => boolean
   /** Folded cards ignore every keyboard path (digits, arrows, Enter and Mod+Enter must not touch or submit the hidden form). */
   disabled?: boolean
 }) {
   const [optionFocusReqs, setOptionFocusReqs] = useState<Record<string, FocusChoiceOptionRequest>>({})
   const [customFocusSignals, setCustomFocusSignals] = useState<Record<string, number>>({})
   const optsRef = useRef(opts); optsRef.current = opts
-  const disabledRef = useRef(opts.disabled === true); disabledRef.current = opts.disabled === true
 
   const requestOptionFocus = useCallback((fieldName: string, index: number): void => {
     setOptionFocusReqs((p) => ({ ...p, [fieldName]: { index, seq: (p[fieldName]?.seq ?? 0) + 1 } }))
@@ -511,20 +484,18 @@ export function useAskCardKeyboard(opts: {
 
   const handleSharedKeyDown = useCallback((e: AskSharedKeyEvent, sourceOrigin: 'form' | 'window'): void => {
     const o = optsRef.current
-    if (disabledRef.current || o.submittingRef.current !== null || e.defaultPrevented || isImeComposing(e)) return
+    const { submitting, answers } = o.draft.getState()
+    if (o.disabled || submitting !== null || e.defaultPrevented || isImeComposing(e)) return
     const formEl = o.formRef.current
     if (formEl === null) return
     const targetEl = e.target instanceof Element ? (e.target as HTMLElement) : null
     if (sourceOrigin === 'window') {
       if (!o.isWindowShortcutOwner() || (targetEl !== null && formEl.contains(targetEl)) || !canWindowAskShortcutHandle(document.activeElement, formEl)) return
     }
-    const curStep = o.safeActiveStepRef.current
+    const curStep = o.safeActiveStep
     const kb: AskCardKeyboardBridge = {
-      ask: o.ask, isStepper: o.isStepper, isSingleConfirm: o.isSingleConfirm, lastStepIndex: o.lastStepIndex,
-      formEl, targetEl, sourceOrigin, curStep, curAnswers: o.answersRef.current,
+      ...o, formEl, targetEl, sourceOrigin, curStep, curAnswers: answers,
       choiceTarget: resolveAskKeyboardChoiceTarget(o.ask, o.isStepper, curStep),
-      cancelBtnRef: o.cancelBtnRef, setActiveStep: o.setActiveStep, focusStepPrimaryControl: o.focusStepPrimaryControl,
-      submitAnswers: o.submitAnswers, applyFieldPatch: o.applyFieldPatch, advanceOrSubmitFromStep: o.advanceOrSubmitFromStep,
       requestOptionFocus, requestCustomFocus,
     }
     if (handleModifierEnter(kb, e)) return

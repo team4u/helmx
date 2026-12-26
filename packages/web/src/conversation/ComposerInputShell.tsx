@@ -6,7 +6,7 @@
  * typing `@` / `/` and the keyboard shortcuts keep working as direct triggers. The template
  * picker shares the `/` menu's template items but never edits the draft before a pick.
  */
-import { useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useContext, useEffect, useId, useMemo, useRef, useState } from 'react'
 import type * as React from 'react'
 import {
   Badge,
@@ -23,18 +23,19 @@ import {
   formatShortcutDisplay,
   resolveLocalizedText,
   useScreenTabHost,
+  useHorizontalOverflow,
   type BadgeTone,
 } from '@helmx/ui'
 import { useWebLocale } from '../i18n/use-web-locale.js'
-import { insertTriggerSymbol, type QualifiedCommand, type SlashMenuItem } from '../lib/commands-model.js'
+import { insertTriggerSymbol, type QualifiedCommand } from '../lib/commands-model.js'
 import { formatBytes } from '../lib/format.js'
 import { isImeComposing } from '../lib/ime.js'
 import { matchesVisiblePaneShortcut, PaneShortcutContext } from '../lib/pane-shortcuts.js'
 import { SPLIT_NARROW_MAX_WIDTH } from '../lib/types.js'
-import { useMaxWidthMediaQuery, useMediaQuery } from '../lib/use-media-query.js'
+import { useIsMobileViewport, useMaxWidthMediaQuery, useMediaQuery } from '../lib/use-media-query.js'
 import { formatModShortcut, type HelmxShortcutDetail } from '../shell/shortcuts-model.js'
-import { detectCompletionToken, type MergedCompletionItem } from './composer-completion-model.js'
-import { isComposerLongDraft, useNarrowComposerContainer } from './composer-model-layout.js'
+import { detectCompletionToken } from './composer-completion-model.js'
+import { isComposerLongDraft, useComposerLayout } from './composer-model-layout.js'
 import { CommandPopover, CompletionPopover, ComposerHistoryPopover, ComposerTemplatePicker, type ComposerHistorySlotProps } from './ComposerPopover.js'
 import {
   focusComposerInput,
@@ -45,7 +46,9 @@ import {
 import { ImageLightboxModal } from './ImageLightboxModal.js'
 import { COMPOSER_SHORTCUTS } from './keybindings-model.js'
 import type { ResolvedPromptTemplate } from './prompt-templates-model.js'
-import type { CompletionSourceSnapshot } from './use-composer-completion.js'
+import type { UseComposerCompletionsResult } from './composer-shell-props.js'
+import type { UseComposerAttachmentsResult } from './use-composer-attachments.js'
+import type { ComposerSendApi } from './composer-send.js'
 import { useComposerViewport } from './use-composer-viewport.js'
 
 export interface ComposerAttachmentItem {
@@ -58,15 +61,6 @@ export interface ComposerAttachmentItem {
   badge?: { label: string; tone?: BadgeTone; className?: string }
   removeDisabled?: boolean
   onRemove: () => void
-}
-export interface ComposerUploadTaskItem {
-  readonly localId: string
-  readonly name: string
-  readonly size: number
-  readonly status: 'uploading' | 'failed'
-  readonly error?: string
-  readonly onRetry?: () => void
-  readonly onDismiss: () => void
 }
 export interface ComposerReferenceItem {
   key: string
@@ -81,28 +75,15 @@ export interface ComposerDraftGroupProps {
   textareaRef: React.RefObject<HTMLTextAreaElement | null>
   ariaLabel: string
   value: string
-  placeholder: string
+  placeholder: string | ((mobile: boolean) => string)
   readOnly?: boolean
   onTextChange: (value: string, caret: number) => void
-  onKeyUp: (e: React.KeyboardEvent<HTMLTextAreaElement>) => void
-  onClick: (e: React.MouseEvent<HTMLTextAreaElement>) => void
   onKeyDown: (e: React.KeyboardEvent<HTMLTextAreaElement>) => void
-  onPaste: (e: React.ClipboardEvent) => void
-}
-export interface ComposerDndGroupProps {
-  dragging: boolean
-  onDragEnter: (e: React.DragEvent) => void
-  onDragOver: (e: React.DragEvent) => void
-  onDragLeave: (e: React.DragEvent) => void
-  onDrop: (e: React.DragEvent) => void
 }
 export interface ComposerPlusMenuGroupProps {
-  fileInputRef: React.RefObject<HTMLInputElement | null>
   uploadButtonLabel: string
   uploadDisabled?: boolean
   disabled?: boolean
-  onOpenFilePicker: () => void
-  onFileInputChange: (e: React.ChangeEvent<HTMLInputElement>) => void
   renderSlot?: (closeMenu: () => void) => React.ReactNode
   commands?: ReadonlyArray<QualifiedCommand>
   commandsDisabled?: boolean
@@ -112,22 +93,6 @@ export interface ComposerPlusMenuGroupProps {
   /** Applies a picked template over the current draft selection; absent hides the entry. */
   onApplyStarter?: (template: ResolvedPromptTemplate) => void
   onManageTemplates?: () => void
-}
-export interface ComposerCompletionGroupProps {
-  slashOpen: boolean
-  popoverQuery: string
-  slashMenuItems: SlashMenuItem[]
-  /** Re-opens the `/` / `@` list on the trigger token already in the draft (used when a `+` entry reuses it). */
-  detectPopover: (value: string, caret: number) => void
-  onPickSlash: (apply: string) => void
-  onCloseSlash: () => void
-  completionOpen: boolean
-  completionTrigger: '@' | '#' | ':'
-  completionSnapshot: CompletionSourceSnapshot
-  onPickCompletion: (entry: MergedCompletionItem) => void
-  onSelectCompletionCategory?: (sourceKey: string, options?: { clearQuery?: boolean }) => void
-  onClearCompletionCategory?: () => void
-  onCloseCompletion: () => void
 }
 export interface ComposerSlotsProps {
   aboveBox?: React.ReactNode
@@ -146,13 +111,13 @@ export interface ComposerShortcutScopeProps {
 }
 export interface ComposerInputShellProps {
   attachments: ReadonlyArray<ComposerAttachmentItem>
-  uploadTasks?: ReadonlyArray<ComposerUploadTaskItem>
+  uploads?: Pick<ComposerSendApi, 'uploadTasks' | 'retryUpload' | 'dismissUpload'>
   references?: ReadonlyArray<ComposerReferenceItem>
   expandable?: boolean
   draft: ComposerDraftGroupProps
-  dnd: ComposerDndGroupProps
+  files: UseComposerAttachmentsResult
   plusMenu: ComposerPlusMenuGroupProps
-  completions: ComposerCompletionGroupProps
+  completions: UseComposerCompletionsResult
   slots: ComposerSlotsProps
   shortcuts?: ComposerShortcutScopeProps
 }
@@ -167,44 +132,19 @@ function ChipRemoveButton({ label, disabled, onClick }: { label: string; disable
 
 function ComposerStatusRow({ children }: { children: React.ReactNode }) {
   const rowRef = useRef<HTMLDivElement | null>(null)
-  const [overflow, setOverflow] = useState({ left: false, right: false })
+  const overflow = useHorizontalOverflow(rowRef)
 
   useEffect(() => {
     const el = rowRef.current
     if (!el) return
-    const sync = (): void => {
-      const left = el.scrollLeft > 2
-      const right = el.scrollLeft + el.clientWidth < el.scrollWidth - 2
-      setOverflow((prev) => (prev.left === left && prev.right === right ? prev : { left, right }))
-    }
-    let rafId: number | null = null
-    const schedule = (): void => {
-      if (typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function') {
-        if (rafId === null) rafId = window.requestAnimationFrame(() => { rafId = null; sync() })
-      } else sync()
-    }
     const onWheel = (e: WheelEvent): void => {
       if (el.scrollWidth <= el.clientWidth + 1 || e.deltaY === 0 || Math.abs(e.deltaX) >= Math.abs(e.deltaY)) return
       const prev = el.scrollLeft
       el.scrollLeft += e.deltaY
       if (el.scrollLeft !== prev) e.preventDefault()
     }
-    sync()
-    el.addEventListener('scroll', sync, { passive: true })
     el.addEventListener('wheel', onWheel, { passive: false })
-    if (typeof window !== 'undefined') window.addEventListener('resize', sync)
-    const ro = typeof ResizeObserver === 'function' ? new ResizeObserver(sync) : null
-    ro?.observe(el)
-    const mo = typeof MutationObserver === 'function' ? new MutationObserver(schedule) : null
-    mo?.observe(el, { childList: true, subtree: true, characterData: true, attributes: false })
-    return () => {
-      el.removeEventListener('scroll', sync)
-      el.removeEventListener('wheel', onWheel)
-      if (typeof window !== 'undefined') window.removeEventListener('resize', sync)
-      ro?.disconnect()
-      mo?.disconnect()
-      if (rafId !== null && typeof window !== 'undefined' && typeof window.cancelAnimationFrame === 'function') window.cancelAnimationFrame(rafId)
-    }
+    return () => el.removeEventListener('wheel', onWheel)
   }, [])
 
   return (
@@ -216,11 +156,11 @@ function ComposerStatusRow({ children }: { children: React.ReactNode }) {
 
 export function ComposerInputShell({
   attachments,
-  uploadTasks,
+  uploads,
   references,
   expandable = true,
   draft,
-  dnd,
+  files,
   plusMenu,
   completions,
   slots,
@@ -235,7 +175,6 @@ export function ComposerInputShell({
   const [historyOpen, setHistoryOpen] = useState(false)
   const [templatePickerOpen, setTemplatePickerOpen] = useState(false)
   const [expanded, setExpanded] = useState(false)
-  const [textareaOverflowing, setTextareaOverflowing] = useState(false)
   const [lightboxAtt, setLightboxAtt] = useState<{ src: string; name: string } | null>(null)
   const slashListboxId = useId()
   const completionListboxId = useId()
@@ -246,41 +185,21 @@ export function ComposerInputShell({
     () => (slots.templateEditor === undefined ? resolvePinnedQuickActions(completions.slashMenuItems, slashPrefs.pinnedIds) : []),
     [completions.slashMenuItems, slashPrefs.pinnedIds, slots.templateEditor],
   )
-  useComposerViewport({ shellRef, composerBoxRef })
+  const mobile = useIsMobileViewport()
   const isMobileShell = useMaxWidthMediaQuery(SPLIT_NARROW_MAX_WIDTH)
   const isCoarseTouch = useMediaQuery('(pointer: coarse)')
+  useComposerViewport(shellRef, composerBoxRef, mobile || isCoarseTouch)
   const hideShortcutHints = isMobileShell || isCoarseTouch
-  const isNarrowContainer = useNarrowComposerContainer(composerBoxRef)
-  const isCompactToolbar = isMobileShell || isNarrowContainer
-
   const canExpand = expandable && slots.templateEditor === undefined
   const isExpanded = canExpand && expanded
+  const { narrow, overflowing } = useComposerLayout(composerBoxRef, draft.textareaRef, draft.value, mobile, canExpand && !isExpanded)
+  const isCompactToolbar = isMobileShell || narrow
   const expandShortcutLabel = formatModShortcut('Shift+E')
   const expandOpenLabel = hideShortcutHints ? t('composer.expand.openLabel') : t('composer.expand.open', { shortcut: expandShortcutLabel })
 
-  // Collapse / width transitions record intermediate textarea boxes, so a single layout-time reading can call an
-  // empty or short draft "long": false wins immediately, true is confirmed on the next frame and on every box change.
-  useLayoutEffect(() => {
-    if (!canExpand || isExpanded) { setTextareaOverflowing(false); return }
-    const el = draft.textareaRef.current
-    if (el === null) { setTextareaOverflowing(false); return }
-    const measure = (): boolean => el.clientHeight > 0 && el.scrollHeight > el.clientHeight + 2
-    const commit = (): void => setTextareaOverflowing(measure())
-    if (!measure()) setTextareaOverflowing(false)
-    const frame = typeof window !== 'undefined' ? window.requestAnimationFrame(commit) : null
-    const ro = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(commit)
-    ro?.observe(el)
-    if (typeof window !== 'undefined') window.addEventListener('resize', commit)
-    return () => {
-      if (frame !== null) window.cancelAnimationFrame(frame)
-      ro?.disconnect()
-      if (typeof window !== 'undefined') window.removeEventListener('resize', commit)
-    }
-  }, [canExpand, draft.textareaRef, draft.value, isCompactToolbar, isExpanded])
-
   // A long draft surfaces the expand button on every screen; short drafts reach it through the `+` menu or Shift+E.
   // An empty draft is never long by overflow — only the length heuristic applies.
-  const isLongDraft = canExpand && (isComposerLongDraft(draft.value) || (draft.value !== '' && textareaOverflowing))
+  const isLongDraft = canExpand && (isComposerLongDraft(draft.value) || (draft.value !== '' && overflowing))
   const showToolbarExpandButton = canExpand && !isExpanded && isLongDraft
   const showMenuExpandItem = canExpand && !isExpanded && !isLongDraft
 
@@ -440,21 +359,21 @@ export function ComposerInputShell({
         <div
           className="composer-box"
           ref={composerBoxRef}
-          data-dragging={dnd.dragging ? 'true' : undefined}
+          data-dragging={files.dragging ? 'true' : undefined}
           data-expanded={isExpanded ? 'true' : undefined}
-          onDragEnter={dnd.onDragEnter}
-          onDragOver={dnd.onDragOver}
-          onDragLeave={dnd.onDragLeave}
-          onDrop={dnd.onDrop}
+          onDragEnter={files.onDragEnter}
+          onDragOver={files.onDragOver}
+          onDragLeave={files.onDragLeave}
+          onDrop={files.onDrop}
         >
-          {dnd.dragging ? (
+          {files.dragging ? (
             <div className="composer-drop-overlay" aria-hidden="true">
               <HelmxIcon name="upload" size={16} />
               <span>{t('composer.dnd.dropHint')}</span>
             </div>
           ) : null}
           {slots.boxBanner}
-          {(references?.length || attachments.length > 0 || uploadTasks?.length) ? (
+          {(references?.length || attachments.length > 0 || uploads?.uploadTasks.length) ? (
             <div className="composer-attachments">
               {references?.map((ref) => {
                 const iconAndLabel = (
@@ -493,18 +412,18 @@ export function ComposerInputShell({
                   <ChipRemoveButton label={t('composer.standby.removeAttachmentTitle', { name: att.name })} disabled={att.removeDisabled} onClick={att.onRemove} />
                 </span>
               ))}
-              {uploadTasks?.map((task) => {
+              {uploads?.uploadTasks.map((task) => {
                 const isFailed = task.status === 'failed'
                 return (
-                  <span key={task.localId} className={`attachment-chip composer-upload-task-chip${isFailed ? ' is-failed' : ' is-uploading'}`} title={task.error ?? task.name}>
+                  <span key={task.key} className={`attachment-chip composer-upload-task-chip${isFailed ? ' is-failed' : ' is-uploading'}`} title={task.error ?? task.name}>
                     <HelmxIcon name={isFailed ? 'alert-circle' : 'loader'} size={11} className={isFailed ? undefined : 'spin'} />
                     <span className="attachment-chip-name">{task.name}</span>
                     <span className="attachment-chip-size mono tabular-nums">{formatBytes(task.size)}</span>
                     <Badge tone={isFailed ? 'err' : 'neutral'}>{t(isFailed ? 'status.failed' : 'composer.attach.uploadingBadge')}</Badge>
-                    {isFailed && task.onRetry !== undefined ? (
-                      <IconButton size="xs" variant="ghost" icon="rotate-ccw" label={t('composer.attach.retryUploadTitle', { name: task.name })} title={t('composer.attach.retryUploadTitle', { name: task.name })} className="composer-upload-retry-btn" onClick={task.onRetry} />
+                    {isFailed ? (
+                      <IconButton size="xs" variant="ghost" icon="rotate-ccw" label={t('composer.attach.retryUploadTitle', { name: task.name })} title={t('composer.attach.retryUploadTitle', { name: task.name })} className="composer-upload-retry-btn" onClick={() => void uploads.retryUpload(task.key)} />
                     ) : null}
-                    <ChipRemoveButton label={t('composer.attach.dismissUploadTitle', { name: task.name })} onClick={task.onDismiss} />
+                    <ChipRemoveButton label={t('composer.attach.dismissUploadTitle', { name: task.name })} onClick={() => uploads.dismissUpload(task.key)} />
                   </span>
                 )
               })}
@@ -541,19 +460,19 @@ export function ComposerInputShell({
                 value={draft.value}
                 rows={isExpanded ? 8 : 1}
                 readOnly={draft.readOnly ?? false}
-                placeholder={draft.placeholder}
+                placeholder={typeof draft.placeholder === 'function' ? draft.placeholder(mobile) : draft.placeholder}
                 onChange={(e) => draft.onTextChange(e.target.value, e.target.selectionStart ?? e.target.value.length)}
-                onKeyUp={draft.onKeyUp}
-                onClick={draft.onClick}
+                onKeyUp={completions.handleTextareaKeyUp}
+                onClick={completions.handleTextareaClick}
                 onKeyDown={handleTextareaKeyDown}
-                onPaste={draft.onPaste}
+                onPaste={files.onPaste}
                 enterKeyHint="send"
                 spellCheck={false}
               />
               {completions.slashOpen ? (
-                <CommandPopover query={completions.popoverQuery} slashItems={completions.slashMenuItems} onPick={completions.onPickSlash} onClose={completions.onCloseSlash} anchorRef={composerBoxRef} inputRef={textareaRef} listboxId={slashListboxId} onActiveOptionIdChange={setActiveSlashOptionId} slashPrefs={slashPrefs} />
+                <CommandPopover query={completions.popoverQuery} slashItems={completions.slashMenuItems} onPick={completions.applySlashPick} onClose={completions.closeSlashPopover} anchorRef={composerBoxRef} inputRef={textareaRef} listboxId={slashListboxId} onActiveOptionIdChange={setActiveSlashOptionId} slashPrefs={slashPrefs} />
               ) : null}
-              <CompletionPopover open={completions.completionOpen} trigger={completions.completionTrigger} snapshot={completions.completionSnapshot} onPick={completions.onPickCompletion} onSelectCategory={completions.onSelectCompletionCategory} onClearCategory={completions.onClearCompletionCategory} onClose={completions.onCloseCompletion} anchorRef={composerBoxRef} inputRef={textareaRef} listboxId={completionListboxId} onActiveOptionIdChange={setActiveCompletionOptionId} />
+              <CompletionPopover open={completions.completionOpen} trigger={completions.completionTrigger} snapshot={completions.completionSnapshot} onPick={completions.applyCompletionPick} onSelectCategory={completions.selectCompletionCategory} onClearCategory={completions.clearCompletionCategory} onClose={completions.closeCompletionPopover} anchorRef={composerBoxRef} inputRef={textareaRef} listboxId={completionListboxId} onActiveOptionIdChange={setActiveCompletionOptionId} />
             </>
           )}
           {slots.history !== undefined ? (
@@ -593,7 +512,7 @@ export function ComposerInputShell({
                     onClick={() => {
                       slashPrefs.recordRecent(item.id)
                       if (item.run !== undefined) item.run()
-                      else if (item.apply !== undefined) completions.onPickSlash(item.apply)
+                      else if (item.apply !== undefined) completions.applySlashPick(item.apply)
                     }}
                   >
                     {item.icon !== undefined ? <HelmxIcon name={item.icon} size={11} /> : null}
@@ -682,7 +601,7 @@ export function ComposerInputShell({
                       <DropdownMenuSeparator />
                     </>
                   ) : null}
-                  <DropdownMenuItem icon="paperclip" disabled={uploadDisabled} onSelect={() => { menuFlagsRef.current.closedByAction = true; plusMenu.onOpenFilePicker() }}>
+                  <DropdownMenuItem icon="paperclip" disabled={uploadDisabled} onSelect={() => { menuFlagsRef.current.closedByAction = true; files.openFilePicker() }}>
                     {plusMenu.uploadButtonLabel}
                   </DropdownMenuItem>
                   {hasToolsSection ? (
@@ -717,7 +636,7 @@ export function ComposerInputShell({
               </DropdownMenuRoot>
               {slots.modelPicker}
               {slots.toolbar}
-              <input ref={plusMenu.fileInputRef} type="file" multiple className="composer-file-input" disabled={uploadDisabled} onChange={plusMenu.onFileInputChange} />
+              <input ref={files.fileInputRef} type="file" multiple className="composer-file-input" disabled={uploadDisabled} onChange={files.onFileInputChange} />
             </div>
             <div className="composer-toolbar-right">
               {showToolbarExpandButton ? (

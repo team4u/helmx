@@ -150,17 +150,11 @@ export function CommandPopover({
   const internalPrefs = useComposerSlashPrefs()
   const prefs = slashPrefs ?? internalPrefs
 
-  const allItems = useMemo<PopoverItem[]>(
-    () =>
-      slashItems !== undefined
-        ? [...slashItems]
-        : [
-            { id: '/new', label: '/new', hint: t('composer.command.newHint'), apply: '/new' },
-            { id: '/clear', label: '/clear', hint: t('conv.context.reset'), apply: '/clear' },
-            { id: '/compact', label: '/compact', hint: t('conv.context.compact'), apply: '/compact' },
-          ],
-    [slashItems, t],
-  )
+  const allItems = useMemo<readonly PopoverItem[]>(() => slashItems ?? [
+    { id: '/new', label: '/new', hint: t('composer.command.newHint'), apply: '/new' },
+    { id: '/clear', label: '/clear', hint: t('conv.context.reset'), apply: '/clear' },
+    { id: '/compact', label: '/compact', hint: t('conv.context.compact'), apply: '/compact' },
+  ], [slashItems, t])
   const partitioned = useMemo(() => partitionSlashMenuItems(allItems, query, prefs), [allItems, query, prefs])
   const items = partitioned.flat
   const visible = useMemo(() => items.slice(0, SLASH_VISIBLE_LIMIT), [items])

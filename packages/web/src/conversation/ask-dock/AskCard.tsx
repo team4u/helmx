@@ -1,5 +1,4 @@
 import { useEffect, useId, useMemo, useRef, useState } from 'react'
-import { useStore } from 'zustand'
 import { isPlainObject, resolveLocalizedText, type AskAnswers, type AskDecision, type AskSpec } from '@helmx/protocol/browser'
 import { Button, Callout, Dialog, DialogTitle, DialogTrigger, Field, HelmxIcon, HelperText, IconButton, MobileSheet, Stack, Textarea } from '@helmx/ui'
 import { SchemaForm, validateAndBuildSchemaFormPayload, type SchemaFormDraftValue } from '@helmx/plugin-client'
@@ -18,7 +17,7 @@ import {
   resolveConfirmStepIndex,
   shouldPromoteFieldLabelToHeader,
   shouldUseQuestionStepper,
-  useAskCardAnswers,
+  createAnswerActions,
   useAskCardFocus,
   useAskCardFocusRequest,
   useAskCardKeyboard,
@@ -73,9 +72,11 @@ function AskCardForm({
   const [sheetOpen, setSheetOpen] = useState(false)
   const displayAsk = useMemo(() => ({ ...ask, fields: layout.kind === 'simple' ? layout.fields : [] }), [ask, layout])
   const drafts = useHelmxExternalStore()!.askDrafts
-  const draftStore = drafts.get(ask)
-  const form = useStore(draftStore, state => state.form)
-  const jsonDraft = useStore(draftStore, state => state.json)
+  const { draft: draftStore, state, cancel, submitAnswers } = useAskCardSubmission({
+    ask, drafts, formRef, hasNextPendingAsk, onFocusReturn,
+    onSuperseded: () => pushNotice({ type: 'notification', level: 'warning', title: t('composer.ask.supersededNotice') }),
+  })
+  const { form, json: jsonDraft, answers, submitting, locked: submitLocked, error, fieldErrors } = state
   const draft = form ?? (layout.kind === 'form' ? layout.initial : undefined)
   const initialJson = useMemo(() => JSON.stringify(ask.initialValues, null, 2), [ask.initialValues])
   const json = jsonDraft ?? initialJson
@@ -100,16 +101,11 @@ function AskCardForm({
 
   const [activeStep, setActiveStep] = useState(0)
   const safeActiveStep = isStepper ? Math.min(activeStep, lastStepIndex) : 0
-  const safeActiveStepRef = useRef(safeActiveStep); safeActiveStepRef.current = safeActiveStep
   const [snapshotOpen, setSnapshotOpen] = useState(false)
 
   // A folded card must never own window-level shortcuts: its fields are hidden and digit/arrow keys would act invisibly.
   const { isWindowShortcutOwner, focusStepPrimaryControl } = useAskCardFocus({
-    askId: ask.id, formRef, isPrimaryCard, safeActiveStep, safeActiveStepRef, shortcutPanel, shortcutActive: shortcutActive && !collapsed, hostConversationId, autoFocus,
-  })
-  const { submitting, submitLocked, submittingRef, submitLockedRef, error, fieldErrors, cancel, submitAnswers } = useAskCardSubmission({
-    ask, drafts, formRef, hasNextPendingAsk, onFocusReturn,
-    onSuperseded: () => pushNotice({ type: 'notification', level: 'warning', title: t('composer.ask.supersededNotice') }),
+    askId: ask.id, formRef, isPrimaryCard, safeActiveStep, shortcutPanel, shortcutActive: shortcutActive && !collapsed, hostConversationId, autoFocus,
   })
   const submitDraft = async (simple: AskAnswers, option = defaultDecision): Promise<void> => {
     if (ask.decisions !== undefined && option === undefined) return
@@ -145,13 +141,14 @@ function AskCardForm({
     }
     await submitAnswers(payload, option?.value)
   }
-  const { answers, answersRef, applyFieldPatch, advanceOrSubmitFromStep, submitSingleOption, enterNextOrSubmit, submitForm } = useAskCardAnswers({
-    ask: displayAsk, drafts, isStepper, isSingleConfirm, isSingleQuickChoice, lastStepIndex, submittingRef, submitLockedRef,
+  const answerOptions = {
+    ask: displayAsk, draft: draftStore, isStepper, isSingleConfirm, isSingleQuickChoice, lastStepIndex,
     submitAnswers: submitDraft, focusStepPrimaryControl, setActiveStep,
-  })
+  }
+  const answerActions = createAnswerActions(answerOptions)
+  const { applyFieldPatch, submitSingleOption, enterNextOrSubmit, submitForm } = answerActions
   const { handleSharedKeyDown, optionFocusReqs, customFocusSignals } = useAskCardKeyboard({
-    ask: displayAsk, isStepper, isSingleConfirm, lastStepIndex, formRef, cancelBtnRef, safeActiveStepRef, answersRef, submittingRef,
-    isWindowShortcutOwner, focusStepPrimaryControl, submitAnswers: submitDraft, applyFieldPatch, advanceOrSubmitFromStep, setActiveStep,
+    ...answerOptions, ...answerActions, formRef, cancelBtnRef, safeActiveStep, isWindowShortcutOwner,
     disabled: collapsed || useSheet || submitting !== null,
   })
   useEffect(() => {
@@ -159,7 +156,7 @@ function AskCardForm({
     const first = displayAsk.fields.findIndex(({ name }) => Object.hasOwn(fieldErrors, name))
     if (first >= 0) setActiveStep(first)
   }, [fieldErrors, displayAsk.fields, isStepper])
-  useAskCardFocusRequest(focusRequest, focusStepPrimaryControl, safeActiveStepRef, collapseBtnRef)
+  useAskCardFocusRequest(focusRequest, focusStepPrimaryControl, safeActiveStep, collapseBtnRef)
 
   const dirtySink = useConversationDirtySink()
   const isDraftDirty = submitting !== null || (layout.kind === 'simple' && !areAskAnswersEqual(answers, ask.initialValues)) ||

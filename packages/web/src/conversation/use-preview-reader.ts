@@ -1,9 +1,9 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { ZoomPanOffset } from '@helmx/ui'
-import { previewKey, type DocumentModal, type PreviewPosition } from '../lib/preview-model.js'
+import { previewKey, type PreviewPosition } from '../lib/preview-model.js'
 import { useHelmxExternalStore, useHelmxSelector } from '../lib/store-context.js'
 import { useStableCallback } from '../lib/use-stable-callback.js'
-import type { PreviewControllerState } from './PreviewShell.js'
+import type { PreviewControllerState } from './preview-blob-hooks.js'
 import type { CodeLineRange } from './syntax-code-model.js'
 
 // Preserve the first visible source block when the move to a narrower pane reflows text.
@@ -22,7 +22,8 @@ function visibleAnchor(body: HTMLElement): PreviewPosition['anchor'] {
   return { selector: `[${attr}="${block.getAttribute(attr)}"]`, offset: block.getBoundingClientRect().top - top }
 }
 
-export function usePreviewReader(doc: DocumentModal, modal: boolean, active: boolean, preview: PreviewControllerState, range?: CodeLineRange, restoreRange?: (range: CodeLineRange | null) => void) {
+export function usePreviewReader(modal: boolean, active: boolean, preview: PreviewControllerState, range?: CodeLineRange, restoreRange?: (range: CodeLineRange | null) => void) {
+  const doc = preview.document
   const store = useHelmxExternalStore()
   const memory = store?.previews
   const key = previewKey(doc)

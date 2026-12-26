@@ -88,7 +88,7 @@ function AssistantTurnContent({
   const copyWithNotice = useMessageCopyNotice()
   const touchedFiles = useMemo(() => extractTurnTouchedFiles(turn, { conversationId: conversation.id, conversationCwd: conversation.cwd, treeWorkspaces }), [turn, conversation.id, conversation.cwd, treeWorkspaces])
 
-  const lastTextSegIndex = useMemo(() => turn.segments.findLastIndex(segment => segment.kind === 'text'), [turn.segments])
+  const lastTextSegment = useMemo(() => turn.segments.findLast(segment => segment.kind === 'text'), [turn.segments])
   const hasPendingAsk = typeof conversation.pendingAskCount === 'number' && Number.isFinite(conversation.pendingAskCount) && conversation.pendingAskCount > 0
   const isCurrentTurn = turn.live || (isTrailingTurn ?? isLatestTurn)
   const isBlocked = isCurrentTurn && (conversation.status === 'blocked' || hasPendingAsk)
@@ -153,7 +153,7 @@ function AssistantTurnContent({
   const liveStatus = isBlocked ? 'awaitingApproval' : turn.live ? 'generating' : undefined
   const hasLiveProgress = liveStatus !== undefined
   const liveGroup = useMemo(() => hasLiveProgress
-    ? processBlocks.findLast((block) => block.kind === 'step-group' && block.segment.active)
+    ? processBlocks.findLast((block) => block.kind === 'step-group' && block.active)
       ?? processBlocks.findLast((block) => block.kind === 'step-group')
     : undefined, [hasLiveProgress, processBlocks])
   const processBodyId = useId()
@@ -168,7 +168,7 @@ function AssistantTurnContent({
   const processOpen = processOverride ?? defaultProcessOpen
   const hasOnlyPluginRows = processBlocks.length > 0 && processBlocks.every((block) => block.kind === 'tool' && toolRowView(block.tool) !== undefined)
   // Keep activity reporters mounted under the same parent when a pending reply moves into the process.
-  const showProcessShell = presentation.hasProcess && (!hasOnlyPluginRows || (backgroundCalls.length > 0 && lastTextSegIndex >= 0))
+  const showProcessShell = presentation.hasProcess && (!hasOnlyPluginRows || (backgroundCalls.length > 0 && lastTextSegment !== undefined))
   // The latest turn keeps its quick actions inline; history folds them into one `...` menu.
   const historyMenuActive = showHoverBar && !isLatestTurn
 
@@ -198,10 +198,10 @@ function AssistantTurnContent({
 
   const renderBlock = (block: TurnRenderBlock): ReactNode => {
     if (block.kind === 'text') {
-      return <MarkdownView key={block.key} text={block.text} conversationId={conversation.id} streaming={turn.live && block.segmentIndex === lastTextSegIndex} interrupted={turn.interrupted === true && block.segmentIndex === lastTextSegIndex} />
+      return <MarkdownView key={block.key} text={block.text} conversationId={conversation.id} streaming={turn.live && block === lastTextSegment} interrupted={turn.interrupted === true && block === lastTextSegment} />
     }
     if (block.kind === 'step-group') {
-      return <StepGroup key={block.key} steps={block.segment.steps} active={block.segment.active === true} conversationId={conversation.id} shortcutToggle={processShortcut} showShortcutHint={isLatestProcessTurn} autoOpen={block === liveGroup} onInspect={onInspectTool} />
+      return <StepGroup key={block.key} steps={block.steps} active={block.active === true} conversationId={conversation.id} shortcutToggle={processShortcut} showShortcutHint={isLatestProcessTurn} autoOpen={block === liveGroup} onInspect={onInspectTool} />
     }
     if (block.kind === 'failure') {
       return <div key={block.key}>{block.key === activeFailure?.key ? activeFailure.notice : <TurnFailureHistoryRow failure={block} />}</div>

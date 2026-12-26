@@ -18,13 +18,7 @@ export function TemplateSlotComposer(props: TemplateSlotComposerProps): React.JS
   const { locale, t } = useWebLocale()
   const pickerAdapter = useModelPickerControlAdapter()
   const copy = useMemo<TemplateSlotComposerCopyOverride>(() => ({
-    regionAria: t('composer.template.regionAria'),
-    badge: t('composer.template.badge'),
-    editAsText: t('composer.template.editAsText'),
     editAsTextTitle: t('composer.template.editAsTextTitle'),
-    clear: t('composer.template.clear'),
-    optionalTag: t('composer.template.optionalTag'),
-    requiredMissing: t('composer.template.requiredMissing', { name: '{name}' }),
     schemaField: { modelPicker: pickerAdapter.copy },
   }), [t, pickerAdapter.copy])
   return <SharedTemplateSlotComposer {...props} locale={locale} copy={copy} onNotice={pickerAdapter.onNotice} />

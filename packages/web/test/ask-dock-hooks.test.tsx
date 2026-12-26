@@ -1,15 +1,16 @@
 /**
- * AskCard 自定义 hook 装配测试（useAskCardAnswers + useAskCardSubmission）。
+ * AskCard 自定义 hook 装配测试（createAnswerActions + useAskCardSubmission）。
  */
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
 import { afterEach, describe, test } from 'vitest'
 import * as React from 'react'
 import { act } from 'react'
+import { useStore } from 'zustand'
 import type { AskAnswers, AskSpec } from '@helmx/protocol'
 import { AskDrafts } from '../src/conversation/ask-dock/ask-drafts.js'
 import type { AskDisplaySpec, AskDisplayField } from '../src/conversation/ask-dock/schema-model.js'
-import { useAskCardAnswers, useAskCardSubmission, type AskCardAnswers, type AskCardSubmission, type AskSubmitting } from '../src/conversation/ask-dock-model.js'
+import { createAnswerActions, useAskCardSubmission, type AskCardSubmission, type AskSubmitting } from '../src/conversation/ask-dock-model.js'
 import { ensureHappyDom, flushMacrotask, mountDomRoot, resetHappyDom, type MountedDomRoot } from './helpers/dom-harness.js'
 import { jsonOk, stubFetch } from './helpers/fetch-stub.js'
 import { deferred, makeAsk } from './helpers/fixtures.js'
@@ -49,19 +50,19 @@ const askOf = (id: string, fields: AskDisplayField[], expectedStateSeq?: number)
   ({ ...makeAsk({ id, title: id, kind: 'question', createdAt: 0, expectedStateSeq }), fields })
 
 async function mountAnswers(opts: { ask: AskDisplaySpec; isStepper?: boolean; isSingleConfirm?: boolean; isSingleQuickChoice?: boolean; submitting?: AskSubmitting }) {
-  const drafts = new AskDrafts()
-  const probe = { api: undefined as unknown as AskCardAnswers & { activeStep: number }, submits: [] as AskAnswers[], focusedSteps: [] as number[] }
+  const draft = new AskDrafts().get(opts.ask)
+  draft.setState({ submitting: opts.submitting ?? null })
+  const probe = { draft, api: undefined as unknown as ReturnType<typeof createAnswerActions> & { answers: AskAnswers; activeStep: number }, submits: [] as AskAnswers[], focusedSteps: [] as number[] }
   function Harness(): null {
     const [activeStep, setActiveStep] = React.useState(0)
-    const submittingRef = React.useRef<AskSubmitting>(opts.submitting ?? null)
-    submittingRef.current = opts.submitting ?? null
-    const api = useAskCardAnswers({
-      drafts, ask: opts.ask, isStepper: opts.isStepper ?? false, isSingleConfirm: opts.isSingleConfirm ?? false,
+    const answers = useStore(draft, state => state.answers)
+    const api = createAnswerActions({
+      draft, ask: opts.ask, isStepper: opts.isStepper ?? false, isSingleConfirm: opts.isSingleConfirm ?? false,
       isSingleQuickChoice: opts.isSingleQuickChoice ?? false, lastStepIndex: Math.max(0, opts.ask.fields.length - 1),
-      submittingRef, submitAnswers: async (p) => { probe.submits.push(p) },
+      submitAnswers: async (p) => { probe.submits.push(p) },
       focusStepPrimaryControl: (i) => { probe.focusedSteps.push(i); return true }, setActiveStep,
     })
-    probe.api = { ...api, activeStep }
+    probe.api = { ...api, activeStep, answers }
     return null
   }
   await mount(e(Harness))
@@ -85,13 +86,13 @@ async function mountSubmission(opts: { hasNextPendingAsk?: boolean; ask?: AskSpe
   return probe
 }
 
-describe('useAskCardAnswers', () => {
-  test('applyFieldPatch defaults & sync ref, stepper preset advance, and advanceOrSubmitFromStep', async () => {
+describe('createAnswerActions', () => {
+  test('applyFieldPatch defaults & synchronous store, stepper preset advance, and advanceOrSubmitFromStep', async () => {
     const p1 = await mountAnswers({ ask: { ...askOf('ask-1', [textField('q'), choiceField('m', { multiple: true })]), initialValues: { q: 'prefilled', m: ['m-b'] } } })
     assert.deepEqual(p1.api.answers, { q: 'prefilled', m: ['m-b'] })
     let ret: AskAnswers = {}
     act(() => { ret = p1.api.applyFieldPatch(0, { q: 'typed' }) })
-    assert.deepEqual([ret, p1.api.answersRef.current, p1.api.answers, p1.submits], [{ q: 'typed', m: ['m-b'] }, { q: 'typed', m: ['m-b'] }, { q: 'typed', m: ['m-b'] }, []])
+    assert.deepEqual([ret, p1.draft.getState().answers, p1.api.answers, p1.submits], [{ q: 'typed', m: ['m-b'] }, { q: 'typed', m: ['m-b'] }, { q: 'typed', m: ['m-b'] }, []])
 
     const p2 = await mountAnswers({ ask: askOf('ask-2', [choiceField('q'), textField('r')]), isStepper: true })
     act(() => p2.api.applyFieldPatch(0, { q: 'q-a' }))
@@ -102,15 +103,15 @@ describe('useAskCardAnswers', () => {
     assert.equal(p2.api.activeStep, 1)
 
     const p3 = await mountAnswers({ ask: askOf('ask-3', [choiceField('q'), textField('r')]), isStepper: true })
-    act(() => { p3.api.applyFieldPatch(0, { q: 'q-a' }); p3.api.advanceOrSubmitFromStep(0, p3.api.answersRef.current) })
+    act(() => { p3.api.applyFieldPatch(0, { q: 'q-a' }); p3.api.advanceOrSubmitFromStep(0, p3.draft.getState().answers) })
     assert.deepEqual([p3.api.activeStep, p3.submits], [1, []])
-    act(() => { p3.api.applyFieldPatch(1, { r: 'x' }); p3.api.advanceOrSubmitFromStep(1, p3.api.answersRef.current) })
+    act(() => { p3.api.applyFieldPatch(1, { r: 'x' }); p3.api.advanceOrSubmitFromStep(1, p3.draft.getState().answers) })
     assert.deepEqual(p3.submits, [{ q: 'q-a', r: 'x' }])
   })
 
   test('non-stepper focus, submitSingleOption, single-confirm/quick-choice, and submitForm guards', async () => {
     const p4 = await mountAnswers({ ask: askOf('ask-4', [textField('t1'), textField('t2')]) })
-    act(() => { p4.api.applyFieldPatch(0, { t1: 'x' }); p4.api.advanceOrSubmitFromStep(0, p4.api.answersRef.current) })
+    act(() => { p4.api.applyFieldPatch(0, { t1: 'x' }); p4.api.advanceOrSubmitFromStep(0, p4.draft.getState().answers) })
     assert.deepEqual([p4.focusedSteps, p4.submits], [[1], []])
     act(() => { p4.api.applyFieldPatch(1, { t2: 'y' }); p4.api.enterNextOrSubmit(1) })
     assert.deepEqual(p4.submits, [{ t1: 'x', t2: 'y' }])
@@ -153,17 +154,17 @@ describe('useAskCardSubmission', () => {
     let pending!: Promise<void>
     act(() => { pending = p1.api.submitAnswers({ t: 'x' }) })
     assert.deepEqual(posts, [{ url: '/api/asks/ask-1/answer', body: { answers: { t: 'x' }, expectedStateSeq: 7 } }])
-    assert.equal(p1.api.submittingRef.current, 'answer')
+    assert.equal(p1.api.draft.getState().submitting, 'answer')
     await flushMacrotask(0)
-    assert.deepEqual([p1.api.submitting, p1.focusReturns], ['answer', []])
+    assert.deepEqual([p1.api.state.submitting, p1.focusReturns], ['answer', []])
     await act(async () => { gate.resolve(jsonOk({ ok: true })); await pending })
-    assert.deepEqual([p1.api.submitting, p1.api.submittingRef.current, p1.api.error, p1.focusReturns], [null, null, null, [1]])
+    assert.deepEqual([p1.api.state.submitting, p1.api.draft.getState().submitting, p1.api.state.error, p1.focusReturns], [null, null, null, [1]])
 
     installFetch(() => Promise.resolve(jsonOk({ error: { code: 'internal_error', message: 'temporary outage' } }, 500)))
     const p2 = await mountSubmission()
     p2.formRef.current?.focus()
     await act(async () => p2.api.submitAnswers({ t: 'x' }))
-    assert.deepEqual([p2.api.error, p2.api.submitting, p2.api.submitLocked, p2.focusReturns], ['temporary outage', null, false, []])
+    assert.deepEqual([p2.api.state.error, p2.api.state.submitting, p2.api.state.locked, p2.focusReturns], ['temporary outage', null, false, []])
     await act(async () => p2.api.submitAnswers({ t: 'x' }))
     assert.equal(posts.length, 2)
   })
@@ -172,24 +173,24 @@ describe('useAskCardSubmission', () => {
     installFetch(() => Promise.resolve(jsonOk({ error: { code: 'ask_state_conflict', message: 'state moved on' } }, 409)))
     let p = await mountSubmission({ ask: askOf('ask-lock', [textField('t')], 7) })
     await act(async () => p.api.submitAnswers({ t: 'x' }))
-    assert.deepEqual([p.api.error, p.api.submitLocked, posts.length], ['state moved on', true, 1])
+    assert.deepEqual([p.api.state.error, p.api.state.locked, posts.length], ['state moved on', true, 1])
     await act(async () => p.api.submitAnswers({ t: 'x' }))
     assert.equal(posts.length, 1)
 
     installFetch(() => Promise.resolve(jsonOk({ error: { code: 'ask_already_settled', message: 'already settled' } }, 409)))
     p = await mountSubmission({ ask: askOf('ask-lock', [textField('t')], 8) })
-    assert.equal(p.api.submitLocked, false)
+    assert.equal(p.api.state.locked, false)
     await act(async () => p.api.submitAnswers({ t: 'y' }))
-    assert.deepEqual([p.api.submitLocked, posts.length], [true, 1])
+    assert.deepEqual([p.api.state.locked, posts.length], [true, 1])
 
     // Cancel clears error, tracks in-flight kind, and returns focus
     installFetch()
     let cancelP!: Promise<void>
     act(() => { cancelP = p.api.cancel() })
-    assert.deepEqual([p.api.submittingRef.current, p.api.error], ['cancel', null])
+    assert.deepEqual([p.api.draft.getState().submitting, p.api.state.error], ['cancel', null])
     await act(async () => cancelP)
     assert.deepEqual(posts, [{ url: '/api/asks/ask-lock/cancel', body: {} }])
-    assert.deepEqual([p.api.submitting, p.focusReturns], [null, [1]])
+    assert.deepEqual([p.api.state.submitting, p.focusReturns], [null, [1]])
 
     // Focus-return guards
     const stacked = await mountSubmission({ hasNextPendingAsk: true })

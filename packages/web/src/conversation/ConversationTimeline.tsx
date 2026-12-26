@@ -68,11 +68,6 @@ export interface ConversationTimelineProps {
   onForkContextCollapsedChange?: (collapsed: boolean) => void
 }
 
-const findLastKey = (items: ReadonlyArray<TimelineItem>, pred: (i: TimelineItem) => boolean): string | undefined => {
-  for (let i = items.length - 1; i >= 0; i--) if (pred(items[i]!)) return items[i]!.key
-  return undefined
-}
-
 export function ConversationTimeline({
   conversation,
   detailEntries,
@@ -129,23 +124,23 @@ export function ConversationTimeline({
   const isForkFolded = canCollapseFork && effectiveForkCollapsed
   const visibleItems = isForkFolded ? forkPartition.branchItems : items
 
-  const hasLiveTurn = items.some((i) => i.kind === 'assistant' && i.live)
-  const [toolCallsStore] = useState(() => createTimelineToolCallsStore(collectToolCallsByName(items)))
-  useIsomorphicLayoutEffect(() => { toolCallsStore.update(collectToolCallsByName(items)) }, [toolCallsStore, items])
+  const toolCalls = useMemo(() => collectToolCallsByName(items), [items])
+  const [toolCallsStore] = useState(() => createTimelineToolCallsStore(toolCalls))
+  useIsomorphicLayoutEffect(() => { toolCallsStore.update(toolCalls) }, [toolCallsStore, toolCalls])
 
   const displayModel = useModelDisplay()
   const modelBoundaries = useMemo(() => buildAssistantModelBoundaries(items, displayModel), [items, displayModel])
   const modelTagTurnKeys = useMemo(() => selectModelTagTurnKeys(items), [items])
   // Without the live end no rendered turn is the latest one, so latest-turn affordances (regenerate, retry) stay off.
-  const lastAssistantKey = useMemo(() => (tailTrimmed ? undefined : findLastKey(items, (i) => i.kind === 'assistant')), [items, tailTrimmed])
-  const lastHumanKey = useMemo(() => findLastKey(items, (i) => i.kind === 'human' && i.origin === 'human'), [items])
-  const trailingAssistantKey = useMemo(() => {
-    if (tailTrimmed) return undefined
-    for (let i = items.length - 1; i >= 0; i--) {
-      if (isQueuedTimelineItem(items[i]!)) continue
-      return items[i]!.kind === 'assistant' ? items[i]!.key : undefined
+  const { hasLiveTurn, queuedCount, lastAssistantKey, lastHumanKey, trailingAssistantKey } = useMemo(() => {
+    const tail = items.findLast(item => !isQueuedTimelineItem(item))
+    return {
+      hasLiveTurn: items.some(item => item.kind === 'assistant' && item.live),
+      queuedCount: items.reduce((count, item) => isQueuedTimelineItem(item) ? count + 1 : count, 0),
+      lastAssistantKey: tailTrimmed ? undefined : items.findLast(item => item.kind === 'assistant')?.key,
+      lastHumanKey: items.findLast(item => item.kind === 'human' && item.origin === 'human')?.key,
+      trailingAssistantKey: !tailTrimmed && tail?.kind === 'assistant' ? tail.key : undefined,
     }
-    return undefined
   }, [items, tailTrimmed])
   const latestProcessTurnKey = useMemo(() => findLatestProcessTurnKey(visibleItems), [visibleItems])
   latestProcessTurnKeyRef.current = latestProcessTurnKey
@@ -286,7 +281,6 @@ export function ConversationTimeline({
   const showEmptyState = !loading && !sendingPending && !isWorking && items.length === 0
   const visibleStarters = useMemo(() => selectEmptyPinnedStarters(starters), [starters])
   const startersVisible = visibleStarters.length > 0 && onRequestStarter !== undefined && showEmptyState && conversationDetail?.nextCursor === undefined && conversation.status !== 'blocked' && (live?.queuedInputs?.length ?? 0) === 0
-  const queuedCount = items.reduce((acc, i) => (isQueuedTimelineItem(i) ? acc + 1 : acc), 0)
   const showQueuedIdleNotice = !isWorking && conversation.status !== 'blocked' && conversation.status !== 'error' && !isCompacting && !sendingPending && queuedCount > 0
 
   const showActiveError = conversation.status === 'error' && !tailTrimmed

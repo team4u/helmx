@@ -342,8 +342,12 @@ describe('PreviewSurfaces & PreviewShell contracts', () => {
             await waitForCondition(() => host.textContent?.includes('L1-3') === true)
 
             const range = document.createRange(); range.selectNodeContents(host.querySelector<HTMLElement>('[data-line="2"]')!)
-            const sel = document.getSelection()!; sel.removeAllRanges(); sel.addRange(range)
-            await act(async () => { document.dispatchEvent(new Event('selectionchange')) })
+            await act(async () => {
+              const sel = document.getSelection()!
+              sel.removeAllRanges()
+              sel.addRange(range)
+              document.dispatchEvent(new Event('selectionchange'))
+            })
             await waitForCondition(() => host.querySelector('[data-helmx-selection-bar="true"]') !== null)
             await actClick(host.querySelector<HTMLButtonElement>('[data-helmx-selection-bar="true"] button')!)
             assert.deepEqual([delivered.length, delivered[0]!.references[0]?.provider, delivered[0]!.references[0]?.id, closes], [1, 'core:workspace', 'src/demo.ts#L2', 1])

@@ -190,24 +190,19 @@ export function useTimelineItems({ conversationId, detailEntries, summary, detai
   staged?: boolean
 }): ReadonlyArray<TimelineItem> {
   const { timelineRenderers, toolViews } = useGroupedUi()
-  const { settled: settledExternalTraces, live: liveExternalTrace } = useExternalTurnTraces({
+  const externalTraces = useExternalTurnTraces({
     conversationId, detailEntries,
     modelRefs: [summary?.model, summary?.effectiveModelRef, summary?.modelOverride, detail?.model, detail?.effectiveModelRef, detail?.modelOverride],
     liveActive: working || live !== undefined || staged,
     liveTaskId: live?.generation?.taskId,
   })
+  const { settled, live: externalLive } = externalTraces
   const settledPrefix = useMemo(() => buildSettledTimelinePrefix(detailEntries, {
-    timelineRenderers, toolViews,
-    ...(settledExternalTraces !== undefined ? { externalTraces: { settled: settledExternalTraces } } : {}),
-  }), [detailEntries, timelineRenderers, toolViews, settledExternalTraces])
-
+    timelineRenderers, toolViews, externalTraces: { settled },
+  }), [detailEntries, timelineRenderers, toolViews, settled])
   const timelineTail = useMemo(() => buildLiveTimelineTail(settledPrefix, {
-    ...(live !== undefined ? { live } : {}), working, compacting,
-    timelineRenderers, toolViews,
-    ...(settledExternalTraces !== undefined || liveExternalTrace !== null
-      ? { externalTraces: { ...(settledExternalTraces !== undefined ? { settled: settledExternalTraces } : {}), ...(liveExternalTrace !== null ? { live: liveExternalTrace } : {}) } }
-      : {}),
-  }), [settledPrefix, live, working, compacting, timelineRenderers, toolViews, settledExternalTraces, liveExternalTrace])
+    live, working, compacting, timelineRenderers, toolViews, externalTraces: { settled, live: externalLive },
+  }), [settledPrefix, live, working, compacting, timelineRenderers, toolViews, settled, externalLive])
 
   return useMemo(() => mergeTimelinePrefixAndTail(settledPrefix, timelineTail), [settledPrefix, timelineTail])
 }

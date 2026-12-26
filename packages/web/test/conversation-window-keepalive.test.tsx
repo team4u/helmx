@@ -87,12 +87,6 @@ function Harness({ limit, rightStageShell, rightLimit }: { limit?: number; right
   )
 }
 
-async function waitForVisiblePaneEditors() {
-  for (const pane of document.querySelectorAll<HTMLElement>('.helmx-pane')) {
-    if (pane.style.display !== 'none' && pane.querySelector('.composer-editor-host') !== null) await waitForComposerEditor(pane)
-  }
-}
-
 async function mountTree(hash: string, tree: React.ReactElement) {
   mounted?.unmount()
   document.body.innerHTML = ''
@@ -100,7 +94,6 @@ async function mountTree(hash: string, tree: React.ReactElement) {
   installFetch()
   mounted = await mountDomRoot(tree)
   await flushMicrotasks()
-  if (mounted.host.querySelector('.composer-editor-host') !== null) await waitForVisiblePaneEditors()
 }
 
 const mount = (hash: string, opts: { strictMode?: boolean; limit?: number; rightStageShell?: boolean; rightLimit?: number } = {}) => {
@@ -122,13 +115,10 @@ const windowCount = () => Number(stageEl().getAttribute('data-conversation-windo
 async function openConv(conversationId: number) {
   await act(async () => navigateTo!({ kind: 'conversation', conversationId }))
   await flushMicrotasks()
-  const p = findPane(conversationId)
-  if (p?.querySelector('.composer-editor-host')) await waitForComposerEditor(p)
 }
 async function navHash(hash: string) {
   await actHashChange(hash)
   await flushMicrotasks()
-  if (mounted) await waitForVisiblePaneEditors()
 }
 const eventFrame = (seq: number, event: unknown) => new TextEncoder().encode(`event: message\ndata: ${JSON.stringify({ seq, event })}\n\n`)
 const pushEvent = async (seq: number, event: unknown) => { await act(async () => sendEvent!(eventFrame(seq, event))); await flushMicrotasks() }
@@ -153,7 +143,7 @@ describe('conversation-window-keepalive', () => {
     assert.deepEqual(touchConversationWindows(w, 4, 2, new Set([1, 3])).map((x) => x.conversationId), [3, 4])
 
     await mount('#/c/1')
-    const paneA = findPane(1)!, scA = paneScroller(paneA), edHostA = paneA.querySelector('.composer-editor-host')
+    const paneA = findPane(1)!, scA = paneScroller(paneA), editorA = paneTextarea(paneA)
     setScrollAt(scA, 300)
     await act(async () => setComposerText(paneTextarea(paneA), 'keep-alive draft'))
     assert.ok(scA.scrollTop === 300 && readComposerText(paneTextarea(paneA)) === 'keep-alive draft' && getComposerDirtySummary().anyDirty)
@@ -163,7 +153,7 @@ describe('conversation-window-keepalive', () => {
     assert.ok(paneA.style.display === 'none' && windowCount() === 2 && findPane(2)!.style.display !== 'none' && getComposerDirtySummary().anyDirty)
     scA.scrollTop = 0
     await openConv(1)
-    assert.ok(findPane(1) === paneA && paneScroller(paneA) === scA && scA.scrollTop === 300 && paneA.querySelector('.composer-editor-host') === edHostA)
+    assert.ok(findPane(1) === paneA && paneScroller(paneA) === scA && scA.scrollTop === 300 && paneTextarea(paneA) === editorA)
     assert.ok(readComposerText(paneTextarea(paneA)) === 'keep-alive draft' && detailFetchLog.filter((id) => id === 1).length > before)
 
     await act(async () => navigateTo!({ kind: 'plugins' })); await flushMicrotasks()
@@ -285,7 +275,6 @@ describe('conversation-window-keepalive', () => {
       if (kind === '附件') openConversationLink(store, 2, 42)
       else createPluginClientHostPort(store).openTarget('conversation:2?entry=42', { split: true })
     })
-    await waitForVisiblePaneEditors()
     assert.equal(findPanes(2).length, 1)
     assert.deepEqual(store.getPrimaryTarget(), { kind: 'conversation', conversationId: 3 })
     assert.deepEqual(store.getLocationState().rightFrame, { kind: 'conversation', conversationId: 2, entryId: 42 })
@@ -374,7 +363,7 @@ describe('conversation-window-keepalive', () => {
     await act(async () => { storeRef!.actions.openTarget({ kind: 'conversation', conversationId: 3 }, { tabMode: 'pinned' }); storeRef!.actions.openRightWorkbench({ tab: 'artifacts' }) })
     await flushMicrotasks(); assert.ok(wp.isConnected)
 
-    wSc.scrollTop = 0; await act(async () => storeRef!.actions.activateWorkspaceTab('c/1')); await flushMicrotasks(); await waitForVisiblePaneEditors()
+    wSc.scrollTop = 0; await act(async () => storeRef!.actions.activateWorkspaceTab('c/1')); await flushMicrotasks()
     assert.ok(findRightWorker() === wp && wSc.scrollTop === 260 && readComposerText(paneTextarea(wp)) === 'worker steer draft' && wp.textContent?.includes('spike step done'))
 
     await act(async () => storeRef!.actions.activateWorkspaceTab('c/2')); await flushMicrotasks()
