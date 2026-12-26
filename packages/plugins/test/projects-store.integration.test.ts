@@ -631,3 +631,31 @@ test('目标项目未设置默认角色和工作区时使用顶层会话默认�
   await conversations.waitForIdle(target.id)
   assert.equal(conversations.getConversation(target.id).completionSeq, 2)
 })
+
+test('人工委托仍以 agent 投递，停用时删除目标并换主后重启不能重派', async t => {
+  const dataDir = useTempDir(t, 'helmx-retired-dispatch-')
+  const boot = () => openMinimalRuntime([createProjectsPlugin(), createCollaborationPlugin()], { t, dataDir })
+  const first = await boot()
+  const { plugins, conversations } = first.kernel
+  const { id: projectId } = await plugins.invokeAction(pluginId, 'create', { name: 'Review' }) as Project
+  const source = await conversations.createConversation({})
+  const target = await conversations.createConversation({})
+  const next = await conversations.createConversation({})
+  for (const conversationId of [target.id, next.id]) await plugins.invokeAction(pluginId, 'attach', { projectId, conversationId })
+  await plugins.invokeAction(pluginId, 'set_main', { projectId, conversationId: target.id })
+  const input = { text: 'Review', sourceConversationId: source.id, targetScope: { pluginId, id: projectId }, requestId: 'review' }
+  const caller = { surface: 'http', authKind: 'user' } as const
+  first.faux.setResponses([fauxAssistantMessage('Received')])
+  await plugins.invokeAction(collaboration, 'dispatch', input, {}, caller)
+  await conversations.waitForIdle(target.id)
+  const entry = (await conversations.getConversationDetail(target.id)).entries.find(e => e.kind === 'helmx.input')
+  assert.equal((entry?.data as { origin: string }).origin, 'agent')
+  await plugins.disable(collaboration)
+  await conversations.deleteConversation(target.id)
+  await plugins.invokeAction(pluginId, 'set_main', { projectId, conversationId: next.id })
+  await plugins.enable(collaboration)
+  await first.close()
+  const { kernel } = await boot()
+  await assertRejectsCode(() => kernel.plugins.invokeAction(collaboration, 'dispatch', input, {}, caller), 'dispatch_closed', 409)
+  assert.equal(kernel.conversations.getConversation(next.id).lastEntryId, next.lastEntryId)
+})

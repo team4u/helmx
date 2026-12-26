@@ -11,7 +11,7 @@ import { compactOneLine } from '../search-utils.js'
 import { asDeletedConversationId, getConversationOrUndefined, reportPluginError } from '../shared-helpers.js'
 import { COLLABORATION_SCOPE_CAPABILITY_ID, hiddenMembership, matchesSourceScope, sameScope, scopeProvider, type ConversationReport, type Coordination, type FollowUps, type ScopeProvider } from './contracts.js'
 import { assertExistingTargetInput, dispatchMeta, dispatchRoute, registerDispatchActions, reportMeta, type DispatchInput, type ReportInput } from './dispatch-actions.js'
-import { active, latestReport, unfinished, type createLedger, identity, keyOf, reportHistory, reportView, status, submissionKey, type Dispatch, type Draft, type Report } from './dispatch-ledger.js'
+import { active, latestReport, unfinished, type createLedger, identity, keyOf, parentLink, reportHistory, reportView, status, submissionKey, type Dispatch, type Draft, type Report } from './dispatch-ledger.js'
 import { assertActive, assertAvailable, assertCanDispatch, assertFreshPeer, assertOnline, isolatePeer, projectDefaults, resolvePeer, scopeChanged, selectTarget } from './dispatch-target.js'
 import { CONVERSATION_ACTIVITY_CAPABILITY_ID, type ConversationActivityCapability } from '../contracts.js'
 import { registerWorkActions, provenance, workReferences } from './work-actions.js'
@@ -50,15 +50,15 @@ export function registerCoordination(ctx: HelmxPluginContext, followUps: FollowU
     const { pluginId, id } = task.scope
     const owner = scopeProvider(ctx, pluginId)?.impl
     // An unavailable owner pauses delivery. Only its active directory can prove a move.
-    if (!owner) return {}
+    if (!owner) return { unavailable: true }
     const group = owner.get(id)
     const moved = (cid: number) => exists(cid) && owner.resolve(cid)?.id !== id
     if (!group || moved(task.targetConversationId) || (task.route === 'source' && moved(task.sourceConversationId))) return { moved: true }
     return { owner, group }
   }
   function recipient(task: Dispatch) {
-    const { owner, group } = placement(task)
-    if (task.scope && !owner || !allowed(task)) return
+    const { owner, group, moved, unavailable } = placement(task)
+    if (moved || unavailable) return
     if (task.takeover) return task.takeover
     if (task.route === 'source') return task.sourceConversationId
     const main = group?.mainConversationId
@@ -67,7 +67,7 @@ export function registerCoordination(ctx: HelmxPluginContext, followUps: FollowU
 
   function allowed(task: Dispatch) {
     const p = placement(task)
-    return !p.moved && !p.unavailable && (!task.scope || !!p.owner)
+    return !p.moved && !p.unavailable
   }
   // Keep a single ledger writer even when the scope owner is disabled or reloaded.
   const writes = createScopeWriter('dispatch_write_reentrant', 'Cannot change dispatches from a hook invoked by their own write')
@@ -92,7 +92,17 @@ export function registerCoordination(ctx: HelmxPluginContext, followUps: FollowU
     owner: recipient, allowed, changed, approval: id => effects.approval(id), uncertain: id => effects.uncertain(id), blocked: t => visibleStatus(t) === 'blocked',
   })
   const effects = registerWorkEffects(ctx,{
-    check(id,revision,actor) { index.check(index.resolve(id),revision,actor) }, changed,
+    check(id,revision,actor) { index.check(index.resolve(id),revision,actor) },
+    changed(id) {
+      changed(id)
+      // A verified external receipt may release the last blocker after startup reconciliation.
+      const task = ledger.records.get(id)
+      if (task && unfinished(task) && !effects.uncertain(id) && placement(task).moved) {
+        void background(async () => {
+          if (ledger.records.get(id) === task && exists(task.targetConversationId)) await reconcileMove(task)
+        })
+      }
+    },
   })
   const work = registerWorkActions(ctx,ledger,index,{
     exclusive, allowed, changed, track, drain, cancelEffect: effects.cancelPending, uncertain: id => effects.uncertain(id), verifyEnvironment,
@@ -140,7 +150,10 @@ export function registerCoordination(ctx: HelmxPluginContext, followUps: FollowU
     clearProgress(task.dispatchId)
     delete task.wake
     delete task.waiting
+    delete task.paused
+    delete task.pausedBy
     await ledger.save(task)
+    work.waits.refresh()
     await track(task)
     await drain(task)
     changed(task.dispatchId)
@@ -211,6 +224,7 @@ export function registerCoordination(ctx: HelmxPluginContext, followUps: FollowU
       }
     }
     const dispatchId = keyOf(source.id, input.requestId ?? context.callId ?? randomUUID())
+    ledger.assertNotRetired(source.id, dispatchId)
     const fingerprint = keyOf(input.parentWorkId, input.targetScope?.pluginId, input.targetScope?.id, input.targetMode, requested,
       input.title, input.workspaceId, input.profileId, input.text, whenBusy, isolation, input.placement, input.sourceEntryId,
       input.nodeId, input.cwd, input.model, input.thinkingLevel, input.nextTurnModel, input.nextTurnThinkingLevel, input.attachments,
@@ -219,7 +233,10 @@ export function registerCoordination(ctx: HelmxPluginContext, followUps: FollowU
       input.expectedScope === undefined ? undefined : [input.expectedScope?.pluginId, input.expectedScope?.id])
     const previous = ledger.records.get(dispatchId)
     if (previous && previous.fingerprint !== fingerprint) throw conflict()
-    if (previous?.state === 'closed') throw new HelmxError('dispatch_closed', 'This request has already been closed', 409)
+    if (previous?.state === 'closed' && placement(previous).moved) throw scopeChanged()
+    if (previous && (previous.state === 'closed' || !exists(previous.targetConversationId))) {
+      throw new HelmxError('dispatch_closed', 'This request has already been closed', 409)
+    }
     if (input.sourceEntryId !== undefined && !previous) {
       if (!input.placement) throw new HelmxError('validation_error', 'sourceEntryId requires inline placement', 400)
       await host.invokeAction('core:conversations', 'entry', { conversationId: source.id, entryId: input.sourceEntryId })
@@ -265,7 +282,7 @@ export function registerCoordination(ctx: HelmxPluginContext, followUps: FollowU
       createdAt: Date.now(), updatedAt: Date.now(), text: host.redact(input.text), state: 'preparing', revision: 1,
       title: host.redact(input.title?.trim() || compactOneLine(input.text, 80)!), ...provenance(context),
       ...(sourceScope && { sourceScope }), ...(targetScope && { targetScope }),
-      ...(parent && {parentWorkId:parent.dispatchId}),
+      ...parentLink(parent),
       // Launch approval provenance stays internal. Only explicitly shared draft references go to the peer.
       references: workReferences(context.turnReferences, parent?.references, context.authKind === 'user' ? input.references : undefined),
     }
@@ -832,6 +849,7 @@ export function registerCoordination(ctx: HelmxPluginContext, followUps: FollowU
 
   async function removeConversation(id: number) {
     if (exists(id)) return
+    await ledger.pruneRetired(id)
     for (const task of tasks()) {
       if (task.targetConversationId === id) {
         ledger.unwatch(task)
@@ -842,15 +860,21 @@ export function registerCoordination(ctx: HelmxPluginContext, followUps: FollowU
     await removeIf(t => (t.targetConversationId === id || t.sourceConversationId === id) && orphaned(t))
   }
 
+  async function reconcileMove(task: Dispatch) {
+    // An unbound reservation or an unavailable directory cannot prove that the worker moved.
+    if (!unfinished(task) || task.creation?.bindingPending || !placement(task).moved) return false
+    await effects.cancelPending(task.dispatchId)
+    if (!task.stopping && !effects.uncertain(task.dispatchId)) await closeTask(task)
+    else if (ledger.outbox.has(task)) await drain(task)
+    return true
+  }
+
   async function reconcile() {
+    await ledger.pruneRetired()
     for (const task of ledger.records.values()) {
       if (task.state === 'closed' || !exists(task.targetConversationId)) {
         if (ledger.outbox.has(task)) await drain(task)
         continue
-      }
-      if (task.route === 'source' && !exists(task.sourceConversationId)) {
-        await handleMissingSource(task)
-        if (!active(task)) continue
       }
       if (task.creation?.bindingPending) {
         const destination = task.scope ?? task.targetScope
@@ -866,7 +890,9 @@ export function registerCoordination(ctx: HelmxPluginContext, followUps: FollowU
           task.error = diagnostic(error)
         }
       }
-      if (task.state !== 'pending' && !await confirm(task)) {
+      const confirmed = task.state === 'pending' || await confirm(task)
+      if (await reconcileMove(task)) continue
+      if (!confirmed) {
         // Missing evidence is not authorization to dispatch again after a restart.
         const failed = task.state === 'failed' && !!task.error
         task.state = 'failed'
@@ -875,9 +901,9 @@ export function registerCoordination(ctx: HelmxPluginContext, followUps: FollowU
         if (!failed) changed(task.dispatchId)
         continue
       }
-      if (active(task) && placement(task).moved) {
-        await closeTask(task)
-        continue
+      if (task.route === 'source' && !exists(task.sourceConversationId)) {
+        await handleMissingSource(task)
+        if (!active(task)) continue
       }
       if (ledger.outbox.has(task)) await track(task)
       if (task.wake) await work.flush(task)

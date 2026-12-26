@@ -18,7 +18,7 @@ import {
 import { compactOneLine } from '../search-utils.js'
 import { getConversationOrUndefined } from '../shared-helpers.js'
 import { hiddenMembership, scopeProvider } from './contracts.js'
-import { active, keyOf, latestReport, submissionKey, unfinished, type Dispatch, type createLedger, type Wake } from './dispatch-ledger.js'
+import { active, keyOf, latestReport, parentLink, submissionKey, unfinished, type Dispatch, type createLedger, type Wake } from './dispatch-ledger.js'
 import { caller, topLevel } from './member.js'
 import { mutation, workCreate, workId, workUpdate, workView, type WorkChange, type WorkUpdate } from './work-contracts.js'
 import { assertRevision, invalidWork, workExecutions, type createWorkIndex } from './work-index.js'
@@ -73,16 +73,17 @@ export function registerWorkActions(
     const parent = parentId ? index.resolve(parentId) : undefined
     if (parent) index.check(parent, parent.revision, source)
     if (target === undefined) return parent
-    const visited = new Set<number>([target])
-    const queue = [target]
-    // Independent peer conversations are roots. Their execution depth cannot detect a delegation cycle.
-    for (const current of queue) {
-      if (current === source) throw invalidWork('Delegation would return to an upstream worker', 'work_cycle')
-      for (const t of ledger.open)
-        if (!t.local && index.ownerOf(t) === current && !visited.has(t.targetConversationId)) {
-          queue.push(t.targetConversationId)
-          visited.add(t.targetConversationId)
-        }
+    // Follow immutable delegation ancestry even when a main change or takeover redirects reports.
+    const upstream = new Set([source])
+    for (const current of upstream) {
+      if (current === target) throw invalidWork('Delegation would return to an upstream worker', 'work_cycle')
+      for (const t of ledger.byTarget.get(current) ?? []) {
+        if (!unfinished(t)) continue
+        upstream.add(t.sourceConversationId)
+        for (const ancestor of t.parentSources ?? []) upstream.add(ancestor)
+        const owner = index.ownerOf(t)
+        if (owner !== undefined) upstream.add(owner)
+      }
     }
     return parent
   }
@@ -444,6 +445,7 @@ export function registerWorkActions(
         const id = caller(input.conversationId, context)
         const actor = topLevel(ctx, id)
         const dispatchId = keyOf(id, input.requestId)
+        ledger.assertNotRetired(id, dispatchId)
         const fingerprint = keyOf('local', input.title, input.text, input.parentWorkId, input.sourceEntryId)
         const previous = ledger.records.get(dispatchId)
         if (previous) {
@@ -474,7 +476,7 @@ export function registerWorkActions(
           environment: { profileId: actor.profileId, nodeId: actor.nodeId ?? 'local', cwd: actor.cwd },
           reports: [],
           ...provenance(context),
-          ...pickDefinedFields(input, 'parentWorkId', 'sourceEntryId'),
+          ...parentLink(parent), ...pickDefinedFields(input, 'sourceEntryId'),
           ...(group && provider ? { scope: { pluginId: provider.pluginId, id: group.id } } : { independent: true }),
           references: workReferences(context.turnReferences, parent?.references),
         }

@@ -234,13 +234,16 @@ test('scope provider serializes peer membership and omits project knowledge from
     h.pending.add(1)
   })
   await entered.promise
-  const detach = h.act('detach', { projectId: p.id, conversationId: 1 })
-  assert.equal(scope.resolve(1)?.id, p.id)
-  release.resolve()
-  await dispatch
+  let detach: Promise<unknown>
+  try {
+    await assertRejectsCode(() => h.host.disable(pluginId, { force: true }), 'plugin_has_live_tasks', 409)
+    detach = h.act('detach', { projectId: p.id, conversationId: 1 })
+    assert.equal(scope.resolve(1)?.id, p.id)
+  } finally { release.resolve(); await dispatch }
   await assertRejectsCode(() => detach, 'project_conversation_busy')
   const projection = scope.resolve(1)!
   assert.ok(!('instructions' in projection) && !('resources' in projection))
+  await h.host.disable(pluginId, { force: true })
 })
 
 test('派工绑定已落盘而回执丢失，用户移出空会话后重启不能自动拉回，仍可手动加入', async t => {

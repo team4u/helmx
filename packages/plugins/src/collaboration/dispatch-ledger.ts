@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { HelmxError, type ContextReference, type ConversationInit, type PluginKvHandle, type DraftScope, type HelmxPluginContext } from '@helmx/protocol'
+import { getConversationOrUndefined } from '../shared-helpers.js'
 import type { WorkChange } from './work-contracts.js'
 import type { WorkWait } from './work-wait.js'
 import { dispatchRoute, type DispatchList, type ReportOutput } from './dispatch-actions.js'
@@ -14,6 +15,7 @@ export type Report = Omit<ReportOutput, 'next'> & ConversationReport & { batchKe
 export type Dispatch = Omit<DispatchList['dispatches'][number], 'reports' | 'status' | 'phase' | 'changes' | 'ownerConversationId'> & {
   title: string
   updatedAt: number
+  parentSources?: number[]
   inputKey?: string
   priorInputs?: { key: string; id:number }[]
   lastCommand?: WorkCommand
@@ -41,6 +43,13 @@ export type Dispatch = Omit<DispatchList['dispatches'][number], 'reports' | 'sta
 type Row = Omit<Dispatch, 'reports'>
 export type Draft = Omit<Row, 'targetConversationId' | 'environment'>
 type Creation = Draft & { tag: string; environment: { profileId: string; nodeId: string; cwd?: string } }
+
+// A parent row disappears when its worker is deleted. Its surviving children still cannot delegate back upstream.
+export function parentLink(parent?: Dispatch) {
+  if (!parent) return {}
+  const sources = parent.local ? parent.parentSources : [...(parent.parentSources ?? []), parent.sourceConversationId]
+  return { parentWorkId: parent.dispatchId, ...(sources && { parentSources: sources }) }
+}
 
 export function identity(task: Dispatch) {
   const { dispatchId, ...route } = dispatchRoute(task)
@@ -72,6 +81,20 @@ function *entries<T>(store: PluginKvHandle<T>, prefix?: string) {
 // itself is the state transition and the delivery intent, so neither can be lost alone.
 export function createLedger(ctx: HelmxPluginContext) {
   const tasks = ctx.kv<Row | Creation>('dispatches')
+  const retired = ctx.kv<true>('dispatch-retired')
+  const retiredKey = (source: number, id: string) => `${source}:${id}`
+  function assertNotRetired(source: number, id: string) {
+    if (retired.get(retiredKey(source, id))) throw new HelmxError('dispatch_closed', 'The original target was deleted. Use a new requestId.', 409)
+  }
+  async function pruneRetired(source?: number) {
+    let dirty = false
+    for (const { key } of entries(retired, source === undefined ? undefined : `${source}:`)) {
+      if (source === undefined && getConversationOrUndefined(ctx.host, Number(key.split(':')[0]))) continue
+      retired.delete(key)
+      dirty = true
+    }
+    if (dirty) await retired.flush()
+  }
   const reports = ctx.kv<Report>('dispatch-reports')
   const commands = ctx.kv<WorkCommand>('work-commands')
   const open = new Set<Dispatch>()
@@ -200,6 +223,10 @@ export function createLedger(ctx: HelmxPluginContext) {
     const removed: string[] = []
     for (const task of records.values()) {
       if (!predicate(task)) continue
+      // Record the source-scoped request before dropping the only copy of its admission history.
+      if (!task.local && getConversationOrUndefined(ctx.host, task.sourceConversationId)) {
+        retired.set(retiredKey(task.sourceConversationId, task.dispatchId), true)
+      }
       for (const report of history(task)) reports.delete(reportKey(report))
       for (const { key } of Array.from(entries(commands, `${task.dispatchId}:`))) commands.delete(key)
       open.delete(task)
@@ -214,8 +241,8 @@ export function createLedger(ctx: HelmxPluginContext) {
       peers?.delete(task)
       if (!peers?.size) byTarget.delete(task.targetConversationId)
     }
-    await Promise.all([tasks.flush(), reports.flush(), commands.flush()])
+    await Promise.all([tasks.flush(), reports.flush(), commands.flush(), retired.flush()])
     return removed
   }
-  return { prepare, open, wakes, history, changes, command: (key: string) => commands.get(key), findReport, records, outbox, queued, asking, unwatch, byTarget, blockedScopes, save, nextReportAt, saveReport, removeIf, createPeer }
+  return { prepare, assertNotRetired, pruneRetired, open, wakes, history, changes, command: (key: string) => commands.get(key), findReport, records, outbox, queued, asking, unwatch, byTarget, blockedScopes, save, nextReportAt, saveReport, removeIf, createPeer }
 }

@@ -36,9 +36,15 @@ export function createProjectStore(ctx: HelmxPluginContext, deps: {
   const departed = ctx.sessionDoc('departed', false, { public: false, durable: true })
   const directory = ctx.doc<ProjectDirectory>(PROJECT_DIRECTORY_DOC, { revision: 0, groups: [], byConversation: {} }, { public: true, durable: false })
   const writes = createScopeWriter('project_write_reentrant', 'Cannot change a project from a hook invoked by its own write. Retry after the hook returns.')
+  // Capability calls are tracked by the caller's plugin. Protect this provider while queued and through admission.
+  let pendingWrites = 0
+  async function enqueue<T>(fn: () => Promise<T>) {
+    pendingWrites++
+    try { return await writes.enqueue(fn) } finally { pendingWrites-- }
+  }
   function exclusive<T>(fn: () => Promise<T>) {
     writes.assertIdle()
-    return writes.enqueue(fn)
+    return enqueue(fn)
   }
 
   function get(id: string): Project | undefined {
@@ -298,7 +304,7 @@ export function createProjectStore(ctx: HelmxPluginContext, deps: {
         if (requireProject(scopeId).archivedAt !== undefined && !topLevel(conversationId).lastEntryId) return { action: 'block', reason: 'Restore the archived project before using its scope.' }
         return
       }
-      await writes.enqueue(async () => {
+      await enqueue(async () => {
         const conversation = topLevel(conversationId)
         const used = conversation.lastEntryId || conversation.completionSeq || conversation.status !== 'idle' || conversation.pendingAskCount
         if (used && membership(conversationId)?.projectId !== scopeId) {
@@ -315,7 +321,7 @@ export function createProjectStore(ctx: HelmxPluginContext, deps: {
   ctx.host.onEvent('conversation.deleted', async payload => {
     const id = asDeletedConversationId(payload)
     if (id === undefined) return
-    await writes.enqueue(async () => {
+    await enqueue(async () => {
       // The sessionDoc has already cascaded. A directory rebuild may have dropped the member too.
       const { groups, byConversation } = directory.get()
       const main = groups.find(g => g.mainConversationId === id)
@@ -327,7 +333,8 @@ export function createProjectStore(ctx: HelmxPluginContext, deps: {
 
   ctx.service({
     id: 'project-store', start: rebuild, stop: writes.drain,
-    reconcile: () => writes.enqueue(async () => {
+    liveTasks: () => pendingWrites ? [`project-store:${pendingWrites}`] : [],
+    reconcile: () => enqueue(async () => {
       for (const { key, value } of listAllKvEntries(projects)) if (value === 'deleting') await finishDelete(key)
       const all = list()
       const ids = new Set(all.map(project => project.id))
