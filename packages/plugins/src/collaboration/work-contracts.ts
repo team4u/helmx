@@ -67,7 +67,6 @@ export const workQuery = s.object({
   scope: s.optional(scopeSchema),
   workId: s.optional(workId),
   phase: s.optional(phase),
-  operations: s.optional(s.array(operation)),
   q: s.optional(s.string({ pattern: /\S/, maxLength: 500 })),
   includeClosed: s.optional(s.boolean()),
   offset: s.optional(s.integer({ minimum: 0 })),
