@@ -16,7 +16,7 @@ import {
   type WorkBindingCapability,
 } from '../contracts.js'
 import { compactOneLine } from '../search-utils.js'
-import { getConversationOrUndefined } from '../shared-helpers.js'
+import { getConversationOrUndefined, isConsultation } from '../shared-helpers.js'
 import { hiddenMembership, scopeProvider } from './contracts.js'
 import { active, keyOf, latestReport, parentLink, submissionKey, unfinished, type Dispatch, type createLedger, type Wake } from './dispatch-ledger.js'
 import { caller, topLevel } from './member.js'
@@ -467,6 +467,7 @@ export function registerWorkActions(
       exclusive(async () => {
         const id = caller(input.conversationId, context)
         const actor = topLevel(ctx, id)
+        if (isConsultation(actor)) throw invalidWork('A temporary consultation cannot own ongoing work.', 'consult_transient')
         const dispatchId = keyOf(id, input.requestId)
         ledger.assertNotRetired(id, dispatchId)
         const fingerprint = keyOf('local', input.title, input.text, input.parentWorkId, input.sourceEntryId)

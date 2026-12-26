@@ -7,7 +7,7 @@ import {
   CONVERSATION_SPAWN_GUARD_CAPABILITY_ID, WORKTREE_PLUGIN_ID,
   type AcquireWorktreeResult, type ConversationSpawnGuardCapability,
 } from '../contracts.js'
-import { assertProfileActive } from '../shared-helpers.js'
+import { assertProfileActive, isConsultation } from '../shared-helpers.js'
 import { hiddenMembership, scopeProvider, type CollaborationScope } from './contracts.js'
 import { keyOf, type Dispatch } from './dispatch-ledger.js'
 import type { DispatchInput } from './dispatch-actions.js'
@@ -16,6 +16,7 @@ import { topLevel } from './member.js'
 export const scopeChanged = () => new HelmxError('dispatch_scope_changed', 'Scope changed during dispatch. Review the target and start a new request.', 409)
 
 export function assertActive(conversation: ConversationSummary) {
+  if (isConsultation(conversation)) throw new HelmxError('consult_transient', 'A temporary consultation cannot own or receive ongoing work.', 409)
   if (isConversationArchived(conversation)) throw new HelmxError('conversation_archived', `Restore conversation #${conversation.id} before dispatching`, 409)
 }
 

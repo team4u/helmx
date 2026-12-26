@@ -8,7 +8,7 @@ import { armChunkedTimer, defaultSchedulerClock, type TimerHandle } from '../dur
 import { readDraftFiles, saveDraftFiles } from '../draft-input.js'
 import { createScopeWriter } from '../scope-writes.js'
 import { compactOneLine } from '../search-utils.js'
-import { asDeletedConversationId, getConversationOrUndefined, reportPluginError } from '../shared-helpers.js'
+import { asDeletedConversationId, getConversationOrUndefined, isConsultation, reportPluginError } from '../shared-helpers.js'
 import { COLLABORATION_SCOPE_CAPABILITY_ID, hiddenMembership, matchesSourceScope, sameScope, scopeProvider, type ConversationReport, type Coordination, type FollowUps, type ScopeProvider } from './contracts.js'
 import { dispatchMeta, dispatchRoute, registerDispatchActions, reportMeta, type DispatchInput, type ReportInput } from './dispatch-actions.js'
 import { active, latestReport, unfinished, type createLedger, identity, involvesScope, keyOf, parentLink, reportHistory, reportView, status, submissionKey, type Dispatch, type Draft, type Report } from './dispatch-ledger.js'
@@ -54,7 +54,7 @@ export function registerCoordination(ctx: HelmxPluginContext, followUps: FollowU
   }
   function ownerBinding(id: number) {
     const c = getConversationOrUndefined(host, id)
-    if (!c || c.parentConversationId !== undefined || isConversationArchived(c)) return
+    if (!c || isConsultation(c) || c.parentConversationId !== undefined || isConversationArchived(c)) return
     const provider = scopeProvider(ctx)
     const group = provider?.impl.resolve(id)
     if (group?.archived || (!group && (c.hasGroupMembership || hiddenMembership(ctx, id)))) return

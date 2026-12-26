@@ -30,16 +30,17 @@ export function WorkActions({ item, conversationId, ready, refresh, report, deta
     && (!('workId' in item) || (item.reportId === report.reportId && item.delivery !== 'pending' && !item.runIds?.length))
   const closed = phase === 'completed' || phase === 'cancelled' || (!phase && 'status' in item && (item.status === 'closed' || item.status === 'failed'))
   const operations: Operation[] = []
-  if (!closed && (responsible || worker)) {
+  const handedOff = detail?.changes?.some(change => change.operation === 'takeover')
+  if (!closed && (responsible || (worker && !handedOff))) {
     if (responsible && review) operations.push('accept')
     if (phase === 'paused') operations.push('resume')
-    else {
-      if (phase !== 'uncertain') operations.push('amend')
+    else if (phase !== 'uncertain') {
+      operations.push('amend')
       operations.push('pause')
     }
     if (responsible) operations.push('cancel')
   }
-  const handoff = !closed && detail
+  const handoff = !closed && phase !== 'uncertain' && detail
   const labels = {
     amend: t('Add requirements', '追加要求'), pause: t('Pause', '暂停'), resume: t('Resume', '恢复'),
     cancel: t('Cancel work', '取消工作'), accept: t('Accept delivery', '验收通过'),

@@ -31,7 +31,11 @@ function registerGuidance(ctx: HelmxPluginContext, work: Coordination, topics: R
   }
   ctx.hook.onBeforeTurn(turn => {
     const { id, parentConversationId } = turn.conversation
-    if (parentConversationId !== undefined || consulting(id)) return { action: 'continue' }
+    if (parentConversationId !== undefined) return { action: 'continue' }
+    if (consulting(id)) {
+      const tools = turn.tools.filter(t => !t.name.startsWith('collaboration_'))
+      return { action: 'transform', value: { ...turn, tools } }
+    }
     const archived = scopeProvider(ctx)?.impl.resolve(id)?.archived
     const tools = archived ? turn.tools.filter(t => t.name !== DISCUSSION_TOOL && t.name !== 'collaboration_dispatch') : turn.tools
     const remaining = remainingTurnContext(turn.dynamicContext)

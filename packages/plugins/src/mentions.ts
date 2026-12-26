@@ -14,6 +14,7 @@ import {
   type PluginDefinition,
   type Profile,
 } from '@helmx/protocol'
+import { isConsultation } from './shared-helpers.js'
 import { managementActions, type ActionFields } from './tiers/actions.js'
 import { DISPATCH_TOOLS_CAPABILITY_ID } from './contracts.js'
 import {
@@ -236,7 +237,7 @@ export function createMentionsPlugin(): PluginDefinition {
         const maxItems = input.limit ?? 20
         const items = []
         for (const conv of ctx.host.listConversations({ sort: 'updatedAt', limit: 200 })) {
-          if (conv.id === selfConvId || (conv.ownedBy === 'helmx' && conv.tags.includes('consult'))) continue
+          if (conv.id === selfConvId || isConsultation(conv)) continue
           const idStr = String(conv.id)
           const title = conv.title.trim() ? redact(conv.title.trim()) : `Conversation #${conv.id}`
           const safeProfileId = redact(conv.profileId)

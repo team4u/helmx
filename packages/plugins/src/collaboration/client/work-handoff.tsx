@@ -76,7 +76,6 @@ function HandoffContext({ task, work }: Pick<Props, 'task' | 'work'>) {
     {work?.title && work.title !== task.text && <ToolDetailText text={work.title} />}
     {work?.summary && work.summary !== task.text && work.summary !== report?.summary && work.summary !== task.error && <ToolDetailText text={work.summary} />}
     {task.error && <Callout tone="warn">{task.error}</Callout>}
-    {(work?.phase ?? task.phase) === 'uncertain' && <Callout tone="warn">{t('Verify the last operation before retrying. It may already have taken effect.', '上次操作可能已生效，请先核实结果，避免重复执行。')}</Callout>}
     {work?.runIds?.map(id => <ToolDetailText key={id} text={t(`Run · ${id}`, `运行 · ${id}`)} />)}
     <strong>{t('Original request', '原要求')}</strong>
     <ToolDetailText text={task.text} />

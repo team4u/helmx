@@ -277,8 +277,13 @@ for (const owner of [undefined, 1]) test(`the worker can assign an interrupted j
   await h.withMount(h.view(2), async () => {
     await h.open()
     assert.match(dialog().textContent!, owner ? /Owner #1.*Owner archived/ : /No owner/)
+    assert.match(dialog().textContent!, /Needs verification.*Verify the last operation before a handoff/)
+    assert.doesNotMatch(dialog().textContent!, /Assign owner/)
+    h.state.phase = 'blocked'
+    await act(async () => h.publishDoc('revision', { revision: 2 }))
     await reviewHandoff('Assign owner', /#3 ·/)
-    assert.match(confirm().textContent!, /Needs verification.*Verify the last operation before retrying/)
+    assert.match(confirm().textContent!, /Blocked/)
+
     assert.deepEqual(h.writes(), [])
     await actClick(buttonByText(confirm(), 'Confirm handoff'))
     const { requestId, ...write } = h.writes()[0]!

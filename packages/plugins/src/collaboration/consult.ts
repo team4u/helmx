@@ -199,7 +199,8 @@ export function registerConsult(ctx: HelmxPluginContext) {
       if (workers.has(source) || (input.targetConversationId && workers.has(input.targetConversationId))) {
         throw new HelmxError('consult_cycle', 'Return this answer to the caller before further consultation.', 409)
       }
-      const fingerprint = keyOf(input.targetScope?.pluginId, input.targetScope?.id, input.targetConversationId, input.workspaceId, input.text, input.entryIds, input.resources)
+      const fingerprint = keyOf(input.targetScope?.pluginId, input.targetScope?.id, input.targetConversationId,
+        input.workspaceId, input.text, input.entryIds, input.resources?.map(r => [r.resourceId, r.path, r.query, r.offset]))
       return wait(launch(keyFor(source, input.requestId), source, fingerprint, input), context.signal)
     },
   })
@@ -233,7 +234,7 @@ export function registerConsult(ctx: HelmxPluginContext) {
   })
   ctx.provide<ConversationActionGuardCapability>(CONVERSATION_ACTION_GUARD_CAPABILITY_ID, {
     assertActionAllowed({ conversationId, pluginId, actionId }) {
-      if (workers.has(conversationId) && pluginId === ctx.pluginId && ['dispatch', 'work_create'].includes(actionId)) {
+      if (workers.has(conversationId) && pluginId === ctx.pluginId && ['consult', 'dispatch', 'work_create'].includes(actionId)) {
         throw new HelmxError('consult_transient', 'Return the proposed work to the caller. This temporary session cannot own it.', 409)
       }
     },
