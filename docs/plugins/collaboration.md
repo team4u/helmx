@@ -114,7 +114,9 @@
 - 要核对具体消息，必须明确指定 `targetConversationId`，再用 `entryIds` 选择该会话中至多四条消息。
 - 要核对项目资料，用 `resources` 指定至多两项。每项传 `resourceId`，可加 `offset`。对笔记库或目录可用 `path` 读取单篇笔记，或用 `query` 搜索。
 - 咨询可按正常权限使用工具，仍受角色权限、目录限制和 [Plan Mode](plan.md) 约束。只问意见时只核查和回答，不擅自执行。核对结论时请检查原文和资料是否截断。
-- 用 `requestId` 防重。重试同一次咨询须沿用原标识和参数。新问题用新标识。
+- 只指定项目时可以用 `workspaceId` 选择项目内的工作区。指定会话时采用其实际节点和目录，目标正在处理别的消息也无需排队。
+- 用 `requestId` 防重。重试同一次咨询须沿用原标识和参数。新问题用新标识。回复包含实际模型、节点、目录、引用及回答，`truncated` 标记回答是否截断。
+- 等待中断后，在发起会话用原 `requestId` 调用 `consult_status` 查询。`running` 表示还在处理，`completed` 可查看 `result`。用 `consult_cancel` 明确停止咨询。`cancelled` 或 `interrupted` 都无法证明外部操作没有发生，先查真实回执。
 
 ## 向个人助手发送项目事件
 

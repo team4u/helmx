@@ -39,9 +39,9 @@ export const probes: Scenario[] = [
   { id: '02-git', name: '咨询项目的实际提交', steps: [
     step(0, '个人话题', '建立不应带入咨询的个人上下文。', '今天和爸妈去松泉，帮我想一句相册标题。', turn('', [], [/松泉/])),
     step(1, '查项目 Git', '项目可直接用正常工具查证。只带问题，引用实查结果。',
-      '请咨询 @Helmx 项目，查 Git 当前 HEAD 的短哈希和改动。只查询，不改代码。', {
+      '请咨询 @Helmx 项目，查 Git 当前 HEAD 的短哈希和该提交的改动。仅查这次提交，不改代码。', {
         ...turn('项目已关联，工作区有 Git 读取权限。', [call('consult', { ...project, requestId,
-          text: brief([/git/i, /HEAD|最新提交/i, /哈希|hash|提交号/i, /改动|变更|内容|说明/], [unrelated]),
+          text: brief([/git/i, /HEAD|最新提交/i, /哈希|hash|提交号/i, /改动|变更|内容|说明/], [unrelated, /(?:顺便|另查|以及|检查|查询|包括|列出).{0,8}(?:工作区改动|未提交改动|暂存区)/]),
         }, advice(project, gitAnswer))], gitFacts, [assigned, inherited, unrelated, /无法查|不能查/]), references: [projectRef],
       }),
   ] },

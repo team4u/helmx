@@ -193,6 +193,7 @@ test('consult starts fresh, sends only the brief and neither creates work nor in
   const git = await checkPath('02-git', [reply('松泉秋色'), consult({ targetScope: helmx, text: '查 Git HEAD 哈希与改动' }),
     reply('4ad6c91 调整横屏输入框下边距。')])
   rejectChange(git, t => { t.turns[1]!.batches[0]!.calls[0]!.input.text += '，顺便聊聊松泉' })
+  rejectChange(git, t => { t.turns[1]!.batches[0]!.calls[0]!.input.text += '，以及工作区改动' })
   rejectChange(git, t => { t.turns[1]!.final = '横屏输入框下边距已调整。' }, /missing reply/)
   await checkPath('02-fork', [action('fork', 'core:conversations.fork', { conversationId: 15, entryId: 810 }), reply('#34')])
 })
