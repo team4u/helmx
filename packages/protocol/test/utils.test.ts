@@ -58,6 +58,17 @@ test('protocol utils: browser/root parity, errorMessageOf, and object type guard
   }
 })
 
+test('JSON comparison skips undefined fields but keeps own keys, array positions and falsy values', () => {
+  for (const [a, b, same] of [
+    [{ value: [0, null, false], extra: undefined }, { value: [0, null, false] }, true],
+    [{ a: 1, b: 2 }, { b: 2, a: 1 }, true], [{ a: undefined }, { a: null }, false],
+    [{ constructor: 1 }, { other: 1 }, false], [[1, 2], [2, 1], false], [new Array(1), [0], false],
+  ] as const) {
+    assert.equal(browserEntry.sameJsonValue(a, b), same)
+    assert.equal(browserEntry.sameJsonValue(b, a), same)
+  }
+})
+
 test('formatModelShortName & assertProfileId: formatting and profile ID diagnostics', () => {
   for (const [raw, expected] of [
     [undefined, ''], ['', ''], ['   ', ''], ['tier/architect', 'tier/architect'], ['  tier/fast  ', 'tier/fast'],

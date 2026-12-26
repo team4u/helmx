@@ -1,11 +1,10 @@
-import { isJsonObject, type HelmxLocale } from '@helmx/protocol/browser'
+import { isJsonObject, sameJsonValue, type HelmxLocale } from '@helmx/protocol/browser'
 import {
   buildSchemaFormInitialState, cleanStringListValues, validateAndBuildSchemaFormPayload,
   type SchemaFormDraftValue, type SchemaFormFieldSpec, type SchemaFormValues,
 } from '@helmx/plugin-client'
 import type { WebMessageTranslator } from '../../i18n/catalog.js'
 import type { PluginConfigResponse } from '../../lib/api.js'
-import { sameJsonValue } from '../../lib/live-state.js'
 import { matchesNormalizedQuery } from '../../ui/resource-center-model.js'
 
 const SECRET_MASK = '******'

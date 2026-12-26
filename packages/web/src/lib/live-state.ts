@@ -1,5 +1,6 @@
 import {
   applyConversationLiveDelta,
+  sameJsonValue,
   isPluginSummaryActive,
   type AskSpec,
   type ConversationDetail,
@@ -29,7 +30,7 @@ import {
   type EntryWindowState,
 } from '../conversation/entry-window-model.js'
 import { changeSummary, compareSummaries, conversationIndex } from './conversation-index.js'
-import { isStructurallyEqual } from './structural-equal.js'
+import { sameRecord } from './structural-equal.js'
 
 export { isPluginSummaryActive, isTurnBoundaryKind, type PluginActivityLike }
 
@@ -73,22 +74,7 @@ export function withoutKeys<K extends string | number, T>(source: Record<K, T>, 
 
 export function sameClientHashes(a: Record<string, string> | undefined, b: Record<string, string> | undefined): boolean {
   if (a === b) return true
-  if (!a || !b) return false
-  const ka = Object.keys(a)
-  return ka.length === Object.keys(b).length && ka.every((k) => Object.hasOwn(b, k) && b[k] === a[k])
-}
-
-export function sameJsonValue(a: unknown, b: unknown): boolean {
-  if (Object.is(a, b)) return true
-  if (!a || !b || typeof a !== 'object' || typeof b !== 'object') return false
-  if (Array.isArray(a) || Array.isArray(b)) {
-    return Array.isArray(a) && Array.isArray(b) && a.length === b.length && a.every((x, i) => sameJsonValue(x, b[i]))
-  }
-  const ra = a as Record<string, unknown>
-  const rb = b as Record<string, unknown>
-  const ka = Object.keys(ra).filter((k) => ra[k] !== undefined)
-  const kb = Object.keys(rb).filter((k) => rb[k] !== undefined)
-  return ka.length === kb.length && ka.every((k) => Object.hasOwn(rb, k) && rb[k] !== undefined && sameJsonValue(ra[k], rb[k]))
+  return !!a && !!b && sameRecord(a, b)
 }
 
 function sameNonConfigPluginMetadata(prev: PluginSummary, next: PluginSummary): boolean {
@@ -209,7 +195,7 @@ export function applySnapshot(previous: LiveState, snapshot: HelmxSnapshot): Liv
   const previousById = conversationIndex(previous.conversations)
   const conversations = snapshot.conversations.map((conv) => {
     const old = previousById.get(conv.id)
-    return old && isStructurallyEqual(old, conv) ? old : conv
+    return old && sameJsonValue(old, conv) ? old : conv
   }).sort(compareSummaries)
   const unchanged = conversations.length === previous.conversations.length && conversations.every((c, i) => c === previous.conversations[i])
   for (const conv of conversations) {
@@ -266,7 +252,7 @@ export function mergeConversationDetail(state: LiveState, detail: ConversationDe
   let nextEntries = sorted
   if (current) {
     const byId = new Map(current.entries.map((e) => [e.id, e]))
-    const stabilized = sorted.map((e) => { const ex = byId.get(e.id); return ex && isStructurallyEqual(ex, e) ? ex : e })
+    const stabilized = sorted.map((e) => { const ex = byId.get(e.id); return ex && sameJsonValue(ex, e) ? ex : e })
     nextEntries = stabilized.length === current.entries.length && stabilized.every((e, i) => e === current.entries[i]) ? current.entries : stabilized
   }
   // Window bookkeeping: remember the fetched page, then enforce the entry/byte budget.
@@ -298,7 +284,7 @@ export function mergeConversationDetail(state: LiveState, detail: ConversationDe
   }, summary ?? detail)
   const windowState: EntryWindowState = { anchors: fit.anchors, bytes: fit.bytes, newerTrimmed: fit.newerTrimmed || newerCursor !== undefined, overflow: fit.overflow }
   const withWindow = withEntryWindow(candidate, windowState)
-  const nextDetail = current && nextEntries === current.entries && isStructurallyEqual(current, withWindow) ? current : withWindow
+  const nextDetail = current && nextEntries === current.entries && sameJsonValue(current, withWindow) ? current : withWindow
   const cleared = clearPendingEntries(state, detail.id)
   if (conversations === state.conversations && nextDetail === current) return cleared
   return {

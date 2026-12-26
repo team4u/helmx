@@ -3,6 +3,7 @@ import type {
   CredentialSummary, DraftScope, HelmxLocale, NotificationEvent, PluginConfigCatalogEntry,
   PluginUiContribution, Profile, PromptTemplate, ProviderConfig, SkillSummary, UiNoticeLevel, UiPreferences, UiSurfaceSpecs,
 } from '@helmx/protocol/browser'
+import { sameRecord } from './structural-equal.js'
 import type { LiveState } from './live-state.js'
 import type { HelmxStoreActions } from './store/types.js'
 import {
@@ -164,11 +165,7 @@ export function resolveTargetString(rawTarget: string, conversations: ReadonlyAr
   return { kind: 'screen', pluginId: parsed.pluginId, screenId: parsed.screenId, ...(parsed.params ? { params: parsed.params } : {}) }
 }
 
-const sameParams = (a?: Record<string, string>, b?: Record<string, string>): boolean => {
-  const ap = a ?? {}, bp = b ?? {}
-  const ka = Object.keys(ap)
-  return ka.length === Object.keys(bp).length && ka.every((k) => Object.hasOwn(bp, k) && bp[k] === ap[k])
-}
+const sameParams = (a?: Record<string, string>, b?: Record<string, string>): boolean => sameRecord(a ?? {}, b ?? {})
 
 /** Identity comparison (same tab / frame / slot); a conversation `entryId` anchor never changes identity. */
 export function isSameResolvedTarget(a: ResolvedTarget | null, b: ResolvedTarget | null): boolean {
