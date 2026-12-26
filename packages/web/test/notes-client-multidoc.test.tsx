@@ -359,6 +359,28 @@ describe('notes-client-multidoc', () => {
     })
   })
 
+  test.each([false, true])('batch close keeps a saved Notes approval while another tab waits (rename %s)', async rename => {
+    const mem = createNotesMemoryActions()
+    const other = createDeferred<boolean>()
+    await withNotesHost({ autoSaveDelayMs: 60_000, onAction: mem.onAction }, { path: 'topics/linked.md' }, async ({ store, pane, openNote, getParams }) => {
+      const sibling = store.getWorkspaceTabs().strip.activeKey
+      await openNote(overview.path)
+      const editor = pane()
+      await enterEdit(editor)
+      const draft = 'Saved before the other tab confirmed.'
+      await setWysiwygBody(editor, draft)
+      if (rename) await actType(editor.querySelector<HTMLTextAreaElement>('.notes-wysiwyg-title-input')!, 'Batch rename')
+      store.registerWorkspaceTabCloseGuard(sibling, () => other.promise)
+      await act(async () => store.actions.closeAllWorkspaceTabs())
+      await waitForCondition(() => editor.querySelector('.notes-reader-prose-host') !== null)
+      assert.equal(mem.noteStore[rename ? 'topics/Batch rename.md' : overview.path]?.content, draft)
+      assert.equal(store.getWorkspaceTabs().strip.tabs.length, 2)
+      await act(async () => other.resolve(false))
+      assert.deepEqual(store.getWorkspaceTabs().strip.tabs.map(tab => tab.key), [sibling])
+      assert.equal(getParams()['path'], 'topics/linked.md')
+    })
+  })
+
   test.each([
     { scenario: 'workspace save', isSplit: false, rename: false, conflict: false },
     { scenario: 'right-stage save and rename', isSplit: true, rename: true, conflict: false },

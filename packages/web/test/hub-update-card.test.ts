@@ -7,7 +7,7 @@ import assert from 'node:assert/strict'
 import { afterEach, test } from 'vitest'
 import * as React from 'react'
 import { act } from 'react'
-import { actClick, buttonByText, ensureHappyDom, mountDomRoot, mustQuery, resetHappyDom, waitForCondition } from './helpers/dom-harness.js'
+import { actClick, buttonByText, ensureHappyDom, withMountedRoot, mustQuery, resetHappyDom, waitForCondition } from './helpers/dom-harness.js'
 import { jsonOk, stubFetch, withFetchJson, type RecordedFetchCall } from './helpers/fetch-stub.js'
 import { makeSnapshotFrame } from './helpers/fixtures.js'
 import { hangingEventStream } from './helpers/sse-stream.js'
@@ -296,16 +296,16 @@ test('App keeps one global notice after the workspace tabs and shows the next on
     window.history.replaceState(null, '', originalHash || '#')
   })
 
-  const mounted = await mountDomRoot(e(App))
-  t.onTestFinished(mounted.unmount)
-  const selector = 'main.helmx-main-stage > .workspace-header > .global-notice'
-  await waitForCondition(() => mounted.host.querySelector(`${selector}[data-notice="hub-upgraded"]`) !== null)
-  const notice = mustQuery(mounted.host, selector)
-  assert.ok(mounted.host.querySelector('.agent-standby-pane') !== null)
-  assert.ok(mounted.host.querySelector('.conversation-overview') === null)
-  assert.ok(notice.previousElementSibling?.classList.contains('workspace-tab-bar'))
-  assert.match(notice.textContent ?? '', /0\.3\.0.*0\.3\.1/)
-  assert.equal(mounted.host.querySelectorAll(selector).length, 1)
-  await actClick(mustQuery<HTMLButtonElement>(notice, '.global-notice-actions button[aria-label]'))
-  assert.match(mustQuery(mounted.host, `${selector}[data-notice="hub-ready"]`).textContent ?? '', /0\.3\.1 -> 0\.3\.2/)
+  await withMountedRoot(e(App), async ({ host }) => {
+    const selector = 'main.helmx-main-stage > .workspace-header > .global-notice'
+    await waitForCondition(() => host.querySelector(`${selector}[data-notice="hub-upgraded"]`) !== null)
+    const notice = mustQuery(host, selector)
+    assert.ok(host.querySelector('.agent-standby-pane') !== null)
+    assert.ok(host.querySelector('.conversation-overview') === null)
+    assert.ok(notice.previousElementSibling?.classList.contains('workspace-tab-bar'))
+    assert.match(notice.textContent ?? '', /0\.3\.0.*0\.3\.1/)
+    assert.equal(host.querySelectorAll(selector).length, 1)
+    await actClick(mustQuery<HTMLButtonElement>(notice, '.global-notice-actions button[aria-label]'))
+    assert.match(mustQuery(host, `${selector}[data-notice="hub-ready"]`).textContent ?? '', /0\.3\.1 -> 0\.3\.2/)
+  })
 })
