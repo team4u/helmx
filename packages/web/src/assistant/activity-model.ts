@@ -1,5 +1,6 @@
 import type { AskSpec, ConversationSummary } from '@helmx/protocol/browser'
 import { projectOf } from '../overview/conversation-groups.js'
+import type { TrackedWork } from '../overview/tracked-work.js'
 import type { ConversationActivity } from '../overview/use-conversation-activity.js'
 import { attentionPriority } from '../overview/tree-attention.js'
 import { conversationSubtreeIds } from '../shell/conversation-status-model.js'
@@ -13,6 +14,7 @@ export interface ActivityItem {
   source: ConversationSummary
   project?: string
   ask?: AskSpec
+  work?: TrackedWork
   detail?: string
   at: number
   seen: boolean
@@ -21,7 +23,7 @@ export interface ActivityItem {
 
 type ActivityInput = Omit<ConversationActivity, 'directoryIssue' | 'ready'> & { seen: ReadonlySet<string> }
 
-export function collectChanges({ trees, directories, scope, pending, background, tracking, viewed, seen }: ActivityInput) {
+export function collectChanges({ trees, directories, scope, pending, background, tracking, work, viewed, seen }: ActivityInput) {
   const items: ActivityItem[] = []
   if (scope && !scope.conversation) return items
   for (const tree of trees) {
@@ -67,6 +69,53 @@ export function collectChanges({ trees, directories, scope, pending, background,
     if (base.status === 'done' && base.unread && !viewed.has(base.id)) add(base, 'done')
     else if (base === root && tracking.get(root.id) === 'open') add(root, 'following')
   }
-  items.sort((a, b) => Number(a.seen) - Number(b.seen) || priority[a.kind] - priority[b.kind] || b.at - a.at || b.source.id - a.source.id || a.key.localeCompare(b.key))
+  if (work.length) mergeWork(items, work, directories, seen, viewed)
+  items.sort((a, b) => Number(a.seen) - Number(b.seen)
+    || priority[a.kind] - priority[b.kind] || Number(b.ask?.kind === 'approval') - Number(a.ask?.kind === 'approval')
+    || b.at - a.at || b.source.id - a.source.id || a.key.localeCompare(b.key))
   return items
+}
+
+// The existing tree already covers a worker in global and project views. Enrich that row once.
+// A direct request outside the current tree brings only its exact ask, never all the worker's siblings.
+function mergeWork(items: ActivityItem[], work: TrackedWork[], directories: ActivityInput['directories'], seen: ReadonlySet<string>, viewed: ReadonlySet<number>) {
+  const requests = new Map<string, ActivityItem>()
+  const representatives = new Map<number, ActivityItem>()
+  for (const item of items) {
+    if (item.ask) requests.set(item.ask.id, item)
+    else if (item.source === item.root || item.kind === 'running') representatives.set(item.root.id, item)
+  }
+  for (const row of work) {
+    const { ask, target: root, source, phase, updatedAt } = row
+    const project = projectOf(directories, root.id)?.group?.label
+    if (ask) {
+      const existing = requests.get(ask.id)
+      if (existing) {
+        if (existing.source.id === source.id) existing.work ??= row
+        continue
+      }
+      const item: ActivityItem = { key: `ask:${ask.id}`, kind: 'question', work: row, root, source, ask, project, at: ask.createdAt, seen: false }
+      requests.set(ask.id, item)
+      items.push(item)
+      continue
+    }
+    const existing = representatives.get(root.id)
+    const kind = phase === 'blocked' || phase === 'uncertain' ? 'blocked' : phase === 'active' ? 'running' : 'following'
+    const progressKey = kind === 'blocked' ? undefined : `work:${row.workId}:${phase}:${updatedAt}`
+    if (existing && existing.kind !== 'following') {
+      // A read receipt may remove the completion immediately, leaving the very same work in the list.
+      if (existing.kind === 'done') existing.progressKey = progressKey
+      existing.work = row
+      representatives.delete(root.id)
+      continue
+    }
+    const item: ActivityItem = {
+      key: `work:${row.key}`, work: row, kind, root, source, project, at: updatedAt, progressKey,
+      seen: !!progressKey && (viewed.has(source.id) || seen.has(progressKey)),
+    }
+    if (existing) {
+      Object.assign(existing, item)
+      representatives.delete(root.id)
+    } else items.push(item)
+  }
 }

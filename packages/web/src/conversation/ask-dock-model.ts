@@ -291,8 +291,8 @@ export function handleEnterAdvance(kb: AskCardKeyboardBridge, e: AskKeyEvent): b
 
 export type AskCardSubmission = ReturnType<typeof useAskCardSubmission>
 
-export function useAskCardSubmission({ ask, drafts, formRef, hasNextPendingAsk, onFocusReturn, onSuperseded }: {
-  ask: AskSpec; drafts: AskDrafts; formRef: React.RefObject<HTMLFormElement | null>; hasNextPendingAsk: boolean; onFocusReturn?: () => void; onSuperseded?: () => void
+export function useAskCardSubmission({ ask, drafts, formRef, hasNextPendingAsk, onFocusReturn, onSuperseded, isCurrent }: {
+  ask: AskSpec; drafts: AskDrafts; formRef: React.RefObject<HTMLFormElement | null>; hasNextPendingAsk: boolean; onFocusReturn?: () => void; onSuperseded?: () => void; isCurrent?: () => boolean
 }) {
   const paneId = useContext(PaneShortcutContext)
   const draft = drafts.get(ask)
@@ -300,7 +300,7 @@ export function useAskCardSubmission({ ask, drafts, formRef, hasNextPendingAsk, 
 
   const runRequest = useCallback(async (kind: Exclude<AskSubmitting, null>, req: () => Promise<unknown>): Promise<void> => {
     const current = draft.getState()
-    if (!drafts.isCurrent(ask, draft) || current.submitting !== null || (kind === 'answer' && current.locked)) return
+    if (!drafts.isCurrent(ask, draft) || isCurrent?.() === false || current.submitting !== null || (kind === 'answer' && current.locked)) return
     const hadFocus = formRef.current?.contains(document.activeElement) ?? false
     draft.setState({ submitting: kind, error: null, fieldErrors: {} })
     try {
@@ -314,7 +314,7 @@ export function useAskCardSubmission({ ask, drafts, formRef, hasNextPendingAsk, 
     } finally {
       draft.setState({ submitting: null })
     }
-  }, [ask, drafts, draft, formRef, hasNextPendingAsk, onFocusReturn, onSuperseded, paneId])
+  }, [ask, drafts, draft, formRef, hasNextPendingAsk, onFocusReturn, onSuperseded, isCurrent, paneId])
 
   const submitAnswers = useCallback((payload: AskAnswers, decision?: string): Promise<void> => {
     return runRequest(

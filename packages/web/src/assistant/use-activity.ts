@@ -10,27 +10,26 @@ import { collectChanges } from './activity-model.js'
 
 const MAX_SEEN_RUNS = 512
 const parseSeen = (value: unknown): string[] => Array.isArray(value) ? value.filter((key): key is string =>
-  typeof key === 'string' && /^\d+:\d+:\d+$/.test(key)).slice(-MAX_SEEN_RUNS) : []
+  typeof key === 'string' && /^(?:\d+:\d+|work:[a-zA-Z0-9._-]+:[a-z]+):\d+$/.test(key)).slice(-MAX_SEEN_RUNS) : []
 
 function rememberRuns(previous: string[], keys: string[]) {
-  const unique = new Set(previous)
-  for (const key of keys) unique.add(key)
-  return unique.size === previous.length ? previous : [...unique].slice(-MAX_SEEN_RUNS)
+  const latest = new Set(keys)
+  return [...previous.filter(key => !latest.has(key)), ...latest].slice(-MAX_SEEN_RUNS)
 }
 
 export function useActivity(activity: ConversationActivity) {
-  const { scope, directoryIssue, trees, directories, pending, background, tracking, viewed } = activity
+  const { scope, directoryIssue, trees, directories, pending, background, tracking, work, viewed } = activity
   const conversationId = scope?.id
   const [keys, setKeys] = usePersistedState<string[]>('assistant-seen-runs', [], { tier: 'local', parse: parseSeen })
   const seen = useMemo(() => new Set(keys), [keys])
-  const items = useMemo(() => scope && directoryIssue ? [] : collectChanges({ trees, directories, scope, pending, background, tracking, viewed, seen }),
-    [scope, directoryIssue, trees, directories, pending, background, tracking, viewed, seen])
+  const items = useMemo(() => scope && directoryIssue ? [] : collectChanges({ trees, directories, scope, pending, background, tracking, work, viewed, seen }),
+    [scope, directoryIssue, trees, directories, pending, background, tracking, work, viewed, seen])
   // Only reading the actual conversation or explicitly marking it read acknowledges a run.
-  const activeRun = conversationId !== undefined && viewed.has(conversationId)
-    ? items.find(item => item.source.id === conversationId)?.progressKey : undefined
   useEffect(() => {
-    if (activeRun && !seen.has(activeRun) && isPageActive()) setKeys(prev => rememberRuns(prev, [activeRun]))
-  }, [activeRun, seen, setKeys])
+    if (conversationId === undefined || !viewed.has(conversationId) || !isPageActive()) return
+    const active = items.flatMap(item => item.source.id === conversationId && item.progressKey ? [item.progressKey] : []).slice(0, MAX_SEEN_RUNS)
+    if (active.some(key => !seen.has(key))) setKeys(prev => rememberRuns(prev, active))
+  }, [items, conversationId, viewed, seen, setKeys])
   const count = items.reduce((n, item) => item.seen ? n : n + 1, 0)
   return { items, count, scope, directories, directoryIssue, setKeys }
 }

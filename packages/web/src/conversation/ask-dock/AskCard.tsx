@@ -45,6 +45,7 @@ interface AskCardProps {
   shortcutPanel: 'primary' | 'split'; shortcutActive: boolean; compact?: boolean
   onOpenSource?: (conversationId: number) => void; onFocusReturn?: () => void
   collapse?: AskCardCollapseProps
+  isCurrent?: () => boolean
   autoFocus?: boolean
   /** Monotonic counter: each increment moves focus into this card (see `useAskCardFocusRequest`). */
   focusRequest?: number
@@ -55,7 +56,7 @@ export function AskCard(props: AskCardProps) {
 }
 
 function AskCardForm({
-  ask, source, hostConversationId, isPrimaryCard, hasNextPendingAsk, shortcutPanel, shortcutActive, compact = false, onOpenSource, onFocusReturn, collapse, autoFocus = true, focusRequest = 0,
+  ask, source, hostConversationId, isPrimaryCard, hasNextPendingAsk, shortcutPanel, shortcutActive, compact = false, onOpenSource, onFocusReturn, collapse, isCurrent, autoFocus = true, focusRequest = 0,
 }: AskCardProps) {
   const { openRightConversation, pushNotice } = useStoreActions()
   const { locale, t } = useWebLocale()
@@ -73,7 +74,7 @@ function AskCardForm({
   const displayAsk = useMemo(() => ({ ...ask, fields: layout.kind === 'simple' ? layout.fields : [] }), [ask, layout])
   const drafts = useHelmxExternalStore()!.askDrafts
   const { draft: draftStore, state, cancel, submitAnswers } = useAskCardSubmission({
-    ask, drafts, formRef, hasNextPendingAsk, onFocusReturn,
+    ask, drafts, formRef, hasNextPendingAsk, onFocusReturn, isCurrent,
     onSuperseded: () => pushNotice({ type: 'notification', level: 'warning', title: t('composer.ask.supersededNotice') }),
   })
   const { form, json: jsonDraft, answers, submitting, locked: submitLocked, error, fieldErrors } = state

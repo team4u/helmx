@@ -205,6 +205,18 @@ export interface ConversationTrackingDoc {
   byConversation: Record<number, ConversationTracking>
   /** Open follow-ups needing attention while idle. null denotes an unscoped request. */
   attentionScopes?: Record<number, (DraftScope | null)[]>
+  /** Open work only. An ask is a pointer to a live request on the worker or a descendant, never a copy. */
+  work?: Array<{
+    workId: string
+    sourceConversationId: number
+    targetConversationId: number
+    ownerConversationId?: number
+    title: string
+    phase: string
+    updatedAt: number
+    ask?: { conversationId: number; askId: string }
+    scope?: DraftScope
+  }>
 }
 
 /** trackingDoc names a public ConversationTrackingDoc for OVERVIEW_CARD_META_SLOT only. */

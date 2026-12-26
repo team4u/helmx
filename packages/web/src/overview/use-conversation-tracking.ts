@@ -4,20 +4,22 @@ import { useAuthenticated, useGroupedUi, usePluginDocsSubset, usePlugins, useSto
 import { collectEnabledPluginIds } from '../shell/conversation-status-model.js'
 import type { ConversationDirectory, ConversationScope } from './conversation-groups.js'
 
+export function trackingSources(pluginSlots: ReturnType<typeof useGroupedUi>['pluginSlots'], plugins: ReturnType<typeof usePlugins>) {
+  const active = collectEnabledPluginIds(plugins)
+  const refs = new Map<string, { pluginId: string; doc: string }>()
+  for (const { pluginId, spec } of pluginSlots) {
+    if (spec.target !== OVERVIEW_CARD_META_SLOT || !spec.trackingDoc || !active.has(pluginId)) continue
+    refs.set(`${pluginId}/${spec.trackingDoc}`, { pluginId, doc: spec.trackingDoc })
+  }
+  return refs
+}
+
 export function useConversationTracking(directories: readonly ConversationDirectory[], scope?: ConversationScope) {
   const { pluginSlots } = useGroupedUi()
   const plugins = usePlugins()
   const authenticated = useAuthenticated()
   const { ensurePluginDoc } = useStoreActions()
-  const sources = useMemo(() => {
-    const active = collectEnabledPluginIds(plugins)
-    const refs = new Map<string, { pluginId: string; doc: string }>()
-    for (const { pluginId, spec } of pluginSlots) {
-      if (spec.target !== OVERVIEW_CARD_META_SLOT || !spec.trackingDoc || !active.has(pluginId)) continue
-      refs.set(`${pluginId}/${spec.trackingDoc}`, { pluginId, doc: spec.trackingDoc })
-    }
-    return refs
-  }, [pluginSlots, plugins])
+  const sources = useMemo(() => trackingSources(pluginSlots, plugins), [pluginSlots, plugins])
   const docs = usePluginDocsSubset([...sources.keys()])
   useEffect(() => {
     if (!authenticated) return
@@ -46,6 +48,6 @@ export function useConversationTracking(directories: readonly ConversationDirect
         })) attention.add(id)
       }
     }
-    return { tracking, attention, ready: Object.keys(docs).length === sources.size }
+    return { tracking, attention, trackingDocs: docs, ready: Object.keys(docs).length === sources.size }
   }, [docs, directories, scope, sources])
 }

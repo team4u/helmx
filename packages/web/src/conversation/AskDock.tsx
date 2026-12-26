@@ -3,6 +3,7 @@ import type { AskSpec } from '@helmx/protocol/browser'
 import { resolveLocalizedText, Stack, Tabs, TabsList, TabsTrigger } from '@helmx/ui'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { useConversations, useHelmxExternalStore, useHelmxSelector, usePendingAsks } from '../lib/store-context.js'
+import { WorkAskPrompt } from './ask-dock/WorkAsk.js'
 import { AskCard } from './ask-dock/AskCard.js'
 import { resolveActiveAskId, selectAskDockPendingAsks } from './ask-dock-model.js'
 
@@ -52,7 +53,7 @@ function AskDockActive({
     if (activeAskId) setFocusRequest(prev => ({ askId: activeAskId, seq: (prev?.seq ?? 0) + 1 }))
   }, [multiple, activeAskId])
 
-  if (activeAskId === null) return null
+  if (activeAskId === null) return <WorkAskPrompt conversationId={conversationId} />
   // Focus hand-off only when the request the user was on has settled (or on first arrival); switching tabs keeps focus on the strip.
   const userSelected = activeId === activeAskId
   const sourceOf = (ask: AskSpec) =>

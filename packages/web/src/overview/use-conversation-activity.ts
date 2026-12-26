@@ -1,10 +1,12 @@
 import { createContext, useMemo } from 'react'
-import { useConversationSummary, useHelmxSelector } from '../lib/store-context.js'
+import { useAuthenticated, useConversationSummary, useHelmxExternalStore, useHelmxSelector, usePlugins, useSseConnected } from '../lib/store-context.js'
 import { useActivityBackground, useAttentionTrees, useReadingTargets, useViewedConversations } from '../shell/use-attention-indicator.js'
 import { resolveNotificationRootId } from '../shell/quiet-notify-model.js'
 import { projectOf } from './conversation-groups.js'
 import { useConversationGrouping } from './use-conversation-grouping.js'
 import { useConversationTracking } from './use-conversation-tracking.js'
+import { collectEnabledPluginIds } from '../shell/conversation-status-model.js'
+import { globalWork, trackedWork } from './tracked-work.js'
 import { treeAttention } from './tree-attention.js'
 
 export function useConversationActivity(conversationId?: number) {
@@ -18,7 +20,15 @@ export function useConversationActivity(conversationId?: number) {
   const project = useMemo(() => rootId === undefined ? undefined : projectOf(directories, rootId), [directories, rootId])
   const scope = useMemo(() => conversationId === undefined || rootId === undefined ? undefined : { id: conversationId, rootId, project, conversation },
     [conversationId, rootId, project, conversation])
-  const { tracking, attention, ready } = useConversationTracking(directories, project)
+  const { tracking, attention, trackingDocs, ready } = useConversationTracking(directories, project)
+  const store = useHelmxExternalStore()
+  const authenticated = useAuthenticated()
+  const connected = useSseConnected()
+  const plugins = usePlugins()
+  const global = useHelmxSelector(s => globalWork(s, conversationId))
+  const work = useMemo(() => !store || !authenticated || !connected || directoryIssue ? [] : trackedWork(store, {
+    docs: trackingDocs, trees, directories, asks, conversationId, global, active: collectEnabledPluginIds(plugins),
+  }), [store, authenticated, connected, directoryIssue, trackingDocs, trees, directories, asks, conversationId, global, plugins])
   const pending = useMemo(() => {
     const cache = new WeakMap<object, ReturnType<typeof treeAttention>>()
     return (tree: typeof trees[number], members = tree.members) => {
@@ -30,8 +40,8 @@ export function useConversationActivity(conversationId?: number) {
       return items
     }
   }, [asks, attention])
-  return useMemo(() => ({ scope, directories, directoryIssue, trees, pending, background, tracking, viewed, ready: ready && !pendingBadgeDocs.size }),
-    [scope, directories, directoryIssue, trees, pending, background, tracking, viewed, ready, pendingBadgeDocs])
+  return useMemo(() => ({ scope, directories, directoryIssue, trees, pending, background, tracking, work, viewed, ready: ready && !pendingBadgeDocs.size }),
+    [scope, directories, directoryIssue, trees, pending, background, tracking, work, viewed, ready, pendingBadgeDocs])
 }
 
 export type ConversationActivity = ReturnType<typeof useConversationActivity>
