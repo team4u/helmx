@@ -225,3 +225,26 @@ test('a newer SSE default wins over the delayed PUT response and cancels queued 
     assert.ok(store.getNotices().some(n => n.level === 'warning'))
   })
 })
+
+test('a failed PUT cannot rebase queued sidebar changes onto a different assistant received via SSE', async () => {
+  const store = makeTestStore()
+  activeStore = store
+  const pending = deferred<void>()
+  const remote = { ...store.getPrefsSlice().uiPreferences, assistantHomeConversationId: 18 }
+  let writes = 0
+  await withFetchStub(async () => {
+    writes++
+    await pending.promise
+    throw new Error('offline')
+  }, async () => {
+    store.actions.setAssistantHomeConversation(17)
+    store.actions.updateSidebarViewsPreference({ pinnedOverrides: { 'builtin:acp/agents': true }, pinnedOrder: [] })
+    store.applyServerUiPreferences(remote)
+    pending.resolve()
+    await flushMicrotasks()
+    assert.equal(writes, 1)
+    assert.deepEqual(store.getPrefsSlice().uiPreferences, remote)
+    assert.deepEqual(loadCachedUiPreferences(store.uiState), remote)
+    assert.ok(store.getNotices().some(n => n.level === 'error'))
+  })
+})

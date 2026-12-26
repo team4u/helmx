@@ -520,10 +520,11 @@ export class HelmxExternalStore {
           if (this.uiPrefsPendingNext === null) this.commitUiPreferences(saved)
         } catch (err) {
           if (this.disposed || this.uiPrefsEpoch !== epoch) return
-          if (err instanceof ApiClientError && err.code === 'ui_preferences_conflict') {
+          const conflict = err instanceof ApiClientError && err.code === 'ui_preferences_conflict'
+          if (conflict || !areUiPreferencesEqual(expected, this.serverUiPreferences)) {
             // A queued edit was based on the same stale snapshot. Reapplying it would overwrite a different device's choice.
             this.uiPrefsPendingNext = null
-            if (expected === this.serverUiPreferences) {
+            if (conflict && expected === this.serverUiPreferences) {
               const current = parseUiPreferencesOrNull(err.details?.current)
               if (current) this.serverUiPreferences = current
             }
