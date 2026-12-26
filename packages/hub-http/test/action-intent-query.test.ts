@@ -4,6 +4,7 @@
  * and proof that a refused call never reaches a write handler. Plan Mode is not involved.
  */
 import assert from 'node:assert/strict'
+import type { ActionManifest, ApiErrorBody } from '@helmx/protocol'
 import { test, type TestContext } from 'vitest'
 import { createPluginHostHarness } from './helpers/mock-kernel.js'
 
@@ -35,14 +36,22 @@ async function openActions(t: TestContext) {
       method: 'POST', headers: { 'content-type': 'application/json', ...headers },
       body: JSON.stringify({ input: { value }, ...extra }),
     })
-    return { status: res.status, body: await res.json() as any }
+    const body: unknown = await res.json()
+    return { status: res.status, body }
   }
-  return { env, executed, invoke }
+  async function reject(path: string, value: unknown, status: number, code: string, headers?: Record<string, string>) {
+    const res = await invoke(path, value, headers)
+    assert.equal(res.status, status, path)
+    const { error } = res.body as ApiErrorBody
+    assert.equal(error.code, code, path)
+    return error
+  }
+  return { env, executed, invoke, reject }
 }
 
 test('intent=query rejects malformed intent and invalid input before dispatch, defaults only on absence', async (t) => {
-  const { env, executed, invoke } = await openActions(t)
-  const catalog = await (await env.req('/api/actions')).json() as Array<{ pluginId: string; id: string; readOnly?: boolean; idempotent?: boolean }>
+  const { env, executed, invoke, reject } = await openActions(t)
+  const catalog = await (await env.req('/api/actions')).json() as ActionManifest[]
   const find = (id: string) => catalog.find((a) => a.pluginId === RO_PLUGIN_ID && a.id === id)
   assert.equal(find('pure_read')?.readOnly, true)
   assert.equal(find('pure_read')?.idempotent, true)
@@ -50,9 +59,7 @@ test('intent=query rejects malformed intent and invalid input before dispatch, d
 
   // Both read and write inputs must fail validation before the readOnly decision.
   for (const id of ['pure_read', 'idempotent_write']) {
-    const bad = await invoke(`${id}?intent=query`, 'x')
-    assert.equal(bad.status, 400)
-    assert.equal(bad.body.error.code, 'validation_error')
+    await reject(`${id}?intent=query`, 'x', 400, 'validation_error')
   }
   assert.deepEqual(executed, [])
 
@@ -63,10 +70,7 @@ test('intent=query rejects malformed intent and invalid input before dispatch, d
   ]
   for (const [id, queries] of [['idempotent_write', malformed], ['pure_read', ['?intent=', '?intent=query&intent=']]] as const) {
     for (const query of queries) {
-      const res = await invoke(id + query, 3)
-      assert.equal(res.status, 400, query)
-      assert.equal(res.body.error.code, 'validation_error', query)
-      assert.match(res.body.error.message, /intent/)
+      assert.match((await reject(id + query, 3, 400, 'validation_error')).message, /intent/)
     }
   }
   assert.deepEqual(executed, [])
@@ -76,14 +80,12 @@ test('intent=query rejects malformed intent and invalid input before dispatch, d
   assert.deepEqual(executed.splice(0), ['idempotent_write', 'idempotent_write'])
   assert.equal((await invoke('pure_read', 4, {}, { intent: 'query' })).status, 400)
   assert.deepEqual(executed, [])
-  const missing = await invoke('nope?intent=query', 1)
-  assert.equal(missing.status, 404)
-  assert.equal(missing.body.error.code, 'unknown_action')
+  await reject('nope?intent=query', 1, 404, 'unknown_action')
   assert.equal((await invoke('pure_read?intent=query', 1, { authorization: '' })).status, 401)
 })
 
 test.for(['user', 'scoped process'] as const)('intent=query enforces scope and readOnly for %s tokens', async (caller, t) => {
-  const { env, invoke, executed } = await openActions(t)
+  const { env, invoke, executed, reject } = await openActions(t)
   const token = caller === 'user' ? undefined : env.processTokens.createScopedProcessToken({
     nodeId: 'local', principal: 'refresher', allowActions: [`${RO_PLUGIN_ID}.idempotent_write`, `${RO_PLUGIN_ID}.pure_read`],
   })
@@ -93,16 +95,13 @@ test.for(['user', 'scoped process'] as const)('intent=query enforces scope and r
   assert.deepEqual(await invoke('idempotent_write', 1, auth), { status: 200, body: { value: 1, by: 'plugin' } })
   assert.deepEqual(executed, ['idempotent_write'])
   assert.deepEqual(await invoke('pure_read?intent=query', value, auth), { status: 200, body: { value, by: 'plugin' } })
-  for (const id of ['idempotent_write', 'plain']) {
-    const refused = await invoke(`${id}?intent=query`, value, auth)
-    assert.equal(refused.status, 403)
-    // Scope must win over readOnly for an action outside allowActions.
-    if (token && id === 'plain') assert.equal(refused.body.error.code, 'process_token_action_forbidden')
-    else {
-      assert.equal(refused.body.error.code, 'action_not_read_only')
-      assert.equal(refused.body.error.details.pluginId, RO_PLUGIN_ID)
-      assert.equal(refused.body.error.details.actionId, id)
-    }
+  // Scope must win over readOnly for an action outside allowActions.
+  for (const [id, code] of [
+    ['idempotent_write', 'action_not_read_only'],
+    ['plain', token ? 'process_token_action_forbidden' : 'action_not_read_only'],
+  ] as const) {
+    const error = await reject(`${id}?intent=query`, value, 403, code, auth)
+    assert.partialDeepStrictEqual(error.details, { pluginId: RO_PLUGIN_ID, actionId: id })
   }
   assert.deepEqual(executed, ['idempotent_write', 'pure_read'])
 })

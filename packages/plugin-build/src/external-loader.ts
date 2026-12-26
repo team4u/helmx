@@ -2,7 +2,6 @@
  * External plugin entrypoint resolution, dynamic import & definition validation, normalization,
  * source-directory lookup, and controlled hot reload with rollback.
  */
-import { readdirSync } from 'node:fs';
 import { isAbsolute, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import {
@@ -24,7 +23,7 @@ import {
   type BackendTsTransformFn,
 } from '@helmx/env-io';
 import { assertContainedInPluginDir, describeError } from './client-paths.js';
-import { externalPluginsDir } from './installed-plugins-dir.js';
+import { externalPluginsDir, installedPluginDirectories } from './installed-plugins-dir.js';
 import {
   MANIFEST_PLUGIN_ID_PATTERN,
   dedupePreserveOrder,
@@ -57,11 +56,7 @@ export async function requirePluginSummary(
 }
 
 export async function resolvePluginEntry(dirPath: string): Promise<string> {
-  return resolvePluginEntryFromManifest(inspectPluginDirManifest(dirPath, { readPackageJson: 'when-no-plugin-json' }), {
-    missingStatus: 500,
-    readFailureCode: 'plugin_scan_failed',
-    dirDetailKey: 'dirPath',
-  });
+  return resolvePluginEntryFromManifest(inspectPluginDirManifest(dirPath, { readPackageJson: 'when-no-plugin-json' }));
 }
 
 export async function importPluginDefinition(
@@ -193,18 +188,8 @@ async function findPluginSource(
   pluginId: string,
   options: { transform?: BackendTsTransformFn } = {},
 ): Promise<{ dir: string; definition: PluginDefinition } | undefined> {
-  const pluginsDir = externalPluginsDir(dataDir);
-  let entries;
-  try {
-    entries = readdirSync(pluginsDir, { withFileTypes: true });
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
-    throw err;
-  }
   const hits: Array<{ dir: string; definition: PluginDefinition }> = [];
-  for (const entry of entries) {
-    if (!entry.isDirectory() || entry.name.startsWith('.')) continue;
-    const dirPath = resolve(pluginsDir, entry.name);
+  for (const { dir: dirPath } of installedPluginDirectories(dataDir)) {
     const releaseTsRoot = registerPluginTsRoot(dirPath, { transform: options.transform });
     try {
       const definition = await importPluginDefinition(dirPath, await resolvePluginEntry(dirPath));

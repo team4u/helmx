@@ -170,55 +170,58 @@ export async function startHub(options: StartHubOptions): Promise<NodeHubHandle>
     }
   })
 
-  const nodeGateways = kernel.nodeControl?.attach(server)
-  const pluginChannelGateway = kernel.plugins?.consumeChannelTicket === undefined ? undefined :
-    attachPluginChannelGateway(server, {
-      plugins: kernel.plugins,
-      allowedWsOrigins: options.allowedWsOrigins,
-      firstFrameTimeoutMs: options.pluginChannelFirstFrameTimeoutMs,
-      redactText,
+  let nodeGateways: ReturnType<NodeControlPort['attach']> | undefined
+  let pluginChannelGateway: ReturnType<typeof attachPluginChannelGateway> | undefined
+  const closeGateway = async (gateway: { close(): Promise<void> } | undefined, name: string) => {
+    try { await gateway?.close() } catch (err) { logError(`node adapter error: closing ${name} failed`, err) }
+  }
+  const closeIngress = () => ingressClosedPromise ??= (async () => {
+    await closeGateway(pluginChannelGateway, 'plugin channel gateway')
+    for (const controller of inflight) controller.abort()
+    inflight.clear()
+  })()
+  const close = () => closedPromise ??= (async () => {
+    await closeIngress()
+    await closeGateway(nodeGateways, 'node gateways')
+    await new Promise<void>((resolve) => {
+      server.close(() => resolve())
+      server.closeAllConnections()
+    })
+  })()
+
+  // Once attached, the gateways belong to this listener even if listen or publication fails.
+  try {
+    nodeGateways = kernel.nodeControl?.attach(server)
+    pluginChannelGateway = kernel.plugins?.consumeChannelTicket === undefined ? undefined :
+      attachPluginChannelGateway(server, {
+        plugins: kernel.plugins,
+        allowedWsOrigins: options.allowedWsOrigins,
+        firstFrameTimeoutMs: options.pluginChannelFirstFrameTimeoutMs,
+        redactText,
+      })
+
+    server.requestTimeout = 0
+    server.headersTimeout = 60_000
+    server.keepAliveTimeout = 65_000
+
+    await new Promise<void>((resolve, reject) => {
+      server.once('error', reject)
+      server.listen(port, hostname, () => { server.off('error', reject); resolve() })
     })
 
-  server.requestTimeout = 0
-  server.headersTimeout = 60_000
-  server.keepAliveTimeout = 65_000
+    const address = server.address() as AddressInfo
+    const actualPort = address.port
+    const url = `http://${formatUrlHost(hostname)}:${actualPort}`
+    kernel.setHubUrl?.(url)
+    kernel.setHubListenInfo?.({
+      host: hostname,
+      ...(address.address && address.address !== hostname ? { resolvedAddress: address.address } : {}),
+      port: actualPort,
+    })
 
-  await new Promise<void>((resolve, reject) => {
-    server.once('error', reject)
-    server.listen(port, hostname, () => { server.off('error', reject); resolve() })
-  })
-
-  const address = server.address() as AddressInfo
-  const actualPort = address.port
-  const url = `http://${formatUrlHost(hostname)}:${actualPort}`
-  kernel.setHubUrl?.(url)
-  kernel.setHubListenInfo?.({
-    host: hostname,
-    ...(address.address && address.address !== hostname ? { resolvedAddress: address.address } : {}),
-    port: actualPort,
-  })
-
-  const closeIngress = (): Promise<void> => {
-    if (ingressClosedPromise !== undefined) return ingressClosedPromise
-    ingressClosedPromise = (async () => {
-      await pluginChannelGateway?.close().catch((err: unknown) => logError('node adapter error: closing plugin channel gateway failed', err))
-      for (const controller of inflight) controller.abort()
-      inflight.clear()
-    })()
-    return ingressClosedPromise
+    return { url, get port() { return actualPort }, server, closeIngress, close }
+  } catch (error) {
+    await close()
+    throw error
   }
-
-  const close = (): Promise<void> => {
-    if (closedPromise !== undefined) return closedPromise
-    closedPromise = (async () => {
-      await closeIngress()
-      await nodeGateways?.close().catch((err: unknown) => logError('node adapter error: closing node gateways failed', err))
-      server.closeAllConnections?.()
-      server.closeIdleConnections?.()
-      await new Promise<void>((resolve) => server.close(() => resolve()))
-    })()
-    return closedPromise
-  }
-
-  return { url, get port() { return actualPort }, server, closeIngress, close } satisfies NodeHubHandle
 }

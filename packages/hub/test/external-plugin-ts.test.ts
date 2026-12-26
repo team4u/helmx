@@ -1,6 +1,7 @@
 /**
  * 后端插件 TS 即时转译加载与越界防护专项测试（共享单实例 createHelmx + 纯 node 子进程校验）。
  */
+import { writeRawPlugin } from './helpers/plugin-files.js'
 import { registerPluginTsRoot } from '@helmx/env-io'
 import { debugBackendTsLoaderState } from '@helmx/kernel/testing'
 import { createPluginBuildProvider, scanExternalPlugins } from '@helmx/plugin-build'
@@ -16,21 +17,17 @@ const globalFlag = (name: string) => (globalThis as Record<string, unknown>)[nam
 
 function writeTsPlugin(pluginsDir: string, dir = 'ts-demo') {
   const counterName = `__init_${dir.replace(/[^A-Za-z0-9_]/g, '_')}`
-  const dirPath = join(pluginsDir, dir)
-  mkdirSync(join(dirPath, 'lib', 'shapes'), { recursive: true })
-  mkdirSync(join(dirPath, 'assets'), { recursive: true })
-  mkdirSync(join(dirPath, 'node_modules', 'demo-dep'), { recursive: true })
-  writeFileSync(join(dirPath, 'node_modules', 'demo-dep', 'package.json'), JSON.stringify({ name: 'demo-dep', version: '1.0.0', type: 'module', main: 'index.js' }))
-  writeFileSync(join(dirPath, 'node_modules', 'demo-dep', 'index.js'), 'export const depName = "demo-dep-ok"\n')
-  writeFileSync(join(dirPath, 'lib', 'math.ts'), 'export const addTen = (n: number): number => n + 10\n')
-  writeFileSync(join(dirPath, 'lib', 'greet.ts'), 'export const greet = (who: string): string => `hi-${who}`\n')
-  writeFileSync(join(dirPath, 'lib', 'shapes', 'index.ts'), 'export const shape = (): string => "circle"\n')
-  writeFileSync(join(dirPath, 'lib', 'lazy.ts'), 'export const lazyValue = "lazy-ok"\n')
-  writeFileSync(join(dirPath, 'config.json'), JSON.stringify({ tag: 'json-ok' }))
-  writeFileSync(join(dirPath, 'assets', 'banner.txt'), 'helmx-ts-plugin-asset\n')
-  writeFileSync(join(dirPath, 'lib', 'host-marker.ts'), "import { HelmxError } from '@helmx/protocol'\nexport const marker = new HelmxError('marker', 'marker')\nexport const ctor = HelmxError\n")
-  writeFileSync(join(dirPath, 'plugin.json'), JSON.stringify({ id: dir, main: 'index.ts' }))
-  writeFileSync(join(dirPath, 'index.ts'), `import { readFileSync } from 'node:fs'
+  const dirPath = writeRawPlugin(pluginsDir, dir, { id: dir, main: 'index.ts' }, {
+    'node_modules/demo-dep/package.json': JSON.stringify({ name: 'demo-dep', version: '1.0.0', type: 'module', main: 'index.js' }),
+    'node_modules/demo-dep/index.js': 'export const depName = "demo-dep-ok"\n',
+    'lib/math.ts': 'export const addTen = (n: number): number => n + 10\n',
+    'lib/greet.ts': 'export const greet = (who: string): string => `hi-${who}`\n',
+    'lib/shapes/index.ts': 'export const shape = (): string => "circle"\n',
+    'lib/lazy.ts': 'export const lazyValue = "lazy-ok"\n',
+    'config.json': JSON.stringify({ tag: 'json-ok' }),
+    'assets/banner.txt': 'helmx-ts-plugin-asset\n',
+    'lib/host-marker.ts': "import { HelmxError } from '@helmx/protocol'\nexport const marker = new HelmxError('marker', 'marker')\nexport const ctor = HelmxError\n",
+    'index.ts': `import { readFileSync } from 'node:fs'
 import { createHash } from 'node:crypto'
 import { depName } from 'demo-dep'
 import { HelmxError } from '@helmx/protocol'
@@ -58,20 +55,9 @@ export default {
     })
   },
 }
-`)
+`,
+  })
   return { dirPath, counterName }
-}
-
-function writeRawPlugin(pluginsDir: string, dir: string, manifest: Record<string, unknown>, files: Record<string, string>) {
-  const base = join(pluginsDir, dir)
-  mkdirSync(base, { recursive: true })
-  writeFileSync(join(base, 'plugin.json'), JSON.stringify(manifest))
-  for (const [rel, content] of Object.entries(files)) {
-    const full = join(base, rel)
-    mkdirSync(join(full, '..'), { recursive: true })
-    writeFileSync(full, content)
-  }
-  return base
 }
 
 let sharedDataDir = '', outsideDir = '', demoCounter = '', cycleCounter = '', cleanDirPath = ''

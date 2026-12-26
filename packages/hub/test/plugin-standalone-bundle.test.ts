@@ -2,6 +2,7 @@
  * Standalone plugin bundle E2E: buildPluginStandaloneBundle -> 4-stage doctor (with/without buildProvider)
  * -> PluginPackageManager.install(enable:true) with zero npm calls -> live backend action & prebuilt plaintext client.
  */
+import { writeTree } from './helpers/plugin-files.js'
 import { createModels } from '@earendil-works/pi-ai/models'
 import { fauxProvider } from '@earendil-works/pi-ai/providers/faux'
 import { createEnvFabric } from '@helmx/envfabric'
@@ -10,29 +11,20 @@ import { createPlatform } from '@helmx/platform'
 import { buildPluginStandaloneBundle, createPluginBuildProvider, createPluginManagement, doctorPluginDir, type PackageRunner } from '@helmx/plugin-build'
 import { HelmxError, PLUGIN_CLIENT_CSS_EXPORT } from '@helmx/protocol'
 import assert from 'node:assert/strict'
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
-import { dirname, join } from 'node:path'
+import { existsSync, readdirSync, readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { test } from 'vitest'
-import { cleanupDir } from './helpers/hub-test-env.js'
+import { useTempDir } from './helpers/hub-test-env.js'
 
-function listFilesRecursive(root: string, prefix = ''): string[] {
-  const out: string[] = []
-  for (const e of readdirSync(root, { withFileTypes: true })) {
-    const rel = prefix ? `${prefix}/${e.name}` : e.name
-    if (e.isDirectory()) out.push(...listFilesRecursive(join(root, e.name), rel))
-    else if (e.isFile()) out.push(rel)
-  }
-  return out.sort()
+function assertStandalone(dir: string) {
+  assert.equal(readdirSync(dir, { recursive: true, encoding: 'utf8' }).some(file => file.endsWith('.gz')), false)
+  for (const name of ['package.json', 'node_modules']) assert.equal(existsSync(join(dir, name)), false)
 }
 
 test('standalone bundle E2E: build -> 4-stage doctor -> install(enable:true) with zero npm calls and live backend/frontend execution', async (t) => {
-  const rootDir = mkdtempSync(join(tmpdir(), 'helmx-standalone-e2e-'))
-  const teardown: Array<() => Promise<void>> = []
-  t.onTestFinished(async () => { for (const close of teardown.reverse()) await close(); await cleanupDir(rootDir) })
-
+  const rootDir = useTempDir(t, 'helmx-standalone-e2e-')
   const [srcDir, bundleDir, hubDataDir] = [join(rootDir, 'src-plugin'), join(rootDir, 'bundle-out'), join(rootDir, 'hub-data')]
-  const files: Record<string, string> = {
+  writeTree(srcDir, {
     'node_modules/tiny-calc-esm/package.json': JSON.stringify({ name: 'tiny-calc-esm', type: 'module', main: 'index.js' }),
     'node_modules/tiny-calc-esm/index.js': 'export function doubleValue(n) { return n * 2 }\n',
     'node_modules/tiny-fmt-cjs/package.json': JSON.stringify({ name: 'tiny-fmt-cjs', main: 'index.js' }),
@@ -44,8 +36,7 @@ test('standalone bundle E2E: build -> 4-stage doctor -> install(enable:true) wit
     'index.ts': `import { HelmxError, type PluginDefinition } from '@helmx/protocol'\nimport { doubleValue } from 'tiny-calc-esm'\nimport fmt from 'tiny-fmt-cjs'\nexport default { id: 'calc-widget', name: 'Calc Widget', version: '1.0.0', clientRoot: './client', definePlugin(ctx) { ctx.action({ id: 'compute', description: 'Double & format', inputSchema: { type: 'object', properties: { value: { type: 'number' } }, required: ['value'], additionalProperties: false }, outputSchema: { type: 'object', properties: { result: { type: 'number' }, tag: { type: 'string' } }, required: ['result', 'tag'], additionalProperties: false }, idempotent: true, handler(input: { value: number }) { if (!Number.isFinite(input.value)) throw new HelmxError('validation_error', 'invalid', 400); const result = doubleValue(input.value); return { result, tag: fmt.label('calc', result) } } }); ctx.ui.workbenchPanel({ id: 'calc-panel', label: 'Calc Panel', client: { module: 'index.tsx', export: 'CalcPanel' } }) } } satisfies PluginDefinition\n`,
     'client/styles.css': '@media (hover: hover) { .calc-widget-box:hover { opacity: 0.9; } }\n',
     'client/index.tsx': `import { Badge } from '@helmx/ui'\nimport { WIDGET_TITLE } from 'tiny-widget-ui'\nimport './styles.css'\nexport function CalcPanel() { void Badge; return WIDGET_TITLE }\n`,
-  }
-  for (const [rel, content] of Object.entries(files)) { const full = join(srcDir, rel); mkdirSync(dirname(full), { recursive: true }); writeFileSync(full, content) }
+  })
 
   const bp = createPluginBuildProvider()
   let verifiedStaged = false
@@ -58,7 +49,7 @@ test('standalone bundle E2E: build -> 4-stage doctor -> install(enable:true) wit
     },
   })
   assert.deepEqual([verifiedStaged, built.pluginId, built.hasClient], [true, 'calc-widget', true])
-  assert.equal(listFilesRecursive(bundleDir).some((f) => f.endsWith('.gz')) || existsSync(join(bundleDir, 'package.json')) || existsSync(join(bundleDir, 'node_modules')), false)
+  assertStandalone(bundleDir)
 
   const docNoBp = await doctorPluginDir(bundleDir, { createDoctorHost: (d) => createPluginDoctorHost(d) })
   assert.deepEqual([docNoBp.ok, docNoBp.checks.map((c) => c.id)], [true, ['manifest', 'backend', 'register', 'client']])
@@ -71,7 +62,7 @@ test('standalone bundle E2E: build -> 4-stage doctor -> install(enable:true) wit
     execution: createEnvFabric, platform: createPlatform, dataDir: hubDataDir, cwd: hubDataDir, model: 'faux/faux-1', models, autoResume: false,
     pluginManagementProvider: (ctx) => createPluginManagement({ ...ctx, runner: spyRunner }),
   })
-  teardown.push(() => kernel.close())
+  t.onTestFinished(() => kernel.close())
 
   const inst = await kernel.pluginManagement!.install(bundleDir, { enable: true })
   assert.deepEqual([runnerCalls.length, inst.record.pluginId, inst.summary.id, inst.summary.enabled, inst.enableError], [0, 'calc-widget', 'calc-widget', true, undefined])
@@ -81,6 +72,6 @@ test('standalone bundle E2E: build -> 4-stage doctor -> install(enable:true) wit
   assert.ok(mod.gzipped === undefined && mod.exports.includes('CalcPanel') && mod.exports.includes(PLUGIN_CLIENT_CSS_EXPORT) && /bundled-widget-title/.test(mod.code) && mod.code.includes('data-plugin-id=\\"calc-widget\\"'))
 
   const installedDir = join(hubDataDir, 'installed-plugins', 'calc-widget')
-  assert.equal(listFilesRecursive(installedDir).some((f) => f.endsWith('.gz')) || existsSync(join(installedDir, 'package.json')) || existsSync(join(installedDir, 'node_modules')), false)
+  assertStandalone(installedDir)
   assert.equal(readFileSync(join(installedDir, 'plugin.json'), 'utf8').includes('"main": "index.mjs"'), true)
 })

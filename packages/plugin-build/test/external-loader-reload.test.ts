@@ -50,11 +50,9 @@ function writePluginSource(dataDir: string): string {
 const mutationsOf = (calls: HostCall[]) => calls.filter((c) => c.op !== 'list').map((c) => c.op)
 const registersOf = (calls: HostCall[]) => calls.filter((c) => c.op === 'register')
 
-test('reloadExternalPlugin: happy swap preserves enabled state & generation; rollback succeeds or reports honestly on failure', async (t) => {
+test('reloadExternalPlugin: happy swap preserves enabled state & generation', async (t) => {
   const dataDir = useTempDir(t, 'helmx-ext-reload-')
   const sourceDir = writePluginSource(dataDir)
-
-  // 1. Happy path
   const ok = makeReloadHost({ enabled: true })
   const result = await reloadExternalPlugin(dataDir, PLUGIN_ID, ok.host)
   assert.equal(result.pluginId, PLUGIN_ID)
@@ -65,60 +63,45 @@ test('reloadExternalPlugin: happy swap preserves enabled state & generation; rol
   assert.equal(reg?.definition?.id, PLUGIN_ID)
   assert.equal(reg?.definition?.clientRoot, sourceDir)
   assert.deepEqual(reg?.options, { enabled: true, tsRoot: sourceDir })
-
-  // 2. Swap fails, rollback succeeds (rolledBack: true)
-  const rbOk = makeReloadHost({ enabled: false, registerOutcomes: [new Error('slash conflict')] })
-  const rbErr = await assertRejectsHelmx(
-    () => reloadExternalPlugin(dataDir, PLUGIN_ID, rbOk.host),
-    'plugin_reload_failed',
-    500,
-    /^re-registration failed during reload \(rolled back to pre-reload instance; previous definition remains active\): slash conflict$/,
-  )
-  const rbDetails = rbErr.details as { pluginId: string; sourceDir: string; rolledBack: boolean; rollbackError?: unknown; cause?: { message: string } }
-  assert.equal(rbDetails.rolledBack, true)
-  assert.equal(rbDetails.rollbackError, undefined)
-  assert.equal(rbDetails.pluginId, PLUGIN_ID)
-  assert.equal(rbDetails.sourceDir, sourceDir)
-  assert.equal(rbDetails.cause?.message, 'slash conflict')
-  assert.deepEqual(mutationsOf(rbOk.calls), ['unregister', 'register', 'register'])
-  const [swap, rollback] = registersOf(rbOk.calls)
-  assert.deepEqual(swap?.options, { enabled: false, tsRoot: sourceDir })
-  assert.deepEqual(rollback?.options, { enabled: false, tsRoot: sourceDir })
-  assert.equal(rollback?.definition?.id, PLUGIN_ID)
-  assert.equal(rollback?.definition?.clientRoot, sourceDir)
-
-  // 3. Both swap and rollback fail (rolledBack: false + rollbackError)
-  const rbFail = makeReloadHost({ enabled: true, registerOutcomes: [new Error('swap boom'), new Error('rollback boom')] })
-  const failErr = await assertRejectsHelmx(
-    () => reloadExternalPlugin(dataDir, PLUGIN_ID, rbFail.host),
-    'plugin_reload_failed',
-    500,
-    /^re-registration failed during reload \(rollback also failed; plugin is currently unregistered — fix manually and retry\): swap boom$/,
-  )
-  const failDetails = failErr.details as { rolledBack: boolean; rollbackError?: { message: string }; cause?: { message: string } }
-  assert.equal(failDetails.rolledBack, false)
-  assert.equal(failDetails.rollbackError?.message, 'rollback boom')
-  assert.equal(failDetails.cause?.message, 'swap boom')
-  assert.deepEqual(mutationsOf(rbFail.calls), ['unregister', 'register', 'register'])
 })
 
-test('reloadExternalPlugin: rejects id drift (409), post-swap missing (500), builtin/unregistered/missing-source, and handles unregister failures', async (t) => {
+test.for([
+  { enabled: false, swap: 'slash conflict', rollback: undefined,
+    message: /^re-registration failed during reload \(rolled back to pre-reload instance; previous definition remains active\): slash conflict$/ },
+  { enabled: true, swap: 'swap boom', rollback: 'rollback boom',
+    message: /^re-registration failed during reload \(rollback also failed; plugin is currently unregistered — fix manually and retry\): swap boom$/ },
+])('reloadExternalPlugin: $swap, rollback failure = $rollback', async ({ enabled, swap, rollback, message }, t) => {
+  const dataDir = useTempDir(t, 'helmx-ext-reload-')
+  const sourceDir = writePluginSource(dataDir)
+  const { host, calls } = makeReloadHost({ enabled, registerOutcomes: [new Error(swap), rollback ? new Error(rollback) : undefined] })
+  const error = await assertRejectsHelmx(reloadExternalPlugin(dataDir, PLUGIN_ID, host), 'plugin_reload_failed', 500, message)
+  const details = error.details as { pluginId: string; sourceDir: string; rolledBack: boolean; rollbackError?: Error; cause?: Error }
+  assert.deepEqual([details.pluginId, details.sourceDir, details.rolledBack], [PLUGIN_ID, sourceDir, rollback === undefined])
+  assert.equal(details.cause?.message, swap)
+  if (rollback) assert.equal(details.rollbackError?.message, rollback)
+  else assert.equal(details.rollbackError, undefined)
+  assert.deepEqual(mutationsOf(calls), ['unregister', 'register', 'register'])
+  for (const reg of registersOf(calls)) {
+    assert.deepEqual(reg.options, { enabled, tsRoot: sourceDir })
+    assert.equal(reg.definition?.id, PLUGIN_ID)
+    assert.equal(reg.definition?.clientRoot, sourceDir)
+  }
+})
+
+test.for([
+  ['builtin:mentions', 'plugin_locked', 403],
+  [PLUGIN_ID, 'unknown_plugin', 404],
+  [PLUGIN_ID, 'plugin_source_missing', 404],
+] as const)('reloadExternalPlugin: %s rejects with %s before mutation', async ([id, code, status], t) => {
   const dataDir = useTempDir(t, 'helmx-ext-reload-guards-')
+  const { host, calls } = makeReloadHost({ enabled: true, hideAfterLists: code === 'unknown_plugin' ? 0 : undefined })
+  const err = await assertRejectsHelmx(reloadExternalPlugin(dataDir, id, host), code, status)
+  assert.deepEqual(code === 'plugin_locked' ? calls : mutationsOf(calls), [])
+  if (code === 'plugin_source_missing') assert.deepEqual(err.details, { pluginId: id, pluginsDir: join(dataDir, 'installed-plugins') })
+})
 
-  // Builtin, unregistered, and missing-source rejected without touching host
-  const builtin = makeReloadHost({ enabled: true })
-  await assertRejectsHelmx(() => reloadExternalPlugin(dataDir, 'builtin:mentions', builtin.host), 'plugin_locked', 403)
-  assert.deepEqual(builtin.calls, [])
-
-  const unregistered = makeReloadHost({ enabled: true, hideAfterLists: 0 })
-  await assertRejectsHelmx(() => reloadExternalPlugin(dataDir, PLUGIN_ID, unregistered.host), 'unknown_plugin', 404)
-  assert.deepEqual(mutationsOf(unregistered.calls), [])
-
-  const noSrc = makeReloadHost({ enabled: true })
-  const missingErr = await assertRejectsHelmx(() => reloadExternalPlugin(dataDir, PLUGIN_ID, noSrc.host), 'plugin_source_missing', 404)
-  assert.deepEqual(missingErr.details, { pluginId: PLUGIN_ID, pluginsDir: join(dataDir, 'installed-plugins') })
-  assert.deepEqual(mutationsOf(noSrc.calls), [])
-
+test('reloadExternalPlugin: rejects id drift (409), post-swap missing (500), and handles unregister failures', async (t) => {
+  const dataDir = useTempDir(t, 'helmx-ext-reload-guards-')
   // Now create source for remaining tests
   const sourceDir = writePluginSource(dataDir)
 

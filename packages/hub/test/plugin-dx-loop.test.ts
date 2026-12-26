@@ -1,12 +1,13 @@
 /**
  * 外部插件生态 DX 闭环（代际加载 / doctorPluginDir / rescan / reload / DX HTTP）与受管包 HTTP 路由集成测试。
  */
+import { writeTree, writeExternalPlugin, writeRawPlugin } from './helpers/plugin-files.js'
 import { createPluginDoctorHost } from '@helmx/kernel'
 import { createPluginBuildProvider, doctorPluginDir } from '@helmx/plugin-build'
 import { HelmxError as HostHelmxError, type PluginBuildProvider, type PluginReloadResult, type PluginRescanResult } from '@helmx/protocol'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { afterAll, beforeAll, describe, test } from 'vitest'
 import {
@@ -25,56 +26,43 @@ let env: HubHandlerTestEnv
 
 function writeMinimalPlugin(pluginsDir: string, dir: string, probeValue = 'v1') {
   const counterName = `__dx_init_${dir.replace(/[^A-Za-z0-9_]/g, '_')}`
-  const dirPath = join(pluginsDir, dir)
-  mkdirSync(join(dirPath, 'lib'), { recursive: true })
-  writeFileSync(join(dirPath, 'plugin.json'), JSON.stringify({ id: dir, main: 'index.ts' }))
-  writeFileSync(join(dirPath, 'index.ts'), `import { sharedDep } from './lib/shared.js'
+  const dirPath = writeRawPlugin(pluginsDir, dir, { id: dir, main: 'index.ts' }, {
+    'index.ts': `import { sharedDep } from './lib/shared.js'
 declare global { var ${counterName}: number | undefined }
 globalThis.${counterName} = (globalThis.${counterName} ?? 0) + 1
 function definePlugin(ctx: any) {
   ctx.action({ id: 'probe', description: 'probe', inputSchema: { type: 'object', additionalProperties: false }, outputSchema: { type: 'object', required: ['value', 'shared'], additionalProperties: false, properties: { value: { type: 'string' }, shared: { type: 'string' } } }, idempotent: true, handler: () => ({ value: ${JSON.stringify(probeValue)}, shared: sharedDep() }) })
 }
 export default { id: '${dir}', name: 'DX plugin ${dir}', version: '0.1.0', definePlugin }
-`)
-  writeFileSync(join(dirPath, 'lib', 'shared.ts'), `import { HelmxError } from '@helmx/protocol'
+`,
+    'lib/shared.ts': `import { HelmxError } from '@helmx/protocol'
 declare global { var ${counterName}_lib: number | undefined }
 globalThis.${counterName}_lib = (globalThis.${counterName}_lib ?? 0) + 1
 export const sharedDep = (): string => 'shared:' + (HelmxError ? 'helmx-ok' : 'helmx-missing')
-`)
+`,
+  })
   return { dirPath, counterName }
 }
 
 function writeClientPlugin(pluginsDir: string, dir: string, actualExport = 'SamplePanel', declaredExport = actualExport) {
-  const dirPath = join(pluginsDir, dir)
-  mkdirSync(join(dirPath, 'client'), { recursive: true })
-  writeFileSync(join(dirPath, 'plugin.json'), JSON.stringify({ id: dir, main: 'index.ts', clientRoot: './client' }))
-  writeFileSync(join(dirPath, 'index.ts'), `function definePlugin(ctx: any) { ctx.ui.workbenchPanel({ id: 'panel', label: 'panel', client: { module: 'client.tsx', export: ${JSON.stringify(declaredExport)} } }) }\nexport default { id: '${dir}', definePlugin, clientRoot: './client' }\n`)
-  writeFileSync(join(dirPath, 'client', 'client.tsx'), `import React from 'react'\nimport { usePluginDoc } from '@helmx/plugin-client'\nexport function ${actualExport}(): React.JSX.Element { const s = usePluginDoc<{ n: number }>('state'); return React.createElement('div', null, 'n=', s?.n ?? 0) }\n`)
-  return dirPath
+  return writeRawPlugin(pluginsDir, dir, { id: dir, main: 'index.ts', clientRoot: './client' }, {
+    'index.ts': `function definePlugin(ctx: any) { ctx.ui.workbenchPanel({ id: 'panel', label: 'panel', client: { module: 'client.tsx', export: ${JSON.stringify(declaredExport)} } }) }\nexport default { id: '${dir}', definePlugin, clientRoot: './client' }\n`,
+    'client/client.tsx': `import React from 'react'\nimport { usePluginDoc } from '@helmx/plugin-client'\nexport function ${actualExport}(): React.JSX.Element { const s = usePluginDoc<{ n: number }>('state'); return React.createElement('div', null, 'n=', s?.n ?? 0) }\n`,
+  })
 }
 
 function writeSlashPlugin(pluginsDir: string, dir: string, slash: string) {
-  const dirPath = join(pluginsDir, dir)
-  mkdirSync(dirPath, { recursive: true })
-  writeFileSync(join(dirPath, 'plugin.json'), JSON.stringify({ id: dir, main: 'index.ts' }))
-  writeFileSync(join(dirPath, 'index.ts'), `function definePlugin(ctx: any) { ctx.action({ id: 'noop', description: 'empty', inputSchema: { type: 'object', additionalProperties: false }, outputSchema: { type: 'object', required: ['ok'], additionalProperties: false, properties: { ok: { type: 'boolean' } } }, idempotent: true, handler: () => ({ ok: true }) }); ctx.ui.command({ id: 'cmd', label: 'cmd', slash: ${JSON.stringify(slash)}, actionId: 'noop' }) }\nexport default { id: '${dir}', definePlugin }\n`)
-  return dirPath
+  return writeRawPlugin(pluginsDir, dir, { id: dir, main: 'index.ts' }, {
+    'index.ts': `function definePlugin(ctx: any) { ctx.action({ id: 'noop', description: 'empty', inputSchema: { type: 'object', additionalProperties: false }, outputSchema: { type: 'object', required: ['ok'], additionalProperties: false, properties: { ok: { type: 'boolean' } } }, idempotent: true, handler: () => ({ ok: true }) }); ctx.ui.command({ id: 'cmd', label: 'cmd', slash: ${JSON.stringify(slash)}, actionId: 'noop' }) }\nexport default { id: '${dir}', definePlugin }\n`,
+  })
 }
 
 function writeLocalPackage(parent: string, id: string, version = '1.0.0') {
-  const dir = join(parent, id)
-  mkdirSync(dir, { recursive: true })
-  writeFileSync(join(dir, 'plugin.json'), JSON.stringify({ id, version, main: 'index.mjs' }, null, 2))
-  writeFileSync(join(dir, 'index.mjs'), `export default { id: '${id}', version: '${version}', definePlugin(ctx) { ctx.action({ id: 'ping', description: 'p', inputSchema: { type: 'object', additionalProperties: false }, outputSchema: { type: 'object', properties: { pong: { type: 'boolean' } }, required: ['pong'], additionalProperties: false }, handler: () => ({ pong: true }) }) } }\n`)
-  return dir
+  return writeExternalPlugin(parent, id, `export default { id: '${id}', version: '${version}', definePlugin(ctx) { ctx.action({ id: 'ping', description: 'p', inputSchema: { type: 'object', additionalProperties: false }, outputSchema: { type: 'object', properties: { pong: { type: 'boolean' } }, required: ['pong'], additionalProperties: false }, handler: () => ({ pong: true }) }) } }\n`, version)
 }
 
 function writeStatefulPkg(parent: string, id: string, version: string, tag: string) {
-  const dir = join(parent, id)
-  mkdirSync(dir, { recursive: true })
-  writeFileSync(join(dir, 'plugin.json'), JSON.stringify({ id, version, main: 'index.mjs' }, null, 2))
-  writeFileSync(join(dir, 'index.mjs'), `export default { id: '${id}', version: ${JSON.stringify(version)}, definePlugin(ctx) { const notes = ctx.doc('notes', { items: [] }, { public: true }); ctx.action({ id: 'add_note', description: 'Append', inputSchema: { type: 'object', properties: { text: { type: 'string' } }, required: ['text'], additionalProperties: false }, outputSchema: { type: 'object', properties: { count: { type: 'number' }, tag: { type: 'string' } }, required: ['count', 'tag'], additionalProperties: false }, async handler(input) { notes.update((c) => ({ items: [...c.items, input.text] })); await notes.flush(); return { count: notes.get().items.length, tag: ${JSON.stringify(tag)} } } }) } }\n`)
-  return dir
+  return writeExternalPlugin(parent, id, `export default { id: '${id}', version: ${JSON.stringify(version)}, definePlugin(ctx) { const notes = ctx.doc('notes', { items: [] }, { public: true }); ctx.action({ id: 'add_note', description: 'Append', inputSchema: { type: 'object', properties: { text: { type: 'string' } }, required: ['text'], additionalProperties: false }, outputSchema: { type: 'object', properties: { count: { type: 'number' }, tag: { type: 'string' } }, required: ['count', 'tag'], additionalProperties: false }, async handler(input) { notes.update((c) => ({ items: [...c.items, input.text] })); await notes.flush(); return { count: notes.get().items.length, tag: ${JSON.stringify(tag)} } } }) } }\n`, version)
 }
 
 describe('plugin-dx-loop', { concurrent: true }, () => {
@@ -111,30 +99,21 @@ test('doctorPluginDir：健康插件与前端组件通过，损坏 manifest / TS
   const healthy = await doctorDir(writeMinimalPlugin(pluginsDir, 'dx-healthy').dirPath, bp)
   assert.deepEqual([healthy.ok, healthy.checks.map((c) => c.id), healthy.summary?.id, healthy.summary?.enabled], [true, ['manifest', 'backend', 'register', 'client'], 'dx-healthy', false])
 
-  const badManifestDir = join(pluginsDir, 'dx-bad-manifest')
-  mkdirSync(badManifestDir, { recursive: true })
-  writeFileSync(join(badManifestDir, 'plugin.json'), '{ not valid json')
-  const badManifest = await doctorDir(badManifestDir, bp)
-  assert.deepEqual([badManifest.ok, badManifest.checks.map((c) => c.id), badManifest.checks[0]!.error?.code], [false, ['manifest'], 'plugin_manifest_invalid'])
-
-  const syntaxDir = join(pluginsDir, 'dx-syntax')
-  mkdirSync(syntaxDir, { recursive: true })
-  writeFileSync(join(syntaxDir, 'plugin.json'), JSON.stringify({ id: 'dx-syntax', main: 'index.ts' }))
-  writeFileSync(join(syntaxDir, 'index.ts'), 'export default { id: "dx-syntax", definePlugin( {}\n')
-  const syntaxReport = await doctorDir(syntaxDir, bp)
-  const backendCheck = syntaxReport.checks.find((c) => c.id === 'backend')!
-  assert.ok(!syntaxReport.ok && backendCheck.error?.code === 'plugin_load_failed' && backendCheck.error.message.includes('index.ts'))
-
-  const dupDir = join(pluginsDir, 'dx-dup-action')
-  mkdirSync(dupDir, { recursive: true })
-  writeFileSync(join(dupDir, 'plugin.json'), JSON.stringify({ id: 'dx-dup-action', main: 'index.ts' }))
-  writeFileSync(join(dupDir, 'index.ts'), `function definePlugin(ctx: any) { const s = { id: 'dup', description: 'x', inputSchema: { type: 'object', additionalProperties: false }, outputSchema: { type: 'object', required: ['ok'], additionalProperties: false, properties: { ok: { type: 'boolean' } } }, handler: () => ({ ok: true }) }; ctx.action(s); ctx.action(s) }\nexport default { id: 'dx-dup-action', definePlugin }\n`)
-  const dupReport = await doctorDir(dupDir, bp)
-  assert.deepEqual([dupReport.ok, dupReport.checks.find((c) => c.id === 'register')?.error?.code], [false, 'duplicate_action'])
-
-  const dangling = await doctorDir(writeClientPlugin(pluginsDir, 'dx-dangling', 'NotThePanelYouWant', 'SamplePanel'), bp)
-  const clientErr = dangling.checks.find((c) => c.id === 'client')!.error!
-  assert.ok(!dangling.ok && clientErr.code === 'invalid_client_export' && clientErr.message.includes('SamplePanel'))
+  const bad = (id: string, source: string) => writeRawPlugin(pluginsDir, id, { id, main: 'index.ts' }, { 'index.ts': source })
+  const failures = [
+    [writeTree(join(pluginsDir, 'dx-bad-manifest'), { 'plugin.json': '{ not valid json' }), 'manifest', 'plugin_manifest_invalid'],
+    [bad('dx-syntax', 'export default { id: "dx-syntax", definePlugin( {}\n'), 'backend', 'plugin_load_failed', 'index.ts'],
+    [bad('dx-dup-action', `function definePlugin(ctx: any) { const s = { id: 'dup', description: 'x', inputSchema: { type: 'object', additionalProperties: false }, outputSchema: { type: 'object', required: ['ok'], additionalProperties: false, properties: { ok: { type: 'boolean' } } }, handler: () => ({ ok: true }) }; ctx.action(s); ctx.action(s) }\nexport default { id: 'dx-dup-action', definePlugin }\n`), 'register', 'duplicate_action'],
+    [writeClientPlugin(pluginsDir, 'dx-dangling', 'NotThePanelYouWant', 'SamplePanel'), 'client', 'invalid_client_export', 'SamplePanel'],
+  ] as const
+  const stages = ['manifest', 'backend', 'register', 'client']
+  for (const [dir, stage, code, detail] of failures) {
+    const report = await doctorDir(dir, bp)
+    const error = report.checks.at(-1)?.error
+    assert.deepEqual(report.checks.map(check => check.id), stages.slice(0, stages.indexOf(stage) + 1), dir)
+    assert.deepEqual([report.ok, error?.code], [false, code], dir)
+    if (detail) assert.ok(error?.message.includes(detail), dir)
+  }
 
   const clientOk = await doctorDir(writeClientPlugin(pluginsDir, 'dx-client-ok'), bp)
   assert.deepEqual([clientOk.ok, clientOk.checks.find((c) => c.id === 'client')?.error], [true, undefined])

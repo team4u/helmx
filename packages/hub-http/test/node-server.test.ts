@@ -3,7 +3,7 @@
  * error rejection & stream cancel) and `startHub(port: 0)` listener lifecycle (loopback bind,
  * setHubUrl/setHubListenInfo, bearer/CORS passthrough, disconnect abort & close() SSE release).
  */
-import { test } from 'vitest'
+import { test, onTestFinished } from 'vitest'
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
 import type http from 'node:http'
@@ -109,4 +109,23 @@ test('startHub(port:0): listen-info hooks, bearer/CORS passthrough, client disco
     assert.ok(Date.now() - t0 < 5_000)
     await waitFor(() => events.subscriberCount === 0, { timeoutMs: 5_000 })
   } finally { await sseHub.close() }
+})
+
+test.each(['listen', 'setHubUrl', 'setHubListenInfo'] as const)('startup failure at %s releases attached gateways and socket', async (step) => {
+  const calls: string[] = []
+  let listener: http.Server | undefined
+  const fail = () => { throw new Error(`failed ${step}`) }
+  const kernel = createHttpTestKernel({
+    nodeControl: { attach(server) {
+      listener = server
+      calls.push('attach')
+      return { async close() { calls.push('close') } }
+    } },
+    ...(step === 'listen' ? {} : { [step]: fail }),
+  })
+  onTestFinished(() => { if (listener?.listening) listener.close() })
+  const port = step === 'listen' ? -1 : 0
+  await assert.rejects(startHub({ kernel, port }), step === 'listen' ? { code: 'ERR_SOCKET_BAD_PORT' } : /failed setHub/)
+  assert.deepEqual(calls, ['attach', 'close'])
+  assert.equal(listener?.listening, false)
 })

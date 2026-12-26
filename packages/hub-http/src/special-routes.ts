@@ -6,8 +6,6 @@ import {
   formatValidationIssues,
   HelmxError,
   isAbsoluteTargetPath,
-  isValidForwardId,
-  isValidNodeId,
   parseSessionDocSubParam,
   redactJsonValue,
   REQUEST_SCHEMAS,
@@ -49,6 +47,7 @@ import {
   type JsonRedactor,
   type RouteContext,
 } from './http-utils.js'
+import { validatePathParam } from './core-operation-router.js'
 import { assertProcessRequestAuth } from './process-auth.js'
 import { eventStreamResponse } from './sse.js'
 import { ndjsonStreamResponse } from './ndjson-stream.js'
@@ -195,10 +194,7 @@ export async function postNodeForward(
   redactor: JsonRedactor | undefined,
 ): Promise<Response> {
   await assertProcessRequestAuth(ctx, 'allow', { pluginId: 'core:nodes', actionId: 'forward', idempotent: false })
-  const nodeId = decodeSegment(ctx.segments[1]!)
-  if (!isValidNodeId(nodeId)) {
-    throw new ValidationError('nodeId must match /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/ (starts with an alphanumeric character, may contain . _ -)')
-  }
+  const nodeId = validatePathParam(ctx.segments[1]!, 'nodeId', 'nodeId')
   const input = validatedBody('nodeForward', await readOptionalJsonBody(ctx.request), 'node forward body')
   requireUtf16LengthAtMost('listenHost', input.listenHost, 255)
   if (input.targetHost !== undefined) requireUtf16LengthAtMost('targetHost', input.targetHost, 255)
@@ -209,8 +205,7 @@ export function getNodeForwardEvents(
   ctx: RouteContext,
   kernel: { readonly nodeForward: Pick<NodeForwardService, 'get' | 'onEvent' | 'onStopped' | 'acquireLease'> },
 ): Response {
-  const forwardId = decodeSegment(ctx.segments[2]!)
-  if (!isValidForwardId(forwardId)) throw new ValidationError('forwardId must be in fwd-<uuid> format')
+  const forwardId = validatePathParam(ctx.segments[2]!, 'forwardId', 'forwardId')
   if (ctx.request.signal.aborted) {
     return errorResponse(undefined, 409, 'client_disconnected', 'client disconnected; refusing to open forwarding monitor stream')
   }

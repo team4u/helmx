@@ -53,8 +53,8 @@ export function createPlatform(host: PlatformHost) {
     listApiKeys: () => credentials.listAll(),
   }
   return {
-    profiles: new ProfileService(host.dataDir, { publish: (type, payload) => host.publish(type, payload) }, writable),
-    templates: new TemplateService(host.dataDir, { publish: (type, payload) => host.publish(type, payload) }, writable),
+    profiles: new ProfileService(host.dataDir, host, writable),
+    templates: new TemplateService(host.dataDir, host, writable),
     skills: new SkillService(host.dataDir, host.externalSkillRoots, writable),
     gateways: providers,
     providerKeys: credentials,
@@ -63,7 +63,7 @@ export function createPlatform(host: PlatformHost) {
     modelSource,
     nodeCredentials: new NodeTokenService(
       new JsonConfigFile(join(host.dataDir, 'config.json')),
-      { addRedaction: (secret) => host.addRedaction(secret) },
+      host,
       writable,
     ),
   }

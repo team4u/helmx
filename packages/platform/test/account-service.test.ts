@@ -17,12 +17,9 @@ import { sanitizedHostEnv, snapshotFiles, useTempDir as makeTempDir } from '@hel
 import { AccountService } from '../src/index.js'
 import type { ChildOutcome } from './helpers/account-child.js'
 import {
-  errnoError,
+  expectConfigVeto,
   guardUntilHostCloses,
-  holdFileLocks,
   isHelmx,
-  spyConfigRename,
-  spyTempClose,
 } from './helpers/platform-fixtures.js'
 
 const PLATFORM_DIR = fileURLToPath(new URL('../', import.meta.url))
@@ -253,47 +250,16 @@ test('conflict, corrupt lock, snapshot cache/invalidation, ABA guard, and missin
 })
 
 // The setup/login guard call counts are covered by the platform-wide final-write matrix.
-test('final-write guard windows: temp-close, lock-wait, and EPERM rename retry', async (t) => {
+test.for([
+  ['temp close', 'final-guard-pw-123'],
+  ['lock wait', 'lock-wait-pw-12345678'],
+  ['EPERM backoff', 'rename-retry-pw-123456'],
+] as const)('login veto during %s preserves the original token and config', async ([window, password], t) => {
   const root = makeTempDir(t, 'helmx-account-final-guard-')
-  const dataDir = join(root, 'data')
-  await fsp.mkdir(dataDir, { recursive: true })
-  await new AccountService(dataDir).setup('final-guard-pw-123')
-  const seeded = await snapshotFiles(root)
+  const dir = window === 'temp close' ? join(root, 'data') : root
+  await fsp.mkdir(dir, { recursive: true })
+  const { token } = await new AccountService(dir).setup(password)
   const guard = guardUntilHostCloses()
-  const openSpy = spyTempClose(guard.close)
-  try {
-    await assert.rejects(() => new AccountService(dataDir, guard.options).login('final-guard-pw-123'), isHelmx('runtime_closed', 503))
-  } finally { openSpy.mockRestore() }
-  assert.equal(guard.closed(), true)
-  assert.deepEqual(await snapshotFiles(root), seeded)
-
-  // 2. Lock-wait veto (0 rename attempts)
-  const d2 = makeTempDir(t, 'helmx-account-lock-wait-')
-  const s2 = await new AccountService(d2).setup('lock-wait-pw-12345678')
-  const snap2 = await snapshotFiles(d2)
-  const gLock = guardUntilHostCloses()
-  const r2 = spyConfigRename(join(d2, 'config.json'))
-  try {
-    const lock = await holdFileLocks(join(d2, 'config.json'))
-    const p = new AccountService(d2, gLock.options).login('lock-wait-pw-12345678')
-    gLock.close()
-    assert.equal(gLock.checks(), 1)
-    await lock.release()
-    await assert.rejects(() => p, isHelmx('runtime_closed', 503))
-    assert.deepEqual([gLock.checks(), r2.attempts()], [2, 0])
-    assert.deepEqual(await snapshotFiles(d2), snap2)
-    assert.equal(await new AccountService(d2).verifyToken(s2.token), true)
-  } finally { r2.restore() }
-
-  // 3. Transient EPERM rename retry veto
-  const d3 = makeTempDir(t, 'helmx-account-retry-')
-  await new AccountService(d3).setup('rename-retry-pw-123456')
-  const snap3 = await snapshotFiles(d3)
-  const gRetry = guardUntilHostCloses()
-  const r3 = spyConfigRename(join(d3, 'config.json'), () => { gRetry.close(); throw errnoError('EPERM') })
-  try {
-    await assert.rejects(() => new AccountService(d3, gRetry.options).login('rename-retry-pw-123456'), isHelmx('runtime_closed', 503))
-    assert.equal(r3.attempts(), 1)
-    assert.deepEqual(await snapshotFiles(d3), snap3)
-  } finally { r3.restore() }
+  await expectConfigVeto(dir, window, guard, () => new AccountService(dir, guard.options).login(password), root)
+  assert.equal(await new AccountService(dir).verifyToken(token), true)
 })

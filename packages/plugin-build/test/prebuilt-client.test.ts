@@ -19,6 +19,7 @@ import {
   installNodeChunkBridge,
   resolveOutDirReal,
 } from '../src/index.js'
+import { DEPS_LIST_VERSION } from '../src/client-cache.js'
 import { writePrebuiltModuleArtifacts } from '../src/client-artifacts.js'
 import { assertRejectsHelmx, assertThrowsHelmx, evalBundle, readJson, writeFakePkg, writeFiles } from './helpers/plugin-fixtures.js'
 
@@ -65,6 +66,16 @@ test('buildPluginClientBundleDir: auto-scan, manifest/gzip/CSS/shims/modes, expl
   const second = await buildPluginClientBundleDir({ pluginId: 'test:prebuilt-scan', clientRoot, outDir, modules: ['index.tsx'] })
   assert.deepEqual(Object.keys(second.manifest.modules), ['index.tsx'])
 
+  // Failure after one entry was already staged must preserve the last good publication.
+  const snapshot = () => readdirSync(outDir).sort().map(name => [name, readFileSync(join(outDir, name))])
+  const published = snapshot()
+  writeFiles(clientRoot, { 'broken.tsx': 'export const Broken = (((\n' })
+  await assertRejectsCode(() => buildPluginClientBundleDir({
+    pluginId: 'test:prebuilt-scan', clientRoot, outDir, modules: ['index.tsx', 'broken.tsx'],
+  }), 'client_compile_failed')
+  assert.deepEqual(snapshot(), published)
+  assert.deepEqual(readdirSync(workDir).sort(), ['dist-client', 'src-client'])
+
   // Explicit modules + controlled npmRoots + async chunks + Node bridge
   const pluginDir = join(workDir, 'chart-plugin')
   const chartOut = join(pluginDir, 'dist-client')
@@ -85,15 +96,20 @@ test('buildPluginClientBundleDir: auto-scan, manifest/gzip/CSS/shims/modes, expl
     const mod = (await evalBundle(readFileSync(join(chartOut, entry.entryFile), 'utf8'))) as { renderAsync: () => Promise<string> }
     assert.equal(await mod.renderAsync(), 'chart:prebuilt')
   })
+})
 
-  // Error guards leave no partial outDir
-  const badClient = join(workDir, 'bad-client')
-  const badOut = join(workDir, 'bad-out')
-  writeFiles(badClient, { 'index.tsx': 'export const Broken = (((\n' })
-  await assertRejectsCode(() => buildPluginClientBundleDir({ pluginId: 'test:empty', clientRoot: badClient, outDir: badOut, modules: [] }), 'invalid_client_module')
-  await assertRejectsCode(() => buildPluginClientBundleDir({ pluginId: 'test:missing', clientRoot: join(workDir, 'nope'), outDir: badOut }), 'client_root_invalid')
-  await assertRejectsCode(() => buildPluginClientBundleDir({ pluginId: 'test:syntax', clientRoot: badClient, outDir: badOut }), 'client_compile_failed')
-  assert.equal(existsSync(badOut), false)
+test.for([
+  ['empty', 'invalid_client_module'],
+  ['missing', 'client_root_invalid'],
+  ['syntax', 'client_compile_failed'],
+] as const)('build error %s leaves no partial outDir', async ([mode, code], t) => {
+  const workDir = useTempDir(t, 'helmx-prebuilt-client-')
+  const clientRoot = join(workDir, mode)
+  const outDir = join(workDir, 'bad-out')
+  if (mode !== 'missing') writeFiles(clientRoot, { 'index.tsx': 'export const Broken = (((\n' })
+  const modules = mode === 'empty' ? [] : undefined
+  await assertRejectsCode(() => buildPluginClientBundleDir({ pluginId: `test:${mode}`, clientRoot, outDir, modules }), code)
+  assert.equal(existsSync(outDir), false)
 })
 
 test('node-chunk-bridge retry & missing-share rejection, literal safety, code-unit sort, and emitGzip=false', async (t) => {
@@ -229,12 +245,12 @@ test('artifact republication is atomic for lock-free readers (held open reader, 
   const OLD_CHUNK = 'export const L = 1; // previous chunk'
   const NEW_CHUNK = 'export const L = 2;'
   const publish = (entry: string, chunk: string, beforeRename?: () => void) =>
-    writePrebuiltModuleArtifacts({
-      dir, pluginId: 'test:atomic', entryFile: 'index.tsx-aaaaaa.h1.mjs', contentHash: 'h1',
-      mainJs: entry, exports: ['A'], chunks: { 'lazy.js': { code: chunk } }, emitGzip: true,
-      ...(beforeRename !== undefined ? { beforeRename } : {}),
-    })
+    writePrebuiltModuleArtifacts(dir, 'test:atomic', {
+      list: { version: DEPS_LIST_VERSION, module: 'index.tsx', contentHash: 'h1', root: dir, dependencies: [] },
+      mainJs: entry, entryExports: ['A'], chunks: { 'lazy.js': { code: chunk } },
+    }, true, { beforeRename })
   const first = await publish(OLD_ENTRY, OLD_CHUNK)
+  assert.equal(first.entry.entryFile, 'index.tsx-7a8c6d.h1.mjs')
   const entryPath = join(dir, first.entry.entryFile)
   const chunkPath = join(dir, prebuiltChunkFileName(first.entry.entryFile, 'lazy.js', 'test:atomic'))
   const inodeBefore = statSync(entryPath).ino

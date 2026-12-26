@@ -11,7 +11,7 @@ import { lstat, mkdir, rm, stat, writeFile } from 'node:fs/promises'
 import net from 'node:net'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { test, type TestContext } from 'vitest'
+import { test, vi, type TestContext } from 'vitest'
 import { hubControlRecordPath, readHubControlRecord, startHubControlServer, type HubControlRecord } from '../src/control.js'
 import { createHubShutdownCoordinator, runSequentialShutdownSteps } from '../src/shutdown.js'
 import { resolveHubWebDistDir, resolveWebDistOption } from '../src/web-dist.js'
@@ -60,10 +60,10 @@ async function createDeadUnixSocket(sockPath: string): Promise<number> {
   return pid
 }
 
-test('hub main writes hub-control.json and answers verified status/stop (default & HELMX_VERSION_OVERRIDE)', { timeout: 120_000 }, async (t) => {
-  // 1. default version
-  const { child, dataDir, record } = await bootHub(t)
-  assert.ok(child.pid === record.pid && /^\d+\.\d+\.\d+/.test(record.version) && record.version === hubVersion())
+test.for([{ override: '9.8.7-test.1' }, { override: undefined }])('hub main answers verified status/stop (version override $override)', { timeout: 120_000 }, async ({ override }, t) => {
+  const { child, dataDir, record } = await bootHub(t, override ? { HELMX_VERSION_OVERRIDE: override } : undefined)
+  assert.match(record.version, /^\d+\.\d+\.\d+/)
+  assert.equal(record.version, override ?? hubVersion())
   if (process.platform === 'win32') assert.match(record.endpoint, /^\\\\\.\\pipe\\helmx-hub-[0-9a-f]{16}$/)
   else {
     assert.equal(path.dirname(record.endpoint), path.resolve(dataDir))
@@ -81,17 +81,51 @@ test('hub main writes hub-control.json and answers verified status/stop (default
   assert.equal(await waitExit(child), 0, stderrOf(child).slice(-400))
   assert.equal(await readHubControlRecord(dataDir).catch(() => null), null)
   if (process.platform !== 'win32') await assert.rejects(lstat(record.endpoint), { code: 'ENOENT' })
+})
 
-  // 2. HELMX_VERSION_OVERRIDE
-  const override = '9.8.7-test.1'
-  const b2 = await bootHub(t, { HELMX_VERSION_OVERRIDE: override })
-  assert.equal(b2.record.version, override)
-  const v2 = { pid: b2.record.pid, instanceId: b2.record.instanceId }
-  const st2 = await controlRequest(b2.record.endpoint, { type: 'status', instanceId: b2.record.instanceId }, CONTROL_TIMEOUT_MS, v2)
-  assert.deepEqual([st2?.ok, st2?.state, st2?.version], [true, 'serving', override])
-  assert.equal((await controlRequest(b2.record.endpoint, { type: 'stop', instanceId: b2.record.instanceId }, 30_000, v2))?.ok, true)
-  assert.equal(await waitExit(b2.child), 0, stderrOf(b2.child).slice(-400))
-  assert.equal(await readHubControlRecord(b2.dataDir).catch(() => null), null)
+test.for(['signal', 'control', 'startup-failure'] as const)('shutdown from %s runs once, in order, through failures', async (source) => {
+  const order: string[] = []
+  const errors: [string, string][] = []
+  let failures = 0
+  const step = (name: string, fails = false) => () => {
+    order.push(name)
+    if (fails && source !== 'control') throw new Error(`${name} failed`)
+  }
+  const shutdown = createHubShutdownCoordinator({
+    stopHeartbeat: step('heartbeat', true), closeIngress: step('ingress'), closeApp: step('app', true),
+    closeHub: step('hub'), stopUpdater: step('updater'), closeControl: step('control'),
+    onError: (error, name) => errors.push([name, (error as Error).message]),
+    onFailure: () => { failures++ },
+  })
+  const first = shutdown(source)
+  assert.ok(first === shutdown('control'))
+  await first
+  await shutdown('signal')
+  const expected = ['heartbeat', 'ingress', 'app', 'hub', 'updater']
+  if (source === 'signal') expected.push('control')
+  assert.deepEqual(order, expected)
+  assert.deepEqual(errors, source === 'signal' ? [['heartbeat', 'heartbeat failed'], ['app', 'app failed']] : [])
+  assert.equal(failures, source === 'signal' ? 1 : 0)
+})
+
+test('shutdown collects every step failure', async () => {
+  const errors = await runSequentialShutdownSteps(['a', 'b'].map(name => [name, () => { throw new Error(name) }] as const))
+  assert.deepEqual(errors, [new Error('a'), new Error('b')])
+})
+
+test('control record publication failure closes the listener and preserves the conflicting directory', async (t) => {
+  const dataDir = useTempDir(t, 'hctl-')
+  const record = hubControlRecordPath(dataDir)
+  await mkdir(record)
+  const listen = vi.spyOn(net.Server.prototype, 'listen')
+  try {
+    await assert.rejects(startHubControlServer({ dataDir, version: '1.0.0', port: 3202, requestStop: async () => {} }))
+    const server = listen.mock.instances[0]
+    assert.ok(server)
+    if (server.listening) t.onTestFinished(() => { server.close() })
+    assert.equal(server.listening, false)
+    assert.ok((await stat(record)).isDirectory())
+  } finally { listen.mockRestore() }
 })
 
 test('readHubControlRecord, shutdown coordinator & stale socket hygiene', async (t) => {
@@ -102,44 +136,6 @@ test('readHubControlRecord, shutdown coordinator & stale socket hygiene', async 
   await writeFile(hubControlRecordPath(dataDir), '{not json', 'utf8')
   await assert.rejects(readHubControlRecord(dataDir), /corrupt/)
   assert.equal(await readHubControlRecord(path.join(root, 'nope')), null)
-
-  // shutdown coordinator
-  const ran: string[] = []
-  const errs: Array<{ step: string; msg: string }> = []
-  let failed = 0
-  const coordinator = () => createHubShutdownCoordinator({
-    stopHeartbeat: () => { ran.push('heartbeat'); throw new Error('hb failed') },
-    closeIngress: () => { ran.push('ingress') },
-    closeApp: () => { ran.push('app'); throw new Error('app failed') },
-    closeHub: () => { ran.push('hub') },
-    stopUpdater: () => { ran.push('updater') },
-    closeControl: () => { ran.push('control') },
-    onError: (e, step) => { errs.push({ step, msg: e instanceof Error ? e.message : String(e) }) },
-    onFailure: () => { failed += 1 },
-  })
-  const coord = coordinator()
-  await coord('signal')
-  assert.deepEqual(ran, ['heartbeat', 'ingress', 'app', 'hub', 'updater', 'control'])
-  assert.deepEqual(errs, [{ step: 'heartbeat', msg: 'hb failed' }, { step: 'app', msg: 'app failed' }])
-  assert.equal(failed, 1)
-  await coord('control')
-  assert.equal(ran.length, 6)
-
-  ran.length = 0
-  await coordinator()('startup-failure')
-  assert.deepEqual(ran, ['heartbeat', 'ingress', 'app', 'hub', 'updater'])
-  assert.equal(errs.length, 2)
-  assert.equal(failed, 1)
-
-  const ctlOrder: string[] = []
-  const ctlCoord = createHubShutdownCoordinator({
-    stopHeartbeat: () => { ctlOrder.push('heartbeat') }, closeIngress: () => { ctlOrder.push('ingress') },
-    closeApp: () => { ctlOrder.push('app') }, closeHub: () => { ctlOrder.push('hub') },
-    stopUpdater: () => { ctlOrder.push('updater') }, closeControl: () => { ctlOrder.push('control') },
-  })
-  await ctlCoord('control')
-  assert.deepEqual(ctlOrder, ['heartbeat', 'ingress', 'app', 'hub', 'updater'])
-  assert.equal((await runSequentialShutdownSteps([{ name: 'a', run: () => { throw new Error('e1') } }, { name: 'b', run: () => { throw new Error('e2') } }])).length, 2)
 
   // stale dead socket cleaned, live socket preserved, corrupt control file overwritten
   if (process.platform !== 'win32') {

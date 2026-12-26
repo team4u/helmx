@@ -6,7 +6,7 @@ import { chmod } from 'node:fs/promises'
 import { join } from 'node:path'
 import { FileNotFoundError, FileParseError, isPrivateMode } from '@helmx/env-io'
 import { isJsonObject, REQUEST_SCHEMA_PATTERNS } from '@helmx/protocol'
-import { LockedJsonStore, WriteGuard, type PlatformWriteOptions } from './write-guard.js'
+import { LockedJsonStore, type PlatformWriteOptions } from './write-guard.js'
 
 interface StoredCredential { value: string; createdAt: string; updatedAt: string }
 interface CredentialStore {
@@ -53,18 +53,14 @@ function normalizeStore(raw: unknown, path: string): CredentialStore {
       pluginSecrets[pluginId] = map
     }
   }
-  const store: CredentialStore = { providers, pluginSecrets }
-  for (const [k, v] of Object.entries(raw)) if (k !== 'providers' && k !== 'pluginSecrets') store[k] = v
-  return store
+  return { ...raw, providers, pluginSecrets }
 }
 
 export class CredentialService {
   private readonly store: LockedJsonStore<CredentialStore>
-  private readonly guard: WriteGuard
 
   constructor(dataDir: string, options: PlatformWriteOptions = {}) {
-    this.guard = new WriteGuard(options)
-    this.store = new LockedJsonStore({ path: credentialsPath(dataDir), guard: this.guard, normalize: normalizeStore, crossProcess: true, mode: 0o600 })
+    this.store = new LockedJsonStore(credentialsPath(dataDir), options, normalizeStore, { crossProcess: true, mode: 0o600 })
   }
 
   async list(): Promise<string[]> { return Object.keys((await this.readStore()).providers).sort() }
@@ -82,20 +78,18 @@ export class CredentialService {
   }
 
   async set(providerId: string, value: string): Promise<void> {
-    this.guard.check(); assertId('providerId', providerId); assertNonEmpty('credential value', value)
+    this.store.check(); assertId('providerId', providerId); assertNonEmpty('credential value', value)
     await this.store.mutate((store) => {
       const now = new Date().toISOString()
       store.providers[providerId] = { value, createdAt: store.providers[providerId]?.createdAt ?? now, updatedAt: now }
-      return { next: store, result: undefined }
     })
   }
 
   async delete(providerId: string): Promise<void> {
-    this.guard.check(); assertId('providerId', providerId)
+    this.store.check(); assertId('providerId', providerId)
     await this.store.mutate((store) => {
       if (!store.providers[providerId]) throw new FileNotFoundError(providerId)
       delete store.providers[providerId]
-      return { next: store, result: undefined }
     })
   }
 
@@ -105,26 +99,24 @@ export class CredentialService {
   }
 
   async setPluginSecret(pluginId: string, key: string, value: string): Promise<void> {
-    this.guard.check(); assertId('pluginId', pluginId); assertNonEmpty('secret key name', key); assertNonEmpty('secret value', value)
+    this.store.check(); assertId('pluginId', pluginId); assertNonEmpty('secret key name', key); assertNonEmpty('secret value', value)
     await this.store.mutate((store) => {
       store.pluginSecrets[pluginId] = { ...(store.pluginSecrets[pluginId] ?? {}), [key]: value }
-      return { next: store, result: undefined }
     })
   }
 
   async deletePluginSecrets(pluginId: string): Promise<void> {
-    this.guard.check(); assertId('pluginId', pluginId)
-    await this.store.mutate((store) => { delete store.pluginSecrets[pluginId]; return { next: store, result: undefined } })
+    this.store.check(); assertId('pluginId', pluginId)
+    await this.store.mutate((store) => { delete store.pluginSecrets[pluginId] })
   }
 
   async deletePluginSecret(pluginId: string, key: string): Promise<void> {
-    this.guard.check(); assertId('pluginId', pluginId); assertNonEmpty('secret key name', key)
+    this.store.check(); assertId('pluginId', pluginId); assertNonEmpty('secret key name', key)
     await this.store.mutate((store) => {
       const bucket = store.pluginSecrets[pluginId]
-      if (!bucket || bucket[key] === undefined) return { result: undefined }
+      if (!bucket || bucket[key] === undefined) return false
       delete bucket[key]
       if (Object.keys(bucket).length === 0) delete store.pluginSecrets[pluginId]
-      return { next: store, result: undefined }
     })
   }
 

@@ -2,6 +2,7 @@
  * Unified platform write-guard, locked JSON persistence helper, hashing, and model-preset preflight.
  */
 import { createHash } from 'node:crypto'
+import { join } from 'node:path'
 import {
   atomicWriteJson,
   readJsonFileOptional,
@@ -56,65 +57,71 @@ export function assertStarterModelsEnabled(
   for (const starter of starters) assertModelPresetEnabled(starter.model, assertModelEnabled)
 }
 
-export interface LockedJsonStoreOptions<TState> {
-  readonly path: string
-  readonly guard: WriteGuard
-  readonly normalize: (raw: unknown, path: string) => TState
-  readonly crossProcess?: boolean
-  readonly mode?: number
-}
+/** Every mutation edits a freshly decoded file under its lock. Returning false
+ * skips persistence. The host may close while waiting for either lock or disk. */
+export class LockedJsonStore<State> extends WriteGuard {
+  constructor(
+    readonly path: string,
+    options: PlatformWriteOptions,
+    private readonly normalize: (raw: unknown, path: string) => State,
+    private readonly file: { crossProcess?: boolean; mode?: number; encode?: (state: State) => unknown } = {},
+  ) { super(options) }
 
-/**
- * Serialized JSON file store enforcing `WriteGuard` at entry, inside the lock, and before the write.
- * The in-process lock serializes all store instances targeting the same file.
- */
-export class LockedJsonStore<TState> {
-  constructor(private readonly opts: LockedJsonStoreOptions<TState>) {}
-
-  get path(): string {
-    return this.opts.path
+  async readRaw() {
+    const raw = await readJsonFileOptional(this.path)
+    return { raw, state: this.normalize(raw, this.path) }
   }
 
-  async readRaw(): Promise<{ raw: unknown; state: TState }> {
-    const raw = await readJsonFileOptional(this.opts.path)
-    return { raw, state: this.opts.normalize(raw, this.opts.path) }
+  async read(): Promise<State> { return (await this.readRaw()).state }
+
+  protected async commit(prepare: () => Promise<State | undefined>): Promise<void> {
+    this.check()
+    const commit = async () => {
+      this.check()
+      const state = await prepare()
+      if (state === undefined) return
+      const next = this.file.encode ? this.file.encode(state) : state
+      await this.run(() => atomicWriteJson(this.path, next, { mode: this.file.mode }))
+    }
+    return withFileLock(this.path, () => this.file.crossProcess ? withProcessFileLock(this.path, commit) : commit())
   }
 
-  async read(): Promise<TState> {
-    return (await this.readRaw()).state
-  }
-
-  private commit<TResult>(prepare: () => Promise<{ next?: unknown; result: TResult }>): Promise<TResult> {
-    return withFileLock(this.opts.path, () => {
-      const commit = async () => {
-        this.opts.guard.check()
-        const { next, result } = await prepare()
-        if (next !== undefined) {
-          await this.opts.guard.run(() => atomicWriteJson(this.opts.path, next, { mode: this.opts.mode }))
-        }
-        return result
-      }
-      return this.opts.crossProcess ? withProcessFileLock(this.opts.path, commit) : commit()
+  mutate(edit: (current: State) => void | false) {
+    return this.commit(async () => {
+      const current = await this.read()
+      return edit(current) === false ? undefined : current
     })
   }
 
-  /** Serialized read-modify-write; omit `next` from the callback result to skip writing. */
-  async mutate<TResult>(
-    fn: (current: TState) => Promise<{ next?: unknown; result: TResult }> | { next?: unknown; result: TResult },
-  ): Promise<TResult> {
-    this.opts.guard.check()
-    return this.commit(async () => fn(await this.read()))
+  /** A full replacement can repair an unreadable catalog without decoding it. */
+  async replace(next: State): Promise<State> {
+    await this.commit(async () => next)
+    return next
+  }
+}
+
+type Catalog = 'providers' | 'templates'
+export class CatalogStore<T extends { id: string }> extends LockedJsonStore<T[]> {
+  constructor(dir: string, key: Catalog, options: PlatformWriteOptions, parse: (items: unknown[]) => T[]) {
+    super(join(dir, `${key}.json`), options, raw => parse(catalogEntries(raw, key)), {
+      encode: items => ({ [key]: items }),
+    })
   }
 
-  /** Serialized overwrite without reading existing file content. */
-  async write<TResult>(next: unknown, result: TResult): Promise<TResult> {
-    this.opts.guard.check()
-    return this.commit(async () => ({ next, result }))
+  async remove(id: string, missing: () => Error): Promise<T> {
+    let removed: T | undefined
+    await this.commit(async () => {
+      const items = await this.read()
+      removed = items.find(item => item.id === id)
+      if (!removed) throw missing()
+      return items.filter(item => item.id !== id)
+    })
+    return removed!
   }
 }
 
 /** A missing catalog or missing collection is empty. Malformed persisted data must fail the read. */
-export function catalogEntries(raw: unknown, key: 'providers' | 'templates'): unknown[] {
+function catalogEntries(raw: unknown, key: Catalog): unknown[] {
   if (raw === undefined) return []
   if (!isJsonObject(raw)) throw new Error(`${key}.json structure is invalid (expected an object)`)
   const list = raw[key]

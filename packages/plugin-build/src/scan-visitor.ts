@@ -2,8 +2,6 @@
  * Shared `<dataDir>/installed-plugins/` directory visitor for startup scan (`scanExternalPlugins`)
  * and incremental discovery (`rescanExternalPlugins`).
  */
-import { readdirSync } from 'node:fs';
-import { resolve } from 'node:path';
 import {
   HelmxError,
   parseNonEmptyLocalizedText,
@@ -12,7 +10,7 @@ import {
 } from '@helmx/protocol';
 import { nextPluginGeneration, registerPluginTsRoot, type BackendTsTransformFn } from '@helmx/env-io';
 import { describeError } from './client-paths.js';
-import { externalPluginsDir } from './installed-plugins-dir.js';
+import { installedPluginDirectories } from './installed-plugins-dir.js';
 import { importPluginDefinition, normalizeDefinition, resolvePluginEntry, type ExternalPluginHost } from './external-loader.js';
 import { readManifestMeta } from './plugin-manifest.js';
 
@@ -66,20 +64,8 @@ async function visitExternalPluginDirs(
   const registered: string[] = [];
   let skipped = 0;
   const existingIds = new Set((await plugins.list()).map((s) => s.id));
-  const pluginsDir = externalPluginsDir(dataDir);
-
-  let entries;
-  try {
-    entries = readdirSync(pluginsDir, { withFileTypes: true });
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return { registered, skipped };
-    throw err;
-  }
-
-  for (const entry of entries) {
-    if (!entry.isDirectory() || entry.name.startsWith('.')) continue;
-    const dirPath = resolve(pluginsDir, entry.name);
-    if (incremental && existingIds.has(entry.name)) {
+  for (const { name, dir: dirPath } of installedPluginDirectories(dataDir)) {
+    if (incremental && existingIds.has(name)) {
       skipped += 1;
       continue;
     }
@@ -107,7 +93,7 @@ async function visitExternalPluginDirs(
       await plugins.register(normalized, { enabled: false, isolateFailure: true, tsRoot: dirPath });
       registered.push(normalized.id);
     } catch (err) {
-      registerScanFailure(plugins, dirPath, entry.name, existingIds, err);
+      registerScanFailure(plugins, dirPath, name, existingIds, err);
     } finally {
       releaseTsRoot();
     }

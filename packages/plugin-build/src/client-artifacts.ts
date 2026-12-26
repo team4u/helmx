@@ -6,6 +6,8 @@ import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { gzip, gzipSync } from 'node:zlib';
+import type { BuiltClientArtifacts } from './client-bundler.js';
+import { safeFileName } from './client-paths.js';
 import { atomicWriteFile } from '@helmx/env-io';
 import { prebuiltChunkFileName, type PrebuiltClientModuleEntry } from '@helmx/protocol';
 
@@ -47,20 +49,12 @@ async function writeCodeArtifact(
   return { files: [fileName, `${fileName}.gz`], bytes: codeBytes.byteLength + gz.byteLength };
 }
 
-export async function writePrebuiltModuleArtifacts(params: {
-  dir: string;
-  pluginId: string;
-  entryFile: string;
-  contentHash: string;
-  mainJs: string;
-  exports: ReadonlyArray<string>;
-  chunks: Readonly<Record<string, { code: string; gzipped?: Uint8Array }>>;
-  emitGzip: boolean;
-  beforeRename?: () => void;
-}): Promise<{ entry: PrebuiltClientModuleEntry; files: string[]; bytes: number }> {
-  const { dir, pluginId, entryFile, contentHash, mainJs, exports, chunks, emitGzip, beforeRename } = params;
+export async function writePrebuiltModuleArtifacts(
+  dir: string, pluginId: string, built: BuiltClientArtifacts, emitGzip: boolean, options?: ArtifactWriteOptions,
+): Promise<{ entry: PrebuiltClientModuleEntry; files: string[]; bytes: number }> {
+  const { list: { module, contentHash }, mainJs, entryExports, chunks } = built;
+  const entryFile = `${safeFileName(module)}.${contentHash}.mjs`;
   mkdirSync(dir, { recursive: true });
-  const options = beforeRename !== undefined ? { beforeRename } : undefined;
   const chunkNames = Object.keys(chunks).sort();
   const written = [await writeCodeArtifact(dir, entryFile, mainJs, emitGzip, options)];
   for (const chunkName of chunkNames) {
@@ -70,7 +64,7 @@ export async function writePrebuiltModuleArtifacts(params: {
     );
   }
   return {
-    entry: { entryFile, contentHash, exports: [...exports], ...(chunkNames.length > 0 ? { chunks: chunkNames } : {}) },
+    entry: { entryFile, contentHash, exports: [...entryExports], ...(chunkNames.length > 0 ? { chunks: chunkNames } : {}) },
     files: written.flatMap((i) => i.files),
     bytes: written.reduce((sum, i) => sum + i.bytes, 0),
   };

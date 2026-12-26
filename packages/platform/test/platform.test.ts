@@ -398,3 +398,25 @@ test('guarded Profile & Template ports: locks, model preflight, validation error
   await writeFile(join(dataDir, 'templates.json'), '{ "templates": "nope" }')
   await assert.rejects(() => platform.templates.list(), /templates field must be an array/)
 })
+
+test.for([
+  [{ id: 42 }, 'provider id must be a string: 42'],
+  [{ id: 'bad id' }, 'illegal provider id: bad id'],
+  [{ id: 'tier' }, "provider id 'tier' is reserved for model tiers"],
+  [{ protocol: 'grpc', models: [] }, "provider 'gw' protocol must be 'openai' | 'anthropic'"],
+  [{ baseUrl: 'ftp://gw' }, "provider 'gw' baseUrl must be an http(s) URL"],
+  [{ models: [''] }, "provider 'gw' models must be a non-empty string array"],
+  [{ enabled: 'yes' }, "provider 'gw' enabled must be a boolean"],
+  [{ label: '' }, "provider 'gw' label must be a non-empty string"],
+] as const)('provider decoding rejects %j on read and write without replacing the file', async ([patch, message], t) => {
+  const dir = useTempDir(t, 'hx-provider-')
+  const catalog = new ProviderService(dir)
+  const invalid = { ...GATEWAY, ...patch }
+  const file = join(dir, 'providers.json')
+  const bytes = JSON.stringify({ providers: [invalid] })
+  await writeFile(file, bytes)
+  await assert.rejects(catalog.list(), { message })
+  await assert.rejects(catalog.save([invalid as ProviderConfig]), { message })
+  assert.equal(await readFile(file, 'utf8'), bytes)
+  assert.deepEqual(await catalog.save([GATEWAY]), [GATEWAY])
+})

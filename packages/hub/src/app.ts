@@ -3,11 +3,11 @@
  * EnvFabric, CLI bin installer, plugin build/management providers, built-in plugins, and
  * the Hub-side `NodeAutoUpgradeCoordinator`.
  */
-import { hubVersion, KernelRuntime, type CliBinDirectoryPort, type EnvFabricFactory } from '@helmx/kernel'
+import { hubVersion, KernelRuntime, type KernelRuntimeOptions } from '@helmx/kernel'
 import { createPluginBuildProvider, createPluginManagement } from '@helmx/plugin-build'
 import { createPlatform, defaultExternalSkillRoots } from '@helmx/platform'
 import { createEnvFabric } from '@helmx/envfabric'
-import { HelmxError, type PluginDefinition, type PluginManagementProvider } from '@helmx/protocol'
+import { HelmxError, type PluginDefinition } from '@helmx/protocol'
 import { installCliBinDir } from './cli-bin-installer.js'
 import {
   NodeAutoUpgradeCoordinator,
@@ -15,12 +15,8 @@ import {
   type NodeAutoUpgradeRetryPolicy,
 } from './node-auto-upgrade.js'
 
-export type HelmxOptions = Omit<NonNullable<Parameters<typeof KernelRuntime.open>[0]>, 'autoResume' | 'platform' | 'execution'> & {
-  platform?: NonNullable<Parameters<typeof KernelRuntime.open>[0]>['platform']
-  externalSkillRoots?: readonly string[]
-  execution?: EnvFabricFactory
-  cliBin?: CliBinDirectoryPort
-  pluginManagementProvider?: PluginManagementProvider
+type InjectedPorts = 'platform' | 'execution'
+export type HelmxOptions = Omit<KernelRuntimeOptions, 'autoResume' | InjectedPorts> & Partial<Pick<KernelRuntimeOptions, InjectedPorts>> & {
   autoStart?: boolean
   autoUpgradeNodes?: boolean
   nodeAutoUpgradePolicy?: NodeAutoUpgradeRetryPolicy
@@ -69,27 +65,26 @@ export async function assembleHub(options: HelmxOptions, factories: readonly (()
     policy: nodeAutoUpgradePolicy,
   })
 
-  kernel.nodes.setAutoUpgradeStatusProvider((id) => autoUpgrade.statusOf(id))
-  kernel.nodes.setAutoUpgradeRetryHandler((id) => autoUpgrade.retryNow(id))
-  const unsubs = [
-    kernel.nodes.onNodeConnectionChanged((id, online) => (online ? autoUpgrade.onNodeOnline(id) : autoUpgrade.onNodeOffline(id))),
-    kernel.nodes.onNodeRemoved((id) => autoUpgrade.onNodeRemoved(id)),
-    kernel.onStarted(() => autoUpgrade.onHubReady()),
-  ]
-  let disposed = false
-  let offClose: (() => void) | undefined
-  const disposeAutoUpgrade = (): void => {
-    if (disposed) return
-    disposed = true
-    offClose?.()
-    for (const off of unsubs) off()
-    kernel.nodes.setAutoUpgradeStatusProvider(undefined)
-    kernel.nodes.setAutoUpgradeRetryHandler(undefined)
+  const { nodes } = kernel
+  const subscriptions: Array<() => void> = []
+  const close = async () => {
+    disposeAutoUpgrade()
+    await kernel.close()
+  }
+  function disposeAutoUpgrade() {
+    if (!subscriptions.length) return
+    for (const off of subscriptions.splice(0)) off()
+    nodes.setAutoUpgradeStatusProvider(undefined)
+    nodes.setAutoUpgradeRetryHandler(undefined)
     autoUpgrade.dispose()
   }
-  offClose = kernel.onClose(disposeAutoUpgrade)
-
   try {
+    subscriptions.push(kernel.onClose(disposeAutoUpgrade))
+    nodes.setAutoUpgradeStatusProvider((id) => autoUpgrade.statusOf(id))
+    nodes.setAutoUpgradeRetryHandler((id) => autoUpgrade.retryNow(id))
+    subscriptions.push(nodes.onNodeConnectionChanged((id, online) => online ? autoUpgrade.onNodeOnline(id) : autoUpgrade.onNodeOffline(id)))
+    subscriptions.push(nodes.onNodeRemoved((id) => autoUpgrade.onNodeRemoved(id)))
+    subscriptions.push(kernel.onStarted(() => autoUpgrade.onHubReady()))
     for (const createPlugin of factories) await kernel.plugins.register(createPlugin())
     if (kernel.pluginManagement === undefined) {
       throw new HelmxError(
@@ -100,14 +95,9 @@ export async function assembleHub(options: HelmxOptions, factories: readonly (()
     }
     await kernel.pluginManagement.scan()
     if (autoStart) await kernel.start()
-    return {
-      kernel,
-      autoUpgrade,
-      close: async () => { disposeAutoUpgrade(); await kernel.close() },
-    }
+    return { kernel, autoUpgrade, close }
   } catch (error) {
-    disposeAutoUpgrade()
-    await kernel.close()
+    await close()
     throw error
   }
 }
