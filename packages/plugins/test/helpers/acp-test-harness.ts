@@ -3,7 +3,7 @@
  * 真实子进程 Pipe 工厂、`createAcpHostHarness`、`saveFakeAcpAgent`、`readAcpTrace`、`assistantTextOf` 与 SQLite 辅助。
  */
 import assert from 'node:assert/strict'
-import { spawn } from 'node:child_process'
+import { openLocalPipeProcess } from '@helmx/envfabric'
 import { existsSync, readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
@@ -37,14 +37,13 @@ import {
   type AcpSessionRuntimeDoc,
   type AcpTurnsSessionDoc,
 } from '../../src/acp.js'
-import type { AcpListOutput, AcpModelOption } from '../../src/acp/contracts.js'
+import type { AcpListOutput, AcpSaveInput } from '../../src/acp/contracts.js'
 import {
   MemoryConfigStore,
   MemoryDocStore,
   MemoryKvStore,
   MemorySessionDocStore,
   cleanupDir,
-  deferred,
   makeConversationSummary,
   makeTempDir,
   waitFor,
@@ -54,37 +53,23 @@ import {
 export const FAKE_ACP_CLI_PATH = join(dirname(fileURLToPath(import.meta.url)), '../acp-fake-cli.mjs')
 
 export function createRealPipeProcessFactory() {
-  const openChildren = new Set<ReturnType<typeof spawn>>()
+  const handles = new Set<PipeProcessHandle>()
   const openedInputs: Array<{ nodeId: string; input: OpenPipeProcessInput }> = []
-
-  const openPipeProcess = async (nodeId: string, input: OpenPipeProcessInput): Promise<PipeProcessHandle> => {
-    openedInputs.push({ nodeId, input })
-    const child = spawn(input.command, [...(input.args ?? [])], {
-      cwd: input.cwd,
-      env: { ...process.env, ...(input.env ?? {}) },
-      stdio: ['pipe', 'pipe', 'pipe'],
-    })
-    openChildren.add(child)
-    const exitDef = deferred<{ exitCode: number | null; signal: string | null }>()
-    child.once('exit', (exitCode, signal) => { openChildren.delete(child); exitDef.resolve({ exitCode, signal }) })
-    child.once('error', (err) => { openChildren.delete(child); exitDef.reject(err) })
-    const tryDo = (fn: () => void) => { try { fn() } catch { /* ignore */ } }
-    return {
-      pipeId: `test-pipe-${child.pid ?? Math.random()}`,
-      stdin: child.stdin,
-      stdout: child.stdout,
-      stderr: child.stderr,
-      exited: exitDef.promise,
-      kill: (sig) => tryDo(() => child.kill(sig ?? 'SIGTERM')),
-      close: () => { tryDo(() => child.stdin.end()); tryDo(() => child.kill('SIGTERM')) },
-    }
+  return {
+    openedInputs,
+    async openPipeProcess(nodeId: string, input: OpenPipeProcessInput, signal?: AbortSignal) {
+      openedInputs.push({ nodeId, input })
+      const handle = await openLocalPipeProcess(input, { signal })
+      handles.add(handle)
+      const forget = () => handles.delete(handle)
+      void handle.exited.then(forget, forget)
+      return handle
+    },
+    async cleanupAll() {
+      for (const handle of handles) handle.kill('SIGKILL')
+      await Promise.allSettled([...handles].map((h) => h.exited))
+    },
   }
-
-  const cleanupAll = (): void => {
-    for (const child of [...openChildren]) { try { child.kill('SIGKILL') } catch { /* ignore */ } }
-    openChildren.clear()
-  }
-  return { openPipeProcess, openedInputs, cleanupAll }
 }
 
 export function readAcpTrace(tracePath: string): Array<Record<string, unknown>> {
@@ -127,43 +112,23 @@ export function writeSessionDocRow(dataDir: string, pluginId: string, name: stri
   }
 }
 
-export interface SaveFakeAcpAgentInput {
-  id: string
-  name?: string
-  enabled?: boolean
-  defaultNodeId?: string
-  defaultCwd?: string
-  args?: string[]
-  env?: Record<string, string>
-  secretEnv?: Record<string, string>
-  approvalMode?: 'auto' | 'ask'
-  maxConcurrentSessions?: number
-  selectedModels?: AcpModelOption[]
-  defaultModelId?: string
-  defaultThinkingLevel?: string
-}
+export type SaveFakeAcpAgentInput = Pick<AcpSaveInput, 'id'> & Partial<Omit<AcpSaveInput, 'command'>>
 
 export function saveFakeAcpAgent(
   plugins: { invokeAction: (pluginId: string, actionId: string, input: Record<string, unknown>) => Promise<unknown> },
   input: SaveFakeAcpAgentInput,
 ): Promise<unknown> {
   return plugins.invokeAction(ACP_PLUGIN_ID, 'save', {
-    id: input.id,
-    name: input.name ?? `Fake ${input.id}`,
-    enabled: input.enabled ?? true,
-    defaultNodeId: input.defaultNodeId ?? 'local',
-    ...(input.defaultCwd !== undefined ? { defaultCwd: input.defaultCwd } : {}),
     command: process.execPath,
-    args: input.args ?? [FAKE_ACP_CLI_PATH],
-    env: input.env ?? {},
-    ...(input.secretEnv !== undefined ? { secretEnv: input.secretEnv } : {}),
-    approvalMode: input.approvalMode ?? 'auto',
-    maxConcurrentSessions: input.maxConcurrentSessions ?? 4,
-    selectedModels: input.selectedModels ?? [
-      { id: 'fake-model-1', displayName: 'Fake Model 1', thinkingOptionId: 'thought_level', supportedThinkingValues: ['low', 'high'] },
-    ],
-    ...(input.defaultModelId !== undefined ? { defaultModelId: input.defaultModelId } : {}),
-    ...(input.defaultThinkingLevel !== undefined ? { defaultThinkingLevel: input.defaultThinkingLevel } : {}),
+    args: [FAKE_ACP_CLI_PATH],
+    name: `Fake ${input.id}`,
+    enabled: true,
+    defaultNodeId: 'local',
+    env: {},
+    approvalMode: 'auto',
+    maxConcurrentSessions: 4,
+    selectedModels: [{ id: 'fake-model-1', displayName: 'Fake Model 1', thinkingOptionId: 'thought_level', supportedThinkingValues: ['low', 'high'] }],
+    ...input,
   })
 }
 
@@ -191,7 +156,7 @@ export interface AcpHostHarnessOptions {
   restrictToCwd?: string
   strictRemoteCwd?: boolean
   remoteHubUrl?: string
-  parentProfile?: { id: string; name: string; model?: string; skills?: string[] }
+  parentProfile?: Profile
   extraProfiles?: Profile[]
   parentModel?: string
   defaultModel?: string
@@ -218,19 +183,10 @@ export async function createAcpHostHarness(opts: AcpHostHarnessOptions = {}) {
   const emittedEvents: Array<{ type: string; payload: unknown }> = []
   const eventListeners = new Map<string, Set<(payload: unknown) => Promise<void> | void>>()
   const turnCtxBySignal = new WeakMap<AbortSignal, TurnRequestContext>()
-  const conversations = new Map<number, ConversationSummary>([
-    [1, makeConversationSummary({ id: 1, nodeId: 'local', cwd: tmp, ...(opts.parentModel ? { model: opts.parentModel } : {}) })],
-    [2, makeConversationSummary({ id: 2, nodeId: 'local', cwd: tmp, ...(opts.parentModel ? { model: opts.parentModel } : {}) })],
-  ])
+  const summary = (id: number) => makeConversationSummary({ id, nodeId: 'local', cwd: tmp, ...(opts.parentModel ? { model: opts.parentModel } : {}) })
+  const conversations = new Map([1, 2].map((id) => [id, summary(id)]))
   const profileMap = new Map<string, Profile>()
-  if (opts.parentProfile) {
-    profileMap.set(opts.parentProfile.id, {
-      id: opts.parentProfile.id,
-      name: opts.parentProfile.name,
-      ...(opts.parentProfile.model !== undefined ? { model: opts.parentProfile.model } : {}),
-      ...(opts.parentProfile.skills !== undefined ? { skills: opts.parentProfile.skills } : {}),
-    })
-  }
+  if (opts.parentProfile) profileMap.set(opts.parentProfile.id, { ...opts.parentProfile })
   for (const p of opts.extraProfiles ?? []) profileMap.set(p.id, p)
 
   let registeredProvider: Provider | undefined
@@ -302,8 +258,7 @@ export async function createAcpHostHarness(opts: AcpHostHarnessOptions = {}) {
       }
       return { nodeId: targetNode, sourceCwd: input.requestCwd ?? tmp, parentCwd: tmp }
     },
-    getConversation: (id: number) =>
-      conversations.get(id) ?? makeConversationSummary({ id, nodeId: 'local', cwd: tmp, ...(opts.parentModel ? { model: opts.parentModel } : {}) }),
+    getConversation: (id: number) => conversations.get(id) ?? summary(id),
     createAsk: async (spec: AskCreateSpec): Promise<AskResult> => {
       askSpecs.push(spec)
       return opts.onAsk ? opts.onAsk(spec) : { id: 'ask-default', status: 'answered', decision: 'allow_once', answers: {} }
@@ -346,7 +301,7 @@ export async function createAcpHostHarness(opts: AcpHostHarnessOptions = {}) {
     try {
       await host.dispose()
     } finally {
-      pipes.cleanupAll()
+      await pipes.cleanupAll()
       await cleanupDir(tmp)
     }
   }
@@ -442,17 +397,9 @@ export async function createAcpHostHarness(opts: AcpHostHarnessOptions = {}) {
     return { stream, controller }
   }
 
-  const runProviderTurn = (params: {
-    conversationId?: number
-    parentConversationId?: number
-    agentId: string
-    modelId?: string
-    reasoning?: SimpleStreamOptions['reasoning'] | 'off'
-    nodeId?: string
-    cwd?: string
+  const runProviderTurn = (params: Omit<Parameters<typeof startProviderStream>[0], 'messages'> & {
     prompt: string | Array<{ type: 'text'; text: string } | { type: 'image'; data: string; mimeType: string }>
     history?: Message[]
-    signal?: AbortSignal
   }): Promise<AssistantMessage> =>
     startProviderStream({
       ...params,

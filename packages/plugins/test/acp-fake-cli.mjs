@@ -27,35 +27,34 @@ const configUpdateDelivery = env['FAKE_ACP_CONFIG_UPDATE_DELIVERY'] || 'response
 const activeTurnConfigUpdate = flag('FAKE_ACP_ACTIVE_TURN_CONFIG_UPDATE')
 let dynamicThoughtValues = ['low', 'high']
 
-const AGY_MATRIX = {
-  'gemini-4-neon': { values: ['low', 'medium', 'high', 'xhigh'], defaultVal: 'high' },
-  'gemini-4-carbon': { values: ['low', 'medium', 'high'], defaultVal: 'high' },
-  'gemini-pro-orchestrator-neon': null,
-  'claude-opus-5-5': { values: ['low', 'medium', 'high'], defaultVal: 'medium' },
-}
-const AGY_MODEL_OPTS = [
-  { value: 'gemini-4-neon', name: 'Gemini 4 Neon' },
-  { value: 'gemini-4-carbon', name: 'Gemini 4 Carbon' },
-  { value: 'gemini-pro-orchestrator-neon', name: 'Orchestrator (Neon)' },
-  { value: 'claude-opus-5-5', name: 'Claude Opus 5.5' },
+const AGY_MODELS = [
+  { value: 'gemini-4-neon', name: 'Gemini 4 Neon', values: ['low', 'medium', 'high', 'xhigh'], defaultEffort: 'high' },
+  { value: 'gemini-4-carbon', name: 'Gemini 4 Carbon', values: ['low', 'medium', 'high'], defaultEffort: 'high' },
+  { value: 'gemini-pro-orchestrator-neon', name: 'Orchestrator (Neon)', values: [] },
+  { value: 'claude-opus-5-5', name: 'Claude Opus 5.5', values: ['low', 'medium', 'high'], defaultEffort: 'medium' },
 ]
-const BARE_MODEL_OPTS = [
-  { value: 'gemini-4-hydrogen', name: 'Gemini 4 Hydrogen' },
-  { value: 'claude-fast', name: 'Claude Fast' },
+const FAST = { value: 'claude-fast', name: 'Claude Fast' }
+const HYDROGEN = { value: 'gemini-4-hydrogen', name: 'Gemini 4 Hydrogen' }
+const VARIANTS = [
+  { value: 'gemini-4-hydrogen-low', name: 'Gemini 4 Hydrogen (Low)' },
+  { value: 'gemini-4-hydrogen-high', name: 'Gemini 4 Hydrogen (High)' },
+  { value: 'gpt-oss-120b-medium', name: 'GPT OSS 120B (Medium)' },
 ]
+const legacyModel = ({ value, name }) => ({ id: value, name })
 const sel = (id, currentValue, options) => ({ id, category: id, currentValue, options })
 const thoughtSel = (currentValue, values) =>
   sel('thought_level', currentValue, values.map((v) => ({ value: v, name: v })))
 
-const buildAgyMatrixOpts = (modelId, thinkingVal) => {
-  const m = sel('model', modelId, AGY_MODEL_OPTS)
-  const cap = AGY_MATRIX[modelId]
-  return cap ? [m, thoughtSel(thinkingVal || cap.defaultVal, cap.values)] : [m]
-}
-const buildBareDynamicOpts = (modelId, thinkingVal) => {
-  const m = sel('model', modelId, BARE_MODEL_OPTS)
-  if (modelId === 'claude-fast') return [m]
-  return [m, thoughtSel(thinkingVal || dynamicThoughtValues.at(-1) || 'high', dynamicThoughtValues)]
+const matrix = effortMode === 'agy_matrix'
+const dynamic = effortMode === 'bare_dynamic'
+const selectedModel = () => AGY_MODELS.find((m) => m.value === currentModel)
+const thoughtValues = () => matrix ? selectedModel()?.values : currentModel === FAST.value ? [] : dynamicThoughtValues
+function liveConfig(thinking = currentThinking) {
+  const options = matrix ? AGY_MODELS.map(({ value, name }) => ({ value, name })) : [HYDROGEN, FAST]
+  const config = [sel('model', currentModel, options)]
+  const values = thoughtValues()
+  if (values?.length) config.push(thoughtSel(thinking || values.at(-1), values))
+  return config
 }
 
 let logFilePath
@@ -153,25 +152,24 @@ async function openMcpSession(sessionId, missingMsg) {
 
 function buildSessionNewResult(sessionId) {
   const base = { sessionId, ...modesPayload() }
-  if (effortMode === 'flat_variants') {
-    currentModel = 'gemini-4-hydrogen-high'
+  if (effortMode === 'flat_variants' || effortMode === 'legacy_no_config') {
+    currentModel = VARIANTS[1].value
     currentThinking = ''
-    return {
-      ...base,
-      configOptions: [sel('model', 'gemini-4-hydrogen-high', [
-        { value: 'gemini-4-hydrogen-low', name: 'Gemini 4 Hydrogen (Low)' },
-        { value: 'gemini-4-hydrogen-high', name: 'Gemini 4 Hydrogen (High)' },
-        { value: 'gpt-oss-120b-medium', name: 'GPT OSS 120B (Medium)' },
-        { value: 'claude-fast', name: 'Claude Fast' },
-      ])],
-    }
+    if (effortMode === 'flat_variants') return { ...base, configOptions: [sel('model', currentModel, [...VARIANTS, FAST])] }
+    return { ...base, models: { currentModelId: currentModel, availableModels: VARIANTS.map(legacyModel) } }
   }
-  if (effortMode === 'agy_matrix') {
-    currentModel = 'gemini-4-neon'
-    currentThinking = 'high'
+  if (matrix || effortMode === 'per_model_meta') {
+    currentModel = AGY_MODELS[0].value
+    currentThinking = selectedModel().defaultEffort
+    if (!matrix) {
+      const options = [AGY_MODELS[0], AGY_MODELS[3], AGY_MODELS[2]].map(({ value, name, values, defaultEffort }) => ({
+        value, name, _meta: { supportedThinkingValues: values, defaultEffort },
+      }))
+      return { ...base, configOptions: [sel('model', currentModel, options), thoughtSel(currentThinking, selectedModel().values)] }
+    }
     return {
       ...base,
-      configOptions: buildAgyMatrixOpts(currentModel, currentThinking),
+      configOptions: liveConfig(),
       models: {
         currentModelId: 'gemini-4-neon-high',
         availableModels: [
@@ -185,48 +183,17 @@ function buildSessionNewResult(sessionId) {
       },
     }
   }
-  if (effortMode === 'per_model_meta') {
-    currentModel = 'gemini-4-neon'
-    currentThinking = 'high'
-    return {
-      ...base,
-      configOptions: [
-        sel('model', 'gemini-4-neon', [
-          { value: 'gemini-4-neon', name: 'Gemini 4 Neon', _meta: { supportedThinkingValues: ['low', 'medium', 'high', 'xhigh'], defaultEffort: 'high' } },
-          { value: 'claude-opus-5-5', name: 'Claude Opus 5.5', _meta: { supportedThinkingValues: ['low', 'medium', 'high'], defaultEffort: 'medium' } },
-          { value: 'gemini-pro-orchestrator-neon', name: 'Orchestrator (Neon)', _meta: { supportedThinkingValues: [] } },
-        ]),
-        thoughtSel('high', ['low', 'medium', 'high', 'xhigh']),
-      ],
-    }
-  }
-  if (effortMode === 'bare_dynamic') {
-    currentModel = 'gemini-4-hydrogen'
+  if (dynamic) {
+    currentModel = HYDROGEN.value
     currentThinking = ''
     return {
       ...base,
-      configOptions: buildBareDynamicOpts(currentModel, 'high'),
+      configOptions: liveConfig('high'),
       models: {
-        currentModelId: 'gemini-4-hydrogen',
+        currentModelId: currentModel,
         availableModels: [
-          { id: 'gemini-4-hydrogen-low', name: 'Gemini 4 Hydrogen (Low)', contextWindow: 1_000_000 },
-          { id: 'gemini-4-hydrogen-high', name: 'Gemini 4 Hydrogen (High)', contextWindow: 1_000_000 },
-          { id: 'claude-fast', name: 'Claude Fast', contextWindow: 200_000 },
-        ],
-      },
-    }
-  }
-  if (effortMode === 'legacy_no_config') {
-    currentModel = 'gemini-4-hydrogen-high'
-    currentThinking = ''
-    return {
-      ...base,
-      models: {
-        currentModelId: 'gemini-4-hydrogen-high',
-        availableModels: [
-          { id: 'gemini-4-hydrogen-low', name: 'Gemini 4 Hydrogen (Low)' },
-          { id: 'gemini-4-hydrogen-high', name: 'Gemini 4 Hydrogen (High)' },
-          { id: 'gpt-oss-120b-medium', name: 'GPT OSS 120B (Medium)' },
+          ...VARIANTS.slice(0, 2).map((m) => ({ ...legacyModel(m), contextWindow: 1_000_000 })),
+          { ...legacyModel(FAST), contextWindow: 200_000 },
         ],
       },
     }
@@ -278,43 +245,20 @@ async function handleSetConfigOption(id, params) {
   recordEvent({ event: 'session/set_config_option', params })
   const cfgId = params?.configId
   const val = String(params?.value ?? '')
-  if (effortMode === 'flat_variants') {
-    if (cfgId === 'thought_level') return fail(id, -32602, 'thought_level not supported in flat_variants mode')
-    if (cfgId === 'model') { currentModel = val; currentThinking = '' }
-    return reply(id, {})
-  }
-  if (effortMode === 'agy_matrix') {
-    if (cfgId === 'model') {
-      currentModel = val
-      currentThinking = AGY_MATRIX[currentModel]?.defaultVal ?? ''
-      return sendConfigUpdate(id, params.sessionId, buildAgyMatrixOpts(currentModel, currentThinking))
+  if (cfgId === 'model') {
+    currentModel = val
+    if (matrix || dynamic || effortMode === 'flat_variants') currentThinking = matrix ? selectedModel()?.defaultEffort ?? '' : ''
+    if (matrix || dynamic) return sendConfigUpdate(id, params.sessionId, liveConfig())
+  } else if (cfgId === 'thought_level') {
+    if (effortMode === 'flat_variants' || effortMode === 'legacy_no_config') {
+      return fail(id, -32602, `thought_level not supported in ${effortMode} mode`)
     }
-    if (cfgId === 'thought_level') {
-      const cap = AGY_MATRIX[currentModel]
-      if (!cap || !cap.values.includes(val)) return fail(id, -32602, `Invalid thought_level '${val}' for model '${currentModel}'`)
-      currentThinking = val
-      return reply(id, { configOptions: buildAgyMatrixOpts(currentModel, currentThinking) })
+    if ((matrix || dynamic) && !thoughtValues()?.includes(val)) {
+      return fail(id, -32602, `Invalid thought_level '${val}' for model '${currentModel}'`)
     }
+    currentThinking = val
+    if (matrix || dynamic) return reply(id, { configOptions: liveConfig() })
   }
-  if (effortMode === 'bare_dynamic') {
-    if (cfgId === 'model') {
-      currentModel = val
-      currentThinking = ''
-      return sendConfigUpdate(id, params.sessionId, buildBareDynamicOpts(currentModel, currentThinking))
-    }
-    if (cfgId === 'thought_level') {
-      if (currentModel === 'claude-fast' || !dynamicThoughtValues.includes(val)) {
-        return fail(id, -32602, `Invalid thought_level '${val}' for model '${currentModel}'`)
-      }
-      currentThinking = val
-      return reply(id, { configOptions: buildBareDynamicOpts(currentModel, currentThinking) })
-    }
-  }
-  if (effortMode === 'legacy_no_config' && cfgId === 'thought_level') {
-    return fail(id, -32602, 'thought_level not supported in legacy_no_config mode')
-  }
-  if (cfgId === 'model') currentModel = val
-  if (cfgId === 'thought_level') currentThinking = val
   reply(id, {})
 }
 
@@ -601,10 +545,18 @@ async function handleRequest(id, method, params) {
     }
     if (!authenticated) return fail(id, codexAuthMode ? -32000 : -32001, 'Authentication required')
 
-    if (method === 'session/new') {
-      const sid = `sess_${process.pid}_${++sessionCounter}`
-      activeSessions.set(sid, { cwd: params?.cwd, mcpServers: params?.mcpServers ?? [] })
-      recordEvent({ event: 'session/new', sessionId: sid, cwd: params?.cwd, mcpServers: params?.mcpServers ?? [] })
+    if (method === 'session/new' || method === 'session/resume' || method === 'session/load') {
+      const sid = method === 'session/new' ? `sess_${process.pid}_${++sessionCounter}` : params.sessionId
+      const session = { cwd: params?.cwd, mcpServers: params?.mcpServers ?? [] }
+      recordEvent({ event: method, sessionId: sid, ...session })
+      if (method === 'session/resume' && flag('FAKE_ACP_FAIL_RESUME')) return fail(id, -32002, 'session expired')
+      if (method === 'session/load') {
+        if (flag('FAKE_ACP_FAIL_LOAD')) return fail(id, -32002, 'session load failed')
+        emitText(sid, 'REPLAYED_HISTORY_SHOULD_NOT_APPEAR')
+        if (usageWindow > 0 || env['FAKE_ACP_USAGE_LOAD_USED'] !== undefined) emitUsage(sid, numEnv('FAKE_ACP_USAGE_LOAD_USED', 15000))
+      }
+      activeSessions.set(sid, session)
+      if (method !== 'session/new') return reply(id, { sessionId: sid, ...modesPayload() })
       const hangOnce = env['FAKE_ACP_HANG_ONCE_FILE']
       const replacementGate = env['FAKE_ACP_REPLACEMENT_OPEN_GATE_FILE']
       if (hangOnce && existsSync(hangOnce) && replacementGate) {
@@ -614,20 +566,6 @@ async function handleRequest(id, method, params) {
         emitUsage(sid, numEnv('FAKE_ACP_USAGE_NEW_USED', 0))
       }
       return reply(id, buildSessionNewResult(sid))
-    }
-    if (method === 'session/resume') {
-      recordEvent({ event: 'session/resume', sessionId: params?.sessionId, cwd: params?.cwd, mcpServers: params?.mcpServers ?? [] })
-      if (flag('FAKE_ACP_FAIL_RESUME')) return fail(id, -32002, 'session expired')
-      activeSessions.set(params.sessionId, { cwd: params?.cwd, mcpServers: params?.mcpServers ?? [] })
-      return reply(id, { sessionId: params.sessionId, ...modesPayload() })
-    }
-    if (method === 'session/load') {
-      recordEvent({ event: 'session/load', sessionId: params?.sessionId, cwd: params?.cwd, mcpServers: params?.mcpServers ?? [] })
-      if (flag('FAKE_ACP_FAIL_LOAD')) return fail(id, -32002, 'session load failed')
-      emitText(params.sessionId, 'REPLAYED_HISTORY_SHOULD_NOT_APPEAR')
-      if (usageWindow > 0 || env['FAKE_ACP_USAGE_LOAD_USED'] !== undefined) emitUsage(params.sessionId, numEnv('FAKE_ACP_USAGE_LOAD_USED', 15000))
-      activeSessions.set(params.sessionId, { cwd: params?.cwd, mcpServers: params?.mcpServers ?? [] })
-      return reply(id, { sessionId: params.sessionId, ...modesPayload() })
     }
     if (method === 'session/set_config_option') return await handleSetConfigOption(id, params)
     if (method === 'session/set_model') {
@@ -655,9 +593,9 @@ async function handleRequest(id, method, params) {
       if (await handleSpecialPrompt(id, sid, textPrompt)) return
 
       if (env['FAKE_ACP_DELAY_MS']) await sleep(Number(env['FAKE_ACP_DELAY_MS']))
-      if (activeTurnConfigUpdate && effortMode === 'bare_dynamic' && turnCount === 1) {
+      if (activeTurnConfigUpdate && dynamic && turnCount === 1) {
         dynamicThoughtValues = ['minimal', 'xhigh']
-        emitUpdate(sid, { sessionUpdate: 'config_option_update', configOptions: buildBareDynamicOpts(currentModel, currentThinking) })
+        emitUpdate(sid, { sessionUpdate: 'config_option_update', configOptions: liveConfig() })
       }
       emitText(sid, 'Analyzing request...', 'agent_thought_chunk')
       emitUpdate(sid, {

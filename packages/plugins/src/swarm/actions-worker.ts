@@ -41,30 +41,21 @@ async function tryListModels(ctx: Pick<HelmxPluginContext, 'host'>): Promise<Mod
 }
 
 async function resolveEffectiveWorkerModel(
-  ctx: Pick<HelmxPluginContext, 'host'>,
-  candidates: { readonly explicitModel?: string; readonly profileModel?: string; readonly forkSourceModel?: string },
+  ctx: Pick<HelmxPluginContext, 'host'>, requested?: string,
 ): Promise<ResolvedWorkerModel | undefined> {
   const catalog = await tryListModels(ctx)
-  const rawModel = candidates.explicitModel?.trim() || candidates.profileModel?.trim() || candidates.forkSourceModel?.trim() || catalog?.defaultModel?.trim() || undefined
-  if (rawModel === undefined) return undefined
-
-  let canonicalModel = rawModel
-  let tierThinkingLevel: string | undefined, tierDefaultNodeId: string | undefined, tierDefaultCwd: string | undefined
-  const tierId = parseModelTierRef(rawModel)
+  const raw = requested || catalog?.defaultModel?.trim()
+  if (!raw) return undefined
+  const tierId = parseModelTierRef(raw)
   const tier = tierId !== undefined ? catalog?.modelTiers?.find((entry) => entry.id === tierId) : undefined
-  if (tier !== undefined) {
-    canonicalModel = tier.model.trim()
-    tierThinkingLevel = tier.thinkingLevel?.trim() || undefined
-    tierDefaultNodeId = tier.defaultNodeId?.trim() || undefined
-    tierDefaultCwd = tier.defaultCwd?.trim() || undefined
-  }
-  const catalogEntry = catalog?.models.find((entry) => `${entry.provider}/${entry.modelId}` === canonicalModel)
-  const defaultNodeId = tierDefaultNodeId ?? (catalogEntry?.defaultNodeId?.trim() || undefined)
-  const defaultCwd = tierDefaultCwd ?? (catalogEntry?.defaultCwd?.trim() || undefined)
-  return {
+  const canonicalModel = tier?.model.trim() ?? raw
+  const entry = catalog?.models.find((m) => `${m.provider}/${m.modelId}` === canonicalModel)
+  return omitUndefined({
     canonicalModel,
-    ...omitUndefined({ tierThinkingLevel, defaultNodeId, defaultCwd }),
-  }
+    tierThinkingLevel: tier?.thinkingLevel?.trim() || undefined,
+    defaultNodeId: tier?.defaultNodeId?.trim() || entry?.defaultNodeId?.trim() || undefined,
+    defaultCwd: tier?.defaultCwd?.trim() || entry?.defaultCwd?.trim() || undefined,
+  })
 }
 
 async function assertModelMcpReady(ctx: Pick<HelmxPluginContext, 'consume'>, modelRef: string | undefined, nodeId: string): Promise<void> {
@@ -180,21 +171,14 @@ export function createWorkerHandlers(
     const profileRecord = await ctx.host.profiles.get(targetProfile)
     if (!profileRecord) throw new HelmxError('validation_error', `Profile 不存在：${targetProfile}`, 400, { profileId: targetProfile })
 
+    const profileNodeId = profileRecord.nodeId
     const requestedNodeId = input.nodeId === undefined ? undefined : assertWorkerNodeId(input.nodeId)
     const requestedCwd = input.cwd === undefined ? undefined : assertWorkerCwd(input.cwd)
     const model = input.model?.trim() || undefined, effort = input.effort?.trim() || undefined
-    const resolvedModel = await resolveEffectiveWorkerModel(ctx, {
-      ...(model !== undefined ? { explicitModel: model } : {}),
-      ...(profileRecord.model !== undefined ? { profileModel: profileRecord.model } : {}),
-      ...(sourceSummary?.model !== undefined ? { forkSourceModel: sourceSummary.model } : {}),
-    })
+    const resolvedModel = await resolveEffectiveWorkerModel(ctx, model || profileRecord.model?.trim() || sourceSummary?.model?.trim())
 
-    type Admission =
-      | { kind: 'cached'; result: DispatchWorkerResult }
-      | { kind: 'join'; promise: Promise<DispatchWorkerResult> }
-      | { kind: 'run'; groupId: string; groupTitle: string; coordinatorConversationId: number; resolveGate: (r: DispatchWorkerResult) => void; rejectGate: (e: unknown) => void; releaseReservation: () => void }
-
-    const admission = await enqueueDispatch<Admission>(`group:${group.id}`, async () => {
+    // Serialize admission only. The shared dispatch promise must not hold the group queue.
+    const { result } = await enqueueDispatch(`group:${group.id}`, async () => {
       const fresh = groups.getGroup(group.id)
       if (!fresh || fresh.status !== 'active' || dispatchGuard.isClosing(group.id)) throw groupClosedError(group.id, '已不可用或已结单')
       const existing = groups.findMember(fresh, memberName)
@@ -202,7 +186,6 @@ export function createWorkerHandlers(
         if (idempotencyKey && existing.dispatchKey === idempotencyKey) {
           const briefPost = findMemberBrief(groups.scanPosts, fresh, existing)
           return {
-            kind: 'cached',
             result: {
               workerConversationId: existing.conversationId, groupId: fresh.id, name: existing.name,
               ...(existing.worktreeId ? { worktreeId: existing.worktreeId } : {}),
@@ -214,40 +197,18 @@ export function createWorkerHandlers(
         }
         throw swarmError('swarm_member_conflict', `协作组 '${fresh.id}' 中成员名 '${memberName}' 已被占用`, 409, { groupId: fresh.id, name: memberName })
       }
-      if (idempotencyKey) {
-        const inflight = dispatchGuard.getPendingByKey(fresh.id, idempotencyKey)
-        if (inflight) return { kind: 'join', promise: inflight }
-      }
-      if (dispatchGuard.hasPendingMember(fresh.id, memberName)) {
-        throw swarmError('swarm_member_conflict', `协作组 '${fresh.id}' 中成员名 '${memberName}' 正在派工中`, 409, { groupId: fresh.id, name: memberName })
-      }
-      const maxMembers = getConfig().maxWorkersPerGroup
-      if (fresh.members.filter((m) => m.lifecycle === 'active').length + dispatchGuard.pendingCount(fresh.id) >= maxMembers) {
-        throw swarmError(
-          'swarm_group_member_limit',
-          `协作组 '${fresh.id}' 活跃成员数已达上限 ${maxMembers}；请先调用 swarm_archive_worker 归档已完成切片的空闲成员释放名额，或分批派工`,
-          409, { groupId: fresh.id, maxWorkersPerGroup: maxMembers },
-        )
-      }
-      let resolveGate!: (r: DispatchWorkerResult) => void, rejectGate!: (e: unknown) => void
-      const inflightPromise = new Promise<DispatchWorkerResult>((res, rej) => { resolveGate = res; rejectGate = rej })
-      inflightPromise.catch(() => undefined)
-      return {
-        kind: 'run', groupId: fresh.id, groupTitle: fresh.title, coordinatorConversationId: fresh.coordinatorConversationId,
-        resolveGate, rejectGate, releaseReservation: dispatchGuard.reserve(fresh.id, memberName, idempotencyKey, inflightPromise),
-      }
+      const run = () => track(`dispatch-worker:${fresh.id}:${memberName}`, () => recruit(fresh))
+      return { result: dispatchGuard.start(fresh, memberName, idempotencyKey, getConfig, run) }
     })
+    return result
 
-    if (admission.kind === 'cached') return admission.result
-    if (admission.kind === 'join') return admission.promise
-
-    return track(`dispatch-worker:${admission.groupId}:${memberName}`, async () => {
+    async function recruit({ id: groupId, title, coordinatorConversationId }: CollabGroupRecord): Promise<DispatchWorkerResult> {
       let createdId: number | undefined
       let acquiredWorktreeId: string | undefined
       try {
-        const baseConvId = sourceConvId ?? admission.coordinatorConversationId
-        const isPeerFork = sourceConvId !== undefined && sourceConvId !== admission.coordinatorConversationId
-        const activeCoord = readConversationOrUndefined(admission.coordinatorConversationId) ?? coordSummary
+        const baseConvId = sourceConvId ?? coordinatorConversationId
+        const isPeerFork = sourceConvId !== undefined && sourceConvId !== coordinatorConversationId
+        const activeCoord = readConversationOrUndefined(coordinatorConversationId) ?? coordSummary
         const activeBase = readConversationOrUndefined(baseConvId) ?? (sourceConvId !== undefined ? sourceSummary : coordSummary)
         const coordProfile = isPeerFork && activeCoord
           ? (activeCoord.profileId === targetProfile ? profileRecord : await ctx.host.profiles.get(activeCoord.profileId)) : undefined
@@ -257,22 +218,23 @@ export function createWorkerHandlers(
         // Apply generic ModelCatalogEntry.{defaultNodeId, defaultCwd} when caller omits nodeId/cwd (same-node cwd guard).
         const forkSameProfile = sourceConvId !== undefined && activeBase?.profileId === targetProfile
         const effectiveRequestedNodeId = requestedNodeId ?? resolvedModel?.defaultNodeId
-        const predictedNodeId = effectiveRequestedNodeId ?? (forkSameProfile ? (activeBase?.nodeId ?? profileRecord.nodeId ?? 'local') : (profileRecord.nodeId ?? activeBase?.nodeId ?? 'local'))
+        const predictedNodeId = effectiveRequestedNodeId ?? (forkSameProfile ? (activeBase?.nodeId ?? profileNodeId ?? 'local') : (profileNodeId ?? activeBase?.nodeId ?? 'local'))
         const effectiveRequestedCwd = requestedCwd ?? (resolvedModel?.defaultCwd !== undefined && predictedNodeId === (resolvedModel?.defaultNodeId ?? 'local') ? resolvedModel.defaultCwd : undefined)
 
-        if (coordRestricted) assertRestrictedNodeMatch(admission.coordinatorConversationId, coordNodeId, predictedNodeId, effectiveRequestedNodeId)
+        if (coordRestricted) assertRestrictedNodeMatch(coordinatorConversationId, coordNodeId, predictedNodeId, effectiveRequestedNodeId)
 
-        const resolvedTarget = await ctx.host.resolveSpawnTarget({
+        const spawnTarget = {
           parentConversationId: baseConvId, profileId: targetProfile,
           ...(effectiveRequestedNodeId ? { requestNodeId: effectiveRequestedNodeId } : {}),
           ...(effectiveRequestedCwd ? { requestCwd: effectiveRequestedCwd } : {}),
           ...(sourceConvId !== undefined ? { fork: true } : {}),
-        })
+        }
+        const resolvedTarget = await ctx.host.resolveSpawnTarget(spawnTarget)
         if (coordRestricted) {
-          assertRestrictedNodeMatch(admission.coordinatorConversationId, coordNodeId, resolvedTarget.nodeId, effectiveRequestedNodeId)
+          assertRestrictedNodeMatch(coordinatorConversationId, coordNodeId, resolvedTarget.nodeId, effectiveRequestedNodeId)
           if (effectiveRequestedCwd) {
             await ctx.host.resolveSpawnTarget({
-              parentConversationId: admission.coordinatorConversationId, profileId: targetProfile,
+              parentConversationId: coordinatorConversationId, profileId: targetProfile,
               requestNodeId: resolvedTarget.nodeId, requestCwd: effectiveRequestedCwd,
             })
           }
@@ -290,15 +252,15 @@ export function createWorkerHandlers(
         )
 
         const now = Date.now()
-        const workerTitle = (input.title?.trim() || `[${admission.groupTitle}] @${memberName}`).slice(0, 80)
+        const workerTitle = (input.title?.trim() || `[${title}] @${memberName}`).slice(0, 80)
         const created = sourceConvId !== undefined
           ? await ctx.host.forkConversation(sourceConvId, {
               ...(input.forkEntryId !== undefined ? { entryId: input.forkEntryId } : {}),
-              title: workerTitle, parentConversationId: admission.coordinatorConversationId, ownedBy: 'helmx',
+              title: workerTitle, parentConversationId: coordinatorConversationId, ownedBy: 'helmx',
             })
           : await ctx.host.createConversation({
               title: workerTitle, profileId: targetProfile, tags: [WORKER_TAG],
-              parentConversationId: admission.coordinatorConversationId, nodeId: finalNodeId, cwd: finalCwd,
+              parentConversationId: coordinatorConversationId, nodeId: finalNodeId, cwd: finalCwd,
               ownedBy: 'helmx', ...(model ? { model } : {}),
             })
         createdId = created.id
@@ -314,11 +276,8 @@ export function createWorkerHandlers(
           const wt = (await ctx.host.invokeAction(
             WORKTREE_PLUGIN_ID, 'acquire_worktree',
             {
-              conversationId: created.id, parentConversationId: baseConvId, profileId: targetProfile,
-              ...(effectiveRequestedNodeId ? { requestNodeId: effectiveRequestedNodeId } : {}),
-              ...(effectiveRequestedCwd ? { requestCwd: effectiveRequestedCwd } : {}),
-              ...(sourceConvId !== undefined ? { fork: true } : {}),
-              hold: { holdId: `${admission.groupId}:${memberName}`, label: `Swarm group "${admission.groupTitle}" (${admission.groupId}) member @${memberName} (#${created.id})` },
+              ...spawnTarget, conversationId: created.id,
+              hold: { holdId: `${groupId}:${memberName}`, label: `Swarm group "${title}" (${groupId}) member @${memberName} (#${created.id})` },
             },
             signal ? { signal } : undefined,
           )) as AcquireWorktreeResult
@@ -330,7 +289,7 @@ export function createWorkerHandlers(
         const initialModel = initialSummary?.model?.trim() || created.model?.trim() || resolvedModel?.canonicalModel || undefined
         const initialThinkingLevel = normalizeThinkingLevel(initialSummary?.thinkingLevel ?? created.thinkingLevel ?? (effort ?? resolvedModel?.tierThinkingLevel))
         const { group: updatedGroup, post } = await groups.addMemberWithBrief(
-          admission.groupId,
+          groupId,
           {
             name: memberName, conversationId: created.id, profileId: targetProfile, access, isolation,
             nodeId: finalNodeId, cwd: finalCwd,
@@ -343,30 +302,25 @@ export function createWorkerHandlers(
           input.prompt, { wake },
         )
 
-        const result: DispatchWorkerResult = {
-          workerConversationId: created.id, groupId: admission.groupId, name: memberName,
+        return {
+          workerConversationId: created.id, groupId, name: memberName,
           ...(acquiredWorktreeId ? { worktreeId: acquiredWorktreeId } : {}),
           postSeq: post.seq, wake: post.wake,
-          ...buildWorkerCapacity((updatedGroup ?? groups.getGroup(admission.groupId))?.members, getConfig().maxWorkersPerGroup),
+          ...buildWorkerCapacity((updatedGroup ?? groups.getGroup(groupId))?.members, getConfig().maxWorkersPerGroup),
         }
-        admission.resolveGate(result)
-        return result
       } catch (err) {
         if (createdId !== undefined) {
-          reportError(`协作组 ${admission.groupId} 成员 @${memberName} (#${createdId}) 派工失败，执行回滚`, err)
+          reportError(`协作组 ${groupId} 成员 @${memberName} (#${createdId}) 派工失败，执行回滚`, err)
           const freshConv = readConversationOrUndefined(createdId)
           if (freshConv) await setConversationTags(ctx, freshConv, ARCHIVED_WORKER_TAG, [WORKER_TAG]).catch(() => {})
         }
         if (acquiredWorktreeId) {
-          await releaseWorktreeHold(ctx, admission.groupId, memberName, acquiredWorktreeId).catch(() => {})
+          await releaseWorktreeHold(ctx, groupId, memberName, acquiredWorktreeId).catch(() => {})
           await cleanupManagedWorktree(ctx, acquiredWorktreeId, { force: true }).catch(() => {})
         }
-        admission.rejectGate(err)
         throw err
-      } finally {
-        admission.releaseReservation()
       }
-    })
+    }
   }
 
   const abortWorker = async (input: WorkerIdInput, conversationId: number | undefined, signal?: AbortSignal, callerPrincipal?: string): Promise<AbortWorkerResult> => {
@@ -408,10 +362,10 @@ export function createWorkerHandlers(
         if (existing) return makeRes(summary, restart ? 'restarted' : 'idle', existing.seq)
       }
 
-      const resolvedTargetModel = await resolveEffectiveWorkerModel(ctx, { explicitModel: requestedModel })
+      const resolvedTargetModel = await resolveEffectiveWorkerModel(ctx, requestedModel)
       await assertModelMcpReady(ctx, resolvedTargetModel?.canonicalModel ?? requestedModel, summary.nodeId || member.nodeId || 'local')
 
-      const busy = isWorkerBusy(coordinator, member, summary.status, group.id) || summary.status === 'blocked' || (summary.pendingAskCount ?? 0) > 0
+      const busy = isWorkerBusy(coordinator, member, summary.status, group.id) || (summary.pendingAskCount ?? 0) > 0
       let appliedMode: 'live' | 'restarted' | 'idle' = busy ? 'live' : 'idle'
       if (restart && busy) {
         const { settled } = await abortAndWaitForWorkerSettled(ctx, coordinator, group.id, member, signal)

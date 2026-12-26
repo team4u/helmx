@@ -2,14 +2,14 @@
 import { existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
-import { test, vi } from 'vitest'
+import { test } from 'vitest'
 import assert from 'node:assert/strict'
 import { HelmxError, NODE_ID_PATTERN, validateOrThrow, type ConversationSummary, type ToolViewProps } from '@helmx/protocol'
 import { assertRejectsCode, deferred, waitFor } from '@helmx/test-kit'
 import { useTempDir } from '@helmx/test-kit/node'
 import {
   assertThrowsCode, makeFakeGroupCoordinator, makeFakeHealingPair, makeFakeSwarmCtx,
-  makeGroup, makeMember, makeMockCollabRuntime, makeMockConvSummary, makePost, scanFixturePosts, writeGroupFixture,
+  makeGroup, makeMember, makeMockCollabRuntime, makeMockConvSummary, makePost, scanFixturePosts, watchDispatch, writeGroupFixture,
 } from './helpers/swarm-unit-harness.js'
 import {
   ARCHIVED_COORDINATOR_TAG, ARCHIVED_WORKER_TAG, COORDINATOR_SCOPE, COORDINATOR_TAG, MAX_RECEIPT_POSTS,
@@ -679,7 +679,6 @@ const buildDispatchHarness = (opts: {
 } = {}) => {
   const onlineNodes = opts.onlineNodes ?? new Set(['remote-a'])
   const coordProfile = opts.coordProfile ?? { id: 'assistant', restrictToCwd: false }
-  const profiles = new Map([['assistant', { id: 'assistant', name: 'Assistant' }], [coordProfile.id, { name: coordProfile.id, ...coordProfile }]])
   const peer = { profileId: 'assistant', nodeId: opts.peerNodeId ?? 'remote-a', cwd: opts.peerCwd ?? '/srv/alpha' }
   const conversations = new Map<number, Record<string, unknown>>([
     [1, { id: 1, title: 'Coord', profileId: coordProfile.id, tags: [COORDINATOR_TAG], nodeId: 'local', cwd: '/repo', status: 'idle' }],
@@ -691,10 +690,8 @@ const buildDispatchHarness = (opts: {
     members: [makeMember({ name: 'alpha', conversationId: 11, ...peer, worktreeId: undefined, isolation: 'inherit' })],
   })
   const { fakeCtx, rawCtx } = makeFakeSwarmCtx({
-    convs: conversations, nextConvIdStart: 100,
+    convs: conversations, nextConvIdStart: 100, profiles: [{ name: coordProfile.id, ...coordProfile }], onlineNodes,
     host: {
-      profiles: { get: async (id: string) => profiles.get(id) },
-      nodeIpc: { isOnline: (nodeId: string) => nodeId === 'local' || onlineNodes.has(nodeId) },
       ...(opts.executionEnvImpl ? { executionEnv: opts.executionEnvImpl } : {}),
       invokeAction: async (pluginId: string, actionId: string, payload: Record<string, unknown>) => {
         if (pluginId !== 'builtin:worktree' || actionId !== 'acquire_worktree') return {}
@@ -705,14 +702,31 @@ const buildDispatchHarness = (opts: {
       },
     },
   })
-  const resolveCalls = vi.spyOn(rawCtx.host, 'resolveSpawnTarget').mock.calls
-  const createCalls = vi.spyOn(rawCtx.host, 'createConversation').mock.calls
-  const forkCalls = vi.spyOn(rawCtx.host, 'forkConversation').mock.calls
-  const updateCalls = vi.spyOn(rawCtx.host, 'updateConversation').mock.calls
-  const markOwnershipCalls = vi.spyOn(rawCtx.host, 'markConversationOwnership').mock.calls
   const handlers = createWorkerHandlers(fakeCtx, makeFakeGroupCoordinator(group, conversations))
-  return { handlers, resolveCalls, acquireCalls, createCalls, forkCalls, updateCalls, markOwnershipCalls, group }
+  return { handlers, ...watchDispatch(rawCtx), acquireCalls, group }
 }
+
+test('concurrent dispatch shares the failure, keeps the name reserved and releases it for retry', async () => {
+  const gate = deferred<void>()
+  let probes = 0
+  const h = buildDispatchHarness({ executionEnvImpl: () => ({
+    fileInfo: async () => {
+      if (++probes === 1) await gate.promise
+      return { ok: true, value: { kind: 'directory' } }
+    },
+  }) })
+  const dispatch = (key: string) => h.handlers.dispatchWorker({ groupId: h.group.id, name: 'builder', prompt: 'Build' }, 1, undefined, key)
+  const pair = Promise.allSettled([dispatch('same'), dispatch('same')])
+  await assertRejectsCode(() => dispatch('other'), 'swarm_member_conflict', 409)
+  assert.equal(h.resolveCalls.length, 1)
+  const error = new Error('interrupted preflight')
+  gate.reject(error)
+  for (const result of await pair) assert.ok(result.status === 'rejected' && result.reason === error)
+  assert.equal(h.createCalls.length, 0)
+  const retried = await dispatch('same')
+  assert.equal((await dispatch('same')).workerConversationId, retried.workerConversationId)
+  assert.deepEqual([h.resolveCalls.length, h.createCalls.length], [2, 1])
+})
 
 test('swarm-unit13: dispatch_worker dynamic nodeId forwarding, offline preflight, peer forkFrom base, and restrictToCwd guard', async () => {
   // 1) Forwards requestNodeId to resolveSpawnTarget & acquire_worktree
