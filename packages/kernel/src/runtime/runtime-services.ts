@@ -332,6 +332,7 @@ export function assembleRuntimeServices(
     pluginHost,
     prepareToolResult: (id, result, guardOptions) => prepareToolResultWith(artifactsSvc, redact, id, result, guardOptions),
     safeSummary: options.safeSummary,
+    isAgentTurn: (model): boolean => models.resolveModelRef(model).executionMode === 'agent_turn',
     currentRunInputs: (id) => tracker.currentRunInputs(id),
     redact,
     artifacts: artifactsSvc,
