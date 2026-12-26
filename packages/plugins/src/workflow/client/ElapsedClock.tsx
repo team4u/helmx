@@ -22,16 +22,16 @@ export function ElapsedClock(props: ElapsedClockProps): ReactNode {
   return <span className={props.className ? `${props.className} tabular-nums` : 'tabular-nums'}>{props.awaitingApproval ? trayAwaitingElapsed(formatted, locale) : formatted}</span>
 }
 
-export interface WorkflowTimingClockProps { run: WorkflowRunSummary; className?: string }
+export interface WorkflowTimingClockProps { run: WorkflowRunSummary; className?: string; fallback?: ReactNode }
 
-export function WorkflowTimingClock({ run, className }: WorkflowTimingClockProps): ReactNode {
+export function WorkflowTimingClock({ run, className, fallback }: WorkflowTimingClockProps): ReactNode {
   const locale = usePluginLocale()
   const live = run.status === 'running'
   const timing = summarizeWorkflowTiming(run, useSharedNowMs(live))
-  if (timing.wallElapsedMs === undefined) return null
+  if (timing.wallElapsedMs === undefined) return fallback ?? null
   const fmt = live ? formatStopwatchMs : formatDurationMs
   const wallText = fmt(timing.wallElapsedMs)
-  if (!wallText) return null
+  if (!wallText) return fallback ?? null
   const nodeTotalText = timing.measuredNodeCount > 1 && timing.nodeTotalDurationMs !== undefined ? fmt(timing.nodeTotalDurationMs) : undefined
   return (
     <Tooltip

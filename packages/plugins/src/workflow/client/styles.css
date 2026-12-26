@@ -60,42 +60,7 @@
   flex-shrink: 0;
 }
 
-/* ---- Workflow node & worktree narrow-pane contract (do not replace with .truncate) ---- */
-.wf-wt-badge {
-  flex: 0 12 auto;
-  display: inline-flex;
-  align-items: center;
-  gap: 3px;
-  min-width: 24px;
-  max-width: 108px;
-}
-
-.wf-wt-badge-compact {
-  flex: 0 0 auto;
-  min-width: 0;
-  padding: 0 5px;
-  gap: 0;
-}
-
-.wf-wt-branch {
-  min-width: 0;
-  overflow-x: clip;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
 @container (max-width: 450px) {
-  .helmx-timeline-row[data-stacked] .wf-wt-badge {
-    max-width: 100%;
-    white-space: normal;
-    flex-wrap: wrap;
-  }
-  .helmx-timeline-row[data-stacked] .wf-wt-branch {
-    overflow: visible;
-    text-overflow: clip;
-    white-space: normal;
-    overflow-wrap: anywhere;
-  }
   .helmx-timeline-row[data-stacked] .helmx-timeline-row-secondary:has(> .wf-trace-id) {
     display: none;
   }

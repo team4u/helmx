@@ -3,7 +3,7 @@
  * active-tray, and args-form domain model for `builtin:workflow` UI surfaces.
  * Zero React/DOM dependencies; confined strictly inside `workflow/client/`.
  */
-import { DEFAULT_HELMX_LOCALE, resolveConversationTiming, resolveLocalizedText, type HelmxLocale, type LocalizedText } from '@helmx/ui'
+import { DEFAULT_HELMX_LOCALE, resolveLocalizedText, type HelmxLocale, type LocalizedText } from '@helmx/ui'
 import {
   allowsUnsetChoice, buildSchemaFormInitialState, extractSchemaFormFields, hydrateSchemaFormValuesFromJson, readString,
   serializeSchemaFormValuesToJson, toSchemaFieldSpec, validateAndBuildSchemaFormPayload,
@@ -120,7 +120,7 @@ export function resolveRunDisplayName(run: Pick<WorkflowRunSummary, 'id' | 'name
 }
 
 export function resolveNodeTitle(
-  input: { kind: ExecutionNodeKind; conversationId?: number; summary?: Pick<ConversationSummary, 'title'>; run?: Pick<WorkflowRunSummary, 'id' | 'name' | 'description' | 'nodes'>; runNode?: Pick<WorkflowNodeState, 'id' | 'label' | 'prompt'>; toolLabel?: string; toolPrompt?: string },
+  input: { kind: ExecutionNodeKind; conversationId?: number; summary?: Pick<ConversationSummary, 'title'>; run?: Pick<WorkflowRunSummary, 'id' | 'name' | 'description' | 'nodes'>; runNode?: Pick<WorkflowNodeState, 'id' | 'label' | 'prompt'>; toolPrompt?: string },
   locale: HelmxLocale = DEFAULT_HELMX_LOCALE,
 ): ResolvedTitle {
   if (input.kind === 'workflow' && input.run) { const text = resolveRunDisplayName(input.run); return { text, isFallback: text === input.run.id } }
@@ -134,7 +134,6 @@ export function resolveNodeTitle(
   }
   const cands = [
     input.run && !isPlaceholderRunName(input.run.name, input.run.id) ? input.run.name : undefined,
-    input.toolLabel && !isPlaceholderNodeLabel(input.toolLabel) ? input.toolLabel : undefined,
     input.runNode?.label && !isPlaceholderNodeLabel(input.runNode.label) ? input.runNode.label : undefined,
     input.toolPrompt ?? input.runNode?.prompt ?? input.run?.nodes?.[0]?.prompt,
   ]
@@ -180,25 +179,8 @@ export function summarizeWorkflowTiming(run: WorkflowRunSummary, nowMs?: number)
     measuredNodeCount: measured, ...(run.createdAt > 0 ? { startedAt: run.createdAt } : {}), ...(run.status !== 'running' && settledAt > 0 ? { settledAt } : {}),
   }
 }
-export function resolveSubagentElapsedMs(input: { backgroundRun?: WorkflowRunSummary; summary?: ConversationSummary; startedAt?: number; durationMs?: number; nowMs?: number; status: ExecutionStatus; isBackgroundHandle?: boolean }): number | undefined {
-  if (isActiveExecutionStatus(input.status)) {
-    const start = input.backgroundRun?.status === 'running' ? input.backgroundRun.createdAt : input.startedAt
-    if (start !== undefined && Number.isFinite(start)) return input.nowMs !== undefined && input.nowMs >= start ? input.nowMs - start : undefined
-    if (!input.backgroundRun && input.summary) {
-      const t = resolveConversationTiming(input.summary, input.nowMs)
-      return input.status === 'blocked' || t.isBlocked ? (t.currentRunMs ?? t.waitingMs) : t.currentRunMs
-    }
-    return undefined
-  }
-  if (input.backgroundRun) {
-    const nodeDur = input.backgroundRun.nodes?.[0]?.durationMs
-    return input.backgroundRun.status === 'running' ? (nodeDur !== undefined && nodeDur >= 0 ? nodeDur : undefined) : (nodeDur ?? resolveRunElapsedMs(input.backgroundRun, input.nowMs))
-  }
-  return input.isBackgroundHandle ? undefined : input.durationMs !== undefined && input.durationMs >= 0 ? input.durationMs : undefined
-}
 
-// 3. Tool call <-> Run / Subagent association + WeakMap O(1) index
-export interface SubagentTimelineCallLike { callId: string; toolName: string; input?: unknown; status?: 'running' | 'done' | 'error'; presentationMeta?: unknown }
+// 3. Tool call <-> Run / Subagent association
 export interface SubagentExecutionMeta { run?: WorkflowRunSummary; worktree?: { path: string; branch: string; id?: string; baseCommit?: string }; agentType?: string; executionId?: string; nodeId?: string; effectiveCwd?: string }
 
 const parseResumeConvId = (input: unknown): number | undefined => {
@@ -207,7 +189,7 @@ const parseResumeConvId = (input: unknown): number | undefined => {
 }
 
 export function resolveSubagentConversationId(
-  input: { callId: string | undefined; input: unknown; presentationMeta?: unknown },
+  input: { callId: string | undefined; input?: unknown; presentationMeta?: unknown },
   parentConvId: number,
   conversations: ReadonlyArray<Pick<ConversationSummary, 'id' | 'parentConversationId' | 'parentToolCallId'>>,
 ): number | undefined {
@@ -236,54 +218,6 @@ export function resolveWorkflowRunForTool(input: { callId: string | undefined; p
 }
 
 export const isBackgroundWorkflowResultHandle = (presentationMeta: unknown): boolean => asPlainRecord(presentationMeta)?.['background'] === true
-export interface SubagentLatestCallIndex { readonly latestByTarget: ReadonlyMap<string, string>; readonly knownCallIds: ReadonlySet<string> }
-
-const EMPTY_INDEX: SubagentLatestCallIndex = { latestByTarget: new Map(), knownCallIds: new Set() }
-const latestCallCache = new WeakMap<ReadonlyArray<SubagentTimelineCallLike>, WeakMap<ReadonlyArray<Pick<ConversationSummary, 'id' | 'parentConversationId' | 'parentToolCallId'>>, Map<number, SubagentLatestCallIndex>>>()
-
-export function buildSubagentLatestCallIndex(
-  calls: ReadonlyArray<SubagentTimelineCallLike>,
-  parentConvId: number,
-  conversations: ReadonlyArray<Pick<ConversationSummary, 'id' | 'parentConversationId' | 'parentToolCallId'>>,
-): SubagentLatestCallIndex {
-  if (calls.length === 0) return EMPTY_INDEX
-  let byConvs = latestCallCache.get(calls); if (!byConvs) latestCallCache.set(calls, (byConvs = new WeakMap()))
-  let byParent = byConvs.get(conversations); if (!byParent) byConvs.set(conversations, (byParent = new Map()))
-  const hit = byParent.get(parentConvId); if (hit) return hit
-
-  const childByCallId = new Map<string, number>(), childIds = new Set<number>()
-  for (const c of conversations) {
-    if (c.parentConversationId !== parentConvId) continue
-    childIds.add(c.id); if (c.parentToolCallId) childByCallId.set(c.parentToolCallId, c.id)
-  }
-  const latestByTarget = new Map<string, string>(), knownCallIds = new Set<string>()
-  for (const call of calls) {
-    if (call.toolName !== 'subagent') continue
-    knownCallIds.add(call.callId)
-    const info = parseSubagentExecutionInfo(call.presentationMeta)
-    let childId = info?.conversationId ?? (call.callId ? childByCallId.get(call.callId) : undefined)
-    if (childId === undefined) { const rid = parseResumeConvId(call.input); if (rid !== undefined && childIds.has(rid)) childId = rid }
-    if (childId !== undefined) { latestByTarget.set(`conv:${childId}`, call.callId); continue }
-    const execId = info?.executionId ?? inputString(call.input, 'resume')
-    if (execId) latestByTarget.set(`ext:${execId}`, call.callId)
-  }
-  const index: SubagentLatestCallIndex = { latestByTarget, knownCallIds }
-  byParent.set(parentConvId, index)
-  return index
-}
-
-export function isLatestSubagentCallForTarget(
-  props: { callId: string; timelineCalls?: ReadonlyArray<SubagentTimelineCallLike>; conversationId: number },
-  childConvId: number | undefined,
-  conversations: ReadonlyArray<Pick<ConversationSummary, 'id' | 'parentConversationId' | 'parentToolCallId'>>,
-  externalExecutionId?: string,
-): boolean {
-  if (childConvId === undefined && externalExecutionId === undefined) return true
-  const index = buildSubagentLatestCallIndex(props.timelineCalls ?? [], props.conversationId, conversations)
-  if (!index.knownCallIds.has(props.callId)) return true
-  const latest = index.latestByTarget.get(childConvId !== undefined ? `conv:${childConvId}` : `ext:${externalExecutionId ?? ''}`)
-  return latest === undefined || latest === props.callId
-}
 
 export function extractToolMetaLabel(input: unknown): { label?: string; prompt?: string } {
   const record = asPlainRecord(input)
@@ -409,9 +343,7 @@ export interface ActiveTrayItem {
 export interface ActiveTraySummary { items: ActiveTrayItem[]; activeCount: number; runningCount: number; blockedCount: number; earliestStartedAt?: number; earliestPendingAskSince?: number }
 
 const SPAWN_PREFIX = 'helmx/spawn-'
-export const isManagedSpawnBranch = (branch: string): boolean => branch.startsWith(SPAWN_PREFIX)
 export const managedSpawnBranchShortId = (branch: string): string | undefined => (branch.startsWith(SPAWN_PREFIX) ? branch.slice(SPAWN_PREFIX.length) || undefined : undefined)
-export const isManagedWorktree = (wt: { id?: string; baseCommit?: string; branch: string }): boolean => Boolean(wt.id || wt.baseCommit) || isManagedSpawnBranch(wt.branch)
 
 const isActiveNode = (n: ExecutionNode): boolean => isActiveExecutionStatus(n.status) || n.aggregated.running > 0 || n.aggregated.blocked > 0 || n.run?.status === 'running'
 const minDefined = (a: number | undefined, b: number | undefined): number | undefined => (a === undefined ? b : b === undefined ? a : Math.min(a, b))

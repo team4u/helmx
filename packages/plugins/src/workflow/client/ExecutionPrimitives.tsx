@@ -19,9 +19,9 @@ export function StatusDot({ status, label, ariaOnly = false, size, className }: 
   return <StatusLight size={size} className={className} status={executionLightStatus(status)} {...(ariaOnly ? { 'aria-label': resolved } : { label: resolved })} />
 }
 
-export function ProgressBadge({ done, total, mono, className }: { done: number; total: number; mono?: boolean; className?: string }): ReactNode {
+export function ProgressBadge({ done, total, className }: { done: number; total: number; className?: string }): ReactNode {
   if (total <= 0) return null
-  return <Badge tone="neutral" mono={mono} className={className ?? (mono ? undefined : 'tabular-nums')}>{`${done}/${total}`}</Badge>
+  return <Badge tone="neutral" className={className ?? 'tabular-nums'}>{`${done}/${total}`}</Badge>
 }
 
 export function RunModelBadges({ specs, max }: { specs: ReadonlyArray<ExecutionModelSpec>; max?: number }): ReactNode {
