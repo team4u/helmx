@@ -1,3 +1,4 @@
+import type { DraftScope } from '@helmx/protocol/browser'
 import { useConversation, usePluginLocale } from '@helmx/plugin-client'
 import type { DispatchList, ReportOutput } from '../dispatch-actions.ts'
 export { questionLabel, useConversationLink, useConversationComparison as useComparison, useEnvironmentCheck } from '@helmx/plugin-client'
@@ -27,4 +28,8 @@ export function deliveryLabel(report: Pick<ReportOutput, 'delivery' | 'recipient
   if (report.delivery === 'stored') return t('Report saved', '回报已保存')
   const id = report.recipientConversationId
   return id ? t(`Delivered to #${id}`, `已送达 #${id}`) : t('Delivered', '已送达')
+}
+
+export function sameScope(a?: DraftScope | null, b?: DraftScope | null) {
+  return a?.pluginId === b?.pluginId && a?.id === b?.id
 }

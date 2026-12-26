@@ -14,6 +14,7 @@ import { collectTrees } from './query-scope.js'
 import { caller, topLevel } from './member.js'
 
 const scope = s.nullable(scopeSchema)
+const targetScope = s.optional(scopeSchema)
 const text = s.string({ pattern: /\S/ })
 const previewLength = 320
 const topicQuery = s.object({
@@ -23,11 +24,11 @@ const topicQuery = s.object({
 const entryId = s.optional(cid)
 const artifactRef = { id: SCHEMA_PRIMITIVES.idString, conversationId: cid }
 const topic = s.object({
-  sourceConversationId: cid, targetConversationId: cid, ...anchorFields, createdAt: cid, scope, canRemember: s.boolean(),
+  sourceConversationId: cid, targetConversationId: cid, ...anchorFields, createdAt: cid, scope, targetScope, canRemember: s.boolean(),
   conclusion: s.optional(s.object({ text, truncated: s.optional(s.literal(true)), entryId, createdAt: cid, remembered: s.boolean(), artifact: s.optional(s.object({ ...artifactRef, name: s.string() })) })),
 })
 const bringBack = s.object({
-  conversationId: cid, sourceConversationId: cid, scope, text, entryId, remember: s.optional(s.boolean()),
+  conversationId: cid, sourceConversationId: cid, scope, targetScope, text, entryId, remember: s.optional(s.boolean()),
   artifact: s.optional(s.object(artifactRef)), expectedCreatedAt: s.nullable(cid), requestId: s.string({ pattern: /\S/, maxLength: 256 }),
 })
 export type DiscussionTopic = Infer<typeof topic>
@@ -143,7 +144,8 @@ export function registerTopics(ctx: HelmxPluginContext, changed: () => void) {
         if (source.targetConversationId !== target || linked.has(id) || !getConversationOrUndefined(host, id)) continue
         if (!refs.some(ref => isJsonObject(ref) && ref.provider === ctx.pluginId
           && ref.id === discussionReferenceId(source) && ref.target === discussionTarget(id, source))) continue
-        added.push({ ...source, createdAt: input.createdAt, receipts: {} })
+        const { recipientId: _, targetMain: _main, ...link } = source
+        added.push({ ...link, createdAt: input.createdAt, receipts: {} })
         linked.add(id)
       }
     }
@@ -229,22 +231,23 @@ export function registerTopics(ctx: HelmxPluginContext, changed: () => void) {
 
   function valid(row: Row) {
     const provider = scopeProvider(ctx)
-    if (row.scope) {
-      const group = provider?.pluginId === row.scope.pluginId && provider.impl.get(row.scope.id)
-      if (!group || group.archived) return false
-    }
     return endpoints(row).every(id => {
+      const scope = id === row.sourceConversationId ? row.scope : row.targetScope ?? row.scope
+      if (scope) {
+        const group = provider?.pluginId === scope.pluginId && provider.impl.get(scope.id)
+        if (!group || group.archived || group.id !== scope.id) return false
+      }
       const conversation = getConversationOrUndefined(host, id)
       if (!conversation || conversation.parentConversationId !== undefined || isConversationArchived(conversation)) return false
       if (!provider && hiddenMembership(ctx, id)) return false
-      return provider?.impl.rootScopeId(id) === row.scope?.id
+      return provider?.impl.rootScopeId(id) === scope?.id
     })
   }
   function memory(scope: DraftScope | null) {
     if (scope?.pluginId === PROJECTS_PLUGIN_ID) return ctx.consume<ProjectConventions>(PROJECT_CONVENTIONS)[0]?.impl
   }
   function view({ receipts: _, ...row }: Row): DiscussionTopic {
-    return { ...row, canRemember: !!row.scope && !!memory(row.scope)?.enabled(row.scope.id) }
+    return { ...row, canRemember: !!row.scope && (!row.targetScope || sameScope(row.scope, row.targetScope)) && !!memory(row.scope)?.enabled(row.scope.id) }
   }
   function preview(row: Row): DiscussionTopic {
     const result = view(row)
@@ -269,7 +272,7 @@ export function registerTopics(ctx: HelmxPluginContext, changed: () => void) {
 
   ctx.action<Infer<typeof bringBack>, DiscussionTopic>({
     id: 'bring_back', exposeToPrompt: false, inputSchema: bringBack, outputSchema: topic,
-    description: 'Save a confirmed, edited discussion conclusion for its source without sending input. Bind the caller to the discussion (conversationId) for the first save. Its source (sourceConversationId) may also revise an existing conclusion. Use the exact scope and latest conclusion timestamp (null initially) from topics. Reuse requestId on retries. Optionally choose one artifact from the discussion tree. Only remember the text as a project convention on explicit request.',
+    description: 'Save a confirmed, edited discussion conclusion for its source without sending input. Bind the caller to the discussion (conversationId) for the first save. Its source (sourceConversationId) may also revise an existing conclusion. Use the exact scope, targetScope if present, and latest conclusion timestamp (null initially) from topics. Reuse requestId on retries. Optionally choose one artifact from the discussion tree. Only remember the text as a project convention on explicit request.',
     handler(input, context) {
       const actor = caller(undefined, context)
       const { conversationId: target, sourceConversationId: source, entryId, remember = false, expectedCreatedAt, scope } = input
@@ -285,11 +288,14 @@ export function registerTopics(ctx: HelmxPluginContext, changed: () => void) {
         if (actor !== target && !row.conclusion) throw new HelmxError('validation_error', '首次带回结论须从讨论会话发起。', 400)
         const check = () => {
           context.signal?.throwIfAborted()
-          if (owner !== scopeProvider(ctx)?.impl || !sameScope(scope, row.scope) || !valid(row)) throw scopeChanged()
+          if (owner !== scopeProvider(ctx)?.impl || !sameScope(scope, row.scope) || !sameScope(input.targetScope, row.targetScope) || !valid(row)) throw scopeChanged()
         }
         check()
+        if (remember && row.targetScope && !sameScope(scope, row.targetScope)) {
+          throw new HelmxError('project_memory_unavailable', '跨项目讨论只能带回结论，不能写入项目记忆。', 409)
+        }
         const request = keyOf(input.requestId)
-        const fingerprint = keyOf(source, input.text, entryId, remember, expectedCreatedAt, scope?.pluginId, scope?.id, input.artifact?.id, input.artifact?.conversationId)
+        const fingerprint = keyOf(source, input.text, entryId, remember, expectedCreatedAt, scope?.pluginId, scope?.id, input.targetScope?.pluginId, input.targetScope?.id, input.artifact?.id, input.artifact?.conversationId)
         const previous = rows.find(r => r.receipts[request])?.receipts[request]
         if (previous && previous.fingerprint !== fingerprint) throw new HelmxError('request_id_conflict', '同一个 requestId 不能用于不同的结论。', 409)
         const current = row.conclusion?.createdAt ?? null

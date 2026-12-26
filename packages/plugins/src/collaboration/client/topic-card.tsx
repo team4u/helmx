@@ -11,7 +11,7 @@ import { currentReport, phaseStatus, workMeta } from './work-model.ts'
 import { WorkDetail, WorkLookup } from './work-detail.tsx'
 import { WorkActions } from './work-actions.tsx'
 import { DispatchPager } from './history.tsx'
-import { deliveryLabel, reportSummary, useConversationLink, useText } from './model.ts'
+import { deliveryLabel, reportSummary, sameScope, useConversationLink, useText } from './model.ts'
 import { useAttentionTarget } from './use-attention-target.ts'
 import { conversationStatus, previewConversation, requestStatus, type Branch, type DiscussionTopic } from './topic-model.ts'
 
@@ -19,7 +19,7 @@ type Preview = { id: number; entryId?: number; view: ConversationPreviewProps['v
 type WorkProps = { workReady: boolean; refreshWork: () => void }
 type Props = Branch & WorkProps & { conversation: ConversationSummary; map: boolean; onBack: () => void; revision: CollaborationRevision; mobile: boolean; ready: boolean; monitorRequests: boolean; refresh: () => void }
 
-export function BranchCard({ relation, work, workReady, refreshWork, peer, incoming, conversation, map, onBack, revision, mobile, ready, monitorRequests, refresh }: Props) {
+export function BranchCard({ project, relation, work, workReady, refreshWork, peer, incoming, conversation, map, onBack, revision, mobile, ready, monitorRequests, refresh }: Props) {
   const t = useText()
   const open = useConversationLink()
   const ctx = usePluginContext()
@@ -41,7 +41,8 @@ export function BranchCard({ relation, work, workReady, refreshWork, peer, incom
   const file = conclusion?.artifact
   const report = task && currentReport(task, work)
   const item = work ?? task
-  const live = !incoming && (task ? monitorRequests : !!topic && ready)
+  const crossProject = topic?.targetScope && !sameScope(topic.scope, topic.targetScope)
+  const live = !incoming && (task ? monitorRequests : !!topic && ready && !crossProject)
   const exact = workReady && !incoming && peer.id === target && work?.phase === 'waiting' ? work.ask : undefined
   const attention = useAttentionTarget(live || exact ? peer : undefined, task, exact)
   const action = attention?.action
@@ -68,10 +69,11 @@ export function BranchCard({ relation, work, workReady, refreshWork, peer, incom
     if (map && action.conversationId === conversation.id) onBack()
     open(action.route, { askId: action.askId })
   }
-  const progress = (!work || (work.phase === 'active' && task)) && progressStatus.progress?.trim()
+  const progress = !crossProject && (!work || (work.phase === 'active' && task)) && progressStatus.progress?.trim()
   const showConclusion = conclusion && !attention && !progress
   const excerpt = attention ? attention.text : progress || work?.summary || (report ? reportSummary(report, t) : conclusion?.text ?? task?.changes?.at(-1)?.text ?? task?.text)
   const summary = <>
+    {project && <span className="collab-work-meta">{t(`Project · ${project}`, `项目 · ${project}`)}</span>}
     {item && <span className="collab-work-meta tabular-nums">{workMeta(item, t)}</span>}
     {excerpt && <span className="line-clamp-2">{truncateText(excerpt, 320)}</span>}
     {!report && work?.delivery && <span className="collab-delivery">{deliveryLabel({ delivery: work.delivery }, t)}</span>}

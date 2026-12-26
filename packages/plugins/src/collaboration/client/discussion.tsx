@@ -1,9 +1,11 @@
-import { useRef } from 'react'
-import type { ToolViewProps } from '@helmx/protocol/browser'
+import { useRef, useState } from 'react'
+import type { DraftScope, ToolViewProps } from '@helmx/protocol/browser'
 import { isPosInt, formatErrorMessage, usePluginAction, usePluginContext, usePluginDocState } from '@helmx/plugin-client'
 import { ActionCard, Button, HelmxIcon, TimelineRow, TimelineRowAction } from '@helmx/ui'
 import type { DiscussionDestination, DiscussionProposal, DiscussionSuggestion, ScopeDirectory } from '../discussion.ts'
-import { useComparison, useConversationLink, useEnvironmentCheck, decodeActionResult, usePeerSummary, useText } from './model.ts'
+import { ProjectDiscussion } from './project-discussion.tsx'
+import type { Directory } from './topic-model.ts'
+import { sameScope, useComparison, useConversationLink, useEnvironmentCheck, decodeActionResult, usePeerSummary, useText } from './model.ts'
 import './discussion.css'
 
 type Topic = DiscussionSuggestion['suggestions'][number]
@@ -12,21 +14,31 @@ function isSingleLine(value: unknown, maxLength: number) {
   return typeof value === 'string' && !!value.trim() && Array.from(value).length <= maxLength && !/[\x00-\x1f\x7f]/.test(value)
 }
 
-function isSuggestion(value: unknown): value is DiscussionSuggestion {
+function isScope(value: unknown): value is DraftScope {
   if (!value || typeof value !== 'object') return false
-  const meta = value as Partial<DiscussionSuggestion>
+  const scope = value as Partial<DraftScope>
+  return Object.keys(value).length === 2 && isSingleLine(scope.pluginId, 128) && isSingleLine(scope.id, 128)
+}
+
+function isSuggestion(value: unknown, offered = false): value is DiscussionSuggestion {
+  if (!value || typeof value !== 'object') return false
+  const meta = value as Partial<DiscussionProposal>
   return isPosInt(meta.conversationId)
-    && Object.keys(meta).every(k => ['conversationId', 'suggestions'].includes(k))
+    && Object.keys(meta).every(k => ['conversationId', 'suggestions', 'expectedScope'].includes(k))
+    && (!('expectedScope' in meta) || meta.expectedScope === null || isScope(meta.expectedScope))
     && Array.isArray(meta.suggestions) && meta.suggestions.length >= 1 && meta.suggestions.length <= 5
     && meta.suggestions.every(item => item && typeof item === 'object'
-      && Object.keys(item).every(k => ['title', 'description', 'draft', 'targetConversationId'].includes(k))
+      && Object.keys(item).every(k => ['title', 'description', 'draft', 'targetConversationId', 'targetScope'].includes(k) || (offered && k === 'mainConversationId'))
+      && (item.targetScope === undefined || isScope(item.targetScope))
+      && (item.mainConversationId === undefined || (item.targetScope && !item.targetConversationId
+        && isPosInt(item.mainConversationId) && item.mainConversationId !== meta.conversationId))
       && isSingleLine(item.title, 120) && (item.description === undefined || isSingleLine(item.description, 240))
       && typeof item.draft === 'string' && !!item.draft.trim() && Array.from(item.draft).length <= 2000 && !item.draft.trimStart().startsWith('/')
       && (item.targetConversationId === undefined || (isPosInt(item.targetConversationId) && item.targetConversationId !== meta.conversationId)))
 }
 
 function sameTopic(item: Topic, choice: Topic) {
-  return item.targetConversationId === choice.targetConversationId && item.title === choice.title.trim()
+  return sameScope(item.targetScope, choice.targetScope) && item.targetConversationId === choice.targetConversationId && item.title === choice.title.trim()
     && item.description === choice.description?.trim() && item.draft === choice.draft.trim()
 }
 
@@ -36,20 +48,17 @@ function readProposal({ conversationId, presentationMeta, input, result }: ToolV
   if (!raw || typeof raw !== 'object') return
   const { conversationId: source, suggestions, scope } = raw as Partial<DiscussionProposal>
   const proposal = { conversationId: source, suggestions }
-  if (!isSuggestion(proposal) || source !== conversationId) return
-  if (scope !== null && (!scope || typeof scope.pluginId !== 'string' || !scope.pluginId || typeof scope.id !== 'string' || !scope.id.trim() || scope.id.length > 128)) return
+  if (!isSuggestion(proposal, true) || source !== conversationId) return
+  if (scope !== null && !isScope(scope)) return
   if (!presentationMeta || input !== undefined) {
     const args = input && typeof input === 'object' && 'input' in input ? input.input : input
     if (!isSuggestion(args) || args.conversationId !== source || args.suggestions.length !== proposal.suggestions.length
+      || (args.expectedScope !== undefined && !sameScope(args.expectedScope, scope))
       || !args.suggestions.every((choice, i) => sameTopic(proposal.suggestions[i]!, choice))) return
   }
   return { ...proposal, scope }
 }
 
-type Directory = {
-  groups: { id: string; label: string; profileId?: string; nodeId?: string; cwd?: string; archived?: boolean }[]
-  byConversation: Record<string, string>
-}
 type RowProps = { entryId?: number; callId: string; proposal: DiscussionProposal; detail: ToolViewProps['detail'] }
 
 export function DiscussionRow(props: ToolViewProps) {
@@ -81,10 +90,11 @@ function DirectoryRow({ entryId, callId, proposal, detail, directory }: RowProps
   if (problem) return <TimelineRow title={t('Discussion suggestions', '讨论建议')} icon="message-square" detail={detail} summary={problem} actions={error && <TimelineRowAction>
     <Button variant="inline" size="xs" onClick={retry}>{t('Retry', '重试')}</Button>
   </TimelineRowAction>} />
-  return <DiscussionActions entryId={entryId} callId={callId} proposal={proposal} detail={detail} group={group} members={data?.byConversation} />
+  return <DiscussionActions entryId={entryId} callId={callId} proposal={proposal} detail={detail} group={group} directory={data} binding={directory} />
 }
 
-function DiscussionActions({ entryId, callId, proposal, detail, group, members }: RowProps & { group?: Directory['groups'][number]; members?: Directory['byConversation'] }) {
+function DiscussionActions({ entryId, callId, proposal, detail, group, directory, binding }: RowProps & { group?: Directory['groups'][number]; directory?: Directory; binding?: ScopeDirectory }) {
+  const members = directory?.byConversation
   const t = useText()
   const ctx = usePluginContext()
   const split = useComparison()
@@ -93,6 +103,7 @@ function DiscussionActions({ entryId, callId, proposal, detail, group, members }
   const source = usePeerSummary(conversationId)
   const check = useEnvironmentCheck()
   const profileId = group?.profileId ?? source?.profileId
+  const [choice, selectProject] = useState<DiscussionProposal['suggestions'][number]>()
   const selected = useRef<Topic | undefined>(undefined)
   // One action serializes choices across the group. Its callback sees current membership and node availability.
   const action = usePluginAction<DiscussionDestination>({ notifyError: true, onSuccess: result => {
@@ -111,7 +122,7 @@ function DiscussionActions({ entryId, callId, proposal, detail, group, members }
       ctx.notify(t('Invalid source reference', '无法核实原会话引用'), 'error')
       return
     }
-    if (profileId !== result.profileId || group?.nodeId !== result.nodeId || group?.cwd !== result.cwd) {
+    if (!profileId || profileId !== result.profileId || group?.nodeId !== result.nodeId || group?.cwd !== result.cwd) {
       ctx.notify(t('Defaults changed. Try again.', '默认设置已变更，请重试。'), 'warning')
       return
     }
@@ -130,8 +141,13 @@ function DiscussionActions({ entryId, callId, proposal, detail, group, members }
   const [pendingIndex, pendingMode] = action.pendingKey?.split('/') ?? []
   return <div className="collaboration-discussion" data-multiple={multiple || undefined} role="group" aria-label={label}>
     {multiple && <TimelineRow title={`${label} · ${suggestions.length}`} detail={detail} icon="message-square" summary={group?.label} />}
+    {choice?.targetScope && binding && <ProjectDiscussion binding={binding} conversationId={conversationId} entryId={entryId} callId={callId}
+      expectedScope={scope} text={choice.draft} targetScope={choice.targetScope} targetConversationId={choice.targetConversationId}
+      mainConversationId={choice.mainConversationId} close={() => selectProject(undefined)} />}
     {suggestions.map((item, index) => <TopicRow key={index} item={item} multiple={multiple} showTarget={!!members} detail={multiple ? undefined : detail}
-      canResume={item.targetConversationId !== undefined && members?.[item.targetConversationId] === scope?.id}
+      project={binding && binding.pluginId === item.targetScope?.pluginId ? directory?.groups.find(g => g.id === item.targetScope?.id && !g.archived)?.label : undefined}
+      discuss={() => selectProject(item)}
+      canResume={!item.targetScope && item.targetConversationId !== undefined && members?.[item.targetConversationId] === scope?.id}
       pending={action.pending} pendingKey={pendingIndex === String(index) ? pendingMode : undefined}
       open={resume => {
         if (selected.current) return
@@ -144,14 +160,14 @@ function DiscussionActions({ entryId, callId, proposal, detail, group, members }
   </div>
 }
 
-function TopicRow({ item, multiple, detail, showTarget, canResume, pending, pendingKey, open }: {
-  item: Topic; multiple: boolean; detail: ToolViewProps['detail']; showTarget: boolean; canResume: boolean; pending: boolean; pendingKey?: string; open: (resume: boolean) => void
+function TopicRow({ item, project, discuss, multiple, detail, showTarget, canResume, pending, pendingKey, open }: {
+  item: Topic; project?: string; discuss: () => void; multiple: boolean; detail: ToolViewProps['detail']; showTarget: boolean; canResume: boolean; pending: boolean; pendingKey?: string; open: (resume: boolean) => void
 }) {
   const t = useText()
   const { title, description, targetConversationId } = item
   const target = usePeerSummary(canResume && showTarget ? targetConversationId : undefined)
   const targetTitle = target?.title !== title && target?.title
-  const destination = targetConversationId !== undefined && (canResume
+  const destination = item.targetScope ? project || t('Project unavailable', '目标项目不可用') : targetConversationId !== undefined && (canResume
     ? `${t('Original conversation', '原会话')} · ${targetTitle || `#${targetConversationId}`}`
     : t('Original conversation unavailable', '原会话不可用'))
   return <ActionCard role="group" aria-label={title} title={title} detail={detail} icon={multiple ? undefined : 'message-square'}
@@ -159,7 +175,9 @@ function TopicRow({ item, multiple, detail, showTarget, canResume, pending, pend
       {description && <span className="line-clamp-2">{description}</span>}
       {destination && <span className="text-muted truncate" title={destination}>{destination}</span>}
     </>}
-    actions={<>
+    actions={item.targetScope ? <Button size="xs" variant="inline" aria-haspopup="dialog" disabled={pending || !project} onClick={discuss}>
+      {t('Continue in a project', '到项目中继续讨论')}<HelmxIcon name="arrow-right" size={13} />
+    </Button> : <>
       <Button size="xs" variant={canResume ? 'ghost' : 'inline'} disabled={pending} pending={pendingKey === 'new'} onClick={() => open(false)}>
         <span>{targetConversationId ? t('Start new', '另开会话') : t('Start discussion', '开始讨论')}</span>
         {!canResume && !pendingKey && <HelmxIcon name="arrow-right" size={13} />}

@@ -172,7 +172,7 @@ export function Editor({ active, conversation, inbound, mobile, ready, refresh, 
     const requestId = value.requestId ?? `web-${Date.now()}-${Math.random().toString(36).slice(2)}`
     setDraft({ ...value, requestId })
     void action.run('bring_back', {
-      conversationId: id, sourceConversationId: peer.id, scope: topic.scope, text: value.text.trim(),
+      conversationId: id, sourceConversationId: peer.id, scope: topic.scope, ...(topic.targetScope && { targetScope: topic.targetScope }), text: value.text.trim(),
       ...(value.entryId && { entryId: value.entryId }), remember: value.remember,
       ...(value.artifact && { artifact: { id: value.artifact.id, conversationId: value.artifact.conversationId } }),
       expectedCreatedAt: value.expectedCreatedAt, requestId,

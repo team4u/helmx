@@ -470,3 +470,29 @@ for (const [label, submit, actionId] of [['交给 AI', '确认委托', 'dispatch
     })
   })
 }
+
+test('the assistant draft menu edits only selected text, locks project membership and leaves the source draft intact', async () => {
+  const h = fixture(false)
+  h.publishDoc('scope-directory', { pluginId: team, doc: 'directory' })
+  await h.updateConversation(makeConversation(2, { title: 'Existing topic' }))
+  h.publishDoc('directory', { revision: 2, groups: [{ id: 'a', label: 'Alpha' }, { id: 'b', label: 'Beta', archived: true }], byConversation: { 2: 'a' } }, team)
+  const input = 'My unsent background'
+  await h.withMount(<ConversationSelection conversationId={1} isSplit={false} text={input} draftGroups={[]} />, async ({ container }) => {
+    const open = () => openMenuAndClick(mustQuery(container, '[aria-label="草稿操作"]'), '到项目中继续讨论')
+    await open()
+    assert.equal(textarea().value, input)
+    await actType(textarea(), 'Edited project background')
+    await actClick(dialog().querySelectorAll('[role="combobox"]')[1])
+    await actClick([...document.querySelectorAll('[role="option"]')].find(el => el.textContent?.includes('Existing topic')))
+    assert.equal(h.logs.actions.length, 0)
+    await click('打开会话')
+    assert.deepEqual(h.logs.screens, ['conversation:2'])
+    assert.deepEqual(h.logs.actions.map(a => a.input), [{ conversationId: 1, expectedScope: null, targetScope: alpha, targetConversationId: 2 }])
+    await open()
+    assert.equal(textarea().value, input)
+    h.move('b')
+    assert.match(dialog().textContent!, /归属已从/)
+    assert.ok(buttonByText(dialog(), '打开草稿').disabled)
+    assert.deepEqual(h.logs.submissions, [])
+  })
+})

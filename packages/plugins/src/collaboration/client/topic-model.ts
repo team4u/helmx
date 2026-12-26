@@ -1,7 +1,8 @@
-import type { ConversationAttention } from '@helmx/plugin-client'
+import { isConversationArchived, type ConversationAttention } from '@helmx/plugin-client'
+import type { ProjectDirectory } from '../../projects/contracts.ts'
 import type { ConversationSummary } from '@helmx/protocol/browser'
-import type { DispatchList, WorkView } from '../work-view.ts'
-import { currentReport, matchesWork, phaseStatus } from './work-model.ts'
+import type { DispatchList } from '../work-view.ts'
+import { currentReport, matchesWork, phaseStatus, type WorkView } from './work-model.ts'
 import type { useText } from './model.ts'
 
 import type { DiscussionTopic } from '../topics.ts'
@@ -9,15 +10,16 @@ export type { DiscussionTopic }
 export type Request = DispatchList['dispatches'][number]
 export type Requests = DispatchList
 export type Relation = DiscussionTopic | Request
-export type Directory = {
-  revision: number
-  groups: { id: string; label: string; archived?: boolean }[]
-  byConversation: Record<string, string>
-}
+export type Directory = ProjectDirectory
 export type Membership = { pluginId: string; directory: Directory }
 type MapRelation = Relation | WorkView
-export type Branch<T extends MapRelation = MapRelation> = { relation: T; peer: ConversationSummary; incoming: boolean; work?: WorkView }
+export type Branch<T extends MapRelation = MapRelation> = { relation: T; peer: ConversationSummary; incoming: boolean; work?: WorkView; project?: string }
 export type Inbound = Branch<DiscussionTopic>
+
+function destination(scope: DiscussionTopic['targetScope'], target: number, members?: Membership) {
+  if (!scope || scope.pluginId !== members?.pluginId || members.directory.byConversation[target] !== scope.id) return
+  return members.directory.groups.find(g => g.id === scope.id && !g.archived)
+}
 
 export function branches<T extends Relation>(rows: readonly T[], id: number, members: Membership | undefined, get: (id: number) => ConversationSummary | undefined): Branch<T>[] {
   const result: Branch<T>[] = []
@@ -29,13 +31,19 @@ export function branches<T extends Relation>(rows: readonly T[], id: number, mem
     const peerId = incoming ? source : target
     const peer = get(peerId)
     if (peer?.id !== peerId || peer.parentConversationId !== undefined) continue
-    if (scope && (scope.pluginId !== members?.pluginId || !members.directory.groups.some(g => g.id === scope.id))) continue
-    // Direct requests can cross projects. Discussion links and independent delegations cannot.
-    if (scope || !('dispatchId' in relation) || relation.independent) {
-      const groups = members?.directory.byConversation
-      if (groups?.[source] !== scope?.id || groups?.[target] !== scope?.id) continue
+    const request = 'dispatchId' in relation
+    const project = destination(relation.targetScope, target, members)
+    if (relation.targetScope && !project) continue
+    if (scope && !destination(scope, source, members)) continue
+    if (!request) {
+      const self = get(id)
+      if (!self || isConversationArchived(peer) || isConversationArchived(self)) continue
     }
-    result.push({ relation, peer, incoming })
+    if (scope || !request || relation.independent) {
+      const groups = members?.directory.byConversation
+      if (groups?.[source] !== scope?.id || groups?.[target] !== (relation.targetScope ?? scope)?.id) continue
+    }
+    result.push({ relation, peer, incoming, project: project?.label })
   }
   return result
 }
@@ -50,6 +58,8 @@ export function workBranches(items: WorkView[], outgoing: Branch<Request>[], cur
     if (current.id !== source && current.id !== target && current.id !== owner) continue
     if (scope && (scope.pluginId !== members?.pluginId || !members.directory.groups.some(g => g.id === scope.id)
       || members.directory.byConversation[current.id] !== scope.id || members.directory.byConversation[target] !== scope.id)) continue
+    const project = destination(work.targetScope, target, members)
+    if (work.targetScope && !project) continue
     const detail = details.get(work.workId)
     if (detail && matchesWork(detail.relation, work)) {
       result.push({ ...detail, work })
@@ -59,8 +69,8 @@ export function workBranches(items: WorkView[], outgoing: Branch<Request>[], cur
     const peerId = incoming ? source : target
     const inScope = !scope || members?.directory.byConversation[peerId] === scope.id
     const peer = inScope ? get(peerId) : undefined
-    if (peer?.id === peerId && peer.parentConversationId === undefined) result.push({ relation: work, work, incoming, peer })
-    else result.push({ relation: work, work, incoming, peer: current })
+    result.push({ relation: work, work, incoming, project: project?.label,
+      peer: peer?.id === peerId && peer.parentConversationId === undefined ? peer : current })
   }
   return result
 }
@@ -85,7 +95,7 @@ export function matchesAnchor(topic: Relation, entries?: readonly number[], call
 }
 
 export function topicKey(topic: DiscussionTopic) {
-  return JSON.stringify([topic.sourceConversationId, topic.targetConversationId, topic.scope?.pluginId, topic.scope?.id, topic.createdAt])
+  return JSON.stringify([topic.sourceConversationId, topic.targetConversationId, topic.scope?.pluginId, topic.scope?.id, topic.targetScope?.pluginId, topic.targetScope?.id, topic.createdAt])
 }
 
 type Text = ReturnType<typeof useText>
