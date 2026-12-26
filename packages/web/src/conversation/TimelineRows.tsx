@@ -162,7 +162,7 @@ function ToolRow({ tool, conversationId, activity, onOpenDetail }: TraceRowProps
   const [selected, setSelected] = useState<DetailSelection | null>(null)
   const { t } = useWebLocale()
   const target = activity?.fileCount ? t('conv.exec.files', { count: activity.fileCount })
-    : activity ? activityTarget(tool, activity.compact) : undefined
+    : activity ? activityTarget(tool, true) : undefined
   const line = toolLinePresentation(tool, target)
   const rowFailed = line.error
   const toolView = activity?.compact ? undefined : toolRowView(tool)

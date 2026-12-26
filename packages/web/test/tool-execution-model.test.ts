@@ -140,7 +140,7 @@ test('动态窗口按调用键滚动，步骤标题、并发和命令输出不�
   run('1', 'git status', 'done'); run('2', 'git diff', 'done'); run('3', 'pnpm lint', 'done')
   const current = run('4', 'pnpm verify', 'running')
   assert.deepEqual(preview().rows.map(row => row.kind === 'tool' && activityTarget(row.tool, true)), ['git status', 'git diff', 'pnpm lint', 'pnpm verify'])
-  assert.equal(preview().count, 4)
+  assert.equal(preview().count, 5)
   current.resultText = 'initial\r20%\r40%\n\u001b[32mTests 125 passed\u001b[0m\n'
   assert.deepEqual(preview().rows.map(row => row.kind === 'tool' ? row.key : row.text), ['3', '4', '40%', 'Tests 125 passed'])
   const parallel = run('5', 'pnpm build', 'running')

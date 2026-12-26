@@ -176,6 +176,46 @@ test('默认动态保留最后可见的命令进度，结算与重新打开历�
   })
 })
 
+test('默认列表直接查阅进度与分组文件，静默时长只取本次命令观测时间，收到新输出即清除', async () => {
+  const now = Date.now()
+  const conv = makeConv({ status: 'working', runStartedAt: now - 60_000 })
+  const entries: ConversationEntry[] = [makeUserEntry('check', { id: 1 })]
+  for (const [i, path] of ['one.ts', 'two.ts'].entries()) {
+    entries.push({ id: 2 + 2 * i, kind: 'pi.assistant', model: [{ role: 'assistant', content: [{ type: 'toolCall', id: path, name: 'read', arguments: { path } }] }] },
+      { id: 3 + 2 * i, kind: 'pi.tool-result', model: [{ role: 'toolResult', toolCallId: path, toolName: 'read', content: [{ type: 'text', text: `source of ${path}` }] }] })
+  }
+  const input = { command: 'pnpm build' }
+  entries.push({ id: 6, kind: 'pi.assistant', createdAt: now - 55_000, model: [{ role: 'assistant', content: [{ type: 'toolCall', id: 'run', name: 'bash', arguments: input }] }] })
+  const project = (startedAt?: number, lastOutputAt?: number, result = '') => renderTimelineTree(conv, entries, { live: {
+    conversationId: 1, text: '', tools: [{ callId: 'run', toolName: 'bash', input, status: 'running', startedAt, lastOutputAt, result }], updatedAt: now,
+  } })
+  await withMountedRoot(project(), async ({ host, rerender }) => {
+    const toggle = host.querySelector<HTMLButtonElement>('[data-process-toggle="shell"]')!
+    const feed = host.querySelector('.conv-activity-feed')!
+    assert.ok(!feed.querySelector('button button') && !feed.textContent?.includes('source of'))
+    assert.doesNotMatch(feed.textContent ?? '', /No new output/)
+    await rerender(project(now - 36_000))
+    assert.match(feed.textContent ?? '', /No new output for 3\ds/)
+    await rerender(project(now - 36_000, now - 16_000, 'Building 1/2'))
+    assert.match(feed.textContent ?? '', /No new output for 1\ds/)
+    await actClick(feed.querySelector('[data-activity="tool"] button'))
+    assert.match(findDetail()?.textContent ?? '', /source of one.ts/)
+    await actClick(findDetail()?.querySelector('button[aria-label="Next step"]'))
+    assert.match(findDetail()?.textContent ?? '', /source of two.ts/)
+    await closeDetail()
+    await rerender(project(now - 36_000, now, 'Building 2/2'))
+    assert.doesNotMatch(feed.textContent ?? '', /No new output/)
+    await actClick(feed.querySelector('[data-activity="output"] button'))
+    assert.match(findDetail()?.textContent ?? '', /pnpm build.*Building 2\/2/s)
+    assert.equal(toggle.getAttribute('aria-expanded'), 'false')
+    await closeDetail()
+    await actClick(toggle)
+    const body = host.querySelector('.trace-process-body')!
+    assert.equal(body.querySelectorAll('[data-activity="tool"]').length, 3)
+    assert.match(body.textContent ?? '', /one\.ts.*two\.ts.*pnpm build.*Building 2\/2/s)
+  })
+})
+
 test('等待处理只影响尾回合，历史回复保留正文和折叠状态', async () => {
   const entries = [
     makeUserEntry('第一问', { id: 1 }), makeAssistantEntry('历史结论', { id: 2 }),

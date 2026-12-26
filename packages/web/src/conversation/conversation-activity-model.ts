@@ -42,7 +42,7 @@ export function isCommand(tool: ToolTrace) {
 
 function filePath(tool: ToolTrace) {
   const input = isStringRecord(tool.input) ? tool.input : undefined
-  return publicLine(tool.presentationMeta?.path ?? input?.path ?? input?.file_path)
+  return publicLine(input?.path ?? input?.file_path ?? tool.presentationMeta?.path)
 }
 
 export function activityTarget(tool: ToolTrace, compact: boolean): string {
@@ -60,11 +60,13 @@ export function activityTarget(tool: ToolTrace, compact: boolean): string {
 
 // A command may also print a file, a diff or an environment dump. Only preview short progress lines.
 const PROGRESS_LINE = /\d\s*(?:%|\/\s*\d|of\s+\d)|(?:^|[\s_-])\d+$|\b(?:pass(?:ed)?|fail(?:ed)?|skipped|running|checking|loading|building|completed|done|progress|success|error|warning)\b|进度|完成|通过|失败|正在|检查中/i
+const QUIET_AFTER_MS = 15_000
+
 export function commandProgress(tool: ToolTrace, limit: number, now?: number): ActivityOutput[] {
   if (limit < 1 || tool.status !== 'running' || !isCommand(tool)) return []
   const output: ActivityOutput[] = []
-  const last = tool.lastOutputAt ?? (!tool.resultText ? tool.startedAt : undefined)
-  if (now !== undefined && last !== undefined && last > 0 && now - last >= 15_000) {
+  const last = tool.quietSince
+  if (now !== undefined && last !== undefined && last > 0 && now - last >= QUIET_AFTER_MS) {
     output.push({ kind: 'output', key: `${tool.key}:quiet`, toolKey: tool.key, text: '', quietMs: now - last })
   }
   if (!tool.resultText || output.length === limit || activityTarget(tool, true) === '[REDACTED]') return output
@@ -103,12 +105,12 @@ export function recentConversationActivity(blocks: readonly TurnRenderBlock[], m
   const inspect = (tool: ToolTrace) => {
     const previous = files
     files = undefined
+    count++
     const field = tool.toolView?.spec.progressField
     if (field && tool.status === 'done' && !tool.isError) {
       phase = publicLine(tool.presentationMeta?.[field])
       return
     }
-    count++
     if (tool.status === 'running') { running.push(tool); return }
     const path = maxLines > 1 && tool.status === 'done' && !tool.isError && !tool.toolView && !isCommand(tool) && filePath(tool)
     if (path && previous?.row.tool.toolName === tool.toolName) {

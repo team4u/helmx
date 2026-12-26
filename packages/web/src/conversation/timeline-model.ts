@@ -52,7 +52,8 @@ export interface ToolTrace {
   resultEntryId?: number
   inputEntryId?: number
   startedAt?: number
-  lastOutputAt?: number
+  /** Only an observed tool start or output can establish silence. Message timestamps cannot. */
+  quietSince?: number
   endedAt?: number
   durationMs?: number
   artifactRef?: string
@@ -1188,13 +1189,15 @@ function mergeLiveIntoTurn(
   for (const lt of live?.tools ?? []) {
     if (typeof lt?.callId !== 'string' || typeof lt.toolName !== 'string') continue
     const liveResultText = lt.result !== undefined ? (typeof lt.result === 'string' ? lt.result : contentTextOf(lt.result)) : ''
+    const observedStart = readPositiveTs(lt.startedAt)
+    const quietSince = readPositiveTs(lt.lastOutputAt) ?? (liveResultText ? undefined : observedStart)
     const existing = acc.toolsByCallId.get(lt.callId)?.[0]
     if (existing) {
       const awaitingResult = existing.status !== 'done' && existing.status !== 'error'
       if (awaitingResult) {
         existing.status = lt.status
-        existing.startedAt = readPositiveTs(lt.startedAt) ?? existing.startedAt
-        existing.lastOutputAt = readPositiveTs(lt.lastOutputAt)
+        existing.startedAt = observedStart ?? existing.startedAt
+        if (quietSince !== undefined) existing.quietSince = quietSince
       }
       if (lt.status === 'error') { existing.status = 'error'; existing.isError = true }
       if (existing.input === undefined && lt.input !== undefined) {
@@ -1209,9 +1212,9 @@ function mergeLiveIntoTurn(
       continue
     }
     const tool = appendTurnTool(acc, `tool:${lt.callId}`, lt.toolName, lookupToolView, {
-      callId: lt.callId, input: lt.input, status: lt.status, startedAt: readPositiveTs(lt.startedAt),
+      callId: lt.callId, input: lt.input, status: lt.status, startedAt: observedStart,
     })
-    tool.lastOutputAt = readPositiveTs(lt.lastOutputAt)
+    if (quietSince !== undefined) tool.quietSince = quietSince
     if (liveResultText) tool.resultText = liveResultText
     tool.artifactRef = detectArtifactRef(tool.resultText)
   }

@@ -67,7 +67,7 @@ export function TurnProcess({ records, state, conversationId, elapsed, showShort
   const live = state === 'running' || state === 'blocked' || state === 'waiting'
   const connected = useSseConnected()
   const steps = useMemo(() => records.flatMap<FoldableStep>(block => block.kind === 'step-group' ? block.steps : []), [records])
-  const now = useSharedNowMs(connected && state === 'running' && steps.some(step => step.kind === 'tool' && step.tool.status === 'running' && isCommand(step.tool)))
+  const now = useSharedNowMs(connected && state === 'running' && steps.some(step => step.kind === 'tool' && step.tool.status === 'running' && step.tool.quietSince !== undefined && isCommand(step.tool)))
   const scroll = useStepGroupScroll({ enabled: open && !full, live, steps, onInspect: () => onInspect?.() })
   const summary = useMemo(() => summarizeStepGroup(steps), [steps])
   const stats = useMemo(() => !open && !live ? summarizeToolCollection(steps.flatMap(step => step.kind === 'tool' ? [step.tool] : [])) : undefined, [open, live, steps])
