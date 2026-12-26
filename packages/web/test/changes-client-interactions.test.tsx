@@ -22,7 +22,7 @@ const e = React.createElement
 const EMOJI_RE = /[\u{1F300}-\u{1F9FF}\u{2600}-\u{26FF}\u{2700}-\u{27BF}\u{1F1E6}-\u{1F1FF}]/u
 
 const C = await loadBuiltinExports<ChangesViews & {
-  SwarmWorktreeActionsSlot: (p: { worktreeId?: string; path?: string; branch?: string; nodeId?: string; parentConversationId?: number; mode?: 'member' | 'retained' | 'snapshot' }) => React.ReactElement
+  SwarmWorktreeActionsSlot: (p: { onNavigate?: () => void; worktreeId?: string; path?: string; branch?: string; nodeId?: string; parentConversationId?: number; mode?: 'member' | 'retained' | 'snapshot' }) => React.ReactElement
   PreviewFileDiffSlot: (p: PreviewToolbarSlotProps) => React.ReactElement | null
 }>('builtin:changes', {
   ChangesInspectorScreen: 'screen.tsx', ChangesWorkbenchPanel: 'workbench.tsx',
@@ -252,7 +252,9 @@ describe('changes-client-interactions', () => {
     })
 
     const h = createChangesHarness({ conversationId: 1, conversations: [conv, makeConv(99, { title: 'Unrelated conv' })], onAction: handleSampleAction })
+    let closes = 0
     const swarmSlot = () => e(C.SwarmWorktreeActionsSlot, {
+      onNavigate: () => { assert.equal(h.logs.workbenchOpens.length, 0); closes++ },
       worktreeId: SAMPLE_WORKTREE_INSPECT.record.id, path: SAMPLE_WORKTREE_INSPECT.record.path,
       branch: SAMPLE_WORKTREE_INSPECT.record.branch, nodeId: 'local', parentConversationId: 1, mode: 'retained',
     })
@@ -283,6 +285,7 @@ describe('changes-client-interactions', () => {
       assert.match(container.textContent ?? '', /export const wt = 1/)
 
       await actClick(mustQuery(container, 'button[aria-label="View changes: helmx/spawn-wt1"]'))
+      assert.equal(closes, 1)
       assert.deepEqual(h.logs.workbenchOpens, [{ panelId: 'plugin:builtin:changes/changes', conversationId: 1, params: { wt: SAMPLE_WORKTREE_INSPECT.record.id } }])
       assert.deepEqual([h.logs.splitScreens.length, h.logs.submissions.length], [0, 0])
     })

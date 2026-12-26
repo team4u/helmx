@@ -131,7 +131,7 @@ test('T3 & T4: /plan <task>, standby inputMeta, strict 8-tool whitelist, normal 
   const panel = uiList.find((u) => u.pluginId === PLAN_PLUGIN_ID && u.surface === 'workbench.panel')
   assert.deepEqual({ id: (panel?.spec as { id?: unknown }).id, scope: (panel?.spec as { scope?: unknown }).scope }, { id: PLAN_PANEL_ID, scope: { topLevelOnly: true } })
   const clientMod = await kernel.plugins.getClientModule(PLAN_PLUGIN_ID, 'index.tsx')
-  for (const sym of ['PlanMenuItem', 'PlanToolbarButton', 'useComposerCommand', 'PlanActiveTray', 'PlanWorkbenchPanel', 'PlanToolRow', 'PlanToolDetail']) assert.match(clientMod.code, new RegExp(sym))
+  for (const sym of ['PlanMenuItem', 'PlanToolbarButton', 'useComposerCommand', 'PlanActiveTray', 'PlanWorkbenchPanel', 'PlanToolDetail']) assert.match(clientMod.code, new RegExp(sym))
 
   await kernel.profiles.save({ id: 'reviewer', name: 'Reviewer', system: 'Code reviewer profile.' })
 
@@ -259,6 +259,14 @@ test('T5 & T6: plan_propose outcome matrix, tier/coder handoff, and disabled/mis
     const arts = await kernel.artifacts.list(cid)
     assert.equal(arts[0]!.name, 'plan-v1.md')
     assert.equal(Buffer.from(await kernel.artifacts.readBuffer(arts[0]!.id)).toString('utf8'), '# Cache Plan\n1. Add key [REDACTED]\n2. Verify')
+
+    const detail = await kernel.conversations.getConversationDetail(cid, { limit: 50 })
+    const proposals = detail.entries.filter(e => e.kind === 'pi.tool-result')
+      .map(e => (e.model?.[0] as { details?: { kind?: string; decision?: { 'zh-CN': string } } })?.details)
+      .filter(meta => meta?.kind === 'propose')
+    assert.deepEqual(proposals.map(meta => meta?.decision?.['zh-CN']), [
+      '退回修改', '已取消审批', undefined, '计划已批准',
+    ])
 
     const restored = await capturedTurn(cid, 'verify tools restored', 'tools restored')
     assert.ok(restored.toolNames.includes('write') && restored.toolNames.includes('subagent') && !restored.toolNames.includes(PLAN_TOOL_SAVE))

@@ -1,10 +1,10 @@
 /**
- * Pure derivation for builtin:swarm tool-call timeline rows (Fast Refresh compliant).
+ * Pure derivation for builtin:swarm tool details (Fast Refresh compliant).
  */
 import { readEnumValue, readNonEmptyString, truncateText, type usePluginContext } from '@helmx/plugin-client'
 import type { ToolViewProps } from '@helmx/protocol/browser'
 import { BOARD_POST_KINDS } from '../contracts-types.js'
-import { isNonNegInt, isPlainObject, isPosInt, resolveConversationBoardLink, type BoardPostKind } from './board-model.ts'
+import { isNonNegInt, isPlainObject, isPosInt, type BoardPostKind } from './board-model.ts'
 import { SWARM_WORKBENCH_PANEL_ID, type SwarmIndexDoc } from './models.ts'
 
 function asTrimmed(v: unknown, maxChars: number): string | undefined {
@@ -18,7 +18,7 @@ export const extractSwarmPresentationMeta = (props: Pick<ToolViewProps, 'present
 
 export interface SwarmToolFacts {
   toolName: string; groupId?: string; groupTitle?: string; memberName?: string; memberConversationId?: number
-  taskText?: string; taskExcerpt?: string; postKind?: BoardPostKind; postTargets?: string[]; model?: string; thinkingLevel?: string
+  taskText?: string; postKind?: BoardPostKind; postTargets?: string[]; model?: string; thinkingLevel?: string
   appliedMode?: 'live' | 'restarted' | 'idle'; retainedCount?: number; postCount?: number; seq?: number
   wake?: boolean; archived?: boolean; aborted?: boolean
 }
@@ -52,7 +52,6 @@ export function resolveSwarmToolFacts(toolName: string, input: unknown, meta: Re
         if (targets.length > 0) facts.postTargets = targets
       }
       facts.taskText = typeof inp['body'] === 'string' ? inp['body'] : undefined
-      facts.taskExcerpt = asTrimmed(facts.taskText, 96)
       if (isPosInt(meta?.['seq'])) facts.seq = meta['seq']
       break
     }
@@ -83,16 +82,16 @@ export function resolveSwarmToolClickTarget(facts: SwarmToolFacts, options: { me
 export function resolveSwarmToolNavigation(
   facts: SwarmToolFacts,
   ctx: Pick<ReturnType<typeof usePluginContext>, 'openConversationInSplit' | 'openWorkbench'>,
-  rowContext?: { index: SwarmIndexDoc | undefined; conversationId: number | undefined },
+  index: SwarmIndexDoc | undefined,
 ): { kind: SwarmToolClickTarget['kind']; open: () => void } | undefined {
-  const groupId = facts.groupId ?? resolveConversationBoardLink(rowContext?.conversationId, rowContext?.index)?.groupId
-  const workers = rowContext?.index?.workers
+  const { groupId } = facts
+  const workers = index?.workers
   const memberLookup = groupId && Array.isArray(workers)
     ? (name: string) => workers.find((worker) => worker?.groupId === groupId && worker.name === name && isPosInt(worker.conversationId))?.conversationId
     : undefined
   const target = resolveSwarmToolClickTarget(facts, memberLookup ? { memberLookup } : undefined)
   if (target?.kind === 'member') return { kind: 'member', open: () => ctx.openConversationInSplit(target.conversationId) }
-  if (target?.kind !== 'group' || (groupId === undefined && !rowContext)) return undefined
+  if (target?.kind !== 'group' || groupId === undefined) return undefined
   return boardNavigation(ctx, groupId, facts.seq)
 }
 

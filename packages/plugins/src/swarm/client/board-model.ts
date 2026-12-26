@@ -27,10 +27,10 @@ interface BoardReceiptMeta {
   posts: BoardReceiptPost[]; truncatedPostsCount?: number
 }
 export interface BoardReportReceiptMeta extends BoardReceiptMeta {
-  reportCount?: number; activeWorkingMembers: string[]; idleCatchup?: boolean
+  activeWorkingMembers: string[]; idleCatchup?: boolean
 }
 export interface BoardReportHeaderSummary {
-  isAggregated: boolean; speakers: string[]; kindCounts: Array<{ kind: BoardPostKind; count: number }>; seqRange?: string
+  speakers: string[]; kindCounts: Array<{ kind: BoardPostKind; count: number }>; seqRange?: string
 }
 export interface BoardWakeupReceiptMeta extends BoardReceiptMeta {
   workerName?: string
@@ -250,7 +250,7 @@ export function parseBoardReportMeta(props: TimelineRendererProps): BoardReportR
   if (sourceEntries.length === 1) {
     const { meta, ...base } = parseReceiptBaseMetaFromData(sourceEntries[0]!.data)
     const activeWorkingMembers = Array.isArray(meta?.['activeWorkingMembers']) ? meta['activeWorkingMembers'].filter(isNonEmptyStr) : []
-    return { ...base, reportCount: 1, activeWorkingMembers, ...(meta?.['idleCatchup'] === true ? { idleCatchup: true } : {}) }
+    return { ...base, activeWorkingMembers, ...(meta?.['idleCatchup'] === true ? { idleCatchup: true } : {}) }
   }
   const postsBySeq = new Map<number, BoardReceiptPost>()
   let renderer: string | undefined, groupId: string | undefined, fromSeq: number | undefined, toSeq: number | undefined
@@ -275,7 +275,7 @@ export function parseBoardReportMeta(props: TimelineRendererProps): BoardReportR
   const mergedPostCount = sawPostCount || posts.length > 0 ? posts.length + omittedPostCount : undefined
   return {
     ...optionalFields({ renderer, groupId, fromSeq, toSeq, postCount: mergedPostCount }),
-    reportCount: sourceEntries.length, posts,
+    posts,
     ...(truncatedPostsCount > 0 ? { truncatedPostsCount } : {}),
     activeWorkingMembers, ...(allIdleCatchup ? { idleCatchup: true } : {}),
   }
@@ -300,7 +300,7 @@ export function parseSilentExitNudgeMeta(props: TimelineRendererProps): SilentEx
 
 const AGGREGATED_KIND_ORDER: ReadonlyArray<BoardPostKind> = ['blocker', 'stall', 'done', 'review', 'handoff', 'brief', 'comment']
 
-export function summarizeBoardReportHeader(posts: readonly BoardReceiptPost[], fromSeq?: number, toSeq?: number, reportCount = 1): BoardReportHeaderSummary {
+export function summarizeBoardReportHeader(posts: readonly BoardReceiptPost[], fromSeq?: number, toSeq?: number): BoardReportHeaderSummary {
   const speakerSet = new Set<string>(), countsByKind = new Map<BoardPostKind, number>()
   for (const post of posts) {
     if (post.from !== '') speakerSet.add(post.from)
@@ -308,9 +308,9 @@ export function summarizeBoardReportHeader(posts: readonly BoardReceiptPost[], f
   }
   const speakers = [...speakerSet]
   const kindCounts = AGGREGATED_KIND_ORDER.flatMap((kind) => { const c = countsByKind.get(kind); return c ? [{ kind, count: c }] : [] })
-  const minSeq = fromSeq ?? posts[0]?.seq, maxSeq = toSeq ?? posts[posts.length - 1]?.seq
+  const minSeq = fromSeq ?? posts[0]?.seq ?? toSeq, maxSeq = toSeq ?? posts[posts.length - 1]?.seq ?? fromSeq
   const seqRange = minSeq !== undefined && maxSeq !== undefined ? (minSeq === maxSeq ? `#${minSeq}` : `#${minSeq}–#${maxSeq}`) : undefined
-  return { isAggregated: reportCount > 1 || speakers.length > 1, speakers, kindCounts, ...(seqRange !== undefined ? { seqRange } : {}) }
+  return { speakers, kindCounts, ...(seqRange !== undefined ? { seqRange } : {}) }
 }
 
 export function selectReceiptLeadPost(posts: readonly BoardReceiptPost[], role: 'coordinator' | 'worker'): BoardReceiptPost | undefined {
@@ -450,8 +450,6 @@ export function previewPostBody(body: string): string {
   const sliced = body.split('\n').slice(0, 6).join('\n')
   return `${sliced.length > 320 ? sliced.slice(0, 320) : sliced}…`
 }
-
-export { postDigestLine } from '../contracts-types.js'
 
 export const postKindBadgeTone = (k: BoardPostKind): 'ok' | 'err' | 'warn' | 'accent' | 'neutral' =>
   k === 'done' ? 'ok' : k === 'blocker' ? 'err' : k === 'stall' || k === 'review' ? 'warn' : k === 'brief' || k === 'handoff' ? 'accent' : 'neutral'

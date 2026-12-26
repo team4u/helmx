@@ -18,7 +18,7 @@ describe('context-divider', () => {
   afterEach(() => { document.body.innerHTML = ''; (globalThis as { ResizeObserver?: unknown }).ResizeObserver = savedRO })
 
   const conv = makeConversation(1, { title: '会话 1', cwd: '/tmp', model: 'faux/faux-1', thinkingLevel: '', createdAt: 0, updatedAt: 0 })
-  const expandButtons = (host: HTMLElement) => [...host.querySelectorAll<HTMLButtonElement>('.context-divider-summary button.helmx-timeline-row-body')]
+  const expandButtons = (host: HTMLElement) => [...host.querySelectorAll<HTMLButtonElement>('.context-divider button.helmx-timeline-row-body')]
   const mountEntries = (entries: ConversationEntry[], fn: (host: HTMLElement) => Promise<void> | void) => {
     const store = makeTestStore({ conversations: [conv], conversationDetails: { 1: { ...conv, entries } } })
     return withMountedRoot(
@@ -34,7 +34,7 @@ describe('context-divider', () => {
       { id: 3, kind: 'pi.compaction', model: [{ role: 'user', content: '' }] },
     ], async (host) => {
       const btns = expandButtons(host)
-      assert.ok(btns.length === 1 && /Compaction summary/.test(btns[0]!.textContent ?? ''))
+      assert.ok(btns.length === 1 && /Context compacted/.test(btns[0]!.textContent ?? '') && btns[0]!.title === 'Compaction summary')
       await actClick(btns[0]!)
       const detail = document.querySelector<HTMLElement>('.helmx-timeline-detail[role=dialog]')!
       assert.match(detail.textContent ?? '', /本阶段完成了三件事：甲、乙、丙。/)
@@ -45,7 +45,7 @@ describe('context-divider', () => {
 
     await mountEntries([{ id: 1, kind: 'pi.reset', data: { handoff: 'Handoff summary正文' } }], async (host) => {
       const btns = expandButtons(host)
-      assert.ok(btns.length === 1 && /Handoff summary/.test(btns[0]!.textContent ?? '') && btns[0]!.getAttribute('aria-haspopup') === 'dialog')
+      assert.ok(btns.length === 1 && btns[0]!.title === 'Handoff summary' && btns[0]!.getAttribute('aria-haspopup') === 'dialog')
       await actClick(btns[0]!)
       assert.ok(/Handoff summary正文/.test(document.querySelector('.helmx-timeline-detail')?.textContent ?? '') && /Context reset/.test(host.textContent ?? ''))
     })

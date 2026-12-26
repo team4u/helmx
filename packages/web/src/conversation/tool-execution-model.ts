@@ -1,7 +1,8 @@
 /** Pure execution organization & summary model (plain .ts, zero React/DOM deps). */
 import { resolveLocalizedText, type HelmxLocale } from '@helmx/protocol/browser'
+import { activityTarget, publicLine } from './conversation-activity-model.js'
 import { checkEditToolResult } from './edit-diff-model.js'
-import { toolAnswerPlacement, toolStatusIcon, toolSummaryText, type AssistantSegment, type AssistantTurn, type ToolTrace, type TimelineItem } from './timeline-model.js'
+import { toolPublicText, toolAnswerPlacement, toolStatusIcon, toolSummaryText, type AssistantSegment, type AssistantTurn, type ToolTrace, type TimelineItem } from './timeline-model.js'
 import type { TurnTouchedFile } from './turn-touched-files.js'
 
 export const isToolFailed = (t: ToolTrace): boolean => t.isError || t.status === 'error'
@@ -94,10 +95,15 @@ export function findLatestProcessTurnKey(items: ReadonlyArray<TimelineItem>): st
   return items.findLast(item => item.kind === 'assistant' && presentAssistantTurn(item).processBlocks.length > 0)?.key
 }
 
-export function toolLinePresentation(tool: ToolTrace, locale: HelmxLocale, summary = toolSummaryText(tool.toolName, tool.input)) {
+export function toolLinePresentation(tool: ToolTrace, locale: HelmxLocale, target?: string) {
   const error = isToolFailed(tool)
+  const decision = toolPublicText(tool, 'decisionField')
+  const text = toolPublicText(tool, 'summaryField')
+  const summary = text ? publicLine(resolveLocalizedText(text, locale))
+    : target ?? (tool.toolView?.spec.foldable ? activityTarget(tool, true) : toolSummaryText(tool.toolName, tool.input))
   return {
-    title: tool.toolView?.spec.title ? resolveLocalizedText(tool.toolView.spec.title, locale) : tool.toolName,
+    title: decision ? publicLine(resolveLocalizedText(decision, locale))
+      : tool.toolView?.spec.title ? resolveLocalizedText(tool.toolView.spec.title, locale) : tool.toolName,
     icon: error ? 'x' : toolStatusIcon(tool),
     spinning: tool.status === 'running' && !error,
     error,

@@ -6,6 +6,8 @@ import assert from 'node:assert/strict'
 import { test } from 'vitest'
 import * as React from 'react'
 import { act } from 'react'
+import { TimelineDetailRow } from '@helmx/ui'
+import { usePluginContext } from '@helmx/plugin-client'
 import type { ConversationEntry, ConversationLive, ConversationSummary, PluginUiContribution, ToolViewProps } from '@helmx/protocol'
 import { createWebTranslator } from '../src/i18n/catalog.js'
 import { groupUiContributions } from '../src/lib/types.js'
@@ -17,7 +19,7 @@ import { ConversationPane } from '../src/conversation/ConversationPane.js'
 import { TimelineFixture as ConversationTimeline } from './helpers/timeline-fixture.js'
 import { conversationsApi } from '../src/lib/api.js'
 import { findVisibleComposerEditor, readComposerText, waitForComposerEditor } from './helpers/composer-editor-harness.js'
-import { actClick, buttonByText, flushAct, mustQuery, waitForCondition, withMockClipboard, type MountedDomRoot } from './helpers/dom-harness.js'
+import { actClick, actKey, buttonByText, flushAct, mustQuery, waitForCondition, withMockClipboard, type MountedDomRoot } from './helpers/dom-harness.js'
 import { makeConversation, makePlugin } from './helpers/fixtures.js'
 import { withStoreRoot } from './helpers/host-store.js'
 import { readHostStyles } from './helpers/host-styles.js'
@@ -562,4 +564,88 @@ test.each(['answer', 'after-answer'] as const)('历史卡片 %s 按条目取回�
       assert.deepEqual(seen[0], { actionId, input: { code: source } })
     })
   } finally { conversationsApi.getEntry = original; resetPluginClientCache() }
+})
+
+test('独立汇报、用户决定、上下文摘要按实际顺序共用详情，保留插件上下文与打开位置', async () => {
+  const pluginId = 'ext:reports'
+  const plugin = makePlugin({ id: pluginId, status: 'active', clientHashes: { 'index.tsx': 'seeded' } })
+  const uiContributions: PluginUiContribution[] = [makeRendererUi(pluginId, 'report', 'ext:result', 'Report'),
+    { pluginId, surface: 'tool.view', spec: { id: 'plan', toolNames: ['offer'], foldable: true, title: 'Plan',
+      summaryField: 'line', decisionField: 'choice', detailClient: { module: 'index.tsx', export: 'Decision' } } }]
+  const call = (id: string) => ({ type: 'toolCall', name: 'offer', id, arguments: { prompt: 'private' } })
+  const result = (id: number, toolCallId: string, details: object): ConversationEntry => ({ id, kind: 'pi.tool-result', model: [
+    { role: 'toolResult', toolName: 'offer', toolCallId, content: 'ok', details },
+  ] })
+  const entries: ConversationEntry[] = [
+    { id: 1, kind: 'helmx.input', data: { text: 'Long result', origin: 'agent', meta: { renderer: 'ext:result' } } },
+    { id: 2, kind: 'pi.assistant', model: [{ role: 'assistant', content: [call('a'), call('b')] }] },
+    result(3, 'a', { line: 'Saved' }), result(4, 'b', { line: 'Release', choice: { en: 'Approved', 'zh-CN': '已批准' } }),
+    { id: 5, kind: 'pi.compaction', model: [{ role: 'user', content: 'History summary' }] },
+  ]
+  function Source() {
+    const ctx = usePluginContext()
+    return <button type="button">Source #{ctx.conversationId}</button>
+  }
+  seedPluginClientModule(pluginId, 'index.tsx', {
+    Report: () => <TimelineDetailRow title="Report" summary="Review"><Source /></TimelineDetailRow>,
+    Decision: () => <div>Decision detail</div>,
+  })
+  try {
+    const items = buildTimelineItems(entries, groupUiContributions(uiContributions))
+    const outline = buildConversationOutline(items, { locale: 'zh-CN' }, createWebTranslator('zh-CN'))
+    assert.ok(outline.some(n => n.kind === 'card' && n.label.includes('已批准') && n.cardId))
+    await withTimeline({ entries, storeOpts: { plugins: [plugin], uiContributions } }, async ({ host }) => {
+      const rows = [...host.querySelectorAll<HTMLButtonElement>('button.helmx-timeline-row-body[aria-haspopup="dialog"]')]
+      assert.deepEqual(rows.map(row => row.textContent), ['ReportReview', 'ApprovedRelease', 'Context compacted'])
+      assert.doesNotMatch(host.textContent ?? '', /private|Submitted|Saved|History summary/)
+      await actClick(rows[0]!)
+      const dialog = mustQuery<HTMLElement>(document.body, '.helmx-timeline-detail')
+      assert.match(dialog.textContent ?? '', /1\/3.*Source #1/)
+      await actKey(buttonByText(dialog, 'Source #1')!, 'ArrowRight')
+      await waitForCondition(() => !!dialog.textContent?.includes('Decision detail'))
+      await actClick(mustQuery(dialog, '[aria-label="Next record"]'))
+      assert.match(dialog.textContent ?? '', /3\/3.*History summary/)
+      await actKey(dialog, 'Escape')
+      await waitForCondition(() => document.activeElement === rows[0])
+      await actClick(mustQuery(host, '[data-process-toggle]'))
+      assert.match(host.textContent ?? '', /Saved/)
+      assert.equal(host.querySelectorAll('[data-outline-card-id]').length, 1)
+    })
+  } finally { resetPluginClientCache() }
+})
+
+test('远端审批移出最后一个步骤时保留已打开的详情，标题脱敏不遮住决定', async () => {
+  const pluginId = 'ext:reports'
+  const plugin = makePlugin({ id: pluginId, status: 'active', clientHashes: { 'index.tsx': 'seeded' } })
+  const uiContributions: PluginUiContribution[] = [{ pluginId, surface: 'tool.view', spec: {
+    id: 'proposal', toolNames: ['proposal'], foldable: true, summaryField: 'name', decisionField: 'choice',
+    detailClient: { module: 'index.tsx', export: 'Decision' },
+  } }]
+  seedPluginClientModule(pluginId, 'index.tsx', { Decision: ({ status }: ToolViewProps) => <div>Proposal {status}</div> })
+  const conversation = makeConv({ status: 'idle' })
+  const store = makeTestStore({ plugins: [plugin], uiContributions, conversations: [conversation] })
+  const timeline = (choice?: string) => {
+    const entries: ConversationEntry[] = [jobs[0]!, { id: 2, kind: 'pi.assistant', model: [{ role: 'assistant', stopReason: 'toolUse',
+      content: [{ type: 'toolCall', name: 'proposal', id: 'a', arguments: {} }] }] }]
+    if (choice) entries.push({ id: 3, kind: 'pi.tool-result', model: [{ role: 'toolResult', toolName: 'proposal', toolCallId: 'a',
+      content: 'ok', details: { name: 'Token refresh', choice } }] })
+    return <ConversationTimeline conversation={choice ? conversation : { ...conversation, status: 'working' }}
+      live={choice ? undefined : makeLive([])} detailEntries={entries} onRequestEdit={() => {}} />
+  }
+  try {
+    for (const choice of ['Plan approved', 'Revisions requested', 'Approval cancelled']) {
+      await withStoreRoot(store, timeline(), async ({ host, rerender }) => {
+        await actClick(mustQuery(host, '[data-process-toggle]'))
+        await actClick(mustQuery(host, '.trace-group-steps button'))
+        const dialog = mustQuery(document.body, '.helmx-timeline-detail')
+        await waitForCondition(() => !!dialog.textContent?.includes('Proposal running'))
+        await rerender(timeline(choice))
+        assert.ok(dialog.isConnected && dialog.textContent?.includes('Proposal done'))
+        assert.ok(!host.querySelector('[data-process-toggle]'))
+        const row = mustQuery(host, '[data-outline-card-id]')
+        assert.equal(row.querySelector('.helmx-timeline-row-title')?.textContent, choice)
+        assert.doesNotMatch(row.textContent ?? '', /Token refresh/)
+      })
+    }
+  } finally { resetPluginClientCache() }
 })

@@ -114,6 +114,7 @@ describe('WorkflowService same-runId in-place subagent restart & thinkingLevel p
       [101, makeConv({ id: 101, parentConversationId: 1 })],
     ])
     const reports: WorkflowRunSummary[] = []
+    const settledModels: unknown[] = []
     const updates: WorkflowRunSummary[] = []
     const firstTurnGate = deferred<void>()
     const settling = deferred<void>()
@@ -131,7 +132,7 @@ describe('WorkflowService same-runId in-place subagent restart & thinkingLevel p
         abortConversationGuarded: async () => { firstTurnAborted = true; firstTurnGate.resolve() },
         emitEvent: (_type, payload) => { updates.push((payload as { run: WorkflowRunSummary }).run) },
         onRunSettled: async () => { settling.resolve(); await releaseSettlement.promise },
-        onBackgroundAgentSettled: (s) => { reports.push(s) },
+        onBackgroundAgentSettled: (s, info) => { reports.push(s); settledModels.push(info.settledModel) },
         spawnAgent: async (req) => {
           spawnCount += 1
           req.onResolved?.({ conversationId: 101, nodeId: 'local', effectiveCwd: '/repo' })
@@ -178,6 +179,7 @@ describe('WorkflowService same-runId in-place subagent restart & thinkingLevel p
     releaseSettlement.resolve()
     assert.equal(await svc.wait(runId), 'completed-on-new-model')
     assert.equal(reports.length, 1)
+    assert.deepEqual(settledModels, [{ model: switched.model, thinkingLevel: switched.effort }])
     const final = svc.getRun(runId)
     for (const view of [final, reports[0], updates.at(-1)]) {
       assert.deepEqual([view?.id, view?.status, view?.result, view?.nodes?.[0]?.model, view?.nodes?.[0]?.thinkingLevel], [

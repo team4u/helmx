@@ -2,7 +2,7 @@
  * Timeline normalization, helpers, folding, and types (plain .ts, zero React/DOM deps).
  * Converts backend `ConversationEntry[]` + live `ConversationLive` into structured render items.
  */
-import { pickDefinedFields, isJsonObject, isPlainObject, MCP_META_TOOL_NAME, TURN_FAILURE_ENTRY_KIND, formatModelDisplay, formatModelShortName, type ModelDisplayResolver } from '@helmx/protocol/browser'
+import { parseNonEmptyLocalizedText, pickDefinedFields, isJsonObject, isPlainObject, MCP_META_TOOL_NAME, TURN_FAILURE_ENTRY_KIND, formatModelDisplay, formatModelShortName, type ModelDisplayResolver } from '@helmx/protocol/browser'
 import type {
   ContextReference,
   ConversationAttachmentRef,
@@ -605,10 +605,22 @@ export function toolAnswerPlacement(tool: ToolTrace) {
   return placement === 'answer' || placement === 'after-answer' ? placement : undefined
 }
 
+export function toolPublicText(tool: ToolTrace, field: 'summaryField' | 'decisionField') {
+  const key = tool.toolView?.spec[field]
+  const meta = tool.presentationMeta
+  if (!key || !meta || !Object.hasOwn(meta, key)) return undefined
+  if (field === 'decisionField' && (tool.status !== 'done' || tool.isError)) return undefined
+  return parseNonEmptyLocalizedText(meta[key])
+}
+
+export function isDecisionRow(tool: ToolTrace) {
+  return tool.toolName === 'ask_user' || toolPublicText(tool, 'decisionField') !== undefined
+}
+
 export function isFoldableStep(step: FoldableStep): boolean {
   if (step.kind === 'thinking') return true
   const view = toolRowView(step.tool)
-  return step.tool.toolName !== 'ask_user' && (view === undefined || view.spec.foldable === true)
+  return !isDecisionRow(step.tool) && (view === undefined || view.spec.foldable === true)
 }
 
 function foldTurnSegments(raw: ReadonlyArray<RawSegment>, live = false): AssistantSegment[] {

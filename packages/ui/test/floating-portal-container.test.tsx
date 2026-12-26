@@ -4,9 +4,9 @@ import React from 'react'
 import { afterEach, test } from 'vitest'
 import {
   Dialog, DialogContent, DialogPortal, DialogTitle, DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuPortal, DropdownMenuTrigger,
-  FloatingPortalContainerHost, PointDropdownMenu, Popover, PopoverContent, PopoverPortal, PopoverTrigger, Select, Tooltip,
+  FloatingPortalContainerHost, TimelineDetailGroup, TimelineDetailRow, PointDropdownMenu, Popover, PopoverContent, PopoverPortal, PopoverTrigger, Select, Tooltip,
 } from '../src/index.js'
-import { flushMacrotask, resetHappyDom, withMountedRoot } from './helpers/dom-harness.js'
+import { actClick, flushMacrotask, resetHappyDom, withMountedRoot } from './helpers/dom-harness.js'
 
 const e = React.createElement
 const noop = (): void => {}
@@ -114,4 +114,19 @@ test('portal 出去的 Dialog 重置作用域（层回到 <body>），inline Dia
       assert.ok(listboxes.filter((node) => !scope.contains(node) && document.body.contains(node)).length === 1)
     },
   )
+})
+
+test('时间线详情正文继承弹窗层级，浮层离开来源侧栏', async () => {
+  await withMountedRoot(<FloatingPortalContainerHost>
+    <TimelineDetailGroup previousLabel="Previous" nextLabel="Next">
+      <TimelineDetailRow title="Report">{openPopover('detail-popover')}</TimelineDetailRow>
+    </TimelineDetailGroup>
+  </FloatingPortalContainerHost>, async ({ host }) => {
+    await actClick(host.querySelector('button'))
+    await flushMacrotask(0)
+    const popover = document.getElementById('detail-popover')!
+    const dialog = document.querySelector<HTMLElement>('.helmx-timeline-detail')!
+    assert.ok(!host.querySelector(SCOPE)!.contains(popover))
+    assert.ok(Number(popover.style.zIndex) > Number(dialog.style.zIndex))
+  })
 })

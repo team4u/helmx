@@ -301,16 +301,14 @@
 .timeline-human-wrap.entry-highlighted .msg-human-pill { animation: entryPillPulse 2.2s ease-out; }
 .msg-editing-tag { color: var(--accent); font-weight: 500; }
 .msg-human-pill-editing { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent-bg), var(--shadow-sm); }
-.context-divider-wrap { display: flex; flex-direction: column; gap: 4px; }
 .context-divider, .fork-context-boundary { display: flex; align-items: center; gap: 12px; min-width: 0; max-width: 100%; color: var(--fg-muted); font-size: 11.5px; }
-.context-divider { height: 26px; margin: 6px 0; }
+.context-divider { min-height: 26px; margin: 6px 0; }
 .fork-context-boundary { min-height: 26px; margin: 4px 0 6px; container-type: inline-size; }
 .context-divider::before, .context-divider::after, .fork-context-boundary::before, .fork-context-boundary::after { content: ''; flex: 1 1 0%; min-width: 12px; height: 1px; background: var(--border-strong); opacity: 0.7; }
 .context-divider-label { display: inline-flex; align-items: center; gap: 5px; max-width: 100%; min-width: 0; overflow-x: clip; box-sizing: border-box; padding: 2px 10px; border-radius: var(--radius-pill); background: var(--bg-subtle); border: 1px solid var(--border); color: var(--fg-secondary); font-weight: 500; white-space: nowrap; }
 .context-divider-label > svg, .model-boundary-label > svg { flex-shrink: 0; }
 .context-divider-label > span, .model-boundary-label > span { min-width: 0; overflow-x: clip; text-overflow: ellipsis; }
-.context-divider-summary { display: flex; justify-content: center; container-type: inline-size; }
-.context-divider-summary > .helmx-timeline-row-container, .fork-context-boundary > .helmx-timeline-row-container { container-type: normal; width: auto; flex: 0 1 auto; }
+.context-divider > .helmx-timeline-row-container, .fork-context-boundary > .helmx-timeline-row-container { container-type: normal; width: auto; flex: 0 1 auto; }
 .trace-expanded-body.context-divider-expanded { font-family: inherit; }
 .context-divider-expanded .msg-ai-body { font-size: var(--reading-secondary-font-size, 13.5px); line-height: 1.6; }
 .context-divider-expanded .msg-ai-body :is(h1, h2, h3, h4) { margin: 12px 0 6px; }

@@ -2,16 +2,13 @@
  * Display copy for the builtin:swarm client (pure copy table + builders, zero Emoji, Fast Refresh compliant).
  */
 import { DEFAULT_HELMX_LOCALE, resolveLocalizedText, type HelmxLocale, type LocalizedText } from '@helmx/ui'
+import { BOARD_POST_LABELS } from '../contracts-types.js'
 import { type BoardPostKind, type BoardViewDoc, type MemberLiveState } from './board-model.ts'
 
 const L = (en: string, zh: string): LocalizedText => ({ en, 'zh-CN': zh })
 const T = (locale: HelmxLocale, en: string, zh: string): string => resolveLocalizedText({ en, 'zh-CN': zh }, locale)
 
-export const POST_KIND_LABELS: Readonly<Record<BoardPostKind, LocalizedText>> = {
-  brief: L('Assignment', '派工'), handoff: L('Handoff', '交接'), review: L('Review', '审阅'),
-  comment: L('Note', '留言'), blocker: L('Blocked', '受阻'), done: L('Delivered', '已交付'), stall: L('Stalled', '停滞'),
-}
-export const postKindLabel = (kind: BoardPostKind, locale: HelmxLocale = DEFAULT_HELMX_LOCALE): string => resolveLocalizedText(POST_KIND_LABELS[kind], locale)
+export const postKindLabel = (kind: BoardPostKind, locale: HelmxLocale = DEFAULT_HELMX_LOCALE): string => resolveLocalizedText(BOARD_POST_LABELS[kind], locale)
 
 export const MEMBER_LIVE_STATE_LABELS: Readonly<Record<MemberLiveState, LocalizedText>> = {
   idle: L('Idle', '空闲'), working: L('Working', '执行中'), blocked: L('Blocked', '受阻'),
@@ -26,26 +23,7 @@ export const panelStatusLabel = (status: PanelStatusKey, locale: HelmxLocale = D
 export const MEMBER_ACCESS_LABELS = { readwrite: L('Read-write', '可写'), readonly: L('Read-only review', '只读审阅') } as const
 export const memberAccessLabel = (access: 'readwrite' | 'readonly', locale: HelmxLocale = DEFAULT_HELMX_LOCALE): string => resolveLocalizedText(MEMBER_ACCESS_LABELS[access], locale)
 
-// Tool trace rows
-export const TRACE_CREATE_GROUP = L('Start swarm group', '创建协同编组')
-export const TRACE_BOARD_POST = L('Board post', '黑板发布')
-export const TRACE_BOARD_READ = L('Read board', '读取协同记录')
-export const TRACE_BOARD_STATUS = L('Check status', '查看协同态势')
-export const TRACE_ABORT = L('Abort member', '中止成员')
-export const TRACE_SWITCH_MODEL = L('Switch member model', '切换成员模型')
-export const TRACE_INSPECT = L('Inspect member', '检视成员')
-export const TRACE_ARCHIVE = L('Archive member', '归档成员')
-export const TRACE_CLOSE_GROUP = L('Close swarm group', '结单协同编组')
-export const TRACE_UNKNOWN_TOOL = L('Swarm tool', '协同工具')
-
-export const traceOpenMemberLabel = (name: string, locale: HelmxLocale = DEFAULT_HELMX_LOCALE): string => T(locale, `Open @${name} conversation drawer`, `打开 @${name} 会话抽屉`)
-export const traceOpenWorkbenchLabel = (locale: HelmxLocale = DEFAULT_HELMX_LOCALE): string => T(locale, 'Open swarm workbench panel', '打开协同工作台面板')
-export const traceStatusDone = (locale: HelmxLocale = DEFAULT_HELMX_LOCALE): string => T(locale, 'Done', '完成')
-export const traceStatusRunning = (locale: HelmxLocale = DEFAULT_HELMX_LOCALE): string => T(locale, 'Running', '执行中')
-export const traceStatusError = (locale: HelmxLocale = DEFAULT_HELMX_LOCALE): string => T(locale, 'Failed', '失败')
-export const traceRetainedCount = (n: number, locale: HelmxLocale = DEFAULT_HELMX_LOCALE): string => T(locale, `${n} branch${n === 1 ? '' : 'es'} kept for merge`, `保留 ${n} 个分支待合入`)
-export const tracePostCount = (n: number, locale: HelmxLocale = DEFAULT_HELMX_LOCALE): string => T(locale, `${n} post${n === 1 ? '' : 's'}`, `${n} 条记录`)
-export const traceAbortedNoop = (locale: HelmxLocale = DEFAULT_HELMX_LOCALE): string => T(locale, 'not running', '未在运行')
+const openMemberLabel = (name: string, locale: HelmxLocale = DEFAULT_HELMX_LOCALE): string => T(locale, `Open @${name} conversation drawer`, `打开 @${name} 会话抽屉`)
 
 // Composer activity tray
 export const TRAY_REGION_ARIA = L('Swarm collaboration in flight', '协同任务进行中')
@@ -59,7 +37,7 @@ export const trayCount = (blocked: number, working: number, locale: HelmxLocale 
     : T(locale, `${working} working`, `${working} 项执行中`)
 export const trayToggleLabel = (expanded: boolean, countText: string, locale: HelmxLocale = DEFAULT_HELMX_LOCALE): string =>
   T(locale, `${expanded ? 'Collapse' : 'Expand'} swarm activity — ${countText}`, `${expanded ? '收起' : '展开'}协同任务 — ${countText}`)
-export const trayRowOpenLabel = traceOpenMemberLabel
+export const trayRowOpenLabel = openMemberLabel
 export const trayProgress = (done: number, total: number, locale: HelmxLocale = DEFAULT_HELMX_LOCALE): string => T(locale, `${done}/${total} delivered`, `已交付 ${done}/${total}`)
 // Workbench orchestration panel
 export const PANEL_EMPTY_TITLE = L('No swarm group in this conversation', '当前会话没有协同编组')
@@ -110,7 +88,7 @@ export const peekLoadingLabel = (seq: number, locale: HelmxLocale = DEFAULT_HELM
 export const peekNotFoundLabel = (seq: number, locale: HelmxLocale = DEFAULT_HELMX_LOCALE): string => T(locale, `Post #${seq} was not found in this group.`, `该编组中未找到记录 #${seq}。`)
 export const locateRefLabel = (seq: number, locale: HelmxLocale = DEFAULT_HELMX_LOCALE): string => T(locale, `Locate post #${seq}`, `定位到记录 #${seq}`)
 export const panelStatusInvalid = (locale: HelmxLocale = DEFAULT_HELMX_LOCALE): string => T(locale, 'Swarm status payload is structurally invalid', '协同状态返回结构无效')
-export const panelRowOpenLabel = traceOpenMemberLabel
+export const panelRowOpenLabel = openMemberLabel
 
 export function resolvePanelHeadlineText(view: BoardViewDoc, locale: HelmxLocale = DEFAULT_HELMX_LOCALE): string {
   const { group, headline, activeWorkingMembers, members } = view
@@ -158,13 +136,10 @@ export const panelPostTargets = (post: { to: string[] }): string => post.to.map(
 export const SW_BOARD_MESSAGE_TITLE = L('Board message', '看板消息')
 export const SW_BOARD_IDLE_TITLE = L('All members idle', '全员空闲')
 export const SW_BOARD_WAKEUP_TITLE = L('Swarm wakeup', '协同唤醒')
-export const SW_NUDGE_TITLE = L('Board post reminder', '看板回帖提醒')
-export const SW_NUDGE_BADGE = L('Nudge', '续催')
+export const SW_NUDGE_TITLE = L('Post reminder', '回帖续催')
 export const SW_NUDGE_KV_TASK = L('Task post', '关联任务')
 export const SW_NUDGE_KV_MEMBER = L('Member', '成员')
 export const SW_NUDGE_KV_GROUP = L('Group', '协同组')
-export const swNudgeSummary = (taskSeq: number | undefined, locale: HelmxLocale = DEFAULT_HELMX_LOCALE): string =>
-  taskSeq !== undefined ? T(locale, `Task #${taskSeq} finished without posting to the board`, `任务 #${taskSeq} 结束未发看板消息`) : T(locale, 'Turn finished without posting to the board', '回合结束未发看板消息')
 export const swNudgeExplanation = (taskSeq: number | undefined, workerName: string | undefined, locale: HelmxLocale = DEFAULT_HELMX_LOCALE): string => {
   const actor = workerName ? `@${workerName}` : T(locale, 'The member', '该成员')
   return taskSeq !== undefined
@@ -175,7 +150,7 @@ export const SW_WAKE_OVERRIDE_SILENT = L('No wake', '未唤醒')
 export const SW_WAKE_OVERRIDE_WOKE = L('Woke', '已唤醒')
 export const SW_RECEIPT_BODY_TRUNCATED = L('Message truncated — open workbench for full text', '正文已截断，可打开工作台查看全文')
 export const SW_RECEIPT_EMPTY = L('No board post details recorded.', '未包含消息正文详情。')
-export const SW_PILL_OPEN_WORKBENCH = L('Open swarm workbench', '打开协同工作台')
+export const SW_OPEN_BOARD = L('Open board', '打开黑板')
 export const swReceiptCountCompact = (n: number, locale: HelmxLocale = DEFAULT_HELMX_LOCALE): string => T(locale, `${n} posts`, `${n} 条`)
 export const swReceiptActiveWorkers = (members: readonly string[], locale: HelmxLocale = DEFAULT_HELMX_LOCALE): string => {
   const list = members.map((m) => `@${m}`).join(', ')

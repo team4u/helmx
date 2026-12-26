@@ -5,6 +5,7 @@
 import { deferredTask, taskWait } from '../../task-lifetime.js'
 import {
   HelmxError,
+  MODEL_THINKING_LEVELS,
   agentGateResultMissingError,
   errorMessageOf,
   redactJsonValue,
@@ -456,7 +457,15 @@ export class SubagentRunDriver {
       if (!suspending && rejectedBeforeSetup) run.header.notifyParentOnSettle = false
       if (node.conversationId !== undefined) {
         const { model, thinkingLevel } = readConversationModelSpec(this.core.host, node.conversationId)
-        applyNodeModelSpec(node, model !== undefined ? redact(model) : undefined, thinkingLevel)
+        const resolved = model === undefined ? undefined : redact(model)
+        applyNodeModelSpec(node, resolved, thinkingLevel)
+        // An idle switch can change node.model before delivery or a retry after restart.
+        if (!suspending && run.header.kind === 'subagent' && run.header.notifyParentOnSettle && resolved && resolved.length <= 200) {
+          run.header.settledModel = compactObj({
+            model: resolved,
+            thinkingLevel: MODEL_THINKING_LEVELS.find(level => level === thinkingLevel),
+          })
+        }
       }
       if (suspending) {
         node.status = 'running'

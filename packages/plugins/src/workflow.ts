@@ -93,8 +93,8 @@ function registerWorkflowUi(ctx: HelmxPluginContext): void {
     detailClient: { module: 'index.tsx', export: 'WorkflowToolDetail' },
   })
   ctx.ui.toolView({
-    id: 'switch-model-card', toolNames: [WORKFLOW_SWITCH_MODEL_TOOL_NAME], replaceRow: true,
-    client: { module: 'index.tsx', export: 'WorkflowSwitchModelToolView' },
+    id: 'switch-model-card', toolNames: [WORKFLOW_SWITCH_MODEL_TOOL_NAME], title: { en: 'Switch model', 'zh-CN': '切换模型' },
+    foldable: true, showModel: true, summaryField: 'summary',
     detailClient: { module: 'index.tsx', export: 'WorkflowSwitchModelToolDetail' },
   })
   ctx.ui.slot({ id: 'active-tray', target: COMPOSER_DOCK_SLOT, client: { module: 'index.tsx', export: 'WorkflowActiveTray' } })

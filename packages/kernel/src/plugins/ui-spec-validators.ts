@@ -73,7 +73,7 @@ const COMMAND_PALETTE_RULES: readonly PathRule[] = [
 const TOOL_VIEW_RULES: readonly PathRule[] = [
   ['/replaceRow', (s) => ` replaceRow must be boolean value (actual:${typeof s['replaceRow']})`],
   ['/showModel', 'showModel must be boolean'],
-  ['/progressField', 'progressField must name a top-level presentation metadata field'],
+  ...['progressField', 'summaryField', 'decisionField'].map((key): PathRule => [`/${key}`, `${key} must name a top-level presentation metadata field`]),
   ['/foldable', (s) => `foldable must be boolean value (actual:${typeof s['foldable']})`],
   ['/placement', `placement must be one of ${TOOL_VIEW_PLACEMENTS.join(' | ')}`],
   ['/toolNames', ' toolNames must be non-empty string array'],
@@ -309,7 +309,9 @@ export class UiSpecValidation {
   private 'tool.view'(): void {
     const { spec } = this;
     this.schema(TOOL_VIEW_RULES, ' toolNames must be non-empty string array');
-    if (spec.progressField && !spec.foldable) this.reject('progressField requires a foldable view');
+    for (const key of ['progressField', 'summaryField', 'decisionField']) {
+      if (spec[key] && !spec.foldable) this.reject(`${key} requires a foldable view`);
+    }
     if (spec.placement !== undefined && spec.placement !== 'process' && (!spec.client || !spec.replaceRow || spec.foldable)) {
       this.reject(`placement '${spec.placement}' requires a client with replaceRow: true and cannot be foldable`);
     }

@@ -114,9 +114,11 @@ sequenceDiagram
 - **受管技能 `lead`** 与 `workflow` 一同注册和停用，分别受 Profile 技能白名单控制。`lead` 定义单执行者的协作分工，工具用法见 `workflow`。
 - **受管技能 `workflow`**：服务启动通过 `ctx.host.skills.ensureSkill` 自举（含 `references/dsl.md` 与 `references/subagents.md`），停用本插件后即时消失；使用 `isolation: 'worktree'` 且 `worktree` 技能可用时指引按需加载 `worktree` 技能，不硬编码跨插件动作。委派门槛、后台默认与「盲审」指引单一来源在 `SKILL.md`，`subagents.md` 只保留选项级细节：盲审用独立上下文（不 `fork`）加只含最小证据的自包含简报（diff 或提交区间、带退出码的失败命令与裁剪输出、约束），`fork` 继承父会话框架与盲点、不算盲审；确定性约束（测试、类型、lint）走 `gate` 而非按规范类别加审查 Agent。
 - **前端 5 个贡献面**：
-  - `timelineRenderer` `background-report`：折叠展示后台汇报卡（完成默认折叠，失败/中止/损坏默认展开）；
-  - `subagent` 和 `SubagentWorkflow` 各占一条普通执行记录。异步派工获接纳后即显示成功，耗时只计算本次调用。后台执行的状态和耗时可在活动托盘、工作台和按需打开的详情中查看。详情保留子会话、工作台和工作树检视入口。切换模型仍有独立工具行。
+  - 子代理汇报、工作流汇报和子代理收到的纠偏各占一条独立消息。单行显示类型和任务名或来源会话，失败、中止和损坏也保持单行。点击打开详情，可查看和复制原文、阅读 Markdown 结果或错误诊断，并按可用资源打开来源会话、子会话、工作台、工作树或外部执行。
+    - 汇报从 `meta.report` 读取结算快照。单子代理显示结算时记录的模型、有效思考强度和执行耗时。工作流显示节点总数和从创建到结算的耗时。缺失的事实留空，续跑和后续切模都不会改写已送达的汇报。模型收到的消息正文保持原样。
+  - `subagent` 和 `SubagentWorkflow` 各占一条普通执行记录。异步派工获接纳后即显示成功，耗时只计算本次调用。后台执行的状态和耗时可在活动托盘、工作台和按需打开的详情中查看。详情保留子会话、工作台和工作树检视入口。`workflow_switch_model` 同样使用可折叠的普通工具行，展示模型、目标会话和生效方式。详情提供子会话和运行记录入口。
   - `slot` `active-tray`（`COMPOSER_DOCK_SLOT`）：仅在有在途或受阻任务时挂载，空闲返回 `null`；
+  - 详情里的 `worktree-trace-inspect` 和 `external-execution-inspect` 插槽提供 `onNavigate`。插槽按钮在自己的点击处理函数中先调用 `onNavigate?.()` 关闭详情，再打开目标。
   - `workbenchPanel` `tasks`：订阅按会话分片的 `runs`（单卡折叠仅渲染 `resultPreview`，展开结果才调 `inspect` 按需拉取并缓存完整 `result`），并通过 `<PluginSlot name="worktree-inspect" />` 与 `worktree-trace-inspect` 对接 [`builtin:changes`](changes.md)；面板头用 `<PaneToolbar>` 只承载真实数字与动作，面板名由右侧舞台标签承载；
   - `sidebarItem` + `screen` `library` + `command` + `helmx.search`：一级侧边栏「工作流库」独立快捷入口（`quickEntry: true`，`order: 21`，位于终端下方、不重复进入视图列表）附 `standaloneRunningCount` 与 `tone` 语义色状态指示灯（运行中 `accent` / 等待审批 `warn`）；全屏视图支持顶置「快捷预设」卡片面板（一键运行与 `confirmBeforeRun` 二次确认）、无必填参定义行尾一键运行、工作流定义/运行记录双视图、`meta.inputSchema` 表单、独立运行启动、单一互斥三弹窗（定义 / 预设 / `WorkflowRunDrawer` 实时观察、参数展示、全新重跑、断点重放与存为预设）；配套 `screenIds: ['library']` 上下文命令（`view-definitions`、`view-runs`）以及支持空态 `suggest`（快捷预设优先于定义）的 `helmx.search` 提供方。
 

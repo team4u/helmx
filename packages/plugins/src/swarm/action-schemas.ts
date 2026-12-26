@@ -245,7 +245,9 @@ const detailWorktreeSchema = s.object({
   commitsAhead: s.optional(nonNegInt()),
 })
 
+const summaryText = s.string({ minLength: 1, maxLength: 128, pattern: '\\S' })
 export const swarmToolPresentationMetaSchema = s.object({
+  summary: s.union([summaryText, s.object({ en: summaryText, 'zh-CN': summaryText })]),
   groupId: s.optional(s.string({ minLength: 1, maxLength: 64 })),
   groupTitle: s.optional(s.string({ minLength: 1, maxLength: 120 })),
   memberName: s.optional(s.string({ minLength: 1, maxLength: 32 })),

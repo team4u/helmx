@@ -514,7 +514,9 @@ function AskUserToolBody({ tool, conversationId, resultFetch }: ToolBodyProps): 
           <Badge tone={outcome.tone}>{t(outcome.labelKey)}</Badge>
         </div>
       ) : null}
-      {hasItems ? <KvGrid className="trace-kv ask-user-tool-items" items={meta.items!.map((i) => ({ key: i.question, value: i.answer }))} />
+      {hasItems ? <ToolDetailSection actions={<CopyButton text={meta.items!.map(i => `${i.question}\n${i.answer}`).join('\n\n')} />}>
+        <KvGrid className="trace-kv ask-user-tool-items" items={meta.items!.map((i) => ({ key: i.question, value: i.answer }))} />
+      </ToolDetailSection>
         : tool.isError && tool.resultText?.trim() ? <span className="trace-tool-note">{tool.resultText}</span> : null}
     </>
   )

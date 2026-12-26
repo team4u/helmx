@@ -1,10 +1,14 @@
-import { useCallback, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
+import { createContext, useCallback, useContext, useId, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
+import { createPortal } from 'react-dom'
+import { UiScope } from '../UiScope.js'
+import { useIsomorphicLayoutEffect } from '../use-isomorphic-layout-effect.js'
 import { IconButton } from './Button.js'
 import { Dialog, DialogTitle } from './Dialog.js'
 import { MobileSheet } from './MobileSheet.js'
 import { ModalDialog } from './ModalDialog.js'
 import { isPlainNavKey } from './roving-nav.js'
-import { hasSelectionInside } from './primitive-helpers.js'
+import { FloatingPortalContainerContext } from './floating-portal-container.js'
+import { hasSelectionInside, OverlayLayerContext, type OverlayLayer } from './primitive-helpers.js'
 import { TimelineRow, type TimelineRowProps } from './TimelineRow.js'
 
 export interface TimelineDetailProps {
@@ -26,7 +30,8 @@ export interface TimelineDetailProps {
 export function TimelineDetail({ trigger, onClose, title, icon, meta, navigation, children }: TimelineDetailProps) {
   // Keep the surface mounted when its source row reflows or live data changes.
   const [compact] = useState(() => {
-    const width = (trigger.closest<HTMLElement>('.helmx-timeline-row-container') ?? trigger.parentElement)?.clientWidth ?? 0
+    const row = trigger.closest<HTMLElement>('.helmx-timeline-row-container')
+    const width = row?.parentElement?.clientWidth || row?.clientWidth || trigger.parentElement?.clientWidth || 0
     return (width > 0 && width <= 520) || window.matchMedia?.('(max-width: 680px)').matches === true
   })
   const bodyRef = useRef<HTMLDivElement>(null)
@@ -94,13 +99,82 @@ export interface TimelineDetailRowProps extends Omit<TimelineRowProps, 'detail' 
   children: ReactNode | ((onClose: () => void) => ReactNode)
 }
 
+interface Outlet { element: HTMLDivElement; layer: OverlayLayer | null }
+
+// Portals keep the source plugin's context. Floating controls belong to the destination dialog.
+function DetailOutlet({ attach }: { attach: (value: Outlet | null) => void }) {
+  const layer = useContext(OverlayLayerContext)
+  const ref = useCallback((element: HTMLDivElement | null) => attach(element && { element, layer }), [attach, layer])
+  return <div ref={ref} />
+}
+
+interface DetailGroup {
+  register: (id: string, button: HTMLButtonElement | null, title: string) => void
+  open: (id: string, trigger: HTMLButtonElement) => void
+  close: () => void
+  selected?: string
+  outlet: Outlet | null
+}
+const GroupContext = createContext<DetailGroup | null>(null)
+
+/** Share a reader within one timeline. Async plugin clients can mount in any order. */
+export function TimelineDetailGroup({ children, previousLabel, nextLabel, onInspect }: {
+  children: ReactNode
+  previousLabel: string
+  nextLabel: string
+  onInspect?: () => void
+}) {
+  const [buttons] = useState(() => new Map<string, { button: HTMLButtonElement; title: string }>())
+  const [selection, select] = useState<{ id: string; trigger: HTMLButtonElement } | null>(null)
+  const [outlet, setOutlet] = useState<Outlet | null>(null)
+  const register = useCallback((id: string, button: HTMLButtonElement | null, title: string) => {
+    if (button) buttons.set(id, { button, title })
+    else buttons.delete(id)
+    select(current => current && { ...current })
+  }, [buttons])
+  const open = useCallback((id: string, trigger: HTMLButtonElement) => {
+    onInspect?.()
+    select({ id, trigger })
+  }, [onInspect])
+  const close = useCallback(() => select(null), [])
+  const selected = selection?.id
+  const group = useMemo(() => ({ register, open, close, selected, outlet }), [register, open, close, selected, outlet])
+  const rows = useMemo(() => selection ? [...buttons.entries()]
+    .filter(([, row]) => !row.button.closest('[hidden]'))
+    .sort(([, a], [, b]) => a.button.compareDocumentPosition(b.button) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1) : [], [buttons, selection])
+  const index = rows.findIndex(([id]) => id === selected)
+  const active = rows[index]?.[1]
+  useIsomorphicLayoutEffect(() => { if (selection && !active) close() }, [selection, active, close])
+  return <>
+    <GroupContext.Provider value={group}>{children}</GroupContext.Provider>
+    {selection && active && <TimelineDetail title={active.title} trigger={selection.trigger} onClose={close}
+      navigation={rows.length > 1 ? {
+        previousLabel, nextLabel, count: rows.length, index,
+        onChange: index => select({ ...selection, id: rows[index]![0] }),
+      } : undefined}>
+      <DetailOutlet attach={setOutlet} />
+    </TimelineDetail>}
+  </>
+}
+
 export function TimelineDetailRow({ detailTitle, children, ...row }: TimelineDetailRowProps) {
+  const group = useContext(GroupContext)
+  const id = useId()
   const [trigger, setTrigger] = useState<HTMLButtonElement | null>(null)
-  const close = () => setTrigger(null)
-  return (
-    <>
-      <TimelineRow {...row} detail={{ label: detailTitle ?? row.title, onOpen: setTrigger }} />
-      {trigger !== null ? <TimelineDetail trigger={trigger} onClose={close} title={detailTitle ?? row.title}>{typeof children === 'function' ? children(close) : children}</TimelineDetail> : null}
-    </>
-  )
+  const register = group?.register
+  const title = detailTitle ?? row.title
+  const attach = useCallback((button: HTMLButtonElement | null) => register?.(id, button, title), [register, id, title])
+  const close = group?.close ?? (() => setTrigger(null))
+  const body = () => typeof children === 'function' ? children(close) : children
+  return <>
+    <TimelineRow {...row} detail={{ label: title, triggerRef: attach, onOpen: group ? button => group.open(id, button) : setTrigger }} />
+    {group?.selected === id && group.outlet && createPortal(
+      <OverlayLayerContext.Provider value={group.outlet.layer}>
+        <FloatingPortalContainerContext.Provider value={null}>
+          <GroupContext.Provider value={null}><UiScope>{body()}</UiScope></GroupContext.Provider>
+        </FloatingPortalContainerContext.Provider>
+      </OverlayLayerContext.Provider>, group.outlet.element,
+    )}
+    {trigger && <TimelineDetail trigger={trigger} onClose={close} title={title}>{body()}</TimelineDetail>}
+  </>
 }

@@ -24,7 +24,6 @@ export const BTW_COPY = {
   joinSubmitBtn: { en: 'Send', 'zh-CN': '发送' },
   joinSentNotice: { en: 'Sent peer assist report to main conversation.', 'zh-CN': '已将旁问结论回灌至主对话。' },
   joinCardTitle: { en: 'Peer assist', 'zh-CN': '旁问回灌' },
-  joinCardDelivered: { en: 'Delivered', 'zh-CN': '已投递' },
   joinCardKvFrom: { en: 'From profile', 'zh-CN': '来源角色' },
   joinCardKvSource: { en: 'Side thread', 'zh-CN': '来源旁问' },
   joinCardNoteLabel: { en: 'Note', 'zh-CN': '附注' },

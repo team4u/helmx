@@ -219,7 +219,7 @@ test('swarm-single-track: rejects legacy agentType, authorizes scoped MCP tokens
   }
 })
 
-test('swarm-single-track: UI models and rendered SwarmWorkbenchPanel / SwarmActiveTray / SwarmToolView always open standard conversations with zero ACP capsules', async (t) => {
+test('swarm-single-track: UI models and rendered SwarmWorkbenchPanel / SwarmActiveTray / SwarmToolDetail always open standard conversations with zero ACP capsules', async (t) => {
   ensureHappyDom()
   const cacheDir = useTempDir(t, 'helmx-swarm-st-ui-')
   t.onTestFinished(() => resetHappyDom())
@@ -248,7 +248,7 @@ test('swarm-single-track: UI models and rendered SwarmWorkbenchPanel / SwarmActi
 
   const { React, ReactDOMClient, HelmxPluginClient, modules } = await setupSwarmClientRuntime(cacheDir, ['workbench.tsx', 'conversation.tsx'])
   const { SwarmWorkbenchPanel } = modules['workbench.tsx'] as { SwarmWorkbenchPanel: React.ComponentType<{ conversation?: ConversationSummary }> }
-  const { SwarmActiveTray, SwarmToolView } = modules['conversation.tsx'] as { SwarmActiveTray: React.ComponentType<{ conversation?: ConversationSummary }>; SwarmToolView: React.ComponentType<Record<string, unknown>> }
+  const { SwarmActiveTray, SwarmToolDetail } = modules['conversation.tsx'] as { SwarmActiveTray: React.ComponentType<{ conversation?: ConversationSummary }>; SwarmToolDetail: React.ComponentType<ToolDetailProps> }
 
   const hostPort = makeSwarmClientHostPort({
     convs,
@@ -273,8 +273,8 @@ test('swarm-single-track: UI models and rendered SwarmWorkbenchPanel / SwarmActi
         React.createElement('div', null,
           React.createElement(SwarmWorkbenchPanel, { conversation: convs[0]! }),
           React.createElement(SwarmActiveTray, { conversation: convs[0]! }),
-          React.createElement('div', { 'data-testid': 'tool-view-wrap' }, React.createElement(SwarmToolView, {
-            callId: 'call-1', toolName: 'swarm_dispatch_worker', status: 'done', conversationId: 10,
+          React.createElement('div', { 'data-testid': 'tool-detail-wrap' }, React.createElement(SwarmToolDetail, {
+            callId: 'call-1', toolName: 'swarm_dispatch_worker', status: 'done', conversationId: 10, onClose: () => {},
             input: { name: 'coder', prompt: 'Implement feature', model: 'acp/codex/gpt-5' },
             presentationMeta: { groupId: 'grp_st', memberName: 'coder', workerConversationId: 42, seq: 1 },
           })),
@@ -290,8 +290,8 @@ test('swarm-single-track: UI models and rendered SwarmWorkbenchPanel / SwarmActi
     await React.act(async () => { btn.click() })
   }
   await clickBtn('.sw-panel-member-item button[aria-label*="Open @coder"]')
-  assert.ok(host.querySelector('[data-testid="tool-view-wrap"] .helmx-badge-accent') === null)
-  await clickBtn('[data-testid="tool-view-wrap"] button.helmx-timeline-row-body')
+  assert.ok(host.querySelector('[data-testid="tool-detail-wrap"] .helmx-badge-accent') === null)
+  await clickBtn('[data-testid="tool-detail-wrap"] .helmx-tool-detail-section-actions button')
   await clickBtn('.sw-tray-bar button[aria-expanded]')
   await clickBtn('.sw-tray-row button[aria-label*="Open @coder"], button.sw-tray-row[aria-label*="Open @coder"]')
   assert.deepEqual([openedConvDrawers, openedWorkbenches.length], [[42, 42, 42], 0])
@@ -310,10 +310,14 @@ test('Swarm tool details replay business facts and close before navigating to re
     openWorkbench: (id, params) => { navigation.push([id, params]) },
     callAction: async () => { assert.fail('historical details must not fetch the current board') },
   })
-  const hostPort = makeSwarmClientHostPort({ convs: [], sessionDocs: new Map(), indexDoc: {
-    workers: [{ conversationId: 99, coordinatorConversationId: 10, groupId: 'grp_new', name: 'coder', profileId: 'assistant', createdAt: 1000 }],
-    groups: [{ id: 'grp_new', title: 'Current board', coordinatorConversationId: 10, status: 'active', headSeq: 99 }],
-  } })
+  const hostPort = makeSwarmClientHostPort({
+    convs: [], sessionDocs: new Map(),
+    renderWorktree: (id, onNavigate) => React.createElement('button', { onClick: () => { onNavigate(); navigation.push(id) } }, 'Inspect changes'),
+    indexDoc: {
+      workers: [{ conversationId: 99, coordinatorConversationId: 10, groupId: 'grp_new', name: 'coder', profileId: 'assistant', createdAt: 1000 }],
+      groups: [{ id: 'grp_new', title: 'Current board', coordinatorConversationId: 10, status: 'active', headSeq: 99 }],
+    },
+  })
   const host = document.createElement('div')
   document.body.appendChild(host)
   const root = ReactDOMClient.createRoot(host)
@@ -362,10 +366,14 @@ test('Swarm tool details replay business facts and close before navigating to re
     ['swarm_close_group', { summary: 'Delivered first draft' }, { groupId: 'grp_old', closed: true, retainedCount: 1 }, 'Delivered first draft'],
   ] as const) assert.ok((await render(toolName, input, { ...meta })).includes(expected), toolName)
 
+  await render('swarm_close_group', {}, { groupId: 'grp_old', retainedCount: 1, retainedWorktrees: [{ worktreeId: 'code:/repo/worker' }] })
+  await React.act(async () => host.querySelector<HTMLButtonElement>('[data-helmx-slot="builtin:swarm/worktree-actions"] button')!.click())
+  assert.deepEqual(navigation.slice(-2), ['close', 'code:/repo/worker'])
+
   const fragment = await render('swarm_board_read', {}, { groupId: 'grp_old', chunkSeq: 4, postCount: 0, nextOffset: 32768 })
   assert.ok(fragment.includes('32768') && !fragment.includes('No messages returned'))
   await render('swarm_dispatch_worker', { name: 'coder', prompt: brief })
-  assert.ok(host.querySelector('button') === null, 'old records without a member ID must not link to the current member')
+  assert.ok(!host.textContent?.includes('Open member conversation'), 'old records without a member ID must not link to the current member')
   const error = await render('swarm_board_read', {}, { groupId: 'grp_old', boardPosts: [] }, 'error')
   assert.equal(error, '')
   await React.act(async () => root.unmount())

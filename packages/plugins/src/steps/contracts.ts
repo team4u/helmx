@@ -43,6 +43,7 @@ export const UPDATE_STEPS_INPUT_SCHEMA = s.object({
 const stepCountSchema = (description: string) => s.integer({ minimum: 0, maximum: STEPS_MAX_ITEMS, description })
 
 export const STEPS_PRESENTATION_META_SCHEMA = s.object({
+  summary: s.object({ en: s.string({ minLength: 1 }), 'zh-CN': s.string({ minLength: 1 }) }),
   version: s.integer({ minimum: 1, description: 'Monotonic checklist revision number.' }),
   total: stepCountSchema('Total number of steps.'),
   done: stepCountSchema('Count of completed steps.'),

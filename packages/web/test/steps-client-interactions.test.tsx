@@ -6,15 +6,14 @@ import assert from 'node:assert/strict'
 import { beforeAll, describe, test } from 'vitest'
 import * as React from 'react'
 import { act } from 'react'
-import type { ComposerScopeProps, ConversationSummary, PluginClientContext as PluginClientContextType, ToolDetailProps, ToolViewProps } from '@helmx/protocol'
-import { STEPS_COPY, stepSnapshotStatusLabel, stepsDetailStatsLabel, stepsToolRowSummary } from '../../plugins/src/steps/client/copy.ts'
+import type { ComposerScopeProps, ConversationSummary, PluginClientContext as PluginClientContextType, ToolDetailProps } from '@helmx/protocol'
+import { STEPS_COPY, stepSnapshotStatusLabel, stepsDetailStatsLabel } from '../../plugins/src/steps/client/copy.ts'
 import { deriveStepsTraySummary, isStepsEligibleConversation, parseStepsSessionView, parseStepsToolPresentationMeta, resolveStepSnapshotTone, resolveStepsProgressBadgeTone } from '../../plugins/src/steps/client/models.ts'
 import { STEPS_PLUGIN_ID, STEPS_SESSION_DOC, STEPS_TOOL_UPDATE, type StepsSessionView } from '../../plugins/src/steps/client/types.ts'
 import { createSessionDocHost } from './helpers/plugin-session-doc.js'
 import { importBuiltinClientModule } from './helpers/builtin-clients.js'
 import { actClick, ensureHappyDom, mustQuery } from './helpers/dom-harness.js'
 import { makeConversation, makeSpyHost, type SpyHostOverrides } from './helpers/fixtures.js'
-import { readHostStyles } from './helpers/host-styles.js'
 
 ensureHappyDom()
 const HelmxPluginClient = await import('@helmx/plugin-client')
@@ -25,7 +24,6 @@ const EMOJI_RE = /[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}\u{1F1E6}-\u{1F1FF}]/u
 
 let rawModule: Record<string, unknown>
 let StepsActiveTray: (p: Partial<ComposerScopeProps>) => React.ReactElement | null
-let StepsToolRow: (p: ToolViewProps) => React.ReactElement
 let StepsToolDetail: (p: ToolDetailProps) => React.ReactElement
 
 const makeSpyCtx = (overrides: SpyHostOverrides = {}) =>
@@ -65,14 +63,13 @@ describe('steps-client-interactions', () => {
     mountPluginNamespaceGlobals({ ...HelmxPluginClient })
     rawModule = await importBuiltinClientModule(STEPS_PLUGIN_ID)
     StepsActiveTray = rawModule['StepsActiveTray'] as typeof StepsActiveTray
-    StepsToolRow = rawModule['StepsToolRow'] as typeof StepsToolRow
     StepsToolDetail = rawModule['StepsToolDetail'] as typeof StepsToolDetail
   })
 
   test('locked shared contracts, Fast Refresh exports, CSS, parsers, and zero-Emoji copy', () => {
     assert.deepEqual([STEPS_PLUGIN_ID, STEPS_SESSION_DOC, STEPS_TOOL_UPDATE], ['builtin:steps', 'steps', 'update_steps'])
     const exportNames = Object.keys(rawModule).filter((k) => k !== '__helmxClientCss').sort()
-    assert.deepEqual(exportNames, ['StepsActiveTray', 'StepsToolDetail', 'StepsToolRow'])
+    assert.deepEqual(exportNames, ['StepsActiveTray', 'StepsToolDetail'])
     for (const name of exportNames) assert.ok(/^[A-Z]/.test(name) && typeof rawModule[name] === 'function')
     assert.match(rawModule['__helmxClientCss'] as string, /\.steps-tray-row/)
 
@@ -167,101 +164,6 @@ describe('steps-client-interactions', () => {
         assert.ok(host.textContent?.includes('Resume auth patch'))
       }, harness),
     )
-  })
-
-  test('StepsToolRow: running, completed, cleared, error states & failed-step badge semantics', async () => {
-    await withStepsHost(
-      makeSpyCtx({ locale: 'en' }),
-      e(StepsToolRow, { conversationId: 10, callId: 'c1', toolName: STEPS_TOOL_UPDATE, status: 'running' }),
-      async ({ host, rerender }) => {
-        assert.ok(host.textContent?.includes('Update steps') && host.querySelector('.helmx-status-light-working'))
-
-        await rerender(e(StepsToolRow, {
-          conversationId: 10, callId: 'c2', toolName: STEPS_TOOL_UPDATE, status: 'done',
-          result: 'Updated steps: 2/3 done, current: Run verify.', durationMs: 42,
-          presentationMeta: {
-            version: 2, total: 3, done: 2, inProgressCount: 1, failedCount: 0, skippedCount: 0,
-            allTerminal: false, cleared: false, inProgressTitle: 'Run verify',
-            steps: [{ title: 'A', status: 'done' }, { title: 'B', status: 'done' }, { title: 'Run verify', status: 'in_progress' }],
-          },
-        }))
-        assert.ok(host.textContent?.includes('Run verify') && host.textContent?.includes('2/3') && host.querySelector('.helmx-status-light-done'))
-        assert.equal(stepsToolRowSummary(parseStepsToolPresentationMeta({ version: 3, steps: [] })!, 'en'), 'Cleared checklist')
-
-        await rerender(e(StepsToolRow, { conversationId: 10, callId: 'c3', toolName: STEPS_TOOL_UPDATE, status: 'error', isError: true, result: 'steps may contain at most 12 items' }))
-        // 调用失败只保留左侧红叉（含 Tooltip 与读屏「Failed」），不再出失败徽标与失败灯，也不把业务图标染红
-        const failedRow = host.querySelector<HTMLElement>('.helmx-timeline-row[data-error]')!
-        const failedIcon = failedRow.querySelector<HTMLElement>('.helmx-timeline-row-icon')!
-        assert.ok(failedIcon.querySelector('.lucide-x') !== null && failedIcon.getAttribute('title') === 'Failed' && failedIcon.getAttribute('aria-hidden') === 'true' && failedRow.querySelector('.helmx-sr-only')?.textContent === 'Failed')
-        assert.ok(host.textContent?.includes('steps may contain at most 12 items') && host.querySelector('.helmx-status-light') === null && host.querySelector('.badge-err') === null && host.querySelector('.lucide-check-square') === null)
-
-        const statusSel = '.helmx-timeline-row-result .helmx-timeline-row-status .badge'
-        const lightSel = '.helmx-timeline-row-light'
-        await rerender(e(StepsToolRow, {
-          conversationId: 10, callId: 'c-failed-step', toolName: STEPS_TOOL_UPDATE, status: 'done', durationMs: 9,
-          presentationMeta: {
-            version: 6,
-            steps: [
-              { title: 'Check release preconditions', status: 'done' },
-              { title: 'Run release pipeline', status: 'failed' },
-              { title: 'Fix terminal wait', status: 'done' },
-              { title: 'Wait for pipeline and npm', status: 'in_progress' },
-            ],
-          },
-        }))
-        assert.ok(host.querySelector(`${lightSel} .helmx-status-light-done`) && !host.querySelector(`${lightSel} .helmx-status-light-failed`))
-        const inFlightBadge = host.querySelector(statusSel)
-        assert.ok(inFlightBadge?.textContent === '2/4' && inFlightBadge.classList.contains('badge-accent') && host.textContent?.includes('Wait for pipeline and npm'))
-
-        await rerender(e(StepsToolRow, {
-          conversationId: 10, callId: 'c-settled', toolName: STEPS_TOOL_UPDATE, status: 'done', durationMs: 8,
-          presentationMeta: { version: 7, steps: [{ title: 'Run release pipeline', status: 'failed' }, { title: 'Merge main and move tag', status: 'done' }] },
-        }))
-        assert.ok(host.querySelector(`${lightSel} .helmx-status-light-done`) && !host.querySelector(`${lightSel} .helmx-status-light-failed`))
-        const settledBadge = host.querySelector(statusSel)
-        assert.ok(settledBadge?.textContent === '1/2' && settledBadge.classList.contains('badge-neutral') && host.textContent?.includes('1 failed'))
-      },
-    )
-  })
-
-  test('StepsToolRow 结构回归：replaceRow 完整显示工具名与耗时、仅摘要可省略、详情按钮与其他操作不嵌套', async () => {
-    const style = document.createElement('style')
-    style.textContent = readHostStyles()
-    document.head.appendChild(style)
-    let toggles = 0
-    try {
-      await withStepsHost(makeSpyCtx({ locale: 'en' }), e(StepsToolRow, {
-        conversationId: 10, callId: 'c-struct', toolName: STEPS_TOOL_UPDATE, status: 'done', durationMs: 1234,
-        presentationMeta: { version: 2, steps: [{ title: 'Write tests', status: 'done' }, { title: 'Run verify', status: 'in_progress' }] },
-        detail: { label: 'Show input & output for update_steps', onOpen: () => { toggles += 1 } },
-      }), async ({ host }) => {
-        const row = mustQuery(host, '.helmx-timeline-row')
-        const body = mustQuery<HTMLButtonElement>(row, 'button.helmx-timeline-row-body')
-        assert.ok(row.querySelector('button.helmx-timeline-row-disclosure') === null)
-        assert.deepEqual([...body.children].map((el) => el.classList[0]), ['helmx-timeline-row-leading', 'helmx-timeline-row-content', 'helmx-timeline-row-result'])
-        assert.ok(!body.querySelector('.helmx-timeline-row-leading .helmx-timeline-row-chevron') && body.querySelector('.helmx-timeline-row-leading .lucide-check-square'))
-
-        const title = mustQuery(body, '.helmx-timeline-row-title')
-        const summary = mustQuery(body, '.helmx-timeline-row-summary')
-        const trailing = mustQuery(body, '.helmx-timeline-row-result .helmx-timeline-row-trailing')
-        const badge = mustQuery(body, '.helmx-timeline-row-result .helmx-timeline-row-status .badge')
-        assert.deepEqual([title.textContent, trailing.textContent, badge.textContent], ['Update steps', '1.2s', '1/2'])
-        assert.ok(summary.textContent?.includes('Run verify'))
-
-        const [ts, trs, ss, bs] = [title, trailing, summary, badge].map((el) => getComputedStyle(el))
-        assert.ok(ts!.flexShrink === '0' && ts!.textOverflow !== 'ellipsis')
-        assert.ok(trs!.flexShrink === '0' && trs!.whiteSpace === 'nowrap' && bs!.flexShrink === '0')
-        assert.ok(ss!.textOverflow === 'ellipsis' && ss!.flexShrink !== '0' && !row.querySelector('.helmx-timeline-row-actions'))
-
-        const buttons = [...row.querySelectorAll('button')]
-        for (const a of buttons) for (const b of buttons) assert.ok(a === b || !a.contains(b))
-        assert.deepEqual([body.getAttribute('aria-haspopup'), body.getAttribute('aria-controls'), body.getAttribute('title')], ['dialog', null, 'Show input & output for update_steps'])
-        await actClick(body)
-        assert.equal(toggles, 1)
-      })
-    } finally {
-      style.remove()
-    }
   })
 
   test('StepsToolDetail: renders the checklist snapshot saved by this call with its recorded statuses; never reads the live checklist', async () => {

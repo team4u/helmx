@@ -18,16 +18,40 @@ import type { PlanStateManager } from './state.js'
 
 type AskOutcome = { ok: true; askResult: AskResult } | { ok: false; error: unknown }
 type ProposeMetaExtra = Partial<Pick<PlanApprovedInfo,
-  'artifactId' | 'artifactName' | 'executionModel' | 'executionProfileId' | 'handoffConversationId'>>
+  'artifactId' | 'artifactName' | 'executionModel' | 'executionProfileId' | 'handoffConversationId'>> & { executionThinkingLevel?: string; cancelledByUser?: boolean }
 
 const toolError = (output: string, presentationMeta?: PlanToolPresentationMeta): PluginToolResultEnvelope => ({
   output, isError: true, ...(presentationMeta !== undefined ? { presentationMeta } : {}),
 })
 
-const proposeMeta = (draft: PlanDraftSummary, outcome: PlanProposeOutcome, extra?: ProposeMetaExtra): PlanToolPresentationMeta => ({
-  kind: 'propose', title: draft.title, version: draft.version, outcome,
-  ...pickDefinedFields(extra ?? {}, 'artifactId', 'artifactName', 'executionModel', 'executionProfileId', 'handoffConversationId'),
-})
+function planSummary(title: string, version: number): string {
+  const name = title.replace(/[\s\p{Cc}\p{Bidi_Control}]+/gu, ' ').trim()
+  return name ? `v${version} · ${name}` : `v${version}`
+}
+
+function proposeMeta(draft: PlanDraftSummary, outcome: PlanProposeOutcome, extra: ProposeMetaExtra = {}): PlanToolPresentationMeta {
+  const { title, version } = draft
+  let summary = planSummary(title, version)
+  let decision: { en: string; 'zh-CN': string } | undefined
+  if (outcome === 'approved') {
+    decision = { en: 'Plan approved', 'zh-CN': '计划已批准' }
+  } else if (outcome === 'approved_handoff') {
+    if (extra.executionProfileId && extra.handoffConversationId !== undefined) {
+      decision = { en: 'Approved and handed off', 'zh-CN': '已批准并交接' }
+      summary = `@${extra.executionProfileId} #${extra.handoffConversationId} · ${summary}`
+    } else {
+      decision = { en: 'Approved for fresh context', 'zh-CN': '已批准在新上下文执行' }
+    }
+  } else if (outcome === 'revised') {
+    decision = { en: 'Revisions requested', 'zh-CN': '退回修改' }
+  } else if (outcome === 'cancelled' && extra.cancelledByUser) {
+    decision = { en: 'Approval cancelled', 'zh-CN': '已取消审批' }
+  }
+  return {
+    kind: 'propose', title, version, outcome, summary, ...(decision ? { decision } : {}),
+    ...pickDefinedFields(extra, 'artifactId', 'artifactName', 'executionModel', 'executionThinkingLevel', 'executionProfileId', 'handoffConversationId'),
+  }
+}
 
 function checkPlanningPrecondition(
   ctx: HelmxPluginContext,
@@ -80,7 +104,7 @@ async function awaitPlanAsk(proposal: Proposal, askSpec: AskCreateSpec, signal?:
     signal?.removeEventListener('abort', onAbort)
     unsubscribe()
   }
-  return state.enqueueConversation(conversationId, () => settlePlanProposal(proposal, askOutcome))
+  return state.enqueueConversation(conversationId, () => settlePlanProposal(proposal, askOutcome, signal))
 }
 
 function validateProposeSummary(
@@ -156,6 +180,7 @@ function buildPlanApprovalAskSpec(params: {
 async function settlePlanProposal(
   { ctx, state, conversationId, askId, draft }: Proposal,
   settled: AskOutcome,
+  signal?: AbortSignal,
 ): Promise<PluginToolResultEnvelope> {
   const latest = state.getRecord(conversationId)
   const clearPendingOnly = () => state.clearPendingAsk(conversationId, askId, latest)
@@ -168,12 +193,15 @@ async function settlePlanProposal(
 
   const { askResult } = settled
   if (askResult.status === 'cancelled') {
+    // Abort, shutdown and exiting plan mode also settle the ask as cancelled.
+    const cancelledByUser = !signal?.aborted && !state.isStopping() && askResult.id === askId &&
+      latest?.mode === 'planning' && latest.pendingAskId === askId
     await clearPendingOnly()
     return {
       output: !latest || latest.mode === 'normal'
         ? 'Plan proposal was cancelled and plan mode was exited.'
         : 'Plan proposal was cancelled. Remaining in plan mode so you can revise or ask the user how to proceed.',
-      presentationMeta: proposeMeta(draft, 'cancelled'),
+      presentationMeta: proposeMeta(draft, 'cancelled', { cancelledByUser }),
     }
   }
 
@@ -250,7 +278,10 @@ async function settlePlanProposal(
     ...rest, conversationId, mode: 'normal',
     approved: { title: draft.title, version: draft.version, ...archive, approvedAt: Date.now(), handoffUsed, ...destination, ...model },
   })
-  const presentationMeta = proposeMeta(draft, handoffUsed ? 'approved_handoff' : 'approved', { ...archive, ...model, ...destination })
+  const presentationMeta = proposeMeta(draft, handoffUsed ? 'approved_handoff' : 'approved', {
+    ...archive, ...model, ...destination,
+    ...(selectedThinkingLevel && (selectedModel || targetConv) ? { executionThinkingLevel: selectedThinkingLevel } : {}),
+  })
   const approved = `Plan v${draft.version} ("${draft.title}") approved`
   const artifact = `${archive.artifactName} (${archive.artifactId})`
   const saved = `${approved}, saved as ${artifact}, and`
@@ -318,7 +349,7 @@ export function registerPlanTools(ctx: HelmxPluginContext, state: PlanStateManag
           : `Saved plan draft v${version}: "${title}" (${lineCount} lines, ${charCount} chars). It is now visible`
         return {
           output: `${prefix} in the Plan panel—do not repeat the plan body in chat; call \`${PLAN_TOOL_PROPOSE}\` when ready for user approval.`,
-          presentationMeta: { kind: 'save', title, version, lineCount, charCount },
+          presentationMeta: { kind: 'save', title, version, lineCount, charCount, summary: planSummary(title, version) },
         }
       })
     },

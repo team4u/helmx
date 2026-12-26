@@ -1,39 +1,59 @@
 import { useMemo, type ReactNode } from 'react'
-import type { TimelineRendererProps, ToolViewProps } from '@helmx/protocol/browser'
-import { Badge, Button, Callout, CopyButton, KvGrid, ModelBadge, StatusLight, TimelineDetailRow, TimelineRow, TimelineRowAction, formatCompactTimestamp } from '@helmx/ui'
+import type { TimelineRendererProps } from '@helmx/protocol/browser'
+import { Badge, Button, Callout, CopyButton, KvGrid, ModelBadge, TimelineDetailRow, ToolDetailSection, formatCompactTimestamp, formatDurationMs } from '@helmx/ui'
 import { MarkdownView, usePluginContext } from '@helmx/plugin-client'
-import { COPY, runStatusLabel, statusLabel, SWITCH_MODEL_APPLIED_COPY, traceOpenChildLabel, traceOpenParentLabel, traceOpenWorkbenchRunLabel } from './copy.js'
-import { ElapsedClock } from './ElapsedClock.js'
-import { DetailBlock, ExternalExecutionSlot, MarkdownOrCode, StatusDot } from './ExecutionPrimitives.js'
-import { useT, useWorkflowRunsDoc } from './hooks.js'
-import { backgroundReportPreview, cleanInlineMarkdown, isPlaceholderRunName, parseBackgroundReportEntry, parseSubagentSteerEntry, subagentSteerPreview, type BackgroundReportView } from './parsers.js'
-import { readSwitchModelToolTrace } from './tool-trace.js'
+import { COPY, reportNodeCount, runStatusLabel, steerSource, traceOpenParentLabel, traceOpenSourceLabel } from './copy.js'
+import { DetailBlock, ExternalExecutionSlot, MarkdownOrCode, WorktreeSlots } from './ExecutionPrimitives.js'
+import { useT } from './hooks.js'
+import { firstLineOf, isPlaceholderRunName, parseBackgroundReportEntry, parseSubagentSteerEntry, type BackgroundReportView } from './parsers.js'
+import { ToolDetailNavigation } from './ToolTraceDetails.js'
 
-const cleanFirstLine = (text: string | undefined): string | undefined => (text?.trim() ? cleanInlineMarkdown(text.split(/\r?\n/, 1)[0] ?? '') : undefined)
-
-function ReportDetailBody({ invalid, children }: { invalid?: { callout: string; rawText: string }; children?: ReactNode }): ReactNode {
+function ReportDetailBody({ text, createdAt, guidance, diagnostic, links, children }: {
+  text: string; createdAt?: number; guidance?: boolean; diagnostic?: string; links?: ReactNode; children?: ReactNode
+}): ReactNode {
+  const { t } = useT()
   return (
-    <div className="trace-expanded-body wf-report-expanded flex-col gap-2 selectable">
-      {invalid ? <><Callout tone="err">{invalid.callout}</Callout><pre className="code-block-pre wf-pre selectable"><code>{invalid.rawText}</code></pre></> : children}
+    <div className="wf-report-expanded flex-col gap-2 selectable">
+      <ToolDetailSection
+        title={createdAt !== undefined ? <span className="tabular-nums">{t(guidance ? COPY.steerKvDeliveredAt : COPY.reportKvDeliveredAt)} · {formatCompactTimestamp(createdAt)}</span> : undefined}
+        actions={<>{links}<CopyButton text={text} label={t(guidance && !diagnostic ? COPY.steerCopy : COPY.reportCopy)} responsiveLabel /></>}
+      >
+        {diagnostic ? <><Callout tone="err">{diagnostic}</Callout><pre className="code-block-pre wf-pre selectable"><code>{text}</code></pre></> : children}
+      </ToolDetailSection>
     </div>
   )
 }
 
-function ReportExpandedBody({ view, conversationId, onOpenChild }: { view: BackgroundReportView; conversationId?: number; onOpenChild?: () => void }): ReactNode {
-  const { t } = useT()
-  const childLabel = view.executionConversationId !== undefined ? (view.name ? `${view.name} (#${view.executionConversationId})` : `#${view.executionConversationId}`) : ''
-  const kvItems: Array<{ key: ReactNode; value: ReactNode }> = [
-    ...(view.name !== undefined ? [{ key: t(COPY.reportKvName), value: view.name }] : []),
-    { key: t(COPY.kvRunId), value: <span className="mono">{view.runId}</span> },
-    ...(view.createdAt !== undefined ? [{ key: t(COPY.reportKvDeliveredAt), value: <span className="tabular-nums">{formatCompactTimestamp(view.createdAt)}</span> }] : []),
-    { key: t(COPY.reportKvKind), value: t(view.kind === 'subagent_report' ? COPY.subagentLabel : COPY.workflowLabel) },
-    ...(view.executionConversationId !== undefined ? [{ key: t(COPY.subagentLabel), value: onOpenChild ? <Button variant="ghost" size="xs" onClick={onOpenChild}>{childLabel}</Button> : <span>{childLabel}</span> }] : []),
-  ]
+function ReportExpandedBody({ view, parentId, close }: { view: BackgroundReportView; parentId?: number; close: () => void }): ReactNode {
+  const { t, locale } = useT()
+  const { conversationId, nodeId, executionId, worktree } = view.execution ?? {}
   return (
-    <>
-      <KvGrid items={kvItems} />
+    <ReportDetailBody text={view.rawText} createdAt={view.createdAt} links={
+      <ToolDetailNavigation childId={conversationId} runId={view.runId} useTasks onClose={close} />
+    }>
+      <KvGrid items={[
+        ...(view.name ? [{ key: t(COPY.reportKvName), value: view.name }] : []),
+        { key: t(COPY.kvRunId), value: <span className="mono">{view.runId}</span> },
+        { key: t(COPY.reportKvKind), value: t(view.kind === 'subagent_report' ? COPY.subagentLabel : COPY.workflowLabel) },
+        { key: t(COPY.toolExecutionStatus), value: runStatusLabel(view.status, locale) },
+        ...(view.durationMs !== undefined ? [{ key: t(COPY.toolExecutionDuration), value: <span className="tabular-nums">{formatDurationMs(view.durationMs)}</span> }] : []),
+        ...(view.model ? [{ key: t(COPY.nodeKvModel), value: <ModelBadge model={view.model} thinkingLevel={view.thinkingLevel} /> }] : []),
+        ...(view.nodeCount !== undefined ? [{ key: t(COPY.toolNodeProgress), value: view.nodeCount }] : []),
+        ...(worktree ? [{ key: t(COPY.nodeKvWorktree), value: (
+          <span className="flex-row-sm">
+            <span className="mono">{worktree.branch} · {worktree.path}</span>
+            <WorktreeSlots worktree={worktree} nodeId={nodeId} parentConversationId={parentId} trace onNavigate={close} />
+          </span>
+        ) }] : []),
+        ...(executionId ? [{ key: t(COPY.nodeKvExecution), value: (
+          <span className="flex-row-sm">
+            <span className="mono">{executionId}</span>
+            <ExternalExecutionSlot executionId={executionId} agentType={view.agentType} label={view.name ?? view.runId} nodeId={nodeId} status={view.status} surface="trace" onNavigate={close} />
+          </span>
+        ) }] : []),
+      ]} />
       {view.error ? <Callout tone={view.status === 'aborted' ? 'warn' : 'err'}>{view.error}</Callout> : null}
-      {view.hasResult ? <DetailBlock label={t(COPY.reportResultSection)}><MarkdownOrCode value={view.result} conversationId={conversationId} /></DetailBlock> : <div className="text-muted">{t(COPY.reportNoResult)}</div>}
+      {view.hasResult ? <DetailBlock label={t(COPY.reportResultSection)}><MarkdownOrCode value={view.result} conversationId={conversationId ?? parentId} /></DetailBlock> : <div className="text-muted">{t(COPY.reportNoResult)}</div>}
       {view.otherRunningTasks.length > 0 ? (
         <DetailBlock label={t(COPY.reportOtherTasks)}>
           <div className="wf-report-tasks flex-row flex-wrap">
@@ -47,110 +67,64 @@ function ReportExpandedBody({ view, conversationId, onOpenChild }: { view: Backg
           </div>
         </DetailBlock>
       ) : null}
-    </>
+    </ReportDetailBody>
   )
 }
 
 export function BackgroundReportCard(props: TimelineRendererProps): ReactNode {
   const ctx = usePluginContext(), { locale, t } = useT()
   const view = useMemo(() => parseBackgroundReportEntry(props.entry), [props.entry])
-  const { runs } = useWorkflowRunsDoc(props.conversationId ?? ctx.conversationId)
-  const convId = view.invalid ? undefined : view.executionConversationId
-  const extNode = !view.invalid && view.kind === 'subagent_report' && convId === undefined ? runs.find((r) => r.id === view.runId)?.nodes?.[0] : undefined
-  const reportName = view.invalid ? undefined : view.name
   const title = t(view.invalid ? COPY.reportInvalidTitle : view.kind === 'subagent_report' ? COPY.reportSubagentTitle : COPY.reportWorkflowTitle)
-  const rowTitle = reportName ? `${title} · ${reportName}` : convId !== undefined ? `${title} #${convId}` : title
-
-  const failed = view.invalid || view.status === 'failed' || view.status === 'aborted'
-  const status = view.invalid ? t(COPY.corruptedBadge) : runStatusLabel(view.status, locale)
-  const navigation = convId !== undefined
-    ? { label: traceOpenChildLabel(convId, locale), onClick: () => ctx.openConversationInSplit(convId) }
-    : !view.invalid ? { label: traceOpenWorkbenchRunLabel(view.runId, locale), onClick: () => ctx.openWorkbench('tasks', { runId: view.runId }) } : undefined
-
+  const failed = view.invalid || view.status === 'failed'
+  const aborted = !view.invalid && view.status === 'aborted'
+  const childId = view.invalid ? undefined : view.execution?.conversationId
+  const name = view.invalid ? t(COPY.reportInvalidPreview) : firstLineOf(view.name ?? (childId ? `#${childId}` : view.runId), 60)
+  const summary = aborted ? `${runStatusLabel('aborted', locale)} · ${name}` : name
+  const badges = view.invalid ? undefined : view.model ? <ModelBadge model={view.model} thinkingLevel={view.thinkingLevel} />
+    : view.nodeCount !== undefined ? <Badge tone="neutral" className="tabular-nums">{reportNodeCount(view.nodeCount, locale)}</Badge> : undefined
   return (
-    <div>
-      <TimelineDetailRow
-        title={rowTitle} icon={failed ? 'x' : view.kind === 'workflow_report' ? 'workflow' : 'bot'} stacked
-        error={failed} errorLabel={failed ? status : undefined}
-        summary={view.invalid ? t(COPY.reportInvalidPreview) : backgroundReportPreview(view, 120)}
-        secondary={reportName && convId !== undefined ? <span className="wf-trace-id">#{convId}</span> : undefined}
-        navigation={navigation}
-        statusLight={!failed && !view.invalid ? <StatusLight status={view.status} label={status} /> : undefined}
-        actions={
-          <>
-            {extNode?.executionId ? <TimelineRowAction><ExternalExecutionSlot executionId={extNode.executionId} agentType={extNode.agentType} label={rowTitle} nodeId={extNode.nodeId} status={view.invalid ? undefined : view.status} surface="trace" /></TimelineRowAction> : null}
-            <TimelineRowAction><CopyButton text={view.rawText} className="btn btn-ghost btn-icon-xs" /></TimelineRowAction>
-          </>
-        }
-      >
-        {(close) => (
-          <ReportDetailBody invalid={view.invalid ? { callout: t(COPY.reportInvalidCallout), rawText: view.rawText } : undefined}>
-            {!view.invalid ? <ReportExpandedBody view={view} conversationId={convId ?? props.conversationId ?? ctx.conversationId} onOpenChild={convId !== undefined ? () => { close(); ctx.openConversationInSplit(convId) } : undefined} /> : null}
-          </ReportDetailBody>
-        )}
-      </TimelineDetailRow>
-    </div>
+    <TimelineDetailRow
+      title={title} detailTitle={`${title} · ${summary}`} icon={failed ? 'x' : aborted ? 'circle-slash' : 'check'}
+      error={failed} errorLabel={view.invalid ? t(COPY.corruptedBadge) : failed ? runStatusLabel('failed', locale) : undefined}
+      summary={summary} badges={badges}
+      trailing={!view.invalid && view.durationMs !== undefined ? formatDurationMs(view.durationMs) : undefined}
+    >
+      {(close) => view.invalid
+        ? <ReportDetailBody text={view.rawText} createdAt={view.createdAt} diagnostic={t(COPY.reportInvalidCallout)} />
+        : <ReportExpandedBody view={view} parentId={props.conversationId ?? ctx.conversationId} close={close} />}
+    </TimelineDetailRow>
   )
 }
 
 export function SubagentSteerCard(props: TimelineRendererProps): ReactNode {
   const ctx = usePluginContext(), { locale, t } = useT()
   const view = useMemo(() => parseSubagentSteerEntry(props.entry), [props.entry])
-  const parentConvId = view.invalid ? undefined : view.parentConversationId
+  const parentId = view.invalid ? undefined : view.parentConversationId
+  const sourceId = view.invalid ? undefined : view.callerConversationId ?? parentId
   const title = t(view.invalid ? COPY.steerInvalidTitle : COPY.steerCardTitle)
-  const rowTitle = parentConvId !== undefined ? `${title} #${parentConvId}` : title
-  const openParent = parentConvId !== undefined ? () => ctx.openConversationInSplit(parentConvId) : undefined
+  const summary = view.invalid ? t(COPY.steerInvalidPreview) : sourceId ? steerSource(sourceId, locale) : firstLineOf(view.runId, 60)
   return (
-    <div>
-      <TimelineDetailRow
-        title={title} detailTitle={rowTitle} icon={view.invalid ? 'x' : 'corner-down-right'} stacked
-        error={view.invalid} errorLabel={view.invalid ? t(COPY.corruptedBadge) : undefined}
-        summary={view.invalid ? t(COPY.steerInvalidPreview) : subagentSteerPreview(view, 120)}
-        secondary={parentConvId !== undefined ? <span className="wf-trace-id">#{parentConvId}</span> : undefined}
-        navigation={parentConvId !== undefined && openParent !== undefined ? { label: traceOpenParentLabel(parentConvId, locale), onClick: openParent } : undefined}
-        actions={<TimelineRowAction><CopyButton text={view.invalid ? view.rawText : view.guidance} className="btn btn-ghost btn-icon-xs" /></TimelineRowAction>}
-      >
-        {(close) => (
-          <ReportDetailBody invalid={view.invalid ? { callout: t(COPY.steerInvalidCallout), rawText: view.rawText } : undefined}>
-            {!view.invalid ? (
-              <>
-                <KvGrid items={[
-                  { key: t(COPY.kvRunId), value: <span className="mono">{view.runId}</span> },
-                  ...(openParent !== undefined ? [{ key: t(COPY.steerKvParent), value: <Button variant="ghost" size="xs" onClick={() => { close(); openParent() }}>{`#${parentConvId}`}</Button> }] : []),
-                  ...(view.createdAt !== undefined ? [{ key: t(COPY.steerKvDeliveredAt), value: <span className="tabular-nums">{formatCompactTimestamp(view.createdAt)}</span> }] : []),
-                ]} />
-                <DetailBlock label={t(COPY.steerGuidanceSection)}>
-                  <MarkdownView text={view.guidance} conversationId={props.conversationId ?? ctx.conversationId} className="wf-result-markdown" />
-                </DetailBlock>
-              </>
-            ) : null}
-          </ReportDetailBody>
-        )}
-      </TimelineDetailRow>
-    </div>
-  )
-}
-
-export function WorkflowSwitchModelToolView(props: ToolViewProps): ReactNode {
-  const ctx = usePluginContext(), { locale, t } = useT()
-  const { targetConvId, targetRunId, model, effort, mode, isRunning, isError } = readSwitchModelToolTrace(props)
-  const modeLabel = mode === undefined ? undefined : t(SWITCH_MODEL_APPLIED_COPY[mode])
-
-  const errorLine = isError ? cleanFirstLine(typeof props.result === 'string' ? props.result : undefined) : undefined
-  const title = t(COPY.switchModelTitle)
-  const failedLabel = isError ? statusLabel('error', locale) : undefined
-
-  return (
-    <TimelineRow
-      title={title} icon={isError ? 'x' : 'sliders'} stacked detail={props.detail} error={isError} errorLabel={failedLabel}
-      summary={errorLine ?? ([targetConvId !== undefined ? `#${targetConvId}` : targetRunId, modeLabel].filter(Boolean).join(' · ') || undefined)}
-      secondary={model !== undefined ? <ModelBadge model={model} thinkingLevel={effort} /> : undefined}
-      navigation={
-        targetConvId !== undefined ? { label: `${title} — ${traceOpenChildLabel(targetConvId, locale)}`, onClick: () => ctx.openConversationInSplit(targetConvId) }
-          : targetRunId !== undefined ? { label: `${title} — ${traceOpenWorkbenchRunLabel(targetRunId, locale)}`, onClick: () => ctx.openWorkbench('tasks', { runId: targetRunId }) } : undefined
-      }
-      statusLight={isError ? undefined : <StatusDot status={isRunning ? 'working' : 'done'} />}
-      trailing={<ElapsedClock active={isRunning} startedAt={props.startedAt} settledMs={props.durationMs} />}
-    />
+    <TimelineDetailRow
+      title={title} detailTitle={`${title} · ${summary}`} icon={view.invalid ? 'x' : 'corner-down-right'} summary={summary}
+      error={view.invalid} errorLabel={view.invalid ? t(COPY.corruptedBadge) : undefined}
+    >
+      {(close) => (
+        <ReportDetailBody
+          guidance text={view.invalid ? view.rawText : view.guidance} createdAt={view.createdAt}
+          diagnostic={view.invalid ? t(COPY.steerInvalidCallout) : undefined}
+          links={<>
+            {sourceId && sourceId !== parentId ? <Button size="sm" onClick={() => { close(); ctx.openConversationInSplit(sourceId) }}>{traceOpenSourceLabel(sourceId, locale)}</Button> : null}
+            {parentId ? <Button size="sm" onClick={() => { close(); ctx.openConversationInSplit(parentId) }}>{traceOpenParentLabel(parentId, locale)}</Button> : null}
+          </>}
+        >
+          {!view.invalid ? <>
+            <KvGrid items={[{ key: t(COPY.kvRunId), value: <span className="mono">{view.runId}</span> }]} />
+            <DetailBlock label={t(COPY.steerGuidanceSection)}>
+              <MarkdownView text={view.guidance} conversationId={props.conversationId ?? ctx.conversationId} className="wf-result-markdown" />
+            </DetailBlock>
+          </> : null}
+        </ReportDetailBody>
+      )}
+    </TimelineDetailRow>
   )
 }

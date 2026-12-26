@@ -1,6 +1,6 @@
 import { Component, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import type { ConversationEntry, ConversationForkSource, ConversationLive, ConversationSummary, ProfileStarterPrompt } from '@helmx/protocol/browser'
-import { Button, HelmxIcon, LoadingState, useIsomorphicLayoutEffect, useModelDisplay, useSelectionAsk } from '@helmx/ui'
+import { Button, HelmxIcon, LoadingState, TimelineDetailGroup, useIsomorphicLayoutEffect, useModelDisplay, useSelectionAsk } from '@helmx/ui'
 import { createTimelineToolCallsStore, TimelineToolCallsContext } from '@helmx/plugin-client'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { matchesVisiblePaneShortcut, PaneShortcutContext } from '../lib/pane-shortcuts.js'
@@ -361,29 +361,31 @@ export function ConversationTimeline({
           </div>
         ) : null}
         <TimelineToolCallsContext.Provider value={toolCallsStore}>
-          <div ref={scroll.innerRef} className="timeline-inner">
-            {hasForkBoundary ? (
-              <>
-                {!isForkFolded ? forkPartition.inheritedItems.map(renderItem) : null}
-                <ForkContextBoundary boundaryRef={forkBoundaryRef} inheritedCount={forkPartition.inheritedItems.length} hasOlderHistory={hasOlderCursor} collapsible={canCollapseFork} collapsed={isForkFolded} onToggle={handleToggleForkContext} />
-                {forkPartition.branchItems.map(renderItem)}
-              </>
-            ) : items.map(renderItem)}
-            {!tailTrimmed && renderRelated?.()}
-            {(isWorking && !hasLiveTurn) || (!tailTrimmed && sendingPending && !isWorking) ? <TimelineLiveWaitingRow conversation={conversation} isWorking={isWorking} /> : null}
-            {tailTrimmed ? (
-              <div className="context-divider" data-timeline-newer-gap="true">
-                <span className="context-divider-label">
-                  <HelmxIcon name="arrow-down" size={11} />
-                  <span>{t('conv.timeline.newerNotLoaded')}</span>
-                </span>
-                <Button variant="inline" size="xs" pending={loadingNewer} onClick={() => void readNewer()}>{t('conv.timeline.loadNewer')}</Button>
-                <Button variant="inline" size="xs" pending={jumpingLatest} onClick={jumpToLatest}>{t('conv.timeline.jumpToLatest')}</Button>
-              </div>
-            ) : null}
-            {activeFailureSegment === undefined ? errorNotice : null}
-            {showQueuedIdleNotice ? <QueuedIdleNotice count={queuedCount} onContinueTurn={() => entryActions.continueTurn(t('conv.queued.continueFailedTitle'))} /> : null}
-          </div>
+          <TimelineDetailGroup previousLabel={t('conv.timeline.previousRecord')} nextLabel={t('conv.timeline.nextRecord')} onInspect={scroll.pauseFollowingForInspection}>
+            <div ref={scroll.innerRef} className="timeline-inner">
+              {hasForkBoundary ? (
+                <>
+                  {!isForkFolded ? forkPartition.inheritedItems.map(renderItem) : null}
+                  <ForkContextBoundary boundaryRef={forkBoundaryRef} inheritedCount={forkPartition.inheritedItems.length} hasOlderHistory={hasOlderCursor} collapsible={canCollapseFork} collapsed={isForkFolded} onToggle={handleToggleForkContext} />
+                  {forkPartition.branchItems.map(renderItem)}
+                </>
+              ) : items.map(renderItem)}
+              {!tailTrimmed && renderRelated?.()}
+              {(isWorking && !hasLiveTurn) || (!tailTrimmed && sendingPending && !isWorking) ? <TimelineLiveWaitingRow conversation={conversation} isWorking={isWorking} /> : null}
+              {tailTrimmed ? (
+                <div className="context-divider" data-timeline-newer-gap="true">
+                  <span className="context-divider-label">
+                    <HelmxIcon name="arrow-down" size={11} />
+                    <span>{t('conv.timeline.newerNotLoaded')}</span>
+                  </span>
+                  <Button variant="inline" size="xs" pending={loadingNewer} onClick={() => void readNewer()}>{t('conv.timeline.loadNewer')}</Button>
+                  <Button variant="inline" size="xs" pending={jumpingLatest} onClick={jumpToLatest}>{t('conv.timeline.jumpToLatest')}</Button>
+                </div>
+              ) : null}
+              {activeFailureSegment === undefined ? errorNotice : null}
+              {showQueuedIdleNotice ? <QueuedIdleNotice count={queuedCount} onContinueTurn={() => entryActions.continueTurn(t('conv.queued.continueFailedTitle'))} /> : null}
+            </div>
+          </TimelineDetailGroup>
         </TimelineToolCallsContext.Provider>
         <div ref={scroll.bottomRef} className="timeline-scroll-anchor" />
       </div>

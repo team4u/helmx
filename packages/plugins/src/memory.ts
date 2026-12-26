@@ -434,7 +434,10 @@ export function createMemoryPlugin(options: { dream?: DreamEngineOptions } = {})
         name: 'update_memory',
         description: `Update top-level memory (project by default in project conversations, scope=profile for explicit general preferences). Write L0 MEMORY.md (cap ${MAX_MEMORY_CHARS} chars) or an L1 topic memory file (target="<kebab-slug>", cap ${MAX_TOPIC_CHARS} chars; mode="append"|"replace"|"delete"). Store only durable cross-session preferences, corrections, or non-derivable pitfalls; never store task progress/completion status, workspace code/docs facts, live-queryable state, one-off task topics, or meta-rules about maintaining memory. Prefer mode="replace" to update/correct existing rules; read an existing L1 topic via builtin:memory.get before replacing it.`,
         inputSchema: UPDATE_MEMORY_INPUT_SCHEMA,
-        presentationMetaSchema: s.object({ ...TARGET_OUTPUT, target: s.string(), changed: s.boolean() }),
+        presentationMetaSchema: s.object({
+          ...TARGET_OUTPUT, target: s.string(), changed: s.boolean(),
+          summary: s.object({ en: s.string({ minLength: 1 }), 'zh-CN': s.string({ minLength: 1 }) }),
+        }),
         async execute(input, context) {
           const conv = ctx.host.getConversation(context.conversationId)
           if (!isMemorySessionEligible(conv)) {
@@ -446,7 +449,13 @@ export function createMemoryPlugin(options: { dream?: DreamEngineOptions } = {})
 
           const result = (target: string, fields: { updated: true; length: number; description?: string } | { deleted: boolean }) => {
             const location = { ...memoryTarget(key), target }
-            return { output: JSON.stringify({ ...fields, ...location }), presentationMeta: { ...location, changed: 'updated' in fields || fields.deleted } }
+            const changed = 'updated' in fields || fields.deleted
+            const path = target === 'MEMORY.md' ? target : `memory/${target}.md`
+            const summary = {
+              en: `${id ? 'Project' : 'Profile'} · ${path}${changed ? '' : ' · unchanged'}`,
+              'zh-CN': `${id ? '项目' : '角色'} · ${path}${changed ? '' : ' · 未变化'}`,
+            }
+            return { output: JSON.stringify({ ...fields, ...location }), presentationMeta: { ...location, changed, summary } }
           }
           if (input.target === undefined || input.target === 'MEMORY.md') {
             if (input.mode === 'delete') throw new HelmxError('validation_error', 'cannot delete core MEMORY.md; pass a topic slug as target to delete a topic', 400, {})
@@ -553,7 +562,11 @@ export function createMemoryPlugin(options: { dream?: DreamEngineOptions } = {})
         },
       })
 
-      ctx.ui.toolView({ id: 'memory-update', toolNames: ['update_memory'], replaceRow: true, foldable: true, client: { module: 'MemoryUpdateRow.tsx', export: 'MemoryUpdateRow' } })
+      ctx.ui.toolView({
+        id: 'memory-update', toolNames: ['update_memory'], title: { en: 'Update memory', 'zh-CN': '更新记忆' },
+        foldable: true, summaryField: 'summary',
+        detailClient: { module: 'MemoryUpdateDetail.tsx', export: 'MemoryUpdateDetail' },
+      })
       ctx.ui.slot({ id: 'project-memory-section', target: PROJECT_MEMORY_SLOT, client: { module: 'index.tsx', export: 'ProjectMemorySection' } })
       ctx.ui.slot({ id: 'profile-memory-section', target: PROFILE_DETAIL_SECTION_SLOT, order: 10, client: { module: 'index.tsx', export: 'ProfileMemorySection' } })
     },

@@ -100,7 +100,7 @@ flowchart TD
 1. **审批决定（`decision`）**：
    - `approve_handoff`（默认推荐，「批准并在新上下文执行」）：
      - **同角色（未选 `executionProfileId` 或等于当前会话 `profileId`）**：将审批单绑定的草稿版本归档为会话 Artifact `plan-v<N>.md`（`text/markdown`）、切回 `normal` 恢复全量工具、登记 `markExpectedHandoffReset` 并返回 `control: { handoff }`（经 SecretStash 脱敏，UTF-8 上限 `131,072` 字节 / 128 KiB），由内核在同回合追加可见 `pi.reset` 后在干净上下文中继续执行；
-     - **跨角色（选中不同于当前会话 `profileId` 的 `executionProfileId`）**：先校验目标角色存在且所属插件活跃（`404`/`400`）、经 `ctx.host.resolveSpawnTarget` 解析 `(nodeId, sourceCwd)`（目标远端节点离线立即报 `409 node_offline`，绝不回退本机）并校验所选 `executionModel` / `executionThinkingLevel`；任意校验失败均停留在 `planning` 模式且不归档产物、不产生残留会话。通过后在源会话 A 归档 `plan-v<N>.md`，在目标角色与 `(nodeId, sourceCwd)` 下创建新的顶层 `ownedBy: 'human'` 会话 B 并提交自包含交接提示词（含计划正文、可选补充说明、`conversation:<sourceId>` 与归档产物引用），源会话 A 退出 `planning` 模式（不做 `pi.reset`）并在 `approved.handoffConversationId` / `approved.executionProfileId` 中记录交接会话，工作台与时间线行提供直接跳转按钮打开会话 B；
+     - **跨角色（选中不同于当前会话 `profileId` 的 `executionProfileId`）**：先校验目标角色存在且所属插件活跃（`404`/`400`）、经 `ctx.host.resolveSpawnTarget` 解析 `(nodeId, sourceCwd)`（目标远端节点离线立即报 `409 node_offline`，绝不回退本机）并校验所选 `executionModel` / `executionThinkingLevel`；任意校验失败均停留在 `planning` 模式且不归档产物、不产生残留会话。通过后在源会话 A 归档 `plan-v<N>.md`，在目标角色与 `(nodeId, sourceCwd)` 下创建新的顶层 `ownedBy: 'human'` 会话 B 并提交自包含交接提示词（含计划正文、可选补充说明、`conversation:<sourceId>` 与归档产物引用），源会话 A 退出 `planning` 模式（不做 `pi.reset`）并在 `approved.handoffConversationId` / `approved.executionProfileId` 中记录交接会话，可从工作台或「提交计划」详情打开会话 B；
    - `approve`（「批准并在当前上下文继续」）：归档 `plan-v<N>.md` 并切回 `normal`，沿用当前上下文在下一回合继续；
    - `revise` / `cancelled` / `superseded`：清除 `pendingAskId`、停留在 `planning` 模式，不生成 Artifact。审批挂起期间用户直接在输入框发新消息，会先以 `'superseded'` 结算挂起审批单并保持 `planning` 模式。
 2. **可选执行角色（`executionProfileId`）**：`select` 字段动态列出经 `isProfileOwnerActive` 过滤的活跃 Profile，默认选中当前会话 `profileId`；仅在 `approve_handoff` 时生效。
@@ -160,9 +160,10 @@ HTTP 端点为 `POST /api/actions/builtin%3Aplan/<actionId>`；入参 `conversat
 - **公开文档**：
   - `plan`（`ctx.sessionDoc`, `public: true, durable: false`）：按会话分片推送 `PlanSessionView`（仅当 `previousDraft.version !== draft.version` 时投影 `previousDraft`，内部锚点 `lastProposedVersion` 不对外暴露）；
   - `plan-badges`（`ctx.doc`, `public: true, durable: false`）：全局角标摘要（`warn` 等待审批 / `accent` 计划中 / `neutral` 已批准或已有草稿），上限 `MAX_PLAN_BADGE_ENTRIES = 200`，超限按时间淘汰最旧的 `neutral` 终态条目。
-- **前端组件（`packages/plugins/src/plan/client/`）**：`PlanMenuItem`（`COMPOSER_MENU_SLOT`）、`PlanToolbarButton`（`COMPOSER_TOOLBAR_SLOT`，普通态零占位仅注册快捷键命令）、`PlanActiveTray`（`COMPOSER_DOCK_SLOT`，单行状态 + 草稿标题 + 「查看计划」；摘要行经 `DockTray` 的 `count` 槽投影，展开态仍可见草稿标题，展开区仅含可滚动计划预览；退出与版本归工具栏胶囊 / 工作台面板，不重复）、`PlanWorkbenchPanel`（`workbenchPanel: 'plan'`）、`PlanToolRow`（`toolView` 以公共 `<TimelineRow>` 渲染 `plan_save` 与 `plan_propose`：行首 chevron 经 `props.detail` 打开详情，标题起为独立导航按钮打开计划工作台；版本 / 结果徽标与耗时永不截断，仅计划标题摘要可省略；调用自身失败只保留行左侧红叉，不出失败徽标与失败灯，非失败的审批结论徽标照常）。
-
-- **计划工具详情**：`PlanToolDetail` 读取该次调用的计划正文、版本和审批结论。详情中的「查看当前计划」打开工作台，审批结论中的交接入口打开对应会话。
+- **前端组件（`packages/plugins/src/plan/client/`）**：`PlanMenuItem`（`COMPOSER_MENU_SLOT`）、`PlanToolbarButton`（`COMPOSER_TOOLBAR_SLOT`，普通态零占位仅注册快捷键命令）、`PlanActiveTray`（`COMPOSER_DOCK_SLOT`，单行状态 + 草稿标题 + 「查看计划」；摘要行经 `DockTray` 的 `count` 槽投影，展开态仍可见草稿标题，展开区仅含可滚动计划预览；退出与版本归工具栏胶囊 / 工作台面板，不重复）、`PlanWorkbenchPanel`（`workbenchPanel: 'plan'`）。
+- 「保存计划」`plan_save` 和「提交计划」`plan_propose` 各自注册可折叠的普通工具行。执行过程里的 `presentationMeta.summary` 只显示版本号和脱敏后的单行标题，计划正文、提案说明和反馈留在详情中。
+- 只有批准、批准并交接、退回修改或主动取消当前审批时，`plan_propose` 才提供双语 `presentationMeta.decision`。宿主单独展示决定和计划名，跨角色交接还会标明角色及目标会话号。审批被取代、中止执行、退出计划模式、停机或调用失败时，记录只留在执行过程里。
+- 点击工具行打开 `PlanToolDetail`，可查看本次保存的正文或本次提交的说明、审批结果、选定的执行模型和生效的思考级别。「查看当前计划」打开工作台，产物与交接会话各有独立入口。
 
 ### 生命周期与停用语义
 

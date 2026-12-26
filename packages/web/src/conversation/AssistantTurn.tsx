@@ -178,7 +178,7 @@ function AssistantTurnContent({
   return (
     <TurnTouchedFilesContext.Provider value={touchedFiles}>
       <div className="msg-ai-block" {...triggerProps}>
-        <TurnProcess records={records} state={processState} elapsed={isBlocked ? undefined : processElapsed}
+        <TurnProcess records={records} visibleBlocks={visibleBlocks} state={processState} elapsed={isBlocked ? undefined : processElapsed}
           conversationId={conversation.id} showShortcutHint={isLatestProcessTurn} onInspect={onInspectTool}
           renderBlock={renderBlock} onOpenDetail={openDetail} />
         {visibleBlocks.map(block => renderBlock(block, block.key))}

@@ -10,7 +10,7 @@ import {
 import type { ConversationSummary, TimelineRendererProps, ToolViewProps } from '@helmx/protocol/browser'
 import type { SavedWorkflowDetail, SavedWorkflowSummary } from '../../contracts.js'
 import type { WorkflowPresetHealthStatus, WorkflowPresetLastRun, WorkflowPresetView, WorkflowRunStatus, WorkflowRunSummary } from '../../contracts-types.js'
-import { cleanPreviewText, previewLine, stripStructuredOutputContract } from '../preview.js'
+import { previewLine, stripStructuredOutputContract } from '../preview.js'
 import { buildWorkflowEditRequestLines, libArgsInvalidJson } from './copy.js'
 import { parseWorkflowDateRules } from './date-rule-model.js'
 
@@ -59,7 +59,6 @@ const filterByQuery = <T>(items: ReadonlyArray<T>, query: string, fields: (item:
 const truncate = truncateText
 export const firstLineOf = (text: string, maxChars = 120): string => truncate(text.trim().split(/\r?\n/, 1)[0]?.trim() ?? '', maxChars)
 export { stripStructuredOutputContract }
-export const cleanInlineMarkdown = (text: string): string => cleanPreviewText(text, true)
 
 export function extractCleanPreviewLine(text: string, maxChars = 100): string {
   const line = previewLine(text, true)
@@ -125,7 +124,8 @@ export type BackgroundReportStatus = 'completed' | 'failed' | 'aborted'
 export interface BackgroundReportOtherTask { runId: string; name: string; kind: string }
 export interface BackgroundReportView {
   invalid: false; kind: BackgroundReportKind; runId: string; name?: string; status: BackgroundReportStatus; createdAt?: number
-  hasResult: boolean; result: unknown; error: string | undefined; executionConversationId: number | undefined
+  hasResult: boolean; result: unknown; error: string | undefined; execution?: SubagentExecutionInfo
+  model?: string; thinkingLevel?: string; durationMs?: number; nodeCount?: number; agentType?: string
   otherRunningTasks: BackgroundReportOtherTask[]; rawText: string
 }
 export interface BackgroundReportInvalidView { invalid: true; createdAt?: number; rawText: string }
@@ -154,11 +154,17 @@ export function parseBackgroundReportEntry(entry: TimelineRendererProps['entry']
   const r = m ? rec(m['report']) : undefined, status = r ? enm(r['status'], TERMINAL_STATUSES) : undefined
   if (text === undefined || !kind || !runId || !r || r['runId'] !== runId || !status) return invalidTraceEntry(entry)
   if ((r['name'] !== undefined && typeof r['name'] !== 'string') || (r['error'] !== undefined && typeof r['error'] !== 'string')) return invalidTraceEntry(entry)
-  let executionConversationId: number | undefined
+  for (const [key, max] of [['model', 200], ['thinkingLevel', 32], ['agentType', 128]] as const) {
+    const value = r[key]
+    if (value !== undefined && (typeof value !== 'string' || !value.trim() || value.length > max)) return invalidTraceEntry(entry)
+  }
+  if (['durationMs', 'nodeCount'].some(key => r[key] !== undefined && !isNonNegInt(r[key]))) return invalidTraceEntry(entry)
+  let execution: SubagentExecutionInfo | undefined
   if (r['execution'] !== undefined) {
-    const exec = rec(r['execution']), conv = exec ? optionalPosInt(exec, 'conversationId') : { ok: false as const }
-    if (!conv.ok) return invalidTraceEntry(entry)
-    executionConversationId = conv.value
+    const exec = rec(r['execution'])
+    if (!exec || !optionalPosInt(exec, 'conversationId').ok) return invalidTraceEntry(entry)
+    execution = parseSubagentExecutionInfo(r)
+    if ((exec['worktree'] !== undefined && !execution?.worktree) || (exec['executionId'] !== undefined && !execution?.executionId)) return invalidTraceEntry(entry)
   }
   const otherRunningTasks = r['otherRunningTasks'] === undefined ? [] : arr(r['otherRunningTasks'], (item) => {
     const t = rec(item), tId = t ? rawStr(t, 'runId') : undefined, tName = t ? rawStr(t, 'name') : undefined, tKind = t ? rawStr(t, 'kind') : undefined
@@ -169,12 +175,10 @@ export function parseBackgroundReportEntry(entry: TimelineRendererProps['entry']
   return {
     invalid: false, kind, runId, ...opt('name', rawName && !isPlaceholderRunName(rawName, runId) ? rawName : undefined),
     status, ...opt('createdAt', entryCreatedAt(entry, d)), hasResult: Object.hasOwn(r, 'result'), result: r['result'],
-    error: rawStr(r, 'error'), executionConversationId, otherRunningTasks, rawText: text,
+    error: rawStr(r, 'error'), otherRunningTasks, rawText: text, ...opt('durationMs', nonNegInt(r['durationMs'])),
+    ...(kind === 'subagent_report' ? { ...opt('execution', execution), ...pickStr(r, ['model', 'thinkingLevel', 'agentType']) } : opt('nodeCount', nonNegInt(r['nodeCount']))),
   }
 }
-
-export const backgroundReportPreview = (view: BackgroundReportView, maxChars = 120): string =>
-  (view.status === 'failed' || view.status === 'aborted') && view.error?.trim() ? extractCleanPreviewLine(view.error, maxChars) : view.hasResult ? summarizeJsonPreview(view.result, maxChars) : ''
 
 export interface SubagentSteerView {
   invalid: false; runId: string; guidance: string; parentConversationId?: number; callerConversationId?: number; createdAt?: number; rawText: string
@@ -191,7 +195,6 @@ export function parseSubagentSteerEntry(entry: TimelineRendererProps['entry']): 
   if (!parent.ok || !caller.ok) return invalidTraceEntry(entry)
   return { invalid: false, runId, guidance, ...opt('parentConversationId', parent.value), ...opt('callerConversationId', caller.value), ...opt('createdAt', entryCreatedAt(entry, d)), rawText: text }
 }
-export const subagentSteerPreview = (view: SubagentSteerView, maxChars = 120): string => extractCleanPreviewLine(view.guidance, maxChars)
 
 // Workflow library, runs, presets & resume_failed parsers
 export type SavedWorkflowView = SavedWorkflowSummary

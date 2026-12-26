@@ -15,7 +15,6 @@ export type {
   PlanMode,
   PlanProposeOutcome,
   PlanSessionView,
-  PlanToolPresentationMeta,
 } from '../contracts.js'
 
 export const PLAN_PLUGIN_ID = 'builtin:plan' as const

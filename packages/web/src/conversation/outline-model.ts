@@ -1,12 +1,12 @@
 /** Conversation outline pure-function layer (zero React/DOM deps). */
-import type { ContextReference, InputOrigin, TimelineRendererProps } from '@helmx/protocol/browser'
+import type { HelmxLocale, ContextReference, InputOrigin, TimelineRendererProps } from '@helmx/protocol/browser'
 import { extractMarkdownFrontmatter, getOutlineHeadingParents } from '@helmx/ui'
 import type { WebMessageKey, WebMessageTranslator } from '../i18n/catalog.js'
 import { extractAstHeadings, type AstHeadingInfo } from './markdown-model.js'
 import {
+  isDecisionRow,
   parseHelmxInputData,
   toolRowView,
-  toolSummaryText,
   type AssistantTurn,
   type DividerItem,
   type HumanInputItem,
@@ -15,7 +15,8 @@ import {
   type ToolTrace,
 } from './timeline-model.js'
 import { timelineAnchorId } from './timeline-containment-model.js'
-import { presentAssistantTurn } from './tool-execution-model.js'
+import { formatAskUserInlineSummary, parseAskUserToolMeta } from './tool-body-model.js'
+import { presentAssistantTurn, toolLinePresentation } from './tool-execution-model.js'
 
 export interface OutlineHumanNode {
   kind: 'human'; key: string; entryId: string; turnIndex: number; label: string; fullText: string
@@ -39,7 +40,7 @@ export interface OutlineCardNode {
 }
 export type OutlineNode = OutlineHumanNode | OutlineAssistantNode | OutlineHeadingNode | OutlineCardNode | OutlineDividerNode
 export interface OutlineAnchor { entryId: string; headingIndex?: number; cardId?: string }
-export interface BuildConversationOutlineOptions { latestAssistantTurnFailed?: boolean }
+export interface BuildConversationOutlineOptions { latestAssistantTurnFailed?: boolean; locale?: HelmxLocale }
 export type OutlineFilterMode = 'dialogue' | 'questions' | 'all'
 export interface FilterOutlineOptions { query?: string; mode?: OutlineFilterMode }
 
@@ -132,7 +133,7 @@ function makeAssistantNode(
 }
 
 function appendAssistantNodes(
-  turn: AssistantTurn, parentHumanKey: string | undefined, failed: boolean, out: OutlineNode[], tt: WebMessageTranslator,
+  turn: AssistantTurn, parentHumanKey: string | undefined, failed: boolean, out: OutlineNode[], tt: WebMessageTranslator, locale: HelmxLocale,
 ): void {
   const anchorId = timelineAnchorId(turn)
   const { processBlocks, visibleBlocks } = presentAssistantTurn(turn)
@@ -147,12 +148,17 @@ function appendAssistantNodes(
   const lastText = blocks.findLast(block => block.kind === 'text')
   let lastHeadingKey: string | undefined
   const appendCard = (tool: ToolTrace) => {
-    if (!toolRowView(tool)) return
-    const summary = toolSummaryText(tool.toolName, tool.input)
+    const decision = isDecisionRow(tool)
+    if (!decision && !toolRowView(tool)) return
+    const line = toolLinePresentation(tool, locale)
+    const ask = tool.toolName === 'ask_user'
+    const title = ask ? tt('conv.ask.questionRowTitle') : decision ? line.title : tool.toolName
+    const summary = ask ? formatAskUserInlineSummary(parseAskUserToolMeta(tool.presentationMeta), line.summary)
+      : line.summary
     out.push({
       kind: 'card', key: `outline:card:${turn.key}:${tool.key}`, entryId: anchorId, cardId: tool.key,
-      label: truncateLabel(summary ? `${tool.toolName}：${summary}` : tool.toolName),
-      searchText: summary ? `${tool.toolName}\n${summary}` : tool.toolName,
+      label: truncateLabel(summary ? `${title}：${summary}` : title),
+      searchText: summary ? `${title}\n${summary}` : title,
       parentHeadingKey: lastHeadingKey, ...parent,
       ...(tool.status !== 'unknown' ? { status: tool.status } : {}),
     })
@@ -205,7 +211,7 @@ export function buildConversationOutline(
       lastHumanKey = node.key
       nodes.push(node)
     } else if (item.kind === 'assistant') {
-      appendAssistantNodes(item, lastHumanKey, i === lastAssistantIndex, nodes, t)
+      appendAssistantNodes(item, lastHumanKey, i === lastAssistantIndex, nodes, t, options.locale ?? 'en')
     } else if (item.kind === 'plugin-card') {
       const p: PluginCardItem = item
       const primary = summarizePluginCardEntry(p.entry, t)

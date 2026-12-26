@@ -117,7 +117,7 @@ export function useOverlayLayer(open: boolean): readonly [OverlayLayer | null, (
   }, [entry, open])
 
   const base = 1000 + Math.max(index, 0) * 100
-  const layer = open ? { overlayZIndex: base, contentZIndex: base + 1 } : null
+  const layer = React.useMemo(() => open ? { overlayZIndex: base, contentZIndex: base + 1 } : null, [open, base])
   return [layer, setContent]
 }
 

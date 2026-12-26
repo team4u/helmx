@@ -1,6 +1,6 @@
 /**
  * builtin:swarm 插件 SwarmWorkbenchPanel & SwarmPostPeekPopover DOM 交互测试：
- * 从 swarm-client-interactions.test.tsx 拆分以与 ToolView/Tray/回执卡用例并行运行。
+ * 从 swarm-client-interactions.test.tsx 拆分以与 ToolDetail/Tray/回执卡用例并行运行。
  */
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
@@ -12,7 +12,7 @@ import { deferred } from './helpers/fixtures.js'
 import {
   DEFAULT_SWARM_CONVERSATIONS, T0, actionPairs, boardReadFixture, boardStatusFixture, boardViewFixture, clickSel, convSummary, coordConv,
   coordinatorIndexFixture, createSwarmDomHarness, expectMatches, makeBoardGroup, makeBoardMember, makeBoardPost,
-  makeClosedBoard, selectSwarmGroupOption, toolViewProps, workerConv,
+  makeClosedBoard, selectSwarmGroupOption, toolDetailProps, workerConv,
   type SwarmMountHandle, type SwarmMountOptions,
 } from './helpers/swarm-client-harness.js'
 
@@ -130,14 +130,14 @@ describe('swarm-client-panel-interactions', () => {
     }, { ctx: { locale: 'zh-CN' } })
   })
 
-  test('SwarmWorkbenchPanel & SwarmToolView：中文态势本地化、成员短模型徽章、可点击 #seq 引用与主控结单弹窗（卡头零误触中止）', async () => {
+  test('SwarmWorkbenchPanel & SwarmToolDetail：中文态势本地化、成员短模型徽章、可点击 #seq 引用与主控结单弹窗（卡头零误触中止）', async () => {
     await h.withMount(
-      e(h.components.SwarmToolView, toolViewProps({
+      e(h.components.SwarmToolDetail, toolDetailProps({
         callId: 'call-sw-1', toolName: 'swarm_switch_worker_model', input: { name: 'author', model: 'openai/gpt-5', prompt: 'Resume now' },
         result: 'Switched @author (#51) model to openai/gpt-5 and woke with brief #9.',
         presentationMeta: { workerConversationId: 51, memberName: 'author', model: 'openai/gpt-5', seq: 9 },
       })),
-      ({ host }) => { expectMatches(host.textContent ?? '', [/切换成员模型/, /@author/, /#9/]) },
+      ({ host }) => { expectMatches(host.textContent ?? '', [/成员模型/, /@author/, /#9/, /Resume now/]) },
       { ctx: { locale: 'zh-CN' } },
     )
 

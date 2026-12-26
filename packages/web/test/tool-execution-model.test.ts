@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { test } from 'vitest'
 import type { ConversationEntry, ConversationLive, ExternalTurnTrace } from '@helmx/protocol'
 import { activityExcerpt, activityModel, activityTarget, recentConversationActivity, selectConversationActivity } from '../src/conversation/conversation-activity-model.js'
-import { buildTimelineItems, type AssistantSegment, type AssistantTurn, type FoldableStep, type QualifiedToolView, type ToolTrace } from '../src/conversation/timeline-model.js'
+import { buildTimelineItems, isFoldableStep, type AssistantSegment, type AssistantTurn, type FoldableStep, type QualifiedToolView, type ToolTrace } from '../src/conversation/timeline-model.js'
 import {
   appliedDiffTotals, presentAssistantTurn, toolLinePresentation,
   summarizeTurnExecution, summarizeTurnTouchedFiles,
@@ -38,6 +38,25 @@ test('dispatch rows use localized titles and safe targets, independent of later 
   assert.equal(activityTarget({ ...tool, input: { targetConversationId: 7, text: 'private' } }, true), '#7')
   assert.equal(activityTarget({ ...tool, input: { prompt: 'private', script: 'secret' } }, true), '')
   assert.equal(toolLinePresentation({ ...tool, isError: true }, 'en').icon, 'x')
+})
+
+test('foldable summaries prefer a settled choice and never expose input prose or inherited metadata', () => {
+  const spec = { id: 'approval', toolNames: ['approve'], foldable: true, summaryField: 'summary', decisionField: 'choice' }
+  const tool = trace({ toolName: 'approve', toolView: { pluginId: 'demo', spec }, input: { prompt: 'private' },
+    presentationMeta: { choice: { en: 'Accepted', 'zh-CN': '已批准' }, summary: 'Review' } })
+  const fold = (value: ToolTrace) => isFoldableStep({ kind: 'tool', tool: value })
+  assert.equal(fold(tool), false)
+  assert.equal(toolLinePresentation(tool, 'zh-CN').title, '已批准')
+  const sensitive = toolLinePresentation({ ...tool, presentationMeta: { ...tool.presentationMeta, summary: 'Token refresh' } }, 'en')
+  assert.deepEqual([sensitive.title, sensitive.summary], ['Accepted', '[REDACTED]'])
+  for (const partial of [{ status: 'running' }, { isError: true }, { status: 'unknown' }] as const) {
+    assert.equal(fold({ ...tool, ...partial }), true)
+    assert.equal(toolLinePresentation({ ...tool, ...partial }, 'en').summary, 'Review')
+  }
+  for (const presentationMeta of [Object.create(tool.presentationMeta!), { choice: '  ', summary: {} }, { choice: { en: 'ok', unknown: true } }]) {
+    assert.equal(fold({ ...tool, presentationMeta }), true)
+    assert.equal(toolLinePresentation({ ...tool, presentationMeta }, 'en').summary, '')
+  }
 })
 
 test('applied diffs count successful edits only', () => {

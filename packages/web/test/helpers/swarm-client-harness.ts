@@ -2,7 +2,7 @@ import { afterAll, afterEach } from 'vitest'
 import * as React from 'react'
 import { act } from 'react'
 import assert from 'node:assert/strict'
-import type { ConversationLive, ConversationSummary, TimelineRendererProps, ToolViewProps } from '@helmx/protocol'
+import type { ConversationLive, ConversationSummary, TimelineRendererProps, ToolDetailProps } from '@helmx/protocol'
 import type { PluginSessionDocKey, PluginSessionDocState } from '@helmx/plugin-client'
 import { importBuiltinClientModule } from './builtin-clients.js'
 import { createSessionDocHost } from './plugin-session-doc.js'
@@ -11,7 +11,7 @@ import { makeConversation, makeSpyHost, type SpyHostOverrides, type SpyPluginCli
 import { makeGroup, makePost, boardViewFixture as fixedBoard } from './swarm-board.js'
 export { T0, makeMember as makeBoardMember } from './swarm-board.js'
 export interface SwarmClientComponents {
-  SwarmToolView: (p: ToolViewProps) => React.ReactElement
+  SwarmToolDetail: (p: ToolDetailProps) => React.ReactElement
   SwarmActiveTray: (p: { conversation?: ConversationSummary }) => React.ReactElement
   SwarmWorkbenchPanel: (p: { conversation?: ConversationSummary; params?: Readonly<Record<string, unknown>> }) => React.ReactElement
   SwarmBoardReportCard: (p: TimelineRendererProps) => React.ReactElement
@@ -102,7 +102,7 @@ export const makeClosedBoard = (groupOverrides: Record<string, unknown>, o: Reco
     headline: { text: 'Swarm group closed', tone: 'ok', kind: 'closed' },
     members: [], activeWorkingMembers: [], ...o,
   })
-export const toolViewProps = (o: Partial<ToolViewProps> = {}): ToolViewProps => ({ callId: 'call-1', toolName: 'swarm_board_post', status: 'done', conversationId: 50, ...o })
+export const toolDetailProps = (o: Partial<ToolDetailProps> = {}): ToolDetailProps => ({ onClose: () => {}, callId: 'call-1', toolName: 'swarm_board_post', status: 'done', conversationId: 50, ...o })
 
 export async function selectSwarmGroupOption(host: HTMLElement, predicate: (el: HTMLElement) => boolean, flush = false): Promise<HTMLElement[]> {
   await actKey(host.querySelector<HTMLButtonElement>('.sw-panel-switcher .helmx-select-trigger')!, 'Enter')

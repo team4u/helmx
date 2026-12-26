@@ -44,6 +44,8 @@ export class RunProgress {
     this.nextEntry = (this.nextEntry + 1) % this.timelineCap
   }
 
+  get nodeCount(): number { return this.recovered.nodes?.length ?? this.nodes.size }
+
   orderedNodes(): WorkflowNodeState[] {
     if (this.recovered.nodes !== undefined) return this.recovered.nodes.slice()
     return [...this.nodes.entries()].sort(([a], [b]) => a - b).map(([, node]) => node)

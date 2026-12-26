@@ -168,8 +168,8 @@ test('外部派工详情提供执行入口与工作台导航', async () => {
   const run = makeRun({ id: 'wf_ext', kind: 'subagent', parentToolCallId: 'ext_call', nodes: [node] })
   const h = createWorkflowHostHarness({
     conversationId: 1, runsByConversation: { 1: [run] }, locale: 'en',
-    externalExecutionSlot: ({ executionId, nodeId, agentType, status }) => e('button', {
-      onClick: () => events.push(`${agentType}/${nodeId}/${executionId}/${status}`),
+    externalExecutionSlot: ({ executionId, nodeId, agentType, status, onNavigate }) => e('button', {
+      onClick: () => { assert.ok(typeof onNavigate === 'function'); onNavigate(); events.push(`${agentType}/${nodeId}/${executionId}/${status}`) },
     }, 'Inspect execution'),
   })
   await h.withMounted(e(SubagentToolDetail, subProps('ext_call', '外部任务', {

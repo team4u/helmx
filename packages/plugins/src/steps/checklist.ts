@@ -58,6 +58,9 @@ export function summarizeStepItems(steps: readonly StepItem[]) {
 export function buildStepsPresentationMeta(steps: ReadonlyArray<StepItem>, version: number): StepsToolPresentationMeta {
   const c = summarizeStepItems(steps)
   return {
+    summary: steps.length === 0
+      ? { en: 'Cleared checklist', 'zh-CN': '已清空清单' }
+      : { en: `${c.done}/${steps.length} done`, 'zh-CN': `已完成 ${c.done}/${steps.length}` },
     version, total: steps.length, done: c.done, inProgressCount: c.inProgress, failedCount: c.failed, skippedCount: c.skipped,
     allTerminal: isStepsAllTerminal(steps), cleared: steps.length === 0,
     ...(c.firstInProgress !== undefined ? { inProgressTitle: c.firstInProgress } : {}),

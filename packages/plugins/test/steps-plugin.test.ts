@@ -80,8 +80,11 @@ test('contracts, pure helpers & manifest registration', async t => {
   assert.deepEqual(tool.scope, { topLevelOnly: true })
   assert.equal(m.ui.find((u) => u.surface === 'plugin.slot')?.spec['target'], COMPOSER_DOCK_SLOT)
   const tv = m.ui.find((u) => u.surface === 'tool.view')?.spec
-  assert.deepEqual([tv?.['toolNames'], tv?.['replaceRow'], tv?.['foldable']], [[STEPS_TOOL_UPDATE], true, true])
-  assert.deepEqual([tv?.['client'], tv?.['detailClient']], [{ module: 'index.tsx', export: 'StepsToolRow' }, { module: 'index.tsx', export: 'StepsToolDetail' }])
+  assert.deepEqual(tv, {
+    id: 'steps-tool-row', toolNames: [STEPS_TOOL_UPDATE], title: { en: 'Update steps', 'zh-CN': '更新步骤' },
+    foldable: true, summaryField: 'summary', progressField: 'inProgressTitle',
+    detailClient: { module: 'index.tsx', export: 'StepsToolDetail' },
+  })
   assert.deepEqual([m.actions.find((a) => a.id === 'get')?.idempotent, m.actions.find((a) => a.id === 'dismiss')?.visibility, m.actions.every((a) => a.exposeToPrompt === false)], [true, 'ui', true])
 })
 
@@ -97,7 +100,9 @@ test('update_steps tool, actions, redaction, scope guards & lifecycle convergenc
 
   const res1 = await h.updateSteps([{ title: 'Inspect SECRET_KEY setup', status: 'done' }, { title: 'Write plugin core', status: 'in_progress' }, { title: 'Run verify', status: 'pending' }])
   assert.equal(res1.output, 'Updated steps: 1/3 done, current: Write plugin core.')
+  assert.deepEqual(res1.presentationMeta?.['summary'], { en: '1/3 done', 'zh-CN': '已完成 1/3' })
   assert.deepEqual(parseStepsToolPresentationMeta(res1.presentationMeta), {
+    summary: { en: '1/3 done', 'zh-CN': '已完成 1/3' },
     version: 1, total: 3, done: 1, inProgressCount: 1, failedCount: 0, skippedCount: 0, allTerminal: false, cleared: false, inProgressTitle: 'Write plugin core',
     steps: [{ title: 'Inspect [REDACTED] setup', status: 'done' }, { title: 'Write plugin core', status: 'in_progress' }, { title: 'Run verify', status: 'pending' }],
   })
@@ -110,6 +115,7 @@ test('update_steps tool, actions, redaction, scope guards & lifecycle convergenc
   assert.deepEqual([h.readSessionDoc(1)!.version, h.readSessionDoc(1)!.dismissed, h.readSessionDoc(1)!.allTerminal], [2, false, true])
 
   const resClear = await h.updateSteps([])
+  assert.deepEqual(resClear.presentationMeta?.['summary'], { en: 'Cleared checklist', 'zh-CN': '已清空清单' })
   assert.deepEqual([resClear.output, parseStepsToolPresentationMeta(resClear.presentationMeta)?.cleared, sharedDocs.get(STEPS_PLUGIN_ID, STEPS_RECORD_DOC, 1), h.readSessionDoc(1)], ['Cleared steps.', true, undefined, null])
   await h.updateSteps([{ title: 'Step A', status: 'in_progress' }])
   assert.deepEqual(await h.host.invokeAction(STEPS_PLUGIN_ID, 'clear', { conversationId: 1 }), createEmptyStepsSessionView())
