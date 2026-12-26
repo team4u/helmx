@@ -400,6 +400,27 @@ describe('MarkdownEditor SSR & DOM interactions', () => {
     }, '.helmx-md-alert-marker', editor => <Locale>{editor}</Locale>)
   })
 
+  test('abort and repeated destroy release a mounted editor and its image once', async () => {
+    const runtime = await preloadMarkdownEditorRuntime()
+    const controller = new AbortController()
+    const container = document.body.appendChild(document.createElement('div'))
+    const changes: string[] = []
+    let disposed = 0
+    const editor = await runtime.createMarkdownWysiwygEditor({
+      container, initialMarkdown: '![image](./asset.png)', signal: controller.signal,
+      onUserMarkdownChange: text => changes.push(text),
+      resolveImageSrc: async () => ({ url: 'blob:editor-image', dispose: () => { disposed++ } }),
+    })
+    try {
+      await waitQ(container, 'img.helmx-md-image')
+      controller.abort()
+      assert.ok(q(container, '.helmx-md-mount') === null)
+      editor.destroy()
+      editor.insertText('after abort')
+      assert.deepEqual([disposed, changes], [1, []])
+    } finally { editor.destroy(); container.remove() }
+  })
+
   test('destroys mount cleanly on <Activity mode="hidden"> and flushes deferred focus after load', async () => {
     const styleEl = document.head.appendChild(Object.assign(document.createElement('style'), { textContent: '.helmx-md-host--hidden { display: none; }' }))
     let setVis!: (v: boolean) => void
@@ -441,6 +462,24 @@ describe('MarkdownEditor SSR & DOM interactions', () => {
       await actRender(() => ref.current!.setMode('source'))
       assert.deepEqual([stats.destroyCalls, qa(host, '.helmx-md-mount').length, q<HTMLTextAreaElement>(host, 'textarea.helmx-md-source-textarea')?.value], [1, 0, 'Source switch content'])
       await actRender(() => setActive(false)); await actRender(() => setMounted(false)); assert.equal(stats.destroyCalls, 1)
+    })
+  })
+
+  test('resuming a kept editor reports the current body through the restored handle exactly once', async () => {
+    const ref = React.createRef<MarkdownEditorHandle>()
+    const ready: Array<string | undefined> = []
+    const view = (active: boolean, value: string) => (
+      <KeepAliveBoundary active={active}>
+        <MarkdownEditor ref={ref} value={value} onChange={() => {}} onReady={() => ready.push(ref.current?.getMarkdown())} />
+      </KeepAliveBoundary>
+    )
+    await withMountedRoot(view(true, 'Before'), async ({ host, rerender }) => {
+      await waitForCondition(() => ready.length === 1)
+      const pm = q(host, '.helmx-md-prosemirror')
+      await rerender(view(false, 'Before'))
+      await rerender(view(true, 'After'))
+      assert.ok(q(host, '.helmx-md-prosemirror') === pm)
+      assert.deepEqual(ready, ['Before', 'After'])
     })
   })
 
@@ -658,6 +697,21 @@ describe('MarkdownEditor SSR & DOM interactions', () => {
       assert.ok(!(await actKey(pm, '9', { code: 'Digit9', ctrlKey: true, altKey: true })).defaultPrevented && !(await actKey(pm, 'K', { code: 'KeyK', ctrlKey: true, shiftKey: true })).defaultPrevented && getVal() === 'hello')
     })
   })
+
+  test('task clicks target the clicked item while shortcuts follow the selection and read-only blocks both', () =>
+    withWysiwygRuntime('- [ ] One\n- [ ] Two', {}, async (editor, container) => {
+      const pm = q(container, '.helmx-md-prosemirror')!
+      const second = qa(pm, 'li')[1]!
+      editor.focus('start')
+      assert.ok((await actMouse(second, 'click')).defaultPrevented)
+      assert.equal(editor.getMarkdown(), '- [ ] One\n- [x] Two')
+      await actKey(pm, 'Enter', { ctrlKey: true, shiftKey: true })
+      assert.equal(editor.getMarkdown(), '- [x] One\n- [x] Two')
+      editor.setEditable(false)
+      await actMouse(qa(pm, 'li')[1], 'click')
+      assert.ok(!editor.toggleTaskItemChecked())
+      assert.equal(editor.getMarkdown(), '- [x] One\n- [x] Two')
+    }))
 
   test('code blocks support Mod+Enter, triple-Enter at end, boundary ArrowDown/ArrowUp, empty Backspace, Shift+Enter newline, and trailing canvas click escape', async () => {
     const loader = preloadLoader()
@@ -1068,6 +1122,43 @@ describe('MarkdownEditor shared keymap, selectDomRange, incremental serializatio
       assert.ok(document.activeElement === pm)
     }))
 
+  test('changes made during creation reach the same editor before onReady without emitting edits', async () => {
+    const runtime = await preloadMarkdownEditorRuntime()
+    const created = deferred(), release = deferred()
+    const emitted: string[] = []
+    let calls = 0
+    const loader = createMarkdownEditorLoader(async () => ({
+      async createMarkdownWysiwygEditor(options) {
+        calls++
+        const instance = await runtime.createMarkdownWysiwygEditor(options)
+        created.resolve()
+        await release.promise
+        return instance
+      },
+    }))
+    const ready: string[] = []
+    const view = (updated: boolean) => (
+      <MarkdownEditor loader={loader} value={updated ? 'New {{name}}' : 'Old'} readOnly={updated}
+        placeholder={updated ? 'Updated' : 'Initial'} aria-label={updated ? 'New label' : 'Old label'}
+        required={updated} highlightTemplateSlots={updated} onChange={text => emitted.push(text)}
+        onReady={() => ready.push(document.querySelector('.helmx-md-prosemirror')?.getAttribute('aria-label') ?? '')} />
+    )
+    await withMountedRoot(view(false), async ({ host, rerender }) => {
+      await created.promise
+      const pm = q(host, '.helmx-md-prosemirror')!
+      await rerender(view(true))
+      await actAsync(release.resolve)
+      await waitNoQ(host, '.helmx-md-loading')
+      assert.deepEqual(ready, ['New label'])
+      assert.deepEqual([pm.textContent, pm.getAttribute('contenteditable'), pm.getAttribute('aria-required'), pm.dataset.placeholder],
+        ['New {{name}}', 'false', 'true', 'Updated'])
+      assert.equal(q(pm, '.helmx-md-slot-pill')?.textContent, '{{name}}')
+      await rerender(view(false))
+      assert.ok(q(host, '.helmx-md-prosemirror') === pm)
+      assert.deepEqual([calls, emitted, pm.textContent, pm.getAttribute('contenteditable'), pm.getAttribute('aria-required')], [1, [], 'Old', 'true', null])
+    })
+  })
+
   test('a late editor from a replaced loader cannot publish changes or displace the live instance', async () => {
     const runtime = await preloadMarkdownEditorRuntime()
     const created = deferred<Parameters<MarkdownEditorRuntime['createMarkdownWysiwygEditor']>[0]>()
@@ -1082,7 +1173,8 @@ describe('MarkdownEditor shared keymap, selectDomRange, incremental serializatio
       },
     }))
     const view = (value: string, loader?: typeof slow) => (
-      <MarkdownEditor value={value} loader={loader} onChange={text => events.push(text)} onReady={() => events.push(value)} />
+      <MarkdownEditor value={value} loader={loader} onChange={text => events.push(text)} onReady={() => events.push(value)}
+        onSave={() => events.push('save')} onEditorKeyDown={() => { events.push('key') }} />
     )
     await withMountedRoot(view('first', slow), async ({ host, rerender }) => {
       const pending = await created.promise
@@ -1090,6 +1182,8 @@ describe('MarkdownEditor shared keymap, selectDomRange, incremental serializatio
       await waitForCondition(() => events.includes('second'))
       assert.ok(pending.signal?.aborted)
       pending.onUserMarkdownChange('stale')
+      pending.onSave?.()
+      pending.onKeyDown?.(new KeyboardEvent('keydown', { key: 'x' }), { textBeforeCursor: '', isAtDocStart: true, isAtDocEnd: true, inStructuredBlock: false })
       await actAsync(release.resolve)
       assert.deepEqual(events, ['second', 'destroy'])
       assert.deepEqual(qa(host, '.helmx-md-prosemirror').map(node => node.textContent), ['second'])
