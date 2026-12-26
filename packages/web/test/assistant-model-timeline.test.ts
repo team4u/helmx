@@ -10,7 +10,7 @@ import { normalizeModelCatalogInfo } from '../src/lib/api.js'
 import { createWebTranslator } from '../src/i18n/catalog.js'
 import {
   assistantModelBoundaryLabel, assistantModelFullLabel, assistantModelShortLabel,
-  buildAssistantModelBoundaries, buildTimelineItems, parseAssistantModelIdentity,
+  buildAssistantModelBoundaries, buildSettledTimelinePrefix, buildTimelineItems, parseAssistantModelIdentity, projectTimeline,
   parseLiveModelIdentity, sameAssistantModelIdentity, type AssistantModelIdentity, type AssistantTurn,
 } from '../src/conversation/timeline-model.js'
 import { assistantEntry as legEntry, collectToolTraces, toolRes } from './helpers/timeline-entries.js'
@@ -210,4 +210,22 @@ test('live 流式切换、generation.model 实时边界、结算零跳变与 Con
   const legHtml = renderTimeline([legEntry(1, txt('旧')), hEntry(2, 'q'), legEntry(3, txt('新'))], makeSummary(1, 'idle'))
   const busyHtml = renderTimeline([mEntry(1, 'faux', 'glm-4.6', txt('A'))], makeSummary(1, 'working'), { conversationId: 1, text: '流式中', tools: [], updatedAt: 9 })
   assert.ok(!legHtml.includes('model-boundary') && !legHtml.includes('实际生成模型') && !busyHtml.includes('model-boundary') && !busyHtml.includes('实际生成模型'))
+})
+
+test('模型切换后复用调用 ID 时只更新新回合，落库前后保持回合与工具键', () => {
+  const call = { type: 'toolCall', id: 'same', name: 'bash', arguments: { command: 'pwd' } }
+  const entries = [hEntry(1, 'check'), mEntry(2, 'p', 'first', [call]), trEntry(3, 'same', 'original')]
+  const prefix = buildSettledTimelinePrefix(entries)
+  const [original] = collectToolTraces(projectTimeline(prefix))
+  const live: ConversationLive = {
+    conversationId: 1, text: '', updatedAt: 4, tools: [{ callId: 'same', toolName: 'bash', status: 'running', result: 'next' }],
+    generation: { taskId: 2, attempt: 1, model: { provider: 'p', model: 'second' } },
+  }
+  const switched = projectTimeline(prefix, { live })
+  const settled = buildTimelineItems([...entries, mEntry(4, 'p', 'second', [call]), trEntry(5, 'same', 'next')])
+  const identities = (items: typeof switched) => assistantTurns(items).map(turn => [turn.key, turn.model, collectToolTraces([turn]).map(t => t.key)])
+  assert.deepEqual(identities(switched), identities(settled))
+  assert.deepEqual(collectToolTraces(switched).map(t => [t.status, t.resultText]), [['done', 'original'], ['running', 'next']])
+  assert.strictEqual(collectToolTraces(switched)[0], original)
+  assert.strictEqual(collectToolTraces(projectTimeline(prefix, { live: { ...live, generation: undefined } }))[0], original)
 })
