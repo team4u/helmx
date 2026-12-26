@@ -1,0 +1,76 @@
+import type { ConversationSummary } from '@helmx/protocol/browser'
+import type { DispatchList } from '../dispatch-actions.ts'
+import type { useText } from './model.ts'
+
+import type { DiscussionTopic } from '../topics.ts'
+export type { DiscussionTopic }
+export type Request = DispatchList['dispatches'][number]
+export type Requests = DispatchList
+export type Relation = DiscussionTopic | Request
+export type Directory = {
+  revision: number
+  groups: { id: string; label: string; archived?: boolean }[]
+  byConversation: Record<string, string>
+}
+export type Membership = { pluginId: string; directory: Directory }
+export type Branch<T extends Relation = Relation> = { relation: T; peer: ConversationSummary; incoming: boolean }
+export type Inbound = Branch<DiscussionTopic>
+
+export function branches<T extends Relation>(rows: readonly T[], id: number, members: Membership | undefined, get: (id: number) => ConversationSummary | undefined): Branch<T>[] {
+  const result: Branch<T>[] = []
+  for (const relation of rows) {
+    const { sourceConversationId: source, targetConversationId: target, scope } = relation
+    if (source === target || (source !== id && target !== id)) continue
+    const incoming = id === target
+    const peerId = incoming ? source : target
+    const peer = get(peerId)
+    if (peer?.id !== peerId || peer.parentConversationId !== undefined) continue
+    if (scope && (scope.pluginId !== members?.pluginId || !members.directory.groups.some(g => g.id === scope.id))) continue
+    // Direct requests can cross projects. Discussion links and independent delegations cannot.
+    if (scope || !('dispatchId' in relation) || relation.independent) {
+      const groups = members?.directory.byConversation
+      if (groups?.[source] !== scope?.id || groups?.[target] !== scope?.id) continue
+    }
+    result.push({ relation, peer, incoming })
+  }
+  return result
+}
+
+export function matchesAnchor(topic: Relation, entries?: readonly number[], calls?: readonly string[]) {
+  if ('sourceCallId' in topic && topic.sourceCallId) return calls?.includes(topic.sourceCallId) ?? false
+  if (topic.sourceEntryId) return entries?.includes(topic.sourceEntryId) ?? false
+  return entries === undefined && calls === undefined
+}
+
+export function topicKey(topic: DiscussionTopic) {
+  return JSON.stringify([topic.sourceConversationId, topic.targetConversationId, topic.scope?.pluginId, topic.scope?.id, topic.createdAt])
+}
+
+type Text = ReturnType<typeof useText>
+type Status = { label: string; tone: 'neutral' | 'accent' | 'ok' | 'warn' | 'err'; progress?: string }
+export function conversationStatus(peer: ConversationSummary, t: Text): Status {
+  if (peer.pendingAskCount) return { label: t('Waiting for input', '等待答复'), tone: 'warn' }
+  switch (peer.status) {
+    case 'working': return { label: t('Working', '进行中'), tone: 'accent', progress: peer.doing !== 'thinking...' ? peer.doing : undefined }
+    case 'blocked': return { label: t('Blocked', '遇到阻塞'), tone: 'warn' }
+    case 'error': return { label: t('Error', '出错'), tone: 'err', progress: peer.lastError }
+    case 'done': return { label: t('Turn complete', '本轮完成'), tone: 'ok' }
+    case 'idle': return { label: t('Idle', '空闲'), tone: 'neutral' }
+  }
+}
+
+export function requestStatus(task: Request, worker: ConversationSummary, t: Text): Status {
+  const live = !task.turnEnded && (task.scope || task.independent) && task.submissionId && worker.runSubmissionId === task.submissionId
+  switch (task.status) {
+    case 'preparing': return { label: t('Preparing', '准备中'), tone: 'neutral' }
+    case 'sending': return { label: t('Sending', '投递中'), tone: 'accent' }
+    case 'failed': return { label: t('Dispatch failed', '委托失败'), tone: 'err', progress: task.error }
+    case 'closed': return { label: t('Closed', '已结束'), tone: 'neutral' }
+    case 'result': return { label: t('Reported', '已回报'), tone: 'ok' }
+    case 'blocked':
+      if (!task.reports.at(-1)?.automaticAsk) return { label: t('Blocked', '遇到阻塞'), tone: 'warn' }
+      break
+  }
+  if (live && (worker.pendingAskCount || worker.status === 'working' || worker.status === 'blocked')) return conversationStatus(worker, t)
+  return { label: task.turnEnded ? t('Turn ended · Awaiting report', '本轮结束 · 等待回报') : t('Awaiting report', '等待回报'), tone: 'neutral' }
+}

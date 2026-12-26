@@ -38,6 +38,7 @@ import { useAskDockPendingKey } from './ask-dock-model.js'
 import { AskDock } from './AskDock.js'
 import { ComposerCommandBanner, ComposerRecoveryBanner } from './ComposerCommandBanner.js'
 import { ComposerInputShell, type ComposerAttachmentItem } from './ComposerInputShell.js'
+import { ConversationSelection } from './ConversationSelection.js'
 import { ComposerSendControls } from './ComposerSendControls.js'
 import { ModelPicker } from './ModelPicker.js'
 import { SessionEnvBar } from './SessionEnvBar.js'
@@ -75,6 +76,8 @@ export interface ComposerProps {
   prefill: ComposerPrefill | null
   onEditingEntryIdChange?: (entryId: number | null) => void
   onSendingChange?: (sending: boolean) => void
+  independent?: boolean
+  onSubmitted?: () => void
   onNewThread?: (opts?: { flush?: boolean }) => void
   isSplit?: boolean
   staged?: boolean
@@ -95,6 +98,8 @@ export const Composer = memo(function Composer({
   prefill,
   onEditingEntryIdChange,
   onSendingChange,
+  independent,
+  onSubmitted,
   onNewThread,
   isSplit = false,
   staged = true,
@@ -149,6 +154,8 @@ export const Composer = memo(function Composer({
       conversation,
       prefill,
       onSendingChange,
+      independent,
+      onSubmitted,
       onNewThread,
       textareaRef,
       slashPluginCommands,
@@ -426,6 +433,9 @@ export const Composer = memo(function Composer({
           toolbar: <PluginSlot {...slotBase} name={COMPOSER_TOOLBAR_SLOT} className="composer-toolbar-slot" slotProps={composerSlotProps} />,
           sendControls: (
             <span className="composer-send-controls" onMouseDown={(e) => { if (composerCollapsed) e.preventDefault() }}>
+              {!isCommand && !sendState.sending && sendState.editingEntryId === null && !sendState.templateSession && (
+                <ConversationSelection conversationId={conversation.id} isSplit={isSplit} text={sendState.text} draftGroups={sendState.draftGroups} />
+              )}
               <ComposerSendControls
                 working={working}
                 modelSendBlocker={modelSendBlocker}

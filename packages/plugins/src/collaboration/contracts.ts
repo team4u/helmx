@@ -1,10 +1,28 @@
 import { HelmxError, s, type DraftScope, type HelmxPluginContext } from '@helmx/protocol'
+import { PROJECT_MEMBERSHIP_DOC, PROJECTS_PLUGIN_ID } from '../projects/contracts.js'
 
 export const COLLABORATION_PLUGIN_ID = 'builtin:collaboration'
 export const COLLABORATION_CAPABILITY_ID = 'helmx.conversation-collaboration'
 export const COLLABORATION_SCOPE_CAPABILITY_ID = 'helmx.collaboration-scope'
 export const sameScope = (a?: DraftScope | null, b?: DraftScope | null) => a?.pluginId === b?.pluginId && a?.id === b?.id
 export const scopeSchema = s.object({ pluginId: s.string({ minLength: 1, maxLength: 128 }), id: s.string({ minLength: 1, maxLength: 128 }) })
+// Omit for actions without a saved source. Explicit null pins an independent conversation.
+export const expectedScopeSchema = s.optional(s.nullable(scopeSchema))
+
+// A disabled directory cannot turn a stored member into an independent conversation.
+export function hiddenMembership(ctx: HelmxPluginContext, id: number) {
+  return ctx.host.hasStoredSessionDoc(PROJECTS_PLUGIN_ID, PROJECT_MEMBERSHIP_DOC, id) === true
+}
+
+export function matchesSourceScope(
+  ctx: HelmxPluginContext, id: number, expected: DraftScope | null | undefined,
+  provider: { pluginId: string } | undefined, group: { id: string } | undefined,
+) {
+  if (expected === undefined) return true
+  if (!provider && hiddenMembership(ctx, id)) return false
+  return sameScope(expected, provider && group ? { pluginId: provider.pluginId, id: group.id } : null)
+}
+
 export const cid = s.integer({ minimum: 1, maximum: Number.MAX_SAFE_INTEGER })
 export const trackingSchema = s.enum(['open', 'resolved'])
 export type Tracking = 'open' | 'resolved'

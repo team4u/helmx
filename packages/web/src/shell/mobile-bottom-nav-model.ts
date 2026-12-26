@@ -19,7 +19,7 @@ export function formatMobileNavTabCount(count: number): MobileNavTabCountMeta {
 }
 
 export function activeMobileBottomNavTab(target: ResolvedTarget): MobileBottomNavTab | null {
-  if (target.kind === 'conversation') return 'conversations'
+  if (target.kind === 'conversation' || target.kind === 'assistant') return 'conversations'
   if (target.kind === 'overview') return null
   if (target.kind === 'screen') return 'apps'
   if (target.kind === 'agent') return 'new'

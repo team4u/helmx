@@ -38,7 +38,7 @@ function fixture(t: Pick<TestContext, 'onTestFinished'>) {
     exclusive: fn => queue.enqueue(async () => { locked = true; try { return await fn() } finally { locked = false } }),
   }
   const options = {
-    guard: false, failLookup: false, missingPath: false,
+    guard: false, failLookup: false, missingPath: false, onCanonicalRoot: () => {},
     before: async (_delivery: Delivery) => {}, after: async (_delivery: Delivery) => {},
   }
   let conversations = new Map([peer(1), peer(2), peer(3), peer(4, { parentConversationId: 1 }), peer(5)].map(c => [c.id, c]))
@@ -68,6 +68,7 @@ function fixture(t: Pick<TestContext, 'onTestFinished'>) {
       kv, seedConversations: [...conversations.values()], seedProfiles: [{ id: 'assistant' }, { id: 'reviewer' }], onlineNodes: new Set(['remote']),
       backend: {
         scopedFs: ({ rootPath }) => ({ canonicalRoot: async () => {
+          options.onCanonicalRoot()
           if (options.missingPath) throw new HelmxError('not_a_directory', 'bad cwd', 400)
           return rootPath
         } }) as ScopedNodeFs,
@@ -139,6 +140,46 @@ const dispatchTest = test.extend<{ f: DispatchFixture; h: DispatchHost; standalo
   f: async ({ onTestFinished }, provide) => provide(fixture({ onTestFinished })),
   h: async ({ f }, provide) => provide(await f.boot()),
   standalone: async ({ f }, provide) => provide(await f.boot(false)),
+})
+
+dispatchTest('stale source scope refuses inline delegation before creating or sending to a peer', async ({ f, h }) => {
+  const input = { placement: 'inline', text: 'Delegate', requestId: 'draft' }
+  for (const expectedScope of [null, { ...scope, id: 'old' }, { ...scope, pluginId: 'other' }]) {
+    await assertRejectsCode(() => h.dispatch({ ...input, expectedScope }), 'dispatch_scope_changed', 409)
+  }
+  f.members.delete(1)
+  await assertRejectsCode(() => h.dispatch({ ...input, expectedScope: scope }), 'dispatch_scope_changed', 409)
+  assert.equal(h.createdConversations.length, 0)
+  assert.equal((await h.list()).total, 0)
+  assert.deepEqual(f.sent, [])
+  await h.dispatch({ ...input, expectedScope: null })
+  assert.equal(h.createdConversations.length, 1)
+  assert.equal(f.sent.length, 1)
+})
+
+dispatchTest('membership changing during peer preparation leaves no creation intent or peer', async ({ f, h }) => {
+  const input = { placement: 'inline', text: 'Delegate', requestId: 'draft', expectedScope: scope }
+  f.options.onCanonicalRoot = () => { f.members.delete(1) }
+  await assertRejectsCode(() => h.dispatch(input), 'dispatch_scope_changed', 409)
+  assert.equal(h.createdConversations.length, 0)
+  assert.equal((await h.list()).total, 0)
+  assert.deepEqual(f.sent, [])
+  f.options.onCanonicalRoot = () => {}
+  f.members.set(1, f.group)
+  const task = await h.dispatch(input)
+  assert.deepEqual(task.scope, scope)
+  assert.equal(h.createdConversations.length, 1)
+})
+
+dispatchTest('inline delegation links a verified source entry and cannot be replayed at another anchor', async ({ h, f }) => {
+  const input = { ...request, targetConversationId: 1, sourceEntryId: 10 }
+  await assertRejectsCode(() => h.dispatch(input, 2), 'validation_error')
+  const action = { ...input, placement: 'inline' }
+  const { dispatchId } = await h.dispatch(action, 2)
+  const [task] = (await h.list({ dispatchId })).dispatches
+  assert.deepEqual([task?.placement, task?.sourceEntryId, task?.sourceConversationId], ['inline', 10, 2])
+  await assertRejectsCode(() => h.dispatch({ ...action, sourceEntryId: 23 }, 2), 'request_id_conflict')
+  assert.equal(f.sent.length, 1)
 })
 
 dispatchTest('dispatch creates one foreground peer using the scope defaults, tracks, isolates and resumes the same target', async ({ f, h }) => {

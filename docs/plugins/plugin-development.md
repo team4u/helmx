@@ -493,9 +493,11 @@ function PanelBody(): ReactNode {
 5. **32 KiB 上限与 LRU 淘汰**：单条序列化值默认上限 **32 KiB UTF-8**（`maxBytes`）；超限时值仅保留在内存态且同步清除磁盘旧副本（既不触发存储配额错误，也不在刷新后复活旧数据）。带 `scopeKey` 的条目按 `(owner, key)` 维度执行 `maxScopes`（默认 30）LRU 淘汰。
 6. **防僵尸 `clear()` 与降级行为**：`debounceMs` 防抖写入会在 `pagehide` / `visibilitychange(hidden)` 时自动刷盘；重置或清空状态时调用返回的第三个函数 `clear()`，会**同步取消在途防抖定时器并立即删除存储键**，彻底避免清空后立即刷新导致旧值复活。支持 `enabled: false` 按条件关闭持久化（如分屏预览态）；在无 `<UiStateProvider>` 的单测或 SSR 环境中自动退化为普通 React `useState`。可折叠区块可直接通过 `<ScreenSection collapsible persistKey="..." persistTier="local">` 复用同一基座。
 
-### 10 个宿主保留插槽（`HOST_SLOT_CATALOG`）
+提供会话分组的 `sidebar.item` 可以用 `conversationGroups.membershipDoc` 指明存储成员关系的公开持久 `sessionDoc`。有归属时存入文档，解除归属时删除。宿主依据文档是否存在提供 `ConversationSummary.hasGroupMembership`，停用分组提供方期间也能核对。需要确保输入只进入独立会话时，在 `meta` 传入 `[CORE_CONVERSATION_GROUPS]: { scopeId: null }`。宿主在输入钩子前和提交前各检查一次。
 
-通过 `ctx.ui.slot({ id, target, order?, priority?, client })` 可把组件精确注入宿主的 10 个保留扩展区（定义于 `packages/protocol/src/ui.ts`；这些虚拟目标名不对应同名内置插件）：
+### 12 个宿主保留插槽（`HOST_SLOT_CATALOG`）
+
+通过 `ctx.ui.slot({ id, target, order?, priority?, client })` 可把组件精确注入宿主的 12 个保留扩展区（定义于 `packages/protocol/src/ui.ts`；这些虚拟目标名不对应同名内置插件）：
 
 | 协议常量 | 目标标识 | 会话上下文 | 组件接收 Props 与使用纪律 |
 | :--- | :--- | :--- | :--- |
@@ -507,6 +509,8 @@ function PanelBody(): ReactNode {
 | `COMPOSER_MENU_SLOT` | `builtin:composer/menu` | `optional` | `ComposerMenuSlotProps`（在 `ComposerToolbarSlotProps` 基础上增加 `onCloseMenu`）；挂载进输入框 `+` 菜单，优先用 `<DropdownMenuItem>` |
 | `COMPOSER_DOCK_SLOT` | `builtin:composer/dock` | `required` | `ComposerScopeProps` (`{ conversation, composer }`)；显示在输入框上方、AskDock 之上，无内容时返回 `null` 归零高度 |
 | `CONVERSATION_HEADER_SLOT` | `builtin:conversation/header` | `required` | `ConversationHeaderSlotProps` 接收当前会话、`isSplit`、`mobile` 和 `menuOpen`。在菜单打开期间通过副作用调用 `registerMenuItems(items)`，将返回值用作清理函数。后续确认弹窗放在标题组件内，菜单关闭时仍可操作。 |
+| `CONVERSATION_THREADS_SLOT` | `builtin:conversation/threads` | `required` | `ConversationThreadsSlotProps` 在 `header` 模式用 `registerAnchors` 登记来源，在 `inline` 按条目或调用 ID 显示关联内容，`map` 显示脉络。注册效果返回注销函数。 |
+| `CONVERSATION_SELECTION_SLOT` | `builtin:conversation/selection` | `required` | `ConversationSelectionSlotProps` 提供选中文字和可确定的来源条目。用 `registerActions` 登记选区操作，清理时注销。 |
 | `OVERVIEW_CARD_META_SLOT` | `builtin:overview/card-meta` | `required` | `OverviewCardMetaSlotProps` (`{ rootConversation, memberIds }`)；仅放只读徽章/跳转胶囊 |
 | `PREVIEW_TOOLBAR_SLOT` | `builtin:preview/toolbar` | `optional` | `PreviewToolbarSlotProps` (`{ source, name, mime, markdown, loaded, textExceeded?, surface, onFeedback? }`)。挂载在产物与工作区文件预览工具栏，仅放 `sm (28px)` 动作按钮。弹窗提供 `onFeedback(message, tone, body?)`，调用它可就地显示操作结果或错误。内联预览可使用 `ctx.notify` |
 

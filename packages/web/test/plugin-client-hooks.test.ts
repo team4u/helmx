@@ -348,6 +348,7 @@ test('openAgentStandby：分屏/窄屏退化、幂等草稿与引用、replaceTa
 
 test('opt-in standby prefill keeps saved, attached, in-flight and anchored drafts untouched', () => {
   const store = makeTestStore()
+  const calls = spyOpenTarget(store)
   const ctx = createPluginClientContext(createPluginClientHostPort(store), 'team', 1)
   const options = { onlyIfEmpty: true, appendText: 'Which constraints matter?', references: [{ provider: 'core:conversation', id: '1', label: 'Source' }] }
   const open = (id: string) => ctx.openAgentStandby('coder', { draftScope: { pluginId: 'team', id }, ...options })
@@ -355,7 +356,7 @@ test('opt-in standby prefill keeps saved, attached, in-flight and anchored draft
   const saved = { text: 'saved text', references: [], updatedAt: 1 }
   const address = { owner: 'host', key: COMPOSER_DRAFT_KEY, scopeKey: standbyDraftScopeKey(key('saved')) }
   store.uiState.set(address, saved, { tier: 'session' })
-  open('saved')
+  assert.equal(open('saved'), false)
   assert.equal(getStandbyDraft(key('saved')).text, '')
   assert.deepEqual(store.uiState.get(address, null, { tier: 'session' }), saved)
   const patches = [
@@ -365,14 +366,17 @@ test('opt-in standby prefill keeps saved, attached, in-flight and anchored draft
   for (const [index, patch] of patches.entries()) {
     const id = `case-${index}`
     const prior = updateStandbyDraft(key(id), patch)
-    open(id)
+    assert.equal(open(id), false)
     assert.equal(getStandbyDraft(key(id)), prior)
   }
   assert.ok(store.getNotices().some(n => /草稿|draft/i.test(n.title)))
-  open('empty')
+  assert.deepEqual(calls, [])
+  assert.ok(!getStandbyFocusRequest())
+  assert.equal(open('empty'), true)
   const seeded = getStandbyDraft(key('empty'))
   assert.equal(seeded.text, options.appendText)
   assert.deepEqual(seeded.references, options.references)
-  open('empty')
+  assert.equal(open('empty'), false)
+  assert.equal(calls.length, 1)
   assert.equal(getStandbyDraft(key('empty')), seeded)
 })

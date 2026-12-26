@@ -168,6 +168,7 @@ export function rightStageFrameKey(frame: RightStageFrame): string {
     case 'artifact': return `artifact:${frame.artifactId.trim()}`
     case 'agent': return `a:${agentSlot(frame)}`
     case 'screen': return frame.rightStageKey ?? `views:${frame.pluginId}/${frame.screenId}`
+    case 'assistant': return 'assistant'
     case 'overview': return 'overview'
     default: return `settings:${frame.kind}`
   }

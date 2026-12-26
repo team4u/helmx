@@ -11,6 +11,7 @@ import {
   isBuiltinNamespace,
   isPlainObject,
   parseNonEmptyLocalizedText,
+  parsePluginUiContribution,
   pickDefinedFields,
   redactJsonValue,
   type HelmxPluginContext,
@@ -563,6 +564,17 @@ async function defineAndActivate(
   let persisted = false;
   try {
     await state.definition.definePlugin(ctx.createPluginContext(state, state.epoch));
+    const groups = ctx.uiRegistry.getUiByPlugin(pluginId).flatMap(item => {
+      const ui = parsePluginUiContribution(item);
+      if (ui?.surface !== 'sidebar.item' || !ui.spec.conversationGroups) return [];
+      const { doc, membershipDoc } = ui.spec.conversationGroups;
+      if (membershipDoc && !ctx.docRegistry.listPublicDocDescriptors(pluginId).some(d =>
+        d.kind === 'sessionDoc' && d.name === membershipDoc && d.durable)) {
+        throw new HelmxError('invalid_ui_spec', `${pluginId} conversationGroups.membershipDoc must name a public durable sessionDoc: ${membershipDoc}`, 400);
+      }
+      return [{ doc, membershipDoc }];
+    });
+    state.conversationGroups = groups.length ? groups : undefined;
     assertUiCompleterActionBindings(pluginId, ctx.uiRegistry, ctx.capabilityRegistry, ctx.plugins, false);
     registration?.options.onManifestProjected?.(buildPluginManifestProjection({ ...ctx, state, includeCurrentRegistrations: true }));
     if (registration?.wantsEnabled === false) {

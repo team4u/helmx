@@ -48,7 +48,7 @@ export const field = {
   choice, dictOf,
 }
 
-export const SIDEBAR_VIEWS_PREFERENCE_SCHEMA = s.object({
+const SIDEBAR_VIEWS_PREFERENCE_SCHEMA = s.object({
   pinnedOverrides: dictOf(bool, {
     propertyNames: { pattern: SIDEBAR_VIEW_SCREEN_KEY_PATTERN },
     maxProperties: MAX_SIDEBAR_VIEW_PREF_ENTRIES,
@@ -57,4 +57,9 @@ export const SIDEBAR_VIEWS_PREFERENCE_SCHEMA = s.object({
     maxItems: MAX_SIDEBAR_VIEW_PREF_ENTRIES,
     uniqueItems: true,
   }),
+})
+
+export const UI_PREFERENCES_SCHEMA = s.object({
+  assistantConversationId: field.optPosInt,
+  sidebarViews: SIDEBAR_VIEWS_PREFERENCE_SCHEMA,
 })

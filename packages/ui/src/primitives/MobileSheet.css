@@ -29,6 +29,18 @@
   box-sizing: border-box;
 }
 
+.helmx-mobile-sheet-footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  padding: 8px 12px max(8px, env(safe-area-inset-bottom));
+  flex-shrink: 0;
+  border-top: 1px solid var(--line-2);
+}
+.helmx-mobile-sheet-body:has(+ .helmx-mobile-sheet-footer) { padding-bottom: 8px; }
+
 @media (max-width: 860px) {
   .helmx-modal-backdrop.helmx-mobile-sheet-backdrop { justify-content: flex-end; padding: 0; }
   /* 底部弹层不沿用 --shadow-modal 的柔光阴影，按主题用 --shadow-sheet 收边 */

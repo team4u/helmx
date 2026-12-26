@@ -2,7 +2,7 @@
 import { s, type Schema, type Infer } from './schema-builder.js'
 import { CONVERSATION_DTO_SCHEMAS } from './conversation-schemas.js'
 import { defineEventPayloads } from './event-payloads.js'
-import { field, openObject, SIDEBAR_VIEWS_PREFERENCE_SCHEMA } from './wire.js'
+import { field, openObject, UI_PREFERENCES_SCHEMA } from './wire.js'
 
 const STREAM_BLOCK = field.choice(['text', 'thinking', 'toolCall'] as const)
 const POS_OUTPUT = s.number({ exclusiveMinimum: 0 })
@@ -35,7 +35,7 @@ const ASK_DECISION = s.object({
 
 const { schemas, payloads } = defineEventPayloads({
   entry: CONVERSATION_DTO_SCHEMAS.entry,
-  preferences: s.object({ sidebarViews: SIDEBAR_VIEWS_PREFERENCE_SCHEMA }),
+  preferences: UI_PREFERENCES_SCHEMA,
   localizedTitle: LOC_NON_EMPTY,
   localizedBody: LOC_STR,
 })

@@ -322,6 +322,7 @@ export function targetToWorkspaceTabKey(target: ResolvedTarget, screens?: Screen
   switch (target.kind) {
     case 'conversation': return `c/${target.conversationId}`
     case 'agent': return `agent:${agentSlot(target)}`
+    case 'assistant': return 'assistant'
     case 'overview': return 'overview'
     case 'group': return `group:${target.groupId}`
     case 'screen': {
@@ -337,6 +338,7 @@ export const isPersistableWorkspaceTabKey = (key: string): boolean => !key.start
 
 export function parseWorkspaceTabKeyToTarget(key: string): ResolvedTarget | null {
   if (isPrototypeParamKey(key)) return null
+  if (key === 'assistant') return { kind: 'assistant' }
   if (key === 'overview') return { kind: 'overview' }
   if (key.startsWith('group:')) {
     const groupId = key.slice(6)
@@ -538,6 +540,10 @@ export function buildWorkspaceTabItem(
     const count = group?.panes.length
     const subtitle = count === undefined ? undefined : resolveLocalizedText({ en: `${count} ${count === 1 ? 'member' : 'members'}`, 'zh-CN': `${count} 个成员` }, catalog.locale)
     return { key, label, icon: 'folder', title: label, ...(subtitle ? { subtitle } : {}) }
+  }
+  if (key === 'assistant') {
+    const label = catalog.t('shell.assistant.title')
+    return { key, label, icon: 'orbit', title: label }
   }
   if (key === 'overview') {
     const label = catalog.t('shell.overview.title')

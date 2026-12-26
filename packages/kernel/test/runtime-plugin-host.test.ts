@@ -5,7 +5,7 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'vitest'
 import { fauxAssistantMessage, fauxToolCall } from '@earendil-works/pi-ai/providers/faux'
-import { TOOL_PRESENTATION_META_MAX_BYTES } from '@helmx/protocol'
+import { CORE_CONVERSATION_GROUPS, TOOL_PRESENTATION_META_MAX_BYTES } from '@helmx/protocol'
 import { actionToolAlias } from '../src/plugins/index.js'
 import { withResource, fauxToolMsg, assertRejectsCode, useTempDir, waitFor } from './helpers.js'
 import { collectSettled } from './helpers/conv-fixture.js'
@@ -355,6 +355,51 @@ describe('real PluginHost integration', () => {
     assert.equal(r4.last, 'plugin trailing note')
   })
 
+  it('rejects membership declarations without a public durable sessionDoc even on disabled registration', async t => {
+    const kernel = await openTestRuntime(t, { prefix: 'helmx-ph-group-doc-' })
+    const id = 'test:teams'
+    for (const options of [{ public: false }, { public: true, durable: false }]) {
+      const definition = makeTestPlugin(id, ctx => {
+        ctx.ui.sidebarItem({
+          id: 'teams', label: 'Teams', target: `screen:${id}/teams`,
+          conversationGroups: { doc: 'directory', membershipDoc: 'member', label: 'Team', groupParam: 'team' },
+        })
+        ctx.sessionDoc('member', null, options)
+      })
+      await assertRejectsCode(() => kernel.plugins.register(definition, { enabled: false }), 'invalid_ui_spec', 400)
+    }
+  })
+
+  it('checks independent input before hooks and again if a provider adds membership during a transform', async t => {
+    const kernel = await openTestRuntime(t, { prefix: 'helmx-ph-independent-' })
+    const meta = { [CORE_CONVERSATION_GROUPS]: { scopeId: null } }
+    kernel.__faux.setResponses([fauxAssistantMessage('no providers')])
+    await submitAndWait(kernel.conversations, 1, 'personal', { meta })
+    const pluginId = 'test:teams'
+    let hooks = 0
+    await kernel.plugins.register(makeTestPlugin(pluginId, ctx => {
+      const members = ctx.sessionDoc('member', null as string | null, { public: true })
+      ctx.ui.sidebarItem({
+        id: 'teams', label: 'Teams', target: `screen:${pluginId}/teams`,
+        conversationGroups: { doc: 'directory', membershipDoc: 'member', label: 'Team', groupParam: 'team' },
+      })
+      ctx.doc('directory', { byConversation: {} }, { public: true })
+      ctx.hook.onInput(payload => {
+        hooks++
+        members.set(payload.conversationId, 'a')
+        return { action: 'transform', value: { ...payload, input: { ...payload.input, meta: {} } } }
+      })
+    }))
+    const send = (guard: Record<string, unknown>) => kernel.conversations.submitInput(1, 'personal', { meta: guard })
+    await assertRejectsCode(() => send({ [CORE_CONVERSATION_GROUPS]: {} }), 'input_blocked', 400)
+    await assertRejectsCode(() => send({ ...meta, [pluginId]: { scopeId: 'a' } }), 'input_blocked', 409)
+    assert.equal(hooks, 0)
+    await assertRejectsCode(() => send(meta), 'input_blocked', 409)
+    await assertRejectsCode(() => send(meta), 'input_blocked', 409)
+    assert.equal(hooks, 1)
+    assert.equal((await kernel.conversations.getConversationDetail(1)).entries.filter(e => e.kind === 'helmx.input').length, 1)
+  })
+
   it('requires an active group provider before hooks and checks the original scope against its public directory before admission', async (t) => {
     const kernel = await openTestRuntime(t, { prefix: 'helmx-ph-scope-' })
     const pluginId = 'test:teams'
@@ -377,6 +422,7 @@ describe('real PluginHost integration', () => {
     })
     ctx.doc('directory', { byConversation: { 1: 'b' } }, { public: true })
   }))
+    await assertRejectsCode(() => send(null, CORE_CONVERSATION_GROUPS), 'input_blocked', 409)
     await assertRejectsCode(() => send(123), 'input_blocked', 400)
     await assertRejectsCode(() => send('a'), 'input_blocked', 409)
     await assertRejectsCode(() => send(null), 'input_blocked', 409)

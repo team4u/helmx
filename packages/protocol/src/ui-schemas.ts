@@ -106,7 +106,10 @@ const WorkbenchBadgeSchema = s.object({
 
 const GroupLabel: Schema<LocalizedText> = s.union([field.nonWhitespace, s.object({ en: field.optNonWhitespace, 'zh-CN': field.optNonWhitespace }, { minProperties: 1 })])
 const ConversationGroupsSchema = s.object({
-  doc: CompleterDocName, label: GroupLabel, groupParam: ScreenParamKey,
+  doc: CompleterDocName,
+  /** A row of this public durable sessionDoc denotes membership. Delete it on detach. */
+  membershipDoc: s.optional(CompleterDocName),
+  label: GroupLabel, groupParam: ScreenParamKey,
   homeParams: s.optional(ScreenParamsSchema),
   links: s.optional(s.array(s.object({ label: GroupLabel, icon: SearchKeyword, params: ScreenParamsSchema }), { minItems: 1, maxItems: 8 })),
 })

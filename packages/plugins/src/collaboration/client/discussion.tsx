@@ -50,10 +50,10 @@ type Directory = {
   groups: { id: string; label: string; profileId?: string; nodeId?: string; cwd?: string; archived?: boolean }[]
   byConversation: Record<string, string>
 }
-type RowProps = { proposal: DiscussionProposal; detail: ToolViewProps['detail'] }
+type RowProps = { entryId?: number; callId: string; proposal: DiscussionProposal; detail: ToolViewProps['detail'] }
 
 export function DiscussionRow(props: ToolViewProps) {
-  const { callId, detail, status, isError } = props
+  const { callId, detail, status, isError, inputEntryId: entryId } = props
   const t = useText()
   const binding = usePluginDocState<ScopeDirectory | null>('scope-directory')
   const label = t('Discussion suggestions', '讨论建议')
@@ -64,13 +64,13 @@ export function DiscussionRow(props: ToolViewProps) {
     actions={binding.error && <TimelineRowAction><Button variant="inline" size="xs" onClick={binding.retry}>{t('Retry', '重试')}</Button></TimelineRowAction>} />
   const directory = binding.data
   if (proposal && directory && (!proposal.scope || proposal.scope.pluginId === directory.pluginId)) {
-    return <DirectoryRow key={callId} proposal={proposal} detail={detail} directory={directory} />
+    return <DirectoryRow key={callId} entryId={entryId} callId={callId} proposal={proposal} detail={detail} directory={directory} />
   }
-  if (proposal?.scope === null) return <DiscussionActions key={callId} proposal={proposal} detail={detail} />
+  if (proposal?.scope === null) return <DiscussionActions key={callId} entryId={entryId} callId={callId} proposal={proposal} detail={detail} />
   return <TimelineRow title={label} detail={detail} icon="message-square" summary={t('Unavailable here', '当前会话不可用')} />
 }
 
-function DirectoryRow({ proposal, detail, directory }: RowProps & { directory: ScopeDirectory }) {
+function DirectoryRow({ entryId, callId, proposal, detail, directory }: RowProps & { directory: ScopeDirectory }) {
   const t = useText()
   const { data, error, retry, status } = usePluginDocState<Directory>(directory.doc, directory.pluginId)
   const { conversationId, scope } = proposal
@@ -81,10 +81,10 @@ function DirectoryRow({ proposal, detail, directory }: RowProps & { directory: S
   if (problem) return <TimelineRow title={t('Discussion suggestions', '讨论建议')} icon="message-square" detail={detail} summary={problem} actions={error && <TimelineRowAction>
     <Button variant="inline" size="xs" onClick={retry}>{t('Retry', '重试')}</Button>
   </TimelineRowAction>} />
-  return <DiscussionActions proposal={proposal} detail={detail} group={group} members={data?.byConversation} />
+  return <DiscussionActions entryId={entryId} callId={callId} proposal={proposal} detail={detail} group={group} members={data?.byConversation} />
 }
 
-function DiscussionActions({ proposal, detail, group, members }: RowProps & { group?: Directory['groups'][number]; members?: Directory['byConversation'] }) {
+function DiscussionActions({ entryId, callId, proposal, detail, group, members }: RowProps & { group?: Directory['groups'][number]; members?: Directory['byConversation'] }) {
   const t = useText()
   const ctx = usePluginContext()
   const split = useComparison()
@@ -107,7 +107,10 @@ function DiscussionActions({ proposal, detail, group, members }: RowProps & { gr
       if (members?.[item.targetConversationId] === scope?.id) jump(`conversation:${item.targetConversationId}`)
       return
     }
-    if (result.reference.provider !== ctx.pluginId || result.reference.target !== `conversation:${conversationId}`) return
+    if (result.reference.provider !== ctx.pluginId || !new RegExp(`^conversation:${conversationId}(?:\\?entry=[1-9][0-9]*)?$`).test(result.reference.target ?? '')) {
+      ctx.notify(t('Invalid source reference', '无法核实原会话引用'), 'error')
+      return
+    }
     if (profileId !== result.profileId || group?.nodeId !== result.nodeId || group?.cwd !== result.cwd) {
       ctx.notify(t('Defaults changed. Try again.', '默认设置已变更，请重试。'), 'warning')
       return
@@ -135,7 +138,7 @@ function DiscussionActions({ proposal, detail, group, members }: RowProps & { gr
         const choice = { ...item }
         if (!resume) delete choice.targetConversationId
         selected.current = choice
-        void action.run('suggest_discussion', { conversationId, suggestions: [choice] }, { key: `${index}/${resume ? 'resume' : 'new'}` })
+        void action.run('suggest_discussion', { conversationId, ...(!resume && { sourceCallId: callId, ...(entryId && { sourceEntryId: entryId }) }), suggestions: [choice] }, { key: `${index}/${resume ? 'resume' : 'new'}` })
           .finally(() => { selected.current = undefined })
       }} />)}
   </div>

@@ -24,7 +24,7 @@ import { HELMX_LOCALES } from './locale.js'
 import { OMNIBOX_MAX_QUERY_LIMIT, OMNIBOX_MAX_SURFACE_PARAMS_LENGTH, OMNIBOX_SURFACE_KINDS } from './search.js'
 import { SKILL_ID_PATTERN } from './skill-contract.js'
 import { SKILL_KIT_PLUGIN_MODES } from './skill-kits.js'
-import { field, MAX_SAFE_INT, object, openObject, optional, patternMap, SIDEBAR_VIEWS_PREFERENCE_SCHEMA } from './wire.js'
+import { field, MAX_SAFE_INT, object, openObject, optional, patternMap, UI_PREFERENCES_SCHEMA } from './wire.js'
 import { ENV_NAME_REGEX } from './utils.js'
 
 export const REQUEST_SCHEMA_PATTERNS = Object.freeze({
@@ -310,7 +310,7 @@ export const REQUEST_SCHEMAS = Object.freeze({
     timeoutMs: s.optional(s.integer({ minimum: 1, maximum: ENV_EXEC_MAX_TIMEOUT_MS })),
     stream: field.optBool,
   }),
-  uiPreferencesPut: s.object({ sidebarViews: SIDEBAR_VIEWS_PREFERENCE_SCHEMA }),
+  uiPreferencesPut: UI_PREFERENCES_SCHEMA,
 })
 
 type R = typeof REQUEST_SCHEMAS

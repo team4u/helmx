@@ -443,7 +443,7 @@ export function createStoreNavActions(
       const restored = tabs.resolveHomeLandingCandidate(input, isInlineRightStageViewport())
       if (!restored) {
         const home = defaultSpaceTarget('conversations', input)
-        if (home) publicNavActions.openTarget(home, { history: 'replace' })
+        if (home) publicNavActions.openTarget({ kind: 'assistant' }, { history: 'replace' })
         return
       }
       store.pendingHistoryMode = 'replace'

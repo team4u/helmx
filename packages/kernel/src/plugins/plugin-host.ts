@@ -5,6 +5,7 @@
 import { createKeyedMutex } from '@helmx/env-io';
 import {
   CONVERSATION_ACTION_GUARD_CAPABILITY_ID,
+  CORE_CONVERSATION_GROUPS,
   HelmxError,
   compareCodeUnit,
   isBuiltinNamespace,
@@ -12,7 +13,6 @@ import {
   isPlainObject,
   isValidCoreOwnerId,
   ownValue,
-  parsePluginUiContribution,
   pluginConfigMetadata,
   pluginConfigProperties,
   s,
@@ -140,7 +140,12 @@ export class PluginHost {
       {
         sessionStore: options.sessionDocs,
         assertConversationExists: (id) => options.host.getConversation(id),
-        emitSessionDocUpdated: (doc) => options.host.emitEvent('plugin.session_doc.updated', { type: 'plugin.session_doc.updated', doc }),
+        emitSessionDocUpdated: (doc) => {
+          if (this.plugins.get(doc.pluginId)?.conversationGroups?.some(g => g.membershipDoc === doc.name)) {
+            options.host.emitEvent('conversation.upsert', options.host.getConversation(doc.conversationId));
+          }
+          options.host.emitEvent('plugin.session_doc.updated', { type: 'plugin.session_doc.updated', doc });
+        },
         redactText: (text) => this.redactProjectionText(text),
       },
     );
@@ -439,31 +444,66 @@ export class PluginHost {
 
   // --- hooks, actions, tools ---
 
+  hasGroupMembership(conversationId: number): boolean {
+    for (const [pluginId, state] of this.plugins) {
+      if (!state.conversationGroups) continue;
+      for (const { membershipDoc } of state.conversationGroups) {
+        // Registration requires a durable session store. Never invoke a disabled plugin to read it.
+        if (membershipDoc && this.options.sessionDocs!.get(pluginId, membershipDoc, conversationId) !== undefined) return true;
+      }
+    }
+    return false;
+  }
+
+  private matchesGroup(pluginId: string, name: string, conversationId: number, scopeId: string | null): boolean {
+    const doc = this.getPublicDoc(pluginId, name).value;
+    if (!isPlainObject(doc) || !isPlainObject(doc.byConversation)) {
+      throw new HelmxError('input_blocked', `Invalid conversation group directory ${pluginId}/${name}. Refresh before sending.`, 409);
+    }
+    const actual = ownValue(doc.byConversation, String(conversationId));
+    return scopeId === null ? actual === undefined : actual === scopeId;
+  }
+
+  assertIndependent(conversationId: number): void {
+    const blocked = () => new HelmxError('input_blocked', `Conversation #${conversationId} belongs to a group. Choose an independent conversation.`, 409);
+    if (this.hasGroupMembership(conversationId)) throw blocked();
+    for (const [pluginId, state] of this.plugins) {
+      if (!state.conversationGroups || !isPluginStateActive(state)) continue;
+      for (const { doc, membershipDoc } of state.conversationGroups) {
+        if (!membershipDoc && !this.matchesGroup(pluginId, doc, conversationId, null)) throw blocked();
+      }
+    }
+  }
+
   /** Pin the caller's expectations before transforms. First input may establish membership in a hook. */
   guardInputScopes(conversationId: number, meta: Record<string, unknown>): (() => void) | undefined {
     const checks: Array<() => void> = [];
+    const independent = Object.hasOwn(meta, CORE_CONVERSATION_GROUPS);
+    if (independent) {
+      const guard = meta[CORE_CONVERSATION_GROUPS];
+      if (!isPlainObject(guard) || guard.scopeId !== null || Object.keys(guard).length !== 1) {
+        throw new HelmxError('input_blocked', `${CORE_CONVERSATION_GROUPS} requires { scopeId: null }`, 400);
+      }
+      // Check before hooks can consume the input and again at admission, including newly enabled providers.
+      this.assertIndependent(conversationId);
+      checks.push(() => this.assertIndependent(conversationId));
+    }
     for (const [pluginId, value] of Object.entries(meta)) {
+      if (pluginId === CORE_CONVERSATION_GROUPS) continue;
       if (!isPlainObject(value) || !Object.hasOwn(value, 'scopeId')) continue;
       const { scopeId } = value;
       if (scopeId !== null && (typeof scopeId !== 'string' || !scopeId.trim())) {
         throw new HelmxError('input_blocked', `Invalid scopeId for ${pluginId}`, 400);
       }
+      if (independent && scopeId !== null) throw new HelmxError('input_blocked', 'An independent input cannot request group membership.', 409);
       const provider = this.getPluginLifecycle(pluginId);
-      const docs = this.uiRegistry.getUiByPlugin(pluginId).flatMap(item => {
-        const ui = parsePluginUiContribution(item);
-        return ui?.surface === 'sidebar.item' && ui.spec.conversationGroups ? [ui.spec.conversationGroups.doc] : [];
-      });
+      const docs = provider?.identity.conversationGroups;
       const unavailable = () => new HelmxError('input_blocked', `Conversation groups unavailable for ${pluginId}. Refresh before sending.`, 409);
-      if (!provider?.enabled || !docs.length) throw unavailable();
+      if (!provider?.enabled || !docs?.length) throw unavailable();
       checks.push(() => {
         const current = this.getPluginLifecycle(pluginId);
         if (!current?.enabled || current.identity !== provider.identity || current.epoch !== provider.epoch) throw unavailable();
-        const matches = (name: string) => {
-          const doc = this.getPublicDoc(pluginId, name).value;
-          if (!isPlainObject(doc) || !isPlainObject(doc.byConversation)) return false;
-          const actual = ownValue(doc.byConversation, String(conversationId));
-          return scopeId === null ? actual === undefined : actual === scopeId;
-        };
+        const matches = ({ doc }: { doc: string }) => this.matchesGroup(pluginId, doc, conversationId, scopeId);
         const confirmed = scopeId === null ? docs.every(matches) : docs.some(matches);
         if (!confirmed) throw new HelmxError('input_blocked', `Conversation ${conversationId} does not belong to the requested group for ${pluginId}. Refresh before sending.`, 409);
       });

@@ -11,7 +11,6 @@ import {
   cloneUiPreferences,
   createDefaultUiPreferences,
   HelmxError,
-  isSidebarViewsPreferenceCustomized,
   parseUiPreferencesStrict,
   type UiPreferences,
   type UiPreferencesChangedEvent,
@@ -25,6 +24,7 @@ export interface UiPreferencesEventPublisher {
 export interface UiPreferencesStoreOptions {
   readonly config: ConfigStorePort
   readonly assertWritable: () => void
+  readonly assertIndependent: (conversationId: number) => void
   readonly events?: UiPreferencesEventPublisher
 }
 
@@ -69,8 +69,10 @@ export class UiPreferencesStore {
     this.options.assertWritable()
     const validated = parseUiPreferencesStrict(input)
     await this.options.config.updateBy((currentConfig) => {
+      const id = validated.assistantConversationId
+      if (id !== undefined && id !== this.current.assistantConversationId) this.options.assertIndependent(id)
       const nextConfig = { ...currentConfig }
-      if (isSidebarViewsPreferenceCustomized(validated.sidebarViews)) {
+      if (!areUiPreferencesEqual(validated, createDefaultUiPreferences())) {
         nextConfig['uiPreferences'] = cloneUiPreferences(validated)
       } else {
         delete nextConfig['uiPreferences']

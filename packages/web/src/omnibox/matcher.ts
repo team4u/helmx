@@ -92,6 +92,7 @@ export function computeItemSurfaceAffinity(
       if (sameDefined(activeSurface.profileId, aff.profileId)) return declaresKind ? 'primary' : 'domain'
       return declaresKind && aff.profileId === undefined ? 'domain' : 'none'
     case 'group':
+    case 'assistant':
     case 'overview':
     case 'profiles':
     case 'models':

@@ -5,7 +5,7 @@
  */
 import { useCallback, useContext, useEffect, useMemo, useSyncExternalStore } from 'react'
 import {
-  CORE_CONVERSATION_REF_PROVIDER, CORE_WORKSPACE_REF_PROVIDER,
+  CORE_CONVERSATION_GROUPS, CORE_CONVERSATION_REF_PROVIDER, CORE_WORKSPACE_REF_PROVIDER,
   isPlainObject,
   MODEL_TIER_PREFIX,
   MODEL_THINKING_LEVELS,
@@ -834,7 +834,10 @@ export function buildStandbyCreateInit(
   return { profileId, ...envInit, ...(draft.model ? { model: draft.model } : {}) }
 }
 
+export const PERSONAL_DRAFT_PURPOSE = 'personal'
+
 export interface StandbySendDeps {
+  assertIndependent: (conversationId: number) => Promise<void>
   isProviderActive: (pluginId: string) => boolean
   isScopeAvailable: (scope: DraftScope) => boolean
   create: (init: ConversationInit) => Promise<ConversationSummary>
@@ -863,6 +866,7 @@ export async function executeStandbySend(
   profile?: Pick<Profile, 'nodeId' | 'cwd'>,
 ): Promise<StandbySendResult> {
   const { profileId, draftScope: scope } = coordinate
+  const independent = !scope && coordinate.purpose === PERSONAL_DRAFT_PURPOSE
   const key = standbyDraftKey(coordinate)
   const record = resolveStandbyDraft(getStandbyDraft(key), coordinate)
   const payload = record.text.trim()
@@ -912,11 +916,15 @@ export async function executeStandbySend(
     }
     if (stale()) return 'stale'
     if (record.thinkingLevel && !record.thinkingLevelSynced) {
+      if (independent) await deps.assertIndependent(conversationId)
+      if (stale()) return 'stale'
       await deps.patchThinkingLevel(conversationId, record.thinkingLevel)
       if (stale()) return 'stale'
       updateStandbyDraft(key, { thinkingLevelSynced: true })
     }
+    // A different window may have attached the conversation during the previous upload.
     for (const local of record.localFiles) {
+      if (independent) await deps.assertIndependent(conversationId)
       if (stale()) return 'stale'
       const meta = await deps.upload(conversationId, local.file)
       if (stale()) return 'stale'
@@ -927,11 +935,14 @@ export async function executeStandbySend(
       })
     }
     if (stale()) return 'stale'
+    if (independent) await deps.assertIndependent(conversationId)
+    if (stale()) return 'stale'
     const latest = getStandbyDraft(key)
     // Creation and uploads can outlive the plugin that owns this draft.
     checkProviders(latest)
     if (latest.localFiles.length || latest.text !== record.text || latest.references !== record.references || latest.templateSession !== record.templateSession) return 'stale'
-    const meta = scope ? { ...latest.inputMeta, [scope.pluginId]: { scopeId: scope.id } } : latest.inputMeta
+    const meta = scope ? { ...latest.inputMeta, [scope.pluginId]: { scopeId: scope.id } }
+      : independent ? { ...latest.inputMeta, [CORE_CONVERSATION_GROUPS]: { scopeId: null } } : latest.inputMeta
     await deps.submit(conversationId, {
       ...composerInput({ text: payload, references }, latest.uploaded, { model: latest.nextTurnModel, thinkingLevel: latest.nextTurnThinkingLevel }),
       ...(meta && Object.keys(meta).length > 0 ? { meta } : {}),

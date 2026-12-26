@@ -424,7 +424,7 @@ describe('WorkspaceScene store single-source lifecycle & multi-tab companion rig
       } : undefined)
       if (mode === 'remount') store.dispose()
       store.settleHomeLanding()
-      assert.deepEqual(store.getPrimaryTarget(), archived ? { kind: 'agent', profileId: 'coder' } : { kind: 'conversation', conversationId: 1 }, mode)
+      assert.deepEqual(store.getPrimaryTarget(), archived ? { kind: 'assistant' } : { kind: 'conversation', conversationId: 1 }, mode)
       if (!archived) expectStage(store, 1, mode === 'narrow', 'wb:1:artifacts')
       if (mode === 'desktop') assert.equal(store.pendingHistoryMode, 'replace')
       store.dispose()

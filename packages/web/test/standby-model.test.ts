@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { afterEach, describe, test, vi } from 'vitest'
-import type { Profile } from '@helmx/protocol'
+import { CORE_CONVERSATION_GROUPS, type Profile } from '@helmx/protocol'
 import { deferred } from '@helmx/test-kit'
 import { createWebTranslator } from '../src/i18n/catalog.js'
 import {
@@ -52,6 +52,7 @@ function scenario(coordinate: StandbyCoordinate = assistant) {
   let nextId = 9
   let artifact = 0
   const deps = {
+    assertIndependent: vi.fn<StandbySendDeps['assertIndependent']>(async () => {}),
     isProviderActive: vi.fn(() => true),
     isScopeAvailable: vi.fn(() => true),
     create: vi.fn<StandbySendDeps['create']>(async init => makeConversation(nextId++, { profileId: init.profileId })),
@@ -72,6 +73,32 @@ function scenario(coordinate: StandbyCoordinate = assistant) {
 
 describe('standby-model', () => {
   afterEach(() => resetStandbyDrafts())
+
+  test('personal draft checks every upload and final submission, retaining both attachment kinds on rejection', async () => {
+    const target = { ...assistant, purpose: 'personal' }
+    const id = standbyDraftKey(target)
+    const s = scenario(target)
+    const { draft } = admitStandbyFiles(getStandbyDraft(id), [makeFile('a.txt'), makeFile('b.txt')], enT)
+    updateStandbyDraft(id, { ...draft, text: 'private', inputMeta: { other: { enabled: true } } })
+    for (const expected of [1, 2]) {
+      s.assertIndependent.mockResolvedValueOnce(undefined).mockRejectedValueOnce(new Error('membership changed'))
+      await s.send('failed')
+      assert.equal(s.upload.mock.calls.length, expected)
+      assert.equal(s.submits.length, 0)
+      const retained = s.draft()
+      assert.equal(retained.error, 'membership changed')
+      assert.equal(retained.text, 'private')
+      assert.equal(retained.uploaded.length, expected)
+      assert.equal(retained.localFiles.length, 2 - expected)
+    }
+    s.submit.mockRejectedValueOnce(new Error('joined during submit'))
+    await s.send('failed')
+    assert.equal(s.draft().uploaded.length, 2)
+    await s.send('sent')
+    assert.deepEqual(s.submits.map(([, payload]) => payload.meta), Array(2).fill({ other: { enabled: true }, [CORE_CONVERSATION_GROUPS]: { scopeId: null } }))
+    assert.equal(s.creates.length, 1)
+    assert.equal(s.upload.mock.calls.length, 2)
+  })
 
   test('首发去重，按创建、思考档位、上传、提交顺序完成并清空', async () => {
     const s = scenario()

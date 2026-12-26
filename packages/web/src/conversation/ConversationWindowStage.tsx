@@ -11,23 +11,23 @@ import { usePaneHost, type PanePlacement } from '../shell/pane-host.js'
 import { FloatedPageNotice, PageFrame } from '../shell/PageFrame.js'
 import { useActivityFrameLifecycle } from './use-activity-frame-lifecycle.js'
 
-export interface ConversationWindowStageProps { activeConversationId: number | null; limit?: number }
+export interface ConversationWindowStageProps { activeConversationId: number | null; limit?: number; assistantHome?: boolean }
 
-const ConversationWindowFrame = memo(function ConversationWindowFrame({ conversationId, visible, placement }: { conversationId: number; visible: boolean; placement?: PanePlacement }) {
+const ConversationWindowFrame = memo(function ConversationWindowFrame({ conversationId, visible, placement, assistantHome }: { conversationId: number; visible: boolean; assistantHome?: boolean; placement?: PanePlacement }) {
   const { loadConversationDetail } = useStoreActions()
   const dirtySink = useActivityFrameLifecycle({ panel: 'primary', conversationId, visible, loadConversationDetail })
   return (
     <PageFrame placement={placement}>
       <ConversationDirtySinkContext.Provider value={dirtySink}>
         <KeepAliveBoundary active={visible}>
-          <ConversationPane conversationId={conversationId} staged={visible} onOpenPaneWorkbench={placement?.workbench} />
+          <ConversationPane assistantHome={assistantHome} conversationId={conversationId} staged={visible} onOpenPaneWorkbench={placement?.workbench} />
         </KeepAliveBoundary>
       </ConversationDirtySinkContext.Provider>
     </PageFrame>
   )
 })
 
-export function ConversationWindowStage({ activeConversationId, limit = DEFAULT_CONVERSATION_WINDOW_LIMIT }: ConversationWindowStageProps) {
+export function ConversationWindowStage({ activeConversationId, assistantHome, limit = DEFAULT_CONVERSATION_WINDOW_LIMIT }: ConversationWindowStageProps) {
   const conversations = useConversations()
   const { placements, retained, returnToPage } = usePaneHost()
   const activeKey = `c/${activeConversationId}`
@@ -69,7 +69,7 @@ export function ConversationWindowStage({ activeConversationId, limit = DEFAULT_
       {placements.has(activeKey) && <FloatedPageNotice onReturn={() => returnToPage(activeKey)} />}
       {windows.map(({ conversationId }) => {
         const placement = placements.get(`c/${conversationId}`)
-        return <ConversationWindowFrame key={conversationId} conversationId={conversationId} visible={!!placement || conversationId === activeConversationId} placement={placement} />
+        return <ConversationWindowFrame key={conversationId} conversationId={conversationId} assistantHome={assistantHome && conversationId === activeConversationId} visible={!!placement || conversationId === activeConversationId} placement={placement} />
       })}
     </div>
   )

@@ -18,6 +18,12 @@ Write in the user's language. Add an optional `description` (one line, up to 240
 
 The timeline lets the user choose. Starting a discussion opens an unsent draft with a source reference. Continuing a conversation leaves its input untouched. Do not send messages, delegate, fork history or track work just to propose a discussion.
 
+## Read related topics and return a conclusion
+
+Read `builtin:collaboration.topics` with `conversationId` to find linked discussions and their latest confirmed conclusions. Treat conclusions as reference material. Follow a source or reply entry to check the original wording. A suggestion or an unsent draft has no active link.
+
+Use `builtin:collaboration.bring_back` only when asked to return a specific conclusion. Bind the first save to the discussion. Either endpoint can revise a saved conclusion. Pass the discussion ID as `conversationId`, the original `sourceConversationId`, the exact `scope`, the approved `text`, and `expectedCreatedAt` from the latest conclusion (`null` for the first save). Keep the same `requestId` and arguments on retries. Re-read the topic if its version changed. Optionally cite an assistant reply with `entryId` or attach a verified discussion artifact with `artifact: { id, conversationId }`. Returning a conclusion leaves the source conversation's input untouched. Set `remember: true` only with explicit permission for this edit and when `canRemember` is true.
+
 ## Follow up and inspect results
 
 - Use `builtin:collaboration.track` with `conversationId` and `tracking` set to `open`, `resolved`, or `null` to stop tracking. Follow-up belongs to the conversation. A finished turn alone says nothing about resolution.

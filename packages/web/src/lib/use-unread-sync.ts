@@ -56,6 +56,9 @@ export function useUnreadSync({
     function clearUnread(id: number, candidate?: ConversationSummary): void {
       // Monitoring a live pane is independent of acknowledging its result, including after SSE reconnect.
       const { readingPaneTarget, visiblePaneConversationIds } = store.getState()
+      const primary = store.getPrimaryTarget()
+      if (!readingPaneTarget && primary.kind === 'conversation' && primary.view === 'map' && primary.conversationId === id
+          && modalConversationId(store.getActiveModal()) !== id) return
       if (readingPaneTarget !== null || visiblePaneConversationIds.includes(id)) {
         if (readingPaneTarget?.kind !== 'conversation' || readingPaneTarget.conversationId !== id) return
       }

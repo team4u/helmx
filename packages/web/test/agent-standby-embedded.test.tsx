@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import * as React from 'react'
 import { act } from 'react'
 import { afterEach, test } from 'vitest'
+import { CORE_CONVERSATION_GROUPS } from '@helmx/protocol/browser'
 import { ScreenHostContext, UiScope, UiStateScope } from '@helmx/ui'
 import {
   getStandbyDraft, getStandbyFocusRequest, requestStandbyFocus, standbyDraftKey, updateStandbyDraft,
@@ -19,6 +20,7 @@ import {
 } from './helpers/standby-app-harness.js'
 
 const { HostStoreProviders } = await import('./helpers/host-store.js')
+const { AssistantHome } = await import('../src/assistant/AssistantHome.js')
 const { AgentStandbyPane } = await import('../src/conversation/AgentStandbyPane.js')
 const { GroupComposerHost } = await import('../src/conversation/GroupComposerHost.js')
 const project = { kind: 'screen' as const, pluginId: 'team', screenId: 'list', params: { team: 'alpha' } }
@@ -69,6 +71,48 @@ function assertDraftMoved(store: ReturnType<typeof makeTestStore>, source: strin
   assert.equal(getStandbyDraft(standbyDraftKey({ panel: 'primary', ...next })).text, text)
   assert.equal(getStandbyDraft(key).text, '')
 }
+
+test('personal retry checks server membership before reupload, retains the draft and submits with an independent guard after detach', async () => {
+  installStandbyFetch()
+  const linked: Array<number | undefined> = []
+  const store = makeTestStore({
+    profiles: DEFAULT_STANDBY_PROFILES, conversations: state.conversations, primaryTarget: { kind: 'assistant' },
+    models: [{ id: 'test/model', provider: 'test', modelId: 'model', available: true, thinkingLevels: ['off'] }],
+    modelDefaults: { defaultModel: 'test/model' }, actionOverrides: { setAssistantConversation: id => { linked.push(id) } },
+  })
+  mounted = await mountDomRoot(<HostStoreProviders value={store}><AssistantHome /></HostStoreProviders>)
+  const editor = await waitForComposerEditor(mounted.host)
+  const personal = standbyDraftKey({ panel: 'primary', profileId: 'assistant', purpose: 'personal' })
+  const file = new File(['private'], 'private.txt', { type: 'text/plain' })
+  await actType(editor, 'private draft')
+  act(() => updateStandbyDraft(personal, { localFiles: [{ key: 'local', file, name: file.name, size: file.size, mimeType: file.type }] }))
+  state.uploadFailures = 1
+  await actClick(q('.btn-send'))
+  await waitForCondition(() => !!q('.agent-standby-error'))
+  assert.equal(state.uploadCalls.length, 1)
+  assert.equal(getStandbyDraft(personal).conversationId, 9)
+  // No directory or SSE update in the sending window.
+  const setMembership = (member: boolean) => {
+    state.conversations = state.conversations.map(c => c.id === 9 ? { ...c, hasGroupMembership: member } : c)
+  }
+  setMembership(true)
+  await actClick(q('.agent-standby-error button'))
+  await waitForCondition(() => !!q('.agent-standby-error')?.textContent?.includes('belongs to a group'))
+  assert.equal(state.uploadCalls.length, 1)
+  assert.deepEqual(state.submitCalls, [])
+  assert.deepEqual(linked, [])
+  assert.equal(getStandbyDraft(personal).text, 'private draft')
+  assert.ok(getStandbyDraft(personal).localFiles[0]?.file === file)
+  setMembership(false)
+  await actClick(q('.agent-standby-error button'))
+  await waitForCondition(() => linked.length === 1)
+  assert.deepEqual(linked, [9])
+  assert.equal(state.createCalls.length, 1)
+  assert.deepEqual(state.submitCalls, [{ id: 9, body: {
+    text: 'private draft', attachments: ['art-2'], meta: { [CORE_CONVERSATION_GROUPS]: { scopeId: null } },
+  } }])
+  assert.equal(getStandbyDraft(personal).text, '')
+})
 
 test('group host follows changed defaults only after the current draft is clear', async () => {
   const { store, root } = await mountProject()

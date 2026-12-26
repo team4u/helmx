@@ -77,15 +77,15 @@ function resetEmptyHash(): void {
 test.each([
   ['存在可见根会话', [CONV_ROOT]],
   ['无会话时落到首个可用角色', []],
-])('空 Hash 首页落地（%s）：replace 落到对话空间默认角色待命页且不新增历史项', async (_label, convs) => {
+])('空 Hash 首页落地（%s）：replace 落到对话空间个人助手且不新增历史项', async (_label, convs) => {
   const restore = stubHomeFetch({ snapshotPayload: snapshotOf(convs) })
   try {
     resetEmptyHash()
     const histBoot = window.history.length
     await withProbeApp(async (app) => {
       await app.waitFor(allReady)
-      await app.waitFor((o) => o.primaryTarget.kind === 'agent' && o.primaryTarget.profileId === 'assistant')
-      assert.ok(window.location.hash === '#/a/assistant' && app.probe().historyLength === histBoot && window.history.length === histBoot)
+      await app.waitFor((o) => o.primaryTarget.kind === 'assistant')
+      assert.ok(window.location.hash === '#/assistant' && app.probe().historyLength === histBoot && window.history.length === histBoot)
     })
   } finally { restore() }
 })
@@ -148,10 +148,10 @@ test('取消落地：就绪前已有导航优先；慢资产阻塞 assetsLoaded 
   delayAssets('models')
   const histBoot = window.history.length
   await withProbeApp(async (app) => {
-    await app.waitFor((o) => o.authenticated && o.profilesLoaded && o.sseConnected && o.primaryTarget.kind === 'agent' && o.primaryTarget.profileId === 'assistant')
+    await app.waitFor((o) => o.authenticated && o.profilesLoaded && o.sseConnected && o.primaryTarget.kind === 'assistant')
     await settle(25)
     const cur = app.probe()
-    assert.ok(cur.profilesLoaded && !cur.assetsLoaded && cur.primaryTarget.kind === 'agent' && cur.primaryTarget.profileId === 'assistant' && window.location.hash === '#/a/assistant' && cur.historyLength === histBoot)
+    assert.ok(cur.profilesLoaded && !cur.assetsLoaded && cur.primaryTarget.kind === 'assistant' && window.location.hash === '#/assistant' && cur.historyLength === histBoot)
   })
 })
 
@@ -165,8 +165,8 @@ test('App 空 Hash 落地骨架屏不闪现 ProfileCenter、无角色揭开兜�
       await waitForCondition(() => host.querySelector('.home-landing-skeleton') !== null, 10_000, 15)
       assert.equal(sawProfileCenter, false)
       await act(async () => { profGate.resolve() })
-      await waitForCondition(() => host.querySelector('.agent-standby-pane') !== null, 10_000, 15)
-      assert.ok(!sawProfileCenter && host.querySelector('.home-landing-skeleton') === null && window.location.hash === '#/a/assistant')
+      await waitForCondition(() => host.querySelector('.assistant-home') !== null, 10_000, 15)
+      assert.ok(!sawProfileCenter && host.querySelector('.home-landing-skeleton') === null && window.location.hash === '#/assistant')
     } finally { obs.disconnect() }
   })
 
@@ -202,9 +202,9 @@ test('App 空 Hash 落地骨架屏不闪现 ProfileCenter、无角色揭开兜�
     return jsonOk([])
   })
   t.onTestFinished(() => { allowSecond = true; secondConnect.resolve(); resetSseClientTimings(); r4() })
-  window.history.replaceState(null, '', '#/a/assistant')
+  window.history.replaceState(null, '', '#/assistant')
   await withMountedRoot(e(App, { connectionBannerDelayMs: 80 }), async ({ host }) => {
-    await waitForCondition(() => host.querySelector('.agent-standby-pane') !== null, 10_000, 10)
+    await waitForCondition(() => host.querySelector('.assistant-home') !== null, 10_000, 10)
     assert.ok(host.querySelector('[data-notice="reconnecting"]') === null)
     await act(async () => { closeStream?.(); await new Promise((r) => setTimeout(r, 25)) })
     assert.ok(host.querySelector('[data-notice="reconnecting"]') === null)

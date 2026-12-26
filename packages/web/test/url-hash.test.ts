@@ -22,6 +22,19 @@ const primary = (primaryTarget: ResolvedTarget, patch: Partial<WorkspaceLocation
 })
 const roundtrip = (state: WorkspaceLocationState): WorkspaceLocationState => parseLocationHash(formatLocationHash(state))
 
+test('assistant and conversation map round trip with distinct locations, stable conversation identity and exact entry priority', () => {
+  const home = primary({ kind: 'assistant' })
+  assert.ok(hashHasPrimaryTarget('#/assistant'))
+  assert.deepEqual(roundtrip(home), home)
+  assert.deepEqual(resolveTargetString('assistant', []), home.primaryTarget)
+  const map = primary({ kind: 'conversation', conversationId: 9, view: 'map' }, { rightFrame: { kind: 'conversation', conversationId: 3 } })
+  assert.deepEqual(roundtrip(map), map)
+  const chat = conv(9, { rightFrame: map.rightFrame })
+  assert.ok(isSameResolvedTarget(map.primaryTarget, chat.primaryTarget) && !isSameLocationState(map, chat))
+  assert.deepEqual(parseLocationHash('#/c/9?view=map&entry=14').primaryTarget, { kind: 'conversation', conversationId: 9, entryId: 14 })
+  assert.deepEqual(parseLocationHash('#/c/9?view=bogus'), conv(9))
+})
+
 // The same route examples exercise the bare path, the browser hash, and the
 // declarative API (including whitespace around an alias). Each target is literal.
 const routes: Array<[string, ResolvedTarget, ...string[]]> = [

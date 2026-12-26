@@ -13,6 +13,7 @@ import {
   type HelmxPluginContext, type PluginKvHandle, type PluginSessionDocHandle, type TurnOutcome,
 } from '@helmx/protocol'
 import { agentTurnModel, isUnsupportedOperation } from '../conversation-guards.js'
+import { matchesSourceScope } from '../collaboration/contracts.js'
 import { PROJECT_CONTEXT_CAPABILITY_ID, type ProjectContextCapability } from '../contracts.js'
 import {
   asConversationEntryEvent, asDeletedConversationId, createKeyedQueue, errorMessageOf,
@@ -524,6 +525,14 @@ export class BtwRunner {
       const parent = host.getConversation(parentConversationId)
       const projects = this.projectProvider
       const project = projects?.impl.resolve(parentConversationId)
+      const assertSource = () => {
+        if (input.expectedScope === undefined) return
+        const current = this.projectProvider
+        if (!matchesSourceScope(this.deps.ctx, parentConversationId, input.expectedScope, current, current?.impl.resolve(parentConversationId))) {
+          throw new HelmxError('project_membership_changed', '会话归属已变更，请核对原会话后再提问。', 409)
+        }
+      }
+      assertSource()
       const config = this.deps.getConfig()
       const effectiveModel = normalizeBtwModel(input.model) ?? normalizeBtwModel(config.model)
       const timeoutMs = input.timeoutMs ?? (keepOpen ? undefined : normalizeBtwTimeoutMs(config.timeoutMs))
@@ -550,8 +559,12 @@ export class BtwRunner {
       if (project?.archivedAt !== undefined) {
         throw new HelmxError('project_archived', `Restore project '${project.name}' before opening /btw`, 409)
       }
+      assertSource()
       const existing = this.managedByParent.get(parentConversationId)
-      if (existing !== undefined) await this.teardownSession(existing, { kind: 'destroy', abortIfInFlight: true })
+      if (existing !== undefined) {
+        await this.teardownSession(existing, { kind: 'destroy', abortIfInFlight: true })
+        assertSource()
+      }
 
       const readOnly = isSourceReadOnlyGuarded(this.deps.ctx, parentConversationId)
       const requestInheritPrefix = !cross && !readOnly && !project && !this.projectPrefixes.has(parentConversationId)
@@ -571,6 +584,7 @@ export class BtwRunner {
           forkedFromHistory = true
         } catch (err: unknown) {
           if (!(err instanceof HelmxError) || err.code !== 'fork_empty_history') throw err
+          assertSource()
           btwSummary = await host.createConversation({
             profileId: parent.profileId, cwd: parent.cwd, nodeId: parent.nodeId, model: effectiveModel ?? parent.model,
             ...(parent.thinkingLevel !== undefined ? { thinkingLevel: parent.thinkingLevel } : {}), title: tempTitle, ownedBy: 'helmx',
@@ -629,6 +643,7 @@ export class BtwRunner {
             })
           : rawQuestion
 
+        assertSource()
         const current = this.projectProvider?.impl
         if (current?.resolve(parentConversationId)?.id !== project?.id || current?.resolve(btwId)?.id !== project?.id) {
           throw new HelmxError('project_membership_changed', 'Project membership changed while opening /btw. Retry the question.', 409)

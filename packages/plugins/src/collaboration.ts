@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import {
-  CONVERSATION_HEADER_SLOT, HELMX_EXTERNAL_AGENT_CONTEXT_CAPABILITY_ID, OVERVIEW_CARD_META_SLOT,
+  CONVERSATION_HEADER_SLOT, CONVERSATION_THREADS_SLOT, CONVERSATION_SELECTION_SLOT, HELMX_EXTERNAL_AGENT_CONTEXT_CAPABILITY_ID, OVERVIEW_CARD_META_SLOT,
   type ExternalAgentContextCapability, type ExternalAgentContextContribution, type HelmxPluginContext, type PluginDefinition,
 } from '@helmx/protocol'
 import { registerCompanionSkill } from './companion-skill.js'
@@ -12,13 +12,14 @@ import {
 import { DISCUSSION_ACTION, DISCUSSION_TOOL, registerDiscussion } from './collaboration/discussion.js'
 import { registerCoordination } from './collaboration/dispatch.js'
 import { createLedger } from './collaboration/dispatch-ledger.js'
+import { registerTopics } from './collaboration/topics.js'
 import { registerTracking, TRACKING_DOC } from './collaboration/tracking.js'
 
 export { COLLABORATION_PLUGIN_ID }
 
 export type CollaborationRevision = { generation: string; revision: number; recent: string[] }
 
-function registerGuidance(ctx: HelmxPluginContext, work: Coordination) {
+function registerGuidance(ctx: HelmxPluginContext, work: Coordination, topics: ReturnType<typeof registerTopics>) {
   const reportInstruction = (id: number, tool?: string) => {
     const pending = tool && work.instruction(id)
     return pending && `${pending} Use ${tool} with dispatchId, kind and summary.`
@@ -28,7 +29,10 @@ function registerGuidance(ctx: HelmxPluginContext, work: Coordination) {
     if (parentConversationId !== undefined) return { action: 'continue' }
     const archived = scopeProvider(ctx)?.impl.resolve(id)?.archived
     const tools = archived ? turn.tools.filter(t => t.name !== DISCUSSION_TOOL && t.name !== 'collaboration_dispatch') : turn.tools
-    const text = reportInstruction(id, tools.find(t => t.name === 'collaboration_report')?.name)
+    const text = [
+      reportInstruction(id, tools.find(t => t.name === 'collaboration_report')?.name),
+      topics(id, tools.some(t => t.name === 'run_action') ? `run_action ${ctx.pluginId}.topics` : undefined),
+    ].filter(Boolean).join('\n')
     if (!text && tools === turn.tools) return { action: 'continue' }
     const sections = text ? [...turn.sections, { id: 'collaboration.context', text }] : turn.sections
     return { action: 'transform', value: { ...turn, tools, sections } }
@@ -47,6 +51,8 @@ function registerGuidance(ctx: HelmxPluginContext, work: Coordination) {
         id: 'collaboration.discussion', scope: 'session_open', priority: 59,
         text: `For a separate topic, offer ${suggest} with conversationId=${conversation.id} and a suggestions array. Verify earlier conversations before proposing a continuation. Suggestions never authorize execution.`,
       })
+      const reference = topics(conversation.id, resolve('topics'))
+      if (reference) parts.push({ id: 'collaboration.topics', scope: 'turn_constraint', priority: 59, text: reference })
       const text = !readOnly && reportInstruction(conversation.id, resolve('report'))
       if (text) parts.push({ id: 'collaboration.report', scope: 'turn_constraint', priority: 59, text })
       return parts
@@ -78,8 +84,11 @@ export function createCollaborationPlugin(): PluginDefinition {
       ctx.provide<Collaboration>(COLLABORATION_CAPABILITY_ID, { ...work, tracking: id => followUps.get(id) })
       registerConversationQueries(ctx)
       registerDiscussion(ctx)
-      registerGuidance(ctx, work)
+      const topics = registerTopics(ctx, changed)
+      registerGuidance(ctx, work, topics)
 
+      ctx.ui.slot({ id: 'threads', target: CONVERSATION_THREADS_SLOT, scope: { topLevelOnly: true }, client: { module: 'topics.tsx', export: 'TopicView' } })
+      ctx.ui.slot({ id: 'selection', target: CONVERSATION_SELECTION_SLOT, order: 20, scope: { topLevelOnly: true }, client: { module: 'selection.tsx', export: 'SelectionActions' } })
       ctx.ui.slot({ id: 'follow-up-menu', target: CONVERSATION_HEADER_SLOT, scope: { topLevelOnly: true }, order: 20, client: { module: 'tracking.tsx', export: 'TrackingHeader' } })
       ctx.ui.slot({ id: 'follow-up-badge', target: OVERVIEW_CARD_META_SLOT, trackingDoc: TRACKING_DOC, scope: { topLevelOnly: true }, client: { module: 'tracking.tsx', export: 'TrackingBadge' } })
       ctx.ui.slot({ id: 'tracking', target: `${ctx.pluginId}/tracking`, client: { module: 'tracking.tsx', export: 'TrackingActions' } })

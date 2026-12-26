@@ -104,7 +104,7 @@ function createReactiveHostPort(init: PortStateInit = {}) {
     invokePluginAction: (pluginId: string, actionId: string, input: unknown, conversationId?: number, opts?: { intent?: 'query' }) => { log.actions.push({ pluginId, actionId, input, conversationId, ...(opts !== undefined ? { opts } : {}) }); return Promise.resolve({ done: true }) },
     submitConversationInput: (conversationId, input) => { log.inputs.push({ conversationId, ...input }); return Promise.resolve() },
     openTarget: (target: string, options?: { split?: boolean }) => { log.targets.push({ target, split: options?.split }) },
-    openAgentStandby: (profileId?: string, options?: SDK.OpenAgentStandbyOptions) => { log.standbyCalls.push({ ...(profileId !== undefined ? { profileId } : {}), ...(options !== undefined ? { options } : {}) }) },
+    openAgentStandby: (profileId?: string, options?: SDK.OpenAgentStandbyOptions) => { log.standbyCalls.push({ ...(profileId !== undefined ? { profileId } : {}), ...(options !== undefined ? { options } : {}) }); return true },
     openConversationInSplit: (id: number) => { log.drawers.push(id) },
     openArtifactPreview: (artifactId: string, conversationId?: number) => { log.artifacts.push({ artifactId, conversationId }) },
     setWorkbenchOpen: (open: boolean) => { log.workbench.push(open) },
@@ -285,7 +285,7 @@ test('createPluginClientContext: actions, input, nav, workbench, docs, validatio
     split: true, references: [{ provider: 'core:workspace', id: 'topics/overview.md#L10-L25', label: 'Overview', hint: 'topics', icon: 'file-text' }],
     appendText: '[Overview](topics/overview.md)\n', dedupeToken: '(topics/overview.md)', nodeId: 'win-node-1', cwd: 'C:\\work\\repo',
   }
-  ctx.openAgentStandby('  notes  ', standbyOpts)
+  assert.equal(ctx.openAgentStandby('  notes  ', standbyOpts), true)
   assert.deepEqual(log.targets, [{ target: 'conversation:1', split: undefined }, { target: 'screen:builtin:herdr/overview', split: true }])
   assert.deepEqual(log.standbyCalls, [{ profileId: 'notes', options: standbyOpts }])
 

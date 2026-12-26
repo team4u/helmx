@@ -13,6 +13,7 @@ import { useStableCallback } from '../../lib/use-stable-callback.js'
 import { useIsomorphicLayoutEffect, useScreenTabHost } from '@helmx/ui'
 import { createComposerCommandRegistry, type ComposerCommandInvokeMeta } from '@helmx/plugin-client'
 import type { WebMessageTranslator } from '../../i18n/catalog.js'
+import { assertAssistantTarget } from '../../assistant/personal.js'
 import { conversationsApi } from '../../lib/api.js'
 import { matchPluginSlash, type QualifiedCommand } from '../../lib/commands-model.js'
 import { resolveVisiblePanel } from '../../lib/panel-focus.js'
@@ -328,6 +329,7 @@ export function useStandbySend(input: {
       return null
     }
     return executeStandbySend({ panel: isSplit ? 'split' : 'primary', ...target, purpose: purpose?.key }, {
+      assertIndependent: id => assertAssistantTarget(store, id, t),
       isProviderActive: id => !!store?.getPlugins().some(p => p.id === id && isPluginSummaryActive(p)),
       isScopeAvailable: scope => {
         if (!store?.getPlugins().some(p => p.id === scope.pluginId && isPluginSummaryActive(p))) return false

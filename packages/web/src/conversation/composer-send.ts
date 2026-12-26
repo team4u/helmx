@@ -5,7 +5,7 @@
  */
 import { useCallback, useEffect, useLayoutEffect, useMemo } from 'react'
 import {
-  DEFAULT_HELMX_LOCALE,
+  CORE_CONVERSATION_GROUPS, DEFAULT_HELMX_LOCALE,
   type ComposerController,
   type ContextReference,
   type ConversationAttachmentRef,
@@ -18,6 +18,7 @@ import {
 import type { ComposerCommandInvokeMeta, ComposerCommandRegistry } from '@helmx/plugin-client'
 import type { WebMessageTranslator } from '../i18n/catalog.js'
 import { useWebLocale } from '../i18n/use-web-locale.js'
+import { assertAssistantTarget } from '../assistant/personal.js'
 import { HELMX_MAX_ATTACHMENT_BYTES } from './composer-drag-drop.js'
 import { conversationsApi, getAuthTokenEpoch } from '../lib/api.js'
 import { insertAtCaret, type QualifiedCommand } from '../lib/commands-model.js'
@@ -88,6 +89,8 @@ export interface ComposerSendInput {
   conversation: ConversationSummary
   prefill: ComposerPrefill | null
   onSendingChange?: (sending: boolean) => void
+  independent?: boolean
+  onSubmitted?: () => void
   onNewThread?: () => void
   textareaRef: { current: HTMLTextAreaElement | null }
   slashPluginCommands: ReadonlyArray<QualifiedCommand>
@@ -436,6 +439,10 @@ export function useComposerSend(input: ComposerSendInput, tOverride?: WebMessage
       if (editor.stale()) return
       try {
         if (task.size > HELMX_MAX_ATTACHMENT_BYTES) throw new Error(t('composer.attach.tooLarge'))
+        if (input.independent) {
+          await assertAssistantTarget(externalStore, conversationId, t)
+          if (editor.stale()) return
+        }
         const uploaded = await conversationsApi.uploadArtifact(conversationId, task.file)
         if (editor.stale()) return
         addAttachment(uploadedAttachment(uploaded, task.file))
@@ -450,7 +457,7 @@ export function useComposerSend(input: ComposerSendInput, tOverride?: WebMessage
         if (editor.mounted) notifyError(t('composer.attach.uploadFailedTitle', { name: task.name }), err)
       }
     }
-  }, [editor, addAttachment, conversationId, notifyError, t])
+  }, [input.independent, externalStore, editor, addAttachment, conversationId, notifyError, t])
 
   const retryUpload = useCallback(async (key: string) => {
     const target = read().uploadTasks.find(task => task.key === key && task.status === 'failed')
@@ -571,7 +578,8 @@ export function useComposerSend(input: ComposerSendInput, tOverride?: WebMessage
     const cleared = direct ? null : replaceFullDraft({ ...EMPTY_DRAFT, attachments, groups: before.groups })
     if (cleared) draftPersistence.clearSavedDraft(sessionScopeKey)
     try {
-      const payload = { ...message, ...current.input }
+      const scope = input.independent ? { meta: { [CORE_CONVERSATION_GROUPS]: { scopeId: null } } } : current.input
+      const payload = { ...message, ...scope }
       if (entryId !== null) {
         await conversationsApi.rewrite(conversationId, { ...payload, entryId, expectedStateSeq: conversation.stateChangeSeq })
       } else {
@@ -580,6 +588,7 @@ export function useComposerSend(input: ComposerSendInput, tOverride?: WebMessage
       if (editor.stale()) return
       revealSubmittedInput(conversationId)
       if (cleared) {
+        if (editor.mounted) input.onSubmitted?.()
         draftPersistence.recordInputHistory(sessionScopeKey, message.text, references)
         if (attachments.length) patchDraft({ attachments: read().draft.attachments.filter(item => !attachments.includes(item)) })
       }
@@ -634,7 +643,7 @@ export function useComposerSend(input: ComposerSendInput, tOverride?: WebMessage
   useEffect(() => { if (dirtyKey !== undefined) return () => clearComposerDirty(dirtyKey) }, [dirtyKey])
 
   return {
-    composer, ...edits, text, templateSession, attachments, uploadTasks: uploadTasks.filter(task => !task.hidden), references, editingEntryId, sending, uploading,
+    composer, ...edits, text, draftGroups: draft.groups, templateSession, attachments, uploadTasks: uploadTasks.filter(task => !task.hidden), references, editingEntryId, sending, uploading,
     runningCommand, envBlocker, recoverableDraft, savedSessionDraft, restoreSavedSessionDraft,
     dismissSavedSessionDraft, restoreRecoverableDraft, dismissRecoverableDraft,
     sendInFlight: sending || uploading > 0 || runningCommand !== null,

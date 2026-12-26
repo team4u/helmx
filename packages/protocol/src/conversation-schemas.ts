@@ -54,6 +54,8 @@ export const CONVERSATION_DTO_SCHEMAS = Object.freeze({
     title: field.str,
     profileId: field.nonEmpty,
     tags: s.array(field.str),
+    /** A durable membership can survive an offline directory. */
+    hasGroupMembership: field.optBool,
     parentConversationId: field.optPosInt,
     parentToolCallId: field.optStr,
     forkedFrom: s.optional(s.object({ conversationId: field.safePosInt, entryId: field.optPosInt })),
