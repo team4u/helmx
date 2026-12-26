@@ -46,7 +46,7 @@ test('@helmx/protocol/browser: export declarations aligned with the root entry\'
     createExternalMcpActionToolResolver MAX_CONTEXT_REFERENCES_PER_INPUT CONTEXT_REF_MAX_SINGLE_BYTES CONTEXT_REF_MAX_TOTAL_BYTES PLUGIN_SEARCH_ITEM_KINDS OMNIBOX_SURFACE_KINDS
     isOmniboxSurfaceKind s SCHEMA_PRIMITIVES CORE_HTTP_ROUTES CoreRpcError buildCoreHttpRequestTarget
     createCoreRpcClient coreHttpBodyMode coreHttpQueryEntries FORWARD_ID_PATTERN FORWARD_ID_REGEX isValidForwardId validateConversationPaginationInput
-    validateConversationRuntimeModelInput
+    validateConversationRuntimeModelInput isPersonalAssistantConversation
   `.trim().split(/\s+/)
 
   const serverOnlyRuntimeExports = `

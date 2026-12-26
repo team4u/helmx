@@ -7,6 +7,7 @@ import type { NodeInfo } from './env-rpc.js'
 import type { HelmxLocale, LocaleTranslator, LocalizedText } from './locale.js'
 import type { PluginSummary } from './plugin-dto.js'
 import type { SurfaceFields, CompletionItem } from './ui-schemas.js'
+import { DEFAULT_PROFILE_ID } from './profile-validation.js'
 import { isOmniboxSurfaceKind } from './search.js'
 import { isReservedPluginCommandShortcut, parsePluginCommandShortcut } from './shortcut.js'
 import { isPlainObject } from './utils.js'
@@ -17,6 +18,12 @@ export const ARCHIVED_TAG = 'helmx:archived'
 /** 会话是否已人工归档。 */
 export function isConversationArchived(conv: Pick<ConversationSummary, 'tags'>): boolean {
   return conv.tags.includes(ARCHIVED_TAG)
+}
+
+/** Personal scope is independent of the default landing page and the current tab. */
+export function isPersonalAssistantConversation(c: ConversationSummary | undefined): boolean {
+  return !!c && c.profileId === DEFAULT_PROFILE_ID && c.ownedBy === 'human' && c.parentConversationId === undefined &&
+    !c.hasGroupMembership && !isConversationArchived(c)
 }
 
 export const UI_CLIENT_REF_FIELDS = ['client', 'detailClient'] as const

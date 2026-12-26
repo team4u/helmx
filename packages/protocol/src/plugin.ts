@@ -442,8 +442,6 @@ export interface TurnRequestContext {
 
 export interface HelmxHostCoreApi {
   readonly isClosing: boolean
-  /** A fresh copy of the current server snapshot for synchronous admission checks. */
-  getUiPreferences(): import('./ui-preferences.js').UiPreferences
   redact(text: string): string
   completeText(input: {
     conversationId?: number
@@ -523,6 +521,8 @@ export interface HumanChannelHandle {
 }
 
 export interface HelmxHostConversationApi {
+  /** Wait for this exact submission. Aborting the wait does not cancel execution. */
+  waitForInput(conversationId: number, submissionId: number, signal?: AbortSignal): Promise<ConversationInputResult>
   deliverAgentReport(conversationId: number, text: string, opts: HelmxAgentReportOptions): Promise<void>
   submitInputGuarded(
     conversationId: number,

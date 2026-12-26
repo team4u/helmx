@@ -43,7 +43,6 @@ export function createPluginHostBackend(runtime: RuntimeHostBackendSource, plugi
   const { conversations, asks, models, envFabric, agentSpawn, ownership } = runtime
   return {
     isClosing: () => runtime.isClosing,
-    getUiPreferences: () => runtime.uiPreferences.getSnapshot(),
     redact: (text) => runtime.stash.redact(text),
     completeText: (input) => conversations.completeConversationText(input),
     refreshModels: (options) => models.refreshModels(options),
@@ -63,6 +62,7 @@ export function createPluginHostBackend(runtime: RuntimeHostBackendSource, plugi
     resolveTurnRequest: (signal) => runtime.resolveTurnRequest(signal),
     dispatchTrigger: (event) => runtime.triggers.dispatchTrigger(event),
 
+    waitForInput: (id, submissionId, signal) => conversations.waitForInput(id, submissionId, signal),
     deliverAgentReport: async (id, text, opts) => { await conversations.deliverAgentReport(id, text, opts) },
     submitInputGuarded: async (id, text, opts, guard) => { await conversations.submitInputGuarded(id, text, opts, guard) },
     createConversation: (init) => conversations.createConversation(init),

@@ -28,10 +28,10 @@ type Overlap<T extends unknown[]> = T extends [infer Head, ...infer Rest]
 
 type Partition = [Equal<SliceKeys<Slices>, keyof HelmxHostApi>, Equal<Overlap<Slices>, never>]
 type SliceOwnership = [
-  Equal<keyof HelmxHostCoreApi, 'getUiPreferences' | 'isClosing' | 'redact' | 'completeText' | 'refreshModels' | 'listModels' | 'onEvent' | 'emitEvent' | 'issueScopedProcessToken' | 'resolveTurnRequest'>,
+  Equal<keyof HelmxHostCoreApi, 'isClosing' | 'redact' | 'completeText' | 'refreshModels' | 'listModels' | 'onEvent' | 'emitEvent' | 'issueScopedProcessToken' | 'resolveTurnRequest'>,
   Equal<keyof HelmxHostTriggerApi, 'dispatchTrigger'>,
   Equal<keyof HelmxHostConversationApi,
-    | 'deliverAgentReport' | 'submitInputGuarded' | 'createConversation' | 'forkConversation'
+    | 'waitForInput' | 'deliverAgentReport' | 'submitInputGuarded' | 'createConversation' | 'forkConversation'
     | 'listConversations' | 'isConversationBusy' | 'searchConversations' | 'getConversation' | 'getConversationDetail'
     | 'getConversationSubmission' | 'updateConversation' | 'updateConversationGuarded' | 'setConversationRuntimeModel'
     | 'abortAgentSubmission' | 'abortConversationGuarded' | 'deleteConversationGuarded' | 'resetConversationGuarded' | 'compactConversationGuarded'

@@ -5,7 +5,7 @@ import { validatePromptItemFields } from './prompt-fields-validation.js'
 import { assertSkillId } from './skill-contract.js'
 import { isJsonObject, isValidProfileId } from './utils.js'
 
-/** Resident default Profile id: `#1` host assistant, trigger routing target, and bootstrapped profile. */
+/** Bootstrapped personal assistant profile. A profile never identifies a message recipient. */
 export const DEFAULT_PROFILE_ID = 'assistant'
 
 const THINKING_LEVELS: ReadonlySet<string> = new Set(MODEL_THINKING_LEVELS)
