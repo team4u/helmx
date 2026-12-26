@@ -3,7 +3,7 @@
  * keeps all derived slices referentially stable so `useStore` + `Object.is` never triggers spurious re-renders.
  */
 import type { ScreenTabMetaUpdate } from '@helmx/ui'
-import { createStore, type StoreApi } from 'zustand/vanilla'
+import { createStore } from 'zustand/vanilla'
 import { subscribeWithSelector } from 'zustand/middleware'
 import {
   areUiPreferencesEqual,
@@ -129,16 +129,12 @@ export interface HelmxZustandState {
   homeLandingPending: boolean
 }
 
-export type HelmxZustandStore = StoreApi<HelmxZustandState> & {
-  subscribe: {
-    (listener: (state: HelmxZustandState, prevState: HelmxZustandState) => void): () => void
-    <U>(
-      selector: (state: HelmxZustandState) => U,
-      listener: (selectedState: U, previousSelectedState: U) => void,
-      options?: { equalityFn?: (a: U, b: U) => boolean; fireImmediately?: boolean },
-    ): () => void
-  }
-}
+export type HelmxZustandStore = ReturnType<typeof createHelmxZustandStore>
+
+export const emptyCatalog = (): CatalogSlice => ({
+  profiles: [], profilesLoaded: false, assetsLoaded: false, models: [], modelDefaults: {},
+  providers: [], credentials: [], skills: [], actions: [], pluginConfigCatalog: [], templates: [],
+})
 
 // Boot and incremental navigation resolve the same active frame and panel constraints.
 function resolveNavigation(input: Omit<NavSlice, 'rightOpen' | 'rightTarget' | 'workbenchOpen'>, prev?: NavSlice): NavSlice {
@@ -184,7 +180,7 @@ export function createHelmxZustandStore(options: {
   readonly initialRightLocked?: boolean
   readonly initialUiPreferences?: UiPreferences
   readonly initialSplitGroups?: WorkspaceGroups
-}): HelmxZustandStore {
+}) {
   const themePreference = getStoredPreference()
   const localePreference = getStoredLocalePreference()
   const live = emptyLiveState()
@@ -221,10 +217,7 @@ export function createHelmxZustandStore(options: {
       quietNotifyEnabled: getStoredQuietNotify(),
       uiPreferences: options.initialUiPreferences ?? createDefaultUiPreferences(),
     },
-    catalog: {
-      profiles: [], profilesLoaded: false, assetsLoaded: false, models: [], modelDefaults: {},
-      providers: [], credentials: [], skills: [], actions: [], pluginConfigCatalog: [], templates: [],
-    },
+    catalog: emptyCatalog(),
     modelsLoaded: false,
     live,
     nav,
@@ -262,7 +255,7 @@ export function createHelmxZustandStore(options: {
     locationState: location,
     homeLandingPending: options.needsHomeLanding,
   }
-  const store = createStore<HelmxZustandState>()(subscribeWithSelector(() => initialState)) as HelmxZustandStore
+  const store = createStore<HelmxZustandState>()(subscribeWithSelector(() => initialState))
   store.getInitialState = store.getState
   return store
 }

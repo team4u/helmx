@@ -51,9 +51,6 @@ export interface ConversationBackgroundSlice {
   snapshot: { unknown: boolean; byConversation: ConversationBackgroundIndex }
 }
 
-export type HelmxStoreActions = Pick<
-  HelmxStoreValue,
-  { [K in keyof HelmxStoreValue]-?: HelmxStoreValue[K] extends (...args: never[]) => unknown ? K : never }[keyof HelmxStoreValue]
->
+export type HelmxStoreActions = import('../helmx-store.js').HelmxExternalStore['actions']
 
 export type { StoreBootLocation }

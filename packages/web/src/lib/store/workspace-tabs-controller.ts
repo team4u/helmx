@@ -131,7 +131,7 @@ const sameList = <T>(a: readonly T[], b: readonly T[]): boolean => a.length === 
 const isThenable = (v: unknown): v is PromiseLike<boolean> =>
   v !== null && typeof v === 'object' && typeof (v as PromiseLike<boolean>).then === 'function'
 
-type CloseOptions = { force?: boolean; fallbackActiveKey?: string }
+type CloseOptions = { force?: boolean }
 type TabCloseGuard = ScreenBeforeTabCloseHandler & { canCommit?: () => boolean }
 
 class TabSideTables {
@@ -1020,7 +1020,7 @@ export class StoreWorkspaceTabsController {
 
   // Independent primary editors can answer concurrently. Groups can share an editor,
   // and the split stage can only present one confirmation at a time.
-  close(panel: FocusedPanel, keys: readonly string[], { force, fallbackActiveKey }: CloseOptions = {}): void {
+  close(panel: FocusedPanel, keys: readonly string[], { force, fallbackActiveKey }: CloseOptions & { fallbackActiveKey?: string } = {}): void {
     if (!keys.length) return
     if (panel === 'primary') {
       const closable = new Set(this.workspace.strip.tabs.filter((tab) => !tab.fixed).map((tab) => tab.key))

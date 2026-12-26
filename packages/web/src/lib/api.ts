@@ -15,6 +15,7 @@ import {
   type CoreRpcInput,
   type HelmxLocale,
   type HostModelEntry,
+  type HostModelsSlice,
   type ModelCatalogEntry,
   type ModelTierCatalogEntry,
   type ModelTurnTraceSource,
@@ -226,18 +227,8 @@ export const nodesApi = {
 // Models / Templates / Credentials / Skills
 export type ModelDescriptor = HostModelEntry
 
-export interface ModelCatalogDefaults {
-  defaultModel?: string
-  defaultThinkingLevel?: string
-  modelThinkingLevels?: Record<string, string>
-  defaultCompactionModel?: string
-  defaultCompactionThinkingLevel?: string
-  modelTiers?: ModelTierCatalogEntry[]
-}
-
-export interface ModelCatalogInfo extends ModelCatalogDefaults {
-  models: ModelDescriptor[]
-}
+export type ModelCatalogDefaults = Omit<HostModelsSlice, 'models'>
+export interface ModelCatalogInfo extends HostModelsSlice { models: ModelDescriptor[] }
 
 function parseModelTurnTraceSource(raw: unknown): ModelTurnTraceSource | undefined {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined
