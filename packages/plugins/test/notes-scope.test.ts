@@ -8,7 +8,7 @@ import { NOTES_MAX_FILE_BYTES, NOTES_MAX_SCAN_FILES, NOTES_PLUGIN_ID, NOTES_PROF
 import { NOTES_SCOPE_CAPABILITY_ID, type NotesScope, type NotesScopeReader } from '../src/notes/scope-contract.js'
 import { createNotesScopeReader } from '../src/notes/scope.js'
 import {
-  createSimulatedRemoteFabricFactory, openNotesFsHost, openNotesTestDir, openNotesTestVault, openSimulatedRemoteKernel,
+  attachNotesWatch, createSimulatedRemoteFabricFactory, openNotesFsHost, openNotesTestDir, openNotesTestVault, openSimulatedRemoteKernel,
 } from './helpers/notes-test-harness.js'
 import { assertRejectsCode, deferred, waitFor } from './helpers/plugin-test-env.js'
 
@@ -297,20 +297,14 @@ test('scope search leaves live change detection to the watcher', async t => {
   fs.watch = async (_, listener) => { notify = listener; return { mode: 'native', async stop() {} } }
   const spy = vi.spyOn(h.kernel.envFabric, 'scopedFs').mockReturnValueOnce(fs)
   t.onTestFinished(() => spy.mockRestore())
-  const host = h.kernel.plugins
-  const { ticket } = await host.issueChannelTicket(NOTES_PLUGIN_ID, 'watch', { vault: 'default' }, { authKind: 'user' })
-  const grant = host.consumeChannelTicket(NOTES_PLUGIN_ID, 'watch', ticket)
-  const frames: { type: string; paths?: string[] }[] = []
-  await grant.attach({
-    send(data) { frames.push(JSON.parse(String(data))) }, bufferedAmount: () => 0,
-    onMessage: () => () => {}, onClose: () => () => {}, close() {},
-  })
+  const { frames, close } = await attachNotesWatch(h, { vault: 'default' })
+  t.onTestFinished(close)
   await waitFor(() => frames[0]?.type === 'ready')
   await h.seedFiles({ 'note.md': 'changed text' })
   const result = await readerFor(h.kernel).read(localScope(h.vaultDir), { query: 'changed' })
   assert.match(result.content, /changed text/)
   notify({ kind: 'paths', paths: ['note.md'] })
-  await waitFor(() => frames.some(frame => frame.type === 'changed' && frame.paths?.includes('note.md')))
+  await waitFor(() => frames.some(frame => frame.type === 'changed' && frame.paths.includes('note.md')))
 })
 
 test('search propagates scan and read failures and reports files lost after a successful scan', async t => {

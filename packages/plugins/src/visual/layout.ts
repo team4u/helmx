@@ -1,4 +1,5 @@
 import type { DefaultTreeAdapterTypes as Tree } from 'parse5'
+import type { Format } from './policy.js'
 
 export interface LayoutWarning {
   code: 'small_text' | 'bar_ratio' | 'fixed_width'
@@ -43,7 +44,7 @@ function checkBars(rows: Map<string, Rect[]>, labels: Label[], warnings: LayoutW
 }
 
 /** Static estimates only. CSS, transforms and font metrics need a browser to measure correctly. */
-export function inspectDrawing(fragment: Tree.DocumentFragment, language: 'svg' | 'visual'): DrawingLayout {
+export function inspectDrawing(fragment: Tree.DocumentFragment, language: Format): DrawingLayout {
   const warnings: LayoutWarning[] = []
   let minWidth: number | undefined
   function inspectSvg(root: Tree.Element) {

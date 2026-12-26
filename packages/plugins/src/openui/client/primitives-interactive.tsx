@@ -6,7 +6,7 @@ import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'rea
 import {
   Button, Checkbox, Field, HelmxIcon, Input, Select, Stack, Switch,
 } from '@helmx/ui'
-import { CARD_COPY, cardCopy, cardFormat, cardTr } from './copy.ts'
+import { CARD_COPY, cardCopy, cardTr } from './copy.ts'
 import {
   formatSpecText, isComposingKey, isSafeStateKey, str, tr, useRemoteSyncedState, type SpecRenderContext,
 } from './primitive-context.ts'
@@ -87,9 +87,9 @@ const NUMBER_MESSAGES = (ctx: SpecRenderContext) => ({
   required: cardCopy('numberRequired', ctx.locale),
   nan: cardCopy('numberNaN', ctx.locale),
   integer: cardCopy('numberInteger', ctx.locale),
-  min: (min: number, unit: string) => cardFormat(cardCopy('numberMin', ctx.locale), { min, unit }),
-  max: (max: number, unit: string) => cardFormat(cardCopy('numberMax', ctx.locale), { max, unit }),
-  step: (step: number, unit: string) => cardFormat(cardCopy('numberStep', ctx.locale), { step, unit }),
+  min: (min: number, unit: string) => cardCopy('numberMin', ctx.locale, { min, unit }),
+  max: (max: number, unit: string) => cardCopy('numberMax', ctx.locale, { max, unit }),
+  step: (step: number, unit: string) => cardCopy('numberStep', ctx.locale, { step, unit }),
 })
 
 export function TextInputImpl(props: SpecImplProps<'TextInput'>): ReactNode {

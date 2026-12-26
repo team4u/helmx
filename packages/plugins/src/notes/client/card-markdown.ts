@@ -1,6 +1,8 @@
 /**
  * Lightweight, non-interactive Markdown block & inline parser for `NoteCardPreview`.
  */
+import { FENCE_OPEN_RE, GFM_TABLE_DELIM_RE, isGfmTableRow } from '../text-primitives.js'
+
 export type CardTableAlignment = 'left' | 'center' | 'right'
 export type CardAlertKind = 'note' | 'tip' | 'important' | 'warning' | 'caution'
 export type CardBlockNode =
@@ -15,20 +17,13 @@ export type CardInlineToken =
   | { readonly kind: 'text' | 'strong' | 'em' | 'del' | 'code' | 'link'; readonly text: string }
   | { readonly kind: 'image'; readonly alt: string }
 
-const FENCE_OPEN_RE = /^[ \t]{0,3}(`{3,}|~{3,})([^\n]*)$/
 const HEADING_RE = /^(#{1,6})\s+(.+?)\s*#*$/
 const HR_RE = /^(?:---|\*\*\*|___)$/
 const UNORDERED_RE = /^[ \t]*[-*+]\s+(.*)$/
 const ORDERED_RE = /^[ \t]*\d+[.)]\s+(.*)$/
 const TASK_RE = /^\[([ xX])\]\s*(.*)$/
 const ALERT_RE = /^\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\]\s*(.*)$/i
-const TABLE_DELIM_RE = /^\s*(?:\|?\s*:?-{1,}:?(?:\s*\|\s*:?-{1,}:?)+\s*\|?|\|\s*:?-{1,}:?\s*\|)\s*$/
 const INLINE_TOKEN_RE = /(`[^`\n]+`)|!\[([^\]\n]*)\]\([^)\n]*\)|\[([^\]\n]+)\]\([^)\n]*\)|\*\*([^*\n]+)\*\*|~~([^~\n]+)~~|\*([^*\n]+)\*/g
-
-const isTableRow = (line: string): boolean => {
-  const t = line.trim()
-  return t !== '' && t.includes('|') && t.replace(/\\\|/g, '').includes('|')
-}
 
 function splitTableCells(line: string): string[] {
   let raw = line.trim()
@@ -57,7 +52,7 @@ const isBlockStart = (lines: readonly string[], idx: number): boolean => {
   return (
     !trimmed || HR_RE.test(trimmed) || FENCE_OPEN_RE.test(raw) || HEADING_RE.test(trimmed) ||
     trimmed.startsWith('>') || UNORDERED_RE.test(raw) || ORDERED_RE.test(raw) ||
-    (idx + 1 < lines.length && isTableRow(raw) && TABLE_DELIM_RE.test(lines[idx + 1]!))
+    (idx + 1 < lines.length && isGfmTableRow(raw) && GFM_TABLE_DELIM_RE.test(lines[idx + 1]!))
   )
 }
 
@@ -86,7 +81,7 @@ export function parseCardMarkdownBlocks(markdown: string): CardBlockNode[] {
     const heading = HEADING_RE.exec(trimmed)
     if (heading) { blocks.push({ kind: 'heading', level: heading[1]!.length, text: heading[2]!.trim() }); i += 1; continue }
 
-    if (i + 1 < lines.length && isTableRow(raw) && TABLE_DELIM_RE.test(lines[i + 1]!)) {
+    if (i + 1 < lines.length && isGfmTableRow(raw) && GFM_TABLE_DELIM_RE.test(lines[i + 1]!)) {
       const headers = splitTableCells(raw)
       const cols = Math.max(1, headers.length)
       const delimCells = splitTableCells(lines[i + 1]!)
@@ -96,7 +91,7 @@ export function parseCardMarkdownBlocks(markdown: string): CardBlockNode[] {
       })
       const rows: string[][] = []
       i += 2
-      while (i < lines.length && isTableRow(lines[i]!)) { rows.push(padRow(splitTableCells(lines[i]!), cols)); i += 1 }
+      while (i < lines.length && isGfmTableRow(lines[i]!)) { rows.push(padRow(splitTableCells(lines[i]!), cols)); i += 1 }
       blocks.push({ kind: 'table', headers: padRow(headers, cols), alignments, rows })
       continue
     }

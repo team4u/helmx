@@ -4,6 +4,7 @@
  */
 import { editableRevision, formatNumberedLines, paginateRawLines } from '@helmx/env-io'
 import { HelmxError, type ScopedNodeFs, type TargetPathRef } from '@helmx/protocol'
+import { hasControlChar } from '../shared-helpers.js'
 import { extractNoteAssetReferences } from './asset-refs.js'
 import {
   NOTES_IGNORED_DIR_NAMES,
@@ -31,12 +32,11 @@ import {
   rewriteRelativeNoteLinksByMap,
 } from './markdown-links.js'
 
-import { splitNoteLines } from './text-primitives.js'
+import { NOTES_ASSET_DIR, RESERVED_FOLDER_SEGMENTS, splitNoteLines } from './text-primitives.js'
 export { splitNoteLines }
 
 const MAX_REL_PATH_LENGTH = 512
-const FS_CONCURRENT_READS = 8
-const IGNORED_DIR_LOWER_SET = new Set(['assets', ...[...NOTES_IGNORED_DIR_NAMES].map((n) => n.toLowerCase())])
+export const FS_CONCURRENT_READS = 8
 
 export interface NoteDocSnapshot extends RawNoteSaveResult {}
 
@@ -70,40 +70,45 @@ export interface DeleteVaultNoteWithFsDeps {
   signal?: AbortSignal
 }
 export interface ScannedVaultTreeSnapshot {
+  /** A watch hint verifies only these paths. Absence elsewhere cannot prove deletion. */
+  onlyPaths?: ReadonlySet<string>
   complete: boolean
   vaultDir: string
   entries: Array<{ relPath: string; mtimeMs: number; size: number }>
   dirs: string[]
 }
 
-const pad2 = (n: number): string => String(n).padStart(2, '0')
-const formatDefaultInboxFolder = (date: Date): string => `inbox/${date.getFullYear()}-${pad2(date.getMonth() + 1)}`
+export const formatDefaultInboxFolder = (date: Date): string =>
+  `inbox/${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}`
 
-function validateVaultRelPathSegments(raw: string, kind: 'path' | 'folder'): string {
-  const label = kind === 'path' ? 'Note path' : 'Note folder'
+export function validateVaultRelPathSegments(raw: string, kind: 'path' | 'folder' | 'asset', allowAnyVaultFolder = false): string {
+  const asset = kind === 'asset'
+  const key = asset ? 'path' : kind
+  const label = asset ? 'Asset path' : kind === 'path' ? 'Note path' : 'Note folder'
   if (typeof raw !== 'string') throw new HelmxError('validation_error', `${label} must be a string`, 400)
   const trimmed = kind === 'folder' ? raw.trim().replace(/\/+$/, '') : raw.trim()
   if (kind === 'folder' && trimmed === '') return ''
   if (
     !trimmed ||
     trimmed.length > MAX_REL_PATH_LENGTH ||
-    trimmed.includes('\0') ||
+    (asset ? hasControlChar(trimmed) : trimmed.includes('\0')) ||
     trimmed.includes('\\') ||
     trimmed.startsWith('/') ||
     /^[A-Za-z]:/.test(trimmed)
   ) {
-    throw new HelmxError('validation_error', `Invalid Vault-relative note ${kind}: '${raw}'`, 400, { [kind]: raw })
+    throw new HelmxError('validation_error', `Invalid Vault-relative ${asset ? 'asset' : 'note'} ${key}: '${raw}'`, 400, { [key]: raw })
   }
   const segments = trimmed.split('/')
-  for (const seg of segments) {
-    if (!seg || seg === '.' || seg === '..' || seg.startsWith('.')) {
-      throw new HelmxError('validation_error', `Illegal or hidden path segment in Vault ${kind}: '${raw}'`, 400, {
-        [kind]: raw,
-        segment: seg,
-      })
+  if (asset && !allowAnyVaultFolder && (segments.length < 2 || segments[0] !== NOTES_ASSET_DIR)) {
+    throw new HelmxError('validation_error', `Asset path must reside strictly under '${NOTES_ASSET_DIR}/': '${raw}'`, 400, { path: raw })
+  }
+  for (const segment of segments) {
+    if (!segment || segment.startsWith('.')) {
+      const location = asset ? 'asset path' : `Vault ${kind}`
+      throw new HelmxError('validation_error', `Illegal or hidden path segment in ${location}: '${raw}'`, 400, { [key]: raw, segment })
     }
   }
-  return segments.join('/')
+  return trimmed
 }
 
 export function normalizeNoteRelPath(rawPath: string): string {
@@ -126,7 +131,7 @@ export function normalizeMutableFolderRelPath(rawFolder: string): string {
   return normalized
     .split('/')
     .map((seg) => {
-      if (IGNORED_DIR_LOWER_SET.has(seg.toLowerCase())) {
+      if (RESERVED_FOLDER_SEGMENTS.has(seg.toLowerCase())) {
         throw new HelmxError('validation_error', `Folder name '${seg}' is reserved or ignored by Notes Vault`, 400, {
           path: rawFolder,
           segment: seg,
@@ -155,7 +160,7 @@ export function buildVaultTree(notes: readonly NoteSummary[], extraDirs: readonl
 
   for (const rawDir of extraDirs) {
     const segs = rawDir.split('/').filter(Boolean)
-    if (segs.length > 0 && !segs.some((s) => s.startsWith('.') || IGNORED_DIR_LOWER_SET.has(s.toLowerCase()))) {
+    if (segs.length > 0 && !segs.some((s) => s.startsWith('.') || RESERVED_FOLDER_SEGMENTS.has(s.toLowerCase()))) {
       ensureDir(segs)
     }
   }
@@ -262,7 +267,7 @@ export async function scanVaultTreeEntriesWithFs(
   const dirs = (treeResult.dirs ?? []).filter((d) => {
     try {
       const norm = normalizeNoteFolderRelPath(d)
-      return norm !== '' && !norm.split('/').some((seg) => IGNORED_DIR_LOWER_SET.has(seg.toLowerCase()))
+      return norm !== '' && !norm.split('/').some((seg) => RESERVED_FOLDER_SEGMENTS.has(seg.toLowerCase()))
     } catch {
       return false
     }
@@ -271,6 +276,16 @@ export async function scanVaultTreeEntriesWithFs(
     .filter((e) => e.size <= NOTES_MAX_FILE_BYTES && isValidNoteRelPath(e.relPath))
     .map((e) => ({ relPath: e.relPath, mtimeMs: Math.round(e.mtimeMs), size: e.size }))
   return { vaultDir: fs.rootPath, entries, dirs, complete: !treeResult.truncated }
+}
+
+/** Derived scans can retain old data on individual file failures, but must surface node and cancellation errors. */
+export async function readScannedNote(fs: ScopedNodeFs, path: string, signal?: AbortSignal) {
+  try {
+    return await fs.readText(path, { maxBytes: NOTES_MAX_FILE_BYTES, signal })
+  } catch (err) {
+    if (err instanceof HelmxError && (err.code === 'node_offline' || err.code === 'aborted')) throw err
+    return null
+  }
 }
 
 export async function scanVaultAssetReferencesWithFs(
@@ -291,14 +306,8 @@ export async function scanVaultAssetReferencesWithFs(
   await runWithConcurrency(candidates, FS_CONCURRENT_READS, signal, async (entry) => {
     if (signal?.aborted) return
     if (entry.size > NOTES_MAX_FILE_BYTES) { skippedNoteCount += 1; return }
-    let read
-    try {
-      read = await fs.readText(entry.relPath, { maxBytes: NOTES_MAX_FILE_BYTES, signal })
-    } catch (err) {
-      if (err instanceof HelmxError && (err.code === 'node_offline' || err.code === 'aborted')) throw err
-      skippedNoteCount += 1
-      return
-    }
+    const read = await readScannedNote(fs, entry.relPath, signal)
+    if (!read) { skippedNoteCount += 1; return }
     scannedNoteCount += 1
     for (const ref of extractNoteAssetReferences(entry.relPath, read.content)) {
       let holders = referencesByAsset.get(ref.assetPath)

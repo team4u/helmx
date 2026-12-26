@@ -16,8 +16,9 @@ import { createHubHandler } from '@helmx/hub-http'
 import { KernelRuntime } from '@helmx/kernel'
 import { createPlatform } from '@helmx/platform'
 import { createPluginBuildProvider } from '@helmx/plugin-build'
-import { HelmxError, type HelmxHostReadOnlyGitHistoryApi, type ScopedFsTarget, type ScopedNodeFs } from '@helmx/protocol'
+import { HelmxError, type HelmxHostReadOnlyGitHistoryApi, type PluginChannelConnection, type ScopedFsTarget, type ScopedNodeFs } from '@helmx/protocol'
 import { canonicalPathForCompare } from '@helmx/test-kit/node'
+import type { NoteAction, ActionOutput } from '../../src/notes/actions.js'
 import { createNotesPlugin } from '../../src/notes.js'
 import { openVaultAssetStreamWithFs, type ScanNodeTreeFn, type VaultAssetFsLockDeps } from '../../src/notes/assets.js'
 import { NOTES_META_DOC, NOTES_PLUGIN_ID, type NotesMetaDoc } from '../../src/notes/contracts.js'
@@ -119,6 +120,36 @@ export function createNotesAssetsHttpHarness(kernel: KernelRuntime, options: { t
   return { handler, routeBase, authHeaders: { authorization: `Bearer ${token}` }, token, dispose: () => {} }
 }
 
+type WatchFrame = { type: 'ready'; mode: string } | { type: 'changed'; paths: string[]; tree: boolean; overflow: boolean } | { type: 'failed'; code: string }
+
+export async function attachNotesWatch(h: Awaited<ReturnType<typeof openNotesTestVault>>, scope: unknown) {
+  const host = h.kernel.plugins
+  const { ticket } = await host.issueChannelTicket(NOTES_PLUGIN_ID, 'watch', scope, { authKind: 'user' })
+  const grant = host.consumeChannelTicket(NOTES_PLUGIN_ID, 'watch', ticket)
+  const frames: WatchFrame[] = []
+  const listeners = new Set<(code: number, reason: string) => void>()
+  let closed = false
+  const connection: PluginChannelConnection = {
+    send(data) { frames.push(JSON.parse(String(data))) },
+    onMessage: () => () => {}, bufferedAmount: () => 0,
+    onClose(listener) { listeners.add(listener); return () => { listeners.delete(listener) } },
+    close(code = 1000, reason = '') {
+      if (closed) return
+      closed = true
+      for (const f of listeners) f(code, reason)
+    },
+  }
+  await grant.attach(connection)
+  return { frames, close: () => connection.close(), closed: () => closed }
+}
+
+// Inputs stay open for rejection tests. Output types always follow the registered action.
+export function notesInvoker(kernel: KernelRuntime) {
+  type Invoke = Parameters<KernelRuntime['plugins']['invokeAction']>
+  return <K extends NoteAction>(id: K, input: Record<string, unknown> = {}, ctx?: Invoke[3], opts?: Invoke[4]) =>
+    kernel.plugins.invokeAction(NOTES_PLUGIN_ID, id, input, ctx, opts) as Promise<ActionOutput<K>>
+}
+
 export async function openNotesTestVault(t: TestContext, options: {
   prefix?: string; dataDir?: string
   extraPlugins?: Parameters<typeof openMinimalRuntime>[0]; files?: Record<string, string | Uint8Array>
@@ -131,8 +162,7 @@ export async function openNotesTestVault(t: TestContext, options: {
   if (options.files) await writeTestFiles(vaultDir, options.files)
   return {
     ...rt, vaultDir,
-    invoke: <T = unknown>(actionId: string, input: Record<string, unknown> = {}, ctx?: Parameters<KernelRuntime['plugins']['invokeAction']>[3], opts?: Parameters<KernelRuntime['plugins']['invokeAction']>[4]) =>
-      rt.kernel.plugins.invokeAction(NOTES_PLUGIN_ID, actionId, input, ctx, opts) as Promise<T>,
+    invoke: notesInvoker(rt.kernel),
     readRev: () => (rt.kernel.plugins.getPublicDoc(NOTES_PLUGIN_ID, NOTES_META_DOC).value as NotesMetaDoc | undefined)?.rev ?? 0,
     seedFiles: (files: Record<string, string | Uint8Array>, baseDir = vaultDir) => writeTestFiles(baseDir, files),
   }

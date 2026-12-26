@@ -12,8 +12,7 @@ import { test } from 'vitest'
 import type { ScopedNodeFs } from '@helmx/protocol'
 import { extractStandardMarkdownNoteLinks, rewriteRelativeNoteLinksByMap } from '../src/notes/markdown-links.js'
 import {
-  NOTES_SEARCH_INDEX_FILENAME, NotesSearchIndex, createNotesIndexSync, makeNotesIndexReadNoteHook, resolveNotesIndexDbPath, toSectionCompletionItems,
-  type NotesIndexVaultSyncTarget,
+  NOTES_SEARCH_INDEX_FILENAME, NotesSearchIndex, createNotesIndexSync, resolveNotesIndexDbPath, toSectionCompletionItems,
 } from '../src/notes/search-index.js'
 import { buildMarkdownSections } from '../src/notes/markdown-headings.js'
 import { buildNoteDeepLinkTarget } from '../src/notes/sources.js'
@@ -24,12 +23,8 @@ import { openNotesFsHost, openNotesTestDir, writeTestFiles } from './helpers/not
 
 const sha256Hex = (text: string): string => createHash('sha256').update(text, 'utf8').digest('hex')
 
-async function scanCandidates(fs: ScopedNodeFs) {
-  return (await scanVaultTreeEntriesWithFs(fs)).entries.map((e) => ({ path: e.relPath, modifiedAt: e.mtimeMs, size: e.size }))
-}
-
-async function fsSyncTarget(fs: ScopedNodeFs, id: string): Promise<NotesIndexVaultSyncTarget> {
-  return { id, readNote: makeNotesIndexReadNoteHook(fs), scannedNotes: await scanCandidates(fs) }
+async function fsSyncTarget(fs: ScopedNodeFs, id: string) {
+  return { id, fs, tree: await scanVaultTreeEntriesWithFs(fs) }
 }
 
 test('markdown-links: extracts standard links only (zero WikiLinks) and rewrites renamed deep links', () => {
@@ -140,8 +135,8 @@ test('search-index: incremental syncAllVaults/syncVault, cross-vault backlinks, 
   assert.deepEqual(await idx.syncAllVaults([defaultTarget, workTarget]), { syncedVaults: 2, updatedNotes: 3, skippedNotes: 0, removedNotes: 0, removedVaults: 0 })
   assert.ok(idx.search({ query: 'Self link' }).some((h) => h.path === 'topics/core.md'))
   assert.equal((await idx.syncAllVaults([defaultTarget, workTarget])).skippedNotes, 3)
-  const listerOnly = (target: NotesIndexVaultSyncTarget): NotesIndexVaultSyncTarget => ({ id: target.id, readNote: target.readNote, listCandidates: async () => target.scannedNotes ?? [] })
-  assert.equal((await idx.syncAllVaults([listerOnly(defaultTarget), listerOnly(workTarget)])).skippedNotes, 3)
+  const rescan = ({ id, fs }: Awaited<ReturnType<typeof fsSyncTarget>>) => ({ id, fs })
+  assert.equal((await idx.syncAllVaults([rescan(defaultTarget), rescan(workTarget)])).skippedNotes, 3)
   assert.deepEqual(idx.getBacklinks('default', 'topics/core.md').map((b) => `${b.vault}:${b.path}`), ['work-docs:specs/api.md', 'default:topics/guide.md'])
 
   // preserveVaultIds preserves offline rows/backlinks while vaultIds filters online-only search
@@ -171,18 +166,33 @@ test('search-index: incremental syncAllVaults/syncVault, cross-vault backlinks, 
     ['topics/b.md', { content: '---\ntags: ["arch"]\n---\n\n架构设计概述。\n', mtimeMs: 2000 }],
   ])
   const readCalls: string[] = []
-  const hooks = { async readNote(p: string) { readCalls.push(p); const v = files.get(p); return v ? { content: v.content, size: Buffer.byteLength(v.content, 'utf8'), modifiedAt: v.mtimeMs, sha256: `sha-${p}` } : null } }
-  const cands = () => [...files.entries()].map(([p, v]) => ({ path: p, modifiedAt: v.mtimeMs, mtimeMs: v.mtimeMs, size: Buffer.byteLength(v.content, 'utf8') }))
-  assert.deepEqual(await idx.syncVault('v2', hooks, cands()), { vaultId: 'v2', updated: 2, skipped: 0, removed: 0 })
+  const fs = host.fsFor(defaultVault)
+  fs.readText = async path => {
+    readCalls.push(path)
+    const file = files.get(path)!
+    return { ...file, canonicalPath: path, size: Buffer.byteLength(file.content), sha256: `sha-${path}` }
+  }
+  const sync = async () => {
+    const entries = [...files].map(([relPath, file]) => ({ relPath, mtimeMs: file.mtimeMs, size: Buffer.byteLength(file.content) }))
+    return (await idx.syncVault({ id: 'v2', fs, tree: { entries, complete: true, vaultDir: defaultVault, dirs: [] } })).summary
+  }
+  assert.deepEqual(await sync(), { vaultId: 'v2', updated: 2, skipped: 0, removed: 0 })
   assert.equal(idx.listVaultSummaries('v2')[1]!.preview, '第一行\n\n- 要点 1\n- 要点 2')
   readCalls.length = 0
-  assert.deepEqual(await idx.syncVault('v2', hooks, cands()), { vaultId: 'v2', updated: 0, skipped: 2, removed: 0 })
+  assert.deepEqual(await sync(), { vaultId: 'v2', updated: 0, skipped: 2, removed: 0 })
   assert.deepEqual(readCalls, [])
   files.set('inbox/a.md', { content: '更新后的多行正文\n\n- 新要点\n', mtimeMs: 3000 })
   files.delete('topics/b.md')
-  assert.deepEqual(await idx.syncVault('v2', hooks, cands()), { vaultId: 'v2', updated: 1, skipped: 0, removed: 1 })
+  assert.deepEqual(await sync(), { vaultId: 'v2', updated: 1, skipped: 0, removed: 1 })
   assert.deepEqual(readCalls, ['inbox/a.md'])
   assert.equal(idx.listVaultSummaries('v2')[0]!.preview, '更新后的多行正文\n\n- 新要点')
+
+  // Missing files outside a watch hint are unknown. Only an explicitly checked path may disappear.
+  const partial = (p: string) => idx.syncVault({ id: 'v2', fs, tree: {
+    entries: [], dirs: [], vaultDir: defaultVault, complete: true, onlyPaths: new Set([p]),
+  } })
+  assert.deepEqual((await partial('topics/b.md')).removedPaths, [])
+  assert.deepEqual((await partial('inbox/a.md')).removedPaths, ['inbox/a.md'])
 })
 
 test('search-index: backlinks keep every reference occurrence with its Markdown source line range, actual excerpt and owning heading across vaults and renames', async (t) => {
@@ -248,7 +258,7 @@ test('search-index: backlinks keep every reference occurrence with its Markdown 
 
   // Renaming the referencing note moves its occurrences (same source lines); rewriting the target's incoming links re-points them.
   const fixGuideMtime = (name: string) => utimes(path.join(defaultVault, 'topics', name), new Date(1_700_000_002_000), new Date(1_700_000_002_000))
-  const resyncDefault = async () => idx.syncVault('default', defaultTarget, await scanCandidates(host.fsFor(defaultVault)))
+  const resyncDefault = () => idx.syncVault({ id: defaultTarget.id, fs: defaultTarget.fs })
   await rm(path.join(defaultVault, 'topics/guide.md'))
   await writeTestFiles(defaultVault, { 'topics/guide-renamed.md': guide.replace('[顶部引用](./core.md)', '[顶部引用](./core.md) ') })
   await fixGuideMtime('guide-renamed.md')

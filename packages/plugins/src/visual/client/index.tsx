@@ -10,7 +10,7 @@ import { downloadCard } from './document.ts'
 import { Drawing, DrawingPreview } from './Drawing.tsx'
 import { Frame } from './Frame.tsx'
 import { newPin, parsePins, usePins } from './pins.ts'
-import { VisualError } from '../policy.js'
+import { VisualError, isVisualLanguage, languages } from '../policy.js'
 import { inspectCard, type CardSource } from '../sanitize.js'
 import './styles.css'
 
@@ -31,7 +31,7 @@ function pendingTitle(code: string) {
 export function VisualCodeBlock({ language, code, conversationId, streaming, interrupted, readOnlyPreview, detail }: MarkdownCodeBlockProps & Detail) {
   const t = usePluginTranslator()
   const format = language.toLowerCase()
-  if (format !== 'visual' && format !== 'svg') return <Source code={code} />
+  if (!isVisualLanguage(format)) return <Source code={code} />
   if (streaming) return <CodeBlockView.Pending label={t(format === 'svg' ? C.generatingSvg : C.generating)} title={pendingTitle(code)} />
   const block = { language: format, code, conversationId, readOnlyPreview } as const
   if (interrupted) return <CodeBlockView.Failure {...block} summary={t(C.interrupted)} diagnostic="unclosed_fence" />
@@ -149,5 +149,5 @@ function Panel({ conversationId, entryId }: { conversationId?: number; entryId: 
 }
 
 export function CardAnswer(call: ToolViewProps) {
-  return <PresentedCard call={call} languages={['visual', 'svg']} render={VisualCodeBlock} />
+  return <PresentedCard call={call} languages={languages} render={VisualCodeBlock} />
 }

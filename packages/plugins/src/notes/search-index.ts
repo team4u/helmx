@@ -7,8 +7,8 @@ import { mkdirSync, unlinkSync } from 'node:fs'
 import path from 'node:path'
 import { DatabaseSync, type StatementSync } from 'node:sqlite'
 import {
-  pickDefinedFields,
   HelmxError,
+  pickDefinedFields,
   splitSearchTerms,
   type ContextReference,
   type HelmxHostApi,
@@ -19,26 +19,28 @@ import { compactOneLine } from '../search-utils.js'
 import { createSerialQueue } from '../shared-helpers.js'
 import {
   NOTES_DEFAULT_VAULT_ID,
-  NOTES_MAX_FILE_BYTES,
   NOTES_PLUGIN_ID,
   type NoteSummary,
   type NoteCompletionItem,
   type NoteBacklink,
   type NotesVaultInfo,
   type SearchNoteHit,
+  type SearchNotesInput,
 } from './contracts.js'
 import type { MarkdownSection } from './markdown-headings.js'
-import { extractNoteLinkOccurrences, type NoteLinkOccurrence } from './link-occurrences.js'
+import { extractNoteLinkOccurrences } from './link-occurrences.js'
 import { normalizeNoteSourceText, parseNoteMarkdown } from './note-markdown.js'
 import { countLineBreaks } from './text-primitives.js'
 import { buildNoteDeepLinkTarget, formatNoteReferenceId, normalizeVaultIdParam } from './sources.js'
 import type { VaultRegistry } from './vault-registry.js'
-import { normalizeNoteFolderRelPath, normalizeNoteRelPath, runWithConcurrency, scanVaultTreeEntriesWithFs } from './vault.js'
+import {
+  FS_CONCURRENT_READS, normalizeNoteFolderRelPath, normalizeNoteRelPath, readScannedNote,
+  runWithConcurrency, scanVaultTreeEntriesWithFs, type ScannedVaultTreeSnapshot, type RawNoteSaveResult,
+} from './vault.js'
 
 export const NOTES_SEARCH_INDEX_FILENAME = 'notes-index.sqlite' as const
 export const NOTES_INDEX_SCHEMA_VERSION = 6 as const
 
-const SYNC_CONCURRENT_READS = 8
 const REMOTE_VAULT_SYNC_TTL_MS = 5000
 const DEFAULT_SEARCH_LIMIT = 20
 const MAX_SEARCH_LIMIT = 100
@@ -49,47 +51,17 @@ const SNIPPET_MAX_CHARS = 140
 const SNIPPET_LEAD_CHARS = 40
 const CANDIDATE_OVERFETCH_LIMIT = 250
 
-export interface NotesIndexScanCandidate {
-  path: string; modifiedAt: number; size: number; mtimeMs?: number
-  title?: string; excerpt?: string; preview?: string; body?: string; searchBody?: string
-}
-export interface NotesIndexReadNoteResult { content: string; size: number; modifiedAt: number; sha256: string }
-export interface NotesIndexVaultSyncHooks {
-  verifyContent?: boolean
-  complete?: boolean
-  onlyPaths?: ReadonlySet<string>
+interface SyncTarget {
+  id: string
+  fs: ScopedNodeFs
   signal?: AbortSignal
-  readNote: (relPath: string) => Promise<NotesIndexReadNoteResult | null>
-  listCandidates?: () => Promise<ReadonlyArray<NotesIndexScanCandidate>>
+  tree?: ScannedVaultTreeSnapshot
+  verifyContent?: boolean
 }
-export interface NotesIndexVaultSyncTarget extends NotesIndexVaultSyncHooks {
-  id: string; scannedNotes?: ReadonlyArray<NotesIndexScanCandidate>
-}
-export interface NotesSyncAllVaultsOptions { preserveVaultIds?: Iterable<string> }
-export interface NotesVaultSyncSummary { vaultId: string; updated: number; skipped: number; removed: number }
-export interface NotesVaultSyncChangePaths { updatedPaths: string[]; removedPaths: string[] }
-export interface NotesVaultSyncSummaryWithChanges extends NotesVaultSyncSummary, NotesVaultSyncChangePaths {}
-export interface NotesAllVaultsSyncSummary {
-  syncedVaults: number; updatedNotes: number; skippedNotes: number; removedNotes: number; removedVaults: number
-}
-export interface UpsertSingleNoteInput {
-  path: string; title?: string; body?: string; content?: string; sha256?: string
-  excerpt?: string; preview?: string; modifiedAt: number; size: number; mtimeMs?: number
-}
-export interface NotesSearchQuery {
-  query: string; vault?: string; vaultIds?: ReadonlyArray<string>; folder?: string; limit?: number; offset?: number
-}
-export interface NotesSearchHit {
-  vault: string; path: string; title: string; excerpt: string; snippet: string; modifiedAt: number; score: number
-  /** Raw file line of the first matching term in the body; absent for title/path-only hits. */
-  line?: number
-  endLine?: number
-  /** SHA-256 of the indexed content; the deep-link target carries it so a stale location is detectable before opening. */
-  revision?: string
-}
+export type UpsertSingleNoteInput = Omit<RawNoteSaveResult, 'sha256'> & { title?: string; sha256?: string }
+export interface NotesSearchQuery extends SearchNotesInput { vaultIds?: readonly string[] }
+export type NotesSearchHit = Omit<SearchNoteHit, 'target' | 'nodeId'>
 export interface NotesSearchPageResult { hits: NotesSearchHit[]; hasMore: boolean }
-/** One referencing link occurrence: the actual reference excerpt with its raw Markdown line range and owning heading. */
-export interface NoteBacklinkItem extends NoteBacklink {}
 export interface NotesIndexStats { fileCount: number; linkCount: number; vaultCount: number }
 
 export const resolveNotesIndexDbPath = (dataDir: string): string => path.join(dataDir, NOTES_SEARCH_INDEX_FILENAME)
@@ -140,19 +112,19 @@ const SQL = {
   countVaults: 'SELECT COUNT(DISTINCT vault_id) AS count FROM note_files',
 } as const
 
-const CANDIDATE_SELECT_PREFIX = 'f.vault_id, f.rel_path, f.title, f.body, nf.excerpt, nf.modified_at, nf.sha256 AS revision'
+const HIT_FIELDS = 'nf.vault_id AS vault, nf.rel_path AS path, nf.title, nf.excerpt, nf.modified_at AS modifiedAt, nf.sha256 AS revision'
 const LIKE_TERM_EXPR = "(lower(f.title) LIKE ? ESCAPE '\\' OR lower(nf.rel_path) LIKE ? ESCAPE '\\' OR lower(f.body) LIKE ? ESCAPE '\\')"
 
 const sha256Hex = (input: string): string => createHash('sha256').update(input, 'utf8').digest('hex')
 const asciiLower = (text: string): string => text.replace(/[A-Z]/g, (ch) => ch.toLowerCase())
 const escapeLikePattern = (term: string): string => term.replace(/[\\_%]/g, '\\$&')
+const likePattern = (term: string) => `%${escapeLikePattern(asciiLower(term))}%`
 const quoteFtsPhrase = (term: string): string => `"${term.replace(/"/g, '""')}"`
 const escapeRegExp = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 const isLowSurrogate = (code: number): boolean => code >= 0xdc00 && code <= 0xdfff
 
 function parseQueryTerms(rawQuery: string) {
   const cleanedQuery = rawQuery.replace(/\0/g, ' ').trim()
-  if (!cleanedQuery) return { cleanedQuery: '', terms: [] as string[], trigramTerms: [] as string[], shortTerms: [] as string[] }
   if (cleanedQuery.length > MAX_SEARCH_QUERY_CHARS) {
     throw new HelmxError('validation_error', `Search query exceeds maximum length of ${MAX_SEARCH_QUERY_CHARS} characters`, 400, {
       maxLength: MAX_SEARCH_QUERY_CHARS, length: cleanedQuery.length,
@@ -173,7 +145,7 @@ function parseQueryTerms(rawQuery: string) {
     terms.push(token)
     ;(Array.from(token).length >= 3 ? trigramTerms : shortTerms).push(token)
   }
-  return { cleanedQuery, terms, trigramTerms, shortTerms }
+  return { query: cleanedQuery.toLowerCase(), folded: [...seen], terms, trigramTerms, shortTerms }
 }
 
 const normalizeLimit = (limit: number | undefined): number =>
@@ -219,41 +191,33 @@ function buildPlainSnippet(rawBody: string, fallbackExcerpt: string, terms: read
   return `${start > 0 ? '…' : ''}${plain.slice(start, end)}${end < plain.length ? '…' : ''}`
 }
 
-interface SearchCandidateRow {
-  vault_id: string; rel_path: string; title: string; body: string; excerpt: string; modified_at: number; fts_rank: number | null; revision?: string
-}
+type HitFields = Pick<NotesSearchHit, 'vault' | 'path' | 'title' | 'excerpt' | 'modifiedAt' | 'revision'>
+type SearchCandidateRow = HitFields & { body: string; fts_rank: number | null }
 
-function scoreCandidate(row: SearchCandidateRow, cleanedQuery: string, terms: readonly string[]): number {
-  const qLower = cleanedQuery.toLowerCase()
-  const termLowers = terms.map((t) => t.toLowerCase())
-  const titleLower = row.title.toLowerCase()
-  const pathLower = row.rel_path.toLowerCase()
-  const bodyLower = row.body.toLowerCase()
+function scoreCandidate(row: SearchCandidateRow, query: string, terms: readonly string[]): number | undefined {
+  const title = row.title.toLowerCase()
+  const path = row.path.toLowerCase()
+  const body = row.body.toLowerCase()
+  if (!terms.every(t => title.includes(t) || path.includes(t) || body.includes(t))) return undefined
 
   // Strict tier ordering: title (700..1000) > path (350..400) > body BM25 (200..295).
   let base: number
-  if (titleLower === qLower) base = 1000
-  else if (titleLower.startsWith(qLower)) base = 900
-  else if (titleLower.includes(qLower) || termLowers.every((t) => titleLower.includes(t))) base = 800
-  else if (termLowers.some((t) => titleLower.includes(t))) base = 700
-  else if (pathLower.includes(qLower) || termLowers.every((t) => pathLower.includes(t))) base = 400
-  else if (termLowers.some((t) => pathLower.includes(t))) base = 350
+  if (title === query) base = 1000
+  else if (title.startsWith(query)) base = 900
+  else if (title.includes(query) || terms.every((t) => title.includes(t))) base = 800
+  else if (terms.some((t) => title.includes(t))) base = 700
+  else if (path.includes(query) || terms.every((t) => path.includes(t))) base = 400
+  else if (terms.some((t) => path.includes(t))) base = 350
   else {
     const bonus = row.fts_rank !== null && Number.isFinite(row.fts_rank) ? Math.min(95, Math.max(0, Math.round(-row.fts_rank * 10))) : 0
     base = 200 + bonus
   }
-  return base + (base >= 350 && termLowers.some((t) => bodyLower.includes(t)) ? 10 : 0)
-}
-
-function candidateMatchesAllTerms(row: SearchCandidateRow, terms: readonly string[]): boolean {
-  if (terms.length === 0) return true
-  const haystacks = [row.title.toLowerCase(), row.rel_path.toLowerCase(), row.body.toLowerCase()]
-  return terms.every((term) => { const n = term.toLowerCase(); return haystacks.some((h) => h.includes(n)) })
+  return base + (base >= 350 && terms.some((t) => body.includes(t)) ? 10 : 0)
 }
 
 /** Earliest occurrence of any term in the LF-normalized raw source (ties keep the longest term), as raw file lines. */
 function locateFirstTermRange(source: string, terms: readonly string[]): { line: number; endLine?: number } | undefined {
-  // Same folding as `candidateMatchesAllTerms`; when toLowerCase() changes the length, positions no longer align
+  // Same folding as `scoreCandidate`; when toLowerCase() changes the length, positions no longer align
   // and a position-exact regex is used instead.
   const lowerSource = source.toLowerCase()
   const lengthStable = lowerSource.length === source.length
@@ -277,57 +241,18 @@ function locateFirstTermRange(source: string, terms: readonly string[]): { line:
   return endLine > line ? { line, endLine } : { line }
 }
 
-function buildLikeTermClauses(likeTerms: readonly string[]) {
-  const clauses: string[] = []
-  const params: string[] = []
-  for (const term of likeTerms) {
-    const pattern = `%${escapeLikePattern(asciiLower(term))}%`
-    clauses.push(LIKE_TERM_EXPR)
-    params.push(pattern, pattern, pattern)
-  }
-  return { clauses, params }
-}
-
-interface PreparedNoteRow {
-  vaultId: string; relPath: string; mtimeMs: number; size: number; sha256: string
-  title: string; excerpt: string; preview: string; modifiedAt: number; searchBody: string
-  links: NoteLinkOccurrence[]
-}
-
-function prepareNoteRow(
-  vaultId: string,
-  relPath: string,
-  input: { content?: string; body?: string; title?: string; excerpt?: string; preview?: string; sha256?: string; modifiedAt: number; mtimeMs: number; size: number },
-): PreparedNoteRow {
-  let title: string
-  let excerpt: string
-  let preview: string
-  let searchBody: string
-  let linkSourceText: string
-  if (input.content !== undefined) {
-    const parsed = parseNoteMarkdown(input.content, relPath)
-    title = input.title?.trim() || parsed.title
-    excerpt = input.excerpt ?? parsed.excerpt
-    preview = input.preview ?? parsed.preview
-    // The untrimmed normalized source keeps FTS body offsets on raw file lines (the trimmed body is only for summaries).
-    const source = normalizeNoteSourceText(input.content)
-    searchBody = input.body ?? source
-    linkSourceText = source
-  } else {
-    const rawBody = input.body ?? ''
-    title = input.title?.trim() || path.posix.basename(relPath).replace(/\.md$/i, '') || relPath
-    excerpt = input.excerpt ?? clipPlainText(normalizePlainText(rawBody), 160)
-    preview = input.preview ?? excerpt
-    searchBody = rawBody
-    linkSourceText = rawBody
-  }
+function prepareNoteRow(vaultId: string, relPath: string, note: UpsertSingleNoteInput) {
+  const { title, excerpt, preview } = parseNoteMarkdown(note.content, relPath)
+  // Untrimmed normalized source keeps both FTS offsets and backlinks on raw file lines.
+  const searchBody = normalizeNoteSourceText(note.content)
   return {
-    vaultId, relPath, mtimeMs: Math.round(input.mtimeMs), size: Math.max(0, Math.round(input.size)),
-    sha256: input.sha256 || sha256Hex(input.content ?? searchBody), title, excerpt, preview,
-    modifiedAt: Math.round(input.modifiedAt), searchBody,
-    links: extractNoteLinkOccurrences(linkSourceText, vaultId, relPath),
+    vaultId, relPath, modifiedAt: Math.round(note.modifiedAt), size: Math.max(0, Math.round(note.size)),
+    sha256: note.sha256 || sha256Hex(note.content), title: note.title?.trim() || title, excerpt, preview, searchBody,
+    links: extractNoteLinkOccurrences(searchBody, vaultId, relPath),
   }
 }
+
+type PreparedNoteRow = ReturnType<typeof prepareNoteRow>
 
 export class NotesSearchIndex {
   private readonly dbPath: string
@@ -409,7 +334,7 @@ export class NotesSearchIndex {
   }
 
   private writePreparedRow(row: PreparedNoteRow): void {
-    this.stmt(SQL.upsertFile).run(row.vaultId, row.relPath, row.mtimeMs, row.size, row.sha256, row.title, row.excerpt, row.preview, row.modifiedAt)
+    this.stmt(SQL.upsertFile).run(row.vaultId, row.relPath, row.modifiedAt, row.size, row.sha256, row.title, row.excerpt, row.preview, row.modifiedAt)
     this.stmt(SQL.deleteFts).run(row.vaultId, row.relPath)
     this.stmt(SQL.insertFts).run(row.vaultId, row.relPath, row.title, row.searchBody)
     this.stmt(SQL.deleteLinks).run(row.vaultId, row.relPath)
@@ -431,76 +356,50 @@ export class NotesSearchIndex {
     this.stmt(SQL.deleteVaultLinks).run(vaultId)
   }
 
-  async syncVault(vaultId: string, hooks: NotesIndexVaultSyncHooks, scannedNotes?: ReadonlyArray<NotesIndexScanCandidate>): Promise<NotesVaultSyncSummary> {
-    const { vaultId: id, updated, skipped, removed } = await this.syncVaultWithChanges(vaultId, hooks, scannedNotes)
-    return { vaultId: id, updated, skipped, removed }
-  }
-
-  async syncVaultWithChanges(
-    vaultId: string,
-    hooks: NotesIndexVaultSyncHooks,
-    scannedNotes?: ReadonlyArray<NotesIndexScanCandidate>,
-  ): Promise<NotesVaultSyncSummaryWithChanges> {
+  async syncVault({ id, fs, signal, tree, verifyContent }: SyncTarget) {
     this.assertOpen()
-    const normVault = normalizeVaultIdParam(vaultId)
-    const candidates = scannedNotes ?? (hooks.listCandidates ? await hooks.listCandidates() : [])
-    const existingRows = this.stmt(SQL.listVaultFiles).all(normVault) as Array<{ rel_path: string; mtime_ms: number; size: number; sha256: string }>
-    const existingByPath = new Map(existingRows.map((r) => [r.rel_path, r]))
-
-    const seenPaths = new Set<string>()
-    const changedItems: Array<{ candidate: NotesIndexScanCandidate; relPath: string; mtimeMs: number; size: number }> = []
-    let skipped = 0
-    for (const candidate of candidates) {
-      let relPath: string
-      try { relPath = normalizeNoteRelPath(candidate.path) } catch { continue }
-      if (seenPaths.has(relPath)) continue
-      seenPaths.add(relPath)
-      const mtimeMs = Math.round(candidate.mtimeMs ?? candidate.modifiedAt)
-      const size = Math.max(0, Math.round(candidate.size))
-      const existing = existingByPath.get(relPath)
-      if (!hooks.verifyContent && existing && existing.mtime_ms === mtimeMs && existing.size === size) { skipped += 1; continue }
-      changedItems.push({ candidate, relPath, mtimeMs, size })
+    const vaultId = normalizeVaultIdParam(id)
+    const snapshot = tree ?? await scanVaultTreeEntriesWithFs(fs, { signal })
+    const { onlyPaths } = snapshot
+    const rows = this.stmt(SQL.listVaultFiles).all(vaultId) as Array<{ rel_path: string; mtime_ms: number; size: number; sha256: string }>
+    const existing = new Map(rows.map(r => [r.rel_path, r]))
+    const seen = new Set<string>()
+    const changed: string[] = []
+    for (const file of snapshot.entries) {
+      let path: string
+      try { path = normalizeNoteRelPath(file.relPath) } catch { continue }
+      if (seen.has(path)) continue
+      seen.add(path)
+      const prior = existing.get(path)
+      if (!onlyPaths && !verifyContent && prior && prior.mtime_ms === Math.round(file.mtimeMs) && prior.size === Math.max(0, Math.round(file.size))) continue
+      changed.push(path)
     }
 
-    const toUpsert: PreparedNoteRow[] = []
-    if (changedItems.length > 0) {
-      await runWithConcurrency(changedItems, SYNC_CONCURRENT_READS, undefined, async ({ candidate, relPath, mtimeMs, size }) => {
-        const remoteFile = await hooks.readNote(relPath)
-        if (remoteFile !== null) {
-          const prior = existingByPath.get(relPath)
-          if (prior && prior.sha256 === remoteFile.sha256 && prior.mtime_ms === remoteFile.modifiedAt && prior.size === remoteFile.size) {
-            skipped += 1
-            return
-          }
-          toUpsert.push(prepareNoteRow(normVault, relPath, {
-            content: remoteFile.content, sha256: remoteFile.sha256, modifiedAt: remoteFile.modifiedAt,
-            mtimeMs: remoteFile.modifiedAt, size: remoteFile.size,
-          }))
-        } else if (candidate.body !== undefined || candidate.searchBody !== undefined || candidate.excerpt !== undefined || candidate.title !== undefined) {
-          toUpsert.push(prepareNoteRow(normVault, relPath, {
-            body: candidate.body ?? candidate.searchBody ?? '',
-            ...pickDefinedFields(candidate, 'title', 'excerpt', 'preview'),
-            modifiedAt: candidate.modifiedAt, mtimeMs, size,
-          }))
-        } else {
-          hooks.complete = false
-          skipped += 1
-        }
+    let complete = snapshot.complete
+    const updates: PreparedNoteRow[] = []
+    if (changed.length) {
+      await runWithConcurrency(changed, FS_CONCURRENT_READS, undefined, async path => {
+        const read = await readScannedNote(fs, path, signal)
+        if (!read) { complete = false; return }
+        const prior = existing.get(path)
+        const modifiedAt = Math.round(read.mtimeMs)
+        if (prior && prior.sha256 === read.sha256 && prior.mtime_ms === modifiedAt && prior.size === read.size) return
+        updates.push(prepareNoteRow(vaultId, path, { ...read, path, modifiedAt }))
       })
     }
 
-    hooks.signal?.throwIfAborted()
-    const toRemove = hooks.complete === false ? [] : [...existingByPath.keys()].filter((p) =>
-      !seenPaths.has(p) && (!hooks.onlyPaths || hooks.onlyPaths.has(p)))
-    if (toUpsert.length > 0 || toRemove.length > 0) {
+    signal?.throwIfAborted()
+    // A partial tree can prove deletion only for paths explicitly checked. Incomplete reads prove none.
+    const removedPaths = complete ? [...existing.keys()].filter(p => !seen.has(p) && (!onlyPaths || onlyPaths.has(p))) : []
+    if (updates.length || removedPaths.length) {
       this.runInTransaction(() => {
-        for (const row of toUpsert) this.writePreparedRow(row)
-        for (const relPath of toRemove) this.deleteNoteRow(normVault, relPath)
+        for (const row of updates) this.writePreparedRow(row)
+        for (const path of removedPaths) this.deleteNoteRow(vaultId, path)
       })
     }
     return {
-      vaultId: normVault, updated: toUpsert.length, skipped, removed: toRemove.length,
-      updatedPaths: toUpsert.map((r) => r.relPath), removedPaths: toRemove,
+      complete, updatedPaths: updates.map(row => row.relPath), removedPaths,
+      summary: { vaultId, updated: updates.length, skipped: seen.size - updates.length, removed: removedPaths.length },
     }
   }
 
@@ -520,37 +419,38 @@ export class NotesSearchIndex {
     })
   }
 
-  async syncAllVaults(vaults: ReadonlyArray<NotesIndexVaultSyncTarget>, options: NotesSyncAllVaultsOptions = {}): Promise<NotesAllVaultsSyncSummary> {
+  async syncAllVaults(vaults: readonly SyncTarget[], { preserveVaultIds = [], onComplete }: {
+    preserveVaultIds?: Iterable<string>; onComplete?: (vaultId: string) => void
+  } = {}) {
     this.assertOpen()
-    const syncedIds = new Set<string>()
     const keepIds = new Set<string>()
+    const completeIds: string[] = []
     let updatedNotes = 0
     let skippedNotes = 0
     let removedNotes = 0
     for (const vault of vaults) {
-      const summary = await this.syncVault(vault.id, vault, vault.scannedNotes)
-      syncedIds.add(summary.vaultId)
+      const { summary, complete } = await this.syncVault(vault)
       keepIds.add(summary.vaultId)
+      if (complete && !vault.tree?.onlyPaths) completeIds.push(vault.id)
       updatedNotes += summary.updated
       skippedNotes += summary.skipped
       removedNotes += summary.removed
     }
-    for (const rawId of options.preserveVaultIds ?? []) {
+    const syncedVaults = keepIds.size
+    for (const rawId of preserveVaultIds) {
       try { keepIds.add(normalizeVaultIdParam(rawId)) } catch {}
     }
     const staleVaults = (this.stmt(SQL.listDistinctVaults).all() as Array<{ vault_id: string }>)
       .map((r) => r.vault_id)
       .filter((id) => !keepIds.has(id))
     if (staleVaults.length > 0) this.runInTransaction(() => { for (const id of staleVaults) this.deleteVaultRows(id) })
-    return { syncedVaults: syncedIds.size, updatedNotes, skippedNotes, removedNotes, removedVaults: staleVaults.length }
+    for (const id of completeIds) onComplete?.(id)
+    return { syncedVaults, updatedNotes, skippedNotes, removedNotes, removedVaults: staleVaults.length }
   }
 
   upsertSingleNote(vaultId: string, note: UpsertSingleNoteInput): void {
     this.assertOpen()
-    const prepared = prepareNoteRow(normalizeVaultIdParam(vaultId), normalizeNoteRelPath(note.path), {
-      ...pickDefinedFields(note, 'content', 'body', 'title', 'excerpt', 'preview', 'sha256'),
-      modifiedAt: note.modifiedAt, mtimeMs: note.mtimeMs ?? note.modifiedAt, size: note.size,
-    })
+    const prepared = prepareNoteRow(normalizeVaultIdParam(vaultId), normalizeNoteRelPath(note.path), note)
     this.runInTransaction(() => this.writePreparedRow(prepared))
   }
 
@@ -575,7 +475,7 @@ export class NotesSearchIndex {
     const offset = options.offset !== undefined && Number.isFinite(options.offset) ? Math.max(0, Math.min(MAX_SEARCH_OFFSET, Math.floor(options.offset))) : 0
     const vaultFilter = options.vault?.trim() ? normalizeVaultIdParam(options.vault) : undefined
     const folderFilter = options.folder?.trim() ? normalizeNoteFolderRelPath(options.folder) : undefined
-    const { cleanedQuery, terms, trigramTerms, shortTerms } = parseQueryTerms(options.query ?? '')
+    const { query, folded, terms, trigramTerms, shortTerms } = parseQueryTerms(options.query ?? '')
 
     const filterClauses: string[] = []
     const filterParams: Array<string | number> = []
@@ -595,76 +495,63 @@ export class NotesSearchIndex {
     const filterSql = filterClauses.join(' ')
 
     if (terms.length === 0) {
-      const rows = this.db
-        .prepare(`SELECT nf.vault_id, nf.rel_path, nf.title, nf.excerpt, nf.modified_at, nf.sha256 AS revision FROM note_files nf WHERE 1 = 1 ${filterSql} ORDER BY nf.modified_at DESC, nf.rel_path ASC, nf.vault_id ASC LIMIT ? OFFSET ?`)
-        .all(...filterParams, limit + 1, offset) as Array<{ vault_id: string; rel_path: string; title: string; excerpt: string; modified_at: number; revision?: string }>
-      const hasMore = rows.length > limit
+      const rows = this.db.prepare(`SELECT ${HIT_FIELDS} FROM note_files nf WHERE 1 = 1 ${filterSql}
+        ORDER BY nf.modified_at DESC, nf.rel_path ASC, nf.vault_id ASC LIMIT ? OFFSET ?`)
+        .all(...filterParams, limit + 1, offset) as HitFields[]
       return {
-        hits: (hasMore ? rows.slice(0, limit) : rows).map((row, idx) => ({
-          vault: row.vault_id, path: row.rel_path, title: row.title, excerpt: row.excerpt,
-          snippet: clipPlainText(row.excerpt, SNIPPET_MAX_CHARS), modifiedAt: row.modified_at, score: Math.max(1, 100 - (offset + idx)),
-          ...(row.revision ? { revision: row.revision } : {}),
+        hits: rows.slice(0, limit).map((row, idx) => ({
+          ...row, snippet: clipPlainText(row.excerpt, SNIPPET_MAX_CHARS), score: Math.max(1, 100 - (offset + idx)),
         })),
-        hasMore,
+        hasMore: rows.length > limit,
       }
     }
 
-    const candidatesByKey = new Map<string, SearchCandidateRow>()
+    const candidates = new Map<string, SearchCandidateRow>()
     const fetchCap = Math.max(CANDIDATE_OVERFETCH_LIMIT, (offset + limit + 1) * 5)
-    const addCandidates = (rows: SearchCandidateRow[], keepExisting = false): void => {
+    const paths = trigramTerms.map(() => "lower(nf.rel_path) LIKE ? ESCAPE '\\'")
+    // FTS ranks first. A second pass covers paths (and, without trigrams, all short matches).
+    const collect = (fts: boolean) => {
+      const where: string[] = []
+      const params: string[] = []
+      if (fts) {
+        where.push('note_fts MATCH ?')
+        params.push(trigramTerms.map(quoteFtsPhrase).join(' '))
+      } else if (paths.length) {
+        where.push(`(${paths.join(' OR ')})`)
+        params.push(...trigramTerms.map(likePattern))
+      }
+      for (const term of fts ? shortTerms : terms) {
+        const pattern = likePattern(term)
+        where.push(LIKE_TERM_EXPR)
+        params.push(pattern, pattern, pattern)
+      }
+      const rank = fts ? 'bm25(note_fts, 0.0, 0.0, 4.0, 1.0)' : 'NULL'
+      const rows = this.db.prepare(`SELECT ${HIT_FIELDS}, f.body, ${rank} AS fts_rank
+        FROM note_files nf JOIN note_fts f ON f.vault_id = nf.vault_id AND f.rel_path = nf.rel_path
+        WHERE ${where.join(' AND ')} ${filterSql} ORDER BY ${fts ? 'fts_rank ASC, ' : ''}nf.modified_at DESC LIMIT ?`)
+        .all(...params, ...filterParams, fetchCap) as SearchCandidateRow[]
       for (const row of rows) {
-        const key = `${row.vault_id}\0${row.rel_path}`
-        if (!keepExisting || !candidatesByKey.has(key)) candidatesByKey.set(key, row)
+        const key = `${row.vault}\0${row.path}`
+        if (fts || !candidates.has(key)) candidates.set(key, row)
       }
     }
+    if (trigramTerms.length) collect(true)
+    collect(false)
 
-    if (trigramTerms.length > 0) {
-      const shortLike = buildLikeTermClauses(shortTerms)
-      const shortWhere = shortLike.clauses.length > 0 ? `AND ${shortLike.clauses.join(' AND ')}` : ''
-      addCandidates(
-        this.db
-          .prepare(`SELECT ${CANDIDATE_SELECT_PREFIX}, bm25(note_fts, 0.0, 0.0, 4.0, 1.0) AS fts_rank FROM note_fts f JOIN note_files nf ON nf.vault_id = f.vault_id AND nf.rel_path = f.rel_path WHERE note_fts MATCH ? ${shortWhere} ${filterSql} ORDER BY fts_rank ASC, nf.modified_at DESC LIMIT ?`)
-          .all(trigramTerms.map(quoteFtsPhrase).join(' '), ...shortLike.params, ...filterParams, fetchCap) as unknown as SearchCandidateRow[],
-      )
-      const pathClauses = trigramTerms.map(() => "lower(nf.rel_path) LIKE ? ESCAPE '\\'")
-      const pathParams = trigramTerms.map((t) => `%${escapeLikePattern(asciiLower(t))}%`)
-      const allTermsLike = buildLikeTermClauses(terms)
-      addCandidates(
-        this.db
-          .prepare(`SELECT ${CANDIDATE_SELECT_PREFIX}, NULL AS fts_rank FROM note_files nf JOIN note_fts f ON f.vault_id = nf.vault_id AND f.rel_path = nf.rel_path WHERE (${pathClauses.join(' OR ')}) AND ${allTermsLike.clauses.join(' AND ')} ${filterSql} ORDER BY nf.modified_at DESC LIMIT ?`)
-          .all(...pathParams, ...allTermsLike.params, ...filterParams, fetchCap) as unknown as SearchCandidateRow[],
-        true,
-      )
-    } else {
-      const allShortLike = buildLikeTermClauses(shortTerms)
-      addCandidates(
-        this.db
-          .prepare(`SELECT ${CANDIDATE_SELECT_PREFIX}, NULL AS fts_rank FROM note_files nf JOIN note_fts f ON f.vault_id = nf.vault_id AND f.rel_path = nf.rel_path WHERE ${allShortLike.clauses.join(' AND ')} ${filterSql} ORDER BY nf.modified_at DESC LIMIT ?`)
-          .all(...allShortLike.params, ...filterParams, fetchCap) as unknown as SearchCandidateRow[],
-      )
-    }
-
-    const scored: NotesSearchHit[] = []
-    for (const row of candidatesByKey.values()) {
-      if (!candidateMatchesAllTerms(row, terms)) continue
-      scored.push({
-        vault: row.vault_id, path: row.rel_path, title: row.title, excerpt: row.excerpt,
-        snippet: buildPlainSnippet(row.body, row.excerpt, terms), modifiedAt: row.modified_at,
-        score: scoreCandidate(row, cleanedQuery, terms),
-        ...(row.revision ? { revision: row.revision } : {}),
-      })
+    const scored: (SearchCandidateRow & { score: number })[] = []
+    for (const row of candidates.values()) {
+      const score = scoreCandidate(row, query, folded)
+      if (score !== undefined) scored.push({ ...row, score })
     }
     scored.sort((a, b) => b.score - a.score || b.modifiedAt - a.modifiedAt || a.path.localeCompare(b.path) || a.vault.localeCompare(b.vault))
-    // Only the returned page pays for locating the hit; the location comes from the raw source, never from the snippet.
-    const hits = scored.slice(offset, offset + limit).map((hit) => {
-      const row = candidatesByKey.get(`${hit.vault}\0${hit.path}`)
-      const range = row === undefined ? undefined : locateFirstTermRange(row.body, terms)
-      return range === undefined ? hit : { ...hit, ...range }
-    })
+    // Build previews only for the requested page. Line numbers always refer to the raw source.
+    const hits = scored.slice(offset, offset + limit).map(({ body, fts_rank: _rank, ...hit }) => ({
+      ...hit, snippet: buildPlainSnippet(body, hit.excerpt, terms), ...locateFirstTermRange(body, terms),
+    }))
     return { hits, hasMore: scored.length > offset + limit }
   }
 
-  getBacklinks(vaultId: string, relPath: string): NoteBacklinkItem[] {
+  getBacklinks(vaultId: string, relPath: string): NoteBacklink[] {
     this.assertOpen()
     const v = normalizeVaultIdParam(vaultId)
     const p = normalizeNoteRelPath(relPath)
@@ -700,35 +587,9 @@ const hitTarget = (hit: Pick<NotesSearchHit, 'path' | 'vault' | 'line' | 'endLin
 export function redactSearchHit(hit: NotesSearchHit, redact: (text: string) => string, nodeId = 'local'): SearchNoteHit {
   return {
     vault: hit.vault, nodeId, path: hit.path, target: hitTarget(hit),
+    ...pickDefinedFields(hit, 'line', 'endLine', 'revision'), modifiedAt: hit.modifiedAt, score: hit.score,
     title: compactOneLine(redact(hit.title)) ?? redact(hit.path), excerpt: redact(hit.excerpt), snippet: redact(hit.snippet),
-    ...pickDefinedFields(hit, 'line', 'endLine', 'revision'),
-    modifiedAt: hit.modifiedAt, score: hit.score,
   }
-}
-
-export function makeNotesIndexReadNoteHook(fs: ScopedNodeFs, signal?: AbortSignal): NotesIndexVaultSyncHooks['readNote'] {
-  return async (relPath) => {
-    try {
-      const read = await fs.readText(relPath, { maxBytes: NOTES_MAX_FILE_BYTES, signal })
-      return { content: read.content, size: read.size, modifiedAt: Math.round(read.mtimeMs), sha256: read.sha256 }
-    } catch (err) {
-      if (err instanceof HelmxError && (err.code === 'node_offline' || err.code === 'aborted')) throw err
-      return null
-    }
-  }
-}
-
-function makeSyncTargetFromFs(fs: ScopedNodeFs, vaultId: string, signal?: AbortSignal): NotesIndexVaultSyncTarget {
-  const target: NotesIndexVaultSyncTarget = {
-    id: vaultId, signal,
-    readNote: makeNotesIndexReadNoteHook(fs, signal),
-    async listCandidates() {
-      const tree = await scanVaultTreeEntriesWithFs(fs, { signal })
-      target.complete = tree.complete
-      return tree.entries.map(e => ({ path: e.relPath, modifiedAt: e.mtimeMs, size: e.size }))
-    },
-  }
-  return target
 }
 
 export type NotesIndexSyncHost = Pick<HelmxHostApi, 'scopedFs' | 'isClosing'>
@@ -740,7 +601,7 @@ export interface NotesIndexSync {
   isWatched: (id: string) => boolean
   start(): void; get(): NotesSearchIndex
   syncAllVaults(signal?: AbortSignal, opts?: { force?: boolean }): Promise<NotesVaultInfo[]>
-  syncVault(vault: { id: string; nodeId: string; path: string }, signal?: AbortSignal): Promise<NotesVaultSyncChangePaths>
+  syncVault(vault: { id: string; nodeId: string; path: string }, signal?: AbortSignal): Promise<void>
   markSynced(vaultId: string): void; invalidateSyncTtl(vaultIds: Iterable<string>): void; stop(): void
 }
 
@@ -758,7 +619,7 @@ export function createNotesIndexSync(deps: NotesIndexSyncDeps): NotesIndexSync {
   const makeTarget = (v: { id: string; nodeId: string; path: string }, signal?: AbortSignal) => {
     // A failed or incomplete refresh must not inherit a previous successful scan's TTL.
     lastSync.delete(v.id)
-    return makeSyncTargetFromFs(host.scopedFs({ nodeId: v.nodeId, rootPath: v.path }), v.id, signal)
+    return { id: v.id, fs: host.scopedFs({ nodeId: v.nodeId, rootPath: v.path }), signal }
   }
 
   return {
@@ -771,7 +632,7 @@ export function createNotesIndexSync(deps: NotesIndexSyncDeps): NotesIndexSync {
         if (signal?.aborted || stopped) return []
         const vaults = await listAllVaults(signal)
         if (signal?.aborted || stopped) return vaults
-        const onlineTargets: NotesIndexVaultSyncTarget[] = []
+        const onlineTargets: SyncTarget[] = []
         const preserveVaultIds: string[] = []
         for (const v of vaults) {
           const at = lastSync.get(v.id)
@@ -781,24 +642,20 @@ export function createNotesIndexSync(deps: NotesIndexSyncDeps): NotesIndexSync {
           onlineTargets.push(makeTarget(v, signal))
         }
         if (signal?.aborted || stopped) return vaults
-        await get().syncAllVaults(onlineTargets, { preserveVaultIds })
-        for (const target of onlineTargets) if (target.complete) this.markSynced(target.id)
+        await get().syncAllVaults(onlineTargets, { preserveVaultIds, onComplete: this.markSynced })
         return vaults
       })
     },
     syncVault(vault, signal) {
       return syncQueue.enqueue(async () => {
-        const unchanged = { updatedPaths: [], removedPaths: [] }
-        if (signal?.aborted || stopped || host.isClosing) return unchanged
+        if (signal?.aborted || stopped || host.isClosing) return
         if (vault.id === NOTES_DEFAULT_VAULT_ID) {
           // The profile can already be persisted while profile.changed is still being delivered.
           const current = await deps.resolveDefaultVaultCoordinates()
-          if (signal?.aborted || stopped || host.isClosing || current.nodeId !== vault.nodeId || current.vaultDir !== vault.path) return unchanged
+          if (signal?.aborted || stopped || host.isClosing || current.nodeId !== vault.nodeId || current.vaultDir !== vault.path) return
         }
-        const target = makeTarget(vault, signal)
-        const diff = await get().syncVaultWithChanges(vault.id, target)
-        if (target.complete) this.markSynced(vault.id)
-        return { updatedPaths: diff.updatedPaths, removedPaths: diff.removedPaths }
+        const diff = await get().syncVault(makeTarget(vault, signal))
+        if (diff.complete) this.markSynced(vault.id)
       })
     },
     markSynced(id) { lastSync.set(id, Date.now()) },

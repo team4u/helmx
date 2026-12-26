@@ -3,10 +3,10 @@ import { fileURLToPath } from 'node:url'
 import { s, type Infer, type PluginDefinition } from '@helmx/protocol'
 import { loadManagedSkillAsset, resolvePluginClientAssets } from './asset-paths.js'
 import { registerCardPresentation } from './card-presentation.js'
+import { languages } from './visual/policy.js'
 import { validateVisual, visualReference } from './visual/validate.js'
 
 const id = 'builtin:visual'
-const languages = ['visual', 'svg'] as const
 const inputSchema = s.object({
   language: s.enum(languages),
   code: s.string({ description: 'Card source without Markdown fences' }),

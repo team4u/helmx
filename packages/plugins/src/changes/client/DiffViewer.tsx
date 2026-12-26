@@ -2,7 +2,7 @@
  * Structured single-file Git diff viewer (composes `@helmx/ui` `<DiffView>`).
  * Exports only React components and TS types (Fast Refresh compliant).
  */
-import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import {
   Badge, Button, Callout, CopyButton, DiffView, EmptyState, IconButton, LoadingState,
   PaneToolbar, SelectionAskBar, resolveLocalizedText, useSelectionAsk, type BadgeTone, type LocalizedText,
@@ -34,15 +34,22 @@ export interface DiffContentProps {
   stateClassName?: string
 }
 
-export interface DiffViewerProps {
-  filePath?: string; missingFilePath?: string; oldPath?: string; status?: GitDiffFileStatus
-  loading?: boolean; error?: string; result?: ChangesFileResult
-  diffBase: 'baseCommit' | 'HEAD' | 'upstream' | 'commit'
-  baseCommit?: string; selectedCommit?: string; fileIndex?: number; totalFiles?: number
-  onPrevFile?: () => void; onNextFile?: () => void; onRetry?: () => void; onBack?: () => void
-  onOpenFullFile?: () => void; onJumpToLine?: (line: number) => void; onReferenceFile?: () => void
-  onAskSelection?: (selection: DiffTextSelection) => void; openingFullFile?: boolean
+export interface DiffViewerProps extends Omit<DiffContentProps, 'filePath' | 'wrapLines' | 'stateClassName'> {
+  filePath?: string
+  missingFilePath?: string
+  oldPath?: string
+  fileIndex?: number
+  totalFiles?: number
+  onPrevFile?: () => void
+  onNextFile?: () => void
+  onBack?: () => void
+  onOpenFullFile?: () => void
+  onReferenceFile?: () => void
+  openingFullFile?: boolean
 }
+
+const fileStatus = ({ result, status }: Pick<DiffContentProps, 'result' | 'status'>) =>
+  (result && 'status' in result ? result.status : undefined) ?? status ?? 'M'
 
 const STATUS_TONE: Record<GitDiffFileStatus, BadgeTone> = { A: 'ok', U: 'ok', D: 'err', R: 'accent', C: 'accent', M: 'warn' }
 
@@ -67,16 +74,15 @@ function readDiffSelection(container: HTMLElement, selection: Selection, range: 
 export function DiffContent(props: DiffContentProps): ReactNode {
   const locale = usePluginLocale()
   const t = (text: LocalizedText): string => resolveLocalizedText(text, locale)
-  const { filePath, status, loading, error, result, diffBase, baseCommit, selectedCommit, wrapLines, onRetry, onJumpToLine, onAskSelection, stateClassName = 'chg-viewer-state' } = props
+  const { filePath, loading, error, result, diffBase, baseCommit, selectedCommit, wrapLines, onRetry, onJumpToLine, onAskSelection, stateClassName = 'chg-viewer-state' } = props
   const surfaceRef = useRef<HTMLDivElement | null>(null)
   const currentKey = `${filePath}\u0000${diffBase}\u0000${baseCommit ?? ''}\u0000${selectedCommit ?? ''}`
 
-  const extractDiffSelection = useCallback((c: HTMLElement, s: Selection, r: Range) => readDiffSelection(c, s, r), [])
-  const selectionAsk = useSelectionAsk<DiffTextSelection>({ containerRef: surfaceRef, enabled: onAskSelection !== undefined, extract: extractDiffSelection })
+  const selectionAsk = useSelectionAsk<DiffTextSelection>({ containerRef: surfaceRef, enabled: onAskSelection !== undefined, extract: readDiffSelection })
   useEffect(() => { selectionAsk.clear(false) }, [currentKey, selectionAsk.clear])
 
   const hunks = result && (result.kind === 'diff' || result.kind === 'untracked') ? result.hunks : []
-  const effectiveStatus = (result && 'status' in result ? result.status : undefined) ?? status ?? 'M'
+  const effectiveStatus = fileStatus(props)
   const gitCommand = effectiveStatus === 'U' ? undefined : formatInspectGitCommand({ filePath, diffBase, baseCommit, selectedCommit })
   const wrapState = (node: ReactNode): ReactNode => <div className={stateClassName}>{node}</div>
 
@@ -148,7 +154,7 @@ export function DiffContent(props: DiffContentProps): ReactNode {
 export function DiffViewer(props: DiffViewerProps): ReactNode {
   const locale = usePluginLocale()
   const t = (text: LocalizedText): string => resolveLocalizedText(text, locale)
-  const { filePath, missingFilePath, oldPath, status, loading, error, result, diffBase, baseCommit, selectedCommit, fileIndex, totalFiles, onPrevFile, onNextFile, onRetry, onBack, onOpenFullFile, onJumpToLine, onReferenceFile, onAskSelection, openingFullFile } = props
+  const { filePath, missingFilePath, oldPath, result, fileIndex, totalFiles, onPrevFile, onNextFile, onBack, onOpenFullFile, onReferenceFile, openingFullFile } = props
   const [wrapLines, setWrapLines] = useState(false)
 
   if (filePath === undefined) {
@@ -159,7 +165,7 @@ export function DiffViewer(props: DiffViewerProps): ReactNode {
     )
   }
 
-  const effectiveStatus = (result && 'status' in result ? result.status : undefined) ?? status ?? 'M'
+  const effectiveStatus = fileStatus(props)
   const effectiveOldPath = (result && 'oldPath' in result ? result.oldPath : undefined) ?? oldPath
   const { dir, name } = splitFilePath(filePath)
   const additions = result && 'additions' in result ? result.additions : undefined
@@ -203,7 +209,7 @@ export function DiffViewer(props: DiffViewerProps): ReactNode {
         }
       />
       <div className="chg-viewer-body">
-        <DiffContent filePath={filePath} status={status} loading={loading} error={error} result={result} diffBase={diffBase} baseCommit={baseCommit} selectedCommit={selectedCommit} wrapLines={wrapLines} onRetry={onRetry} onJumpToLine={onJumpToLine} onAskSelection={onAskSelection} />
+        <DiffContent {...props} filePath={filePath} wrapLines={wrapLines} />
       </div>
     </div>
   )

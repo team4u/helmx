@@ -1,8 +1,8 @@
 import { HelmxError } from '@helmx/protocol'
 import { NOTES_IGNORED_DIR_NAMES, NOTES_MAX_FILE_BYTES, type NotesIndexResult } from './contracts.js'
-import { makeNotesIndexReadNoteHook, type NotesIndexSync, type NotesIndexVaultSyncHooks } from './search-index.js'
+import type { NotesIndexSync } from './search-index.js'
 import { buildVaultDeepLinkTarget } from './sources.js'
-import { buildVaultTree, normalizeNoteRelPath, runWithConcurrency, scanVaultTreeEntriesWithFs, type ScannedVaultTreeSnapshot } from './vault.js'
+import { FS_CONCURRENT_READS, buildVaultTree, normalizeNoteRelPath, runWithConcurrency, scanVaultTreeEntriesWithFs, type ScannedVaultTreeSnapshot } from './vault.js'
 import type { ResolvedVaultTarget } from './vault-registry.js'
 
 type Target = Pick<ResolvedVaultTarget, 'id' | 'nodeId' | 'fs'>
@@ -14,10 +14,10 @@ function isNote(path: string) {
   } catch { return false }
 }
 
-async function scan(target: Target, paths: ReadonlySet<string> | undefined, signal?: AbortSignal): Promise<ScannedVaultTreeSnapshot & { onlyPaths?: ReadonlySet<string> }> {
+async function scan(target: Target, paths: ReadonlySet<string> | undefined, signal?: AbortSignal): Promise<ScannedVaultTreeSnapshot> {
   const { fs } = target
   if (!paths) return scanVaultTreeEntriesWithFs(fs, { signal })
-  const files = await runWithConcurrency([...paths], 8, signal, async path => {
+  const files = await runWithConcurrency([...paths], FS_CONCURRENT_READS, signal, async path => {
     try { return await fs.stat(path, signal) } catch (err) {
       if (err instanceof HelmxError && err.code === 'not_found') return null
       throw err
@@ -58,18 +58,14 @@ export function createNotesVaultSync(indexSync: NotesIndexSync, isWatched: (id: 
         const partial = previous && paths?.length && paths.every(isNote) ? new Set(paths) : undefined
         const tree = await scan(target, partial, signal)
         signal?.throwIfAborted()
-        const hooks: NotesIndexVaultSyncHooks = {
-          readNote: makeNotesIndexReadNoteHook(target.fs, signal), complete: tree.complete, signal,
-          // Explicit file hints, reconnect and overflow can include metadata-preserving saves.
-          verifyContent: !!tree.onlyPaths || paths === null,
-          ...(tree.onlyPaths ? { onlyPaths: tree.onlyPaths } : {}),
-        }
-        const diff = await index.syncVaultWithChanges(target.id, hooks, tree.entries.map(e => ({
-          path: e.relPath, modifiedAt: e.mtimeMs, size: e.size,
-        })))
+        const diff = await index.syncVault({
+          id: target.id, fs: target.fs, signal, tree,
+          // Reconnect and overflow can include metadata-preserving saves.
+          verifyContent: paths === null,
+        })
         let dirs = tree.dirs
         if (tree.onlyPaths && previous) dirs = previous.dirs
-        else if (!hooks.complete && previous) dirs = [...new Set([...previous.dirs, ...dirs])]
+        else if (!diff.complete && previous) dirs = [...new Set([...previous.dirs, ...dirs])]
         dirs.sort()
         const changed = [...diff.updatedPaths, ...diff.removedPaths]
         const refresh = changed.length > 0 || !previous || dirs.join('\0') !== previous.dirs.join('\0')
@@ -80,7 +76,7 @@ export function createNotesVaultSync(indexSync: NotesIndexSync, isWatched: (id: 
           notes, tree: buildVaultTree(notes, dirs),
         }
         slot.current = { result, dirs }
-        if (hooks.complete && !tree.onlyPaths && snapshots.get(target.id) === slot) indexSync.markSynced(target.id)
+        if (diff.complete && !tree.onlyPaths && snapshots.get(target.id) === slot) indexSync.markSynced(target.id)
         return { paths: changed, tree: refresh }
       }).finally(() => {
         slot.pending--

@@ -3,8 +3,8 @@
  * Zero React/DOM dependencies (Fast Refresh safe).
  */
 import { isPosInt } from '@helmx/plugin-client'
-import type { ConversationEntry, ToolDiffRow, ToolEditDiff } from '@helmx/protocol/browser'
-import type { GitDiffFileEntry, GitDiffHunk, GitDiffHunkRow } from '../../contracts-types.js'
+import type { ConversationEntry, ToolDiffRow } from '@helmx/protocol/browser'
+import type { GitDiffFileEntry, GitDiffHunk } from '../../contracts-types.js'
 import { asObj, type ChangesFileResult } from './diff-model.ts'
 
 export interface ConversationTurnChangeGroup {
@@ -72,34 +72,32 @@ function summarizePromptText(entry: ConversationEntry): string | undefined {
   return undefined
 }
 
-export function convertEditDiffToHunks(diff: ToolEditDiff): GitDiffHunk[] {
-  if (diff.rows.length === 0) return []
-  const chunks: ToolDiffRow[][] = []
-  let current: ToolDiffRow[] = []
+function editHunks(rows: ToolDiffRow[]): GitDiffHunk[] {
+  const hunks: GitDiffHunk[] = []
+  let chunk: ToolDiffRow[] = []
   let prevOld: number | undefined
   let prevNew: number | undefined
-  for (const row of diff.rows) {
-    const rOld = row.kind !== 'add' ? row.oldLine : undefined
-    const rNew = row.kind !== 'remove' ? row.newLine : undefined
-    const contiguous = current.length === 0 || ((rOld === undefined || prevOld === undefined || rOld <= prevOld + 1) && (rNew === undefined || prevNew === undefined || rNew <= prevNew + 1))
-    if (!contiguous) { chunks.push(current); current = [] }
-    current.push(row)
-    if (rOld !== undefined) prevOld = rOld
-    if (rNew !== undefined) prevNew = rNew
-  }
-  if (current.length > 0) chunks.push(current)
-
-  return chunks.map((chunk): GitDiffHunk => {
-    let oldStart: number | undefined, newStart: number | undefined, oldLines = 0, newLines = 0
-    const rows: GitDiffHunkRow[] = chunk.map((r) => {
-      if (r.kind === 'add') { newStart ??= r.newLine; newLines += 1; return { kind: 'add', newLine: r.newLine, text: r.text } }
-      if (r.kind === 'remove') { oldStart ??= r.oldLine; oldLines += 1; return { kind: 'remove', oldLine: r.oldLine, text: r.text } }
-      oldStart ??= r.oldLine; newStart ??= r.newLine; oldLines += 1; newLines += 1
-      return { kind: 'context', oldLine: r.oldLine, newLine: r.newLine, text: r.text }
+  function flush() {
+    if (!chunk.length) return
+    const old = chunk.filter(row => row.kind !== 'add')
+    const next = chunk.filter(row => row.kind !== 'remove')
+    const oldStart = old[0]?.oldLine ?? 1
+    const newStart = next[0]?.newLine ?? 1
+    hunks.push({
+      oldStart, newStart, oldLines: old.length, newLines: next.length, rows: chunk,
+      header: `@@ -${oldStart},${old.length} +${newStart},${next.length} @@`,
     })
-    const oStart = oldStart ?? 1, nStart = newStart ?? 1
-    return { oldStart: oStart, oldLines, newStart: nStart, newLines, header: `@@ -${oStart},${oldLines} +${nStart},${newLines} @@`, rows }
-  })
+    chunk = []
+  }
+  for (const row of rows) {
+    if (('oldLine' in row && prevOld !== undefined && row.oldLine > prevOld + 1) ||
+        ('newLine' in row && prevNew !== undefined && row.newLine > prevNew + 1)) flush()
+    if ('oldLine' in row) prevOld = row.oldLine
+    if ('newLine' in row) prevNew = row.newLine
+    chunk.push(row)
+  }
+  flush()
+  return hunks
 }
 
 function buildWriteHunks(content: string): { additions: number; hunks: GitDiffHunk[] } {
@@ -113,7 +111,7 @@ function buildWriteHunks(content: string): { additions: number; hunks: GitDiffHu
   }
 }
 
-function parseEditDetails(details: unknown): { path: string; diff: ToolEditDiff } | undefined {
+function parseEditDetails(details: unknown) {
   const d = asObj(details)
   const path = trimmedStr(d?.['path'])
   const diffRaw = asObj(d?.['diff'])
@@ -129,79 +127,79 @@ function parseEditDetails(details: unknown): { path: string; diff: ToolEditDiff 
     else if (r['kind'] === 'context' && oldLine !== undefined && newLine !== undefined) rows.push({ kind: 'context', oldLine, newLine, text: r['text'] })
     else return undefined
   }
-  const lineNumbersKnown = diffRaw['lineNumbersKnown'] === false ? false : undefined
-  const firstChangedLine = lineNumbersKnown === false ? undefined : finiteOrZero(diffRaw['firstChangedLine']) || undefined
   return {
-    path,
-    diff: {
-      addedLines: finiteOrZero(diffRaw['addedLines']),
-      removedLines: finiteOrZero(diffRaw['removedLines']),
-      ...(firstChangedLine !== undefined ? { firstChangedLine } : {}),
-      truncated: diffRaw['truncated'] === true,
-      ...(lineNumbersKnown === false ? { lineNumbersKnown: false } : {}),
-      rows,
-    },
+    rawPath: path, status: 'M' as const, hunks: editHunks(rows), truncated: diffRaw.truncated === true,
+    additions: finiteOrZero(diffRaw.addedLines), deletions: finiteOrZero(diffRaw.removedLines),
   }
 }
 
-const getToolInputPath = (input: unknown): string | undefined => trimmedStr(asObj(input)?.['file_path']) ?? trimmedStr(asObj(input)?.['path'])
-
-function extractToolFileChange(msg: Record<string, unknown>, toolCalls: ReadonlyMap<string, { name: string; input: unknown }>) {
-  if ((msg['role'] !== 'toolResult' && msg['role'] !== 'tool') || msg['isError'] === true) return undefined
-  const toolName = trimmedStr(msg['toolName'])
+function extractToolFileChange(msg: Record<string, unknown>, toolCalls: ReadonlyMap<string, unknown>) {
+  if ((msg.role !== 'toolResult' && msg.role !== 'tool') || msg.isError === true) return undefined
+  const toolName = trimmedStr(msg.toolName)
   if (toolName !== 'edit' && toolName !== 'write') return undefined
-  const callId = trimmedStr(msg['toolCallId'])
-  const paired = callId !== undefined ? toolCalls.get(callId) : undefined
   if (toolName === 'edit') {
-    const parsed = parseEditDetails(msg['details'])
-    if (parsed !== undefined) {
-      return {
-        rawPath: parsed.path, status: 'M' as const, additions: parsed.diff.addedLines, deletions: parsed.diff.removedLines,
-        hunks: convertEditDiffToHunks(parsed.diff), truncated: parsed.diff.truncated,
-      }
-    }
-    const rawPath = getToolInputPath(paired?.input)
-    return rawPath !== undefined ? { rawPath, status: 'M' as const, additions: 0, deletions: 0, hunks: [] as GitDiffHunk[], truncated: false } : undefined
+    const edit = parseEditDetails(msg.details)
+    if (edit) return edit
   }
-  const rawPath = getToolInputPath(paired?.input)
+  const callId = trimmedStr(msg.toolCallId)
+  const input = callId && asObj(toolCalls.get(callId))
+  if (!input) return undefined
+  const rawPath = trimmedStr(input.file_path) ?? trimmedStr(input.path)
   if (rawPath === undefined) return undefined
-  const content = typeof asObj(paired?.input)?.['content'] === 'string' ? (asObj(paired?.input)!['content'] as string) : ''
-  const { additions, hunks } = buildWriteHunks(content)
-  return { rawPath, status: 'A' as const, additions, deletions: 0, hunks, truncated: false }
+  const write = toolName === 'write'
+  const content = write && typeof input.content === 'string' ? input.content : ''
+  return { rawPath, status: write ? 'A' as const : 'M' as const, deletions: 0, truncated: false, ...buildWriteHunks(content) }
 }
 
-interface MutableTurnBucket {
-  readonly turnNumber: number
-  firstEntryId: number
-  firstAssistantEntryId?: number
-  readonly entryIds: number[]
-  promptPreview?: string
-  readonly filesByPath: Map<string, { entry: GitDiffFileEntry; outsideCwd: boolean; hunks: GitDiffHunk[]; additions: number; deletions: number; truncated: boolean }>
-}
+type TurnFile = Omit<NonNullable<ReturnType<typeof extractToolFileChange>>, 'rawPath'>
 
 export function extractConversationTurnChanges(entries: ReadonlyArray<ConversationEntry> | undefined, workspaceCwd?: string): ConversationTurnChangeGroup[] {
   if (!Array.isArray(entries) || entries.length === 0) return []
-  const buckets: MutableTurnBucket[] = []
-  const toolCalls = new Map<string, { name: string; input: unknown }>()
-  let current: MutableTurnBucket | null = null
-  let nextTurnNumber = 1
+  const groups: ConversationTurnChangeGroup[] = []
+  const toolCalls = new Map<string, unknown>()
+  let turnNumber = 0
+  let entryIds: number[] = []
+  let promptPreview: string | undefined
+  let firstAssistantEntryId: number | undefined
+  const filesByPath = new Map<string, TurnFile>()
+  let fileOutsideCwd = new Set<string>()
 
-  const ensureTurn = (entry: ConversationEntry, isInput: boolean): MutableTurnBucket => {
-    if (isInput || current === null) {
-      current = { turnNumber: nextTurnNumber++, firstEntryId: entry.id, entryIds: [entry.id], promptPreview: isInput ? summarizePromptText(entry) : undefined, filesByPath: new Map() }
-      buckets.push(current)
-      return current
+  function finishTurn() {
+    if (!filesByPath.size) return
+    const files: GitDiffFileEntry[] = []
+    const fileResults = new Map<string, ChangesFileResult>()
+    let additions = 0, deletions = 0
+    for (const [path, file] of filesByPath) {
+      const { hunks, truncated, ...stats } = file
+      additions += stats.additions
+      deletions += stats.deletions
+      files.push({ ...stats, path, binary: false, untracked: stats.status === 'A' })
+      fileResults.set(path, hunks.length || truncated
+        ? { kind: 'diff', filePath: path, ...stats, hunks, ...(truncated ? { truncated: true } : {}) }
+        : { kind: 'unchanged', filePath: path })
     }
-    current.entryIds.push(entry.id)
-    if (current.firstAssistantEntryId === undefined && entry.kind === 'pi.assistant') current.firstAssistantEntryId = entry.id
-    return current
+    groups.push({
+      turnNumber, turnEntryId: firstAssistantEntryId ?? entryIds[0]!, entryIds,
+      ...(promptPreview !== undefined ? { promptPreview } : {}), files, fileResults, fileOutsideCwd, additions, deletions,
+    })
+    filesByPath.clear()
+    fileOutsideCwd = new Set()
   }
 
   for (const entry of filterActiveEntries(entries)) {
-    if (entry.kind === 'helmx.input' || entry.kind === 'pi.user') { ensureTurn(entry, true); continue }
+    const input = entry.kind === 'helmx.input' || entry.kind === 'pi.user'
+    if (!input && entry.kind !== 'pi.assistant' && !(entry.kind === 'pi.tool-result' && Array.isArray(entry.model))) continue
+    if (input || !turnNumber) {
+      finishTurn()
+      turnNumber++
+      entryIds = []
+      firstAssistantEntryId = undefined
+      promptPreview = input ? summarizePromptText(entry) : undefined
+    }
+    entryIds.push(entry.id)
+    if (input) continue
     if (entry.kind === 'pi.assistant') {
-      const turn = ensureTurn(entry, false)
-      turn.firstAssistantEntryId ??= entry.id
+      firstAssistantEntryId ??= entry.id
       if (!Array.isArray(entry.model)) continue
       for (const msg of entry.model) {
         const content = asObj(msg)?.['content']
@@ -211,67 +209,33 @@ export function extractConversationTurnChanges(entries: ReadonlyArray<Conversati
           if (!b || (b['type'] !== 'toolCall' && b['type'] !== 'tool_use')) continue
           const callId = trimmedStr(b['id']) ?? trimmedStr(b['callId'])
           const name = trimmedStr(b['name'])
-          if (callId !== undefined && name !== undefined) toolCalls.set(callId, { name, input: 'arguments' in b ? b['arguments'] : b['input'] })
+          if (callId !== undefined && name !== undefined) toolCalls.set(callId, 'arguments' in b ? b.arguments : b.input)
         }
       }
       continue
     }
     if (entry.kind !== 'pi.tool-result' || !Array.isArray(entry.model)) continue
-    const turn = ensureTurn(entry, false)
     for (const rawMsg of entry.model) {
       const msg = asObj(rawMsg)
       const change = msg ? extractToolFileChange(msg, toolCalls) : undefined
       if (!change) continue
-      const norm = normalizeTurnFilePath(change.rawPath, workspaceCwd)
-      const existing = turn.filesByPath.get(norm.path)
-      if (existing === undefined) {
-        turn.filesByPath.set(norm.path, {
-          entry: { path: norm.path, status: change.status, additions: change.additions, deletions: change.deletions, binary: false, untracked: change.status === 'A' },
-          outsideCwd: norm.outsideCwd, hunks: change.hunks, additions: change.additions, deletions: change.deletions, truncated: change.truncated,
-        })
+      const { rawPath, ...file } = change
+      const { path, outsideCwd } = normalizeTurnFilePath(rawPath, workspaceCwd)
+      const existing = filesByPath.get(path)
+      if (!existing) {
+        filesByPath.set(path, file)
+        if (outsideCwd) fileOutsideCwd.add(path)
       } else {
-        if (change.status === 'M') existing.entry.status = 'M'
-        existing.entry.untracked = existing.entry.status === 'A'
-        existing.additions += change.additions
-        existing.deletions += change.deletions
-        existing.entry.additions = existing.additions
-        existing.entry.deletions = existing.deletions
-        existing.hunks = [...existing.hunks, ...change.hunks]
-        existing.truncated ||= change.truncated
+        if (file.status === 'M') existing.status = 'M'
+        existing.additions += file.additions
+        existing.deletions += file.deletions
+        existing.hunks = existing.hunks.concat(file.hunks)
+        existing.truncated ||= file.truncated
       }
     }
   }
-
-  return buckets
-    .filter((b) => b.filesByPath.size > 0)
-    .map((bucket): ConversationTurnChangeGroup => {
-      const files: GitDiffFileEntry[] = []
-      const fileResults = new Map<string, ChangesFileResult>()
-      const fileOutsideCwd = new Set<string>()
-      let additions = 0, deletions = 0
-      for (const item of bucket.filesByPath.values()) {
-        files.push(item.entry)
-        additions += item.additions
-        deletions += item.deletions
-        if (item.outsideCwd) fileOutsideCwd.add(item.entry.path)
-        fileResults.set(
-          item.entry.path,
-          item.hunks.length > 0 || item.truncated
-            ? {
-                kind: 'diff', filePath: item.entry.path, status: item.entry.status, additions: item.additions, deletions: item.deletions, hunks: item.hunks,
-                ...(item.truncated ? { truncated: true as const } : {}),
-              }
-            : { kind: 'unchanged', filePath: item.entry.path },
-        )
-      }
-      return {
-        turnNumber: bucket.turnNumber,
-        turnEntryId: bucket.firstAssistantEntryId ?? bucket.firstEntryId,
-        entryIds: bucket.entryIds,
-        ...(bucket.promptPreview !== undefined ? { promptPreview: bucket.promptPreview } : {}),
-        files, fileResults, fileOutsideCwd, additions, deletions,
-      }
-    })
+  finishTurn()
+  return groups
 }
 
 export function findTurnChangeGroup(groups: ReadonlyArray<ConversationTurnChangeGroup>, turnKey: string | undefined): ConversationTurnChangeGroup | undefined {

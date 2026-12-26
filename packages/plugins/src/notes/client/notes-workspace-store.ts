@@ -1,16 +1,18 @@
+import type { DeleteFolderResult, NoteRenameResult, RenameFolderResult } from '../contracts.js'
+import type { ActionInput, ActionOutput, NoteAction } from '../actions.js'
 import { splitNoteLines } from '../text-primitives.js'
 import type { MouseEvent } from 'react'
 import type { ContextReference } from '@helmx/protocol/browser'
 import { copyToClipboard, resolveLocalizedText } from '@helmx/ui'
 import { formatErrorMessage, parseNavigationTarget, type MarkdownViewProps } from '@helmx/plugin-client'
 import {
-  NOTES_CLIENT_PLUGIN_ID,
-  NOTES_CLIENT_PROFILE_ID,
+  NOTES_PLUGIN_ID,
+  NOTES_PROFILE_ID,
   NOTES_DEFAULT_VAULT_ID,
   buildClientNoteDeepLinkTarget,
   buildClientNotesListTarget,
   collectAncestorDirPaths,
-  formatClientNoteRefId,
+  formatNoteReferenceId,
   getNoteBasenameTitle,
   getParentFolder,
   hasPendingTitleRename,
@@ -27,18 +29,10 @@ import {
   validateNoteRevision,
   vaultActionParam,
   type CreateFolderResult,
-  type DeleteFolderResult,
-  type NoteDeleteResult,
   type NoteLinkTarget,
   type NoteReadResult,
-  type NoteRenameResult,
-  type NoteRevisionResult,
-  type NoteSaveResult,
   type NoteTabSession,
-  type NotesListAssetsResult,
-  type NotesSearchResult,
   type NotesVaultInfo,
-  type RenameFolderResult,
 } from './models.ts'
 import {
   VaultAssetBlobCache,
@@ -218,6 +212,10 @@ export class NotesWorkspaceStore {
   }
 
   getSnapshot = (): NotesWorkspaceState => this.state
+
+  private call<K extends NoteAction>(id: K, input: ActionInput<K>): Promise<ActionOutput<K>> {
+    return this.host.ctx.callAction(id, input) as Promise<ActionOutput<K>>
+  }
 
   private setState(patch: Partial<NotesWorkspaceState>): void {
     const next = { ...this.state, ...patch }
@@ -466,11 +464,11 @@ export class NotesWorkspaceStore {
 
   addVault = async (spec: { nodeId?: string; path: string; label?: string }): Promise<NotesVaultInfo> => {
     const cleanNodeId = spec.nodeId?.trim()
-    const created = (await this.host.ctx.callAction('add_vault', {
+    const created = await this.call('add_vault', {
       path: spec.path,
       ...(cleanNodeId && cleanNodeId !== 'local' ? { nodeId: cleanNodeId } : {}),
       ...(spec.label?.trim() ? { label: spec.label.trim() } : {}),
-    })) as NotesVaultInfo
+    })
     await this.fetchVaults({ force: true })
     if (this.mounted) {
       this.host.ctx.notify(notesVaultLinkedNotice(created.label, this.host.locale), 'success')
@@ -480,14 +478,14 @@ export class NotesWorkspaceStore {
   }
 
   renameVault = async (id: string, label: string): Promise<NotesVaultInfo> => {
-    const updated = (await this.host.ctx.callAction('update_vault', { id, label })) as NotesVaultInfo
+    const updated = await this.call('update_vault', { id, label })
     await this.fetchVaults({ force: true })
     return updated
   }
 
 
   removeVault = async (id: string): Promise<void> => {
-    await this.host.ctx.callAction('remove_vault', { id })
+    await this.call('remove_vault', { id })
     invalidateNotesVaultIndex(id)
     if (this.host.activeVaultId === id) this.selectVault(NOTES_DEFAULT_VAULT_ID)
     await this.fetchVaults({ force: true })
@@ -547,7 +545,7 @@ export class NotesWorkspaceStore {
     for (const assetPath of unique) {
       if (otherDrafts.has(assetPath)) continue
       try {
-        await this.host.ctx.callAction('delete_asset', { ...vaultActionParam(vaultId), path: assetPath })
+        await this.call('delete_asset', { ...vaultActionParam(vaultId), path: assetPath })
         this.assetCache.evict(assetPath, vaultId)
         deleted += 1
       } catch {}
@@ -623,10 +621,10 @@ export class NotesWorkspaceStore {
     const expectedSha256 = overwriteSha256 ?? note.sha256
     this.patchSession(key, { saving: true, saveConflict: false, saveError: undefined })
     try {
-      const result = await this.host.ctx.callAction('save', {
+      const result = await this.call('save', {
         ...vaultActionParam(vaultId), path: note.path, content: draftContent,
         ...(expectedSha256 !== undefined ? { expectedSha256 } : {}),
-      }) as NoteSaveResult
+      })
       const latest = this.getSession(key)
       if (this.document !== doc || latest?.reloadSeq !== reloadSeq) return false
       doc.remote = undefined
@@ -727,9 +725,9 @@ export class NotesWorkspaceStore {
     }
     if (!live && !initial.note) this.patchSession(tabKey, { loading: true, error: undefined })
     try {
-      const note = await this.host.ctx.callAction('read', {
+      const note = await this.call('read', {
         ...vaultActionParam(initial.vaultId), path: initial.path, ...(live && { live }),
-      }) as NoteReadResult
+      })
       const session = currentSession()
       if (!session) return
       if (session.editing && mode !== 'reload') return this.reconcileRemoteIntoEditing(doc, note, baseSha256)
@@ -762,12 +760,12 @@ export class NotesWorkspaceStore {
     const targetVaultId = this.host.activeVaultId
     const targetFolder = normalizeFolderParam(overrideFolder ?? this.host.folder)
     try {
-      const created = (await this.host.ctx.callAction('create', {
+      const created = await this.call('create', {
         ...vaultActionParam(targetVaultId),
         ...(targetFolder ? { folder: targetFolder } : {}),
         title: resolveLocalizedText(NOTES_COPY.defaultNewNoteTitle, this.host.locale),
         ...(copyContent !== undefined ? { content: copyContent } : {}),
-      })) as NoteReadResult
+      })
       if (!this.mounted) return
       const createdTabKey = makeNoteTabKey(targetVaultId, created.path)
       this.expandDirAndAncestors(getParentFolder(created.path))
@@ -877,7 +875,7 @@ export class NotesWorkspaceStore {
 
     this.patchSession(session.key, { renamingTitle: true, titleError: undefined })
     try {
-      const result = await this.host.ctx.callAction('rename', { ...vaultActionParam(session.vaultId), path: session.path, title }) as NoteRenameResult
+      const result = await this.call('rename', { ...vaultActionParam(session.vaultId), path: session.path, title })
       const latest = this.getSession(session.key)
       if (!this.mounted || this.document !== doc || !latest?.note) return null
       if (typeof result?.path !== 'string' || !result.path.trim()) throw new Error('Rename returned an invalid note path')
@@ -1005,7 +1003,7 @@ export class NotesWorkspaceStore {
   }
 
   readNotePreview = async (target: NoteLinkTarget): Promise<NoteReadResult> => {
-    return await this.host.ctx.callAction('read', { ...vaultActionParam(target.vaultId), path: target.relPath }) as NoteReadResult
+    return await this.call('read', { ...vaultActionParam(target.vaultId), path: target.relPath })
   }
 
   verifyNoteLink = async (
@@ -1118,9 +1116,9 @@ export class NotesWorkspaceStore {
     this.setState({ pendingDelete: request })
     if (empty) return
     try {
-      const res = await this.host.ctx.callAction('list_assets', {
+      const res = await this.call('list_assets', {
         ...vaultActionParam(vaultId), notePath: path, includeReferences: true,
-      }) as NotesListAssetsResult
+      })
       if (!this.mounted || this.state.pendingDelete !== request) return
       const scanComplete = res.referenceScanComplete !== false
       const drafts = this.collectOtherOpenDraftAssets(key)
@@ -1147,10 +1145,10 @@ export class NotesWorkspaceStore {
     const excludeAssets = remove ? [...this.collectOtherOpenDraftAssets(key)] : []
     this.setState({ pendingDelete: null, deleting: true })
     try {
-      const result = await this.host.ctx.callAction('delete', {
+      const result = await this.call('delete', {
         ...vaultActionParam(vaultId), path,
         ...(remove && { deleteOrphanAssets: true }), ...(excludeAssets.length && { excludeAssets }),
-      }) as NoteDeleteResult | undefined
+      })
       const count = this.evictDeletedAssets(vaultId, result?.deletedAssets)
       const doc = this.resources(key)
       if (doc) this.resetEditorResources(doc)
@@ -1173,7 +1171,7 @@ export class NotesWorkspaceStore {
   // --- Folder CRUD & Sidebar Note Move/Rename ---
   createFolder = async (folderPath: string, { announce = true, vaultId: targetVaultId = this.host.activeVaultId } = {}): Promise<CreateFolderResult> => {
     const normalized = normalizeFolderParam(folderPath)
-    const res = (await this.host.ctx.callAction('create_folder', { ...vaultActionParam(targetVaultId), path: normalized })) as CreateFolderResult
+    const res = await this.call('create_folder', { ...vaultActionParam(targetVaultId), path: normalized })
     if (!this.mounted) return res
     const createdPath = typeof res?.path === 'string' && res.path ? res.path : normalized
     if (this.host.activeVaultId === targetVaultId) this.expandDirAndAncestors(createdPath)
@@ -1192,7 +1190,7 @@ export class NotesWorkspaceStore {
       throw new Error(notesFolderRenameDirtyBlockedError(this.host.locale))
     }
 
-    const res = (await this.host.ctx.callAction('rename_folder', { ...vaultActionParam(targetVaultId), path: oldNorm, newPath: newNorm })) as RenameFolderResult
+    const res = await this.call('rename_folder', { ...vaultActionParam(targetVaultId), path: oldNorm, newPath: newNorm })
     if (!this.mounted) return res
     const movedMap = new Map((Array.isArray(res?.movedNotes) ? res.movedNotes : []).map((p) => [p.oldPath, p.path]))
     const finalNewFolder = typeof res?.path === 'string' && res.path ? res.path : newNorm
@@ -1216,11 +1214,11 @@ export class NotesWorkspaceStore {
     const targetVaultId = this.host.activeVaultId
     const normFolder = normalizeFolderParam(folderPath)
     const prefix = `${normFolder}/`
-    const res = (await this.host.ctx.callAction('delete_folder', {
+    const res = await this.call('delete_folder', {
       ...vaultActionParam(targetVaultId), path: normFolder,
       ...(options?.recursive ? { recursive: true } : {}),
       ...(options?.deleteOrphanAssets ? { deleteOrphanAssets: true } : {}),
-    })) as DeleteFolderResult
+    })
     if (!this.mounted) return res
 
     const deletedAssets = this.evictDeletedAssets(targetVaultId, res?.deletedAssets)
@@ -1249,7 +1247,7 @@ export class NotesWorkspaceStore {
       if (!this.mounted || !saved) throw new Error(notesFolderRenameDirtyBlockedError(this.host.locale))
     }
 
-    let payload: Record<string, unknown>
+    let payload: ActionInput<'rename'>
     let destFolderForNotice: string | undefined
     if (options.newFolder !== undefined) {
       const cleanDest = normalizeFolderParam(options.newFolder)
@@ -1260,7 +1258,7 @@ export class NotesWorkspaceStore {
       payload = { ...vaultActionParam(targetVaultId), path: notePath, title: (options.title ?? '').replace(/[\r\n]+/g, ' ').trim() }
     }
 
-    const res = (await this.host.ctx.callAction('rename', payload)) as NoteRenameResult
+    const res = await this.call('rename', payload)
     if (!this.mounted) return res
     if (typeof res?.path !== 'string' || !res.path.trim()) throw new Error('Rename returned an invalid note path')
     const newTitle = res.title || getNoteBasenameTitle(res.path)
@@ -1301,13 +1299,13 @@ export class NotesWorkspaceStore {
     this.setState({ history: { ...history, pending: restore ? 'restore' : 'init', error: undefined } })
     try {
       if (!restore) {
-        await this.host.ctx.callAction('init_git', vaultActionParam(vaultId))
+        await this.call('init_git', vaultActionParam(vaultId))
         if (this.state.history?.id === id) this.openHistoryForTab(key, notesGitInitializedNotice(this.host.locale))
         return
       }
       const { rev, shortRev } = restore
-      const content = restore.content ?? (await this.host.ctx.callAction('revision', { ...target, rev }) as NoteRevisionResult).content
-      await this.host.ctx.callAction('save', { ...target, content, ...(note?.sha256 !== undefined && { expectedSha256: note.sha256 }) })
+      const content = restore.content ?? (await this.call('revision', { ...target, rev })).content
+      await this.call('save', { ...target, content, ...(note?.sha256 !== undefined && { expectedSha256: note.sha256 }) })
       if (!this.mounted) return
       this.host.ctx.notify(notesHistoryRestoredNotice(shortRev ?? rev.slice(0, 7), this.host.locale), 'success')
       this.refreshVaultIndex(vaultId)
@@ -1342,8 +1340,8 @@ export class NotesWorkspaceStore {
     const suffix = anchor ? `#${anchor}` : ''
     const baseHint = vaultId === NOTES_DEFAULT_VAULT_ID ? relPath : `${vaultLabel} · ${relPath}`
     return {
-      provider: NOTES_CLIENT_PLUGIN_ID,
-      id: formatClientNoteRefId(vaultId, relPath) + suffix,
+      provider: NOTES_PLUGIN_ID,
+      id: formatNoteReferenceId(vaultId, relPath) + suffix,
       label: anchor ? `${label} (${anchor})` : label,
       hint: baseHint + suffix,
       icon: 'file-text',
@@ -1352,8 +1350,8 @@ export class NotesWorkspaceStore {
   }
 
   openAssistant = (): void => {
-    const hasTopLevel = this.host.conversations.some((c) => c.profileId === NOTES_CLIENT_PROFILE_ID && c.parentConversationId === undefined && (c.ownedBy ?? 'human') === 'human')
-    const target = hasTopLevel ? `conversation:profile:${NOTES_CLIENT_PROFILE_ID}` : `agent:${NOTES_CLIENT_PROFILE_ID}`
+    const hasTopLevel = this.host.conversations.some((c) => c.profileId === NOTES_PROFILE_ID && c.parentConversationId === undefined && (c.ownedBy ?? 'human') === 'human')
+    const target = hasTopLevel ? `conversation:profile:${NOTES_PROFILE_ID}` : `agent:${NOTES_PROFILE_ID}`
     if (this.host.isSplit) this.host.ctx.openScreen(target)
     else this.host.ctx.openSplitScreen(target)
   }
@@ -1363,7 +1361,7 @@ export class NotesWorkspaceStore {
     if (sess?.editing) return
     const { vaultId, relPath } = parseNoteTabKey(tabKey)
     const title = sess?.note?.title ?? this.host.allNotes.find((n) => n.path === relPath)?.title
-    this.host.ctx.openAgentStandby(NOTES_CLIENT_PROFILE_ID, { split: true, references: [this.buildNoteContextRef(vaultId, relPath, title)] })
+    this.host.ctx.openAgentStandby(NOTES_PROFILE_ID, { split: true, references: [this.buildNoteContextRef(vaultId, relPath, title)] })
   }
 
   async askAiForSelection(key: string, selectionText: string): Promise<void> {
@@ -1376,7 +1374,7 @@ export class NotesWorkspaceStore {
     const path = session.editing ? note.path : session.path
     const location = locateSelectionLineRange(note.content, trimmed)
     const anchor = location.kind === 'exact' ? noteLineAnchor(location.startLine, location.endLine) : undefined
-    this.host.ctx.openAgentStandby(NOTES_CLIENT_PROFILE_ID, {
+    this.host.ctx.openAgentStandby(NOTES_PROFILE_ID, {
       split: true,
       references: [this.buildNoteContextRef(vaultId, path, note.title, anchor, note.sha256)],
       ...(location.kind === 'excerpt' && { appendText: `${formatSelectionQuote(location.excerpt)}\n\n` }),
@@ -1384,7 +1382,7 @@ export class NotesWorkspaceStore {
   }
 
   searchNotesForLink = async (searchQuery: string): Promise<NoteLinkCompleterItem[]> => {
-    const res = (await this.host.ctx.callAction('search', { query: searchQuery, limit: 15 })) as NotesSearchResult
+    const res = await this.call('search', { query: searchQuery, limit: 15 })
     return (Array.isArray(res?.hits) ? res.hits : []).map((hit) => ({
       vault: hit.vault, vaultLabel: this.host.vaults.find((v) => v.id === hit.vault)?.label ?? hit.vault, path: hit.path, title: hit.title,
     }))

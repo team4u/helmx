@@ -245,6 +245,3 @@ export function parseCaptureModelOutput(rawText: string, options: { allowedEntry
   }
   return { title: truncateCodePoints(rawTitle, MAX_TITLE_CODE_POINTS), summaryBody: rawBody, evidence: parseEvidenceCitations(parsed.evidence, options.allowedEntryIds ?? new Set()) }
 }
-
-export const formatDefaultInboxFolder = (date: Date): string =>
-  `inbox/${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}`
