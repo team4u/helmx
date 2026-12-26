@@ -11,7 +11,6 @@ import {
   assertModuleRefShape,
   clientNpmRootsOf,
   isPlainObject,
-  parseNonEmptyLocalizedText,
   pluginShortcutConflictKey,
   type ClientComponentRef,
   type PluginBuildProvider,
@@ -25,9 +24,7 @@ import { assertConversationScope, jsonClone } from './shared.js';
 import {
   commandShortcutScopesOverlap,
   resolveCommandShortcutScopes,
-  validateUiSpecEarly,
-  validateUiSpecLate,
-  type UiSpecContext,
+  UiSpecValidation,
 } from './ui-spec-validators.js';
 
 interface PluginClientAssetsLookup {
@@ -87,33 +84,15 @@ export class UiRegistry {
       throw new HelmxError('duplicate_ui', `plugin ${pluginId} already declared id ${id} in ${surface}`, 409);
     }
 
-    for (const field of ['priority', 'order'] as const) {
-      const value = spec[field];
-      if (value !== undefined && (typeof value !== 'number' || !Number.isSafeInteger(value))) {
-        throw new HelmxError('invalid_ui_spec', `plugin ${pluginId} ui.${fnName} ${field} must be a safe integer (actual: ${String(value)})`, 400, { pluginId, id, field });
-      }
-    }
-    for (const field of ['label', 'title', 'description'] as const) {
-      if (spec[field] !== undefined && parseNonEmptyLocalizedText(spec[field]) === undefined) {
-        throw new HelmxError('invalid_ui_spec', `plugin ${pluginId} ui.${fnName}  ${field} must be display copy (non-empty string or { en, 'zh-CN' } map with non-blank values)`, 400, { pluginId, id, field });
-      }
-    }
-
+    const validation = new UiSpecValidation(pluginId, surface, id, spec, list);
+    validation.common();
     const lifecycleAssets = this.getPluginAssets?.(pluginId);
     const clientRoot = typeof clientAssets === 'string' ? clientAssets : (clientAssets?.clientRoot ?? lifecycleAssets?.clientRoot);
     const prebuiltClientDir = typeof clientAssets === 'object' && clientAssets !== null
       ? (clientAssets.prebuiltClientDir ?? lifecycleAssets?.prebuiltClientDir)
       : lifecycleAssets?.prebuiltClientDir;
 
-    const ctx: UiSpecContext = {
-      pluginId,
-      fnName,
-      surface,
-      clientRoot: clientRoot ?? prebuiltClientDir,
-      hasBuildProvider: this.buildProvider !== undefined || prebuiltClientDir !== undefined,
-      siblings: list,
-    };
-    validateUiSpecEarly(surface, spec, id, ctx);
+    validation.validate('early');
     assertConversationScope(pluginId, `Plugin ${pluginId} ui.${fnName}`, spec.scope);
 
     if (surface !== 'tool.view' && spec.detailClient !== undefined) {
@@ -147,7 +126,7 @@ export class UiRegistry {
       }
     }
 
-    validateUiSpecLate(surface, spec, id, ctx);
+    validation.validate('late');
     let normalized: unknown;
     try {
       normalized = jsonClone(spec);
