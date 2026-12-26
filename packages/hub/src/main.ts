@@ -7,7 +7,7 @@ import { hubActivityFilePath, startActivityHeartbeat } from './activity-heartbea
 import { createHelmx } from './app.js'
 import { startHubControlServer, type HubControlHandle } from './control.js'
 import { recordRunVersion } from './run-version.js'
-import { createHubShutdownCoordinator, runSequentialShutdownSteps } from './shutdown.js'
+import { createHubShutdownCoordinator } from './shutdown.js'
 import { createHubUpdateRoutes, loadHubChangelog, startHubUpdater } from './updater.js'
 import { resolveWebDistOption } from './web-dist.js'
 
@@ -34,6 +34,17 @@ const app = await createHelmx({
 let hub: Awaited<ReturnType<typeof startHub>> | undefined
 let heartbeat: ReturnType<typeof startActivityHeartbeat> | undefined
 let updater: ReturnType<typeof startHubUpdater> | undefined
+let control: HubControlHandle | undefined
+const shutdown = createHubShutdownCoordinator({
+  stopHeartbeat: () => heartbeat?.stop(),
+  closeIngress: () => hub?.closeIngress(),
+  closeApp: () => app.close(),
+  closeHub: () => hub?.close(),
+  stopUpdater: () => updater?.stop(),
+  closeControl: () => control?.close(),
+  onError: (err) => { process.stderr.write(`${err instanceof Error ? err.message : String(err)}\n`) },
+  onFailure: () => { process.exitCode = 1 },
+})
 try {
   const version = hubVersion()
   const changelog = await loadHubChangelog(process.env, entryDir)
@@ -54,18 +65,15 @@ try {
       updater,
       changelog: { ...changelog, version },
       upgrade: { upgradedFrom },
-      kernel: { activitySnapshot: () => app.kernel.activitySnapshot(), dataDir: app.kernel.dataDir },
+      kernel: app.kernel,
       root: updater !== null && installRoot !== undefined ? installRoot : null,
     }),
   })
   await app.kernel.start()
 
-  const listeningHub = hub
-  const parsedPort = Number(new URL(listeningHub.url).port)
-  const boundPort = Number.isInteger(parsedPort) && parsedPort > 0 ? parsedPort : port
   heartbeat = startActivityHeartbeat({
     file: hubActivityFilePath(app.kernel.dataDir),
-    port: boundPort,
+    port: hub.port,
     ...(launchId !== undefined ? { launchId } : {}),
     snapshot: () => app.kernel.activitySnapshot(),
     subscribeBusyEntered: (listener) => app.kernel.onActivityBusyEntered(listener),
@@ -73,23 +81,10 @@ try {
       process.stderr.write(`[hub] activity heartbeat write failed: ${err instanceof Error ? err.message : String(err)}\n`)
     },
   })
-  const activeHeartbeat = heartbeat
-  const activeUpdater = updater
-  let control: HubControlHandle | undefined
-  const shutdown = createHubShutdownCoordinator({
-    stopHeartbeat: () => activeHeartbeat.stop(),
-    closeIngress: () => listeningHub.closeIngress(),
-    closeApp: () => app.close(),
-    closeHub: () => listeningHub.close(),
-    ...(activeUpdater ? { stopUpdater: () => activeUpdater.stop() } : {}),
-    closeControl: () => control?.close(),
-    onError: (err) => { process.stderr.write(`${err instanceof Error ? err.message : String(err)}\n`) },
-    onFailure: () => { process.exitCode = 1 },
-  })
   control = await startHubControlServer({
     dataDir: app.kernel.dataDir,
     version,
-    port: boundPort,
+    port: hub.port,
     requestStop: () => shutdown('control'),
   })
   const onSignal = (): void => { void shutdown('signal') }
@@ -97,15 +92,6 @@ try {
   process.once('SIGTERM', onSignal)
   process.stdout.write(`Helmx Hub: ${hub.url}\nData directory: ${app.kernel.dataDir}\n`)
 } catch (error) {
-  const activeHeartbeat = heartbeat
-  const activeHub = hub
-  const activeUpdater = updater
-  await runSequentialShutdownSteps([
-    ...(activeHeartbeat ? [{ name: 'heartbeat', run: () => activeHeartbeat.stop() }] : []),
-    ...(activeHub ? [{ name: 'http-ingress', run: () => activeHub.closeIngress() }] : []),
-    { name: 'app', run: () => app.close() },
-    ...(activeHub ? [{ name: 'http-hub', run: () => activeHub.close() }] : []),
-    ...(activeUpdater ? [{ name: 'updater', run: () => activeUpdater.stop() }] : []),
-  ])
+  await shutdown('startup-failure')
   throw error
 }

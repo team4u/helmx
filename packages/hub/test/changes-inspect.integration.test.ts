@@ -1,24 +1,21 @@
 /**
  * Integration tests for `builtin:changes` (`inspect_workspace` / `inspect_workspace_file`).
  */
-import type { GitDiffFileResult, WorkspaceInspectResult } from '@helmx/plugins/contracts'
+import { gitSuite } from './helpers/git-runtime.js'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { mkdirSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { afterAll, beforeAll, describe, it } from 'vitest'
-import { createGitTemplate, createHubTestApp, isHelmxErr, useTempDir, type GitTemplate } from './helpers/hub-test-env.js'
+import { describe, it } from 'vitest'
+import { isHelmxErr } from './helpers/hub-test-env.js'
 
-let gitTemplate: GitTemplate
-beforeAll(() => { gitTemplate = createGitTemplate('helmx-changes-inspect-tpl-') })
-afterAll(() => { gitTemplate?.cleanup() })
+const workspace = gitSuite('changes-inspect')
 
 const git = (cwd: string, args: readonly string[]) => execFileSync('git', args, { cwd, encoding: 'utf-8' })
 
 describe('builtin:changes read-only workspace inspection actions', () => {
-  it('supports working / unpushed / commit (including root commit) / since scopes via real bare remote', async (t) => {
-    const root = useTempDir(t, 'helmx-changes-scopes-')
-    const repo = gitTemplate.cloneTo(join(root, 'repo'))
+  it('supports working / unpushed / commit (including root commit) / since scopes via real bare remote', async () => {
+    const { dir: root, repo, open } = workspace('scopes')
     const bare = join(root, 'origin.git')
     git(root, ['init', '--bare', bare])
     git(repo, ['remote', 'add', 'origin', bare])
@@ -38,9 +35,7 @@ describe('builtin:changes read-only workspace inspection actions', () => {
     writeFileSync(join(repo, 'staged.txt'), 'staged content\n'); git(repo, ['add', 'staged.txt'])
     writeFileSync(join(repo, 'notes.md'), 'untracked note\n')
 
-    const { app, kernel } = await createHubTestApp({ dataDir: join(root, 'data'), cwd: repo })
-    const inspectWs = (input: Record<string, unknown>) => kernel.plugins.invokeAction('builtin:changes', 'inspect_workspace', input) as Promise<WorkspaceInspectResult>
-    const inspectFile = (input: Record<string, unknown>) => kernel.plugins.invokeAction('builtin:changes', 'inspect_workspace_file', input) as Promise<GitDiffFileResult>
+    const { close, inspectWs, inspectFile } = await open()
     try {
       const w = await inspectWs({ conversationId: 1, scope: 'working' })
       assert.ok(w.isGitRepo)
@@ -60,12 +55,11 @@ describe('builtin:changes read-only workspace inspection actions', () => {
       const since = await inspectWs({ conversationId: 1, scope: 'since', baseCommit: pushedSha })
       assert.ok(since.isGitRepo && since.diffBase === 'baseCommit' && since.baseCommit === pushedSha && since.files.some((f) => f.path === 'b.txt') && since.files.some((f) => f.path === 'notes.md' && f.untracked))
       await assert.rejects(() => inspectWs({ conversationId: 1, scope: 'since' }), isHelmxErr('validation_error'))
-    } finally { await app.close() }
+    } finally { await close() }
   })
 
-  it('handles non-Git dirs, binary files, >1.2 MiB diffs, external symlinks, and stays working when builtin:worktree is disabled', async (t) => {
-    const root = useTempDir(t, 'helmx-changes-edges-')
-    const repo = gitTemplate.cloneTo(join(root, 'repo'))
+  it('handles non-Git dirs, binary files, >1.2 MiB diffs, external symlinks, and stays working when builtin:worktree is disabled', async () => {
+    const { dir: root, repo, open } = workspace('edges')
     const nonGitDir = join(root, 'plain-dir')
     const outsideFile = join(root, 'outside-secret.txt')
     mkdirSync(nonGitDir, { recursive: true })
@@ -76,9 +70,7 @@ describe('builtin:changes read-only workspace inspection actions', () => {
     git(repo, ['add', 'image.bin', 'bundle.js', 'clean-edit.ts'])
     symlinkSync(outsideFile, join(repo, 'escape-link.txt'))
 
-    const { app, kernel } = await createHubTestApp({ dataDir: join(root, 'data'), cwd: repo })
-    const inspectWs = (input: Record<string, unknown>) => kernel.plugins.invokeAction('builtin:changes', 'inspect_workspace', input) as Promise<WorkspaceInspectResult>
-    const inspectFile = (input: Record<string, unknown>) => kernel.plugins.invokeAction('builtin:changes', 'inspect_workspace_file', input) as Promise<GitDiffFileResult>
+    const { close, kernel, inspectWs, inspectFile } = await open()
     try {
       const nonGitConv = await kernel.conversations.createConversation({ title: 'plain', cwd: nonGitDir })
       const ng = await inspectWs({ conversationId: nonGitConv.id })
@@ -95,6 +87,6 @@ describe('builtin:changes read-only workspace inspection actions', () => {
 
       await kernel.plugins.disable('builtin:worktree', { force: true })
       assert.equal((await inspectWs({ conversationId: 1, scope: 'working' })).isGitRepo, true)
-    } finally { await app.close() }
+    } finally { await close() }
   })
 })

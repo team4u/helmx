@@ -7,13 +7,12 @@ import assert from 'node:assert/strict'
 import { test } from 'vitest'
 import { CONVERSATION_ACTION_GUARD_CAPABILITY_ID, HelmxError, type PluginActionContext, type PluginDefinition } from '@helmx/protocol'
 import { PluginHost } from '@helmx/kernel'
-import { createHubHandler, MCP_DIRECT_TOOL_LIMIT, MCP_META_TOOL_NAME, type KernelHttpTarget } from '../src/index.js'
-import { createPluginHostHarness, type PluginHostHttpHarness } from './helpers/mock-kernel.js'
+import { createHubHandler, MCP_DIRECT_TOOL_LIMIT, MCP_META_TOOL_NAME } from '../src/index.js'
+import { createHttpTestKernel, hubRequest, expectHttpError, createPluginHostHarness, type PluginHostHttpHarness, type McpOptions } from './helpers/mock-kernel.js'
 
 const ANY_OBJ = { type: 'object', additionalProperties: true } as const
 const EMPTY_OBJ = { type: 'object', properties: {}, additionalProperties: false } as const
 
-type McpOpts = { token?: string; origin?: string; host?: string; rawBody?: string }
 type ToolResult = { content: Array<{ type: string; text: string }>; isError?: boolean }
 
 function makeMcpHarness(
@@ -30,7 +29,7 @@ function makeMcpHarness(
 }
 
 let nextRpcId = 1
-async function mcpJson(env: PluginHostHttpHarness, method: string, params?: unknown, opts?: McpOpts): Promise<any> {
+async function mcpJson(env: PluginHostHttpHarness, method: string, params?: unknown, opts?: McpOptions): Promise<any> {
   const res = await env.postMcp({ jsonrpc: '2.0', id: nextRpcId++, method, ...(params !== undefined ? { params } : {}) }, opts)
   assert.equal(res.status, 200)
   return res.json()
@@ -85,8 +84,7 @@ test('/api/mcp: GET 405, auth required, Origin guard, and JSON-RPC 2.0 handshake
   assert.equal(unknown.error.code, -32601)
 
   const badJson = await env.postMcp(null, { rawBody: '{not valid json' })
-  assert.equal(badJson.status, 400)
-  assert.equal(((await badJson.json()) as any).error.code, -32700)
+  await expectHttpError(badJson, 400, -32700)
 
   assert.equal((await env.postMcp(null, { rawBody: `{"jsonrpc":"2.0","id":1,"method":"ping","pad":"${'a'.repeat(1024 * 1024 + 128)}"}` })).status, 413)
 })
@@ -176,13 +174,11 @@ test('/api/mcp & /api/actions: scoped hxr~ enforcement, direct tools (<=12), per
   const postDenied = await env.req('/api/actions/ext%3Anotes/search', {
     method: 'POST', headers: { ...authHdr, 'content-type': 'application/json' }, body: JSON.stringify({ input: {} }),
   })
-  assert.equal(postDenied.status, 403)
-  assert.equal(((await postDenied.json()) as any).error.code, 'process_token_action_forbidden')
+  await expectHttpError(postDenied, 403, 'process_token_action_forbidden')
 
   for (const path of ['/api/conversations', '/api/plugins', '/api/product-secret']) {
     const res = await env.req(path, { headers: authHdr })
-    assert.equal(res.status, 403, path)
-    assert.equal(((await res.json()) as any).error.code, 'process_token_action_forbidden')
+    await expectHttpError(res, 403, 'process_token_action_forbidden', path)
   }
 
   // Disposed token returns 401 without fallback
@@ -298,16 +294,12 @@ test('/api/mcp: hybrid projection & >12 exposeAsTool cap prioritize non-core plu
     const n = String(idx + 1).padStart(2, '0')
     return { pluginId, id: `op_${n}`, description: `${prefix} ${n}`, visibility: 'public' as const, idempotent: true, exposeAsTool: true, toolName: `${prefix}_${n}`, inputSchema: EMPTY_OBJ, outputSchema: ANY_OBJ }
   })
-  const priHandle = createHubHandler({
-    kernel: {
-      dataDir: capped.dataDir, auth: { verifyToken: async (tok: string) => tok === 'user-token' },
-      processTokens: capped.processTokens, stash: capped.stash,
-      plugins: { listActions: () => [...synth('core:demo', 'core_demo_op'), ...synth('ext:zeta', 'zeta_tool')], invokeAction: async () => ({ ok: true }) },
-    } as unknown as KernelHttpTarget,
-  })
-  const priJson = await (await priHandle(new Request('http://127.0.0.1:3202/api/mcp', {
-    method: 'POST', headers: { authorization: 'Bearer user-token', 'content-type': 'application/json' },
-    body: JSON.stringify({ jsonrpc: '2.0', id: 4, method: 'tools/list' }),
+  const priHandle = createHubHandler(createHttpTestKernel({
+    ...capped.kernel,
+    plugins: { listActions: () => [...synth('core:demo', 'core_demo_op'), ...synth('ext:zeta', 'zeta_tool')], invokeAction: async () => ({ ok: true }) },
+  }))
+  const priJson = await (await priHandle(hubRequest('POST', '/api/mcp', {
+    token: 'user-token', body: { jsonrpc: '2.0', id: 4, method: 'tools/list' },
   }))).json() as { result: { tools: Array<{ name: string }> } }
   assert.deepEqual(priJson.result.tools.map((x) => x.name), [
     'zeta_tool_01', 'zeta_tool_02', 'zeta_tool_03', 'zeta_tool_04', 'zeta_tool_05', 'zeta_tool_06', 'zeta_tool_07', 'zeta_tool_08',

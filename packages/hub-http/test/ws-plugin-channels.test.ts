@@ -14,9 +14,9 @@ import { HelmxError, type PluginChannelConnection, type PluginDefinition } from 
 import { SecretStash } from '@helmx/kernel'
 import { deferred, waitFor, withTimeout } from '@helmx/test-kit'
 import type { CleanupRegistrar } from '@helmx/test-kit/node'
-import { isWsOriginAllowed, startHub, type NodeServerKernelTarget } from '../src/index.js'
+import { isWsOriginAllowed, startHub } from '../src/index.js'
 import { attachPluginChannelGateway } from '../src/ws-plugin-gateway.js'
-import { createPluginHostHarness } from './helpers/mock-kernel.js'
+import { expectHttpError, createPluginHostHarness, hubRequest } from './helpers/mock-kernel.js'
 
 async function connectWs(url: string, headers?: Record<string, string>) {
   const ws = new WebSocket(url, headers ? { headers } : undefined)
@@ -48,28 +48,37 @@ async function connectWs(url: string, headers?: Record<string, string>) {
 
 async function createChannelHubHarness(
   t: CleanupRegistrar,
-  options: { plugins: PluginDefinition[]; allowedWsOrigins?: readonly string[]; firstFrameTimeoutMs?: number },
+  invalidScope: () => HelmxError,
+  onConnect: (conn: PluginChannelConnection, scope: { terminalId: string }) => void,
+  options?: { allowedWsOrigins: string[]; pluginChannelFirstFrameTimeoutMs: number },
 ) {
   const stash = new SecretStash()
-  const { kernel, host, processTokens } = await createPluginHostHarness(t, options.plugins, {
-    prefix: 'helmx-hub-channel-', token: 'user-bearer-token', stash, redactText: (text) => stash.redact(text),
-  })
-  const hub = await startHub({
-    kernel: kernel as NodeServerKernelTarget,
-    port: 0,
-    ...(options.allowedWsOrigins ? { allowedWsOrigins: options.allowedWsOrigins } : {}),
-    ...(options.firstFrameTimeoutMs !== undefined ? { pluginChannelFirstFrameTimeoutMs: options.firstFrameTimeoutMs } : {}),
-  })
-  t.onTestFinished(() => hub.close())
-  return {
-    hub, host, processTokens, wsBaseUrl: hub.url.replace(/^http:/, 'ws:'),
-    requestTicket(pluginId: string, channelId: string, body: unknown, token: string | null = 'user-bearer-token', contentType = 'application/json') {
-      const headers: Record<string, string> = {}
-      if (token !== null) headers.authorization = `Bearer ${token}`
-      if (contentType !== '') headers['content-type'] = contentType
-      return fetch(`${hub.url}/api/plugins/${encodeURIComponent(pluginId)}/channels/${encodeURIComponent(channelId)}/ticket`, {
-        method: 'POST', headers, body: typeof body === 'string' ? body : JSON.stringify(body),
+  const userToken = 'user-bearer-token'
+  const plugin: PluginDefinition = {
+    id: 'ext:term',
+    definePlugin(ctx) {
+      ctx.channel({
+        id: 'attach', onConnect,
+        authorizeTicket(raw) {
+          const terminalId = (raw as { terminalId?: unknown })?.terminalId
+          if (typeof terminalId !== 'string' || !terminalId) throw invalidScope()
+          return { terminalId }
+        },
       })
+    },
+  }
+  const { kernel, host, processTokens } = await createPluginHostHarness(t, [plugin], {
+    prefix: 'helmx-hub-channel-', token: userToken, stash, redactText: (text) => stash.redact(text),
+  })
+  const hub = await startHub({ kernel, port: 0, ...options })
+  t.onTestFinished(() => hub.close())
+  const pluginId = encodeURIComponent(plugin.id)
+  return {
+    host, hub, processTokens, wsPath: `${hub.url.replace(/^http:/, 'ws:')}/ws/plugins/${pluginId}/attach`,
+    requestTicket(body: unknown, { token = userToken, contentType = 'application/json', channel = 'attach' }: { token?: string | null; contentType?: string; channel?: string } = {}) {
+      return fetch(hubRequest('POST', `/api/plugins/${pluginId}/channels/${encodeURIComponent(channel)}/ticket`, {
+        baseUrl: hub.url, token: token ?? undefined, contentType, raw: typeof body === 'string' ? body : JSON.stringify(body),
+      }))
     },
   }
 }
@@ -95,72 +104,39 @@ test('isWsOriginAllowed enforces loopback, same-host, allowlist, and rejects nul
 })
 
 test('HTTP ticket route enforces user-only Bearer auth, content-type, and plugin active state', async (t) => {
-  const env = await createChannelHubHarness(t, {
-    plugins: [{
-      id: 'ext:term',
-      definePlugin(ctx) {
-        ctx.channel<{ terminalId: string }>({
-          id: 'attach',
-          authorizeTicket(raw) {
-            const id = (raw as { terminalId?: unknown })?.terminalId
-            if (typeof id !== 'string' || !id) throw new HelmxError('validation_error', 'terminalId required', 400)
-            return { terminalId: id }
-          },
-          onConnect: () => {},
-        })
-      },
-    }],
-  })
-
-  assert.equal((await env.requestTicket('ext:term', 'attach', { terminalId: 't1' }, null)).status, 401)
+  const env = await createChannelHubHarness(t, () => new HelmxError('validation_error', 'terminalId required', 400), () => {})
+  const { requestTicket } = env
+  const scope = { terminalId: 't1' }
+  assert.equal((await requestTicket(scope, { token: null })).status, 401)
   const proc = env.processTokens.createProcessToken()
   try {
-    const res = await env.requestTicket('ext:term', 'attach', { terminalId: 't1' }, proc.tokenForScope({ nodeId: 'local', conversationId: 1 }))
-    assert.equal(res.status, 403)
-    assert.equal(((await res.json()) as any).error.code, 'forbidden')
+    const res = await requestTicket(scope, { token: proc.tokenForScope({ nodeId: 'local', conversationId: 1 }) })
+    await expectHttpError(res, 403, 'forbidden')
   } finally { proc.dispose() }
 
-  assert.equal((await env.requestTicket('ext:term', 'attach', '{"terminalId":"t1"}', 'user-bearer-token', 'text/plain')).status, 415)
-  const ok = await env.requestTicket('ext:term', 'attach', { terminalId: 't1' })
+  assert.equal((await requestTicket('{"terminalId":"t1"}', { token: 'user-bearer-token', contentType: 'text/plain' })).status, 415)
+  const ok = await requestTicket(scope)
   assert.equal(ok.status, 200)
   const issued = (await ok.json()) as { ticket: string; expiresAt: number }
   assert.ok(typeof issued.ticket === 'string' && issued.ticket.length >= 43 && typeof issued.expiresAt === 'number')
-  assert.equal((await env.requestTicket('ext:term', 'missing', { terminalId: 't1' })).status, 404)
+  assert.equal((await requestTicket(scope, { channel: 'missing' })).status, 404)
 
   await env.host.disable('ext:term')
-  const disabled = await env.requestTicket('ext:term', 'attach', { terminalId: 't1' })
-  assert.equal(disabled.status, 409)
-  assert.equal(((await disabled.json()) as any).error.code, 'plugin_disabled')
+  const disabled = await requestTicket(scope)
+  await expectHttpError(disabled, 409, 'plugin_disabled')
 })
 
 test('WS /ws/plugins gateway: Origin/query/auth/timeout/tamper/size guards, bidirectional frames, replay, and 4009 plugin_stopped', async (t) => {
   const connectedScopes: Array<{ terminalId: string }> = []
   const activeConns: PluginChannelConnection[] = []
-  const env = await createChannelHubHarness(t, {
-    allowedWsOrigins: ['https://allowed.example.com'],
-    firstFrameTimeoutMs: 120,
-    plugins: [{
-      id: 'ext:term',
-      definePlugin(ctx) {
-        ctx.channel<{ terminalId: string }>({
-          id: 'attach',
-          authorizeTicket(raw) {
-            const id = (raw as { terminalId?: unknown })?.terminalId
-            if (typeof id !== 'string' || !id) throw new HelmxError('not_found', 'missing', 404)
-            return { terminalId: id }
-          },
-          onConnect(conn, scope) {
-            connectedScopes.push(scope); activeConns.push(conn)
-            conn.send(JSON.stringify({ type: 'attached', terminalId: scope.terminalId }))
-            conn.onMessage((d) => conn.send(typeof d === 'string' ? `echo:${d}` : new Uint8Array(d).reverse()))
-          },
-        })
-      },
-    }],
-  })
-
-  const wsPath = `${env.wsBaseUrl}/ws/plugins/${encodeURIComponent('ext:term')}/attach`
-  const mint = async (terminalId: string) => ((await (await env.requestTicket('ext:term', 'attach', { terminalId })).json()) as { ticket: string }).ticket
+  const env = await createChannelHubHarness(t, () => new HelmxError('not_found', 'missing', 404), (conn, scope) => {
+    connectedScopes.push(scope)
+    activeConns.push(conn)
+    conn.send(JSON.stringify({ type: 'attached', terminalId: scope.terminalId }))
+    conn.onMessage((d) => conn.send(typeof d === 'string' ? `echo:${d}` : new Uint8Array(d).reverse()))
+  }, { allowedWsOrigins: ['https://allowed.example.com'], pluginChannelFirstFrameTimeoutMs: 120 })
+  const { wsPath } = env
+  const mint = async (terminalId: string) => ((await (await env.requestTicket({ terminalId })).json()) as { ticket: string }).ticket
 
   // Upgrade-phase rejections: Origin 403, query ban 400
   for (const [url, headers, status] of [
@@ -207,6 +183,17 @@ test('WS /ws/plugins gateway: Origin/query/auth/timeout/tamper/size guards, bidi
   assert.deepEqual(await closeP, { code: 4009, reason: 'plugin_stopped' })
 
   await expectDenied('invalid_channel_ticket', 4001, { ticket: pendingTicket })
+})
+
+test('closeIngress closes both authenticated and pending plugin connections', async (t) => {
+  const { hub, wsPath, requestTicket } = await createChannelHubHarness(t, () => new HelmxError('validation_error', 'terminalId required', 400), () => {})
+  const auth = await connectWs(wsPath)
+  const { ticket } = await (await requestTicket({ terminalId: 'closing' })).json() as { ticket: string }
+  auth.ws.send(JSON.stringify({ type: 'auth', ticket }))
+  assert.deepEqual(JSON.parse((await auth.nextFrame()).data as string), { type: 'ok' })
+  const pending = await connectWs(wsPath)
+  await hub.closeIngress()
+  for (const client of [auth, pending]) assert.deepEqual(await client.waitClose(), { code: 1001, reason: 'hub_closing' })
 })
 
 test('WS /ws/plugins gateway emits RFC 6455 ping keepalive strictly after { type: ok } auth while idle', async () => {

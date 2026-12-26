@@ -2,7 +2,7 @@
  * Companion Skill Kit through real Hub: `core:skills.kits_*` public identity/HTTP/CLI/run_action
  * parity while `builtin:skill-kits` implements them internally and gates them on its lifecycle.
  */
-import { fauxAssistantMessage, fauxToolCall } from '@earendil-works/pi-ai/providers/faux'
+import { fauxToolMsg } from '@helmx/kernel/testing'
 import {
   CORE_CLI_COMMAND_PATHS,
   SKILL_CORE_OPERATIONS,
@@ -18,7 +18,7 @@ import assert from 'node:assert/strict'
 import { mkdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { test } from 'vitest'
-import { openHubHandlerEnv, runTurn, useTempDir, type HubHandlerTestEnv } from './helpers/hub-test-env.js'
+import { openHubTestEnv, captureTurn, useTempDir, type HubHandlerTestEnv } from './helpers/hub-test-env.js'
 
 const PLUGIN_ID = SKILL_KITS_PLUGIN_ID
 const CORE_OWNER = 'core:skills'
@@ -30,17 +30,11 @@ const IMPL_STATUS = `/api/actions/${encodeURIComponent(PLUGIN_ID)}/status`
 const writeText = (p: string, c: string) => { mkdirSync(dirname(p), { recursive: true }); writeFileSync(p, c, 'utf8') }
 
 async function runActionFromSession(env: HubHandlerTestEnv, input: Record<string, unknown>) {
-  let captured: { isError: boolean; text: string } | undefined
   const conv = await env.kernel.conversations.createConversation({ title: `run_action ${String(input.actionId ?? 'discover')}` })
-  await runTurn(env, conv.id, 'run the action', [
-    () => fauxAssistantMessage([fauxToolCall('run_action', input as Record<string, never>)], { stopReason: 'toolUse' }),
-    (ctx) => {
-      const m = [...(ctx.messages as unknown as Array<Record<string, unknown>>)].reverse().find((x) => x.role === 'toolResult') as { isError?: boolean; content?: Array<{ text?: string }> } | undefined
-      captured = { isError: m?.isError === true, text: m?.content?.map((b) => b.text ?? '').join('\n') ?? '' }
-      return fauxAssistantMessage('done')
-    },
-  ])
-  return captured!
+  const { toolResults } = await captureTurn(env, conv.id, 'run the action', [() => fauxToolMsg('run_action', input)], 'done')
+  const result = toolResults.at(-1)
+  assert.ok(result)
+  return result
 }
 
 async function runActionOk(env: HubHandlerTestEnv, input: Record<string, unknown>) {
@@ -57,7 +51,7 @@ test('core:skills.kits_* keep original identity/HTTP/CLI/run_action parity while
   writeText(join(demoKit, 'helmx/profiles/kit-helper/profile.json'), `${JSON.stringify({ name: 'Kit Helper' }, null, 2)}\n`)
   writeText(join(demoKit, 'helmx/profiles/kit-helper/SYSTEM.md'), '# Kit Helper\n')
 
-  const env = await openHubHandlerEnv({ prefix: 'helmx-skill-kits-hub-', externalSkillRoots: [extRoot] })
+  const env = await openHubTestEnv({ transport: 'handler', prefix: 'helmx-skill-kits-hub-', externalSkillRoots: [extRoot] })
   t.onTestFinished(() => env.close())
 
   // 1. Plugin & SOP managed skill
@@ -166,7 +160,7 @@ test('conversation skill inspection, workflow save, and embedded kits resolve th
   writeText(join(sharedKit, 'helmx/plugins/ancestor-ui/index.mjs'), 'export default { id: "ancestor-ui", definePlugin() {} }\n')
   symlinkSync(sharedKit, join(skillRoot, 'ancestor-kit'), 'junction')
 
-  const env = await openHubHandlerEnv({ prefix: 'helmx-ancestor-kit-hub-', externalSkillRoots: [] })
+  const env = await openHubTestEnv({ transport: 'handler', prefix: 'helmx-ancestor-kit-hub-', externalSkillRoots: [] })
   t.onTestFinished(() => env.close())
   const conversation = await env.kernel.conversations.createConversation({ cwd, title: 'Ancestor Skill' })
   const listed = await env.call<ScopedSkillCatalog>('GET', `/api/skills/scoped/catalog?conversationId=${conversation.id}`)

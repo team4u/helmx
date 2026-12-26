@@ -3,13 +3,13 @@
  * tests <skill_files> folding/expansion via load_skill, installs bundle, syncs profile/template,
  * records baseline, and converges GET /api/skills/kits to up_to_date.
  */
-import { fauxAssistantMessage, fauxToolCall } from '@earendil-works/pi-ai/providers/faux'
+import { fauxToolMsg } from '@helmx/kernel/testing'
 import type { SkillKitExportResult, SkillKitsStatusResponse } from '@helmx/protocol'
 import assert from 'node:assert/strict'
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { test } from 'vitest'
-import { openHubHandlerEnv, runTurn, useTempDir } from './helpers/hub-test-env.js'
+import { openHubTestEnv, captureTurn, useTempDir } from './helpers/hub-test-env.js'
 
 const writeFiles = (base: string, files: Record<string, string>) => {
   for (const [rel, content] of Object.entries(files)) {
@@ -23,7 +23,7 @@ test('E2E cross-track: createHelmx export-kit (bundle) -> load_skill folding -> 
   const workDir = useTempDir(t, 'helmx-skill-kit-e2e-')
 
   // 1. Producer Hub
-  const producer = await openHubHandlerEnv({ prefix: 'helmx-kit-producer-' })
+  const producer = await openHubTestEnv({ transport: 'handler', prefix: 'helmx-kit-producer-' })
   t.onTestFinished(() => producer.close())
 
   writeFiles(join(producer.dataDir, 'installed-plugins', 'calc-kit-plug'), {
@@ -63,7 +63,7 @@ test('E2E cross-track: createHelmx export-kit (bundle) -> load_skill folding -> 
   assert.deepEqual([profJson.nodeId, profJson.cwd, profJson.model, profJson.modelHint], [undefined, undefined, undefined, 'faux/faux-1'])
 
   // 2. Consumer Hub
-  const consumer = await openHubHandlerEnv({ prefix: 'helmx-kit-consumer-' })
+  const consumer = await openHubTestEnv({ transport: 'handler', prefix: 'helmx-kit-consumer-' })
   t.onTestFinished(() => consumer.close())
   writeFiles(join(consumer.dataDir, 'skills', 'reviewer-kit'), files)
 
@@ -75,17 +75,12 @@ test('E2E cross-track: createHelmx export-kit (bundle) -> load_skill folding -> 
   assert.ok(typeof kit.plugins[0]?.resolvedPath === 'string' && kit.plugins[0].resolvedPath.length > 0)
 
   // <skill_files> folding & expansion via load_skill
-  const toolOutputs: string[] = []
-  const lastToolText = (messages: readonly unknown[]) => {
-    const m = [...messages].reverse().find((x) => (x as { role?: string }).role === 'toolResult') as { content?: Array<{ text?: string }> } | undefined
-    return m?.content?.map((c) => c.text ?? '').join('\n') ?? ''
-  }
   const conv = await consumer.kernel.conversations.createConversation({ title: 'kit-load-test' })
-  await runTurn(consumer, conv.id, 'Inspect reviewer-kit', [
-    () => fauxAssistantMessage([fauxToolCall('load_skill', { skillId: 'reviewer-kit' })], { stopReason: 'toolUse' }),
-    (ctx) => { toolOutputs.push(lastToolText(ctx.messages)); return fauxAssistantMessage([fauxToolCall('load_skill', { skillId: 'reviewer-kit', path: 'helmx/plugins/calc-kit-plug' })], { stopReason: 'toolUse' }) },
-    (ctx) => { toolOutputs.push(lastToolText(ctx.messages)); return fauxAssistantMessage('skill loaded') },
-  ])
+  const { toolResults } = await captureTurn(consumer, conv.id, 'Inspect reviewer-kit', [
+    () => fauxToolMsg('load_skill', { skillId: 'reviewer-kit' }),
+    () => fauxToolMsg('load_skill', { skillId: 'reviewer-kit', path: 'helmx/plugins/calc-kit-plug' }),
+  ], 'skill loaded')
+  const toolOutputs = toolResults.map(result => result.text)
   assert.equal(toolOutputs.length, 2)
   assert.ok(['<skill_files>', 'helmx/kit.json', 'helmx/plugins/calc-kit-plug/ (', 'pass path to load_skill to list'].every((s) => toolOutputs[0]!.includes(s)) && !toolOutputs[0]!.includes('dist-client/manifest.json'))
   assert.ok(['<skill_files prefix="helmx/plugins/calc-kit-plug/">', 'plugin.json', 'index.mjs', 'dist-client/'].every((s) => toolOutputs[1]!.includes(s)))

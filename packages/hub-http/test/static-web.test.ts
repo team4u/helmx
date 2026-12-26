@@ -11,7 +11,7 @@ import { join } from 'node:path'
 import { ProcessTokenAuthority } from '@helmx/kernel'
 import { AccountService } from '@helmx/platform'
 import { createHubHandler, type KernelHttpTarget, createStaticServe, startHub } from '../src/index.js'
-import { HelmxError } from '@helmx/protocol'
+import { HelmxError, type ApiErrorBody } from '@helmx/protocol'
 import { cleanupDir, makeTempDir, useTempDir } from '@helmx/test-kit/node'
 import { callHubHandler, createHttpTestKernel, isHelmxErr } from './helpers/mock-kernel.js'
 
@@ -75,7 +75,7 @@ test('static serving: /, HEAD, hashed assets, SPA fallback, missing assets, pure
 
   // /api 404 JSON, non-GET POST /, and pure API mode (no staticServe)
   for (const p of ['/api/unknown-endpoint', '/api']) {
-    const r = await callHubHandler(handler, 'GET', p, { token })
+    const r = await callHubHandler<ApiErrorBody>(handler, 'GET', p, { token })
     assert.equal(r.status, 404)
     assert.equal(r.headers.get('content-type'), 'application/json; charset=utf-8')
     assert.equal(r.body.error.code, 'not_found')

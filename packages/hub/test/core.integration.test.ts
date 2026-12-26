@@ -1,7 +1,8 @@
 /**
  * helmx 核心组合端到端验收测试（真实 createHelmx + pi-durable SQLite + PluginHost + startHub + CLI）。
  */
-import { fauxAssistantMessage, fauxToolCall, type FauxResponseStep } from '@earendil-works/pi-ai/providers/faux'
+import { fauxToolMsg } from '@helmx/kernel/testing'
+import { fauxAssistantMessage } from '@earendil-works/pi-ai/providers/faux'
 import { startHub } from '@helmx/hub-http'
 import { createProfileFileHost } from '@helmx/platform/testing'
 import { HelmxError, redactJsonValue, type PluginDefinition } from '@helmx/protocol'
@@ -16,9 +17,11 @@ import { afterAll, beforeAll, describe, test } from 'vitest'
 import { runCli } from '../../cli/src/index.js'
 import { MemoryStore } from '../../plugins/src/memory/store.js'
 import {
+  captureTurn,
   createHubTestApp,
+  hubTestClient,
   isHelmxErr,
-  openHubHttpEnv,
+  openHubTestEnv,
   runTurn,
   useTempDir,
   waitFor as waitForCondition,
@@ -121,27 +124,11 @@ function sqliteTablesContaining(dbPath: string, needle: string): string[] {
 
 let mainEnv: HubHttpTestEnv
 let dbPath = ''
-const capturedRequests: Array<{ roles: string[]; systemSections: string[]; userTexts: string[]; assistantTexts: string[] }> = []
-
-function recordCapturedRequest(ctx: { messages: ReadonlyArray<{ role: string; content: unknown; sections?: Record<string, string | null> }> }) {
-  capturedRequests.push({
-    roles: ctx.messages.map((m) => m.role),
-    systemSections: ctx.messages.filter((m) => m.role === 'system').flatMap((m) => Object.values(m.sections ?? {}).filter((v): v is string => typeof v === 'string')),
-    userTexts: ctx.messages.filter((m) => m.role === 'user').map((m) => (typeof m.content === 'string' ? m.content : JSON.stringify(m.content))),
-    assistantTexts: ctx.messages.filter((m) => m.role === 'assistant').flatMap((m) =>
-      (m.content as Array<{ type: string; text?: string }>).filter((c): c is { type: 'text'; text: string } => c.type === 'text' && typeof c.text === 'string').map((c) => c.text),
-    ),
-  })
-  return fauxAssistantMessage('captured')
-}
-const captureStep = (): FauxResponseStep => (ctx) => recordCapturedRequest(ctx)
-
 describe('core integration', { concurrent: true }, () => {
 describe('shared mainEnv', { sequential: true }, () => {
 beforeAll(async () => {
-  mainEnv = await openHubHttpEnv({ prefix: 'helmx-core-main-', swallowCloseError: true })
+  mainEnv = await openHubTestEnv({ transport: 'http', prefix: 'helmx-core-main-', swallowCloseError: true })
   dbPath = join(mainEnv.dataDir, 'state.sqlite')
-  ;(mainEnv.kernel as unknown as { setHubUrl?: (url: string) => void }).setHubUrl?.(mainEnv.hubUrl)
 })
 afterAll(async () => { await mainEnv?.close() })
 
@@ -160,24 +147,19 @@ test('核心协同 1：mentions/memory 默认装配、SYSTEM/MEMORY 段落注入
   assert.ok(memory.enabled && memory.tools.includes('update_memory') && ['get', 'set', 'configure'].every((a) => memory.actions.includes(a)))
 
   const conv = await kernel.conversations.createConversation({ title: 'profile-memory-e2e', profileId: 'assistant' })
-  capturedRequests.length = 0
-  await runTurn(mainEnv, conv.id, '你好', [captureStep()])
-  const first = capturedRequests[0]!
-  assert.ok(first.roles.includes('system') && first.systemSections.some((s) => s.includes('# System Prompt')))
+  const first = await captureTurn(mainEnv, conv.id, '你好')
+  assert.ok(first.messages.some(m => m.role === 'system') && first.systemSections.some((s) => s.includes('# System Prompt')))
   assert.ok((first.systemSections.join('\n') + first.userTexts.join('\n')).includes('<memory>'))
 
   const MEMORY_FACT = 'FAVORITE_COLOR=cyan porcelain green'
-  capturedRequests.length = 0
-  await runTurn(mainEnv, conv.id, 'record color', [
-    fauxAssistantMessage([fauxToolCall('update_memory', { text: MEMORY_FACT, mode: 'append' })], { stopReason: 'toolUse' }),
-    captureStep(),
+  const recorded = await captureTurn(mainEnv, conv.id, 'record color', [
+    fauxToolMsg('update_memory', { text: MEMORY_FACT, mode: 'append' }),
   ])
   assert.ok((await new MemoryStore(createProfileFileHost(kernel.dataDir)).getMemory('assistant')).includes(MEMORY_FACT))
-  assert.ok(capturedRequests[0]!.systemSections.join('\n').includes(MEMORY_FACT))
+  assert.ok(recorded.systemSections.join('\n').includes(MEMORY_FACT))
 
-  capturedRequests.length = 0
-  await runTurn(mainEnv, conv.id, 'next turn', [captureStep()])
-  assert.ok(capturedRequests[0]!.systemSections.join('\n').includes(MEMORY_FACT))
+  const next = await captureTurn(mainEnv, conv.id, 'next turn')
+  assert.ok(next.systemSections.join('\n').includes(MEMORY_FACT))
   assert.ok(sqliteTablesContaining(dbPath, MEMORY_FACT).length > 0)
 
   const upserts: Array<{ id: number; parentConversationId?: number; parentToolCallId?: string }> = []
@@ -188,7 +170,7 @@ test('核心协同 1：mentions/memory 默认装配、SYSTEM/MEMORY 段落注入
   try {
     const subParent = await kernel.conversations.createConversation({ title: 'subagent-parent' })
     await runTurn(mainEnv, subParent.id, 'dispatch subagent', [
-      fauxAssistantMessage([fauxToolCall('subagent', { prompt: 'sub-task', background: false })], { stopReason: 'toolUse' }),
+      fauxToolMsg('subagent', { prompt: 'sub-task', background: false }),
       fauxAssistantMessage('subagent done'),
       fauxAssistantMessage('parent done'),
     ])
@@ -248,16 +230,14 @@ test('核心协同 2：load_skill 读取与路径防护、Profile skills 白名�
     await assert.rejects(() => load(defaultConv.id, input), isHelmxErr(code, undefined, msg))
   }
 
-  capturedRequests.length = 0
-  let loadedViaTool = ''
-  await runTurn(mainEnv, defaultConv.id, 'check default catalog', [
-    fauxAssistantMessage([fauxToolCall('load_skill', { skillId: 'deploy-playbook' })], { stopReason: 'toolUse' }),
-    (ctx) => { loadedViaTool = JSON.stringify(ctx.messages); return recordCapturedRequest(ctx) },
+  const catalog = await captureTurn(mainEnv, defaultConv.id, 'check default catalog', [
+    fauxToolMsg('load_skill', { skillId: 'deploy-playbook' }),
   ])
+  const loadedViaTool = JSON.stringify(catalog.messages)
   assert.ok(loadedViaTool.includes('see references/.') && loadedViaTool.includes('<skill_files>') && loadedViaTool.includes('references/db-migrate.md'))
-  const defaultCatalog = capturedRequests[0]!.systemSections.find((s) => s.includes('<available_skills>'))!
+  const defaultCatalog = catalog.systemSections.find((s) => s.includes('<available_skills>'))!
   for (const item of ['deploy-playbook', 'helmx-cli', 'alpha-guide', 'beta-guide', 'generative-ui', 'visual-cards']) assert.ok(defaultCatalog.includes(`- ${item}`))
-  assert.ok(!defaultCatalog.includes('references/db-migrate.md') && !defaultCatalog.includes('<references>') && !capturedRequests[0]!.systemSections.join('\n').includes('MetricGrid'))
+  assert.ok(!defaultCatalog.includes('references/db-migrate.md') && !defaultCatalog.includes('<references>') && !catalog.systemSections.join('\n').includes('MetricGrid'))
 
   await kernel.profiles.save({ id: 'white-profile', name: 'whitelist', tags: [], skills: ['alpha-guide', 'managed-guide'] })
   await kernel.profiles.save({ id: 'none-profile', name: 'none', tags: [], skills: [] })
@@ -269,9 +249,8 @@ test('核心协同 2：load_skill 读取与路径防护、Profile skills 白名�
   await assert.rejects(() => load(convWhite.id, { skillId: 'managed-guide' }), isHelmxErr('skill_not_available', undefined, /is unavailable for profile|is disabled/))
 
   const captureCatalog = async (cid: number, prompt: string) => {
-    capturedRequests.length = 0
-    await runTurn(mainEnv, cid, prompt, [captureStep()])
-    return capturedRequests[0]!.systemSections.find((s) => s.includes('<available_skills>'))
+    const { systemSections } = await captureTurn(mainEnv, cid, prompt)
+    return systemSections.find((s) => s.includes('<available_skills>'))
   }
   assert.equal(await captureCatalog(convNone.id, 'none turn'), undefined)
   await assert.rejects(() => load(convNone.id, { skillId: 'helmx-cli' }), isHelmxErr('skill_not_available', undefined, /is unavailable for profile/))
@@ -298,9 +277,7 @@ test('核心协同 3：SecretStash 跨层零泄漏（SQLite/模型请求/SSE/JSO
   const placeholder = '[REDACTED]'
   kernel.services.stash.addRedaction(SECRET_TRICKY)
 
-  capturedRequests.length = 0
-  await runTurn(mainEnv, secConv.id, `deploy with ${placeholder}`, [captureStep()])
-  const req = capturedRequests[0]!
+  const req = await captureTurn(mainEnv, secConv.id, `deploy with ${placeholder}`)
   assert.ok(req.userTexts.join('\n').includes(placeholder) && !(req.systemSections.join('\n') + req.userTexts.join('\n')).includes(SECRET_TRICKY))
 
   const frames: string[] = []
@@ -397,7 +374,7 @@ test('核心闭环 1 & 2：受管 bash HELMX_TOKEN 免磁盘登录直连 CLI 且
   ].join(' && ')
   const toolResults: string[] = []
   await runTurn(mainEnv, ROOT_ID, 'run cli in managed bash', [
-    fauxAssistantMessage([fauxToolCall('bash', { command: cmd })], { stopReason: 'toolUse' }),
+    fauxToolMsg('bash', { command: cmd }),
     (ctx) => { toolResults.push(JSON.stringify(ctx.messages)); return fauxAssistantMessage('done') },
   ])
   const toolCtx = toolResults[0]!
@@ -550,7 +527,7 @@ test('核心闭环 3 & 4：CLI --meta -> turn_settled、游标分页、SSE 增�
 
     const runActionOutputs: string[] = []
     await runTurn(mainEnv, metaConv.id, 'try scoped action', [
-      fauxAssistantMessage([fauxToolCall('run_action', { actionId: 'test:guard.blocked_out', input: {} })], { stopReason: 'toolUse' }),
+      fauxToolMsg('run_action', { actionId: 'test:guard.blocked_out', input: {} }),
       (ctx) => { runActionOutputs.push(JSON.stringify(ctx.messages)); return fauxAssistantMessage('end') },
     ])
     assert.ok(runActionOutputs.some((o) => /scope|effect domain|reject/.test(o)))
@@ -710,7 +687,7 @@ test('核心 HTTP / CLI 动作与流式检查（复用 mainEnv）：202/?wait=1�
 test('HTTP 与 CLI 真实鉴权往返闭环：setup/login、cli-token、真实子进程 CLI 与删除初始会话后工作流路由', async (t) => {
   const dataDir = join(useTempDir(t, 'helmx-core-http-cli-'), 'hub')
   const { app, kernel } = await createHubTestApp({ dataDir, cwd: dataDir })
-  const hub = await startHub({ kernel: kernel as never, port: 0 })
+  const hub = await startHub({ kernel, port: 0 })
   const rootPassword = 'integration testRootpassword eight'
   const cliEnv = { HELMX_HUB_URL: hub.url, HELMX_DATA_DIR: dataDir }
   const run = (argv: string[], extra: NodeJS.ProcessEnv = {}) => runCliInProcess(argv, { ...cliEnv, ...extra })
@@ -729,15 +706,8 @@ test('HTTP 与 CLI 真实鉴权往返闭环：setup/login、cli-token、真实�
     assert.equal((await login(rootPassword)).status, 200)
     assert.equal(JSON.parse((await run(['status', '--json'])).out).configured, true)
 
-    const call = async (method: string, path: string, body?: unknown) => {
-      const res = await fetch(`${hub.url}${path}`, {
-        method,
-        headers: { authorization: `Bearer ${token}`, ...(body !== undefined ? { 'content-type': 'application/json' } : {}) },
-        ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
-      })
-      return { status: res.status, raw: await res.text() }
-    }
-    const convId = (JSON.parse((await call('POST', '/api/conversations', { title: 'http-conv', profileId: 'assistant' })).raw) as { id: number }).id
+    const { call } = hubTestClient(fetch, hub.url, token)
+    const convId = (await call<{ id: number }>('POST', '/api/conversations', { title: 'http-conv', profileId: 'assistant' })).body.id
 
     const [childStatus, childGet, childAuth] = await Promise.all([
       runCliChild(['status', '--json'], { ...process.env, ...cliEnv, HELMX_TOKEN: '' }),
@@ -817,7 +787,7 @@ test('跨重启持久闭环：helmx-cli 受管技能篡改恢复与只读门禁�
     seqAfterFirst = first.kernel.events.seq
   } finally { await first.app.close() }
 
-  const second = await openHubHttpEnv({ dataDir, cwd: dataDir })
+  const second = await openHubTestEnv({ transport: 'http', dataDir, cwd: dataDir })
   try {
     assert.equal(readFileSync(join(dataDir, 'skills', 'helmx-cli', 'SKILL.md'), 'utf8'), expectedHelmxCliMd)
     assert.equal(readFileSync(join(dataDir, 'skills', 'helmx-cli', 'references', 'skill-authoring.md'), 'utf8'), expectedSkillAuthoringMd)
@@ -849,7 +819,7 @@ test('跨重启持久闭环：helmx-cli 受管技能篡改恢复与只读门禁�
 
 describe('helmx ask 真实 CLI -> HTTP -> SDK 回合契约', () => {
   let askEnv: HubHttpTestEnv
-  beforeAll(async () => { askEnv = await openHubHttpEnv({ prefix: 'helmx-cli-ask-' }) })
+  beforeAll(async () => { askEnv = await openHubTestEnv({ transport: 'http', prefix: 'helmx-cli-ask-' }) })
   afterAll(async () => { await askEnv?.close() })
   const ask = (args: string[], stdinText?: string) =>
     runCliInProcess(['ask', ...args, '--json'], { HELMX_HUB_URL: askEnv.hubUrl, HELMX_TOKEN: askEnv.token, HELMX_DATA_DIR: askEnv.dataDir }, stdinText)

@@ -15,9 +15,9 @@ import {
   type JsonSchema,
 } from '@helmx/protocol'
 import { compactActionSignature, hubVersion, isPermanentlyForbiddenScopedAction } from '@helmx/kernel'
-import { CORE_OPERATION_BY_ACTION } from './core-operation-router.js'
+import { CORE_OPERATION_BY_ACTION, coreIsIdempotent } from './core-operation-router.js'
 import { DEFAULT_MAX_BODY_BYTES, errorResponse, jsonOk, readJsonValue, routeNotFound, type JsonRedactor, type RouteContext } from './http-utils.js'
-import type { PluginRoutesTarget } from './plugin-routes.js'
+import { invokeHttpAction, type PluginRoutesTarget } from './plugin-routes.js'
 import { assertProcessRequestAuth, assertScopedProcessActionAllowed, isScopedProcessToken } from './process-auth.js'
 
 export { MCP_DIRECT_TOOL_LIMIT, MCP_META_TOOL_NAME }
@@ -50,7 +50,7 @@ const rpcErr = (r: JsonRedactor | undefined, id: JsonRpcId, code: number, messag
   jsonOk(r, { jsonrpc: '2.0', id, error: { code, message } }, { status })
 
 const isIdempotent = (m: ActionManifest, op: CoreOperationSpec | undefined) =>
-  m.idempotent === true || (op !== undefined && (op.http.method === 'GET' || (op.action !== false && op.action.idempotent === true)))
+  m.idempotent === true || (op !== undefined && coreIsIdempotent(op))
 
 function allowedByLiveGuard(ctx: RouteContext, kernel: Pick<McpRoutesTarget, 'plugins'>, m: ActionManifest, op: CoreOperationSpec | undefined): boolean {
   const convId = ctx.authKind === 'process' ? ctx.processScope?.conversationId : undefined
@@ -106,16 +106,7 @@ async function invokeMcpAction(ctx: RouteContext, kernel: McpRoutesTarget, m: Ac
         kernel.plugins.assertConversationActionGuard?.({ conversationId: ctx.processScope.conversationId, pluginId, actionId, idempotent, surface: 'run_action' })
       }
     }
-    const convId = ctx.authKind === 'process' ? ctx.processScope?.conversationId : undefined
-    const res = await kernel.plugins.invokeAction(
-      pluginId, actionId, input,
-      { ...(convId !== undefined ? { conversationId: convId } : {}), signal: ctx.request.signal },
-      {
-        surface: 'http',
-        ...(ctx.authKind !== undefined ? { authKind: ctx.authKind } : {}),
-        ...(ctx.authKind === 'process' && ctx.processScope?.principal !== undefined ? { callerPrincipal: ctx.processScope.principal } : {}),
-      },
-    )
+    const res = await invokeHttpAction(ctx, kernel.plugins, pluginId, actionId, input)
     return { content: [{ type: 'text', text: safeResultText(res, redact) }] }
   } catch (err) {
     return err instanceof HelmxError

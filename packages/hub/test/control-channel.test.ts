@@ -107,7 +107,7 @@ test('readHubControlRecord, shutdown coordinator & stale socket hygiene', async 
   const ran: string[] = []
   const errs: Array<{ step: string; msg: string }> = []
   let failed = 0
-  const coord = createHubShutdownCoordinator({
+  const coordinator = () => createHubShutdownCoordinator({
     stopHeartbeat: () => { ran.push('heartbeat'); throw new Error('hb failed') },
     closeIngress: () => { ran.push('ingress') },
     closeApp: () => { ran.push('app'); throw new Error('app failed') },
@@ -117,12 +117,19 @@ test('readHubControlRecord, shutdown coordinator & stale socket hygiene', async 
     onError: (e, step) => { errs.push({ step, msg: e instanceof Error ? e.message : String(e) }) },
     onFailure: () => { failed += 1 },
   })
+  const coord = coordinator()
   await coord('signal')
   assert.deepEqual(ran, ['heartbeat', 'ingress', 'app', 'hub', 'updater', 'control'])
   assert.deepEqual(errs, [{ step: 'heartbeat', msg: 'hb failed' }, { step: 'app', msg: 'app failed' }])
   assert.equal(failed, 1)
   await coord('control')
   assert.equal(ran.length, 6)
+
+  ran.length = 0
+  await coordinator()('startup-failure')
+  assert.deepEqual(ran, ['heartbeat', 'ingress', 'app', 'hub', 'updater'])
+  assert.equal(errs.length, 2)
+  assert.equal(failed, 1)
 
   const ctlOrder: string[] = []
   const ctlCoord = createHubShutdownCoordinator({

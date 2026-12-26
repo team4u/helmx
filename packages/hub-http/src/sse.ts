@@ -44,14 +44,9 @@ export function encodeSseFrame(frame: EventStreamFrame): Uint8Array {
   return out
 }
 
-function frameCost(chunk: Uint8Array): number { return Math.max(MIN_FRAME_COST, chunk.byteLength) }
+export function frameCost(bytes: number): number { return Math.max(MIN_FRAME_COST, bytes) }
 function canFit(frame: EventStreamFrame, limit: number): boolean {
   return frame.data.byteLength + Buffer.byteLength(frame.name) + 16 <= limit
-}
-
-interface PendingEntry {
-  chunk: Uint8Array
-  coalesceKey?: string
 }
 
 export interface SseStreamControllerOptions extends SseTransportOptions {
@@ -65,8 +60,8 @@ export class SseStreamController implements EventStreamSink {
   private controller: ReadableStreamDefaultController<Uint8Array> | undefined
   private initial: Iterator<EventStreamFrame> | undefined
   private nextInitial: EventStreamFrame | undefined
-  private readonly pending = new Set<PendingEntry>()
-  private readonly pendingCoalesce = new Map<string, PendingEntry>()
+  // Replacing an existing Map value preserves its FIFO position. Unkeyed frames never coalesce.
+  private readonly pending = new Map<string | symbol, Uint8Array>()
   private pendingCost = 0
   private waiting = false
   private lastProgressAt = Date.now()
@@ -94,16 +89,12 @@ export class SseStreamController implements EventStreamSink {
       this.controller!.enqueue(chunk)
       return true
     }
-    const existing = coalesceKey === undefined ? undefined : this.pendingCoalesce.get(coalesceKey)
-    const nextCost = this.pendingCost + frameCost(chunk) - (existing ? frameCost(existing.chunk) : 0)
+    const key = coalesceKey ?? Symbol()
+    const existing = this.pending.get(key)
+    const nextCost = this.pendingCost + frameCost(chunk.byteLength) - (existing ? frameCost(existing.byteLength) : 0)
     if (nextCost > this.options.maxPendingBytes) return false
     if (!this.hasUnread) this.lastProgressAt = Date.now()
-    if (existing) existing.chunk = chunk
-    else {
-      const entry = { chunk, coalesceKey }
-      this.pending.add(entry)
-      if (coalesceKey !== undefined) this.pendingCoalesce.set(coalesceKey, entry)
-    }
+    this.pending.set(key, chunk)
     this.pendingCost = nextCost
     return true
   }
@@ -120,7 +111,6 @@ export class SseStreamController implements EventStreamSink {
     this.initial = undefined
     this.nextInitial = undefined
     this.pending.clear()
-    this.pendingCoalesce.clear()
     this.pendingCost = 0
     if (this.timer !== undefined) clearInterval(this.timer)
     this.timer = undefined
@@ -151,12 +141,12 @@ export class SseStreamController implements EventStreamSink {
         if (next.done) this.initial = undefined
         return
       }
-      const entry = this.pending.values().next().value
-      if (entry === undefined) { this.waiting = true; return }
-      this.pending.delete(entry)
-      if (entry.coalesceKey !== undefined) this.pendingCoalesce.delete(entry.coalesceKey)
-      this.pendingCost -= frameCost(entry.chunk)
-      this.controller.enqueue(entry.chunk)
+      const entry = this.pending.entries().next().value
+      if (!entry) { this.waiting = true; return }
+      const [key, chunk] = entry
+      this.pending.delete(key)
+      this.pendingCost -= frameCost(chunk.byteLength)
+      this.controller.enqueue(chunk)
     } catch (error) { this.close(error) }
   }
 

@@ -12,14 +12,15 @@ import { stat, writeFile } from 'node:fs/promises'
 import { HelmxError, type PluginSummary, type NodeForwardEvent, type NodeForwardSession } from '@helmx/protocol'
 import { ArtifactService, InMemoryArtifactRepository, PluginHost } from '@helmx/kernel'
 import { ProfileService } from '@helmx/platform'
-import { handleApi, type CoreRoutesTarget } from '../src/index.js'
+import { handleApi } from '../src/index.js'
+import { readBounded } from '../src/http-utils.js'
 import { ndjsonStreamResponse } from '../src/ndjson-stream.js'
 import { createStreamAdmission } from '../src/sse.js'
 import { createPluginBuildProvider } from '@helmx/plugin-build'
 import { hostBackendStub, MemoryDocStore } from '@helmx/kernel/testing'
 import { deferred } from '@helmx/test-kit'
 import { cleanupDir, makeTempDir, useTempDir } from '@helmx/test-kit/node'
-import { createMockRoutesKernel, isHelmxErr, makeSummary as summaryOf } from './helpers/mock-kernel.js'
+import { expectHttpError, createHttpTestKernel, isHelmxErr, makeSummary as summaryOf } from './helpers/mock-kernel.js'
 
 const FORWARD_ID = 'fwd-11111111-2222-3333-4444-555555555555'
 const FORWARD_EVENTS_PATH = `/api/nodes/forward/${FORWARD_ID}/events`
@@ -45,7 +46,7 @@ test('plugin route dispatch guard: liveTasks blocks disable 409, stale summary r
     definePlugin(ctx) { ctx.route({ method: 'GET', path: '/slow', handler: () => { entered.resolve(); return gate.promise } }) },
   }, { enabled: true })
 
-  const kernel = { plugins: host } as unknown as CoreRoutesTarget
+  const kernel = createHttpTestKernel({ plugins: host, stash: undefined })
   const pending = handleApi(new Request('http://hub/api/plugins/builtin:probe-route/routes/slow'), kernel)
   await entered.promise
   assert.equal(host.activeTaskCount('builtin:probe-route'), 1)
@@ -56,25 +57,24 @@ test('plugin route dispatch guard: liveTasks blocks disable 409, stale summary r
 
   await host.disable('builtin:probe-route')
   const afterDisable = await handleApi(new Request('http://hub/api/plugins/builtin:probe-route/routes/slow'), kernel)
-  assert.equal(afterDisable.status, 404)
-  assert.equal(((await afterDisable.json()) as any).error?.code, 'route_not_found')
+  await expectHttpError(afterDisable, 404, 'route_not_found')
 
   // Pre-dispatch summary re-check rejects 409 plugin_disabled without entering handler
   let called = false
   const staleSummary: PluginSummary = { id: 'stale-plugin', name: 'stale-plugin', enabled: false, status: 'disabled', hooks: [], actions: [], tools: [] }
-  const staleKernel = {
+  const staleKernel = createHttpTestKernel({
     plugins: {
       listRoutes: () => [{ pluginId: 'stale-plugin', method: 'GET' as const, path: '/api/plugins/stale-plugin/routes/thing', handler: () => { called = true; return Response.json({ ok: true }) } }],
       get: (id: string) => (id === 'stale-plugin' ? staleSummary : undefined),
       beginTask: () => {}, endTask: () => {},
     },
-  } as unknown as CoreRoutesTarget
+  })
   await assert.rejects(handleApi(new Request('http://hub/api/plugins/stale-plugin/routes/thing'), staleKernel), isHelmxErr('plugin_disabled', 409))
   assert.equal(called, false)
 
   // Balanced beginTask/endTask on completion & thrown error
   const events: string[] = []
-  const trackedKernel = {
+  const trackedKernel = createHttpTestKernel({
     plugins: {
       listRoutes: () => [
         { pluginId: 'tp', method: 'GET' as const, path: '/api/plugins/tp/routes/ping', handler: () => Response.json({ pong: true }) },
@@ -84,7 +84,7 @@ test('plugin route dispatch guard: liveTasks blocks disable 409, stale summary r
       beginTask: (id: string, label: string) => events.push(`begin:${id}:${label}`),
       endTask: (id: string, label: string) => events.push(`end:${id}:${label}`),
     },
-  } as unknown as CoreRoutesTarget
+  })
   assert.deepEqual(await (await handleApi(new Request('http://hub/api/plugins/tp/routes/ping'), trackedKernel)).json(), { pong: true })
   await assert.rejects(handleApi(new Request('http://hub/api/plugins/tp/routes/boom'), trackedKernel), isHelmxErr('boom'))
   assert.deepEqual(events, [
@@ -97,20 +97,19 @@ test.for(['pre-abort', 'abort', 'cancel'])('NDJSON forwarding monitor lease life
   const session: NodeForwardSession = { forwardId: FORWARD_ID, nodeId: 'node-a', listenHost: '127.0.0.1', listenPort: 18080, targetHost: '127.0.0.1', targetPort: 8080, activeConnections: 0, totalConnections: 0 }
   const events: ((e: NodeForwardEvent) => void)[] = []
   const lease = { acquisitions: 0, releases: 0 }
-  const kernel = createMockRoutesKernel(undefined, {
+  const kernel = createHttpTestKernel({
     nodeForward: {
       get: (id: string) => id === session.forwardId ? session : undefined,
       onEvent: (_id: string, fn: (e: NodeForwardEvent) => void) => { events.push(fn); return () => undefined },
       onStopped: () => () => undefined,
       acquireLease: () => { lease.acquisitions++; return () => { lease.releases++ } },
     },
-  } as unknown as Partial<CoreRoutesTarget>)
+  })
   const controller = new AbortController()
   if (mode === 'pre-abort') controller.abort()
   const response = await handleApi(new Request(`http://hub${FORWARD_EVENTS_PATH}`, { signal: controller.signal }), kernel)
   if (mode === 'pre-abort') {
-    assert.equal(response.status, 409)
-    assert.equal(((await response.json()) as any).error?.code, 'client_disconnected')
+    await expectHttpError(response, 409, 'client_disconnected')
     assert.deepEqual(lease, { acquisitions: 0, releases: 0 })
     return
   }
@@ -167,10 +166,10 @@ test('Profile DELETE & Artifact upload TOCTOU: service-layer re-checks close con
 
   await profiles.save({ id: 'race-profile', name: 'race' })
   let listCalls = 0
-  const pKernel = {
+  const pKernel = createHttpTestKernel({
     profiles, plugins: host,
     conversations: { listConversations: () => (++listCalls === 1 ? [] : [{ ...summaryOf(7), profileId: 'race-profile' }]) },
-  } as unknown as CoreRoutesTarget
+  })
   await assert.rejects(handleApi(new Request('http://hub/api/profiles/race-profile', { method: 'DELETE' }), pKernel), isHelmxErr('profile_in_use', 409))
   assert.equal(listCalls, 2)
   assert.notEqual(await profiles.get('race-profile'), undefined)
@@ -183,7 +182,7 @@ test('Profile DELETE & Artifact upload TOCTOU: service-layer re-checks close con
   assert.equal((await arts.writeUploaded(99, { name: 'ok.bin', bytes: new Uint8Array([4, 5]) }, { conversationExists: async () => true })).conversationId, 99)
 
   let detailCalls = 0
-  const aKernel = {
+  const aKernel = createHttpTestKernel({
     plugins: host, artifacts: arts,
     conversations: {
       getConversationDetail: async (id: number) => {
@@ -192,7 +191,7 @@ test('Profile DELETE & Artifact upload TOCTOU: service-layer re-checks close con
       },
       getConversationEntry: async (id: number, entryId: number) => { throw new HelmxError('not_found', `entry ${entryId}`, 404) },
     },
-  } as unknown as CoreRoutesTarget
+  })
   await assert.rejects(
     handleApi(new Request('http://hub/api/conversations/5/artifacts', {
       method: 'POST', headers: { 'content-type': 'application/json' },
@@ -202,4 +201,22 @@ test('Profile DELETE & Artifact upload TOCTOU: service-layer re-checks close con
   )
   assert.equal(detailCalls, 2)
   await assert.rejects(() => stat(join(aDir, 'artifacts', '5')), (e: unknown) => (e as NodeJS.ErrnoException).code === 'ENOENT')
+})
+
+test('bounded HTTP reads preserve the prefix and propagate cancellation on either side of the limit', async () => {
+  const cancelled: unknown[] = []
+  const open = () => new ReadableStream<Uint8Array>({
+    start(controller) {
+      for (const byte of [1, 2, 3]) controller.enqueue(Uint8Array.of(byte))
+    },
+    cancel(reason) { cancelled.push(reason) },
+  })
+  await assert.rejects(readBounded(open(), 1, () => new Error('too big')), /too big/)
+  assert.deepEqual(cancelled, [undefined])
+  const body = await readBounded(open(), 1)
+  assert.ok(body instanceof ReadableStream)
+  const reader = body.getReader()
+  for (const byte of [1, 2, 3]) assert.deepEqual((await reader.read()).value, Uint8Array.of(byte))
+  await reader.cancel('disconnect')
+  assert.deepEqual(cancelled, [undefined, 'disconnect'])
 })
