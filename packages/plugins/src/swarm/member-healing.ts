@@ -251,7 +251,7 @@ export function createMemberHealing(ports: MemberHealingPorts) {
       const freshGroup = ports.getGroup(input.groupId), freshMember = findActiveMember(freshGroup, input.memberName)
       const pausedCount = freshGroup && freshMember ? countPausedUnreadWakeups(freshMember, ports.scanPosts(input.groupId, { sinceSeq: freshMember.readCursorSeq, target: freshMember.name }), freshGroup.headSeq) : 0
       const pausedSuffix = pausedCount > 0 ? ` (${pausedCount} pending wakeup post${pausedCount === 1 ? '' : 's'} paused; send a new brief or use swarm_switch_worker_model with prompt to resume)` : ''
-      await postSystemBlocker(input.groupId, `Member @${input.memberName} (${memberDisplayRef(prevMember)}, model: ${summary?.model ?? prevMember.model ?? 'unknown'}) turn failed: ${safeErr}${pausedSuffix}`, deliveredTaskSeq)
+      await postSystemBlocker(input.groupId, `Member @${input.memberName} (${memberDisplayRef(prevMember)}, model: ${summary?.model ?? 'unknown'}) turn failed: ${safeErr}${pausedSuffix}`, deliveredTaskSeq)
     }
     await flushCoordinatorIfReady(input.groupId, input.memberKey)
   }

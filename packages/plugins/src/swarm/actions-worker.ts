@@ -189,7 +189,7 @@ export function createWorkerHandlers(
           return {
             result: {
               workerConversationId: existing.conversationId, groupId: fresh.id, name: existing.name,
-              ...omitUndefined({ model: existing.model, effort: existing.thinkingLevel }),
+              ...existing.dispatchSnapshot,
               ...(existing.worktreeId ? { worktreeId: existing.worktreeId } : {}),
               postSeq: existing.briefPostSeq ?? briefPost?.seq ?? existing.lastWakeTaskSeq ?? fresh.headSeq,
               wake: briefPost?.wake ?? true,
@@ -290,13 +290,13 @@ export function createWorkerHandlers(
         const initialSummary = readConversationOrUndefined(created.id)
         const initialModel = initialSummary?.model?.trim() || created.model?.trim() || resolvedModel?.canonicalModel || undefined
         const initialThinkingLevel = normalizeThinkingLevel(initialSummary?.thinkingLevel ?? created.thinkingLevel ?? (effort ?? resolvedModel?.tierThinkingLevel))
+        const dispatchSnapshot = omitUndefined({ model: initialModel, effort: initialThinkingLevel })
         const { group: updatedGroup, post } = await groups.addMemberWithBrief(
           groupId,
           {
             name: memberName, conversationId: created.id, profileId: targetProfile, access, isolation,
             nodeId: finalNodeId, cwd: finalCwd,
-            ...(initialModel ? { model: initialModel } : {}),
-            ...(initialThinkingLevel ? { thinkingLevel: initialThinkingLevel } : {}),
+            dispatchSnapshot,
             ...(acquiredWorktreeId ? { worktreeId: acquiredWorktreeId } : {}),
             ...(sourceConvId !== undefined ? { forked: true } : {}),
             lifecycle: 'active', ...(idempotencyKey ? { dispatchKey: idempotencyKey } : {}), createdAt: now,
@@ -306,7 +306,7 @@ export function createWorkerHandlers(
 
         return {
           workerConversationId: created.id, groupId, name: memberName,
-          ...omitUndefined({ model: initialModel, effort: initialThinkingLevel }),
+          ...dispatchSnapshot,
           ...(acquiredWorktreeId ? { worktreeId: acquiredWorktreeId } : {}),
           postSeq: post.seq, wake: post.wake,
           ...buildWorkerCapacity((updatedGroup ?? groups.getGroup(groupId))?.members, getConfig().maxWorkersPerGroup),
@@ -386,13 +386,7 @@ export function createWorkerHandlers(
         workerConversationId, { model: requestedModel, ...(effort ? { thinkingLevel: effort } : {}) },
         { expectedOwnership: 'helmx', ...(appliedMode !== 'restarted' ? { rejectIfPendingAsk: true } : {}) },
       )
-      const nextModel = updated.model?.trim(), nextThinkingLevel = normalizeThinkingLevel(updated.thinkingLevel)
-      await groups.updateMember(group.id, member, (target) => {
-        if (nextModel) target.model = nextModel
-        if (nextThinkingLevel !== undefined) target.thinkingLevel = nextThinkingLevel
-        else delete target.thinkingLevel
-      })
-
+      const nextThinkingLevel = normalizeThinkingLevel(updated.thinkingLevel)
       const effectiveBrief = prompt ?? (appliedMode === 'restarted'
         ? `模型已切换至 ${updated.model}${nextThinkingLevel !== undefined ? `（思考等级 ${nextThinkingLevel}）` : ''}，请基于当前工作区与黑板状态继续未完成任务。`
         : undefined)

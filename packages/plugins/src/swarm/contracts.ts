@@ -211,6 +211,7 @@ export const memberStateSchema = s.object({
   lastPostSeq: s.optional(posInt()), lastWakeTaskSeq: s.optional(posInt()), silentExitNudgeSeq: s.optional(posInt()),
   lastWakeCompletionSeq: s.optional(nonNegInt()), lastWakeRequestId: s.optional(nonEmptyStr()),
   lastOutboundEdge: s.optional(s.object({ seq: posInt(), to: s.array(s.string()), kind: s.enum(BOARD_POST_KINDS) })),
+  dispatchSnapshot: s.optional(s.object({ model: s.optional(s.string()), effort: s.optional(s.string()) })),
   dispatchKey: s.optional(nonEmptyStr()), briefPostSeq: s.optional(posInt()),
   inflightWakeup: s.optional(inflightWakeupSchema), inflightNudge: s.optional(inflightNudgeSchema),
   wakeupRecovery: s.optional(unansweredRecoverySchema), nudgeRecovery: s.optional(unansweredRecoverySchema),

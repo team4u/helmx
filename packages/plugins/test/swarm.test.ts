@@ -1412,7 +1412,7 @@ test('swarm-unit21: active coordinator strips external helmx.dispatch-tools in b
   assert.deepEqual(onAgentSpawn!({ parentConversationId: 1, prompt: 'inactive' }), { action: 'continue' })
 })
 
-test('swarm-unit22: member.model persists across dispatch, switch_worker_model, archive_worker, and survives missing conversation in synthesizeBoardView', async () => {
+test('swarm-unit22: dispatch replay keeps the original model and effort after switching or archiving a worker', async () => {
   const parsedGroup = assertCollabGroupRecord(makeGroup({
     headSeq: 1,
     members: [
@@ -1431,14 +1431,20 @@ test('swarm-unit22: member.model persists across dispatch, switch_worker_model, 
   const group = makeGroup({ id: 'grp_m_persist', coordinatorConversationId: 1, members: [] })
   const { fakeCtx } = makeFakeSwarmCtx({ convs, defaultModel: 'openai/gpt-5' })
   const handlers = createWorkerHandlers(fakeCtx, makeFakeGroupCoordinator(group, convs))
-  await handlers.dispatchWorker({ groupId: 'grp_m_persist', name: 'worker1', prompt: 'build', isolation: 'inherit' }, 1)
-  assert.equal(group.members[0]!.model, 'openai/gpt-5')
+  const dispatch = () => handlers.dispatchWorker({ groupId: group.id, name: 'worker1', prompt: 'build', effort: 'low' }, 1, undefined, 'dispatch-id')
+  const original = await dispatch()
+  assert.deepEqual([original.model, original.effort], ['openai/gpt-5', 'low'])
   await handlers.switchWorkerModel({ groupId: 'grp_m_persist', name: 'worker1', model: 'anthropic/claude-sonnet-4-5' }, 1)
-  assert.equal(group.members[0]!.model, 'anthropic/claude-sonnet-4-5')
+  const checkReplay = async () => {
+    const replay = await dispatch()
+    assert.deepEqual([replay.workerConversationId, replay.model, replay.effort], [original.workerConversationId, original.model, original.effort])
+  }
+  await checkReplay()
   const w1Cid = group.members[0]!.conversationId!
   convs.set(w1Cid, { ...convs.get(w1Cid), model: 'google/gemini-2.5-pro' })
   await handlers.archiveWorker({ groupId: 'grp_m_persist', name: 'worker1' }, 1)
   assert.deepEqual([group.members[0]!.lifecycle, group.members[0]!.model], ['archived', 'google/gemini-2.5-pro'])
+  await checkReplay()
 })
 
 test('swarm-unit23: guarded 调用透传 expectedStateSeq；遇 409 state_seq_conflict 时重调度且不误标恢复耗尽', async () => {
@@ -1664,7 +1670,7 @@ test('swarm-unit25: live hot-switch, restart:true, blocked ask_pending guard, th
   assert.deepEqual(await handlers.switchWorkerModel({ groupId: baseGroup.id, name: 'w1', model: 'anthropic/claude-opus-4-5', effort: 'high' }, 1), {
     workerConversationId: 201, name: 'w1', model: 'anthropic/claude-opus-4-5', effort: 'high', appliedMode: 'live',
   })
-  assert.deepEqual([abortCount, baseGroup.members[0]!.model, baseGroup.members[0]!.thinkingLevel, postedBriefs.length], [0, 'anthropic/claude-opus-4-5', 'high', 0])
+  assert.deepEqual([abortCount, convs.get(201)!.model, convs.get(201)!.thinkingLevel, postedBriefs.length], [0, 'anthropic/claude-opus-4-5', 'high', 0])
 
   convs.set(201, { ...convs.get(201)!, status: 'blocked' })
   await assertRejectsCode(() => handlers.switchWorkerModel({ groupId: baseGroup.id, name: 'w1', model: 'openai/gpt-5.2' }, 1), 'ask_pending', 409)
