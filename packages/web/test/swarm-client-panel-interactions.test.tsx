@@ -8,6 +8,8 @@ import { describe, test } from 'vitest'
 import * as React from 'react'
 import { act } from 'react'
 import { actClick, buttonByText, ensureHappyDom, flushMacrotask } from './helpers/dom-harness.js'
+import { normalizeRightFrameParams } from '../src/lib/right-stage-model.js'
+import { boardNavigation } from '../../plugins/src/swarm/client/model-tool-view.js'
 import { deferred } from './helpers/fixtures.js'
 import {
   DEFAULT_SWARM_CONVERSATIONS, T0, actionPairs, boardReadFixture, boardStatusFixture, boardViewFixture, clickSel, convSummary, coordConv,
@@ -378,10 +380,12 @@ describe('swarm-client-panel-interactions', () => {
       group: makeBoardGroup({ objective: '验证 postSeq 深链定位', headSeq: 8, createdAt: 1000, updatedAt: 9000 }),
       posts: Array.from({ length: 8 }, (_, idx) => makeBoardPost(idx + 1, { from: idx === 0 ? 'coordinator' : 'author', kind: idx === 0 ? 'brief' : 'comment', body: `Post body #${idx + 1}` })),
     }))
+    let normalized: Record<string, string> | undefined
+    boardNavigation({ openWorkbench: (_id, params) => { normalized = normalizeRightFrameParams(params) } }, 'grp-live', 2).open()
     await mountPanel(({ host }) => {
       assert.ok(host.querySelector('.sw-panel-post[data-post-seq="2"]')?.classList.contains('sw-panel-post-highlighted'))
       assert.equal(host.querySelector('.sw-panel-post[data-post-seq="8"]')?.classList.contains('sw-panel-post-highlighted'), false)
-    }, { params: { groupId: 'grp-live', postSeq: 2 } })
+    }, { params: normalized })
 
     h.stubBoard(boardViewFixture({
       group: makeBoardGroup({ objective: '验证非 Linux 结单提示', activeWorkerCount: 1, headSeq: 1, createdAt: 1000 }), activeWorkingMembers: [],
@@ -506,7 +510,7 @@ describe('swarm-client-panel-interactions', () => {
 
     await h.withMount(e(HarnessHost), async ({ host }) => {
       assert.match(host.textContent ?? '', /活跃组目标/)
-      await act(async () => { setPanelParams({ groupId: 'grp-old', postSeq: 2 }) })
+      await act(async () => { setPanelParams({ groupId: 'grp-old', postSeq: '2' }) })
       assert.ok(host.querySelector('.sw-panel-post[data-post-seq="2"]') === null)
       await act(async () => { resolveOldStatus?.(boardStatusFixture(oldBoard)) })
       await flushMacrotask(0)
@@ -516,7 +520,7 @@ describe('swarm-client-panel-interactions', () => {
       assert.match(host.textContent ?? '', /活跃组目标/)
       assert.ok(host.querySelector('.sw-panel-post-highlighted') === null)
 
-      await act(async () => { setPanelParams({ groupId: 'grp-old', postSeq: 2 }) })
+      await act(async () => { setPanelParams({ groupId: 'grp-old', postSeq: '2' }) })
       await selectSwarmGroupOption(host, (el) => Boolean(el.textContent?.includes('Active')))
       await selectSwarmGroupOption(host, (el) => Boolean(el.textContent?.includes('历史组')))
       await act(async () => { resolveOldStatus?.(boardStatusFixture(oldBoard)) })

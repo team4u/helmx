@@ -63,7 +63,7 @@ describe('swarm-client-interactions', () => {
     }, { spy })
     await h.withMount(e(SwarmToolDetail, { ...props, toolName: 'run_action', input: { actionId: 'builtin:swarm.dispatch_worker', input: args }, presentationMeta }), async ({ host }) => {
       await clickSel(host, 'button[aria-label="Open message #1 on the board"]')
-      assert.deepEqual(spy.openWorkbenchCalls.pop(), { panelId: 'groups', params: { groupId: 'grp-live', postSeq: 1 } })
+      assert.deepEqual(spy.openWorkbenchCalls.pop(), { panelId: 'groups', params: { groupId: 'grp-live', postSeq: '1' } })
       assert.equal(closes, 2)
     }, { spy })
     await h.withMount(e(SwarmToolDetail, { ...props, result: JSON.stringify({ workerConversationId: 99, postSeq: 8 }) }), ({ host }) => {
@@ -84,7 +84,7 @@ describe('swarm-client-interactions', () => {
         expectMatches(host.textContent ?? '', [/Handoff/, /@verifier/, /ready for review/, /#2/])
         await actClick([...host.querySelectorAll('button')].find(btn => btn.textContent === 'Open board')!)
         assert.ok(closed)
-        assert.deepEqual(spy.openWorkbenchCalls, [{ panelId: 'groups', params: { groupId: 'grp-live', postSeq: 2 } }])
+        assert.deepEqual(spy.openWorkbenchCalls, [{ panelId: 'groups', params: { groupId: 'grp-live', postSeq: '2' } }])
       })
     }
   })
@@ -253,7 +253,7 @@ describe('swarm-client-interactions', () => {
       assert.doesNotMatch(expanded.textContent ?? '', /No wake|Woke/)
       assert.ok(expanded.querySelector('button:has(.lucide-copy)'))
       await openBoardFromReceipt()
-      assert.deepEqual(spy.openWorkbenchCalls, [{ panelId: 'groups', params: { groupId: 'grp-live', postSeq: 5 } }])
+      assert.deepEqual(spy.openWorkbenchCalls, [{ panelId: 'groups', params: { groupId: 'grp-live', postSeq: '5' } }])
     })
 
     await mountReport(makeReceiptEntry(100, {
@@ -327,7 +327,7 @@ describe('swarm-client-interactions', () => {
       assert.match(postEls[0]!.querySelector('.sw-panel-post-worktree')?.textContent ?? '', /helmx\/author/)
       assert.match(postEls[1]!.querySelector('.sw-receipt-post-head')?.textContent ?? '', /Woke/)
       await openBoardFromReceipt()
-      assert.deepEqual(spy.openWorkbenchCalls, [{ panelId: 'groups', params: { groupId: 'grp-live', postSeq: 3 } }])
+      assert.deepEqual(spy.openWorkbenchCalls, [{ panelId: 'groups', params: { groupId: 'grp-live', postSeq: '3' } }])
     }, { ctx: { conversationId: 52 } })
   })
 
@@ -381,7 +381,7 @@ describe('swarm-client-interactions', () => {
       assert.match(receiptDialog()?.querySelector('.sw-receipt-expanded')?.textContent ?? '', /swarm_board_post/)
       assert.doesNotMatch(receiptDialog()?.textContent ?? '', /<swarm_silent_exit_nudge/)
       await openBoardFromReceipt()
-      assert.deepEqual(spy.openWorkbenchCalls, [{ panelId: 'groups', params: { groupId: 'grp-live', postSeq: 2 } }])
+      assert.deepEqual(spy.openWorkbenchCalls, [{ panelId: 'groups', params: { groupId: 'grp-live', postSeq: '2' } }])
     }, { ctx: { conversationId: 51, locale: 'zh-CN' } })
   })
 })

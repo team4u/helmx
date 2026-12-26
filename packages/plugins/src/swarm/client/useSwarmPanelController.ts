@@ -50,7 +50,8 @@ export function useSwarmPanelController(props?: Partial<WorkbenchPanelProps>) {
   const mountedRef = useRef(true), activeConvRef = useRef<number | undefined>(conversationId), sessionEpochRef = useRef(0)
 
   const requestedGroupId = typeof props?.params?.['groupId'] === 'string' && props.params['groupId'].trim() !== '' ? props.params['groupId'].trim() : undefined
-  const requestedPostSeq = typeof props?.params?.['postSeq'] === 'number' && Number.isSafeInteger(props.params['postSeq']) && props.params['postSeq'] > 0 ? props.params['postSeq'] : undefined
+  const seq = props?.params?.['postSeq']
+  const requestedPostSeq = typeof seq === 'string' && /^[1-9]\d*$/.test(seq) && Number.isSafeInteger(Number(seq)) ? Number(seq) : undefined
   const link = useMemo(() => resolveConversationBoardLink(conversationId, index), [conversationId, index])
 
   const [workbenchState, setWorkbenchState] = usePersistedState<PersistedSwarmWorkbenchState>(

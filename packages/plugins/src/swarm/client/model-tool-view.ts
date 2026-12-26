@@ -96,6 +96,6 @@ export function resolveSwarmToolNavigation(
 }
 
 export function boardNavigation(ctx: Pick<ReturnType<typeof usePluginContext>, 'openWorkbench'>, groupId?: string, seq?: number) {
-  const focusParams = { ...(groupId !== undefined ? { groupId } : {}), ...(seq !== undefined ? { postSeq: seq } : {}) }
+  const focusParams = { ...(groupId !== undefined ? { groupId } : {}), ...(seq !== undefined ? { postSeq: String(seq) } : {}) }
   return { kind: 'group' as const, open: () => ctx.openWorkbench(SWARM_WORKBENCH_PANEL_ID, Object.keys(focusParams).length > 0 ? focusParams : undefined) }
 }
