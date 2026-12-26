@@ -1,10 +1,17 @@
 /** Pure SVG geometry helpers for openui charts (no React, no DOM): paths, arcs, heatmap color, a11y summaries. */
-import { isChartTone, type ChartLocale, type ChartTone, type ChartFormat } from './chart-model.ts'
+import { readChartTone, type ChartLocale, type ChartTone, type ChartFormat } from './chart-model.ts'
 import { formatChartValue, formatSignedDelta } from './data-format.ts'
 
 export interface Point { x: number; y: number }
 
-export const CHART_PALETTE_SIZE = 8
+const palette = [
+  'var(--chart-1)', 'var(--chart-2)', 'var(--chart-3)', 'var(--chart-4)',
+  'var(--chart-5)', 'var(--chart-6)', 'var(--chart-7)', 'var(--chart-8)',
+] as const
+export const CHART_PALETTE_SIZE = palette.length
+const semanticColors: Record<ChartTone, string> = {
+  accent: 'var(--accent)', ok: 'var(--ok)', warn: 'var(--warn)', err: 'var(--err)',
+}
 
 /** Polyline path; `breaks` are indices where a segment must break (empty values). */
 export function linePath(points: ReadonlyArray<Point>, breaks: ReadonlySet<number>): string {
@@ -134,11 +141,11 @@ export function heatScale(domain: { min: number; max: number }, kind: HeatColorS
 }
 
 /** Semantic status color variable (for explicit `tone` props). */
-export const toneVariable = (tone: ChartTone): string => `var(--${isChartTone(tone) ? tone : 'accent'})`
+export const toneVariable = (tone: ChartTone): string => semanticColors[readChartTone(tone)]
 
 /** Categorical Quiet Surface chart palette token (`--chart-1` .. `--chart-8`). */
 export const chartColorVariable = (index: number): string =>
-  `var(--chart-${1 + ((index % CHART_PALETTE_SIZE) + CHART_PALETTE_SIZE) % CHART_PALETTE_SIZE})`
+  palette[((index % CHART_PALETTE_SIZE) + CHART_PALETTE_SIZE) % CHART_PALETTE_SIZE]!
 
 /** Explicit semantic tone wins; otherwise pull from the categorical chart palette. */
 export const seriesColorVariable = (tone: ChartTone | undefined, index: number): string =>
