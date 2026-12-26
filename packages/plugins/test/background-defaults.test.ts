@@ -23,11 +23,11 @@ async function backgroundReports(kernel: Kernel, cid: number) {
   const detail = await kernel.conversations.getConversationDetail(cid, { limit: 500 })
   return detail.entries
     .filter((e) => e.kind === 'helmx.input')
-    .map((e) => e.data as { id?: unknown; origin?: unknown; text?: string; meta?: { backgroundRunId?: unknown; kind?: unknown; renderer?: unknown } } | undefined)
+    .map((e) => e.data as { id?: unknown; origin?: unknown; text?: string; meta?: { backgroundRunId?: unknown; kind?: unknown; renderer?: unknown; report?: Record<string, unknown> } } | undefined)
     .filter((d) => d?.meta?.backgroundRunId !== undefined)
     .map((d) => ({
       id: d!.id, origin: d!.origin, kind: d!.meta!.kind,
-      backgroundRunId: String(d!.meta!.backgroundRunId), renderer: d!.meta!.renderer, text: d!.text,
+      backgroundRunId: String(d!.meta!.backgroundRunId), renderer: d!.meta!.renderer, text: d!.text, report: d!.meta!.report,
     }))
 }
 
@@ -86,7 +86,16 @@ describe('subagent / SubagentWorkflow background 缺省（权威 ownership 判�
       { id: reports[0]!.id, origin: reports[0]!.origin, kind: reports[0]!.kind, renderer: reports[0]!.renderer },
       { id: `${c.reportIdPrefix}${runId}`, origin: 'agent', kind: c.reportKind, renderer: 'workflow:background-report' },
     )
-    assert.equal((JSON.parse(reports[0]!.text!.slice(reports[0]!.text!.indexOf('\n') + 1)) as { name?: string }).name, c.reportName)
+    const { report, text: message } = reports[0]!
+    assert.ok(report && message)
+    const { durationMs, model, thinkingLevel, nodeCount, ...payload } = report
+    assert.equal(payload['name'], c.reportName)
+    assert.deepEqual(JSON.parse(message.slice(message.indexOf('\n') + 1)), payload)
+    assert.ok(typeof durationMs === 'number' && durationMs >= 0)
+    if (c.runKind === 'subagent') {
+      assert.ok(typeof model === 'string' && model.length > 0)
+      assert.equal(nodeCount, undefined)
+    } else assert.deepEqual([nodeCount, model, thinkingLevel], [1, undefined, undefined])
     if (c.checkRenderer) {
       const spec = sharedEnv.kernel.plugins.listUi().find((u) => u.pluginId === 'builtin:workflow' && u.surface === 'timeline.renderer')?.spec as
         | { kinds?: string[]; matchMeta?: { renderer?: string }; client?: { export: string } } | undefined

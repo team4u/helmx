@@ -1,6 +1,6 @@
 import { useMemo } from 'react'
 import { useConversation, useConversations, useTimelineToolCalls, isPosInt } from '@helmx/plugin-client'
-import type { ToolDetailProps, ToolViewProps } from '@helmx/protocol/browser'
+import type { ToolDetailProps } from '@helmx/protocol/browser'
 import type { SWITCH_MODEL_APPLIED_COPY } from './copy.js'
 import { useT, useWorkflowRunsDoc } from './hooks.js'
 import {
@@ -11,9 +11,7 @@ import {
 } from './models.js'
 import { asPlainRecord, inspectString, parseSubagentExecutionInfo, readToolPresentationMeta, readWorkflowRunStatus } from './parsers.js'
 
-type ToolTraceProps = ToolViewProps | ToolDetailProps
-
-export const toolCallFailed = (props: ToolTraceProps): boolean => props.status === 'error' || props.isError === true
+export const toolCallFailed = (props: ToolDetailProps): boolean => props.status === 'error' || props.isError === true
 
 export function useSubagentToolTrace(props: ToolDetailProps) {
   const { locale } = useT(), conversations = useConversations(), subagentCalls = useTimelineToolCalls('subagent')
@@ -65,7 +63,7 @@ export function useWorkflowToolTrace(props: ToolDetailProps) {
   return { run, runId, status, title, background, recordedStatus: readWorkflowRunStatus(presentationMeta?.['status']), done: nodes.filter((node) => node.status === 'done').length, total: nodes.length }
 }
 
-export function readSwitchModelToolTrace(props: ToolTraceProps) {
+export function readSwitchModelToolTrace(props: ToolDetailProps) {
   const meta = readToolPresentationMeta(props), input = asPlainRecord(props.input)
   const metaOrInput = (key: string) => (meta ? inspectString(meta, key) : undefined) ?? (input ? inspectString(input, key) : undefined)
   const rawMode = meta?.['appliedMode']

@@ -1,9 +1,10 @@
 /**
  * builtin:workflow 后台结算通知与 background 缺省策略。
  */
-import { HelmxError, safeResultText, type AgentExecutionInfo, type HelmxAgentReportOptions } from '@helmx/protocol'
+import { HelmxError, safeResultText, type HelmxAgentReportOptions } from '@helmx/protocol'
 import type { WorkflowRunSummary } from '../contracts.js'
 import { compactObj } from './runs/run-repository.js'
+import type { BackgroundReportInfo } from './runs/types.js'
 import { executionOf } from './tools.js'
 
 export const BACKGROUND_REPORT_RENDERER = 'workflow:background-report'
@@ -47,7 +48,7 @@ export interface BackgroundReporterDeps {
 }
 
 export interface BackgroundReporter {
-  deliver(run: WorkflowRunSummary, info: { parentConversationId: number; agentType?: string; execution?: AgentExecutionInfo }): Promise<void>
+  deliver(run: WorkflowRunSummary, info: BackgroundReportInfo): Promise<void>
 }
 
 export function createBackgroundReporter(deps: BackgroundReporterDeps): BackgroundReporter {
@@ -95,6 +96,20 @@ export function createBackgroundReporter(deps: BackgroundReporterDeps): Backgrou
         error: run.error,
         execution: info.execution !== undefined ? executionOf(info.execution) : undefined,
       })
+      const node = isSubagent && run.nodes?.length === 1 ? run.nodes[0] : undefined
+      const elapsed = run.settledAt !== undefined && run.createdAt > 0 ? run.settledAt - run.createdAt : undefined
+      const durationMs = node?.durationMs ?? elapsed
+      const model = isSubagent ? info.settledModel : undefined
+      const externalType = info.execution?.executionId ? node?.agentType?.trim() : undefined
+      // Keep presentation facts out of the model-facing JSON and never copy the graph.
+      const reportMeta = compactObj({
+        ...report,
+        model: model?.model,
+        thinkingLevel: model?.thinkingLevel,
+        durationMs: durationMs !== undefined && Number.isSafeInteger(durationMs) && durationMs >= 0 ? durationMs : undefined,
+        nodeCount: isSubagent ? undefined : info.nodeCount ?? run.nodes?.length,
+        agentType: externalType && externalType.length <= 128 ? externalType : undefined,
+      })
       await deps.deliverAgentReport(
         info.parentConversationId,
         `${isSubagent ? '后台子代理任务' : '后台工作流任务'}已结算。以下为运行 ${run.id} 的结果数据（仅代表本次任务；otherRunningTasks 是投递时其余在途运行的快照）：\n${safeResultText(report)}`,
@@ -105,7 +120,7 @@ export function createBackgroundReporter(deps: BackgroundReporterDeps): Backgrou
             backgroundRunId: run.id,
             kind: isSubagent ? 'subagent_report' : 'workflow_report',
             renderer: BACKGROUND_REPORT_RENDERER,
-            report,
+            report: reportMeta,
           },
         },
       )
