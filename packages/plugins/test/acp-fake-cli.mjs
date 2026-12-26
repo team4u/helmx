@@ -263,6 +263,19 @@ async function handleSetConfigOption(id, params) {
 }
 
 async function handleMcpPrompt(id, sid, textPrompt) {
+  if (flag('FAKE_ACP_MCP_PROJECT_READ')) {
+    const { tools, mcpCall } = await openMcpSession(sid, 'Missing project MCP server')
+    if (!tools.some(t => t.name === 'helmx_action')) throw new Error('Project MCP tools unavailable')
+    const projectId = textPrompt.match(/<project id="([^"]+)"/)?.[1]
+    const { status, json } = await mcpCall(3, 'tools/call', {
+      name: 'helmx_action', arguments: { actionId: 'builtin:projects.read_resource', input: { projectId, resourceId: 'guide' } },
+    })
+    const result = json?.result?.content?.[0]?.text
+    if (!result || json.result.isError) throw new Error(result ?? `Project resource RPC failed (${status}): ${JSON.stringify(json)}`)
+    emitText(sid, JSON.parse(result).content)
+    endTurn(id, { inputTokens: 30, outputTokens: 15 })
+    return true
+  }
   if (flag('FAKE_ACP_MCP_SWARM')) {
     const { sess, url, authHeader, initRes, listRes, tools, mcpCall } =
       await openMcpSession(sid, 'Missing HTTP mcpServer in session/new or session/resume')

@@ -67,6 +67,7 @@ interface HookBridgeOptions {
   readonly onAfterRunBoundary?: (conversationId: number) => Promise<void>
   readonly onBeforeModelRequest?: (info: { readonly signal: AbortSignal | undefined; readonly conversationId: number; readonly taskId: number }) => void
   readonly onTurnContext?: (event: ConversationTurnContextEvent) => void
+  readonly isAgentTurn?: (model: string) => boolean
   readonly generationAttemptOf?: (conversationId: number) => number
   readonly now?: () => number
   readonly turnContext?: Pick<TurnContextAssembler, 'prepare' | 'applyPreSections' | 'applyPostSections'>
@@ -276,7 +277,10 @@ export class HookBridge {
     // Recompute request-local contributions even when a fork inherits the exact system/tool prefix.
     const finish = (projected: Array<Record<string, unknown>>) => {
       this.recordConvergedPrefix(conversationId, summary, projected, currentEpoch)
-      const messages = withDynamicContext(projected, original, transformed.dynamicContext, this.options.redact)
+      // External agents get per-turn context via their own capability and track history across requests.
+      const messages = transformed.dynamicContext?.length && !this.options.isAgentTurn?.(summary.model)
+        ? withDynamicContext(projected, original, transformed.dynamicContext, this.options.redact)
+        : projected
       this.emitTurnContext(conversationId, taskId, summary.model, messages)
       return messages === original ? undefined : { messages: messages as unknown as readonly Message[] }
     }

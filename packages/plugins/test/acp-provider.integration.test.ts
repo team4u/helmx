@@ -84,7 +84,11 @@ describe('builtin:acp runtime model provider (T1–T7, T12–T14, T16–T22)', (
       definePlugin(ctx) {
         ctx.hook.onBeforeTurn((turn) => ({
           action: 'transform',
-          value: { ...turn, sections: [...turn.sections.filter((s) => s.id !== 'test.dynamic'), { id: 'test.dynamic', text: `dynamic-system-tick-${++tick}` }] },
+          value: {
+            ...turn,
+            sections: [...turn.sections.filter((s) => s.id !== 'test.dynamic'), { id: 'test.dynamic', text: `dynamic-system-tick-${++tick}` }],
+            dynamicContext: [{ id: 'test.dynamic', text: `native-only-${tick}` }],
+          },
         }))
       },
     }
@@ -95,7 +99,8 @@ describe('builtin:acp runtime model provider (T1–T7, T12–T14, T16–T22)', (
       await save({ id: 'fake', defaultCwd: otherCwd, env: { FAKE_ACP_STATE_FILE: stateFile } })
       await kernel.conversations.updateConversation(rootConvId, { model: 'acp/fake/fake-model-1', thinkingLevel: 'high' })
 
-      assert.equal((await playTurn(kernel, rootConvId, 'first message', 1)).status, 'done')
+      const literal = '<dynamic_context source="plugin">\n<item id="test.dynamic">first message</item>\n</dynamic_context>'
+      assert.equal((await playTurn(kernel, rootConvId, literal, 1)).status, 'done')
       assert.equal((await playTurn(kernel, rootConvId, 'second message', 2)).status, 'done')
 
       const evs = readStateEvents(stateFile)
@@ -105,6 +110,9 @@ describe('builtin:acp runtime model provider (T1–T7, T12–T14, T16–T22)', (
       assert.equal(news[0]!['cwd'], repoDir)
       assert.equal(prompts.length, 2)
       assert.equal(prompts[0]!['sessionId'], prompts[1]!['sessionId'])
+      const firstPrompt = String(prompts[0]!['promptText'])
+      assert.ok(firstPrompt.endsWith(`</helmx_session_context>\n${literal}`))
+      assert.doesNotMatch(firstPrompt, /native-only-/)
       assert.equal(prompts[1]!['promptText'], 'second message')
 
       const assistants = (await kernel.conversations.getConversationDetail(rootConvId)).entries.filter((e) => e.kind === 'pi.assistant')
@@ -492,8 +500,11 @@ describe('builtin:acp runtime model provider (T1–T7, T12–T14, T16–T22)', (
         if (expectedOpen !== 'new') assert.doesNotMatch(text, /<helmx_session_context>|<conversation_history_handoff>/)
         else if (turns > 1) assert.match(text, /<conversation_history_handoff>/)
         const binding = readSessionDocRow(dataDir, ACP_PLUGIN_ID, ACP_SESSION_DOC, conversationId) as AcpConversationBinding
+        assert.equal(binding.syncedNonSystemCount, turns * 2)
+        assert.doesNotMatch(text, /<dynamic_context|run_action/)
         assert.match(binding.sessionContextHash, /^[0-9a-f]{64}$/)
         assert.doesNotMatch(JSON.stringify(binding), /private-/)
+        return text
       }
       await projects('attach', { projectId: a, conversationId })
       await turn('new', 'private-alpha')
@@ -506,10 +517,13 @@ describe('builtin:acp runtime model provider (T1–T7, T12–T14, T16–T22)', (
       await park()
       await projects('detach', { projectId: b, conversationId })
       await turn('new')
-      await turn('warm')
-      const personalPrompt = readStateEvents(stateFile).findLast(e => e['event'] === 'session/prompt')
-      assert.match(String(personalPrompt?.['promptText']), /Active projects/)
-      assert.doesNotMatch(String(personalPrompt?.['promptText']), /private-alpha|private-beta/)
+      const personalPrompt = await turn('warm')
+      assert.equal(personalPrompt.match(/Active projects/g)?.length, 1)
+      assert.match(personalPrompt, /Personal assistant\./)
+      assert.doesNotMatch(personalPrompt, /private-alpha|private-beta/)
+      await projects('update', { projectId: b, name: 'renamed-beta' })
+      await park()
+      assert.match(await turn('resume'), /renamed-beta/)
       await projects('attach', { projectId: a, conversationId })
       await turn('new', 'private-alpha')
       await plugins.invokeAction('builtin:memory', 'configure', { projectId: a, enabled: false })

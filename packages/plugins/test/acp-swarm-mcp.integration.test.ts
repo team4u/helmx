@@ -4,7 +4,7 @@
  * real `builtin:swarm`, `builtin:workflow`, `builtin:worktree`, `builtin:tiers`, and `acp-fake-cli.mjs`.
  */
 import assert from 'node:assert/strict'
-import { existsSync, mkdirSync } from 'node:fs'
+import { existsSync, mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { test, type TestContext } from 'vitest'
 import { fauxAssistantMessage } from '@earendil-works/pi-ai/providers/faux'
@@ -236,6 +236,49 @@ test('T9/T10 E2E: top-level human ACP conversation mounts /api/mcp with hxr~ tok
   assert.notEqual(subRes?.result?.isError, true)
   assert.ok((subRes?.result?.content?.[0]?.text ?? '').includes('wf_'))
   assert.ok(String(wakeupEv!['promptText'] ?? '').includes('child-from-top-acp-mcp-done'))
+})
+
+test('项目咨询每次新建 ACP 会话，通过 MCP 读取当前资料，不继承提问方或上次咨询的历史', async t => {
+  const { rootDir, repoDir, kernel, faux, rootConvId, saveAgent } = await openRealHubStack(t, 'helmx-acp-consult-')
+  const stateFile = join(rootDir, 'consult.json')
+  const path = join(repoDir, 'guide.txt')
+  writeFileSync(path, 'guide-version-1')
+  await saveAgent('consult', 'Project reviewer', { FAKE_ACP_STATE_FILE: stateFile, FAKE_ACP_MCP_PROJECT_READ: '1' })
+  await kernel.profiles.save({ id: 'reviewer', name: 'Reviewer', model: 'acp/consult/fake-model-1' })
+  const pluginId = 'builtin:projects'
+  const { id } = await kernel.plugins.invokeAction(pluginId, 'create', {
+    name: 'Review', instructions: 'Check the live guide.', defaultProfileId: 'reviewer',
+    resources: [{ id: 'guide', name: 'Guide', kind: 'file', nodeId: 'local', path }],
+  }) as { id: string }
+  const consult = async (requestId: string) => {
+    const result = await kernel.plugins.invokeAction('builtin:collaboration', 'consult', {
+      targetScope: { pluginId, id }, text: `Read the guide for ${requestId}`, requestId,
+    }, { conversationId: rootConvId }) as { answer: string; model: string }
+    assert.equal(result.model, 'acp/consult/fake-model-1')
+    assert.equal(kernel.conversations.listConversations({ tag: 'consult' }).length, 0)
+    return result.answer
+  }
+  faux.setResponses([fauxAssistantMessage('private-source-answer')])
+  await kernel.conversations.submitInput(rootConvId, 'private-source-question')
+  await kernel.conversations.waitForIdle(rootConvId)
+  assert.equal(await consult('first-check'), 'guide-version-1')
+  writeFileSync(path, 'guide-version-2')
+  assert.equal(await consult('first-check'), 'guide-version-1')
+  assert.equal(await consult('second-check'), 'guide-version-2')
+
+  const events = readStateEvents(stateFile)
+  const opens = events.filter(e => ['session/new', 'session/resume', 'session/load'].includes(String(e.event)))
+  assert.deepEqual(opens.map(e => e.event), ['session/new', 'session/new'])
+  assert.notEqual(opens[0]!.sessionId, opens[1]!.sessionId)
+  const prompts = events.filter(e => e.event === 'session/prompt')
+  assert.deepEqual(prompts.map(e => e.sessionId), opens.map(e => e.sessionId))
+  for (const [i, prompt] of prompts.entries()) {
+    const text = String(prompt.promptText)
+    assert.ok(text.includes(i === 0 ? 'first-check' : 'second-check'))
+    assert.match(text, /Check the live guide\./)
+    assert.doesNotMatch(text, /<conversation_history_handoff>|private-source-|guide-version-|Active projects/)
+  }
+  assert.doesNotMatch(String(prompts[1]!.promptText), /first-check/)
 })
 
 test('T11 E2E: tier/coding -> acp/... drives default-model inherited subagent(worktree) and Swarm dispatch_worker while rejecting legacy agentType', async (t) => {

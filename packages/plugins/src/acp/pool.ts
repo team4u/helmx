@@ -14,7 +14,7 @@ import {
 } from '@helmx/protocol'
 import { EXTERNAL_MCP_EXTRA_ACTIONS_CAPABILITY_ID, type ExternalMcpExtraActionsCapability } from '../contracts.js'
 import { synthesizeExternalProfileAllowActions } from '../external-mcp-allowlist.js'
-import { getConversationOrUndefined } from '../shared-helpers.js'
+import { getConversationOrUndefined, isConsultation } from '../shared-helpers.js'
 import { handleAcpInboundRequest } from './ask-bridge.js'
 import {
   ACP_CANCEL_DRAIN_MS,
@@ -1247,12 +1247,14 @@ export class AcpProcessPool {
     try {
       const profile = await this.ctx.host.profiles.get(input.profileId)
       if (!profile) return emptyPlan
+      const conversation = getConversationOrUndefined(this.ctx.host, input.conversationId)
       allowActions = await synthesizeExternalProfileAllowActions(this.ctx, {
         profile,
         conversationId: input.conversationId,
         isTopLevel: input.isTopLevel,
-        // Decouple transient read-only guards from static mcpAllowKey; /api/mcp enforces guards live.
-        applyConversationGuards: false,
+        // Consultation restrictions last for the entire session. Exclude denied actions before MCP
+        // discovery, but keep transient read-only guards out of reusable sessions' binding keys.
+        applyConversationGuards: !!conversation && isConsultation(conversation),
       })
     } catch (err) {
       if (err instanceof HelmxError && err.code === 'unsupported' && err.status === 501) return emptyPlan
