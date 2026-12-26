@@ -5,6 +5,12 @@ import { contentTextOf, nonEmptyString, nonNegativeFinite, readPositiveTs } from
 import type { AssistantSegment, ToolTrace } from './timeline-model.js'
 import type { ToolViewLookup } from './timeline-plugins.js'
 
+export function* turnTools(segments: readonly AssistantSegment[]) {
+  for (const segment of segments) {
+    if (segment.kind === 'tool') yield segment.tool
+  }
+}
+
 const SPILL_ID_RE = /\[Artifact\]\s+id=([A-Za-z0-9][A-Za-z0-9._:-]{0,127})/
 const ART_REF_RE = /\bart_[A-Za-z0-9_-]{1,127}\b/
 

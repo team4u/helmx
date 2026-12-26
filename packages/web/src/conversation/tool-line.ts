@@ -1,5 +1,6 @@
-import { resolveLocalizedText, type HelmxLocale } from '@helmx/protocol/browser'
-import { isActionTool, isStringRecord, toolStatusIcon, type ToolTrace } from './timeline-model.js'
+import { isJsonObject, resolveLocalizedText, type HelmxLocale } from '@helmx/protocol/browser'
+import { isActionTool } from './timeline-plugins.js'
+import type { ToolTrace } from './timeline-model.js'
 import { redactDisplayText } from './credential-patterns.js'
 import { formatCompactFilePath } from './turn-touched-files.js'
 import { isToolFailed, toolLineFields } from './tool-placement.js'
@@ -21,14 +22,14 @@ export function publicLine(value: unknown): string {
 }
 
 export function isCommand(tool: ToolTrace): tool is ToolTrace & { input: { command: string } } {
-  return tool.toolName === 'bash' && isStringRecord(tool.input) && typeof tool.input.command === 'string' && !!tool.input.command.trim()
+  return tool.toolName === 'bash' && isJsonObject(tool.input) && typeof tool.input.command === 'string' && !!tool.input.command.trim()
 }
 
 export type ToolLineMode = 'full' | 'preview' | 'compact'
 
 /** Native tools have fixed public arguments. Plugin fields are selected only by their tool view. */
 export function nativeToolSummary(tool: ToolTrace, mode: ToolLineMode = 'full'): string {
-  const input = isStringRecord(tool.input) ? tool.input : undefined
+  const input = isJsonObject(tool.input) ? tool.input : undefined
   if (isCommand(tool)) {
     const command = publicLine(tool.input.command)
     if (mode === 'full') return command
@@ -46,7 +47,7 @@ export function nativeToolSummary(tool: ToolTrace, mode: ToolLineMode = 'full'):
     case 'load_skill': return publicLine(input?.skillId)
     case 'ask_user': {
       const first = Array.isArray(input?.questions) && input.questions[0]
-      return publicLine(isStringRecord(first) ? first.question : input?.title)
+      return publicLine(isJsonObject(first) ? first.question : input?.title)
     }
     default: return ''
   }
@@ -60,7 +61,7 @@ export function toolLinePresentation(tool: ToolTrace, locale: HelmxLocale, mode:
     title: title ? publicLine(resolveLocalizedText(title, locale)) : tool.toolName,
     summary: summary ? publicLine(resolveLocalizedText(summary, locale)) : nativeToolSummary(tool, mode),
     badge,
-    icon: error ? 'x' : toolStatusIcon(tool),
+    icon: error ? 'x' : tool.status === 'running' ? 'loader' : tool.status === 'done' ? 'check' : 'circle',
     spinning: tool.status === 'running' && !error,
     error,
   }

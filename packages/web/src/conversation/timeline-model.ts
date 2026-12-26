@@ -15,25 +15,6 @@ import {
 import { indexSettledTraces, steerPlacementTime, type SteeredTimelineItem } from './timeline-trace-order.js'
 import { emitTurn, HistoryTurn, projectTail, type TurnFacts } from './timeline-turn.js'
 
-export { isJsonObject as isStringRecord, isPlainObject as isPlainRecord, type ToolResultTruncation } from '@helmx/protocol/browser'
-export { hasPendingTool, isAssistantTurnBusy, toolStatusIcon, turnTools, type AssistantTurnBusyOptions } from './timeline-assistant.js'
-export { buildActiveEntryIndex, contentTextOf, filterRewoundEntries, resolveAssistantAnchorEntry } from './timeline-entries.js'
-export {
-  editableInputTarget, extractUserMessageText, humanItemEntryKind, isQueuedTimelineItem, lastEditableHumanInput, lastHumanTextOf,
-  parseContextReferences, parseHelmxInputData, parseInputChannel, queuedAgentTextCollapse, shouldClampSettledHumanText,
-  type EditRequestTarget, type HelmxInputData, type QueuedAgentTextCollapse,
-} from './timeline-input.js'
-export {
-  assistantModelBoundaryLabel, assistantModelFullLabel, assistantModelShortLabel, buildAssistantModelBoundaries,
-  parseAssistantModelIdentity, parseLiveModelIdentity, sameAssistantModelIdentity, type AssistantModelBoundaryInfo, type AssistantModelIdentity,
-} from './timeline-model-identity.js'
-export {
-  actionToolInput, buildToolViewProps, collectToolCallsByName, findToolView, isActionTool, matchTimelineRenderer,
-  sortByPriorityDescStable, type QualifiedRenderer, type QualifiedToolView,
-} from './timeline-plugins.js'
-export { ToolTiming, unionDurationMs } from './timeline-timing.js'
-export { detectArtifactRef, readResultTruncation } from './timeline-tools.js'
-
 export type ToolTraceStatus = 'running' | 'done' | 'error' | 'unknown'
 export interface ToolTrace {
   key: string
@@ -60,7 +41,6 @@ export interface ThinkingTrace {
   active?: boolean
   responseDurationMs?: number
 }
-export type FoldableStep = { kind: 'thinking'; thinking: ThinkingTrace } | { kind: 'tool'; tool: ToolTrace }
 export interface TurnFailureAttempt {
   readonly key: string
   readonly taskId?: number
@@ -82,7 +62,8 @@ export interface AssistantResponse {
 }
 export type AssistantSegment =
   | { kind: 'text'; key: string; text: string; response: AssistantResponse }
-  | (FoldableStep & { key: string })
+  | { kind: 'thinking'; key: string; thinking: ThinkingTrace }
+  | { kind: 'tool'; key: string; tool: ToolTrace }
   | TurnFailureSegment
 export interface AssistantTurn {
   kind: 'assistant'

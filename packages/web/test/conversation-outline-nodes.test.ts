@@ -5,7 +5,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'vitest'
 import type { ConversationEntry } from '@helmx/protocol'
-import type { QualifiedRenderer, QualifiedToolView } from '../src/conversation/timeline-model.js'
+import type { QualifiedRenderer, QualifiedToolView } from '../src/conversation/timeline-plugins.js'
 import { buildTimelineItems } from '../src/conversation/timeline-model.js'
 import { createWebTranslator } from '../src/i18n/catalog.js'
 import {

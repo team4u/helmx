@@ -10,10 +10,8 @@ import { hasToolTiming, isCommand, toolLinePresentation } from './tool-line.js'
 import { ToolElapsed } from './ToolElapsed.js'
 import { PluginUiView } from '../ui/PluginUiView.js'
 import { ToolExpandedBody } from './ToolExpandedBody.js'
-import {
-  buildToolViewProps,
-  type ToolTrace,
-} from './timeline-model.js'
+import { buildToolViewProps } from './timeline-plugins.js'
+import type { ToolTrace } from './timeline-model.js'
 import {
   formatAskUserInlineSummary,
   parseAskUserToolMeta,

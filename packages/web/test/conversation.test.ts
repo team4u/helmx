@@ -11,17 +11,11 @@ import { collectSubtreeIds } from '../src/conversation/ancestry-model.js'
 import { archiveBatchNotice, patchConversationArchived, patchConversationsArchivedDetailed } from '../src/shell/archive-ops.js'
 import { bulkDeleteConversations, bulkDeleteNotice } from '../src/shell/bulk-delete-ops.js'
 import { ARCHIVED_TAG } from '../src/conversation/archive-model.js'
-import {
-  buildTimelineItems,
-  collectToolCallsByName,
-  detectArtifactRef,
-  filterRewoundEntries,
-  findToolView,
-  lastEditableHumanInput,
-  lastHumanTextOf,
-  matchTimelineRenderer,
-  parseHelmxInputData,
-} from '../src/conversation/timeline-model.js'
+import { buildTimelineItems } from '../src/conversation/timeline-model.js'
+import { collectToolCallsByName, findToolView, matchTimelineRenderer } from '../src/conversation/timeline-plugins.js'
+import { detectArtifactRef } from '../src/conversation/timeline-tools.js'
+import { filterRewoundEntries } from '../src/conversation/timeline-entries.js'
+import { lastEditableHumanInput, lastHumanTextOf, parseHelmxInputData } from '../src/conversation/timeline-input.js'
 import { nativeToolSummary } from '../src/conversation/tool-line.js'
 import { toolPlacement } from '../src/conversation/tool-placement.js'
 import { isProcessStep, presentAssistantTurn } from '../src/conversation/turn-presentation.js'

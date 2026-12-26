@@ -3,7 +3,7 @@ import {
   type TimelineRendererSpec, type TimelineToolCallSummary, type ToolViewProps, type ToolViewSpec,
 } from '@helmx/protocol/browser'
 import type { TimelineItem, ToolTrace } from './timeline-model.js'
-import { turnTools } from './timeline-assistant.js'
+import { turnTools } from './timeline-tools.js'
 
 export interface QualifiedRenderer { pluginId: string; spec: TimelineRendererSpec }
 export interface QualifiedToolView { pluginId: string; spec: ToolViewSpec }

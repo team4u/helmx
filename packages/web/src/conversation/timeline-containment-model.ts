@@ -1,6 +1,7 @@
 /** Timeline render-containment & viewport reading-anchor pure-function layer (zero React/DOM deps). */
 import { presentAssistantTurn } from './turn-presentation.js'
-import { isQueuedTimelineItem, type TimelineItem } from './timeline-model.js'
+import { isQueuedTimelineItem } from './timeline-input.js'
+import type { TimelineItem } from './timeline-model.js'
 
 export type ContainmentBucket = 'xs' | 'sm' | 'md' | 'lg'
 export const containmentClassName = (bucket: ContainmentBucket): string => `tl-cv-${bucket}`

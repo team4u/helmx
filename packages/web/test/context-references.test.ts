@@ -15,7 +15,8 @@ import {
 } from '../src/conversation/context-references.js'
 import { groupUiContributions } from '../src/lib/types.js'
 import { buildConversationOutline } from '../src/conversation/outline-model.js'
-import { buildTimelineItems, lastEditableHumanInput, parseHelmxInputData } from '../src/conversation/timeline-model.js'
+import { buildTimelineItems } from '../src/conversation/timeline-model.js'
+import { lastEditableHumanInput, parseHelmxInputData } from '../src/conversation/timeline-input.js'
 
 const enT = createWebTranslator('en')
 

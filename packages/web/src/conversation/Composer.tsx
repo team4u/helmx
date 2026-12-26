@@ -70,7 +70,7 @@ import {
 import { useConversationDirtySink } from './conversation-window-model.js'
 import { canRecallOnArrowUp, isPlainArrowUpEvent, latestRecallableQueuedInput } from './keybindings-model.js'
 import { isConversationTailTrimmed } from './entry-window-model.js'
-import { lastEditableHumanInput } from './timeline-model.js'
+import { lastEditableHumanInput } from './timeline-input.js'
 import { useLocalFilePreviewUrls } from './preview-blob-hooks.js'
 
 export interface ComposerProps {

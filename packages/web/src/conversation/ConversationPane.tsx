@@ -35,7 +35,7 @@ import { ConversationTimeline } from './ConversationTimeline.js'
 import { ConversationVisibilityContext } from './conversation-visibility-context.js'
 import { useTimelineView } from './use-timeline-view.js'
 import { selectEmptyPinnedStarters, type PromptTemplateModelPreset } from './prompt-templates-model.js'
-import type { EditRequestTarget } from './timeline-model.js'
+import type { EditRequestTarget } from './timeline-input.js'
 import { useWorkbenchTabs } from './workbench-hooks.js'
 
 export interface ConversationPaneProps {

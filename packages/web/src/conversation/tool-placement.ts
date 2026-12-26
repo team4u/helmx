@@ -1,13 +1,14 @@
-import { MODEL_THINKING_LEVELS, parseNonEmptyLocalizedText, type LocalizedText, type ModelThinkingLevel } from '@helmx/protocol/browser'
+import { isPlainObject, MODEL_THINKING_LEVELS, parseNonEmptyLocalizedText, type LocalizedText, type ModelThinkingLevel } from '@helmx/protocol/browser'
 import { isSensitiveToolInputKey, redactDisplayText } from './credential-patterns.js'
-import { actionToolInput, isPlainRecord, type ToolTrace } from './timeline-model.js'
+import { actionToolInput } from './timeline-plugins.js'
+import type { ToolTrace } from './timeline-model.js'
 
 export function toolRowView(tool: ToolTrace) {
   return tool.toolView?.spec.client ? tool.toolView : undefined
 }
 
 function own(source: unknown, key: string | undefined): unknown {
-  if (!key || isSensitiveToolInputKey(key) || !isPlainRecord(source) || !Object.hasOwn(source, key)) return
+  if (!key || isSensitiveToolInputKey(key) || !isPlainObject(source) || !Object.hasOwn(source, key)) return
   return source[key]
 }
 

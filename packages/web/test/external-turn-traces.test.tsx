@@ -13,9 +13,9 @@ import {
   type AssistantTurn,
   type HumanInputItem,
   type PluginCardItem,
-  type QualifiedRenderer,
   type TimelineItem,
 } from '../src/conversation/timeline-model.js'
+import type { QualifiedRenderer } from '../src/conversation/timeline-plugins.js'
 import { presentAssistantTurn } from '../src/conversation/turn-presentation.js'
 import { extractTurnTouchedFiles } from '../src/conversation/turn-touched-files.js'
 import {

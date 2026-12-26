@@ -3,7 +3,6 @@
  * TimelineQueuedHead, TurnErrorNotice, QueuedIdleNotice, and TimelineLiveWaitingRow.
  */
 import { useContext, useRef, useState, type ReactNode, type RefObject } from 'react'
-import type { ConversationSummary } from '@helmx/protocol/browser'
 import { Button, Callout, CopyButton, HelmxIcon, Stack, TimelineDetailRow, TimelineRow, ToolDetailSection, useModelDisplay } from '@helmx/ui'
 import { resolveElementShortcutScope } from '@helmx/plugin-client'
 import { useWebLocale } from '../i18n/use-web-locale.js'
@@ -15,10 +14,12 @@ import { useHelmxExternalStore } from '../lib/store-context.js'
 import type { HelmxShortcutDetail } from '../shell/shortcuts-model.js'
 import { PluginUiView } from '../ui/PluginUiView.js'
 import { MarkdownView } from './MarkdownView.js'
-import { isStringRecord } from './timeline-model.js'
+import { isJsonObject, type ConversationSummary } from '@helmx/protocol/browser'
 import { TimedTurnIndicator } from './TurnLiveIndicator.js'
 import { useQueuedInputFull } from './use-queued-input-full.js'
-import { assistantModelFullLabel, type DividerItem, type EditRequestTarget, type PluginCardItem, type TurnFailureSegment } from './timeline-model.js'
+import { assistantModelFullLabel } from './timeline-model-identity.js'
+import type { DividerItem, PluginCardItem, TurnFailureSegment } from './timeline-model.js'
+import type { EditRequestTarget } from './timeline-input.js'
 import { diagnoseTurnError } from './turn-error-recovery-model.js'
 
 export interface TimelineQueuedHeadProps {
@@ -134,7 +135,7 @@ export function PluginCard({
   const queuedFull = useQueuedInputFull(conversationId, subId, isQueued && subId !== undefined, item.queuedTruncated)
   // 超限预览只带 renderer 标识：就绪后用完整输入重建 entry.data（含完整 meta），插件组件零改动。
   const entry = queuedFull.full !== undefined
-    ? { ...item.entry, data: { ...(isStringRecord(item.entry.data) ? item.entry.data : {}), text: queuedFull.full.text, ...(queuedFull.full.meta !== undefined ? { meta: queuedFull.full.meta } : {}) } }
+    ? { ...item.entry, data: { ...(isJsonObject(item.entry.data) ? item.entry.data : {}), text: queuedFull.full.text, ...(queuedFull.full.meta !== undefined ? { meta: queuedFull.full.meta } : {}) } }
     : item.entry
   const previewPending = isQueued && item.queuedTruncated === true && queuedFull.full === undefined
   return (

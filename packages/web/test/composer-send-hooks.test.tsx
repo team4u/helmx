@@ -15,7 +15,7 @@ import type { NextTurnModelOverride } from '../src/conversation/composer-model.j
 import { useComposerSend, type ComposerSendInput, type ComposerSendApi } from '../src/conversation/composer-send.js'
 import { getRecoverableDraft, resetRecoverableDrafts } from '../src/conversation/conversation-stores.js'
 import { useTimelineEntryActions } from '../src/conversation/timeline-actions.js'
-import type { EditRequestTarget } from '../src/conversation/timeline-model.js'
+import type { EditRequestTarget } from '../src/conversation/timeline-input.js'
 import { flushAct, resetHappyDom } from './helpers/dom-harness.js'
 import { deferred, makePlugin } from './helpers/fixtures.js'
 import { makeTestStore } from './helpers/store.js'

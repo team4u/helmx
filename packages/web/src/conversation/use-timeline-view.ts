@@ -3,7 +3,8 @@ import type { ConversationForkSource, ConversationSummary } from '@helmx/protoco
 import { useModelDisplay } from '@helmx/ui'
 import { timelineModelLabels } from './timeline-message-meta.js'
 import { canCollapseForkContext, defaultForkContextCollapsed, partitionForkTimelineItems } from './fork-context-model.js'
-import { isQueuedTimelineItem, type AssistantTurn, type TimelineItem, type TurnFailureSegment } from './timeline-model.js'
+import { isQueuedTimelineItem } from './timeline-input.js'
+import type { AssistantTurn, TimelineItem, TurnFailureSegment } from './timeline-model.js'
 import { findLatestProcessTurnKey, presentAssistantTurn, type AssistantTurnPresentation } from './turn-presentation.js'
 
 export type TimelineView = ReturnType<typeof useTimelineView>

@@ -10,10 +10,15 @@ import type { ConversationEntry, ConversationLive, ConversationSummary, External
 import { normalizeModelCatalogInfo } from '../src/lib/api.js'
 import { createWebTranslator } from '../src/i18n/catalog.js'
 import {
-  assistantModelBoundaryLabel, assistantModelFullLabel, assistantModelShortLabel,
-  buildSettledTimelinePrefix, buildTimelineItems, parseAssistantModelIdentity, projectTimeline,
-  parseLiveModelIdentity, sameAssistantModelIdentity, type AssistantModelIdentity, type AssistantTurn,
-} from '../src/conversation/timeline-model.js'
+  assistantModelBoundaryLabel,
+  assistantModelFullLabel,
+  assistantModelShortLabel,
+  parseAssistantModelIdentity,
+  parseLiveModelIdentity,
+  sameAssistantModelIdentity,
+  type AssistantModelIdentity,
+} from '../src/conversation/timeline-model-identity.js'
+import { buildSettledTimelinePrefix, buildTimelineItems, projectTimeline, type AssistantTurn } from '../src/conversation/timeline-model.js'
 import { assistantEntry as legEntry, collectToolTraces, toolRes } from './helpers/timeline-entries.js'
 import { makeConversation, makeUserEntry } from './helpers/fixtures.js'
 

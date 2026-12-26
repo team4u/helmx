@@ -41,7 +41,3 @@ export function newTimelineMessages(
   }
   return added
 }
-
-export function countNewTimelineMessages(...args: Parameters<typeof newTimelineMessages>): number {
-  return newTimelineMessages(...args).length
-}

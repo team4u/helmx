@@ -11,7 +11,7 @@ import {
   parseBoardReadPage, parseBoardReportMeta, parseBoardView, parseListGroupsResponse, parseSilentExitNudgeMeta,
   summarizeBoardReportHeader,
 } from '../../plugins/src/swarm/client/board-model.js'
-import { findToolView } from '../src/conversation/timeline-model.js'
+import { findToolView } from '../src/conversation/timeline-plugins.js'
 import { MAX_INDEX_CLOSED_GROUPS, postDigestLine } from '../../plugins/src/swarm/contracts.js'
 import { panelMemberWorktreeSummary, panelWorktreeSummary, resolvePanelHeadlineText } from '../../plugins/src/swarm/client/copy.js'
 import { linkifyPostRefs } from '../../plugins/src/swarm/client/model-post-nav.js'

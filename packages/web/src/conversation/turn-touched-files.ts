@@ -1,7 +1,8 @@
 /** Pure turn-level touched-file aggregator (plain .ts, zero React/DOM deps). */
 import type { ToolEditDiff } from '@helmx/protocol/browser'
 import { checkEditToolResult } from './edit-diff-model.js'
-import { turnTools, type AssistantTurn, type ToolTrace } from './timeline-model.js'
+import { turnTools } from './timeline-tools.js'
+import type { AssistantTurn, ToolTrace } from './timeline-model.js'
 import { firstChangedDiffLine, inputPathOf, writeBodyData } from './tool-body-model.js'
 import { isOutsideCwdPath, resolveWorkspaceFileRef, type WorkspaceConversationNode } from './workspace-file-url.js'
 

@@ -1,4 +1,5 @@
-import { hasPendingTool, ToolTiming, type AssistantSegment, type AssistantTurn, type TimelineItem } from './timeline-model.js'
+import { ToolTiming } from './timeline-timing.js'
+import type { AssistantSegment, AssistantTurn, TimelineItem } from './timeline-model.js'
 import { isStepPlacement, isToolFailed, toolPlacement, type ToolPlacement } from './tool-placement.js'
 
 type ToolSegment = Extract<AssistantSegment, { kind: 'tool' }>
@@ -32,6 +33,17 @@ export function resolveTurnDetail(view: AssistantTurnPresentation, key: string) 
   if (!isProcessStep(record)) return { record }
   const steps = view.process.filter(isProcessStep)
   return { record, steps, index: steps.indexOf(record) }
+}
+
+// Missing receipts describe incomplete history. A later settled reply proves those calls no longer block it.
+function hasPendingTool(turn: AssistantTurn): boolean {
+  let answered = false
+  for (let i = turn.segments.length - 1; i >= 0; i--) {
+    const segment = turn.segments[i]!
+    if (segment.kind === 'text' && segment.response.state === 'settled' && segment.text.trim()) answered = true
+    if (segment.kind === 'tool' && (segment.tool.status === 'running' || (!answered && segment.tool.status === 'unknown'))) return true
+  }
+  return false
 }
 
 /** A response owns its Markdown even across thoughts. A tool or failure ends a contiguous block. */

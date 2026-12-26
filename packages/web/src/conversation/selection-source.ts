@@ -1,6 +1,6 @@
 import type { ConversationEntry } from '@helmx/protocol/browser'
 import { parsePositiveEntryId } from './fork-context-model.js'
-import { resolveAssistantAnchorEntry } from './timeline-model.js'
+import { resolveAssistantAnchorEntry } from './timeline-entries.js'
 
 function element(node: Node) {
   return node instanceof Element ? node : node.parentElement

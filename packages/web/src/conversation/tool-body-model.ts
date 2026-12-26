@@ -1,11 +1,11 @@
 /** Pure data extraction for built-in tool expanded bodies. */
-import { isRecord, type ToolEditDiff } from '@helmx/protocol/browser'
+import { isRecord, type ToolEditDiff, type ToolResultTruncation } from '@helmx/protocol/browser'
 import type { WebMessageTranslator } from '../i18n/catalog.js'
 import { languageFromFilename } from './code-language.js'
 import { buildPendingEditDiff, checkEditToolResult } from './edit-diff-model.js'
 import { REDACTED, redactDisplayText, redactInputField } from './credential-patterns.js'
 import { toolRowView } from './tool-placement.js'
-import type { ToolResultTruncation, ToolTrace } from './timeline-model.js'
+import type { ToolTrace } from './timeline-model.js'
 
 export const asRecord = (v: unknown): Record<string, unknown> | undefined => (isRecord(v) ? v : undefined)
 const strField = (rec: Record<string, unknown> | undefined, key: string): string | undefined => (typeof rec?.[key] === 'string' ? (rec[key] as string) : undefined)

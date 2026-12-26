@@ -3,15 +3,8 @@ import type { HelmxLocale, ContextReference, InputOrigin, TimelineRendererProps 
 import { extractMarkdownFrontmatter, getOutlineHeadingParents } from '@helmx/ui'
 import type { WebMessageKey, WebMessageTranslator } from '../i18n/catalog.js'
 import { extractAstHeadings, type AstHeadingInfo } from './markdown-model.js'
-import {
-  parseHelmxInputData,
-  type AssistantTurn,
-  type DividerItem,
-  type HumanInputItem,
-  type PluginCardItem,
-  type TimelineItem,
-  type ToolTrace,
-} from './timeline-model.js'
+import { parseHelmxInputData } from './timeline-input.js'
+import type { AssistantTurn, DividerItem, HumanInputItem, PluginCardItem, TimelineItem, ToolTrace } from './timeline-model.js'
 import { timelineAnchorId } from './timeline-containment-model.js'
 import { formatAskUserInlineSummary, parseAskUserToolMeta } from './tool-body-model.js'
 import { toolLinePresentation } from './tool-line.js'

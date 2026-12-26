@@ -18,12 +18,9 @@ import type { OutlineAnchor } from './outline-model.js'
 import { selectEmptyPinnedStarters, type PromptTemplateModelPreset } from './prompt-templates-model.js'
 import { useTimelineEntryActions } from './timeline-actions.js'
 import { resolveContainmentClass, supportsTimelineContainment, timelineAnchorId, type ContainmentExclusions } from './timeline-containment-model.js'
-import {
-  collectToolCallsByName,
-  lastEditableHumanInput,
-  type EditRequestTarget,
-  type TimelineItem,
-} from './timeline-model.js'
+import { collectToolCallsByName } from './timeline-plugins.js'
+import { lastEditableHumanInput, type EditRequestTarget } from './timeline-input.js'
+import type { TimelineItem } from './timeline-model.js'
 import { useTimelineScroll, type TimelineOutlineScrollRequest } from './use-timeline-scroll.js'
 
 interface BeforeCommitProps {

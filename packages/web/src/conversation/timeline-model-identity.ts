@@ -1,7 +1,6 @@
 import { formatModelDisplay, formatModelShortName, isJsonObject, type ConversationEntry, type ConversationLive, type ModelDisplayResolver } from '@helmx/protocol/browser'
 import type { WebMessageTranslator } from '../i18n/catalog.js'
 import { isAssistantMessage, nonEmptyString } from './timeline-entries.js'
-import type { AssistantTurn, TimelineItem } from './timeline-model.js'
 
 export interface AssistantModelIdentity { provider: string; model: string; thinkingLevel?: string }
 export interface AssistantModelBoundaryInfo { readonly model: AssistantModelIdentity; readonly label: string }
@@ -52,18 +51,4 @@ export function assistantModelBoundaryLabel(next: AssistantModelIdentity, prev?:
 export function assistantModelFullLabel(identity: AssistantModelIdentity, t: WebMessageTranslator, display: ModelDisplayResolver = formatModelDisplay): string {
   const base = display(assistantModelRef(identity)).title
   return identity.thinkingLevel ? t('conv.model.thinkingSuffix', { base, level: identity.thinkingLevel }) : base
-}
-
-export function buildAssistantModelBoundaries(items: ReadonlyArray<TimelineItem>, display?: ModelDisplayResolver): Map<string, AssistantModelBoundaryInfo> {
-  const out = new Map<string, AssistantModelBoundaryInfo>()
-  let prev: AssistantTurn | undefined
-  for (const item of items) {
-    if (item.kind === 'divider') { prev = undefined; continue }
-    if (item.kind !== 'assistant') continue
-    if (prev?.model && item.model && !sameAssistantModelIdentity(prev.model, item.model)) {
-      out.set(item.key, { model: item.model, label: assistantModelBoundaryLabel(item.model, prev.model, display) })
-    }
-    prev = item
-  }
-  return out
 }

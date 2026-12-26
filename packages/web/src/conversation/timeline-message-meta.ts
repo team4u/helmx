@@ -3,9 +3,13 @@ import type { ModelDisplayResolver } from '@helmx/protocol/browser'
 import type { WebMessageTranslator } from '../i18n/catalog.js'
 import { formatDurationMs, formatFullTimestamp, formatMessageTime } from '../lib/format.js'
 import {
-  assistantModelBoundaryLabel, assistantModelFullLabel, assistantModelShortLabel, sameAssistantModelIdentity,
-  type AssistantModelBoundaryInfo, type AssistantTurn, type TimelineItem,
-} from './timeline-model.js'
+  assistantModelBoundaryLabel,
+  assistantModelFullLabel,
+  assistantModelShortLabel,
+  sameAssistantModelIdentity,
+  type AssistantModelBoundaryInfo,
+} from './timeline-model-identity.js'
+import type { AssistantTurn, TimelineItem } from './timeline-model.js'
 
 /** Only the first known model needs a footer tag. A change between two known models gets a separator. */
 export function timelineModelLabels(items: readonly TimelineItem[], display?: ModelDisplayResolver) {

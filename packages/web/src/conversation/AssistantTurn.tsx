@@ -16,12 +16,8 @@ import { TurnDetails } from './TurnDetails.js'
 import { TurnProcess } from './TurnProcess.js'
 import { TurnElapsed, TimedTurnIndicator } from './TurnLiveIndicator.js'
 import { TurnTouchedFilesBar } from './TurnTouchedFilesBar.js'
-import {
-  assistantModelFullLabel,
-  assistantModelShortLabel,
-  type AssistantModelIdentity,
-  type AssistantTurn,
-} from './timeline-model.js'
+import { assistantModelFullLabel, assistantModelShortLabel, type AssistantModelIdentity } from './timeline-model-identity.js'
+import type { AssistantTurn } from './timeline-model.js'
 import type { AssistantTurnPresentation, TurnBlock } from './turn-presentation.js'
 import { extractTurnTouchedFiles } from './turn-touched-files.js'
 import { TurnTouchedFilesContext } from './turn-touched-files-context.js'
