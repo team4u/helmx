@@ -390,7 +390,7 @@ export function registerCoordination(ctx: HelmxPluginContext, followUps: FollowU
         if (placement(task).moved) throw scopeChanged()
         await verifyEvidence(task,input)
         const retained: Report = {
-          ...dispatchRoute(task), reportId, kind:input.kind, summary, delivery:'stored', createdAt:Date.now(),
+          ...dispatchRoute(task), reportId, kind:input.kind, summary, delivery:'stored', createdAt:ledger.nextReportAt(task),
           revision:input.revision, ...pickDefinedFields(input,'entryId','evidence'),
         }
         await ledger.saveReport(task,retained)
@@ -402,11 +402,10 @@ export function registerCoordination(ctx: HelmxPluginContext, followUps: FollowU
       if (!active(task)) throw new HelmxError('dispatch_not_pending', `Dispatch ${task.dispatchId} is not waiting for a report`, 409)
       if (placement(task).moved) throw scopeChanged()
       await verifyEvidence(task,input)
-      const last = task.reports.at(-1)
       report = {
         revision:task.revision, ...pickDefinedFields(input,'evidence'),
         ...dispatchRoute(task), reportId, kind: input.kind, summary,
-        createdAt: Math.max(Date.now(), (last?.createdAt ?? 0) + 1), delivery: 'pending',
+        createdAt: ledger.nextReportAt(task), delivery: 'pending',
         ...(askKey && { askKey }),
         ...(input.entryId !== undefined ? { entryId: input.entryId } : {}),
       }

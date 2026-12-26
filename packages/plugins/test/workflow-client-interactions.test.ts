@@ -143,6 +143,11 @@ test('切换模型详情使用返回的有效模型和生效方式，缺少回�
     callId: 'switch-detail', toolName: 'workflow_switch_model', conversationId: 1, status: 'done',
     input: { runId: 'wf_target', model: 'tier/senior', effort: 'high', restart: true }, onClose: () => { closed++ },
   }
+  await h.withMounted(e(WorkflowSwitchModelToolDetail, { ...props, toolName: 'run_action', input: { actionId: 'builtin:workflow.switch_model', input: props.input } }), ({ container }) => {
+    const values = detailValues(container)
+    assert.equal(values['Run ID'], 'wf_target')
+    assert.match(values['Requested model'] ?? '', /senior.*high/)
+  })
   for (const [appliedMode, label] of [['live', 'Takes effect on the next model request'], ['restarted', 'Restarted in place'], ['idle', 'Saved for the next turn']] as const) {
     await h.withMounted(e(WorkflowSwitchModelToolDetail, { ...props, presentationMeta: {
       appliedMode, runId: 'wf_target', nodeId: 'agent-0', conversationId: 11, model: 'openai/gpt-5', ...(appliedMode === 'restarted' ? { attempt: 2 } : {}),

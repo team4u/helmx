@@ -264,7 +264,7 @@ test('TurnContextAssembler + HookBridge: restrictToCwd, missing SYSTEM.md warnin
   new HookBridge({
     registry: { install(ext) { installedExt = ext as never } },
     pluginHost: () => ({
-      listTools: () => [], listActions: () => [],
+      listTools: () => [], listActions: () => [], toolPolicy: () => undefined,
       runHook: async (_n: string, pOrFn: any) => {
         const p = typeof pOrFn === 'function' ? await pOrFn() : pOrFn
         return stripLoadSkill ? { action: 'transform', value: { ...p, tools: p.tools.filter((x: { name: string }) => x.name !== 'load_skill') } } : { action: 'continue' }

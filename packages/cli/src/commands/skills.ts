@@ -1,18 +1,8 @@
-/** Skills commands: list / read / save / delete / kits / kits-record / export-kit. */
-import { lstatSync, mkdirSync, type Stats } from 'node:fs'
-import { basename, dirname, join, resolve } from 'node:path'
-import { atomicWriteFile, isPathWithin, nativeRealpathSync } from '@helmx/env-io'
+/** Skills commands: list / read / save / delete. */
 import {
-  assertSafeSkillRelativePath,
-  assertSkillId,
-  compareCodeUnit,
   formatSkillOrigin,
   pickDefinedFields,
   isPlainObject,
-  SKILL_KIT_PLUGIN_MODES,
-  type SkillKitExportPluginInput,
-  type SkillKitPluginExportMode,
-  type SkillKitStatusSummary,
   type SkillSummary,
   type SkillScopeTarget,
   type ScopedSkillCatalog,
@@ -25,17 +15,13 @@ import type { CommandContext } from './shared.js'
 import {
   assertNoExtraPositionals,
   assertResponseSchema,
-  errMessage,
   printPlainText,
   printResult,
   readInputBaseObject,
   readLocalTextFile,
   repeatedValues,
-  requirePositional,
   resolveConversationTarget,
 } from './shared.js'
-
-const PLUGIN_EXPORT_MODE_SET: ReadonlySet<string> = new Set(SKILL_KIT_PLUGIN_MODES)
 
 const SKILL_SCOPE_FLAGS: readonly FlagSpec[] = [
   { name: 'current', type: 'boolean', help: 'scope to current conversation workspace (HELMX_CONVERSATION_ID)' },
@@ -71,101 +57,6 @@ function resolveSkillScope(flags: Map<string, unknown>, env: NodeJS.ProcessEnv):
   return nodeId !== undefined ? (cwd !== undefined ? { nodeId, cwd } : { nodeId }) : undefined
 }
 
-function parseExportPluginFlag(spec: string): SkillKitExportPluginInput {
-  const trimmed = spec.trim()
-  if (!trimmed) throw new CliError('--plugin expects <id[:bundle|source|reference][=source]>, got empty string', 'invalid_flag_value')
-  const eq = trimmed.indexOf('=')
-  const head = (eq >= 0 ? trimmed.slice(0, eq) : trimmed).trim()
-  const explicitSource = eq >= 0 ? trimmed.slice(eq + 1).trim() : undefined
-  if (eq >= 0 && !explicitSource) throw new CliError(`--plugin "${spec}" has an empty remote source after "="`, 'invalid_flag_value')
-  const lastColon = head.lastIndexOf(':')
-  const id = (lastColon === -1 ? head : head.slice(0, lastColon)).trim()
-  const rawMode = lastColon === -1 ? 'bundle' : head.slice(lastColon + 1).trim()
-  if (!PLUGIN_EXPORT_MODE_SET.has(rawMode)) {
-    throw new CliError(`--plugin "${spec}" has unsupported export mode "${rawMode}" (expected bundle | source | reference)`, 'invalid_flag_value')
-  }
-  if (!id) throw new CliError(`--plugin "${spec}" is missing plugin id`, 'invalid_flag_value')
-  const mode = rawMode as SkillKitPluginExportMode
-  if (explicitSource !== undefined && mode !== 'reference') {
-    throw new CliError(`--plugin "${spec}" specifies "=source", which is only valid with ":reference" mode`, 'invalid_flag_value')
-  }
-  return { id, mode, ...(explicitSource !== undefined ? { source: explicitSource } : {}) }
-}
-
-function lstatOptional(p: string): Stats | undefined {
-  try { return lstatSync(p) } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return undefined
-    throw err
-  }
-}
-
-function assertSafeLocalOutDir(targetDir: string): void {
-  if (dirname(targetDir) === targetDir) throw new CliError(`refusing to export skill kit directly into filesystem root: ${targetDir}`, 'invalid_target_dir')
-  const st = lstatOptional(targetDir)
-  if (st?.isSymbolicLink()) throw new CliError(`target directory "${targetDir}" is a symlink; refusing to write exported kit`, 'invalid_target_dir')
-  if (st && !st.isDirectory()) throw new CliError(`target path "${targetDir}" exists and is not a directory`, 'invalid_target_dir')
-}
-
-async function writeExportedKitFilesAtomically(targetDir: string, files: Readonly<Record<string, string>>): Promise<string[]> {
-  assertSafeLocalOutDir(targetDir)
-  const seen = new Set<string>()
-  const entries = Object.entries(files)
-    .map(([rawRel, content]) => {
-      let rel: string
-      try { rel = assertSafeSkillRelativePath(rawRel) } catch (err) {
-        throw new CliError(`Hub returned unsafe relative file path "${rawRel}": ${errMessage(err)}`, 'invalid_response')
-      }
-      if (seen.has(rel)) throw new CliError(`Hub returned duplicate file path "${rel}"`, 'invalid_response')
-      seen.add(rel)
-      return { rel, content }
-    })
-    .sort((a, b) => compareCodeUnit(a.rel, b.rel))
-
-  for (let i = 1; i < entries.length; i++) {
-    if (entries[i]!.rel.startsWith(`${entries[i - 1]!.rel}/`)) {
-      throw new CliError(`Hub returned conflicting exported paths "${entries[i - 1]!.rel}" and "${entries[i]!.rel}"`, 'invalid_response')
-    }
-  }
-  mkdirSync(targetDir, { recursive: true })
-  const rootReal = nativeRealpathSync(targetDir)
-  for (const { rel } of entries) {
-    const segs = rel.split('/')
-    let cur = targetDir
-    for (let i = 0; i < segs.length; i++) {
-      cur = join(cur, segs[i]!)
-      const st = lstatOptional(cur)
-      if (!st) break
-      if (st.isSymbolicLink()) throw new CliError(`refusing to write through symlink at "${rel}" inside "${targetDir}"`, 'invalid_target_dir')
-      const isLast = i === segs.length - 1
-      if (isLast && !st.isFile()) throw new CliError(`existing path "${rel}" inside "${targetDir}" is not a regular file`, 'invalid_target_dir')
-      if (!isLast && !st.isDirectory()) throw new CliError(`existing parent path "${segs.slice(0, i + 1).join('/')}" inside "${targetDir}" is not a directory`, 'invalid_target_dir')
-    }
-  }
-  for (const { rel, content } of entries) {
-    const dest = join(targetDir, rel)
-    const parent = dirname(dest)
-    mkdirSync(parent, { recursive: true })
-    const parentReal = nativeRealpathSync(parent)
-    if (!isPathWithin(parentReal, rootReal)) {
-      throw new CliError(`target path "${rel}" escapes "${targetDir}"`, 'invalid_target_dir')
-    }
-    await atomicWriteFile(dest, content)
-  }
-  return entries.map((e) => e.rel)
-}
-
-function formatKitSummaryLine(kit: SkillKitStatusSummary): string {
-  const ver = kit.version !== undefined ? ` v${kit.version}` : ''
-  const src = kit.source !== undefined ? ` [${kit.source}]` : ''
-  if (kit.status === 'invalid_manifest') return `${kit.skillId}${src}: invalid_manifest (${kit.error ?? 'manifest error'})`
-  const parts = [
-    ...(kit.profiles.length > 0 ? [`profiles=${kit.profiles.map((p) => `${p.id}:${p.status}`).join(',')}`] : []),
-    ...(kit.templates.length > 0 ? [`templates=${kit.templates.map((t) => `${t.id}:${t.status}`).join(',')}`] : []),
-    ...(kit.plugins.length > 0 ? [`plugins=${kit.plugins.map((p) => `${p.id}:${p.status}${p.contentChanged ? '(changed)' : ''}`).join(',')}`] : []),
-  ]
-  return `${kit.skillId}${ver}${src}: ${kit.status}${parts.length > 0 ? ` (${parts.join(' | ')})` : ''}`
-}
-
 function printSkillCatalog(ctx: CommandContext, skills: SkillSummary[]): void {
   printResult(ctx, skills)
   for (const { id, origin, shadowed } of skills) {
@@ -174,117 +65,16 @@ function printSkillCatalog(ctx: CommandContext, skills: SkillSummary[]): void {
   }
 }
 
-const scopedSkill = {
-  flagAliases: { nodeId: 'node' },
-  extraFlags: SKILL_SCOPE_FLAGS,
-  skipSchemaValidation: true,
-  validateInput: (input: Record<string, unknown>, ctx: CommandContext) => ({
-    ...pickDefinedFields(input, 'id', 'path'), ...resolveSkillScope(ctx.flags, ctx.env),
-  }),
-}
-
-const kitAliases = { profiles: 'profile', templates: 'template', plugins: 'plugin' }
-
-function bindKitItems(body: Record<string, unknown>, ctx: CommandContext, exporting: boolean) {
-  for (const [field, flag] of Object.entries(kitAliases)) {
-    const items = repeatedValues(ctx.flags, flag)
-    if (items.length) body[field] = exporting && field === 'plugins' ? items.map(parseExportPluginFlag) : items
-  }
-}
-
 export const skills = {
-  'skills.kits_export': {
-    positional: '<outDir>',
-    flagAliases: { ...kitAliases, includeReferencedSkills: 'with-skills' },
-    extraFlags: [
-      { name: 'input', type: 'json', help: 'Raw JSON body for POST /api/skills/kits/export; semantic flags merge on top' },
-      { name: 'skill-id', type: 'string', required: false, help: 'exported skill ID (defaults to basename of <outDir>)' },
-      { name: 'profile', type: 'string', repeated: true, help: 'profile ID to export (repeatable)' },
-      { name: 'template', type: 'string', repeated: true, help: 'global prompt template ID to export (repeatable)' },
-      { name: 'plugin', type: 'string', repeated: true, help: 'external plugin as <id[:bundle|source|reference][=remoteSource]> (repeatable)' },
-    ],
-    parsePositionals: (_input, ctx) => {
-      const outDirRaw = requirePositional(ctx.positionals, 0, 'outDir')
-      assertNoExtraPositionals(ctx.positionals, 1)
-      assertSafeLocalOutDir(resolve(ctx.cwd, outDirRaw))
-    },
-    skipSchemaValidation: true,
-    validateInput: (input, ctx) => {
-      const targetDir = resolve(ctx.cwd, ctx.positionals[0]!)
-      const body = readInputBaseObject(ctx.flags)
-      body['skillId'] = flagValue<string>(ctx.flags, 'skill-id') ?? body['skillId'] ?? basename(targetDir)
-      if (typeof body['skillId'] !== 'string') throw new CliError('skillId must be a valid skill identifier string', 'invalid_flag_value')
-      try { assertSkillId(body['skillId']) } catch (err) {
-        throw new CliError(`invalid skillId "${body['skillId']}" (pass --skill-id <valid-id>): ${errMessage(err)}`, 'invalid_flag_value')
-      }
-      Object.assign(body, pickDefinedFields(input, 'name', 'description', 'version'))
-      bindKitItems(body, ctx, true)
-      if (ctx.flags.get('with-skills') === true) body['includeReferencedSkills'] = true
-      if (ctx.flags.get('allow-suspected-secrets') === true) body['allowSuspectedSecrets'] = true
-      return body
-    },
-    validateResponse: (raw) => {
-      if (
-        !isPlainObject(raw) || !isPlainObject(raw['files']) || Object.values(raw['files']).some((v) => typeof v !== 'string') ||
-        typeof raw['totalBytes'] !== 'number' || !Number.isInteger(raw['totalBytes']) || raw['totalBytes'] < 0 ||
-        !Array.isArray(raw['warnings']) || raw['warnings'].some((w) => typeof w !== 'string')
-      ) {
-        throw new CliError('skills export-kit endpoint returned an invalid response', 'invalid_response')
-      }
-    },
-    formatResult: async (ctx, exported, input) => {
-      const targetDir = resolve(ctx.cwd, ctx.positionals[0]!)
-      const files = await writeExportedKitFilesAtomically(targetDir, exported.files)
-      if (ctx.json) {
-        return printResult(ctx, { outDir: targetDir, skillId: input['skillId'], files, fileCount: files.length, totalBytes: exported.totalBytes, warnings: exported.warnings })
-      }
-      printText(ctx.io, `Exported skill kit '${String(input['skillId'])}' to ${targetDir} (${files.length} files, ${exported.totalBytes} bytes)`)
-      for (const warning of exported.warnings) printText(ctx.io, `warning: ${warning}`)
-    },
-  },
   'skills.read': {
-    ...scopedSkill,
+    flagAliases: { nodeId: 'node' },
+    extraFlags: SKILL_SCOPE_FLAGS,
+    skipSchemaValidation: true,
+    validateInput: (input, ctx) => ({
+      ...pickDefinedFields(input, 'id', 'path'), ...resolveSkillScope(ctx.flags, ctx.env),
+    }),
     validateResponse: 'Hub returned an invalid skills read response (expected { text })',
     formatHuman: (ctx, res) => printPlainText(ctx, res.text),
-  },
-  'skills.kits_status': {
-    ...scopedSkill,
-    validateResponse: (res) => {
-      const kits = isPlainObject(res) && Array.isArray(res['kits']) ? res['kits'] : undefined
-      if (
-        !kits ||
-        kits.some(
-          (k) =>
-            !isPlainObject(k) || typeof k['skillId'] !== 'string' || typeof k['status'] !== 'string' ||
-            !Array.isArray(k['profiles']) || !Array.isArray(k['templates']) || !Array.isArray(k['plugins']),
-        )
-      ) {
-        throw new CliError('skills kits endpoint returned an invalid response (expected { kits: [...] })', 'invalid_response')
-      }
-    },
-    formatHuman: (ctx, raw) => {
-      const { kits } = raw
-      if (kits.length === 0) printText(ctx.io, 'No companion skill kits found.')
-      else for (const kit of kits) printText(ctx.io, formatKitSummaryLine(kit))
-    },
-  },
-  'skills.kits_record': {
-    flagAliases: { nodeId: 'node', ...kitAliases },
-    extraFlags: [
-      { name: 'input', type: 'json', help: 'Raw JSON body for POST /api/skills/kits/:id/record; semantic flags merge on top' },
-      { name: 'profile', type: 'string', repeated: true, help: 'profile ID(s) to record (repeatable)' },
-      { name: 'template', type: 'string', repeated: true, help: 'template ID(s) to record (repeatable)' },
-      { name: 'plugin', type: 'string', repeated: true, help: 'plugin ID(s) to record (repeatable)' },
-      ...SKILL_SCOPE_FLAGS,
-    ],
-    skipSchemaValidation: true,
-    validateInput: async (input, ctx) => {
-      const body = readInputBaseObject(ctx.flags)
-      Object.assign(body, resolveSkillScope(ctx.flags, ctx.env))
-      if (ctx.flags.get('remove') === true) body['remove'] = true
-      bindKitItems(body, ctx, false)
-      return { ...body, id: input['id'] }
-    },
   },
   'skills.save': {
     extraFlags: [

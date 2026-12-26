@@ -346,7 +346,7 @@ test('queuedInputs 插件卡渲染（含禁用回退）与 ConversationPane 时�
 
 const reportViews: PluginUiContribution[] = [
   makeRendererUi('ext:reports', 'report', 'ext:report', 'Report'),
-  { pluginId: 'ext:reports', surface: 'tool.view', spec: { id: 'job', toolNames: ['job'], title: 'Dispatch', foldable: true, detailClient: { module: 'index.tsx', export: 'Job' } } },
+  { pluginId: 'ext:reports', surface: 'tool.view', spec: { id: 'job', toolNames: ['job'], title: 'Dispatch', line: [{ source: 'input', summary: 'label' }], detailClient: { module: 'index.tsx', export: 'Job' } } },
 ]
 const report = (id: number, runId: string, peers: string[] = []): ConversationEntry => ({
   id, kind: 'helmx.input', data: { origin: 'agent', text: runId,
@@ -364,9 +364,9 @@ test('图文按生成顺序展示，建议置尾，实时结算、手动折叠�
   const pluginId = 'ext:reports'
   const plugin = makePlugin({ id: pluginId, status: 'active', clientHashes: { 'index.tsx': 'seeded' } })
   const uiContributions: PluginUiContribution[] = [{ pluginId, surface: 'tool.view', spec: {
-    id: 'offer', actionId: 'offer', toolNames: ['suggest'], placement: 'after-answer', replaceRow: true, client: { module: 'index.tsx', export: 'Offer' },
+    id: 'offer', actionId: 'offer', toolNames: ['suggest'], placement: 'after-answer', client: { module: 'index.tsx', export: 'Offer' },
   } }, { pluginId, surface: 'tool.view', spec: {
-    id: 'chart', toolNames: ['chart'], placement: 'answer', replaceRow: true, client: { module: 'index.tsx', export: 'Chart' },
+    id: 'chart', toolNames: ['chart'], placement: 'answer', client: { module: 'index.tsx', export: 'Chart' },
   } }]
   const entries: ConversationEntry[] = [
     jobs[0]!,
@@ -434,8 +434,8 @@ test('插话前后的派工按普通步骤折叠，大纲只定位回答卡片',
   const plugin = makePlugin({ id: pluginId, status: 'active', clientHashes: { 'index.tsx': 'seeded' } })
   const view = { module: 'index.tsx', export: 'Item' }
   const toolViews = [
-    { pluginId, spec: { id: 'chart', toolNames: ['plot'], placement: 'answer' as const, replaceRow: true, client: view } },
-    { pluginId, spec: { id: 'build', toolNames: ['build'], foldable: true, title: 'Dispatch', detailClient: view } },
+    { pluginId, spec: { id: 'chart', toolNames: ['plot'], placement: 'answer' as const, client: view } },
+    { pluginId, spec: { id: 'build', toolNames: ['build'], title: 'Dispatch', detailClient: view } },
   ]
   const entries: ConversationEntry[] = [jobs[0]!, { id: 2, kind: 'helmx.input', data: { origin: 'human', text: '再画一张', createdAt: 20 }, createdAt: 20 },
     { id: 3, kind: 'pi.assistant', model: [{ role: 'assistant', responseId: 'demo', content: [
@@ -537,7 +537,7 @@ test.each(['answer', 'after-answer'] as const)('历史卡片 %s 按条目取回�
   const pluginId = 'ext:reports'
   const plugin = makePlugin({ id: pluginId, status: 'active', clientHashes: { 'index.tsx': 'seeded' } })
   const uiContributions: PluginUiContribution[] = [{ pluginId, surface: 'tool.view', spec: {
-    id: 'offer', actionId: 'offer', toolNames: ['suggest'], placement, replaceRow: true, client: { module: 'index.tsx', export: 'Offer' },
+    id: 'offer', actionId: 'offer', toolNames: ['suggest'], placement, client: { module: 'index.tsx', export: 'Offer' },
   } }]
   const actionId = 'ext:reports.offer'
   const source = 'content'.repeat(11000)
@@ -571,8 +571,8 @@ test('独立汇报、用户决定、上下文摘要按实际顺序共用详情�
   const pluginId = 'ext:reports'
   const plugin = makePlugin({ id: pluginId, status: 'active', clientHashes: { 'index.tsx': 'seeded' } })
   const uiContributions: PluginUiContribution[] = [makeRendererUi(pluginId, 'report', 'ext:result', 'Report'),
-    { pluginId, surface: 'tool.view', spec: { id: 'plan', toolNames: ['offer'], foldable: true, title: 'Plan',
-      summaryField: 'line', decisionField: 'choice', detailClient: { module: 'index.tsx', export: 'Decision' } } }]
+    { pluginId, surface: 'tool.view', spec: { id: 'plan', toolNames: ['offer'], title: 'Plan',
+      line: [{ source: 'meta', summary: 'line', outcome: 'choice' }], detailClient: { module: 'index.tsx', export: 'Decision' } } }]
   const call = (id: string) => ({ type: 'toolCall', name: 'offer', id, arguments: { prompt: 'private' } })
   const result = (id: number, toolCallId: string, details: object): ConversationEntry => ({ id, kind: 'pi.tool-result', model: [
     { role: 'toolResult', toolName: 'offer', toolCallId, content: 'ok', details },
@@ -619,7 +619,7 @@ test('远端审批移出最后一个步骤时保留已打开的详情，标题�
   const pluginId = 'ext:reports'
   const plugin = makePlugin({ id: pluginId, status: 'active', clientHashes: { 'index.tsx': 'seeded' } })
   const uiContributions: PluginUiContribution[] = [{ pluginId, surface: 'tool.view', spec: {
-    id: 'proposal', toolNames: ['proposal'], foldable: true, summaryField: 'name', decisionField: 'choice',
+    id: 'proposal', toolNames: ['proposal'], line: [{ source: 'meta', summary: 'name', outcome: 'choice' }],
     detailClient: { module: 'index.tsx', export: 'Decision' },
   } }]
   seedPluginClientModule(pluginId, 'index.tsx', { Decision: ({ status }: ToolViewProps) => <div>Proposal {status}</div> })

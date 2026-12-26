@@ -25,16 +25,18 @@ const TOOL_TITLES = {
 }
 
 export function registerSwarmUi(ctx: HelmxPluginContext): void {
-  const row = {
-    foldable: true, summaryField: 'summary',
-    detailClient: { module: 'conversation.tsx', export: 'SwarmToolDetail' },
-  }
+  const badge = { model: 'model', thinkingLevel: 'effort' }
   for (const name of SWARM_TOOL_NAMES) {
     const actionId = name.slice('swarm_'.length)
+    const showsModel = actionId === 'dispatch_worker' || actionId === 'switch_worker_model'
     ctx.ui.toolView({
-      ...row, id: name === 'swarm_dispatch_worker' ? 'swarm-dispatch' : name.replaceAll('_', '-'),
+      id: name === 'swarm_dispatch_worker' ? 'swarm-dispatch' : name.replaceAll('_', '-'),
       toolNames: [name], actionId, title: TOOL_TITLES[name],
-      ...(actionId === 'dispatch_worker' || actionId === 'switch_worker_model' ? { showModel: true } : {}),
+      line: [
+        { source: 'meta', summary: 'summary', ...(showsModel && badge) },
+        { source: 'input', summary: actionId === 'create_group' ? 'title' : 'name', ...(showsModel && badge) },
+      ],
+      detailClient: { module: 'conversation.tsx', export: 'SwarmToolDetail' },
     })
   }
   ctx.ui.slot({

@@ -4,10 +4,9 @@ import {
   ASK_CORE_OPERATIONS, AUTH_CORE_OPERATIONS, CONVERSATION_CORE_OPERATIONS, CONVERSATION_DTO_SCHEMAS,
   CORE_CLI_COMMAND_PATHS, CORE_HTTP_ROUTES, CORE_OPERATIONS, CREDENTIAL_CORE_OPERATIONS,
   MODEL_CORE_OPERATIONS, NODE_CORE_OPERATIONS, OMNIBOX_CORE_OPERATIONS, PLUGIN_CORE_OPERATIONS,
-  PREFERENCE_CORE_OPERATIONS, PROFILE_CORE_OPERATIONS, PROVIDER_CORE_OPERATIONS, REQUEST_SCHEMAS,
-  SKILL_CORE_OPERATIONS, SKILL_KITS_ACTION_EXPORT, SKILL_KITS_ACTION_RECORD, SKILL_KITS_ACTION_STATUS,
-  SKILL_KITS_EXPORT_OPERATION, SKILL_KITS_PLUGIN_ID, SKILL_KITS_RECORD_OPERATION, SKILL_KITS_STATUS_OPERATION,
-  TEMPLATE_CORE_OPERATIONS, assertSchemaCompilable, compileValidator, validateOrThrow, type CoreOperationSpec,
+  PREFERENCE_CORE_OPERATIONS, PROFILE_CORE_OPERATIONS, PROVIDER_CORE_OPERATIONS,
+  SKILL_CORE_OPERATIONS,
+  TEMPLATE_CORE_OPERATIONS, assertSchemaCompilable, validateOrThrow, type CoreOperationSpec,
 } from '../src/index.js'
 import { assertHelmxError, makeSummary } from './helpers/assert.js'
 
@@ -40,7 +39,7 @@ test('CORE_OPERATIONS aggregates all 13 core domains with unique keys, valid sch
       PROVIDER_CORE_OPERATIONS.length, CREDENTIAL_CORE_OPERATIONS.length, AUTH_CORE_OPERATIONS.length,
       PLUGIN_CORE_OPERATIONS.length, SKILL_CORE_OPERATIONS.length,
     ],
-    [11, 5, 7, 2, 3, 3, 14, 8],
+    [11, 5, 7, 2, 3, 3, 14, 5],
   )
   assert.deepEqual(
     [...new Set(CORE_OPERATIONS.map((op) => op.domain))].sort(),
@@ -132,7 +131,7 @@ test('CORE_OPERATIONS aggregates all 13 core domains with unique keys, valid sch
   }
 })
 
-test('CORE_OPERATIONS enforces action exclusion allowlist, domain policies, and companion skill-kit delegation', () => {
+test('CORE_OPERATIONS enforces action exclusion allowlist and domain policies', () => {
   const ALLOWED_NON_ACTION: Readonly<Record<string, string>> = {
     'nodes.issue': 'Issues one-time plaintext node JOIN token; human HTTP/CLI only.',
     'providers.list': 'Exposes raw upstream gateway config; agents use core:models.providers.',
@@ -192,7 +191,6 @@ test('CORE_OPERATIONS enforces action exclusion allowlist, domain policies, and 
     'asks.answer', 'asks.cancel',
     'plugins.config_set', 'plugins.enable', 'plugins.disable', 'plugins.reload', 'plugins.rescan',
     'skills.list', 'skills.catalog', 'skills.read', 'skills.save', 'skills.delete',
-    'skills.kits_status', 'skills.kits_record', 'skills.kits_export',
     'templates.save', 'templates.delete',
   ]) {
     const op = byKey.get(key)
@@ -200,28 +198,6 @@ test('CORE_OPERATIONS enforces action exclusion allowlist, domain policies, and 
     assert.equal(op.action.scope, undefined)
     assert.equal(op.http.processAuth, undefined)
   }
-
-  // Companion skill-kit operations: HTTP/schema/delegation contract
-  const status: CoreOperationSpec = SKILL_KITS_STATUS_OPERATION
-  const record: CoreOperationSpec = SKILL_KITS_RECORD_OPERATION
-  const exp: CoreOperationSpec = SKILL_KITS_EXPORT_OPERATION
-  assert.deepEqual([status.http.method, status.http.path, status.http.queryParams, status.http.bodyMode, status.http.methodNotAllowed], ['GET', '/api/skills/kits', ['nodeId', 'cwd', 'conversationId'], 'none', true])
-  assert.deepEqual([record.http.method, record.http.path, record.http.pathParams, record.http.pathValidators, record.http.bodyMode, record.http.methodNotAllowed], ['POST', '/api/skills/kits/:id/record', { id: 'id' }, { id: 'id' }, 'optional', true])
-  assert.deepEqual([exp.http.method, exp.http.path, exp.http.bodyMode, exp.http.methodNotAllowed], ['POST', '/api/skills/kits/export', 'required', true])
-  assert.equal(exp.inputSchema, REQUEST_SCHEMAS.skillKitExport)
-  assert.equal(exp.http.bodySchema, REQUEST_SCHEMAS.skillKitExport)
-  assert.equal(compileValidator(exp.inputSchema), compileValidator(REQUEST_SCHEMAS.skillKitExport))
-  assert.deepEqual(Object.keys((record.inputSchema as { properties: Record<string, unknown> }).properties).sort(), ['conversationId', 'cwd', 'id', 'nodeId', 'plugins', 'profiles', 'remove', 'templates'])
-  assert.deepEqual((record.inputSchema as { required: string[] }).required, ['id'])
-  assert.deepEqual([status.delegate, record.delegate, exp.delegate], [
-    { pluginId: SKILL_KITS_PLUGIN_ID, actionId: SKILL_KITS_ACTION_STATUS },
-    { pluginId: SKILL_KITS_PLUGIN_ID, actionId: SKILL_KITS_ACTION_RECORD },
-    { pluginId: SKILL_KITS_PLUGIN_ID, actionId: SKILL_KITS_ACTION_EXPORT },
-  ])
-  assert.deepEqual(
-    (CORE_OPERATIONS as readonly CoreOperationSpec[]).filter((op) => op.delegate !== undefined).map((op) => op.key),
-    ['skills.kits_status', 'skills.kits_record', 'skills.kits_export'],
-  )
 })
 
 test('CONVERSATION_DTO_SCHEMAS.summary validates optional forkedFrom lineage orthogonally to parentConversationId', () => {

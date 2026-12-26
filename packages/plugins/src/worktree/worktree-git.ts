@@ -104,6 +104,27 @@ export function matchWorktreeEntry(entries: readonly WorktreeEntry[], path: stri
   return entries.find((e) => normalizePathValue(e.path) === normalized) ?? entries.find((e) => e.path === path)
 }
 
+/** A copied .git file may point at another checkout. Require Git's own entry for this top level. */
+export async function probeLinkedWorktree(
+  exec: WorktreeNodePorts['exec'], nodeId: string, cwd: string, signal?: AbortSignal,
+): Promise<{ kind: 'linked'; root: string; mainPath: string } | { kind: 'none' | 'unknown' }> {
+  const run = (args: string[]) => exec(nodeId, cwd, ['git', ...args], { timeoutMs: 5000, signal })
+  const rev = await run(['rev-parse', '--is-inside-work-tree', '--path-format=absolute', '--git-dir', '--git-common-dir', '--show-toplevel'])
+  if (!rev.ok || rev.exitCode !== 0 || rev.timedOut) return { kind: 'unknown' }
+  const fields = rev.output.replace(/\r?\n$/, '').split(/\r?\n/)
+  const [inside, gitDir, commonDir, root] = fields
+  if (fields.length !== 4 || inside !== 'true' || !gitDir || !commonDir || !root) return { kind: 'unknown' }
+  if (normalizePathValue(gitDir) === normalizePathValue(commonDir)) return { kind: 'none' }
+
+  const list = await run(['worktree', 'list', '--porcelain', '-z'])
+  if (!list.ok || list.exitCode !== 0 || list.timedOut) return { kind: 'unknown' }
+  const entries = parseWorktreeList(list.output)
+  const entry = matchWorktreeEntry(entries, root)
+  const main = entries[0]
+  if (!main?.path || !entry || entry === main || entry.prunable) return { kind: 'unknown' }
+  return { kind: 'linked', root: normalizePathValue(root), mainPath: normalizePathValue(main.path) }
+}
+
 export async function gitExec(
   ports: WorktreeNodePorts,
   nodeId: string,

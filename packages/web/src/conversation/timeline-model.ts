@@ -27,7 +27,6 @@ import {
   type ResolvedSteeredAnchor, type SteeredTimelineItem,
 } from './timeline-trace-order.js'
 import type { WebMessageTranslator } from '../i18n/catalog.js'
-import { isSensitiveToolInputKey, redactDisplayText, redactInputField } from './credential-patterns.js'
 import { normalizeContextReference } from './context-references.js'
 
 export type { ToolResultTruncation }
@@ -198,7 +197,6 @@ export interface SettledTimelinePrefix {
 // ============================================================================
 const SPILL_ID_RE = /\[Artifact\]\s+id=([A-Za-z0-9][A-Za-z0-9._:-]{0,127})/
 const ART_REF_RE = /\bart_[A-Za-z0-9_-]{1,127}\b/
-const PREFERRED_TOOL_FIELDS = ['command', 'file_path', 'path', 'pattern', 'prompt', 'query', 'url', 'skill_id'] as const
 
 const isSafePositiveInt = (v: number): boolean => Number.isSafeInteger(v) && v > 0
 const nonEmptyString = (v: unknown): string | undefined => (typeof v === 'string' && v.trim() !== '' ? v : undefined)
@@ -358,7 +356,14 @@ export const matchTimelineRenderer = (entry: ConversationEntry, renderers: Reado
 
 const MCP_TOOL_PREFIX = 'mcp__helmx__'
 const ACTION_TOOLS = new Set(['run_action', MCP_META_TOOL_NAME, MCP_TOOL_PREFIX + MCP_META_TOOL_NAME])
+export const isActionTool = (name: string) => ACTION_TOOLS.has(name)
 type ToolViewLookup = (toolName: string, input: unknown) => QualifiedToolView | undefined
+
+function actionEnvelope(toolName: string, input: unknown) {
+  if (isActionTool(toolName) && isPlainRecord(input) && input.describe !== true && input.discover !== true && typeof input.actionId === 'string') {
+    return { actionId: input.actionId, input: input.input }
+  }
+}
 
 function buildToolViewIndex(toolViews: ReadonlyArray<QualifiedToolView> | undefined): ToolViewLookup | undefined {
   if (!toolViews?.length) return undefined
@@ -379,8 +384,9 @@ function buildToolViewIndex(toolViews: ReadonlyArray<QualifiedToolView> | undefi
   }
   return (toolName, input) => {
     let rank = byName.get(toolName)
-    if (ACTION_TOOLS.has(toolName) && isPlainRecord(input) && input.describe !== true && input.discover !== true && typeof input.actionId === 'string') {
-      const actionRank = byAction.get(input.actionId)
+    const envelope = actionEnvelope(toolName, input)
+    if (envelope) {
+      const actionRank = byAction.get(envelope.actionId)
       if (actionRank !== undefined && (rank === undefined || actionRank < rank)) rank = actionRank
     }
     return rank === undefined ? undefined : sorted[rank]
@@ -390,30 +396,12 @@ function buildToolViewIndex(toolViews: ReadonlyArray<QualifiedToolView> | undefi
 export const findToolView = (toolName: string, toolViews: ReadonlyArray<QualifiedToolView> | undefined, input?: unknown): QualifiedToolView | undefined =>
   buildToolViewIndex(toolViews)?.(toolName, input)
 
-export function toolSummaryText(toolName: string, input: unknown): string {
-  let raw = ''
-  if (toolName === 'ask_user' && isStringRecord(input)) {
-    raw = Array.isArray(input.questions) && isStringRecord(input.questions[0]) ? nonEmptyString(input.questions[0].question)?.trim() ?? '' : ''
-  }
-  if (raw === '' && typeof input === 'string') raw = input
-  else if (raw === '' && isStringRecord(input)) {
-    for (const key of PREFERRED_TOOL_FIELDS) {
-      if (isSensitiveToolInputKey(key)) continue
-      const v = input[key]
-      if (typeof v === 'string' && v !== '') { raw = v; break }
-    }
-    if (raw === '') {
-      raw = Object.entries(input)
-        .filter(([k]) => !isSensitiveToolInputKey(k))
-        .slice(0, 3)
-        .map(([k, v]) => {
-          const s = typeof v === 'string' ? redactDisplayText(v).text : JSON.stringify(v, redactInputField) ?? ''
-          return `${k}=${s.length > 24 ? `${s.slice(0, 24)}…` : s}`
-        })
-        .join(' ')
-    }
-  }
-  return redactDisplayText(raw.split('\n')[0]?.trim() ?? '').text
+/** Direct tools may have an ordinary argument named input. Only unwrap a matched action envelope. */
+export function actionToolInput(tool: ToolTrace): unknown {
+  const actionId = tool.toolView?.spec.actionId
+  if (!actionId || !isActionTool(tool.toolName)) return tool.input
+  const envelope = actionEnvelope(tool.toolName, tool.input)
+  return envelope?.actionId === `${tool.toolView?.pluginId}.${actionId}` ? envelope.input : undefined
 }
 
 export const detectArtifactRef = (text: string | undefined): string | undefined =>

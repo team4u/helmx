@@ -77,6 +77,7 @@ export function ModelPicker({ conversation, isSplit, nextTurnMode, onSessionChan
       open={open}
       onOpenChange={setOpen}
       effectiveModel={displayEffectiveModel}
+      excludeAgentTurnModels={conversation.requiresHostTools}
       effectiveTierRef={tierRef}
       activeThinkingLevel={conversation.thinkingLevel}
       nextTurnMode={nextTurnMode}

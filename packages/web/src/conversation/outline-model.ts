@@ -144,7 +144,7 @@ function appendAssistantNodes(
     if (placement === 'step') return
     const line = toolLinePresentation(tool, locale)
     const ask = tool.toolName === 'ask_user'
-    const title = ask ? tt('conv.ask.questionRowTitle') : placement === 'decision' ? line.title : tool.toolName
+    const title = ask ? tt('conv.ask.questionRowTitle') : line.title
     const summary = ask ? formatAskUserInlineSummary(parseAskUserToolMeta(tool.presentationMeta), line.summary)
       : line.summary
     out.push({

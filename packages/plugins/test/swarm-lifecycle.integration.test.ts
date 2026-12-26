@@ -377,9 +377,9 @@ describe('builtin:swarm lifecycle, activation & index governance', { concurrent:
       const coord = await env.createCoord('Meta Coord')
       const views = kernel.plugins.listUi().flatMap(u => u.pluginId === SWARM_PLUGIN_ID && u.surface === 'tool.view' ? [u.spec as ToolViewSpec] : [])
       assert.deepEqual(views.flatMap(view => view.toolNames).sort(), [...SWARM_TOOL_NAMES].sort())
-      assert.deepEqual(views.filter(view => view.showModel).flatMap(view => view.toolNames).sort(), ['swarm_dispatch_worker', 'swarm_switch_worker_model'])
+      assert.deepEqual(views.filter(view => view.line?.some(row => row.model)).flatMap(view => view.toolNames).sort(), ['swarm_dispatch_worker', 'swarm_switch_worker_model'])
       for (const view of views) {
-        assert.ok(view.foldable && view.title && !view.client && !view.replaceRow)
+        assert.ok(!view.placement && view.title && !view.client && !view.replaceRow)
         assert.deepEqual(view.toolNames, [`swarm_${view.actionId}`])
         assert.deepEqual(view.detailClient, { module: 'conversation.tsx', export: 'SwarmToolDetail' })
       }

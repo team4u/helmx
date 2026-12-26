@@ -1,6 +1,6 @@
 /**
  * `builtin:notes` unit & real `KernelRuntime` integration tests:
- * parser/path/defaults, bootstrap/anti-preemption, all 25 public actions + CRUD/CAS/redaction/symlinks,
+ * parser/path/defaults, bootstrap/anti-preemption, all public actions + CRUD/CAS/redaction/symlinks,
  * onTurnSettled + two-phase disable guard, HTTP /assets routes, multi-vault + restrictToCwd + completer/resolver,
  * Phase 2 FTS5/backlinks/#L/capture/Git, remote-node E2E, model_not_configured,
  * pagination, @ context truncation, grep, edit + Plan Mode guard, rename, folders, dual-track reconcile, agent_turn guard,
@@ -182,7 +182,7 @@ test('bootstrap, restart preservation, anti-preemption, onTurnSettled & two-phas
   assert.ok((await h.kernel.profiles.get(NOTES_PROFILE_ID)) !== undefined)
 })
 
-test('25 public actions, Vault CRUD/CAS/redaction/symlinks, config fallback, and HTTP /assets routes', async (t) => {
+test('public actions, Vault CRUD/CAS/redaction/symlinks, config fallback, and HTTP /assets routes', async (t) => {
   const outsideDir = await openNotesTestDir(t, 'helmx-notes-outside-', { 'outside.md': '# Outside\n', 'diagram-copy.png': PNG_1X1_BYTES })
   const h = await openNotesTestVault(t, {
     files: {
@@ -206,6 +206,7 @@ test('25 public actions, Vault CRUD/CAS/redaction/symlinks, config fallback, and
     ['update_vault', false, ['notes', 'update-vault'], [{ field: 'id', required: true }]], ['remove_vault', false, ['notes', 'remove-vault'], [{ field: 'id', required: true }]],
     ['complete_notes', true, ['notes', 'complete_notes'], undefined], ['index', true, ['notes', 'index'], undefined],
     ['search', true, ['notes', 'search'], [{ field: 'query', required: true }]], ['read', true, ['notes', 'read'], [{ field: 'path', required: true }]],
+    ['read_text', true, ['notes', 'read-text'], [{ field: 'path', required: true }]],
     ['grep', true, ['notes', 'grep'], [{ field: 'path', required: true }, { field: 'query', required: false }]], ['edit', false, ['notes', 'edit'], [{ field: 'path', required: true }]],
     ['create', false, ['notes', 'create'], undefined], ['import', false, ['notes', 'import'], [{ field: 'sourcePath', required: false }]],
     ['save', false, ['notes', 'save'], [{ field: 'path', required: true }]], ['rename', false, ['notes', 'rename'], [{ field: 'path', required: true }]],
@@ -380,7 +381,7 @@ test('multi-vault, restrictToCwd, complete_notes, Phase 2 Knowledge Hub (FTS5/ba
   const resolver = notesResolver(h.kernel)
   const convSum = h.kernel.conversations.getConversation(conv.id)
   const sliced = await resolver.resolve({ reference: { provider: NOTES_PLUGIN_ID, id: 'topics/cache-architecture.md#L5-L6', label: 'Slice' }, conversation: convSum, maxBytes: 24_576 })
-  assert.ok(sliced.content.includes('Line 6: First.') && sliced.contextHint?.includes('builtin:notes.edit'))
+  assert.ok(sliced.content.includes('Line 6: First.') && sliced.contextHint?.includes('builtin:notes.read_text') && sliced.contextHint.includes('builtin:notes.grep'))
   await assertRejectsCode(() => resolver.resolve({ reference: { provider: NOTES_PLUGIN_ID, id: 'topics/cache-architecture.md#L10-L5', label: 'Bad' }, conversation: convSum, maxBytes: 24_576 }), 'validation_error', 400)
 
   const cap = await h.invoke('capture_conversation', { conversationId: conv.id, hint: 'Redis latency notes' })

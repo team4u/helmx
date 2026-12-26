@@ -19,7 +19,7 @@ import {
   pickDefinedFields,
   redactJsonValue,
   type CoreRpcContract,
-  type CoreHandlerOperationKey,
+  type CoreActionOperationKey,
   type CoreOperationSpec,
   type PluginActionContext,
   type PluginManagementPort,
@@ -71,7 +71,7 @@ type CommandInput<K> = K extends keyof CommandInputs ? CommandInputs[K]
   : K extends keyof CoreRpcContract ? CoreRpcContract[K]['input'] : Record<string, unknown>
 
 export type CoreOperationCommands<TOps extends readonly CoreOperationSpec[]> = {
-  readonly [K in CoreHandlerOperationKey<TOps>]: CoreOperationCommand<CommandInput<K>>
+  readonly [K in CoreActionOperationKey<TOps>]: CoreOperationCommand<CommandInput<K>>
 }
 
 function actionCaller(context: PluginActionContext): CoreOperationCaller {
@@ -89,7 +89,7 @@ export function registerCoreActionsFromOperations<const TOps extends readonly Co
   operations: TOps,
   commands: CoreOperationCommands<TOps>,
 ): void {
-  type Key = CoreHandlerOperationKey<TOps>
+  type Key = CoreActionOperationKey<TOps>
   for (const spec of operations) {
     if (spec.action === false) continue
     const actionSpec = spec.action
@@ -108,10 +108,6 @@ export function registerCoreActionsFromOperations<const TOps extends readonly Co
       inputSchema: actionSpec.inputSchema ?? spec.inputSchema,
       outputSchema: spec.outputSchema,
     })
-    if (spec.delegate !== undefined) {
-      pluginHost.registerCoreAction(`core:${spec.domain}`, metadata, { delegate: spec.delegate })
-      continue
-    }
     const command = commands[spec.key as Key]
     if (!command) throw new Error(`Missing core action command for operation ${spec.key}`)
     pluginHost.registerCoreAction(`core:${spec.domain}`, {

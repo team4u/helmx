@@ -10,15 +10,15 @@ import {
 export const BTW_PLAN_MODE_SECTION_ID = 'btw.plan-mode' as const
 export const BTW_PLAN_MODE_SECTION = [
   '<btw_plan_mode>',
-  'The parent conversation is in READ-ONLY Plan Mode. Only read-only inspection is allowed in this /btw query.',
-  'Use `read`, `read_artifact`, and `load_skill` for inspection; use `bash` and `run_action` strictly for read-only observation/queries. Never edit workspace files, write artifacts, mutate host/external state, or run non-idempotent actions.',
+  'READ-ONLY Plan Mode applies to this /btw query. Only read-only inspection is allowed.',
+  'Use `read`, `read_artifact`, and `load_skill` for inspection. Use `bash` and `run_action` strictly for read-only observation/queries. Never edit workspace files, write artifacts, mutate host/external state, or run non-idempotent actions.',
   '</btw_plan_mode>',
 ].join('\n')
 
-/** Stateful UI & delegation tools disallowed inside managed `#btw` side conversations. */
-export const BTW_DISALLOWED_SIDE_EFFECT_TOOLS: ReadonlySet<string> = new Set([
-  'ask_user', 'update_steps', 'plan_save', 'plan_propose', 'subagent', 'SubagentWorkflow', 'swarm_create_group', 'swarm_dispatch_worker',
-])
+export const BTW_SECTION = {
+  id: 'btw.side-question',
+  text: 'Answer this temporary side question directly. Do not delegate, create ongoing work, request approvals or manage other conversations. Use run_action only for declared read-only queries. Do not bypass these limits through the CLI or other tools.',
+}
 
 const USAGE_KEYS = ['input', 'output', 'cacheRead', 'cacheWrite', 'totalTokens'] as const
 const truncateText = (text: string, maxChars: number): string =>

@@ -1,15 +1,16 @@
 /**
- * builtin:btw: temporary `/btw` forked side-question conversation with frozen prompt-prefix
- * cache reuse, native right-stage ConversationPane multi-turn interaction, attention-gated
+ * builtin:btw: temporary `/btw` forked side-question conversation with an independent tool policy,
+ * native right-stage ConversationPane multi-turn interaction, attention-gated
  * composer dock tray, in-place promotion (`keep`), explicit `dismiss`, and idle TTL reaping.
  */
 import {
-  pickDefinedFields,
+  pickDefinedFields, CONVERSATION_TOOL_POLICY_CAPABILITY_ID, type ConversationToolPolicyCapability,
   s,
   COMPOSER_DOCK_SLOT, CONVERSATION_SELECTION_SLOT,
   type PluginActionContext, type PluginActionCliSpec, type PluginDefinition, type Schema,
 } from '@helmx/protocol'
 import { resolvePluginClientAssets } from './asset-paths.js'
+import { CONVERSATION_SPAWN_GUARD_CAPABILITY_ID, type ConversationSpawnGuardCapability } from './contracts.js'
 import { registerReadOnlyGuard } from './conversation-guards.js'
 import { resolveTargetConversationId } from './shared-helpers.js'
 import {
@@ -24,6 +25,7 @@ import {
   BTW_STOP_INPUT_SCHEMA, BTW_STOP_OUTPUT_SCHEMA, BTW_TURNS_INPUT_SCHEMA, BTW_TURNS_OUTPUT_SCHEMA,
   type BtwKvRecord, type BtwPluginConfig, type BtwPluginOptions, type BtwSessionState,
 } from './btw/contracts.js'
+import { BTW_PLAN_MODE_SECTION, BTW_PLAN_MODE_SECTION_ID, BTW_SECTION } from './btw/prompt.js'
 import { BtwRunner } from './btw/runner.js'
 
 export {
@@ -64,7 +66,7 @@ export function createBtwPlugin(options: BtwPluginOptions = {}): PluginDefinitio
           default: '',
           'x-helmx': {
             title: { en: 'Override model', 'zh-CN': '覆盖模型' },
-            description: { en: 'Optional model ID used for /btw side questions (leave empty to reuse the parent conversation model for prompt-cache hits).', 'zh-CN': '可选：为 /btw 旁路提问指定模型 ID（留空则复用当前会话模型以命中提示词前缀缓存）。' },
+            description: { en: 'Optional model ID used for /btw side questions (leave empty for the conversation default).', 'zh-CN': '可选：为 /btw 旁路提问指定模型 ID（留空使用会话默认模型）。' },
           },
         })),
         timeoutMs: s.optional(s.integer({
@@ -105,18 +107,26 @@ export function createBtwPlugin(options: BtwPluginOptions = {}): PluginDefinitio
       })
 
       registerReadOnlyGuard(ctx, id => runner.isReadOnlyBtwConversation(id)
-        ? `/btw session #${id} inherits read-only planning mode` : undefined)
+        ? `/btw session #${id} only allows read-only actions` : undefined)
 
+      ctx.provide<ConversationSpawnGuardCapability>(CONVERSATION_SPAWN_GUARD_CAPABILITY_ID, {
+        assertCanSpawn: id => runner.assertAgentSpawnAllowed(id),
+      })
       ctx.hook.onAgentSpawn((request) => { runner.assertAgentSpawnAllowed(request.parentConversationId); return { action: 'continue' } }, { priority: 400 })
+      ctx.provide<ConversationToolPolicyCapability>(CONVERSATION_TOOL_POLICY_CAPABILITY_ID, {
+        appliesTo: id => runner.hasToolPolicy(id),
+        resolve: id => runner.toolPolicy(id),
+      })
       ctx.hook.onBeforeTurn((turn) => {
-        const transformed = runner.filterBeforeTurn(turn)
-        return transformed === undefined
-          ? { action: 'continue' }
-          : { action: 'transform', value: { ...turn, tools: transformed.tools as typeof turn.tools, sections: transformed.sections } }
+        const id = turn.conversation.id
+        if (!runner.isManagedBtwConversation(id)) return { action: 'continue' }
+        const sections = turn.sections.filter(s => s.id !== BTW_SECTION.id && s.id !== BTW_PLAN_MODE_SECTION_ID)
+        sections.push(BTW_SECTION)
+        if (runner.isReadOnlyBtwConversation(id)) sections.push({ id: BTW_PLAN_MODE_SECTION_ID, text: BTW_PLAN_MODE_SECTION })
+        return { action: 'transform', value: { ...turn, sections } }
       }, { priority: -50 })
       ctx.hook.onTurnSettled((p) => runner.handleTurnSettled(p.conversation.id, p.outcome, p.error, p.assistantText))
 
-      ctx.host.onEvent('conversation.turn_context', (event) => runner.handleTurnContext(event.conversationId))
       ctx.host.onEvent('conversation.upsert', (p) => runner.handleConversationUpsert(p))
       ctx.host.onEvent('conversation.entry', (p) => runner.handleConversationEntry(p))
       ctx.host.onEvent('conversation.deleted', (p) => runner.handleConversationDeleted(p))

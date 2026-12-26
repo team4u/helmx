@@ -120,6 +120,15 @@ test('Phase 2 E2E: real Hub /api/mcp + hxr~ scoped token + Swarm external ACP me
 
   await saveAgent('fake-swarm', 'Fake ACP Swarm Worker', { FAKE_ACP_STATE_FILE: stateFile, FAKE_ACP_MCP_SWARM: '1' })
 
+  const grant = kernel.processTokens.createScopedProcessToken({ nodeId: 'local', principal: 'test:catalog', conversationId: rootConvId,
+    allowActions: ['builtin:swarm.create_group', 'builtin:swarm.dispatch_worker', 'builtin:swarm.update_group'] })
+  t.onTestFinished(() => grant.dispose())
+  const catalog = async () => {
+    const res = await fetch(`${hub.url}/api/actions`, { headers: { authorization: `Bearer ${grant.token}` } })
+    assert.equal(res.status, 200)
+    return await res.json() as Array<{ id: string; toolName?: string }>
+  }
+  assert.deepEqual((await catalog()).map(a => a.id), ['create_group'])
   const reports: string[] = []
   faux.setResponses([
     () => fauxToolMsg('swarm_create_group', { title: 'ACP MCP Integration Swarm', objective: 'Verify external ACP worker posts back through real /api/mcp' }),
@@ -131,6 +140,9 @@ test('Phase 2 E2E: real Hub /api/mcp + hxr~ scoped token + Swarm external ACP me
   await waitFor(() => reports.length >= 1, { timeoutMs: 25_000 })
   await kernel.conversations.waitForIdle(rootConvId)
 
+  const active = await catalog()
+  assert.equal(active.find(a => a.id === 'dispatch_worker')?.toolName, 'swarm_dispatch_worker')
+  assert.ok(active.some(a => a.id === 'update_group' && a.toolName === undefined))
   const mcpFlow = readStateEvents(stateFile).find((e) => e['event'] === 'mcp_swarm_flow')!
   assert.ok(mcpFlow !== undefined)
   assert.deepEqual([mcpFlow['url'], mcpFlow['initStatus'], mcpFlow['listStatus'], mcpFlow['callStatus']], [`${hub.url}/api/mcp`, 200, 200, 200])
@@ -215,9 +227,8 @@ test('T9/T10 E2E: top-level human ACP conversation mounts /api/mcp with hxr~ tok
   assert.ok(String(flow['forbiddenRouteText'] ?? '').includes('process_token_action_forbidden'))
   assert.ok(String(flow['discoverWfText'] ?? '').includes('builtin:workflow.subagent') && String(flow['discoverWfText'] ?? '').includes('builtin:workflow.run_graph'))
   const swarmActions = JSON.parse(String(flow['discoverSwarmText'])) as Array<{ actionId: string; toolName?: string }>
-  assert.equal(swarmActions.find(a => a.actionId === 'builtin:swarm.dispatch_worker')?.toolName, 'swarm_dispatch_worker')
-  const updateGroup = swarmActions.find(a => a.actionId === 'builtin:swarm.update_group')
-  assert.ok(updateGroup && updateGroup.toolName === undefined)
+  assert.equal(swarmActions.find(a => a.actionId === 'builtin:swarm.create_group')?.toolName, 'swarm_create_group')
+  assert.ok(!swarmActions.some(a => a.actionId === 'builtin:swarm.dispatch_worker' || a.actionId === 'builtin:swarm.update_group'))
   assert.equal(((flow['tools'] ?? []) as Array<{ name: string }>).some((x) => x.name.includes('asks_answer') || x.name.includes('credentials')), false)
   assert.ok(JSON.stringify(flow['selfAbortResult'] ?? {}).includes('self_mutation_forbidden'))
 

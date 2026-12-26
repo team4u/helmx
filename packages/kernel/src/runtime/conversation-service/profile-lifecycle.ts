@@ -281,6 +281,7 @@ export function updateConversationConfiguration(
     const patchTierThinking = selected?.tierThinkingLevel
     const nextProfileId = patch.profileId ?? meta.profileId
     const effectiveDetails = await resolveEffectiveModelDetails(ctx, nextOverride, nextProfileId)
+    if (effectiveDetails && (patch.model !== undefined || patch.profileId !== undefined)) ctx.registry.assertConversationModelAllowed(id, effectiveDetails.provider)
     const effectiveModel = effectiveDetails?.canonicalRef
     const modelSwitched = patch.model !== undefined && ((effectiveModel ?? '') !== meta.model || (nextOverride ?? '') !== (meta.modelOverride ?? ''))
     const nextThinkingOverride =
@@ -360,6 +361,7 @@ export async function applyRuntimeModelOverride(
       assertNoPendingAsk()
       const meta = requireConv(ctx.store, id)
       const resolved = ctx.registry.resolveModelRef(target.model.trim())
+      ctx.registry.assertConversationModelAllowed(id, resolved.provider)
       assertRuntimeModelAvailable(ctx, resolved, target.model)
       ctx.assertResolvedModelEnabled(resolved)
       ref = { provider: resolved.provider, modelId: resolved.modelId }

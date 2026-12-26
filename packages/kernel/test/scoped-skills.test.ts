@@ -2,7 +2,6 @@
  * Coordinate-scoped skill discovery, HTTP `/api/skills*`, `core:skills` actions, `load_skill` tool,
  * `ScopedSkillService.readForHost`, `readFileBounded` TOCTOU symlink guard, and `TurnContextAssembler`.
  */
-import { isHelmxError } from './helpers/errors.js'
 import assert from 'node:assert/strict'
 import { mkdirSync, readFileSync, renameSync, symlinkSync, writeFileSync } from 'node:fs'
 import { realpath } from 'node:fs/promises'
@@ -19,7 +18,7 @@ import { DEFAULT_KEEPALIVE_MS, DEFAULT_MAX_PENDING_BYTES, decodeSegment, handleS
 import { assertRejectsCode, makeConversationSummary, useTempDir as allocTempDir, type CleanupRegistrar } from './helpers.js'
 import { makeSkillFixtureDir } from './helpers/store-fixture.js'
 import { openTestRuntime } from './helpers/runtime-fixture.js'
-import { makeTestPlugin, createTestPluginHost } from './helpers/plugin-fixture.js'
+import { createTestPluginHost } from './helpers/plugin-fixture.js'
 import {
   MAX_NODE_SKILLS,
   MAX_NODE_SKILL_FILE_BYTES,
@@ -313,29 +312,18 @@ test('load_skill live reads, path safety, whitelist, caps, permission fail, syml
 })
 
 test('core:skills.{catalog,read}, HTTP routes, remote root precedence, and TOCTOU offline races', async (t) => {
-  // Delegation of kits_* actions only when builtin:skill-kits is registered
-  const probeEnv = await createSkillEnv(t)
-  assert.equal(probeEnv.host.listActions().filter((m) => m.pluginId === 'core:skills').length, 5)
-  assert.throws(() => probeEnv.host.prepareAction('core:skills', 'kits_status', {}, {}), isHelmxError('unknown_plugin', 404))
-  await probeEnv.host.register(makeTestPlugin('builtin:skill-kits', (ctx) => {
-    for (const id of ['status', 'record', 'export']) {
-      ctx.action({ id, description: id, visibility: 'internal', inputSchema: { type: 'object' }, outputSchema: { type: 'object' }, handler: () => ({ by: 'plugin' }) })
-    }
-  }), { enabled: true })
-  const manifests = probeEnv.host.listActions().filter((m) => m.pluginId === 'core:skills')
-  assert.equal(manifests.length, 8)
-  assert.equal(probeEnv.host.listActions().some((m) => m.pluginId === 'builtin:skill-kits' && m.visibility !== 'internal'), false)
-  assert.deepEqual(await probeEnv.host.invokeAction('core:skills', 'kits_status', {}, {}, { surface: 'http' }), { by: 'plugin' })
+  const env = await createSkillEnv(t)
+  const manifests = env.host.listActions().filter((m) => m.pluginId === 'core:skills')
+  assert.equal(manifests.length, 5)
   for (const m of manifests) {
     assert.equal(m.exposeToPrompt, false); assert.equal(m.scope, undefined)
-    assert.equal(m.idempotent, ['save', 'delete', 'kits_record'].includes(m.id) ? undefined : true)
+    assert.equal(m.idempotent, ['save', 'delete'].includes(m.id) ? undefined : true)
   }
 
   const wsA = allocTempDir(t, 'helmx-core-skills-a-'); const wsB = allocTempDir(t, 'helmx-core-skills-b-')
   writeNodeSkill(wsA, 'shared-name', SKILL_MD('Node Variant', 'shadowed'))
   writeNodeSkill(wsA, 'node-only', SKILL_MD('Node Only', 'node body'), { 'references/guide.md': '# node guide\n' })
   writeNodeSkill(wsB, 'ws-b-skill', SKILL_MD('WS B', 'from B'))
-  const env = await createSkillEnv(t)
   writeHubSkill(env.dataDir, 'shared-name', SKILL_MD('Hub Variant', 'hub wins'))
   env.conversations.set(1, makeConv(1, { cwd: wsA }))
 
@@ -364,7 +352,7 @@ test('core:skills.{catalog,read}, HTTP routes, remote root precedence, and TOCTO
   const callHttp = (urlPath: string, segs: string[]) => handleSkillsDomain({
     request: new Request(`http://hub${urlPath}`), method: 'GET', segments: segs.map(decodeSegment),
     sse: { maxPendingBytes: DEFAULT_MAX_PENDING_BYTES, keepaliveMs: DEFAULT_KEEPALIVE_MS }, url: new URL(`http://hub${urlPath}`),
-  }, { skills: env.skills, scopedSkills: env.scopedSkills, plugins: env.host }, undefined)
+  }, { skills: env.skills, scopedSkills: env.scopedSkills }, undefined)
   const hCat = await callHttp(`/api/skills/scoped/catalog?nodeId=local&cwd=${encodeURIComponent(wsA)}`, ['skills', 'scoped', 'catalog'])
   assert.equal(hCat.status, 200); assert.deepEqual(((await hCat.json()) as { shadowedHubSkillIds: string[] }).shadowedHubSkillIds, ['shared-name'])
   const hRead = await callHttp(`/api/skills/node-only?path=${encodeURIComponent('references/guide.md')}&nodeId=local&cwd=${encodeURIComponent(wsA)}`, ['skills', 'node-only'])
@@ -568,8 +556,9 @@ test('ScopedSkillService.readForHost (conversation & standalone scopes) and load
 
   kEnv.conversations.set(10, makeConv(10, { nodeId: 'remote-1', cwd: kitWs }))
   const expectedRoot = [
-    '<skill_files>', 'references/guide.md', 'workflows/audit.js', 'helmx/kit.json',
+    '<skill_files>', 'helmx/kit.json',
     'helmx/profiles/reviewer/SYSTEM.md', 'helmx/profiles/reviewer/profile.json', 'helmx/templates/templates.json',
+    'references/guide.md', 'workflows/audit.js',
     'helmx/plugins/app/ (25 files: index.mjs, plugin.json, dist-client/... — pass path to load_skill to list)', '</skill_files>',
   ].join('\n')
   for (const id of ['hub-kit', 'remote-kit']) {
@@ -713,24 +702,24 @@ test('restricted skill catalogs, reads, and kit resolution share canonical cwd a
   assert.equal(await scoped.readForHost('hub-skill', 'workflows/run.js', { conversationId: 1 }), 'HUB')
   assert.equal(await scoped.readForHost('contained', 'workflows/run.js', { nodeId: 'remote-1', cwd: cwdAlias, profileId: 'locked-workspace' }), 'CONTAINED')
 
-  const kits = await scoped.listKitSkills({ conversationId: 3 })
+  const kits = await scoped.listSkillSources({ conversationId: 3 })
   assert.equal(kits.find(({ summary }) => summary.id === 'contained')?.directory, await realpath(contained))
-  const remoteKits = await scoped.listKitSkills({ conversationId: 1 })
+  const remoteKits = await scoped.listSkillSources({ conversationId: 1 })
   const remoteRead = remoteKits.find(({ summary }) => summary.id === 'contained')?.readRemoteFile
   assert.ok(remoteRead)
   assert.equal(await remoteRead('helmx/kit.json'), '{"schemaVersion":1}')
   symlinkSync(join(contained, 'helmx'), join(contained, 'linked-helmx'), 'junction')
   assert.equal(await scoped.readForHost('contained', 'linked-helmx/kit.json', { conversationId: 1 }), '{"schemaVersion":1}')
   await assertRejectsCode(() => remoteRead('linked-helmx/kit.json'), 'skill_path_escape')
-  assert.equal((await scoped.listKitSkills({ conversationId: 1 })).find(({ summary }) => summary.id === 'machine-skill')?.directory, undefined)
+  assert.equal((await scoped.listSkillSources({ conversationId: 1 })).find(({ summary }) => summary.id === 'machine-skill')?.directory, undefined)
   assert.equal((await scoped.readScoped({ skillId: 'machine-skill', conversationId: 1 })).text, SKILL_MD('Machine', 'machine scope'))
 
   await env.profiles.save({ id: 'locked-whitelist', restrictToCwd: true, skills: ['contained'] })
   env.conversations.set(4, makeConv(4, { nodeId: 'remote-1', cwd: cwdAlias, profileId: 'locked-whitelist' }))
   const coordinate = { nodeId: 'remote-1', cwd: cwdAlias }
   assert.deepEqual((await scoped.listCatalog(coordinate, 4)).skills.map(({ id }) => id), ['contained'])
-  assert.deepEqual((await scoped.listKitSkills(coordinate, 4)).map(({ summary }) => summary.id), ['contained'])
-  assert.deepEqual(await scoped.listKitSkills({}, 4), [])
+  assert.deepEqual((await scoped.listSkillSources(coordinate, 4)).map(({ summary }) => summary.id), ['contained'])
+  assert.deepEqual(await scoped.listSkillSources({}, 4), [])
   await assertRejectsCode(() => scoped.readScoped({ ...coordinate, skillId: 'workspace-skill' }, 4), 'skill_not_available')
   await assertRejectsCode(() => scoped.readHubForCaller('hub-skill', 'workflows/run.js', 4), 'skill_not_available')
 })
@@ -792,7 +781,7 @@ test('managed registration and plugin lifecycle control visibility across scoped
   renameSync(managedFile, retiredFile)
   assert.equal(await get(id), undefined)
   await assertRejectsCode(() => scoped.readScoped({ ...scope, skillId: id }), 'skill_discovery_failed', 502)
-  await assertRejectsCode(() => scoped.listKitSkills(scope), 'skill_discovery_failed', 502)
+  await assertRejectsCode(() => scoped.listSkillSources(scope), 'skill_discovery_failed', 502)
   renameSync(retiredFile, managedFile)
 
   await kernel.plugins.disable(pluginId)
@@ -832,13 +821,13 @@ test('canonical claims are ranked globally and companion reads stay inside the w
     const winner = catalog.skills.find(({ id }) => id === 'shared')!
     assert.deepEqual(winner.shadowed?.map(({ kind }) => kind), origins)
     assert.equal(await scoped.readForHost('shared', 'workflows/run.js', scope), expected)
-    const kit = (await scoped.listKitSkills(scope)).find(({ summary }) => summary.id === 'shared')!
+    const kit = (await scoped.listSkillSources(scope)).find(({ summary }) => summary.id === 'shared')!
     assert.equal(await kit.readRemoteFile?.('helmx/kit.json'), expected)
   }
   await selection(projectScope, 'project', ['machine', 'hub-custom', 'hub-agents'])
   await selection(nodeScope, 'machine', ['hub-custom', 'hub-agents'])
   assert.equal(await scoped.readForHost('shared', 'workflows/run.js'), 'hub')
-  assert.equal((await scoped.listKitSkills({})).find(({ summary }) => summary.id === 'shared')?.directory, await realpath(hub))
+  assert.equal((await scoped.listSkillSources({})).find(({ summary }) => summary.id === 'shared')?.directory, await realpath(hub))
   await assertRejectsCode(() => scoped.readScoped({ ...projectScope, skillId: 'shared', path: 'workflows/machine-only.js' }), 'not_found')
 
   const localScope = { nodeId: 'local', cwd }
@@ -870,7 +859,7 @@ test('canonical claims are ranked globally and companion reads stay inside the w
   const offline = await createSkillEnv(t, { dataDir: env.dataDir, hubAgents, online: () => false })
   assert.equal((await offline.scopedSkills.listCatalog(nodeScope)).skills.find(({ id }) => id === 'shared')?.origin?.path, hub)
   await assertRejectsCode(() => offline.scopedSkills.readScoped({ ...nodeScope, skillId: 'shared' }), 'node_offline', 409)
-  await assertRejectsCode(() => offline.scopedSkills.listKitSkills(nodeScope), 'node_offline', 409)
+  await assertRejectsCode(() => offline.scopedSkills.listSkillSources(nodeScope), 'node_offline', 409)
 })
 
 test('Hub scopes use the Hub libraries without a separate local machine scan', async (t) => {

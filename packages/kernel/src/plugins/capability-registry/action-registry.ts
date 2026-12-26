@@ -20,11 +20,9 @@ import {
   validateActionVisibilityAndMeta,
   validateCoreNamespaceAction,
   type RegisteredManifest,
-  type RegistrableActionSpec,
 } from '../action-validation.js';
 
-export type ActionInvocationSurface = 'http' | 'run_action' | 'tool' | 'plugin' | 'delegate';
-export type { RegistrableActionSpec } from '../action-validation.js';
+export type ActionInvocationSurface = 'http' | 'run_action' | 'tool' | 'plugin';
 
 export interface ActionCallerIdentity {
   readonly surface: ActionInvocationSurface;
@@ -34,22 +32,16 @@ export interface ActionCallerIdentity {
   /**
    * Caller-declared intent: `'query'` only ever *narrows* the call — `prepareAction` refuses to run any action
    * whose final execution target is not `readOnly: true` (403 `action_not_read_only`). It never widens
-   * visibility/scope/guard checks and is re-verified on the server for every hop (including delegates).
+   * visibility/scope/guard checks and is re-verified on the server.
    */
   readonly intent?: 'query';
-}
-
-export interface ActionDelegate {
-  readonly pluginId: string;
-  readonly actionId: string;
 }
 
 export interface ActionEntry {
   manifest: RegisteredManifest;
   tool?: Pick<PluginActionToolSpec, 'description' | 'replay' | 'formatOutput'>;
   projectPresentationMeta?: PluginActionSpec<unknown, unknown>['projectPresentationMeta'];
-  handler?: PluginActionSpec<unknown, unknown>['handler'];
-  delegate?: ActionDelegate;
+  handler: PluginActionSpec<unknown, unknown>['handler'];
 }
 
 const EMPTY_ENTRIES: ReadonlyMap<never, never> = new Map<never, never>();
@@ -85,11 +77,10 @@ export function parseQualifiedActionId(qualified: string): { pluginId: string; a
 export class ActionRegistry extends PluginEntryRegistry<ActionEntry> {
   register<TIn, TOut>(
     pluginId: string,
-    spec: RegistrableActionSpec<TIn, TOut>,
+    spec: PluginActionSpec<TIn, TOut>,
     siblingTools: ReadonlyMap<string, unknown>,
-    delegate?: ActionDelegate,
   ): void {
-    validateActionBasics(pluginId, spec, delegate);
+    validateActionBasics(pluginId, spec);
     validateActionCliConfig(pluginId, spec);
     const tool = parseExposeAsToolSpec(pluginId, spec);
     const { visibility, prompt } = validateActionVisibilityAndMeta(pluginId, spec, tool !== undefined);
@@ -117,7 +108,7 @@ export class ActionRegistry extends PluginEntryRegistry<ActionEntry> {
       },
       tool: tool && pickDefinedFields(tool, 'description', 'replay', 'formatOutput'),
       projectPresentationMeta: spec.projectPresentationMeta,
-      ...(spec.handler !== undefined ? { handler: spec.handler } : { delegate }),
+      handler: spec.handler,
     });
   }
 
@@ -134,10 +125,8 @@ export class ActionRegistry extends PluginEntryRegistry<ActionEntry> {
 
   listManifests(activePluginIds: Iterable<string>): ActionManifest[] {
     const out: ActionManifest[] = [];
-    const active = activePluginIds instanceof Set ? activePluginIds : new Set(activePluginIds);
-    for (const pluginId of active) {
+    for (const pluginId of activePluginIds) {
       for (const e of this.entriesOf(pluginId).values()) {
-        if (e.delegate !== undefined && !active.has(e.delegate.pluginId)) continue;
         out.push({ ...e.manifest, ...clonePromptAndScope(e.manifest) });
       }
     }
@@ -147,13 +136,13 @@ export class ActionRegistry extends PluginEntryRegistry<ActionEntry> {
   assertInvocableBy(entry: ActionEntry, caller: ActionCallerIdentity): void {
     const { visibility, pluginId, id: actionId } = entry.manifest;
     if (visibility === 'public') return;
-    const isPluginHop = caller.surface === 'plugin' || caller.surface === 'delegate';
+    const fromPlugin = caller.surface === 'plugin';
     const allowed = visibility === 'ui'
-      ? caller.surface === 'http' || isPluginHop
-      : isPluginHop && typeof caller.callerPluginId === 'string' && caller.callerPluginId.trim().length > 0;
+      ? caller.surface === 'http' || fromPlugin
+      : fromPlugin && typeof caller.callerPluginId === 'string' && caller.callerPluginId.trim().length > 0;
     if (allowed) return;
     const reason = visibility === 'ui' ? `cannot be invoked from ${caller.surface}`
-      : 'can only be invoked via ctx.host.invokeAction by a plugin (or a delegating core action)';
+      : 'can only be invoked via ctx.host.invokeAction by a plugin';
     throw new HelmxError('action_visibility_forbidden', `Action ${pluginId}.${actionId} has visibility '${visibility}' and ${reason}`, 403,
       { pluginId, actionId, visibility, surface: caller.surface });
   }

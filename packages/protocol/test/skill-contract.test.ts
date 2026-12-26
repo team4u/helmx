@@ -109,20 +109,24 @@ test('formatSkillFilesIndex & expandSkillDirectoryPrefix: flat/plugin/subdir fol
   ]
   const kitOut = formatSkillFilesIndex(kitRefs)
   assert.equal(kitOut, [
-    'README.md', 'references/guide.md', 'workflows/pr-audit.js', 'helmx/kit.json',
+    'README.md', 'helmx/kit.json',
     'helmx/profiles/reviewer/SYSTEM.md', 'helmx/profiles/reviewer/profile.json', 'helmx/templates/templates.json',
+    'references/guide.md', 'workflows/pr-audit.js',
     'helmx/plugins/alpha-tool/ (2 files: index.mjs, plugin.json — pass path to load_skill to list)',
     'helmx/plugins/review-panel/ (5 files: index.mjs, plugin.json, dist-client/... — pass path to load_skill to list)',
   ].join('\n'))
   assert.equal(formatSkillFilesIndex([...kitRefs].reverse()), kitOut)
+  const renamed = (path: string) => path.replaceAll('helmx/', 'assets/').replaceAll('plugins/', 'modules/')
+    .replaceAll('workflows/', 'scripts/').replaceAll('plugin.json', 'spec.json').replaceAll('kit.json', 'index.json')
+  assert.equal(formatSkillFilesIndex(kitRefs.map(renamed)), renamed(kitOut))
 
   const largeRefs = [
-    'README.md', 'references/overview.md', 'workflows/deploy.js', 'scripts/check.sh', 'scripts/lint.sh',
+    'README.md', 'references/overview.md', 'scripts/check.sh', 'scripts/lint.sh', 'workflows/deploy.js',
     ...Array.from({ length: 10 }, (_, i) => `references/schemas/s${String(i + 1).padStart(2, '0')}.json`),
     ...Array.from({ length: 12 }, (_, i) => `templates/slide-${String(i + 1).padStart(2, '0')}.html`),
   ]
   assert.equal(formatSkillFilesIndex(largeRefs), [
-    'README.md', 'references/overview.md', 'workflows/deploy.js', 'scripts/check.sh', 'scripts/lint.sh',
+    'README.md', 'references/overview.md', 'scripts/check.sh', 'scripts/lint.sh', 'workflows/deploy.js',
     'references/schemas/ (10 files: s01.json, s02.json, s03.json — pass path to load_skill to list)',
     'templates/ (12 files: slide-01.html, slide-02.html, slide-03.html — pass path to load_skill to list)',
   ].join('\n'))

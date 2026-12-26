@@ -5,6 +5,7 @@
 import { createKeyedMutex } from '@helmx/env-io';
 import {
   CONVERSATION_ACTION_GUARD_CAPABILITY_ID,
+  CONVERSATION_TOOL_POLICY_CAPABILITY_ID,
   CORE_CONVERSATION_GROUPS,
   HelmxError,
   compareCodeUnit,
@@ -15,16 +16,20 @@ import {
   ownValue,
   pluginConfigMetadata,
   pluginConfigProperties,
+  resolveConversationToolPolicy,
   s,
   type ActionManifest,
   type ConversationActionGuardCapability,
   type ConversationSummary,
+  type ConversationToolPolicy,
+  type ConversationToolPolicyCapability,
   type HookName,
   type HookPayloadMap,
   type HookResult,
   type LocalizedText,
   type MaybePromise,
   type PluginActionContext,
+  type PluginActionSpec,
   type PluginBuildProvider,
   type PluginChannelAuthContext,
   type PluginChannelTicketResult,
@@ -47,12 +52,13 @@ import {
 import { createDiagnosticEmitter, type KernelDiagnosticEmitter } from '../runtime/diagnostics.js';
 import {
   CapabilityRegistry,
+  allowsAction,
+  assertActionPolicy,
+  assertScopeAllows,
   parseQualifiedActionId,
   type ActionCallerIdentity,
-  type ActionDelegate,
   type CapabilityDescriptor,
   type PluginRouteEntry,
-  type RegistrableActionSpec,
 } from './capability-registry.js';
 import { CapabilityServiceRegistry } from './capability-service-registry.js';
 import { PluginChannelRegistry, type ConsumedChannelTicket, type PluginChannelConfig } from './channel-registry.js';
@@ -169,12 +175,12 @@ export class PluginHost {
     return this.enqueue(definition.id, ctx => runRegisterTransaction(definition, options, seq, isolate, ctx));
   }
 
-  registerCoreAction<TIn, TOut>(ownerId: string, spec: RegistrableActionSpec<TIn, TOut>, options?: { delegate?: ActionDelegate }): void {
+  registerCoreAction<TIn, TOut>(ownerId: string, spec: PluginActionSpec<TIn, TOut>): void {
     this.assertNotDisposed();
     if (typeof ownerId !== 'string' || !isValidCoreOwnerId(ownerId)) {
       throw new HelmxError('invalid_core_action_owner', `Core action ownerId must start with 'core:' and match /^core:[A-Za-z0-9_-]+$/: ${String(ownerId)}`, 400, { ownerId });
     }
-    this.capabilityRegistry.registerAction(ownerId, spec, options?.delegate);
+    this.capabilityRegistry.registerAction(ownerId, spec);
     this.coreOwnerIds.add(ownerId);
   }
 
@@ -278,12 +284,27 @@ export class PluginHost {
     return out.sort((a, b) => compareCodeUnit(a.pluginId, b.pluginId));
   }
   assertProviderAvailable(pluginId: string): void { assertProviderAvailable(this.plugins.get(pluginId), pluginId); }
-  listTools(conversation?: ConversationSummary): CapabilityDescriptor[] { this.assertNotDisposed(); return this.capabilityRegistry.listTools(getActiveEnabledPluginIds(this.plugins), conversation); }
+  requiresHostTools(conversationId: number): boolean {
+    return this.capabilityServiceRegistry.some<ConversationToolPolicyCapability>(CONVERSATION_TOOL_POLICY_CAPABILITY_ID, ({ pluginId, impl }) => {
+      const state = this.plugins.get(pluginId);
+      return state !== undefined && isPluginStateActive(state) && impl.appliesTo(conversationId);
+    });
+  }
+  toolPolicy(conversationId: number): ConversationToolPolicy | undefined {
+    const providers = this.consumeCapability<ConversationToolPolicyCapability>(CONVERSATION_TOOL_POLICY_CAPABILITY_ID);
+    return resolveConversationToolPolicy(providers, conversationId);
+  }
+  listTools(conversation?: ConversationSummary): CapabilityDescriptor[] {
+    this.assertNotDisposed();
+    return this.capabilityRegistry.listTools(getActiveEnabledPluginIds(this.plugins), conversation, conversation && this.toolPolicy(conversation.id));
+  }
   listRoutes(): PluginRouteEntry[] { this.assertNotDisposed(); return this.capabilityRegistry.listRoutes(getActiveEnabledPluginIds(this.plugins)); }
-  listActions(): ActionManifest[] {
+  listActions(conversationId?: number): ActionManifest[] {
     this.assertNotDisposed();
     const activeIds = getActiveEnabledPluginIds(this.plugins);
-    return this.capabilityRegistry.listActions(this.coreOwnerIds.size === 0 ? activeIds : [...activeIds, ...this.coreOwnerIds]);
+    const actions = this.capabilityRegistry.listActions(this.coreOwnerIds.size === 0 ? activeIds : [...activeIds, ...this.coreOwnerIds]);
+    const policy = conversationId === undefined ? undefined : this.toolPolicy(conversationId);
+    return policy ? actions.filter(action => allowsAction(policy, action)) : actions;
   }
   listUi(): PluginUiContribution[] { this.assertNotDisposed(); return this.uiRegistry.listUi(getActiveEnabledPluginIds(this.plugins)); }
 
@@ -565,15 +586,22 @@ export class PluginHost {
       getConversation: (id: number) => this.options.host.getConversation(id),
       tracker: this.tracker,
       isPluginRegistered: (pluginId: string) => this.plugins.has(pluginId) || this.coreOwnerIds.has(pluginId),
+      toolPolicy: (id: number) => this.toolPolicy(id),
       assertConversationActionGuard: (input: Parameters<ConversationActionGuardCapability['assertActionAllowed']>[0]) =>
         this.assertConversationActionGuard(input),
     };
   }
 
   assertConversationActionGuard(input: Parameters<ConversationActionGuardCapability['assertActionAllowed']>[0]): void {
+    // Process routes can check discovery and admission without invoking the action registry.
+    const binding = this.capabilityRegistry.getActionBinding(input.pluginId, input.actionId);
+    const qualifiedId = `${input.pluginId}.${input.actionId}`;
+    assertScopeAllows(input.pluginId, `Action ${qualifiedId}`, binding?.scope, input.conversationId, id => this.options.host.getConversation(id));
     for (const p of this.consumeCapability<ConversationActionGuardCapability>(CONVERSATION_ACTION_GUARD_CAPABILITY_ID)) {
       if (p.impl && typeof p.impl.assertActionAllowed === 'function') p.impl.assertActionAllowed(input);
     }
+    const policy = this.toolPolicy(input.conversationId);
+    if (policy) assertActionPolicy(policy, binding ?? input, input.conversationId, qualifiedId);
   }
 
   prepareAction(pluginId: string, actionId: string, input: unknown, context: PluginActionContext = {}, caller: ActionCallerIdentity = { surface: 'http' }): { idempotent: boolean; readOnly: boolean } {

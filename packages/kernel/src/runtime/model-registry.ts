@@ -58,7 +58,8 @@ export interface ModelRegistryOptions {
   readonly setModels: (m: Models) => void
   readonly externalModels: boolean
   readonly events: { publish(type: 'models.changed', payload: { providers: string[] }): void }
-  readonly pluginHost: () => { assertProviderAvailable(pluginId: string): void } | undefined
+  readonly pluginHost: () => { assertProviderAvailable(pluginId: string): void; requiresHostTools(id: number): boolean } | undefined
+  readonly resolveTurnConversationId: (signal?: AbortSignal) => number | undefined
   readonly alignAllConversations: () => Promise<void>
   readonly isClosed?: () => boolean
   readonly assertWritable?: () => void
@@ -276,6 +277,13 @@ export class ModelRegistry {
       tierId: parsed.modelId,
       ...(typeof tier.thinkingLevel === 'string' && tier.thinkingLevel ? { tierThinkingLevel: tier.thinkingLevel } : {}),
     })
+  }
+
+  assertConversationModelAllowed(conversationId: number, provider: string): void {
+    if (this.executionModeOf(provider) !== 'agent_turn' || !this.options.pluginHost()?.requiresHostTools(conversationId)) return
+    throw new HelmxError('conversation_model_unsupported',
+      `Conversation #${conversationId} requires host-managed tools. Select an LLM instead of an external agent_turn provider '${provider}'.`,
+      409, { conversationId, provider })
   }
 
   executionModeOf(providerId: string): ModelExecutionMode {
@@ -539,15 +547,19 @@ export class ModelRegistry {
     this.options.events.publish('models.changed', { providers: [] })
   }
 
-  private acquireRuntimeProviders(ids: readonly string[]): () => void {
+  private acquireRuntimeProviders(ids: readonly string[], expected?: Provider): () => void {
     for (const id of ids) {
       if (this.retiringProviders.has(id)) {
         throw new HelmxError('runtime_provider_retiring', `Provider '${id}' is currently retiring (plugin disabling); rejecting new model request`, 409, { providers: [id] })
       }
     }
     for (const id of ids) {
-      const owner = this.runtimeEntries.get(id)?.owner
-      if (owner !== undefined) this.options.pluginHost()?.assertProviderAvailable(owner)
+      const entry = this.runtimeEntries.get(id)
+      // Authentication can yield after the SDK has retained a wrapper from an older catalog.
+      if (expected && entry?.provider !== expected) {
+        throw new HelmxError('runtime_provider_retired', `Provider instance '${id}' is no longer registered`, 409, { provider: id })
+      }
+      if (entry?.owner !== undefined) this.options.pluginHost()?.assertProviderAvailable(entry.owner)
     }
     for (const id of ids) this.runtimeUsage.set(id, (this.runtimeUsage.get(id) ?? 0) + 1)
     let released = false
@@ -563,10 +575,13 @@ export class ModelRegistry {
   }
 
   private wrapRuntimeProvider(provider: Provider): Provider {
-    const acquire = () => this.acquireRuntimeProviders([provider.id])
-    const counted = (open: () => AssistantMessageEventStream): AssistantMessageEventStream => {
+    const acquire = () => this.acquireRuntimeProviders([wrapped.id], wrapped)
+    const counted = (signal: AbortSignal | undefined, open: () => AssistantMessageEventStream): AssistantMessageEventStream => {
       const release = acquire()
       try {
+        // The lease pins this instance and its execution mode until the stream settles.
+        const id = this.options.resolveTurnConversationId(signal)
+        if (id !== undefined) this.assertConversationModelAllowed(id, wrapped.id)
         const stream = open()
         void stream.result().then(release, release)
         return stream
@@ -578,8 +593,8 @@ export class ModelRegistry {
     const wrapped: Provider = {
       ...provider,
       get baseUrl() { return provider.baseUrl },
-      stream: (m, c, o) => counted(() => provider.stream(m, c, o)),
-      streamSimple: (m, c, o) => counted(() => provider.streamSimple(m, c, o)),
+      stream: (m, c, o) => counted(o?.signal, () => provider.stream(m, c, o)),
+      streamSimple: (m, c, o) => counted(o?.signal, () => provider.streamSimple(m, c, o)),
     }
     if (typeof provider.refreshModels === 'function') {
       const base = provider.refreshModels.bind(provider)

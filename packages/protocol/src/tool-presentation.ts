@@ -194,4 +194,6 @@ export const KERNEL_TOOL_PRESENTATION_META_SCHEMAS: Readonly<Record<string, Json
   register_artifact: ARTIFACT_REGISTER_META_SCHEMA,
   read_artifact: ARTIFACT_READ_META_SCHEMA,
   ask_user: ASK_USER_TOOL_META_SCHEMA,
+  // The action-specific schema is checked when the projection is made, before this final size and shape guard.
+  run_action: s.anyObject(),
 }

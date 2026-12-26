@@ -279,12 +279,7 @@ test('mechanism & policy ownership boundaries (plugins, skill-kits, envfabric, h
   // Companion skill-kits in @helmx/plugins
   assert.ok(existsSync(join(plugins.root, 'src/skill-kits.ts')))
   assert.ok(existsSync(join(plugins.root, 'src/skill-kits/engine.ts')))
-  const skillMd = readCachedText(join(plugins.root, 'src/skill-kits/skill/SKILL.md'))
-  assert.ok(skillMd.includes('managedByPlugin: builtin:skill-kits'))
-  for (const tok of ['core:skills.kits_status', 'core:skills.kits_record', 'core:skills.kits_export']) {
-    assert.ok(skillMd.includes(tok), `SOP must document ${tok}`)
-  }
-  assert.equal(/builtin:skill-kits\./.test(skillMd), false)
+  assert.ok(existsSync(join(plugins.root, 'src/skill-kits/contract.ts')))
 
   // Raw NodeConnection never leaks into kernel/hub/plugins; hub-http attaches only via NodeControlPort
   for (const name of ['@helmx/kernel', '@helmx/hub', '@helmx/plugins']) {

@@ -321,6 +321,5 @@ export const composerMessages = defineMessages({
   'composer.toolbar.slashTrigger': ['Commands (/)', '命令 (/)'],
   'composer.env.nodeOfflineTag': ['offline', '离线'],
   'composer.env.nonDefaultCwdTitle': ['Working directory differs from the profile or model default ({defaultCwd})', '工作目录与角色或模型默认目录不同（{defaultCwd}）'],
-  'composer.env.worktreeTag': ['worktree', '工作树'],
   'composer.queue.referencesCount': ['{count} refs', '{count} 个引用'],
 })

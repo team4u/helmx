@@ -2,23 +2,20 @@
  * `builtin:skill-kits`: companion Skill Kit (`helmx/kit.json`) policy — baseline reconciliation,
  * `kits-state.json` ledger, and sanitized three-mode export with two-tier secret gate.
  */
+import { SKILL_BADGE_SLOT, SKILL_CATALOG_SLOT, SKILL_DETAIL_SECTION_SLOT, s, type PluginDefinition, type SkillScopeTarget } from '@helmx/protocol'
+import { resolvePluginClientAssets } from './asset-paths.js'
 import {
-  SKILL_KITS_EXPORT_OPERATION,
-  SKILL_KITS_PLUGIN_ID,
-  SKILL_KITS_RECORD_OPERATION,
-  SKILL_KITS_SKILL_ID,
-  SKILL_KITS_STATUS_OPERATION,
-  type CoreDelegatedOperations,
-  type PluginDefinition,
-  type SKILL_CORE_OPERATIONS,
-} from '@helmx/protocol'
+  SKILL_KITS_PLUGIN_ID, SKILL_KITS_SKILL_ID, exportInput, recordInput, statusInput, statusOutput,
+  type SkillKitExportInput, type SkillKitExportResult, type SkillKitRecordInput, type SkillKitRecordResult,
+  type SkillKitsStatusResponse,
+} from './skill-kits/contract.js'
 import { registerCompanionSkill } from './companion-skill.js'
 import { KitSyncEngine } from './skill-kits/engine.js'
 
 export { SKILL_KITS_PLUGIN_ID, SKILL_KITS_SKILL_ID }
 export { KitSyncEngine, KIT_FILE_MAX_BYTES, type KitSyncEngineDeps } from './skill-kits/engine.js'
 
-type DelegatedOp = CoreDelegatedOperations<typeof SKILL_CORE_OPERATIONS>
+export type * from './skill-kits/contract.js'
 
 export function createSkillKitsPlugin(): PluginDefinition {
   return {
@@ -30,26 +27,43 @@ export function createSkillKitsPlugin(): PluginDefinition {
     },
     icon: 'boxes',
     version: '0.1.0',
+    ...resolvePluginClientAssets(SKILL_KITS_PLUGIN_ID, 'skill-kits', 'skill_kits_plugin_client_missing'),
     definePlugin(ctx) {
+      ctx.ui.slot({ id: 'status', target: SKILL_CATALOG_SLOT, client: { module: 'client.tsx', export: 'SkillKitsCatalog' } })
+      ctx.ui.slot({ id: 'badge', target: SKILL_BADGE_SLOT, client: { module: 'client.tsx', export: 'SkillKitBadge' } })
+      ctx.ui.slot({ id: 'details', target: SKILL_DETAIL_SECTION_SLOT, client: { module: 'client.tsx', export: 'SkillKitDetails' } })
+
       const engine = new KitSyncEngine(ctx.host)
       registerCompanionSkill(ctx, SKILL_KITS_SKILL_ID)
 
-      // Internal actions back protocol `core:skills.kits_*` delegates so lifecycle gating removes all surfaces on disable.
-      const bind = <I, O>(op: DelegatedOp, handler: (input: I, conversationId?: number) => Promise<O>): void => {
-        ctx.action<I, O>({
-          id: op.delegate.actionId,
-          description: op.description,
-          visibility: 'internal',
-          ...(op.action.idempotent === true ? { idempotent: true } : {}),
-          inputSchema: op.inputSchema,
-          outputSchema: op.outputSchema,
-          handler: (input, context) => handler(input, context.conversationId),
-        })
-      }
-
-      bind(SKILL_KITS_STATUS_OPERATION, engine.listStatus.bind(engine))
-      bind(SKILL_KITS_RECORD_OPERATION, engine.recordKit.bind(engine))
-      bind(SKILL_KITS_EXPORT_OPERATION, engine.exportKit.bind(engine))
+      ctx.action<SkillScopeTarget, SkillKitsStatusResponse>({
+        id: 'status', idempotent: true, readOnly: true, exposeToPrompt: false,
+        description: 'Scan visible skills for helmx/kit.json and return baseline diffs, plugin status, and three-way conflicts. Select conversationId or nodeId with optional cwd, or omit both for Hub skills.',
+        inputSchema: statusInput,
+        outputSchema: statusOutput,
+        cli: { currentConversation: true, summaryFields: [
+          'kits.skillId', 'kits.source', 'kits.version', 'kits.status', 'kits.errorCode',
+          'kits.profiles.id', 'kits.profiles.status', 'kits.templates.id', 'kits.templates.status',
+          'kits.plugins.id', 'kits.plugins.status', 'kits.plugins.contentChanged',
+        ] },
+        handler: (input, caller) => engine.listStatus(input, caller.conversationId),
+      })
+      ctx.action<SkillKitRecordInput, SkillKitRecordResult>({
+        id: 'record', exposeToPrompt: false,
+        description: 'Verify local assets and record synchronized upstream baselines in kits-state.json. Pass remove: true to untrack a kit.',
+        inputSchema: recordInput,
+        outputSchema: s.object({ ok: s.literal(true), skillId: s.string(), removed: s.optional(s.literal(true)), state: s.optional(s.anyObject()) }),
+        cli: { positional: [{ field: 'id', required: true }], currentConversation: true, summaryFields: ['ok', 'skillId', 'removed'] },
+        handler: (input, caller) => engine.recordKit(input, caller.conversationId),
+      })
+      ctx.action<SkillKitExportInput, SkillKitExportResult>({
+        id: 'export', idempotent: true, exposeToPrompt: false,
+        description: 'Sanitize local profiles, global templates, and plugins (bundle/source/reference) with two-tier secret scanning and return UTF-8 skill kit files.',
+        inputSchema: exportInput,
+        cli: { summaryFields: ['totalBytes', 'warnings'] },
+        outputSchema: s.object({ files: s.record(s.string()), totalBytes: s.integer({ minimum: 0 }), warnings: s.array(s.string()) }),
+        handler: (input, caller) => engine.exportKit(input, caller.conversationId),
+      })
     },
   }
 }

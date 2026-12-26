@@ -14,7 +14,6 @@ import {
   targetPathShape,
   type ConversationSummary,
   type HostSkillReadOptions,
-  type KitSyncScope,
   type PluginSummary,
   type Profile,
   type ScopedSkillCatalog,
@@ -30,7 +29,7 @@ import {
   nodeSkillsUnavailableSection,
   listNodeSkillReferences,
   readSelectedNodeSkill,
-  readRemoteKitFile,
+  readRemoteSkillSourceFile,
   redactSkillSummary,
   scanNodeSkillEntries,
   type NodeSkillEntry,
@@ -166,11 +165,11 @@ export class ScopedSkillService {
     return { items, active, inactive: hub.inactive, ...rankSkillCandidates(candidates) }
   }
 
-  private async visibleScope(scope: Scope, surface: 'catalog' | 'kit') {
+  private async visibleScope(scope: Scope, surface: 'catalog' | 'sources') {
     const { nodeId, cwd = '', profile } = scope
     const { items, active, winners, shadows } = await this.listScope(scope)
-    // A partial scan can hide a kit or select another bundle. Catalogs instead expose diagnostics.
-    if (surface === 'kit') this.assertDiscovery(items)
+    // A partial scan can hide a skill or select another bundle. Catalogs instead expose diagnostics.
+    if (surface === 'sources') this.assertDiscovery(items)
     const issues = items.filter((item): item is SkillScanIssue => 'message' in item)
     const visible = [...winners.values()]
       .filter(({ summary }) => !profile || isSkillAvailable(summary, profile, active))
@@ -186,7 +185,7 @@ export class ScopedSkillService {
           if (indexed.truncated) issues.push({ message: `节点技能 ${summary.id} 的引用列表超过上限` })
         }
       } catch (err) {
-        if (surface === 'kit') throw err
+        if (surface === 'sources') throw err
         issues.push({ message: errorMessageOf(err), error: { code: 'skill_read_failed', status: 502 } })
       }
       const shadowed = shadows.get(summary.id)
@@ -252,18 +251,18 @@ export class ScopedSkillService {
     return { nodeId: 'local', restrictToCwd: false, profile: profile?.restrictToCwd === true ? profile : undefined }
   }
 
-  async listKitSkills(scope: KitSyncScope, conversationId?: number): Promise<Array<{
+  async listSkillSources(scope: SkillScopeTarget, conversationId?: number): Promise<Array<{
     summary: SkillSummary; directory?: string; readRemoteFile?: (path: string) => Promise<string>
   }>> {
     const unscoped = scope.nodeId === undefined && scope.conversationId === undefined && scope.cwd === undefined
     const target = unscoped ? await this.hubScope(conversationId) : await this.resolveScope(scope, conversationId)
     const { nodeId, cwd = '' } = target
-    const { visible, summarize } = await this.visibleScope(target, 'kit')
+    const { visible, summarize } = await this.visibleScope(target, 'sources')
     return Promise.all(visible.map(async (candidate) => {
       const { directory } = candidate
       const summary = await summarize(candidate)
       if ('readFile' in candidate || nodeId === 'local') return { summary, directory }
-      return { summary, readRemoteFile: (path: string) => readRemoteKitFile(this.deps, nodeId, cwd, directory, path) }
+      return { summary, readRemoteFile: (path: string) => readRemoteSkillSourceFile(this.deps, nodeId, cwd, directory, path) }
     }))
   }
 

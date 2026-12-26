@@ -1,3 +1,5 @@
+import { PluginSlot } from '@helmx/plugin-client'
+import { SKILL_CATALOG_SLOT, type SkillCatalogSlotProps } from '@helmx/protocol/browser'
 import { useCallback, useMemo, type ReactNode } from 'react'
 import { ModalDialog, MonoId, type ModalDialogProps } from '@helmx/ui'
 import { ToolbarAction } from '../centers/CenterPrimitives.js'
@@ -11,7 +13,7 @@ import { skillsApi } from './skill-center-model.js'
 import { parseSkillReadResult, readScopedSkillFile, type ScopedSkillTransport } from './skill-scope-api.js'
 import { conversationSkillScope, skillCenterTarget } from './skill-scope-model.js'
 import { SkillProvenance, SkillReaderView, SkillSourceBadgeView } from './SkillReaderView.js'
-import { useScopedSkillCatalog } from './use-scoped-skills.js'
+import { useScopedSkillCatalog, useSkillFiles } from './use-scoped-skills.js'
 
 export interface SkillPreviewModalProps extends Pick<ModalDialogProps, 'suspended' | 'onSuspendedChange'> {
   skillId: string; conversationId?: number
@@ -70,6 +72,8 @@ export function SkillPreviewModal({
     return (id: string, path?: string) => skillsApi.read(id, path)
   }, [scope, t, readTransport])
 
+  const { registerFiles, files } = useSkillFiles()
+  const previewSkills = useMemo(() => skill ? [skill] : [], [skill])
   const displayTitle = skill?.name || skill?.id || skillId
   const canOpenInCenter = skill !== null && skill.origin?.kind !== 'project' && !(skill.origin === undefined && skill.source === 'node' && (skill.sourceRoot !== undefined ? !skill.sourceRoot.startsWith('~/') : scope?.cwd !== undefined))
   const openCenterTarget = skillCenterTarget(scope?.nodeId && scope.nodeId !== 'local' ? scope.nodeId : undefined, { skillId })
@@ -88,7 +92,9 @@ export function SkillPreviewModal({
     >
       <div className="skill-preview-modal-body flex-1 flex-col gap-2">
         <SkillProvenance skill={skill} scope={scope} onOpenOwner={navigateAndClose} className="skill-preview-modal-provenance flex-col gap-1 shrink-0 text-sm text-subtle" />
-        <SkillReaderView skill={skill} open inline={inline} nodeScope={scope} readSkill={reader} catalogLoading={catalogLoading} catalogError={catalogError} />
+        {skill && <PluginSlot ownerPluginId="builtin:skill" name={SKILL_CATALOG_SLOT}
+          slotProps={{ mode: 'preview', skills: previewSkills, registerFiles } satisfies SkillCatalogSlotProps} />}
+        <SkillReaderView skill={skill} filePresentation={files.get(skillId)} open inline={inline} nodeScope={scope} readSkill={reader} catalogLoading={catalogLoading} catalogError={catalogError} />
       </div>
     </ModalDialog>
   )

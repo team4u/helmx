@@ -5,7 +5,7 @@
  */
 import assert from 'node:assert/strict'
 import { test } from 'vitest'
-import { CONVERSATION_ACTION_GUARD_CAPABILITY_ID, HelmxError, type PluginActionContext, type PluginDefinition } from '@helmx/protocol'
+import { CONVERSATION_ACTION_GUARD_CAPABILITY_ID, CONVERSATION_TOOL_POLICY_CAPABILITY_ID, type ConversationToolPolicyCapability, HelmxError, type PluginActionContext, type PluginDefinition } from '@helmx/protocol'
 import { PluginHost } from '@helmx/kernel'
 import { createHubHandler, MCP_DIRECT_TOOL_LIMIT, MCP_META_TOOL_NAME } from '../src/index.js'
 import { createHttpTestKernel, hubRequest, expectHttpError, createPluginHostHarness, type PluginHostHttpHarness, type McpOptions } from './helpers/mock-kernel.js'
@@ -338,6 +338,7 @@ test('/api/mcp: enforces CONVERSATION_ACTION_GUARD_CAPABILITY_ID live on tools/l
       definePlugin(ctx) {
         ctx.action({ id: 'read', description: 'Read', idempotent: true, inputSchema: EMPTY_OBJ, outputSchema: ANY_OBJ, handler: () => ({ note: 'hello' }) })
         ctx.action({ id: 'save', description: 'Save', idempotent: false, inputSchema: EMPTY_OBJ, outputSchema: ANY_OBJ, handler: () => ({ saved: ++saveCalls }) })
+        ctx.action({ id: 'scoped', description: 'Scoped', idempotent: true, readOnly: true, scope: { conversationIds: [2] }, inputSchema: EMPTY_OBJ, outputSchema: ANY_OBJ, handler: () => ({}) })
         for (let i = 1; i <= 12; i++) {
           ctx.action({ id: `mutate_${i}`, description: `Mut ${i}`, idempotent: false, inputSchema: EMPTY_OBJ, outputSchema: ANY_OBJ, handler: () => ({ op: i }) })
         }
@@ -366,15 +367,54 @@ test('/api/mcp: enforces CONVERSATION_ACTION_GUARD_CAPABILITY_ID live on tools/l
   // Meta mode (>12 static actions) shrinking to <=12 live actions under read-only
   const meta = env.processTokens.createScopedProcessToken({
     nodeId: 'local', principal: 'plugin:builtin:acp:conv:1', conversationId: 1,
-    allowActions: ['ext:notes.read', 'ext:notes.save', ...Array.from({ length: 12 }, (_, i) => `ext:notes.mutate_${i + 1}`)],
+    allowActions: ['ext:notes.read', 'ext:notes.save', 'ext:notes.scoped', ...Array.from({ length: 12 }, (_, i) => `ext:notes.mutate_${i + 1}`)],
   })
   readOnlyConv1 = true
+  const actions = async () => {
+    const response = await env.handle(hubRequest('GET', '/api/actions', { token: meta.token }))
+    assert.equal(response.status, 200)
+    return (await response.json() as Array<{ id: string }>).map(a => a.id)
+  }
+  assert.deepEqual(await actions(), ['read'])
+  const scoped = await callTool(env, MCP_META_TOOL_NAME, { actionId: 'ext:notes.scoped', describe: true }, meta.token)
+  assert.ok(scoped.isError && !scoped.content[0]!.text.includes('inputSchema'))
   const disc = await callTool(env, MCP_META_TOOL_NAME, { discover: true }, meta.token)
   assert.equal(disc.isError, undefined)
   assert.deepEqual(JSON.parse(disc.content[0]!.text).map((d: DiscoveryItem) => d.actionId), ['ext:notes.read'])
+  const described = await callTool(env, MCP_META_TOOL_NAME, { actionId: 'ext:notes.read', describe: true }, meta.token)
+  assert.equal(JSON.parse(described.content[0]!.text).id, 'read')
+  const hidden = await callTool(env, MCP_META_TOOL_NAME, { actionId: 'ext:notes.save', describe: true }, meta.token)
+  assert.ok(hidden.isError && !hidden.content[0]!.text.includes('inputSchema'))
   const metaBlocked = await callTool(env, MCP_META_TOOL_NAME, { actionId: 'ext:notes.save', input: {} }, meta.token)
   assert.equal(metaBlocked.isError, true)
   assert.ok(metaBlocked.content[0]!.text.includes('action_read_only_violation'))
   assert.equal(saveCalls, 2)
+  readOnlyConv1 = false
+  const after = await actions()
+  assert.ok(after.includes('save') && !after.includes('scoped'))
   meta.dispose()
+})
+
+test('GET /api/actions applies the authenticated process conversation policy to CLI discovery', async t => {
+  const env = await makeMcpHarness(t, [{
+    id: 'ext:catalog',
+    definePlugin(ctx) {
+      ctx.provide<ConversationToolPolicyCapability>(CONVERSATION_TOOL_POLICY_CAPABILITY_ID, {
+        appliesTo: id => id === 1,
+        resolve: () => ({ allowsTool: () => true, readOnlyActions: true }),
+      })
+      for (const id of ['read', 'reset', 'outside']) {
+        ctx.action({ id, description: id, idempotent: true, readOnly: id !== 'reset', inputSchema: EMPTY_OBJ, outputSchema: ANY_OBJ, handler: () => ({}) })
+      }
+    },
+  }])
+  for (const conversationId of [1, 2]) {
+    const grant = env.processTokens.createScopedProcessToken({ nodeId: 'local', principal: 'test:catalog', conversationId, allowActions: ['ext:catalog.read', 'ext:catalog.reset'] })
+    try {
+      const response = await env.handle(hubRequest('GET', '/api/actions?conversationId=2', { token: grant.token }))
+      assert.equal(response.status, 200)
+      const items = await response.json() as Array<{ id: string }>
+      assert.deepEqual(items.map(item => item.id).sort(), conversationId === 1 ? ['read'] : ['read', 'reset'])
+    } finally { grant.dispose() }
+  }
 })

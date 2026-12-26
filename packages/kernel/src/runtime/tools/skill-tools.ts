@@ -16,7 +16,7 @@ const loadSkillParameters = obj({
     str({
       minLength: 1,
       description:
-        'Optional relative file or subdirectory path inside the skill directory (e.g. references/guide.md to read a file, or helmx/plugins/my-plugin to list files in a collapsed directory)',
+        'Optional relative file or subdirectory path inside the skill directory (e.g. references/guide.md to read a file, or references/examples to list files in a collapsed directory)',
     }),
   ),
 })

@@ -14,8 +14,8 @@ import { TEMPLATE_CORE_OPERATIONS } from './templates.js'
 import type { CoreOperationSpec } from './types.js'
 
 export type {
-  CoreActionOperationKey, CoreActionOperations, CoreDelegatedOperationKey, CoreDelegatedOperations,
-  CoreHandlerOperationKey, CoreHandlerOperations, CoreOperationActionSpec, CoreOperationBodyMode,
+  CoreActionOperationKey, CoreActionOperations,
+  CoreOperationActionSpec, CoreOperationBodyMode,
   CoreOperationCliSpec, CoreOperationHttpMethod, CoreOperationHttpSpec, CoreOperationKey,
   CoreOperationParamValidator, CoreOperationPositionalSpec, CoreOperationProcessAuth, CoreOperationSpec,
   ProcessTokenScope, ScopedProcessTokenHandle,

@@ -2,7 +2,7 @@
  * RuntimeHostBackend: adapts `KernelRuntime` to `PluginHostBackend` plus durable plugin doc/kv/session-doc stores.
  */
 import { FileNotFoundError, atomicWriteFile, withFileLock } from '@helmx/env-io'
-import { HelmxError, isValidProfileId, type HelmxHostKitSyncApi, type SkillSummary } from '@helmx/protocol'
+import { HelmxError, isValidProfileId, type HelmxHostAssetSources, type SkillSummary } from '@helmx/protocol'
 import { join } from 'node:path'
 import type { PluginSecretStore } from '../platform-ports.js'
 import type { PluginDocStore, PluginHostBackend, PluginKvStore, PluginSessionDocStore } from '../plugins/index.js'
@@ -10,21 +10,21 @@ import type { RuntimeHostBackendSource } from './runtime-types.js'
 import type { HelmxStore } from './store.js'
 import { profileDirectoryHelper } from './target-cwd.js'
 
-function kitSyncPort(runtime: RuntimeHostBackendSource): HelmxHostKitSyncApi {
+function assetSourcesPort(runtime: RuntimeHostBackendSource): HelmxHostAssetSources {
   // Associate each catalog result with its resolved directory for the lifetime of that result.
   const resolved = new WeakMap<SkillSummary, { directory?: string; readRemoteFile?: (path: string) => Promise<string> }>()
   return {
-    getKitsStatePath: () => join(runtime.dataDir, 'kits-state.json'),
+    getHubDataDir: () => runtime.dataDir,
     getStagingRoot: () => join(runtime.dataDir, '.staging'),
     getInstalledPluginsDir: () => join(runtime.dataDir, 'installed-plugins'),
     resolveLocalSkillDir: (skill) => resolved.get(skill)?.directory,
-    listSkills: async (scope, conversationId) => (await runtime.scopedSkills.listKitSkills(scope, conversationId)).map((entry) => {
+    listSkills: async (scope, conversationId) => (await runtime.scopedSkills.listSkillSources(scope, conversationId)).map((entry) => {
       resolved.set(entry.summary, entry)
       return entry.summary
     }),
     readRemoteSkillFile: async (skill, relPath) => {
       const read = resolved.get(skill)?.readRemoteFile
-      if (read === undefined) throw new HelmxError('validation_error', `skill '${skill.id}' was not resolved as a remote kit`, 400)
+      if (read === undefined) throw new HelmxError('validation_error', `skill '${skill.id}' was not resolved as a remote skill`, 400)
       return read(relPath)
     },
     listTemplates: () => runtime.templates.list(),
@@ -127,7 +127,7 @@ export function createPluginHostBackend(runtime: RuntimeHostBackendSource, plugi
     listArtifacts: (conversationId) => Promise.resolve(runtime.artifacts.list(conversationId)),
     createArtifact: (conversationId, input) => conversations.createArtifact(conversationId, input),
     readArtifact: (conversationId, artifactId, options) => conversations.readAuthorizedArtifact(conversationId, artifactId, options),
-    kitSync: kitSyncPort(runtime),
+    assetSources: assetSourcesPort(runtime),
 
     nodeIpc: {
       isOnline: (nodeId) => envFabric.isOnline(nodeId),

@@ -5,7 +5,7 @@
 import { rejectsCode, throwsCode } from './helpers/errors.js'
 import assert from 'node:assert/strict'
 import { test } from 'vitest'
-import { HelmxError, type ConversationScope, type ConversationSummary, type PluginDefinition, type PluginDocHandle } from '@helmx/protocol'
+import { CONVERSATION_TOOL_POLICY_CAPABILITY_ID, HelmxError, type ConversationToolPolicyCapability, type ConversationScope, type ConversationSummary, type PluginDefinition, type PluginDocHandle } from '@helmx/protocol'
 import { createBarrier, type CleanupRegistrar } from './helpers.js'
 import { action } from './plugin-specs.js'
 import { captureHostApi, makeTestPlugin, makeConversation, openTestPluginHost } from './helpers/plugin-fixture.js'
@@ -97,6 +97,43 @@ test('scope & timeline matchMeta registration boundaries validate strictly and r
 })
 
 // --- 2. Scope filtering & execution double-validation ---
+
+test('conversation tool policies intersect, cover process admission and expire with their providers', async t => {
+  const { host, conversations } = await openContractHost(t)
+  const conversationId = 1
+  const current = conversations.get(conversationId)!
+  const context = { conversationId }
+  await host.register(makeTestPlugin('p:actions', ctx => {
+    ctx.action(action('replace', { idempotent: true, exposeAsTool: { name: 'do_replace' } }))
+    ctx.action(action('check', { idempotent: true, readOnly: true, exposeAsTool: { name: 'do_check' } }))
+  }))
+  for (const readOnlyActions of [true, false]) {
+    await host.register(makeTestPlugin(readOnlyActions ? 'p:readonly' : 'p:exclude', ctx => {
+      ctx.provide<ConversationToolPolicyCapability>(CONVERSATION_TOOL_POLICY_CAPABILITY_ID, {
+        appliesTo: id => id === conversationId,
+        resolve: () => ({ allowsTool: name => readOnlyActions || name !== 'do_check', readOnlyActions }),
+      })
+    }))
+  }
+  assert.equal(host.listTools(current).length, 0)
+  assert.equal(host.requiresHostTools(conversationId), true)
+  assert.equal(host.requiresHostTools(2), false)
+  assert.equal(host.listActions(conversationId).length, 0)
+  assert.equal(host.listTools(conversations.get(2)!).length, 2)
+  assert.equal(host.listActions().length, 2)
+  const guard = (actionId: string) => host.assertConversationActionGuard({ conversationId, pluginId: 'p:actions', actionId, idempotent: true, surface: 'run_action' })
+  throwsCode(() => guard('replace'), 'action_read_only_violation')
+  throwsCode(() => guard('check'), 'conversation_scope_violation')
+  await rejectsCode(() => host.executeTool('do_replace', {}, context), 'action_read_only_violation', 403)
+  await rejectsCode(() => host.executeTool('p:actions.check', {}, context), 'conversation_scope_violation', 403)
+  await host.disable('p:exclude')
+  assert.deepEqual(host.listTools(current).map(t => t.name), ['do_check'])
+  assert.deepEqual(await host.executeTool('do_check', {}, context), {})
+  await host.disable('p:readonly')
+  assert.equal(host.toolPolicy(conversationId), undefined)
+  assert.equal(host.requiresHostTools(conversationId), false)
+  assert.deepEqual(await host.executeTool('do_replace', {}, context), {})
+})
 
 test('scope enforcement: ownedBy/topLevelOnly, modelProviders, profileIds/tags, empty arrays, live lookup, and exposeAsTool', async (t) => {
   const { host, conversations } = await openContractHost(t)

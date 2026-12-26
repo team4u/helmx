@@ -8,14 +8,14 @@
 import { randomUUID } from 'node:crypto'
 import {
   pickDefinedFields,
-  CONVERSATION_ACTION_GUARD_CAPABILITY_ID, HelmxError, isPluginSummaryActive, isProfileOwnerActive, MODEL_THINKING_LEVELS,
-  type ConversationActionGuardCapability, type ConversationEntry, type ConversationSummary,
+  CONVERSATION_ACTION_GUARD_CAPABILITY_ID, INTERACTION_TOOLS_CAPABILITY_ID, HelmxError, isPluginSummaryActive, isProfileOwnerActive, MODEL_THINKING_LEVELS,
+  type ConversationActionGuardCapability, type ConversationToolPolicy, type ConversationEntry, type ConversationSummary,
   type HelmxPluginContext, type PluginActionContext, type PluginKvHandle, type PluginSessionDocHandle, type TurnOutcome,
 } from '@helmx/protocol'
 import { agentTurnModel, isUnsupportedOperation } from '../conversation-guards.js'
 import { matchesSourceScope } from '../collaboration/contracts.js'
 import { readDraftFiles, saveDraftFiles } from '../draft-input.js'
-import { PROJECT_CONTEXT_CAPABILITY_ID, type ProjectContextCapability } from '../contracts.js'
+import { COLLABORATION_TOOL_CAPABILITY_IDS, collectCapabilityToolNames, PROJECT_CONTEXT_CAPABILITY_ID, type ProjectContextCapability } from '../contracts.js'
 import {
   asConversationEntryEvent, asDeletedConversationId, createKeyedQueue, errorMessageOf,
   getConversationOrUndefined, ignoreConversationNotFound, isConversationNotFoundError,
@@ -30,7 +30,6 @@ import {
   type BtwToolCallSummary, type BtwTurnsOutput,
 } from './contracts.js'
 import {
-  BTW_DISALLOWED_SIDE_EFFECT_TOOLS, BTW_PLAN_MODE_SECTION, BTW_PLAN_MODE_SECTION_ID,
   buildCrossProfileBtwPrompt, extractBtwTurnSnapshot, extractEntryToolUpdates, extractBtwTurns,
   formatBtwJoinPayload, mergeToolCalls, parseUpstreamPlanView, sliceEntriesAfterBaseline, summarizeBtwJoinPreview,
 } from './prompt.js'
@@ -52,7 +51,6 @@ interface ManagedBtwSession extends Readonly<SessionIdentity> {
   readonly profileId: string
   readonly parentProfileId: string
   readonly effectiveModel: string | undefined
-  readonly prefixInherited: boolean
   initialBaselineEntryId: number | undefined
   lastActivityAt: number
   idleTimer: ReturnType<typeof setTimeout> | undefined
@@ -82,11 +80,11 @@ const isPositiveInt = (v: unknown): v is number => typeof v === 'number' && Numb
 const isBusyStatus = (status: string): boolean => status === 'working' || status === 'blocked'
 const inFlight = (s: ManagedBtwSession) => s.inFlightTurn || s.activeRun !== undefined
 
-function isSourceReadOnlyGuarded(ctx: HelmxPluginContext, parentConversationId: number): boolean {
+function isReadOnlyGuarded(ctx: HelmxPluginContext, conversationId: number): boolean {
   for (const provider of ctx.consume<ConversationActionGuardCapability>(CONVERSATION_ACTION_GUARD_CAPABILITY_ID)) {
     if (provider.pluginId === BTW_PLUGIN_ID || typeof provider.impl?.assertActionAllowed !== 'function') continue
     try {
-      provider.impl.assertActionAllowed({ conversationId: parentConversationId, pluginId: BTW_PLUGIN_ID, actionId: BTW_ACTION_ASK, idempotent: false, surface: 'plugin' })
+      provider.impl.assertActionAllowed({ conversationId, pluginId: BTW_PLUGIN_ID, actionId: BTW_ACTION_ASK, idempotent: false, surface: 'plugin' })
     } catch (err: unknown) {
       if (err instanceof HelmxError && err.code === 'action_read_only_violation') return true
       if (isConversationNotFoundError(err)) return false
@@ -145,7 +143,6 @@ function buildAskResult(
     ...(session.effectiveModel !== undefined ? { model: session.effectiveModel } : {}),
     profileId: session.profileId,
     crossProfile: session.profileId !== session.parentProfileId,
-    prefixInherited: session.prefixInherited,
     startedAt: session.startedAt,
     ...pickDefinedFields(fields, 'settledAt', 'durationMs', 'usage', 'error'),
   }
@@ -172,9 +169,7 @@ const toKvRecord = (s: ManagedBtwSession): BtwKvRecord => ({
 export class BtwRunner {
   private readonly managedByParent = new Map<number, ManagedBtwSession>()
   private readonly managedByChild = new Map<number, ManagedBtwSession>()
-  // A detach leaves the host's last converged prompt intact until the next model request.
-  private readonly projectPrefixes = new Set<number>()
-  private pendingReapIds = new Set<number>()
+  private readonly pendingReapIds = new Set<number>()
   private pendingReapRawKeys = new Set<string>()
   private readonly parentQueue = createKeyedQueue<number>()
   private stopping = false
@@ -217,13 +212,15 @@ export class BtwRunner {
 
   setStopping(stopping: boolean): void { this.stopping = stopping }
   isManagedBtwConversation(conversationId: number): boolean { return this.managedByChild.has(conversationId) }
+  hasToolPolicy(id: number): boolean { return this.isManagedBtwConversation(id) || this.pendingReapIds.has(id) }
   isReadOnlyBtwConversation(conversationId: number): boolean {
+    if (this.pendingReapIds.has(conversationId)) return true
     const s = this.managedByChild.get(conversationId)
-    return s !== undefined && (s.readOnly || isSourceReadOnlyGuarded(this.deps.ctx, s.parentConversationId))
+    return s !== undefined && (s.readOnly || isReadOnlyGuarded(this.deps.ctx, s.parentConversationId) || isReadOnlyGuarded(this.deps.ctx, conversationId))
   }
 
   assertAgentSpawnAllowed(parentConversationId: number): void {
-    if (!this.managedByChild.has(parentConversationId)) return
+    if (!this.hasToolPolicy(parentConversationId)) return
     throw new HelmxError('btw_spawn_forbidden', `Cannot spawn subagents or workflows from temporary /btw conversation #${parentConversationId}`, 409, { conversationId: parentConversationId })
   }
 
@@ -346,12 +343,14 @@ export class BtwRunner {
   }
 
   private async deleteBtwRecordAndSession(btwId: number, session?: ManagedBtwSession): Promise<void> {
+    this.pendingReapIds.add(btwId)
     if (session !== undefined) this.releaseManageLock(session)
     try {
       await this.deps.ctx.host.deleteConversationGuarded(btwId, { expectedOwnership: 'helmx' }, { allowActive: true })
     } catch (err: unknown) {
       if (!isConversationNotFoundError(err) && !(err instanceof HelmxError && err.code === 'ownership_conflict')) return
     }
+    this.pendingReapIds.delete(btwId)
     await this.deleteKvRecords([String(btwId)])
   }
 
@@ -379,6 +378,7 @@ export class BtwRunner {
       return
     }
 
+    this.pendingReapIds.add(session.btwConversationId)
     if (mode.abortIfInFlight && wasInFlight) {
       try { await this.deps.ctx.host.abortConversationGuarded(session.btwConversationId, { expectedOwnership: 'helmx' }) } catch { /* ignore already-idle/missing */ }
     }
@@ -516,11 +516,6 @@ export class BtwRunner {
     return this.deps.ctx.consume<ProjectContextCapability>(PROJECT_CONTEXT_CAPABILITY_ID)[0]
   }
 
-  handleTurnContext(conversationId: number): void {
-    if (this.projectProvider?.impl.resolve(conversationId)) this.projectPrefixes.add(conversationId)
-    else this.projectPrefixes.delete(conversationId)
-  }
-
   async ask(targetConversationId: number, input: BtwAskInput, files?: PluginActionContext['files']): Promise<BtwAskResult> {
     this.assertRunning()
     const parsedQuery = parseBtwAskQuery(input.question, input.profileId)
@@ -562,7 +557,7 @@ export class BtwRunner {
         if (candidateModel === undefined) return
         throw new HelmxError(
           'btw_agent_turn_model_unsupported',
-          `Cannot run read-only /btw with external agent_turn model '${candidateModel}': external agents include native write tools that cannot be restricted by kernel tool filters; configure a dedicated read-only LLM model in builtin:btw settings (or pass --model <provider/model>)`,
+          `Cannot run /btw with external agent_turn model '${candidateModel}': external agents include native write tools that cannot be restricted by kernel tool filters; configure an LLM model in builtin:btw settings (or pass --model <provider/model>)`,
           409,
           { parentConversationId: parent.id, model: candidateModel },
         )
@@ -581,10 +576,7 @@ export class BtwRunner {
         assertSource()
       }
 
-      const readOnly = isSourceReadOnlyGuarded(this.deps.ctx, parentConversationId)
-      const requestInheritPrefix = !cross && !readOnly && !project && !this.projectPrefixes.has(parentConversationId)
-        && (effectiveModel === undefined || effectiveModel === parent.model)
-        && (nextTurnModel === undefined || nextTurnModel === parent.model)
+      const readOnly = isReadOnlyGuarded(this.deps.ctx, parentConversationId)
       const tempTitle = formatBtwTempTitle(rawQuestion, cross ? effectiveProfileId : undefined)
 
       let btwSummary: ConversationSummary
@@ -597,7 +589,8 @@ export class BtwRunner {
         })
       } else {
         try {
-          btwSummary = await host.forkConversation(parentConversationId, { ownedBy: 'helmx', title: tempTitle, inheritPromptPrefix: requestInheritPrefix })
+          // A frozen parent prefix would also inherit its tools and action directory.
+          btwSummary = await host.forkConversation(parentConversationId, { ownedBy: 'helmx', title: tempTitle })
           forkedFromHistory = true
         } catch (err: unknown) {
           if (!(err instanceof HelmxError) || err.code !== 'fork_empty_history') throw err
@@ -620,7 +613,6 @@ export class BtwRunner {
         runId, parentConversationId, btwConversationId: btwId, profileId: effectiveProfileId, parentProfileId: parent.profileId,
         question: host.redact(rawQuestion), readOnly, keepOpen,
         effectiveModel: nextTurnModel ?? effectiveModel ?? btwSummary.model ?? (cross ? undefined : parent.model),
-        prefixInherited: forkedFromHistory && requestInheritPrefix,
         startedAt, initialTempTitle: tempTitle, initialBaselineEntryId: undefined, lastActivityAt: startedAt,
         idleTimer: undefined, releaseManage: undefined, inFlightTurn: true, activeRun: runRecord,
       }
@@ -864,6 +856,7 @@ export class BtwRunner {
     if (this.stopping) return
     const conv = asConversationUpsertSummary(payload)
     if (conv === undefined) return
+    if (conv.ownedBy === 'human') this.pendingReapIds.delete(conv.id)
     const session = this.managedByChild.get(conv.id)
     if (session === undefined) return
     if (conv.ownedBy !== 'helmx') {
@@ -909,7 +902,7 @@ export class BtwRunner {
     if (this.stopping) return
     const conversationId = asDeletedConversationId(payload)
     if (conversationId === undefined) return
-    this.projectPrefixes.delete(conversationId)
+    this.pendingReapIds.delete(conversationId)
     const childSession = this.managedByChild.get(conversationId)
     if (childSession !== undefined) {
       const run = childSession.activeRun
@@ -922,21 +915,15 @@ export class BtwRunner {
     if (parentSession !== undefined) await this.teardownSession(parentSession, { kind: 'destroy', abortIfInFlight: true })
   }
 
-  filterBeforeTurn(turn: {
-    conversation: { id: number }
-    tools: ReadonlyArray<{ name: string }>
-    sections: ReadonlyArray<{ id: string; text: string }>
-  }): { tools: Array<{ name: string }>; sections: Array<{ id: string; text: string }> } | undefined {
-    const session = this.managedByChild.get(turn.conversation.id)
-    if (session === undefined) return undefined
-    if (this.isReadOnlyBtwConversation(turn.conversation.id)) {
-      return {
-        tools: turn.tools.filter((tool) => BTW_READ_ONLY_TOOLS.has(tool.name) && !BTW_DISALLOWED_SIDE_EFFECT_TOOLS.has(tool.name)),
-        sections: [...turn.sections.filter((s) => s.id !== BTW_PLAN_MODE_SECTION_ID), { id: BTW_PLAN_MODE_SECTION_ID, text: BTW_PLAN_MODE_SECTION }],
-      }
+  toolPolicy(conversationId: number): ConversationToolPolicy {
+    // The harness can resume a discarded turn between prepare and guarded deletion.
+    if (this.pendingReapIds.has(conversationId)) return { allowsTool: () => false, readOnlyActions: true }
+    const readOnly = this.isReadOnlyBtwConversation(conversationId)
+    const excluded = collectCapabilityToolNames(this.deps.ctx, [...COLLABORATION_TOOL_CAPABILITY_IDS, INTERACTION_TOOLS_CAPABILITY_ID])
+    return {
+      allowsTool: name => !excluded.has(name) && (!readOnly || BTW_READ_ONLY_TOOLS.has(name)),
+      readOnlyActions: true,
     }
-    const tools = turn.tools.filter((tool) => !BTW_DISALLOWED_SIDE_EFFECT_TOOLS.has(tool.name))
-    return tools.length === turn.tools.length ? undefined : { tools, sections: [...turn.sections] }
   }
 
   /** Hydrate surviving `keepOpen: true` `#btw` sessions from durable KV during `service.prepare()`. */
@@ -955,11 +942,12 @@ export class BtwRunner {
       if (!isPositiveInt(btwId)) { this.pendingReapRawKeys.add(item.key); continue }
       if (this.managedByChild.has(btwId)) continue
       if (item.key !== String(btwId)) this.pendingReapRawKeys.add(item.key)
+      const btwConv = getConversationOrUndefined(this.deps.ctx.host, btwId)
+      if (!btwConv || btwConv.ownedBy !== 'helmx') { this.pendingReapRawKeys.add(item.key); continue }
       if (!isValidHydratableRecord(raw, btwId)) { this.pendingReapIds.add(btwId); continue }
 
       const parentConv = getConversationOrUndefined(this.deps.ctx.host, raw.parentConversationId)
-      const btwConv = parentConv ? getConversationOrUndefined(this.deps.ctx.host, btwId) : undefined
-      if (!parentConv || !btwConv || btwConv.ownedBy !== 'helmx') { this.pendingReapIds.add(btwId); continue }
+      if (!parentConv) { this.pendingReapIds.add(btwId); continue }
 
       const inFlightTurn = isBusyStatus(btwConv.status)
       if (!inFlightTurn && idleTtlMs - (now - raw.lastActivityAt) <= 0) { this.pendingReapIds.add(btwId); continue }
@@ -984,7 +972,7 @@ export class BtwRunner {
         runId: record.runId, parentConversationId: record.parentConversationId, btwConversationId: record.btwConversationId,
         profileId: effectiveProfileId, parentProfileId,
         question: this.deps.ctx.host.redact(record.question), readOnly: record.readOnly === true, keepOpen: true,
-        effectiveModel: btwConv.model, prefixInherited: false, startedAt: record.startedAt,
+        effectiveModel: btwConv.model, startedAt: record.startedAt,
         initialTempTitle: record.initialTempTitle,
         initialBaselineEntryId: record.initialBaselineEntryId || undefined,
         lastActivityAt: record.lastActivityAt, idleTimer: undefined, interruption: inFlightTurn ? undefined : record.interruption,
@@ -998,9 +986,8 @@ export class BtwRunner {
   }
 
   async reconcileOrphanedSessions(): Promise<void> {
-    const reapIds = this.pendingReapIds
+    const reapIds = new Set(this.pendingReapIds)
     const rawKeysToDelete = this.pendingReapRawKeys
-    this.pendingReapIds = new Set()
     this.pendingReapRawKeys = new Set()
 
     for (const item of listAllKvEntries(this.deps.kv)) {
@@ -1016,7 +1003,10 @@ export class BtwRunner {
       if (this.stopping || this.managedByChild.has(btwId)) continue
       const conv = getConversationOrUndefined(this.deps.ctx.host, btwId)
       if (conv !== undefined && conv.ownedBy === 'helmx') await this.deleteBtwRecordAndSession(btwId)
-      else await this.deleteKvRecords([String(btwId)])
+      else {
+        this.pendingReapIds.delete(btwId)
+        await this.deleteKvRecords([String(btwId)])
+      }
     }
 
     if (rawKeysToDelete.size > 0 && !this.stopping) await this.deleteKvRecords(rawKeysToDelete)
@@ -1029,7 +1019,6 @@ export class BtwRunner {
     this.pendingReapIds.clear()
     this.pendingReapRawKeys.clear()
     for (const session of sessions) await this.teardownSession(session, { kind: 'stop', isHostClosing })
-    this.projectPrefixes.clear()
     this.managedByParent.clear()
     this.managedByChild.clear()
     try { await this.deps.kv.flush() } catch { /* KV handle may be inactive during teardown */ }

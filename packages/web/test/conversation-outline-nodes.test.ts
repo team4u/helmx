@@ -22,8 +22,8 @@ import {
 import { makeAssistantEntry, makeUserEntry } from './helpers/fixtures.js'
 
 const enT = createWebTranslator('en')
-const TOOL_VIEWS: QualifiedToolView[] = [{ pluginId: 'demo', spec: { id: 'example-card', toolNames: ['example'], replaceRow: true } }]
-const ANSWER_VIEWS: QualifiedToolView[] = [{ pluginId: 'demo', spec: { id: 'chart', toolNames: ['chart'], placement: 'answer', replaceRow: true, client: { module: 'index.tsx', export: 'Chart' } } }]
+const TOOL_VIEWS: QualifiedToolView[] = [{ pluginId: 'demo', spec: { id: 'example-card', toolNames: ['example'], placement: 'record' as const, line: [{ source: 'input' as const, summary: 'prompt' }] } }]
+const ANSWER_VIEWS: QualifiedToolView[] = [{ pluginId: 'demo', spec: { id: 'chart', toolNames: ['chart'], placement: 'answer', client: { module: 'index.tsx', export: 'Chart' } } }]
 const RENDERERS: QualifiedRenderer[] = [{ pluginId: 'builtin:workflow', spec: { id: 'background-report', kinds: ['helmx.input'], matchMeta: { renderer: 'workflow:background-report' } } }]
 
 const hEntry = (id: number, text: string): ConversationEntry => makeUserEntry(text, { id, createdAt: 1000, data: { id: `in-${id}`, text, origin: 'human' } })
@@ -126,7 +126,7 @@ test('大纲按回答位置排列标题、图文和后续操作，相邻卡片�
   const toolViews: QualifiedToolView[] = [
     ...TOOL_VIEWS,
     ...ANSWER_VIEWS,
-    { pluginId: 'demo', spec: { id: 'offer', toolNames: ['offer'], placement: 'after-answer', replaceRow: true, client: { module: 'index.tsx', export: 'Offer' } } },
+    { pluginId: 'demo', spec: { id: 'offer', toolNames: ['offer'], placement: 'after-answer', client: { module: 'index.tsx', export: 'Offer' } } },
   ]
   const items = buildTimelineItems([
     hEntry(1, '分析'), tCall(2, 'a', 'example', {}), tCall(3, 'b', 'example', {}),
@@ -143,7 +143,7 @@ test('大纲按回答位置排列标题、图文和后续操作，相邻卡片�
   }
 })
 
-test('业务卡（tool.view / foldable / running / plugin-card）、状态摘要与单轮 durationMs', () => {
+test('业务卡（tool.view / step / running / plugin-card）、状态摘要与单轮 durationMs', () => {
   // 无正文 tool.view 业务卡
   const cNodes = buildConversationOutline(buildTimelineItems([hEntry(1, '派子代理'), tCall(2, 'call-1', 'example', { prompt: '调研 outline 模块现状', description: '调研' }), tRes(3, 'call-1', 'example')], { toolViews: TOOL_VIEWS }), undefined, enT)
   assert.deepEqual(kindsOf(cNodes), ['human', 'card'])
@@ -161,8 +161,8 @@ test('业务卡（tool.view / foldable / running / plugin-card）、状态摘要
     assert.doesNotMatch(text, /example-value/)
   }
 
-  // 普通工具、thinking、foldable tool.view 不进大纲
-  const foldableViews: QualifiedToolView[] = [...TOOL_VIEWS, { pluginId: 'builtin:steps', spec: { id: 'steps', toolNames: ['update_steps'], replaceRow: true, foldable: true } }]
+  // 普通工具、thinking、step tool.view 不进大纲
+  const stepViews: QualifiedToolView[] = [...TOOL_VIEWS, { pluginId: 'builtin:steps', spec: { id: 'steps', toolNames: ['update_steps'], placement: 'log' as const } }]
   const foldNodes = buildConversationOutline(buildTimelineItems([
     hEntry(1, '改再验'),
     { id: 2, kind: 'pi.assistant', model: [{ role: 'assistant', content: [
@@ -171,7 +171,7 @@ test('业务卡（tool.view / foldable / running / plugin-card）、状态摘要
       { type: 'toolCall', id: 'c-sub', name: 'example', arguments: { prompt: '复查改动' } },
     ] }] },
     tRes(3, 'c-r', 'read'), tRes(31, 'c-s', 'update_steps'), tRes(4, 'c-e', 'edit'), tRes(5, 'c-sub', 'example'),
-  ], { toolViews: foldableViews }), undefined, enT)
+  ], { toolViews: stepViews }), undefined, enT)
   assert.deepEqual(kindsOf(foldNodes), ['human', 'card'])
   assert.equal((foldNodes[1] as OutlineCardNode).cardId, 'tool:c-sub')
 

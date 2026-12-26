@@ -6,7 +6,7 @@ import { useConversationSummary, useHelmxSelector, useLoadError } from '../lib/s
 import { TurnLiveIndicator } from './TurnLiveIndicator.js'
 import { useConversationPaneTimeline } from './conversation-pane/pane-hooks.js'
 import { isConversationTailTrimmed } from './entry-window-model.js'
-import { activityExcerpt, activityTarget, hasToolTiming, selectConversationActivity, type ActivityRow, type ConversationActivity } from './conversation-activity-model.js'
+import { activityExcerpt, hasToolTiming, selectConversationActivity, type ActivityRow, type ConversationActivity } from './conversation-activity-model.js'
 import { toolLinePresentation } from './tool-execution-model.js'
 import { ToolElapsed } from './ToolElapsed.js'
 
@@ -82,7 +82,7 @@ export function ConversationActivityLineView({ activity, className, diagnostic, 
   let elapsed: ReactNode
   if (activity.kind === 'tool') {
     const { tool } = activity
-    const line = toolLinePresentation(tool, locale, activityTarget(tool, !!detailed))
+    const line = toolLinePresentation(tool, locale, detailed ? 'compact' : 'preview')
     title = line.title
     label = <>
       <span className={line.error ? 'helmx-timeline-row-icon conv-activity-error' : 'helmx-timeline-row-icon'} aria-hidden="true">

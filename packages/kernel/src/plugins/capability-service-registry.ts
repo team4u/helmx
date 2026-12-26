@@ -59,6 +59,13 @@ export class CapabilityServiceRegistry {
     return subscribe(this.entriesByCapability, capabilityId, { pluginId, impl });
   }
 
+  // Summary projection visits every conversation. Avoid materializing the full active plugin set per row.
+  some<T>(capabilityId: string, test: (entry: ProvidedCapability<T>) => boolean): boolean {
+    const bucket = this.entriesByCapability.get(capabilityId);
+    if (bucket) for (const entry of bucket) if (test(entry as ProvidedCapability<T>)) return true;
+    return false;
+  }
+
   /**
    * Returns a read-only snapshot of active implementations registered under `capabilityId`.
    */

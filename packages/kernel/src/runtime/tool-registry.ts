@@ -32,7 +32,7 @@ import {
   createRegisterArtifactTool,
   createWriteTool,
 } from './tools.js'
-import { actionToolResult, pluginToolResult } from './tools/tool-result-contract.js'
+import { actionToolResult, pluginToolResult, type ActionToolResultOptions } from './tools/tool-result-contract.js'
 
 export type PluginHostToolTarget = Pick<PluginHost, 'invokeAction' | 'executeTool' | 'listTools' | 'listActions'> &
   Partial<Pick<PluginHost, 'prepareAction' | 'consumeCapability'>>
@@ -92,6 +92,7 @@ export function lookupRegistryToolSchemas(registry: object, toolName: string): C
 
 export class RuntimeToolRegistry {
   private readonly kernelToolSchemas = new Map<string, CapabilitySchemas>()
+  private readonly actionPresentations = new Map<string, ActionToolResultOptions>()
   private readonly pluginToolSchemas = new Map<string, CapabilitySchemas>()
 
   constructor(private readonly options: RuntimeToolRegistryOptions) {
@@ -113,7 +114,7 @@ export class RuntimeToolRegistry {
       wrapToolRegistration(createEditTool(toolDeps)),
       wrapToolRegistration(createReadArtifactTool(toolDeps, isArtifactAuthorized)),
       wrapToolRegistration(createRegisterArtifactTool(toolDeps)),
-      wrapToolRegistration(createRunActionTool(this.options)),
+      wrapToolRegistration(createRunActionTool({ ...this.options, actionPresentation: id => this.actionPresentations.get(id) })),
       wrapToolRegistration(createAskUserTool(this.options)),
       wrapToolRegistration(createLoadSkillTool(toolDeps)),
     ]
@@ -132,9 +133,16 @@ export class RuntimeToolRegistry {
     if (!host) return
     const { fallbacks } = registries.get(registry)!
     this.pluginToolSchemas.clear()
+    this.actionPresentations.clear()
     const tools = (specs ?? host.listTools()).map((spec) => {
       const schemas = descriptorSchemas(spec)
       this.pluginToolSchemas.set(spec.name, schemas)
+      if (spec.sourceKind === 'action' && spec.qualifiedId && spec.projectPresentationMeta) {
+        // The meta-tool keeps the original action JSON as text, even for aliases with a custom formatter.
+        this.actionPresentations.set(spec.qualifiedId, {
+          toolName: spec.qualifiedId, presentationMetaSchema: spec.presentationMetaSchema, projectPresentationMeta: spec.projectPresentationMeta,
+        })
+      }
       return wrapToolRegistration(defineTool({
         name: spec.name,
         description: spec.description,

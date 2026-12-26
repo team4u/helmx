@@ -76,7 +76,7 @@ export function redactAndDedupeContextReferences(references: ReadonlyArray<Conte
 
 function formatBoundedHint(raw: string | undefined, redact: (text: string) => string): string {
   if (raw === undefined) return ''
-  const clean = redact(raw).replace(/--/g, '- -').replace(/[\r\n]+/g, ' ').trim()
+  const clean = redact(raw).replace(/[\r\n]+/g, ' ').trim()
   return clean ? truncateUtf8(clean, CONTEXT_REF_MAX_HINT_BYTES).trim() : ''
 }
 
@@ -88,7 +88,8 @@ function formatContextReferenceXml(
   const lines: string[] = []
   if (content !== '') lines.push(content)
   const safeHint = formatBoundedHint(truncated ? hint?.readMoreHint : hint?.contextHint, redact)
-  if (safeHint !== '') lines.push(`<!-- ${safeHint} -->`)
+  // Hints can contain verbatim JSON paths and CLI flags. XML comments forbid consecutive hyphens.
+  if (safeHint !== '') lines.push(`<context_hint><![CDATA[${safeHint.replaceAll(']]>', ']]]]><![CDATA[>')}]]></context_hint>`)
   return lines.length === 0 ? `${open}\n</context_reference>` : `${open}\n${lines.join('\n')}\n</context_reference>`
 }
 

@@ -1,13 +1,10 @@
 import { SKILL_ORIGIN_KINDS } from '../assets.js'
-/** Core Operation specifications for `skills` (kit sync/export delegated to `builtin:skill-kits`). */
 import { REQUEST_SCHEMAS } from '../request-schemas.js'
 import { s, SCHEMA_PRIMITIVES } from '../schema-builder.js'
 import { SKILL_ID_PATTERN } from '../skill-contract.js'
-import { SKILL_KITS_ACTION_EXPORT, SKILL_KITS_ACTION_RECORD, SKILL_KITS_ACTION_STATUS, SKILL_KITS_PLUGIN_ID } from '../skill-kits.js'
 import {
   CORE_ARRAY_OUTPUT_SCHEMA,
   CORE_ID_SCHEMA,
-  CORE_NODE_ID_SCHEMA,
   CORE_OK_OUTPUT_SCHEMA,
   CORE_SKILL_ID_SCHEMA,
   defineCoreOp,
@@ -41,45 +38,13 @@ const SKILL_SUMMARY_SCHEMA = s.object({
   shadowed: s.optional(s.array(SKILL_ORIGIN_SCHEMA)),
 })
 
-export const SKILL_KITS_STATUS_OPERATION = defineCoreOp('skills.kits_status', {
-  description: 'Scan visible skills for helmx/kit.json companion kits and return baseline reconciliation diffs, plugin status, and 3-way conflict payloads',
-  inputSchema: s.object({ nodeId: s.optional(CORE_NODE_ID_SCHEMA), cwd: s.optional(NON_EMPTY), conversationId: CONVERSATION_ID }),
-  outputSchema: s.object({ kits: s.array(s.anyObject()) }),
-  http: { methodNotAllowed: true },
-  cli: { command: ['skills', 'kits'], description: 'List discovered companion skill kits (helmx/kit.json) and their profile/template/plugin sync status (GET /api/skills/kits)' },
-  action: { idempotent: true },
-  delegate: { pluginId: SKILL_KITS_PLUGIN_ID, actionId: SKILL_KITS_ACTION_STATUS },
-})
-
-export const SKILL_KITS_RECORD_OPERATION = defineCoreOp('skills.kits_record', {
-  description: 'Verify on-disk assets and record synchronized upstream companion kit baselines into kits-state.json (or pass remove: true to untrack)',
-  inputSchema: withIdSchema(REQUEST_SCHEMAS.skillKitRecord, CORE_SKILL_ID_SCHEMA),
-  outputSchema: s.object({ ok: s.boolean(), skillId: s.string(), removed: s.optional(s.boolean()), state: s.optional(s.anyObject()) }),
-  http: { pathValidators: { id: 'id' }, bodySchema: REQUEST_SCHEMAS.skillKitRecord, methodNotAllowed: true },
-  cli: {
-    description: 'Record synchronized companion skill kit baseline into kits-state.json (POST /api/skills/kits/:id/record; pass --remove to clear)',
-    positional: reqPos('id', 'id'),
-  },
-  delegate: { pluginId: SKILL_KITS_PLUGIN_ID, actionId: SKILL_KITS_ACTION_RECORD },
-})
-
-export const SKILL_KITS_EXPORT_OPERATION = defineCoreOp('skills.kits_export', {
-  description: 'Sanitize local profiles, global templates, and plugins (bundle/source/reference) with two-tier secret scanning and return UTF-8 skill kit files',
-  inputSchema: REQUEST_SCHEMAS.skillKitExport,
-  outputSchema: s.object({ files: s.record(s.string()), totalBytes: s.integer(), warnings: s.array(s.string()) }),
-  http: { bodySchema: REQUEST_SCHEMAS.skillKitExport, methodNotAllowed: true },
-  cli: { command: ['skills', 'export-kit'], description: 'Export sanitized local profiles, templates, and plugins into a local Skill kit directory (POST /api/skills/kits/export)' },
-  action: { idempotent: true },
-  delegate: { pluginId: SKILL_KITS_PLUGIN_ID, actionId: SKILL_KITS_ACTION_EXPORT },
-})
-
 export const SKILL_CORE_OPERATIONS = [
   defineCoreOp('skills.list', {
     description: 'List installed skills (supports optional keyword filter q; in-session agents can also use load_skill)',
     inputSchema: s.object({ q: SKILL_Q_FILTER }),
     outputSchema: CORE_ARRAY_OUTPUT_SCHEMA,
     cli: { sharedCommand: true },
-    action: { idempotent: true },
+    action: { idempotent: true, readOnly: true },
   }),
   defineCoreOp('skills.catalog', {
     description: 'List merged skills by conversation or by explicit node and optional cwd (managed > project > node machine > Hub; supports keyword filter q)',
@@ -94,7 +59,7 @@ export const SKILL_CORE_OPERATIONS = [
       diagnostics: s.optional(s.array(s.string())),
     }),
     cli: { command: ['skills', 'list'], sharedCommand: true },
-    action: { idempotent: true },
+    action: { idempotent: true, readOnly: true },
   }),
   defineCoreOp('skills.read', {
     description: 'Read SKILL.md or a relative reference file from a skill, optionally scoped by conversation or by explicit node and cwd',
@@ -102,7 +67,7 @@ export const SKILL_CORE_OPERATIONS = [
     outputSchema: s.object({ text: s.string() }, { additionalProperties: true }),
     http: { pathValidators: { id: 'id' } },
     cli: { positional: reqPos('id', 'id') },
-    action: { idempotent: true },
+    action: { idempotent: true, readOnly: true },
   }),
   defineCoreOp('skills.save', {
     description: 'Create or update a Hub custom skill (<dataDir>/skills/<id>/SKILL.md + optional references; rejects managed skills)',
@@ -127,9 +92,6 @@ export const SKILL_CORE_OPERATIONS = [
       positional: reqPos('id', 'id'),
     },
   }),
-  SKILL_KITS_STATUS_OPERATION,
-  SKILL_KITS_RECORD_OPERATION,
-  SKILL_KITS_EXPORT_OPERATION,
 ] as const satisfies readonly CoreOperationSpec[]
 
 export type SkillCoreOperation = (typeof SKILL_CORE_OPERATIONS)[number]

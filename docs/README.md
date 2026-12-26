@@ -62,7 +62,7 @@ Helmx 默认启用 25 个模块化内置插件，全部支持在「扩展插件�
 | `builtin:tiers` | [模型档位](plugins/tiers.md) | `tier/<id>` 语义模型档位、可复用模板、符号继承与「会话 / 临时」作用域配合 |
 | `builtin:magpie` | [Magpie 网关](plugins/magpie.md) | Magpie 模型目录同步、配额状态展示与供应商详情页网关设置 |
 | `builtin:title` | [会话标题](plugins/title.md) | 首轮对话后静默自动命名与 `/title` 按需重命名 |
-| `builtin:btw` | [旁路快问 (/btw)](plugins/btw.md) | 不写入主历史的临时分叉旁问（右舞台原生多轮对话、前缀缓存复用、一键转正或自动回收） |
+| `builtin:btw` | [旁路快问 (/btw)](plugins/btw.md) | 不写入主历史的临时分叉旁问（右舞台原生多轮对话、独立工具目录、一键转正或自动回收） |
 | `builtin:token-speed` | [Token 速率](plugins/token-speed.md) | 基于模型原始流计量的实时解码速率与首字延迟显示（失败或中止回合自动清零） |
 | `builtin:context-receipt` | [上下文回执](plugins/context-receipt.md) | 每次模型请求的四桶上下文结构拆解、Prompt Cache 前缀漂移诊断与历史比对 |
 
@@ -76,7 +76,7 @@ Helmx 默认启用 25 个模块化内置插件，全部支持在「扩展插件�
 | `builtin:triggers` | [Cron 与 Webhook](plugins/triggers.md) | 定时调度与防重放签名 Webhook（`x-helmx-timestamp` + `x-helmx-delivery-id`），支持隔离与专属会话 |
 | `builtin:port-forward` | [端口映射](plugins/port-forward.md) | Hub 到计算节点的持久化 TCP 端口转发规则与 `port-forward` 受管技能 |
 | `builtin:terminal` | [跨节点持久终端](plugins/terminal.md) | 零原生依赖的跨节点持久化交互 Web 终端（隔离 `tmux -C`）、`shell`/`agy`/`claude`/`codex` 预设、三轴状态角标与 `terminal` 受管技能 |
-| `builtin:skill-kits` | [伴生技能套件](plugins/skill-kits.md) | `helmx/kit.json` 伴生套件五态对账、`kits-state.json` 基线账本、两级密钥门禁脱敏导出与 `skill-kits` 受管技能（经 `delegate` 承接原 `core:skills.kits_*` 动作、`/api/skills/kits*` 路由与 `helmx skills kits*` 命令） |
+| `builtin:skill-kits` | [伴生技能套件](plugins/skill-kits.md) | `helmx/kit.json` 伴生套件五态对账、`kits-state.json` 基线账本、两级密钥门禁脱敏导出与 `skill-kits` 受管技能，通过 `builtin:skill-kits.status`、`record`、`export` 及动态 CLI 调用 |
 
 ### 插件系统与开发指南
 

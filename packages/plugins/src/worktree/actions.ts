@@ -55,6 +55,12 @@ const CLEANUP_WORKTREE_OUTPUT_SCHEMA = s.object({
   ),
 })
 
+const WORKTREE_LOCATION_SCHEMA = s.object({
+  conversationId: s.integer({ minimum: 1 }), nodeId: s.string(), cwd: s.string(),
+  kind: s.enum(['managed', 'linked', 'none', 'unknown'] as const),
+})
+export type WorktreeLocation = Infer<typeof WORKTREE_LOCATION_SCHEMA>
+
 const INSPECT_WORKTREE_INPUT_SCHEMA = s.object({
   ...WORKTREE_SELECTOR_PROPS,
   scope: s.optional(s.enum(SCOPE_VALUES, { description: 'Inspection scope (all changes vs baseCommit, committed commits only, or uncommitted working tree only)' })),
@@ -221,6 +227,17 @@ export function registerWorktreeActions(ctx: HelmxPluginContext, { isolation }: 
     exposeAsTool: { name: 'worktree_detach_current', formatOutput: (_i, r) => formatDetachSummary(r) },
     promptGuidelines: ['Finish work in an attached worktree with git add / git commit first, then call worktree_detach_current; keep the worktree (omit cleanup) until its branch has been inspected and merged, and report honestly that unmerged branches are retained.'],
     handler: (input, context) => isolation.detachCurrent(requireCurrentConversation(context, 'worktree_detach_current'), input, context.signal),
+  })
+
+  ctx.action<Infer<typeof SCHEMA_PRIMITIVES.emptyObject>, WorktreeLocation>({
+    id: 'resolve_worktree',
+    readOnly: true,
+    description: 'Check the current conversation directory for an active registration or a linked Git worktree',
+    exposeToPrompt: false,
+    idempotent: true,
+    inputSchema: SCHEMA_PRIMITIVES.emptyObject,
+    outputSchema: WORKTREE_LOCATION_SCHEMA,
+    handler: (_input, context) => isolation.resolveWorktree(requireCurrentConversation(context, 'resolve_worktree'), context.signal),
   })
 
   ctx.action({

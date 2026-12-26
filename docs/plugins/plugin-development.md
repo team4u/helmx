@@ -496,24 +496,30 @@ function PanelBody(): ReactNode {
 
 提供会话分组的 `sidebar.item` 可以用 `conversationGroups.membershipDoc` 指明存储成员关系的公开持久 `sessionDoc`。有归属时存入文档，解除归属时删除。宿主依据文档是否存在提供 `ConversationSummary.hasGroupMembership`，停用分组提供方期间也能核对。需要确保输入只进入独立会话时，在 `meta` 传入 `[CORE_CONVERSATION_GROUPS]: { scopeId: null }`。宿主在输入钩子前和提交前各检查一次。
 
-### 12 个宿主保留插槽（`HOST_SLOT_CATALOG`）
+### 宿主保留插槽（`HOST_SLOT_CATALOG`）
 
-通过 `ctx.ui.slot({ id, target, order?, priority?, client })` 可把组件精确注入宿主的 12 个保留扩展区（定义于 `packages/protocol/src/ui.ts`；这些虚拟目标名不对应同名内置插件）：
+通过 `ctx.ui.slot({ id, target, order?, priority?, client })` 可把组件精确注入宿主的保留扩展区（定义于 `packages/protocol/src/ui.ts`；这些虚拟目标名不对应同名内置插件）：
 
 | 协议常量 | 目标标识 | 会话上下文 | 组件接收 Props 与使用纪律 |
 | :--- | :--- | :--- | :--- |
 | `PROFILE_DETAIL_SECTION_SLOT` | `builtin:profile/detail-section` | `none` | `ProfileDetailSlotProps` (`{ profileId, isNew, disabled }`) |
 | `MODEL_PROVIDER_DETAIL_SECTION_SLOT` | `builtin:model/provider-detail-section` | `none` | `ModelProviderDetailSlotProps` (`{ providerId, pluginId?, isDynamic, isNew }`)；新建自定义供应商或含密钥字段时保持克制，不直接回显 API Key |
 | `NODE_DETAIL_SECTION_SLOT` | `builtin:node/detail-section` | `none` | `NodeDetailSlotProps` (`{ nodeId, isLocal, isOnline, isNew }`)；不接收或泄露节点接入令牌，新建节点表单应跳过 |
+| `SKILL_CATALOG_SLOT` | `builtin:skill/catalog` | `none` | `SkillCatalogSlotProps` 在 `center` 模式接收未过滤的 `skills`、`scope` 和 `revision`，在 `preview` 模式只接收当前技能。两种模式都能在布局效果中调用 `registerFiles` 登记按技能 ID 和相对路径索引的文件分组，返回注销函数。已分组的文件单独计数。 |
+| `SKILL_BADGE_SLOT` | `builtin:skill/badge` | `none` | `SkillBadgeSlotProps` 接收 `scope`、`skill` 和 `placement`（`card` 或 `detail`）。只展示徽标，复用目录查询结果。 |
+| `SKILL_DETAIL_SECTION_SLOT` | `builtin:skill/detail-section` | `none` | `SkillDetailSlotProps` 接收 `scope` 和 `skill`，在详情弹窗展示附加信息和操作。 |
 | `COMPOSER_STATUS_SLOT` | `builtin:composer/status` | `optional` | `ComposerStatusSlotProps`（已持久化会话传 `conversation` + `composer`，待命页草稿传 `effectiveModel` + `profileId`）；只读指标用纯文本。可点击指标用 `.helmx-toolbar-pill` 直接显示读数，详情放在 Popover。容量告警和异常使用对应的状态色或状态点 |
 | `COMPOSER_TOOLBAR_SLOT` | `builtin:composer/toolbar` | `optional` | `ComposerToolbarSlotProps`（含 `draftMeta`、`setDraftMeta`、`disabled`）；仅放紧凑激活态胶囊或微控件 |
 | `COMPOSER_MENU_SLOT` | `builtin:composer/menu` | `optional` | `ComposerMenuSlotProps`（在 `ComposerToolbarSlotProps` 基础上增加 `onCloseMenu`）；挂载进输入框 `+` 菜单，优先用 `<DropdownMenuItem>` |
+| `COMPOSER_ENV_SLOT` | `builtin:composer/environment` | `required` | `ComposerEnvSlotProps` 提供 `conversationId`、`nodeId`、`cwd` 和 `offline`。环境锁定后可返回只读 `<Badge>`，宿主同时显示目录。无内容时返回 `null`。 |
 | `COMPOSER_DOCK_SLOT` | `builtin:composer/dock` | `required` | `ComposerScopeProps` (`{ conversation, composer }`)；显示在输入框上方、AskDock 之上，无内容时返回 `null` 归零高度 |
 | `CONVERSATION_HEADER_SLOT` | `builtin:conversation/header` | `required` | `ConversationHeaderSlotProps` 接收当前会话、`isSplit`、`mobile` 和 `menuOpen`。在菜单打开期间通过副作用调用 `registerMenuItems(items)`，将返回值用作清理函数。后续确认弹窗放在标题组件内，菜单关闭时仍可操作。 |
 | `CONVERSATION_THREADS_SLOT` | `builtin:conversation/threads` | `required` | `ConversationThreadsSlotProps` 在 `header` 模式用 `registerAnchors` 登记来源，在 `inline` 按条目或调用 ID 显示关联内容，`map` 显示脉络。注册效果返回注销函数。 |
 | `CONVERSATION_SELECTION_SLOT` | `builtin:conversation/selection` | `required` | `ConversationSelectionSlotProps` 提供选中文字和可确定的来源条目。用 `registerActions` 登记选区操作，清理时注销。 |
 | `OVERVIEW_CARD_META_SLOT` | `builtin:overview/card-meta` | `required` | `OverviewCardMetaSlotProps` (`{ rootConversation, memberIds }`)；仅放只读徽章/跳转胶囊 |
 | `PREVIEW_TOOLBAR_SLOT` | `builtin:preview/toolbar` | `optional` | `PreviewToolbarSlotProps` (`{ source, name, mime, markdown, loaded, textExceeded?, surface, onFeedback? }`)。挂载在产物与工作区文件预览工具栏，仅放 `sm (28px)` 动作按钮。弹窗提供 `onFeedback(message, tone, body?)`，调用它可就地显示操作结果或错误。内联预览可使用 `ctx.notify` |
+
+同一技能中心的三个挂点共享 `scope` 对象，主屏、分屏和不同节点各自隔离。插件在目录挂点用 `scope.target` 发起一次批量查询，`revision` 变化时刷新。切换筛选条件或打开详情复用本次结果。插件停用时，挂点卸载并撤销文件分组。
 
 ### `settingsPanel` 只放真正的设置，不重复导航
 
@@ -561,15 +567,30 @@ ctx.ui.command({
 
    | 内容 | 声明 | 展示方式 |
    | --- | --- | --- |
-   | 执行步骤 | `toolView`，`foldable: true` | 只提供短 `title` 和 `detailClient` 即可使用宿主行。`summaryField` 指向 `presentationMeta` 中可公开展示的顶层 `LocalizedText`，随语言切换。输入框上方已有进度时，设置 `hideFromPreview: true` 可让更新记录仅在展开执行过程时出现。失败记录仍参与动态预览。 |
-   | 审批决定 | `toolView`，`foldable: true` 与 `decisionField` | 仅在用户作出决定时返回对应的 `LocalizedText`。成功结算后用简短决定替代工具标题，独立显示一次。计划名等可变信息放在摘要里，单独脱敏。待审批时保留原有交互。 |
-   | 异步派工 | `toolView`，声明 `title`、`foldable: true` 和 `detailClient` | 每次派工按本次工具返回结算，点开详情进入对应会话或工作台。单模型任务可设 `showModel: true`，由宿主显示 `presentationMeta` 中的 `model` 和 `effort`。没有回执模型时显示输入中指定的模型与强度。持续进度由输入框上方的任务横幅显示。 |
-   | 常显操作 | `toolView`，提供 `client`，默认 `placement: 'process'`，省略 `foldable` | 按调用顺序常显。 |
+   | 执行步骤 | `placement: 'step'`（默认） | 普通步骤参与动态预览。提供短 `title`、`line` 和可选的 `detailClient` 即可使用宿主行。 |
+   | 过程日志 | `placement: 'log'` | 适合已在输入框上方显示进度的更新。展开过程可查看每次调用，失败仍参与动态预览。 |
+   | 审批决定 | `step` 的 `meta` 来源中声明 `outcome` | 仅在实际作出决定时返回简短的 `LocalizedText`。成功结算后，决定替代标题并独立显示一次。计划名称等文字放在摘要里。 |
+   | 异步派工 | `step` 的 `line` 声明摘要、模型和思考强度 | 每次派工按工具返回结算。点开详情可进入对应会话或工作台，持续进度由输入框上方的任务横幅显示。 |
+   | 常显操作 | `placement: 'record'` | 按调用顺序常显。 |
    | 回答图文 | `toolView`，`placement: 'answer'` | 成功后与回答段落按生成顺序排列。 |
    | 后续操作 | `toolView`，`placement: 'after-answer'` | 成功后按调用顺序放在本段回答末尾、变更文件之前，例如讨论建议。 |
    | 插话、排队消息和后台汇报 | `timelineRenderer`，用 `kinds` 和 `matchMeta` 匹配 | 保持独立消息身份和时间线位置。记录用 `TimelineDetailRow`，单行显示任务名、已知模型与耗时，正文、复制和跳转放入详情。宿主负责相邻记录切换与回焦。输入打断当前分组，回答和操作都不会越过插话。 |
 
-   两种回答位置都要求 `client`、`replaceRow: true` 并省略 `foldable` 或设为 `false`。运行中和失败的调用留在执行记录里。插件用 `props.detail` 保留查看原始数据的入口。只提供 `detailClient` 时，宿主仍按普通步骤展示工具行。
+   `line` 按优先级列出 1 到 8 组顶层字段名。`input` 读取直接调用参数或匹配本插件 `actionId` 的动作参数，`meta` 读取 `presentationMeta`。宿主分别取首个有效的摘要、模型和决定，思考强度始终与模型同源。摘要接受 `LocalizedText` 或正整数编号（显示为 `#42`）。只声明适合在跨会话预览中公开的字段。宿主统一脱敏、裁剪与本地化。
+
+   ```ts
+   ctx.ui.toolView({
+     id: 'dispatch', toolNames: ['dispatch_job'], actionId: 'dispatch',
+     title: { en: 'Dispatch', 'zh-CN': '派工' },
+     line: [
+       { source: 'meta', summary: 'task', model: 'resolvedModel', thinkingLevel: 'effort' },
+       { source: 'input', summary: 'label', model: 'model', thinkingLevel: 'effort' },
+     ],
+     detailClient: { module: 'index.tsx', export: 'JobDetail' },
+   })
+   ```
+
+   两种回答位置都要求 `client`，自动替代普通行，禁止指定 `replaceRow`。运行中和失败的调用留在执行记录里。其他位置可用 `client` 在宿主行下补充内容，或同时设置 `replaceRow: true` 自行渲染整行。所有替代行通过 `props.detail` 保留查看原始数据的入口。
 
 ### 人类交互渠道插件（`ctx.humanChannel`：微信 / 飞书 / Telegram / Discord）
 

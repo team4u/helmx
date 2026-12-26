@@ -34,7 +34,7 @@ test('sortByPriorityDescStable, findToolView, matchTimelineRenderer & humanItemE
   assert.equal(findToolView('bash', [{ pluginId: 'first', spec: { id: 'f', toolNames: ['bash'] } }, { pluginId: 'second', spec: { id: 's', toolNames: ['bash'], priority: 0 } }])?.pluginId, 'first')
   assert.equal(findToolView('read', views), undefined)
 
-  const repHit = findToolView('bash', [{ pluginId: 'inline', spec: { id: 'v1', toolNames: ['bash'], priority: 0, replaceRow: true } }, { pluginId: 'wrap', spec: { id: 'v2', toolNames: ['bash'], priority: -1 } }])
+  const repHit = findToolView('bash', [{ pluginId: 'inline', spec: { id: 'v1', toolNames: ['bash'], priority: 0, replaceRow: true, client: { module: 'index.tsx', export: 'View' } } }, { pluginId: 'wrap', spec: { id: 'v2', toolNames: ['bash'], priority: -1 } }])
   assert.deepEqual([repHit?.pluginId, repHit?.spec.replaceRow], ['inline', true])
 
   const renderers = [{ pluginId: 'low', spec: { id: 'r0', matchMeta: { renderer: 'x' }, priority: 0 } }, { pluginId: 'high', spec: { id: 'r1', matchMeta: { renderer: 'x' }, priority: 5 } }]

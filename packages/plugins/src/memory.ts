@@ -246,7 +246,7 @@ export function createMemoryPlugin(options: { dream?: DreamEngineOptions } = {})
       // Only single-scope actions share this path. Search and status can span all Profiles.
       function scopedAction<I extends Infer<typeof SELECTOR_INPUT>, O>(
         id: string, description: string, inputSchema: Schema<I>, outputSchema: Schema<O>,
-        run: (key: string, input: I) => Promise<O>, options?: { idempotent?: true; cli?: { timeoutMs: number } },
+        run: (key: string, input: I) => Promise<O>, options?: { idempotent?: true; readOnly?: true; cli?: { timeoutMs: number } },
       ) {
         ctx.action<I, O>({
           id, description, inputSchema, outputSchema, exposeToPrompt: false, ...options,
@@ -272,7 +272,7 @@ export function createMemoryPlugin(options: { dream?: DreamEngineOptions } = {})
           }
           const content = await store.getMemory(key).catch((err: unknown) => { if (isMemoryNotFoundError(err)) return ''; throw err })
           return { ...base, content }
-        }, { idempotent: true },
+        }, { idempotent: true, readOnly: true },
       )
 
       scopedAction('set',
@@ -301,7 +301,7 @@ export function createMemoryPlugin(options: { dream?: DreamEngineOptions } = {})
       )
 
       ctx.action<Infer<typeof MEMORY_SEARCH_INPUT_SCHEMA>, Infer<typeof MEMORY_SEARCH_OUTPUT_SCHEMA>>({
-        id: 'search', exposeToPrompt: false, idempotent: true,
+        id: 'search', exposeToPrompt: false, idempotent: true, readOnly: true,
         description: 'Search memory files with case-insensitive multi-term AND matching (supports optional allProfiles and limit)',
         inputSchema: MEMORY_SEARCH_INPUT_SCHEMA, outputSchema: MEMORY_SEARCH_OUTPUT_SCHEMA,
         async handler(input, context) {
@@ -564,7 +564,7 @@ export function createMemoryPlugin(options: { dream?: DreamEngineOptions } = {})
 
       ctx.ui.toolView({
         id: 'memory-update', toolNames: ['update_memory'], title: { en: 'Update memory', 'zh-CN': '更新记忆' },
-        foldable: true, summaryField: 'summary',
+        line: [{ source: 'meta', summary: 'summary' }],
         detailClient: { module: 'MemoryUpdateDetail.tsx', export: 'MemoryUpdateDetail' },
       })
       ctx.ui.slot({ id: 'project-memory-section', target: PROJECT_MEMORY_SLOT, client: { module: 'index.tsx', export: 'ProjectMemorySection' } })

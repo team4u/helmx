@@ -333,7 +333,7 @@ test('L1 主题记忆：parseTopicMarkdown / CRUD / search / 8k+32篇上限 / �
   const ciRes = (await host.executeTool('update_memory', { target: 'ci-notes', description: 'CI conventions', text: '- Run pnpm verify', mode: 'replace' }, { conversationId: 1 })) as { presentationMeta: unknown }
   assert.deepEqual(host.getManifest(MEMORY_PLUGIN_ID).ui.find(u => u.surface === 'tool.view')?.spec, {
     id: 'memory-update', toolNames: ['update_memory'], title: { en: 'Update memory', 'zh-CN': '更新记忆' },
-    foldable: true, summaryField: 'summary', detailClient: { module: 'MemoryUpdateDetail.tsx', export: 'MemoryUpdateDetail' },
+    line: [{ source: 'meta', summary: 'summary' }], detailClient: { module: 'MemoryUpdateDetail.tsx', export: 'MemoryUpdateDetail' },
   })
   assert.deepEqual(ciRes.presentationMeta, {
     changed: true, target: 'ci-notes', profileId: 'assistant',

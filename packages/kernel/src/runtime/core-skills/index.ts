@@ -8,8 +8,6 @@
  * - `profiles` -> `core:profiles`
  * - `nodes` -> `core:nodes`
  *
- * The companion kit SOP (`skill-kits`) is a `builtin:skill-kits` plugin managed skill, not a core skill.
- *
  * Bootstrapped during `KernelRuntime.initialize()` before plugin activation so kernel-owned skill
  * directories already carry `core:*` ownership on disk before active plugin owner reconciliation runs.
  */
