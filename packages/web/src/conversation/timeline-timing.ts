@@ -1,5 +1,5 @@
 import { omitUndefined } from '@helmx/protocol/browser'
-import type { ToolTrace } from './timeline-model.js'
+import type { AssistantSegment } from './timeline-model.js'
 import { readPositiveTs } from './timeline-entries.js'
 
 export function unionDurationMs(intervals: ReadonlyArray<readonly [number, number]>): number | undefined {
@@ -35,7 +35,6 @@ export class ToolTiming {
 }
 
 export class TurnTiming {
-  private readonly tools = new ToolTiming()
   private startedAt?: number
   private settledAt?: number
   private modelDurationMs?: number
@@ -54,22 +53,27 @@ export class TurnTiming {
     if (!failed && duration !== undefined) this.modelDurationMs = (this.modelDurationMs ?? 0) + duration
   }
 
-  tool(tool: ToolTrace | undefined, source: 'result' | 'external') {
-    if (!tool) return
-    const { durationMs, startedAt, endedAt } = tool
-    // Native start times can be estimates. Only receipts and external clocks anchor the union.
-    this.tools.record(durationMs, endedAt, source === 'external' ? startedAt : undefined)
-    this.advance(endedAt)
-    if (startedAt !== undefined && durationMs !== undefined && (source === 'result' || endedAt === undefined)) this.advance(startedAt + durationMs)
-  }
-
   retry(duration?: number) {
     if (duration) this.retryDurationMs = (this.retryDurationMs ?? 0) + duration
   }
 
-  snapshot() {
-    return { startedAt: this.startedAt, settledAt: this.settledAt, modelDurationMs: this.modelDurationMs,
-      retryDurationMs: this.retryDurationMs, toolDurationMs: this.tools.total, toolWallDurationMs: this.tools.wall }
+  snapshot(segments: readonly AssistantSegment[]) {
+    // Count each slot once, after all running previews and terminal receipts have merged.
+    const tools = new ToolTiming()
+    let settledAt = this.settledAt
+    for (const segment of segments) {
+      if (segment.kind !== 'tool') continue
+      const { durationMs, startedAt, endedAt, inputEntryId } = segment.tool
+      // Native starts are estimates, so only a receipt can anchor their wall-clock interval.
+      const native = inputEntryId !== undefined
+      tools.record(durationMs, endedAt, native ? undefined : startedAt)
+      if (endedAt !== undefined) settledAt = Math.max(settledAt ?? 0, endedAt)
+      if (startedAt !== undefined && durationMs !== undefined && (native || endedAt === undefined)) {
+        settledAt = Math.max(settledAt ?? 0, startedAt + durationMs)
+      }
+    }
+    return { startedAt: this.startedAt, settledAt, modelDurationMs: this.modelDurationMs,
+      retryDurationMs: this.retryDurationMs, toolDurationMs: tools.total, toolWallDurationMs: tools.wall }
   }
 }
 

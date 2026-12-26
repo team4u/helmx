@@ -113,3 +113,127 @@ test('合并卡片中的插话只移动指定输入，实时与落库按消费�
   assert.ok(restored?.kind === 'plugin-card')
   assert.deepEqual(restored.entries, entries)
 })
+
+const read = { callId: 'x', toolName: 'read' }
+const resultState = (items: TimelineItem[]) => collectToolTraces(items).map(t => [t.status, t.resultText])
+const response = (id: number, taskId?: number, responseId?: string): ConversationEntry => ({
+  id, kind: 'pi.assistant', taskId, model: [{ role: 'assistant', responseId, content: [] }],
+})
+
+test('部分工具帧先比对参数，已结算槽位也认领自己的快照', () => {
+  const a = assistantEntry(1, [toolCall('x', 'read', { path: 'a' })])
+  const b = assistantEntry(3, [toolCall('x', 'read', { path: 'b' })])
+  const prefix = buildSettledTimelinePrefix([a, toolRes(2, 'x', 'read', { text: 'A' }), b])
+  const first = collectToolTraces(projectTimeline(prefix))[0]
+  const snapshot = projectTimeline(prefix, { live: live({ tools: [
+    { ...read, input: { path: 'a' }, status: 'done', result: 'A' },
+    { ...read, input: { path: 'b' }, status: 'running', result: 'B' },
+  ] }) })
+  assert.deepEqual(resultState(snapshot), [['done', 'A'], ['running', 'B']])
+  assert.strictEqual(collectToolTraces(snapshot)[0], first)
+  for (const second of [b, assistantEntry(3, [{ type: 'toolCall', id: 'x', name: 'read' }])]) {
+    const partial = buildTimelineItems([a, second], { live: live({ tools: [
+      { ...read, input: { path: 'b' }, status: 'error', result: 'B' },
+    ] }) })
+    assert.deepEqual(resultState(partial), [['running', undefined], ['error', 'B']])
+    assert.deepEqual(collectToolTraces(partial).map(t => t.input), [{ path: 'a' }, { path: 'b' }])
+  }
+})
+
+test('跨插话的同名调用以各自参数和开始时间接收整帧与部分回执', () => {
+  const prefix = buildSettledTimelinePrefix([humanEntry(1, 'start'), { ...humanEntry(2, 'steer'), createdAt: 150 }])
+  const a = { ...read, input: { path: 'a' }, startedAt: 100, status: 'done' as const, resultText: 'A' }
+  const b = { ...read, input: { path: 'b' }, startedAt: 200, status: 'running' as const }
+  const externalLive = { turnId: 't', toolSteps: [a, b].map(t => ({ ...t, afterContentIndex: 0 })), steeredInputs: [{ entryId: 2, afterContentIndex: 0 }] }
+  for (const tools of [
+    [{ ...a, result: 'A' }, { ...b, status: 'error' as const, result: 'B' }],
+    [{ ...read, startedAt: 200, status: 'error' as const, result: 'B' }],
+    [{ ...read, startedAt: 100, status: 'done' as const, result: 'A' }, { ...read, status: 'error' as const, result: 'B' }],
+  ]) {
+    const items = projectTimeline(prefix, { externalLive, live: live({ tools }) })
+    assert.deepEqual(turns(items).map(t => resultState([t])), [[['done', 'A']], [['error', 'B']]])
+    assert.strictEqual(items[2], prefix.items[1])
+  }
+})
+
+test('同一外部响应 ID 按任务预留和去重，无响应 ID 的任务仍能匹配自己的轨迹', () => {
+  const trace = (taskId: number): ExternalTurnTrace => ({ turnId: '1', taskId, toolSteps: [{ ...read, resultText: String(taskId), status: 'done' }] })
+  for (const settled of [[trace(7), trace(8)], [trace(8), trace(7)]]) {
+    for (const id of [undefined, '1']) {
+      const items = buildTimelineItems([response(1, 7, id), humanEntry(2, 'next'), response(3, 8, '1')], { externalTraces: { settled } })
+      assert.deepEqual(turns(items).map(t => collectToolTraces([t]).map(tool => tool.resultText)), [['7'], ['8']])
+    }
+  }
+  const prefix = buildSettledTimelinePrefix([response(1, 7, '1')], { externalTraces: { settled: [trace(7)] } })
+  const frame = projectTimeline(prefix, { live: live({ generation: { taskId: 8, attempt: 1 } }), externalLive: trace(8) })
+  assert.deepEqual(collectToolTraces(frame).map(t => t.resultText), ['7', '8'])
+  assert.deepEqual(collectToolTraces(frame).map(t => t.key), ['tool:x', 'repeated-tool:1:x'])
+  assert.deepEqual(buildTimelineItems([response(1, 7, '1')], { externalTraces: { settled: [trace(8)] } }), [])
+})
+
+test('过期的 running 和仅含结果的终态都归入已落库的同一张卡片', () => {
+  const prefix = buildSettledTimelinePrefix([assistantEntry(1, [toolCall('x', 'chart', { id: 1 })]), toolRes(2, 'x', 'chart', { text: 'saved' })])
+  const [saved] = collectToolTraces(projectTimeline(prefix))
+  const slot = { callId: 'x', toolName: 'chart', startedAt: 100 }
+  const items = projectTimeline(prefix, { live: live({ tools: [
+    { ...slot, status: 'running', input: { id: 1 } }, { ...slot, status: 'done', result: 'stale' },
+  ] }) })
+  assert.deepEqual(resultState(items), [['done', 'saved']])
+  assert.strictEqual(collectToolTraces(items)[0], saved)
+})
+
+const errorMessage = (content: unknown[]) => ({ role: 'assistant', stopReason: 'error', errorMessage: 'timeout', content, durationMs: 10 })
+
+test('已失败的空闲尾部拒绝残留生成帧与过期插话位置，保留真实输入和历史残文', () => {
+  const content = [thought('plan'), text('partial')]
+  const prefix = buildSettledTimelinePrefix([humanEntry(1, 'start'), humanEntry(2, 'steer'), entry(3, 'pi.assistant', { model: [errorMessage(content)] })])
+  const idle = projectTimeline(prefix)
+  for (const externalLive of [undefined, { turnId: 'old', toolSteps: [], steeredInputs: [{ entryId: 2, afterContentIndex: 1 }] }]) {
+    const items = projectTimeline(prefix, { working: false, externalLive, live: live({ generation: { taskId: 1, attempt: 1, message: { content } } }) })
+    assert.deepEqual(items, idle)
+    assert.deepEqual(turns(items)[0]?.segments.map(s => s.key), ['think:0', 'text:0', 'failure:3:0'])
+  }
+})
+
+test('空回复处的插话隔开同文失败行，最后的残文和结算只归入插话后的分片', () => {
+  const entries = [humanEntry(1, 'start'), humanEntry(2, 'steer'), entry(3, 'pi.assistant', { model: [
+    errorMessage([]), { role: 'assistant', content: [], responseId: 'cut' }, errorMessage([text('partial')]),
+  ] })]
+  const trace = { turnId: 'cut', toolSteps: [], steeredInputs: [{ entryId: 2, afterContentIndex: 0 }] }
+  const prefix = buildSettledTimelinePrefix(entries, { externalTraces: { settled: [trace] } })
+  for (const items of [projectTimeline(prefix), projectTimeline(prefix, { working: false, live: live({ text: 'stale' }) })]) {
+    assert.deepEqual(items.map(i => i.key), ['human:1', 'turn:human:1', 'human:2', 'turn:human:2'])
+    assert.deepEqual(turns(items).map(t => t.segments.map(s => s.kind === 'failure' ? s.attempts.map(a => a.key) : s.key)), [
+      [['failure:3:0']], ['text:0', ['failure:3:2']],
+    ])
+    assert.deepEqual(turns(items).map(t => [t.interrupted, t.retryDurationMs, t.modelDurationMs]), [[undefined, undefined, undefined], [true, 10, 10]])
+  }
+})
+
+const traced = (toolSteps: ExternalTurnTrace['toolSteps']) => buildTimelineItems([response(1, 1, 't')], {
+  externalTraces: { settled: [{ turnId: 't', taskId: 1, toolSteps }] },
+})
+
+test('外部工具同一次调用的状态推进只占一行，同参并发按开始时间区分', () => {
+  const slot = { ...read, input: { path: 'a' }, startedAt: 100 }
+  const items = traced([
+    { ...slot, status: 'running' }, { ...slot, status: 'running', startedAt: 120 },
+    { ...slot, input: { path: 'a' }, status: 'done', endedAt: 150, resultText: 'A' },
+    { ...slot, status: 'error', startedAt: 120, endedAt: 160, resultText: 'B' },
+  ])
+  assert.deepEqual(resultState(items), [['done', 'A'], ['error', 'B']])
+  assert.deepEqual(collectToolTraces(items).map(t => t.durationMs), [50, 40])
+  const [turn] = turns(items)
+  assert.deepEqual([turn?.toolDurationMs, turn?.toolWallDurationMs], [90, 60])
+})
+
+test('外部工具只按最后事实结算，终态可继承、覆盖或从时间戳推导耗时', () => {
+  const [unanchored] = turns(traced([{ ...read, status: 'running', durationMs: 50 }, { ...read, status: 'done' }]))
+  assert.deepEqual([unanchored?.toolDurationMs, unanchored?.durationMs, unanchored?.toolWallDurationMs], [50, 50, undefined])
+  for (const [end, expected] of [[{}, 50], [{ durationMs: 30 }, 30], [{ endedAt: 180 }, 80]] as const) {
+    const items = traced([{ ...read, status: 'running', startedAt: 100, durationMs: 50 }, { ...read, status: 'done', ...end }])
+    const [turn] = turns(items)
+    assert.deepEqual(collectToolTraces(items).map(t => [t.status, t.durationMs]), [['done', expected]])
+    assert.deepEqual([turn?.durationMs, turn?.toolDurationMs, turn?.toolWallDurationMs, turn?.settledAt], [expected, expected, expected, 100 + expected])
+  }
+})

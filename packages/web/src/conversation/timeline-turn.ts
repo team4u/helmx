@@ -31,22 +31,22 @@ interface FailedAttempt {
   readonly model?: TurnModel
 }
 
+interface SettledResponse { taskId?: number; responseId?: string; traceId?: string }
+
 export interface TurnFacts {
   readonly entryIds: readonly number[]
   readonly output: SegmentFacts
   readonly model?: TurnModel
   readonly pending?: FailedAttempt
   readonly timing: ReturnType<TurnTiming['snapshot']>
-  readonly responseIds: ReadonlySet<string>
-  readonly taskIds: ReadonlySet<number>
+  readonly responses: readonly SettledResponse[]
 }
 
 export class HistoryTurn {
   private readonly entryIds: number[] = []
   private readonly output: SegmentWriter
   private readonly timing = new TurnTiming()
-  private readonly responseIds = new Set<string>()
-  private readonly taskIds = new Set<number>()
+  private readonly responses: SettledResponse[] = []
   private model?: TurnModel
   private pending?: FailedAttempt
 
@@ -56,8 +56,8 @@ export class HistoryTurn {
 
   close(): TurnFacts {
     return {
-      entryIds: this.entryIds, output: this.output.snapshot(), timing: this.timing.snapshot(), model: this.model, pending: this.pending,
-      responseIds: this.responseIds, taskIds: this.taskIds,
+      entryIds: this.entryIds, output: this.output.snapshot(), timing: this.timing.snapshot(this.output.segments), model: this.model, pending: this.pending,
+      responses: this.responses,
     }
   }
 
@@ -74,7 +74,7 @@ export class HistoryTurn {
 
   private failure(attempt: TurnFailureAttempt) {
     const segments = this.output.segments
-    const previous = segments.at(-1)
+    const previous = this.output.chunkTail
     if (previous?.kind === 'failure' && previous.attempts.at(-1)?.message?.replace(/\s+/g, ' ') === attempt.message?.replace(/\s+/g, ' ')) {
       previous.attempts.push(attempt)
       return segments.length - 1
@@ -103,7 +103,7 @@ export class HistoryTurn {
     if (!Array.isArray(entry.model)) return
     for (const [index, message] of entry.model.entries()) {
       if (!isJsonObject(message) || (message.role !== 'toolResult' && message.role !== 'tool')) continue
-      this.timing.tool(this.output.tools.result(entry, index, message), 'result')
+      this.output.tools.result(entry, index, message)
     }
   }
 
@@ -133,7 +133,7 @@ export class HistoryTurn {
       // output outside the committed stream so retry never has to delete or reindex anything.
       const writer = failed ? this.output.failedAttempt() : this.output
       writer.append({
-        source: 'history', entry, index, failed, timestamp, durationMs, timing: this.timing, stopReason: nonEmptyString(msg.stopReason),
+        source: 'history', entry, index, failed, timestamp, durationMs, stopReason: nonEmptyString(msg.stopReason),
         content: typeof msg.content === 'string' ? [{ type: 'text', text: msg.content }] : Array.isArray(msg.content) ? msg.content : [],
         trace, steers: resolveSteeredAnchors(trace?.steeredInputs, deferred, times),
       })
@@ -147,9 +147,8 @@ export class HistoryTurn {
       }
       this.model = identity
       const responseId = nonEmptyString(msg.responseId)?.trim()
-      if (responseId) this.responseIds.add(responseId)
-      if (trace) this.responseIds.add(trace.turnId)
-      if (typeof entry.taskId === 'number' && Number.isFinite(entry.taskId)) this.taskIds.add(entry.taskId)
+      const taskId = Number.isFinite(entry.taskId) ? entry.taskId : trace?.taskId
+      if (responseId || trace || taskId !== undefined) this.responses.push({ taskId, responseId, traceId: trace?.turnId })
     }
     if (!sawMessage) this.model = identity
   }
@@ -212,7 +211,10 @@ function applicableTrace(facts: TurnFacts | null, live?: ConversationLive, trace
   const generation = live?.generation
   if (generation && trace.taskId !== undefined && generation.taskId !== trace.taskId) return
   if (generation && trace.attempt !== undefined && generation.attempt !== trace.attempt) return
-  if (facts?.responseIds.has(trace.turnId) || (trace.taskId !== undefined && facts?.taskIds.has(trace.taskId))) return
+  const taskId = trace.taskId ?? generation?.taskId
+  if (facts?.responses.some(response => taskId !== undefined && response.taskId !== undefined
+    ? taskId === response.taskId
+    : trace.turnId === response.responseId || trace.turnId === response.traceId)) return
   return trace
 }
 
@@ -223,7 +225,10 @@ export function projectTail(
   let { items: history, tail } = prefix
   let model = (working ? undefined : tail?.pending?.model) ?? tail?.model
   let frame: SegmentWriter | undefined
-  if (live || (working && external)) {
+  // Failed output is authoritative once idle. A leftover frame has its own ordinals and
+  // content offsets, which cannot be interleaved with the failed attempt's partial output.
+  const stale = !working && tail?.pending
+  if (!stale && (live || (working && external))) {
     const last = tail?.output.last?.response
     const generation = live?.generation
     // A committed final answer supersedes both stale narration and its model, but receipts can still arrive.
@@ -237,7 +242,7 @@ export function projectTail(
     if (next) model = mergeModel(model, next)
     frame = new SegmentWriter(prefix.lookupToolView, tail?.output)
     if (committed && live) {
-      frame.tools.live(live.tools)
+      frame.tools.live(live.tools, generation.taskId)
     } else {
       const trace = applicableTrace(tail, live, external)
       const lifted = liftLiveSteers(history, prefix.steerTimes, trace?.steeredInputs)

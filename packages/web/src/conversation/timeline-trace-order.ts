@@ -35,68 +35,79 @@ export function resolveSteeredAnchors(
   return out
 }
 
-function matchSettledExternalTrace(
-  traces: ReadonlyArray<ExternalTurnTrace>,
-  used: Set<ExternalTurnTrace>,
-  reserved: ReadonlySet<string>,
-  entry: ConversationEntry,
-  msg: Record<string, unknown>,
-  timestamp: number | undefined,
-): ExternalTurnTrace | undefined {
-  const responseId = typeof msg.responseId === 'string' ? msg.responseId.trim() : undefined
-  const taskId = Number.isFinite(entry.taskId) ? entry.taskId : undefined
-  let attempt: ExternalTurnTrace | undefined, nearest: ExternalTurnTrace | undefined
-  let bestDelta = Infinity
-  for (const trace of traces) {
-    if (used.has(trace)) continue
-    if (responseId && responseId === trace.turnId) return trace
-    if (reserved.has(trace.turnId)) continue
-    if (taskId !== undefined && trace.taskId !== undefined) {
-      if (taskId === trace.taskId && (!attempt || (trace.attempt ?? 0) >= (attempt.attempt ?? 0))) attempt = trace
-      continue
-    }
-    const time = readPositiveTs(trace.assistantTimestamp)
-    if (timestamp === undefined || time === undefined || attempt) continue
-    const delta = Math.abs(time - timestamp)
-    if (delta <= EXTERNAL_TRACE_TIMESTAMP_TOLERANCE_MS && delta < bestDelta) {
-      nearest = trace
-      bestDelta = delta
-    }
-  }
-  return attempt ?? nearest
+interface TraceCandidate {
+  key: string
+  responseId?: string
+  taskId?: number
+  timestamp?: number
+  eligible: ReadonlySet<number>
 }
 
-// Claim inputs before their cards can coalesce. The same match must then supply the tools and anchors.
+// Drivers may restart their turn IDs for each task. Reserve actual traces, strongest
+// evidence first, so a nearby timestamp cannot consume another message's exact match.
 export function indexSettledTraces(entries: readonly ConversationEntry[], traces?: readonly ExternalTurnTrace[]) {
   const matches = new Map<string, ExternalTurnTrace>()
-  const used = new Set<ExternalTurnTrace>(), eligible = new Set<number>(), claimed = new Set<number>()
+  const used = new Set<ExternalTurnTrace>(), claimed = new Set<number>()
   if (!traces?.length) return { matches, claimed, used }
-  // A timestamp or task fallback must never consume a later message's exact match.
-  const reserved = new Set<string>()
+  const responses: TraceCandidate[] = []
+  let eligible = new Set<number>()
   for (const entry of entries) {
-    if (entry.kind !== 'pi.assistant' || !Array.isArray(entry.model)) continue
-    for (const msg of entry.model) {
-      if (isAssistantMessage(msg) && !isFailedMsg(msg) && typeof msg.responseId === 'string') reserved.add(msg.responseId.trim())
-    }
-  }
-  for (const entry of entries) {
-    if (entry.kind === 'pi.reset' || entry.kind === 'pi.compaction') { eligible.clear(); continue }
+    if (entry.kind === 'pi.reset' || entry.kind === 'pi.compaction') { eligible = new Set(); continue }
     if (entry.kind === 'helmx.input' || entry.kind === 'pi.user') { eligible.add(entry.id); continue }
     if (entry.kind !== 'pi.assistant' || !Array.isArray(entry.model)) continue
-    let hasNonFailed = false
+    const before = responses.length
     for (const [index, msg] of entry.model.entries()) {
       if (!isAssistantMessage(msg) || isFailedMsg(msg)) continue
-      hasNonFailed = true
-      const matched = matchSettledExternalTrace(traces, used, reserved, entry, msg, readPositiveTs(msg.timestamp) ?? readPositiveTs(entry.createdAt))
-      if (!matched) continue
-      used.add(matched)
-      matches.set(`${entry.id}:${index}`, matched)
-      for (const s of matched.steeredInputs ?? []) {
-        const id = s?.entryId
-        if (id && typeof s.afterContentIndex === 'number' && Number.isSafeInteger(s.afterContentIndex) && s.afterContentIndex >= 0 && eligible.has(id)) claimed.add(id)
+      responses.push({
+        key: `${entry.id}:${index}`, eligible,
+        responseId: typeof msg.responseId === 'string' ? msg.responseId.trim() : undefined,
+        taskId: Number.isFinite(entry.taskId) ? entry.taskId : undefined,
+        timestamp: readPositiveTs(msg.timestamp) ?? readPositiveTs(entry.createdAt),
+      })
+    }
+    if (responses.length !== before) eligible = new Set()
+  }
+
+  function claim(response: TraceCandidate, trace: ExternalTurnTrace) {
+    used.add(trace)
+    matches.set(response.key, trace)
+    for (const steer of trace.steeredInputs ?? []) {
+      if (steer && response.eligible.has(steer.entryId) && Number.isSafeInteger(steer.afterContentIndex) && steer.afterContentIndex >= 0) claimed.add(steer.entryId)
+    }
+  }
+
+  for (const scoped of [true, false]) {
+    for (const response of responses) {
+      if (!response.responseId || matches.has(response.key)) continue
+      const exact = traces.find(trace => !used.has(trace) && trace.turnId === response.responseId && (scoped
+        ? response.taskId !== undefined && response.taskId === trace.taskId
+        : response.taskId === undefined || trace.taskId === undefined))
+      if (exact) claim(response, exact)
+    }
+  }
+  for (const response of responses) {
+    if (response.taskId === undefined || matches.has(response.key)) continue
+    let latest: ExternalTurnTrace | undefined
+    for (const trace of traces) {
+      if (used.has(trace) || response.taskId !== trace.taskId) continue
+      if (!latest || (trace.attempt ?? 0) >= (latest.attempt ?? 0)) latest = trace
+    }
+    if (latest) claim(response, latest)
+  }
+  for (const response of responses) {
+    if (response.timestamp === undefined || matches.has(response.key)) continue
+    let nearest: ExternalTurnTrace | undefined, bestDelta = Infinity
+    for (const trace of traces) {
+      if (used.has(trace) || (response.taskId !== undefined && trace.taskId !== undefined)) continue
+      const time = readPositiveTs(trace.assistantTimestamp)
+      if (time === undefined) continue
+      const delta = Math.abs(time - response.timestamp)
+      if (delta <= EXTERNAL_TRACE_TIMESTAMP_TOLERANCE_MS && delta < bestDelta) {
+        nearest = trace
+        bestDelta = delta
       }
     }
-    if (hasNonFailed) eligible.clear()
+    if (nearest) claim(response, nearest)
   }
   return { matches, claimed, used }
 }
