@@ -14,7 +14,7 @@ import { TimelineMessageActions } from './TimelineMessageActions.js'
 import { useMessageCopyNotice } from './use-message-copy.js'
 import { useMessageMenu } from './use-touch-context-menu.js'
 import { MarkdownView } from './MarkdownView.js'
-import { StepGroup, ToolBatchGroup, TraceDetails, TraceRow, type DetailSelection } from './TimelineRows.js'
+import { ToolBatchGroup, TraceDetails, TraceRow, type DetailSelection } from './TimelineRows.js'
 import { TurnProcess } from './TurnProcess.js'
 import { TurnLiveIndicator } from './TurnLiveIndicator.js'
 import { ToolActivityProvider } from './ToolActivityProvider.js'
@@ -26,7 +26,6 @@ import {
   isAssistantTurnBusy,
   type AssistantModelIdentity,
   type AssistantTurn,
-  type ProcessShortcutCommand,
 } from './timeline-model.js'
 import { presentAssistantTurn, type TurnRenderBlock } from './tool-execution-model.js'
 import { extractTurnTouchedFiles } from './turn-touched-files.js'
@@ -58,7 +57,6 @@ export interface AssistantTurnViewProps {
    */
   modelTagVisible?: boolean
   activeFailure?: { key: string; notice: ReactNode }
-  processShortcut?: ProcessShortcutCommand
   onInspectTool?: () => void
   onForkFromHere: (entryId: number) => Promise<void>
   onRegenerate?: () => Promise<void>
@@ -76,7 +74,6 @@ function AssistantTurnContent({
   isLatestProcessTurn = false,
   modelTagVisible = true,
   activeFailure,
-  processShortcut,
   onInspectTool,
   onForkFromHere,
   onRegenerate,
@@ -150,7 +147,6 @@ function AssistantTurnContent({
   const modelShort = turn.model ? assistantModelShortLabel(turn.model, displayModel) : ''
   const showModelTag = !isGenerating && modelShort !== '' && modelTagVisible
   const liveStatus = isBlocked ? 'awaitingApproval' : turn.live ? 'generating' : undefined
-  const liveGroup = turn.live ? records.findLast(block => block.kind === 'step-group') : undefined
   const processElapsed = turn.live ? formatStopwatchMs(liveTiming?.currentRunMs) : durationText
   // The latest turn keeps its quick actions inline; history folds them into one `...` menu.
   const historyMenuActive = showHoverBar && !isLatestTurn
@@ -179,12 +175,9 @@ function AssistantTurnContent({
     </>
   ) : null
 
-  const renderBlock = (block: TurnRenderBlock, open = false, answerKey?: string): ReactNode => {
+  const renderBlock = (block: Exclude<TurnRenderBlock, { kind: 'step-group' }>, answerKey?: string): ReactNode => {
     if (block.kind === 'text') {
       return <MarkdownView key={block.key} answerBlock={answerKey} text={block.text} conversationId={conversation.id} streaming={turn.live && block === lastTextSegment} interrupted={turn.interrupted === true && block === lastTextSegment} />
-    }
-    if (block.kind === 'step-group') {
-      return <StepGroup key={block.key} steps={block.steps} active={block.active === true} conversationId={conversation.id} shortcutToggle={processShortcut} showShortcutHint={isLatestProcessTurn} autoOpen={open && block === liveGroup} onInspect={onInspectTool} />
     }
     if (block.kind === 'failure') {
       return <div key={block.key} data-answer-block={answerKey}>{block.key === activeFailure?.key ? activeFailure.notice : <TurnFailureHistoryRow failure={block} />}</div>
@@ -199,10 +192,10 @@ function AssistantTurnContent({
   return (
     <TurnTouchedFilesContext.Provider value={touchedFiles}>
       <div className="msg-ai-block" {...triggerProps}>
-        <TurnProcess records={records} state={processState} elapsed={isBlocked ? undefined : processElapsed} shortcut={processShortcut} onInspect={onInspectTool}>
-          {open => records.map(block => renderBlock(block, open))}
-        </TurnProcess>
-        {visibleBlocks.map(block => renderBlock(block, false, block.key))}
+        <TurnProcess records={records} state={processState} elapsed={isBlocked ? undefined : processElapsed}
+          conversationId={conversation.id} showShortcutHint={isLatestProcessTurn} onInspect={onInspectTool}
+          renderBlock={renderBlock} onOpenDetail={openDetail} />
+        {visibleBlocks.map(block => renderBlock(block, block.key))}
         <TurnTouchedFilesBar files={touchedFiles} conversation={conversation} turnEntryId={turn.entryIds[0]} />
         {hasTimeInfo || showHoverBar || showModelTag ? (
           <div className="msg-ai-footer" data-msg-menu-surface="true">

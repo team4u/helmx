@@ -38,7 +38,7 @@ const { useTimelineEntryActions } = await import('../src/conversation/timeline-a
 const { MarkdownView } = await import('../src/conversation/MarkdownView.js')
 const { StandardCodeBlock } = await import('../src/conversation/StandardCodeBlock.js')
 const { ToolExpandedBody } = await import('../src/conversation/ToolExpandedBody.js')
-const { StepGroup } = await import('../src/conversation/TimelineRows.js')
+const { ProcessFixture } = await import('./helpers/timeline-fixture.js')
 const { TimelineFixture: ConversationTimeline } = await import('./helpers/timeline-fixture.js')
 const { TimelineHumanMessage } = await import('../src/conversation/TimelineHumanMessage.js')
 const { AssistantTurnView } = await import('../src/conversation/AssistantTurn.js')
@@ -193,7 +193,7 @@ describe('WebUI conversation UX improvements', () => {
 
   it('Thinking details stick-to-bottom, scroll-bottom pill, editing highlight, clamping/focus/highlight auto-expand, and attachment-only row', async () => {
     const thinkingUi = (text: string, active: boolean) =>
-      e(StepGroup, { steps: [{ kind: 'thinking', thinking: { key: 'thinking:1', text, active } }], active, conversationId: 1 })
+      e(ProcessFixture, { steps: [{ kind: 'thinking', thinking: { key: 'thinking:1', text, active } }], active, conversationId: 1 })
     const m = await mountWithStore(thinkingUi('initial reasoning', true))
     assert.ok(!m.host.querySelector('.thinking-expanded-body') && !document.querySelector('.helmx-timeline-detail'))
     await actClick(m.host.querySelector('button[aria-haspopup="dialog"]'))

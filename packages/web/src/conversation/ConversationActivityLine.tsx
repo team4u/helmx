@@ -1,13 +1,14 @@
 import { useMemo, type ReactNode } from 'react'
-import type { ConversationActivityLineProps } from '@helmx/plugin-client'
+import { useSharedNowMs, type ConversationActivityLineProps } from '@helmx/plugin-client'
 import { HelmxIcon, resolveLocalizedText } from '@helmx/ui'
 import { useWebLocale } from '../i18n/use-web-locale.js'
-import { useConversationSummary, useHelmxSelector, useLoadError } from '../lib/store-context.js'
+import { useConversationSummary, useHelmxSelector, useLoadError, useSseConnected } from '../lib/store-context.js'
 import { TurnLiveIndicator } from './TurnLiveIndicator.js'
 import { useConversationPaneTimeline } from './conversation-pane/pane-hooks.js'
 import { isConversationTailTrimmed } from './entry-window-model.js'
 import { activityExcerpt, activityTarget, hasToolTiming, selectConversationActivity, type ActivityRow, type ConversationActivity } from './conversation-activity-model.js'
 import { toolLinePresentation } from './tool-execution-model.js'
+import { formatStopwatchMs } from '../lib/format.js'
 import { ToolElapsed } from './ToolElapsed.js'
 
 export function ConversationActivityLine({ conversationId, status, className, maxLines }: ConversationActivityLineProps) {
@@ -29,23 +30,29 @@ function WorkingConversationActivityLine({ conversationId, className, maxLines =
   const turn = timelineItems.findLast((item) => item.kind === 'assistant' && item.live)
   const { t } = useWebLocale()
   const diagnostic = loadError ? t('conv.pane.loadFailed', { id: conversationId, error: loadError }) : undefined
-  const activity = useMemo(() => selectConversationActivity(turn?.kind === 'assistant' ? turn : undefined, live, maxLines), [turn, live, maxLines])
+  const connected = useSseConnected()
+  const now = useSharedNowMs(connected && maxLines > 1 && !!live?.tools.some(tool => tool.status === 'running'))
+  const activity = useMemo(() => selectConversationActivity(turn?.kind === 'assistant' ? turn : undefined, live, maxLines, now), [turn, live, maxLines, now])
   if (maxLines === 1) return <ConversationActivityLineView activity={activity.current} className={className} diagnostic={diagnostic} />
   return <ConversationActivityFeed rows={activity.rows} className={className} diagnostic={diagnostic} />
 }
 
-export function ConversationActivityFeed({ rows, reserved = 0, className, diagnostic }: {
+export function ConversationActivityFeed({ rows, reserved = 0, className, diagnostic, renderRow }: {
   rows: readonly ActivityRow[]; reserved?: number; className?: string; diagnostic?: string
+  renderRow?: (row: ActivityRow) => ReactNode
 }) {
+  const Box = renderRow ? 'div' : 'span'
   // Move keyed rows inside the local viewport. Never scroll the parent timeline or steal focus.
   return (
-    <span className={className ? `conv-activity-feed ${className}` : 'conv-activity-feed'} style={{ blockSize: `${Math.max(reserved, rows.length)}lh` }} title={diagnostic}>
+    <Box className={className ? `conv-activity-feed ${className}` : 'conv-activity-feed'} style={{ blockSize: `${Math.max(reserved, rows.length)}lh` }} title={diagnostic}>
       {rows.map((row, i) => (
-        <span key={row.key} className="conv-activity-item" style={{ transform: `translateY(${i * 100}%)` }}>
-          <ConversationActivityLineView activity={row} detailed />
-        </span>
+        <Box key={row.key} className="conv-activity-item" data-activity={row.kind}
+          data-running={(row.kind === 'tool' && row.tool.status === 'running') || (row.kind === 'thinking' && row.active) ? '' : undefined}
+          style={{ transform: `translateY(${i * 100}%)` }}>
+          {renderRow ? renderRow(row) : <ConversationActivityLineView activity={row} detailed />}
+        </Box>
       ))}
-    </span>
+    </Box>
   )
 }
 
@@ -68,14 +75,14 @@ export function ConversationActivityLineView({ activity, className, diagnostic, 
       {line.error ? <span className="helmx-sr-only">{t('status.failed')}</span> : null}
       <span className="conv-activity-label helmx-timeline-row-title">{title}</span>
     </>
-    text = line.summary
-    if (detailed && hasToolTiming(tool)) {
+    text = activity.fileCount ? t('conv.exec.files', { count: activity.fileCount }) : line.summary
+    if (detailed && !activity.fileCount && hasToolTiming(tool)) {
       elapsed = <span className="conv-activity-elapsed mono tabular-nums"><ToolElapsed tool={tool} /></span>
     }
   } else if (activity.kind === 'note' || activity.kind === 'output') {
     title = activity.kind === 'output' ? t('conv.tool.output') : ''
     label = <HelmxIcon name={activity.kind === 'output' ? 'corner-down-right' : 'message-square'} size={12} aria-hidden="true" />
-    text = activity.text
+    text = activity.kind === 'output' && activity.quietMs ? t('conv.exec.quiet', { duration: formatStopwatchMs(activity.quietMs) }) : activity.text
   } else {
     title = t(activity.kind === 'thinking' ? 'status.thinking' : activity.kind === 'blocked' ? 'status.awaitingApproval' : 'status.generating')
     label = activity.kind === 'thinking'

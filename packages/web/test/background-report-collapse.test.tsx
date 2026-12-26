@@ -488,7 +488,7 @@ test('后台会话独立运行时，正文只滚动本会话命令，主会话�
       conversations: [conversation, child], plugins: [plugin], uiContributions: reportViews,
       conversationLives: { 2: { ...live('child-private-command'), conversationId: 2 } },
     } }, async ({ host, renderConv }) => {
-      const head = mustQuery<HTMLElement>(host, '[data-process-toggle="shell"]')
+      const head = mustQuery<HTMLElement>(host, '.msg-ai-process')
       assert.match(head.textContent ?? '', /Running process/)
       assert.match(head.textContent ?? '', /git status/)
       assert.doesNotMatch(head.textContent ?? '', /Waiting for reports|child-private-command/)
@@ -496,7 +496,7 @@ test('后台会话独立运行时，正文只滚动本会话命令，主会话�
       assert.match(head.textContent ?? '', /pnpm verify/)
       assert.match(head.textContent ?? '', /Tests 87 passed/)
       await renderConv(conversation, live('pnpm verify', 'Tests 87 passed\nTests 160 passed'))
-      assert.equal(head.querySelector('.conv-activity-item:last-child .conv-activity-text')?.textContent, 'Tests 160 passed')
+      assert.equal(head.querySelector('.conv-activity-item:last-child .helmx-timeline-row-summary')?.textContent, 'Tests 160 passed')
       assert.doesNotMatch(head.textContent ?? '', /Collecting|child-private-command/)
       await renderConv({ ...conversation, status: 'idle' }, null)
       assert.match(head.textContent ?? '', /Waiting for reports/)

@@ -49,7 +49,7 @@ describe('timeline-scroll', () => {
     function CachedTimeline() {
       const scroll = useTimelineScroll({ conversationId: 10, detailEntries: entries, visibleItems: [], detailsReady: true,
         contentFingerprint: '', renderedTailFingerprint: '', lastHumanKey: undefined, anchorSignature: '1\n2', highlightedEntry: null,
-        onConversationSwitch: () => {}, fetchEarlierEntries: async () => {}, readingActive: true, tailTrimmed: true,
+        fetchEarlierEntries: async () => {}, readingActive: true, tailTrimmed: true,
       })
       return e('div', { ref: (el: HTMLDivElement | null) => {
         scroll.scrollRef.current = el
@@ -82,7 +82,7 @@ describe('timeline-scroll', () => {
     function ReadingTimeline() {
       const scroll = useTimelineScroll({ conversationId: 10, detailEntries: entries, visibleItems: [], detailsReady: true,
         contentFingerprint: '', renderedTailFingerprint: '', lastHumanKey: undefined, anchorSignature: '2', highlightedEntry: null,
-        onConversationSwitch: () => {}, fetchEarlierEntries: async () => {}, readingActive: true,
+        fetchEarlierEntries: async () => {}, readingActive: true,
       })
       return <div ref={(el) => {
         scroll.scrollRef.current = el

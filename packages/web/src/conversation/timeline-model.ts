@@ -52,6 +52,7 @@ export interface ToolTrace {
   resultEntryId?: number
   inputEntryId?: number
   startedAt?: number
+  lastOutputAt?: number
   endedAt?: number
   durationMs?: number
   artifactRef?: string
@@ -173,7 +174,6 @@ export interface BuildTimelineOptions {
 }
 export interface QueuedAgentTextCollapse { collapsed: boolean; preview: string }
 export interface AssistantTurnBusyOptions { isLatestTurn?: boolean; activeToolCallIds?: ReadonlySet<string> }
-export interface ProcessShortcutCommand { open: boolean; seq: number }
 export interface SettledTimelinePrefix {
   readonly items: TimelineItem[]
   readonly tailTurnEntries: ReadonlyArray<ConversationEntry>
@@ -1191,7 +1191,11 @@ function mergeLiveIntoTurn(
     const existing = acc.toolsByCallId.get(lt.callId)?.[0]
     if (existing) {
       const awaitingResult = existing.status !== 'done' && existing.status !== 'error'
-      if (awaitingResult) existing.status = lt.status
+      if (awaitingResult) {
+        existing.status = lt.status
+        existing.startedAt = readPositiveTs(lt.startedAt) ?? existing.startedAt
+        existing.lastOutputAt = readPositiveTs(lt.lastOutputAt)
+      }
       if (lt.status === 'error') { existing.status = 'error'; existing.isError = true }
       if (existing.input === undefined && lt.input !== undefined) {
         existing.input = lt.input
@@ -1205,8 +1209,9 @@ function mergeLiveIntoTurn(
       continue
     }
     const tool = appendTurnTool(acc, `tool:${lt.callId}`, lt.toolName, lookupToolView, {
-      callId: lt.callId, input: lt.input, status: lt.status,
+      callId: lt.callId, input: lt.input, status: lt.status, startedAt: readPositiveTs(lt.startedAt),
     })
+    tool.lastOutputAt = readPositiveTs(lt.lastOutputAt)
     if (liveResultText) tool.resultText = liveResultText
     tool.artifactRef = detectArtifactRef(tool.resultText)
   }

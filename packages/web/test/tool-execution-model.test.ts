@@ -2,16 +2,14 @@ import assert from 'node:assert/strict'
 import { test } from 'vitest'
 import type { ConversationEntry, ConversationLive, ExternalTurnTrace } from '@helmx/protocol'
 import { activityExcerpt, activityTarget, recentConversationActivity, selectConversationActivity } from '../src/conversation/conversation-activity-model.js'
-import { createWebTranslator } from '../src/i18n/catalog.js'
 import { buildTimelineItems, type AssistantSegment, type AssistantTurn, type FoldableStep, type QualifiedToolView, type ToolTrace } from '../src/conversation/timeline-model.js'
 import {
-  describeStepGroup, extractToolTargetLabel, groupTurnRenderSegments, presentAssistantTurn,
+  extractToolTargetLabel, groupTurnRenderSegments, presentAssistantTurn,
   summarizeToolCollection,
   summarizeTurnExecution, summarizeTurnTouchedFiles,
 } from '../src/conversation/tool-execution-model.js'
 import { computeCompactFileLabels, splitFilePathParts, type TurnTouchedFile } from '../src/conversation/turn-touched-files.js'
 
-const enT = createWebTranslator('en')
 const trace = (overrides: Partial<ToolTrace> = {}): ToolTrace => ({ key: 't', toolName: 'read', status: 'done', isError: false, ...overrides })
 const validEditMeta = (added: number, removed: number) => ({
   path: '/repo/src/a.ts', nodeId: 'local', replaced: true,
@@ -386,7 +384,7 @@ test('presentAssistantTurn keeps tool-stage text in the process when retry is ab
   assert.equal(turn.interrupted, undefined)
 })
 
-test('groupTurnRenderSegments, describeStepGroup, touched files & turn execution summary', () => {
+test('groupTurnRenderSegments, touched files & turn execution summary', () => {
   const steps: FoldableStep[] = [
     { kind: 'thinking', thinking: { key: 'th1', text: 'Inspect files' } },
     { kind: 'tool', tool: trace({ key: 'r1', input: { path: 'src/a.ts' } }) },
@@ -420,9 +418,9 @@ test('groupTurnRenderSegments, describeStepGroup, touched files & turn execution
   if (blocks[3]!.kind === 'tool-batch') assert.ok(blocks[3]!.batch.title === 'Subtasks' && blocks[3]!.tools.length === 2 && blocks[3]!.summary.targetsPreview === 'Worker A, Worker B')
   if (blocks[4]!.kind === 'tool-batch') assert.ok(blocks[4]!.batch.title === 'Swarm tasks' && blocks[4]!.tools.length === 2 && blocks[4]!.summary.targetsPreview === '@reading, @bench')
 
-  const described = describeStepGroup(steps, enT)
-  assert.equal(described.title, 'Thinking and steps · 5')
-  assert.equal(described.stepSummary.stepCount, steps.length)
+  const activity = recentConversationActivity([{ kind: 'step-group', key: 'g', steps, stepCount: steps.length }], 4)
+  assert.equal(activity.count, 4)
+  assert.deepEqual(activity.rows.map(row => row.kind === 'tool' && [row.tool.key, row.fileCount]), [['r1', 3], ['b1', undefined]])
 
   const mixedTargets = summarizeToolCollection([
     trace({ key: 'm1', input: { path: 'src/a.ts' } }),

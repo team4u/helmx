@@ -1,5 +1,5 @@
 /**
- * 时间线 Markdown 渲染契约测试（HumanMessage / ThinkingRow / 思考生命周期 / StepGroup 耗时）。
+ * 时间线 Markdown 渲染契约测试（HumanMessage / ThinkingRow / 思考生命周期 / TurnProcess 耗时）。
  */
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
@@ -14,7 +14,7 @@ import { HostStoreProviders } from './helpers/host-store.js'
 const e = React.createElement
 ;(globalThis as Record<string, unknown>).React = React
 const { TimelineFixture: ConversationTimeline } = await import('./helpers/timeline-fixture.js')
-const { StepGroup } = await import('../src/conversation/TimelineRows.js')
+const { ProcessFixture } = await import('./helpers/timeline-fixture.js')
 
 const render = (el: React.ReactElement, convs: ConversationSummary[] = []) =>
   renderToString(e(HostStoreProviders, { value: makeTestStore({ conversations: convs }) }, el))
@@ -32,7 +32,7 @@ test('HumanMessage 胶囊与思考详情渲染 Markdown，等待态显示生成�
   }
 
   const steps = [{ kind: 'thinking' as const, thinking: { key: 'think', text: '# Deep thinking\n\n- 步骤一\n- 步骤二', active: true } }]
-  await withMountedRoot(e(HostStoreProviders, { value: makeTestStore({}) }, e(StepGroup, { steps, active: true, conversationId: 1 })), async ({ host }) => {
+  await withMountedRoot(e(HostStoreProviders, { value: makeTestStore({}) }, e(ProcessFixture, { steps, active: true, conversationId: 1 })), async ({ host }) => {
     const trigger = host.querySelector<HTMLButtonElement>('button[aria-haspopup=dialog]')!
     assert.ok(trigger.querySelector('.spin-slow') && !trigger.querySelector('.helmx-timeline-row-chevron'))
     assert.ok(!document.querySelector('.thinking-expanded-body'))
@@ -47,7 +47,7 @@ test('HumanMessage 胶囊与思考详情渲染 Markdown，等待态显示生成�
   assert.match(waiting, /role="status"[^>]*>Generating<\//)
 })
 
-test('会话时间线思考生命周期（执行时保持精简，结算后保留详情入口）与 StepGroup 耗时契约', () => {
+test('会话时间线思考生命周期（执行时保持精简，结算后保留详情入口）', () => {
   const working = mkConv({ thinkingLevel: 'medium', status: 'working' })
   const thinking = renderTimeline(working, [], { conversationId: 1, text: '', thinking: '正在 **Deep thinking** 方案…', tools: [], updatedAt: 1 })
   assert.match(thinking, /aria-expanded="false"/)
@@ -56,35 +56,12 @@ test('会话时间线思考生命周期（执行时保持精简，结算后保�
   assert.doesNotMatch(thinking, /thinking-expanded-body|Deep thinking/)
 
   const streaming = renderTimeline(working, [], { conversationId: 1, text: '这是最终生成的回复内容', thinking: '正在 **Deep thinking** 方案…', tools: [], updatedAt: 2 })
-  assert.ok(/Thinking/.test(streaming) && /这是最终生成的回复内容/.test(streaming) && !/thinking-expanded-body/.test(streaming))
+  assert.ok(/Running process/.test(streaming) && /这是最终生成的回复内容/.test(streaming) && !/thinking-expanded-body/.test(streaming))
 
   const settled = renderTimeline(mkConv({ status: 'idle' }), [{
     id: 100, kind: 'pi.assistant', createdAt: 1000,
     model: [{ role: 'assistant', content: [{ type: 'thinking', thinking: '历史沉淀的思考细节' }, { type: 'text', text: '历史正文' }] }],
   }])
-  assert.ok(/Thinking/.test(settled) && /历史正文/.test(settled) && !/thinking-expanded-body/.test(settled))
+  assert.ok(/Execution process/.test(settled) && /历史正文/.test(settled) && !/thinking-expanded-body/.test(settled))
 
-  // StepGroup 耗时：单模型、模型+并行工具累计、进行中/缺耗时隐藏
-  const sgSingle = render(e(StepGroup, { steps: [{ kind: 'thinking', thinking: { key: 't1', text: '决策', responseDurationMs: 3200 } }], active: false, conversationId: 1 }))
-  assert.ok(/aria-haspopup="dialog"/.test(sgSingle) && /helmx-timeline-row-trailing[^>]*>3\.2s<\/span>/.test(sgSingle) && /aria-labelledby="[^"]*-title [^"]*-trailing"/.test(sgSingle))
-  assert.doesNotMatch(sgSingle, /Model |Tools |role="tooltip"|Thinking3\.2s/)
-
-  const sgSum = render(e(StepGroup, {
-    steps: [
-      { kind: 'thinking', thinking: { key: 't1', text: '决策', responseDurationMs: 3200 } },
-      { kind: 'tool', tool: { key: 'c1', toolName: 'bash', status: 'done', isError: false, durationMs: 5000 } },
-      { kind: 'tool', tool: { key: 'c2', toolName: 'read', status: 'done', isError: false, durationMs: 5000 } },
-    ],
-    active: false, conversationId: 1,
-  }))
-  assert.match(sgSum, /helmx-timeline-row-trailing[^>]*>13\.2s<\/span>/)
-  assert.doesNotMatch(sgSum.replace(/aria-label="[^"]*"/g, ''), /Model |Tools |role="tooltip"/)
-
-  for (const activeFlag of [true, false]) {
-    const html = render(e(StepGroup, {
-      steps: [{ kind: 'thinking', thinking: { key: 't1', text: '无耗时' } }, { kind: 'tool', tool: { key: 'c1', toolName: 'bash', status: activeFlag ? 'running' : 'done', isError: false } }],
-      active: activeFlag, conversationId: 1,
-    }))
-    assert.doesNotMatch(html, /Model |Tools |helmx-timeline-row-trailing/)
-  }
 })

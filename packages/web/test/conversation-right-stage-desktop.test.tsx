@@ -268,8 +268,6 @@ describe('conversation-right-stage-desktop', () => {
 
       const process = q<HTMLButtonElement>('button[data-process-toggle="shell"]', host!)!
       if (process.getAttribute('aria-expanded') === 'false') await actClick(process)
-      const group = q<HTMLButtonElement>('button[data-process-toggle="root"]', host!)!
-      if (group?.getAttribute('aria-expanded') === 'false') await actClick(group)
       const tool = qa<HTMLButtonElement>('.helmx-timeline-row-body[aria-haspopup="dialog"]', host!).find((element) => element.textContent?.includes('read'))!
       await actClick(tool)
       const toolLink = q<HTMLButtonElement>('.helmx-timeline-detail .trace-path-link')!

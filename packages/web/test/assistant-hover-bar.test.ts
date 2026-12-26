@@ -121,7 +121,7 @@ test('执行过程总开关可以收起和重新展开', async () => {
     await withMountedRoot(renderTimelineTree(working, entries.slice(0, 3), { locale: 'zh-CN' }), async ({ host, rerender }) => {
       const toggle = host.querySelector<HTMLButtonElement>('[data-process-toggle="shell"]')!
       const body = host.querySelector<HTMLElement>('.msg-ai-process-body')!
-      const preview = () => Array.from(toggle.querySelectorAll('.conv-activity-text'), el => el.textContent)
+      const preview = () => Array.from(host.querySelectorAll('.conv-activity-feed .helmx-timeline-row-summary'), el => el.textContent)
       assert.ok(body.hidden)
       assert.deepEqual(preview(), ['我先检查项目。', 'pwd'])
       if (inspect) await actClick(toggle)
@@ -157,12 +157,12 @@ test('默认动态保留最后可见的命令进度，结算与重新打开历�
     id: 3, kind: 'pi.tool-result', model: [{ role: 'toolResult', toolCallId: 'check', toolName: 'bash', durationMs: 1000, content: [{ type: 'text', text: 'private result 100%' }] }],
   }, makeAssistantEntry('验证完成', { id: 4 })]
   await withMountedRoot(renderTimelineTree(working, entries, { live }), async ({ host, rerender }) => {
-    const preview = () => Array.from(host.querySelectorAll('.conv-activity-text'), el => el.textContent)
+    const preview = () => Array.from(host.querySelectorAll('.conv-activity-feed .helmx-timeline-row-summary'), el => el.textContent)
     const lines = ['pnpm verify', 'Tests 10 passed', 'Tests 20 passed']
     assert.deepEqual(preview(), lines)
     assert.ok(host.querySelector('.conv-activity-feed [data-running]'))
     assert.ok(host.querySelector('[data-process-toggle="shell"] .helmx-timeline-row-trailing')?.textContent)
-    assert.ok(!host.querySelector('.conv-activity-elapsed'))
+    assert.ok(!host.querySelector('.conv-activity-feed .helmx-timeline-row-trailing'))
     await rerender(renderTimelineTree(working, complete))
     assert.deepEqual(preview(), lines)
     await rerender(renderTimelineTree(settled, complete))
@@ -209,7 +209,7 @@ test('限高执行列表跟随更新，翻阅和展开输出后保留阅读状�
   const entries = [user, call(1)]
   await withMountedRoot(renderTimelineTree(working, entries, { live: live('partial output') }), async ({ host, rerender }) => {
     await actClick(host.querySelector('[data-process-toggle="shell"]'))
-    const group = host.querySelector<HTMLButtonElement>('[data-process-toggle="root"]')!
+    const group = host.querySelector<HTMLButtonElement>('[data-process-toggle="shell"]')!
     const viewport = host.querySelector<HTMLDivElement>('.trace-process-body')!
     const tool = () => viewport.querySelector<HTMLButtonElement>('button.helmx-timeline-row-body')!
     const latest = () => host.querySelector<HTMLButtonElement>('.trace-process-latest button')
@@ -284,7 +284,7 @@ test.each(['wheel', 'bottom', 'latest', 'reading', 'close-output', 'keep-output'
   } })
   await withMountedRoot(liveTree(1), async ({ host, rerender }) => {
     await actClick(host.querySelector('[data-process-toggle="shell"]'))
-    const group = host.querySelector<HTMLButtonElement>('[data-process-toggle="root"]')!
+    const group = host.querySelector<HTMLButtonElement>('[data-process-toggle="shell"]')!
     const viewport = host.querySelector<HTMLDivElement>('.trace-process-body')!
     const tool = viewport.querySelector<HTMLButtonElement>('button.helmx-timeline-row-body')!
     let top = 0
@@ -360,7 +360,7 @@ test('ConversationTimeline：校准秒表（等待/生成/工具/阻塞/缺起�
       await closeDetail()
 
       await rerender(renderTimelineTree(waitingConv, liveEntries, { locale: 'zh-CN', live: { conversationId: 1, text: '正在处理', tools: [{ callId: 'call_run', toolName: 'bash', status: 'running' }], updatedAt: now - 5_000 } }))
-      const groupToggle = host.querySelector<HTMLButtonElement>('[data-process-toggle="root"]')!
+      const groupToggle = host.querySelector<HTMLButtonElement>('[data-process-toggle="shell"]')!
       assert.equal(groupToggle.getAttribute('aria-expanded'), 'true')
       const toolRight = host.querySelector('.trace-process-body .helmx-timeline-row-trailing')?.textContent ?? ''
       assert.ok(/\b7s\b/.test(toolRight) && !/7\.\ds/.test(toolRight))
@@ -381,7 +381,7 @@ test('ConversationTimeline：校准秒表（等待/生成/工具/阻塞/缺起�
       })]
       const finalLive = { conversationId: 1, text: '正在总结', tools: [], updatedAt: now - 5_000 }
       await rerender(renderTimelineTree(waitingConv, completedEntries, { locale: 'zh-CN', live: finalLive }))
-      assert.equal(host.querySelector('[data-process-toggle="root"]')?.getAttribute('aria-expanded'), 'true')
+      assert.equal(host.querySelector('[data-process-toggle="shell"]')?.getAttribute('aria-expanded'), 'true')
       assert.match(host.querySelector('[data-process-toggle="shell"]')?.textContent ?? '', /执行中12s/)
       assert.ok(!host.querySelector('.msg-live-elapsed'))
       assert.deepEqual([...host.querySelectorAll('.trace-process-body .helmx-timeline-row-summary')].map((row) => row.textContent), actions)

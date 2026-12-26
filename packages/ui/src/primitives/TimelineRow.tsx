@@ -32,8 +32,8 @@ export interface TimelineRowProps {
   /** 红叉的 Tooltip 与读屏文案（经 `aria-labelledby` 并入可访问名称，图标本身对读屏隐藏）。 */
   errorLabel?: string
   summary?: string
-  /** Non-interactive content inside the collapsed disclosure target. */
-  preview?: ReactNode
+  /** Keep the title in the accessible name when the summary is self-explanatory. */
+  hideTitle?: boolean
   badges?: ReactNode
   secondary?: ReactNode
   status?: ReactNode
@@ -45,7 +45,7 @@ export interface TimelineRowProps {
   detail?: TimelineRowDetail
   navigation?: TimelineRowNavigation
   tooltip?: string
-  'data-process-toggle'?: 'root' | 'shell'
+  'data-process-toggle'?: 'shell'
 }
 
 export interface TimelineRowActionProps {
@@ -58,7 +58,7 @@ export function TimelineRowAction({ children, className }: TimelineRowActionProp
 }
 
 export function TimelineRow({
-  title, icon, spinning, error, errorLabel, summary, badges, secondary, status, statusLight, stacked, trailing, actions, preview,
+  title, icon, spinning, error, errorLabel, summary, badges, secondary, status, statusLight, stacked, trailing, actions, hideTitle,
   disclosure, detail, navigation, tooltip, 'data-process-toggle': processToggle,
 }: TimelineRowProps): ReactNode {
   const rowRef = useRef<HTMLDivElement>(null)
@@ -96,13 +96,12 @@ export function TimelineRow({
   )
   const content = (
     <span className="helmx-timeline-row-content">
-      <span className="helmx-timeline-row-title" id={titleId}>{title}</span>
+      <span className={hideTitle && summary ? 'helmx-sr-only' : 'helmx-timeline-row-title'} id={titleId}>{title}</span>
       {badges != null ? <span className="helmx-timeline-row-badges">{badges}</span> : null}
       {secondary != null ? <span className="helmx-timeline-row-secondary">{secondary}</span> : null}
       {summary ? <span className="helmx-timeline-row-summary" id={summaryId} title={summary}>{summary}</span> : null}
     </span>
   )
-  const showPreview = disclosure && !disclosure.open && preview != null
   const result = status != null || trailing != null ? (
     <span className="helmx-timeline-row-result">
       {trailing != null ? <span className="helmx-timeline-row-trailing tabular-nums" id={trailingId}>{trailing}</span> : null}
@@ -118,7 +117,6 @@ export function TimelineRow({
         aria-labelledby={labelledBy}
         title={detail?.label ?? disclosure?.label ?? navigation?.label}
         aria-haspopup={detail !== undefined ? 'dialog' : undefined}
-        aria-describedby={showPreview ? `${baseId}-preview` : undefined}
         aria-expanded={disclosure?.open}
         aria-controls={disclosure?.controls}
         data-process-toggle={processToggle}
@@ -127,9 +125,6 @@ export function TimelineRow({
         {leading}
         {content}
         {result}
-        {showPreview ? (
-          <span id={`${baseId}-preview`} className="helmx-timeline-row-preview">{preview}</span>
-        ) : null}
         {navigation !== undefined && !hasJump ? <HelmxIcon name="external-link" size={11} className="helmx-timeline-row-link" /> : null}
       </button>
     ) : (

@@ -134,11 +134,11 @@ describe('timeline-workbench-ux', () => {
     const primaryRoot = ui.host.querySelector('#panel-primary > .timeline-container')!
     const drawerRoot = ui.host.querySelector('#panel-drawer > .timeline-container')!
     const splitRoot = ui.host.querySelector('#panel-split > .timeline-container')!
-    const primaryToggles = [...primaryRoot.querySelectorAll<HTMLButtonElement>('[data-process-toggle="root"]')]
+    const primaryToggles = [...primaryRoot.querySelectorAll<HTMLButtonElement>('[data-process-toggle="shell"]')]
     assert.equal(primaryToggles.length, 2)
     const p1 = primaryToggles[0]!
-    const p2 = primaryRoot.querySelector<HTMLButtonElement>('[data-latest-process-turn="true"] [data-process-toggle="root"]')!
-    const s2 = splitRoot.querySelector<HTMLButtonElement>('[data-latest-process-turn="true"] [data-process-toggle="root"]')!
+    const p2 = primaryRoot.querySelector<HTMLButtonElement>('[data-latest-process-turn="true"] [data-process-toggle="shell"]')!
+    const s2 = splitRoot.querySelector<HTMLButtonElement>('[data-latest-process-turn="true"] [data-process-toggle="shell"]')!
     const d1 = drawerRoot.querySelector<HTMLButtonElement>('[data-process-toggle="shell"]')!
     const states = () => [p1, p2, s2, d1].map((b) => b.getAttribute('aria-expanded'))
     const fireCtrlO = (panel: 'primary' | 'split') =>
@@ -151,13 +151,10 @@ describe('timeline-workbench-ux', () => {
     assert.ok(!document.querySelector('.helmx-timeline-detail'))
     await fireCtrlO('primary')
     assert.equal(p2.getAttribute('aria-expanded'), 'false')
-    const latestShell = primaryRoot.querySelector<HTMLButtonElement>('[data-latest-process-turn="true"] [data-process-toggle="shell"]')!
-    await actClick(latestShell)
     await actClick(p2)
     assert.equal(p2.getAttribute('aria-expanded'), 'true')
     await fireCtrlO('primary')
     assert.equal(p2.getAttribute('aria-expanded'), 'false')
-    await actClick(latestShell)
     await actClick(p2)
     await actClick(p2)
     assert.equal(p2.getAttribute('aria-expanded'), 'false')

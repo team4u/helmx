@@ -24,7 +24,6 @@ import {
   isQueuedTimelineItem,
   lastEditableHumanInput,
   type EditRequestTarget,
-  type ProcessShortcutCommand,
   type TimelineItem,
   type TurnFailureSegment,
 } from './timeline-model.js'
@@ -95,12 +94,10 @@ export function ConversationTimeline({
   const entryActions = useTimelineEntryActions(conversation, onRequestEdit)
   const [jumpingLatest, setJumpingLatest] = useState(false)
   const [loadingNewer, setLoadingNewer] = useState(false)
-  const [processToggle, setProcessToggle] = useState<{ turnKey: string; command: ProcessShortcutCommand } | null>(null)
   const [uncontrolledFork, setUncontrolledFork] = useState(() => ({ conversationId: conversation.id, collapsed: defaultForkContextCollapsed(conversation) }))
   const rootRef = useRef<HTMLDivElement | null>(null)
   const forkBoundaryRef = useRef<HTMLDivElement | null>(null)
   const pendingForkAnchorRef = useRef<{ conversationId: number; offsetTop: number } | null>(null)
-  const processToggleSeqRef = useRef(0)
 
   useEffect(() => {
     setUncontrolledFork((p) => (p.conversationId === conversation.id ? p : { conversationId: conversation.id, collapsed: defaultForkContextCollapsed(conversation) }))
@@ -152,7 +149,6 @@ export function ConversationTimeline({
   const contentFingerprint = `${conversation.status}:${isCompacting ? 1 : 0}:${shownLive?.updatedAt ?? 0}:${shownLive?.thinking?.length ?? 0}:${shownLive?.text.length ?? 0}:${shownLive?.queuedInputs?.map((q) => `${q.id}:${q.mode}`).join(',') ?? ''}`
   const detailsReady = conversationDetail !== undefined
   const anchorSignature = useMemo(() => visibleItems.map(timelineAnchorId).join('\n'), [visibleItems])
-  const clearProcessToggle = useCallback(() => setProcessToggle(null), [])
 
   useEffect(() => {
     if (!isForkFolded || forkPartition.anchorEntryId === undefined) return
@@ -176,7 +172,6 @@ export function ConversationTimeline({
     outlineScrollRequest,
     outlineOpen,
     onActiveOutlineChange,
-    onConversationSwitch: clearProcessToggle,
     fetchEarlierEntries, readingActive, tailTrimmed, latestEntryId: conversation.lastEntryId, sendingPending,
     fetchAroundEntry: loadConversationAroundEntry,
     latestResetEntryId: conversationDetail?.latestResetEntryId,
@@ -198,22 +193,12 @@ export function ConversationTimeline({
       if (!root || root.closest('.conversation-drawer') !== null) return
       if (!matchesVisiblePaneShortcut(root, detail, 'primary', paneId)) return
       // Which log exists can change independently of the timeline model (approval or plugin activity).
-      const shells = scroll.innerRef.current?.querySelectorAll<HTMLElement>('[data-process-toggle="shell"]')
-      if (!shells?.length) return
-      const shell = shells[shells.length - 1]!
-      const turn = shell.closest<HTMLElement>('[data-turn-key]')
-      const targetTurnKey = turn?.dataset.turnKey
-      if (!targetTurnKey) return
-      const groups = turn.querySelectorAll('[data-process-toggle="root"]')
-      const anyOpen = shell.getAttribute('aria-expanded') !== 'false' && (groups?.length
-        ? Array.from(groups).some((group) => group.getAttribute('aria-expanded') === 'true')
-        : shell.getAttribute('aria-expanded') === 'true')
-      if (!anyOpen) scroll.pauseFollowingForInspection()
-      setProcessToggle({ turnKey: targetTurnKey, command: { open: !anyOpen, seq: ++processToggleSeqRef.current } })
+      const toggles = scroll.innerRef.current?.querySelectorAll<HTMLButtonElement>('[data-process-toggle="shell"]')
+      if (toggles?.length) toggles[toggles.length - 1]!.click()
     }
     window.addEventListener('helmx:shortcut', onShortcut)
     return () => window.removeEventListener('helmx:shortcut', onShortcut)
-  }, [paneId, scroll.innerRef, scroll.pauseFollowingForInspection])
+  }, [paneId, scroll.innerRef])
 
   const highlightClass = (anchorId: string, entryIds?: ReadonlyArray<number>): string => {
     const ids = entryIds?.length ? entryIds.map(String) : [anchorId]
@@ -345,7 +330,6 @@ export function ConversationTimeline({
           isTrailingTurn={item.key === trailingAssistantKey}
           modelTagVisible={modelTagTurnKeys.has(item.key)}
           isLatestProcessTurn={item.key === latestProcessTurnKey}
-          processShortcut={processToggle?.turnKey === item.key ? processToggle.command : undefined}
           onInspectTool={scroll.pauseFollowingForInspection}
           onForkFromHere={entryActions.forkFromHere}
           onRegenerate={item.key === lastAssistantKey && !isWorking && !sendingPending && latestRetryTarget ? regenerateLatestTurn : undefined}
