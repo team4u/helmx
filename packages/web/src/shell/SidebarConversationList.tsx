@@ -13,6 +13,7 @@ import {
 import {
   Badge,
   Button,
+  createNavigableItemHandlers,
   EmptyState,
   HelmxIcon,
   IconButton,
@@ -37,7 +38,6 @@ import { useLastCreatedProfileId } from '../profiles/last-created-profile.js'
 import { ConversationPreviewCard, ConversationPreviewRow } from '../conversation/ConversationPreviewCard.js'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { conversationsApi } from '../lib/api.js'
-import { isModEnter } from '../lib/keyboard-modifiers.js'
 import { usePrimaryPaneTarget } from '../lib/command-focus.js'
 import { activeTargetForPanel } from '../lib/panel-focus.js'
 import { useAuthConnection, useHelmxExternalStore, useHelmxSelector, useProfilesSlice, useStoreActions } from '../lib/store-context.js'
@@ -46,14 +46,12 @@ import {
   buildConversationTreeItemModel,
   buildOverviewCards,
   buildSidebarGroupedWorkingSet,
-  hasConversationRowActions,
   projectViewedOverviewCards,
   resolveSidebarOverviewDescendants,
   resolveSidebarOverviewPrimaryTarget,
   type OverviewCard,
   type OverviewDescendant,
   type SidebarWorkingSetGroup,
-  type SidebarOverviewDescendantsSlice,
 } from '../overview/overview-model.js'
 import { ConversationItemHeadMeta, ConversationUpdatedTime } from '../ui/ConversationItemPrimitives.js'
 import { ConversationRowMenuHost } from '../ui/ConversationRowMenuPlugins.js'
@@ -80,7 +78,6 @@ import {
   moveRowTouchGesture,
   resolveRowSwipeCommitThreshold,
   triggerRowLongPress,
-  type RowSwipeDirection,
   type RowTouchGestureSession,
 } from './sidebar-gesture-model.js'
 import {
@@ -91,22 +88,19 @@ import {
 } from './sidebar-keyboard.js'
 import {
   activeConversationIdsOf,
-  buildAgentStandings,
+  buildNewTopicCandidates,
   buildConversationHoverPreview,
-  orderNewTopicCandidates,
   getConversationPresence,
   isConversationArchivable,
   isConversationPinnable,
   isConversationRenamable,
-  isPinnedOpenClickEvent,
-  isSplitOpenClickEvent,
   presenceNavClassSuffix,
   resolveLocateConversationTarget,
   resolveSidebarTargetPresence,
   shouldSkipNavRowClick,
   type SidebarStoreView,
 } from './sidebar-model.js'
-import { parsePositiveIntArray, useCollapsibleGroups } from './use-collapsible-groups.js'
+import { useExpandedCards, useCollapsibleGroups } from './use-collapsible-groups.js'
 
 export interface SidebarConversationListProps {
   store: SidebarStoreView
@@ -117,8 +111,8 @@ export interface SidebarConversationListProps {
 
 interface SidebarRowContext {
   readConversationCache: (id: number) => { detail?: ConversationDetail; live?: ConversationLive }
-  onTitleDraftChange: (next: string) => void
   onStartRename: (conv: ConversationSummary) => void
+  titleDraft: React.RefObject<string>
   onCommitRename: (conv: ConversationSummary) => void
   onCancelRename: (convId: number) => void
   onSwipeArchive: (conv: ConversationSummary) => Promise<void>
@@ -132,11 +126,9 @@ interface SidebarRowContext {
 
 const EMPTY_DESCENDANTS: ReadonlyArray<OverviewDescendant> = []
 const EMPTY_VIEWED_IDS: ReadonlySet<number> = new Set()
-const EMPTY_EXPANDED_IDS: number[] = []
-const EMPTY_EXPANDED_ID_SET: ReadonlySet<number> = new Set()
 
 function useConversationRow(
-  ctx: SidebarRowContext, conversation: ConversationSummary, renaming: boolean, titleDraft: string, pending: boolean,
+  ctx: SidebarRowContext, conversation: ConversationSummary, renaming: boolean, pending: boolean,
   { openConversationId = conversation.id, splitId = conversation.id, shouldSuppressClick = () => false }: {
     openConversationId?: number; splitId?: number; shouldSuppressClick?: () => boolean
   } = {},
@@ -148,31 +140,30 @@ function useConversationRow(
     key: 'open-split', icon: 'panel-right', label: ctx.splitLabel,
     shortcut: <Kbd size="sm" desktopOnly>{formatModShortcut('Enter')}</Kbd>, onSelect: () => ctx.onOpenSplit(splitId),
   }]
-  const hasActions = hasConversationRowActions({ conversation, enableDelete: true, prependItemsCount: prependItems.length })
-  const contextMenu = useContextMenuTrigger({ returnFocusSelector: '.nav-open', disabled: renaming || !hasActions })
-  const activate = (e: MouseEvent): void => {
-    if (renaming || shouldSuppressClick()) { e.preventDefault(); e.stopPropagation(); return }
-    if (isSplitOpenClickEvent(e)) { e.preventDefault(); ctx.onOpenSplit(openConversationId); return }
-    const pinned = isPinnedOpenClickEvent(e)
-    if (pinned) e.preventDefault()
-    ctx.onOpenConversation(openConversationId, pinned ? { pinned: true } : undefined)
+  const contextMenu = useContextMenuTrigger({ returnFocusSelector: '.nav-open', disabled: renaming })
+  const { rowHandlers, buttonHandlers } = createNavigableItemHandlers({
+    disabled: renaming,
+    shouldIgnoreRowEvent: shouldSkipNavRowClick,
+    onOpenSplit: () => ctx.onOpenSplit(openConversationId),
+    onOpen: ({ pinned }) => ctx.onOpenConversation(openConversationId, pinned ? { pinned } : undefined),
+  })
+  const guard = <T extends HTMLElement>(click: (event: MouseEvent<T>) => void) => (event: MouseEvent<T>) => {
+    if (renaming || shouldSuppressClick()) { event.preventDefault(); event.stopPropagation(); return }
+    click(event)
   }
   const handleDoubleClick = (): void => {
     if (renaming) return
     ctx.onOpenPinnedNoClose(openConversationId)
     if (renamable) onStartRename()
   }
-  const openPinned = (): void => { if (!renaming) ctx.onOpenConversation(openConversationId, { pinned: true }) }
-  const skip = (e: MouseEvent<HTMLDivElement>) => shouldSkipNavRowClick(e.target, e.currentTarget)
 
   return {
-    hasActions, contextMenu,
+    contextMenu,
     titleSlot: renaming ? (
       <InlineTitleInput
-        titleDraft={titleDraft}
+        draft={ctx.titleDraft}
         pending={pending}
         ariaLabel={t('common.rename')}
-        onDraftChange={ctx.onTitleDraftChange}
         onCommit={() => ctx.onCommitRename(conversation)}
         onCancel={() => ctx.onCancelRename(conversation.id)}
       />
@@ -188,22 +179,17 @@ function useConversationRow(
       />
     ),
     rowHandlers: {
-      onClick: (e: MouseEvent<HTMLDivElement>) => {
-        if (renaming || shouldSuppressClick()) { e.preventDefault(); e.stopPropagation(); return }
-        if (!skip(e)) activate(e)
-      },
-      onDoubleClick: (e: MouseEvent<HTMLDivElement>) => { if (!renaming && !skip(e)) handleDoubleClick() },
-      onMouseDown: (e: MouseEvent<HTMLDivElement>) => { if (!renaming && e.button === 1 && !skip(e)) e.preventDefault() },
-      onAuxClick: (e: MouseEvent<HTMLDivElement>) => { if (!renaming && e.button === 1 && !skip(e)) { e.preventDefault(); openPinned() } },
+      ...rowHandlers,
+      onClick: guard(rowHandlers.onClick),
+      onDoubleClick: (e: MouseEvent<HTMLDivElement>) => { if (!shouldSkipNavRowClick(e.target, e.currentTarget)) handleDoubleClick() },
     },
     buttonHandlers: {
-      onClick: activate,
+      ...buttonHandlers,
+      onClick: guard(buttonHandlers.onClick),
       onDoubleClick: (e: MouseEvent<HTMLButtonElement>) => { e.stopPropagation(); handleDoubleClick() },
-      onMouseDown: (e: MouseEvent<HTMLButtonElement>) => { if (!renaming && e.button === 1) e.preventDefault() },
-      onAuxClick: (e: MouseEvent<HTMLButtonElement>) => { if (!renaming && e.button === 1) { e.preventDefault(); openPinned() } },
       onKeyDown: (e: React.KeyboardEvent<HTMLButtonElement>) => {
         if (renaming || isImeComposingEvent(e)) return
-        if (isModEnter(e)) { e.preventDefault(); e.stopPropagation(); ctx.onOpenSplit(openConversationId); return }
+        buttonHandlers.onKeyDown?.(e)
         if (e.key === 'F2' && renamable && !e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey) {
           e.preventDefault(); e.stopPropagation(); onStartRename()
         }
@@ -216,9 +202,9 @@ const interleaveMetaSeparators = (parts: ReactNode[], prefix: string): ReactNode
   parts.flatMap((part, i) => (i === 0 ? [part] : [<span key={`${prefix}-${i}`} className="sidebar-overview-meta-sep" aria-hidden="true">·</span>, part]))
 
 function InlineTitleInput({
-  titleDraft, pending, ariaLabel, onDraftChange, onCommit, onCancel,
+  draft, pending, ariaLabel, onCommit, onCancel,
 }: {
-  titleDraft: string; pending: boolean; ariaLabel: string; onDraftChange: (next: string) => void; onCommit: () => void; onCancel: () => void
+  draft: React.RefObject<string>; pending: boolean; ariaLabel: string; onCommit: () => void; onCancel: () => void
 }): ReactNode {
   const inputRef = useRef<HTMLInputElement | null>(null)
   const cancelledRef = useRef(false)
@@ -230,16 +216,16 @@ function InlineTitleInput({
       disabled={pending}
       className="sidebar-rename-input"
       aria-label={ariaLabel}
-      value={titleDraft}
+      defaultValue={draft.current}
+      onChange={e => { draft.current = e.target.value }}
       onClick={(e) => e.stopPropagation()}
       onDoubleClick={(e) => e.stopPropagation()}
-      onChange={(e) => onDraftChange(e.target.value)}
       onKeyDown={(e) => {
         if (isImeComposingEvent(e)) return
         if (e.key === 'Enter') { e.preventDefault(); e.stopPropagation(); onCommit() }
         else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); cancelledRef.current = true; onCancel() }
       }}
-      onBlur={() => { if (cancelledRef.current) { cancelledRef.current = false; return } onCommit() }}
+      onBlur={() => { if (!cancelledRef.current) onCommit() }}
     />
   )
 }
@@ -278,14 +264,13 @@ function SidebarHoverPreviewContent({
 }
 
 const SidebarWorkingSetDescendantRow = memo(function SidebarWorkingSetDescendantRow({
-  descendant, navigation, viewedConversationIds, ctx, renaming, titleDraft, renamePending, located,
+  descendant, navigation, viewedConversationIds, ctx, renaming, renamePending, located,
 }: {
   descendant: OverviewDescendant
   navigation: Parameters<typeof getConversationPresence>[0]
   viewedConversationIds: ReadonlySet<number>
   ctx: SidebarRowContext
   renaming: boolean
-  titleDraft: string
   renamePending: boolean
   located: boolean
 }): ReactNode {
@@ -301,7 +286,7 @@ const SidebarWorkingSetDescendantRow = memo(function SidebarWorkingSetDescendant
   const descMetaTitle = descSignals.length > 0 ? `${descBranchLabel} · ${descSignals.join(' · ')}` : descBranchLabel
 
   const { rowHandlers, buttonHandlers, contextMenu, titleSlot, actions } = useConversationRow(
-    ctx, descendant.conv, renaming, titleDraft, renamePending,
+    ctx, descendant.conv, renaming, renamePending,
   )
 
   return (
@@ -352,7 +337,7 @@ const SidebarWorkingSetDescendantRow = memo(function SidebarWorkingSetDescendant
 const SidebarWorkingSetTreeItem = memo(function SidebarWorkingSetTreeItem({
   card, main, tracking, visibleDescendants, descendantNavigation, viewedConversationIds, active, split, navClassSuffix, branchActive,
   expanded, ctx, profileAmbiguous = false,
-  renamingId, titleDraft, renamePending, locatedConversationId,
+  renamingId, renamePending, locatedConversationId,
 }: {
   card: OverviewCard
   main: boolean
@@ -369,7 +354,6 @@ const SidebarWorkingSetTreeItem = memo(function SidebarWorkingSetTreeItem({
   /** 当前列表里是否同时存在多个角色；只有一个角色时角色名可由上下文推导，行内不再重复。 */
   profileAmbiguous?: boolean
   renamingId: number | null
-  titleDraft: string
   renamePending: boolean
   locatedConversationId: number | null
 }): ReactNode {
@@ -384,7 +368,8 @@ const SidebarWorkingSetTreeItem = memo(function SidebarWorkingSetTreeItem({
   const swipeEnabled = !isRenamingRoot && (canSwipeArchive || canSwipePin)
 
   const [hoverPreviewOpen, setHoverPreviewOpen] = useState(false)
-  const [swipeUi, setSwipeUi] = useState<{ direction: RowSwipeDirection; offsetPx: number; pastThreshold: boolean } | null>(null)
+  const [swipeUi, setSwipeUi] = useState<RowTouchGestureSession | null>(null)
+  const pastThreshold = swipeUi && isRowSwipePastThreshold(swipeUi.offsetPx, swipeUi.rowWidth)
   const rowRef = useRef<HTMLDivElement | null>(null)
   const gestureRef = useRef<RowTouchGestureSession | null>(null)
   const longPressTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
@@ -395,12 +380,18 @@ const SidebarWorkingSetTreeItem = memo(function SidebarWorkingSetTreeItem({
   }, [])
   useEffect(() => () => clearLongPress(), [clearLongPress])
 
-  const { rowHandlers, buttonHandlers, contextMenu, hasActions, titleSlot, actions } = useConversationRow(
-    ctx, card.root, isRenamingRoot, titleDraft, renamePending, {
+  const { rowHandlers, buttonHandlers, contextMenu, titleSlot, actions } = useConversationRow(
+    ctx, card.root, isRenamingRoot, renamePending, {
       openConversationId: primaryTargetId, splitId: card.targetConversationId,
       shouldSuppressClick: () => Date.now() < suppressClickUntilRef.current,
     },
   )
+
+  const handleTouchCancel = useCallback(() => {
+    clearLongPress()
+    gestureRef.current = null
+    setSwipeUi(null)
+  }, [clearLongPress])
 
   const handleTouchStart = useCallback((event: ReactTouchEvent<HTMLDivElement>) => {
     clearLongPress()
@@ -415,7 +406,7 @@ const SidebarWorkingSetTreeItem = memo(function SidebarWorkingSetTreeItem({
       x: touch.clientX, y: touch.clientY, timeMs: event.timeStamp > 0 ? event.timeStamp : Date.now(),
       viewportWidth: win?.innerWidth ?? rowEl.clientWidth,
       rowWidth: rowEl.getBoundingClientRect().width || rowEl.clientWidth || 260,
-      canSwipeLeft: canSwipeArchive, canSwipeRight: canSwipePin, canLongPress: hasActions,
+      canSwipeLeft: canSwipeArchive, canSwipeRight: canSwipePin, canLongPress: true,
     })
     if (!session) return
     gestureRef.current = session
@@ -434,27 +425,25 @@ const SidebarWorkingSetTreeItem = memo(function SidebarWorkingSetTreeItem({
         } as unknown as MouseEvent<HTMLElement>)
       }, ROW_LONG_PRESS_DELAY_MS)
     }
-  }, [isRenamingRoot, canSwipeArchive, canSwipePin, hasActions, clearLongPress, contextMenu])
+  }, [isRenamingRoot, canSwipeArchive, canSwipePin, clearLongPress, contextMenu])
 
   const handleTouchMove = useCallback((event: ReactTouchEvent<HTMLDivElement>) => {
     const current = gestureRef.current
     if (!current) return
     const touch = event.touches.length === 1 ? event.touches[0] : undefined
-    if (!touch) { clearLongPress(); gestureRef.current = null; setSwipeUi(null); return }
+    if (!touch) return handleTouchCancel()
     const next = moveRowTouchGesture(current, { x: touch.clientX, y: touch.clientY })
     gestureRef.current = next
     if (next.movedPastLongPressTolerance) clearLongPress()
     if (next.phase === 'locked' && next.direction !== null) {
       setHoverPreviewOpen(false)
-      setSwipeUi({ direction: next.direction, offsetPx: next.offsetPx, pastThreshold: isRowSwipePastThreshold(next.offsetPx, next.rowWidth) })
+      setSwipeUi(next)
     } else setSwipeUi(null)
-  }, [clearLongPress])
+  }, [clearLongPress, handleTouchCancel])
 
   const handleTouchEnd = useCallback((event: ReactTouchEvent<HTMLDivElement>) => {
-    clearLongPress()
     const active = gestureRef.current
-    gestureRef.current = null
-    setSwipeUi(null)
+    handleTouchCancel()
     if (!active) return
     if (active.phase === 'long-pressed') { suppressClickUntilRef.current = Date.now() + ROW_TOUCH_CLICK_SUPPRESS_MS; return }
     const touch = event.changedTouches[0]
@@ -464,9 +453,7 @@ const SidebarWorkingSetTreeItem = memo(function SidebarWorkingSetTreeItem({
     suppressClickUntilRef.current = Date.now() + ROW_TOUCH_CLICK_SUPPRESS_MS
     if (action === 'archive') void ctx.onSwipeArchive(card.root)
     else if (action === 'toggle-pin') void ctx.onSwipeTogglePin(card.root)
-  }, [clearLongPress, ctx, card.root])
-
-  const handleTouchCancel = useCallback(() => { clearLongPress(); gestureRef.current = null; setSwipeUi(null) }, [clearLongPress])
+  }, [handleTouchCancel, ctx, card.root])
 
   // 角色名仅在分组或上下文无法推导时显示；本机节点从不显示，远程节点与异常/等待在任何状态下都保留
   const leadingParts: ReactNode[] = []
@@ -554,7 +541,7 @@ const SidebarWorkingSetTreeItem = memo(function SidebarWorkingSetTreeItem({
         <div className="sidebar-swipe-row">
           {swipeUi !== null && Math.abs(swipeUi.offsetPx) > 4 && (
             <div
-              className={`sidebar-swipe-backdrop sidebar-swipe-${swipeUi.direction}${swipeUi.pastThreshold ? ' is-ready' : ''}`}
+              className={`sidebar-swipe-backdrop sidebar-swipe-${swipeUi.direction}${pastThreshold ? ' is-ready' : ''}`}
               data-swipe-threshold={resolveRowSwipeCommitThreshold(260)}
               aria-hidden="true"
             >
@@ -562,10 +549,10 @@ const SidebarWorkingSetTreeItem = memo(function SidebarWorkingSetTreeItem({
                 <HelmxIcon name={swipeUi.direction === 'left' ? 'archive' : card.root.pinned ? 'pin-off' : 'pin'} size={13} />
                 <span>
                   {swipeUi.direction === 'left'
-                    ? t(swipeUi.pastThreshold ? 'shell.sidebar.swipeArchiveRelease' : 'shell.sidebar.swipeArchive')
+                    ? t(pastThreshold ? 'shell.sidebar.swipeArchiveRelease' : 'shell.sidebar.swipeArchive')
                     : card.root.pinned
-                      ? t(swipeUi.pastThreshold ? 'shell.sidebar.swipeUnpinRelease' : 'shell.sidebar.swipeUnpin')
-                      : t(swipeUi.pastThreshold ? 'shell.sidebar.swipePinRelease' : 'shell.sidebar.swipePin')}
+                      ? t(pastThreshold ? 'shell.sidebar.swipeUnpinRelease' : 'shell.sidebar.swipeUnpin')
+                      : t(pastThreshold ? 'shell.sidebar.swipePinRelease' : 'shell.sidebar.swipePin')}
                 </span>
               </span>
             </div>
@@ -637,7 +624,6 @@ const SidebarWorkingSetTreeItem = memo(function SidebarWorkingSetTreeItem({
               viewedConversationIds={viewedConversationIds}
               ctx={ctx}
               renaming={renamingId === descendant.conv.id}
-              titleDraft={titleDraft}
               renamePending={renamePending}
               located={locatedConversationId === descendant.conv.id}
             />
@@ -676,14 +662,12 @@ export function SidebarConversationList({ store, background, viewedConversationI
   const [search, setSearch] = usePersistedState('sidebar-filter', '', { scopeKey, tier: 'session', parse: v => typeof v === 'string' ? v : undefined })
   const [searchOpen, setSearchOpen] = useState(false)
   const { tracking, attention } = useConversationTracking(directories, scope)
-  const [expandedCardIdList, setExpandedCardIdList] = usePersistedState<number[]>('sidebar-expanded-trees', EMPTY_EXPANDED_IDS, { tier: 'session', scopeKey, parse: parsePositiveIntArray })
-  const expandedCardIds = useMemo<ReadonlySet<number>>(() => (expandedCardIdList.length === 0 ? EMPTY_EXPANDED_ID_SET : new Set(expandedCardIdList)), [expandedCardIdList])
+  const { expandedCardIds, toggleCardExpanded } = useExpandedCards('sidebar-expanded-trees', scopeKey)
 
+  // Keep the edit across virtual row remounts without re-rendering the working set on every keystroke.
+  const titleDraft = useRef('')
   const [renamingId, setRenamingId] = useState<number | null>(null)
-  const [titleDraft, setTitleDraft] = useState('')
   const [renamePendingId, setRenamePendingId] = useState<number | null>(null)
-  const titleDraftRef = useRef('')
-  titleDraftRef.current = titleDraft
   const renamingIdRef = useRef(renamingId)
   renamingIdRef.current = renamingId
 
@@ -749,13 +733,9 @@ export function SidebarConversationList({ store, background, viewedConversationI
   const allCards = useMemo(() => projectViewedOverviewCards(baseCards, effectiveViewedIds), [baseCards, effectiveViewedIds])
   // 仅一个角色时角色名可由上下文推导，行内不再重复显示
   const profileAmbiguous = useMemo(() => new Set(allCards.filter((c) => !c.automated).map((c) => c.root.profileId)).size > 1, [allCards])
-  const standingsInput = useMemo(
-    () => ({ profiles: store.profiles, conversations: store.conversations, plugins: store.plugins, sidebarItems: store.groupedUi.sidebarItems, locale: store.locale }),
-    [store.profiles, store.conversations, store.plugins, store.groupedUi.sidebarItems, store.locale],
-  )
-  const agentStandings = useMemo(() => buildAgentStandings(standingsInput), [standingsInput])
   const lastCreatedProfileId = useLastCreatedProfileId()
-  const newTopicCandidates = useMemo(() => orderNewTopicCandidates(agentStandings, lastCreatedProfileId), [agentStandings, lastCreatedProfileId])
+  const newTopicCandidates = useMemo(() => buildNewTopicCandidates({ ...store, sidebarItems: store.groupedUi.sidebarItems }, lastCreatedProfileId),
+    [store.profiles, store.conversations, store.plugins, store.groupedUi.sidebarItems, store.locale, lastCreatedProfileId])
   const { activeCollapsedKeys, toggleGroupCollapsed, normalizedQuery } = useCollapsibleGroups(search, { persistKey: 'sidebar-collapsed-groups', scopeKey, tier: 'local' })
   const mainConversationId = scope?.group.mainConversationId
   const workingSet = useMemo(() => buildSidebarGroupedWorkingSet({
@@ -763,40 +743,31 @@ export function SidebarConversationList({ store, background, viewedConversationI
     retainedIds: renamingId === null ? activeConversationIds : new Set([...activeConversationIds, renamingId]),
   }), [mainConversationId, tracking, directories, allCards, search, t, activeConversationIds, renamingId])
   const cardGroups = workingSet.groups
-  const renderedCards = useMemo(() => cardGroups.flatMap(g => activeCollapsedKeys.has(g.key) ? [] : g.cards), [cardGroups, activeCollapsedKeys])
-  const renderedRoots = useMemo(() => renderedCards.map(c => c.root), [renderedCards])
-
-  const toggleCardExpanded = useCallback((id: number) => {
-    setExpandedCardIdList((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]))
-  }, [setExpandedCardIdList])
-
-  useEffect(() => { setSidebarWorkingSet(renderedCards.map(c => c.targetConversationId)) }, [renderedCards, setSidebarWorkingSet])
-  useEffect(() => () => setSidebarWorkingSet([]), [setSidebarWorkingSet])
-  const descendantSlicesByRoot = useMemo(() => {
-    const map = new Map<number, SidebarOverviewDescendantsSlice>()
-    for (const card of renderedCards) {
-      if (card.directDescendants.length === 0) continue
-      const slice = resolveSidebarOverviewDescendants({ card, expanded: expandedCardIds.has(card.root.id), activeConversationIds, query: search })
-      // Normally only direct branches are listed. A deep link also needs a focusable destination.
-      for (const d of card.descendants) if (!d.direct && activeConversationIds.has(d.conv.id)) slice.visible.push(d)
-      map.set(card.root.id, slice)
-    }
-    return map
-  }, [renderedCards, expandedCardIds, activeConversationIds, search])
-
-  const entries = useMemo(() => {
-    const rows: ConversationRow[] = []
+  const { entries, visibleByRoot, renderedRoots, workingIds } = useMemo(() => {
+    const entries: ConversationRow[] = []
+    const visibleByRoot = new Map<number, OverviewDescendant[]>()
+    const renderedRoots: ConversationSummary[] = []
+    const workingIds: number[] = []
     for (const group of cardGroups) {
-      if (group.kind !== 'main') rows.push({ key: group.key, group })
+      if (group.kind !== 'main') entries.push({ key: group.key, group })
       if (activeCollapsedKeys.has(group.key)) continue
       for (const card of group.cards) {
-        rows.push({ key: card.root.id, group, card })
-        const slice = descendantSlicesByRoot.get(card.root.id)
-        if (slice) for (const descendant of slice.visible) rows.push({ key: descendant.conv.id, group, card, descendant })
+        const id = card.root.id
+        renderedRoots.push(card.root)
+        workingIds.push(card.targetConversationId)
+        entries.push({ key: id, group, card })
+        if (!card.directDescendants.length) continue
+        const { visible } = resolveSidebarOverviewDescendants({ card, expanded: expandedCardIds.has(id), activeConversationIds, query: search })
+        // Normally only direct branches are listed. A deep link also needs a focusable destination.
+        for (const d of card.descendants) if (!d.direct && activeConversationIds.has(d.conv.id)) visible.push(d)
+        visibleByRoot.set(id, visible)
+        for (const descendant of visible) entries.push({ key: descendant.conv.id, group, card, descendant })
       }
     }
-    return rows
-  }, [cardGroups, activeCollapsedKeys, descendantSlicesByRoot])
+    return { entries, visibleByRoot, renderedRoots, workingIds }
+  }, [cardGroups, activeCollapsedKeys, expandedCardIds, activeConversationIds, search])
+  useEffect(() => { setSidebarWorkingSet(workingIds) }, [workingIds, setSidebarWorkingSet])
+  useEffect(() => () => setSidebarWorkingSet([]), [setSidebarWorkingSet])
   const listWindow = useSidebarWindow(entries, rovingContainerRef, SIDEBAR_WORKING_SET_ROVING_SELECTOR)
   const retained = useMemo(() => {
     const indices = [listWindow.pendingIndex]
@@ -827,14 +798,13 @@ export function SidebarConversationList({ store, background, viewedConversationI
 
   const handleStartRename = useCallback((conv: ConversationSummary) => {
     holdUnreadForDoubleClick(conv.id)
-    titleDraftRef.current = conv.title
+    titleDraft.current = conv.title
     setRenamingId(conv.id)
-    setTitleDraft(conv.title)
   }, [holdUnreadForDoubleClick])
 
   const handleCommitRename = useCallback(async (conv: ConversationSummary) => {
     if (renamePendingId === conv.id) return
-    const next = titleDraftRef.current.trim()
+    const next = titleDraft.current.trim()
     if (!next || next === conv.title) { setRenamingId((cur) => (cur === conv.id ? null : cur)); releaseHeldUnread(conv.id); return }
     setRenamePendingId(conv.id)
     try {
@@ -930,14 +900,14 @@ export function SidebarConversationList({ store, background, viewedConversationI
     }
     if (res.needsClearSearch) { setSearch(''); setSearchOpen(false) }
     if (res.needsUncollapseGroup && res.groupKey) toggleGroupCollapsed(res.groupKey)
-    if (res.needsExpandTree) setExpandedCardIdList((prev) => (prev.includes(res.rootId) ? prev : [...prev, res.rootId]))
+    if (res.needsExpandTree) toggleCardExpanded(res.rootId, true)
     setPendingLocate(res.targetId)
   }
 
   const splitLabel = t(store.primaryTarget.kind === 'group' ? 'shell.sidebar.openInGroup' : 'shell.sidebar.openInRightSplit')
   const rowCtx = useMemo<SidebarRowContext>(() => ({
     readConversationCache,
-    onTitleDraftChange: setTitleDraft, onStartRename: handleStartRename, onCommitRename: handleCommitRename,
+    titleDraft, onStartRename: handleStartRename, onCommitRename: handleCommitRename,
     onCancelRename: handleCancelRename, onSwipeArchive: handleSwipeArchive, onSwipeTogglePin: handleSwipeTogglePin,
     onOpenConversation: openConversation, onOpenPinnedNoClose: openPinnedNoClose, onOpenSplit: openSplit, splitLabel,
     onToggleExpanded: toggleCardExpanded,
@@ -968,7 +938,7 @@ export function SidebarConversationList({ store, background, viewedConversationI
 
   const renderCard = (card: OverviewCard) => {
     const rootPresence = getConversationPresence(navigation, card.root.id)
-    const visibleDescendants = descendantSlicesByRoot.get(card.root.id)?.visible ?? EMPTY_DESCENDANTS
+    const visibleDescendants = visibleByRoot.get(card.root.id) ?? EMPTY_DESCENDANTS
     const usesViewedIds = card.root.unread || visibleDescendants.some((descendant) => descendant.conv.unread)
     const branchActive = !rootPresence.active && !rootPresence.splitSecondary && card.descendants.some((descendant) => activeConversationIds.has(descendant.conv.id))
     return (
@@ -988,7 +958,6 @@ export function SidebarConversationList({ store, background, viewedConversationI
         ctx={rowCtx}
         profileAmbiguous={profileAmbiguous}
         renamingId={renamingId}
-        titleDraft={titleDraft}
         renamePending={renamePendingId !== null && (renamePendingId === card.root.id || card.descendants.some((d) => d.conv.id === renamePendingId))}
         locatedConversationId={locatedConversationId}
       />
@@ -1035,7 +1004,7 @@ export function SidebarConversationList({ store, background, viewedConversationI
     return <div className="sidebar-overview-descendants">
       <SidebarWorkingSetDescendantRow descendant={descendant} navigation={navigation} viewedConversationIds={effectiveViewedIds}
         ctx={rowCtx}
-        renaming={renamingId === descendant.conv.id} titleDraft={titleDraft} renamePending={renamePendingId === descendant.conv.id}
+        renaming={renamingId === descendant.conv.id} renamePending={renamePendingId === descendant.conv.id}
         located={locatedConversationId === descendant.conv.id} />
     </div>
   }

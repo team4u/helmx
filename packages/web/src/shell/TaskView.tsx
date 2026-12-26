@@ -4,7 +4,7 @@ import {
   HelmxIcon, IconButton, ModalDialog, SearchBox, SegmentedControl, StatusLight, resolveLocalizedText, useModalWindowRegistry, useNavigationDismiss, usePersistedState, TabSwitcherDialog, VirtualRows, type TabSwitcherGroup, type TabStripItem,
 } from '@helmx/ui'
 import { useWebLocale } from '../i18n/use-web-locale.js'
-import { useGroupedUi, useHelmxExternalStore, useStoreActions, useWorkspaceTabs } from '../lib/store-context.js'
+import { useGroupedUi, useHelmxExternalStore, useStoreActions } from '../lib/store-context.js'
 import { useMaxWidthMediaQuery } from '../lib/use-media-query.js'
 import { SPLIT_NARROW_MAX_WIDTH } from '../lib/types.js'
 import type { RightStageFrame } from '../lib/right-stage-model.js'
@@ -137,7 +137,6 @@ function useTaskModel(scope: Scope, onClose: () => void, pick: PaneActions['pick
   const store = useHelmxExternalStore()
   const actions = useStoreActions()
   const registry = useModalWindowRegistry()
-  const { tabs, activeKey } = useWorkspaceTabs().strip
   const activity = useGlobalActivity()
   const { activityItems, dismissItemIndicatorFromOmnibox, markAllDoneActivityReadFromOmnibox } = useActivityItems(activity, actions.pushNotice)
 
@@ -158,14 +157,13 @@ function useTaskModel(scope: Scope, onClose: () => void, pick: PaneActions['pick
   }, [onClose])
   const controls = useTaskTabControls({ onClose, afterClose, onPick: pick })
   const sections = useTaskSections(scope, activityItems, controls.groups, activity.groups)
-  const items = useGroupTabItems(tabs)
-  const tabsByKey = new Map(items.map((tab) => [tab.key, tab]))
+  const { activeKey } = controls.strip
   const activate = (card: TaskCardData) => afterClose(() => {
     if (store && card.target) locateTask(store, registry, card.target, card.tabKey)
     else if (card.tabKey) actions.activateWorkspaceTab(card.tabKey)
   })
   return {
-    scope, actions, controls, sections, tabsByKey, activeKey, activity, navigating, afterClose, activate,
+    scope, actions, controls, sections, activeKey, activity, navigating, afterClose, activate,
     dismissItemIndicatorFromOmnibox, markAllDoneActivityReadFromOmnibox,
   }
 }
@@ -173,9 +171,10 @@ function useTaskModel(scope: Scope, onClose: () => void, pick: PaneActions['pick
 function MobileTaskSwitcher({ model, setScope, onClose, inline, portalContainer }: ViewProps) {
   const { t } = useWebLocale()
   const {
-    scope, actions, controls, sections, tabsByKey, activeKey, activity, navigating, activate,
+    scope, actions, controls, sections, activeKey, activity, navigating, activate,
     dismissItemIndicatorFromOmnibox, markAllDoneActivityReadFromOmnibox,
   } = model
+  const tabsByKey = new Map(useGroupTabItems(controls.strip.tabs).map(tab => [tab.key, tab]))
   const open = scope === 'open'
   const entries = new Map<string, TaskCardData>()
   const groups: TabSwitcherGroup[] = []
@@ -241,7 +240,7 @@ function DesktopTaskView({ model, setScope, onClose, inline, portalContainer, pi
   const { screens } = useGroupedUi()
   const panes = useContext(PaneActionsContext)
   const {
-    scope, controls, sections, tabsByKey, activeKey, navigating, afterClose, activate,
+    scope, controls, sections, activeKey, navigating, afterClose, activate,
     dismissItemIndicatorFromOmnibox, markAllDoneActivityReadFromOmnibox,
   } = model
   const [layout, setLayout] = usePersistedState<Layout>('task-view-desktop', 'grid', {
@@ -302,12 +301,12 @@ function DesktopTaskView({ model, setScope, onClose, inline, portalContainer, pi
   const toggle = (key: string) => setSelection((old) => old?.includes(key) ? old.filter((k) => k !== key) : [...(old ?? []), key])
   const renderCard = (card: TaskCardData) => {
     const item = card.activityItem
-    const tab = card.tabKey && scope === 'open' ? tabsByKey.get(card.tabKey) : undefined
+    const tabKey = scope === 'open' && card.tabKey
     const key = card.target && taskObjectKey(card.target, screens)
     return <TaskCard pick={pick} key={card.key} card={card} active={card.tabKey === activeKey} grid={layout === 'grid'}
       selecting={selection !== null} selected={!!key && !!selection?.includes(key)} afterClose={afterClose}
       onSelect={() => { if (key && panes) toggle(key) }} onActivate={() => activate(card)}
-      {...(tab && !tab.fixed ? { close: () => controls.closeTab(tab.key) } : {})}
+      {...(tabKey && controls.closable.has(tabKey) ? { close: () => controls.closeTab(tabKey) } : {})}
       {...(item ? { read: () => void dismissItemIndicatorFromOmnibox(item) } : {})} />
   }
   const renderCards = (cards: TaskCardData[]) => {

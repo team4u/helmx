@@ -15,7 +15,7 @@ import type { PluginActivityLike } from '../lib/live-state.js'
 import { isSameResolvedTarget, type QualifiedUiSpec, type ResolvedTarget } from '../lib/types.js'
 import { dedupeStrings } from '../omnibox/item-helpers.js'
 import type { OmniboxItem } from '../omnibox/types.js'
-import { collectAttentionTrees, composeHonestTreeSummary, resolveViewedAttentionBucket, type AttentionTreeAggregate } from './attention-model.js'
+import { collectAttentionTrees, composeHonestTreeSummary, composeSignalCounts, resolveViewedAttentionBucket, unviewedTreeTone, type AttentionTreeAggregate } from './attention-model.js'
 import { collectEnabledPluginIds, type ConversationBackgroundIndex } from './conversation-status-model.js'
 import { collectExcludedScreenItemIds, collectScreenActivityDocs, resolveScreenActivityItems, screenMarkReadAction, type ScreenActivityDocRef } from './screen-status-model.js'
 import { targetToWorkspaceTabKey, type ConversationTabStatus, type WorkspaceTabsControllerState } from './workspace-tabs-model.js'
@@ -121,15 +121,6 @@ function resolveProfileSourceLabel(profileId: string, profiles: ReadonlyArray<Pr
   return profile?.name?.trim() || profileId
 }
 
-const composeCountsSummary = (c: { needsAttention: number; unreadDone: number; running: number }, t: WebMessageTranslator): string =>
-  [
-    c.needsAttention > 0 ? t('shell.attention.needsCount', { count: c.needsAttention }) : '',
-    c.unreadDone > 0 ? t('shell.attention.unreadCount', { count: c.unreadDone }) : '',
-    c.running > 0 ? t('shell.attention.runningCount', { count: c.running }) : '',
-  ]
-    .filter(Boolean)
-    .join(' · ')
-
 function resolveMatchingOpenTabKey(
   tabKey: string,
   target: ResolvedTarget,
@@ -164,27 +155,19 @@ export function buildGlobalActivitySummary(
   const items: GlobalActivityItem[] = []
 
   for (const agg of attentionTrees) {
-    const attentionBucket = resolveViewedAttentionBucket(agg, viewedConvs)
-    if (attentionBucket === null) continue
+    const bucket = resolveViewedAttentionBucket(agg, viewedConvs)
+    if (bucket === null) continue
     const { root, members } = agg
-    if (root.ownedBy === 'helmx' && attentionBucket !== 'needs_attention') continue
+    if (root.ownedBy === 'helmx' && bucket !== 'needs_attention') continue
     const statusTone: ActiveActivityStatusTone =
-      attentionBucket === 'needs_attention'
+      bucket === 'needs_attention'
         ? agg.hasError ? 'failed' : 'blocked'
-        : attentionBucket === 'unread_done'
+        : bucket === 'unread_done'
           ? 'done'
           : members.some((m) => m.status === 'working') ? 'working' : 'background'
-    const bucket = resolveActivityBucket(statusTone)
-    if (!bucket) continue
-
-    let isViewed = true
-    let maxUpdatedAt = root.updatedAt
-    for (const m of members) {
-      if (m.updatedAt > maxUpdatedAt) maxUpdatedAt = m.updatedAt
-      const activeOrAttn = m.status === 'error' || m.status === 'blocked' || m.pendingAskCount > 0 || m.status === 'working' || background.get(m.id)?.active === true || (m.id === root.id && root.status === 'done' && root.unread === true)
-      if (activeOrAttn && !viewedConvs.has(m.id)) isViewed = false
-    }
-    const detail = composeHonestTreeSummary({ representative: agg.representative, backgroundActive: agg.backgroundActive, backgroundSummary: agg.backgroundSummary, activeDescendantCount: agg.activeDescendantCount, root, t })
+    const isViewed = unviewedTreeTone(agg, background, viewedConvs) === null
+    const maxUpdatedAt = members.reduce((latest, member) => member.updatedAt > latest ? member.updatedAt : latest, root.updatedAt)
+    const detail = composeHonestTreeSummary({ ...agg, t })
     const target: ResolvedTarget = { kind: 'conversation', conversationId: agg.targetConversationId }
     const tabKey = targetToWorkspaceTabKey(target, enabledScreens)
     const erroredIds = agg.hasError ? members.filter((m) => m.status === 'error').map((m) => m.id) : []
@@ -252,18 +235,10 @@ export function buildGlobalActivitySummary(
   items.sort((a, b) => (STATUS_LIGHT_PRIORITY[b.statusTone] ?? 0) - (STATUS_LIGHT_PRIORITY[a.statusTone] ?? 0) || (b.updatedAt ?? 0) - (a.updatedAt ?? 0) || a.id.localeCompare(b.id))
 
   const byBucket: Record<GlobalActivityBucket, GlobalActivityItem[]> = { needs_attention: [], unread_done: [], running: [] }
-  const unviewed = { needsAttention: 0, unreadDone: 0, running: 0 }
-  let unviewedTone: StatusLightTone | null = null
-  let unviewedRank = 0
+  const unviewed = { needs_attention: 0, unread_done: 0, running: 0 }
   for (const item of items) {
     byBucket[item.bucket].push(item)
-    if (!item.isViewed) {
-      if (item.bucket === 'needs_attention') unviewed.needsAttention += 1
-      else if (item.bucket === 'unread_done') unviewed.unreadDone += 1
-      else unviewed.running += 1
-      const r = STATUS_LIGHT_PRIORITY[item.statusTone] ?? 0
-      if (r > unviewedRank) { unviewedRank = r; unviewedTone = item.statusTone }
-    }
+    if (!item.isViewed) unviewed[item.bucket]++
   }
   const groups: GlobalActivityGroup[] = BUCKET_ORDER.filter((b) => byBucket[b].length > 0).map((b) => ({ bucket: b, label: t(BUCKET_META[b].labelKey), items: byBucket[b] }))
   const counts: GlobalActivityCounts = { total: items.length, needsAttention: byBucket.needs_attention.length, unreadDone: byBucket.unread_done.length, running: byBucket.running.length }
@@ -272,9 +247,9 @@ export function buildGlobalActivitySummary(
     groups,
     counts,
     highestTone: items[0]?.statusTone ?? null,
-    summaryText: composeCountsSummary(counts, t),
-    unviewedTone,
-    unviewedSummaryText: composeCountsSummary(unviewed, t),
+    summaryText: composeSignalCounts(t, counts.needsAttention, counts.unreadDone, counts.running),
+    unviewedTone: items.find(item => !item.isViewed)?.statusTone ?? null,
+    unviewedSummaryText: composeSignalCounts(t, unviewed.needs_attention, unviewed.unread_done, unviewed.running),
   }
 }
 

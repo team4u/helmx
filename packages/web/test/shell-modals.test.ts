@@ -1,4 +1,5 @@
 import './helpers/register-happy-dom.js'
+import { shellConversation as conv } from './helpers/shell-catalog.js'
 import assert from 'node:assert/strict'
 import { test, vi } from 'vitest'
 import * as React from 'react'
@@ -20,16 +21,13 @@ import {
 import { buildArchivedOverviewCards } from '../src/overview/overview-model.js'
 import { HostStoreProviders } from './helpers/host-store.js'
 import { actKey, makeRect, withMountedRoot } from './helpers/dom-harness.js'
-import { makeConversation, makeTestStore as makeHostTestStore } from './helpers/fixtures.js'
+import { makeTestStore as makeHostTestStore } from './helpers/fixtures.js'
 import type { TestStoreOverrides } from './helpers/store.js'
 import type { HelmxExternalStore } from '../src/lib/helmx-store.js'
 
 const enT = createWebTranslator('en')
 const e = React.createElement
 const { Sidebar } = await import('../src/shell/Sidebar.js')
-
-const conv = (partial: Partial<ConversationSummary> & { id: number }): ConversationSummary =>
-  makeConversation({ title: `会话 ${partial.id}`, model: 'zhipu/glm-4.6', completionSeq: 1, createdAt: partial.id * 1000, updatedAt: partial.id * 1000, ...partial })
 
 const conversations: ConversationSummary[] = [
   conv({ id: 1, title: '个人助理', profileId: 'assistant' }),
@@ -291,31 +289,35 @@ test('extractSidebarViews、partitionSidebarUi、LocalizedText、状态文案/�
 })
 
 test('resolveSidebarTargetPresence / getConversationPresence / activeConversationIdsOf', () => {
-  const single = { primaryTarget: { kind: 'conversation' as const, conversationId: 1 }, rightTarget: null, focusedPanel: 'primary' as const }
-  assert.deepEqual(getConversationPresence(single, 1), { inPrimary: true, inSplit: false, active: true, splitSecondary: false, focused: false, paneTag: null })
-  assert.deepEqual(getConversationPresence(single, 10), { inPrimary: false, inSplit: false, active: false, splitSecondary: false, focused: false, paneTag: null })
-
-  const splitPrimary = { primaryTarget: { kind: 'conversation' as const, conversationId: 1 }, rightTarget: { kind: 'conversation' as const, conversationId: 10 }, focusedPanel: 'primary' as const }
-  assert.deepEqual(getConversationPresence(splitPrimary, 1), { inPrimary: true, inSplit: false, active: true, splitSecondary: false, focused: true, paneTag: 'Main' })
-  assert.deepEqual(getConversationPresence(splitPrimary, 10), { inPrimary: false, inSplit: true, active: false, splitSecondary: true, focused: false, paneTag: 'Split' })
-  assert.deepEqual(getConversationPresence(splitPrimary, 99), { inPrimary: false, inSplit: false, active: false, splitSecondary: false, focused: false, paneTag: null })
-
-  const splitSec = { ...splitPrimary, focusedPanel: 'split' as const }
-  assert.deepEqual(getConversationPresence(splitSec, 1), { inPrimary: true, inSplit: false, active: false, splitSecondary: true, focused: false, paneTag: 'Main' })
-  assert.deepEqual(getConversationPresence(splitSec, 10), { inPrimary: false, inSplit: true, active: true, splitSecondary: false, focused: true, paneTag: 'Split' })
-
-  for (const focusedPanel of ['primary', 'split'] as const) {
-    assert.deepEqual(getConversationPresence({ primaryTarget: { kind: 'conversation', conversationId: 10 }, rightTarget: { kind: 'conversation', conversationId: 10 }, focusedPanel }, 10),
-      { inPrimary: true, inSplit: true, active: true, splitSecondary: false, focused: true, paneTag: 'Main·Split' })
+  const chat = (conversationId: number) => ({ kind: 'conversation' as const, conversationId })
+  const primaryTarget = chat(1)
+  const single = { primaryTarget, rightTarget: null, focusedPanel: 'primary' as const }
+  const split = { ...single, rightTarget: chat(10) }
+  const absent = { inPrimary: false, inSplit: false, active: false, splitSecondary: false, focused: false, paneTag: null }
+  const main = { ...absent, inPrimary: true, paneTag: 'Main' }
+  const secondary = { ...absent, inSplit: true, paneTag: 'Split' }
+  const focused = { active: true, focused: true }
+  assert.deepEqual(getConversationPresence(single, 1), { ...absent, inPrimary: true, active: true })
+  assert.deepEqual(getConversationPresence(single, 10), absent)
+  assert.deepEqual(getConversationPresence(split, 99), absent)
+  for (const [focusedPanel, left, right] of [
+    ['primary', { ...main, ...focused }, { ...secondary, splitSecondary: true }],
+    ['split', { ...main, splitSecondary: true }, { ...secondary, ...focused }],
+  ] as const) {
+    const location = { ...split, focusedPanel }
+    assert.deepEqual(getConversationPresence(location, 1), left)
+    assert.deepEqual(getConversationPresence(location, 10), right)
+    assert.deepEqual(getConversationPresence({ ...location, primaryTarget: chat(10) }, 10),
+      { ...main, ...focused, inSplit: true, paneTag: 'Main·Split' })
   }
-  const mixed = { primaryTarget: { kind: 'conversation' as const, conversationId: 1 }, rightTarget: { kind: 'agent' as const, profileId: 'coder' }, focusedPanel: 'split' as const }
-  assert.deepEqual(resolveSidebarTargetPresence(mixed, (t) => t.kind === 'agent'), { inPrimary: false, inSplit: true, active: true, splitSecondary: false, focused: true, paneTag: 'Split' })
-  assert.deepEqual(resolveSidebarTargetPresence(mixed, (t) => t.kind === 'conversation' && t.conversationId === 1), { inPrimary: true, inSplit: false, active: false, splitSecondary: true, focused: false, paneTag: 'Main' })
+  const agent = { kind: 'agent' as const, profileId: 'coder' }
+  const mixed = { primaryTarget, rightTarget: agent, focusedPanel: 'split' as const }
+  assert.deepEqual(resolveSidebarTargetPresence(mixed, t => t.kind === 'agent'), { ...secondary, ...focused })
+  assert.deepEqual(resolveSidebarTargetPresence(mixed, t => t.kind === 'conversation' && t.conversationId === 1), { ...main, splitSecondary: true })
 
-  assert.deepEqual([...activeConversationIdsOf({ primaryTarget: { kind: 'conversation', conversationId: 1 }, rightTarget: null })], [1])
-  assert.equal(activeConversationIdsOf({ primaryTarget: { kind: 'models' }, rightTarget: null }).size, 0)
-  assert.deepEqual([...activeConversationIdsOf({ primaryTarget: { kind: 'conversation', conversationId: 1 }, rightTarget: { kind: 'conversation', conversationId: 40 } })], [1, 40])
-  assert.deepEqual([...activeConversationIdsOf({ primaryTarget: { kind: 'conversation', conversationId: 40 }, rightTarget: { kind: 'agent', profileId: 'assistant' } })], [40])
+  for (const [left, right, ids] of [
+    [primaryTarget, null, [1]], [{ kind: 'models' }, null, []], [primaryTarget, chat(40), [1, 40]], [chat(40), agent, [40]],
+  ] as const) assert.deepEqual([...activeConversationIdsOf({ primaryTarget: left, rightTarget: right })], ids)
 })
 
 test('SSR 渲染回归：Sidebar 控件、无 Emoji、状态圆点、Activity Rail、设置空间与待命/分屏高亮', () => {

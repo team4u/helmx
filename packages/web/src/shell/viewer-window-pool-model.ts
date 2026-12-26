@@ -84,7 +84,7 @@ export function reconcileViewerPoolOnActiveModal(
     return { pool: nextPool, matchedParkedKey: null, restoreSuspendedSpec: null }
   }
   if (isTransientOverlayModal(prevModal) && !options?.navigatedWhileTransient) {
-    const suspended = [...pool].reverse().find((i) => !i.parked && i.suspendedByTransient)
+    const suspended = pool.findLast((i) => !i.parked && i.suspendedByTransient)
     if (suspended !== undefined) {
       return {
         pool: pool.map((i) => (i.key === suspended.key ? { ...i, suspendedByTransient: false } : i)),
@@ -115,7 +115,7 @@ export const removeViewerByKey = (pool: ReadonlyArray<ViewerPoolItem>, key: stri
 
 export const pruneDeletedConversationsFromPool = (
   pool: ReadonlyArray<ViewerPoolItem>,
-  validConversationIds: ReadonlySet<number>,
+  validConversationIds: Pick<ReadonlySet<number>, 'has'>,
 ): ViewerPoolItem[] =>
   pool.filter((i) => {
     const convId = viewerConversationId(i.spec)

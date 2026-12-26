@@ -10,6 +10,7 @@ import {
   DropdownMenuTrigger,
   IconButton,
   Tooltip,
+  useNavigationDismiss,
 } from '@helmx/ui'
 import { resolveRightWorkbenchPanelIcon } from '../conversation/right-stage-view-model.js'
 import { useWorkbenchTabs } from '../conversation/workbench-hooks.js'
@@ -18,19 +19,16 @@ import { useWebLocale } from '../i18n/use-web-locale.js'
 import { rightStageFrameKey } from '../lib/right-stage-model.js'
 import {
   useConversationDetail,
-  useConversations,
   useConversationSummary,
   useGroupedUi,
   useLocationTargets,
-  usePlugins,
   useRightStage,
   useStoreActions,
-  useUiPreferences,
   useWorkspaceTabs,
 } from '../lib/store-context.js'
 import { isSameResolvedTarget, type ResolvedTarget } from '../lib/types.js'
 import { isPaneGroupTab } from './pane-actions.js'
-import { buildCanonicalScreenSidebarEntries, partitionSidebarViewEntries } from './rail-views-preference.js'
+import { useSidebarViews } from './use-attention-indicator.js'
 
 export interface SplitOpenMenuProps {
   visible?: boolean
@@ -59,15 +57,13 @@ export function SplitOpenMenu({
   badgeTone,
   testId,
 }: SplitOpenMenuProps): ReactNode {
-  const { locale, t } = useWebLocale()
+  const { t } = useWebLocale()
   const { primaryTarget } = useLocationTargets()
   const workspace = useWorkspaceTabs()
   const groupActive = isPaneGroupTab(workspace.strip.activeKey)
   const rightStage = useRightStage()
-  const conversations = useConversations()
-  const plugins = usePlugins()
   const groupedUi = useGroupedUi()
-  const uiPreferences = useUiPreferences()
+  const { pinned, unpinned } = useSidebarViews()
   const { openTarget, activateRightTab, openRightWorkbench, setActiveModal } = useStoreActions()
   const [open, setOpen] = useState(false)
 
@@ -93,20 +89,7 @@ export function SplitOpenMenu({
 
   const openRightKeys = useMemo(() => new Set(rightStage.tabs.map(rightStageFrameKey)), [rightStage.tabs])
 
-  const viewItems = useMemo(() => {
-    const { pinned, unpinned } = partitionSidebarViewEntries(
-      buildCanonicalScreenSidebarEntries({
-        sidebarItems: groupedUi.sidebarItems,
-        screens: groupedUi.screens,
-        conversations,
-        locale,
-        plugins,
-      }),
-      uiPreferences.sidebarViews,
-    )
-    return [...pinned, ...unpinned].filter((e) => !isSameResolvedTarget(e.target, primaryTarget))
-  }, [groupedUi.sidebarItems, groupedUi.screens, conversations, locale, plugins, uiPreferences.sidebarViews, primaryTarget])
-
+  const viewItems = [...pinned, ...unpinned].filter(e => !isSameResolvedTarget(e.target, primaryTarget))
   const showOverview = primaryTarget.kind !== 'overview'
   const showWb = convId !== undefined && workbenchTabs.length > 0
   const showViews = viewItems.length > 0 || showOverview
@@ -115,16 +98,7 @@ export function SplitOpenMenu({
     if (!visible || groupActive) setOpen(false)
   }, [visible, groupActive])
 
-  useEffect(() => {
-    if (!open || typeof window === 'undefined') return
-    const close = () => setOpen(false)
-    window.addEventListener('popstate', close)
-    window.addEventListener('hashchange', close)
-    return () => {
-      window.removeEventListener('popstate', close)
-      window.removeEventListener('hashchange', close)
-    }
-  }, [open])
+  useNavigationDismiss(open, () => setOpen(false))
 
   const handleOpenWb = (tab: string) =>
     onOpenWorkbenchTab ? onOpenWorkbenchTab(tab) : openRightWorkbench({ tab, ...(convId !== undefined ? { conversationId: convId } : {}) })

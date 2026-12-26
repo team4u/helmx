@@ -43,7 +43,7 @@ export function changeMembers(
 /** A late answer belongs only to the editor that requested it, never its replacement. */
 export class PaneEditors {
   readonly guards = new Map<string, ScreenBeforeTabCloseHandler>()
-  readonly metadata = new Map<string, ScreenTabMetaUpdate>()
+  metadata: ReadonlyMap<string, ScreenTabMetaUpdate> = new Map()
   private pending = new Set<ScreenBeforeTabCloseHandler>()
   private reserved = new Set<string>()
 

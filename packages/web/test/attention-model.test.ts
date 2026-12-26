@@ -4,6 +4,7 @@
  * 快捷入口 / sidebar.item badge / ScreenSpec.activity / MobileNavAttention / views 空间点。
  */
 import './helpers/register-happy-dom.js'
+import { shellConversation, zhShellProfiles } from './helpers/shell-catalog.js'
 import assert from 'node:assert/strict'
 import { test } from 'vitest'
 import * as React from 'react'
@@ -29,7 +30,7 @@ import { buildOverviewCards, overviewBucketCounts, projectViewedOverviewCards } 
 import { selectRecentConversationsForPalette } from '../src/shell/shortcuts-model.js'
 import { actClick, flushMacrotask, mockMatchMedia, mustQuery, withMountedRoot, type MountedDomRoot } from './helpers/dom-harness.js'
 import { jsonOk, withFetchJson, withFetchStub } from './helpers/fetch-stub.js'
-import { makeConversation, makePlugin } from './helpers/fixtures.js'
+import { makePlugin } from './helpers/fixtures.js'
 import { makeTestStore, HelmxExternalStoreContext, type TestStoreOverrides } from './helpers/store.js'
 import type { HelmxExternalStore } from '../src/lib/helmx-store.js'
 
@@ -39,9 +40,9 @@ const { Sidebar } = await import('../src/shell/Sidebar.js')
 const { OmniboxModal } = await import('../src/omnibox/OmniboxModal.js')
 const { collectSidebarBadgeDocs, composeSidebarBadgeLabel, extractRailQuickEntries, resolveSidebarItemBadge, sidebarBadgeCountLabel } = await import('../src/shell/sidebar-model.js')
 
-const BASE_PROFILES = [{ id: 'assistant', name: '个人助理' }, { id: 'coder', name: '编码专员' }]
+const BASE_PROFILES = zhShellProfiles()
 const conv = (id: number, status: ConversationSummary['status'] = 'idle', partial: Partial<ConversationSummary> = {}): ConversationSummary =>
-  makeConversation(id, { title: `会话 ${id}`, profileId: 'assistant', cwd: '/tmp', model: 'zhipu/glm-4.6', status, completionSeq: 1, createdAt: id * 1000, updatedAt: id * 1000, ...partial })
+  shellConversation({ id, status, ...partial })
 
 const aggregate = (conversations: ConversationSummary[], background: ConversationBackgroundIndex = new Map(), overrides: { profiles?: Array<{ id: string; name?: string; managedByPlugin?: string }>; plugins?: Array<{ id: string; enabled: boolean }> } = {}) =>
   aggregateAttentionTrees({ conversations, background, profiles: overrides.profiles ?? [], plugins: overrides.plugins ?? [] })
@@ -477,8 +478,12 @@ test('mergeConversationAndScreenAttention, useMobileNavAttention, buildScreenEnt
   await withFetchJson({ '/api/plugins/builtin%3Aworkflow/docs/runs-signal': { key: 'builtin:workflow/runs-signal', value: { rev: 1, runningCount: 1, standaloneRunningCount: 1, tone: 'accent', updatedAt: 1000 } } }, async (stub) => {
     const store = workflowViewsStore({ primaryTarget: { kind: 'conversation', conversationId: 50 }, doc: undefined })
     const ClaimSidebar = ({ active }: { active: boolean }) => {
-      const setClaim = useScreenSidebarSlot()?.setClaim
-      React.useEffect(() => { setClaim?.(active ? { pluginId: 'builtin:triggers', title: 'Triggers Sidebar' } : null); return () => setClaim?.(null) }, [active, setClaim])
+      const setClaim = useScreenSidebarSlot()?.setOwnedClaim
+      React.useEffect(() => {
+        const owner = Symbol()
+        setClaim?.(owner, active ? { pluginId: 'builtin:triggers', title: 'Triggers Sidebar' } : null)
+        return () => setClaim?.(owner, null)
+      }, [active, setClaim])
       return null
     }
     const harness = (active: boolean) => e(HelmxExternalStoreContext.Provider, { value: store }, e(ScreenSidebarSlotProvider, null, e(ClaimSidebar, { active }), e(Sidebar)))

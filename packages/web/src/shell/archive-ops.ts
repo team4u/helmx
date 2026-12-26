@@ -1,5 +1,5 @@
-import { batchResultNotice } from '../lib/batch-result-notice.js'
-import type { ConversationPatch, ConversationSummary } from '@helmx/protocol/browser'
+import { batchResultNotice, type BatchResultCounts } from '../lib/batch-result-notice.js'
+import type { ConversationSummary } from '@helmx/protocol/browser'
 import { conversationsApi } from '../lib/api.js'
 import { errorText } from '../lib/error-text.js'
 import type { ToastNotice, ToastNoticeAction } from '../lib/types.js'
@@ -24,9 +24,7 @@ export async function patchConversationArchived(
   opts?: { expectedStateSeq?: number },
 ): Promise<ConversationSummary> {
   const tags = archived ? archiveConversationTags(conv.tags) : restoreConversationTags(conv.tags)
-  const patch: ConversationPatch & { expectedStateSeq?: number } =
-    opts?.expectedStateSeq !== undefined ? { tags, expectedStateSeq: opts.expectedStateSeq } : { tags }
-  return conversationsApi.patch(conv.id, patch)
+  return conversationsApi.patch(conv.id, opts?.expectedStateSeq === undefined ? { tags } : { tags, expectedStateSeq: opts.expectedStateSeq })
 }
 
 export interface SingleArchiveWithUndoOptions {
@@ -38,73 +36,71 @@ export interface SingleArchiveWithUndoOptions {
   t: WebMessageTranslator
 }
 
-export async function executeSingleArchiveWithUndo({
-  conversation,
-  targetArchived,
-  getConversation,
-  undoHistory,
-  pushNotice,
-  t,
-}: SingleArchiveWithUndoOptions): Promise<ConversationSummary> {
+type ArchiveContext = Omit<SingleArchiveWithUndoOptions, 'conversation'>
+
+export async function executeSingleArchiveWithUndo({ conversation, ...ctx }: SingleArchiveWithUndoOptions): Promise<ConversationSummary> {
+  const { targetArchived, getConversation, undoHistory, pushNotice, t } = ctx
   const before = getConversation?.(conversation.id) ?? conversation
   undoHistory?.track(before)
   const updated = await patchConversationArchived(before, targetArchived)
-  undoHistory?.recordMutation(updated, getConversation?.(updated.id))
   const tag = `archive-single:${conversation.id}`
-  const target = { kind: 'conversation' as const, conversationId: conversation.id }
-  let undone = false
-
   pushNotice({
-    type: 'notification',
-    level: 'success',
-    tag,
-    durationMs: ARCHIVE_UNDO_DURATION_MS,
+    type: 'notification', level: 'success', tag, durationMs: ARCHIVE_UNDO_DURATION_MS,
     title: t(targetArchived ? 'shell.archive.archivedOne' : 'shell.archive.restoredOne', { id: conversation.id }),
-    action: {
-      label: t('common.undo'),
-      onAction: async () => {
-        if (undone) return
-        undone = true
-        const liveNow = resolveUndoSnapshot(getConversation !== undefined ? getConversation(conversation.id) : updated, updated)
-        if (liveNow === undefined) {
-          pushNotice({ type: 'notification', level: 'warning', tag, title: t('shell.archive.undoMissingTitle'), body: t('shell.archive.undoMissingBody', { id: conversation.id }) })
-          return
-        }
-        if (isConversationArchived(liveNow) !== targetArchived || undoHistory?.supersedes(updated)) {
-          pushNotice({ type: 'notification', level: 'warning', tag, title: t('shell.archive.undoAlreadyChangedTitle'), body: t('shell.archive.undoAlreadyChangedBody', { id: conversation.id }), target })
-          return
-        }
-        try {
-          const reverted = await patchConversationArchived(liveNow, !targetArchived, { expectedStateSeq: liveNow.stateChangeSeq })
-          undoHistory?.recordMutation(reverted, getConversation?.(reverted.id))
-          pushNotice({
-            type: 'notification',
-            level: 'success',
-            tag,
-            title: t(targetArchived ? 'shell.archive.undoArchiveCompleted' : 'shell.archive.undoRestoreCompleted', { id: conversation.id }),
-          })
-        } catch (err) {
-          pushNotice({
-            type: 'notification',
-            level: 'error',
-            tag,
-            title: t('shell.archive.undoFailedTitle'),
-            body: t('conv.row.errorBody', { id: conversation.id, error: errorText(err) }),
-            target,
-          })
-        }
-      },
-    },
+    action: archiveUndo([updated], ctx, tag),
   })
   return updated
 }
 
-export interface BatchArchiveOutcome {
-  attempted: number
-  fulfilled: number
-  rejected: number
-  firstError?: string
+// Only acknowledged changes belong to the undo snapshot. Read current tags and version at click time.
+export function archiveUndo(succeeded: ConversationSummary[], ctx: ArchiveContext, tag?: string): ToastNoticeAction {
+  const { getConversation, undoHistory, targetArchived, t, pushNotice } = ctx
+  const record = (item: ConversationSummary) => undoHistory?.recordMutation(item, getConversation?.(item.id))
+  succeeded.forEach(record)
+  let undone = false
+  return {
+    label: t('common.undo'),
+    onAction: async () => {
+      if (undone) return
+      undone = true
+      const eligible: ConversationSummary[] = []
+      let missing = false
+      for (const item of succeeded) {
+        const live = resolveUndoSnapshot(getConversation ? getConversation(item.id) : item, item)
+        if (!live) missing = true
+        else if (isConversationArchived(live) === targetArchived && !undoHistory?.supersedes(item)) eligible.push(live)
+      }
+      if (!eligible.length) {
+        const warning = { type: 'notification', level: 'warning', title: t('shell.archive.undoMissingTitle') } as const
+        if (!tag) return pushNotice({ ...warning, body: t('shell.archive.undoBatchNothingLeft') })
+        const { id } = succeeded[0]!
+        if (missing) return pushNotice({ ...warning, tag, body: t('shell.archive.undoMissingBody', { id }) })
+        return pushNotice({ ...warning, tag, title: t('shell.archive.undoAlreadyChangedTitle'),
+          body: t('shell.archive.undoAlreadyChangedBody', { id }), target: { kind: 'conversation', conversationId: id } })
+      }
+      const { outcome, succeeded: reverted } = await patchConversationsArchivedDetailed(eligible, !targetArchived, { useExpectedStateSeq: true })
+      reverted.forEach(record)
+      if (tag) {
+        const { id } = eligible[0]!
+        return pushNotice(outcome.rejected ? {
+          type: 'notification', level: 'error', tag, title: t('shell.archive.undoFailedTitle'),
+          body: t('conv.row.errorBody', { id, error: outcome.firstError! }), target: { kind: 'conversation', conversationId: id },
+        } : {
+          type: 'notification', level: 'success', tag,
+          title: t(targetArchived ? 'shell.archive.undoArchiveCompleted' : 'shell.archive.undoRestoreCompleted', { id }),
+        })
+      }
+      const base = archiveBatchNotice(!targetArchived, outcome, t)
+      const skipped = succeeded.length - eligible.length
+      pushNotice(!skipped ? base : {
+        ...base, level: base.level === 'success' ? 'warning' : base.level,
+        body: [base.body, t('shell.archive.undoBatchSkipped', { skipped })].filter(Boolean).join('\n'),
+      })
+    },
+  }
 }
+
+export interface BatchArchiveOutcome extends BatchResultCounts { attempted: number }
 
 export interface BatchArchiveDetailedResult {
   outcome: BatchArchiveOutcome
@@ -116,24 +112,16 @@ export async function patchConversationsArchivedDetailed(
   archived: boolean,
   opts?: { useExpectedStateSeq?: boolean },
 ): Promise<BatchArchiveDetailedResult> {
-  const snapshots = [...conversations]
-  const results = await Promise.allSettled(
-    snapshots.map((c) => patchConversationArchived(c, archived, opts?.useExpectedStateSeq ? { expectedStateSeq: c.stateChangeSeq } : undefined)),
-  )
-  let fulfilled = 0
-  let rejected = 0
-  let firstError: string | undefined
+  const results = await Promise.allSettled(conversations.map(c =>
+    patchConversationArchived(c, archived, opts?.useExpectedStateSeq ? { expectedStateSeq: c.stateChangeSeq } : undefined)))
   const succeeded: ConversationSummary[] = []
-  for (const r of results) {
-    if (r.status === 'fulfilled') {
-      fulfilled += 1
-      succeeded.push(r.value)
-    } else {
-      rejected += 1
-      firstError ??= r.reason instanceof Error ? r.reason.message : String(r.reason)
-    }
+  let firstError: string | undefined
+  for (const result of results) {
+    if (result.status === 'fulfilled') succeeded.push(result.value)
+    else firstError ??= errorText(result.reason)
   }
-  return { outcome: { attempted: snapshots.length, fulfilled, rejected, firstError }, succeeded }
+  const fulfilled = succeeded.length
+  return { outcome: { attempted: results.length, fulfilled, rejected: results.length - fulfilled, firstError }, succeeded }
 }
 
 export function archiveBatchNotice(

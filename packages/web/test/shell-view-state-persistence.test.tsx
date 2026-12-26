@@ -133,30 +133,25 @@ describe('Sidebar & Overview collapse and tree expansion persistence', () => {
     }
     const renderSidebar = (uiStore: UiStateStore) => wrapHosted(appStore, uiStore,
       e(SidebarConversationList, { store: sidebarView, background: new Map() as ConversationBackgroundIndex, viewedConversationIds: new Set([10, 11, 12]) }))
-    const descToggle = (h: HTMLElement) => h.querySelector<HTMLButtonElement>('.sidebar-overview-desc-toggle')
-    const sectionToggle = (h: HTMLElement) => h.querySelector<HTMLButtonElement>('.sidebar-overview-section-toggle')
-
-    const m1 = await mountTracked(renderSidebar(makeUiStore(local, session)))
-    assert.equal(descToggle(m1.host)!.getAttribute('aria-expanded'), 'false')
-    await actClick(descToggle(m1.host)!)
-    assert.equal(descToggle(m1.host)?.getAttribute('aria-expanded'), 'true')
-    assert.equal(sectionToggle(m1.host)!.getAttribute('aria-expanded'), 'true')
-    await actClick(sectionToggle(m1.host)!)
-    assert.equal(sectionToggle(m1.host)?.getAttribute('aria-expanded'), 'false')
-    m1.unmount()
-
-    const m2 = await mountTracked(renderSidebar(makeUiStore(local, session)))
-    assert.equal(sectionToggle(m2.host)?.getAttribute('aria-expanded'), 'false')
-    await actClick(sectionToggle(m2.host)!)
-    assert.equal(descToggle(m2.host)?.getAttribute('aria-expanded'), 'true')
-    await actClick(sectionToggle(m2.host)!)
-    m2.unmount()
-
-    const m3 = await mountTracked(renderSidebar(makeUiStore(local, createMemoryStorage())))
-    assert.equal(sectionToggle(m3.host)?.getAttribute('aria-expanded'), 'false')
-    await actClick(sectionToggle(m3.host)!)
-    assert.equal(descToggle(m3.host)?.getAttribute('aria-expanded'), 'false')
-    m3.unmount()
+    for (const phase of ['initial', 'refresh', 'cold'] as const) {
+      const { host, unmount } = await mountTracked(renderSidebar(makeUiStore(local, phase === 'cold' ? createMemoryStorage() : session)))
+      const section = () => host.querySelector<HTMLButtonElement>('.sidebar-overview-section-toggle')!
+      const tree = () => host.querySelector<HTMLButtonElement>('.sidebar-overview-desc-toggle')!
+      if (phase === 'initial') {
+        assert.equal(tree().getAttribute('aria-expanded'), 'false')
+        await actClick(tree())
+        assert.equal(section().getAttribute('aria-expanded'), 'true')
+      } else {
+        assert.equal(section().getAttribute('aria-expanded'), 'false')
+        await actClick(section())
+      }
+      assert.equal(tree().getAttribute('aria-expanded'), String(phase !== 'cold'))
+      if (phase !== 'cold') {
+        await actClick(section())
+        assert.equal(section().getAttribute('aria-expanded'), 'false')
+      }
+      unmount()
+    }
   })
 
   test('ConversationOverview persists collapsed groups (local) and expanded cards (session) with primary/split isolation', async () => {
@@ -174,8 +169,8 @@ describe('Sidebar & Overview collapse and tree expansion persistence', () => {
     const runToggle = (h: HTMLElement) => h.querySelector<HTMLButtonElement>('.overview-section-running .screen-section-toggle')
     const cardExpanded = (h: HTMLElement) => h.querySelector<HTMLButtonElement>('.overview-card-quiet .overview-chip-more')?.getAttribute('aria-expanded')
 
-    const uiStore1 = makeUiStore(local, session)
-    const m1 = await mountTracked(renderOv(uiStore1, false))
+    const first = makeUiStore(local, session)
+    const m1 = await mountTracked(renderOv(first, false))
     await actClick(m1.host.querySelector<HTMLButtonElement>('.overview-card-quiet .overview-chip-more')!)
     assert.equal(cardExpanded(m1.host), 'true')
     assert.equal(runToggle(m1.host)!.getAttribute('aria-expanded'), 'true')
@@ -183,17 +178,14 @@ describe('Sidebar & Overview collapse and tree expansion persistence', () => {
     assert.equal(runToggle(m1.host)?.getAttribute('aria-expanded'), 'false')
     m1.unmount()
 
-    const mSplit = await mountTracked(renderOv(uiStore1, true))
-    assert.ok(runToggle(mSplit.host)?.getAttribute('aria-expanded') === 'true' && cardExpanded(mSplit.host) === 'false')
-    mSplit.unmount()
-
-    const mRef = await mountTracked(renderOv(makeUiStore(local, session), false))
-    assert.ok(runToggle(mRef.host)?.getAttribute('aria-expanded') === 'false' && cardExpanded(mRef.host) === 'true')
-    mRef.unmount()
-
-    const mCold = await mountTracked(renderOv(makeUiStore(local, createMemoryStorage()), false))
-    assert.ok(runToggle(mCold.host)?.getAttribute('aria-expanded') === 'false' && cardExpanded(mCold.host) === 'false')
-    mCold.unmount()
+    for (const [phase, section, card] of [
+      ['split', 'true', 'false'], ['refresh', 'false', 'true'], ['cold', 'false', 'false'],
+    ] as const) {
+      const ui = phase === 'split' ? first : makeUiStore(local, phase === 'refresh' ? session : createMemoryStorage())
+      const { host, unmount } = await mountTracked(renderOv(ui, phase === 'split'))
+      assert.deepEqual([runToggle(host)?.getAttribute('aria-expanded'), cardExpanded(host)], [section, card], phase)
+      unmount()
+    }
   })
 })
 

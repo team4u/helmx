@@ -1,12 +1,11 @@
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
 import { clickAndFlush } from './helpers/shell-interactions.js'
-import { shellProfiles } from './helpers/shell-catalog.js'
+import { shellProfiles, notesLibrary } from './helpers/shell-catalog.js'
 import { createViewport } from './helpers/shell-viewport.js'
 import { afterEach, beforeAll, describe, test } from 'vitest'
 import * as React from 'react'
 import { act } from 'react'
-import type { PluginUiContribution } from '@helmx/protocol'
 import { actClick, actEvent, actType, ensureHappyDom, flushMacrotask, resetHappyDom } from './helpers/dom-harness.js'
 import { actPointerDown, openMenuAndClick, queryAllByRole } from './helpers/dom-interactions.js'
 import { makeConversation, makeTestStore, type TestStoreOverrides } from './helpers/fixtures.js'
@@ -41,14 +40,8 @@ const dispatchWinEvent = async (type: 'popstate' | 'hashchange') => { await actE
 
 const DEFAULT_PROFILES = shellProfiles()
 const NOTES_PLUGIN = [{ id: 'builtin:notes', name: 'Notes', version: '1.0.0', enabled: true, status: 'active' } as never]
-const NOTES_MULTI_DOC_UI: PluginUiContribution[] = [{
-  pluginId: 'builtin:notes', surface: 'screen',
-  spec: {
-    id: 'library', label: { en: 'Notes', 'zh-CN': '笔记' }, icon: 'book-open',
-    workspaceTabs: { keyParams: ['vault', 'path'], requiredKeyParams: ['path'], itemIcon: 'file-text', titleParam: 'path' },
-    client: { module: 'client.tsx', export: 'NotesScreen' },
-  },
-}]
+const { contributions, target: noteTarget } = notesLibrary('builtin:notes', 'client.tsx')
+const NOTES_MULTI_DOC_UI = contributions.slice(0, 1)
 const makeConv = (id: number, overrides?: Parameters<typeof makeConversation>[1]) =>
   makeConversation(id, { title: `Topic ${id}`, createdAt: id * 1000, updatedAt: id * 1000, ...overrides })
 
@@ -56,11 +49,6 @@ const makeMobileStore = (overrides: TestStoreOverrides, width = 390) => {
   setViewportWidth(width)
   return makeTestStore({ localePreference: 'en', primaryTarget: { kind: 'conversation', conversationId: 1 }, profiles: DEFAULT_PROFILES, ...overrides })
 }
-
-const noteTarget = (path?: string) => ({
-  kind: 'screen' as const, pluginId: 'builtin:notes', screenId: 'library',
-  ...(path ? { params: { vault: 'default', path } } : {}),
-})
 
 describe('mobile-workspace-tabs', () => {
   beforeAll(() => { mountSharedPluginNamespaces({ realHooks: true }) })

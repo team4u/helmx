@@ -19,7 +19,6 @@ import {
   useConversations,
   useGroupedUi,
   useLocationTargets,
-  usePlugins,
   useHelmxExternalStore,
   useStoreActions,
   useWorkspaceTabs,
@@ -28,10 +27,9 @@ import { CENTER_META, CENTER_TARGETS } from '../lib/types.js'
 import { AppearanceMenuButton } from '../ui/AppearanceMenuButton.js'
 import { resolveTabsButtonStatusLight } from './activity-model.js'
 import { activeMobileBottomNavTab, buildMobileCreateEntries, formatMobileNavTabCount, resolveMobileConversationsJumpTarget } from './mobile-bottom-nav-model.js'
-import { buildCanonicalScreenSidebarEntries } from './rail-views-preference.js'
 import { defaultTopicProfile, startNewTopic } from './contextual-new-topic.js'
-import { resolveSidebarBadgeStatusTone, type SidebarViewItem } from './sidebar-model.js'
-import { useAllScreenEntriesAttention, useGlobalAttention } from './use-attention-indicator.js'
+import { resolveSidebarBadgeStatusTone } from './sidebar-model.js'
+import { useAllScreenEntriesAttention, useGlobalAttention, useScreenCatalog } from './use-attention-indicator.js'
 import { useGlobalActivity } from './use-global-activity.js'
 import { useSidebarBadges } from './use-sidebar-badges.js'
 import { resolveBackgroundTabsStatusLight } from './workspace-tabs-model.js'
@@ -58,7 +56,6 @@ export function MobileBottomNav({
   const workspaceTabs = useWorkspaceTabs()
   const externalStore = useHelmxExternalStore()
   const groupedUi = useGroupedUi()
-  const plugins = usePlugins()
   const { openTarget, openSpace, setActiveModal, toggleFocusMode } = useStoreActions()
   const { indicator: attention } = useGlobalAttention()
   const screenAttention = useAllScreenEntriesAttention()
@@ -82,10 +79,7 @@ export function MobileBottomNav({
     () => resolveTabsButtonStatusLight(tabCount > 0 ? resolveBackgroundTabsStatusLight(workspaceTabs.strip.tabs, workspaceTabs.strip.activeKey) : null, activitySummary),
     [tabCount, workspaceTabs.strip.tabs, workspaceTabs.strip.activeKey, activitySummary],
   )
-  const appEntries = useMemo<SidebarViewItem[]>(
-    () => buildCanonicalScreenSidebarEntries({ sidebarItems: groupedUi.sidebarItems, screens: groupedUi.screens, conversations, locale, plugins }).map(({ key, pluginId, label, icon, order, target, badge }) => ({ key, pluginId, label, icon, order, target, ...(badge !== undefined ? { badge } : {}) })),
-    [groupedUi.sidebarItems, groupedUi.screens, conversations, locale, plugins],
-  )
+  const appEntries = useScreenCatalog()
   const appBadges = useSidebarBadges(appEntries)
 
   const handleChatsClick = () => {

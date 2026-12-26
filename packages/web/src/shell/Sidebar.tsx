@@ -31,7 +31,6 @@ import {
   type OverlayLayer,
 } from '@helmx/ui'
 import { useWebLocale } from '../i18n/use-web-locale.js'
-import { isModEnter } from '../lib/keyboard-modifiers.js'
 import { isConversationGroupScreen, matchesScreenEntryTarget } from '../lib/space-navigation.js'
 import {
   useAuthConnection,
@@ -49,15 +48,11 @@ import {
 import { CENTER_META, CENTER_TARGETS, isSameResolvedTarget, resolveTargetString, spaceForTarget, type ResolvedTarget, type SidebarSpace } from '../lib/types.js'
 import { PluginUiView } from '../ui/PluginUiView.js'
 import { composeAttentionSummary, type GlobalAttentionIndicator } from './attention-model.js'
-import { buildCanonicalScreenSidebarEntries, partitionSidebarViewEntries, type CanonicalSidebarScreenEntry } from './rail-views-preference.js'
 import { useScreenSidebarSlot } from './screen-sidebar-slot-context.js'
 import { formatModShortcut } from './shortcuts-model.js'
 import { SIDEBAR_NAV_GROUP_ROVING_SELECTOR, handleSidebarNavKeys } from './sidebar-keyboard.js'
 import {
   composeSidebarBadgeLabel,
-  extractSidebarViews,
-  isPinnedOpenClickEvent,
-  isSplitOpenClickEvent,
   presenceNavClassSuffix,
   resolveSidebarBadgeStatusTone,
   resolveSidebarTabTarget,
@@ -75,14 +70,12 @@ import { SidebarResizeHandle } from './SidebarResizeHandle.js'
 import { SidebarViewsManager } from './SidebarViewsManager.js'
 import {
   DEFAULT_SIDEBAR_WIDTH,
-  MIN_SIDEBAR_WIDTH,
   SIDEBAR_WIDTH_STATE_KEY,
   clampSidebarWidth,
-  computeSidebarMaxWidth,
   parsePersistedSidebarWidth,
   resolveSidebarResizeActive,
 } from './sidebar-width-model.js'
-import { useGlobalAttention, useViewsSpaceAttention } from './use-attention-indicator.js'
+import { useDirectoryViews, useGlobalAttention, useScreenEntriesAttention, useSidebarViews } from './use-attention-indicator.js'
 import { useSidebarBadges } from './use-sidebar-badges.js'
 import { isMultiDocBaseTabKey, targetToWorkspaceTabKey } from './workspace-tabs-model.js'
 
@@ -101,23 +94,16 @@ function SidebarPluginSlotMount({ hidden, onNavigateClose }: { hidden: boolean; 
   const localRef = useRef<HTMLDivElement | null>(null)
   const overlayLayerRef = useRef<OverlayLayer | null>(overlayLayer)
   overlayLayerRef.current = overlayLayer
-  const attach = ctx?.attachSlotElement
-  const setSlotOverlayLayer = ctx?.setSlotOverlayLayer
-  const detach = ctx?.detachSlotElement
+  const mount = ctx?.mountSlot
+  const updateLayer = ctx?.updateLayer
   const effectiveClose = onNavigateClose ?? ctx?.closeMobileSidebar
 
   useIsomorphicLayoutEffect(() => {
-    const el = localRef.current
-    if (!el || !attach || !detach) return
-    attach(el, overlayLayerRef.current)
-    return () => detach(el)
-  }, [attach, detach])
-
+    if (localRef.current) return mount?.(localRef.current, overlayLayerRef.current)
+  }, [mount])
   useIsomorphicLayoutEffect(() => {
-    const el = localRef.current
-    if (!el || !setSlotOverlayLayer) return
-    setSlotOverlayLayer(el, overlayLayer)
-  }, [setSlotOverlayLayer, overlayLayer])
+    if (localRef.current) updateLayer?.(localRef.current, overlayLayer)
+  }, [updateLayer, overlayLayer])
 
   useEffect(() => {
     const el = localRef.current
@@ -156,22 +142,19 @@ function SidebarOpenMenu({ label, onOpen }: { label: string; onOpen: () => void 
 }
 
 function ViewNavGroup({
-  store, pinnedEntries = [], openSidebarTarget, onSelectView,
+  store, pinnedEntries, viewItems, clientItems, openSidebarTarget, onSelectView,
 }: {
   store: SidebarStoreView
-  pinnedEntries?: ReadonlyArray<SidebarViewItem>
+  pinnedEntries: readonly SidebarViewItem[]
+  viewItems: readonly SidebarViewItem[]
+  clientItems: SidebarStoreView['groupedUi']['sidebarItems']
   openSidebarTarget: (target: ResolvedTarget, opts?: { tabMode?: 'preview' | 'pinned' }) => void
   onSelectView?: () => void
 }) {
-  const { locale, t } = useWebLocale()
+  const { t } = useWebLocale()
   const navKeys = useArrowItemNavigation({ itemSelector: SIDEBAR_NAV_GROUP_ROVING_SELECTOR, orientation: 'vertical', roving: true })
-  const viewItems = useMemo(
-    () => extractSidebarViews(store.groupedUi.sidebarItems, store.conversations, locale, store.groupedUi.screens, store.uiPreferences?.sidebarViews),
-    [store.groupedUi.sidebarItems, store.groupedUi.screens, store.conversations, locale, store.uiPreferences?.sidebarViews],
-  )
   const allViewItems = useMemo(() => (pinnedEntries.length > 0 ? [...viewItems, ...pinnedEntries] : viewItems), [viewItems, pinnedEntries])
   const viewBadges = useSidebarBadges(allViewItems)
-  const clientItems = store.groupedUi.sidebarItems.filter((item) => item.spec.client !== undefined && resolveTargetString(item.spec.target ?? '', store.conversations) === null)
   if (viewItems.length === 0 && pinnedEntries.length === 0 && clientItems.length === 0) return null
 
   const renderViewRow = (view: SidebarViewItem): ReactNode => {
@@ -218,25 +201,21 @@ function ViewNavGroup({
 }
 
 function ActivityRail({
-  sseConnected, onToggleSidebarCollapsed, sidebarCollapsed, drawerMode = false, hasActivePluginSidebar = false,
-  onExpandSidebar, onOpenCommandPalette, onOpenShortcuts, onOpenChangelog, attentionIndicator, space, suppressQuickEntryActive = false,
+  sidebarCollapsed, drawerMode = false, hasActivePluginSidebar = false,
+  openOverlay, attentionIndicator, space, suppressQuickEntryActive = false,
   onOpenSpace, quickEntries, store, openSidebarTarget, onNavigate, onQuickEntrySelect,
-  compact = false, hasViews = true, suppressQuickEntryDots = false,
+  compact = false, hasViews = true, suppressQuickEntryDots = false, viewItems,
 }: {
-  sseConnected: boolean
-  onToggleSidebarCollapsed?: () => void
   sidebarCollapsed: boolean
   drawerMode?: boolean
   hasActivePluginSidebar?: boolean
-  onExpandSidebar?: () => void
-  onOpenCommandPalette: () => void
-  onOpenShortcuts: () => void
-  onOpenChangelog: () => void
+  openOverlay: (open: () => void) => void
   attentionIndicator: GlobalAttentionIndicator
   space: SidebarSpace | null
   suppressQuickEntryActive?: boolean
   onOpenSpace: (space: SidebarSpace) => void
   quickEntries: SidebarViewItem[]
+  viewItems: readonly SidebarViewItem[]
   store: SidebarStoreView
   openSidebarTarget: (target: ResolvedTarget, opts?: { tabMode?: 'preview' | 'pinned' }) => void
   onNavigate?: () => void
@@ -249,9 +228,12 @@ function ActivityRail({
   suppressQuickEntryDots?: boolean
 }) {
   const { t } = useWebLocale()
+  const { sseConnected } = useAuthConnection()
+  const { setActiveModal, toggleSidebarCollapsed, setSidebarCollapsed } = useStoreActions()
+  const launch = (kind: 'command-palette' | 'shortcuts' | 'hub-changelog') => () => openOverlay(() => setActiveModal({ kind }))
   const railNav = useArrowItemNavigation<HTMLElement>({ itemSelector: 'button.rail-btn, .activity-rail-footer button', orientation: 'vertical', roving: true })
   const quickEntryBadges = useSidebarBadges(quickEntries)
-  const viewsAttention = useViewsSpaceAttention()
+  const viewsAttention = useScreenEntriesAttention(viewItems)
   const attentionSummary = composeAttentionSummary(attentionIndicator, t)
   const hasAttentionSignal = attentionIndicator.totalCount > 0 && attentionIndicator.tone !== null
   const commandPaletteLabel = drawerMode ? t('shell.globalSearch') : t('shell.sidebar.openCommandPalette', { shortcut: formatModShortcut('K') })
@@ -271,14 +253,14 @@ function ActivityRail({
       </div>
       {!drawerMode && (
         <Tooltip content={t('shell.sidebar.expandNavWithShortcut', { shortcut: formatModShortcut('B') })} side="right">
-          <button type="button" className="rail-btn desktop-sidebar-expand-btn" aria-label={t('shell.sidebar.expandNav')} onClick={() => onToggleSidebarCollapsed?.()}>
+          <button type="button" className="rail-btn desktop-sidebar-expand-btn" aria-label={t('shell.sidebar.expandNav')} onClick={toggleSidebarCollapsed}>
             <HelmxIcon name="chevron-right" size={16} />
           </button>
         </Tooltip>
       )}
       {!compact && (
         <Tooltip content={commandPaletteLabel} side="right">
-          <button type="button" className="rail-btn rail-search-btn" aria-label={commandPaletteLabel} onClick={onOpenCommandPalette}>
+          <button type="button" className="rail-btn rail-search-btn" aria-label={commandPaletteLabel} onClick={launch('command-palette')}>
             <HelmxIcon name="search" size={16} />
           </button>
         </Tooltip>
@@ -315,12 +297,27 @@ function ActivityRail({
             const keepDrawerOpen = drawerMode && isMultiDoc
             const badge = quickEntryBadges.get(entry.key) ?? null
             const entryLabel = composeSidebarBadgeLabel(entry.label, badge)
-            const openPinned = () => {
+            // Double/middle clicks pin the current document even while the catalog hides its active highlight.
+            const open = (pinned: boolean, useCurrent = entryActive) => {
+              if (!pinned && matchesCurrent) {
+                if (suppressQuickEntryActive) return onQuickEntrySelect?.()
+                if (sidebarCollapsed && !drawerMode) {
+                  if (hasActivePluginSidebar) setSidebarCollapsed(false)
+                } else if (isMultiDoc && !isSameResolvedTarget(store.primaryTarget, entry.target)) {
+                  onQuickEntrySelect?.()
+                  store.openTarget(entry.target, { history: 'push' })
+                  onNavigate?.()
+                }
+                return
+              }
               onQuickEntrySelect?.()
-              openSidebarTarget(matchesCurrent ? store.primaryTarget : entry.target, { tabMode: 'pinned' })
+              openSidebarTarget(pinned && useCurrent ? store.primaryTarget : entry.target, pinned ? { tabMode: 'pinned' } : undefined)
               if (!keepDrawerOpen) onNavigate?.()
             }
-            const openSplit = () => { store.openTarget(entry.target, { split: true }); onNavigate?.() }
+            const { buttonHandlers } = makeSidebarTargetRowHandlers(open, () => {
+              store.openTarget(entry.target, { split: true })
+              onNavigate?.()
+            })
             return (
               <Tooltip content={store.primaryTarget.kind === 'group' ? `${entryLabel} · ${t('shell.sidebar.openInGroup')} (Shift)` : t('shell.sidebar.quickEntrySplitHint', { label: entryLabel })} side="right" key={entry.key}>
                 <button
@@ -328,26 +325,13 @@ function ActivityRail({
                   className={`rail-btn rail-quick-btn${entryActive ? ' rail-btn-active' : ''}${!entryActive && matchesSplit ? ' rail-btn-split' : ''}`}
                   aria-label={entryLabel}
                   aria-current={entryActive ? 'page' : undefined}
-                  onClick={(e) => {
-                    if (isSplitOpenClickEvent(e)) { e.preventDefault(); openSplit(); return }
-                    const pinned = isPinnedOpenClickEvent(e)
-                    if (pinned) e.preventDefault()
-                    if (matchesCurrent && suppressQuickEntryActive && !pinned) { onQuickEntrySelect?.(); return }
-                    if (entryActive && !pinned) {
-                      if (sidebarCollapsed && !drawerMode) { if (hasActivePluginSidebar) onExpandSidebar?.(); return }
-                      if (isMultiDoc && !isSameResolvedTarget(store.primaryTarget, entry.target)) {
-                        onQuickEntrySelect?.(); store.openTarget(entry.target, { history: 'push' }); onNavigate?.()
-                      }
-                      return
-                    }
-                    onQuickEntrySelect?.()
-                    openSidebarTarget(pinned && entryActive ? store.primaryTarget : entry.target, pinned ? { tabMode: 'pinned' } : undefined)
-                    if (!keepDrawerOpen) onNavigate?.()
+                  {...buttonHandlers}
+                  onDoubleClick={() => open(true, matchesCurrent)}
+                  onAuxClick={e => {
+                    if (e.button !== 1) return
+                    e.preventDefault()
+                    open(true, matchesCurrent)
                   }}
-                  onKeyDown={(e) => { if (isModEnter(e)) { e.preventDefault(); e.stopPropagation(); openSplit() } }}
-                  onDoubleClick={openPinned}
-                  onMouseDown={(e) => { if (e.button === 1) e.preventDefault() }}
-                  onAuxClick={(e) => { if (e.button === 1) { e.preventDefault(); openPinned() } }}
                 >
                   <HelmxIcon name={entry.icon} size={16} />
                   {badge && !suppressQuickEntryDots && <StatusLight tone={resolveSidebarBadgeStatusTone(badge)} size="sm" decorative className="rail-quick-dot" />}
@@ -363,8 +347,8 @@ function ActivityRail({
             side={drawerMode ? 'top' : 'right'}
             align={drawerMode ? 'start' : 'end'}
             showShortcutHints={!drawerMode}
-            onOpenShortcuts={onOpenShortcuts}
-            onOpenChangelog={onOpenChangelog}
+            onOpenShortcuts={launch('shortcuts')}
+            onOpenChangelog={launch('hub-changelog')}
           />
         </div>
       )}
@@ -430,7 +414,6 @@ export function Sidebar({
   portalContainer, onDrawerContent, onCloseAutoFocus, onContainerTabKeyDown, onResizingChange, mobileBottomNavVisible = false, onOpenOverlay,
 }: SidebarProps = {}) {
   const externalStore = useHelmxExternalStore()
-  const { sseConnected } = useAuthConnection()
   const uiPreferences = useUiPreferences()
   const sidebarViewsPref = uiPreferences.sidebarViews
   const { primaryTarget, rightTarget, rightOpen, focusedPanel } = useLocationTargets()
@@ -440,7 +423,7 @@ export function Sidebar({
   const plugins = usePlugins()
   const conversations = useConversations()
   const { profiles } = useProfilesSlice()
-  const { openTarget, pushNotice, openSpace, updateSidebarViewsPreference, resetSidebarViewsPreference, setActiveModal, setSidebarCollapsed, toggleSidebarCollapsed } = useStoreActions()
+  const { openTarget, pushNotice, openSpace, updateSidebarViewsPreference, resetSidebarViewsPreference, setSidebarCollapsed, toggleSidebarCollapsed } = useStoreActions()
   const { locale, t } = useWebLocale()
 
   const openSidebarTarget = useCallback(
@@ -451,15 +434,8 @@ export function Sidebar({
     () => ({ primaryTarget, rightTarget, rightOpen, focusedPanel, conversations, profiles, plugins, groupedUi, locale, openTarget, pushNotice, uiPreferences }),
     [primaryTarget, rightTarget, rightOpen, focusedPanel, conversations, profiles, plugins, groupedUi, locale, openTarget, pushNotice, uiPreferences],
   )
-  const canonicalScreenEntries = useMemo<CanonicalSidebarScreenEntry[]>(
-    () => buildCanonicalScreenSidebarEntries({ sidebarItems: groupedUi.sidebarItems, screens: groupedUi.screens, conversations, locale, plugins }),
-    [groupedUi.sidebarItems, groupedUi.screens, conversations, locale, plugins],
-  )
-  const partitionedViews = useMemo(() => partitionSidebarViewEntries(canonicalScreenEntries, sidebarViewsPref), [canonicalScreenEntries, sidebarViewsPref])
-  const railQuickEntries = useMemo<SidebarViewItem[]>(
-    () => partitionedViews.pinned.map(({ key, pluginId, label, icon, order, target, badge }) => ({ key, pluginId, label, icon, order, target, ...(badge !== undefined ? { badge } : {}) })),
-    [partitionedViews.pinned],
-  )
+  const { entries: canonicalScreenEntries, pinned: railQuickEntries, unpinned } = useSidebarViews()
+  const viewItems = useDirectoryViews()
   const activeQuickEntry = useMemo(() => railQuickEntries.find((e) => matchesScreenEntryTarget(primaryTarget, e.target)) ?? null, [railQuickEntries, primaryTarget])
   const navigation = useSidebarNavigation(primaryTarget)
   const groupScreen = isConversationGroupScreen(primaryTarget, groupedUi.sidebarItems)
@@ -470,42 +446,44 @@ export function Sidebar({
   const sidebarClaim = sidebarSlotCtx?.claim ?? null
 
   const [showViewsCatalog, setShowViewsCatalog] = useState(false)
-  const [viewsPanelOverride, setViewsPanelOverride] = useState(false)
-  const [managingViews, setManagingViews] = useState(false)
-
-  useEffect(() => { setShowViewsCatalog(false); setViewsPanelOverride(false); setManagingViews(false) }, [primaryTarget])
+  // An explicit catalog/manager overrides the active space. Returning preserves
+  // the plugin sidebar's own back-to-catalog choice until its claim goes away.
+  const [viewPanel, setViewPanel] = useState<'catalog' | 'manage' | null>(null)
+  const resetViewOverrides = () => { setShowViewsCatalog(false); setViewPanel(null) }
+  useEffect(() => { resetViewOverrides() }, [primaryTarget])
   useEffect(() => { if (sidebarClaim === null) setShowViewsCatalog(false) }, [sidebarClaim])
-  useEffect(() => { if (drawerMode && !drawerOpen) { setViewsPanelOverride(false); setManagingViews(false) } }, [drawerMode, drawerOpen])
+  useEffect(() => { if (drawerMode && !drawerOpen) setViewPanel(null) }, [drawerMode, drawerOpen])
 
-  const effectiveViewsOverride = viewsPanelOverride || managingViews
+  const managingViews = viewPanel === 'manage'
+  const effectiveViewsOverride = viewPanel !== null
   const space: SidebarSpace | null = effectiveViewsOverride ? 'views' : baseSpace
   const pluginSidebarActive = !effectiveViewsOverride && sidebarClaim !== null && (isQuickEntrySpace || (baseSpace === 'views' && !showViewsCatalog))
-  const showBackToViewsBtn = !effectiveViewsOverride && baseSpace === 'views' && pluginSidebarActive
+  const showBackToViewsBtn = baseSpace === 'views' && pluginSidebarActive
   const isSidebarlessQuickEntry = !effectiveViewsOverride && isQuickEntrySpace && sidebarClaim === null
   const hideDesktopContext = !drawerMode && isSidebarlessQuickEntry
   const mobileViewsFallback = drawerMode && isSidebarlessQuickEntry
   const contextSpace: SidebarSpace | null = mobileViewsFallback ? 'views' : space
 
-  const [viewportWidth, setViewportWidth] = useState<number | null>(() => (typeof window !== 'undefined' && Number.isFinite(window.innerWidth) && window.innerWidth > 0 ? window.innerWidth : null))
+  const [viewportWidth, setViewportWidth] = useState(() => typeof window === 'undefined' ? undefined : window.innerWidth)
   useEffect(() => {
     if (typeof window === 'undefined') return
-    const onResize = () => setViewportWidth(Number.isFinite(window.innerWidth) && window.innerWidth > 0 ? window.innerWidth : null)
+    const onResize = () => setViewportWidth(window.innerWidth)
     window.addEventListener('resize', onResize)
     return () => window.removeEventListener('resize', onResize)
   }, [])
 
   const [persistedSidebarWidth, setPersistedSidebarWidth] = usePersistedState<number>(SIDEBAR_WIDTH_STATE_KEY, DEFAULT_SIDEBAR_WIDTH, { tier: 'local', parse: parsePersistedSidebarWidth })
-  const [dragSidebarWidth, setDragSidebarWidth] = useState<number | null>(null)
-  const [resizingSidebar, setResizingSidebar] = useState(false)
+  const [drag, setDrag] = useState<{ width?: number } | null>(null)
   const canResizeSidebar = resolveSidebarResizeActive({ drawerMode, sidebarCollapsed, railOnly: hideDesktopContext })
-  const effectiveSidebarWidth = clampSidebarWidth(dragSidebarWidth ?? persistedSidebarWidth, viewportWidth)
+  const resizingSidebar = canResizeSidebar && drag !== null
+  const effectiveSidebarWidth = clampSidebarWidth(drag?.width ?? persistedSidebarWidth, viewportWidth)
+  useEffect(() => { if (!canResizeSidebar) setDrag(null) }, [canResizeSidebar])
+  useEffect(() => {
+    onResizingChange?.(resizingSidebar)
+    return () => onResizingChange?.(false)
+  }, [resizingSidebar, onResizingChange])
 
-  const handleCommitSidebarWidth = useCallback((next: number) => { setDragSidebarWidth(null); setPersistedSidebarWidth(clampSidebarWidth(next)) }, [setPersistedSidebarWidth])
-  const handleCancelSidebarDrag = useCallback(() => setDragSidebarWidth(null), [])
-  useEffect(() => { if (!canResizeSidebar) { setDragSidebarWidth(null); setResizingSidebar(false) } }, [canResizeSidebar])
-  useEffect(() => { onResizingChange?.(canResizeSidebar && resizingSidebar); return () => onResizingChange?.(false) }, [canResizeSidebar, resizingSidebar, onResizingChange])
-
-  const useQuickHeader = !groupScreen && !effectiveViewsOverride && !mobileViewsFallback && activeQuickEntry !== null
+  const useQuickHeader = isQuickEntrySpace && !effectiveViewsOverride && !mobileViewsFallback
   const spaceHeaderLabel = useQuickHeader ? activeQuickEntry.label : t(SPACE_META[contextSpace ?? 'settings'].headerKey)
   const headerIconName = useQuickHeader ? activeQuickEntry.icon : SPACE_META[contextSpace ?? 'settings'].icon
 
@@ -538,12 +516,11 @@ export function Sidebar({
   }, [registerClose, handleNavigate])
 
   const isModalDrawerOpen = drawerMode && drawerOpen
-  const resetViewOverrides = () => { setShowViewsCatalog(false); setViewsPanelOverride(false); setManagingViews(false) }
 
   const clientSidebarItems = groupedUi.sidebarItems.filter((item) => item.spec.client !== undefined && resolveTargetString(item.spec.target ?? '', conversations) === null)
   const hasSidebarViews = canonicalScreenEntries.length > 0 || clientSidebarItems.length > 0
   const compactRail = drawerMode && mobileBottomNavVisible
-  const showRail = !compactRail || hasSidebarViews || railQuickEntries.length > 0
+  const showRail = !compactRail || hasSidebarViews
   // 固定视图已在可见的「快捷栏视图」分区带徽标列出时，轨道图标不再重复画同一状态点；折叠态仍靠轨道点提示。
   const pinnedCatalogVisible = contextSpace === 'views' && !pluginSidebarActive && !managingViews && !(sidebarCollapsed && !drawerMode)
 
@@ -555,36 +532,31 @@ export function Sidebar({
           compact={compactRail}
           hasViews={hasSidebarViews}
           suppressQuickEntryDots={pinnedCatalogVisible}
-          sseConnected={sseConnected}
-          onToggleSidebarCollapsed={toggleSidebarCollapsed}
           sidebarCollapsed={sidebarCollapsed}
           drawerMode={drawerMode}
           hasActivePluginSidebar={pluginSidebarActive}
-          onExpandSidebar={() => setSidebarCollapsed(false)}
-          onOpenCommandPalette={() => openOverlay(() => setActiveModal({ kind: 'command-palette' }))}
-          onOpenShortcuts={() => openOverlay(() => setActiveModal({ kind: 'shortcuts' }))}
-          onOpenChangelog={() => openOverlay(() => setActiveModal({ kind: 'hub-changelog' }))}
+          openOverlay={openOverlay}
           attentionIndicator={attentionIndicator}
           space={space}
           suppressQuickEntryActive={effectiveViewsOverride}
           onOpenSpace={(nextSpace) => {
             if (nextSpace === 'views') {
-              const hasUnpinned = partitionedViews.unpinned.length > 0
-              const hasViewDestination = partitionedViews.unpinned.some(item => !isConversationGroupScreen(item.target, groupedUi.sidebarItems))
+              const hasUnpinned = unpinned.length > 0
+              const hasViewDestination = unpinned.some(item => !isConversationGroupScreen(item.target, groupedUi.sidebarItems))
               if (effectiveViewsOverride) {
                 if (sidebarCollapsed && !drawerMode) { setSidebarCollapsed(false); return }
-                setManagingViews(false); setViewsPanelOverride(false)
+                setViewPanel(null)
                 if (hasViewDestination && baseSpace !== 'views' && !drawerMode) openSpace('views')
                 return
               }
               if (!hasUnpinned && canonicalScreenEntries.length > 0) {
                 if (sidebarCollapsed && !drawerMode) setSidebarCollapsed(false)
-                setViewsPanelOverride(true); setManagingViews(true)
+                setViewPanel('manage')
                 return
               }
               if (mobileViewsFallback || groupScreen || (hasUnpinned && !hasViewDestination)) {
                 if (sidebarCollapsed && !drawerMode) setSidebarCollapsed(false)
-                setViewsPanelOverride(true)
+                setViewPanel('catalog')
                 return
               }
               if (baseSpace === 'views') {
@@ -597,11 +569,12 @@ export function Sidebar({
               openSpace('views')
               return
             }
-            setManagingViews(false); setViewsPanelOverride(false)
+            setViewPanel(null)
             if (nextSpace === baseSpace) { if (sidebarCollapsed && !drawerMode) setSidebarCollapsed(false); return }
             openSpace(nextSpace)
           }}
           quickEntries={railQuickEntries}
+          viewItems={viewItems}
           store={sidebarStore}
           openSidebarTarget={openSidebarTarget}
           onNavigate={handleNavigate}
@@ -623,7 +596,7 @@ export function Sidebar({
           <div className="sidebar-header-actions">
             {contextSpace === 'views' && !pluginSidebarActive && !managingViews && canonicalScreenEntries.length > 0 && (
               <Tooltip content={t('shell.sidebar.viewsManageOpen')} side="bottom">
-                <IconButton variant="ghost" size="sm" className="sidebar-views-manage-btn" icon="pin" aria-label={t('shell.sidebar.viewsManageOpen')} onClick={() => setManagingViews(true)} />
+                <IconButton variant="ghost" size="sm" className="sidebar-views-manage-btn" icon="pin" aria-label={t('shell.sidebar.viewsManageOpen')} onClick={() => setViewPanel('manage')} />
               </Tooltip>
             )}
             <Tooltip content={t('shell.sidebar.collapseNavWithShortcut', { shortcut: formatModShortcut('B') })} side="bottom">
@@ -642,10 +615,10 @@ export function Sidebar({
                 preference={sidebarViewsPref}
                 onChangePreference={updateSidebarViewsPreference}
                 onResetPreference={resetSidebarViewsPreference}
-                onDone={() => { setManagingViews(false); setViewsPanelOverride(false) }}
+                onDone={() => setViewPanel(null)}
               />
             ) : (
-              <ViewNavGroup store={sidebarStore} pinnedEntries={railQuickEntries} openSidebarTarget={openSidebarTarget} onSelectView={() => { resetViewOverrides(); handleNavigate?.() }} />
+              <ViewNavGroup store={sidebarStore} viewItems={viewItems} clientItems={clientSidebarItems} pinnedEntries={railQuickEntries} openSidebarTarget={openSidebarTarget} onSelectView={() => { resetViewOverrides(); handleNavigate?.() }} />
             )
           ) : contextSpace === 'settings' ? (
             <SettingsNavGroup store={sidebarStore} openSidebarTarget={openSidebarTarget} onNavigate={handleNavigate} />
@@ -664,7 +637,7 @@ export function Sidebar({
           ref={assignSidebarRef}
           className={`helmx-sidebar${hideDesktopContext ? ' helmx-sidebar-rail-only' : ''}${canResizeSidebar ? ' has-resizer' : ''}`}
           style={canResizeSidebar ? ({ '--helmx-sidebar-width': `${effectiveSidebarWidth}px` } as CSSProperties) : undefined}
-          data-resizing={canResizeSidebar && resizingSidebar ? 'true' : undefined}
+          data-resizing={resizingSidebar || undefined}
           data-helmx-region="sidebar"
           aria-hidden={focusMode || undefined}
           inert={focusMode || undefined}
@@ -674,12 +647,10 @@ export function Sidebar({
         {canResizeSidebar && (
           <SidebarResizeHandle
             width={effectiveSidebarWidth}
-            minWidth={MIN_SIDEBAR_WIDTH}
-            maxWidth={computeSidebarMaxWidth(viewportWidth)}
-            onChange={setDragSidebarWidth}
-            onCommit={handleCommitSidebarWidth}
-            onCancel={handleCancelSidebarDrag}
-            onDraggingChange={setResizingSidebar}
+            dragging={resizingSidebar}
+            viewportWidth={viewportWidth}
+            onDrag={setDrag}
+            onCommit={setPersistedSidebarWidth}
           />
         )}
       </>

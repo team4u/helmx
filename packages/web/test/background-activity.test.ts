@@ -3,6 +3,7 @@
  * trailing status slot, mount doc hydration, compacting live update, split double-open, locale, and ActivityRail.
  */
 import './helpers/register-happy-dom.js'
+import { shellConversation as conv, zhShellProfiles } from './helpers/shell-catalog.js'
 import assert from 'node:assert/strict'
 import { test } from 'vitest'
 import * as React from 'react'
@@ -23,7 +24,7 @@ import {
 } from '../src/shell/background-activity-model.js'
 import { actClick, mustQuery } from './helpers/dom-harness.js'
 import { withFetchJson } from './helpers/fetch-stub.js'
-import { makeConversation, makePlugin } from './helpers/fixtures.js'
+import { makePlugin } from './helpers/fixtures.js'
 import { withStoreRoot } from './helpers/host-store.js'
 import { HelmxExternalStoreContext, makeTestStore, type TestStoreOverrides } from './helpers/store.js'
 import type { HelmxExternalStore } from '../src/lib/helmx-store.js'
@@ -34,14 +35,8 @@ Object.assign(globalThis, { React, IS_REACT_ACT_ENVIRONMENT: true })
 
 const { Sidebar } = await import('../src/shell/Sidebar.js')
 
-const BASE_PROFILES = [{ id: 'assistant', name: '个人助理' }, { id: 'coder', name: '编码专员' }]
+const BASE_PROFILES = zhShellProfiles()
 const WORKFLOW_PANEL_SPEC: WorkbenchPanelSpec = { id: 'tasks', label: '工作流与子代理', badge: { doc: 'run-badges', byConversationField: 'byConversation' } }
-
-const conv = (partial: Partial<ConversationSummary> & { id: number }): ConversationSummary =>
-  makeConversation(partial.id, {
-    title: `会话 ${partial.id}`, profileId: 'assistant', cwd: '/tmp', model: 'zhipu/glm-4.6',
-    thinkingLevel: '', completionSeq: 1, createdAt: partial.id * 1000, updatedAt: partial.id * 1000, ...partial,
-  })
 
 const panelContrib = (pluginId = 'builtin:workflow', spec: Partial<WorkbenchPanelSpec> = {}): PluginUiContribution => ({
   pluginId, surface: 'workbench.panel', spec: { ...WORKFLOW_PANEL_SPEC, ...spec },
@@ -80,50 +75,45 @@ function indicatorAfterLabel(row: Element, expectedSelector: string): boolean {
 
 test('summarizeConversationBackgroundActivity: accent/neutral/warn, count=0, global badge, scope, multi-panel dedup, and compacting', () => {
   const convs = [conv({ id: 1 }), conv({ id: 2, status: 'done' }), conv({ id: 3 })]
-  const accentIdx = summarize({
-    conversations: convs.slice(0, 2),
-    pluginDocs: { 'builtin:workflow/run-badges': badgesDoc({ '1': { count: 2, tone: 'accent', footerText: '2 Running' }, '2': { count: 1, tone: 'accent' } }) },
-  })
-  assert.deepEqual(accentIdx.get(1), { active: true, summary: '2 Running' })
-  assert.deepEqual(accentIdx.get(2), { active: true, summary: '' })
+  const single = convs.slice(0, 1)
+  const badge = (count: number, footerText?: string, tone = 'accent') => ({ count, tone, ...(footerText && { footerText }) })
+  const docs = (entries: Parameters<typeof badgesDoc>[0]) => ({ 'builtin:workflow/run-badges': badgesDoc(entries) })
+  const check = (input: Parameters<typeof summarize>[0], expected: Record<number, string>) => {
+    const index = summarize(input)
+    assert.equal(index.size, Object.keys(expected).length)
+    for (const [id, summary] of Object.entries(expected)) assert.deepEqual(index.get(Number(id)), { active: true, summary })
+  }
+  check({ conversations: convs.slice(0, 2), pluginDocs: docs({ 1: badge(2, '2 Running'), 2: badge(1) }) }, { 1: '2 Running', 2: '' })
 
   // Bilingual footerText
-  const bilingualDocs = { 'builtin:workflow/run-badges': badgesDoc({ '1': { count: 2, tone: 'accent', footerText: { en: '2 working', 'zh-CN': '2 项执行中' } } }) }
-  assert.deepEqual(summarize({ conversations: convs.slice(0, 1), pluginDocs: bilingualDocs, locale: 'en' }).get(1), { active: true, summary: '2 working' })
-  assert.deepEqual(summarize({ conversations: convs.slice(0, 1), pluginDocs: bilingualDocs, locale: 'zh-CN' }).get(1), { active: true, summary: '2 项执行中' })
+  const footerText = { en: '2 working', 'zh-CN': '2 项执行中' }
+  for (const locale of ['en', 'zh-CN'] as const) {
+    check({ conversations: single, pluginDocs: docs({ 1: { ...badge(2), footerText } }), locale }, { 1: footerText[locale] })
+  }
 
   // Neutral/warn never in flight; accent with count=0 is in flight; global badge & missing/out-of-scope docs zero out
-  assert.equal(summarize({ conversations: convs, pluginDocs: { 'builtin:workflow/run-badges': badgesDoc({ '1': { count: 7, tone: 'neutral', footerText: '7 条历史' }, '2': { count: 3, tone: 'warn', footerText: '1 失败' } }) } }).size, 0)
-  assert.deepEqual(summarize({ conversations: [conv({ id: 1 })], pluginDocs: { 'builtin:workflow/run-badges': badgesDoc({ '1': { count: 0, tone: 'accent' } }) } }).get(1), { active: true, summary: '' })
-
-  const globalContrib = [panelContrib('builtin:workflow', { badge: { doc: 'global-count', countField: 'total', toneField: 'tone' } })]
-  assert.equal(summarize({ contributions: globalContrib, conversations: [conv({ id: 1 })], pluginDocs: { 'builtin:workflow/global-count': { total: 5, tone: 'accent' } } }).size, 0)
-  assert.deepEqual(collectBackgroundBadgeDocs(groupUiContributions(globalContrib).workbenchPanels, [conv({ id: 1 })]), [])
-
-  assert.equal(summarize({ contributions: [], conversations: [conv({ id: 1 })] }).size, 0)
-  assert.equal(summarize({ conversations: [conv({ id: 1 })], pluginDocs: {} }).size, 0)
-  assert.equal(summarize({ conversations: [conv({ id: 1 })], pluginDocs: { 'builtin:workflow/run-badges': badgesDoc({ '9': { count: 1, tone: 'accent' } }) } }).size, 0)
-
-  const scopedContrib = [panelContrib('builtin:workflow', { scope: { profileIds: ['superagent'] } })]
-  assert.equal(summarize({ contributions: scopedContrib, conversations: [conv({ id: 1 })], pluginDocs: { 'builtin:workflow/run-badges': badgesDoc({ '1': { count: 1, tone: 'accent' } }) } }).size, 0)
-  assert.deepEqual(collectBackgroundBadgeDocs(groupUiContributions(scopedContrib).workbenchPanels, [conv({ id: 1 })]), [])
-  assert.deepEqual(collectBackgroundBadgeDocs(groupUiContributions([panelContrib()]).workbenchPanels, [conv({ id: 1 })]), [{ pluginId: 'builtin:workflow', doc: 'run-badges' }])
+  check({ conversations: convs, pluginDocs: docs({ 1: badge(7, '7 条历史', 'neutral'), 2: badge(3, '1 失败', 'warn') }) }, {})
+  check({ conversations: single, pluginDocs: docs({ 1: badge(0) }) }, { 1: '' })
+  check({ conversations: single, contributions: [] }, {})
+  check({ conversations: single, pluginDocs: {} }, {})
+  check({ conversations: single, pluginDocs: docs({ 9: badge(1) }) }, {})
+  const refs = (panel: PluginUiContribution) => collectBackgroundBadgeDocs(groupUiContributions([panel]).workbenchPanels, single)
+  const global = panelContrib('builtin:workflow', { badge: { doc: 'global-count', countField: 'total', toneField: 'tone' } })
+  const scoped = panelContrib('builtin:workflow', { scope: { profileIds: ['superagent'] } })
+  check({ conversations: single, contributions: [global], pluginDocs: { 'builtin:workflow/global-count': { total: 5, tone: 'accent' } } }, {})
+  check({ conversations: single, contributions: [scoped], pluginDocs: docs({ 1: badge(1) }) }, {})
+  assert.deepEqual(refs(global), [])
+  assert.deepEqual(refs(scoped), [])
+  assert.deepEqual(refs(panelContrib()), [{ pluginId: 'builtin:workflow', doc: 'run-badges' }])
 
   // Multi-panel dedup
-  assert.deepEqual(
-    summarize({
-      contributions: [panelContrib(), panelContrib('builtin:other', { id: 'jobs' })],
-      conversations: [conv({ id: 1 })],
-      pluginDocs: {
-        'builtin:workflow/run-badges': badgesDoc({ '1': { count: 2, tone: 'accent', footerText: '2 Running' } }),
-        'builtin:other/run-badges': badgesDoc({ '1': { count: 3, tone: 'accent', footerText: '2 Running' } }),
-      },
-    }).get(1),
-    { active: true, summary: '2 Running' },
-  )
+  check({
+    conversations: single, contributions: [panelContrib(), panelContrib('builtin:other', { id: 'jobs' })],
+    pluginDocs: { ...docs({ 1: badge(2, '2 Running') }), 'builtin:other/run-badges': badgesDoc({ 1: badge(3, '2 Running') }) },
+  }, { 1: '2 Running' })
 
   // contextUsage.compacting=true merges & dedupes with badges
-  const compactIdx = summarize({
+  check({
     contributions: [],
     conversations: [
       conv({ id: 1, contextUsage: { tokens: 1200, compacting: true } }),
@@ -131,26 +121,22 @@ test('summarizeConversationBackgroundActivity: accent/neutral/warn, count=0, glo
       conv({ id: 3, contextUsage: { tokens: 800, compacting: false } }),
       conv({ id: 4, status: 'done' }),
     ],
-  })
-  assert.deepEqual(compactIdx.get(1), { active: true, summary: 'Compacting context' })
-  assert.deepEqual(compactIdx.get(2), { active: true, summary: 'Compacting context' })
-  assert.ok(compactIdx.get(3) === undefined && compactIdx.get(4) === undefined)
+  }, { 1: 'Compacting context', 2: 'Compacting context' })
 
-  const combined = summarize({
+  check({
     conversations: [conv({ id: 1, contextUsage: { tokens: 1200, compacting: true } }), conv({ id: 2, contextUsage: { tokens: 1200, compacting: true } })],
-    pluginDocs: { 'builtin:workflow/run-badges': badgesDoc({ '1': { count: 2, tone: 'accent', footerText: '2 Running' }, '2': { count: 1, tone: 'accent', footerText: 'Compacting context' } }) },
-  })
-  assert.deepEqual(combined.get(1), { active: true, summary: '2 Running · Compacting context' })
-  assert.deepEqual(combined.get(2), { active: true, summary: 'Compacting context' })
+    pluginDocs: docs({ 1: badge(2, '2 Running'), 2: badge(1, 'Compacting context') }),
+  }, { 1: '2 Running · Compacting context', 2: 'Compacting context' })
 })
 
 test('standing priority, tooltips, resolveConversationStatusLight, and subtree background aggregation', () => {
-  assert.equal(resolveStandingStatusIndicator([conv({ id: 1, status: 'working', updatedAt: 9000 }), conv({ id: 2, status: 'blocked' }), conv({ id: 3, status: 'error' }), conv({ id: 4, status: 'done' })], new Map())?.representative.id, 3)
-  assert.equal(resolveStandingStatusIndicator([conv({ id: 1, status: 'done', updatedAt: 9000 }), conv({ id: 2, status: 'working' })], new Map())?.representative.id, 2)
-  assert.equal(resolveStandingStatusIndicator([conv({ id: 1, status: 'working', updatedAt: 9000 }), conv({ id: 2, status: 'working' })], new Map())?.representative.id, 1)
-  const doneInd = resolveStandingStatusIndicator([conv({ id: 1, updatedAt: 9000 }), conv({ id: 2, status: 'done' })], new Map())
-  assert.ok(doneInd?.representative.id === 2 && doneInd.representative.status === 'done')
-  assert.equal(resolveStandingStatusIndicator([conv({ id: 1, updatedAt: 9000 }), conv({ id: 2 })], new Map())?.representative.id, 1)
+  for (const [statuses, id] of [
+    [['working', 'blocked', 'error', 'done'], 3], [['done', 'working'], 2], [['working', 'working'], 1],
+    [['idle', 'done'], 2], [['idle', 'idle'], 1],
+  ] as const) {
+    const rows = statuses.map((status, i) => conv({ id: i + 1, status, ...(i === 0 && { updatedAt: 9000 }) }))
+    assert.deepEqual(resolveStandingStatusIndicator(rows, new Map())?.representative, rows[id - 1])
+  }
   assert.equal(resolveStandingStatusIndicator([], new Map()), null)
 
   const nonPrimaryBg = resolveStandingStatusIndicator(

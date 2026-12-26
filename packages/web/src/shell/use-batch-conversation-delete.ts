@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useMemo, useRef, useState } from 'react'
 import { useIsomorphicLayoutEffect } from '@helmx/ui'
 import type { WebMessageTranslator } from '../i18n/catalog.js'
 import type { ToastNotice } from '../lib/types.js'
@@ -28,25 +28,17 @@ export function useBatchConversationDelete({
   checkScope,
 }: UseBatchConversationDeleteOptions) {
   const [batchMode, setBatchModeState] = useState(false)
-  const [rawSelectedIds, setRawSelectedIds] = useState<Set<number>>(new Set())
+  const [selectedIds, setSelectedIds] = useState<ReadonlySet<number>>(() => new Set())
   const [deleting, setDeleting] = useState(false)
   const deletingRef = useRef(false)
   const [confirmation, setConfirmation] = useState<{ ids: ReadonlySet<number>; expectedArchived?: boolean } | null>(null)
   const activeConfirmation = useRef<typeof confirmation>(null)
 
-  const selectedIds = useMemo<ReadonlySet<number>>(() => {
-    if (rawSelectedIds.size === 0) return rawSelectedIds
-    const allowed = new Set(selectableIds)
-    const effective = new Set<number>()
-    for (const id of rawSelectedIds) if (allowed.has(id)) effective.add(id)
-    return effective
-  }, [rawSelectedIds, selectableIds])
-
-  useEffect(() => {
-    setRawSelectedIds((prev) =>
-      prev.size === selectedIds.size && [...selectedIds].every((id) => prev.has(id)) ? prev : new Set(selectedIds),
-    )
-  }, [selectedIds])
+  const selectable = useMemo(() => new Set(selectableIds), [selectableIds])
+  // Reconcile before children can observe a stale selection or confirm a removed target.
+  if (selectedIds.size && [...selectedIds].some(id => !selectable.has(id))) {
+    setSelectedIds(new Set([...selectedIds].filter(id => selectable.has(id))))
+  }
 
   const isAllSelected = selectableIds.length > 0 && selectableIds.length === selectedIds.size
   const confirmOpen =
@@ -68,36 +60,28 @@ export function useBatchConversationDelete({
 
   const exitBatchMode = useCallback(() => {
     setBatchModeState(false)
-    setRawSelectedIds(new Set())
+    setSelectedIds(new Set())
     setConfirmOpen(false)
   }, [setConfirmOpen])
 
   const setBatchMode = useCallback((open: boolean) => (open ? setBatchModeState(true) : exitBatchMode()), [exitBatchMode])
   const toggleBatchMode = useCallback(() => (batchMode ? exitBatchMode() : setBatchModeState(true)), [batchMode, exitBatchMode])
 
-  const toggleSelect = useCallback((id: number) => {
-    setRawSelectedIds((prev) => {
-      const next = new Set(prev)
-      if (next.has(id)) next.delete(id)
-      else next.add(id)
-      return next
-    })
-  }, [])
-
-  const setRangeSelected = useCallback((ids: readonly number[], selected: boolean) => {
-    setRawSelectedIds(prev => {
+  const setRangeSelected = useCallback((ids: readonly number[], selected?: boolean) => {
+    setSelectedIds(prev => {
       const next = new Set(prev)
       for (const id of ids) {
-        if (selected) next.add(id)
+        if (selected ?? !next.has(id)) next.add(id)
         else next.delete(id)
       }
       return next
     })
   }, [])
+  const toggleSelect = useCallback((id: number) => setRangeSelected([id]), [setRangeSelected])
 
   const toggleSelectAll = useCallback(
-    () => setRawSelectedIds(isAllSelected ? new Set() : new Set(selectableIds)),
-    [isAllSelected, selectableIds],
+    () => setSelectedIds(isAllSelected ? new Set() : selectable),
+    [isAllSelected, selectable],
   )
 
   const requestDeleteConfirm = useCallback(() => {
@@ -127,7 +111,7 @@ export function useBatchConversationDelete({
     setBatchMode,
     toggleBatchMode,
     exitBatchMode,
-    selectedIds,
+    selectedIds, selectable,
     isAllSelected,
     toggleSelect,
     setRangeSelected,

@@ -320,141 +320,108 @@ describe('screen-sidebar-portal', () => {
     assert.ok(!slotAfter.hidden && slotAfter.querySelector('[data-tree-origin="primary"]') !== null)
   })
 
-  test('mobile drawer closes on [data-sidebar-nav-close="true"] and stays open on regular tree chevron clicks', async () => {
-    let chevronClicks = 0, leafClicks = 0, programmaticCloseCount = 0, navCloseCount = 0
-    const order: string[] = []
-    seedScreens([['ext:notes', {
-      NotesScreen: () => {
-        const { hosted, closeMobileSidebar } = useScreenSidebarHosted()
-        return (
-          <Screen title="Notes" sidebarTitle="Notes" sidebar={
-            <div className="mobile-tree">
-              <div className="nav-item tree-folder-row">
-                <button type="button" className="tree-chevron-btn" onClick={() => { chevronClicks += 1 }}>Expand</button>
-                <button type="button" className="tree-explicit-false-btn" data-sidebar-nav-close="false" onClick={() => { chevronClicks += 1 }}>Stay Open</button>
-              </div>
-              <button type="button" className="tree-leaf-btn" data-sidebar-nav-close="true" onClick={() => { leafClicks += 1; order.push('leaf-click') }}>
-                <span className="tree-leaf-label">Design Spec</span>
-              </button>
-              <button type="button" className="tree-programmatic-close-btn" onClick={() => { programmaticCloseCount += 1; closeMobileSidebar?.() }}>Jump & Close</button>
-            </div>
-          }>
-            <div data-testid="mobile-stage" data-hosted={String(hosted)}>Body</div>
-          </Screen>
-        )
-      },
-    }, 'notes-mobile-hash']])
-
+  async function notesDrawer(hash: string, useTree: (record: (event: string) => void) => React.ReactElement, sync = false) {
+    const events: string[] = []
+    const record = (event: string) => { events.push(event) }
+    seedScreens([['ext:notes', { NotesScreen: () => useTree(record) }, hash]])
     const store = makeStore({ primaryTarget: { kind: 'screen', pluginId: 'ext:notes', screenId: 'library' } })
-    const host = await mountScreen(store, <MobileDrawerHarness onNavigateCloseCb={() => { navCloseCount += 1; order.push('drawer-close') }} />)
+    const host = await mountScreen(store, <MobileDrawerHarness useFlushSync={sync}
+      onCloseCb={() => record('outside-close')} onNavigateCloseCb={() => record('drawer-close')} />)
     const slot = () => host.querySelector<HTMLElement>('.helmx-sidebar:not([inert]) .sidebar-plugin-slot')!
-    const state = () => host.querySelector('[data-testid="drawer-state"]')?.textContent
+    const item = (name: string) => slot().querySelector<HTMLElement>(`.tree-${name}`)!
+    const check = (state: string, ...expected: string[]) => {
+      assert.equal(host.querySelector('[data-testid="drawer-state"]')?.textContent, state)
+      assert.deepEqual(events, expected)
+    }
+    return { host, slot, item, check, reopen: host.querySelector<HTMLButtonElement>('[data-testid="reopen-drawer"]')! }
+  }
 
-    assert.ok(state() === 'open' && !slot().hidden && host.querySelector('[data-testid="mobile-stage"]')?.getAttribute('data-hosted') === 'true')
-
-    await actClick(slot().querySelector<HTMLButtonElement>('.tree-chevron-btn')!)
-    assert.deepEqual([chevronClicks, navCloseCount, state()], [1, 0, 'open'])
-    await actClick(slot().querySelector<HTMLButtonElement>('.tree-explicit-false-btn')!)
-    assert.deepEqual([chevronClicks, navCloseCount, state()], [2, 0, 'open'])
-
-    await actClick(slot().querySelector<HTMLElement>('.tree-leaf-label')!)
-    assert.deepEqual([leafClicks, navCloseCount, state()], [1, 1, 'closed'])
-    assert.deepEqual(order, ['leaf-click', 'drawer-close'])
-
-    await actClick(host.querySelector<HTMLButtonElement>('[data-testid="reopen-drawer"]')!)
-    assert.ok(state() === 'open' && slot().querySelector('.helmx-screen-sidebar-portal[data-plugin-id="ext:notes"]') !== null)
-
-    await actClick(slot().querySelector<HTMLButtonElement>('.tree-programmatic-close-btn')!)
-    assert.deepEqual([programmaticCloseCount, navCloseCount, state()], [1, 2, 'closed'])
+  test('mobile drawer closes on [data-sidebar-nav-close="true"] and stays open on regular tree chevron clicks', async () => {
+    const { host, slot, item, check, reopen } = await notesDrawer('notes-mobile-hash', record => {
+      const { hosted, closeMobileSidebar } = useScreenSidebarHosted()
+      return <Screen title="Notes" sidebarTitle="Notes" sidebar={
+        <div className="mobile-tree">
+          <div className="nav-item tree-folder-row">
+            <button type="button" className="tree-chevron-btn" onClick={() => record('expand')}>Expand</button>
+            <button type="button" className="tree-explicit-false-btn" data-sidebar-nav-close="false" onClick={() => record('stay')}>Stay Open</button>
+          </div>
+          <button type="button" className="tree-leaf-btn" data-sidebar-nav-close="true" onClick={() => record('leaf-click')}>
+            <span className="tree-leaf-label">Design Spec</span>
+          </button>
+          <button type="button" className="tree-programmatic-close-btn" onClick={() => { record('jump'); closeMobileSidebar?.() }}>Jump & Close</button>
+        </div>
+      }><div data-testid="mobile-stage" data-hosted={String(hosted)}>Body</div></Screen>
+    })
+    check('open')
+    assert.ok(!slot().hidden && host.querySelector('[data-testid="mobile-stage"]')?.getAttribute('data-hosted') === 'true')
+    await actClick(item('chevron-btn'))
+    check('open', 'expand')
+    await actClick(item('explicit-false-btn'))
+    check('open', 'expand', 'stay')
+    const first = ['expand', 'stay', 'leaf-click', 'drawer-close']
+    await actClick(item('leaf-label'))
+    check('closed', ...first)
+    await actClick(reopen)
+    check('open', ...first)
+    assert.ok(slot().querySelector('.helmx-screen-sidebar-portal[data-plugin-id="ext:notes"]'))
+    await actClick(item('programmatic-close-btn'))
+    check('closed', ...first, 'jump', 'drawer-close')
   })
 
   test('mobile drawer click dispatches portalled React onClick before flushSync drawer close and survives self-unmounting targets', async () => {
-    let selectedNote: string | null = null, ephemeralClicks = 0, navCloseCount = 0
-    const order: string[] = []
-    seedScreens([['ext:notes', {
-      NotesScreen: () => {
-        const [activeNote, setActiveNote] = useState('none')
-        const [showEphemeral, setShowEphemeral] = useState(true)
-        return (
-          <Screen title="Notes" sidebarTitle="Notes" sidebar={
-            <div className="mobile-tree">
-              <button type="button" className="tree-note-btn" data-sidebar-nav-close="true" onClick={() => { selectedNote = 'inbox/note.md'; order.push('note-click'); setActiveNote('inbox/note.md') }}>
-                <span className="tree-note-label">Mobile Note</span>
-              </button>
-              {showEphemeral ? (
-                <button type="button" className="tree-ephemeral-btn" data-sidebar-nav-close="true" onClick={() => { ephemeralClicks += 1; order.push('ephemeral-click'); setShowEphemeral(false) }}>
-                  <span className="tree-ephemeral-label">Open & Remove</span>
-                </button>
-              ) : null}
-            </div>
-          }>
-            <div data-testid="active-note">{activeNote}</div>
-          </Screen>
-        )
-      },
-    }, 'notes-mobile-flush-hash']])
-
-    const store = makeStore({ primaryTarget: { kind: 'screen', pluginId: 'ext:notes', screenId: 'library' } })
-    const host = await mountScreen(store, <MobileDrawerHarness useFlushSync onNavigateCloseCb={() => { navCloseCount += 1; order.push('drawer-close') }} />)
-    const slot = () => host.querySelector<HTMLElement>('.helmx-sidebar:not([inert]) .sidebar-plugin-slot')!
-
-    await actClick(slot().querySelector<HTMLElement>('.tree-note-label')!)
-    assert.deepEqual([selectedNote, navCloseCount, host.querySelector('[data-testid="active-note"]')?.textContent, host.querySelector('[data-testid="drawer-state"]')?.textContent], ['inbox/note.md', 1, 'inbox/note.md', 'closed'])
-    assert.deepEqual(order, ['note-click', 'drawer-close'])
-
-    order.length = 0
-    await actClick(host.querySelector<HTMLButtonElement>('[data-testid="reopen-drawer"]')!)
-    assert.equal(host.querySelector('[data-testid="drawer-state"]')?.textContent, 'open')
-    await actClick(slot().querySelector<HTMLElement>('.tree-ephemeral-label')!)
-    assert.deepEqual([ephemeralClicks, navCloseCount, host.querySelector('[data-testid="drawer-state"]')?.textContent], [1, 2, 'closed'])
-    assert.deepEqual(order, ['ephemeral-click', 'drawer-close'])
+    let selectedNote: string | null = null
+    const { host, item, check, reopen } = await notesDrawer('notes-mobile-flush-hash', record => {
+      const [activeNote, setActiveNote] = useState('none')
+      const [showEphemeral, setShowEphemeral] = useState(true)
+      return <Screen title="Notes" sidebarTitle="Notes" sidebar={
+        <div className="mobile-tree">
+          <button type="button" className="tree-note-btn" data-sidebar-nav-close="true" onClick={() => { selectedNote = 'inbox/note.md'; record('note-click'); setActiveNote('inbox/note.md') }}>
+            <span className="tree-note-label">Mobile Note</span>
+          </button>
+          {showEphemeral && <button type="button" className="tree-ephemeral-btn" data-sidebar-nav-close="true" onClick={() => { record('ephemeral-click'); setShowEphemeral(false) }}>
+            <span className="tree-ephemeral-label">Open & Remove</span>
+          </button>}
+        </div>
+      }><div data-testid="active-note">{activeNote}</div></Screen>
+    }, true)
+    await actClick(item('note-label'))
+    assert.deepEqual([selectedNote, host.querySelector('[data-testid="active-note"]')?.textContent], ['inbox/note.md', 'inbox/note.md'])
+    check('closed', 'note-click', 'drawer-close')
+    await actClick(reopen)
+    check('open', 'note-click', 'drawer-close')
+    await actClick(item('ephemeral-label'))
+    check('closed', 'note-click', 'drawer-close', 'ephemeral-click', 'drawer-close')
   })
 
   test('mobile drawer ignores Radix pointerdown-outside dismissal for portalled plugin sidebar and interactive poppers, while closing on true outside clicks', async () => {
-    let chevronClicks = 0, leafClicks = 0, popperClicks = 0, onCloseCount = 0, navCloseCount = 0
-    const order: string[] = []
-    seedScreens([['ext:notes', {
-      NotesScreen: () => (
-        <Screen title="Notes" sidebarTitle="Notes" sidebar={
-          <div className="mobile-pointer-tree">
-            <button type="button" className="tree-chevron-btn" onClick={() => { chevronClicks += 1 }}>Toggle Group</button>
-            <button type="button" className="tree-leaf-btn" data-sidebar-nav-close="true" onClick={() => { leafClicks += 1; order.push('leaf-click') }}>Open Note</button>
-          </div>
-        }>
-          <div data-testid="pointer-stage">Body</div>
-        </Screen>
-      ),
-    }, 'notes-pointer-hash']])
-
-    const store = makeStore({ primaryTarget: { kind: 'screen', pluginId: 'ext:notes', screenId: 'library' } })
-    const host = await mountScreen(store,
-      <MobileDrawerHarness onCloseCb={() => { onCloseCount += 1 }} onNavigateCloseCb={() => { navCloseCount += 1; order.push('drawer-close') }} />,
-    )
-    const slot = () => host.querySelector<HTMLElement>('.helmx-sidebar:not([inert]) .sidebar-plugin-slot')!
-    const state = () => host.querySelector('[data-testid="drawer-state"]')?.textContent
-
-    await tapElement(slot().querySelector<HTMLButtonElement>('.tree-chevron-btn')!)
-    assert.deepEqual([chevronClicks, onCloseCount, navCloseCount, state()], [1, 0, 0, 'open'])
-
+    const { host, item, check, reopen } = await notesDrawer('notes-pointer-hash', record => (
+      <Screen title="Notes" sidebarTitle="Notes" sidebar={
+        <div className="mobile-pointer-tree">
+          <button type="button" className="tree-chevron-btn" onClick={() => record('expand')}>Toggle Group</button>
+          <button type="button" className="tree-leaf-btn" data-sidebar-nav-close="true" onClick={() => record('leaf-click')}>Open Note</button>
+        </div>
+      }><div data-testid="pointer-stage">Body</div></Screen>
+    ))
+    await tapElement(item('chevron-btn'))
+    check('open', 'expand')
     const popperWrap = document.createElement('div')
     popperWrap.setAttribute('data-radix-popper-content-wrapper', '')
     popperWrap.innerHTML = '<div role="menu"><button type="button">Rename</button></div>'
     const menuItem = popperWrap.querySelector<HTMLButtonElement>('button')!
+    let popperClicks = 0
     menuItem.addEventListener('click', () => { popperClicks += 1 })
     document.body.appendChild(popperWrap)
     try {
       await tapElement(menuItem)
-      assert.deepEqual([popperClicks, onCloseCount, state()], [1, 0, 'open'])
+      assert.equal(popperClicks, 1)
+      check('open', 'expand')
     } finally { popperWrap.remove() }
-
-    await tapElement(slot().querySelector<HTMLButtonElement>('.tree-leaf-btn')!)
-    assert.deepEqual([leafClicks, navCloseCount, onCloseCount, state()], [1, 1, 0, 'closed'])
-    assert.deepEqual(order, ['leaf-click', 'drawer-close'])
-
-    await clickAndFlush(host.querySelector<HTMLButtonElement>('[data-testid="reopen-drawer"]')!)
-    assert.equal(state(), 'open')
+    await tapElement(item('leaf-btn'))
+    check('closed', 'expand', 'leaf-click', 'drawer-close')
+    await clickAndFlush(reopen)
+    check('open', 'expand', 'leaf-click', 'drawer-close')
     await tapElement(host.querySelector<HTMLElement>('.helmx-main-stage')!)
-    assert.deepEqual([onCloseCount, state()], [1, 'closed'])
+    check('closed', 'expand', 'leaf-click', 'drawer-close', 'outside-close')
   })
 
   test('mobile drawer stays open when switching from another space into a multi-doc quickEntry and closes for non-multi-doc quickEntry', async () => {

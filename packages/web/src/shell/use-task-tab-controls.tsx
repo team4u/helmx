@@ -29,12 +29,7 @@ export function useTaskTabControls({ onClose, afterClose, onPick }: {
   onPick?: PaneActions['pick']
   onClose: () => void
   afterClose: (run: () => void) => void
-}): {
-  groups: TabSwitcherGroup[]
-  menuItems: ReactNode
-  closeTab: (key: string) => void
-  subtitle: (item: TabStripItem, grouped: boolean) => ReactNode
-} {
+}) {
   const focusMode = useFocusMode()
   const { primaryTarget, rightOpen } = useLocationTargets()
   const rightStage = useRightStage()
@@ -52,8 +47,8 @@ export function useTaskTabControls({ onClose, afterClose, onPick }: {
   const tabCount = tabs.length
   const { prepareClose, closeTab } = useWorkspaceTabClose(workspaceTabs.strip, onClose, 'tasks')
 
-  const closableKeys = useMemo(() => tabs.filter((tab) => !tab.fixed).map((tab) => tab.key), [tabs])
-  const otherKeys = useMemo(() => closableKeys.filter((key) => key !== activeKey), [closableKeys, activeKey])
+  const closable = useMemo(() => new Set(tabs.filter(tab => !tab.fixed).map(tab => tab.key)), [tabs])
+  const otherKeys = useMemo(() => [...closable].filter((key) => key !== activeKey), [closable, activeKey])
   const handleCloseOthers = useCallback(() => {
     prepareClose(otherKeys)
     actions.closeOtherWorkspaceTabs(activeKey)
@@ -62,7 +57,7 @@ export function useTaskTabControls({ onClose, afterClose, onPick }: {
   const canReopenClosed = useWorkspaceTabHistory(workspaceTabs).reopenableWorkspaceTab !== null
 
   const hasClosableOthers = otherKeys.length > 0
-  const hasClosableAll = closableKeys.length >= 2
+  const hasClosableAll = closable.size >= 2
 
   const subtitleCatalog = useMemo<WorkspaceTabsCatalog>(
     () => ({ conversations, conversationsLoaded: true, plugins, pluginsLoaded: true, groupedUi, profiles, locale, t }),
@@ -75,7 +70,6 @@ export function useTaskTabControls({ onClose, afterClose, onPick }: {
   }, [subtitleCatalog])
 
   const groups = useMemo<TabSwitcherGroup[]>(() => {
-    const closable = new Set(closableKeys)
     return buildWorkspaceTabGroups(tabs, subtitleCatalog).map(({ id, label, icon, itemKeys, directoryTarget }) => ({
       id,
       label,
@@ -95,13 +89,12 @@ export function useTaskTabControls({ onClose, afterClose, onPick }: {
         actions.closeWorkspaceTabGroup(id)
       },
     }))
-  }, [tabs, subtitleCatalog, primaryTarget, actions, prepareClose, closableKeys, onClose, t])
+  }, [tabs, subtitleCatalog, primaryTarget, actions, prepareClose, closable, onClose, t])
 
-  const activeTabItem = useMemo(() => tabs.find((tab) => tab.key === activeKey), [tabs, activeKey])
   const groupActive = isPaneGroupTab(activeKey)
   const activeGroup = groupActive ? paneActions?.groups.find((group) => `group:${group.id}` === activeKey) : undefined
   const paneTarget = workspacePaneTarget(workspaceTabs, activeKey)
-  const canMoveActiveToRight = !narrow && !groupActive && activeTabItem !== undefined && activeTabItem.fixed !== true && tabCount > 1
+  const canMoveActiveToRight = !narrow && !groupActive && closable.has(activeKey) && tabCount > 1
   const canExpandCollapsedRight = !narrow && !groupActive && !rightOpen && rightStage.tabs.length > 0
 
   const menuItems = useMemo<ReactNode>(() => {
@@ -142,5 +135,5 @@ export function useTaskTabControls({ onClose, afterClose, onPick }: {
     )
   }, [focusMode, canExpandCollapsedRight, canMoveActiveToRight, canReopenClosed, hasClosableOthers, hasClosableAll, actions, handleCloseOthers, rightStage.tabs.length, afterClose, onPick, onClose, t, locale, paneActions, paneTarget, activeGroup])
 
-  return { groups, menuItems, closeTab, subtitle }
+  return { strip: workspaceTabs.strip, closable, groups, menuItems, closeTab, subtitle }
 }

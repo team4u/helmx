@@ -241,53 +241,33 @@ function ToastOverlayList({ notices, container = null, onView }: ToastOverlayPro
     }
   }, [])
 
-  const runCustomAction = async (notice: ToastNotice): Promise<void> => {
-    const action = notice.action
-    if (action === undefined || pendingActionIdsRef.current.has(notice.id)) return
-    pendingActionIdsRef.current.add(notice.id)
-    setPendingActionIds(new Set(pendingActionIdsRef.current))
-    pauseNoticeTimer(notice.id)
+  // Claim synchronously, including clicks arriving before React commits the disabled state.
+  const runAction = async (notice: ToastNotice, indicator?: OmniboxDismissIndicatorAction) => {
+    const { id, action } = notice
+    const pending = pendingActionIdsRef.current
+    if (pending.has(id)) return
+    pending.add(id)
+    setPendingActionIds(new Set(pending))
+    pauseNoticeTimer(id)
     try {
-      await action.onAction()
-      if (action.dismissOnClick !== false) {
-        dismissWithFocusReturn(notice.id)
+      if (indicator) {
+        const ok = await executeOmniboxDismissAction(indicator, { conversations, invokePluginAction, pushNotice, t })
+        if (ok) dismissWithFocusReturn(id)
+      } else if (action) {
+        await action.onAction()
+        if (action.dismissOnClick !== false) dismissWithFocusReturn(id)
       }
     } catch (err) {
-      dismissWithFocusReturn(notice.id)
+      if (indicator || !action) throw err
+      dismissWithFocusReturn(id)
       pushNotice({
-        type: 'notification',
-        level: 'error',
+        type: 'notification', level: 'error',
         ...(notice.tag !== undefined ? { tag: notice.tag } : {}),
-        title: t('shell.toast.actionFailedTitle', { action: action.label }),
-        body: errorText(err),
+        title: t('shell.toast.actionFailedTitle', { action: action.label }), body: errorText(err),
       })
     } finally {
-      pendingActionIdsRef.current.delete(notice.id)
-      setPendingActionIds(new Set(pendingActionIdsRef.current))
-    }
-  }
-
-  const runDismissIndicator = async (
-    notice: ToastNotice,
-    action: OmniboxDismissIndicatorAction,
-  ): Promise<void> => {
-    if (pendingActionIdsRef.current.has(notice.id)) return
-    pendingActionIdsRef.current.add(notice.id)
-    setPendingActionIds(new Set(pendingActionIdsRef.current))
-    pauseNoticeTimer(notice.id)
-    try {
-      const ok = await executeOmniboxDismissAction(action, {
-        conversations,
-        invokePluginAction,
-        pushNotice,
-        t,
-      })
-      if (ok) {
-        dismissWithFocusReturn(notice.id)
-      }
-    } finally {
-      pendingActionIdsRef.current.delete(notice.id)
-      setPendingActionIds(new Set(pendingActionIdsRef.current))
+      pending.delete(id)
+      setPendingActionIds(new Set(pending))
     }
   }
 
@@ -313,63 +293,30 @@ function ToastOverlayList({ notices, container = null, onView }: ToastOverlayPro
           const isBrief = isBriefNotice(n)
           const iconName = n.level === 'error' ? 'alert-circle' : n.level === 'warning' ? 'alert-triangle' : n.level === 'success' ? 'check' : 'info'
           const isActionPending = pendingActionIds.has(n.id)
-          const customActionButton = n.action ? (
-            <Button
-              variant="inline"
-              size="xs"
-              icon={n.action.icon}
-              pending={isActionPending}
-              disabled={isActionPending}
-              className="toast-action-btn toast-custom-action-btn"
-              aria-label={n.action.ariaLabel ?? n.action.label}
-              onClick={() => {
-                void runCustomAction(n)
-              }}
-            >
-              <span>{n.action.label}</span>
-            </Button>
-          ) : null
-          const dismissIndicatorAction = resolveToastDismissAction(n, {
-            conversations,
-            plugins,
-            screens: groupedUi.screens,
-            pluginDocs,
-          })
-          const dismissIndicatorButton =
-            dismissIndicatorAction !== null ? (
-              <Button
-                variant="inline"
-                size="xs"
-                icon={<HelmxIcon name="check" size={11} />}
-                pending={isActionPending}
-                disabled={isActionPending}
-                className="toast-action-btn toast-dismiss-indicator-btn"
-                data-toast-dismiss-action={dismissIndicatorAction.kind}
-                onClick={() => {
-                  void runDismissIndicator(n, dismissIndicatorAction)
-                }}
-              >
-                <span>{t(dismissIndicatorAction.labelKey)}</span>
-              </Button>
-            ) : null
-          const actionTarget = resolveNoticeTarget(n, conversations)
-          const viewButton = actionTarget ? (
-            <Button
-              variant="inline"
-              size="xs"
-              className="toast-action-btn"
-              disabled={isActionPending}
-              onClick={() => {
-                if (onView) onView(actionTarget)
-                else openTarget(actionTarget)
-                dismissWithFocusReturn(n.id)
-              }}
-            >
+          const custom = n.action
+          const indicator = resolveToastDismissAction(n, { conversations, plugins, screens: groupedUi.screens, pluginDocs })
+          const target = resolveNoticeTarget(n, conversations)
+          const button = { variant: 'inline', size: 'xs', disabled: isActionPending } as const
+          const actionCount = [custom, indicator, target].filter(Boolean).length
+          const actions = actionCount ? <>
+            {custom && <Button {...button} icon={custom.icon} pending={isActionPending}
+              className="toast-action-btn toast-custom-action-btn" aria-label={custom.ariaLabel ?? custom.label}
+              onClick={() => void runAction(n)}>
+              <span>{custom.label}</span>
+            </Button>}
+            {indicator && <Button {...button} icon={<HelmxIcon name="check" size={11} />} pending={isActionPending}
+              className="toast-action-btn toast-dismiss-indicator-btn" data-toast-dismiss-action={indicator.kind}
+              onClick={() => void runAction(n, indicator)}>
+              <span>{t(indicator.labelKey)}</span>
+            </Button>}
+            {target && <Button {...button} className="toast-action-btn" onClick={() => {
+              (onView ?? openTarget)(target)
+              dismissWithFocusReturn(n.id)
+            }}>
               <span>{t('shell.toast.view')}</span>
               <HelmxIcon name="arrow-right" size={11} />
-            </Button>
-          ) : null
-          const actionCount = [customActionButton, dismissIndicatorButton, viewButton].filter(Boolean).length
+            </Button>}
+          </> : undefined
           const isCompact = isTransientNotice(n) && !hasBody && actionCount <= 1
           return (
             <ActionCard
@@ -378,7 +325,7 @@ function ToastOverlayList({ notices, container = null, onView }: ToastOverlayPro
               description={hasBody ? n.body : undefined}
               compact={isCompact}
               icon={isCompact && actionCount ? undefined : iconName}
-              actions={actionCount ? <>{customActionButton}{dismissIndicatorButton}{viewButton}</> : undefined}
+              actions={actions}
               data-notice-id={n.id}
               data-level={n.level}
               data-swipe-ignore="true"

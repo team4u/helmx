@@ -15,15 +15,18 @@ import type { UiStateAddress, UiStateStore } from '@helmx/ui'
 import { isPluginSummaryActive, type PluginActivityLike } from '../lib/live-state.js'
 import { resolveTargetString, type QualifiedUiSpec, type ResolvedTarget } from '../lib/types.js'
 
-export interface CanonicalSidebarScreenEntry {
+export interface SidebarViewItem {
   key: string
-  screenKey: string
   pluginId: string
   label: string
   icon: string
   order: number
   target: Extract<ResolvedTarget, { kind: 'screen' }>
   badge?: SidebarItemBadgeSpec
+}
+
+export interface CanonicalSidebarScreenEntry extends SidebarViewItem {
+  screenKey: string
   defaultPinned: boolean
 }
 
@@ -49,9 +52,16 @@ export function isEffectiveQuickEntry(
   screenKey: string,
   sidebarViews?: SidebarViewsPreference,
 ): boolean {
-  return sidebarViews !== undefined && Object.hasOwn(sidebarViews.pinnedOverrides, screenKey)
-    ? sidebarViews.pinnedOverrides[screenKey] === true
-    : item.spec.quickEntry === true
+  return isPinnedFor({ screenKey, defaultPinned: item.spec.quickEntry === true }, sidebarViews?.pinnedOverrides)
+}
+
+export function screenEntry(item: QualifiedUiSpec<SidebarItemSpec>, target: SidebarViewItem['target'], locale: HelmxLocale): SidebarViewItem {
+  const { spec, pluginId } = item
+  return {
+    key: `${pluginId}/${spec.id}`, pluginId, target,
+    label: resolveLocalizedText(spec.label, locale), icon: spec.icon ?? 'panel-right', order: spec.order ?? 100,
+    ...(spec.badge !== undefined ? { badge: spec.badge } : {}),
+  }
 }
 
 export function buildCanonicalScreenSidebarEntries(input: {
@@ -75,28 +85,15 @@ export function buildCanonicalScreenSidebarEntries(input: {
     const sKey = screenKeyOf(resolved.pluginId, resolved.screenId)
     if (!validKeys.has(sKey)) continue
     const cand: CanonicalSidebarScreenEntry = {
-      key: `${item.pluginId}/${item.spec.id}`,
-      screenKey: sKey,
-      pluginId: item.pluginId,
-      label: resolveLocalizedText(item.spec.label, locale),
-      icon: item.spec.icon ?? 'panel-right',
-      order: item.spec.order ?? 100,
-      target: resolved,
-      ...(item.spec.badge !== undefined ? { badge: item.spec.badge } : {}),
+      ...screenEntry(item, resolved, locale), screenKey: sKey,
       defaultPinned: item.spec.quickEntry === true,
     }
     const prev = byScreenKey.get(sKey)
-    if (prev === undefined) {
-      byScreenKey.set(sKey, cand)
-      continue
-    }
-    const prevP = hasParams(prev.target)
-    const candP = hasParams(cand.target)
-    if ((prevP && !candP) || (prevP === candP && compareDefault(cand, prev) < 0)) {
-      byScreenKey.set(sKey, { ...cand, defaultPinned: prev.defaultPinned || cand.defaultPinned })
-    } else if (cand.defaultPinned && !prev.defaultPinned) {
-      byScreenKey.set(sKey, { ...prev, defaultPinned: true })
-    }
+    // Prefer the directory, but a shortcut on any alias pins the entire screen.
+    const keep = prev && (Number(hasParams(prev.target)) - Number(hasParams(resolved)) || compareDefault(prev, cand)) <= 0
+    const winner = keep ? prev : cand
+    winner.defaultPinned = cand.defaultPinned || !!prev?.defaultPinned
+    byScreenKey.set(sKey, winner)
   }
   return Array.from(byScreenKey.values()).sort(compareDefault)
 }
@@ -109,14 +106,8 @@ export function sortPinnedEntries<T extends { screenKey: string; order: number; 
   pinnedOrder?.forEach((k, i) => {
     if (k !== undefined && !rank.has(k)) rank.set(k, i)
   })
-  return [...entries].sort((a, b) => {
-    const ra = rank.get(a.screenKey)
-    const rb = rank.get(b.screenKey)
-    if (ra !== undefined && rb !== undefined) return ra - rb
-    if (ra !== undefined) return -1
-    if (rb !== undefined) return 1
-    return compareDefault(a, b)
-  })
+  const index = (entry: T) => rank.get(entry.screenKey) ?? pinnedOrder?.length ?? 0
+  return [...entries].sort((a, b) => index(a) - index(b) || compareDefault(a, b))
 }
 
 export function partitionSidebarViewEntries(
@@ -132,11 +123,7 @@ export function partitionSidebarViewEntries(
 function simplifyPinnedOrder(nextOrder: readonly string[], pinned: ReadonlyArray<CanonicalSidebarScreenEntry>): string[] {
   const natural = [...pinned].sort(compareDefault).map((e) => e.screenKey)
   const visible = sortPinnedEntries(pinned, nextOrder).map((e) => e.screenKey)
-  if (visible.length === natural.length && visible.every((k, i) => k === natural[i])) {
-    const known = new Set(pinned.map((e) => e.screenKey))
-    return nextOrder.filter((k) => !known.has(k))
-  }
-  return [...nextOrder]
+  return visible.every((k, i) => k === natural[i]) ? foreignOrderOf(nextOrder, pinned) : [...nextOrder]
 }
 
 const foreignOrderOf = (order: readonly string[], entries: ReadonlyArray<CanonicalSidebarScreenEntry>) => {

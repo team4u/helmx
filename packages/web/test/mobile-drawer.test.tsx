@@ -4,10 +4,11 @@ import { clickAndWait, dismissWithEscape, navigateHash } from './helpers/shell-i
 import { test } from 'vitest'
 import * as React from 'react'
 import { act } from 'react'
+import { moveHorizontalSwipe } from '@helmx/ui'
 import { withMobileApp } from './helpers/mobile-app.js'
 import {
-  beginDrawerSwipe, endDrawerSwipe, hasActiveTextSelection, hasBlockingOverlay,
-  isSwipeExcludedTarget, moveDrawerSwipe, SWIPE_EDGE_GUARD_PX,
+  beginDrawerSwipe, drawerSwipeAction, hasActiveTextSelection, hasBlockingOverlay,
+  isSwipeExcludedTarget, SWIPE_EDGE_GUARD_PX,
 } from '../src/shell/mobile-drawer-gesture.js'
 import { actClick, actKey, buttonByText, flushMacrotask, mustQuery, waitForCondition, withMountedRoot } from './helpers/dom-harness.js'
 import {
@@ -39,52 +40,32 @@ const visibleButtons = (root: HTMLElement, skipNegativeTabIndex = false): HTMLEl
     return s.display !== 'none' && s.visibility !== 'hidden'
   })
 
-test('drawer swipe state machine: opens and closes the sidebar, with a screen edge guard', () => {
-  const start = (x: number, timeMs: number, activeSurface: 'none' | 'sidebar') =>
-    beginDrawerSwipe({ x, y: 300, timeMs, viewportWidth: 390, activeSurface })
-
-  assert.equal(start(SWIPE_EDGE_GUARD_PX - 1, 0, 'none'), null)
-  assert.equal(start(390 - SWIPE_EDGE_GUARD_PX + 1, 0, 'sidebar'), null)
-
-  let s = start(80, 100, 'none')!
-  assert.ok(s !== null && s.surface === 'none' && s.phase === 'pending' && s.action === null)
-  s = moveDrawerSwipe(s, { x: 96, y: 302, timeMs: 140 })
-  assert.equal(s.phase, 'locked')
-  assert.equal(s.action, 'open-sidebar')
-  s = moveDrawerSwipe(s, { x: 150, y: 306, timeMs: 210 })
-  assert.equal(s.phase, 'locked')
-  assert.equal(endDrawerSwipe(s, { x: 150, y: 306, timeMs: 220, hasNonCollapsedSelection: false }), 'open-sidebar')
-
-  let c = start(240, 500, 'sidebar')!
-  assert.ok(c !== null && c.surface === 'sidebar')
-  c = moveDrawerSwipe(c, { x: 220, y: 302, timeMs: 530 })
-  assert.equal(c.phase, 'locked')
-  assert.equal(c.action, 'close-sidebar')
-  assert.equal(endDrawerSwipe(c, { x: 180, y: 304, timeMs: 620, hasNonCollapsedSelection: false }), 'close-sidebar')
-  assert.equal(endDrawerSwipe(c, { x: 205, y: 304, timeMs: 620, hasNonCollapsedSelection: false }), null)
-  assert.equal(moveDrawerSwipe(start(100, 700, 'sidebar')!, { x: 130, y: 300, timeMs: 730 }).phase, 'canceled')
-
-  assert.equal(moveDrawerSwipe(start(280, 1000, 'none')!, { x: 260, y: 302, timeMs: 1030 }).phase, 'canceled')
+test('drawer swipe rejects starts inside either screen edge guard', () => {
+  for (const [x, activeSurface] of [[SWIPE_EDGE_GUARD_PX - 1, 'none'], [391 - SWIPE_EDGE_GUARD_PX, 'sidebar']] as const) {
+    assert.equal(beginDrawerSwipe({ x, y: 300, timeMs: 0, viewportWidth: 390, activeSurface }), null)
+  }
 })
 
-test('drawer swipe state machine: 12px initial direction lock, long-press 220ms rejection, duration cap, and text selection guard', () => {
-  let v = beginDrawerSwipe({ x: 80, y: 300, timeMs: 0, viewportWidth: 390, activeSurface: 'none' })!
-  v = moveDrawerSwipe(v, { x: 85, y: 314, timeMs: 40 })
-  assert.equal(v.phase, 'canceled')
-  v = moveDrawerSwipe(v, { x: 200, y: 314, timeMs: 120 })
-  assert.equal(v.phase, 'canceled')
-  assert.equal(endDrawerSwipe(v, { x: 200, y: 314, timeMs: 140, hasNonCollapsedSelection: false }), null)
-
-  let lp = beginDrawerSwipe({ x: 80, y: 300, timeMs: 0, viewportWidth: 390, activeSurface: 'none' })!
-  lp = moveDrawerSwipe(lp, { x: 100, y: 300, timeMs: 260 })
-  assert.equal(lp.phase, 'canceled')
-  assert.equal(endDrawerSwipe(lp, { x: 180, y: 300, timeMs: 360, hasNonCollapsedSelection: false }), null)
-
-  let sel = beginDrawerSwipe({ x: 80, y: 300, timeMs: 0, viewportWidth: 390, activeSurface: 'none' })!
-  sel = moveDrawerSwipe(sel, { x: 100, y: 300, timeMs: 50 })
-  assert.equal(sel.phase, 'locked')
-  assert.equal(endDrawerSwipe(sel, { x: 170, y: 300, timeMs: 160, hasNonCollapsedSelection: true }), null)
-  assert.equal(endDrawerSwipe(sel, { x: 170, y: 300, timeMs: 650, hasNonCollapsedSelection: false }), null)
+// Each release probes the same locked or cancelled session, including the short close and time cap.
+test.each([
+  ['open', 'none', 80, 100, [[96, 302, 140], [150, 306, 210]], 'open-sidebar', [[150, 306, 220, false, 'open-sidebar'], [135, 300, 220, false, null], [136, 300, 220, false, 'open-sidebar']]],
+  ['close', 'sidebar', 240, 500, [[220, 302, 530]], 'close-sidebar', [[180, 304, 620, false, 'close-sidebar'], [205, 304, 620, false, null], [192, 300, 620, false, 'close-sidebar'], [193, 300, 620, false, null]]],
+  ['wrong direction while open', 'sidebar', 100, 700, [[130, 300, 730]], null, []],
+  ['wrong direction while closed', 'none', 280, 1000, [[260, 302, 1030]], null, []],
+  ['vertical lock persists past 12px', 'none', 80, 0, [[85, 314, 40], [200, 314, 120]], null, [[200, 314, 140, false, null]]],
+  ['long press past 220ms', 'none', 80, 0, [[100, 300, 260]], null, [[180, 300, 360, false, null]]],
+  ['selection or timeout', 'none', 80, 0, [[100, 300, 50]], 'open-sidebar', [[170, 300, 160, true, null], [170, 300, 650, false, null]]],
+] as const)('drawer swipe %s', (_, activeSurface, x, timeMs, moves, action, releases) => {
+  let session = beginDrawerSwipe({ x, y: 300, timeMs, viewportWidth: 390, activeSurface })
+  assert.ok(session)
+  assert.deepEqual([session.canSwipeLeft ? 'sidebar' : 'none', session.phase, drawerSwipeAction(session)], [activeSurface, 'pending', null])
+  for (const [x, y, timeMs] of moves) {
+    session = moveHorizontalSwipe(session, { x, y, timeMs })
+    assert.deepEqual([session.phase, drawerSwipeAction(session)], [action ? 'locked' : 'canceled', action])
+  }
+  for (const [x, y, timeMs, hasNonCollapsedSelection, expected] of releases) {
+    assert.equal(drawerSwipeAction(session, { x, y, timeMs, hasNonCollapsedSelection }), expected)
+  }
 })
 
 test('DOM guards: Radix overlays block swipe (tooltips do not) and horizontal/interactive containers are unconditionally excluded', () => {
