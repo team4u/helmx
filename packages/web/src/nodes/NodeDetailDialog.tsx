@@ -3,14 +3,13 @@ import { NODE_DETAIL_SECTION_SLOT, buildNodeConnectGuide, isLoopbackHubUrl, type
 import { PluginSlot } from '@helmx/plugin-client'
 import {
   Badge, Button, Callout, Card, ConfirmDialog, ModalDialog, EmptyState,
-  ErrorText, Field, Input, KvGrid, MonoId, SearchBox, Stack, ToggleChip, ToggleChipGroup,
+  ErrorText, Field, Input, KvGrid, MonoId, SearchBox, Stack, ToggleChip, ToggleChipGroup, useIsomorphicLayoutEffect,
 } from '@helmx/ui'
 import { CollapsibleSettingsGroup, CopyableCodeRow, MonoValue, SectionTitle, StatusCallout } from '../centers/CenterPrimitives.js'
-import { useAsyncOps } from '../centers/center-hooks.js'
+import { useDialogTasks } from '../centers/center-hooks.js'
 import { formatVersionTag } from '../centers/center-utils.js'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { nodesApi } from '../lib/api.js'
-import { errorText } from '../lib/error-text.js'
 import { formatBytes } from '../lib/format.js'
 import { useOptionalNodes } from '../lib/store-context.js'
 import { formatHubEndpointTag, formatUptime, formatUsage, resolveHubEndpointOptions, validateNodeIdInput } from '../modals/nodes-modal-model.js'
@@ -21,12 +20,10 @@ export interface NodeDetailDialogProps {
   hubAccess?: HubAccessInfo; onTokenIssued?: (token: string) => void; onRefresh?: () => Promise<unknown> | void
 }
 type NodeOpKind = 'token' | 'health' | 'del' | 'retry'
-type Scoped<T> = { nodeId: string; value: T } | null
-const scoped = <T,>(entry: Scoped<T>, expected: string | undefined): T | null => (expected && entry?.nodeId === expected ? entry.value : null)
 interface NodeDialogViewState {
   issuedHubAccess: HubAccessInfo | null; selectedEndpointUrl: string | null; customMode: boolean; customHubUrl: string
-  showMoreEndpoints: boolean; health: Scoped<NodeUpgradeCheckResult>; healthError: Scoped<string>
-  confirmDeleteOpen: boolean; deleteError: Scoped<string>; retryError: Scoped<string>
+  showMoreEndpoints: boolean; health: NodeUpgradeCheckResult | null; healthError: string | null
+  confirmDeleteOpen: boolean; deleteError: string | null; retryError: string | null
 }
 const INITIAL_VIEW: NodeDialogViewState = {
   issuedHubAccess: null, selectedEndpointUrl: null, customMode: false, customHubUrl: '', showMoreEndpoints: false,
@@ -43,13 +40,11 @@ export function NodeDetailDialog({
 }: NodeDetailDialogProps): React.JSX.Element {
   const { t } = useWebLocale()
   const storeNodes = useOptionalNodes()
-  const ops = useAsyncOps<NodeOpKind>()
   const [newNodeId, setNewNodeId] = useState('')
   const [tokenState, setTokenState] = useState<{ nodeId: string; token: string; connectGuide?: NodeConnectGuide } | null>(null)
   const [tokenError, setTokenError] = useState<string | null>(null)
   const [toolQuery, setToolQuery] = useState('')
   const [view, setView] = useState<NodeDialogViewState>(INITIAL_VIEW)
-  const [busy, setBusy] = useState<Record<NodeOpKind, boolean>>({ token: false, health: false, del: false, retry: false })
   const patchView = (patch: Partial<NodeDialogViewState>) => setView((p) => ({ ...p, ...patch }))
 
   const isLocal = node ? isNodeLocal(node) : false
@@ -67,39 +62,25 @@ export function NodeDetailDialog({
   const issueHubUrl = useMemo(() => parseHttpUrl(effectiveHubUrl), [effectiveHubUrl])
 
   const targetNodeId = isNew ? newNodeId.trim() : node?.id ?? ''
-  const activeExistingId = open && !isNew ? node?.id : undefined
-  const issuedToken = open && targetNodeId && tokenState?.nodeId === targetNodeId ? tokenState.token : null
-  const healthResult = scoped(view.health, activeExistingId)
-  const healthError = scoped(view.healthError, activeExistingId)
-  const deleteError = scoped(view.deleteError, canDelete ? activeExistingId : undefined)
-  const retryError = scoped(view.retryError, activeExistingId)
+  const { pending, execute: runNodeOp } = useDialogTasks<NodeOpKind>(JSON.stringify([open, isNew, targetNodeId]))
+  const issued = open && targetNodeId && tokenState?.nodeId === targetNodeId ? tokenState : null
+  const issuedToken = issued?.token ?? null
+  const deleting = pending.has('del')
+  const { health: healthResult, healthError, retryError, deleteError } = view
 
-  useEffect(() => {
-    ops.invalidate('token'); setTokenState(null); setTokenError(null)
-    setBusy((p) => (p.token ? { ...p, token: false } : p))
-  }, [open, isNew, targetNodeId, ops])
-
-  useEffect(() => {
-    ops.invalidate('health'); ops.invalidate('del'); ops.invalidate('retry')
-    setView(INITIAL_VIEW); setToolQuery('')
-    setBusy((p) => ({ ...p, health: false, del: false, retry: false }))
+  useIsomorphicLayoutEffect(() => { setTokenState(null); setTokenError(null) }, [open, isNew, targetNodeId])
+  useIsomorphicLayoutEffect(() => {
+    setView(INITIAL_VIEW)
+    setToolQuery('')
     if (!open || !isNew) setNewNodeId('')
-  }, [open, isNew, node?.id, ops])
+  }, [open, isNew, node?.id])
 
   useEffect(() => {
     if (node?.autoUpgrade?.status !== 'failed') setView((p) => (p.retryError === null ? p : { ...p, retryError: null }))
   }, [node?.autoUpgrade?.status])
 
-  const runNodeOp = async (kind: NodeOpKind, task: (isCurrent: () => boolean) => Promise<void>, onError: (msg: string) => void) => {
-    const isCurrent = ops.begin(kind)
-    setBusy((p) => ({ ...p, [kind]: true }))
-    try { await task(isCurrent) }
-    catch (err) { if (isCurrent()) onError(errorText(err)) }
-    finally { if (isCurrent()) setBusy((p) => ({ ...p, [kind]: false })) }
-  }
-
-  const serverGuide = open && targetNodeId && tokenState?.nodeId === targetNodeId && tokenState.connectGuide &&
-    (!issueHubUrl || tokenState.connectGuide.hubUrl.replace(/\/+$/, '').toLowerCase() === issueHubUrl.toLowerCase()) ? tokenState.connectGuide : null
+  const serverGuide = issued?.connectGuide && (!issueHubUrl || issued.connectGuide.hubUrl.replace(/\/+$/, '').toLowerCase() === issueHubUrl.toLowerCase())
+    ? issued.connectGuide : null
   const guide = targetNodeId ? serverGuide ?? buildNodeConnectGuide(effectiveHubUrl, { nodeId: targetNodeId, token: issuedToken || '<TOKEN>' }) : null
   const customHubUrlError = view.customMode ? (!view.customHubUrl.trim() ? t('nodes.drawer.customEndpointRequired') : parseHttpUrl(view.customHubUrl) ? null : t('nodes.drawer.customEndpointInvalid')) : null
   const newNodeIdHint = isNew && newNodeId.trim() ? (() => { const v = validateNodeIdInput(newNodeId, t); return v.ok ? null : v.error })() : null
@@ -126,8 +107,8 @@ export function NodeDetailDialog({
     patchView({ healthError: null })
     await runNodeOp('health', async (isCurrent) => {
       const res = await nodesApi.checkUpgrade(id)
-      if (isCurrent()) patchView({ health: { nodeId: id, value: res } })
-    }, (value) => patchView({ healthError: { nodeId: id, value } }))
+      if (isCurrent()) patchView({ health: res })
+    }, (value) => patchView({ healthError: value }))
   }
 
   const health = node?.health
@@ -149,7 +130,7 @@ export function NodeDetailDialog({
   return (
     <>
       <ModalDialog size="lg" fullscreenOnMobile
-        open={open} inline={inline} closeWatcher={false} onClose={() => { if (!busy.del) onClose() }} title={displayName}
+        open={open} inline={inline} closeWatcher={false} onClose={() => { if (!deleting) onClose() }} title={displayName}
         titleExtra={
           <>
             {!isNew && <Badge tone={isOnline ? 'ok' : 'neutral'} icon={isOnline ? 'check' : 'circle'}>{t(isOnline ? 'status.online' : 'status.offline')}</Badge>}
@@ -159,31 +140,31 @@ export function NodeDetailDialog({
         }
         meta={!isNew && node?.id ? <MonoId value={node.id} /> : undefined}
         aria-label={displayName} closeLabel={t('common.close')} initialFocus={isNew ? 'first-field' : 'container'}
-        onSubmit={!isLocal || isNew ? () => { if (!busy.token && (!isNew || newNodeId.trim() !== '')) void handleIssueToken() } : undefined}
+        onSubmit={!isLocal || isNew ? () => { if (!pending.has('token') && (!isNew || newNodeId.trim() !== '')) void handleIssueToken() } : undefined}
         footer={
           <Stack direction="horizontal" gap="sm" align="center" justify="between" className="flex-1">
             <div>
-              {canDelete && <Button variant="danger" size="sm" icon="trash-2" disabled={busy.del} onClick={() => patchView({ confirmDeleteOpen: true })}>{t(busy.del ? 'nodes.drawer.deleting' : 'nodes.drawer.delete')}</Button>}
+              {canDelete && <Button variant="danger" size="sm" icon="trash-2" disabled={deleting} onClick={() => patchView({ confirmDeleteOpen: true })}>{t(deleting ? 'nodes.drawer.deleting' : 'nodes.drawer.delete')}</Button>}
             </div>
-            <Button size="sm" disabled={busy.del} onClick={() => { if (!busy.del) onClose() }}>{t('common.close')}</Button>
+            <Button size="sm" disabled={deleting} onClick={() => { if (!deleting) onClose() }}>{t('common.close')}</Button>
           </Stack>
         }
       >
         {!node && !isNew ? <EmptyState title={t('nodes.drawer.noSelection')} /> : (
           <>
-            {deleteError && <StatusCallout tone="err">{deleteError}</StatusCallout>}
+            {canDelete && deleteError && <StatusCallout tone="err">{deleteError}</StatusCallout>}
             {autoUpgradeView && (
               <Callout tone={autoUpgradeView.tone} title={autoUpgradeView.detail !== undefined ? autoUpgradeView.title : undefined}>
                 <Stack direction="vertical" gap="xs">
                   <div className="callout-text break-word" role={autoUpgradeView.role}>{autoUpgradeView.detail ?? autoUpgradeView.title}</div>
                   {!isNew && canRetryNodeAutoUpgrade(node) && (
                     <Stack direction="horizontal" gap="sm" align="center">
-                      <Button variant="secondary" size="sm" icon="rotate-ccw" pending={busy.retry} onClick={() => {
-                        if (!node?.id || busy.retry) return
+                      <Button variant="secondary" size="sm" icon="rotate-ccw" pending={pending.has('retry')} onClick={() => {
+                        if (!node?.id || pending.has('retry')) return
                         patchView({ retryError: null })
-                        void runNodeOp('retry', async (isCurrent) => { await nodesApi.retryAutoUpgrade(node.id); if (isCurrent() && onRefresh) await onRefresh() }, (value) => patchView({ retryError: { nodeId: node.id, value } }))
+                        void runNodeOp('retry', async (isCurrent) => { await nodesApi.retryAutoUpgrade(node.id); if (isCurrent() && onRefresh) await onRefresh() }, (value) => patchView({ retryError: value }))
                       }}>
-                        {t(busy.retry ? 'nodes.drawer.autoUpgrade.retryingAction' : 'nodes.drawer.autoUpgrade.retryAction')}
+                        {t(pending.has('retry') ? 'nodes.drawer.autoUpgrade.retryingAction' : 'nodes.drawer.autoUpgrade.retryAction')}
                       </Button>
                     </Stack>
                   )}
@@ -204,7 +185,7 @@ export function NodeDetailDialog({
                 </Card>
                 <PluginSlot ownerPluginId="builtin:node" name={NODE_DETAIL_SECTION_SLOT} slotProps={{ nodeId: node.id, isLocal, isOnline, isNew: false }} />
                 <Card variant="subtle" title={<SectionTitle icon="activity" label={t('nodes.drawer.healthSection')} />}
-                  actions={<Button size="sm" icon="activity" pending={busy.health} onClick={() => void handleHealthCheck()}>{t(busy.health ? 'nodes.drawer.checking' : 'nodes.drawer.healthAction')}</Button>}>
+                  actions={<Button size="sm" icon="activity" pending={pending.has('health')} onClick={() => void handleHealthCheck()}>{t(pending.has('health') ? 'nodes.drawer.checking' : 'nodes.drawer.healthAction')}</Button>}>
                   <KvGrid items={toKv([
                     [t('nodes.drawer.cpuUsage'), health?.cpuUsagePercent !== undefined ? `${health.cpuUsagePercent}%` : '--'],
                     [t('nodes.drawer.systemLoad'), systemLoadValue],
@@ -228,7 +209,7 @@ export function NodeDetailDialog({
                   </Field>
                 )}
                 <Stack direction="horizontal" gap="sm" align="center">
-                  <Button variant="primary" size="sm" icon="key" pending={busy.token} disabled={(isNew && (!newNodeId.trim() || newNodeIdHint !== null)) || (view.customMode && view.customHubUrl.trim() !== '' && customHubUrlError !== null)} onClick={() => void handleIssueToken()}>
+                  <Button variant="primary" size="sm" icon="key" pending={pending.has('token')} disabled={(isNew && (!newNodeId.trim() || newNodeIdHint !== null)) || (view.customMode && view.customHubUrl.trim() !== '' && customHubUrlError !== null)} onClick={() => void handleIssueToken()}>
                     {t(issuedToken ? 'nodes.drawer.reissueToken' : 'nodes.drawer.issueToken')}
                   </Button>
                 </Stack>
@@ -298,21 +279,21 @@ export function NodeDetailDialog({
       {canDelete && node ? (
         <ConfirmDialog
           open={view.confirmDeleteOpen} inline={inline}
-          onOpenChange={(next) => { if (!next && !busy.del) patchView({ confirmDeleteOpen: false }) }}
+          onOpenChange={(next) => { if (!next && !deleting) patchView({ confirmDeleteOpen: false }) }}
           title={t('nodes.drawer.deleteConfirm.title')} description={t('nodes.drawer.deleteConfirm.body', { name: displayName, id: node.id })}
-          confirmText={t(busy.del ? 'nodes.drawer.deleting' : 'nodes.drawer.deleteConfirm.confirm')}
-          cancelText={t('common.cancel')} danger pending={busy.del}
+          confirmText={t(deleting ? 'nodes.drawer.deleting' : 'nodes.drawer.deleteConfirm.confirm')}
+          cancelText={t('common.cancel')} danger pending={deleting}
           onConfirm={() => {
-            if (!canDelete || busy.del) return
+            if (!canDelete || deleting) return
             patchView({ deleteError: null })
             void runNodeOp('del', async (isCurrent) => {
               await nodesApi.remove(node.id)
               if (!isCurrent()) return
               patchView({ confirmDeleteOpen: false }); onClose()
               if (onRefresh) await onRefresh()
-            }, (value) => patchView({ confirmDeleteOpen: false, deleteError: { nodeId: node.id, value } }))
+            }, (value) => patchView({ confirmDeleteOpen: false, deleteError: value }))
           }}
-          onCancel={() => { if (!busy.del) patchView({ confirmDeleteOpen: false }) }}
+          onCancel={() => { if (!deleting) patchView({ confirmDeleteOpen: false }) }}
         />
       ) : undefined}
     </>

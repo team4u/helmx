@@ -2,7 +2,8 @@ import React, { useRef } from 'react'
 import { isPluginSummaryActive, resolveLocalizedText, type PluginSummary, type SkillSummary } from '@helmx/protocol/browser'
 import { Badge, Button, Callout, Card, ConfirmDialog, ModalDialog, EmptyState, HelmxIcon, HelperText, KvGrid, LoadingState, MonoId, Stack } from '@helmx/ui'
 import { CollapsibleSettingsGroup, SectionTitle, StatusCallout } from '../centers/CenterPrimitives.js'
-import { useOptionalProfiles, useOptionalWebLocale } from '../centers/center-hooks.js'
+import { useOptionalProfiles } from '../centers/center-hooks.js'
+import { useWebLocale } from '../i18n/use-web-locale.js'
 import { useOptionalGroupedUi, useOptionalModels, useOptionalNodes, useOptionalPlugins, useOptionalStoreActions } from '../lib/store-context.js'
 import type { ResolvedTarget } from '../lib/types.js'
 import { useSearchFocusAnchor } from '../lib/use-search-focus-anchor.js'
@@ -33,7 +34,7 @@ export function PluginDetailDialog({
   plugin, open, onClose, onToggleEnabled, toggling, onPackageChanged, onRemoved,
   externalUpdating = false, inline = false, skills, onOpenSkill, navigate,
 }: PluginDetailDialogProps): React.JSX.Element {
-  const { locale, t } = useOptionalWebLocale()
+  const { locale, t } = useWebLocale()
   const groupedUi = useOptionalGroupedUi()
   const actions = useOptionalStoreActions()
   const allPlugins = useOptionalPlugins() ?? []
@@ -51,7 +52,7 @@ export function PluginDetailDialog({
   const primaryScreen = pluginScreens[0] ?? null
   const pluginTitle = pluginDrawerTitle(plugin, locale, t)
   const versionLabel = pluginDrawerVersionLabel(plugin)
-  const activeConfig = configLoader.config && plugin && configLoader.config.pluginId === plugin.id ? configLoader.config : null
+  const activeConfig = configLoader.data
   const managed = plugin?.managed
   const updating = ops.pendingAction === 'update' || externalUpdating
   const removing = ops.pendingAction === 'remove'
@@ -274,10 +275,10 @@ export function PluginDetailDialog({
 
             <Card variant="subtle" title={<SectionTitle icon="sliders" label={t('plugins.drawer.configuration')} />}>
               {configLoader.error && (
-                <StatusCallout tone="err" selectable onRetry={() => void configLoader.reload(plugin.id)} retryLabel={t('common.retry')} retryIcon="rotate-cw">{configLoader.error}</StatusCallout>
+                <StatusCallout tone="err" selectable onRetry={configLoader.reload} retryLabel={t('common.retry')} retryIcon="rotate-cw">{configLoader.error}</StatusCallout>
               )}
               {activeConfig ? (
-                <PluginConfigForm key={plugin.id} pluginId={plugin.id} pluginName={pluginTitle} config={activeConfig} locale={locale} inline={inline} submitRef={configSubmitRef} onSaved={() => configLoader.reload(plugin.id)} />
+                <PluginConfigForm key={plugin.id} pluginId={plugin.id} pluginName={pluginTitle} config={activeConfig} locale={locale} inline={inline} submitRef={configSubmitRef} onSaved={configLoader.reload} />
               ) : configLoader.loading ? <LoadingState label={t('plugins.drawer.loadingConfig')} /> : !configLoader.error && <HelperText>{t('plugins.drawer.configUnavailable')}</HelperText>}
             </Card>
 

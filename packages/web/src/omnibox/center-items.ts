@@ -2,7 +2,7 @@ import type { OmniboxSurfaceKind } from '@helmx/protocol/browser'
 import type { ResolvedTarget } from '../lib/types.js'
 import type { OmniboxActiveSurfaceSpec, OmniboxDomainBuildContext, OmniboxDomainModule } from './domain-module.js'
 import { dedupeStrings } from './item-helpers.js'
-import type { OmniboxIntent, OmniboxItem, OmniboxItemAffinity, OmniboxSearchTerms, OmniboxSectionOrderKey, OmniboxStatusBadge } from './types.js'
+import type { OmniboxItem, OmniboxItemAffinity, OmniboxSearchTerms, OmniboxSectionOrderKey } from './types.js'
 
 type SearchTermInput = ReadonlyArray<string | undefined | null>
 
@@ -22,17 +22,13 @@ export function toSearchTerms(spec: OmniboxSearchSpec): OmniboxSearchTerms {
   }
 }
 
-export interface OmniboxPageItemSpec {
-  id: string
+export interface OmniboxPageItemSpec extends Pick<OmniboxItem,
+  'id' | 'title' | 'breadcrumb' | 'subtitle' | 'statusBadge' | 'emptyStateVisible'
+> {
   surface: OmniboxSurfaceKind
   alsoSurfaces?: ReadonlyArray<OmniboxSurfaceKind>
   kind?: 'page' | 'setting'
-  title: string
-  breadcrumb?: ReadonlyArray<string>
-  subtitle?: string
   icon: string
-  statusBadge?: OmniboxStatusBadge
-  emptyStateVisible?: boolean
   affinity?: Omit<OmniboxItemAffinity, 'surfaces'>
   search: OmniboxSearchSpec
   target: ResolvedTarget
@@ -115,20 +111,12 @@ export function omniboxSurfaceSpec(
   }
 }
 
-export interface OmniboxCommandItemSpec {
-  id: string
+export interface OmniboxCommandItemSpec extends Pick<OmniboxItem,
+  'id' | 'title' | 'breadcrumb' | 'subtitle' | 'shortcut' | 'statusBadge' | 'emptyStateVisible' | 'recentEligible' | 'affinity' | 'intent'
+> {
   group?: 'context' | 'commands'
-  title: string
-  breadcrumb?: ReadonlyArray<string>
-  subtitle?: string
-  shortcut?: string
   icon: string
-  statusBadge?: OmniboxStatusBadge
-  emptyStateVisible?: boolean
-  recentEligible?: boolean
-  affinity?: OmniboxItemAffinity
   search: OmniboxSearchSpec
-  intent: OmniboxIntent
 }
 
 export function omniboxCommandItem(spec: OmniboxCommandItemSpec): OmniboxItem {

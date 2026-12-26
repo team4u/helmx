@@ -116,16 +116,13 @@ export function CollapsibleSettingsGroup({
   title, summary, icon, persistKey, defaultOpen = false, forceOpen = false,
   keepMounted = false, className, 'data-search-anchor': dataSearchAnchor, children,
 }: CollapsibleSettingsGroupProps): React.JSX.Element {
-  const shouldPersist = Boolean(persistKey)
-  const [localOpen, setLocalOpen] = useState(defaultOpen)
-  const [persistedOpen, setPersistedOpen] = usePersistedState<boolean>(
-    shouldPersist ? persistKey! : '', defaultOpen, { tier: 'local', enabled: shouldPersist, parse: parseBooleanState },
+  const [userOpen, setUserOpen] = usePersistedState<boolean>(
+    persistKey ?? '', defaultOpen, { tier: 'local', enabled: Boolean(persistKey), parse: parseBooleanState },
   )
-  const userOpen = shouldPersist ? persistedOpen : localOpen
   const isOpen = forceOpen || userOpen
   return (
     <div className={['center-collapsible', className].filter(Boolean).join(' ')} data-open={isOpen ? 'true' : 'false'} data-search-anchor={dataSearchAnchor}>
-      <button type="button" className="center-collapsible-toggle" aria-expanded={isOpen} onClick={() => (shouldPersist ? setPersistedOpen(!userOpen) : setLocalOpen(!userOpen))}>
+      <button type="button" className="center-collapsible-toggle" aria-expanded={isOpen} onClick={() => setUserOpen(!userOpen)}>
         <HelmxIcon name={isOpen ? 'chevron-down' : 'chevron-right'} size={13} className="center-collapsible-chevron" />
         {icon && <HelmxIcon name={icon} size={13} className="center-collapsible-icon" />}
         <span className="center-collapsible-title">{title}</span>

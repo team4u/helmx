@@ -1,13 +1,12 @@
-import { useCallback, useEffect, useMemo, useRef, type RefObject } from 'react'
-import { DEFAULT_HELMX_LOCALE, type HelmxLocale, type Profile } from '@helmx/protocol/browser'
-import { usePersistedState } from '@helmx/ui'
-import { createWebTranslator, type WebMessageTranslator } from '../i18n/catalog.js'
+import { useMemo, useState, type RefObject } from 'react'
+import type { Profile } from '@helmx/protocol/browser'
+import { useIsomorphicLayoutEffect, usePersistedState } from '@helmx/ui'
 import type { ModelCatalogDefaults } from '../lib/api.js'
 import { errorText } from '../lib/error-text.js'
 import type { HelmxStoreActions } from '../lib/helmx-store.js'
 import { isImeComposing } from '../lib/ime.js'
 import { parseSearchQuery } from '../lib/persisted-view-state.js'
-import { useHelmxSelector, useOptionalLocale } from '../lib/store-context.js'
+import { useHelmxSelector } from '../lib/store-context.js'
 import type { ToastNotice } from '../lib/types.js'
 import { buildCategoryPills, createCategoryTabParser } from '../ui/resource-center-model.js'
 
@@ -17,70 +16,110 @@ export const useOptionalModelDefaults = (): ModelCatalogDefaults | undefined =>
 export const useOptionalProfiles = (): Profile[] | undefined =>
   useHelmxSelector((s) => s.profilesSlice.profiles, () => undefined)
 
-export function useOptionalWebLocale(): { locale: HelmxLocale; t: WebMessageTranslator } {
-  const locale = useOptionalLocale() ?? DEFAULT_HELMX_LOCALE
-  const t = useMemo(() => createWebTranslator(locale), [locale])
-  return { locale, t }
+const paneScope = (isSplit: boolean) => isSplit ? 'split' : 'primary'
+
+export function useCenterSearch(key: string, isSplit: boolean) {
+  const [searchValue, onSearchChange] = usePersistedState(`${key}-query`, '', {
+    tier: 'session', scopeKey: paneScope(isSplit), parse: parseSearchQuery,
+  })
+  return { searchValue, onSearchChange }
 }
 
-export interface UseCenterFiltersOptions<TCategory extends string> {
-  isSplit: boolean
-  queryKey: string
-  tabKey: string
-  defaultTab: TCategory
-  tabs: ReadonlyArray<TCategory>
-  parseTab: (raw: unknown) => TCategory | undefined
-  counts: Readonly<Record<TCategory, number>>
-  getLabel: (key: TCategory) => string
-}
-
-export function centerTabs<T extends string>(tabs: readonly T[]) {
-  return { tabs, parseTab: createCategoryTabParser(tabs) }
-}
-
-export function useCenterFilters<TCategory extends string>({
-  isSplit, queryKey, tabKey, defaultTab, tabs, parseTab, counts, getLabel,
-}: UseCenterFiltersOptions<TCategory>) {
-  const scopeKey = isSplit ? 'split' : 'primary'
-  const [query, setQuery] = usePersistedState<string>(queryKey, '', { tier: 'session', scopeKey, parse: parseSearchQuery })
-  const [activeTab, setActiveTab] = usePersistedState<TCategory>(tabKey, defaultTab, { tier: 'local', scopeKey, parse: parseTab })
-  const pills = useMemo(() => buildCategoryPills(tabs, getLabel, counts), [tabs, getLabel, counts])
-  const reset = useCallback(() => { setQuery(''); setActiveTab(defaultTab) }, [setQuery, setActiveTab, defaultTab])
-  const canReset = Boolean(query) || activeTab !== defaultTab
+/** The ordered counts define the visible tabs and the only valid persisted selections. */
+export function useCenterFilters<K extends string>(
+  isSplit: boolean, key: string, tabKey: string,
+  counts: Record<K | 'all', number>, getLabel: (key: K | 'all') => string,
+) {
+  type Tab = K | 'all'
+  const tabs = Object.keys(counts) as Tab[]
+  const parseTab = createCategoryTabParser(tabs)
+  const search = useCenterSearch(key, isSplit)
+  const [categoryTab, setCategoryTab] = usePersistedState<Tab>(`${key}-${tabKey}`, 'all', {
+    tier: 'local', scopeKey: paneScope(isSplit), parse: parseTab,
+  })
   return {
-    query, setQuery, activeTab, setActiveTab, pills, canReset, reset,
+    query: search.searchValue, categoryTab,
     resourceProps: {
-      searchValue: query, onSearchChange: setQuery, activeCategory: activeTab,
-      onCategoryChange: setActiveTab, categories: pills, canResetFilters: canReset, onResetFilters: reset,
+      ...search, categories: buildCategoryPills(tabs, getLabel, counts), activeCategory: categoryTab,
+      onCategoryChange: (value: string) => {
+        const tab = parseTab(value)
+        if (tab !== undefined) setCategoryTab(tab)
+      },
+      canResetFilters: Boolean(search.searchValue) || categoryTab !== 'all',
+      onResetFilters: () => { search.onSearchChange(''); setCategoryTab('all') },
     },
   }
 }
 
-/** Tracks mount state + per-operation generation counters invalidated on unmount or `invalidate()`. */
-export function useAsyncOps<K extends string = 'default'>() {
-  const mountedRef = useRef(true)
-  const scopeGenRef = useRef(0)
-  const opGenRef = useRef<Partial<Record<K, number>>>({})
+/** A replacement retires its predecessor. Layout cleanup invalidates even transports that ignore cancellation. */
+export function useAsyncOps<K extends string = 'default'>(scope?: unknown, revision?: unknown) {
+  const ops = useMemo(() => {
+    const active = new Map<K, AbortController>()
+    const invalidate = () => {
+      for (const controller of active.values()) controller.abort()
+      active.clear()
+    }
+    const start = (kind: K) => {
+      active.get(kind)?.abort()
+      const controller = new AbortController()
+      active.set(kind, controller)
+      return controller.signal
+    }
+    return {
+      mounted: false, start, invalidate,
+      finish: (kind: K) => active.delete(kind),
+      begin(kind: K) {
+        const signal = start(kind)
+        return () => !signal.aborted
+      },
+    }
+  }, [scope, revision])
+  useIsomorphicLayoutEffect(() => {
+    ops.mounted = true
+    return () => { ops.mounted = false; ops.invalidate() }
+  }, [ops])
+  return ops
+}
 
-  useEffect(() => {
-    mountedRef.current = true
-    return () => { mountedRef.current = false; scopeGenRef.current += 1 }
-  }, [])
+/** The map blocks same-tick repeats. Publish immutable snapshots so pending actions survive selection changes. */
+export function usePendingActions<K extends string>(scope?: string) {
+  const [pending, publish] = useState<ReadonlyMap<string, K>>(() => new Map())
+  const ops = useAsyncOps<string>(scope)
+  const running = useMemo(() => new Map<string, K>(), [ops])
+  useIsomorphicLayoutEffect(() => {
+    publish((prev) => !prev.size && !running.size ? prev : new Map(running))
+  }, [running])
+  const run = async (id: string, action: K, task: (current: () => boolean) => Promise<unknown>) => {
+    if (!ops.mounted || running.has(id)) return
+    running.set(id, action)
+    publish(new Map(running))
+    try {
+      await task(ops.begin(id))
+    } finally {
+      ops.finish(id)
+      running.delete(id)
+      if (ops.mounted) publish(new Map(running))
+    }
+  }
+  return { pending, run, isBusy: () => running.size > 0 }
+}
 
-  const invalidate = useCallback((kind?: K) => {
-    if (kind === undefined) scopeGenRef.current += 1
-    else opGenRef.current[kind] = (opGenRef.current[kind] ?? 0) + 1
-  }, [])
-
-  const begin = useCallback((kind: K): (() => boolean) => {
-    const scopeGen = scopeGenRef.current
-    const seq = (opGenRef.current[kind] ?? 0) + 1
-    opGenRef.current[kind] = seq
-    return () => mountedRef.current && scopeGenRef.current === scopeGen && opGenRef.current[kind] === seq
-  }, [])
-
-  const isMounted = useCallback(() => mountedRef.current, [])
-  return useMemo(() => ({ invalidate, begin, isMounted }), [invalidate, begin, isMounted])
+/** Independent buttons may run concurrently. A caller can chain the next step only after a current success. */
+export function useDialogTasks<K extends string>(scope: string) {
+  const { pending, run } = usePendingActions<K>(scope)
+  const execute = async (kind: K, task: (current: () => boolean) => Promise<void>, onError: (message: string) => void) => {
+    let succeeded = false
+    await run(kind, kind, async (current) => {
+      try {
+        await task(current)
+        succeeded = current()
+      } catch (err) {
+        if (current()) onError(errorText(err))
+      }
+    })
+    return succeeded
+  }
+  return { pending, execute }
 }
 
 /** Layered Esc guard for ModalDialog `onEscapeKeyDown`: clears a focused filter input before dismissing. */

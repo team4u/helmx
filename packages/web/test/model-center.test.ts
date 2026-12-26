@@ -1,12 +1,12 @@
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
 import { test } from 'vitest'
-import { act, createElement as e, type ReactElement } from 'react'
-import { renderToStaticMarkup, renderToString } from 'react-dom/server'
+import { act, createElement as e } from 'react'
+import { renderToStaticMarkup } from 'react-dom/server'
 import type { ModelProvidersRefreshResult, ModelProviderSummary, ProviderConfig } from '@helmx/protocol'
 import { actClick, actType, buttonByText, waitForCondition } from './helpers/dom-harness.js'
 import { jsonOk, withApiStubs, withFetchStub } from './helpers/fetch-stub.js'
-import { clickCategoryTab, withTestStore } from './helpers/center-harness.js'
+import { assertHas as assertMatches, EMOJI_RE, renderHtml, clickCategoryTab, withTestStore } from './helpers/center-harness.js'
 import { assetsApi, type ModelDescriptor } from '../src/lib/api.js'
 import { ModelCard } from '../src/models/ModelCard.js'
 import { ModelCenter } from '../src/models/ModelCenter.js'
@@ -17,20 +17,14 @@ import {
 } from '../src/models/model-center-model.js'
 import { ModelDetailDialog } from '../src/models/ModelDetailDialog.js'
 import { createWebTranslator } from '../src/i18n/catalog.js'
-import { makeTestStore } from './helpers/store.js'
 import { HostStoreProviders } from './helpers/host-store.js'
 import { deferred } from './helpers/fixtures.js'
 
 const enT = createWebTranslator('en')
 const zhT = createWebTranslator('zh-CN')
 const DEFAULT_PROVIDERS = buildDefaultProviders(enT)
-const EMOJI_RE = /[\u{1F300}-\u{1F6FF}\u{1F900}-\u{1F9FF}\u{2600}-\u{26FF}\u{2700}-\u{27BF}\u{1F1E6}-\u{1F1FF}]/u
 const ASSET_ARRAY_PATHS = new Set(['/api/credentials', '/api/skills', '/api/profiles', '/api/models', '/api/providers', '/api/actions'])
 
-const renderHtml = (el: ReactElement, storeOpts?: Parameters<typeof makeTestStore>[0], asString = false): string => {
-  const tree = e(HostStoreProviders, { value: makeTestStore(storeOpts) }, el)
-  return asString ? renderToString(tree) : renderToStaticMarkup(tree)
-}
 
 const withModelCenter = (...[element, overrides, run]: Parameters<typeof withTestStore<void>>) =>
   withTestStore(element, overrides, async (mounted) => {
@@ -40,13 +34,6 @@ const withModelCenter = (...[element, overrides, run]: Parameters<typeof withTes
 const makeModel = (provider: string, modelId: string, extra: Partial<ModelDescriptor> = {}): ModelDescriptor => ({
   id: `${provider}/${modelId}`, provider, modelId, available: true, thinkingLevels: ['off'], ...extra,
 })
-
-const assertMatches = (text: string, patterns: ReadonlyArray<string | RegExp>) => {
-  for (const p of patterns) {
-    if (typeof p === 'string') assert.ok(text.includes(p), `missing: ${p}`)
-    else assert.match(text, p)
-  }
-}
 
 const magpieCatalog = (modelCount = 5): ModelProviderSummary[] => [{
   id: 'magpie', name: 'Magpie', modelCount, dynamic: true,
@@ -357,22 +344,20 @@ test('ModelCenter keeps the current navigation when a custom gateway mutation se
     await actType(container.querySelector<HTMLInputElement>('#model-drawer-custom-id'), 'test-gateway')
     await actType(container.querySelector<HTMLInputElement>('#model-drawer-base-url'), 'https://example.com/v1')
     await actType(container.querySelector<HTMLTextAreaElement>('#model-drawer-custom-models'), 'test-model')
-    await actClick(buttonByText(container, 'Create gateway'))
-    assert.equal(writes, 1)
-    await act(async () => { store.actions.openTarget({ kind: 'models', providerId: gateway.id }) })
-    await act(async () => pendingCreate.resolve(jsonOk({ ok: true })))
-    await waitForCondition(() => store.getNotices().length === 1)
-    assert.deepEqual(store.getNavSlice().primaryTarget, { kind: 'models', providerId: gateway.id })
-    assert.match(store.getNotices()[0]?.title ?? '', /test-gateway/)
-
-    await actClick(buttonByText(container, 'Delete gateway'))
-    await actClick(buttonByText(container, 'Confirm deletion'))
-    assert.equal(writes, 2)
-    await act(async () => { store.actions.openTarget({ kind: 'models', providerId: 'openai' }) })
-    await act(async () => pendingDelete.resolve(jsonOk({ ok: true })))
-    await waitForCondition(() => store.getNotices().length === 2)
-    assert.deepEqual(store.getNavSlice().primaryTarget, { kind: 'models', providerId: 'openai' })
-    assert.match(store.getNotices()[1]?.title ?? '', /existing-gateway/)
+    for (const [action, pending, count, next, message] of [
+      ['Create gateway', pendingCreate, 1, gateway.id, /test-gateway/],
+      ['Delete gateway', pendingDelete, 2, 'openai', /existing-gateway/],
+    ] as const) {
+      await actClick(buttonByText(container, action))
+      if (action === 'Delete gateway') await actClick(buttonByText(container, 'Confirm deletion'))
+      assert.equal(writes, count)
+      const target = { kind: 'models', providerId: next } as const
+      await act(async () => { store.actions.openTarget(target) })
+      await act(async () => pending.resolve(jsonOk({ ok: true })))
+      await waitForCondition(() => store.getNotices().length === count)
+      assert.deepEqual(store.getNavSlice().primaryTarget, target)
+      assert.match(store.getNotices()[count - 1]?.title ?? '', message)
+    }
   }))
 })
 

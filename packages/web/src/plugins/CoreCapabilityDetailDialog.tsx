@@ -1,7 +1,6 @@
 import React, { useMemo } from 'react'
 import { Badge, Button, Card, CopyButton, ModalDialog, EmptyState, HelperText, KvGrid, MonoId, SelectCard, Stack } from '@helmx/ui'
 import { SectionTitle, StatusCallout } from '../centers/CenterPrimitives.js'
-import { useOptionalWebLocale } from '../centers/center-hooks.js'
 import { CodeBlockView } from '../conversation/MarkdownView.js'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { formatCoreCliCommand, formatCoreSchemaJson, type CoreCapabilityOwner } from './core-capability-model.js'
@@ -9,7 +8,7 @@ import { formatCoreCliCommand, formatCoreSchemaJson, type CoreCapabilityOwner } 
 export interface CoreCapabilityCardProps { owner: CoreCapabilityOwner; selected: boolean; onSelect: () => void }
 
 export function CoreCapabilityCard({ owner, selected, onSelect }: CoreCapabilityCardProps): React.JSX.Element {
-  const { t } = useOptionalWebLocale()
+  const { t } = useWebLocale()
   return (
     <SelectCard
       className="plugin-card core-capability-card" selected={selected} onSelect={onSelect} data-core-owner={owner.id}

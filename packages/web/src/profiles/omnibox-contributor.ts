@@ -78,10 +78,9 @@ export const profilesOmniboxModule = defineOmniboxContributor({
       target: { kind: 'profiles', tab: 'templates', templateId: 'new' },
     }, asContext),
   ]),
-  describeActiveSurface: (ctx) => {
+  describeActiveSurface: (ctx, pages = buildProfilesPageItems(ctx)) => {
     if (ctx.activeSurface.kind !== 'profiles') return null
     const isTpl = ctx.activeSurface.params?.tab === 'templates'
-    const pages = buildProfilesPageItems(ctx)
     const tabJump = pages.find((i) => i.id === (isTpl ? 'builtin:open-profile-editor' : 'builtin:open-prompt-templates'))
     return omniboxSurfaceSpec(ctx, 'profiles', {
       label: isTpl ? ctx.t('modals.omnibox.page.promptTemplates') : ctx.t('shell.center.profiles'),

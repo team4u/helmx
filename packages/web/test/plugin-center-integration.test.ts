@@ -6,7 +6,6 @@ import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
 import { afterEach, test } from 'vitest'
 import type { ActionManifest, PluginSummary, SkillSummary } from '@helmx/protocol'
-import { formatLocationHash, parseLocationHash } from '../src/lib/url-hash-model.js'
 import type { HelmxExternalStore } from '../src/lib/helmx-store.js'
 import type { HelmxStoreValue, ResolvedTarget } from '../src/lib/types.js'
 import { ApiClientError, coreRpc, pluginsApi } from '../src/lib/api.js'
@@ -18,14 +17,13 @@ import { deferred, makePlugin } from './helpers/fixtures.js'
 ensureHappyDom()
 const React = (await import('react')).default
 const { act } = await import('react')
-const { renderToString } = await import('react-dom/server')
+const { assertHas: assertMatches, EMOJI_RE, traceCenterNavigation, renderHtml } = await import('./helpers/center-harness.js')
 const { makeTestStore, stubStoreActions } = await import('./helpers/store.js')
-const { HostStoreProviders, withStoreRoot } = await import('./helpers/host-store.js')
+const { withStoreRoot } = await import('./helpers/host-store.js')
 const { PluginCenter } = await import('../src/plugins/PluginCenter.js')
 
 afterEach(resetHappyDom)
 const e = React.createElement
-const emojiRegex = /[\u{1F300}-\u{1F9FF}\u{2600}-\u{26FF}\u{2700}-\u{27BF}]/u
 
 const mockPlugins: PluginSummary[] = [
   makePlugin({ id: 'builtin:mentions', name: '角色点名', enabled: true, actions: ['list_mentionable'] }),
@@ -57,9 +55,8 @@ function spyOpenTarget(store: HelmxExternalStore, opened: unknown[]): void {
 }
 
 const renderCenterHtml = (opts: Parameters<typeof makeTestStore>[0]) =>
-  renderToString(e(HostStoreProviders, { value: makeTestStore(opts) }, e(PluginCenter)))
+  renderHtml(e(PluginCenter), opts, true)
 
-const assertMatches = (text: string, patterns: ReadonlyArray<RegExp>): void => { for (const re of patterns) assert.match(text, re) }
 
 test('PluginCenter SSR：搜索框、卡片网格、failed 故障态与 zh-CN/空态文案', () => {
   const html = renderCenterHtml({ plugins: mockPlugins, primaryTarget: { kind: 'plugins' } })
@@ -109,10 +106,11 @@ test('PluginCenter DOM 交互：搜索过滤、四态筛选药丸、详情抽屉
     await actClick(viewsTab)
     assert.deepEqual([...host.querySelectorAll('.plugin-card')].map((el) => el.getAttribute('data-plugin-id')), ['builtin:triggers', 'tools:calculator'])
 
-    await actClick(tabs.find((t) => t.textContent?.includes('Disabled'))!)
-    assert.equal(host.querySelectorAll('.plugin-card').length, mockPlugins.filter((p) => !p.enabled).length)
-    await actClick(tabs.find((t) => t.textContent?.includes('Enabled'))!)
-    assert.equal(host.querySelectorAll('.plugin-card').length, mockPlugins.filter((p) => p.enabled).length)
+    for (const [label, enabled] of [['Disabled', false], ['Enabled', true]] as const) {
+      await actClick(tabs.find((t) => t.textContent?.includes(label))!)
+      const visibleIds = [...host.querySelectorAll('.plugin-card')].map((card) => card.getAttribute('data-plugin-id'))
+      assert.deepEqual(visibleIds, mockPlugins.filter((plugin) => plugin.enabled === enabled).map((plugin) => plugin.id))
+    }
     await actClick(tabs[0]!)
 
     await actType(host.querySelector<HTMLInputElement>('.search-box-toolbar input')!, 'workflow')
@@ -266,15 +264,18 @@ test('PluginCenter 降权的内核能力子页与只读抽屉：次级入口/返
 
     const owners = () => [...host.querySelectorAll('.core-capability-card')].map((el) => el.getAttribute('data-core-owner'))
     assert.deepEqual(owners(), ['core:conversations', 'core:plugins', 'core:host'])
-    assert.doesNotMatch(host.innerHTML, emojiRegex)
+    assert.doesNotMatch(host.innerHTML, EMOJI_RE)
 
     const pills = [...host.querySelectorAll<HTMLButtonElement>('.tabs-pills [role="tab"]')]
     assert.equal(pills.length, 3)
-    await actClick(pills.find((p) => p.textContent?.includes('Managed skills'))!)
-    assert.deepEqual(owners(), ['core:plugins', 'core:host'])
-    await actClick(pills.find((p) => p.textContent?.includes('Actions'))!)
-    assert.deepEqual(owners(), ['core:conversations', 'core:plugins'])
-    await actClick(pills.find((p) => p.textContent?.includes('All'))!)
+    for (const [tab, expected] of [
+      ['Managed skills', ['core:plugins', 'core:host']],
+      ['Actions', ['core:conversations', 'core:plugins']],
+      ['All', ['core:conversations', 'core:plugins', 'core:host']],
+    ] as const) {
+      await actClick(pills.find((p) => p.textContent?.includes(tab)))
+      assert.deepEqual(owners(), expected)
+    }
     await actType(host.querySelector<HTMLInputElement>('.search-box-toolbar input')!, 'helmx-cli')
     const filtered = [...host.querySelectorAll('.core-capability-card')]
     assert.equal(filtered.length, 1)
@@ -304,7 +305,7 @@ test('PluginCenter 降权的内核能力子页与只读抽屉：次级入口/返
     const drawer = host.querySelector('.helmx-modal')!
     assertMatches(drawer.textContent ?? '', [/内核/, /只读/, /core:plugins\.list/, /helmx plugins list/])
     assert.ok(drawer.querySelector('[data-core-action-detail="list"]') && drawer.querySelector('[data-core-managed-skill="plugin-dev"]'))
-    assert.doesNotMatch(drawer.innerHTML, emojiRegex)
+    assert.doesNotMatch(drawer.innerHTML, EMOJI_RE)
     await actClick(drawer.querySelector<HTMLButtonElement>('[data-core-open-skill="plugin-dev"]')!)
     assert.deepEqual(zhOpened.at(-1), { kind: 'skills', skillId: 'plugin-dev' })
   })
@@ -317,9 +318,7 @@ test.each([false, true])('PluginCenter → SkillCenter 导航与 Hash 往返（�
     plugins: mockPlugins, actions: mockCoreActions, skills: mockCoreSkills,
     primaryTarget: isSplit ? chat : core, rightTarget: isSplit ? core : null,
   })
-  const calls: Array<{ target: unknown; opts: unknown }> = []
-  const open = store.actions.openTarget
-  stubStoreActions(store, { openTarget: (target, opts) => { calls.push({ target, opts }); open(target, opts) } })
+  const { open, expectTarget } = traceCenterNavigation(store, isSplit ? chat : undefined)
   const options = isSplit ? { split: true } : undefined
   await withStoreRoot(store, e(PluginCenter, { isSplit, inlineDialog: true }), async ({ host }) => {
     for (const [selector, skillId] of [
@@ -328,13 +327,7 @@ test.each([false, true])('PluginCenter → SkillCenter 导航与 Hash 往返（�
     ] as const) {
       if (skillId === 'workflow-guide') await act(async () => { open({ kind: 'plugins', pluginId: 'builtin:workflow' }, options) })
       await actClick(host.querySelector(selector))
-      const target = { kind: 'skills', skillId } as const
-      assert.deepEqual(calls.at(-1), { target, opts: options })
-      const { primaryTarget, rightTarget } = store.zustand.getState().locationTargets
-      assert.deepEqual(primaryTarget, isSplit ? chat : target)
-      assert.deepEqual(rightTarget, isSplit ? target : null)
-      const location = { primaryTarget, rightFrame: rightTarget, activeModal: null }
-      assert.deepEqual(parseLocationHash(formatLocationHash(location)), location)
+      expectTarget({ kind: 'skills', skillId })
     }
   })
 })

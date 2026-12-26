@@ -558,10 +558,9 @@ function buildSearchPools(
   }
 }
 
-export function buildOmniboxView(input: BuildOmniboxViewInput): BuildOmniboxViewResult {
+export function buildOmniboxView(input: BuildOmniboxViewInput, parsed = parseOmniboxQuery(input.query, input.scope)): BuildOmniboxViewResult {
   const nowMs = input.nowMs ?? Date.now()
   const frecencyEntries = input.frecencyEntries ?? []
-  const parsed = parseOmniboxQuery(input.query, input.scope)
   const activeSurface = input.activeSurface ?? input.activeSurfaceSpec?.surface
   const effectiveContextOnly = input.contextOnly === true && parsed.prefixMode === null && activeSurface !== undefined
   if (parsed.searchText === '') return buildEmptyStateView(input, parsed, activeSurface, effectiveContextOnly)

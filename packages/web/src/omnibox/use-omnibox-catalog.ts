@@ -1,4 +1,5 @@
 import { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
+import { usePendingActions } from '../centers/center-hooks.js'
 import { copyToClipboard, useModelDisplay } from '@helmx/ui'
 import { buildAsyncMessageItems } from '../conversation/omnibox-contributor.js'
 import { useVisibleWorkbenchPanels } from '../conversation/workbench-hooks.js'
@@ -40,7 +41,7 @@ import {
   resolveIntentNavigation, type OmniboxItem, type OmniboxPluginActionIntent,
   type OmniboxPreviewCommand, type OmniboxScope,
 } from './types.js'
-import { clearOmniboxSuggestCache, useOmniboxSearch } from './use-omnibox-search.js'
+import { useOmniboxSearch } from './use-omnibox-search.js'
 import { buildAsyncWorkspaceFileItems, resolveWorkspaceFileSearchProviders } from './workspace-files.js'
 
 const HELMX_SHORTCUT_EVENT = 'helmx:shortcut' as const
@@ -108,22 +109,19 @@ export function useOmniboxCatalog({
   const search = useOmniboxSearch({
     inputEl, searchDebounceMs, locale, conversationId: activeConversationId, workspaceFileProviders,
     workspaceKey: activeConversation ? `${activeConversation.id}:${activeConversation.nodeId ?? ''}:${activeConversation.cwd}` : '',
-    authenticated, surface: activeSurface, contextOnly, expanded, enabledPluginsKey, suggestNow,
+    authenticated, surface: activeSurface, scope, contextOnly, expanded, enabledPluginsKey, suggestNow,
   })
   const { query, messages, pluginItems, workspaceFiles, suggestItems } = search
 
   const [previewCmd, setPreviewCmd] = useState<OmniboxPreviewCommand | null>(null)
   const [pendingConfirmAction, setPendingConfirmAction] = useState<OmniboxPluginActionIntent | null>(null)
-  const [confirmActionPending, setConfirmActionPending] = useState(false)
-  const confirmInFlightRef = useRef(false)
+  const confirmation = usePendingActions<'confirm'>()
+  const confirmActionPending = confirmation.pending.size !== 0
   const [frecencyEntries, setFrecencyEntries] = useState<FrecencyEntry[]>(() => loadFrecencyEntries())
   const skipCloseAutoFocusRef = useRef(false)
   const background = backgroundSnapshot.byConversation
   useEffect(() => {
-    if (!authenticated) {
-      clearOmniboxQueryHistory()
-      clearOmniboxSuggestCache()
-    }
+    if (!authenticated) clearOmniboxQueryHistory()
   }, [authenticated])
 
   const [feedback, setFeedback] = useState<OmniboxFeedback | null>(null)
@@ -260,30 +258,25 @@ export function useOmniboxCatalog({
     formatOverviewFilterLabel: () => t('modals.omnibox.filterInOverview'),
     formatActivityOverviewLabel: () => t('shell.activity.openOverview'),
     formatActivityMarkAllReadLabel: () => t('shell.activity.markAllDoneRead'),
-  }), [query, scope, contextOnly, expanded, activeSurface, domainCatalog, activityItems, asyncPluginItems, asyncFileItems, asyncMessageItems, asyncSuggestItems, frecencyEntries, t])
+  }, search.parsed), [query, search.parsed, scope, contextOnly, expanded, activeSurface, domainCatalog, activityItems, asyncPluginItems, asyncFileItems, asyncMessageItems, asyncSuggestItems, frecencyEntries, t])
 
   const runPluginSecondaryAction = useCallback(async (intent: OmniboxPluginActionIntent): Promise<void> => {
     try {
       await actions.invokePluginAction(intent.pluginId, intent.actionId, intent.input)
       if (intent.successNotice !== undefined) actions.pushNotice({ type: 'notification', level: intent.noticeLevel ?? 'success', title: intent.successNotice })
     } catch (err: unknown) {
-      actions.pushNotice({ type: 'notification', level: 'error', title: t('modals.palette.cmdFailed'), body: err instanceof Error ? err.message : String(err) })
+      actions.pushNotice({ type: 'notification', level: 'error', title: t('modals.palette.cmdFailed'), body: errorText(err) })
     }
   }, [actions, t])
 
-  const confirmPendingAction = useCallback(() => {
-    if (pendingConfirmAction === null || confirmInFlightRef.current) return
-    confirmInFlightRef.current = true
-    setConfirmActionPending(true)
-    void runPluginSecondaryAction(pendingConfirmAction).finally(() => {
-      confirmInFlightRef.current = false
-      setConfirmActionPending(false)
-      setPendingConfirmAction(null)
-      close()
+  const confirmPendingAction = () => {
+    if (!pendingConfirmAction) return
+    void confirmation.run('plugin-action', 'confirm', async (current) => {
+      await runPluginSecondaryAction(pendingConfirmAction)
+      if (current()) { setPendingConfirmAction(null); close() }
     })
-  }, [pendingConfirmAction, runPluginSecondaryAction, close])
-
-  const cancelPendingAction = useCallback(() => { if (!confirmInFlightRef.current) setPendingConfirmAction(null) }, [])
+  }
+  const cancelPendingAction = () => { if (!confirmation.isBusy()) setPendingConfirmAction(null) }
 
   const executeItem = useCallback((item: OmniboxItem, options?: ExecuteOmniboxItemOptions) => {
     const intent = options?.secondary === true && item.secondaryAction !== undefined ? item.secondaryAction.intent : item.intent
@@ -308,16 +301,14 @@ export function useOmniboxCatalog({
       return
     }
     if (intent.type === 'workbench') {
-      skipCloseAutoFocusRef.current = true
-      close()
-      actions.openRightWorkbench({ tab: intent.tab, ...(intent.conversationId !== undefined ? { conversationId: intent.conversationId } : {}), ...(intent.params !== undefined ? { params: intent.params } : {}) })
+      const { type: _type, ...target } = intent
+      runPaneAction(() => actions.openRightWorkbench(target))
       return
     }
 
     if (intent.type === 'new-topic') {
-      skipCloseAutoFocusRef.current = true
-      close()
-      void startNewTopic(externalStore, { source: activeTarget, panel: forceSplit || !groupActive && activePanel === 'split' ? 'split' : 'primary' })
+      const panel = forceSplit || !groupActive && activePanel === 'split' ? 'split' : 'primary'
+      runPaneAction(() => void startNewTopic(externalStore, { source: activeTarget, panel }))
       return
     }
     const nav = resolveIntentNavigation(intent, groupActive ? 'primary' : activePanel, forceSplit)
@@ -339,10 +330,10 @@ export function useOmniboxCatalog({
       if (nav.focusAnchor !== undefined) actions.focusSearchAnchor(nav.focusAnchor)
       return
     }
-    if (intent.type === 'activate-tab') { skipCloseAutoFocusRef.current = true; close(); actions.activateWorkspaceTab(intent.tabKey) }
-    else if (intent.type === 'reopen-closed-tab') { skipCloseAutoFocusRef.current = true; close(); actions.reopenClosedWorkspaceTab(intent.tabKey) }
+    if (intent.type === 'activate-tab') runPaneAction(() => actions.activateWorkspaceTab(intent.tabKey))
+    else if (intent.type === 'reopen-closed-tab') runPaneAction(() => actions.reopenClosedWorkspaceTab(intent.tabKey))
     else if (intent.type === 'run') { if (intent.skipCloseAutoFocus) skipCloseAutoFocusRef.current = true; close(); intent.run() }
-  }, [actions, activePanel, activeTarget, close, externalStore, groupActive, query, runPluginSecondaryAction, t])
+  }, [actions, activePanel, activeTarget, close, externalStore, groupActive, query, runPaneAction, runPluginSecondaryAction, t])
 
   const { closeTab: closeWorkspaceTabFromOmnibox } = useWorkspaceTabClose(workspaceTabs.strip, close, 'omnibox')
 
@@ -356,7 +347,7 @@ export function useOmniboxCatalog({
       showFeedback({ type: 'notification', level: 'success', title: t('conv.pane.conversationRenamed') })
       return true
     } catch (err: unknown) {
-      showFeedback({ type: 'notification', level: 'error', title: t('conv.pane.renameFailed'), body: err instanceof Error ? err.message : String(err), target: { kind: 'conversation', conversationId: conv.id } })
+      showFeedback({ type: 'notification', level: 'error', title: t('conv.pane.renameFailed'), body: errorText(err), target: { kind: 'conversation', conversationId: conv.id } })
       return false
     }
   }, [showFeedback, t])
@@ -368,7 +359,7 @@ export function useOmniboxCatalog({
     try {
       await executeSingleArchiveWithUndo({ conversation: conv, targetArchived: nextArchived, getConversation: externalStore?.getConversationSummary, undoHistory: externalStore?.archiveUndoHistory, pushNotice: showFeedback, t })
     } catch (err: unknown) {
-      showFeedback({ type: 'notification', level: 'error', title: nextArchived ? t('conv.row.archiveFailed') : t('conv.row.restoreFailed'), body: t('conv.row.errorBody', { id: conv.id, error: err instanceof Error ? err.message : String(err) }) })
+      showFeedback({ type: 'notification', level: 'error', title: nextArchived ? t('conv.row.archiveFailed') : t('conv.row.restoreFailed'), body: t('conv.row.errorBody', { id: conv.id, error: errorText(err) }) })
     }
   }, [showFeedback, externalStore, t])
 
@@ -380,10 +371,8 @@ export function useOmniboxCatalog({
   }, [showFeedback, t])
 
   const openDirectoryTarget = useCallback((target: ResolvedTarget) => {
-    skipCloseAutoFocusRef.current = true
-    close()
-    actions.openTarget(target, { history: 'push' })
-  }, [actions.openTarget, close])
+    runPaneAction(() => actions.openTarget(target, { history: 'push' }))
+  }, [actions.openTarget, runPaneAction])
 
   const handleCloseAutoFocus = useCallback((event: Event) => {
     if (skipCloseAutoFocusRef.current) { skipCloseAutoFocusRef.current = false; event.preventDefault() }

@@ -96,10 +96,11 @@ export function collectOmniboxDomainCatalog(
     if (mod.buildTabGroups) tabGroups.push(...mod.buildTabGroups(ctx))
     if (mod.buildContextCommands) contextItems.push(...mod.buildContextCommands(ctx))
     if (mod.buildRecentConversationItems) recentConversationItems.push(...mod.buildRecentConversationItems(ctx))
-    if (mod.buildPageItems) pageItems.push(...mod.buildPageItems(ctx))
+    const pages = mod.buildPageItems?.(ctx) ?? []
+    pageItems.push(...pages)
     if (mod.buildCommandItems) commandItems.push(...mod.buildCommandItems(ctx))
     if (mod.buildConversationItems) conversationItems.push(...mod.buildConversationItems(ctx))
-    if (activeSurfaceSpec === null && mod.describeActiveSurface) activeSurfaceSpec = mod.describeActiveSurface(ctx)
+    if (activeSurfaceSpec === null && mod.describeActiveSurface) activeSurfaceSpec = mod.describeActiveSurface(ctx, pages)
   }
 
   const openTabByKey = new Map<string, OmniboxItem>()

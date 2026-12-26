@@ -168,9 +168,9 @@ export function filterProviders(providers: ProviderItem[], options: FilterProvid
 
 export function buildMergedProviders(
   baseProviders: ProviderItem[],
-  credentials: Array<{ id: string; configured?: boolean }> | undefined,
-  gateways: ProviderConfig[] | undefined,
-  catalogModels: ModelDescriptor[] | undefined,
+  credentials: ReadonlyArray<{ id: string; configured?: boolean }> | undefined,
+  gateways: readonly ProviderConfig[] | undefined,
+  catalogModels: readonly ModelDescriptor[] | undefined,
   catalog: ModelProviderSummary[] | undefined,
   t: WebMessageTranslator,
 ): ProviderItem[] {
@@ -204,23 +204,20 @@ export function buildMergedProviders(
 
   for (const gw of gateways ?? []) {
     const key = gw.id.toLowerCase()
-    const existing = providerMap.get(key)
-    const fallbackModels: ProviderModelItem[] = (gw.models ?? []).map((id) => ({ id, name: id, enabled: true }))
-    if (existing) {
-      existing.name = gw.label || existing.name || gw.id
-      existing.baseUrl = gw.baseUrl || existing.baseUrl
-      existing.custom = true
-      existing.protocol = gw.protocol
-      existing.gatewayModels = [...(gw.models ?? [])]
-      if (gw.enabled) existing.configured = true
-      if (!existing.models?.length) { existing.models = fallbackModels; existing.modelsCount = fallbackModels.length }
-    } else {
-      providerMap.set(key, {
-        id: gw.id, name: gw.label || gw.id, configured: Boolean(gw.enabled), modelsCount: fallbackModels.length,
-        baseUrl: gw.baseUrl, custom: true, protocol: gw.protocol, gatewayModels: [...(gw.models ?? [])],
-        models: fallbackModels, description: t('models.gatewayDynamicDescription'),
-      })
+    const provider: ProviderItem = providerMap.get(key) ?? {
+      id: gw.id, name: gw.id, baseUrl: gw.baseUrl, modelsCount: 0, configured: false, description: t('models.gatewayDynamicDescription'),
     }
+    provider.name = gw.label || provider.name || gw.id
+    provider.baseUrl = gw.baseUrl || provider.baseUrl
+    provider.custom = true
+    provider.protocol = gw.protocol
+    provider.gatewayModels = [...(gw.models ?? [])]
+    provider.configured ||= Boolean(gw.enabled)
+    if (!provider.models?.length) {
+      provider.models = provider.gatewayModels.map((id) => ({ id, name: id, enabled: true }))
+      provider.modelsCount = provider.models.length
+    }
+    providerMap.set(key, provider)
   }
 
   for (const [key, p] of providerMap) {

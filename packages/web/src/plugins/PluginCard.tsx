@@ -4,7 +4,7 @@ import {
   Badge, Button, DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuPortal, DropdownMenuTrigger,
   HelmxIcon, IconButton, SelectCard, Stack, StatusLight, Switch, isSplitOpenClick,
 } from '@helmx/ui'
-import { useOptionalWebLocale } from '../centers/center-hooks.js'
+import { useWebLocale } from '../i18n/use-web-locale.js'
 import { formatVersionTag } from '../centers/center-utils.js'
 import { isPluginSummaryActive } from '../lib/live-state.js'
 import { useHelmxSelector, useOptionalGroupedUi, useOptionalStoreActions } from '../lib/store-context.js'
@@ -16,7 +16,7 @@ export function PluginScreenActions({ screen, title, cardName }: {
   title: string
   cardName?: string
 }) {
-  const { t } = useOptionalWebLocale()
+  const { t } = useWebLocale()
   const actions = useOptionalStoreActions()
   const inGroup = useHelmxSelector((state) => state.locationTargets.primaryTarget.kind === 'group', () => false)
   if (!actions) return null
@@ -63,7 +63,7 @@ export interface PluginCardProps {
 export function PluginCard({
   plugin, selected, onSelect, onToggle, toggling = false, onUpdate, updating = false, updateDisabled = false,
 }: PluginCardProps): React.JSX.Element {
-  const { locale, t } = useOptionalWebLocale()
+  const { locale, t } = useWebLocale()
   const groupedUi = useOptionalGroupedUi()
   const name = resolveLocalizedText(plugin.name, locale) || plugin.id
   const description = getPluginDescription(plugin, locale, t)

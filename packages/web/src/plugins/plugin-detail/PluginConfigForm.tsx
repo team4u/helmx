@@ -5,6 +5,7 @@ import {
   type SchemaFieldControlCopy, type SchemaFormDraftValue, type SchemaFormFieldSpec,
 } from '@helmx/plugin-client'
 import { Badge, Button, EmptyState, HelperText, HelmxIcon, SearchBox, Stack } from '@helmx/ui'
+import { usePendingActions } from '../../centers/center-hooks.js'
 import { CollapsibleSettingsGroup, StatusCallout } from '../../centers/CenterPrimitives.js'
 import { buildModelPickerControlCopy } from '../../conversation/model-picker-adapter.js'
 import { createWebTranslator } from '../../i18n/catalog.js'
@@ -46,9 +47,9 @@ export function PluginConfigForm({ pluginId, pluginName, config, locale, onSaved
   const baseline = useMemo(() => buildSchemaFormInitialState(fields, config.values).values, [fields, config.values])
   const previousBaseline = useRef(baseline)
   const [values, setValues] = useState(baseline)
-  const [writing, setWriting] = useState(false)
-  const writingRef = useRef(false)
-  const [savePending, setSavePending] = useState(false)
+  const writes = usePendingActions<'save' | 'reset'>(pluginId)
+  const writing = writes.pending.has(pluginId)
+  const savePending = writes.pending.get(pluginId) === 'save'
   const [requestError, setRequestError] = useState<{ message: string; retry: () => void; fields: Record<string, string> } | null>(null)
   const [submitAttempted, setSubmitAttempted] = useState(false)
   const [searchQuery, setSearchQuery] = useState('')
@@ -108,38 +109,33 @@ export function PluginConfigForm({ pluginId, pluginName, config, locale, onSaved
     return describeFields(fields, [])
   }, [config, fields, isSearching, pluginId, revealedAnchor, t])
 
-  async function writePatch(payload: Record<string, unknown>, reset?: { field: SchemaFormFieldSpec; path: readonly string[] }): Promise<void> {
-    if (writingRef.current) return
-    writingRef.current = true
-    setWriting(true)
-    setSavePending(reset === undefined)
-    setRequestError(null)
-    setFeedback(null)
-    try {
-      await pluginsApi.setConfig(pluginId, payload)
-      if (reset === undefined) {
-        setValues(previousBaseline.current)
-        onNotice(t('plugins.config.savedNotice', { name: pluginName || pluginId }), 'success')
-      } else {
-        setValues((prev) => updatePluginConfigDraft(prev, reset.path, pluginConfigDraftAt(previousBaseline.current, reset.path)))
-        onNotice(t(reset.field.secret ? 'plugins.config.clearedNotice' : 'plugins.config.resetNotice', { field: reset.field.label }), 'success')
-      }
-      setSubmitAttempted(false)
-      await onSaved()
-    } catch (err) {
+  const writePatch = (payload: Record<string, unknown>, reset?: { field: SchemaFormFieldSpec; path: readonly string[] }): Promise<void> =>
+    writes.run(pluginId, reset ? 'reset' : 'save', async (current) => {
+      setRequestError(null)
       setFeedback(null)
-      const fields = schemaFormErrorsFrom(err)
-      if (Object.keys(fields).length > 0) setSearchQuery('')
-      setRequestError({ message: errorText(err), fields, retry: reset === undefined ? () => saveRef.current() : () => void writePatch(payload, reset) })
-    } finally {
-      writingRef.current = false
-      setWriting(false)
-      setSavePending(false)
-    }
-  }
+      try {
+        await pluginsApi.setConfig(pluginId, payload)
+        if (!current()) return
+        if (reset === undefined) {
+          setValues(previousBaseline.current)
+          onNotice(t('plugins.config.savedNotice', { name: pluginName || pluginId }), 'success')
+        } else {
+          setValues((prev) => updatePluginConfigDraft(prev, reset.path, pluginConfigDraftAt(previousBaseline.current, reset.path)))
+          onNotice(t(reset.field.secret ? 'plugins.config.clearedNotice' : 'plugins.config.resetNotice', { field: reset.field.label }), 'success')
+        }
+        setSubmitAttempted(false)
+        await onSaved()
+      } catch (err) {
+        if (!current()) return
+        setFeedback(null)
+        const fields = schemaFormErrorsFrom(err)
+        if (Object.keys(fields).length > 0) setSearchQuery('')
+        setRequestError({ message: errorText(err), fields, retry: reset === undefined ? () => saveRef.current() : () => void writePatch(payload, reset) })
+      }
+    })
 
   const save = () => {
-    if (writingRef.current || !hasChanges) return
+    if (writes.isBusy() || !hasChanges) return
     setRequestError(null)
     setSubmitAttempted(true)
     if (validation.firstError !== undefined) {

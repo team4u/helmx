@@ -91,5 +91,5 @@ export interface OmniboxDomainModule {
   buildContextCommands?: (ctx: OmniboxDomainBuildContext) => OmniboxItem[]
   buildConversationItems?: (ctx: OmniboxDomainBuildContext) => OmniboxItem[]
   buildRecentConversationItems?: (ctx: OmniboxDomainBuildContext) => OmniboxItem[]
-  describeActiveSurface?: (ctx: OmniboxDomainBuildContext) => OmniboxActiveSurfaceSpec | null
+  describeActiveSurface?: (ctx: OmniboxDomainBuildContext, pages?: OmniboxItem[]) => OmniboxActiveSurfaceSpec | null
 }

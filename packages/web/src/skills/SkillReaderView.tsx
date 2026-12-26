@@ -1,6 +1,6 @@
 import { captureMarkdownViewport, collectMarkdownBlocks, parseMarkdownViewport, restoreMarkdownViewport } from '@helmx/plugin-client'
 import type * as React from 'react'
-import { useEffect, useId, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import { formatSkillOrigin, type SkillSummary } from '@helmx/protocol/browser'
 import {
   Badge, Button, CopyButton, EmptyState, HelmxIcon, IconButton, LoadingState, PaneToolbar,
@@ -11,7 +11,7 @@ import { CenterTabSwitch, StatusCallout } from '../centers/CenterPrimitives.js'
 import { MarkdownNoticeContext } from '../conversation/markdown-notice-context.js'
 import { CodeBlockView, MarkdownView } from '../conversation/MarkdownView.js'
 import { useWebLocale } from '../i18n/use-web-locale.js'
-import { errorText } from '../lib/error-text.js'
+import { useResourceRead } from '../ui/use-resource-read.js'
 import type { HelmxStoreActions } from '../lib/helmx-store.js'
 import type { ResolvedTarget } from '../lib/types.js'
 import { getSkillSourceBadge, resolveSkillOwnerTarget, skillsApi } from './skill-center-model.js'
@@ -141,11 +141,8 @@ export interface SkillReaderViewProps {
 
 export function SkillReaderView({ skill, open, inline = false, initialContent, nodeScope, readSkill, catalogLoading = false, catalogError = null }: SkillReaderViewProps): React.JSX.Element {
   const { t } = useWebLocale()
-  const [loading, setLoading] = useState(false)
-  const [loaded, setLoaded] = useState<{ key: string; text: string } | null>(null)
   const scrollRef = useRef<HTMLDivElement>(null)
   const bodyRef = useRef<HTMLDivElement>(null)
-  const [error, setError] = useState<string | null>(null)
   const skillKey = JSON.stringify([skill?.id, nodeScope?.nodeId, nodeScope?.cwd, nodeScope?.conversationId, skill?.origin ?? skill?.sourceRoot])
   const [selected, setSelected] = useState({ skillKey, path: '' })
   const activePath = selected.skillKey === skillKey ? selected.path : ''
@@ -154,7 +151,6 @@ export function SkillReaderView({ skill, open, inline = false, initialContent, n
   const [codeWrapped, setCodeWrapped] = useState(false)
   const [linkNotice, setLinkNotice] = useState<Parameters<HelmxStoreActions['pushNotice']>[0] | null>(null)
   useEffect(() => { setLinkNotice(null) }, [open, skillKey, activePath])
-  const loadGenRef = useRef(0)
 
   const files = useMemo(() => buildSkillFileList(skill?.references, t), [skill?.references, t])
   const activeIndex = Math.max(0, files.findIndex((f) => f.path === activePath))
@@ -164,20 +160,15 @@ export function SkillReaderView({ skill, open, inline = false, initialContent, n
   const richText = isMarkdown && viewMode === 'rich'
 
   const fileKey = `${skillKey}/${activePath}`
-  const content = loaded?.key === fileKey ? loaded.text : activePath === '' ? initialContent ?? '' : ''
-  const ready = open && skill !== undefined && loaded?.key === fileKey && !loading && !error
+  const load = useCallback(async () => {
+    const result = await (readSkill ?? skillsApi.read)(skill!.id, activePath || undefined)
+    return result.text ?? ''
+  }, [skill?.id, activePath, readSkill])
+  const { data, loading, error } = useResourceRead(open && skill ? fileKey : null, load, { keepOnError: true, initialLoading: false })
+  const content = data ?? (activePath === '' ? initialContent ?? '' : '')
+  const ready = open && data !== null && !loading && !error
 
   useEffect(() => { setViewMode('rich') }, [skill?.id])
-
-  useEffect(() => {
-    if (!skill || !open) { setLoaded(null); setError(null); setLoading(false); return }
-    const gen = ++loadGenRef.current
-    setLoading(true); setError(null)
-    ;(readSkill ?? skillsApi.read)(skill.id, activePath || undefined)
-      .then((res) => { if (loadGenRef.current === gen) { setLoaded({ key: fileKey, text: res.text ?? '' }); setLoading(false) } })
-      .catch((err) => { if (loadGenRef.current === gen) { setError(errorText(err)); setLoading(false) } })
-    return () => { loadGenRef.current += 1 }
-  }, [skill?.id, activePath, open, readSkill, fileKey])
 
   useIsomorphicLayoutEffect(() => { if (scrollRef.current) scrollRef.current.scrollTop = 0 }, [fileKey, richText])
 

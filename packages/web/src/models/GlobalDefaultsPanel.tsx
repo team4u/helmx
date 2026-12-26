@@ -3,10 +3,9 @@ import { Badge, Button, Card, EmptyState, Field, HelperText, IconButton, Select,
 import { useHostModels } from '@helmx/plugin-client'
 import { resolveDefaultChainThinkingLevel } from '@helmx/plugin-client/pure'
 import { CenterModelPicker, CollapsibleSettingsGroup, OverrideChainStrip, SectionTitle, StatusCallout } from '../centers/CenterPrimitives.js'
-import { notify, useAsyncOps, useOptionalProfiles } from '../centers/center-hooks.js'
+import { notify, useDialogTasks, useOptionalProfiles } from '../centers/center-hooks.js'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { assetsApi } from '../lib/api.js'
-import { errorText } from '../lib/error-text.js'
 import { useOptionalConversations, useOptionalStoreActions } from '../lib/store-context.js'
 import {
   buildGlobalDefaultsOverrideOverview, findInvalidModelThinkingRowIndices, matchGlobalDefaultsSections,
@@ -48,13 +47,13 @@ export function GlobalDefaultsPanel({ defaultModelInfo, onSaved, searchQuery = '
   const profiles = useOptionalProfiles() ?? []
   const conversations = useOptionalConversations() ?? []
   const { t } = useWebLocale()
-  const ops = useAsyncOps<'save'>()
+  const { pending, execute } = useDialogTasks<'save'>('defaults')
   const syncGenRef = useRef(0)
   const [draft, setDraft] = useState<DefaultsDraft>(() => toDraft(defaultModelInfo))
   const draftRef = useRef(draft)
   draftRef.current = draft
   const syncedSnapRef = useRef(snap(defaultModelInfo))
-  const [saving, setSaving] = useState(false)
+  const saving = pending.has('save')
   const [saveError, setSaveError] = useState<string | null>(null)
   const [previewProfileId, setPreviewProfileId] = useState('')
 
@@ -92,34 +91,27 @@ export function GlobalDefaultsPanel({ defaultModelInfo, onSaved, searchQuery = '
     profiles, conversations, previewProfileId, catalog: hostModels, displayModel,
   }, t), [draft.model, resolvedGlobalLevel, profiles, conversations, previewProfileId, hostModels, displayModel, t])
 
-  const handleSave = async () => {
-    const isCurrent = ops.begin('save')
+  const handleSave = () => execute('save', async (isCurrent) => {
     const reqSyncGen = syncGenRef.current
-    setSaving(true); setSaveError(null)
-    try {
-      const issue = reviewModelThinkingRows(draft.rows)
-      if (issue !== null) {
-        setSaveError(t(issue.kind === 'duplicate' ? 'models.defaults.perModelDuplicate' : 'models.defaults.perModelMissingLevel', { model: displayModel(issue.model).title }))
-        return
-      }
-      const res = await assetsApi.setDefaultModel(draft.model, draft.level, draft.compactionModel, draft.compactionLevel, undefined, modelThinkingLevelsFromRows(draft.rows))
-      if (!isCurrent() || reqSyncGen !== syncGenRef.current) return
-      await actions?.refreshAssets?.()
-      if (!isCurrent()) return
-      const savedInfo: DefaultModelInfo = {
-        defaultModel: res.defaultModel, defaultThinkingLevel: res.defaultThinkingLevel, modelThinkingLevels: res.modelThinkingLevels,
-        defaultCompactionModel: res.defaultCompactionModel, defaultCompactionThinkingLevel: res.defaultCompactionThinkingLevel,
-      }
-      syncedSnapRef.current = snap(savedInfo)
-      setDraft(toDraft(savedInfo))
-      onSaved(savedInfo)
-      notify(actions?.pushNotice, 'success', t('models.defaults.noticeSaved'))
-    } catch (err) {
-      if (isCurrent()) setSaveError(errorText(err))
-    } finally {
-      if (isCurrent()) setSaving(false)
+    setSaveError(null)
+    const issue = reviewModelThinkingRows(draft.rows)
+    if (issue !== null) {
+      setSaveError(t(issue.kind === 'duplicate' ? 'models.defaults.perModelDuplicate' : 'models.defaults.perModelMissingLevel', { model: displayModel(issue.model).title }))
+      return
     }
-  }
+    const res = await assetsApi.setDefaultModel(draft.model, draft.level, draft.compactionModel, draft.compactionLevel, undefined, modelThinkingLevelsFromRows(draft.rows))
+    if (!isCurrent() || reqSyncGen !== syncGenRef.current) return
+    await actions?.refreshAssets?.()
+    if (!isCurrent()) return
+    const savedInfo: DefaultModelInfo = {
+      defaultModel: res.defaultModel, defaultThinkingLevel: res.defaultThinkingLevel, modelThinkingLevels: res.modelThinkingLevels,
+      defaultCompactionModel: res.defaultCompactionModel, defaultCompactionThinkingLevel: res.defaultCompactionThinkingLevel,
+    }
+    syncedSnapRef.current = snap(savedInfo)
+    setDraft(toDraft(savedInfo))
+    onSaved(savedInfo)
+    notify(actions?.pushNotice, 'success', t('models.defaults.noticeSaved'))
+  }, setSaveError)
 
   return (
     <div className="model-defaults-panel flex-col gap-2" data-search-anchor="models:defaults">

@@ -297,7 +297,7 @@ describe('omnibox-modal', () => {
   test('SWR suggest cache, revalidation, First-Paint Anchor anti-race, Context Pill, Backspace/Esc, models fallback & regressions', async () => {
     const fetchLog: string[] = []
     let pendingSearch: ((res: Response) => void) | undefined
-    let pendingSuggest: ((res: Response) => void) | undefined
+    let pendingSuggest: (() => void) | undefined
     let deferSuggest = false
     let suggestCount = 0
     let partialCalls = 0
@@ -305,6 +305,11 @@ describe('omnibox-modal', () => {
     let tiersEnabled = true
     let fakeNow = 10_000
     let models503 = false
+    function suggest(response: () => Response) {
+      if (!deferSuggest) return Promise.resolve(response())
+      deferSuggest = false
+      return new Promise<Response>((resolve) => { pendingSuggest = () => resolve(response()) })
+    }
 
     setFetch((url) => {
       const u = urlStrOf(url)
@@ -317,8 +322,7 @@ describe('omnibox-modal', () => {
         }
         if (u.includes('pluginId=ext%3Aother')) {
           const mk = () => jsonOk({ surface: { kind: 'screen', pluginId: 'ext:other', screenId: 'board' }, items: [{ id: 'ext:other/board-1', pluginId: 'ext:other', itemId: 'board-1', kind: 'resource', title: 'Other Board Item', target: 'screen:ext:other/board', score: 90, contextMatch: 'primary' }] } satisfies OmniboxSuggestResponse)
-          if (deferSuggest) { deferSuggest = false; return new Promise<Response>((r) => { pendingSuggest = () => r(mk()) }) }
-          return Promise.resolve(mk())
+          return suggest(mk)
         }
         if (u.includes('screenId=partial')) {
           partialCalls++
@@ -328,8 +332,7 @@ describe('omnibox-modal', () => {
         }
         const seq = ++suggestCount
         const mk = () => jsonOk({ surface: { kind: 'screen', pluginId: 'ext:notes', screenId: 'library', params: { folder: 'work' } }, items: [{ id: `ext:notes/recent-${seq}`, pluginId: 'ext:notes', itemId: `recent-${seq}`, kind: 'resource', title: `Recent Note #${seq}`, target: `screen:ext:notes/library?note=recent-${seq}`, score: 90, contextMatch: 'primary' }] } satisfies OmniboxSuggestResponse)
-        if (deferSuggest) { deferSuggest = false; return new Promise<Response>((r) => { pendingSuggest = () => r(mk()) }) }
-        return Promise.resolve(mk())
+        return suggest(mk)
       }
       if (u.includes('/api/omnibox/search')) return new Promise<Response>((r) => { pendingSearch = r })
       return Promise.resolve(jsonOk({}))
@@ -360,23 +363,29 @@ describe('omnibox-modal', () => {
     fakeNow += 10_000; await open(); assert.equal(suggestCount, 1)
     fakeNow += 35_000; deferSuggest = true; await open()
     assert.deepEqual([suggestCount, hasRow('plugin-hit:ext:notes/recent-1')], [2, true])
-    await act(async () => { pendingSuggest!(new Response('{}')); await Promise.resolve() })
+    await act(async () => { pendingSuggest!(); await Promise.resolve() })
     assert.equal(hasRow('plugin-hit:ext:notes/recent-2'), true)
 
     // 2. First-Paint Anchor anti-race on initial & non-prefix edit
     const input = getInput()
-    await actType(input, 'deploy')
-    await waitForCondition(() => pendingSearch !== undefined)
-    assert.equal(selectedId(), 'skill:deploy-skill')
-    await act(async () => { pendingSearch!(jsonOk({ query: 'deploy', messages: [], pluginItems: [{ id: 'ext:notes/deploy-doc', pluginId: 'ext:notes', itemId: 'deploy-doc', kind: 'resource', title: 'Deploy Note', target: 'screen:ext:notes/library?note=deploy-doc', score: 96, contextMatch: 'primary' }] } satisfies OmniboxSearchResponse)); await Promise.resolve() })
-    assert.deepEqual([getRows()[0]?.dataset.omniboxId, getRows()[1]?.dataset.omniboxId, selectedId()], ['plugin-hit:ext:notes/deploy-doc', 'skill:deploy-skill', 'skill:deploy-skill'])
-
-    pendingSearch = undefined
-    await actType(input, 'beta')
-    assert.deepEqual([hasRow('plugin-hit:ext:notes/deploy-doc'), selectedId()], [false, 'skill:beta-skill'])
-    await waitForCondition(() => pendingSearch !== undefined)
-    await act(async () => { pendingSearch!(jsonOk({ query: 'beta', messages: [], pluginItems: [{ id: 'ext:notes/note-beta', pluginId: 'ext:notes', itemId: 'note-beta', kind: 'resource', title: 'Beta Note', target: 'screen:ext:notes/library?note=beta', score: 96, contextMatch: 'primary' }] } satisfies OmniboxSearchResponse)); await Promise.resolve() })
-    assert.deepEqual([getRows()[0]?.dataset.omniboxId, selectedId()], ['plugin-hit:ext:notes/note-beta', 'skill:beta-skill'])
+    for (const [query, note, title, param] of [
+      ['deploy', 'deploy-doc', 'Deploy Note', 'deploy-doc'],
+      ['beta', 'note-beta', 'Beta Note', 'beta'],
+    ] as const) {
+      pendingSearch = undefined
+      await actType(input, query)
+      const anchor = `skill:${query}-skill`
+      if (query === 'beta') assert.equal(hasRow('plugin-hit:ext:notes/deploy-doc'), false)
+      assert.equal(selectedId(), anchor)
+      await waitForCondition(() => pendingSearch !== undefined)
+      assert.equal(selectedId(), anchor)
+      const hit = {
+        id: `ext:notes/${note}`, pluginId: 'ext:notes', itemId: note, kind: 'resource', title,
+        target: `screen:ext:notes/library?note=${param}`, score: 96, contextMatch: 'primary',
+      } as const
+      await act(async () => pendingSearch!(jsonOk({ query, messages: [], pluginItems: [hit] } satisfies OmniboxSearchResponse)))
+      assert.deepEqual([getRows()[0]?.dataset.omniboxId, getRows()[1]?.dataset.omniboxId, selectedId()], [`plugin-hit:${hit.id}`, anchor, anchor])
+    }
 
     // 3. Context Pill UI, > prefix suspend, Backspace clear, Tab + layered Esc
     await actKey(input, 'ArrowUp')
@@ -406,7 +415,7 @@ describe('omnibox-modal', () => {
     deferSuggest = true
     await act(async () => { store.navActions.applyPrimaryTarget({ kind: 'screen', pluginId: 'ext:other', screenId: 'board' }) })
     assert.equal(hasRow('plugin-hit:ext:notes/recovered-2'), false)
-    await act(async () => { pendingSuggest!(new Response('{}')); await Promise.resolve() })
+    await act(async () => { pendingSuggest!(); await Promise.resolve() })
     assert.equal(hasRow('plugin-hit:ext:other/board-1'), true)
 
     // 5. Models 503 degraded notice + plugin-disable SWR invalidation

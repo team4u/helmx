@@ -1,14 +1,13 @@
 import type * as React from 'react'
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { omitUndefined, type ModelProviderSummary, type ProviderConfig } from '@helmx/protocol/browser'
-import { Badge, HelmxIcon, Stack, usePersistedState, useModelDisplay } from '@helmx/ui'
+import { Badge, HelmxIcon, Stack, useModelDisplay } from '@helmx/ui'
 import { modelCatalogRefreshNotice, resolveModelPickerCopy, useHostModels } from '@helmx/plugin-client'
 import { resolveDefaultChainThinkingLevel } from '@helmx/plugin-client/pure'
 import { CenterTabSwitch, GuidedStepStrip, ToolbarAction } from '../centers/CenterPrimitives.js'
-import { notify, notifyError, centerTabs, useCenterFilters } from '../centers/center-hooks.js'
+import { notify, notifyError, useAsyncOps, usePendingActions, useCenterFilters, useCenterSearch } from '../centers/center-hooks.js'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { assetsApi, coreRpc } from '../lib/api.js'
-import { parseSearchQuery } from '../lib/persisted-view-state.js'
 import { useCredentials, useModelDefaults, useModels, useProviders, useStoreActions } from '../lib/store-context.js'
 import type { ModelsCenterTab } from '../lib/types.js'
 import { useSearchFocusAnchor } from '../lib/use-search-focus-anchor.js'
@@ -19,10 +18,9 @@ import { ModelCard } from './ModelCard.js'
 import { ModelDetailDialog, type CustomGatewayCreateInput, type ProviderSavePayload } from './ModelDetailDialog.js'
 import {
   buildDefaultProviders, buildMergedProviders, buildProviderCategoryCounts, buildProviderSetupSteps,
-  filterProviders, isProviderFilterEligible, sortProvidersConfiguredFirst, type ProviderFilterTab, type ProviderItem,
+  filterProviders, isProviderFilterEligible, sortProvidersConfiguredFirst, type ProviderItem,
 } from './model-center-model.js'
 
-const STATUS_TABS = centerTabs<ProviderFilterTab>(['all', 'configured'])
 
 export interface ModelCenterProps {
   isSplit?: boolean; inlineDialog?: boolean; providers?: ProviderItem[]
@@ -44,7 +42,9 @@ export function ModelCenter({ isSplit = false, inlineDialog = false, providers: 
   const [catalog, setCatalog] = useState<ModelProviderSummary[]>([])
   const [savedDefaultOverride, setSavedDefaultOverride] = useState<DefaultModelInfo | null>(null)
   const [createdGateway, setCreatedGateway] = useState<{ id: string; message: string } | null>(null)
-  const [refreshingCatalog, setRefreshingCatalog] = useState(false)
+  const catalogOps = useAsyncOps<'catalog'>()
+  const refresh = usePendingActions<'refresh'>()
+  const refreshingCatalog = refresh.pending.size > 0
   useEffect(() => { setSavedDefaultOverride(null) }, [modelDefaults])
 
   const defaultModelInfo: DefaultModelInfo | null = useMemo(() => {
@@ -65,23 +65,19 @@ export function ModelCenter({ isSplit = false, inlineDialog = false, providers: 
   const compactionThinkingLevel = defaultModelInfo ? chainLevel(defaultModelInfo.defaultCompactionModel, defaultModelInfo.defaultCompactionThinkingLevel, 'compaction') : ''
 
   useEffect(() => {
-    let cancelled = false
-    void coreRpc.call('models.providers').then((cat) => { if (!cancelled && Array.isArray(cat)) setCatalog(cat) }).catch(() => {})
-    return () => { cancelled = true }
-  }, [models, credentials])
+    const current = catalogOps.begin('catalog')
+    void coreRpc.call('models.providers').then((cat) => { if (current() && Array.isArray(cat)) setCatalog(cat) }).catch(() => {})
+  }, [models, credentials, catalogOps])
 
   const providers = useMemo(
     () => customProviders ? sortProvidersConfiguredFirst(customProviders) : buildMergedProviders(buildDefaultProviders(t), credentials, storeProviders, models, catalog, t),
     [customProviders, credentials, storeProviders, models, catalog, t],
   )
   const statusCounts = useMemo(() => buildProviderCategoryCounts(providers), [providers])
-  const filters = useCenterFilters({
-    isSplit, queryKey: 'models-query', tabKey: 'models-status-tab', defaultTab: 'all',
-    ...STATUS_TABS, counts: statusCounts,
-    getLabel: useCallback((key: ProviderFilterTab) => t(key === 'all' ? 'common.all' : 'status.configured'), [t]),
-  })
-  const [defaultsQuery, setDefaultsQuery] = usePersistedState<string>('models-defaults-query', '', { tier: 'session', scopeKey: isSplit ? 'split' : 'primary', parse: parseSearchQuery })
-  const filteredProviders = useMemo(() => filterProviders(providers, { query: filters.query, statusTab: filters.activeTab }), [providers, filters.query, filters.activeTab])
+  const filters = useCenterFilters(isSplit, 'models', 'status-tab', statusCounts,
+    (key) => t(key === 'all' ? 'common.all' : 'status.configured'))
+  const defaultsSearch = useCenterSearch('models-defaults', isSplit)
+  const filteredProviders = useMemo(() => filterProviders(providers, { query: filters.query, statusTab: filters.categoryTab }), [providers, filters.query, filters.categoryTab])
 
   const nav = useCenterDialogNavigation({
     kind: 'models', isSplit, items: providers, createId: 'new',
@@ -90,23 +86,24 @@ export function ModelCenter({ isSplit = false, inlineDialog = false, providers: 
   })
   const centerTab: ModelsCenterTab = nav.target?.tab ?? 'providers'
   const isProvidersTab = centerTab === 'providers'
-  const hasConfiguredProvider = providers.some((p) => p.configured)
+  const hasConfiguredProvider = statusCounts.configured > 0
   const centerGuideSteps = useMemo(() => buildProviderSetupSteps({
     hasSelectedProvider: nav.isDialogOpen || hasConfiguredProvider, providerConfigured: hasConfiguredProvider,
     hasModelsSynced: models.some((m) => m.available && m.disabled !== true), hasDefaultModel: Boolean(defaultModelInfo?.defaultModel),
   }, t), [nav.isDialogOpen, hasConfiguredProvider, models, defaultModelInfo?.defaultModel, t])
 
-  const handleRefreshAll = async () => {
-    setRefreshingCatalog(true)
+  const handleRefreshAll = () => refresh.run('catalog', 'refresh', async (current) => {
     try {
       const result = await assetsApi.refreshModels()
-      setCatalog(result.providerCatalog)
+      if (current()) {
+        catalogOps.invalidate()
+        setCatalog(result.providerCatalog)
+      }
       await refreshAssets?.()
       const notice = modelCatalogRefreshNotice(result, resolveModelPickerCopy(locale))
       notify(pushNotice, notice.level, notice.title, notice.body)
     } catch (err) { notifyError(pushNotice, resolveModelPickerCopy(locale).catalogRefreshFailed, err) }
-    finally { setRefreshingCatalog(false) }
-  }
+  })
 
   const handleSave = async (providerId: string, data: ProviderSavePayload) => {
     if (onSaveProvider) { await onSaveProvider(providerId, data); return }
@@ -167,7 +164,7 @@ export function ModelCenter({ isSplit = false, inlineDialog = false, providers: 
           <ToolbarAction variant="primary" icon="plus" onClick={nav.openCreate} title={t('models.addCustomGatewayTitle')} label={t('models.addCustomGateway')} />
         </>
       }
-      {...(isProvidersTab ? filters.resourceProps : { searchValue: defaultsQuery, onSearchChange: setDefaultsQuery })}
+      {...(isProvidersTab ? filters.resourceProps : defaultsSearch)}
       searchPlaceholder={t(isProvidersTab ? 'models.searchPlaceholder' : 'models.defaults.searchPlaceholder')}
       searchAriaLabel={t(isProvidersTab ? 'models.searchAria' : 'models.defaults.searchAria')}
       clearSearchLabel={t('common.clearSearch')} resetFiltersLabel={t('common.resetFilters')}
@@ -189,11 +186,11 @@ export function ModelCenter({ isSplit = false, inlineDialog = false, providers: 
         </Stack>
       }
       overlays={
-        <ModelDetailDialog provider={nav.isCreating ? null : nav.selectedItem} isNewCustom={nav.isCreating} existingProviderIds={providers.map((p) => p.id)} open={nav.isDialogOpen} initialSuccess={createdGateway?.id === nav.selectedId ? createdGateway?.message : undefined} onClose={() => { setCreatedGateway(null); nav.close() }} inline={inlineDialog} onSave={handleSave} onCreateCustomGateway={handleCreateCustomGateway} onDeleteCustomGateway={handleDeleteCustomGateway} onTestConnection={onTestConnection} navigate={nav.navigate} />
+        <ModelDetailDialog provider={nav.selectedItem} isNewCustom={nav.isCreating} existingProviderIds={providers.map((p) => p.id)} open={nav.isDialogOpen} initialSuccess={createdGateway?.id === nav.selectedId ? createdGateway?.message : undefined} onClose={() => { setCreatedGateway(null); nav.close() }} inline={inlineDialog} onSave={handleSave} onCreateCustomGateway={handleCreateCustomGateway} onDeleteCustomGateway={handleDeleteCustomGateway} onTestConnection={onTestConnection} navigate={nav.navigate} />
       }
-      customBody={!isProvidersTab ? <GlobalDefaultsPanel defaultModelInfo={defaultModelInfo} onSaved={setSavedDefaultOverride} searchQuery={defaultsQuery} onResetSearch={() => setDefaultsQuery('')} /> : undefined}
+      customBody={!isProvidersTab ? <GlobalDefaultsPanel defaultModelInfo={defaultModelInfo} onSaved={setSavedDefaultOverride} searchQuery={defaultsSearch.searchValue} onResetSearch={() => defaultsSearch.onSearchChange('')} /> : undefined}
       items={filteredProviders} getItemKey={(p) => p.id}
-      renderItem={(p) => <ModelCard provider={p} selected={nav.selectedId === p.id} onSelect={() => nav.select(p.id)} />}
+      renderItem={(p) => <ModelCard provider={p} {...nav.card(p)} />}
     />
   )
 }

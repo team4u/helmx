@@ -1,15 +1,15 @@
 import type * as React from 'react'
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { Button, LoadingState, Select } from '@helmx/ui'
 import { StatusCallout, ToolbarAction } from '../centers/CenterPrimitives.js'
-import { centerTabs, useCenterFilters } from '../centers/center-hooks.js'
+import { useCenterFilters } from '../centers/center-hooks.js'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { useNodes, useSkills, useStoreActions } from '../lib/store-context.js'
 import { ResourceCenter } from '../ui/ResourceCenter.js'
 import { useCenterDialogNavigation, useCenterTarget } from '../ui/use-center-dialog-navigation.js'
 import { SkillCard } from './SkillCard.js'
 import { SkillDetailDialog } from './SkillDetailDialog.js'
-import { buildSkillCategoryCounts, filterSkills, skillCategoryTabLabel, type SkillCategoryTab } from './skill-center-model.js'
+import { buildSkillCategoryCounts, filterSkills, skillCategoryTabLabel } from './skill-center-model.js'
 import type { SkillKitsTransport } from './skill-kits-api.js'
 import { readScopedSkillFile } from './skill-scope-api.js'
 import { HUB_SKILL_NODE_ID, buildSkillNodeOptions, parseSkillCenterNodeId, skillCenterTarget } from './skill-scope-model.js'
@@ -17,7 +17,6 @@ import { useScopedSkillCatalog, useSkillKits } from './use-scoped-skills.js'
 
 export interface SkillCenterProps { isSplit?: boolean; inlineDialog?: boolean; kitsTransport?: SkillKitsTransport }
 
-const CATEGORY_TABS = centerTabs<SkillCategoryTab>(['all', 'core', 'builtin', 'plugins', 'agents', 'node', 'workspace'])
 
 export function SkillCenter({ isSplit = false, inlineDialog = false, kitsTransport }: SkillCenterProps): React.JSX.Element {
   const hubSkills = useSkills() ?? []
@@ -35,12 +34,8 @@ export function SkillCenter({ isSplit = false, inlineDialog = false, kitsTranspo
   const skillKits = useSkillKits(scope, t, reloadSeq + kitsReloadSeq, kitsTransport)
   const skills = useMemo(() => (scope === undefined ? hubSkills : (scopedCatalog.catalog?.skills ?? [])), [scope, hubSkills, scopedCatalog.catalog])
   const counts = useMemo(() => buildSkillCategoryCounts(skills), [skills])
-  const getLabel = useCallback((key: SkillCategoryTab) => skillCategoryTabLabel(key, t), [t])
-  const filters = useCenterFilters({
-    isSplit, queryKey: 'skills-query', tabKey: 'skills-category-tab', defaultTab: 'all',
-    ...CATEGORY_TABS, counts, getLabel,
-  })
-  const filteredSkills = useMemo(() => filterSkills(skills, { query: filters.query, categoryTab: filters.activeTab }), [skills, filters.query, filters.activeTab])
+  const filters = useCenterFilters(isSplit, 'skills', 'category-tab', counts, (key) => skillCategoryTabLabel(key, t))
+  const filteredSkills = useMemo(() => filterSkills(skills, filters), [skills, filters.query, filters.categoryTab])
 
   const nav = useCenterDialogNavigation({
     kind: 'skills', isSplit, items: skills,
@@ -107,13 +102,13 @@ export function SkillCenter({ isSplit = false, inlineDialog = false, kitsTranspo
       ) : undefined}
       overlays={
         <SkillDetailDialog
-          skill={nav.selectedItem} open={nav.isDialogOpen} onClose={nav.close} isSplit={isSplit}
+          skill={nav.selectedItem} {...nav.dialog} isSplit={isSplit}
           onOpenOwner={nav.navigate} kitStatus={nav.selectedItem ? skillKits.kitsBySkillId.get(nav.selectedItem.id) : undefined}
           inline={inlineDialog} readSkill={drawerReader} nodeScope={scope}
         />
       }
       items={filteredSkills} getItemKey={(s) => s.id}
-      renderItem={(s) => <SkillCard skill={s} kitStatus={skillKits.kitsBySkillId.get(s.id)} selected={nav.selectedId === s.id} onSelect={() => nav.select(s.id)} />}
+      renderItem={(s) => <SkillCard skill={s} kitStatus={skillKits.kitsBySkillId.get(s.id)} {...nav.card(s)} />}
     />
   )
 }

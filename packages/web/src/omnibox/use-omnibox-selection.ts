@@ -17,14 +17,8 @@ interface SelectionState { key: string; userSelectedId: string | null; implicitA
 
 export function useOmniboxSelection(
   rows: ReadonlyArray<{ readonly id: string }>,
-  options?: UseOmniboxSelectionOptions,
+  { query = '', scope = 'all', contextOnly = false, isSearchPending, pinSelection }: UseOmniboxSelectionOptions = {},
 ) {
-  const query = options?.query ?? ''
-  const scope = options?.scope ?? 'all'
-  const contextOnly = options?.contextOnly === true
-  const isSearchPending = options?.isSearchPending === true
-  const pinSelection = options?.pinSelection === true
-
   const searchKey = `${query}\0${scope}\0${contextOnly ? '1' : '0'}`
   const canCaptureAnchor = pinSelection || (query.trim() !== '' && isSearchPending && !contextOnly)
 
@@ -64,46 +58,31 @@ export function useOmniboxSelection(
     }
   }, [selectedIdx])
 
-  const setUserSelection = useCallback((rowId: string) => {
-    setState((prev) => ({ key: searchKey, userSelectedId: rowId, implicitAnchorId: prev.key === searchKey ? prev.implicitAnchorId : null }))
+  const select = useCallback((id: string | null, pointer = false) => {
+    ignoreHoverRef.current = !pointer
+    setState((prev) => ({
+      key: searchKey, userSelectedId: id,
+      implicitAnchorId: id !== null && prev.key === searchKey ? prev.implicitAnchorId : null,
+    }))
   }, [searchKey])
-
-  const resetSelection = useCallback(() => {
-    setState({ key: searchKey, userSelectedId: null, implicitAnchorId: null })
-    ignoreHoverRef.current = true
-  }, [searchKey])
-
-  const selectRowId = useCallback((rowId: string) => {
-    ignoreHoverRef.current = true
-    setUserSelection(rowId)
-  }, [setUserSelection])
-
-  const selectIndex = useCallback((index: number) => {
-    if (rows.length) selectRowId(rows[index]!.id)
+  const resetSelection = useCallback(() => select(null), [select])
+  const selectRowId = useCallback((id: string) => select(id), [select])
+  const selectIndex = (index: number) => {
+    if (rows.length) select(rows[index]!.id)
     else ignoreHoverRef.current = true
-  }, [rows, selectRowId])
-  const moveSelection = useCallback((delta: 1 | -1) => {
-    selectIndex(rows.length ? (selectedIdx + delta + rows.length) % rows.length : 0)
-  }, [rows.length, selectedIdx, selectIndex])
-  const jumpToBoundary = useCallback((edge: 'start' | 'end') => {
-    selectIndex(edge === 'start' ? 0 : rows.length - 1)
-  }, [rows.length, selectIndex])
-  const stepSelection = useCallback((delta: number) => {
-    selectIndex(Math.min(rows.length - 1, Math.max(0, selectedIdx + delta)))
-  }, [rows.length, selectedIdx, selectIndex])
+  }
+  const moveSelection = (delta: 1 | -1) => selectIndex(rows.length ? (selectedIdx + delta + rows.length) % rows.length : 0)
+  const jumpToBoundary = (edge: 'start' | 'end') => selectIndex(edge === 'start' ? 0 : rows.length - 1)
+  const stepSelection = (delta: number) => selectIndex(Math.min(rows.length - 1, Math.max(0, selectedIdx + delta)))
 
-  const handleRowPointerHover = useCallback((rowId: string, clientX: number, clientY: number, isMove: boolean) => {
+  const handleRowPointerHover = useCallback((id: string, x: number, y: number, isMove: boolean) => {
     if (isMove) {
       const prev = lastPointerPosRef.current
-      if (prev === null || clientX !== prev.x || clientY !== prev.y) {
-        lastPointerPosRef.current = { x: clientX, y: clientY }
-        ignoreHoverRef.current = false
-        setUserSelection(rowId)
-      }
-      return
-    }
-    if (!ignoreHoverRef.current) setUserSelection(rowId)
-  }, [setUserSelection])
+      if (prev?.x === x && prev.y === y) return
+      lastPointerPosRef.current = { x, y }
+    } else if (ignoreHoverRef.current) return
+    select(id, true)
+  }, [select])
 
   return {
     selectedId: effectiveSelectedId, implicitAnchorId, selectedIdx, rowIndexById, listRef,

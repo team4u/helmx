@@ -1,7 +1,7 @@
 import type * as React from 'react'
-import { useCallback, useMemo } from 'react'
+import { useMemo } from 'react'
 import { ToolbarAction } from '../centers/CenterPrimitives.js'
-import { centerTabs, useCenterFilters } from '../centers/center-hooks.js'
+import { useCenterFilters } from '../centers/center-hooks.js'
 import type { WebMessageKey } from '../i18n/catalog.js'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { useNodes, useStoreActions } from '../lib/store-context.js'
@@ -13,7 +13,6 @@ import { buildNodeCategoryCounts, filterNodes, type NodeCategoryTab, type NodeIn
 
 export interface NodeCenterProps { isSplit?: boolean; inlineDialog?: boolean }
 
-const CATEGORY_TABS = centerTabs<NodeCategoryTab>(['all', 'local', 'remote', 'online', 'offline'])
 const CATEGORY_LABEL_KEYS: Readonly<Record<NodeCategoryTab, WebMessageKey>> = {
   all: 'common.all', local: 'common.localMachine', remote: 'nodes.remote', online: 'status.online', offline: 'status.offline',
 }
@@ -28,12 +27,8 @@ export function NodeCenter({ isSplit = false, inlineDialog = false }: NodeCenter
     buildTarget: (nodeId) => (nodeId !== undefined ? { kind: 'nodes', nodeId } : { kind: 'nodes' }),
   })
   const counts = useMemo(() => buildNodeCategoryCounts(nodes), [nodes])
-  const getLabel = useCallback((key: NodeCategoryTab) => t(CATEGORY_LABEL_KEYS[key]), [t])
-  const filters = useCenterFilters({
-    isSplit, queryKey: 'nodes-query', tabKey: 'nodes-category-tab', defaultTab: 'all',
-    ...CATEGORY_TABS, counts, getLabel,
-  })
-  const filteredNodes = useMemo(() => filterNodes(nodes, { query: filters.query, categoryTab: filters.activeTab }), [nodes, filters.query, filters.activeTab])
+  const filters = useCenterFilters(isSplit, 'nodes', 'category-tab', counts, (key) => t(CATEGORY_LABEL_KEYS[key]))
+  const filteredNodes = useMemo(() => filterNodes(nodes, filters), [nodes, filters.query, filters.categoryTab])
 
   return (
     <ResourceCenter
@@ -43,9 +38,9 @@ export function NodeCenter({ isSplit = false, inlineDialog = false }: NodeCenter
       emptyTitle={t('nodes.emptyTitle')} emptyHint={t('nodes.emptyHint')}
       {...filters.resourceProps}
       actions={<ToolbarAction variant="primary" icon="plus" onClick={nav.openCreate} title={t('nodes.connectTitle')} label={t('nodes.connect')} />}
-      overlays={<NodeDetailDialog node={nav.isCreating ? null : nav.selectedItem} open={nav.isDialogOpen} isNew={nav.isCreating} onClose={nav.close} onRefresh={refreshNodes} inline={inlineDialog} />}
+      overlays={<NodeDetailDialog node={nav.selectedItem} {...nav.dialog} isNew={nav.isCreating} onRefresh={refreshNodes} inline={inlineDialog} />}
       items={filteredNodes} getItemKey={(n) => n.id}
-      renderItem={(n) => <NodeCard node={n} selected={nav.selectedId === n.id} onSelect={() => nav.select(n.id)} />}
+      renderItem={(n) => <NodeCard node={n} {...nav.card(n)} />}
     />
   )
 }

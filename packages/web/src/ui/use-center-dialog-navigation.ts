@@ -43,10 +43,13 @@ export function useCenterDialogNavigation<K extends CenterTargetKind, T extends 
     (next: ResolvedTarget, opts?: CenterNavigateOptions) => actions.openTarget(next, isSplit ? { split: true, ...opts } : opts),
     [actions, isSplit],
   )
+  const select = (id: string) => navigate(buildTarget(id))
+  const close = () => navigate(buildTarget())
   return {
+    card: ({ id }: T) => ({ selected: selectedId === id, onSelect: () => select(id) }),
+    dialog: { open: isDialogOpen, onClose: close },
     target, selectedId, selectedItem, isCreating, isDialogOpen, navigate,
-    select: (id: string) => navigate(buildTarget(id)),
+    select, close,
     openCreate: () => { if (createId !== undefined) navigate(buildTarget(createId)) },
-    close: () => navigate(buildTarget()),
   }
 }

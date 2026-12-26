@@ -1,9 +1,8 @@
-import { usePendingPluginActions } from './plugin-detail/use-plugin-dialog-actions.js'
 import type * as React from 'react'
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useMemo, useState } from 'react'
 import { resolveLocalizedText, type PluginSummary } from '@helmx/protocol/browser'
 import { ToolbarAction } from '../centers/CenterPrimitives.js'
-import { notify, useAsyncOps, centerTabs, useCenterFilters } from '../centers/center-hooks.js'
+import { notify, useAsyncOps, usePendingActions, useCenterFilters } from '../centers/center-hooks.js'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { pluginsApi } from '../lib/api.js'
 import { useCatalogActions, useOptionalGroupedUi, usePluginConfigCatalog, usePlugins, useSkills, useStoreActions } from '../lib/store-context.js'
@@ -11,15 +10,13 @@ import type { PluginsCenterTab, ResolvedTarget } from '../lib/types.js'
 import { ResourceCenter } from '../ui/ResourceCenter.js'
 import { useCenterDialogNavigation } from '../ui/use-center-dialog-navigation.js'
 import { CoreCapabilityCard, CoreCapabilityDetailDialog } from './CoreCapabilityDetailDialog.js'
-import { buildCoreCapabilityOwners, coreCapabilityFilterLabel, filterCoreCapabilities, summarizeCoreCapabilities, type CoreCapabilityFilter, type CoreCapabilityOwner } from './core-capability-model.js'
+import { buildCoreCapabilityOwners, coreCapabilityFilterLabel, filterCoreCapabilities, summarizeCoreCapabilities, type CoreCapabilityOwner } from './core-capability-model.js'
 import { PluginCard } from './PluginCard.js'
 import { PluginDetailDialog } from './PluginDetailDialog.js'
 import { PluginInstallModal } from './PluginInstallModal.js'
-import { filterPlugins, pluginStatusTabLabel, pluginsCenterTab, summarizePlugins, type PluginStatusFilter } from './plugin-center-model.js'
+import { filterPlugins, pluginStatusTabLabel, pluginsCenterTab, summarizePlugins } from './plugin-center-model.js'
 import { formatBatchUpdateSummary, formatUpdateResultDetail, isPluginConflict, listManagedPlugins, pluginPackageErrorText, pluginToggleErrorText } from './plugin-package-model.js'
 
-const PLUGIN_STATUS_TABS = centerTabs<PluginStatusFilter>(['all', 'views', 'enabled', 'disabled'])
-const CORE_FILTER_TABS = centerTabs<CoreCapabilityFilter>(['all', 'actions', 'skills'])
 const coreTarget = (coreOwner?: string, coreAction?: string): Extract<ResolvedTarget, { kind: 'plugins' }> => ({
   kind: 'plugins', tab: 'core', ...(coreOwner !== undefined ? { coreOwner } : {}), ...(coreAction !== undefined ? { coreAction } : {}),
 })
@@ -36,23 +33,20 @@ export function PluginCenter({ isSplit = false, inlineDialog = false }: PluginCe
   const { locale, t } = useWebLocale()
   const ops = useAsyncOps<'refresh'>()
 
-  const [refreshingCore, setRefreshingCore] = useState(false)
-  const { pending: togglingIds, run: toggle } = usePendingPluginActions(ops.isMounted)
-  const { pending: updatingIds, run: update, isBusy: updating } = usePendingPluginActions(ops.isMounted)
+  const coreRefresh = usePendingActions<'refresh'>()
+  const refreshingCore = coreRefresh.pending.size > 0
+  const { pending: togglingIds, run: toggle } = usePendingActions()
+  const { pending: updatingIds, run: update, isBusy: updating } = usePendingActions()
   const [installOpen, setInstallOpen] = useState(false)
   const [batchUpdate, setBatchUpdate] = useState<{ current: number; total: number } | null>(null)
-  const [refreshTick, setRefreshTick] = useState(0)
-  const batchRunningRef = useRef(false)
-  const refreshGenRef = useRef(0)
+  const batch = usePendingActions<'batch'>()
 
   const managedPlugins = useMemo(() => listManagedPlugins(plugins), [plugins])
   const statusSummary = useMemo(() => summarizePlugins(plugins, groupedUi), [plugins, groupedUi])
-  const pluginCounts = useMemo(() => ({ all: statusSummary.total, views: statusSummary.withViews, enabled: statusSummary.enabled, disabled: statusSummary.disabled }), [statusSummary])
-  const pluginFilters = useCenterFilters({
-    isSplit, queryKey: 'plugins-query', tabKey: 'plugins-status-filter', defaultTab: 'all',
-    ...PLUGIN_STATUS_TABS, counts: pluginCounts, getLabel: useCallback((k: PluginStatusFilter) => pluginStatusTabLabel(k, t), [t]),
-  })
-  const filteredPlugins = useMemo(() => filterPlugins(plugins, { query: pluginFilters.query, status: pluginFilters.activeTab }, locale, groupedUi, pluginConfigCatalog), [plugins, pluginFilters.query, pluginFilters.activeTab, locale, groupedUi, pluginConfigCatalog])
+  const pluginFilters = useCenterFilters(isSplit, 'plugins', 'status-filter', {
+    all: statusSummary.total, views: statusSummary.withViews, enabled: statusSummary.enabled, disabled: statusSummary.disabled,
+  }, (key) => pluginStatusTabLabel(key, t))
+  const filteredPlugins = useMemo(() => filterPlugins(plugins, { query: pluginFilters.query, status: pluginFilters.categoryTab }, locale, groupedUi, pluginConfigCatalog), [plugins, pluginFilters.query, pluginFilters.categoryTab, locale, groupedUi, pluginConfigCatalog])
 
   const pluginNav = useCenterDialogNavigation({
     kind: 'plugins', isSplit, items: plugins,
@@ -68,31 +62,26 @@ export function PluginCenter({ isSplit = false, inlineDialog = false }: PluginCe
     buildTarget: coreTarget,
   })
   const coreSummary = useMemo(() => summarizeCoreCapabilities(coreOwners), [coreOwners])
-  const coreCounts = useMemo(() => ({ all: coreSummary.total, actions: coreSummary.withActions, skills: coreSummary.withSkills }), [coreSummary])
-  const coreFilters = useCenterFilters({
-    isSplit, queryKey: 'plugins-core-query', tabKey: 'plugins-core-filter', defaultTab: 'all',
-    ...CORE_FILTER_TABS, counts: coreCounts, getLabel: useCallback((k: CoreCapabilityFilter) => coreCapabilityFilterLabel(k, t), [t]),
-  })
-  const filteredCoreOwners = useMemo(() => filterCoreCapabilities(coreOwners, { query: coreFilters.query, filter: coreFilters.activeTab }), [coreOwners, coreFilters.query, coreFilters.activeTab])
-  const selectedCoreActionId = coreNav.target && pluginsCenterTab(coreNav.target) === 'core' ? coreNav.target.coreAction : undefined
+  const coreFilters = useCenterFilters(isSplit, 'plugins-core', 'filter', {
+    all: coreSummary.total, actions: coreSummary.withActions, skills: coreSummary.withSkills,
+  }, (key) => coreCapabilityFilterLabel(key, t))
+  const filteredCoreOwners = useMemo(() => filterCoreCapabilities(coreOwners, { query: coreFilters.query, filter: coreFilters.categoryTab }), [coreOwners, coreFilters.query, coreFilters.categoryTab])
+  const selectedCoreActionId = centerTab === 'core' ? coreNav.target?.coreAction : undefined
 
-  useEffect(() => {
-    if (refreshTick === 0) return
-    const gen = ++refreshGenRef.current
-    void pluginsApi.list().then((list) => { if (refreshGenRef.current === gen) syncPlugins?.(list) }).catch(() => {})
-  }, [refreshTick, syncPlugins])
-
-  const handlePackageChanged = () => setRefreshTick((tick) => tick + 1)
+  const handlePackageChanged = () => {
+    if (!ops.mounted) return
+    const current = ops.begin('refresh')
+    void pluginsApi.list().then((list) => { if (current()) syncPlugins?.(list) }).catch(() => {})
+  }
   const handleTogglePlugin = (plugin: PluginSummary, enabled = !plugin.enabled, options?: { force?: boolean }) =>
     toggle(plugin.id, 'toggle', () => enabled ? pluginsApi.enable(plugin.id) : pluginsApi.disable(plugin.id, options))
 
   const handleListToggle = async (plugin: PluginSummary, enabled: boolean) => {
+    const name = resolveLocalizedText(plugin.name, locale) || plugin.id
     try {
       await handleTogglePlugin(plugin, enabled)
-      const name = resolveLocalizedText(plugin.name, locale) || plugin.id
       notify(pushNotice, 'success', t(enabled ? 'plugins.notice.enabled' : 'plugins.notice.disabled', { name }))
     } catch (err) {
-      const name = resolveLocalizedText(plugin.name, locale) || plugin.id
       const detail = pluginToggleErrorText(err, t)
       notify(pushNotice, 'error', t(enabled ? 'plugins.notice.enableFailed' : 'plugins.notice.disableFailed', { name }),
         !enabled && isPluginConflict(err, 'plugin_in_use') ? t('plugins.notice.inUseHint', { detail }) : detail)
@@ -100,30 +89,28 @@ export function PluginCenter({ isSplit = false, inlineDialog = false }: PluginCe
   }
 
   const handleUpdateSingle = async (plugin: PluginSummary) => {
-    if (!plugin.managed || batchRunningRef.current) return
+    if (!plugin.managed || batch.isBusy()) return
     const name = resolveLocalizedText(plugin.name, locale) || plugin.id
     await update(plugin.id, 'update', async () => {
       try {
         const result = await pluginsApi.update(plugin.id)
-        if (!ops.isMounted()) return
+        if (!ops.mounted) return
         notify(pushNotice, 'success', t('plugins.package.updateNotice', { name, detail: formatUpdateResultDetail(result, t) }))
         handlePackageChanged()
       } catch (err) {
-        if (ops.isMounted()) notify(pushNotice, 'error', t('plugins.package.updateFailedNotice', { name }), pluginPackageErrorText(err, t('plugins.package.action.update'), t))
+        if (ops.mounted) notify(pushNotice, 'error', t('plugins.package.updateFailedNotice', { name }), pluginPackageErrorText(err, t('plugins.package.action.update'), t))
       }
     })
   }
 
-  const handleUpdateAll = async () => {
-    if (batchRunningRef.current || updating()) return
-    const targets = listManagedPlugins(plugins)
-    if (targets.length === 0) return
-    batchRunningRef.current = true
+  const handleUpdateAll = () => batch.run('plugins', 'batch', async (current) => {
+    if (updating() || !managedPlugins.length) return
+    const targets = managedPlugins
     let updated = 0, unchanged = 0
     const failures: string[] = []
     try {
       for (let i = 0; i < targets.length; i += 1) {
-        if (!ops.isMounted()) break
+        if (!current()) break
         const target = targets[i]!
         setBatchUpdate({ current: i + 1, total: targets.length })
         await update(target.id, 'update', async () => {
@@ -131,7 +118,7 @@ export function PluginCenter({ isSplit = false, inlineDialog = false }: PluginCe
           catch (err) { failures.push(`${resolveLocalizedText(target.name, locale) || target.id}: ${pluginPackageErrorText(err, t('plugins.package.action.update'), t)}`) }
         })
       }
-      if (!ops.isMounted()) return
+      if (!current()) return
       handlePackageChanged()
       const failed = failures.length
       const summary = formatBatchUpdateSummary({ updated, unchanged, failed }, t)
@@ -142,23 +129,24 @@ export function PluginCenter({ isSplit = false, inlineDialog = false }: PluginCe
         const title = allFailed ? t('plugins.package.updateAllFailed', { count: failed }) : t('plugins.package.updateAllPartial', { summary })
         notify(pushNotice, allFailed ? 'error' : 'warning', title, failures.join(' · '))
       }
-    } finally { batchRunningRef.current = false; if (ops.isMounted()) setBatchUpdate(null) }
-  }
+    } finally { if (ops.mounted) setBatchUpdate(null) }
+  })
 
+  const openSkill = (skillId: string) => pluginNav.navigate({ kind: 'skills', skillId })
   const isCore = centerTab === 'core'
   const activeFilters = isCore ? coreFilters : pluginFilters
 
   return (
     <ResourceCenter<PluginSummary | CoreCapabilityOwner, string>
       dataView="plugin-center" className={isSplit ? 'is-split' : undefined} icon="puzzle" title={t('plugins.center.title')}
-      toolbarLabel={t(isCore ? 'plugins.core.filterAria' : 'plugins.center.filterAria')} categoriesAriaLabel={t(isCore ? 'plugins.core.filterAria' : 'plugins.center.filterAria')}
+      toolbarLabel={t(isCore ? 'plugins.core.filterAria' : 'plugins.center.filterAria')}
       actions={isCore ? (
         // The read-only core catalog is a demoted sub-page (toolbar action / Omnibox / deep link), not a peer tab of the plugin roster.
         <>
           <ToolbarAction variant="ghost" icon="arrow-left" title={t('plugins.center.backToPluginsTitle')} aria-label={t('plugins.center.backToPluginsTitle')} label={t('plugins.center.tabPlugins')}
             onClick={() => pluginNav.navigate({ kind: 'plugins' })} />
           <ToolbarAction icon="refresh-cw" spin={refreshingCore} disabled={refreshingCore} title={t('plugins.center.refreshCoreTitle')} label={t('common.refresh')}
-            onClick={async () => { if (refreshingCore) return; setRefreshingCore(true); try { await refreshAssets?.() } finally { if (ops.isMounted()) setRefreshingCore(false) } }} />
+            onClick={() => coreRefresh.run('core', 'refresh', async () => refreshAssets?.())} />
         </>
       ) : (
         <>
@@ -171,33 +159,30 @@ export function PluginCenter({ isSplit = false, inlineDialog = false }: PluginCe
           <ToolbarAction variant="primary" icon="download" title={t('plugins.center.installTitle')} aria-label={t('plugins.installPlugin')} onClick={() => setInstallOpen(true)} label={t('plugins.installPlugin')} />
         </>
       )}
-      searchValue={activeFilters.query} onSearchChange={activeFilters.setQuery}
+      {...activeFilters.resourceProps}
       searchPlaceholder={t(isCore ? 'plugins.core.searchPlaceholder' : 'plugins.center.searchPlaceholder')}
       searchAriaLabel={t(isCore ? 'plugins.core.searchAria' : 'plugins.center.searchAria')}
       clearSearchLabel={t(isCore ? 'plugins.core.clearSearch' : 'common.clearSearch')}
-      activeCategory={activeFilters.activeTab}
-      onCategoryChange={(next) => (isCore ? coreFilters.setActiveTab(next as CoreCapabilityFilter) : pluginFilters.setActiveTab(next as PluginStatusFilter))}
-      categories={activeFilters.pills} canResetFilters={activeFilters.canReset}
-      resetFiltersLabel={t('plugins.center.resetSearch')} onResetFilters={activeFilters.reset}
+      resetFiltersLabel={t('plugins.center.resetSearch')}
       emptyTitle={t(isCore ? 'plugins.core.emptyTitle' : 'plugins.center.emptyTitle')}
       emptyHint={t(isCore ? 'plugins.core.emptyHint' : 'plugins.center.emptyHint')}
       items={isCore ? filteredCoreOwners : filteredPlugins} getItemKey={(item) => item.id}
-      renderItem={(item) => isCore ? (
-        <CoreCapabilityCard owner={item as CoreCapabilityOwner} selected={coreNav.selectedId === item.id} onSelect={() => coreNav.select(item.id)} />
+      renderItem={(item) => 'domain' in item ? (
+        <CoreCapabilityCard owner={item} {...coreNav.card(item)} />
       ) : (
-        <PluginCard plugin={item as PluginSummary} selected={pluginNav.selectedId === item.id} onSelect={() => pluginNav.select(item.id)}
-          onToggle={(enabled) => handleListToggle(item as PluginSummary, enabled)} toggling={togglingIds.has(item.id)}
-          onUpdate={(item as PluginSummary).managed !== undefined ? () => handleUpdateSingle(item as PluginSummary) : undefined}
+        <PluginCard plugin={item} {...pluginNav.card(item)}
+          onToggle={(enabled) => handleListToggle(item, enabled)} toggling={togglingIds.has(item.id)}
+          onUpdate={item.managed !== undefined ? () => handleUpdateSingle(item) : undefined}
           updating={updatingIds.has(item.id)} updateDisabled={batchUpdate !== null || updatingIds.size > 0} />
       )}
       overlays={
         <>
-          <PluginDetailDialog plugin={pluginNav.selectedItem} open={pluginNav.isDialogOpen} onClose={pluginNav.close} onToggleEnabled={handleTogglePlugin} toggling={pluginNav.selectedItem !== null && togglingIds.has(pluginNav.selectedItem.id)}
+          <PluginDetailDialog plugin={pluginNav.selectedItem} {...pluginNav.dialog} onToggleEnabled={handleTogglePlugin} toggling={pluginNav.selectedItem !== null && togglingIds.has(pluginNav.selectedItem.id)}
             externalUpdating={batchUpdate !== null || (pluginNav.selectedItem ? updatingIds.has(pluginNav.selectedItem.id) : false)}
-            onPackageChanged={handlePackageChanged} onRemoved={pluginNav.close} inline={inlineDialog} skills={skills} navigate={pluginNav.navigate} onOpenSkill={(skillId) => pluginNav.navigate({ kind: 'skills', skillId })} />
+            onPackageChanged={handlePackageChanged} onRemoved={pluginNav.close} inline={inlineDialog} skills={skills} navigate={pluginNav.navigate} onOpenSkill={openSkill} />
           <CoreCapabilityDetailDialog owner={coreNav.selectedItem} open={coreNav.isDialogOpen} selectedActionId={selectedCoreActionId} onClose={coreNav.close}
             onSelectAction={(actionId) => { if (coreNav.selectedItem) coreNav.navigate(coreTarget(coreNav.selectedItem.id, actionId)) }}
-            onOpenSkill={(skillId) => pluginNav.navigate({ kind: 'skills', skillId })} inline={inlineDialog} />
+            onOpenSkill={openSkill} inline={inlineDialog} />
           <PluginInstallModal open={installOpen} onClose={() => setInstallOpen(false)} inline={inlineDialog}
             onInstalled={(pluginId, enableError) => {
               pluginNav.select(pluginId); handlePackageChanged()

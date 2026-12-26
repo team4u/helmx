@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import React, { useCallback, useMemo, useRef, useState } from 'react'
 import { MODEL_PROVIDER_DETAIL_SECTION_SLOT, type ModelProviderDetailSlotProps, type ModelProviderTestResult } from '@helmx/protocol/browser'
 import { PluginSlot } from '@helmx/plugin-client'
 import {
@@ -6,10 +6,9 @@ import {
   HelmxIcon, Input, MonoId, SearchBox, Select, Stack, Textarea, ToggleChip, ToggleChipGroup, useIsomorphicLayoutEffect, useModelDisplay,
 } from '@helmx/ui'
 import { GuidedStepStrip, SectionTitle, StatusCallout } from '../centers/CenterPrimitives.js'
-import { notify, useAsyncOps, useEscClearInput, useOptionalModelDefaults } from '../centers/center-hooks.js'
+import { notify, useDialogTasks, useEscClearInput, useOptionalModelDefaults } from '../centers/center-hooks.js'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { assetsApi, coreRpc, type ModelDescriptor } from '../lib/api.js'
-import { errorText } from '../lib/error-text.js'
 import { useOptionalModels, useOptionalStoreActions } from '../lib/store-context.js'
 import type { ResolvedTarget } from '../lib/types.js'
 import { matchesNormalizedQuery } from '../ui/resource-center-model.js'
@@ -45,11 +44,10 @@ interface ProviderDraft {
   customModelsText: string; apiKey: string; baseUrl: string; models: ProviderModelItem[]
 }
 type ProviderBusyFlag = 'testing' | 'refreshingCatalog' | 'deleting' | 'saving' | 'settingDefault'
-interface ProviderAsyncState extends Record<ProviderBusyFlag, boolean> {
+interface ProviderAsyncState {
   testResult: ProviderTestResult | null; saveError: string | null; success: string | null
 }
 const INITIAL_ASYNC: ProviderAsyncState = {
-  testing: false, refreshingCatalog: false, saving: false, deleting: false, settingDefault: false,
   testResult: null, saveError: null, success: null,
 }
 
@@ -71,7 +69,7 @@ export function ModelDetailDialog({
   const actions = useOptionalStoreActions()
   const jump = useCallback((target: ResolvedTarget) => (navigate ? navigate(target) : actions?.openTarget(target)), [navigate, actions])
   const { t } = useWebLocale()
-  const ops = useAsyncOps<ProviderBusyFlag>()
+  const { pending, execute } = useDialogTasks<ProviderBusyFlag>(JSON.stringify([open, isNewCustom, provider?.id]))
   const displayModel = useModelDisplay()
   const catalogModels = availableModels ?? storeModels ?? []
   const providerRef = useRef(provider)
@@ -90,26 +88,18 @@ export function ModelDetailDialog({
   const hasUnsavedConnectionEdits = Boolean(!isNewCustom && provider && (draft.apiKey !== '' || (provider.custom === true && draft.baseUrl.trim() !== (provider.baseUrl ?? '').trim())))
   const filterEligible = isProviderFilterEligible(provider, catalogModels)
 
-  useIsomorphicLayoutEffect(() => () => ops.invalidate(), [open, provider?.id, isNewCustom, ops])
-  useEffect(() => {
+  useIsomorphicLayoutEffect(() => {
     setConfirmDialog('none'); setAsyncState({ ...INITIAL_ASYNC, success: initialSuccess ?? null }); setSubmitAttempted(false); setSelectedDefaultId('')
     if (!open) return
     setDraft(toInitialDraft(providerRef.current, isNewCustom))
     setCatalogView({ filter: '', expanded: false })
-  }, [open, provider?.id, isNewCustom, initialSuccess, ops])
+  }, [open, provider?.id, isNewCustom, initialSuccess])
 
-  const runOp = useCallback(async (
-    busy: ProviderBusyFlag,
-    task: (isCurrent: () => boolean) => Promise<void>, extra?: Partial<ProviderAsyncState>,
-  ): Promise<boolean> => {
-    const isCurrent = ops.begin(busy)
-    setAsyncState((p) => ({ ...p, ...extra, [busy]: true, saveError: null, success: null }))
-    let ok = false
-    try { await task(isCurrent); ok = isCurrent() }
-    catch (err) { if (isCurrent()) setAsyncState((p) => ({ ...p, saveError: errorText(err) })) }
-    finally { if (isCurrent()) setAsyncState((p) => ({ ...p, [busy]: false })) }
-    return ok
-  }, [ops])
+  const runOp = (kind: ProviderBusyFlag, task: (current: () => boolean) => Promise<void>) =>
+    execute(kind, async (current) => {
+      setAsyncState((prev) => ({ testResult: kind === 'testing' ? null : prev.testResult, saveError: null, success: null }))
+      await task(current)
+    }, (saveError) => setAsyncState((prev) => ({ ...prev, saveError })))
 
   const reportSuccess = (isCurrent: () => boolean, message: string) => {
     if (isCurrent()) setAsyncState((p) => ({ ...p, success: message }))
@@ -124,24 +114,23 @@ export function ModelDetailDialog({
     if (!provider) return
     const targetId = provider.id
     await runOp('testing', async (isCurrent) => {
-      const stillTarget = () => isCurrent() && providerRef.current?.id === targetId
       let next: ProviderTestResult
       if (onTestConnection) next = await onTestConnection(targetId, draft.baseUrl.trim() || undefined)
       else {
         const report = await assetsApi.testProvider(targetId)
         next = { success: report.ok, latencyMs: report.latencyMs, message: report.message, report }
       }
-      if (!stillTarget()) return
+      if (!isCurrent()) return
       if (next.success && provider.dynamic) {
         await actions?.refreshAssets?.().catch(() => {})
-        if (!stillTarget()) return
+        if (!isCurrent()) return
         if (onTestConnection && !next.message) {
           const count = catalogModels.filter((m) => m.provider.toLowerCase() === targetId.toLowerCase() && m.available).length
           next = { ...next, message: count > 0 ? t('models.test.okWithCount', { count }) : t('models.test.ok') }
         }
       }
       setAsyncState((p) => ({ ...p, testResult: next }))
-    }, { testResult: null })
+    })
   }
 
   const draftValidation = useMemo(() => validateProviderDialogDraft({
@@ -234,7 +223,7 @@ export function ModelDetailDialog({
     <>
       <ModalDialog size="lg" fullscreenOnMobile
         open={open} inline={inline} closeWatcher={false} onClose={onClose} initialFocus="first-field" onEscapeKeyDown={handleEscape}
-        onSubmit={() => { if (!asyncState.saving && (isNewCustom || provider !== null)) void handleSaveProvider() }}
+        onSubmit={() => { if (!pending.has('saving') && (isNewCustom || provider !== null)) void handleSaveProvider() }}
         title={isNewCustom ? t('models.custom.drawerTitle') : provider?.name || t('models.drawer.titleFallback')}
         titleExtra={isNewCustom ? <Badge tone="neutral">{t('models.customBadge')}</Badge> : (
           <>
@@ -252,8 +241,8 @@ export function ModelDetailDialog({
               {asyncState.success && !asyncState.saveError && <StatusCallout tone="ok" role="status">{asyncState.success}</StatusCallout>}
               {asyncState.saveError && <StatusCallout tone="err" remediation={resolveModelErrorRemediation(asyncState.saveError, t)}>{asyncState.saveError}</StatusCallout>}
             </div>
-            <Button variant="primary" size="sm" icon="check" pending={asyncState.saving} onClick={handleSaveProvider} disabled={!isNewCustom && !provider}>
-              {t(asyncState.saving ? 'models.saving' : isNewCustom ? 'models.custom.createAction' : 'common.saveConfiguration')}
+            <Button variant="primary" size="sm" icon="check" pending={pending.has('saving')} onClick={handleSaveProvider} disabled={!isNewCustom && !provider}>
+              {t(pending.has('saving') ? 'models.saving' : isNewCustom ? 'models.custom.createAction' : 'common.saveConfiguration')}
             </Button>
           </Stack>
         }
@@ -264,8 +253,8 @@ export function ModelDetailDialog({
             <Card
               variant="subtle" title={<SectionTitle icon="key" size={14} label={t('models.drawer.credentialsSection')} />}
               actions={!isNewCustom && provider?.dynamic ? (
-                <Button variant="ghost" size="xs" icon={<HelmxIcon name="refresh-cw" size={12} className={asyncState.refreshingCatalog ? 'spin' : undefined} />} onClick={() => void handleRefreshCatalog()} disabled={asyncState.refreshingCatalog} title={t('models.drawer.resyncTitle')}>
-                  {t(asyncState.refreshingCatalog ? 'models.refreshing' : 'models.refreshCatalog')}
+                <Button variant="ghost" size="xs" icon={<HelmxIcon name="refresh-cw" size={12} className={pending.has('refreshingCatalog') ? 'spin' : undefined} />} onClick={() => void handleRefreshCatalog()} disabled={pending.has('refreshingCatalog')} title={t('models.drawer.resyncTitle')}>
+                  {t(pending.has('refreshingCatalog') ? 'models.refreshing' : 'models.refreshCatalog')}
                 </Button>
               ) : undefined}
             >
@@ -314,16 +303,16 @@ export function ModelDetailDialog({
               {!isNewCustom && provider && (canTestConnection || hasUnsavedConnectionEdits || provider.configured || (provider.custom === true && onDeleteCustomGateway !== undefined)) && (
                 <Stack direction="horizontal" gap="sm" align="center" justify="between" wrap>
                   <Stack direction="horizontal" gap="sm" align="center" wrap>
-                    {canTestConnection && <Button size="sm" icon="activity" pending={asyncState.testing} onClick={() => void handleTest()}>{t(asyncState.testing ? 'models.test.testing' : 'models.test.action')}</Button>}
+                    {canTestConnection && <Button size="sm" icon="activity" pending={pending.has('testing')} onClick={() => void handleTest()}>{t(pending.has('testing') ? 'models.test.testing' : 'models.test.action')}</Button>}
                     {hasUnsavedConnectionEdits && !onTestConnection && (
-                      <Button size="sm" variant="secondary" icon="check" disabled={asyncState.saving || asyncState.testing} onClick={async () => { const id = provider?.id; if ((await handleSaveProvider()) && id && providerRef.current?.id === id) await handleTest() }}>
+                      <Button size="sm" variant="secondary" icon="check" disabled={pending.has('saving') || pending.has('testing')} onClick={async () => { const id = provider?.id; if ((await handleSaveProvider()) && id && providerRef.current?.id === id) await handleTest() }}>
                         {t('models.test.saveAndTest')}
                       </Button>
                     )}
                   </Stack>
                   <Stack direction="horizontal" gap="sm" align="center">
-                    {provider.configured && !provider.pluginId && <Button variant="danger" size="sm" icon="trash-2" onClick={() => setConfirmDialog('credential')} disabled={asyncState.deleting}>{t('models.credentials.delete')}</Button>}
-                    {provider.custom === true && onDeleteCustomGateway !== undefined && <Button variant="danger" size="sm" icon="trash-2" onClick={() => setConfirmDialog('gateway')} disabled={asyncState.deleting}>{t('models.custom.deleteAction')}</Button>}
+                    {provider.configured && !provider.pluginId && <Button variant="danger" size="sm" icon="trash-2" onClick={() => setConfirmDialog('credential')} disabled={pending.has('deleting')}>{t('models.credentials.delete')}</Button>}
+                    {provider.custom === true && onDeleteCustomGateway !== undefined && <Button variant="danger" size="sm" icon="trash-2" onClick={() => setConfirmDialog('gateway')} disabled={pending.has('deleting')}>{t('models.custom.deleteAction')}</Button>}
                   </Stack>
                 </Stack>
               )}
@@ -398,7 +387,7 @@ export function ModelDetailDialog({
                       {defaultCandidates.length > 0 && (
                         <Stack direction="horizontal" gap="sm" align="center" wrap>
                           <Select className="flex-1 mono" size="sm" inline={inline} aria-label={t('models.drawer.defaultSelectAria')} value={resolvedSelectedDefaultId} options={defaultCandidates.map((c) => ({ value: c.id, label: c.label }))} onChange={(e) => setSelectedDefaultId(e.target.value)} />
-                          <Button variant="secondary" size="sm" icon="check" pending={asyncState.settingDefault} disabled={!resolvedSelectedDefaultId || resolvedSelectedDefaultId === modelDefaults?.defaultModel}
+                          <Button variant="secondary" size="sm" icon="check" pending={pending.has('settingDefault')} disabled={!resolvedSelectedDefaultId || resolvedSelectedDefaultId === modelDefaults?.defaultModel}
                             onClick={() => void runOp('settingDefault', async (isCurrent) => {
                               await assetsApi.setDefaultModel(resolvedSelectedDefaultId)
                               await actions?.refreshAssets?.()

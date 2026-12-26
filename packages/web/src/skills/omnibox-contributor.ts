@@ -30,9 +30,9 @@ function buildSkillsPageItems({ skills, enabledPluginIds, t }: OmniboxDomainBuil
 export const skillsOmniboxModule = defineOmniboxContributor({
   id: 'skills',
   buildPageItems: buildSkillsPageItems,
-  describeActiveSurface: (ctx) =>
+  describeActiveSurface: (ctx, pages = buildSkillsPageItems(ctx)) =>
     omniboxSurfaceSpec(ctx, 'skills', {
       label: ctx.t('shell.center.skills'), icon: 'sparkles',
-      emptyStateItems: buildSkillsPageItems(ctx).filter((i) => i.id.startsWith('skill:')).slice(0, 6),
+      emptyStateItems: pages.filter((i) => i.id.startsWith('skill:')).slice(0, 6),
     }),
 })

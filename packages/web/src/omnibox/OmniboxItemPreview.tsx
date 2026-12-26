@@ -1,15 +1,15 @@
 import { ConversationActivityLine } from '../conversation/ConversationActivityLine.js'
-import React, { Fragment, useEffect, useState } from 'react'
+import React, { Fragment, useCallback } from 'react'
 import { Badge, Button, EmptyState, HelmxIcon, IconButton, LoadingState, StatusLight, formatShortcutDisplay } from '@helmx/ui'
 import { isConversationArchived } from '../conversation/archive-model.js'
 import type { OmniboxRowProps } from './OmniboxRow.js'
 import { conversationsApi } from '../lib/api.js'
 import { formatMessageTime } from '../lib/format.js'
-import { isAbortError } from '../lib/request-manager.js'
+import { useResourceRead } from '../ui/use-resource-read.js'
 import { isConversationArchivable } from '../shell/sidebar-model.js'
 import { canSplitOmniboxItem, resolveOmniboxItemDismissAction } from './item-helpers.js'
 import { resolveSnippetHighlightSegments } from './matcher.js'
-import { extractOmniboxPreviewTurns, fetchWorkspaceFilePreviewHead, formatPreviewByteSize, type OmniboxPreviewTurn, type WorkspaceFileHeadPreviewResult } from './preview-model.js'
+import { extractOmniboxPreviewTurns, fetchWorkspaceFilePreviewHead, formatPreviewByteSize } from './preview-model.js'
 import type { OmniboxItem } from './types.js'
 
 export interface OmniboxItemPreviewProps extends Pick<OmniboxRowProps,
@@ -20,13 +20,6 @@ export interface OmniboxItemPreviewProps extends Pick<OmniboxRowProps,
   alwaysShowBack?: boolean
   className?: string
 }
-
-type Preview = { targetKey: string } & (
-  | { status: 'idle' | 'loading' }
-  | { status: 'error'; message: string }
-  | WorkspaceFileHeadPreviewResult
-  | { status: 'conversation'; turns: OmniboxPreviewTurn[] }
-)
 
 function resolvePreviewConvId(item: OmniboxItem): number | undefined {
   if (item.activity?.previewConversationId !== undefined) return item.activity.previewConversationId
@@ -41,34 +34,25 @@ export function OmniboxItemPreview({
   item, searchText, t, onClose, onExecute, onStartRename, onToggleArchive, onCloseTab,
   onCopyText, onDismissIndicator, dismissPending = false, allowSplit = true, alwaysShowBack = false, className,
 }: OmniboxItemPreviewProps): React.JSX.Element {
-  const [preview, setPreview] = useState<Preview>({ status: 'idle', targetKey: item.id })
   const fileIntent = item.intent.type === 'workspace-file' ? item.intent : null
   const previewConvId = fileIntent ? undefined : resolvePreviewConvId(item)
   const revision = previewConvId === undefined ? ''
     : `${previewConvId}:${item.conv?.lastEntryId ?? ''}:${item.conv?.completionSeq ?? ''}:${item.conv?.stateChangeSeq ?? ''}`
 
-  useEffect(() => {
-    const targetKey = item.id
-    if (!fileIntent && previewConvId === undefined) return setPreview({ status: 'idle', targetKey })
-    const controller = new AbortController()
-    const { signal } = controller
-    // Keep the previous turns visible while refreshing the same conversation.
-    setPreview((prev) => !fileIntent && prev.targetKey === targetKey && prev.status === 'conversation' ? prev : { status: 'loading', targetKey })
-    const request = fileIntent
-      ? fetchWorkspaceFilePreviewHead(fileIntent.conversationId, fileIntent.path, signal)
-      : conversationsApi.getDetail(previewConvId!, { limit: 8, signal }).then((detail) => ({
-          status: 'conversation' as const,
-          turns: signal.aborted ? [] : extractOmniboxPreviewTurns(Array.isArray(detail?.entries) ? detail.entries : []),
-        }))
-    request.then((res) => { if (!signal.aborted) setPreview({ ...res, targetKey }) }).catch((err: unknown) => {
-      if (!signal.aborted && !isAbortError(err)) setPreview({ status: 'error', targetKey, message: err instanceof Error ? err.message : String(err) })
-    })
-    return () => controller.abort()
-  }, [item.id, fileIntent?.conversationId, fileIntent?.path, previewConvId, revision])
-
-  const result: Preview = preview.targetKey === item.id ? preview : { status: 'loading', targetKey: item.id }
-  const pending = result.status === 'loading' ? <LoadingState label={t('common.loadingPreview')} iconSize={13} />
-    : result.status === 'error' ? <EmptyState compact title={t('modals.omnibox.previewLoadFailed', { error: result.message })} /> : null
+  const load = useCallback(async (signal: AbortSignal) => {
+    if (fileIntent) return fetchWorkspaceFilePreviewHead(fileIntent.conversationId, fileIntent.path, signal)
+    const detail = await conversationsApi.getDetail(previewConvId!, { limit: 8, signal })
+    return {
+      status: 'conversation' as const,
+      turns: signal.aborted ? [] : extractOmniboxPreviewTurns(Array.isArray(detail?.entries) ? detail.entries : []),
+    }
+  }, [fileIntent?.conversationId, fileIntent?.path, previewConvId, revision])
+  // Keep the previous turns visible while refreshing the same conversation.
+  const key = fileIntent ? JSON.stringify([item.id, fileIntent.conversationId, fileIntent.path])
+    : previewConvId === undefined ? null : JSON.stringify([item.id, previewConvId])
+  const { data: result, loading, error } = useResourceRead(key, load, { ignoreAbort: true, initialLoading: false })
+  const pending = loading && !result ? <LoadingState label={t('common.loadingPreview')} iconSize={13} />
+    : error !== null ? <EmptyState compact title={t('modals.omnibox.previewLoadFailed', { error })} /> : null
   const canSplit = allowSplit && canSplitOmniboxItem(item)
   const canRename = item.conv !== undefined && onStartRename !== undefined
   const canArchive = item.conv !== undefined && isConversationArchivable(item.conv) && onToggleArchive !== undefined
@@ -114,8 +98,8 @@ export function OmniboxItemPreview({
               {onCopyText && <IconButton icon="copy" size="xs" variant="ghost" label={t('modals.omnibox.action.copyPath')} title={t('modals.omnibox.action.copyPath')} onClick={() => onCopyText(fileIntent.path)} />}
             </div>
             {pending}
-            {result.status === 'binary' && <EmptyState compact title={t('modals.omnibox.previewBinaryOrLarge', { size: formatPreviewByteSize(result.size) })} />}
-            {result.status === 'ready' && (
+            {result?.status === 'binary' && <EmptyState compact title={t('modals.omnibox.previewBinaryOrLarge', { size: formatPreviewByteSize(result.size) })} />}
+            {result?.status === 'ready' && (
               <>
                 <pre className="omnibox-preview-code mono">{result.text}</pre>
                 {result.truncated && <div className="omnibox-preview-note">{t('modals.omnibox.previewTruncated', { lines: result.shownLines })}</div>}
@@ -153,7 +137,7 @@ export function OmniboxItemPreview({
               </div>
             )}
             {pending}
-            {result.status === 'conversation' && result.turns.length > 0 && (
+            {result?.status === 'conversation' && result.turns.length > 0 && (
               <div className="omnibox-preview-turns">
                 {result.turns.map((turn, idx) => (
                   <div key={turn.id} className={`omnibox-preview-turn is-${turn.role}${idx === result.turns.length - 1 ? ' is-latest' : ''}`}>
@@ -163,7 +147,7 @@ export function OmniboxItemPreview({
                 ))}
               </div>
             )}
-            {result.status === 'conversation' && result.turns.length === 0 && snippetSegments.length === 0 && (
+            {result?.status === 'conversation' && result.turns.length === 0 && snippetSegments.length === 0 && (
               <div className="omnibox-preview-note">{t('modals.omnibox.previewNoMessages')}</div>
             )}
           </div>
