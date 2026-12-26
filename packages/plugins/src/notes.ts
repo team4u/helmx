@@ -48,7 +48,7 @@ import { bootstrapNotesProfile, createVaultRegistry, type ResolvedVaultTarget } 
 const NOTES_SCREEN_TARGET = `screen:${C.NOTES_PLUGIN_ID}/${C.NOTES_SCREEN_ID}`
 /** Upper bound of timeline entries `/capture` walks back from the newest turn (reached only by very long post-`/clear` histories). */
 const MAX_CAPTURE_ENTRIES = 5_000
-const NOTES_TOOLS_SUFFIX = '(use builtin:notes.grep to locate lines, and read with editable:true before line-based builtin:notes.edit)'
+const NOTES_TOOLS_SUFFIX = '(use builtin:notes.grep to locate lines)'
 
 const NOTES_UI_COMMANDS: readonly CommandSpec[] = [
   {
@@ -214,6 +214,7 @@ export function createNotesPlugin(): PluginDefinition {
         id: K
         description: string
         idempotent: boolean
+        readOnly?: boolean
         cli: PluginActionCliSpec
       }
       const cli = (name: string, description: string, field?: string, required = true): PluginActionCliSpec => ({
@@ -562,15 +563,26 @@ export function createNotesPlugin(): PluginDefinition {
         },
       })
 
+      const readText = async (input: C.ReadNoteInput, target: ResolvedVaultTarget, context: PluginActionContext) => {
+        const note = await V.readVaultNoteWithFs(target.fs, input.path, {
+          ...(input.editable ? { editable: true as const, redact } : { editable: false as const }),
+          offset: input.offset, limit: input.limit, signal: context.signal,
+        })
+        return { vault: target.id, nodeId: target.nodeId, ...note, target: Src.buildNoteDeepLinkTarget(note.path, target.id) }
+      }
+      // Reference continuations must not refresh the persistent backlinks index.
+      registerVaultAction({
+        id: 'read_text', idempotent: true, readOnly: true,
+        description: 'Read Markdown or a line range without refreshing the backlinks index',
+        cli: cli('read-text', 'Read Markdown without backlinks', 'path'),
+        handler: readText,
+      })
       registerVaultAction({
         id: 'read', idempotent: true,
         description: 'Read Markdown with backlinks and optional 1-based offset/limit. Use editable:true for a bounded page of numbered lines and a revision for line-based edits.',
         cli: cli('read', 'Read a Markdown note with optional --offset, --limit and --editable', 'path'),
         async handler(input, target, context) {
-          const note = await V.readVaultNoteWithFs(target.fs, input.path, {
-            ...(input.editable ? { editable: true as const, redact } : { editable: false as const }),
-            offset: input.offset, limit: input.limit, signal: context.signal,
-          })
+          const note = await readText(input, target, context)
           let backlinks: C.NoteBacklink[] = []
           try {
             if (!input.live || !watches.isLive(target)) await indexSync.syncAllVaults(context.signal)
@@ -579,12 +591,12 @@ export function createNotesPlugin(): PluginDefinition {
               ...(item.heading !== undefined ? { heading: compactOneLine(redact(item.heading)) } : {}),
             }))
           } catch {}
-          return { vault: target.id, nodeId: target.nodeId, ...note, target: Src.buildNoteDeepLinkTarget(note.path, target.id), backlinks }
+          return { ...note, backlinks }
         },
       })
 
       registerVaultAction({
-        id: 'grep', idempotent: true,
+        id: 'grep', idempotent: true, readOnly: true,
         description: 'Search literal keyword(s) inside a single Markdown note and return exact 1-based line numbers with optional context lines',
         cli: { command: ['notes', 'grep'], description: 'Search literal keyword(s) inside a single Markdown note with 1-based line numbers', positional: [{ field: 'path', required: true }, { field: 'query', required: false }] },
         handler: (input, target, context) => grepVaultNoteWithFs(target.fs, input, { redact, ...(context.signal !== undefined ? { signal: context.signal } : {}) }),
@@ -937,7 +949,7 @@ export function createNotesPlugin(): PluginDefinition {
           const readCmdOf = (offset: number) => JSON.stringify({ vault: vaultId, path: relPath, offset, limit: 200 })
 
           if (!lineRange) {
-            const fallbackHint = `Use run_action with builtin:notes.read ${JSON.stringify({ vault: vaultId, path: relPath })} to read the full note.`
+            const fallbackHint = `Use run_action with builtin:notes.read_text ${JSON.stringify({ vault: vaultId, path: relPath })} to read the full note.`
             if (Buffer.byteLength(note.content, 'utf-8') <= maxBytes) return { content: note.content, totalBytes: note.size, readMoreHint: fallbackHint }
             const truncated = truncateLinesToUtf8Budget(rawLines, maxBytes, 1)
             if (truncated.fittedAll && !truncated.partialFirstLine) {
@@ -945,7 +957,7 @@ export function createNotesPlugin(): PluginDefinition {
             }
             const outline = formatRemainingSectionsOutline(extractRawMarkdownHeadings(note.content, { minLevel: 1, maxLevel: 3 }), truncated.endLine)
             const intro = truncated.partialFirstLine ? `Injected partial line 1 of ${totalLines}.` : `Injected lines 1-${truncated.endLine} of ${totalLines}.`
-            const baseHint = `${intro} Use run_action with builtin:notes.read ${readCmdOf(truncated.nextOffset)} to continue reading ${NOTES_TOOLS_SUFFIX}.`
+            const baseHint = `${intro} Use run_action with builtin:notes.read_text ${readCmdOf(truncated.nextOffset)} to continue reading ${NOTES_TOOLS_SUFFIX}.`
             return { content: truncated.content, totalBytes: note.size, readMoreHint: outline ? `${baseHint} ${outline}` : baseHint }
           }
 
@@ -963,7 +975,7 @@ export function createNotesPlugin(): PluginDefinition {
             const intro = truncated.partialFirstLine
               ? `Injected partial line ${actualStart} of excerpt ${rangeTag} (${totalLines} total lines).`
               : `Injected lines ${actualStart}-${truncated.endLine} of excerpt ${rangeTag} (${totalLines} total lines).`
-            return { content: truncated.content, totalBytes: fullBytes, readMoreHint: `${intro} Use run_action with builtin:notes.read ${readCmdOf(truncated.nextOffset)} to continue reading ${NOTES_TOOLS_SUFFIX}.` }
+            return { content: truncated.content, totalBytes: fullBytes, readMoreHint: `${intro} Use run_action with builtin:notes.read_text ${readCmdOf(truncated.nextOffset)} to continue reading ${NOTES_TOOLS_SUFFIX}.` }
           }
 
           const isProperSubset = totalLines > 0 && (actualStart === 0 || actualStart > 1 || actualEnd < totalLines)
@@ -971,8 +983,8 @@ export function createNotesPlugin(): PluginDefinition {
           return {
             content: sliced,
             totalBytes: fullBytes,
-            readMoreHint: `Excerpt ${rangeTag} of ${totalLines} lines from ${relPath}. Use run_action with builtin:notes.read ${readCmd} to read more ${NOTES_TOOLS_SUFFIX}.`,
-            ...(isProperSubset ? { contextHint: `Excerpt ${rangeTag} of ${totalLines} lines from ${relPath}. Call run_action with builtin:notes.read ${readCmd} only if surrounding context is needed ${NOTES_TOOLS_SUFFIX}.` } : {}),
+            readMoreHint: `Excerpt ${rangeTag} of ${totalLines} lines from ${relPath}. Use run_action with builtin:notes.read_text ${readCmd} to read more ${NOTES_TOOLS_SUFFIX}.`,
+            ...(isProperSubset ? { contextHint: `Excerpt ${rangeTag} of ${totalLines} lines from ${relPath}. Call run_action with builtin:notes.read_text ${readCmd} only if surrounding context is needed ${NOTES_TOOLS_SUFFIX}.` } : {}),
           }
         },
       })

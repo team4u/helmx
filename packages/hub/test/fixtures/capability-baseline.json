@@ -1997,6 +1997,17 @@
       ]
     },
     {
+      "qualifiedId": "builtin:notes:read_text",
+      "visibility": "public",
+      "inputFields": [
+        "editable",
+        "limit",
+        "offset",
+        "path",
+        "vault"
+      ]
+    },
+    {
       "qualifiedId": "builtin:notes:remove_vault",
       "visibility": "public",
       "inputFields": [

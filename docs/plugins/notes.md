@@ -109,7 +109,7 @@ Notes 提供 `builtin:notes/picker` 插槽。项目资料用它批量添加笔�
 
 ### 公开动作、认证附件路由与动态 CLI（`visibility: 'public'`，`exposeToPrompt: false`）
 
-本插件不暴露直投模型工具，以下 25 个公开动作均按需通过 `run_action`、HTTP `/api/actions/builtin:notes/<id>`、Web「笔记库」与动态 CLI 调用（保留路径安全与 CAS 乐观锁不变量；`create` / `import` / `read` / `edit` / `save` / `rename` / `capture_conversation`、`search` 命中项及 `index` 顶层均由服务端单源返回 `vault`、`nodeId` 与可直接用于聊天 Markdown 的 `target` 深链）：
+本插件不暴露直投模型工具，以下公开动作均按需通过 `run_action`、HTTP `/api/actions/builtin:notes/<id>`、Web「笔记库」与动态 CLI 调用（保留路径安全与 CAS 乐观锁不变量；`create` / `import` / `read` / `edit` / `save` / `rename` / `capture_conversation`、`search` 命中项及 `index` 顶层均由服务端单源返回 `vault`、`nodeId` 与可直接用于聊天 Markdown 的 `target` 深链）：
 
 | 动作 ID | 动态 CLI | 幂等 | 说明 |
 | :--- | :--- | :--- | :--- |
@@ -119,6 +119,7 @@ Notes 提供 `builtin:notes/picker` 插槽。项目资料用它批量添加笔�
 | `remove_vault` | `helmx notes remove-vault <id>` | 否 | 取消关联外挂笔记本（仅移除注册项、绝不删除磁盘文件）并通知订阅该库的页面 |
 | `index` | `helmx notes index [--vault <id>] [--folder <dir>]` | 是 | 扫描指定本地或远端 Vault，返回 `{ vaultDir, notes, tree }`（`notes` 按 `modifiedAt` 倒序，`tree` 为非空可见目录树）；传 `folder` 时只返回该目录（含子目录）下的笔记与对应子树 |
 | `search` | `helmx notes search <query> [--vault <id>] [--folder <dir>] [--limit <n>] [--offset <n>]` | 是 | 基于插件隔离 `<ctx.dataDir>/notes-index.sqlite` 执行混合 FTS5 `trigram` + 短词 `LIKE` 跨库全文检索，返回 `{ hits, hasMore }`；每条命中带纯文本片段 `snippet`、首个命中词的原始文件行 `line`（`endLine` 仅跨行时出现；仅标题/路径命中时缺省）、索引内容 `revision` 与 `target`（`&anchor=L<start>[-L<end>][&revision=<sha256>]`）；可按目录前缀（`folder`）过滤并支持 `offset` 翻页（空查询的浏览模式同样分页） |
+| `read_text` | `helmx notes read-text <path> [--vault <id>] [--offset <n>] [--limit <n>] [--editable]` | 是 | 只读正文及行号信息。用于引用续读，不刷新或返回反向链接。 |
 | `read` | `helmx notes read <path> [--vault <id>] [--offset <n>] [--limit <n>] [--editable]` | 是 | 普通读取返回 Markdown、反链、分页元数据和全文 `sha256`；`backlinks` 每条引用出现一项（`vault` / `path` / `title` / `line` / `endLine?` / `excerpt` 实际引用原文 / `heading?` 所属章节 / `revision?`，按来源笔记修改时间倒序、同行号升序）。`--editable` 返回完整的 `行号 \| 正文`、`revision` 和可用的续读位置 `nextOffset`。 |
 | `grep` | `helmx notes grep <path> [query] [--vault <id>] [--queries <json>] [--ignore-case] [--context-lines <n>] [--max-matches <n>]` | 是 | 单篇笔记内按字面子串（`query` 或多词 OR `queries`，禁用正则）精准定位 1-based 行号与上下文行，返回 `{ path, totalLines, matches: [{ line, text, before?, after? }], truncated }`（单行 `<= 500` 字符、总输出 `<= 32 KiB`、脱敏防护） |
 | `edit` | `helmx notes edit <path> [--vault <id>] [--revision <rev>] [--edits <json>]` | 否 | 支持精确替换、整行替换或删除、定向插入、行范围内精确替换、最多 50 项的原子批量编辑和文末追加。按行操作必须传 `revision`。返回精简差异 `diff`、是否发生写入 `replaced` 和可用的新版本。 |
