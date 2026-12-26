@@ -60,7 +60,7 @@ function fixture(canCompare = false, mode: 'scoped' | 'standalone' | 'disabled' 
   h.port.getProfiles = () => profiles
   h.port.getNodes = () => nodes
   h.port.subscribeProfiles = h.port.subscribeNodes = () => () => {}
-  h.port.openAgentStandby = (profileId, options) => opens.push({ profileId, options })
+  h.port.openAgentStandby = (profileId, options) => { opens.push({ profileId, options }); return true }
   const revise = (patch: Partial<Directory>) => act(async () => {
     directory = { ...directory, revision: directory.revision + 1, ...patch }
     for (const listener of listeners) listener()

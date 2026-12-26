@@ -7,7 +7,7 @@ import {
 import { createScopeWriter } from '../scope-writes.js'
 import { compactOneLine } from '../search-utils.js'
 import { asDeletedConversationId, getConversationOrUndefined, reportPluginError } from '../shared-helpers.js'
-import { COLLABORATION_SCOPE_CAPABILITY_ID, sameScope, scopeProvider, type ConversationReport, type Coordination, type FollowUps, type ScopeProvider } from './contracts.js'
+import { COLLABORATION_SCOPE_CAPABILITY_ID, matchesSourceScope, sameScope, scopeProvider, type ConversationReport, type Coordination, type FollowUps, type ScopeProvider } from './contracts.js'
 import { dispatchMeta, dispatchRoute, registerDispatchActions, reportMeta, type DispatchInput, type ReportInput } from './dispatch-actions.js'
 import { active, type createLedger, identity, keyOf, reportHistory, reportView, status, submissionKey, type Dispatch, type Draft, type Report } from './dispatch-ledger.js'
 import { assertAvailable, assertCanDispatch, assertOnline, isolatePeer, resolvePeer } from './dispatch-target.js'
@@ -129,8 +129,19 @@ export function registerCoordination(ctx: HelmxPluginContext, followUps: FollowU
     const { targetConversationId: requested, whenBusy = 'followUp', isolation = 'inherit' } = input
     const source = topLevel(ctx, sourceConversationId)
     if (requested === source.id) throw new HelmxError('validation_error', 'Dispatch requires a different target conversation', 400)
+    const provider = scopeProvider(ctx)
+    const origin = provider?.impl.resolve(source.id)
+    if (!matchesSourceScope(ctx, source.id, input.expectedScope, provider, origin)) throw scopeChanged()
+    const assertSource = () => {
+      const current = scopeProvider(ctx)
+      const group = current?.impl.resolve(source.id)
+      if (current?.impl !== provider?.impl || group?.id !== origin?.id || !matchesSourceScope(ctx, source.id, input.expectedScope, current, group)) {
+        throw scopeChanged()
+      }
+    }
     const dispatchId = keyOf(source.id, input.requestId ?? context.callId ?? randomUUID())
-    const fingerprint = keyOf(requested, input.title, input.workspaceId, input.profileId, input.text, whenBusy, isolation, input.placement, input.sourceEntryId)
+    const fingerprint = keyOf(requested, input.title, input.workspaceId, input.profileId, input.text, whenBusy, isolation, input.placement, input.sourceEntryId,
+      input.expectedScope === undefined ? undefined : [input.expectedScope?.pluginId, input.expectedScope?.id])
     const previous = ledger.records.get(dispatchId)
     if (previous && previous.fingerprint !== fingerprint) throw conflict()
     if (previous?.state === 'closed') throw new HelmxError('dispatch_closed', 'This request has already been closed', 409)
@@ -146,8 +157,6 @@ export function registerCoordination(ctx: HelmxPluginContext, followUps: FollowU
       return identity(previous)
     }
     if (existing && previous) verifyEnvironment(previous, existing)
-    const provider = scopeProvider(ctx)
-    const origin = provider?.impl.resolve(source.id)
     const targetScope = existing && provider?.impl.resolve(existing.id)
     const shared = requested === undefined || targetScope?.id === origin?.id ? origin : undefined
     const scope = shared && provider ? { pluginId: provider.pluginId, id: shared.id } : undefined
@@ -166,7 +175,7 @@ export function registerCoordination(ctx: HelmxPluginContext, followUps: FollowU
     }
     const peer = await resolvePeer(ctx, shared, source, input, existing, init => ledger.createPeer({
       ...draft, environment: { profileId: init.profileId!, nodeId: init.nodeId!, cwd: init.cwd! },
-    }, init), context.signal)
+    }, init, assertSource), context.signal)
     const task: Dispatch = previous ?? { ...draft, targetConversationId: peer.id, environment: environment(peer), reports: [] }
     if (!independent) delete task.independent
     if (!existing) {
@@ -185,9 +194,9 @@ export function registerCoordination(ctx: HelmxPluginContext, followUps: FollowU
       delete task.error
       await ledger.save(task)
       context.signal?.throwIfAborted()
+      assertSource()
       const current = topLevel(ctx, target.id)
-      if (provider?.impl !== scopeProvider(ctx)?.impl || provider?.impl.resolve(source.id)?.id !== origin?.id
-        || provider?.impl.resolve(target.id)?.id !== (requested === undefined ? shared?.id : targetScope?.id)) throw scopeChanged()
+      if (provider?.impl.resolve(target.id)?.id !== (requested === undefined ? shared?.id : targetScope?.id)) throw scopeChanged()
       if (current.stateChangeSeq !== target.stateChangeSeq || topLevel(ctx, source.id).stateChangeSeq !== source.stateChangeSeq) {
         throw new HelmxError('conversation_state_conflict', 'Conversation changed during dispatch preparation', 409)
       }

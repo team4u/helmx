@@ -94,17 +94,19 @@ export function openNewTopic(input: OpenNewTopicInput, options?: OpenStandbyFocu
   navigation?: TopicNavigation
   caret?: 'start' | 'end'
   onNavigate?: () => void
-  prefill?: (coordinate: StandbyDraftCoordinate) => void
-}): void {
+  prefill?: (coordinate: StandbyDraftCoordinate) => boolean
+}): boolean {
   const { target, panel, openTarget, t, pushNotice, store } = input
   const opts = panel === 'split' ? { ...options?.navigation, split: true } : options?.navigation
-  if (target.kind !== 'agent') { openTarget(target, opts); return }
+  if (target.kind !== 'agent') { openTarget(target, opts); return true }
   // Read the slot now (this call) — the action below re-reads it through the same getters when run.
   const workspaceTabs = store?.getWorkspaceTabs()
   const primary = workspaceTabs && resolveWorkspaceTabTarget(workspaceTabs, workspaceTabs.strip.activeKey)
   // The navigation store reveals an identical primary target instead of opening a duplicate split.
   const destination = panel === 'split' && primary && isSameResolvedTarget(primary, target) ? 'primary' : panel
   const coordinate = coordinateOf(destination, target)
+  // A refused prefill must not displace another draft, request focus or navigate.
+  if (options?.prefill?.(coordinate) === false) return false
   const displaced = findDisplacedStandbyDraft({ target: coordinate, uiState: store?.uiState, workspaceTabs, rightStage: store?.getRightStage() })
   if (displaced !== null) {
     pushNotice?.({
@@ -116,14 +118,13 @@ export function openNewTopic(input: OpenNewTopicInput, options?: OpenStandbyFocu
       }),
       action: {
         label: t('conv.pane.newTopicOpenDisplacedDraft'),
-        onAction: () => openNewTopic({ ...input, target: agentTargetOf(displaced), panel: displaced.panel }),
+        onAction: () => { openNewTopic({ ...input, target: agentTargetOf(displaced), panel: displaced.panel }) },
       },
     })
   }
-  // Prefill belongs only to this navigation, never to the recovery action above.
-  options?.prefill?.(coordinate)
   openStandbyWithFocus({ ...coordinate, caret: options?.caret }, () => {
     openTarget(target, opts)
     options?.onNavigate?.()
   }, options)
+  return true
 }

@@ -2,12 +2,11 @@ import {
   CONVERSATION_DTO_SCHEMAS, HELMX_CONTEXT_RESOLVER_CAPABILITY_ID, HelmxError, isConversationArchived, isJsonObject, s,
   type ContextReference, type DraftScope, type HelmxPluginContext, type Infer, type PluginContextResolver, type Schema,
 } from '@helmx/protocol'
-import { PROJECT_MEMBERSHIP_DOC, PROJECTS_PLUGIN_ID } from '../projects/contracts.js'
-import { cid, COLLABORATION_PLUGIN_ID, COLLABORATION_SCOPE_CAPABILITY_ID, scopeProvider, scopeSchema } from './contracts.js'
+import { cid, COLLABORATION_PLUGIN_ID, COLLABORATION_SCOPE_CAPABILITY_ID, expectedScopeSchema, hiddenMembership, matchesSourceScope, scopeProvider, scopeSchema } from './contracts.js'
 import { DISCUSSION_ACTION, DISCUSSION_TOOL, anchorFields, readAnchor, referenceId, verifyAnchor } from './anchors.js'
 import { caller, topLevel } from './member.js'
 
-export { DISCUSSION_ACTION, DISCUSSION_TOOL }
+export { DISCUSSION_ACTION, DISCUSSION_TOOL, hiddenMembership }
 const singleLine = { minLength: 1, pattern: /^[^\x00-\x1f\x7f]+$/ }
 const item = s.object({
   title: s.string({ ...singleLine, maxLength: 120 }),
@@ -15,7 +14,7 @@ const item = s.object({
   draft: s.string({ pattern: /\S/, maxLength: 2000 }), targetConversationId: s.optional(cid),
 })
 const fields = { conversationId: cid, suggestions: s.array(item, { minItems: 1, maxItems: 5 }) }
-const suggestion = s.object({ ...fields, ...anchorFields })
+const suggestion = s.object({ ...fields, ...anchorFields, expectedScope: expectedScopeSchema })
 // An explicit null distinguishes a standalone proposal from a replay missing its original scope.
 const proposal = { ...fields, scope: s.nullable(scopeSchema) }
 export type ScopeDirectory = { pluginId: string; doc: string }
@@ -45,11 +44,6 @@ export function discussionTarget(id: number, { sourceEntryId }: { sourceEntryId?
 
 export function discussionReferenceId(source: ReturnType<typeof discussionSource>) {
   return referenceId(sourceId(source.sourceConversationId, source.scope), source)
-}
-
-// An offline directory cannot turn a stored member into an independent conversation.
-export function hiddenMembership(ctx: HelmxPluginContext, id: number) {
-  return ctx.host.hasStoredSessionDoc(PROJECTS_PLUGIN_ID, PROJECT_MEMBERSHIP_DOC, id) === true
 }
 
 function available(ctx: HelmxPluginContext, id: number) {
@@ -126,12 +120,15 @@ export function registerDiscussion(ctx: HelmxPluginContext) {
       formatOutput: (_, result) => `Suggested discussions: ${result.suggestions.map(item => item.title).join(' · ')}. The user chooses which to open. Nothing was sent or started.`,
     },
     projectPresentationMeta: (_, { conversationId, suggestions, scope }) => ({ conversationId, suggestions, scope }),
-    async handler({ conversationId, suggestions, ...anchor }, context) {
+    async handler({ conversationId, suggestions, expectedScope, ...anchor }, context) {
       const id = caller(conversationId, context)
       if (anchor.sourceEntryId || anchor.sourceCallId) available(ctx, id)
       const verified = await verifyAnchor(ctx, id, anchor)
       const source = available(ctx, id)
       const { provider, group, scope } = sourceScope(ctx, id)
+      if (!matchesSourceScope(ctx, id, expectedScope, provider, group)) {
+        throw new HelmxError('discussion_source_changed', '会话归属已变更，请核对原会话后再讨论。', 409)
+      }
       if (group?.archived) throw new HelmxError('scope_archived', 'Restore the archived group before suggesting a discussion.', 409)
       const checked = suggestions.map(({ title, description, draft, targetConversationId }) => {
         if (!title.trim() || draft.trimStart().startsWith('/')) throw new HelmxError('validation_error', 'Supply a title and a plain-text question or brief. Slash commands are not discussion drafts.', 400)

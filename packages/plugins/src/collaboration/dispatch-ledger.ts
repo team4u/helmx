@@ -64,12 +64,15 @@ export function createLedger(ctx: HelmxPluginContext) {
     tasks.set(draft.dispatchId, row)
     index({ ...row, reports: [] })
   }
-  async function createPeer(draft: Draft, init: ConversationInit) {
+  async function createPeer(draft: Draft, init: ConversationInit, assertSource: () => void) {
     const intent = { ...draft, tag: `collaboration-${randomUUID()}` }
     tasks.set(draft.dispatchId, intent)
     await tasks.flush()
-    try { return await ctx.host.createConversation({ ...init, tags: [intent.tag] }) }
-    catch (error) { recoverCreation(intent); await tasks.flush(); throw error }
+    try {
+      // The provider may have changed during peer resolution or while the intent was flushed.
+      assertSource()
+      return await ctx.host.createConversation({ ...init, tags: [intent.tag] })
+    } catch (error) { recoverCreation(intent); await tasks.flush(); throw error }
   }
   function prepare() {
     records.clear()

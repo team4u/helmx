@@ -791,7 +791,7 @@ export function useComposerSend(input: ComposerSendInput, tOverride?: WebMessage
   useEffect(() => { if (dirtyKey !== undefined) return () => clearComposerDirty(dirtyKey) }, [dirtyKey])
 
   return {
-    composer, text, templateSession, attachments, uploadTasks, references, editingEntryId, sending, uploading,
+    composer, text, draftGroups: draft.groups, templateSession, attachments, uploadTasks, references, editingEntryId, sending, uploading,
     runningCommand, envBlocker, recoverableDraft, savedSessionDraft, restoreSavedSessionDraft,
     dismissSavedSessionDraft, restoreRecoverableDraft, dismissRecoverableDraft,
     sendInFlight: sending || uploading > 0 || runningCommand !== null,

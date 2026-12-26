@@ -235,6 +235,21 @@ describe('BtwRunner lifecycle & guards', () => {
     }
   }
 
+  test('a stale expected scope cannot replace the open side question or create a peer', async () => {
+    const h = createRunnerHarness({ project: { resolve: () => ({ id: 'beta' }), attach() {} } })
+    const input = { question: 'Review', keepOpen: true, wait: false }
+    const scope = { pluginId: 'test:projects', id: 'beta' }
+    await h.runner.ask(10, { ...input, expectedScope: scope })
+    for (const expectedScope of [null, { ...scope, id: 'alpha' }, { ...scope, pluginId: 'other' }]) {
+      await assertRejectsCode(() => h.runner.ask(10, { ...input, expectedScope }), 'project_membership_changed', 409)
+    }
+    assert.deepEqual(h.forkParents, [10])
+    assert.deepEqual(h.createdInits, [])
+    assert.deepEqual(h.deletedIds, [])
+    assert.equal(h.submitted.length, 1)
+    await h.runner.stopAll()
+  })
+
   test('project attach failure or concurrent move rolls back /btw without submitting input', async () => {
     const forked = createRunnerHarness({ project: {
       resolve: id => ({ id: id === 10 ? 'alpha' : 'beta' }),

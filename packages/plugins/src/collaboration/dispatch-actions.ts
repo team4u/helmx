@@ -1,5 +1,5 @@
 import { DISPATCH_TOOLS_CAPABILITY_ID, pickDefinedFields, s, type DispatchToolsCapability, type HelmxPluginContext, type Infer, type PluginActionContext } from '@helmx/protocol'
-import { cid, scopeSchema } from './contracts.js'
+import { cid, expectedScopeSchema, scopeSchema } from './contracts.js'
 
 const id = s.string({ pattern: '^[a-f0-9]{32}$' })
 const title = s.string({ minLength: 1, maxLength: 120, pattern: '^[^\\x00-\\x1f\\x7f]+$' })
@@ -9,7 +9,7 @@ const kind = s.enum(['result', 'blocked'])
 const entryId = s.optional(cid)
 const placement = { placement: s.optional(s.literal('inline')), sourceEntryId: s.optional(cid) }
 const dispatchInput = s.object({
-  ...placement,
+  ...placement, expectedScope: expectedScopeSchema,
   sourceConversationId: s.optional(cid), targetConversationId: s.optional(cid),
   title: s.optional(title), profileId: s.optional(s.string({ pattern: /\S/, maxLength: 128 })), workspaceId: s.optional(s.string({ pattern: /\S/, maxLength: 128 })),
   text: s.string({ pattern: /\S/, maxLength: 32000 }), requestId,

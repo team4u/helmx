@@ -127,7 +127,7 @@ export function createPluginClientContext(
     openSplitScreen: (target, options) => port.openTarget(target, { ...options, split: true }),
     openAgentStandby: (profileId, options) => {
       const trimmed = typeof profileId === 'string' ? profileId.trim() : undefined
-      port.openAgentStandby(trimmed || undefined, options)
+      return port.openAgentStandby(trimmed || undefined, options)
     },
     openConversationInSplit: (targetConversationId) => port.openConversationInSplit(targetConversationId),
     openArtifact: (artifactId, options) => {
