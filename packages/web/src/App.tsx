@@ -532,6 +532,7 @@ function HelmxShellInner({ connectionBannerDelayMs }: { connectionBannerDelayMs?
           drawerMode={isDrawerViewport}
           drawerOpen={sidebarOpen}
           drawerSpace={mobileSurface === 'conversations' ? 'conversations' : undefined}
+          onReleaseDrawerSpace={() => setMobileSurface(current => current === 'conversations' ? 'drawer' : current)}
           sidebarRef={sidebarRef}
           portalContainer={shellEl}
           onDrawerContent={assignDrawerContent}

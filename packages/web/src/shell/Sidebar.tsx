@@ -304,7 +304,11 @@ function ActivityRail({
             // Double/middle clicks pin the current document even while the catalog hides its active highlight.
             const open = (pinned: boolean, useCurrent = entryActive) => {
               if (!pinned && matchesCurrent) {
-                if (suppressQuickEntryActive) return onQuickEntrySelect?.()
+                if (suppressQuickEntryActive) {
+                  onQuickEntrySelect?.()
+                  if (!keepDrawerOpen) onNavigate?.()
+                  return
+                }
                 if (sidebarCollapsed && !drawerMode) {
                   if (hasActivePluginSidebar) setSidebarCollapsed(false)
                 } else if (isMultiDoc && !isSameResolvedTarget(store.primaryTarget, entry.target)) {
@@ -402,6 +406,7 @@ export interface SidebarProps {
   drawerMode?: boolean
   drawerOpen?: boolean
   drawerSpace?: 'conversations'
+  onReleaseDrawerSpace?: () => void
   sidebarRef?: RefObject<HTMLElement | null>
   portalContainer?: HTMLElement | null
   onDrawerContent?: (node: HTMLElement | null) => void
@@ -415,7 +420,7 @@ export interface SidebarProps {
 }
 
 export function Sidebar({
-  onClose, onNavigateClose, id, drawerMode = false, drawerOpen = false, drawerSpace, sidebarRef,
+  onClose, onNavigateClose, id, drawerMode = false, drawerOpen = false, drawerSpace, onReleaseDrawerSpace, sidebarRef,
   portalContainer, onDrawerContent, onCloseAutoFocus, onContainerTabKeyDown, onResizingChange, mobileBottomNavVisible = false, onOpenOverlay,
 }: SidebarProps = {}) {
   const externalStore = useHelmxExternalStore()
@@ -589,7 +594,10 @@ export function Sidebar({
           store={sidebarStore}
           openSidebarTarget={openSidebarTarget}
           onNavigate={handleNavigate}
-          onQuickEntrySelect={conversationDrawer ? handleNavigate : resetViewOverrides}
+          onQuickEntrySelect={() => {
+            resetViewOverrides()
+            if (conversationDrawer) onReleaseDrawerSpace?.()
+          }}
         />
       )}
       <div className="sidebar-context">

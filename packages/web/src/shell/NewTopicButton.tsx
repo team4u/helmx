@@ -5,7 +5,7 @@ import { buildStandbyProfileOptions } from '../conversation/agent-standby/standb
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { draftGroup } from '../lib/conversation-directory.js'
 import { useHelmxExternalStore } from '../lib/store-context.js'
-import type { FocusedPanel } from '../lib/types.js'
+import { isSameResolvedTarget, type FocusedPanel } from '../lib/types.js'
 import type { ConversationScope } from '../overview/conversation-groups.js'
 import { ProfilePickerRoot } from '../profiles/ProfilePicker.js'
 import { contextualTopicTarget, matchesWorkspaceNewTopic, startNewTopic } from './contextual-new-topic.js'
@@ -40,8 +40,14 @@ export function NewTopicButton({ candidates, profiles, variant, className, activ
   const title = group ? label : t('conv.pane.newTopicWithShortcut', { shortcut: formatModShiftShortcut('O') })
   const style = sidebar ? 'secondary' : 'primary'
   const unavailable = !!profileId && !candidates.some(c => c.profileId === profileId)
-  const mainClass = sidebar && store && !unavailable && matchesWorkspaceNewTopic(store, target)
-    ? `${className ?? ''} is-workspace-topic` : className
+  const primary = sidebar && store?.getPrimaryTarget()
+  const overview = primary && primary.kind === 'overview' && store && contextualTopicTarget(store, {
+    source: primary, profileId: primary.params?.profile || undefined,
+  })
+  const mainClass = [className,
+    sidebar && store && !unavailable && matchesWorkspaceNewTopic(store, target) && 'is-workspace-topic',
+    overview && isSameResolvedTarget(overview, target ?? null) && 'is-overview-topic',
+  ].filter(Boolean).join(' ')
   const main = () => {
     if (!unavailable) { void startNewTopic(store, origin); return }
     store?.actions.pushNotice({ type: 'notification', level: 'warning', title: t('shell.sidebar.profileUnavailable', { id: profileId }) })

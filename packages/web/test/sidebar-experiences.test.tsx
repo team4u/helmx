@@ -211,6 +211,22 @@ test('收起筛选保留条件，新话题优先选中筛选角色，固定总�
   assert.deepEqual(store.getPrimaryTarget(), { kind: 'agent', profileId: 'assistant', nodeId: 'remote', cwd: '/work/tools', draftScope: { pluginId: 'demo:teams', id: 'a' } })
 })
 
+test('总览与侧栏比较实际新建目标，显式选中默认角色也视为相同', async () => {
+  const store = makeTestStore({ ...groupDirectoryFixture(), profiles: DEFAULT_PROFILES,
+    primaryTarget: { kind: 'overview', params: { profile: 'assistant' } }, conversations: [conv({ id: 3 }), conv({ id: 5, profileId: 'coder' })] })
+  const container = await renderList(store)
+  const same = () => container.querySelector('.sidebar-new-topic-btn')!.classList.contains('is-overview-topic')
+  assert.ok(same())
+  await filterByProfile(container, '编码专员')
+  assert.ok(!same())
+  act(() => store.actions.setScreenParams({ profile: 'coder' }))
+  assert.ok(same())
+  await enter(container, 'a')
+  assert.ok(!same())
+  act(() => store.actions.setScreenParams({ scope: 'groups:demo:teams/roster/a' }))
+  assert.ok(same())
+})
+
 test('筛选的角色不能新建时提示并提供其他可用角色，避免误用另一个角色', async () => {
   const store = makeTestStore({ profiles: [DEFAULT_PROFILES[0]!], primaryTarget: { kind: 'conversation', conversationId: 1 },
     conversations: [conv({ id: 1 }), conv({ id: 2, profileId: 'gone' })] })

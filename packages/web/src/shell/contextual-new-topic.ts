@@ -117,15 +117,19 @@ export async function startNewTopic(store: HelmxExternalStore | null, options: T
   const panel = options.panel ?? focus.panel
   let onNavigate = options.onNavigate
   if (target.kind === 'agent' && target.draftScope) {
-    const screen = () => panel === 'split' ? store.getRightTarget() : store.getPrimaryTarget()
-    const origin = screen()
+    const screen = (side: FocusedPanel) => side === 'split' ? store.getRightTarget() : store.getPrimaryTarget()
     const slot = agentSlot(target)
-    const mounted = origin?.kind === 'screen' && embeddedTopicEditor(store, panel, slot)
+    const other = panel === 'primary' ? 'split' : 'primary'
+    const find = (side: FocusedPanel) => screen(side)?.kind === 'screen' ? embeddedTopicEditor(store, side, slot) : undefined
+    const editor = () => find(panel) ?? find(other)
+    const mounted = editor()
     if (mounted) {
+      const origin = screen(panel)
+      const companion = screen(other)
       // Close the drawer or picker before focusing. Until this commit the main pane is inert.
       flushSync(() => onNavigate?.())
       onNavigate = undefined
-      if (!isSameResolvedTarget(origin, screen()) || mounted !== embeddedTopicEditor(store, panel, slot)) return
+      if (!isSameResolvedTarget(origin, screen(panel)) || !isSameResolvedTarget(companion, screen(other)) || mounted !== editor()) return
       if (mounted.focus()) {
         store.actions.setFocusedPanel(mounted.panel)
         return

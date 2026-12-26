@@ -240,6 +240,19 @@ describe('mobile-bottom-nav', () => {
     assert.ok((await openDrawer(host)).querySelector('.sidebar-group'))
   })
 
+  test('Chats yields to the pinned multi-document sidebar without dismissing the drawer', async () => {
+    setMobileViewport()
+    const host = await mountChat({ plugins: [makePlugin({ id: 'docs' })], ui: screenNavPair('docs', 'library', 'docs',
+      { en: 'Library', 'zh-CN': '文档库' }, { workspaceTabs: { keyParams: ['path'], requiredKeyParams: ['path'] } }, { quickEntry: true }) })
+    for (const hash of ['#/views/docs/library', '#/views/docs/library?sp.path=notes']) {
+      if (hash.includes('?')) await actHashChange(hash)
+      const drawer = await openChats(host)
+      await clickAndWait(drawer.querySelector('.rail-quick-btn[aria-label="Library"]'), () => window.location.hash === hash && !drawer.querySelector('.sidebar-topic-actions'))
+      assert.ok(drawer.isConnected && host.querySelector('.sidebar-open .sidebar-group'))
+      await clickAndWait(drawer.querySelector('.mobile-sidebar-close'), () => !host.querySelector('.sidebar-open'))
+    }
+  })
+
   test('New from a drawer, its role picker and the create sheet returns focus to the same project editor', async t => {
     setMobileViewport()
     const { plugins, uiContributions, pluginDocs } = groupDirectoryFixture()

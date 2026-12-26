@@ -200,6 +200,20 @@ for (const split of [false, true]) {
   })
 }
 
+test('the primary sidebar can focus an existing matching project editor in the split without switching tabs', async t => {
+  const media = mockMatchMedia(query => query.startsWith('(min-width:'))
+  t.onTestFinished(() => media.restore())
+  const { store, root } = await mountProject({ split: true })
+  const editor = await waitForComposerEditor(root.host)
+  const primary = store.getPrimaryTarget()
+  act(() => { store.actions.setFocusedPanel('primary'); editor.blur() })
+  await act(async () => startNewTopic(store, { panel: 'primary', source: project, profileId: 'assistant' }))
+  assert.ok(document.activeElement === editor)
+  assert.deepEqual(store.getPrimaryTarget(), primary)
+  assert.deepEqual(store.getRightTarget(), project)
+  assert.equal(store.getFocusedPanel(), 'split')
+})
+
 test('new topic from another group or role does not claim the project editor', async () => {
   const { store, root } = await mountProject()
   const editor = await waitForComposerEditor(root.host)

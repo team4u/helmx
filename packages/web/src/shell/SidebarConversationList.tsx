@@ -949,10 +949,8 @@ export function SidebarConversationList({ store, background, viewedConversationI
   const standbyPresence = resolveSidebarTargetPresence(store, (target) => target.kind === 'agent' && target.draftScope?.id === scope?.group.id && target.draftScope?.pluginId === scope?.directory.pluginId)
   const newTopicButtonClass = `sidebar-new-topic-btn${standbyPresence.active ? ' is-active' : standbyPresence.splitSecondary ? ' is-split' : ''}${standbyPresence.focused ? ' nav-item-focused' : ''}`
 
-  const sameOverviewTopic = primary.kind === 'overview' && (scope ? primary.params?.scope === scopeKey : !primary.params?.scope || primary.params.scope === scopeKey)
-    && (primary.params?.profile ?? '') === profileId
   const topicActions = (
-    <WorkingSetActionBar className="sidebar-topic-actions" data-overview-topic={sameOverviewTopic || undefined}>
+    <WorkingSetActionBar className="sidebar-topic-actions">
       {!scope?.group.archived && <NewTopicButton profileId={topicProfile} scope={scope} panel="primary" variant="sidebar" className={newTopicButtonClass} candidates={newTopicCandidates} profiles={store.profiles} active={standbyPresence.active} onNavigate={onNavigate} />}
     </WorkingSetActionBar>
   )
