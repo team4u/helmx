@@ -3,7 +3,7 @@ import { PluginSlot } from '@helmx/plugin-client'
 import { SKILL_BADGE_SLOT, type SkillBadgeSlotProps, type SkillCenterScope, type SkillFilePresentation, type SkillSummary } from '@helmx/protocol/browser'
 import { Badge, Button, copyToClipboard, SelectCard, Stack, type BadgeTone } from '@helmx/ui'
 import { useWebLocale } from '../i18n/use-web-locale.js'
-import { summarizeSkillReferences } from './skill-reader-model.js'
+import { countSkillReferences } from './skill-reader-model.js'
 import { getSkillSourceBadge } from './skill-center-model.js'
 
 export interface SkillCardProps {
@@ -14,7 +14,7 @@ export interface SkillCardProps {
 export function SkillCard({ skill, selected = false, onSelect, centerScope, filePresentation }: SkillCardProps): React.JSX.Element {
   const { t } = useWebLocale()
   const sourceBadge = getSkillSourceBadge(skill, t)
-  const refSummary = summarizeSkillReferences(skill.references, filePresentation)
+  const referenceCount = countSkillReferences(skill.references, filePresentation)
   const description = skill.description || t('common.noDescription')
   const slashCommand = `/skill:${skill.id}`
   const [copied, setCopied] = useState(false)
@@ -46,23 +46,18 @@ export function SkillCard({ skill, selected = false, onSelect, centerScope, file
             onClick={(e) => void handleCopyCommand(e)}>
             {copied ? t('common.copied') : slashCommand}
           </Button>
-          {refSummary.referenceCount > 0 && (
-            <Badge tone="neutral" icon="file-text" className="tabular-nums shrink-0" title={t('skills.card.referenceFiles', { count: refSummary.referenceCount })}>
-              <span aria-label={t('skills.card.referenceFiles', { count: refSummary.referenceCount })}>{refSummary.referenceCount}</span>
+          {referenceCount > 0 && (
+            <Badge tone="neutral" icon="file-text" className="tabular-nums shrink-0" title={t('skills.card.referenceFiles', { count: referenceCount })}>
+              <span aria-label={t('skills.card.referenceFiles', { count: referenceCount })}>{referenceCount}</span>
             </Badge>
           )}
         </>
       }
     >
-      {(centerScope || refSummary.workflowCount > 0) && (
+      {centerScope && (
         <Stack direction="horizontal" gap="xs" align="center" wrap className="skill-card-meta">
-          {centerScope && <PluginSlot ownerPluginId="builtin:skill" name={SKILL_BADGE_SLOT} inline
-            slotProps={{ scope: centerScope, skill, placement: 'card' } satisfies SkillBadgeSlotProps} />}
-          {refSummary.workflowCount > 0 && (
-            <Badge tone="neutral" icon="workflow" className="tabular-nums" title={t('skills.card.workflowFiles', { count: refSummary.workflowCount })}>
-              <span aria-label={t('skills.card.workflowFiles', { count: refSummary.workflowCount })}>{t('skills.card.workflowBadge', { count: refSummary.workflowCount })}</span>
-            </Badge>
-          )}
+          <PluginSlot ownerPluginId="builtin:skill" name={SKILL_BADGE_SLOT} inline
+            slotProps={{ scope: centerScope, skill, placement: 'card' } satisfies SkillBadgeSlotProps} />
         </Stack>
       )}
     </SelectCard>

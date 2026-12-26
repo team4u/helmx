@@ -231,6 +231,7 @@ export function registerWorktreeActions(ctx: HelmxPluginContext, { isolation }: 
 
   ctx.action<Infer<typeof SCHEMA_PRIMITIVES.emptyObject>, WorktreeLocation>({
     id: 'resolve_worktree',
+    readOnly: true,
     description: 'Check the current conversation directory for an active registration or a linked Git worktree',
     exposeToPrompt: false,
     idempotent: true,

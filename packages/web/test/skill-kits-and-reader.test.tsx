@@ -15,7 +15,7 @@ import { formatLocationHash } from '../src/lib/url-hash-model.js'
 import { getStandbyDraft, resetStandbyDrafts, standbyDraftKey, updateStandbyDraft } from '../src/conversation/conversation-stores.js'
 import {
   SKILL_FILE_PICKER_FLAT_MAX_FILES, buildSkillFileGroups, buildSkillFileList,
-  filterSkillFileEntries, shouldUseGroupedSkillFilePicker, skillFileGroupItemMeta, summarizeSkillReferences,
+  filterSkillFileEntries, shouldUseGroupedSkillFilePicker, skillFileGroupItemMeta, countSkillReferences,
 } from '../src/skills/skill-reader-model.js'
 import { SKILL_BADGE_SLOT, SKILL_CATALOG_SLOT, SKILL_DETAIL_SECTION_SLOT, type PluginUiContribution, type Profile, type SkillSummary } from '@helmx/protocol/browser'
 import { resetPluginClientCache, seedPluginClientModule } from '../src/lib/plugin-client.js'
@@ -55,6 +55,13 @@ const makeLargeKitSkill = (id = 'review-suite') =>
 const pluginId = 'builtin:skill-kits'
 const client = await importBuiltinClientModule(pluginId, 'client.tsx')
 const kitPlugin = () => makePlugin({ id: pluginId, clientHashes: { 'client.tsx': 'seeded' } })
+const workflowId = 'builtin:workflow'
+const workflowClient = await importBuiltinClientModule(workflowId, 'skills.tsx')
+const workflowPlugin = () => makePlugin({ id: workflowId, clientHashes: { 'skills.tsx': 'seeded' } })
+const workflowSlots: PluginUiContribution[] = [
+  { pluginId: workflowId, surface: 'plugin.slot', spec: { id: 'skill-files', target: SKILL_CATALOG_SLOT, client: { module: 'skills.tsx', export: 'WorkflowSkillFiles' } } },
+  { pluginId: workflowId, surface: 'plugin.slot', spec: { id: 'skill-badge', target: SKILL_BADGE_SLOT, client: { module: 'skills.tsx', export: 'WorkflowSkillBadge' } } },
+]
 const uiContributions: PluginUiContribution[] = [
   { pluginId, surface: 'plugin.slot', spec: { id: 'status', target: SKILL_CATALOG_SLOT, client: { module: 'client.tsx', export: 'SkillKitsCatalog' } } },
   { pluginId, surface: 'plugin.slot', spec: { id: 'badge', target: SKILL_BADGE_SLOT, client: { module: 'client.tsx', export: 'SkillKitBadge' } } },
@@ -97,7 +104,7 @@ describe('skill-reader-model', () => {
     const grouped = buildSkillFileGroups(files, '')
     assert.equal(grouped.flatItems.length, 24)
     assert.deepEqual(grouped.groups.map((g) => g.key), [
-      'SKILL.md', './', 'references/', 'workflows/', 'helmx/', 'scripts/',
+      'SKILL.md', './', 'references/', 'helmx/', 'scripts/', 'workflows/',
     ])
     assert.equal(skillFileGroupItemMeta(files.find((f) => f.path === 'helmx/profiles/code-reviewer/profile.json')!, 'helmx/profiles/'), 'code-reviewer/')
     assert.equal(skillFileGroupItemMeta(files.find((f) => f.path === 'helmx/kit.json')!, 'helmx/'), '')
@@ -111,9 +118,8 @@ describe('skill-reader-model', () => {
     ])
     assert.equal(filterSkillFileEntries(files, 'nonexistent-xyz').length, 0)
 
-    assert.deepEqual(summarizeSkillReferences(LARGE_KIT_REFS), { totalCount: 23, referenceCount: 21, workflowCount: 2 })
-    assert.deepEqual(summarizeSkillReferences(['helmx/notes.md', 'workflows/run.js']), { totalCount: 2, referenceCount: 1, workflowCount: 1 })
-    assert.deepEqual(summarizeSkillReferences([]), { totalCount: 0, referenceCount: 0, workflowCount: 0 })
+    assert.equal(countSkillReferences(LARGE_KIT_REFS), 23)
+    assert.equal(countSkillReferences([]), 0)
   })
 })
 
@@ -189,9 +195,10 @@ describe('SkillReaderView grouped searchable file picker', () => {
 async function mountCenter(skills: SkillSummary[], status: (input: unknown) => Promise<unknown>, overrides: TestStoreOverrides = {}) {
   const calls: unknown[] = []
   seedPluginClientModule(pluginId, 'client.tsx', client)
+  seedPluginClientModule(workflowId, 'skills.tsx', workflowClient)
   const mounted = await mountWithStore(e(SkillCenter, { inlineDialog: true }), {
     skills, primaryTarget: { kind: 'skills' },
-    plugins: [kitPlugin()], uiContributions,
+    plugins: [kitPlugin(), workflowPlugin()], uiContributions: [...uiContributions, ...workflowSlots],
     actionOverrides: {
       invokePluginAction: async (plugin, action, input, conversationId) => {
         calls.push([plugin, action, input, conversationId])
@@ -366,14 +373,17 @@ describe('SkillCenter companion kits & assistant standby sync handoff', () => {
       await actClick(host.querySelector('.skill-dialog-kit-sync-btn'))
       assert.equal(getStandbyDraft(key).text, 'Unsent question')
       assert.equal(store.getPrimaryTarget().kind, 'skills')
-      await React.act(async () => store.updateLive(s => ({ ...s, plugins: [], uiContributions: [] })))
+      await React.act(async () => store.updateLive(s => ({ ...s, plugins: [workflowPlugin()], uiContributions: workflowSlots })))
       assert.ok(host.querySelector('.skill-reader-doc') && host.querySelector('[aria-label="21 reference files"]'))
       assert.ok(!host.querySelector('[data-kit-status], .skill-dialog-kit-sync-btn, .skill-kits-diagnostics'))
+      assert.ok(host.querySelector('[aria-label="2 workflow scripts"]'))
+      await React.act(async () => store.updateLive(s => ({ ...s, plugins: [], uiContributions: [] })))
+      assert.ok(!host.querySelector('[aria-label="2 workflow scripts"]') && host.querySelector('[aria-label="23 reference files"]'))
       await actClick(host.querySelector('button[title="Refresh skill list"]'))
       assert.equal(calls.length, 1)
       seedPluginClientModule(pluginId, 'client.tsx', client)
       await React.act(async () => store.updateLive(s => ({ ...s, plugins: [kitPlugin()], uiContributions })))
-      assert.ok(host.querySelector('.skill-dialog-kit-sync-btn') && host.querySelector('[aria-label="4 reference files"]'))
+      assert.ok(host.querySelector('.skill-dialog-kit-sync-btn') && host.querySelector('[aria-label="6 reference files"]'))
       assert.equal(calls.length, 2)
     })
   })

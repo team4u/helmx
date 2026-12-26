@@ -3,7 +3,7 @@
  */
 import { defaultWorkflowConcurrency } from './workflow/dsl/index.js'
 import {
-  COMPOSER_DOCK_SLOT,
+  COMPOSER_DOCK_SLOT, SKILL_CATALOG_SLOT, SKILL_BADGE_SLOT,
   HELMX_EXTERNAL_AGENT_CONTEXT_CAPABILITY_ID,
   HELMX_SEARCH_CAPABILITY_ID,
   HelmxError,
@@ -100,6 +100,8 @@ function registerWorkflowUi(ctx: HelmxPluginContext): void {
     actionId: 'switch_model', line: [{ source: 'meta', summary: 'summary', ...badge }, { source: 'input', ...badge }],
     detailClient: { module: 'index.tsx', export: 'WorkflowSwitchModelToolDetail' },
   })
+  ctx.ui.slot({ id: 'skill-files', target: SKILL_CATALOG_SLOT, client: { module: 'skills.tsx', export: 'WorkflowSkillFiles' } })
+  ctx.ui.slot({ id: 'skill-badge', target: SKILL_BADGE_SLOT, order: 10, client: { module: 'skills.tsx', export: 'WorkflowSkillBadge' } })
   ctx.ui.slot({ id: 'active-tray', target: COMPOSER_DOCK_SLOT, client: { module: 'index.tsx', export: 'WorkflowActiveTray' } })
   ctx.ui.workbenchPanel({
     id: 'tasks',

@@ -8,7 +8,6 @@ export const SKILL_FILE_PICKER_FLAT_MAX_FILES = 8
 export interface SkillFileEntry { path: string; fileName: string; meta: string; displayPath: string; presentation?: SkillFilePresentation }
 export interface SkillFileGroup { key: string; label: string; icon: string; items: SkillFileEntry[] }
 export interface SkillFileGroupedResult { groups: SkillFileGroup[]; flatItems: SkillFileEntry[]; totalCount: number }
-export interface SkillReferenceSummary { totalCount: number; referenceCount: number; workflowCount: number }
 
 const normRel = (raw: string): string => { const s = raw.trim().replace(/\\/g, '/'); return s.startsWith('./') ? s.slice(2) : s }
 
@@ -36,15 +35,8 @@ export function buildSkillFileList(references: readonly string[] | null | undefi
   ]
 }
 
-export function summarizeSkillReferences(references: readonly string[] | null | undefined, presentation?: ReadonlyMap<string, SkillFilePresentation>): SkillReferenceSummary {
-  const refs = Array.isArray(references) ? references.filter((r): r is string => typeof r === 'string' && r.trim() !== '') : []
-  let referenceCount = 0, workflowCount = 0
-  for (const ref of refs) {
-    if (presentation?.has(ref)) continue
-    if (normRel(ref).startsWith('workflows/')) workflowCount += 1
-    else referenceCount += 1
-  }
-  return { totalCount: refs.length, referenceCount, workflowCount }
+export function countSkillReferences(references: readonly string[], presentation?: ReadonlyMap<string, SkillFilePresentation>) {
+  return references.filter(ref => ref.trim() && !presentation?.has(ref)).length
 }
 
 export function shouldUseGroupedSkillFilePicker(files: readonly SkillFileEntry[]): boolean {
@@ -62,12 +54,12 @@ function skillFileGroupKey(entry: SkillFileEntry): string {
   return segs.length <= 1 ? './' : `${segs[0]}/`
 }
 
-const GROUP_ORDER: Record<string, number> = { [SKILL_MAIN_FILENAME]: 0, './': 5, 'references/': 10, 'workflows/': 20 }
-const GROUP_ICONS: Record<string, string> = { [SKILL_MAIN_FILENAME]: 'file-text', 'references/': 'file-text', 'workflows/': 'workflow' }
+const GROUP_ORDER: Record<string, number> = { [SKILL_MAIN_FILENAME]: 0, './': 5, 'references/': 10 }
+const GROUP_ICONS: Record<string, string> = { [SKILL_MAIN_FILENAME]: 'file-text', 'references/': 'file-text' }
 
 export function skillFileIconName(path: string): string {
   if (path === '' || isSkillMarkdownFile(path)) return 'file-text'
-  return normRel(path).startsWith('workflows/') ? 'workflow' : 'file-code'
+  return 'file-code'
 }
 
 export function skillFileGroupItemMeta(entry: SkillFileEntry, groupKey: string): string {

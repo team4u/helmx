@@ -26,8 +26,6 @@ export const skillsMessages = defineMessages({
   'skills.card.sourceTitle': ['Source: {label}', '来源：{label}'],
   'skills.card.copyCommandTitle': ['Copy slash command {command}', '复制斜杠指令 {command}'],
   'skills.card.referenceFiles': ['{count} reference files', '{count} 个参考文件'],
-  'skills.card.workflowFiles': ['{count} workflow scripts', '{count} 个工作流脚本'],
-  'skills.card.workflowBadge': ['{count} workflows', '{count} 工作流'],
   'skills.center.title': ['Skills Center', '技能中心'],
   'skills.center.refreshTitle': ['Refresh skill list', '刷新技能清单'],
   'skills.center.searchPlaceholder': ['Search skill name, ID, description or reference files…', '搜索技能名称、ID、描述或参考文件…'],
