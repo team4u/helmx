@@ -32,7 +32,7 @@ const WF_RUN_MANIFESTS = [
 ]
 
 test('dynamic actions: schema-to-flags, coercion, --input exclusion, hidden/invalid paths, reserved/kebab collisions', async (t) => {
-  const { ok, json, fail, run, lastHit } = await openMockHubCli(t, {
+  const { ok, json, fail, run, lastHit, requestBody } = await openMockHubCli(t, {
     'POST /api/actions/builtin%3Atest/task.create': () => ({ body: { created: true } }),
     'POST /api/actions/builtin%3Atriggers/fire': () => ({ body: { fired: true } }),
     'POST /api/actions/builtin%3Atest/odd': () => ({ body: { ok: true } }),
@@ -58,20 +58,17 @@ test('dynamic actions: schema-to-flags, coercion, --input exclusion, hidden/inva
 
   await json(['triggers', 'fire'])
   assert.equal(lastHit()?.path, '/api/actions/builtin%3Atriggers/fire')
-  await json(['triggers', 'fire', '--current'], { extraEnv: { HELMX_CONVERSATION_ID: '3' } })
-  assert.deepEqual(lastHit()?.body, { input: {}, conversationId: 3 })
+  assert.deepEqual(await requestBody(['triggers', 'fire', '--current'], { extraEnv: { HELMX_CONVERSATION_ID: '3' } }), { input: {}, conversationId: 3 })
 
   await fail(['tasks', 'create'], 'missing_required_flag')
   await fail(['tasks', 'create', '--title', 'T', '--bogus'], 'unknown_flag')
   await fail(['tasks', 'create', '--input', '{"title":"x"}', '--title', 'y'], 'conflicting_flags')
-  await json(['tasks', 'create', '--input', '{"title":"x","extra":1}'])
-  assert.deepEqual(lastHit()?.body, { input: { title: 'x', extra: 1 } })
+  assert.deepEqual(await requestBody(['tasks', 'create', '--input', '{"title":"x","extra":1}']), { input: { title: 'x', extra: 1 } })
   assertMatches((await ok(['--help'])).out, [/tasks create/, /triggers fire/])
   await fail(['test', 'internal'], 'unknown_command')
 
   // Reserved property names stay invokable via --input; extra positionals fail explicitly
-  await json(['test', 'odd', '--input', '{"input":"raw","current":"c","title":"t"}'])
-  assert.deepEqual(lastHit()?.body, { input: { input: 'raw', current: 'c', title: 't' } })
+  assert.deepEqual(await requestBody(['test', 'odd', '--input', '{"input":"raw","current":"c","title":"t"}']), { input: { input: 'raw', current: 'c', title: 't' } })
   assertMatches((await ok(['test', 'odd', '--help'])).out, [/--input/, /"input"/])
   await fail(['test', 'odd', 'stray', '--input', '{}'], 'unexpected_positional')
   const extraDash = await run(['test', 'odd', '--', 'stray', '--json'])
@@ -128,7 +125,7 @@ test('core commands survive shadowing dynamic manifests; conflicts only fail dyn
 test('conversations entry / get / list and send --meta / --wait', async (t) => {
   const sendWaitResult = { status: 'completed', conversationId: 7, submissionId: 9, entryId: 1, text: 'answer body' }
   let failWait = false
-  const { hub, ok, json, fail, lastHit } = await openMockHubCli(t, {
+  const { hub, ok, json, fail, lastHit, requestBody } = await openMockHubCli(t, {
     'GET /api/conversations/7/entries/42': () => ({ body: { id: 42, kind: 'pi.tool-result', model: [{ role: 'toolResult', content: [{ type: 'text', text: 'full text' }] }] } }),
     'GET /api/conversations/9/entries/42': () => ({ body: { id: 42, kind: 'pi.assistant' } }),
     'GET /api/conversations/7': () => ({ body: { id: 7, title: 'x', entries: [], nextCursor: '{"a":1}' } }),
@@ -211,8 +208,7 @@ test('conversations entry / get / list and send --meta / --wait', async (t) => {
   assert.match(statusErr.message, /status/)
 
   // send --meta / --wait
-  await json(['send', '7', '你好', '--meta', '{"source":"cron","n":1}'])
-  assert.deepEqual(lastHit()?.body, { text: '你好', meta: { source: 'cron', n: 1 } })
+  assert.deepEqual(await requestBody(['send', '7', '你好', '--meta', '{"source":"cron","n":1}']), { text: '你好', meta: { source: 'cron', n: 1 } })
   await fail(['send', '7', 'x', '--meta', '[1]'], 'invalid_flag_value')
   await ok(['send', '7', '--json', '--', '--json'])
   assert.equal((lastHit()?.body as { text: string }).text, '--json')
@@ -230,7 +226,7 @@ test('workflows inspect/abort/runs/run, plugins doc, and workflows run extension
   let workflowName = ''
   const doneRun = () => ({ id: 'wf_w', name: workflowName, conversationId: 1, status: 'completed', createdAt: 1, updatedAt: 2, result: { answer: 42 } })
   const runIdSchema = { type: 'object', properties: { runId: { type: 'string' } }, required: ['runId'], additionalProperties: false }
-  const { dir, ok, json, fail, lastHit } = await openMockHubCli(t, {
+  const { dir, ok, json, fail, lastHit, requestBody } = await openMockHubCli(t, {
     'POST /api/actions/builtin%3Aworkflow/inspect': () => ({ body: { run: { id: 'run-1', status: 'completed' } } }),
     'POST /api/actions/builtin%3Aworkflow/abort': () => ({ body: { run: { id: 'run-1', status: 'aborted' } } }),
     'POST /api/actions/builtin%3Aworkflow/runs': (body) => ({
@@ -263,8 +259,7 @@ test('workflows inspect/abort/runs/run, plugins doc, and workflows run extension
   assert.equal((await json<{ run: { status: string } }>(['workflows', 'inspect', 'run-1'])).run.status, 'completed')
   assert.deepEqual(lastHit()?.body, { input: { runId: 'run-1' } })
   await fail(['workflows', 'inspect'], 'missing_positional')
-  await json(['workflows', 'abort', 'run-1'])
-  assert.deepEqual(lastHit()?.body, { input: { runId: 'run-1' } })
+  assert.deepEqual(await requestBody(['workflows', 'abort', 'run-1']), { input: { runId: 'run-1' } })
 
   // runs
   assert.equal((await json<{ runs: Array<{ id: string }> }>(['workflows', 'runs'])).runs[0]?.id, 'wf_1')

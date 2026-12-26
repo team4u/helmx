@@ -4,12 +4,12 @@
  */
 import {
   encodeSessionDocSubParam,
+  sameJsonValue,
   type PublicPluginSessionDoc,
   type SessionDocMultiplexFrame,
 } from '@helmx/protocol/browser'
 import { captureAuthTokenSnapshot, isCurrentAuthSnapshot, notifyUnauthorizedResponse } from './api.js'
 import { readResilientSseStream } from './sse-stream.js'
-import { isStructurallyEqual } from './structural-equal.js'
 
 export interface SessionDocKey {
   pluginId: string
@@ -102,7 +102,7 @@ function assertSessionDocShape(doc: unknown, expected: SessionDocKey): PublicPlu
 
 function applyDoc(entry: EntryState, doc: PublicPluginSessionDoc): boolean {
   const nextDeleted = doc.deleted === true
-  const sameValue = entry.hasValue && isStructurallyEqual(entry.value, doc.value)
+  const sameValue = entry.hasValue && sameJsonValue(entry.value, doc.value)
   const changed = entry.error !== undefined || entry.permanentError !== undefined || entry.deleted !== nextDeleted || !entry.hasValue || !sameValue
   entry.error = undefined
   entry.permanentError = undefined

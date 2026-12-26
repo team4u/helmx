@@ -1,12 +1,13 @@
 /**
  * `native-worktree-*.test.ts` 共享测试夹具与端口适配基座。
  */
+import { afterAll, beforeAll } from 'vitest'
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context'
 import { Harness, createRegistry } from '@earendil-works/pi-durable'
 import { NodeExecutionEnv } from '@earendil-works/pi-durable/env/node'
 import { MemoryStorage } from '@earendil-works/pi-durable/storage/memory'
-import { PROCESS_SCAN_SUPPORTED, assertCleanupPlatformRejected, cleanupFailClosedThenProceed, gitCanonicalPath } from '@helmx/test-kit/node'
-import { HelmxError, type NodePathUsage } from '@helmx/protocol'
+import { PROCESS_SCAN_SUPPORTED, assertCleanupPlatformRejected, cleanupFailClosedThenProceed, gitCanonicalPath, removeDirSync } from '@helmx/test-kit/node'
+import { HelmxError, type AgentSpawnRequest, type NodePathUsage } from '@helmx/protocol'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -24,6 +25,8 @@ import {
   MemoryDocStore,
   MemoryKvStore,
   createMemoryWorktreeKv,
+  createGitTemplate,
+  type GitTemplate,
   makeConversationSummary,
   makeFauxModels,
   type FauxProviderHandle,
@@ -32,6 +35,33 @@ import {
 export { createPluginHostBackendFixture as createWorktreeHostBackendFixture }
 export const PROCESS_SCAN_ON = PROCESS_SCAN_SUPPORTED
 export { assertCleanupPlatformRejected, cleanupFailClosedThenProceed, gitCanonicalPath }
+
+export function nativeWorktreeSuite(prefix: string) {
+  let root: string
+  let template: GitTemplate
+  beforeAll(() => {
+    root = mkdtempSync(join(tmpdir(), `helmx-native-worktree-${prefix}-`))
+    template = createGitTemplate(`helmx-native-wt-${prefix}-tpl-`)
+  })
+  afterAll(() => {
+    template.cleanup()
+    removeDirSync(root)
+  })
+
+  const dirFor = (name: string) => join(root, name)
+  const makeGitRepo = (dir: string) => template.cloneTo(dir)
+  async function withHarness(
+    name: string,
+    fn: (ctx: { dir: string; repo: string; th: Awaited<ReturnType<typeof openSpawnHarness>> }) => Promise<void>,
+    setup = (dir: string) => makeGitRepo(join(dir, 'repo')),
+  ) {
+    const dir = dirFor(name)
+    const repo = setup(dir)
+    const th = await openSpawnHarness(repo, join(dir, 'data'))
+    try { await fn({ dir, repo, th }) } finally { await th.close() }
+  }
+  return { dirFor, makeGitRepo, withHarness }
+}
 
 const EMPTY_SESSION_DOCS = {
   get: () => undefined, put: () => {}, delete: () => {}, deletePlugin: () => {},
@@ -113,7 +143,7 @@ export interface SpawnHarnessHandle {
   isolation: WorktreeIsolation
   mirrors: Map<number, { profileId: string; cwd: string; model: string; modelOverride?: string; title: string; tags: string[]; createdAt: number }>
   kvStore: MemoryKvStore
-  spawnIsolated: (request: Record<string, unknown>) => Promise<unknown>
+  spawnIsolated: (request: AgentSpawnRequest) => Promise<unknown>
   markIdle: (id: number) => void
   markWorking: (id: number) => void
   close: () => Promise<void>
@@ -129,7 +159,7 @@ export async function openSpawnHarness(repoDir: string, dataDir: string): Promis
   const parents = new Map<number, number>()
   const lastTexts = new Map<number, string>()
   const observers = new Map<number, () => void>()
-  const mirrors = new Map<number, { profileId: string; cwd: string; model: string; modelOverride?: string; title: string; tags: string[]; createdAt: number }>()
+  const mirrors: SpawnHarnessHandle['mirrors'] = new Map()
   const envFabric = createEnvFabric({})
   const kvStore = new MemoryKvStore()
   const worktreeKv = createMemoryWorktreeKv(kvStore)
@@ -203,7 +233,7 @@ export async function openSpawnHarness(repoDir: string, dataDir: string): Promis
 
   return {
     harness, deps, faux: faux as FauxProviderHandle, allocator, isolation, mirrors, kvStore,
-    spawnIsolated: (request: Record<string, unknown>) => isolation.aroundSpawn(request as never, (final) => runNativeSpawn(deps, final)),
+    spawnIsolated: (request: AgentSpawnRequest) => isolation.aroundSpawn(request, (final) => runNativeSpawn(deps, final)),
     markIdle: (id: number) => { working.delete(id) },
     markWorking: (id: number) => { working.add(id) },
     async close() {

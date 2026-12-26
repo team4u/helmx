@@ -12,7 +12,7 @@ import { ARCHIVED_TAG } from '../src/conversation/archive-model.js'
 import { OVERVIEW_DESCENDANT_LIMIT, patchOverviewSearchDebounceMs } from '../src/overview/overview-model.js'
 import { parseLocationHash } from '../src/lib/url-hash-model.js'
 import { actClick, actKey, actType, buttonByText, flushMacrotask, makeRect, waitForCondition, mockMatchMedia, withMountedRoot } from './helpers/dom-harness.js'
-import { cardById, clickOverviewViewMenuItem, conv, disposeOverviewTestEnv, groupDirectoryFixture, mountOverview, openDropdownTrigger, openOverviewFilters, overviewScenarioStore, overviewSettle, overviewStore, setOverviewBatchMode, withArchiveOverview, withOverview } from './helpers/overview-harness.js'
+import { cardById, clickOverviewViewMenuItem, conv, disposeOverviewTestEnv, groupDirectoryFixture, mountOverview, openDropdownTrigger, openOverviewFilters, overviewScenarioStore, overviewSettle, overviewStore, runAct, setOverviewBatchMode, withArchiveOverview, withOverview } from './helpers/overview-harness.js'
 import { clickMenuItem } from './helpers/dom-interactions.js'
 import { HelmxExternalStoreContext } from './helpers/store.js'
 
@@ -28,7 +28,6 @@ afterEach(disposeOverviewTestEnv)
 const segTab = (scope: ParentNode, match: string, startsWith = false) =>
   [...scope.querySelectorAll<HTMLElement>('.segmented-control-btn')].find((b) => (startsWith ? b.textContent?.startsWith(match) : b.textContent?.includes(match)))
 const sectionGroupKeys = (scope: ParentNode) => [...scope.querySelectorAll<HTMLElement>('.overview-section')].map((el) => el.getAttribute('data-group-key'))
-const runAct = (fn: () => void | Promise<void>) => act(async () => { await fn() })
 const applyHash = async (store: ReturnType<typeof overviewStore>, hash: string) => { await runAct(() => store.navActions.applyExternalLocation(parseLocationHash(hash))); await overviewSettle() }
 const cardsCount = (root: ParentNode) => root.querySelectorAll('.overview-card').length
 

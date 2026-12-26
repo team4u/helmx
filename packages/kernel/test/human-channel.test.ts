@@ -3,6 +3,7 @@
  * `ctx.host` & `core:*` parity, HTTP `process`-token self-approval & Plan Mode guards,
  * and descendant/cyclic ask authorization tests.
  */
+import { rejectsCode, throwsCode } from './helpers/errors.js'
 import assert from 'node:assert/strict'
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
@@ -19,25 +20,14 @@ import {
   type PluginDefinition,
   type TurnSettledPayload,
 } from '@helmx/protocol'
-import type { PluginHostBackend } from '../src/plugins/index.js'
 import type { KernelRuntime } from '../src/runtime/index.js'
 import { fauxToolMsg, deferred, doctorPluginDir, useTempDir, waitFor, type CleanupRegistrar } from './helpers.js'
-import { makeConversation, makeTestPlugin, openTestPluginHost, rejectsCode, throwsCode } from './helpers/plugin-fixture.js'
+import { makeConversation, makeTestPlugin, openTestPluginHost, stubHumanChannel } from './helpers/plugin-fixture.js'
 import { apiCall } from './helpers/http-api.js'
 import { submitAndWait, openTestRuntimeCtx } from './helpers/runtime-fixture.js'
 
 const CONFIRM_SCHEMA = { type: 'object', additionalProperties: false, properties: { ok: { type: 'boolean', title: 'OK' } } }
 const openHcRuntime = (t: CleanupRegistrar, prefix: string) => openTestRuntimeCtx(t, { prefix, buildProvider: createPluginBuildProvider() })
-
-function stubHumanChannel(overrides: Partial<NonNullable<PluginHostBackend['humanChannel']>> = {}): NonNullable<PluginHostBackend['humanChannel']> {
-  const unused = async (): Promise<never> => { throw new Error('unused') }
-  return {
-    submitInput: async () => ({ status: 'accepted', submissionId: 1 }), waitForInput: unused, withdrawQueuedInput: async () => ({ status: 'withdrawn' }),
-    continueConversation: async () => ({ status: 'accepted', submissionId: 2 }), abortConversation: async () => {}, resetConversation: unused,
-    compactConversation: unused, createConversation: unused, forkConversation: unused, updateConversation: unused,
-    listAsks: () => [], getAsk: () => undefined, answerAsk: async () => {}, ...overrides,
-  }
-}
 
 const createConfirmAsk = (kernel: KernelRuntime, id: string, conversationId: number, ownerPluginId: string, title: string, expectedStateSeq?: number) =>
   kernel.asks.createAsk({ id, conversationId, ownerPluginId, title, ...(expectedStateSeq !== undefined ? { expectedStateSeq } : {}), kind: 'approval' as const, inputSchema: CONFIRM_SCHEMA })

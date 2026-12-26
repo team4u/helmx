@@ -19,7 +19,7 @@ import {
   type EditToolResult,
 } from '@helmx/protocol'
 import { createEnvFabric, createLocalExecutionEnv } from '@helmx/envfabric'
-import { ArtifactService, InMemoryArtifactRepository, SecretStash, ensureDataDir } from '../src/services/index.js'
+import { SecretStash } from '../src/services/index.js'
 import { ProcessTokenAuthority } from '../src/shared/process-token-authority.js'
 import {
   buildToolEnv,
@@ -36,21 +36,16 @@ import { buildManagedEnv } from '../src/runtime/tools/managed-env.js'
 import type { ExecutionTargetPort } from '../src/runtime/execution-ports.js'
 import { acquireNodeFileEnv } from '../src/runtime/tools/tool-target.js'
 import type { HelmxToolDeps } from '../src/runtime/tool-deps.js'
-import { fauxToolMsg, cleanupDir, makeTempDir } from './helpers.js'
-import { submitAndWait, makeMockToolApi, openRuntime } from './helpers/runtime-fixture.js'
+import { withResource, fauxToolMsg, cleanupDir, makeTempDir } from './helpers.js'
+import { makeMockToolApi, makeTestToolDeps } from './helpers/tool-fixture.js'
+import { submitAndWait, openRuntime } from './helpers/runtime-fixture.js'
 
 const textOf = (res: { output?: unknown }) => ((res.output as Array<{ text?: string }>)?.[0]?.text ?? '')
 
 async function makeRealDeps(dir: string, stash = new SecretStash(), overrides: Partial<HelmxToolDeps> = {}): Promise<HelmxToolDeps> {
-  await ensureDataDir(dir)
   const deps: HelmxToolDeps = {
-    envFabric: undefined as never,
-    dataDir: dir,
-    defaultCwd: dir,
-    hubUrl: 'http://127.0.0.1:3202',
-    redact: (t) => stash.redact(t),
+    ...await makeTestToolDeps(dir, { stash }),
     createStreamingRedactor: () => stash.createStreamingRedactor(),
-    artifacts: new ArtifactService(dir, new InMemoryArtifactRepository(), stash),
     ...overrides,
   }
   deps.envFabric = createEnvFabric({
@@ -688,8 +683,7 @@ describe('bash tool, abort spill protection, and SDK real harness round-trips', 
     }
 
     // Reopen and verify persisted artifact details survive SQLite restart
-    const reopened = await openRuntime(dir)
-    try {
+    await withResource(openRuntime(dir), async (reopened) => {
       const conv = reopened.conversations.listConversations().find((c) => c.title === 'art-meta')!
       const map = new Map<string, unknown>()
       for (const e of (await reopened.conversations.getConversationDetail(conv.id, { limit: 100 })).entries) {
@@ -699,9 +693,7 @@ describe('bash tool, abort spill protection, and SDK real harness round-trips', 
       assert.equal(assertBoundedPresentationMeta(map.get('tc-art-reg'), { schema: ARTIFACT_REGISTER_META_SCHEMA }).artifactId, artifactId)
       assert.deepEqual(assertBoundedPresentationMeta(map.get('tc-art-read-p1'), { schema: ARTIFACT_READ_META_SCHEMA }), { id: artifactId, offset: 0, nextOffset: 4096, bytes: 4096 })
       assert.deepEqual(assertBoundedPresentationMeta(map.get('tc-art-read-eof'), { schema: ARTIFACT_READ_META_SCHEMA }), { id: artifactId, offset: artifactSize, bytes: 0 })
-    } finally {
-      await reopened.close()
-    }
+    })
   })
 })
 

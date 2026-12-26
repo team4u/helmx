@@ -83,7 +83,7 @@ export function createWakeDispatcher(ports: WakeDispatcherPorts) {
     const member = findActiveMember(group, memberName)
     if (!group || !member || !hasPendingDeliverableWakeup(member)) return
 
-    const summary = coord.readMemberRuntime(member), memberKey = memberRuntimeKeyOf(member)
+    const summary = coord.readConversationOrUndefined(member.conversationId), memberKey = memberRuntimeKeyOf(member)
     if (!summary || isStatusActiveRun(summary.status) || (!fromTurnSettled && coord.settlingWorkers.has(memberKey))) return
 
     if (member.lastWakeCompletionSeq !== undefined && summary.completionSeq <= member.lastWakeCompletionSeq) {

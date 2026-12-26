@@ -8,8 +8,8 @@ import { HelmxError, NODE_ID_PATTERN, validateOrThrow, type ConversationSummary,
 import { assertRejectsCode, deferred, waitFor } from '@helmx/test-kit'
 import { useTempDir } from '@helmx/test-kit/node'
 import {
-  assertThrowsCode, makeFakeGroupCoordinator, makeFakeHealingPair, makeFakeSwarmCtx,
-  makeGroup, makeMember, makeMockCollabRuntime, makeMockConvSummary, makePost, scanFixturePosts, watchDispatch, writeGroupFixture,
+  assertThrowsCode, makeFakeGroupCoordinator, makeHealingHarness, makeFakeSwarmCtx,
+  makeGroup, makeMember, makeMockCollabRuntime, makeMockConvSummary, makePost, watchDispatch, writeGroupFixture,
 } from './helpers/swarm-unit-harness.js'
 import {
   ARCHIVED_COORDINATOR_TAG, ARCHIVED_WORKER_TAG, COORDINATOR_SCOPE, COORDINATOR_TAG, MAX_RECEIPT_POSTS,
@@ -1209,15 +1209,15 @@ test('swarm-unit17: listGroups returns bounded newest-first summaries, filters b
     members: [makeMember({ name: 'author', conversationId: 21, lifecycle: 'archived', archivedAt: 1_500 })],
   })
   const statusByConv = new Map<number, 'idle' | 'working' | 'blocked'>([[11, 'working'], [12, 'blocked'], [13, 'idle'], [14, 'idle'], [15, 'idle'], [16, 'working']])
-  const { listGroups } = createGroupHandlers({} as never, {
-    settlingWorkers: new Map<string, number>([['conv:13', 1]]),
-    readConversationOrUndefined: (id: number | undefined) => (id !== undefined && statusByConv.has(id) ? { id, status: statusByConv.get(id)! } : undefined),
-    readMemberRuntime: (m: GroupMemberState) => (statusByConv.has(m.conversationId) ? { status: statusByConv.get(m.conversationId)!, completionSeq: 0 } : undefined),
+  const convs = new Map(Array.from(statusByConv, ([id, status]) => [id, { id, status, completionSeq: 0 }]))
+  const coordinator = makeFakeGroupCoordinator(activeGroup, convs, {
+    settlingWorkers: ['conv:13'],
     groups: {
       listGroups: () => [activeGroup, closedGroup],
       hasInflightWakeup: (gid: string, name: string) => gid === 'grp_active_newest' && name === 'waking_peer',
     },
-  } as never)
+  })
+  const { listGroups } = createGroupHandlers(makeFakeSwarmCtx({ convs }).fakeCtx, coordinator)
 
   const all = listGroups({})
   validateOrThrow(listGroupsInputSchema, {}, 'listGroups input')
@@ -1465,8 +1465,8 @@ test('swarm-unit23: guarded 调用透传 expectedStateSeq；遇 409 state_seq_co
   const reportedErrors: string[] = []
   const recoveryFailedCalls: string[] = []
   let submitImpl!: () => Promise<void>
-  const { fakeCtx } = makeFakeSwarmCtx({
-    convs,
+  const { fakeCtx, fakeCoordinator, dispatcher, healing } = makeHealingHarness(group, convs, posts, {
+    reportError: (title) => { reportedErrors.push(title) },
     host: {
       submitInputGuarded: async (id: number, _t: string, _o?: unknown, guard?: Record<string, unknown>) => { guardedInputs.push({ id, guard }); await submitImpl() },
       abortConversationGuarded: async (id: number, guard: Record<string, unknown>) => {
@@ -1475,9 +1475,6 @@ test('swarm-unit23: guarded 调用透传 expectedStateSeq；遇 409 state_seq_co
         if (cur) convs.set(id, { ...cur, status: 'idle' })
       },
     },
-  })
-  const fakeCoordinator = makeFakeGroupCoordinator(group, convs, { posts, reportError: (title) => { reportedErrors.push(title) } })
-  const { dispatcher, healing } = makeFakeHealingPair(fakeCtx, fakeCoordinator, group, posts, {
     onWakeupRecoveryFailed: async (_gid, name) => { recoveryFailedCalls.push(name) },
   })
 
@@ -1544,15 +1541,16 @@ test('swarm-unit24: aborted/failed turns disarm pendingWakeupSeq, restore swept 
   const submittedWakeups: Array<{ id: number; text: string }> = []
   let waitSettledResult = true
   let abortBehavior: (id: number, guard: { expectedOwnership?: string; expectedStateSeq?: number }) => Promise<void> = async () => {}
-  const { fakeCtx } = makeFakeSwarmCtx({
+  const liveOf = (m: GroupMemberState) => ({ liveState: (convs.get(m.conversationId)?.['status'] as 'idle' | 'working' | undefined) ?? 'idle' })
+  const { fakeCtx, fakeCoordinator, dispatcher, healing } = makeHealingHarness(group, convs, posts, {
+    waitForWorkerSettled: async () => waitSettledResult,
+    resolveMemberLive: liveOf,
+    updateHeadSeqOnAppend: true,
     host: {
       submitInputGuarded: async (id: number, text: string) => { submittedWakeups.push({ id, text }) },
       abortConversationGuarded: async (id: number, guard: { expectedOwnership?: string; expectedStateSeq?: number }) => abortBehavior(id, guard),
     },
   })
-  const fakeCoordinator = makeFakeGroupCoordinator(group, convs, { posts, waitForWorkerSettled: async () => waitSettledResult })
-  const liveOf = (m: GroupMemberState) => ({ liveState: (convs.get(m.conversationId)?.['status'] as 'idle' | 'working' | undefined) ?? 'idle' })
-  const { dispatcher, healing } = makeFakeHealingPair(fakeCtx, fakeCoordinator, group, posts, { resolveMemberLive: liveOf, updateHeadSeqOnAppend: true })
 
   // 1) Aborted w1 disarms pendingWakeupSeq; watermark stays unset while w2 still has pendingWakeupSeq > readCursorSeq
   convs.set(13, { ...convs.get(13)!, status: 'idle' })
@@ -1735,10 +1733,7 @@ test('swarm board_read filters posts by q, from, and kind before applying sinceS
     makePost(3, { groupId: group.id, from: 'verifier', to: ['coordinator'], resolvedTargets: ['author'], kind: 'blocker', body: 'Deploy blocker on oauth callback' }),
     makePost(4, { groupId: group.id, from: 'verifier', to: ['author'], kind: 'review', body: 'Login callback looks good now' }),
   ]
-  const handlers = createBoardHandlers(
-    { host: { redact: (t: string) => t } } as never,
-    { groups: { getGroup: (id: string) => (id === group.id ? group : undefined), findGroupByParticipant: () => group, scanPosts: scanFixturePosts(posts), prepareBoardRead: async () => {}, findMember: (g: CollabGroupRecord, id: number) => g.members.find((m) => m.conversationId === id) } } as never,
-  )
+  const handlers = createBoardHandlers(makeFakeSwarmCtx().fakeCtx, makeFakeGroupCoordinator(group, new Map(), { posts }))
   assert.deepEqual((await handlers.boardRead({ groupId: group.id, kind: 'blocker' }, 10)).posts.map((p) => p.seq), [3])
   assert.deepEqual((await handlers.boardRead({ groupId: group.id, from: 'verifier', q: 'login callback' }, 10)).posts.map((p) => p.seq), [4])
   assert.deepEqual((await handlers.boardRead({ groupId: group.id, q: 'login', sinceSeq: 1, limit: 1 }, 10)).posts.map((p) => p.seq), [2])
@@ -1754,13 +1749,12 @@ test('swarm wake-dispatcher & boot recovery: authoritative pi_submissions latch 
   const posts1 = [1, 2].map((seq) => makePost(seq, { groupId: g1.id, to: ['worker'], body: `brief #${seq}` }))
   let subStatus: 'queued' | 'placed' | 'unanswered' | 'done' | undefined = 'queued'
   const submitted1: Array<{ id: number; requestId?: string }> = []
-  const { fakeCtx: ctx1 } = makeFakeSwarmCtx({
+  const { dispatcher: disp1 } = makeHealingHarness(g1, convs1, posts1, {
     host: {
       getConversationSubmission: async (_id: number, reqId: string) => (subStatus !== undefined ? { id: reqId, status: subStatus } : undefined),
       submitInputGuarded: async (id: number, _t: string, opts?: { requestId?: string }) => { submitted1.push({ id, requestId: opts?.requestId }) },
     },
   })
-  const { dispatcher: disp1 } = makeFakeHealingPair(ctx1, makeFakeGroupCoordinator(g1, convs1, { posts: posts1 }), g1, posts1)
 
   for (const status of ['queued', 'placed'] as const) {
     subStatus = status
@@ -1814,14 +1808,13 @@ test('swarm wake-dispatcher & boot recovery: authoritative pi_submissions latch 
     ['14:swarm-wakeup:grp_latch_boot:genuinely_queued:1-4', { id: 'r14', status: 'queued' }],
   ])
   const submitted2: Array<{ id: number; requestId?: string }> = []
-  const { fakeCtx: ctx2 } = makeFakeSwarmCtx({
+  const { dispatcher: disp2, healing: heal2 } = makeHealingHarness(g2, convs2, posts2, {
     host: {
       getConversationSubmission: async (id: number, reqId: string) => subs2.get(`${id}:${reqId}`),
       getConversationDetail: async (id: number) => ({ entries: id === 11 ? [{ kind: 'helmx.input', data: { id: 'swarm-wakeup:grp_latch_boot:crashed_no_pending:1-1' } }] : [] }),
       submitInputGuarded: async (id: number, _t: string, opts?: { requestId?: string }) => { submitted2.push({ id, requestId: opts?.requestId }) },
     },
   })
-  const { dispatcher: disp2, healing: heal2 } = makeFakeHealingPair(ctx2, makeFakeGroupCoordinator(g2, convs2, { posts: posts2 }), g2, posts2)
   await heal2.reconcileSingleRecoveredGroup(g2.id)
   await disp2.drain()
 
@@ -1918,7 +1911,7 @@ test('large persisted unread ranges deliver bounded wake and report receipts, wi
   }), posts)
   const deliveries: Array<{ text: string; opts: { requestId: string; meta: { postCount: number; posts: BoardReceiptPost[]; truncatedPostsCount: number } } }> = []
   const record = async (_id: number, text: string, opts: (typeof deliveries)[number]['opts']) => { deliveries.push({ text, opts }) }
-  const { runtime, fakeCtx } = makeMockCollabRuntime(t, dir, { host: { submitInputGuarded: record, deliverAgentReport: record } })
+  const { runtime, fakeCtx, coordinator } = makeMockCollabRuntime(t, dir, { host: { submitInputGuarded: record, deliverAgentReport: record } })
   await runtime.loadAllFromDisk()
   await runtime.reconcileRecoveredGroups()
   assert.deepEqual(deliveries.map((d) => d.opts.requestId), [`swarm-wakeup:${id}:verifier:1-220`, `swarm-report:${id}:1-220`])
@@ -1935,7 +1928,7 @@ test('large persisted unread ranges deliver bounded wake and report receipts, wi
   assert.deepEqual([committed.members[0]?.readCursorSeq, committed.coordinatorNotifiedSeq, committed.archivedMemberCount], [head, head, 55])
   assert.equal(runtime.findPostByKey(id, 'older-replay')?.seq, 2)
   assert.equal(runtime.findWorkerMember(100)?.member.name, 'archived_0')
-  const handlers = createBoardHandlers(fakeCtx, { groups: runtime } as never)
+  const handlers = createBoardHandlers(fakeCtx, coordinator)
   const history = []
   let beforeSeq: number | undefined
   do {
@@ -2002,7 +1995,7 @@ test.each([
     await release.promise
     submissions.add(requestId)
   }
-  const { fakeCtx } = makeFakeSwarmCtx({ convs, host: {
+  const { dispatcher, healing } = makeHealingHarness(group, convs, posts, { host: {
     submitInputGuarded: submit,
     deliverAgentReport: submit,
     getConversationSubmission: async (_id: number, requestId: string) => {
@@ -2011,7 +2004,6 @@ test.each([
       return submissions.has(requestId) ? { status: 'queued' } : undefined
     },
   } })
-  const { dispatcher, healing } = makeFakeHealingPair(fakeCtx, makeFakeGroupCoordinator(group, convs), group, posts)
   const startRecovery = () => kind === 'report' ? healing.prepareGroupRecovery(groupId) : healing.reconcileSingleRecoveredGroup(groupId)
   const earlyRecovery = classifyBeforeClaim ? startRecovery() : undefined
   if (earlyRecovery) await Promise.race([ledgerRead.promise, earlyRecovery.then(() => { throw new Error('expected to classify the persisted intent') })])
@@ -2048,6 +2040,8 @@ test.each([
   }
 })
 
+const replyWithoutPost = () => ({ entries: [{ kind: 'pi.assistant', model: [{ role: 'assistant', stopReason: 'stop', content: 'No board post' }] }] })
+
 function recoveredReply(groupId: string, summary: Record<string, unknown>, pauseRead: boolean,
   submitInputGuarded: (id: number, text: string, options: { requestId: string }, guard: { expectedStateSeq: number }) => Promise<void>,
 ) {
@@ -2059,17 +2053,16 @@ function recoveredReply(groupId: string, summary: Record<string, unknown>, pause
   ])
   const readingReply = deferred<void>()
   const releaseReply = deferred<void>()
-  const { fakeCtx } = makeFakeSwarmCtx({ convs, host: {
+  const { healing } = makeHealingHarness(group, convs, posts, { host: {
     submitInputGuarded,
     getConversationDetail: async (_id: number, { limit }: { limit: number }) => {
       if (limit === 10 && pauseRead) {
         readingReply.resolve()
         await releaseReply.promise
       }
-      return { entries: [{ kind: 'pi.assistant', model: [{ role: 'assistant', stopReason: 'stop', content: 'No board post' }] }] }
+      return replyWithoutPost()
     },
   } })
-  const { healing } = makeFakeHealingPair(fakeCtx, makeFakeGroupCoordinator(group, convs), group, posts)
   const recovery = healing.reconcileSingleRecoveredGroup(groupId)
   const waitForRead = () => Promise.race([readingReply.promise, recovery.then(() => { throw new Error('expected startup to read the reply') })])
   return { member, posts, convs, healing, recovery, waitForRead, releaseReply }
@@ -2159,10 +2152,8 @@ test('recovered settlement rechecks the classified task after waiting for its wr
   ])
   const writing = deferred<void>()
   const release = deferred<void>()
-  const { fakeCtx } = makeFakeSwarmCtx({ convs, host: {
-    getConversationDetail: async () => ({ entries: [{ kind: 'pi.assistant', model: [{ role: 'assistant', stopReason: 'stop', content: 'No board post' }] }] }),
-  } })
-  const { healing } = makeFakeHealingPair(fakeCtx, makeFakeGroupCoordinator(group, convs), group, posts, {
+  const { healing } = makeHealingHarness(group, convs, posts, {
+    host: { getConversationDetail: async () => replyWithoutPost() },
     beforeMemberUpdate: async () => { writing.resolve(); await release.promise },
   })
   const recovered = healing.reconcileSingleRecoveredGroup(groupId)
@@ -2186,10 +2177,9 @@ test('startup reconciles only the wake intent it classified', async () => {
   const convs = new Map<number, Record<string, unknown>>([[11, { status: 'working', completionSeq: 1 }]])
   const queried = deferred<string>()
   const result = deferred<{ status: 'done' }>()
-  const { fakeCtx } = makeFakeSwarmCtx({ convs, host: {
+  const { healing } = makeHealingHarness(group, convs, [], { host: {
     getConversationSubmission: (_id: number, requestId: string) => { queried.resolve(requestId); return result.promise },
   } })
-  const { healing } = makeFakeHealingPair(fakeCtx, makeFakeGroupCoordinator(group, convs), group, [])
   const reconciliation = healing.reconcileSingleRecoveredGroup(group.id)
   const classified = await queried.promise
   member.inflightWakeup = next
@@ -2226,11 +2216,11 @@ test('startup streams a large inline archive and retains oversized historical po
   }))
   const giant = makePost(1, { groupId: id, body: '旧帖🙂<&'.repeat(30_000) })
   writeGroupFixture(dir, makeGroup({ id, status: 'closed', headSeq: 2, members }), [giant, makePost(2, { groupId: id })])
-  const { runtime, fakeCtx } = makeMockCollabRuntime(t, dir)
+  const { runtime, fakeCtx, coordinator } = makeMockCollabRuntime(t, dir)
   await runtime.loadAllFromDisk()
   const group = runtime.getGroup(id)!
   assert.deepEqual([group.members.length, group.archivedMemberCount, runtime.findMember(group, 'past_0')?.cwd], [0, 220, members[0]?.cwd])
-  const handlers = createBoardHandlers(fakeCtx, { groups: runtime } as never)
+  const handlers = createBoardHandlers(fakeCtx, coordinator)
   const page = await handlers.boardRead({ groupId: id, limit: 2 }, 100)
   assert.deepEqual(page.posts.map((p) => p.seq), [1, 2])
   assert.deepEqual(page.excerptedSeqs, [1])
@@ -2252,7 +2242,7 @@ test('board_post reserves sampling capacity before worktree inspection across gr
   const dir = useTempDir(t, 'helmx-swarm-sample-admission-')
   const gate = deferred<void>()
   let inspections = 0
-  const { runtime, fakeCtx } = makeMockCollabRuntime(t, dir, { host: {
+  const { runtime, fakeCtx, coordinator } = makeMockCollabRuntime(t, dir, { host: {
     invokeAction: async () => {
       inspections += 1
       await gate.promise
@@ -2263,12 +2253,13 @@ test('board_post reserves sampling capacity before worktree inspection across gr
   const groups = Array.from({ length: 35 }, (_, i) => makeGroup({ id: `grp_sample_${i}`, coordinatorConversationId: 200 + i,
     members: [makeMember({ name: 'sampler', conversationId: 100 + i, worktreeId: `local:/worktree/${i}` })],
   }))
-  const handlers = createBoardHandlers(fakeCtx as never, {
+  const handlers = createBoardHandlers(fakeCtx, {
+    ...coordinator,
     groups: { ...runtime, findGroupByParticipant: (id: number) => {
       const group = groups[id - 100]
-      return group ? { group, role: 'worker', member: group.members[0] } : undefined
+      return group ? { group, role: 'worker', member: group.members[0]! } : undefined
     }, appendPost: async (_id: string, draft: Partial<BoardPost>) => makePost(1, draft) },
-  } as never)
+  })
   const post = (conversationId: number) => handlers.boardPost({ to: ['coordinator'], kind: 'handoff', body: 'handoff', wake: false }, conversationId)
   const admitted = Array.from({ length: 33 }, (_, i) => post(100 + i))
   try {

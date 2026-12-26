@@ -1,3 +1,4 @@
+import { isHelmxError } from './helpers/errors.js'
 import assert from 'node:assert/strict'
 import { describe, it } from 'vitest'
 import { GLOBAL_TEMPLATES_MAX_ITEMS, HelmxError, PROFILE_STARTERS_MAX_ITEMS, type HelmxEvent } from '@helmx/protocol'
@@ -48,10 +49,10 @@ describe('TemplateService & extended ProfileStarterPrompt', () => {
     }
 
     blockedModel = 'faux/disabled'
-    await assert.rejects(() => svc.save('t-disabled', { label: 'x', prompt: 'y', model: 'faux/disabled' }, { assertModelEnabled }), (e: unknown) => e instanceof HelmxError && e.code === 'model_disabled')
+    await assert.rejects(() => svc.save('t-disabled', { label: 'x', prompt: 'y', model: 'faux/disabled' }, { assertModelEnabled }), isHelmxError('model_disabled'))
     blockedModel = undefined
 
-    await assert.rejects(() => svc.delete('does-not-exist'), (e: unknown) => e instanceof HelmxError && e.status === 404 && e.code === 'not_found')
+    await assert.rejects(() => svc.delete('does-not-exist'), isHelmxError('not_found', 404))
     await svc.delete('daily-digest')
     assert.deepEqual((await svc.list()).map((i) => i.id), ['code-review'])
     assert.equal(events.at(-1)?.type, 'templates.changed')
@@ -83,7 +84,7 @@ describe('TemplateService & extended ProfileStarterPrompt', () => {
       new RegExp(`at most ${PROFILE_STARTERS_MAX_ITEMS}`),
     )
     await assert.rejects(() => profiles.replaceProfile('coder', { id: 'coder', starters: [{ label: 'x', prompt: 'y', pinToEmpty: 'no' as never }] }, hooks), /pinToEmpty/)
-    await assert.rejects(() => profiles.replaceProfile('coder', { id: 'coder', starters: [{ label: 'x', prompt: 'y', model: 'faux/disabled' }] }, hooks), (e: unknown) => e instanceof HelmxError && e.code === 'model_disabled')
+    await assert.rejects(() => profiles.replaceProfile('coder', { id: 'coder', starters: [{ label: 'x', prompt: 'y', model: 'faux/disabled' }] }, hooks), isHelmxError('model_disabled'))
     await assert.rejects(() => profiles.replaceProfile('coder', { id: 'coder', starters: [{ label: 'x', prompt: 'y', model: 'faux/faux-1', modelScope: 'invalid' as never }] }, hooks), /modelScope is invalid/)
     await assert.rejects(() => profiles.replaceProfile('coder', { id: 'coder', starters: [{ label: 'x', prompt: 'y', modelScope: 'session' }] }, hooks), /modelScope requires model or thinkingLevel/)
   })

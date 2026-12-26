@@ -8,7 +8,6 @@ import { createNodePathUsageIo, scanPathUsage, validatePosixScanPath } from '@he
 import {
   HelmxError,
   targetPathShape,
-  type EnvExecOutputEvent,
   type EnvScanTreeOptions,
   type EnvScanTreeResult,
   type HelmxHostReadOnlyGitHistoryApi,
@@ -194,23 +193,16 @@ export function createEnvFabric(options: EnvFabricOptions): EnvFabric {
   const localPipes = new Set<PipeProcessHandle>()
   const registry = new NodeRegistry({
     authenticate: options.authenticate ?? (() => false),
-    ...(options.heartbeatIntervalMs === undefined ? {} : { heartbeatIntervalMs: options.heartbeatIntervalMs }),
-    ...(options.heartbeatTimeoutMs === undefined ? {} : { heartbeatTimeoutMs: options.heartbeatTimeoutMs }),
+    heartbeatIntervalMs: options.heartbeatIntervalMs,
+    heartbeatTimeoutMs: options.heartbeatTimeoutMs,
     onError: (ctx, err) => logReleaseError(`${ctx}: ${err instanceof Error ? err.message : String(err)}`),
   })
   const hubPlatform = (): string => options.hubPlatform?.() || process.platform
-  const remoteResolver = {
-    subscribeWatch: registry.subscribeWatch.bind(registry),
-    getNodeEnvRpc: (id: string) => registry.getNodeEnvRpc(id),
-    waitForNodeOnline: (id: string, ctx: Context) => registry.waitForNodeOnline(id, ctx),
-    addOutputSink: (id: string, sink: (e: EnvExecOutputEvent) => void) => registry.addOutputSink(id, sink),
-    removeOutputSink: (id: string, sink: (e: EnvExecOutputEvent) => void) => registry.removeOutputSink(id, sink),
-  }
   const watches = createWatchPool(logReleaseError)
   const freshBase = (nodeId: string, cwd: string) =>
     watches.bind(nodeId, nodeId === 'local'
       ? createLocalExecutionEnv({ cwd })
-      : new RemoteExecutionEnv(remoteResolver, { nodeId, cwd, ...(options.remoteRpcWaitTimeoutMs === undefined ? {} : { rpcWaitTimeoutMs: options.remoteRpcWaitTimeoutMs }) }))
+      : new RemoteExecutionEnv(registry, { nodeId, cwd, rpcWaitTimeoutMs: options.remoteRpcWaitTimeoutMs }))
 
   const isNodeTransportOpen = (nodeId: string): boolean => {
     const conn = registry.get(nodeId)
@@ -218,14 +210,15 @@ export function createEnvFabric(options: EnvFabricOptions): EnvFabric {
   }
 
   const execution: ExecutionPort = {
-    envFor: (nodeId, cwd) => freshBase(nodeId, cwd),
+    envFor: freshBase,
     envForTarget(target) {
       let base: ExecutionEnv
       if (target.conversationId === undefined) {
         base = freshBase(target.nodeId, target.cwd)
       } else {
         const key = `${target.nodeId}\u0000${target.cwd}\u0000${target.conversationId}`
-        base = bases.get(key) ?? (() => { const b = freshBase(target.nodeId, target.cwd); bases.set(key, b); return b })()
+        base = bases.get(key) ?? freshBase(target.nodeId, target.cwd)
+        bases.set(key, base)
       }
       return createScopedExecutionEnv(base, target, envOptions, cliBinDir === undefined ? {} : { cliBinDir })
     },
@@ -268,7 +261,7 @@ export function createEnvFabric(options: EnvFabricOptions): EnvFabric {
         rpc = registry.getNodeEnvRpc(nodeId)
         if (!rpc) throw new HelmxError('node_offline', `node ${nodeId} is offline; cannot establish IPC channel`, 409, { nodeId })
       }
-      const platform = (nodeId === 'local' ? hubPlatform() : registry.get(nodeId)?.platform) || undefined
+      const platform = execution.nodePlatformOf(nodeId)
       if (platform && platform !== 'linux') {
         throw new HelmxError('path_usage_not_supported', `node ${nodeId} platform '${platform}' does not support process usage scanning (currently Linux /proc only); cannot verify zero usage for target path`, 501, { nodeId, platform })
       }

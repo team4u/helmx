@@ -15,16 +15,14 @@ import {
   type DirReader,
   type FileInfo,
   type Result,
-  type ShellExecOptions as SdkShellExecOptions,
+  type ShellExecOptions,
   type ShellExecResult,
-  type ShellOutputInfo,
 } from '@earendil-works/pi-durable/env';
 import { NodeExecutionEnv } from '@earendil-works/pi-durable/env/node';
 import {
   adaptDirScanner,
   buildChildShellEnv,
   ensureNodeExecDirInPath,
-  isManagedHelmxEnvKey,
   openDirScanner,
   openNoFollowVerified,
   resolveHardenedShell,
@@ -37,14 +35,8 @@ import {
   type ResolvedShellConfig,
   type ShellProbeIo,
 } from '@helmx/env-io';
-import { targetPlatformOf, type FileCasResult, type TargetPlatform } from '@helmx/protocol';
+import { pickDefinedFields, targetPlatformOf, type FileCasResult, type TargetPlatform } from '@helmx/protocol';
 import { resolveTargetPath } from './target-path.js';
-
-export { isManagedHelmxEnvKey, buildChildShellEnv as getShellEnv };
-
-export type ShellExecOptions = Omit<SdkShellExecOptions, 'onOutput'> & {
-  onOutput?: (text: string, info: ShellOutputInfo) => void;
-};
 
 export type StandardPathFileOps = Pick<
   NodeExecutionEnv,
@@ -88,29 +80,21 @@ export interface LocalExecutionEnvOptions {
 export class LocalExecutionEnv {
   readonly id = 'node:local';
   cwd: string;
-  readonly #shellPath?: string;
-  readonly #shellEnv?: NodeJS.ProcessEnv;
+  readonly #options: Pick<LocalExecutionEnvOptions, 'shellPath' | 'shellEnv' | 'shellProbeIo' | 'dirScanIo'>;
   readonly #platform: TargetPlatform;
-  readonly #shellProbeIo?: ShellProbeIo;
-  readonly #dirScanIo?: DirScanIo;
   readonly #inner: NodeExecutionEnv;
   readonly #activeRunners = new Set<NodeExecutionEnv>();
 
   constructor(options: LocalExecutionEnvOptions) {
     this.cwd = options.cwd;
-    this.#shellPath = options.shellPath;
-    this.#shellEnv = options.shellEnv;
+    this.#options = pickDefinedFields(options, 'shellPath', 'shellEnv', 'shellProbeIo', 'dirScanIo');
     this.#platform = targetPlatformOf(options.platform ?? process.platform);
-    this.#shellProbeIo = options.shellProbeIo;
-    this.#dirScanIo = options.dirScanIo;
-    this.#inner = new NodeExecutionEnv({
-      cwd: options.cwd,
-      ...(options.shellPath === undefined ? {} : { shellPath: options.shellPath }),
-    });
+    this.#inner = new NodeExecutionEnv({ cwd: options.cwd, ...pickDefinedFields(options, 'shellPath') });
   }
 
-  watch(...args: Parameters<NodeExecutionEnv['watch']>) {
-    return this.#inner.watch(...args);
+  // Watch targets have their own validation. Regular file operations must resolve target paths first.
+  get session(): Pick<NodeExecutionEnv, 'watch' | 'createTempDir' | 'createTempFile'> {
+    return this.#inner;
   }
 
   #resolvePath(path: string): Result<string, FileError> {
@@ -148,28 +132,24 @@ export class LocalExecutionEnv {
       cwd = resolved.value;
     }
 
-    const shellRes = await resolveHardenedShell(command, this.#shellPath, this.#shellProbeIo, signal);
+    const shellRes = await resolveHardenedShell(command, this.#options.shellPath, this.#options.shellProbeIo, signal);
     if (!shellRes.ok) return err(new ExecutionError(shellRes.code, shellRes.message));
 
     try {
       await access(cwd, constants.F_OK);
     } catch (error) {
-      const origin = (explicitCwd || this.#platform === 'win32') && this.#platform === 'win32' && rawCwd !== cwd ? ` (resolved from ${rawCwd})` : '';
+      const origin = this.#platform === 'win32' && rawCwd !== cwd ? ` (resolved from ${rawCwd})` : '';
       return err(new ExecutionError('spawn_error', `Working directory does not exist: ${cwd}${origin}\nCannot execute bash commands.`, toError(error)));
     }
 
     const runner = new NodeExecutionEnv({ cwd, ...(shellRes.shellPath === undefined ? {} : { shellPath: shellRes.shellPath }) });
     const inherit = options?.inheritEnv !== false;
-    const mergedEnv = buildChildShellEnv(this.#shellEnv, options?.env, inherit);
+    const mergedEnv = buildChildShellEnv(this.#options.shellEnv, options?.env, inherit);
     const env = inherit ? (ensureNodeExecDirInPath(mergedEnv) as Record<string, string>) : mergedEnv;
-    const userOnOutput = options?.onOutput;
-    const sdkOptions: SdkShellExecOptions = {
-      ...(options?.timeout === undefined ? {} : { timeout: options.timeout }),
-      ...(options?.spill === undefined ? {} : { spill: options.spill }),
-      ...(options?.window === undefined ? {} : { window: options.window }),
+    const sdkOptions: ShellExecOptions = {
+      ...pickDefinedFields(options ?? {}, 'timeout', 'spill', 'window', 'onOutput'),
       env,
       inheritEnv: false,
-      ...(userOnOutput === undefined ? {} : { onOutput: (text, _ctx, info) => userOnOutput(text, info) }),
     };
     this.#activeRunners.add(runner);
     try {
@@ -221,27 +201,16 @@ export class LocalExecutionEnv {
 
   async listDir(path: string, signal?: AbortSignal): Promise<Result<FileInfo[], FileError>> {
     return this.withResolvedPath(path, async (resolved) => {
-      const scanned = await scanDirectory(resolved, signal, this.#dirScanIo);
+      const scanned = await scanDirectory(resolved, signal, this.#options.dirScanIo);
       return scanned.ok ? ok(scanned.value) : err(toFileError(scanned.error));
     });
   }
 
   async openDirReader(path: string, signal?: AbortSignal): Promise<Result<DirReader, FileError>> {
     return this.withResolvedPath(path, async (resolved) => {
-      const opened = await openDirScanner(resolved, signal, this.#dirScanIo);
+      const opened = await openDirScanner(resolved, signal, this.#options.dirScanIo);
       return opened.ok ? ok(adaptDirScanner(opened.value, toFileError)) : err(toFileError(opened.error));
     });
-  }
-
-  async createTempDir(prefix: string | undefined, signal?: AbortSignal): Promise<Result<string, FileError>> {
-    return this.#inner.createTempDir(prefix, toContext(signal));
-  }
-
-  async createTempFile(
-    options: { prefix?: string; suffix?: string } | undefined,
-    signal?: AbortSignal,
-  ): Promise<Result<string, FileError>> {
-    return this.#inner.createTempFile(options, toContext(signal));
   }
 
   hasActiveRunners(): boolean {

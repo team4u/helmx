@@ -1,5 +1,5 @@
 /** One-shot Q&A command: `helmx ask` = create conversation + submit input + wait for answer. */
-import { isPlainObject, type ConversationInputResult, type ConversationSummary } from '@helmx/protocol'
+import { isPlainObject, type ConversationInit, type ConversationInputResult } from '@helmx/protocol'
 import { flagValue, type FlagSpec } from '../args.js'
 import { CliError } from '../errors.js'
 import { requestCoreRoute } from './from-operations.js'
@@ -26,64 +26,60 @@ function rethrowWithConversation(err: unknown, conversationId: number, lead: str
   throw new CliError(`${errMessage(err)}${hint}`, 'internal_error', 1, { conversationId })
 }
 
-export function askCommands(): CommandSpec[] {
-  return [
-    {
-      path: ['ask'],
-      description: 'One-shot Q&A: create a conversation, submit input, and wait for an answer (combines stdin with prompt)',
-      flags: askFlags,
-      positional: '[text]',
-      async run(ctx: CommandContext) {
-        assertNoExtraPositionals(ctx.positionals, 1)
-        const timeoutMs = flagValue<number>(ctx.flags, 'timeout')
-        if (timeoutMs !== undefined && (!Number.isSafeInteger(timeoutMs) || timeoutMs <= 0)) {
-          throw new CliError(`--timeout must be a positive integer in milliseconds, got "${timeoutMs}"`, 'invalid_flag_value')
-        }
-        const stdinText = ctx.io.stdin.isTTY ? undefined : await ctx.io.stdin.readAll()
-        const prompt = [ctx.positionals[0], stdinText].filter((p): p is string => p !== undefined && p.trim() !== '').join('\n\n')
-        if (!prompt) throw new CliError('missing prompt: provide <text> positional argument or pipe input via stdin', 'empty_input')
+export const askCommand: CommandSpec = {
+  path: ['ask'],
+  description: 'One-shot Q&A: create a conversation, submit input, and wait for an answer (combines stdin with prompt)',
+  flags: askFlags,
+  positional: '[text]',
+  async run(ctx: CommandContext) {
+    assertNoExtraPositionals(ctx.positionals, 1)
+    const timeoutMs = flagValue<number>(ctx.flags, 'timeout')
+    if (timeoutMs !== undefined && (!Number.isSafeInteger(timeoutMs) || timeoutMs <= 0)) {
+      throw new CliError(`--timeout must be a positive integer in milliseconds, got "${timeoutMs}"`, 'invalid_flag_value')
+    }
+    const stdinText = ctx.io.stdin.isTTY ? undefined : await ctx.io.stdin.readAll()
+    const prompt = [ctx.positionals[0], stdinText].filter((p): p is string => p !== undefined && p.trim() !== '').join('\n\n')
+    if (!prompt) throw new CliError('missing prompt: provide <text> positional argument or pipe input via stdin', 'empty_input')
 
-        const createBody: Record<string, unknown> = {}
-        for (const [flag, key] of [['title', 'title'], ['profile', 'profileId'], ['node', 'nodeId'], ['cwd', 'cwd'], ['model', 'model']] as const) {
-          const v = flagValue<string>(ctx.flags, flag)
-          if (v !== undefined) createBody[key] = v
-        }
-        const tags = flagValue<string>(ctx.flags, 'tags')
-        if (tags !== undefined) createBody['tags'] = coerceTags(tags)
+    const createBody: ConversationInit = {}
+    for (const [flag, key] of [['title', 'title'], ['profile', 'profileId'], ['node', 'nodeId'], ['cwd', 'cwd'], ['model', 'model']] as const) {
+      const v = flagValue<string>(ctx.flags, flag)
+      if (v !== undefined) createBody[key] = v
+    }
+    const tags = flagValue<string>(ctx.flags, 'tags')
+    if (tags !== undefined) createBody['tags'] = coerceTags(tags)
 
-        const hub = await ctx.hub()
-        const created = await requestCoreRoute<ConversationSummary>(hub, 'conversations.create', createBody)
-        if (!created || typeof created !== 'object' || typeof created.id !== 'number' || !Number.isSafeInteger(created.id) || created.id <= 0) {
-          throw new CliError('Hub create conversation response is missing a valid positive integer id', 'invalid_response')
-        }
-        const conversationId = created.id
+    const hub = await ctx.hub()
+    const created = await requestCoreRoute(hub, 'conversations.create', createBody)
+    if (!created || typeof created !== 'object' || typeof created.id !== 'number' || !Number.isSafeInteger(created.id) || created.id <= 0) {
+      throw new CliError('Hub create conversation response is missing a valid positive integer id', 'invalid_response')
+    }
+    const conversationId = created.id
 
-        let result: ConversationInputResult
-        try {
-          const raw = await requestCoreRoute(hub, 'conversations.send', {
-            conversationId, text: prompt, whenBusy: 'reject', wait: true,
-          }, { timeoutMs: timeoutMs ?? 0 })
-          if (
-            !isPlainObject(raw) || raw['status'] !== 'completed' || raw['conversationId'] !== conversationId ||
-            typeof raw['submissionId'] !== 'number' || !Number.isSafeInteger(raw['submissionId']) || raw['submissionId'] <= 0 ||
-            typeof raw['entryId'] !== 'number' || !Number.isSafeInteger(raw['entryId']) || raw['entryId'] <= 0 || typeof raw['text'] !== 'string'
-          ) {
-            throw new CliError('Hub wait response is invalid', 'invalid_response', 1, { conversationId })
-          }
-          result = raw as unknown as ConversationInputResult
-        } catch (err) {
-          rethrowWithConversation(err, conversationId, '')
-        }
+    let result: ConversationInputResult
+    try {
+      const raw = await requestCoreRoute(hub, 'conversations.send', {
+        conversationId, text: prompt, whenBusy: 'reject', wait: true,
+      }, { timeoutMs: timeoutMs ?? 0 })
+      if (
+        !isPlainObject(raw) || raw['status'] !== 'completed' || raw['conversationId'] !== conversationId ||
+        typeof raw['submissionId'] !== 'number' || !Number.isSafeInteger(raw['submissionId']) || raw['submissionId'] <= 0 ||
+        typeof raw['entryId'] !== 'number' || !Number.isSafeInteger(raw['entryId']) || raw['entryId'] <= 0 || typeof raw['text'] !== 'string'
+      ) {
+        throw new CliError('Hub wait response is invalid', 'invalid_response', 1, { conversationId })
+      }
+      result = raw
+    } catch (err) {
+      rethrowWithConversation(err, conversationId, '')
+    }
 
-        let deleted = false
-        if (ctx.flags.get('delete-on-success') === true) {
-          try { await requestCoreRoute(hub, 'conversations.delete', { conversationId }); deleted = true } catch (err) {
-            rethrowWithConversation(err, conversationId, 'answer received, but failed to delete conversation')
-          }
-        }
-        if (ctx.json) printResult(ctx, { conversationId, submissionId: result.submissionId, entryId: result.entryId, answer: result.text, deleted })
-        else if (result.text !== '') printPlainText(ctx, result.text)
-      },
-    },
-  ]
+    let deleted = false
+    if (ctx.flags.get('delete-on-success') === true) {
+      try { await requestCoreRoute(hub, 'conversations.delete', { conversationId }); deleted = true } catch (err) {
+        rethrowWithConversation(err, conversationId, 'answer received, but failed to delete conversation')
+      }
+    }
+    if (ctx.json) printResult(ctx, { conversationId, submissionId: result.submissionId, entryId: result.entryId, answer: result.text, deleted })
+    else if (result.text !== '') printPlainText(ctx, result.text)
+  },
 }

@@ -4,26 +4,22 @@
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
 import { afterEach, describe, test, vi } from 'vitest'
-import * as React from 'react'
-import { act } from 'react'
+import { Activity, act, createElement as e } from 'react'
 import type { ConversationSummary, ModelTierCatalogEntry } from '@helmx/protocol'
-import { actClick, actEvent, actKey, ensureHappyDom, flushMacrotask, resetHappyDom, waitForCondition, type MountedDomRoot } from './helpers/dom-harness.js'
+import { actClick, actEvent, actKey, flushMacrotask, resetHappyDom, waitForCondition } from './helpers/dom-harness.js'
 import { withApiStubs } from './helpers/fetch-stub.js'
+import { composerStore, pickerModels, openModelPopover as openPopover, withComposerEditor, type ComposerApp } from './helpers/composer-app.js'
 import { makeConversation } from './helpers/fixtures.js'
 import { findVisibleComposerEditor, readComposerText, setComposerText, waitForComposerEditor } from './helpers/composer-editor-harness.js'
-
-ensureHappyDom()
 
 const { withStoreRoot } = await import('./helpers/host-store.js')
 const { makeTestStore } = await import('./helpers/store.js')
 const { conversationsApi } = await import('../src/lib/api.js')
 const { Composer } = await import('../src/conversation/Composer.js')
-const e = React.createElement
 
 const BASE_MODELS = [
   { id: 'external/ValetVipImageModel1', provider: 'external', modelId: 'ValetVipImageModel1', label: 'DeepSeek-V4.1-Flash', available: true, thinkingLevels: ['off'] },
-  { id: 'faux/glm-4.6', provider: 'faux', modelId: 'glm-4.6', available: true, thinkingLevels: ['off', 'low', 'high'] },
-  { id: 'anthropic/claude-opus-4-6', provider: 'anthropic', modelId: 'claude-opus-4-6', available: true, thinkingLevels: ['off', 'medium', 'max'] },
+  ...pickerModels,
   { id: 'anthropic/claude-3-7-sonnet', provider: 'anthropic', modelId: 'claude-3-7-sonnet', available: true, thinkingLevels: ['off', 'high'] },
 ]
 const TEST_TIERS: ModelTierCatalogEntry[] = [
@@ -33,18 +29,16 @@ const makeConv = (id: number, patch: Partial<ConversationSummary> = {}): Convers
   makeConversation(id, { title: `会话 ${id}`, cwd: '/tmp', model: 'faux/glm-4.6', thinkingLevel: 'low', createdAt: 0, updatedAt: 0, ...patch })
 
 const draftAddress = (id: number) => ({ owner: 'host', key: 'composer-draft', scopeKey: `conv:${id}` })
-const render = (conversation: ConversationSummary, prefill: React.ComponentProps<typeof Composer>['prefill'] = null) => e(Composer, { conversation, prefill })
-function controls({ host, rerender }: MountedDomRoot, store: ReturnType<typeof makeTestStore>, id: number) {
-  const ta = () => findVisibleComposerEditor(host)!
+function controls(app: ComposerApp, id: number) {
+  const { store, ta } = app
   return {
-    host, ta,
+    ...app,
     readSavedText: () => store.uiState.get(draftAddress(id), { text: '' }, { tier: 'session' }).text,
     queueInput: () => act(() => store.updateLive(live => ({ ...live, conversationLives: {
       [id]: { conversationId: id, updatedAt: 1, text: '', tools: [], queuedInputs: [
         { id: 'queued', submissionId: 1, mode: 'followUp', origin: 'human', text: 'already queued', createdAt: 1 },
       ] },
     } }))),
-    rerender: (...args: Parameters<typeof render>) => rerender(render(...args)),
     send: async (text: string, init?: KeyboardEventInit) => {
       act(() => setComposerText(ta(), text))
       await actKey(ta(), 'Enter', init)
@@ -58,22 +52,15 @@ async function withComposerApp(
   extraTiers: ModelTierCatalogEntry[] = [], savedText?: string,
 ) {
   const api = modelApi()
-  const store = makeTestStore({
-    conversations: [initialConv], models: BASE_MODELS,
+  const store = composerStore(initialConv, {
+    models: BASE_MODELS,
     ...(extraTiers.length > 0 ? { modelDefaults: { modelTiers: extraTiers } } : {}),
-    primaryTarget: { kind: 'conversation', conversationId: initialConv.id },
   })
   if (savedText !== undefined) store.uiState.set(draftAddress(initialConv.id), { text: savedText, references: [], updatedAt: 1 }, { tier: 'session' })
-  await withApiStubs(conversationsApi, api.stubs, () => withStoreRoot(store, render(initialConv), async mounted => {
-    await waitForComposerEditor(mounted.host)
-    await run(controls(mounted, store, initialConv.id), api)
-  }))
+  await withApiStubs(conversationsApi, api.stubs, () =>
+    withComposerEditor(store, initialConv, app => run(controls(app, initialConv.id), api)))
 }
 
-const openPopover = (host: HTMLElement): HTMLElement => {
-  act(() => host.querySelector<HTMLButtonElement>('button.composer-model-button')!.click())
-  return document.body.querySelector<HTMLElement>('.composer-model-popover')!
-}
 const findTempTab = (pop: HTMLElement) => [...pop.querySelectorAll<HTMLButtonElement>('[role="radio"], button')].find((b) => b.textContent?.trim() === 'Temp')!
 const findRow = (pop: HTMLElement, model: string) => [...pop.querySelectorAll<HTMLElement>('.composer-model-row')].find((el) => el.querySelector<HTMLButtonElement>('.composer-model-row-main')?.title.includes(model))!
 const pickTemp = async (host: HTMLElement, model: string, level?: string) => {
@@ -121,9 +108,9 @@ describe('Composer one-turn override & runtimeModelOverride', () => {
       api.stubs.submitInput.mockRejectedValueOnce(new Error('network glitch'))
       await pickTemp(h.host, 'anthropic/claude-opus-4-6', 'medium')
       await h.send('失败保留测试')
-      assert.ok(readComposerText(h.ta()) === '失败保留测试' && h.host.querySelector('.composer-model-temp-badge') !== null)
+      assert.ok(h.text() === '失败保留测试' && h.host.querySelector('.composer-model-temp-badge') !== null)
 
-      await h.rerender(makeConv(2, { model: 'anthropic/claude-3-7-sonnet' }))
+      await h.show(makeConv(2, { model: 'anthropic/claude-3-7-sonnet' }))
       assert.ok(h.host.querySelector('.composer-model-temp-badge') === null && labelAndLevel(h.host)[0] === 'claude-3-7-sonnet')
 
       // Concrete baseline without modelOverride or tier
@@ -177,12 +164,12 @@ describe('Composer one-turn override & runtimeModelOverride', () => {
       await flushMacrotask()
       assert.ok(picker() === regular)
       assert.equal(regular.getAttribute('data-mode'), 'next-turn')
-      await h.rerender(makeConv(1, { status: 'working' }))
+      await h.show(makeConv(1, { status: 'working' }))
       assert.equal(picker()?.dataset.mode, 'next-turn')
       await actKey(picker()!.querySelector('input'), 'Escape')
       assert.deepEqual(api.patches, [])
 
-      await h.rerender(makeConv(1))
+      await h.show(makeConv(1))
       await rightClick()
       const outside = document.createElement('input')
       document.body.append(outside)
@@ -217,7 +204,7 @@ describe('Composer one-turn override & runtimeModelOverride', () => {
       assertTempBadge(h.host)
       assert.deepEqual(api.patches, [])
 
-      await h.rerender(makeConv(1, { status: 'working' }))
+      await h.show(makeConv(1, { status: 'working' }))
       const busyRow = findRow(openPopover(h.host), 'anthropic/claude-opus-4-6')
       await actClick(busyRow.querySelector('.composer-model-row-main'), { shiftKey: true })
       assert.deepEqual(api.patches, [])
@@ -264,27 +251,27 @@ describe('Composer one-turn override & runtimeModelOverride', () => {
       const model = 'anthropic/claude-opus-4-6'
       await pickTemp(h.host, model, 'max')
       await h.send('审查草稿')
-      await actKey(h.ta(), 'Enter', { ctrlKey: true })
+      await h.key('Enter', { ctrlKey: true })
       assert.ok(h.host.querySelector<HTMLButtonElement>('button[aria-label="Wait for the current turn to finish before sending with this model"]')?.disabled)
       assert.equal(api.submits.length, 0)
       assertTempBadge(h.host)
 
-      await h.rerender(makeConv(1, { pendingAskCount: 1 }))
-      await actKey(h.ta(), 'Enter')
-      await h.rerender(makeConv(1, { contextUsage: { tokens: 1000, contextWindow: 8000, compacting: true } }))
-      await actKey(h.ta(), 'Enter')
+      await h.show(makeConv(1, { pendingAskCount: 1 }))
+      await h.key('Enter')
+      await h.show(makeConv(1, { contextUsage: { tokens: 1000, contextWindow: 8000, compacting: true } }))
+      await h.key('Enter')
       assert.equal(api.submits.length, 0)
-      assert.equal(readComposerText(h.ta()), '审查草稿')
+      assert.equal(h.text(), '审查草稿')
       assertTempBadge(h.host)
 
-      await h.rerender(makeConv(1, { status: 'idle' }))
-      await actKey(h.ta(), 'Enter')
+      await h.show(makeConv(1, { status: 'idle' }))
+      await h.key('Enter')
       assert.deepEqual(api.submits[0]?.[1], { text: '审查草稿', model, thinkingLevel: 'max' })
       assert.ok(h.host.querySelector('.composer-model-temp-badge') === null)
 
-      await h.rerender(makeConv(1, { ownedBy: 'helmx' }), { text: '重编历史', entryId: 99, tick: 1 })
+      await h.show(makeConv(1, { ownedBy: 'helmx' }), { text: '重编历史', entryId: 99, tick: 1 })
       await pickTemp(h.host, model, 'max')
-      await actKey(h.ta(), 'Enter')
+      await h.key('Enter')
       assert.partialDeepStrictEqual(api.submits[1]?.[1], { entryId: 99, model, thinkingLevel: 'max' })
     })
   })
@@ -294,14 +281,14 @@ describe('Composer one-turn override & runtimeModelOverride', () => {
       await pickTemp(h.host, 'anthropic/claude-opus-4-6', 'max')
       act(() => setComposerText(h.ta(), '保留草稿'))
       h.queueInput()
-      await h.rerender(makeConv(1, { status: 'idle' }))
-      await actKey(h.ta(), 'Enter')
+      await h.show(makeConv(1, { status: 'idle' }))
+      await h.key('Enter')
       assert.equal(api.submits.length, 0)
       assertTempBadge(h.host)
-      assert.equal(readComposerText(h.ta()), '保留草稿')
-      await h.rerender(makeConv(1, { status: 'working' }))
+      assert.equal(h.text(), '保留草稿')
+      await h.show(makeConv(1, { status: 'working' }))
       await actClick(h.host.querySelector('button.composer-model-next-turn-clear'))
-      await actKey(h.ta(), 'Enter')
+      await h.key('Enter')
       assert.deepEqual(api.submits[0]?.[1], { text: '保留草稿', whenBusy: 'steer' })
       await h.send('普通排队', { ctrlKey: true })
       assert.deepEqual(api.submits[1]?.[1], { text: '普通排队', whenBusy: 'followUp' })
@@ -312,7 +299,7 @@ describe('Composer one-turn override & runtimeModelOverride', () => {
     const conversation = makeConv(1)
     const store = makeTestStore({ conversations: [conversation], models: BASE_MODELS })
     const address = { owner: 'host', key: 'composer-draft', scopeKey: 'conv:1' }
-    const pane = (mode: 'visible' | 'hidden') => <React.Activity mode={mode}><Composer conversation={conversation} prefill={null} /></React.Activity>
+    const pane = (mode: 'visible' | 'hidden') => <Activity mode={mode}><Composer conversation={conversation} prefill={null} /></Activity>
     await withStoreRoot(store, pane('visible'), async m => {
       await waitForComposerEditor(m.host)
       await m.rerender(pane('hidden'))
@@ -330,7 +317,7 @@ describe('Composer one-turn override & runtimeModelOverride', () => {
       await pickTemp(h.host, 'anthropic/claude-opus-4-6', 'max')
       assert.equal(h.readSavedText(), '上次保留的正文')
       await actClick(banner.querySelector('button'))
-      assert.equal(readComposerText(h.ta()), '上次保留的正文')
+      assert.equal(h.text(), '上次保留的正文')
       assertTempBadge(h.host)
     }, [], '上次保留的正文')
   })
@@ -342,9 +329,9 @@ describe('Composer one-turn override & runtimeModelOverride', () => {
       const btn = h.host.querySelector<HTMLButtonElement>('button.composer-model-button')!
       assert.equal(labelAndLevel(h.host)[0], label)
       assert.ok(btn.title.includes(`${label} (${ref})`))
-      await h.rerender(makeConv(1, { model: ref, runtimeModelOverride: true, modelOverride: 'faux/glm-4.6' }))
+      await h.show(makeConv(1, { model: ref, runtimeModelOverride: true, modelOverride: 'faux/glm-4.6' }))
       assert.ok(btn.title.includes(`${label} (${ref})`) && btn.getAttribute('aria-label')?.includes(label))
-      await h.rerender(makeConv(1))
+      await h.show(makeConv(1))
       await pickTemp(h.host, ref)
       assert.equal(labelAndLevel(h.host)[0], label)
       assert.ok(btn.title.includes(`${label} (${ref})`) && btn.title.includes('faux/glm-4.6'))
@@ -364,19 +351,19 @@ describe('Composer one-turn override & runtimeModelOverride', () => {
       await actClick(findRow(openPopover(h.host), 'anthropic/claude-opus-4-6').querySelector<HTMLButtonElement>('.composer-model-row-main')!)
       assert.deepEqual(api.patches, [[1, { model: 'anthropic/claude-opus-4-6' }]])
 
-      await h.rerender(makeConv(1, { model: 'anthropic/claude-opus-4-6', runtimeModelOverride: true, thinkingLevel: 'max' }))
+      await h.show(makeConv(1, { model: 'anthropic/claude-opus-4-6', runtimeModelOverride: true, thinkingLevel: 'max' }))
       assertTempBadge(h.host)
       assert.ok(btn().title.includes('profile/global default'))
 
       for (const ref of [{ modelOverride: 'tier/claude-auto' }, { effectiveModelRef: 'tier/claude-auto' }]) {
-        await h.rerender(makeConv(1, { model: 'anthropic/claude-3-7-sonnet', thinkingLevel: 'high', ...ref }))
+        await h.show(makeConv(1, { model: 'anthropic/claude-3-7-sonnet', thinkingLevel: 'high', ...ref }))
         assert.ok(h.host.querySelector('.composer-picker-root[data-runtime-override="true"]') === null && h.host.querySelector('.composer-model-temp-badge') === null)
         assert.deepEqual(labelAndLevel(h.host), ['claude-3-7-sonnet', '· high'])
         assert.ok(btn().title.includes('tier/claude-auto (anthropic/claude-3-7-sonnet)'))
       }
 
       for (const [modelOverride, baseline] of [[undefined, 'profile/global default'], ['tier/base', 'baseline: tier/base']] as const) {
-        await h.rerender(makeConv(1, { model: 'anthropic/claude-opus-4-6', modelOverride, effectiveModelRef: 'tier/claude-auto', runtimeModelOverride: true, thinkingLevel: 'max' }))
+        await h.show(makeConv(1, { model: 'anthropic/claude-opus-4-6', modelOverride, effectiveModelRef: 'tier/claude-auto', runtimeModelOverride: true, thinkingLevel: 'max' }))
         assert.deepEqual(labelAndLevel(h.host), ['claude-opus-4-6', '· max'])
         assert.ok(btn().title.includes('tier/claude-auto (anthropic/claude-opus-4-6)') && btn().title.includes(baseline))
         assert.ok(h.host.querySelector('.composer-picker-root[data-runtime-override="true"]') !== null && h.host.querySelector('button.composer-model-next-turn-clear') === null)

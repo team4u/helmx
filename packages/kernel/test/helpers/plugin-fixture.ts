@@ -3,15 +3,17 @@
  * Consolidates `makeHost` / `makeHostApi` / `MemorySessionDocStore` / auto-cleaned temp PluginHost
  * setup across kernel plugin suites.
  */
-import assert from 'node:assert/strict'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createPluginBuildProvider } from '@helmx/plugin-build'
 import {
   HelmxError,
   type ConversationSummary,
+  type HelmxHostApi,
   type InputHookPayload,
   type PluginDefinition,
+  type PluginSummary,
+  type PluginUiContribution,
 } from '@helmx/protocol'
 import {
   PluginHost,
@@ -22,10 +24,9 @@ import {
 export { MemorySessionDocStore } from '../../src/testing.js'
 import {
   MemoryDocStore,
-  cleanupDir,
   createPluginHostBackendFixture,
   makeConversationSummary,
-  makeTempDir,
+  useTempDir as allocTempDir,
   type CleanupRegistrar,
 } from '../helpers.js'
 
@@ -75,6 +76,28 @@ export function makeHostApi(
   }
 }
 
+type HumanChannel = NonNullable<PluginHostBackend['humanChannel']>
+
+export function stubHumanChannel(overrides: Partial<HumanChannel> = {}): HumanChannel {
+  const unused = async (): Promise<never> => { throw new Error('unused') }
+  return {
+    submitInput: async () => ({ status: 'accepted', submissionId: 1 }),
+    waitForInput: unused,
+    withdrawQueuedInput: async () => ({ status: 'withdrawn' }),
+    continueConversation: async () => ({ status: 'accepted', submissionId: 2 }),
+    abortConversation: async () => {},
+    resetConversation: unused,
+    compactConversation: unused,
+    createConversation: unused,
+    forkConversation: unused,
+    updateConversation: unused,
+    listAsks: () => [],
+    getAsk: () => undefined,
+    answerAsk: async () => {},
+    ...overrides,
+  }
+}
+
 export function makeInput(over: Partial<InputHookPayload> = {}): InputHookPayload {
   return {
     conversationId: 1,
@@ -83,62 +106,11 @@ export function makeInput(over: Partial<InputHookPayload> = {}): InputHookPayloa
   }
 }
 
-function matchesHelmxError(
-  err: unknown,
-  code: string,
-  status?: number,
-  messageIncludes?: string | RegExp,
-): err is HelmxError {
-  assert.ok(err instanceof HelmxError, `expected HelmxError(${code}), got: ${String(err)}`)
-  assert.equal(err.code, code)
-  if (status !== undefined) assert.equal(err.status, status)
-  if (typeof messageIncludes === 'string') {
-    assert.ok(err.message.includes(messageIncludes), `expected message to include "${messageIncludes}", got "${err.message}"`)
-  } else if (messageIncludes instanceof RegExp) {
-    assert.match(err.message, messageIncludes)
-  }
-  return true
-}
-
-/** Predicate for `assert.throws` / `assert.rejects` checking `HelmxError` code, optional status, and optional message substring/regex. */
-export function isHelmxError(
-  code: string,
-  status?: number,
-  messageIncludes?: string | RegExp,
-): (err: unknown) => boolean {
-  return (err) => matchesHelmxError(err, code, status, messageIncludes)
-}
-
-/** Assert a synchronous callback throws a `HelmxError` with the expected error code, optional HTTP status, and optional message check. */
-export function throwsCode(
-  fn: () => unknown,
-  code: string,
-  status?: number,
-  messageIncludes?: string | RegExp,
-): HelmxError {
-  let caught: HelmxError | undefined
-  assert.throws(fn, (err: unknown) => {
-    matchesHelmxError(err, code, status, messageIncludes)
-    caught = err as HelmxError
-    return true
-  })
-  return caught!
-}
-
-/** Assert an async callback/promise rejects with a `HelmxError` matching code, optional HTTP status, and optional message check. */
-export async function rejectsCode(
-  fn: (() => Promise<unknown>) | Promise<unknown>,
-  code: string,
-  status?: number,
-  messageIncludes?: string | RegExp,
-): Promise<HelmxError> {
-  let caught: HelmxError | undefined
-  await assert.rejects(fn, (err: unknown) => {
-    matchesHelmxError(err, code, status, messageIncludes)
-    caught = err as HelmxError
-    return true
-  })
-  return caught!
+/** Capture the host for the registration epoch. Tests that observe re-enable capture each epoch separately. */
+export async function captureHostApi(host: PluginHost, id: string) {
+  let api!: HelmxHostApi
+  await host.register(makeTestPlugin(id, (ctx) => { api = ctx.host }), { enabled: true })
+  return api
 }
 
 /** Builds a minimal `PluginDefinition` with optional dependencies and custom `definePlugin` body. */
@@ -191,17 +163,8 @@ export interface TestPluginHostOptions
   hostOverrides?: Partial<PluginHostBackend>
 }
 
-export interface TestPluginHostBundle {
-  dataDir: string
-  host: PluginHost
-  backend: PluginHostBackend
-  docs: MemoryDocStore
-  events: string[]
-  eventPayloads: Array<{ type: string; payload: unknown }>
-}
-
 /** Creates a self-contained `PluginHost` test fixture with pre-wired event capture and `MemoryDocStore`. */
-export function createTestPluginHost(opts: TestPluginHostOptions = {}): TestPluginHostBundle {
+export function createTestPluginHost(opts: TestPluginHostOptions = {}) {
   const {
     dataDir = join(tmpdir(), 'helmx-test-plugins'),
     docs = new MemoryDocStore(),
@@ -225,33 +188,24 @@ export function createTestPluginHost(opts: TestPluginHostOptions = {}): TestPlug
 
 /**
  * Opens an auto-cleaned `PluginHost` against a fresh temp `dataDir` (or `opts.dataDir`),
- * optionally registers `plugins`, and disposes the host before removing the temp dir on test finish.
+ * disposing the host before removing its directory on test finish.
  */
 export async function openTestPluginHost(
   t: CleanupRegistrar,
-  opts: TestPluginHostOptions & { prefix?: string; plugins?: readonly PluginDefinition[] } = {},
-): Promise<TestPluginHostBundle> {
-  const { prefix, plugins, dataDir: explicitDir, ...rest } = opts
-  const ownedDir = explicitDir === undefined
-  const dataDir = explicitDir ?? (await makeTempDir(prefix ?? 'helmx-plugin-host-'))
+  opts: TestPluginHostOptions & { prefix?: string } = {},
+) {
+  const { prefix, dataDir: explicitDir, ...rest } = opts
+  const dataDir = explicitDir ?? allocTempDir(t, prefix ?? 'helmx-plugin-host-')
   const bundle = createTestPluginHost({ ...rest, dataDir })
-  t.onTestFinished(async () => {
-    await bundle.host.dispose().catch(() => {})
-    if (ownedDir) await cleanupDir(dataDir)
-  })
-  for (const plugin of plugins ?? []) {
-    await bundle.host.register(plugin, { enabled: true })
-  }
+  t.onTestFinished(() => bundle.host.dispose().catch(() => {}))
   return bundle
 }
 
 /** Filter captured `plugin.changed` event payloads. */
-export function changedPayloadsOf(
-  eventPayloads: Array<{ type: string; payload: unknown }>,
-): Array<{ plugin: { id: string; enabled: boolean }; ui: unknown[] }> {
+export function changedPayloadsOf(eventPayloads: Array<{ type: string; payload: unknown }>) {
   return eventPayloads
     .filter((e) => e.type === 'plugin.changed')
-    .map((e) => e.payload as { plugin: { id: string; enabled: boolean }; ui: unknown[] })
+    .map((e) => e.payload as { plugin: PluginSummary; ui: PluginUiContribution[] })
 }
 
 /** Declare a full plugin with UI / action / tool / service / host assets (injectable stop handler). */

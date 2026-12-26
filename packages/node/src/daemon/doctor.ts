@@ -9,7 +9,7 @@ import { WebSocket } from 'ws';
 import { compareStrictSemver, isStrictSemver, type NodeInstallMode } from '@helmx/protocol';
 import { checkLinuxLinger, execBounded, readCurrentRelease, requireReleaseEntry } from '@helmx/env-io';
 import { detectNodeInstallMode } from '../service-entry.js';
-import { readNodeIdentity, resolveNodeDataDir } from './index.js';
+import { readNodeIdentity, resolveNodeDataDir } from './identity.js';
 import { getNodeVersion } from './upgrader.js';
 
 export type NodeDoctorCheckStatus = 'ok' | 'warn' | 'error' | 'info';

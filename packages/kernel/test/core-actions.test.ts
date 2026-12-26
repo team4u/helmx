@@ -4,6 +4,7 @@
  * parity, discovery, self-mutation/self-approval guards (`409`), honest `origin: 'agent'`,
  * `expectedStateSeq` CAS + TOCTOU races, secret masking, managed protections, FTS & grep bounds.
  */
+import { isHelmxError } from './helpers/errors.js'
 import assert from 'node:assert/strict'
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
@@ -25,47 +26,26 @@ import { getModelDefaults, updateModelDefaults } from '../src/runtime/model-conf
 import { systemSectionsOf } from '../src/runtime/hook-projection.js'
 import type { KernelRuntime } from '../src/runtime/index.js'
 import { deferred, waitFor, type CleanupRegistrar } from './helpers.js'
-import { pauseLookup } from './helpers/conv-fixture.js'
-import { apiCall, type ApiCallResult } from './helpers/http-api.js'
+import { pauseInput, pauseLookup } from './helpers/conv-fixture.js'
+import { apiCall, expectApi } from './helpers/http-api.js'
 import { submitAndWait, openTestRuntime } from './helpers/runtime-fixture.js'
 import { makeTestPlugin } from './helpers/plugin-fixture.js'
 
 const useCoreRuntime = (t: CleanupRegistrar) =>
   openTestRuntime(t, { pluginManagementProvider: createPluginManagement, prefix: 'helmx-core-actions-' })
 
-const postCore = (k: KernelRuntime, domain: string, action: string, input: unknown, conversationId?: number) =>
-  apiCall(k, 'POST', `/api/actions/${encodeURIComponent(`core:${domain}`)}/${encodeURIComponent(action)}`, {
-    input,
-    ...(conversationId !== undefined ? { conversationId } : {}),
-  })
+const actionPath = (domain: string, action: string) =>
+  `/api/actions/${encodeURIComponent(`core:${domain}`)}/${encodeURIComponent(action)}`
 
-async function postOk(k: KernelRuntime, domain: string, action: string, input: unknown, cid?: number): Promise<any> {
-  const res = await postCore(k, domain, action, input, cid)
-  assert.equal(res.status, 200, `core:${domain}.${action} -> ${res.status}: ${JSON.stringify(res.body)}`)
-  return res.body
-}
+const postOk = (k: KernelRuntime, domain: string, action: string, input: unknown, conversationId?: number) =>
+  expectApi(k, 'POST', actionPath(domain, action), { input, conversationId })
 
-async function postErr(
-  k: KernelRuntime, domain: string, action: string, input: unknown, status: number, code?: string, cid?: number,
-): Promise<ApiCallResult> {
-  const res = await postCore(k, domain, action, input, cid)
-  assert.equal(res.status, status, `core:${domain}.${action} expected ${status}, got ${res.status}`)
-  if (code !== undefined) assert.equal(res.code, code, `core:${domain}.${action} expected ${code}, got ${res.code}`)
-  return res
-}
+const postErr = (
+  k: KernelRuntime, domain: string, action: string, input: unknown, status: number, code?: string, conversationId?: number,
+) => expectApi(k, 'POST', actionPath(domain, action), { input, conversationId }, status, code)
 
-async function apiOk(k: KernelRuntime, method: string, path: string, body?: unknown): Promise<any> {
-  const res = await apiCall(k, method, path, body)
-  assert.equal(res.status, 200, `${method} ${path} -> ${res.status}: ${JSON.stringify(res.body)}`)
-  return res.body
-}
-
-async function apiErr(k: KernelRuntime, method: string, path: string, status: number, code: string, body?: unknown) {
-  const res = await apiCall(k, method, path, body)
-  assert.equal(res.status, status, `${method} ${path} expected ${status}, got ${res.status}`)
-  assert.equal(res.code, code, `${method} ${path} expected ${code}, got ${res.code}`)
-  return res
-}
+const apiErr = (k: KernelRuntime, method: string, path: string, status: number, code: string, body?: unknown) =>
+  expectApi(k, method, path, body, status, code)
 
 async function runActionTool(k: KernelRuntime, args: Record<string, unknown>, conversationId: number) {
   const tool = k.registry.snapshot().tools().find((e) => e.tool.name === 'run_action')?.tool as unknown as {
@@ -94,7 +74,7 @@ async function assertSearchResolvesEntry(
 describe('Core actions (core:*) parity, discovery, and security invariants', () => {
   it('registers all 9 core domains, excludes core:* from /api/plugins, enforces discovery/CLI/prompt hiding', async (t) => {
     const k = await useCoreRuntime(t)
-    const pluginsBody = (await apiOk(k, 'GET', '/api/plugins')) as Array<{ id: string }>
+    const pluginsBody = (await expectApi(k, 'GET', '/api/plugins')) as Array<{ id: string }>
     assert.ok(Array.isArray(pluginsBody) && !pluginsBody.some((p) => p.id.startsWith('core:')))
     assert.equal(k.plugins.list().some((p) => p.id.startsWith('core:')), false)
     assert.equal(k.plugins.listManifests().some((m) => m.id.startsWith('core:')), false)
@@ -214,7 +194,7 @@ describe('Core actions (core:*) parity, discovery, and security invariants', () 
     }
 
     for (const max of [1, 3]) {
-      const body = (await apiOk(k, 'GET', `/api/search?q=quantumtoken&maxPerConversation=${max}`)) as { hits: Array<{ conversationId: number }> }
+      const body = (await expectApi(k, 'GET', `/api/search?q=quantumtoken&maxPerConversation=${max}`)) as { hits: Array<{ conversationId: number }> }
       assert.equal(body.hits.filter((h) => h.conversationId === convA.id).length, max)
     }
     for (const bad of ['0', '21', '-1', 'abc']) await apiErr(k, 'GET', `/api/search?q=quantumtoken&maxPerConversation=${bad}`, 400, 'validation_error')
@@ -240,7 +220,7 @@ describe('Core actions (core:*) parity, discovery, and security invariants', () 
     assert.equal(scoped.isError, undefined)
     assert.deepEqual(JSON.parse(scoped.text), { hits: toolBody.hits.slice(1), hasMore: false })
     const params = new URLSearchParams({ q: scope.q, conversationIds: JSON.stringify(scope.conversationIds), tag: 'alpha', limit: '1', offset: '1' })
-    assert.deepEqual(await apiOk(k, 'GET', `/api/search?${params}`), JSON.parse(scoped.text))
+    assert.deepEqual(await expectApi(k, 'GET', `/api/search?${params}`), JSON.parse(scoped.text))
     for (const conversationIds of [[], [1]]) {
       assert.deepEqual(await postOk(k, 'conversations', 'search', { q: scope.q, conversationIds }), { hits: [], hasMore: false })
     }
@@ -261,7 +241,7 @@ describe('Core actions (core:*) parity, discovery, and security invariants', () 
     const firstEntryId = p1.entries[0].id
     assert.equal((await postOk(k, 'conversations', 'entry', { conversationId: convA.id, entryId: firstEntryId })).id, firstEntryId)
     await postErr(k, 'conversations', 'entry', { conversationId: convA.id, entryId: String(firstEntryId) }, 400, 'validation_error')
-    const fullView = await apiOk(k, 'GET', `/api/conversations/${convA.id}?limit=2&view=full`)
+    const fullView = await expectApi(k, 'GET', `/api/conversations/${convA.id}?limit=2&view=full`)
     assert.deepEqual(fullView.entries.map((entry: { id: number }) => entry.id), p1.entries.map((entry: { id: number }) => entry.id))
     assert.ok(fullView.entries.some((entry: { model?: Array<{ provider?: string }> }) => entry.model?.[0]?.provider))
     assert.ok(p1.entries.every((entry: { model?: Array<{ provider?: string }> }) => entry.model?.[0]?.provider === undefined))
@@ -293,7 +273,7 @@ describe('Core actions (core:*) parity, discovery, and security invariants', () 
     assert.deepEqual(lp1.conversations.map((c) => c.id), defIds.slice(0, 1))
     const lp2 = await listPage({ limit: 1, cursor: lp1.nextCursor })
     assert.deepEqual(lp2.conversations.map((c) => c.id), defIds.slice(1, 2))
-    assert.deepEqual(await apiOk(k, 'GET', `/api/conversations?limit=1&cursor=${lp1.nextCursor}`), lp2)
+    assert.deepEqual(await expectApi(k, 'GET', `/api/conversations?limit=1&cursor=${lp1.nextCursor}`), lp2)
     await postErr(k, 'conversations', 'list', { sort: 'id', cursor: lp1.nextCursor }, 400, 'validation_error')
 
     const archiveTag = 'helmx:archived'
@@ -305,7 +285,7 @@ describe('Core actions (core:*) parity, discovery, and security invariants', () 
     const firstArchive = await listPage({ ...archived, conversationIds: candidates })
     assert.deepEqual(firstArchive.conversations.map(c => c.id), [newer.id])
     assert.ok(firstArchive.nextCursor)
-    const nextArchive = await apiOk(k, 'GET', `/api/conversations?tag=helmx%3Aarchived&level=top&ownedBy=human&sort=createdAt&limit=1&conversationIds=${encodeURIComponent(JSON.stringify(candidates))}&cursor=${firstArchive.nextCursor}`)
+    const nextArchive = await expectApi(k, 'GET', `/api/conversations?tag=helmx%3Aarchived&level=top&ownedBy=human&sort=createdAt&limit=1&conversationIds=${encodeURIComponent(JSON.stringify(candidates))}&cursor=${firstArchive.nextCursor}`)
     assert.deepEqual(nextArchive.conversations.map((c: ConversationSummary) => c.id), [older.id])
     assert.equal(nextArchive.nextCursor, undefined)
     assert.deepEqual(await listIds({ ...archived, conversationIds: [] }), [])
@@ -391,7 +371,7 @@ describe('Core actions (core:*) parity, discovery, and security invariants', () 
     const helmxSource = await k.conversations.createConversation({ title: 'Helmx Source', ownedBy: 'helmx' })
     k.__faux.setResponses([fauxAssistantMessage('human hist'), fauxAssistantMessage('helmx hist')])
     for (const [id, msg] of [[humanSource.id, 'seed human'], [helmxSource.id, 'seed helmx']] as const) {
-      await k.conversations.submitInput(id, msg); await k.conversations.waitForIdle(id)
+      await submitAndWait(k.conversations, id, msg)
     }
     for (const [input, cid, owner] of [
       [{ title: 'Default' }, helmxCaller.id, 'human'],
@@ -458,7 +438,7 @@ describe('Core actions (core:*) parity, discovery, and security invariants', () 
     await postErr(k, 'nodes', 'upgrade_check', {}, 400, 'cannot_upgrade_local', 1)
     for (const cid of [subConv.id, helmxConv.id]) {
       for (const [act, payload] of [['remove', { id: 'node-1' }], ['upgrade', { id: 'node-1' }], ['forward_stop', { id: 'fwd-11111111-2222-3333-4444-555555555555' }]] as const) {
-        const res = await postCore(k, 'nodes', act, payload, cid)
+        const res = await apiCall(k, 'POST', actionPath('nodes', act), { input: payload, conversationId: cid })
         assert.notEqual(res.status, 403); assert.notEqual(res.code, 'conversation_scope_violation')
       }
     }
@@ -498,8 +478,8 @@ describe('Core actions (core:*) parity, discovery, and security invariants', () 
     const ask2 = k.asks.createAsk({ id: 'ask-cancel-test', conversationId: 1, title: 'Cancel?', kind: 'approval', inputSchema: { type: 'object', additionalProperties: false, properties: { note: { type: 'string', title: 'Note' } } } })
     await waitFor(() => k.asks.listAsks('pending').length >= 2)
     assert.equal((await postOk(k, 'asks', 'list', { conversationId: 1, status: 'pending' }, 1)).length, 2)
-    assert.deepEqual(((await apiOk(k, 'GET', '/api/asks?conversationId=1&status=pending')) as Array<{ id: string }>).map((a) => a.id), ['ask-answer-test', 'ask-cancel-test'])
-    assert.deepEqual(await apiOk(k, 'GET', `/api/asks?conversationId=${subConv.id}&status=pending`), [])
+    assert.deepEqual(((await expectApi(k, 'GET', '/api/asks?conversationId=1&status=pending')) as Array<{ id: string }>).map((a) => a.id), ['ask-answer-test', 'ask-cancel-test'])
+    assert.deepEqual(await expectApi(k, 'GET', `/api/asks?conversationId=${subConv.id}&status=pending`), [])
 
     await postErr(k, 'asks', 'answer', { id: 'ask-answer-test', answers: { ok: 'yes' } }, 409, 'self_mutation_forbidden', 1)
     const selfTool = await runActionTool(k, { actionId: 'core:asks.answer', input: { id: 'ask-answer-test', answers: { ok: 'yes' } } }, 1)
@@ -511,8 +491,8 @@ describe('Core actions (core:*) parity, discovery, and security invariants', () 
     assert.equal(ask1Res.status, 'answered'); assert.equal(ask1Res.answers.ok, true)
     await postOk(k, 'asks', 'cancel', { id: 'ask-cancel-test' }, helmxConv.id)
     assert.equal((await ask2).status, 'cancelled')
-    assert.deepEqual(((await apiOk(k, 'GET', '/api/asks?conversationId=1&status=answered')) as Array<{ id: string }>).map((a) => a.id), ['ask-answer-test'])
-    assert.deepEqual(((await apiOk(k, 'GET', '/api/asks?status=cancelled')) as Array<{ id: string }>).map((a) => a.id), ['ask-cancel-test'])
+    assert.deepEqual(((await expectApi(k, 'GET', '/api/asks?conversationId=1&status=answered')) as Array<{ id: string }>).map((a) => a.id), ['ask-answer-test'])
+    assert.deepEqual(((await expectApi(k, 'GET', '/api/asks?status=cancelled')) as Array<{ id: string }>).map((a) => a.id), ['ask-cancel-test'])
 
     const protoAsk = k.asks.createAsk({ id: 'ask-proto-key', conversationId: 1, title: 'Proto?', kind: 'approval', inputSchema: { type: 'object', additionalProperties: false, properties: { ok: { type: 'boolean', title: 'OK' } } } })
     await waitFor(() => k.asks.listAsks('pending').some((a) => a.id === 'ask-proto-key'))
@@ -520,10 +500,10 @@ describe('Core actions (core:*) parity, discovery, and security invariants', () 
     assert.ok(Object.hasOwn(protoAnswers, '__proto__'))
     await assert.rejects(
       () => k.plugins.invokeAction('core:asks', 'answer', { id: 'ask-proto-key', answers: protoAnswers }),
-      (e: unknown) => e instanceof HelmxError && e.code === 'validation_error' && /forbidden prototype key/.test(e.message),
+      isHelmxError('validation_error', undefined, /forbidden prototype key/),
     )
     await apiErr(k, 'POST', '/api/asks/ask-proto-key/answer', 400, 'validation_error', { answers: protoAnswers })
-    await apiOk(k, 'POST', '/api/asks/ask-proto-key/answer', { answers: { ok: true } })
+    await expectApi(k, 'POST', '/api/asks/ask-proto-key/answer', { answers: { ok: true } })
     assert.deepEqual((await protoAsk).answers, { ok: true })
 
     const seq = k.conversations.getConversation(1).stateChangeSeq
@@ -613,15 +593,13 @@ describe('Core actions (core:*) parity, discovery, and security invariants', () 
 
     // 2. Deterministic onInput-hook TOCTOU race on send
     const sendRaceTarget = await k.conversations.createConversation({ title: 'Send Race', ownedBy: 'human' })
-    const hookEntered = deferred<void>(); const hookGate = deferred<void>()
-    await k.plugins.register(makeTestPlugin('test:send-race-barrier', (ctx) => {
-      ctx.hook.onInput(async (p) => { if (p.conversationId === sendRaceTarget.id) { hookEntered.resolve(); await hookGate.promise } })
-    }))
+    const sendHook = await pauseInput(t, k, 'test:send-race-barrier', (p) => p.conversationId === sendRaceTarget.id)
     const sendSeq = k.conversations.getConversation(sendRaceTarget.id).stateChangeSeq
     const sendRace = postErr(k, 'conversations', 'send', { conversationId: sendRaceTarget.id, text: 'race payload', expectedStateSeq: sendSeq }, 409, 'state_seq_conflict', helmxCaller.id)
-    await hookEntered.promise
+    await sendHook.entered
     await k.conversations.updateConversation(sendRaceTarget.id, { title: 'Advanced Mid-Send' })
-    hookGate.resolve(); await sendRace
+    sendHook.release()
+    await sendRace
     assert.equal((await k.conversations.getConversationDetail(sendRaceTarget.id)).entries.some((e) => JSON.stringify(e).includes('race payload')), false)
 
     // 3. Mid-await harness.conversation barrier races across all 7 mutations
@@ -719,11 +697,11 @@ describe('Core actions (core:*) parity, discovery, and security invariants', () 
     for (const bad of [{ modelThinking: 'faux/faux-1' }, { modelThinkingLevel: 'high' }, { modelThinking: 'faux/faux-1', modelThinkingLevel: 'high', modelThinkingLevels: { 'faux/faux-1': 'low' } }]) {
       await apiErr(k, 'PUT', '/api/models/default', 400, 'validation_error', bad)
       await postErr(k, 'models', 'default', bad, 400, 'validation_error')
-      await assert.rejects(() => updateModelDefaults(k.models, bad), (e: unknown) => e instanceof HelmxError && e.status === 400 && e.code === 'validation_error')
+      await assert.rejects(() => updateModelDefaults(k.models, bad), isHelmxError('validation_error', 400))
     }
     await postOk(k, 'models', 'default', { model: 'faux/faux-1', modelThinking: 'faux/faux-1', modelThinkingLevel: 'medium' })
     const directDef = await getModelDefaults(k.models)
-    assert.deepEqual(await apiOk(k, 'GET', '/api/models/default'), directDef)
+    assert.deepEqual(await expectApi(k, 'GET', '/api/models/default'), directDef)
     assert.deepEqual(await postOk(k, 'models', 'default_get', {}), directDef)
     assert.equal(directDef.defaultModel, 'faux/faux-1'); assert.equal(directDef.modelThinkingLevels['faux/faux-1'], 'medium')
 
@@ -743,9 +721,9 @@ describe('Core actions (core:*) parity, discovery, and security invariants', () 
       },
     })
     const configUrl = '/api/plugins/test%3Aparity-cfg/config'
-    await apiOk(k, 'PUT', configUrl, { values: { token: 'super-secret-token', settings: { note: `ref ${leaked}`, retries: 5 } } })
+    await expectApi(k, 'PUT', configUrl, { values: { token: 'super-secret-token', settings: { note: `ref ${leaked}`, retries: 5 } } })
     await postOk(k, 'plugins', 'config_set', { id: 'test:parity-cfg', values: { settings: { retries: null } } })
-    const httpCfg = await apiOk(k, 'GET', configUrl)
+    const httpCfg = await expectApi(k, 'GET', configUrl)
     assert.deepEqual(httpCfg, await postOk(k, 'plugins', 'config_get', { id: 'test:parity-cfg' }))
     assert.deepEqual(httpCfg.values, { token: '******', settings: { note: 'ref [REDACTED]', retries: 3 } })
     assert.deepEqual(httpCfg.sources, { token: 'configured', settings: { note: 'configured', retries: 'default' } })
@@ -754,7 +732,7 @@ describe('Core actions (core:*) parity, discovery, and security invariants', () 
       await apiErr(k, 'PUT', configUrl, 400, 'validation_error', { values })
       await postErr(k, 'plugins', 'config_set', { id: 'test:parity-cfg', values }, 400, 'validation_error')
     }
-    assert.deepEqual(await apiOk(k, 'GET', configUrl), httpCfg)
+    assert.deepEqual(await expectApi(k, 'GET', configUrl), httpCfg)
     for (const bad of [{}, { path: './relative-plugin' }, { path: '/abs/plugin', id: 'test:parity-cfg' }]) {
       await apiErr(k, 'POST', '/api/plugins/doctor', 400, 'validation_error', bad)
       await postErr(k, 'plugins', 'doctor', bad, 400, 'validation_error')
@@ -763,7 +741,7 @@ describe('Core actions (core:*) parity, discovery, and security invariants', () 
     // 4. Search empty query & conversations.get schema/HTTP parity + artifacts_list recall
     for (const empty of ['', '   ', '\u0000']) {
       await apiErr(k, 'GET', `/api/search?q=${encodeURIComponent(empty)}`, 400, 'validation_error')
-      await assert.rejects(() => k.conversations.search(empty), (e: unknown) => e instanceof HelmxError && e.status === 400 && e.code === 'validation_error')
+      await assert.rejects(() => k.conversations.search(empty), isHelmxError('validation_error', 400))
     }
     await postErr(k, 'conversations', 'search', { q: '\u0000' }, 400, 'validation_error')
 
@@ -779,12 +757,12 @@ describe('Core actions (core:*) parity, discovery, and security invariants', () 
       validateOrThrow(getSchema, ok, 'core:conversations.get')
     }
     for (const bad of [{ conversationId: 1, limit: 10, turns: 2 }, { conversationId: 1, view: 'raw' }]) {
-      assert.throws(() => validateOrThrow(getSchema, bad, 'core:conversations.get'), (e: unknown) => e instanceof HelmxError && e.code === 'validation_error' && e.status === 400)
+      assert.throws(() => validateOrThrow(getSchema, bad, 'core:conversations.get'), isHelmxError('validation_error', 400))
     }
     await postOk(k, 'conversations', 'get', { conversationId: 1, turns: 2 })
     await postOk(k, 'conversations', 'get', { conversationId: 1, limit: 10, view: 'compact' })
-    await apiOk(k, 'GET', '/api/conversations/1?limit=10&view=compact')
-    const summary = await apiOk(k, 'GET', '/api/conversations/1?view=summary')
+    await expectApi(k, 'GET', '/api/conversations/1?limit=10&view=compact')
+    const summary = await expectApi(k, 'GET', '/api/conversations/1?view=summary')
     assert.deepEqual(summary, await postOk(k, 'conversations', 'get', { conversationId: 1, view: 'summary' }))
     assert.equal(summary.entries, undefined)
     await apiErr(k, 'GET', '/api/conversations/1?view=summary&limit=1', 400, 'validation_error')
@@ -825,7 +803,7 @@ describe('Core actions (core:*) parity, discovery, and security invariants', () 
       validateOrThrow(m.inputSchema, { ...body, conversationId: 1 }, label)
       validateOrThrow(m.inputSchema, { ...body, conversationId: 1, expectedStateSeq: 0 }, label)
       for (const bad of [{ ...body }, { ...body, conversationId: 0 }, { ...body, conversationId: 1, expectedStateSeq: -1 }, { ...body, conversationId: 1, expectedStateSeq: 1.5 }, { ...body, conversationId: 1, unexpected: true }]) {
-        assert.throws(() => validateOrThrow(m.inputSchema, bad, label), (e: unknown) => e instanceof HelmxError && e.code === 'validation_error' && e.status === 400)
+        assert.throws(() => validateOrThrow(m.inputSchema, bad, label), isHelmxError('validation_error', 400))
       }
     }
 
@@ -833,7 +811,7 @@ describe('Core actions (core:*) parity, discovery, and security invariants', () 
     const art = await k.services.artifacts.writeUploaded(1, { name: 'timeline-note.txt', bytes: Buffer.from('hello artifact', 'utf8'), mimeType: 'text/plain' })
     const artList = (await postOk(k, 'conversations', 'artifacts_list', { conversationId: 1 })) as Array<{ id: string }>
     assert.ok(artList.every((artifact) => !Object.hasOwn(artifact, 'path')))
-    assert.deepEqual(artList, await apiOk(k, 'GET', '/api/conversations/1/artifacts'))
+    assert.deepEqual(artList, await expectApi(k, 'GET', '/api/conversations/1/artifacts'))
     assert.ok(artList.some((item) => item.id === art.id))
     const helmxCaller = await k.conversations.createConversation({ title: 'watchdog-recall', ownedBy: 'helmx' })
     const recallArts = (await k.plugins.invokeAction('core:conversations', 'artifacts_list', { conversationId: 1 }, { conversationId: helmxCaller.id }, { surface: 'run_action' })) as Array<{ id: string }>
@@ -847,9 +825,9 @@ describe('Core actions (core:*) parity, discovery, and security invariants', () 
     const descendant = await k.conversations.createConversation({ title: 'human-child', parentConversationId: helmxParent.id, ownedBy: 'human' })
 
     const seqBefore = k.conversations.getConversation(humanTarget.id).stateChangeSeq
-    const setHttp = await apiOk(k, 'PUT', `/api/conversations/${humanTarget.id}/runtime-model`, { model: 'faux/faux-1', resetOnRunEnd: true })
+    const setHttp = await expectApi(k, 'PUT', `/api/conversations/${humanTarget.id}/runtime-model`, { model: 'faux/faux-1', resetOnRunEnd: true })
     assert.equal(setHttp.runtimeModelOverride, true); assert.equal(setHttp.stateChangeSeq, seqBefore)
-    const clrHttp = await apiOk(k, 'PUT', `/api/conversations/${humanTarget.id}/runtime-model`, { model: null })
+    const clrHttp = await expectApi(k, 'PUT', `/api/conversations/${humanTarget.id}/runtime-model`, { model: null })
     assert.equal(clrHttp.runtimeModelOverride, undefined); assert.equal(clrHttp.stateChangeSeq, seqBefore)
 
     const askP = k.asks.createAsk({ id: 'ask-rt-model-1', conversationId: humanTarget.id, ownerPluginId: 'test:ask-owner', title: 'Pending', kind: 'approval', inputSchema: { type: 'object', additionalProperties: false, properties: { ok: { type: 'boolean', title: 'OK' } } }, expectedStateSeq: seqBefore })
@@ -899,22 +877,13 @@ describe('Core actions (core:*) parity, discovery, and security invariants', () 
     const priorInputId = Number(detail.entries.find((entry) => entry.kind === 'helmx.input')!.id)
     const rewrite = { conversationId: target.id, entryId: priorInputId, text: 'replacement' }
     await postErr(k, 'conversations', 'rewrite', { ...rewrite, expectedStateSeq: target.stateChangeSeq }, 409, 'state_seq_conflict')
-    const entered = deferred<void>()
-    const release = deferred<void>()
-    t.onTestFinished(() => release.resolve())
-    await k.plugins.register(makeTestPlugin('test:rewrite-cas', (ctx) => {
-    ctx.hook.onInput(async ({ input }) => {
-      if (input.text !== 'stale rewrite') return
-      entered.resolve()
-      await release.promise
-    })
-  }))
+    const rewriteHook = await pauseInput(t, k, 'test:rewrite-cas', ({ input }) => input.text === 'stale rewrite')
     const stale = postErr(k, 'conversations', 'rewrite', {
       ...rewrite, text: 'stale rewrite', expectedStateSeq: k.conversations.getConversation(target.id).stateChangeSeq,
     }, 409, 'state_seq_conflict')
-    await entered.promise
+    await rewriteHook.entered
     try { await k.conversations.updateConversation(target.id, { title: 'changed while editing' }) }
-    finally { release.resolve() }
+    finally { rewriteHook.release() }
     await stale
     assert.equal((await k.conversations.getConversationEntry(target.id, priorInputId)).kind, 'helmx.input')
     assert.equal((await postOk(k, 'conversations', 'rewrite', {
@@ -942,11 +911,11 @@ describe('Core actions (core:*) parity, discovery, and security invariants', () 
     await submitAndWait(k.conversations, conv.id, `Investigate pre_reset_marker ${secretVal}`, { origin: 'human' })
     await k.conversations.resetConversation(conv.id)
     for (const msg of ['Turn 2 mentions needle_multi and needle_beta', 'Turn 3 mentions needle_multi again', 'Turn 4 mentions needle_multi once more']) {
-      await k.conversations.submitInput(conv.id, msg, { origin: 'human' }); await k.conversations.waitForIdle(conv.id)
+      await submitAndWait(k.conversations, conv.id, msg, { origin: 'human' })
     }
 
     const target = { conversationIds: [conv.id, other.id] }
-    const grep = (options: Record<string, unknown>) => apiOk(k, 'POST', '/api/conversations/grep', { ...target, ...options })
+    const grep = (options: Record<string, unknown>) => expectApi(k, 'POST', '/api/conversations/grep', { ...target, ...options })
     assert.equal((await grep({ pattern: 'needle_think' })).hits.length, 0)
     const thinkingQuery = { pattern: 'needle_think', roles: ['thinking'] }
     const think = await grep(thinkingQuery)
@@ -1003,18 +972,17 @@ describe('Core actions (core:*) parity, discovery, and security invariants', () 
       await postErr(k, 'conversations', 'grep', bad, 400, 'validation_error')
     }
     const searchScope = { q: 'needle_multi', conversationId: conv.id, limit: 1 }
-    const firstSearchPage = await apiOk(k, 'GET', `/api/search?q=needle_multi&conversationId=${conv.id}&limit=1`)
+    const firstSearchPage = await expectApi(k, 'GET', `/api/search?q=needle_multi&conversationId=${conv.id}&limit=1`)
     assert.deepEqual(firstSearchPage, await postOk(k, 'conversations', 'search', searchScope))
     assert.equal(firstSearchPage.hits.length, 1)
     assert.equal(firstSearchPage.hasMore, true)
     assert.equal(typeof firstSearchPage.hits[0].entryId, 'number')
 
     k.__faux.setResponses([fauxAssistantMessage('Received pointer')])
-    await k.conversations.submitInput(other.id, 'Inspect referenced thread', {
+    await submitAndWait(k.conversations, other.id, 'Inspect referenced thread', {
       origin: 'human',
       references: [{ provider: 'core:conversation', id: String(conv.id), label: `#${conv.id} Grep Target Thread`, target: `conversation:${conv.id}` }],
     })
-    await k.conversations.waitForIdle(other.id)
     const userEntry = (await k.conversations.getConversationDetail(other.id, { limit: 20 })).entries.find((e) => e.kind === 'helmx.input' || e.kind === 'pi.user')
     const modelJson = JSON.stringify(userEntry?.model ?? '')
     assert.ok(modelJson.includes('core:conversation') && modelJson.includes('core:conversations.grep') && modelJson.includes('build-error.log') && modelJson.includes(art.id))

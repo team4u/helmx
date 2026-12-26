@@ -10,23 +10,19 @@ import { createPluginClientHostPort } from '../src/lib/plugin-client-host.js'
 import { createMemoryUiStateStorage } from './helpers/store.js'
 import { getLastCreatedProfileId, recordLastCreatedProfile } from '../src/profiles/last-created-profile.js'
 import { act } from 'react'
-import { actClick, actKey, buttonByText, ensureHappyDom, waitForCondition } from './helpers/dom-harness.js'
+import { actClick, actKey, buttonByText, waitForCondition } from './helpers/dom-harness.js'
 import { getByLabel, getByText, openListboxAndClick, openMenuAndClick } from './helpers/dom-interactions.js'
-import { findVisibleComposerEditor, setComposerText, waitForComposerEditor } from './helpers/composer-editor-harness.js'
+import { findVisibleComposerEditor, setComposerText, readComposerText, waitForComposerEditor } from './helpers/composer-editor-harness.js'
 import {
-  MAIN_LABEL, clickButton, dropFiles, hasNotice, makeGate, mountStandbyApp, mountStandbyPane, pressEnter,
-  readInputText, resetStandbyHarness, sendStandbySseEvent, settle, standbyState as state, summary, textarea, typeInto,
+  MAIN_SEL, clickButton, dropFiles, hasNotice, makeGate, mountStandbyApp, mountStandbyPane, typeAndSend,
+  resetStandbyHarness, sendStandbySseEvent, settle, standbyState as state, summary, textarea, typeText,
 } from './helpers/standby-app-harness.js'
 
-ensureHappyDom()
-
-const MAIN_SEL = `textarea.composer-textarea[aria-label="${MAIN_LABEL}"]`
 const TWO_MODELS = {
   models: [{ provider: 'faux', modelId: 'glm-4.6', available: true }, { provider: 'anthropic', modelId: 'claude-opus-4-6', available: true }],
   thinkingLevels: { 'faux/glm-4.6': ['off', 'low', 'high'], 'anthropic/claude-opus-4-6': ['off', 'medium', 'max'] },
 }
 const q = <T extends Element = HTMLElement>(s: string) => document.querySelector<T>(s)
-const typeAndSend = async (input: HTMLTextAreaElement, text: string) => { act(() => { typeInto(input, text) }); await act(async () => { pressEnter(input) }) }
 
 const openNewTopicAndPick = async (label: string) => { await openListboxAndClick(q('.new-topic-profile-trigger'), label); await settle() }
 
@@ -61,8 +57,8 @@ describe('agent-standby', () => {
   })
 
   test('deep-linked standby, first-send dedupe/replace, and right-stage/SSE highlight', async () => {
-    await mountStandbyPane({ kind: 'agent', profileId: 'assistant' })
-    assert.ok(q('.agent-standby-pane') && document.body.textContent?.includes('Your first message creates the conversation') && document.body.textContent?.includes('打个招呼') && textarea(MAIN_LABEL) && state.createCalls.length === 0)
+    await mountStandbyPane()
+    assert.ok(q('.agent-standby-pane') && document.body.textContent?.includes('Your first message creates the conversation') && document.body.textContent?.includes('打个招呼') && textarea() && state.createCalls.length === 0)
     resetStandbyHarness(false)
 
     // First-send chain with double-click dedupe & history.replaceState
@@ -73,8 +69,11 @@ describe('agent-standby', () => {
       state.createGate = makeGate()
       await mountStandbyApp('#/a/coder')
       const input = await waitForComposerEditor(document, '.agent-standby-pane .composer-textarea')
-      act(() => { typeInto(input, '你好，Start new topic') })
-      await act(async () => { pressEnter(input); pressEnter(input) })
+      typeText(input, '你好，Start new topic')
+      await act(async () => {
+        // Both presses must land before React can commit a disabled editor.
+        for (let i = 0; i < 2; i++) input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
+      })
       assert.deepEqual(state.createCalls, [{ profileId: 'coder', nodeId: 'local' }])
       await act(async () => { state.createGate!.resolve() })
       await waitForCondition(() => window.location.hash === '#/c/9' && document.body.textContent?.includes('会话 9') === true)
@@ -94,7 +93,7 @@ describe('agent-standby', () => {
 
     // Right-stage standby first send leaves primary untouched
     await mountStandbyApp('#/c/1?right=a/assistant')
-    await typeAndSend(textarea(MAIN_LABEL), '右屏首发')
+    await typeAndSend(textarea(), '右屏首发')
     await waitForCondition(() => window.location.hash === '#/c/1?right=c%2F9')
     assert.equal(state.createCalls.length, 1)
     assert.equal(state.submitCalls.length, 1)
@@ -106,7 +105,7 @@ describe('agent-standby', () => {
     const store = await mountStandbyPane()
     const port = createPluginClientHostPort(store)
     const key = standbyDraftKey({ panel: 'primary', profileId: 'assistant' })
-    const input = textarea(MAIN_LABEL)
+    const input = textarea()
     await typeAndSend(input, 'original')
     await waitForCondition(() => !!q('.agent-standby-error'))
     const failed = getStandbyDraft(key)
@@ -114,11 +113,11 @@ describe('agent-standby', () => {
     suggest()
     assert.equal(getStandbyDraft(key), failed)
     assert.match(q('.agent-standby-error')!.textContent!, /create failed.*Retry/)
-    act(() => typeInto(input, ''))
+    typeText(input, '')
     act(() => port.openAgentStandby('assistant', { onlyIfEmpty: true, references: [{ provider: 'docs', id: '', label: 'Invalid' }] }))
     assert.ok(q('.agent-standby-error'))
     suggest()
-    assert.equal(readInputText(input), 'suggestion')
+    assert.equal(readComposerText(input), 'suggestion')
     assert.ok(!q('.agent-standby-error'))
     assert.equal(getStandbyDraft(key).error, null)
     assert.equal(state.createCalls.length, 1)
@@ -131,7 +130,7 @@ describe('agent-standby', () => {
     const key = standbyDraftKey({ panel: 'primary', ...target })
     await actClick(q('.agent-standby-env-bar')!)
     const cwd = q<HTMLInputElement>('input.composer-env-cwd-input')!
-    act(() => typeInto(cwd, '/manual'))
+    typeText(cwd, '/manual')
     const prior = getStandbyDraft(key)
     const suggest = () => act(() => port.openAgentStandby('assistant', {
       ...target, onlyIfEmpty: true, appendText: 'suggestion', references: [{ provider: 'docs', id: '1', label: 'Guide' }],
@@ -142,7 +141,7 @@ describe('agent-standby', () => {
     assert.ok(hasNotice(store, 'custom environment'))
     await actClick(buttonByText(document, /^Restore defaults$/))
     suggest()
-    assert.equal(readInputText(textarea(MAIN_LABEL)), 'suggestion')
+    assert.equal(textarea().value, 'suggestion')
     assert.equal(q('.agent-standby-directory')?.textContent, '/base')
   })
 
@@ -177,13 +176,13 @@ describe('agent-standby', () => {
     act(() => store.actions.openTarget({ kind: 'agent', profileId: 'coder' }))
     act(() => store.actions.openTarget({ kind: 'agent', profileId: 'assistant' }))
     const input = await waitForComposerEditor(document, MAIN_SEL)
-    assert.equal(readInputText(input), 'suggestion')
+    assert.equal(readComposerText(input), 'suggestion')
     uiState.flushAll()
     const untouched = freshStore()
     assert.deepEqual(scopes.map(key => readSavedComposerDraft(untouched, key)?.text), scopes)
     assert.equal(readSavedComposerDraft(untouched, scope), null)
     untouched.dispose()
-    act(() => typeInto(input, 'edited suggestion'))
+    typeText(input, 'edited suggestion')
     uiState.flushAll()
     const reloaded = freshStore()
     assert.equal(readSavedComposerDraft(reloaded, scopes[0]!), null)
@@ -195,49 +194,49 @@ describe('agent-standby', () => {
 
   test('create/submit failures preserve draft & retry cleanly; attachments & starter guard', async () => {
     state.createFailures = 1
-    const s1 = await mountStandbyPane({ kind: 'agent', profileId: 'assistant' })
+    const s1 = await mountStandbyPane()
     act(() => recordLastCreatedProfile(s1.uiState, 'coder'))
-    const in1 = textarea(MAIN_LABEL)
+    const in1 = textarea()
     await typeAndSend(in1, '第一条')
     await waitForCondition(() => q('.agent-standby-error') !== null)
-    assert.ok(state.createCalls.length === 1 && q('.agent-standby-error')?.textContent?.includes('create failed') && readInputText(in1) === '第一条')
+    assert.ok(state.createCalls.length === 1 && q('.agent-standby-error')?.textContent?.includes('create failed') && readComposerText(in1) === '第一条')
     assert.equal(getLastCreatedProfileId(s1.uiState), 'coder')
-    await act(async () => { pressEnter(in1) })
+    await actKey(in1, 'Enter')
     await waitForCondition(() => s1.getPrimaryTarget().kind === 'conversation')
     assert.deepEqual([state.createCalls.length, state.submitCalls.length, s1.getPrimaryTarget()], [2, 1, { kind: 'conversation', conversationId: 9 }])
     resetStandbyHarness(false)
 
     state.submitFailures = 1
     const uiState = new UiStateStore({ autoBindUnload: false })
-    const s2 = await mountStandbyPane({ kind: 'agent', profileId: 'assistant' }, { uiState })
-    const in2 = textarea(MAIN_LABEL)
+    const s2 = await mountStandbyPane(undefined, { uiState })
+    const in2 = textarea()
     await typeAndSend(in2, '会创建但发送失败')
     await waitForCondition(() => q('.agent-standby-error') !== null)
-    assert.deepEqual([state.createCalls.length, state.submitCalls.length, readInputText(in2), s2.getPrimaryTarget()], [1, 1, '会创建但发送失败', { kind: 'agent', profileId: 'assistant' }])
+    assert.deepEqual([state.createCalls.length, state.submitCalls.length, readComposerText(in2), s2.getPrimaryTarget()], [1, 1, '会创建但发送失败', { kind: 'agent', profileId: 'assistant' }])
     const reopenedUiState = new UiStateStore({ autoBindUnload: false })
     assert.equal(getLastCreatedProfileId(reopenedUiState), 'assistant')
     reopenedUiState.dispose()
     act(() => recordLastCreatedProfile(s2.uiState, 'coder'))
-    await act(async () => { pressEnter(in2) })
+    await actKey(in2, 'Enter')
     await waitForCondition(() => s2.getPrimaryTarget().kind === 'conversation')
     assert.deepEqual([state.createCalls.length, state.submitCalls.length, state.submitCalls[1]!.id], [1, 2, 9])
     assert.equal(getLastCreatedProfileId(s2.uiState), 'coder')
     resetStandbyHarness(false)
 
     // Starter & attachments create -> upload -> submit
-    const s3 = await mountStandbyPane({ kind: 'agent', profileId: 'assistant' })
+    const s3 = await mountStandbyPane()
     const starterBtn = q<HTMLButtonElement>('button.timeline-starter-btn')!
     await actClick(starterBtn); await settle()
-    const in3 = textarea(MAIN_LABEL)
-    assert.equal(readInputText(in3), 'say hi')
-    act(() => { typeInto(in3, '带附件') })
+    const in3 = textarea()
+    assert.equal(readComposerText(in3), 'say hi')
+    typeText(in3, '带附件')
     await actClick(starterBtn); await settle()
-    assert.ok(readInputText(in3) === '带附件' && hasNotice(s3, 'Handle the current draft'))
+    assert.ok(readComposerText(in3) === '带附件' && hasNotice(s3, 'Handle the current draft'))
 
     await act(async () => { dropFiles(q('.agent-standby-pane .composer-box')!, [new File(['hello'], 'note.txt', { type: 'text/plain' })]) })
     await settle()
     assert.ok(document.body.textContent?.includes('note.txt') && document.body.textContent?.includes('Pending') && state.uploadCalls.length + state.createCalls.length === 0)
-    await act(async () => { pressEnter(in3) })
+    await actKey(in3, 'Enter')
     await waitForCondition(() => s3.getPrimaryTarget().kind === 'conversation')
     assert.deepEqual(state.uploadCalls, [{ id: 9, name: 'note.txt' }])
     assert.deepEqual((state.submitCalls[0]!.body as { attachments?: string[] }).attachments, ['art-1'])
@@ -247,19 +246,19 @@ describe('agent-standby', () => {
     await mountStandbyPane({ kind: 'agent', profileId: 'assistant', nodeId: 'remote-1', cwd: '/remote/work' })
     assert.ok(!q('input.composer-env-cwd-input'))
     assert.equal(q('.agent-standby-env-bar')?.getAttribute('title'), 'remote-1 · /remote/work')
-    await typeAndSend(textarea(MAIN_LABEL), '继续远端工作')
+    await typeAndSend(textarea(), '继续远端工作')
     await waitForCondition(() => state.createCalls.length === 1)
     assert.deepEqual(state.createCalls[0], { profileId: 'assistant', nodeId: 'remote-1', cwd: '/remote/work' })
     resetStandbyHarness(false)
 
-    await mountStandbyPane({ kind: 'agent', profileId: 'assistant' }, { rightTarget: { kind: 'agent', profileId: 'coder' } })
-    act(() => { typeInto(textarea(MAIN_LABEL), '主屏草稿') }); await settle()
-    assert.deepEqual([readInputText(textarea(MAIN_LABEL)), readInputText(textarea('Type the first message to 编码专员'))], ['主屏草稿', ''])
+    await mountStandbyPane(undefined, { rightTarget: { kind: 'agent', profileId: 'coder' } })
+    typeText(textarea(), '主屏草稿'); await settle()
+    assert.deepEqual([textarea().value, textarea('Type the first message to 编码专员').value], ['主屏草稿', ''])
     resetStandbyHarness(false)
 
     state.createGate = makeGate()
-    const s3 = await mountStandbyPane({ kind: 'agent', profileId: 'assistant' })
-    await typeAndSend(textarea(MAIN_LABEL), '等待期切走')
+    const s3 = await mountStandbyPane()
+    await typeAndSend(textarea(), '等待期切走')
     await act(async () => { s3.actions.openTarget({ kind: 'conversation', conversationId: 1 }) }); await settle()
     await act(async () => { state.createGate!.resolve() })
     await waitForCondition(() => state.submitCalls.length === 1 && hasNotice(s3, 'Sent and conversation created'))
@@ -290,7 +289,7 @@ describe('agent-standby', () => {
     resetStandbyHarness(false)
 
     state.assetsGate = makeGate()
-    const sLoad = await mountStandbyPane({ kind: 'agent', profileId: 'assistant' }, { profiles: [], profilesLoaded: false, assetsLoaded: false })
+    const sLoad = await mountStandbyPane(undefined, { profiles: [], profilesLoaded: false, assetsLoaded: false })
     const refresh = sLoad.actions.refreshAssets()
     await waitForCondition(() => document.body.textContent?.includes('Loading profile info') === true)
     assert.ok(!document.body.textContent?.includes('does not exist or was deleted'))
@@ -299,7 +298,7 @@ describe('agent-standby', () => {
     resetStandbyHarness(false)
 
     state.profilesFail = true
-    await mountStandbyPane({ kind: 'agent', profileId: 'assistant' }, { profiles: [], profilesLoaded: true, assetsLoaded: true, loadErrors: { 'assets:profiles': 'profiles down' } })
+    await mountStandbyPane(undefined, { profiles: [], profilesLoaded: true, assetsLoaded: true, loadErrors: { 'assets:profiles': 'profiles down' } })
     assert.ok(document.body.textContent?.includes('Profile info failed to load') && document.body.textContent?.includes('profiles down') && !document.body.textContent?.includes('does not exist or was deleted'))
     state.profilesFail = false
     await actClick(buttonByText(document, /^Retry$/))
@@ -307,17 +306,17 @@ describe('agent-standby', () => {
   })
 
   test('model selection, default reset, zero/no-default onboarding CTAs, preflight block, and one-turn Temp override', async () => {
-    await mountStandbyPane({ kind: 'agent', profileId: 'assistant' })
+    await mountStandbyPane()
     await pickModelLevel('glm-4.6', 'high')
     assert.ok(document.body.querySelector('.composer-model-popover') === null && q('button.composer-model-button')?.textContent?.includes('glm-4.6'))
-    await typeAndSend(textarea(MAIN_LABEL), '带模型偏好')
+    await typeAndSend(textarea(), '带模型偏好')
     await waitForCondition(() => state.submitCalls.length === 1 && state.patchCalls.length === 1)
     assert.equal((state.createCalls[0] as { model?: string }).model, 'faux/glm-4.6')
     assert.deepEqual(state.patchCalls, [{ id: 9, body: { thinkingLevel: 'high' } }])
     resetStandbyHarness(false)
 
     state.modelsOverride = { ...TWO_MODELS, defaultModel: 'faux/glm-4.6' }
-    await mountStandbyPane({ kind: 'agent', profileId: 'assistant' })
+    await mountStandbyPane()
     clickButton('button.composer-model-button')
     await actClick(buttonByText(document.body, 'claude-opus-4-6')); await settle()
     assert.ok(q('button.composer-model-button')?.textContent?.includes('claude-opus-4-6'))
@@ -325,13 +324,13 @@ describe('agent-standby', () => {
     const resetBtn = buttonByText(document.body, 'Follow profile default')
     assert.equal(resetBtn.disabled, false); await actClick(resetBtn); await settle()
     assert.ok(q('button.composer-model-button')?.textContent?.includes('glm-4.6'))
-    await typeAndSend(textarea(MAIN_LABEL), 'Default model发送')
+    await typeAndSend(textarea(), 'Default model发送')
     await waitForCondition(() => state.createCalls.length === 1)
     assert.deepEqual(state.createCalls[0], { profileId: 'assistant', nodeId: 'local' })
     resetStandbyHarness(false)
 
     state.modelsOverride = { models: [], thinkingLevels: {} }
-    const emptyStore = await mountStandbyPane({ kind: 'agent', profileId: 'assistant' })
+    const emptyStore = await mountStandbyPane()
     const ctaBtn = q<HTMLButtonElement>('.agent-standby-pane .callout-warn button')!
     assert.ok(q('.agent-standby-pane .callout-warn')?.textContent?.includes('No available models configured yet'))
     await actClick(ctaBtn); await waitForCondition(() => emptyStore.getRightTarget()?.kind === 'models')
@@ -339,9 +338,9 @@ describe('agent-standby', () => {
     resetStandbyHarness(false)
 
     state.modelsOverride = { models: [{ provider: 'faux', modelId: 'glm-4.6', available: true }], thinkingLevels: { 'faux/glm-4.6': ['off', 'low', 'high'] } }
-    const noDefStore = await mountStandbyPane({ kind: 'agent', profileId: 'assistant' })
+    const noDefStore = await mountStandbyPane()
     assert.ok(q('.agent-standby-pane .callout-warn')?.textContent?.includes('No default model selected yet'))
-    const noDefIn = textarea(MAIN_LABEL)
+    const noDefIn = textarea()
     await typeAndSend(noDefIn, '未选默认模型测试')
     await waitForCondition(() => q('.agent-standby-error') !== null)
     assert.ok(state.createCalls.length === 0 && q('.agent-standby-anchored') === null)
@@ -349,20 +348,20 @@ describe('agent-standby', () => {
     assert.ok(q('.agent-standby-error') === null)
     await pickModelLevel('glm-4.6', 'high')
     assert.ok(q('.agent-standby-pane .callout-warn') === null)
-    await act(async () => { pressEnter(noDefIn) })
+    await actKey(noDefIn, 'Enter')
     await waitForCondition(() => noDefStore.getPrimaryTarget().kind === 'conversation')
     assert.deepEqual([state.createCalls[0], state.patchCalls], [{ profileId: 'assistant', model: 'faux/glm-4.6', nodeId: 'local' }, [{ id: 9, body: { thinkingLevel: 'high' } }]])
     resetStandbyHarness(false)
 
     state.modelsOverride = TWO_MODELS
-    await mountStandbyPane({ kind: 'agent', profileId: 'assistant' })
+    await mountStandbyPane()
     await pickModelLevel('glm-4.6', 'low'); await pickModelLevel('claude-opus-4-6', 'max', true)
     assert.ok(q('.composer-picker-root.composer-model-has-next-turn') !== null)
     assert.deepEqual([q('.composer-model-temp-badge')?.textContent?.trim(), q('.composer-model-label')?.textContent?.trim(), q('.composer-model-level')?.textContent?.trim()], ['Temp', 'claude-opus-4-6', '· max'])
     await actClick(q<HTMLButtonElement>('button.composer-model-next-turn-clear')); await settle()
     assert.deepEqual([q('.composer-model-temp-badge'), q('.composer-model-label')?.textContent?.trim(), q('.composer-model-level')?.textContent?.trim()], [null, 'glm-4.6', '· low'])
     await pickModelLevel('claude-opus-4-6', 'max', true)
-    await typeAndSend(textarea(MAIN_LABEL), '单轮模型首发')
+    await typeAndSend(textarea(), '单轮模型首发')
     await waitForCondition(() => state.submitCalls.length === 1 && state.patchCalls.length === 1)
     assert.deepEqual([state.createCalls[0], state.patchCalls, state.submitCalls[0]?.body], [
       { profileId: 'assistant', model: 'faux/glm-4.6', nodeId: 'local' },

@@ -1,28 +1,17 @@
 import { BACKGROUND_CONTEXT, withAbortSignal } from '@earendil-works/chord/context'
 import { FileError } from '@earendil-works/pi-durable/env'
-import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync, readFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { chmodSync, existsSync, lstatSync, mkdirSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { rm } from 'node:fs/promises'
-import { afterAll, beforeAll, describe, it } from 'vitest'
+import { createBarrier, useTempDir } from './helpers.js'
+import { describe, it } from 'vitest'
 import assert from 'node:assert/strict'
 import { createEditTool, createReadTool, createWriteTool } from '../src/runtime/tools.js'
 import { createLocalExecutionEnv, localWithFileMutationQueue, createEnvFabric } from '@helmx/envfabric'
 import { onFileMutationEnqueue } from '@helmx/envfabric/testing'
 import type { HelmxToolDeps } from '../src/runtime/tool-deps.js'
-import { makeMockToolApi, makeTestToolDeps } from './helpers/tool-fixture.js'
+import { makeMockToolApi as makeApi, makeTestToolDeps } from './helpers/tool-fixture.js'
 
-const makeApi = (cwd: string, conversationId = 1) => makeMockToolApi(cwd, conversationId)
 const makeRealDeps = (dir: string, envFabric = createEnvFabric({}).execution) => makeTestToolDeps(dir, { envFabric })
-
-let rootDir: string
-beforeAll(() => {
-  rootDir = realpathSync.native(mkdtempSync(join(tmpdir(), 'helmx-write-queue-')))
-})
-afterAll(async () => {
-  rmSync(rootDir, { recursive: true, force: true })
-  await rm(rootDir, { recursive: true, force: true }).catch(() => {})
-})
 
 function createSymlinkOrSkip(target: string, path: string, t: { skip: (reason: string) => void }): boolean {
   try {
@@ -62,29 +51,22 @@ async function waitForQueueEntry<T>(targetPath: string, startQueued: () => Promi
 }
 
 async function runQueuedBehindHold<T>(victimPath: string, startQueued: () => Promise<T>, onQueued?: () => void): Promise<T> {
-  let enteredHold!: () => void
-  const holdEntered = new Promise<void>((resolve) => { enteredHold = resolve })
-  let releaseHold!: () => void
-  const holdGate = new Promise<void>((resolve) => { releaseHold = resolve })
-  const hold = localWithFileMutationQueue(victimPath, async () => { enteredHold(); await holdGate })
-  await holdEntered
-
-  const { task: queuedTask } = await waitForQueueEntry(victimPath, startQueued)
-  onQueued?.()
-  releaseHold()
-  await hold
-  return await queuedTask
-}
-
-function subDir(name: string): string {
-  const dir = join(rootDir, name)
-  mkdirSync(dir, { recursive: true })
-  return dir
+  const gate = createBarrier()
+  const hold = localWithFileMutationQueue(victimPath, gate.wait)
+  await gate.entered
+  try {
+    const { task } = await waitForQueueEntry(victimPath, startQueued)
+    onQueued?.()
+    return task
+  } finally {
+    gate.release()
+    await hold
+  }
 }
 
 describe('write/edit mutual exclusion queue, symlink semantics, and read fd path', () => {
-  it('queuing serializes writes cleanly; regular write/edit and read fd path (normal, dir error, paginated) work', async () => {
-    const dir = subDir('q1')
+  it('queuing serializes writes cleanly; regular write/edit and read fd path (normal, dir error, paginated) work', async (t) => {
+    const dir = useTempDir(t, 'helmx-write-queue-q1-')
     const victim = join(dir, 'victim.txt')
     writeFileSync(victim, 'orig')
     const deps = await makeRealDeps(dir)
@@ -118,8 +100,8 @@ describe('write/edit mutual exclusion queue, symlink semantics, and read fd path
   })
 
   it('symlink semantics: wait-window symlink replacement (write & edit), dangling symlink, and symlinked directory', async (t) => {
-    const dir = subDir('sym')
-    const outer = subDir('sym-outer')
+    const dir = useTempDir(t, 'helmx-write-queue-sym-')
+    const outer = useTempDir(t, 'helmx-write-queue-sym-outer-')
     const probe = join(dir, 'symlink-probe')
     if (!createSymlinkOrSkip(join(outer, 'probe-target'), probe, t)) return
     rmSync(probe)
@@ -166,7 +148,7 @@ describe('write/edit mutual exclusion queue, symlink semantics, and read fd path
 
 describe('atomic write permissions, edit retarget/snapshot guards, and local execution env writeFile', () => {
   it('write preserves POSIX 0755 permissions; edit re-resolves symlink target after queue wait and updates structuredOutput.path', async (t) => {
-    const dir = subDir('perms-retarget')
+    const dir = useTempDir(t, 'helmx-write-queue-perms-retarget-')
     const deps = await makeRealDeps(dir)
     const exe = join(dir, 'run.sh')
     writeFileSync(exe, '#!/bin/sh\necho 1\n')
@@ -192,8 +174,8 @@ describe('atomic write permissions, edit retarget/snapshot guards, and local exe
     assert.equal(readFileSync(fileB, 'utf8'), 'value=2\n')
   })
 
-  it('edit aborts before write when file bytes change between snapshot read and pre-write verification', async () => {
-    const dir = subDir('edit-snapshot-race')
+  it('edit aborts before write when file bytes change between snapshot read and pre-write verification', async (t) => {
+    const dir = useTempDir(t, 'helmx-write-queue-edit-snapshot-race-')
     const baseDeps = await makeRealDeps(dir)
     let readCount = 0
     let currentBytes = Buffer.from('alpha=1\n', 'utf8')
@@ -230,7 +212,7 @@ describe('atomic write permissions, edit retarget/snapshot guards, and local exe
   })
 
   it('local execution env writeFile creates parents, preserves mode, follows dangling symlinks, and returns FileError on dir/abort', async (t) => {
-    const dir = subDir('local-host-atomic-write')
+    const dir = useTempDir(t, 'helmx-write-queue-local-host-atomic-write-')
     const env = createLocalExecutionEnv({ cwd: dir })
     try {
       assert.equal((await env.writeFile('sub/dir/new.txt', 'hello-atomic', BACKGROUND_CONTEXT)).ok, true)
@@ -276,8 +258,8 @@ describe('atomic write permissions, edit retarget/snapshot guards, and local exe
 })
 
 describe('unified file lock between built-in write/edit tools and ScopedNodeFs', () => {
-  it('built-in edit/write tools and ScopedNodeFs serialize cleanly under unified lock with zero lost updates', async () => {
-    const dir = subDir('unified-lock')
+  it('built-in edit/write tools and ScopedNodeFs serialize cleanly under unified lock with zero lost updates', async (t) => {
+    const dir = useTempDir(t, 'helmx-write-queue-unified-lock-')
     const shared = join(dir, 'shared.md')
     writeFileSync(shared, 'status=initial\nbody=keep\n', 'utf8')
     const fabric = createEnvFabric({})

@@ -21,13 +21,6 @@ export interface CreateRemotePipeHandleOptions {
   duplex: Duplex
 }
 
-const toBuffer = (raw: Buffer | Uint8Array | string, encoding: BufferEncoding = 'utf8'): Buffer =>
-  typeof raw === 'string'
-    ? Buffer.from(raw, encoding)
-    : Buffer.isBuffer(raw)
-      ? raw
-      : Buffer.from(raw.buffer, raw.byteOffset, raw.byteLength)
-
 function parseExitPayload(payload: Buffer): NodePipeExitPayload | undefined {
   let parsed: unknown
   try { parsed = JSON.parse(payload.toString('utf8')) } catch { return undefined }
@@ -113,9 +106,8 @@ export function createRemotePipeHandle(options: CreateRemotePipeHandleOptions): 
         callback(transportFailure ?? pipeErr('node_pipe_closed', `node ${nodeId} pipe ${pipeId} is closed`))
         return
       }
-      const frames = encodePipeFramesChunked(NODE_PIPE_FRAME.STDIN, toBuffer(chunk, encoding))
-      if (frames.length === 0) callback()
-      else writeFramesToDuplex(frames, callback)
+      const bytes = typeof chunk === 'string' ? Buffer.from(chunk, encoding) : chunk
+      writeFramesToDuplex(encodePipeFramesChunked(NODE_PIPE_FRAME.STDIN, bytes), callback)
     },
     final(callback) {
       if (exitSettled || duplex.destroyed || !duplex.writable) callback()
@@ -123,25 +115,21 @@ export function createRemotePipeHandle(options: CreateRemotePipeHandleOptions): 
     },
   })
 
-  stdin.on('error', noopError)
-  stdout.on('error', noopError)
-  stderr.on('error', noopError)
+  const streams = [stdin, stdout, stderr]
+  for (const stream of streams) stream.on('error', noopError)
 
   const failTransport = (error: HelmxError): void => {
     transportFailure ??= error
     clearCloseTimer()
     if (!exitSettled) { exitSettled = true; rejectExited(error) }
-    if (!stdin.destroyed) stdin.destroy(error)
-    if (!stdout.destroyed) stdout.destroy(error)
-    if (!stderr.destroyed) stderr.destroy(error)
-    if (!duplex.destroyed) duplex.destroy(error)
+    for (const stream of [...streams, duplex]) if (!stream.destroyed) stream.destroy(error)
   }
 
   duplex.on('data', (raw: Buffer | Uint8Array | string) => {
     if (exitSettled) return
     let frames
     try {
-      frames = decoder.push(toBuffer(raw))
+      frames = decoder.push(typeof raw === 'string' ? Buffer.from(raw) : raw)
     } catch (err) {
       failTransport(err instanceof HelmxError ? err : pipeErr('node_pipe_protocol_error', `node ${nodeId} pipe ${pipeId} protocol error: ${err instanceof Error ? err.message : String(err)}`))
       return

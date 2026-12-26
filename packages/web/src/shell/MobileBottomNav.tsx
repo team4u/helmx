@@ -24,7 +24,7 @@ import {
   useStoreActions,
   useWorkspaceTabs,
 } from '../lib/store-context.js'
-import { CENTER_TARGETS } from '../lib/types.js'
+import { CENTER_META, CENTER_TARGETS } from '../lib/types.js'
 import { AppearanceMenuButton } from '../ui/AppearanceMenuButton.js'
 import { resolveTabsButtonStatusLight } from './activity-model.js'
 import { activeMobileBottomNavTab, buildMobileCreateEntries, formatMobileNavTabCount, resolveMobileConversationsJumpTarget } from './mobile-bottom-nav-model.js'
@@ -35,14 +35,6 @@ import { useAllScreenEntriesAttention, useGlobalAttention } from './use-attentio
 import { useGlobalActivity } from './use-global-activity.js'
 import { useSidebarBadges } from './use-sidebar-badges.js'
 import { resolveBackgroundTabsStatusLight } from './workspace-tabs-model.js'
-
-const CENTER_META = {
-  profiles: { icon: 'bot', labelKey: 'shell.center.profiles' },
-  models: { icon: 'key', labelKey: 'shell.center.models' },
-  skills: { icon: 'sparkles', labelKey: 'shell.center.skills' },
-  nodes: { icon: 'network', labelKey: 'shell.center.nodes' },
-  plugins: { icon: 'puzzle', labelKey: 'shell.center.plugins' },
-} as const
 
 export interface MobileBottomNavProps {
   tabSwitcherOpen?: boolean

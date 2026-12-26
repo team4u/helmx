@@ -1,3 +1,4 @@
+import { controlRequest } from '@helmx/env-io';
 import assert from 'node:assert/strict';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { existsSync } from 'node:fs';
@@ -7,8 +8,7 @@ import path from 'node:path';
 import process from 'node:process';
 import { describe, it, type TestContext } from 'vitest';
 import { sanitizedHostEnv, useTempDir } from '@helmx/test-kit/node';
-import { bindIdentityFromJoinToken } from '../src/daemon/index.js';
-import { UpgradeCommitUnconfirmedError, type StagedNodeRelease } from '../src/daemon/upgrader.js';
+import { bindIdentityFromJoinToken, UpgradeCommitUnconfirmedError, type StagedNodeRelease } from '../src/index.js';
 import { prepareNodeReplacement, type HandoffPidRecord } from '../src/daemon/upgrade-handoff.js';
 import { fixtureEndpoint, startFixtureControl } from './helpers/fixture-control.js';
 import {
@@ -21,7 +21,6 @@ import {
   openTokenHub,
   realIsAlive,
   runCli,
-  sendRawControl,
   waitFor as baseWaitFor,
   writePidFile,
 } from './helpers/node-cli-helpers.js';
@@ -230,9 +229,9 @@ describe('node-upgrade-handoff', { concurrent: true }, () => {
     const record = JSON.parse(await fs.readFile(path.join(dir, 'node.pid'), 'utf8')) as HandoffPidRecord;
     assert.equal(record.pid, started.pid);
 
-    assert.ok((await sendRawControl(record.endpoint, { type: 'status', instanceId: record.instanceId }))?.ok === true);
+    assert.ok((await controlRequest(record.endpoint, { type: 'status', instanceId: record.instanceId }, 10_000))?.ok === true);
     for (const targetVersion of ['not-semver', 'bad']) {
-      const upg = await sendRawControl(record.endpoint, { type: 'upgrade', instanceId: record.instanceId, input: { targetVersion } });
+      const upg = await controlRequest(record.endpoint, { type: 'upgrade', instanceId: record.instanceId, input: { targetVersion } }, 10_000);
       assert.equal(upg?.ok, false);
       assert.match(upg?.error ?? '', /source_mode|not_supported|invalid|SemVer|reject/);
       assert.ok(realIsAlive(record.pid));

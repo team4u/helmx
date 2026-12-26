@@ -14,6 +14,7 @@ import {
   type ProcessTokenScope,
 } from '@helmx/protocol'
 import { stripUndefinedProperties, ValidationError } from '@helmx/kernel'
+import type { ProcessAuthActionMeta } from './process-auth.js'
 import type { SseTransportOptions } from './sse.js'
 
 const gzipAsync = promisify(gzipCallback)
@@ -27,7 +28,6 @@ export const DEFAULT_MAX_BODY_BYTES = 1024 * 1024
 export const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]', '::1'])
 
 export interface JsonRedactor { (value: unknown): string }
-export interface BoundedReadResult { readonly chunks: Uint8Array[]; readonly totalBytes: number; readonly exceeded: boolean }
 export interface StreamingTextRedactor { push(text: string): string; flush(): string }
 export interface RouteContext {
   request: Request
@@ -36,9 +36,16 @@ export interface RouteContext {
   url: URL
   readonly authKind?: 'user' | 'process'
   readonly processScope?: ProcessTokenScope
-  readonly assertProcessAuth?: (policy: CoreOperationProcessAuth, action: { pluginId: string; actionId: string; idempotent?: boolean }) => Promise<void>
+  readonly assertProcessAuth?: (policy: CoreOperationProcessAuth, action: ProcessAuthActionMeta) => Promise<void>
   readonly sse: SseTransportOptions
 }
+
+export interface ProductRouteContext extends Pick<RouteContext, 'processScope' | 'assertProcessAuth'> {
+  readonly authKind: 'user' | 'process'
+  readonly redactor?: JsonRedactor
+}
+
+export type ProductRouteHandler = (request: Request, context?: ProductRouteContext) => Promise<Response | undefined>
 
 export function makeJsonRedactor(redact?: (text: string) => string): JsonRedactor {
   const fn = redact ?? identityRedact
@@ -56,11 +63,8 @@ export function jsonOk(redact: JsonRedactor | undefined, body: unknown, init?: R
 }
 
 export function errorResponse(redact: JsonRedactor | undefined, status: number, code: string, message: string, details?: unknown): Response {
-  const envelope: Record<string, unknown> = details !== undefined ? { code, message, details } : { code, message }
-  return new Response((redact ?? makeJsonRedactor())({ error: envelope }), {
-    status,
-    headers: { 'content-type': 'application/json; charset=utf-8' },
-  })
+  const error = details !== undefined ? { code, message, details } : { code, message }
+  return jsonOk(redact, { error }, { status })
 }
 
 export function errorToResponse(redactor: JsonRedactor | undefined, redactText: (text: string) => string, error: unknown): Response {
@@ -144,43 +148,46 @@ export function withCors(response: Response, origin: string | null): Response {
 export const preflightResponse = (origin: string | null): Response =>
   new Response(null, { status: 204, headers: corsHeaders(origin) })
 
-export function concatUint8Arrays(chunks: readonly Uint8Array[], totalBytes: number): Uint8Array<ArrayBuffer> {
-  const out = new Uint8Array(new ArrayBuffer(totalBytes))
-  let offset = 0
-  for (const c of chunks) { out.set(c, offset); offset += c.byteLength }
-  return out
-}
+type ByteStream = ReadableStream<Uint8Array>
 
-export async function readBoundedChunks(
-  reader: ReadableStreamDefaultReader<Uint8Array>,
-  maxBytes: number,
-  options?: { readonly cancelOnExceed?: boolean },
-): Promise<BoundedReadResult> {
+/** Request limits reject and cancel. Response limits replay the prefix, then resume on demand. */
+export function readBounded(body: ByteStream, maxBytes: number, overflow: () => Error): Promise<Uint8Array<ArrayBuffer>>
+export function readBounded(body: ByteStream, maxBytes: number): Promise<Uint8Array<ArrayBuffer> | ByteStream>
+export async function readBounded(body: ByteStream, maxBytes: number, overflow?: () => Error) {
+  const reader = body.getReader()
   const chunks: Uint8Array[] = []
-  let totalBytes = 0
-  let exceeded = false
+  let total = 0
   try {
     for (;;) {
       const { done, value } = await reader.read()
       if (done) break
       if (!value?.byteLength) continue
-      totalBytes += value.byteLength
-      if (totalBytes > maxBytes) {
-        exceeded = true
-        if (options?.cancelOnExceed) await reader.cancel().catch(() => {})
-        else chunks.push(value)
+      total += value.byteLength
+      chunks.push(value)
+      if (total > maxBytes) {
+        if (!overflow) return stitchRemainingStream(chunks, reader)
         break
       }
-      chunks.push(value)
     }
-  } catch (err) {
-    await reader.cancel(err).catch(() => {})
-    throw err
+  } catch (error) {
+    await reader.cancel(error).catch(() => {})
+    throw error
   }
-  return { chunks, totalBytes, exceeded }
+  if (overflow && total > maxBytes) {
+    await reader.cancel().catch(() => {})
+    throw overflow()
+  }
+  reader.releaseLock()
+  const bytes = new Uint8Array(total)
+  let offset = 0
+  for (const chunk of chunks) {
+    bytes.set(chunk, offset)
+    offset += chunk.byteLength
+  }
+  return bytes
 }
 
-export function stitchRemainingStream(chunks: Uint8Array[], reader: ReadableStreamDefaultReader<Uint8Array>): ReadableStream<Uint8Array> {
+function stitchRemainingStream(chunks: Uint8Array[], reader: ReadableStreamDefaultReader<Uint8Array>): ByteStream {
   let index = 0
   return new ReadableStream<Uint8Array>({
     async pull(controller) {
@@ -230,16 +237,10 @@ export async function readJsonBody(request: Request, maxBytes: number = DEFAULT_
 }
 
 export async function readBinaryBodyWithLimit(request: Request, maxBytes: number): Promise<Uint8Array> {
-  const cl = request.headers.get('content-length')
-  if (cl !== null && Number.isFinite(Number(cl)) && Number(cl) > maxBytes) {
-    throw new HelmxError('artifact_too_large', `request body exceeds ${maxBytes} byte limit`, 413, { maxBytes })
-  }
-  const reader = request.body?.getReader()
-  if (!reader) return new Uint8Array(0)
-  const { chunks, totalBytes, exceeded } = await readBoundedChunks(reader, maxBytes, { cancelOnExceed: true })
-  if (exceeded) throw new HelmxError('artifact_too_large', `request body exceeds ${maxBytes} byte limit`, 413, { maxBytes })
-  reader.releaseLock()
-  return concatUint8Arrays(chunks, totalBytes)
+  const overflow = () => new HelmxError('artifact_too_large', `request body exceeds ${maxBytes} byte limit`, 413, { maxBytes })
+  const declared = Number(request.headers.get('content-length') ?? NaN)
+  if (Number.isFinite(declared) && declared > maxBytes) throw overflow()
+  return request.body ? readBounded(request.body, maxBytes, overflow) : new Uint8Array(0)
 }
 
 export function buildContentDisposition(name: string, inline: boolean): string {
@@ -282,14 +283,9 @@ export async function gzipJsonResponse(request: Request, response: Response): Pr
   if (declared && /^\d+$/.test(declared) && Number.isSafeInteger(Number(declared)) && Number(declared) > GZIP_JSON_MAX_BYTES) {
     return response
   }
-  const reader = response.body.getReader()
-  const { chunks, totalBytes, exceeded } = await readBoundedChunks(reader, GZIP_JSON_MAX_BYTES)
-  const rebuild = (body: BodyInit, headers = new Headers(response.headers)) =>
-    new Response(body, { status: response.status, statusText: response.statusText, headers })
-  if (exceeded) return rebuild(stitchRemainingStream(chunks, reader))
-  reader.releaseLock()
-  const raw = concatUint8Arrays(chunks, totalBytes)
-  if (raw.byteLength < GZIP_MIN_BYTES) return rebuild(raw)
+  const raw = await readBounded(response.body, GZIP_JSON_MAX_BYTES)
+  const rebuild = (body: BodyInit, headers = response.headers) => new Response(body, { status: response.status, statusText: response.statusText, headers })
+  if (!(raw instanceof Uint8Array) || raw.byteLength < GZIP_MIN_BYTES) return rebuild(raw)
   let compressed: Uint8Array
   try { compressed = await compressGzip(raw) } catch { return rebuild(raw) }
   if (compressed.byteLength >= raw.byteLength) return rebuild(raw)
@@ -359,19 +355,6 @@ export async function readOptionalJsonBody(request: Request): Promise<Record<str
   if (raw.length === 0) return {}
   const invalid = (message: string) => new ValidationError(message)
   return requireJsonObject(parseJsonBytes(raw, invalid), invalid)
-}
-
-export async function dispatchOrNotFound<TTarget>(
-  dispatch: (kernel: TTarget) => (ctx: RouteContext, redactor: JsonRedactor | undefined) => Promise<Response | undefined>,
-  kernel: TTarget,
-  ctx: RouteContext,
-  redactor: JsonRedactor | undefined,
-): Promise<Response> {
-  return (await dispatch(kernel)(ctx, redactor)) ?? routeNotFound(redactor)
-}
-
-export function assertPort<T>(port: T | undefined, message: string, code = 'not_implemented', details?: unknown): asserts port is T {
-  if (port === undefined) throw new HelmxError(code, message, 501, details)
 }
 
 export function createStreamingTextRedactor(

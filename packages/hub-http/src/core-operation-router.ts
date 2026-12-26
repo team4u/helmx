@@ -37,6 +37,10 @@ export const CORE_OPERATION_BY_ACTION: ReadonlyMap<string, CoreOperationSpec> = 
   CORE_OPERATIONS.map((op) => [`core:${op.domain}:${op.id}`, op] as const),
 )
 
+export function coreIsIdempotent(op: CoreOperationSpec): boolean {
+  return op.http.method === 'GET' || (op.action !== false && op.action.idempotent === true)
+}
+
 export interface CoreOperationHttpHandlerContext extends CoreOperationCaller {
   readonly route: RouteContext
   readonly redactor: JsonRedactor | undefined
@@ -177,7 +181,7 @@ export function createCoreOperationRouter<const TOps extends readonly CoreOperat
       await assertProcessRequestAuth(ctx, http.processAuth ?? 'allow', {
         pluginId: `core:${spec.domain}`,
         actionId: spec.id,
-        idempotent: http.method === 'GET' || (spec.action !== false && spec.action.idempotent === true),
+        idempotent: coreIsIdempotent(spec),
       })
 
       const pathObj: Record<string, string | number> = {}

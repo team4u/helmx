@@ -19,3 +19,9 @@ export function probeBinaryNames(names: readonly string[]): string[] {
 }
 
 export const MAX_TERMINAL_ATTACHMENT_BYTES = 50 * 1024 * 1024
+
+/** Browser bundles cannot import protocol runtime helpers. Only pass explicit DTO projections. */
+export function compactObj<T extends object>(fields: T): T {
+  for (const key of Object.keys(fields) as (keyof T)[]) if (fields[key] === undefined) delete fields[key]
+  return fields
+}

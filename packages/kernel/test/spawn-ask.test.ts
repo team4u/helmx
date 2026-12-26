@@ -3,6 +3,7 @@
  * schema validation + self-healing, abort/signal, strict resume, profile/effort/runtime/isolation/gate,
  * `parentToolCallId`, and assistant text extraction.
  */
+import { rejectsCode } from './helpers/errors.js'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
@@ -13,8 +14,7 @@ import { assistantTextOfEntry, assistantTextOfModel } from '../src/runtime/entri
 import { MAX_NATIVE_SPAWN_ALIASES, NativeSpawnAliases } from '../src/runtime/runtime-agent-spawn.js'
 import { resolveSpawnResumeId } from '../src/runtime/spawn.js'
 import { readSubmissionAssistantText } from '../src/runtime/spawn-reattach.js'
-import { fauxToolMsg, deferred, useTempDir } from './helpers.js'
-import { rejectsCode } from './helpers/plugin-fixture.js'
+import { fauxToolMsg, createBarrier, useTempDir } from './helpers.js'
 import { useNativeSpawnEnv } from './helpers/spawn-fixture.js'
 
 const LEVEL_SCHEMA = {
@@ -108,19 +108,18 @@ describe('spawn abort: signal wired to SDK', () => {
     const pre = new AbortController()
     pre.abort()
     await rejectsCode(th.run({ parentConversationId: 1, prompt: 'x', signal: pre.signal }), 'aborted')
-    assert.equal((th.deps.agentSessions as Map<string, number>).size, 0)
+    assert.equal(th.sessions.size, 0)
 
-    const started = deferred<void>()
-    const gate = deferred<void>()
-    th.faux.setResponses([() => { started.resolve(); return gate.promise.then(() => fauxAssistantMessage('delayed')) as never }])
+    const delayed = createBarrier()
+    th.faux.setResponses([() => delayed.wait().then(() => fauxAssistantMessage('delayed'))])
     const mid = new AbortController()
     const promise = th.run({ parentConversationId: 1, prompt: 'slow task', agentId: 'slow-1', signal: mid.signal })
-    await started.promise
+    await delayed.entered
     mid.abort()
-    gate.resolve()
+    delayed.release()
     await rejectsCode(promise, 'aborted')
 
-    const childId = (th.deps.agentSessions as Map<string, number>).get('slow-1')!
+    const childId = th.sessions.get('slow-1')!
     const conv = await th.harness.conversation(childId as never, BACKGROUND_CONTEXT)
     assert.ok(conv)
     await conv.waitForIdle(BACKGROUND_CONTEXT)
@@ -131,21 +130,20 @@ describe('spawn abort: signal wired to SDK', () => {
   it('direct child conversation.abort settles with HelmxError aborted (499) instead of subagent_failed', async (t) => {
     const th = await useNativeSpawnEnv(t)
     let childId: number | undefined
-    const started = deferred<void>()
-    const gate = deferred<void>()
-    th.faux.setResponses([() => { started.resolve(); return gate.promise.then(() => fauxAssistantMessage('delayed')) as never }])
+    const delayed = createBarrier()
+    th.faux.setResponses([() => delayed.wait().then(() => fauxAssistantMessage('delayed'))])
     const promise = th.run({
       parentConversationId: 1,
       prompt: 'direct child abort task',
       agentId: 'direct-abort-1',
-      onResolved: (info: { conversationId?: number }) => { childId = info.conversationId },
+      onResolved: (info) => { childId = info.conversationId },
     })
-    await started.promise
+    await delayed.entered
     assert.ok(childId !== undefined)
     const conv = await th.harness.conversation(childId as never, BACKGROUND_CONTEXT)
     assert.ok(conv)
     const abortPromise = conv.abort(BACKGROUND_CONTEXT)
-    gate.resolve()
+    delayed.release()
     await abortPromise
     await rejectsCode(promise, 'aborted', 499)
   })
@@ -179,18 +177,18 @@ describe('spawn resume: never creates new conversation on false resume', () => {
     for (const ref of ['no-such-agent', '12abc']) {
       await rejectsCode(th.run({ parentConversationId: 1, prompt: 'x', resume: ref }), 'not_found')
     }
-    assert.equal((th.deps.agentSessions as Map<string, number>).size, 0)
+    assert.equal(th.sessions.size, 0)
 
     // 2. agentId mapping reuse + onResolved original id + cross-parent rejection.
     th.faux.setResponses([fauxAssistantMessage('round 1'), fauxAssistantMessage('resume result')])
     let createdId: number | undefined
     assert.equal(
-      await th.run({ parentConversationId: 1, prompt: 'round 1', agentId: 'agent-a', onResolved: (i: { conversationId?: number }) => { createdId = i.conversationId } }),
+      await th.run({ parentConversationId: 1, prompt: 'round 1', agentId: 'agent-a', onResolved: (i) => { createdId = i.conversationId } }),
       'round 1',
     )
     const resumeResolved: Array<number | undefined> = []
     assert.equal(
-      await th.run({ parentConversationId: 1, prompt: 'continue', resume: 'agent-a', onResolved: (i: { conversationId?: number }) => resumeResolved.push(i.conversationId) }),
+      await th.run({ parentConversationId: 1, prompt: 'continue', resume: 'agent-a', onResolved: (i) => resumeResolved.push(i.conversationId) }),
       'resume result',
     )
     assert.deepEqual(resumeResolved, [createdId])
@@ -283,7 +281,7 @@ describe('spawn parentToolCallId & shared assistant answer extraction', () => {
     assert.equal(bound.length, 0)
 
     let createdId: number | undefined
-    await th.run({ parentConversationId: 1, prompt: 'round 1', agentId: 'agent-tc', onResolved: (i: { conversationId?: number }) => { createdId = i.conversationId } })
+    await th.run({ parentConversationId: 1, prompt: 'round 1', agentId: 'agent-tc', onResolved: (i) => { createdId = i.conversationId } })
     assert.equal(bound.length, 0)
     await th.run({ parentConversationId: 1, prompt: 'continue', resume: 'agent-tc', parentToolCallId: 'toolu_01RESUME' })
     assert.deepEqual(bound, [{ childId: createdId!, parentToolCallId: 'toolu_01RESUME' }])

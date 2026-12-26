@@ -46,11 +46,9 @@ export {
   invokeEngineAction,
   normalizeWorkflowThinkingLevel,
   prepareEngineAction,
-  readConversationModel,
   readConversationModelSpec,
   resolveActionId,
   validateEnvExecInput,
-  type EngineHostBridgeDeps,
   type ValidatedEnvExecInput,
   type WorkflowServiceHost,
 } from './spawn-bridge.js'

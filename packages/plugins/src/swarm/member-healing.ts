@@ -12,7 +12,7 @@ import {
   type BoardPost, type CollabGroupRecord, type GroupMemberState, type MemberLiveState,
   type MemberRuntimeKey, type MemberTurnSettledInput, type SwarmCoordinator,
 } from './contracts.js'
-import { computeStallWatermark, evaluateGroupQuiescence, evaluateSilentExit, type MemberRuntimeSnapshot } from './board-stall.js'
+import { computeActiveStallWatermark, evaluateGroupQuiescence, evaluateSilentExit, type MemberRuntimeSnapshot } from './board-stall.js'
 import { countPausedUnreadWakeups, truncateUtf8 } from './board-router.js'
 import {
   advanceWakeCursor, classifyInflightIntent, classifyMemberDetailOutcome, clearMemberTaskFields, clearWakeLatch,
@@ -132,7 +132,7 @@ export function createMemberHealing(ports: MemberHealingPorts) {
       ? { exists: true, liveState: coordInFlight ? 'working' : coordSummary.status } : { exists: false, liveState: 'missing' }
 
     const memberSnapshots: MemberRuntimeSnapshot[] = group.members.filter((m) => m.lifecycle === 'active').map((m) => {
-      const s = coord.readMemberRuntime(m), key = memberRuntimeKeyOf(m)
+      const s = coord.readConversationOrUndefined(m.conversationId), key = memberRuntimeKeyOf(m)
       return {
         name: m.name, liveState: s?.status ?? 'missing', completionSeq: s?.completionSeq ?? 0,
         isSettling: key !== settlingMemberKey && coord.settlingWorkers.has(key),
@@ -237,20 +237,16 @@ export function createMemberHealing(ports: MemberHealingPorts) {
           if (m.pendingWakeupSeq > m.readCursorSeq || m.inflightWakeup !== undefined || dispatcher.hasInflightWakeup(draft.id, m.name)) return false
           const key = memberRuntimeKeyOf(m)
           if (key !== input.memberKey && coord.settlingWorkers.has(key)) return false
-          const s = coord.readMemberRuntime(m)
+          const s = coord.readConversationOrUndefined(m.conversationId)
           return s !== undefined && !isStatusActiveRun(s.status) && (m.lastWakeCompletionSeq === undefined || s.completionSeq > m.lastWakeCompletionSeq)
         })
-        if (allIdle) {
-          draft.lastStallWatermark = computeStallWatermark(draft.headSeq, activeMembers.map((m) => ({
-            name: m.name, completionSeq: memberRuntimeKeyOf(m) === input.memberKey ? input.completionSeq : (coord.readMemberRuntime(m)?.completionSeq ?? 0),
-          })))
-        }
+        if (allIdle) draft.lastStallWatermark = computeActiveStallWatermark(draft.headSeq, activeMembers, coord.readConversationOrUndefined, input)
       }
     })
 
     if (!applied) return
     if (input.outcome === 'failed') {
-      const summary = coord.readMemberRuntime(prevMember)
+      const summary = coord.readConversationOrUndefined(prevMember.conversationId)
       const safeErr = truncateUtf8(ports.ctx.host.redact(input.error ?? summary?.lastError ?? 'unknown turn failure'), 4096)
       const freshGroup = ports.getGroup(input.groupId), freshMember = findActiveMember(freshGroup, input.memberName)
       const pausedCount = freshGroup && freshMember ? countPausedUnreadWakeups(freshMember, ports.scanPosts(input.groupId, { sinceSeq: freshMember.readCursorSeq, target: freshMember.name }), freshGroup.headSeq) : 0
@@ -273,7 +269,7 @@ export function createMemberHealing(ports: MemberHealingPorts) {
         const currentGroup = ports.getGroup(input.groupId), currentMember = findActiveMember(currentGroup, input.memberName)
         if (currentMember?.conversationId !== input.conversationId || hasPendingDeliverableWakeup(currentMember)) return
         if (currentMember.lastWakeTaskSeq === undefined || (currentMember.lastPostSeq ?? 0) >= taskSeq) return
-        const summary = coord.readMemberRuntime(currentMember)
+        const summary = coord.readConversationOrUndefined(currentMember.conversationId)
         if (casAttempt > 0 && (summary === undefined || isStatusActiveRun(summary.status))) return
         const baseCompletionSeq = summary?.completionSeq ?? input.completionSeq
 

@@ -3,8 +3,8 @@ import { PassThrough, type Duplex } from 'node:stream';
 import { test } from 'vitest';
 import { deferred, sleep as delay, withTimeout } from '@helmx/test-kit';
 import type { CleanupRegistrar } from '@helmx/test-kit/node';
-import { decodeWsRawData } from '../src/daemon/env-rpc-shared.js';
-import { openNodeTunnelStream } from '../src/daemon/tunnel-client.js';
+import { openNodeWsStream } from '../src/daemon/ws-stream-client.js';
+import { decodeWsRawData } from '@helmx/env-io';
 import {
   assertRpcErr,
   duplexPair,
@@ -154,6 +154,36 @@ test('nodeTunnelOpen handshake interruption: dispose, abort, and peer disconnect
   }
 });
 
+test('a late handshake after cancellation cannot replace or close a new tunnel with the same id', async (t) => {
+  const { port } = await startBannerEchoServer(t, '');
+  const entered = deferred();
+  const late = deferred<Duplex>();
+  const current = new PassThrough();
+  const { server } = openEnvRpcServer(t, {
+    openTunnelStream: async (_id, signal) => {
+      if (firstSignal) return current;
+      firstSignal = signal;
+      entered.resolve();
+      return late.promise;
+    },
+  });
+  let firstSignal: AbortSignal | undefined;
+  const input = { tunnelId: 'reused', port };
+  const opening = server.nodeTunnelOpen(input);
+  await entered.promise;
+  assertRpcErr(await server.nodeTunnelOpen(input), 'invalid', /already active/);
+  await server.nodeTunnelAbort(input.tunnelId);
+  assertRpcErr(await opening, 'aborted');
+  assert.equal(firstSignal?.aborted, true);
+  assert.equal((await server.nodeTunnelOpen(input)).ok, true);
+  const stale = new PassThrough();
+  const closed = new Promise<void>((resolve) => stale.once('close', resolve));
+  late.resolve(stale);
+  await withTimeout(closed, 2_000, 'late stream was not destroyed');
+  assert.equal(current.destroyed, false);
+  assert.equal(server.getActiveTunnelCount(), 1);
+});
+
 test('nodeTunnelOpen draining rejects/resumes admission and dispose destroys all active streams', async (t) => {
   const srv = await startBannerEchoServer(t, '');
   const streams: PassThrough[] = [];
@@ -181,7 +211,7 @@ test('nodeTunnelOpen draining rejects/resumes admission and dispose destroys all
   assertRpcErr(await server.nodeTunnelOpen({ tunnelId: 't-d', port: srv.port }), 'aborted');
 });
 
-test('openNodeTunnelStream: decodeWsRawData, pre-aborted signal, retired generation, and ok handoff', async (t) => {
+test('openNodeWsStream tunnel: decodeWsRawData, pre-aborted signal, retired generation, and ok handoff', async (t) => {
   assert.equal(decodeWsRawData([Buffer.from('{"type":'), Buffer.from('"ok"}')]), '{"type":"ok"}');
   assert.equal(decodeWsRawData(new TextEncoder().encode('{"type":"ok"}').buffer), '{"type":"ok"}');
   assert.throws(() => decodeWsRawData([Buffer.alloc(10), Buffer.alloc(10)], 15), (e: unknown) => (e as { code?: string }).code === 'invalid');
@@ -196,7 +226,7 @@ test('openNodeTunnelStream: decodeWsRawData, pre-aborted signal, retired generat
   });
 
   const open = (tunnelId: string, signal?: AbortSignal) =>
-    openNodeTunnelStream({ tunnelWsUrl: wsUrl, nodeId: 'n1', token: 'n1:sec', tunnelId, signal, isGenerationActive: () => active });
+    openNodeWsStream({ label: 'tunnel', wsUrl, nodeId: 'n1', token: 'n1:sec', id: tunnelId, signal, isGenerationActive: () => active });
   await assert.rejects(open('t-preabort', AbortSignal.abort()), { code: 'aborted' });
   assert.equal(wsConnections, 0);
   await assert.rejects(open('t-retired'), { code: 'aborted' });

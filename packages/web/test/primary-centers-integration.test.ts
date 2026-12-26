@@ -76,11 +76,13 @@ test('four-center SSR main-stage + drawer auto-open wiring', () => {
 
   const profileHtml = renderCenter(e(ProfileCenter))
   for (const s of ['pane-topbar', 'screen-toolbar-bar', 'Agent Profile Center', 'New profile', 'btn-primary']) assert.ok(profileHtml.includes(s))
+  assert.ok(profileHtml.includes('aria-label="New profile"'))
   const skillHtml = renderCenter(e(SkillCenter))
   for (const s of ['pane-topbar', 'Skills Center', 'screen-toolbar']) assert.ok(skillHtml.includes(s))
   assert.ok(!skillHtml.includes('btn-primary'))
   const nodeHtml = renderCenter(e(NodeCenter))
   for (const s of ['pane-topbar', 'screen-toolbar-bar', 'Compute Nodes Center', 'Connect node', 'btn-primary']) assert.ok(nodeHtml.includes(s))
+  assert.ok(nodeHtml.includes('aria-label="Connect node"'))
   const modelHtml = renderCenter(e(ModelCenter))
   for (const s of ['pane-topbar', 'screen-toolbar-bar', 'Models &amp; Credentials Center', 'btn-primary']) assert.ok(modelHtml.includes(s))
 

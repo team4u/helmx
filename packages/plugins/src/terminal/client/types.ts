@@ -2,7 +2,7 @@
  * Client-side DTOs, WS channel protocol types, 3-axis status helpers,
  * persisted-state parsers, and bilingual UI copy for `builtin:terminal` (pure TS).
  */
-import { asRecord, pad2, readString, readTrimmedString, readTrimmedStrings } from '@helmx/plugin-client'
+import { asRecord, pad2, readEnumValue, readString, readTrimmedString, readTrimmedStrings } from '@helmx/plugin-client'
 import { formatTime, resolveLocalizedText, type BadgeTone, type HelmxIconName, type HelmxLocale, type LocalizedText, type StatusLightTone } from '@helmx/ui'
 import type { HostNodesSlice, NodeInfo, PluginSummary } from '@helmx/protocol/browser'
 import type {
@@ -12,14 +12,14 @@ import type {
   TerminalServerControlMessage, TerminalSession, TerminalStatusStrategy, TerminalSummaryEntry as TerminalSummaryEntryContract, TerminalViewItem,
 } from '../contracts.js'
 import {
-  AGENT_SIGNAL_CONFIDENCE_VALUES, AGENT_SIGNAL_KIND_VALUES, AGENT_SIGNAL_SOURCE_VALUES, PROCESS_STATE_VALUES,
+  compactObj, AGENT_SIGNAL_CONFIDENCE_VALUES, AGENT_SIGNAL_KIND_VALUES, AGENT_SIGNAL_SOURCE_VALUES, PROCESS_STATE_VALUES,
   STATUS_STRATEGY_VALUES, TERMINAL_BACKEND_STATUS_VALUES, TERMINAL_BACKEND_VALUES, TERMINAL_PLUGIN_ID,
   TERMINAL_SCREEN_ID,
 } from '../terminal-values.js'
 import { resolveTerminalStatus, TERMINAL_OFFLINE_DETAIL, TERMINAL_STATUS } from '../terminal-status.js'
 import { BUILTIN_DEFAULT_PRESETS, resolvePublicPresets } from '../public-presets.js'
 import {
-  compactObj, parseRecordList, readEnum, readFiniteNum, readNonBlank, readNonNegInt,
+  parseRecordList, readEnum, readFiniteNum, readNonBlank, readNonNegInt,
   readOptBool, readOptEnum, readOptFiniteNum, readSafeInt,
 } from './parse-helpers.ts'
 import { normalizeWorkspaceCwd, terminalFolderName, terminalParentAndFolder } from '../terminal-paths.js'
@@ -88,9 +88,9 @@ export const defaultAgentSignal = (kind: TerminalAgentSignalKind = 'unknown'): T
   kind, source: 'none', confidence: 'low', updatedAt: 0,
 })
 export const normalizeProcessState = (value: unknown): TerminalProcessState =>
-  typeof value === 'string' && VALID_PROCESS_STATES.has(value as TerminalProcessState) ? (value as TerminalProcessState) : 'offline'
+  readEnumValue(value, VALID_PROCESS_STATES) ?? 'offline'
 export const normalizeSignalKind = (value: unknown): TerminalAgentSignalKind =>
-  typeof value === 'string' && VALID_SIGNAL_KINDS.has(value as TerminalAgentSignalKind) ? (value as TerminalAgentSignalKind) : 'unknown'
+  readEnumValue(value, VALID_SIGNAL_KINDS) ?? 'unknown'
 
 export function parseAgentSignal(raw: unknown): TerminalAgentSignal {
   const rec = asRecord(raw)
@@ -264,9 +264,10 @@ export type TerminalStatusInput = Pick<TerminalListItem, 'processState' | 'agent
 
 const joinDetails = (parts: ReadonlyArray<string | undefined>): string => parts.filter((p): p is string => Boolean(p?.trim())).join(' · ')
 
-export function resolveTerminalStatusPresentation(item: TerminalStatusInput, locale: HelmxLocale): TerminalStatusPresentation {
+export const statusForItem = (item: TerminalStatusInput) => resolveTerminalStatus({ ...item, signalKind: item.agentSignal.kind })
+
+export function resolveTerminalStatusPresentation(item: TerminalStatusInput, locale: HelmxLocale, status = statusForItem(item)): TerminalStatusPresentation {
   const signal = item.agentSignal
-  const status = resolveTerminalStatus({ ...item, signalKind: signal.kind })
   const { tone, badge, label } = TERMINAL_STATUS[status]
   const badgeLabel = resolveLocalizedText(label, locale)
   let tooltip = badgeLabel
@@ -294,7 +295,7 @@ export function resolvePresetIcon(presetId: string, presets: readonly TerminalPr
   return (icon || 'terminal') as HelmxIconName
 }
 
-export type TerminalOverviewStatusFilter = 'all' | 'attention' | 'running' | 'unread' | 'idle' | 'exited'
+export type TerminalOverviewStatusFilter = keyof typeof TERMINAL_STATUS_FILTERS
 export type TerminalScreenDialogId = 'presets' | 'shortcuts' | 'shortcuts-create' | 'toolbar'
 
 export function buildTerminalScreenTarget(params?: {
@@ -497,6 +498,15 @@ export function resolveTerminalPopoverStatus(item: TerminalStatusInput, locale: 
 
 const L = (en: string, zh: string): { readonly en: string; readonly 'zh-CN': string } => ({ en, 'zh-CN': zh })
 
+export const TERMINAL_STATUS_FILTERS = {
+  all: L('All', '全部'),
+  attention: L('Needs attention', '需处理'),
+  running: L('Running', '进行中'),
+  unread: L('Unread', '最近完成'),
+  idle: L('Idle', '空闲'),
+  exited: L('Exited', '已退出'),
+} as const
+
 export const TERMINAL_COPY = {
   screenTitle: L('Terminals', '终端'),
   newTerminal: L('New Terminal', '新建终端'),
@@ -509,8 +519,6 @@ export const TERMINAL_COPY = {
   terminalNotFoundDesc: L('This terminal instance is no longer active. Return to the overview or start a new terminal.', '该终端实例已不存在或已被关闭，可以返回终端总览或新建终端。'),
   backToOverview: L('All Terminals', '终端总览'),
   closeTab: L('Close Tab', '关闭标签'),
-  selectTerminalTitle: L('Select a terminal', '选择一个终端'),
-  selectTerminalDesc: L('Choose a terminal from the sidebar or create a new one.', '从侧栏选择终端，或新建一个持久化终端会话。'),
   loading: L('Loading terminals...', '正在加载终端...'),
   localNode: L('Local Node', '本机节点'),
   online: L('Online', '在线'),
@@ -556,11 +564,6 @@ export const TERMINAL_COPY = {
   showBottomKeybar: L('Show Bottom Keybar', '显示底部按键栏'),
   scrollToBottom: L('Scroll to bottom', '回到底部'),
   virtualKeyboard: L('Virtual Keyboard', '内置键盘'),
-  customizeKeys: L('Customize Keys', '自定义按键'),
-  resetKeys: L('Reset Defaults', '恢复默认'),
-  addKey: L('Add Key', '添加按键'),
-  keyLabel: L('Label', '按键标签'),
-  keySequence: L('Sequence', '发送序列'),
   fieldNode: L('Compute Node', '计算节点'),
   fieldNodePlaceholder: L('Select a node', '选择计算节点'),
   fieldCwd: L('Working Directory', '工作目录'),
@@ -603,7 +606,6 @@ export const TERMINAL_COPY = {
   editPreset: L('Edit Preset', '编辑预设'),
   builtinTag: L('Built-in', '内置'),
   customTag: L('Custom', '自定义'),
-  unreadBadge: L('Unread', '未读'),
   workbenchEmpty: L('No terminals in this workspace yet.', '当前工作区暂无关联终端。'),
   quickLaunch: L('Quick Launch', '快速启动'),
   openFullScreen: L('Open Full Screen', '全屏打开'),
@@ -618,7 +620,6 @@ export const TERMINAL_COPY = {
   kvWorkingCount: L('Working', '运行中'),
   kvPresetsCount: L('Presets', '可用预设'),
   reprobe: L('Re-probe', '重新探测'),
-  scrollBottom: L('Bottom', '回底'),
   moreActions: L('More actions', '更多操作'),
   renamePlaceholder: L('Enter terminal title', '输入终端标题'),
   fieldModel: L('Model', '启动模型'),
@@ -667,7 +668,6 @@ export const TERMINAL_COPY = {
   invalidRegex: L('Invalid regex', '正则无效'),
   allTerminals: L('Terminal overview', '终端总览'),
   sidebarOverview: L('Overview', '终端总览'),
-  recentTerminals: L('Recent Terminals', '最近使用的终端'),
   allNodes: L('All nodes', '全部节点'),
   nodeFilterLabel: L('Filter by node', '按节点筛选'),
   projectFilterAll: L('All projects', '全部项目'),
@@ -677,11 +677,6 @@ export const TERMINAL_COPY = {
   groupByStatus: L('By status', '按状态'),
   groupByProject: L('By project', '按项目'),
   groupByNode: L('By node', '按节点'),
-  sectionAttention: L('Needs attention', '需处理'),
-  sectionRunning: L('Running', '进行中'),
-  sectionUnread: L('Unread', '最近完成'),
-  sectionIdle: L('Idle', '空闲'),
-  sectionExited: L('Exited', '已退出'),
   sidebarFilter: L('Filter terminals', '筛选终端'),
   collapseFilters: L('Hide filter', '收起筛选'),
   clearFilter: L('Clear filter', '清空筛选'),
@@ -708,22 +703,13 @@ export const TERMINAL_COPY = {
   metaLastActivity: L('Last activity', '最近活动'),
   allTerminalsOverview: L('Terminal overview', '终端总览'),
   clearTerminal: L('Clear Screen', '清空屏幕'),
-  clearTerminalDone: L('Screen and scrollback cleared', '已清空屏幕与历史回滚'),
   clearTerminalAlternateHint: L('Alternate screen is active; redrawn display without clearing scrollback.', '当前处于全屏 TUI 模式，仅重绘画面未清空历史回滚。'),
   pruneExited: L('Clean Exited', '清理已退出'),
   pruneExitedConfirmTitle: L('Close all exited terminals?', '清理全部已退出终端？'),
   pruneExitedConfirmDesc: L('This permanently destroys exited terminals, their multiplexer sessions and saved scrollback logs.', '此操作将永久销毁全部已退出终端的复用器会话及回滚日志。'),
-  statusFilterAll: L('All', '全部'),
-  statusFilterAttention: L('Needs attention', '需处理'),
-  statusFilterRunning: L('Running', '进行中'),
-  statusFilterUnread: L('Unread', '最近完成'),
-  statusFilterIdle: L('Idle', '空闲'),
-  statusFilterExited: L('Exited', '已退出'),
-  recentDirectories: L('Recent directories', '最近目录'),
   quickWorkspaces: L('Projects & recent directories', '常用项目与最近目录'),
   duplicateTerminal: L('Duplicate Terminal', '复制终端'),
   newFromTerminal: L('New from this config...', '以此配置新建...'),
-  workbenchThisWorkspace: L('Current Workspace', '当前工作区'),
   workbenchOtherOnNode: L('Other Terminals on Node', '同节点其他终端'),
   workbenchQuickLaunch: L('Launch', '快启'),
   copyCwd: L('Copy directory', '复制目录'),
@@ -732,7 +718,6 @@ export const TERMINAL_COPY = {
   nodeOffline: L('Offline', '离线'),
   collapsedAttentionBadge: L('Needs attention', '有待确认终端'),
   manageShortcuts: L('Manage Shortcuts', '管理快捷键'),
-  manageMobileToolbar: L('Customize Mobile Toolbar', '自定义移动工具栏'),
   keybarPolicyLabel: L('Bottom Keybar', '底部快捷按键栏'),
   keybarPolicyHint: L('Auto shows on mobile/touch screens and hides on fine-pointer desktops.', '自动模式在移动端/触屏展示、桌面端隐藏；也可强制常显或隐藏。'),
   keybarPolicyAuto: L('Auto', '自动'),

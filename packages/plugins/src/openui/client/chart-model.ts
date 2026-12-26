@@ -1,4 +1,6 @@
 /** Pure chart data model for builtin:openui chart primitives: numeric coercion, limits, scales, formatting (no React). */
+import type { HelmxLocale } from '@helmx/protocol/browser'
+import { records } from './data-format.ts'
 import { tones } from '../data-contract.js'
 import { SPEC_LIMITS } from '../spec-contract.js'
 
@@ -9,9 +11,8 @@ export const MAX_HEATMAP_ROWS = SPEC_LIMITS.maxHeatmapCells / MAX_HEATMAP_COLS
 
 /** Semantic tone closed set - identical to spec-contract CHART_TONE so validate_spec and rendering agree. */
 export type ChartTone = typeof tones[number]
-export type ChartLocale = 'en' | 'zh-CN'
+export type ChartLocale = HelmxLocale
 export type { SpecValueFormat as ChartFormat } from '../data-contract.js'
-export { isSpecValueFormat as isChartFormat } from '../data-contract.js'
 
 const CHART_TONES: ReadonlySet<string> = new Set(tones)
 
@@ -21,29 +22,24 @@ export const isChartTone = (v: unknown): v is ChartTone => typeof v === 'string'
 export const toChartNumber = (v: unknown): number | null =>
   typeof v === 'number' && Number.isFinite(v) ? v : null
 
-export const clampNumber = (v: unknown, fallback: number, min: number, max: number): number =>
-  typeof v === 'number' && Number.isFinite(v) ? Math.min(max, Math.max(min, v)) : fallback
+export const readLimit = (v: unknown, fallback: number, max: number) =>
+  Math.min(max, Math.max(1, toChartNumber(v) ?? fallback))
 
 export const readChartTone = (v: unknown, fallback: ChartTone = 'accent'): ChartTone => (isChartTone(v) ? v : fallback)
 
 export type ChartRecord = Record<string, unknown>
-export { records as readChartRows } from './data-format.ts'
+export { records as readChartRows }
 
 /** `tone` is defined only when the spec explicitly chose a valid semantic tone; omitted/invalid falls back to the categorical chart palette. */
 export interface ChartSeries { field: string; label: string; tone?: ChartTone }
 
 /** `series: [{ field, label?, tone? }]`; entries without a string `field` are dropped. */
 export function readChartSeries(raw: unknown): ChartSeries[] {
-  if (!Array.isArray(raw)) return []
   const out: ChartSeries[] = []
-  for (const entry of raw) {
-    if (entry === null || typeof entry !== 'object' || Array.isArray(entry)) continue
-    const rec = entry as Record<string, unknown>
-    const field = typeof rec['field'] === 'string' ? rec['field'].trim() : ''
+  for (const { field: rawField, label, tone } of records(raw)) {
+    const field = typeof rawField === 'string' ? rawField.trim() : ''
     if (!field) continue
-    const label = typeof rec['label'] === 'string' && rec['label'].trim() !== '' ? rec['label'] : field
-    const tone = isChartTone(rec['tone']) ? rec['tone'] : undefined
-    out.push(tone !== undefined ? { field, label, tone } : { field, label })
+    out.push({ field, label: typeof label === 'string' && label.trim() ? label : field, ...(isChartTone(tone) && { tone }) })
   }
   return out
 }

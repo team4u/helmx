@@ -6,61 +6,16 @@
 
 import assert from 'node:assert/strict'
 import { runCli } from '../../src/index.js'
-import type { StdinSource } from '../../src/options.js'
-import { useTempDir, type CleanupRegistrar } from '@helmx/test-kit/node'
-import {
-  startMockHub,
-  type MockHttpHit,
-  type MockHubHandle,
-  type MockRouteHandler,
-  type StartMockHubOptions,
-} from '@helmx/test-kit/http'
+import { buildIo, type RunCliOptions, type StdinSource } from '../../src/options.js'
+import type { CommandContext } from '../../src/commands/shared.js'
+import { useTempDir as makeDir, type CleanupRegistrar } from '@helmx/test-kit/node'
+import { startMockHub, type MockHttpHit, type MockRouteHandler, type StartMockHubOptions } from '@helmx/test-kit/http'
 
-const makeDir = useTempDir
+export { deferred, jsonResponse, makeConversationSummary, makePluginSummary, sleep, waitFor } from '@helmx/test-kit'
+export { useTempDir, type CleanupRegistrar } from '@helmx/test-kit/node'
+export type { MockHttpHit, MockRouteHandler } from '@helmx/test-kit/http'
 
-export {
-  deferred,
-  jsonResponse,
-  makeConversationSummary,
-  makePluginSummary,
-  makeProfile,
-  sleep,
-  waitFor,
-} from '@helmx/test-kit'
-export type { Deferred, WaitForOptions } from '@helmx/test-kit'
-
-export {
-  cleanupDir,
-  makeTempDir,
-  sanitizedHostEnv,
-  useTempDir,
-} from '@helmx/test-kit/node'
-export type { CleanupRegistrar } from '@helmx/test-kit/node'
-
-export {
-  startMockHub,
-  startMockHub as startCliMockHub,
-} from '@helmx/test-kit/http'
-export type {
-  MockHttpHit,
-  MockHubHandle,
-  MockRouteHandler,
-  MockRouteResult,
-  StartMockHubOptions,
-} from '@helmx/test-kit/http'
-
-/** Snapshot of stdout, stderr, and exit code returned by `runCliCaptured`. */
-export interface CliCapturedResult {
-  out: string
-  err: string
-  code: number
-}
-
-/** Optional injections for `runCliCaptured` (stdin / cwd / fetch / onStdout). */
-export interface RunCliCapturedOptions {
-  stdin?: StdinSource
-  cwd?: string
-  fetch?: typeof fetch
+type RunCliCapturedOptions = Pick<RunCliOptions, 'stdin' | 'cwd' | 'fetch'> & {
   onStdout?: (text: string) => void
 }
 
@@ -85,6 +40,21 @@ export function makeCliEnv(
   return env
 }
 
+export const pipedStdin = (text: string): StdinSource => ({ isTTY: false, readAll: async () => text })
+
+/** Direct command and renderer tests bypass CLI dispatch and must inject their own Hub. */
+export function captureCommand(overrides: Partial<CommandContext> = {}) {
+  let out = ''
+  const env = overrides.env ?? {}
+  const ctx: CommandContext = {
+    io: buildIo({ env, stdin: pipedStdin(''), stdout: text => { out += text }, stderr: () => {} }),
+    env, json: false, flags: new Map(), positionals: [], dataDir: '/nonexistent', cwd: '/nonexistent',
+    hub: async () => { throw new Error('unexpected hub client call') },
+    ...overrides,
+  }
+  return { ctx, read: () => out }
+}
+
 /**
  * Execute `runCli` with captured output, returning `{ out, err, code }` without touching process stdio.
  */
@@ -92,21 +62,16 @@ export async function runCliCaptured(
   argv: readonly string[],
   env: NodeJS.ProcessEnv,
   options: RunCliCapturedOptions = {},
-): Promise<CliCapturedResult> {
+) {
   let out = ''
   let err = ''
   const code = await runCli(argv, {
-    env,
+    env, stdin: options.stdin, cwd: options.cwd, fetch: options.fetch,
     stdout: (text) => {
       out += text
       options.onStdout?.(text)
     },
-    stderr: (text) => {
-      err += text
-    },
-    ...(options.stdin !== undefined ? { stdin: options.stdin } : {}),
-    ...(options.cwd !== undefined ? { cwd: options.cwd } : {}),
-    ...(options.fetch !== undefined ? { fetch: options.fetch } : {}),
+    stderr: (text) => { err += text },
   })
   return { out, err, code }
 }
@@ -115,10 +80,8 @@ export async function runCliCaptured(
  * Parse the `error` object emitted on stderr by CLI `--json` mode. Non-fatal `{ warning }` lines may
  * precede the error (e.g. skipped plugin action manifests), so the last non-empty stderr line is the error envelope.
  */
-export function parseCliError<TDetails = Record<string, unknown>>(result: {
-  err: string
-}): { code: string; message: string; details?: TDetails } {
-  const lines = result.err.split('\n').filter((line) => line.trim() !== '')
+export function parseCliError<TDetails = Record<string, unknown>>(result: { err: string }) {
+  const lines = result.err.split('\n').filter(line => line.trim() !== '')
   const parsed = JSON.parse(lines.at(-1) ?? '') as {
     error: { code: string; message: string; details?: TDetails }
   }
@@ -138,29 +101,6 @@ export type CliRunOpts = RunCliCapturedOptions & {
   extraEnv?: NodeJS.ProcessEnv
 }
 
-export interface CliBoundRunner {
-  readonly dir: string
-  readonly env: NodeJS.ProcessEnv
-  run(argv: readonly string[], options?: CliRunOpts): Promise<CliCapturedResult>
-  ok(argv: readonly string[], options?: CliRunOpts): Promise<CliCapturedResult>
-  json<T = any>(argv: readonly string[], options?: CliRunOpts): Promise<T>
-  fail<TDetails = Record<string, unknown>>(
-    argv: readonly string[],
-    expectedCode: string,
-    options?: CliRunOpts & { exitCode?: number; match?: RegExp },
-  ): Promise<{ res: CliCapturedResult; err: { code: string; message: string; details?: TDetails } }>
-}
-
-export interface MockHubCliFixture extends CliBoundRunner {
-  readonly hub: MockHubHandle
-  readonly hits: MockHttpHit[]
-  readonly url: string
-  lastHit(pred?: (hit: MockHttpHit) => boolean): MockHttpHit | undefined
-  jsonRequest<T = unknown>(
-    argv: readonly string[], expected: Pick<MockHttpHit, 'method' | 'path' | 'body'>, options?: CliRunOpts,
-  ): Promise<T>
-}
-
 export interface OpenMockHubCliOptions {
   prefix?: string
   env?: NodeJS.ProcessEnv
@@ -173,29 +113,6 @@ function withJsonFlag(argv: readonly string[]): readonly string[] {
   const head = dashIdx === -1 ? argv : argv.slice(0, dashIdx)
   if (head.includes('--json')) return argv
   return dashIdx === -1 ? [...argv, '--json'] : [...head, '--json', ...argv.slice(dashIdx)]
-}
-
-export function assertCliOk(res: CliCapturedResult, label?: string): CliCapturedResult {
-  assert.equal(res.code, 0, label ? `${label}: ${res.err}` : res.err)
-  return res
-}
-
-export function assertCliJson<T = any>(res: CliCapturedResult, label?: string): T {
-  assertCliOk(res, label)
-  return JSON.parse(res.out) as T
-}
-
-export function assertCliError<TDetails = Record<string, unknown>>(
-  res: CliCapturedResult,
-  expectedCode: string,
-  options: { exitCode?: number; match?: RegExp; label?: string } = {},
-): { code: string; message: string; details?: TDetails } {
-  if (options.exitCode !== undefined) assert.equal(res.code, options.exitCode, options.label ?? res.err)
-  else assert.notEqual(res.code, 0, options.label ?? `expected non-zero exit for ${expectedCode}`)
-  const err = parseCliError<TDetails>(res)
-  assert.equal(err.code, expectedCode, options.label ?? err.message)
-  if (options.match) assert.match(err.message, options.match, options.label)
-  return err
 }
 
 export function assertMatches(text: string, patterns: readonly (RegExp | string)[], label?: string): void {
@@ -249,79 +166,73 @@ export function makeActionManifest(overrides: Record<string, unknown> = {}): Rec
   }
 }
 
-function bindRunner(
-  dir: string,
-  hubUrl: string,
-  baseEnv: NodeJS.ProcessEnv | undefined,
-  defaultRunOptions?: RunCliCapturedOptions,
-): CliBoundRunner {
-  const env = makeCliEnv(hubUrl, dir, baseEnv)
-  const run: CliBoundRunner['run'] = (argv, runOpts) => {
-    const mergedEnv =
-      runOpts?.env ??
-      (runOpts?.extraEnv !== undefined ? makeCliEnv(hubUrl, dir, { ...baseEnv, ...runOpts.extraEnv }) : env)
-    return runCliCaptured(argv, mergedEnv, { ...defaultRunOptions, ...runOpts })
+function bindRunner(dir: string, hubUrl: string, options: OpenMockHubCliOptions) {
+  const env = makeCliEnv(hubUrl, dir, options.env)
+  function run(argv: readonly string[], opts?: CliRunOpts) {
+    const merged = opts?.extraEnv ? makeCliEnv(hubUrl, dir, { ...options.env, ...opts.extraEnv }) : env
+    return runCliCaptured(argv, opts?.env ?? merged, { ...options.defaultRunOptions, ...opts })
   }
-  return {
-    dir,
-    env,
-    run,
-    async ok(argv, opts) {
-      return assertCliOk(await run(argv, opts), argv.join(' '))
-    },
-    async json<T = any>(argv: readonly string[], opts?: CliRunOpts) {
-      return assertCliJson<T>(await run(withJsonFlag(argv), opts), argv.join(' '))
-    },
-    async fail<TDetails = Record<string, unknown>>(
-      argv: readonly string[],
-      expectedCode: string,
-      opts?: CliRunOpts & { exitCode?: number; match?: RegExp },
-    ) {
-      const res = await run(withJsonFlag(argv), opts)
-      const err = assertCliError<TDetails>(res, expectedCode, {
-        exitCode: opts?.exitCode ?? 1,
-        match: opts?.match,
-        label: argv.join(' '),
-      })
-      return { res, err }
-    },
+  async function ok(argv: readonly string[], opts?: CliRunOpts) {
+    const result = await run(argv, opts)
+    assert.equal(result.code, 0, `${argv.join(' ')}: ${result.err}`)
+    return result
   }
+  async function json<T = unknown>(argv: readonly string[], opts?: CliRunOpts): Promise<T> {
+    return JSON.parse((await ok(withJsonFlag(argv), opts)).out) as T
+  }
+  async function fail<TDetails = Record<string, unknown>>(
+    argv: readonly string[], expectedCode: string, opts?: CliRunOpts & { exitCode?: number; match?: RegExp },
+  ) {
+    const res = await run(withJsonFlag(argv), opts)
+    const label = argv.join(' ')
+    assert.equal(res.code, opts?.exitCode ?? 1, label)
+    const err = parseCliError<TDetails>(res)
+    assert.equal(err.code, expectedCode, label)
+    if (opts?.match) assert.match(err.message, opts.match, label)
+    return { res, err }
+  }
+  async function humanError(argv: readonly string[], match: RegExp, opts?: CliRunOpts) {
+    const res = await run(argv, opts)
+    assert.equal(res.code, 1, argv.join(' '))
+    assert.match(res.err, match)
+    return res
+  }
+  return { dir, env, run, ok, json, fail, humanError }
 }
 
-export function openOfflineCli(
-  t: CleanupRegistrar,
-  options: { prefix?: string; env?: NodeJS.ProcessEnv; defaultRunOptions?: RunCliCapturedOptions } = {},
-): CliBoundRunner {
-  const dir = makeDir(t, options.prefix ?? 'helmx-cli-')
-  return bindRunner(dir, 'http://127.0.0.1:1', options.env, options.defaultRunOptions)
+export function openOfflineCli(t: CleanupRegistrar, options: Omit<OpenMockHubCliOptions, 'hub'> = {}) {
+  return bindRunner(makeDir(t, options.prefix ?? 'helmx-cli-'), 'http://127.0.0.1:1', options)
 }
 
-/**
- * Allocate an auto-cleaned temp `HELMX_DATA_DIR`, start a mock Hub with auto-cleanup registered on `t`,
- * and bind preconfigured `run/ok/json/fail` helpers.
- */
 export async function openMockHubCli(
-  t: CleanupRegistrar,
-  routes: Record<string, MockRouteHandler>,
-  options: OpenMockHubCliOptions = {},
-): Promise<MockHubCliFixture> {
+  t: CleanupRegistrar, routes: Record<string, MockRouteHandler>, options: OpenMockHubCliOptions = {},
+) {
   const dir = makeDir(t, options.prefix ?? 'helmx-cli-')
   const hub = await startMockHub(routes, { ...options.hub, autoRegisterCleanup: t })
-  const runner = bindRunner(dir, hub.url, options.env, options.defaultRunOptions)
-  return {
-    ...runner,
-    hub,
-    hits: hub.hits,
-    url: hub.url,
-    lastHit: (pred) => (pred ? hub.hits.filter(pred).at(-1) : hub.hits.at(-1)),
-    async jsonRequest<T>(argv: readonly string[], expected: Pick<MockHttpHit, 'method' | 'path' | 'body'>, opts?: CliRunOpts) {
-      const before = hub.hits.length
-      const result = await runner.json<T>(argv, opts)
-      const hit = hub.hits.at(-1)
-      const label = argv.join(' ')
-      assert.ok(hit && hub.hits.length > before, `no HTTP request for ${label}`)
-      assert.deepEqual({ method: hit.method, path: hit.path, body: hit.body }, { body: undefined, ...expected }, label)
-      return result
-    },
+  const runner = bindRunner(dir, hub.url, options)
+  const { hits, url } = hub
+  const lastHit = (pred?: (hit: MockHttpHit) => boolean) => pred ? hits.findLast(pred) : hits.at(-1)
+  async function jsonHit<T>(argv: readonly string[], opts?: CliRunOpts) {
+    const before = hits.length
+    const result = await runner.json<T>(argv, opts)
+    const hit = lastHit()
+    assert.ok(hit && hits.length > before, `no HTTP request for ${argv.join(' ')}`)
+    return { result, hit }
   }
+  async function jsonRequest<T = unknown>(
+    argv: readonly string[], expected: Pick<MockHttpHit, 'method' | 'path' | 'body'>, opts?: CliRunOpts,
+  ) {
+    const { result, hit } = await jsonHit<T>(argv, opts)
+    assert.deepEqual({ method: hit.method, path: hit.path, body: hit.body }, { body: undefined, ...expected }, argv.join(' '))
+    return result
+  }
+  async function requestBody(argv: readonly string[], opts?: CliRunOpts) {
+    return (await jsonHit(argv, opts)).hit.body
+  }
+  async function rejectLocal(cases: readonly (readonly [readonly string[], RegExp, NodeJS.ProcessEnv?])[]) {
+    const before = hits.length
+    for (const [argv, match, extraEnv] of cases) await runner.humanError(argv, match, { extraEnv })
+    assert.equal(hits.length, before)
+  }
+  return { ...runner, hub, hits, url, lastHit, jsonRequest, requestBody, rejectLocal }
 }

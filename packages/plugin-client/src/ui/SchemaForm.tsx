@@ -10,10 +10,9 @@ import { useResolvedCopy } from '../internal/hooks.js'
 import { SchemaFieldControl } from './SchemaFieldControl.js'
 import { SCHEMA_FIELD_COPY, type SchemaFieldControlCopyOverride } from './schema-field-model.js'
 import {
-  MAX_SCHEMA_FORM_ROWS, SCHEMA_FORM_COPY, emptySchemaFormDraft, isSchemaFormKey, isStructuredDraft, resolveSchemaFieldPlaceholder, schemaFormFieldError, schemaFormFieldState, schemaFormPath, toSchemaFieldSpec,
+  MAX_SCHEMA_FORM_ROWS, SCHEMA_FORM_COPY, emptySchemaFormDraft, schemaRowPaths, isStructuredDraft, resolveSchemaFieldPlaceholder, schemaFormFieldError, visibleSchemaField, schemaFormPath, schemaFormRangeEndpoints, toSchemaFieldSpec,
   type SchemaFormCopy, type SchemaFormDraftValue, type SchemaFormFieldSpec, type SchemaFormRow,
 } from './schema-form-model.js'
-import { schemaFormRangeEndpoints } from './schema-form-range.js'
 
 export interface SchemaFormProps {
   id?: string
@@ -137,9 +136,8 @@ export function SchemaForm({
 
   const rowTotal = countRows(values)
   const renderField = (spec: SchemaFormFieldSpec, path: readonly string[], parent: string, value: SchemaFormDraftValue | undefined, change: (next: SchemaFormDraftValue | undefined) => void, row = false, labelFallback?: string, siblings = values, siblingTouched = touched): ReactNode => {
-    const state = schemaFormFieldState(spec, siblings, siblingTouched)
-    if (state.hidden) return null
-    const field = state.required === spec.required ? spec : { ...spec, required: state.required }
+    const field = visibleSchemaField(spec, siblings, siblingTouched)
+    if (!field) return null
     const pointer = schemaFormPath(parent, field.key)
     const presentation = row ? undefined : presentField?.(field, path)
     if (presentation?.hidden) return null
@@ -211,16 +209,14 @@ export function SchemaForm({
       ordered[next] = rows[index]!
       changeRows(ordered)
     }
-    const seenKeys = new Set<string>()
+    const locate = schemaRowPaths(pointer, draft.kind)
     return <Stack gap="sm">
       {rows.map((entry, index) => {
         const name = entry.name ?? ''
         const rowTitle = draft.kind === 'dictionary' ? formCopy.entryValue : `${field.label} ${index + 1}`
         const dictionary = draft.kind === 'dictionary'
-        const validName = dictionary && isSchemaFormKey(name) && !seenKeys.has(name)
-        if (validName) seenKeys.add(name)
-        const rowPath = schemaFormPath(pointer, validName ? name : index)
-        const keyError = dictionary && !validName ? fieldErrors?.[rowPath] : undefined
+        const { path: rowPath, invalid } = locate(index, name)
+        const keyError = invalid ? fieldErrors?.[rowPath] : undefined
         const update = (next: SchemaFormRow) => changeRows(rows.map((candidate) => candidate.id === entry.id ? next : candidate))
         return <Stack key={entry.id} gap="xs">
           <div className="flex-row-sm">

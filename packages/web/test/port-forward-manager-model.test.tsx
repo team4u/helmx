@@ -3,64 +3,43 @@
  */
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
-import { beforeAll, describe, test } from 'vitest'
+import { describe, test } from 'vitest'
 import * as React from 'react'
 import { act } from 'react'
-import type { NodeInfo } from '@helmx/protocol/browser'
 import type { PortForwardManagerModel, PortForwardManagerScreenProps } from '../../plugins/src/port-forward/client/usePortForwardManagerModel.ts'
 import type { SynthesizedPortForwardRow } from '../../plugins/src/port-forward/client/models.ts'
 import {
-  clickBuiltinControl as click, createBuiltinModelHarness, importBuiltinClientModule, mountSharedPluginNamespaces,
-  runBuiltinAction as runAndFlush, setBuiltinClientStub, withBuiltinContext as withElement,
+  clickBuiltinControl as click, createBuiltinModelHarness, loadBuiltinExports,
+  runBuiltinAction as runAndFlush, withBuiltinContext as withElement,
 } from './helpers/builtin-clients.js'
 import { actKey, actType, buttonByText, ensureHappyDom, mustQuery } from './helpers/dom-harness.js'
-import { deferred, makeSpyHost } from './helpers/fixtures.js'
+import { SAMPLE_NODES, SAMPLE_RUNTIME, portForwardSpy, working, broken, stopped } from './helpers/port-forward-fixture.js'
+import { deferred } from './helpers/fixtures.js'
 
 const e = React.createElement
 ensureHappyDom()
 
-interface LoadedModules {
+const loaded = await loadBuiltinExports<{
   usePortForwardManagerModel: (props: PortForwardManagerScreenProps) => PortForwardManagerModel
   PortForwardRuleList: (p: Record<string, unknown>) => React.ReactElement
   PortForwardRuleDialog: (p: Record<string, unknown>) => React.ReactElement
-}
-
-let loaded: LoadedModules
-let rawListModule: Record<string, unknown>
-let rawFormModule: Record<string, unknown>
-let rawModelModule: Record<string, unknown>
-
-const SAMPLE_NODES: NodeInfo[] = [
-  { id: 'local', kind: 'local', online: true, hostname: 'hub-host' },
-  { id: 'gpu-1', kind: 'byom', online: true, hostname: 'gpu-box' },
-  { id: 'gpu-off', kind: 'byom', online: false, hostname: 'offline-box' },
-]
-const rule = (id: string, name: string, nodeId: string, listenPort: number, targetPort: number, enabled: boolean, ts: number) =>
-  ({ id, name, nodeId, listenHost: '127.0.0.1', listenPort, targetHost: '127.0.0.1', targetPort, enabled, createdAt: ts, updatedAt: ts })
-const SAMPLE_RULES = { items: [rule('r-working', 'vllm-api', 'gpu-1', 18000, 8000, true, 1000), rule('r-error', 'broken-port', 'local', 19000, 9000, true, 1003), rule('r-stopped', 'paused-metrics', 'gpu-off', 19100, 9100, false, 1004)] }
-const SAMPLE_RUNTIME = {
-  byId: {
-    'r-working': { listenerState: 'listening', activeConnections: 2, totalConnections: 5 },
-    'r-error': { listenerState: 'error', activeConnections: 0, totalConnections: 0, lastError: 'EADDRINUSE: already in use' },
-    'r-stopped': { listenerState: 'stopped', activeConnections: 0, totalConnections: 0 },
-  },
-}
-
-const makeSpyCtx = (callAction?: (actionId: string, input: unknown) => Promise<unknown> | unknown) =>
-  makeSpyHost({
-    pluginId: 'builtin:port-forward', theme: 'dark',
-    callAction: async (actionId, input) => {
-      if (callAction) return callAction(actionId, input)
-      if (actionId === 'create') return { item: { id: 'new-1', name: 'created-rule' } }
-      if (actionId === 'pause_runtime') return { stoppedListeners: 3, closedConnections: 2 }
-      if (actionId === 'stop_all') return { stopped: 4 }
-      return {}
-    },
-  })
+}>('builtin:port-forward', {
+  usePortForwardManagerModel: 'usePortForwardManagerModel.ts',
+  PortForwardRuleList: 'list.tsx',
+  PortForwardRuleDialog: 'form.tsx',
+}, true)
 
 const withModel = createBuiltinModelHarness('main', (props) => loaded.usePortForwardManagerModel(props))
-const stubSample = (allowPublicBind?: boolean) =>
-  setBuiltinClientStub({ docs: { rules: SAMPLE_RULES, runtime: SAMPLE_RUNTIME }, hostNodes: SAMPLE_NODES, ...(allowPublicBind !== undefined ? { config: { allowPublicBind } } : {}) })
+// The model case uses an offline node for the stopped rule, the screen case a deleted one.
+const runtime = SAMPLE_RUNTIME.byId
+const sample = (allowPublicBind?: boolean) => ({
+  nodes: SAMPLE_NODES,
+  docs: {
+    rules: { items: [working, broken, stopped('gpu-off')] },
+    runtime: { byId: { 'r-working': runtime['r-working'], 'r-error': runtime['r-error'], 'r-stopped': runtime['r-stopped'] } },
+  },
+  ...(allowPublicBind !== undefined ? { config: { allowPublicBind } } : {}),
+})
 
 const baseListProps = (overrides: Record<string, unknown> = {}) => ({
   rows: [] as SynthesizedPortForwardRow[], hasRules: false, nodes: SAMPLE_NODES, editingId: undefined, busy: false, pendingKey: undefined,
@@ -77,32 +56,13 @@ const baseDrawerProps = (overrides: Record<string, unknown> = {}) => ({
 })
 
 describe('port-forward-manager-model', () => {
-  beforeAll(async () => {
-    mountSharedPluginNamespaces()
-    const [modelMod, listMod, formMod] = await Promise.all([
-      importBuiltinClientModule('builtin:port-forward', 'usePortForwardManagerModel.ts'),
-      importBuiltinClientModule('builtin:port-forward', 'list.tsx'),
-      importBuiltinClientModule('builtin:port-forward', 'form.tsx'),
-    ])
-    rawModelModule = modelMod; rawListModule = listMod; rawFormModule = formMod
-    loaded = {
-      usePortForwardManagerModel: modelMod['usePortForwardManagerModel'] as LoadedModules['usePortForwardManagerModel'],
-      PortForwardRuleList: listMod['PortForwardRuleList'] as LoadedModules['PortForwardRuleList'],
-      PortForwardRuleDialog: formMod['PortForwardRuleDialog'] as LoadedModules['PortForwardRuleDialog'],
-    }
-  })
-
   test('Fast Refresh export contract, loading gate, row synthesis/counts, filters & resetFilters', async () => {
-    const keys = (m: Record<string, unknown>) => Object.keys(m).filter((k) => k !== '__helmxClientCss').sort()
-    assert.deepEqual([keys(rawModelModule), keys(rawListModule), keys(rawFormModule)], [['usePortForwardManagerModel'], ['PortForwardRuleList'], ['PortForwardRuleDialog']])
     assert.ok(typeof loaded.usePortForwardManagerModel === 'function' && typeof loaded.PortForwardRuleList === 'function' && typeof loaded.PortForwardRuleDialog === 'function')
 
-    const ctx = makeSpyCtx()
-    setBuiltinClientStub({ docs: {}, hostNodes: SAMPLE_NODES })
-    await withModel(ctx, ({ model }) => assert.ok(model.loading && model.rows.length === 0))
+    const ctx = portForwardSpy('model')
+    await withModel({ docs: {}, nodes: SAMPLE_NODES }, ctx, ({ model }) => assert.ok(model.loading && model.rows.length === 0))
 
-    stubSample(false)
-    await withModel(ctx, async (h) => {
+    await withModel(sample(false), ctx, async (h) => {
       assert.deepEqual([h.model.loading, h.model.allowPublicBind, h.model.nodeFilter], [false, false, 'gpu-1'])
       assert.deepEqual(h.model.rows.map((r) => r.id), ['r-working', 'r-error', 'r-stopped'])
       assert.deepEqual(h.model.counts, { all: 3, active: 1, stopped: 1, error: 1, activeConnections: 2, enabled: 2 })
@@ -131,9 +91,8 @@ describe('port-forward-manager-model', () => {
   })
 
   test('model: drawer routing, draft hydration, validation-gated create/update submit', async () => {
-    const ctx = makeSpyCtx()
-    stubSample(true)
-    await withModel(ctx, async (h) => {
+    const ctx = portForwardSpy('model')
+    await withModel(sample(true), ctx, async (h) => {
       assert.deepEqual([h.model.dialogOpen, h.model.canSave], [false, false])
       act(() => h.model.openCreateDialog())
       assert.deepEqual(h.patches.at(-1), { patch: { edit: undefined, create: '1' }, options: { push: true } })
@@ -153,8 +112,7 @@ describe('port-forward-manager-model', () => {
       assert.deepEqual([h.model.dialogOpen, h.model.formError, ctx.actionCalls.length], [false, null, 0])
     }, { node: 'gpu-1' })
 
-    stubSample(false)
-    await withModel(ctx, async (h) => {
+    await withModel(sample(false), ctx, async (h) => {
       act(() => h.model.patchDraft({ listenHost: '0.0.0.0', listenPort: '18888', targetPort: '8888' }))
       await runAndFlush(() => h.model.submitDraft())
       assert.ok(ctx.actionCalls.length === 0 && /allowPublicBind = false/.test(h.model.formError ?? ''))
@@ -171,7 +129,7 @@ describe('port-forward-manager-model', () => {
       assert.deepEqual(h.patches.at(-1), { patch: { edit: undefined, create: undefined }, options: undefined })
     }, { node: 'gpu-1', create: '1' })
 
-    await withModel(ctx, async (h) => {
+    await withModel(sample(false), ctx, async (h) => {
       act(() => h.model.patchDraft({ name: 'broken-port-updated' }))
       await runAndFlush(() => h.model.submitDraft())
       assert.deepEqual(ctx.actionCalls.at(-1), { actionId: 'update', input: { id: 'r-error', name: 'broken-port-updated', nodeId: 'local', listenHost: '127.0.0.1', listenPort: 19000, targetHost: '127.0.0.1', targetPort: 9000, enabled: true } })
@@ -182,9 +140,8 @@ describe('port-forward-manager-model', () => {
 
   test('model: toggle/delete/bulk pending mutex and closed drawer drops staged delete', async () => {
     const stopGate = deferred<void>()
-    const ctx = makeSpyCtx((id) => id === 'stop' ? stopGate.promise : id === 'pause_runtime' ? { stoppedListeners: 3, closedConnections: 2 } : id === 'stop_all' ? { stopped: 4 } : {})
-    stubSample(true)
-    await withModel(ctx, async (h) => {
+    const ctx = portForwardSpy({ stop: stopGate.promise })
+    await withModel(sample(true), ctx, async (h) => {
       const working = h.model.rows.find((r) => r.id === 'r-working')!
       const errorRow = h.model.rows.find((r) => r.id === 'r-error')!
 
@@ -217,7 +174,7 @@ describe('port-forward-manager-model', () => {
       assert.deepEqual(h.patches.at(-1), { patch: { edit: undefined, create: undefined }, options: undefined })
     }, { edit: 'r-error' })
 
-    await withModel(makeSpyCtx(), async (h) => {
+    await withModel(sample(true), portForwardSpy('model'), async (h) => {
       act(() => h.model.requestDelete(h.model.editingRow!))
       assert.equal(h.model.pendingDelete?.id, 'r-error')
       h.setParams({})
@@ -226,30 +183,28 @@ describe('port-forward-manager-model', () => {
   })
 
   test('PortForwardRuleList & PortForwardRuleDialog: states, callbacks, busy gating, public-bind, shortcuts & footer', async () => {
-    const ctx = makeSpyCtx()
-    setBuiltinClientStub({ docs: {}, hostNodes: SAMPLE_NODES })
+    const ctx = portForwardSpy('model')
 
-    await withElement(ctx, e(loaded.PortForwardRuleList, baseListProps()), (host) => {
+    await withElement({ docs: {}, nodes: SAMPLE_NODES }, ctx, e(loaded.PortForwardRuleList, baseListProps()), (host) => {
       assert.ok(/No port-forward rules yet/.test(host.textContent ?? '') && host.querySelectorAll('[data-rule-id]').length === 0)
       assert.equal([...host.querySelectorAll('button')].some((b) => (b.textContent ?? '').includes('Reset filters')), false)
     })
 
     let resets = 0
-    await withElement(ctx, e(loaded.PortForwardRuleList, baseListProps({ hasRules: true, onResetFilters: () => { resets += 1 } })), async (host) => {
+    await withElement({ docs: {}, nodes: SAMPLE_NODES }, ctx, e(loaded.PortForwardRuleList, baseListProps({ hasRules: true, onResetFilters: () => { resets += 1 } })), async (host) => {
       assert.match(host.textContent ?? '', /No rules match the current search/)
       await click(buttonByText(host, 'Reset filters'))
       assert.equal(resets, 1)
     })
 
-    stubSample()
     let rows!: SynthesizedPortForwardRow[]
     let editingRule!: PortForwardManagerModel['editingRule']
     let editingRow!: PortForwardManagerModel['editingRow']
-    await withModel(ctx, ({ model }) => { rows = model.rows; editingRule = model.editingRule; editingRow = model.editingRow }, { edit: 'r-error' })
+    await withModel(sample(), ctx, ({ model }) => { rows = model.rows; editingRule = model.editingRule; editingRow = model.editingRow }, { edit: 'r-error' })
     assert.ok(rows.length === 3 && editingRule && editingRow)
 
     const [toggles, deletes, selects]: [Array<[string, boolean]>, string[], string[]] = [[], [], []]
-    await withElement(ctx, e(loaded.PortForwardRuleList, baseListProps({
+    await withElement(sample(), ctx, e(loaded.PortForwardRuleList, baseListProps({
       rows, hasRules: true, editingId: 'r-error',
       onToggle: (r: SynthesizedPortForwardRow, next: boolean) => toggles.push([r.id, next]),
       onRequestDelete: (r: SynthesizedPortForwardRow) => deletes.push(r.id),
@@ -263,14 +218,13 @@ describe('port-forward-manager-model', () => {
       assert.deepEqual([toggles, deletes, selects], [[['r-working', false]], ['r-error'], ['r-stopped']])
     })
 
-    await withElement(ctx, e(loaded.PortForwardRuleList, baseListProps({ rows, hasRules: true, busy: true, pendingKey: 'delete:r-working' })), (host) => {
+    await withElement(sample(), ctx, e(loaded.PortForwardRuleList, baseListProps({ rows, hasRules: true, busy: true, pendingKey: 'delete:r-working' })), (host) => {
       const controls = host.querySelectorAll<HTMLButtonElement>('[role="switch"], button[aria-label="Delete"]')
       assert.equal(controls.length, 6)
       for (const c of controls) assert.equal(c.disabled, true)
     })
 
-    setBuiltinClientStub({ docs: {}, hostNodes: SAMPLE_NODES })
-    await withElement(ctx, e(loaded.PortForwardRuleDialog, baseDrawerProps()), (host) => {
+    await withElement({ docs: {}, nodes: SAMPLE_NODES }, ctx, e(loaded.PortForwardRuleDialog, baseDrawerProps()), (host) => {
       const drawer = mustQuery(host, '[role="dialog"]')
       assert.match(drawer.textContent ?? '', /may have been deleted or has not finished loading/)
       assert.deepEqual([...drawer.querySelectorAll('button')].map((b) => (b.textContent ?? '').trim()).filter(Boolean), ['Cancel'])
@@ -278,7 +232,7 @@ describe('port-forward-manager-model', () => {
 
     const drafts: Array<Record<string, unknown>> = []
     const events: string[] = []
-    await withElement(ctx, e(loaded.PortForwardRuleDialog, baseDrawerProps({
+    await withElement({ docs: {}, nodes: SAMPLE_NODES }, ctx, e(loaded.PortForwardRuleDialog, baseDrawerProps({
       creating: true,
       draft: { name: '', nodeId: 'gpu-1', listenHost: '0.0.0.0', listenPort: '18000', targetHost: '127.0.0.1', targetPort: '8000', enabled: true },
       onDraftChange: (p: Record<string, unknown>) => drafts.push(p), actionError: 'boom', allowPublicBind: false, nodes: undefined,
@@ -300,7 +254,7 @@ describe('port-forward-manager-model', () => {
     })
 
     const editEvents: string[] = []
-    await withElement(ctx, e(loaded.PortForwardRuleDialog, baseDrawerProps({
+    await withElement({ docs: {}, nodes: SAMPLE_NODES }, ctx, e(loaded.PortForwardRuleDialog, baseDrawerProps({
       editingRule, editingRow,
       draft: { name: 'broken-port-updated', nodeId: 'local', listenHost: '127.0.0.1', listenPort: '19000', targetHost: '127.0.0.1', targetPort: '9000', enabled: true },
       canSave: true, onRequestDelete: () => editEvents.push('delete'), onClose: () => editEvents.push('close'), onSubmit: () => editEvents.push('submit'),

@@ -1,6 +1,7 @@
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
-import { afterEach, beforeAll, describe, test } from 'vitest'
+import { isolatePluginLoader } from './helpers/plugin-client-serving.js'
+import { beforeEach, beforeAll, describe, test } from 'vitest'
 import * as React from 'react'
 import { usePluginContext } from '@helmx/plugin-client'
 import { PluginUiView } from '../src/ui/PluginUiView.js'
@@ -17,11 +18,11 @@ import { mountSharedPluginNamespaces } from './helpers/builtin-clients.js'
 
 ensureHappyDom()
 const e = React.createElement
-const orig = { fetch: globalThis.fetch, create: URL.createObjectURL, revoke: URL.revokeObjectURL }
+const orig = { create: URL.createObjectURL, revoke: URL.revokeObjectURL }
 
 describe('plugin-client-runtime', () => {
   beforeAll(() => { mountSharedPluginNamespaces({ realHooks: true }) })
-  afterEach(() => { globalThis.fetch = orig.fetch; URL.createObjectURL = orig.create; URL.revokeObjectURL = orig.revoke; resetPluginClientCache() })
+  beforeEach(isolatePluginLoader)
 
   test('PluginUiView 同步缓存隔离、缺失导出/503 重试与切页重挂载零 fetch', async () => {
     const renders: string[] = []

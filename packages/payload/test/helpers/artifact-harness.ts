@@ -12,10 +12,16 @@ import type { PluginHost, PluginHostBackend } from '@helmx/kernel';
 export const payloadPkgRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 export const repoRoot = path.resolve(payloadPkgRoot, '../..');
 export const stagingDir = path.join(payloadPkgRoot, 'dist');
-export const cliStagingDir = path.join(payloadPkgRoot, 'dist-cli');
-export const nodeStagingDir = path.join(payloadPkgRoot, 'dist-node');
-export const cliPackageName = process.env.HELMX_CLI_PACKAGE ?? '@helmx/cli';
-export const nodePackageName = process.env.HELMX_NODE_PACKAGE ?? '@helmx/node';
+export const CLI = {
+  kind: 'cli', dir: path.join(payloadPkgRoot, 'dist-cli'), name: process.env.HELMX_CLI_PACKAGE ?? '@helmx/cli',
+  bin: 'helmx', entry: 'index.js', usage: /Usage: helmx <command>/, timeout: 120_000,
+} as const;
+export const NODE = {
+  kind: 'node', dir: path.join(payloadPkgRoot, 'dist-node'), name: process.env.HELMX_NODE_PACKAGE ?? '@helmx/node',
+  bin: 'helmx-node', entry: 'dist/cli.js', usage: /Usage: helmx-node <command>/, timeout: 180_000,
+} as const;
+type Bundle = typeof CLI | typeof NODE;
+const bundleFiles = (bundle: Bundle) => ['LICENSE', 'THIRD_PARTY_NOTICES.md', bundle.entry];
 export const ARCHIVED_PKGS = [
   'hub', 'hub-http', 'kernel', 'platform', 'plugins', 'plugin-build', 'envfabric', 'env-io', 'protocol',
 ] as const;
@@ -32,13 +38,8 @@ export const isExcludedRuntimeDistFile = (rel: string): boolean => /\.(?:js\.map
 export function makeTestTempDir(t: { onTestFinished: (fn: () => void) => void }, prefix: string): string {
   const dir = mkdtempSync(path.join(tmpdir(), prefix));
   t.onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
-  return dir;
-}
-
-export async function withTempOutsideRepo<T>(prefix: string, fn: (dir: string) => T | Promise<T>): Promise<T> {
-  const dir = mkdtempSync(path.join(tmpdir(), prefix));
   assert.ok(!dir.startsWith(`${repoRoot}${path.sep}`), `temp dir must be outside repo, got ${dir}`);
-  try { return await fn(dir); } finally { rmSync(dir, { recursive: true, force: true }); }
+  return dir;
 }
 
 export function envWithoutNodePath(extra: Record<string, string | undefined> = {}): NodeJS.ProcessEnv {
@@ -65,7 +66,7 @@ export function extractTar(tgz: string, dest: string, cwd: string, timeout = 30_
 export const tgzCache = new Map<string, { members: string[]; files: Map<string, Buffer> }>();
 
 export function readTgzArchive(tgz: string): { members: string[]; files: Map<string, Buffer> } {
-  let parsed = tgzCache.get(tgz);
+  const parsed = tgzCache.get(tgz);
   if (parsed !== undefined) return parsed;
   const members: string[] = [];
   const files = new Map<string, Buffer>();
@@ -79,7 +80,9 @@ export function readTgzArchive(tgz: string): { members: string[]; files: Map<str
       entry.on('end', () => files.set(entry.path, Buffer.concat(chunks)));
     },
   });
-  return tgzCache.set(tgz, (parsed = { members, files })), parsed;
+  const archive = { members, files };
+  tgzCache.set(tgz, archive);
+  return archive;
 }
 
 export const tgzMembers = (tgz: string): string[] => readTgzArchive(tgz).members;
@@ -96,7 +99,8 @@ export function manifestEntryBytes(rel: string): Buffer {
   return tarMemberBytes(path.join(stagingDir, `${pkg}.tgz`), `package/${parts.join('/')}`);
 }
 
-export function packArtifact(srcDir: string, packDir: string): string {
+export function packArtifact(srcDir: string, outsideRoot: string): string {
+  const packDir = path.join(outsideRoot, 'pack');
   mkdirSync(packDir, { recursive: true });
   const packInfo = JSON.parse(runCommand('npm', ['pack', '--json', '--pack-destination', packDir], srcDir, 120_000).stdout) as Array<{ filename: string }>;
   assert.equal(packInfo.length, 1, `expected a single tarball: ${JSON.stringify(packInfo)}`);
@@ -120,40 +124,46 @@ export function assertTarballLayout(
   return members;
 }
 
-export function installGlobalTarball(tgz: string, outsideRoot: string, binName: string, timeoutMs = 120_000) {
+export function installGlobalTarball(tgz: string, outsideRoot: string, bundle: Bundle) {
   const prefix = path.join(outsideRoot, 'global-prefix');
-  runCommand('npm', ['install', '-g', tgz, '--prefix', prefix, '--no-audit', '--no-fund'], outsideRoot, timeoutMs);
-  const binPath = path.join(prefix, 'bin', binName);
-  assert.ok(existsSync(binPath), `npm install -g must create ${binName} bin link under ${prefix}/bin`);
-  return { prefix, binPath };
+  runCommand('npm', ['install', '-g', tgz, '--prefix', prefix, '--no-audit', '--no-fund'], outsideRoot, bundle.timeout);
+  const binPath = path.join(prefix, 'bin', bundle.bin);
+  assert.ok(existsSync(binPath), `npm install -g must create ${bundle.bin} bin link under ${prefix}/bin`);
+  return { binPath, installed: path.join(prefix, 'lib', 'node_modules', ...bundle.name.split('/')) };
 }
 
-export function assertSingleFileArtifactPkg(dir: string, expectedName: string, entryRel: string, expectedFiles: string[]) {
+export function assertSingleFileArtifactPkg(artifact: Bundle) {
+  const { dir, name: expectedName, entry: entryRel } = artifact;
   const [pkg, payloadPkg, rootPkg] = [readJson(path.join(dir, 'package.json')), readJson(path.join(payloadPkgRoot, 'package.json')), readJson(path.join(repoRoot, 'package.json'))];
   assert.deepEqual({ name: pkg.name, version: pkg.version, type: pkg.type, engines: pkg.engines.node }, { name: expectedName, version: payloadPkg.version, type: 'module', engines: rootPkg.engines?.node ?? '>=24.12.0' });
   const bundle = readFileSync(path.join(dir, entryRel), 'utf-8');
   assert.ok(bundle.startsWith('#!/usr/bin/env node') && !/workspace:/.test(bundle), 'bundle must keep shebang and avoid workspace: specifiers');
   for (const match of bundle.matchAll(/import\(\s*['"](@helmx\/[^'"]+)['"]/g)) assert.fail(`dynamic workspace import: ${match[1]}`);
-  assert.deepEqual((pkg.files as string[]).slice().sort(), expectedFiles);
+  assert.deepEqual((pkg.files as string[]).slice().sort(), bundleFiles(artifact));
   for (const file of pkg.files as string[]) assert.ok(existsSync(path.join(dir, file)), `files whitelist entry missing: ${file}`);
   return pkg;
 }
 
-export async function verifyGlobalTarballInstall(opts: {
-  tempPrefix: string; srcDir: string; pkgName: string; binName: string; entryRel: string;
-  usageRe: RegExp; installTimeout?: number; extraEnv?: Record<string, string>; checkInstalled: (installedPkgDir: string) => void;
-}): Promise<void> {
-  await withTempOutsideRepo(opts.tempPrefix, (outsideRoot) => {
-    const tgz = packArtifact(opts.srcDir, path.join(outsideRoot, 'pack'));
-    assertTarballLayout(tgz, outsideRoot, ['package/package.json', `package/${opts.entryRel}`, 'package/LICENSE', 'package/THIRD_PARTY_NOTICES.md'], { forbidNodeModules: true });
-    const { prefix, binPath } = installGlobalTarball(tgz, outsideRoot, opts.binName, opts.installTimeout);
-    const installedPkgDir = path.join(prefix, 'lib', 'node_modules', ...opts.pkgName.split('/'));
-    assert.ok(existsSync(path.join(installedPkgDir, opts.entryRel)));
-    opts.checkInstalled(installedPkgDir);
-    const res = spawnSync(binPath, ['--help'], { cwd: outsideRoot, encoding: 'utf8', timeout: 50_000, env: { ...process.env, HELMX_DATA_DIR: path.join(outsideRoot, 'data'), ...opts.extraEnv } });
-    assert.equal(res.status, 0, res.stderr);
-    assert.match(res.stdout, opts.usageRe);
-  });
+export function verifyGlobalTarballInstall(outsideRoot: string, bundle: Bundle) {
+  const tgz = packArtifact(bundle.dir, outsideRoot);
+  const files = ['package.json', ...bundleFiles(bundle)].map(file => `package/${file}`);
+  assertTarballLayout(tgz, outsideRoot, files, { forbidNodeModules: true });
+  const { binPath, installed } = installGlobalTarball(tgz, outsideRoot, bundle);
+  assert.ok(existsSync(path.join(installed, bundle.entry)));
+  const modules = path.join(installed, 'node_modules');
+  const env = envWithoutNodePath({ HELMX_DATA_DIR: path.join(outsideRoot, 'data') });
+  if (bundle.kind === 'cli') {
+    assert.ok(!existsSync(modules), 'zero-dep CLI must not create node_modules');
+    env.HELMX_HUB_URL = 'http://127.0.0.1:1';
+  } else {
+    const pkg = readJson(path.join(bundle.dir, 'package.json'));
+    for (const [name, spec] of Object.entries<string>(pkg.dependencies)) {
+      assert.equal(readJson(path.join(modules, name, 'package.json')).version, spec);
+    }
+  }
+  const res = spawnSync(binPath, ['--help'], { cwd: outsideRoot, encoding: 'utf8', timeout: 50_000, env });
+  assert.equal(res.status, 0, res.stderr);
+  assert.match(res.stdout, bundle.usage);
 }
 
 export const freePort = (): Promise<number> => new Promise((resolve, reject) => {

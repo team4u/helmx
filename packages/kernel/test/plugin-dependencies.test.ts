@@ -1,11 +1,12 @@
 /** Plugin dependency contracts, topological startup/reconcile/shutdown barriers, protection, and concurrency. */
+import { rejectsCode } from './helpers/errors.js'
 import { test } from 'vitest'
 import assert from 'node:assert/strict'
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import type { PluginDefinition, PluginSummary, PluginUiContribution } from '@helmx/protocol'
+import type { PluginDefinition } from '@helmx/protocol'
 import { MemoryConfigStore, useTempDir } from './helpers.js'
-import { changedPayloadsOf, makeTestPlugin, openTestPluginHost, rejectsCode } from './helpers/plugin-fixture.js'
+import { changedPayloadsOf, makeTestPlugin, openTestPluginHost } from './helpers/plugin-fixture.js'
 
 const def = (id: string, dependencies?: string[], define?: PluginDefinition['definePlugin']): PluginDefinition =>
   makeTestPlugin(id, define, dependencies?.length ? { dependencies } : {})
@@ -195,9 +196,7 @@ test('failed-while-enabled dependent clears clientHashes, ui, capabilities, mani
   // Force-disable base -> failed-while-enabled hides all runtime surfaces
   eventPayloads.length = 0
   await host.disable('base', { force: true })
-  const failedChanged = eventPayloads
-    .filter((e) => e.type === 'plugin.changed')
-    .map((e) => e.payload as { plugin: PluginSummary; ui: PluginUiContribution[] })
+  const failedChanged = changedPayloadsOf(eventPayloads)
     .find((e) => e.plugin.id === 'user')!
   assert.ok(failedChanged)
   for (const s of [host.get('user')!, host.list().find((p) => p.id === 'user')!, failedChanged.plugin]) {
@@ -231,7 +230,7 @@ test('failed-while-enabled dependent clears clientHashes, ui, capabilities, mani
   // setConfig while failed preserves failed projection
   eventPayloads.length = 0
   await host.setConfig('user', { refreshMs: 2_500 })
-  const cfgChanged = eventPayloads.filter((e) => e.type === 'plugin.changed').map((e) => e.payload as { plugin: PluginSummary; ui: PluginUiContribution[] }).at(-1)!
+  const cfgChanged = changedPayloadsOf(eventPayloads).at(-1)!
   assert.equal(cfgChanged.plugin.status, 'failed')
   assert.equal(cfgChanged.plugin.clientHashes, undefined)
   assert.deepEqual(cfgChanged.plugin.publicConfig, { refreshMs: 2_500 })

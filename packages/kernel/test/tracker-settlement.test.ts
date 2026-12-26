@@ -11,9 +11,8 @@ import type { Harness } from '@earendil-works/pi-durable'
 import { fauxAssistantMessage } from '@earendil-works/pi-ai/providers/faux'
 import type { ConversationSummary } from '@helmx/protocol'
 import { isContinuedRun, type ConversationTracker, type TrackerEvents } from '../src/runtime/conversations.js'
-import { openHelmxDatabase } from '../src/runtime/sqlite.js'
-import { HelmxStore } from '../src/runtime/store.js'
-import { fauxToolMsg, deferred, sleep, useTempDir as allocTempDir, waitFor, type CleanupRegistrar } from './helpers.js'
+import { openStoreAt } from './helpers/store-fixture.js'
+import { withResource, fauxToolMsg, deferred, sleep, useTempDir as allocTempDir, waitFor, type CleanupRegistrar } from './helpers.js'
 import { openRawTracker, openTrackerHarness } from './helpers/conv-fixture.js'
 
 interface SettlementRecord { outcome: string; error: string | undefined; inputIds: string[]; settledAt: number; conversation: ConversationSummary }
@@ -139,31 +138,21 @@ describe('ConversationTracker settlement vs run handOver (real harness)', () => 
   it('startup observe clears stale runStartedAt without inflating runDurationMs; setPendingAskCount 1->1 shift bumps seq', async (t) => {
     // 1. Stale runStartedAt cleared & persisted across restart.
     const dir = allocTempDir(t, 'helmx-stale-start-')
-    let cid = 0
-    {
-      const p1 = await openHarnessDir(dir)
-      try {
-        cid = (await p1.createConv({ runDurationMs: 4_200, runStartedAt: Date.now() - 600_000 })).id
-        await p1.store.flushPublic()
-      } finally { await p1.close() }
-    }
-    {
-      const p2 = await openHarnessDir(dir)
-      try {
-        assert.ok(p2.store.getConv(cid)?.runDurationMs === 4_200 && p2.store.getConv(cid)?.runStartedAt !== undefined)
-        await p2.tracker.observe(cid)
-        assert.ok(p2.store.getConv(cid)?.runStartedAt === undefined && p2.store.getConv(cid)?.runDurationMs === 4_200)
-        assert.ok(p2.tracker.summaryOf(cid).runStartedAt === undefined && p2.tracker.summaryOf(cid).runDurationMs === 4_200)
-        await p2.store.flushPublic()
-      } finally { await p2.close() }
-    }
-    {
-      const db = await openHelmxDatabase(dir)
-      const store = new HelmxStore(db)
-      await store.load()
-      try { assert.ok(store.getConv(cid)?.runStartedAt === undefined && store.getConv(cid)?.runDurationMs === 4_200) }
-      finally { await store.close(); await db.close() }
-    }
+    const cid = await withResource(openHarnessDir(dir), async (p1) => {
+      const { id } = await p1.createConv({ runDurationMs: 4_200, runStartedAt: Date.now() - 600_000 })
+      await p1.store.flushPublic()
+      return id
+    })
+    await withResource(openHarnessDir(dir), async (p2) => {
+      assert.ok(p2.store.getConv(cid)?.runDurationMs === 4_200 && p2.store.getConv(cid)?.runStartedAt !== undefined)
+      await p2.tracker.observe(cid)
+      assert.ok(p2.store.getConv(cid)?.runStartedAt === undefined && p2.store.getConv(cid)?.runDurationMs === 4_200)
+      assert.ok(p2.tracker.summaryOf(cid).runStartedAt === undefined && p2.tracker.summaryOf(cid).runDurationMs === 4_200)
+      await p2.store.flushPublic()
+    })
+    await withResource(openStoreAt(dir), async ({ store }) => {
+      assert.ok(store.getConv(cid)?.runStartedAt === undefined && store.getConv(cid)?.runDurationMs === 4_200)
+    })
 
     // 2. setPendingAskCount 1->1 shift bumps seq & deduplicates repeats.
     const { tracker, store, summaries, conversationId: askCid } = await openTracker(t)

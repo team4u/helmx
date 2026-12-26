@@ -1,17 +1,18 @@
+import { isHelmxError } from './helpers/errors.js'
 import { test } from 'vitest'
 import assert from 'node:assert/strict'
-import http from 'node:http'
+import { openNodeGateway } from './helpers/node-fixture.js'
 import os from 'node:os'
 import { mkdtemp } from 'node:fs/promises'
 import { join } from 'node:path'
 import { openNodeWsConnection } from '@helmx/test-kit/node-ws'
-import { HelmxError, type NodeHealthSnapshot, type NodeHeartbeatInput } from '@helmx/protocol'
-import { createEnvFabric, NodeRegistry, sanitizeNodeHealth, attachNodeWsGateway, tokenAuthenticator } from '@helmx/envfabric'
+import { type NodeHealthSnapshot, type NodeHeartbeatInput } from '@helmx/protocol'
+import { createEnvFabric, NodeRegistry, sanitizeNodeHealth, tokenAuthenticator } from '@helmx/envfabric'
 import { createPlatform, NodeTokenService, type NodeTokenConfigPort } from '@helmx/platform'
 import { NodeManager } from '../src/runtime/node-manager.js'
 import { SecretStash } from '../src/services/index.js'
 import { JsonConfigFile } from '@helmx/env-io'
-import { startHub } from '@helmx/hub-http'
+import { openAuthenticatedHub } from './helpers/http-api.js'
 import { cleanupDir, deferred, sleep as delay, useTempDir } from './helpers.js'
 import { openTestRuntime } from './helpers/runtime-fixture.js'
 import { RegistrySocket } from './helpers/registry-socket.js'
@@ -160,12 +161,9 @@ test('NodeRegistry: register filtering, noteHeartbeat refresh/keep-alive/invalid
 test('/ws/node gateway & GET /api/nodes: register/heartbeat health pipeline, host OS metrics, BYOM live refresh, and offline clearing', async (t) => {
   // 1. Standalone /ws/node gateway pipeline
   const registry = new NodeRegistry({ authenticate: () => true })
-  const server = http.createServer((_req, res) => { res.writeHead(404); res.end() })
-  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
-  const port = (server.address() as { port: number }).port
-  const gateway = attachNodeWsGateway(server, { registry })
+  const gateway = await openNodeGateway(registry)
   try {
-    const node = await connectNode(`ws://127.0.0.1:${port}`, 'ws-health-node')
+    const node = await connectNode(gateway.wsUrl, 'ws-health-node')
     assert.equal((await node.register({ ...validHealth(), uptimeSec: 100 })).ok, true)
     assert.equal(registry.get('ws-health-node')?.health?.uptimeSec, 100)
     assertCompleteHealth(registry.get('ws-health-node')?.health)
@@ -178,16 +176,11 @@ test('/ws/node gateway & GET /api/nodes: register/heartbeat health pipeline, hos
     node.close()
   } finally {
     await gateway.close()
-    await new Promise<void>((resolve) => server.close(() => resolve()))
   }
 
   // 2. Full Hub GET /api/nodes
   const kernel = await openTestRuntime(t, { prefix: 'helmx-node-health-', platform: createPlatform })
-  const hub = await startHub({ kernel: kernel as never, port: 0 })
-  t.onTestFinished(() => hub.close().catch(() => undefined))
-  const { token } = (await (await fetch(`${hub.url}/api/auth/setup`, {
-    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ password: 'node-health-test-pass' }),
-  })).json()) as { token: string }
+  const { hub, token } = await openAuthenticatedHub(t, kernel, 'node-health-test-pass')
 
   const loadBefore = os.loadavg()
   const initial = await listNodesViaApi(hub.url, token)
@@ -282,7 +275,7 @@ test('NodeManager: token persistence atomicity, concurrent serialization, fail-c
     assert.equal(f1.envFabric.execution.isOnline('rotate-target'), false)
     assert.equal((f1.published[0]!.payload as { removed?: boolean }).removed, true)
     assert.equal('rotate-target' in ((await f1.configFile.get())['nodes'] as Record<string, string>), false)
-    await assert.rejects(() => f1.nodes.removeNode('rotate-target'), (e: unknown) => e instanceof HelmxError && e.code === 'not_found' && e.status === 404)
+    await assert.rejects(() => f1.nodes.removeNode('rotate-target'), isHelmxError('not_found', 404))
 
     const entered = deferred<void>()
     const release = deferred<void>()

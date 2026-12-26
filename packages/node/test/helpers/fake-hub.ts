@@ -2,6 +2,8 @@ import assert from 'node:assert/strict';
 import http from 'node:http';
 import type { Duplex } from 'node:stream';
 import { WebSocket, WebSocketServer } from 'ws';
+import type { CleanupRegistrar } from '@helmx/test-kit/node';
+import { createSocketBirpcEvents } from '../../src/daemon/birpc-events.js';
 import { createBirpc, type BirpcReturn } from 'birpc';
 import type {
   EnvExecOutputEvent,
@@ -17,23 +19,27 @@ export interface FakeHubLocal {
   onEnvExecOutput(event: EnvExecOutputEvent): void;
 }
 
-export interface FakeHub {
-  url: string;
-  port: number;
-  registrations: NodeRegisterInput[];
-  heartbeats: { nodeId: string; input?: NodeHeartbeatInput }[];
-  openSockets: ReadonlySet<WebSocket>;
-  nodeRpc(): BirpcReturn<NodeEnvRpcFunctions, FakeHubLocal> | undefined;
-  disconnectAll(): void;
-  close(): Promise<void>;
+interface HubOptions {
+  expectedToken?: string;
+  reject?: boolean;
+  heartbeatMs?: number;
+  port?: number;
+  register?: FakeHubLocal['register'];
+  heartbeat?: FakeHubLocal['heartbeat'];
+  extraUpgrade?: (pathname: string, req: http.IncomingMessage, socket: Duplex, head: Buffer) => boolean;
 }
 
-export type ExtraUpgradeHandler = (pathname: string, req: http.IncomingMessage, socket: Duplex, head: Buffer) => boolean;
+export type TokenHubFixture = Awaited<ReturnType<typeof openTokenHub>>;
 
-export async function startFakeHub(options: { local: FakeHubLocal; port?: number; extraUpgrade?: ExtraUpgradeHandler }): Promise<FakeHub> {
+export async function openTokenHub(t: CleanupRegistrar, options: HubOptions = {}) {
+  let expectedToken = options.expectedToken ?? '';
+  const register: FakeHubLocal['register'] = options.register ?? ((input) =>
+    options.reject || (expectedToken !== '' && input.token !== expectedToken)
+      ? { ok: false, heartbeatMs: 0, reason: 'invalid token' }
+      : { ok: true, heartbeatMs: options.heartbeatMs ?? 60_000 });
+  const execOutputs: EnvExecOutputEvent[] = [];
   const registrations: NodeRegisterInput[] = [];
   const heartbeats: { nodeId: string; input?: NodeHeartbeatInput }[] = [];
-  const openSockets = new Set<WebSocket>();
   let nodeRpc: BirpcReturn<NodeEnvRpcFunctions, FakeHubLocal> | undefined;
 
   const server = http.createServer((_req, res) => { res.writeHead(404).end(); });
@@ -48,53 +54,47 @@ export async function startFakeHub(options: { local: FakeHubLocal; port?: number
       return;
     }
     wss.handleUpgrade(req, socket, head, (ws) => {
-      openSockets.add(ws);
       const rpc = createBirpc<NodeEnvRpcFunctions, FakeHubLocal>(
         {
           async register(input) {
             registrations.push(input);
-            const res = await options.local.register(input);
+            const res = await register(input);
             if (res.ok !== true) setTimeout(() => { if (ws.readyState === WebSocket.OPEN) ws.close(4003, 'register rejected'); }, 10).unref();
             return res;
           },
-          heartbeat(nodeId, input) { heartbeats.push({ nodeId, input }); return options.local.heartbeat(nodeId, input); },
-          onEnvExecOutput(event) { options.local.onEnvExecOutput(event); },
+          heartbeat(nodeId, input) { heartbeats.push({ nodeId, input }); return options.heartbeat?.(nodeId, input) ?? true; },
+          onEnvExecOutput(event) { execOutputs.push(event); },
         },
         {
           post: (data) => { if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(data)); },
-          on: (dispatch) => {
-            ws.on('message', (raw) => {
-              try {
-                const parsed: unknown = JSON.parse(typeof raw === 'string' ? raw : Buffer.from(raw as ArrayBuffer).toString('utf8'));
-                if (parsed !== null && typeof parsed === 'object') dispatch(parsed);
-              } catch { /* non-JSON frames never reach birpc */ }
-            });
-          },
+          ...createSocketBirpcEvents(ws, () => {}),
           serialize: (d) => d,
-          deserialize: (d) => d as never,
+          deserialize: (d) => d,
           timeout: 30_000,
         },
       );
       nodeRpc = rpc;
-      ws.once('close', () => { openSockets.delete(ws); rpc.$close(); });
+      ws.once('close', () => rpc.$close());
       wss.emit('connection', ws, req);
     });
   });
   await new Promise<void>((resolve) => server.listen(options.port ?? 0, '127.0.0.1', resolve));
   const address = server.address();
   assert(address !== null && typeof address === 'object');
+  const close = async () => {
+    for (const ws of wss.clients) ws.terminate();
+    await new Promise<void>((resolve) => wss.close(() => resolve()));
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  };
+  t.onTestFinished(close);
   return {
     url: `http://127.0.0.1:${address.port}`,
     port: address.port,
-    registrations,
-    heartbeats,
-    openSockets,
+    registrations, heartbeats, execOutputs, close,
+    openSockets: wss.clients,
+    setExpectedToken(next: string) { expectedToken = next; },
+    heartbeatInputs: () => heartbeats.flatMap((b) => b.input === undefined ? [] : [b.input]),
     nodeRpc: () => nodeRpc,
-    disconnectAll() { for (const ws of openSockets) ws.close(); },
-    close: async () => {
-      for (const ws of openSockets) ws.terminate();
-      await new Promise<void>((resolve) => wss.close(() => resolve()));
-      await new Promise<void>((resolve) => server.close(() => resolve()));
-    },
+    disconnectAll() { for (const ws of wss.clients) ws.close(); },
   };
 }

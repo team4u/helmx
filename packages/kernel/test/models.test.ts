@@ -1,4 +1,5 @@
 /** Model integration tests: local fake OpenAI/Anthropic HTTP gateways, built-in catalog, models-store, auth, compaction, and probeProviderConnection. */
+import { isHelmxError } from './helpers/errors.js'
 import assert from 'node:assert/strict'
 import { readFile, stat, writeFile } from 'node:fs/promises'
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
@@ -287,7 +288,7 @@ describe('official provider auth, catalog errors, model references, and compacti
     assert.deepEqual(parseModelRef('openai/gpt-5.2'), { provider: 'openai', modelId: 'gpt-5.2' })
     assert.deepEqual(parseModelRef('gw-x/model-with/slash'), { provider: 'gw-x', modelId: 'model-with/slash' })
     for (const bad of ['noslash', '/leading', 'trailing/']) assert.throws(() => parseModelRef(bad), HelmxError)
-    assert.throws(() => requireModelRef(undefined), (e: unknown) => e instanceof HelmxError && e.code === 'model_not_configured')
+    assert.throws(() => requireModelRef(undefined), isHelmxError('model_not_configured'))
     assert.throws(() => requireModelRef('  '), HelmxError)
   })
 

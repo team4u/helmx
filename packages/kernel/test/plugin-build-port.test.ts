@@ -1,4 +1,5 @@
 /** Contract tests for `PluginBuildProvider`: explicit 501 rejection when omitted, full pipeline once injected. */
+import { rejectsCode, throwsCode } from './helpers/errors.js'
 import { test } from 'vitest'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
@@ -8,7 +9,7 @@ import { createPluginBuildProvider } from '@helmx/plugin-build'
 import { PluginHost } from '../src/plugins/plugin-host.js'
 import { UiRegistry } from '../src/plugins/ui-registry.js'
 import { MemoryDocStore, doctorPluginDir, useTempDir } from './helpers.js'
-import { makeHostApi, rejectsCode, throwsCode } from './helpers/plugin-fixture.js'
+import { makeHostApi } from './helpers/plugin-fixture.js'
 import { openTestRuntime } from './helpers/runtime-fixture.js'
 
 test('UiRegistry: client-referenced declaration rejects 501 without provider and succeeds once injected', async (t) => {

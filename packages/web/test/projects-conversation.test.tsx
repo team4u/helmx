@@ -1,6 +1,5 @@
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
-import { fileURLToPath } from 'node:url'
 import { act, type ComponentType } from 'react'
 import { afterEach, beforeAll, test } from 'vitest'
 import { COMPOSER_TOOLBAR_SLOT, CONVERSATION_HEADER_SLOT, OVERVIEW_CARD_META_SLOT, type ComposerMenuSlotProps, type ComposerToolbarSlotProps, type ConversationHeaderSlotProps, type ConversationMenuItem } from '@helmx/protocol/browser'
@@ -9,12 +8,11 @@ import { DropdownMenu, DropdownMenuContent } from '@helmx/ui'
 import type { ProjectDirectory } from '../../plugins/src/projects/contracts.js'
 import { ConversationPane } from '../src/conversation/ConversationPane.js'
 import { resetPluginClientCache, seedPluginClientModule } from '../src/lib/plugin-client.js'
-import { createBuiltinHostHarness, mountSharedPluginNamespaces } from './helpers/builtin-clients.js'
+import { createBuiltinHostHarness, importBuiltinClientModule } from './helpers/builtin-clients.js'
 import { actClick, actKey, actType, buttonByText, ensureHappyDom, flushMacrotask, mockMatchMedia, mustQuery, resetHappyDom, waitForCondition } from './helpers/dom-harness.js'
 import { deferred, makeAsk, makeConversation, makePlugin, makeTestStore, stubStoreActions } from './helpers/fixtures.js'
 import { clickMenuItem } from './helpers/dom-interactions.js'
 import { withStoreRoot } from './helpers/host-store.js'
-import { importCompiledPluginClient } from './helpers/plugin-namespace.js'
 
 ensureHappyDom()
 const pluginId = 'builtin:projects'
@@ -29,9 +27,8 @@ const collaboration = 'builtin:collaboration'
 let tracking: Record<string, unknown>
 let client: Record<string, unknown>
 beforeAll(async () => {
-  mountSharedPluginNamespaces({ realHooks: true })
-  tracking = await importCompiledPluginClient(collaboration, fileURLToPath(new URL('../../plugins/src/collaboration/client', import.meta.url)), 'tracking.tsx')
-  client = await importCompiledPluginClient(pluginId, fileURLToPath(new URL('../../plugins/src/projects/client', import.meta.url)), module)
+  tracking = await importBuiltinClientModule(collaboration, 'tracking.tsx')
+  client = await importBuiltinClientModule(pluginId, module)
 })
 afterEach(() => { resetPluginClientCache(); resetHappyDom() })
 
@@ -66,10 +63,11 @@ function setup(loading = false, followUps = false) {
 const button = (text: string | RegExp) => buttonByText(document.body, text)
 const menuItem = (text: string) => [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find(el => el.textContent === text)
 const more = (root: ParentNode) => mustQuery<HTMLButtonElement>(root, '.pane-more-menu button')
-async function openMenu(root: ParentNode) {
+async function openMenu(root: ParentNode, select?: string) {
   const trigger = more(root)
   await act(async () => { trigger.focus(); trigger.dispatchEvent(new PointerEvent('pointerdown', { button: 0, bubbles: true, cancelable: true })) })
   await waitForCondition(() => !!menuItem('New topic (/new)'))
+  if (select) await clickMenuItem(menuItem(select), more(root))
 }
 
 test('one project title opens the overview for its own conversation and protects locked and dirty right tabs', async () => {
@@ -108,14 +106,12 @@ test('the header menu links only to the verified main conversation in the same p
   const { store, targets } = setup()
   await withStoreRoot(store, <ConversationPane conversationId={2} isSplit/>, async ({ host }) => {
     const split = mustQuery<HTMLElement>(host, '.conversation-topbar')
-    await openMenu(split)
-    await clickMenuItem(menuItem('Open main conversation'), more(split))
+    await openMenu(split, 'Open main conversation')
     const replace = (group: ProjectDirectory['groups'][number]) => act(async () => store.updateLive(s => ({ ...s,
       pluginDocs: { [`${pluginId}/directory`]: { ...directory, groups: [group] } },
     })))
     await replace({ ...alpha, mainConversationId: 3 })
-    await openMenu(split)
-    await clickMenuItem(menuItem('Open main conversation'), more(split))
+    await openMenu(split, 'Open main conversation')
     assert.deepEqual(targets, ['conversation:1', 'conversation:3'].map(link => [link, { split: true }]))
     await replace({ ...alpha, mainConversationId: 4 })
     await openMenu(split)
@@ -167,16 +163,24 @@ test('desktop main opens the workbench only on request and respects a collapsed 
   } finally { viewport.restore() }
 })
 
+function mobileOverview(followUps = false, activity?: (input: unknown) => unknown) {
+  const { store, targets } = setup(false, followUps)
+  const reads: string[] = []
+  const project = { ...alpha, name: 'Alpha', createdAt: 1, updatedAt: 1, resources: [] }
+  stubStoreActions(store, { invokePluginAction: async (_, id, input) => {
+    reads.push(id)
+    if (id === 'current') return { project, membership: { projectId: 'alpha', joinedAt: 1 } }
+    if (id === 'artifacts') return { total: 0, items: [] }
+    if (id === 'activity' && activity) return activity(input)
+    throw new Error(`Unexpected action ${id}`)
+  } })
+  return { store, targets, reads }
+}
+
 test('project header counts waiting trees once and opens a single mobile sheet without starting a split', async () => {
   const viewport = mockMatchMedia(q => q.includes('max-width'), { innerWidth: 375 })
   try {
-    const { store, targets } = setup()
-    const project = { ...alpha, name: 'Alpha', createdAt: 1, updatedAt: 1, resources: [] }
-    stubStoreActions(store, { invokePluginAction: async (_, id) => {
-      if (id === 'current') return { project, membership: { projectId: 'alpha', joinedAt: 1 } }
-      if (id === 'artifacts') return { total: 0, items: [] }
-      throw new Error(`Unexpected action ${id}`)
-    } })
+    const { store, targets } = mobileOverview()
     store.updateLive(s => ({ ...s, conversations: [
       ...conversations, makeConversation(5, { parentConversationId: 2, pendingAskCount: 1 }),
       makeConversation(6, { parentConversationId: 2, status: 'blocked' }), makeConversation(7, { parentConversationId: 4, status: 'error' }),
@@ -205,15 +209,7 @@ test('project header counts waiting trees once and opens a single mobile sheet w
 test('the project sheet shows three live issues and routes to the requesting descendant without loading details', async () => {
   const viewport = mockMatchMedia(q => q.includes('max-width'), { innerWidth: 375 })
   try {
-    const { store, targets } = setup()
-    const project = { ...alpha, name: 'Alpha', createdAt: 1, updatedAt: 1, resources: [] }
-    const reads: string[] = []
-    stubStoreActions(store, { invokePluginAction: async (_, id) => {
-      reads.push(id)
-      if (id === 'current') return { project, membership: { projectId: 'alpha', joinedAt: 1 } }
-      if (id === 'artifacts') return { total: 0, items: [] }
-      throw new Error(`Unexpected action ${id}`)
-    } })
+    const { store, targets, reads } = mobileOverview()
     const question = makeAsk({ conversationId: 5, kind: 'question', title: 'Clarifying Questions',
       inputSchema: { type: 'object', properties: { q1: { type: 'string', title: 'Include private notes?' } } } })
     const approval = makeAsk({ conversationId: 3, id: 'db', title: 'Allow database changes?' })
@@ -269,10 +265,8 @@ test('more menu binds tracking and membership changes to its own conversation an
     assert.deepEqual([...subscriptions], [2])
     await clickMenuItem(menuItem('Mark resolved'), more(split!))
     assert.equal(subscriptions.size, 0)
-    await openMenu(primary!)
-    await clickMenuItem(menuItem('Unset main conversation'), more(primary!))
-    await openMenu(split!)
-    await clickMenuItem(menuItem('Set as main conversation'), more(split!))
+    await openMenu(primary!, 'Unset main conversation')
+    await openMenu(split!, 'Set as main conversation')
     await openMenu(split!)
     const move = menuItem('Move to another project')!
     await act(async () => move.focus())
@@ -288,8 +282,7 @@ test('more menu binds tracking and membership changes to its own conversation an
     await actClick(buttonByText(mustQuery(document.body, '[role="alertdialog"]'), 'Move'))
     await waitForCondition(() => !document.querySelector('[role="dialog"], [role="alertdialog"]'))
     await waitForCondition(() => document.activeElement === more(split!))
-    await openMenu(split!)
-    await clickMenuItem(menuItem('Remove from project'), more(split!))
+    await openMenu(split!, 'Remove from project')
     assert.deepEqual(calls, [
       ['track', { conversationId: 2, tracking: 'resolved' }, 2],
       ['set_main', { projectId: 'alpha', conversationId: null, expectedMainConversationId: 1 }, 1],
@@ -304,12 +297,9 @@ test('conversation menus open project home, scoped conversations and member deta
   const { store, targets } = setup()
   await withStoreRoot(store, <><ConversationPane conversationId={1}/><ConversationPane conversationId={2} isSplit/></>, async ({ host }) => {
     const [primary, split] = host.querySelectorAll<HTMLElement>('.conversation-topbar')
-    await openMenu(primary!)
-    await clickMenuItem(menuItem('Project home'), more(primary!))
-    await openMenu(split!)
-    await clickMenuItem(menuItem('View all conversations'), more(split!))
-    await openMenu(split!)
-    await clickMenuItem(menuItem('Project conversation details'), more(split!))
+    await openMenu(primary!, 'Project home')
+    await openMenu(split!, 'View all conversations')
+    await openMenu(split!, 'Project conversation details')
     const home = 'screen:builtin:projects/projects?projectId=alpha&tab=home'
     assert.deepEqual(targets, [
       [home, undefined],
@@ -321,8 +311,7 @@ test('conversation menus open project home, scoped conversations and member deta
 
 test('a member row offers its own project details without loading a project panel', async () => {
   const Header = client.ProjectHeader as ComponentType<ConversationHeaderSlotProps>
-  const h = createBuiltinHostHarness({ pluginId })
-  h.port.getPluginDocValue = () => directory
+  const h = createBuiltinHostHarness({ pluginId, docs: { directory } })
   let items: readonly ConversationMenuItem[] = []
   const register = (next: readonly ConversationMenuItem[]) => { items = next; return () => { items = [] } }
   await h.withMount(<Header conversation={conversations[2]!} menuOnly menuOpen mobile={false} isSplit registerMenuItems={register} />, async () => {
@@ -374,8 +363,7 @@ test('loading, unassigned and disabled states keep the original title and clean 
       assert.deepEqual(targets, [])
       await actKey(mustQuery(document.body, '.helmx-mobile-sheet'), 'Escape')
       await waitForCondition(() => document.activeElement === trigger)
-      await openMenu(host)
-      await clickMenuItem(menuItem('Move to another project'), more(host))
+      await openMenu(host, 'Move to another project')
       assert.ok(buttonByText(mustQuery(document.body, '.helmx-mobile-sheet'), 'Beta'))
       await act(async () => store.updateLive(s => ({ ...s, plugins: [], uiContributions: [] })))
       assert.ok(!prefix() && !document.querySelector('.helmx-mobile-sheet'))
@@ -389,8 +377,7 @@ test('loading, unassigned and disabled states keep the original title and clean 
 const scope = { pluginId, id: 'alpha' }
 function standby(onAction: () => unknown = () => ({ resources: [{ id: 'doc', kind: 'workspace', nodeId: 'local', cwd: '/docs', name: 'Docs' }] })) {
   const Picker = client.ProjectComposer as ComponentType<ComposerToolbarSlotProps>
-  const h = createBuiltinHostHarness({ pluginId, onAction })
-  h.port.getPluginDocValue = () => directory
+  const h = createBuiltinHostHarness({ pluginId, docs: { directory }, onAction })
   const changes: unknown[] = []
   const setDraftScope: ComposerToolbarSlotProps['setDraftScope'] = (scope, env) => changes.push([scope, env])
   const picker = (draftScope?: typeof scope) => <Picker setDraftScope={setDraftScope} draftScope={draftScope}/>
@@ -401,7 +388,7 @@ test('standby with only archived projects offers creation in the composer menu',
   const { h, picker } = standby()
   const MenuItem = client.ProjectMenuItem as ComponentType<ComposerMenuSlotProps>
   const archived = { ...directory, groups: directory.groups.filter(group => group.archived) }
-  h.port.getPluginDocValue = () => archived
+  h.publishDoc('directory', archived)
   await h.withMount(<>{picker()}<DropdownMenu defaultOpen><DropdownMenuContent><MenuItem/></DropdownMenuContent></DropdownMenu></>, async ({ container }) => {
     assert.ok(!container.querySelector('.project-composer-trigger'))
     await clickMenuItem(menuItem('New project'))
@@ -527,12 +514,11 @@ test('standby can retry missing directory data and choose profile defaults for a
 test('archiving a project while the picker is open discards late workspace results and keeps other projects selectable', async () => {
   const request = deferred<unknown>()
   const { h, picker, changes } = standby(() => request.promise)
-  await h.withMount(picker(scope), async ({ container, rerender }) => {
+  await h.withMount(picker(scope), async ({ container }) => {
     await actClick(buttonByText(container, 'Alpha'))
     assert.equal(h.logs.actions.length, 1)
     const archived = { ...directory, revision: 2, groups: directory.groups.map(g => g === alpha ? { ...alpha, archived: true } : g) }
-    h.port.getPluginDocValue = () => archived
-    await rerender(picker(scope))
+    await act(async () => h.publishDoc('directory', archived))
     await act(async () => request.resolve({ resources: [{ kind: 'workspace', id: 'late', name: 'Stale', cwd: '/late', nodeId: 'local' }] }))
     assert.equal(buttonByText(container, 'Archived · Alpha').getAttribute('aria-expanded'), 'true')
     assert.deepEqual([...document.querySelectorAll('[role="option"]')].map(row => row.textContent), ['No project', 'Beta', 'New project'])
@@ -544,18 +530,11 @@ test('archiving a project while the picker is open discards late workspace resul
 test('mobile project shortcuts count the same roots as the scoped overview and navigate with their filters', async () => {
   const viewport = mockMatchMedia(query => /max-width|coarse/.test(query), { innerWidth: 375 })
   try {
-    const { store, targets } = setup(false, true)
-    const project = { ...alpha, name: 'Alpha', createdAt: 1, updatedAt: 1, resources: [] }
-    stubStoreActions(store, { invokePluginAction: async (_, id, input) => {
-      if (id === 'current') return { project, membership: { projectId: 'alpha', joinedAt: 1 } }
-      if (id === 'activity') {
-        assert.deepEqual(input, { projectId: 'alpha', rootId: 3 })
-        return { items: [{ conversation: conversations[2], bucket: 'attention', targetConversationId: 3,
-          report: { kind: 'blocked', summary: 'The invoice rules need clarification' } }], total: 1, unavailable: [] }
-      }
-      if (id === 'artifacts') return { total: 0, items: [] }
-      throw new Error(`Unexpected action ${id}`)
-    } })
+    const { store, targets } = mobileOverview(true, input => {
+      assert.deepEqual(input, { projectId: 'alpha', rootId: 3 })
+      return { items: [{ conversation: conversations[2], bucket: 'attention', targetConversationId: 3,
+        report: { kind: 'blocked', summary: 'The invoice rules need clarification' } }], total: 1, unavailable: [] }
+    })
     const scope = { pluginId, id: alpha.id }
     store.updateLive(s => ({ ...s, conversations: [
       ...conversations, makeConversation(5, { parentConversationId: 2, status: 'working' }),

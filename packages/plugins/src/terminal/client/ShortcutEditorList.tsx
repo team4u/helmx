@@ -68,14 +68,16 @@ export function MacroListView({
     <Stack gap="sm">
       <SearchBox surface="subtle" size="sm" value={listSearch} onChange={onListSearchChange} placeholder={t(TERMINAL_INPUT_COPY.searchShortcutsPlaceholder)} ariaLabel={t(TERMINAL_INPUT_COPY.searchShortcutsPlaceholder)} />
       {availableProcesses.length > 0 && onProcessFilterChange ? (
-        <ProcessScopeChips
-          ariaLabel={t(TERMINAL_INPUT_COPY.kbPresetScopeField)} size="xs" wrapperClassName="term-process-scope-bar" wrapperTestId="terminal-kb-process-filter"
-          processes={availableProcesses} isProcessSelected={(p) => processFilter === p} onSelectProcess={onProcessFilterChange} processTestIdPrefix="terminal-kb-filter-"
-          leading={[
-            { id: 'all', label: t(TERMINAL_INPUT_COPY.kbFilterAll), selected: processFilter === 'all', testId: 'terminal-kb-filter-all', onSelect: () => onProcessFilterChange('all') },
-            { id: 'common', label: t(TERMINAL_INPUT_COPY.kbFilterCommon), selected: processFilter === 'common', testId: 'terminal-kb-filter-common', onSelect: () => onProcessFilterChange('common') },
-          ]}
-        />
+        <div className="term-process-scope-bar" data-testid="terminal-kb-process-filter">
+          <ProcessScopeChips size="xs" processes={availableProcesses} isProcessSelected={(p) => processFilter === p}
+            onSelectProcess={onProcessFilterChange} processTestIdPrefix="terminal-kb-filter-"
+            leading={(['all', 'common'] as const).map((filter) => (
+              <ToggleChip key={filter} size="xs" selected={processFilter === filter} data-testid={`terminal-kb-filter-${filter}`} onClick={() => onProcessFilterChange(filter)}>
+                {t(filter === 'all' ? TERMINAL_INPUT_COPY.kbFilterAll : TERMINAL_INPUT_COPY.kbFilterCommon)}
+              </ToggleChip>
+            ))}
+          />
+        </div>
       ) : null}
       {filteredList.length === 0 ? <EmptyState compact icon="search" title={t(TERMINAL_INPUT_COPY.shortcutDeckNoMatch)} /> : (
         <div ref={reorder.containerRef}>
@@ -387,7 +389,7 @@ export function MacroEditorForm(p: MacroEditorFormProps): ReactNode {
       <Field label={t(TERMINAL_INPUT_COPY.kbPresetScopeField)} htmlFor={false}>
         <Stack gap="xs">
           {processCandidates.length > 0 ? (
-            <ProcessScopeChips ariaLabel={t(TERMINAL_INPUT_COPY.kbPresetScopeField)} processes={processCandidates} isProcessSelected={(id) => p.processes.includes(id)} onSelectProcess={p.onToggleProcess} processTestIdPrefix="terminal-kb-process-chip-" />
+            <ProcessScopeChips processes={processCandidates} isProcessSelected={(id) => p.processes.includes(id)} onSelectProcess={p.onToggleProcess} processTestIdPrefix="terminal-kb-process-chip-" />
           ) : null}
           <div className="term-process-custom-row">
             <Input

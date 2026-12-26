@@ -7,12 +7,11 @@ import { createBirpc } from 'birpc'
 import type { WebSocket as WsSocket } from 'ws'
 import { HelmxError } from '@helmx/protocol'
 import { deferred } from '@helmx/test-kit'
-import type { CleanupRegistrar } from '@helmx/test-kit/node'
-import { attachNodeTunnelGateway, NodeRegistry, type HubConnectionLocal, type NodeRegistryOptions, type NodeSideFunctions } from '../src/index.js'
+import { NodeRegistry, type HubConnectionLocal, type NodeSideFunctions } from '../src/index.js'
 import { testRegistryOf } from '../src/testing.js'
 import { normalizeTunnelHelloFrame } from '../src/ws-stream-gateway.js'
 import {
-  createTestFabric, createTestRegistry, detailsOf, FakeSocket, listenHttpServer, openWs,
+  createTestFabric, createTestRegistry, detailsOf, FakeSocket, openStreamGateway, openWs,
   registerFakeNode as registerSharedFakeNode, rejectsHelmx, sendWsFrame, startTcpServer,
 } from './helpers/envfabric-fixtures.js'
 
@@ -22,14 +21,6 @@ type TunnelOpenFn = (input: { tunnelId: string; host?: string; port: number }) =
 const registerNode = (registry: NodeRegistry, nodeId: string, nodeTunnelOpen?: TunnelOpenFn) =>
   registerSharedFakeNode(registry, nodeId, nodeTunnelOpen !== undefined ? { rpc: { nodeTunnelOpen } } : {})
 const tunnelOk: TunnelOpenFn = () => Promise.resolve({ ok: true, value: null })
-
-async function openTunnelGateway(t: CleanupRegistrar, opts?: { registry?: NodeRegistryOptions; helloTimeoutMs?: number }) {
-  const registry = createTestRegistry(t, opts?.registry)
-  const { server, port } = await listenHttpServer(t)
-  const gateway = attachNodeTunnelGateway(server, { registry, ...(opts?.helloTimeoutMs ? { helloTimeoutMs: opts.helloTimeoutMs } : {}) })
-  t.onTestFinished(() => gateway.close())
-  return { registry, url: `ws://127.0.0.1:${port}/ws/node-tunnel` }
-}
 
 function wireBirpcPair(hubLocal: Record<string, unknown>, nodeLocal: Record<string, unknown>, json: boolean) {
   let toNode: (d: unknown) => void = () => undefined, toHub: (d: unknown) => void = () => undefined, frames = 0
@@ -138,7 +129,7 @@ test('tunnel gateway: hello validation, binary frame normalization, silent timeo
   assert.equal(normalizeTunnelHelloFrame([buf.subarray(0, 12), 'bad']).ok, false)
   assert.equal(normalizeTunnelHelloFrame(Buffer.alloc(65 * 1024)).ok, false)
 
-  const { url } = await openTunnelGateway(t, { helloTimeoutMs: 150 })
+  const { url } = await openStreamGateway(t, 'tunnel', { helloTimeoutMs: 150 })
   for (const [payload, expectedCode, msgMatch] of [
     ['not-json', 'invalid', undefined], [JSON.stringify({ type: 'other' }), 'invalid', undefined],
     [JSON.stringify({ tunnelId: 'missing', nodeId: 'node-x', token: 'node-x:secret' }), 'permission_denied', undefined],
@@ -157,7 +148,7 @@ test('tunnel gateway: hello validation, binary frame normalization, silent timeo
 
   const authGate = deferred<void>()
   let holdAuth = false, tunnelId = ''
-  const authGw = await openTunnelGateway(t, { registry: { authenticate: async () => { if (holdAuth) await authGate.promise; return true } } })
+  const authGw = await openStreamGateway(t, 'tunnel', { registry: { authenticate: async () => { if (holdAuth) await authGate.promise; return true } } })
   const sock = await registerNode(authGw.registry, 'node-d', async (i) => { tunnelId = i.tunnelId; return { ok: true, value: null } })
   const pending = authGw.registry.openTunnel('node-d', { port: 9200 })
   await delay(20); holdAuth = true

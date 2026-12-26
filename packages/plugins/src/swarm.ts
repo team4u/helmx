@@ -20,7 +20,7 @@ import {
 import {
   ACTIVE_SWARM_GROUP_SECTION_ID, BOARD_BADGES_DOC_NAME, BOARD_STATE_DOC_NAME, DEFAULT_SWARM_CONFIG, INDEX_DOC_NAME, SWARM_PLUGIN_ID, SWARM_SKILL_ID, SWARM_TOOL_NAMES,
   asConversationUpsertEvent, assertIndexDoc, coordinatorActiveSpawnError, isStatusActiveRun, memberRuntimeKeyOf, nativeRuntimeKey, resolveSwarmConfig,
-  type BoardBadgesDoc, type BoardStateDoc, type GroupMemberState, type MemberRuntimeKey, type MemberRuntimeSummary,
+  type BoardBadgesDoc, type BoardStateDoc, type MemberRuntimeKey,
   type SwarmConfig, type SwarmCoordinator, type SwarmDocs, type SwarmIndexDoc, type WaitForWorkerSettledInput,
 } from './swarm/contracts.js'
 import { createCollabGroupRuntime } from './swarm/group-store.js'
@@ -95,14 +95,11 @@ export function createSwarmPlugin(): PluginDefinition {
 
       const groupsRuntime = createCollabGroupRuntime(ctx, () => coordinator)
 
-      const readMemberRuntime = (member: Pick<GroupMemberState, 'conversationId'>): MemberRuntimeSummary | undefined =>
-        readConversationOrUndefined(member.conversationId)
-
       const isWorkerSettledFor = (input: WaitForWorkerSettledInput, requireActive: boolean): boolean => {
         if (requireActive && !isActive()) return true
         const member = groupsRuntime.getGroup(input.groupId)?.members.find((m) => m.name === input.memberName)
         if (!member) return true
-        const summary = readMemberRuntime(member)
+        const summary = readConversationOrUndefined(member.conversationId)
         if (!summary) return true
         if (isWorkerBusy(coordinator, member, summary.status, input.groupId)) return false
         return input.minCompletionSeq === undefined || (settledCompletionSeq.get(input.memberKey) ?? -1) >= input.minCompletionSeq
@@ -137,7 +134,7 @@ export function createSwarmPlugin(): PluginDefinition {
 
       const coordinator: SwarmCoordinator = {
         isActive, isShutdown, getConfig, getDocs: () => docs,
-        readIndex, writeIndex, readConversationOrUndefined, readMemberRuntime, reportError,
+        readIndex, writeIndex, readConversationOrUndefined, reportError,
         enqueueDispatch: (key, task) => admitDispatch(key, 4096, () => dispatchQueue.enqueue(key, task)), track, noteTurnSettled, waitForWorkerSettled,
         groups: groupsRuntime, settlingWorkers,
       }
@@ -263,7 +260,7 @@ export function createSwarmPlugin(): PluginDefinition {
               const key = memberRuntimeKeyOf(m)
               if (seenKeys.has(key)) continue
               seenKeys.add(key)
-              const s = readMemberRuntime(m)
+              const s = readConversationOrUndefined(m.conversationId)
               if (isStatusActiveRun(s?.status)) labels.push(`worker-run:${key}`)
             }
           }

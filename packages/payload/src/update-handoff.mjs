@@ -24,20 +24,15 @@ import { clearUpdateReady, readUpdateReady } from '@helmx/env-io/hub-payload';
 
 const env = process.env;
 const ROOT = env.HELMX_HANDOFF_ROOT ?? '';
-const TARGET = env.HELMX_HANDOFF_TARGET ?? '';
-const ENTRY = env.HELMX_HANDOFF_ENTRY ?? '';
-const RELEASE_DIR = env.HELMX_HANDOFF_RELEASE_DIR ?? '';
 const DATA_DIR = env.HELMX_HANDOFF_DATA_DIR ?? '';
-const CONTROL_ENDPOINT = env.HELMX_HANDOFF_CONTROL_ENDPOINT ?? '';
-const CONTROL_INSTANCE_ID = env.HELMX_HANDOFF_CONTROL_INSTANCE_ID ?? '';
 const LAUNCH_ID = env.HELMX_HANDOFF_LAUNCH_ID || randomUUID();
 const posNum = (raw, fallback, allowZero = false) => {
   const n = Number(raw);
   return Number.isFinite(n) && (allowZero ? n >= 0 : n > 0) ? n : fallback;
 };
-const GRACE_MS = posNum(env.HELMX_HANDOFF_GRACE_MS ?? '2000', 2000, true);
-const READY_TIMEOUT_MS = posNum(env.HELMX_HANDOFF_TEST_READY_TIMEOUT_MS ?? '60000', 60_000);
-const STOP_TIMEOUT_MS = posNum(env.HELMX_HANDOFF_TEST_STOP_TIMEOUT_MS ?? '15000', 15_000);
+const GRACE_MS = posNum(env.HELMX_HANDOFF_GRACE_MS, 2000, true);
+const READY_TIMEOUT_MS = posNum(env.HELMX_HANDOFF_TEST_READY_TIMEOUT_MS, 60_000);
+const STOP_TIMEOUT_MS = posNum(env.HELMX_HANDOFF_TEST_STOP_TIMEOUT_MS, 15_000);
 const LOG = path.join(ROOT, 'logs', 'handoff.log');
 
 function log(line) {
@@ -57,17 +52,19 @@ async function resolveEntryFile(version, rawEntry) {
   return resolved;
 }
 
+function required(name) {
+  const key = `HELMX_HANDOFF_${name}`;
+  if (!env[key]) fail(`missing required environment variable ${key}`);
+  return env[key];
+}
+
 async function main() {
-  for (const [name, value] of [
-    ['HELMX_HANDOFF_ROOT', ROOT],
-    ['HELMX_HANDOFF_TARGET', TARGET],
-    ['HELMX_HANDOFF_ENTRY', ENTRY],
-    ['HELMX_HANDOFF_RELEASE_DIR', RELEASE_DIR],
-    ['HELMX_HANDOFF_CONTROL_ENDPOINT', CONTROL_ENDPOINT],
-    ['HELMX_HANDOFF_CONTROL_INSTANCE_ID', CONTROL_INSTANCE_ID],
-  ]) {
-    if (value === '') fail(`missing required environment variable ${name}`);
-  }
+  required('ROOT');
+  const TARGET = required('TARGET');
+  const ENTRY = required('ENTRY');
+  const RELEASE_DIR = required('RELEASE_DIR');
+  const CONTROL_ENDPOINT = required('CONTROL_ENDPOINT');
+  const CONTROL_INSTANCE_ID = required('CONTROL_INSTANCE_ID');
   if (!isStrictSemver(TARGET)) fail(`HELMX_HANDOFF_TARGET is not strict SemVer: "${TARGET}"`);
 
   await fsp.mkdir(path.dirname(LOG), { recursive: true });

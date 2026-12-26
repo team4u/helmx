@@ -1,6 +1,5 @@
 /** Full-text search and Omnibox search/suggest commands. */
 import {
-  CONVERSATION_CORE_OPERATIONS,
   HelmxError,
   HELMX_LOCALES,
   OMNIBOX_CORE_OPERATIONS,
@@ -12,15 +11,11 @@ import {
 import type { FlagSpec } from '../args.js'
 import { CliError } from '../errors.js'
 import { resolveDisplayString } from '../output.js'
-import { commandsFromOperations } from './from-operations.js'
+import { commandsFromOperations, operation } from './from-operations.js'
 import type { CommandContext, CommandSpec } from './shared.js'
 import { printResult, resolveConversationFlag } from './shared.js'
 
 const SINGLE_LINE_CONTROL_RE = /[\r\n\t\x00-\x1f\x7f]/
-
-const SEARCH_OPS = CONVERSATION_CORE_OPERATIONS.filter(
-  (op) => op.key === 'conversations.search',
-) as ReadonlyArray<Extract<(typeof CONVERSATION_CORE_OPERATIONS)[number], { key: 'conversations.search' }>>
 
 const SEARCH_FLAG_ORDER = [
   'conversation', 'conversation-ids', 'profile', 'owned-by', 'top-level', 'tag', 'updated-after', 'updated-before', 'limit', 'offset', 'max-per-conversation',
@@ -77,61 +72,57 @@ const formatOmniboxPluginRows = (items: OmniboxSearchResponse['pluginItems']) =>
   }))
 
 export function searchCommands(): CommandSpec[] {
-  return [
-    ...commandsFromOperations(SEARCH_OPS, {
-      'conversations.search': {
-        description: 'Full-text search across conversations (GET /api/search?q=; supports --conversation, --conversation-ids, --profile, --owned-by, --top-level, --tag, --updated-after, --updated-before, --limit, --offset, --max-per-conversation)',
-        flagOrder: SEARCH_FLAG_ORDER,
-        parsePositionals: collectQueryPositional,
-        validateInput: (input) => {
-          if (typeof input['updatedAfter'] === 'number' && typeof input['updatedBefore'] === 'number' && input['updatedAfter'] > input['updatedBefore']) {
-            throw new CliError('--updated-after must be less than or equal to --updated-before', 'invalid_flag_value')
-          }
-          return input
-        },
-        formatHuman: (ctx, res, input) => {
-          printResult(
-            ctx,
-            res.hits.map((h) => ({
-              conversationId: h.conversationId,
-              ...(h.entryId !== undefined ? { entryId: h.entryId } : {}),
-              ...(h.profileId !== undefined ? { profile: h.profileId } : {}),
-              ...(h.title !== undefined ? { title: h.title } : {}),
-              snippet: h.snippet,
-            })),
-          )
-          if (res.hasMore) {
-            ctx.io.err(`More results available; re-run with --offset ${(typeof input['offset'] === 'number' ? input['offset'] : 0) + res.hits.length}\n`)
-          }
-        },
+  return commandsFromOperations([operation('conversations.search'), ...OMNIBOX_CORE_OPERATIONS], {
+    'conversations.search': {
+      description: 'Full-text search across conversations (GET /api/search?q=; supports --conversation, --conversation-ids, --profile, --owned-by, --top-level, --tag, --updated-after, --updated-before, --limit, --offset, --max-per-conversation)',
+      flagOrder: SEARCH_FLAG_ORDER,
+      parsePositionals: collectQueryPositional,
+      validateInput: (input) => {
+        if (typeof input['updatedAfter'] === 'number' && typeof input['updatedBefore'] === 'number' && input['updatedAfter'] > input['updatedBefore']) {
+          throw new CliError('--updated-after must be less than or equal to --updated-before', 'invalid_flag_value')
+        }
+        return input
       },
-    }),
-    ...commandsFromOperations(OMNIBOX_CORE_OPERATIONS, {
-      'omnibox.search': {
-        description: 'Unified context-aware Omnibox search across conversation messages and active plugin search providers (GET /api/omnibox/search?q=)',
-        extraFlags: [OMNIBOX_CURRENT_FLAG],
-        flagOrder: [...OMNIBOX_CONTEXT_FLAGS.slice(0, 6), 'context-only', ...OMNIBOX_CONTEXT_FLAGS.slice(6), 'current'],
-        parsePositionals: collectQueryPositional,
-        validateInput: validateOmniboxContextInput,
-        formatHuman: (ctx, res) => {
-          if (res.messagesUnavailable) ctx.io.err('Warning: conversation full-text search was unavailable for this query\n')
-          if (res.failedPlugins?.length) ctx.io.err(`Warning: plugin search providers failed or timed out: ${res.failedPlugins.join(', ')}\n`)
-          printResult(ctx, [
-            ...formatOmniboxPluginRows(res.pluginItems),
-            ...res.messages.map((h) => ({ source: `conversation:${h.conversationId}`, kind: 'message', title: h.title ?? `#${h.conversationId}`, target: h.snippet })),
-          ])
-        },
+      formatHuman: (ctx, res, input) => {
+        printResult(
+          ctx,
+          res.hits.map((h) => ({
+            conversationId: h.conversationId,
+            ...(h.entryId !== undefined ? { entryId: h.entryId } : {}),
+            ...(h.profileId !== undefined ? { profile: h.profileId } : {}),
+            ...(h.title !== undefined ? { title: h.title } : {}),
+            snippet: h.snippet,
+          })),
+        )
+        if (res.hasMore) {
+          ctx.io.err(`More results available; re-run with --offset ${(typeof input['offset'] === 'number' ? input['offset'] : 0) + res.hits.length}\n`)
+        }
       },
-      'omnibox.suggest': {
-        description: 'Context-aware Omnibox empty-state suggestions from surface-matched active plugin search providers (GET /api/omnibox/suggest?surface=)',
-        extraFlags: [OMNIBOX_CURRENT_FLAG],
-        flagOrder: [...OMNIBOX_CONTEXT_FLAGS, 'current'],
-        validateInput: validateOmniboxContextInput,
-        formatHuman: (ctx, res) => {
-          if (res.failedPlugins?.length) ctx.io.err(`Warning: plugin search providers failed or timed out: ${res.failedPlugins.join(', ')}\n`)
-          printResult(ctx, formatOmniboxPluginRows(res.items))
-        },
+    },
+    'omnibox.search': {
+      description: 'Unified context-aware Omnibox search across conversation messages and active plugin search providers (GET /api/omnibox/search?q=)',
+      extraFlags: [OMNIBOX_CURRENT_FLAG],
+      flagOrder: [...OMNIBOX_CONTEXT_FLAGS.slice(0, 6), 'context-only', ...OMNIBOX_CONTEXT_FLAGS.slice(6), 'current'],
+      parsePositionals: collectQueryPositional,
+      validateInput: validateOmniboxContextInput,
+      formatHuman: (ctx, res) => {
+        if (res.messagesUnavailable) ctx.io.err('Warning: conversation full-text search was unavailable for this query\n')
+        if (res.failedPlugins?.length) ctx.io.err(`Warning: plugin search providers failed or timed out: ${res.failedPlugins.join(', ')}\n`)
+        printResult(ctx, [
+          ...formatOmniboxPluginRows(res.pluginItems),
+          ...res.messages.map((h) => ({ source: `conversation:${h.conversationId}`, kind: 'message', title: h.title ?? `#${h.conversationId}`, target: h.snippet })),
+        ])
       },
-    }),
-  ]
+    },
+    'omnibox.suggest': {
+      description: 'Context-aware Omnibox empty-state suggestions from surface-matched active plugin search providers (GET /api/omnibox/suggest?surface=)',
+      extraFlags: [OMNIBOX_CURRENT_FLAG],
+      flagOrder: [...OMNIBOX_CONTEXT_FLAGS, 'current'],
+      validateInput: validateOmniboxContextInput,
+      formatHuman: (ctx, res) => {
+        if (res.failedPlugins?.length) ctx.io.err(`Warning: plugin search providers failed or timed out: ${res.failedPlugins.join(', ')}\n`)
+        printResult(ctx, formatOmniboxPluginRows(res.items))
+      },
+    },
+  })
 }

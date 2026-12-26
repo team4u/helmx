@@ -6,34 +6,23 @@
  *   zero duplicate side effects; module B reruns live along original conversation with scope isolation).
  */
 import type { AssistantMessage, TranscriptContext } from '@earendil-works/pi-ai'
-import { fauxAssistantMessage, fauxToolCall } from '@earendil-works/pi-ai/providers/faux'
+import { fauxToolMsg } from '@helmx/kernel/testing'
+import { fauxAssistantMessage } from '@earendil-works/pi-ai/providers/faux'
 import { HelmxError } from '@helmx/protocol'
 import { PROCESS_SCAN_SUPPORTED, assertSiblingWorktreeDir } from '@helmx/test-kit/node'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { afterAll, beforeAll, describe, it } from 'vitest'
-import { createGitTemplate, createHubTestApp, waitFor, type GitTemplate } from './helpers/hub-test-env.js'
+import { describe, it } from 'vitest'
+import { gitSuite } from './helpers/git-runtime.js'
+import { waitFor, messageTextsOf } from './helpers/hub-test-env.js'
 
 type ModelRoute = (ctx: { texts: string[]; afterToolResult: boolean }) => AssistantMessage | undefined
 
-function userTextsOf(ctx: TranscriptContext): string[] {
-  const out: string[] = []
-  for (const m of ctx.messages) {
-    if (m.role !== 'user') continue
-    if (typeof m.content === 'string') out.push(m.content)
-    else if (Array.isArray(m.content)) {
-      for (const b of m.content) if (b && typeof b === 'object' && (b as { type?: unknown }).type === 'text') out.push(String((b as { text?: unknown }).text ?? ''))
-    }
-  }
-  return out
-}
-
 function routedResponses(route: ModelRoute, count: number) {
   const step = (ctx: TranscriptContext): AssistantMessage => {
-    const texts = userTextsOf(ctx)
+    const texts = messageTextsOf(ctx.messages.filter(m => m.role === 'user'))
     const msg = route({ texts, afterToolResult: JSON.stringify(ctx.messages.at(-1) ?? '').includes('"toolResult"') })
     if (!msg) throw new Error(`faux route missed: ${(texts.at(-1) ?? '(none)').slice(0, 200)}`)
     return msg
@@ -41,23 +30,15 @@ function routedResponses(route: ModelRoute, count: number) {
   return Array.from({ length: count }, () => step)
 }
 
-let rootDir: string
-let gitTemplate: GitTemplate
-beforeAll(() => {
-  rootDir = mkdtempSync(join(tmpdir(), 'helmx-workflow-goal-'))
-  gitTemplate = createGitTemplate('helmx-workflow-goal-tpl-')
-})
-afterAll(() => { gitTemplate?.cleanup(); rmSync(rootDir, { recursive: true, force: true }) })
+const workspace = gitSuite('workflow-goal')
 
-async function openRuntime(dataDir: string, repoDir: string) {
-  const { app, kernel, faux } = await createHubTestApp({ dataDir, cwd: repoDir })
-  const conversationId = kernel.conversations.listConversations()[0]!.id
+async function openRuntime(name: string) {
+  const env = await workspace(name).open()
+  const { kernel } = env
   return {
-    app, kernel, faux, conversationId,
+    ...env, conversationId: kernel.conversations.listConversations()[0]!.id,
     runWorkflowAction: (req: Record<string, unknown>) => kernel.plugins.invokeAction('builtin:workflow', 'run', req) as Promise<{ run: Record<string, any> }>,
-    inspectRun: (runId: string) => kernel.plugins.invokeAction('builtin:workflow', 'inspect', { runId }) as Promise<Record<string, any>>,
-    saveWorkflow: async (script: string) => { await kernel.plugins.invokeAction('builtin:workflow', 'save', { script }) },
-    close: () => app.close().catch(() => {}),
+    saveWorkflow: (script: string) => kernel.plugins.invokeAction('builtin:workflow', 'save', { script }),
   }
 }
 
@@ -81,9 +62,8 @@ function gateHasExited(pid: number): boolean {
 
 describe('T2 goal gate automatic retry (real kernel / faux / WorkflowService / worktree)', () => {
   it('reuses same conversation and worktree across 3 attempts: gate timeout kill / exit 1 / success, attempts=3', async () => {
-    const dir = join(rootDir, 't2')
-    const dataDir = join(dir, 'data')
-    const env = await openRuntime(dataDir, gitTemplate.cloneTo(join(dir, 'repo')))
+    const env = await openRuntime('t2')
+    const { dir, dataDir } = env
     const gateCommand = `node -e "const fs=require('fs');if(fs.existsSync('attempt-3.txt'))process.exit(0);if(fs.existsSync('attempt-2.txt'))process.exit(1);fs.writeFileSync('gate-1.pid',String(process.pid));setTimeout(function(){fs.writeFileSync('gate-1-escaped.txt','alive')},10000)"`
     const script = `export const meta = { name: "t2-goal-retry", description: "goal gate three state retry" }
 return await goal({ label: "worker-c", objective: "T2-GOAL-OBJECTIVE: complete and pass gate", isolation: "worktree", gate: ${JSON.stringify(gateCommand)}, gateTimeoutMs: 1000, maxAttempts: 3 })`
@@ -93,7 +73,7 @@ return await goal({ label: "worker-c", objective: "T2-GOAL-OBJECTIVE: complete a
       const attempt = texts.some((t) => t.includes('[attempt 2 failed]')) ? 3 : texts.some((t) => t.includes('[attempt 1 failed]')) ? 2 : 1
       return afterToolResult
         ? fauxAssistantMessage(`T2-A${attempt}-DONE`)
-        : fauxAssistantMessage([fauxToolCall('bash', { command: `node -e "require('fs').writeFileSync('attempt-${attempt}.txt','1')"` })], { stopReason: 'toolUse' })
+        : fauxToolMsg('bash', { command: `node -e "require('fs').writeFileSync('attempt-${attempt}.txt','1')"` })
     }
 
     try {
@@ -123,16 +103,14 @@ return await goal({ label: "worker-c", objective: "T2-GOAL-OBJECTIVE: complete a
       assert.ok(Number.isSafeInteger(gatePid) && gatePid > 0)
       await waitFor(() => gateHasExited(gatePid), { timeoutMs: 5_000, message: `gate ${gatePid} still live` })
       assert.equal(existsSync(join(wt.path, 'gate-1-escaped.txt')), false)
-    } finally { await env.close() }
+    } finally { await env.close().catch(() => {}) }
   })
 })
 
 describe('T3 3-level nested identical plan labels and resumeFromRunId checkpoint resume', () => {
   it('module A hits cache completely while only module B failed node reruns live, restoring full metadata', async () => {
-    const dir = join(rootDir, 't3')
-    const repo = gitTemplate.cloneTo(join(dir, 'repo'))
-    const dataDir = join(dir, 'data')
-    const env = await openRuntime(dataDir, repo)
+    const env = await openRuntime('t3')
+    const { repo, dataDir } = env
     const signalPath = join(repo, 'b-open-gate.txt')
     const state = { modB: 'fail' as 'fail' | 'ok' }
 
@@ -148,7 +126,7 @@ describe('T3 3-level nested identical plan labels and resumeFromRunId checkpoint
       if (has('MODA-GOAL-OBJECTIVE')) {
         return afterToolResult
           ? fauxAssistantMessage('A-GOAL-DONE')
-          : fauxAssistantMessage([fauxToolCall('bash', { command: `node -e "require('fs').writeFileSync('mod-a-done.txt','1')" && git add -A && git commit -m "mod-a work"` })], { stopReason: 'toolUse' })
+          : fauxToolMsg('bash', { command: `node -e "require('fs').writeFileSync('mod-a-done.txt','1')" && git add -A && git commit -m "mod-a work"` })
       }
       if (has('SUBA-PLAN-OBJECTIVE')) return fauxAssistantMessage('SUBA-OK')
       return undefined
@@ -243,6 +221,6 @@ return { a, b }`
       assert.equal(agentNodes.filter((n) => n.cached === true).length, 2)
       const actionNodes = nodes.filter((n) => String(n.id).startsWith('action-'))
       assert.ok(actionNodes.length >= (PROCESS_SCAN_SUPPORTED ? 3 : 2) && actionNodes.every((n) => n.cached === true))
-    } finally { await env.close() }
+    } finally { await env.close().catch(() => {}) }
   })
 })

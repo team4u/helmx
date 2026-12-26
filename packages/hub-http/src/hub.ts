@@ -2,11 +2,10 @@
  * `createHubHandler`: Web Standard request handler (Origin/CORS gate, `503 hub_starting`,
  * Bearer auth, scoped process-token route gate, product routes, core routing, static hosting, and JSON gzip).
  */
-import type { CoreOperationProcessAuth, ProcessTokenScope } from '@helmx/protocol'
 import {
   acceptsGzip,
   bearerToken,
-  decodeSegments,
+  decodeSegment,
   errorResponse,
   errorToResponse,
   findPluginRoute,
@@ -17,23 +16,13 @@ import {
   PathDecodeError,
   preflightResponse,
   withCors,
-  type JsonRedactor,
+  type ProductRouteHandler,
 } from './http-utils.js'
-import { assertProcessAuth, isScopedProcessToken } from './process-auth.js'
-import { handleApi, verifyBearerToken, type CoreRoutesTarget } from './routes.js'
+import { isScopedProcessToken } from './process-auth.js'
+import { createApiRouter, verifyBearerToken, type CoreRoutesTarget } from './routes.js'
 import { createStreamAdmission, DEFAULT_MAX_ACTIVE_STREAMS, type SseTransportOptions } from './sse.js'
 
-export interface ProductRouteContext {
-  readonly authKind: 'user' | 'process'
-  readonly processScope?: ProcessTokenScope
-  readonly redactor?: JsonRedactor
-  readonly assertProcessAuth?: (
-    policy: CoreOperationProcessAuth,
-    action: { pluginId: string; actionId: string; idempotent?: boolean },
-  ) => Promise<void>
-}
-
-export type ProductRouteHandler = (request: Request, context?: ProductRouteContext) => Promise<Response | undefined>
+export type { ProductRouteContext, ProductRouteHandler } from './http-utils.js'
 
 export type KernelHttpTarget = CoreRoutesTarget & {
   readonly dataDir?: string
@@ -56,14 +45,12 @@ const PUBLIC_PATHS = new Set(['/api/auth/setup', '/api/auth/login', '/api/auth/s
 export function createHubHandler(
   kernelOrOptions: KernelHttpTarget | HubHandlerOptions,
 ): (request: Request) => Promise<Response> {
-  const options: HubHandlerOptions =
-    kernelOrOptions instanceof Object && 'kernel' in (kernelOrOptions as HubHandlerOptions)
-      ? (kernelOrOptions as HubHandlerOptions)
-      : { kernel: kernelOrOptions as KernelHttpTarget }
+  const options: HubHandlerOptions = 'kernel' in kernelOrOptions ? kernelOrOptions : { kernel: kernelOrOptions }
   const { kernel, staticServe, productRoutes } = options
   const sse = { admit: createStreamAdmission(DEFAULT_MAX_ACTIVE_STREAMS), ...options.sse }
-  const redactor = kernel.stash ? makeJsonRedactor((text) => kernel.stash!.redact(text)) : undefined
-  const redactText = (text: string) => (kernel.stash ? kernel.stash.redact(text) : text)
+  const redactText = (text: string) => kernel.stash?.redact(text) ?? text
+  const redactor = kernel.stash ? makeJsonRedactor(redactText) : undefined
+  const dispatchApi = createApiRouter(kernel, redactor, sse)
 
   return async (request: Request): Promise<Response> => {
     const origin = request.headers.get('origin')
@@ -91,20 +78,19 @@ export function createHubHandler(
         return finish(errorResponse(redactor, 404, 'not_found', 'route not found'))
       }
 
-      const segments = decodeSegments(normalized)
-
-      if (PUBLIC_PATHS.has(normalized)) {
-        if (request.method !== 'GET' && request.method !== 'HEAD' && !jsonContentTypeOk(request)) {
-          return finish(errorResponse(redactor, 415, 'unsupported_media_type', 'JSON endpoint requires content-type: application/json'))
-        }
-        return finish(await handleApi(request, kernel, redactor, { sse }))
-      }
-
-      const isPublic = isPublicPluginRoute(kernel, request.method, segments)
-      if (!isPublic && isJsonEndpoint(request.method, normalized) && !jsonContentTypeOk(request)) {
+      // The content-type exemptions apply to literal paths only. Authorization and
+      // dispatch use identical decoded segments, including encoded plugin IDs.
+      const raw = normalized.split('/').filter(Boolean)
+      const segments = raw.map(decodeSegment)
+      const publicAuth = PUBLIC_PATHS.has(normalized)
+      const publicPlugin = !publicAuth && isPublicPluginRoute(kernel, request.method, segments)
+      const requiresJson = publicAuth ? request.method !== 'GET' && request.method !== 'HEAD'
+        : !publicPlugin && normalized.startsWith('/api/') && isJsonEndpoint(request.method, raw)
+      if (requiresJson && !jsonContentTypeOk(request)) {
         return finish(errorResponse(redactor, 415, 'unsupported_media_type', 'JSON endpoint requires content-type: application/json'))
       }
-      if (isPublic) return finish(await handleApi(request, kernel, redactor, { sse }))
+      const path = segments.slice(1)
+      if (publicAuth || publicPlugin) return finish(await dispatchApi(request, url, path))
 
       const token = bearerToken(request)
       if (token === undefined) return finish(errorResponse(redactor, 401, 'unauthorized', 'missing Bearer token'))
@@ -122,21 +108,7 @@ export function createHubHandler(
         ))
       }
 
-      if (productRoutes !== undefined) {
-        const handled = await productRoutes(request, {
-          authKind,
-          ...(processScope !== undefined ? { processScope } : {}),
-          redactor,
-          assertProcessAuth: (policy, action) => assertProcessAuth({ authKind, processScope }, kernel, policy, action),
-        })
-        if (handled !== undefined) return finish(handled)
-      }
-
-      return finish(await handleApi(request, kernel, redactor, {
-        authKind,
-        ...(processScope !== undefined ? { processScope } : {}),
-        sse,
-      }))
+      return finish(await dispatchApi(request, url, path, { authKind, processScope }, productRoutes))
     } catch (error) {
       if (error instanceof PathDecodeError) {
         return finish(errorResponse(redactor, 400, 'invalid_path_encoding', error.message))
@@ -146,9 +118,8 @@ export function createHubHandler(
   }
 }
 
-function isJsonEndpoint(method: string, pathname: string): boolean {
-  if (method === 'GET' || method === 'HEAD' || method === 'DELETE' || !pathname.startsWith('/api/')) return false
-  const segs = pathname.split('/').filter((s) => s.length > 0)
+function isJsonEndpoint(method: string, segs: string[]): boolean {
+  if (method === 'GET' || method === 'HEAD' || method === 'DELETE') return false
   if (segs[0] === 'api' && segs[1] === 'plugins' && segs[3] === 'routes') return false
   if (segs[0] === 'api' && segs[1] === 'conversations' && segs[3] === 'artifacts' && segs.length === 4) return false
   return true

@@ -7,7 +7,7 @@ import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { execFileSync } from 'node:child_process'
-import { afterAll, beforeAll, describe, it } from 'vitest'
+import { describe, it } from 'vitest'
 import assert from 'node:assert/strict'
 import { deferred } from '@helmx/test-kit'
 import { PluginHost, SecretStash } from '@helmx/kernel'
@@ -30,10 +30,8 @@ import { resolveWorktreeContextSection, WORKTREE_CONTEXT_SECTION_ID, worktreeCon
 import {
   MemoryDocStore,
   MemoryKvStore,
-  createGitTemplate,
   createMemoryWorktreeKv,
   makeConversationSummary,
-  type GitTemplate,
 } from './helpers/plugin-test-env.js'
 import {
   assertHelmxReject,
@@ -46,29 +44,13 @@ import {
   leasesOf,
   makeFakeIsolation,
   makeLocalIsolationHost,
-  openSpawnHarness,
+  nativeWorktreeSuite,
   openWorkflowPluginHost,
   rawRecords,
   spawnOneWorktreeRecord,
 } from './helpers/native-worktree-harness.js'
 
-let rootDir: string
-let gitTemplate: GitTemplate
-
-beforeAll(() => {
-  rootDir = mkdtempSync(join(tmpdir(), 'helmx-native-worktree-iso-'))
-  gitTemplate = createGitTemplate('helmx-native-wt-iso-tpl-')
-})
-afterAll(() => { gitTemplate.cleanup(); rmSync(rootDir, { recursive: true, force: true }) })
-
-const makeGitRepo = (dir: string) => gitTemplate.cloneTo(dir)
-
-async function withHarness(name: string, fn: (ctx: { dir: string; repo: string; th: Awaited<ReturnType<typeof openSpawnHarness>> }) => Promise<void>) {
-  const dir = join(rootDir, name)
-  const repo = makeGitRepo(join(dir, 'repo'))
-  const th = await openSpawnHarness(repo, join(dir, 'data'))
-  try { await fn({ dir, repo, th }) } finally { await th.close() }
-}
+const { dirFor, makeGitRepo, withHarness } = nativeWorktreeSuite('iso')
 
 async function allowCleanupOrEnvLimit(fn: () => Promise<{ removed: boolean; branchDeleted?: boolean }>, expectBranchDeleted = false) {
   try {
@@ -165,7 +147,7 @@ describe('运行租约释放与对账', { concurrent: true }, () => {
 
 describe('ManagedWorktreeHold 与内部动作、机密防护与 before_turn 注入', { concurrent: true }, () => {
   it('元数据/权限/参数校验 + 完整 hold 生命周期 + 独立注册与 isPathInUse', async () => {
-    const dir = join(rootDir, 't22-life')
+    const dir = dirFor('t22-life')
     const repo = makeGitRepo(join(dir, 'repo'))
     const docs = new MemoryKvStore()
     const resolvedTargets: Array<Record<string, unknown>> = []
@@ -246,7 +228,7 @@ describe('ManagedWorktreeHold 与内部动作、机密防护与 before_turn 注�
     } finally { await close(); rmSync(dir, { recursive: true, force: true }) }
 
     // 独立注册（worktree-only）+ isPathInUse
-    const dir2 = join(rootDir, 't22-solo')
+    const dir2 = dirFor('t22-solo')
     const repo2 = makeGitRepo(join(dir2, 'repo'))
     const solo = await openWorkflowPluginHost({ repoDir: repo2, dataDir: join(dir2, 'data'), docs: new MemoryKvStore(), plugins: 'worktree-only' })
     try {
@@ -268,7 +250,7 @@ describe('ManagedWorktreeHold 与内部动作、机密防护与 before_turn 注�
 
   it('机密/损坏防护 + before_turn 单轨注入与撤除', async () => {
     // 1. 机密与损坏防护
-    const dir = join(rootDir, 't22-sec')
+    const dir = dirFor('t22-sec')
     const repo = makeGitRepo(join(dir, 'repo'))
     const docs = new MemoryKvStore()
     const stash = new SecretStash()
@@ -296,7 +278,7 @@ describe('ManagedWorktreeHold 与内部动作、机密防护与 before_turn 注�
     } finally { await close(); rmSync(dir, { recursive: true, force: true }) }
 
     // 2. before_turn 上下文注入
-    const dir2 = join(rootDir, 't22-ctx')
+    const dir2 = dirFor('t22-ctx')
     const repo2 = makeGitRepo(join(dir2, 'repo'))
     writeFileSync(join(repo2, 'uncommitted.txt'), 'dirty\n')
     const docs2 = new MemoryKvStore()
@@ -343,7 +325,7 @@ describe('ManagedWorktreeHold 与内部动作、机密防护与 before_turn 注�
 
 describe('并发窗口保护、动态 nodeId、KV 持久化与受管技能', { concurrent: true }, () => {
   it('resume/cleanup 并发互锁、liveLeaseTokens 保护与动态 nodeId', async () => {
-    // 1. resumeWithWorktree 租约前置阻塞 cleanup & 目录缺失零残留
+    // 1. resume 租约前置阻塞 cleanup & 目录缺失零残留
     const wtPath = '/wt/resume-race'
     const wtId = `local:${wtPath}`
     const h = makeFakeIsolation({ gatedExistsPath: wtPath })
@@ -367,14 +349,14 @@ describe('并发窗口保护、动态 nodeId、KV 持久化与受管技能', { c
     kv.setParsed('builtin:worktree', LEASES_KV_NAMESPACE, 'stale-r', { phase: 'running', nodeId: 'local', path: '/wt/sr', info: { nodeId: 'local', conversationId: 888 }, worktreeId: 'local:/wt/sr', createdAt: 2 })
     const st = new WorktreeStore({ kv: createMemoryWorktreeKv(kv), redact: (t) => t, host: { getConversation: () => ({ status: 'idle' }), listActiveSpawnExecutions: () => [] } })
     const liveP = await st.openPendingLease({ nodeId: 'local', path: '/wt/lp', worktreeId: 'local:/wt/lp' })
-    const liveR = await st.acquireReattachLease({ worktreeId: 'local:/wt/lr', nodeId: 'local', path: '/wt/lr' }, { conversationId: 999 }, { nodeId: 'local', conversationId: 999 })
+    const { token: liveR } = await st.acquireReattachLease({ worktreeId: 'local:/wt/lr', nodeId: 'local', path: '/wt/lr' }, { nodeId: 'local', conversationId: 999 })
     assert.equal(await st.reconcileStoppedNativeLeases(), 2)
     assert.ok(!leasesOf(kv)['stale-p'] && !leasesOf(kv)['stale-r'] && leasesOf(kv)[liveP] && leasesOf(kv)[liveR])
     await st.settleLease(liveP, true, false); await st.settleLease(liveR, true, false)
     assert.equal(leaseCount(kv), 0)
 
     // 3. A4-4 cleanup 先持锁阻塞 resume/reattach；resume 先持锁阻塞 cleanup
-    const dir = mkdtempSync(join(rootDir, 'a4-4-'))
+    const dir = mkdtempSync(dirFor('a4-4-'))
     const repoDir = realpathSync((mkdirSync(join(dir, 'repo', '.git'), { recursive: true }), join(dir, 'repo')))
     const wtDir = realpathSync((mkdirSync(join(dir, 'wt-a'), { recursive: true }), join(dir, 'wt-a')))
     const raceId = `local:${wtDir}`
@@ -426,7 +408,7 @@ describe('并发窗口保护、动态 nodeId、KV 持久化与受管技能', { c
     assert.equal(leaseCount(hB.kvStore), 0)
 
     // 4. 动态 nodeId 透传与互斥校验
-    const dDir = join(rootDir, 't24-dyn')
+    const dDir = dirFor('t24-dyn')
     const dRepo = makeGitRepo(join(dDir, 'repo'))
     const dRes: Array<Record<string, unknown>> = []
     const dKv = new MemoryKvStore()
@@ -464,7 +446,7 @@ describe('并发窗口保护、动态 nodeId、KV 持久化与受管技能', { c
 
   it('KV 单条隔离/stop flush/>1000 分页/超长特殊键/O(1) 缓存与受管技能生命周期', async () => {
     // 1. 单条 KV + stop flush
-    const dir = join(rootDir, 't25-kv')
+    const dir = dirFor('t25-kv')
     const repo = makeGitRepo(join(dir, 'repo'))
     const kvStore = new MemoryKvStore()
     let flushes = 0
@@ -491,7 +473,7 @@ describe('并发窗口保护、动态 nodeId、KV 持久化与受管技能', { c
     assert.deepEqual([paged.records().length, paged.findById('local:/wt/item-1004'), paged.resolveResumeChildId({ parentConversationId: 1, prompt: 'p', resume: 'ag-1004' } as never)], [1004, undefined, undefined])
 
     // 超长/特殊键单射编码
-    const keyHost = new PluginHost({ buildProvider: createPluginBuildProvider(), dataDir: join(rootDir, 't25-keys'), host: { ...createWorktreeHostBackendFixture(), emitEvent: () => {} }, docs: new MemoryDocStore(), kv: new MemoryKvStore() })
+    const keyHost = new PluginHost({ buildProvider: createPluginBuildProvider(), dataDir: dirFor('t25-keys'), host: { ...createWorktreeHostBackendFixture(), emitEvent: () => {} }, docs: new MemoryDocStore(), kv: new MemoryKvStore() })
     try {
       let store!: WorktreeStore
       await keyHost.register({ id: 'test:wt-kv-keys', definePlugin(ctx) { store = new WorktreeStore({ kv: { worktrees: ctx.kv(WORKTREES_KV_NAMESPACE), leases: ctx.kv(LEASES_KV_NAMESPACE), agentBindings: ctx.kv(AGENT_BINDINGS_KV_NAMESPACE) }, redact: (t) => t }) } })

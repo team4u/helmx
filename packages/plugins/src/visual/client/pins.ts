@@ -1,4 +1,5 @@
 import { usePersistedState } from '@helmx/ui'
+import { isVisualLanguage } from '../policy.js'
 import { MAX_SOURCE, type CardSource } from '../sanitize.js'
 
 export interface Pin extends CardSource { id: string; title: string }
@@ -10,7 +11,7 @@ export function parsePins(value: unknown): Pin[] | undefined {
   for (const item of value) {
     if (!item || typeof item !== 'object') return undefined
     const { language, code, id, title } = item
-    if ((language !== 'visual' && language !== 'svg') || typeof code !== 'string' || code.length > MAX_SOURCE
+    if (!isVisualLanguage(language) || typeof code !== 'string' || code.length > MAX_SOURCE
       || typeof id !== 'string' || !/^[a-f0-9]{24}$/.test(id) || result.some((pin) => pin.id === id)
       || typeof title !== 'string' || title.length > 80) return undefined
     result.push({ language, code, id, title })

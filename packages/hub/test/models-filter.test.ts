@@ -6,13 +6,13 @@ import assert from 'node:assert/strict'
 import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { afterAll, afterEach, beforeAll, test } from 'vitest'
-import { createHubTestApp, isHelmxErr, makeFauxModels, openHubHttpEnv, useTempDir, type HubHttpTestEnv } from './helpers/hub-test-env.js'
+import { createHubTestApp, isHelmxErr, makeFauxModels, openHubTestEnv, useTempDir, type HubHttpTestEnv } from './helpers/hub-test-env.js'
 
 type CatalogBody = { models: Array<{ provider: string; modelId: string; disabled?: boolean; available?: boolean }> }
 
 let env: HubHttpTestEnv
 beforeAll(async () => {
-  env = await openHubHttpEnv({ prefix: 'helmx-models-filter-', fauxOptions: { models: [{ id: 'faux-1' }, { id: 'faux-2' }, { id: 'nested/model' }] } })
+  env = await openHubTestEnv({ transport: 'http', prefix: 'helmx-models-filter-', fauxOptions: { models: [{ id: 'faux-1' }, { id: 'faux-2' }, { id: 'nested/model' }] } })
 })
 afterEach(async () => { if (env) await env.call('PUT', '/api/models/filter', { disabledModels: [] }) })
 afterAll(async () => { await env?.close() })
@@ -104,7 +104,8 @@ test('禁用模型执行门禁：会话/默认模型/Profile/原生 spawn 三路
 
 test('多 provider 隔离、重启恢复、config_corrupt 与 providers/models 互斥', async (t) => {
   const multiDir = join(useTempDir(t, 'helmx-models-multi-'), 'hub')
-  const multiEnv = await openHubHttpEnv({
+  const multiEnv = await openHubTestEnv({
+    transport: 'http',
     dataDir: multiDir, cwd: multiDir,
     providers: [fauxProvider({ models: [{ id: 'faux-1' }, { id: 'faux-2' }] }).provider, fauxProvider({ provider: 'faux-b', models: [{ id: 'other-1' }] }).provider],
   })

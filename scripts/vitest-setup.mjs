@@ -102,12 +102,8 @@ afterAll(async () => {
   restoreEnvAndGlobals();
   clearBuiltinClientBuses();
   if (globalThis.window !== undefined && globalThis.document !== undefined) {
-    try {
-      const domHelperPath = '../packages/test-kit/src/dom.ts';
-      const { resetHappyDom } = await import(domHelperPath);
-      resetHappyDom();
-    } catch {
-      // Ignore if dom helper was not loaded in this worker.
-    }
+    const domHelperPath = '../packages/test-kit/src/dom.ts';
+    const { resetHappyDom } = await import(domHelperPath);
+    resetHappyDom();
   }
 });

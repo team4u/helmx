@@ -5,13 +5,8 @@
 import process from 'node:process';
 import type { NodeInstallMode } from '@helmx/protocol';
 import { logPathOf, readPidRecord, removePidFile, writePidRecord, type NodeCliIo } from './cli-context.js';
-import {
-  controlEndpoint,
-  createControlServer,
-  UPGRADE_EXIT_DELAY_MS,
-  type ControlServer,
-  type DaemonReadyState,
-} from './control.js';
+import { controlEndpoint, createControlServer, type ControlServer } from '@helmx/env-io';
+import { UPGRADE_EXIT_DELAY_MS, type DaemonReadyState } from './control.js';
 import {
   CANDIDATE_ACTIVATE_WAIT_MS,
   parseActivateMessage,

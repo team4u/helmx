@@ -3,7 +3,6 @@ import { omitUndefined, HelmxError } from '@helmx/protocol'
 import type {
   GitDiffCommitEntry,
   GitDiffFileEntry,
-  GitDiffFileStatus,
   GitDiffHunk,
   GitDiffSummary,
 } from './git-diff-types.js'
@@ -18,19 +17,8 @@ export interface ParsedPorcelainV2 {
   untrackedPaths: string[]
 }
 
-export interface NumstatEntry {
-  path: string
-  oldPath?: string
-  additions: number
-  deletions: number
-  binary: boolean
-}
-
-export interface NameStatusEntry {
-  path: string
-  oldPath?: string
-  status: GitDiffFileStatus
-}
+export type NumstatEntry = Omit<GitDiffFileEntry, 'status' | 'untracked'>
+export type NameStatusEntry = Pick<GitDiffFileEntry, 'path' | 'oldPath' | 'status'>
 
 const COMMIT_SHA_RE = /^[0-9a-f]{7,64}$/i
 const HUNK_HEADER_RE = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/
@@ -111,64 +99,40 @@ export function parsePorcelainV2Z(output: string): ParsedPorcelainV2 {
   }
 }
 
-/** Parse `git diff --numstat -z --find-renames`. */
-export function parseNumstatZ(output: string): NumstatEntry[] {
-  const tokens = output.split('\0')
-  const entries: NumstatEntry[] = []
-
-  for (let i = 0; i < tokens.length; i += 1) {
-    const token = tokens[i]!
-    if (token === '') continue
-    const t1 = token.indexOf('\t')
-    const t2 = t1 < 0 ? -1 : token.indexOf('\t', t1 + 1)
-    if (t1 < 0 || t2 < 0) continue
-
-    const addStr = token.slice(0, t1)
-    const delStr = token.slice(t1 + 1, t2)
-    const pathPart = token.slice(t2 + 1)
-    const binary = addStr === '-' || delStr === '-'
-    const additions = binary ? 0 : Math.max(0, Number.parseInt(addStr, 10) || 0)
-    const deletions = binary ? 0 : Math.max(0, Number.parseInt(delStr, 10) || 0)
-
-    if (pathPart === '') {
-      const origPath = tokens[i + 1] ?? ''
-      const newPath = tokens[i + 2] ?? ''
-      i += 2
-      if (newPath !== '') entries.push({ path: newPath, ...(origPath !== '' ? { oldPath: origPath } : {}), additions, deletions, binary })
-    } else {
-      entries.push({ path: pathPart, additions, deletions, binary })
-    }
-  }
-
-  return entries
+// Both -z formats consume an extra original path for renames and copies.
+function readPaths(tokens: Iterator<string, undefined>, paired: boolean) {
+  const oldPath = paired ? tokens.next().value : undefined
+  const path = tokens.next().value
+  return path ? { path, ...(oldPath ? { oldPath } : {}) } : undefined
 }
 
-function normalizeGitStatusChar(rawStatus: string): GitDiffFileStatus {
-  const code = rawStatus.charAt(0).toUpperCase()
-  return code === 'A' || code === 'D' || code === 'R' || code === 'C' || code === 'M' ? code : 'M'
+/** Parse `git diff --numstat -z --find-renames`. */
+export function parseNumstatZ(output: string): NumstatEntry[] {
+  const tokens = output.split('\0').values()
+  const entries: NumstatEntry[] = []
+  for (const token of tokens) {
+    const fields = /^([^\t]*)\t([^\t]*)\t(.*)$/s.exec(token)
+    if (!fields) continue
+    const paths = fields[3] ? { path: fields[3] } : readPaths(tokens, true)
+    if (!paths) continue
+    const binary = fields[1] === '-' || fields[2] === '-'
+    const count = (v: string) => binary ? 0 : Math.max(0, Number.parseInt(v, 10) || 0)
+    entries.push({ ...paths, additions: count(fields[1]!), deletions: count(fields[2]!), binary })
+  }
+  return entries
 }
 
 /** Parse `git diff --name-status -z --find-renames`. */
 export function parseNameStatusZ(output: string): NameStatusEntry[] {
-  const tokens = output.split('\0')
+  const tokens = output.split('\0').values()
   const entries: NameStatusEntry[] = []
-
-  for (let i = 0; i < tokens.length; i += 1) {
-    const rawStatus = tokens[i]!
-    if (rawStatus === '') continue
-    const code = rawStatus.charAt(0).toUpperCase()
-    if (code === 'R' || code === 'C') {
-      const origPath = tokens[i + 1] ?? ''
-      const newPath = tokens[i + 2] ?? ''
-      i += 2
-      if (newPath !== '') entries.push({ path: newPath, ...(origPath !== '' ? { oldPath: origPath } : {}), status: code })
-    } else {
-      const path = tokens[i + 1] ?? ''
-      i += 1
-      if (path !== '') entries.push({ path, status: normalizeGitStatusChar(rawStatus) })
-    }
+  for (const token of tokens) {
+    if (!token) continue
+    const code = token.charAt(0).toUpperCase()
+    const paths = readPaths(tokens, code === 'R' || code === 'C')
+    const status = code === 'A' || code === 'D' || code === 'R' || code === 'C' ? code : 'M'
+    if (paths) entries.push({ ...paths, status })
   }
-
   return entries
 }
 
@@ -182,31 +146,20 @@ export function mergeDiffFileEntries(
 ): { files: GitDiffFileEntry[]; filesTruncated: boolean; summary: GitDiffSummary } {
   const byPath = new Map<string, GitDiffFileEntry>()
 
-  for (const ns of nameStatuses) {
-    byPath.set(ns.path, {
-      path: ns.path, ...(ns.oldPath !== undefined ? { oldPath: ns.oldPath } : {}),
-      status: ns.status, additions: 0, deletions: 0, binary: false, untracked: false,
+  const empty = { additions: 0, deletions: 0, binary: false }
+  for (const { path, oldPath, status } of nameStatuses) {
+    byPath.set(path, { ...empty, path, status, ...omitUndefined({ oldPath }), untracked: false })
+  }
+  for (const { path, oldPath, additions, deletions, binary } of numstats) {
+    const existing = byPath.get(path)
+    byPath.set(path, {
+      path, ...omitUndefined({ oldPath: existing?.oldPath ?? oldPath }),
+      status: existing?.status ?? (oldPath !== undefined ? 'R' : 'M'),
+      additions, deletions, binary, untracked: false,
     })
   }
-  for (const st of numstats) {
-    const existing = byPath.get(st.path)
-    if (existing) {
-      existing.additions = st.additions
-      existing.deletions = st.deletions
-      existing.binary = st.binary
-      if (existing.oldPath === undefined && st.oldPath !== undefined) existing.oldPath = st.oldPath
-    } else {
-      byPath.set(st.path, {
-        path: st.path, ...(st.oldPath !== undefined ? { oldPath: st.oldPath } : {}),
-        status: st.oldPath !== undefined ? 'R' : 'M',
-        additions: st.additions, deletions: st.deletions, binary: st.binary, untracked: false,
-      })
-    }
-  }
-  for (const uPath of untrackedPaths) {
-    if (!byPath.has(uPath)) {
-      byPath.set(uPath, { path: uPath, status: 'U', additions: 0, deletions: 0, binary: false, untracked: true })
-    }
+  for (const path of untrackedPaths) {
+    if (!byPath.has(path)) byPath.set(path, { ...empty, path, status: 'U', untracked: true })
   }
 
   const allFiles = [...byPath.values()].sort((a, b) => a.path.localeCompare(b.path))

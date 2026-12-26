@@ -5,9 +5,9 @@
  * - Strictly enforces parent `Profile.restrictToCwd` cross-node and directory-escape guards for external runtimes;
  * - Preserves `404 not_found` for unregistered native (non-`:`) Profile IDs.
  */
+import { rejectsCode } from './helpers/errors.js'
 import assert from 'node:assert/strict'
 import { test } from 'vitest'
-import { rejectsCode } from './helpers/plugin-fixture.js'
 import { createSpawnTargetStub } from './helpers/spawn-fixture.js'
 
 test('resolveSpawnTarget skips readProfile for <namespace>:<kind> external runtimes and resolves worktree target', async () => {

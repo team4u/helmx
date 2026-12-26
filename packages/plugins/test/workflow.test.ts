@@ -6,13 +6,13 @@ import { afterAll, beforeAll, describe, it, type TestContext } from 'vitest'
 import { HelmxError, type EnvExecResponse } from '@helmx/protocol'
 import { deferred } from '@helmx/test-kit'
 import { assertRejectsCode, cleanupDir, createTempDir, makeConversationSummary, makeTempDir } from './helpers/plugin-test-env.js'
-import { makeWorkflowServiceHost, readRunDetail, runDetailPath } from './helpers/workflow-plugin-host-harness.js'
+import { openTestService, runAndWait, makeWorkflowServiceHost, readRunDetail, runDetailPath } from './helpers/workflow-plugin-host-harness.js'
 import {
   JournalReplay, JournalWriter, WorkflowMetaError, actionJournalKey, agentJournalKey, canRunWithoutArgs, extractMeta,
   inactiveWorkflowArgumentPaths, mergeWorkflowArgs, normalizeWorkflowArgs, readJournal, runWorkflow, validateWorkflowInputArgs,
   type JournalWriteInput, type WorkflowJournalEntry,
 } from '../src/workflow/dsl/index.js'
-import { createMemoryKvStore, WorkflowService, type RunHeader, type WorkflowKvStore, type WorkflowServiceHost } from '../src/workflow/runs/index.js'
+import { createMemoryKvStore, WorkflowService, type RunHeader, type WorkflowKvStore, type WorkflowServiceHost, type WorkflowServiceOptions } from '../src/workflow/runs/index.js'
 
 import { META, makeFakeHost, makeLedger } from './helpers/workflow-dsl-harness.js'
 
@@ -590,17 +590,13 @@ describe('WorkflowService', { concurrent: true }, () => {
   beforeAll(async () => { dataDir = await makeTempDir('wf-service-') })
   afterAll(async () => { if (dataDir) await cleanupDir(dataDir) })
 
-  const openSvc = (t: TestContext, opts?: { dir?: string; host?: WorkflowServiceHost; kv?: WorkflowKvStore<RunHeader>; concurrency?: number; autoRecoverOnRestart?: boolean; redact?: (s: string) => string; noAutoClose?: boolean }) => {
-    const host = (opts?.host ?? makeServiceHost()) as ReturnType<typeof makeServiceHost>
-    const kv = opts?.kv ?? createMemoryKvStore<RunHeader>()
-    const service = new WorkflowService({
-      dataDir: opts?.dir ?? dataDir, host, kv,
-      ...(opts?.concurrency !== undefined ? { concurrency: opts.concurrency } : {}),
-      ...(opts?.autoRecoverOnRestart !== undefined ? { autoRecoverOnRestart: opts.autoRecoverOnRestart } : {}),
-      ...(opts?.redact ? { redact: opts.redact } : {}),
-    })
-    if (!opts?.noAutoClose) t.onTestFinished(() => service.close())
-    return { service, host, kv }
+  function openSvc(t: TestContext, options: Pick<WorkflowServiceOptions, 'concurrency' | 'autoRecoverOnRestart' | 'redact'> & {
+    dir?: string; host?: WorkflowServiceHost; kv?: WorkflowKvStore<RunHeader>; noAutoClose?: boolean
+  } = {}) {
+    const { dir = dataDir, host = makeServiceHost(), kv = createMemoryKvStore<RunHeader>(), noAutoClose, ...rest } = options
+    const config = { dataDir: dir, host, kv, ...rest }
+    const service = noAutoClose ? new WorkflowService(config) : openTestService(t, config)
+    return { service, kv }
   }
 
   it('standalone vs conversation target, run/wait, bad meta, ambiguous vs qualified action, and progress persistence', async (t) => {
@@ -616,20 +612,17 @@ describe('WorkflowService', { concurrent: true }, () => {
     await service.wait(resumed.id)
     await assertRejectsCode(() => service.run({ resumeFromRunId: conv.id, conversationId: 1 }), 'validation_error', 400, /目标不匹配/)
 
-    const badMeta = await service.run({ conversationId: 1, script: 'export const meta = { name: `bad${1}`, description: "d" }\nreturn 1' })
-    await service.wait(badMeta.id)
+    const badMeta = await runAndWait(service, { conversationId: 1, script: 'export const meta = { name: `bad${1}`, description: "d" }\nreturn 1' })
     assert.ok(service.getRun(badMeta.id).status === 'failed' && kv.get(badMeta.id)!.status === 'failed' && (service.getRun(badMeta.id).error?.length ?? 0) > 0)
 
-    const amb = await service.run({ conversationId: 1, script: `${META('amb')}return await action("update.memory", {})` })
-    await service.wait(amb.id)
+    const amb = await runAndWait(service, { conversationId: 1, script: `${META('amb')}return await action("update.memory", {})` })
     const ambNode = service.getRun(amb.id).nodes?.find((n) => n.kind === 'action')
     assert.ok(service.getRun(amb.id).status === 'failed' && ambNode?.status === 'failed' && (ambNode.error ?? '').includes('命中多个插件'))
 
     const qual = await service.run({ conversationId: 1, script: `${META('qual')}return await action("builtin:demo.update.memory", {})` })
     assert.deepEqual(await service.wait(qual.id), { ok: true, n: 1, input: {} })
 
-    const prog = await service.run({ conversationId: 1, script: `${META('prog')}phase("working")\nlog("step one")\nawait agent("slow")\nreturn 1` })
-    await service.wait(prog.id)
+    const prog = await runAndWait(service, { conversationId: 1, script: `${META('prog')}phase("working")\nlog("step one")\nawait agent("slow")\nreturn 1` })
     const kinds = (readRunDetail(dataDir, prog.id).progress ?? []).map((p) => p.kind)
     assert.ok(kinds.includes('phase') && kinds.includes('log'))
   })
@@ -702,9 +695,9 @@ describe('WorkflowService', { concurrent: true }, () => {
   })
 
   it('resumeFromRunId: replays agents, rejects uncertain/failed-action/unreadable journals, surfaces corrupt ioErrors, preserves args', async (t) => {
-    const { service, host, kv } = openSvc(t)
-    const first = await service.run({ conversationId: 1, script: `${META('svc5')}return await agent(args.topic)`, args: { topic: 'hello' } })
-    await service.wait(first.id)
+    const host = makeServiceHost()
+    const { service, kv } = openSvc(t, { host })
+    const first = await runAndWait(service, { conversationId: 1, script: `${META('svc5')}return await agent(args.topic)`, args: { topic: 'hello' } })
     assert.equal(service.getRun(first.id).result, 'text:hello')
 
     // corrupt-but-safe agent tail surfaces journalIoErrors while replaying
@@ -718,8 +711,7 @@ describe('WorkflowService', { concurrent: true }, () => {
     assert.ok((kv.get(resumed.id)!.journalIoErrors ?? []).some((m) => m.includes('corrupt/unreadable line')))
 
     // override args spawns anew
-    const changed = await service.run({ resumeFromRunId: resumed.id, args: { topic: 'changed' } })
-    await service.wait(changed.id)
+    const changed = await runAndWait(service, { resumeFromRunId: resumed.id, args: { topic: 'changed' } })
     assert.deepEqual([host.spawns.length, service.getRun(changed.id).result], [2, 'text:changed'])
 
     // uncertain journal (dangling action_started) rejects
@@ -728,8 +720,7 @@ describe('WorkflowService', { concurrent: true }, () => {
     await assertRejectsCode(() => service.run({ resumeFromRunId: changed.id }), 'workflow_action_uncertain')
 
     // unreadable journal (EISDIR) rejects with journal_read_failed
-    const uRun = await service.run({ conversationId: 1, script: `${META('unr')}return await agent("one")` })
-    await service.wait(uRun.id)
+    const uRun = await runAndWait(service, { conversationId: 1, script: `${META('unr')}return await agent("one")` })
     const uHdr = kv.get(uRun.id) as Extract<RunHeader, { kind: 'workflow' }>
     const spawnsBefore = host.spawns.length
     rmSync(uHdr.journalPath); mkdirSync(uHdr.journalPath)
@@ -739,12 +730,12 @@ describe('WorkflowService', { concurrent: true }, () => {
     } finally { rmSync(uHdr.journalPath, { recursive: true, force: true }) }
 
     // failed-action journal rejects with workflow_action_uncertain (ok:false)
-    const failSvc = openSvc(t, { host: makeServiceHost({ actionFail: true }) })
-    const fa = await failSvc.service.run({ conversationId: 1, script: `${META('fa')}return await action("builtin:demo.update.memory", {})` })
-    await failSvc.service.wait(fa.id)
-    assert.ok(failSvc.host.actionCount() === 1 && existsSync(runDetailPath(dataDir, fa.id)))
+    const failHost = makeServiceHost({ actionFail: true })
+    const failSvc = openSvc(t, { host: failHost })
+    const fa = await runAndWait(failSvc.service, { conversationId: 1, script: `${META('fa')}return await action("builtin:demo.update.memory", {})` })
+    assert.ok(failHost.actionCount() === 1 && existsSync(runDetailPath(dataDir, fa.id)))
     await assertRejectsCode(() => failSvc.service.run({ resumeFromRunId: fa.id }), 'workflow_action_uncertain', /ok:false/)
-    assert.equal(failSvc.host.actionCount(), 1)
+    assert.equal(failHost.actionCount(), 1)
   })
 
   it('concurrent runs namespace agentIds and keep parallel resume convIds isolated', async (t) => {
@@ -822,11 +813,9 @@ describe('WorkflowService', { concurrent: true }, () => {
     writeFileSync(join(wfDir, 'weird name.js'), `${META('weird')}return 1`, 'utf8')
     assert.deepEqual(service.list().map((i) => i.name), ['good'])
 
-    const byName = await service.run({ conversationId: 1, name: 'good' })
-    await service.wait(byName.id)
+    const byName = await runAndWait(service, { conversationId: 1, name: 'good' })
     assert.equal(service.getRun(byName.id).savedName, 'good')
-    const inline = await service.run({ conversationId: 1, script: `${META('inl')}return 8` })
-    await service.wait(inline.id)
+    const inline = await runAndWait(service, { conversationId: 1, script: `${META('inl')}return 8` })
     assert.equal(service.getRun(inline.id).savedName, undefined)
   })
 
@@ -856,8 +845,7 @@ describe('WorkflowService', { concurrent: true }, () => {
       ['e7', '{ command: "ls", nodeId: "_bad:node!*" }', /nodeId 需匹配/, true],
       ['e8', '{ command: "ls", timeoutMs: 1_800_001 }', /timeoutMs 必须是 1 到 1800000 之间的整数/, true],
     ] as const) {
-      const sum = await service.run({ conversationId: 1, script: `${META(name)}return await action("env.exec", ${payload})` })
-      await service.wait(sum.id)
+      const sum = await runAndWait(service, { conversationId: 1, script: `${META(name)}return await action("env.exec", ${payload})` })
       const r = service.getRun(sum.id), node = r.nodes?.find((n) => n.id === 'action-0')
       assert.ok(r.status === 'failed' && node?.status === 'failed' && re.test(node.error ?? ''), `${name}: ${node?.error}`)
       if (noStarted) {
@@ -867,8 +855,7 @@ describe('WorkflowService', { concurrent: true }, () => {
     }
 
     const { service: noExec } = openSvc(t, { host: { ...makeServiceHost(), execEnv: undefined } })
-    const sNo = await noExec.run({ conversationId: 1, script: `${META('e-no')}return await action("env.exec", { command: "date" })` })
-    await noExec.wait(sNo.id)
+    const sNo = await runAndWait(noExec, { conversationId: 1, script: `${META('e-no')}return await action("env.exec", { command: "date" })` })
     assert.match(noExec.getRun(sNo.id).nodes?.find((n) => n.id === 'action-0')?.error ?? '', /当前工作流宿主未配置 env\.exec 命令执行端口/)
 
     // unawaited env.exec cancels on early crash
@@ -885,8 +872,7 @@ describe('WorkflowService', { concurrent: true }, () => {
         }),
       },
     })
-    const leak = await leakSvc.run({ conversationId: 1, script: `${META('leak')}action("env.exec", { command: "leak-write" })\nawait action("env.exec", { command: "fast-check" })\nthrow new Error("early crash")` })
-    await leakSvc.wait(leak.id)
+    const leak = await runAndWait(leakSvc, { conversationId: 1, script: `${META('leak')}action("env.exec", { command: "leak-write" })\nawait action("env.exec", { command: "fast-check" })\nthrow new Error("early crash")` })
     assert.equal(leakSvc.getRun(leak.id).status, 'failed')
     await abortSeen.promise
     releaseLeak?.()

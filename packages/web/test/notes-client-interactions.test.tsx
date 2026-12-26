@@ -7,14 +7,12 @@ import { describe, test, vi } from 'vitest'
 import { act } from 'react'
 import { renderToString } from 'react-dom/server'
 import type { ConversationSummary } from '@helmx/protocol/browser'
-import { PluginClientContext, PluginClientHostContext, type MarkdownViewProps } from '@helmx/plugin-client'
+import { PluginClientContext, PluginClientHostContext } from '@helmx/plugin-client'
 import { deferred } from '@helmx/test-kit'
-import { setBuiltinClientStub } from './helpers/builtin-clients.js'
-import { HelmxExternalStoreContext, makeTestStore } from './helpers/store.js'
 import {
   CAPTURED_IDEA_ISO, EMOJI_RE, MODIFIED_IDEA_MS, MODIFIED_LINKED_MS, MODIFIED_OVERVIEW_MS,
   SAMPLE_INDEX, SAMPLE_NOTES, actClick, actKey, actType, activeSurface, buttonByText,
-  clickMenuItemByText, clickTabMenuItem, createDomWysiwygLoader, createHarness,
+  clickMenuItemByText, clickTabMenuItem, createDomWysiwygLoader, createNotesClient,
   createNotesMemoryActions, e, enterEdit, expandSidebarDir, findByText, findCard, findCardMain,
   findSidebarFile, findTabItem, findTabTrigger, flushAct, flushMacrotask, formatExpectedLocalMinute,
   formatExpectedShortDate, getNotesComponents, getWysiwygBody, makeNoteFixture, makeNotesConv,
@@ -104,7 +102,7 @@ describe('notes-client-interactions', () => {
 
   test('Screen sidebar Portal takeover: collapsed-by-default tree, iconless file rows, data-sidebar-nav-close mobile gating, roving arrow nav, and split-pane Folders Popover fallback', async () => {
     const mem = createNotesMemoryActions()
-    let primaryLogs!: ReturnType<typeof createHarness>['logs']
+    let primaryLogs!: ReturnType<typeof createNotesClient>['logs']
     await withNotesMounted({ locale: 'zh-CN', hostedSidebar: true, metaRev: 1, onAction: mem.onAction }, {}, async ({ sidebarSlot, getParams, harness }) => {
       primaryLogs = harness.logs
       assert.ok(sidebarSlot !== null && harness.logs.sidebarClaims.some((c) => c.claimed && c.label === '笔记库') && sidebarSlot.querySelectorAll('button button').length === 0)
@@ -131,7 +129,7 @@ describe('notes-client-interactions', () => {
     })
     assert.equal(primaryLogs.sidebarClaims.at(-1)?.claimed, false)
 
-    let splitLogs!: ReturnType<typeof createHarness>['logs']
+    let splitLogs!: ReturnType<typeof createNotesClient>['logs']
     await withNotesMounted({ locale: 'zh-CN', isSplit: true, hostedSidebar: false, onAction: mem.onAction }, {}, async ({ stageHost, getParams, harness }) => {
       splitLogs = harness.logs
       assert.ok(stageHost.querySelector('.notes-tabstrip') === null && stageHost.querySelector('.notes-sidebar-inner') === null)
@@ -432,7 +430,7 @@ describe('notes-client-interactions', () => {
         assert.match(stageHost.textContent!, /Saved before coverage/)
         const count = calls('read').length
         const firstIndex = calls('index').length
-        const peer = createHarness({ locale: 'en', observeHost: true, onAction: mem.onAction, requestChannelTicket: ticket })
+        const peer = createNotesClient({ metaRev: 1, locale: 'en', observeHost: true, onAction: mem.onAction, requestChannelTicket: ticket })
         const second = await peer.mount({ path: 'topics/linked.md' })
         try {
           assert.equal(sockets.length, 1)
@@ -517,7 +515,7 @@ describe('notes-client-interactions', () => {
       onSave: (input) => { serverBody = String(input['content'] ?? ''); serverSha = 'sha-overview-saved'; return { path: String(input['path'] ?? ''), content: serverBody, sha256: serverSha, modifiedAt: MODIFIED_OVERVIEW_MS + 1000, size: serverBody.length } },
     })
 
-    await withNotesMounted({ locale: 'en', isSplit: true, hostedSidebar: false, autoSaveDelayMs: 60_000, conversations: [notesConv], metaRev: 1, onAction: mem.onAction }, { path: 'topics/overview.md' }, async ({ stageHost, rerender, harness }) => {
+    await withNotesMounted({ locale: 'en', isSplit: true, hostedSidebar: false, autoSaveDelayMs: 60_000, conversations: [notesConv], metaRev: 1, onAction: mem.onAction }, { path: 'topics/overview.md' }, async ({ stageHost, updateMeta, harness }) => {
       // Split pane with a note open shows reader chrome; the Assistant CTA lives in the note actions menu.
       await openDropdownMenu(stageHost.querySelector<HTMLButtonElement>('.screen-header button[aria-label="Note actions"]')!)
       await clickMenuItemByText(stageHost, 'Open Notes Assistant')
@@ -525,12 +523,12 @@ describe('notes-client-interactions', () => {
 
       const idxBefore = harness.calls('index').length
       serverBody = '# Vault Overview\n\nUpdated silently after assistant turn.'; serverSha = 'sha-overview-2'
-      setBuiltinClientStub({ docs: { meta: { rev: 2 } }, conversations: [notesConv] }); await rerender()
+      await updateMeta(2)
       assert.ok(harness.calls('index').length === idxBefore + 1 && (stageHost.textContent ?? '').includes('Updated silently after assistant turn.'))
 
       await enterEdit(stageHost)
       serverBody = '# Vault Overview\n\nDisk changed while clean editor is open.'; serverSha = 'sha-overview-3'
-      setBuiltinClientStub({ docs: { meta: { rev: 3 } }, conversations: [notesConv] }); await rerender()
+      await updateMeta(3)
       await waitForCondition(() => getWysiwygBody(stageHost).includes('Disk changed while clean editor is open.'))
       assert.ok(stageHost.querySelector('.notes-autosave-status') === null && !buttonByText(stageHost, 'Done').disabled)
 
@@ -540,7 +538,7 @@ describe('notes-client-interactions', () => {
       await waitForCondition(() => getWysiwygBody(stageHost).includes('Updated via manual Reload from disk in clean edit mode.'))
 
       await setWysiwygBody(stageHost, 'My unsaved local draft text')
-      setBuiltinClientStub({ docs: { meta: { rev: 4 } }, conversations: [notesConv] }); await rerender()
+      await updateMeta(4)
       assert.ok(getWysiwygBody(stageHost) === 'My unsaved local draft text' && !(stageHost.textContent ?? '').includes('Modified on disk'))
       await actClick(buttonByText(stageHost, 'Done'))
       assert.equal(harness.calls('save')[0]?.input['expectedSha256'], 'sha-overview-4')
@@ -549,59 +547,54 @@ describe('notes-client-interactions', () => {
 
   test('refreshes a renamed heading in place and keeps Markdown section and list controls working', async () => {
     const { MarkdownView } = await import('../src/conversation/MarkdownView.js')
-    const store = makeTestStore({ localePreference: 'en' })
-    const markdownView = (props: MarkdownViewProps) => e(HelmxExternalStoreContext.Provider, { value: store }, e(MarkdownView, props))
     const path = 'topics/overview.md'
     const original = '## Original title\n\nSection text.\n\n- - Child item\n    - Grandchild\n\n## Background\n\nKeep this folded.'
     const mem = createNotesMemoryActions({ notes: { [path]: makeNoteFixture(path, 'Overview', original) } })
-    try {
-      await withNotesMounted({ locale: 'en', metaRev: 1, markdownView, onAction: mem.onAction }, { path }, async ({ stageHost, rerender }) => {
-        const heading = stageHost.querySelector<HTMLElement>('h2#original-title')!
-        const background = stageHost.querySelector<HTMLElement>('h2#background')!
-        const backgroundText = background.nextElementSibling!
-        const collapse = 'button[aria-label="Collapse"]'
-        const controls = '.notes-document-controls'
-        const slot = heading.querySelector(controls)!
-        const copyLink = slot.querySelector('button[aria-label="Copy section link"]')!
-        assert.equal(slot.querySelectorAll('button').length, 2)
-        await actClick(background.querySelector(collapse))
-        assert.ok(backgroundText.hasAttribute('data-note-folded'))
+    await withNotesMounted({ locale: 'en', metaRev: 1, markdownView: MarkdownView, onAction: mem.onAction }, { path }, async ({ stageHost, updateMeta }) => {
+      const heading = stageHost.querySelector<HTMLElement>('h2#original-title')!
+      const background = stageHost.querySelector<HTMLElement>('h2#background')!
+      const backgroundText = background.nextElementSibling!
+      const collapse = 'button[aria-label="Collapse"]'
+      const controls = '.notes-document-controls'
+      const slot = heading.querySelector(controls)!
+      const copyLink = slot.querySelector('button[aria-label="Copy section link"]')!
+      assert.equal(slot.querySelectorAll('button').length, 2)
+      await actClick(background.querySelector(collapse))
+      assert.ok(backgroundText.hasAttribute('data-note-folded'))
 
-        const updated = original.replace('Original title', 'Updated title')
-        mem.noteStore[path] = makeNoteFixture(path, 'Overview', updated, { sha256: 'sha-overview-2' })
-        setBuiltinClientStub({ docs: { meta: { rev: 2 } } })
-        await rerender()
+      const updated = original.replace('Original title', 'Updated title')
+      mem.noteStore[path] = makeNoteFixture(path, 'Overview', updated, { sha256: 'sha-overview-2' })
+      await updateMeta(2)
 
-        assert.ok(stageHost.querySelector('h2#updated-title') === heading)
-        assert.equal(heading.textContent, 'Updated title')
-        assert.equal(heading.querySelectorAll(controls).length, 1)
-        assert.ok(heading.querySelector(controls) === slot && slot.contains(copyLink))
-        assert.equal(slot.querySelectorAll('button').length, 2)
-        assert.ok(backgroundText.hasAttribute('data-note-folded'))
-        await withMockClipboard(async (clip) => {
-          await actClick(copyLink)
-          assert.equal(clip.copied.length, 1)
-          assert.equal(new URLSearchParams(new URL(clip.copied[0]!).hash.split('?')[1]).get('sp.anchor'), 'updated-title')
-        })
-
-        const outer = stageHost.querySelector('.notes-markdown-body > ul > li')!
-        const childList = outer.querySelector(':scope > ul')!
-        const inner = childList.querySelector(':scope > li')!
-        const grandchildList = inner.querySelector(':scope > ul')!
-        await actClick(inner.querySelector(`:scope > ${controls} > ${collapse}`))
-        assert.ok(grandchildList.hasAttribute('data-note-folded') && !childList.hasAttribute('data-note-folded'))
-        await actClick(outer.querySelector(`:scope > ${controls} > ${collapse}`))
-        assert.ok(childList.hasAttribute('data-note-folded'))
-        await actClick(outer.querySelector(`:scope > ${controls} > button[aria-label="Expand"]`))
-        assert.ok(!childList.hasAttribute('data-note-folded') && grandchildList.hasAttribute('data-note-folded'))
-
-        mem.noteStore[path] = makeNoteFixture(path, 'Overview', '## Updated title\n\nSection text.', { sha256: 'sha-overview-3' })
-        setBuiltinClientStub({ docs: { meta: { rev: 3 } } })
-        await rerender()
-        assert.equal(stageHost.querySelectorAll(`.notes-markdown-body ${controls}`).length, 1)
-        assert.ok(stageHost.querySelector(`h2#updated-title > ${controls}`) === slot)
+      assert.ok(stageHost.querySelector('h2#updated-title') === heading)
+      assert.equal(heading.textContent, 'Updated title')
+      assert.equal(heading.querySelectorAll(controls).length, 1)
+      assert.ok(heading.querySelector(controls) === slot && slot.contains(copyLink))
+      assert.equal(slot.querySelectorAll('button').length, 2)
+      assert.ok(backgroundText.hasAttribute('data-note-folded'))
+      await withMockClipboard(async (clip) => {
+        await actClick(copyLink)
+        assert.equal(clip.copied.length, 1)
+        assert.equal(new URLSearchParams(new URL(clip.copied[0]!).hash.split('?')[1]).get('sp.anchor'), 'updated-title')
       })
-    } finally { store.dispose() }
+
+      const outer = stageHost.querySelector('.notes-markdown-body > ul > li')!
+      const childList = outer.querySelector(':scope > ul')!
+      const inner = childList.querySelector(':scope > li')!
+      const grandchildList = inner.querySelector(':scope > ul')!
+      await actClick(inner.querySelector(`:scope > ${controls} > ${collapse}`))
+      assert.ok(grandchildList.hasAttribute('data-note-folded') && !childList.hasAttribute('data-note-folded'))
+      await actClick(outer.querySelector(`:scope > ${controls} > ${collapse}`))
+      assert.ok(childList.hasAttribute('data-note-folded'))
+      await actClick(outer.querySelector(`:scope > ${controls} > button[aria-label="Expand"]`))
+      assert.ok(!childList.hasAttribute('data-note-folded') && grandchildList.hasAttribute('data-note-folded'))
+
+      mem.noteStore[path] = makeNoteFixture(path, 'Overview', '## Updated title\n\nSection text.', { sha256: 'sha-overview-3' })
+      await updateMeta(3)
+      assert.equal(stageHost.querySelectorAll(`.notes-markdown-body ${controls}`).length, 1)
+      assert.ok(stageHost.querySelector(`h2#updated-title > ${controls}`) === slot)
+    })
+
   })
 
   test('Open Notes Assistant CTA: ignores derived @notes subagent and helmx-owned sessions', async () => {
@@ -637,8 +630,7 @@ describe('notes-client-interactions', () => {
   })
 
   test('SSR renderToString: renders safely without browser DOM globals', () => {
-    setBuiltinClientStub({ docs: { meta: { rev: 0 } }, conversations: [] })
-    const h = createHarness({ locale: 'zh-CN', onAction: () => SAMPLE_INDEX })
+    const h = createNotesClient({ metaRev: 0, locale: 'zh-CN', onAction: () => SAMPLE_INDEX })
     const html = renderToString(e(PluginClientHostContext.Provider, { value: h.port }, e(PluginClientContext.Provider, { value: h.ctx },
       e(getNotesComponents().NotesLibraryScreen, { pluginId: 'builtin:notes', screenId: 'library', isSplit: false, params: {}, setParams: () => {}, inlineDialog: true }))))
     assert.ok(html.includes('笔记库') && html.includes('笔记助手') && html.includes('正在加载笔记库...') && !EMOJI_RE.test(html))

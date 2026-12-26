@@ -1,3 +1,4 @@
+import { isHelmxError } from './helpers/errors.js'
 import { test } from 'vitest'
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
@@ -78,6 +79,6 @@ test('node_draining semantics: openTunnel 503, remote-env exec pass-through (no 
   })
   await assert.rejects(
     () => remoteExec.execEnv({ command: 'echo hello', conversationId: 1 }),
-    (e: unknown) => e instanceof HelmxError && e.code === 'node_draining' && e.status === 503,
+    isHelmxError('node_draining', 503),
   )
 })

@@ -42,7 +42,7 @@ export function ModelPickerControl(props: ModelPickerControlProps) {
     effectiveModel !== undefined && effectiveModel !== '' ? effectiveModel : initialMode?.enabled ? initialMode.defaultModel : undefined
   const state = useModelPickerState(props, catalog, host, copy)
 
-  const { modelsById, filtered } = state
+  const { modelsById, tiers: visibleTiers, choices, rows } = state
 
   const triggerModel = state.stagedNextTurnModel ?? resolvedEffectiveModel
   const triggerThinkingInput = state.stagedNextTurnThinking ?? (state.stagedNextTurnModel !== undefined ? '' : activeThinkingLevel)
@@ -51,12 +51,8 @@ export function ModelPickerControl(props: ModelPickerControlProps) {
   const isHeaderNextTurnMode = isPresetScope ? presetScopeMode.scope === 'nextTurn' : state.activeNextTurnTab
   const isNextTurnOnly = !isPresetScope && state.activeNextTurnTab
   const shouldShowReset = isNextTurnOnly ? state.hasStagedNextTurn : showResetDefault && onResetDefault !== undefined
-  const activeModeHint = isPresetScope
-    ? presetScopeMode.scope === 'nextTurn' ? copy.nextTurnModeHint : copy.sessionModeHint
-    : state.activeNextTurnTab ? copy.nextTurnModeHint : ''
-  const listEffectiveModel = isNextTurnOnly
-    ? (state.stagedNextTurnModel ?? effectiveTierRef ?? resolvedEffectiveModel)
-    : (effectiveTierRef ?? resolvedEffectiveModel)
+  const activeModeHint = isHeaderNextTurnMode ? copy.nextTurnModeHint : isPresetScope ? copy.sessionModeHint : ''
+  const listEffectiveModel = (isNextTurnOnly ? state.stagedNextTurnModel : undefined) ?? effectiveTierRef ?? resolvedEffectiveModel
   const listActiveThinkingLevel = isNextTurnOnly ? triggerThinkingInput : activeThinkingLevel
 
   const isFieldVariant = variant === 'field'
@@ -64,8 +60,7 @@ export function ModelPickerControl(props: ModelPickerControlProps) {
   const popoverId = useId()
   const listboxId = `${popoverId}-listbox`
   const optionIdFor = (idx: number): string => `${popoverId}-opt-${idx}`
-  const activeDescendantId =
-    state.activeIndex >= 0 && state.activeIndex < filtered.navItems.length ? optionIdFor(state.activeIndex) : undefined
+  const activeDescendantId = rows[state.activeIndex] ? optionIdFor(state.activeIndex) : undefined
   const rootClassName = [
     'composer-picker-root',
     isFieldVariant ? 'helmx-model-picker-field' : undefined,
@@ -166,20 +161,20 @@ export function ModelPickerControl(props: ModelPickerControlProps) {
       ? stagedScope === 'session' ? copy.sessionPresetBadge : copy.tempOverrideBadge
       : hasRuntimeOverride ? copy.tempOverrideBadge : undefined
   const clearStagedLabel = stagedScope === 'session' ? copy.clearStagedSessionLabel : copy.clearNextTurnLabel
-  const hasFooter = activeModeHint !== '' || shouldShowReset || filtered.navItems.length > 0
+  const hasFooter = activeModeHint !== '' || shouldShowReset || rows.length > 0
   const showShiftHint = canOpenNextTurn && !state.activeNextTurnTab
   const showThinkingHint = !isFieldVariant && !isHeaderNextTurnMode && showThinkingLevels &&
-    filtered.filteredModels.some((model) => model.thinkingLevels?.some((level) => level !== 'off'))
+    choices.some((model) => model.thinkingLevels?.some((level) => level !== 'off'))
 
   const selectRow = (id: string, level: string | null = null) => (event: ReactMouseEvent<HTMLButtonElement>) => {
     state.applySelection(id, level, event.shiftKey && nextTurnMode !== undefined && !isPresetScope)
   }
-  const renderOption = (row: typeof filtered.navItems[number], index: number) => {
+  const renderOption = (row: typeof rows[number], index: number) => {
     const { id } = row
     const isCurrent = id === listEffectiveModel
     const tier = 'tier' in row ? row.tier : undefined
     const model = 'tier' in row ? modelsById.get(row.tier.model) : row
-    const idx = tier ? index : filtered.filteredTiers.length + index
+    const idx = tier ? index : visibleTiers.length + index
     const agentTurn = tier ? isAgentTurnTierEntry(tier, modelsById) : isAgentTurnModelEntry(model)
     const target = formatModelDisplay(tier?.model ?? id, model?.label)
     const display = 'tier' in row ? { name: id, source: row.tier.description || row.tier.model } : formatModelRowDisplay(row)
@@ -387,19 +382,19 @@ export function ModelPickerControl(props: ModelPickerControlProps) {
               id={listboxId} role="listbox" tabIndex={-1} aria-label={copy.listHeader} className="composer-model-scroll"
               onMouseLeave={() => { state.setActiveIndex(-1); state.setActiveLevelIndex(-1) }}
             >
-              {filtered.filteredTiers.length > 0 ? (
+              {visibleTiers.length > 0 ? (
                 <>
                   <PopoverHeader><span>{copy.tiersHeader}</span></PopoverHeader>
-                  {filtered.filteredTiers.map(renderOption)}
+                  {visibleTiers.map(renderOption)}
                 </>
               ) : null}
 
               <PopoverHeader><span>{copy.listHeader}</span></PopoverHeader>
-              {filtered.filteredModels.map(renderOption)}
+              {choices.map(renderOption)}
 
               {catalog === undefined ? (
                 <div className="popover-item composer-model-empty">{copy.catalogUnavailable}</div>
-              ) : filtered.allUnavailable ? (
+              ) : state.allUnavailable ? (
                 <div className="popover-item composer-model-empty">
                   <span>{copy.emptyCatalog}</span>
                   {onOpenModelsCenter !== undefined ? (
@@ -408,7 +403,7 @@ export function ModelPickerControl(props: ModelPickerControlProps) {
                     </Button>
                   ) : null}
                 </div>
-              ) : filtered.navItems.length === 0 ? (
+              ) : rows.length === 0 ? (
                 <div className="popover-item composer-model-empty">{copy.noMatches}</div>
               ) : null}
             </div>
@@ -425,7 +420,7 @@ export function ModelPickerControl(props: ModelPickerControlProps) {
                     <span>{isNextTurnOnly ? copy.clearNextTurnLabel : resetLabel}</span>
                   </button>
                 ) : null}
-                {filtered.navItems.length > 0 ? (
+                {rows.length > 0 ? (
                   <Kbd size="sm" desktopOnly className="popover-kbd-hint">
                     {showThinkingHint ? copy.thinkingNavHint : copy.navHint}
                     {showShiftHint ? (

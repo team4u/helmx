@@ -3,33 +3,28 @@ import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, describe, it } from 'vitest'
-import { HelmxError, type AgentExecutionInfo } from '@helmx/protocol'
-import { withWorkflowSpawnMeta, type WorkflowRunSummary } from '../src/contracts.js'
-import { createMemoryKvStore, WorkflowService, type RunHeader, type WorkflowKvStore, type WorkflowServiceHost } from '../src/workflow/runs/index.js'
-import { assertRejectsCode, deferred, makeConversationSummary, useTempDir, waitFor } from './helpers/plugin-test-env.js'
-import { makeWorkflowServiceHost, readRunDetail, writeRunDetail } from './helpers/workflow-plugin-host-harness.js'
+import { HelmxError, type AgentExecutionInfo, type AgentSpawnRequest } from '@helmx/protocol'
+import { withWorkflowSpawnMeta } from '../src/contracts.js'
+import { createMemoryKvStore, WorkflowService, type RunHeader, type WorkflowKvStore, type WorkflowServiceOptions } from '../src/workflow/runs/index.js'
+import { assertRejectsCode, deferred, useTempDir, waitFor } from './helpers/plugin-test-env.js'
+import { checkOnRestart, makeNotificationHost, readHeader, readRunDetail, writeRunDetail } from './helpers/workflow-plugin-host-harness.js'
 
-interface SettledCall { summary: WorkflowRunSummary; parentConversationId: number; agentType?: string; execution?: AgentExecutionInfo }
 type SpawnBehavior =
   | { kind: 'hanging'; execution: AgentExecutionInfo; result?: unknown }
   | { kind: 'preResolveFail'; error: Error }
   | { kind: 'gateFail'; execution: AgentExecutionInfo }
   | { kind: 'noOnResolved'; result: unknown }
-interface ProgrammableHost extends WorkflowServiceHost {
-  settledCalls: SettledCall[]; abortedConversations: number[]; spawns: Array<Record<string, unknown>>
-  behavior: SpawnBehavior; release(): void
-}
-
-const readHeader = (kv: WorkflowKvStore<RunHeader>, runId: string): RunHeader => {
-  const hit = kv.get(runId); assert.ok(hit !== undefined, `missing RunHeader for ${runId}`); return hit
-}
-
-function makeHost(options: { notifyFailTimes?: number } = {}): ProgrammableHost {
-  const settledCalls: SettledCall[] = [], abortedConversations: number[] = [], spawns: Array<Record<string, unknown>> = []
-  let releaseSpawn: (() => void) | undefined, notifyFailures = options.notifyFailTimes ?? 0
-  const host: ProgrammableHost = Object.assign(makeWorkflowServiceHost({
-    async spawnAgent(req) {
-      spawns.push(req as unknown as Record<string, unknown>)
+function makeHost(behavior: SpawnBehavior = { kind: 'hanging', execution: { conversationId: 42 } }, notifyFailTimes?: number) {
+  const base = makeNotificationHost(notifyFailTimes)
+  const spawns: AgentSpawnRequest[] = []
+  let releaseSpawn: (() => void) | undefined
+  const host = {
+    ...base,
+    spawns,
+    behavior,
+    release() { releaseSpawn?.() },
+    async spawnAgent(req: AgentSpawnRequest): Promise<unknown> {
+      spawns.push(req)
       const b = host.behavior
       if (b.kind === 'preResolveFail') throw b.error
       if (b.kind === 'noOnResolved') return b.result
@@ -43,17 +38,14 @@ function makeHost(options: { notifyFailTimes?: number } = {}): ProgrammableHost 
       if (b.kind === 'gateFail') throw new HelmxError('gate_failed', 'gate 验收失败：exit 1', 422)
       return b.result ?? 'done-result'
     },
-    async invokeAction() { throw new HelmxError('unknown_action', '后台子代理测试不调用动作', 404) },
-    getConversation(id) {
+    async invokeAction(..._args: Parameters<typeof base.invokeAction>): Promise<unknown> {
+      throw new HelmxError('unknown_action', '后台子代理测试不调用动作', 404)
+    },
+    getConversation(id: number) {
       if (id >= 900) throw new HelmxError('not_found', `会话 ${id} 不存在`, 404)
-      return makeConversationSummary({ id, title: `conv-${id}`, cwd: '/tmp', model: 'x/y', createdAt: 0, updatedAt: 0 })
+      return base.getConversation(id)
     },
-    async abortConversationGuarded(id) { abortedConversations.push(id) },
-    async onBackgroundAgentSettled(summary, info) {
-      if (notifyFailures > 0) { notifyFailures--; throw new Error('simulated notify failure') }
-      settledCalls.push({ summary, ...info })
-    },
-  }), { settledCalls, abortedConversations, spawns, behavior: { kind: 'hanging', execution: { conversationId: 42 } } as SpawnBehavior, release() { releaseSpawn?.() } })
+  }
   return host
 }
 
@@ -82,16 +74,12 @@ describe('startBackgroundAgent', () => {
   const dataDir = mkdtempSync(join(tmpdir(), 'wf-bgsub-'))
   afterAll(() => rmSync(dataDir, { recursive: true, force: true }))
 
-  const openSvc = (opts: { dir?: string; behavior?: SpawnBehavior; notifyFailTimes?: number; autoRecoverOnRestart?: boolean | (() => boolean); redact?: (t: string) => string; kv?: WorkflowKvStore<RunHeader> } = {}) => {
-    const host = makeHost({ ...(opts.notifyFailTimes !== undefined ? { notifyFailTimes: opts.notifyFailTimes } : {}) })
-    if (opts.behavior) host.behavior = opts.behavior
-    const kv = opts.kv ?? createMemoryKvStore<RunHeader>()
-    const svc = new WorkflowService({
-      dataDir: opts.dir ?? dataDir, host, kv,
-      ...(opts.autoRecoverOnRestart !== undefined ? { autoRecoverOnRestart: opts.autoRecoverOnRestart } : {}),
-      ...(opts.redact ? { redact: opts.redact } : {}),
-    })
-    return { host, kv, svc }
+  function openSvc(options: Pick<WorkflowServiceOptions, 'autoRecoverOnRestart' | 'redact'> & {
+    dir?: string; behavior?: SpawnBehavior; notifyFailTimes?: number; kv?: WorkflowKvStore<RunHeader>
+  } = {}) {
+    const { behavior, notifyFailTimes, dir = dataDir, kv = createMemoryKvStore<RunHeader>(), ...config } = options
+    const host = makeHost(behavior, notifyFailTimes)
+    return { host, kv, svc: new WorkflowService({ dataDir: dir, host, kv, ...config }) }
   }
 
   it('启动地平线：onResolved 后立即返回 running 与完整 execution；慢任务随后完成并恰一次通知；durable 先登记', async () => {
@@ -117,10 +105,7 @@ describe('startBackgroundAgent', () => {
     assert.equal(existsSync(join(dataDir, 'runs', `${run.id}.jsonl`)), false)
     await svc.close()
 
-    const reopened = new WorkflowService({ dataDir, host, kv })
-    await reopened.init()
-    assert.equal(host.settledCalls.length, 1)
-    await reopened.close()
+    await checkOnRestart({ dataDir, host, kv }, () => assert.equal(host.settledCalls.length, 1))
   })
 
   it('前置错误同步抛出：spawn 在 onResolved 前失败当场 reject，不留僵尸 running，重启不补发报告', async () => {
@@ -133,10 +118,7 @@ describe('startBackgroundAgent', () => {
     assert.equal(readHeader(kv, item.key).notifyParentOnSettle, false)
     assert.equal(host.settledCalls.length, 0)
     await svc.close()
-    const reopened = new WorkflowService({ dataDir, host, kv })
-    await reopened.init()
-    assert.equal(host.settledCalls.length, 0)
-    await reopened.close()
+    await checkOnRestart({ dataDir, host, kv }, () => assert.equal(host.settledCalls.length, 0))
   })
 
   it('父信号隔离与显式 abort：onResolved 后父 signal 不误杀；abort(runId) 中止子会话并通知；onResolved 前父 signal 取消传播', async () => {
@@ -146,10 +128,10 @@ describe('startBackgroundAgent', () => {
     parentSignal.abort()
     await new Promise((r) => setTimeout(r, 80))
     assert.equal(svc.getRun(run.id).status, 'running')
-    assert.deepEqual(host.abortedConversations, [])
+    assert.deepEqual(host.guardedAborts, [])
 
     const abortP = svc.abort(run.id); host.release(); await abortP
-    assert.deepEqual(host.abortedConversations, [42])
+    assert.deepEqual(host.guardedAborts, [42])
     assert.equal(svc.getRun(run.id).status, 'aborted')
     assert.deepEqual(host.settledCalls.map((c) => c.summary.status), ['aborted'])
     await svc.close()
@@ -223,24 +205,20 @@ describe('startBackgroundAgent', () => {
     h1.release(); await s1.wait(run.id)
     assert.deepEqual({ c: h1.settledCalls.length, s: readHeader(kv1, run.id).status, n: readHeader(kv1, run.id).notifiedAt }, { c: 0, s: 'completed', n: undefined })
     await s1.close()
-    for (const _ of [1, 2]) {
-      const r = new WorkflowService({ dataDir, host: h1, kv: kv1 })
-      await r.init()
+    await checkOnRestart({ dataDir, host: h1, kv: kv1 }, () => {
       assert.equal(h1.settledCalls.length, 1)
       assert.equal(typeof readHeader(kv1, run.id).notifiedAt, 'number')
-      await r.close()
-    }
+    }, 2)
 
     const { host: h2, kv: kv2, svc: s2 } = openSvc({ behavior: { kind: 'hanging', execution: { conversationId: 42 } } })
     const { run: run2 } = await s2.startBackgroundAgent({ parentConversationId: 1, prompt: 'x' })
     const closing = s2.close()
-    await waitFor(() => h2.abortedConversations.length > 0, { timeoutMs: 3_000, intervalMs: 5 })
+    await waitFor(() => h2.guardedAborts.length > 0, { timeoutMs: 3_000, intervalMs: 5 })
     h2.release(); await closing
-    assert.deepEqual({ s: s2.getRun(run2.id).status, aborts: h2.abortedConversations, active: s2.listRuns().some((r) => r.id === run2.id && r.status === 'running'), calls: h2.settledCalls.length }, { s: 'aborted', aborts: [42], active: false, calls: 0 })
-    const r2 = new WorkflowService({ dataDir, host: h2, kv: kv2 })
-    await r2.init()
-    assert.deepEqual(h2.settledCalls.map((c) => c.summary.status), ['aborted'])
-    await r2.close()
+    assert.deepEqual({ s: s2.getRun(run2.id).status, aborts: h2.guardedAborts, active: s2.listRuns().some((r) => r.id === run2.id && r.status === 'running'), calls: h2.settledCalls.length }, { s: 'aborted', aborts: [42], active: false, calls: 0 })
+    await checkOnRestart({ dataDir, host: h2, kv: kv2 }, () => {
+      assert.deepEqual(h2.settledCalls.map((c) => c.summary.status), ['aborted'])
+    })
   })
 
   it.each([
@@ -288,11 +266,11 @@ describe('startBackgroundAgent', () => {
   })
 
   it('isHostClosing=true 关停期间：后台子代理与同步工作流落 cleanup_pending/settled、重启收割、非法 phase 拒绝、账本不留悬空 action_started', async () => {
-    const reopenAndReap = async (host: ProgrammableHost, kv: WorkflowKvStore<RunHeader>, cid: number, runId: string) => {
+    const reopenAndReap = async (host: ReturnType<typeof makeHost>, kv: WorkflowKvStore<RunHeader>, cid: number, runId: string) => {
       const r = new WorkflowService({ dataDir, host, kv, autoRecoverOnRestart: false })
-      await r.prepareRecovery(); assert.deepEqual(host.abortedConversations, [cid])
+      await r.prepareRecovery(); assert.deepEqual(host.guardedAborts, [cid])
       await r.init(); await r.awaitPreparedChildrenSettled()
-      assert.deepEqual(host.abortedConversations, [cid, cid])
+      assert.deepEqual(host.guardedAborts, [cid, cid])
       assert.equal(readHeader(kv, runId).phase, 'settled')
       await r.close()
     }
@@ -307,7 +285,7 @@ describe('startBackgroundAgent', () => {
     const { run: completedRun } = await svc.startBackgroundAgent({ parentConversationId: 1, prompt: 'finish-right-before-harness-close' })
     hostClosing = true; shutdownRej.reject(new Error('Session is closed')); host.release()
     await svc.wait(run.id); await svc.wait(completedRun.id)
-    assert.deepEqual({ s: readHeader(kv, run.id).status, p: readHeader(kv, run.id).phase, cs: readHeader(kv, completedRun.id).status, cp: readHeader(kv, completedRun.id).phase, cr: readRunDetail(dataDir, completedRun.id).result, a: host.abortedConversations.length, c: host.settledCalls.length }, { s: 'aborted', p: 'cleanup_pending', cs: 'completed', cp: 'settled', cr: 'real-finished-result', a: 0, c: 0 })
+    assert.deepEqual({ s: readHeader(kv, run.id).status, p: readHeader(kv, run.id).phase, cs: readHeader(kv, completedRun.id).status, cp: readHeader(kv, completedRun.id).phase, cr: readRunDetail(dataDir, completedRun.id).result, a: host.guardedAborts.length, c: host.settledCalls.length }, { s: 'aborted', p: 'cleanup_pending', cs: 'completed', cp: 'settled', cr: 'real-finished-result', a: 0, c: 0 })
     hostClosing = false
     await reopenAndReap(host, kv, 55, run.id)
     assert.equal(host.settledCalls.length, 2)
@@ -321,7 +299,7 @@ describe('startBackgroundAgent', () => {
     h2.spawnAgent = async (req) => { req.onResolved?.({ conversationId: 77 }); wfEntered.resolve(); return await wfRej.promise }
     const wfRun = await s2.run({ conversationId: 1, script: 'export const meta = { name: "sync-close", description: "test" }\nreturn await agent("child")' })
     await wfEntered.promise; wfClosing = true; wfRej.reject(new Error('Session is closed')); await s2.wait(wfRun.id)
-    assert.deepEqual({ s: readHeader(kv2, wfRun.id).status, p: readHeader(kv2, wfRun.id).phase, a: h2.abortedConversations.length, c: h2.settledCalls.length }, { s: 'aborted', p: 'cleanup_pending', a: 0, c: 0 })
+    assert.deepEqual({ s: readHeader(kv2, wfRun.id).status, p: readHeader(kv2, wfRun.id).phase, a: h2.guardedAborts.length, c: h2.settledCalls.length }, { s: 'aborted', p: 'cleanup_pending', a: 0, c: 0 })
     wfClosing = false
     await reopenAndReap(h2, kv2, 77, wfRun.id)
     assert.equal(h2.settledCalls.length, 0)
@@ -389,7 +367,7 @@ describe('startBackgroundAgent', () => {
     h1.isHostClosing = () => { disposed = true; return true }
     h1.release()
     assert.equal(await s1.wait(run.id), 'done-result')
-    assert.deepEqual({ s: s1.getRun(run.id).status, r: readsWhileDisposed, a: h1.abortedConversations }, { s: 'completed', r: [], a: [] })
+    assert.deepEqual({ s: s1.getRun(run.id).status, r: readsWhileDisposed, a: h1.guardedAborts }, { s: 'completed', r: [], a: [] })
     await s1.close()
 
     let configReads = 0
@@ -398,7 +376,7 @@ describe('startBackgroundAgent', () => {
     await s2.init(); configReads = 0
     const { run: run2 } = await s2.startBackgroundAgent({ parentConversationId: 1, prompt: '显式中止' })
     await s2.abort(run2.id)
-    assert.deepEqual({ s: s2.getRun(run2.id).status, a: h2.abortedConversations, r: configReads }, { s: 'aborted', a: [42], r: 0 })
+    assert.deepEqual({ s: s2.getRun(run2.id).status, a: h2.guardedAborts, r: configReads }, { s: 'aborted', a: [42], r: 0 })
     await s2.close()
 
     // 2. model 持久化（隐式解析 + 显式 preResolveFail 保留）

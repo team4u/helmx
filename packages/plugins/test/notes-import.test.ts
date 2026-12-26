@@ -7,7 +7,7 @@ import assert from 'node:assert/strict'
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { test } from 'vitest'
-import { NOTES_MAX_FILE_BYTES, NOTES_PLUGIN_ID, type ImportNoteResult, type NoteReadResult, type SearchNotesResult } from '../src/notes/contracts.js'
+import { NOTES_MAX_FILE_BYTES, NOTES_PLUGIN_ID, type ImportNoteResult, type NoteReadResult } from '../src/notes/contracts.js'
 import { decodeStrictUtf8NoteText } from '../src/notes/import-note.js'
 import { PNG_1X1_BYTES, createSimulatedRemoteFabricFactory, openNotesTestDir, openNotesTestVault, openSimulatedRemoteKernel } from './helpers/notes-test-harness.js'
 import { assertRejectsCode } from './helpers/plugin-test-env.js'
@@ -41,12 +41,12 @@ test('builtin:notes.import: artifact import, relative/absolute sourcePath, restr
   const art = await h.kernel.artifacts.register(conv.id, artFile, { name: 'microkernel-notes.md', mimeType: 'text/markdown' })
 
   const rev0 = h.readRev()
-  const imp = await h.invoke<ImportNoteResult>('import', { artifactId: art.id }, { conversationId: conv.id })
+  const imp = await h.invoke('import', { artifactId: art.id }, { conversationId: conv.id })
   assert.ok(imp.sourceKind === 'artifact' && imp.title === 'microkernel-notes' && imp.path.startsWith('inbox/') && !('content' in imp) && h.readRev() > rev0)
-  const saved = await h.invoke<NoteReadResult>('read', { path: imp.path })
+  const saved = await h.invoke('read', { path: imp.path })
   assert.ok(!saved.content.includes(secret) && saved.content.startsWith('# Microkernel Notes\n'))
-  assert.ok((await h.invoke<SearchNotesResult>('search', { query: 'Microkernel' })).hits.some((x) => x.path === imp.path))
-  assert.equal((await h.invoke<ImportNoteResult>('import', { artifactId: art.id }, { conversationId: conv.id })).title, 'microkernel-notes 2')
+  assert.ok((await h.invoke('search', { query: 'Microkernel' })).hits.some((x) => x.path === imp.path))
+  assert.equal((await h.invoke('import', { artifactId: art.id }, { conversationId: conv.id })).title, 'microkernel-notes 2')
 
   const pngFile = path.join(staging, 'diagram.png')
   await writeFile(pngFile, PNG_1X1_BYTES)
@@ -60,7 +60,7 @@ test('builtin:notes.import: artifact import, relative/absolute sourcePath, restr
   ] as const) await assertRejectsCode(() => h.invoke('import', { ...input }, ctx), 'validation_error', 400)
 
   await h.invoke('add_vault', { path: extVaultDir, id: 'work', label: 'Work' })
-  const relImp = await h.invoke<ImportNoteResult>('import', { sourcePath: 'docs/spec.md', vault: 'work', folder: 'specs', title: 'API Spec' }, { conversationId: conv.id })
+  const relImp = await h.invoke('import', { sourcePath: 'docs/spec.md', vault: 'work', folder: 'specs', title: 'API Spec' }, { conversationId: conv.id })
   assert.deepEqual({ vault: relImp.vault, kind: relImp.sourceKind, path: relImp.path }, { vault: 'work', kind: 'file', path: 'specs/API Spec.md' })
   assert.equal(await readFile(path.join(extVaultDir, 'specs/API Spec.md'), 'utf8'), '# Relative Spec\n\nBody.\n')
 
@@ -68,7 +68,7 @@ test('builtin:notes.import: artifact import, relative/absolute sourcePath, restr
   await h.kernel.profiles.save({ id: 'sandboxed', name: 'S', nodeId: 'local', restrictToCwd: true, cwd: workDir })
   const rConv = await h.kernel.conversations.createConversation({ profileId: 'sandboxed', cwd: workDir })
   await assertRejectsCode(() => h.invoke('import', { sourcePath: path.join(outsideDir, 'outside.md') }, { conversationId: rConv.id }), 'path_outside_workspace', 403)
-  assert.equal((await h.invoke<ImportNoteResult>('import', { sourcePath: 'docs/spec.md' }, { conversationId: rConv.id })).title, 'spec')
+  assert.equal((await h.invoke('import', { sourcePath: 'docs/spec.md' }, { conversationId: rConv.id })).title, 'spec')
 
   // Remote sourcePath online/offline
   const remoteDir = await openNotesTestDir(t, 'helmx-notes-import-rem-', { 'remote-report.md': '# Remote Report\n' })

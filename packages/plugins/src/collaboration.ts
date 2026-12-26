@@ -3,7 +3,8 @@ import {
   CONVERSATION_HEADER_SLOT, HELMX_EXTERNAL_AGENT_CONTEXT_CAPABILITY_ID, OVERVIEW_CARD_META_SLOT,
   type ExternalAgentContextCapability, type ExternalAgentContextContribution, type HelmxPluginContext, type PluginDefinition,
 } from '@helmx/protocol'
-import { loadManagedSkillAsset, resolvePluginClientAssets } from './asset-paths.js'
+import { registerCompanionSkill } from './companion-skill.js'
+import { resolvePluginClientAssets } from './asset-paths.js'
 import { registerConversationQueries } from './collaboration/activity.js'
 import {
   COLLABORATION_CAPABILITY_ID, COLLABORATION_PLUGIN_ID, scopeProvider, type Collaboration, type Coordination,
@@ -62,14 +63,7 @@ export function createCollaborationPlugin(): PluginDefinition {
     }, icon: 'message-square', version: '0.1.0',
     ...resolvePluginClientAssets(COLLABORATION_PLUGIN_ID, 'collaboration', 'collaboration_client_missing'),
     definePlugin(ctx) {
-      ctx.service({
-        id: 'collaboration-skill', stop() {},
-        async start() {
-          await ctx.host.skills.ensureSkill(loadManagedSkillAsset({
-            pluginId: ctx.pluginId, skillId: 'collaboration', relativeDir: 'collaboration/skill', missingErrorCode: 'collaboration_skill_missing',
-          }))
-        },
-      })
+      registerCompanionSkill(ctx, 'collaboration')
       // Keep invalidations bounded. A new activation or a gap beyond the window requires revalidation.
       const revision = ctx.doc<CollaborationRevision>('revision', { generation: randomUUID(), revision: 0, recent: [] }, { public: true, durable: false })
       const changed = (id: string | string[] = '') => {

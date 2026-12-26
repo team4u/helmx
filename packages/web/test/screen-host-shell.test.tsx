@@ -1,62 +1,35 @@
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
-import { describe, beforeAll, afterEach, test } from 'vitest'
+import { describe, test } from 'vitest'
 import * as React from 'react'
 import { act } from 'react'
+import { withShortcutListener } from './helpers/shortcuts-harness.js'
 import type { ToastNotice } from '../src/lib/types.js'
-import { actClick, ensureHappyDom, flushMacrotask, mountDomRoot, type MountedDomRoot } from './helpers/dom-harness.js'
-import { stubFetch } from './helpers/fetch-stub.js'
+import { actClick, ensureHappyDom, flushMacrotask } from './helpers/dom-harness.js'
 import { makeConversation, makeTestStore, stubStoreActions } from './helpers/fixtures.js'
 
 ensureHappyDom()
 const { Screen, ScreenToolbar } = await import('@helmx/ui')
-const { resetPluginClientCache, seedPluginClientModule } = await import('../src/lib/plugin-client.js')
-const { HostStoreProviders } = await import('./helpers/host-store.js')
-const { mountSharedPluginNamespaces } = await import('./helpers/builtin-clients.js')
+const { setupScreenSuite } = await import('./helpers/screen-harness.js')
 const { ScreenHost } = await import('../src/screens/ScreenHost.js')
 const { OmniboxModal } = await import('../src/omnibox/OmniboxModal.js')
 const { AuthGate } = await import('../src/shell/AuthGate.js')
 const { ToastOverlay } = await import('../src/shell/ToastOverlay.js')
 const { Sidebar } = await import('../src/shell/Sidebar.js')
 
-let mounted: MountedDomRoot | undefined
-let restoreFetch: (() => void) | undefined
-
-async function mount(element: React.ReactElement): Promise<HTMLElement> {
-  mounted?.unmount()
-  mounted = await mountDomRoot(element)
-  return mounted.host
-}
-
-function seedAndStub(pluginId: string, modulePath: string, exportsObj: Record<string, unknown>, hash: string): void {
-  seedPluginClientModule(pluginId, modulePath, exportsObj, hash)
-  restoreFetch?.()
-  restoreFetch = stubFetch(async (input) =>
-    String(input).includes(`/api/plugins/${pluginId}/client.mjs`)
-      ? new Response('', { status: 200, headers: { 'x-helmx-client-hash': hash } })
-      : new Response('{}', { status: 200 }),
-  )
-}
+const { seedScreens, mountScreen, render } = setupScreenSuite()
+const seedAndStub = (pluginId: string, module: string, exports: Record<string, unknown>, hash: string) =>
+  seedScreens([[pluginId, exports, hash, module]])
 
 const screenContrib = (pluginId: string, id: string, label: string, module: string, exp: string) => ({
   pluginId, surface: 'screen' as const, spec: { id, label, client: { module, export: exp } },
 })
 
 describe('screen-host-shell', () => {
-  beforeAll(() => { mountSharedPluginNamespaces({ realHooks: true }) })
-
-  afterEach(() => {
-    mounted?.unmount()
-    mounted = undefined
-    document.body.innerHTML = ''
-    restoreFetch?.()
-    restoreFetch = undefined
-    resetPluginClientCache()
-  })
 
   test('ScreenHost 双重头部去重容器、ScreenProps 注入与缺失视图 warn 原语', async () => {
     const emptyStore = makeTestStore({ primaryTarget: { kind: 'screen', pluginId: 'ext:missing', screenId: 'overview' } })
-    let host = await mount(<HostStoreProviders value={emptyStore}><ScreenHost pluginId="ext:missing" screenId="overview" /></HostStoreProviders>)
+    let host = await render(emptyStore, <ScreenHost pluginId="ext:missing" screenId="overview" />)
     const warnBox = host.querySelector('.callout.callout-warn')!
     const missingPane = host.querySelector<HTMLElement>('.helmx-pane.screen-pane')!
     assert.ok(warnBox !== null && host.querySelector('.screen-host-body[data-screen-host="true"]') !== null)
@@ -92,8 +65,7 @@ describe('screen-host-shell', () => {
     const realSetScreenParams = activeStore.actions.setScreenParams
     stubStoreActions(activeStore, { setScreenParams: (patch, options) => { paramCalls.push({ patch, options }); realSetScreenParams(patch, options) } })
 
-    host = await mount(<HostStoreProviders value={activeStore}><ScreenHost pluginId="ext-demo" screenId="board" /></HostStoreProviders>)
-    await flushMacrotask(0)
+    host = await mountScreen(activeStore, <ScreenHost pluginId="ext-demo" screenId="board" />)
     const topbar = host.querySelector('.pane-topbar')!
     const stage = host.querySelector<HTMLElement>('.screen-host-body[data-screen-host="true"]')!
     assert.deepEqual([...host.querySelector<HTMLElement>('.helmx-pane.screen-pane')!.children].map((el) => el.className),
@@ -106,15 +78,14 @@ describe('screen-host-shell', () => {
     const primaryProps = receivedProps.at(-1)!
     assert.ok(primaryProps.pluginId === 'ext-demo' && primaryProps.screenId === 'board' && primaryProps.isSplit === false)
     assert.deepEqual(primaryProps.params, { view: 'main' })
-    ;(primaryProps.setParams as (p: Record<string, string | undefined>, o?: { push?: boolean }) => void)({ tab: 'overview' }, { push: true })
+    act(() => (primaryProps.setParams as (p: Record<string, string | undefined>, o?: { push?: boolean }) => void)({ tab: 'overview' }, { push: true }))
 
-    await mount(<HostStoreProviders value={activeStore}><ScreenHost pluginId="ext-demo" screenId="board" isSplit /></HostStoreProviders>)
-    await flushMacrotask(0)
+    await mountScreen(activeStore, <ScreenHost pluginId="ext-demo" screenId="board" isSplit />)
     const splitProps = receivedProps.at(-1)!
     assert.equal(splitProps.isSplit, true)
     assert.deepEqual(splitProps.params, { view: 'right' })
     assert.deepEqual(receivedScopes.at(-1), { hasScope: true, params: { view: 'right' }, isSplit: true })
-    ;(splitProps.setParams as (p: Record<string, string | undefined>, o?: { push?: boolean }) => void)({ tab: 'logs' }, { push: false })
+    act(() => (splitProps.setParams as (p: Record<string, string | undefined>, o?: { push?: boolean }) => void)({ tab: 'logs' }, { push: false }))
     assert.deepEqual(paramCalls, [
       { patch: { tab: 'overview' }, options: { split: false, push: true } },
       { patch: { tab: 'logs' }, options: { split: true, push: false } },
@@ -135,16 +106,14 @@ describe('screen-host-shell', () => {
       ],
     })
     for (const [screenId, layout, testId, text] of [['title-only', 'contained', 'title-only-body', '纯正文'], ['full-bleed', 'full-bleed', 'canvas-body', '宽画布']] as const) {
-      host = await mount(<HostStoreProviders value={modesStore}><ScreenHost pluginId="ext-demo" screenId={screenId} /></HostStoreProviders>)
-      await flushMacrotask(0)
+      host = await mountScreen(modesStore, <ScreenHost pluginId="ext-demo" screenId={screenId} />)
       const st = host.querySelector<HTMLElement>('.screen-host-body[data-screen-host="true"]')!
       assert.ok(st.querySelector('.screen-header') === null && st.querySelector('.screen-title') === null)
       assert.equal(st.querySelector('.screen-container')?.getAttribute('data-screen-layout'), layout)
       assert.equal(st.querySelector(`[data-testid="${testId}"]`)?.textContent, text)
     }
 
-    host = await mount(<HostStoreProviders value={modesStore}><ScreenHost pluginId="ext-demo" screenId="actions-only" /></HostStoreProviders>)
-    await flushMacrotask(0)
+    host = await mountScreen(modesStore, <ScreenHost pluginId="ext-demo" screenId="actions-only" />)
     const actionsStage = host.querySelector<HTMLElement>('.screen-host-body[data-screen-host="true"]')!
     assert.ok(actionsStage.querySelector('.screen-header') === null && actionsStage.querySelector('button') === null && host.querySelector('.pane-topbar .pane-actions .split-toggle-btn') === null)
     assert.equal(host.querySelector('.pane-topbar .pane-actions-slot .stack-row button')?.textContent, '新建映射')
@@ -168,15 +137,12 @@ describe('screen-host-shell', () => {
       rightTarget: { kind: 'screen', pluginId: 'ext-demo', screenId: 'with-toolbar' },
       uiContributions: [screenContrib('ext-demo', 'with-toolbar', '带工具栏视图', 'toolbar.tsx', 'WithToolbar')],
     })
-    host = await mount(
-      <HostStoreProviders value={toolbarStore}>
-        <div className="split-test-wrapper">
-          <div data-pane="primary"><ScreenHost pluginId="ext-demo" screenId="with-toolbar" /></div>
-          <div data-pane="split"><ScreenHost pluginId="ext-demo" screenId="with-toolbar" isSplit /></div>
-        </div>
-      </HostStoreProviders>,
+    host = await mountScreen(toolbarStore,
+      <div className="split-test-wrapper">
+        <div data-pane="primary"><ScreenHost pluginId="ext-demo" screenId="with-toolbar" /></div>
+        <div data-pane="split"><ScreenHost pluginId="ext-demo" screenId="with-toolbar" isSplit /></div>
+      </div>,
     )
-    await flushMacrotask(0)
     for (const side of ['primary', 'split'] as const) {
       const pane = host.querySelector<HTMLElement>(`[data-pane="${side}"] .helmx-pane.screen-pane`)!
       assert.deepEqual([...pane.children].map((el) => el.className), ['pane-topbar', 'screen-host-toolbar-slot', 'screen-host-body'])
@@ -215,8 +181,7 @@ describe('screen-host-shell', () => {
       primaryTarget: { kind: 'screen', pluginId: 'ext-title-pop', screenId: 'demo' },
       uiContributions: [screenContrib('ext-title-pop', 'demo', '详情演示视图', 'index.tsx', 'TitlePopoverDemo')],
     })
-    const host = await mount(<HostStoreProviders value={store}><ScreenHost pluginId="ext-title-pop" screenId="demo" /></HostStoreProviders>)
-    await flushMacrotask(0)
+    const host = await mountScreen(store, <ScreenHost pluginId="ext-title-pop" screenId="demo" />)
 
     const titleGroup = host.querySelector<HTMLElement>('.pane-topbar .pane-title-group')!
     const triggerBtn = titleGroup.querySelector<HTMLButtonElement>('button.pane-title.pane-title-btn[data-testid="screen-title-popover-trigger"]')!
@@ -233,10 +198,7 @@ describe('screen-host-shell', () => {
   })
 
   test('CommandPaletteModal 单键快捷键徽章、聚焦分屏上下文与空查询排序', async () => {
-    const dispatched: Array<CustomEvent> = []
-    const onShortcut = (ev: Event) => { dispatched.push(ev as CustomEvent) }
-    window.addEventListener('helmx:shortcut', onShortcut)
-    try {
+    await withShortcutListener(async dispatched => {
       const store = makeTestStore({
         activeModal: { kind: 'command-palette' },
         conversations: [1, 2, 3, 4, 5, 6, 7].map((id) => makeConversation({ id, title: `最近话题 ${id}`, updatedAt: id * 100 })),
@@ -245,8 +207,7 @@ describe('screen-host-shell', () => {
         focusedPanel: 'split',
       })
       let closed = false
-      await mount(<HostStoreProviders value={store}><OmniboxModal onClose={() => { closed = true }} /></HostStoreProviders>)
-      await flushMacrotask(0)
+      await mountScreen(store, <OmniboxModal onClose={() => { closed = true }} />)
 
       const modal = document.querySelector<HTMLElement>('.helmx-modal[aria-label="Command palette and global search"]')!
       const hints = [...modal.querySelectorAll<HTMLElement>('.helmx-kbd')]
@@ -263,13 +224,13 @@ describe('screen-host-shell', () => {
 
       await actClick(allRows[modelIdx]!)
       assert.equal(closed, true)
-      assert.deepEqual(dispatched.map((ev) => ev.detail), [{ action: 'toggle-model-picker', panel: 'split' }])
-    } finally { window.removeEventListener('helmx:shortcut', onShortcut) }
+      assert.deepEqual(dispatched, [{ action: 'toggle-model-picker', panel: 'split' }])
+    })
   })
 
   test('AuthGate / ToastOverlay / Sidebar 原语与折叠按钮及零 Emoji / 零原生 select', async () => {
     const authStore = makeTestStore({ authConfigured: false, authenticated: false })
-    let host = await mount(<HostStoreProviders value={authStore}><AuthGate /></HostStoreProviders>)
+    let host = await render(authStore, <AuthGate />)
     const authLabels = [...host.querySelectorAll('label.helmx-field-label')]
     const authInputs = [...host.querySelectorAll('input.input')]
     assert.ok(host.querySelector('.helmx-card.auth-gate-card') !== null && authLabels.length === 2 && authInputs.length === 2)
@@ -284,7 +245,7 @@ describe('screen-host-shell', () => {
         { id: 'n-warn', type: 'notification', level: 'warning', title: '操作提示', createdAt: 2000 },
       ],
     })
-    host = await mount(<HostStoreProviders value={toastStore}><ToastOverlay /></HostStoreProviders>)
+    host = await render(toastStore, <ToastOverlay />)
     assert.ok((host.querySelector<HTMLElement>('.toast-overlay[role="region"]')!.getAttribute('aria-label') ?? '').trim().length > 0)
     const errToast = host.querySelector<HTMLElement>('[data-notice-id="n-err"].toast-item[data-level="error"][role="alert"]')!
     const warnToast = host.querySelector<HTMLElement>('[data-notice-id="n-warn"].toast-item[data-level="warning"][role="status"]')!
@@ -301,7 +262,7 @@ describe('screen-host-shell', () => {
     ]
     const viewStore = makeTestStore({ notices: targetNotices.slice(0, 2) })
     stubStoreActions(viewStore, { openTarget: (t) => openedTargets.push(t), dismissNotice: (id) => dismissedIds.push(id) })
-    host = await mount(<HostStoreProviders value={viewStore}><ToastOverlay /></HostStoreProviders>)
+    host = await render(viewStore, <ToastOverlay />)
     const viewToast = host.querySelector<HTMLElement>('[data-notice-id="n-view"]')!
     const convToast = host.querySelector<HTMLElement>('[data-notice-id="n-conv"]')!
     assert.ok(!viewToast.hasAttribute('data-compact') && viewToast.textContent?.includes('x'.repeat(200)))
@@ -323,7 +284,7 @@ describe('screen-host-shell', () => {
     const stackStore = makeTestStore({
       notices: [1, 2, 3, 4, 5].map((n) => ({ id: `n-${n}`, type: 'notification', level: 'info' as const, title: `通知 ${n}`, createdAt: 4000 + n })),
     })
-    host = await mount(<HostStoreProviders value={stackStore}><ToastOverlay /></HostStoreProviders>)
+    host = await render(stackStore, <ToastOverlay />)
     const renderedIds = () => [...host.querySelectorAll('.toast-item')].map((el) => el.getAttribute('data-notice-id'))
     assert.deepEqual(renderedIds(), ['n-5', 'n-4'])
     assert.ok(host.querySelector('.toast-close-btn') === null)
@@ -338,7 +299,7 @@ describe('screen-host-shell', () => {
     for (const [collapsed, btnSel] of [[false, '.desktop-sidebar-collapse-btn'], [true, '.desktop-sidebar-expand-btn']] as const) {
       const s = makeTestStore({ sidebarCollapsed: collapsed })
       stubStoreActions(s, { toggleSidebarCollapsed: () => { toggleCount += 1; s.actions.setSidebarCollapsed(!collapsed) } })
-      host = await mount(<HostStoreProviders value={s}><Sidebar /></HostStoreProviders>)
+      host = await render(s, <Sidebar />)
       await actClick(host.querySelector<HTMLButtonElement>(btnSel)!)
     }
     assert.equal(toggleCount, 2)

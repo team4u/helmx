@@ -2,7 +2,7 @@ import { HelmxError, s, type HelmxPluginContext, type Infer } from '@helmx/proto
 import { artifactOptions, artifactOutput, readArtifacts, type ConversationArtifactPage } from '../collaboration/artifacts.js'
 import { projectRoots } from './activity.js'
 import { projectIdSchema } from './contracts.js'
-import type { ProjectStore } from './ports.js'
+import type { ProjectStore } from './store.js'
 
 export type ProjectArtifactPage = ConversationArtifactPage
 const inputSchema = s.extend(artifactOptions, { projectId: projectIdSchema })

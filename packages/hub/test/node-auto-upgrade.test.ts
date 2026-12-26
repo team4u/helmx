@@ -24,7 +24,7 @@ import {
 } from '@helmx/protocol'
 import { hubVersion } from '@helmx/kernel'
 import { fauxAssistantMessage, fauxProvider } from '@earendil-works/pi-ai/providers/faux'
-import { openHubHttpEnv } from './helpers/hub-test-env.js'
+import { openHubTestEnv } from './helpers/hub-test-env.js'
 import {
   DEFAULT_AUTO_UPGRADE_CONNECT_DWELL_MS,
   DEFAULT_AUTO_UPGRADE_RECONNECT_DWELL_MS,
@@ -36,7 +36,7 @@ import {
 const waitFor = (cond: () => boolean | Promise<boolean>, timeoutMs: number, what: string) =>
   kitWaitFor(cond, { timeoutMs, intervalMs: 10, message: `wait timed out: ${what}` })
 
-const authHeaders = (token: string) => ({ authorization: `Bearer ${token}`, 'content-type': 'application/json' })
+const jsonHeaders = { headers: { 'content-type': 'application/json' } }
 
 type CoordinatorOptions = ConstructorParameters<typeof NodeAutoUpgradeCoordinator>[0]
 function createTestCoordinator(t: TestContext, overrides: Partial<CoordinatorOptions> & { policy?: NodeAutoUpgradeRetryPolicy } = {}) {
@@ -115,7 +115,8 @@ async function openHubApp(t: TestContext, options: {
   nodeUpgradeTimeoutMs?: number; faux?: ReturnType<typeof fauxProvider>; prefix?: string
 } = {}) {
   const { faux, nodeAutoUpgradePolicy, ...hubOptions } = options
-  const env = await openHubHttpEnv({
+  const env = await openHubTestEnv({
+    transport: 'http',
     ...hubOptions,
     builtinFactories: [],
     prefix: options.prefix ?? 'helmx-auto-upg-',
@@ -203,7 +204,7 @@ describe('node-auto-upgrade (concurrent)', { concurrent: true }, () => {
     await waitFor(() => appSrc.nodeOf('src-dev-node')?.autoUpgrade?.status === 'source_skipped', 5_000, 'source_skipped')
     await delay(30)
     assert.equal(srcNode.upgradeCalls.length, 0)
-    const listed = ((await (await fetch(`${appSrc.hub.url}/api/nodes`, { headers: authHeaders(appSrc.token) })).json()) as NodeInfo[]).find((n) => n.id === 'src-dev-node')
+    const listed = (await appSrc.call<NodeInfo[]>('GET', '/api/nodes', undefined, jsonHeaders)).body.find((n) => n.id === 'src-dev-node')
     assert.deepEqual([listed?.installMode, listed?.autoUpgrade?.status, listed?.autoUpgrade?.targetVersion], ['source', 'source_skipped', hubVersion()])
     assert.match(listed?.autoUpgrade?.reason ?? '', /source_mode/)
     assert.equal(srcEvs.some((e) => e.type === 'notification'), false)
@@ -362,14 +363,14 @@ describe('node-auto-upgrade (concurrent)', { concurrent: true }, () => {
         const l1 = await provisionNode(appUnk, 'legacy-code2', '0.0.1', { initialPlan: okPlan() })
         await waitFor(() => appUnk.nodeOf('legacy-code2')?.autoUpgrade?.status === 'unknown_mode', 10_000, 'unknown_mode')
         appUnk.autoUpgrade.onHubReady(); await delay(60); assert.equal(l1.upgradeCalls.length, 0)
-        const info = ((await (await fetch(`${appUnk.hub.url}/api/nodes`, { headers: authHeaders(appUnk.token) })).json()) as NodeInfo[]).find((n) => n.id === 'legacy-code2')
+        const info = (await appUnk.call<NodeInfo[]>('GET', '/api/nodes', undefined, jsonHeaders)).body.find((n) => n.id === 'legacy-code2')
         assert.deepEqual([info?.installMode, info?.autoUpgrade?.status, info?.autoUpgrade?.attempts, info?.autoUpgrade?.nextRetryAt], [undefined, 'unknown_mode', 0, undefined])
         assert.equal(evs.filter((e) => e.type === 'notification').length, 0)
 
         l1.close(); await appUnk.waitOffline('legacy-code2')
         const l2 = await connectFixtureNode(appUnk.wsUrl, 'legacy-code2', l1.nodeToken, '0.0.1', { initialPlan: okPlan() })
         await delay(50); assert.equal(l2.upgradeCalls.length, 0)
-        const man = await fetch(`${appUnk.hub.url}/api/nodes/legacy-code2/upgrade`, { method: 'POST', headers: authHeaders(appUnk.token), body: JSON.stringify({ targetVersion: hubVersion() }) })
+        const man = await appUnk.call('POST', '/api/nodes/legacy-code2/upgrade', { targetVersion: hubVersion() })
         assert.equal(man.status, 200)
         await appUnk.waitConverged('legacy-code2'); l2.close()
 
@@ -400,7 +401,7 @@ describe('node-auto-upgrade (concurrent)', { concurrent: true }, () => {
         const n2 = await connectFixtureNode(appExh.wsUrl, 'exhaust-node', n1.nodeToken, '0.0.1', { installMode: 'release', initialPlan: okPlan() })
         t.onTestFinished(() => n2.close())
         await delay(80); assert.equal(n2.upgradeCalls.length, 0)
-        assert.equal((await fetch(`${appExh.hub.url}/api/nodes/exhaust-node/upgrade`, { method: 'POST', headers: authHeaders(appExh.token), body: JSON.stringify({ targetVersion: hubVersion() }) })).status, 200)
+        assert.equal((await appExh.call('POST', '/api/nodes/exhaust-node/upgrade', { targetVersion: hubVersion() })).status, 200)
         await appExh.waitConverged('exhaust-node')
       })(),
 
@@ -418,11 +419,11 @@ describe('node-auto-upgrade (concurrent)', { concurrent: true }, () => {
             return p.rpcResult
           },
         })
-        const r = await fetch(`${appRetry.hub.url}/api/nodes/retry-ui-node/auto-upgrade/retry`, { method: 'POST', headers: authHeaders(appRetry.token) })
+        const r = await appRetry.request('POST', '/api/nodes/retry-ui-node/auto-upgrade/retry', undefined, jsonHeaders)
         assert.equal(r.status, 200)
         assert.equal(((await r.json()) as any).autoUpgrade.targetVersion, hubVersion())
         await appRetry.waitConverged('retry-ui-node')
-        const r2 = await fetch(`${appRetry.hub.url}/api/nodes/retry-ui-node/auto-upgrade/retry`, { method: 'POST', headers: authHeaders(appRetry.token) })
+        const r2 = await appRetry.request('POST', '/api/nodes/retry-ui-node/auto-upgrade/retry', undefined, jsonHeaders)
         assert.equal(r2.status, 409)
         assert.equal(((await r2.json()) as any).error.code, 'node_already_up_to_date')
       })(),

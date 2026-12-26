@@ -24,21 +24,11 @@ export interface CenterNavigateOptions {
   history?: 'push' | 'replace'
 }
 
-export interface CenterDialogNavigation<K extends CenterTargetKind, T> {
-  target: CenterTarget<K> | null
-  selectedId: string | undefined
-  selectedItem: T | null
-  isCreating: boolean
-  isDialogOpen: boolean
-  select: (id: string) => void
-  openCreate: () => void
-  close: () => void
-  navigate: (target: ResolvedTarget, opts?: CenterNavigateOptions) => void
-}
+export type CenterDialogNavigation<K extends CenterTargetKind, T extends { id: string }> = ReturnType<typeof useCenterDialogNavigation<K, T>>
 
 export function useCenterDialogNavigation<K extends CenterTargetKind, T extends { id: string }>({
   kind, isSplit, items, readSelectedId, buildTarget, createId,
-}: UseCenterDialogNavigationOptions<K, T>): CenterDialogNavigation<K, T> {
+}: UseCenterDialogNavigationOptions<K, T>) {
   const target = useCenterTarget(kind, isSplit)
   const actions = useStoreActions()
   const selectedId = target !== null ? readSelectedId(target) : undefined
@@ -55,7 +45,7 @@ export function useCenterDialogNavigation<K extends CenterTargetKind, T extends 
   )
   return {
     target, selectedId, selectedItem, isCreating, isDialogOpen, navigate,
-    select: (id) => navigate(buildTarget(id)),
+    select: (id: string) => navigate(buildTarget(id)),
     openCreate: () => { if (createId !== undefined) navigate(buildTarget(createId)) },
     close: () => navigate(buildTarget()),
   }

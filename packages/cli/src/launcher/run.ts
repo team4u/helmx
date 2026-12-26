@@ -2,25 +2,15 @@
 import type { ChildProcess } from 'node:child_process'
 import fsp from 'node:fs/promises'
 import process from 'node:process'
-import { readCurrentRelease, readLogFrom, readLogTailBounded } from '@helmx/env-io'
-import type { HubUpdateCore } from '@helmx/env-io/hub-payload'
-import { DEFAULTS, pathsOf } from './layout.js'
-import { readPidRecord, removePidFileIfMatch, type LaunchConfig } from './records.js'
+import { hubLogPath, readCurrentRelease, readLogFrom, readLogTailBounded, readHubPidRecord, removeHubPidRecordIfMatch } from '@helmx/env-io'
+import { DEFAULTS } from './layout.js'
 import { isAliveOf, UsageError, type LauncherIo } from './io.js'
 import { refuseIfHubRunning, startHub, stopHubGraceful, terminateHubPid } from './process.js'
-import { performHubUpdate } from './update.js'
+import { performHubUpdate, type PerformUpdateOptions, type UpdateSource } from './update.js'
 
-export interface RunHubOptions {
-  io: LauncherIo
-  root: string
-  pkgName: string
-  registryUrl?: string
-  tag?: string
-  launchFlags?: LaunchConfig
-  core?: HubUpdateCore
-  fetchFn?: typeof fetch
-  healthTimeoutMs?: number
-  pollMs?: number
+type LaunchOptions = Pick<PerformUpdateOptions, 'io' | 'root' | 'launchFlags' | 'healthTimeoutMs' | 'fetchFn' | 'pollMs'>
+
+export interface RunHubOptions extends LaunchOptions, UpdateSource {
   stopTimeoutMs?: number
   stopEscalationWaitMs?: number
   shutdownSignal?: Promise<void>
@@ -50,54 +40,49 @@ async function followLog(state: FollowState, io: LauncherIo, isAlive: (pid: numb
   }
 }
 
-async function launchHubToAttach(options: RunHubOptions, tag: string): Promise<FollowState> {
-  if ((await readCurrentRelease(options.root)) !== null) {
+/** Resolve the package and registry lazily for detached starts of an existing release. */
+export async function launchHub(options: LaunchOptions, bootstrap: () => UpdateSource, foreground: boolean): Promise<FollowState> {
+  const { io, root, launchFlags, healthTimeoutMs, fetchFn, pollMs } = options
+  await refuseIfHubRunning(root, isAliveOf(io), foreground ? 'run_refuses_existing_hub' : 'start_refuses_existing_hub')
+  if (await readCurrentRelease(root)) {
     let child: ChildProcess | undefined
-    const s = await startHub(options.root, options.io, {
-      flags: options.launchFlags,
-      healthTimeoutMs: options.healthTimeoutMs,
-      pollMs: options.pollMs,
-      ...(options.fetchFn ? { fetchFn: options.fetchFn } : {}),
-      onSpawn: (c) => { child = c },
+    const started = await startHub(root, io, {
+      flags: launchFlags, healthTimeoutMs, fetchFn, pollMs,
+      onSpawn: foreground ? c => { child = c } : undefined,
     })
-    return { pid: s.pid, version: s.version, url: s.url, logPath: s.logPath, logOffset: s.logStartOffset, child }
+    return { ...started, logOffset: started.logStartOffset, child }
   }
-  options.io.out(`no release installed under ${options.root}; installing ${options.pkgName} (tag ${tag})\n`)
-  const outcome = await performHubUpdate({
-    io: options.io,
-    root: options.root,
-    pkgName: options.pkgName,
-    registryUrl: options.registryUrl,
-    tag,
-    startIfNotRunning: true,
-    launchFlags: options.launchFlags,
-    ...(options.healthTimeoutMs !== undefined ? { healthTimeoutMs: options.healthTimeoutMs } : {}),
-    ...(options.fetchFn ? { fetchFn: options.fetchFn } : {}),
-    ...(options.core ? { core: options.core } : {}),
+  const { pkgName, registryUrl, tag, core } = bootstrap()
+  if (foreground) io.out(`no release installed under ${root}; installing ${pkgName} (tag ${tag ?? 'latest'})\n`)
+  const { previousVersion, targetVersion, pid, url } = await performHubUpdate({
+    root, io, pkgName, registryUrl, tag: foreground ? tag ?? 'latest' : tag, core,
+    startIfNotRunning: true, launchFlags, healthTimeoutMs, fetchFn,
   })
-  options.io.out(`installed ${outcome.previousVersion ?? '(none)'} -> ${outcome.targetVersion}; hub started${outcome.pid !== undefined ? ` (pid ${outcome.pid}, ${outcome.url})` : ''}\n`)
-  if (outcome.pid === undefined || !outcome.url) throw new UsageError('bootstrap install finished without a running hub (internal error)', 'bootstrap_start_failed')
-  const logPath = pathsOf(options.root).hubLogPath
-  return { pid: outcome.pid, version: outcome.targetVersion, url: outcome.url, logPath, logOffset: await fsp.stat(logPath).then((s) => s.size, () => 0) }
+  if (foreground) io.out(`installed ${previousVersion ?? '(none)'} -> ${targetVersion}; hub started${pid !== undefined ? ` (pid ${pid}, ${url})` : ''}\n`)
+  if (pid === undefined || !url) {
+    throw new UsageError(`${foreground ? 'bootstrap ' : ''}install finished without a running hub (internal error)`, 'bootstrap_start_failed')
+  }
+  const logPath = hubLogPath(root)
+  const logOffset = foreground ? await fsp.stat(logPath).then(s => s.size, () => 0) : 0
+  return { pid, version: targetVersion, url, logPath, logOffset }
 }
 
 async function stopHubOnShutdown(state: FollowState, options: RunHubOptions, isAlive: (pid: number) => boolean): Promise<{ exitCode: number; exitMessage: string }> {
   if (state.child && state.child.pid === state.pid) {
     try {
-      const record = await readPidRecord(options.root)
+      const record = await readHubPidRecord(options.root)
       await terminateHubPid(options.root, state.pid, isAlive, {
         stopTimeoutMs: options.stopTimeoutMs ?? DEFAULTS.stopTimeoutMs,
         escalationWaitMs: options.stopEscalationWaitMs ?? DEFAULTS.stopEscalationWaitMs,
       })
-      if (record && record.pid === state.pid) await removePidFileIfMatch(options.root, record)
+      if (record && record.pid === state.pid) await removeHubPidRecordIfMatch(options.root, record)
       return { exitCode: 0, exitMessage: `hub pid ${state.pid} stopped` }
     } catch (error) {
       return { exitCode: 1, exitMessage: `failed to stop hub pid ${state.pid}: ${error instanceof Error ? error.message : String(error)}` }
     }
   }
   const stop = await stopHubGraceful(options.root, options.io, {
-    ...(options.stopTimeoutMs !== undefined ? { stopTimeoutMs: options.stopTimeoutMs } : {}),
-    ...(options.stopEscalationWaitMs !== undefined ? { stopEscalationWaitMs: options.stopEscalationWaitMs } : {}),
+    stopTimeoutMs: options.stopTimeoutMs,
   })
   if (!stop.wasRunning) {
     return { exitCode: 1, exitMessage: `the hub process exited before the stop request completed (pid ${state.pid}); inspect ${state.logPath}` }
@@ -111,10 +96,9 @@ async function stopHubOnShutdown(state: FollowState, options: RunHubOptions, isA
 }
 
 export async function runHubForeground(options: RunHubOptions): Promise<number> {
-  const { io, root } = options
+  const { io } = options
   const isAlive = isAliveOf(io)
-  await refuseIfHubRunning(root, isAlive, 'run_refuses_existing_hub')
-  const state = await launchHubToAttach(options, options.tag ?? 'latest')
+  const state = await launchHub(options, () => options, true)
 
   io.out(`hub ${state.version} running: pid ${state.pid} at ${state.url}\n`)
   io.out('attached in the foreground: Ctrl+C stops the hub (updates are manual: helmx update)\n')
@@ -135,7 +119,7 @@ export async function runHubForeground(options: RunHubOptions): Promise<number> 
   if (onSignal) { process.on('SIGINT', onSignal); process.on('SIGTERM', onSignal) }
 
   let exitCode = 0
-  const hubGone = followLog(state, io, isAlive, followAbort.signal).then(() => true)
+  const hubGone = followLog(state, io, isAlive, followAbort.signal)
   try {
     const winner = await Promise.race([shutdownSignal.then(() => 'signal'), hubGone.then(() => 'gone')])
     followAbort.abort()

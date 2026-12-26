@@ -3,7 +3,8 @@
  */
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { useContextMenuTrigger, usePersistedState } from '@helmx/ui'
-import { usePluginContext, usePluginDoc } from '@helmx/plugin-client'
+import { usePluginContext, usePluginDoc, usePluginLocale } from '@helmx/plugin-client'
+import { buildTerminalCollection, type TerminalCollection } from './list-model.ts'
 import type { HostNodesSlice } from '@helmx/protocol/browser'
 import {
   TERMINAL_DESKTOP_DEFAULT_FONT_SIZE, TERMINAL_DESKTOP_FONT_SIZE_KEY, TERMINAL_MOBILE_DEFAULT_FONT_SIZE, TERMINAL_MOBILE_FONT_SIZE_KEY,
@@ -11,7 +12,7 @@ import {
   resolveDefaultTerminalFontSize, type KeybarVisibilityOverride, type TerminalThemeMode,
   TERMINAL_DEFAULT_FONT_SIZE, TERMINAL_PRESETS_DOC, TERMINAL_SESSIONS_DOC, TERMINAL_SUMMARY_DOC, formatErrorMessage,
   parsePresetsDoc, parseSessionsDoc, parseSummaryDoc, parseTerminalListRuntimeDetails, synthesizeTerminalList,
-  type TerminalAgentSignal, type TerminalCreateResult, type TerminalListItem, type TerminalPreset,
+  type TerminalAgentSignal, type TerminalOverviewStatusFilter, type TerminalCreateResult, type TerminalListItem, type TerminalPreset,
   type TerminalRuntimeDetail, type TerminalSession, type TerminalSummaryEntry,
 } from './types.ts'
 import {
@@ -263,10 +264,17 @@ export function useCopyFeedback<K extends string = string>(durationMs = 1800) {
   return { copiedKey, failedKey, copy, clear }
 }
 
-export function useNowTick(intervalMs = 30_000): number {
-  const [now, setNow] = useState<number>(() => Date.now())
-  useEffect(() => { const id = setInterval(() => setNow(Date.now()), intervalMs); return () => clearInterval(id) }, [intervalMs])
-  return now
+export function useTerminalCollection(props: TerminalCollection, node?: string, project?: string, status?: TerminalOverviewStatusFilter) {
+  const locale = usePluginLocale()
+  const [now, setNow] = useState(() => Date.now())
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), 30_000)
+    return () => clearInterval(timer)
+  }, [])
+  const { items, presets, nodeNames, nodeOnlineMap, groupBy, searchQuery } = props
+  const collection = useMemo(() => buildTerminalCollection(props, locale, node, project, status),
+    [items, presets, nodeNames, nodeOnlineMap, groupBy, searchQuery, locale, node, project, status])
+  return { ...collection, locale, display: (item: TerminalListItem) => collection.display(item, now) }
 }
 
 export function useIsMobileLayout(): boolean {
@@ -344,25 +352,19 @@ export interface TerminalItemActions {
 /** Shared button-dropdown + right-click context-menu state for sidebar rows and overview cards. */
 export function useTerminalItemMenus(
   actions: TerminalItemActions, testIdPrefix: string, returnFocusSelector: string,
-  items: readonly TerminalListItem[], visibleIds?: ReadonlySet<string>,
+  items: readonly TerminalListItem[],
 ) {
   const [openBtnMenuId, setOpenBtnMenuId] = useState<string | null>(null)
   const closeBtnMenu = useCallback(() => setOpenBtnMenuId(null), [])
   const contextMenu = useContextMenuTrigger<string>({ returnFocusSelector, onOpen: closeBtnMenu })
   const closeContextMenu = contextMenu.close
 
-  const contextTargetItem = useMemo(() => {
-    if (contextMenu.target === null) return null
-    if (visibleIds !== undefined && !visibleIds.has(contextMenu.target)) return null
-    return items.find((i) => i.id === contextMenu.target) ?? null
-  }, [items, visibleIds, contextMenu.target])
-
+  const byId = useMemo(() => new Map(items.map((item) => [item.id, item])), [items])
+  const contextTargetItem = contextMenu.target === null ? null : byId.get(contextMenu.target) ?? null
   useEffect(() => { if (contextMenu.open && contextTargetItem === null) closeContextMenu() }, [contextMenu.open, contextTargetItem, closeContextMenu])
   useEffect(() => {
-    if (openBtnMenuId === null) return
-    const stillVisible = visibleIds !== undefined ? visibleIds.has(openBtnMenuId) : items.some((i) => i.id === openBtnMenuId)
-    if (!stillVisible) setOpenBtnMenuId(null)
-  }, [openBtnMenuId, visibleIds, items])
+    if (openBtnMenuId !== null && !byId.has(openBtnMenuId)) setOpenBtnMenuId(null)
+  }, [openBtnMenuId, byId])
 
   function setButtonOpen(id: string, open: boolean) {
     if (open) closeContextMenu()

@@ -18,7 +18,6 @@ import {
   WORKFLOW_RUNS_SIGNAL_DOC,
   type WorkflowRunSummary, type WorkflowRunsSignalDocState,
 } from '../src/contracts.js'
-import { createWorkflowPlugin } from '../src/workflow.js'
 import { extractMeta, runWorkflow, type WorkflowHost } from '../src/workflow/dsl/index.js'
 import {
   assertRejectsCode, deferred, makeConversationSummary, waitFor,
@@ -96,10 +95,10 @@ beforeEach((t) => {
 })
 
 async function withStartedHost<T>(fn: (host: PluginHost) => Promise<T>): Promise<T> {
-  const host = fixture.makeHost()
-  await host.register(createWorkflowPlugin())
-  await host.start()
-  try { return await fn(host) } finally { await host.dispose() }
+  return fixture.withHost(async (host) => {
+    await host.start()
+    return fn(host)
+  })
 }
 
 const wf = <T = unknown>(host: PluginHost, action: string, input: Record<string, unknown>) =>

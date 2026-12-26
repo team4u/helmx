@@ -1,3 +1,7 @@
+export const languages = ['visual', 'svg'] as const
+export type Format = typeof languages[number]
+export const isVisualLanguage = (value: unknown): value is Format => languages.some(language => language === value)
+
 export const limits = {
   bytes: 48 * 1024, openingBrackets: 1800, equalsSigns: 3500, nodes: 1200, depth: 24, attributesPerElement: 36, coordinates: 5000, styles: 8,
   coordinateMagnitude: 16_384, cssLength: 16_384, cssDepth: 12, cssNodes: 3500,

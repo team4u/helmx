@@ -22,7 +22,6 @@ import {
   swarmError,
   type CollabGroupRecord,
   type GroupMemberState,
-  type MemberRuntimeSummary,
   type SwarmCoordinator,
 } from './contracts.js'
 import { SWARM_WORKBENCH_PANEL_ID } from './ui.js'
@@ -61,7 +60,7 @@ export function buildSwarmMemberCompletionItem(input: {
 
 function describeMemberStatus(
   member: GroupMemberState,
-  runtime: MemberRuntimeSummary | undefined,
+  runtime: ConversationSummary | undefined,
 ): string {
   if (isMemberStandby(member)) return 'standby'
   return runtime?.status ?? 'unknown'
@@ -69,7 +68,7 @@ function describeMemberStatus(
 
 function formatMemberSummaryLine(
   member: GroupMemberState,
-  runtime: MemberRuntimeSummary | undefined,
+  runtime: ConversationSummary | undefined,
   redact: (text: string) => string,
 ): string {
   const status = describeMemberStatus(member, runtime)
@@ -139,7 +138,7 @@ export function resolveSwarmMemberContextReference(options: {
       `Group: ${safeGroupId} (${safeGroupTitle})`,
       `Active Members (${activeMembers.length}):`,
       ...(activeMembers.length > 0
-        ? activeMembers.map((m) => formatMemberSummaryLine(m, coordinator.readMemberRuntime(m), redact))
+        ? activeMembers.map((m) => formatMemberSummaryLine(m, coordinator.readConversationOrUndefined(m.conversationId), redact))
         : ['- (no active worker members currently in this group)']),
       '',
       'Collaboration Directive:',
@@ -179,7 +178,7 @@ export function resolveSwarmMemberContextReference(options: {
         { groupId: group.id, target },
       )
     }
-    const runtime = coordinator.readMemberRuntime(member)
+    const runtime = coordinator.readConversationOrUndefined(member.conversationId)
     const status = describeMemberStatus(member, runtime)
     const safeMemberName = redact(member.name)
     readMoreHint = `Use swarm_inspect_worker({ groupId: ${JSON.stringify(safeGroupId)}, name: ${JSON.stringify(safeMemberName)} }) or swarm_board_status({ groupId: ${JSON.stringify(safeGroupId)} }) for live details.`

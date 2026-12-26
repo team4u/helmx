@@ -1,13 +1,13 @@
 import { test, beforeAll, afterAll } from 'vitest'
 import assert from 'node:assert/strict'
 import net from 'node:net'
-import http from 'node:http'
+import { openNodeGateway } from './helpers/node-fixture.js'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { waitFor, withTimeout } from '@helmx/test-kit'
-import { attachNodeWsGateway, attachNodeTunnelGateway, createEnvFabric, NodeForwardService } from '@helmx/envfabric'
+import { createEnvFabric, NodeForwardService } from '@helmx/envfabric'
 import { createNodeDaemon } from '@helmx/node'
 import { testRegistryOf } from '@helmx/envfabric/testing'
 
@@ -40,14 +40,10 @@ async function startStack(leaseTimeoutMs?: number) {
     heartbeatTimeoutMs: 60_000,
   })
   const forward = new NodeForwardService(fabric.execution, leaseTimeoutMs)
-  const server = http.createServer((_req, res) => { res.writeHead(404); res.end() })
-  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
-  const hubPort = (server.address() as net.AddressInfo).port
-  const gateway = attachNodeWsGateway(server, { registry: testRegistryOf(fabric) })
-  const tunnelGateway = attachNodeTunnelGateway(server, { registry: testRegistryOf(fabric) })
+  const gateway = await openNodeGateway(testRegistryOf(fabric), { tunnels: true })
   const nodeData = mkdtempSync(join(rootDir, 'node-'))
   const daemon = await createNodeDaemon({
-    hubUrl: `http://127.0.0.1:${hubPort}`,
+    hubUrl: gateway.baseUrl,
     identity: { nodeId: 'fwd-node', token: 'fwd-node:secret' },
     dataDir: nodeData,
     reconnectBaseDelayMs: 100,
@@ -61,9 +57,7 @@ async function startStack(leaseTimeoutMs?: number) {
     close: async () => {
       await forward.close()
       await daemon.close()
-      await tunnelGateway.close()
       await gateway.close()
-      await new Promise<void>((resolve) => server.close(() => resolve()))
       await fabric.dispose()
       rmSync(nodeData, { recursive: true, force: true })
     },

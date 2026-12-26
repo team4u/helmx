@@ -1,16 +1,14 @@
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
-import { fileURLToPath } from 'node:url'
 import { act } from 'react'
 import { afterEach, beforeAll, test } from 'vitest'
 import { getStandbyDraft, standbyDraftKey, updateStandbyDraft } from '../src/conversation/conversation-stores.js'
 import { seedPluginClientModule } from '../src/lib/plugin-client.js'
 import { readConversationDirectory } from '../src/overview/conversation-groups.js'
-import { mountSharedPluginNamespaces } from './helpers/builtin-clients.js'
+import { importBuiltinClientModule } from './helpers/builtin-clients.js'
 import { waitForComposerEditor } from './helpers/composer-editor-harness.js'
 import { actClick, actType, buttonByText, ensureHappyDom, mockMatchMedia, mustQuery, waitForCondition } from './helpers/dom-harness.js'
 import { makeConversation, makePlugin, makeTestStore } from './helpers/fixtures.js'
-import { importCompiledPluginClient } from './helpers/plugin-namespace.js'
 import {
   DEFAULT_STANDBY_PROFILES, hasNotice, installStandbyFetch, makeGate, resetStandbyHarness, standbyState as state,
 } from './helpers/standby-app-harness.js'
@@ -26,9 +24,7 @@ const ordinary = standbyDraftKey(coordinate)
 const mainKey = standbyDraftKey({ ...coordinate, purpose: 'main' })
 const modules = new Map<string, Record<string, unknown>>()
 beforeAll(async () => {
-  mountSharedPluginNamespaces({ realHooks: true })
-  const root = fileURLToPath(new URL('../../plugins/src/projects/client', import.meta.url))
-  for (const module of ['main.tsx', 'index.tsx']) modules.set(module, await importCompiledPluginClient(pluginId, root, module))
+  for (const module of ['main.tsx', 'index.tsx']) modules.set(module, await importBuiltinClientModule(pluginId, module))
 })
 afterEach(() => resetStandbyHarness(true))
 
@@ -73,6 +69,11 @@ function setup(empty = false, mainConversationId?: number) {
 }
 const click = (text: string | RegExp) => actClick(buttonByText(document.body, text))
 const page = <ScreenHost pluginId={pluginId} screenId={screenId} />
+async function newMain(rerender: (element: React.ReactElement) => Promise<void>) {
+  await click('Set main conversation')
+  await click('New main conversation')
+  await rerender(page)
+}
 const assignment = (conversationId: number) => ({ projectId, conversationId, expectedMainConversationId: null })
 
 test('provider slot offers only visible top-level members, filters search and keeps a failed choice open', async () => {
@@ -124,9 +125,7 @@ test('only accepted input sets main, even on retry after switching profiles and 
   const { store, row, changes, flags } = setup()
   const original = updateStandbyDraft(ordinary, { text: 'leave me alone' })
   await withStoreRoot(store, row, async ({ host, rerender }) => {
-    await click('Set main conversation')
-    await click('New main conversation')
-    await rerender(page)
+    await newMain(rerender)
     await actType(await waitForComposerEditor(host), 'coordinate')
     await actClick(mustQuery(host, '.agent-standby-profile-trigger'))
     await actClick(mustQuery(document.body, '.agent-standby-profile-item[data-profile-id="coder"]'))
@@ -159,9 +158,7 @@ test('restoring defaults preserves the main draft and plugin-handled input does 
   const plainKey = standbyDraftKey({ panel: 'primary', profileId: 'assistant', draftScope: coordinate.draftScope })
   const original = updateStandbyDraft(plainKey, { text: 'other' })
   await withStoreRoot(store, row, async ({ host, rerender }) => {
-    await click('Set main conversation')
-    await click('New main conversation')
-    await rerender(page)
+    await newMain(rerender)
     await actType(await waitForComposerEditor(host), 'start planning')
     await actClick(mustQuery(host, '.agent-standby-env-bar'))
     await click('Restore defaults')
@@ -200,9 +197,7 @@ test('a competing assignment can remove the slot while the choice is still pendi
 test('clearing the main draft releases its old project directory on the next open', async () => {
   const { store, row } = setup(true)
   await withStoreRoot(store, row, async ({ host, rerender }) => {
-    await click('Set main conversation')
-    await click('New main conversation')
-    await rerender(page)
+    await newMain(rerender)
     const input = await waitForComposerEditor(host)
     await actType(input, 'temporary')
     await actType(input, '')
@@ -210,9 +205,7 @@ test('clearing the main draft releases its old project directory on the next ope
     await rerender(row)
     const next = { id: projectId, label: 'Alpha', profileId: 'assistant', nodeId: coordinate.nodeId, cwd: '/updated' }
     await act(async () => store.updateLive(s => ({ ...s, pluginDocs: { [`${pluginId}/directory`]: { revision: 2, groups: [next], byConversation: {} } } })))
-    await click('Set main conversation')
-    await click('New main conversation')
-    await rerender(page)
+    await newMain(rerender)
     await actType(await waitForComposerEditor(host), 'updated workspace')
     const newKey = standbyDraftKey({ ...coordinate, cwd: '/updated', purpose: 'main' })
     assert.equal(getStandbyDraft(newKey).text, 'updated workspace')

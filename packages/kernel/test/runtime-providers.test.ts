@@ -1,3 +1,4 @@
+import { isHelmxError } from './helpers/errors.js'
 import assert from 'node:assert/strict'
 import { readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
@@ -7,7 +8,6 @@ import { createModels, type Provider } from '@earendil-works/pi-ai'
 import { fauxAssistantMessage, fauxProvider } from '@earendil-works/pi-ai/providers/faux'
 import { JsonConfigFile } from '@helmx/env-io'
 import { CredentialService, ProviderService } from '@helmx/platform'
-import { HelmxError } from '@helmx/protocol'
 import { ModelRegistry, type KernelRuntime } from '../src/runtime/index.js'
 import { createFileModelsStore } from '../src/runtime/models-store.js'
 import { SecretStash, ensureDataDir } from '../src/services/index.js'
@@ -182,7 +182,7 @@ test('during provider unregister rebuild window: new streams reject with runtime
   assert.equal(listCalls, 2)
   const wrapped = current.getProvider('retire-p')
   assert.ok(wrapped)
-  assert.throws(() => (wrapped as unknown as { stream: () => void }).stream(), (e: unknown) => e instanceof HelmxError && e.code === 'runtime_provider_retiring' && e.status === 409)
+  assert.throws(() => (wrapped as unknown as { stream: () => void }).stream(), isHelmxError('runtime_provider_retiring', 409))
   listGate.resolve()
   await unregistering
   assert.ok(!registry.listModelProviders().some((p) => p.id === 'retire-p'))

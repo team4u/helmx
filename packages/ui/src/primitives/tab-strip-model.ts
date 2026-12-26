@@ -24,26 +24,30 @@ export interface KeepAliveOptions { protectedKeys?: ReadonlySet<string>; cleanMr
 
 const META_KEYS = ['icon', 'fixed', 'preview', 'dirty', 'statusTone', 'statusLabel', 'subtitle', 'title'] as const
 
-function buildTabItem(key: string, label: string, fields: Partial<Omit<TabStripItem, 'key' | 'label'>>): TabStripItem {
-  const out: TabStripItem = { key, label }
-  for (const k of META_KEYS) if (fields[k] !== undefined) (out as unknown as Record<string, unknown>)[k] = fields[k]
-  return out
+function mergeTab(previous: TabStripItem, patch: TabStripItemMetaPatch, opening?: OpenTabOptions['mode']): TabStripItem {
+  const next: TabStripItem = { key: previous.key, label: patch.label ?? previous.label }
+  const fields: Partial<TabStripItem> = patch
+  // Reopening inherits omitted metadata. An explicit undefined in a patch clears it.
+  function copy<K extends typeof META_KEYS[number]>(key: K) {
+    let value: TabStripItem[K] | undefined = previous[key]
+    if (opening) value = fields[key] ?? value
+    else if (key !== 'fixed' && key !== 'preview' && key in fields) value = fields[key]
+    if (value !== undefined) next[key] = value
+  }
+  for (const key of META_KEYS) copy(key)
+  if (opening) next.preview = !next.fixed && !next.dirty && opening === 'preview' && previous.preview === true
+  else if (next.dirty === true) next.preview = false
+  return next
 }
 
 export function firstNonFixedIndex(tabs: ReadonlyArray<TabStripItem>): number {
-  let lastFixed = -1
-  for (let i = 0; i < tabs.length; i++) if (tabs[i]!.fixed === true) lastFixed = i
-  return lastFixed + 1
+  return tabs.findLastIndex(tab => tab.fixed === true) + 1
 }
 
 function touchMru(mru: ReadonlyArray<string>, tabs: ReadonlyArray<TabStripItem>, promoteKey?: string): string[] {
-  const nonFixed = new Set(tabs.filter((t) => !t.fixed).map((t) => t.key))
-  const seen = new Set<string>()
-  const next: string[] = []
-  for (const key of [promoteKey, ...mru]) {
-    if (key !== undefined && nonFixed.has(key) && !seen.has(key)) { seen.add(key); next.push(key) }
-  }
-  return next
+  const remaining = new Set(tabs.filter(tab => !tab.fixed).map(tab => tab.key))
+  const order = promoteKey === undefined ? mru : [promoteKey, ...mru]
+  return order.filter(key => remaining.delete(key))
 }
 
 function reconcileActiveKey(prev: ReadonlyArray<TabStripItem>, next: ReadonlyArray<TabStripItem>, prevActive: string): string {
@@ -72,53 +76,29 @@ function filterAndSettle(state: TabStripState, keep: (tab: TabStripItem, index: 
   return settleTabs(state, nextTabs, nextActive)
 }
 
-const insertAt = (tabs: ReadonlyArray<TabStripItem>, i: number, item: TabStripItem): TabStripItem[] => [...tabs.slice(0, i), item, ...tabs.slice(i)]
 const replaceAt = (tabs: ReadonlyArray<TabStripItem>, i: number, item: TabStripItem): TabStripItem[] => { const n = tabs.slice(); n[i] = item; return n }
 const keepProtected = (t: TabStripItem, keepDirty: boolean): boolean => t.fixed === true || (keepDirty && t.dirty === true)
 
 export function openTab(state: TabStripState, item: TabStripItem, options?: OpenTabOptions): TabStripState {
   const mode = item.fixed ? 'pinned' : (options?.mode ?? (item.preview ? 'preview' : 'pinned'))
-  const existingIdx = state.tabs.findIndex((t) => t.key === item.key)
-
-  if (existingIdx !== -1) {
-    const prev = state.tabs[existingIdx]!
-    const fixed = item.fixed ?? prev.fixed
-    const dirty = item.dirty ?? prev.dirty
-    const updated = buildTabItem(prev.key, item.label, {
-      icon: item.icon ?? prev.icon, fixed, dirty,
-      preview: fixed || dirty || mode === 'pinned' ? false : prev.preview === true,
-      statusTone: item.statusTone ?? prev.statusTone, statusLabel: item.statusLabel ?? prev.statusLabel,
-      subtitle: item.subtitle ?? prev.subtitle, title: item.title ?? prev.title,
-    })
-    const nextTabs = replaceAt(state.tabs, existingIdx, updated)
-    return { tabs: nextTabs, activeKey: updated.key, mru: touchMru(state.mru, nextTabs, updated.fixed ? undefined : updated.key) }
-  }
-
-  if (item.fixed) {
-    const nextTabs = insertAt(state.tabs, firstNonFixedIndex(state.tabs), { ...item, fixed: true, preview: false })
-    return { tabs: nextTabs, activeKey: item.key, mru: touchMru(state.mru, nextTabs) }
-  }
-
-  const isPreview = mode === 'preview' && !item.dirty
-  const newTab: TabStripItem = { ...item, preview: isPreview }
-  let baseTabs: ReadonlyArray<TabStripItem> = state.tabs
-
-  if (isPreview) {
-    const previewIdx = state.tabs.findIndex((t) => !t.fixed && t.preview === true)
-    if (previewIdx !== -1) {
-      const prevPreview = state.tabs[previewIdx]!
-      if (!prevPreview.dirty) {
-        const nextTabs = replaceAt(state.tabs, previewIdx, newTab)
-        return { tabs: nextTabs, activeKey: newTab.key, mru: touchMru(state.mru, nextTabs, newTab.key) }
-      }
-      baseTabs = replaceAt(state.tabs, previewIdx, { ...prevPreview, preview: false })
+  const tabs = state.tabs.slice()
+  const existing = tabs.findIndex(tab => tab.key === item.key)
+  if (existing >= 0) {
+    tabs[existing] = mergeTab(tabs[existing]!, item, mode)
+  } else if (item.fixed) {
+    tabs.splice(firstNonFixedIndex(tabs), 0, { ...item, fixed: true, preview: false })
+  } else {
+    const preview = mode === 'preview' && !item.dirty
+    const slot = preview ? tabs.findIndex(tab => !tab.fixed && tab.preview === true) : -1
+    const next = { ...item, preview }
+    if (slot >= 0 && !tabs[slot]!.dirty) tabs[slot] = next
+    else {
+      if (slot >= 0) tabs[slot] = { ...tabs[slot]!, preview: false }
+      const active = options?.insertAfterActive === false ? -1 : tabs.findIndex(tab => tab.key === state.activeKey)
+      tabs.splice(active < 0 ? tabs.length : Math.max(active + 1, firstNonFixedIndex(tabs)), 0, next)
     }
   }
-
-  const activeIdx = (options?.insertAfterActive ?? true) ? baseTabs.findIndex((t) => t.key === state.activeKey) : -1
-  const insertIdx = activeIdx === -1 ? baseTabs.length : Math.max(activeIdx + 1, firstNonFixedIndex(baseTabs))
-  const nextTabs = insertAt(baseTabs, insertIdx, newTab)
-  return { tabs: nextTabs, activeKey: newTab.key, mru: touchMru(state.mru, nextTabs, newTab.key) }
+  return { tabs, activeKey: item.key, mru: touchMru(state.mru, tabs, item.key) }
 }
 
 export function pinTab(state: TabStripState, key: string): TabStripState {
@@ -154,8 +134,7 @@ export function reorderTab(state: TabStripState, fromKey: string, toIndex: numbe
 export function closeTab(state: TabStripState, key: string): TabStripState {
   const idx = state.tabs.findIndex((t) => t.key === key)
   if (idx === -1 || state.tabs[idx]!.fixed) return state
-  const nextTabs = [...state.tabs.slice(0, idx), ...state.tabs.slice(idx + 1)]
-  return settleTabs(state, nextTabs, reconcileActiveKey(state.tabs, nextTabs, state.activeKey))
+  return filterAndSettle(state, (_, index) => index !== idx)
 }
 
 export function closeOtherTabs(state: TabStripState, keepKey: string, options?: CloseTabsOptions): TabStripState {
@@ -181,20 +160,9 @@ export function updateTabMeta(state: TabStripState, key: string, patch: TabStrip
   const idx = state.tabs.findIndex((t) => t.key === key)
   if (idx === -1) return state
   const cur = state.tabs[idx]!
-  const nextLabel = 'label' in patch && patch.label !== undefined ? patch.label : cur.label
-  const nextDirty = 'dirty' in patch ? patch.dirty : cur.dirty
-  const nextFields = {
-    icon: 'icon' in patch ? patch.icon : cur.icon,
-    fixed: cur.fixed,
-    dirty: nextDirty,
-    statusTone: 'statusTone' in patch ? patch.statusTone : cur.statusTone,
-    statusLabel: 'statusLabel' in patch ? patch.statusLabel : cur.statusLabel,
-    subtitle: 'subtitle' in patch ? patch.subtitle : cur.subtitle,
-    title: 'title' in patch ? patch.title : cur.title,
-    preview: nextDirty === true ? false : cur.preview,
-  }
-  if (nextLabel === cur.label && META_KEYS.every((k) => nextFields[k] === cur[k])) return state
-  return { tabs: replaceAt(state.tabs, idx, buildTabItem(cur.key, nextLabel, nextFields)), activeKey: state.activeKey, mru: state.mru }
+  const updated = mergeTab(cur, patch)
+  if (updated.label === cur.label && META_KEYS.every(key => updated[key] === cur[key])) return state
+  return { tabs: replaceAt(state.tabs, idx, updated), activeKey: state.activeKey, mru: state.mru }
 }
 
 export function computeKeptAliveKeys(state: TabStripState, options: KeepAliveOptions): ReadonlySet<string> {

@@ -10,13 +10,16 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import type { NodeInstallMode } from '@helmx/protocol';
 import { readCurrentRelease, requireReleaseEntry } from '@helmx/env-io';
 import { UsageError, type NodeCliIo } from './cli-context.js';
-import { COMMANDS } from './commands/index.js';
-import type { ParsedCli } from './commands/shared.js';
+import { connectCommand, restartCommand, startCommand, statusCommand, stopCommand } from './commands/lifecycle.js';
+import { doctorCommand, serviceCommand, upgradeCommand } from './commands/maintenance.js';
+import type { CommandContext, ParsedCli } from './commands/shared.js';
+import { resolveNodeDataDir } from './daemon/identity.js';
 import { cliSelfEntry, detectNodeInstallMode } from './service-entry.js';
 
 export { defaultSpawnDaemon, resolveDaemonLaunchTarget } from './launcher.js';
 export { detectNodeInstallMode, resolveServiceEntry } from './service-entry.js';
-export { controlEndpoint, type DaemonReadyState } from './control.js';
+export { controlEndpoint } from '@helmx/env-io';
+export type { DaemonReadyState } from './control.js';
 export type { NodeCliIo, PidRecord } from './cli-context.js';
 
 const USAGE = `helmx-node - cross-platform managed node daemon for helmx
@@ -50,16 +53,19 @@ Environment variables: HELMX_DATA_DIR (default ~/.helmx), HELMX_HUB_URL
 
 const VALUE_FLAGS = new Set(['token', 'hub', 'data-dir', 'version', 'registry']);
 const BOOL_FLAGS = new Set(['once', 'daemon', 'check', 'force']);
-const command = (positionals: number, ...flags: string[]) => ({ positionals, flags: new Set(['data-dir', ...flags]) });
+type CommandHandler = (ctx: CommandContext) => Promise<number>;
+const command = (run: CommandHandler, positionals: number, ...flags: string[]) => ({
+  run, positionals, flags: new Set(['data-dir', ...flags]),
+});
 const COMMAND_SPEC: Record<string, ReturnType<typeof command>> = {
-  connect: command(1, 'token', 'hub', 'once'),
-  start: command(0, 'token', 'hub', 'daemon'),
-  stop: command(0),
-  restart: command(0, 'token', 'hub'),
-  status: command(0),
-  upgrade: command(0, 'version', 'registry', 'check', 'force'),
-  doctor: command(0, 'hub'),
-  service: command(1, 'token', 'hub'),
+  connect: command(connectCommand, 1, 'token', 'hub', 'once'),
+  start: command(startCommand, 0, 'token', 'hub', 'daemon'),
+  stop: command(stopCommand, 0),
+  restart: command(restartCommand, 0, 'token', 'hub'),
+  status: command(statusCommand, 0),
+  upgrade: command(upgradeCommand, 0, 'version', 'registry', 'check', 'force'),
+  doctor: command(doctorCommand, 0, 'hub'),
+  service: command(serviceCommand, 1, 'token', 'hub'),
 };
 
 const writeCliMessage = (err: (t: string) => void, json: boolean, kind: 'error' | 'warning', code: string, message: string): void => {
@@ -110,15 +116,15 @@ function parseCli(argv: readonly string[]): ParsedCli {
   return { command: positional[0] ?? '', positional: positional.slice(1), flags, json, help };
 }
 
-function validateCli(parsed: ParsedCli): void {
+function validateCli(parsed: ParsedCli): CommandHandler | undefined {
   if (parsed.help) return;
   if (parsed.command === '') throw new UsageError('missing command (run helmx-node --help for usage)');
-  const spec = COMMAND_SPEC[parsed.command];
+  const spec = Object.hasOwn(COMMAND_SPEC, parsed.command) ? COMMAND_SPEC[parsed.command] : undefined;
   if (!spec) throw new UsageError(`unknown command: helmx-node ${parsed.command} (run helmx-node --help for usage)`, 'unknown_command');
   for (const name of parsed.flags.keys()) {
     if (!spec.flags.has(name)) throw new UsageError(`command ${parsed.command} does not support --${name} (run helmx-node --help for usage)`);
   }
-  if (spec.positionals !== undefined && parsed.positional.length !== spec.positionals) {
+  if (parsed.positional.length !== spec.positionals) {
     throw new UsageError(`command ${parsed.command} expects ${spec.positionals} positional argument(s), got ${parsed.positional.length} (run helmx-node --help for usage)`);
   }
   if (parsed.command === 'service') {
@@ -133,6 +139,7 @@ function validateCli(parsed: ParsedCli): void {
   if (parsed.command === 'upgrade' && parsed.flags.get('check') === true && (parsed.flags.get('version') !== undefined || parsed.flags.get('force') === true)) {
     throw new UsageError('upgrade --check is mutually exclusive with --version and --force (--check only queries)');
   }
+  return spec.run;
 }
 
 function hasJsonFlag(argv: readonly string[]): boolean {
@@ -153,20 +160,20 @@ export async function runNodeCli(argv: readonly string[] = [], ioInput: Partial<
   const emit = (value: unknown): void => io.out(`${typeof value === 'string' ? value : JSON.stringify(value, null, 2)}\n`);
 
   let parsed: ParsedCli;
+  let run: CommandHandler | undefined;
   try {
     parsed = parseCli(argv);
-    validateCli(parsed);
+    run = validateCli(parsed);
   } catch (error) {
     writeCliMessage(io.err, hasJsonFlag(argv), 'error', error instanceof UsageError ? error.code : 'usage_error', error instanceof Error ? error.message : String(error));
     return 1;
   }
-  if (parsed.help) { io.out(USAGE); return 0; }
+  if (!run) { io.out(USAGE); return 0; }
 
-  const { resolveNodeDataDir } = await import('./daemon/index.js');
   const rawDataDir = parsed.flags.get('data-dir');
   const dataDir = resolveNodeDataDir((typeof rawDataDir === 'string' ? rawDataDir : undefined) ?? io.env?.['HELMX_DATA_DIR']);
   try {
-    return await COMMANDS[parsed.command]!({ io, parsed, dataDir, emit });
+    return await run({ io, parsed, dataDir, emit });
   } catch (error) {
     writeCliMessage(io.err, parsed.json, 'error', error instanceof UsageError ? error.code : 'internal_error', error instanceof Error ? error.message : String(error));
     return 1;
@@ -233,7 +240,6 @@ export async function runNodeCliEntry(argv: readonly string[] = [], options: Nod
     return 1;
   }
 
-  const { resolveNodeDataDir } = await import('./daemon/identity.js');
   const dataDir = resolveNodeDataDir(explicitDataDir ?? env['HELMX_DATA_DIR']);
   const selfEntry = options.selfEntry ?? cliSelfEntry();
 

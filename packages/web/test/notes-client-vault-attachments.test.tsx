@@ -5,7 +5,7 @@ import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
 import { describe, test } from 'vitest'
 import { act } from 'react'
-import { importBuiltinClientModule, setBuiltinClientStub } from './helpers/builtin-clients.js'
+import { importBuiltinClientModule } from './helpers/builtin-clients.js'
 import {
   EMOJI_RE, MODIFIED_LINKED_MS, MODIFIED_OVERVIEW_MS, actClick, actType, activeSurface, buttonByText,
   clickMenuItemByText, clickTabMenuItem, createDeferred, createNotesMemoryActions, dispatchNotesCommand, findByText,
@@ -234,8 +234,7 @@ describe('notes-client-vault-attachments', () => {
       },
     })
 
-    setBuiltinClientStub({ docs: { meta: { rev: 0 }, sources: { vaults: [vaultsList[1]] } }, conversations: [] })
-    await withNotesMounted({ locale: 'en', hostedSidebar: true, autoSaveDelayMs: 60_000, onAction: crud.onAction }, { path: 'README.md' }, async ({ stageHost, sidebarSlot, getParams, harness }) => {
+    await withNotesMounted({ metaRev: 0, sources: { vaults: [vaultsList[1]] }, locale: 'en', hostedSidebar: true, autoSaveDelayMs: 60_000, onAction: crud.onAction }, { path: 'README.md' }, async ({ stageHost, sidebarSlot, getParams, harness }) => {
       assert.ok(sidebarSlot !== null && (stageHost.textContent ?? '').includes('Default body.') && !EMOJI_RE.test(sidebarSlot.textContent ?? ''))
       await actClick(buttonByText(stageHost, 'Edit')); await waitForProseMirror(stageHost)
       await setWysiwygBody(stageHost, 'Updated default body before switching vault.')
@@ -361,12 +360,11 @@ describe('notes-client-vault-attachments', () => {
         return singleNoteIndex(v === 'remote-kb' ? '/srv/kb' : '/vaults/default', 'README.md', v === 'remote-kb' ? 'Remote Readme' : 'Local Readme')
       },
     })
-    setBuiltinClientStub({
-      docs: { meta: { rev: 0 }, sources: { vaults: vaultsList.slice(1) } }, conversations: [],
-      hostNodes: [{ id: 'local', kind: 'local', online: true }, { id: 'gpu-box', kind: 'byom', online: true, hostname: 'gpu-box.lan' }, { id: 'mac-mini', kind: 'byom', online: false, hostname: 'mac-mini.lan' }],
-    })
-
-    await withNotesMounted({ locale: 'en', hostedSidebar: true, autoSaveDelayMs: 60_000, onAction: crud.onAction }, {}, async ({ stageHost, sidebarSlot }) => {
+    await withNotesMounted({
+      metaRev: 0, sources: { vaults: vaultsList.slice(1) },
+      nodes: [{ id: 'local', kind: 'local', online: true }, { id: 'gpu-box', kind: 'byom', online: true, hostname: 'gpu-box.lan' }, { id: 'mac-mini', kind: 'byom', online: false, hostname: 'mac-mini.lan' }],
+      locale: 'en', hostedSidebar: true, autoSaveDelayMs: 60_000, onAction: crud.onAction,
+    }, {}, async ({ stageHost, sidebarSlot }) => {
       await actClick(sidebarSlot!.querySelector('.notes-vault-switcher-trigger'))
       const pop = document.body.textContent ?? ''
       assert.ok(pop.includes('gpu-box · /srv/kb') && pop.includes('mac-mini · /Users/dev/kb') && pop.includes('Offline'))
@@ -427,9 +425,7 @@ describe('notes-client-vault-attachments', () => {
         return id === 'history' ? { gitAvailable: initialized, canInitGit: !initialized, entries: [] } : {}
       },
     })
-    setBuiltinClientStub({ docs: { meta: { rev: 0 }, sources: { vaults: vaultsList.slice(1) } }, conversations: [] })
-
-    await withNotesMounted({ locale: 'en', hostedSidebar: true, autoSaveDelayMs: 60_000, onAction: crud.onAction }, { vault: 'ext-own', path: 'doc.md' }, async ({ stageHost, harness }) => {
+    await withNotesMounted({ metaRev: 0, sources: { vaults: vaultsList.slice(1) }, locale: 'en', hostedSidebar: true, autoSaveDelayMs: 60_000, onAction: crud.onAction }, { vault: 'ext-own', path: 'doc.md' }, async ({ stageHost, harness }) => {
       const menuTrigger = queryTabMenuBtn(stageHost)
       const waitForHistory = async (): Promise<HTMLElement> => {
         await waitForCondition(() => stageHost.querySelector('.notes-history-panel')?.textContent?.includes('No recorded revisions yet') === true)

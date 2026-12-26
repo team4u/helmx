@@ -2,11 +2,12 @@
  * Core plugin contract tests: conversation scopes, public documents, host lifecycle ports,
  * relative routes, and action CLI metadata extensions.
  */
+import { rejectsCode, throwsCode } from './helpers/errors.js'
 import assert from 'node:assert/strict'
 import { test } from 'vitest'
 import { HelmxError, type ConversationSummary, type PluginDefinition, type PluginDocHandle } from '@helmx/protocol'
 import type { CleanupRegistrar } from './helpers.js'
-import { makeTestPlugin, makeConversation, openTestPluginHost, rejectsCode, throwsCode } from './helpers/plugin-fixture.js'
+import { makeTestPlugin, makeConversation, openTestPluginHost } from './helpers/plugin-fixture.js'
 
 async function openContractHost(t: CleanupRegistrar) {
   const conversations = new Map<number, ConversationSummary>([

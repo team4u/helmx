@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import http from 'node:http'
+import { openNodeGateway, connectProbe } from './helpers/node-fixture.js'
 import net from 'node:net'
 import { PassThrough } from 'node:stream'
 import { readFile, writeFile } from 'node:fs/promises'
@@ -8,16 +8,14 @@ import { join } from 'node:path'
 import { describe, it } from 'vitest'
 import { WebSocket } from 'ws'
 import { BACKGROUND_CONTEXT, withAbortSignal } from '@earendil-works/chord/context'
-import type { NodeRegisterInput, NodeRegisterResult } from '@helmx/protocol'
-import { attachNodeTunnelGateway, attachNodeWsGateway, createEnvFabric, RemoteExecutionEnv, type HubConnectionLocal } from '@helmx/envfabric'
+import { createEnvFabric, RemoteExecutionEnv } from '@helmx/envfabric'
 import { testRegistryOf, TunnelTable } from '@helmx/envfabric/testing'
-import { createBirpc } from 'birpc'
-import { startHub } from '@helmx/hub-http'
+import { openAuthenticatedHub } from './helpers/http-api.js'
 import { fauxAssistantMessage } from '@earendil-works/pi-ai/providers/faux'
 import { createNodeDaemon, type NodeDaemon } from '@helmx/node'
 import { withTimeout } from '@helmx/test-kit'
 import { fauxToolMsg, deferred, sleep as delay, useTempDir, waitFor, type CleanupRegistrar } from './helpers.js'
-import { submitAndWait, openTestRuntime, type TestRuntime } from './helpers/runtime-fixture.js'
+import { submitAndWait, openTestRuntime } from './helpers/runtime-fixture.js'
 
 const bg = BACKGROUND_CONTEXT
 
@@ -33,21 +31,12 @@ async function useFabricHub(
     envOptions: ({ conversationId }): Record<string, string> =>
       conversationId === undefined ? {} : { HELMX_CONVERSATION_ID: String(conversationId) },
   })
-  const server = http.createServer((_req, res) => { res.writeHead(404); res.end() })
-  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
-  const port = (server.address() as net.AddressInfo).port
-  const gateway = attachNodeWsGateway(server, {
-    registry: testRegistryOf(fabric),
-    ...(registerTimeoutMs !== undefined ? { registerTimeoutMs } : {}),
-  })
-  const tunnelGateway = attachNodeTunnelGateway(server, { registry: testRegistryOf(fabric) })
+  const gateway = await openNodeGateway(testRegistryOf(fabric), { tunnels: true, registerTimeoutMs })
   t.onTestFinished(async () => {
-    await tunnelGateway.close()
     await gateway.close()
-    await new Promise<void>((resolve) => server.close(() => resolve()))
     await fabric.dispose()
   })
-  return { baseUrl: `http://127.0.0.1:${port}`, fabric }
+  return { ...gateway, fabric }
 }
 
 async function useNode(
@@ -176,17 +165,8 @@ describe('EnvFabric node connectivity and remote execution', () => {
       return await allowAuth.promise
     })
 
-    const ws = new WebSocket(`${hub.baseUrl.replace(/^http/, 'ws')}/ws/node?nodeId=node-rev`)
-    await new Promise<void>((resolve) => ws.once('open', () => resolve()))
-    const hubRpc = createBirpc<{ register(i: NodeRegisterInput): Promise<NodeRegisterResult> }, HubConnectionLocal>(
-      { onEnvExecOutput: () => undefined, onEnvWatchEvent: () => undefined },
-      {
-        post: (d) => { if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(d)) },
-        on: (cb) => { ws.on('message', (raw) => { try { cb(JSON.parse(typeof raw === 'string' ? raw : Buffer.from(raw as ArrayBuffer).toString('utf8')) as never) } catch { /* noop */ } }) },
-        serialize: (d) => d, deserialize: (d) => d as never, timeout: 10_000,
-      },
-    )
-    t.onTestFinished(() => { try { hubRpc.$close() } catch { /* noop */ } try { ws.close() } catch { /* noop */ } })
+    const { rpc: hubRpc, close } = await connectProbe(hub.wsUrl, 'node-rev')
+    t.onTestFinished(close)
 
     const regP = hubRpc.register({ nodeId: 'node-rev', token: TOKEN, hostname: 'revoke-probe', platform: process.platform })
     await withTimeout(authEntered.promise, 5_000, 'auth started')
@@ -230,15 +210,11 @@ describe('EnvFabric node connectivity and remote execution', () => {
 })
 
 describe('node management and env/exec HTTP routes', () => {
-  interface TestApp { kernel: TestRuntime; hub: Awaited<ReturnType<typeof startHub>>; token: string }
+  type TestApp = Awaited<ReturnType<typeof openApp>>
 
-  async function openApp(t: CleanupRegistrar): Promise<TestApp> {
+  async function openApp(t: CleanupRegistrar) {
     const kernel = await openTestRuntime(t, { prefix: 'helmx-ef-app-' })
-    const hub = await startHub({ kernel: kernel as never, port: 0 })
-    t.onTestFinished(() => hub.close().catch(() => undefined))
-    const { token } = (await (await fetch(`${hub.url}/api/auth/setup`, {
-      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ password: 'envfabric-test-pass' }),
-    })).json()) as { token: string }
+    const { hub, token } = await openAuthenticatedHub(t, kernel, 'envfabric-test-pass')
     return { kernel, hub, token }
   }
 

@@ -3,49 +3,53 @@
  * around wrapping, priority nesting, handled short-circuit, duplicate/late/mixed `next()` rejection,
  * unawaited `next()` & post-next throw join semantics, empty pipeline, transform+around, and hook-kind guard.
  */
+import { rejectsCode } from './helpers/errors.js'
 import assert from 'node:assert/strict'
 import { test } from 'vitest'
 import { HelmxError, type AgentSpawnRequest } from '@helmx/protocol'
 import { HookPipeline } from '../src/plugins/hooks.js'
 import { deferred } from './helpers.js'
-import { rejectsCode } from './helpers/plugin-fixture.js'
 
-const spawnReq = (over: Partial<AgentSpawnRequest> = {}): AgentSpawnRequest => ({
+const spawnReq = (): AgentSpawnRequest => ({
   parentConversationId: 1,
   prompt: 'test spawn',
-  ...over,
 })
+
+async function assertRunsOnce(
+  pipeline: HookPipeline<'agent_spawn'>, expected: string, run: (request: AgentSpawnRequest) => string,
+) {
+  let runs = 0
+  const result = await pipeline.runAround(spawnReq(), async (request) => {
+    runs += 1
+    return run(request)
+  })
+  assert.equal(result, expected)
+  assert.equal(runs, 1)
+}
 
 test('runAround basic, nested priority order, empty pipeline, and transform+continuation', async () => {
   // 1. Empty pipeline runs defaultRun directly.
   const empty = new HookPipeline<'agent_spawn'>('agent_spawn')
-  assert.equal(await empty.runAround(spawnReq(), async (f) => `native:${f.prompt}`), 'native:test spawn')
+  await assertRunsOnce(empty, 'native:test spawn', (f) => `native:${f.prompt}`)
 
   // 2. Basic around wraps before/after and rewrites request once.
   const basic = new HookPipeline<'agent_spawn'>('agent_spawn')
   const order: string[] = []
-  let runs = 0
   basic.add('test:around', async (req, next) => {
     order.push('before')
     const res = await next({ ...req, prompt: 'rewritten' })
     order.push('after')
     return res
   })
-  assert.equal(
-    await basic.runAround(spawnReq(), async (f) => {
-      runs += 1
-      assert.equal(f.prompt, 'rewritten')
-      return `native:${f.prompt}`
-    }),
-    'native:rewritten',
-  )
-  assert.equal(runs, 1)
+  await assertRunsOnce(basic, 'native:rewritten', (f) => {
+    assert.equal(f.prompt, 'rewritten')
+    return `native:${f.prompt}`
+  })
   assert.deepEqual(order, ['before', 'after'])
 
   // 3. Nested double plugins: higher priority runs outermost, both after hooks execute.
   const nested = new HookPipeline<'agent_spawn'>('agent_spawn')
   const nestOrder: string[] = []
-  let nestRuns = 0
   nested.add('test:inner', async (req, next) => {
     nestOrder.push('inner-before')
     const r = await next(req)
@@ -58,34 +62,23 @@ test('runAround basic, nested priority order, empty pipeline, and transform+cont
     nestOrder.push('outer-after')
     return r
   }, 200)
-  assert.equal(
-    await nested.runAround(spawnReq(), async (f) => {
-      nestRuns += 1
-      assert.equal(f.agentType, 'outer-seen')
-      return 'done'
-    }),
-    'done',
-  )
-  assert.equal(nestRuns, 1)
+  await assertRunsOnce(nested, 'done', (f) => {
+    assert.equal(f.agentType, 'outer-seen')
+    return 'done'
+  })
   assert.deepEqual(nestOrder, ['outer-before', 'inner-before', 'inner-after', 'outer-after'])
 
   // 4. Transform (priority 300) applies before continuation (priority 200).
   const mixed = new HookPipeline<'agent_spawn'>('agent_spawn')
-  let mixRuns = 0
   mixed.add('test:transformer', async (req) => ({ action: 'transform' as const, value: { ...req, cwd: '/transformed' } }), 300)
   mixed.add('test:wrapper', async (req, next) => {
     assert.equal(req.cwd, '/transformed')
     return next(req)
   }, 200)
-  assert.equal(
-    await mixed.runAround(spawnReq(), async (f) => {
-      mixRuns += 1
-      assert.equal(f.cwd, '/transformed')
-      return 'mixed-ok'
-    }),
-    'mixed-ok',
-  )
-  assert.equal(mixRuns, 1)
+  await assertRunsOnce(mixed, 'mixed-ok', (f) => {
+    assert.equal(f.cwd, '/transformed')
+    return 'mixed-ok'
+  })
 })
 
 test('runAround handled short-circuit and invalid next()/return/hook-kind rejections', async () => {
@@ -103,15 +96,13 @@ test('runAround handled short-circuit and invalid next()/return/hook-kind reject
 
   // 2. Duplicate next() rejects with invalid_hook_result while first chain completes once.
   const dup = new HookPipeline<'agent_spawn'>('agent_spawn')
-  let dupRuns = 0
   let secondErr: unknown
   dup.add('test:double', async (req, next) => {
     const first = await next(req)
     try { await next(req) } catch (err) { secondErr = err }
     return first
   })
-  assert.equal(await dup.runAround(spawnReq(), async () => { dupRuns += 1; return 'native-once' }), 'native-once')
-  assert.equal(dupRuns, 1)
+  await assertRunsOnce(dup, 'native-once', () => 'native-once')
   assert.ok(secondErr instanceof HelmxError && secondErr.code === 'invalid_hook_result' && secondErr.message.includes('duplicate invoke next'))
 
   // 3. Returning handled after calling next() explicitly rejects.

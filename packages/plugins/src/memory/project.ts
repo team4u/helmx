@@ -2,7 +2,7 @@ import { lstat, mkdir, readdir, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import { HelmxError, type HelmxPluginContext, type PluginKvHandle } from '@helmx/protocol'
 import { PROJECT_CONTEXT_CAPABILITY_ID, PROJECTS_PLUGIN_ID, type ProjectContextCapability } from '../contracts.js'
-import { getConversationOrUndefined } from '../shared-helpers.js'
+import { getConversationOrUndefined, listAllKvEntries } from '../shared-helpers.js'
 import { PROJECT_MEMBERSHIP_DOC } from '../projects/contracts.js'
 import type { DreamChangePreview } from './store.js'
 import type { DreamProfileRunRecord } from './dream.js'
@@ -133,12 +133,7 @@ export class ProjectMemory {
   async reconcile(onRemoved: (key: string) => void): Promise<void> {
     if (!this.provider) return
     const ids = new Set(await this.listStored())
-    let cursor: string | undefined
-    do {
-      const page = this.state.list({ cursor })
-      for (const row of page.items) ids.add(row.key)
-      cursor = page.nextCursor
-    } while (cursor)
+    for (const row of listAllKvEntries(this.state)) ids.add(row.key)
     const provider = this.provider
     if (!provider) return
     const existing = new Set(provider.list().map((p) => p.id))

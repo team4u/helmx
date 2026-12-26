@@ -10,7 +10,7 @@ import {
   resolveUndoSnapshot,
 } from './archive-ops.js'
 import { isConversationArchivable, isConversationBulkSelectable } from './sidebar-model.js'
-import { useBatchConversationDelete, type UseBatchConversationDeleteResult } from './use-batch-conversation-delete.js'
+import { useBatchConversationDelete } from './use-batch-conversation-delete.js'
 
 export interface UseBulkArchiveOptions {
   renderedRoots: ReadonlyArray<ConversationSummary>
@@ -20,12 +20,7 @@ export interface UseBulkArchiveOptions {
   t: WebMessageTranslator
 }
 
-export interface UseBulkArchiveResult extends UseBatchConversationDeleteResult {
-  selectableIds: number[]
-  archiving: boolean
-  effectiveArchivableSelectedIds: number[]
-  executeBatchArchive: () => Promise<void>
-}
+export type UseBulkArchiveResult = ReturnType<typeof useBulkArchive>
 
 export function useBulkArchive({
   renderedRoots,
@@ -33,7 +28,7 @@ export function useBulkArchive({
   checkScope,
   pushNotice,
   t,
-}: UseBulkArchiveOptions): UseBulkArchiveResult {
+}: UseBulkArchiveOptions) {
   const externalStore = useContext(HelmxExternalStoreContext)
   const [archiving, setArchiving] = useState(false)
 

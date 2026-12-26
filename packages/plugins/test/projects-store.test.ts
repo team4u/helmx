@@ -6,9 +6,8 @@ import {
   PROJECTS_PLUGIN_ID as pluginId, type Project, type ProjectContextCapability, type ProjectDirectory, type ProjectMembership,
 } from '../src/projects/contracts.js'
 import { COLLABORATION_CAPABILITY_ID, COLLABORATION_SCOPE_CAPABILITY_ID, type Collaboration, type ScopeProvider } from '../src/collaboration/contracts.js'
-import type { ProjectStore } from '../src/projects/ports.js'
 import { suggestResourceNames } from '../src/projects/resource-names.js'
-import { createProjectStore } from '../src/projects/store.js'
+import { createProjectStore, type ProjectStore } from '../src/projects/store.js'
 import {
   MemoryKvStore, assertRejectsCode, deferred, makeConversationSummary, makeProfile, openPluginHostHarness,
   type OpenPluginHostHarnessOptions,

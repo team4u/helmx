@@ -23,7 +23,8 @@ import {
   type TabStripItem,
   type TabStripState,
 } from '@helmx/ui'
-import type { WebMessageKey, WebMessageTranslator } from '../i18n/catalog.js'
+import type { WebMessageTranslator } from '../i18n/catalog.js'
+import { sameRecord } from '../lib/structural-equal.js'
 import { isPluginSummaryActive, type PluginActivityLike } from '../lib/live-state.js'
 import {
   activateRightStageTab,
@@ -43,7 +44,7 @@ import { agentSlot, parseAgentSlot } from '../lib/target-path-model.js'
 import { normalizeTabMru } from '../lib/tab-mru.js'
 import { screenDocumentQuery } from '../lib/screen-document-key.js'
 import {
-  CENTER_TARGETS,
+  CENTER_META, CENTER_TARGETS,
   isPrototypeParamKey,
   isSameResolvedTarget,
   parseScreenTargetQuery,
@@ -81,13 +82,6 @@ type ScreenEntries = ReadonlyArray<QualifiedUiSpec<ScreenSpec>>
 type SidebarEntries = ReadonlyArray<QualifiedUiSpec<SidebarItemSpec>>
 
 const VALID_SETTINGS_CENTERS: ReadonlySet<string> = new Set<string>(CENTER_TARGETS)
-const CENTER_TAB_META: Record<CenterTargetKind, { icon: HelmxIconName; labelKey: WebMessageKey }> = {
-  profiles: { icon: 'bot', labelKey: 'shell.center.profiles' },
-  models: { icon: 'key', labelKey: 'shell.center.models' },
-  skills: { icon: 'sparkles', labelKey: 'shell.center.skills' },
-  nodes: { icon: 'network', labelKey: 'shell.center.nodes' },
-  plugins: { icon: 'puzzle', labelKey: 'shell.center.plugins' },
-}
 const DEFAULT_ASSISTANT_LABEL: LocalizedText = { en: 'Personal Assistant', 'zh-CN': '个人助理' }
 const EMPTY_STRIP: TabStripState = { tabs: [], activeKey: '', mru: [] }
 const STATIC_GROUP_RANK: Record<string, number> = { conversations: 0, views: 2, settings: 3 }
@@ -190,11 +184,6 @@ const findScreenEntry = (screens: ScreenEntries | undefined, pluginId: string, s
 const eqSame = <T>(a: T, b: T): boolean => a === b
 const sameArray = <T>(a: ReadonlyArray<T>, b: ReadonlyArray<T>, eq: (l: T, r: T) => boolean): boolean =>
   a === b || (a.length === b.length && a.every((x, i) => eq(x, b[i]!)))
-const sameRecord = <V>(a: Readonly<Record<string, V>>, b: Readonly<Record<string, V>>, eq: (l: V, r: V) => boolean): boolean => {
-  if (a === b) return true
-  const keys = Object.keys(a)
-  return keys.length === Object.keys(b).length && keys.every((k) => Object.hasOwn(b, k) && eq(a[k]!, b[k]!))
-}
 const remapRecordKeys = <V>(rec: Readonly<Record<string, V>>, rekeyed: ReadonlyMap<string, string>): Record<string, V> => {
   const out: Record<string, V> = {}
   for (const [raw, v] of Object.entries(rec)) {
@@ -604,7 +593,7 @@ export function buildWorkspaceTabItem(
     }
   }
   if (key.startsWith('settings:')) {
-    const meta = CENTER_TAB_META[key.slice(9) as CenterTargetKind]
+    const meta = CENTER_META[key.slice(9) as CenterTargetKind]
     const label = catalog.t(meta?.labelKey ?? 'shell.center.profiles')
     return { key, label, icon: meta?.icon ?? 'settings', title: label }
   }
@@ -840,7 +829,7 @@ function settleTabs(
   if (!sameArray(strip.tabs, tabs, eqSame)) strip = { tabs, activeKey, mru: fixed ? [] : strip.mru }
   if (strip !== prev.strip) next.strip = strip
   if (!sameRecord(prev.targetByKey, targets, isSameResolvedTarget)) next.targetByKey = targets
-  if (!sameRecord(prev.persistedLabels, labels, eqSame)) next.persistedLabels = labels
+  if (!sameRecord(prev.persistedLabels, labels)) next.persistedLabels = labels
   if (!sameRecord<ConversationActivityBaseline>(prev.conversationBaselines, baselines,
     (a, b) => a.completionSeq === b.completionSeq && a.updatedAt === b.updatedAt)) next.conversationBaselines = baselines
   if (kept.length !== prev.suppressedAutoPinKeys.length) next.suppressedAutoPinKeys = kept

@@ -7,6 +7,8 @@ import type { NodeForwardService } from '@helmx/envfabric'
 import {
   CORE_OPERATIONS,
   HelmxError,
+  pickDefinedFields,
+  type MaybePromise,
   type NodeIssuedToken,
   type ProcessTokenScope,
 } from '@helmx/protocol'
@@ -49,15 +51,14 @@ import {
   type CoreOperationHttpHandlerFn,
 } from './core-operation-router.js'
 import {
-  assertPort,
   bearerToken,
   decodeSegment,
-  dispatchOrNotFound,
   errorResponse,
   isSetupOriginAllowed,
   jsonOk,
   routeNotFound,
   type JsonRedactor,
+  type ProductRouteHandler,
   type RouteContext,
 } from './http-utils.js'
 import { handleMcpDomain } from './mcp.js'
@@ -112,7 +113,7 @@ export type CoreRoutesTarget = AuthRoutesTarget & ConversationRoutesTarget & Ass
 export interface HandleApiOptions { readonly authKind?: 'user' | 'process'; readonly processScope?: ProcessTokenScope; readonly sse?: Partial<SseTransportOptions> }
 
 function requireAccount(kernel: AuthRoutesTarget): AccountPort {
-  assertPort(kernel.auth, 'account service is not bound on this host; inject the default platform implementation (createPlatform) through KernelRuntimeOptions.platform', 'platform_unavailable')
+  if (kernel.auth === undefined) throw new HelmxError('platform_unavailable', 'account service is not bound on this host; inject the default platform implementation (createPlatform) through KernelRuntimeOptions.platform', 501)
   return kernel.auth
 }
 
@@ -147,11 +148,7 @@ const dispatchCoreOperations = createCoreOperationRouter(CORE_OPERATIONS, (kerne
   const commands = createCoreCommands(kernel, kernel.plugins, { redact })
   const skillAction = (id: string): CoreOperationHttpHandlerFn<unknown> => (input, { route }) =>
     kernel.plugins.invokeAction('core:skills', id, input, route.processScope ? { conversationId: route.processScope.conversationId } : undefined, { surface: 'http' })
-  const omniboxOptions = (request: Request) => ({
-    signal: request.signal,
-    surfaceParamsFirst: true,
-    redact,
-  })
+  const omniboxOptions = ({ request }: RouteContext) => ({ signal: request.signal, surfaceParamsFirst: true, redact })
 
   return {
     ...commands,
@@ -165,11 +162,7 @@ const dispatchCoreOperations = createCoreOperationRouter(CORE_OPERATIONS, (kerne
       validate: (input) => { if (input.hubUrl !== undefined) requireHttpUrl(input.hubUrl, 'hubUrl') },
       handle: async (input) => {
         const issued = await kernel.nodes.issueNodeToken(input.nodeId, input.hubUrl !== undefined ? { hubUrl: input.hubUrl } : undefined)
-        return {
-          nodeId: issued.nodeId, token: issued.token, createdAt: issued.createdAt,
-          ...(issued.hubAccess !== undefined ? { hubAccess: issued.hubAccess } : {}),
-          ...(issued.connectGuide !== undefined ? { connectGuide: issued.connectGuide } : {}),
-        }
+        return pickDefinedFields(issued, 'nodeId', 'token', 'createdAt', 'hubAccess', 'connectGuide')
       },
     },
 
@@ -208,37 +201,36 @@ const dispatchCoreOperations = createCoreOperationRouter(CORE_OPERATIONS, (kerne
     'skills.kits_record': skillAction('kits_record'),
     'skills.kits_export': skillAction('kits_export'),
 
-    'omnibox.search': {
-      validate: (input) => {
-        if (parseSearchTerms(input.q).terms.length === 0) throw new HelmxError('validation_error', 'q cannot be empty', 400)
-      },
-      handle: (input, { route }) => runOmniboxSearch(
-        kernel,
-        input,
-        omniboxOptions(route.request),
-      ),
+    'omnibox.search': (input, { route }) => {
+      if (parseSearchTerms(input.q).terms.length === 0) throw new HelmxError('validation_error', 'q cannot be empty', 400)
+      return runOmniboxSearch(kernel, input, omniboxOptions(route))
     },
-    'omnibox.suggest': (input, { route }) => runOmniboxSuggest(
-      kernel,
-      input,
-      omniboxOptions(route.request),
-    ),
+    'omnibox.suggest': (input, { route }) => runOmniboxSuggest(kernel, input, omniboxOptions(route)),
 
     'plugins.disable': (input, ctx) => commands['plugins.disable']({
       ...input,
       force: ctx.body.force === true || ctx.query.force === true,
     }, ctx),
-    'plugins.install': (input) => requirePluginManagement(kernel).install(input.source, input.enable !== undefined ? { enable: input.enable } : {}),
-    'plugins.update': (input) => requirePluginManagement(kernel).update(input.id, input.source !== undefined ? { source: input.source } : {}),
+    'plugins.install': (input) => requirePluginManagement(kernel).install(input.source, pickDefinedFields(input, 'enable')),
+    'plugins.update': (input) => requirePluginManagement(kernel).update(input.id, pickDefinedFields(input, 'source')),
     'plugins.remove': (input) => requirePluginManagement(kernel).remove(input.id),
   }
 })
 
-const coreDomain = <TTarget>(head: string) =>
-  (ctx: RouteContext, kernel: TTarget, redactor: JsonRedactor | undefined): Promise<Response> =>
-    ctx.segments[0] === head
-      ? dispatchOrNotFound(dispatchCoreOperations, kernel as unknown as CoreRoutesTarget, ctx, redactor)
-      : Promise.resolve(routeNotFound(redactor))
+type SpecialRoute<T> = (ctx: RouteContext, kernel: T, redactor: JsonRedactor | undefined) => MaybePromise<Response | undefined>
+
+// A standalone domain only has the ports for its own operations. The full Hub shares
+// one lazy command table across domains, while special routes never need that table.
+function coreDomain<T extends object>(head: string, special?: SpecialRoute<T>) {
+  return async (ctx: RouteContext, kernel: T, redactor: JsonRedactor | undefined): Promise<Response> => {
+    if (special) {
+      const response = await special(ctx, kernel, redactor)
+      if (response) return response
+    }
+    if (ctx.segments[0] !== head) return routeNotFound(redactor)
+    return (await dispatchCoreOperations(kernel as CoreRoutesTarget)(ctx, redactor)) ?? routeNotFound(redactor)
+  }
+}
 
 export const handleAuthDomain = coreDomain<AuthRoutesTarget>('auth')
 export const handleAsksDomain = coreDomain<AskCommandsDeps>('asks')
@@ -251,71 +243,93 @@ export const handleProvidersDomain = coreDomain<Pick<ModelRoutesTarget, 'models'
 export const handleCredentialsDomain = coreDomain<Pick<ModelRoutesTarget, 'models' | 'credentials'>>('credentials')
 export const handleOmniboxDomain = coreDomain<OmniboxRoutesTarget>('omnibox')
 
-export async function handleConversationsDomain(ctx: RouteContext, kernel: ConversationRoutesTarget, redactor: JsonRedactor | undefined): Promise<Response> {
-  const [, second, third, fourth] = ctx.segments
-  if (second !== undefined && third === 'artifacts' && fourth === undefined && ctx.method === 'POST') return postConversationArtifact(ctx, kernel, parseIdParam(second), redactor)
-  if (second !== undefined && third === 'files' && (fourth === 'content' || fourth === 'watch') && ctx.segments[4] === undefined) return getConversationFile(ctx, kernel, redactor)
-  return coreDomain<ConversationRoutesTarget>('conversations')(ctx, kernel, redactor)
+const conversationSpecial: SpecialRoute<ConversationRoutesTarget> = (ctx, kernel, redactor) => {
+  const [, id, resource, action, extra] = ctx.segments
+  if (id === undefined || extra !== undefined) return
+  if (resource === 'artifacts' && action === undefined && ctx.method === 'POST') return postConversationArtifact(ctx, kernel, parseIdParam(id), redactor)
+  if (resource === 'files' && (action === 'content' || action === 'watch')) return getConversationFile(ctx, kernel, redactor)
 }
 
-export async function handleSkillsDomain(ctx: RouteContext, kernel: Pick<AssetRoutesTarget, 'skills' | 'scopedSkills' | 'plugins'>, redactor: JsonRedactor | undefined): Promise<Response> {
+function skillSpecial(ctx: RouteContext): undefined {
   if (ctx.segments[1] === undefined && ctx.method !== 'GET') requireIdParam('', 'skillId')
-  return coreDomain<typeof kernel>('skills')(ctx, kernel, redactor)
 }
 
-export async function handleNodeDomain(ctx: RouteContext, kernel: NodeRoutesTarget, redactor: JsonRedactor | undefined): Promise<Response> {
+function nodeSpecial(ctx: RouteContext, kernel: NodeRoutesTarget, redactor: JsonRedactor | undefined) {
   const [, second, third, fourth, fifth] = ctx.segments
   if (second !== undefined && third === 'forward' && fourth === undefined && ctx.method === 'POST') return postNodeForward(ctx, kernel, redactor)
   if (second === 'forward' && third !== undefined && fourth === 'events' && fifth === undefined && ctx.method === 'GET') return getNodeForwardEvents(ctx, kernel)
-  return coreDomain<NodeRoutesTarget>('nodes')(ctx, kernel, redactor)
 }
 
-export async function handlePluginsDomain(ctx: RouteContext, kernel: PluginRoutesTarget, redactor: JsonRedactor | undefined): Promise<Response> {
-  return (await handlePluginSpecialRoute(ctx, kernel, redactor)) ?? coreDomain<PluginRoutesTarget>('plugins')(ctx, kernel, redactor)
-}
+export const handleConversationsDomain = coreDomain('conversations', conversationSpecial)
+export const handleSkillsDomain = coreDomain<Pick<AssetRoutesTarget, 'skills' | 'scopedSkills' | 'plugins'>>('skills', skillSpecial)
+export const handleNodeDomain = coreDomain('nodes', nodeSpecial)
+export const handlePluginsDomain = coreDomain('plugins', handlePluginSpecialRoute)
 
 export async function handleApi(request: Request, kernel: CoreRoutesTarget, redactor?: JsonRedactor, options?: HandleApiOptions): Promise<Response> {
   const url = new URL(request.url)
-  const segments = url.pathname.split('/').filter((s) => s.length > 0)
+  const segments = url.pathname.split('/').filter(Boolean)
   if (segments[0] === 'api') segments.shift()
-  const authKind = options?.authKind ?? 'user'
-  const processScope = options?.processScope
-  const ctx: RouteContext = {
-    request, method: request.method, segments: segments.map(decodeSegment), url, authKind,
-    sse: { maxPendingBytes: DEFAULT_MAX_PENDING_BYTES, keepaliveMs: DEFAULT_KEEPALIVE_MS, ...options?.sse },
-    ...(processScope !== undefined ? { processScope } : {}),
-    assertProcessAuth: (policy, action) => assertProcessAuth({ authKind, processScope }, kernel, policy, action),
-  }
-  try {
-    const head = ctx.segments[0]
-    if (!head) return routeNotFound(redactor)
-    if (head === 'events') {
-      if (ctx.method !== 'GET' || ctx.segments[1] !== undefined) return routeNotFound(redactor)
-      const resume = parseEventResumeQuery(ctx.request)
-      return eventStreamResponse((sink) => kernel.events.openStream(sink, resume), { request: ctx.request, ...ctx.sse })
+  return createApiRouter(kernel, redactor, options?.sse)(request, url, segments.map(decodeSegment), options)
+}
+
+export function createApiRouter(kernel: CoreRoutesTarget, redactor?: JsonRedactor, options?: Partial<SseTransportOptions>) {
+  const core = dispatchCoreOperations(kernel)
+  const sse = { maxPendingBytes: DEFAULT_MAX_PENDING_BYTES, keepaliveMs: DEFAULT_KEEPALIVE_MS, ...options }
+  return async (
+    request: Request, url: URL, segments: string[],
+    { authKind = 'user', processScope }: Pick<HandleApiOptions, 'authKind' | 'processScope'> = {},
+    productRoutes?: ProductRouteHandler,
+  ): Promise<Response> => {
+    const auth = {
+      authKind,
+      ...(processScope !== undefined ? { processScope } : {}),
+      assertProcessAuth: (policy, action) => assertProcessAuth({ authKind, processScope }, kernel, policy, action),
+    } satisfies Pick<RouteContext, 'authKind' | 'processScope' | 'assertProcessAuth'>
+    if (productRoutes) {
+      const response = await productRoutes(request, { ...auth, redactor })
+      if (response !== undefined) return response
     }
-    switch (head) {
-      case 'conversations': return await handleConversationsDomain(ctx, kernel, redactor)
-      case 'nodes': return await handleNodeDomain(ctx, kernel, redactor)
-      case 'env': return await handleEnvExecDomain(ctx, kernel, redactor)
-      case 'artifacts': return await handleArtifactsDomain(ctx, kernel, redactor)
-      case 'skills': return await handleSkillsDomain(ctx, kernel, redactor)
-      case 'plugins': return await handlePluginsDomain(ctx, kernel, redactor)
-      case 'actions': return await handleActionsDomain(ctx, kernel, redactor)
-      case 'mcp': return await handleMcpDomain(ctx, kernel, redactor)
-      case 'session-docs': return await handleSessionDocsDomain(ctx, kernel, redactor)
-      default: return await dispatchOrNotFound(dispatchCoreOperations, kernel, ctx, redactor)
+    const ctx: RouteContext = { ...auth, request, method: request.method, segments, url, sse }
+    try {
+      const special = specialRoutes.get(segments[0] ?? '')
+      const result = special?.(ctx, kernel, redactor)
+      if (result) {
+        const response = await result
+        if (response) return response
+      }
+      return (await core(ctx, redactor)) ?? routeNotFound(redactor)
+    } catch (error) {
+      if (error instanceof FileNotFoundError) return errorResponse(redactor, 404, 'not_found', error.message)
+      if (error instanceof HelmxError && error.code === 'auth_not_setup') return errorResponse(redactor, 409, 'not_setup', error.message)
+      throw error
     }
-  } catch (error) {
-    if (error instanceof FileNotFoundError) return errorResponse(redactor, 404, 'not_found', error.message)
-    if (error instanceof HelmxError && error.code === 'auth_not_setup') return errorResponse(redactor, 409, 'not_setup', error.message)
-    throw error
   }
 }
+
+const specialRoutes = new Map<string, SpecialRoute<CoreRoutesTarget>>([
+  ['events', (ctx, kernel, redactor) => {
+    if (ctx.method !== 'GET' || ctx.segments[1] !== undefined) return routeNotFound(redactor)
+    const resume = parseResumeParams(ctx.url.searchParams)
+    return eventStreamResponse((sink) => kernel.events.openStream(sink, resume), { request: ctx.request, ...ctx.sse })
+  }],
+  ['conversations', conversationSpecial],
+  ['nodes', nodeSpecial],
+  ['skills', skillSpecial],
+  ['plugins', handlePluginSpecialRoute],
+  ['env', handleEnvExecDomain],
+  ['artifacts', handleArtifactsDomain],
+  ['actions', handleActionsDomain],
+  ['mcp', handleMcpDomain],
+  ['session-docs', handleSessionDocsDomain],
+])
 
 export function parseEventResumeQuery(request: Request): EventResumeCredentials | undefined {
   let params: URLSearchParams
   try { params = new URL(request.url).searchParams } catch { throw new HelmxError('invalid_input', 'cannot parse request URL query parameters', 400) }
+  return parseResumeParams(params)
+}
+
+function parseResumeParams(params: URLSearchParams): EventResumeCredentials | undefined {
   const afterSeqAll = params.getAll('afterSeq')
   const bootIdAll = params.getAll('bootId')
   if (afterSeqAll.length > 1 || bootIdAll.length > 1) throw new HelmxError('invalid_input', '?afterSeq and ?bootId must not be specified multiple times', 400)

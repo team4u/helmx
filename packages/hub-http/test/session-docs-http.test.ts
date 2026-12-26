@@ -19,7 +19,7 @@ import { startHub, createHubHandler, DEFAULT_MAX_PENDING_BYTES, type KernelHttpT
 import { createPluginBuildProvider } from '@helmx/plugin-build'
 import { createPluginHostBackendFixture, MemoryDocStore, MemorySessionDocStore } from '@helmx/kernel/testing'
 import { cleanupDir, makeTempDir, waitFor } from '@helmx/test-kit/node'
-import { collectSse, createHttpTestKernel, makeSummary, parseSseBlocks, readSseBlock } from './helpers/mock-kernel.js'
+import { expectHttpError, collectSse, createHttpTestKernel, makeSummary, parseSseBlocks, readSseBlock } from './helpers/mock-kernel.js'
 
 const makeConversation = (id: number) => makeSummary(id, `conversation ${id}`, { profileId: 'default' })
 const parseDataBlocks = (text: string) => parseSseBlocks(text).filter((f) => f.data !== null)
@@ -71,17 +71,6 @@ beforeEach(async () => {
   })
   testKernel = createHttpTestKernel({
     dataDir, auth, processTokens: new ProcessTokenAuthority(dataDir), sessionDocEvents: sessionDocHub, plugins: pluginHost,
-    conversations: {
-      listConversations: () => [...existing].map(makeConversation),
-      getConversationDetail: async (id: number) => {
-        if (!existing.has(id)) throw new HelmxError('not_found', `conversation missing: ${id}`, 404)
-        return { ...makeConversation(id), entries: [] } as never
-      },
-      getConversationEntry: async (id: number, entryId: number) => {
-        if (!existing.has(id)) throw new HelmxError('not_found', `conversation missing: ${id}`, 404)
-        throw new HelmxError('not_found', `entry ${entryId} missing in conversation ${id}`, 404)
-      },
-    },
   })
   const handle = await startHub({ kernel: testKernel, port: 0 })
   hubUrl = handle.url
@@ -134,8 +123,7 @@ test('GET session doc & dedicated/multiplexed SSE validation, auth, and 404 stop
   const overLimit = Array.from({ length: 65 }, (_, i) => `sub=p%3Asd/metrics/${i + 1}`).join('&')
   for (const qs of ['', '?sub=', '?sub=only-one-part', '?sub=a/b', '?sub=a/b/1/extra', '?sub=a/b/0', '?sub=a/b/-1', '?sub=a/b/abc', '?sub=p%3Asd/metrics/1&sub=p%3Asd/metrics/1', `?${overLimit}`]) {
     const r = await fetch(`${hubUrl}/api/session-docs/events${qs}`, authHeaders())
-    assert.equal(r.status, 400, qs)
-    assert.equal(((await r.json()) as any).error.code, 'validation_error')
+    await expectHttpError(r, 400, 'validation_error', qs)
   }
   for (const [path, status, code] of [
     ['/api/session-docs/events?sub=p%3Asd/priv/1', 404, 'plugin_doc_not_found'],
@@ -143,8 +131,7 @@ test('GET session doc & dedicated/multiplexed SSE validation, auth, and 404 stop
     ['/api/session-docs/events?sub=p%3Asd/global/1', 400, 'global_doc_unexpected_conversation'],
   ] as const) {
     const r = await fetch(`${hubUrl}${path}`, authHeaders())
-    assert.equal(r.status, status)
-    assert.equal(((await r.json()) as any).error.code, code)
+    await expectHttpError(r, status, code)
   }
   assert.equal(sessionDocHub.subscriberCount, 0)
   assert.equal((await fetch(`${hubUrl}/api/session-docs/events/extra?sub=p%3Asd/metrics/1`, authHeaders())).status, 404)
@@ -153,8 +140,7 @@ test('GET session doc & dedicated/multiplexed SSE validation, auth, and 404 stop
   // Disabled plugin returns 404 plugin_doc_not_found
   await pluginHost.disable('p:sd')
   const disabled = await fetch(`${hubUrl}/api/plugins/p%3Asd/docs/metrics/events?conversationId=1`, sseInit())
-  assert.equal(disabled.status, 404)
-  assert.equal(((await disabled.json()) as any).error.code, 'plugin_doc_not_found')
+  await expectHttpError(disabled, 404, 'plugin_doc_not_found')
 })
 
 test('GET /api/session-docs/events multiplexes snapshots, incremental updates/deletes, isolation, and closeForPlugin', async () => {
@@ -275,14 +261,13 @@ test('session-doc SSE transport: keepalive, slow-consumer eviction, pre-aborted 
   const paths = ['/api/plugins/p%3Asd/docs/metrics/events?conversationId=1', '/api/session-docs/events?sub=p%3Asd/metrics/1']
   for (const path of paths) {
     const r = await stdHandler(new Request(`http://localhost${path}`, { ...authHeaders(), signal: aborted.signal }))
-    assert.equal(r.status, 499)
-    assert.equal(((await r.json()) as any).error.code, 'aborted')
+    await expectHttpError(r, 499, 'aborted')
     assert.equal(sessionDocHub.subscriberCount, 0)
   }
 
   let published = 0
   const samplingHandler = createHubHandler({
-    kernel: {
+    kernel: createHttpTestKernel({
       ...testKernel,
       plugins: {
         getPublicSessionDoc: (p: string, n: string, c: number) => {
@@ -290,7 +275,7 @@ test('session-doc SSE transport: keepalive, slow-consumer eviction, pre-aborted 
           return pluginHost.getPublicSessionDoc(p, n, c)
         },
       },
-    } as unknown as KernelHttpTarget,
+    }),
     sse: { keepaliveMs: 0 },
   })
   for (const path of paths) {

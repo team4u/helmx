@@ -26,7 +26,7 @@ import {
 import { useKeybindingRunnerState, useTerminalPreferences } from './live-docs.ts'
 import { isTerminalElementVisible } from './parse-helpers.ts'
 import { moveArrayItem } from './shortcut-reorder.ts'
-import { KeybindingChipList, ProcessScopeChips, type KeybindingChipSection } from './shortcut-shared.tsx'
+import { KeybindingChipList, ProcessSwitcher, type KeybindingChipSection } from './shortcut-shared.tsx'
 import { MacroEditorForm, MacroListView, MobileKeybarEditor } from './ShortcutEditorList.tsx'
 
 export type TerminalShortcutsDialogTab = 'macros' | 'keybar'
@@ -98,7 +98,7 @@ export function DesktopShortcutPopover(p: DesktopShortcutPopoverProps): ReactNod
     count: flatOrdered.length, initialIndex: 0, enabled: popoverOpen && flatOrdered.length > 0,
     onSelect: (index) => { const picked = flatOrdered[index]; if (picked) runBinding(picked) },
   })
-  const autoChipLabel = partitioned.context.detectedProcess ? `${t(TERMINAL_INPUT_COPY.kbProcessAutoChip)} (${partitioned.context.detectedProcess})` : t(TERMINAL_INPUT_COPY.kbProcessAutoChip)
+
 
   return (
     <Popover open={popoverOpen} onOpenChange={(next) => { setPopoverOpen(next); if (!next) onReturnFocus?.() }}>
@@ -143,17 +143,8 @@ export function DesktopShortcutPopover(p: DesktopShortcutPopoverProps): ReactNod
                   placeholder={t(TERMINAL_INPUT_COPY.searchShortcutsPlaceholder)} ariaLabel={t(TERMINAL_INPUT_COPY.searchShortcutsPlaceholder)}
                 />
               </div>
-              {allAvailableProcesses.length > 0 ? (
-                <ProcessScopeChips
-                  ariaLabel={t(TERMINAL_INPUT_COPY.kbPresetScopeField)} size="xs" preventMouseDown
-                  wrapperClassName="term-process-scope-bar term-process-scope-bar--popover" wrapperTestId="terminal-desktop-process-switcher"
-                  processes={allAvailableProcesses} processTestIdPrefix="terminal-process-chip-"
-                  isProcessSelected={(proc) => !showAllProcesses && partitioned.context.mode === 'manual' && partitioned.context.effectiveProcess === proc}
-                  onSelectProcess={(proc) => { setShowAllProcesses(false); p.onProcessOverrideChange?.(proc) }}
-                  leading={[{ id: 'auto', label: autoChipLabel, selected: !showAllProcesses && partitioned.context.mode === 'auto', testId: 'terminal-process-chip-auto', onSelect: () => { setShowAllProcesses(false); p.onProcessOverrideChange?.(null) } }]}
-                  trailing={[{ id: 'all', label: t(TERMINAL_INPUT_COPY.kbProcessAllChip), selected: showAllProcesses, testId: 'terminal-process-chip-all', onSelect: () => setShowAllProcesses(true) }]}
-                />
-              ) : null}
+              <ProcessSwitcher processes={allAvailableProcesses} context={partitioned.context} showAll={showAllProcesses}
+                setShowAll={setShowAllProcesses} onChange={p.onProcessOverrideChange} />
               {flatOrdered.length === 0 ? <EmptyState compact icon="search" title={t(TERMINAL_INPUT_COPY.shortcutDeckNoMatch)} /> : (
                 <KeybindingChipList variant="popover" sections={sections} runningId={runningId} disabled={disabled} activeIndex={listNav.activeIndex} getItemRef={listNav.getItemRef} onHoverIndex={listNav.hoverIndex} onSelect={runBinding} />
               )}

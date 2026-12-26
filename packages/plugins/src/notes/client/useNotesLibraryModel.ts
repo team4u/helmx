@@ -1,3 +1,4 @@
+import type { SearchNotesResult } from '../contracts.js'
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import type { ScreenProps } from '@helmx/protocol/browser'
 import {
@@ -19,17 +20,15 @@ import {
   useScreenParams,
 } from '@helmx/plugin-client'
 import {
-  NOTES_CLIENT_META_DOC,
-  NOTES_CLIENT_SOURCES_DOC,
+  NOTES_META_DOC,
+  NOTES_SOURCES_DOC,
   NOTES_DEFAULT_VAULT_ID,
   collectAllDirPaths,
   collectAncestorDirPaths,
   filterNoteTree,
-  filterScopedNotes,
   getParentFolder,
   isNoteInFolder,
   isNoteSessionDirty,
-  matchesSearchQuery,
   normalizeClientVaultId,
   normalizeFolderParam,
   noteLineAnchor,
@@ -38,12 +37,11 @@ import {
   parsePersistedExpandedNoteDirs,
   parsePersistedNoteSearchQuery,
   parsePersistedVaultId,
-  readClientVaultSources,
+  readVaultSources,
   readMetaRev,
   sanitizeExpandedNoteDirs,
   stringArraysEqual,
   type NotesVaultInfo,
-  type NotesSearchResult,
   vaultActionParam,
 } from './models.ts'
 import { NOTES_COPY } from './copy.ts'
@@ -72,8 +70,8 @@ function useWorkspaceHost(props: NotesLibraryScreenProps) {
   const { active: hostTabActive, pinTab: pinHostTab, closeTab: closeHostTab } = useScreenTabHost()
   const conversations = useConversations()
   const hostNodes = useHostNodes()
-  const metaRev = readMetaRev(usePluginDoc(NOTES_CLIENT_META_DOC))
-  const rawSourcesDoc = usePluginDoc(NOTES_CLIENT_SOURCES_DOC)
+  const metaRev = readMetaRev(usePluginDoc(NOTES_META_DOC))
+  const rawSourcesDoc = usePluginDoc(NOTES_SOURCES_DOC)
 
   const [localParams, setLocalParams] = useState<Record<string, string>>(() => ({ ...(props.params ?? {}) }))
   const params = screenScope?.params ?? props.params ?? localParams
@@ -125,7 +123,7 @@ function useWorkspaceHost(props: NotesLibraryScreenProps) {
   useSyncExternalStore(subscribeNotesCache, getNotesCacheVersion, getNotesCacheVersion)
   const cachedEntry = getCachedVaultIndex(activeVaultId)
   const cachedVaults = getCachedVaultsSnapshot()
-  const docVaultSources = useMemo(() => readClientVaultSources(rawSourcesDoc), [rawSourcesDoc])
+  const docVaultSources = useMemo(() => readVaultSources(rawSourcesDoc), [rawSourcesDoc])
   const sourcesKey = useMemo(() => JSON.stringify(docVaultSources), [docVaultSources])
 
   const index = cachedEntry?.data
@@ -233,7 +231,7 @@ export function useNotesLibraryModel(props: NotesLibraryScreenProps) {
 
   // Debounced FTS5 search supplement & derived list state
   const trimmedQuery = query.trim()
-  const search = usePluginQuery<NotesSearchResult>('search', { ...vaultActionParam(activeVaultId), query: trimmedQuery, limit: 100 }, {
+  const search = usePluginQuery<SearchNotesResult>('search', { ...vaultActionParam(activeVaultId), query: trimmedQuery, limit: 100 }, {
     delay: 180, enabled: hostTabActive && !!trimmedQuery && !!index && !activeVaultOffline, revision: cachedEntry?.revision,
   })
   const { filteredNotes, filteredTree, searchAnchors, searchSnippetsByPath, globalSearchMatchCount } = useMemo(() => {
@@ -241,13 +239,20 @@ export function useNotesLibraryModel(props: NotesLibraryScreenProps) {
     const tokens = trimmedQuery.toLowerCase().split(/\s+/).filter(Boolean)
     const searchAnchors = new Map<string, { anchor: string; revision?: string }>()
     const searchSnippetsByPath: Record<string, string> = {}
-    const remotePaths = new Set<string>()
+    const matched = new Set<string>()
+    const filteredNotes = allNotes.filter(note => {
+      if (tokens.length) {
+        const haystack = `${note.title}\n${note.path}\n${note.excerpt}\n${note.preview ?? ''}`.toLowerCase()
+        if (!tokens.every(token => haystack.includes(token))) return false
+        matched.add(note.path)
+      }
+      return isNoteInFolder(note, folder)
+    }).sort((a, b) => b.modifiedAt - a.modifiedAt || a.path.localeCompare(b.path))
     // Local cards retain their order. Only append additional FTS hits in server order.
-    const filteredNotes = filterScopedNotes(allNotes, { folder, query })
     const seen = new Set(filteredNotes.map(note => note.path))
     for (const hit of hits) {
       const { path, title, excerpt, modifiedAt } = hit
-      remotePaths.add(path)
+      matched.add(path)
       const anchor = noteLineAnchor(hit.line, hit.endLine)
       if (anchor) searchAnchors.set(path, { anchor, revision: validateNoteRevision(hit.revision) })
       if (!trimmedQuery) continue
@@ -263,14 +268,10 @@ export function useNotesLibraryModel(props: NotesLibraryScreenProps) {
       seen.add(path)
       filteredNotes.push(summary)
     }
-    const filteredTree = filterNoteTree(index?.tree ?? [], query, summaryByPath, remotePaths)
-    let globalSearchMatchCount = 0
-    if (folder && trimmedQuery && !filteredNotes.length) {
-      for (const note of allNotes) if (matchesSearchQuery(note, query)) remotePaths.add(note.path)
-      globalSearchMatchCount = remotePaths.size
-    }
+    const filteredTree = filterNoteTree(index?.tree ?? [], trimmedQuery, summaryByPath, matched)
+    const globalSearchMatchCount = folder && trimmedQuery && !filteredNotes.length ? matched.size : 0
     return { filteredNotes, filteredTree, searchAnchors, searchSnippetsByPath, globalSearchMatchCount }
-  }, [search.data, allNotes, summaryByPath, index, folder, query, trimmedQuery])
+  }, [search.data, allNotes, summaryByPath, index, folder, trimmedQuery])
 
   const openSearchResult = useCallback((path: string): void => {
     const anchor = searchAnchors.get(path)

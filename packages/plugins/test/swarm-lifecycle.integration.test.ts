@@ -9,19 +9,18 @@ import { mkdirSync, writeFileSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { afterAll, describe, test } from 'vitest'
+import { describe, test } from 'vitest'
 
 import { fauxAssistantMessage, fauxToolCall } from '@earendil-works/pi-ai/providers/faux'
 import { testRegistryOf } from '@helmx/envfabric/testing'
 import { compilePluginClientModule } from '@helmx/plugin-build'
 import { HelmxError, validateOrThrow } from '@helmx/protocol'
 import { sleep, waitFor } from '@helmx/test-kit'
-import { createGitTemplate } from '@helmx/test-kit/git'
 import { useTempDir } from '@helmx/test-kit/node'
 import { assertRejectsCode } from './helpers/plugin-test-env.js'
 import {
   WORKFLOW_ID, WORKTREE_ID, captureRequestMeta, closeGroupSettlingWorktrees,
-  fauxBash, fauxBoardPost, fauxToolMsg, openSwarmEnv, setSwarmRoleResponses,
+  fauxBash, fauxBoardPost, fauxToolMsg, openSwarmEnv, swarmGitTemplate, setSwarmRoleResponses,
   execDerivedTool, useSharedSwarmEnv, waitSwarmIdle, type SwarmTestEnv,
 } from './helpers/swarm-integration-env.js'
 import {
@@ -89,8 +88,7 @@ async function registerFakeRemoteNode(kernel: Kernel, fabric: Fabric, nodeId: st
 }
 
 describe('builtin:swarm lifecycle, activation & index governance', { concurrent: true }, () => {
-  const gitTemplate = createGitTemplate()
-  afterAll(() => gitTemplate.cleanup())
+  const gitTemplate = swarmGitTemplate()
 
   describe('shared lifecycle runtime', { sequential: true }, () => {
     const getEnv = useSharedSwarmEnv(gitTemplate, 'helmx-swarm-lifecycle-shared-')

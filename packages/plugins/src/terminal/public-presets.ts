@@ -1,3 +1,4 @@
+import { compactObj } from './terminal-values.js'
 import type { TerminalPresetsDoc, TerminalPublicPreset } from './contracts.js'
 
 // Shared with the browser before the first presets doc arrives.
@@ -60,16 +61,12 @@ export function resolvePublicPresets({ items, hiddenBuiltinIds = [] }: TerminalP
 
 export function toPublicPreset(preset: TerminalPublicPreset): TerminalPublicPreset {
   const { id, name, icon, probeBinary, statusStrategy, blockedPatterns, workingPatterns, modelFlag, defaultModel, models, builtin } = preset
-  return {
-    id, name,
-    ...(icon !== undefined ? { icon } : {}),
-    ...(probeBinary !== undefined ? { probeBinary } : {}),
-    ...(statusStrategy !== undefined ? { statusStrategy } : {}),
-    ...(blockedPatterns !== undefined ? { blockedPatterns: [...blockedPatterns] } : {}),
-    ...(workingPatterns !== undefined ? { workingPatterns: [...workingPatterns] } : {}),
-    ...(modelFlag !== undefined ? { modelFlag } : {}),
-    ...(defaultModel !== undefined ? { defaultModel } : {}),
-    ...(models !== undefined ? { models: models.map(({ id, label }) => ({ id, label })) } : {}),
-    ...(builtin !== undefined ? { builtin } : {}),
-  }
+  return compactObj({
+    id, name, icon, probeBinary, statusStrategy,
+    blockedPatterns: blockedPatterns === undefined ? undefined : [...blockedPatterns],
+    workingPatterns: workingPatterns === undefined ? undefined : [...workingPatterns],
+    modelFlag, defaultModel,
+    models: models === undefined ? undefined : models.map(({ id, label }) => ({ id, label })),
+    builtin,
+  })
 }

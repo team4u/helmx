@@ -10,19 +10,6 @@ import { assertValidHubUrl, assertValidIdentity, resolveNodeDataDir, resolveRunI
 import { createDaemonUpgradeController, type DaemonUpgradeController } from './upgrade-rpc.js';
 import type { PerformNodeUpgradeOptions } from './upgrader.js';
 
-export { collectNodeHealth, type HubSideFunctions } from './connection.js';
-export {
-  assertValidHubUrl,
-  bindIdentityFromJoinToken,
-  parseJoinToken,
-  readNodeIdentity,
-  resolveNodeDataDir,
-  updateNodeIdentityHubUrl,
-  validateJoinTokenBind,
-  writeNodeIdentity,
-  type NodeIdentity,
-} from './identity.js';
-
 export interface NodeDaemonOptions {
   hubUrl: string;
   identity: NodeIdentity;

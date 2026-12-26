@@ -1,17 +1,16 @@
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
+import { clickAndWait, dismissWithEscape, navigateHash } from './helpers/shell-interactions.js'
 import { test } from 'vitest'
 import * as React from 'react'
 import { act } from 'react'
-import type { ConversationSummary, HelmxSnapshot } from '@helmx/protocol'
+import { withMobileApp } from './helpers/mobile-app.js'
 import {
   beginDrawerSwipe, endDrawerSwipe, hasActiveTextSelection, hasBlockingOverlay,
   isSwipeExcludedTarget, moveDrawerSwipe, SWIPE_EDGE_GUARD_PX,
 } from '../src/shell/mobile-drawer-gesture.js'
-import { resetStandbyDrafts } from '../src/conversation/conversation-stores.js'
-import { actClick, actKey, buttonByText, flushMacrotask, mockMatchMedia, mustQuery, waitForCondition, withMountedRoot } from './helpers/dom-harness.js'
+import { actClick, actKey, buttonByText, flushMacrotask, mustQuery, waitForCondition, withMountedRoot } from './helpers/dom-harness.js'
 import {
-  actHashChange,
   actPointerDown,
   actSwipe,
   actTouch,
@@ -22,18 +21,15 @@ import {
   queryAllByRole,
   queryByRole,
 } from './helpers/dom-interactions.js'
-import { stubFetchJson, type FetchJsonRouteEntry, type RecordedFetchCall } from './helpers/fetch-stub.js'
-import { makeConversation, makeSnapshotFrame } from './helpers/fixtures.js'
+import { type RecordedFetchCall } from './helpers/fetch-stub.js'
+import { makeConversation } from './helpers/fixtures.js'
 import { groupDirectoryFixture } from './helpers/overview-harness.js'
-import { eventStreamResponse, hangingEventStream } from './helpers/sse-stream.js'
+import { sendEvent } from './helpers/shell-api.js'
 
 const { useMobileDrawerSwipe } = await import('../src/shell/use-mobile-drawer-swipe.js')
-const { App } = await import('../src/App.js')
 const { applyDocumentTheme, THEME_COLOR_DARK, THEME_COLOR_LIGHT } = await import('../src/lib/theme-preferences.js')
 
 const e = React.createElement
-const encoder = new TextEncoder()
-type HappyDomWindow = Window & { happyDOM?: { setViewport?: (v: { width: number; height: number }) => void } }
 const VISIBLE_AUTO = () => ({ overflowX: 'visible', touchAction: 'auto' })
 
 const visibleButtons = (root: HTMLElement, skipNegativeTabIndex = false): HTMLElement[] =>
@@ -42,75 +38,6 @@ const visibleButtons = (root: HTMLElement, skipNegativeTabIndex = false): HTMLEl
     const s = getComputedStyle(el)
     return s.display !== 'none' && s.visibility !== 'hidden'
   })
-
-const sseEvent = (event: string, payload: unknown): Uint8Array =>
-  encoder.encode(`event: ${event}\ndata: ${JSON.stringify(payload)}\n\n`)
-
-interface MobileAppOptions {
-  width?: number
-  height?: number
-  hash?: string
-  matchMedia?: (query: string) => boolean
-  conversations?: ConversationSummary[]
-  profiles?: Array<{ id: string; name: string }>
-  bootId?: string
-  contributions?: Pick<HelmxSnapshot, 'plugins' | 'ui' | 'pluginDocs'>
-  appProps?: Record<string, unknown>
-  withModels?: boolean
-  extraRoutes?: FetchJsonRouteEntry[]
-  onSseSend?: (send: (chunk: Uint8Array) => void) => void
-}
-
-async function withMobileApp(opts: MobileAppOptions, fn: (ctx: { container: HTMLElement }) => Promise<void>): Promise<void> {
-  const width = opts.width ?? 390
-  const height = opts.height ?? 800
-  const origWidth = window.innerWidth
-  const origHeight = window.innerHeight
-  const origHash = window.location.hash
-  const hd = window as HappyDomWindow
-  const matchFn = opts.matchMedia ?? ((q: string) => q.includes('max-width'))
-  const convs = opts.conversations ?? []
-
-  hd.happyDOM?.setViewport?.({ width, height })
-  const media = mockMatchMedia(matchFn, { innerWidth: width })
-  window.history.replaceState(null, '', opts.hash ?? '#/a/assistant')
-  resetStandbyDrafts()
-
-  const routes: FetchJsonRouteEntry[] = [
-    { match: '/api/auth/status', respond: { configured: true, authenticated: true } },
-    {
-      match: '/api/events',
-      respond: ({ signal }: RecordedFetchCall) => eventStreamResponse(hangingEventStream((send) => {
-        opts.onSseSend?.(send)
-        send(encoder.encode(makeSnapshotFrame({ bootId: opts.bootId ?? 'test-boot', seq: 1, conversations: convs, ...opts.contributions })))
-      }, { signal })),
-    },
-    { match: '/api/profiles', respond: opts.profiles ?? [{ id: 'assistant', name: 'Assistant' }] },
-    ...(opts.withModels
-      ? [
-          {
-            match: '/api/models',
-            respond: {
-              models: [{ id: 'faux/model', provider: 'faux', modelId: 'model', available: true, thinkingLevels: ['off', 'high'] }],
-              thinkingLevels: ['off', 'high'], defaultModel: 'faux/model',
-            },
-          },
-          { match: '/api/nodes', respond: [{ id: 'local', kind: 'local', online: true }] },
-        ]
-      : [{ match: '/api/models', respond: { models: [], thinkingLevels: ['off'] } }]),
-    ...(opts.extraRoutes ?? []),
-  ]
-  const fetchStub = stubFetchJson(routes, { fallback: [] })
-  try {
-    await withMountedRoot(e(App, opts.appProps), async ({ container }) => { await fn({ container }) })
-  } finally {
-    resetStandbyDrafts()
-    fetchStub.restore()
-    media.restore()
-    hd.happyDOM?.setViewport?.({ width: origWidth, height: origHeight })
-    window.history.replaceState(null, '', origHash || '#')
-  }
-}
 
 test('drawer swipe state machine: opens and closes the sidebar, with a screen edge guard', () => {
   const start = (x: number, timeMs: number, activeSurface: 'none' | 'sidebar') =>
@@ -347,13 +274,11 @@ test('App mobile shell: sidebar swipes, tab switcher buttons, and numberless ham
     assert.ok(taskView.matches('[data-mode="open"]') && taskView.querySelector('.helmx-mobile-sheet-body') !== null)
 
     // 「活动」不再是二次弹窗：点击 Scope 分段在同层切到活动视图（不开命令面板、不收抽屉），再点「已打开」切回紧凑列表
-    await actClick(taskView.querySelector<HTMLElement>('[data-task-scope="activity"]'))
-    await waitForCondition(() => taskView.matches('[data-mode="activity"]'))
+    await clickAndWait(taskView.querySelector<HTMLElement>('[data-task-scope="activity"]'), () => taskView.matches('[data-mode="activity"]'))
     assert.ok(getTaskView() === taskView && !taskView.matches('[data-mode="open"]'))
     assert.ok(document.querySelector('.palette-modal') === null && !shell.classList.contains('sidebar-open') && hasBlockingOverlay(document))
     assert.ok(taskView.contains(document.activeElement))
-    await actClick(taskView.querySelector<HTMLElement>('[data-task-scope="open"]'))
-    await waitForCondition(() => taskView.matches('[data-mode="open"]'))
+    await clickAndWait(taskView.querySelector<HTMLElement>('[data-task-scope="open"]'), () => taskView.matches('[data-mode="open"]'))
     assert.ok(getTaskView() === taskView && !taskView.matches('[data-mode="activity"]') && taskView.querySelector('.helmx-mobile-sheet-body') !== null)
 
     const body = taskView.querySelector<HTMLElement>('.helmx-tab-switcher-item') ?? taskView.querySelector<HTMLElement>('.helmx-mobile-sheet-body')!
@@ -366,8 +291,7 @@ test('App mobile shell: sidebar swipes, tab switcher buttons, and numberless ham
     assert.ok(taskView.matches('[data-mode="open"]') && getTaskView() === taskView)
 
     // Esc 关闭任务视图并把焦点还给底栏「标签页」触发按钮
-    await actKey(taskView, 'Escape')
-    await waitForCondition(() => getTaskView() === null && document.activeElement === navTabsBtn)
+    await dismissWithEscape(taskView, () => getTaskView() === null && document.activeElement === navTabsBtn)
 
     try {
       await act(async () => { document.documentElement.setAttribute('data-helmx-keyboard-open', 'true') })
@@ -376,8 +300,7 @@ test('App mobile shell: sidebar swipes, tab switcher buttons, and numberless ham
       tabBtn.focus()
       await actClick(tabBtn)
       const keyboardView = getTaskView()!
-      await actKey(keyboardView, 'Escape')
-      await waitForCondition(() => getTaskView() === null && document.activeElement === tabBtn)
+      await dismissWithEscape(keyboardView, () => getTaskView() === null && document.activeElement === tabBtn)
     } finally {
       await act(async () => document.documentElement.removeAttribute('data-helmx-keyboard-open'))
     }
@@ -470,7 +393,7 @@ test('mobile coarse viewport (390x800): passive standby skips focus while all Ne
       matchMedia: (q) => q.includes('max-width') || q === '(hover: none) and (pointer: coarse)',
       conversations: [conv1],
       profiles: [{ id: 'assistant', name: 'Assistant' }, { id: 'coder', name: 'Coder' }],
-      withModels: true,
+      models: 'available',
       extraRoutes: [
         { match: /^\/api\/conversations\/1(?:\?|$)/, respond: { ...conv1, entries: [], nextCursor: null } },
         { match: /^\/api\/conversations\/1\/artifacts(?:\?|$)/, respond: [] },
@@ -502,13 +425,11 @@ test('mobile coarse viewport (390x800): passive standby skips focus while all Ne
       await actClick(container.querySelector('button.sidebar-new-topic-btn'))
       await waitStandbyFocus('coder', true)
 
-      await actHashChange('#/overview')
-      await waitForCondition(() => container.querySelector('button.overview-newtopic-btn') !== null)
+      await navigateHash('#/overview', () => container.querySelector('button.overview-newtopic-btn') !== null)
       await openListboxAndClick(container.querySelector('button.overview-newtopic-btn')?.parentElement?.querySelector('.new-topic-profile-trigger'), 'Assistant')
       await waitStandbyFocus('assistant')
 
-      await actHashChange('#/c/1')
-      await waitForCondition(() => container.querySelector('[data-testid="mobile-nav-new"]') !== null)
+      await navigateHash('#/c/1', () => container.querySelector('[data-testid="mobile-nav-new"]') !== null)
       await actClick(container.querySelector<HTMLButtonElement>('[data-testid="mobile-nav-new"]')!)
       await waitStandbyFocus('assistant')
 
@@ -537,7 +458,7 @@ test('手机侧栏与总览在项目待命页实际聚焦输入框', async () =>
     hash: '#/overview?sp.scope=groups%3Ademo%3Ateams%2Froster%2Fb',
     matchMedia: (q) => q.includes('max-width') || q === '(hover: none) and (pointer: coarse)',
     profiles: [{ id: 'assistant', name: 'Assistant' }, { id: 'coder', name: 'Coder' }],
-    withModels: true,
+    models: 'available',
     contributions: {
       plugins, ui: uiContributions,
       pluginDocs: [{ pluginId: 'demo:teams', name: 'roster', value: pluginDocs['demo:teams/roster'] }],
@@ -553,8 +474,7 @@ test('手机侧栏与总览在项目待命页实际聚焦输入框', async () =>
     const row = container.querySelector('[data-sidebar-group="groups:demo:teams/roster/a"]')!
     await actClick(row.querySelector('.sidebar-directory-name'))
     assert.ok(container.querySelector('.sidebar-open'))
-    await actClick(container.querySelector('.sidebar-new-topic-btn'))
-    await waitForCondition(() => focused('coder') && !container.querySelector('.sidebar-open'))
+    await clickAndWait(container.querySelector('.sidebar-new-topic-btn'), () => focused('coder') && !container.querySelector('.sidebar-open'))
     assert.equal(window.location.hash, '#/a/coder/scope/demo:teams/a?node=remote&cwd=%2Fwork%2Ftools')
   })
 })
@@ -579,7 +499,7 @@ test('tablet viewport (760px): keeps drawer swipe active, Composer sets enterKey
       assert.equal(themeMetaDark.getAttribute('content'), expected)
     }
     await withMobileApp(
-      { width: 760, height: 900, bootId: 'tablet-test', matchMedia: (q) => q === '(max-width: 860px)', withModels: true, appProps: { connectionBannerDelayMs: 60_000 } },
+      { width: 760, height: 900, bootId: 'tablet-test', matchMedia: (q) => q === '(max-width: 860px)', models: 'available', appProps: { connectionBannerDelayMs: 60_000 } },
       async ({ container }) => {
         await waitForCondition(() => container.querySelector('.helmx-shell') !== null && container.querySelector('[data-composer-draft-managed="true"]') !== null)
         const shell = container.querySelector<HTMLElement>('.helmx-shell')!
@@ -605,7 +525,7 @@ test('tablet viewport (760px): keeps drawer swipe active, Composer sets enterKey
 test('App mobile hamburger attention dot: prioritizes unread done over running and excludes currently viewed conversation', async () => {
   const conv7 = makeConversation({ id: 7, title: '正在跑的任务', status: 'working', stateChangeSeq: 1, completionSeq: 1, createdAt: 1000, updatedAt: 1000 })
   const conv8 = makeConversation({ id: 8, title: '已完成未读任务', status: 'done', stateChangeSeq: 2, completionSeq: 2, unread: true, createdAt: 2000, updatedAt: 2000 })
-  let pushEvent: ((chunk: Uint8Array) => void) | null = null
+  let pushEvent: ((chunk: Uint8Array) => void) | undefined
 
   await withMobileApp(
     {
@@ -622,11 +542,10 @@ test('App mobile hamburger attention dot: prioritizes unread done over running a
       assert.ok(toggleBtn.querySelector('.helmx-status-light.mobile-nav-dot[data-tone="done"]') !== null)
       assert.ok(toggleBtn.getAttribute('aria-label')?.includes('unread') === true && !toggleBtn.getAttribute('aria-label')?.includes('running'))
 
-      await act(async () => { pushEvent?.(sseEvent('conversation.deleted', { seq: 2, event: { type: 'conversation.deleted', conversationId: 8 } })) })
+      await act(async () => { sendEvent(pushEvent, 2, { type: 'conversation.deleted', conversationId: 8 }) })
       await waitForCondition(() => container.querySelector('.mobile-nav-dot') === null)
 
-      await actHashChange('#/a/assistant')
-      await waitForCondition(() => container.querySelector('.mobile-nav-dot[data-tone="working"]') !== null)
+      await navigateHash('#/a/assistant', () => container.querySelector('.mobile-nav-dot[data-tone="working"]') !== null)
       assert.ok(toggleBtn.querySelector('.helmx-status-light.mobile-nav-dot[data-tone="working"]') !== null)
     },
   )
@@ -636,7 +555,7 @@ test('mobile sidebar drawer: Undo toast stays inside Radix modal FocusScope with
   let seq = 1
   let currentConv = makeConversation({ id: 7, title: '待归档会话', status: 'done', tags: [], stateChangeSeq: 1, completionSeq: 1, createdAt: 1000, updatedAt: 1000 })
   const patchPayloads: Array<{ tags?: string[]; expectedStateSeq?: number }> = []
-  let pushEvent: ((chunk: Uint8Array) => void) | null = null
+  let pushEvent: ((chunk: Uint8Array) => void) | undefined
 
   const assertNoHiddenAncestor = (el: HTMLElement): void => {
     for (let cur: HTMLElement | null = el; cur !== null && cur !== document.body; cur = cur.parentElement) {
@@ -662,7 +581,7 @@ test('mobile sidebar drawer: Undo toast stays inside Radix modal FocusScope with
           patchPayloads.push(body)
           seq += 1
           currentConv = { ...currentConv, tags: Array.isArray(body.tags) ? body.tags : currentConv.tags, stateChangeSeq: seq, updatedAt: 1000 + seq * 100 }
-          pushEvent?.(sseEvent('conversation.upsert', { seq, event: { type: 'conversation.upsert', conversation: currentConv } }))
+          sendEvent(pushEvent, seq, { type: 'conversation.upsert', conversation: currentConv })
           return currentConv
         },
       }],
@@ -709,8 +628,7 @@ test('mobile sidebar drawer: Undo toast stays inside Radix modal FocusScope with
       assert.deepEqual(patchPayloads[1]?.tags, [])
       const postUndoCloseBtn = container.querySelector<HTMLButtonElement>('[data-helmx-toast-overlay] .toast-close-btn')
       if (postUndoCloseBtn !== null) {
-        await actClick(postUndoCloseBtn)
-        await waitForCondition(() => document.querySelector('[data-helmx-toast-overlay]') === null)
+        await clickAndWait(postUndoCloseBtn, () => document.querySelector('[data-helmx-toast-overlay]') === null)
       }
 
       await triggerRowArchive(sidebar)
@@ -724,7 +642,7 @@ test('mobile sidebar drawer: Undo toast stays inside Radix modal FocusScope with
       patchPayloads.length = 0
       seq += 1
       currentConv = { ...currentConv, tags: [], stateChangeSeq: seq, updatedAt: 1000 + seq * 100 }
-      await act(async () => { pushEvent?.(sseEvent('conversation.upsert', { seq, event: { type: 'conversation.upsert', conversation: currentConv } })) })
+      await act(async () => { sendEvent(pushEvent, seq, { type: 'conversation.upsert', conversation: currentConv }) })
       await waitForCondition(() => sidebar.querySelector('.nav-item-row-actions button') !== null)
 
       await triggerRowArchive(sidebar)

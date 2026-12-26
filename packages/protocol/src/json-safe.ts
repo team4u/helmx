@@ -15,6 +15,28 @@ export function definePlainJsonProperty(target: Record<string, unknown>, key: st
   Object.defineProperty(target, key, { value, enumerable: true, writable: true, configurable: true })
 }
 
+/** Compare JSON values as sent over the wire. Undefined object fields are omitted. */
+export function sameJsonValue(a: unknown, b: unknown): boolean {
+  if (Object.is(a, b)) return true
+  if (a === null || b === null || typeof a !== 'object' || typeof b !== 'object') return false
+  if (Array.isArray(a) || Array.isArray(b)) {
+    if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false
+    for (let i = 0; i < a.length; i++) if (!sameJsonValue(a[i], b[i])) return false
+    return true
+  }
+  const recA = a as Record<string, unknown>
+  const recB = b as Record<string, unknown>
+  let remaining = 0
+  for (const k of Object.keys(recA)) {
+    const va = recA[k]
+    if (va === undefined) continue
+    remaining += 1
+    if (!Object.hasOwn(recB, k) || recB[k] === undefined || !sameJsonValue(va, recB[k])) return false
+  }
+  for (const k of Object.keys(recB)) if (recB[k] !== undefined) remaining--
+  return remaining === 0
+}
+
 /** Shallow projection of plain DTO fields. Do not forward unchecked input through this helper. */
 export function omitUndefined<T extends object>(source: T): T {
   const fields: Record<string, unknown> = {}

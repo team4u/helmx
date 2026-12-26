@@ -8,14 +8,14 @@ import { spawn, type ChildProcess } from 'node:child_process'
 import { createHash, randomBytes } from 'node:crypto'
 import { existsSync, readdirSync } from 'node:fs'
 import fsp from 'node:fs/promises'
-import { createRequire } from 'node:module'
 import { join } from 'node:path'
-import { fileURLToPath, pathToFileURL } from 'node:url'
+import { fileURLToPath } from 'node:url'
 import { describe, test, vi } from 'vitest'
 import { JsonConfigFile, readJsonFileOptional } from '@helmx/env-io'
 import { waitFor } from '@helmx/test-kit'
-import { sanitizedHostEnv, snapshotFiles, useTempDir } from '@helmx/test-kit/node'
+import { sanitizedHostEnv, snapshotFiles, useTempDir as makeTempDir } from '@helmx/test-kit/node'
 import { AccountService } from '../src/index.js'
+import type { ChildOutcome } from './helpers/account-child.js'
 import {
   errnoError,
   guardUntilHostCloses,
@@ -25,15 +25,10 @@ import {
   spyTempClose,
 } from './helpers/platform-fixtures.js'
 
-const require = createRequire(import.meta.url)
 const PLATFORM_DIR = fileURLToPath(new URL('../', import.meta.url))
-const USE_DIST_CHILD = existsSync(join(PLATFORM_DIR, 'dist', 'index.js'))
-const CHILD_SCRIPT = join(PLATFORM_DIR, 'test', 'helpers', USE_DIST_CHILD ? 'account-child.mjs' : 'account-child.ts')
-const CHILD_RUNNER_ARGS = USE_DIST_CHILD
-  ? [CHILD_SCRIPT]
-  : ['--require', require.resolve('tsx/preflight'), '--import', pathToFileURL(require.resolve('tsx')).href, CHILD_SCRIPT]
+// Use the parent's source/dist selection even when a stale platform build is present.
+const CHILD_RUNNER_ARGS = ['--import', new URL('../../../scripts/lib/vitest-native.mjs', import.meta.url).href, 'test/helpers/account-child.ts']
 
-interface ChildOutcome { ok: boolean; pid: number; token?: string; code?: string; message?: string }
 interface PersistedAuth { passwordSalt: string; passwordHash: string; tokens: Record<string, { digest: string; createdAt: string }> }
 
 function collect(child: ChildProcess & { stdout: NonNullable<ChildProcess['stdout']>; stderr: NonNullable<ChildProcess['stderr']> }): Promise<ChildOutcome> {
@@ -49,9 +44,8 @@ function collect(child: ChildProcess & { stdout: NonNullable<ChildProcess['stdou
   })
 }
 
-const makeDir = useTempDir
-async function raceAccountChildren(t: Parameters<typeof useTempDir>[0], dataDir: string, password: string, mode: 'setup' | 'login', count: number): Promise<ChildOutcome[]> {
-  const barrierDir = makeDir(t, 'helmx-account-barrier-')
+async function runAccountRace(t: Parameters<typeof makeTempDir>[0], dataDir: string, password: string, mode: 'setup' | 'login', count: number): Promise<ChildOutcome[]> {
+  const barrierDir = makeTempDir(t, 'helmx-account-barrier-')
   const children = Array.from({ length: count }, () =>
     spawn(process.execPath, [...CHILD_RUNNER_ARGS, mode, dataDir, password, barrierDir], { cwd: PLATFORM_DIR, env: sanitizedHostEnv(), stdio: ['ignore', 'pipe', 'pipe'] }),
   )
@@ -75,7 +69,7 @@ const assertNoLockLeft = async (dataDir: string) => {
 
 describe('AccountService', { concurrent: true }, () => {
   test('account policy: single setup, stable error codes, digests without plaintext, and sparse token slots', async (t) => {
-    const dataDir = useTempDir(t, 'helmx-account-policy-')
+    const dataDir = makeTempDir(t, 'helmx-account-policy-')
     const account = new AccountService(dataDir)
     assert.deepEqual(await account.status(), { configured: false })
 
@@ -122,21 +116,21 @@ describe('AccountService', { concurrent: true }, () => {
 
   test('in-process & cross-process races: single winner on setup, concurrent logins + foreign keys preserved', async (t) => {
     // 1. In-process concurrent setup + foreign interleave
-    const d1 = useTempDir(t, 'helmx-account-inst-')
+    const d1 = makeTempDir(t, 'helmx-account-inst-')
     const res = await Promise.allSettled(Array.from({ length: 6 }, (_, i) => new AccountService(d1).setup(`instance-pw-${i}-12345678`)))
     const ok = res.filter((r): r is PromiseFulfilledResult<{ token: string }> => r.status === 'fulfilled')
     assert.equal(ok.length, 1)
     assert.equal(await new AccountService(d1).verifyToken(ok[0]!.value.token), true)
 
-    const d2 = useTempDir(t, 'helmx-account-interleave-')
+    const d2 = makeTempDir(t, 'helmx-account-interleave-')
     const foreign = new JsonConfigFile(join(d2, 'config.json'))
     await Promise.all([new AccountService(d2).setup('interleave-pw-12345678'), foreign.update({ theme: 'dark' }), foreign.update({ locale: 'zh-CN' })])
     const { config, auth } = await readAuth(d2)
     assert.ok(auth && config['theme'] === 'dark' && config['locale'] === 'zh-CN')
 
     // 2. Cross-process setup race
-    const d3 = useTempDir(t, 'helmx-account-xsetup-')
-    const setupOuts = await raceAccountChildren(t, d3, 'xproc-setup-pw-12345678', 'setup', 3)
+    const d3 = makeTempDir(t, 'helmx-account-xsetup-')
+    const setupOuts = await runAccountRace(t, d3, 'xproc-setup-pw-12345678', 'setup', 3)
     const winners = setupOuts.filter((o) => o.ok)
     assert.equal(winners.length, 1)
     for (const loser of setupOuts.filter((o) => !o.ok)) assert.equal(loser.code, 'already_setup')
@@ -145,11 +139,11 @@ describe('AccountService', { concurrent: true }, () => {
     await assertNoLockLeft(d3)
 
     // 3. Cross-process concurrent logins + foreign writer
-    const d4 = useTempDir(t, 'helmx-account-xlogin-')
+    const d4 = makeTempDir(t, 'helmx-account-xlogin-')
     const acct4 = new AccountService(d4)
     const { token: setupTok } = await acct4.setup('xproc-login-pw-12345678')
     const f4 = new JsonConfigFile(join(d4, 'config.json'))
-    const [loginOuts] = await Promise.all([raceAccountChildren(t, d4, 'xproc-login-pw-12345678', 'login', 3), f4.update({ theme: 'dark' }), f4.update({ locale: 'zh-CN' })])
+    const [loginOuts] = await Promise.all([runAccountRace(t, d4, 'xproc-login-pw-12345678', 'login', 3), f4.update({ theme: 'dark' }), f4.update({ locale: 'zh-CN' })])
     const issued = loginOuts.map((o) => { assert.equal(o.ok, true); return o.token! })
     assert.equal(new Set(issued).size, 3)
     const r4 = await readAuth(d4)
@@ -162,7 +156,7 @@ describe('AccountService', { concurrent: true }, () => {
 
 test('conflict, corrupt lock, snapshot cache/invalidation, ABA guard, and missing dataDir', async (t) => {
   // 1. External credential reset between verify and write -> 409 auth_state_conflict
-  const d1 = useTempDir(t, 'helmx-account-conflict-')
+  const d1 = makeTempDir(t, 'helmx-account-conflict-')
   const a1 = new AccountService(d1)
   await a1.setup('conflict-password-123')
   const realRead = fsp.readFile.bind(fsp)
@@ -183,7 +177,7 @@ test('conflict, corrupt lock, snapshot cache/invalidation, ABA guard, and missin
   await assertNoLockLeft(d1)
 
   // 2. Aged corrupt lock file rejects setup & login without breaking foreign lock
-  const d2 = useTempDir(t, 'helmx-account-lockfail-')
+  const d2 = makeTempDir(t, 'helmx-account-lockfail-')
   const lockFile = `${join(await fsp.realpath(d2), 'config.json')}.lock`
   const aged = new Date(Date.now() - 60_000)
   await fsp.writeFile(lockFile, 'garbage\n', { mode: 0o600 }); await fsp.utimes(lockFile, aged, aged)
@@ -200,7 +194,7 @@ test('conflict, corrupt lock, snapshot cache/invalidation, ABA guard, and missin
   await fsp.rm(lockFile)
 
   // 3. Snapshot cache across instances & symlink, generation invalidation, external invalidateCache, corrupt auth uncached
-  const root3 = useTempDir(t, 'helmx-account-cache-')
+  const root3 = makeTempDir(t, 'helmx-account-cache-')
   const d3 = join(root3, 'data'); const link3 = join(root3, 'link')
   await fsp.mkdir(d3, { recursive: true })
   await fsp.symlink(await fsp.realpath(d3), link3)
@@ -236,7 +230,7 @@ test('conflict, corrupt lock, snapshot cache/invalidation, ABA guard, and missin
   } finally { s3.mockRestore() }
 
   // 4. Cold-read ABA guard & non-existent dataDir
-  const d4 = useTempDir(t, 'helmx-account-aba-')
+  const d4 = makeTempDir(t, 'helmx-account-aba-')
   const a4 = new AccountService(d4)
   let injected = false; let setupP: Promise<{ token: string }> | undefined
   const s4 = vi.spyOn(fsp, 'readFile').mockImplementation((async (...args: Parameters<typeof fsp.readFile>) => {
@@ -249,7 +243,7 @@ test('conflict, corrupt lock, snapshot cache/invalidation, ABA guard, and missin
     assert.ok((await a4.status()).configured && await a4.verifyToken(token))
   } finally { s4.mockRestore() }
 
-  const d5Root = useTempDir(t, 'helmx-account-nodir-')
+  const d5Root = makeTempDir(t, 'helmx-account-nodir-')
   const a5 = new AccountService(join(d5Root, 'missing'))
   assert.deepEqual(await a5.status(), { configured: false })
   assert.equal(await a5.verifyToken(randomBytes(32).toString('hex')), false)
@@ -260,7 +254,7 @@ test('conflict, corrupt lock, snapshot cache/invalidation, ABA guard, and missin
 
 // The setup/login guard call counts are covered by the platform-wide final-write matrix.
 test('final-write guard windows: temp-close, lock-wait, and EPERM rename retry', async (t) => {
-  const root = useTempDir(t, 'helmx-account-final-guard-')
+  const root = makeTempDir(t, 'helmx-account-final-guard-')
   const dataDir = join(root, 'data')
   await fsp.mkdir(dataDir, { recursive: true })
   await new AccountService(dataDir).setup('final-guard-pw-123')
@@ -274,7 +268,7 @@ test('final-write guard windows: temp-close, lock-wait, and EPERM rename retry',
   assert.deepEqual(await snapshotFiles(root), seeded)
 
   // 2. Lock-wait veto (0 rename attempts)
-  const d2 = useTempDir(t, 'helmx-account-lock-wait-')
+  const d2 = makeTempDir(t, 'helmx-account-lock-wait-')
   const s2 = await new AccountService(d2).setup('lock-wait-pw-12345678')
   const snap2 = await snapshotFiles(d2)
   const gLock = guardUntilHostCloses()
@@ -292,7 +286,7 @@ test('final-write guard windows: temp-close, lock-wait, and EPERM rename retry',
   } finally { r2.restore() }
 
   // 3. Transient EPERM rename retry veto
-  const d3 = useTempDir(t, 'helmx-account-retry-')
+  const d3 = makeTempDir(t, 'helmx-account-retry-')
   await new AccountService(d3).setup('rename-retry-pw-123456')
   const snap3 = await snapshotFiles(d3)
   const gRetry = guardUntilHostCloses()

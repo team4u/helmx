@@ -15,23 +15,7 @@ export interface UseBatchConversationDeleteOptions {
   checkScope?: (ids: readonly number[]) => string | undefined
 }
 
-export interface UseBatchConversationDeleteResult {
-  batchMode: boolean
-  setBatchMode: (open: boolean) => void
-  toggleBatchMode: () => void
-  exitBatchMode: () => void
-  selectedIds: ReadonlySet<number>
-  isAllSelected: boolean
-  toggleSelect: (id: number) => void
-  setRangeSelected: (ids: readonly number[], selected: boolean) => void
-  toggleSelectAll: () => void
-  deleting: boolean
-  deleteDisabled: boolean
-  confirmOpen: boolean
-  setConfirmOpen: (open: boolean) => void
-  requestDeleteConfirm: () => void
-  executeBatchDelete: () => Promise<void>
-}
+export type UseBatchConversationDeleteResult = ReturnType<typeof useBatchConversationDelete>
 
 export function useBatchConversationDelete({
   selectableIds,
@@ -42,7 +26,7 @@ export function useBatchConversationDelete({
   deleteDisabled = false,
   canSend,
   checkScope,
-}: UseBatchConversationDeleteOptions): UseBatchConversationDeleteResult {
+}: UseBatchConversationDeleteOptions) {
   const [batchMode, setBatchModeState] = useState(false)
   const [rawSelectedIds, setRawSelectedIds] = useState<Set<number>>(new Set())
   const [deleting, setDeleting] = useState(false)

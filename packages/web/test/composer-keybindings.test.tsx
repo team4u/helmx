@@ -5,18 +5,15 @@
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
 import { afterEach, describe, test } from 'vitest'
-import * as React from 'react'
-import { act } from 'react'
+import { act, createElement as e, type ReactElement } from 'react'
 import type { ComposerScopeProps, ConversationSummary, QueuedConversationInput } from '@helmx/protocol'
 import { COMPOSER_DOCK_SLOT } from '@helmx/protocol'
 import { canRecallOnArrowUp, isCaretAtFirstLine, isComposerSubmitEnterEvent, isPlainArrowUpEvent, latestRecallableQueuedInput } from '../src/conversation/keybindings-model.js'
 import { resolveStandbyEffectiveModel, resolveStandbyThinkingLevel, resetStandbyDrafts } from '../src/conversation/conversation-stores.js'
 import { findVisibleComposerEditor, readComposerText, typeComposerText } from './helpers/composer-editor-harness.js'
-import { actClick, actKey, ensureHappyDom, flushAct, flushMacrotask, mockMatchMedia, mountDomRoot, waitForCondition, type MockMatchMediaHandle, type MountedDomRoot } from './helpers/dom-harness.js'
+import { actClick, actKey, flushAct, flushMacrotask, mockMatchMedia, mountDomRoot, waitForCondition, type MockMatchMediaHandle, type MountedDomRoot } from './helpers/dom-harness.js'
 import { withFetchStub } from './helpers/fetch-stub.js'
 import { jsonResponse, makeAsk, makeConversation, makePlugin, makeTestStore } from './helpers/fixtures.js'
-
-ensureHappyDom()
 
 const { renderToStaticMarkup } = await import('react-dom/server')
 const { conversationsApi } = await import('../src/lib/api.js')
@@ -28,7 +25,6 @@ const { Composer } = await import('../src/conversation/Composer.js')
 const { ComposerSendControls } = await import('../src/conversation/ComposerSendControls.js')
 const { AgentStandbyPane } = await import('../src/conversation/AgentStandbyPane.js')
 
-const e = React.createElement
 const q = <T extends Element = HTMLElement>(s: string, r: ParentNode = document) => r.querySelector<T>(s)
 const qa = <T extends Element = HTMLElement>(s: string, r: ParentNode = document) => [...r.querySelectorAll<T>(s)]
 const GLM53 = { id: 'magpie/auto/glm-5.3', provider: 'magpie', modelId: 'auto/glm-5.3', available: true, thinkingLevels: ['off', 'low', 'medium', 'high', 'max'] }
@@ -78,7 +74,7 @@ describe('composer-keybindings', () => {
   const toggleModelPicker = (panel: 'primary' | 'split') => act(async () => { window.dispatchEvent(new CustomEvent('helmx:shortcut', { detail: { action: 'toggle-model-picker', panel } })) })
   const setMobile = (isMobile: boolean) => { mediaMock?.restore(); mediaMock = mockMatchMedia((m) => m.includes('max-width:') && isMobile) }
 
-  async function mountTree(node: React.ReactElement, panel?: 'primary' | 'split'): Promise<HTMLElement> {
+  async function mountTree(node: ReactElement, panel?: 'primary' | 'split'): Promise<HTMLElement> {
     const m = await mountDomRoot(node)
     if (panel) m.host.setAttribute('data-helmx-panel', panel)
     mountedRoots.push(m)

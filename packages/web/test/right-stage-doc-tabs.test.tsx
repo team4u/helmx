@@ -4,9 +4,10 @@
  */
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
+import { clickAndWait, dismissWithEscape } from './helpers/shell-interactions.js'
 import { afterEach, describe, test } from 'vitest'
 import { act, useState } from 'react'
-import { actClick, actKey, buttonByText, flushMacrotask, mockMatchMedia, mountDomRoot, waitForCondition } from './helpers/dom-harness.js'
+import { buttonByText, flushMacrotask, mockMatchMedia, mountDomRoot, waitForCondition } from './helpers/dom-harness.js'
 import { makeTestStore } from './helpers/fixtures.js'
 import { rightStageFrameKey } from '../src/lib/right-stage-model.js'
 import {
@@ -79,8 +80,7 @@ describe('right-stage-doc-tabs', () => {
       const inspector = () => document.querySelector<HTMLElement>('.test-stage-inspector')
       const openInspector = async () => {
         await act(async () => trigger.focus())
-        await actClick(trigger)
-        await waitForCondition(() => inspector() !== null)
+        await clickAndWait(trigger, () => inspector() !== null)
         await flushMacrotask()
         return inspector()!
       }
@@ -103,8 +103,7 @@ describe('right-stage-doc-tabs', () => {
       await waitForCondition(() => inspector() === null && document.activeElement === trigger)
       assert.equal(store.getRightOpen(), true)
 
-      await actKey(await openInspector(), 'Escape')
-      await waitForCondition(() => inspector() === null && document.activeElement === trigger)
+      await dismissWithEscape(await openInspector(), () => inspector() === null && document.activeElement === trigger)
       assert.equal(store.getRightOpen(), true)
       await clickPointer(document.querySelector<HTMLElement>('.right-stage-overlay-backdrop')!, 'mouse')
       await waitForCondition(() => !store.getRightOpen())

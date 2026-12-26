@@ -1,7 +1,7 @@
 import type { ScanPosts } from './board-storage.js'
 import {
   HelmxError, isJsonObject, s, validateOrThrow,
-  type ConversationScope, type ConversationStatus, type ConversationSummary, type HelmxPluginContext,
+  type ConversationScope, type ConversationSummary, type HelmxPluginContext,
   type Infer, type MaybePromise, type PluginActionContext, type PluginDocHandle, type PluginSessionDocHandle, type TurnOutcome,
 } from '@helmx/protocol'
 import { SWARM_PLUGIN_ID } from '../contracts.js'
@@ -69,10 +69,6 @@ export interface AppendPostDraft extends Omit<BoardPost, 'seq' | 'groupId' | 'cr
   deferDelivery?: boolean
 }
 export type MemberRuntimeKey = string
-export interface MemberRuntimeSummary {
-  status: ConversationStatus; stateChangeSeq?: number; completionSeq: number; model?: string; thinkingLevel?: string
-  doing?: string | null; lastError?: string; failureTaskId?: number; runDurationMs?: number; runStartedAt?: number; pendingAskSince?: number; pendingAskCount?: number
-}
 
 export const isStatusActiveRun = (status: string | undefined): boolean => status === 'working' || status === 'blocked'
 
@@ -155,7 +151,6 @@ export interface SwarmCoordinator {
   readIndex(): SwarmIndexDoc
   writeIndex(next: SwarmIndexDoc): SwarmIndexDoc
   readConversationOrUndefined(id: number | undefined): ConversationSummary | undefined
-  readMemberRuntime(member: Pick<GroupMemberState, 'conversationId'>): MemberRuntimeSummary | undefined
   reportError(title: string, detail: unknown): void
   enqueueDispatch<T>(key: string, task: () => Promise<T>): Promise<T>
   track<T>(label: string, task: () => MaybePromise<T>): Promise<T>
@@ -307,7 +302,7 @@ export async function setConversationTags(
 }
 
 export function snapshotMemberTiming(
-  summary: Pick<MemberRuntimeSummary, 'status' | 'runDurationMs' | 'runStartedAt' | 'completionSeq'> | undefined,
+  summary: Pick<ConversationSummary, 'status' | 'runDurationMs' | 'runStartedAt' | 'completionSeq'> | undefined,
   now: number,
 ): { runDurationMs?: number; turnCount?: number } {
   if (summary === undefined) return {}

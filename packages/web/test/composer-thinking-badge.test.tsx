@@ -4,8 +4,8 @@
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
 import { afterEach, test } from 'vitest'
-import * as React from 'react'
-import { act } from 'react'
+import { createElement as e } from 'react'
+import { composerStore, openModelPopover as openPopover } from './helpers/composer-app.js'
 import type { ConversationSummary } from '@helmx/protocol'
 import { formatModelShortName } from '@helmx/plugin-client'
 import { withStoreRoot } from './helpers/host-store.js'
@@ -14,7 +14,6 @@ import { resetHappyDom } from './helpers/dom-harness.js'
 import { makeConversation } from './helpers/fixtures.js'
 import { Composer } from '../src/conversation/Composer.js'
 
-const e = React.createElement
 afterEach(() => resetHappyDom())
 
 type TestModelList = NonNullable<NonNullable<Parameters<typeof makeTestStore>[0]>['models']>
@@ -22,18 +21,12 @@ const conv = (partial: Partial<ConversationSummary>): ConversationSummary =>
   makeConversation({ id: 1, title: '会话 1', profileId: 'assistant', cwd: '/tmp', model: 'faux-cap-b/model-b', thinkingLevel: 'high', ...partial })
 
 function withComposer(conversation: ConversationSummary, fn: (host: HTMLElement) => void | Promise<void>, extraModels: TestModelList = []) {
-  const store = makeTestStore({
-    conversations: [conversation],
+  const store = composerStore(conversation, {
     models: [{ id: 'faux-cap-b/model-b', provider: 'faux-cap-b', modelId: 'model-b', available: true, thinkingLevels: ['minimal', 'low', 'medium', 'high'] }, ...extraModels],
-    primaryTarget: { kind: 'conversation', conversationId: conversation.id },
   })
   return withStoreRoot(store, e(Composer, { conversation, prefill: null }), ({ host }) => fn(host))
 }
 
-function openPopover(host: HTMLElement): HTMLElement {
-  act(() => { host.querySelector<HTMLButtonElement>('button.composer-model-button')!.click() })
-  return document.body.querySelector<HTMLElement>('.composer-model-popover')!
-}
 const activeRow = (pop: HTMLElement) => [...pop.querySelectorAll<HTMLElement>('.composer-model-row')].find((r) => r.querySelector('.composer-model-row-main')?.getAttribute('aria-current') === 'true')!
 const selectedLevel = (pop: HTMLElement) => activeRow(pop).querySelector('.composer-model-level-chip[aria-pressed="true"]')?.textContent?.trim() ?? ''
 

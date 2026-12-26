@@ -1,4 +1,5 @@
 /** Unit tests for PluginHostGate read/write barrier and plugin-host-deps dependency topology. */
+import { throwsCode } from './helpers/errors.js'
 import { test } from 'vitest'
 import assert from 'node:assert/strict'
 import { PluginHostGate } from '../src/plugins/plugin-host-gate.js'
@@ -11,7 +12,6 @@ import {
   markDependentsBroken,
 } from '../src/plugins/plugin-host-deps.js'
 import { deferred } from './helpers.js'
-import { throwsCode } from './helpers/plugin-fixture.js'
 import type { PluginPhase, PluginState } from '../src/plugins/types.js'
 
 const tick = () => new Promise<void>((resolve) => setImmediate(resolve))

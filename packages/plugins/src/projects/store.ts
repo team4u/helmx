@@ -1,17 +1,16 @@
 import { randomUUID } from 'node:crypto'
 import { FORK_INITIALIZER_CAPABILITY_ID, HelmxError, checkSchema, isConversationArchived, s, type ForkInitializerCapability, type HelmxPluginContext } from '@helmx/protocol'
 import {
-  asDeletedConversationId, createSerialQueue, getConversationOrUndefined, ignoreConversationNotFound, listAllKvEntries,
+  asDeletedConversationId, getConversationOrUndefined, ignoreConversationNotFound, listAllKvEntries,
 } from '../shared-helpers.js'
 import { registerProjectActions, type CreateProject, type UpdateProject } from './actions.js'
 import {
   PROJECT_CONTEXT_CAPABILITY_ID, PROJECT_DELETED_EVENT, PROJECT_DIRECTORY_DOC, PROJECT_MEMBERSHIP_DOC, PROJECTS_PLUGIN_ID,
   projectIdSchema, type Project, type ProjectContextCapability, type ProjectDirectory, type ProjectMembership,
 } from './contracts.js'
-import type { ProjectStore } from './ports.js'
+import { createScopeWriter } from '../scope-writes.js'
 import { COLLABORATION_SCOPE_CAPABILITY_ID, collaboration, type CollaborationScope, type ScopeProvider } from '../collaboration/contracts.js'
 import { collectTrees } from '../collaboration/query-scope.js'
-import { projectAction, withProjectWrite } from './write.js'
 import { validateProject } from './store-fields.js'
 
 const inputScope = s.object({ scopeId: s.nullable(projectIdSchema) })
@@ -29,12 +28,15 @@ function group(project: Project): ProjectDirectory['groups'][number] {
 
 export function createProjectStore(ctx: HelmxPluginContext, deps: {
   busy: (ids: ReadonlySet<number>) => boolean
-}): ProjectStore {
+}) {
   const projects = ctx.kv<Project | 'deleting'>('projects')
   const memberships = ctx.sessionDoc<ProjectMembership | null>(PROJECT_MEMBERSHIP_DOC, null, { public: true, durable: true })
   const directory = ctx.doc<ProjectDirectory>(PROJECT_DIRECTORY_DOC, { revision: 0, groups: [], byConversation: {} }, { public: true, durable: false })
-  const { enqueue, drain } = createSerialQueue()
-  const exclusive = <T>(fn: () => Promise<T>) => enqueue(() => withProjectWrite(store, fn))
+  const writes = createScopeWriter('project_write_reentrant', 'Cannot change a project from a hook invoked by its own write. Retry after the hook returns.')
+  function exclusive<T>(fn: () => Promise<T>) {
+    writes.assertIdle()
+    return writes.enqueue(fn)
+  }
 
   function get(id: string): Project | undefined {
     const row = projects.get(id)
@@ -239,9 +241,7 @@ export function createProjectStore(ctx: HelmxPluginContext, deps: {
   }
 
   const capability: ProjectContextCapability = { get, list, resolve }
-  const store: ProjectStore = {
-    ...capability, require: requireProject, membership, members, exclusive,
-  }
+  const store = { ...capability, require: requireProject, membership, members, exclusive }
   function scope(project: Project | undefined): CollaborationScope | undefined {
     if (!project) return
     const { id, mainConversationId, defaultProfileId, defaultWorkspaceId, archivedAt, resources } = project
@@ -254,7 +254,7 @@ export function createProjectStore(ctx: HelmxPluginContext, deps: {
     directoryDoc: PROJECT_DIRECTORY_DOC, rootScopeId: id => membership(id)?.projectId,
     get: id => scope(get(id)), resolve: id => scope(resolve(id)),
     // A dispatch owns the write queue through admission. Calling the public attach action here would deadlock.
-    exclusive: fn => projectAction(store, fn),
+    exclusive,
     async attach(projectId, id) { await join(projectId, id) },
   })
   ctx.provide(PROJECT_CONTEXT_CAPABILITY_ID, capability)
@@ -287,7 +287,7 @@ export function createProjectStore(ctx: HelmxPluginContext, deps: {
         if (requireProject(scopeId).archivedAt !== undefined && !topLevel(conversationId).lastEntryId) return { action: 'block', reason: 'Restore the archived project before using its scope.' }
         return
       }
-      await exclusive(async () => {
+      await writes.enqueue(async () => {
         const conversation = topLevel(conversationId)
         const used = conversation.lastEntryId || conversation.completionSeq || conversation.status !== 'idle' || conversation.pendingAskCount
         if (used && membership(conversationId)?.projectId !== scopeId) {
@@ -304,7 +304,7 @@ export function createProjectStore(ctx: HelmxPluginContext, deps: {
   ctx.host.onEvent('conversation.deleted', async payload => {
     const id = asDeletedConversationId(payload)
     if (id === undefined) return
-    await exclusive(async () => {
+    await writes.enqueue(async () => {
       // The sessionDoc has already cascaded. A directory rebuild may have dropped the member too.
       const { groups, byConversation } = directory.get()
       const main = groups.find(g => g.mainConversationId === id)
@@ -315,8 +315,8 @@ export function createProjectStore(ctx: HelmxPluginContext, deps: {
   })
 
   ctx.service({
-    id: 'project-store', start: rebuild, stop: drain,
-    reconcile: () => exclusive(async () => {
+    id: 'project-store', start: rebuild, stop: writes.drain,
+    reconcile: () => writes.enqueue(async () => {
       for (const { key, value } of listAllKvEntries(projects)) if (value === 'deleting') await finishDelete(key)
       const all = list()
       const ids = new Set(all.map(project => project.id))
@@ -334,3 +334,5 @@ export function createProjectStore(ctx: HelmxPluginContext, deps: {
   })
   return store
 }
+
+export type ProjectStore = ReturnType<typeof createProjectStore>

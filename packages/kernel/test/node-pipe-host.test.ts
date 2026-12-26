@@ -1,8 +1,9 @@
+import { isHelmxError } from './helpers/errors.js'
 import { test } from 'vitest'
 import assert from 'node:assert/strict'
-import { EventEmitter } from 'node:events'
+import { RegistrySocket } from './helpers/registry-socket.js'
 import { PassThrough } from 'node:stream'
-import { HelmxError, type OpenPipeProcessInput, type PipeProcessExit, type PipeProcessHandle } from '@helmx/protocol'
+import { type OpenPipeProcessInput, type PipeProcessExit, type PipeProcessHandle } from '@helmx/protocol'
 import { createEnvFabric } from '@helmx/envfabric'
 import { testRegistryOf } from '@helmx/envfabric/testing'
 import { PluginHost } from '../src/plugins/index.js'
@@ -36,7 +37,7 @@ test('PluginHost ctx.host.openPipeProcess: unwired 501, blocking liveTasks vs de
   await unwiredHost.register(makeTestPlugin('test:unwired', (ctx) => { unwiredOpen = (nodeId, input) => ctx.host.openPipeProcess(nodeId, input) }))
   await assert.rejects(
     async () => unwiredOpen('local', { command: 'echo', cwd: dir }),
-    (err: unknown) => err instanceof HelmxError && err.code === 'node_capability_unsupported' && err.status === 501,
+    isHelmxError('node_capability_unsupported', 501),
   )
 
   // 2. Wired host: blocking pipe holds liveTasks; detachable releases after handshake & closes on disable
@@ -58,7 +59,7 @@ test('PluginHost ctx.host.openPipeProcess: unwired 501, blocking liveTasks vs de
   assert.equal(blk.pipeId, 'p-blk')
   await assert.rejects(
     wiredHost.disable('test:wired', { force: true }),
-    (err: unknown) => err instanceof HelmxError && err.code === 'plugin_has_live_tasks' && err.status === 409,
+    isHelmxError('plugin_has_live_tasks', 409),
   )
   fakeBlocking.resolveExit({ exitCode: 0, signal: null })
   await blk.exited
@@ -78,16 +79,13 @@ test('KernelRuntime.describeNodeBusy checks hasBlockingPipes (blocks on blocking
   })
   assert.ok(fabricRef)
   const registry = testRegistryOf(fabricRef)
-  const socket = Object.assign(new EventEmitter(), {
-    OPEN: 1, CLOSED: 3, readyState: 1,
-    close(this: { readyState: number } & EventEmitter) { this.readyState = 3; this.emit('close') },
-  })
+  const socket = new RegistrySocket()
   t.onTestFinished(() => socket.close())
 
   const issued = await runtime.nodes.issueNodeToken('busy-node')
   let pipeId = ''
   const outcome = await registry.register(
-    socket as unknown as import('ws').WebSocket,
+    socket.connection,
     { nodeId: 'busy-node', token: issued.token, hostname: 'h', platform: 'linux', capabilities: { upgrades: true, pipeProcess: true } },
     () => ({ $close() {}, nodePipeOpen: async (input: { pipeId: string }) => { pipeId = input.pipeId; return { ok: true, value: null } } }) as never,
   )

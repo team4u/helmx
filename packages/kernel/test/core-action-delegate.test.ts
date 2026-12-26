@@ -1,9 +1,10 @@
+import { rejectsCode, throwsCode } from './helpers/errors.js'
 import { test } from 'vitest'
 import assert from 'node:assert/strict'
 import { CONVERSATION_ACTION_GUARD_CAPABILITY_ID, HelmxError, type PluginActionContext } from '@helmx/protocol'
 import { ActionRegistry } from '../src/plugins/capability-registry/action-registry.js'
 import { assertRejectsCode, createPluginHostBackendFixture, deferred, useTempDir, type CleanupRegistrar } from './helpers.js'
-import { createTestPluginHost, makeTestPlugin, rejectsCode, throwsCode } from './helpers/plugin-fixture.js'
+import { createTestPluginHost, makeTestPlugin } from './helpers/plugin-fixture.js'
 
 const ECHO_INPUT = { type: 'object', properties: { value: { type: 'number' } }, required: ['value'], additionalProperties: false }
 const ECHO_OUTPUT = { type: 'object', properties: { value: { type: 'number' }, by: { type: 'string' } }, required: ['value', 'by'] }

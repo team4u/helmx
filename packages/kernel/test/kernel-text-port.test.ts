@@ -1,3 +1,4 @@
+import { isHelmxError } from './helpers/errors.js'
 import { createModels, type Provider } from '@earendil-works/pi-ai/models'
 import { fauxAssistantMessage, fauxProvider } from '@earendil-works/pi-ai/providers/faux'
 import type { TranscriptContext } from '@earendil-works/pi-ai'
@@ -80,7 +81,7 @@ describe('completeConversationText (generic kernel model port)', () => {
     await env.kernel.models.setDisabledModels('faux-b', ['override-model'])
     await assert.rejects(
       env.kernel.conversations.completeConversationText({ conversationId: 1, model: 'faux-b/override-model', systemPrompt: 's', text: 't' }),
-      (e: unknown) => e instanceof HelmxError && e.code === 'model_disabled',
+      isHelmxError('model_disabled'),
     )
   })
 
@@ -96,7 +97,7 @@ describe('completeConversationText (generic kernel model port)', () => {
 
     await assert.rejects(
       env.kernel.conversations.completeConversationText({ conversationId: 999_999, systemPrompt: 's', text: 't' }),
-      (e: unknown) => e instanceof HelmxError && e.code === 'not_found',
+      isHelmxError('not_found'),
     )
     const callsBefore = env.capturedA.length
     const ac = new AbortController()
@@ -111,7 +112,7 @@ describe('completeConversationText (generic kernel model port)', () => {
     const bare = await openTestRuntime(t, { prefix: 'helmx-kernel-text-bare-', models: models as never, autoResume: false })
     await assert.rejects(
       bare.conversations.completeConversationText({ conversationId: 1, systemPrompt: 's', text: 't' }),
-      (e: unknown) => e instanceof HelmxError && e.code === 'model_not_configured',
+      isHelmxError('model_not_configured'),
     )
     assert.equal(fauxB.state.callCount, 0)
   })

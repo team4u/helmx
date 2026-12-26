@@ -6,7 +6,6 @@ import { describe, test } from 'vitest'
 import type {
   ActionManifest,
   CommandSpec,
-  ConversationSummary,
   OmniboxPluginHit,
   PluginSummary,
   SkillSummary,
@@ -17,8 +16,7 @@ import {
   buildRecentConversationItems,
 } from '../src/conversation/omnibox-contributor.js'
 import { createWebTranslator } from '../src/i18n/catalog.js'
-import type { GroupedUiSpecs, ResolvedTarget } from '../src/lib/types.js'
-import type { OmniboxDomainBuildContext } from '../src/omnibox/domain-module.js'
+import { makeConv, makeDomainCtx } from './helpers/omnibox-context.js'
 import { collectOmniboxDomainCatalog, OMNIBOX_DOMAIN_MODULES } from '../src/omnibox/domain-registry.js'
 import {
   computeFrecencyBonus,
@@ -66,46 +64,12 @@ import {
 import { isSurfaceSuggestEligible, resolveOmniboxSurfaceContext } from '../src/omnibox/surface-protocol.js'
 import type { OmniboxItem } from '../src/omnibox/types.js'
 import { createMemoryStorage } from './helpers/dom-harness.js'
-import { makeConversation, makePlugin as makeBasePlugin } from './helpers/fixtures.js'
+import { makePlugin as makeBasePlugin } from './helpers/fixtures.js'
 
 const tEn = createWebTranslator('en')
 const tZh = createWebTranslator('zh-CN')
-const makeConv = (id: number, overrides: Partial<ConversationSummary> = {}): ConversationSummary =>
-  makeConversation(id, { title: `Topic ${id}`, profileId: 'coder', cwd: '/work', model: 'faux/model', completionSeq: 0, createdAt: id * 1000, updatedAt: id * 1000, ...overrides })
 const mkPlugin = (id: string, name: { en: string; 'zh-CN': string }, enabled = true): PluginSummary =>
   makeBasePlugin({ id, name, version: '0.1.0', enabled })
-const makeEmptyGroupedUi = (overrides: Partial<GroupedUiSpecs> = {}): GroupedUiSpecs => ({
-  sidebarItems: [], screens: [], timelineRenderers: [], markdownCodeBlocks: [], toolViews: [],
-  composerCompleters: [], workbenchPanels: [], commands: [], settingsPanels: [], pluginSlots: [],
-  ...overrides,
-})
-
-type MakeDomainCtxOptions = Partial<Omit<OmniboxDomainBuildContext, 'groupedUi'>> & { groupedUi?: Partial<GroupedUiSpecs> }
-
-function makeDomainCtx(opts: MakeDomainCtxOptions = {}): OmniboxDomainBuildContext {
-  const locale = opts.locale ?? 'en'
-  const conversations = opts.conversations ?? []
-  const activeTarget: ResolvedTarget = opts.activeTarget ?? { kind: 'overview' }
-  const activeConversation = opts.activeConversation ?? (activeTarget.kind === 'conversation' ? conversations.find((c) => c.id === activeTarget.conversationId) : undefined)
-  const plugins = opts.plugins ?? []
-  const groupedUi = makeEmptyGroupedUi(opts.groupedUi)
-  return {
-    activeTarget, activePanel: 'primary', activeSurface: resolveOmniboxSurfaceContext(activeTarget, activeConversation), activeConversation,
-    workbenchOpen: opts.workbenchOpen ?? false, rightOpen: opts.rightOpen ?? false, sidebarCollapsed: opts.sidebarCollapsed ?? false,
-    themePreference: opts.themePreference ?? 'system', localePref: opts.localePref ?? 'auto', quietNotifyEnabled: opts.quietNotifyEnabled ?? false,
-    conversations, background: new Map(), profiles: opts.profiles ?? [], templates: opts.templates ?? [], providers: opts.providers ?? [],
-    credentials: opts.credentials ?? [], models: opts.models ?? [], skills: opts.skills ?? [], nodes: opts.nodes ?? [], plugins,
-    enabledPluginIds: opts.enabledPluginIds ?? new Set(plugins.filter((p) => p.enabled).map((p) => p.id)),
-    actions: opts.actions ?? [], pluginConfigCatalog: opts.pluginConfigCatalog ?? [], groupedUi,
-    scopedPluginCommands: opts.scopedPluginCommands ?? groupedUi.commands,
-    ...(opts.workspaceTabs !== undefined ? { workspaceTabs: opts.workspaceTabs } : {}),
-    ...(opts.primaryTarget !== undefined ? { primaryTarget: opts.primaryTarget } : {}),
-    locale, t: locale === 'zh-CN' ? tZh : tEn,
-    setWorkbenchOpen: () => {}, closeRightStage: () => {}, onInvokePluginCommand: () => {}, openTargetRaw: () => {},
-    openShortcuts: () => {}, toggleTheme: () => {}, setLocale: () => {}, setQuietNotify: async () => {},
-  }
-}
-
 type BuildViewInput = Parameters<typeof buildOmniboxView>[0]
 const viewFor = (overrides: Partial<BuildViewInput> = {}) =>
   buildOmniboxView({ query: '', scope: 'all', contextItems: [], recentConversationItems: [], pageItems: [], commandItems: [], conversationItems: [], asyncPluginItems: [], asyncMessageItems: [], ...overrides })

@@ -83,3 +83,9 @@ export function formatTableHuman<T>(
 }
 
 export const printText = (io: Io, text: string): void => io.out(text.endsWith('\n') ? text : `${text}\n`)
+
+/** Local commands return an exit status and keep their human banners out of JSON output. */
+export function printSuccess(io: Pick<Io, 'out'>, json: boolean | undefined, result: object, lines: () => string[]): number {
+  io.out(`${json ? JSON.stringify(result, null, 2) : lines().join('\n')}\n`)
+  return 0
+}

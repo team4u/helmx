@@ -275,20 +275,11 @@ export class WorkflowDispatchError extends HelmxError {
   }
 }
 
-export interface WorkflowDispatchCoreDeps {
+export interface WorkflowDispatchDeps {
   workflows: WorkflowService
   assertCanSpawn(conversationId: number): void
   resolveBackground: BackgroundPolicy['resolveBackground']
   inflightSubagents: InflightSubagentRegistry
-  syncRunsDoc?: () => void
-}
-
-export interface WorkflowDispatchDeps extends Omit<WorkflowDispatchCoreDeps, 'inflightSubagents'> {
-  inflightSubagents?: InflightSubagentRegistry
-}
-
-export function dispatchCoreDeps({ workflows, assertCanSpawn, resolveBackground, syncRunsDoc, inflightSubagents }: WorkflowDispatchDeps): WorkflowDispatchCoreDeps {
-  return { workflows, assertCanSpawn, resolveBackground, syncRunsDoc, inflightSubagents: inflightSubagents ?? new InflightSubagentRegistry() }
 }
 
 export interface WorkflowDispatchCallContext extends Pick<PluginToolContext, 'conversationId' | 'callId' | 'signal'> {
@@ -330,11 +321,11 @@ const optionalString = (value: unknown): string | undefined => value === undefin
 
 export async function executeSubagentDispatch(
   ctx: HelmxPluginContext,
-  deps: WorkflowDispatchCoreDeps,
+  deps: WorkflowDispatchDeps,
   args: Record<string, unknown>,
   execCtx: WorkflowDispatchCallContext,
 ) {
-  const { workflows, assertCanSpawn, resolveBackground, inflightSubagents, syncRunsDoc } = deps
+  const { workflows, assertCanSpawn, resolveBackground, inflightSubagents } = deps
 
   let label: string | undefined
   if (args['label'] !== undefined) {
@@ -394,7 +385,6 @@ export async function executeSubagentDispatch(
       const message = existingBgRun.error ?? '后台子代理启动前失败'
       throw new WorkflowDispatchError('subagent_failed', message, 500, message)
     }
-    syncRunsDoc?.()
     return buildBackgroundSubagentOutcome(workflows, existingBgRun.id, existingBgRun.kind === 'subagent' ? existingBgRun.execution : undefined)
   }
 
@@ -469,7 +459,6 @@ export async function executeSubagentDispatch(
         compactObj({ ...baseSpawnRequest, ...fresh, title: resume === undefined ? label : undefined }),
         compactObj({ parentToolCallId: execCtx.callId, label, notifyParentOnSettle: true }),
       )
-      syncRunsDoc?.()
       return buildBackgroundSubagentOutcome(workflows, started.run.id, started.execution)
     }
 
@@ -496,11 +485,11 @@ export async function executeSubagentDispatch(
 }
 
 export async function executeWorkflowGraphDispatch(
-  deps: Pick<WorkflowDispatchCoreDeps, 'workflows' | 'assertCanSpawn' | 'resolveBackground' | 'syncRunsDoc'>,
+  deps: Pick<WorkflowDispatchDeps, 'workflows' | 'assertCanSpawn' | 'resolveBackground'>,
   args: Record<string, unknown>,
   execCtx: Pick<WorkflowDispatchCallContext, 'conversationId' | 'callId' | 'signal' | 'turnReferences'>,
 ) {
-  const { workflows, assertCanSpawn, resolveBackground, syncRunsDoc } = deps
+  const { workflows, assertCanSpawn, resolveBackground } = deps
   if (args['label'] !== undefined && (typeof args['label'] !== 'string' || args['label'].trim() === '')) {
     badArg('label 必须为非空字符串', 'invalid label: 必须为非空字符串')
   }
@@ -534,7 +523,6 @@ export async function executeWorkflowGraphDispatch(
     runId = started.id
   }
   if (background) {
-    syncRunsDoc?.()
     return { ok: true, background: true as const, summary: started ?? workflows.getRun(runId) }
   }
 
@@ -559,6 +547,5 @@ export async function executeWorkflowGraphDispatch(
     return { ok: summary.status !== 'failed' && summary.status !== 'aborted', summary }
   } finally {
     if (running) signal?.removeEventListener('abort', onAbort)
-    syncRunsDoc?.()
   }
 }

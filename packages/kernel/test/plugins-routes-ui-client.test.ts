@@ -2,16 +2,15 @@
  * PluginHost routes, UI specs & client bundle cache tests: relative HTTP routes, serializable UI specs,
  * client compile epoch guards, clientHashes precompile/reload lifecycle, and HTTP client.mjs ?hash= caching.
  */
+import { rejectsCode } from './helpers/errors.js'
 import assert from 'node:assert/strict'
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { test } from 'vitest'
-import { createHubHandler, type KernelHttpTarget } from '@helmx/hub-http'
-import { AccountService } from '@helmx/platform'
+import { setupAuthedHandler } from './helpers/http-api.js'
 import { HelmxError, type PluginDefinition } from '@helmx/protocol'
-import { ProcessTokenAuthority } from '../src/shared/process-token-authority.js'
-import { createPluginManagementFor, deferred } from './helpers.js'
-import { changedPayloadsOf, makeTestPlugin, openTestPluginHost, rejectsCode } from './helpers/plugin-fixture.js'
+import { createPluginManagementFor, createBarrier } from './helpers.js'
+import { changedPayloadsOf, makeTestPlugin, openTestPluginHost } from './helpers/plugin-fixture.js'
 
 function writeFiles(root: string, files: Record<string, string>): string {
   for (const [rel, content] of Object.entries(files)) {
@@ -89,13 +88,11 @@ test('UI ten functions collect serializable specs across all surfaces and reject
 })
 
 test('in-flight client module compile regression: unregister then re-register same ID rejects stale artifact', async (t) => {
-  const compileStarted = deferred<void>()
-  const compileFinish = deferred<void>()
-  t.onTestFinished(() => compileFinish.resolve())
+  const compileGate = createBarrier(t)
 
   const { host, dataDir } = await openTestPluginHost(t, {
     buildProvider: {
-      compileClientModule: async () => { compileStarted.resolve(); await compileFinish.promise; return { code: `console.log('compiled')`, contentHash: 'hash-v1', exports: [] } },
+      compileClientModule: async () => { await compileGate.wait(); return { code: `console.log('compiled')`, contentHash: 'hash-v1', exports: [] } },
       transformBackendTs: () => { throw new HelmxError('not_supported', 'stub', 501) },
     },
   })
@@ -105,16 +102,16 @@ test('in-flight client module compile regression: unregister then re-register sa
 
   await host.register(def)
   const compiling = host.getClientModule('p:client-race', 'index.tsx')
-  await compileStarted.promise
+  await compileGate.entered
   await host.unregister('p:client-race')
   await host.register(def)
-  compileFinish.resolve()
+  compileGate.release()
   await rejectsCode(compiling, 'plugin_client_unavailable')
 })
 
 test('clientHashes: precompile/enable/disable/unregister, failure rollback, deactivating window & hot reload', async (t) => {
   const { host, dataDir, eventPayloads } = await openTestPluginHost(t)
-  const lastChanged = () => changedPayloadsOf(eventPayloads).at(-1)?.plugin as { id: string; enabled: boolean; clientHashes?: Record<string, string> } | undefined
+  const lastChanged = () => changedPayloadsOf(eventPayloads).at(-1)?.plugin
 
   // 1. No-client plugin carries no clientHashes; multi-client plugin populates on enable, clears on disable/unregister.
   await host.register(makeTestPlugin('p:no-client-ui', (ctx) => { ctx.ui.sidebarItem({ id: 'home', label: 'Home', target: 'conversation:1' }) }))
@@ -181,26 +178,24 @@ test('clientHashes: precompile/enable/disable/unregister, failure rollback, deac
 
   // 3. Deactivating window must not leak active status, clientHashes, actions, or UI.
   const deactRoot = writeFiles(join(dataDir, 'deactivating-client'), { 'index.tsx': 'export function Main() { return "ok"; }\n' })
-  const stopEntered = deferred<void>()
-  const stopRelease = deferred<void>()
-  t.onTestFinished(() => stopRelease.resolve())
+  const stopGate = createBarrier(t)
   await host.register(makeTestPlugin('p:deactivating-window', (ctx) => {
     ctx.ui.screen({ id: 'main', label: 'Main', client: { module: 'index.tsx', export: 'Main' } })
     ctx.action({ id: 'ping', description: 'ping', inputSchema: { type: 'object', additionalProperties: false }, outputSchema: { type: 'object', properties: { ok: { type: 'boolean' } }, required: ['ok'], additionalProperties: false }, handler: () => ({ ok: true }) })
-    ctx.service({ id: 'svc', start() {}, async stop() { stopEntered.resolve(); await stopRelease.promise } })
+    ctx.service({ id: 'svc', start() {}, async stop() { await stopGate.wait() } })
   }, { clientRoot: deactRoot }))
   assert.equal(host.get('p:deactivating-window')?.status, 'active')
   assert.ok(host.get('p:deactivating-window')?.clientHashes?.['index.tsx'])
   assert.deepEqual(host.get('p:deactivating-window')?.actions, ['ping'])
 
   const disabling = host.disable('p:deactivating-window')
-  await stopEntered.promise
+  await stopGate.entered
   const mid = host.get('p:deactivating-window')!
   assert.notEqual(mid.status, 'active')
   assert.equal(mid.clientHashes, undefined)
   assert.deepEqual(mid.actions, [])
   assert.deepEqual(host.listUi().filter((u) => u.pluginId === 'p:deactivating-window'), [])
-  stopRelease.resolve()
+  stopGate.release()
   await disabling
   assert.equal(host.get('p:deactivating-window')?.status, 'disabled')
   assert.equal(host.get('p:deactivating-window')?.clientHashes, undefined)
@@ -227,7 +222,7 @@ test('clientHashes: precompile/enable/disable/unregister, failure rollback, deac
   assert.ok(hashV2 && hashV2 !== hashV1)
   assert.deepEqual(host.get('ext-hash-reload')?.clientHashes, { 'index.tsx': hashV2 })
   assert.deepEqual(host.list().find((p) => p.id === 'ext-hash-reload')?.clientHashes, { 'index.tsx': hashV2 })
-  const changed = changedPayloadsOf(eventPayloads).map((e) => e.plugin as { id: string; enabled: boolean; clientHashes?: Record<string, string> })
+  const changed = changedPayloadsOf(eventPayloads).map((e) => e.plugin)
   assert.ok(changed.some((p) => p.id === 'ext-hash-reload' && p.enabled && p.clientHashes?.['index.tsx'] === hashV2))
 })
 
@@ -238,13 +233,7 @@ test('HTTP client.mjs main module ?hash=: immutable cache on match, 304 on ETag,
   const expectedHash = httpHost.get('p:http-hash')?.clientHashes?.['index.tsx']!
   assert.ok(expectedHash.length > 0)
 
-  const handler = createHubHandler({
-    dataDir, auth: new AccountService(dataDir), processTokens: new ProcessTokenAuthority(dataDir),
-    events: { response: () => new Response(null, { status: 204 }) }, plugins: httpHost,
-  } as unknown as KernelHttpTarget)
-  const setup = await handler(new Request('http://127.0.0.1:3202/api/auth/setup', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ password: 'pw-client-hash-test' }) }))
-  assert.equal(setup.status, 200)
-  const token = ((await setup.json()) as { token: string }).token
+  const { handler, token } = await setupAuthedHandler(dataDir, httpHost, 'pw-client-hash-test', 204)
   const callClient = (query: string, opts?: { method?: string; headers?: Record<string, string> }) =>
     handler(new Request(`http://127.0.0.1:3202/api/plugins/p%3Ahttp-hash/client.mjs?${query}`, { method: opts?.method ?? 'GET', headers: { authorization: `Bearer ${token}`, ...(opts?.headers ?? {}) } }))
 

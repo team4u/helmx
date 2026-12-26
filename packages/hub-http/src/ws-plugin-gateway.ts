@@ -95,7 +95,7 @@ function parseFirstAuthFrame(buf: Buffer): { ticket: string } | { errorCode: str
     : { errorCode: 'invalid_auth_frame', message: 'first frame must be { type: "auth", ticket: "<non-empty>" } without extra fields' }
 }
 
-function createWsChannelConnection(ws: WebSocket) {
+function createWsChannelConnection(ws: WebSocket, maxPayloadBytes: number) {
   const msgListeners = new Set<(data: string | Uint8Array) => void>()
   const closeListeners = new Set<(code: number, reason: string) => void>()
   const pending: Array<string | Uint8Array> = []
@@ -123,8 +123,10 @@ function createWsChannelConnection(ws: WebSocket) {
 
   return {
     conn,
-    deliverMessage(payload: string | Uint8Array) {
+    deliverMessage(buf: Buffer, isBinary: boolean) {
+      if (buf.byteLength > maxPayloadBytes) return ws.close(1009, 'message_too_big')
       if (closed) return
+      const payload = isBinary ? new Uint8Array(buf) : buf.toString('utf8')
       if (msgListeners.size === 0) { pending.push(payload); return }
       for (const l of [...msgListeners]) l(payload)
     },
@@ -141,7 +143,6 @@ export function attachPluginChannelGateway(server: HttpServer, options: PluginCh
   const { plugins, allowedWsOrigins, redactText, keepaliveIntervalMs, keepaliveMaxMissedPongs } = options
   const firstFrameTimeoutMs = options.firstFrameTimeoutMs ?? PLUGIN_WS_FIRST_FRAME_TIMEOUT_MS
   const wssByMax = new Map<number, WebSocketServer>()
-  const openSockets = new Set<WebSocket>()
   let closing = false
   const logErr = (label: string, err: unknown) => {
     const raw = describeError(err)
@@ -149,49 +150,37 @@ export function attachPluginChannelGateway(server: HttpServer, options: PluginCh
   }
 
   const handleConnection = (ws: WebSocket, pluginId: string, channelId: string): void => {
-    openSockets.add(ws)
-    let authenticated = false
-    let activeMaxPayloadBytes = PLUGIN_CHANNEL_DEFAULT_MAX_PAYLOAD_BYTES
-    let adapter: ReturnType<typeof createWsChannelConnection> | undefined
-
+    let channel: ReturnType<typeof createWsChannelConnection> | undefined
     const authTimer = setTimeout(() => {
-      if (!authenticated) sendJsonErrorAndClose(ws, 4008, 'auth_timeout', 'first-frame channel authentication timed out')
+      if (!channel) sendJsonErrorAndClose(ws, 4008, 'auth_timeout', 'first-frame channel authentication timed out')
     }, firstFrameTimeoutMs)
     authTimer.unref?.()
 
-    ws.once('close', (code, reasonBuf) => { clearTimeout(authTimer); openSockets.delete(ws); adapter?.markClosed(code, reasonBuf.toString('utf8')) })
+    ws.once('close', (code, reasonBuf) => { clearTimeout(authTimer); channel?.markClosed(code, reasonBuf.toString('utf8')) })
     ws.on('error', (err) => { clearTimeout(authTimer); logErr('plugin channel ws error', err) })
     ws.on('message', (data: RawData, isBinary) => {
       const buf = Buffer.isBuffer(data) ? data : Array.isArray(data) ? Buffer.concat(data) : Buffer.from(data)
-      if (!authenticated) {
-        clearTimeout(authTimer)
-        if (isBinary) return sendJsonErrorAndClose(ws, 4000, 'invalid_auth_frame', 'first frame must be UTF-8 JSON text')
-        const parsed = parseFirstAuthFrame(buf)
-        if ('errorCode' in parsed) return sendJsonErrorAndClose(ws, 4000, parsed.errorCode, parsed.message)
-        let grant: ConsumedChannelTicket
-        try { grant = plugins.consumeChannelTicket(pluginId, channelId, parsed.ticket) } catch (err) {
-          if (err instanceof HelmxError) return sendJsonErrorAndClose(ws, err.code === 'plugin_disabled' ? PLUGIN_CHANNEL_STOPPED_CLOSE_CODE : 4001, err.code, err.message)
-          logErr('plugin channel auth error', err)
-          return sendJsonErrorAndClose(ws, 1011, 'internal_error', 'internal server error')
-        }
-        if (ws.readyState !== WebSocket.OPEN) return
-        authenticated = true; activeMaxPayloadBytes = grant.maxPayloadBytes; adapter = createWsChannelConnection(ws)
-        ws.send(JSON.stringify({ type: 'ok' }), { binary: false })
-        attachWsKeepalive(ws, {
-          ...(keepaliveIntervalMs !== undefined ? { intervalMs: keepaliveIntervalMs } : {}),
-          ...(keepaliveMaxMissedPongs !== undefined ? { maxMissedPongs: keepaliveMaxMissedPongs } : {}),
-        })
-        void grant.attach(adapter.conn).catch((err: unknown) => {
-          if (err instanceof HelmxError) return adapter?.conn.close(err.code === 'plugin_disabled' ? PLUGIN_CHANNEL_STOPPED_CLOSE_CODE : 1011, err.code)
-          logErr('plugin channel onConnect error', err)
-          adapter?.conn.close(1011, 'channel_connect_failed')
-        })
-        return
+      if (channel) return channel.deliverMessage(buf, isBinary)
+      clearTimeout(authTimer)
+      if (isBinary) return sendJsonErrorAndClose(ws, 4000, 'invalid_auth_frame', 'first frame must be UTF-8 JSON text')
+      const parsed = parseFirstAuthFrame(buf)
+      if ('errorCode' in parsed) return sendJsonErrorAndClose(ws, 4000, parsed.errorCode, parsed.message)
+      let grant: ConsumedChannelTicket
+      try { grant = plugins.consumeChannelTicket(pluginId, channelId, parsed.ticket) } catch (err) {
+        if (err instanceof HelmxError) return sendJsonErrorAndClose(ws, err.code === 'plugin_disabled' ? PLUGIN_CHANNEL_STOPPED_CLOSE_CODE : 4001, err.code, err.message)
+        logErr('plugin channel auth error', err)
+        return sendJsonErrorAndClose(ws, 1011, 'internal_error', 'internal server error')
       }
-      if (buf.byteLength > activeMaxPayloadBytes) return ws.close(1009, 'message_too_big')
-      if (!adapter) return
-      if (isBinary) { const copy = new Uint8Array(buf.byteLength); copy.set(buf); adapter.deliverMessage(copy) }
-      else adapter.deliverMessage(buf.toString('utf8'))
+      if (ws.readyState !== WebSocket.OPEN) return
+      channel = createWsChannelConnection(ws, grant.maxPayloadBytes)
+      const { conn } = channel
+      ws.send(JSON.stringify({ type: 'ok' }), { binary: false })
+      attachWsKeepalive(ws, { intervalMs: keepaliveIntervalMs, maxMissedPongs: keepaliveMaxMissedPongs })
+      void grant.attach(conn).catch((err: unknown) => {
+        if (err instanceof HelmxError) return conn.close(err.code === 'plugin_disabled' ? PLUGIN_CHANNEL_STOPPED_CLOSE_CODE : 1011, err.code)
+        logErr('plugin channel onConnect error', err)
+        conn.close(1011, 'channel_connect_failed')
+      })
     })
   }
 
@@ -224,9 +213,11 @@ export function attachPluginChannelGateway(server: HttpServer, options: PluginCh
     async close(): Promise<void> {
       closing = true
       server.removeListener('upgrade', onUpgrade)
-      for (const ws of [...openSockets]) closeSocket(ws, 1001, 'hub_closing')
-      openSockets.clear()
-      const servers = [...wssByMax.values()]; wssByMax.clear()
+      const servers = [...wssByMax.values()]
+      wssByMax.clear()
+      for (const server of servers) {
+        for (const ws of server.clients) closeSocket(ws, 1001, 'hub_closing')
+      }
       await Promise.all(servers.map((wss) => new Promise<void>((r) => wss.close(() => r()))))
     },
   }

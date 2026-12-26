@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict'
 import { test } from 'vitest'
 import { MAX_SEARCH_CONVERSATION_IDS, type ConversationSearchOptions } from '@helmx/protocol'
-import { openTestStore } from './helpers/runtime-fixture.js'
+import { openTestStore } from './helpers/store-fixture.js'
 
 test('FTS page size does not cap a single conversation and hasMore tracks the next eligible hit', async (t) => {
-  const { store } = await openTestStore(t, { prefix: 'helmx-fts-pages-' })
+  const { store } = await openTestStore(t, 'helmx-fts-pages-')
   for (let entryId = 1; entryId <= 25; entryId += 1) store.indexFts(1, entryId, 'deploy 部署', `deploy 部署 step ${entryId}`)
   for (const q of ['deploy', '部署', 'deploy 部署']) {
     const scope = { conversationId: 1 }
@@ -21,7 +21,7 @@ test('FTS page size does not cap a single conversation and hasMore tracks the ne
 })
 
 test('FTS filters the ID set before ranking, conversation quotas, offset and hasMore', async (t) => {
-  const { store } = await openTestStore(t, { prefix: 'helmx-fts-ids-' })
+  const { store } = await openTestStore(t, 'helmx-fts-ids-')
   for (const id of [1, 2, 3, 4, 5]) {
     for (let entryId = 1; entryId <= 4; entryId++) store.indexFts(id, entryId, 'deploy 部署', 'deploy 部署')
   }
@@ -40,7 +40,7 @@ test('FTS filters the ID set before ranking, conversation quotas, offset and has
 })
 
 test('FTS deduplicates titles and applies conversation quotas before paginating', async (t) => {
-  const { store } = await openTestStore(t, { prefix: 'helmx-fts-titles-' })
+  const { store } = await openTestStore(t, 'helmx-fts-titles-')
   for (let entryId = 1; entryId <= 24; entryId += 1) {
     store.indexFts(1, entryId, 'deploy 部署', `title only ${entryId}`)
     store.indexFts(2, entryId, 'deploy 部署', `no match ${entryId}`)

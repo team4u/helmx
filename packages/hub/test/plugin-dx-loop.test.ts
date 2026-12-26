@@ -13,7 +13,7 @@ import {
   createHubTestApp,
   isHelmxErr,
   managementOf,
-  openHubHandlerEnv,
+  openHubTestEnv,
   useTempDir,
   type HubHandlerTestEnv,
 } from './helpers/hub-test-env.js'
@@ -141,7 +141,7 @@ test('doctorPluginDir：健康插件与前端组件通过，损坏 manifest / TS
 })
 
 describe.sequential('shared hub env', () => {
-beforeAll(async () => { env = await openHubHandlerEnv({ prefix: 'helmx-plugin-dx-' }) })
+beforeAll(async () => { env = await openHubTestEnv({ transport: 'handler', prefix: 'helmx-plugin-dx-' }) })
 afterAll(async () => { await env?.close().catch(() => {}) })
 
 test('rescan 与 reload 全路径：增量注册、热重载代际推进、预检失败保活、403/404/409 门禁、停用保持与冲突回滚', async () => {

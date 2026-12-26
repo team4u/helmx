@@ -1,31 +1,16 @@
 /** Tool-level behavior. Shared argument and matching rules are tested in @helmx/env-io. */
 import assert from 'node:assert/strict'
-import { mkdirSync, readFileSync, realpathSync, statSync, utimesSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, statSync, utimesSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { afterAll, beforeAll, describe, it } from 'vitest'
+import { describe, it } from 'vitest'
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context'
 import { EDIT_TOOL_RESULT_SCHEMA, validateOrThrow, type EditToolResult } from '@helmx/protocol'
 import { createEnvFabric } from '@helmx/envfabric'
-import type { ExecutionTargetPort } from '@helmx/kernel'
-import { ArtifactService, InMemoryArtifactRepository, SecretStash, ensureDataDir } from '../src/services/index.js'
+import { SecretStash } from '../src/services/index.js'
 import { createEditTool } from '../src/runtime/tools.js'
 import { computeMultiEditDiff, EDIT_MODEL_DIFF_MAX_BYTES, EDIT_MODEL_DIFF_MAX_ROWS, editFidelityHints, formatCompactEditDiff } from '@helmx/env-io/text-edit-diff'
-import type { HelmxToolDeps } from '../src/runtime/tool-deps.js'
-import { cleanupDir, makeTempDir } from './helpers.js'
-import { makeMockToolApi } from './helpers/tool-fixture.js'
-
-let rootDir: string
-beforeAll(async () => { rootDir = realpathSync.native(await makeTempDir('helmx-edit-engine-')) })
-afterAll(async () => { await cleanupDir(rootDir) })
-
-async function makeDepsWithArtifacts(dir: string, stash = new SecretStash()) {
-  mkdirSync(dir, { recursive: true }); await ensureDataDir(dir)
-  const artifacts = new ArtifactService(dir, new InMemoryArtifactRepository(), stash)
-  return {
-    deps: { envFabric: createEnvFabric({}).execution, dataDir: dir, defaultCwd: dir, hubUrl: 'http://127.0.0.1:3202', redact: (t: string) => stash.redact(t), artifacts } as HelmxToolDeps,
-    artifacts,
-  }
-}
+import { useTempDir } from './helpers.js'
+import { makeMockToolApi, makeTestToolDeps, makePlatformFabric, remoteFileFabric } from './helpers/tool-fixture.js'
 
 const textOf = (res: { output?: unknown }) => (res.output as Array<{ text: string }>)[0]!.text
 
@@ -70,10 +55,11 @@ describe('formatCompactEditDiff (model-facing bounded diff text)', () => {
 })
 
 describe('createEditTool E2E: exact-only edits, noop, artifact registration, remote node, deletion, and strict UTF-8', () => {
-  it('batched CRLF edits[], bounded model diff, noop without write, artifact true/false/error/remote, empty deletion, invalid UTF-8 rejection', async () => {
-    const dir = join(rootDir, 'e2e')
+  it('batched CRLF edits[], bounded model diff, noop without write, artifact true/false/error/remote, empty deletion, invalid UTF-8 rejection', async (t) => {
+    const dir = useTempDir(t, 'helmx-edit-engine-e2e-')
     const stash = new SecretStash(); const sec = 'sk-edit-art-err-secret-777'; stash.addRedaction(sec)
-    const { deps, artifacts } = await makeDepsWithArtifacts(dir, stash)
+    const deps = await makeTestToolDeps(dir, { stash, envFabric: createEnvFabric({}).execution })
+    const { artifacts } = deps
     const tool = createEditTool(deps)
 
     // 1. Batched multi-hunk edits[] on BOM+CRLF file; model text = summary + compact diff
@@ -149,7 +135,7 @@ describe('createEditTool E2E: exact-only edits, noop, artifact registration, rem
     }
     const rRem = await createEditTool({
       ...deps, defaultCwd: '/remote/workspace', nodeIdOf: () => 'worker-node-1',
-      envFabric: { envFor: () => remEnv, envForTarget: () => { throw new Error('unused') }, isOnline: () => true, waitForOnline: async () => true, getNodeHubUrl: () => 'http://10.0.0.5:3202', hubPlatform: () => process.platform, nodePlatformOf: () => undefined, evictConversation: () => undefined } as unknown as ExecutionTargetPort,
+      envFabric: remoteFileFabric(remEnv, 'http://10.0.0.5:3202'),
     }).execute({ path: 'sub/remote.txt', oldText: 'remote-old', newText: 'remote-new', artifact: true }, makeMockToolApi('/remote/workspace', 15), BACKGROUND_CONTEXT)
     const sRem = rRem.structuredOutput as unknown as EditToolResult
     validateOrThrow(EDIT_TOOL_RESULT_SCHEMA, sRem, 'rem')
@@ -168,7 +154,7 @@ describe('createEditTool E2E: exact-only edits, noop, artifact registration, rem
 
     let remWrote = false
     const badRemEnv = { id: 'remote:s', cwd: '/remote', absolutePath: async (p: string) => ({ ok: true as const, value: p }), canonicalPath: async (p: string) => ({ ok: true as const, value: p }), readBinaryFile: async () => ({ ok: true as const, value: new Uint8Array(badBytes) }), writeFile: async () => { remWrote = true; return { ok: true as const, value: undefined } }, createDir: async () => ({ ok: true as const, value: undefined }) }
-    const rBad = await createEditTool({ ...deps, nodeIdOf: () => 'strict', envFabric: { nodePlatformOf: () => 'linux', hubPlatform: () => process.platform, isOnline: () => true, envFor: () => badRemEnv, envForTarget: () => badRemEnv } as unknown as ExecutionTargetPort }).execute({ path: 'corrupt.bin', oldText: 'hi', newText: 'bye' }, makeMockToolApi('/remote', 18), BACKGROUND_CONTEXT)
+    const rBad = await createEditTool({ ...deps, nodeIdOf: () => 'strict', envFabric: makePlatformFabric({ env: badRemEnv, platform: 'linux' }) }).execute({ path: 'corrupt.bin', oldText: 'hi', newText: 'bye' }, makeMockToolApi('/remote', 18), BACKGROUND_CONTEXT)
     assert.equal(rBad.isError, true); assert.equal(remWrote, false); assert.ok(textOf(rBad).includes('invalid UTF-8'))
   })
 })

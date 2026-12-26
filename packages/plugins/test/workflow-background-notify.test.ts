@@ -3,46 +3,11 @@ import { mkdirSync, mkdtempSync, renameSync, rmdirSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, describe, it } from 'vitest'
-import { HelmxError, type AgentExecutionInfo } from '@helmx/protocol'
-import type { WorkflowRunSummary } from '../src/contracts.js'
+import { HelmxError } from '@helmx/protocol'
 import { createBackgroundReporter } from '../src/workflow/background.js'
-import { createMemoryKvStore, WorkflowService, type RunHeader, type WorkflowKvStore, type WorkflowServiceHost } from '../src/workflow/runs/index.js'
-import { createTempDir, deferred, makeConversationSummary } from './helpers/plugin-test-env.js'
-import { makeWorkflowServiceHost, readRunDetail, runDetailPath } from './helpers/workflow-plugin-host-harness.js'
-
-interface SettledCall {
-  summary: WorkflowRunSummary
-  parentConversationId: number
-  agentType?: string
-  execution?: AgentExecutionInfo
-}
-interface NotifyHost extends WorkflowServiceHost {
-  settledCalls: SettledCall[]
-  guardedAborts: number[]
-  notifyFailTimes: number
-}
-
-function makeHost(): NotifyHost {
-  const settledCalls: SettledCall[] = []
-  const guardedAborts: number[] = []
-  const host: NotifyHost = Object.assign(makeWorkflowServiceHost({
-    spawnAgent: async () => '后台节点结果',
-    invokeAction: async () => { throw new Error('此测试不调用动作') },
-    getConversation: (id) => makeConversationSummary({ id, title: `conv-${id}`, cwd: '/tmp', model: 'x/y', createdAt: 0, updatedAt: 0 }),
-    abortConversationGuarded: async (id) => { guardedAborts.push(id) },
-    onBackgroundAgentSettled: async (summary, info) => {
-      if (host.notifyFailTimes > 0) { host.notifyFailTimes--; throw new Error('simulated notify failure') }
-      settledCalls.push({ summary, ...info })
-    },
-  }), { settledCalls, guardedAborts, notifyFailTimes: 0 })
-  return host
-}
-
-const readHeader = (kv: WorkflowKvStore<RunHeader>, runId: string): RunHeader => {
-  const hit = kv.get(runId)
-  assert.ok(hit !== undefined, `missing RunHeader for ${runId}`)
-  return hit
-}
+import { createMemoryKvStore, WorkflowService, type RunHeader, type WorkflowKvStore } from '../src/workflow/runs/index.js'
+import { createTempDir, deferred } from './helpers/plugin-test-env.js'
+import { openTestService, checkOnRestart, makeNotificationHost as makeHost, readHeader, readRunDetail, runDetailPath } from './helpers/workflow-plugin-host-harness.js'
 
 const AGENT_SCRIPT = 'export const meta = { name: "bg-notify", description: "t" }\nreturn await agent("后台任务")'
 
@@ -65,8 +30,7 @@ describe('后台 workflow run 通知与恢复', () => {
     { scenario: '同步不通知', notify: false, fail: false },
     { scenario: '通知失败重启补发恰一次', notify: true, fail: true },
   ])('$scenario，终态和通知确认跨重启持久', async ({ notify, fail }) => {
-    const host = makeHost()
-    host.notifyFailTimes = Number(fail)
+    const host = makeHost(Number(fail))
     const kv = createMemoryKvStore<RunHeader>()
     const service = new WorkflowService({ dataDir, host, kv })
     const { id, status } = await service.run({ conversationId: 1, script: AGENT_SCRIPT }, notify ? { notifyParentOnSettle: true } : undefined)
@@ -86,13 +50,7 @@ describe('后台 workflow run 通知与恢复', () => {
     }
     checkDelivery(notify && !fail)
     await service.close()
-    for (let restart = 0; restart < (fail ? 2 : 1); restart++) {
-      const reopened = new WorkflowService({ dataDir, host, kv })
-      try {
-        await reopened.init()
-        checkDelivery(notify)
-      } finally { await reopened.close() }
-    }
+    await checkOnRestart({ dataDir, host, kv }, () => checkDelivery(notify), fail ? 2 : 1)
   })
 
   it('父通知只确认已保存的检查点，inspect 保留完整节点形状', async (t) => {
@@ -103,8 +61,7 @@ describe('后台 workflow run 通知与恢复', () => {
       request.onResolved?.({ conversationId: 2 })
       return { text: 'full result' }
     }
-    const service = new WorkflowService({ dataDir, host, kv })
-    t.onTestFinished(() => service.close())
+    const service = openTestService(t, { dataDir, host, kv })
     const { run } = await service.startBackgroundAgent({ parentConversationId: 1, prompt: 'work', agentType })
     await service.wait(run.id)
     const detail = readRunDetail(dataDir, run.id)
@@ -154,8 +111,7 @@ describe('后台 workflow run 通知与恢复', () => {
     assert.ok((header.snapshotSeq ?? 0) > (readRunDetail(dataDir, id).snapshotSeq ?? 0))
     await service.close()
 
-    const reopened = new WorkflowService({ dataDir, host, kv })
-    t.onTestFinished(() => reopened.close())
+    const reopened = openTestService(t, { dataDir, host, kv })
     await reopened.init()
     const run = reopened.getRun(id)
     assert.deepEqual([run.status, run.result, run.nodes?.[0]?.status], ['completed', undefined, 'done'])

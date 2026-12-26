@@ -1,22 +1,26 @@
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
+import { clickAndFlush } from './helpers/shell-interactions.js'
+import { shellProfiles } from './helpers/shell-catalog.js'
+import { createViewport } from './helpers/shell-viewport.js'
 import { afterEach, beforeAll, describe, test } from 'vitest'
 import * as React from 'react'
 import { act } from 'react'
-import type { PluginUiContribution, Profile } from '@helmx/protocol'
-import { actClick, actEvent, actType, ensureHappyDom, flushMacrotask, mockMatchMedia, mountDomRoot, resetHappyDom, type MockMatchMediaHandle, type MountedDomRoot } from './helpers/dom-harness.js'
+import type { PluginUiContribution } from '@helmx/protocol'
+import { actClick, actEvent, actType, ensureHappyDom, flushMacrotask, resetHappyDom } from './helpers/dom-harness.js'
 import { actPointerDown, openMenuAndClick, queryAllByRole } from './helpers/dom-interactions.js'
 import { makeConversation, makeTestStore, type TestStoreOverrides } from './helpers/fixtures.js'
 import {
   buildWorkspaceTabGroups, buildWorkspaceTabMruKeys, createEmptyWorkspaceTabsState,
   resolveWorkspaceTabSubtitle,
-  type WorkspaceTabsCatalog, type WorkspaceTabsControllerState,
+  type WorkspaceTabsCatalog,
 } from '../src/shell/workspace-tabs-model.js'
 import type { HelmxExternalStore } from '../src/lib/helmx-store.js'
 import { createWebTranslator } from '../src/i18n/catalog.js'
 import { groupUiContributions } from '../src/lib/types.js'
 
 ensureHappyDom()
+const { createShellRoot } = await import('./helpers/shell-root.js')
 const { ScreenFrame, TooltipProvider } = await import('@helmx/ui')
 const { HostStoreProviders } = await import('./helpers/host-store.js')
 const { mountSharedPluginNamespaces } = await import('./helpers/builtin-clients.js')
@@ -25,39 +29,17 @@ const { MobileWorkspaceTabControls } = await import('../src/shell/MobileWorkspac
 const { ConversationPaneActions } = await import('../src/conversation/conversation-pane/ConversationPaneActions.js')
 const { AgentStandbyPane } = await import('../src/conversation/AgentStandbyPane.js')
 
-let mediaMock: MockMatchMediaHandle | undefined
-let mounted: MountedDomRoot | undefined
+const { set: setViewportWidth, restore } = createViewport()
+const { mount, render, dispose } = createShellRoot()
 
-function setViewportWidth(width: number, coarse = width <= 860): void {
-  mediaMock?.restore()
-  mediaMock = mockMatchMedia((query) => {
-    const maxMatch = /\(max-width:\s*(\d+)px\)/.exec(query)
-    if (maxMatch !== null) return width <= Number(maxMatch[1])
-    const minMatch = /\(min-width:\s*(\d+)px\)/.exec(query)
-    if (minMatch !== null) return width >= Number(minMatch[1])
-    return query.includes('pointer: coarse') && coarse
-  }, { innerWidth: width })
-}
-
-async function mount(element: React.ReactElement): Promise<HTMLElement> {
-  if (mounted) mounted.unmount()
-  mounted = await mountDomRoot(element)
-  return mounted.container
-}
-
-const mountMobileScreen = (store: HelmxExternalStore, title: string, children?: React.ReactNode) => mount(
-  <HostStoreProviders value={store}><TooltipProvider>
-    <MobileWorkspaceTabControls inlineDialog>{children ?? <ScreenFrame title={title}><div>Body</div></ScreenFrame>}</MobileWorkspaceTabControls>
-  </TooltipProvider></HostStoreProviders>,
+const mountMobileScreen = (store: HelmxExternalStore, title: string, children?: React.ReactNode) => render(store,
+  <MobileWorkspaceTabControls inlineDialog>{children ?? <ScreenFrame title={title}><div>Body</div></ScreenFrame>}</MobileWorkspaceTabControls>,
+  true,
 )
 
-const clickAndFlush = async (el: HTMLElement) => { await actClick(el); await flushMacrotask(0) }
 const dispatchWinEvent = async (type: 'popstate' | 'hashchange') => { await actEvent(window, new Event(type)); await flushMacrotask(0) }
 
-const DEFAULT_PROFILES: Profile[] = [
-  { id: 'assistant', name: 'Personal Assistant', description: '', systemPrompt: '', allowedTools: [] } as unknown as Profile,
-  { id: 'coder', name: 'Coder', description: '', systemPrompt: '', allowedTools: [] } as unknown as Profile,
-]
+const DEFAULT_PROFILES = shellProfiles()
 const NOTES_PLUGIN = [{ id: 'builtin:notes', name: 'Notes', version: '1.0.0', enabled: true, status: 'active' } as never]
 const NOTES_MULTI_DOC_UI: PluginUiContribution[] = [{
   pluginId: 'builtin:notes', surface: 'screen',
@@ -83,10 +65,9 @@ const noteTarget = (path?: string) => ({
 describe('mobile-workspace-tabs', () => {
   beforeAll(() => { mountSharedPluginNamespaces({ realHooks: true }) })
 
-  afterEach(async () => {
-    if (mounted) { await mounted.unmount(); mounted = undefined }
-    mediaMock?.restore()
-    mediaMock = undefined
+  afterEach(() => {
+    dispose()
+    restore()
     resetHappyDom()
   })
 
@@ -301,7 +282,7 @@ describe('mobile-workspace-tabs', () => {
       controls = useTaskTabControls({ onClose: () => { closed = true }, afterClose: (run) => run() })
       return null
     }
-    await mount(<HostStoreProviders value={store}><ControlsHost /></HostStoreProviders>)
+    await render(store, <ControlsHost />)
     assert.deepEqual(controls.groups.map((group) => group.id), ['conversations', 'screen:builtin:notes/library', 'settings'])
     assert.deepEqual(controls.groups[0]?.itemKeys, ['c/1', 'c/2'])
     const arch = store.getWorkspaceTabs().strip.tabs.find((tab) => tab.key === archKey)!
@@ -382,7 +363,7 @@ describe('mobile-workspace-tabs', () => {
       </TooltipProvider></HostStoreProviders>
     )
     try {
-      const host = await mount(<Controlled open={false} />)
+      const { host } = await mount(<Controlled open={false} />)
       assert.ok(portalShell.querySelector('.task-view') === null)
       await actClick(host.querySelector<HTMLButtonElement>('.helmx-tab-count-btn')!)
       assert.deepEqual(transitions, [true])
@@ -394,13 +375,11 @@ describe('mobile-workspace-tabs', () => {
 
   test('hideTopbarTabCount suppresses topbar [N] while keeping TaskView openable at 0 tabs', async () => {
     const store = makeMobileStore({ conversations: [makeConv(1, { title: 'Chat 1' })] })
-    ;(store as unknown as { commit(p: { workspaceTabs: WorkspaceTabsControllerState }): void }).commit({ workspaceTabs: createEmptyWorkspaceTabsState() })
-    const host = await mount(
-      <HostStoreProviders value={store}><TooltipProvider>
-        <MobileWorkspaceTabControls inlineDialog hideTopbarTabCount open>
-          <ScreenFrame title="Empty Tabs Host"><div>body</div></ScreenFrame>
-        </MobileWorkspaceTabControls>
-      </TooltipProvider></HostStoreProviders>,
+    store.commit({ workspaceTabs: createEmptyWorkspaceTabsState() })
+    const host = await render(store,
+      <MobileWorkspaceTabControls inlineDialog hideTopbarTabCount open>
+        <ScreenFrame title="Empty Tabs Host"><div>body</div></ScreenFrame>
+      </MobileWorkspaceTabControls>, true,
     )
     assert.ok(host.querySelector('.helmx-tab-count-btn') === null)
     const switcher = host.querySelector<HTMLElement>('.task-view')!

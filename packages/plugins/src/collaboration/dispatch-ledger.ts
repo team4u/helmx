@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { HelmxError, type ConversationInit, type DraftScope, type HelmxPluginContext } from '@helmx/protocol'
 import { listAllKvEntries } from '../shared-helpers.js'
-import type { DispatchIdentity, DispatchList, ReportOutput } from './dispatch-actions.js'
+import { dispatchRoute, type DispatchIdentity, type DispatchList, type ReportOutput } from './dispatch-actions.js'
 import { sameScope, type ConversationReport } from './contracts.js'
 
 export const keyOf = (...fields: unknown[]) => createHash('sha256').update(JSON.stringify(fields)).digest('hex').slice(0, 32)
@@ -18,8 +18,8 @@ type Row = Omit<Dispatch, 'reports'>
 export type Draft = Omit<Row, 'targetConversationId'>
 
 export function identity(task: DispatchIdentity): DispatchIdentity {
-  const { dispatchId, scope, sourceConversationId, targetConversationId } = task
-  return { dispatchId, ...(scope && { scope }), sourceConversationId, targetConversationId, ...(task.worktreeId ? { worktreeId: task.worktreeId } : {}) }
+  const { dispatchId, ...route } = dispatchRoute(task)
+  return { dispatchId, ...route, ...(task.worktreeId ? { worktreeId: task.worktreeId } : {}) }
 }
 export const status = (task: Dispatch) => task.state === 'closed' ? 'closed' : task.reports.at(-1)?.kind ?? task.state
 export const active = (task: Dispatch) => task.state === 'pending' && status(task) !== 'result'

@@ -1,10 +1,10 @@
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
 import { test } from 'vitest'
-import React, { act } from 'react'
+import { act, createElement as e, type ReactElement } from 'react'
 import { renderToStaticMarkup, renderToString } from 'react-dom/server'
 import type { ModelProvidersRefreshResult, ModelProviderSummary, ProviderConfig } from '@helmx/protocol'
-import { actClick, actType, buttonByText, ensureHappyDom, waitForCondition } from './helpers/dom-harness.js'
+import { actClick, actType, buttonByText, waitForCondition } from './helpers/dom-harness.js'
 import { jsonOk, withApiStubs, withFetchStub } from './helpers/fetch-stub.js'
 import { clickCategoryTab, withTestStore } from './helpers/center-harness.js'
 import { assetsApi, type ModelDescriptor } from '../src/lib/api.js'
@@ -21,16 +21,13 @@ import { makeTestStore } from './helpers/store.js'
 import { HostStoreProviders } from './helpers/host-store.js'
 import { deferred } from './helpers/fixtures.js'
 
-ensureHappyDom()
-
-const e = React.createElement
 const enT = createWebTranslator('en')
 const zhT = createWebTranslator('zh-CN')
 const DEFAULT_PROVIDERS = buildDefaultProviders(enT)
 const EMOJI_RE = /[\u{1F300}-\u{1F6FF}\u{1F900}-\u{1F9FF}\u{2600}-\u{26FF}\u{2700}-\u{27BF}\u{1F1E6}-\u{1F1FF}]/u
 const ASSET_ARRAY_PATHS = new Set(['/api/credentials', '/api/skills', '/api/profiles', '/api/models', '/api/providers', '/api/actions'])
 
-const renderHtml = (el: React.ReactElement, storeOpts?: Parameters<typeof makeTestStore>[0], asString = false): string => {
+const renderHtml = (el: ReactElement, storeOpts?: Parameters<typeof makeTestStore>[0], asString = false): string => {
   const tree = e(HostStoreProviders, { value: makeTestStore(storeOpts) }, el)
   return asString ? renderToString(tree) : renderToStaticMarkup(tree)
 }

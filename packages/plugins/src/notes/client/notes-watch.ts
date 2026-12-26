@@ -1,5 +1,5 @@
 import type { PluginClientContext } from '@helmx/protocol/browser'
-import { NOTES_CLIENT_PLUGIN_ID } from './models.ts'
+import { NOTES_PLUGIN_ID } from './models.ts'
 
 interface Change {
   type: 'changed'
@@ -49,7 +49,7 @@ function createWatch(request: NonNullable<PluginClientContext['requestChannelTic
       const { ticket } = await request('watch', { vault })
       if (ended) return
       if (!ticket) throw new Error('Empty channel ticket')
-      const url = new URL(`/ws/plugins/${encodeURIComponent(NOTES_CLIENT_PLUGIN_ID)}/watch`, window.location.href)
+      const url = new URL(`/ws/plugins/${encodeURIComponent(NOTES_PLUGIN_ID)}/watch`, window.location.href)
       url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:'
       const ws = new WebSocket(url.href)
       socket = ws

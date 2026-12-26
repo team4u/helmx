@@ -31,11 +31,13 @@ export async function runSequentialShutdownSteps(
   return errors
 }
 
+type ShutdownSource = 'signal' | 'control' | 'startup-failure'
+
 export function createHubShutdownCoordinator(
   targets: HubShutdownTargets,
-): (source: 'signal' | 'control') => Promise<void> {
+): (source: ShutdownSource) => Promise<void> {
   let activeShutdown: Promise<void> | undefined
-  return (source: 'signal' | 'control'): Promise<void> => {
+  return (source: ShutdownSource): Promise<void> => {
     if (activeShutdown !== undefined) return activeShutdown
     const steps: ShutdownStep[] = [
       { name: 'heartbeat', run: () => targets.stopHeartbeat() },
@@ -46,7 +48,10 @@ export function createHubShutdownCoordinator(
       ...(source === 'signal' && targets.closeControl ? [{ name: 'control', run: targets.closeControl }] : []),
     ]
     activeShutdown = (async () => {
-      if ((await runSequentialShutdownSteps(steps, targets.onError)).length > 0) targets.onFailure?.()
+      // Startup propagates the original boot failure after best-effort teardown.
+      const startup = source === 'startup-failure'
+      const errors = await runSequentialShutdownSteps(steps, startup ? undefined : targets.onError)
+      if (!startup && errors.length) targets.onFailure?.()
     })()
     return activeShutdown
   }

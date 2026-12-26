@@ -1,5 +1,6 @@
 import { COMPOSER_MENU_SLOT, COMPOSER_TOOLBAR_SLOT, CONVERSATION_HEADER_SLOT, type PluginDefinition } from '@helmx/protocol'
-import { loadManagedSkillAsset, resolvePluginClientAssets } from './asset-paths.js'
+import { registerCompanionSkill } from './companion-skill.js'
+import { resolvePluginClientAssets } from './asset-paths.js'
 import { hasExecutions } from './collaboration/activity.js'
 import { registerProjectQueries } from './projects/activity.js'
 import { registerProjectArtifacts } from './projects/artifacts.js'
@@ -19,15 +20,7 @@ export function createProjectsPlugin(): PluginDefinition {
     id: PROJECTS_PLUGIN_ID, name: label, description, icon: 'folder', version: '0.1.0',
     ...resolvePluginClientAssets(PROJECTS_PLUGIN_ID, 'projects', 'projects_plugin_client_missing'),
     definePlugin(ctx) {
-      ctx.service({
-        id: 'projects-skill',
-        stop() {},
-        async start() {
-          await ctx.host.skills.ensureSkill(loadManagedSkillAsset({
-            pluginId: PROJECTS_PLUGIN_ID, skillId: 'projects', relativeDir: 'projects/skill', missingErrorCode: 'projects_skill_missing',
-          }))
-        },
-      })
+      registerCompanionSkill(ctx, 'projects')
       const store = createProjectStore(ctx, {
         busy: ids => hasExecutions(ctx, ids),
       })

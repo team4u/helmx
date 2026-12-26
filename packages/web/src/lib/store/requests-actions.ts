@@ -21,7 +21,7 @@ import { isConversationTailTrimmed } from '../../conversation/entry-window-model
 import { isAbortError } from '../request-manager.js'
 import { evictSessionDocSubscriptions, restoreSessionDocSubscriptions } from '../session-docs.js'
 import { isConversationStatusActive } from '../sync-watermarks.js'
-import { defaultConversationDetailTurns, type HelmxStoreValue } from '../types.js'
+import { defaultConversationDetailTurns } from '../types.js'
 import type { CatalogSlice } from './types.js'
 import { reconcileArtifactList } from './zustand-state.js'
 
@@ -59,28 +59,23 @@ const CATALOG_READS = [
   catalogRead('shell.assets.templatesLoadFailed', (signal) => coreRpc.call('templates.list', undefined, { signal }), (p, v) => { if (Array.isArray(v)) p.templates = v }),
 ]
 
-export type StoreRequestActions = Pick<
-  HelmxStoreValue,
-  | 'refreshAssets' | 'syncPlugins' | 'refreshNodes'
-  | 'loadConversationDetail' | 'loadConversationAroundEntry' | 'loadEarlierEntries' | 'loadNewerEntries' | 'backfillConversationEntry' | 'loadConversationArtifacts'
-  | 'ensurePluginDoc' | 'retryPluginDoc' | 'getPluginSessionDoc' | 'invokePluginAction'
->
+export type StoreRequestActions = ReturnType<typeof createStoreRequestActions>
 
-export function createStoreRequestActions(store: HelmxExternalStore): StoreRequestActions {
+export function createStoreRequestActions(store: HelmxExternalStore) {
   const { requests } = store
 
   const refreshAssets = async (): Promise<void> => {
-    const { generation, controller } = requests.beginAssetRefresh()
+    const controller = requests.beginAssetRefresh()
+    if (!controller || controller.signal.aborted) return
     const { signal } = controller
-    const isStale = (): boolean => generation !== requests.assetGeneration || signal.aborted
 
     const profilesTask = coreRpc.call('profiles.list', undefined, { signal }).then(
       (list) => {
-        if (isStale()) return
+        if (signal.aborted) return
         store.runInBatch(() => { store.patchCatalog({ profiles: list, profilesLoaded: true }); store.reportLoad('assets:profiles') })
       },
       (reason: unknown) => {
-        if (isAbortError(reason) || isStale()) return
+        if (isAbortError(reason) || signal.aborted) return
         store.runInBatch(() => {
           store.patchCatalog({ profilesLoaded: true })
           store.reportLoad('assets:profiles', reason)
@@ -90,7 +85,7 @@ export function createStoreRequestActions(store: HelmxExternalStore): StoreReque
     )
 
     const otherTasks = Promise.allSettled(CATALOG_READS.map((r) => r.run(signal))).then((results) => {
-      if (isStale()) return
+      if (signal.aborted) return
       store.runInBatch(() => {
         const patch: Partial<CatalogSlice> = {}
         results.forEach((result, i) => {
@@ -109,7 +104,7 @@ export function createStoreRequestActions(store: HelmxExternalStore): StoreReque
     })
 
     await Promise.all([profilesTask, otherTasks])
-    if (isStale()) return
+    if (signal.aborted) return
     requests.finishAssetRefresh(controller)
     store.patchCatalog({ assetsLoaded: true })
   }
@@ -152,7 +147,7 @@ export function createStoreRequestActions(store: HelmxExternalStore): StoreReque
     opts?: { silent?: boolean; limit?: number; turns?: number; latest?: boolean },
   ): Promise<ConversationDetail | undefined> => {
     const key = `conversation:${id}`
-    const existing = requests.inFlight.get(key)
+    const existing = requests.inFlight(key)
     const cached = store.getLiveState().conversationDetails[id]
     if (existing) {
       if (!isConversationTailTrimmed(cached) || opts?.latest !== true) return existing as Promise<ConversationDetail | undefined>
@@ -179,7 +174,9 @@ export function createStoreRequestActions(store: HelmxExternalStore): StoreReque
     })
   }
 
-  const loadConversationAroundEntry: HelmxStoreValue['loadConversationAroundEntry'] = async (id, entryId, opts) => {
+  const loadConversationAroundEntry = async (
+    id: number, entryId: number, opts?: { signal?: AbortSignal; savedAtEntryId?: number; isCurrent?: () => boolean },
+  ): Promise<'ready' | 'missing' | 'unavailable'> => {
     const current = () => !opts?.signal?.aborted && opts?.isCurrent?.() !== false
       && (store.getConversationSummary(id) !== undefined || store.getConversationDetail(id) !== undefined)
     for (let attempt = 0; attempt < 2 && current(); attempt += 1) {
@@ -222,7 +219,7 @@ export function createStoreRequestActions(store: HelmxExternalStore): StoreReque
 
   const loadEarlierEntries = async (id: number, opts?: { quiet?: boolean }): Promise<void> => {
     const detail = store.getLiveState().conversationDetails[id]
-    if (!detail?.nextCursor || requests.inFlight.has(`history:${id}`)) return
+    if (!detail?.nextCursor || requests.inFlight(`history:${id}`)) return
     const key = `history:${id}`
     const turns = defaultConversationDetailTurns()
     const cursor = detail.nextCursor
@@ -261,12 +258,13 @@ export function createStoreRequestActions(store: HelmxExternalStore): StoreReque
 
   const loadConversationArtifacts = async (id: number, opts?: { silent?: boolean }): Promise<PublicArtifactMetadata[] | undefined> => {
     const key = `artifacts:${id}`
-    const existing = requests.inFlight.get(key)
+    const existing = requests.inFlight(key)
     if (existing) {
       const latest = store.getConversationSummary(id) ?? store.getLiveState().conversationDetails[id]
       const inFlight = requests.artifactsInFlight.get(id)
-      if (latest && !isConversationStatusActive(latest.status) && (!inFlight || inFlight.active || !inFlight.watermark || inFlight.watermark.stateChangeSeq !== latest.stateChangeSeq || inFlight.watermark.lastEntryId !== latest.lastEntryId)) {
-        requests.dirtyArtifacts.add(id)
+      if (inFlight && latest && !isConversationStatusActive(latest.status) &&
+        (inFlight.watermark?.stateChangeSeq !== latest.stateChangeSeq || inFlight.watermark?.lastEntryId !== latest.lastEntryId)) {
+        inFlight.dirty = true
       }
       return existing as Promise<PublicArtifactMetadata[] | undefined>
     }
@@ -275,10 +273,8 @@ export function createStoreRequestActions(store: HelmxExternalStore): StoreReque
     const sampled = store.getConversationSummary(id)
     const sampledActive = sampled !== undefined && isConversationStatusActive(sampled.status)
     const sampledWm = sampled && !sampledActive ? { stateChangeSeq: sampled.stateChangeSeq, lastEntryId: sampled.lastEntryId } : undefined
-    const sessionEpoch = requests.sessionEpoch
-    const reqEpochBefore = requests.requestEpochs.get(key) ?? 0
-    requests.artifactsInFlight.set(id, { active: sampledActive, watermark: sampledWm })
-    requests.dirtyArtifacts.delete(id)
+    const read = { dirty: false, watermark: sampledWm }
+    requests.artifactsInFlight.set(id, read)
 
     const result = await requests.runControlled({
       key,
@@ -299,7 +295,7 @@ export function createStoreRequestActions(store: HelmxExternalStore): StoreReque
         })
         const latest = store.getConversationSummary(id) ?? store.getLiveState().conversationDetails[id]
         const latestActive = latest !== undefined && isConversationStatusActive(latest.status)
-        const wm = !sampledActive && !latestActive && !requests.dirtyArtifacts.has(id)
+        const wm = !sampledActive && !latestActive && !read.dirty
           ? (sampledWm ?? (latest ? { stateChangeSeq: latest.stateChangeSeq, lastEntryId: latest.lastEntryId } : undefined))
           : undefined
         if (wm) requests.artifactsWatermarks.set(id, wm)
@@ -308,9 +304,9 @@ export function createStoreRequestActions(store: HelmxExternalStore): StoreReque
       },
     })
 
-    if (sessionEpoch === requests.sessionEpoch && (requests.requestEpochs.get(key) ?? 0) === reqEpochBefore + 1) {
+    if (requests.artifactsInFlight.get(id) === read) {
       requests.artifactsInFlight.delete(id)
-      if (requests.dirtyArtifacts.delete(id)) return loadConversationArtifacts(id, { silent: true })
+      if (read.dirty) return loadConversationArtifacts(id, { silent: true })
     }
     return result
   }
@@ -322,13 +318,11 @@ export function createStoreRequestActions(store: HelmxExternalStore): StoreReque
     if (!force && store.hasPluginDoc(docKey)) return store.getPluginDoc(docKey)
     if (force) { requests.clearDocFailure(key); store.reportLoad(key) }
     else if (requests.isDocFailureSuppressed(key)) return undefined
-    const pluginVersion = requests.pluginEpoch.get(pluginId)
     return requests.runControlled<unknown>({
       key,
       exec: async ({ signal, isStale }) => {
         const doc = await coreRpc.call('plugins.doc', { pluginId, name }, { signal })
-        const pluginCurrent = !isStale() && pluginVersion === requests.pluginEpoch.get(pluginId)
-        if (pluginCurrent && store.getLiveState().plugins.some((p) => p.id === pluginId && isPluginSummaryActive(p))) {
+        if (!isStale() && store.getLiveState().plugins.some((p) => p.id === pluginId && isPluginSummaryActive(p))) {
           requests.clearDocFailure(key)
           store.runInBatch(() => {
             if (force || !store.hasPluginDoc(docKey)) {
@@ -340,7 +334,6 @@ export function createStoreRequestActions(store: HelmxExternalStore): StoreReque
         return doc.value
       },
       onError: (err) => {
-        if (pluginVersion !== requests.pluginEpoch.get(pluginId)) return
         requests.markDocFailed(key)
         store.reportLoad(key, err)
         store.pushNotice({
@@ -359,11 +352,11 @@ export function createStoreRequestActions(store: HelmxExternalStore): StoreReque
     loadConversationAroundEntry,
     loadEarlierEntries,
     loadNewerEntries,
-    backfillConversationEntry: (conversationId, entry) => store.updateLive((s) => applyConversationEntry(s, conversationId, entry)),
+    backfillConversationEntry: (conversationId: number, entry: ConversationEntry) => store.updateLive((s) => applyConversationEntry(s, conversationId, entry)),
     loadConversationArtifacts,
     ensurePluginDoc,
-    retryPluginDoc: (pluginId, name) => ensurePluginDoc(pluginId, name, { force: true }),
-    getPluginSessionDoc: async (pluginId, docName, conversationId) => (await coreRpc.call('plugins.doc', { pluginId, name: docName, conversationId })).value,
-    invokePluginAction: (pluginId, actionId, input, conversationId, opts) => pluginsApi.invokeAction(pluginId, actionId, input, conversationId, opts),
+    retryPluginDoc: (pluginId: string, name: string) => ensurePluginDoc(pluginId, name, { force: true }),
+    getPluginSessionDoc: async (pluginId: string, docName: string, conversationId: number) => (await coreRpc.call('plugins.doc', { pluginId, name: docName, conversationId })).value,
+    invokePluginAction: (pluginId: string, actionId: string, input: unknown, conversationId?: number, opts?: { intent?: 'query' }) => pluginsApi.invokeAction(pluginId, actionId, input, conversationId, opts),
   }
 }

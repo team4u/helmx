@@ -5,7 +5,7 @@ import path from 'node:path';
 import process from 'node:process';
 import { test } from 'vitest';
 import { sanitizedHostEnv, useTempDir } from '@helmx/test-kit/node';
-import { bindIdentityFromJoinToken } from '../src/daemon/index.js';
+import { bindIdentityFromJoinToken } from '../src/index.js';
 import { runNodeCli } from '../src/cli.js';
 import { startFixtureControl } from './helpers/fixture-control.js';
 import { openTokenHub, waitFor } from './helpers/node-cli-helpers.js';

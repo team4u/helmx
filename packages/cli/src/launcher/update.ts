@@ -2,28 +2,31 @@
 import { pickDefinedFields, compareStrictSemver, isStrictSemver, type HubActivityCounts } from '@helmx/protocol'
 import {
   commitAndSwitchHubRelease, isBlockedVersionActive, readBlockedRelease, readCurrentRelease,
-  resolveBlockedCooldownMs, withUpdateLock,
+  hubLogPath, resolveBlockedCooldownMs, withUpdateLock,
+  readLaunchConfig, readHubPidRecord, resolveEffectiveLaunchConfig, type LaunchConfig,
 } from '@helmx/env-io'
 import { defaultHubUpdateCore, stageHubRelease, type HubUpdateCore } from '@helmx/env-io/hub-payload'
-import { defaultHubDataDir, pathsOf } from './layout.js'
-import { readLaunchConfig, readPidRecord, resolveEffectiveLaunchConfig, type LaunchConfig } from './records.js'
+import { defaultHubDataDir } from './layout.js'
 import { isAliveOf, UsageError, type LauncherIo } from './io.js'
 import { startHubLocked, stopHubGracefulLocked, withLifecycleLock } from './process.js'
 import { readHubActivityGate } from './activity.js'
 
-export interface PerformUpdateOptions {
+export interface UpdateSource {
   io: LauncherIo
   root: string
   pkgName: string
   registryUrl?: string
-  targetVersion?: string
   tag?: string
+  fetchFn?: typeof fetch
+  core?: HubUpdateCore
+}
+
+export interface PerformUpdateOptions extends UpdateSource {
+  targetVersion?: string
   tarballPath?: string
   force?: boolean
   startIfNotRunning?: boolean
   launchFlags?: LaunchConfig
-  fetchFn?: typeof fetch
-  core?: HubUpdateCore
   healthTimeoutMs?: number
   rollbackHealthTimeoutMs?: number
   pollMs?: number
@@ -49,10 +52,8 @@ export interface HubUpgradeCheckResult {
   blocked: { version: string; reason: string; at: string } | null
 }
 
-async function fetchLatestSemver(opts: { pkgName: string; registryUrl?: string; tag?: string; fetchFn?: typeof fetch; core?: HubUpdateCore }): Promise<string> {
-  const latest = await (opts.core ?? defaultHubUpdateCore()).fetchLatestVersion(opts.pkgName, {
-    ...pickDefinedFields(opts, 'registryUrl', 'fetchFn', 'tag'),
-  })
+async function fetchLatestSemver(opts: UpdateSource): Promise<string> {
+  const latest = await (opts.core ?? defaultHubUpdateCore()).fetchLatestVersion(opts.pkgName, pickDefinedFields(opts, 'registryUrl', 'fetchFn', 'tag'))
   if (!isStrictSemver(latest)) throw new Error(`registry latest version is not strict SemVer: "${latest}"`)
   return latest
 }
@@ -84,7 +85,7 @@ export async function performHubUpdate(options: PerformUpdateOptions): Promise<U
     }
 
     const effectiveDataDir = resolveEffectiveLaunchConfig({
-      ...(options.launchFlags !== undefined ? { flags: options.launchFlags } : {}),
+      flags: options.launchFlags,
       env: io.env,
       saved: await readLaunchConfig(root),
     }).dataDir ?? defaultHubDataDir(io.env)
@@ -96,20 +97,15 @@ export async function performHubUpdate(options: PerformUpdateOptions): Promise<U
       version: targetVersion,
       pkgName: options.pkgName,
       dataDir: effectiveDataDir,
-      ...(options.registryUrl !== undefined ? { registryUrl: options.registryUrl } : {}),
-      ...(options.tarballPath !== undefined ? { tarballPath: options.tarballPath } : {}),
+      ...pickDefinedFields(options, 'registryUrl', 'tarballPath', 'fetchFn', 'payloadCheckTimeoutMs'),
       ...(options.force ? { force: true } : {}),
-      ...(options.fetchFn !== undefined ? { fetchFn: options.fetchFn } : {}),
-      ...(options.payloadCheckTimeoutMs !== undefined ? { payloadCheckTimeoutMs: options.payloadCheckTimeoutMs } : {}),
     })
 
     return withLifecycleLock(root, async (): Promise<UpdateOutcome> => {
-      const pidRecord = await readPidRecord(root)
+      const pidRecord = await readHubPidRecord(root)
       const wasRunning = pidRecord !== null && isAliveOf(io)(pidRecord.pid)
       if (wasRunning && options.force !== true) {
-        const gate = pidRecord
-          ? await readHubActivityGate(pidRecord, pidRecord.dataDir ?? defaultHubDataDir(io.env), io)
-          : { kind: 'unknown' as const, detail: 'the running hub has no pid record' }
+        const gate = await readHubActivityGate(pidRecord, pidRecord.dataDir ?? defaultHubDataDir(io.env), io)
         if (gate.kind === 'unknown') {
           throw new UsageError(`cannot verify hub activity before stopping: ${gate.detail}. The candidate remains staged and the running hub was left alone (pass --force to bypass explicitly)`, 'hub_activity_unverifiable')
         }
@@ -117,15 +113,10 @@ export async function performHubUpdate(options: PerformUpdateOptions): Promise<U
           return { previousVersion, targetVersion, changed: false, restarted: false, started: false, deferred: { reason: 'hub_busy', counts: gate.counts } }
         }
       }
-      if (wasRunning) {
-        await stopHubGracefulLocked(root, io, {
-          ...(options.stopTimeoutMs !== undefined ? { stopTimeoutMs: options.stopTimeoutMs } : {}),
-          ...(options.fetchFn !== undefined ? { fetchFn: options.fetchFn } : {}),
-        })
-      }
+      if (wasRunning) await stopHubGracefulLocked(root, io, pickDefinedFields(options, 'stopTimeoutMs', 'fetchFn'))
 
       const startOpts = {
-        ...(options.launchFlags !== undefined ? { flags: options.launchFlags } : {}),
+        flags: options.launchFlags,
         ...pickDefinedFields(options, 'healthTimeoutMs', 'pollMs', 'fetchFn'),
       }
       const rollbackStartOpts = options.rollbackHealthTimeoutMs !== undefined ? { ...startOpts, healthTimeoutMs: options.rollbackHealthTimeoutMs } : startOpts
@@ -136,7 +127,7 @@ export async function performHubUpdate(options: PerformUpdateOptions): Promise<U
         previousRecord: current,
         shouldStart: wasRunning || options.startIfNotRunning === true,
         restartPreviousOnRollback: wasRunning,
-        logPathHint: pathsOf(root).hubLogPath,
+        logPathHint: hubLogPath(root),
         startRelease: ({ phase }) => startHubLocked(root, io, phase === 'rollback' ? rollbackStartOpts : startOpts),
         formatRestored: (oldStart, prev) => `rolled back to ${prev.version} (pid ${oldStart.pid}, ${oldStart.url})`,
         onStartError: (healthError) =>
@@ -150,15 +141,7 @@ export async function performHubUpdate(options: PerformUpdateOptions): Promise<U
   })
 }
 
-export async function checkHubUpgrade(options: {
-  io: LauncherIo
-  root: string
-  pkgName: string
-  registryUrl?: string
-  tag?: string
-  fetchFn?: typeof fetch
-  core?: HubUpdateCore
-}): Promise<HubUpgradeCheckResult> {
+export async function checkHubUpgrade(options: UpdateSource): Promise<HubUpgradeCheckResult> {
   const latestVersion = await fetchLatestSemver(options)
   const [current, blocked] = await Promise.all([readCurrentRelease(options.root), readBlockedRelease(options.root)])
   return { currentVersion: current?.version ?? null, latestVersion, updateAvailable: !current || compareStrictSemver(latestVersion, current.version) > 0, blocked }

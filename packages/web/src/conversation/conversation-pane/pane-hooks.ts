@@ -30,16 +30,9 @@ const PANE_ACTION_FEEDBACK = {
 
 type PaneAction = keyof typeof PANE_ACTION_FEEDBACK
 
-export interface ConversationPaneActions {
-  readonly actionPending: string | null
-  readonly runAction: (name: PaneAction, fn: () => Promise<unknown>) => Promise<void>
-  readonly saveTitle: (draft: string) => Promise<void>
-  readonly toggleArchive: () => Promise<void>
-  readonly resetContext: () => Promise<void>
-  readonly deleteConversation: () => Promise<void>
-}
+export type ConversationPaneActions = Readonly<ReturnType<typeof useConversationPaneActions>>
 
-export function useConversationPaneActions(conversationId: number, conversation: ConversationSummary | undefined): ConversationPaneActions {
+export function useConversationPaneActions(conversationId: number, conversation: ConversationSummary | undefined) {
   const externalStore = useHelmxExternalStore()
   const { pushNotice } = useStoreActions()
   const { t } = useWebLocale()
@@ -102,18 +95,11 @@ export function useConversationPaneActions(conversationId: number, conversation:
 
 const EMPTY_OUTLINE_NODES: ReadonlyArray<OutlineNode> = []
 
-export interface ConversationPaneOutline {
-  readonly open: boolean; readonly onOpenChange: (open: boolean) => void
-  readonly nodes: ReadonlyArray<OutlineNode>; readonly activeNodeKey: string | undefined
-  readonly scrollRequest: OutlineScrollRequest | null
-  readonly onActiveAnchorChange: (anchor: OutlineAnchor | undefined) => void
-  readonly hasEarlierHistory: boolean; readonly loadingEarlierHistory: boolean
-  readonly loadEarlierHistory: () => void; readonly onSelectTarget: (target: OutlineJumpTarget) => void; readonly close: () => void
-}
+export type ConversationPaneOutline = Readonly<ReturnType<typeof useConversationPaneOutline>>
 
 export function useConversationPaneOutline(
   conversationId: number, timelineItems: ReadonlyArray<TimelineItem>, hasEarlierHistory: boolean, conversationStatus: string | undefined,
-): ConversationPaneOutline {
+) {
   const { loadEarlierEntries } = useStoreActions()
   const { t } = useWebLocale()
   const [open, setOpen] = useState(false)
@@ -146,7 +132,7 @@ export function useConversationPaneOutline(
   const close = useStableCallback((): void => { setOpen(false); setScrollRequest(null); setActiveAnchor(undefined) })
 
   return {
-    open, onOpenChange: (next) => { if (!next) setActiveAnchor(undefined); setOpen(next) }, nodes, activeNodeKey, scrollRequest, onActiveAnchorChange: setActiveAnchor,
+    open, onOpenChange: (next: boolean) => { if (!next) setActiveAnchor(undefined); setOpen(next) }, nodes, activeNodeKey, scrollRequest, onActiveAnchorChange: setActiveAnchor,
     hasEarlierHistory, loadingEarlierHistory, loadEarlierHistory, onSelectTarget, close,
   }
 }
@@ -155,21 +141,15 @@ export function useConversationPaneOutline(
 
 const EMPTY_ENTRIES: ReadonlyArray<ConversationEntry> = []
 
-export interface ConversationPaneTimeline {
-  readonly detailEntries: ReadonlyArray<ConversationEntry>
-  readonly hasEarlierHistory: boolean
-  /** Deep paging trimmed the live end: the window is history until "Jump to latest". */
-  readonly tailTrimmed: boolean
-  readonly timelineItems: ReadonlyArray<TimelineItem>
-  readonly live: ConversationLive | undefined
-}
+export type ConversationPaneTimeline = Readonly<ReturnType<typeof useConversationPaneTimeline>>
 
 export function useConversationPaneTimeline(
   conversationId: number, detail: ConversationDetail | undefined, staged: boolean, isWorking: boolean, isCompacting: boolean,
-): ConversationPaneTimeline {
+) {
   const streamedLive = useConversationLive(conversationId, staged)
   const summary = useConversationSummary(conversationId)
   const detailEntries = detail?.entries ?? EMPTY_ENTRIES
+  // Deep paging trims the live end until the user jumps to the latest page.
   const tailTrimmed = isConversationTailTrimmed(detail)
   const live = tailTrimmed ? undefined : streamedLive
   const timelineItems = useTimelineItems({

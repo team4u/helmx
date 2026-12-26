@@ -6,18 +6,14 @@ import { test } from 'vitest'
 import { WebSocket } from 'ws'
 import { HelmxError } from '@helmx/protocol'
 import { deferred } from '@helmx/test-kit'
-import { useTempDir, type CleanupRegistrar } from '@helmx/test-kit/node'
+import { useTempDir } from '@helmx/test-kit/node'
 import { attachNodeWsGateway, createScopedNodeFs, createTargetLock, scanNodeTree, type EnvFabric, type NodeRegistry } from '../src/index.js'
 import * as envfabricPublic from '../src/index.js'
 import { NodeTransportClosedError } from '../src/ws-gateway.js'
-import { testRegistryOf } from '../src/testing.js'
 import {
   connectRawBirpcNode, createTestFabric, createTestRegistry, detailsOf, isHelmx, listenHttpServer,
-  makeRemoteMockEnv, openWs, readWebStream, rejectsHelmx, startFabricHub, startRealDaemon, trackUnhandled, type MockFsEntry,
+  makeRemoteMockEnv, openWs, readWebStream, rejectsHelmx, startTestHub, trackUnhandled, type MockFsEntry,
 } from './helpers/envfabric-fixtures.js'
-
-const startTestHub = (t: CleanupRegistrar, id: string, sec: string) =>
-  startFabricHub({ t, authenticate: (nodeId, token) => nodeId === id && token === `${id}:${sec}` })
 
 type SendCb = (err?: Error) => void
 const sendCbOf = (a?: unknown, b?: unknown): SendCb | undefined => (typeof a === 'function' ? a : b) as SendCb | undefined
@@ -62,7 +58,7 @@ test('scanTree: 0ms offline fail-fast, real remote envScanTree RPC, 501 without 
   await rejectsHelmx(() => hub.fabric.execution.scanTree('node-scan', root), 'node_offline', 409)
   assert.ok(Date.now() - t0 < 2000)
 
-  const daemon = await startRealDaemon(t, hub.baseUrl, 'node-scan', 'secret-scan')
+  const daemon = await hub.startDaemon()
   const remoteTree = await hub.fabric.execution.scanTree('node-scan', root, { ignoreDirs: ['node_modules'], extensions: ['.md'] })
   assert.equal(remoteTree.truncated, false)
   assert.deepEqual(remoteTree.entries.map((e) => e.relPath), ['a.md', 'sub/deep/b.md'])
@@ -99,6 +95,14 @@ test('scanTree: 0ms offline fail-fast, real remote envScanTree RPC, 501 without 
   ]) {
     await rejectsHelmx(() => scanNodeTree(mockScanDeps(() => ({ envScanTree: async () => ({ ok: true, value: invalid }) })), 'node-a', '/repo'), 'node_scan_tree_failed', 502)
   }
+})
+
+test('scanTree synchronous cancellation wins over a queued RPC reply', async () => {
+  const controller = new AbortController()
+  const deps = mockScanDeps(() => ({ envScanTree: async () => emptySnap }))
+  const scan = scanNodeTree(deps, 'node-a', '/repo', undefined, controller.signal)
+  controller.abort()
+  await rejectsHelmx(scan, 'aborted', 499)
 })
 
 test('withTargetLock + ScopedNodeFs (local & mocked remote Windows D:\\Docs + offline fail-fast)', async (t) => {
@@ -281,7 +285,7 @@ test('readOnlyGitHistory: detectRepo, initRepo, --follow history, revision valid
 test('scanTree over real WS: capability gating, send/throw/envelope errors, 504 deadline, 499 abort, disconnect & CLOSING window', async (t) => {
   const unhandled = trackUnhandled(t)
   const hub = await startTestHub(t, 'node-ws', 'secret-ws')
-  const registry = testRegistryOf(hub.fabric)
+  const { registry } = hub
   const connectScan = (envScanTree?: (input: unknown) => Promise<unknown>, capabilities: Record<string, unknown> = { upgrades: true, envScanTree: true }) =>
     connectRawBirpcNode(t, hub.wsUrl, { nodeId: 'node-ws', secret: 'secret-ws', capabilities: capabilities as never, ...(envScanTree ? { handlers: { envScanTree } } : {}) })
 
@@ -412,7 +416,7 @@ test('ws-gateway: internal NodeTransportClosedError, closed inbound reply absorp
   assert.equal(logs.filter((l) => l.includes('node RPC dispatch failed')).length, 0)
 
   const hub = await startTestHub(t, 'node-async-io', 'secret-async-io')
-  const registry = testRegistryOf(hub.fabric)
+  const { registry } = hub
   const connectAsync = (envScanTree: (input: unknown) => Promise<unknown>) =>
     connectRawBirpcNode(t, hub.wsUrl, { nodeId: 'node-async-io', secret: 'secret-async-io', capabilities: { upgrades: true, envScanTree: true }, handlers: { envScanTree } })
 

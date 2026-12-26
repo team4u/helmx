@@ -25,28 +25,9 @@ export interface ResourceEditorSpec<TItem, TDraft> {
   onClose: () => void
 }
 
-export interface ResourceEditor<TDraft> {
-  draft: TDraft
-  setDraft: Dispatch<SetStateAction<TDraft>>
-  patch: (partial: Partial<TDraft>) => void
-  isDirty: boolean
-  saving: boolean
-  deleting: boolean
-  busy: boolean
-  error: string | null
-  canDelete: boolean
-  showDeleteConfirm: boolean
-  requestDelete: () => void
-  cancelDelete: () => void
-  confirmDelete: () => Promise<void>
-  showDiscardConfirm: boolean
-  requestClose: () => void
-  discard: () => void
-  cancelDiscard: () => void
-  save: () => Promise<void>
-}
+export type ResourceEditor<TDraft> = ReturnType<typeof useResourceEditor<unknown, TDraft>>
 
-export function useResourceEditor<TItem, TDraft>(spec: ResourceEditorSpec<TItem, TDraft>): ResourceEditor<TDraft> {
+export function useResourceEditor<TItem, TDraft>(spec: ResourceEditorSpec<TItem, TDraft>) {
   const { item, isNew, open, scopeKey } = spec
   const specRef = useRef(spec)
   specRef.current = spec

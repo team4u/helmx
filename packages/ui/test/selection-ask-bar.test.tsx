@@ -1,7 +1,7 @@
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
 import * as React from 'react'
-import { act, useRef } from 'react'
+import { act, useRef, type ReactNode } from 'react'
 import { renderToString } from 'react-dom/server'
 import { afterEach, test } from 'vitest'
 import { UI_SHARED_EXPORTS } from '@helmx/protocol'
@@ -22,6 +22,12 @@ function selectRange(start: Node, end: Node, offset: number, rects: DOMRect[], b
   const sel = window.getSelection()!
   sel.removeAllRanges()
   sel.addRange(range)
+}
+
+function pressSurface(target: HTMLElement, pointerType: 'mouse' | 'touch') {
+  const event = new MouseEvent('pointerdown', { bubbles: true, button: 0 })
+  Object.defineProperty(event, 'pointerType', { value: pointerType })
+  target.dispatchEvent(event)
 }
 
 async function withViewportSize(width: number, height: number, fn: () => Promise<void>): Promise<void> {
@@ -144,9 +150,7 @@ test('useSelectionAsk anchors to first visible clientRect, suppresses drag flash
       [makeRect({ top: 140, left: 560, width: 80, height: 20 }), makeRect({ top: 164, left: 40, width: 90, height: 20 })],
       makeRect({ top: 140, left: 40, width: 600, height: 44 })))
     await act(async () => {
-      const pd = new MouseEvent('pointerdown', { bubbles: true, button: 0 })
-      Object.defineProperty(pd, 'pointerType', { value: 'mouse' })
-      prose.dispatchEvent(pd); document.dispatchEvent(new Event('selectionchange'))
+      pressSurface(prose, 'mouse'); document.dispatchEvent(new Event('selectionchange'))
     })
     assert.ok(host.querySelector(SEL_BAR) === null)
 
@@ -163,31 +167,33 @@ test('useSelectionAsk anchors to first visible clientRect, suppresses drag flash
   }))
 })
 
+function SelectionHarness({ id, editable, locale, children, onAsk, onDismiss }: {
+  id: string; editable?: boolean; locale: 'en' | 'zh-CN'; children: ReactNode
+  onAsk?: (text: string) => void; onDismiss?: () => void
+}) {
+  const containerRef = useRef<HTMLDivElement | null>(null)
+  const sa = useSelectionAsk({ containerRef, enabled: true })
+  return (
+    <div>
+      <div ref={containerRef} id={id} contentEditable={editable} suppressContentEditableWarning={editable} {...sa.containerProps}>
+        {children}
+      </div>
+      <SelectionAskBar open={sa.open} selectionText={sa.text} placement={sa.placement} anchorRect={sa.anchorRect} locale={locale}
+        onAskSelection={text => { onAsk?.(text); sa.clear(false) }} onDismiss={() => { onDismiss?.(); sa.clear(false) }} />
+    </div>
+  )
+}
+
 test('useSelectionAsk & SelectionAskBar support contenteditable with IME guard, pointercancel recovery, touch bottom-dock, and find-bar Esc priority', async () => {
   const asked: string[] = []
   let dismissed = 0
-  function EditableHarness() {
-    const containerRef = useRef<HTMLDivElement | null>(null)
-    const sa = useSelectionAsk({ containerRef, enabled: true })
-    return (
-      <div>
-        <div ref={containerRef} id="ce-editor" contentEditable suppressContentEditableWarning {...sa.containerProps}>
-          <p id="ce-line">Editable prose inside contenteditable surface</p>
-        </div>
-        <SelectionAskBar
-          open={sa.open}
-          selectionText={sa.text}
-          placement={sa.placement}
-          anchorRect={sa.anchorRect}
-          locale="en"
-          onAskSelection={(text) => { asked.push(text); sa.clear(false) }}
-          onDismiss={() => { dismissed += 1; sa.clear(false) }}
-        />
-      </div>
-    )
-  }
+  const editorView = (
+    <SelectionHarness id="ce-editor" editable locale="en" onAsk={text => asked.push(text)} onDismiss={() => { dismissed += 1 }}>
+      <p id="ce-line">Editable prose inside contenteditable surface</p>
+    </SelectionHarness>
+  )
 
-  await withViewportSize(1024, 768, () => withMountedRoot(<EditableHarness />, async ({ host }) => {
+  await withViewportSize(1024, 768, () => withMountedRoot(editorView, async ({ host }) => {
     const editor = mustQuery<HTMLElement>(host, '#ce-editor')
     const pText = mustQuery(host, '#ce-line').firstChild!
     const selectWord = () => selectRange(pText, pText, 14, [makeRect({ top: 140, left: 120, width: 110, height: 20 })])
@@ -214,9 +220,7 @@ test('useSelectionAsk & SelectionAskBar support contenteditable with IME guard, 
 
     // 3. pointercancel resets mouse-drag suppression so subsequent selectionchange works
     await act(async () => {
-      const pd = new MouseEvent('pointerdown', { bubbles: true, button: 0 })
-      Object.defineProperty(pd, 'pointerType', { value: 'mouse' })
-      editor.dispatchEvent(pd)
+      pressSurface(editor, 'mouse')
     })
     assert.ok(host.querySelector(SEL_BAR) === null)
     await actEvent(window, new Event('pointercancel'))
@@ -237,9 +241,7 @@ test('useSelectionAsk & SelectionAskBar support contenteditable with IME guard, 
 
     // 5. Touch pointer uses touch-floating below the selection with handle clearance, debounce, and dismiss button
     await act(async () => {
-      const pd = new MouseEvent('pointerdown', { bubbles: true, button: 0 })
-      Object.defineProperty(pd, 'pointerType', { value: 'touch' })
-      editor.dispatchEvent(pd)
+      pressSurface(editor, 'touch')
       selectWord()
       document.dispatchEvent(new Event('selectionchange'))
     })
@@ -255,34 +257,19 @@ test('useSelectionAsk & SelectionAskBar support contenteditable with IME guard, 
 })
 
 test('Mobile/touch SelectionAskBar: avoids native handles & flipped top menu, tracks multi-line endBottom, and pins above soft keyboard via visualViewport', async () => {
-  function MobileHarness() {
-    const containerRef = useRef<HTMLDivElement | null>(null)
-    const sa = useSelectionAsk({ containerRef, enabled: true })
-    return (
-      <div>
-        <div ref={containerRef} id="mobile-prose" {...sa.containerProps}>
-          <p id="m-line-1">First mobile line</p>
-          <p id="m-line-2">Second mobile line</p>
-        </div>
-        <SelectionAskBar
-          open={sa.open}
-          selectionText={sa.text}
-          placement={sa.placement}
-          anchorRect={sa.anchorRect}
-          locale="zh-CN"
-          onAskSelection={() => sa.clear(false)}
-          onDismiss={() => sa.clear(false)}
-        />
-      </div>
-    )
-  }
+  const mobileView = (
+    <SelectionHarness id="mobile-prose" locale="zh-CN">
+      <p id="m-line-1">First mobile line</p>
+      <p id="m-line-2">Second mobile line</p>
+    </SelectionHarness>
+  )
 
   const origVv = Object.getOwnPropertyDescriptor(window, 'visualViewport')
   const mockVv = Object.assign(new EventTarget(), { width: 390, height: 844, offsetTop: 0, offsetLeft: 0, scale: 1 })
   Object.defineProperty(window, 'visualViewport', { value: mockVv, configurable: true })
 
   try {
-    await withViewportSize(390, 844, () => withMountedRoot(<MobileHarness />, async ({ host }) => {
+    await withViewportSize(390, 844, () => withMountedRoot(mobileView, async ({ host }) => {
       const prose = mustQuery<HTMLElement>(host, '#mobile-prose')
       prose.getBoundingClientRect = () => makeRect({ top: 48, left: 0, width: 390, height: 780 })
       const selectRects = async (rects: DOMRect[]) => {

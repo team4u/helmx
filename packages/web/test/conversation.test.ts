@@ -23,48 +23,15 @@ import {
   matchTimelineRenderer,
   parseHelmxInputData,
   toolSummaryText,
-  type ToolTrace,
 } from '../src/conversation/timeline-model.js'
 import { formatBytes, formatDurationMs } from '../src/lib/format.js'
 import { jsonOk, stubFetch, stubFetchJson, withFetchStub } from './helpers/fetch-stub.js'
+import { assistantEntry, collectToolTraces, entry, humanEntry, toolCall, toolRes } from './helpers/timeline-entries.js'
 import { makeConversation } from './helpers/fixtures.js'
 
 const enT = createWebTranslator('en')
-const entry = (id: number, kind: string, extra: { data?: unknown; model?: unknown[]; createdAt?: number } = {}): ConversationEntry => ({
-  id, kind,
-  ...(extra.createdAt !== undefined ? { createdAt: extra.createdAt } : {}),
-  ...(extra.data !== undefined ? { data: extra.data } : {}),
-  ...(extra.model !== undefined ? { model: extra.model } : {}),
-})
-const humanEntry = (id: number, text: string, extra: Record<string, unknown> = {}) =>
-  entry(id, 'helmx.input', { data: { text, origin: 'human', ...extra } })
-const assistantEntry = (id: number, blocks: unknown[], createdAt?: number): ConversationEntry =>
-  entry(id, 'pi.assistant', { model: [{ role: 'assistant', content: blocks }], createdAt })
-const toolCall = (callId: string, name: string, input: Record<string, unknown>) => ({ type: 'toolCall', id: callId, name, arguments: input })
-const toolRes = (id: number, callId: string, toolName: string, opts: { isError?: boolean; text?: string; durationMs?: number; details?: unknown } = {}): ConversationEntry =>
-  entry(id, 'pi.tool-result', {
-    model: [{
-      role: 'toolResult', toolCallId: callId, toolName,
-      content: opts.text !== undefined ? [{ type: 'text', text: opts.text }] : [],
-      isError: opts.isError === true,
-      ...(opts.durationMs !== undefined ? { durationMs: opts.durationMs } : {}),
-      ...(opts.details !== undefined ? { details: opts.details } : {}),
-    }],
-  })
 const rewindEntry = (id: number, fromEntryId: number, throughEntryId: number, omittedEntryIds: number[], omittedInputIds: string[] = [], createdAt = 1) =>
   entry(id, 'helmx.rewind', { data: { fromEntryId, throughEntryId, omittedEntryIds, omittedInputIds, createdAt } })
-
-function collectToolTraces(items: ReturnType<typeof buildTimelineItems>): ToolTrace[] {
-  const traces: ToolTrace[] = []
-  for (const item of items) {
-    if (item.kind !== 'assistant') continue
-    for (const seg of item.segments) {
-      if (seg.kind === 'tool') traces.push(seg.tool)
-      else if (seg.kind === 'step-group') for (const s of seg.steps) if (s.kind === 'tool') traces.push(s.tool)
-    }
-  }
-  return traces
-}
 
 const firstStepGroup = (items: ReturnType<typeof buildTimelineItems>) => {
   const turn = items[0]!

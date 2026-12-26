@@ -1,4 +1,5 @@
 /** Pure LCP delta codec and structural comparator for `ConversationLive` (browser-safe). */
+import { sameJsonValue } from './json-safe.js'
 import type {
   ConversationLive,
   ConversationLiveGeneration,
@@ -37,28 +38,10 @@ export interface ConversationLiveDelta {
   generation?: LiveGenerationDelta
 }
 
-function sameJsonLike(a: unknown, b: unknown): boolean {
-  if (Object.is(a, b)) return true
-  if (a === null || b === null || typeof a !== 'object' || typeof b !== 'object') return false
-  if (Array.isArray(a) || Array.isArray(b)) {
-    return Array.isArray(a) && Array.isArray(b) && a.length === b.length && a.every((v, i) => sameJsonLike(v, b[i]))
-  }
-  const recA = a as Record<string, unknown>
-  const recB = b as Record<string, unknown>
-  let countA = 0
-  for (const k of Object.keys(recA)) {
-    const va = recA[k]
-    if (va === undefined) continue
-    countA += 1
-    if (!Object.hasOwn(recB, k) || recB[k] === undefined || !sameJsonLike(va, recB[k])) return false
-  }
-  return countA === Object.keys(recB).filter((k) => recB[k] !== undefined).length
-}
-
 export function sameQueuedInputs(a: ConversationLive['queuedInputs'], b: ConversationLive['queuedInputs']): boolean {
   const listA = a ?? []
   const listB = b ?? []
-  return (listA.length === 0 && listB.length === 0) || sameJsonLike(listA, listB)
+  return (listA.length === 0 && listB.length === 0) || sameJsonValue(listA, listB)
 }
 
 const sameGenerationModel = (a: ConversationLiveModelIdentity | undefined, b: ConversationLiveModelIdentity | undefined): boolean =>
@@ -76,7 +59,7 @@ function sameGeneration(a: ConversationLiveGeneration | undefined, b: Conversati
     if (ba.type !== bb.type) return false
     if (ba.type === 'text' && bb.type === 'text') return ba.text === bb.text
     if (ba.type === 'thinking' && bb.type === 'thinking') return ba.thinking === bb.thinking
-    return ba.type === 'toolCall' && bb.type === 'toolCall' && ba.name === bb.name && sameJsonLike(ba.arguments, bb.arguments)
+    return ba.type === 'toolCall' && bb.type === 'toolCall' && ba.name === bb.name && sameJsonValue(ba.arguments, bb.arguments)
   })
 }
 
@@ -88,7 +71,7 @@ export function sameConversationLiveContent(a: ConversationLive, b: Conversation
       a.text === b.text &&
       (a.thinking ?? '') === (b.thinking ?? '') &&
       sameGeneration(a.generation, b.generation) &&
-      sameJsonLike(a.tools, b.tools) &&
+      sameJsonValue(a.tools, b.tools) &&
       sameQueuedInputs(a.queuedInputs, b.queuedInputs))
   )
 }
@@ -139,7 +122,7 @@ function diffGeneration(
         blocksChanged = true
         return { op: 'thinking', patch: diffTextPrefix(pb.thinking, nb.thinking) }
       }
-      if (nb.type === 'toolCall' && pb.type === 'toolCall' && pb.name === nb.name && sameJsonLike(pb.arguments, nb.arguments)) {
+      if (nb.type === 'toolCall' && pb.type === 'toolCall' && pb.name === nb.name && sameJsonValue(pb.arguments, nb.arguments)) {
         return { op: 'same' }
       }
     }
@@ -166,10 +149,10 @@ export function diffConversationLive(prev: ConversationLive, next: ConversationL
   } else if (next.thinking !== prev.thinking) {
     delta.thinking = diffTextPrefix(prev.thinking ?? '', next.thinking)
   }
-  if (!sameJsonLike(prev.tools, next.tools)) delta.tools = next.tools
+  if (!sameJsonValue(prev.tools, next.tools)) delta.tools = next.tools
   if (next.queuedInputs === undefined) {
     if (prev.queuedInputs !== undefined) delta.queuedInputs = null
-  } else if (!sameJsonLike(prev.queuedInputs, next.queuedInputs)) {
+  } else if (!sameJsonValue(prev.queuedInputs, next.queuedInputs)) {
     delta.queuedInputs = next.queuedInputs
   }
   const genDelta = diffGeneration(prev.generation, next.generation)

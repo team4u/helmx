@@ -3,7 +3,7 @@ import type { AskAnswers, AskSpec } from '@helmx/protocol/browser'
 import { createStore, type StoreApi } from 'zustand/vanilla'
 import type { AskSubmitting } from '../ask-dock-model.js'
 
-interface AskDraft {
+export interface AskDraft {
   answers: AskAnswers
   form?: { values: SchemaFormValues; touched: Record<string, boolean> }
   json?: string

@@ -11,13 +11,12 @@ import { useHelmxStore } from '../src/lib/store-context.js'
 import { ScreenSidebarSlotProvider } from '../src/shell/ScreenSidebarSlotProvider.js'
 import { SidebarConversationBrowser, SidebarScopeTabs } from '../src/shell/SidebarConversationGroups.js'
 import { useSidebarNavigation } from '../src/shell/use-sidebar-navigation.js'
-import { actClick, actEvent, actKey, buttonByText, ensureHappyDom, mockMatchMedia, mustQuery, resetHappyDom, waitForCondition } from './helpers/dom-harness.js'
+import { actClick, actEvent, actKey, buttonByText, mockMatchMedia, mustQuery, resetHappyDom, waitForCondition } from './helpers/dom-harness.js'
 import { actPointerDown, clickMenuItem, getByRole, queryByRole } from './helpers/dom-interactions.js'
 import { deferred, makeConversation, makePlugin, makeTestStore } from './helpers/fixtures.js'
 import { withStoreRoot } from './helpers/host-store.js'
 import { importCompiledPluginClient } from './helpers/plugin-namespace.js'
 
-ensureHappyDom()
 const projects = 'builtin:projects'
 const directory = { revision: 1, groups: [{ id: 'a', label: 'Alpha', mainConversationId: 1 }, { id: 'b', label: 'Beta' }], byConversation: { 1: 'a', 2: 'a' } }
 const contributions = [

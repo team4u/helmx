@@ -5,8 +5,7 @@
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
 import { afterEach, describe, test, vi } from 'vitest'
-import * as React from 'react'
-import { act } from 'react'
+import { act, createElement as e } from 'react'
 import { COMPOSER_TOOLBAR_SLOT, type ComposerToolbarSlotProps } from '@helmx/protocol'
 import { conversationNewTopicTarget } from '../src/conversation/agent-standby/conversation-draft-scope.js'
 import { patchCompletionQueryDebounceMs } from '../src/conversation/composer-completion-model.js'
@@ -15,25 +14,19 @@ import { makeTestStore } from './helpers/store.js'
 import { COMPOSER_DRAFT_KEY, getStandbyDraft, standbyDraftKey, standbyDraftScopeKey, updateStandbyDraft } from '../src/conversation/conversation-stores.js'
 import { nodesApi } from '../src/lib/api.js'
 import { seedPluginClientModule } from '../src/lib/plugin-client.js'
-import { actClick, actKey, buttonByText, ensureHappyDom, flushMacrotask, flushMicrotasks, waitForCondition } from './helpers/dom-harness.js'
+import { actClick, actKey, buttonByText, flushMacrotask, flushMicrotasks, waitForCondition } from './helpers/dom-harness.js'
 import { openListboxAndClick } from './helpers/dom-interactions.js'
-import { makePlugin as baseMakePlugin } from './helpers/fixtures.js'
-import { waitForComposerEditor } from './helpers/composer-editor-harness.js'
+import { makePlugin } from './helpers/fixtures.js'
+import { readComposerText, waitForComposerEditor } from './helpers/composer-editor-harness.js'
 import {
-  MAIN_LABEL, dropFiles, hasNotice, makeGate, mountStandbyApp, mountStandbyPane, pressEnter,
-  readInputText, resetStandbyHarness, sendStandbySseEvent, settle, standbyState as state, summary, textarea, typeInto,
+  MAIN_SEL, dropFiles, hasNotice, makeGate, mountStandbyApp, mountStandbyPane, typeAndSend,
+  resetStandbyHarness, sendStandbySseEvent, settle, standbyState as state, summary, textarea, typeText,
 } from './helpers/standby-app-harness.js'
 
-ensureHappyDom()
 const { useComposerCommand } = await import('@helmx/plugin-client')
 
-const e = React.createElement
-const MAIN_SEL = `textarea.composer-textarea[aria-label="${MAIN_LABEL}"]`
 const PRIMARY_KEY = standbyDraftKey({ panel: 'primary', profileId: 'assistant' })
-const makePlugin = (overrides: Parameters<typeof baseMakePlugin>[0]) => baseMakePlugin(overrides) as unknown as Record<string, unknown>
 const q = <T extends Element = HTMLElement>(s: string) => document.querySelector<T>(s)
-const typeText = (el: HTMLTextAreaElement, text: string) => act(() => { typeInto(el, text) })
-const sendEnter = async (el: HTMLTextAreaElement, n = 1) => { for (let i = 0; i < n; i++) await act(async () => { pressEnter(el) }) }
 
 async function openTarget(store: Awaited<ReturnType<typeof mountStandbyPane>>, target: Parameters<typeof store.actions.openTarget>[0], sel = MAIN_SEL) {
   await act(async () => { store.actions.openTarget(target) }); await settle()
@@ -44,6 +37,20 @@ async function dispatchFileInput(files: unknown[]) {
   const fi = q<HTMLInputElement>('.agent-standby-pane input[type=file]')!
   await act(async () => { Object.defineProperty(fi, 'files', { configurable: true, get: () => files }); fi.dispatchEvent(new Event('change', { bubbles: true })) })
   await settle()
+}
+
+const alphaTarget = { kind: 'agent' as const, profileId: 'assistant', draftScope: { pluginId: 'team', id: 'alpha' } }
+const alphaKey = standbyDraftKey({ panel: 'primary', ...alphaTarget })
+
+async function interruptCreation(input: HTMLTextAreaElement, interrupt: () => void | Promise<void>) {
+  const gate = state.createGate = makeGate()
+  await actKey(input, 'Enter')
+  await waitForCondition(() => state.createCalls.length === 1)
+  const pending = interrupt()
+  if (pending) await pending
+  await act(async () => gate.resolve())
+  await waitForCondition(() => !getStandbyDraft(alphaKey).sending)
+  assert.equal(state.submitCalls.length, 0)
 }
 
 function seedTeams() {
@@ -71,24 +78,24 @@ describe('agent-standby-commands', () => {
   test('/new in real conversation & /new, /clear in standby', async () => {
     await mountStandbyApp('#/c/1')
     const convIn = await waitForComposerEditor(document, 'textarea.composer-textarea[aria-label="Type a message"]')
-    typeText(convIn, '/new'); await sendEnter(convIn); await flushMacrotask(0); await sendEnter(convIn)
+    await typeAndSend(convIn, '/new'); await flushMacrotask(0); await actKey(convIn, 'Enter')
     await waitForCondition(() => window.location.hash.startsWith('#/a/assistant'))
     // `/new` lends the conversation's agent only: the topic opens on the agent's default environment, not on /tmp.
     assert.equal(window.location.hash, '#/a/assistant')
     assert.equal(state.resetCalls.length + state.createCalls.length, 0)
     resetStandbyHarness(true)
 
-    const store = await mountStandbyPane({ kind: 'agent', profileId: 'assistant' })
-    const input = textarea(MAIN_LABEL)
-    typeText(input, '/new'); await sendEnter(input, 2); await settle()
-    assert.ok(readInputText(input) === '' && state.createCalls.length + state.submitCalls.length === 0)
-    typeText(input, '/clear'); await sendEnter(input, 2); await settle()
-    assert.ok(readInputText(input) === '/clear' && hasNotice(store, 'requires an existing conversation') && state.createCalls.length + state.submitCalls.length === 0)
+    const store = await mountStandbyPane()
+    const input = textarea()
+    await typeAndSend(input, '/new', 2); await settle()
+    assert.ok(readComposerText(input) === '' && state.createCalls.length + state.submitCalls.length === 0)
+    await typeAndSend(input, '/clear', 2); await settle()
+    assert.ok(readComposerText(input) === '/clear' && hasNotice(store, 'requires an existing conversation') && state.createCalls.length + state.submitCalls.length === 0)
   })
 
   test('/new uses the active group environment and links back to a saved draft under its previous directory', async () => {
     seedTeams()
-    const previous = { kind: 'agent' as const, profileId: 'assistant', draftScope: { pluginId: 'team', id: 'alpha' }, nodeId: 'remote-1', cwd: '/before' }
+    const previous = { ...alphaTarget, nodeId: 'remote-1', cwd: '/before' }
     const key = standbyDraftKey({ panel: 'primary', ...previous })
     const before = makeTestStore({ uiState: new UiStateStore(), profiles: [{ id: 'assistant' }], conversations: state.conversations })
     before.actions.openTarget(previous)
@@ -99,13 +106,13 @@ describe('agent-standby-commands', () => {
     await mountStandbyApp('#/c/1')
     assert.equal(getStandbyDraft(key).text, '')
     const input = await waitForComposerEditor(document, 'textarea.composer-textarea[aria-label="Type a message"]')
-    typeText(input, '/new'); await sendEnter(input, 2)
+    await typeAndSend(input, '/new', 2)
     await waitForCondition(() => window.location.hash.startsWith('#/a/'))
     assert.equal(window.location.hash, '#/a/assistant/scope/team/alpha?node=remote-1&cwd=%2Fbase')
     assert.equal(state.createCalls.length, 0)
-    assert.equal(readInputText(await waitForComposerEditor(document, MAIN_SEL)), '')
+    assert.equal((await waitForComposerEditor(document, MAIN_SEL)).value, '')
     await actClick(buttonByText(document, 'Open that draft'))
-    assert.equal(readInputText(await waitForComposerEditor(document, MAIN_SEL)), 'saved before reload')
+    assert.equal((await waitForComposerEditor(document, MAIN_SEL)).value, 'saved before reload')
     assert.equal(window.location.hash, '#/a/assistant/scope/team/alpha?node=remote-1&cwd=%2Fbefore')
   })
 
@@ -114,18 +121,18 @@ describe('agent-standby-commands', () => {
     state.conversations = [summary(1, { profileId: 'coder' }), summary(2, { parentConversationId: 1 }), summary(3, { parentConversationId: 2 })]
     await mountStandbyApp('#/c/3')
     const input = await waitForComposerEditor(document, 'textarea.composer-textarea[aria-label="Type a message"]')
-    typeText(input, '/new'); await sendEnter(input, 2)
+    await typeAndSend(input, '/new', 2)
     const first = await waitForComposerEditor(document, MAIN_SEL)
     assert.equal(window.location.hash, '#/a/assistant/scope/team/alpha?node=remote-1&cwd=%2Fbase')
     await actClick(q('.agent-standby-env-bar')!)
     const cwd = q<HTMLInputElement>('input.composer-env-cwd-input')!
     assert.match(q('.agent-standby-heading')!.textContent!, /Alpha/)
-    act(() => typeInto(cwd, '/once'))
+    typeText(cwd, '/once')
     await actClick(buttonByText(document, /^Done$/))
-    typeText(first, '/new'); await sendEnter(first, 2); await settle()
-    assert.equal(readInputText(first), '')
+    await typeAndSend(first, '/new', 2); await settle()
+    assert.equal(first.value, '')
     assert.equal(q('.agent-standby-directory')?.textContent, '/base')
-    typeText(first, 'new project topic'); await sendEnter(first)
+    await typeAndSend(first, 'new project topic')
     await waitForCondition(() => state.submitCalls.length === 1)
     assert.deepEqual(state.createCalls, [{ profileId: 'assistant', nodeId: 'remote-1', cwd: '/base' }])
     assert.deepEqual(state.submitCalls[0]?.body.meta, { team: { scopeId: 'alpha' } })
@@ -136,12 +143,12 @@ describe('agent-standby-commands', () => {
     state.plugins = [makePlugin({ id: pluginId, name: 'Plan', enabled: true })]
     await mountStandbyApp('#/a/assistant/scope/builtin:plan/alpha')
     const key = standbyDraftKey({ panel: 'primary', profileId: 'assistant', draftScope: { pluginId, id: 'alpha' } })
-    const input = textarea(MAIN_LABEL)
-    typeText(input, 'do not submit'); await sendEnter(input)
+    const input = textarea()
+    await typeAndSend(input, 'do not submit')
     assert.match(getStandbyDraft(key).error ?? '', /builtin:plan/)
     const inputMeta = { [pluginId]: { mode: 'planning' } }
     act(() => { updateStandbyDraft(key, { inputMeta }) })
-    await sendEnter(input)
+    await actKey(input, 'Enter')
     assert.deepEqual(getStandbyDraft(key).inputMeta, inputMeta)
     assert.equal(state.createCalls.length + state.submitCalls.length, 0)
   })
@@ -150,34 +157,28 @@ describe('agent-standby-commands', () => {
     seedTeams()
     const provider = 'ext:discussion'
     state.plugins.push(makePlugin({ id: provider, enabled: true }))
-    const target = { kind: 'agent' as const, profileId: 'assistant', draftScope: { pluginId: 'team', id: 'alpha' } }
-    const key = standbyDraftKey({ panel: 'primary', ...target })
-    const store = await mountStandbyPane(target)
-    const input = textarea(MAIN_LABEL)
+    const store = await mountStandbyPane(alphaTarget)
+    const input = textarea()
     const references = [{ provider: 'core:conversation', id: '1', label: 'Context' }, { provider, id: '1/team/alpha', label: 'Source', target: 'conversation:1' }]
     typeText(input, 'Discuss')
-    act(() => { updateStandbyDraft(key, { references }) })
+    act(() => { updateStandbyDraft(alphaKey, { references }) })
     const enable = (enabled: boolean) => act(() => store.updateLive(s => ({ ...s, plugins: s.plugins.map(p => p.id === provider ? { ...p, enabled } : p) })))
     enable(false)
-    await sendEnter(input)
+    await actKey(input, 'Enter')
     assert.deepEqual([state.createCalls, state.submitCalls], [[], []])
     assert.ok(hasNotice(store, 'draft preserved'))
-    assert.match(getStandbyDraft(key).error ?? '', /ext:discussion/)
-    assert.deepEqual(getStandbyDraft(key).references, references)
-    assert.equal(getStandbyDraft(key).text, 'Discuss')
+    assert.match(getStandbyDraft(alphaKey).error ?? '', /ext:discussion/)
+    assert.deepEqual(getStandbyDraft(alphaKey).references, references)
+    assert.equal(getStandbyDraft(alphaKey).text, 'Discuss')
     enable(true)
-    state.createGate = makeGate()
-    await sendEnter(input)
-    await waitForCondition(() => state.createCalls.length === 1)
-    await act(async () => { store.actions.openTarget({ kind: 'conversation', conversationId: 1 }) })
-    enable(false)
-    await act(async () => { state.createGate!.resolve() })
-    await waitForCondition(() => !getStandbyDraft(key).sending)
-    assert.equal(state.submitCalls.length, 0)
-    assert.match(getStandbyDraft(key).error ?? '', /ext:discussion/)
-    const retry = await openTarget(store, target)
-    act(() => { updateStandbyDraft(key, { references: references.slice(0, 1) }) })
-    await sendEnter(retry)
+    await interruptCreation(input, async () => {
+      await act(async () => { store.actions.openTarget({ kind: 'conversation', conversationId: 1 }) })
+      enable(false)
+    })
+    assert.match(getStandbyDraft(alphaKey).error ?? '', /ext:discussion/)
+    const retry = await openTarget(store, alphaTarget)
+    act(() => { updateStandbyDraft(alphaKey, { references: references.slice(0, 1) }) })
+    await actKey(retry, 'Enter')
     await waitForCondition(() => state.submitCalls.length === 1)
     assert.deepEqual(state.submitCalls[0]?.body.references, references.slice(0, 1))
     assert.equal(state.createCalls.length, 1)
@@ -185,29 +186,21 @@ describe('agent-standby-commands', () => {
 
   test('missing, malformed, unknown and archived groups fail closed, including a group removed during create', async () => {
     seedTeams()
-    const target = { kind: 'agent' as const, profileId: 'assistant', draftScope: { pluginId: 'team', id: 'alpha' } }
-    const key = standbyDraftKey({ panel: 'primary', ...target })
-    const store = await mountStandbyPane(target)
-    const input = textarea(MAIN_LABEL)
+    const store = await mountStandbyPane(alphaTarget)
+    const input = textarea()
     const putDoc = (doc: unknown) => act(() => store.updateLive((s) => ({ ...s, pluginDocs: { 'team/groups': doc } })))
     typeText(input, 'keep this')
     const group = { id: 'alpha', label: 'Alpha' }
     const doc = { revision: 3, byConversation: {} }
     for (const bad of [null, { ...doc, groups: [group, group] }, { ...doc, groups: [] }, { ...doc, groups: [{ ...group, archived: true }] }]) {
       putDoc(bad)
-      await sendEnter(input)
-      assert.match(getStandbyDraft(key).error ?? '', /team/)
+      await actKey(input, 'Enter')
+      assert.match(getStandbyDraft(alphaKey).error ?? '', /team/)
       assert.equal(state.createCalls.length, 0)
     }
     putDoc(state.docs['team/groups'])
-    state.createGate = makeGate()
-    await sendEnter(input)
-    await waitForCondition(() => state.createCalls.length === 1)
-    putDoc({ ...doc, groups: [] })
-    await act(async () => { state.createGate!.resolve() })
-    await waitForCondition(() => !getStandbyDraft(key).sending)
-    assert.equal(state.submitCalls.length, 0)
-    assert.equal(getStandbyDraft(key).text, 'keep this')
+    await interruptCreation(input, () => putDoc({ ...doc, groups: [] }))
+    assert.equal(getStandbyDraft(alphaKey).text, 'keep this')
   })
 
   test('/new ignores archived, unrelated and malformed groups and never borrows a conversation cwd', () => {
@@ -227,7 +220,7 @@ describe('agent-standby-commands', () => {
 
   test('desktop swap moves scoped text, files and the send lock with the editor and replaces only its destination', async () => {
     seedTeams()
-    const a = { kind: 'agent' as const, profileId: 'assistant', nodeId: 'remote-1', cwd: '/base', draftScope: { pluginId: 'team', id: 'alpha' } }
+    const a = { ...alphaTarget, nodeId: 'remote-1', cwd: '/base' }
     const b = { ...a, draftScope: { pluginId: 'team', id: 'beta' } }
     const store = await mountStandbyPane(a, { rightTarget: b })
     const editor = (panel: string) => q<HTMLTextAreaElement>(`[data-helmx-panel="${panel}"] ${MAIN_SEL}`)!
@@ -243,11 +236,11 @@ describe('agent-standby-commands', () => {
     assert.ok(!q('[data-helmx-panel="primary"] .attachment-chip'))
     await swap()
     state.uploadGate = makeGate()
-    await sendEnter(editor('primary'))
+    await actKey(editor('primary'), 'Enter')
     await waitForCondition(() => state.uploadStarted)
     await swap()
     assert.ok(editor('split').readOnly && !editor('primary').readOnly)
-    await sendEnter(editor('split'))
+    await actKey(editor('split'), 'Enter')
     await act(async () => { state.uploadGate!.resolve() })
     await waitForCondition(() => state.submitCalls.length === 1)
     assert.equal(state.createCalls.length, 1)
@@ -259,29 +252,28 @@ describe('agent-standby-commands', () => {
 
   test('opening the same scoped target in a locked split never mounts a second composer', async () => {
     seedTeams()
-    const target = { kind: 'agent' as const, profileId: 'assistant', draftScope: { pluginId: 'team', id: 'alpha' } }
-    const store = await mountStandbyPane({ kind: 'conversation', conversationId: 1 }, { rightTarget: target, rightLocked: true })
-    typeText(textarea(MAIN_LABEL), 'one editor')
-    await openTarget(store, target)
+    const store = await mountStandbyPane({ kind: 'conversation', conversationId: 1 }, { rightTarget: alphaTarget, rightLocked: true })
+    typeText(textarea(), 'one editor')
+    await openTarget(store, alphaTarget)
     assert.ok(!store.getRightOpen())
     await act(async () => { store.actions.expandRightStage() })
-    assert.deepEqual(store.getRightTarget(), target)
+    assert.deepEqual(store.getRightTarget(), alphaTarget)
     assert.equal(document.querySelectorAll(MAIN_SEL).length, 1)
-    assert.equal(textarea(MAIN_LABEL).value, 'one editor')
+    assert.equal(textarea().value, 'one editor')
     await actClick(buttonByText(document, /^Open in main view$/))
     assert.ok(!store.getRightOpen())
-    await act(async () => { store.actions.openTarget(target, { split: true }) })
+    await act(async () => { store.actions.openTarget(alphaTarget, { split: true }) })
     assert.equal(document.querySelectorAll(MAIN_SEL).length, 1)
   })
 
   test('background split send keeps its initial scope when another scope opens at the same path', async () => {
     seedTeams()
     state.createGate = makeGate()
-    const a = { kind: 'agent' as const, profileId: 'assistant', cwd: '/same', draftScope: { pluginId: 'team', id: 'alpha' } }
+    const a = { ...alphaTarget, cwd: '/same' }
     const b = { ...a, draftScope: { pluginId: 'team', id: 'beta' } }
     const store = await mountStandbyPane({ kind: 'conversation', conversationId: 1 }, { rightTarget: a, focusedPanel: 'split' })
-    const input = textarea(MAIN_LABEL)
-    typeText(input, 'alpha'); await sendEnter(input)
+    const input = textarea()
+    await typeAndSend(input, 'alpha')
     await waitForCondition(() => state.createCalls.length === 1)
     await act(async () => { store.actions.openTarget(b, { split: true }) })
     const next = await waitForComposerEditor(document, MAIN_SEL)
@@ -290,7 +282,7 @@ describe('agent-standby-commands', () => {
     await waitForCondition(() => state.submitCalls.length === 1 && hasNotice(store, 'Sent and conversation created'))
     assert.deepEqual(state.submitCalls[0]?.body, { text: 'alpha', meta: { team: { scopeId: 'alpha' } } })
     assert.deepEqual(store.getRightTarget(), b)
-    assert.equal(readInputText(next), 'beta')
+    assert.equal(next.value, 'beta')
   })
 
   test('toolbar scope changes and clear select independent drafts, then send replaces only the scoped tab', async () => {
@@ -317,24 +309,24 @@ describe('agent-standby-commands', () => {
       await waitForCondition(() => !!q(`[data-active-scope="${id}"]`))
       return waitForComposerEditor(document, MAIN_SEL)
     }
-    typeText(textarea(MAIN_LABEL), 'plain')
+    typeText(textarea(), 'plain')
     updateStandbyDraft(key(b), { text: 'beta draft' })
     const alpha = await select('alpha')
-    assert.equal(readInputText(alpha), '')
+    assert.equal(alpha.value, '')
     typeText(alpha, 'alpha draft')
     act(() => { updateStandbyDraft(key(a), { inputMeta: { other: { keep: true }, team: { scopeId: 'wrong' } } }) })
-    assert.equal(readInputText(await select('beta')), 'beta draft')
-    assert.equal(readInputText(await select('none')), 'plain')
+    assert.equal((await select('beta')).value, 'beta draft')
+    assert.equal((await select('none')).value, 'plain')
     const restored = await select('alpha')
-    assert.equal(readInputText(restored), 'alpha draft')
-    await sendEnter(restored)
+    assert.equal(restored.value, 'alpha draft')
+    await actKey(restored, 'Enter')
     assert.equal(state.createCalls.length, 0)
     assert.match(getStandbyDraft(key(a)).error ?? '', /inputMeta conflict.*team/)
     assert.deepEqual(getStandbyDraft(key(a)).inputMeta?.team, { scopeId: 'wrong' })
     act(() => { updateStandbyDraft(key(a), { inputMeta: { other: { keep: true } } }) })
     await actClick(q('.agent-standby-env-bar')!)
     const cwd = q<HTMLInputElement>('input.composer-env-cwd-input')!
-    act(() => typeInto(cwd, '/edited'))
+    typeText(cwd, '/edited')
     assert.equal(getStandbyDraft(key(a)).envCwd, '/edited')
     await select('alpha')
     assert.equal(cwd.value, env.cwd)
@@ -350,7 +342,7 @@ describe('agent-standby-commands', () => {
       await act(async () => { gate.resolve() })
       assert.equal(cwd.value, env.cwd)
     } finally { lookup.mockRestore() }
-    await sendEnter(restored)
+    await actKey(restored, 'Enter')
     await waitForCondition(() => store.getPrimaryTarget().kind === 'conversation')
     assert.deepEqual(state.createCalls, [{ profileId: 'assistant', ...env }])
     assert.deepEqual(state.submitCalls[0]?.body, { text: 'alpha draft', meta: { team: { scopeId: 'alpha' }, other: { keep: true } } })
@@ -377,43 +369,34 @@ describe('agent-standby-commands', () => {
       await settle()
       return waitForComposerEditor(document)
     }
-    typeText(textarea(MAIN_LABEL), 'follow role')
+    typeText(textarea(), 'follow role')
     const coder = { ...target, profileId: 'coder' }
     const key = standbyDraftKey({ panel: 'primary', ...coder })
-    assert.equal(readInputText(await switchProfile('coder')), 'follow role')
+    assert.equal((await switchProfile('coder')).value, 'follow role')
     assert.deepEqual(store.getPrimaryTarget(), coder)
     act(() => { updateStandbyDraft(standbyDraftKey({ panel: 'primary', ...target }), { text: 'occupied' }) })
-    assert.equal(readInputText(await switchProfile('assistant')), 'occupied')
+    assert.equal((await switchProfile('assistant')).value, 'occupied')
     assert.equal(getStandbyDraft(key).text, 'follow role')
     await actClick(q('.agent-standby-env-bar')!)
     await actClick(buttonByText(document, /^Restore defaults$/)); await settle()
     assert.deepEqual(store.getPrimaryTarget(), { kind: 'agent', profileId: 'assistant', draftScope })
-    assert.equal(readInputText(await waitForComposerEditor(document, MAIN_SEL)), 'occupied')
+    assert.equal((await waitForComposerEditor(document, MAIN_SEL)).value, 'occupied')
     assert.equal(getStandbyDraft(PRIMARY_KEY).text, '')
   })
 
   test('missing scope plugin blocks creation and deactivation during create blocks submit until retry', async () => {
     seedTeams()
-    const draftScope = { pluginId: 'team', id: 'alpha' }
-    const target = { kind: 'agent' as const, profileId: 'assistant', draftScope }
-    const store = await mountStandbyPane(target, { plugins: [] })
-    const input = textarea(MAIN_LABEL)
-    typeText(input, 'keep this draft'); await sendEnter(input); await settle()
+    const store = await mountStandbyPane(alphaTarget, { plugins: [] })
+    const input = textarea()
+    await typeAndSend(input, 'keep this draft'); await settle()
     assert.equal(state.createCalls.length, 0)
-    const key = standbyDraftKey({ panel: 'primary', ...target })
-    assert.match(getStandbyDraft(key).error ?? '', /team/)
-    const enable = (enabled: boolean) => act(() => store.updateLive((s) => ({ ...s, plugins: [baseMakePlugin({ id: 'team', name: 'Team', enabled })] })))
+    assert.match(getStandbyDraft(alphaKey).error ?? '', /team/)
+    const enable = (enabled: boolean) => act(() => store.updateLive((s) => ({ ...s, plugins: [makePlugin({ id: 'team', name: 'Team', enabled })] })))
     enable(true)
-    state.createGate = makeGate()
-    await sendEnter(input)
-    await waitForCondition(() => state.createCalls.length === 1)
-    enable(false)
-    await act(async () => { state.createGate!.resolve() })
-    await waitForCondition(() => !getStandbyDraft(key).sending)
-    assert.equal(state.submitCalls.length, 0)
-    assert.equal(getStandbyDraft(key).text, 'keep this draft')
+    await interruptCreation(input, () => enable(false))
+    assert.equal(getStandbyDraft(alphaKey).text, 'keep this draft')
     enable(true)
-    await sendEnter(input)
+    await actKey(input, 'Enter')
     await waitForCondition(() => state.submitCalls.length === 1)
     assert.equal(state.createCalls.length, 1)
     assert.deepEqual(state.submitCalls[0]?.body.meta, { team: { scopeId: 'alpha' } })
@@ -424,19 +407,19 @@ describe('agent-standby-commands', () => {
     const r2T = { kind: 'agent' as const, profileId: 'assistant', nodeId: 'remote-2', cwd: '/remote/work2' }
 
     const s1 = await mountStandbyPane(r1T)
-    typeText(textarea(MAIN_LABEL), 'r1 草稿')
+    typeText(textarea(), 'r1 草稿')
     const r2 = await openTarget(s1, r2T)
-    assert.equal(readInputText(r2), '')
-    typeText(r2, 'r2 草稿'); await sendEnter(r2)
+    assert.equal(r2.value, '')
+    await typeAndSend(r2, 'r2 草稿')
     await waitForCondition(() => state.createCalls.length === 1)
     assert.deepEqual(state.createCalls[0], { profileId: 'assistant', nodeId: 'remote-2', cwd: '/remote/work2' })
-    await openTarget(s1, r1T); assert.equal(readInputText(textarea(MAIN_LABEL)), 'r1 草稿')
+    await openTarget(s1, r1T); assert.equal(textarea().value, 'r1 草稿')
     resetStandbyHarness(true)
 
     state.createGate = makeGate()
     const s2 = await mountStandbyPane(r1T)
-    typeText(textarea(MAIN_LABEL), 'r1 在途'); await sendEnter(textarea(MAIN_LABEL))
-    assert.equal(readInputText(await openTarget(s2, r2T)), '')
+    await typeAndSend(textarea(), 'r1 在途')
+    assert.equal((await openTarget(s2, r2T)).value, '')
     await act(async () => { state.createGate!.resolve() })
     await waitForCondition(() => state.submitCalls.length === 1 && hasNotice(s2, 'Sent and conversation created'))
     assert.equal((state.createCalls[0] as { nodeId?: string }).nodeId, 'remote-1')
@@ -444,22 +427,22 @@ describe('agent-standby-commands', () => {
     resetStandbyHarness(true)
 
     const s3 = await mountStandbyPane(r1T)
-    typeText(textarea(MAIN_LABEL), '跟随正文')
+    typeText(textarea(), '跟随正文')
     await actClick(q('.agent-standby-env-bar')!)
     await actClick(buttonByText(document, /^Restore defaults$/)); await settle(); await waitForComposerEditor(document, MAIN_SEL)
     assert.deepEqual(s3.getPrimaryTarget(), { kind: 'agent', profileId: 'assistant' })
-    assert.ok(readInputText(textarea(MAIN_LABEL)) === '跟随正文' && q('.agent-standby-directory')?.textContent === 'Default directory')
+    assert.ok(textarea().value === '跟随正文' && q('.agent-standby-directory')?.textContent === 'Default directory')
     resetStandbyHarness(true)
 
-    const s4 = await mountStandbyPane({ kind: 'agent', profileId: 'assistant' })
-    typeText(textarea(MAIN_LABEL), '默认坐标已有草稿')
-    await openTarget(s4, r1T); assert.equal(readInputText(textarea(MAIN_LABEL)), '')
-    typeText(textarea(MAIN_LABEL), 'r1 正文')
+    const s4 = await mountStandbyPane()
+    typeText(textarea(), '默认坐标已有草稿')
+    await openTarget(s4, r1T); assert.equal(textarea().value, '')
+    typeText(textarea(), 'r1 正文')
     await actClick(q('.agent-standby-env-bar')!)
     await actClick(buttonByText(document, /^Restore defaults$/)); await settle(); await waitForComposerEditor(document, MAIN_SEL)
     assert.deepEqual(s4.getPrimaryTarget(), { kind: 'agent', profileId: 'assistant' })
-    assert.ok(hasNotice(s4, 'The default environment already has another draft') && readInputText(textarea(MAIN_LABEL)) === '默认坐标已有草稿')
-    await openTarget(s4, r1T); assert.equal(readInputText(textarea(MAIN_LABEL)), 'r1 正文')
+    assert.ok(hasNotice(s4, 'The default environment already has another draft') && textarea().value === '默认坐标已有草稿')
+    await openTarget(s4, r1T); assert.equal(textarea().value, 'r1 正文')
   })
 
   test('anchored config: env locked, model patchable, empty retry disabled, and escape hatches detach anchor', async () => {
@@ -469,9 +452,9 @@ describe('agent-standby-commands', () => {
       defaultModel: 'faux/glm-4.6',
     }
     state.submitFailures = 1
-    const store = await mountStandbyPane({ kind: 'agent', profileId: 'assistant' })
-    const input = textarea(MAIN_LABEL)
-    typeText(input, '首发锚定'); await sendEnter(input)
+    const store = await mountStandbyPane()
+    const input = textarea()
+    await typeAndSend(input, '首发锚定')
     await waitForCondition(() => document.body.textContent?.includes('Conversation #9 created') === true)
     assert.ok(q<HTMLButtonElement>('.agent-standby-env-bar')!.disabled && !q<HTMLButtonElement>('button.composer-model-button')!.disabled)
 
@@ -484,7 +467,7 @@ describe('agent-standby-commands', () => {
     assert.deepEqual(state.patchCalls[0], { id: 9, body: { model: 'anthropic/claude-opus-4-6' } })
     assert.ok(q('.agent-standby-error') === null)
 
-    typeText(input, '（已修正）'); await sendEnter(input)
+    await typeAndSend(input, '（已修正）')
     await waitForCondition(() => store.getPrimaryTarget().kind === 'conversation')
     assert.deepEqual([state.createCalls.length, state.submitCalls.length, store.getPrimaryTarget()], [1, 2, { kind: 'conversation', conversationId: 9 }])
     resetStandbyHarness(true)
@@ -492,20 +475,20 @@ describe('agent-standby-commands', () => {
     // Escape hatches: Start over, /new, and SSE progress
     state.submitFailures = 2
     await mountStandbyApp('#/a/assistant')
-    const in2 = textarea(MAIN_LABEL)
-    typeText(in2, '锚定后重新开始'); await sendEnter(in2)
+    const in2 = textarea()
+    await typeAndSend(in2, '锚定后重新开始')
     await waitForCondition(() => q('.agent-standby-anchored') !== null)
     assert.equal(getStandbyDraft(PRIMARY_KEY).conversationId, 9)
 
     await actClick(buttonByText(document, /^Start over$/)); await settle()
-    assert.ok(getStandbyDraft(PRIMARY_KEY).conversationId === undefined && q('.agent-standby-anchored') === null && readInputText(in2) === '锚定后重新开始')
+    assert.ok(getStandbyDraft(PRIMARY_KEY).conversationId === undefined && q('.agent-standby-anchored') === null && readComposerText(in2) === '锚定后重新开始')
 
-    await sendEnter(in2); await waitForCondition(() => getStandbyDraft(PRIMARY_KEY).conversationId === 10)
-    typeText(in2, '/new'); await sendEnter(in2, 2); await settle()
+    await actKey(in2, 'Enter'); await waitForCondition(() => getStandbyDraft(PRIMARY_KEY).conversationId === 10)
+    await typeAndSend(in2, '/new', 2); await settle()
     assert.ok(getStandbyDraft(PRIMARY_KEY).conversationId === undefined && getStandbyDraft(PRIMARY_KEY).text === '' && q('.agent-standby-anchored') === null)
 
     state.submitFailures = 1
-    typeText(in2, '别处已回复'); await sendEnter(in2)
+    await typeAndSend(in2, '别处已回复')
     await waitForCondition(() => getStandbyDraft(PRIMARY_KEY).conversationId === 11)
     typeText(in2, ''); await settle()
     await act(async () => { sendStandbySseEvent({ type: 'conversation.upsert', conversation: { ...state.conversations.find((c) => c.id === 11)!, completionSeq: 1, title: '认识Helmx个人助理' } }) })
@@ -516,7 +499,7 @@ describe('agent-standby-commands', () => {
   test('logout voids in-flight create/upload; fake-File rejected vs real File uploaded', async () => {
     state.createGate = makeGate()
     await mountStandbyApp('#/a/assistant')
-    typeText(textarea(MAIN_LABEL), '将被释放'); await sendEnter(textarea(MAIN_LABEL))
+    await typeAndSend(textarea(), '将被释放')
     await act(async () => { window.dispatchEvent(new Event('helmx:unauthorized')) }); await settle()
     assert.equal(getStandbyDraft(PRIMARY_KEY).text, '')
     await act(async () => { state.createGate!.resolve() }); await flushMicrotasks(); await flushMacrotask(0)
@@ -526,25 +509,25 @@ describe('agent-standby-commands', () => {
     state.uploadGate = makeGate()
     await mountStandbyApp('#/a/assistant')
     await act(async () => { dropFiles(q('.agent-standby-pane .composer-box')!, [new File(['hi'], 'wait.txt', { type: 'text/plain' })]) }); await settle()
-    typeText(textarea(MAIN_LABEL), '上传中释放'); await sendEnter(textarea(MAIN_LABEL))
+    await typeAndSend(textarea(), '上传中释放')
     await waitForCondition(() => state.uploadStarted)
     await act(async () => { window.dispatchEvent(new Event('helmx:unauthorized')) }); await settle()
     await act(async () => { state.uploadGate!.resolve() }); await flushMicrotasks(); await flushMacrotask(0)
     assert.ok(state.submitCalls.length === 0 && getStandbyDraft(PRIMARY_KEY).uploaded.length === 0 && getStandbyDraft(PRIMARY_KEY).text === '')
     resetStandbyHarness(true)
 
-    const s1 = await mountStandbyPane({ kind: 'agent', profileId: 'assistant' })
+    const s1 = await mountStandbyPane()
     await dispatchFileInput([{ name: 'fake-attach.txt', size: 20, type: 'text/plain' }])
     assert.ok(hasNotice(s1, 'Unsupported attachment source') && document.querySelectorAll('.attachment-chip').length === 0)
-    typeText(textarea(MAIN_LABEL), '伪附件被拒后的正常首发'); await sendEnter(textarea(MAIN_LABEL))
+    await typeAndSend(textarea(), '伪附件被拒后的正常首发')
     await waitForCondition(() => s1.getPrimaryTarget().kind === 'conversation')
     assert.deepEqual([state.createCalls.length, state.uploadCalls.length, state.submitCalls.length], [1, 0, 1])
     resetStandbyHarness(true)
 
-    const s2 = await mountStandbyPane({ kind: 'agent', profileId: 'assistant' })
+    const s2 = await mountStandbyPane()
     await dispatchFileInput([new File(['real input content'], 'real-input.txt', { type: 'text/plain' })])
     assert.ok(document.body.textContent?.includes('real-input.txt') && state.uploadCalls.length === 0)
-    typeText(textarea(MAIN_LABEL), '真实文件首发'); await sendEnter(textarea(MAIN_LABEL))
+    await typeAndSend(textarea(), '真实文件首发')
     await waitForCondition(() => s2.getPrimaryTarget().kind === 'conversation')
     assert.deepEqual(state.uploadCalls, [{ id: 9, name: 'real-input.txt' }])
     assert.deepEqual((state.submitCalls[0]!.body as { attachments?: string[] }).attachments, ['art-1'])
@@ -558,8 +541,8 @@ describe('agent-standby-commands', () => {
       { pluginId: 'p1', surface: 'commandPalette', spec: { id: 'ping', title: '全局诊断', slash: 'ping', description: '全局斜杠命令', actionId: 'ping' } },
       { pluginId: 'p1', surface: 'commandPalette', spec: { id: 'scoped', title: '仅工作流会话', slash: 'wf-only', actionId: 'ping', scope: { tags: ['worker'] } } },
     ]
-    const store = await mountStandbyPane({ kind: 'agent', profileId: 'assistant' })
-    const input = textarea(MAIN_LABEL)
+    const store = await mountStandbyPane()
+    const input = textarea()
     typeText(input, '/'); await settle()
     const pt = q('.agent-standby-pane .composer-popover')!.textContent ?? ''
     for (const re of [/\/new/, /\/clear/, /\/compact/, /\/skill:review/, /\/ping/]) assert.match(pt, re)
@@ -573,8 +556,8 @@ describe('agent-standby-commands', () => {
 
     // Filter + IME safety + token write-back
     state.skills = [{ id: 'review', name: '代码审查', references: [] }, { id: 'tally', name: '记账汇总', references: [] }]
-    await mountStandbyPane({ kind: 'agent', profileId: 'assistant' })
-    const in2 = textarea(MAIN_LABEL)
+    await mountStandbyPane()
+    const in2 = textarea()
     typeText(in2, 'src/index'); await settle(); assert.ok(q('.agent-standby-pane .composer-popover') === null)
     typeText(in2, '请执行 /rev'); await settle()
     const p2t = q('.agent-standby-pane .composer-popover')!.textContent ?? ''
@@ -584,10 +567,10 @@ describe('agent-standby-commands', () => {
       in2.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', isComposing: true, bubbles: true, cancelable: true }))
       in2.dispatchEvent(new Event('compositionend', { bubbles: true }))
     })
-    assert.ok(readInputText(in2) === '请执行 /rev' && q('.agent-standby-pane .composer-popover') !== null)
-    await sendEnter(in2); await settle()
-    assert.ok(readInputText(in2) === '请执行 /skill:review ' && q('.agent-standby-pane .composer-popover') === null && state.createCalls.length === 0)
-    typeText(in2, '请执行 /skill:review 检查变更'); await sendEnter(in2)
+    assert.ok(readComposerText(in2) === '请执行 /rev' && q('.agent-standby-pane .composer-popover') !== null)
+    await actKey(in2, 'Enter'); await settle()
+    assert.ok(readComposerText(in2) === '请执行 /skill:review ' && q('.agent-standby-pane .composer-popover') === null && state.createCalls.length === 0)
+    await typeAndSend(in2, '请执行 /skill:review 检查变更')
     await waitForCondition(() => state.submitCalls.length === 1)
     assert.equal(state.submitCalls[0]!.body.text, '请执行 /skill:review 检查变更')
     resetStandbyHarness(true)
@@ -595,22 +578,22 @@ describe('agent-standby-commands', () => {
     // Plugin slash execution, optimistic banner/spinner, and rollback
     seedPing({ source: 'standby' })
     const gate = makeGate(); state.actionGate = gate
-    const s3 = await mountStandbyPane({ kind: 'agent', profileId: 'assistant' })
-    const in3 = textarea(MAIN_LABEL)
-    typeText(in3, '草稿前缀 /pi'); await settle(); await sendEnter(in3)
+    const s3 = await mountStandbyPane()
+    const in3 = textarea()
+    typeText(in3, '草稿前缀 /pi'); await settle(); await actKey(in3, 'Enter')
     await waitForCondition(() => state.actionCalls.length === 1)
     assert.deepEqual(state.actionCalls[0], { pluginId: 'p1', actionId: 'ping', body: { input: { source: 'standby' } } })
-    assert.ok(readInputText(in3) === '草稿前缀 ' && /\/ping/.test(q('.agent-standby-pane .composer-command-banner')?.textContent ?? ''))
+    assert.ok(readComposerText(in3) === '草稿前缀 ' && /\/ping/.test(q('.agent-standby-pane .composer-command-banner')?.textContent ?? ''))
     const sb = q<HTMLButtonElement>('.agent-standby-pane button.btn-send')!
     assert.ok(sb.disabled && sb.querySelector('.spin-slow') !== null)
     gate.resolve(); await waitForCondition(() => q('.agent-standby-pane .composer-command-banner') === null)
 
     const failGate = makeGate(); state.actionGate = failGate; state.actionError = 'plugin offline'
-    typeText(in3, '保留前文 /pi'); await settle(); await sendEnter(in3)
+    typeText(in3, '保留前文 /pi'); await settle(); await actKey(in3, 'Enter')
     await waitForCondition(() => state.actionCalls.length === 2)
-    assert.equal(readInputText(in3), '保留前文 ')
+    assert.equal(readComposerText(in3), '保留前文 ')
     failGate.resolve(); await waitForCondition(() => q('.agent-standby-pane .composer-command-banner') === null)
-    assert.ok(readInputText(in3) === '保留前文 /pi' && hasNotice(s3, 'Command failed: /ping') && state.createCalls.length === 0)
+    assert.ok(readComposerText(in3) === '保留前文 /pi' && hasNotice(s3, 'Command failed: /ping') && state.createCalls.length === 0)
   })
 
   test('draft-state @/#/:/plan completers & useComposerCommand draftMeta toggle', async () => {
@@ -651,12 +634,12 @@ describe('agent-standby-commands', () => {
       }
     }
 
-    const store = await mountStandbyPane({ kind: 'agent', profileId: 'assistant' })
-    const input = textarea(MAIN_LABEL)
+    const store = await mountStandbyPane()
+    const input = textarea()
 
     // # doc & : sessionDoc guard
     typeText(input, '#'); await waitForCondition(() => (q('.composer-completion-popover')?.textContent ?? '').includes('#缺陷'))
-    await sendEnter(input); await settle(); assert.equal(readInputText(input), '#缺陷 ')
+    await actKey(input, 'Enter'); await settle(); assert.equal(readComposerText(input), '#缺陷 ')
     typeText(input, ':'); await settle()
     assert.match(q('.composer-completion-popover')?.textContent ?? '', /requires an existing conversation/)
     await actKey(input, 'Escape'); assert.ok(q('.composer-completion-popover') === null)
@@ -667,12 +650,12 @@ describe('agent-standby-commands', () => {
     assert.ok(labels.some((l) => l.includes('/plan')) && !labels.some((l) => l.includes('/title')))
     await actKey(input, 'Escape')
 
-    typeText(input, '草稿前缀 /pl'); await settle(); await sendEnter(input); await settle()
-    assert.deepEqual([readInputText(input), getStandbyDraft(PRIMARY_KEY).inputMeta], ['草稿前缀 ', { 'builtin:plan': { mode: 'planning' } }])
+    typeText(input, '草稿前缀 /pl'); await settle(); await actKey(input, 'Enter'); await settle()
+    assert.deepEqual([readComposerText(input), getStandbyDraft(PRIMARY_KEY).inputMeta], ['草稿前缀 ', { 'builtin:plan': { mode: 'planning' } }])
     assert.ok(q('.plan-standby-armed-probe') !== null && state.actionCalls.length === 0 && !hasNotice(store, 'Command executed'))
 
-    typeText(input, '/plan'); await settle(); await actKey(input, 'Escape'); await sendEnter(input); await settle()
-    assert.ok(readInputText(input) === '' && getStandbyDraft(PRIMARY_KEY).inputMeta === undefined && q('.plan-standby-armed-probe') === null)
+    typeText(input, '/plan'); await settle(); await actKey(input, 'Escape'); await actKey(input, 'Enter'); await settle()
+    assert.ok(readComposerText(input) === '' && getStandbyDraft(PRIMARY_KEY).inputMeta === undefined && q('.plan-standby-armed-probe') === null)
 
     // @ action completer ignores email & stages reference capsule
     typeText(input, 'user@example.com'); await flushMacrotask(0)
@@ -681,9 +664,9 @@ describe('agent-standby-commands', () => {
     await waitForCondition(() => state.actionCalls.length === 1 && q('.composer-completion-popover') !== null)
     assert.deepEqual(state.actionCalls[0]!.body, { input: { query: 'co', profileId: 'assistant' } })
     assert.ok(/@coder · 编码专员/.test(q('.composer-completion-popover')!.textContent ?? '') && !/@reviewer/.test(q('.composer-completion-popover')!.textContent ?? ''))
-    await sendEnter(input); await settle()
-    assert.ok(readInputText(input) === '/plan 帮我设计方案 ' && /@coder · 编码专员/.test(q('.composer-file-ref-chip')?.textContent ?? '') && state.createCalls.length === 0)
-    await sendEnter(input); await waitForCondition(() => state.submitCalls.length === 1)
+    await actKey(input, 'Enter'); await settle()
+    assert.ok(readComposerText(input) === '/plan 帮我设计方案 ' && /@coder · 编码专员/.test(q('.composer-file-ref-chip')?.textContent ?? '') && state.createCalls.length === 0)
+    await actKey(input, 'Enter'); await waitForCondition(() => state.submitCalls.length === 1)
     assert.deepEqual(state.submitCalls[0]!.body, { text: '/plan 帮我设计方案', references: [coderRef] })
   })
 })

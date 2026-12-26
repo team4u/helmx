@@ -15,6 +15,7 @@ import {
   type PromptModelScope,
   type QueuedConversationInput,
   type WhenBusy,
+  type TemplateSessionState,
 } from '@helmx/protocol/browser'
 import type { ComposerCommandInvokeMeta, ComposerCommandRegistry } from '@helmx/plugin-client'
 import type { WebMessageTranslator } from '../i18n/catalog.js'
@@ -69,7 +70,6 @@ import type { ConversationDirtySink } from './conversation-window-model.js'
 import { isConversationTailTrimmed } from './entry-window-model.js'
 import { dispatchPluginSlashCommand } from './plugin-command-exec.js'
 import { presetOfTemplate, type ApplyStarterOptions, type PromptTemplateModelPreset } from './prompt-templates-model.js'
-import type { TemplateSessionState } from './template-slots-model.js'
 import { withdrawForEdit } from './timeline-actions.js'
 import type { EditRequestTarget } from './timeline-model.js'
 

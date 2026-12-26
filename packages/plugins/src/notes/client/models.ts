@@ -4,56 +4,19 @@
  */
 import { asRecord, pad2 } from '@helmx/plugin-client'
 import type { HelmxLocale } from '@helmx/protocol/browser'
-import type {
-  NoteReadResult,
-  NoteSummary,
-  NoteTreeNode,
-  NotesMetaDoc as ServerNotesMetaDoc,
-  NotesSourcesDoc as ServerNotesSourcesDoc,
-  NotesVaultInfo,
-} from '../contracts.js'
-
-export type {
-  NotesVaultInfo,
-  NotesVaultSource,
-  NotesVaultsResult,
-  NoteSummary,
-  NoteTreeNode,
-  NotesIndexResult,
-  NoteBacklink,
-  NoteReadResult,
-  SearchNoteHit as NoteSearchHit,
-  SearchNotesResult as NotesSearchResult,
-  NoteHistoryEntryItem as NoteHistoryEntry,
-  NoteHistoryResult,
-  NoteRevisionResult,
-  NoteSaveResult,
-  NoteRenameResult,
-  CreateFolderResult,
-  RenameFolderResult,
-  DeleteFolderResult,
-  NoteRetainedAsset,
-  NoteDeleteResult,
-} from '../contracts.js'
-export type { NoteAssetSummary as NoteAssetListItem, NotesListAssetsResult } from '../assets.js'
-
+import type { NoteReadResult, NoteSummary, NoteTreeNode, NotesVaultInfo } from '../contracts.js'
 import { buildNoteTarget, buildVaultDeepLinkTarget, formatNoteReferenceId, NOTE_LINE_FRAGMENT_RE, NOTES_DEFAULT_VAULT_ID, NOTES_VAULT_ID_RE, readNoteTargetParams, validateNoteRevision } from '../navigation.js'
-import { MARKDOWN_EXT_RE, resolveRelativeHrefPath } from '../text-primitives.js'
+import { MARKDOWN_EXT_RE, RESERVED_FOLDER_SEGMENTS, resolveRelativeHrefPath } from '../text-primitives.js'
 
+export type { NoteReadResult, NoteSummary, NoteTreeNode, NotesVaultInfo, NoteBacklink, CreateFolderResult } from '../contracts.js'
 export {
-  NOTES_PLUGIN_ID as NOTES_CLIENT_PLUGIN_ID,
-  NOTES_PROFILE_ID as NOTES_CLIENT_PROFILE_ID,
-  NOTES_SCREEN_ID as NOTES_CLIENT_SCREEN_ID,
-  NOTES_META_DOC as NOTES_CLIENT_META_DOC,
-  NOTES_SOURCES_DOC as NOTES_CLIENT_SOURCES_DOC,
-  NOTES_DEFAULT_VAULT_ID, noteLineAnchor, validateNoteRevision,
-  formatNoteReferenceId as formatClientNoteRefId, readVaultSources as readClientVaultSources,
+  NOTES_DEFAULT_VAULT_ID, noteLineAnchor, validateNoteRevision, NOTES_PLUGIN_ID, NOTES_PROFILE_ID,
+  NOTES_META_DOC, NOTES_SOURCES_DOC, formatNoteReferenceId, readVaultSources,
 } from '../navigation.js'
+export { deriveFilenameTitle as getNoteBasenameTitle } from '../text-primitives.js'
 export const NOTES_STREAM_BATCH_SIZE = 30
 export const MAX_PERSISTED_EXPANDED_DIRS = 128
 
-export type NotesSourcesDoc = Partial<ServerNotesSourcesDoc>
-export type NotesMetaDoc = Partial<ServerNotesMetaDoc>
 export interface FolderNotEmptyDetails { path: string; noteCount: number; otherFileCount: number }
 export interface FolderSegment { label: string; path: string }
 export type ClientFolderValidationError = 'empty' | 'illegal_chars' | 'reserved_dot' | 'reserved_name' | 'too_long'
@@ -100,8 +63,7 @@ const num = (v: unknown, fallback = 0): number => (typeof v === 'number' && Numb
 export const readMetaRev = (doc: unknown): number => num(asRecord(doc)?.['rev'], 0)
 
 export function normalizeClientVaultId(raw: string | undefined): string {
-  const t = str(raw).trim()
-  return t && t !== NOTES_DEFAULT_VAULT_ID && NOTES_VAULT_ID_RE.test(t) ? t : NOTES_DEFAULT_VAULT_ID
+  return parsePersistedVaultId(raw) ?? NOTES_DEFAULT_VAULT_ID
 }
 
 export const vaultActionParam = (vaultId: string): { vault?: string } =>
@@ -202,49 +164,23 @@ export const normalizeFolderParam = (raw: string | undefined): string =>
 export const isNoteInFolder = (note: NoteSummary, folder: string): boolean =>
   !folder || note.folder === folder || note.folder.startsWith(`${folder}/`)
 
-export const sortNotesByModifiedDesc = (notes: readonly NoteSummary[]): NoteSummary[] =>
-  [...notes].sort((a, b) => b.modifiedAt - a.modifiedAt || a.path.localeCompare(b.path))
-
-export function matchesSearchQuery(note: NoteSummary, rawQuery: string): boolean {
-  const q = rawQuery.trim().toLowerCase()
-  if (!q) return true
-  const haystack = `${note.title}\n${note.path}\n${note.excerpt}\n${note.preview ?? ''}`.toLowerCase()
-  return q.split(/\s+/).filter(Boolean).every((tok) => haystack.includes(tok))
-}
-
-export const filterScopedNotes = (notes: readonly NoteSummary[], options: { folder: string; query: string }): NoteSummary[] =>
-  sortNotesByModifiedDesc(notes.filter((n) => isNoteInFolder(n, options.folder) && matchesSearchQuery(n, options.query)))
-
-export function countTreeFiles(nodes: readonly NoteTreeNode[]): number {
-  let total = 0
-  for (const n of nodes) total += n.kind === 'file' ? 1 : countTreeFiles(n.children ?? [])
-  return total
-}
-
+/** One local match set drives cards, tree and cross-folder counts. Server-only hits keep their order. */
 export function filterNoteTree(
-  nodes: readonly NoteTreeNode[],
-  rawQuery: string,
-  summaryByPath: ReadonlyMap<string, NoteSummary>,
-  extraMatchedPaths?: ReadonlySet<string>,
+  nodes: readonly NoteTreeNode[], query: string,
+  summaries: ReadonlyMap<string, NoteSummary>, matched: ReadonlySet<string>,
 ): NoteTreeNode[] {
-  const q = rawQuery.trim()
-  if (!q) return [...nodes]
-  const lower = q.toLowerCase()
+  if (!query) return [...nodes]
+  const lower = query.toLowerCase()
   const out: NoteTreeNode[] = []
   for (const node of nodes) {
+    const nameMatches = node.name.toLowerCase().includes(lower) || node.path.toLowerCase().includes(lower)
     if (node.kind === 'file') {
-      const summary = summaryByPath.get(node.path)
-      const matched =
-        extraMatchedPaths?.has(node.path) === true ||
-        (summary !== undefined
-          ? matchesSearchQuery(summary, q)
-          : node.name.toLowerCase().includes(lower) || node.path.toLowerCase().includes(lower) || (node.title?.toLowerCase().includes(lower) ?? false))
-      if (matched) out.push(node)
-      continue
-    }
-    const children = filterNoteTree(node.children ?? [], q, summaryByPath, extraMatchedPaths)
-    if (children.length > 0 || node.name.toLowerCase().includes(lower) || node.path.toLowerCase().includes(lower)) {
-      out.push({ ...node, count: countTreeFiles(children), children })
+      if (matched.has(node.path) || (!summaries.has(node.path) && (nameMatches || node.title?.toLowerCase().includes(lower)))) out.push(node)
+    } else {
+      const children = filterNoteTree(node.children ?? [], query, summaries, matched)
+      if (!children.length && !nameMatches) continue
+      const count = children.reduce((n, child) => n + (child.kind === 'file' ? 1 : child.count ?? 0), 0)
+      out.push({ ...node, count, children })
     }
   }
   return out
@@ -272,9 +208,6 @@ export const getParentFolder = (notePath: string): string => {
   const idx = notePath.lastIndexOf('/')
   return idx > 0 ? notePath.slice(0, idx) : ''
 }
-
-export const getNoteBasenameTitle = (notePath: string): string =>
-  (notePath.split('/').at(-1) ?? notePath).replace(/\.md$/i, '') || notePath
 
 export function sanitizeExpandedNoteDirs(dirs: readonly string[]): string[] {
   const out: string[] = []
@@ -353,7 +286,6 @@ export function formatNoteShortTimestamp(ms: number, nowMs = Date.now()): string
 export const formatRelativeFolderLabel = (noteFolder: string, activeFolder: string): string =>
   !activeFolder ? noteFolder : noteFolder === activeFolder ? '' : noteFolder.startsWith(`${activeFolder}/`) ? noteFolder.slice(activeFolder.length + 1) : noteFolder
 
-const RESERVED_FOLDER_SEGMENTS = new Set(['assets', 'node_modules', 'dist', 'build', 'target', 'vendor', '__pycache__', '.next', 'coverage'])
 const ILLEGAL_FOLDER_CHAR_RE = /[\\:*?"<>|\x00-\x1f\x7f]/
 
 export function validateClientFolderPath(raw: string): ClientFolderValidationError | null {

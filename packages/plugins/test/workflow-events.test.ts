@@ -17,10 +17,11 @@ function makeEnv(t: TestContext, spawnAgent: WorkflowServiceHost['spawnAgent'], 
     if (ev.type === 'workflow.updated' && ev.payload?.run) updates.push(ev.payload.run)
   })
   const { concurrency, ...hostOver } = overrides ?? {}
-  const env = makeWorkflowServiceEnv(t, spawnAgent, { emitEvent: (type, payload) => events.publish(type, payload), ...hostOver }, undefined, 'helmx-workflow-events-')
-  const service = concurrency !== undefined ? new WorkflowService({ dataDir: env.dataDir, kv: env.kv, host: env.host, concurrency }) : env.service
-  t.onTestFinished(async () => { if (service !== env.service) await service.close(); events.close() })
-  return { dataDir: env.dataDir, kv: env.kv, service, updates }
+  t.onTestFinished(() => events.close())
+  const env = makeWorkflowServiceEnv(t, spawnAgent, {
+    emitEvent: (type, payload) => events.publish(type, payload), ...hostOver,
+  }, { concurrency, prefix: 'helmx-workflow-events-' })
+  return { ...env, updates }
 }
 
 test('重放缓存标记透传到 getRun/listRuns/事件/重启摘要；节点更新跨 250ms 节流窗口不丢结果', async (t) => {

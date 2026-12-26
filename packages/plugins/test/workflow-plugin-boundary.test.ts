@@ -2,7 +2,7 @@
  * builtin:workflow 后端契约测试：服务启动屏障、可等待 emitEvent、pluginToolResult 信封边界、
  * UI/动作注册校验、工作流库 CRUD、resolveActionId 与派工/分叉上下文能力。
  */
-import { test, beforeEach, type TestContext } from 'vitest'
+import { test, beforeEach } from 'vitest'
 import assert from 'node:assert/strict'
 import {
   HELMX_EXTERNAL_AGENT_CONTEXT_CAPABILITY_ID, HelmxError, createExternalMcpActionToolResolver, parsePluginUiContribution,
@@ -27,11 +27,6 @@ import {
 import { WorkflowPluginBackendStub } from './helpers/workflow-plugin-host-harness.js'
 
 let fixture: ReturnType<typeof workflowPluginFixture>
-function makeHost(t: TestContext, options?: { deferServices?: boolean }) {
-  const host = fixture.makeHost(options)
-  t.onTestFinished(() => host.dispose())
-  return host
-}
 
 const actionMeta = (pluginId: string, id: string, visibility?: 'public' | 'ui' | 'internal') => ({
   pluginId, id, description: `${pluginId}.${id}`, inputSchema: { type: 'object' }, outputSchema: { type: 'object' },
@@ -59,16 +54,15 @@ beforeEach((ctx) => {
   }))
 })
 
-test('workflow 技能资产注册与服务启动屏障（defer/热启用/prepare 失败重试/非 defer）', async (t) => {
-  const host0 = makeHost(t)
-  await host0.register(createWorkflowPlugin())
+test('workflow 技能资产注册与服务启动屏障（defer/热启用/prepare 失败重试/非 defer）', async () => {
+  await fixture.open()
   const asset = fixture.backend.ensuredSkills.find((item) => item.id === 'workflow')
   assert.ok(asset && asset.skillMd.includes('managedByPlugin: builtin:workflow'))
   assert.deepEqual(Object.keys(asset.references).sort(), ['dsl.md', 'subagents.md'])
   assert.ok(asset.references['dsl.md']?.includes('agent.withMeta') && asset.references['subagents.md']?.includes('background: false'))
 
   // deferServices：register 不启动，start 先全部 prepare 再 start，幂等，屏障前后热启用顺序正确
-  const host = makeHost(t, { deferServices: true })
+  const host = fixture.makeHost({ deferServices: true })
   const log: string[] = []
   await host.register(servicePlugin('test:a', log))
   await host.register(servicePlugin('test:b', log))
@@ -86,7 +80,7 @@ test('workflow 技能资产注册与服务启动屏障（defer/热启用/prepare
   assert.deepEqual(log, ['test:d:prepare', 'test:d:start'])
 
   // 任一 prepare 失败零 start 且可重试
-  const hostFail = makeHost(t, { deferServices: true })
+  const hostFail = fixture.makeHost({ deferServices: true })
   const failLog: string[] = []
   let fail = true
   await hostFail.register(servicePlugin('test:a', failLog))
@@ -107,7 +101,7 @@ test('workflow 技能资产注册与服务启动屏障（defer/热启用/prepare
   assert.ok(failLog.includes('test:a:start') && failLog.includes('test:bad:start'))
 
   // 非 defer 模式：register/enable 即时 prepare+start
-  const hostImm = makeHost(t)
+  const hostImm = fixture.makeHost()
   const immLog: string[] = []
   await hostImm.register(servicePlugin('test:a', immLog))
   await hostImm.register(servicePlugin('test:b', immLog), { enabled: false })
@@ -116,7 +110,7 @@ test('workflow 技能资产注册与服务启动屏障（defer/热启用/prepare
 })
 
 test('emitEvent 可等待且错误上抛；广播失败适配器保留引擎语义、显式诊断、无 unhandledRejection', async (t) => {
-  const host = makeHost(t)
+  const host = fixture.makeHost()
   let release = () => {}
   const gate = new Promise<void>((r) => { release = r })
   let entered = false
@@ -135,7 +129,7 @@ test('emitEvent 可等待且错误上抛；广播失败适配器保留引擎语�
   fixture.kv.put('builtin:workflow', 'runs', 'wf_a', JSON.stringify({ id: 'wf_a', kind: 'workflow', name: 'a', conversationId: 1, status: 'running', phase: 'running', createdAt: 1, updatedAt: 1, journalPath: '/tmp/nonexistent-a.jsonl' }))
   fixture.kv.put('builtin:workflow', 'runs', 'wf_c', JSON.stringify({ id: 'wf_c', kind: 'workflow', name: 'c', conversationId: 1, status: 'completed', phase: 'settled', createdAt: 2, updatedAt: 2, journalPath: '/tmp/nonexistent-c.jsonl' }))
   t.onTestFinished(fixture.backend.onEvent('workflow.updated', async () => { throw new Error('simulated broadcast failure') }))
-  await assertNoUnhandledRejection(async () => { const h2 = makeHost(t); await h2.register(createWorkflowPlugin()) })
+  await assertNoUnhandledRejection(async () => { await fixture.open() })
   assert.equal((JSON.parse(fixture.kv.get('builtin:workflow', 'runs', 'wf_a')!.valueJson) as { status?: string }).status, 'failed')
   assert.ok(fixture.backend.emitted.some((e) => e.type === 'notification' && String((e.payload as { title?: string }).title).includes('工作流事件投影未同步')))
 })
@@ -178,8 +172,8 @@ test('pluginToolResult 信封边界：业务对象通道、结构化与 UI detai
   assert.deepEqual([redacted.output, redacted.structuredOutput, redacted.details], [[{ type: 'text', text: '含 *** 文本' }], { token: '***', nested: { key: '***' } }, { label: '***-run' }])
 })
 
-test('addUi / unknown_plugin / cleanup_worktree 边界校验', async (t) => {
-  const host = makeHost(t)
+test('addUi / unknown_plugin / cleanup_worktree 边界校验', async () => {
+  const host = fixture.makeHost()
   for (const [id, spec, msg] of [
     ['test:ui-bad', { id: 'v1', toolNames: ['subagent'], replaceRow: 'true', client: { module: 'index.tsx', export: 'X' } }, 'replaceRow'],
     ['test:ui-bad2', { id: 'v2', toolNames: [], client: { module: 'index.tsx', export: 'X' } }, 'toolNames'],
@@ -209,9 +203,8 @@ test('addUi / unknown_plugin / cleanup_worktree 边界校验', async (t) => {
   await assert.rejects(() => host.executeTool('cleanup_worktree', { conversationId: 2 }, toolContext()), (e: unknown) => e instanceof HelmxError && e.code === 'not_found' && e.status === 404 && e.message.includes('未找到'))
 })
 
-test('动作注册（workflow / worktree / changes）与工作流库 save/list/get/delete 全链路', async (t) => {
-  const host = makeHost(t)
-  await host.register(createWorkflowPlugin())
+test('动作注册（workflow / worktree / changes）与工作流库 save/list/get/delete 全链路', async () => {
+  const host = await fixture.open()
   await host.register(createWorktreePlugin())
   await host.register(createChangesPlugin())
 
@@ -322,8 +315,8 @@ test('resolveActionId：拦截 visibility=ui/internal 且短名解析排除 core
   assert.throws(() => resolveActionId(host, 'list'), (e: unknown) => e instanceof HelmxError && e.code === 'unknown_action' && e.status === 404 && e.message.includes('core:conversations.list') && e.message.includes('core:profiles.list'))
 })
 
-test('派工/规划能力清单、before_turn 叶子剥离与 EXTERNAL_AGENT_CONTEXT 分叉上下文', async (t) => {
-  const host = makeHost(t)
+test('派工/规划能力清单、before_turn 叶子剥离与 EXTERNAL_AGENT_CONTEXT 分叉上下文', async () => {
+  const host = fixture.makeHost()
   await host.register({
     id: 'test:leaf-depth', name: 'leaf',
     definePlugin(ctx) { ctx.provide<ConversationDepthCapability>(CONVERSATION_DEPTH_CAPABILITY_ID, { depthOf: (id) => (id === 2 ? { depth: 1, leaf: true } : undefined) }) },

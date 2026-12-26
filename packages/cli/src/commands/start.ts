@@ -4,9 +4,10 @@ import { isStrictSemver } from '@helmx/protocol'
 import { flagValue, type FlagSpec } from '../args.js'
 import { CliError } from '../errors.js'
 import { assertMutuallyExclusive } from '../schema-flags.js'
-import { assertNoExtraPositionals, parsePositiveInt, type CommandContext, type CommandSpec } from './shared.js'
+import { assertNoExtraPositionals, parsePositiveInt, type CommandSpec } from './shared.js'
 
 const LAUNCH_FLAGS: readonly FlagSpec[] = [
+  { name: 'registry', type: 'string', help: 'override the npm registry' },
   { name: 'port', type: 'string', help: 'local Hub listen port' },
   { name: 'host', type: 'string', help: 'local Hub listen address' },
   { name: 'data-dir', type: 'string', help: 'local Hub data directory' },
@@ -30,8 +31,10 @@ function readBoundedIntFlag(flags: Map<string, unknown>, name: string, max: numb
 }
 
 const readLaunchOptions = (flags: Map<string, unknown>, cwd: string) => {
+  const registry = readNonEmptyFlag(flags, 'registry')
   const dataDir = readNonEmptyFlag(flags, 'data-dir')
   return {
+    registry,
     port: readBoundedIntFlag(flags, 'port', 65_535),
     host: readNonEmptyFlag(flags, 'host'),
     dataDir: dataDir === undefined ? undefined : path.resolve(cwd, dataDir),
@@ -41,15 +44,18 @@ const readLaunchOptions = (flags: Map<string, unknown>, cwd: string) => {
   }
 }
 
-async function runLauncherCommand<T>(
-  ctx: CommandContext,
-  invoke: (launcher: typeof import('../launcher/index.js'), launcherCtx: { io: CommandContext['io']; root: string; fetchFn?: typeof fetch }) => Promise<T>,
-): Promise<T> {
-  const launcher = await import('../launcher/index.js')
-  const launcherCtx = { io: ctx.io, root: launcher.resolveInstallRoot(ctx.env), ...(ctx.io.fetchImpl !== undefined ? { fetchFn: ctx.io.fetchImpl } : {}) }
-  try { return await invoke(launcher, launcherCtx) } catch (error) {
-    if (error instanceof launcher.UsageError) throw new CliError(error.message, error.code)
-    throw error
+function runLocal(action: 'cmdStart' | 'cmdStop' | 'cmdRestart'): CommandSpec['run'] {
+  return async ({ flags, positionals, io, json, cwd }) => {
+    assertNoExtraPositionals(positionals, 0)
+    const launcher = await import('../launcher/index.js')
+    const local = launcher.launcherContext(io)
+    if (action === 'cmdStop') return launcher.cmdStop(local, { json })
+    return launcher[action](local, {
+      json,
+      detached: flags.get('detached') === true,
+      tag: readNonEmptyFlag(flags, 'channel'),
+      ...readLaunchOptions(flags, cwd),
+    })
   }
 }
 
@@ -65,7 +71,6 @@ export const startCommands: CommandSpec[] = [
       { name: 'version', type: 'string', help: 'install an exact Hub version' },
       { name: 'tarball', type: 'string', help: 'install a local Hub archive with --version' },
       { name: 'force', type: 'boolean', help: 'reinstall, allow a downgrade, or update even when the Hub is busy' },
-      { name: 'registry', type: 'string', help: 'override the npm registry' },
       ...LAUNCH_FLAGS,
     ],
     async run(ctx) {
@@ -82,16 +87,14 @@ export const startCommands: CommandSpec[] = [
           if (!CHECK_ALLOWED.has(name)) throw new CliError(`--${name} is not supported with --check`, 'invalid_option_for_command')
         }
       }
-      const commandFlags = {
-        version,
-        tag,
-        tarball: tarball === undefined ? undefined : path.resolve(ctx.cwd, tarball),
-        registry: readNonEmptyFlag(ctx.flags, 'registry'),
-        force: ctx.flags.get('force') === true,
+      const flags = {
+        version, tag, tarball: tarball === undefined ? undefined : path.resolve(ctx.cwd, tarball),
         json: ctx.json,
+        force: ctx.flags.get('force') === true,
         ...readLaunchOptions(ctx.flags, ctx.cwd),
       }
-      return runLauncherCommand(ctx, (l, lctx) => (checkOnly ? l.cmdCheck(lctx, commandFlags) : l.cmdUpdate(lctx, commandFlags)))
+      const { cmdCheck, cmdUpdate, launcherContext } = await import('../launcher/index.js')
+      return (checkOnly ? cmdCheck : cmdUpdate)(launcherContext(ctx.io), flags)
     },
   },
   {
@@ -100,49 +103,23 @@ export const startCommands: CommandSpec[] = [
     flags: [
       { name: 'detached', short: 'd', type: 'boolean', help: 'run in the background (default: foreground with Ctrl+C to stop)' },
       { name: 'channel', type: 'string', help: 'npm dist-tag used for the bootstrap install (default latest)' },
-      { name: 'registry', type: 'string', help: 'override the npm registry' },
       ...LAUNCH_FLAGS,
     ],
-    async run(ctx) {
-      assertNoExtraPositionals(ctx.positionals, 0)
-      return runLauncherCommand(ctx, (l, lctx) =>
-        l.cmdStart(lctx, {
-          detached: ctx.flags.get('detached') === true,
-          tag: readNonEmptyFlag(ctx.flags, 'channel'),
-          registry: readNonEmptyFlag(ctx.flags, 'registry'),
-          json: ctx.json,
-          ...readLaunchOptions(ctx.flags, ctx.cwd),
-        }),
-      )
-    },
+    run: runLocal('cmdStart'),
   },
   {
     path: ['stop'],
     description: 'Stop the local Hub gracefully (verified control channel first, pid identity proof fallback)',
     flags: [],
-    async run(ctx) {
-      assertNoExtraPositionals(ctx.positionals, 0)
-      return runLauncherCommand(ctx, (l, lctx) => l.cmdStop({ io: lctx.io, root: lctx.root }, { json: ctx.json }))
-    },
+    run: runLocal('cmdStop'),
   },
   {
     path: ['restart'],
     description: 'Restart the local Hub (graceful stop, then start detached with the sticky launch configuration)',
     flags: [
       { name: 'channel', type: 'string', help: 'npm dist-tag used for a bootstrap install when none is committed' },
-      { name: 'registry', type: 'string', help: 'override the npm registry' },
       ...LAUNCH_FLAGS,
     ],
-    async run(ctx) {
-      assertNoExtraPositionals(ctx.positionals, 0)
-      return runLauncherCommand(ctx, (l, lctx) =>
-        l.cmdRestart(lctx, {
-          tag: readNonEmptyFlag(ctx.flags, 'channel'),
-          registry: readNonEmptyFlag(ctx.flags, 'registry'),
-          json: ctx.json,
-          ...readLaunchOptions(ctx.flags, ctx.cwd),
-        }),
-      )
-    },
+    run: runLocal('cmdRestart'),
   },
 ]

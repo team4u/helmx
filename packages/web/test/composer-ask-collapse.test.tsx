@@ -5,20 +5,18 @@
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
 import { afterEach, describe, test } from 'vitest'
-import * as React from 'react'
-import { act } from 'react'
+import { Fragment, act, createElement as e } from 'react'
 import { readFileSync } from 'node:fs'
 import type { ConversationEntry, ConversationSummary, NodeInfo } from '@helmx/protocol'
 import type { HelmxExternalStore } from '../src/lib/helmx-store.js'
-import { actClick, actKey, actType, ensureHappyDom, flushAct, flushMacrotask, mockMatchMedia, resetHappyDom } from './helpers/dom-harness.js'
+import { actClick, actKey, actType, flushAct, flushMacrotask, mockMatchMedia, resetHappyDom } from './helpers/dom-harness.js'
+import { composerStore, withComposerEditor, type ComposerApp } from './helpers/composer-app.js'
 import { waitForComposerEditor } from './helpers/composer-editor-harness.js'
 import { makeAsk, makeConversation, makeEntry, makeTestStore } from './helpers/fixtures.js'
 
-ensureHappyDom()
 const { conversationsApi } = await import('../src/lib/api.js')
 const { Composer } = await import('../src/conversation/Composer.js')
 const { withStoreRoot } = await import('./helpers/host-store.js')
-const e = React.createElement
 const COMPOSER_CSS = readFileSync(new URL('../src/styles/composer.css', import.meta.url), 'utf8')
 
 const conv = (extra: Partial<ConversationSummary> = {}): ConversationSummary =>
@@ -27,21 +25,20 @@ const ask = makeAsk({ id: 'ask-1', conversationId: 1 })
 const q = <T extends HTMLElement = HTMLElement>(scope: ParentNode, selector: string) => scope.querySelector<T>(selector)
 async function withPendingComposer(
   { short = true, css, entries }: { short?: boolean; css?: boolean; entries?: ConversationEntry[] },
-  run?: (host: HTMLElement, ta: HTMLTextAreaElement, wrap: HTMLElement, rerender: (el: React.ReactElement) => Promise<void>) => Promise<void>,
+  run?: (host: HTMLElement, ta: HTMLTextAreaElement, wrap: HTMLElement, show: ComposerApp['show']) => Promise<void>,
 ) {
   const conversation = conv()
-  const store = makeTestStore({
-    conversations: [conversation], pendingAsks: [ask], primaryTarget: { kind: 'conversation', conversationId: 1 },
+  const store = composerStore(conversation, {
+    pendingAsks: [ask],
     conversationDetails: entries && { 1: { ...conversation, entries } },
   })
   const media = mockMatchMedia(query => short && query.includes('max-height'))
   const style = css ? document.head.appendChild(Object.assign(document.createElement('style'), { textContent: COMPOSER_CSS })) : undefined
   try {
-    await withStoreRoot(store, e(Composer, { conversation, prefill: null }), async ({ host, rerender }) => {
-      const ta = await waitForComposerEditor(host)
+    await withComposerEditor(store, conversation, async ({ host, initialEditor: ta, show }) => {
       const wrap = q(host, '.composer-collapse')!
       assert.equal(wrap.getAttribute('data-collapsed'), short ? 'true' : null)
-      await run?.(host, ta, wrap, rerender)
+      await run?.(host, ta, wrap, show)
     })
   } finally {
     style?.remove()
@@ -58,7 +55,7 @@ describe('composer short-screen fold & env telemetry', () => {
     conversationsApi.abort = (async (id: number) => { aborts.push(id) }) as unknown as typeof conversationsApi.abort
     try {
       const entries = [makeEntry({ id: 7, kind: 'helmx.input', createdAt: 1, data: { text: 'earlier prompt', origin: 'human' } })]
-      await withPendingComposer({ entries }, async (host, ta, wrap, rerender) => {
+      await withPendingComposer({ entries }, async (host, ta, wrap, show) => {
         assert.ok(q(host, '.ask-dock') !== null && q(host, '.composer-duration-status') === null)
 
         // The input body, its busy placeholder, the `+` entry and Stop stay usable inside the folded row; the model picker folds away.
@@ -99,28 +96,30 @@ describe('composer short-screen fold & env telemetry', () => {
         await flushAct()
         assert.deepEqual([wrap.getAttribute('data-collapsed'), document.activeElement === ta], [null, true])
 
+        async function checkAfterBlur(collapsed: 'true' | null) {
+          await act(async () => ta.blur())
+          await flushAct()
+          assert.equal(wrap.getAttribute('data-collapsed'), collapsed)
+        }
+
         // A draft keeps the composer open after blur; clearing it and leaving folds again.
         await actType(ta, 'draft text')
-        await act(async () => ta.blur()); await flushAct()
-        assert.equal(wrap.getAttribute('data-collapsed'), null)
+        await checkAfterBlur(null)
         await actType(ta, '')
-        await act(async () => ta.blur()); await flushAct()
-        assert.equal(wrap.getAttribute('data-collapsed'), 'true')
+        await checkAfterBlur('true')
 
         // Editing a history entry (ArrowUp recall on an empty draft) keeps the full composer; cancelling edit folds again.
         await act(async () => ta.focus()); await flushAct()
         await actKey(ta, 'ArrowUp')
         await waitForComposerEditor(host)
         assert.ok(q(host, '.composer-edit-banner') !== null)
-        await act(async () => ta.blur()); await flushAct()
-        assert.equal(wrap.getAttribute('data-collapsed'), null)
+        await checkAfterBlur(null)
         await actKey(ta, 'Escape')
-        await act(async () => ta.blur()); await flushAct()
-        assert.equal(wrap.getAttribute('data-collapsed'), 'true')
+        await checkAfterBlur('true')
 
         // Cross-conversation accuracy: a pending ask that belongs to another conversation never folds this composer.
         const other = conv({ id: 2, status: 'idle', pendingAskCount: 0 })
-        await rerender(e(Composer, { conversation: other, prefill: null }))
+        await show(other)
         await waitForComposerEditor(host)
         assert.deepEqual([wrap.getAttribute('data-collapsed'), q(host, '.ask-dock')], [null, null])
       })
@@ -154,7 +153,7 @@ describe('composer short-screen fold & env telemetry', () => {
         conversations: [c, splitConv], pendingAsks: [ask, makeAsk({ id: 'ask-2', conversationId: 2 })],
         primaryTarget: { kind: 'conversation', conversationId: 1 },
       })
-      await withStoreRoot(store, e(React.Fragment, null,
+      await withStoreRoot(store, e(Fragment, null,
         e(Shortcuts, { store }),
         e(Composer, { conversation: c, prefill: null }),
         e('div', { 'data-helmx-panel': 'split' }, e(Composer, { conversation: splitConv, prefill: null, isSplit: true })),
@@ -194,8 +193,7 @@ describe('composer short-screen fold & env telemetry', () => {
     for (const { conv: extra, nodes, expect } of cases) {
       const c = conv(extra)
       const store = makeTestStore({ conversations: [c], pendingAsks: [ask], profiles: [profile], nodes })
-      await withStoreRoot(store, e(Composer, { conversation: c, prefill: null }), async ({ host }) => {
-        await waitForComposerEditor(host)
+      await withComposerEditor(store, c, async ({ host }) => {
         const row = q<HTMLElement>(host, '.composer-env-telemetry-row')
         if (expect === 'hidden') { assert.ok(row === null, JSON.stringify(extra)); return }
         assert.ok(row !== null, JSON.stringify(extra))
@@ -211,8 +209,7 @@ describe('composer short-screen fold & env telemetry', () => {
     // Editable environment (idle conversation before the first message) keeps its fields and validation error.
     const idle = conv({ status: 'idle', pendingAskCount: 0 })
     const store = makeTestStore({ conversations: [idle], profiles: [profile], conversationDetails: { 1: { ...idle, entries: [] } } })
-    await withStoreRoot(store, e(Composer, { conversation: idle, prefill: null }), async ({ host }) => {
-      await waitForComposerEditor(host)
+    await withComposerEditor(store, idle, async ({ host }) => {
       const cwdInput = q<HTMLInputElement>(host, '.composer-env-bar input[aria-label="Conversation working directory"]')!
       assert.ok(cwdInput !== null && q(host, '.composer-env-select') !== null && q(host, '.composer-env-telemetry-row') === null)
       await actType(cwdInput, 'relative/path')

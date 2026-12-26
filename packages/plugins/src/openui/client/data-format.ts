@@ -77,15 +77,15 @@ function formatDateTime(ms: number, locale: HelmxLocale, withTime: boolean): str
 }
 
 const NUMBER_INTL = new Map<string, Intl.NumberFormat>()
-/** Locale-grouped fixed-point number (`1,234.50`), cached per locale+decimals. */
-function groupedFixed(n: number, locale: HelmxLocale, decimals: number): string {
-  const key = `${locale}:${decimals}`
+/** Fixed precision for display cells, up to two decimals for compact group labels. */
+function groupedNumber(n: number, locale: HelmxLocale, decimals?: number): string {
+  const key = `${locale}:${decimals ?? 'auto'}`
   let fmt = NUMBER_INTL.get(key)
   if (!fmt) {
-    fmt = new Intl.NumberFormat(LOCALE_TAG[locale], { minimumFractionDigits: decimals, maximumFractionDigits: decimals })
+    fmt = new Intl.NumberFormat(LOCALE_TAG[locale], { minimumFractionDigits: decimals, maximumFractionDigits: decimals ?? 2 })
     NUMBER_INTL.set(key, fmt)
   }
-  return fmt.format(roundTo(n, decimals))
+  return fmt.format(decimals === undefined ? n : roundTo(n, decimals))
 }
 
 /** Format one scalar for display; missing/invalid input yields `placeholder` rather than "NaN"/"Invalid Date". */
@@ -96,38 +96,29 @@ export function formatSpecValue(value: unknown, options: FormatSpecValueOptions 
     // Mirrors spec-normalize's formatSpecText: `undefined` is a missing value, `null` is a shown literal;
     // the explicit `text` kind uses '' for both so exported cells stay empty.
     if (value === undefined || value === null || (typeof value === 'number' && !Number.isFinite(value))) return format === 'text' ? '' : value === null ? 'null' : placeholder
-    if (typeof value === 'string') return value
-    if (typeof value === 'number') return String(value)
-    if (typeof value === 'boolean') return String(value)
-    try { return JSON.stringify(value) ?? placeholder } catch { return String(value) }
+    return formatSpecText(value, placeholder)
   }
   const wrap = (text: string): string => `${options.prefix ?? ''}${text}${options.suffix ?? ''}`
   if (format === 'date' || format === 'datetime') {
     const ms = toEpochMs(value)
     return ms === null ? placeholder : wrap(formatDateTime(ms, locale, format === 'datetime'))
   }
-  if (format === 'bytes') {
+  if (format === 'bytes' || format === 'duration') {
     const n = toFiniteNumber(value)
     if (n === null || n < 0) return placeholder
-    // formatBytes emits its own placeholder for undefined; we pre-validate so a real value never degrades.
-    return wrap(formatBytes(n))
-  }
-  if (format === 'duration') {
-    const n = toFiniteNumber(value)
-    if (n === null || n < 0) return placeholder
-    const text = formatDurationMs(n)
+    const text = format === 'bytes' ? formatBytes(n) : formatDurationMs(n)
     return text === '' ? placeholder : wrap(text)
   }
   if (format === 'percent' && typeof value === 'string' && PERCENT_SUFFIX_RE.test(value)) {
     // Already a percentage string ("42%") is echoed numerically instead of being multiplied again.
     const n = toFiniteNumber(value.replace(PERCENT_SUFFIX_RE, ''))
-    return n === null ? placeholder : wrap(`${groupedFixed(n, locale, clampDecimals(options.decimals, 1))}%`)
+    return n === null ? placeholder : wrap(`${groupedNumber(n, locale, clampDecimals(options.decimals, 1))}%`)
   }
   const n = toFiniteNumber(value)
   if (n === null) return placeholder
   switch (format) {
-    case 'integer': return wrap(groupedFixed(Math.round(n) === 0 ? 0 : Math.round(n), locale, 0))
-    case 'number': return wrap(groupedFixed(n, locale, clampDecimals(options.decimals, 2)))
+    case 'integer': return wrap(groupedNumber(Math.round(n) === 0 ? 0 : Math.round(n), locale, 0))
+    case 'number': return wrap(groupedNumber(n, locale, clampDecimals(options.decimals, 2)))
     case 'compact': {
       const decimals = clampDecimals(options.decimals, 1)
       const abs = Math.abs(n)
@@ -139,13 +130,13 @@ export function formatSpecValue(value: unknown, options: FormatSpecValueOptions 
     }
     case 'percent': {
       // Contract: `value` is a fraction (0.42 -> "42.0%"), matching Progress and most APIs.
-      return wrap(`${groupedFixed(n * 100, locale, clampDecimals(options.decimals, 1))}%`)
+      return wrap(`${groupedNumber(n * 100, locale, clampDecimals(options.decimals, 1))}%`)
     }
     case 'currency': {
       const decimals = clampDecimals(options.decimals, 2)
       const code = (options.currency ?? options.unit)?.trim()
       const sign = n < 0 ? '-' : ''
-      const body = groupedFixed(Math.abs(n), locale, decimals)
+      const body = groupedNumber(Math.abs(n), locale, decimals)
       if (code !== undefined && code !== '') {
         // An explicit 3-letter ISO code renders as `USD 1,234.00`; anything else is used verbatim as a symbol.
         const isIsoCode = /^[A-Z]{3}$/.test(code)
@@ -153,7 +144,7 @@ export function formatSpecValue(value: unknown, options: FormatSpecValueOptions 
       }
       return wrap(`${sign}${CURRENCY_SYMBOL[locale]}${body}`)
     }
-    default: return wrap(groupedFixed(n, locale, clampDecimals(options.decimals, 2)))
+    default: return wrap(groupedNumber(n, locale, clampDecimals(options.decimals, 2)))
   }
 }
 
@@ -173,21 +164,17 @@ export function formatSignedDelta(delta: number, decimals = 1): string {
 /** Locale-grouped number (`1,234,567`), cached formatter; non-finite yields the placeholder. */
 export function formatGroupedNumber(value: unknown, locale: HelmxLocale = 'en', placeholder = '—'): string {
   const n = toFiniteNumber(value)
-  if (n === null) return placeholder
-  const key = `${locale}:auto`
-  let fmt = NUMBER_INTL.get(key)
-  if (!fmt) { fmt = new Intl.NumberFormat(LOCALE_TAG[locale], { maximumFractionDigits: 2 }); NUMBER_INTL.set(key, fmt) }
-  return fmt.format(n)
+  return n === null ? placeholder : groupedNumber(n, locale)
 }
 
 export const records = (raw: unknown): Record<string, unknown>[] => Array.isArray(raw) ? raw.filter(isRecord) : []
 
 export const str = (v: unknown, fallback = ''): string => (typeof v === 'string' ? v : typeof v === 'number' || typeof v === 'boolean' ? String(v) : fallback)
 
-export function formatSpecText(value: unknown): string {
-  if (value === undefined) return '—'
+export function formatSpecText(value: unknown, placeholder = '—'): string {
+  if (value === undefined) return placeholder
   if (value === null) return 'null'
   if (typeof value === 'string') return value
   if (typeof value === 'number' || typeof value === 'boolean') return String(value)
-  try { return JSON.stringify(value) ?? '—' } catch { return String(value) }
+  try { return JSON.stringify(value) ?? placeholder } catch { return String(value) }
 }

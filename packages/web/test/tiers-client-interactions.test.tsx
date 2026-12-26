@@ -3,23 +3,23 @@
  */
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
-import { beforeAll, describe, test } from 'vitest'
+import { describe, test } from 'vitest'
 import * as React from 'react'
 import { TIERS_COPY } from '../../plugins/src/tiers/client/copy.ts'
 import { TIERS_PLUGIN_ID, TIERS_SCREEN_ID, TIERS_STATE_DOC, filterTierItems, parseTiersStateDoc, synthesizeTierItems, validateTierDraft } from '../../plugins/src/tiers/client/models.ts'
 import { actClick, actKey, actType, buttonByText, ensureHappyDom, mockMatchMedia, mustQuery } from './helpers/dom-harness.js'
-import { makeSpyHost } from './helpers/fixtures.js'
-import { mountWithTestStore } from './helpers/center-harness.js'
+import { makeSpyHost, type TestStoreOverrides } from './helpers/fixtures.js'
+import { withTestStore } from './helpers/center-harness.js'
 
 ensureHappyDom()
-const { ModelPickerControl, PluginClientContext } = await import('@helmx/plugin-client')
-const { importBuiltinClientModule, mountSharedPluginNamespaces, setBuiltinClientStub } = await import('./helpers/builtin-clients.js')
+const { ModelPickerControl } = await import('@helmx/plugin-client')
+const { importBuiltinClientModule, withBuiltinContext, withBuiltinScreen } = await import('./helpers/builtin-clients.js')
 
 const e = React.createElement
 const EMOJI_RE = /[\u{1F300}-\u{1F9FF}\u{2600}-\u{26FF}\u{2700}-\u{27BF}\u{1F1E6}-\u{1F1FF}]/u
 
-let rawTiersModule: Record<string, unknown>
-let TiersManagerScreen: (props: Record<string, unknown>) => React.ReactElement
+const rawTiersModule = await importBuiltinClientModule('builtin:tiers')
+const TiersManagerScreen = rawTiersModule.TiersManagerScreen as (props: Record<string, unknown>) => React.ReactElement
 
 const TEST_MODELS = [
   { id: 'faux/fast', provider: 'faux', modelId: 'fast', available: true, thinkingLevels: ['off', 'low', 'high'] },
@@ -35,13 +35,16 @@ const TEST_TIERS = [
 
 const makeSpyCtx = (locale: 'en' | 'zh-CN' = 'en') => makeSpyHost({ pluginId: 'builtin:tiers', theme: 'dark', locale })
 
-async function withHost<T>(
-  node: React.ReactElement,
-  fn: (host: HTMLElement, rerender: (next: React.ReactElement) => Promise<void>) => Promise<T> | T,
-  storeOverrides: Parameters<typeof mountWithTestStore>[1] = {},
-): Promise<T> {
-  const mounted = await mountWithTestStore(node, { models: TEST_MODELS, modelDefaults: { modelTiers: TEST_TIERS }, ...storeOverrides })
-  try { return await fn(mounted.container, mounted.rerender) } finally { await mounted.unmount() }
+const catalog = { models: TEST_MODELS, modelDefaults: { modelTiers: TEST_TIERS } }
+const withHost = (node: React.ReactElement, fn: (host: HTMLElement) => Promise<void>) =>
+  withTestStore(node, catalog, ({ container }) => fn(container))
+
+function withManager(
+  ctx: ReturnType<typeof makeSpyCtx>, state: unknown, fn: (host: HTMLElement) => void | Promise<void>,
+  overrides: Pick<TestStoreOverrides, 'modelDefaults'> = {},
+) {
+  const docs = state === undefined ? {} : { state }
+  return withBuiltinContext({ ...catalog, ...overrides, docs }, ctx, e(TiersManagerScreen, { screenId: 'main' }), fn)
 }
 
 const modelRowInPopover = (modelId: string) => {
@@ -56,21 +59,13 @@ const levelChipInPopover = (modelId: string, level: string) => {
 }
 
 describe('tiers-client-interactions', () => {
-  beforeAll(async () => {
-    mountSharedPluginNamespaces()
-    rawTiersModule = await importBuiltinClientModule('builtin:tiers')
-    TiersManagerScreen = rawTiersModule['TiersManagerScreen'] as typeof TiersManagerScreen
-  })
-
   test('TiersManagerScreen: loading, starter cards, drawer validation/create/edit/delete, search, and template tabs/dialog', async () => {
     const ctx = makeSpyCtx()
-    setBuiltinClientStub({ docs: {} })
-    await withHost(e(PluginClientContext.Provider, { value: ctx }, e(TiersManagerScreen, { screenId: 'main' })), (host) =>
+    await withManager(ctx, undefined, (host) =>
       assert.match(host.textContent ?? '', /Loading model tiers/i),
     )
 
-    setBuiltinClientStub({ docs: { state: { tiers: {}, templates: {} } } })
-    await withHost(e(PluginClientContext.Provider, { value: ctx }, e(TiersManagerScreen, { screenId: 'main' })), async (host) => {
+    await withManager(ctx, { tiers: {}, templates: {} }, async (host) => {
       assert.ok(/No model tiers yet/i.test(host.textContent ?? '') && /Starter tiers/i.test(host.textContent ?? ''))
       assert.deepEqual([...host.querySelectorAll<HTMLElement>('.helmx-list-row[data-starter-tier]')].map((r) => r.getAttribute('data-starter-tier')), ['scout', 'coder', 'senior', 'architect', 'reviewer'])
       await actClick(mustQuery(host, '.helmx-list-row[data-starter-tier="coder"] .helmx-list-row-trigger'))
@@ -82,19 +77,15 @@ describe('tiers-client-interactions', () => {
       assert.ok(/concrete target model/i.test(drawer.textContent ?? '') && ctx.actionCalls.length === 0)
     })
 
-    setBuiltinClientStub({
-      docs: {
-        state: {
-          tiers: { coder: { model: 'faux/workhorse', thinkingLevel: 'high', description: 'Mainline' }, stale: { model: 'faux/removed', description: 'Missing model' } },
-          activeTemplate: 'daily',
-          templates: {
-            daily: { id: 'daily', name: 'Daily Dev', tiers: { coder: { model: 'faux/workhorse', thinkingLevel: 'high' } }, updatedAt: 1_700_000_000_000 },
-            budget: { id: 'budget', name: 'Budget Mode', tiers: { coder: { model: 'faux/fast', thinkingLevel: 'low' } }, updatedAt: 1_700_000_000_100 },
-          },
-        },
+    const populated = {
+      tiers: { coder: { model: 'faux/workhorse', thinkingLevel: 'high', description: 'Mainline' }, stale: { model: 'faux/removed', description: 'Missing model' } },
+      activeTemplate: 'daily',
+      templates: {
+        daily: { id: 'daily', name: 'Daily Dev', tiers: { coder: { model: 'faux/workhorse', thinkingLevel: 'high' } }, updatedAt: 1_700_000_000_000 },
+        budget: { id: 'budget', name: 'Budget Mode', tiers: { coder: { model: 'faux/fast', thinkingLevel: 'low' } }, updatedAt: 1_700_000_000_100 },
       },
-    })
-    await withHost(e(PluginClientContext.Provider, { value: ctx }, e(TiersManagerScreen, { screenId: 'main' })), async (host) => {
+    }
+    await withManager(ctx, populated, async (host) => {
       const text = host.textContent ?? ''
       for (const re of [/Available/, /Unavailable/, /tier\/coder/, /tier\/stale/]) assert.match(text, re)
       assert.ok(!EMOJI_RE.test(text) && host.querySelectorAll('.helmx-list-row[data-tier-id]').length === 2)
@@ -244,8 +235,7 @@ describe('tiers-client-interactions', () => {
 
   test('TiersManagerScreen: per-model thinking default inheritance & useScreenDialog push/replace history', async () => {
     const ctx = makeSpyCtx()
-    setBuiltinClientStub({ docs: { state: { tiers: {}, templates: {} } } })
-    await withHost(e(PluginClientContext.Provider, { value: ctx }, e(TiersManagerScreen, { screenId: 'main' })), async (host) => {
+    await withManager(ctx, { tiers: {}, templates: {} }, async (host) => {
       const openCreate = async (id: string) => {
         await actClick(buttonByText(host, 'Add tier'))
         const drawer = mustQuery(document.body, '.tiers-dialog')
@@ -284,31 +274,22 @@ describe('tiers-client-interactions', () => {
       assert.deepEqual(ctx.actionCalls[3], { actionId: 'set', input: { id: 'coder', model: 'faux/fast' } })
     }, { modelDefaults: { modelTiers: TEST_TIERS, modelThinkingLevels: { 'faux/workhorse': 'medium', 'faux/flagship': 'high' } } })
 
-    setBuiltinClientStub({ docs: { state: { tiers: { coder: { model: 'faux/workhorse', description: 'Daily coding workhorse' }, architect: { model: 'faux/flagship', description: 'Architecture and reviews' } }, templates: {} } } })
-    let params: Record<string, string> = {}
-    const paramCalls: Array<{ patch: Record<string, string | undefined>; options?: { push?: boolean } }> = []
-    const screenEl = () => e(PluginClientContext.Provider, { value: ctx }, e(TiersManagerScreen, {
-      pluginId: 'builtin:tiers', screenId: 'main', isSplit: false, inlineDialog: true, params,
-      setParams: (patch: Record<string, string | undefined>, options?: { push?: boolean }) => {
-        paramCalls.push({ patch, options })
-        const next = { ...params }
-        for (const [k, v] of Object.entries(patch)) { if (v === undefined) delete next[k]; else next[k] = v }
-        params = next
-      },
-    }))
-    await withHost(screenEl(), async (host, rerender) => {
+    const docs = { state: { tiers: {
+      coder: { model: 'faux/workhorse', description: 'Daily coding workhorse' },
+      architect: { model: 'faux/flagship', description: 'Architecture and reviews' },
+    }, templates: {} } }
+    await withBuiltinScreen({ ...catalog, docs }, ctx, scope => e(TiersManagerScreen, {
+      pluginId: 'builtin:tiers', screenId: 'main', inlineDialog: true, ...scope,
+    }), async ({ host, patches: paramCalls }) => {
       await actClick(mustQuery(host, '[data-tier-id="coder"] .helmx-list-row-trigger'))
       assert.deepEqual(paramCalls.at(-1), { patch: { edit: 'coder', create: undefined }, options: { push: true } })
-      await rerender(screenEl())
       assert.ok(host.querySelector('.tiers-dialog') !== null)
 
       await actClick(mustQuery(host, '[data-tier-id="architect"] .helmx-list-row-trigger'))
       assert.deepEqual(paramCalls.at(-1), { patch: { edit: 'architect', create: undefined }, options: undefined })
-      await rerender(screenEl())
 
       await actClick(mustQuery(document.body, '.helmx-modal button[aria-label="Close"]'))
       assert.deepEqual(paramCalls.at(-1), { patch: { edit: undefined, create: undefined }, options: undefined })
-      await rerender(screenEl())
       assert.ok(host.querySelector('.tiers-dialog') === null)
 
       await actClick(buttonByText(host, 'Add tier'))

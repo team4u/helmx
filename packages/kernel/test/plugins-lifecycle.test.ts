@@ -1,15 +1,13 @@
 /** PluginHost lifecycle: live-task protection, rollback/stop ordering, epoch isolation, async races, HTTP stop-failure bridge, and redacted diagnostics. */
+import { rejectsCode, throwsCode } from './helpers/errors.js'
 import { test } from 'vitest'
 import assert from 'node:assert/strict'
 import { existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { SecretStash } from '../src/services/index.js'
-import { ProcessTokenAuthority } from '../src/shared/process-token-authority.js'
-import { createHubHandler, type KernelHttpTarget } from '@helmx/hub-http'
+import { setupAuthedHandler } from './helpers/http-api.js'
 import { createDiagnosticEmitter, type KernelDiagnosticEvent } from '../src/runtime/index.js'
-import { AccountService } from '@helmx/platform'
 import type { PluginDefinition } from '@helmx/protocol'
-import type { PluginHost } from '../src/plugins/index.js'
 import { pluginDataDirName } from '../src/plugins/plugin-dir-name.js'
 import { deferred, sleep, useTempDir } from './helpers.js'
 import {
@@ -19,8 +17,6 @@ import {
   makeInput,
   makeTestPlugin,
   openTestPluginHost,
-  rejectsCode,
-  throwsCode,
 } from './helpers/plugin-fixture.js'
 import { openTestRuntime } from './helpers/runtime-fixture.js'
 
@@ -35,26 +31,6 @@ function brokenEmitBackend(events?: string[]) {
     origEmit.call(backend, type, payload)
   }
   return { backend, breakEmit: () => { broken = true } }
-}
-
-async function setupAuthedHandler(dataDir: string, plugins: PluginHost, password: string, stash?: SecretStash) {
-  const kernel = {
-    dataDir,
-    auth: new AccountService(dataDir),
-    processTokens: new ProcessTokenAuthority(dataDir),
-    events: { response: () => new Response(null, { status: 500 }) },
-    plugins,
-    ...(stash ? { stash } : {}),
-  } as unknown as KernelHttpTarget
-  const handler = createHubHandler(kernel)
-  const setup = await handler(new Request('http://127.0.0.1:3202/api/auth/setup', {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ password }),
-  }))
-  assert.equal(setup.status, 200)
-  const { token } = (await setup.json()) as { token: string }
-  return { handler, headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' } }
 }
 
 test('disable rejects 409 plugin_has_live_tasks for in-flight actions, hooks, spawn tasks, and custom tasks', async (t) => {
@@ -297,7 +273,7 @@ test('real HTTP bridge: stop failure redacts secrets & serializes diagnostics (s
   stash.addRedaction(secretValue)
   const { host: httpHost, dataDir, eventPayloads } = await openTestPluginHost(t, { prefix: 'helmx-plugins-http-' })
   await httpHost.register(fullPlugin('p:http', () => { throw new Error(`stop failed contains secret ${secretValue}`) }))
-  const { handler, headers } = await setupAuthedHandler(dataDir, httpHost, 'pw-stopfail-test', stash)
+  const { handler, headers } = await setupAuthedHandler(dataDir, httpHost, 'pw-stopfail-test', 500, stash)
 
   const before = changedPayloadsOf(eventPayloads).length
   const res = await handler(new Request('http://127.0.0.1:3202/api/plugins/p:http/disable', { method: 'POST', headers }))
@@ -315,7 +291,7 @@ test('real HTTP bridge: stop failure redacts secrets & serializes diagnostics (s
   const { host: dblHost, dataDir: dblDir } = await openTestPluginHost(t, { prefix: 'helmx-plugins-http2-', host: backend })
   await dblHost.register(fullPlugin('p:dbl', () => { throw new Error('stop double failed diagnose') }))
   breakEmit()
-  const { handler: h2, headers: hdr2 } = await setupAuthedHandler(dblDir, dblHost, 'pw-dbl-test')
+  const { handler: h2, headers: hdr2 } = await setupAuthedHandler(dblDir, dblHost, 'pw-dbl-test', 500)
   const res2 = await h2(new Request('http://127.0.0.1:3202/api/plugins/p:dbl/disable', { method: 'POST', headers: hdr2 }))
   assert.equal(res2.status, 500)
   const b2 = (await res2.json()) as { error: { code: string; details: { stopErrors: Array<{ serviceId: string; error: { message: string } }>; eventError: { name: string; message: string } } } }
@@ -346,8 +322,9 @@ test('plugin.changed emits on state transitions with per-plugin UI and never on 
     ctx.ui.screen({ id: 'graph', label: 'graph' })
     ctx.ui.sidebarItem({ id: 'home', label: 'main page' })
   }))
-  const latestUi = () => changedPayloadsOf(eventPayloads).at(-1)! as { plugin: { id: string }; ui: Array<{ surface: string; spec: { id?: string } }> }
-  assert.deepEqual(latestUi().ui.map((u) => `${u.surface}:${String(u.spec.id)}`).sort(), ['screen:graph', 'sidebar.item:home'])
+  const specId = (spec: unknown) => String((spec as { id?: string }).id)
+  const latestUi = () => changedPayloadsOf(eventPayloads).at(-1)!
+  assert.deepEqual(latestUi().ui.map((u) => `${u.surface}:${specId(u.spec)}`).sort(), ['screen:graph', 'sidebar.item:home'])
 
   await host.disable('p:ui-sync')
   assert.deepEqual(latestUi().ui, [])
@@ -358,7 +335,7 @@ test('plugin.changed emits on state transitions with per-plugin UI and never on 
 
   await host.register(makeTestPlugin('p:other', (ctx) => { ctx.ui.screen({ id: 'other-screen', label: 'another' }) }))
   assert.equal(latestUi().plugin.id, 'p:other')
-  assert.ok(latestUi().ui.every((u) => String(u.spec.id) === 'other-screen'))
+  assert.ok(latestUi().ui.every((u) => specId(u.spec) === 'other-screen'))
 })
 
 test('rollbackIsolatedPlugin emits redacted diagnostics in standalone PluginHost and KernelRuntime', async (t) => {

@@ -11,7 +11,7 @@ import {
   SEND_STARTUP_GRACE_MS,
   STATE_DEBOUNCE_MS,
   type TerminalAgentSignal,
-  type TerminalAgentSignalKind,
+  type TerminalDetailedRuntime,
   type TerminalAgentSignalSource,
   type TerminalAttentionTone,
   type TerminalProcessState,
@@ -338,12 +338,6 @@ export interface AgentScreenClassification {
 
 const arraysEqual = (a: readonly string[], b: readonly string[]) => a.length === b.length && a.every((v, i) => v === b[i])
 
-function findLine(lines: readonly string[], needle: string): string | undefined {
-  const l = needle.toLowerCase()
-  for (let i = lines.length - 1; i >= 0; i -= 1) if (lines[i]!.toLowerCase().includes(l)) return sanitizeSignalSummary(lines[i])
-  return undefined
-}
-
 function findBackgroundTasksWorkingSummary(bottom15: readonly string[]): string | undefined {
   const ruleIdx: number[] = []
   bottom15.forEach((l, i) => { if (HORIZONTAL_RULE_RE.test(l)) ruleIdx.push(i) })
@@ -361,121 +355,81 @@ function findBackgroundTasksWorkingSummary(bottom15: readonly string[]): string 
   return sanitizeSignalSummary([...bottom5].reverse().find((l) => AGY_AGENT_DOCK_RE.test(l)) ?? tasksLine) ?? ''
 }
 
-interface ScreenEvalContext {
-  readonly recent: readonly string[]
-  readonly lower: string
-  readonly bottom15: readonly string[]
-  readonly bottom12: readonly string[]
-  readonly bottom8: readonly string[]
-  readonly bottom6: readonly string[]
-  readonly bottom3: readonly string[]
-  readonly paneTitle: string
-  readonly extraBlocked?: readonly string[]
-  readonly extraWorking?: readonly string[]
+interface ScreenInput {
+  screenLines: readonly string[]
+  paneTitle?: string
+  extraBlockedPatterns?: readonly string[]
+  extraWorkingPatterns?: readonly string[]
 }
-type ScreenClassifierRule = (ctx: ScreenEvalContext) => AgentScreenClassification | undefined
 
 const SKIP_OVERLAY: AgentScreenClassification = { kind: 'idle_hint', source: 'output_heuristic', confidence: 'low', skipUpdate: true }
-const makeHit = (kind: AgentScreenClassification['kind'], summary: string | undefined, source: AgentScreenClassification['source'] = 'output_heuristic'): AgentScreenClassification =>
+const makeHit = (kind: AgentScreenClassification['kind'], summary?: string, source: AgentScreenClassification['source'] = 'output_heuristic'): AgentScreenClassification =>
   ({ kind, source, confidence: 'medium', ...(summary ? { summary } : {}) })
-const hasAny = (haystack: string, needles: readonly string[]) => needles.some((n) => haystack.includes(n))
 
-function buildScreenContext(input: { screenLines: readonly string[]; paneTitle?: string; extraBlockedPatterns?: readonly string[]; extraWorkingPatterns?: readonly string[] }): ScreenEvalContext {
-  const nonEmpty = input.screenLines.map((l) => stripAnsiAndControl(l, false)).filter((l) => l.trim().length > 0)
-  const recent = nonEmpty.slice(-60)
-  return {
-    recent, lower: recent.join('\n').toLowerCase(),
-    bottom15: nonEmpty.slice(-15), bottom12: nonEmpty.slice(-12), bottom8: nonEmpty.slice(-8), bottom6: nonEmpty.slice(-6), bottom3: nonEmpty.slice(-3),
-    paneTitle: input.paneTitle ?? '', extraBlocked: input.extraBlockedPatterns, extraWorking: input.extraWorkingPatterns,
+export function classifyAgentScreen(agent: DetectedAgentKind | null, input: ScreenInput): AgentScreenClassification {
+  const title = input.paneTitle ?? ''
+  const recent = input.screenLines.map((line) => stripAnsiAndControl(line, false)).filter((line) => line.trim()).slice(-60)
+  const lower = recent.join('\n').toLowerCase()
+  const has = (...needles: string[]) => needles.some((needle) => lower.includes(needle))
+  // Prefer the most specific prompt, then the last matching line for that prompt.
+  const attention = (...prompts: string[]) => {
+    for (const prompt of prompts) {
+      const summary = matchTailSubstring(recent, 60, [prompt], 0)
+      if (summary !== undefined) return makeHit('needs_attention', summary)
+    }
+    return makeHit('needs_attention')
   }
+
+  // Overlay and approval rules must precede both custom patterns and activity signals.
+  if (agent === 'agy') {
+    if (has('requesting permission for:') && has('do you want to proceed?', 'tab amend', 'edit command')) {
+      return attention('requesting permission for:', 'do you want to proceed?')
+    }
+    if (has('do you trust the contents of this project?') && has('yes, i trust this folder', 'enter confirm')) {
+      return makeHit('needs_attention', 'Do you trust the contents of this project?')
+    }
+  } else if (agent === 'claude') {
+    const footer = recent.slice(-3).join('\n').toLowerCase()
+    if (footer.includes('showing detailed transcript') && ['ctrl+o', 'ctrl+e', '↑↓ scroll', '? for shortcuts'].some((s) => footer.includes(s))) return SKIP_OVERLAY
+    if (has('select model') && has('enter to set as default') && has('esc to cancel') && !has('do you want to proceed?', 'enter to select')) return SKIP_OVERLAY
+    const form = has('esc to cancel') && (has('enter to confirm', 'enter to select', 'run a dynamic workflow?') || recent.some((l) => CLAUDE_MCP_ELICITATION_HEADER_RE.test(l)))
+    const permission = has('waiting for permission', 'do you want to allow this connection?') ||
+      (has('do you want to proceed?') && (has('esc to cancel', 'bash command', 'tab to amend', 'ctrl+e to explain') || recent.some((l) => CLAUDE_YES_OPTION_RE.test(l))))
+    if (form || permission) return attention('do you want to proceed?', 'waiting for permission', 'esc to cancel')
+  } else if (agent === 'codex') {
+    if (has('↑/↓ to scroll') && has('pgup/pgdn to') && has('q to quit')) return SKIP_OVERLAY
+    if (title.includes('Action Required')) return makeHit('needs_attention', sanitizeSignalSummary(title), 'tmux_meta')
+    if (has('press enter to confirm or esc to cancel', 'allow command?', 'enter to submit answer', 'enter to submit all', 'do you trust the contents of this directory?')) {
+      return attention('allow command?', 'press enter to confirm or esc to cancel', 'do you trust the contents of this directory?', 'enter to submit')
+    }
+  }
+  const blocked = matchBlockedTailHeuristic(recent, input.extraBlockedPatterns)
+  if (blocked !== undefined) return makeHit('needs_attention', blocked)
+
+  const titleSpinner = agent === 'codex' ? CODEX_TITLE_SPINNER_RE : GENERIC_TITLE_WORKING_RE
+  if (agent !== 'agy' && titleSpinner.test(title)) return makeHit('working', sanitizeSignalSummary(title), 'tmux_meta')
+  const titleIdle = agent === 'claude' ? CLAUDE_TITLE_IDLE_RE.test(title) : agent === 'codex' && title.trim() !== ''
+  const idle = makeHit('idle_hint', undefined, titleIdle ? 'tmux_meta' : 'output_heuristic')
+  if (agent === 'claude') {
+    const tail = recent.slice(-12)
+    const line = tail.find((l) => /esc to interrupt/i.test(l)) ?? tail.find((l) => CLAUDE_BG_AGENTS_RE.test(l)) ?? tail.find((l) => CLAUDE_LIVE_TURN_SPINNER_RE.test(l))
+    if (line !== undefined || CLAUDE_BG_MCP_RE.test(tail.join('\n'))) return makeHit('working', sanitizeSignalSummary(line ?? tail.at(-1)))
+  } else if (agent === 'codex') {
+    if (has('■ conversation interrupted')) return idle
+    const line = recent.slice(-3).find((l) => CODEX_SCREEN_WORKING_RE.test(l.trim()))
+    if (line !== undefined) return makeHit('working', sanitizeSignalSummary(line))
+  } else {
+    const spinner = recent.find((l) => GENERIC_SPINNER_WORKING_RE.test(l))
+    if (spinner !== undefined) return makeHit('working', sanitizeSignalSummary(spinner))
+    const tasks = findBackgroundTasksWorkingSummary(recent.slice(-15))
+    if (tasks !== undefined) return makeHit('working', tasks)
+  }
+  const working = matchWorkingTailHeuristic(recent, input.extraWorkingPatterns) ??
+    (agent === null || agent === 'agy' ? matchTailSubstring(recent, agent === 'agy' ? 8 : 6, ['esc to interrupt'], 0) : undefined)
+  return working === undefined ? idle : makeHit('working', working)
 }
 
-const blockedTailRule: ScreenClassifierRule = (c) => { const h = matchBlockedTailHeuristic(c.bottom8, c.extraBlocked); return h !== undefined ? makeHit('needs_attention', h) : undefined }
-const genericSpinnerRule: ScreenClassifierRule = (c) => { const l = c.recent.find((x) => GENERIC_SPINNER_WORKING_RE.test(x)); return l !== undefined ? makeHit('working', sanitizeSignalSummary(l)) : undefined }
-const bgTasksRule: ScreenClassifierRule = (c) => { const s = findBackgroundTasksWorkingSummary(c.bottom15); return s !== undefined ? makeHit('working', s) : undefined }
-const presetWorkingRule: ScreenClassifierRule = (c) => { const h = matchWorkingTailHeuristic(c.bottom6, c.extraWorking); return h !== undefined ? makeHit('working', h) : undefined }
-const titleWorkingRule = (re: RegExp): ScreenClassifierRule => (c) => (re.test(c.paneTitle) ? makeHit('working', sanitizeSignalSummary(c.paneTitle), 'tmux_meta') : undefined)
-const escInterruptRule = (slice: 'bottom6' | 'bottom8'): ScreenClassifierRule => (c) => {
-  const h = findLine(c[slice], 'esc to interrupt')
-  return h !== undefined ? makeHit('working', h) : undefined
-}
-
-const SCREEN_CLASSIFIER_RULES: Record<'generic' | DetectedAgentKind, readonly ScreenClassifierRule[]> = {
-  generic: [blockedTailRule, titleWorkingRule(GENERIC_TITLE_WORKING_RE), genericSpinnerRule, bgTasksRule, presetWorkingRule, escInterruptRule('bottom6')],
-  agy: [
-    (c) => {
-      if (c.lower.includes('requesting permission for:') && hasAny(c.lower, ['do you want to proceed?', 'tab amend', 'edit command'])) {
-        return makeHit('needs_attention', findLine(c.recent, 'requesting permission for:') ?? findLine(c.recent, 'do you want to proceed?'))
-      }
-      if (c.lower.includes('do you trust the contents of this project?') && hasAny(c.lower, ['yes, i trust this folder', 'enter confirm'])) {
-        return makeHit('needs_attention', 'Do you trust the contents of this project?')
-      }
-      return undefined
-    },
-    blockedTailRule, genericSpinnerRule, bgTasksRule, presetWorkingRule, escInterruptRule('bottom8'),
-  ],
-  claude: [
-    (c) => {
-      const b3 = c.bottom3.join('\n').toLowerCase()
-      if (b3.includes('showing detailed transcript') && hasAny(b3, ['ctrl+o', 'ctrl+e', '↑↓ scroll', '? for shortcuts'])) return SKIP_OVERLAY
-      if (c.lower.includes('select model') && c.lower.includes('enter to set as default') && c.lower.includes('esc to cancel') && !c.lower.includes('do you want to proceed?') && !c.lower.includes('enter to select')) return SKIP_OVERLAY
-      return undefined
-    },
-    (c) => {
-      const blockedForm = c.lower.includes('esc to cancel') && (hasAny(c.lower, ['enter to confirm', 'enter to select', 'run a dynamic workflow?']) || c.recent.some((l) => CLAUDE_MCP_ELICITATION_HEADER_RE.test(l)))
-      const permWait = hasAny(c.lower, ['waiting for permission', 'do you want to allow this connection?']) ||
-        (c.lower.includes('do you want to proceed?') && (hasAny(c.lower, ['esc to cancel', 'bash command', 'tab to amend', 'ctrl+e to explain']) || c.recent.some((l) => CLAUDE_YES_OPTION_RE.test(l))))
-      if (!blockedForm && !permWait) return undefined
-      return makeHit('needs_attention', findLine(c.recent, 'do you want to proceed?') ?? findLine(c.recent, 'waiting for permission') ?? findLine(c.recent, 'esc to cancel'))
-    },
-    blockedTailRule,
-    titleWorkingRule(GENERIC_TITLE_WORKING_RE),
-    (c) => {
-      const line = c.bottom12.find((l) => /esc to interrupt/i.test(l)) ?? c.bottom12.find((l) => CLAUDE_BG_AGENTS_RE.test(l)) ?? c.bottom12.find((l) => CLAUDE_LIVE_TURN_SPINNER_RE.test(l))
-      return (line !== undefined || CLAUDE_BG_MCP_RE.test(c.bottom12.join('\n'))) ? makeHit('working', sanitizeSignalSummary(line ?? c.bottom12[c.bottom12.length - 1])) : undefined
-    },
-    presetWorkingRule,
-  ],
-  codex: [
-    (c) => (c.lower.includes('↑/↓ to scroll') && c.lower.includes('pgup/pgdn to') && c.lower.includes('q to quit') ? SKIP_OVERLAY : undefined),
-    (c) => (c.paneTitle.includes('Action Required') ? makeHit('needs_attention', sanitizeSignalSummary(c.paneTitle), 'tmux_meta') : undefined),
-    (c) => {
-      if (!hasAny(c.lower, ['press enter to confirm or esc to cancel', 'allow command?', 'enter to submit answer', 'enter to submit all', 'do you trust the contents of this directory?'])) return undefined
-      return makeHit('needs_attention', findLine(c.recent, 'allow command?') ?? findLine(c.recent, 'press enter to confirm or esc to cancel') ?? findLine(c.recent, 'do you trust the contents of this directory?') ?? findLine(c.recent, 'enter to submit'))
-    },
-    blockedTailRule,
-    titleWorkingRule(CODEX_TITLE_SPINNER_RE),
-    (c) => {
-      if (c.lower.includes('■ conversation interrupted')) return undefined
-      const line = c.bottom3.find((l) => CODEX_SCREEN_WORKING_RE.test(l.trim()))
-      return line !== undefined ? makeHit('working', sanitizeSignalSummary(line)) : presetWorkingRule(c)
-    },
-  ],
-}
-
-function evaluateRules(rules: readonly ScreenClassifierRule[], ctx: ScreenEvalContext, idleSource: AgentScreenClassification['source'] = 'output_heuristic'): AgentScreenClassification {
-  for (const rule of rules) { const hit = rule(ctx); if (hit !== undefined) return hit }
-  return { kind: 'idle_hint', source: idleSource, confidence: 'medium' }
-}
-
-export function classifyGenericAgentScreen(input: { screenLines: readonly string[]; paneTitle?: string; extraBlockedPatterns?: readonly string[]; extraWorkingPatterns?: readonly string[] }): AgentScreenClassification {
-  return evaluateRules(SCREEN_CLASSIFIER_RULES.generic, buildScreenContext(input))
-}
-
-export function classifyAgentScreen(agentKind: DetectedAgentKind, input: { screenLines: readonly string[]; paneTitle?: string; extraBlockedPatterns?: readonly string[]; extraWorkingPatterns?: readonly string[] }): AgentScreenClassification {
-  const ctx = buildScreenContext(input)
-  const idleSource: AgentScreenClassification['source'] =
-    agentKind === 'claude' ? (CLAUDE_TITLE_IDLE_RE.test(ctx.paneTitle) ? 'tmux_meta' : 'output_heuristic')
-      : agentKind === 'codex' ? (ctx.paneTitle.trim().length > 0 ? 'tmux_meta' : 'output_heuristic')
-        : 'output_heuristic'
-  return evaluateRules(SCREEN_CLASSIFIER_RULES[agentKind], ctx, idleSource)
-}
-
-export interface TerminalStateSnapshot {
-  processState: TerminalProcessState; agentSignal: TerminalAgentSignal; unreadAttention: boolean
-  foregroundCommand?: string; activeProcess?: string; paneTitle?: string; exitCode?: number | null
-  errorMessage?: string; lastActivityAt?: number
-}
+export type TerminalStateSnapshot = Omit<TerminalDetailedRuntime, 'id' | 'attachedClients' | 'cols' | 'rows'>
 export interface TerminalPresetPolicy {
   statusStrategy?: TerminalStatusStrategy; blockedPatterns?: readonly string[]; workingPatterns?: readonly string[]
 }
@@ -523,15 +477,8 @@ export class TerminalStateMachine {
   readonly #onPendingIdleChange?: (active: boolean) => void
   readonly #oscParser = new OscBellParser()
 
-  #processState: TerminalProcessState = 'starting'
-  #agentSignal: TerminalAgentSignal
-  #unreadAttention = false
+  readonly #state: Omit<TerminalStateSnapshot, 'activeProcess'>
   #focusedClients = 0
-  #foregroundCommand?: string
-  #paneTitle?: string
-  #exitCode?: number | null
-  #errorMessage?: string
-  #lastActivityAt?: number
   #detectedRuntimeAgent: DetectedAgentKind | null = null
   #detectedRuntimeProcess: string | null = null
   #hasHookState = false
@@ -564,16 +511,23 @@ export class TerminalStateMachine {
     this.#now = options.now ?? (() => Date.now())
     this.#onChange = options.onChange
     this.#onPendingIdleChange = options.onPendingIdleChange
-    this.#agentSignal = { kind: 'unknown', source: 'none', confidence: 'low', updatedAt: this.#now() }
+    this.#state = {
+      processState: 'starting', unreadAttention: false,
+      agentSignal: { kind: 'unknown', source: 'none', confidence: 'low', updatedAt: this.#now() },
+    }
   }
 
+  get processState() { return this.#state.processState }
+  get foregroundCommand() { return this.#state.foregroundCommand }
+  get signalKind() { return this.#state.agentSignal.kind }
+
   get activeAgentKind(): DetectedAgentKind | null {
-    return this.#presetAgentKind ?? detectAgentKindFromCommand(this.#foregroundCommand) ?? this.#detectedRuntimeAgent
+    return this.#presetAgentKind ?? detectAgentKindFromCommand(this.#state.foregroundCommand) ?? this.#detectedRuntimeAgent
   }
 
   get activeProcess(): string | undefined {
     if (this.#lockedPresetProcess !== null) return this.#lockedPresetProcess
-    const fg = this.#foregroundCommand?.trim() ?? ''
+    const fg = this.#state.foregroundCommand?.trim() ?? ''
     if (!fg || isInteractiveShellCommand(fg)) return 'shell'
     if (this.#detectedRuntimeProcess !== null) return this.#detectedRuntimeProcess
     return detectAgentKindFromCommand(fg) ?? (normalizeCommandName(fg) || undefined)
@@ -581,7 +535,7 @@ export class TerminalStateMachine {
 
   get effectiveStatusStrategy(): TerminalStatusStrategy { return this.#runtimePresetPolicy?.statusStrategy ?? this.#presetPolicy.statusStrategy ?? 'shell' }
   isHeuristicAgentActive(): boolean {
-    return this.activeAgentKind !== null || (this.effectiveStatusStrategy === 'agent-heuristic' && !isInteractiveShellCommand(this.#foregroundCommand))
+    return this.activeAgentKind !== null || (this.effectiveStatusStrategy === 'agent-heuristic' && !isInteractiveShellCommand(this.#state.foregroundCommand))
   }
 
   updatePresetPolicy(policy: TerminalPresetPolicy): boolean {
@@ -590,7 +544,9 @@ export class TerminalStateMachine {
     return !samePolicy(prev, this.#presetPolicy)
   }
 
-  setRuntimePresetPolicy(policy: TerminalPresetPolicy | null): boolean {
+  syncForegroundPolicy(fg: string | undefined, resolve: (command: string) => TerminalPresetPolicy | null): boolean {
+    const command = fg?.trim()
+    const policy = this.#presetPolicy.statusStrategy === 'shell' && command && !isInteractiveShellCommand(command) ? resolve(command) : null
     const prev = this.#runtimePresetPolicy
     this.#runtimePresetPolicy = policy && copyPolicy(policy)
     return !samePolicy(prev, this.#runtimePresetPolicy)
@@ -602,26 +558,20 @@ export class TerminalStateMachine {
   isInSendGrace(): boolean { return this.#sendGraceUntil > 0 && this.#now() < this.#sendGraceUntil }
 
   get snapshot(): TerminalStateSnapshot {
+    const snapshot: TerminalStateSnapshot = { ...this.#state, agentSignal: { ...this.#state.agentSignal } }
     const activeProcess = this.activeProcess
-    return {
-      processState: this.#processState, agentSignal: { ...this.#agentSignal }, unreadAttention: this.#unreadAttention,
-      ...(this.#foregroundCommand !== undefined ? { foregroundCommand: this.#foregroundCommand } : {}),
-      ...(activeProcess !== undefined ? { activeProcess } : {}),
-      ...(this.#paneTitle !== undefined ? { paneTitle: this.#paneTitle } : {}),
-      ...(this.#exitCode !== undefined ? { exitCode: this.#exitCode } : {}),
-      ...(this.#errorMessage !== undefined ? { errorMessage: this.#errorMessage } : {}),
-      ...(this.#lastActivityAt !== undefined ? { lastActivityAt: this.#lastActivityAt } : {}),
-    }
+    if (activeProcess !== undefined) snapshot.activeProcess = activeProcess
+    return snapshot
   }
 
   setFocusedClients(count: number): void {
     this.#focusedClients = Math.max(0, Math.floor(count))
-    if (this.#focusedClients > 0 && this.#unreadAttention) { this.#unreadAttention = false; this.#emit(true) }
+    if (this.#focusedClients > 0 && this.#state.unreadAttention) { this.#state.unreadAttention = false; this.#emit(true) }
   }
 
   clearUnreadAttention(): boolean {
-    if (this.#disposed || !this.#unreadAttention) return false
-    this.#unreadAttention = false; this.#emit(true); return true
+    if (this.#disposed || !this.#state.unreadAttention) return false
+    this.#state.unreadAttention = false; this.#emit(true); return true
   }
 
   setDetectedRuntimeAgent(kind: DetectedAgentKind | null): void {
@@ -642,51 +592,51 @@ export class TerminalStateMachine {
     if (pending) return
     const deferred = this.#deferredIdleCandidate
     this.#deferredIdleCandidate = undefined
-    if (deferred && !this.#backgroundWorkActive && !this.#hasHookState && this.#processState === 'running' && this.#agentSignal.kind === 'working') {
+    if (deferred && !this.#backgroundWorkActive && !this.#hasHookState && this.#state.processState === 'running' && this.signalKind === 'working') {
       this.#applySignal(deferred)
     }
   }
 
   setBackgroundWorkActive(active: boolean): void {
-    if (this.#disposed || this.#processState !== 'running') { this.#backgroundWorkActive = false; this.#deferredIdleCandidate = undefined; return }
+    if (this.#disposed || this.#state.processState !== 'running') { this.#backgroundWorkActive = false; this.#deferredIdleCandidate = undefined; return }
     if (this.#backgroundWorkActive === active) return
     this.#backgroundWorkActive = active
     const now = this.#now()
     if (active) {
       this.#clearPendingIdle(); this.#deferredIdleCandidate = undefined
       if (this.#pendingSignal?.kind === 'idle_hint') this.#clearDebounce()
-      if (!this.#hasHookState && this.#agentSignal.kind !== 'working' && this.#agentSignal.kind !== 'needs_attention') {
+      if (!this.#hasHookState && this.signalKind !== 'working' && this.signalKind !== 'needs_attention') {
         this.#applySignal({ kind: 'working', source: 'tmux_meta', confidence: 'medium', updatedAt: now })
-      } else if (this.#agentSignal.kind === 'working') this.#hadActiveWork = true
+      } else if (this.signalKind === 'working') this.#hadActiveWork = true
       return
     }
-    if (!this.#hasHookState && this.#agentSignal.kind === 'working') {
+    if (!this.#hasHookState && this.signalKind === 'working') {
       this.#handoffToIdle({ kind: 'idle_hint', source: 'tmux_meta', confidence: 'medium', updatedAt: now }, now, { requireMinDuration: true })
     }
   }
 
   setProcessState(nextState: TerminalProcessState, meta?: { exitCode?: number | null; errorMessage?: string }): void {
-    const prevProcess = this.#processState, prevUnread = this.#unreadAttention, prevKind = this.#agentSignal.kind
-    this.#processState = nextState
-    if (meta?.exitCode !== undefined) this.#exitCode = meta.exitCode
-    if (meta?.errorMessage !== undefined) this.#errorMessage = meta.errorMessage
-    else if (nextState === 'running' || nextState === 'starting') this.#errorMessage = undefined
+    const prevProcess = this.#state.processState, prevUnread = this.#state.unreadAttention, prevKind = this.signalKind
+    this.#state.processState = nextState
+    if (meta?.exitCode !== undefined) this.#state.exitCode = meta.exitCode
+    if (meta?.errorMessage !== undefined) this.#state.errorMessage = meta.errorMessage
+    else if (nextState === 'running' || nextState === 'starting') delete this.#state.errorMessage
     if (nextState === 'exited' || nextState === 'offline' || nextState === 'error') {
       this.#clearDebounce(); this.#clearPendingIdle(); this.#clearSendGrace(); this.#clearOscProgress()
       this.#backgroundWorkActive = false; this.#idleVerifyPending = false; this.#deferredIdleCandidate = undefined
-      if (nextState === 'exited' && prevProcess !== 'exited' && this.#focusedClients === 0) this.#unreadAttention = true
-      if (prevProcess === 'running' && (nextState === 'exited' || nextState === 'error')) this.#lastActivityAt = this.#now()
-      if (nextState === 'exited' && this.#agentSignal.kind === 'working') {
-        this.#agentSignal = { kind: 'unknown', source: 'none', confidence: 'low', updatedAt: this.#now() }
+      if (nextState === 'exited' && prevProcess !== 'exited' && this.#focusedClients === 0) this.#state.unreadAttention = true
+      if (prevProcess === 'running' && (nextState === 'exited' || nextState === 'error')) this.#state.lastActivityAt = this.#now()
+      if (nextState === 'exited' && this.signalKind === 'working') {
+        this.#state.agentSignal = { kind: 'unknown', source: 'none', confidence: 'low', updatedAt: this.#now() }
       }
     }
-    this.#emit(prevProcess !== this.#processState || prevUnread !== this.#unreadAttention || prevKind !== this.#agentSignal.kind)
+    this.#emit(prevProcess !== this.#state.processState || prevUnread !== this.#state.unreadAttention || prevKind !== this.signalKind)
   }
 
   onOutputBytes(rawBytes: Uint8Array): void {
     if (this.#disposed || rawBytes.length === 0) return
     const now = this.#now()
-    if (this.#processState === 'starting') this.#processState = 'running'
+    if (this.#state.processState === 'starting') this.#state.processState = 'running'
     const notifications = this.#oscParser.feed(rawBytes)
     if (notifications.length === 0 || this.#hasHookState) return
     for (const ev of notifications) {
@@ -699,7 +649,7 @@ export class TerminalStateMachine {
         } else if (ev.progressState === 0) {
           const wasActive = this.#oscProgressActive
           this.#clearOscProgress()
-          if (wasActive && !this.#backgroundWorkActive && this.#agentSignal.kind === 'working' && this.#agentSignal.source === 'osc_bell') {
+          if (wasActive && !this.#backgroundWorkActive && this.signalKind === 'working' && this.#state.agentSignal.source === 'osc_bell') {
             this.#handoffToIdle({ kind: 'idle_hint', source: 'osc_bell', confidence: 'medium', updatedAt: now }, now)
           }
         }
@@ -713,16 +663,16 @@ export class TerminalStateMachine {
   onUserInput(options?: { submitted?: boolean }): void {
     if (this.#disposed) return
     const now = this.#now()
-    this.#lastActivityAt = now
+    this.#state.lastActivityAt = now
     this.#lastNonSubmitInputAt = options?.submitted === true ? -Infinity : now
     this.#hasOscAttention = false
     this.#clearOscProgress()
     let discreteChanged = false
-    if (this.#unreadAttention) { this.#unreadAttention = false; discreteChanged = true }
-    if (options?.submitted === true && this.#processState === 'running') this.#armSendGrace(now)
-    if (this.#processState === 'running' && this.#agentSignal.kind === 'needs_attention' && !this.#hasHookState) {
+    if (this.#state.unreadAttention) { this.#state.unreadAttention = false; discreteChanged = true }
+    if (options?.submitted === true && this.#state.processState === 'running') this.#armSendGrace(now)
+    if (this.#state.processState === 'running' && this.signalKind === 'needs_attention' && !this.#hasHookState) {
       this.#clearDebounce(); this.#clearPendingIdle()
-      this.#agentSignal = { kind: 'unknown', source: 'none', confidence: 'low', updatedAt: now }
+      this.#state.agentSignal = { kind: 'unknown', source: 'none', confidence: 'low', updatedAt: now }
       discreteChanged = true
     }
     if (discreteChanged || options?.submitted === true) this.#emit(discreteChanged)
@@ -732,18 +682,18 @@ export class TerminalStateMachine {
     if (this.#disposed) return
     const now = this.#now()
     let metaChanged = false
-    if (meta.foregroundCommand !== undefined && meta.foregroundCommand !== this.#foregroundCommand) {
-      if (this.#foregroundCommand !== undefined) this.#lastActivityAt = now
-      this.#foregroundCommand = meta.foregroundCommand
+    if (meta.foregroundCommand !== undefined && meta.foregroundCommand !== this.#state.foregroundCommand) {
+      if (this.#state.foregroundCommand !== undefined) this.#state.lastActivityAt = now
+      this.#state.foregroundCommand = meta.foregroundCommand
       metaChanged = true
       this.#detectedRuntimeProcess = null
       if (isInteractiveShellCommand(meta.foregroundCommand)) {
         this.#detectedRuntimeAgent = null; this.#runtimePresetPolicy = null; this.#clearOscProgress()
       }
     }
-    if (meta.paneTitle !== undefined && meta.paneTitle !== this.#paneTitle) { this.#paneTitle = meta.paneTitle; metaChanged = true }
+    if (meta.paneTitle !== undefined && meta.paneTitle !== this.#state.paneTitle) { this.#state.paneTitle = meta.paneTitle; metaChanged = true }
     if (meta.paneDead === true) { this.setProcessState('exited', { exitCode: meta.exitCode ?? null }); return }
-    if (meta.paneDead === false && RESUMABLE_PROCESS_STATES.has(this.#processState)) this.setProcessState('running', { exitCode: null })
+    if (meta.paneDead === false && RESUMABLE_PROCESS_STATES.has(this.#state.processState)) this.setProcessState('running', { exitCode: null })
 
     if (meta.hookStateRaw !== undefined) {
       const trimmedHook = meta.hookStateRaw.trim()
@@ -757,12 +707,12 @@ export class TerminalStateMachine {
         }
       } else if (this.#hasHookState) this.#hasHookState = false
     }
-    if (this.#hasHookState || this.#processState !== 'running') { if (metaChanged) this.#emit(false); return }
+    if (this.#hasHookState || this.#state.processState !== 'running') { if (metaChanged) this.#emit(false); return }
 
     const agent = this.activeAgentKind
     if (agent === null && !this.isHeuristicAgentActive()) {
       if (this.#hasOscAttention) { if (metaChanged) this.#emit(false); return }
-      const fg = this.#foregroundCommand?.trim() ?? ''
+      const fg = this.#state.foregroundCommand?.trim() ?? ''
       if (!fg || isInteractiveShellCommand(fg)) {
         if (this.#backgroundWorkActive) { if (metaChanged) this.#emit(false); return }
         this.#clearPendingIdle()
@@ -776,7 +726,7 @@ export class TerminalStateMachine {
       return
     }
 
-    const title = this.#paneTitle ?? ''
+    const title = this.#state.paneTitle ?? ''
     if (agent === 'codex' && title.includes('Action Required')) {
       this.#clearPendingIdle()
       const summary = sanitizeSignalSummary(title)
@@ -793,26 +743,26 @@ export class TerminalStateMachine {
   }
 
   onScreenCapture(screenLines: readonly string[]): void {
-    if (this.#disposed || this.#processState !== 'running' || this.#hasHookState) return
+    if (this.#disposed || this.#state.processState !== 'running' || this.#hasHookState) return
     const now = this.#now()
     let agent = this.activeAgentKind
-    if (agent === null && !isInteractiveShellCommand(this.#foregroundCommand)) {
-      const detected = detectAgentKindFromScreen(screenLines, this.#paneTitle)
+    if (agent === null && !isInteractiveShellCommand(this.#state.foregroundCommand)) {
+      const detected = detectAgentKindFromScreen(screenLines, this.#state.paneTitle)
       if (detected) { this.#detectedRuntimeAgent = detected; agent = detected }
     }
     if (agent === null && !this.isHeuristicAgentActive()) return
     const input = {
-      screenLines, paneTitle: this.#paneTitle,
+      screenLines, paneTitle: this.#state.paneTitle,
       extraBlockedPatterns: this.#runtimePresetPolicy?.blockedPatterns ?? this.#presetPolicy.blockedPatterns ?? [],
       extraWorkingPatterns: this.#runtimePresetPolicy?.workingPatterns ?? this.#presetPolicy.workingPatterns ?? [],
     }
-    const cls = agent !== null ? classifyAgentScreen(agent, input) : classifyGenericAgentScreen(input)
+    const cls = classifyAgentScreen(agent, input)
     if (cls.skipUpdate) return
     if (this.#hasOscAttention) {
       if (cls.kind === 'working') this.#hasOscAttention = false
       else if (cls.kind === 'idle_hint') return
     }
-    const candidate: TerminalAgentSignal = { kind: cls.kind, source: cls.source, confidence: cls.confidence, ...(cls.summary !== undefined ? { summary: cls.summary } : {}), updatedAt: now }
+    const candidate: TerminalAgentSignal = { ...cls, updatedAt: now }
     if (candidate.kind === 'working' || candidate.kind === 'needs_attention') {
       if (candidate.kind === 'working') {
         this.#hadActiveWork = true
@@ -823,7 +773,7 @@ export class TerminalStateMachine {
       return this.#scheduleSignalCandidate(candidate)
     }
     if (this.#backgroundWorkActive || this.#oscProgressActive) return
-    if (this.#agentSignal.kind === 'working') { this.#clearDebounce(); this.#confirmPendingIdleCapture(candidate, now); return }
+    if (this.signalKind === 'working') { this.#clearDebounce(); this.#confirmPendingIdleCapture(candidate, now); return }
     if (this.#pendingSignal?.kind === 'working') this.#clearDebounce()
     this.#clearPendingIdle()
     this.#scheduleSignalCandidate(candidate)
@@ -845,7 +795,7 @@ export class TerminalStateMachine {
   }
 
   #shouldSuppressBelEcho(now: number): boolean {
-    if (this.#belEchoSuppressMs <= 0 || this.#agentSignal.kind === 'working') return false
+    if (this.#belEchoSuppressMs <= 0 || this.signalKind === 'working') return false
     const elapsed = now - this.#lastNonSubmitInputAt
     return elapsed >= 0 && elapsed <= this.#belEchoSuppressMs
   }
@@ -858,7 +808,7 @@ export class TerminalStateMachine {
 
   #handoffToIdle(idleCandidate: TerminalAgentSignal, now: number, options?: { requireMinDuration?: boolean }): void {
     if (this.isHeuristicAgentActive()) { this.#clearDebounce(); this.#confirmPendingIdleCapture(idleCandidate, now, options); return }
-    const fg = this.#foregroundCommand?.trim() ?? ''
+    const fg = this.#state.foregroundCommand?.trim() ?? ''
     if (!fg || isInteractiveShellCommand(fg)) this.#scheduleSignalCandidate(idleCandidate)
   }
 
@@ -867,7 +817,7 @@ export class TerminalStateMachine {
     if (this.#oscProgressTtlMs <= 0) return
     this.#timers.schedule('oscProgress', this.#oscProgressTtlMs, () => {
       this.#oscProgressActive = false
-      if (!this.#disposed && !this.#hasHookState && !this.#backgroundWorkActive && this.#agentSignal.kind === 'working' && this.#agentSignal.source === 'osc_bell') {
+      if (!this.#disposed && !this.#hasHookState && !this.#backgroundWorkActive && this.signalKind === 'working' && this.#state.agentSignal.source === 'osc_bell') {
         const now = this.#now()
         this.#handoffToIdle({ kind: 'idle_hint', source: 'osc_bell', confidence: 'low', updatedAt: now }, now)
       }
@@ -913,7 +863,7 @@ export class TerminalStateMachine {
   #scheduleSignalCandidate(candidate: TerminalAgentSignal): void {
     if (this.#disposed) return
     if (this.#pendingSignal && SIGNAL_SOURCE_PRIORITY[candidate.source] < SIGNAL_SOURCE_PRIORITY[this.#pendingSignal.source]) return
-    if (!this.#pendingSignal && this.#agentSignal.kind === candidate.kind && this.#agentSignal.source === candidate.source && this.#agentSignal.confidence === candidate.confidence && this.#agentSignal.summary === candidate.summary) return
+    if (!this.#pendingSignal && this.signalKind === candidate.kind && this.#state.agentSignal.source === candidate.source && this.#state.agentSignal.confidence === candidate.confidence && this.#state.agentSignal.summary === candidate.summary) return
     if (candidate.kind === 'working' || this.#debounceMs <= 0) { this.#clearDebounce(); this.#applySignal(candidate); return }
     this.#pendingSignal = candidate
     this.#timers.schedule('debounce', this.#debounceMs, () => {
@@ -924,16 +874,16 @@ export class TerminalStateMachine {
 
   #applySignal(next: TerminalAgentSignal): void {
     if (this.#disposed) return
-    const prevKind = this.#agentSignal.kind, prevUnread = this.#unreadAttention
-    this.#agentSignal = next
-    if (next.kind === 'working') { this.#hadActiveWork = true; this.#clearSendGrace(); this.#unreadAttention = false }
+    const prevKind = this.signalKind, prevUnread = this.#state.unreadAttention
+    this.#state.agentSignal = next
+    if (next.kind === 'working') { this.#hadActiveWork = true; this.#clearSendGrace(); this.#state.unreadAttention = false }
     const enteredWorking = next.kind === 'working' && prevKind !== 'working'
     const enteredAttention = next.kind === 'needs_attention' && prevKind !== 'needs_attention'
     const completedWork = next.kind === 'idle_hint' && (prevKind === 'working' || (prevKind === 'unknown' && this.#hadActiveWork))
-    if (enteredWorking || enteredAttention || completedWork) this.#lastActivityAt = next.updatedAt
-    if (this.#focusedClients === 0 && (enteredAttention || completedWork)) this.#unreadAttention = true
+    if (enteredWorking || enteredAttention || completedWork) this.#state.lastActivityAt = next.updatedAt
+    if (this.#focusedClients === 0 && (enteredAttention || completedWork)) this.#state.unreadAttention = true
     if (next.kind === 'idle_hint') this.#hadActiveWork = false
-    this.#emit(prevKind !== this.#agentSignal.kind || prevUnread !== this.#unreadAttention)
+    this.#emit(prevKind !== this.signalKind || prevUnread !== this.#state.unreadAttention)
   }
 
   #clearDebounce(): void { this.#pendingSignal = undefined; this.#timers.cancel('debounce') }
@@ -941,10 +891,7 @@ export class TerminalStateMachine {
 }
 
 // Low-frequency global `summary` doc projector
-export interface TerminalSummarySourceItem {
-  id: string; title?: string; subtitle?: string; processState: TerminalProcessState
-  signalKind: TerminalAgentSignalKind; unreadAttention: boolean; attachedClients: number; exitCode?: number | null
-}
+export type TerminalSummarySourceItem = Pick<TerminalSummaryEntry, 'id' | 'title' | 'subtitle' | 'processState' | 'signalKind' | 'unreadAttention' | 'attachedClients'> & Pick<TerminalDetailedRuntime, 'exitCode'>
 
 export function projectTerminalSummary(items: ReadonlyArray<TerminalSummarySourceItem>): TerminalSummaryDoc {
   let attentionCount = 0, hasError = false, hasNeedsAttention = false, hasWorking = false

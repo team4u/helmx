@@ -1,19 +1,16 @@
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
 import { afterEach, test } from 'vitest'
-import * as React from 'react'
-import { act } from 'react'
+import { act, createElement as e } from 'react'
 import { TURN_FAILURE_ENTRY_KIND, type ConversationEntry, type ConversationSummary } from '@helmx/protocol'
 import { buildTimelineItems, type AssistantTurn, type EditRequestTarget } from '../src/conversation/timeline-model.js'
 import { TimelineFixture as ConversationTimeline } from './helpers/timeline-fixture.js'
 import { ApiClientError, conversationsApi } from '../src/lib/api.js'
-import { actClick, ensureHappyDom, flushMicrotasks, resetHappyDom, withMountedRoot } from './helpers/dom-harness.js'
+import { actClick, flushMicrotasks, resetHappyDom, withMountedRoot } from './helpers/dom-harness.js'
 import { deferred, makeConversation } from './helpers/fixtures.js'
 import { HostStoreProviders } from './helpers/host-store.js'
 import { makeTestStore } from './helpers/store.js'
 
-ensureHappyDom()
-const e = React.createElement
 
 const makeConv = (overrides: Partial<ConversationSummary> = {}): ConversationSummary =>
   makeConversation(1, { title: 'Retry Test Conversation', cwd: '/tmp/work', model: 'faux/faux-1', thinkingLevel: 'off', ...overrides })

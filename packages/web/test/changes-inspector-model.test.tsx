@@ -4,42 +4,27 @@
  */
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
-import { beforeAll, describe, test } from 'vitest'
+import { describe, test } from 'vitest'
 import * as React from 'react'
-import { act, useState } from 'react'
-import type { ConversationSummary, PluginSummary, ScreenProps } from '@helmx/protocol/browser'
-import type { HelmxLocale } from '@helmx/ui'
+import { act } from 'react'
 import type { ChangesInspectorModel, UseChangesInspectorModelOptions } from '../../plugins/src/changes/client/useChangesInspectorModel.ts'
-import type { ChangesActionRequest, ParsedWorkbenchParams, WatchedConversationSnapshot } from '../../plugins/src/changes/client/inspector-helpers.ts'
+import type { WatchedConversationSnapshot } from '../../plugins/src/changes/client/inspector-helpers.ts'
 import { extractConversationTurnChanges, findTurnChangeGroup, normalizeTurnFilePath } from '../../plugins/src/changes/client/turn-changes-model.js'
 import { firstDiffStartLine, joinRepoFilePath, parseGitDiffFileResult, resolveRepoRelativeFilePath } from '../../plugins/src/changes/client/diff-model.js'
-import { createBuiltinHostHarness, importBuiltinClientModule, mountSharedPluginNamespaces } from './helpers/builtin-clients.js'
+import { loadBuiltinExports, importBuiltinClientModule } from './helpers/builtin-clients.js'
 import { ensureHappyDom, flushMacrotask } from './helpers/dom-harness.js'
-import { deferred, makeConversation, makePlugin } from './helpers/fixtures.js'
+import { changesConversation as makeConv, changesHost, makeDiffRes, makeFileEntry, type ChangesOptions, type ChangesViews } from './helpers/changes-fixture.js'
+import { deferred } from './helpers/fixtures.js'
 
 ensureHappyDom()
 const e = React.createElement
 
-interface InspectorHelpersModule {
-  resolveEffectiveWorkspaceScope: (scope: string, base: string | undefined) => string
-  buildSummaryScopeKey: (parts: { targetKey: string; scope: string; commit?: string; base?: string }) => string
-  buildInspectSummaryRequest: (params: Record<string, unknown>) => ChangesActionRequest
-  buildInspectFileRequest: (params: Record<string, unknown>) => ChangesActionRequest
-  hasConversationSettled: (prev: WatchedConversationSnapshot, next: { id: number; status: string; completionSeq: number }) => boolean
-  getBoundedCacheEntry: <K, V>(cache: Map<K, V>, key: K) => V | undefined
-  putBoundedCacheEntry: <K, V>(cache: Map<K, V>, key: K, value: V, maxEntries?: number) => void
-  readWorkbenchChangesParams: (params: Readonly<Record<string, unknown>> | undefined) => ParsedWorkbenchParams
-}
-
-let loaded: {
-  helpers: InspectorHelpersModule
+const loaded = await loadBuiltinExports<ChangesViews & {
   useChangesInspectorModel: (options: UseChangesInspectorModelOptions) => ChangesInspectorModel
-  ChangesInspectorScreen: (p: Partial<ScreenProps>) => React.ReactElement
-  ChangesWorkbenchPanel: (p: { conversation?: ConversationSummary; params?: Readonly<Record<string, unknown>> }) => React.ReactElement
-}
-
-const makeConv = (id: number, overrides: Partial<ConversationSummary> = {}) =>
-  makeConversation({ id, title: `Session ${id}`, profileId: 'assistant', ownedBy: 'human', cwd: `/repo/conv-${id}`, model: 'faux/faux-1', stateChangeSeq: 1, completionSeq: 1, createdAt: 1000, updatedAt: 1000, ...overrides })
+}>('builtin:changes', {
+  useChangesInspectorModel: 'useChangesInspectorModel.ts',
+  ChangesInspectorScreen: 'screen.tsx', ChangesWorkbenchPanel: 'workbench.tsx',
+})
 
 const makeWorkspaceResult = (overrides: Record<string, unknown> = {}) => ({
   isGitRepo: true, nodeId: 'local', cwd: '/repo/main', repoRoot: '/repo/main', currentBranch: 'main',
@@ -49,8 +34,8 @@ const makeWorkspaceResult = (overrides: Record<string, unknown> = {}) => ({
   commitsTruncated: false,
   summary: { totalFiles: 2, additions: 5, deletions: 2, untrackedCount: 0, dirtyFileCount: 2 },
   files: [
-    { path: 'src/a.ts', status: 'M', additions: 3, deletions: 1, binary: false, untracked: false },
-    { path: 'src/b.ts', status: 'M', additions: 2, deletions: 1, binary: false, untracked: false },
+    makeFileEntry('src/a.ts', 'M', 3, 1),
+    makeFileEntry('src/b.ts', 'M', 2, 1),
   ],
   filesTruncated: false,
   ...overrides,
@@ -67,40 +52,28 @@ const makeWorktreeInspect = (record = makeWorktreeRecord('wt-1', 1, 8), override
   commitsAhead: 1, unmergedCommits: 1, diffBase: 'baseCommit', scope: 'all',
   commits: [{ oid: 'cccc111122223333444455556666777788889999', shortOid: 'cccc111', subject: 'feat: wt commit', author: 'Agent', committedAt: 1_700_000_500_000 }],
   commitsTruncated: false, summary: { totalFiles: 1, additions: 2, deletions: 0, untrackedCount: 0, dirtyFileCount: 0 },
-  files: [{ path: 'src/wt.ts', status: 'A', additions: 2, deletions: 0, binary: false, untracked: false }],
+  files: [makeFileEntry('src/wt.ts', 'A', 2, 0)],
   filesTruncated: false, ...overrides,
 })
 
-const makeDiffFileResult = (filePath: string, lineText = `updated ${filePath}`) => ({
-  kind: 'diff', filePath, status: 'M', additions: 1, deletions: 1,
-  hunks: [{ oldStart: 1, oldLines: 1, newStart: 1, newLines: 1, header: '@@ -1,1 +1,1 @@', rows: [{ kind: 'remove', oldLine: 1, text: `old ${filePath}` }, { kind: 'add', newLine: 1, text: lineText }] }],
-})
+const makeDiffFileResult = (filePath: string, lineText = `updated ${filePath}`) => makeDiffRes(filePath, [
+  { kind: 'remove', oldLine: 1, text: `old ${filePath}` }, { kind: 'add', newLine: 1, text: lineText },
+])
 
-function createModelHarness(options: {
-  locale?: HelmxLocale; conversationId?: number; conversations?: ConversationSummary[]; worktreeEnabled?: boolean
-  onAction: (pluginId: string, actionId: string, input: Record<string, unknown>) => unknown
-}) {
-  const plugins: PluginSummary[] = [
-    makePlugin({ id: 'builtin:changes', name: { en: 'Changes', 'zh-CN': '改动' }, version: '0.1.0', status: 'active' }),
-    ...(options.worktreeEnabled === false ? [] : [makePlugin({ id: 'builtin:worktree', name: { en: 'Managed Worktrees', 'zh-CN': '受管工作树' }, version: '0.1.0', status: 'active' })]),
-  ]
-  const host = createBuiltinHostHarness({ pluginId: 'builtin:changes', locale: options.locale, conversationId: options.conversationId, conversations: options.conversations ?? [makeConv(1)], plugins, onAction: options.onAction })
-
+function createModelHarness(options: ChangesOptions) {
+  const host = changesHost(options)
   const withHook = async <T,>(
     initialOptions: UseChangesInspectorModelOptions,
     fn: (api: { readonly model: ChangesInspectorModel; updateOptions: (next: UseChangesInspectorModelOptions) => Promise<void>; flush: () => Promise<void> }) => Promise<T> | T,
   ): Promise<T> => {
     let latestModel!: ChangesInspectorModel
-    let setHookOptions!: (next: UseChangesInspectorModelOptions) => void
-    function Probe() {
-      const [hookOptions, setOpts] = useState(initialOptions)
-      setHookOptions = setOpts
-      latestModel = loaded.useChangesInspectorModel(hookOptions)
+    function Probe({ options }: { options: UseChangesInspectorModelOptions }) {
+      latestModel = loaded.useChangesInspectorModel(options)
       return e('div', { 'data-ready': String(latestModel.hasReadySummary) })
     }
-    return host.withMount(e(Probe), () => fn({
+    return host.withMount(e(Probe, { options: initialOptions }), ({ rerender }) => fn({
       get model() { return latestModel },
-      updateOptions: async (next) => { await act(async () => { setHookOptions(next) }); await act(async () => { await flushMacrotask(0) }) },
+      updateOptions: next => rerender(e(Probe, { options: next })),
       flush: async () => { await act(async () => { await flushMacrotask(0) }) },
     }))
   }
@@ -111,24 +84,8 @@ const baseHookOpts = (overrides: Partial<UseChangesInspectorModelOptions> = {}):
   ({ selection: { kind: 'workspace', conversationId: 1 }, worktreeScope: 'all', workspaceScope: 'working', autoSelectFirstFile: true, searchQuery: '', fallbackConversationId: 1, ...overrides })
 
 describe('changes-inspector-model', () => {
-  beforeAll(async () => {
-    mountSharedPluginNamespaces({ realHooks: true })
-    const [helpersMod, modelMod, screenMod, wbMod] = await Promise.all([
-      importBuiltinClientModule('builtin:changes', 'inspector-helpers.ts'),
-      importBuiltinClientModule('builtin:changes', 'useChangesInspectorModel.ts'),
-      importBuiltinClientModule('builtin:changes', 'screen.tsx'),
-      importBuiltinClientModule('builtin:changes', 'workbench.tsx'),
-    ])
-    loaded = {
-      helpers: helpersMod as unknown as InspectorHelpersModule,
-      useChangesInspectorModel: modelMod['useChangesInspectorModel'] as typeof loaded.useChangesInspectorModel,
-      ChangesInspectorScreen: screenMod['ChangesInspectorScreen'] as typeof loaded.ChangesInspectorScreen,
-      ChangesWorkbenchPanel: wbMod['ChangesWorkbenchPanel'] as typeof loaded.ChangesWorkbenchPanel,
-    }
-  })
-
-  test('pure helpers: since/baseCommit resolution, request builders, LRU cache, settle detection, and workbench params', () => {
-    const h = loaded.helpers
+  test('pure helpers: since/baseCommit resolution, request builders, LRU cache, settle detection, and workbench params', async () => {
+    const h = await importBuiltinClientModule('builtin:changes', 'inspector-helpers.ts') as typeof import('../../plugins/src/changes/client/inspector-helpers.ts')
     assert.deepEqual(
       [h.resolveEffectiveWorkspaceScope('since', 'abc1234'), h.resolveEffectiveWorkspaceScope('since', undefined), h.resolveEffectiveWorkspaceScope('unpushed', undefined)],
       ['since', 'working', 'unpushed'],

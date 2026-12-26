@@ -4,8 +4,7 @@
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
 import { test } from 'vitest'
-import * as React from 'react'
-import { act } from 'react'
+import { act, createElement as e, memo } from 'react'
 import { existsSync, mkdirSync, readFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -21,8 +20,6 @@ import { deferred, makePlugin, makeTestStore } from './helpers/fixtures.js'
 import { HostStoreProviders, withStoreRoot } from './helpers/host-store.js'
 import { importCompiledPluginClient, mountPluginNamespaceGlobals, PLUGIN_CLIENT_CACHE_DIR } from './helpers/plugin-namespace.js'
 
-Object.assign(globalThis, { React, IS_REACT_ACT_ENVIRONMENT: true })
-const e = React.createElement
 const here = dirname(fileURLToPath(import.meta.url))
 mountPluginNamespaceGlobals(await import('@helmx/plugin-client'))
 const { CodeBlockRenderer } = await import('../src/conversation/CodeBlockRenderer.js')
@@ -185,7 +182,7 @@ test('MarkdownEditorHostBridge 按可见范围挂载预览，隔离流式帧并�
     plugins: [makePlugin({ id: 'builtin:bridge-diagram', name: 'Bridge Diagram', status: 'active', clientHashes: { 'index.tsx': 'bd-h1' } })],
   })
   let renders = 0
-  const EditorHolder = React.memo(function EditorHolder() {
+  const EditorHolder = memo(function EditorHolder() {
     renders += 1
     return e(MarkdownEditor, { variant: 'document', value: 'Intro\n\n```mermaid\ngraph TD\n  A --> B\n```\n\n```mermaid\ngraph TD\n  C --> D\n```', onChange: () => {} })
   })

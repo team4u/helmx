@@ -1,4 +1,5 @@
 /** Contract tests for `pluginManagementProvider`: unwired 501 HTTP rejection, standalone lifecycle, and wired KernelRuntime. */
+import { rejectsCode } from './helpers/errors.js'
 import { test } from 'vitest'
 import assert from 'node:assert/strict'
 import { mkdirSync, writeFileSync } from 'node:fs'
@@ -6,8 +7,8 @@ import { join } from 'node:path'
 import { createPluginBuildProvider, createPluginManagement } from '@helmx/plugin-build'
 import { createHubHandler } from '@helmx/hub-http'
 import { JsonConfigFile } from '@helmx/env-io'
-import { useTempDir } from './helpers.js'
-import { createTestPluginHost, rejectsCode } from './helpers/plugin-fixture.js'
+import { createPluginManagementFor, useTempDir } from './helpers.js'
+import { createTestPluginHost } from './helpers/plugin-fixture.js'
 import { openRuntime, openTestRuntime } from './helpers/runtime-fixture.js'
 
 function writeLocalPlugin(parent: string, id: string, version = '1.0.0'): string {
@@ -31,14 +32,7 @@ test('PluginHost + createPluginManagement: install, update, restart with managed
 
   const makeWired = async () => {
     const { host } = createTestPluginHost({ dataDir, buildProvider })
-    const management = createPluginManagement({
-      dataDir,
-      cwd: srcRoot,
-      config: new JsonConfigFile(join(dataDir, 'config.json')),
-      host: host.managementHost(),
-      buildProvider,
-    })
-    host.attachManagedPackages((pluginId) => management.getRecord(pluginId))
+    const management = createPluginManagementFor(host, dataDir, srcRoot, new JsonConfigFile(join(dataDir, 'config.json')))
     await management.load()
     return { host, management }
   }

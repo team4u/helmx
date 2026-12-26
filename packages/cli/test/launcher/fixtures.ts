@@ -8,16 +8,17 @@ import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import process from 'node:process';
-import type { CleanupRegistrar } from '@helmx/test-kit/node';
-import { atomicWriteJson, controlEndpoint, createControlServer, HUB_CONTROL_PRODUCT, hubControlRecordPath, killProcessTree, resolveNpmCommand, writeCurrentRelease } from '@helmx/env-io';
+import { sanitizedHostEnv, useTempDir as makeDir, type CleanupRegistrar } from '@helmx/test-kit/node';
+import {
+  atomicWriteJson, controlEndpoint, createControlServer, HUB_CONTROL_PRODUCT, hubControlRecordPath,
+  killProcessTree, resolveNpmCommand, writeCurrentRelease, readHubPidRecord, removeHubPidRecordIfMatch,
+} from '@helmx/env-io';
 import { defaultHubUpdateCore, type HubUpdateCore } from '@helmx/env-io/hub-payload';
 import * as tar from 'tar';
 import { UsageError, type LauncherIo } from '../../src/launcher/io.js';
-import { readPidRecord, removePidFileIfMatch } from '../../src/launcher/records.js';
 import { stopHubGraceful, type GracefulStopResult, type StopHubOptions } from '../../src/launcher/process.js';
 
 export const FAKE_PKG = '@fake/hub-payload';
-export const siblingDataDir = (root: string): string => path.join(path.dirname(root), `${path.basename(root)}-user-data`);
 export type FakePayloadMode = 'ok' | 'crash' | 'never-ready' | 'ignore-signal' | 'check-fail' | 'check-hang' | 'die-after-banner';
 
 const START_MJS = `#!/usr/bin/env node
@@ -175,10 +176,13 @@ export const getJson = (port: number, pathname: string, timeoutMs = 10_000): Pro
 export const waitUntilDead = (pid: number, timeoutMs = 10_000): Promise<void> =>
   pollUntil(async () => { try { process.kill(pid, 0); return undefined; } catch { return true; } }, timeoutMs, `pid ${pid} still alive`).then(() => undefined);
 
-export function spawnAlienProcess(): number {
+export function spawnAlienProcess(t: CleanupRegistrar): number {
   const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1 << 30)'], { stdio: 'ignore', detached: true });
   child.unref();
   if (child.pid === undefined) throw new Error('failed to spawn alien process');
+  t.onTestFinished(() => {
+    if (child.exitCode === null && child.signalCode === null) cleanupPid(child.pid);
+  });
   return child.pid;
 }
 
@@ -198,40 +202,44 @@ export async function assertUsageError(promise: Promise<unknown>, code: string, 
 export async function startFakeControlServer(
   t: CleanupRegistrar,
   dataDir: string,
-  opts: { instanceId: string; pid: number; port?: number; version?: string; state?: string; onStop?: () => Promise<void> },
+  opts: { instanceId: string; pid: number; port?: number; version?: string; startedAt?: string; state?: string; onStop?: () => Promise<void> },
 ) {
   const version = opts.version ?? '1.0.0';
   const endpoint = controlEndpoint(dataDir, opts.instanceId, HUB_CONTROL_PRODUCT);
   const server = createControlServer({ endpoint, instanceId: opts.instanceId, onStatus: () => ({ pid: opts.pid, state: opts.state ?? 'serving', version }), onStop: opts.onStop ?? (async () => {}) });
   await server.listening;
   t.onTestFinished(() => server.close());
-  await atomicWriteJson(hubControlRecordPath(dataDir), { instanceId: opts.instanceId, endpoint, pid: opts.pid, version, port: opts.port ?? 4_444, startedAt: new Date().toISOString() }, { mode: 0o600 });
+  await atomicWriteJson(hubControlRecordPath(dataDir), { instanceId: opts.instanceId, endpoint, pid: opts.pid, version, port: opts.port ?? 4_444, startedAt: opts.startedAt ?? new Date().toISOString() }, { mode: 0o600 });
   return { endpoint, close: () => server.close() };
 }
 
-export interface FakeCoreOptions { pkgName: string; latest: string; payloads: Map<string, string>; latestByTag?: Record<string, string>; failLatest?: Error; failDownload?: Error; failNpm?: Error; }
-export interface FakeUpdateCore extends HubUpdateCore { npmCalls: string[][]; tagsSeen: string[]; }
+export function releaseFixture(t: CleanupRegistrar, root: string, latest: string, extraEnv?: Record<string, string>) {
+  const dataDir = makeDir(t, 'helmx-launcher-data-');
+  const captured = captureIo(sanitizedHostEnv({ HELMX_PAYLOAD_PACKAGE: FAKE_PKG, ...extraEnv }));
+  const payloads = new Map<string, string>();
+  const addPayload = async (version: string, mode?: FakePayloadMode, nodeEngines?: string) => {
+    const dir = await writeFakePayload({ dir: path.join(root, `payload-${version}`), pkgName: FAKE_PKG, version, mode, nodeEngines });
+    payloads.set(version, dir);
+    return dir;
+  };
+  const core = createFakeCore(latest, payloads);
+  const source = { root, io: captured.io, core, pkgName: FAKE_PKG, registryUrl: 'https://registry.example.com' };
+  return { root, ...captured, dataDir, addPayload, core, source };
+}
 
-export function createFakeCore(options: FakeCoreOptions): FakeUpdateCore {
+export function createFakeCore(latest: string, payloads = new Map<string, string>()) {
   const pack = fixtureTarballPacker(), real = defaultHubUpdateCore();
-  const core: FakeUpdateCore = {
-    npmCalls: [], tagsSeen: [],
-    async fetchLatestVersion(_pkgName, fetchOptions) {
-      if (options.failLatest) throw options.failLatest;
-      const tag = fetchOptions?.tag ?? 'latest';
-      core.tagsSeen.push(tag);
-      return options.latestByTag?.[tag] ?? options.latest;
-    },
+  const core: HubUpdateCore & { npmCalls: string[][] } = {
+    npmCalls: [],
+    fetchLatestVersion: async () => latest,
     async downloadVerifiedTarball(_registryUrl, _pkgName, version, destPath) {
-      if (options.failDownload) throw options.failDownload;
-      const source = options.payloads.get(version);
+      const source = payloads.get(version);
       if (!source) throw new Error(`fake registry: no payload fixture for ${version}`);
       await fsp.mkdir(path.dirname(destPath), { recursive: true });
       await fsp.copyFile(await pack(source), destPath);
     },
     async runNpm(args, cwd) {
       core.npmCalls.push([...args]);
-      if (options.failNpm) throw options.failNpm;
       if (args[0] !== 'install') throw new Error(`fake npm: unsupported command ${args[0]}`);
       if (args[1] !== undefined && !args[1]!.startsWith('--')) throw new Error(`fake npm: unexpected positional argument ${args[1]}`);
       const target = path.join(cwd, 'node_modules');
@@ -291,15 +299,15 @@ export async function stopStartedFixtureHub(root: string, io: LauncherIo, pid: n
     const stopped = await stopFixtureHub(root, io);
     assert.deepEqual([stopped.wasRunning, stopped.via, stopped.escalated, stopped.pid], [true, 'pid-proof', false, pid]);
     await waitUntilDead(pid);
-    assert.equal(await readPidRecord(root), null);
+    assert.equal(await readHubPidRecord(root), null);
     return;
   }
   await assertUsageError(stopFixtureHub(root, io), 'hub_identity_unverifiable');
   process.kill(pid, 0);
-  const record = await readPidRecord(root);
+  const record = await readHubPidRecord(root);
   assert.ok(record !== null && record.pid === pid);
   cleanupPid(pid);
   await waitUntilDead(pid);
-  await removePidFileIfMatch(root, record);
-  assert.equal(await readPidRecord(root), null);
+  await removeHubPidRecordIfMatch(root, record);
+  assert.equal(await readHubPidRecord(root), null);
 }

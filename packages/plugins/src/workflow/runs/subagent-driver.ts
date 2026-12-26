@@ -14,13 +14,12 @@ import {
   type AgentSpawnRequest,
   type JsonSchema,
 } from '@helmx/protocol'
-import { encodeBoundedJson, MAX_WORKER_MESSAGE_BYTES, reserveRun, RUN_SETUP_TIMEOUT_MS } from '../budgets.js'
+import { encodeBoundedJson, MAX_WORKER_MESSAGE_BYTES, RUN_SETUP_TIMEOUT_MS } from '../budgets.js'
 import {
   extractWorktreeExecutionMeta,
   parseWorkflowSpawnMeta,
   withWorkflowSpawnMeta,
   type WorkflowNodeState,
-  type WorkflowRunRequest,
   type WorkflowRunSummary,
 } from '../../contracts.js'
 import {
@@ -28,7 +27,7 @@ import {
   inspectRunResumability,
   isExternalSubagentWithoutConversation,
 } from './recovery.js'
-import { assertResumeConversationMatch, writeRedactedStderr, type RunCoordinatorCore } from './run-coordinator.js'
+import { createRunSignal, writeRedactedStderr, type RunCoordinatorCore } from './run-coordinator.js'
 import { applyNodeModelSpec, compactObj, newRunId } from './run-repository.js'
 import { abortChildConversation, deriveSubagentNameFromPrompt, readConversationModelSpec, trackRunWork } from './spawn-bridge.js'
 import type {
@@ -55,7 +54,7 @@ function baseSpawnFromSpec(spec: PersistedSubagentSpec, runId?: string): Partial
   })
 }
 
-interface BackgroundOptions {
+export interface BackgroundOptions {
   parentToolCallId?: string
   label?: string
   notifyParentOnSettle?: boolean
@@ -84,31 +83,15 @@ interface SpawnState {
 }
 
 export class SubagentRunDriver {
-  constructor(
-    private readonly core: RunCoordinatorCore,
-    private readonly runtimeReadyGate: Promise<void>,
-  ) {}
+  constructor(private readonly core: RunCoordinatorCore) {}
 
-  async startBackgroundAgent(
-    request: AgentSpawnRequest,
-    options?: BackgroundOptions,
-  ): Promise<{ run: WorkflowRunSummary; execution?: AgentExecutionInfo }> {
-    const release = reserveRun()
-    let transferred = false
-    try {
-      return await this.launchBackgroundAgent(request, options, () => { transferred = true; return release })
-    } finally {
-      if (!transferred) release()
-    }
-  }
-
-  private async launchBackgroundAgent(
+  async launchBackgroundAgent(
     request: AgentSpawnRequest,
     options: BackgroundOptions | undefined,
     transferAdmission: () => () => void,
   ): Promise<{ run: WorkflowRunSummary; execution?: AgentExecutionInfo }> {
     encodeBoundedJson(request, MAX_WORKER_MESSAGE_BYTES, 'background subagent request')
-    const { host, cancellation, redact } = this.core.deps
+    const { host, cancellation, redact } = this.core
     this.core.assertNotClosed()
     host.getConversation(request.parentConversationId)
     if (request.signal?.aborted) throw new HelmxError('aborted', 'spawn 请求在创建前已取消', 409)
@@ -182,7 +165,6 @@ export class SubagentRunDriver {
   async resumeSubagentByRunId(
     replayHeader: SubagentRunHeader,
     replayDetail: RunDetail,
-    request: WorkflowRunRequest,
     opts: { parentToolCallId?: string; explicitLabel?: string; notifyParentOnSettle?: boolean; hasSources: boolean },
     transferAdmission: () => () => void,
   ): Promise<WorkflowRunSummary> {
@@ -196,9 +178,8 @@ export class SubagentRunDriver {
     if (verdict.kind !== 'subagent' || verdict.resumeRef === undefined) {
       throw new HelmxError('validation_error', `后台子代理 ${replayHeader.id} 缺少可续接执行句柄或持久化规格`, 400)
     }
-    assertResumeConversationMatch(replayHeader, request.conversationId)
     try {
-      this.core.deps.host.getConversation(replayHeader.conversationId)
+      this.core.host.getConversation(replayHeader.conversationId)
     } catch {
       throw new HelmxError('not_found', `会话 ${replayHeader.conversationId} 不存在`, 404)
     }
@@ -254,7 +235,7 @@ export class SubagentRunDriver {
   }
 
   private driveSubagentRun(run: ActiveRun, node: WorkflowNodeState, spec: PersistedSubagentSpec, request?: AgentSpawnRequest) {
-    const { host, redact } = this.core.deps
+    const { host, redact } = this.core
     const header = run.header as SubagentRunHeader
     const state: SpawnState = { execution: header.execution }
     let stage: 'starting' | 'running' | 'settled' | 'timedOut' = 'starting'
@@ -263,8 +244,7 @@ export class SubagentRunDriver {
     const onParentAbort = () => {
       if (stage === 'starting' && !this.core.isRunSuspending(run)) run.abort.abort()
     }
-    let resolveReady!: () => void
-    const ready = new Promise<void>((resolve) => { resolveReady = resolve })
+    const { promise: ready, resolve: resolveReady } = createRunSignal()
     const releaseSetup = () => {
       clearTimeout(setupTimer)
       parentSignal?.removeEventListener('abort', onParentAbort)
@@ -401,7 +381,7 @@ export class SubagentRunDriver {
         while (true) {
           let outcome: SpawnOutcome
           try {
-            if (waitForRuntime) await this.runtimeReadyGate
+            if (waitForRuntime) await this.core.runtimeReady.promise
             if (run.abort.signal.aborted) throw new HelmxError('aborted', '后台子代理已取消', 409)
             outcome = { ok: true, raw: await trackRunWork(run, host.spawnAgent(currentProto)) }
           } catch (error) {
@@ -467,7 +447,7 @@ export class SubagentRunDriver {
     run: ActiveRun, node: WorkflowNodeState, spec: PersistedSubagentSpec, state: SpawnState,
     outcome: SpawnOutcome, rejectedBeforeSetup: boolean,
   ): Promise<void> {
-    const { redact } = this.core.deps
+    const { redact } = this.core
     let effective = outcome
     if (outcome.ok) {
       try {
@@ -490,7 +470,7 @@ export class SubagentRunDriver {
       const suspending = !completed && this.core.isRunSuspending(run)
       if (!suspending && rejectedBeforeSetup) run.header.notifyParentOnSettle = false
       if (node.conversationId !== undefined) {
-        const { model, thinkingLevel } = readConversationModelSpec(this.core.deps.host, node.conversationId)
+        const { model, thinkingLevel } = readConversationModelSpec(this.core.host, node.conversationId)
         applyNodeModelSpec(node, model !== undefined ? redact(model) : undefined, thinkingLevel)
       }
       if (suspending) {

@@ -6,8 +6,7 @@
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
 import { beforeAll, describe, test } from 'vitest'
-import * as React from 'react'
-import { act, useEffect } from 'react'
+import { act, createElement as e, type ReactNode, useEffect } from 'react'
 import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import type { ConversationEntry, PluginUiContribution } from '@helmx/protocol'
@@ -17,15 +16,13 @@ import { isFencedCodeBlockClosed, splitStreamingMarkdownBlocks } from '../src/co
 import { MarkdownView } from '../src/conversation/MarkdownView.js'
 import { buildTimelineItems, type AssistantTurn } from '../src/conversation/timeline-model.js'
 import { resetPluginClientCache, seedPluginClientModule } from '../src/lib/plugin-client.js'
-import { getBaselineFetch, waitForCondition, type MountedDomRoot } from './helpers/dom-harness.js'
-import { stubFetch } from './helpers/fetch-stub.js'
+import { waitForCondition, type MountedDomRoot } from './helpers/dom-harness.js'
+import { markdownView, seedCodeBlock } from './helpers/markdown-streaming.js'
 import { makePlugin } from './helpers/fixtures.js'
 import { withStoreRoot } from './helpers/host-store.js'
 import { importCompiledPluginClient, mountPluginNamespaceGlobals, PLUGIN_CLIENT_CACHE_DIR } from './helpers/plugin-namespace.js'
 import { makeTestStore } from './helpers/store.js'
 
-Object.assign(globalThis, { React, IS_REACT_ACT_ENVIRONMENT: true })
-const e = React.createElement
 mountPluginNamespaceGlobals(await import('@helmx/plugin-client'))
 const OPENUI_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../../plugins/src/openui/client')
 const openUiDeps = { npmRoots:[{packageRoot: resolve(OPENUI_ROOT,'../../..'),specifiers:['@openuidev/lang-core','@openuidev/lang-core/runtime','zod/v4']}] }
@@ -33,7 +30,7 @@ const openUiDeps = { npmRoots:[{packageRoot: resolve(OPENUI_ROOT,'../../..'),spe
 const received: MarkdownCodeBlockProps[] = []
 let mounts = 0
 
-function FlowProbe(props: MarkdownCodeBlockProps): React.ReactNode {
+function FlowProbe(props: MarkdownCodeBlockProps): ReactNode {
   const { code, streaming, interrupted } = props
   received.push(props)
   useEffect(() => { mounts += 1 }, [])
@@ -48,28 +45,8 @@ const probeContribution: PluginUiContribution = {
   spec: { id: 'flow-probe', languages: ['ui'], client: { module: 'index.tsx', export: 'FlowProbe' } },
 }
 
-function installSeededClientEnv(): () => void {
-  const realFetch = getBaselineFetch()
-  seedPluginClientModule('builtin:test-flow-probe', 'index.tsx', { FlowProbe })
-  const restore = stubFetch(async (input, init) => {
-    const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
-    return url.includes('/client.mjs')
-      ? new Response('', { status: 200, headers: { 'x-helmx-client-hash': 'seeded' } })
-      : realFetch(input, init)
-  })
-  return () => {
-    restore()
-    resetPluginClientCache()
-  }
-}
-
 type Frame = { text: string; streaming?: boolean; interrupted?: boolean }
-function withView(initial: Frame, run: (view: { host: HTMLElement; render: (props: Frame) => Promise<void> }) => Promise<void>) {
-  resetProbe()
-  const store = makeTestStore({ uiContributions: [probeContribution] })
-  return withStoreRoot(store, e(MarkdownView, initial), ({ host, rerender }) =>
-    run({ host, render: props => rerender(e(MarkdownView, props)) }))
-}
+const withView = markdownView([probeContribution], resetProbe)
 
 const lastReceived = () => received.at(-1)!
 const flowsInDom = (host: HTMLElement): string[] =>
@@ -124,7 +101,7 @@ describe('isFencedCodeBlockClosed 纯函数', () => {
 })
 
 describe('MarkdownView → markdown.codeBlock 扩展：streaming / interrupted 透传', () => {
-  beforeAll(installSeededClientEnv)
+  beforeAll(() => seedCodeBlock(probeContribution.pluginId, { FlowProbe }))
 
   test('流式未闭合围栏 → streaming=true；闭合后同一帧内变为 complete 且不重挂载', async () => {
     const prefix = '先看指标：\n\n'
