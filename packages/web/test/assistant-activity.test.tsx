@@ -1,0 +1,223 @@
+import './helpers/register-happy-dom.js'
+import assert from 'node:assert/strict'
+import { act } from 'react'
+import { afterEach, test, vi } from 'vitest'
+import { OVERVIEW_CARD_META_SLOT } from '@helmx/protocol/browser'
+import { actClick, buttonByText, ensureHappyDom, mustQuery, resetHappyDom } from './helpers/dom-harness.js'
+import { makeAsk, makeAssistantEntry, makeConversation, makeConversationDetail, makePlugin, makeTestStore, makeUserEntry } from './helpers/fixtures.js'
+import { createViewport } from './helpers/shell-viewport.js'
+
+ensureHappyDom()
+const { withStoreRoot } = await import('./helpers/host-store.js')
+const { AssistantActivity, ChangesButton } = await import('../src/assistant/AssistantActivity.js')
+const { coreRpc, conversationsApi } = await import('../src/lib/api.js')
+const viewport = createViewport()
+afterEach(() => { vi.restoreAllMocks(); viewport.restore(); resetHappyDom() })
+
+const pluginId = 'team'
+const directory = {
+  revision: 1, groups: [{ id: 'one', label: 'Alpine' }, { id: 'two', label: 'Canyon' }],
+  byConversation: { 1: 'one', 3: 'one', 4: 'two' },
+}
+function setup() {
+  const done = makeConversation(3, { title: 'Audit', status: 'done', unread: true, lastEntryId: 32, stateChangeSeq: 14 })
+  const child = makeConversation(2, { parentConversationId: 1, ownedBy: 'helmx', title: 'Review', status: 'blocked', pendingAskCount: 2 })
+  return makeTestStore({
+    locale: 'zh-CN', plugins: [makePlugin({ id: pluginId })],
+    uiContributions: [
+      { pluginId, surface: 'sidebar.item', spec: { id: 'teams', label: 'Teams', target: 'screen:team/list', conversationGroups: { doc: 'groups', label: 'Team', groupParam: 'team' } } },
+      { pluginId, surface: 'plugin.slot', spec: { id: 'follow', target: OVERVIEW_CARD_META_SLOT, trackingDoc: 'follow', client: { module: 'follow.tsx', export: 'Badge' } } },
+    ],
+    pluginDocs: {
+      'team/groups': directory,
+      'team/follow': { byConversation: { 4: 'open', 8: 'open', 9: 'resolved' }, attentionScopes: { 4: [{ pluginId, id: 'two' }] } },
+    },
+    conversations: [
+      makeConversation(1, { title: 'Release' }), child, done, makeConversation(4, { title: 'Cross-team request' }),
+      makeConversation(5, { title: 'Standalone' }), makeConversation(6, { title: 'Lint', parentConversationId: 5, status: 'error', lastError: 'Missing types' }),
+      makeConversation(7, { title: 'Another', status: 'done', unread: true }), makeConversation(8, { title: 'Check back' }), makeConversation(9, { title: 'Settled' }),
+    ],
+    pendingAsks: [
+      makeAsk({ conversationId: 2, id: 'a', title: 'Older', createdAt: 80 }),
+      makeAsk({ conversationId: 2, id: 'b', title: { en: 'Publish now?', 'zh-CN': '现在发布吗？' }, description: 'Two checks passed', createdAt: 100,
+        decisions: [{ value: 'ok', label: 'Publish', recommended: true, validateAnswers: true }] }),
+    ],
+    conversationDetails: { 3: makeConversationDetail({ ...done, entries: [makeAssistantEntry('Found **three** cases.', { id: 32 })] }) },
+  })
+}
+
+test('home features a localized pending decision and opens the exact request on its original descendant', async () => {
+  const store = setup()
+  await withStoreRoot(store, <AssistantActivity />, async ({ host }) => {
+    assert.match(host.textContent!, /2 件事等你拿主意/)
+    const feature = mustQuery(host, 'article')
+    assert.match(feature.textContent!, /Alpine.*Release.*Review.*#2.*现在发布吗？.*Two checks passed/)
+    await actClick(buttonByText(feature, '查看详情'))
+    assert.match(feature.textContent!, /Publish建议/)
+    assert.ok(!feature.querySelector('form, input, textarea'))
+    await actClick(buttonByText(feature, '去确认'))
+    assert.deepEqual(store.getNavSlice().primaryTarget, { kind: 'conversation', conversationId: 2 })
+    assert.deepEqual(store.getNavSlice().requestedAsk, { conversationId: 2, id: 'b' })
+    assert.equal(store.getState().live.pendingAsks.length, 2)
+  })
+})
+
+test('project from descendant, global and independent counts follow directory membership, blockers and active requests', async () => {
+  const store = setup()
+  viewport.set(390)
+  await withStoreRoot(store, <><ChangesButton /><ChangesButton conversationId={2} /><ChangesButton conversationId={5} /></>, async ({ host }) => {
+    const buttons = () => [...host.querySelectorAll('button')].map(button => button.getAttribute('aria-label'))
+    assert.deepEqual(buttons(), ['只看变化 6', '只看变化 3', '只看变化 1'])
+    await actClick(mustQuery(host, '[aria-label="只看变化 1"]'))
+    const sheet = mustQuery(document, '.helmx-mobile-sheet')
+    assert.match(sheet.textContent!, /Standalone.*Lint.*Missing types/)
+    assert.doesNotMatch(sheet.textContent!, /Another|Alpine|Cross-team|Check back/)
+    await act(async () => store.updateLive(s => ({ ...s, pluginDocs: { ...s.pluginDocs, 'team/groups': { ...directory, revision: 2, byConversation: { 1: 'two', 3: 'one', 4: 'two' } } } })))
+    assert.deepEqual(buttons(), ['只看变化 6', '只看变化 3', '只看变化 1'])
+    await act(async () => store.updateLive(s => ({ ...s, plugins: [], uiContributions: [] })))
+    assert.deepEqual(buttons(), ['只看变化 5', '只看变化 2', '只看变化 1'])
+  })
+})
+
+test('desktop preview reads without touching the pane, scoped mark read sends CAS and preserves pending decisions', async () => {
+  viewport.set(1280)
+  const store = setup()
+  const patch = vi.spyOn(conversationsApi, 'patch').mockImplementation(async id => {
+    const read = { ...store.getConversationSummary(id)!, unread: false }
+    store.updateLive(s => ({ ...s, conversations: s.conversations.map(c => c.id === id ? read : c) }))
+    return read
+  })
+  await withStoreRoot(store, <ChangesButton conversationId={1} />, async ({ host }) => {
+    await actClick(mustQuery(host, 'button'))
+    const dialog = mustQuery(document, '[role="dialog"]')
+    assert.ok(!dialog.classList.contains('helmx-mobile-sheet'))
+    assert.match(dialog.textContent!, /Alpine.*等你决定.*已完成.*Found three cases/)
+    assert.doesNotMatch(dialog.textContent!, /Canyon|Missing types|Another/)
+    await actClick(buttonByText(dialog, /Audit/))
+    assert.ok(buttonByText(dialog, '回到原文'))
+    assert.equal(patch.mock.calls.length, 0)
+    await actClick(buttonByText(dialog, '标为已读'))
+    assert.deepEqual(patch.mock.calls, [[3, { unread: false, expectedStateSeq: 14 }]])
+    assert.match(dialog.textContent!, /现在发布吗？.*Older/)
+    assert.doesNotMatch(dialog.textContent!, /Audit|标为已读/)
+    assert.ok(host.querySelector('[aria-label="只看变化 2"]'))
+    await actClick(buttonByText(dialog, /Older/))
+    await actClick(buttonByText(dialog, '去确认'))
+    assert.deepEqual(store.getNavSlice().requestedAsk, { conversationId: 2, id: 'a' })
+  })
+})
+
+test('run receipts are shared across scopes and ignore tool traffic, while a new run counts again', async () => {
+  const run = makeConversation(2, { status: 'working', runStartedAt: 12, doing: 'Checking types', lastEntryId: 4 })
+  const store = makeTestStore({ conversations: [run] })
+  const call = vi.spyOn(coreRpc, 'call')
+  await withStoreRoot(store, <><ChangesButton /><ChangesButton conversationId={2} /></>, async ({ host }) => {
+    await actClick(mustQuery(host, 'button'))
+    const dialog = mustQuery(document, '[role="dialog"]')
+    assert.match(dialog.textContent!, /Checking types/)
+    await actClick(buttonByText(dialog, 'Mark as read'))
+    await act(async () => store.updateLive(s => ({ ...s, conversations: [{ ...run, lastEntryId: 5, updatedAt: 24, stateChangeSeq: 9 }] })))
+    assert.equal(host.querySelectorAll('[aria-label="Changes only 0"]').length, 2)
+    assert.match(dialog.textContent!, /Already seen/)
+    await act(async () => store.updateLive(s => ({ ...s, conversations: [{ ...run, runStartedAt: 25 }] })))
+    assert.equal(host.querySelectorAll('[aria-label="Changes only 1"]').length, 2)
+    assert.equal(call.mock.calls.length, 0)
+  })
+})
+
+test('only a few compact replies are fetched, never stale tool text, and a result links to its entry', async () => {
+  const conversations = Array.from({ length: 40 }, (_, i) => makeConversation(i + 2, { status: 'done', unread: true, lastEntryId: 30, updatedAt: 99 - i }))
+  const store = makeTestStore({ conversations })
+  const call = vi.spyOn(coreRpc, 'call').mockResolvedValue(makeConversationDetail({ entries: [makeAssistantEntry('Finished audit', { id: 30 })] }))
+  await withStoreRoot(store, <ChangesButton />, async ({ host, rerender }) => {
+    assert.equal(call.mock.calls.length, 0)
+    await rerender(<AssistantActivity />)
+    assert.equal(call.mock.calls.length, 5)
+    assert.deepEqual(call.mock.calls[0]?.[1], { conversationId: 2, view: 'compact', limit: 8 })
+    assert.equal(store.getConversationDetail(2), undefined)
+    assert.equal(store.getConversationSummary(2)?.unread, true)
+    assert.match(mustQuery(host, 'article').textContent!, /Finished audit/)
+    await act(async () => store.updateLive(s => ({ ...s, conversationDetails: { 2: makeConversationDetail({ ...conversations[0], entries: [makeAssistantEntry('Previous result', { id: 29 }), makeUserEntry('New input', { id: 30 })] }) } })))
+    assert.doesNotMatch(mustQuery(host, 'article').textContent!, /Previous result|Finished audit/)
+    await actClick(buttonByText(host, 'View original'))
+    assert.deepEqual(store.getNavSlice().highlightedEntry, { conversationId: 2, entryId: 30 })
+  })
+})
+
+test('quiet, already read and unattended automated completions leave no invented activity', async () => {
+  const store = makeTestStore({ conversations: [makeConversation(1), makeConversation(2, { status: 'done' }), makeConversation(3, { ownedBy: 'helmx', status: 'done', unread: true })] })
+  await withStoreRoot(store, <><AssistantActivity /><ChangesButton /></>, async ({ host }) => {
+    assert.match(host.textContent!, /No new updates/)
+    assert.ok(!host.querySelector('article, [role="list"], form, textarea'))
+    assert.ok(host.querySelector('[aria-label="Changes only 0"]'))
+  })
+})
+
+test('a structured question previews the actual prompt and recommendations, then hands off to AskDock', async () => {
+  const ask = makeAsk({ conversationId: 2, kind: 'question', title: 'Questions', inputSchema: {
+    type: 'object', additionalProperties: false, required: ['q1'], properties: {
+      q1: { title: 'Which release channel?', type: 'string', oneOf: [
+        { const: 'stable', title: 'Stable', description: 'Fully tested', 'x-helmx': { recommended: true } }, { const: 'beta', title: 'Beta' },
+      ] },
+    },
+  } })
+  const store = makeTestStore({ conversations: [makeConversation(2)], pendingAsks: [ask] })
+  await withStoreRoot(store, <AssistantActivity />, async ({ host }) => {
+    assert.equal(host.querySelector('h2')?.textContent, 'Which release channel?')
+    await actClick(buttonByText(host, 'View details'))
+    assert.match(host.textContent!, /StableRecommendedFully tested.*Beta/)
+    await actClick(buttonByText(host, 'Answer'))
+    assert.deepEqual(store.getNavSlice().requestedAsk, { conversationId: 2, id: ask.id })
+  })
+})
+
+test('a failed read stays visible with a diagnostic, and a broken directory cannot broaden the current scope', async () => {
+  const store = setup()
+  const patch = vi.spyOn(conversationsApi, 'patch').mockRejectedValue(new Error('State conflict'))
+  await withStoreRoot(store, <ChangesButton conversationId={1} />, async ({ host }) => {
+    await actClick(mustQuery(host, 'button'))
+    const dialog = mustQuery(document, '[role="dialog"]')
+    await actClick(buttonByText(dialog, '标为已读'))
+    assert.match(mustQuery(dialog, '[role="alert"]').textContent!, /State conflict/)
+    assert.ok(host.querySelector('[aria-label="只看变化 3"]'))
+    await act(async () => store.updateLive(s => ({ ...s, pluginDocs: { ...s.pluginDocs, 'team/groups': { revision: 2 } } })))
+    assert.match(dialog.textContent!, /无法加载项目目录/)
+    assert.doesNotMatch(dialog.textContent!, /Alpine|Another|Audit|标为已读/)
+    assert.equal(patch.mock.calls.length, 1)
+  })
+})
+
+test('an independent child only sees its own execution subtree, even when siblings need attention', async () => {
+  const store = makeTestStore({ conversations: [
+    makeConversation(1), makeConversation(2, { parentConversationId: 1 }),
+    makeConversation(3, { parentConversationId: 1, status: 'error', lastError: 'Unrelated' }),
+    makeConversation(4, { parentConversationId: 2, status: 'working', doing: 'Validating export' }),
+  ] })
+  await withStoreRoot(store, <ChangesButton conversationId={2} />, async ({ host }) => {
+    await actClick(mustQuery(host, '[aria-label="Changes only 1"]'))
+    const dialog = mustQuery(document, '[role="dialog"]')
+    assert.match(dialog.textContent!, /Validating export/)
+    assert.doesNotMatch(dialog.textContent!, /Unrelated/)
+  })
+})
+
+test('a burst of read receipts does not fetch every result passing through the front page', async () => {
+  const conversations = Array.from({ length: 30 }, (_, i) => makeConversation(i + 2, { status: 'done', unread: true, lastEntryId: 18, updatedAt: 40 - i }))
+  const store = makeTestStore({ conversations })
+  const call = vi.spyOn(coreRpc, 'call').mockResolvedValue(makeConversationDetail({ entries: [makeAssistantEntry('Report', { id: 18 })] }))
+  await withStoreRoot(store, <><ChangesButton /><AssistantActivity /></>, async ({ host }) => {
+    await actClick(mustQuery(host, '[aria-label="Changes only 30"]'))
+    const fetched = () => new Set(call.mock.calls.map(([, input]) => (input as { conversationId: number }).conversationId))
+    assert.equal(call.mock.calls.length, 5)
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      for (const c of conversations.slice(0, 8)) {
+        await act(async () => store.updateLive(s => ({ ...s, conversations: s.conversations.map(row => row.id === c.id ? { ...row, status: 'idle', unread: false } : row) })))
+      }
+      assert.ok(host.querySelector('[aria-label="Changes only 22"]'))
+      assert.deepEqual(fetched(), new Set([2, 3, 4, 5, 6]))
+      await act(async () => vi.advanceTimersByTimeAsync(300))
+      assert.deepEqual(fetched(), new Set([2, 3, 4, 5, 6, 10, 11, 12, 13, 14]))
+    } finally { vi.useRealTimers() }
+  })
+})
