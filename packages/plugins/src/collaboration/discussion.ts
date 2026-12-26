@@ -39,6 +39,10 @@ function sourceId(id: number, scope: DraftScope | null) {
   return scope ? `${id}/${scope.pluginId}/${scope.id}` : String(id)
 }
 
+export function discussionTarget(id: number, { sourceEntryId }: { sourceEntryId?: number }) {
+  return `conversation:${id}${sourceEntryId ? `?entry=${sourceEntryId}` : ''}`
+}
+
 export function discussionReferenceId(source: ReturnType<typeof discussionSource>) {
   return referenceId(sourceId(source.sourceConversationId, source.scope), source)
 }
@@ -59,13 +63,14 @@ function available(ctx: HelmxPluginContext, id: number) {
 export function discussionSource(ctx: HelmxPluginContext, receiver: number, ref: ContextReference, meta?: Record<string, unknown>) {
   const id = Number(ref.id.split('/', 1)[0])
   const invalid = () => new HelmxError('discussion_source_changed', '讨论来源已失效或归属已变更。请移除原会话引用，核对草稿后重新发送。', 409)
-  if (!Number.isSafeInteger(id) || id <= 0 || id === receiver || ref.target !== `conversation:${id}`) throw invalid()
+  if (!Number.isSafeInteger(id) || id <= 0 || id === receiver) throw invalid()
   available(ctx, id)
   available(ctx, receiver)
   const { provider, group, scope } = sourceScope(ctx, id)
   const base = sourceId(id, scope)
   if (group?.archived || (ref.id !== base && !ref.id.startsWith(`${base}/{`))) throw invalid()
   const anchor = readAnchor(base, ref.id)
+  if (ref.target !== discussionTarget(id, anchor)) throw invalid()
   const existing = provider?.impl.resolve(receiver)?.id
   if (existing !== undefined && existing !== scope?.id) throw invalid()
   const requested = provider && meta?.[provider.pluginId]
@@ -150,7 +155,7 @@ export function registerDiscussion(ctx: HelmxPluginContext) {
         profileId: group?.defaultProfileId ?? source.profileId,
         ...(workspace && { nodeId: workspace.nodeId, cwd: workspace.cwd }),
         reference: {
-          provider: COLLABORATION_PLUGIN_ID, id: referenceId(sourceId(id, scope), verified), icon: 'message-square', target: `conversation:${id}`,
+          provider: COLLABORATION_PLUGIN_ID, id: referenceId(sourceId(id, scope), verified), icon: 'message-square', target: discussionTarget(id, verified),
           label: source.title.replace(/[\x00-\x1f\x7f]+/g, ' ').trim().slice(0, 180).trimEnd() || `#${id}`,
         },
       }

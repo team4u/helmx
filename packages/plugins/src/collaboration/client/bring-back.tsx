@@ -11,10 +11,14 @@ type Props = {
   group?: string; onBack: () => void; ready: boolean; refresh: () => void
 }
 type Answer = { entryId: number; text: string }
-type Draft = { text: string; entryId?: number; remember: boolean; expectedCreatedAt: number | null; requestId?: string }
+type Draft = { artifact?: NonNullable<DiscussionTopic['conclusion']>['artifact']; text: string; entryId?: number; remember: boolean; expectedCreatedAt: number | null; requestId?: string }
 
 function parseDraft(raw: unknown): Draft | undefined {
   const d = asRecord(raw)
+  if (d?.artifact !== undefined) {
+    const a = asRecord(d.artifact)
+    if (!a || !isPosInt(a.conversationId) || typeof a.name !== 'string' || typeof a.id !== 'string') return
+  }
   if (d && typeof d.text === 'string' && typeof d.remember === 'boolean' && (d.entryId === undefined || isPosInt(d.entryId))
     && (d.expectedCreatedAt === null || Number.isSafeInteger(d.expectedCreatedAt)) && (d.requestId === undefined || typeof d.requestId === 'string')) return d as Draft
 }
@@ -33,7 +37,9 @@ function answers(entries: ConversationEntry[]): Answer[] {
         return block?.type === 'text' && typeof block.text === 'string' ? [block.text] : []
       })
     }).join('\n').trim()
-    if (text) result.push({ entryId: entry.id, text })
+    // The file picker carries references separately from the editable excerpt.
+    const excerpt = text?.replace(/!?\[([^\]\n]*)\]\(artifact:(?:\/\/)?[\w.:-]+\)/g, '$1').trim()
+    if (excerpt) result.push({ entryId: entry.id, text: excerpt })
   }
   return result.reverse()
 }
@@ -86,8 +92,9 @@ function Editor({ active, conversation, inbound, mobile, mode, onBack, ready, re
   const version = conclusion?.createdAt ?? null
   const value: Draft = draft ?? {
     text: conclusion?.text ?? first?.text ?? '', entryId: conclusion ? conclusion.entryId : first?.entryId,
-    remember: !!conclusion?.remembered && canRemember, expectedCreatedAt: version,
+    artifact: conclusion?.artifact, remember: false, expectedCreatedAt: version,
   }
+  const tooLong = Array.from(value.text.trim()).length > 8000
   const conflict = value.expectedCreatedAt !== version
   const answer = options.find(a => a.entryId === value.entryId)
   const action = usePluginAction<DiscussionTopic>({
@@ -106,12 +113,13 @@ function Editor({ active, conversation, inbound, mobile, mode, onBack, ready, re
     setDraft({ ...value, ...patch, requestId: undefined })
   }
   const submit = () => {
-    if (!ready || busy || conflict || !value.text.trim() || saved) return
+    if (!ready || busy || tooLong || conflict || !value.text.trim() || saved) return
     const requestId = value.requestId ?? `web-${Date.now()}-${Math.random().toString(36).slice(2)}`
     setDraft({ ...value, requestId })
     void action.run('bring_back', {
       conversationId: id, sourceConversationId: peer.id, scope: topic.scope, text: value.text.trim(),
       ...(value.entryId && { entryId: value.entryId }), remember: canRemember && value.remember,
+      ...(value.artifact && { artifact: { id: value.artifact.id, conversationId: value.artifact.conversationId } }),
       expectedCreatedAt: value.expectedCreatedAt, requestId,
     })
   }
@@ -132,13 +140,14 @@ function Editor({ active, conversation, inbound, mobile, mode, onBack, ready, re
     <Button size="sm" variant="primary" onClick={() => go(peer.id, topic.sourceEntryId)}>{t('Open original conversation', '打开原会话')}</Button>
   </> : <>
     <Button size="sm" variant="ghost" disabled={busy} onClick={close}>{draft ? t('Keep draft', '保留草稿') : t('Cancel', '再想想')}</Button>
-    <Button size="sm" icon="corner-up-left" variant="primary" pending={busy} disabled={!ready || conflict || !value.text.trim()} onClick={submit}>
+    <Button size="sm" icon="corner-up-left" variant="primary" pending={busy} disabled={!ready || tooLong || conflict || !value.text.trim()} onClick={submit}>
       {conclusion ? t('Save revision', '保存修订') : t('Confirm', '确认带回')}
     </Button>
   </>
   const body = saved ? <Stack gap="sm">
     <span>{t(`Returned to ${destination}`, `已带回至「${destination}」`)}</span>
     <ToolText text={saved.conclusion!.text} />
+    {saved.conclusion?.artifact && <span>{saved.conclusion.artifact.name}</span>}
   </Stack> : <Stack gap="md">
     <div className="text-muted">{group && `${group} / `}{t(`From ${conversation.title} #${id}`, `来自「${conversation.title}」#${id}`)}</div>
     <Field label={t('Return to', '带回至')}>
@@ -165,10 +174,11 @@ function Editor({ active, conversation, inbound, mobile, mode, onBack, ready, re
         else update(next)
       }} />
     </Field>}
-    <ArtifactChoices conversationId={id} value={value.text} disabled={busy} onChoose={(text, entryId) => update({ text, entryId })} />
+    <ArtifactChoices conversationId={id} value={value.artifact} disabled={busy} onChoose={artifact => update({ artifact })} />
     <Field label={t('Only this text will be returned. The full discussion stays here.', '只带回这一段，完整讨论留在原处')}>
       <Textarea rows={6} value={value.text} disabled={busy} onChange={e => update({ text: e.target.value })} />
     </Field>
+    {tooLong && <Callout tone="warn">{t('Shorten the conclusion to 8,000 characters.', '请将结论缩短至 8000 字以内。')}</Callout>}
     {canRemember && <Checkbox label={t('Also save as a project decision', '同时记为项目约定')} checked={value.remember} disabled={busy} onChange={remember => update({ remember })} />}
     {conflict && <Callout tone="warn">
       {t('The conclusion changed. Review it before revising.', '结论已变更，请核对后再修订。')}

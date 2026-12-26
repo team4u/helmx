@@ -1,19 +1,11 @@
-import type { ConversationSummary, DraftScope } from '@helmx/protocol/browser'
+import type { ConversationSummary } from '@helmx/protocol/browser'
 import type { DispatchList } from '../dispatch-actions.ts'
 import type { useText } from './model.ts'
 
-export type DiscussionTopic = {
-  sourceConversationId: number
-  targetConversationId: number
-  sourceEntryId?: number
-  sourceCallId?: string
-  createdAt: number
-  scope: DraftScope | null
-  canRemember: boolean
-  conclusion?: { text: string; entryId?: number; createdAt: number; remembered: boolean }
-}
-export type Request = DispatchList['dispatches'][number] & { placement?: 'inline'; sourceEntryId?: number }
-export type Requests = { total: number; dispatches: Request[] }
+import type { DiscussionTopic } from '../topics.ts'
+export type { DiscussionTopic }
+export type Request = DispatchList['dispatches'][number]
+export type Requests = DispatchList
 export type Relation = DiscussionTopic | Request
 export type Directory = {
   revision: number

@@ -1,5 +1,5 @@
 import {
-  HelmxError, checkSchema, errorMessageOf, isConversationArchived, isJsonObject, s,
+  HelmxError, SCHEMA_PRIMITIVES, checkSchema, errorMessageOf, isConversationArchived, isJsonObject, s,
   type DraftScope, type HelmxPluginContext, type Infer,
 } from '@helmx/protocol'
 import { PROJECT_CONVENTIONS, PROJECT_MEMORY_CHANGED, type ProjectConventions } from '../memory/conventions.js'
@@ -8,26 +8,39 @@ import { createScopeWriter } from '../scope-writes.js'
 import { getConversationOrUndefined, ignoreConversationNotFound } from '../shared-helpers.js'
 import { anchorFields, readEntry } from './anchors.js'
 import { COLLABORATION_SCOPE_CAPABILITY_ID, cid, sameScope, scopeProvider, scopeSchema } from './contracts.js'
-import { discussionReferenceId, discussionSource, hiddenMembership } from './discussion.js'
+import { discussionReferenceId, discussionSource, discussionTarget, hiddenMembership } from './discussion.js'
 import { keyOf } from './dispatch-ledger.js'
+import { collectTrees } from './query-scope.js'
 import { caller, topLevel } from './member.js'
 
 const scope = s.nullable(scopeSchema)
 const text = s.string({ pattern: /\S/, maxLength: 8000 })
 const entryId = s.optional(cid)
+const artifactRef = { id: SCHEMA_PRIMITIVES.idString, conversationId: cid }
 const topic = s.object({
   sourceConversationId: cid, targetConversationId: cid, ...anchorFields, createdAt: cid, scope, canRemember: s.boolean(),
-  conclusion: s.optional(s.object({ text, entryId, createdAt: cid, remembered: s.boolean() })),
+  conclusion: s.optional(s.object({ text, entryId, createdAt: cid, remembered: s.boolean(), artifact: s.optional(s.object({ ...artifactRef, name: s.string() })) })),
 })
 const bringBack = s.object({
   conversationId: cid, sourceConversationId: cid, scope, text, entryId, remember: s.optional(s.boolean()),
-  expectedCreatedAt: s.nullable(cid), requestId: s.string({ pattern: /\S/, maxLength: 256 }),
+  artifact: s.optional(s.object(artifactRef)), expectedCreatedAt: s.nullable(cid), requestId: s.string({ pattern: /\S/, maxLength: 256 }),
 })
 export type DiscussionTopic = Infer<typeof topic>
 export type TopicList = { topics: DiscussionTopic[] }
+type Choice = NonNullable<DiscussionTopic['conclusion']>['artifact']
+async function resolveArtifact(ctx: HelmxPluginContext, target: number, ref: Infer<typeof bringBack>['artifact']): Promise<Choice> {
+  if (!ref) return
+  if (collectTrees(ctx, [target]).ids.has(ref.conversationId)) {
+    const rows = await ctx.host.listArtifacts(ref.conversationId)
+    const row = rows.find(a => a.id === ref.id && a.conversationId === ref.conversationId && a.kind !== 'spill')
+    if (row && ctx.host.redact(row.id) === row.id) return { ...ref, name: ctx.host.redact(row.name) }
+  }
+  throw new HelmxError('discussion_artifact_unavailable', '当前讨论无法使用所选成果，请重新选择。', 409)
+}
+
 type Source = ReturnType<typeof discussionSource>
 type PendingInput = { id: string; createdAt: number; sources: Source[] }
-type Row = Omit<DiscussionTopic, 'canRemember'> & { receipts: Record<string, { fingerprint: string; createdAt: number }> }
+type Row = Omit<DiscussionTopic, 'canRemember'> & { receipts: Record<string, { fingerprint: string; createdAt: number; artifact?: Choice }> }
 const scopeChanged = () => new HelmxError('discussion_scope_changed', '讨论归属已改变或无法核实，请刷新后重试。', 409)
 
 export function registerTopics(ctx: HelmxPluginContext, changed: () => void) {
@@ -127,7 +140,7 @@ export function registerTopics(ctx: HelmxPluginContext, changed: () => void) {
         if (!input) return
         const refs = Array.isArray(data.references) ? data.references : []
         const sources = input.sources.filter(source => refs.some(ref => isJsonObject(ref) && ref.provider === ctx.pluginId
-          && ref.id === discussionReferenceId(source) && ref.target === `conversation:${source.sourceConversationId}`))
+          && ref.id === discussionReferenceId(source) && ref.target === discussionTarget(source.sourceConversationId, source)))
         settle(conversationId, input, sources)
       })
       host.onEvent('conversation.deleted', ({ conversationId }) => writes.enqueue(async () => removeDeleted(conversationId)))
@@ -193,7 +206,7 @@ export function registerTopics(ctx: HelmxPluginContext, changed: () => void) {
 
   ctx.action<Infer<typeof bringBack>, DiscussionTopic>({
     id: 'bring_back', exposeToPrompt: false, inputSchema: bringBack, outputSchema: topic,
-    description: 'Save a confirmed, edited discussion conclusion for its source without sending input. Use the exact scope and latest conclusion timestamp (null initially) from topics. Reuse requestId on retries. Only remember a project convention on explicit request.',
+    description: 'Save a confirmed, edited discussion conclusion for its source without sending input. Use the exact scope and latest conclusion timestamp (null initially) from topics. Reuse requestId on retries. Optionally choose one artifact from the discussion tree. Only remember the text as a project convention on explicit request.',
     handler(input, context) {
       const target = caller(input.conversationId, context)
       const { sourceConversationId: source, entryId, remember = false, expectedCreatedAt, scope } = input
@@ -210,13 +223,15 @@ export function registerTopics(ctx: HelmxPluginContext, changed: () => void) {
         }
         check()
         const request = keyOf(input.requestId)
-        const fingerprint = keyOf(source, input.text, entryId, remember, expectedCreatedAt, scope?.pluginId, scope?.id)
+        const fingerprint = keyOf(source, input.text, entryId, remember, expectedCreatedAt, scope?.pluginId, scope?.id, input.artifact?.id, input.artifact?.conversationId)
         const previous = saved.get(target).find(r => r.receipts[request])?.receipts[request]
         if (previous && previous.fingerprint !== fingerprint) throw new HelmxError('request_id_conflict', '同一个 requestId 不能用于不同的结论。', 409)
         const current = row.conclusion?.createdAt ?? null
         if (!previous && expectedCreatedAt !== current) throw new HelmxError('discussion_conflict', '结论已更新，请刷新后核对。', 409)
         const createdAt = previous?.createdAt ?? Math.max(Date.now(), (current ?? 0) + 1)
-        const conclusion = { text: host.redact(input.text.trim()), ...(entryId && { entryId }), createdAt, remembered: remember }
+        const artifact = previous ? previous.artifact : await resolveArtifact(ctx, target, input.artifact)
+        check()
+        const conclusion = { ...(artifact && { artifact }), text: host.redact(input.text.trim()), ...(entryId && { entryId }), createdAt, remembered: remember }
         if (!checkSchema(text, conclusion.text)) throw new HelmxError('validation_error', '脱敏后的结论必须为 1–8000 个字符。', 400)
         if (previous) return { ...view(row), conclusion }
         if (row.sourceEntryId) await readEntry(ctx, source, row.sourceEntryId)
@@ -230,7 +245,7 @@ export function registerTopics(ctx: HelmxPluginContext, changed: () => void) {
         try {
           check()
           // A different source may have been linked while the memory file was locked.
-          const next = { ...row, conclusion, receipts: { ...row.receipts, [request]: { fingerprint, createdAt } } }
+          const next = { ...row, conclusion, receipts: { ...row.receipts, [request]: { fingerprint, createdAt, ...(artifact && { artifact }) } } }
           saved.set(target, saved.get(target).map(r => r.sourceConversationId === source ? next : r))
           Object.assign(row, next)
           changed()

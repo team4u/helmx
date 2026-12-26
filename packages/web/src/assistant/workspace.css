@@ -9,6 +9,8 @@
 .assistant-picker { padding-block: 4px; min-width: 0; }
 .assistant-picker .helmx-list { max-height: 50dvh; overflow-y: auto; }
 .conversation-thread-view { display: flex; flex-direction: column; min-height: 0; min-width: 0; flex: 1; overflow: auto; }
+.conversation-topic-tools { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
+.conversation-topic-tools:not(:has(button, [role="alert"])) { display: none; }
 .conversation-thread-switch { flex-shrink: 0; }
 .conversation-thread-switch span { white-space: nowrap; }
 @container (max-width: 720px) {
@@ -18,4 +20,13 @@
 @container (max-width: 540px) {
   .conversation-topbar .conversation-thread-switch button { padding-inline: 5px; }
   .assistant-draft { padding: 2px 10px 8px; }
+}
+
+@container (max-width: 500px) {
+  .helmx-pane .pane-topbar.conversation-topbar:has(.conversation-thread-switch) {
+    height: auto; min-height: calc(80px + env(safe-area-inset-top)); flex-wrap: wrap; row-gap: 0; flex-shrink: 0;
+  }
+  .conversation-topbar:has(.conversation-thread-switch) .pane-title-group { min-height: 44px; }
+  .conversation-topic-tools:has(.conversation-thread-switch) { order: 3; width: 100%; flex-wrap: wrap; padding-bottom: 7px; }
+  .conversation-topic-tools .conversation-thread-switch { order: -1; margin-right: auto; }
 }

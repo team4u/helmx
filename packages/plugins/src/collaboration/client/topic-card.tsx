@@ -14,11 +14,13 @@ type Props = Branch & { conversation: ConversationSummary; map: boolean; onBack:
 export function BranchCard({ relation, peer, incoming, conversation, map, onBack, revision }: Props) {
   const t = useText()
   const open = useConversationLink()
+  const ctx = usePluginContext()
   const [details, setDetails] = useState(false)
   const { sourceConversationId: source, targetConversationId: target } = relation
   const task = 'dispatchId' in relation ? relation : undefined
   const topic = 'dispatchId' in relation ? undefined : relation
   const conclusion = topic?.conclusion
+  const file = conclusion?.artifact
   const report = task?.status === 'pending' ? undefined : task?.reports.at(-1)
   const status = task ? requestStatus(task, incoming ? conversation : peer, t) : conversationStatus(peer, t)
   const entry = conclusion?.entryId ?? report?.entryId
@@ -48,6 +50,9 @@ export function BranchCard({ relation, peer, incoming, conversation, map, onBack
   </>
   const actions = <>
     {map && relation.sourceEntryId && <Button size="xs" variant="inline" onClick={() => jump(`conversation:${source}?entry=${relation.sourceEntryId}`)}>{t('Original question', '原问题')}</Button>}
+    {file && <Button size="xs" icon="file" variant="inline" title={file.name} onClick={() => ctx.openArtifact(file.id, { conversationId: file.conversationId, mode: 'modal' })}>
+      {truncateText(file.name, 28)}
+    </Button>}
     {entry && <Button size="xs" variant="inline" onClick={() => jump(`conversation:${target}?entry=${entry}`)}>{t('View source', '查看原文')}</Button>}
     <Button size="xs" variant="inline" aria-haspopup="dialog" onClick={() => setDetails(true)}>{detailLabel}</Button>
   </>

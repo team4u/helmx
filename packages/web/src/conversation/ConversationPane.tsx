@@ -184,7 +184,7 @@ export function ConversationPane({ conversationId, isSplit, onOpenPaneWorkbench,
 
   const threadSlot = (props: Pick<ConversationThreadsSlotProps, 'mode' | 'entryIds' | 'callIds'>) => (
     <PluginSlot name={CONVERSATION_THREADS_SLOT} ownerPluginId="builtin:conversation" conversationId={conversationId}
-      className={props.mode === 'map' ? 'conversation-thread-view' : undefined}
+      className={props.mode === 'map' ? 'conversation-thread-view' : props.mode === 'header' ? 'conversation-header-slot' : undefined}
       slotProps={{ conversation, isSplit: !!isSplit, mobile, onBack: threads.onBack, ...props,
         ...(props.mode === 'header' && { registerAnchors: threads.registerAnchors }),
       } satisfies ConversationThreadsSlotProps} />
@@ -200,11 +200,13 @@ export function ConversationPane({ conversationId, isSplit, onOpenPaneWorkbench,
         forkedFrom={forkedFrom} forkSourceTitle={forkSourceTitle}
         onOpenForkSource={() => { if (forkedFrom !== undefined && forkSourceSummary !== undefined) openTarget({ kind: 'conversation', conversationId: forkedFrom.conversationId }, isSplit ? { split: true } : undefined) }}
       />
-      {threads.enabled && threadSlot({ mode: 'header' })}
-      {threads.view && <SegmentedControl size="sm" rootClassName="conversation-thread-switch" aria-label={t('shell.assistant.work')}
-        value={threads.view} onValueChange={next => threads.select(next === 'map')}
-        items={[{ value: 'chat', label: t('shell.assistant.chat') }, { value: 'map', label: t('shell.assistant.map') }]} />}
-      {!isSplit && conversation.parentConversationId === undefined && <ChangesButton conversationId={conversation.id} />}
+      <div className="conversation-topic-tools">
+        {threads.enabled && threadSlot({ mode: 'header' })}
+        {threads.view && <SegmentedControl size="sm" rootClassName="conversation-thread-switch" aria-label={t('shell.assistant.work')}
+          value={threads.view} onValueChange={next => threads.select(next === 'map')}
+          items={[{ value: 'chat', label: t('shell.assistant.chat') }, { value: 'map', label: t('shell.assistant.map') }]} />}
+        {!isSplit && conversation.parentConversationId === undefined && <ChangesButton conversationId={conversation.id} />}
+      </div>
       <ConversationPaneActions
         showOutline={!showMap}
         conversation={conversation} isSplit={isSplit} isCompacting={isCompacting}

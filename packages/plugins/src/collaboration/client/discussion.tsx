@@ -107,7 +107,10 @@ function DiscussionActions({ callId, proposal, detail, group, members }: RowProp
       if (members?.[item.targetConversationId] === scope?.id) jump(`conversation:${item.targetConversationId}`)
       return
     }
-    if (result.reference.provider !== ctx.pluginId || result.reference.target !== `conversation:${conversationId}`) return
+    if (result.reference.provider !== ctx.pluginId || !new RegExp(`^conversation:${conversationId}(?:\\?entry=[1-9][0-9]*)?$`).test(result.reference.target ?? '')) {
+      ctx.notify(t('Invalid source reference', '无法核实原会话引用'), 'error')
+      return
+    }
     if (profileId !== result.profileId || group?.nodeId !== result.nodeId || group?.cwd !== result.cwd) {
       ctx.notify(t('Defaults changed. Try again.', '默认设置已变更，请重试。'), 'warning')
       return

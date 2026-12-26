@@ -49,6 +49,7 @@ test('only placed references link peers, preserve verified call anchors, and exp
   const sourceEntryId = (await conversations.getConversationDetail(source)).entries.find(e => e.kind === 'pi.assistant')!.id
   const anchor = { sourceEntryId, sourceCallId }
   const { reference } = await offer(anchor)
+  assert.equal(reference.target, `conversation:${source}?entry=${anchor.sourceEntryId}`)
   assert.deepEqual((await offer({ sourceCallId })).reference, reference)
   await assertRejectsCode(() => offer({ sourceEntryId: 999999 }), 'not_found')
   await assertRejectsCode(() => offer({ ...anchor, sourceCallId: 'wrong' }), 'discussion_anchor_invalid')
