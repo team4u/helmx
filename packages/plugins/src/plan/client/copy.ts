@@ -66,17 +66,16 @@ export const PLAN_COPY = {
   handoffYes: { en: 'Fresh context', 'zh-CN': '新上下文执行' },
   handoffCrossProfile: { en: 'New conversation', 'zh-CN': '跨角色新会话' },
 
-  // Tool rows
+  // Tool status
   toolSaveTitle: { en: 'Save plan', 'zh-CN': '保存计划' },
-  toolProposeTitle: { en: 'Propose plan', 'zh-CN': '提交计划审批' },
+  toolProposeTitle: { en: 'Propose plan', 'zh-CN': '提交计划' },
   toolStatusRunning: { en: 'Running', 'zh-CN': '运行中' },
   toolStatusSaved: { en: 'Saved', 'zh-CN': '已保存' },
-  toolStatusDone: { en: 'Completed', 'zh-CN': '已完成' },
   toolStatusError: { en: 'Failed', 'zh-CN': '失败' },
   toolFallbackUnavailable: { en: 'Details unavailable', 'zh-CN': '暂无结构化摘要' },
-  toolOpenWorkbench: { en: 'Open Plan panel', 'zh-CN': '在工作台查看计划' },
 
   // Tool detail (one call's own facts: presentationMeta + input; never the live draft)
+  detailThinkingLevel: { en: 'Thinking level', 'zh-CN': '思考级别' },
   detailSize: { en: 'Size', 'zh-CN': '篇幅' },
   detailSummary: { en: 'Summary', 'zh-CN': '摘要' },
   detailDecision: { en: 'Decision', 'zh-CN': '审批结论' },

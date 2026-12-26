@@ -12,6 +12,8 @@
 | `get`、`set`、`delete`、`configure`、`search`、`dream`、`dream_status` | 当前角色。无会话且无参数的 `dream_status` 列出角色 | 传 `projectId`（UUID）或 `profileId`，两者互斥且优先于 `scope`。也可传 `scope: "project"` 解析当前会话。`allProfiles` 只搜索角色 |
 | `dream_configure` | 无 `projectId` 时配置全局调度 | `{ projectId, enabled }` 只控制该项目的自动整理，沿用全局时间和时区 |
 
+`update_memory` 在执行过程中显示为可折叠的普通工具行「更新记忆」。`presentationMeta.summary` 显示角色或项目范围和文件位置，例如「项目 · memory/release.md」。摘要不包含主题描述或正文。点击工具行打开 `MemoryUpdateDetail`，可核对本次写入的对象、文件和结果。项目插件启用时，点击「查看项目记忆」可跳到对应项目的资料页。
+
 项目动作以 `projectId` 取代 `profileId`。`dream_status` 返回单元素 `projects` 数组，`running` 仅列出该项目。`globalEnabled` 表示全局开关，`projects[0].autoEnabled` 表示项目开关，`config.enabled` 是两者的交集，暂停时省略 `nextRunAt`。暂停自动整理仍可采集候选和手动执行。`projects[0].enabled` 是独立的记忆总开关，关闭后停止该项目的注入、写入、采集与整理，保留数据供管理读取。项目记忆关闭时，默认写入会报 `memory_disabled_for_project`，不会改写角色。
 
 `projects[0].lastChange` 可选，仅保存最近一次 Dream 实际修改的文件预览 `{ before, after, at }`。前后文本各最多 16,000 字符，按变更文件分配预算，包括 L1 的新增、修改和删除。`at` 为毫秒时间戳。手动编辑、空跑和 CAS 冲突均保留上一次预览。

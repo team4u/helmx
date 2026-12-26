@@ -31,12 +31,6 @@ export function parseStepsToolPresentationMeta(raw: unknown): StepsToolPresentat
   return buildStepsPresentationMeta(steps, raw['version'])
 }
 
-export function extractFirstErrorLine(result: unknown): string | undefined {
-  if (typeof result !== 'string') return undefined
-  const line = result.split(/\r?\n/).map((p) => p.trim()).find((p) => p.length > 0)
-  return !line ? undefined : line.length > 120 ? `${line.slice(0, 117)}...` : line
-}
-
 export type StepsTrayVisualPhase = 'completed' | 'completed_with_failures' | 'working' | 'paused' | 'interrupted' | 'pending'
 
 export interface StepsTraySummary {
@@ -93,6 +87,6 @@ export function resolveStepItemVisualTone(
  */
 export const resolveStepSnapshotTone = (status: StepStatus): StatusLightTone => resolveStepItemVisualTone(status, true, undefined)
 
-/** Progress badge tone shared by the timeline row and the tool detail: in flight → accent; settled → ok, or neutral when failures remain. */
+/** Progress badge tone in the tool detail: in flight → accent; settled → ok, or neutral when failures remain. */
 export const resolveStepsProgressBadgeTone = (meta: StepsToolPresentationMeta): BadgeTone =>
   !meta.allTerminal ? 'accent' : meta.failedCount > 0 ? 'neutral' : 'ok'

@@ -20,12 +20,10 @@ export const STEPS_COPY = {
   statusDone: { en: 'Done', 'zh-CN': '已完成' },
   statusSkipped: { en: 'Skipped', 'zh-CN': '已跳过' },
   statusFailed: { en: 'Failed', 'zh-CN': '失败' },
-  toolTitle: { en: 'Update steps', 'zh-CN': '更新步骤' },
   toolCleared: { en: 'Cleared checklist', 'zh-CN': '已清空清单' },
   toolStatusRunning: { en: 'Running', 'zh-CN': '运行中' },
-  toolStatusDone: { en: 'Done', 'zh-CN': '已完成' },
   toolStatusError: { en: 'Failed', 'zh-CN': '失败' },
-  toolFallbackUnavailable: { en: 'Details unavailable', 'zh-CN': '暂无结构化摘要' },
+
   detailChecklist: { en: 'Checklist', 'zh-CN': '步骤清单' },
   detailRunning: { en: 'Updating the checklist…', 'zh-CN': '正在更新步骤清单…' },
   detailNoSnapshot: { en: 'No checklist snapshot was recorded for this call.', 'zh-CN': '本次调用没有记录清单快照。' },
@@ -78,14 +76,6 @@ export function stepsTrayHeaderCount(summary: StepsTraySummary, locale: HelmxLoc
 
 export const stepsTrayFrontline = (summary: StepsTraySummary, locale: HelmxLocale = DEFAULT_HELMX_LOCALE): string | undefined =>
   summary.phase === 'completed' ? undefined : summary.activeTitle ?? (isZh(locale) ? `共 ${summary.total} 步` : `${summary.total} steps`)
-
-export function stepsToolRowSummary(meta: StepsToolPresentationMeta, locale: HelmxLocale = DEFAULT_HELMX_LOCALE): string {
-  if (meta.cleared) return resolveLocalizedText(STEPS_COPY.toolCleared, locale)
-  if (meta.allTerminal && meta.failedCount === 0) return isZh(locale) ? `已完成 ${meta.done}/${meta.total} 步` : `Completed ${meta.done}/${meta.total}`
-  if (meta.inProgressTitle !== undefined) return meta.inProgressTitle
-  if (meta.failedCount > 0) return isZh(locale) ? `${meta.failedCount} 项失败` : `${meta.failedCount} failed`
-  return isZh(locale) ? `共 ${meta.total} 步` : `${meta.total} steps`
-}
 
 export function stepsDismissFailedNotice(message: string, locale: HelmxLocale = DEFAULT_HELMX_LOCALE): string {
   const action = resolveLocalizedText(STEPS_COPY.actionDismiss, locale)

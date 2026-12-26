@@ -153,8 +153,8 @@ test('contracts: eligibility, slash parsers, deleted event guard, PLAN_TOOL_META
   assert.equal(asPlanDeletedConversationId({ type: 'conversation.upsert', conversationId: 42 }), undefined)
   assert.equal(asPlanDeletedConversationId({ type: 'conversation.deleted', conversationId: 0 }), undefined)
 
-  assert.equal(assertBoundedPresentationMeta({ kind: 'save', title: 'Auth Plan', version: 1, lineCount: 10, charCount: 250 }, { schema: PLAN_TOOL_META_SCHEMA })['kind'], 'save')
-  assert.equal(assertBoundedPresentationMeta({ kind: 'propose', title: 'Auth Plan', version: 1, outcome: 'approved_handoff', artifactId: 'art-1', artifactName: 'plan-v1.md', executionModel: 'tier/strong' }, { schema: PLAN_TOOL_META_SCHEMA })['outcome'], 'approved_handoff')
+  assert.equal(assertBoundedPresentationMeta({ kind: 'save', title: 'Auth Plan', summary: 'v1 · Auth Plan', version: 1, lineCount: 10, charCount: 250 }, { schema: PLAN_TOOL_META_SCHEMA })['kind'], 'save')
+  assert.equal(assertBoundedPresentationMeta({ kind: 'propose', title: 'Auth Plan', summary: 'v1 · Auth Plan', version: 1, outcome: 'approved_handoff', artifactId: 'art-1', artifactName: 'plan-v1.md', executionModel: 'tier/strong' }, { schema: PLAN_TOOL_META_SCHEMA })['outcome'], 'approved_handoff')
   assert.throws(() => assertBoundedPresentationMeta({ kind: 'save', title: 'X' }, { schema: PLAN_TOOL_META_SCHEMA }), (err: unknown) => err instanceof HelmxError && err.code === 'invalid_tool_result')
 
   const entries: ConversationEntry[] = [
@@ -190,7 +190,7 @@ test('registration: valid UI specs, model configSchema, bilingual labels, Englis
   assert.notEqual(parseNonEmptyLocalizedText((cfg?.['x-helmx'] as Record<string, unknown>)?.description), undefined)
 
   const ui = h.host.listUi().filter((u) => u.pluginId === PLAN_PLUGIN_ID)
-  assert.equal(ui.length, 7)
+  assert.equal(ui.length, 8)
   assert.equal(EMOJI_RE.test(JSON.stringify(ui)), false)
 
   const findUi = (surface: string, id?: string) =>
@@ -221,10 +221,14 @@ test('registration: valid UI specs, model configSchema, bilingual labels, Englis
   assert.deepEqual({ id: panel['id'], icon: panel['icon'], scope: panel['scope'], badge: panel['badge'], client: panel['client'] }, {
     id: PLAN_PANEL_ID, icon: 'list-tree', scope: { topLevelOnly: true }, badge: { doc: PLAN_BADGES_DOC, byConversationField: 'byConversation' }, client: { module: 'index.tsx', export: 'PlanWorkbenchPanel' },
   })
-  const toolView = findUi('tool.view')
-  assert.deepEqual({ id: toolView['id'], toolNames: toolView['toolNames'], replaceRow: toolView['replaceRow'], client: toolView['client'], detailClient: toolView['detailClient'] }, {
-    id: 'plan-tool-row', toolNames: [PLAN_TOOL_SAVE, PLAN_TOOL_PROPOSE], replaceRow: true,
-    client: { module: 'index.tsx', export: 'PlanToolRow' }, detailClient: { module: 'index.tsx', export: 'PlanToolDetail' },
+  const detailClient = { module: 'index.tsx', export: 'PlanToolDetail' }
+  assert.deepEqual(findUi('tool.view', 'plan-save'), {
+    id: 'plan-save', toolNames: [PLAN_TOOL_SAVE], title: { en: 'Save plan', 'zh-CN': '保存计划' },
+    foldable: true, summaryField: 'summary', detailClient,
+  })
+  assert.deepEqual(findUi('tool.view', 'plan-propose'), {
+    id: 'plan-propose', toolNames: [PLAN_TOOL_PROPOSE], title: { en: 'Propose plan', 'zh-CN': '提交计划' },
+    foldable: true, summaryField: 'summary', decisionField: 'decision', detailClient,
   })
 
   const compiled = await h.host.getClientModule(PLAN_PLUGIN_ID, 'index.tsx')
@@ -297,7 +301,9 @@ test('actions: toggle, set_mode, get enforce scope guard, flush sessionDoc, upda
   const toggledOff = await h.act('toggle', { conversationId: 1 })
   assert.deepEqual({ mode: toggledOff.mode, awaitingApproval: toggledOff.awaitingApproval }, { mode: 'normal', awaitingApproval: false })
   assert.ok(h.cancelledAsks.some((c) => c.askId === ask.id && c.reason === 'cancelled'))
-  assert.equal(((await inFlight).presentationMeta as { outcome?: string }).outcome, 'cancelled')
+  const exitMeta = (await inFlight).presentationMeta
+  assert.equal(exitMeta?.['outcome'], 'cancelled')
+  assert.equal(exitMeta?.['decision'], undefined)
   assert.equal((await h.act('get', { conversationId: 1 })).mode, 'normal')
 
   await h.mode('planning')
@@ -449,7 +455,7 @@ test('plan_save, previousDraft anchoring, and update_draft CAS/redaction', async
   await assertRejectsCode(() => h.save('x'.repeat(PLAN_TITLE_MAX_CHARS + 1), '# Body'), 'validation_error')
   assert.equal((await h.save('Valid', 'a'.repeat(PLAN_MARKDOWN_MAX_BYTES + 1))).isError, true)
 
-  const expectedMeta = { kind: 'save', title: 'Auth [REDACTED]', version: 1, lineCount: 3, charCount: '# Step 1\nUse [REDACTED] safely\n# Step 2'.length }
+  const expectedMeta = { kind: 'save', title: 'Auth [REDACTED]', summary: 'v1 · Auth [REDACTED]', version: 1, lineCount: 3, charCount: '# Step 1\nUse [REDACTED] safely\n# Step 2'.length }
   const v1 = await h.save('Auth SECRET_TOKEN', '# Step 1\nUse SECRET_TOKEN safely\n# Step 2')
   assert.equal(v1.isError, undefined)
   assert.deepEqual(v1.presentationMeta, expectedMeta)
@@ -490,7 +496,7 @@ test('plan_save, previousDraft anchoring, and update_draft CAS/redaction', async
     ver: 5, title: 'Edited [REDACTED] Title', awaiting: false, prev: 4,
   })
   const res = await p2
-  assert.deepEqual(res.presentationMeta, { kind: 'propose', outcome: 'superseded', version: 4, title: 'P4' })
+  assert.deepEqual(res.presentationMeta, { kind: 'propose', outcome: 'superseded', version: 4, title: 'P4', summary: 'v4 · P4' })
   assert.deepEqual(h.cancelledAsks.at(-1), { askId: editing.id, reason: 'superseded' })
   assert.equal(h.createdArtifacts.length, 0)
 
@@ -502,6 +508,22 @@ test('plan_save, previousDraft anchoring, and update_draft CAS/redaction', async
 })
 
 // 6. plan_propose flows (validation, abort, outcomes, handoff, model switch)
+test('plan_propose projects an explicit cancellation using only the redacted single-line plan name', async (t) => {
+  const h = await openPlanHarness(t)
+  await h.mode('planning')
+  const saved = await h.save('Deploy\r\n\u202eSECRET_TOKEN', '# Private body')
+  assert.equal(saved.presentationMeta?.['summary'], 'v1 · Deploy [REDACTED]')
+  const { result, ask } = await h.pendingProposal(1, 'Private proposal')
+  h.cancelAsk(ask.id!, 'cancelled')
+  const { presentationMeta } = await result
+  assert.equal(presentationMeta?.['outcome'], 'cancelled')
+  assert.equal(presentationMeta?.['summary'], 'v1 · Deploy [REDACTED]')
+  assert.deepEqual(presentationMeta?.['decision'], {
+    en: 'Cancelled approval for v1 · Deploy [REDACTED]', 'zh-CN': '已取消审批 v1 · Deploy [REDACTED]',
+  })
+  assert.equal(h.readSessionDoc(1).mode, 'planning')
+})
+
 test('plan_propose: validation, bilingual AskDoc, duplicate/liveTasks guards, revise/superseded/abort, and approve/handoff with executionModel', async (t) => {
   const h = await openPlanHarness(t, {
     initialConfig: { executionModel: 'tier/strong' },
@@ -543,7 +565,8 @@ test('plan_propose: validation, bilingual AskDoc, duplicate/liveTasks guards, re
   // Duplicate propose & liveTasks disable guards
   const dup = await h.propose('Second concurrent ask')
   assert.equal(dup.isError, true)
-  assert.equal((dup.presentationMeta as { outcome?: string }).outcome, 'error')
+  assert.equal(dup.presentationMeta?.['outcome'], 'error')
+  assert.equal(dup.presentationMeta?.['decision'], undefined)
   await assertRejectsCode(() => h.host.disable(PLAN_PLUGIN_ID), 'plugin_has_live_tasks')
   await assertRejectsCode(() => h.host.disable(PLAN_PLUGIN_ID, { force: true }), 'plugin_has_live_tasks')
 
@@ -551,17 +574,24 @@ test('plan_propose: validation, bilingual AskDoc, duplicate/liveTasks guards, re
   const resRevise = await pRevise
   assert.equal(resRevise.isError, undefined)
   assert.match(String(resRevise.output), /\[REDACTED\]/)
-  assert.deepEqual(resRevise.presentationMeta, { kind: 'propose', title: 'Refactor Auth', version: 1, outcome: 'revised' })
+  assert.deepEqual(resRevise.presentationMeta, {
+    kind: 'propose', title: 'Refactor Auth', version: 1, outcome: 'revised', summary: 'v1 · Refactor Auth',
+    decision: { en: 'Requested revisions to v1 · Refactor Auth', 'zh-CN': '退回修改 v1 · Refactor Auth' },
+  })
 
   // Superseded & AbortSignal
   const { result: pSuper, ask: superseded } = await h.pendingProposal(2, 'Second proposal')
   h.cancelAsk(superseded.id!, 'superseded')
-  assert.equal(((await pSuper).presentationMeta as { outcome?: string }).outcome, 'superseded')
+  const supersededMeta = (await pSuper).presentationMeta
+  assert.equal(supersededMeta?.['outcome'], 'superseded')
+  assert.equal(supersededMeta?.['decision'], undefined)
 
   const ac = new AbortController()
   const { result: pAbort, ask: aborted } = await h.pendingProposal(3, 'Abortable proposal', 1, ac.signal)
   ac.abort()
-  assert.equal(((await pAbort).presentationMeta as { outcome?: string }).outcome, 'cancelled')
+  const abortMeta = (await pAbort).presentationMeta
+  assert.equal(abortMeta?.['outcome'], 'cancelled')
+  assert.equal(abortMeta?.['decision'], undefined)
   assert.ok(h.cancelledAsks.some((c) => c.askId === aborted.id && c.reason === 'cancelled'))
 
   // model_disabled -> stays planning, creates no artifact
@@ -571,7 +601,7 @@ test('plan_propose: validation, bilingual AskDoc, duplicate/liveTasks guards, re
   assert.match(String(resFail.output), /model_disabled|disabled/i)
   assert.equal(resFail.control, undefined)
   assert.equal(h.createdArtifacts.length, 0)
-  assert.deepEqual(resFail.presentationMeta, { kind: 'propose', title: 'Refactor Auth', version: 1, outcome: 'error', executionModel: 'tier/strong' })
+  assert.deepEqual(resFail.presentationMeta, { kind: 'propose', title: 'Refactor Auth', version: 1, summary: 'v1 · Refactor Auth', outcome: 'error', executionModel: 'tier/strong' })
 
   // approve_handoff + executionModel + executionThinkingLevel -> setConversationRuntimeModel FIRST, then createArtifact
   const callOrder: string[] = []
@@ -598,6 +628,10 @@ test('plan_propose: validation, bilingual AskDoc, duplicate/liveTasks guards, re
   assert.match(resOk.control!.handoff!, /Include tests for \[REDACTED\]/)
   assert.equal(h.readSessionDoc(1).mode, 'normal')
   assert.equal(h.readSessionDoc(1).approved?.handoffUsed, true)
+  assert.equal(resOk.presentationMeta?.['executionThinkingLevel'], 'high')
+  assert.deepEqual(resOk.presentationMeta?.['decision'], {
+    en: 'Approved v1 · Refactor Auth for a fresh context', 'zh-CN': '已批准 v1 · Refactor Auth，在新上下文执行',
+  })
   assert.equal(h.readBadgesDoc().byConversation['1']?.tone, 'neutral')
 
   // Plain approve (blank model, with model + blank thinkingLevel omitted, huge feedback <= 128 KiB)
@@ -616,6 +650,8 @@ test('plan_propose: validation, bilingual AskDoc, duplicate/liveTasks guards, re
     const res = await h.decide(idx + 1, `Propose ${idx}`, { decision, answers: parameters })
     assert.equal(res.presentationMeta?.['outcome'], expOutcome)
     assert.equal(res.presentationMeta?.['executionModel'], expModel)
+    assertBilingual(res.presentationMeta?.['decision'], expOutcome)
+    if (!checkHandoff) assert.deepEqual(res.presentationMeta?.['decision'], { en: 'Approved v2 · Feature Y', 'zh-CN': '已批准 v2 · Feature Y' })
     if (checkHandoff) assert.ok(typeof res.control?.handoff === 'string' && Buffer.byteLength(res.control.handoff, 'utf8') <= PLAN_HANDOFF_MAX_BYTES)
     else assert.equal(res.control, undefined)
   }
@@ -657,7 +693,7 @@ test('lifecycle: start/reconcile/inUse/force-disable/conversation.deleted/stop, 
   h.conversations.delete(1)
   preseeded.deleteConversation(1)
   await h.dispatchEvent('conversation.deleted', { type: 'conversation.deleted', conversationId: 1 })
-  await pLive
+  assert.equal((await pLive).presentationMeta?.['decision'], undefined)
   assert.equal(preseeded.getParsed(PLAN_PLUGIN_ID, PLAN_RECORD_DOC, 1), undefined)
   assert.equal(h.readBadgesDoc().byConversation['1'], undefined)
 
@@ -683,7 +719,9 @@ test('lifecycle: start/reconcile/inUse/force-disable/conversation.deleted/stop, 
 
   const { result: pStop } = await h.pendingProposal(4, 'Stop while awaiting', 2)
   await h.host.stop()
-  assert.equal(((await pStop).presentationMeta as { outcome?: string }).outcome, 'cancelled')
+  const stopMeta = (await pStop).presentationMeta
+  assert.equal(stopMeta?.['outcome'], 'cancelled')
+  assert.equal(stopMeta?.['decision'], undefined)
   assert.equal(preseeded.getParsed<PlanConversationRecord>(PLAN_PLUGIN_ID, PLAN_RECORD_DOC, 2)?.pendingAskId, undefined)
 
   // Flush rollback + reconcile ignoring 404 cancelAsk
@@ -868,6 +906,10 @@ test('cross-profile approve_handoff and standalone builtin:plan.handoff', async 
   assert.ok(h.sentInputs[0]!.text.includes('conversation:1') && h.sentInputs[0]!.text.includes('plan-v1.md') && h.sentInputs[0]!.text.includes('[REDACTED]') && !h.sentInputs[0]!.text.includes('SECRET_TOKEN'))
   assert.equal(h.readSessionDoc(1).approved?.handoffConversationId, convB.id)
   assert.equal(resOk.presentationMeta?.['handoffConversationId'], convB.id)
+  assert.deepEqual(resOk.presentationMeta?.['decision'], {
+    en: `Approved v1 · Cross-Profile Feature and handed off to @reviewer #${convB.id}`,
+    'zh-CN': `已批准 v1 · Cross-Profile Feature，交接给 @reviewer #${convB.id}`,
+  })
 
   // Same-profile approve_handoff keeps in-place reset
   await h.mode('planning')

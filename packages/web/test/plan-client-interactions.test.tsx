@@ -8,7 +8,7 @@ import * as React from 'react'
 import { act } from 'react'
 import type {
   ComposerMenuSlotProps, ComposerScopeProps, ComposerToolbarSlotProps,
-  PluginClientContext as PluginClientContextType, ToolDetailProps, ToolViewProps, WorkbenchPanelProps,
+  PluginClientContext as PluginClientContextType, ToolDetailProps, WorkbenchPanelProps,
 } from '@helmx/protocol'
 import { KeepAliveBoundary } from '@helmx/ui'
 import {
@@ -41,7 +41,6 @@ interface PlanComponents {
   PlanToolbarButton: (p: ComposerToolbarSlotProps) => React.ReactElement | null
   PlanActiveTray: (p: Partial<ComposerScopeProps>) => React.ReactElement | null
   PlanWorkbenchPanel: (p: Partial<WorkbenchPanelProps>) => React.ReactElement
-  PlanToolRow: (p: ToolViewProps) => React.ReactElement
   PlanToolDetail: (p: ToolDetailProps) => React.ReactElement
 }
 
@@ -90,7 +89,7 @@ describe('plan-client-interactions', () => {
       ['builtin:plan', 'plan', 'plan-badges', 'plan', 'toggle-plan', 'plan', 'plan_save', 'plan_propose'],
     )
     const exportNames = Object.keys(rawModule).filter((k) => k !== '__helmxClientCss').sort()
-    assert.deepEqual(exportNames, ['PlanActiveTray', 'PlanHandoffDialog', 'PlanMenuItem', 'PlanToolDetail', 'PlanToolRow', 'PlanToolbarButton', 'PlanWorkbenchPanel'])
+    assert.deepEqual(exportNames, ['PlanActiveTray', 'PlanHandoffDialog', 'PlanMenuItem', 'PlanToolDetail', 'PlanToolbarButton', 'PlanWorkbenchPanel'])
     for (const name of exportNames) assert.ok(/^[A-Z]/.test(name) && typeof rawModule[name] === 'function')
     const cssText = rawModule['__helmxClientCss'] as string
     assert.equal(typeof cssText, 'string')
@@ -560,85 +559,6 @@ describe('plan-client-interactions', () => {
     }, { harness })
   })
 
-  test('PlanToolRow: renders plan_save & plan_propose from presentationMeta only (never JSON.parse(result)), handles error & missing meta honestly', async () => {
-    const spy = makeSpyCtx({ conversationId: 40 })
-    let detailsOpened = 0
-    await withSessionHost(spy, e(C.PlanToolRow, {
-      callId: 'call-save-1', toolName: PLAN_TOOL_SAVE, status: 'done', conversationId: 40, durationMs: 120,
-      presentationMeta: { kind: 'save', title: 'Database Migration Plan', version: 3, lineCount: 28, charCount: 940 },
-      result: '{"title":"IGNORED_FROM_RESULT","version":999}',
-      detail: { label: 'Show input & output', onOpen: () => { detailsOpened += 1 } },
-    }), async ({ host }) => {
-      const text = host.textContent ?? ''
-      for (const re of [/Save plan/, /Database Migration Plan/, /28 lines · 940 chars/, /v3/, /120ms/]) assert.match(text, re)
-      assert.doesNotMatch(text, /IGNORED_FROM_RESULT|999/)
-      assert.equal(EMOJI_RE.test(text), false)
-      const rowBtn = mustQuery<HTMLButtonElement>(host, 'button.helmx-timeline-row-body')
-      assert.ok(rowBtn.querySelector('.helmx-timeline-row-status') && !rowBtn.querySelector('.helmx-timeline-row-chevron'))
-      assert.equal(rowBtn.getAttribute('aria-expanded'), null)
-      await actClick(rowBtn)
-      assert.deepEqual([detailsOpened, spy.openWorkbenchCalls.length], [1, 0])
-      await actClick(mustQuery(host, 'button.helmx-timeline-row-navigation'))
-      assert.deepEqual(spy.openWorkbenchCalls, [{ panelId: 'plan' }])
-    })
-
-    // 失败（含 propose 的 error 结论）只保留左侧红叉：图标换 x、Tooltip/读屏「失败」并入可访问名称，不再出失败徽标与失败状态灯
-    const proposal = (callId: string, title: string, version: number, outcome: string, extra = {}): ToolViewProps => ({
-      callId, toolName: PLAN_TOOL_PROPOSE, status: 'done', conversationId: 40,
-      presentationMeta: { kind: 'propose', title, version, outcome, ...extra },
-    })
-    const cases: Array<{ props: ToolViewProps; locale?: 'en' | 'zh-CN'; matches: RegExp[]; notMatches?: RegExp[]; tone?: string; failedMark?: string; statusBadge?: string }> = [
-      {
-        props: { ...proposal('c1', 'Database Migration Plan', 3, 'approved_handoff', { artifactId: 'art_1', artifactName: 'plan.md', executionModel: 'openai/gpt-5' }), durationMs: 2500 },
-        matches: [/Propose plan/, /Database Migration Plan/, /openai\/gpt-5/, /v3/, /Approved · Fresh context/], tone: 'done',
-      },
-      {
-        props: proposal('c2', 'Same Context Model Override', 4, 'approved', { artifactId: 'art_2', artifactName: 'plan-v4.md', executionModel: 'tier/coder' }),
-        matches: [/Same Context Model Override/, /tier\/coder/, /Approved/],
-      },
-      {
-        props: proposal('c3', 'Retry Backoff Plan', 1, 'revised'),
-        matches: [/Revision requested/], tone: 'pending',
-      },
-      {
-        props: { callId: 'c4', toolName: PLAN_TOOL_SAVE, status: 'done', conversationId: 40, input: { title: 'Input Only Title' }, result: '{"title":"FORBIDDEN_PARSE","version":77}' },
-        matches: [/Input Only Title/, /Details unavailable/], notMatches: [/FORBIDDEN_PARSE/, /v77/],
-      },
-      {
-        locale: 'zh-CN',
-        props: { callId: 'c5', toolName: PLAN_TOOL_PROPOSE, status: 'error', isError: true, conversationId: 40, result: 'plan_draft_missing: call plan_save first\nstack trace line 2' },
-        matches: [/提交计划审批/, /plan_draft_missing: call plan_save first/], notMatches: [/stack trace line 2/], failedMark: '失败',
-      },
-      {
-        props: { ...proposal('c8', 'Broken Approval', 5, 'error'), result: 'ask_doc_missing: approval ask not found' },
-        matches: [/Broken Approval/, /ask_doc_missing: approval ask not found/], failedMark: 'Failed', statusBadge: 'v5',
-      },
-      {
-        props: { callId: 'c6', toolName: PLAN_TOOL_SAVE, status: 'running', conversationId: 40, input: { title: 'Streaming Draft' } },
-        matches: [/Save plan/, /Streaming Draft/], tone: 'working',
-      },
-      {
-        props: proposal('c7', 'Cancelled Draft', 2, 'cancelled'),
-        matches: [/Cancelled/], tone: 'aborted',
-      },
-    ]
-    for (const c of cases) {
-      await withSessionHost(c.locale ? makeSpyCtx({ conversationId: 40, locale: c.locale }) : spy, e(C.PlanToolRow, c.props), ({ host }) => {
-        const text = host.textContent ?? ''
-        for (const re of c.matches) assert.match(text, re)
-        for (const re of c.notMatches ?? []) assert.doesNotMatch(text, re)
-        if (c.tone !== undefined) assert.equal(host.querySelector('.helmx-status-light')?.getAttribute('data-tone'), c.tone)
-        if (c.failedMark !== undefined) {
-          const icon = host.querySelector<HTMLElement>('.helmx-timeline-row[data-error] .helmx-timeline-row-icon')!
-          const body = host.querySelector<HTMLElement>('.helmx-timeline-row-body, .helmx-timeline-row-disclosure')!
-          assert.deepEqual([icon.getAttribute('title'), icon.getAttribute('aria-hidden'), icon.querySelector('.lucide-x') !== null, host.querySelector('.helmx-status-light'), host.querySelector('.badge-err'), host.querySelectorAll('.helmx-timeline-row-status .badge').length, host.querySelector('.helmx-timeline-row-status .badge')?.textContent ?? null], [c.failedMark, 'true', true, null, null, c.statusBadge ? 1 : 0, c.statusBadge ?? null])
-          assert.ok((body.getAttribute('aria-labelledby') ?? '').split(' ').some((id) => document.getElementById(id)?.textContent === c.failedMark))
-          assert.ok(host.querySelector('.lucide-save, .lucide-list-tree') === null)
-        }
-      })
-    }
-  })
-
   test('PlanToolDetail: renders only this call\'s own facts (presentationMeta + input), never the live draft or parsed result', async () => {
     const sectionTitles = (host: HTMLElement) => [...host.querySelectorAll('.helmx-tool-detail-section h3')].map((h) => h.textContent ?? '')
     const badges = (host: HTMLElement) => [...host.querySelectorAll('.helmx-tool-detail-section-actions .badge')].map((b) => b.textContent ?? '')
@@ -674,7 +594,7 @@ describe('plan-client-interactions', () => {
       callId: 'd2', toolName: PLAN_TOOL_PROPOSE, status: 'done', conversationId: 40, onClose, durationMs: 2500,
       presentationMeta: {
         kind: 'propose', title: 'Cache Migration Plan', version: 3, outcome: 'approved_handoff',
-        artifactId: 'art_1', artifactName: 'plan-v3.md', executionProfileId: 'reviewer', executionModel: 'tier/senior', handoffConversationId: 99,
+        artifactId: 'art_1', artifactName: 'plan-v3.md', executionProfileId: 'reviewer', executionModel: 'tier/senior', executionThinkingLevel: 'high', handoffConversationId: 99,
       },
       input: { summary: 'Move the session cache to Redis with a TTL.' },
       result: 'Plan v3 ("Cache Migration Plan") approved, saved as plan-v3.md (art_1), and handed off to profile "reviewer" ... RESULT_TEXT_MUST_NOT_RENDER',
@@ -682,14 +602,14 @@ describe('plan-client-interactions', () => {
       const text = host.textContent ?? ''
       assert.deepEqual(sectionTitles(host), ['Cache Migration Plan', 'Summary'])
       assert.deepEqual(badges(host), ['v3', 'Approved · Fresh context'])
-      for (const s of ['Move the session cache to Redis with a TTL.', 'plan-v3.md', '@reviewer', 'tier/senior', 'New conversation', 'Open conversation #99']) assert.ok(text.includes(s), s)
+      for (const s of ['Move the session cache to Redis with a TTL.', 'plan-v3.md', '@reviewer', 'tier/senior', 'Thinking level', 'high', 'New conversation', 'Open conversation #99']) assert.ok(text.includes(s), s)
       assert.doesNotMatch(text, /LIVE_DRAFT|RESULT_TEXT_MUST_NOT_RENDER|Plan body|Decision/)
       assert.deepEqual(harness.subscribedKeys, [])
       closed = 0
       await actClick(buttonByText(host, 'plan-v3.md'))
-      assert.deepEqual([handoffSpy.openArtifactCalls, closed], [['art_1'], 0])
+      assert.deepEqual([handoffSpy.openArtifactCalls, closed], [['art_1'], 1])
       await actClick(buttonByText(host, 'Open conversation #99'))
-      assert.deepEqual([closed, handoffSpy.openScreenCalls], [1, [{ target: 'conversation:99' }]])
+      assert.deepEqual([closed, handoffSpy.openScreenCalls], [2, [{ target: 'conversation:99' }]])
     }, { harness })
 
     // plan_propose revised: the plugin-authored decision text (with the user's feedback) is shown verbatim, never parsed
@@ -786,7 +706,7 @@ describe('plan-client-interactions', () => {
     }, { harness })
   })
 
-  test('cross-profile handoff UI: parsers, PlanWorkbenchPanel jump link, PlanToolRow action, and /handoff command navigation', async () => {
+  test('cross-profile handoff UI: parsers, PlanWorkbenchPanel jump link, and /handoff command navigation', async () => {
     assert.deepEqual([PLAN_ACTION_HANDOFF, PLAN_HANDOFF_COMMAND_ID, PLAN_HANDOFF_COMMAND_SLASH], ['handoff', 'handoff', 'handoff'])
     assert.ok(!EMOJI_RE.test(planHandoffConversationLabel(42, 'en')) && !EMOJI_RE.test(planHandoffConversationLabel(42, 'zh-CN')))
     assert.deepEqual([extractHandoffConversationId({ conversationId: 42 }), extractHandoffConversationId({ conversationId: 0 }), extractHandoffConversationId(null)], [42, undefined, undefined])
@@ -831,17 +751,6 @@ describe('plan-client-interactions', () => {
       assert.doesNotMatch(detailText, /产物 ID|沿用当前上下文/)
       assert.equal(EMOJI_RE.test(detailText), false)
     }, { harness: planHost({ 11: { ...parsedView, mode: 'planning', awaitingApproval: true } }) })
-
-    const rowSpy = makeSpyCtx({ conversationId: 10, locale: 'zh-CN' })
-    await withSessionHost(rowSpy, e(C.PlanToolRow, {
-      conversationId: 10, callId: 'call-propose-handoff', toolName: PLAN_TOOL_PROPOSE, status: 'done',
-      isError: false, input: { summary: 'Approve cross-profile' }, result: 'Handed off', presentationMeta: parsedMeta, durationMs: 120,
-    }), async ({ host }) => {
-      assert.ok((host.textContent ?? '').includes('@reviewer') && (host.textContent ?? '').includes('打开会话 #42'))
-      await actClick(buttonByText(host, '打开会话 #42'))
-      assert.deepEqual(rowSpy.openScreenCalls.map((c) => c.target), ['conversation:42'])
-      assert.deepEqual(rowSpy.openWorkbenchCalls, [])
-    })
 
     // 无参交回宿主预填；其余一律先问 handoff_draft：无目标直通并跳转，有目标弹确认窗（完整链路见 plan-handoff-client.test.tsx）
     const registry = createComposerCommandRegistry()

@@ -6,7 +6,7 @@
 
 - **执行进度一目了然，不用向上翻长日志**：多步骤改代码、跑验证、逐项修问题时，输入框正上方的步骤清单实时亮出当前正在做的步骤和完成比例（如 `2/5`），随时知道任务卡在哪一步。
 - **做完自动收起不占地，出错则留现场**：所有步骤顺利完成后，托盘在总结阶段自动折叠并在本轮结束时自动关闭；一旦出现 `failed` 步骤或被中断，清单会留下来提示失败项，不会悄悄消失让你漏看错误。
-- **不膨胀上下文、不切碎对话流**：工具返回值只向模型回传一行简洁英文摘要，时间线里每个调用收口为 `26px` 可折叠轨迹行。
+- **不膨胀上下文、不切碎对话流**：工具返回值只向模型回传一行简洁英文摘要，调用记录随执行过程折叠。
 
 ## 快速上手
 
@@ -59,11 +59,11 @@ flowchart TD
 - **中途中断或跨轮续跑**：若回合因异常中止或部分完成而结算（`settledOutcome: 'completed' | 'failed' | 'aborted'`），插件保留清单并记录 `settledOutcome`；当会话不再处于 `working` 时，原 `in_progress` 步骤派生展示为「已暂停 / 已中断」灯色，不再持续转圈；下一轮人类输入到来时若旧清单未终态则保留并清除 `settledOutcome` 继续推进。
 - **重置、删除与历史回滚**：`/clear`（`pi.reset`）与 `conversation.deleted` 立即清空清单；编辑历史重发（`helmx.rewind`）逆向扫描最近历史条目（至多 5 页 × 500 条），仅在遇到回滚点前的未完结 `update_steps` 时恢复清单（遇 `pi.reset` 或已全部终态清单则清空，绝不复活已完成旧清单）。
 
-### 3. 时间线紧凑轨迹（`StepsToolRow`）
+### 3. 执行过程中的步骤更新
 
-`StepsToolRow` 注册在 `toolView`（`replaceRow: true, foldable: true`），只消费 `props.presentationMeta` 渲染公共 `<TimelineRow>`（图标、当前步骤或完成摘要、`done/total` Badge 与状态灯；通过 `props.detail` 打开宿主详情，`StepsToolDetail` 展示该次调用记录的步骤快照，原始输入输出由宿主提供；工具名、进度徽标与耗时永不截断，仅步骤摘要可省略）；因声明 `foldable: true`，过程更新会自动归入 `<StepGroup>` 折叠组内，不切碎思考/工具流，也不会挤占右侧会话大纲条目。
+`update_steps` 使用可折叠的普通工具行「更新步骤」。`presentationMeta.summary` 显示已完成的步数和总数，例如「已完成 2/5」。清空时显示「已清空清单」。`progressField` 仍指向 `inProgressTitle`，供宿主单独显示当前进度。
 
-**状态灯与进度徽标各表其意**：状态灯只表示这次 `update_steps` 调用正在运行或已完成；调用自身失败时不出失败灯与失败徽标，只在行左侧显示红叉（悬停 / 读屏可知名「失败」），摘要保留错误首行且不着色；清单里出现 `failed` 步骤不会把成功的调用标成失败；`done/total` 徽标只表达进度（清单进行中为强调色，全部完成为成功色，全部到终态但含失败为中性色）。哪一步失败由托盘的条目标签与摘要文字提示。
+点击工具行打开 `StepsToolDetail`，可查看本次调用保存的版本、完成比例及每一步当时的状态。清单后来发生的变化不会改写历史快照。某一步标记为 `failed` 时，成功保存清单的调用仍显示成功。
 
 ## 动作、工具与 CLI 速查
 
@@ -86,7 +86,7 @@ flowchart TD
 | 插件入口、工具与动作注册 | [`packages/plugins/src/steps.ts`](../../packages/plugins/src/steps.ts) |
 | 契约、Schema 与边界校验 | [`packages/plugins/src/steps/contracts.ts`](../../packages/plugins/src/steps/contracts.ts) |
 | 状态持久化与生命周期收敛 | [`packages/plugins/src/steps/state.ts`](../../packages/plugins/src/steps/state.ts) |
-| 前端组件与视图模型 | `packages/plugins/src/steps/client/`（`index.tsx`、`StepsActiveTray.tsx`、`StepsToolRow.tsx`、`StepsToolDetail.tsx`、`models.ts`、`copy.ts`、`types.ts`、`styles.css`） |
+| 前端组件与视图模型 | `packages/plugins/src/steps/client/`（`index.tsx`、`StepsActiveTray.tsx`、`StepsToolDetail.tsx`、`models.ts`、`copy.ts`、`types.ts`、`styles.css`） |
 | 单测、集成与前端测试 | [`packages/plugins/test/steps-plugin.test.ts`](../../packages/plugins/test/steps-plugin.test.ts)、[`packages/plugins/test/steps-plugin.integration.test.ts`](../../packages/plugins/test/steps-plugin.integration.test.ts)、[`packages/web/test/steps-client-interactions.test.tsx`](../../packages/web/test/steps-client-interactions.test.tsx) |
 
 相关文档：

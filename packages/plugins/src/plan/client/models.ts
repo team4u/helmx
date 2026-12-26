@@ -3,14 +3,14 @@
  * Zero React or DOM dependencies (Fast Refresh friendly).
  */
 import {
-  formatErrorMessage, isNonNegInt, isPosInt, isRecord, truncateText, utf8ByteLength,
+  formatErrorMessage, isNonNegInt, isPosInt, isRecord, utf8ByteLength,
 } from '@helmx/plugin-client'
-import type { BadgeTone, StatusLightTone } from '@helmx/ui'
+import type { BadgeTone } from '@helmx/ui'
 import type { ConversationSummary } from '@helmx/protocol/browser'
 import {
   PLAN_HANDOFF_DRAFT_MAX_BYTES, PLAN_HANDOFF_TITLE_MAX_CHARS, PLAN_PLUGIN_ID,
   type PlanApprovedInfo, type PlanDraftSummary, type PlanHandoffDraft, type PlanHandoffKind,
-  type PlanHandoffSource, type PlanProposeOutcome, type PlanSessionView, type PlanToolPresentationMeta,
+  type PlanHandoffSource, type PlanProposeOutcome, type PlanSessionView,
 } from './types.ts'
 
 export { isRecord as isPlainObject, utf8ByteLength, formatErrorMessage as errorMessage }
@@ -18,9 +18,6 @@ const isPlainObject = isRecord
 const isTs = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v) && v >= 0
 const nonEmpty = (v: unknown): string | undefined => (typeof v === 'string' && v.trim() !== '' ? v.trim() : undefined)
 
-const OUTCOME_LIGHT: Record<PlanProposeOutcome, StatusLightTone> = {
-  approved: 'done', approved_handoff: 'done', revised: 'pending', cancelled: 'aborted', superseded: 'aborted', error: 'failed',
-}
 const OUTCOME_BADGE: Record<PlanProposeOutcome, BadgeTone> = {
   approved: 'ok', approved_handoff: 'accent', revised: 'warn', cancelled: 'neutral', superseded: 'neutral', error: 'err',
 }
@@ -83,23 +80,24 @@ export function parsePlanSessionView(raw: unknown): PlanSessionView | undefined 
   }
 }
 
-export function parsePlanToolPresentationMeta(raw: unknown): PlanToolPresentationMeta | undefined {
+export function parsePlanToolPresentationMeta(raw: unknown) {
   if (!isPlainObject(raw)) return undefined
   const title = nonEmpty(raw['title'])
   const version = raw['version']
   if (!title || !isPosInt(version)) return undefined
   if (raw['kind'] === 'save') {
     return isNonNegInt(raw['lineCount']) && isNonNegInt(raw['charCount'])
-      ? { kind: 'save', title, version, lineCount: raw['lineCount'], charCount: raw['charCount'] }
+      ? { kind: 'save' as const, title, version, lineCount: raw['lineCount'], charCount: raw['charCount'] }
       : undefined
   }
   if (raw['kind'] === 'propose') {
     const outcome = raw['outcome']
-    if (typeof outcome !== 'string' || !Object.hasOwn(OUTCOME_LIGHT, outcome)) return undefined
+    if (typeof outcome !== 'string' || !Object.hasOwn(OUTCOME_BADGE, outcome)) return undefined
     const artifactId = nonEmpty(raw['artifactId'])
     const artifactName = nonEmpty(raw['artifactName'])
     return {
-      kind: 'propose', title, version, outcome: outcome as PlanProposeOutcome,
+      kind: 'propose' as const, title, version, outcome: outcome as PlanProposeOutcome,
+      executionThinkingLevel: nonEmpty(raw['executionThinkingLevel']),
       ...(artifactId ? { artifactId } : {}), ...(artifactName ? { artifactName } : {}), ...parseHandoffFields(raw),
     }
   }
@@ -169,17 +167,7 @@ export const extractPlanSaveMarkdown = (input: unknown): string | undefined =>
 /** Plain-text summary carried by this `plan_propose` call (`input.summary`). */
 export const extractPlanProposeSummary = (input: unknown): string | undefined => (isPlainObject(input) ? nonEmpty(input['summary']) : undefined)
 
-export function extractFirstErrorLine(result: unknown): string | undefined {
-  if (typeof result !== 'string') return undefined
-  for (const line of result.split(/\r?\n/)) {
-    const trimmed = line.trim()
-    if (trimmed !== '') return truncateText(trimmed, 200)
-  }
-  return undefined
-}
-
 export type PlanVisualState = 'normal' | 'planning' | 'awaiting'
 export const resolvePlanVisualState = (view: Pick<PlanSessionView, 'mode' | 'awaitingApproval'>): PlanVisualState =>
   view.awaitingApproval ? 'awaiting' : view.mode === 'planning' ? 'planning' : 'normal'
-export const resolveProposeOutcomeLightTone = (outcome: PlanProposeOutcome): StatusLightTone => OUTCOME_LIGHT[outcome]
 export const resolveProposeOutcomeBadgeTone = (outcome: PlanProposeOutcome): BadgeTone => OUTCOME_BADGE[outcome]

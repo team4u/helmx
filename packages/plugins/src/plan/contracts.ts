@@ -66,6 +66,7 @@ export type PlanProposeOutcome = (typeof PLAN_PROPOSE_OUTCOMES)[number]
 
 export const PLAN_SAVE_META_SCHEMA = s.object({
   kind: s.enum(['save'] as const),
+  summary: s.string({ minLength: 1 }),
   title: s.string({ minLength: 1, maxLength: PLAN_TITLE_MAX_CHARS }),
   version: s.integer({ minimum: 1 }),
   lineCount: s.integer({ minimum: 0 }),
@@ -74,6 +75,9 @@ export const PLAN_SAVE_META_SCHEMA = s.object({
 
 export const PLAN_PROPOSE_META_SCHEMA = s.object({
   kind: s.enum(['propose'] as const),
+  summary: s.string({ minLength: 1 }),
+  decision: s.optional(s.object({ en: s.string({ minLength: 1 }), 'zh-CN': s.string({ minLength: 1 }) })),
+  executionThinkingLevel: s.optional(s.string({ minLength: 1 })),
   title: s.string({ minLength: 1, maxLength: PLAN_TITLE_MAX_CHARS }),
   version: s.integer({ minimum: 1 }),
   outcome: s.enum(PLAN_PROPOSE_OUTCOMES),
