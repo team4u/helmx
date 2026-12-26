@@ -277,9 +277,52 @@ test('TimelineDetailGroup follows mounted message order, refreshes the active ti
     assert.match(dialog.textContent ?? '', /Blocked.*Body b/)
     await rerender(render({ a: 'Earlier', b: 'Blocked', c: 'Later' }))
     assert.match(dialog.textContent ?? '', /2\/3.*Body b/)
+    await rerender(render({ c: 'Later', a: 'Earlier', b: 'Blocked' }))
+    assert.match(dialog.textContent ?? '', /3\/3.*Body b/)
     await actClick(mustQuery(dialog, '[aria-label="Previous"]'))
-    assert.match(dialog.textContent ?? '', /Earlier.*1\/3.*Body a/)
+    assert.match(dialog.textContent ?? '', /Earlier.*2\/3.*Body a/)
     await rerender(render({ b: 'Blocked', c: 'Later' }))
     assert.ok(!document.querySelector('.helmx-timeline-detail'))
+  })
+})
+
+test('独立记录按稳定标识跨行重挂，过期的关闭回调不影响下一条记录', async () => {
+  let dismissFirst!: () => void
+  let inspections = 0
+  const render = (history: boolean) => <TimelineDetailGroup previousLabel="Previous" nextLabel="Next" onInspect={() => { inspections++ }}>
+    <TimelineDetailRow key={history ? 'history' : 'alert'} detailId="failure:1" title={history ? 'Earlier' : 'Failed'}>
+      {close => { dismissFirst = close; return history ? 'Recorded' : 'Retry' }}
+    </TimelineDetailRow>
+    <TimelineDetailRow title="Report">Result</TimelineDetailRow>
+  </TimelineDetailGroup>
+  assert.doesNotMatch(renderToString(render(false)), /Retry|Result/)
+  await withMountedRoot(render(false), async ({ host, rerender }) => {
+    await actClick(mustQuery(host, 'button'))
+    const dialog = mustQuery(document.body, '.helmx-timeline-detail')
+    await rerender(render(true))
+    assert.ok(dialog.isConnected)
+    assert.match(dialog.textContent ?? '', /Earlier.*1\/2.*Recorded/)
+    await actClick(mustQuery(dialog, '[aria-label="Next"]'))
+    await actRender(dismissFirst)
+    assert.equal(inspections, 1)
+    assert.ok(dialog.isConnected && dialog.textContent?.includes('Result'))
+  })
+})
+
+test('时间线作用域隔离同名记录，移除独立记录后重新挂载不恢复旧弹窗', async () => {
+  const group = (name: string, visible = true) => <TimelineDetailGroup previousLabel="Previous" nextLabel="Next">
+    {visible && <TimelineDetailRow detailId="same" title={name}>{name} body</TimelineDetailRow>}
+  </TimelineDetailGroup>
+  const render = (visible: boolean) => <>{group('Left', visible)}{group('Right')}</>
+  await withMountedRoot(render(true), async ({ host, rerender }) => {
+    const buttons = host.querySelectorAll('button')
+    await actClick(buttons[0]!)
+    await actClick(buttons[1]!)
+    const dialogs = () => [...document.querySelectorAll('.helmx-timeline-detail')]
+    assert.equal(dialogs().length, 2)
+    await rerender(render(false))
+    await rerender(render(true))
+    assert.equal(dialogs().length, 1)
+    assert.match(dialogs()[0]!.textContent ?? '', /Right body/)
   })
 })

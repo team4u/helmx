@@ -30,6 +30,7 @@ export interface TimelineDetailProps {
 export function TimelineDetail({ trigger, onClose, title, icon, meta, navigation, children }: TimelineDetailProps) {
   // Keep the surface mounted when its source row reflows or live data changes.
   const [compact] = useState(() => {
+    if (typeof window === 'undefined') return false
     const row = trigger.closest<HTMLElement>('.helmx-timeline-row-container')
     const width = row?.parentElement?.clientWidth || row?.clientWidth || trigger.parentElement?.clientWidth || 0
     return (width > 0 && width <= 520) || window.matchMedia?.('(max-width: 680px)').matches === true
@@ -95,6 +96,8 @@ export function TimelineDetail({ trigger, onClose, title, icon, meta, navigation
 }
 
 export interface TimelineDetailRowProps extends Omit<TimelineRowProps, 'detail' | 'disclosure'> {
+  /** Stable across remounts and unique among independent records in this timeline. */
+  detailId?: string
   detailTitle?: string
   children: ReactNode | ((onClose: () => void) => ReactNode)
 }
@@ -108,14 +111,65 @@ function DetailOutlet({ attach }: { attach: (value: Outlet | null) => void }) {
   return <div ref={ref} />
 }
 
+export type OpenTimelineDetail = (key: string, trigger: HTMLButtonElement, inspect?: () => void) => void
+interface Selection { source: string; key: string; trigger: HTMLButtonElement }
+interface DetailSourceProps {
+  children: (open: OpenTimelineDetail, selected: string | undefined, close: () => void) => ReactNode
+  resolve: (key: string, close: () => void, navigate: (key: string) => void) => Omit<TimelineDetailProps, 'trigger' | 'onClose'> | undefined
+}
+
+const SelectionContext = createContext<{
+  selection: Selection | null
+  select: React.Dispatch<React.SetStateAction<Selection | null>>
+  onInspect?: () => void
+} | null>(null)
+
+function SelectionScope({ children, onInspect }: { children: ReactNode; onInspect?: () => void }) {
+  const [selection, select] = useState<Selection | null>(null)
+  const value = useMemo(() => ({ selection, select, onInspect }), [selection, onInspect])
+  return <SelectionContext.Provider value={value}>{children}</SelectionContext.Provider>
+}
+
+// Resolve against the latest source data. A preview can disappear while its record is still available.
+function DetailSource({ children, resolve }: DetailSourceProps) {
+  const source = useId()
+  const { selection, select, onInspect } = useContext(SelectionContext)!
+  const open = useCallback<OpenTimelineDetail>((key, trigger, inspect = onInspect) => {
+    inspect?.()
+    select({ source, key, trigger })
+  }, [onInspect, select, source])
+  const current = selection?.source === source ? selection : null
+  // A late callback from an unmounted plugin must not dismiss the next page.
+  const close = useCallback(() => select(value => value === current ? null : value), [select, current])
+  const detail = current && resolve(current.key, close, key => select(value => value === current ? { ...current, key } : value))
+  const valid = !!detail
+  useIsomorphicLayoutEffect(() => {
+    if (!current) return
+    if (!valid) close()
+    else return close
+  }, [current, valid, close])
+  const rows = useMemo(() => children(open, current?.key, close), [children, open, current, close])
+  return <>
+    {rows}
+    {current && detail && <DetailBoundary>
+      <TimelineDetail {...detail} trigger={current.trigger} onClose={close} />
+    </DetailBoundary>}
+  </>
+}
+
 interface DetailGroup {
   register: (id: string, button: HTMLButtonElement | null, title: string) => void
-  open: (id: string, trigger: HTMLButtonElement) => void
+  open: OpenTimelineDetail
   close: () => void
   selected?: string
   outlet: Outlet | null
 }
 const GroupContext = createContext<DetailGroup | null>(null)
+
+// Nested readers belong to the dialog, not the surrounding timeline.
+function DetailBoundary({ children }: { children: ReactNode }) {
+  return <SelectionContext.Provider value={null}><GroupContext.Provider value={null}>{children}</GroupContext.Provider></SelectionContext.Provider>
+}
 
 /** Share a reader within one timeline. Async plugin clients can mount in any order. */
 export function TimelineDetailGroup({ children, previousLabel, nextLabel, onInspect }: {
@@ -125,56 +179,60 @@ export function TimelineDetailGroup({ children, previousLabel, nextLabel, onInsp
   onInspect?: () => void
 }) {
   const [buttons] = useState(() => new Map<string, { button: HTMLButtonElement; title: string }>())
-  const [selection, select] = useState<{ id: string; trigger: HTMLButtonElement } | null>(null)
   const [outlet, setOutlet] = useState<Outlet | null>(null)
+  const refresh = useCallback(() => setOutlet(current => current && { ...current }), [])
+  // Moving keyed rows doesn't reattach their refs. Read the new DOM order after the commit.
+  useIsomorphicLayoutEffect(refresh, [children, refresh])
   const register = useCallback((id: string, button: HTMLButtonElement | null, title: string) => {
     if (button) buttons.set(id, { button, title })
     else buttons.delete(id)
-    select(current => current && { ...current })
-  }, [buttons])
-  const open = useCallback((id: string, trigger: HTMLButtonElement) => {
-    onInspect?.()
-    select({ id, trigger })
-  }, [onInspect])
-  const close = useCallback(() => select(null), [])
-  const selected = selection?.id
-  const group = useMemo(() => ({ register, open, close, selected, outlet }), [register, open, close, selected, outlet])
-  const rows = useMemo(() => selection ? [...buttons.entries()]
-    .filter(([, row]) => !row.button.closest('[hidden]'))
-    .sort(([, a], [, b]) => a.button.compareDocumentPosition(b.button) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1) : [], [buttons, selection])
-  const index = rows.findIndex(([id]) => id === selected)
-  const active = rows[index]?.[1]
-  useIsomorphicLayoutEffect(() => { if (selection && !active) close() }, [selection, active, close])
-  return <>
-    <GroupContext.Provider value={group}>{children}</GroupContext.Provider>
-    {selection && active && <TimelineDetail title={active.title} trigger={selection.trigger} onClose={close}
-      navigation={rows.length > 1 ? {
-        previousLabel, nextLabel, count: rows.length, index,
-        onChange: index => select({ ...selection, id: rows[index]![0] }),
-      } : undefined}>
-      <DetailOutlet attach={setOutlet} />
-    </TimelineDetail>}
-  </>
+    refresh()
+  }, [buttons, refresh])
+  return <SelectionScope onInspect={onInspect}>
+    <DetailSource resolve={(key, _close, navigate) => {
+      const rows = [...buttons.entries()]
+        .filter(([, row]) => !row.button.closest('[hidden]'))
+        .sort(([, a], [, b]) => a.button.compareDocumentPosition(b.button) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1)
+      const index = rows.findIndex(([id]) => id === key)
+      const active = rows[index]?.[1]
+      if (!active) return
+      return {
+        title: active.title, children: <DetailOutlet attach={setOutlet} />,
+        navigation: rows.length > 1 ? {
+          previousLabel, nextLabel, count: rows.length, index,
+          onChange: index => navigate(rows[index]![0]),
+        } : undefined,
+      }
+    }}>
+      {(open, selected, close) => <GroupContext.Provider value={{ register, open, selected, close, outlet }}>{children}</GroupContext.Provider>}
+    </DetailSource>
+  </SelectionScope>
 }
 
-export function TimelineDetailRow({ detailTitle, children, ...row }: TimelineDetailRowProps) {
+TimelineDetailGroup.Source = function Source(props: DetailSourceProps) {
+  return useContext(SelectionContext) ? <DetailSource {...props} /> : <SelectionScope><DetailSource {...props} /></SelectionScope>
+}
+
+export function TimelineDetailRow({ detailId, detailTitle, children, ...row }: TimelineDetailRowProps) {
   const group = useContext(GroupContext)
-  const id = useId()
-  const [trigger, setTrigger] = useState<HTMLButtonElement | null>(null)
+  const generatedId = useId()
+  const id = detailId ?? generatedId
   const register = group?.register
   const title = detailTitle ?? row.title
   const attach = useCallback((button: HTMLButtonElement | null) => register?.(id, button, title), [register, id, title])
-  const close = group?.close ?? (() => setTrigger(null))
-  const body = () => typeof children === 'function' ? children(close) : children
+  const body = (close: () => void) => typeof children === 'function' ? children(close) : children
+  const renderRow = (open: OpenTimelineDetail) => <TimelineRow {...row} detail={{ label: title, triggerRef: attach, onOpen: button => open(id, button) }} />
+  if (!group) return <TimelineDetailGroup.Source resolve={(key, close) => key === id ? { title, children: body(close) } : undefined}>
+    {renderRow}
+  </TimelineDetailGroup.Source>
   return <>
-    <TimelineRow {...row} detail={{ label: title, triggerRef: attach, onOpen: group ? button => group.open(id, button) : setTrigger }} />
-    {group?.selected === id && group.outlet && createPortal(
+    {renderRow(group.open)}
+    {group.selected === id && group.outlet && createPortal(
       <OverlayLayerContext.Provider value={group.outlet.layer}>
         <FloatingPortalContainerContext.Provider value={null}>
-          <GroupContext.Provider value={null}><UiScope>{body()}</UiScope></GroupContext.Provider>
+          <DetailBoundary><UiScope>{body(group.close)}</UiScope></DetailBoundary>
         </FloatingPortalContainerContext.Provider>
       </OverlayLayerContext.Provider>, group.outlet.element,
     )}
-    {trigger && <TimelineDetail trigger={trigger} onClose={close} title={title}>{body()}</TimelineDetail>}
   </>
 }

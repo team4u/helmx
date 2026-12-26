@@ -1,5 +1,6 @@
 import type { ReactNode } from 'react'
 import type { FoldableStep } from '../../src/conversation/timeline-model.js'
+import { TurnDetails } from '../../src/conversation/TurnDetails.js'
 import { TurnProcess } from '../../src/conversation/TurnProcess.js'
 import { ConversationTimeline, type ConversationTimelineProps } from '../../src/conversation/ConversationTimeline.js'
 import { useTimelineItems } from '../../src/conversation/conversation-pane/pane-hooks.js'
@@ -29,6 +30,8 @@ export function TimelineFixture({ timelineItems, ...props }: TimelineFixtureProp
 }
 
 export function ProcessFixture({ steps, active, conversationId }: { steps: FoldableStep[]; active: boolean; conversationId: number }) {
-  return <TurnProcess records={[{ kind: 'step-group', key: 'process', steps, stepCount: steps.length }]}
-    state={active ? 'running' : 'settled'} conversationId={conversationId} renderBlock={() => null} onOpenDetail={() => {}} />
+  return <TurnDetails steps={steps} conversationId={conversationId}>
+    {open => <TurnProcess steps={steps} records={[{ kind: 'step-group', key: 'process', steps, stepCount: steps.length }]}
+      state={active ? 'running' : 'settled'} conversationId={conversationId} renderBlock={() => null} onOpenDetail={open} />}
+  </TurnDetails>
 }
