@@ -426,7 +426,14 @@ export interface HelmxHostTriggerApi {
   dispatchTrigger(event: ExternalTriggerEnvelope): Promise<void>
 }
 
-export interface HelmxAgentReportOptions {
+interface PluginInputContent {
+  attachments?: string[]
+  references?: ContextReference[]
+  model?: string
+  thinkingLevel?: string
+}
+
+export interface HelmxAgentReportOptions extends PluginInputContent {
   requestId: string
   whenBusy?: WhenBusy
   whenPendingAsk?: 'reject'
@@ -475,12 +482,11 @@ export interface HelmxHostConversationApi {
   submitInputGuarded(
     conversationId: number,
     text: string,
-    opts?: {
+    opts?: PluginInputContent & {
       origin?: InputOrigin
       whenBusy?: WhenBusy
       whenIdle?: 'reject'
       meta?: Record<string, unknown>
-      attachments?: string[]
       requestId?: string
     },
     guard?: GuardedMutationExpectation,

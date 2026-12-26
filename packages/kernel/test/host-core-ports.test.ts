@@ -558,7 +558,8 @@ describe('host public mechanism suite', () => {
       { requestId: 'r-bad-ask', whenPendingAsk: 'supersede' as never, meta: { renderer: 'test:probe' } },
       ...[-1, 0.5, Number.MAX_SAFE_INTEGER + 1, '0', null].map(expectedStateSeq => ({ requestId: 'bad-seq', expectedStateSeq, meta: { renderer: 'test:probe' } }) as never),
       { requestId: 'r-bad-meta', meta: {} as never }, { requestId: 'r-bad-rend', meta: { renderer: '   ' } },
-      { requestId: 'r-att', meta: { renderer: 'test:probe' }, attachments: [textMeta.id] } as never,
+      { requestId: 'r-att', meta: { renderer: 'test:probe' }, attachments: [''] },
+      { requestId: 'r-ref', meta: { renderer: 'test:probe' }, references: [{ label: 'missing provider' }] } as never,
       { requestId: 'r-rpl', meta: { renderer: 'test:probe' }, replaceFromEntryId: 1 } as never,
       { requestId: 'r-org', meta: { renderer: 'test:probe' }, origin: 'human' } as never,
     ]) await rejectsCode(() => builtinHost.deliverAgentReport(conv.id, 'x', badOpts), 'validation_error', 400)

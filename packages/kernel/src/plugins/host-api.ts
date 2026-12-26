@@ -6,6 +6,8 @@
 import {
   HelmxError,
   SCHEMA_PRIMITIVES,
+  REQUEST_SCHEMAS,
+  pickDefinedFields,
   compileValidator,
   formatValidationIssues,
   isBuiltinNamespace,
@@ -170,8 +172,13 @@ function createControlledScopedNodeFs(
 
 export type NormalizedAgentReportOptions = Readonly<HelmxAgentReportOptions & { whenBusy: WhenBusy }>;
 
+const inputFields = REQUEST_SCHEMAS.conversationInput.properties
 const AGENT_REPORT_OPTIONS_VALIDATOR = compileValidator(
   s.object({
+    attachments: inputFields.attachments,
+    references: inputFields.references,
+    model: inputFields.model,
+    thinkingLevel: inputFields.thinkingLevel,
     requestId: s.string({ pattern: /\S/ }),
     whenBusy: s.optional(s.enum(['followUp', 'steer', 'reject'] as const)),
     whenPendingAsk: s.optional(s.literal('reject')),
@@ -196,6 +203,7 @@ export function normalizeAgentReportOptions(
     throw new HelmxError('validation_error', `deliverAgentReport ${detail}`, 400);
   }
   return {
+    ...pickDefinedFields(opts, 'attachments', 'references', 'model', 'thinkingLevel'),
     requestId: opts.requestId,
     whenBusy: opts.whenBusy ?? 'followUp',
     ...(opts.whenPendingAsk !== undefined ? { whenPendingAsk: opts.whenPendingAsk } : {}),
