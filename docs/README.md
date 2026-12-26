@@ -27,7 +27,7 @@ Helmx 当前版本为 `v0.8.0`。首次接触 Helmx，按「快速上手」完�
 
 | 指南 | 覆盖内容 |
 | --- | --- |
-| [日常对话与工作台体验](guides/daily-conversation.md) | 移动端新建会话与笔记、标签页与输入工具、移动端标签切换与活动、桌面全局活动、标签组、悬浮窗与底栏最小化、移到独立标签页、插话与排队、队列撤回与编辑重发、分叉、失败原地续跑、`ask_user`、工具详情、文件与 Diff 预览、大纲、图片/图表灯箱、目录浏览、`Mod+K` 拼音/工作区检索与 `Alt+P` 预览 |
+| [日常对话与工作台体验](guides/daily-conversation.md) | 移动端新建会话与笔记、标签页与输入工具、移动端标签切换与活动、桌面全局活动、主标签与工作台之间移动页面、锁定工作台、临时详情、插话与排队、队列撤回与编辑重发、分叉、失败原地续跑、`ask_user`、工具详情、文件与 Diff 预览、大纲、图片/图表灯箱、目录浏览、`Mod+K` 拼音/工作区检索与 `Alt+P` 预览 |
 | [预览 HTML 原型](guides/daily-conversation.md#html-preview) | 在正文卡片中切换方案、在手机上运行交互、打包多页网站、在工作台切换视口宽度 |
 | [全键盘操作指南](guides/keyboard-first.md) | `F6` 焦点区域循环与高亮、侧栏整理/方向键漫游、标签切换与找回、`Alt+Shift+F` 专注模式、`Esc` 分层退出、弹窗与抽屉焦点闭环、「当前视图」裸键与终端逃生舱 |
 | [角色、技能与长期记忆](guides/profiles-skills-memory.md) | Profile 定制与工作目录护栏、跨节点技能发现与父目录继承、`@` 点名协作与 `/handoff` 目标交接、`MEMORY.md` 与每日 Dream 整理 |
@@ -99,7 +99,7 @@ Helmx 默认启用 25 个模块化内置插件，全部支持在「扩展插件�
 - [持久会话状态机与安全边界](architecture/pi-durable.md)：全平权协作边界（`human` / `helmx` 分类、`self_mutation_forbidden`）、分叉血缘（`forkedFrom`）、CAS 乐观锁、`SecretStash` 机密隔离与审批流程。
 - [生命周期 Hook 与全界面扩展点](architecture/extension-points.md)：后端 4 个 Hook 与前端 `ctx.ui` 10 种扩展点（含 8 个宿主插槽）。
 - [AskDoc 文本通道接入](architecture/ask-doc-channels.md)：文本通道如何通过结构化问答推进审批流。
-- [Web 前端组件与样式约定](conventions/web-frontend.md) · [Web 导航与分屏约定](conventions/web-navigation.md)：设计系统、外观密度/字号偏好、零 Emoji、Hash 唯一路由、专注模式、分屏互换与移动端单手底栏规则。
+- [Web 前端组件与样式约定](conventions/web-frontend.md) · [Web 导航与分屏约定](conventions/web-navigation.md)：设计系统、外观密度/字号偏好、零 Emoji、Hash 唯一路由、专注模式、工作台锁定与移动端单手底栏规则。
 
 ### 仓库协作、发布与归档
 
