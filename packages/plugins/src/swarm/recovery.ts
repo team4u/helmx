@@ -178,7 +178,7 @@ async function listSwarmHolds(ctx: HelmxPluginContext) {
     }
     return (worktrees ?? []).filter(wt => wt.status === 'active' && wt.hold?.pluginId === SWARM_PLUGIN_ID)
   } catch (error) {
-    if (error instanceof HelmxError && (error.code === 'plugin_disabled' || error.code === 'unknown_action')) return []
+    if (error instanceof HelmxError && (error.code === 'unknown_plugin' || error.code === 'plugin_disabled' || error.code === 'unknown_action')) return []
     throw error
   }
 }
