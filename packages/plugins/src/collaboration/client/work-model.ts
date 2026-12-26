@@ -46,3 +46,16 @@ export function matchesWork(task: Request, work: WorkView) {
 export function currentReport(task: Request, work?: WorkView) {
   return task.reports.findLast(r => r.revision === task.revision && (!work?.reportId || r.reportId === work.reportId))
 }
+
+// A new owner only has the work summary until the detail lookup verifies the report.
+export function canReviewWork(item: WorkView | Request, conversationId: number) {
+  return item.ownerConversationId === conversationId && item.phase === 'review' && !!item.operations?.includes('accept')
+    && (!('workId' in item) || (!!item.reportId && item.delivery !== 'pending' && !item.runIds?.length))
+}
+
+export function canAcceptWork(item: WorkView | Request, conversationId: number, report?: Report) {
+  return canReviewWork(item, conversationId) && report?.kind === 'result' && !!report.reportId && report.delivery !== 'pending'
+    && report.revision === item.revision && report.sourceConversationId === item.sourceConversationId
+    && report.targetConversationId === item.targetConversationId && ('workId' in item
+      ? report.dispatchId === item.workId && item.reportId === report.reportId : report.dispatchId === item.dispatchId)
+}

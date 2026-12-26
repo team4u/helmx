@@ -53,11 +53,11 @@ function fixture(topics: object[], tasks: object[] = [], locale: 'en' | 'zh-CN' 
         await state.incomingDelay
         if (state.failIncoming) throw new Error('Incoming unavailable')
         const items = state.tasks.map(row => {
-          const d = row as Omit<typeof task, 'reports'> & { phase?: string; targetScope?: typeof scope; title?: string; ask?: object; local?: true; reports: { summary: string; reportId: string; createdAt: number }[] }
+          const d = row as Omit<typeof task, 'reports'> & { phase?: string; operations?: string[]; targetScope?: typeof scope; title?: string; ask?: object; local?: true; reports: { summary: string; reportId: string; createdAt: number }[] }
           const r = d.reports.at(-1)
           const phase = d.phase ?? ({ result: 'review', blocked: 'blocked', failed: 'blocked', closed: 'cancelled' }[d.status] ?? 'active')
           return { sourceConversationId: d.sourceConversationId, targetConversationId: d.targetConversationId, scope: d.scope, targetScope: d.targetScope,
-            ownerConversationId: d.ownerConversationId, revision: d.revision, local: d.local, ask: d.ask, phase, workId: d.dispatchId,
+            ownerConversationId: d.ownerConversationId, revision: d.revision, local: d.local, ask: d.ask, operations: d.operations, phase, workId: d.dispatchId,
             reportId: r?.reportId, next: d.ask ? 'user' : 'none', title: d.title ?? 'Work',
             summary: r?.summary ?? d.text, updatedAt: r?.createdAt ?? d.createdAt }
         })
@@ -117,7 +117,7 @@ test('header anchors and inline cards share reads, partition by call or entry an
     assert.deepEqual(h.logs.actions.map(a => a.actionId).sort(), ['dispatches', 'topics'])
     assert.match(container.querySelector('#entry')!.textContent!, /Testing on iPad/)
     assert.doesNotMatch(container.querySelector('#entry')!.textContent!, /Tablet approved|已记为项目约定/)
-    assert.match(container.querySelector('#call')!.textContent!, /Phone.*产物.*预览/)
+    assert.match(container.querySelector('#call')!.textContent!, /Phone.*讨论详情.*查看会话/)
     assert.equal(container.querySelector('#other')!.textContent, '')
     const tail = container.querySelector('#tail')!
     assert.match(container.querySelector('#manual')!.textContent!, /已委托.*Testing on iPad/)
@@ -125,19 +125,20 @@ test('header anchors and inline cards share reads, partition by call or entry an
     assert.match(tail.textContent!, /Desktop.*已委托.*From editor/)
     assert.equal([...container.querySelectorAll('button')].filter(button => button.textContent === '带回').length, 1)
     assert.doesNotMatch(tail.textContent!, /Tablet approved|Already rendered|Phone|Test the layout/)
-    await actClick(buttonByText(container, '查看原文'))
+    await actClick(buttonByText(container.querySelector('#entry')!, '讨论详情'))
+    await actClick(buttonByText(dialog(), '查看原文'))
     assert.ok(dialog().querySelector('[data-reader="2"][data-entry="72"]'))
     assert.deepEqual(h.logs.splitScreens, [])
     await actClick(dialog().querySelector('[aria-label="打开会话"]'))
     await actClick(buttonByText(container.querySelector('#call')!, /Phone/))
     assert.ok(dialog().querySelector('[data-reader="4"]'))
-    assert.equal(h.logs.actions.length, 2)
+    assert.equal(h.logs.actions.length, 3)
     await actClick(dialog().querySelector('[aria-label="打开会话"]'))
     assert.deepEqual(h.logs.splitScreens, ['conversation:2?entry=72', 'conversation:4'])
     await h.revise()
     assert.equal(registered.length, 1)
     assert.equal(released, 0)
-    assert.equal(h.logs.actions.length, 4)
+    assert.equal(h.logs.actions.length, 5)
   })
   assert.equal(released, 1)
 })
@@ -161,8 +162,8 @@ test('map follows direct edges only, shows delivery separately from status and o
     assert.ok(dialog().querySelector('[data-reader="3"]'))
     assert.deepEqual(h.logs.splitScreens, [])
     await actClick(dialog().querySelector('[aria-label="Open source"]'))
-    await actClick(buttonByText(buttonByText(container, /Ready to ship/).closest('article')!, 'Work details'))
-    assert.match(dialog().textContent!, /Test the layout.*Report saved.*Ready to ship/)
+    await actClick(buttonByText(buttonByText(container, /Ready to ship/).closest('article')!, 'View result'))
+    assert.match(dialog().textContent!, /Report saved.*Ready to ship.*Test the layout/)
     assert.ok(!dialog().querySelector('[data-reader]'))
     await actClick(buttonByText(document.body, /Preview.html/))
     assert.deepEqual(previews, [['file1', 2, undefined]])
@@ -242,7 +243,8 @@ test('revise from the source with an explicit artifact, keeping the original dec
   const preview: unknown[] = []
   h.port.openArtifactPreview = (...args) => preview.push(args)
   await h.withMount(<UiStateProvider store={h.store.uiState}><View {...props} mode="inline" entryIds={[8]} /></UiStateProvider>, async ({ container }) => {
-    await actClick(buttonByText(container, '修订'))
+    await actClick(buttonByText(container, '讨论详情'))
+    await actClick(buttonByText(dialog(), '修订'))
     assert.equal(text().value, returned.conclusion.text)
     assert.equal(dialog().querySelector('[role="checkbox"]')?.getAttribute('aria-checked'), 'false')
     await actClick(buttonByText(dialog(), /预览/))
@@ -361,9 +363,9 @@ test('changing unrelated directory entries preserves the open editor, while logo
 
 const quiet: ConversationAttention = { targets: [], hasRunning: false, hasWaiting: false, hasUnread: false, hasError: false, following: false }
 const question: ConversationAttention = { ...quiet, hasWaiting: true, targets: [{ reason: 'question', since: 110, conversationId: 22, askId: 'ask' }] }
-function mapView(facts?: ReadonlyMap<number, ConversationAttention>, mobile = false) {
+function mapView(facts?: ReadonlyMap<number, ConversationAttention>, mobile = false, onBack = props.onBack) {
   return <ConversationAttentionContext.Provider value={{ getSnapshot: () => facts, subscribe: () => () => {} }}>
-    <View {...props} mode="map" mobile={mobile} />
+    <View {...props} mode="map" mobile={mobile} onBack={onBack} />
   </ConversationAttentionContext.Provider>
 }
 function result(n: number, targetConversationId = 4, delivery = 'delivered') {
@@ -452,7 +454,7 @@ test('an independent map reveals activity and revisions permanently, preserves c
     assert.ok(document.activeElement === focused)
     await actClick(buttonByText(container, /Show earlier results/))
     const older = buttonByText(container, /\[3\]/).closest('article')!
-    await actClick(buttonByText(older, 'Work details'))
+    await actClick(buttonByText(older, 'View result'))
     const opened = dialog()
     await rerender(mapView(new Map(facts).set(4, question)))
     await rerender(mapView(facts))
@@ -489,7 +491,8 @@ test('map keeps an expanded conclusion editor and shows new results without dist
   const view = (activity: ConversationAttention) => <UiStateProvider store={h.store.uiState}>{mapView(new Map(facts).set(5, activity))}</UiStateProvider>
   await h.withMount(view(quiet), async ({ container, rerender }) => {
     await actClick(buttonByText(container, '展开较早的结果 · 1'))
-    await actClick(buttonByText(container, '修订'))
+    await actClick(buttonByText(buttonByText(container, /\[old\]/).closest('article')!, '查看结果'))
+    await actClick(buttonByText(dialog(), '修订'))
     const editor = text()
     await actType(editor, 'In progress')
     h.state.tasks = [result(7), ...h.state.tasks]
@@ -611,12 +614,13 @@ test('the source card loads a long conclusion only for artifacts or revision and
   await h.withMount(<UiStateProvider store={h.store.uiState}><View {...props} mode="inline" entryIds={[8]} /></UiStateProvider>, async ({ container }) => {
     assert.deepEqual(h.logs.actions.filter(a => a.actionId === 'topics').map(a => a.input), [{ conversationId: 1, preview: true }])
     assert.match(container.textContent!, /结论开头…/)
-    await actClick(buttonByText(container, '产物'))
+    await actClick(buttonByText(container, '查看结果'))
     assert.ok(dialog().textContent?.includes(full))
     await actClick(dialog().querySelector('[aria-label="Close"],[aria-label="关闭"]'))
     const latest = h.state.fullTopics
     h.state.fullTopics = [{ ...returned, conclusion: { ...returned.conclusion, createdAt: 108, text: 'Concurrent change' } }]
-    await actClick(buttonByText(container, '修订'))
+    await actClick(buttonByText(container, '查看结果'))
+    await actClick(buttonByText(dialog(), '修订'))
     assert.equal(text().value, '')
     assert.ok(buttonByText(dialog(), '保存修订').disabled)
     assert.match(dialog().textContent!, /结论已变更或不可用/)
@@ -664,7 +668,7 @@ test('late originals cannot overwrite a hand-written draft or a newly selected a
 for (const mobile of [true, false]) test(`preview switches in place and leaves the source untouched on ${mobile ? 'mobile' : 'desktop'}`, async () => {
   const h = fixture([returned])
   await h.withMount(<View {...props} mobile={mobile} mode="map" />, async ({ container }) => {
-    await actClick(buttonByText(container, '预览'))
+    await actClick(buttonByText(container, /Tablet/))
     const window = dialog()
     assert.equal(window.classList.contains('helmx-mobile-sheet'), mobile)
     assert.match(window.textContent!, /Tablet.*进行中/)
@@ -673,7 +677,7 @@ for (const mobile of [true, false]) test(`preview switches in place and leaves t
     assert.equal(h.logs.actions.filter(a => a.actionId === 'artifacts').length, 0)
     await actClick(buttonByText(window, '产物'))
     assert.ok(dialog() === window && reader.isConnected && reader.getAttribute('data-active') === 'false')
-    assert.match(window.textContent!, /Preview.html.*已记为项目约定.*Tablet approved/)
+    assert.match(window.textContent!, /已记为项目约定.*Tablet approved.*Preview.html/)
     await actClick(buttonByText(window, '对话'))
     assert.ok(window.querySelector('[data-reader]') === reader && reader.getAttribute('data-active') === 'true')
     await actClick(window.querySelector('[aria-label="Close"],[aria-label="关闭"]'))
@@ -681,7 +685,7 @@ for (const mobile of [true, false]) test(`preview switches in place and leaves t
     assert.deepEqual(h.logs.screens, [])
     assert.deepEqual(h.logs.splitScreens, [])
     assert.deepEqual(h.logs.submissions, [])
-    await actClick(buttonByText(container, '预览'))
+    await actClick(buttonByText(container, /Tablet/))
     assert.ok(dialog())
     await act(async () => h.setConversationSummary(undefined, 2))
     assert.ok(!dialog())
@@ -695,7 +699,7 @@ test('a child preview stays on the selected descendant across attention changes 
   h.setConversationSummary(child)
   const original = new Map([[2, { ...quiet, hasError: true, targets: [{ reason: 'error' as const, since: 110, conversationId: 22 }] }]])
   await h.withMount(mapView(original), async ({ container, rerender }) => {
-    await actClick(buttonByText(container, '查看会话'))
+    await actClick(buttonByText(container, '查看原因'))
     const opened = dialog()
     assert.ok(opened.querySelector('[data-reader="22"]'))
     await rerender(mapView(new Map([[2, quiet]])))
@@ -709,7 +713,7 @@ test('a child preview stays on the selected descendant across attention changes 
     assert.ok(!dialog())
     await h.updateConversation(makeConversation(21, { parentConversationId: 2 }))
     assert.ok(!dialog())
-    await actClick(buttonByText(container, '查看会话'))
+    await actClick(buttonByText(container, '查看原因'))
     await act(async () => h.setConversationSummary(undefined, 22))
     assert.ok(!dialog())
     await h.updateConversation(child)
@@ -750,8 +754,8 @@ test('a blocker replaces the request text while a delivery failure and the full 
   await h.withMount(mapView(new Map([[2, quiet]])), async ({ container }) => {
     assert.match(container.textContent!, /遇到阻塞.*No build slot.*回报未送达/)
     assert.doesNotMatch(container.textContent!, /Original task|Testing on iPad/)
-    await actClick(buttonByText(container, '工作详情'))
-    assert.match(dialog().textContent!, /Original task.*No build slot.*Recipient offline/)
+    await actClick(buttonByText(container, '查看原因'))
+    assert.match(dialog().textContent!, /No build slot.*Recipient offline.*Original task/)
   })
 })
 
@@ -762,7 +766,7 @@ test('map merges local and delegated work by ID, keeping pending review visible 
   await h.withMount(mapView(new Map([[4, quiet]])), async ({ container }) => {
     assert.equal(container.querySelectorAll('article').length, 5)
     assert.match(container.textContent!, /5 项工作/)
-    assert.match(container.textContent!, /本地工作.*已暂停.*核对账单.*第 1 版.*负责人 #1/)
+    assert.match(container.textContent!, /本地工作.*已暂停.*核对账单.*负责人 #1/)
     assert.match(container.textContent!, /待验收.*待复核的交付/)
     assert.doesNotMatch(container.textContent!, /展开较早的结果/)
     await actClick(buttonByText(container, /核对账单/))
@@ -793,6 +797,13 @@ test('a standalone owner sees the original project request and follows only the 
     await actClick(buttonByText(container, '工作详情'))
     assert.match(dialog().textContent!, /#3 → #2.*负责人 #1.*Test the layout/)
     assert.equal(h.logs.actions.filter(a => a.input.dispatchId === routed.dispatchId).length, 1)
+    await actClick(dialog().querySelector('[aria-label="Close"],[aria-label="关闭"]'))
+    const report = { ...routed, reportId: 'review', kind: 'result', delivery: 'stored', summary: 'Check tablet' }
+    h.state.tasks = [{ ...routed, status: 'result', phase: 'review', operations: ['accept'], reports: [report] }]
+    await h.revise()
+    await actClick(buttonByText(container, '查看结果并验收'))
+    assert.match(dialog().textContent!, /验收通过.*Check tablet/)
+    assert.equal(h.logs.actions.filter(a => a.input.dispatchId === routed.dispatchId).length, 2)
   })
 })
 
@@ -827,6 +838,63 @@ test('a project topic from a standalone assistant offers an explicit return with
     await actClick(buttonByText(dialog(), '确认带回'))
     const write = h.logs.actions.find(a => a.actionId === 'bring_back')!.input
     assert.deepEqual([write.scope, write.targetScope, write.remember, write.text], [null, scope, false, 'Explicit conclusion'])
+    assert.deepEqual(h.logs.submissions, [])
+  })
+})
+
+test('progress opens the worker, while review opens the current evidence and keeps source navigation in details', async () => {
+  const h = fixture([], [{ ...task, sourceEntryId: 12 }])
+  let back = 0
+  await h.withMount(mapView(new Map([[2, quiet]]), true, () => { back++ }), async ({ container }) => {
+    const card = container.querySelector('article')!
+    assert.match(card.textContent!, /Testing on iPad.*来源 #1 → 执行 #2 · 负责人 #1/)
+    assert.doesNotMatch(card.textContent!, /产物|原问题|查看原文|预览/)
+    await actClick(buttonByText(card, '查看进展'))
+    assert.ok(dialog().querySelector('[data-reader="2"][data-active="true"]'))
+    await actClick(dialog().querySelector('[aria-label="Close"],[aria-label="关闭"]'))
+    const report = { ...task, reportId: 'report', kind: 'result', entryId: 83, delivery: 'delivered', summary: 'Tablet OK',
+      evidence: [{ conversationId: 2, entryId: 71 }] }
+    const review = { ...task, sourceEntryId: 12, phase: 'review', status: 'result', operations: ['amend', 'accept'], reports: [report] }
+    h.state.tasks = [review]
+    await h.revise()
+    assert.match(card.textContent!, /待验收.*Tablet OK/)
+    assert.doesNotMatch(card.textContent!, /查看进展|原问题|验收通过|查看原文/)
+    await actClick(buttonByText(card, '查看结果并验收'))
+    assert.match(dialog().textContent!, /验收通过.*Tablet OK.*查看原文.*证据 #2 · 消息 71.*原问题/)
+    assert.ok(!dialog().querySelector('[data-reader]'))
+    await actClick(buttonByText(dialog(), '查看原文'))
+    assert.ok(dialog().querySelector('[data-reader="2"][data-entry="83"]'))
+    await actClick(buttonByText(dialog(), '产物'))
+    await actClick(buttonByText(dialog(), '原问题'))
+    assert.equal(back, 1)
+    assert.deepEqual(h.logs.splitScreens, ['conversation:1?entry=12'])
+    for (const change of [{ operations: [] }, { ownerConversationId: 3 }, { reports: [{ ...report, delivery: 'pending' }] }]) {
+      h.state.tasks = [{ ...review, ...change }]
+      await h.revise()
+      assert.doesNotMatch(card.textContent!, /并验收/)
+      await actClick(buttonByText(card, '查看结果'))
+      assert.doesNotMatch(dialog().textContent!, /验收通过/)
+      await actClick(dialog().querySelector('[aria-label="Close"],[aria-label="关闭"]'))
+    }
+    assert.ok(!h.logs.actions.some(a => a.actionId === 'work_update'))
+  })
+})
+
+test('an exact approval takes priority over progress on received work without replacing the source preview', async () => {
+  const approval = makeAsk({ id: 'permission', kind: 'approval', conversationId: 1, title: 'Allow this action?' })
+  const h = fixture([], [{ ...task, sourceConversationId: 3, targetConversationId: 1, ownerConversationId: 3,
+    phase: 'waiting', ask: { askId: approval.id, conversationId: 1 } }])
+  h.store.updateLive(s => ({ ...s, pendingAsks: [approval] }))
+  const jumps: unknown[] = []
+  h.port.openTarget = (target, options) => jumps.push([target, options?.askId])
+  await h.withMount(mapView(), async ({ container }) => {
+    assert.match(container.textContent!, /待审批.*Allow this action.*来源 #3 → 执行 #1/)
+    assert.doesNotMatch(container.textContent!, /查看进展|Test the layout/)
+    await actClick(buttonByText(container, /收到委托/))
+    assert.ok(dialog().querySelector('[data-reader="3"]'))
+    await actClick(dialog().querySelector('[aria-label="Close"],[aria-label="关闭"]'))
+    await actClick(buttonByText(container, '前往审批'))
+    assert.deepEqual(jumps, [['conversation:1', 'permission']])
     assert.deepEqual(h.logs.submissions, [])
   })
 })

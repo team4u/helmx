@@ -1,14 +1,14 @@
 import type { DraftScope } from '@helmx/protocol/browser'
 import { useState } from 'react'
 import { isConversationArchived, PluginQueryState, useConversations, usePluginDocState } from '@helmx/plugin-client'
-import { Button, Callout, ConfirmDialog, EmptyState, Field, Select, Stack, ToolDetailText } from '@helmx/ui'
+import { Button, Callout, Card, EmptyState, Field, KvGrid, ScreenSection, Select, Stack, ToolDetailText } from '@helmx/ui'
 import type { ScopeDirectory } from '../discussion.ts'
 import { requestStatus, type Directory, type Request } from './topic-model.ts'
 import { deliveryLabel, reportSummary, useText } from './model.ts'
-import { currentReport, phaseStatus, workMeta, workParticipants, type WorkView } from './work-model.ts'
+import { currentReport, phaseStatus, type WorkView } from './work-model.ts'
 
 type Props = {
-  task: Request; work?: WorkView; ownerIssue?: string; pending: boolean; error?: string
+  task: Request; work?: WorkView; ownerIssue?: string; pending: boolean; error?: string; clearError: () => void
   submit: (id: number, scope: DraftScope | null) => void; close: () => void
 }
 
@@ -24,13 +24,15 @@ function ScopedPicker({ binding, ...props }: Props & { binding: ScopeDirectory }
   return <Picker {...props} directory={directory.data} pluginId={binding.pluginId} />
 }
 
-function Picker({ task, work, directory, pluginId, ownerIssue, pending, error, submit, close }: Props & { directory?: Directory; pluginId?: string }) {
+function Picker({ task, work, directory, pluginId, ownerIssue, pending, error, clearError, submit, close }: Props & { directory?: Directory; pluginId?: string }) {
   const t = useText()
-  const [selection, select] = useState('')
-  const [reviewing, review] = useState(false)
+  const [selection, select] = useState<string>()
   const groups = new Map(directory?.groups.map(group => [group.id, group]))
   const conversations = useConversations()
-  const owner = conversations.find(c => c.id === task.ownerConversationId)
+  const describe = (id: number) => {
+    const conversation = conversations.find(c => c.id === id && c.parentConversationId === undefined)
+    return [`#${id}`, conversation?.title].filter(Boolean).join(' · ')
+  }
   const options = conversations.flatMap(c => {
     if (c.id === task.ownerConversationId || c.parentConversationId !== undefined || c.ownedBy !== 'human' || isConversationArchived(c)) return []
     const project = directory?.byConversation[c.id]
@@ -42,29 +44,34 @@ function Picker({ task, work, directory, pluginId, ownerIssue, pending, error, s
   })
   // A renamed, moved or archived destination must be selected again, even if its ID survives.
   const target = options.find(o => o.value === selection)
-  if (selection && !target) { select(''); review(false) }
+  if (selection && !target) select('')
   const title = t('New owner', '新负责会话')
   return <Stack className="w-full" gap="sm">
     {options.length ? <Field label={title}>
       <Select searchable className="w-full" aria-label={title} value={target?.value ?? ''} options={options} disabled={pending}
-        placeholder={t('Choose an existing conversation', '选择已有会话')} onChange={e => select(e.target.value)} />
+        placeholder={t('Choose an existing conversation', '选择已有会话')} onChange={e => { clearError(); select(e.target.value) }} />
     </Field> : <EmptyState compact title={t('No other active conversations available', '没有其他可用的会话')} />}
+    {selection === '' && <Callout tone="warn">{t('Destination changed. Choose a new owner again.', '目标会话已变化，请重新选择负责人。')}</Callout>}
+    {target && <Card variant="subtle" title={t('Handoff summary', '交接摘要')}>
+      <KvGrid items={[
+        { key: t('Current owner', '原负责人'), value: task.ownerConversationId
+          ? [describe(task.ownerConversationId), ownerIssue].filter(Boolean).join(' · ') : t('No owner', '暂无负责人') },
+        { key: t('New owner', '新负责人'), value: target.label },
+        { key: t('Worker', '执行会话'), value: describe(task.targetConversationId) },
+      ]} />
+      <div>{t('The worker stays the same. The new owner receives future reports and can accept or cancel this work.',
+        '执行会话不变。后续回报将发给新负责人，由新负责人验收或取消工作。')}</div>
+      <ScreenSection key={target.value} title={t('Requirements, revisions and evidence', '原始要求、修订与证据')} collapsible defaultOpen={false}>
+        <Stack gap="sm"><HandoffContext task={task} work={work} /></Stack>
+      </ScreenSection>
+    </Card>}
     {error && <Callout tone="err">{error}</Callout>}
-    <Stack direction="horizontal" justify="end" gap="sm">
+    <Stack direction="horizontal" justify="end" wrap gap="sm">
       <Button size="sm" variant="ghost" disabled={pending} onClick={close}>{t('Cancel', '取消')}</Button>
-      <Button size="sm" disabled={!target} pending={pending} onClick={() => review(true)}>{t('Review handoff', '核对交接')}</Button>
+      <Button size="sm" variant="primary" disabled={!target} pending={pending} onClick={() => target && submit(target.id, target.scope)}>
+        {t('Confirm handoff', '确认交接')}
+      </Button>
     </Stack>
-    {reviewing && target && <ConfirmDialog open title={t('Confirm handoff', '确认交接')} confirmText={t('Confirm handoff', '确认交接')}
-      description={t('The new owner will receive future reports and can accept or cancel this work. The worker stays the same.',
-        '后续回报将发给新负责会话，由它验收或取消工作。执行会话不变。')}
-      onOpenChange={review} pending={pending} onConfirm={() => submit(target.id, target.scope)}>
-      <Stack gap="sm">
-        <strong>{title}</strong><ToolDetailText text={target.label} />
-        <ToolDetailText text={[workMeta(work ?? task, t, owner?.title), ownerIssue].filter(Boolean).join(' · ')} />
-        <div>{workParticipants(task, t)}</div>
-        <HandoffContext task={task} work={work} />
-      </Stack>
-    </ConfirmDialog>}
   </Stack>
 }
 
@@ -74,7 +81,7 @@ function HandoffContext({ task, work }: Pick<Props, 'task' | 'work'>) {
   const current = currentReport(task, work)
   const report = current ?? task.reports.at(-1)
   return <>
-    <strong>{status.label}</strong>
+    <strong>{status.label} · {t(`Rev ${task.revision}`, `第 ${task.revision} 版`)} · {t(`Requested by #${task.sourceConversationId}`, `发起人 #${task.sourceConversationId}`)}</strong>
     {work?.title && work.title !== task.text && <ToolDetailText text={work.title} />}
     {work?.summary && work.summary !== task.text && work.summary !== report?.summary && work.summary !== task.error && <ToolDetailText text={work.summary} />}
     {task.error && <Callout tone="warn">{task.error}</Callout>}

@@ -36,6 +36,7 @@
 .collab-node-main strong { margin-block: 4px; font-size: 17px; font-weight: 600; line-height: 1.5; color: var(--fg); }
 .collab-node-links { padding: 5px 12px 10px; justify-content: flex-end; }
 .collab-node-links > button { min-height: var(--control-h-sm); }
+.collab-node-links > .collab-open { color: var(--accent); font-size: var(--control-font-sm); font-weight: 500; }
 .collab-inline { display: grid; gap: 8px; margin-block: 10px; min-width: 0; }
 .collab-work { position: relative; }
 .collab-work .helmx-action-card-text::after { content: ''; position: absolute; inset: 0; }
@@ -66,5 +67,5 @@
   .collab-node-main strong { font-size: 15px; }
 }
 @media (pointer: coarse) {
-  .collab-map .collab-history { min-height: var(--control-h-md); }
+  .collab-map .collab-history, .collab-node-links > button { min-height: var(--control-h-md); }
 }
