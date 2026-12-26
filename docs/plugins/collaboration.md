@@ -19,6 +19,23 @@
 
 [项目](projects.md)启用时，项目内的新讨论沿用项目归属和默认环境。来源引用只提供回查入口。发送前会重新校验来源，来源已移出时请移除引用并核对准备发送的内容。普通独立会话也能使用讨论建议。
 
+## 追溯独立讨论和带回结论
+
+保留来源引用并发送草稿后，等输入实际进入讨论会话，两端就能相互回查。只打开草稿、继续已有话题、发送被拒或排队后撤回都不会建立新关联。同一来源与讨论会话保留首次关联。普通会话和项目主会话都能发起讨论，无需先委托。换主后，结论仍归最初发起讨论的会话。分叉会话不继承关联。
+
+在讨论会话里核对原文，编辑并确认要带回的内容。来源会话的下次对话会收到简短的回查提示，助手可按需读取最新结论。带回只保存资料，不向来源发送消息，不启动新回合，也不改变跟进或委托状态。
+
+只有显式选择记为项目约定时，才会把确认的文字追加到当前项目的 `MEMORY.md`。已有的相同整段文字会复用，其他记忆保留。再次编辑结论不会撤销此前写入的约定。要修改或移除旧约定，请在[项目记忆](memory.md)中核对后编辑。记忆插件不可用、项目禁用记忆、容量超限或写入失败时操作报错，不会改写角色记忆。
+
+### 动作契约
+
+- `suggest_discussion` 仍为只读提议。打开所选建议时，可额外传顶层 `sourceEntryId` 和 `sourceCallId`。前者须是来源会话的可见条目，后者须匹配讨论建议调用。只传调用编号时，查最近 60 条原生记录和可用的外部执行轨迹。较早的原生建议应同时提供条目编号。无法核实的锚点会报错。发送时原样保留返回的 `reference`，也支持没有锚点的普通来源引用。
+- `topics({conversationId})` 只读返回 `{topics}`，按建立时间倒序列出该顶层会话参与的有效关联。每条记录含 `sourceConversationId`、`targetConversationId`、可选来源锚点、`createdAt`、`scope` 和 `canRemember`。已有结论时，`conclusion` 含 `text`、可选原文 `entryId`、`createdAt` 和本次是否记为约定的 `remembered`。委托仍用 `dispatches` 查询。
+- `bring_back` 的 `conversationId` 是讨论方，`sourceConversationId` 是最初的来源。`text` 为确认后的非空文本，最多 8,000 字符。可选 `entryId` 必须属于讨论方。`scope` 原样取自 `topics`，独立会话传 `null`。只有 `canRemember` 为真时才可选择 `remember: true`。成功后返回更新的关联。
+- 必填 `expectedCreatedAt` 取自当前 `conclusion.createdAt`，首次带回传 `null`。若返回 `discussion_conflict`，请重新查询并核对最新结论。每次编辑提供新的非空 `requestId`，最多 256 字符。网络重试沿用相同标识和参数，返回原提交结果，不覆盖后续编辑。同一讨论会话复用标识提交不同内容会报 `request_id_conflict`。
+
+任一会话归档、离开原归属，或项目归档、目录不可用时，原项目关联隐藏并拒绝带回。恢复原归属后可再次查看。没有项目目录时，独立会话仍可使用。删除任一会话会清除关联，已经写入的项目约定随项目保留。协作插件恢复时会核对尚未确认的投递凭据，并清理已删除会话的关联。项目记忆文件和讨论记录分开持久化。若记忆已写入后结论保存中断，请核对记录并用相同请求重试。
+
 ## 跟进和工作结果
 
 在会话顶栏、侧栏或会话总览的会话菜单中加入跟进、标记已解决、重新打开、取消跟进或查看委托记录。侧栏和总览都显示跟进标记。侧栏优先展示主会话、置顶和有执行动态的会话，其他会话按跟进中、最近和已解决排列。总览按状态分组时列出全部跟进中和已解决的会话。执行中的会话可以已解决，执行结束的会话也可以仍需跟进。移动会话、移出或删除项目都保留跟进。分叉不复制跟进和委托关系，删除会话时随会话清除跟进状态。
@@ -73,6 +90,8 @@ Projects 在首页和工作台复用 `builtin:collaboration/results` 插槽，�
 
 ```bash
 helmx collaboration suggest_discussion --conversation-id 12 --suggestions '[{"title":"远程缓存","description":"定位不同节点命中率差异的原因。","draft":"缓存在哪个节点失效？"},{"title":"依赖治理","draft":"继续上次的依赖分析。","targetConversationId":18}]' --json
+helmx collaboration topics --conversation-id 18 --json
+helmx collaboration bring_back --input '{"conversationId":18,"sourceConversationId":12,"text":"在 Linux 节点执行发布构建。","scope":null,"expectedCreatedAt":null,"requestId":"release-linux-1"}' --json
 helmx collaboration track --input '{"conversationId":12,"tracking":"open"}' --json
 helmx collaboration tracking --conversation-id 12 --json
 helmx collaboration list_tracking --tracking open --json
