@@ -10,7 +10,7 @@ import {
   List, ListRow, LoadingState, MonoId, SearchBox, Select, Stack, Textarea, ToggleChip, ToggleChipGroup,
   usePersistedState, type SelectOption,
 } from '@helmx/ui'
-import { DirectoryInput, useHostProfiles, usePluginAction, usePluginContext, usePluginLocale, usePluginTranslator } from '@helmx/plugin-client'
+import { DirectoryInput, useHostProfiles, usePluginAction, usePluginContext, usePluginLocale, usePluginQuery, usePluginTranslator } from '@helmx/plugin-client'
 import {
   buildBackendInstallPrompt, formatBackendCommitLabel, formatDefaultShellLabel, isProbeBlocked, isProbeInstallable,
   resolveBackendBadgeLabel, resolveDefaultProfileId, resolveIsWindowsNode,
@@ -23,7 +23,7 @@ import {
   type TerminalProbeNodeResult,
   type TerminalSession, type TerminalStatusStrategy,
 } from './types.ts'
-import { buildNodeDisplayNames, useTerminalCreate, useNodeProbe, usePresetModels, useCopyFeedback, useWorkspaceQuery } from './live-docs.ts'
+import { buildNodeDisplayNames, useTerminalCreate, useNodeProbe, usePresetModels, useCopyFeedback } from './live-docs.ts'
 import type { TerminalRecentWorkspacesResult } from '../contracts.js'
 import { normalizeWorkspaceCwd } from '../terminal-paths.js'
 import { STATUS_STRATEGY_VALUES } from '../terminal-values.js'
@@ -132,7 +132,7 @@ function CreateTerminalForm({
     if (presets[0] && !selectedPreset) choosePreset(presets[0])
   }, [presets, selectedPreset, choosePreset])
 
-  const workspaces = useWorkspaceQuery<TerminalRecentWorkspacesResult>('recent_workspaces', { limit: 20 })
+  const workspaces = usePluginQuery<TerminalRecentWorkspacesResult>('recent_workspaces', { limit: 20 })
   const probeReq = useNodeProbe(nodeId, true)
   const probeResult = probeReq.data
   const modelsReq = usePresetModels(nodeId, hasModelFlag ? presetId : '')

@@ -152,6 +152,29 @@ test.each([true, false])('usePluginQuery Activity, revision, retry and identity 
   })
 })
 
+test.each([true, false])('usePluginQuery ignores same-input responses from a previous host or conversation, retainData=%s', async retainData => {
+  const previous = deferred<string>(), next = deferred<string>(), moved = deferred<string>()
+  const reads = [next, moved]
+  const currentHost = () => reads.shift()!.promise
+  const view = (conversationId: number, callAction: () => Promise<string>) =>
+    withPluginCtx(makeStubPluginCtx('test:resource', { conversationId, callAction }), e(Results))
+  function Results() {
+    const { data, ready } = usePluginQuery<string>('list', {}, { retainData })
+    return e('output', null, `${ready}/${data ?? ''}`)
+  }
+  await withMountedRoot(view(1, () => previous.promise), async ({ host, rerender }) => {
+    await rerender(view(1, currentHost))
+    await actRender(() => previous.resolve('old host'))
+    assert.equal(host.textContent, 'false/')
+    await actRender(() => next.resolve('current'))
+    assert.equal(host.textContent, 'true/current')
+    await rerender(view(2, currentHost))
+    assert.equal(host.textContent, 'false/')
+    await actRender(() => moved.resolve('other conversation'))
+    assert.equal(host.textContent, 'true/other conversation')
+  })
+})
+
 test('usePluginAction DOM: exception inside onSuccess does not wedge mutex or report request failure', async () => {
   const notices: Array<{ msg: string; tone: string | undefined }> = [], hookErrors: string[] = [], callErrors: string[] = []
   let throwInHookSuccess = false, callCount = 0

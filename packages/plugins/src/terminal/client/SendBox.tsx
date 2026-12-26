@@ -18,7 +18,7 @@ import {
 } from '@helmx/ui'
 import {
   TemplateSlotComposer, createTemplateSession, parsePromptTemplate, renderTemplateText,
-  updateTemplateSessionValue, usePluginContext, usePluginTranslator,
+  updateTemplateSessionValue, usePluginContext, usePluginQuery, usePluginTranslator,
   type TemplateSessionState, type TemplateSlotComposerHandle,
 } from '@helmx/plugin-client'
 import {
@@ -37,7 +37,7 @@ import {
   type TerminalKeybinding, type TerminalPreferencesDoc, type WorkspaceFileItem, type XtermSendBoxTarget,
 } from './keybindings.ts'
 import type { TerminalWorkspaceFilesResult } from '../contracts.js'
-import { useTerminalPreferences, useWorkspaceQuery } from './live-docs.ts'
+import { useTerminalPreferences } from './live-docs.ts'
 import { ShortcutPopoverItem } from './ShortcutPopoverItem.tsx'
 
 export interface SendBoxProps {
@@ -111,7 +111,7 @@ export function SendBox(props: SendBoxProps): ReactNode {
   const [uploadingCount, setUploadingCount] = useState(0)
   const [pendingMultiLineSubmit, setPendingMultiLineSubmit] = useState<boolean | null>(null)
   const [mention, setMention] = useState<AtMentionContext | null>(null)
-  const lookup = useWorkspaceQuery<TerminalWorkspaceFilesResult>('list_workspace_files', {
+  const lookup = usePluginQuery<TerminalWorkspaceFilesResult>('list_workspace_files', {
     id: terminalId, query: mention?.query, limit: 15,
   }, { enabled: !!terminalId && mention !== null, delay: mentionDebounceMs })
   const mentionItems = lookup.data?.items ?? []

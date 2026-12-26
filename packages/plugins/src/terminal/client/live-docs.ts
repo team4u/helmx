@@ -3,7 +3,7 @@
  */
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type PointerEvent } from 'react'
 import { useContextMenuTrigger, usePersistedState } from '@helmx/ui'
-import { useHostNodes, usePluginAction, usePluginClientHost, usePluginContext, usePluginDoc, usePluginLocale, usePluginQuery } from '@helmx/plugin-client'
+import { useHostNodes, usePluginAction, usePluginClientHost, usePluginContext, usePluginDoc, usePluginLocale } from '@helmx/plugin-client'
 import { buildTerminalCollection, type TerminalCollection } from './list-model.ts'
 import type { HostNodesSlice, NodeDetailSlotProps } from '@helmx/protocol/browser'
 import {
@@ -216,15 +216,6 @@ export function buildNodeDisplayNames(nodes: HostNodesSlice | undefined, localNo
 }
 
 // Shared client hooks
-
-// Identical inputs can belong to a different host or conversation after a context change.
-export function useWorkspaceQuery<T>(action: 'recent_workspaces' | 'list_workspace_files', input: object, options?: { enabled: boolean; delay: number }) {
-  const { callAction } = usePluginContext()
-  const [identity, setIdentity] = useState({ callAction, revision: 0 })
-  if (identity.callAction !== callAction) setIdentity({ callAction, revision: identity.revision + 1 })
-  const { ready, data, error } = usePluginQuery<T>(action, input, { ...options, revision: identity.revision })
-  return { ready, data: ready ? data : undefined, error }
-}
 
 // A manual refresh adds refresh:true without changing the identity of the resource.
 function useRefreshable<T>(read: ((refresh: boolean) => Promise<T>) | undefined, retain = false) {
