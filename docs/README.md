@@ -42,8 +42,8 @@ Helmx 默认启用 25 个模块化内置插件，全部支持在「扩展插件�
 
 | 插件 | 文档 | 定位 |
 | --- | --- | --- |
-| `builtin:collaboration` | [会话协作](plugins/collaboration.md) | 我的助手、选区操作、话题脉络、成果对比与结论带回、跟进状态、跨会话工作、等待恢复、原地审批、交付验收与[外部操作回执](plugins/work-effects.md) |
-| `builtin:projects` | [项目](plugins/projects.md) | 会话与项目双标签、设置或新建主会话、项目首页与最近回报、按范围管理会话与分屏对照、资料与成果、共享记忆、主会话回报路由 |
+| `builtin:collaboration` | [会话协作](plugins/collaboration.md) | 我的助手、项目咨询与汇报、选区操作、话题脉络、成果对比与结论带回、跟进状态、跨会话工作、等待恢复、原地审批、交付验收与[外部操作回执](plugins/work-effects.md) |
+| `builtin:projects` | [项目](plugins/projects.md) | `@` 引用项目、会话与项目双标签、设置或新建主会话、项目首页与最近回报、按范围管理会话与分屏对照、资料与成果、共享记忆、主会话回报路由 |
 | `builtin:plan` | [计划模式](plugins/plan.md) | 只读调研、澄清问答、可编辑执行计划、`AskDoc` 审批归档、可选新上下文/执行模型交接与 `/handoff` 目标驱动可编辑交接 |
 | `builtin:swarm` | [Swarm 对等协同](plugins/swarm.md) | 会话内按需建组、共享 `#seq` 看板交接、事件驱动唤醒与工作树隔离协同 |
 | `builtin:acp` | [外部 ACP 代理](plugins/acp.md) | 显式配置的外部 ACP 编码代理（`agy` / `grok` / `generic`），单轨接入 `subagent` / `SubagentWorkflow` / `worktree` 与 Swarm `/api/mcp` 异构协作 |
@@ -102,5 +102,7 @@ Helmx 默认启用 25 个模块化内置插件，全部支持在「扩展插件�
 - [Web 前端组件与样式约定](conventions/web-frontend.md) · [Web 导航与分屏约定](conventions/web-navigation.md)：设计系统、外观密度/字号偏好、零 Emoji、Hash 唯一路由、专注模式、工作台锁定与移动端单手底栏规则。
 
 ### 仓库协作、发布与归档
+
+- [协作行为评测](guides/agent-eval.md) 覆盖 32 个场景的多轮工具调用、结果和反例，支持隔离推理和导入轨迹。
 
 - [仓库开发约定](../AGENTS.md) · [发布流程与三制品流水线](releasing.md) · [历史资料归档](archive/README.md)
