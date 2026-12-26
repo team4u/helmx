@@ -169,7 +169,7 @@ const toKvRecord = (s: ManagedBtwSession): BtwKvRecord => ({
 export class BtwRunner {
   private readonly managedByParent = new Map<number, ManagedBtwSession>()
   private readonly managedByChild = new Map<number, ManagedBtwSession>()
-  private pendingReapIds = new Set<number>()
+  private readonly pendingReapIds = new Set<number>()
   private pendingReapRawKeys = new Set<string>()
   private readonly parentQueue = createKeyedQueue<number>()
   private stopping = false
@@ -212,13 +212,15 @@ export class BtwRunner {
 
   setStopping(stopping: boolean): void { this.stopping = stopping }
   isManagedBtwConversation(conversationId: number): boolean { return this.managedByChild.has(conversationId) }
+  hasToolPolicy(id: number): boolean { return this.isManagedBtwConversation(id) || this.pendingReapIds.has(id) }
   isReadOnlyBtwConversation(conversationId: number): boolean {
+    if (this.pendingReapIds.has(conversationId)) return true
     const s = this.managedByChild.get(conversationId)
     return s !== undefined && (s.readOnly || isReadOnlyGuarded(this.deps.ctx, s.parentConversationId) || isReadOnlyGuarded(this.deps.ctx, conversationId))
   }
 
   assertAgentSpawnAllowed(parentConversationId: number): void {
-    if (!this.managedByChild.has(parentConversationId)) return
+    if (!this.hasToolPolicy(parentConversationId)) return
     throw new HelmxError('btw_spawn_forbidden', `Cannot spawn subagents or workflows from temporary /btw conversation #${parentConversationId}`, 409, { conversationId: parentConversationId })
   }
 
@@ -341,12 +343,14 @@ export class BtwRunner {
   }
 
   private async deleteBtwRecordAndSession(btwId: number, session?: ManagedBtwSession): Promise<void> {
+    this.pendingReapIds.add(btwId)
     if (session !== undefined) this.releaseManageLock(session)
     try {
       await this.deps.ctx.host.deleteConversationGuarded(btwId, { expectedOwnership: 'helmx' }, { allowActive: true })
     } catch (err: unknown) {
       if (!isConversationNotFoundError(err) && !(err instanceof HelmxError && err.code === 'ownership_conflict')) return
     }
+    this.pendingReapIds.delete(btwId)
     await this.deleteKvRecords([String(btwId)])
   }
 
@@ -374,6 +378,7 @@ export class BtwRunner {
       return
     }
 
+    this.pendingReapIds.add(session.btwConversationId)
     if (mode.abortIfInFlight && wasInFlight) {
       try { await this.deps.ctx.host.abortConversationGuarded(session.btwConversationId, { expectedOwnership: 'helmx' }) } catch { /* ignore already-idle/missing */ }
     }
@@ -851,6 +856,7 @@ export class BtwRunner {
     if (this.stopping) return
     const conv = asConversationUpsertSummary(payload)
     if (conv === undefined) return
+    if (conv.ownedBy === 'human') this.pendingReapIds.delete(conv.id)
     const session = this.managedByChild.get(conv.id)
     if (session === undefined) return
     if (conv.ownedBy !== 'helmx') {
@@ -896,6 +902,7 @@ export class BtwRunner {
     if (this.stopping) return
     const conversationId = asDeletedConversationId(payload)
     if (conversationId === undefined) return
+    this.pendingReapIds.delete(conversationId)
     const childSession = this.managedByChild.get(conversationId)
     if (childSession !== undefined) {
       const run = childSession.activeRun
@@ -909,6 +916,8 @@ export class BtwRunner {
   }
 
   toolPolicy(conversationId: number): ConversationToolPolicy {
+    // The harness can resume a discarded turn between prepare and guarded deletion.
+    if (this.pendingReapIds.has(conversationId)) return { allowsTool: () => false, readOnlyActions: true }
     const readOnly = this.isReadOnlyBtwConversation(conversationId)
     const excluded = collectCapabilityToolNames(this.deps.ctx, [...COLLABORATION_TOOL_CAPABILITY_IDS, INTERACTION_TOOLS_CAPABILITY_ID])
     return {
@@ -933,11 +942,12 @@ export class BtwRunner {
       if (!isPositiveInt(btwId)) { this.pendingReapRawKeys.add(item.key); continue }
       if (this.managedByChild.has(btwId)) continue
       if (item.key !== String(btwId)) this.pendingReapRawKeys.add(item.key)
+      const btwConv = getConversationOrUndefined(this.deps.ctx.host, btwId)
+      if (!btwConv || btwConv.ownedBy !== 'helmx') { this.pendingReapRawKeys.add(item.key); continue }
       if (!isValidHydratableRecord(raw, btwId)) { this.pendingReapIds.add(btwId); continue }
 
       const parentConv = getConversationOrUndefined(this.deps.ctx.host, raw.parentConversationId)
-      const btwConv = parentConv ? getConversationOrUndefined(this.deps.ctx.host, btwId) : undefined
-      if (!parentConv || !btwConv || btwConv.ownedBy !== 'helmx') { this.pendingReapIds.add(btwId); continue }
+      if (!parentConv) { this.pendingReapIds.add(btwId); continue }
 
       const inFlightTurn = isBusyStatus(btwConv.status)
       if (!inFlightTurn && idleTtlMs - (now - raw.lastActivityAt) <= 0) { this.pendingReapIds.add(btwId); continue }
@@ -976,9 +986,8 @@ export class BtwRunner {
   }
 
   async reconcileOrphanedSessions(): Promise<void> {
-    const reapIds = this.pendingReapIds
+    const reapIds = new Set(this.pendingReapIds)
     const rawKeysToDelete = this.pendingReapRawKeys
-    this.pendingReapIds = new Set()
     this.pendingReapRawKeys = new Set()
 
     for (const item of listAllKvEntries(this.deps.kv)) {
@@ -994,7 +1003,10 @@ export class BtwRunner {
       if (this.stopping || this.managedByChild.has(btwId)) continue
       const conv = getConversationOrUndefined(this.deps.ctx.host, btwId)
       if (conv !== undefined && conv.ownedBy === 'helmx') await this.deleteBtwRecordAndSession(btwId)
-      else await this.deleteKvRecords([String(btwId)])
+      else {
+        this.pendingReapIds.delete(btwId)
+        await this.deleteKvRecords([String(btwId)])
+      }
     }
 
     if (rawKeysToDelete.size > 0 && !this.stopping) await this.deleteKvRecords(rawKeysToDelete)

@@ -107,14 +107,14 @@ export function createBtwPlugin(options: BtwPluginOptions = {}): PluginDefinitio
       })
 
       registerReadOnlyGuard(ctx, id => runner.isReadOnlyBtwConversation(id)
-        ? `/btw session #${id} is in read-only planning mode` : undefined)
+        ? `/btw session #${id} only allows read-only actions` : undefined)
 
       ctx.provide<ConversationSpawnGuardCapability>(CONVERSATION_SPAWN_GUARD_CAPABILITY_ID, {
         assertCanSpawn: id => runner.assertAgentSpawnAllowed(id),
       })
       ctx.hook.onAgentSpawn((request) => { runner.assertAgentSpawnAllowed(request.parentConversationId); return { action: 'continue' } }, { priority: 400 })
       ctx.provide<ConversationToolPolicyCapability>(CONVERSATION_TOOL_POLICY_CAPABILITY_ID, {
-        appliesTo: id => runner.isManagedBtwConversation(id),
+        appliesTo: id => runner.hasToolPolicy(id),
         resolve: id => runner.toolPolicy(id),
       })
       ctx.hook.onBeforeTurn((turn) => {

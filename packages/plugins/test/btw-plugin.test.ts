@@ -458,6 +458,8 @@ describe('BtwRunner lifecycle & guards', () => {
     fresh.hydrateFromKv()
     assert.ok(fresh.isManagedBtwConversation(902) && fresh.isReadOnlyBtwConversation(902) && fresh.isManagedBtwConversation(950))
     for (const bad of [901, 903, 904, 905, 906, 907]) assert.equal(fresh.isManagedBtwConversation(bad), false)
+    assert.ok(fresh.hasToolPolicy(903) && !fresh.toolPolicy(903).allowsTool('write') && !fresh.hasToolPolicy(906))
+    assert.throws(() => fresh.assertAgentSpawnAllowed(903), { code: 'btw_spawn_forbidden' })
     assert.equal(h.managedLocks.get(950), 1)
     assert.deepEqual(fresh.liveTaskLabels(), ['btw:20->950'])
     await assertRejectsCode(() => fresh.join(902), 'btw_no_reply', 409)
@@ -465,6 +467,7 @@ describe('BtwRunner lifecycle & guards', () => {
     await fresh.reconcileOrphanedSessions()
     assert.deepEqual([...h.deletedIds].sort((a, b) => a - b), [901, 903, 904, 905, 907])
     assert.ok(h.convs.has(906) && h.convs.has(902) && h.convs.has(950))
+    assert.ok(!fresh.hasToolPolicy(903))
 
     // Only the idle session has a timer. Resuming a live interactive turn must not impose the one-shot timeout.
     assert.deepEqual(h.fakeTimers.activeTimers().map(t => t.ms), [10_000])

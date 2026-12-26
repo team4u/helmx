@@ -185,6 +185,29 @@ test('refreshModels: target filtering, error reporting, events, and corrupt mode
   await assertRejectsCode(() => openRuntime(dataDir, { useFaux: false, autoResume: false }), 'models_store_corrupted')
 })
 
+test('a request waiting for authentication cannot open a retired provider, even after its ID is reused', async t => {
+  const kernel = await openBare(t)
+  for (const reuse of [false, true]) {
+    const faux = fauxP('retiring-agent')
+    const authenticating = deferred<void>(), release = deferred<void>()
+    let called = false
+    faux.setResponses([() => { called = true; return fauxAssistantMessage('stale') }])
+    const retire = await kernel.models.registerRuntimeProvider(faux.provider, undefined, { executionMode: 'agent_turn' })
+    const models = kernel.models.models
+    const model = models.getModel('retiring-agent', 'm1')!
+    const pending = models.streamSimple(model, { messages: [] }, {
+      transformHeaders: async headers => { authenticating.resolve(); await release.promise; return headers },
+    }).result()
+    await authenticating.promise
+    await retire()
+    if (reuse) await kernel.models.registerRuntimeProvider(fauxP('retiring-agent').provider)
+    release.resolve()
+    const message = await pending
+    assert.equal(called, false)
+    assert.match(message.errorMessage ?? '', /no longer registered/)
+  }
+})
+
 test('during provider unregister rebuild window: new streams reject with runtime_provider_retiring', async (t) => {
   const dataDir = useTempDir(t, 'helmx-provider-retiring-')
   await ensureDataDir(dataDir)

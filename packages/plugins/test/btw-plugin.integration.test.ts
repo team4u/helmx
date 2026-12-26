@@ -8,7 +8,7 @@ import assert from 'node:assert/strict'
 import { writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
-import { afterAll, beforeAll, test } from 'vitest'
+import { afterAll, beforeAll, test, vi } from 'vitest'
 import { fauxAssistantMessage } from '@earendil-works/pi-ai/providers/faux'
 import {
   COMPOSER_DOCK_SLOT, DISPATCH_TOOLS_CAPABILITY_ID, INTERACTION_TOOLS_CAPABILITY_ID, HelmxError, s,
@@ -632,8 +632,13 @@ test('Hub restart hydration: idle survival, pre-fork join guard, expired/keepOpe
 
   b1.faux.setResponses([fauxAssistantMessage('C_EXP'), fauxAssistantMessage('Slow one-shot '.repeat(25))])
   const btwCId = (await askBtw(b1.kernel, pC.id, 'Expired C', { keepOpen: true })).btwConversationId!
+  await b1.kernel.plugins.invokeAction(PLAN_PLUGIN_ID, 'set_mode', { conversationId: pOne.id, mode: 'planning' })
+  const startedOneShot = new Set<number>()
+  await b1.kernel.plugins.register({ id: 'test:one-shot', definePlugin(ctx) {
+    ctx.host.onEvent('conversation.turn_context', event => { startedOneShot.add(event.conversationId) })
+  } })
   const oneShotId = (await askBtw(b1.kernel, pOne.id, 'One-shot', { keepOpen: false, wait: false })).btwConversationId!
-  await waitFor(() => b1.kernel.conversations.getConversation(oneShotId).status === 'working', { timeoutMs: 10_000 })
+  await waitFor(() => startedOneShot.has(oneShotId) && b1.kernel.conversations.getConversation(oneShotId).status === 'working', { timeoutMs: 10_000 })
   await b1.close()
 
   // Backdate btwC past TTL
@@ -643,7 +648,21 @@ test('Hub restart hydration: idle survival, pre-fork join guard, expired/keepOpe
     db.prepare('UPDATE helmx_plugin_kv SET value_json = ? WHERE plugin_id = ? AND namespace = ? AND key = ?').run(JSON.stringify({ ...(JSON.parse(row.value_json) as BtwKvRecord), lastActivityAt: Date.now() - 3_600_000 }), BTW_PLUGIN_ID, BTW_KV_NAMESPACE, String(btwCId))
   } finally { db.close() }
 
-  const b2 = await openHelmxApp({ t, dataDir: dir1 })
+  const b2 = await openHelmxApp({ t, dataDir: dir1, autoStart: false })
+  const resumed: ConversationTurnContextEvent[] = []
+  await b2.kernel.plugins.register({ id: 'test:resumed-one-shot', definePlugin(ctx) {
+    ctx.host.onEvent('conversation.turn_context', event => { if (event.conversationId === oneShotId) resumed.push(event) })
+  } })
+  b2.faux.setResponses([fauxAssistantMessage('one-shot resumed')])
+  const reconcile = b2.kernel.plugins.reconcile.bind(b2.kernel.plugins)
+  const beforeReap = vi.spyOn(b2.kernel.plugins, 'reconcile').mockImplementationOnce(async () => {
+    await waitFor(() => resumed.length > 0)
+    assert.equal(b2.kernel.conversations.getConversation(oneShotId).requiresHostTools, true)
+    assert.ok(resumed.every(turn => turn.toolNames.length === 0))
+    assert.throws(() => b2.kernel.plugins.assertConversationActionGuard({ conversationId: oneShotId, pluginId: 'test:probe', actionId: 'write', idempotent: false, surface: 'run_action' }), { code: 'action_read_only_violation' })
+    await reconcile()
+  })
+  try { await b2.kernel.start() } finally { beforeReap.mockRestore() }
   b2.faux.setResponses([fauxAssistantMessage('Parent A joined.')])
   assert.ok(readBtwDocOn(b2.kernel, pA.id)?.btwConversationId === btwAId && readBtwDocOn(b2.kernel, pC.id) === null && !b2.kernel.conversations.listConversations().some((c) => c.id === btwCId || c.id === oneShotId))
   await btwInvoke(b2.kernel, BTW_ACTION_JOIN, { conversationId: btwAId })

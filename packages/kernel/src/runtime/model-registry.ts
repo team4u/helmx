@@ -547,15 +547,19 @@ export class ModelRegistry {
     this.options.events.publish('models.changed', { providers: [] })
   }
 
-  private acquireRuntimeProviders(ids: readonly string[]): () => void {
+  private acquireRuntimeProviders(ids: readonly string[], expected?: Provider): () => void {
     for (const id of ids) {
       if (this.retiringProviders.has(id)) {
         throw new HelmxError('runtime_provider_retiring', `Provider '${id}' is currently retiring (plugin disabling); rejecting new model request`, 409, { providers: [id] })
       }
     }
     for (const id of ids) {
-      const owner = this.runtimeEntries.get(id)?.owner
-      if (owner !== undefined) this.options.pluginHost()?.assertProviderAvailable(owner)
+      const entry = this.runtimeEntries.get(id)
+      // Authentication can yield after the SDK has retained a wrapper from an older catalog.
+      if (expected && entry?.provider !== expected) {
+        throw new HelmxError('runtime_provider_retired', `Provider instance '${id}' is no longer registered`, 409, { provider: id })
+      }
+      if (entry?.owner !== undefined) this.options.pluginHost()?.assertProviderAvailable(entry.owner)
     }
     for (const id of ids) this.runtimeUsage.set(id, (this.runtimeUsage.get(id) ?? 0) + 1)
     let released = false
@@ -571,13 +575,13 @@ export class ModelRegistry {
   }
 
   private wrapRuntimeProvider(provider: Provider): Provider {
-    const acquire = () => this.acquireRuntimeProviders([provider.id])
+    const acquire = () => this.acquireRuntimeProviders([wrapped.id], wrapped)
     const counted = (signal: AbortSignal | undefined, open: () => AssistantMessageEventStream): AssistantMessageEventStream => {
-      // A queued or recovered request can outlive the policy checked at submission.
-      const id = this.options.resolveTurnConversationId(signal)
-      if (id !== undefined) this.assertConversationModelAllowed(id, provider.id)
       const release = acquire()
       try {
+        // The lease pins this instance and its execution mode until the stream settles.
+        const id = this.options.resolveTurnConversationId(signal)
+        if (id !== undefined) this.assertConversationModelAllowed(id, wrapped.id)
         const stream = open()
         void stream.result().then(release, release)
         return stream
