@@ -6,7 +6,7 @@ import { useConversationSummary, useHelmxSelector, useLoadError } from '../lib/s
 import { TurnLiveIndicator } from './TurnLiveIndicator.js'
 import { useConversationPaneTimeline } from './conversation-pane/pane-hooks.js'
 import { isConversationTailTrimmed } from './entry-window-model.js'
-import { activityTarget, hasToolTiming, selectConversationActivity, type ActivityRow, type ConversationActivity } from './conversation-activity-model.js'
+import { activityExcerpt, activityTarget, hasToolTiming, selectConversationActivity, type ActivityRow, type ConversationActivity } from './conversation-activity-model.js'
 import { toolLinePresentation } from './tool-execution-model.js'
 import { ToolElapsed } from './ToolElapsed.js'
 
@@ -81,7 +81,7 @@ export function ConversationActivityLineView({ activity, className, diagnostic, 
     label = activity.kind === 'thinking'
       ? <><span className="helmx-timeline-row-icon" aria-hidden="true"><HelmxIcon name="loader" size={12} className="spin-slow" /></span><span className="conv-activity-label helmx-timeline-row-title">{title}</span></>
       : <TurnLiveIndicator status={activity.kind === 'blocked' ? 'awaitingApproval' : 'generating'} />
-    text = activity.text?.trim().split(/\r?\n/).at(-1)?.trim().replace(/^(?:#{1,6}|[-*])\s+/, '').replace(/\s+/g, ' ')
+    text = activityExcerpt(activity.text)
   }
   return (
     <span className={className ? `conv-activity-line ${className}` : 'conv-activity-line'} data-activity={activity.kind}

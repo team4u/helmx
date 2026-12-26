@@ -183,7 +183,7 @@ export default {
   - `structuredOutput`：程序化机器消费结果，须声明 `structuredOutputSchema`，不自动镜像到持久化 `details` 或模型提示词。
   - `presentationMeta`：有界纯 JSON UI 重放元数据，须声明 `presentationMetaSchema`，持久化至 `pi.tool-result.model[0].details` 供 `toolView` 与时间线回放使用，**绝不进入模型上下文**。硬限制：**64 KiB UTF-8、深度 12、2000 节点**（拒绝原型键、循环引用、稀疏数组、`undefined`、非有限数字、函数与 BigInt）。
   - `control`：`{ handoff?, terminate? }`（不可与 `isError: true` 同用），供控制型工具交接或结束回合。
-- **流式进度与中止补偿**：调用 `context.onUpdate({ output, isError })` 上报至今**累计快照**（宿主全量脱敏后差量推入 Web 实时工具卡，跨分片拼接的凭据不会漏脱敏）；调用 `context.setAbortFallback({ output?, presentationMeta? })` 登记用户主动中止时的兜底展示载荷。
+- **流式进度与中止补偿**：每次调用 `context.onUpdate({ output })` 只追加本次新增的进度文本。宿主按调用跨块脱敏，合并密集更新。运行中的 `ConversationLive.tools[].result` 是最近的文本快照，单次调用最多 4 KiB、64 行，同一会话并发调用合计最多 32 KiB。`execute` 单独返回最终结果。`ctx.tool` 的文本超过运行时窗口时保留尾部，大结果仍按原有规则转存附件。调用 `context.setAbortFallback({ output?, presentationMeta? })` 可登记用户主动中止时的兜底展示载荷。
 
 ### `ctx.route`：挂载 Web Standard HTTP 路由
 
@@ -548,7 +548,7 @@ ctx.ui.command({
 3. **代码分割**：重型图表、编辑器或解析库请用标准 ESM 动态导入 `const mod = await import('./heavy.ts')`（切勿手写 `globalThis.__helmx_import_chunk` 或拼接 `/api/plugins/:id/client.mjs` URL）。构建器自动生成带 `contentHash` 与 `.gz` 的独立 chunk 并经 Bearer 鉴权按需下发；可用 `helmx plugins client <id> --module index.tsx --chunk <name> --json` 查看产物体积。内置 Mermaid 的沙箱渲染入口通过 `PluginDefinition.clientEntries` 以 `{ module, export }` 声明，随同 UI 入口预编译和校验，由宿主代取模块资源。
 4. **工具卡片与输入补全**：`ctx.ui.toolView` 直接读取 `props.presentationMeta` 或结构化 `props.input`（严禁 `JSON.parse(props.result)`）。设置插件内的 `actionId` 后，宿主按完整动作名匹配 `run_action`、`helmx_action` 和 `mcp__helmx__helmx_action` 的执行调用，并识别 `toolNames` 的 `mcp__helmx__` 前缀。查询和描述动作不会触发匹配。宿主保留原始入参，包装调用的动作参数在 `props.input.input` 中。需关联同时间线同类工具调用时使用 `useTimelineToolCalls(toolName)`。可选的 `detailClient: { module, export }` 注册详情正文组件。它接收 `ToolDetailProps`，用共享 UI 组件展示业务内容，跳转前调用 `onClose()`。移动端面板、连续切换、原始输入输出、错误和截断诊断由宿主提供。`ctx.ui.composerCompleter` 支持触发符 `@` / `#` / `:`（`/` 保留给指令与技能），数据源为 `{ kind: 'doc' | 'sessionDoc', name, itemsField }` 或 `{ kind: 'action', actionId }`（目标动作必须标 `idempotent: true`，接收 `{ query, conversationId?, profileId? }` 并返回 `{ items: [{ id, label, insertText, hint?, icon? }] }`）。
 
-   **会话实时动态**。从 `@helmx/plugin-client` 使用 `<ConversationActivityLine conversationId={id} status="working" />`，只显示指定会话的活动。紧凑横幅默认单行，空间充足时可设 `maxLines={2}`、`{3}` 或 `{4}` 跟随近期工具、耗时和实时输出。组件只读取已订阅的活动和已有历史，审批优先。主会话的执行过程使用同一套动态行，独立展示后台任务时将其会话 ID 传给任务横幅。
+   **会话实时动态**。从 `@helmx/plugin-client` 使用 `<ConversationActivityLine conversationId={id} status="working" />`，只显示指定会话的活动。紧凑横幅默认单行，空间充足时可设 `maxLines={2}`、`{3}` 或 `{4}` 跟随近期工具、耗时和命令的简短进度输出。组件只读取已订阅的活动和已有历史，审批优先。主会话的执行过程使用同一套动态行，独立展示后台任务时将其会话 ID 传给任务横幅。
 
    **时间线按内容用途选择展示方式**。宿主保留每次调用的身份，折叠过程、复制、打开详情和大纲定位共用同一份展示顺序。新插件按下表声明行为。
 

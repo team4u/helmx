@@ -1,6 +1,7 @@
 import type { ConversationLive } from '@helmx/protocol/browser'
-import { isStringRecord, type AssistantTurn, type ToolTrace } from './timeline-model.js'
+import { isSensitiveToolInputKey, isStringRecord, type AssistantTurn, type ToolTrace } from './timeline-model.js'
 import type { TurnRenderBlock } from './tool-execution-model.js'
+import { containsSensitiveCredentialPattern } from './credential-patterns.js'
 import { formatCompactFilePath } from './turn-touched-files.js'
 
 export type ConversationActivity =
@@ -8,9 +9,11 @@ export type ConversationActivity =
   | { kind: 'thinking'; text: string }
   | { kind: 'generating'; text?: string }
   | { kind: 'blocked'; text?: string }
-  | { kind: 'note' | 'output'; text: string }
+  | { kind: 'note'; text: string }
+  | { kind: 'output'; toolKey: string; text: string }
 
 export type ActivityRow = { key: string } & ConversationActivity
+export type ActivityOutput = Extract<ActivityRow, { kind: 'output' }>
 
 export function hasToolTiming(tool: ToolTrace) {
   return tool.status === 'running' && !tool.isError
@@ -19,11 +22,18 @@ export function hasToolTiming(tool: ToolTrace) {
 }
 
 // A banner can appear outside the active conversation. Never serialize arbitrary arguments or tool results here.
-const SENSITIVE_LINE = /(?:token|passwd|password|secret|api[_-]?key|access[_-]?key|authorization|cookie|private[_-]?key)["']?\s*(?:[:=]|\s)|\bbearer\s|:\/\/[^/\s]+@|-----BEGIN .*PRIVATE KEY|\b(?:sk-|gh[pousr]_)[\w-]{12,}/i
+const AUTH_ARGUMENT = /:\/\/[^/\s]+@|(?:^|\s)(?:-u|--user|-p|--header|-H)(?:\s+|=)\S+:\S+/i
 function publicLine(value: unknown): string {
   if (typeof value !== 'string') return ''
-  const line = value.trimStart().slice(0, 512).split(/[\r\n]/, 1)[0]!.trim()
-  return SENSITIVE_LINE.test(line) ? '[REDACTED]' : line
+  const line = value.slice(0, 1024).trimStart().split(/[\r\n]/, 1)[0]!.trim()
+  const fields = line.match(/[\w.-]+(?=["']?[\s:=])/g)
+  if (fields?.some(isSensitiveToolInputKey) || containsSensitiveCredentialPattern(line) || AUTH_ARGUMENT.test(line)) return '[REDACTED]'
+  return line.length > 512 ? `${line.slice(0, 511)}…` : line
+}
+
+export function activityExcerpt(text: string | undefined): string {
+  const last = text?.trimEnd().split(/\r?\n/).at(-1)
+  return publicLine(last).replace(/^(?:#{1,6}|[-*])\s+/, '').replace(/\s+/g, ' ')
 }
 
 export function activityTarget(tool: ToolTrace, compact: boolean): string {
@@ -32,21 +42,29 @@ export function activityTarget(tool: ToolTrace, compact: boolean): string {
   if (command) {
     // Repository commands commonly start with the same long working directory.
     return command.replace(/^cd\s+(?:"[^"]+"|'[^']+'|[^;&|]+?)\s*&&\s*(?=\S)/, '')
-      .replace(/(\s(?:-e|-c|--eval)\s+)["'].*$/, '$1…')
+      .replace(/(\s(?:-e|-c|--eval|--execute)(?:\s+|=)).*$/, '$1…')
   }
   const path = publicLine(tool.presentationMeta?.path ?? input?.path ?? input?.file_path)
   if (path) return compact ? formatCompactFilePath(path) : path
   return publicLine(input?.actionId ?? input?.pattern ?? input?.query ?? input?.skillId ?? input?.label ?? input?.name)
 }
 
-function recentOutput(tool: ToolTrace, limit: number): ActivityRow[] {
-  if (!tool.resultText || limit < 1) return []
-  // Keep the hot path bounded even for large external traces and terminal progress redraws.
+// A command may also print a file, a diff or an environment dump. Only preview short progress lines.
+const PROGRESS_LINE = /\d\s*(?:%|\/\s*\d|of\s+\d)|(?:^|[\s_-])\d+$|\b(?:pass(?:ed)?|fail(?:ed)?|skipped|running|checking|loading|building|completed|done|progress|success|error|warning)\b|进度|完成|通过|失败|正在|检查中/i
+function recentOutput(tool: ToolTrace, limit: number): ActivityOutput[] {
+  if (limit < 1 || !tool.resultText || !isStringRecord(tool.input) || typeof tool.input.command !== 'string') return []
+  if (publicLine(tool.input.command) === '[REDACTED]') return []
   const lines = tool.resultText.slice(-4096).replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, '').split(/[\r\n]/)
-  const output: ActivityRow[] = []
+  // An external trace can start with the clipped suffix of a sensitive value.
+  if (tool.resultText.length > 4096) lines.shift()
+  const output: ActivityOutput[] = []
   for (let i = lines.length - 1; i >= 0 && output.length < limit; i--) {
-    const text = publicLine(lines[i])
-    if (text) output.unshift({ kind: 'output', key: `${tool.key}:output:${i}`, text })
+    const line = lines[i]!.trim()
+    if (!line || line.length > 200 || /[{};=`"'<>]|\w\(|\w{32}/.test(line) || !PROGRESS_LINE.test(line)) continue
+    const text = publicLine(line)
+    if (text === '[REDACTED]' || text === output[0]?.text) continue
+    // Line numbers reset as the server trims the rolling tail. Surviving rows keep their identity.
+    output.unshift({ kind: 'output', key: `${tool.key}:output:${text}`, toolKey: tool.key, text })
   }
   return output
 }
@@ -84,15 +102,36 @@ export function recentConversationActivity(blocks: readonly TurnRenderBlock[], m
       }
     }
   }
-  const outputOwner = running.findLast(tool => !!tool.resultText)
-  for (const tool of running.slice(-maxLines)) {
+  const visible = running.slice(-maxLines)
+  const budget = Math.min(2, maxLines - visible.length)
+  const outputs = visible.map(tool => recentOutput(tool, budget))
+  const sources = outputs.filter(lines => lines.length).length
+  let remaining = budget
+  for (const [i, tool] of visible.entries()) {
     add({ kind: 'tool', tool, key: tool.key })
-    if (tool === outputOwner) recentOutput(tool, Math.min(2, maxLines - running.length)).forEach(add)
+    if (remaining > 0) {
+      const lines = outputs[i]!.slice(sources > 1 ? -1 : -remaining)
+      lines.forEach(add)
+      remaining -= lines.length
+    }
   }
   if (!running.length && thinking) add({ ...thinking, text: '' })
   const latest = recent.at(-1)
   const active: ConversationActivity | undefined = running.length ? { kind: 'tool', tool: running.at(-1)! } : thinking
-  return { rows: recent, phase, count, runningCount: running.length, active, latest }
+  return { rows: recent, phase, count, active, latest }
+}
+
+/** Fill vacated lines only with progress already seen for the same call. Never read a final result for a preview. */
+export function keepSettledOutput(rows: readonly ActivityRow[], seen: readonly ActivityOutput[], reserved: number) {
+  if (!seen.length || rows.length >= reserved) return rows
+  const filled = rows.slice()
+  for (let i = rows.length - 1; i >= 0 && filled.length < reserved; i--) {
+    const row = rows[i]!
+    if (row.kind !== 'tool' || row.tool.status === 'running') continue
+    const output = seen.filter(line => line.toolKey === row.key)
+    filled.splice(i + 1, 0, ...output.slice(filled.length - reserved))
+  }
+  return filled
 }
 
 export function selectConversationActivity(turn: AssistantTurn | undefined, live: ConversationLive | undefined, maxLines = 1) {

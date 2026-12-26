@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'vitest'
 import type { ConversationEntry, ConversationLive, ExternalTurnTrace } from '@helmx/protocol'
-import { activityTarget, recentConversationActivity, selectConversationActivity } from '../src/conversation/conversation-activity-model.js'
+import { activityExcerpt, activityTarget, recentConversationActivity, selectConversationActivity } from '../src/conversation/conversation-activity-model.js'
 import { createWebTranslator } from '../src/i18n/catalog.js'
 import { buildTimelineItems, type AssistantSegment, type AssistantTurn, type FoldableStep, type QualifiedToolView, type ToolTrace } from '../src/conversation/timeline-model.js'
 import {
@@ -150,9 +150,29 @@ test('动态窗口按调用键滚动，步骤标题、并发和命令输出不�
   const live = selectConversationActivity({ ...reply, segments, live: true }, undefined, 3)
   assert.ok(live.current.kind === 'tool' && live.current.tool === parallel)
   assert.deepEqual(live.rows.map(row => row.kind === 'tool' ? row.key : row.text), ['4', 'Tests 125 passed', '5'])
+  parallel.resultText = 'Building 10%'
+  const rows = () => preview().rows.map(row => row.kind === 'tool' ? row.key : row.text)
+  assert.deepEqual(rows(), ['4', 'Tests 125 passed', '5', 'Building 10%'])
+  current.resultText = 'Tests 134 passed\n'
+  assert.deepEqual(rows(), ['4', 'Tests 134 passed', '5', 'Building 10%'])
+  parallel.resultText = '\n'
+  const survivingKey = preview().rows.find(row => row.kind === 'output')?.key
+  current.resultText = 'Tests 134 passed\nTests 160 passed\n'
+  assert.equal(preview().rows.find(row => row.kind === 'output')?.key, survivingKey)
+  assert.deepEqual(rows(), ['4', 'Tests 134 passed', 'Tests 160 passed', '5'])
+  current.resultText = `SESSION_ID=${'x'.repeat(4096)} 100%\nconst done = true\nexport function checking() {}\n`
+  parallel.input = { path: 'config.ts' }
+  parallel.resultText = '100% private file content'
+  assert.ok(!preview().rows.some(row => row.kind === 'output'))
   steps.push({ kind: 'tool', tool: trace({ toolName: 'sample', toolView: plugin, presentationMeta: {} }) })
   assert.equal(preview().phase, '')
+  assert.equal(activityExcerpt('Heading\n--authHeader private'), '[REDACTED]')
+  assert.equal(activityExcerpt('Heading\n--apiKey private'), '[REDACTED]')
   assert.equal(activityTarget(trace({ input: { code: 'hidden', token: 'sensitive' } }), true), '')
+  assert.equal(activityTarget(trace({ input: { command: `echo AKIA${'A'.repeat(16)}` } }), true), '[REDACTED]')
+  assert.equal(activityTarget(trace({ input: { command: 'curl -u alice:example' } }), true), '[REDACTED]')
+  assert.equal(activityTarget(trace({ input: { command: 'SESSION_ID=private pnpm build' } }), true), '[REDACTED]')
+  assert.equal(activityTarget(trace({ input: { command: 'python -c "print(123)"' } }), true), 'python -c …')
   assert.equal(activityTarget(trace({ input: { command: 'curl -H "Authorization: Bearer private"' } }), true), '[REDACTED]')
 })
 

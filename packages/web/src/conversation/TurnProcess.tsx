@@ -4,7 +4,7 @@ import { useWebLocale } from '../i18n/use-web-locale.js'
 import type { ProcessShortcutCommand } from './timeline-model.js'
 import type { TurnProcessState, TurnRenderBlock } from './tool-execution-model.js'
 import { useProcessDisclosure } from './use-process-disclosure.js'
-import { recentConversationActivity } from './conversation-activity-model.js'
+import { keepSettledOutput, recentConversationActivity, type ActivityOutput } from './conversation-activity-model.js'
 import { ConversationActivityFeed } from './ConversationActivityLine.js'
 
 const PROCESS_TITLES = {
@@ -29,9 +29,15 @@ export function TurnProcess({ records, state, elapsed, shortcut, onInspect, chil
   // Keep the height the reader has seen. Reopening history starts with a single disclosure.
   const live = state === 'running' || state === 'blocked' || state === 'waiting'
   const [reserved, reserve] = useState(0)
+  const [seen, remember] = useState<readonly ActivityOutput[]>([])
   const show = live || reserved > 0
   const activity = useMemo(() => show ? recentConversationActivity(records, PREVIEW_LINES) : undefined, [records, show])
-  if (live && activity && reserved < activity.rows.length) reserve(activity.rows.length)
+  const rows = activity && keepSettledOutput(activity.rows, seen, reserved)
+  if (live && rows) {
+    if (reserved < rows.length) reserve(rows.length)
+    const output = rows.filter(row => row.kind === 'output')
+    if (output.length !== seen.length || output.some((line, i) => line.key !== seen[i]?.key)) remember(output)
+  }
   if (records.length === 0) return null
   const count = activity?.count ?? 0
   const summary = state === 'running' ? activity?.phase : undefined
@@ -43,7 +49,7 @@ export function TurnProcess({ records, state, elapsed, shortcut, onInspect, chil
         summary={!open ? summary : undefined}
         trailing={show ? elapsed : undefined}
         status={!open && count ? <span className="conv-activity-count tabular-nums">{t('conv.turn.toolCount', { count })}</span> : undefined}
-        preview={activity && reserved > 0 ? <ConversationActivityFeed rows={activity.rows} reserved={reserved} /> : undefined}
+        preview={rows && reserved > 0 ? <ConversationActivityFeed rows={rows} reserved={reserved} /> : undefined}
         disclosure={{
           open, controls: bodyId, label: t(open ? 'conv.turn.processCollapse' : 'conv.turn.processExpand'),
           onToggle: () => {
