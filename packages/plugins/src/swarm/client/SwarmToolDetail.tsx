@@ -143,10 +143,9 @@ export function SwarmToolDetail(props: ToolDetailProps): ReactNode {
 
   switch (facts.toolName) {
     case 'swarm_create_group':
-    case 'swarm_update_group':
       return <>
         {renderSection(t('Collaboration group', '协同编组'), identity, capacity)}
-        {textSection(t('Objective', '目标'), facts.toolName === 'swarm_update_group' && succeeded && input.objective === '' ? t('Cleared', '已清除') : input.objective)}
+        {textSection(t('Objective', '目标'), input.objective)}
       </>
     case 'swarm_dispatch_worker': {
       const access = input.access === 'readonly' || input.access === 'readwrite' ? C.memberAccessLabel(input.access, locale) : undefined

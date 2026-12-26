@@ -3,15 +3,12 @@ import { isRecord, type ToolEditDiff } from '@helmx/protocol/browser'
 import type { WebMessageTranslator } from '../i18n/catalog.js'
 import { languageFromFilename } from './code-language.js'
 import { buildPendingEditDiff, checkEditToolResult } from './edit-diff-model.js'
-import { isSensitiveToolInputKey, toolRowView, ToolTiming, type FoldableStep, type ToolResultTruncation, type ToolTrace } from './timeline-model.js'
+import { REDACTED, redactDisplayText, redactInputField } from './credential-patterns.js'
+import { toolRowView, ToolTiming, type FoldableStep, type ToolResultTruncation, type ToolTrace } from './timeline-model.js'
 
 export const asRecord = (v: unknown): Record<string, unknown> | undefined => (isRecord(v) ? v : undefined)
 const strField = (rec: Record<string, unknown> | undefined, key: string): string | undefined => (typeof rec?.[key] === 'string' ? (rec[key] as string) : undefined)
 export const inputPathOf = (input: unknown): string | undefined => strField(asRecord(input), 'path')
-export function prettyJson(value: unknown): string {
-  try { return JSON.stringify(value, null, 2) ?? String(value) } catch { return String(value) }
-}
-
 function splitForLines(text: string): string[] {
   const lines = text.split('\n')
   if (lines.length > 1 && lines.at(-1) === '') lines.pop()
@@ -68,14 +65,14 @@ export function formatToolJson(text: string): string | undefined {
 
 export function prettyToolInput(value: unknown): string {
   try {
-    return JSON.stringify(value, (key, item) => isSensitiveToolInputKey(key) ? '[REDACTED]' : item, 2) ?? String(value)
-  } catch { return String(value) }
+    return JSON.stringify(value, redactInputField, 2) ?? String(value)
+  } catch { return REDACTED }
 }
 
 export interface KvEntry { key: string; value: string; format: 'text' | 'json' }
 export function inputKvEntries(input: Record<string, unknown>): KvEntry[] {
-  return Object.entries(input).map(([key, value]) => {
-    if (isSensitiveToolInputKey(key)) return { key, value: '[REDACTED]', format: 'text' }
+  return Object.entries(input).map(([key, raw]) => {
+    const value = redactInputField(key, raw)
     if (value !== null && typeof value === 'object') return { key, value: prettyToolInput(value), format: 'json' }
     const formatted = typeof value === 'string' ? formatToolJson(value) : undefined
     return { key, value: formatted ?? String(value), format: formatted === undefined ? 'text' : 'json' }
@@ -142,10 +139,11 @@ export const isSyntheticBashEmptyExitText = (resultText: string | undefined, exi
 
 export function bashBodyData(tool: ToolTrace): BashBodyData {
   const meta = asRecord(tool.presentationMeta)
+  const command = strField(asRecord(tool.input), 'command')
   const exit = meta?.exitCode
   const exitCode = typeof exit === 'number' && Number.isSafeInteger(exit) ? exit : exit === null ? null : undefined
   return {
-    command: strField(asRecord(tool.input), 'command'),
+    command: command === undefined ? undefined : redactDisplayText(command).text,
     output: isSyntheticBashEmptyExitText(tool.resultText, exitCode) ? undefined : tool.resultText,
     exitCode,
     timedOut: meta?.timedOut === true,
@@ -192,11 +190,13 @@ export function parseAskUserToolMeta(meta: unknown): AskUserToolMeta | undefined
     ? rec!['items'].reduce<AskUserToolMetaItem[]>((acc, raw) => {
         const r = asRecord(raw)
         const id = strField(r, 'id'), question = strField(r, 'question'), answer = strField(r, 'answer')
-        if (id !== undefined && question !== undefined && answer !== undefined) acc.push({ id, question, answer })
+        if (id !== undefined && question !== undefined && answer !== undefined) acc.push({
+          id, question: redactDisplayText(question).text, answer: redactDisplayText(answer).text,
+        })
         return acc
       }, [])
     : []
-  return { title, questionCount, outcome: outcome as AskUserToolOutcome, ...(items.length > 0 ? { items } : {}) }
+  return { title: redactDisplayText(title).text, questionCount, outcome: outcome as AskUserToolOutcome, ...(items.length > 0 ? { items } : {}) }
 }
 
 export function formatAskUserInlineSummary(meta: AskUserToolMeta | undefined, fallback: string): string {

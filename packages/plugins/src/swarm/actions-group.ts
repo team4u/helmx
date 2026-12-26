@@ -26,6 +26,7 @@ export function createSwarmDispatchGuard() {
   const closing = new Set<string>()
   const pending = new Map<string, Map<string, Dispatch>>()
   return {
+    isDispatching: (id: string, name: string) => pending.get(id)?.has(name) === true,
     isClosing: (id: string) => closing.has(id),
     endClosing: (id: string) => closing.delete(id),
     async beginClosing(id: string) {

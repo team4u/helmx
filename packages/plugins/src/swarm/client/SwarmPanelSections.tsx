@@ -4,7 +4,7 @@
 import type { MutableRefObject, ReactNode } from 'react'
 import type { HelmxLocale } from '@helmx/protocol/browser'
 import {
-  Badge, Button, Callout, Checkbox, ExecutionCard, HelmxIcon, IconButton, ModalDialog, ModelBadge,
+  Badge, Button, Callout, Checkbox, ExecutionCard, HelmxIcon, IconButton, LoadingState, ModalDialog, ModelBadge,
   Stack, StatusLight, Tooltip, resolveLocalizedText, type LocalizedText, type StatusLightTone,
 } from '@helmx/ui'
 import { ConversationActivityLine, PluginSlot } from '@helmx/plugin-client'
@@ -111,25 +111,24 @@ export function SwarmRetainedWorktreesSection({ locale, items, coordinatorConver
 
 export interface SwarmBoardPostsSectionProps {
   locale: HelmxLocale; conversationId: number; effectiveBoard: BoardViewDoc; model: SwarmPanelModel
-  historyExpanded: boolean; highlightedSeq: number | undefined; jumpBackStack: number[]
+  historyExpanded: boolean; highlightedSeq: number | undefined; returnSeq: number | undefined
   peekState: PostPeekState | undefined; peekPost: BoardPost | undefined; peekAnchorRef: MutableRefObject<HTMLElement | null>
   peekLoading: boolean; peekError: string | undefined; hasEarlier: boolean; loadingEarlier: boolean; onShowLatest?: () => void
   readLoading: boolean; readError: string | undefined; resolvePostConversationId: (post: { from: string }) => number
-  onToggleHistory: () => void; onJumpBack: () => void; onDismissJumpBack: () => void; onLoadEarlier: () => void; onRetryRead: () => void
+  onToggleHistory: () => void; onJumpBack: () => void; onDismissJumpBack: () => void; onLoadEarlier: () => void; onRetryRead?: () => void
   onOpenPeek: (originSeq: number, targetSeq: number, anchorEl: HTMLElement) => void
-  onPushPeekRef: (seq: number) => void; onPopPeekRef: () => void; onLocateFromPeek: (seq: number) => void
+  onLocateFromPeek: (seq: number) => void
   onRetryPeek: () => void; onClosePeek: () => void
 }
 
 export function SwarmBoardPostsSection(props: SwarmBoardPostsSectionProps): ReactNode {
   const {
-    locale, conversationId, effectiveBoard, model, historyExpanded, highlightedSeq, jumpBackStack,
+    locale, conversationId, effectiveBoard, model, historyExpanded, highlightedSeq, returnSeq,
     peekState, peekPost, peekAnchorRef, peekLoading, peekError, hasEarlier, loadingEarlier, readLoading, readError,
     resolvePostConversationId, onToggleHistory, onJumpBack, onDismissJumpBack, onLoadEarlier, onShowLatest, onRetryRead,
-    onOpenPeek, onPushPeekRef, onPopPeekRef, onLocateFromPeek, onRetryPeek, onClosePeek,
+    onOpenPeek, onLocateFromPeek, onRetryPeek, onClosePeek,
   } = props
   const t = (text: LocalizedText): string => resolveLocalizedText(text, locale)
-  const jumpBackTop = jumpBackStack[jumpBackStack.length - 1]
   return (
     <div className="sw-panel-section flex-col">
       <div className="sw-panel-section-head flex-between">
@@ -138,11 +137,10 @@ export function SwarmBoardPostsSection(props: SwarmBoardPostsSectionProps): Reac
           {t(historyExpanded ? C.PANEL_HISTORY_COLLAPSE : C.PANEL_HISTORY_TOGGLE)}
         </Button>
       </div>
-      {jumpBackTop !== undefined ? (
+      {returnSeq !== undefined ? (
         <div className="sw-panel-jump-back flex-between" role="status">
           <Button variant="ghost" size="xs" icon="arrow-left" className="sw-panel-jump-back-btn font-medium" onClick={onJumpBack}>
-            <span>{C.jumpBackLabel(jumpBackTop, locale)}</span>
-            {jumpBackStack.length > 1 ? <Badge tone="neutral" className="tabular-nums">{jumpBackStack.length}</Badge> : null}
+            <span>{C.jumpBackLabel(returnSeq, locale)}</span>
           </Button>
           <IconButton variant="ghost" size="xs" icon="x" className="sw-panel-jump-back-clear" label={t(C.JUMP_BACK_DISMISS)} onClick={onDismissJumpBack} />
         </div>
@@ -153,14 +151,16 @@ export function SwarmBoardPostsSection(props: SwarmBoardPostsSectionProps): Reac
           {t(loadingEarlier ? C.PANEL_LOADING_EARLIER : C.PANEL_LOAD_EARLIER)}
         </Button>
       ) : null}
-      {model.recentPosts.length === 0 ? (
+      {readLoading ? <LoadingState label={t(C.PANEL_LOADING)} /> : null}
+      {!readLoading && !readError && model.recentPosts.length === 0 ? (
         <div className="sw-panel-empty-hint text-muted">{t(C.PANEL_POSTS_EMPTY)}</div>
-      ) : (
+      ) : null}
+      {model.recentPosts.length > 0 ? (
         <ol className="sw-panel-posts flex-col">
           {model.recentPosts.map((post) => {
             const refs = extractPostRefs(post), postTime = resolvePostTimeDisplay(post.createdAt, effectiveBoard.group.createdAt)
             return (
-              <li key={post.seq} data-post-seq={post.seq} className={`sw-panel-post flex-col${highlightedSeq === post.seq ? ' sw-panel-post-highlighted' : ''}`}>
+              <li key={post.seq} tabIndex={-1} data-post-seq={post.seq} className={`sw-panel-post flex-col${highlightedSeq === post.seq ? ' sw-panel-post-highlighted' : ''}`}>
                 <div className="sw-panel-post-head flex-row flex-wrap min-w-0">
                   <Badge tone={postKindBadgeTone(post.kind)}>{C.postKindLabel(post.kind, locale)}</Badge>
                   <PostWakeBadge post={post} locale={locale} />
@@ -177,19 +177,19 @@ export function SwarmBoardPostsSection(props: SwarmBoardPostsSectionProps): Reac
             )
           })}
         </ol>
-      )}
+      ) : null}
       {peekState ? (
         <SwarmPostPeekPopover
-          peekState={peekState} anchorRef={peekAnchorRef} post={peekPost}
+          targetSeq={peekState.targetSeq} anchorRef={peekAnchorRef} post={peekPost}
           conversationId={peekPost ? resolvePostConversationId(peekPost) : conversationId}
           loading={peekLoading && !peekPost} error={peekPost ? undefined : peekError}
-          onPushRef={onPushPeekRef} onBack={onPopPeekRef} onLocate={onLocateFromPeek} onRetry={onRetryPeek} onClose={onClosePeek}
+          onLocate={onLocateFromPeek} onRetry={onRetryPeek} onClose={onClosePeek}
         />
       ) : null}
       {readError ? (
         <Stack direction="horizontal" gap="sm" align="center" className="sw-panel-empty-hint text-muted">
           <span>{readError}</span>
-          <Button variant="secondary" size="xs" icon="rotate-cw" onClick={onRetryRead}>{t(C.PANEL_RETRY)}</Button>
+          {onRetryRead ? <Button variant="secondary" size="xs" icon="rotate-cw" onClick={onRetryRead}>{t(C.PANEL_RETRY)}</Button> : null}
         </Stack>
       ) : null}
     </div>

@@ -4,7 +4,7 @@
 import { NODE_ID_PATTERN, s, type Infer } from '@helmx/protocol'
 import {
   BOARD_POST_KINDS, GROUP_ID_PATTERN, MAX_BOARD_POST_BODY_CHARS, MEMBER_LIVE_STATES, MEMBER_NAME_PATTERN,
-  PROFILE_ID_PATTERN, boardPostSchema, memberStateSchema, retainedWorktreeSchema, uncleanedWorktreeSchema,
+  PROFILE_ID_PATTERN, boardPostSchema, boardMemberSchema, retainedWorktreeSchema, uncleanedWorktreeSchema,
 } from './contracts.js'
 
 const posInt = (description?: string) => s.integer(description ? { minimum: 1, description } : { minimum: 1 })
@@ -156,7 +156,7 @@ const groupViewInfoSchema = s.object({
   createdAt: s.number(), updatedAt: s.number(), closedAt: s.optional(s.number()),
 })
 
-const boardMemberViewSchema = s.extend(memberStateSchema, {
+const boardMemberViewSchema = s.extend(boardMemberSchema, {
   liveState: s.enum(MEMBER_LIVE_STATES), model: s.optional(s.string()), thinkingLevel: s.optional(s.string()),
   doing: s.optional(s.nullable(s.string())), pausedWakeupCount: s.optional(posInt()), runStartedAt: s.optional(nonNegNum()), pendingAskSince: s.optional(nonNegNum()),
 })
@@ -188,7 +188,6 @@ export const boardStatusOutputSchema = s.object({
     text: s.string(), targetMember: s.optional(s.string()), refSeq: s.optional(s.number()),
   }),
   members: s.array(boardMemberViewSchema),
-  posts: s.array(boardPostSchema),
   activeWorkingMembers: s.array(s.string()),
 })
 

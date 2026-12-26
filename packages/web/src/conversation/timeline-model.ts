@@ -22,6 +22,7 @@ import type {
   WhenBusy,
 } from '@helmx/protocol/browser'
 import type { WebMessageTranslator } from '../i18n/catalog.js'
+import { isSensitiveToolInputKey, redactDisplayText, redactInputField } from './credential-patterns.js'
 import { normalizeContextReference } from './context-references.js'
 
 export type { ToolResultTruncation }
@@ -190,8 +191,6 @@ export interface SettledTimelinePrefix {
 const SPILL_ID_RE = /\[Artifact\]\s+id=([A-Za-z0-9][A-Za-z0-9._:-]{0,127})/
 const ART_REF_RE = /\bart_[A-Za-z0-9_-]{1,127}\b/
 const PREFERRED_TOOL_FIELDS = ['command', 'file_path', 'path', 'pattern', 'prompt', 'query', 'url', 'skill_id'] as const
-const SENSITIVE_INPUT_KEY_RE =
-  /(?:^|[._-])(?:token|secret|password|passwd|api_?key|access_?key|private_?key|authorization|auth_?header|bearer|credentials?|cookie|session_?id)(?:$|[._-])/
 const FAILED_STOP_REASONS: ReadonlySet<string> = new Set(['error', 'aborted', 'deferred'])
 const EXTERNAL_TRACE_TIMESTAMP_TOLERANCE_MS = 5_000
 
@@ -210,8 +209,6 @@ export const isQueuedTimelineItem = (item: TimelineItem): boolean =>
 export const humanItemEntryKind = (item: HumanInputItem): string => (item.fallback ? 'pi.user' : 'helmx.input')
 export const sameAssistantModelIdentity = (a: AssistantModelIdentity, b: AssistantModelIdentity): boolean =>
   a.provider === b.provider && a.model === b.model
-export const isSensitiveToolInputKey = (key: string): boolean =>
-  SENSITIVE_INPUT_KEY_RE.test(key.replace(/([a-z0-9])([A-Z])/g, '$1_$2').toLowerCase())
 
 export function readResultTruncation(message: unknown): ToolResultTruncation | undefined {
   if (!isStringRecord(message) || message['truncated'] !== true) return undefined
@@ -406,13 +403,13 @@ export function toolSummaryText(toolName: string, input: unknown): string {
         .filter(([k]) => !isSensitiveToolInputKey(k))
         .slice(0, 3)
         .map(([k, v]) => {
-          const s = typeof v === 'string' ? v : JSON.stringify(v) ?? ''
+          const s = typeof v === 'string' ? redactDisplayText(v).text : JSON.stringify(v, redactInputField) ?? ''
           return `${k}=${s.length > 24 ? `${s.slice(0, 24)}…` : s}`
         })
         .join(' ')
     }
   }
-  return raw.split('\n')[0]?.trim() ?? ''
+  return redactDisplayText(raw.split('\n')[0]?.trim() ?? '').text
 }
 
 export const detectArtifactRef = (text: string | undefined): string | undefined =>

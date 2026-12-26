@@ -6,21 +6,20 @@ import { Badge, Button, Callout, IconButton, LoadingState, Popover, PopoverAncho
 import { usePluginLocale } from '@helmx/plugin-client'
 import { extractPostRefs, postKindBadgeTone, type BoardPost } from './board-model.ts'
 import * as C from './copy.ts'
-import { currentPeekSeq, previousPeekSeq, type PostPeekState } from './model-post-nav.ts'
 import { PostBodyText } from './PostBodyText.tsx'
 import { PostRefButtons, PostWakeBadge, PostWorktreeLine } from './SwarmPostFragments.tsx'
 
 export interface SwarmPostPeekPopoverProps {
-  peekState: PostPeekState; anchorRef: RefObject<HTMLElement | null>; post: BoardPost | undefined
+  targetSeq: number; anchorRef: RefObject<HTMLElement | null>; post: BoardPost | undefined
   conversationId?: number; loading: boolean; error: string | undefined
-  onPushRef: (seq: number) => void; onBack: () => void; onLocate: (seq: number) => void; onRetry: () => void; onClose: () => void
+  onLocate: (seq: number) => void; onRetry: () => void; onClose: () => void
 }
 
 export function SwarmPostPeekPopover({
-  peekState, anchorRef, post, conversationId, loading, error, onPushRef, onBack, onLocate, onRetry, onClose,
+  targetSeq, anchorRef, post, conversationId, loading, error, onLocate, onRetry, onClose,
 }: SwarmPostPeekPopoverProps): ReactNode {
   const locale = usePluginLocale(), contentRef = useRef<HTMLDivElement | null>(null)
-  const targetSeq = currentPeekSeq(peekState), prevSeq = previousPeekSeq(peekState), refs = post ? extractPostRefs(post) : []
+  const refs = post ? extractPostRefs(post) : []
   return (
     <Popover open onOpenChange={(nextOpen) => { if (!nextOpen) onClose() }}>
       <PopoverAnchor virtualRef={anchorRef as RefObject<HTMLElement>} />
@@ -28,11 +27,9 @@ export function SwarmPostPeekPopover({
         ref={contentRef} tabIndex={-1} portalled={false} side="top" align="start" sideOffset={6} collisionPadding={12}
         className="sw-peek-popover flex-col" aria-label={C.peekRegionAria(targetSeq, locale)}
         onOpenAutoFocus={(event) => { event.preventDefault(); contentRef.current?.focus({ preventScroll: true }) }}
-        onEscapeKeyDown={(e) => { if (prevSeq !== undefined) { e.preventDefault(); onBack() } }}
       >
         <div className="sw-peek-head flex-between">
           <div className="sw-peek-head-left flex-row flex-wrap flex-1">
-            {prevSeq !== undefined ? <Button variant="ghost" size="xs" icon="arrow-left" className="sw-peek-back-btn" aria-label={C.peekBackLabel(prevSeq, locale)} title={C.peekBackLabel(prevSeq, locale)} onClick={onBack}><span className="mono tabular-nums">{`#${prevSeq}`}</span></Button> : null}
             <Badge tone="neutral" mono className="tabular-nums sw-peek-seq">{`#${targetSeq}`}</Badge>
             {post ? <><Badge tone={postKindBadgeTone(post.kind)}>{C.postKindLabel(post.kind, locale)}</Badge><PostWakeBadge post={post} locale={locale} /><span className="sw-peek-from truncate">{`${post.from === 'coordinator' ? 'coordinator' : `@${post.from}`} -> ${C.panelPostTargets(post)}`}</span></> : null}
           </div>
@@ -44,8 +41,8 @@ export function SwarmPostPeekPopover({
         <div className="sw-peek-body flex-col gap-2">
           {post ? (
             <>
-              <PostBodyText body={post.body} collapsible={false} selfSeq={post.seq} conversationId={conversationId} onRefClick={(seq) => onPushRef(seq)} />
-              <PostRefButtons refs={refs} locale={locale} className="sw-peek-refs divider-t" onPick={(refSeq) => onPushRef(refSeq)} />
+              <PostBodyText body={post.body} collapsible={false} selfSeq={post.seq} conversationId={conversationId} onRefClick={onLocate} />
+              <PostRefButtons refs={refs} locale={locale} className="sw-peek-refs divider-t" locate onPick={onLocate} />
               <PostWorktreeLine snapshot={post.worktreeSnapshot} locale={locale} />
             </>
           ) : loading ? (

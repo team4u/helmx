@@ -1,8 +1,8 @@
 import type { ScanPosts } from '../../src/swarm/board-storage.js'
 /** `builtin:swarm` 纯内存单测与 DOM 客户端单测共享基座。 */
 import assert from 'node:assert/strict'
-import { mkdirSync, writeFileSync } from 'node:fs'
-import { dirname, join, resolve } from 'node:path'
+import { writeGroupFixture } from './swarm-storage.js'
+import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import {
   compileAndImportPluginClient,
@@ -12,8 +12,9 @@ import {
 import { vi, type TestContext } from 'vitest'
 import { HelmxError, type ConversationSummary, type HelmxPluginContext, type ModelCatalog, type Profile, type PluginClientContext as PluginClientContextType } from '@helmx/protocol'
 import { createMemoryDoc, createProxyMock, makeConversationSummary } from '@helmx/test-kit'
+import { createSwarmDispatchGuard } from '../../src/swarm/actions-group.js'
 import { createCollabGroupRuntime } from '../../src/swarm/group-store.js'
-import type { CollabGroupRuntime, SwarmCoordinator } from '../../src/swarm/contracts.js'
+import type { CollabGroupRuntime, RecordBlocker, SwarmCoordinator } from '../../src/swarm/contracts.js'
 import { createMemberHealing } from '../../src/swarm/member-healing.js'
 import {
   SWARM_PLUGIN_ID, SWARM_SKILL_ID, createSwarmPlugin, resolveSwarmConfig,
@@ -21,12 +22,12 @@ import {
 } from '../../src/swarm.js'
 
 /**
- * 协作组运行时持有 `board-index.sqlite` / `group-catalog.sqlite` 句柄，Windows 不删打开中的文件：
+ * 协作组运行时持有 `swarm.sqlite` 句柄，Windows 不删打开中的文件：
  * 忘记 `stopAndClear()` 的运行时会让 `useTempDir` 清理在重试 ≈11s 后以 EPERM 失败（POSIX 无感）。
  * 因此测试用运行时一律绑定到当前用例，在临时目录移除之前关闭（`onTestFinished` 逆序执行，晚于 `useTempDir` 注册）。
  */
-export function createTestCollabRuntime(t: TestContext, ctx: HelmxPluginContext, getCoordinator: () => SwarmCoordinator): CollabGroupRuntime {
-  const runtime = createCollabGroupRuntime(ctx, getCoordinator)
+export function createTestCollabRuntime(t: TestContext, ctx: HelmxPluginContext, getCoordinator: () => SwarmCoordinator, guard: ReturnType<typeof createSwarmDispatchGuard>): CollabGroupRuntime {
+  const runtime = createCollabGroupRuntime(ctx, getCoordinator, guard.isDispatching)
   t.onTestFinished(() => runtime.stopAndClear())
   return runtime
 }
@@ -61,12 +62,7 @@ export const makeMockConvSummary = (id: number, cwd = '/repo', over: Record<stri
   ...over,
 })
 
-export function writeGroupFixture(baseDir: string, group: CollabGroupRecord, posts: BoardPost[] = []): void {
-  const dir = join(baseDir, 'groups', group.id)
-  mkdirSync(dir, { recursive: true })
-  writeFileSync(join(dir, 'meta.json'), `${JSON.stringify(group, null, 2)}\n`, 'utf8')
-  writeFileSync(join(dir, 'board.jsonl'), posts.length > 0 ? `${posts.map((p) => JSON.stringify(p)).join('\n')}\n` : '', 'utf8')
-}
+export { writeGroupFixture }
 
 export interface FakeSwarmCtxOptions {
   dataDir?: string
@@ -168,10 +164,6 @@ export function makeFakeSwarmCtx(opts: FakeSwarmCtxOptions = {}) {
         locks.set(lockPath, run.then(() => undefined, () => undefined))
         return run
       },
-      atomicWriteFile: async (filePath: string, content: string) => {
-        mkdirSync(dirname(filePath), { recursive: true })
-        writeFileSync(filePath, content, 'utf8')
-      },
       submitInput: async () => ({ submissionId: 'sub-faux' }),
       submitInputGuarded: async () => ({ submissionId: 'sub-faux' }),
       getConversationSubmission: async () => undefined,
@@ -218,6 +210,10 @@ export function makeFakeGroupCoordinator(
   } = {},
 ) {
   const posts = opts.posts ?? []
+  const block: RecordBlocker = (body, refSeq) => {
+    posts.push(makePost(++group.headSeq, { groupId: group.id, from: 'system', to: ['coordinator'],
+      kind: 'blocker', body, refs: refSeq === undefined ? [] : [refSeq] }))
+  }
   return {
     isActive: () => true, isShutdown: () => false,
     getConfig: () => resolveSwarmConfig(opts.config ?? {}),
@@ -232,14 +228,16 @@ export function makeFakeGroupCoordinator(
       listGroups: () => [group],
       findActiveGroupByCoordinator: (cid: number) => (cid === group.coordinatorConversationId ? group : undefined),
       findLatestGroupForConversation: (cid: number) => (cid === group.coordinatorConversationId ? group : undefined),
-      prepareBoardRead: async () => {}, scanPosts: scanFixturePosts(posts), findPostByKey: (_id: string, key: string) => posts.find((p) => p.idempotencyKey === key),
+      countPausedWakeups: (g: CollabGroupRecord, m: GroupMemberState) => m.lifecycle !== 'active' || m.pendingWakeupSeq > m.readCursorSeq ? 0 :
+        posts.filter(p => p.wake && p.seq > m.readCursorSeq && p.seq <= g.headSeq && p.from !== m.name && p.resolvedTargets.includes(m.name)).length,
+      scanPosts: scanFixturePosts(posts), findPostByKey: (_id: string, key: string) => posts.find((p) => p.idempotencyKey === key),
       findMember: (g: CollabGroupRecord, target: string | number) => g.members.find((m) => m.name === target || m.conversationId === target),
       findWorkerMember: (id: number) => { const member = group.members.find((m) => m.conversationId === id); return member ? { group, member } : undefined },
       admitPost: async <T>(_id: string, _bytes: number, fn: () => Promise<T>): Promise<T> => fn(),
       hasInflightWakeup: () => false, awaitInflightWakeup: async () => {},
       addMemberWithBrief: opts.addMemberWithBrief ?? (async (_gid: string, member: GroupMemberState) => { group.members.push(member); return { post: { seq: 1 } } }),
-      updateGroupMeta: async (_id: string, fn: (draft: CollabGroupRecord) => void | false) => fn(group) !== false,
-      updateMember: fakeMemberUpdate(group),
+      updateGroupMeta: async (_id: string, fn: Parameters<CollabGroupRuntime['updateGroupMeta']>[1]) => await fn(group, block) !== false,
+      updateMember: fakeMemberUpdate(group, block),
       ...(opts.appendPost ? { appendPost: opts.appendPost } : {}),
       afterMemberArchived: async () => {}, syncProjections: () => {}, syncCoordinatorProjection: () => {},
       ...opts.groups,
@@ -247,9 +245,9 @@ export function makeFakeGroupCoordinator(
   } as unknown as SwarmCoordinator
 }
 
-const fakeMemberUpdate = (group: CollabGroupRecord) => async (_id: string, member: Pick<GroupMemberState, 'name' | 'conversationId'>, fn: (m: GroupMemberState) => void | false) => {
+const fakeMemberUpdate = (group: CollabGroupRecord, block: RecordBlocker): CollabGroupRuntime['updateMember'] => async (_id, member, fn) => {
   const target = group.members.find((m) => m.name === member.name && m.conversationId === member.conversationId && m.lifecycle === 'active')
-  return group.status === 'active' && target !== undefined ? fn(target) !== false : false
+  return group.status === 'active' && target !== undefined ? fn(target, block) !== false : false
 }
 
 export function makeHealingHarness(
@@ -259,7 +257,6 @@ export function makeHealingHarness(
   opts: Pick<NonNullable<Parameters<typeof makeFakeGroupCoordinator>[2]>, 'reportError' | 'waitForWorkerSettled'> & {
     host?: FakeSwarmCtxOptions['host']
     resolveMemberLive?: (member: GroupMemberState) => { liveState: 'idle' | 'working' | 'blocked' | 'done' | 'error' | 'missing' }
-    onWakeupRecoveryFailed?: (gid: string, name: string) => Promise<void>
     beforeMemberUpdate?: () => Promise<void>
     updateHeadSeqOnAppend?: boolean
   } = {},
@@ -269,6 +266,7 @@ export function makeHealingHarness(
   const healing = createMemberHealing({
     ctx: fakeCtx, getCoordinator: () => fakeCoordinator, isAlive: () => true,
     getGroup: fakeCoordinator.groups.getGroup, scanPosts: fakeCoordinator.groups.scanPosts,
+    countPausedWakeups: fakeCoordinator.groups.countPausedWakeups,
     updateGroupMeta: fakeCoordinator.groups.updateGroupMeta,
     updateMember: async (...args) => {
       if (opts.beforeMemberUpdate) await opts.beforeMemberUpdate()
@@ -284,7 +282,6 @@ export function makeHealingHarness(
     reportLockPath: (id) => `lock-report-${id}`, wakeupLockPath: (id, name) => `lock-wake-${id}-${name}`,
     resolveMemberLive: opts.resolveMemberLive ?? (() => ({ liveState: 'idle' })),
     getBusyActiveMemberNames: () => new Set<string>(),
-    onWakeupRecoveryFailed: opts.onWakeupRecoveryFailed,
   })
   return { fakeCtx, fakeCoordinator, dispatcher: healing.dispatcher, healing }
 }
@@ -310,9 +307,10 @@ export function makeMockCollabRuntime(
     enqueueDispatch: async <T>(_k: string, fn: () => Promise<T>) => fn(), track: async <T>(_l: string, fn: () => Promise<T>) => fn(),
     readConversationOrUndefined: reader,
   } as unknown as SwarmCoordinator
-  const runtime = createTestCollabRuntime(t, fakeCtx, () => fakeCoordinator)
+  const guard = createSwarmDispatchGuard()
+  const runtime = createTestCollabRuntime(t, fakeCtx, () => fakeCoordinator, guard)
   fakeCoordinator.groups = runtime
-  return { runtime, fakeCtx, rawCtx, coordinator: fakeCoordinator }
+  return { runtime, guard, fakeCtx, rawCtx, coordinator: fakeCoordinator }
 }
 
 export function mountSwarmPluginDefinition(

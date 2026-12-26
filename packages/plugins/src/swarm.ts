@@ -24,9 +24,10 @@ import {
   type BoardBadgesDoc, type BoardStateDoc, type MemberRuntimeKey,
   type SwarmConfig, type SwarmCoordinator, type SwarmDocs, type SwarmIndexDoc, type WaitForWorkerSettledInput,
 } from './swarm/contracts.js'
+import { assertSwarmStateAvailable } from './swarm/recovery.js'
 import { createCollabGroupRuntime } from './swarm/group-store.js'
 import { registerSwarmActions } from './swarm/actions.js'
-import { isWorkerBusy } from './swarm/actions-group.js'
+import { createSwarmDispatchGuard, isWorkerBusy } from './swarm/actions-group.js'
 import { activeSwarmGroupExternalCoordinatorSection, activeSwarmGroupExternalWorkerSection, registerSwarmHooks } from './swarm/hooks.js'
 import { registerSwarmUi } from './swarm/ui.js'
 import { resolveSwarmMemberContextReference } from './swarm/context-reference.js'
@@ -90,7 +91,8 @@ export function createSwarmPlugin(): PluginDefinition {
       const readConversationOrUndefined = (id: number | undefined): ConversationSummary | undefined =>
         id === undefined ? undefined : getConversationOrUndefined(ctx.host, id)
 
-      const groupsRuntime = createCollabGroupRuntime(ctx, () => coordinator)
+      const dispatchGuard = createSwarmDispatchGuard()
+      const groupsRuntime = createCollabGroupRuntime(ctx, () => coordinator, dispatchGuard.isDispatching)
 
       const isWorkerSettledFor = (input: WaitForWorkerSettledInput, requireActive: boolean): boolean => {
         if (requireActive && !isActive()) return true
@@ -127,7 +129,7 @@ export function createSwarmPlugin(): PluginDefinition {
         groups: groupsRuntime, settlingWorkers,
       }
 
-      registerSwarmActions(ctx, coordinator)
+      registerSwarmActions(ctx, coordinator, dispatchGuard)
       ctx.provide<PluginContextResolver>(HELMX_CONTEXT_RESOLVER_CAPABILITY_ID, {
         resolve({ reference, conversation, maxBytes, signal }) {
           return Promise.resolve(
@@ -218,13 +220,6 @@ export function createSwarmPlugin(): PluginDefinition {
             description: { en: 'Maximum active peer members allowed in a single collaboration group (integer 2..32)', 'zh-CN': '单个协作组同时处于活跃生命周期的对等成员上限（整数 2..32）' },
           },
         })),
-        boardPreviewLimit: s.optional(s.number({
-          default: DEFAULT_SWARM_CONFIG.boardPreviewLimit,
-          'x-helmx': {
-            title: { en: 'Board preview limit', 'zh-CN': '看板预览消息上限' },
-            description: { en: 'Maximum recent board posts returned in board_status snapshots (integer 20..200)', 'zh-CN': 'board_status 状态查询返回的最大最近流转消息条数上限（整数 20..200）' },
-          },
-        })),
         maxPeerHopsWithoutCoordinator: s.optional(s.number({
           default: DEFAULT_SWARM_CONFIG.maxPeerHopsWithoutCoordinator,
           'x-helmx': {
@@ -256,7 +251,16 @@ export function createSwarmPlugin(): PluginDefinition {
           return labels
         },
         inUse: () => (isActive() ? groupsRuntime.inUseItems() : []),
-        async prepare() { lifecycle = 'inactive'; getConfig(); readIndex(); await groupsRuntime.hydrateFromDisk() },
+        async prepare() {
+          lifecycle = 'inactive'; getConfig(); readIndex()
+          try {
+            await groupsRuntime.hydrateFromDisk()
+            await assertSwarmStateAvailable(ctx, groupsRuntime)
+          } catch (err) {
+            await groupsRuntime.stopAndClear()
+            throw err
+          }
+        },
         recoveryNodeIds: () => groupsRuntime.collectRecoveryNodeIds(),
         async start() {
           lifecycle = 'inactive'; getConfig(); readIndex()
@@ -304,7 +308,7 @@ export {
   type SwarmConfig, type WorkerAccess, type WorkerIsolation, type CollabGroupStatus, type BoardPostKind,
   type SwarmWorkerPointer, type SwarmIndexDoc, type CollabGroupSummary, type GroupMemberState,
   type RetainedWorktreeInfo, type CollabGroupRecord, type WorktreeHandoffSnapshot, type BoardPost, type BoardReceiptPost,
-  type BoardBadgeEntry, type BoardBadgesDoc, type BoardFrontlineSummary, type BoardMemberActivitySummary,
+  type BoardBadgeEntry, type BoardBadgesDoc, type BoardMemberActivitySummary,
   type BoardViewHeadline, type MemberLiveState, type BoardStateMember, type BoardStateDoc, type BoardViewMember, type BoardViewDoc,
 } from './swarm/contracts.js'
 

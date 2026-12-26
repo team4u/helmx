@@ -112,12 +112,11 @@ describe('builtin:swarm worktree isolation, handoff & close_group recovery', { c
       }
       const sessionState = kernel.plugins.getPublicSessionDoc(SWARM_PLUGIN_ID, 'board-state', coord.id).value as Record<string, unknown> & {
         group: { id: string; headSeq: number }
-        frontline?: { from: string; kind: string }
         members: Array<{ name: string; latestActivity?: { kind: string }; worktree?: { worktreeId: string } }>
       }
       assert.equal(sessionState.group.id, groupId)
       assert.equal('posts' in sessionState, false, 'live board-state sessionDoc must not embed the append-only posts array')
-      assert.ok(sessionState.frontline !== undefined && sessionState.group.headSeq >= 2)
+      assert.ok(sessionState.group.headSeq >= 2)
       const authorMember = sessionState.members.find((m) => m.name === 'author')
       assert.equal(authorMember?.worktree?.worktreeId, author.worktreeId)
       assert.equal(authorMember?.latestActivity?.kind, 'handoff')
@@ -261,7 +260,7 @@ describe('builtin:swarm worktree isolation, handoff & close_group recovery', { c
       assertNoWorkflowLeak(coordMeta!)
       assert.ok(coordMeta!.toolNames.includes('swarm_dispatch_worker'))
       const coordSec = coordMeta!.sectionsById['swarm.active_group'] ?? ''
-      assert.ok(coordSec.includes('role="coordinator"') && coordSec.includes('swarm_dispatch_worker') && coordSec.includes('Do not write business code'))
+      assert.ok(coordSec.includes('role="coordinator"') && coordSec.includes('swarm_dispatch_worker') && coordSec.includes('your own managed worktree'))
 
       const coder = await dispatchWt(env, coord.id, groupId, 'coder', 'Commit feature.txt in your isolated worktree, then post done.')
       assert.ok(coder.worktreeId.length > 0)

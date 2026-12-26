@@ -28,11 +28,11 @@ const makeBoardViewDoc = (groupId: string, coordinatorConversationId: number) =>
     readCursorSeq: 1, pendingWakeupSeq: 1, createdAt: 1000,
   }],
   activeWorkingMembers: ['worker'],
-  posts: [{
-    seq: 1, groupId, from: 'coordinator', to: ['worker'], resolvedTargets: ['worker'],
-    wake: true, kind: 'brief', refs: [], body: 'do task', createdAt: 1000,
-  }],
 })
+const makeBoardPosts = (groupId: string) => [{
+  seq: 1, groupId, from: 'coordinator', to: ['worker'], resolvedTargets: ['worker'],
+  wake: true, kind: 'brief', refs: [], body: 'do task', createdAt: 1000,
+}]
 
 test('SwarmWorkbenchPanel: member cards omit header abort, and unmount / conversationId change guard stale close_group callbacks', async (t) => {
   ensureHappyDom()
@@ -76,7 +76,7 @@ test('SwarmWorkbenchPanel: member cards omit header abort, and unmount / convers
       if (actionId === 'board_read') {
         const rec = input as Record<string, unknown> | undefined
         const gid = typeof rec?.['groupId'] === 'string' ? rec['groupId'] : 'grp_50'
-        return { groupId: gid, headSeq: 1, posts: makeBoardViewDoc(gid, gid === 'grp_60' ? 60 : 50).posts }
+        return { groupId: gid, headSeq: 1, posts: makeBoardPosts(gid) }
       }
       callCount += 1
       return new Promise((_, reject) => { rejectPendingAction = reject })

@@ -46,7 +46,7 @@ helmx swarm close-group --group-id "$group_id" --abort-running --keep-worktree
 - **隔离不是建组或派工的理由**：`swarm_create_group` 的指引与 `subagent` / `SubagentWorkflow` 共用同一套「默认自己做」门槛（且不点名可能已停用的其他插件工具）；改动只是需要落在隔离工作树时，当前会话自己 `worktree_attach_current` 即可，不要为了拿工作树招募成员。
 - **热分叉上下文边界（`forkFrom` / `forkEntryId`）**：支持从 `'coordinator'` 或既有成员名分叉（并可指定 `core:conversations.get` 返回的整数 `forkEntryId`）。分叉成员持久记录 `forked: true`，每回合注入 `<active_swarm_group>` 上下文边界规则（将分叉前历史视为只读背景，不再重放旧委托），且始终保持叶子收口。
 - **单轨护栏与深度上限**：
-  - 主控活跃期间，`before_turn` 消费 `helmx.dispatch-tools` 与 `helmx.planning-orchestration-tools` 剥离外部派工/规划协调工具（如 `subagent` / `SubagentWorkflow`），同时 `agent_spawn`（`priority: 350`）与 `helmx.conversation-spawn-guard` 对外轨派生返回 `409 swarm_coordinator_active`，结单后自动恢复；
+  - 活跃编组的主控只在组内派工。普通子代理、工作流和跨会话委托会受到 `swarm_coordinator_active` 守卫限制，已启动任务的恢复重挂除外。主控可在自己的受管工作树处理少量改动、解决冲突和执行集成验证。先与成员划分文件范围，避免同时改同一文件。耗时工作宜交给成员，方便主控及时响应用户。
   - Swarm 成员通过 `helmx.conversation-depth` 上报 `depth = 1`，复用 [`builtin:workflow`](workflow.md) 的 `maxSubagentDepth` 上限（默认 `1`，叶子收口）。
 
 ### 2. 共享黑板、对等寻址与正交唤醒
@@ -72,9 +72,10 @@ flowchart LR
 
 黑板汇报、成员唤醒和静默退场续催各占一行。行内显示类型、来源或成员、序号与消息数，正文留在详情。相邻汇报合并后按序号去重，优先显示受阻、停滞信号。点击行可阅读和复制消息、打开成员会话或定位到黑板。带工作树快照的消息还可查看改动。
 
-11 个常驻工具随执行过程折叠。每个工具使用独立的短标题，摘要显示编组标题、成员、发帖目标、数量或操作结果。派工和切换模型同时显示模型与思考等级。详情保留派工指令、发帖受众、读板消息、工作树及相应的跳转入口。宿主负责连续浏览、完整输出和截断诊断。
+10 个专用工具随执行过程折叠。每个工具使用独立的短标题，摘要显示编组标题、成员、发帖目标、数量或操作结果。派工和切换模型同时显示模型与思考等级。派工回执保留初始模型，工作台显示活跃会话的当前模型，归档时记录最终模型。详情保留派工指令、发帖受众、读板消息、工作树及相应的跳转入口。宿主负责连续浏览、完整输出和截断诊断。
 
-- **面板交互**：支持按 `groupId`（及可选 `postSeq`）深链跳转；顶部**编组切换器**从公共索引取得当前活跃组及最近的结单组。索引达到 50 个结单组时，可在面板按页读取更早编组（展示标题、状态与创建时间）；消息正文里的 `#seq` 支持点击弹出**引用速览浮卡**（浮卡内可连续点击更早引用并回退、通过 `seqs` 精确补拉早期帖子，点「定位到列表」后出现 `← 返回 #seq` 回跳栈）；非默认 `wake` 会在帖子头展示轻量状态标签；「查看完整记录」按页读取，可继续「加载更早记录」或回到最新。客户端各保留一个最近窗口和一个正在浏览的历史页，最近窗口最多 200 条和 `256 KiB`。实时 `headSeq` 推进期间，最近窗口的读取串行追赶，按服务端游标或最后实际收到的序号继续。
+- **查看协作记录**。用编组切换器选择活跃组或最近的结单组，超过 50 个结单组可继续翻页。点正文里的 `#seq` 预览原帖，点「定位到列表」或预览中的其他引用可直接定位，再用「返回」回到刚才的阅读位置。通过 `groupId` 和 `postSeq` 也能直接定位。
+- **查看历史**。「查看完整记录」支持加载更早记录和回到最新。消息统一通过 `board_read` 读取，首次打开已结单编组也会加载最近消息。最近窗口最多 200 条和 `256 KiB`，另保留当前浏览的历史页。实时追赶以服务端游标或最后实际收到的序号为准。
 - **无缝衔接改动检视**：活跃工作树成员行、结单后的「保留待合入分支」行及看板 `worktreeSnapshot` 行均通过 `worktree-actions` 插槽开放给 [`builtin:changes`](changes.md)，一键直达对应工作树的只读彩色 Diff。
 - **输入框 `@` 补全与成员管理**：参与者会话输入 `@` 可补全活跃成员、`@coordinator` 或 `@all`；`swarm_switch_worker_model` 支持在**成员空闲、失败或正在运行（`working`）**时原位更换模型（`provider/model` 或 `tier/<id>`）与思考强度（保留会话历史与工作树持有锁）：默认 `restart: false` 走运行中热切换（`appliedMode: 'live'`，不中断在途工具，当前回合下一次 LLM 请求即切到新模型），显式传 `restart: true` 则中止当前回合、等待结算、切模并立即唤醒续跑（`appliedMode: 'restarted'`）；若目标成员存在待审批 `AskDoc`，在内核串行域原子拒报 `409 ask_pending`（`restart: true` 会先行中止并释放审批后再切模）；`swarm_create_group`、`swarm_dispatch_worker`、`swarm_archive_worker`、`swarm_board_status` 与 `<swarm_board_report>` 均前置披露单组并发活跃成员上限 `maxWorkersPerGroup`（默认 `12`）与剩余名额，便于主控分批派工并归档闲置成员；`swarm_abort_worker` 在中止前携带 `expectedStateSeq` 做受守护中止（遇同轮并发状态推进最多重试 2 次）、等待成员回合结算至空闲，并撤防尚未投递的 `pendingWakeupSeq`（不丢弃未读帖子，后续新 `brief` 或带 `prompt` 切模会自动一并扫入）同时返回 `settled` 与可选 `pausedWakeupCount`；`swarm_board_status` 对存在已暂停未读唤醒的空闲成员附带 `pausedWakeups=N`。
 
@@ -92,11 +93,11 @@ flowchart LR
 | 动作 ID | 模型工具 | CLI 命令 | 作用域与说明 |
 | :--- | :--- | :--- | :--- |
 | `create_group` | `swarm_create_group` | `helmx swarm create-group` | 顶层人类会话建立活跃协作组（支持可选 `objective`） |
-| `update_group` | `swarm_update_group` | `helmx swarm update-group` | 修改当前活跃组的 `title` 或 `objective`（主控） |
+| `update_group` | `run_action` 调用 `builtin:swarm.update_group` | `helmx swarm update-group` | 修改当前活跃组的 `title` 或 `objective`（主控） |
 | `dispatch_worker` | `swarm_dispatch_worker` | `helmx swarm dispatch-worker` | 派工并唤醒成员，或传 `wake: false` 预建零回合待命成员（可选 `profileId`/`nodeId`/`cwd`/`isolation`/`forkFrom`/`forkEntryId`/`model`/`effort`/`access`/`wake`）（主控） |
 | `board_post` | `swarm_board_post` | `helmx swarm board-post` | 发黑板消息（`to`/`kind`/`body`/`wake`/`refs`）（全组成员） |
 | `board_read` | `swarm_board_read` | `helmx swarm board-read` | 分页读黑板，支持 `sinceSeq`、`beforeSeq`、`seqs`、`limit` 和 `postOffset`。可按 `q`（关键词 AND 匹配正文、发送者、类型或目标）、`from` 和 `kind` 过滤（全组成员及历史成员） |
-| `board_status` | `swarm_board_status` | `helmx swarm board-status` | 查编组态势、活跃成员、保留工作树和归档成员的一页。传 `archivedBefore` 继续读取较早的归档成员（全组成员及历史成员） |
+| `board_status` | `swarm_board_status` | `helmx swarm board-status` | 查编组状态、最新序号、告警、活跃成员、保留工作树和归档成员的一页。消息正文用 `board_read` 查询。传 `archivedBefore` 继续读取较早的归档成员（全组成员及历史成员） |
 | `abort_worker` | `swarm_abort_worker` | `helmx swarm abort-worker` | 原位中止成员当前回合、撤防待唤醒门铃并等待结算空闲，保留历史、未读帖与工作树（主控） |
 | `switch_worker_model` | `swarm_switch_worker_model` | `helmx swarm switch-model` | 给空闲或运行中成员原位换模型与思考档位（默认运行中热切下次请求生效，传 `restart: true` 中止并立即用新模型重启；支持可选 `prompt`）（主控） |
 | `inspect_worker` | `swarm_inspect_worker` | `helmx swarm inspect-worker` | 查成员近期时间线、产物列表与工作树 ID（`idempotent: true`）（全组成员） |
@@ -120,15 +121,15 @@ flowchart LR
 | 配置项 | 类型 | 默认值 | 校验范围 |
 | :--- | :--- | :--- | :--- |
 | `maxWorkersPerGroup` | `number` | `12` | 单组同时处于活跃生命周期的成员上限（整数 `2..32`） |
-| `boardPreviewLimit` | `number` | `80` | `board_status` 状态查询中保留的最近消息数（整数 `20..200`） |
 | `maxPeerHopsWithoutCoordinator` | `number` | `16` | 自上次主控介入起允许的连续对等互唤跳数上限，超限自动 0-Token 熔断上报 `blocker`（整数 `2..100`） |
 
 非法配置在初始化阶段报 `500 swarm_config_invalid` 拒绝带病运行。
 
 ### 持久化、公共投影与自愈恢复
 
-- **磁盘提交**。`<dataDir>/groups/<groupId>/board.jsonl` 先同步追加，再由 `meta.json` 的 `headSeq` 提交。SQLite 黑板索引保存投递键和序号，可按文件检查点复用，也可从 WAL 重建。启动逐组恢复活跃黑板，已结单黑板在首次读取时按需检查。重建逐行验证已提交区间，截掉单条未提交尾行，遇到多条尾行或已提交行损坏时返回 `500 swarm_doc_corrupt`。黑板总历史长度没有读取上限，单条 WAL 记录的恢复上限是 `2 MiB`。
-- **归档与目录**。`meta.json` 持有活跃名册及归档提交水位。`group-catalog.sqlite` 持久保存归档成员，可按成员名、会话号或页游标读取。归档记录先写入 SQLite，再由 `meta.json` 提交水位。较大的内联归档名册逐成员入库。活跃元数据单组最多 `512 KiB`，历史编组的元数据按需读取。备份 Swarm 数据时需同时保留编组目录和 `group-catalog.sqlite`。
+- **持久化**。插件私有的 `swarm.sqlite` 保存编组、成员和黑板消息。新消息、幂等键、唤醒和汇报水位在同一事务中提交。触发互唤上限时，原帖和告警一起提交。成员失败、退场或投递重试耗尽时，状态变更和对应告警也一起提交。每个编组按序写入，成员归档后仍可按页查询。
+- **宿主投递**。提交后再唤醒成员或向主控汇报。投递前记录请求 ID，重启后向宿主核对提交状态，避免重复唤醒。会话和受管工作树仍由各自的服务管理。
+- **工作树保护**。数据库为空却仍有活跃协作标签或 Swarm 工作树持有锁时，停止恢复并报告 `swarm_state_missing`。请核对数据目录与备份。正常对账时，自动回收不会强制删除未提交或未合入的工作。若孤儿工作树存在改动，或平台无法确认进程占用，释放对应持有锁并保留目录，按诊断核查。
 - **确认已处理的失败**。确认任务已验收、由接手者交付或已明确撤销后，单独归档时可传 `acknowledgeError: true`。关闭协作组时可传 `acknowledgeWorkerErrors: true` 确认本组所有成员在归档时的失败，包括提前归档的成员。确认只取消待处理提示，协作板和会话仍保留失败记录。关组与归档默认保留告警。Hub 重启时会补做已记录的确认，成员后来发生的新失败仍会报告。
 - **唤醒与汇报**。每次投递仍覆盖记录的 `fromSeq..toSeq`。信封最多展示 16 个帖子，正文和 XML 转义计入 `48 KiB` UTF-8 预算，回执中的帖子快照总计至多 `24 KiB`。休眠成员的初始 brief 优先保留，汇报优先保留最近的阻断或停滞信息。超出预算时，信封给出原序号、摘录或省略条数，全文可通过 `board_read` 获取。请求 ID 仍按原区间生成，只有提交成功或恢复确认提交后才推进相应水位。原有 `wake`、失败重试及主控汇报条件继续生效。
 - **写入接纳**。派工、切模和发帖在异步采样前预留容量，带工作树快照的发帖计入采样预算。该入口单组最多 24 项和 `1 MiB`，全局最多 128 项和 `8 MiB`。载荷写队列单组最多 48 项和 `1 MiB`，全局最多 256 项和 `8 MiB`。水位与生命周期写入使用独立预留容量，在同一组内保持串行。容量耗尽返回 `429 swarm_overloaded`，可用原幂等键重试。
@@ -136,6 +137,15 @@ flowchart LR
 - **防掉棒与重启恢复**：
   - 成员回合失败或被主动中止后均撤防待投递唤醒（不自动用原模型续跑，保留未读帖子游标）；失败回合将脱敏错误与暂停唤醒提示写为 `blocker` 报给主控等待切模或新 `brief` 介入；收到派工/交接/审阅但结束回合未发帖的成员，最多自动补发 `1` 次恢复提醒（同样走 CAS 重试），仍无回应则记录受阻；全组空闲却未交付时由静默守卫生成 `stall` 诊断已知线索。
   - 启动对账在 `reconcileAfter: ['builtin:workflow', 'builtin:worktree']` 之后执行，优先核对会话标签、释放已删除成员孤儿工作树 hold 并清理孤儿工作树，再补送需要恢复的唤醒与汇报。
+
+### 切换存储格式与备份
+
+旧版黑板记录无法在新版中浏览。旧会话和已写入时间线的回执仍保存在会话存储中，回执链接无法再打开旧编组。需要查阅旧黑板时，请用配套旧版本在隔离环境中打开备份。
+
+1. 在旧版本用 `helmx swarm list-groups --status active --json` 查看活跃编组。完成或安全结单后，确认在途唤醒和汇报已经结束。用 `helmx worktrees list --json` 核实持有锁、保留的目录和未合入分支。不要强制清理仍有工作成果的分支。
+2. 停止 Hub 后完整备份数据目录，保留配套版本及工作树。先确认备份可读。若配置了 `boardPreviewLimit`，在切换前移除该项。
+3. 确认接受历史断代后，将旧的 `plugins/builtin%3Aswarm` 目录移到数据目录之外保存，再启动新版。不要将旧文件混入新库。若新库缺失或损坏，先停机核查并从一致备份恢复，不要创建空库覆盖。
+4. 启动后核对工作树与会话。以后备份请在停机后复制完整数据目录，包含 `swarm.sqlite`、配套的 `swarm.sqlite.id` 库身份文件及 SQLite 日志。恢复时须使用同一份备份中的文件。
 
 ### 停用语义
 

@@ -8,9 +8,11 @@ import { describe, test } from 'vitest'
 import * as React from 'react'
 import { act } from 'react'
 import { actClick, buttonByText, ensureHappyDom, flushMacrotask } from './helpers/dom-harness.js'
+import { normalizeRightFrameParams } from '../src/lib/right-stage-model.js'
+import { boardNavigation } from '../../plugins/src/swarm/client/model-tool-view.js'
 import { deferred } from './helpers/fixtures.js'
 import {
-  DEFAULT_SWARM_CONVERSATIONS, T0, actionPairs, boardViewFixture, clickSel, convSummary, coordConv,
+  DEFAULT_SWARM_CONVERSATIONS, T0, actionPairs, boardReadFixture, boardStatusFixture, boardViewFixture, clickSel, convSummary, coordConv,
   coordinatorIndexFixture, createSwarmDomHarness, expectMatches, makeBoardGroup, makeBoardMember, makeBoardPost,
   makeClosedBoard, selectSwarmGroupOption, toolDetailProps, workerConv,
   type SwarmMountHandle, type SwarmMountOptions,
@@ -46,11 +48,11 @@ describe('swarm-client-panel-interactions', () => {
 
     await mountPanel(({ host }) => { assert.match(host.textContent ?? '', /协同审改组/, 'Worker 看到所属编组同一视图') }, { conversation: workerConv(), ctx: { conversationId: 51 } })
 
-    const closedBoard = boardViewFixture({ group: makeBoardGroup({ status: 'closed' }) })
+    const closedBoard = boardViewFixture({ group: makeBoardGroup({ status: 'closed', headSeq: 2 }) })
     h.setStubState({ docs: { index: closedIndex(), 'board-badges': { byConversation: {} } }, sessionDocs: {} })
     await mountPanel(({ host }) => { expectMatches(host.textContent ?? '', [/Completed/, /协同审改组/]) }, {
       conversation: coordConv('主控（已结单）', ['swarm-coordinator-archived']),
-      ctx: { callAction: async (id) => (id === 'board_status' ? closedBoard : {}) },
+      ctx: { callAction: async (id) => (id === 'board_status' ? boardStatusFixture(closedBoard) : boardReadFixture(closedBoard)) },
     })
   })
 
@@ -81,16 +83,19 @@ describe('swarm-client-panel-interactions', () => {
 
   test('SwarmWorkbenchPanel：无实时投影时显式 board_status 回退（含错误重试与完整记录 board_read），空态只读引导', async () => {
     const closedBoard = boardViewFixture({
-      group: makeBoardGroup({ status: 'closed', retainedWorktrees: [{ memberName: 'author', nodeId: 'local', worktreeId: 'wt-author-1', branch: 'helmx/author', path: '/repo-wt/author', commitsAhead: 2 }] }),
+      group: makeBoardGroup({ status: 'closed', headSeq: 2, retainedWorktrees: [{ memberName: 'author', nodeId: 'local', worktreeId: 'wt-author-1', branch: 'helmx/author', path: '/repo-wt/author', commitsAhead: 2 }] }),
     })
     h.setStubState({ docs: { index: closedIndex(), 'board-badges': { byConversation: {} } } })
 
     await mountPanel(async ({ host, spy }) => {
       expectMatches(host.textContent ?? '', [/Completed/, /snapshot/i, /helmx\/author/])
-      assert.deepEqual(spy.actionCalls.map((c) => c.actionId), ['board_status'])
+      assert.match(host.querySelector('.sw-panel-posts')?.textContent ?? '', /Token refresh implemented/)
+      assert.deepEqual(actionPairs(spy), [
+        { actionId: 'board_status', input: { groupId: 'grp-live' } }, { actionId: 'board_read', input: { groupId: 'grp-live', limit: 20 } },
+      ])
       await clickSel(host, '.sw-panel-history-toggle')
       assert.deepEqual(spy.actionCalls.map((c) => c.actionId), ['board_status', 'board_read'])
-    }, { ctx: { callAction: async (id) => id === 'board_status' ? closedBoard : id === 'board_read' ? { groupId: 'grp-live', headSeq: 3, posts: closedBoard['posts'] } : {} } })
+    }, { ctx: { callAction: async (id) => id === 'board_status' ? boardStatusFixture(closedBoard) : boardReadFixture(closedBoard) } })
 
     await mountPanel(({ host }) => {
       const text = host.textContent ?? ''
@@ -186,7 +191,7 @@ describe('swarm-client-panel-interactions', () => {
     await mountPanel(({ host }) => { assert.ok(host.querySelector('.sw-panel-member-abort, .sw-panel-close-btn') === null) }, { conversation: workerConv(), ctx: { conversationId: 51, locale: 'zh-CN' } })
   })
 
-  test('SwarmWorkbenchPanel：正文内联 #seq 速览、浮卡内多层引用前进/后退、早期截断帖按需 board_read 与缺帖如实提示', async () => {
+  test('SwarmWorkbenchPanel：正文内联 #seq 速览、浮卡内引用直接定位并返回原帖、早期截断帖按需 board_read 与缺帖如实提示', async () => {
     const longEarlyBody = Array.from({ length: 12 }, (_, i) => `Early constraint line ${i + 1}`).join('\n')
     const initialInlinePosts = [
       makeBoardPost(12, { refs: [2, 999], body: 'Implemented per #2 and bogus #999.', createdAt: T0 + 12_000 }),
@@ -202,31 +207,31 @@ describe('swarm-client-panel-interactions', () => {
       const inlineLink = host.querySelector<HTMLAnchorElement>('.sw-panel-post[data-post-seq="20"] a[href="#swarm-post-12"]')!
       assert.ok(inlineLink !== null && host.querySelector('a[href="#swarm-post-77"]') === null)
       await actClick(inlineLink)
-      let peek = host.querySelector<HTMLElement>('.sw-peek-popover')!
+      const peek = host.querySelector<HTMLElement>('.sw-peek-popover')!
       assert.match(peek.textContent ?? '', /Implemented per #2/)
       assert.deepEqual(spy.actionCalls.filter((c) => Array.isArray((c.input as { seqs?: unknown })?.seqs)), [])
 
       await clickSel(peek, 'a[href="#swarm-post-2"]', true)
-      peek = host.querySelector<HTMLElement>('.sw-peek-popover')!
+      assert.ok(!host.querySelector('.sw-peek-popover'))
       const seqReads1 = spy.actionCalls.filter((c) => Array.isArray((c.input as { seqs?: unknown })?.seqs))
       assert.equal(seqReads1.length, 1)
       assert.deepEqual(seqReads1[0]!.input, { groupId: 'grp-live', seqs: [2] })
-      assert.match(peek.textContent ?? '', /temporary read failure/)
-      await actClick(buttonByText(peek, '重试')!)
+      assert.match(host.textContent ?? '', /temporary read failure/)
+      await actClick(buttonByText(host, '重试')!)
       await flushMacrotask(0)
 
-      peek = host.querySelector<HTMLElement>('.sw-peek-popover')!
       assert.equal(spy.actionCalls.filter((c) => Array.isArray((c.input as { seqs?: unknown })?.seqs)).length, 2)
-      assert.match(peek.textContent ?? '', /Early constraint line 12/)
-      assert.ok(peek.querySelector('.sw-panel-post-toggle') === null)
-
-      const backBtn = peek.querySelector<HTMLButtonElement>('.sw-peek-back-btn')!
-      assert.match(backBtn.textContent ?? '', /#12/)
-      await actClick(backBtn)
-      peek = host.querySelector<HTMLElement>('.sw-peek-popover')!
-      assert.match(peek.textContent ?? '', /Implemented per #2/)
-      await clickSel(peek, 'a[href="#swarm-post-999"]')
-      assert.match(host.querySelector('.sw-peek-popover')?.textContent ?? '', /未找到记录 #999/)
+      assert.equal(host.querySelector('.sw-panel-post-highlighted')?.getAttribute('data-post-seq'), '2')
+      await clickSel(host, '.sw-panel-post-highlighted .sw-panel-post-toggle')
+      assert.match(host.querySelector('.sw-panel-post-highlighted')?.textContent ?? '', /Early constraint line 12/)
+      await clickSel(host, '.sw-panel-jump-back-btn')
+      assert.equal(host.querySelector('.sw-panel-post-highlighted')?.getAttribute('data-post-seq'), '20')
+      assert.equal(host.querySelector('.sw-panel-history-toggle')?.getAttribute('aria-expanded'), 'false')
+      await clickSel(host, '.sw-panel-post[data-post-seq="20"] a[href="#swarm-post-12"]')
+      assert.ok(host.querySelector('.sw-peek-popover'))
+      await clickSel(host, '.sw-peek-popover .sw-panel-post-ref[aria-label="定位到记录 #999"]')
+      assert.ok(!host.querySelector('.sw-peek-popover'))
+      assert.match(host.textContent ?? '', /未找到记录 #999/)
     }, {
       ctx: {
         locale: 'zh-CN',
@@ -258,6 +263,9 @@ describe('swarm-client-panel-interactions', () => {
       await clickSel(host, '.sw-panel-load-earlier', true)
       assert.deepEqual(spy.actionCalls.at(-1)?.input, { groupId: 'grp-long', beforeSeq: 21, limit: 200 })
       assert.ok(host.querySelector('.sw-panel-load-earlier') === null && host.querySelector('.sw-panel-post[data-post-seq="1"]') !== null)
+      await clickSel(host, '.sw-panel-jump-back-btn')
+      assert.equal(host.querySelector('.sw-panel-post-highlighted')?.getAttribute('data-post-seq'), '30')
+      assert.equal(host.querySelector('.sw-panel-history-toggle')?.getAttribute('aria-expanded'), 'false')
     }, {
       ctx: {
         locale: 'zh-CN',
@@ -270,6 +278,46 @@ describe('swarm-client-panel-interactions', () => {
         },
       },
     })
+  })
+
+  test('已结单组 250 条消息按游标翻页，定位早期引用后返回原页、偏移和焦点', async () => {
+    const groupId = 'grp-live', headSeq = 250
+    const status = boardStatusFixture(makeClosedBoard({ id: groupId, headSeq }))
+    const messages = Array.from({ length: headSeq }, (_, i) => makeBoardPost(i + 1, { refs: i === 199 ? [12] : [] }))
+    h.setStubState({ docs: { index: closedIndex() } })
+    await mountPanel(async ({ host, spy }) => {
+      host.classList.add('workbench-body')
+      const rows = () => [...host.querySelectorAll<HTMLElement>('.sw-panel-post')]
+      assert.equal(rows().length, 6)
+      await clickSel(host, '.sw-panel-history-toggle')
+      assert.equal(rows().length, 20)
+      await clickSel(host, '.sw-panel-load-earlier')
+      assert.equal(rows().length, 200)
+      const origin = host.querySelector<HTMLElement>('[data-post-seq="200"]')!
+      origin.getBoundingClientRect = () => new DOMRect(0, 90, 320, 50)
+      await clickSel(origin, '.sw-panel-post-ref')
+      await clickSel(host, '.sw-peek-locate-btn')
+      assert.equal(host.querySelector('.sw-panel-post-highlighted')?.getAttribute('data-post-seq'), '12')
+      assert.equal(rows().length, 201)
+      host.scrollTop = 40
+      origin.getBoundingClientRect = () => new DOMRect(0, 240, 320, 50)
+      await clickSel(host, '.sw-panel-jump-back-btn')
+      assert.equal(host.scrollTop, 190)
+      assert.ok(document.activeElement === origin)
+      assert.equal(rows().length, 200)
+      assert.deepEqual(actionPairs(spy).slice(1).map(c => c.input), [
+        { groupId, limit: 20 }, { groupId, limit: 200, beforeSeq: 231 }, { groupId, seqs: [12] },
+      ])
+      await clickSel(host, '.sw-panel-load-earlier')
+      assert.equal(rows()[0]?.dataset.postSeq, '1')
+      assert.equal(rows().at(-1)?.dataset.postSeq, '30')
+    }, { ctx: { callAction: async (id, raw) => {
+      if (id === 'board_status') return status
+      assert.equal(id, 'board_read')
+      const { beforeSeq = headSeq + 1, limit, seqs } = raw as { beforeSeq?: number; limit: number; seqs?: number[] }
+      const posts = seqs ? messages.filter(p => seqs.includes(Number(p['seq']))) : messages.slice(0, beforeSeq - 1).slice(-limit)
+      return { groupId, headSeq, posts, ...(beforeSeq > limit + 1 ? { nextBeforeSeq: beforeSeq - limit } : {}) }
+    } } })
   })
 
   test('SwarmActiveTray & SwarmWorkbenchPanel 时间观测 DOM 渲染：共享时钟、阻塞 warn、首轮去重、多轮累计、黑板偏移与结单冻结', async () => {
@@ -324,7 +372,7 @@ describe('swarm-client-panel-interactions', () => {
     const closedConv = coordConv('主控（已结单）', ['swarm-coordinator-archived'])
     await mountPanel(({ host }) => {
       assert.deepEqual(['.sw-panel-elapsed', '.sw-panel-member-elapsed', '.sw-panel-post-time'].map((s) => host.querySelector(s)?.textContent), ['2m5s', '1m5s', '+02:00'])
-    }, { conversation: closedConv, conversations: [closedConv], ctx: { locale: 'zh-CN', callAction: async (id) => (id === 'board_status' ? closedBoard : {}) } })
+    }, { conversation: closedConv, conversations: [closedConv], ctx: { locale: 'zh-CN', callAction: async (id) => (id === 'board_status' ? boardStatusFixture(closedBoard) : boardReadFixture(closedBoard)) } })
   })
 
   test('SwarmWorkbenchPanel：params.postSeq 深链高亮、uncleanedWorktrees 告警、发帖者 conversationId 与 model 徽章回退', async () => {
@@ -332,10 +380,12 @@ describe('swarm-client-panel-interactions', () => {
       group: makeBoardGroup({ objective: '验证 postSeq 深链定位', headSeq: 8, createdAt: 1000, updatedAt: 9000 }),
       posts: Array.from({ length: 8 }, (_, idx) => makeBoardPost(idx + 1, { from: idx === 0 ? 'coordinator' : 'author', kind: idx === 0 ? 'brief' : 'comment', body: `Post body #${idx + 1}` })),
     }))
+    let normalized: Record<string, string> | undefined
+    boardNavigation({ openWorkbench: (_id, params) => { normalized = normalizeRightFrameParams(params) } }, 'grp-live', 2).open()
     await mountPanel(({ host }) => {
       assert.ok(host.querySelector('.sw-panel-post[data-post-seq="2"]')?.classList.contains('sw-panel-post-highlighted'))
       assert.equal(host.querySelector('.sw-panel-post[data-post-seq="8"]')?.classList.contains('sw-panel-post-highlighted'), false)
-    }, { params: { groupId: 'grp-live', postSeq: 2 } })
+    }, { params: normalized })
 
     h.stubBoard(boardViewFixture({
       group: makeBoardGroup({ objective: '验证非 Linux 结单提示', activeWorkerCount: 1, headSeq: 1, createdAt: 1000 }), activeWorkingMembers: [],
@@ -411,17 +461,19 @@ describe('swarm-client-panel-interactions', () => {
       assert.ok(host.querySelector('.sw-panel-close-btn, .sw-panel-member-abort') === null)
 
       await clickSel(host, '.sw-panel-post[data-post-seq="8"] .sw-panel-post-ref', true)
-      assert.deepEqual(spy.actionCalls.filter((c) => c.actionId === 'board_read' && (c.input as { groupId?: string })?.groupId === 'grp-old-1').map((c) => c.input), [{ groupId: 'grp-old-1', seqs: [1] }])
+      assert.deepEqual(spy.actionCalls.filter((c) => c.actionId === 'board_read' && (c.input as { groupId?: string })?.groupId === 'grp-old-1').map((c) => c.input), [{ groupId: 'grp-old-1', limit: 20 }, { groupId: 'grp-old-1', seqs: [1] }])
 
       await clickSel(host, '.sw-panel-history-toggle', true)
-      assert.deepEqual(actionPairs(spy).at(-1), { actionId: 'board_read', input: { groupId: 'grp-old-1', limit: 200 } })
+      await clickSel(host, '.sw-panel-load-earlier', true)
+      assert.deepEqual(actionPairs(spy).at(-1), { actionId: 'board_read', input: { groupId: 'grp-old-1', beforeSeq: 5, limit: 200 } })
+      assert.match(host.querySelector('.sw-panel-posts')?.textContent ?? '', /Historical post #1 body/)
 
       await selectSwarmGroupOption(host, (el) => Boolean(el.textContent?.includes('更早历史组二号')))
       assert.ok(!(host.textContent ?? '').includes('历史组一号目标') && host.querySelector('.sw-panel-switcher') !== null)
 
-      await act(async () => { gateStatus2.resolve(oldBoard2) })
+      await act(async () => { gateStatus2.resolve(boardStatusFixture(oldBoard2)) })
       await flushMacrotask(0)
-      assert.match(host.textContent ?? '', /历史组二号目标/)
+      expectMatches(host.textContent ?? '', [/历史组二号目标/, /Group 2 sole record/])
 
       const statusCallsBeforeBack = spy.actionCalls.filter((c) => c.actionId === 'board_status').length
       await selectSwarmGroupOption(host, (el) => Boolean(el.textContent?.includes('进行中')))
@@ -431,10 +483,11 @@ describe('swarm-client-panel-interactions', () => {
       ctx: {
         locale: 'zh-CN',
         callAction: async (actionId, input) => {
-          const inp = input as { groupId?: string; seqs?: number[] }
-          if (actionId === 'board_status') return inp.groupId === 'grp-old-1' ? oldBoard1 : inp.groupId === 'grp-old-2' ? gateStatus2.promise : {}
+          const inp = input as { groupId?: string; seqs?: number[]; beforeSeq?: number }
+          if (actionId === 'board_status') return inp.groupId === 'grp-old-1' ? boardStatusFixture(oldBoard1) : inp.groupId === 'grp-old-2' ? gateStatus2.promise : {}
           if (actionId === 'board_read' && inp.groupId === 'grp-live') return { groupId: 'grp-live', headSeq: 2, posts: liveBoard['posts'] }
-          if (actionId === 'board_read' && inp.groupId === 'grp-old-1') return { groupId: 'grp-old-1', headSeq: 8, posts: Array.isArray(inp.seqs) ? oldPosts.filter((p) => inp.seqs!.includes(p['seq'] as number)) : oldPosts }
+          if (actionId === 'board_read' && inp.groupId === 'grp-old-1') return { groupId: 'grp-old-1', headSeq: 8, posts: Array.isArray(inp.seqs) ? oldPosts.filter((p) => inp.seqs!.includes(p['seq'] as number)) : inp.beforeSeq ? oldPosts.slice(0, 4) : oldPosts.slice(-4) }
+          if (actionId === 'board_read' && inp.groupId === 'grp-old-2') return boardReadFixture(oldBoard2)
           return {}
         },
       },
@@ -457,9 +510,9 @@ describe('swarm-client-panel-interactions', () => {
 
     await h.withMount(e(HarnessHost), async ({ host }) => {
       assert.match(host.textContent ?? '', /活跃组目标/)
-      await act(async () => { setPanelParams({ groupId: 'grp-old', postSeq: 2 }) })
+      await act(async () => { setPanelParams({ groupId: 'grp-old', postSeq: '2' }) })
       assert.ok(host.querySelector('.sw-panel-post[data-post-seq="2"]') === null)
-      await act(async () => { resolveOldStatus?.(oldBoard) })
+      await act(async () => { resolveOldStatus?.(boardStatusFixture(oldBoard)) })
       await flushMacrotask(0)
       assert.ok(host.querySelector('.sw-panel-post[data-post-seq="2"]')?.classList.contains('sw-panel-post-highlighted'))
 
@@ -467,10 +520,10 @@ describe('swarm-client-panel-interactions', () => {
       assert.match(host.textContent ?? '', /活跃组目标/)
       assert.ok(host.querySelector('.sw-panel-post-highlighted') === null)
 
-      await act(async () => { setPanelParams({ groupId: 'grp-old', postSeq: 2 }) })
+      await act(async () => { setPanelParams({ groupId: 'grp-old', postSeq: '2' }) })
       await selectSwarmGroupOption(host, (el) => Boolean(el.textContent?.includes('Active')))
       await selectSwarmGroupOption(host, (el) => Boolean(el.textContent?.includes('历史组')))
-      await act(async () => { resolveOldStatus?.(oldBoard) })
+      await act(async () => { resolveOldStatus?.(boardStatusFixture(oldBoard)) })
       await flushMacrotask(0)
       assert.ok(host.querySelector('.sw-panel-post-highlighted') === null)
 
@@ -521,7 +574,7 @@ describe('swarm-client-panel-interactions', () => {
             }
           }
           if (actionId === 'board_read' && (input as { groupId?: string }).groupId === 'grp-live') return { groupId: 'grp-live', headSeq: 1, posts: [] }
-          return actionId === 'board_status' && (input as { groupId?: string }).groupId === 'grp-evicted' ? evictedBoard : {}
+          return actionId === 'board_status' && (input as { groupId?: string }).groupId === 'grp-evicted' ? boardStatusFixture(evictedBoard) : boardReadFixture(evictedBoard)
         },
       },
     })
@@ -529,7 +582,7 @@ describe('swarm-client-panel-interactions', () => {
     await mountPanel(async ({ spy }) => {
       await flushMacrotask(0)
       assert.equal(spy.actionCalls.some((c) => c.actionId === 'list_groups'), false)
-    }, { conversation: workerConv(88, '归档成员', ['swarm-worker-archived']), ctx: { conversationId: 88, callAction: async (id) => (id === 'board_status' ? evictedBoard : {}) } })
+    }, { conversation: workerConv(88, '归档成员', ['swarm-worker-archived']), ctx: { conversationId: 88, callAction: async (id) => (id === 'board_status' ? boardStatusFixture(evictedBoard) : boardReadFixture(evictedBoard)) } })
   })
 
   test('SwarmActiveTray 零 board_read，SwarmWorkbenchPanel 随 board-state.headSeq 推进仅按 sinceSeq 增量拉新帖', async () => {

@@ -35,8 +35,7 @@ export function resolveSwarmToolFacts(toolName: string, input: unknown, meta: Re
   }
   facts.groupTitle = asTrimmed(meta?.['groupTitle'], 120)
   switch (toolName) {
-    case 'swarm_create_group':
-    case 'swarm_update_group': facts.groupTitle ??= asTrimmed(inp['title'], 120); break
+    case 'swarm_create_group': facts.groupTitle ??= asTrimmed(inp['title'], 120); break
     case 'swarm_dispatch_worker':
       facts.taskText = typeof inp['prompt'] === 'string' ? inp['prompt'] : undefined
       facts.model = asTrimmed(meta?.['model'], 200) ?? asTrimmed(inp['model'], 200)
@@ -56,8 +55,7 @@ export function resolveSwarmToolFacts(toolName: string, input: unknown, meta: Re
       if (isPosInt(meta?.['seq'])) facts.seq = meta['seq']
       break
     }
-    case 'swarm_board_read':
-    case 'swarm_board_status': if (isNonNegInt(meta?.['postCount'])) facts.postCount = meta['postCount']; break
+    case 'swarm_board_read': if (isNonNegInt(meta?.['postCount'])) facts.postCount = meta['postCount']; break
     case 'swarm_abort_worker': if (typeof meta?.['aborted'] === 'boolean') facts.aborted = meta['aborted']; break
     case 'swarm_switch_worker_model': {
       facts.model = asTrimmed(meta?.['model'], 200) ?? asTrimmed(inp['model'], 200)
@@ -98,6 +96,6 @@ export function resolveSwarmToolNavigation(
 }
 
 export function boardNavigation(ctx: Pick<ReturnType<typeof usePluginContext>, 'openWorkbench'>, groupId?: string, seq?: number) {
-  const focusParams = { ...(groupId !== undefined ? { groupId } : {}), ...(seq !== undefined ? { postSeq: seq } : {}) }
+  const focusParams = { ...(groupId !== undefined ? { groupId } : {}), ...(seq !== undefined ? { postSeq: String(seq) } : {}) }
   return { kind: 'group' as const, open: () => ctx.openWorkbench(SWARM_WORKBENCH_PANEL_ID, Object.keys(focusParams).length > 0 ? focusParams : undefined) }
 }

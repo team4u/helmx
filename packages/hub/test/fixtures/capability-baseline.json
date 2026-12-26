@@ -3939,7 +3939,6 @@
     "builtin:swarm:tool.view:swarm-dispatch",
     "builtin:swarm:tool.view:swarm-inspect-worker",
     "builtin:swarm:tool.view:swarm-switch-worker-model",
-    "builtin:swarm:tool.view:swarm-update-group",
     "builtin:swarm:workbench.panel:groups",
     "builtin:terminal:commandPalette:clear-terminal",
     "builtin:terminal:commandPalette:new-terminal",

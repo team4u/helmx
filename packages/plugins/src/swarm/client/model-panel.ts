@@ -34,16 +34,17 @@ export function resolveSwarmPanelStatus(view: BoardViewDoc): SwarmPanelStatus {
 }
 
 export function buildSwarmPanelModel(
-  view: BoardViewDoc, conversations: ReadonlyArray<ConversationSummary>, options: { recentLimit?: number | null } = {},
+  view: BoardViewDoc, conversations: ReadonlyArray<ConversationSummary>, options: { posts?: readonly BoardPost[]; recentLimit?: number | null } = {},
 ): SwarmPanelModel {
   const recentLimit = options.recentLimit === undefined ? 6 : options.recentLimit
-  const byMember = indexMemberPosts(view.posts)
+  const posts = options.posts ?? []
+  const byMember = indexMemberPosts(posts)
   const summaryById = new Map(conversations.map((c) => [c.id, c]))
   const rows: SwarmPanelMemberRow[] = sortBoardMembersForDisplay(view.members).map((member) => {
     const summary = summaryById.get(member.conversationId)
     const isSettled = view.group.status === 'closed' || member.lifecycle === 'archived'
-    const model = member.model?.trim() || summary?.model?.trim() || undefined
-    const trimmedThinking = (member.thinkingLevel !== undefined ? member.thinkingLevel : !isSettled ? summary?.thinkingLevel : undefined)?.trim()
+    const model = (!isSettled && summary?.model?.trim()) || member.model?.trim() || undefined
+    const trimmedThinking = (!isSettled && summary ? summary.thinkingLevel : member.thinkingLevel)?.trim()
     const thinkingLevel = trimmedThinking && trimmedThinking !== 'off' ? trimmedThinking : undefined
     const timingFields = extractMemberTimingFields(member, summary, view.group.status)
     return {
@@ -59,10 +60,9 @@ export function buildSwarmPanelModel(
       ...timingFields,
     }
   })
-  const sortedDesc = [...view.posts].sort((a, b) => b.seq - a.seq)
   return {
     status: resolveSwarmPanelStatus(view), headlineText: view.headline.text, headlineTone: view.headline.tone,
-    objective: view.group.objective, rows, recentPosts: (recentLimit !== null ? sortedDesc.slice(0, recentLimit) : sortedDesc).reverse(),
+    objective: view.group.objective, rows, recentPosts: recentLimit === null ? [...posts] : posts.slice(-recentLimit),
     progress: boardProgressOf(view.members), retainedWorktrees: view.group.retainedWorktrees,
   }
 }

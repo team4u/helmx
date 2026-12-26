@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { test } from 'vitest'
 import {
   asRecord, bashBodyData, formatToolJson, headLines, inputKvEntries, isSyntheticBashEmptyExitText,
-  prettyJson, readBodyData, summarizeStepGroup, tailLines, toolRowStats, writeBodyData,
+  prettyToolInput, readBodyData, summarizeStepGroup, tailLines, toolRowStats, writeBodyData,
 } from '../src/conversation/tool-body-model.js'
 import { createWebTranslator } from '../src/i18n/catalog.js'
 import type { FoldableStep, ThinkingTrace, ToolTrace } from '../src/conversation/timeline-model.js'
@@ -28,7 +28,7 @@ test('完整 JSON 缩进时保留数字原文、重复键和转义，片段与�
   }
 })
 
-test('行切片、键值归一、prettyJson 与 write/read/bash 数据提取', () => {
+test('行切片、键值归一、prettyToolInput 与 write/read/bash 数据提取', () => {
   assert.deepEqual(headLines('l1\nl2\nl3\nl4', 2), { visible: 'l1\nl2', totalLines: 4, hiddenLines: 2 })
   assert.ok(headLines('l1\nl2', 12).hiddenLines === 0 && headLines('l1\nl2', 12).visible === 'l1\nl2')
   assert.ok(tailLines('l1\nl2\nl3\nl4', 2).visible === 'l3\nl4' && tailLines('l1\nl2\nl3\nl4', 2).hiddenLines === 2 && tailLines('l1', 8).hiddenLines === 0)
@@ -43,9 +43,9 @@ test('行切片、键值归一、prettyJson 与 write/read/bash 数据提取', (
   ])
   assert.equal(asRecord('x'), undefined)
 
-  assert.equal(prettyJson({ a: 1 }), '{\n  "a": 1\n}')
+  assert.equal(prettyToolInput({ a: 1 }), '{\n  "a": 1\n}')
   const cyclic: Record<string, unknown> = {}; cyclic.self = cyclic
-  assert.doesNotThrow(() => prettyJson(cyclic))
+  assert.equal(prettyToolInput(cyclic), '[REDACTED]')
 
   // writeBodyData
   const wInput = { path: '/tmp/src/foo.ts', content: 'a\nb\nc' }

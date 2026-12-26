@@ -18,6 +18,7 @@ import {
   isConversationNotFoundError,
   isTopLevelHumanConversation,
   listAllKvEntries,
+  normalizeThinkingLevel,
   reportPluginError,
   resolveCatalogExecutionMode,
   resolveTargetConversationId,
@@ -25,6 +26,12 @@ import {
 
 const sampleConv = (overrides: Partial<ConversationSummary> = {}): ConversationSummary =>
   makeConversationSummary({ id: 1, title: 'test', ...overrides })
+
+test('normalizeThinkingLevel trims levels and omits blank or disabled effort', () => {
+  for (const level of [undefined, '', '  ', 'off', ' off ']) assert.equal(normalizeThinkingLevel(level), undefined)
+  assert.equal(normalizeThinkingLevel(' high '), 'high')
+  assert.equal(normalizeThinkingLevel('custom'), 'custom')
+})
 
 test('resolveTargetConversationId resolves explicit/context and rejects conflicts or missing', () => {
   assert.equal(resolveTargetConversationId(5, {}), 5)

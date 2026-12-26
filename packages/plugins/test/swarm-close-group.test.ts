@@ -65,7 +65,7 @@ function makeHarness(options: HarnessOptions = {}) {
     },
   })
   const fakeCoordinator = makeFakeGroupCoordinator(group, convs, {
-    config: { maxWorkersPerGroup: 8, boardPreviewLimit: 60, maxPeerHopsWithoutCoordinator: 4 },
+    config: { maxWorkersPerGroup: 8, maxPeerHopsWithoutCoordinator: 4 },
     settlingWorkers: (options.settlingWorkers ?? []).map((id) => nativeRuntimeKey(id)),
     ...(options.onWaitForWorkerSettled
       ? { waitForWorkerSettled: async (input) => { calls.push(`wait:${input.conversationId}`); return options.onWaitForWorkerSettled!({ conversationId: input.conversationId!, memberName: input.memberName }) } }
@@ -143,7 +143,7 @@ test('boardPost：worktree 已停用/动作不可用/记录缺失时 done 与 ha
       {
         groups: {
           findGroupByParticipant: (cid: number) => (cid === 11 ? { group, role: 'worker' as const, member: worker } : undefined),
-          getGroup: (id: string) => (id === group.id ? group : undefined), prepareBoardRead: async () => {}, admitPost: async (_id: string, _bytes: number, fn: () => Promise<unknown>) => fn(),
+          getGroup: (id: string) => (id === group.id ? group : undefined), admitPost: async (_id: string, _bytes: number, fn: () => Promise<unknown>) => fn(),
           appendPost: async (_gid: string, post: Record<string, unknown>) => {
             if (forbidAppend) throw new Error('appendPost must not run on non-ignorable inspect_worktree failure')
             const saved = { seq: posts.length + 1, createdAt: 2_000, ...post }

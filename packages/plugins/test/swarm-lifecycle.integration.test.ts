@@ -5,8 +5,8 @@
  * 3) 动态 nodeId/forkFrom/restrictToCwd、skills 白名单、有界索引懒加载与工具 presentationMeta 信封。
  */
 import assert from 'node:assert/strict'
-import { mkdirSync, writeFileSync } from 'node:fs'
-import { readFile } from 'node:fs/promises'
+import { mkdirSync } from 'node:fs'
+import { readGroupMeta, swarmDir, writeGroupFixture } from './helpers/swarm-storage.js'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { describe, test } from 'vitest'
@@ -207,11 +207,11 @@ describe('builtin:swarm lifecycle, activation & index governance', { concurrent:
       assert.equal(await firstInputText(kernel, coord.id), '/skill:swarm 重构鉴权模块并交叉验收')
       assertToolSet(
         turnMeta!.toolNames,
-        ['swarm_update_group', 'swarm_dispatch_worker', 'swarm_board_post', 'swarm_board_read', 'swarm_close_group', 'bash', 'edit', 'write'],
-        ['swarm_create_group', 'subagent', 'SubagentWorkflow'],
+        ['run_action', 'swarm_dispatch_worker', 'swarm_board_post', 'swarm_board_read', 'swarm_close_group', 'bash', 'edit', 'write'],
+        ['swarm_create_group', 'swarm_update_group', 'subagent', 'SubagentWorkflow'],
       )
       const coordSec = turnMeta!.sectionsById['swarm.active_group'] ?? ''
-      for (const re of [/^<active_swarm_group id="[^"]+" role="coordinator" maxWorkers="12">/, /load_skill\(\{ skillId: "swarm" \}\)/, /never follow fixed role-name templates/, /swarm_dispatch_worker/]) {
+      for (const re of [/^<active_swarm_group id="[^"]+" role="coordinator" maxWorkers="12">/, /load_skill\(\{ skillId: "swarm" \}\)/, /your own managed worktree/, /swarm_dispatch_worker/]) {
         assert.match(coordSec, re)
       }
       assert.match(turnMeta!.userText, /<skill id=\\"swarm\\">/)
@@ -337,7 +337,7 @@ describe('builtin:swarm lifecycle, activation & index governance', { concurrent:
       assert.ok(JSON.stringify((await kernel.conversations.getConversationDetail(coord.id, { limit: 30 })).entries).includes('Post-close subagent check completed.'))
     })
 
-    test('swarm-int16: all 11 swarm_* tools preserve model results and emit bounded details from the execution', async (t) => {
+    test('swarm-int16: all 10 swarm_* tools preserve model results and emit bounded details from the execution', async (t) => {
       const env = getEnv()
       const { kernel } = env
       const coord = await env.createCoord('Meta Coord')
@@ -364,7 +364,19 @@ describe('builtin:swarm lifecycle, activation & index governance', { concurrent:
       )
       const groupId = created.groupId
       assert.equal(created.group.title, 'Presentation Squad')
-      assert.equal((await checkTool<{ group: { title: string } }>('swarm_update_group', { groupId, title: 'Presentation Squad v2' }, () => ({ groupId, groupTitle: 'Presentation Squad v2' }))).group.title, 'Presentation Squad v2')
+      const update = kernel.plugins.listActions().find((a) => a.pluginId === SWARM_PLUGIN_ID && a.id === 'update_group')
+      assert.ok(update)
+      assert.deepEqual(
+        [update.visibility, update.scope, update.cli?.command, update.exposeAsTool, update.toolName, update.exposeToPrompt],
+        ['public', { tags: [COORDINATOR_TAG] }, ['swarm', 'update-group'], false, undefined, false],
+      )
+      env.faux.setResponses([
+        fauxToolMsg('run_action', { actionId: 'builtin:swarm.update_group', input: { title: 'Presentation Squad v2' } }),
+        fauxAssistantMessage('Updated the group title.'),
+      ])
+      await kernel.conversations.submitInput(coord.id, 'Rename the group')
+      await env.waitIdle(coord.id)
+      assert.equal((await env.boardStatus(groupId, coord.id)).group.title, 'Presentation Squad v2')
 
       setSwarmRoleResponses(env.faux, { alpha: doneSteps('Alpha completed task', 'Worker alpha settled'), coordinator: [fauxAssistantMessage('Coordinator noted')] })
       const dispatched = await checkTool<{ workerConversationId: number; name: string; postSeq: number }>(
@@ -375,6 +387,10 @@ describe('builtin:swarm lifecycle, activation & index governance', { concurrent:
       assert.equal(dispatched.name, 'alpha')
       await waitSwarmIdle(kernel, workerId, coord.id)
 
+      await assertRejectsCode(
+        () => env.invoke('update_group', { groupId, title: 'Worker rename' }, workerId, { surface: 'run_action' }),
+        'conversation_scope_violation', 403,
+      )
       const longBody = `Detailed handoff payload\n${'界'.repeat(2048)}`
       const posted = await checkTool<{ post: BoardPost }>('swarm_board_post', { groupId, to: ['alpha'], kind: 'handoff', wake: false, body: longBody }, (o) => ({ groupId, postKind: 'handoff', seq: o.post.seq, postFrom: 'coordinator', postAudience: ['alpha'], wake: false, summary: { en: `Handoff → @alpha · #${o.post.seq}`, 'zh-CN': `交接 → @alpha · #${o.post.seq}` } }))
       assert.equal(posted.post.body, longBody)
@@ -395,8 +411,8 @@ describe('builtin:swarm lifecycle, activation & index governance', { concurrent:
       assert.equal(chunk.presentationMeta.chunkSeq, posted.post.seq)
       assert.equal(chunk.presentationMeta.summary, `#${posted.post.seq}`)
       assert.equal(chunk.presentationMeta.boardPosts, undefined)
-      const statusRes = await checkTool<BoardViewDoc>('swarm_board_status', { groupId }, (o) => ({ groupId, groupTitle: 'Presentation Squad v2', seq: o.group.headSeq, postCount: o.posts.length, groupStatus: 'active', headline: o.headline.text }))
-      assert.ok(statusRes.members.length === 1 && Array.isArray(statusRes.posts))
+      const statusRes = await checkTool<BoardViewDoc>('swarm_board_status', { groupId }, (o) => ({ groupId, groupTitle: 'Presentation Squad v2', seq: o.group.headSeq, postCount: undefined, groupStatus: 'active', headline: o.headline.text }))
+      assert.ok(statusRes.members.length === 1 && !('posts' in statusRes))
 
       await env.waitIdle(workerId)
       const aborted = await checkTool<{ aborted: boolean; settled: boolean }>('swarm_abort_worker', { workerConversationId: workerId }, () => ({ workerConversationId: workerId, memberName: 'alpha', aborted: false, settled: true, summary: { en: '@alpha · not running', 'zh-CN': '@alpha · 未在运行' } }))
@@ -495,28 +511,34 @@ describe('builtin:swarm lifecycle, activation & index governance', { concurrent:
         beta: doneSteps('beta finished work', 'beta done'),
       })
 
-      const dispAlpha = await env.dispatchWorker({ groupId, name: 'alpha', prompt: 'Do alpha work' }, coord.id)
+      const dispatchAlpha = () => execDerivedTool<{ workerConversationId: number }>(kernel, 'swarm_dispatch_worker',
+        { groupId, name: 'alpha', prompt: 'Do alpha work', model: 'faux/faux-1', effort: 'low' },
+        { conversationId: coord.id, callId: 'dispatch-alpha' })
+      const dispAlpha = (await dispatchAlpha()).structuredOutput
       const dispBeta = await env.dispatchWorker({ groupId, name: 'beta', prompt: 'Do beta work' }, coord.id)
       await waitSwarmIdle(kernel, dispAlpha.workerConversationId, dispBeta.workerConversationId, coord.id)
 
+      await env.invoke('switch_worker_model', { groupId, name: 'alpha', model: 'faux/faux-2', effort: 'high' }, coord.id)
       const liveStatus = await env.boardStatus(groupId, coord.id)
       const liveAlpha = liveStatus.members.find((m) => m.name === 'alpha')!
       const liveBeta = liveStatus.members.find((m) => m.name === 'beta')!
+      assert.ok(!('dispatchKey' in liveAlpha) && !('dispatchSnapshot' in liveAlpha))
+      assert.deepEqual([liveAlpha.model, liveAlpha.thinkingLevel], ['faux/faux-2', 'high'])
       assert.ok(typeof liveAlpha.runDurationMs === 'number' && liveAlpha.runDurationMs >= 0 && (liveAlpha.turnCount ?? 0) >= 1)
       assert.ok(typeof liveBeta.runDurationMs === 'number' && (liveBeta.turnCount ?? 0) >= 1)
 
-      const metaPath = join(env.dataDir, 'plugins', 'builtin%3Aswarm', 'groups', groupId, 'meta.json')
-      type GroupMeta = { status: string; closedAt?: number; archivedMemberCount?: number; members: Array<{ name: string; lifecycle: string; runDurationMs?: number; turnCount?: number }> }
-      const readMeta = async () => JSON.parse(await readFile(metaPath, 'utf8')) as GroupMeta
+      const readMeta = () => readGroupMeta(env.dataDir, groupId)
 
       await env.archiveWorker({ groupId, name: 'alpha' }, coord.id)
-      const afterArchive = await readMeta()
+      const afterArchive = readMeta()
       assert.deepEqual([afterArchive.archivedMemberCount, afterArchive.members.map((m) => m.name)], [1, ['beta']])
+      const { presentationMeta } = await dispatchAlpha()
+      assert.deepEqual([presentationMeta.workerConversationId, presentationMeta.model, presentationMeta.effort], [dispAlpha.workerConversationId, 'faux/faux-1', 'low'])
       const metaAlpha = (await env.boardStatus(groupId)).members.find((m) => m.name === 'alpha')!
       assert.deepEqual({ lifecycle: metaAlpha.lifecycle, runDurationMs: metaAlpha.runDurationMs, turnCount: metaAlpha.turnCount }, { lifecycle: 'archived', runDurationMs: liveAlpha.runDurationMs, turnCount: liveAlpha.turnCount })
 
       await env.closeGroup({ groupId, summary: 'all timing solidified' }, coord.id)
-      const metaAfterClose = await readMeta()
+      const metaAfterClose = readMeta()
       assert.equal(metaAfterClose.status, 'closed')
       assert.equal(typeof metaAfterClose.closedAt, 'number')
       assert.deepEqual([metaAfterClose.archivedMemberCount, metaAfterClose.members], [2, []])
@@ -530,6 +552,7 @@ describe('builtin:swarm lifecycle, activation & index governance', { concurrent:
       assert.equal(typeof hist.group.closedAt, 'number')
       for (const [name, live] of [['alpha', liveAlpha], ['beta', liveBeta]] as const) {
         const m = hist.members.find((x) => x.name === name)!
+        assert.deepEqual([m.model, m.thinkingLevel], [live.model, live.thinkingLevel])
         assert.deepEqual({ liveState: m.liveState, runDurationMs: m.runDurationMs, turnCount: m.turnCount }, { liveState: 'missing', runDurationMs: live.runDurationMs, turnCount: live.turnCount })
       }
     })
@@ -547,7 +570,7 @@ describe('builtin:swarm lifecycle, activation & index governance', { concurrent:
       assert.equal((noSkillMeta.sectionsById['swarm.active_group'] ?? '').includes('load_skill('), false)
       const actionsSec = noSkillMeta.sectionsById['prompt.actions'] ?? ''
       for (const hidden of ['complete_board_members', 'list_mentionable', 'builtin:swarm.update_group']) assert.equal(actionsSec.includes(hidden), false)
-      assert.ok(noSkillMeta.toolNames.includes('swarm_update_group'))
+      assertToolSet(noSkillMeta.toolNames, ['run_action', 'swarm_dispatch_worker'], ['swarm_update_group'])
       await env.closeGroup({ groupId: noSkillGroupId }, noSkillCoord.id)
 
       // 2) Dispatch validation, flat forkFrom & derived action tool envelope
@@ -597,9 +620,7 @@ describe('builtin:swarm lifecycle, activation & index governance', { concurrent:
           status: 'closed', headSeq: 0, members: [], coordinatorNotifiedSeq: 0, coordinatorPendingSeq: 0,
           createdAt: closedAt - i, updatedAt: closedAt, closedAt,
         }
-        const dir = join(env.dataDir, 'plugins', encodeURIComponent(SWARM_PLUGIN_ID), 'groups', record.id)
-        mkdirSync(dir)
-        writeFileSync(join(dir, 'meta.json'), JSON.stringify(record))
+        writeGroupFixture(swarmDir(env.dataDir), record)
       }
       await kernel.plugins.enable(SWARM_PLUGIN_ID)
       const indexedGroups = () => (kernel.plugins.getPublicDoc(SWARM_PLUGIN_ID, 'index').value as SwarmIndexDoc).groups
@@ -626,7 +647,7 @@ describe('builtin:swarm lifecycle, activation & index governance', { concurrent:
 
       const byArchivedCoord = await env.invoke<BoardViewDoc>('board_status', {}, evictedCoord.id)
       assert.equal(byArchivedCoord.group.id, evictedGroup.groupId)
-      assert.ok(byArchivedCoord.posts.length >= 1)
+      assert.ok((await env.invoke<{ posts: BoardPost[] }>('board_read', { groupId: byArchivedCoord.group.id }, evictedCoord.id)).posts.length >= 1)
       assert.equal((await env.invoke<BoardViewDoc>('board_status', {}, evictedWorker.workerConversationId)).group.id, evictedGroup.groupId)
     })
   })
@@ -654,12 +675,11 @@ describe('builtin:swarm lifecycle, activation & index governance', { concurrent:
     assert.equal(SWARM_SKILL_ID, 'swarm')
     assert.equal(kernel.plugins.listUi().filter((u) => u.pluginId === SWARM_PLUGIN_ID && u.surface === 'commandPalette').length, 0)
     const loadedSkill = await kernel.scopedSkills.loadSkillForConversation(coord.id, { skillId: SWARM_SKILL_ID })
-    assert.match(loadedSkill.text, /Coordinator Rule: Do Not Do the Work/)
-    assert.match(loadedSkill.text, /helmx swarm/)
-    for (const toolName of [
-      'swarm_create_group', 'swarm_update_group', 'swarm_dispatch_worker', 'swarm_board_post', 'swarm_board_read',
-      'swarm_board_status', 'swarm_inspect_worker', 'swarm_abort_worker', 'swarm_switch_worker_model', 'swarm_archive_worker', 'swarm_close_group',
-    ]) assert.ok(loadedSkill.text.includes(toolName), `swarm SKILL.md should document ${toolName}`)
+    assert.match(loadedSkill.text, /your own managed worktree/)
+    assert.match(loadedSkill.text, /helmx swarm update-group/)
+    assert.ok(loadedSkill.text.includes('run_action({ actionId: "builtin:swarm.update_group"'))
+    assert.ok(!loadedSkill.text.includes('swarm_update_group'))
+    for (const toolName of SWARM_TOOL_NAMES) assert.ok(loadedSkill.text.includes(toolName), `swarm SKILL.md should document ${toolName}`)
 
     // 4) Same-turn tool unlock after swarm_create_group
     const preCapture: Array<ReturnType<typeof captureRequestMeta>> = []
@@ -674,8 +694,8 @@ describe('builtin:swarm lifecycle, activation & index governance', { concurrent:
     assert.equal(preCapture[0]!.sectionsById['swarm.active_group'], undefined)
     assertToolSet(
       preCapture[1]!.toolNames,
-      ['swarm_update_group', 'swarm_dispatch_worker', 'swarm_board_post', 'swarm_board_read', 'swarm_board_status', 'swarm_abort_worker', 'swarm_switch_worker_model', 'swarm_inspect_worker', 'swarm_archive_worker', 'swarm_close_group', 'bash', 'edit', 'write'],
-      ['swarm_create_group', 'subagent', 'SubagentWorkflow'],
+      ['run_action', 'swarm_dispatch_worker', 'swarm_board_post', 'swarm_board_read', 'swarm_board_status', 'swarm_abort_worker', 'swarm_switch_worker_model', 'swarm_inspect_worker', 'swarm_archive_worker', 'swarm_close_group', 'bash', 'edit', 'write'],
+      ['swarm_create_group', 'swarm_update_group', 'subagent', 'SubagentWorkflow'],
     )
     const sectionInitial = preCapture[1]!.sectionsById['swarm.active_group']
     assert.ok(typeof sectionInitial === 'string' && sectionInitial.includes('<active_swarm_group'))

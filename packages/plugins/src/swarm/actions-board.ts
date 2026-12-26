@@ -54,7 +54,6 @@ export function createBoardHandlers(ctx: HelmxPluginContext, coordinator: SwarmC
     const sampleWorktree = senderMember?.worktreeId !== undefined && (kind === 'handoff' || kind === 'done')
     return groups.admitPost(targetGroup.id, cost + (sampleWorktree ? MAX_BOARD_POST_BYTES : 0), async () => {
       if (idempotencyKey !== undefined) {
-        await groups.prepareBoardRead(targetGroup)
         const existing = groups.findPostByKey(targetGroup.id, idempotencyKey)
         if (existing) return { post: existing }
       }
@@ -130,7 +129,6 @@ export function createBoardHandlers(ctx: HelmxPluginContext, coordinator: SwarmC
       if (input.seqs?.length !== 1 || !Number.isSafeInteger(offset) || offset < 0 || input.sinceSeq !== undefined || input.beforeSeq !== undefined || input.from !== undefined || input.kind !== undefined || input.q !== undefined) {
         throw new HelmxError('validation_error', 'postOffset 必须搭配单个 seqs 序号使用', 400, {})
       }
-      await groups.prepareBoardRead(group)
       for (const post of groups.scanPosts(group.id, { seqs: input.seqs })) {
         const json = Buffer.from(JSON.stringify(redactJsonValue(post, (text) => ctx.host.redact(text))))
         if (offset >= json.length || (json[offset]! & 0xc0) === 0x80) throw new HelmxError('validation_error', 'postOffset 必须指向有效的 UTF-8 字节边界', 400, {})
@@ -142,7 +140,6 @@ export function createBoardHandlers(ctx: HelmxPluginContext, coordinator: SwarmC
     }
     const kind = input.kind === undefined ? undefined : assertBoardPostKind(input.kind)
     const descending = input.beforeSeq !== undefined || (input.sinceSeq === undefined && input.seqs === undefined)
-    await groups.prepareBoardRead(group)
     const posts: BoardPost[] = [], excerptedSeqs: number[] = []
     let bytes = 1024, hasMore = false
     for (const post of groups.scanPosts(group.id, { ...input, kind, descending, beforeSeq: Math.min(input.beforeSeq ?? Infinity, group.headSeq + 1) })) {
@@ -168,7 +165,6 @@ export function createBoardHandlers(ctx: HelmxPluginContext, coordinator: SwarmC
 
   const boardStatus = async (input: BoardStatusInput, conversationId: number | undefined, callerPrincipal?: string): Promise<BoardViewDoc> => {
     const group = resolveReadableGroup(input.groupId, conversationId, callerPrincipal)
-    if (input.archivedBefore === undefined) await groups.prepareBoardRead(group)
     return groups.buildBoardView(group.id, input.archivedBefore)
   }
 

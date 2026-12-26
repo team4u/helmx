@@ -13,7 +13,6 @@ export const SWARM_WORKBENCH_PANEL_ID = 'groups' as const
 
 const TOOL_TITLES = {
   swarm_create_group: { en: 'Create group', 'zh-CN': '创建编组' },
-  swarm_update_group: { en: 'Update group', 'zh-CN': '更新编组' },
   swarm_dispatch_worker: { en: 'Dispatch member', 'zh-CN': '派工' },
   swarm_board_post: { en: 'Board post', 'zh-CN': '黑板发帖' },
   swarm_board_read: { en: 'Read board', 'zh-CN': '读取黑板' },

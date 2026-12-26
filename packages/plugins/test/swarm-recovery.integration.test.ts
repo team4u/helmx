@@ -1,12 +1,13 @@
 /**
  * `builtin:swarm` 崩溃重放与启动单真源对账组合层集成测试（Integration 档）：
  * 1) replay:'safe' 工具在 tool_result 强杀窗口下的端到端去重重放（dispatch_worker 与 board_post）；
- * 2) 启动单真源收敛：WAL 尾行截断回滚、孤儿/错配标签收敛、孤儿 Swarm Worktree 清理（不越权）；
+ * 2) 启动单真源收敛：未提交 SQLite 事务回滚、孤儿/错配标签收敛、孤儿 Swarm Worktree 清理（不越权）；
  * 3) runtime.started 对账：inflightWakeup 未提交死锁恢复、漏收 turn_settled 哑巴续催与异常自动 blocker。
  */
 import { describe, test } from 'vitest'
 import assert from 'node:assert/strict'
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { mkdirSync } from 'node:fs'
+import { swarmDir } from './helpers/swarm-storage.js'
 import { join } from 'node:path'
 
 import { fauxAssistantMessage } from '@earendil-works/pi-ai/providers/faux'
@@ -21,7 +22,7 @@ import { deferred, makeFauxProvider, openMinimalRuntime, useTempDir, waitFor } f
 import {
   PI_AI_FAUX_URL, WORKFLOW_ID, WORKTREE_ID, buildSwarmSeederOpenSnippet, captureRequestMeta, createSwarmSquad,
   fauxBash, fauxBoardPost, openSwarmEnv, swarmGitTemplate, openSwarmRuntime, parseSeedLine, readBoardPosts, setSwarmRoleResponses,
-  getBoardReportEntries, mutateGroupMeta, getInputEntries, groupPaths, readGroupMeta, spawnSigkillSeeder, swarmInvoke, waitConvSettled, waitSwarmIdle, worktreeInvoke,
+  getBoardReportEntries, mutateGroupMeta, getInputEntries, readGroupMeta, spawnSigkillSeeder, swarmInvoke, waitConvSettled, waitSwarmIdle, worktreeInvoke,
 } from './helpers/swarm-integration-env.js'
 import {
   ARCHIVED_WORKER_TAG, COORDINATOR_TAG, SWARM_PLUGIN_ID, WORKER_TAG, createSwarmPlugin,
@@ -29,9 +30,7 @@ import {
 } from '../src/swarm.js'
 
 const writeGroupDiskState = (dataDir: string, groupId: string, posts: BoardPost[], mutateMeta: (meta: CollabGroupRecord) => void) => {
-  const { boardPath } = groupPaths(dataDir, groupId)
-  writeFileSync(boardPath, `${posts.map((p) => JSON.stringify(p)).join('\n')}\n`, 'utf8')
-  mutateGroupMeta(dataDir, groupId, mutateMeta)
+  mutateGroupMeta(dataDir, groupId, mutateMeta, posts)
 }
 
 const makeBoardPost = (
@@ -164,7 +163,7 @@ describe('builtin:swarm crash replay & boot reconciliation', { concurrent: true 
     assert.equal((await getBoardReportEntries(app.kernel, infoB.coordId)).length, 1)
   })
 
-  test('swarm-int9+10: boot reconciliation rolls back WAL, converges tags/orphan worktree holds, wakes uncommitted inflightWakeup, nudges silent-exit, and posts blocker for errored member', async (t) => {
+  test('swarm-int9+10: boot reconciliation rolls back an interrupted SQLite transaction, converges tags/orphan worktree holds, wakes uncommitted inflightWakeup, nudges silent-exit, and posts blocker for errored member', async (t) => {
     const root = useTempDir(t, 'helmx-swarm-boot-reconcile-')
     const env1 = await openSwarmEnv(root, gitTemplate)
     let groupId = '', group2Id = '', group10Id = '', swarmOrphanWtId = '', workflowWtId = ''
@@ -186,7 +185,7 @@ describe('builtin:swarm crash replay & boot reconciliation', { concurrent: true 
       orphanWorkerId = (await env1.createCoord('Orphan Worker', { tags: [WORKER_TAG] })).id
       swarmOrphanWtId = (await acquirePluginWorktree(kernel, (await env1.createCoord('Swarm Orphan WT Holder')).id, coordId, env1.repoDir, SWARM_PLUGIN_ID, 'orphan-crash-hold', 'Orphaned swarm hold')).worktreeId
       workflowWtId = (await acquirePluginWorktree(kernel, (await env1.createCoord('Foreign Workflow WT Holder')).id, coordId, env1.repoDir, WORKFLOW_ID, 'foreign-hold', 'Foreign workflow hold')).worktreeId
-      group2Id = (await createSwarmSquad(kernel, env1.repoDir, 'Partial Tail Coord', 'Partial Tail Squad')).groupId
+      group2Id = (await createSwarmSquad(kernel, env1.repoDir, 'Empty Coord', 'Empty Squad')).groupId
 
       // Seed int10 conversations + real pre-crash turns for workerB (silent) & workerC (error)
       ;({ coordId: coord10Id, groupId: group10Id } = await createSwarmSquad(kernel, env1.repoDir, 'Reconcile Coord', 'Missed Settlement Squad'))
@@ -203,15 +202,21 @@ describe('builtin:swarm crash replay & boot reconciliation', { concurrent: true 
       await env1.close()
     }
 
-    // Mutate int9 WAL files (partial JSON tail + uncommitted post > headSeq)
-    const { boardPath: boardPath2 } = groupPaths(env1.dataDir, group2Id)
-    writeFileSync(boardPath2, `{"seq":1,"groupId":"${group2Id}"`, 'utf8')
     const committedHeadSeq = readGroupMeta(env1.dataDir, groupId).headSeq
-    const { boardPath } = groupPaths(env1.dataDir, groupId)
     const dirtyPost = makeBoardPost(groupId, committedHeadSeq + 1, 'coordinator', ['all'], 'comment', 'Uncommitted crash post that must be rolled back', { resolvedTargets: [], wake: false })
-    writeFileSync(boardPath, `${readFileSync(boardPath, 'utf8')}${JSON.stringify(dirtyPost)}\n`, 'utf8')
+    await spawnSigkillSeeder(t, root, 'swarm-interrupted-write', `
+      import { DatabaseSync } from 'node:sqlite'
+      import { writeSync } from 'node:fs'
+      const db = new DatabaseSync(${JSON.stringify(join(swarmDir(env1.dataDir), 'swarm.sqlite'))})
+      db.exec('PRAGMA cache_size = 1; BEGIN IMMEDIATE')
+      const post = ${JSON.stringify(dirtyPost)}
+      db.prepare("UPDATE groups SET json = json_set(json, '$.headSeq', ?) WHERE id = ?").run(post.seq, post.groupId)
+      db.prepare('INSERT INTO posts(group_id, seq, json) VALUES (?, ?, ?)').run(post.groupId, post.seq, JSON.stringify(post))
+      db.prepare('DELETE FROM groups WHERE id = ?').run(${JSON.stringify(group2Id)})
+      writeSync(1, 'transaction-open')
+      process.kill(process.pid, 'SIGKILL')
+    `, /transaction-open/)
 
-    // Mutate int10 post-crash board.jsonl + meta.json
     const now = Date.now()
     writeGroupDiskState(env1.dataDir, group10Id, [
       makeBoardPost(group10Id, 1, 'coordinator', ['workerA'], 'brief', 'Task A brief pending uncommitted inflightWakeup.', { createdAt: now - 30 }),
@@ -246,8 +251,8 @@ describe('builtin:swarm crash replay & boot reconciliation', { concurrent: true 
     const posts1 = await readBoardPosts(kernel, groupId)
     assert.equal(posts1.every((p) => p.seq <= committedHeadSeq), true)
     assert.equal(posts1.some((p) => p.body.includes('Uncommitted crash post')), false)
-    assert.equal(readFileSync(boardPath, 'utf8').trim().split('\n').filter(Boolean).length, committedHeadSeq)
-    assert.deepEqual([(await readBoardPosts(kernel, group2Id)).length, readFileSync(boardPath2, 'utf8')], [0, ''])
+    assert.equal(posts1.length, committedHeadSeq)
+    assert.equal((await readBoardPosts(kernel, group2Id)).length, 0)
 
     for (const [id, tag, expected] of [
       [coordId, COORDINATOR_TAG, true], [orphanCoordId, COORDINATOR_TAG, false],
@@ -320,8 +325,8 @@ describe('builtin:swarm crash replay & boot reconciliation', { concurrent: true 
       await kernel.conversations.updateConversation(archived, { clearError: false })
       assert.equal(kernel.conversations.getConversation(archived).status, 'error')
     } finally { await env.close() }
-    const meta = readGroupMeta(env.dataDir, groupId)
-    writeFileSync(groupPaths(env.dataDir, groupId).metaPath, JSON.stringify({ ...meta, pendingWorkerErrorAcks: 'all' }), 'utf8')
+    mutateGroupMeta(env.dataDir, groupId, (meta) => { meta.pendingWorkerErrorAcks = 'all' })
+
     const reopened = await openSwarmRuntime({ dataDir: env.dataDir, cwd: env.repoDir, faux: env.faux })
     try {
       assert.equal(reopened.kernel.conversations.getConversation(archived).lastError, undefined)
@@ -477,6 +482,7 @@ describe('builtin:swarm crash replay & boot reconciliation', { concurrent: true 
     let orphanWtId = ''
     try {
       const coord = await env1.createCoord('Order Coord')
+      await env1.createGroup(coord.id, 'Order Squad')
       const orphanConv = await env1.createCoord('Orphan WT Conv')
       orphanWtId = (await acquirePluginWorktree(env1.kernel, orphanConv.id, coord.id, env1.repoDir, SWARM_PLUGIN_ID, 'grp_rev_order:orphan', 'Orphan hold for registration-order test')).worktreeId
     } finally {

@@ -14,6 +14,7 @@ import {
 
 export * from './contracts-types.js'
 export { SWARM_PLUGIN_ID }
+export { normalizeThinkingLevel } from '../shared-helpers.js'
 
 export const SWARM_SKILL_ID = 'swarm'
 export const COORDINATOR_TAG = 'swarm-coordinator'
@@ -29,7 +30,7 @@ export const BOARD_STATE_DOC_NAME = 'board-state'
 export const ACTIVE_SWARM_GROUP_SECTION_ID = 'swarm.active_group'
 
 export const SWARM_TOOL_NAMES = [
-  'swarm_create_group', 'swarm_update_group', 'swarm_dispatch_worker', 'swarm_board_post',
+  'swarm_create_group', 'swarm_dispatch_worker', 'swarm_board_post',
   'swarm_board_read', 'swarm_board_status', 'swarm_abort_worker', 'swarm_switch_worker_model',
   'swarm_inspect_worker', 'swarm_archive_worker', 'swarm_close_group',
 ] as const
@@ -57,11 +58,10 @@ export const HISTORY_PARTICIPANT_SCOPE: ConversationScope = {
 }
 export const DEFAULT_SWARM_CONFIG: SwarmConfig = {
   maxWorkersPerGroup: 12,
-  boardPreviewLimit: 80,
   maxPeerHopsWithoutCoordinator: 16,
 }
 
-export interface SwarmConfig { maxWorkersPerGroup: number; boardPreviewLimit: number; maxPeerHopsWithoutCoordinator: number }
+export interface SwarmConfig { maxWorkersPerGroup: number; maxPeerHopsWithoutCoordinator: number }
 export interface CollabGroupRecord extends Infer<typeof collabGroupRecordSchema> {}
 export interface SwarmDocs { index: PluginDocHandle<SwarmIndexDoc>; boardBadges: PluginDocHandle<BoardBadgesDoc>; boardState: PluginSessionDocHandle<BoardStateDoc | null> }
 export interface AppendPostDraft extends Omit<BoardPost, 'seq' | 'groupId' | 'createdAt'> {
@@ -90,6 +90,8 @@ export interface MemberTurnSettledInput {
   conversationId: number; completionSeq: number; outcome: TurnOutcome; error?: string; lastReplySummary: string
 }
 
+export type RecordBlocker = (body: string, refSeq?: number, options?: { deferDelivery?: boolean }) => void
+
 export interface CollabGroupRuntime {
   hydrateFromDisk(): Promise<void>
   collectRecoveryNodeIds(): Set<string>
@@ -111,9 +113,9 @@ export interface CollabGroupRuntime {
     | undefined
   findWorkerMember(conversationId: number): { group: CollabGroupRecord; member: GroupMemberState } | undefined
   findLatestGroupForConversation(conversationId: number): CollabGroupRecord | undefined
-  prepareBoardRead(group: CollabGroupRecord): Promise<void>
   acknowledgeArchivedWorkerErrors(groupId: string): Promise<void>
   scanPosts: ScanPosts
+  countPausedWakeups(group: CollabGroupRecord, member: GroupMemberState): number
   findPostByKey(groupId: string, key: string): BoardPost | undefined
   buildBoardView(groupId: string, archivedBefore?: number): BoardViewDoc
   syncProjections(): void
@@ -129,8 +131,8 @@ export interface CollabGroupRuntime {
     options?: { wake?: boolean },
   ): Promise<{ group: CollabGroupRecord; member: GroupMemberState; post: BoardPost }>
   appendPost(groupId: string, draft: AppendPostDraft): Promise<BoardPost>
-  updateGroupMeta(groupId: string, fn: (group: CollabGroupRecord) => MaybePromise<void | false>): Promise<boolean>
-  updateMember(groupId: string, member: Pick<GroupMemberState, 'name' | 'conversationId'>, fn: (member: GroupMemberState) => void | false): Promise<boolean>
+  updateGroupMeta(groupId: string, fn: (group: CollabGroupRecord, block: RecordBlocker) => MaybePromise<void | false>): Promise<boolean>
+  updateMember(groupId: string, member: Pick<GroupMemberState, 'name' | 'conversationId'>, fn: (member: GroupMemberState, block: RecordBlocker) => void | false): Promise<boolean>
   onMemberTurnSettled(input: MemberTurnSettledInput): Promise<void>
   onCoordinatorTurnSettled(conversationId: number): Promise<void>
   hasInflightWakeup(groupId: string, memberName: string): boolean
@@ -195,13 +197,7 @@ const inflightNudgeSchema = s.object({
 })
 const unansweredRecoverySchema = s.object({ toSeq: posInt(), nextAttempt: posInt(), exhausted: s.optional(s.boolean()) })
 
-export function normalizeThinkingLevel(value: string | undefined): string | undefined {
-  if (typeof value !== 'string') return undefined
-  const trimmed = value.trim()
-  return trimmed === '' || trimmed === 'off' ? undefined : trimmed
-}
-
-export const memberStateSchema = s.object({
+export const boardMemberSchema = s.object({
   name: nonEmptyStr(), conversationId: posInt(), profileId: nonEmptyStr(),
   access: s.enum(['readwrite', 'readonly'] as const), isolation: s.enum(['inherit', 'worktree'] as const),
   nodeId: nonEmptyStr(), cwd: nonEmptyStr(),
@@ -211,11 +207,16 @@ export const memberStateSchema = s.object({
   lastPostSeq: s.optional(posInt()), lastWakeTaskSeq: s.optional(posInt()), silentExitNudgeSeq: s.optional(posInt()),
   lastWakeCompletionSeq: s.optional(nonNegInt()), lastWakeRequestId: s.optional(nonEmptyStr()),
   lastOutboundEdge: s.optional(s.object({ seq: posInt(), to: s.array(s.string()), kind: s.enum(BOARD_POST_KINDS) })),
-  dispatchKey: s.optional(nonEmptyStr()), briefPostSeq: s.optional(posInt()),
+  briefPostSeq: s.optional(posInt()),
   inflightWakeup: s.optional(inflightWakeupSchema), inflightNudge: s.optional(inflightNudgeSchema),
   wakeupRecovery: s.optional(unansweredRecoverySchema), nudgeRecovery: s.optional(unansweredRecoverySchema),
   runDurationMs: s.optional(nonNegNum()), turnCount: s.optional(nonNegInt()),
   createdAt: nonNegNum(), archivedAt: s.optional(nonNegNum()), archivedFailureTaskId: s.optional(posInt()),
+})
+
+export const memberStateSchema = s.extend(boardMemberSchema, {
+  dispatchSnapshot: s.optional(s.object({ model: s.optional(s.string()), effort: s.optional(s.string()) })),
+  dispatchKey: s.optional(nonEmptyStr()),
 })
 
 const collabGroupRecordSchema = s.object({
@@ -257,7 +258,6 @@ export function isMemberStandby(member: StandbyMember & { liveState?: MemberLive
   return (member.liveState === undefined || member.liveState === 'idle') && hasStandbyBrief(member)
 }
 
-export const isEnoent = (err: unknown): boolean => typeof err === 'object' && err !== null && (err as { code?: unknown }).code === 'ENOENT'
 export const isLifecycleTeardownError = (err: unknown): boolean =>
   err instanceof HelmxError && (err.code === 'plugin_disabled' || err.code === 'plugin_context_expired' || err.code === 'plugin_host_disposed')
 /** Conversation `stateChangeSeq` moved between read and write: caller re-reads fresh state and retries (bounded by MAX_STATE_SEQ_CONFLICT_RETRIES). */
@@ -327,7 +327,6 @@ export function resolveSwarmConfig(raw: Record<string, unknown>): SwarmConfig {
   }
   return {
     maxWorkersPerGroup: readBounded('maxWorkersPerGroup', 2, 32),
-    boardPreviewLimit: readBounded('boardPreviewLimit', 20, 200),
     maxPeerHopsWithoutCoordinator: readBounded('maxPeerHopsWithoutCoordinator', 2, 100),
   }
 }
@@ -385,22 +384,22 @@ export function assertIndexDoc(value: unknown): SwarmIndexDoc {
 }
 
 export function assertCollabGroupRecord(value: unknown): CollabGroupRecord {
-  validateOrThrow(collabGroupRecordSchema, value, '协作组 meta.json 损坏或非法', 'swarm_doc_corrupt', 500, { pluginId: SWARM_PLUGIN_ID })
+  validateOrThrow(collabGroupRecordSchema, value, '协作组元数据损坏或非法', 'swarm_doc_corrupt', 500, { pluginId: SWARM_PLUGIN_ID })
   const rec = value as CollabGroupRecord
   if (rec.inflightReport && rec.inflightReport.fromSeq > rec.inflightReport.toSeq) {
-    throw swarmError('swarm_doc_corrupt', '协作组 meta.json 损坏：inflightReport seq 范围非法', 500)
+    throw swarmError('swarm_doc_corrupt', '协作组元数据损坏：inflightReport seq 范围非法', 500)
   }
-  assertUnique(rec.members, (m) => m.name, (name) => `协作组 meta.json 损坏：重复成员名 '${name}'`)
+  assertUnique(rec.members, (m) => m.name, (name) => `协作组元数据损坏：重复成员名 '${name}'`)
   for (const m of rec.members) {
-    if (!isPosIntId(m.conversationId)) throw swarmError('swarm_doc_corrupt', `协作组 meta.json 损坏：成员 '${m.name}' 缺少合法 conversationId`, 500)
+    if (!isPosIntId(m.conversationId)) throw swarmError('swarm_doc_corrupt', `协作组元数据损坏：成员 '${m.name}' 缺少合法 conversationId`, 500)
     if (m.inflightWakeup && m.inflightWakeup.fromSeq > m.inflightWakeup.toSeq) {
-      throw swarmError('swarm_doc_corrupt', `协作组 meta.json 损坏：成员 '${m.name}' inflightWakeup seq 范围非法`, 500)
+      throw swarmError('swarm_doc_corrupt', `协作组元数据损坏：成员 '${m.name}' inflightWakeup seq 范围非法`, 500)
     }
   }
   return rec
 }
 
 export function assertBoardPost(value: unknown): BoardPost {
-  validateOrThrow(boardPostSchema, value, '协作组 board.jsonl 记录损坏或非法', 'swarm_doc_corrupt', 500, { pluginId: SWARM_PLUGIN_ID })
+  validateOrThrow(boardPostSchema, value, '黑板记录损坏或非法', 'swarm_doc_corrupt', 500, { pluginId: SWARM_PLUGIN_ID })
   return value as BoardPost
 }

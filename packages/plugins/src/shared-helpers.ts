@@ -19,6 +19,12 @@ import {
 
 export { errorMessageOf }
 
+export function normalizeThinkingLevel(value: string | undefined): string | undefined {
+  if (typeof value !== 'string') return undefined
+  const trimmed = value.trim()
+  return trimmed === '' || trimmed === 'off' ? undefined : trimmed
+}
+
 export function assertProfileActive(host: HelmxHostApi, { id, managedByPlugin }: Profile): void {
   if (managedByPlugin === undefined) return
   const active = new Set(host.listPlugins().filter(isPluginSummaryActive).map(plugin => plugin.id))

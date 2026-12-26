@@ -228,16 +228,16 @@ test('swarm-single-track: UI models and rendered SwarmWorkbenchPanel / SwarmActi
     group: { id: 'grp_old', title: 'Old', coordinatorConversationId: 1, status: 'active', activeWorkerCount: 1, headSeq: 0, createdAt: 1000, updatedAt: 1000 },
     headline: { kind: 'normal', tone: 'info', text: 'Working' },
     members: [{ name: 'legacy', driver: 'external', agentType: 'acp:codex', executionId: 'ext_1', profileId: 'assistant', access: 'readwrite', isolation: 'inherit', nodeId: 'local', cwd: '/tmp', lifecycle: 'active', liveState: 'working', readCursorSeq: 0, pendingWakeupSeq: 0, createdAt: 1000 }],
-    posts: [], activeWorkingMembers: ['legacy'],
+    activeWorkingMembers: ['legacy'],
   }), undefined)
 
   const validBoard = {
     group: { id: 'grp_st', title: 'Single Track Squad', coordinatorConversationId: 10, status: 'active' as const, activeWorkerCount: 1, headSeq: 1, createdAt: 1000, updatedAt: 1000 },
     headline: { kind: 'normal' as const, tone: 'info' as const, text: 'Active: @coder' },
     members: [{ name: 'coder', conversationId: 42, profileId: 'assistant', access: 'readwrite' as const, isolation: 'inherit' as const, nodeId: 'local', cwd: '/repo', model: 'acp/codex/gpt-5', thinkingLevel: 'high', lifecycle: 'active' as const, liveState: 'working' as const, doing: 'Editing file', readCursorSeq: 1, pendingWakeupSeq: 1, createdAt: 1000 }],
-    posts: [{ seq: 1, groupId: 'grp_st', from: 'coordinator', to: ['coder'], resolvedTargets: ['coder'], wake: true, kind: 'brief' as const, refs: [], body: 'Implement feature', createdAt: 1000 }],
     activeWorkingMembers: ['coder'],
   }
+  const posts = [{ seq: 1, groupId: 'grp_st', from: 'coordinator', to: ['coder'], resolvedTargets: ['coder'], wake: true, kind: 'brief' as const, refs: [], body: 'Implement feature', createdAt: 1000 }]
   const parsed = parseBoardView(validBoard)!
   const convs = [
     makeConversationSummary({ id: 10, title: 'Coord', tags: [COORDINATOR_TAG] }),
@@ -259,7 +259,7 @@ test('swarm-single-track: UI models and rendered SwarmWorkbenchPanel / SwarmActi
   const openedWorkbenches: Array<{ panelId: string; params?: Record<string, unknown> }> = []
   const clientCtx = makeSwarmClientCtx({
     conversationId: 10, theme: 'light',
-    callAction: async (actionId) => (actionId === 'board_read' ? { groupId: 'grp_st', headSeq: 1, posts: validBoard.posts } : {}),
+    callAction: async (actionId) => (actionId === 'board_read' ? { groupId: 'grp_st', headSeq: 1, posts } : {}),
     openConversationInSplit: (id) => { openedConvDrawers.push(id) },
     openWorkbench: (panelId, params) => { if (panelId !== undefined) openedWorkbenches.push({ panelId, ...(params ? { params } : {}) }) },
   })
@@ -354,11 +354,10 @@ test('Swarm tool details replay business facts and close before navigating to re
   })
   for (const fact of ['#2', '#4', original, 'Review excerpt…', 'Showing 2 of 3', 'Message excerpt']) assert.ok(read.includes(fact), fact)
   await React.act(async () => host.querySelector<HTMLButtonElement>('[aria-label="Open message #4 on the board"]')!.click())
-  assert.deepEqual(navigation, ['close', 42, 'close', ['groups', { groupId: 'grp_old', postSeq: 4 }]])
+  assert.deepEqual(navigation, ['close', 42, 'close', ['groups', { groupId: 'grp_old', postSeq: '4' }]])
 
   for (const [toolName, input, meta, expected] of [
     ['swarm_create_group', { objective: 'Shared goal' }, { groupId: 'grp_old', groupTitle: 'Old board' }, 'Shared goal'],
-    ['swarm_update_group', { title: 'Updated board' }, { groupId: 'grp_old', groupTitle: 'Updated board' }, 'Updated board'],
     ['swarm_board_status', {}, { groupId: 'grp_old', groupStatus: 'closed', headline: 'Old status snapshot' }, 'Old status snapshot'],
     ['swarm_abort_worker', {}, { memberName: 'coder', aborted: true, settled: false }, 'worker still settling'],
     ['swarm_switch_worker_model', { model: 'tier/coder' }, { memberName: 'coder', model: 'faux/faux-2', appliedMode: 'live' }, 'faux/faux-2'],
@@ -429,6 +428,12 @@ test('HELMX_EXTERNAL_AGENT_CONTEXT_CAPABILITY_ID: swarm provides worker session_
     ]) {
       const blocks = await buildFor(c.cid, c.mcp, c.readOnly)
       assert.deepEqual([blocks.length, blocks[0]!.scope, blocks[0]!.priority], [1, c.scope, 80])
+      if (c.cid === 10) {
+        assert.match(blocks[0]!.text, /delegate only through/)
+        assert.match(blocks[0]!.text, /make small edits, resolve conflicts and run necessary integration checks/)
+        assert.match(blocks[0]!.text, /your own managed worktree/)
+        assert.match(blocks[0]!.text, /Avoid editing the same files concurrently/)
+      }
       for (const s of c.include) assert.ok(blocks[0]!.text.includes(s), `missing ${s}`)
       for (const s of c.exclude ?? []) assert.equal(blocks[0]!.text.includes(s), false, `unexpected ${s}`)
       if (c.maxBytes !== undefined) assert.ok(Buffer.byteLength(blocks[0]!.text, 'utf8') < c.maxBytes)

@@ -13,7 +13,7 @@ import {
   type MemberRuntimeKey, type MemberTurnSettledInput, type SwarmCoordinator,
 } from './contracts.js'
 import { computeActiveStallWatermark, evaluateGroupQuiescence, evaluateSilentExit, type MemberRuntimeSnapshot } from './board-stall.js'
-import { countPausedUnreadWakeups, truncateUtf8 } from './board-router.js'
+import { truncateUtf8 } from './board-router.js'
 import {
   advanceWakeCursor, classifyInflightIntent, classifyMemberDetailOutcome, clearMemberTaskFields, clearWakeLatch,
   collectMemberLastReplySummary, completeCoordinatorReport, hasUnresolvedTask, nextUnansweredRecovery, noteWakeLatch, submitWorkerInput,
@@ -23,6 +23,7 @@ import { isIgnorableWorktreeError, releaseWorktreeHold } from './worktree-bridge
 import { createWakeDispatcher, type WakeDispatcherPorts } from './wake-dispatcher.js'
 
 interface MemberHealingPorts extends WakeDispatcherPorts {
+  readonly countPausedWakeups: SwarmCoordinator['groups']['countPausedWakeups']
   readonly appendPost: SwarmCoordinator['groups']['appendPost']
   readonly releaseManagedWorker: (conversationId: number) => void
   readonly logDiagnostic: (message: string) => void
@@ -107,12 +108,6 @@ export function createMemberHealing(ports: MemberHealingPorts) {
   const hasLiveMemberDelivery = (member: GroupMemberState): boolean =>
     dispatcher.ownsDelivery(member.inflightWakeup) || dispatcher.ownsDelivery(member.inflightNudge)
 
-  const postSystemBlocker = (groupId: string, body: string, refSeq?: number, opts?: { deferDelivery?: boolean }): Promise<BoardPost> =>
-    ports.appendPost(groupId, {
-      from: 'system', to: ['coordinator'], resolvedTargets: ['coordinator'], wake: true, kind: 'blocker',
-      refs: refSeq !== undefined ? [refSeq] : [], body, ...(opts?.deferDelivery ? { deferDelivery: true } : {}),
-    })
-
   const flushCoordinatorIfReady = async (groupId: string, settlingMemberKey?: MemberRuntimeKey): Promise<void> => {
     const latest = ports.getGroup(groupId)
     if (latest?.status === 'active' && !latest.coordinatorDetached && dispatcher.canFlushCoordinator(latest, settlingMemberKey)) {
@@ -165,18 +160,14 @@ export function createMemberHealing(ports: MemberHealingPorts) {
         if (!isIgnorableWorktreeError(err)) ports.getCoordinator().reportError(`释放已删除成员 @${targetMember.name} 的工作树持有锁失败`, err)
       }
     }
-    let archivedName: string | undefined, prevTaskSeq: number | undefined
-    await ports.updateGroupMeta(groupId, (draft) => {
+    await ports.updateGroupMeta(groupId, (draft, block) => {
       const target = findActiveMember(draft, targetMember.name)
       if (target?.conversationId !== conversationId) return false
-      archivedName = target.name; prevTaskSeq = target.lastWakeTaskSeq
+      block(`Member @${target.name} (#${conversationId}) conversation was deleted while active; worktree hold released and member archived.`, target.lastWakeTaskSeq, opts)
       target.lifecycle = 'archived'; target.archivedAt = Date.now()
       clearMemberTaskFields(target, true)
       draft.updatedAt = Date.now()
     })
-    if (archivedName) {
-      await postSystemBlocker(groupId, `Member @${archivedName} (#${conversationId}) conversation was deleted while active; worktree hold released and member archived.`, prevTaskSeq, opts)
-    }
   }
 
   const reconcileMemberRecoveryState = async (groupId: string, m: GroupMemberState): Promise<void> => {
@@ -191,27 +182,27 @@ export function createMemberHealing(ports: MemberHealingPorts) {
       && !hasUnresolvedTask(m) && !(await isWakeCompletionLatchInFlight(ports.ctx.host, m, summary))
     if (!wakeStatus && !nudgeStatus && !stale) return
 
-    let wakeupExhausted: { fromSeq: number; toSeq: number } | undefined, nudgeExhausted: { taskSeq: number } | undefined
-    await ports.updateMember(groupId, m, (target) => {
+    const errors: Array<[string, string]> = []
+    await ports.updateMember(groupId, m, (target, block) => {
       if (hasLiveMemberDelivery(target)) return false
       if (stale) return clearWakeLatch(target, m)
       const matchWake = wakeStatus && target.inflightWakeup?.requestId === wake?.requestId
       const matchNudge = nudgeStatus && target.inflightNudge?.requestId === nudge?.requestId
       if (!matchWake && !matchNudge) return false
-      if (matchWake) wakeupExhausted = applyRecoveredWakeup(target, wakeStatus, summary?.completionSeq, groupId, ports.logDiagnostic, ports.scanPosts)
-      if (matchNudge) nudgeExhausted = applyRecoveredNudge(target, nudgeStatus, summary?.completionSeq, groupId, ports.logDiagnostic)
+      const failedWake = matchWake && applyRecoveredWakeup(target, wakeStatus, summary?.completionSeq, groupId, ports.logDiagnostic, ports.scanPosts)
+      const failedNudge = matchNudge && applyRecoveredNudge(target, nudgeStatus, summary?.completionSeq, groupId, ports.logDiagnostic)
+      if (failedWake) {
+        const msg = `Member @${m.name} wakeup (#${failedWake.fromSeq}..#${failedWake.toSeq}) remained unanswered after recovery retry; automatic redelivery paused for coordinator intervention.`
+        block(msg, failedWake.toSeq, { deferDelivery: true })
+        errors.push([`协作组 ${groupId} 成员 @${m.name} 唤醒恢复重试耗尽`, msg])
+      }
+      if (failedNudge) {
+        const msg = `Member @${m.name} silent-exit nudge for task #${failedNudge.taskSeq} remained unanswered after recovery retry; automatic redelivery paused for coordinator intervention.`
+        block(msg, failedNudge.taskSeq, { deferDelivery: true })
+        errors.push([`协作组 ${groupId} 成员 @${m.name} 哑巴退场续催恢复重试耗尽`, msg])
+      }
     })
-
-    if (wakeupExhausted) {
-      const msg = `Member @${m.name} wakeup (#${wakeupExhausted.fromSeq}..#${wakeupExhausted.toSeq}) remained unanswered after recovery retry; automatic redelivery paused for coordinator intervention.`
-      await postSystemBlocker(groupId, msg, wakeupExhausted.toSeq, { deferDelivery: true })
-      coord.reportError(`协作组 ${groupId} 成员 @${m.name} 唤醒恢复重试耗尽`, msg)
-    }
-    if (nudgeExhausted) {
-      const msg = `Member @${m.name} silent-exit nudge for task #${nudgeExhausted.taskSeq} remained unanswered after recovery retry; coordinator intervention required.`
-      await postSystemBlocker(groupId, msg, nudgeExhausted.taskSeq, { deferDelivery: true })
-      coord.reportError(`协作组 ${groupId} 成员 @${m.name} 哑巴退场续催恢复重试耗尽`, msg)
-    }
+    for (const [title, msg] of errors) coord.reportError(title, msg)
   }
 
   const handleFailedOrAbortedMemberTurn = async (
@@ -222,11 +213,10 @@ export function createMemberHealing(ports: MemberHealingPorts) {
       await dispatcher.awaitInflightWakeup(input.groupId, input.memberName)
     }
 
-    let deliveredTaskSeq: number | undefined
-    const applied = await ports.updateGroupMeta(input.groupId, (draft) => {
+    const applied = await ports.updateGroupMeta(input.groupId, (draft, block) => {
       const target = findActiveMember(draft, input.memberName)
       if (target?.conversationId !== input.conversationId || isCurrent?.(target) === false) return false
-      deliveredTaskSeq = resolveDeliveredTaskSeq(target, ports.scanPosts(input.groupId, { beforeSeq: target.readCursorSeq + 1, descending: true, target: target.name }))
+      const deliveredTaskSeq = resolveDeliveredTaskSeq(target, ports.scanPosts(input.groupId, { beforeSeq: target.readCursorSeq + 1, descending: true, target: target.name }))
       clearMemberTaskFields(target)
       target.pendingWakeupSeq = Math.min(target.pendingWakeupSeq, target.readCursorSeq)
       delete target.wakeupRecovery
@@ -242,17 +232,15 @@ export function createMemberHealing(ports: MemberHealingPorts) {
         })
         if (allIdle) draft.lastStallWatermark = computeActiveStallWatermark(draft.headSeq, activeMembers, coord.readConversationOrUndefined, input)
       }
+      if (input.outcome === 'failed') {
+        const summary = coord.readConversationOrUndefined(target.conversationId)
+        const safeErr = truncateUtf8(ports.ctx.host.redact(input.error ?? summary?.lastError ?? 'unknown turn failure'), 4096)
+        const pausedCount = ports.countPausedWakeups(draft, target)
+        const pausedSuffix = pausedCount > 0 ? ` (${pausedCount} pending wakeup post${pausedCount === 1 ? '' : 's'} paused; send a new brief or use swarm_switch_worker_model with prompt to resume)` : ''
+        block(`Member @${input.memberName} (${memberDisplayRef(target)}, model: ${summary?.model ?? 'unknown'}) turn failed: ${safeErr}${pausedSuffix}`, deliveredTaskSeq)
+      }
     })
-
     if (!applied) return
-    if (input.outcome === 'failed') {
-      const summary = coord.readConversationOrUndefined(prevMember.conversationId)
-      const safeErr = truncateUtf8(ports.ctx.host.redact(input.error ?? summary?.lastError ?? 'unknown turn failure'), 4096)
-      const freshGroup = ports.getGroup(input.groupId), freshMember = findActiveMember(freshGroup, input.memberName)
-      const pausedCount = freshGroup && freshMember ? countPausedUnreadWakeups(freshMember, ports.scanPosts(input.groupId, { sinceSeq: freshMember.readCursorSeq, target: freshMember.name }), freshGroup.headSeq) : 0
-      const pausedSuffix = pausedCount > 0 ? ` (${pausedCount} pending wakeup post${pausedCount === 1 ? '' : 's'} paused; send a new brief or use swarm_switch_worker_model with prompt to resume)` : ''
-      await postSystemBlocker(input.groupId, `Member @${input.memberName} (${memberDisplayRef(prevMember)}, model: ${summary?.model ?? prevMember.model ?? 'unknown'}) turn failed: ${safeErr}${pausedSuffix}`, deliveredTaskSeq)
-    }
     await flushCoordinatorIfReady(input.groupId, input.memberKey)
   }
 
@@ -284,19 +272,14 @@ export function createMemberHealing(ports: MemberHealingPorts) {
           await submitWorkerInput(ports.ctx.host, currentMember.conversationId, prompt, requestId, summary?.stateChangeSeq, {
             renderer: SILENT_EXIT_NUDGE_RENDERER, groupId: input.groupId, workerName: input.memberName, taskSeq, ...(attempt > 0 ? { attempt } : {}),
           })
-          await ports.updateMember(input.groupId, currentMember, (t) => {
-            if (t.inflightNudge?.requestId !== requestId) return false
-            delete t.inflightNudge
-            delete t.nudgeRecovery
-            noteWakeLatch(t, intent)
-          })
-          return
         } catch (err) {
           const teardown = isLifecycleTeardownError(err), casConflict = isStateSeqConflictError(err)
-          await ports.updateMember(input.groupId, currentMember, (t) => {
+          await ports.updateMember(input.groupId, currentMember, (t, block) => {
             if (t.inflightNudge?.requestId !== requestId) return false
-            if (!teardown && !casConflict && attempt > 0) clearMemberTaskFields(t)
-            else {
+            if (!teardown && !casConflict && attempt > 0) {
+              clearMemberTaskFields(t)
+              block(`Member @${input.memberName} silent-exit nudge recovery retry failed for task #${taskSeq}: ${truncateUtf8(ports.ctx.host.redact(errorMessageOf(err)), 4096)}`, taskSeq)
+            } else {
               delete t.inflightNudge
               if (t.silentExitNudgeSeq === taskSeq) delete t.silentExitNudgeSeq
               clearWakeLatch(t, { lastWakeCompletionSeq: baseCompletionSeq, lastWakeRequestId: requestId })
@@ -309,12 +292,16 @@ export function createMemberHealing(ports: MemberHealingPorts) {
             return
           }
           coord.reportError(`协作组 ${input.groupId} 成员 @${input.memberName} 哑巴退场续催失败`, err)
-          if (attempt > 0) {
-            await postSystemBlocker(input.groupId, `Member @${input.memberName} silent-exit nudge recovery retry failed for task #${taskSeq}: ${truncateUtf8(ports.ctx.host.redact(errorMessageOf(err)), 4096)}`, taskSeq)
-            await flushCoordinatorIfReady(input.groupId, input.memberKey)
-          }
+          if (attempt > 0) await flushCoordinatorIfReady(input.groupId, input.memberKey)
           return
         }
+        await ports.updateMember(input.groupId, currentMember, (t) => {
+          if (t.inflightNudge?.requestId !== requestId) return false
+          delete t.inflightNudge
+          delete t.nudgeRecovery
+          noteWakeLatch(t, intent)
+        })
+        return
       }
     })
   }
@@ -354,12 +341,12 @@ export function createMemberHealing(ports: MemberHealingPorts) {
       return
     }
     if (silentAction.kind === 'fallback_blocker') {
-      const applied = await ports.updateMember(input.groupId, member, (t) => {
+      const applied = await ports.updateMember(input.groupId, member, (t, block) => {
         if (isCurrent?.(t) === false) return false
         clearMemberTaskFields(t)
+        block(silentAction.body, silentAction.taskSeq)
       })
       if (!applied) return
-      await postSystemBlocker(input.groupId, silentAction.body, silentAction.taskSeq)
       await flushCoordinatorIfReady(input.groupId, input.memberKey)
       return
     }

@@ -1,5 +1,5 @@
 /**
- * builtin:swarm single-point action & model-tool declarations (11 business tools + 1 query action + 1 UI completer).
+ * builtin:swarm single-point action & model-tool declarations.
  */
 import type { ConversationScope, HelmxPluginContext, MaybePromise, PluginActionContext, Schema } from '@helmx/protocol'
 import { DIRECT_WORK_GUIDELINE } from '../dispatch-guidelines.js'
@@ -50,10 +50,6 @@ function formatBoardStatusSummary(view: BoardViewDoc): string {
   if (view.group.retainedWorktrees?.length) {
     lines.push(`Retained worktrees: ${view.group.retainedWorktrees.map((w) => `@${w.memberName}:${w.branch} (+${w.commitsAhead}, ${w.nodeId !== 'local' ? `node=${w.nodeId}, ` : ''}${w.path})`).join('; ')}`)
   }
-  if (view.posts.length > 0) {
-    const recent = view.posts.slice(-5).map(formatBoardPostLine)
-    lines.push(`Recent posts (${recent.length}/${view.posts.length}):\n${recent.join('\n')}`)
-  }
   return lines.join('\n')
 }
 
@@ -97,9 +93,8 @@ function detailWorktrees(worktrees: readonly (RetainedWorktreeInfo | UncleanedWo
   }))
 }
 
-export function registerSwarmActions(ctx: HelmxPluginContext, coordinator: SwarmCoordinator): void {
+export function registerSwarmActions(ctx: HelmxPluginContext, coordinator: SwarmCoordinator, guard = createSwarmDispatchGuard()): void {
   const redact = (value: string) => ctx.host.redact(value)
-  const guard = createSwarmDispatchGuard()
   const { createGroup, updateGroup, closeGroup, listGroups } = createGroupHandlers(ctx, coordinator, guard)
   const { dispatchWorker, abortWorker, switchWorkerModel, inspectWorker, archiveWorker } = createWorkerHandlers(ctx, coordinator, guard)
   const { boardPost, boardRead, boardStatus, completeBoardMembers } = createBoardHandlers(ctx, coordinator)
@@ -143,13 +138,12 @@ export function registerSwarmActions(ctx: HelmxPluginContext, coordinator: Swarm
     projectPresentationMeta: groupPresentation,
   })
 
-  registerTool({
-    id: 'update_group', cli: 'Update swarm collaboration group metadata',
+  ctx.action({
+    id: 'update_group', exposeToPrompt: false,
+    cli: { command: ['swarm', 'update-group'], description: 'Update swarm collaboration group metadata' },
     description: 'Update the active swarm collaboration group title or objective.',
     scope: COORDINATOR_SCOPE, inputSchema: Schemas.updateGroupInputSchema, outputSchema: Schemas.createGroupOutputSchema,
-    handler: (input, c) => updateGroup(input, c.conversationId, readCallerPrincipal(c)),
-    formatOutput: (_i, r) => `Updated swarm group "${r.group.title}" (${r.groupId}).`,
-    projectPresentationMeta: groupPresentation,
+    handler: (input: Schemas.UpdateGroupInput, c) => updateGroup(input, c.conversationId, readCallerPrincipal(c)),
   })
 
   registerTool({
@@ -222,13 +216,13 @@ export function registerSwarmActions(ctx: HelmxPluginContext, coordinator: Swarm
 
   registerTool({
     id: 'board_status', cli: 'Inspect swarm collaboration group board status',
-    description: 'Inspect live swarm collaboration group status, member cursors and live states, activeWorkingMembers, and retained worktrees.',
+    description: 'Inspect live swarm collaboration group status, member cursors and live states, activeWorkingMembers, and retained worktrees. Use swarm_board_read for messages.',
     idempotent: true, scope: HISTORY_PARTICIPANT_SCOPE, inputSchema: Schemas.boardStatusInputSchema, outputSchema: Schemas.boardStatusOutputSchema,
     handler: (input, c) => boardStatus(input, c.conversationId, readCallerPrincipal(c)),
     formatOutput: (_i, r) => formatBoardStatusSummary(r),
     projectPresentationMeta: (_i, r) => ({
       summary: boardStatusSummary(r),
-      ...groupMeta(r.group.id, redact(r.group.title)), seq: r.group.headSeq, postCount: r.posts.length,
+      ...groupMeta(r.group.id, redact(r.group.title)), seq: r.group.headSeq,
       groupStatus: r.group.status, headline: truncateUtf8(redact(r.headline.text), 512),
       activeWorkerCount: r.group.activeWorkerCount,
       ...(r.group.maxWorkersPerGroup !== undefined ? { maxWorkersPerGroup: r.group.maxWorkersPerGroup } : {}),
