@@ -443,13 +443,12 @@ export function registerWorkflowActions(ctx: HelmxPluginContext, deps: WorkflowA
     cli: { description: 'Spawn a subagent for a self-contained task attached to a conversation (--current or --conversation-id)', timeoutMs: 0 },
     async handler(input, context) {
       const { conversationId: inputConvId, ...rest } = input
-      const outcome = await executeSubagentDispatch(
+      return executeSubagentDispatch(
         ctx,
         dispatchDeps,
         rest,
         compactObj({ conversationId: requireTargetConversationId(inputConvId, context.conversationId), signal: context.signal }),
       )
-      return outcome.payload
     },
   })
 
@@ -458,12 +457,11 @@ export function registerWorkflowActions(ctx: HelmxPluginContext, deps: WorkflowA
     cli: { description: 'Run a deterministic SubagentWorkflow graph attached to a conversation (--current or --conversation-id)', timeoutMs: 0, jsonFileFields: ['args'] },
     async handler(input, context) {
       const { conversationId: inputConvId, ...rest } = input
-      const outcome = await executeWorkflowGraphDispatch(
+      return executeWorkflowGraphDispatch(
         dispatchDeps,
         rest,
         compactObj({ conversationId: requireTargetConversationId(inputConvId, context.conversationId), signal: context.signal, turnReferences: context.turnReferences }),
       )
-      return outcome.payload
     },
   })
 

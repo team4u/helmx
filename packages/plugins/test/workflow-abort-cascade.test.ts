@@ -4,74 +4,13 @@
  * human 红线守卫拒绝、迟到 onResolved 补杀、同步子代理取消、建连前后 resumable 标记与 resume 深度透传。
  */
 import { strict as assert } from 'node:assert'
-import { describe, it, type TestContext } from 'vitest'
-import { HelmxError, type AgentNamespacedMeta, type AgentSpawnRequest, type ConversationSummary } from '@helmx/protocol'
+import { describe, it, vi, type TestContext } from 'vitest'
+import { HelmxError, type AgentSpawnRequest } from '@helmx/protocol'
 import { parseWorkflowSpawnMeta } from '../src/contracts.js'
-import { createMemoryKvStore, WorkflowService, type WorkflowServiceHost } from '../src/workflow/runs/index.js'
-import { assertRejectsCode, makeConversationSummary, createTempDir, waitFor } from './helpers/plugin-test-env.js'
-
-const conv = (id: number, parent?: number): ConversationSummary =>
-  makeConversationSummary({ id, ...(parent !== undefined ? { parentConversationId: parent } : {}), model: 'x/y', createdAt: 0, updatedAt: 0 })
-
-interface SpawnPlan {
-  executionConversationId?: number
-  resolveOnlyOnAbort?: boolean
-  rejectOnAbort?: boolean
-}
-
-interface CascadeHost extends WorkflowServiceHost {
-  conversations: Map<number, ConversationSummary>
-  guardedAborts: number[]
-  guardRejections: Set<number>
-  guardHeld: Set<number>
-  spawns: Array<Record<string, unknown>>
-  plan: SpawnPlan
-  releaseGuards(): void
-  releaseSpawn(value?: unknown): void
-}
-
-function makeHost(convs: Array<[number, number?]>): CascadeHost {
-  const conversations = new Map(convs.map(([id, parent]) => [id, conv(id, parent)]))
-  const guardedAborts: number[] = []
-  const guardRejections = new Set<number>()
-  const guardHeld = new Set<number>()
-  const guardWaiters: Array<() => void> = []
-  const spawns: Array<Record<string, unknown>> = []
-  let releaseCurrentSpawn: ((v: unknown) => void) | undefined
-  const host: CascadeHost = {
-    conversations, guardedAborts, guardRejections, guardHeld, spawns, plan: {},
-    releaseGuards() { for (const r of guardWaiters.splice(0)) r() },
-    releaseSpawn(v?: unknown) { releaseCurrentSpawn?.(v ?? 'done-result') },
-    async spawnAgent(req) {
-      spawns.push(req as unknown as Record<string, unknown>)
-      const plan = host.plan
-      const fire = () => { if (plan.executionConversationId !== undefined) req.onResolved?.({ conversationId: plan.executionConversationId, effectiveCwd: '/tmp' }) }
-      if (!plan.resolveOnlyOnAbort) fire()
-      return new Promise<unknown>((resolve, reject) => {
-        releaseCurrentSpawn = resolve
-        if (plan.rejectOnAbort !== false && req.signal) {
-          const onAbort = () => { if (plan.resolveOnlyOnAbort) fire(); reject(new HelmxError('aborted', '子代理执行被取消', 409)) }
-          if (req.signal.aborted) onAbort()
-          else req.signal.addEventListener('abort', onAbort, { once: true })
-        }
-      })
-    },
-    async invokeAction() { throw new HelmxError('unknown_action', 'unused', 404) },
-    listActions: () => [],
-    getConversation(id) {
-      const c = conversations.get(id)
-      if (!c) throw new HelmxError('not_found', `会话不存在: ${id}`, 404)
-      return c
-    },
-    async abortConversationGuarded(id) {
-      guardedAborts.push(id)
-      if (guardRejections.has(id)) throw new HelmxError('ownership_conflict', `会话 ${id} 归属 human`, 409)
-      if (guardHeld.has(id)) await new Promise<void>((r) => { guardWaiters.push(r) })
-    },
-    emitEvent() {},
-  }
-  return host
-}
+import { assertRejectsCode, createTempDir, deferred, makeConversationSummary, waitFor } from './helpers/plugin-test-env.js'
+import { RUN_SETUP_TIMEOUT_MS } from '../src/workflow/budgets.js'
+import { WorkflowService } from '../src/workflow/runs/index.js'
+import { makeWorkflowServiceHost } from './helpers/workflow-plugin-host-harness.js'
 
 const META = (name: string) => `export const meta = { name: "${name}", description: "t" }\n`
 const SYNC_SCRIPT = `${META('cascade-sync')}return await agent("p", { label: "s1" })`
@@ -80,49 +19,83 @@ const RESUME_SCRIPT = `${META('cascade-resume')}const a = await agent("p1", { la
 const until = (pred: () => boolean, message: string) => waitFor(pred, { timeoutMs: 5_000, intervalMs: 10, message })
 
 describe('WorkflowService 级联取消', () => {
-  function setup(t: TestContext, convs: Parameters<typeof makeHost>[0]) {
-    const host = makeHost(convs)
-    const service = new WorkflowService({ dataDir: createTempDir(t, 'wf-cascade-'), host, kv: createMemoryKvStore() })
-    t.onTestFinished(() => { host.releaseGuards(); return service.close() })
-    const start = (parentConversationId: number, executionConversationId: number, prompt: string) => {
-      host.plan = { executionConversationId }
+  function setup(t: TestContext, convs: Array<[number, number?]>) {
+    const parents = new Map(convs.map(([id, parent]) => [id, parent]))
+    const guard = deferred<void>()
+    const guardedAborts: number[] = []
+    const spawns: AgentSpawnRequest[] = []
+    const plan = { child: undefined as number | undefined, late: false, hold: 0, reject: 0 }
+    let releaseSpawn: () => void
+    const host = makeWorkflowServiceHost({
+      async spawnAgent(req) {
+        spawns.push(req)
+        const { child, late } = plan
+        const fire = () => { if (child !== undefined) req.onResolved?.({ conversationId: child, effectiveCwd: '/tmp' }) }
+        if (!late) fire()
+        const turn = deferred<string>()
+        releaseSpawn = () => turn.resolve('done')
+        const abort = () => {
+          if (late) fire()
+          turn.reject(new HelmxError('aborted', '子代理执行被取消', 409))
+        }
+        if (req.signal?.aborted) abort()
+        else req.signal?.addEventListener('abort', abort, { once: true })
+        return turn.promise
+      },
+      getConversation(id) {
+        if (!parents.has(id)) throw new HelmxError('not_found', `会话不存在: ${id}`, 404)
+        return makeConversationSummary({ id, parentConversationId: parents.get(id), model: 'x/y', createdAt: 0, updatedAt: 0 })
+      },
+      async abortConversationGuarded(id) {
+        guardedAborts.push(id)
+        if (plan.reject === id) throw new HelmxError('ownership_conflict', `会话 ${id} 归属 human`, 409)
+        if (plan.hold === id) await guard.promise
+      },
+    })
+    const service = new WorkflowService({ dataDir: createTempDir(t, 'wf-cascade-'), host })
+    t.onTestFinished(() => {
+      guard.resolve()
+      return service.close()
+    })
+    const start = (parentConversationId: number, child: number | undefined, prompt: string, late = false) => {
+      plan.child = child
+      plan.late = late
       return service.startBackgroundAgent({ parentConversationId, prompt })
     }
-    return { host, service, start }
+    return { host, service, start, plan, guard, guardedAborts, spawns, complete: () => releaseSpawn() }
   }
 
   it('abort(runId) 多级级联（兄弟不牵连）与 cancelRunsUnderConversation 子树取消', async (t) => {
-    const { host, service, start } = setup(t, [[1], [11, 1], [21, 11], [12, 1], [99]])
+    const { service, start, guardedAborts, complete } = setup(t, [[1], [11, 1], [21, 11], [12, 1], [99]])
     for (const scope of ['run', 'conversation']) {
       const parent = await start(1, 11, '一级')
       const child = await start(11, 21, '二级')
       const survivor = scope === 'run' ? await start(1, 12, '兄弟') : await start(99, 98, '无关会话')
-      host.guardedAborts.length = 0
+      guardedAborts.length = 0
       if (scope === 'run') await service.abort(parent.run.id)
       else await service.cancelRunsUnderConversation(1)
       assert.deepEqual([parent, child, survivor].map(({ run }) => service.getRun(run.id).status), ['aborted', 'aborted', 'running'])
-      assert.ok(host.guardedAborts.includes(11) && host.guardedAborts.includes(21))
+      assert.ok(guardedAborts.includes(11) && guardedAborts.includes(21))
       for (const id of [1, 11]) assert.equal(service.isConversationCancelling(id), false)
       const done = service.wait(survivor.run.id)
-      host.releaseSpawn('done')
+      complete()
       await done
       assert.equal(service.getRun(survivor.run.id).status, 'completed')
     }
   })
 
   it('取消窗口拒绝新任务并在解除后恢复；human 红线守卫拒绝不阻塞 run 终态', async (t) => {
-    const { host, service, start } = setup(t, [[1], [11, 1], [21, 11]])
+    const { service, start, guardedAborts, plan, guard } = setup(t, [[1], [11, 1], [21, 11]])
     const r1 = await start(1, 11, '挂起')
-    host.guardHeld.add(11)
+    plan.hold = 11
     const aborting = service.abort(r1.run.id)
-    await until(() => host.guardedAborts.includes(11), '进入取消窗口')
+    await until(() => guardedAborts.includes(11), '进入取消窗口')
     assert.equal(service.isConversationCancelling(11), true)
 
     await assertRejectsCode(() => service.run({ conversationId: 11, script: FAST_SCRIPT }), 'aborted', 409)
-    host.plan = { executionConversationId: 21 }
-    await assertRejectsCode(() => service.startBackgroundAgent({ parentConversationId: 11, prompt: '不该启动' }), 'aborted')
+    await assertRejectsCode(() => start(11, 21, '不该启动'), 'aborted')
 
-    host.releaseGuards()
+    guard.resolve()
     await aborting
     assert.equal(service.isConversationCancelling(11), false)
     const ok = await service.run({ conversationId: 11, script: FAST_SCRIPT })
@@ -130,46 +103,68 @@ describe('WorkflowService 级联取消', () => {
     assert.equal(service.getRun(ok.id).status, 'completed')
 
     // human 红线：守卫拒绝时确定结算 aborted 且不重试
-    host.guardHeld.clear()
-    host.guardedAborts.length = 0
+    plan.hold = 0
+    guardedAborts.length = 0
     const h1 = await start(1, 11, 'a')
     const h2 = await start(11, 21, 'b')
-    host.guardRejections.add(21)
+    plan.reject = 21
     await service.abort(h1.run.id)
     assert.deepEqual([service.getRun(h1.run.id).status, service.getRun(h2.run.id).status], ['aborted', 'aborted'])
-    assert.equal(host.guardedAborts.filter((id) => id === 21).length, 1)
+    assert.equal(guardedAborts.filter((id) => id === 21).length, 1)
+  })
+
+  it('启动超时仅结算一次，迟到的子会话仍守卫中止且不改写失败终态', async (t) => {
+    const entered = deferred<AgentSpawnRequest>(), finished = deferred<string>()
+    const aborted: number[] = [], settled: string[] = []
+    const host = makeWorkflowServiceHost({
+      spawnAgent(request) {
+        entered.resolve(request)
+        return finished.promise
+      },
+      async abortConversationGuarded(id) { aborted.push(id) },
+      onRunSettled(run) { settled.push(run.id) },
+    })
+    const service = new WorkflowService({ dataDir: createTempDir(t, 'wf-setup-timeout-'), host })
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      const launch = service.startBackgroundAgent({ parentConversationId: 1, prompt: '超时' })
+      const request = await entered.promise
+      const rejected = assertRejectsCode(() => launch, 'workflow_setup_timeout', 504)
+      vi.advanceTimersByTime(RUN_SETUP_TIMEOUT_MS)
+      await rejected
+      assert.equal(request.signal?.aborted, true)
+      request.onResolved?.({ conversationId: 17 })
+      finished.resolve('迟到的结果')
+      await service.close()
+      const [run] = service.listRuns()
+      assert.deepEqual([aborted, settled, run?.status, run?.errorCode], [[17], [run?.id], 'failed', 'workflow_setup_timeout'])
+    } finally {
+      vi.useRealTimers()
+      finished.resolve('cleanup')
+      await service.close()
+    }
   })
 
   it('迟到 onResolved 补杀、建连前后 resumable 标记、同步子代理取消与 resume 深度透传', async (t) => {
-    const { host, service } = setup(t, [[1], [11, 1], [31, 1], [41, 1], [51, 1]])
-    // 1) 迟到 onResolved 补杀
-    host.plan = { executionConversationId: 11, resolveOnlyOnAbort: true, rejectOnAbort: true }
-    const latePromise = service.startBackgroundAgent({ parentConversationId: 1, prompt: '迟到' })
-    await until(() => host.spawns.length > 0 && service.listRuns().some((r) => r.kind === 'subagent' && r.status === 'running'), 'durable run 落地')
-    const lateId = service.listRuns().find((r) => r.kind === 'subagent' && r.status === 'running')!.id
-    await service.abort(lateId)
-    const late = await latePromise
-    assert.equal(service.getRun(late.run.id).status, 'aborted')
-    assert.ok(host.guardedAborts.includes(11))
-
-    // 2) 建连前中止 -> nonResumableCode=missing_execution_handle；建连后中止 -> resumable=true
-    host.plan = { rejectOnAbort: true }
-    const noHandleP = service.startBackgroundAgent({ parentConversationId: 1, prompt: '未建连' })
-    await until(() => service.listRuns().some((r) => r.kind === 'subagent' && r.status === 'running'), '未建连 active')
-    const noHandleId = service.listRuns().find((r) => r.kind === 'subagent' && r.status === 'running')!.id
-    await service.abort(noHandleId)
-    await assert.rejects(() => noHandleP)
-    const noHandle = service.getRun(noHandleId)
-    assert.deepEqual([noHandle.status, noHandle.resumable, noHandle.nonResumableCode], ['aborted', false, 'missing_execution_handle'])
-
-    host.plan = { executionConversationId: 41, rejectOnAbort: true }
-    const withHandle = await service.startBackgroundAgent({ parentConversationId: 1, prompt: '建连后' })
-    await service.abort(withHandle.run.id)
-    const withHandleRun = service.getRun(withHandle.run.id)
-    assert.deepEqual([withHandleRun.status, withHandleRun.resumable, withHandleRun.nonResumableCode], ['aborted', true, undefined])
+    const { host, service, start, spawns, guardedAborts, plan } = setup(t, [[1], [11, 1], [31, 1], [41, 1], [51, 1]])
+    // 1) 迟到 onResolved 补杀；2) 建连前后对比可续接标记
+    for (const [child, prompt, late] of [[11, '迟到', true], [undefined, '未建连', false], [41, '建连后', false]] as const) {
+      const launching = start(1, child, prompt, late)
+      const running = () => service.listRuns().find((r) => r.kind === 'subagent' && r.status === 'running')
+      if (child !== undefined && !late) await launching
+      else await until(() => spawns.length > 0 && !!running(), `${prompt} active`)
+      const { id } = running()!
+      await service.abort(id)
+      if (child === undefined) await assert.rejects(launching)
+      else assert.equal((await launching).run.id, id)
+      const run = service.getRun(id)
+      assert.equal(run.status, 'aborted')
+      if (late) assert.ok(guardedAborts.includes(11))
+      else assert.deepEqual([run.resumable, run.nonResumableCode], child ? [true, undefined] : [false, 'missing_execution_handle'])
+    }
 
     // 3) 同步 SubagentWorkflow 取消
-    host.plan = { executionConversationId: 31 }
+    plan.child = 31
     const syncRun = await service.run({ conversationId: 1, script: SYNC_SCRIPT })
     await until(() => service.getRun(syncRun.id).nodes?.some((n) => n.status === 'running') === true, 'agent running')
     await service.abort(syncRun.id)
@@ -177,20 +172,18 @@ describe('WorkflowService 级联取消', () => {
     assert.deepEqual([finalSync.status, finalSync.resumable, finalSync.nonResumableCode], ['aborted', true, undefined])
     assert.equal(finalSync.nodes?.some((n) => n.status === 'running' || n.status === 'pending'), false)
     assert.deepEqual([finalSync.nodes?.[0]?.status, typeof finalSync.nodes?.[0]?.settledAt, finalSync.nodes?.[0]?.error], ['aborted', 'number', 'Workflow aborted.'])
-    assert.ok(host.guardedAborts.includes(31))
+    assert.ok(guardedAborts.includes(31))
 
     // 4) resume 显式授权透传
-    host.spawns.length = 0
-    let call = 0
-    host.spawnAgent = async (req: AgentSpawnRequest) => {
-      host.spawns.push(req as unknown as Record<string, unknown>)
-      call += 1
+    spawns.length = 0
+    host.spawnAgent = async (req) => {
+      const call = spawns.push(req)
       req.onResolved?.({ conversationId: 50 + call, effectiveCwd: '/tmp' })
       return `ok-${call}`
     }
     const resumed = await service.run({ conversationId: 1, script: RESUME_SCRIPT })
     assert.deepEqual(await service.wait(resumed.id), ['ok-1', 'ok-2'])
-    const resumeSpawn = host.spawns[1] as { resume?: string; meta?: AgentNamespacedMeta }
+    const resumeSpawn = spawns[1]!
     assert.equal(parseWorkflowSpawnMeta(resumeSpawn.meta).maxSubagentDepth, 3)
     assert.equal(typeof resumeSpawn.resume, 'string')
   })

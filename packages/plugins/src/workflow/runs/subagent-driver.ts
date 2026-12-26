@@ -55,9 +55,12 @@ function baseSpawnFromSpec(spec: PersistedSubagentSpec, runId?: string): Partial
   })
 }
 
-export type SubagentSpawnMode =
-  | { isReattach: false; originalRequest: AgentSpawnRequest }
-  | { isReattach: true }
+interface BackgroundOptions {
+  parentToolCallId?: string
+  label?: string
+  notifyParentOnSettle?: boolean
+  replayedFrom?: string
+}
 
 function subagentNode(label: string, startedAt: number, spec: Pick<PersistedSubagentSpec, 'agentType' | 'model' | 'gate'>): WorkflowNodeState {
   return compactObj<WorkflowNodeState>({
@@ -74,17 +77,10 @@ function subagentNode(label: string, startedAt: number, spec: Pick<PersistedSuba
 
 type SpawnOutcome = { ok: true; raw: unknown } | { ok: false; error: unknown }
 
-export interface SettleSubagentOptions {
-  run: ActiveRun
-  node: WorkflowNodeState
-  outcome: SpawnOutcome
-  executionInfo: AgentExecutionInfo | undefined
-  gateResult: AgentGateResult | undefined
-  agentId: string
-  gateCommand: string | undefined
-  isReattach: boolean
-  onResolvedFiredAtSettle: boolean
-  onPreResolveCallerRejection?: (error: unknown) => void
+interface SpawnState {
+  execution?: AgentExecutionInfo
+  gate?: AgentGateResult
+  earlyFailure?: unknown
 }
 
 export class SubagentRunDriver {
@@ -95,7 +91,7 @@ export class SubagentRunDriver {
 
   async startBackgroundAgent(
     request: AgentSpawnRequest,
-    options?: { parentToolCallId?: string; label?: string; notifyParentOnSettle?: boolean; replayedFrom?: string },
+    options?: BackgroundOptions,
   ): Promise<{ run: WorkflowRunSummary; execution?: AgentExecutionInfo }> {
     const release = reserveRun()
     let transferred = false
@@ -108,7 +104,7 @@ export class SubagentRunDriver {
 
   private async launchBackgroundAgent(
     request: AgentSpawnRequest,
-    options: { parentToolCallId?: string; label?: string; notifyParentOnSettle?: boolean; replayedFrom?: string } | undefined,
+    options: BackgroundOptions | undefined,
     transferAdmission: () => () => void,
   ): Promise<{ run: WorkflowRunSummary; execution?: AgentExecutionInfo }> {
     encodeBoundedJson(request, MAX_WORKER_MESSAGE_BYTES, 'background subagent request')
@@ -174,18 +170,13 @@ export class SubagentRunDriver {
     const run = await this.core.registerAndPersistActiveRun(header, detail, transferAdmission(), { initialNode: node })
     this.core.emitEventSafe('workflow.updated', { run: this.core.liveSummaryOf(run) })
 
-    const { horizonGate, preResolveError, getExecution } = this.driveSubagentRun(run, node, spec, {
-      isReattach: false,
-      originalRequest: request,
-    })
-
-    await horizonGate
-    const earlyFailure = preResolveError()
-    if (earlyFailure !== undefined) {
+    const { ready, state } = this.driveSubagentRun(run, node, spec, request)
+    await ready
+    if (state.earlyFailure !== undefined) {
       await run.done
-      throw earlyFailure
+      throw state.earlyFailure
     }
-    return compactObj({ run: this.core.liveSummaryOf(run), execution: getExecution() })
+    return compactObj({ run: this.core.liveSummaryOf(run), execution: state.execution })
   }
 
   async resumeSubagentByRunId(
@@ -258,97 +249,68 @@ export class SubagentRunDriver {
     run.progress.setNode(0, node, true)
     this.core.active.set(header.id, run)
 
-    const { horizonGate } = this.driveSubagentRun(run, node, resumedSpec, { isReattach: true })
-    return (run.header as SubagentRunHeader).execution?.conversationId !== undefined ? horizonGate : undefined
+    const { ready } = this.driveSubagentRun(run, node, resumedSpec)
+    return (run.header as SubagentRunHeader).execution?.conversationId !== undefined ? ready : undefined
   }
 
-  private driveSubagentRun(
-    run: ActiveRun,
-    node: WorkflowNodeState,
-    spec: PersistedSubagentSpec,
-    mode: SubagentSpawnMode,
-  ): { horizonGate: Promise<void>; preResolveError: () => unknown; getExecution: () => AgentExecutionInfo | undefined } {
+  private driveSubagentRun(run: ActiveRun, node: WorkflowNodeState, spec: PersistedSubagentSpec, request?: AgentSpawnRequest) {
     const { host, redact } = this.core.deps
     const header = run.header as SubagentRunHeader
-    let executionInfo: AgentExecutionInfo | undefined = header.execution
-    let gateResult: AgentGateResult | undefined
-    let onResolvedFired = false
-    let setupTimedOut = false
-    let earlyFailure: unknown
-    let settledOnce = false
-
-    let resolveHorizon: () => void = () => {}
-    const horizonGate = new Promise<void>((r) => {
-      resolveHorizon = r
-    })
-
+    const state: SpawnState = { execution: header.execution }
+    let stage: 'starting' | 'running' | 'settled' | 'timedOut' = 'starting'
+    const terminal = () => stage === 'settled' || stage === 'timedOut'
+    const parentSignal = request?.signal
+    const onParentAbort = () => {
+      if (stage === 'starting' && !this.core.isRunSuspending(run)) run.abort.abort()
+    }
+    let resolveReady!: () => void
+    const ready = new Promise<void>((resolve) => { resolveReady = resolve })
+    const releaseSetup = () => {
+      clearTimeout(setupTimer)
+      parentSignal?.removeEventListener('abort', onParentAbort)
+      resolveReady()
+    }
+    const finish = (outcome: SpawnOutcome, timedOut = false) => {
+      if (terminal()) return
+      const rejected = request !== undefined && stage === 'starting' && !outcome.ok
+      if (rejected) state.earlyFailure = outcome.error
+      stage = timedOut ? 'timedOut' : 'settled'
+      releaseSetup()
+      return this.settleSubagent(run, node, spec, state, outcome, rejected)
+    }
     const setupTimer = setTimeout(() => {
       const error = new HelmxError('workflow_setup_timeout', `后台子代理 ${run.runId} 在 ${RUN_SETUP_TIMEOUT_MS}ms 内未建立执行句柄`, 504)
-      setupTimedOut = true
-      earlyFailure = error
-      detachParentSignal()
-      resolveHorizon()
-      void settleOnce({ ok: false, error })
+      void finish({ ok: false, error }, true)
       run.abort.abort()
       for (const childId of run.childConversations) abortChildConversation(host, run, childId)
     }, RUN_SETUP_TIMEOUT_MS)
     setupTimer.unref?.()
-    const settleOnce = (outcome: SpawnOutcome): Promise<void> => {
-      if (settledOnce) return Promise.resolve()
-      settledOnce = true
-      clearTimeout(setupTimer)
-      if (!outcome.ok && !mode.isReattach && !onResolvedFired) earlyFailure ??= outcome.error
-      const settled = this.settleSubagent({
-        run,
-        node,
-        outcome,
-        executionInfo,
-        gateResult,
-        agentId: spec.agentId,
-        gateCommand: spec.gate,
-        isReattach: mode.isReattach,
-        onResolvedFiredAtSettle: onResolvedFired,
-        onPreResolveCallerRejection: (err) => {
-          earlyFailure ??= err
-          resolveHorizon()
-        },
-      })
-      resolveHorizon()
-      return settled
-    }
-
-    const originalRequest = mode.isReattach ? undefined : mode.originalRequest
-    const parentSignal = originalRequest?.signal
-    const onParentAbort = (): void => {
-      if (!settledOnce && !this.core.isRunSuspending(run) && !onResolvedFired) run.abort.abort()
-    }
     parentSignal?.addEventListener('abort', onParentAbort, { once: true })
-    const detachParentSignal = () => parentSignal?.removeEventListener('abort', onParentAbort)
 
     run.abort.signal.addEventListener(
       'abort',
       () => {
-        if (settledOnce) return
+        if (terminal()) return
         if (!this.core.isRunSuspending(run)) {
           for (const childId of [...run.childConversations]) abortChildConversation(host, run, childId)
         }
         queueMicrotask(() => {
-          void settleOnce({ ok: false, error: new HelmxError('aborted', '后台子代理执行已取消', 409) })
+          void finish({ ok: false, error: new HelmxError('aborted', '后台子代理执行已取消', 409) })
         })
       },
       { once: true },
     )
 
     const onResolved = (raw: unknown): void => {
-      if (settledOnce) {
-        if (setupTimedOut && typeof raw === 'object' && raw !== null && 'conversationId' in raw && typeof raw.conversationId === 'number') {
+      if (terminal()) {
+        if (stage === 'timedOut' && typeof raw === 'object' && raw !== null && 'conversationId' in raw && typeof raw.conversationId === 'number') {
           void abortChildConversation(host, run, raw.conversationId)
         }
         return
       }
       encodeBoundedJson(raw, MAX_WORKER_MESSAGE_BYTES, 'background subagent execution info')
       const info = sanitizeAgentExecutionInfo(raw, { agentId: spec.agentId })
-      executionInfo = info
+      state.execution = info
       if (info.nodeId !== undefined) node.nodeId = info.nodeId
       if (info.conversationId !== undefined) {
         node.conversationId = info.conversationId
@@ -365,19 +327,17 @@ export class SubagentRunDriver {
       header.updatedAt = Date.now()
       void this.core.persistRun(run, true).catch((e) => writeRedactedStderr(redact, `workflow ${run.runId}: flush onResolved failed`, e))
       this.core.emitEventSafe('workflow.updated', { run: this.core.liveSummaryOf(run) })
-      onResolvedFired = true
-      clearTimeout(setupTimer)
-      detachParentSignal()
-      resolveHorizon()
-      originalRequest?.onResolved?.(info)
+      stage = 'running'
+      releaseSetup()
+      request?.onResolved?.(info)
     }
 
     const onGateResult = (raw: unknown): void => {
       encodeBoundedJson(raw, MAX_WORKER_MESSAGE_BYTES, 'background subagent gate result')
       const gate = sanitizeAgentGateResult(raw, { agentId: spec.agentId })
-      gateResult = gate
+      state.gate = gate
       node.gate = compactObj({ ok: gate.ok, output: redact(gate.output), exitCode: gate.exitCode, timedOut: gate.timedOut })
-      originalRequest?.onGateResult?.(gate)
+      request?.onGateResult?.(gate)
     }
 
     let currentTurnAbort = new AbortController()
@@ -392,7 +352,7 @@ export class SubagentRunDriver {
     let pendingRestart: PendingRestart | undefined
 
     run.restartSubagent = (options: InPlaceSubagentRestartOptions): Promise<InPlaceSubagentRestartResult> => {
-      if (settledOnce || run.abort.signal.aborted || this.core.isRunSuspending(run)) {
+      if (terminal() || run.abort.signal.aborted || this.core.isRunSuspending(run)) {
         return Promise.reject(new HelmxError('switch_model_run_not_running', `运行 ${run.runId} 已终态或正在取消，无法原地重启切换模型`, 409, { runId: run.runId }))
       }
       const childId = node.conversationId
@@ -410,7 +370,7 @@ export class SubagentRunDriver {
       })
     }
 
-    const convId = mode.isReattach ? header.execution?.conversationId : undefined
+    const convId = request ? undefined : header.execution?.conversationId
     const sharedDriverFields = compactObj({
       parentConversationId: header.conversationId,
       agentId: spec.agentId,
@@ -419,114 +379,79 @@ export class SubagentRunDriver {
       onResolved,
       onGateResult: spec.gate !== undefined ? onGateResult : undefined,
     })
-    const buildInitialProto = (signal: AbortSignal): AgentSpawnRequest =>
-      mode.isReattach
-        ? compactObj({
-            ...sharedDriverFields,
-            prompt: spec.prompt,
-            requestId: spec.requestId,
-            ...(convId !== undefined
-              ? { reattach: compactObj({ conversationId: convId, effectiveCwd: header.execution?.effectiveCwd }) }
-              : {
-                  nodeId: spec.nodeId,
-                  cwd: spec.cwd,
-                  model: spec.model,
-                  effort: spec.effort,
-                  fork: spec.fork,
-                  attachments: spec.attachments,
-                  resume: spec.resume,
-                }),
-            signal,
-          })
-        : compactObj({
-            ...mode.originalRequest,
-            title:
-              mode.originalRequest.title ??
-              (mode.originalRequest.resume === undefined && mode.originalRequest.reattach === undefined ? header.name : undefined),
-            parentToolCallId: header.parentToolCallId ?? mode.originalRequest.parentToolCallId,
-            agentId: spec.agentId,
-            requestId: spec.requestId,
-            meta: withWorkflowSpawnMeta(mode.originalRequest.meta, { runId: run.runId }),
-            onResolved,
-            onGateResult: spec.gate !== undefined ? onGateResult : undefined,
-            signal,
-          })
-
     if (this.core.closed || this.core.isHostClosing() || parentSignal?.aborted) run.abort.abort()
 
     void (async () => {
-      let currentProto = buildInitialProto(currentTurnAbort.signal)
-      let firstAttempt = true
-      const finish = async (outcome: SpawnOutcome): Promise<void> => {
-        detachParentSignal()
-        resolveHorizon()
-        await settleOnce(outcome)
-      }
+      const { agentId, requestId, prompt, nodeId, cwd, model, effort, fork, attachments, resume } = spec
+      const callbacks = { onResolved, onGateResult: sharedDriverFields.onGateResult, signal: currentTurnAbort.signal }
+      let currentProto: AgentSpawnRequest = request
+        ? compactObj({
+            ...request, ...callbacks, agentId, requestId,
+            title: request.title ?? (request.resume === undefined && request.reattach === undefined ? header.name : undefined),
+            parentToolCallId: header.parentToolCallId ?? request.parentToolCallId,
+            meta: withWorkflowSpawnMeta(request.meta, { runId: run.runId }),
+          })
+        : compactObj({
+            ...sharedDriverFields, prompt, requestId, signal: currentTurnAbort.signal,
+            ...(convId === undefined ? { nodeId, cwd, model, effort, fork, attachments, resume }
+              : { reattach: compactObj({ conversationId: convId, effectiveCwd: header.execution?.effectiveCwd }) }),
+          })
+      let waitForRuntime = !request && convId === undefined
       try {
         while (true) {
           let outcome: SpawnOutcome
           try {
-            if (firstAttempt && mode.isReattach && convId === undefined) await this.runtimeReadyGate
+            if (waitForRuntime) await this.runtimeReadyGate
             if (run.abort.signal.aborted) throw new HelmxError('aborted', '后台子代理已取消', 409)
             outcome = { ok: true, raw: await trackRunWork(run, host.spawnAgent(currentProto)) }
           } catch (error) {
             outcome = { ok: false, error }
           }
-          firstAttempt = false
+          waitForRuntime = false
 
-          const restartReq = pendingRestart
-          if (restartReq !== undefined) {
-            pendingRestart = undefined
+          const restart = pendingRestart
+          if (!restart) {
+            await finish(outcome)
+            return
+          }
+          pendingRestart = undefined
+          try {
             if (run.abort.signal.aborted || this.core.isRunSuspending(run)) {
-              run.restartingInPlace = false
-              restartReq.reject(new HelmxError('aborted', `运行 ${run.runId} 已取消，中止原地切模型重启`, 409, { runId: run.runId }))
-              await finish({ ok: false, error: new HelmxError('aborted', '后台子代理已取消', 409) })
-              return
+              outcome = { ok: false, error: new HelmxError('aborted', '后台子代理已取消', 409) }
+              throw new HelmxError('aborted', `运行 ${run.runId} 已取消，中止原地切模型重启`, 409, { runId: run.runId })
             }
             const childId = node.conversationId
             if (childId === undefined) {
-              run.restartingInPlace = false
-              restartReq.reject(new HelmxError('switch_model_target_not_ready', `运行 ${run.runId} 缺少子会话句柄`, 409, { runId: run.runId }))
-              await finish(outcome)
-              return
+              throw new HelmxError('switch_model_target_not_ready', `运行 ${run.runId} 缺少子会话句柄`, 409, { runId: run.runId })
             }
-            try {
-              const applied = await restartReq.options.applyModelUpdate(childId)
-              const nextAttempt = (node.attempt ?? 1) + 1
-              node.attempt = nextAttempt
-              this.core.setActiveNodeModel(run, node, redact(applied.model), applied.thinkingLevel)
-              delete node.error
-              gateResult = undefined
-              await this.core.persistRun(run, true)
-              this.core.emitEventSafe('workflow.updated', { run: this.core.liveSummaryOf(run) })
+            const applied = await restart.options.applyModelUpdate(childId)
+            const attempt = (node.attempt ?? 1) + 1
+            node.attempt = attempt
+            this.core.setActiveNodeModel(run, node, redact(applied.model), applied.thinkingLevel)
+            delete node.error
+            state.gate = undefined
+            await this.core.persistRun(run, true)
+            this.core.emitEventSafe('workflow.updated', { run: this.core.liveSummaryOf(run) })
 
-              currentTurnAbort = new AbortController()
-              if (run.abort.signal.aborted) currentTurnAbort.abort()
-              currentProto = compactObj({
-                ...sharedDriverFields,
-                prompt: restartReq.options.prompt ?? SUBAGENT_MODEL_SWITCH_PROMPT,
-                resume: String(childId),
-                requestId: `${spec.requestId}:restart:${nextAttempt}`,
-                model: applied.model,
-                effort: applied.thinkingLevel,
-                signal: currentTurnAbort.signal,
-              })
-              run.restartingInPlace = false
-              restartReq.resolve(
-                compactObj({ nodeId: node.id, conversationId: childId, model: applied.model, thinkingLevel: applied.thinkingLevel, attempt: nextAttempt }),
-              )
-              continue
-            } catch (restartErr) {
-              run.restartingInPlace = false
-              restartReq.reject(restartErr)
-              await finish(outcome)
-              return
-            }
+            currentTurnAbort = new AbortController()
+            if (run.abort.signal.aborted) currentTurnAbort.abort()
+            currentProto = compactObj({
+              ...sharedDriverFields,
+              prompt: restart.options.prompt ?? SUBAGENT_MODEL_SWITCH_PROMPT,
+              resume: String(childId),
+              requestId: `${requestId}:restart:${attempt}`,
+              model: applied.model,
+              effort: applied.thinkingLevel,
+              signal: currentTurnAbort.signal,
+            })
+            run.restartingInPlace = false
+            restart.resolve(compactObj({ nodeId: node.id, conversationId: childId, model: applied.model, thinkingLevel: applied.thinkingLevel, attempt }))
+          } catch (error) {
+            run.restartingInPlace = false
+            restart.reject(error)
+            await finish(outcome)
+            return
           }
-
-          if (!outcome.ok && !onResolvedFired) earlyFailure ??= outcome.error
-          await finish(outcome)
-          return
         }
       } finally {
         run.restartingInPlace = false
@@ -535,39 +460,35 @@ export class SubagentRunDriver {
       }
     })()
 
-    return { horizonGate, preResolveError: () => earlyFailure, getExecution: () => executionInfo }
+    return { ready, state }
   }
 
-  private async settleSubagent(options: SettleSubagentOptions): Promise<void> {
-    const { run, node, outcome, executionInfo, gateResult, agentId, gateCommand, isReattach, onResolvedFiredAtSettle, onPreResolveCallerRejection } = options
+  private async settleSubagent(
+    run: ActiveRun, node: WorkflowNodeState, spec: PersistedSubagentSpec, state: SpawnState,
+    outcome: SpawnOutcome, rejectedBeforeSetup: boolean,
+  ): Promise<void> {
     const { redact } = this.core.deps
     let effective = outcome
-    if (effective.ok) {
+    if (outcome.ok) {
       try {
-        encodeBoundedJson(effective.raw, MAX_WORKER_MESSAGE_BYTES, 'background subagent result')
-        const redacted = redactJsonValue(effective.raw, redact)
-        encodeBoundedJson(redacted, MAX_WORKER_MESSAGE_BYTES, 'redacted background subagent result')
-        effective = { ok: true, raw: redacted }
+        encodeBoundedJson(outcome.raw, MAX_WORKER_MESSAGE_BYTES, 'background subagent result')
+        const raw = redactJsonValue(outcome.raw, redact)
+        encodeBoundedJson(raw, MAX_WORKER_MESSAGE_BYTES, 'redacted background subagent result')
+        if (run.abort.signal.aborted) throw new HelmxError('aborted', '后台子代理执行已取消', 409)
+        if (state.gate && !state.gate.ok) throw new HelmxError('gate_failed', state.gate.output, 502)
+        if (spec.gate !== undefined && state.gate === undefined && state.execution?.executionId !== undefined) {
+          throw agentGateResultMissingError({ agentId: spec.agentId, executionId: state.execution.executionId, command: spec.gate })
+        }
+        effective = { ok: true, raw }
+      } catch (error) {
+        effective = { ok: false, error }
       }
-      catch (error) { effective = { ok: false, error } }
-    }
-    if (effective.ok && run.abort.signal.aborted) {
-      effective = { ok: false, error: new HelmxError('aborted', '后台子代理执行已取消', 409) }
-    }
-    if (effective.ok && gateResult !== undefined && !gateResult.ok) {
-      effective = { ok: false, error: new HelmxError('gate_failed', gateResult.output, 502) }
-    }
-    if (effective.ok && gateCommand !== undefined && gateResult === undefined && executionInfo?.executionId !== undefined) {
-      effective = { ok: false, error: agentGateResultMissingError({ agentId, executionId: executionInfo.executionId, command: gateCommand }) }
     }
 
     await this.core.executeSettlement(run, (hostClosing) => {
       const completed = effective.ok && !run.abort.signal.aborted && !run.suspended
       const suspending = !completed && this.core.isRunSuspending(run)
-      if (!suspending && !isReattach && !onResolvedFiredAtSettle && !outcome.ok) {
-        run.header.notifyParentOnSettle = false
-        onPreResolveCallerRejection?.(outcome.error)
-      }
+      if (!suspending && rejectedBeforeSetup) run.header.notifyParentOnSettle = false
       if (node.conversationId !== undefined) {
         const { model, thinkingLevel } = readConversationModelSpec(this.core.deps.host, node.conversationId)
         applyNodeModelSpec(node, model !== undefined ? redact(model) : undefined, thinkingLevel)

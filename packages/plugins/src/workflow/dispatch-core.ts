@@ -24,29 +24,25 @@ import {
 import type { BackgroundPolicy } from './background.js'
 import { canonicalJsonStringify, EFFORT_LEVELS, executionResumeRef, isValidAttachments } from './dsl/boundary.js'
 import { WORKFLOW_REFERENCE_INPUT } from './references.js'
-import { WORKFLOW_SKILL_SOURCE_SCHEMA, deriveSubagentNameFromPrompt, type PersistedSubagentSpec, type RunHeader, type WorkflowService } from './runs/index.js'
+import { WORKFLOW_SKILL_SOURCE_SCHEMA, deriveSubagentNameFromPrompt, type PersistedSubagentSpec, type WorkflowService } from './runs/index.js'
 import { compactObj, subagentExecutionOf } from './runs/run-repository.js'
 
-function executionFields(info: AgentExecutionInfo, presentation: boolean) {
+export function executionOf(info: AgentExecutionInfo) {
   const { worktree } = extractWorktreeExecutionMeta(info)
   return compactObj({
     nodeId: info.nodeId,
     conversationId: info.conversationId,
     executionId: info.executionId,
     effectiveCwd: info.effectiveCwd,
-    worktree: worktree === undefined ? undefined : presentation
-      ? compactObj({ id: worktree.id || undefined, path: worktree.path, branch: worktree.branch })
-      : { ...worktree },
+    worktree: worktree && { ...worktree },
   })
 }
 
-export function executionOf(info: AgentExecutionInfo): Record<string, unknown> {
-  return executionFields(info, false)
-}
-
-export function presentationExecutionOf(info: AgentExecutionInfo): Record<string, unknown> | undefined {
-  const fields = executionFields(info, true)
-  return Object.keys(fields).length > 0 ? fields : undefined
+export function presentationExecutionOf(fields: ReturnType<typeof executionOf> | undefined) {
+  if (!fields || Object.keys(fields).length === 0) return undefined
+  const { worktree } = fields
+  if (!worktree) return fields
+  return { ...fields, worktree: compactObj({ id: worktree.id || undefined, path: worktree.path, branch: worktree.branch }) }
 }
 
 type SubagentSignatureInput = Omit<PersistedSubagentSpec, 'agentId' | 'requestId' | 'gateTimeoutMs'>
@@ -76,7 +72,7 @@ function subagentCallSignature(input: SubagentSignatureInput, redact: (text: str
 }
 
 export class InflightSubagentRegistry {
-  private readonly entries = new Map<string, { readonly token: symbol; readonly callId?: string }>()
+  private readonly entries = new Map<string, { readonly callId?: string }>()
 
   findConflict(key: string, callId: string | undefined): { callId?: string } | undefined {
     const existing = this.entries.get(key)
@@ -85,17 +81,13 @@ export class InflightSubagentRegistry {
   }
 
   claim(key: string, callId: string | undefined): () => void {
-    const token = Symbol('subagent-claim')
-    this.entries.set(key, compactObj({ token, callId }))
+    const claim = { callId }
+    this.entries.set(key, claim)
     return () => {
-      if (this.entries.get(key)?.token === token) this.entries.delete(key)
+      if (this.entries.get(key) === claim) this.entries.delete(key)
     }
   }
 }
-
-type SubagentResumeResolution =
-  | { ok: true; resume: string; inheritedAgentType?: string }
-  | { ok: false; reason: string }
 
 function activeRunMatchesTarget(run: ReturnType<WorkflowService['listActiveSubagentRuns']>[number], target: string): boolean {
   return (
@@ -106,91 +98,49 @@ function activeRunMatchesTarget(run: ReturnType<WorkflowService['listActiveSubag
   )
 }
 
-function formatRunningResumeReason(opts: {
-  subject: string
-  isWorkflow?: boolean
-  notifyParentOnSettle: boolean | undefined
-  steer?: boolean
-}): string {
-  const constraint = opts.isWorkflow
-    ? 'resume only continues settled single-subagent runs'
-    : 'resume only continues settled subagents'
-  const settlementNote =
-    opts.notifyParentOnSettle === true
-      ? '; its result will be delivered automatically upon settlement'
-      : '; this run has no parent settlement notification'
-  const steerHint = opts.steer ? '; use workflow_steer for mid-run guidance' : ''
-  return `${opts.subject} is still running (${constraint})${settlementNote}${steerHint}`
+function rejectRunning(subject: string, notify: boolean | undefined, steer = false, workflow = false): never {
+  const constraint = workflow ? 'settled single-subagent runs' : 'settled subagents'
+  const steerHint = steer ? '; use workflow_steer for mid-run guidance' : ''
+  badArg(`${subject} is still running (resume only continues ${constraint}); ${settlementNote(notify)}${steerHint}`)
 }
 
-function resolveSubagentResume(input: {
-  rawResume: string
-  conversationId: number
-  callId: string | undefined
-  explicitAgentType: string | undefined
-  isHumanOwner: boolean
-  findRunHeader?: (runId: string) => RunHeader | undefined
-  listActiveSubagentRuns?: WorkflowService['listActiveSubagentRuns']
-}): SubagentResumeResolution {
-  const { rawResume, conversationId, callId, explicitAgentType, isHumanOwner, findRunHeader, listActiveSubagentRuns } = input
-  let normalizedResume = rawResume
-  let inheritedAgentType: string | undefined
+function settlementNote(notify: boolean | undefined): string {
+  return notify === true ? 'its result will be delivered automatically upon settlement' : 'this run has no parent settlement notification'
+}
 
-  const header = findRunHeader?.(rawResume)
+function resolveSubagentResume(
+  workflows: WorkflowService,
+  { conversationId, callId }: WorkflowDispatchCallContext,
+  resume: string,
+  agentType: string | undefined,
+  isHumanOwner: boolean,
+) {
+  const header = workflows.findRunHeader?.(resume)
   if (header !== undefined) {
     if (header.conversationId !== conversationId) {
-      return { ok: false, reason: `Run '${rawResume}' belongs to conversation ${header.conversationId}, not current conversation ${conversationId}; refusing cross-conversation resume` }
-    }
-    if (header.kind !== 'subagent') {
-      return header.status === 'running' || header.phase !== 'settled'
-        ? {
-            ok: false,
-            reason: formatRunningResumeReason({
-              subject: `Workflow run '${header.id}'`,
-              isWorkflow: true,
-              notifyParentOnSettle: header.notifyParentOnSettle,
-            }),
-          }
-        : { ok: false, reason: `Run '${header.id}' is a DSL workflow run, not a single subagent; use SubagentWorkflow({ resumeFromRunId: "${header.id}" }) to replay from checkpoint` }
+      badArg(`Run '${resume}' belongs to conversation ${header.conversationId}, not current conversation ${conversationId}; refusing cross-conversation resume`)
     }
     if (header.status === 'running' || header.phase !== 'settled') {
-      return {
-        ok: false,
-        reason: formatRunningResumeReason({
-          subject: `Subagent run '${header.id}'`,
-          notifyParentOnSettle: header.notifyParentOnSettle,
-          steer: isHumanOwner && header.execution?.conversationId !== undefined,
-        }),
-      }
+      if (header.kind !== 'subagent') rejectRunning(`Workflow run '${header.id}'`, header.notifyParentOnSettle, false, true)
+      rejectRunning(`Subagent run '${header.id}'`, header.notifyParentOnSettle, isHumanOwner && header.execution?.conversationId !== undefined)
+    }
+    if (header.kind !== 'subagent') {
+      badArg(`Run '${header.id}' is a DSL workflow run, not a single subagent; use SubagentWorkflow({ resumeFromRunId: "${header.id}" }) to replay from checkpoint`)
     }
     const exec = header.execution
-    const targetRef = executionResumeRef(exec)
-    if (targetRef === undefined) {
-      return { ok: false, reason: `Subagent run '${header.id}' (${header.status}) has no resumable execution handle (child execution was never established); start a fresh subagent call instead` }
-    }
-    normalizedResume = targetRef
-    if (exec?.conversationId === undefined && exec?.executionId !== undefined && explicitAgentType === undefined && header.agentType !== undefined) {
-      inheritedAgentType = header.agentType
-    }
+    resume = executionResumeRef(exec) ?? badArg(`Subagent run '${header.id}' (${header.status}) has no resumable execution handle (child execution was never established); start a fresh subagent call instead`)
+    if (exec?.conversationId === undefined && exec?.executionId !== undefined) agentType ??= header.agentType
   }
 
-  const activeMatch = (listActiveSubagentRuns?.(conversationId) ?? []).find(
-    (run) => (callId === undefined || run.parentToolCallId !== callId) && activeRunMatchesTarget(run, normalizedResume),
+  const active = workflows.listActiveSubagentRuns?.(conversationId)?.find(
+    (run) => (callId === undefined || run.parentToolCallId !== callId) && activeRunMatchesTarget(run, resume),
   )
-  if (activeMatch !== undefined) {
-    const isNativeActive =
-      activeMatch.execution?.conversationId !== undefined || (activeMatch.execution?.executionId === undefined && /^\d+$/.test(normalizedResume))
-    return {
-      ok: false,
-      reason: formatRunningResumeReason({
-        subject: `Subagent target '${normalizedResume}' (active run '${activeMatch.runId}')`,
-        notifyParentOnSettle: activeMatch.notifyParentOnSettle ?? findRunHeader?.(activeMatch.runId)?.notifyParentOnSettle,
-        steer: isHumanOwner && isNativeActive,
-      }),
-    }
+  if (active) {
+    const native = active.execution?.conversationId !== undefined || (active.execution?.executionId === undefined && /^\d+$/.test(resume))
+    rejectRunning(`Subagent target '${resume}' (active run '${active.runId}')`,
+      active.notifyParentOnSettle ?? workflows.findRunHeader?.(active.runId)?.notifyParentOnSettle, isHumanOwner && native)
   }
-
-  return compactObj({ ok: true as const, resume: normalizedResume, inheritedAgentType })
+  return { resume, agentType }
 }
 
 const executionBaseFields = {
@@ -319,14 +269,9 @@ export const workflowToolInputSchema = s.object({
 })
 
 export class WorkflowDispatchError extends HelmxError {
-  readonly toolMessage: string
-  readonly toolResult: string
-
-  constructor(code: string, message: string, status: number, toolResult = message, toolMessage = message) {
+  constructor(code: string, message: string, status: number, readonly toolResult = message) {
     super(code, message, status)
     this.name = 'WorkflowDispatchError'
-    this.toolMessage = toolMessage
-    this.toolResult = toolResult
   }
 }
 
@@ -351,44 +296,24 @@ export interface WorkflowDispatchCallContext extends Pick<PluginToolContext, 'co
   onResolved?: (info: AgentExecutionInfo) => void
 }
 
-export type SubagentDispatchOutcome =
-  | {
-      kind: 'background'
-      runId: string
-      status: string
-      execution?: AgentExecutionInfo
-      payload: { ok: true; background: true; runId: string; status: string; execution?: Record<string, unknown> }
-    }
-  | {
-      kind: 'sync'
-      result: unknown
-      execution?: AgentExecutionInfo
-      payload: { ok: true; result: unknown; execution?: Record<string, unknown> }
-    }
-
-export type WorkflowGraphDispatchOutcome =
-  | { kind: 'background'; run: WorkflowRunSummary; payload: { ok: true; background: true; summary: WorkflowRunSummary } }
-  | { kind: 'sync'; run: WorkflowRunSummary; payload: { ok: boolean; summary: WorkflowRunSummary } }
-
 function buildBackgroundSubagentOutcome(
   workflows: WorkflowService,
   runId: string,
   exec?: AgentExecutionInfo,
-): SubagentDispatchOutcome {
+) {
   const summary = workflows.getRun(runId)
   let headerExec = exec
   if (headerExec === undefined) {
     const { header, detail } = workflows.loadRunHeaderAndDetail(runId)
     if (header.kind === 'subagent') headerExec = subagentExecutionOf(header, detail)
   }
-  const payload = compactObj({
+  return compactObj({
     ok: true as const,
     background: true as const,
     runId: summary.id,
     status: summary.status,
     execution: headerExec !== undefined ? executionOf(headerExec) : undefined,
   })
-  return compactObj({ kind: 'background' as const, runId: summary.id, status: summary.status, execution: headerExec, payload })
 }
 
 function badArg(message: string, toolResult = message): never {
@@ -408,7 +333,7 @@ export async function executeSubagentDispatch(
   deps: WorkflowDispatchCoreDeps,
   args: Record<string, unknown>,
   execCtx: WorkflowDispatchCallContext,
-): Promise<SubagentDispatchOutcome> {
+) {
   const { workflows, assertCanSpawn, resolveBackground, inflightSubagents, syncRunsDoc } = deps
 
   let label: string | undefined
@@ -478,33 +403,18 @@ export async function executeSubagentDispatch(
       ? ctx.host.listConversations().find((c) => c.parentConversationId === execCtx.conversationId && c.parentToolCallId === execCtx.callId)
       : undefined
 
-  let resolvedResume: string | undefined
-  let effectiveAgentType = explicitAgentType
-  if (rawResume !== undefined && existingSyncChild === undefined) {
-    const hostWithOwnership = ctx.host as HelmxPluginContext['host'] & { getConversationOwnership?: (id: number) => 'helmx' | 'human' }
-    const isHumanOwner =
-      typeof hostWithOwnership.getConversationOwnership === 'function'
-        ? hostWithOwnership.getConversationOwnership(execCtx.conversationId) === 'human'
-        : background
-    const resumeResolution = resolveSubagentResume({
-      rawResume,
-      conversationId: execCtx.conversationId,
-      callId: execCtx.callId,
-      explicitAgentType,
-      isHumanOwner,
-      findRunHeader: (runId) => workflows.findRunHeader?.(runId),
-      listActiveSubagentRuns: (convId) => workflows.listActiveSubagentRuns?.(convId) ?? [],
-    })
-    if (!resumeResolution.ok) badArg(resumeResolution.reason)
-    resolvedResume = resumeResolution.resume
-    effectiveAgentType = explicitAgentType ?? resumeResolution.inheritedAgentType
-  }
+  const { resume, agentType } = rawResume === undefined
+    ? { resume: undefined, agentType: explicitAgentType }
+    : resolveSubagentResume(workflows, execCtx, rawResume, explicitAgentType,
+        typeof ctx.host.getConversationOwnership === 'function'
+          ? ctx.host.getConversationOwnership(execCtx.conversationId) === 'human'
+          : background)
 
   // Replay reattaches only the common fields. New calls use these same normalized
   // values for both the deduplication signature and the actual spawn.
   const common = {
     prompt: String(args['prompt']),
-    agentType: effectiveAgentType,
+    agentType,
     isolation: args['isolation'],
     schema: args['schema'] as AgentSpawnRequest['schema'],
     gate: optionalString(args['gate']),
@@ -513,7 +423,7 @@ export async function executeSubagentDispatch(
     nodeId,
     cwd: optionalString(args['cwd']),
     fork: args['fork'] === true ? true : undefined,
-    resume: resolvedResume,
+    resume,
     model: optionalString(args['model']),
     effort: optionalString(args['effort']),
     attachments,
@@ -524,23 +434,17 @@ export async function executeSubagentDispatch(
     const dedupKey = `${execCtx.conversationId}\u0000${signature}`
     const inflightConflict = inflightSubagents.findConflict(dedupKey, execCtx.callId)
     if (inflightConflict !== undefined) {
-      const reason =
-        inflightConflict.callId !== undefined
-          ? `duplicate_subagent_call: identical subagent call is already in flight (callId=${inflightConflict.callId}); reuse that call or pass a distinct label for intentional parallel copies`
-          : 'duplicate_subagent_call: identical subagent call is already in flight; reuse that call or pass a distinct label for intentional parallel copies'
-      throw new WorkflowDispatchError('duplicate_subagent_call', reason, 409, reason)
+      const owner = inflightConflict.callId === undefined ? '' : ` (callId=${inflightConflict.callId})`
+      throw new WorkflowDispatchError('duplicate_subagent_call',
+        `duplicate_subagent_call: identical subagent call is already in flight${owner}; reuse that call or pass a distinct label for intentional parallel copies`, 409)
     }
     const activeDuplicate = (workflows.listActiveSubagentRuns?.(execCtx.conversationId) ?? []).find(
       (run) => (execCtx.callId === undefined || run.parentToolCallId !== execCtx.callId) && subagentCallSignature(run.spec, redact) === signature,
     )
     if (activeDuplicate !== undefined) {
       const notifyOnSettle = activeDuplicate.notifyParentOnSettle ?? workflows.findRunHeader?.(activeDuplicate.runId)?.notifyParentOnSettle
-      const settlementNote =
-        notifyOnSettle === true
-          ? 'its result will be delivered automatically upon settlement'
-          : 'this run has no parent settlement notification'
-      const reason = `duplicate_subagent_call: identical subagent run ${activeDuplicate.runId} is already running (${settlementNote}); pass a distinct label for intentional parallel copies`
-      throw new WorkflowDispatchError('duplicate_subagent_call', reason, 409, reason)
+      const reason = `duplicate_subagent_call: identical subagent run ${activeDuplicate.runId} is already running (${settlementNote(notifyOnSettle)}); pass a distinct label for intentional parallel copies`
+      throw new WorkflowDispatchError('duplicate_subagent_call', reason, 409)
     }
     releaseClaim = inflightSubagents.claim(dedupKey, execCtx.callId)
   }
@@ -562,7 +466,7 @@ export async function executeSubagentDispatch(
     if (background) {
       assertCanSpawn(execCtx.conversationId)
       const started = await workflows.startBackgroundAgent(
-        compactObj({ ...baseSpawnRequest, ...fresh, title: resolvedResume === undefined ? label : undefined }),
+        compactObj({ ...baseSpawnRequest, ...fresh, title: resume === undefined ? label : undefined }),
         compactObj({ parentToolCallId: execCtx.callId, label, notifyParentOnSettle: true }),
       )
       syncRunsDoc?.()
@@ -571,7 +475,7 @@ export async function executeSubagentDispatch(
 
     if (existingSyncChild === undefined) assertCanSpawn(execCtx.conversationId)
     const syncTitle =
-      existingSyncChild === undefined && resolvedResume === undefined
+      existingSyncChild === undefined && resume === undefined
         ? label !== undefined
           ? redact(label)
           : deriveSubagentNameFromPrompt(common.prompt, redact)
@@ -585,12 +489,7 @@ export async function executeSubagentDispatch(
           : { ...fresh, title: syncTitle }),
       }),
     )
-    return compactObj({
-      kind: 'sync' as const,
-      result: raw,
-      execution: resolved,
-      payload: compactObj({ ok: true as const, result: raw, execution: resolved !== undefined ? executionOf(resolved) : undefined }),
-    })
+    return compactObj({ ok: true as const, result: raw, execution: resolved !== undefined ? executionOf(resolved) : undefined })
   } finally {
     releaseClaim?.()
   }
@@ -600,7 +499,7 @@ export async function executeWorkflowGraphDispatch(
   deps: Pick<WorkflowDispatchCoreDeps, 'workflows' | 'assertCanSpawn' | 'resolveBackground' | 'syncRunsDoc'>,
   args: Record<string, unknown>,
   execCtx: Pick<WorkflowDispatchCallContext, 'conversationId' | 'callId' | 'signal' | 'turnReferences'>,
-): Promise<WorkflowGraphDispatchOutcome> {
+) {
   const { workflows, assertCanSpawn, resolveBackground, syncRunsDoc } = deps
   if (args['label'] !== undefined && (typeof args['label'] !== 'string' || args['label'].trim() === '')) {
     badArg('label 必须为非空字符串', 'invalid label: 必须为非空字符串')
@@ -610,65 +509,56 @@ export async function executeWorkflowGraphDispatch(
   }
   const background = dispatchInBackground(resolveBackground, execCtx.conversationId, args['background'])
 
-  const syncOutcome = (run: WorkflowRunSummary): WorkflowGraphDispatchOutcome => {
-    const failed = run.status === 'failed' || run.status === 'aborted'
-    return { kind: 'sync', run, payload: { ok: !failed, summary: run } }
+  const { conversationId, callId, signal, turnReferences } = execCtx
+  const existing = typeof callId === 'string' && callId !== '' ? workflows.findRunByParentToolCall(conversationId, callId) : undefined
+  let runId: string
+  let started: WorkflowRunSummary | undefined
+  if (existing) runId = existing.id
+  else {
+    assertCanSpawn(conversationId)
+    started = await workflows.run(
+      compactObj({
+        script: optionalString(args['script']),
+        scriptPath: optionalString(args['scriptPath']),
+        name: optionalString(args['name']),
+        reference: optionalString(args['reference']),
+        skill: args['skill'] as Parameters<WorkflowService['run']>[0]['skill'],
+        label: args['label']?.trim(),
+        args: args['args'],
+        dateRules: args['dateRules'] as Parameters<WorkflowService['run']>[0]['dateRules'],
+        resumeFromRunId: optionalString(args['resumeFromRunId']),
+        conversationId,
+      }),
+      compactObj({ parentToolCallId: callId, notifyParentOnSettle: background, turnReferences, signal }),
+    )
+    runId = started.id
   }
-  const waitAndFinishSync = async (runId: string): Promise<WorkflowGraphDispatchOutcome> => {
-    const current = workflows.getRun(runId)
-    if (current.status !== 'running') {
-      syncRunsDoc?.()
-      return syncOutcome(current)
-    }
-    const onAbort = () => {
-      if (workflows.isAutoRecoverOnRestart() && workflows.isHostClosing()) return
-      void workflows.abort(runId).catch(() => {})
-    }
-    execCtx.signal?.addEventListener('abort', onAbort, { once: true })
-    if (execCtx.signal?.aborted) onAbort()
-    try {
-      await workflows.wait(runId)
-      if (workflows.isHostClosing() && workflows.isAutoRecoverOnRestart() && execCtx.signal?.aborted) {
-        throw new HelmxError('aborted', '宿主优雅关停挂起，等待重启后重放', 409)
-      }
-      return syncOutcome(workflows.getRun(runId))
-    } finally {
-      execCtx.signal?.removeEventListener('abort', onAbort)
-      syncRunsDoc?.()
-    }
-  }
-
-  if (typeof execCtx.callId === 'string' && execCtx.callId !== '') {
-    const existing = workflows.findRunByParentToolCall(execCtx.conversationId, execCtx.callId)
-    if (existing !== undefined) {
-      if (background) {
-        syncRunsDoc?.()
-        const run = workflows.getRun(existing.id)
-        return { kind: 'background', run, payload: { ok: true, background: true, summary: run } }
-      }
-      return waitAndFinishSync(existing.id)
-    }
-  }
-
-  assertCanSpawn(execCtx.conversationId)
-  const started = await workflows.run(
-    compactObj({
-      script: optionalString(args['script']),
-      scriptPath: optionalString(args['scriptPath']),
-      name: optionalString(args['name']),
-      reference: optionalString(args['reference']),
-      skill: args['skill'] as Parameters<WorkflowService['run']>[0]['skill'],
-      label: args['label']?.trim(),
-      args: args['args'],
-      dateRules: args['dateRules'] as Parameters<WorkflowService['run']>[0]['dateRules'],
-      resumeFromRunId: optionalString(args['resumeFromRunId']),
-      conversationId: execCtx.conversationId,
-    }),
-    compactObj({ parentToolCallId: execCtx.callId, notifyParentOnSettle: background, turnReferences: execCtx.turnReferences, signal: execCtx.signal }),
-  )
   if (background) {
     syncRunsDoc?.()
-    return { kind: 'background', run: started, payload: { ok: true, background: true, summary: started } }
+    return { ok: true, background: true as const, summary: started ?? workflows.getRun(runId) }
   }
-  return waitAndFinishSync(started.id)
+
+  let summary = workflows.getRun(runId)
+  const onAbort = () => {
+    if (workflows.isAutoRecoverOnRestart() && workflows.isHostClosing()) return
+    void workflows.abort(runId).catch(() => {})
+  }
+  const running = summary.status === 'running'
+  if (running) {
+    signal?.addEventListener('abort', onAbort, { once: true })
+    if (signal?.aborted) onAbort()
+  }
+  try {
+    if (running) {
+      await workflows.wait(runId)
+      if (workflows.isHostClosing() && workflows.isAutoRecoverOnRestart() && signal?.aborted) {
+        throw new HelmxError('aborted', '宿主优雅关停挂起，等待重启后重放', 409)
+      }
+      summary = workflows.getRun(runId)
+    }
+    return { ok: summary.status !== 'failed' && summary.status !== 'aborted', summary }
+  } finally {
+    if (running) signal?.removeEventListener('abort', onAbort)
+    syncRunsDoc?.()
+  }
 }
