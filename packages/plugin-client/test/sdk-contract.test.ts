@@ -483,6 +483,17 @@ test('PluginSlot: short names, list/single/fallback/inline/className, missing ow
   await withMountedRoot(withPlugin(attachCycle(createReactiveHostPort({ locale: 'en' }).port), 'owner', undefined, e(SDK.PluginSlot, { name: 'loop' })), ({ host }) => { assert.match(host.textContent ?? '', /cycle detected/) })
   await withMountedRoot(withPlugin(attachCycle(createReactiveHostPort({ locale: 'zh-CN' }).port), 'owner', undefined, e(SDK.PluginSlot, { name: 'loop' })), ({ host }) => { assert.match(host.textContent ?? '', /循环引用/) })
 
+  const nested = attachCycle(createReactiveHostPort({ locale: 'en' }).port)
+  const rendered: Array<number | undefined> = []
+  nested.slots.renderItem = (item, { conversationId }) => {
+    rendered.push(conversationId)
+    return withPlugin(nested, item.pluginId, conversationId === 1 ? 2 : 1, e(SDK.PluginSlot, { name: 'owner/loop' }))
+  }
+  await withMountedRoot(withPlugin(nested, 'owner', 1, e(SDK.PluginSlot, { name: 'loop' })), ({ host }) => {
+    assert.deepEqual(rendered, [1, 2])
+    assert.match(host.textContent ?? '', /cycle detected/)
+  })
+
   const deepPort = createReactiveHostPort({ locale: 'en' }).port
   deepPort.slots = {
     collectItems: (q) => {

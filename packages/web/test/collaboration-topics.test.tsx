@@ -68,6 +68,8 @@ function fixture(topics: object[], tasks: object[] = [], locale: 'en' | 'zh-CN' 
       return result
     },
   })
+  h.port.conversationPane = ({ conversationId, entryId, staged }) =>
+    <div data-reader={conversationId} data-active={staged} data-entry={entryId} />
   const nav = { active: false, canCompare: true, toggle() {}, openIfEmpty: () => false }
   h.port.workbenchNavigation = () => ({ getSnapshot: () => nav, subscribe: () => () => {} })
   const detail = makeConversationDetail(1, { entries: [
@@ -99,7 +101,7 @@ test('header anchors and inline cards share reads, partition by call or entry an
     assert.deepEqual(registered, [{ entryIds: [8, 11], callIds: ['c2'] }])
     assert.deepEqual(h.logs.actions.map(a => a.actionId).sort(), ['dispatches', 'topics'])
     assert.match(container.querySelector('#entry')!.textContent!, /Tablet approved.*已记为项目约定/)
-    assert.match(container.querySelector('#call')!.textContent!, /Phone.*继续讨论/)
+    assert.match(container.querySelector('#call')!.textContent!, /Phone.*产物.*预览/)
     assert.equal(container.querySelector('#other')!.textContent, '')
     const tail = container.querySelector('#tail')!
     assert.match(container.querySelector('#manual')!.textContent!, /已委托.*Testing on iPad.*Test the layout/)
@@ -107,7 +109,13 @@ test('header anchors and inline cards share reads, partition by call or entry an
     assert.equal([...container.querySelectorAll('button')].filter(button => button.textContent === '带回').length, 1)
     assert.doesNotMatch(tail.textContent!, /Tablet approved|Already rendered|Phone|Test the layout/)
     await actClick(buttonByText(container, '查看原文'))
-    await actClick(buttonByText(container.querySelector('#call')!, '继续讨论'))
+    assert.ok(dialog().querySelector('[data-reader="2"][data-entry="72"]'))
+    assert.deepEqual(h.logs.splitScreens, [])
+    await actClick(dialog().querySelector('[aria-label="打开会话"]'))
+    await actClick(buttonByText(container.querySelector('#call')!, /Phone/))
+    assert.ok(dialog().querySelector('[data-reader="4"]'))
+    assert.equal(h.logs.actions.length, 2)
+    await actClick(dialog().querySelector('[aria-label="打开会话"]'))
     assert.deepEqual(h.logs.splitScreens, ['conversation:2?entry=72', 'conversation:4'])
     await h.revise()
     assert.equal(registered.length, 1)
@@ -132,7 +140,12 @@ test('map follows direct edges only, shows delivery separately from status and o
     assert.doesNotMatch(container.textContent!, /Desktop/)
     assert.equal(h.logs.actions.length, 3)
     await actClick(buttonByText(container, /Upstream/))
-    await actClick(buttonByText(container, 'Reports & files'))
+    assert.ok(dialog().querySelector('[data-reader="3"]'))
+    assert.deepEqual(h.logs.splitScreens, [])
+    await actClick(dialog().querySelector('[aria-label="Open source"]'))
+    await actClick(buttonByText(buttonByText(container, /Ready to ship/).closest('article')!, 'Artifacts'))
+    assert.match(dialog().textContent!, /Test the layout.*Report saved.*Ready to ship/)
+    assert.ok(!dialog().querySelector('[data-reader]'))
     await actClick(buttonByText(document.body, /Preview.html/))
     assert.deepEqual(previews, [['file1', 2, undefined]])
     assert.deepEqual(h.logs.splitScreens, ['conversation:3'])
@@ -419,7 +432,7 @@ test('an independent map reveals activity and revisions permanently, preserves c
     assert.ok(document.activeElement === focused)
     await actClick(buttonByText(container, /Show earlier results/))
     const older = buttonByText(container, /\[3\]/).closest('article')!
-    await actClick(buttonByText(older, 'Reports & files'))
+    await actClick(buttonByText(older, 'Artifacts'))
     const opened = dialog()
     await rerender(mapView(new Map(facts).set(4, question)))
     await rerender(mapView(facts))
@@ -557,7 +570,7 @@ test('the single header action fetches only the selected full reply and returns 
   })
 })
 
-test('the source card loads a long conclusion only for details or revision and never submits a preview', async () => {
+test('the source card loads a long conclusion only for artifacts or revision and never submits a preview', async () => {
   const preview = { ...returned, conclusion: { ...returned.conclusion, text: '结论开头…', truncated: true } }
   const full = '结论开头' + '完整内容'.repeat(5000) + '最终结论'
   const h = fixture([preview])
@@ -567,7 +580,7 @@ test('the source card loads a long conclusion only for details or revision and n
   await h.withMount(<UiStateProvider store={h.store.uiState}><View {...props} mode="inline" entryIds={[8]} /></UiStateProvider>, async ({ container }) => {
     assert.deepEqual(h.logs.actions.filter(a => a.actionId === 'topics').map(a => a.input), [{ conversationId: 1, preview: true }])
     assert.match(container.textContent!, /结论开头…/)
-    await actClick(buttonByText(container, '详情与产物'))
+    await actClick(buttonByText(container, '产物'))
     assert.ok(dialog().textContent?.includes(full))
     await actClick(dialog().querySelector('[aria-label="Close"],[aria-label="关闭"]'))
     const latest = h.state.fullTopics
@@ -614,5 +627,32 @@ test('late originals cannot overwrite a hand-written draft or a newly selected a
     await actClick(buttonByText(dialog(), '确认带回'))
     const write = h.logs.actions.findLast(a => a.actionId === 'bring_back')?.input
     assert.ok(write?.text === h.state.fullReply && write.remember === false && write.entryId === 9)
+  })
+})
+
+for (const mobile of [true, false]) test(`preview switches in place and leaves the source untouched on ${mobile ? 'mobile' : 'desktop'}`, async () => {
+  const h = fixture([returned])
+  await h.withMount(<View {...props} mobile={mobile} mode="map" />, async ({ container }) => {
+    await actClick(buttonByText(container, '预览'))
+    const window = dialog()
+    assert.equal(window.classList.contains('helmx-mobile-sheet'), mobile)
+    assert.match(window.textContent!, /Tablet.*进行中/)
+    const reader = window.querySelector('[data-reader="2"][data-active="true"]')
+    assert.ok(reader)
+    assert.equal(h.logs.actions.filter(a => a.actionId === 'artifacts').length, 0)
+    await actClick(buttonByText(window, '产物'))
+    assert.ok(dialog() === window && reader.isConnected && reader.getAttribute('data-active') === 'false')
+    assert.match(window.textContent!, /Preview.html.*Tablet approved/)
+    await actClick(buttonByText(window, '对话'))
+    assert.ok(window.querySelector('[data-reader]') === reader && reader.getAttribute('data-active') === 'true')
+    await actClick(window.querySelector('[aria-label="Close"],[aria-label="关闭"]'))
+    assert.ok(!dialog())
+    assert.deepEqual(h.logs.screens, [])
+    assert.deepEqual(h.logs.splitScreens, [])
+    assert.deepEqual(h.logs.submissions, [])
+    await actClick(buttonByText(container, '预览'))
+    assert.ok(dialog())
+    await act(async () => h.setConversationSummary(undefined, 2))
+    assert.ok(!dialog())
   })
 })

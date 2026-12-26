@@ -1,7 +1,7 @@
-import { useState } from 'react'
+import { useCallback, useState } from 'react'
 import type { ConversationSummary } from '@helmx/protocol/browser'
-import { PluginQueryState, PluginSlot, truncateText, usePluginContext } from '@helmx/plugin-client'
-import { ActionCard, Badge, Button, EmptyState, HelmxIcon, List, ListRow, ModalDialog, ScreenSection, Stack, ToolDetailText } from '@helmx/ui'
+import { ConversationPreview, PluginQueryState, PluginSlot, truncateText, usePluginClientHost, usePluginContext, type ConversationPreviewProps } from '@helmx/plugin-client'
+import { ActionCard, Badge, Button, EmptyState, HelmxIcon, IconButton, List, ListRow, ScreenSection, Stack, ToolDetailText } from '@helmx/ui'
 import type { CollaborationRevision } from '../../collaboration.ts'
 import type { ConversationArtifactPage } from '../artifacts.ts'
 import { useSharedQuery } from './dispatch-query.ts'
@@ -12,6 +12,7 @@ import { deliveryLabel, reportSummary, useConversationLink, useText } from './mo
 import { useAttentionTarget } from './use-attention-target.ts'
 import { conversationStatus, requestStatus, type Branch, type DiscussionTopic } from './topic-model.ts'
 
+type Preview = { id: number; entryId?: number; view: ConversationPreviewProps['view'] }
 type Props = Branch & { conversation: ConversationSummary; map: boolean; onBack: () => void; revision: CollaborationRevision; mobile: boolean; ready: boolean; monitorRequests: boolean; refresh: () => void }
 
 export function BranchCard({ relation, peer, incoming, conversation, map, onBack, revision, mobile, ready, monitorRequests, refresh }: Props) {
@@ -19,7 +20,12 @@ export function BranchCard({ relation, peer, incoming, conversation, map, onBack
   const open = useConversationLink()
   const ctx = usePluginContext()
   const [editing, setEditing] = useState(false)
-  const [details, setDetails] = useState(false)
+  const [preview, setPreview] = useState<Preview>()
+  const close = useCallback(() => setPreview(undefined), [])
+  const show = (id = peer.id, entryId?: number) => {
+    if (id === conversation.id && entryId) jump(`conversation:${id}?entry=${entryId}`)
+    else setPreview({ id, entryId, view: 'chat' })
+  }
   const { sourceConversationId: source, targetConversationId: target } = relation
   const task = 'dispatchId' in relation ? relation : undefined
   const topic = 'dispatchId' in relation ? undefined : relation
@@ -38,12 +44,17 @@ export function BranchCard({ relation, peer, incoming, conversation, map, onBack
     : incoming ? t('Discussion source', '讨论来源') : t('Discussion', '独立讨论')
   const icon = task ? 'arrow-right' : incoming || conclusion ? 'corner-up-left' : 'message-square'
   const jump = (route: string) => {
-    setDetails(false)
+    close()
     if (map && route.startsWith(`conversation:${conversation.id}?`)) onBack()
     open(route)
   }
-  const label = task ? t('Open conversation', '打开会话') : incoming ? t('Open source', '打开原会话') : t('Continue discussion', '继续讨论')
-  const detailLabel = task ? t('Reports & files', '回报与产物') : t('Details & files', '详情与产物')
+  const previewLabel = t('Preview', '预览')
+  const handleAttention = () => {
+    if (!action) return
+    if (!action.askId) return show(action.conversationId)
+    close()
+    open(action.route, { askId: action.askId })
+  }
   const summary = <>
     {attention?.text && <span className="line-clamp-2">{attention.text}</span>}
     {status.progress && status.progress !== attention?.text && <span className="line-clamp-2">{status.progress}</span>}
@@ -58,46 +69,72 @@ export function BranchCard({ relation, peer, incoming, conversation, map, onBack
     </span>}
   </>
   const actions = <>
-    {action && <Button size="xs" variant="inline" onClick={() => open(action.route, action.askId ? { askId: action.askId } : undefined)}>{action.label}</Button>}
-    {map && relation.sourceEntryId && <Button size="xs" variant="inline" onClick={() => jump(`conversation:${source}?entry=${relation.sourceEntryId}`)}>{t('Original question', '原问题')}</Button>}
+    {action && <Button size="xs" variant="inline" onClick={handleAttention}>{action.label}</Button>}
+    {map && relation.sourceEntryId && <Button size="xs" variant="inline" aria-haspopup={incoming ? 'dialog' : undefined} onClick={() => show(source, relation.sourceEntryId)}>{t('Original question', '原问题')}</Button>}
     {editable && <Button size="xs" variant="inline" disabled={!ready} aria-haspopup="dialog" onClick={() => setEditing(true)}>{t('Revise', '修订')}</Button>}
     {file && <Button size="xs" icon="file" variant="inline" title={file.name} onClick={() => ctx.openArtifact(file.id, { conversationId: file.conversationId, mode: 'modal' })}>
       {truncateText(file.name, 28)}
     </Button>}
-    {entry && <Button size="xs" variant="inline" onClick={() => jump(`conversation:${target}?entry=${entry}`)}>{t('View source', '查看原文')}</Button>}
-    <Button size="xs" variant="inline" aria-haspopup="dialog" onClick={() => setDetails(true)}>{detailLabel}</Button>
+    {entry && <Button size="xs" variant="inline" aria-haspopup={incoming ? undefined : 'dialog'} onClick={() => show(target, entry)}>{t('View source', '查看原文')}</Button>}
+    <Button size="xs" variant="inline" aria-haspopup="dialog" onClick={() => setPreview({ id: peer.id, view: 'artifacts' })}>{t('Artifacts', '产物')}</Button>
+    <Button size="xs" variant="inline" aria-haspopup="dialog" icon="eye" onClick={() => show()}>{previewLabel}</Button>
   </>
-  const route = <span className="mono">#{source} → #{target}</span>
   const tone = attention ? attention.failed ? 'err' : 'warn' : status.tone
   const badge = <Badge tone={tone}>{attention?.label ?? status.label}</Badge>
   return <>
     {map ? <article className="collab-node" data-tone={tone}>
-      <button type="button" className="collab-node-main" onClick={() => jump(`conversation:${peer.id}`)}>
+      <button type="button" className="collab-node-main" aria-haspopup="dialog" title={previewLabel} onClick={() => show()}>
         <span className="collab-node-head"><span><HelmxIcon name={icon} size={16} />{kind}</span>{badge}</span>
         <strong>{name}</strong>
         {summary}
-        <span className="collab-node-foot">{route}<span>{label}<HelmxIcon name="arrow-up-right" size={13} /></span></span>
       </button>
       <div className="collab-node-links">{actions}</div>
-    </article> : <ActionCard className="collab-work" title={name} icon={icon}
-      description={<><span className="collab-work-meta">{kind}{route}{badge}</span>{summary}</>}
-      actions={<>{actions}<Button size="xs" variant="inline" onClick={() => jump(`conversation:${peer.id}`)}>{label}</Button></>} />}
+    </article> : <ActionCard className="collab-work" title={name} icon={icon} detail={{ label: previewLabel, onOpen: () => show() }}
+      description={<><span className="collab-work-meta">{kind}{badge}</span>{summary}</>}
+      actions={actions} />}
     {editing && editable && <Editor conversation={peer} active={editable} inbound={[editable]} mobile={mobile}
       ready={ready} refresh={refresh} choose={() => {}} close={() => setEditing(false)} />}
-    {details && <ModalDialog open fullscreenOnMobile title={name} meta={route} onClose={() => setDetails(false)}>
-      <Stack gap="md">
-        {task && <ScreenSection title={t('Request', '委托内容')} rule><ToolDetailText text={task.text} /></ScreenSection>}
-        {task?.reports.map(r => <ScreenSection key={r.reportId} title={deliveryLabel(r, t)} rule>
-          <ToolDetailText text={reportSummary(r, t)} />
-          {r.error && <ToolDetailText text={r.error} />}
-          {r.entryId && <Button size="sm" onClick={() => jump(`conversation:${target}?entry=${r.entryId}`)}>{t('View source', '查看原文')}</Button>}
-        </ScreenSection>)}
-        {report && task?.worktreeId && <PluginSlot name="result-changes" slotProps={{ worktreeId: task.worktreeId, targetConversationId: target, reportedAt: report.createdAt, jump }} />}
-        {topic && conclusion && <ScreenSection title={t('Conclusion', '带回的结论')} rule><Conclusion topic={topic} /></ScreenSection>}
-        <Artifacts conversationId={target} revision={revision} close={() => setDetails(false)} />
-      </Stack>
-    </ModalDialog>}
+    {preview && <BranchPreview peer={peer} relation={relation} incoming={incoming} mobile={mobile} revision={revision}
+      preview={preview} setPreview={setPreview} close={close} jump={jump} attention={attention} />}
   </>
+}
+
+function BranchPreview({ preview, peer, relation, incoming, mobile, revision, close, jump, setPreview, attention }: Branch & {
+  preview: Preview; mobile: boolean; revision: CollaborationRevision; close: () => void
+  jump: (route: string) => void; setPreview: (value: Preview) => void; attention: ReturnType<typeof useAttentionTarget>
+}) {
+  const t = useText()
+  const { sourceConversationId: source, targetConversationId: target } = relation
+  const task = 'dispatchId' in relation ? relation : undefined
+  const topic = 'dispatchId' in relation ? undefined : relation
+  const report = task?.status === 'pending' ? undefined : task?.reports.at(-1)
+  const { id, entryId, view } = preview
+  const current = usePluginClientHost().getConversationSummary(id)
+  if (!current || (id !== source && id !== target && id !== attention?.action?.conversationId)) return null
+  const status = conversationStatus(current, t)
+  const pending = id === peer.id ? attention : undefined
+  const label = id === source ? t('Open source', '打开原会话') : t('Open conversation', '打开会话')
+  const open = () => jump(`conversation:${id}${entryId ? `?entry=${entryId}` : ''}`)
+  const viewReport = (entryId: number) => {
+    if (incoming) jump(`conversation:${target}?entry=${entryId}`)
+    else setPreview({ id: target, entryId, view: 'chat' })
+  }
+  return <ConversationPreview conversationId={id} entryId={entryId} mobile={mobile} title={current.title || `#${id}`}
+    status={<Badge tone={pending ? pending.failed ? 'err' : 'warn' : status.tone}>{pending?.label ?? status.label}</Badge>}
+    actions={<IconButton size="sm" icon="arrow-up-right" label={label} onClick={open} />} onClose={close}
+    view={view} onViewChange={view => setPreview({ ...preview, view })}
+    artifacts={<Stack gap="md">
+      <span className="text-muted">{current.title} · <span className="mono">#{source} → #{target}</span></span>
+      <Artifacts key={id} conversationId={current.parentConversationId === undefined ? id : peer.id} revision={revision} close={close} />
+      {topic?.conclusion && <ScreenSection title={t('Conclusion', '带回的结论')} rule><Conclusion topic={topic} /></ScreenSection>}
+      {task && <ScreenSection title={t('Request', '委托内容')} rule><ToolDetailText text={task.text} /></ScreenSection>}
+      {task?.reports.map(r => <ScreenSection key={r.reportId} title={deliveryLabel(r, t)} rule>
+        <ToolDetailText text={reportSummary(r, t)} />
+        {r.error && <ToolDetailText text={r.error} />}
+        {r.entryId && <Button size="sm" onClick={() => viewReport(r.entryId!)}>{t('View source', '查看原文')}</Button>}
+      </ScreenSection>)}
+      {report && task?.worktreeId && <PluginSlot name="result-changes" slotProps={{ worktreeId: task.worktreeId, targetConversationId: target, reportedAt: report.createdAt, jump }} />}
+    </Stack>} />
 }
 
 function Conclusion({ topic }: { topic: DiscussionTopic }) {
@@ -111,11 +148,11 @@ function Artifacts({ conversationId, revision, close }: { conversationId: number
   const [page, setPage] = useState(0)
   const limit = 10
   const query = useSharedQuery<ConversationArtifactPage>('artifacts', { conversationIds: [conversationId], limit, offset: page * limit }, revision)
-  const title = t(`Files from #${conversationId}`, `会话 #${conversationId} 的产物`)
+  const title = t(`Files from #${conversationId}`, `会话 #${conversationId} 的文件`)
   return <ScreenSection title={title} count={query.data?.total} rule>
     <PluginQueryState query={query} />
     {query.data && <>
-      {!query.data.items.length ? <EmptyState compact title={t('No files', '暂无产物')} /> : <List label={title} density="compact">
+      {!query.data.items.length ? <EmptyState compact title={t('No files', '暂无文件')} /> : <List label={title} density="compact">
         {query.data.items.map(({ artifact }) => <ListRow key={artifact.id} title={truncateText(artifact.name, 120)} meta={artifact.mimeType}
           onSelect={() => { close(); ctx.openArtifact(artifact.id, { conversationId: artifact.conversationId, mode: 'modal' }) }} />)}
       </List>}

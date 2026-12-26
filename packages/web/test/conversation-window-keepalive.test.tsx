@@ -1,7 +1,7 @@
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
 import { afterEach, describe, test } from 'vitest'
-import { Fragment, StrictMode, act, createElement as e, type ReactElement, useContext } from 'react'
+import { Fragment, StrictMode, act, createElement as e, type ReactElement, useContext, useState } from 'react'
 import type { ConversationEntry, ConversationSummary } from '@helmx/protocol'
 import { conversationFeed, stubConversationReads } from './helpers/conversation-feed.js'
 import { actClick, flushMicrotasks, mockMatchMedia, mountDomRoot, resetHappyDom, waitForCondition, type MockMatchMediaHandle, type MountedDomRoot } from './helpers/dom-harness.js'
@@ -12,6 +12,7 @@ import { findVisibleComposerEditor, readComposerText, setComposerText, waitForCo
 import type { HelmxExternalStore } from '../src/lib/helmx-store.js'
 import type { ResolvedTarget } from '../src/lib/types.js'
 
+const { ConversationPreview } = await import('@helmx/plugin-client')
 const { ConversationPane } = await import('../src/conversation/ConversationPane.js')
 const { ConversationWindowStage } = await import('../src/conversation/ConversationWindowStage.js')
 const { RightStageShell } = await import('../src/conversation/RightStageShell.js')
@@ -116,6 +117,38 @@ describe('conversation-window-keepalive', () => {
     detailEntriesOverride = {}
     conversations = [summary(1), summary(2), summary(3), summary(4)]
     resetHappyDom()
+  })
+
+  test('embedded conversation sends through the real composer without navigating or replacing the source draft', async () => {
+    const messages: unknown[] = []
+    function Source() {
+      const [view, setView] = useState<'chat' | 'artifacts'>('chat')
+      return e(Fragment, null, e(Harness), e(ConversationPreview, {
+        title: 'Target', conversationId: 2, mobile: true, view, artifacts: 'File', onViewChange: setView, onClose: () => {},
+      }))
+    }
+    await mountTree('#/c/1', e(HelmxStoreProvider, null, e(TooltipProvider, null, e(Source))))
+    const baseFetch = globalThis.fetch
+    globalThis.fetch = (async (input, init) => {
+      if (String(input).endsWith('/input') && init?.method === 'POST') {
+        messages.push([String(input), JSON.parse(String(init.body)).text])
+        return jsonOk({ status: 'accepted', submissionId: 11 })
+      }
+      return baseFetch(input, init)
+    }) as typeof fetch
+    const source = findPane(1)!
+    const target = findPane(2)!
+    const input = paneTextarea(target)
+    await act(async () => { setComposerText(paneTextarea(source), 'Original draft'); setComposerText(input, 'Follow up') })
+    const tabs = document.querySelectorAll<HTMLButtonElement>('[role="dialog"] [role="tab"]')
+    await actClick(tabs[1]!)
+    await actClick(tabs[0]!)
+    assert.ok(paneTextarea(target) === input && readComposerText(input) === 'Follow up')
+    await actClick(target.querySelector<HTMLButtonElement>('.btn-send')!)
+    await flushMicrotasks()
+    assert.deepEqual(messages, [['/api/conversations/2/input', 'Follow up']])
+    assert.equal(readComposerText(paneTextarea(source)), 'Original draft')
+    assert.equal(window.location.hash, '#/c/1')
   })
 
   test('A -> B -> A 保活 scroller/滚动位/草稿，StrictMode 双挂、非会话往返、LRU 淘汰与分屏缓存保护', async () => {

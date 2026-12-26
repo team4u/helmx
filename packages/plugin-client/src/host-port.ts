@@ -178,6 +178,7 @@ export interface GroupActivityProps {
 export interface PluginClientRenderPort {
   groupActivity: ComponentType<GroupActivityProps & { pluginId: string }>
   groupComposer: ComponentType<{ draftScope: DraftScope; isSplit: boolean; purpose?: GroupComposerPurpose }>
+  conversationPane: ComponentType<{ conversationId: number; entryId?: number; staged: boolean }>
   conversationActivityLine: ComponentType<ConversationActivityLineProps>
   slots: {
     collectItems(qualifiedName: string, conversationId: number | undefined, scopeTarget?: ConversationScopeTarget): ReadonlyArray<PluginSlotPortItem>
