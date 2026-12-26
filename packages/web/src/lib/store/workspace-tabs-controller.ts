@@ -819,8 +819,13 @@ export class StoreWorkspaceTabsController {
     const editor = instance()
     const meta = metadata()
     const token = { edited: false }
-    const current = () => !token.edited && this.live && session === this.tabs && pending.get(key) === token &&
-      session.closeGuards[panel].get(key) === guard && metadata() === meta && editor === instance()
+    const current = () => {
+      if (token.edited || !this.live || session !== this.tabs || pending.get(key) !== token) return false
+      if (session.closeGuards[panel].get(key) !== guard || editor !== instance()) return false
+      // A guard can finish saving and renaming the same editor before resolving.
+      const latest = metadata()
+      return latest === meta || (guard !== undefined && meta?.dirty === true && latest?.dirty === false)
+    }
     const ask = () => {
       if (pending.has(key) || !editor) return
       pending.set(key, token)

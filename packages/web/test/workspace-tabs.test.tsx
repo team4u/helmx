@@ -1173,7 +1173,7 @@ describe('<WorkspaceTabBar /> & App Stage Integration', () => {
     assert.deepEqual([guardCalls, guardStore.getWorkspaceTabs().strip.tabs.map((t) => [t.key, t.fixed === true]), guardStore.getWorkspaceTabs().recentlyClosed.map((x) => x.key)], [3, [['agent:assistant', true]], ['c/1', 'c/3', 'c/2']])
   })
 
-  test.each(['close', 'move', 'swap', 'edit', 'replace guard', 'change primary'] as const)(
+  test.each(['close', 'move', 'swap', 'edit', 'edit while saving', 'replace guard', 'change primary'] as const)(
     'a pending %s confirmation only authorizes its original editor and placement', async operation => {
       const store = chatStore([1, 2, 3])
       const { openTarget, openRightConversation, closeWorkspaceTab, moveWorkspaceTabToRightStage, swapPrimaryAndRightTarget } = store.actions
@@ -1181,6 +1181,7 @@ describe('<WorkspaceTabBar /> & App Stage Integration', () => {
       openRightConversation(3)
       const approval = deferred<boolean>()
       const key = 'c/2'
+      if (operation === 'edit while saving') store.setWorkspaceTabDynamicMeta(key, { dirty: true })
       let calls = 0
       store.registerWorkspaceTabCloseGuard(key, () => { calls++; return approval.promise })
       const request = operation === 'move' ? () => moveWorkspaceTabToRightStage(key)
@@ -1196,7 +1197,10 @@ describe('<WorkspaceTabBar /> & App Stage Integration', () => {
         store.actions.setRightLocked(true)
         openTarget(convT(1))
       } else if (operation === 'edit') store.setWorkspaceTabDynamicMeta(key, { dirty: true })
-      else if (operation === 'replace guard') store.registerWorkspaceTabCloseGuard(key, () => false)
+      else if (operation === 'edit while saving') {
+        store.navActions.editorChanged('primary', key)
+        store.setWorkspaceTabDynamicMeta(key, { dirty: false })
+      } else if (operation === 'replace guard') store.registerWorkspaceTabCloseGuard(key, () => false)
       else {
         closeWorkspaceTab(key, { force: true })
         openTarget(convT(2))
