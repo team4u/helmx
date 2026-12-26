@@ -615,11 +615,13 @@ export function registerCoordination(ctx: HelmxPluginContext, followUps: FollowU
       const page = matches.slice(offset, offset + limit)
       const executions = !preview && workExecutions(ctx, new Set(page.map(task => task.targetConversationId)))
       return { total: matches.length, dispatches: page.map(task => {
+        const details = executions && index.view(task, executions.get(task.dispatchId) ?? [])
+        const owner = details || index.ownership(task)
         const view = {
           ...identity(task), revision: task.revision, text:task.text, createdAt:task.createdAt,
           ...pickDefinedFields(task,'local','parentWorkId','decision','sourceScope','targetScope','placement','sourceEntryId','independent','submissionId','turnEnded','error'),
-          ...(executions ? { changes: ledger.changes(task), ...pickDefinedFields(index.view(task, executions.get(task.dispatchId) ?? []),
-            'ownerConversationId', 'ownerVersion', 'ownerScope', 'phase') } : index.ownership(task)),
+          ownerVersion: owner.ownerVersion, ...pickDefinedFields(owner, 'ownerConversationId', 'ownerScope'),
+          ...(details && { changes: ledger.changes(task), phase: details.phase }),
         }
         const history = (results ? task.reports.slice(-1) : ledger.history(task)).map(report => ({
           ...reportHistory(report), ...(report.askKey && { automaticAsk: true as const }),
