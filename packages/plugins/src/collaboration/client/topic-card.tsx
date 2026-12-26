@@ -5,11 +5,12 @@ import { ActionCard, Badge, Button, EmptyState, HelmxIcon, List, ListRow, ModalD
 import type { CollaborationRevision } from '../../collaboration.ts'
 import type { ConversationArtifactPage } from '../artifacts.ts'
 import { useSharedQuery } from './dispatch-query.ts'
+import { useConclusion } from './use-conclusion.ts'
 import { Editor } from './bring-back.tsx'
 import { DispatchPager } from './history.tsx'
 import { deliveryLabel, reportSummary, useConversationLink, useText } from './model.ts'
 import { useAttentionTarget } from './use-attention-target.ts'
-import { conversationStatus, requestStatus, type Branch } from './topic-model.ts'
+import { conversationStatus, requestStatus, type Branch, type DiscussionTopic } from './topic-model.ts'
 
 type Props = Branch & { conversation: ConversationSummary; map: boolean; onBack: () => void; revision: CollaborationRevision; mobile: boolean; ready: boolean; monitorRequests: boolean; refresh: () => void }
 
@@ -52,7 +53,7 @@ export function BranchCard({ relation, peer, incoming, conversation, map, onBack
       <span className="text-muted">{deliveryLabel(report, t)}</span>
     </span>}
     {conclusion && <span className="collab-proof">
-      <span className={map ? 'collab-excerpt' : 'collab-quote'}>{conclusion.text}</span>
+      <span className="collab-excerpt">{conclusion.text}</span>
       <span className="collab-returned"><HelmxIcon name="check" size={13} /> {conclusion.remembered ? t('Saved as a project decision', '已记为项目约定') : t('Brought back', '已带回')}</span>
     </span>}
   </>
@@ -81,8 +82,8 @@ export function BranchCard({ relation, peer, incoming, conversation, map, onBack
     </article> : <ActionCard className="collab-work" title={name} icon={icon}
       description={<><span className="collab-work-meta">{kind}{route}{badge}</span>{summary}</>}
       actions={<>{actions}<Button size="xs" variant="inline" onClick={() => jump(`conversation:${peer.id}`)}>{label}</Button></>} />}
-    {editing && editable && <Editor conversation={peer} active={editable} inbound={[editable]} mobile={mobile} mode={map ? 'map' : 'inline'}
-      ready={ready} refresh={refresh} onBack={onBack} choose={() => {}} close={() => setEditing(false)} />}
+    {editing && editable && <Editor conversation={peer} active={editable} inbound={[editable]} mobile={mobile}
+      ready={ready} refresh={refresh} choose={() => {}} close={() => setEditing(false)} />}
     {details && <ModalDialog open fullscreenOnMobile title={name} meta={route} onClose={() => setDetails(false)}>
       <Stack gap="md">
         {task && <ScreenSection title={t('Request', '委托内容')} rule><ToolDetailText text={task.text} /></ScreenSection>}
@@ -92,11 +93,16 @@ export function BranchCard({ relation, peer, incoming, conversation, map, onBack
           {r.entryId && <Button size="sm" onClick={() => jump(`conversation:${target}?entry=${r.entryId}`)}>{t('View source', '查看原文')}</Button>}
         </ScreenSection>)}
         {report && task?.worktreeId && <PluginSlot name="result-changes" slotProps={{ worktreeId: task.worktreeId, targetConversationId: target, reportedAt: report.createdAt, jump }} />}
-        {conclusion && <ScreenSection title={t('Conclusion', '带回的结论')} rule><ToolDetailText text={conclusion.text} /></ScreenSection>}
+        {topic && conclusion && <ScreenSection title={t('Conclusion', '带回的结论')} rule><Conclusion topic={topic} /></ScreenSection>}
         <Artifacts conversationId={target} revision={revision} close={() => setDetails(false)} />
       </Stack>
     </ModalDialog>}
   </>
+}
+
+function Conclusion({ topic }: { topic: DiscussionTopic }) {
+  const query = useConclusion(topic)
+  return query.data ? <ToolDetailText text={query.data.text} /> : <PluginQueryState query={query} />
 }
 
 function Artifacts({ conversationId, revision, close }: { conversationId: number; revision: CollaborationRevision; close: () => void }) {

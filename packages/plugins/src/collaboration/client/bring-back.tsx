@@ -1,16 +1,18 @@
-import { useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import type { ConversationDetail, ConversationEntry, ConversationSummary } from '@helmx/protocol/browser'
-import { asRecord, isPosInt, truncateText, useConversation, usePluginAction } from '@helmx/plugin-client'
-import { ActionCard, Button, Callout, Checkbox, ConfirmDialog, Dialog, DialogTitle, Field, MobileSheet, ModalDialog, Select, Stack, Textarea, usePersistedState } from '@helmx/ui'
+import { asRecord, formatErrorMessage, isPosInt, PluginQueryState, truncateText, useConversation, usePluginAction } from '@helmx/plugin-client'
+import { Button, Callout, Checkbox, ConfirmDialog, Dialog, DialogTitle, Field, MobileSheet, ModalDialog, Select, Stack, Textarea, usePersistedState } from '@helmx/ui'
 import { useConversationLink, useText } from './model.ts'
+import { useConclusion } from './use-conclusion.ts'
 import { ArtifactChoices } from './choices.tsx'
 import { topicKey, type DiscussionTopic, type Inbound } from './topic-model.ts'
 
 type Props = {
-  conversation: ConversationSummary; inbound: Inbound[]; mobile: boolean; mode: 'map' | 'header' | 'inline'
-  group?: string; onBack: () => void; ready: boolean; refresh: () => void
+  conversation: ConversationSummary; inbound: Inbound[]; mobile: boolean
+  group?: string; ready: boolean; refresh: () => void
 }
 type Answer = { entryId: number; text: string }
+type ReplyOption = Answer & { truncated: boolean }
 type Draft = { artifact?: NonNullable<DiscussionTopic['conclusion']>['artifact']; text: string; entryId?: number; remember: boolean; expectedCreatedAt: number | null; requestId?: string }
 
 function parseDraft(raw: unknown): Draft | undefined {
@@ -24,11 +26,10 @@ function parseDraft(raw: unknown): Draft | undefined {
 }
 
 function answers(entries: ConversationEntry[]) {
-  const result: Answer[] = []
-  let incomplete = false
+  const result: ReplyOption[] = []
   for (const entry of entries) {
     if (entry.kind !== 'pi.assistant' || !isPosInt(entry.id)) continue
-    let truncated = false
+    let truncated = asRecord(entry.data)?.truncated === true
     const text = entry.model?.flatMap(raw => {
       const message = asRecord(raw)
       if (message?.role !== 'assistant' || message.stopReason === 'error' || message.stopReason === 'aborted') return []
@@ -43,14 +44,35 @@ function answers(entries: ConversationEntry[]) {
     }).join('\n').trim()
     // The file picker carries references separately from the editable excerpt.
     const excerpt = text?.replace(/!?\[([^\]\n]*)\]\(artifact:(?:\/\/)?[\w.:-]+\)/g, '$1').trim()
-    if (truncated) incomplete = true
-    else if (excerpt) result.push({ entryId: entry.id, text: excerpt })
+    if (truncated || excerpt) result.push({ entryId: entry.id, text: excerpt ?? '', truncated })
   }
-  return { options: result.reverse(), incomplete }
+  return result.reverse()
+}
+
+// Mount a separate read for each selection so a late response cannot replace a newer choice or typed draft.
+function OriginalReply({ conversationId, entryId, accept }: { conversationId: number; entryId: number; accept: (reply: Answer) => void }) {
+  const t = useText()
+  const [invalid, setInvalid] = useState(false)
+  const { run, error } = usePluginAction<ConversationEntry>({
+    onSuccess: entry => {
+      const reply = entry.id === entryId && answers([entry])[0]
+      if (!reply || reply.truncated) { setInvalid(true); return }
+      accept({ entryId, text: reply.text })
+    },
+  })
+  const load = useCallback(() => {
+    setInvalid(false)
+    void run('entry', { conversationId, entryId }, { pluginId: 'core:conversations' })
+  }, [run, conversationId, entryId])
+  useEffect(load, [load])
+  return <PluginQueryState query={{
+    error: error ?? (invalid ? t('Full reply unavailable.', '无法读取完整回答。') : undefined),
+    retry: load,
+  }} />
 }
 
 export function BringBack(props: Props) {
-  const { mode, inbound, ready } = props
+  const { inbound, ready } = props
   const t = useText()
   const [selected, setSelected] = useState<string>()
   const pending = inbound.find(b => !b.relation.conclusion)
@@ -60,18 +82,15 @@ export function BringBack(props: Props) {
   const label = pending ? t('Bring back', '带回') : t('Revise conclusion', '修订结论')
   const launch = () => setSelected(topicKey(initial.relation))
   return <>
-    {mode === 'header' ? <Button size="sm" variant="ghost" icon="corner-up-left" disabled={!ready} aria-haspopup="dialog" title={label} onClick={launch}>
+    <Button size="sm" variant="ghost" icon="corner-up-left" disabled={!ready} aria-haspopup="dialog" title={label} onClick={launch}>
       {t('Bring back', '带回')}
-    </Button> : mode === 'inline' && pending ? <ActionCard className="collab-pending" icon="corner-up-left"
-      title={t(`Return a conclusion to ${pending.peer.title || `#${pending.peer.id}`}`, `待带回至「${pending.peer.title || `#${pending.peer.id}`}」`)}
-      actions={<Button size="xs" variant="inline" disabled={!ready} onClick={launch}>{label}</Button>} />
-      : mode === 'map' && <Button size="sm" icon="corner-up-left" disabled={!ready} onClick={launch}>{label}</Button>}
+    </Button>
     {active && <Editor key={selected} {...props} active={active} choose={setSelected} close={() => setSelected(undefined)} />}
   </>
 }
 
 type EditorProps = Props & { active: Inbound; choose: (key: string) => void; close: () => void }
-export function Editor({ active, conversation, inbound, mobile, mode, onBack, ready, refresh, group, choose, close }: EditorProps) {
+export function Editor({ active, conversation, inbound, mobile, ready, refresh, group, choose, close }: EditorProps) {
   const t = useText()
   const jump = useConversationLink()
   const { peer, relation: topic } = active
@@ -86,7 +105,7 @@ export function Editor({ active, conversation, inbound, mobile, mode, onBack, re
   const { detail, loadError, reload } = useConversation(id, { includeLive: false })
   const [tail, setTail] = useState<ConversationDetail>()
   const latest = usePluginAction<ConversationDetail>({ onSuccess: data => { if (data.id === id) setTail(data) } })
-  const { options, incomplete } = useMemo(() => {
+  const options = useMemo(() => {
     const entries = new Map<number, ConversationEntry>()
     let reset = 0
     for (const page of [detail, tail]) {
@@ -100,18 +119,33 @@ export function Editor({ active, conversation, inbound, mobile, mode, onBack, re
     return answers([...entries.values()].filter(e => e.id > reset).sort((a, b) => a.id - b.id))
   }, [detail, tail, id])
   const last = Math.max(detail?.entries.at(-1)?.id ?? 0, tail?.entries.at(-1)?.id ?? 0)
-  const latestMissing = incomplete || (!tail && !!detail?.newerCursor) || (conversation.lastEntryId ?? 0) > last
+  const latestMissing = (!tail && !!detail?.newerCursor) || (conversation.lastEntryId ?? 0) > last
+  const runLatest = latest.run
+  const loadLatest = useCallback(() => {
+    void runLatest('get', { conversationId: id, turns: 10, view: 'full' }, { pluginId: 'core:conversations' })
+  }, [runLatest, id])
+  const needTail = !!detail && latestMissing && !tail && !draft && !conclusion && !saved
+  useEffect(() => { if (needTail) loadLatest() }, [needTail, loadLatest])
   const first = latestMissing ? undefined : options[0]
   const version = conclusion?.createdAt ?? null
+  const stored = useConclusion(topic, !saved)
+  const loadingConclusion = !!conclusion && !stored.data && !saved
+  const [requested, setRequested] = useState<number>()
+  const [loaded, setLoaded] = useState<Answer>()
+  const requestedReply = options.find(a => a.entryId === requested)
+  const prefill = first?.truncated ? (loaded?.entryId === first.entryId ? loaded : undefined) : first
+  const readId = requestedReply?.entryId ?? (!prefill && !draft && !conclusion && !saved ? first?.entryId : undefined)
   const value: Draft = draft ?? {
-    text: conclusion?.text ?? first?.text ?? '', entryId: conclusion ? conclusion.entryId : first?.entryId,
+    text: conclusion ? stored.data?.text ?? '' : prefill?.text ?? '', entryId: conclusion ? conclusion.entryId : prefill?.entryId,
     artifact: conclusion?.artifact, remember: false, expectedCreatedAt: version,
   }
   const unavailable = value.remember && !canRemember
-  const tooLong = Array.from(value.text.trim()).length > 8000
   const conflict = value.expectedCreatedAt !== version
   const answer = options.find(a => a.entryId === value.entryId)
   const action = usePluginAction<DiscussionTopic>({
+    formatError: error => asRecord(error)?.code === 'memory_limit_exceeded'
+      ? t('Project memory is full. Uncheck “Also save as a project decision” to bring back the full text.', '项目记忆容量不足。取消勾选「同时记为项目约定」即可带回全文。')
+      : formatErrorMessage(error),
     onSuccess: result => {
       if (topicKey(result) !== key || !result.conclusion) { setInvalid(true); return }
       clear()
@@ -121,12 +155,18 @@ export function Editor({ active, conversation, inbound, mobile, mode, onBack, re
     onError: () => { if (ready) refresh() },
   })
   const busy = action.pending
+  const waitingForText = loadingConclusion || readId !== undefined || needTail
   const update = (patch: Partial<Draft>) => {
     action.clearError()
     setInvalid(false)
     setDraft({ ...value, ...patch, requestId: undefined })
   }
-  const canSubmit = ready && !busy && !unavailable && !tooLong && !conflict && !!value.text.trim() && !saved
+  const selectReply = (reply: Answer) => {
+    const { text, entryId } = reply
+    if (value.text && (draft || conclusion)) setConfirm({ text, entryId })
+    else update({ text, entryId })
+  }
+  const canSubmit = ready && !busy && !waitingForText && !unavailable && !conflict && !!value.text.trim() && !saved
   const submit = () => {
     if (!canSubmit) return
     const requestId = value.requestId ?? `web-${Date.now()}-${Math.random().toString(36).slice(2)}`
@@ -145,7 +185,6 @@ export function Editor({ active, conversation, inbound, mobile, mode, onBack, re
   }
   const go = (conversationId: number, entry?: number) => {
     close()
-    if (mode === 'map' && conversationId === id) onBack()
     jump(`conversation:${conversationId}${entry ? `?entry=${entry}` : ''}`)
   }
   const title = saved ? t('Conclusion brought back', '已带回结论') : conclusion ? t('Revise conclusion', '修订结论') : t('Bring back a conclusion', '带回结论')
@@ -161,7 +200,7 @@ export function Editor({ active, conversation, inbound, mobile, mode, onBack, re
   </>
   const body = saved ? <Stack gap="sm">
     <span>{t(`Returned to ${destination}`, `已带回至「${destination}」`)}</span>
-    <ToolText text={saved.conclusion!.text} />
+    <div className="collab-excerpt">{truncateText(saved.conclusion!.text, 320)}</div>
     {saved.conclusion?.artifact && <span>{saved.conclusion.artifact.name}</span>}
   </Stack> : <Stack gap="md">
     <div className="text-muted">{group && `${group} / `}{t(`From ${conversation.title} #${id}`, `来自「${conversation.title}」#${id}`)}</div>
@@ -174,33 +213,40 @@ export function Editor({ active, conversation, inbound, mobile, mode, onBack, re
       {value.entryId && <Button size="sm" variant="inline" disabled={busy} onClick={() => go(id, value.entryId)}>{t('View original reply', '查看回答原文')}</Button>}
     </Stack>
     {loadError && <Callout tone="err">{loadError} <Button size="xs" onClick={reload}>{t('Retry', '重试')}</Button></Callout>}
-    {(latestMissing || !options.length) && <Button size="sm" disabled={busy} pending={latest.pending} onClick={() => void latest.run('get',
-      { conversationId: id, turns: 10, view: 'full' }, { pluginId: 'core:conversations' })}>{t('Load recent replies', '加载最新回答')}</Button>}
-    {incomplete && <Callout tone="warn">{t('Some replies were truncated. Load recent replies or enter your own text.', '部分回答被截断，请加载最新回答或自行填写。')}</Callout>}
+    {(latestMissing || !options.length) && <Button size="sm" disabled={busy} pending={latest.pending} onClick={loadLatest}>{t('Load recent replies', '加载最新回答')}</Button>}
+    {loadingConclusion && <PluginQueryState query={stored} />}
+    {readId !== undefined && <OriginalReply key={readId} conversationId={id} entryId={readId} accept={reply => {
+      setLoaded(reply)
+      if (requestedReply) {
+        setRequested(undefined)
+        selectReply(reply)
+      }
+    }} />}
     {latest.error && <Callout tone="err">{latest.error}</Callout>}
     {(options.length > 0 || value.entryId) && <Field label={t('Reply source', '回答来源')}>
-      <Select value={String(value.entryId ?? 'manual')} disabled={busy} options={[
+      <Select value={String(readId ?? value.entryId ?? 'manual')} disabled={busy || loadingConclusion} options={[
         { value: 'manual', label: t('Manual text', '自行填写') },
         ...(value.entryId && !answer ? [{ value: String(value.entryId), label: `#${value.entryId}` }] : []),
         ...options.map(a => ({ value: String(a.entryId), label: `${a === first ? t('Latest reply · ', '最新回答 · ') : ''}#${a.entryId} ${truncateText(a.text, 60)}` })),
       ]} onChange={e => {
         const next = options.find(a => String(a.entryId) === e.target.value)
+        setRequested(undefined)
         if (!next) update({ entryId: undefined })
-        else if (value.text && (draft || conclusion)) setConfirm(next)
-        else update(next)
+        else if (!next.truncated) selectReply(next)
+        else if (loaded?.entryId === next.entryId) selectReply(loaded)
+        else setRequested(next.entryId)
       }} />
     </Field>}
-    <ArtifactChoices conversationId={id} value={value.artifact} disabled={busy} onChoose={artifact => update({ artifact })} />
-    <Field label={t('Only this text will be returned. The full discussion stays here.', '只带回这一段，完整讨论留在原处')}>
-      <Textarea rows={mobile ? 4 : 6} value={value.text} disabled={busy} onChange={e => update({ text: e.target.value })} />
+    <ArtifactChoices conversationId={id} value={value.artifact} disabled={busy || waitingForText} onChoose={artifact => update({ artifact })} />
+    <Field label={t('Text to bring back', '带回内容')}>
+      <Textarea rows={mobile ? 4 : 6} value={value.text} disabled={busy || loadingConclusion} onChange={e => { setRequested(undefined); update({ text: e.target.value }) }} />
     </Field>
-    {tooLong && <Callout tone="warn">{t('Shorten the conclusion to 8,000 characters.', '请将结论缩短至 8000 字以内。')}</Callout>}
     {unavailable && <Callout tone="warn">{t('Project memory is unavailable. Restore it or uncheck the option to return only the conclusion.', '项目记忆不可用。请恢复记忆，或取消勾选后仅带回结论。')}</Callout>}
-    {(canRemember || value.remember) && <Checkbox label={t('Also save as a project decision', '同时记为项目约定')} checked={value.remember} disabled={busy} onChange={remember => update({ remember })} />}
+    {(canRemember || value.remember) && <Checkbox label={t('Also save as a project decision', '同时记为项目约定')} checked={value.remember} disabled={busy || waitingForText} onChange={remember => update({ remember })} />}
     {conflict && <Callout tone="warn">
       {t('The conclusion changed. Review it before revising.', '结论已变更，请核对后再修订。')}
-      {conclusion && <ToolText text={conclusion.text} />}
-      <Button size="sm" disabled={busy} onClick={() => update({ expectedCreatedAt: version })}>{t('Revise with my draft', '用当前草稿修订')}</Button>
+      {stored.data && <ToolText text={stored.data.text} />}
+      <Button size="sm" disabled={busy || loadingConclusion} onClick={() => update({ expectedCreatedAt: version })}>{t('Revise with my draft', '用当前草稿修订')}</Button>
     </Callout>}
     {(action.error || invalid) && <Callout tone="err">{action.error || t('Could not verify the destination.', '无法核对带回目标。')}</Callout>}
   </Stack>

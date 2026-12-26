@@ -75,7 +75,7 @@ function Topics(props: Context) {
   const { conversation, revision, mode, mobile, members, entryIds, callIds } = props
   const { id } = conversation
   const host = usePluginClientHost()
-  const query = useSharedQuery<TopicList>('topics', { conversationId: id }, revision)
+  const query = useSharedQuery<TopicList>('topics', { conversationId: id, preview: true }, revision)
   const requests = useSharedQuery<Requests>('dispatches', { sourceConversationId: id, limit }, revision)
   const anchored = mode === 'inline' && (entryIds !== undefined || callIds !== undefined)
   const include = (row: Relation) => mode !== 'inline' || matchesAnchor(row, entryIds, callIds)
@@ -86,19 +86,19 @@ function Topics(props: Context) {
   const cards = [...topics.filter(b => !b.incoming), ...outgoing]
   const editor = { ready: query.ready, monitorRequests: requests.ready && !!members, refresh: query.retry }
   if (anchored) return <Cards {...props} editor={editor} items={cards} />
-  const group = members?.directory.groups.find(g => g.id === members.directory.byConversation[id])
-  const bring = !group?.archived && <BringBack conversation={conversation} mobile={mobile} inbound={topics.filter(b => b.incoming)} mode={mode}
-    onBack={props.onBack} group={group?.label} ready={query.ready} refresh={query.retry} />
-  if (mode === 'header') return <>
-    <HeaderAnchors register={props.registerAnchors} items={cards} />
-    {bring}
-  </>
+  if (mode === 'header') {
+    const group = members?.directory.groups.find(g => g.id === members.directory.byConversation[id])
+    return <>
+      <HeaderAnchors register={props.registerAnchors} items={cards} />
+      {!group?.archived && <BringBack conversation={conversation} mobile={mobile} inbound={topics.filter(b => b.incoming)}
+        group={group?.label} ready={query.ready} refresh={query.retry} />}
+    </>
+  }
   return <>
     {query.error && <PluginQueryState query={query} />}
     {requests.error && <PluginQueryState query={requests} />}
     {mode === 'map' ? <MapBranches {...props} editor={editor} topics={topics} outgoing={outgoing} reads={[query, requests]} />
       : <Cards {...props} editor={editor} items={cards} />}
-    {bring}
   </>
 }
 
