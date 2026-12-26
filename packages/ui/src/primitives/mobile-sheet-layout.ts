@@ -1,18 +1,29 @@
 import { useState, useSyncExternalStore } from 'react'
 import { useIsomorphicLayoutEffect } from '../use-isomorphic-layout-effect.js'
 
-const compactQuery = '(max-width: 680px)'
-function subscribe(listener: () => void) {
-  const query = window.matchMedia?.(compactQuery)
-  query?.addEventListener?.('change', listener)
-  return () => query?.removeEventListener?.('change', listener)
+function sheetViewport(maxWidth: number) {
+  const query = `(max-width: ${maxWidth}px)`
+  return {
+    matches: () => window.matchMedia?.(query).matches ?? false,
+    subscribe(listener: () => void) {
+      const media = window.matchMedia?.(query)
+      media?.addEventListener?.('change', listener)
+      return () => media?.removeEventListener?.('change', listener)
+    },
+  }
 }
+const compact = sheetViewport(680)
+const navigation = sheetViewport(860)
 const inactive = () => () => {}
 const desktop = () => false
-const compact = () => window.matchMedia?.(compactQuery).matches ?? false
 
 export function useModalSheet(open: boolean, forceSheet = false): boolean {
-  return useSyncExternalStore(open && !forceSheet ? subscribe : inactive, compact, desktop) || forceSheet
+  const active = open && !forceSheet
+  return useSyncExternalStore(active ? compact.subscribe : inactive, active ? compact.matches : desktop, desktop) || forceSheet
+}
+
+export function useNavigationSheet(): boolean {
+  return useSyncExternalStore(navigation.subscribe, navigation.matches, desktop)
 }
 
 /** Share keyboard avoidance and header gestures without replacing the dialog or its scroll container. */
@@ -24,8 +35,8 @@ export function useSheetBackdrop(enabled: boolean) {
     const sync = () => {
       // Pin to the visible area above a soft keyboard, but leave pinch zoom to the browser.
       const visible = viewport && viewport.scale === 1 && viewport.height > 0
-      backdrop.style.top = visible ? `${viewport.offsetTop}px` : ''
-      backdrop.style.height = visible ? `${viewport.height}px` : ''
+      backdrop.style.setProperty('--helmx-sheet-top', visible ? `${viewport.offsetTop}px` : '')
+      backdrop.style.setProperty('--helmx-sheet-height', visible ? `${viewport.height}px` : '')
     }
     sync()
     viewport?.addEventListener('resize', sync)
@@ -54,8 +65,8 @@ export function useSheetBackdrop(enabled: boolean) {
     return () => {
       viewport?.removeEventListener('resize', sync)
       viewport?.removeEventListener('scroll', sync)
-      backdrop.style.top = ''
-      backdrop.style.height = ''
+      backdrop.style.removeProperty('--helmx-sheet-top')
+      backdrop.style.removeProperty('--helmx-sheet-height')
       backdrop.removeEventListener('pointerdown', begin)
       backdrop.removeEventListener('pointerup', end)
     }

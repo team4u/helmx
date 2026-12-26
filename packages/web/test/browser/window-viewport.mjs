@@ -117,7 +117,13 @@ try {
     await clickAt((scrolledTab.left + scrolledTab.right) / 2, tabBox.top)
     await browser('wait', activeTab(23))
 
-    if (width <= 860) {
+    if (width > 860) {
+      await click('Open tab switcher')
+      const tabs = await rect('.helmx-tab-switcher')
+      assert.ok(tabs.left > 0 && Math.abs(tabs.left + tabs.right - width) < 1)
+      assert.ok(Math.abs((tabs.top + tabs.bottom) / 2 - (height + top) / 2) < 1)
+      await click('Close')
+    } else {
       await click('Open compact split preview')
       await browser('wait', '.preview-surface-toolbar button')
       await clearsControls('.preview-surface-toolbar button', titlebar, height)
@@ -163,6 +169,21 @@ try {
       const box = await expectSheet(details, width, height)
       if (height > 600) {
         assert.ok(box.top > height / 2)
+        // Simulate a keyboard that shrinks and pans the visual viewport without resizing the page.
+        await browser('eval', `(() => {
+          Object.defineProperties(visualViewport, {
+            height: { value: 240, configurable: true }, offsetTop: { value: 12, configurable: true },
+          })
+          visualViewport.dispatchEvent(new Event('resize'))
+        })()`)
+        await insideWindow(details, 12, 252)
+        await insideWindow(`${details} .helmx-modal-footer button`, 12, 252)
+        await browser('eval', `(() => {
+          delete visualViewport.height
+          delete visualViewport.offsetTop
+          visualViewport.dispatchEvent(new Event('resize'))
+        })()`)
+        assert.deepEqual(await rect(details), box)
         await click('Confirm from details')
         const confirm = await rect('[role="alertdialog"]')
         assert.ok(Math.abs((confirm.top + confirm.bottom) / 2 - height / 2) < 1)
@@ -191,7 +212,20 @@ try {
     await click('Done')
     await browser('wait', '--fn', `!document.querySelector(${JSON.stringify(details)})`)
     await browser('wait', '--fn', `document.activeElement?.textContent === 'Open details'`)
-    if (height > 600 && width <= 680) await click('Dismiss')
+    if (height > 600 && width <= 680) {
+      await click('Dismiss')
+      await click('Open details')
+      const swipeDown = selector => browser('eval', `(() => {
+        const target = document.querySelector(${JSON.stringify(selector)})
+        const init = { pointerId: 42, pointerType: 'touch', isPrimary: true, bubbles: true }
+        target.dispatchEvent(new PointerEvent('pointerdown', { ...init, clientY: 480 }))
+        target.dispatchEvent(new PointerEvent('pointerup', { ...init, clientY: 575 }))
+      })()`)
+      await swipeDown('.helmx-mobile-sheet-body')
+      await expectSheet(details, width, height)
+      await swipeDown('.helmx-mobile-sheet-header')
+      await browser('wait', '--fn', `!document.querySelector('.helmx-mobile-sheet')`)
+    }
 
     await click('Open popover')
     await insideWindow('.helmx-popover-content', top, height)

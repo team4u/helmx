@@ -270,7 +270,7 @@ ctx.provide<PluginSearchProvider>(HELMX_SEARCH_CAPABILITY_ID, {
    - 2-5 个互斥模式用 `SegmentedControl(size="sm")` 或 `Tabs(variant="segmented")`；
    - 多状态过滤带计数用 `Tabs(variant="pills", size="sm")` + `<TabCount>`；
    - 5+ 选项用 Radix `Select` / `MultiSelect`；**全仓严禁原生 `<select>` 与 `<input type="search">`**（搜索框一律用 `SearchBox`）。
-5. **单层 `<Screen toolbar>` 与居中详情弹窗**。筛选和搜索放到 `<ScreenToolbar>`，创建按钮放到 `<Screen actions>`。业务详情与表单使用 `<ModalDialog fullscreenOnMobile>`，复杂表单选 `size="lg"`。通过 `useScreenDialog` 同步 Hash。管理目录留在 `<Screen>`。
+5. **单层 `<Screen toolbar>` 与响应式详情弹窗**。筛选和搜索放到 `<ScreenToolbar>`，创建按钮放到 `<Screen actions>`。业务详情与表单使用 `<ModalDialog>`，桌面居中，手机端自动从底部打开。复杂表单选 `size="lg"`，阅读预览传 `dockable` 支持全屏和还原。通过 `useScreenDialog` 同步 Hash。管理目录留在 `<Screen>`。
 6. **5 种舞台原型与工作台自适应**：`List` + `ListRow`（规则/触发器/窄面板列表）、`CardGrid` + `SelectCard`（目录网格，标签放 `children` 内用锐角 `<Badge>`）、`ScreenSection(collapsible)` + `BatchBar`（分组治理面板）、`DataTable`（窄面板 `< 560px` 内不超过 3 列）、`Screen(layout="full-bleed")` + `MasterDetail`（Diff/画布/双栏）。右侧工作台 `workbenchPanel` 可按信息密度声明 `layout: 'padded' | 'full-bleed'`、`preferredWidth: 'compact' | 'wide'`（宽面板默认 50% 分栏，配合 `@container` 随容器宽度自适应布局，无需另建独立弹窗），并可通过可选 `purpose: 'workspace-changes'` 显式声明宿主可发现的语义能力。
 
 ### 完整微应用前端示例（`Screen` + `ModalDialog`）
@@ -394,7 +394,7 @@ export function MainScreen(props: Partial<ScreenProps>): ReactNode {
 
       <ModalDialog
         {...dialog.dialogProps}
-        fullscreenOnMobile closeWatcher={false}
+        closeWatcher={false}
         initialFocus={dialog.creating ? 'first-field' : 'container'}
         onSubmit={dialog.creating && !actions.pending ? () => void handleCreate() : undefined}
         title={dialog.creating ? '新建条目' : (selected?.title ?? '条目详情')}

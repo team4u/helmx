@@ -2,7 +2,7 @@ import { forwardRef, type ReactNode } from 'react'
 import { joinClass } from '../join-class.js'
 import { uiCopy } from '../ui-copy.js'
 import { useUiTranslator } from '../ui-locale-context.js'
-import { useSheetBackdrop } from './mobile-sheet-layout.js'
+import { useNavigationSheet, useSheetBackdrop } from './mobile-sheet-layout.js'
 import { IconButton } from './Button.js'
 import { DialogClose, DialogContent, DialogOverlay, DialogPortal, type DialogContentProps } from './Dialog.js'
 
@@ -23,14 +23,15 @@ export const MobileSheet = forwardRef<HTMLDivElement, MobileSheetProps>(function
   ref,
 ) {
   const t = useUiTranslator()
-  const backdrop = useSheetBackdrop(true)
+  const sheet = useNavigationSheet()
+  const backdrop = useSheetBackdrop(sheet)
   return (
     <DialogPortal inline={inline} container={portalContainer ?? undefined}>
-      <DialogOverlay ref={backdrop} className={joinClass('helmx-modal-backdrop', 'helmx-mobile-sheet-backdrop', overlayClassName)} data-swipe-ignore="true">
+      <DialogOverlay ref={backdrop} className={joinClass('helmx-modal-backdrop', sheet && 'helmx-mobile-sheet-backdrop', overlayClassName)} data-swipe-ignore="true">
         <DialogContent
           ref={ref}
           aria-describedby={undefined}
-          className={joinClass('helmx-modal', 'helmx-mobile-sheet', className)}
+          className={joinClass('helmx-modal', sheet && 'helmx-mobile-sheet', className)}
           data-swipe-ignore="true"
           {...contentProps}
         >

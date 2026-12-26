@@ -3,7 +3,12 @@
   to { opacity: 1; transform: translateY(0); }
 }
 
-.helmx-modal-backdrop.helmx-mobile-sheet-backdrop { justify-content: flex-end; padding: 0; }
+.helmx-modal-backdrop.helmx-mobile-sheet-backdrop {
+  top: var(--helmx-sheet-top, 0);
+  height: var(--helmx-sheet-height, 100dvh);
+  justify-content: flex-end;
+  padding: 0;
+}
 .helmx-modal.helmx-mobile-sheet {
   --modal-body-pad: 8px;
   width: 100%;
@@ -23,8 +28,8 @@
   flex-shrink: 0;
   min-width: 0;
   box-sizing: border-box;
-  touch-action: pan-x pinch-zoom;
 }
+.helmx-mobile-sheet .helmx-mobile-sheet-header { touch-action: pan-x pinch-zoom; }
 .helmx-mobile-sheet-header:not(.helmx-modal-header) { display: flex; justify-content: space-between; }
 .helmx-mobile-sheet-heading { display: flex; align-items: center; gap: 8px; min-width: 0; flex: 1 1 auto; }
 .helmx-mobile-sheet-header-actions { display: inline-flex; align-items: center; gap: 4px; flex-shrink: 0; }
