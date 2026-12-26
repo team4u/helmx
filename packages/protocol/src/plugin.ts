@@ -511,6 +511,8 @@ export interface HelmxHostConversationApi {
     id: number,
     target: { model: string; thinkingLevel?: string; resetOnRunEnd?: boolean } | null,
   ): Promise<ConversationSummary>
+  /** Stop one live agent submission only when its input is isolated at commit. */
+  abortAgentSubmission(id: number, requestId: string, expectedStateSeq: number): Promise<void>
   abortConversationGuarded(id: number, guard: GuardedMutationExpectation): Promise<void>
   deleteConversationGuarded(id: number, guard?: GuardedMutationExpectation, opts?: { allowActive?: boolean }): Promise<void>
   resetConversationGuarded(id: number, opts?: { handoff?: string }, guard?: GuardedMutationExpectation): Promise<ConversationSummary>

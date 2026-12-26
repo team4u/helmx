@@ -378,3 +378,34 @@ test('HTTP process token parity, agent origin, CAS, self-mutation/self-approval 
   assert.throws(() => k.conversations.getConversation(par.id), isHelmxError('not_found', 404))
   assert.throws(() => k.conversations.getConversation(ch.id), isHelmxError('not_found', 404))
 })
+
+test('按请求停止只接受当前唯一的 Agent 输入，拒绝越过用户和排队输入', async t => {
+  const k = await openTestRuntime(t)
+  const service = k.conversations
+  async function start(origin: 'human' | 'agent') {
+    const {id} = await service.createConversation({ ownedBy: 'human' })
+    const gate = deferred<void>()
+    t.onTestFinished(() => gate.resolve())
+    k.__faux.setResponses([(async () => { await gate.promise; return fauxAssistantMessage('ok') }) as never, fauxAssistantMessage('next')])
+    await service.submitInput(id, 'hold', {requestId:'hold',origin})
+    await waitFor(() => service.getConversation(id).status === 'working')
+    return {id, gate, stop: (requestId = 'hold') => service.abortAgentSubmission(id,requestId,service.getConversation(id).stateChangeSeq)}
+  }
+  const human = await start('human')
+  await assertRejectsCode(() => human.stop(), 'submission_not_isolated', 409)
+  human.gate.resolve()
+  await service.waitForIdle(human.id)
+  const mixed = await start('agent')
+  await service.submitInput(mixed.id, 'next', {whenBusy:'followUp'})
+  await assertRejectsCode(() => mixed.stop(), 'submission_not_isolated', 409)
+  mixed.gate.resolve()
+  await service.waitForIdle(mixed.id)
+  assert.equal(await service.getLastAssistantText(mixed.id),'next')
+  const single = await start('agent')
+  await assertRejectsCode(() => single.stop('different'), 'submission_not_isolated', 409)
+  await assertRejectsCode(() => service.abortAgentSubmission(single.id,'hold',99_999), 'state_seq_conflict',409)
+  await single.stop()
+  single.gate.resolve()
+  await service.waitForIdle(single.id)
+  assert.equal(service.getConversation(single.id).status,'idle')
+})

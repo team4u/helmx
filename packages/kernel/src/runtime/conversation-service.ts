@@ -31,7 +31,7 @@ import { assertGuardShape } from './conversation-service/guarded-mutations.js'
 import { continueConversation, submitInput, type SubmitInputOptions } from './conversation-service/input-rewind.js'
 import * as lifecycle from './conversation-service/profile-lifecycle.js'
 import type { SearchOptions } from './fts-search.js'
-import { normalizeConversationSearchInput } from './guards/conversation-guards.js'
+import { assertConversationExpectedStateSeq, normalizeConversationSearchInput } from './guards/conversation-guards.js'
 import type { ResolvedModelRef } from './models.js'
 import { requireSdkConversation } from './sdk-ids.js'
 import type { ConversationFileContent, ConversationFileReadScope } from './workspace-files.js'
@@ -104,6 +104,19 @@ export class ConversationService {
 
   deletingModeOf(id: number): 'guarded' | 'unguarded' | undefined {
     return this.ctx.deletingConversations.get(id)
+  }
+
+  async abortAgentSubmission(id: number, requestId: string, expectedStateSeq: number): Promise<void> {
+    if (!Number.isSafeInteger(expectedStateSeq) || expectedStateSeq < 0 || typeof requestId !== 'string' || !requestId.trim()) {
+      throw new HelmxError('validation_error', 'Expected a submission request ID and a state sequence', 400)
+    }
+    return this.abortConversation(id, { assertBeforeCommit: () => {
+      assertConversationExpectedStateSeq(this.ctx.summaryWithOwnership, id, expectedStateSeq)
+      const inputs = this.ctx.tracker.currentRunInputs(id)
+      if (inputs.length !== 1 || inputs[0]?.id !== requestId || inputs[0].origin !== 'agent' || this.ctx.tracker.hasQueuedInputs(id)) {
+        throw new HelmxError('submission_not_isolated', 'The agent input is no longer the only input in this conversation run', 409)
+      }
+    } })
   }
 
   async abortConversationGuarded(id: number, guard: GuardedMutationExpectation): Promise<void> {

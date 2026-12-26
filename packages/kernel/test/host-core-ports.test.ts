@@ -87,6 +87,7 @@ describe('host public mechanism suite', () => {
     const cases: Record<PluginHostOptionalFunctionPort, [() => unknown, Record<string, unknown>?]> = {
       submitInputGuarded: [() => api.submitInputGuarded(7, 'late'), cid7],
       updateConversationGuarded: [() => api.updateConversationGuarded(7, { title: 'late' }), cid7],
+      abortAgentSubmission: [() => api.abortAgentSubmission(7, 'req', 1), cid7],
       abortConversationGuarded: [() => api.abortConversationGuarded(7, {}), cid7],
       deleteConversationGuarded: [() => api.deleteConversationGuarded(7), cid7],
       resetConversationGuarded: [() => api.resetConversationGuarded(7), cid7],
@@ -98,7 +99,7 @@ describe('host public mechanism suite', () => {
       readArtifact: [() => api.readArtifact(7, 'art-1'), { conversationId: 7, artifactId: 'art-1' }],
       listModels: [() => api.listModels()],
     }
-    assert.equal(Object.keys(cases).length, 12)
+    assert.equal(Object.keys(cases).length, 13)
     const unwired = Object.fromEntries(Object.keys(cases).map(p => [p, undefined]))
     const { host } = usePluginHost(t, {
       ...unwired,

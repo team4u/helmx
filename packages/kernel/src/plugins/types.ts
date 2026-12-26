@@ -67,7 +67,7 @@ export type PluginHostAgentBackend = HelmxHostAgentApi
 
 type PluginHostOptionalConversationPort =
   | 'submitInputGuarded' | 'updateConversationGuarded' | 'getConversationSubmission' | 'searchConversations'
-  | 'setConversationRuntimeModel' | 'abortConversationGuarded' | 'deleteConversationGuarded'
+  | 'setConversationRuntimeModel' | 'abortAgentSubmission' | 'abortConversationGuarded' | 'deleteConversationGuarded'
   | 'resetConversationGuarded' | 'compactConversationGuarded'
 
 export interface PluginHostConversationBackend

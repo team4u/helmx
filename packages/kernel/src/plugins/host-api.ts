@@ -335,6 +335,7 @@ const OPTIONAL_BACKEND_PORTS: Record<PluginHostOptionalFunctionPort, OptionalPor
   getConversationSubmission: ['durable submission lookup', convDetails],
   updateConversationGuarded: ['guarded conversation update', convDetails],
   setConversationRuntimeModel: ['runtime model switching', convDetails],
+  abortAgentSubmission: ['isolated submission abort', convDetails],
   abortConversationGuarded: ['guarded abort', convDetails],
   deleteConversationGuarded: ['guarded conversation deletion', convDetails],
   resetConversationGuarded: ['guarded context reset', convDetails],

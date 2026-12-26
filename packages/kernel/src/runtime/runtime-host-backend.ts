@@ -75,6 +75,7 @@ export function createPluginHostBackend(runtime: RuntimeHostBackendSource, plugi
     updateConversation: (id, patch) => conversations.updateConversation(id, patch),
     updateConversationGuarded: (id, patch, guard) => conversations.updateConversationGuarded(id, patch, guard),
     setConversationRuntimeModel: (id, target) => conversations.setConversationRuntimeModel(id, target),
+    abortAgentSubmission: (id, requestId, seq) => conversations.abortAgentSubmission(id, requestId, seq),
     abortConversationGuarded: (id, guard) => conversations.abortConversationGuarded(id, guard),
     deleteConversationGuarded: (id, guard, opts) => conversations.deleteConversationGuarded(id, guard, opts),
     resetConversationGuarded: (id, opts, guard) => conversations.resetConversationGuarded(id, opts, guard),
