@@ -91,8 +91,8 @@ export interface CloseGroupSettle {
   uncleanedWorktrees?: Array<{ memberName?: string; worktreeId: string; reason: string; path: string }>
 }
 
-export interface SwarmTestEnv {
-  dataDir: string; repoDir: string; faux: FauxProviderHandle; app: SwarmRuntimeApp
+export interface SwarmTestEnv extends SwarmRuntimeApp {
+  dataDir: string; repoDir: string; faux: FauxProviderHandle
   invoke<T = unknown>(actionId: string, input?: Record<string, unknown>, conversationId?: number, callOpts?: Record<string, unknown>): Promise<T>
   worktreeInvoke<T = unknown>(actionId: string, input?: Record<string, unknown>): Promise<T>
   createCoord(title?: string, extra?: Record<string, unknown>): Promise<{ id: number; cwd?: string; nodeId?: string }>
@@ -103,7 +103,6 @@ export interface SwarmTestEnv {
   archiveWorker<T = { archived: boolean; uncleanedWorktree?: { worktreeId: string; reason: string } }>(input: Record<string, unknown>, conversationId?: number): Promise<T>
   waitIdle(conversationId: number): Promise<void>
   waitSwarmSettled(timeoutMs?: number): Promise<void>
-  close(): Promise<void>
 }
 
 export { fauxToolMsg }
@@ -208,7 +207,7 @@ export async function openSwarmEnv(
   const invoke: SwarmTestEnv['invoke'] = (actionId, input = {}, conversationId, callOpts) =>
     swarmInvoke(app.kernel, actionId, input, conversationId, callOpts)
   return {
-    dataDir, repoDir, faux, app, invoke,
+    dataDir, repoDir, faux, ...app, invoke,
     worktreeInvoke: (actionId, input = {}) => worktreeInvoke(app.kernel, actionId, input),
     createCoord: (title = 'Coord', extra = {}) => app.kernel.conversations.createConversation({ title, profileId: 'assistant', cwd: repoDir, ...extra }),
     createGroup: (conversationId, title, extra = {}) => invoke<{ groupId: string }>('create_group', { title, conversationId, ...extra }),
@@ -218,7 +217,6 @@ export async function openSwarmEnv(
     archiveWorker: (input, conversationId) => invoke('archive_worker', input, conversationId),
     waitIdle: (conversationId) => app.kernel.conversations.waitForIdle(conversationId),
     waitSwarmSettled: (timeoutMs) => waitFor(() => app.kernel.plugins.activeTaskCount(SWARM_PLUGIN_ID) === 0, timeoutMs !== undefined ? { timeoutMs } : undefined),
-    close: () => app.close(),
   }
 }
 

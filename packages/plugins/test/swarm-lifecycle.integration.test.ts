@@ -29,8 +29,8 @@ import {
 } from '../src/swarm.js'
 import { swarmToolPresentationMetaSchema } from '../src/swarm/action-schemas.js'
 
-type Kernel = SwarmTestEnv['app']['kernel']
-type Fabric = SwarmTestEnv['app']['fabric']
+type Kernel = SwarmTestEnv['kernel']
+type Fabric = SwarmTestEnv['fabric']
 
 const doneSteps = (body: string, reply = 'Worker settled.') => [fauxBoardPost(['coordinator'], 'done', body), fauxAssistantMessage(reply)]
 const commentSteps = (body: string, reply = 'Standing by.') => [fauxBoardPost(['coordinator'], 'comment', body), fauxAssistantMessage(reply)]
@@ -59,7 +59,7 @@ async function submitAndCapture(env: SwarmTestEnv, convId: number, input: string
       return fauxAssistantMessage(reply)
     },
   ])
-  await env.app.kernel.conversations.submitInput(convId, input)
+  await env.kernel.conversations.submitInput(convId, input)
   await env.waitIdle(convId)
   return { meta: meta!, raw }
 }
@@ -95,7 +95,7 @@ describe('builtin:swarm lifecycle, activation & index governance', { concurrent:
 
     test('swarm-int10: list_groups manifest (idempotent, hidden from tools/prompt, unscoped) and cross-conversation run_action listing & filtering', async () => {
       const env = getEnv()
-      const { kernel } = env.app
+      const { kernel } = env
       const m = kernel.plugins.listActions().find((a) => a.pluginId === SWARM_PLUGIN_ID && a.id === 'list_groups')
       assert.ok(m, 'builtin:swarm must register list_groups action')
       assert.deepEqual(
@@ -159,7 +159,7 @@ describe('builtin:swarm lifecycle, activation & index governance', { concurrent:
 
     test('swarm-int5: /skill:swarm activation loop (task auto-create + same-turn tools, empty/idempotent reuse, worker/child block, non-matching passthrough)', async (t) => {
       const env = getEnv()
-      const { kernel } = env.app
+      const { kernel } = env
       const createdGroups: Array<{ groupId: string; coordId: number }> = []
       t.onTestFinished(async () => {
         for (const { groupId, coordId } of createdGroups) {
@@ -261,7 +261,7 @@ describe('builtin:swarm lifecycle, activation & index governance', { concurrent:
 
     test('swarm-int13: concurrent dispatch_worker in one group enforces name uniqueness & maxWorkersPerGroup without global serialization', async (t) => {
       const env = getEnv()
-      const { kernel } = env.app
+      const { kernel } = env
       t.onTestFinished(() => kernel.plugins.setConfig(SWARM_PLUGIN_ID, { maxWorkersPerGroup: 12 }).catch(() => {}))
       await kernel.plugins.setConfig(SWARM_PLUGIN_ID, { maxWorkersPerGroup: 2 })
       const coord = await env.createCoord('Parallel Dispatch Coord')
@@ -289,7 +289,7 @@ describe('builtin:swarm lifecycle, activation & index governance', { concurrent:
 
     test('swarm-int22: active coordinator single-track guard rejects same-turn concurrent subagent & direct workflow.run without orphan worktrees, then restores tools on close_group', async (t) => {
       const env = getEnv()
-      const { kernel } = env.app
+      const { kernel } = env
       const coord = await env.createCoord('Single Track Guard')
       let groupId: string | undefined
       t.onTestFinished(async () => {
@@ -339,7 +339,7 @@ describe('builtin:swarm lifecycle, activation & index governance', { concurrent:
 
     test('swarm-int16: all 11 swarm_* tools preserve model results and emit bounded details from the execution', async (t) => {
       const env = getEnv()
-      const { kernel } = env.app
+      const { kernel } = env
       const coord = await env.createCoord('Meta Coord')
       const views = kernel.plugins.listUi().flatMap(u => u.pluginId === SWARM_PLUGIN_ID && u.surface === 'tool.view' ? [u.spec as ToolViewSpec] : [])
       assert.deepEqual(views.flatMap(view => view.toolNames).sort(), [...SWARM_TOOL_NAMES].sort())
@@ -414,7 +414,7 @@ describe('builtin:swarm lifecycle, activation & index governance', { concurrent:
     test('swarm-int17: dynamic nodeId dispatch on online remote node (inherit), peer forkFrom, explicit local override, offline 409, missing cwd 400, and restrictToCwd 403', async (t) => {
       const root = useTempDir(t, 'helmx-swarm-dyn-node-')
       const env = getEnv()
-      const { kernel, fabric } = env.app
+      const { kernel, fabric } = env
       const dirs = { workDir: join(root, 'remote-workspace'), homeDir: join(root, 'remote-home'), tmpDir: join(root, 'remote-tmp') }
       for (const d of Object.values(dirs)) mkdirSync(d, { recursive: true })
       const remoteNode = await registerFakeRemoteNode(kernel, fabric, 'remote-box', dirs)
@@ -484,7 +484,7 @@ describe('builtin:swarm lifecycle, activation & index governance', { concurrent:
 
     test('swarm-int6: archive_worker and close_group persist archived member timing and preserve history after conversation deletion', async () => {
       const env = getEnv()
-      const { kernel } = env.app
+      const { kernel } = env
       const coord = await env.createCoord('Timing Coord')
       const { groupId } = await env.createGroup(coord.id, 'Timing Squad', { objective: 'Verify timing solidification' })
       setSwarmRoleResponses(env.faux, {
@@ -534,7 +534,7 @@ describe('builtin:swarm lifecycle, activation & index governance', { concurrent:
 
     test('swarm-int12: external runtime & nodeId rejection, flat forkFrom, skill whitelist gating, bounded index lazy load & prompt metadata', async () => {
       const env = getEnv()
-      const { kernel } = env.app
+      const { kernel } = env
       // 1) Restricted profile without swarm skill
       await kernel.services.profiles.save({ id: 'no-swarm-skill', name: 'No Swarm Skill', skills: [] })
       const noSkillCoord = await env.createCoord('Restricted Coord', { profileId: 'no-swarm-skill' })
@@ -632,7 +632,7 @@ describe('builtin:swarm lifecycle, activation & index governance', { concurrent:
   test('swarm-int1: default-enabled zero-resident boot, idle workflow-disable freedom, swarm skill lifecycle, same-turn tool unlock, byte-constant <active_swarm_group>, and inUse guard', async (t) => {
     const env = await openSwarmEnv(useTempDir(t, 'helmx-swarm-int-'), gitTemplate, { fullHub: true })
     t.onTestFinished(() => env.close())
-    const { kernel } = env.app
+    const { kernel } = env
 
     // 1) Default-enabled in createHelmx, zero background resident conversations on boot
     assert.equal(kernel.plugins.list().find((p) => p.id === SWARM_PLUGIN_ID)?.enabled, true)

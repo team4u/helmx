@@ -1,3 +1,4 @@
+import { afterAll, afterEach } from 'vitest'
 import * as React from 'react'
 import { act } from 'react'
 import assert from 'node:assert/strict'
@@ -191,12 +192,10 @@ export async function createSwarmDomHarness() {
     }
   }
 
-  function dispose() {
+  afterEach(resetDefaultStubs)
+  afterAll(() => {
     resetDefaultStubs()
     resetHappyDom()
-  }
-
-  return { rawModule, components, makeSpyCtx, setStubState, stubBoard, resetDefaultStubs, withMount, dispose }
+  })
+  return { rawModule, components, makeSpyCtx, setStubState, stubBoard, resetDefaultStubs, withMount }
 }
-
-export type SwarmDomHarness = Awaited<ReturnType<typeof createSwarmDomHarness>>

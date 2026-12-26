@@ -34,6 +34,21 @@ import {
 const waitTrace = (file: string, event: string, minCount = 1) =>
   waitFor(() => readStateEvents(file).filter((e) => e['event'] === event).length >= minCount, { timeoutMs: 10_000 })
 
+type AcpKernel = Awaited<ReturnType<typeof openHubStack>>['kernel']
+
+async function playTurn(kernel: AcpKernel, id: number, prompt: string, minCompletion: number,
+  options?: Parameters<AcpKernel['conversations']['submitInput']>[2]) {
+  await kernel.conversations.submitInput(id, prompt, options)
+  return waitForConvIdle(kernel, id, minCompletion)
+}
+
+// Register waitForInput before any steer is sent. Return its handle without awaiting settlement.
+async function admit(kernel: AcpKernel, id: number, prompt: string, whenBusy?: 'followUp' | 'steer') {
+  const admission = await kernel.conversations.submitInput(id, prompt, whenBusy ? { whenBusy } : undefined)
+  assert.equal(admission.status, 'accepted')
+  return { result: kernel.conversations.waitForInput(id, admission.submissionId) }
+}
+
 describe('builtin:acp runtime model provider (T1–T7, T12–T14, T16–T22)', () => {
   test('T1: provider catalog projection, thinkingLevels, default fallback, hot refresh, stateless 409 rejection', () =>
     withStack('helmx-acp-t1-', async ({ kernel, rootDir, save }) => {
@@ -80,10 +95,8 @@ describe('builtin:acp runtime model provider (T1–T7, T12–T14, T16–T22)', (
       await save({ id: 'fake', defaultCwd: otherCwd, env: { FAKE_ACP_STATE_FILE: stateFile } })
       await kernel.conversations.updateConversation(rootConvId, { model: 'acp/fake/fake-model-1', thinkingLevel: 'high' })
 
-      await kernel.conversations.submitInput(rootConvId, 'first message')
-      assert.equal((await waitForConvIdle(kernel, rootConvId, 1)).status, 'done')
-      await kernel.conversations.submitInput(rootConvId, 'second message')
-      assert.equal((await waitForConvIdle(kernel, rootConvId, 2)).status, 'done')
+      assert.equal((await playTurn(kernel, rootConvId, 'first message', 1)).status, 'done')
+      assert.equal((await playTurn(kernel, rootConvId, 'second message', 2)).status, 'done')
 
       const evs = readStateEvents(stateFile)
       const news = evs.filter((e) => e['event'] === 'session/new')
@@ -128,14 +141,11 @@ describe('builtin:acp runtime model provider (T1–T7, T12–T14, T16–T22)', (
       await save({ id: 'fake', env: { FAKE_ACP_STATE_FILE: stateFile } })
       faux.setResponses([fauxAssistantMessage('llm-reply-1'), fauxAssistantMessage('llm-reply-2'), fauxAssistantMessage('llm-reply-4-after-acp'), fauxAssistantMessage('llm-reply-5-no-repeat')])
 
-      await kernel.conversations.submitInput(rootConvId, 'llm-user-1')
-      await waitForConvIdle(kernel, rootConvId, 1)
-      await kernel.conversations.submitInput(rootConvId, 'llm-user-2')
-      await waitForConvIdle(kernel, rootConvId, 2)
+      await playTurn(kernel, rootConvId, 'llm-user-1', 1)
+      await playTurn(kernel, rootConvId, 'llm-user-2', 2)
 
       await kernel.conversations.updateConversation(rootConvId, { model: 'acp/fake/fake-model-1' })
-      await kernel.conversations.submitInput(rootConvId, 'acp-turn-3-edit')
-      await waitForConvIdle(kernel, rootConvId, 3)
+      await playTurn(kernel, rootConvId, 'acp-turn-3-edit', 3)
 
       const prompts = readStateEvents(stateFile).filter((e) => e['event'] === 'session/prompt')
       assert.equal(prompts.length, 1)
@@ -143,10 +153,8 @@ describe('builtin:acp runtime model provider (T1–T7, T12–T14, T16–T22)', (
       assert.ok(p3.includes('<conversation_history_handoff>') && p3.includes('llm-user-1') && p3.includes('llm-reply-2') && p3.includes('acp-turn-3-edit'))
 
       await kernel.conversations.updateConversation(rootConvId, { model: 'faux/faux-1' })
-      await kernel.conversations.submitInput(rootConvId, 'llm-turn-4-check')
-      assert.equal((await waitForConvIdle(kernel, rootConvId, 4)).status, 'done')
-      await kernel.conversations.submitInput(rootConvId, 'llm-turn-5-next')
-      await waitForConvIdle(kernel, rootConvId, 5)
+      assert.equal((await playTurn(kernel, rootConvId, 'llm-turn-4-check', 4)).status, 'done')
+      await playTurn(kernel, rootConvId, 'llm-turn-5-next', 5)
 
       assert.equal(observed[2]!.find((s) => s.id === ACP_WORKSPACE_HANDOFF_SECTION_ID), undefined)
       const sec4 = observed[3]!.find((s) => s.id === ACP_WORKSPACE_HANDOFF_SECTION_ID)!
@@ -161,14 +169,11 @@ describe('builtin:acp runtime model provider (T1–T7, T12–T14, T16–T22)', (
       await save({ id: 'fake', env: { FAKE_ACP_STATE_FILE: stateFile } })
       await kernel.conversations.updateConversation(rootConvId, { model: 'acp/fake/fake-model-1' })
 
-      await kernel.conversations.submitInput(rootConvId, 'turn-1-alpha')
-      await waitForConvIdle(kernel, rootConvId, 1)
-      await kernel.conversations.submitInput(rootConvId, 'turn-2-beta')
-      await waitForConvIdle(kernel, rootConvId, 2)
+      await playTurn(kernel, rootConvId, 'turn-1-alpha', 1)
+      await playTurn(kernel, rootConvId, 'turn-2-beta', 2)
 
       const userEntries = (await kernel.conversations.getConversationDetail(rootConvId)).entries.filter((e) => Array.isArray(e.model) && (e.model[0] as { role?: string })?.role === 'user')
-      await kernel.conversations.submitInput(rootConvId, 'turn-2-rewound-gamma', { replaceFromEntryId: Number(userEntries[1]!.id) })
-      await waitForConvIdle(kernel, rootConvId, 3)
+      await playTurn(kernel, rootConvId, 'turn-2-rewound-gamma', 3, { replaceFromEntryId: Number(userEntries[1]!.id) })
 
       const news = readStateEvents(stateFile).filter((e) => e['event'] === 'session/new')
       assert.equal(news.length, 2)
@@ -185,14 +190,12 @@ describe('builtin:acp runtime model provider (T1–T7, T12–T14, T16–T22)', (
       try {
         await stack1.save({ id: 'unres', env: { FAKE_ACP_STATE_FILE: stateFile, FAKE_ACP_RESUMABLE: '0', FAKE_ACP_LOADABLE: '0' } })
         await stack1.kernel.conversations.updateConversation(convId, { model: 'acp/unres/fake-model-1' })
-        await stack1.kernel.conversations.submitInput(convId, 'unres-turn-1')
-        await waitForConvIdle(stack1.kernel, convId, 1)
+        await playTurn(stack1.kernel, convId, 'unres-turn-1', 1)
 
         assert.equal(((await stack1.kernel.plugins.invokeAction(ACP_PLUGIN_ID, 'park', { agentId: 'unres' })) as { parkedProcesses: number }).parkedProcesses, 1)
         assert.equal(stack1.getRuntime(convId)?.processState, 'standby')
 
-        await stack1.kernel.conversations.submitInput(convId, 'unres-turn-2')
-        await waitForConvIdle(stack1.kernel, convId, 2)
+        await playTurn(stack1.kernel, convId, 'unres-turn-2', 2)
         assert.equal(readStateEvents(stateFile).filter((e) => e['event'] === 'session/new').length, 2)
         assert.ok(stack1.notifications.some((n) => n.conversationId === convId && n.level === 'info' && localizedBodyText(n.body).includes('不支持跨进程恢复')))
       } finally {
@@ -206,8 +209,7 @@ describe('builtin:acp runtime model provider (T1–T7, T12–T14, T16–T22)', (
       const stack2 = await openHubStack('helmx-acp-t5b-', { dataDir, repoDir })
       try {
         const beforeSeq = stack2.kernel.conversations.getConversation(convId).completionSeq
-        await stack2.kernel.conversations.submitInput(convId, 'after-crash-recovery')
-        await waitForConvIdle(stack2.kernel, convId, beforeSeq + 1)
+        await playTurn(stack2.kernel, convId, 'after-crash-recovery', beforeSeq + 1)
         const lastPrompt = String(readStateEvents(stateFile).filter((e) => e['event'] === 'session/prompt').at(-1)!['promptText'])
         assert.ok(lastPrompt.includes('<interruption_recovery>'))
         assert.ok(stack2.notifications.some((n) => n.conversationId === convId && n.level === 'warning' && localizedBodyText(n.body).includes('意外中断')))
@@ -226,16 +228,12 @@ describe('builtin:acp runtime model provider (T1–T7, T12–T14, T16–T22)', (
       await save({ id: 'gated', env: { FAKE_ACP_STATE_FILE: stateFile, FAKE_ACP_STEER_GATE_MODE: 'fast' } })
       await kernel.conversations.updateConversation(rootConvId, { model: 'acp/gated/fake-model-1' })
 
-      const sub1 = await kernel.conversations.submitInput(rootConvId, 'turn-1-running')
-      assert.equal(sub1.status, 'accepted')
-      const wait1 = kernel.conversations.waitForInput(rootConvId, sub1.submissionId)
+      const { result: wait1 } = await admit(kernel, rootConvId, 'turn-1-running')
       await waitFor(() => getRuntime(rootConvId)?.activeTurn?.status === 'running' && (getRuntime(rootConvId)?.activeTurn?.toolSteps.length ?? 0) >= 1, { timeoutMs: 10_000 })
       assert.equal(readSessionDocRow(dataDir, ACP_PLUGIN_ID, ACP_TURNS_DOC, rootConvId), undefined)
       await assertRejectsCode(() => kernel.plugins.invokeAction(ACP_PLUGIN_ID, 'remove', { id: 'gated' }), 'acp_agent_busy', 409)
 
-      const followSub = await kernel.conversations.submitInput(rootConvId, 'queued-followup-after-steer', { whenBusy: 'followUp' })
-      assert.equal(followSub.status, 'accepted')
-      const waitFollow = kernel.conversations.waitForInput(rootConvId, followSub.submissionId)
+      const { result: waitFollow } = await admit(kernel, rootConvId, 'queued-followup-after-steer', 'followUp')
       await new Promise((r) => setTimeout(r, 80))
       assert.equal(readStateEvents(stateFile).filter((e) => e['event'] === 'session/cancel').length, 0)
 
@@ -245,8 +243,7 @@ describe('builtin:acp runtime model provider (T1–T7, T12–T14, T16–T22)', (
       assert.ok((await waitFollow).text.includes('queued-followup-after-steer'))
 
       const beforeSeq = kernel.conversations.getConversation(rootConvId).completionSeq
-      await kernel.conversations.submitInput(rootConvId, 'next-normal-warm-turn')
-      await waitForConvIdle(kernel, rootConvId, beforeSeq + 1)
+      await playTurn(kernel, rootConvId, 'next-normal-warm-turn', beforeSeq + 1)
 
       const evs = readStateEvents(stateFile)
       assert.equal(evs.filter((e) => e['event'] === 'session/new').length, 1)
@@ -262,9 +259,7 @@ describe('builtin:acp runtime model provider (T1–T7, T12–T14, T16–T22)', (
       const promoteFile = join(rootDir, 't6-promote.json')
       await save({ id: 'promote-agent', env: { FAKE_ACP_STATE_FILE: promoteFile, FAKE_ACP_STEER_GATE_MODE: 'fast' } })
       const convP = await kernel.conversations.createConversation({ title: 'promote-test', model: 'acp/promote-agent/fake-model-1' })
-      const pSub1 = await kernel.conversations.submitInput(convP.id, 'promote-initial')
-      assert.equal(pSub1.status, 'accepted')
-      const pWait1 = kernel.conversations.waitForInput(convP.id, pSub1.submissionId)
+      const { result: pWait1 } = await admit(kernel, convP.id, 'promote-initial')
       await waitTrace(promoteFile, 'session/prompt')
       const qFollow = await kernel.conversations.submitInput(convP.id, 'promoted-to-steer-now', { whenBusy: 'followUp' })
       assert.equal(qFollow.status, 'accepted')
@@ -386,12 +381,10 @@ describe('builtin:acp runtime model provider (T1–T7, T12–T14, T16–T22)', (
       // T14.2: Idle usage_update + turn 2+ soft error
       await save({ id: 'occ-idle-soft', env: { FAKE_ACP_USAGE_WINDOW: '1000000', FAKE_ACP_IDLE_USAGE_USED: '27500', FAKE_ACP_IDLE_USAGE_DELAY_MS: '30', FAKE_ACP_SOFT_ERROR_ON_TURN_2: '1' } })
       const conv2 = await kernel.conversations.createConversation({ title: 'occ-idle-soft-conv', model: 'acp/occ-idle-soft/fake-model-1' })
-      await kernel.conversations.submitInput(conv2.id, 'turn 1 ok')
-      await waitForConvIdle(kernel, conv2.id, 1)
+      await playTurn(kernel, conv2.id, 'turn 1 ok', 1)
       await waitFor(() => getRuntime(conv2.id)?.contextUsed === 27500 && getTurns(conv2.id)?.lastBinding?.contextUsed === 27500, { timeoutMs: 5_000 })
 
-      await kernel.conversations.submitInput(conv2.id, 'turn 2 soft error')
-      assert.equal((await waitForConvIdle(kernel, conv2.id, 2)).status, 'error')
+      assert.equal((await playTurn(kernel, conv2.id, 'turn 2 soft error', 2)).status, 'error')
       const errTurns = getTurns(conv2.id)!
       assert.deepEqual([errTurns.lastBinding?.contextUsed, errTurns.lastBinding?.contextSize, errTurns.turns.at(-1)?.status, errTurns.turns.at(-1)?.contextUsed, errTurns.turns.at(-1)?.contextSize], [50000, 1_000_000, 'failed', 50000, 1_000_000])
 
@@ -399,17 +392,14 @@ describe('builtin:acp runtime model provider (T1–T7, T12–T14, T16–T22)', (
       await save({ id: 'occ-load', env: { FAKE_ACP_RESUMABLE: '0', FAKE_ACP_LOADABLE: '1', FAKE_ACP_USAGE_WINDOW: '1000000', FAKE_ACP_USAGE_LOAD_USED: '18500', FAKE_ACP_USAGE_TURN_USED: '18500' } })
       await save({ id: 'occ-silent', env: {} })
       const conv3 = await kernel.conversations.createConversation({ title: 'occ-load-conv', model: 'acp/occ-load/fake-model-1' })
-      await kernel.conversations.submitInput(conv3.id, 'load turn 1')
-      await waitForConvIdle(kernel, conv3.id, 1)
+      await playTurn(kernel, conv3.id, 'load turn 1', 1)
       await kernel.plugins.invokeAction(ACP_PLUGIN_ID, 'park', { agentId: 'occ-load' })
-      await kernel.conversations.submitInput(conv3.id, 'load turn 2')
-      await waitForConvIdle(kernel, conv3.id, 2)
+      await playTurn(kernel, conv3.id, 'load turn 2', 2)
       assert.deepEqual([getTurns(conv3.id)?.lastBinding?.contextUsed, getTurns(conv3.id)?.lastBinding?.contextSize], [18500, 1_000_000])
       assert.equal(JSON.stringify((await kernel.conversations.getConversationDetail(conv3.id)).entries).includes('REPLAYED_HISTORY_SHOULD_NOT_APPEAR'), false)
 
       await kernel.conversations.updateConversation(conv3.id, { model: 'acp/occ-silent/fake-model-1' })
-      await kernel.conversations.submitInput(conv3.id, 'fresh silent turn')
-      await waitForConvIdle(kernel, conv3.id, 3)
+      await playTurn(kernel, conv3.id, 'fresh silent turn', 3)
       assert.deepEqual([getRuntime(conv3.id)?.contextUsed, getRuntime(conv3.id)?.contextSize, getTurns(conv3.id)?.lastBinding?.contextUsed, getTurns(conv3.id)?.lastBinding?.contextSize], [undefined, undefined, undefined, undefined])
     }))
 
@@ -429,8 +419,7 @@ describe('builtin:acp runtime model provider (T1–T7, T12–T14, T16–T22)', (
       await save({ id: 'plan-acp', env: { FAKE_ACP_STATE_FILE: stateFile, FAKE_ACP_MCP_HTTP: '1', FAKE_ACP_MODES: '1', FAKE_ACP_PERMISSION: '1', FAKE_ACP_PERMISSION_ON_TURN: '2', FAKE_ACP_PERMISSION_KIND: 'edit' } })
       const conv = await kernel.conversations.createConversation({ title: 'plan-parity', model: 'acp/plan-acp/fake-model-1' })
 
-      await kernel.conversations.submitInput(conv.id, 'turn 1 normal')
-      await waitForConvIdle(kernel, conv.id, 1)
+      await playTurn(kernel, conv.id, 'turn 1 normal', 1)
 
       const sNew = readStateEvents(stateFile).find((e) => e['event'] === 'session/new') as { mcpServers: Array<{ headers?: Array<{ name: string; value: string }> }> }
       const authVal = sNew.mcpServers[0]?.headers?.find((h) => h.name === 'Authorization')?.value ?? ''
@@ -457,8 +446,7 @@ describe('builtin:acp runtime model provider (T1–T7, T12–T14, T16–T22)', (
       await kernel.plugins.invokeAction('builtin:plan', 'set_mode', { conversationId: conv.id, mode: 'normal' })
       assert.ok(((await postMcp(token, 4, { discover: true, pluginId: 'builtin:steps' })).result?.content?.[0]?.text ?? '').includes('builtin:steps.clear'))
 
-      await kernel.conversations.submitInput(conv.id, 'turn 3 back to normal')
-      await waitForConvIdle(kernel, conv.id, 3)
+      await playTurn(kernel, conv.id, 'turn 3 back to normal', 3)
 
       const evs = readStateEvents(stateFile)
       assert.equal(evs.filter((e) => e['event'] === 'session/new').length, 1)
@@ -542,8 +530,7 @@ describe('builtin:acp runtime model provider (T1–T7, T12–T14, T16–T22)', (
       await save({ id: 'parity-acp', env: { FAKE_ACP_STATE_FILE: stateFile, FAKE_ACP_MCP_HTTP: '1', FAKE_ACP_INTERLEAVED_TIMELINE: '1' } })
 
       const conv = await kernel.conversations.createConversation({ title: 'parity-parent', profileId: 'acp-arch', model: 'acp/parity-acp/fake-model-1' })
-      await kernel.conversations.submitInput(conv.id, 'first turn with tools')
-      await waitForConvIdle(kernel, conv.id, 1)
+      await playTurn(kernel, conv.id, 'first turn with tools', 1)
 
       const p1 = String(readStateEvents(stateFile).find((e) => e['event'] === 'session/prompt')!['promptText'])
       for (const s of ['<helmx_session_context>', 'PROFILE_SYSTEM_RULE: Always answer concisely in strict TypeScript.', 'MEMORY_FACT_ALPHA: Never commit generated dist folders.', 'deploy-checklist']) assert.ok(p1.includes(s))
@@ -554,8 +541,7 @@ describe('builtin:acp runtime model provider (T1–T7, T12–T14, T16–T22)', (
       const turn1EntryId = Number((await kernel.conversations.getConversationDetail(conv.id)).entries.find((e) => e.kind === 'pi.assistant')!.id)
 
       await kernel.plugins.invokeAction('builtin:memory', 'set', { profileId: 'acp-arch', text: 'MEMORY_FACT_BETA: Updated mid-conversation.', mode: 'replace' })
-      await kernel.conversations.submitInput(conv.id, 'second warm turn after memory update')
-      await waitForConvIdle(kernel, conv.id, 2)
+      await playTurn(kernel, conv.id, 'second warm turn after memory update', 2)
       const pAfterT2 = readStateEvents(stateFile).filter((e) => e['event'] === 'session/prompt')
       assert.notEqual(pAfterT2[0]!['sessionId'], pAfterT2[1]!['sessionId'])
       const refreshed = String(pAfterT2[1]!['promptText'])
@@ -570,8 +556,7 @@ describe('builtin:acp runtime model provider (T1–T7, T12–T14, T16–T22)', (
 
       await kernel.profiles.save({ id: 'acp-arch', name: 'ACP Architect', skills: ['notes'] })
       const notifBefore = notifications.length
-      await kernel.conversations.submitInput(conv.id, 'third turn after skill change')
-      await waitForConvIdle(kernel, conv.id, 3)
+      await playTurn(kernel, conv.id, 'third turn after skill change', 3)
       const pAfterT3 = readStateEvents(stateFile).filter((e) => e['event'] === 'session/prompt')
       assert.notEqual(pAfterT3[2]!['sessionId'], pAfterT3[1]!['sessionId'])
       assert.ok(String(pAfterT3[2]!['promptText']).includes('<conversation_history_handoff>') && String(pAfterT3[2]!['promptText']).includes('[Executed: bash(git status --short), read(src/app.ts)]'))
@@ -596,14 +581,12 @@ describe('builtin:acp runtime model provider (T1–T7, T12–T14, T16–T22)', (
       assert.deepEqual(cat.thinkingLevels['acp/effort-hub/gemini-4-hydrogen'], ['off', 'low', 'high'])
 
       const conv18 = await kernel.conversations.createConversation({ title: 't18-inline-lock', model: 'acp/effort-hub/gemini-4-hydrogen-high' })
-      await kernel.conversations.submitInput(conv18.id, 'check inline effort lock')
-      assert.equal((await waitForConvIdle(kernel, conv18.id, 1)).status, 'done')
+      assert.equal((await playTurn(kernel, conv18.id, 'check inline effort lock', 1)).status, 'done')
       const pr1 = readStateEvents(t18File).find((e) => e['event'] === 'session/prompt')!
       assert.deepEqual([pr1['model'], pr1['thinking']], ['gemini-4-hydrogen', 'high'])
 
       await kernel.conversations.updateConversation(conv18.id, { model: 'acp/effort-hub/claude-fast', thinkingLevel: 'high' })
-      await kernel.conversations.submitInput(conv18.id, 'switch to model without thought_level')
-      assert.equal((await waitForConvIdle(kernel, conv18.id, 2)).status, 'done')
+      assert.equal((await playTurn(kernel, conv18.id, 'switch to model without thought_level', 2)).status, 'done')
       const prAll = readStateEvents(t18File).filter((e) => e['event'] === 'session/prompt')
       assert.deepEqual([prAll.length, prAll[1]!['sessionId'], prAll[1]!['model'], prAll[1]!['thinking']], [2, prAll[0]!['sessionId'], 'claude-fast', ''])
     }, { fullHub: true }))
@@ -614,9 +597,7 @@ describe('builtin:acp runtime model provider (T1–T7, T12–T14, T16–T22)', (
       const [fBatch, rBatch] = [join(rootDir, 't19-batch.json'), join(rootDir, 't19-batch.rel')]
       await save({ id: 'batch-e2e', env: { FAKE_ACP_STATE_FILE: fBatch, FAKE_ACP_STEER_GATE_MODE: 'fast', FAKE_ACP_CANCEL_RELEASE_FILE: rBatch } })
       const cBatch = await kernel.conversations.createConversation({ title: 't19-batch', model: 'acp/batch-e2e/fake-model-1' })
-      const wBatchAdmission = await kernel.conversations.submitInput(cBatch.id, 'initial batch work')
-      assert.equal(wBatchAdmission.status, 'accepted')
-      const wBatch = kernel.conversations.waitForInput(cBatch.id, wBatchAdmission.submissionId)
+      const { result: wBatch } = await admit(kernel, cBatch.id, 'initial batch work')
       await waitTrace(fBatch, 'session/prompt')
       await kernel.conversations.submitInput(cBatch.id, 'rapid-steer-alpha', { whenBusy: 'steer' })
       await waitTrace(fBatch, 'session/cancel')
@@ -634,9 +615,7 @@ describe('builtin:acp runtime model provider (T1–T7, T12–T14, T16–T22)', (
       const [fWd, rWd] = [join(rootDir, 't19-wd.json'), join(rootDir, 't19-wd.rel')]
       await save({ id: 'withdraw-e2e', env: { FAKE_ACP_STATE_FILE: fWd, FAKE_ACP_STEER_GATE_MODE: 'fast', FAKE_ACP_CANCEL_RELEASE_FILE: rWd } })
       const cWd = await kernel.conversations.createConversation({ title: 't19-wd', model: 'acp/withdraw-e2e/fake-model-1' })
-      const wWdAdmission = await kernel.conversations.submitInput(cWd.id, 'initial withdraw test')
-      assert.equal(wWdAdmission.status, 'accepted')
-      const wWd = kernel.conversations.waitForInput(cWd.id, wWdAdmission.submissionId)
+      const { result: wWd } = await admit(kernel, cWd.id, 'initial withdraw test')
       await waitTrace(fWd, 'session/prompt')
       const wdSteer = await kernel.conversations.submitInput(cWd.id, 'withdrawn-steer-text', { whenBusy: 'steer' })
       assert.equal(wdSteer.status, 'accepted')
@@ -651,9 +630,7 @@ describe('builtin:acp runtime model provider (T1–T7, T12–T14, T16–T22)', (
       const fHung = join(rootDir, 't19-hung.json')
       await save({ id: 'hung-e2e', env: { FAKE_ACP_STATE_FILE: fHung, FAKE_ACP_STEER_GATE_MODE: 'hang', FAKE_ACP_HANG_ONCE_FILE: join(rootDir, 't19-hang.flag') } })
       const cHung = await kernel.conversations.createConversation({ title: 't19-hung', model: 'acp/hung-e2e/fake-model-1' })
-      const wHungAdmission = await kernel.conversations.submitInput(cHung.id, 'hung-initial-prompt')
-      assert.equal(wHungAdmission.status, 'accepted')
-      const wHung = kernel.conversations.waitForInput(cHung.id, wHungAdmission.submissionId)
+      const { result: wHung } = await admit(kernel, cHung.id, 'hung-initial-prompt')
       await waitTrace(fHung, 'session/prompt')
       await kernel.conversations.submitInput(cHung.id, 'recover-via-fresh-slot', { whenBusy: 'steer' })
       const hungFinal = await wHung
@@ -667,9 +644,7 @@ describe('builtin:acp runtime model provider (T1–T7, T12–T14, T16–T22)', (
       const fAsk = join(rootDir, 't19-ask.json')
       await save({ id: 'ask-e2e', approvalMode: 'ask', env: { FAKE_ACP_STATE_FILE: fAsk, FAKE_ACP_PERMISSION: '1', FAKE_ACP_PERMISSION_ON_TURN: '1' } })
       const cAsk = await kernel.conversations.createConversation({ title: 't19-ask', model: 'acp/ask-e2e/fake-model-1' })
-      const wAskAdmission = await kernel.conversations.submitInput(cAsk.id, 'ask-initial-edit')
-      assert.equal(wAskAdmission.status, 'accepted')
-      const wAsk = kernel.conversations.waitForInput(cAsk.id, wAskAdmission.submissionId)
+      const { result: wAsk } = await admit(kernel, cAsk.id, 'ask-initial-edit')
       await waitFor(() => kernel.asks.listAsks({ conversationId: cAsk.id, status: 'pending' }).length === 1, { timeoutMs: 10_000 })
       await kernel.conversations.submitInput(cAsk.id, 'skip edit and summarize instead', { whenBusy: 'steer', whenPendingAsk: 'supersede' })
       assert.ok((await wAsk).text.includes('skip edit and summarize instead'))
@@ -680,24 +655,30 @@ describe('builtin:acp runtime model provider (T1–T7, T12–T14, T16–T22)', (
 
   test('T20: mid-turn model switch during ACP steer relay settles Model A and runs steer on Model B (ACP B & faux LLM), while thinkingLevel change stays in warm run', () =>
     withStack('helmx-acp-t20-', async ({ kernel, faux, rootDir, save, getTurns }) => {
+      async function switchDuringTurn(id: number, state: string, initial: string, model: string, steer: string) {
+        const first = await admit(kernel, id, initial)
+        await waitTrace(state, 'session/prompt')
+        await kernel.conversations.updateConversation(id, { model })
+        const next = await admit(kernel, id, steer, 'steer')
+        const [before, after] = await Promise.all([first.result, next.result])
+        await waitForConvIdle(kernel, id, 2)
+        assert.ok(before.text.includes('PRE_STEER_PARTIAL_1'))
+        const { entries } = await kernel.conversations.getConversationDetail(id)
+        const models = entries.filter(e => e.kind === 'pi.assistant').map(e => {
+          const message = e.model?.[0] as { provider?: string; model?: string }
+          return [message.provider, message.model]
+        })
+        return { before, after, models }
+      }
+
       // 1) ACP A -> ACP B
       const [stateA, stateB] = [join(rootDir, 't20-a.json'), join(rootDir, 't20-b.json')]
       await save({ id: 'switch-a', env: { FAKE_ACP_STATE_FILE: stateA, FAKE_ACP_STEER_GATE_MODE: 'fast' } })
       await save({ id: 'switch-b', env: { FAKE_ACP_STATE_FILE: stateB }, selectedModels: [{ id: 'fake-model-2', displayName: 'Fake Model 2', thinkingOptionId: 'thought_level', supportedThinkingValues: ['low', 'high'] }] })
       const convAcp = await kernel.conversations.createConversation({ title: 't20-acp-to-acp', model: 'acp/switch-a/fake-model-1' })
-      const w1Admission = await kernel.conversations.submitInput(convAcp.id, 'initial work on model A')
-      assert.equal(w1Admission.status, 'accepted')
-      const w1 = kernel.conversations.waitForInput(convAcp.id, w1Admission.submissionId)
-      await waitTrace(stateA, 'session/prompt')
-      await kernel.conversations.updateConversation(convAcp.id, { model: 'acp/switch-b/fake-model-2' })
-      const w2Admission = await kernel.conversations.submitInput(convAcp.id, 'take over on model B', { whenBusy: 'steer' })
-      assert.equal(w2Admission.status, 'accepted')
-      const w2 = kernel.conversations.waitForInput(convAcp.id, w2Admission.submissionId)
-      const [r1, r2] = await Promise.all([w1, w2])
-      await waitForConvIdle(kernel, convAcp.id, 2)
-      assert.ok(r1.text.includes('PRE_STEER_PARTIAL_1') && !r1.text.includes('take over on model B') && r2.text.includes('model=fake-model-2'))
-      const asstAcp = (await kernel.conversations.getConversationDetail(convAcp.id)).entries.filter((e) => e.kind === 'pi.assistant').map((e) => e.model?.[0] as { provider?: string; model?: string })
-      assert.deepEqual(asstAcp.map((m) => [m.provider, m.model]), [['acp', 'switch-a/fake-model-1'], ['acp', 'switch-b/fake-model-2']])
+      const acp = await switchDuringTurn(convAcp.id, stateA, 'initial work on model A', 'acp/switch-b/fake-model-2', 'take over on model B')
+      assert.ok(!acp.before.text.includes('take over on model B') && acp.after.text.includes('model=fake-model-2'))
+      assert.deepEqual(acp.models, [['acp', 'switch-a/fake-model-1'], ['acp', 'switch-b/fake-model-2']])
       assert.equal(readStateEvents(stateA).filter((e) => e['event'] === 'session/prompt').length, 1)
       assert.equal(readStateEvents(stateA).filter((e) => e['event'] === 'session/cancel').length, 1)
       assert.ok(String(readStateEvents(stateB).find((e) => e['event'] === 'session/prompt')!['promptText']).includes('take over on model B'))
@@ -707,19 +688,9 @@ describe('builtin:acp runtime model provider (T1–T7, T12–T14, T16–T22)', (
       await save({ id: 'switch-llm', env: { FAKE_ACP_STATE_FILE: stateLlm, FAKE_ACP_STEER_GATE_MODE: 'fast' } })
       faux.setResponses([fauxAssistantMessage('FAUX_LLM_HANDOVER_REPLY')])
       const convLlm = await kernel.conversations.createConversation({ title: 't20-acp-to-llm', model: 'acp/switch-llm/fake-model-1' })
-      const wl1Admission = await kernel.conversations.submitInput(convLlm.id, 'start on ACP before LLM')
-      assert.equal(wl1Admission.status, 'accepted')
-      const wl1 = kernel.conversations.waitForInput(convLlm.id, wl1Admission.submissionId)
-      await waitTrace(stateLlm, 'session/prompt')
-      await kernel.conversations.updateConversation(convLlm.id, { model: 'faux/faux-1' })
-      const wl2Admission = await kernel.conversations.submitInput(convLlm.id, 'finish on ordinary LLM', { whenBusy: 'steer' })
-      assert.equal(wl2Admission.status, 'accepted')
-      const wl2 = kernel.conversations.waitForInput(convLlm.id, wl2Admission.submissionId)
-      const [rl1, rl2] = await Promise.all([wl1, wl2])
-      await waitForConvIdle(kernel, convLlm.id, 2)
-      assert.ok(rl1.text.includes('PRE_STEER_PARTIAL_1') && rl2.text === 'FAUX_LLM_HANDOVER_REPLY')
-      const asstLlm = (await kernel.conversations.getConversationDetail(convLlm.id)).entries.filter((e) => e.kind === 'pi.assistant').map((e) => e.model?.[0] as { provider?: string; model?: string })
-      assert.deepEqual(asstLlm.map((m) => [m.provider, m.model]), [['acp', 'switch-llm/fake-model-1'], ['faux', 'faux-1']])
+      const llm = await switchDuringTurn(convLlm.id, stateLlm, 'start on ACP before LLM', 'faux/faux-1', 'finish on ordinary LLM')
+      assert.equal(llm.after.text, 'FAUX_LLM_HANDOVER_REPLY')
+      assert.deepEqual(llm.models, [['acp', 'switch-llm/fake-model-1'], ['faux', 'faux-1']])
       assert.equal(((await kernel.plugins.invokeAction(ACP_PLUGIN_ID, 'list', {})) as { activeExecutions: number }).activeExecutions, 0)
 
       // 3) Same ACP model thinkingLevel switch (low -> high) stays in warm run
@@ -727,9 +698,7 @@ describe('builtin:acp runtime model provider (T1–T7, T12–T14, T16–T22)', (
       await save({ id: 'think-e2e', env: { FAKE_ACP_STATE_FILE: stateThink, FAKE_ACP_STEER_GATE_MODE: 'fast' } })
       const convT = await kernel.conversations.createConversation({ title: 't20-thinking-switch', model: 'acp/think-e2e/fake-model-1' })
       await kernel.conversations.updateConversation(convT.id, { thinkingLevel: 'low' })
-      const wt1Admission = await kernel.conversations.submitInput(convT.id, 'initial low effort task')
-      assert.equal(wt1Admission.status, 'accepted')
-      const wt1 = kernel.conversations.waitForInput(convT.id, wt1Admission.submissionId)
+      const { result: wt1 } = await admit(kernel, convT.id, 'initial low effort task')
       await waitTrace(stateThink, 'session/prompt')
       await kernel.conversations.updateConversation(convT.id, { thinkingLevel: 'high' })
       await kernel.conversations.submitInput(convT.id, 'escalate reasoning to high', { whenBusy: 'steer' })
@@ -756,8 +725,7 @@ describe('builtin:acp runtime model provider (T1–T7, T12–T14, T16–T22)', (
         await stack1.kernel.conversations.updateConversation(convId, { model: 'acp/resumable-restart/fake-model-1' })
 
         writeFileSync(gateFile, 'OK', 'utf8')
-        await stack1.kernel.conversations.submitInput(convId, 'turn-1-baseline')
-        await waitForConvIdle(stack1.kernel, convId, 1)
+        await playTurn(stack1.kernel, convId, 'turn-1-baseline', 1)
         const b1 = readSessionDocRow(dataDir, ACP_PLUGIN_ID, ACP_SESSION_DOC, convId) as AcpConversationBinding
         assert.deepEqual([b1.inFlight, b1.resumable], [false, true])
         originalSessionId = b1.acpSessionId
@@ -797,8 +765,7 @@ describe('builtin:acp runtime model provider (T1–T7, T12–T14, T16–T22)', (
         assert.equal((readSessionDocRow(dataDir, ACP_PLUGIN_ID, ACP_SESSION_DOC, convId) as AcpConversationBinding).inFlight, false)
 
         writeFileSync(gateFile, 'OK', 'utf8')
-        await stack2.kernel.conversations.submitInput(convId, 'turn-4-after-manual-abort')
-        await waitForConvIdle(stack2.kernel, convId, 4)
+        await playTurn(stack2.kernel, convId, 'turn-4-after-manual-abort', 4)
         assert.equal(stack2.notifications.slice(notifBefore).some((n) => n.conversationId === convId && n.level === 'warning' && localizedBodyText(n.body).includes('意外中断')), false)
       } finally {
         await stack2.close(true)
@@ -853,8 +820,7 @@ describe('builtin:acp runtime model provider (T1–T7, T12–T14, T16–T22)', (
 
       // 1) memory + MCP mounted
       const cMem = await kernel.conversations.createConversation({ title: 't22-mem-mounted', profileId: 'acp-ctx-profile', model: 'acp/ctx-mounted/fake-model-1' })
-      await kernel.conversations.submitInput(cMem.id, 'check mounted memory context')
-      await waitForConvIdle(kernel, cMem.id, 1)
+      await playTurn(kernel, cMem.id, 'check mounted memory context', 1)
       assert.equal(getRuntime(cMem.id)?.mcpStatus, 'mounted')
       const pMounted = String(readStateEvents(files.mounted).find((e) => e['event'] === 'session/prompt')!['promptText'])
       for (const s of ['<helmx_session_context>', '<memory>', 'MEM_L0_FACT: Always verify before shipping.', '<memory_topics>', 'release-sop', MCP_META_TOOL_NAME, 'builtin:memory.get', 'builtin:memory.search', 'builtin:memory.set', 'builtin:memory.delete']) assert.ok(pMounted.includes(s))
@@ -862,8 +828,7 @@ describe('builtin:acp runtime model provider (T1–T7, T12–T14, T16–T22)', (
 
       // 2) memory + MCP unsupported -> zero phantom MCP hints
       const cUnsup = await kernel.conversations.createConversation({ title: 't22-mem-unsupported', profileId: 'acp-ctx-profile', model: 'acp/ctx-unsupported/fake-model-1' })
-      await kernel.conversations.submitInput(cUnsup.id, 'check unsupported memory context')
-      await waitForConvIdle(kernel, cUnsup.id, 1)
+      await playTurn(kernel, cUnsup.id, 'check unsupported memory context', 1)
       assert.equal(getRuntime(cUnsup.id)?.mcpStatus, 'unsupported')
       const pUnsup = String(readStateEvents(files.unsupported).find((e) => e['event'] === 'session/prompt')!['promptText'])
       assert.ok(pUnsup.includes('<helmx_session_context>') && pUnsup.includes('MEM_L0_FACT: Always verify before shipping.') && pUnsup.includes('release-sop'))
@@ -871,8 +836,7 @@ describe('builtin:acp runtime model provider (T1–T7, T12–T14, T16–T22)', (
 
       // 3) plan mode on warm slot
       await kernel.plugins.invokeAction('builtin:plan', 'set_mode', { conversationId: cMem.id, mode: 'planning' })
-      await kernel.conversations.submitInput(cMem.id, 'draft a plan on warm slot')
-      await waitForConvIdle(kernel, cMem.id, 2)
+      await playTurn(kernel, cMem.id, 'draft a plan on warm slot', 2)
       const pMemAll = readStateEvents(files.mounted).filter((e) => e['event'] === 'session/prompt')
       assert.equal(pMemAll[1]!['sessionId'], pMemAll[0]!['sessionId'])
       const pPlan = String(pMemAll[1]!['promptText'])
@@ -881,14 +845,11 @@ describe('builtin:acp runtime model provider (T1–T7, T12–T14, T16–T22)', (
 
       // 4) swarm coordinator turn_constraint create/close on same warm slot
       const cSwarm = await kernel.conversations.createConversation({ title: 't22-swarm-coordinator', model: 'acp/ctx-swarm/fake-model-1' })
-      await kernel.conversations.submitInput(cSwarm.id, 'turn 1')
-      await waitForConvIdle(kernel, cSwarm.id, 1)
+      await playTurn(kernel, cSwarm.id, 'turn 1', 1)
       await kernel.plugins.invokeAction('builtin:swarm', 'create_group', { title: 'T22 ACP Swarm' }, { conversationId: cSwarm.id })
-      await kernel.conversations.submitInput(cSwarm.id, 'turn 2')
-      await waitForConvIdle(kernel, cSwarm.id, 2)
+      await playTurn(kernel, cSwarm.id, 'turn 2', 2)
       await kernel.plugins.invokeAction('builtin:swarm', 'close_group', {}, { conversationId: cSwarm.id })
-      await kernel.conversations.submitInput(cSwarm.id, 'turn 3')
-      await waitForConvIdle(kernel, cSwarm.id, 3)
+      await playTurn(kernel, cSwarm.id, 'turn 3', 3)
 
       const evSwarm = readStateEvents(files.swarm)
       assert.equal(evSwarm.filter((e) => e['event'] === 'session/new').length, 1)
@@ -901,16 +862,14 @@ describe('builtin:acp runtime model provider (T1–T7, T12–T14, T16–T22)', (
       // 5) worktree session_open context
       const cWt = await kernel.conversations.createConversation({ title: 't22-worktree', model: 'acp/ctx-worktree/fake-model-1', cwd: repoDir })
       await kernel.plugins.invokeAction('builtin:worktree', 'worktree_attach_current', {}, { conversationId: cWt.id })
-      await kernel.conversations.submitInput(cWt.id, 'inspect attached worktree')
-      await waitForConvIdle(kernel, cWt.id, 1)
+      await playTurn(kernel, cWt.id, 'inspect attached worktree', 1)
       const pWt = String(readStateEvents(files.worktree).find((e) => e['event'] === 'session/prompt')!['promptText'])
       assert.ok(pWt.includes('<helmx_session_context>') && pWt.includes('<worktree_context>') && pWt.includes('branch: helmx/spawn-'))
       await kernel.plugins.invokeAction('builtin:worktree', 'worktree_detach_current', { cleanup: true, deleteBranch: true, force: true }, { conversationId: cWt.id })
 
       // 6) forked subagent session_open context
       faux.setResponses([fauxAssistantMessage('parent baseline reply')])
-      await kernel.conversations.submitInput(rootConvId, 'parent baseline prompt')
-      await waitForConvIdle(kernel, rootConvId, 1)
+      await playTurn(kernel, rootConvId, 'parent baseline prompt', 1)
       const subRes = (await kernel.plugins.invokeAction('builtin:workflow', 'subagent', { prompt: 'execute forked acp subtask', fork: true, background: false, model: 'acp/ctx-fork/fake-model-1' }, { conversationId: rootConvId })) as { ok?: boolean }
       assert.equal(subRes.ok, true)
       const pFork = String(readStateEvents(files.fork).find((e) => e['event'] === 'session/prompt')!['promptText'])

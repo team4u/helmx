@@ -119,6 +119,7 @@ describe('WorkflowService same-runId in-place subagent restart & thinkingLevel p
     const settling = deferred<void>()
     const releaseSettlement = deferred<void>()
     let spawnCount = 0
+    let staleResolution: (() => void) | undefined
     let firstTurnAborted = false
     let secondTurn: { prompt?: string; model?: string } = {}
 
@@ -135,10 +136,12 @@ describe('WorkflowService same-runId in-place subagent restart & thinkingLevel p
           spawnCount += 1
           req.onResolved?.({ conversationId: 101, nodeId: 'local', effectiveCwd: '/repo' })
           if (spawnCount === 1) {
+            staleResolution = () => req.onResolved?.({ conversationId: 101, nodeId: 'stale', effectiveCwd: '/old' })
             await firstTurnGate.promise
             if (req.signal?.aborted || firstTurnAborted) throw new HelmxError('aborted', 'model switch', 499)
             return 'first-unexpected'
           }
+          staleResolution?.()
           secondTurn = { prompt: req.prompt, model: req.model }
           return 'completed-on-new-model'
         },
@@ -168,6 +171,7 @@ describe('WorkflowService same-runId in-place subagent restart & thinkingLevel p
     await settling.promise
     const terminal = svc.getRun(runId)
     assert.deepEqual([terminal.status, terminal.result, terminal.nodes?.[0]?.attempt, terminal.nodes?.[0]?.model, terminal.nodes?.[0]?.thinkingLevel], ['completed', 'completed-on-new-model', 2, 'anthropic/claude-opus-4-5', 'high'])
+    assert.equal(terminal.nodes?.[0]?.effectiveCwd, '/repo', '旧尝试迟到的 onResolved 不得覆盖新尝试')
     assert.deepEqual(secondTurn, { prompt: 'continue with opus', model: 'anthropic/claude-opus-4-5' })
     const idleSwitch = await switchWorkflowModel(ports, { runId, model: 'openai/gpt-5-mini', effort: 'off' }, { conversationId: 1 })
     assert.equal(idleSwitch.appliedMode, 'idle')

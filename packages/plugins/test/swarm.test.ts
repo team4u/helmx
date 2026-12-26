@@ -1464,11 +1464,19 @@ test('swarm-unit23: guarded 调用透传 expectedStateSeq；遇 409 state_seq_co
   const abortCalls: Array<{ id: number; guard: Record<string, unknown> }> = []
   const reportedErrors: string[] = []
   const recoveryFailedCalls: string[] = []
-  let submitImpl!: () => Promise<void>
+  let conflict: 'once' | 'always' | undefined
   const { fakeCtx, fakeCoordinator, dispatcher, healing } = makeHealingHarness(group, convs, posts, {
     reportError: (title) => { reportedErrors.push(title) },
     host: {
-      submitInputGuarded: async (id: number, _t: string, _o?: unknown, guard?: Record<string, unknown>) => { guardedInputs.push({ id, guard }); await submitImpl() },
+      submitInputGuarded: async (id: number, _t: string, _o?: unknown, guard?: Record<string, unknown>) => {
+        guardedInputs.push({ id, guard })
+        if (!conflict) return
+        if (conflict === 'always') throw new HelmxError('state_seq_conflict', 'persistent', 409)
+        conflict = undefined
+        const current = convs.get(id)!
+        convs.set(id, { ...current, stateChangeSeq: Number(current.stateChangeSeq) + 1 })
+        throw new HelmxError('state_seq_conflict', 'stale', 409)
+      },
       abortConversationGuarded: async (id: number, guard: Record<string, unknown>) => {
         abortCalls.push({ id, guard })
         const cur = convs.get(id)
@@ -1478,39 +1486,37 @@ test('swarm-unit23: guarded 调用透传 expectedStateSeq；遇 409 state_seq_co
     onWakeupRecoveryFailed: async (_gid, name) => { recoveryFailedCalls.push(name) },
   })
 
-  // 1) Wakeup transient CAS conflict retries cleanly
-  let w1Try = 0
-  submitImpl = async () => { if (++w1Try === 1) { convs.set(11, { ...convs.get(11)!, stateChangeSeq: 8 }); throw new HelmxError('state_seq_conflict', 'stale', 409) } }
-  await dispatcher.deliverWorkerWakeup('grp_cas_23', 'w1')
-  assert.deepEqual(guardedInputs.map((i) => i.guard), [{ expectedOwnership: 'helmx', expectedStateSeq: 7 }, { expectedOwnership: 'helmx', expectedStateSeq: 8 }])
-  assert.deepEqual([group.members[0]!.readCursorSeq, group.members[0]!.wakeupRecovery, recoveryFailedCalls.length, reportedErrors.length], [1, undefined, 0, 0])
-
-  // 2) Persistent CAS conflict on wakeup never marks exhausted
-  group.members[0]!.readCursorSeq = 0
-  delete group.members[0]!.lastWakeCompletionSeq
-  group.members[0]!.wakeupRecovery = { toSeq: 1, nextAttempt: 1 }
-  guardedInputs.length = 0
-  submitImpl = async () => { throw new HelmxError('state_seq_conflict', 'persistent', 409) }
-  await dispatcher.deliverWorkerWakeup('grp_cas_23', 'w1')
-  assert.deepEqual([guardedInputs.length, group.members[0]!.readCursorSeq, group.members[0]!.wakeupRecovery?.exhausted, recoveryFailedCalls.length], [3, 0, undefined, 0])
-
-  // 3) Silent-exit nudge transient vs persistent CAS conflict
-  guardedInputs.length = 0
-  let w2Try = 0
-  submitImpl = async () => { if (++w2Try === 1) { convs.set(12, { ...convs.get(12)!, stateChangeSeq: 16 }); throw new HelmxError('state_seq_conflict', 'stale', 409) } }
-  const w2Settle = { groupId: 'grp_cas_23', memberName: 'w2', memberKey: 'conv:12', conversationId: 12, completionSeq: 1, outcome: 'completed' as const, lastReplySummary: 'no board post' }
-  await healing.onMemberTurnSettled(w2Settle)
-  assert.deepEqual(guardedInputs.map((i) => i.guard), [{ expectedOwnership: 'helmx', expectedStateSeq: 15 }, { expectedOwnership: 'helmx', expectedStateSeq: 16 }])
-  assert.equal(group.members[1]!.nudgeRecovery, undefined)
-
-  const postsBefore = posts.length
-  group.members[1]!.lastWakeTaskSeq = 2
-  group.members[1]!.nudgeRecovery = { toSeq: 2, nextAttempt: 1 }
-  delete group.members[1]!.silentExitNudgeSeq
-  delete group.members[1]!.lastWakeCompletionSeq
-  submitImpl = async () => { throw new HelmxError('state_seq_conflict', 'persistent', 409) }
-  await healing.onMemberTurnSettled(w2Settle)
-  assert.deepEqual([group.members[1]!.lastWakeTaskSeq, group.members[1]!.nudgeRecovery?.exhausted, posts.length], [2, undefined, postsBefore])
+  const wake = group.members[0]!, nudge = group.members[1]!
+  for (const [id, initial, deliver] of [
+    [11, 7, () => dispatcher.deliverWorkerWakeup(group.id, 'w1')],
+    [12, 15, () => healing.onMemberTurnSettled({
+      groupId: group.id, memberName: 'w2', memberKey: 'conv:12', conversationId: 12,
+      completionSeq: 1, outcome: 'completed', lastReplySummary: 'no board post',
+    })],
+  ] as const) {
+    conflict = 'once'
+    guardedInputs.length = 0
+    await deliver()
+    assert.deepEqual(guardedInputs, [initial, initial + 1].map(expectedStateSeq => ({ id, guard: { expectedOwnership: 'helmx', expectedStateSeq } })))
+    const postsBefore = posts.length
+    if (id === 11) {
+      assert.deepEqual([wake.readCursorSeq, wake.wakeupRecovery, recoveryFailedCalls.length, reportedErrors.length], [1, undefined, 0, 0])
+      wake.readCursorSeq = 0
+      delete wake.lastWakeCompletionSeq
+      wake.wakeupRecovery = { toSeq: 1, nextAttempt: 1 }
+    } else {
+      assert.equal(nudge.nudgeRecovery, undefined)
+      nudge.lastWakeTaskSeq = 2
+      nudge.nudgeRecovery = { toSeq: 2, nextAttempt: 1 }
+      delete nudge.silentExitNudgeSeq
+      delete nudge.lastWakeCompletionSeq
+    }
+    conflict = 'always'
+    guardedInputs.length = 0
+    await deliver()
+    if (id === 11) assert.deepEqual([guardedInputs.length, wake.readCursorSeq, wake.wakeupRecovery?.exhausted, recoveryFailedCalls.length], [3, 0, undefined, 0])
+    else assert.deepEqual([nudge.lastWakeTaskSeq, nudge.nudgeRecovery?.exhausted, posts.length], [2, undefined, postsBefore])
+  }
 
   // 4) abortWorker forwards expectedStateSeq and returns settled=true
   assert.deepEqual(await createWorkerHandlers(fakeCtx, fakeCoordinator).abortWorker({ groupId: 'grp_cas_23', name: 'w3' }, 1), { aborted: true, settled: true, workerConversationId: 13, name: 'w3' })
@@ -1780,33 +1786,31 @@ test('swarm wake-dispatcher & boot recovery: authoritative pi_submissions latch 
   }
 
   // Part 2: Boot recovery stale latch handling with/without pendingWakeupSeq vs genuinely queued
-  const convs2 = new Map<number, Record<string, unknown>>([
-    [1, { id: 1, status: 'idle', completionSeq: 1 }],
-    ...[11, 12, 13, 14].map((id) => [id, { id, status: 'idle', completionSeq: 0 }] as const),
-  ])
+  const groupId = 'grp_latch_boot'
+  const convs2 = new Map<number, Record<string, unknown>>([[1, { id: 1, status: 'idle', completionSeq: 1 }]])
+  const subs2 = new Map<string, { id: string; status: 'queued' | 'unanswered' }>()
+  const posts2: BoardPost[] = []
+  const members = [
+    ['crashed_no_pending', 11, 1, 1, 'unanswered'],
+    ['stale_with_pending_answered', 12, 2, 5, 'unanswered'],
+    ['stale_with_pending_withdrawn', 13, 3, 6, 'unanswered'],
+    ['genuinely_queued', 14, 4, 6, 'queued'],
+  ] as const
   const g2 = makeGroup({
-    id: 'grp_latch_boot', coordinatorConversationId: 1, headSeq: 6,
-    members: [
-      makeMember({ name: 'crashed_no_pending', conversationId: 11, readCursorSeq: 1, pendingWakeupSeq: 1, lastWakeTaskSeq: 1, lastWakeCompletionSeq: 0, lastWakeRequestId: 'swarm-wakeup:grp_latch_boot:crashed_no_pending:1-1' }),
-      makeMember({ name: 'stale_with_pending_answered', conversationId: 12, readCursorSeq: 2, pendingWakeupSeq: 5, lastWakeTaskSeq: 2, lastPostSeq: 2, lastWakeCompletionSeq: 0, lastWakeRequestId: 'swarm-wakeup:grp_latch_boot:stale_with_pending_answered:1-2' }),
-      makeMember({ name: 'stale_with_pending_withdrawn', conversationId: 13, readCursorSeq: 3, pendingWakeupSeq: 6, lastWakeTaskSeq: 3, lastWakeCompletionSeq: 0, lastWakeRequestId: 'swarm-wakeup:grp_latch_boot:stale_with_pending_withdrawn:1-3' }),
-      makeMember({ name: 'genuinely_queued', conversationId: 14, readCursorSeq: 4, pendingWakeupSeq: 6, lastWakeTaskSeq: 4, lastWakeCompletionSeq: 0, lastWakeRequestId: 'swarm-wakeup:grp_latch_boot:genuinely_queued:1-4' }),
-    ],
+    id: groupId, coordinatorConversationId: 1, headSeq: 6,
+    members: members.map(([name, id, cursor, pending, status]) => {
+      const requestId = `swarm-wakeup:${groupId}:${name}:1-${cursor}`
+      convs2.set(id, { id, status: 'idle', completionSeq: 0 })
+      posts2.push(makePost(cursor, { groupId, to: [name] }))
+      subs2.set(`${id}:${requestId}`, { id: `r${id}`, status })
+      return makeMember({
+        name, conversationId: id, readCursorSeq: cursor, pendingWakeupSeq: pending, lastWakeTaskSeq: cursor,
+        lastWakeCompletionSeq: 0, lastWakeRequestId: requestId, ...(id === 12 ? { lastPostSeq: 2 } : {}),
+      })
+    }),
   })
-  const posts2 = [
-    makePost(1, { groupId: g2.id, to: ['crashed_no_pending'] }),
-    makePost(2, { groupId: g2.id, to: ['stale_with_pending_answered'] }),
-    makePost(3, { groupId: g2.id, to: ['stale_with_pending_withdrawn'] }),
-    makePost(4, { groupId: g2.id, to: ['genuinely_queued'] }),
-    makePost(5, { groupId: g2.id, to: ['stale_with_pending_answered'] }),
-    makePost(6, { groupId: g2.id, to: ['stale_with_pending_withdrawn', 'genuinely_queued'] }),
-  ]
-  const subs2 = new Map<string, { id: string; status: 'queued' | 'unanswered' }>([
-    ['11:swarm-wakeup:grp_latch_boot:crashed_no_pending:1-1', { id: 'r11', status: 'unanswered' }],
-    ['12:swarm-wakeup:grp_latch_boot:stale_with_pending_answered:1-2', { id: 'r12', status: 'unanswered' }],
-    ['13:swarm-wakeup:grp_latch_boot:stale_with_pending_withdrawn:1-3', { id: 'r13', status: 'unanswered' }],
-    ['14:swarm-wakeup:grp_latch_boot:genuinely_queued:1-4', { id: 'r14', status: 'queued' }],
-  ])
+  posts2.push(makePost(5, { groupId, to: ['stale_with_pending_answered'] }),
+    makePost(6, { groupId, to: ['stale_with_pending_withdrawn', 'genuinely_queued'] }))
   const submitted2: Array<{ id: number; requestId?: string }> = []
   const { dispatcher: disp2, healing: heal2 } = makeHealingHarness(g2, convs2, posts2, {
     host: {

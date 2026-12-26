@@ -4,6 +4,7 @@
  * cursor/handoff/context budgets, effort family aggregation, and inbound ask/elicitation handling.
  */
 import assert from 'node:assert/strict'
+import { getEventListeners } from 'node:events'
 import { writeFileSync } from 'node:fs'
 import { PassThrough } from 'node:stream'
 import { describe, test } from 'vitest'
@@ -119,9 +120,9 @@ describe('acp JSON-RPC 2.0 transport', () => {
     assert.equal(transport.isClosed, true)
   })
 
-  test('a transport error after the response frame wins before the prompt settles', async () => {
+  function memoryPool(maxConcurrentSessions = 4, closeAfter = 'session/prompt') {
     const mem = createMemoryPipe()
-    const agent = makeAgent({ command: 'fake-acp' })
+    const agent = makeAgent({ command: 'fake-acp', maxConcurrentSessions })
     const pool = new AcpProcessPool({
       ctx: { host: { openPipeProcess: async () => mem.pipe, redact: (text: string) => text } } as never,
       getAgent: () => agent, getAgents: () => [agent], statusDoc: { set() {} } as never,
@@ -130,12 +131,84 @@ describe('acp JSON-RPC 2.0 transport', () => {
       const { id, method } = JSON.parse(chunk.toString())
       const result = method === 'session/new' ? { sessionId: 'session' } : { text: 'successful response' }
       mem.pushStdout(`${JSON.stringify({ id, result })}\n`)
-      if (method === 'session/prompt') mem.pipe.stdout.emit('error', new Error('stream closed in the same read'))
+      if (method === closeAfter) mem.pipe.stdout.emit('error', new Error('stream closed in the same read'))
     })
-    const slot = await pool.openSlot({
-      agent, conversationId: 1, nodeId: 'local', cwd: process.cwd(),
-      modelOption: agent.selectedModels[0]!,
+    const open = (conversationId: number, signal?: AbortSignal) => pool.openSlot({
+      agent, conversationId, signal, nodeId: 'local', cwd: process.cwd(), modelOption: agent.selectedModels[0]!,
     })
+    return { pool, agent, open, mem }
+  }
+
+  test('an exit in the model response frame cannot publish a dead slot', async () => {
+    const { open, pool } = memoryPool(1, 'session/set_model')
+    await assertRejectsCode(() => open(1), 'acp_transport_error', 502)
+    assert.equal(pool.getConversationSlot(1), undefined)
+    assert.deepEqual(pool.counts(), { active: 0, idle: 0 })
+  })
+
+  test('probe releases earlier redactions if registering the next secret fails', async () => {
+    let active = 0
+    const secrets = { addRedaction() {
+      if (active) throw new Error('registration failed')
+      active++
+      return () => { active-- }
+    } }
+    const pool = new AcpProcessPool({
+      ctx: { host: { secrets } } as never, getAgent: () => undefined, getAgents: () => [], statusDoc: { set() {} } as never,
+    })
+    await assert.rejects(pool.probe({ command: 'fake-acp', secretEnv: { FIRST: 'one', SECOND: 'two' } }), /registration failed/)
+    assert.equal(active, 0)
+  })
+
+  test('a reserved slot cannot publish a warm process after pool shutdown', async () => {
+    const { pool, open, mem } = memoryPool(1)
+    const opening = open(1)
+    await pool.stop()
+    await assertRejectsCode(() => opening, 'aborted', 499)
+    assert.deepEqual(pool.counts(), { active: 0, idle: 0 })
+    assert.equal(mem.sentFrames().length, 0)
+  })
+
+  test('stop rejects remaining waiters in FIFO order after middle cancellation and releases listeners', async () => {
+    const { pool, agent, open, mem } = memoryPool(1)
+    await open(1)
+    const order: number[] = []
+    const controllers = [new AbortController(), new AbortController(), new AbortController()]
+    const pending = controllers.map(async ({ signal }, index) => {
+      const error = await assertRejectsCode(() => open(index + 2, signal), 'aborted', 499) as Error
+      order.push(index + 2)
+      assert.match(error.message, index === 1 ? /slot wait aborted/ : /pool stopped/)
+      assert.equal(getEventListeners(signal, 'abort').length, 0)
+    })
+    controllers[1]!.abort()
+    await pending[1]
+    await pool.stop()
+    await Promise.all(pending)
+    assert.deepEqual(order, [3, 2, 4])
+    assert.equal(pool.hasActiveExecutionsForAgent(agent.id), false)
+    assert.equal(mem.sentFrames().filter(f => f.method === 'session/new').length, 1)
+  })
+
+  test.each(['abort', 'response', 'close'] as const)('RPC settles once when %s wins and drops the abort listener synchronously', async (first) => {
+    const mem = createMemoryPipe()
+    const transport = new AcpJsonRpcTransport({ pipe: mem.pipe })
+    const controller = new AbortController()
+    const pending = transport.request('test', {}, { signal: controller.signal, timeoutMs: 1000 })
+    const reply = () => mem.pushStdout('{"id":1,"result":42}\n')
+    if (first === 'response') reply()
+    else if (first === 'abort') controller.abort()
+    else transport.close()
+    assert.equal(getEventListeners(controller.signal, 'abort').length, 0)
+    controller.abort()
+    if (!transport.isClosed) reply()
+    transport.close()
+    if (first === 'response') assert.equal(await pending, 42)
+    else await assertRejectsCode(() => pending, first === 'abort' ? 'aborted' : 'acp_transport_closed')
+  })
+
+  test('a transport error after the response frame wins before the prompt settles', async () => {
+    const { pool, agent, open } = memoryPool()
+    const slot = await open(1)
     try {
       await assertRejectsCode(() => pool.runSessionPrompt({ slot, agent, promptBlocks: [] }), 'acp_transport_error')
       assert.equal(pool.getConversationSlot(1), undefined)

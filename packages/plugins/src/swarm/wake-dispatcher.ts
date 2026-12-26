@@ -1,7 +1,8 @@
 /**
  * builtin:swarm worker wakeup delivery & micro-batched coordinator report dispatcher.
  */
-import { setImmediate as retryAfterIo, setTimeout as delay } from 'node:timers/promises'
+import { taskWait } from '../task-lifetime.js'
+import { setImmediate as retryAfterIo } from 'node:timers/promises'
 import type { ScanPosts } from './board-storage.js'
 import type { HelmxPluginContext } from '@helmx/protocol'
 import {
@@ -256,35 +257,36 @@ export function createWakeDispatcher(ports: WakeDispatcherPorts) {
     type ReportSchedule = { delayMs: number; excludeMemberKey?: MemberRuntimeKey }
     let current: ReportSchedule = { delayMs, excludeMemberKey }
     let pending: ReportSchedule | undefined
-    const takePending = (): ReportSchedule | undefined => {
+    const takePending = () => {
       const next = pending
       pending = undefined
       return next
     }
-    let waiting = delayMs > 0 ? new AbortController() : undefined
+    let wake: (() => void) | undefined
     let cancelled = false
     const stopped = () => cancelled || !ports.isAlive()
     const expedite = () => {
-      waiting?.abort()
-      waiting = undefined
+      current.delayMs = 0
+      wake?.()
     }
 
     const promise = coord.track(`board-report:${groupId}`, () =>
       ports.ctx.host.withFileLock(ports.reportLockPath(groupId), async () => {
         while (!stopped()) {
-          const signal = waiting?.signal
-          if (signal) await delay(current.delayMs, undefined, { signal, ref: false }).catch((err) => {
-            if (!signal.aborted) throw err
-          })
+          if (current.delayMs > 0) {
+            const delay = taskWait(undefined, { timeoutMs: current.delayMs, onTimeout: () => delay.resolve() })
+            wake = delay.resolve
+            await delay.promise
+            wake = undefined
+          }
           if (stopped()) return
-          waiting = undefined
-          takePending()
+          current.delayMs = 0
+          pending = undefined
           await executeCoordinatorReportFlush(groupId, current.excludeMemberKey)
           const next = takePending()
           const group = ports.getGroup(groupId)
           if (stopped() || !next || !group || !canFlushCoordinator(group, next.excludeMemberKey)) return
           current = next
-          waiting = next.delayMs > 0 ? new AbortController() : undefined
         }
       }),
     ).catch((err) => {
@@ -295,7 +297,7 @@ export function createWakeDispatcher(ports: WakeDispatcherPorts) {
       promise,
       trigger(delayMs, excludeMemberKey) {
         if (cancelled) return
-        if (waiting) {
+        if (current.delayMs > 0) {
           current.excludeMemberKey = excludeMemberKey ?? current.excludeMemberKey
           if (delayMs <= 0) expedite()
         } else {

@@ -2,7 +2,7 @@
  * Pure domain models and strict boundary parsers for builtin:swarm client surfaces (Fast Refresh compliant).
  */
 import {
-  isNonNegInt, isPosInt, isRecord, readEnumValue, readNonEmptyString, truncateText,
+  isNonNegInt, isPosInt, isRecord, readEnumValue, readNonEmptyString,
 } from '@helmx/plugin-client'
 import type { TimelineRendererProps } from '@helmx/protocol/browser'
 import { BOARD_POST_KINDS, MEMBER_LIVE_STATES, hasStandbyBrief, MAX_INDEX_CLOSED_GROUPS, type StandbyMember } from '../contracts-types.js'
@@ -461,28 +461,6 @@ export function boardProgressOf(members: ReadonlyArray<BoardMemberView>): { done
   return { done: active.filter(isMemberDelivered).length, total: active.length }
 }
 
-export interface MemberActivity { post: BoardPost; direction: 'authored' | 'received' }
-
-export function resolveMemberActivity(posts: ReadonlyArray<BoardPost>, memberName: string): MemberActivity | undefined {
-  let authored: BoardPost | undefined, received: BoardPost | undefined
-  for (const post of posts) {
-    if (post.from === memberName && (!authored || post.seq > authored.seq)) authored = post
-    if ((post.resolvedTargets.includes(memberName) || post.to.includes(memberName)) && (!received || post.seq > received.seq)) received = post
-  }
-  return authored ? { post: authored, direction: 'authored' } : received ? { post: received, direction: 'received' } : undefined
-}
-
-export function resolveMemberActivitySummary(posts: ReadonlyArray<BoardPost>, memberName: string): BoardMemberActivitySummary | undefined {
-  const act = resolveMemberActivity(posts, memberName)
-  return act ? { seq: act.post.seq, kind: act.post.kind, digest: postDigestLine(act.post.body, 90), direction: act.direction } : undefined
-}
-
-export function resolveMemberWorktree(posts: ReadonlyArray<BoardPost>, member: Pick<BoardMemberView, 'name'>): WorktreeHandoffSnapshot | undefined {
-  let best: WorktreeHandoffSnapshot | undefined, bestSeq = -1
-  for (const p of posts) if (p.from === member.name && p.worktreeSnapshot && p.seq > bestSeq) { bestSeq = p.seq; best = p.worktreeSnapshot }
-  return best
-}
-
 export function extractPostRefs(post: BoardPost): number[] {
   const seen = new Set<number>()
   for (const r of post.refs) if (isPosInt(r) && r !== post.seq) seen.add(r)
@@ -505,10 +483,7 @@ export function previewPostBody(body: string): string {
   return `${sliced.length > 320 ? sliced.slice(0, 320) : sliced}…`
 }
 
-export function postDigestLine(body: string, maxChars = 120): string {
-  const first = body.split(/\r?\n/).map((l) => l.replaceAll(/\s+/g, ' ').trim()).find(Boolean) ?? ''
-  return truncateText(first, maxChars)
-}
+export { postDigestLine } from '../contracts-types.js'
 
 export const postKindBadgeTone = (k: BoardPostKind): 'ok' | 'err' | 'warn' | 'accent' | 'neutral' =>
   k === 'done' ? 'ok' : k === 'blocker' ? 'err' : k === 'stall' || k === 'review' ? 'warn' : k === 'brief' || k === 'handoff' ? 'accent' : 'neutral'

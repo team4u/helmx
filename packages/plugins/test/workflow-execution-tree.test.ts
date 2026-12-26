@@ -3,12 +3,12 @@ import assert from 'node:assert/strict'
 import { test } from 'vitest'
 import type { ConversationSummary } from '@helmx/protocol'
 import type { WorkflowRunSummary } from '../src/contracts.js'
-import { React, createWorkflowHostHarness, importWorkflowClientModule, importWorkflowModels, makeConvSummary, makeWorkflowNode as node, makeWorkflowRunSummary, mountSharedPluginNamespaces } from './helpers/workflow-client-harness.js'
+import { React, createWorkflowHostHarness, loadWorkflowComponents, importWorkflowModels, makeConvSummary, makeWorkflowNode as node, makeWorkflowRunSummary, mountSharedPluginNamespaces } from './helpers/workflow-client-harness.js'
 
 const e = React.createElement
 mountSharedPluginNamespaces({ realHooks: true })
 const m = await importWorkflowModels()
-const WorkflowWorkbenchPanel = (await importWorkflowClientModule('workbench.tsx', undefined, { realHooks: true }))['WorkflowWorkbenchPanel'] as React.ComponentType<Record<string, unknown>>
+const { WorkflowWorkbenchPanel } = await loadWorkflowComponents('workbench.tsx')
 
 const summary = (id: number, status: ConversationSummary['status'], parent?: number, overrides: Partial<ConversationSummary> = {}): ConversationSummary =>
   makeConvSummary(id, { status, ...(parent !== undefined ? { parentConversationId: parent } : {}), ...overrides })

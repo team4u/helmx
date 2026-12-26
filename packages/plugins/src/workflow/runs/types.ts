@@ -2,6 +2,7 @@
  * runs/types.ts — Discriminated union RunHeader (compact KV row), RunDetail (lazy disk file),
  * explicit RunPhase state machine, and ActiveRun runtime handle.
  */
+import type { PendingTasks } from '../../task-lifetime.js'
 import type { ExecutionEnv } from '@earendil-works/pi-durable/env'
 import type {
   HelmxHostApi,
@@ -13,7 +14,6 @@ import type {
   HostSkillReadOptions,
 } from '@helmx/protocol'
 import type { WorkflowRunSummary } from '../../contracts.js'
-import type { JournalWriter } from '../dsl/index.js'
 import type { RunProgress, RunProgressSnapshot } from '../dsl/progress.js'
 
 /** Test-injectable host seam for WorkflowService (shared leaf breaking spawn-bridge <-> action-bridge cycle). */
@@ -136,7 +136,7 @@ export interface InPlaceSubagentRestartResult {
   attempt: number
 }
 
-/** In-flight runtime handle held exclusively in `WorkflowService.active`. */
+/** In-flight runtime handle held through the last notification. */
 export interface ActiveRun {
   readonly runId: string
   readonly conversationId?: number
@@ -146,20 +146,24 @@ export interface ActiveRun {
   done: Promise<void>
   resolveDone(): void
   releaseAdmission(): void
-  writer?: JournalWriter
+  phase: 'active' | 'notifying'
   readonly carrierConversationId?: number
   carrierCreatePromise?: Promise<number>
   readonly progress: RunProgress
-  pendingAborts: Set<Promise<void>>
-  pendingExecs: Set<Promise<unknown>>
-  pendingWork: Set<Promise<unknown>>
+  pendingAborts: PendingTasks
+  pendingExecs: PendingTasks
+  pendingWork: PendingTasks
   childConversations: Set<number>
   lastEventAt: number
   pendingEventTimer?: ReturnType<typeof setTimeout>
   userAborted?: boolean
   suspended?: boolean
   /** True while an active subagent run is executing a same-runId in-place model-switch restart. */
-  restartingInPlace?: boolean
+  pendingRestart?: {
+    options: InPlaceSubagentRestartOptions
+    resolve(result: InPlaceSubagentRestartResult): void
+    reject(error: unknown): void
+  }
   /** Hook installed by SubagentRunDriver to abort only the current turn and restart in place under the same runId. */
   restartSubagent?: (options: InPlaceSubagentRestartOptions) => Promise<InPlaceSubagentRestartResult>
   settleError?: unknown

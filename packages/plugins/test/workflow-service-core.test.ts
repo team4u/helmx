@@ -459,9 +459,12 @@ describe('agent timeoutMs 并发验证', { concurrent: true }, () => {
 
 test('agent timeoutMs 边界拒绝、resumeAgent 透传 requestId、label 校验与 agent title 透传', async (t) => {
   const spawns: Array<Record<string, unknown>> = []
+  let lateResolution: () => void
   const env = makeEnv(t, async (req) => {
     spawns.push(req as unknown as Record<string, unknown>)
     req.onResolved?.({ conversationId: 33 })
+    if (req.resume) lateResolution()
+    else lateResolution = () => req.onResolved?.({ conversationId: 44 })
     return 'ok'
   })
   const bad = await runAndWait(env.service, { conversationId: 5, script: `${META('bad-timeout')}return await agent("p", { timeoutMs: 100 })` })
@@ -477,6 +480,7 @@ test('agent timeoutMs 边界拒绝、resumeAgent 透传 requestId、label 校验
   })
   assert.equal(r.name, '覆盖标题')
   await env.service.wait(r.id)
+  assert.deepEqual(env.kv.get(r.id)?.childConversationIds, [33])
   assert.equal(spawns.length, 2)
   assert.ok(String(spawns[0]!['requestId']).startsWith('helmx:spawn:') && String(spawns[1]!['requestId']).startsWith('helmx:spawn:') && spawns[0]!['requestId'] !== spawns[1]!['requestId'])
   assert.deepEqual([spawns[0]!['title'], spawns[1]!['title']], ['worker-alpha', undefined])

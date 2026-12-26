@@ -110,8 +110,6 @@ export function mountSharedPluginNamespaces(options: { realHooks?: boolean } = {
   syncSharedPluginGlobals(options.realHooks === true)
 }
 
-export const WORKFLOW_SURFACE_MODULES = ['index.tsx', 'workbench.tsx', 'library.tsx'] as const
-
 async function compileAndImport(
   pluginId: string,
   root: string,
@@ -133,13 +131,20 @@ export const importWorkflowClientModule = (
 ): Promise<Record<string, unknown>> =>
   compileAndImport('builtin:workflow', WORKFLOW_CLIENT_ROOT, moduleRef, cacheDir, options)
 
-export async function importWorkflowSurfaces(
-  modules: ReadonlyArray<(typeof WORKFLOW_SURFACE_MODULES)[number]> = WORKFLOW_SURFACE_MODULES,
-  cacheDir = WORKFLOW_CLIENT_CACHE_DIR,
-  options?: { realHooks?: boolean; scope?: string },
-): Promise<Record<string, unknown>> {
-  const loaded = await Promise.all(modules.map((m) => importWorkflowClientModule(m, cacheDir, options)))
-  return Object.assign({}, ...loaded) as Record<string, unknown>
+type WorkflowComponents = typeof import('../../src/workflow/client/index.tsx') & typeof import('../../src/workflow/client/workbench.tsx')
+type MountedComponents = Record<keyof WorkflowComponents, ReactTypes.ComponentType<Record<string, unknown>>>
+
+export async function loadWorkflowComponents(...entries: Array<'index.tsx' | 'workbench.tsx'>) {
+  const modules = await Promise.all(entries.map(entry => importWorkflowClientModule(entry, undefined, { realHooks: true })))
+  return Object.assign({}, ...modules) as MountedComponents
+}
+
+export async function loadWorktreeSlots(scope: string): Promise<WorktreeSlotComponents> {
+  const slots = await importChangesClientModule('slots.tsx', undefined, { realHooks: true, scope })
+  return {
+    WorktreeInspectSlot: slots['WorkflowWorktreeInspectSlot'] as WorktreeSlotComponents['WorktreeInspectSlot'],
+    WorktreeTraceInspectSlot: slots['WorktreeTraceInspectSlot'] as WorktreeSlotComponents['WorktreeTraceInspectSlot'],
+  }
 }
 
 export const importWorkflowParsers = (

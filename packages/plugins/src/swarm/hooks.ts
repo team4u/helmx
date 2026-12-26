@@ -1,3 +1,4 @@
+import { hold } from '../task-lifetime.js'
 import {
   escapeXml, isPluginSummaryActive, isSkillAvailable, parseLeadingSkillInvocations,
   type ExternalAgentMcpActionTool, type HelmxPluginContext,
@@ -173,7 +174,7 @@ export function registerSwarmHooks(ctx: HelmxPluginContext, coordinator: SwarmCo
 
       const { group, member } = participant
       const memberKey = nativeRuntimeKey(conv.id)
-      settlingWorkers.set(memberKey, (settlingWorkers.get(memberKey) ?? 0) + 1)
+      const release = hold(settlingWorkers, memberKey)
       try {
         const lastReplySummary = payload.outcome === 'completed' ? await collectMemberLastReplySummary(ctx.host, conv.id) : ''
         const still = groups.findGroupByParticipant(conv.id)
@@ -183,9 +184,7 @@ export function registerSwarmHooks(ctx: HelmxPluginContext, coordinator: SwarmCo
           outcome: payload.outcome, ...(payload.error !== undefined ? { error: payload.error } : {}), lastReplySummary,
         })
       } finally {
-        const remaining = (settlingWorkers.get(memberKey) ?? 1) - 1
-        if (remaining === 0) settlingWorkers.delete(memberKey)
-        else settlingWorkers.set(memberKey, remaining)
+        release()
       }
     } finally {
       coordinator.noteTurnSettled?.(nativeRuntimeKey(conv.id), conv.completionSeq)

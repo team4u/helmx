@@ -3,6 +3,7 @@
  * and DSL WorkflowHost: action resolution & built-in `env.exec`, single spawn assembly,
  * timeoutMs control, guarded abort with state_seq_conflict retry, and subagent title derivation.
  */
+import { watchTask } from '../../task-lifetime.js'
 import {
   ENV_EXEC_MAX_TIMEOUT_MS,
   HelmxError,
@@ -19,7 +20,6 @@ import {
   type AgentSpawnRequest,
   type ConversationSummary,
   type EnvExecRequest,
-  type EnvExecResponse,
   type HelmxHostApi,
   type HostSkillReadOptions,
   type NotificationEvent,
@@ -218,13 +218,7 @@ export async function invokeEngineAction(
       context.signal,
     )
     if (execPromise === undefined) throw new HelmxError('not_supported', '当前工作流宿主未配置 env.exec 命令执行端口', 501)
-    run.pendingExecs.add(execPromise)
-    let res: EnvExecResponse
-    try {
-      res = await execPromise
-    } finally {
-      run.pendingExecs.delete(execPromise)
-    }
+    const res = await run.pendingExecs.track(execPromise)
     encodeBoundedJson(res.output, MAX_WORKER_MESSAGE_BYTES, 'env.exec output')
     const redactedOutput = redact(res.output)
     const succeeded = res.ok && res.exitCode === 0 && !res.timedOut
@@ -239,7 +233,7 @@ export async function invokeEngineAction(
     }
     return { pluginId: 'env', actionId: 'exec', result: { ok: succeeded, exitCode: res.exitCode, output: redactedOutput, timedOut: res.timedOut } }
   }
-  const result = await trackRunWork(run, host.invokeAction(
+  const result = await run.pendingWork.track(host.invokeAction(
     resolved.pluginId,
     resolved.actionId,
     input,
@@ -396,12 +390,6 @@ export function createWorkflowEngineHost(deps: {
   })
 }
 
-export async function trackRunWork<T>(run: ActiveRun, task: Promise<T>): Promise<T> {
-  run.pendingWork.add(task)
-  try { return await task }
-  finally { run.pendingWork.delete(task) }
-}
-
 export function abortChildConversation(
   host: WorkflowServiceHost,
   run: ActiveRun,
@@ -413,11 +401,7 @@ export function abortChildConversation(
     .catch((error: unknown) => {
       process.stderr.write(`workflow ${run.runId}: guarded abort conversation ${conversationId} rejected: ${errorMessageOf(error)}\n`)
     })
-    .then(() => {
-      run.pendingAborts.delete(pending)
-    })
-  run.pendingAborts.add(pending)
-  return pending
+  return run.pendingAborts.track(pending)
 }
 
 /** Build the DSL `WorkflowHost` adapter for one active workflow run. */
@@ -492,23 +476,17 @@ export function buildEngineHost(
     }
 
     const timeoutMs = request.timeoutMs
-    let timeoutController: AbortController | undefined
-    let timeoutTimer: ReturnType<typeof setTimeout> | undefined
-    let timedOut = false
+    const timeout = timeoutMs === undefined ? undefined : new AbortController()
     const timeoutAborts = new Set<Promise<void>>()
-    if (timeoutMs !== undefined) {
-      timeoutController = new AbortController()
-      const controller = timeoutController
-      timeoutTimer = setTimeout(() => {
-        timeoutTimer = undefined
-        if (run.abort.signal.aborted) return
-        timedOut = true
-        controller.abort(new DOMException(`子代理回合超过 ${timeoutMs}ms 上限`, 'TimeoutError'))
+    using attempt = watchTask({
+      timeoutMs,
+      onTimeout: () => {
+        if (!timeout || run.abort.signal.aborted) return
+        timeout.abort(new DOMException(`子代理回合超过 ${timeoutMs}ms 上限`, 'TimeoutError'))
         const childId = executionInfo?.conversationId ?? conversationByAgent.get(request.agentId)
         if (childId !== undefined) timeoutAborts.add(abortChildConversation(host, run, childId))
-      }, timeoutMs)
-      timeoutTimer.unref?.()
-    }
+      },
+    })
     const timeoutMessage = (cause?: unknown): string =>
       `[agent_timeout] 子代理 ${request.label} 回合超过 ${timeoutMs}ms 上限；已请求取消` +
       (cause === undefined ? '' : `\n${redact(errorMessageOf(cause).slice(0, 8192))}`)
@@ -539,6 +517,7 @@ export function buildEngineHost(
       reattach: request.reattach,
       resume: resumeRef,
       onResolved: (raw: unknown) => {
+        if (attempt.disposed) return
         encodeBoundedJson(raw, MAX_WORKER_MESSAGE_BYTES, 'workflow agent execution info')
         const info = sanitizeAgentExecutionInfo(raw, { agentId: nativeAgentId })
         executionInfo = info
@@ -547,7 +526,7 @@ export function buildEngineHost(
           run.childConversations.add(info.conversationId)
           refreshResolvedModel()
           if (run.abort.signal.aborted && !core.isRunSuspending(run)) abortChildConversation(host, run, info.conversationId)
-          else if (timedOut) timeoutAborts.add(abortChildConversation(host, run, info.conversationId))
+          else if (timeout?.signal.aborted) timeoutAborts.add(abortChildConversation(host, run, info.conversationId))
           core.persistChildConversationFact(run, info.conversationId)
         }
         request.onResolved?.(info, resolvedModel, resolvedThinkingLevel)
@@ -555,21 +534,22 @@ export function buildEngineHost(
       onGateResult:
         request.gate !== undefined
           ? (raw: unknown) => {
+              if (attempt.disposed) return
               encodeBoundedJson(raw, MAX_WORKER_MESSAGE_BYTES, 'workflow agent gate result')
               gateResult = sanitizeAgentGateResult(raw, { agentId: nativeAgentId })
               request.onGateResult?.(gateResult)
             }
           : undefined,
-      signal: timeoutController === undefined ? run.abort.signal : AbortSignal.any([run.abort.signal, timeoutController.signal]),
+      signal: timeout ? AbortSignal.any([run.abort.signal, timeout.signal]) : run.abort.signal,
     })
 
     const retainedSnapshot = (): Pick<WorkflowSpawnResult, 'executionInfo' | 'gate' | 'model' | 'thinkingLevel'> =>
       compactObj({ executionInfo, model: resolvedModel, thinkingLevel: resolvedThinkingLevel, gate: gateResult })
 
     try {
-      const raw = await trackRunWork(run, host.spawnAgent(proto))
+      const raw = await run.pendingWork.track(host.spawnAgent(proto))
       refreshResolvedModel()
-      if (timedOut) {
+      if (timeout?.signal.aborted) {
         if (timeoutAborts.size > 0) await Promise.allSettled([...timeoutAborts])
         return { ok: false, error: timeoutMessage(), timedOut: true, ...retainedSnapshot() }
       }
@@ -583,17 +563,11 @@ export function buildEngineHost(
       refreshResolvedModel()
       const retained = retainedSnapshot()
       if (core.isHostClosing()) run.abort.abort()
-      if (timedOut) {
+      if (timeout?.signal.aborted) {
         if (timeoutAborts.size > 0) await Promise.allSettled([...timeoutAborts])
         return { ok: false, error: timeoutMessage(error), timedOut: true, ...retained }
       }
       return { ok: false, error: error instanceof HelmxError ? `[${error.code}] ${error.message.slice(0, 8192)}` : errorMessageOf(error).slice(0, 8192), ...retained }
-    } finally {
-      if (timeoutTimer !== undefined) {
-        clearTimeout(timeoutTimer)
-        timeoutTimer = undefined
-      }
-      timeoutController = undefined
     }
   }
 
@@ -624,7 +598,7 @@ export function buildEngineHost(
     invokeAction: (actionId, input, context) => invokeEngineAction(host, redact, run, actionId, input, context),
     runNodeScript: async (req) => {
       const wfHeader = run.header.kind === 'workflow' ? run.header : undefined
-      return trackRunWork(run, runTargetNodeScript(
+      return run.pendingWork.track(runTargetNodeScript(
         compactObj({
           name: req.name,
           script: req.script,
@@ -639,6 +613,6 @@ export function buildEngineHost(
         }),
       ))
     },
-    loadWorkflow: (ref) => trackRunWork(run, loadWorkflowRef(ref)),
+    loadWorkflow: (ref) => run.pendingWork.track(loadWorkflowRef(ref)),
   })
 }

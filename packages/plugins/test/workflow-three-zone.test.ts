@@ -3,14 +3,11 @@ import assert from 'node:assert/strict'
 import { test } from 'vitest'
 import type { ConversationLive } from '@helmx/protocol'
 import type { WorkflowRunSummary } from '../src/contracts.js'
-import { React, act, createWorkflowHostHarness, findButtonByText, importWorkflowSurfaces, makeConvSummary, makeWorkflowRunSummary, mountSharedPluginNamespaces } from './helpers/workflow-client-harness.js'
+import { React, act, createWorkflowHostHarness, findButtonByText, loadWorkflowComponents, makeConvSummary, makeWorkflowRunSummary, mountSharedPluginNamespaces } from './helpers/workflow-client-harness.js'
 
 const e = React.createElement
 mountSharedPluginNamespaces({ realHooks: true })
-const mod = await importWorkflowSurfaces(['index.tsx', 'workbench.tsx'], undefined, { realHooks: true })
-const WorkflowActiveTray = mod['WorkflowActiveTray'] as React.ComponentType<Record<string, unknown>>
-const SubagentToolView = mod['SubagentToolView'] as React.ComponentType<Record<string, unknown>>
-const WorkflowWorkbenchPanel = mod['WorkflowWorkbenchPanel'] as React.ComponentType<Record<string, unknown>>
+const { WorkflowActiveTray, SubagentToolView, WorkflowWorkbenchPanel } = await loadWorkflowComponents('index.tsx', 'workbench.tsx')
 
 const run = (p: Partial<WorkflowRunSummary>): WorkflowRunSummary => makeWorkflowRunSummary({ createdAt: 1_700_000_000_000, updatedAt: 1_700_000_002_000, ...p })
 const subRun = (id: string, convId: number, childId: number, extra: Partial<WorkflowRunSummary> = {}): WorkflowRunSummary =>

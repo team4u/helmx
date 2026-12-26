@@ -8,7 +8,7 @@ import { truncate } from '../entry-text.js'
 import { buildForkedChildContextBoundary } from '../shared-helpers.js'
 import {
   ACTIONABLE_WAKE_KINDS, isStatusActiveRun, COORDINATOR_ESCALATION_KINDS, isMemberStandby, isStandbyBriefPost, swarmError, toGroupSummary,
-  type BoardBadgeEntry, type BoardFrontlineSummary, type BoardMemberActivitySummary, type BoardPost, type BoardPostKind,
+  type BoardBadgeEntry, type BoardFrontlineSummary, postDigestLine, indexMemberPosts, type BoardPost, type BoardPostKind,
   type BoardReceiptPost, type BoardStateDoc, type BoardStateMember, type BoardViewDoc, type BoardViewHeadline,
   type BoardViewMember, type CollabGroupRecord, type CollabGroupSummary, type GroupMemberState, type MemberLiveSnapshot,
   type WorkerAccess, type WorkerIsolation, type WorktreeHandoffSnapshot,
@@ -360,11 +360,6 @@ const slimWorktreeSnapshot = (s: WorktreeHandoffSnapshot | undefined): WorktreeH
     changedFilesPreview: s.changedFilesPreview.slice(0, 20).map((f) => truncateUtf8(f, 240)),
   }
 
-function postDigestLine(body: string, maxChars = 90): string {
-  const first = body.split(/\r?\n/).map((l) => l.replaceAll(/\s+/g, ' ').trim()).find(Boolean) ?? ''
-  return first.length <= maxChars ? first : `${first.slice(0, maxChars - 1)}…`
-}
-
 function deriveFrontlineSummary(posts: readonly BoardPost[]): BoardFrontlineSummary | undefined {
   const latest = posts[posts.length - 1]
   if (!latest) return undefined
@@ -372,27 +367,6 @@ function deriveFrontlineSummary(posts: readonly BoardPost[]): BoardFrontlineSumm
     seq: latest.seq, from: latest.from, to: latest.resolvedTargets[0] ?? latest.to[0] ?? '',
     kind: latest.kind, digest: postDigestLine(latest.body, 90),
   }
-}
-
-function deriveMemberPostSummaries(posts: readonly BoardPost[], memberName: string): {
-  latestActivity?: BoardMemberActivitySummary; worktree?: WorktreeHandoffSnapshot
-} {
-  let authored: BoardPost | undefined, received: BoardPost | undefined, worktree: WorktreeHandoffSnapshot | undefined
-  for (let i = posts.length - 1; i >= 0; i -= 1) {
-    const p = posts[i]!
-    if (p.from === memberName) {
-      if (!authored) authored = p
-      if (!worktree && p.worktreeSnapshot) worktree = slimWorktreeSnapshot(p.worktreeSnapshot)
-    }
-    if (!received && (p.resolvedTargets.includes(memberName) || p.to.includes(memberName))) received = p
-    if (authored && worktree && received) break
-  }
-  const latestActivity: BoardMemberActivitySummary | undefined = authored
-    ? { seq: authored.seq, kind: authored.kind, digest: postDigestLine(authored.body, 90), direction: 'authored' }
-    : received
-      ? { seq: received.seq, kind: received.kind, digest: postDigestLine(received.body, 90), direction: 'received' }
-      : undefined
-  return { ...(latestActivity ? { latestActivity } : {}), ...(worktree ? { worktree } : {}) }
 }
 
 function buildGroupSummaryView(group: CollabGroupRecord, summary: CollabGroupSummary, maxWorkersPerGroup?: number): BoardViewDoc['group'] {
@@ -442,18 +416,17 @@ export function buildBoardViewDoc(input: {
   const { group, headline, members, posts, previewLimit, activeWorkingMembers, maxWorkersPerGroup } = input
   const maxBytes = input.maxBytes ?? MAX_BOARD_VIEW_DOC_BYTES
   const previewPosts = posts.slice(-Math.max(0, previewLimit)).map(slimPostForBoardView)
-  let view: BoardViewDoc = {
+  const view: BoardViewDoc = {
     group: buildGroupSummaryView(group, input.summary ?? toGroupSummary(group), maxWorkersPerGroup),
     headline, members, posts: previewPosts, activeWorkingMembers,
     ...(group.archivedMemberCount !== undefined ? { archivedMemberCount: group.archivedMemberCount } : {}),
     ...(input.nextArchivedBefore !== undefined ? { nextArchivedBefore: input.nextArchivedBefore } : {}),
   }
-  if (Buffer.byteLength(JSON.stringify(view), 'utf8') > maxBytes) {
-    const trimmed = [...previewPosts]
-    while (trimmed.length > 0 && Buffer.byteLength(JSON.stringify({ ...view, posts: trimmed }), 'utf8') > maxBytes) {
-      trimmed.splice(0, trimmed.length > 8 ? Math.max(1, Math.floor(trimmed.length / 4)) : 1)
-    }
-    view = { ...view, posts: trimmed }
+  // Keep the existing quarter-window eviction policy without re-encoding every retained post on each pass.
+  let bytes = Buffer.byteLength(JSON.stringify(view))
+  while (previewPosts.length && bytes > maxBytes) {
+    const drop = previewPosts.length > 8 ? Math.floor(previewPosts.length / 4) : 1
+    for (const post of previewPosts.splice(0, drop)) bytes -= Buffer.byteLength(JSON.stringify(post)) + 1
   }
   return view
 }
@@ -533,16 +506,18 @@ export function synthesizeBoardState(input: {
 }): { state: BoardStateDoc; digest: string; badge: BoardBadgeEntry; localizedHeadline: LocalizedText } {
   const { group, posts, maxWorkersPerGroup, resolveMemberLive } = input
   const headlineMembers: BoardViewMember[] = []
+  const byMember = indexMemberPosts(posts)
   const members: BoardStateMember[] = [...group.members, ...(input.archivedMembers ?? [])].map((m) => {
     const live = resolveMemberLive(m)
     const archived = m.lifecycle === 'archived' || group.status === 'closed'
-    const postSummaries = deriveMemberPostSummaries(posts, m.name)
+    const latestActivity = byMember.activity(m.name)
+    const worktree = m.worktreeId === undefined ? undefined : slimWorktreeSnapshot(byMember.worktree(m.name))
     const base: BoardStateMember = {
       ...m,
       ...(m.lastOutboundEdge ? { lastOutboundEdge: { ...m.lastOutboundEdge, to: [...m.lastOutboundEdge.to] } } : {}),
       liveState: live.liveState,
-      ...(postSummaries.latestActivity ? { latestActivity: postSummaries.latestActivity } : {}),
-      ...(m.worktreeId !== undefined && postSummaries.worktree ? { worktree: postSummaries.worktree } : {}),
+      ...(latestActivity ? { latestActivity } : {}),
+      ...(worktree ? { worktree } : {}),
     }
     const turnCountForHeadline = archived ? (m.turnCount ?? live.turnCount) : (live.turnCount ?? m.turnCount)
     headlineMembers.push({ ...base, ...(turnCountForHeadline !== undefined ? { turnCount: turnCountForHeadline } : {}) })

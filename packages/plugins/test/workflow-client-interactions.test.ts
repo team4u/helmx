@@ -4,25 +4,15 @@ import { test } from 'vitest'
 import type { WorkflowRunSummary } from '../src/contracts.js'
 import {
   React, act, actClick, createWorkflowHostHarness, findButtonByText as buttonByText,
-  importChangesClientModule, importWorkflowClientModule, importWorkflowSurfaces,
+  loadWorktreeSlots, importWorkflowClientModule, loadWorkflowComponents,
   makeConvSummary, makeWorkflowNode, makeWorkflowRunSummary, mountSharedPluginNamespaces,
-  setWorkflowClientStub, type WorktreeSlotComponents,
+  setWorkflowClientStub,
 } from './helpers/workflow-client-harness.js'
 
 const e = React.createElement
 mountSharedPluginNamespaces({ realHooks: true })
-const mod = await importWorkflowSurfaces(['index.tsx', 'workbench.tsx'], undefined, { realHooks: true })
-const SubagentToolView = mod['SubagentToolView'] as React.ComponentType<Record<string, unknown>>
-const WorkflowToolView = mod['WorkflowToolView'] as React.ComponentType<Record<string, unknown>>
-const SubagentToolDetail = mod['SubagentToolDetail'] as React.ComponentType<Record<string, unknown>>
-const WorkflowToolDetail = mod['WorkflowToolDetail'] as React.ComponentType<Record<string, unknown>>
-const WorkflowSwitchModelToolDetail = mod['WorkflowSwitchModelToolDetail'] as React.ComponentType<Record<string, unknown>>
-const WorkflowWorkbenchPanel = mod['WorkflowWorkbenchPanel'] as React.ComponentType<Record<string, unknown>>
-const changesSlots = await importChangesClientModule('slots.tsx', undefined, { realHooks: true, scope: 'interactions-chg' })
-const worktreeSlots: WorktreeSlotComponents = {
-  WorktreeInspectSlot: changesSlots['WorkflowWorktreeInspectSlot'] as React.ComponentType<Record<string, unknown>>,
-  WorktreeTraceInspectSlot: changesSlots['WorktreeTraceInspectSlot'] as React.ComponentType<Record<string, unknown>>,
-}
+const { SubagentToolView, WorkflowToolView, SubagentToolDetail, WorkflowToolDetail, WorkflowSwitchModelToolDetail, WorkflowWorkbenchPanel } = await loadWorkflowComponents('index.tsx', 'workbench.tsx')
+const worktreeSlots = await loadWorktreeSlots('interactions-chg')
 const makeRun = (p: Partial<WorkflowRunSummary>) => makeWorkflowRunSummary({ createdAt: 1, updatedAt: 2, ...p })
 const subProps = (callId: string, prompt: string, extra: Record<string, unknown> = {}) => ({ callId, toolName: 'subagent', input: { prompt }, status: 'running', conversationId: 1, ...extra })
 const parent = makeConvSummary(1)
