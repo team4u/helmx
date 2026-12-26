@@ -9,13 +9,14 @@ import { compilePluginClientModule } from '@helmx/plugin-build'
 import { CardLayoutPreview, PluginClientContext, type CardMeasurement } from '@helmx/plugin-client'
 import type { PluginClientContext as ClientContext } from '@helmx/protocol/browser'
 import { createProxyMock, makeConversationSummary } from '@helmx/test-kit'
-import { buttonByText, ensureHappyDom, resetHappyDom, withMockClipboard } from '@helmx/test-kit/dom'
+import { buttonByText, createReactDomHarness, ensureHappyDom, resetHappyDom, withMockClipboard } from '@helmx/test-kit/dom'
 import { useTempDir } from '@helmx/test-kit/node'
 import { UiStateProvider, UiStateScope, UiStateStore } from '@helmx/ui'
 import { CardAnswer, VisualCodeBlock, VisualWorkbenchPanel } from '../src/visual/client/index.tsx'
 import { themeCss } from '../src/visual/client/document.ts'
 import { newPin, parsePins, type Pin } from '../src/visual/client/pins.ts'
 
+const { flushMacrotask } = createReactDomHarness({ react: React, act: fn => React.act(fn), loadCreateRoot: async () => createRoot })
 const pluginId = 'builtin:visual'
 const owner = `plugin:${pluginId}`
 const addr = { owner, scopeKey: 'conv:12', key: 'visual-cards' }
@@ -62,6 +63,8 @@ function mount(t: TestContext, detached = false) {
     </UiStateScope></UiStateProvider>)
   })
   const openMenu = async () => {
+    // Radix restores focus to the previous trigger on the next task.
+    await flushMacrotask()
     const button = container.querySelector<HTMLButtonElement>('button[aria-label="Card options"]')
     assert.ok(button)
     await React.act(async () => {
@@ -355,15 +358,10 @@ test('HTML demo starts static, reloads the current mode and loses execution on s
 })
 
 test('HTML demo menu preserves the original file for copying, download and scoped workbench pins', async t => {
-  const { render, container, store, opens, openMenu } = mount(t)
-  const select = async (label: string) => {
-    const item = (await openMenu()).find(item => item.textContent === label)
-    assert.ok(item)
-    await React.act(async () => item.click())
-  }
+  const { render, container, store, opens, choose } = mount(t)
   await render(<VisualCodeBlock {...demo} conversationId={12} />)
   await withMockClipboard(async ({ copied }) => {
-    await select('Copy source')
+    await choose('Copy source')
     assert.deepEqual(copied, [demo.code])
   })
   const create = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:demo')
@@ -372,17 +370,17 @@ test('HTML demo menu preserves the original file for copying, download and scope
     fileName = this.download
   })
   t.onTestFinished(() => { create.mockRestore(); click.mockRestore() })
-  await select('Download HTML source')
+  await choose('Download HTML source')
   assert.equal(fileName, 'demo.html')
   const file = create.mock.calls[0]?.[0]
   assert.ok(file instanceof Blob && await file.text() === demo.code)
-  await select('Pin to workbench')
+  await choose('Pin to workbench')
   const [entry] = store.get<Pin[]>(addr, [])
   assert.ok(entry && entry.title === 'Count' && entry.language === demo.language && entry.code === demo.code)
   assert.deepEqual(opens, [{ tab: 'visual-cards', params: { entryId: entry.id } }])
   await render(<VisualWorkbenchPanel conversation={makeConversationSummary({ id: 12 })} />)
   assert.match(container.textContent!, /Static preview/)
-  await select('View source')
+  await choose('View source')
   assert.equal(document.querySelector('[role="dialog"] code')?.textContent, demo.code)
   assert.ok(!document.querySelector('script'))
 })
