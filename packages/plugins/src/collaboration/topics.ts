@@ -40,6 +40,9 @@ async function resolveArtifact(ctx: HelmxPluginContext, target: number, ref: Inf
 
 type Source = ReturnType<typeof discussionSource>
 type PendingInput = { id: string; createdAt: number; sources: Source[] }
+// Absence means still pending. An empty list settles a rejected, withdrawn or unreferenced input.
+type Placements = Map<string, readonly unknown[]>
+const references = (value: unknown): readonly unknown[] => Array.isArray(value) ? value : []
 type Row = Omit<DiscussionTopic, 'canRemember'> & { receipts: Record<string, { fingerprint: string; createdAt: number; artifact?: Choice }> }
 const scopeChanged = () => new HelmxError('discussion_scope_changed', '讨论归属已改变或无法核实，请刷新后重试。', 409)
 
@@ -52,12 +55,14 @@ export function registerTopics(ctx: HelmxPluginContext, changed: () => void) {
   const writes = createScopeWriter('discussion_write_reentrant', 'Cannot change a discussion during its own write.')
   const endpoints = (row: Row) => [row.sourceConversationId, row.targetConversationId]
   const related = (id: number) => byConversation.get(id) ?? []
+  const owned = (target: number) => [...related(target)].filter(row => row.targetConversationId === target)
   function index(row: Row) {
     for (const id of endpoints(row)) {
       let set = byConversation.get(id)
       if (!set) {
         byConversation.set(id, set = new Set())
-        if (isConversationArchived(host.getConversation(id))) archived.add(id)
+        const conversation = getConversationOrUndefined(host, id)
+        if (conversation && isConversationArchived(conversation)) archived.add(id)
       }
       set.add(row)
     }
@@ -76,74 +81,126 @@ export function registerTopics(ctx: HelmxPluginContext, changed: () => void) {
     if (rows.length) saved.set(target, rows)
     else saved.delete(target)
   }
-  function removeDeleted(id: number) {
+  // sessionDoc writes update the store mirror synchronously. Serialize every writer so restoring
+  // the last confirmed snapshot cannot overwrite another placement or conclusion on this target.
+  async function persist(target: number, previous: Row[], next: Row[]) {
+    store(target, next)
+    try {
+      await saved.flush()
+    } catch (error) {
+      if (getConversationOrUndefined(host, target)) {
+        store(target, previous)
+        await saved.flush()
+      }
+      throw error
+    }
+  }
+  async function removeDeleted(id: number) {
     if (getConversationOrUndefined(host, id) || !byConversation.has(id)) return
     for (const row of related(id)) {
       const target = row.targetConversationId
       if (target !== id && getConversationOrUndefined(host, target)) {
-        store(target, saved.get(target).filter(r => r.sourceConversationId !== id))
+        const rows = owned(target)
+        await persist(target, rows, rows.filter(r => r !== row))
       }
       forget(row)
     }
     changed()
-    return saved.flush()
   }
 
   // Freeze the verified route after the directory join. It becomes visible only on placement.
   const pending = ctx.sessionDoc<PendingInput[]>('topic-inputs', [])
-  ctx.hook.onInput(async ({ input, conversationId }) => {
+  ctx.hook.onInput(({ input, conversationId }) => {
     const refs = input.references?.filter(ref => ref.provider === ctx.pluginId)
     if (!refs?.length) return
-    // Rejected inputs have no placement event. Reclaim old attempts without evicting queued submissions.
-    if (pending.get(conversationId).length >= 64) await recover(conversationId, Date.now() - 60_000)
-    const sources = refs.map(ref => discussionSource(ctx, conversationId, ref))
-    const { id, createdAt } = input
-    pending.update(conversationId, rows => [...rows.filter(r => r.id !== id), { id, createdAt, sources }])
-    return pending.flush()
+    writes.assertIdle()
+    return writes.enqueue(async () => {
+      // Rejected inputs have no placement event. Reclaim old attempts without evicting queued submissions.
+      if (pending.get(conversationId).length >= 64) await recover(conversationId, Date.now() - 60_000)
+      const sources = refs.map(ref => discussionSource(ctx, conversationId, ref))
+      const { id, createdAt } = input
+      pending.update(conversationId, rows => [...rows.filter(r => r.id !== id), { id, createdAt, sources }])
+      await pending.flush()
+    })
   }, { priority: -100 })
 
-  function settle(target: number, input: PendingInput, sources: Source[]) {
-    if (!getConversationOrUndefined(host, target)) return
-    const rows = saved.get(target)
-    const previous = rows.length
-    for (const source of sources) {
-      if (!getConversationOrUndefined(host, source.sourceConversationId) || rows.some(r => r.sourceConversationId === source.sourceConversationId)) continue
-      rows.push({ ...source, createdAt: input.createdAt, receipts: {} })
+  async function settle(target: number, placements: Placements) {
+    if (!placements.size || !getConversationOrUndefined(host, target)) return
+    const inputs = pending.get(target)
+    const rows = owned(target)
+    const added: Row[] = []
+    const linked = new Set(rows.map(row => row.sourceConversationId))
+    for (const input of inputs) {
+      const refs = placements.get(input.id)
+      if (!refs?.length) continue
+      for (const source of input.sources) {
+        const id = source.sourceConversationId
+        if (source.targetConversationId !== target || linked.has(id) || !getConversationOrUndefined(host, id)) continue
+        if (!refs.some(ref => isJsonObject(ref) && ref.provider === ctx.pluginId
+          && ref.id === discussionReferenceId(source) && ref.target === discussionTarget(id, source))) continue
+        added.push({ ...source, createdAt: input.createdAt, receipts: {} })
+        linked.add(id)
+      }
     }
-    if (rows.length !== previous) {
-      saved.set(target, rows)
-      rows.slice(previous).forEach(index)
+    if (added.length) {
+      await persist(target, rows, rows.concat(added))
+      added.forEach(index)
       changed()
     }
-    const remaining = pending.get(target).filter(r => r.id !== input.id)
+    // Keep pending evidence until the links are durable. Replaying an existing link is harmless.
+    if (!getConversationOrUndefined(host, target)) return
+    const remaining = inputs.filter(r => !placements.has(r.id))
     if (remaining.length) pending.set(target, remaining)
     else pending.delete(target)
+    await pending.flush()
   }
 
   async function recover(target: number, before = Infinity) {
+    const placements: Placements = new Map()
+    const placed = new Set<string>()
     for (const input of pending.get(target)) {
       if (input.createdAt >= before) continue
       const receipt = await host.getConversationSubmission(target, input.id)
       if (receipt?.status === 'queued') continue
-      if (pending.get(target).some(r => r.id === input.id)) {
-        settle(target, input, receipt && !receipt.unplaced ? input.sources : [])
-      }
+      placements.set(input.id, [])
+      if (receipt && !receipt.unplaced) placed.add(input.id)
     }
+    // Later hooks can change references. Read all placed inputs in one pass, including mid-turn steers.
+    let cursor: string | undefined
+    while (placed.size) {
+      const page = await host.getConversationDetail(target, { view: 'compact', limit: 100, cursor })
+      for (const entry of page.entries.toReversed()) {
+        if (entry.kind !== 'helmx.input' || !isJsonObject(entry.data)) continue
+        const preview = entry.data
+        if (typeof preview.id === 'string' && !placed.has(preview.id)) continue
+        // The detail byte limit can omit the id or references even from an input preview.
+        const data = preview.truncated && (!preview.id || !preview.references) ? (await readEntry(ctx, target, entry.id)).data : preview
+        if (!isJsonObject(data) || typeof data.id !== 'string' || !placed.delete(data.id)) continue
+        placements.set(data.id, references(data.references))
+        if (!placed.size) break
+      }
+      if (!page.nextCursor) break
+      cursor = page.nextCursor
+    }
+    await settle(target, placements)
   }
 
   ctx.service({
     id: 'discussion-topics',
     start() {
+      // An input can land after subscription but before reconcile starts.
+      byConversation.clear()
+      archived.clear()
+      for (const target of saved.listConversationIds()) {
+        if (getConversationOrUndefined(host, target)) saved.get(target).forEach(index)
+      }
       host.onEvent('conversation.entry', ({ conversationId, entry: { kind, data } }) => {
         if (kind !== 'helmx.input' || !isJsonObject(data) || typeof data.id !== 'string') return
-        const input = pending.get(conversationId).find(r => r.id === data.id)
-        if (!input) return
-        const refs = Array.isArray(data.references) ? data.references : []
-        const sources = input.sources.filter(source => refs.some(ref => isJsonObject(ref) && ref.provider === ctx.pluginId
-          && ref.id === discussionReferenceId(source) && ref.target === discussionTarget(source.sourceConversationId, source)))
-        settle(conversationId, input, sources)
+        const id = data.id
+        if (!pending.get(conversationId).some(r => r.id === id)) return
+        return writes.enqueue(() => settle(conversationId, new Map([[id, references(data.references)]])))
       })
-      host.onEvent('conversation.deleted', ({ conversationId }) => writes.enqueue(async () => removeDeleted(conversationId)))
+      host.onEvent('conversation.deleted', ({ conversationId }) => writes.enqueue(() => removeDeleted(conversationId)))
       host.onEvent('conversation.upsert', ({ conversation }) => {
         const { id } = conversation
         if (!byConversation.has(id) || archived.has(id) === isConversationArchived(conversation)) return
@@ -159,17 +216,8 @@ export function registerTopics(ctx: HelmxPluginContext, changed: () => void) {
       ctx.onCapabilityChanged(COLLABORATION_SCOPE_CAPABILITY_ID, changed)
     },
     reconcile: () => writes.enqueue(async () => {
-      byConversation.clear()
-      archived.clear()
-      for (const target of saved.listConversationIds()) {
-        if (!getConversationOrUndefined(host, target)) continue
-        const rows = saved.get(target)
-        const live = rows.filter(r => getConversationOrUndefined(host, r.sourceConversationId))
-        if (live.length !== rows.length) store(target, live)
-        live.forEach(index)
-      }
+      for (const id of byConversation.keys()) await removeDeleted(id)
       for (const target of pending.listConversationIds()) await ignoreConversationNotFound(recover(target))
-      await Promise.all([saved.flush(), pending.flush()])
     }),
     stop: writes.drain,
   })
@@ -206,17 +254,20 @@ export function registerTopics(ctx: HelmxPluginContext, changed: () => void) {
 
   ctx.action<Infer<typeof bringBack>, DiscussionTopic>({
     id: 'bring_back', exposeToPrompt: false, inputSchema: bringBack, outputSchema: topic,
-    description: 'Save a confirmed, edited discussion conclusion for its source without sending input. Use the exact scope and latest conclusion timestamp (null initially) from topics. Reuse requestId on retries. Optionally choose one artifact from the discussion tree. Only remember the text as a project convention on explicit request.',
+    description: 'Save a confirmed, edited discussion conclusion for its source without sending input. Bind the caller to the discussion (conversationId) for the first save. Its source (sourceConversationId) may also revise an existing conclusion. Use the exact scope and latest conclusion timestamp (null initially) from topics. Reuse requestId on retries. Optionally choose one artifact from the discussion tree. Only remember the text as a project convention on explicit request.',
     handler(input, context) {
-      const target = caller(input.conversationId, context)
-      const { sourceConversationId: source, entryId, remember = false, expectedCreatedAt, scope } = input
+      const actor = caller(undefined, context)
+      const { conversationId: target, sourceConversationId: source, entryId, remember = false, expectedCreatedAt, scope } = input
+      if (actor !== target && actor !== source) throw new HelmxError('validation_error', '只能从讨论或其来源会话修订结论。', 400)
       writes.assertIdle()
       const owner = scopeProvider(ctx)?.impl
       const run = () => writes.enqueue(async () => {
         topLevel(ctx, target)
         topLevel(ctx, source)
-        const row = [...related(target)].find(r => r.targetConversationId === target && r.sourceConversationId === source)
+        const rows = owned(target)
+        const row = rows.find(r => r.sourceConversationId === source)
         if (!row) throw new HelmxError('discussion_not_found', '这两个会话之间没有对应的讨论。', 404)
+        if (actor !== target && !row.conclusion) throw new HelmxError('validation_error', '首次带回结论须从讨论会话发起。', 400)
         const check = () => {
           context.signal?.throwIfAborted()
           if (owner !== scopeProvider(ctx)?.impl || !sameScope(scope, row.scope) || !valid(row)) throw scopeChanged()
@@ -224,7 +275,7 @@ export function registerTopics(ctx: HelmxPluginContext, changed: () => void) {
         check()
         const request = keyOf(input.requestId)
         const fingerprint = keyOf(source, input.text, entryId, remember, expectedCreatedAt, scope?.pluginId, scope?.id, input.artifact?.id, input.artifact?.conversationId)
-        const previous = saved.get(target).find(r => r.receipts[request])?.receipts[request]
+        const previous = rows.find(r => r.receipts[request])?.receipts[request]
         if (previous && previous.fingerprint !== fingerprint) throw new HelmxError('request_id_conflict', '同一个 requestId 不能用于不同的结论。', 409)
         const current = row.conclusion?.createdAt ?? null
         if (!previous && expectedCreatedAt !== current) throw new HelmxError('discussion_conflict', '结论已更新，请刷新后核对。', 409)
@@ -235,7 +286,9 @@ export function registerTopics(ctx: HelmxPluginContext, changed: () => void) {
         if (!checkSchema(text, conclusion.text)) throw new HelmxError('validation_error', '脱敏后的结论必须为 1–8000 个字符。', 400)
         if (previous) return { ...view(row), conclusion }
         if (row.sourceEntryId) await readEntry(ctx, source, row.sourceEntryId)
-        if (entryId) await readEntry(ctx, target, entryId)
+        if (entryId && (await readEntry(ctx, target, entryId)).kind !== 'pi.assistant') {
+          throw new HelmxError('discussion_anchor_invalid', '请选择讨论会话中的回答。', 409)
+        }
         if (remember) {
           check()
           const conventions = memory(scope)
@@ -244,12 +297,10 @@ export function registerTopics(ctx: HelmxPluginContext, changed: () => void) {
         }
         try {
           check()
-          // A different source may have been linked while the memory file was locked.
           const next = { ...row, conclusion, receipts: { ...row.receipts, [request]: { fingerprint, createdAt, ...(artifact && { artifact }) } } }
-          saved.set(target, saved.get(target).map(r => r.sourceConversationId === source ? next : r))
+          await persist(target, rows, rows.map(r => r === row ? next : r))
           Object.assign(row, next)
           changed()
-          await saved.flush()
           return view(next)
         } catch (error) {
           if (!remember) throw error
