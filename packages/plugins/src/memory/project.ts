@@ -1,9 +1,9 @@
 import { lstat, mkdir, readdir, rm } from 'node:fs/promises'
 import { join } from 'node:path'
-import { HelmxError, type HelmxPluginContext, type PluginKvHandle } from '@helmx/protocol'
+import { HelmxError, type ConversationInput, type HelmxPluginContext, type PluginActionContext, type PluginKvHandle, type PluginSessionDocHandle } from '@helmx/protocol'
 import { PROJECT_CONTEXT_CAPABILITY_ID, PROJECTS_PLUGIN_ID, type ProjectContextCapability } from '../contracts.js'
 import { getConversationOrUndefined, listAllKvEntries } from '../shared-helpers.js'
-import { PROJECT_MEMBERSHIP_DOC } from '../projects/contracts.js'
+import { PROJECT_DIRECTORY_DOC, PROJECT_MEMBERSHIP_DOC } from '../projects/contracts.js'
 import { PROJECT_CONVENTIONS, PROJECT_MEMORY_CHANGED, type ProjectConventions } from './conventions.js'
 import type { DreamChangePreview } from './store.js'
 import type { DreamProfileRunRecord } from './dream.js'
@@ -46,9 +46,88 @@ interface ProjectState {
   lastChange?: DreamChangePreview & { at: number }
 }
 
+// A mention can veto an inferred destination. It never selects one, even if there is only one ID.
+export function referencesOtherProject(inputs: NonNullable<PluginActionContext['turnInputs']>, projectId?: string): boolean {
+  return inputs.some(input => input.references?.some(ref => ref.provider === PROJECTS_PLUGIN_ID && ref.id !== projectId))
+}
+
+// Explicitly universal wording can describe a Profile preference. Still check names and IDs
+// and any other project mentions in the same text.
+const UNIVERSAL = /(?:所有|全部|每个|每個|任何|各个|各個)\s*(?:项目|項目|专案|專案)|跨(?:项目|項目)通用|\b(?:all|every|any)\s+projects?\b/g
+const PROJECT_TERM = /项目|項目|专案|專案|\bprojects?\b/
+// Standalone revisions with no subject lose their referent when a prior project turn is excluded.
+const CONTEXTUAL_EDIT = /^(?:那就?|还是|请)?(?:改成|改为|换成|改回|按刚才|把刚才|把上面|把之前|沿用上面)|^(?:please )?(?:change|switch|revert|update) (?:it|that|this|the above)\b/
+const normalize = (value: string) => value.normalize('NFKC').toLowerCase()
+
+export function outsideScope(raw: string, projectId?: string, projects?: ProjectMemory, source: 'input' | 'memory' = 'memory'): boolean {
+  const text = normalize(raw)
+  if (!projectId && PROJECT_TERM.test(text.replace(UNIVERSAL, ''))) return true
+  if (!projectId && source === 'input' && CONTEXTUAL_EDIT.test(text.trimStart())) return true
+  return projects?.mentionsOtherProject(text, projectId) ?? false
+}
+
+function projectNamePattern(name: string) {
+  const literal = normalize(name.trim()).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  // Match names embedded in Chinese prose without treating e.g. “AI” in “email” as a project.
+  return new RegExp(`${/^[a-z0-9]/.test(literal) ? '(?<![a-z0-9])' : ''}${literal}${/[a-z0-9]$/.test(literal) ? '(?![a-z0-9])' : ''}`)
+}
+
 export class ProjectMemory {
   private rows?: PluginKvHandle<ProjectState>
-  constructor(private readonly ctx: HelmxPluginContext) {}
+  private names?: Array<{ id: string; name: RegExp }>
+  private readonly projectInputs: PluginSessionDocHandle<Array<{ id: string; foreign: boolean }>>
+  constructor(private readonly ctx: HelmxPluginContext) {
+    this.projectInputs = ctx.sessionDoc('project-inputs', [], { durable: false })
+    ctx.host.onEvent('plugin.doc.updated', ({ doc }) => {
+      if (doc.pluginId === PROJECTS_PLUGIN_ID && doc.name === PROJECT_DIRECTORY_DOC) this.names = undefined
+    })
+    ctx.onCapabilityChanged(PROJECT_CONTEXT_CAPABILITY_ID, () => { this.names = undefined })
+  }
+
+  mentionsOtherProject(text: string, projectId?: string): boolean {
+    const provider = this.provider
+    if (!provider) return false
+    // Only retain public identifiers. Listing the full project store on every turn would load all resources.
+    this.names ??= provider.list().map(({ id, name }) => ({ id, name: projectNamePattern(name) }))
+    return this.names.some(p => p.id !== projectId && (text.includes(p.id) || p.name.test(text)))
+  }
+
+  // Only before_turn sees the original text. Bind the veto to those input IDs so an edit
+  // omitting the project name is still checked, without retaining any message content.
+  observeInputs(conversationId: number, inputs: readonly ConversationInput[], projectId?: string | null) {
+    const vetoes = inputs.filter(i => outsideScope(i.text, undefined, this, 'input')).map(i => ({
+      id: i.id, foreign: !projectId || outsideScope(i.text, projectId, this),
+    }))
+    if (vetoes.length) this.projectInputs.set(conversationId, vetoes)
+    else this.projectInputs.delete(conversationId)
+  }
+
+  // Model calls carry host-stamped inputs. A relay within its own project keeps the usual
+  // project tools, but it cannot grant access to the Profile or another project.
+  checkTurnWrite(key: string, context: PluginActionContext, input: {
+    projectId?: string; profileId?: string; scope?: 'profile' | 'project'; text?: string; topic?: string; description?: string
+  }) {
+    const id = projectIdOf(key)
+    const inputs = context.turnInputs ?? []
+    const foreign = referencesOtherProject(inputs, id)
+    if (inputs.some(i => i.origin !== 'human')) {
+      const localRelay = id && !foreign && inputs.every(i => i.origin === 'agent') &&
+        context.conversationId !== undefined && this.resolve(context.conversationId) === id
+      if (!localRelay) throw new HelmxError('memory_human_request_required', 'A forwarded or mixed turn cannot write Profile or cross-project memory', 403)
+    }
+    // Actions default to Profile even in project conversations. Do not let an omitted
+    // selector silently promote a member's request to the Profile.
+    const implicitProfile = !id && !input.profileId && !input.scope && context.conversationId !== undefined &&
+      inputs.length > 0 && this.resolve(context.conversationId) !== undefined
+    const scoped = context.conversationId !== undefined && inputs.length ? this.projectInputs.get(context.conversationId) : []
+    const veto = scoped.some(v => (!id || v.foreign) && inputs.some(i => i.id === v.id))
+    if (implicitProfile || ((foreign || veto) && !input.projectId)) {
+      throw new HelmxError('memory_scope_ambiguous', 'Project context cannot select a memory destination. Confirm the intended project and use an explicit projectId.', 409)
+    }
+    if (outsideScope([input.topic, input.description, input.text].join('\n'), id, this)) {
+      throw new HelmxError('memory_scope_mismatch', 'Keep project-specific material in the intended project only. Verify the destination before writing.', 409)
+    }
+  }
 
   provideConventions(append: ProjectConventions['append']) {
     this.ctx.provide<ProjectConventions>(PROJECT_CONVENTIONS, {
@@ -64,7 +143,7 @@ export class ProjectMemory {
   private get root() { return join(this.ctx.dataDir, 'projects') }
 
   private get state() { return this.rows ??= this.ctx.kv<ProjectState>('projects') }
-  get provider() { return this.ctx.consume<ProjectContextCapability>(PROJECT_CONTEXT_CAPABILITY_ID)[0]?.impl }
+  get provider() { return this.ctx.consume<ProjectContextCapability>(PROJECT_CONTEXT_CAPABILITY_ID).find(p => p.pluginId === PROJECTS_PLUGIN_ID)?.impl }
 
   // A host without Projects is profile-only. A disabled provider cannot establish non-membership.
   resolve(conversationId: number): string | undefined | null {
