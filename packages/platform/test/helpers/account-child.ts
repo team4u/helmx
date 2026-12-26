@@ -6,7 +6,7 @@
  * directory, and reports the outcome as a single JSON line on stdout; it never exits through an unhandled
  * rejection, the parent classifies the result.
  *
- * Usage: node [--import tsx] account-child.ts <setup|login> <dataDir> <password> <barrierDir>
+ * Usage: node --import ../../scripts/lib/vitest-native.mjs test/helpers/account-child.ts <setup|login> <dataDir> <password> <barrierDir>
  */
 import { existsSync } from 'node:fs'
 import { writeFile } from 'node:fs/promises'
@@ -15,7 +15,7 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { HelmxError } from '@helmx/protocol'
 import { AccountService } from '../../src/index.js'
 
-interface ChildOutcome {
+export interface ChildOutcome {
   ok: boolean
   pid: number
   token?: string
