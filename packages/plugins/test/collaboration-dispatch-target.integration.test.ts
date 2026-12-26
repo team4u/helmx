@@ -99,7 +99,7 @@ test('真实内核在范围插件复启后唤醒发件箱，换主后只投递�
   await conversations.waitForIdle(peer.id)
   await plugins.disable(providerId)
   const report = () => plugins.invokeAction(COLLABORATION_PLUGIN_ID, 'report', {
-    dispatchId, conversationId: peer.id, kind: 'result', summary: 'Verified', requestId: 'result',
+    revision: 1, dispatchId, conversationId: peer.id, kind: 'result', summary: 'Verified', requestId: 'result',
   }) as Promise<ReportOutput>
   assert.equal((await report()).delivery, 'pending')
   group.mainConversationId = next.id
@@ -110,6 +110,7 @@ test('真实内核在范围插件复启后唤醒发件箱，换主后只投递�
   const receipt = await report()
   assert.equal(receipt.delivery, 'delivered')
   assert.equal(receipt.recipientConversationId, next.id)
+  await plugins.invokeAction(COLLABORATION_PLUGIN_ID, 'work_update', { workId:dispatchId,reportId:receipt.reportId,operation:'accept',requestId:'accept',expectedRevision:1 }, {conversationId:next.id})
   assert.equal((await inputs(source.id)).length, 0)
   assert.equal((await inputs(next.id)).length, 1)
   assert.equal(tracking.get(peer.id), 'resolved')

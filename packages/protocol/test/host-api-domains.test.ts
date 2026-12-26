@@ -34,7 +34,7 @@ type SliceOwnership = [
     | 'deliverAgentReport' | 'submitInputGuarded' | 'createConversation' | 'forkConversation'
     | 'listConversations' | 'isConversationBusy' | 'searchConversations' | 'getConversation' | 'getConversationDetail'
     | 'getConversationSubmission' | 'updateConversation' | 'updateConversationGuarded' | 'setConversationRuntimeModel'
-    | 'abortConversationGuarded' | 'deleteConversationGuarded' | 'resetConversationGuarded' | 'compactConversationGuarded'
+    | 'abortAgentSubmission' | 'abortConversationGuarded' | 'deleteConversationGuarded' | 'resetConversationGuarded' | 'compactConversationGuarded'
     | 'getConversationOwnership' | 'manageConversation' | 'markConversationOwnership'>,
   Equal<keyof HelmxHostAskApi, 'createAsk' | 'cancelAsk'>,
   Equal<keyof HelmxHostAgentApi, 'spawnAgent' | 'runGate' | 'execEnv' | 'resolveSpawnTarget' | 'listActiveSpawnExecutions'>,

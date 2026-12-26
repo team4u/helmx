@@ -1,13 +1,32 @@
 import { createHash, randomUUID } from 'node:crypto'
-import { HelmxError, type ConversationInit, type DraftScope, type HelmxPluginContext } from '@helmx/protocol'
-import { listAllKvEntries } from '../shared-helpers.js'
+import { HelmxError, type ContextReference, type ConversationInit, type PluginKvHandle, type DraftScope, type HelmxPluginContext } from '@helmx/protocol'
+import type { WorkChange } from './work-contracts.js'
+import type { WorkWait } from './work-wait.js'
 import { dispatchRoute, type DispatchIdentity, type DispatchList, type ReportOutput } from './dispatch-actions.js'
 import { sameScope, type ConversationReport } from './contracts.js'
 
 export const keyOf = (...fields: unknown[]) => createHash('sha256').update(JSON.stringify(fields)).digest('hex').slice(0, 32)
-export const submissionKey = (task: DispatchIdentity) => `collaboration:dispatch:${task.dispatchId}`
+export const submissionKey = (task: Dispatch) => task.inputKey ?? `collaboration:dispatch:${task.dispatchId}`
+export type Wake = { key: string; text: string; reason: 'amend' | 'resume' | 'wait' | 'nudge' | 'review'; recipient: number; error?: string }
+export type WorkCommand = { key: string; fingerprint: string; change: WorkChange }
+
 export type Report = ReportOutput & ConversationReport & { askKey?: string; attemptedConversationId?: number }
-export type Dispatch = Omit<DispatchList['dispatches'][number], 'reports' | 'status'> & {
+export type Dispatch = Omit<DispatchList['dispatches'][number], 'reports' | 'status' | 'phase' | 'changes' | 'ownerConversationId'> & {
+  title: string
+  updatedAt: number
+  inputKey?: string
+  lastCommand?: WorkCommand
+  inputIds?: string[]
+  references?: ContextReference[]
+  requirement?: string
+  paused?: true
+  waiting?: { wait: WorkWait; since: number }
+  wake?: Wake
+  nudged?: number
+  takeover?: number
+  stopping?: { revision: number; cancel: boolean; error?: string }
+  sourceScope?: DraftScope
+  progressDue?: number
   fingerprint: string
   state: 'preparing' | 'sending' | 'failed' | 'pending' | 'closed'
   environment: { profileId: string; nodeId: string; cwd: string; model?: string; thinkingLevel?: string }
@@ -22,12 +41,26 @@ export function identity(task: DispatchIdentity): DispatchIdentity {
   const { dispatchId, ...route } = dispatchRoute(task)
   return { dispatchId, ...route, ...(task.worktreeId ? { worktreeId: task.worktreeId } : {}) }
 }
-export const status = (task: Dispatch) => task.state === 'closed' ? 'closed' : task.reports.at(-1)?.kind ?? task.state
-export const active = (task: Dispatch) => task.state === 'pending' && status(task) !== 'result'
+export const latestReport = (task: Dispatch) => {
+  return task.reports.findLast(report => report.revision === task.revision)
+}
+export const status = (task: Dispatch) => task.state === 'closed' ? 'closed' : latestReport(task)?.kind ?? task.state
+export const unfinished = (task: Dispatch) => !task.decision && task.state !== 'closed'
+
+export const active = (task: Dispatch) => task.state === 'pending' && !task.paused && !task.stopping && status(task) !== 'result'
 export function reportHistory({ askKey: _ask, attemptedConversationId: _attempt, ...view }: Report) { return view }
 export function reportView(report: Report): ReportOutput {
   const { summary: _summary, createdAt: _createdAt, ...view } = reportHistory(report)
   return view
+}
+
+function *entries<T>(store: PluginKvHandle<T>, prefix?: string) {
+  let cursor: string | undefined
+  do {
+    const page = store.list({ prefix, cursor, limit: 500 })
+    yield* page.items
+    cursor = page.nextCursor
+  } while (cursor)
 }
 
 // Separate rows keep a long series of blockers below the per-value KV limit. The report
@@ -35,8 +68,11 @@ export function reportView(report: Report): ReportOutput {
 export function createLedger(ctx: HelmxPluginContext) {
   const tasks = ctx.kv<Row | (Draft & { tag: string })>('dispatches')
   const reports = ctx.kv<Report>('dispatch-reports')
+  const commands = ctx.kv<WorkCommand>('work-commands')
+  const open = new Set<Dispatch>()
   const records = new Map<string, Dispatch>()
   const byTarget = new Map<number, Set<Dispatch>>()
+  const wakes = new Set<Dispatch>()
   const outbox = new Set<Dispatch>()
   const queued = new Set<Dispatch>()
   const asking = new Set<Dispatch>()
@@ -46,6 +82,10 @@ export function createLedger(ctx: HelmxPluginContext) {
   }
   function index(task: Dispatch) {
     records.set(task.dispatchId, task)
+    if (task.wake) wakes.add(task)
+    else wakes.delete(task)
+    if (unfinished(task)) open.add(task)
+    else open.delete(task)
     let peers = byTarget.get(task.targetConversationId)
     if (!peers) byTarget.set(task.targetConversationId, peers = new Set())
     peers.add(task)
@@ -53,7 +93,7 @@ export function createLedger(ctx: HelmxPluginContext) {
   function blockedScopes(id: number) {
     const scopes: (DraftScope | null)[] = []
     for (const task of byTarget.get(id) ?? []) {
-      const last = task.reports.at(-1)
+      const last = latestReport(task)
       // A generated ask blocker is already represented by pendingAskCount and expires with it.
       if (!active(task) || last?.kind !== 'blocked' || last.askKey) continue
       if (!scopes.some(s => sameScope(s, task.scope))) scopes.push(task.scope ?? null)
@@ -83,40 +123,66 @@ export function createLedger(ctx: HelmxPluginContext) {
   }
   function prepare() {
     records.clear()
+    wakes.clear()
+    open.clear()
     byTarget.clear()
     outbox.clear()
     queued.clear()
     asking.clear()
-    for (const { value } of listAllKvEntries(tasks)) {
+    for (const { value } of entries(tasks)) {
       if ('tag' in value) recoverCreation(value)
       else index({ ...value, reports: [] })
     }
-    for (const { key, value } of listAllKvEntries(reports)) {
+    for (const { key, value } of entries(reports)) {
       const task = records.get(value.dispatchId)
       if (!task) { reports.delete(key); continue }
-      task.reports.push(value)
-      if (value.delivery === 'pending') outbox.add(task)
+      rememberReport(task, value)
     }
-    for (const task of records.values()) task.reports.sort((a, b) => a.createdAt - b.createdAt)
+    for (const task of records.values()) if (task.lastCommand && !commands.get(task.lastCommand.key)) commands.set(task.lastCommand.key, task.lastCommand)
+    for (const { key } of entries(commands)) if (!records.has(key.slice(0, 32))) commands.delete(key)
+  }
+  function history(task: Dispatch) {
+    return Array.from(entries(reports, `${task.dispatchId}:`), e => e.value).sort((a, b) => a.createdAt - b.createdAt)
+  }
+  function changes(task: Dispatch) {
+    return Array.from(entries(commands, `${task.dispatchId}:`), e => e.value.change).sort((a,b) => a.revision - b.revision || a.createdAt - b.createdAt)
+  }
+  function findReport(task: Dispatch, id: string) {
+    return task.reports.find(r => r.reportId === id) ?? reports.get(`${task.dispatchId}:${id}`)
+  }
+  // Only the delivery backlog and the newest report belong in the working set.
+  function rememberReport(task: Dispatch, report: Report) {
+    if (!task.reports.includes(report)) task.reports.push(report)
+    task.reports.sort((a, b) => a.createdAt - b.createdAt)
+    const last = latestReport(task)
+    task.reports = task.reports.filter(r => r === last || r.delivery === 'pending')
+    if (task.reports.some(r => r.delivery === 'pending')) outbox.add(task)
+    else outbox.delete(task)
   }
   async function save(task: Dispatch) {
     const { reports: _, ...row } = task
     tasks.set(task.dispatchId, row)
     index(task)
     await tasks.flush()
+    // The head is the commit record. A crash before the journal copy is repaired by prepare().
+    if (task.lastCommand && !commands.get(task.lastCommand.key)) {
+      commands.set(task.lastCommand.key, task.lastCommand)
+      await commands.flush()
+    }
   }
   async function saveReport(task: Dispatch, report: Report) {
     reports.set(reportKey(report), report)
-    if (!task.reports.includes(report)) task.reports.push(report)
-    if (report.delivery === 'pending') outbox.add(task)
-    else if (!task.reports.some(r => r.delivery === 'pending')) outbox.delete(task)
+    rememberReport(task, report)
     await reports.flush()
   }
   async function removeIf(predicate: (task: Dispatch) => boolean) {
     const removed: string[] = []
     for (const task of records.values()) {
       if (!predicate(task)) continue
-      for (const report of task.reports) reports.delete(reportKey(report))
+      for (const report of history(task)) reports.delete(reportKey(report))
+      for (const { key } of Array.from(entries(commands, `${task.dispatchId}:`))) commands.delete(key)
+      open.delete(task)
+      wakes.delete(task)
       tasks.delete(task.dispatchId)
       removed.push(task.dispatchId)
       records.delete(task.dispatchId)
@@ -126,8 +192,8 @@ export function createLedger(ctx: HelmxPluginContext) {
       peers?.delete(task)
       if (!peers?.size) byTarget.delete(task.targetConversationId)
     }
-    await Promise.all([tasks.flush(), reports.flush()])
+    await Promise.all([tasks.flush(), reports.flush(), commands.flush()])
     return removed
   }
-  return { prepare, records, outbox, queued, asking, unwatch, byTarget, blockedScopes, save, saveReport, removeIf, createPeer }
+  return { prepare, open, wakes, history, changes, command: (key: string) => commands.get(key), findReport, records, outbox, queued, asking, unwatch, byTarget, blockedScopes, save, saveReport, removeIf, createPeer }
 }

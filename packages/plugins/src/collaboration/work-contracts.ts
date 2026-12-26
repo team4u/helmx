@@ -1,0 +1,41 @@
+import { s, type Infer } from '@helmx/protocol'
+import { cid, scopeSchema } from './contracts.js'
+
+export const workId = s.string({ pattern: '^[a-f0-9]{32}$' })
+export const workText = s.string({ pattern: /\S/, maxLength: 32000 })
+export const workTitle = s.string({ minLength: 1, maxLength: 120, pattern: /^[^\x00-\x1f\x7f]+$/ })
+export const changeId = s.string({ pattern: /\S/, maxLength: 256 })
+const phase = s.enum(['active', 'waiting', 'blocked', 'review', 'paused', 'completed', 'cancelled', 'uncertain'])
+const conversationId = s.optional(cid)
+export const workIdentity = { local: s.optional(s.literal(true)), parentWorkId: s.optional(workId), revision: cid }
+export const workChange = s.object({ operation:s.enum(['amend','pause','resume','cancel','accept','takeover','wait']), revision: cid, text: workText, createdAt: cid, actor: cid, inputIds: s.optional(s.array(s.string())) })
+export const workDetail = {
+  ...workIdentity, ownerConversationId: conversationId, phase: s.optional(phase),
+  changes: s.optional(s.array(workChange)), targetScope: s.optional(scopeSchema),
+  decision: s.optional(s.object({ actor: cid, reportId: workId, revision: cid, at: cid, reason: s.string() })),
+}
+export const evidence = s.array(s.object({
+  conversationId: cid, entryId: s.optional(cid), artifactId: s.optional(changeId), runId: s.optional(changeId),
+}, { anyOf: [{ required: ['entryId'] }, { required: ['artifactId'] }, { required: ['runId'] }] }), { minItems: 1, maxItems: 20 })
+export const workView = s.object({
+  ...workIdentity, workId, sourceConversationId: cid, targetConversationId: cid, ownerConversationId: conversationId,
+  title: s.string(), summary: s.string(), phase, next: s.enum(['worker', 'owner', 'user', 'event', 'none']),
+  updatedAt: cid, scope: s.optional(scopeSchema), ask: s.optional(s.object({ conversationId: cid, askId: s.string() })),
+  runIds: s.optional(s.array(s.string())), reportId: s.optional(workId), delivery: s.optional(s.enum(['pending', 'delivered', 'stored'])),
+})
+export const workQuery = s.object({
+  conversationId, range: s.optional(s.enum(['related', 'project', 'global'])), workId: s.optional(workId), phase: s.optional(phase),
+  q: s.optional(s.string({ pattern: /\S/, maxLength: 500 })), includeClosed: s.optional(s.boolean()),
+  offset: s.optional(s.integer({ minimum: 0 })), limit: s.optional(s.integer({ minimum: 0, maximum: 100 })),
+})
+export const workPage = s.object({ items: s.array(workView), total: s.integer(), unavailable: s.array(s.string()) })
+export const workCreate = s.object({ conversationId, title: workTitle, text: workText, requestId: changeId, parentWorkId: s.optional(workId), sourceEntryId: s.optional(cid) })
+export const mutation = { workId, conversationId, expectedRevision: cid, requestId: changeId }
+export const workUpdate = s.object({
+  ...mutation, operation: s.enum(['amend', 'pause', 'resume', 'cancel', 'accept', 'takeover']), text: s.optional(workText), reportId: s.optional(workId),
+})
+export type WorkView = Infer<typeof workView>
+export type WorkPhase = WorkView['phase']
+export type WorkQuery = Infer<typeof workQuery>
+export type WorkUpdate = Infer<typeof workUpdate>
+export type WorkChange = Infer<typeof workChange>

@@ -1539,6 +1539,7 @@
         "nextTurnModel",
         "nextTurnThinkingLevel",
         "nodeId",
+        "parentWorkId",
         "placement",
         "profileId",
         "references",
@@ -1546,6 +1547,7 @@
         "sourceConversationId",
         "sourceEntryId",
         "targetConversationId",
+        "targetScope",
         "text",
         "thinkingLevel",
         "title",
@@ -1584,8 +1586,10 @@
         "conversationId",
         "dispatchId",
         "entryId",
+        "evidence",
         "kind",
         "requestId",
+        "revision",
         "summary"
       ]
     },
@@ -1622,6 +1626,93 @@
       "visibility": "public",
       "inputFields": [
         "conversationId"
+      ]
+    },
+    {
+      "qualifiedId": "builtin:collaboration:work",
+      "visibility": "public",
+      "inputFields": [
+        "conversationId",
+        "includeClosed",
+        "limit",
+        "offset",
+        "phase",
+        "q",
+        "range",
+        "workId"
+      ]
+    },
+    {
+      "qualifiedId": "builtin:collaboration:work_create",
+      "visibility": "public",
+      "inputFields": [
+        "conversationId",
+        "parentWorkId",
+        "requestId",
+        "sourceEntryId",
+        "text",
+        "title"
+      ]
+    },
+    {
+      "qualifiedId": "builtin:collaboration:work_effect",
+      "visibility": "public",
+      "inputFields": [
+        "actionId",
+        "conversationId",
+        "expectedRevision",
+        "input",
+        "pluginId",
+        "requestId",
+        "workId"
+      ]
+    },
+    {
+      "qualifiedId": "builtin:collaboration:work_effect_check",
+      "visibility": "public",
+      "inputFields": [
+        "askId",
+        "conversationId",
+        "workId"
+      ]
+    },
+    {
+      "qualifiedId": "builtin:collaboration:work_effects",
+      "visibility": "public",
+      "inputFields": [
+        "conversationId",
+        "workId"
+      ]
+    },
+    {
+      "qualifiedId": "builtin:collaboration:work_publish",
+      "visibility": "public",
+      "inputFields": [
+        "workIds"
+      ]
+    },
+    {
+      "qualifiedId": "builtin:collaboration:work_update",
+      "visibility": "public",
+      "inputFields": [
+        "conversationId",
+        "expectedRevision",
+        "operation",
+        "reportId",
+        "requestId",
+        "text",
+        "workId"
+      ]
+    },
+    {
+      "qualifiedId": "builtin:collaboration:work_wait",
+      "visibility": "public",
+      "inputFields": [
+        "conversationId",
+        "expectedRevision",
+        "requestId",
+        "wait",
+        "workId"
       ]
     },
     {
@@ -2457,7 +2548,8 @@
       "inputFields": [
         "conversationId",
         "objective",
-        "title"
+        "title",
+        "workId"
       ]
     },
     {
@@ -3010,7 +3102,8 @@
         "script",
         "scriptPath",
         "skill",
-        "wait"
+        "wait",
+        "workId"
       ]
     },
     {
@@ -3027,7 +3120,8 @@
         "resumeFromRunId",
         "script",
         "scriptPath",
-        "skill"
+        "skill",
+        "workId"
       ]
     },
     {
@@ -3041,7 +3135,8 @@
         "q",
         "savedName",
         "standalone",
-        "status"
+        "status",
+        "workId"
       ]
     },
     {
@@ -3084,7 +3179,8 @@
         "nodeId",
         "prompt",
         "resume",
-        "schema"
+        "schema",
+        "workId"
       ]
     },
     {

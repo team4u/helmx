@@ -202,6 +202,17 @@ export interface SettingsPanelSpec extends UiSpecBase, SurfaceFields<'settings.p
 
 export type ConversationTracking = 'open' | 'resolved'
 export interface ConversationTrackingDoc {
+  work?: Array<{
+    workId: string
+    title: string
+    sourceConversationId: number
+    targetConversationId: number
+    ownerConversationId?: number
+    phase: string
+    updatedAt: number
+    ask?: { conversationId: number; askId: string }
+    scope?: DraftScope
+  }>
   byConversation: Record<number, ConversationTracking>
   /** Open follow-ups needing attention while idle. null denotes an unscoped request. */
   attentionScopes?: Record<number, (DraftScope | null)[]>

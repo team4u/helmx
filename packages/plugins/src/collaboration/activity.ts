@@ -21,7 +21,7 @@ export const activityItemSchema = s.object({
   bucket: s.enum(['attention', 'running', 'tracking', 'recent', 'resolved']), targetConversationId: cid,
   tracking: s.optional(trackingSchema),
   report: s.optional(s.object({ kind: s.enum(['result', 'blocked']), summary: s.string(), createdAt: s.number(), entryId: s.optional(cid) })),
-  executions: s.array(s.object({ kind: s.enum(['workflow', 'subagent', 'swarm']), id: s.string(), title: s.string(), status: s.string(), target: s.optional(s.string()) })),
+  executions: s.array(s.object({ kind: s.enum(['workflow', 'subagent', 'swarm']), id: s.string(), workId:s.optional(s.string()), revision:s.optional(cid), childConversationIds:s.optional(s.array(cid)), title: s.string(), status: s.string(), target: s.optional(s.string()) })),
 })
 export function activityPageSchema<T>(item: Schema<T>) {
   return s.object({ total: s.integer(), unavailable: s.array(s.string()), items: s.array(item) })

@@ -32,10 +32,11 @@ async function fixture(t: TestContext) {
   }
   const report = async (dispatchId: string) => {
     faux.setResponses([fauxAssistantMessage('Acknowledged.')])
-    const receipt = await call<ReportOutput>('report', { dispatchId, summary: 'Checked settings.', kind: 'result', requestId: 'done' }, target)
+    const receipt = await call<ReportOutput>('report', { revision: 1, dispatchId, summary: 'Checked settings.', kind: 'result', requestId: 'done' }, target)
     assert.equal(receipt.delivery, 'delivered')
     assert.equal(receipt.recipientConversationId, source)
     await conversations.waitForIdle(source)
+    await call('work_update', { workId:dispatchId,reportId:receipt.reportId,operation:'accept',requestId:'accept',expectedRevision:1 },source)
   }
   return { kernel, conversations, plugins, faux, source, target, project, call, follow, dispatch, report }
 }
@@ -167,7 +168,7 @@ test('停用项目后，独立会话仍可提议讨论、跟进、委托回报�
   assert.equal(follow(source), 'open')
   const { request } = await dispatch()
   assert.equal(follow(target), 'open')
-  await assertRejectsCode(() => call('report', { dispatchId: request.dispatchId, kind: 'result', summary: 'Invalid', entryId: 999999 }, target), 'not_found', 404)
+  await assertRejectsCode(() => call('report', { revision: 1, dispatchId: request.dispatchId, kind: 'result', summary: 'Invalid', entryId: 999999 }, target), 'not_found', 404)
   await report(request.dispatchId)
   assert.equal(follow(target), 'resolved')
   const { items } = await call<ConversationActivity>('activity', { conversationIds: [source, target] })
@@ -215,7 +216,7 @@ test('项目预览只列前三条，跟进索引保留全部四条阻塞并随�
     const { dispatchId } = await call<DispatchIdentity>('dispatch', { targetConversationId: conversationId, text: 'Check release' }, source)
     requests.set(conversationId, dispatchId)
     await conversations.waitForIdle(conversationId)
-    await call('report', { dispatchId, kind: 'blocked', summary: 'Need input' }, conversationId)
+    await call('report', { revision: 1, dispatchId, kind: 'blocked', summary: 'Need input' }, conversationId)
     await conversations.waitForIdle(source)
   }
   assert.ok(targets.every(id => conversations.getConversation(id).status === 'done' && conversations.getConversation(id).unread))
@@ -242,7 +243,7 @@ test('项目预览只列前三条，跟进索引保留全部四条阻塞并随�
   const [finished, closed, remaining] = preview
   assert.ok(finished && closed && remaining)
   faux.setResponses([fauxAssistantMessage('Acknowledged.')])
-  await call('report', { dispatchId: requests.get(finished), kind: 'result', summary: 'Done' }, finished)
+  await call('report', { revision: 1, dispatchId: requests.get(finished), kind: 'result', summary: 'Done' }, finished)
   await conversations.waitForIdle(source)
   await call('close_dispatch', { dispatchId: requests.get(closed) })
   assert.deepEqual(index().attentionScopes, { [remaining]: [scope] })
@@ -286,7 +287,7 @@ test('跨项目委托只传工作要求，换主不改变直接回报的收件�
   assert.match(prompt, /receiver-knowledge/)
   assert.doesNotMatch(prompt, /sender-knowledge|sender-instructions|sender-files/)
   faux.setResponses([fauxAssistantMessage('Acknowledged.')])
-  await call('report', { dispatchId: request.dispatchId, kind: 'blocked', summary: 'External request' }, target)
+  await call('report', { revision: 1, dispatchId: request.dispatchId, kind: 'blocked', summary: 'External request' }, target)
   await conversations.waitForIdle(source)
   const index = plugins.getPublicDoc(work, TRACKING_DOC).value as ConversationTrackingDoc
   assert.deepEqual(index.attentionScopes?.[target], [null])

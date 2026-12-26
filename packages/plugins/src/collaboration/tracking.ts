@@ -1,6 +1,6 @@
 import { s, type ConversationTrackingDoc, type DraftScope, type HelmxPluginContext, type Infer } from '@helmx/protocol'
 import { asDeletedConversationId, ignoreConversationNotFound, resolveTargetConversationId } from '../shared-helpers.js'
-import { cid, sameScope, trackingSchema, type FollowUps, type Tracking } from './contracts.js'
+import { cid, sameScope, trackingSchema, type Tracking } from './contracts.js'
 import { topLevel } from './member.js'
 
 export const TRACKING_DOC = 'tracking-index'
@@ -12,7 +12,7 @@ const list = s.object({
 })
 const query = { visibility: 'public', exposeToPrompt: false, readOnly: true, idempotent: true } as const
 
-export function registerTracking(ctx: HelmxPluginContext, changed: () => void, blockedScopes: (id: number) => (DraftScope | null)[]): FollowUps {
+export function registerTracking(ctx: HelmxPluginContext, changed: () => void, blockedScopes: (id: number) => (DraftScope | null)[]) {
   const doc = ctx.sessionDoc<Tracking | null>('tracking', null, { public: true, durable: true })
   const get = (id: number) => ignoreConversationNotFound(() => doc.get(id)) ?? undefined
   const projection = ctx.doc<ConversationTrackingDoc>(TRACKING_DOC, { byConversation: {} }, { public: true, durable: false })
@@ -89,5 +89,13 @@ export function registerTracking(ctx: HelmxPluginContext, changed: () => void, b
       return { total: items.length, items: items.slice(offset, offset + limit) }
     },
   })
-  return { get, set, refresh: (id: number) => publish(id, index.byConversation[id] ?? null) }
+  return {
+    get, set, refresh: (id: number) => publish(id, index.byConversation[id] ?? null),
+    publishWork(work: ConversationTrackingDoc['work']) {
+      if (!work?.length && !index.work) return
+      if (work?.length) index.work = work
+      else delete index.work
+      projection.set(index)
+    },
+  }
 }

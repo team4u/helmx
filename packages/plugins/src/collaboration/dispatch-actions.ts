@@ -2,10 +2,10 @@ import { DISPATCH_TOOLS_CAPABILITY_ID, HelmxError, SCHEMA_PRIMITIVES, pickDefine
 import { draftInputFields } from '../draft-input.js'
 import { cid, expectedScopeSchema, scopeSchema } from './contracts.js'
 
-const id = s.string({ pattern: '^[a-f0-9]{32}$' })
-const title = s.string({ minLength: 1, maxLength: 120, pattern: '^[^\\x00-\\x1f\\x7f]+$' })
+import { changeId, evidence, workDetail, workId as id, workText, workTitle as title } from './work-contracts.js'
+
 const scope = s.optional(scopeSchema)
-const requestId = s.optional(s.string({ pattern: /\S/, maxLength: 256 }))
+const requestId = s.optional(changeId)
 const kind = s.enum(['result', 'blocked'])
 const entryId = s.optional(cid)
 const placement = { placement: s.optional(s.literal('inline')), sourceEntryId: s.optional(cid) }
@@ -15,14 +15,14 @@ const creationFields = {
   ...draftInputFields,
 }
 const dispatchInput = s.object({
-  ...placement, expectedScope: expectedScopeSchema,
+  ...placement, parentWorkId: s.optional(id), targetScope: scope, expectedScope: expectedScopeSchema,
   sourceConversationId: s.optional(cid), targetConversationId: s.optional(cid),
   ...creationFields,
-  text: s.string({ pattern: /\S/, maxLength: 32000 }), requestId,
+  text: workText, requestId,
   whenBusy: s.optional(s.enum(['steer', 'followUp', 'reject'])), isolation: s.optional(s.enum(['inherit', 'worktree'])),
 })
 const reportInput = s.object({
-  dispatchId: id, conversationId: s.optional(cid), kind, summary: s.string({ pattern: /\S/, maxLength: 8000 }), entryId, requestId,
+  dispatchId: id, revision: cid, evidence: s.optional(evidence), conversationId: s.optional(cid), kind, summary: s.string({ pattern: /\S/, maxLength: 8000 }), entryId, requestId,
 })
 const listInput = s.object({
   scope, dispatchId: s.optional(id), targetConversationId: s.optional(cid), sourceConversationId: s.optional(cid),
@@ -35,13 +35,13 @@ const identity = { scope, dispatchId: id, sourceConversationId: cid, targetConve
 const reportKeys = { reportId: id, kind, entryId }
 const recipientConversationId = s.optional(cid)
 const reportFields = {
-  ...identity, ...reportKeys, delivery: s.enum(['pending', 'delivered', 'stored']),
+  ...identity, ...reportKeys, revision: cid, evidence: s.optional(evidence), delivery: s.enum(['pending', 'delivered', 'stored']),
   recipientConversationId, error: s.optional(s.string()),
 }
 const reportOutput = s.object(reportFields)
 const dispatchOutput = s.object({ ...identity, worktreeId: s.optional(s.string()) })
 const listOutput = s.object({ total: s.integer(), dispatches: s.array(s.object({
-  ...identity, ...placement, independent: s.optional(s.literal(true)), submissionId: s.optional(cid), turnEnded: s.optional(s.literal(true)),
+  ...identity, ...workDetail, ...placement, independent: s.optional(s.literal(true)), submissionId: s.optional(cid), turnEnded: s.optional(s.literal(true)),
   createdAt: s.number(), text: s.string(), route: s.enum(['main', 'source']), worktreeId: s.optional(s.string()),
   status: s.enum(['preparing', 'sending', 'failed', 'pending', 'blocked', 'result', 'closed']), error: s.optional(s.string()),
   reports: s.array(s.object({ ...reportFields, createdAt: s.number(), summary: s.string(), automaticAsk: s.optional(s.literal(true)) })),
@@ -74,7 +74,7 @@ export function registerDispatchActions(ctx: HelmxPluginContext, handlers: {
 }) {
   ctx.provide<DispatchToolsCapability>(DISPATCH_TOOLS_CAPABILITY_ID, { toolNames: ['collaboration_dispatch'] })
   ctx.action<DispatchInput, DispatchIdentity>({
-    id: 'dispatch', acceptsFiles: true, exposeToPrompt: false, description: 'Delegate work to a peer only on explicit request. Set targetConversationId to continue an existing conversation (including one outside your scope), or omit it to create a peer in your scope with optional title, profileId, workspaceId or explicit nodeId/cwd. Model settings, next-turn overrides, source attachments and references apply only to new conversations. Include all necessary details in text. No history is shared. Reuse requestId on retries. Returns immediately after admission. Do not poll.',
+    id: 'dispatch', acceptsFiles: true, exposeToPrompt: false, description: 'Delegate authorized ongoing work to an independent conversation. Check open work before creating, amend an existing work item for corrections. Questions alone never authorize action. Set targetConversationId to continue an existing conversation (including one outside your scope), or omit it to create a peer in your scope with optional title, profileId, workspaceId or explicit nodeId/cwd. Model settings, next-turn overrides, source attachments and references apply only to new conversations. Include all necessary details in text. No history is shared. Reuse requestId on retries. Returns immediately after admission. Do not poll.',
     inputSchema: dispatchInput, outputSchema: dispatchOutput, exposeAsTool: { name: 'collaboration_dispatch' }, scope: { topLevelOnly: true },
     handler(input, context) {
       if (input.targetConversationId !== undefined) {
@@ -90,7 +90,7 @@ export function registerDispatchActions(ctx: HelmxPluginContext, handlers: {
     presentationMetaSchema: s.object({ ...identity, renderer: s.literal('collaboration:dispatch') }), projectPresentationMeta: (_, out) => dispatchMeta(out),
   })
   ctx.action<ReportInput, ReportOutput>({
-    id: 'report', exposeToPrompt: false, description: 'Report only on a dispatch assigned to this conversation. Use blocked for a concrete obstacle and result for completed work. Reuse requestId on retries. A report is not a new assignment.',
+    id: 'report', exposeToPrompt: false, description: 'Report only on a work item assigned to this conversation. Supply its current revision, verified evidence and a concise summary. Use blocked for a concrete obstacle and result for completed work. Reuse requestId on retries. A report is not a new assignment.',
     inputSchema: reportInput, outputSchema: reportOutput, exposeAsTool: { name: 'collaboration_report' }, scope: { topLevelOnly: true },
     presentationMetaSchema: s.object({ ...identity, renderer: s.literal('collaboration:report'), delivery: reportFields.delivery, ...reportKeys, recipientConversationId }),
     projectPresentationMeta: (_, out) => ({ ...reportMeta(out), delivery: out.delivery }), handler: handlers.report,

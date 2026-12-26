@@ -195,7 +195,7 @@ test('真实 Worktree 委托创建独立顶层会话，旧主会话删除后保�
   assert.equal(plugins.getPublicSessionDoc(collaboration, 'tracking', peerId).value, 'open')
   await conversations.deleteConversation(source.id)
   await waitFor(async () => !(await act<Project>('get', { projectId })).mainConversationId)
-  const report = { dispatchId, kind: 'result', summary: 'Verified release', requestId: 'report-test' }
+  const report = { revision: 1, dispatchId, kind: 'result', summary: 'Verified release', requestId: 'report-test' }
   assert.equal((await work<ReportOutput>('report', report, peerId)).delivery, 'pending')
   await assertRejectsCode(() => act('delete', { projectId }), 'project_conversation_busy', 409)
   faux.setResponses([fauxAssistantMessage('Read')])
@@ -205,6 +205,7 @@ test('真实 Worktree 委托创建独立顶层会话，旧主会话删除后保�
   const receipt = await work<ReportOutput>('report', report, peerId)
   assert.equal(receipt.delivery, 'delivered')
   assert.equal(receipt.recipientConversationId, next.id)
+  await plugins.invokeAction(collaboration, 'work_update', { workId:dispatchId,reportId:receipt.reportId,operation:'accept',requestId:'accept',expectedRevision:1 }, {conversationId:next.id})
   const [entry, ...duplicates] = (await conversations.getConversationDetail(next.id)).entries.filter(e => e.kind === 'helmx.input')
   assert.equal(duplicates.length, 0)
   const data = entry!.data as { origin: string; meta: { renderer: string }; text: string }
@@ -317,7 +318,7 @@ test('真实排队委托主动撤回与解除跟进均不开始新回合，输�
     assert.ok(nested)
     const submission = await conversations.getConversationSubmission(targetConversationId, `collaboration:dispatch:${first.dispatchId}`)
     assert.ok(submission?.status === 'queued')
-    await assertRejectsCode(() => work('report', { conversationId: targetConversationId, dispatchId: first.dispatchId,
+    await assertRejectsCode(() => work('report', { revision: 1, conversationId: targetConversationId, dispatchId: first.dispatchId,
       summary: 'Too soon', kind: 'result' }), 'dispatch_not_placed', 409)
     await conversations.withdrawQueuedInput(targetConversationId, { submissionId: submission.id })
     const withdrawn = await conversations.getConversationSubmission(targetConversationId, submission.requestId)
