@@ -18,7 +18,7 @@ ensureHappyDom()
 
 const { MarkdownView } = await import('../src/conversation/MarkdownView.js')
 const { WorkspaceFilePreviewModal } = await import('../src/conversation/WorkspaceFilePreviewModal.js')
-const { AssistantTurnView } = await import('../src/conversation/AssistantTurn.js')
+const { AssistantFixture: AssistantTurnView } = await import('./helpers/timeline-fixture.js')
 const { parseWorkspaceFileRef } = await import('../src/conversation/workspace-file-url.js')
 const { extractTurnTouchedFiles } = await import('../src/conversation/turn-touched-files.js')
 const { HostStoreProviders } = await import('./helpers/host-store.js')
@@ -702,11 +702,11 @@ describe('WorkspaceFilePreviewModal & AssistantTurnView touched files', () => {
 
   test('renders turn-level modified files bar on AssistantTurnView (single & multi-edit/write)', async () => {
     const editStep = (key: string, path: string, rows: Array<Record<string, unknown>>, addedLines: number, removedLines: number, firstChangedLine: number) => ({
-      kind: 'tool' as const,
+      kind: 'tool' as const, key,
       tool: { key, toolName: 'edit', status: 'done' as const, isError: false, input: { path }, presentationMeta: { path, nodeId: 'local', replaced: true, diff: { rows, addedLines, removedLines, firstChangedLine, truncated: false } } },
     })
     const writeStep = (key: string, path: string, content: string, status: 'done' | 'running' | 'error' = 'done') => ({
-      kind: 'tool' as const, tool: { key, toolName: 'write', status, isError: status === 'error', input: { path, content } },
+      kind: 'tool' as const, key, tool: { key, toolName: 'write', status, isError: status === 'error', input: { path, content } },
     })
 
     await withFilePreviewFetch(async () => {
@@ -716,7 +716,7 @@ describe('WorkspaceFilePreviewModal & AssistantTurnView touched files', () => {
       const turn = {
         kind: 'assistant' as const, key: 'turn-40', entryIds: [1], live: false,
         segments: [
-          { kind: 'step-group' as const, key: 'sg-1', stepCount: 3, steps: [editStep('t-edit', '/etc/nginx/nginx.conf', [{ kind: 'add', newLine: 18, text: 'listen 8080;' }], 2, 1, 18), writeStep('t-running', 'pending.ts', 'x', 'running'), writeStep('t-failed', 'failed.ts', 'x', 'error')] },
+          editStep('t-edit', '/etc/nginx/nginx.conf', [{ kind: 'add', newLine: 18, text: 'listen 8080;' }], 2, 1, 18), writeStep('t-running', 'pending.ts', 'x', 'running'), writeStep('t-failed', 'failed.ts', 'x', 'error'),
           { kind: 'text' as const, key: 'txt-1', text: 'Done updating config.' },
         ],
       }
@@ -752,16 +752,11 @@ describe('WorkspaceFilePreviewModal & AssistantTurnView touched files', () => {
       const multiTurn = {
         kind: 'assistant' as const, key: 'turn-multi', entryIds: [2], live: false,
         segments: [
-          {
-            kind: 'step-group' as const, key: 'g-multi', stepCount: 5,
-            steps: [
-              editStep('t-e1', 'src/alpha.ts', [{ kind: 'remove', oldLine: 2, text: 'const a = 1' }, { kind: 'add', newLine: 2, text: 'const a = 2' }], 1, 1, 2),
-              editStep('t-e2', 'src/alpha.ts', [{ kind: 'add', newLine: 10, text: 'export const b = 3' }], 1, 0, 10),
-              editStep('t-e3', 'src/beta.ts', [{ kind: 'add', newLine: 1, text: 'export const beta = true' }], 1, 0, 1),
-              writeStep('t-w1', 'docs/new.md', '# Title\nbody\n'),
-              writeStep('t-w2', 'src/beta.ts', 'export const beta = "rewritten"\n'),
-            ],
-          },
+          editStep('t-e1', 'src/alpha.ts', [{ kind: 'remove', oldLine: 2, text: 'const a = 1' }, { kind: 'add', newLine: 2, text: 'const a = 2' }], 1, 1, 2),
+          editStep('t-e2', 'src/alpha.ts', [{ kind: 'add', newLine: 10, text: 'export const b = 3' }], 1, 0, 10),
+          editStep('t-e3', 'src/beta.ts', [{ kind: 'add', newLine: 1, text: 'export const beta = true' }], 1, 0, 1),
+          writeStep('t-w1', 'docs/new.md', '# Title\nbody\n'),
+          writeStep('t-w2', 'src/beta.ts', 'export const beta = "rewritten"\n'),
           { kind: 'text' as const, key: 'txt-multi', text: 'Updated files.' },
         ],
       }

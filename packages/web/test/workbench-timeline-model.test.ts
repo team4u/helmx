@@ -25,7 +25,7 @@ test('timeline-model & workbench-model 产物分类、i18n 标签、回合关联
   const stepTurn = (n: number, thinking: string): TimelineItem => ({
     kind: 'assistant', key: `model:turn:${n}`, entryIds: [n], live: false,
     segments: [
-      { kind: 'step-group', key: `model:steps:${n}`, stepCount: 1, steps: [{ kind: 'thinking', thinking: { key: `model:think:${n}`, text: thinking } }] },
+      { kind: 'thinking', key: `model:think:${n}`, thinking: { key: `model:think:${n}`, text: thinking } },
       { kind: 'text', key: `model:txt:${n}`, text: `reply ${n}` },
     ],
   })

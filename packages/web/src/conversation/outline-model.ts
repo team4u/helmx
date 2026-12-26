@@ -4,9 +4,7 @@ import { extractMarkdownFrontmatter, getOutlineHeadingParents } from '@helmx/ui'
 import type { WebMessageKey, WebMessageTranslator } from '../i18n/catalog.js'
 import { extractAstHeadings, type AstHeadingInfo } from './markdown-model.js'
 import {
-  isDecisionRow,
   parseHelmxInputData,
-  toolRowView,
   type AssistantTurn,
   type DividerItem,
   type HumanInputItem,
@@ -16,6 +14,7 @@ import {
 } from './timeline-model.js'
 import { timelineAnchorId } from './timeline-containment-model.js'
 import { formatAskUserInlineSummary, parseAskUserToolMeta } from './tool-body-model.js'
+import type { ToolPlacement } from './tool-placement.js'
 import { presentAssistantTurn, toolLinePresentation } from './tool-execution-model.js'
 
 export interface OutlineHumanNode {
@@ -40,7 +39,7 @@ export interface OutlineCardNode {
 }
 export type OutlineNode = OutlineHumanNode | OutlineAssistantNode | OutlineHeadingNode | OutlineCardNode | OutlineDividerNode
 export interface OutlineAnchor { entryId: string; headingIndex?: number; cardId?: string }
-export interface BuildConversationOutlineOptions { latestAssistantTurnFailed?: boolean; locale?: HelmxLocale }
+export interface BuildConversationOutlineOptions { presentationFor?: typeof presentAssistantTurn; latestAssistantTurnFailed?: boolean; locale?: HelmxLocale }
 export type OutlineFilterMode = 'dialogue' | 'questions' | 'all'
 export interface FilterOutlineOptions { query?: string; mode?: OutlineFilterMode }
 
@@ -133,10 +132,11 @@ function makeAssistantNode(
 }
 
 function appendAssistantNodes(
-  turn: AssistantTurn, parentHumanKey: string | undefined, failed: boolean, out: OutlineNode[], tt: WebMessageTranslator, locale: HelmxLocale,
+  turn: AssistantTurn, parentHumanKey: string | undefined, failed: boolean, out: OutlineNode[], tt: WebMessageTranslator, options: BuildConversationOutlineOptions,
 ): void {
   const anchorId = timelineAnchorId(turn)
-  const { processBlocks, visibleBlocks } = presentAssistantTurn(turn)
+  const { presentationFor = presentAssistantTurn, locale = 'en' } = options
+  const { processBlocks, visibleBlocks } = presentationFor(turn)
   const blocks = [...processBlocks, ...visibleBlocks]
   const markdown = blocks.filter(block => block.kind === 'text').map(block => block.text).join('\n\n')
   // Parse the whole reply so heading ancestry and fences span cards. Consume headings in DOM order.
@@ -147,12 +147,11 @@ function appendAssistantNodes(
   let headingIndex = 0, line = 1
   const lastText = blocks.findLast(block => block.kind === 'text')
   let lastHeadingKey: string | undefined
-  const appendCard = (tool: ToolTrace) => {
-    const decision = isDecisionRow(tool)
-    if (!decision && !toolRowView(tool)) return
+  const appendCard = (tool: ToolTrace, placement: ToolPlacement) => {
+    if (placement === 'step') return
     const line = toolLinePresentation(tool, locale)
     const ask = tool.toolName === 'ask_user'
-    const title = ask ? tt('conv.ask.questionRowTitle') : decision ? line.title : tool.toolName
+    const title = ask ? tt('conv.ask.questionRowTitle') : placement === 'decision' ? line.title : tool.toolName
     const summary = ask ? formatAskUserInlineSummary(parseAskUserToolMeta(tool.presentationMeta), line.summary)
       : line.summary
     out.push({
@@ -164,7 +163,7 @@ function appendAssistantNodes(
     })
   }
   for (const block of blocks) {
-    if (block.kind === 'tool') appendCard(block.tool)
+    if (block.kind === 'tool') appendCard(block.tool, block.placement)
     else if (block.kind === 'text') {
       if (line === 1 && !headings.length) {
         out.push(makeAssistantNode(turn, anchorId, summarizeOutlineText(markdown, 0, tt), markdown, parentHumanKey))
@@ -211,7 +210,7 @@ export function buildConversationOutline(
       lastHumanKey = node.key
       nodes.push(node)
     } else if (item.kind === 'assistant') {
-      appendAssistantNodes(item, lastHumanKey, i === lastAssistantIndex, nodes, t, options.locale ?? 'en')
+      appendAssistantNodes(item, lastHumanKey, i === lastAssistantIndex, nodes, t, options)
     } else if (item.kind === 'plugin-card') {
       const p: PluginCardItem = item
       const primary = summarizePluginCardEntry(p.entry, t)

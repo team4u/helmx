@@ -107,8 +107,8 @@ test('缺失调用输入时不从结果文本推断动作', () => {
   const [turn] = buildTimelineItems([
     entry(1, 'pi.tool-result', { model: [{ role: 'toolResult', toolCallId: 'c', toolName: 'run_action', content: [{ type: 'text', text: JSON.stringify(actionInput) }] }] }),
   ], { toolViews: [actionView] })
-  assert.ok(turn?.kind === 'assistant' && turn.segments[0]?.kind === 'step-group')
-  const step = turn.segments[0].steps[0]
+  assert.ok(turn?.kind === 'assistant')
+  const step = turn.segments[0]
   assert.ok(step?.kind === 'tool')
   assert.equal(step.tool.toolView, undefined)
 })

@@ -13,9 +13,6 @@ import { MarkdownView } from './MarkdownView.js'
 import { ToolExpandedBody } from './ToolExpandedBody.js'
 import {
   buildToolViewProps,
-  isDecisionRow,
-  toolAnswerPlacement,
-  toolRowView,
   type FoldableStep,
   type ToolTrace,
 } from './timeline-model.js'
@@ -25,6 +22,7 @@ import {
   toolRowStats,
   type AskUserToolOutcome,
 } from './tool-body-model.js'
+import { toolPlacement, toolRowView, type ToolPlacement } from './tool-placement.js'
 import { toolLinePresentation } from './tool-execution-model.js'
 
 function renderToolElapsed(tool: ToolTrace): ReactNode {
@@ -94,6 +92,7 @@ export function TraceDetails({ steps, selected, onSelect, conversationId }: {
 }
 
 interface TraceRowProps {
+  placement?: ToolPlacement
   tool: ToolTrace
   conversationId: number
   activity?: { compact: boolean; fileCount?: number }
@@ -102,10 +101,11 @@ interface TraceRowProps {
 
 export const TraceRow = memo(function TraceRow(props: TraceRowProps) {
   const { tool, conversationId } = props
-  if (tool.inputTruncated && tool.inputEntryId && tool.callId && toolAnswerPlacement(tool)) {
+  const placement = props.placement ?? (props.activity ? 'step' : toolPlacement(tool))
+  if (tool.inputTruncated && tool.inputEntryId && tool.callId && (placement === 'answer' || placement === 'after-answer')) {
     return <FullAnswer key={`${conversationId}/${tool.inputEntryId}/${tool.callId}`} {...props} entryId={tool.inputEntryId} />
   }
-  return <ToolRow {...props} />
+  return <ToolRow {...props} placement={placement} />
 })
 
 // An answer renderer must never interpret a compact preview as a complete input.
@@ -143,7 +143,7 @@ function FullAnswer({ entryId, ...props }: TraceRowProps & { entryId: number }) 
   return <ToolRow {...props} tool={{ ...tool, input: loaded.input }} />
 }
 
-function ToolRow({ tool, conversationId, activity, onOpenDetail }: TraceRowProps) {
+function ToolRow({ tool, placement, conversationId, activity, onOpenDetail }: TraceRowProps) {
   const [selected, setSelected] = useState<DetailSelection | null>(null)
   const { t, locale } = useWebLocale()
   const target = activity?.fileCount ? t('conv.exec.files', { count: activity.fileCount })
@@ -169,7 +169,7 @@ function ToolRow({ tool, conversationId, activity, onOpenDetail }: TraceRowProps
   const standaloneDetail = selected !== null ? <TraceDetails steps={[{ kind: 'tool', tool }]} selected={selected} onSelect={setSelected} conversationId={conversationId} /> : null
 
   const model = activityModel(tool)
-  if (isDecisionRow(tool)) {
+  if (placement === 'decision') {
     const running = tool.status === 'running'
     const failed = rowFailed || askMeta?.outcome === 'error'
     const outcome = !running && !failed && askMeta ? ASK_OUTCOME_BADGE[askMeta.outcome] : undefined

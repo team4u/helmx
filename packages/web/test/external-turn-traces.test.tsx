@@ -26,7 +26,7 @@ import {
   resolveConversationTurnTraceSources,
 } from '../src/conversation/external-turn-traces.js'
 import { useConversationPaneTimeline } from '../src/conversation/conversation-pane/pane-hooks.js'
-import { AssistantTurnView } from '../src/conversation/AssistantTurn.js'
+import { AssistantFixture as AssistantTurnView } from './helpers/timeline-fixture.js'
 import { TimelineFixture as ConversationTimeline } from './helpers/timeline-fixture.js'
 import { ensureHappyDom, resetHappyDom } from './helpers/dom-harness.js'
 import { collectToolTraces } from './helpers/timeline-entries.js'
@@ -58,7 +58,7 @@ const VALID_EDIT_META = {
 } as const
 
 describe('external turn traces: settled & live splicing, parsing, source resolution', () => {
-  test('settled splicing: interleaved StepGroups, timing breakdown, touched files, SSR direct copy button, and match priority (responseId -> latest attempt taskId -> <=5s timestamp)', () => {
+  test('settled splicing: interleaved thoughts and tools, timing breakdown, touched files, SSR direct copy button, and match priority (responseId -> latest attempt taskId -> <=5s timestamp)', () => {
     const entry = makeAsst(10, [
       { type: 'thinking', thinking: 'Plan step 0' },
       { type: 'text', text: 'Intermediate narration #1' },
@@ -73,10 +73,10 @@ describe('external turn traces: settled & live splicing, parsing, source resolut
       ],
     }
     const turn = buildTimelineItems([makeHuman(1, 'Ship it'), entry], { externalTraces: { settled: [settledTrace] } })[1] as AssistantTurn
-    assert.deepEqual([turn.kind, turn.live, turn.segments.map((s) => s.kind), turn.toolDurationMs, turn.toolWallDurationMs], ['assistant', false, ['step-group', 'text', 'step-group', 'text'], 2_500, 2_000])
+    assert.deepEqual([turn.kind, turn.live, turn.segments.map((s) => s.kind), turn.toolDurationMs, turn.toolWallDurationMs], ['assistant', false, ['thinking', 'tool', 'text', 'tool', 'thinking', 'text'], 2_500, 2_000])
     assert.deepEqual(toolIdsOf(turn), ['ext-call-a', 'ext-call-b'])
-    assert.ok(turn.segments[0]?.kind === 'step-group' && turn.segments[0].steps[1]?.kind === 'tool')
-    assert.equal(turn.segments[0].steps[1].tool.artifactRef, 'art_patch_1')
+    assert.ok(turn.segments[1]?.kind === 'tool')
+    assert.equal(turn.segments[1].tool.artifactRef, 'art_patch_1')
 
     const touched = extractTurnTouchedFiles(turn, { conversationId: 7, conversationCwd: '/srv/repo' })
     assert.deepEqual(touched.map((f) => [f.path, f.addedLines, f.removedLines, f.kind]), [['src/app.ts', 2, 1, 'edit'], ['src/new.ts', undefined, undefined, 'write']])
@@ -102,7 +102,7 @@ describe('external turn traces: settled & live splicing, parsing, source resolut
         ],
       },
     })
-    assert.deepEqual([(items[1] as AssistantTurn).segments.map((s) => s.kind), toolIdsOf(items[1] as AssistantTurn)], [['step-group', 'text', 'step-group'], ['lead', 'trail']])
+    assert.deepEqual([(items[1] as AssistantTurn).segments.map((s) => s.kind), toolIdsOf(items[1] as AssistantTurn)], [['tool', 'text', 'tool'], ['lead', 'trail']])
     assert.deepEqual(toolIdsOf(items[3] as AssistantTurn), ['empty-call'])
     assert.deepEqual(toolIdsOf(items[5] as AssistantTurn), [])
   })
@@ -131,21 +131,21 @@ describe('external turn traces: settled & live splicing, parsing, source resolut
       ],
     }
     const turn = buildTimelineItems([makeHuman(1, 'Run')], { working: true, live, externalTraces: { live: liveTrace } })[1] as AssistantTurn
-    assert.deepEqual([turn.live, turn.segments.map((s) => s.kind), toolIdsOf(turn)], [true, ['step-group', 'text', 'step-group', 'text'], ['live-a', 'live-b']])
-    const group = turn.segments[2]
-    assert.ok(group?.kind === 'step-group' && group.steps[0]?.kind === 'tool')
-    const { status, startedAt, presentationMeta } = group.steps[0].tool
-    assert.deepEqual([group.active, status, startedAt, presentationMeta], [true, 'running', T0 + 19_000, { cwd: '/srv/repo' }])
+    assert.deepEqual([turn.live, turn.segments.map((s) => s.kind), toolIdsOf(turn)], [true, ['thinking', 'tool', 'text', 'tool', 'thinking', 'text'], ['live-a', 'live-b']])
+    const step = turn.segments[3]
+    assert.ok(step?.kind === 'tool')
+    const { status, startedAt, presentationMeta } = step.tool
+    assert.deepEqual([presentAssistantTurn(turn).hasOpenProcess, status, startedAt, presentationMeta], [true, 'running', T0 + 19_000, { cwd: '/srv/repo' }])
 
-    // Trailing running tool clears thinking.active while keeping group active
+    // A trailing running tool ends thinking without ending the process.
     const trailing = buildTimelineItems([makeHuman(1, 'Check')], {
       working: true,
       live: { conversationId: 3, text: '', tools: [], updatedAt: T0 + 21_000, generation: { taskId: 89, attempt: 1, message: { content: [{ type: 'thinking', thinking: 'Decided' }] } } },
       externalTraces: { live: { turnId: 'live-89', taskId: 89, toolSteps: [{ callId: 'run-1', toolName: 'bash', status: 'running', startedAt: T0 + 20_500, afterContentIndex: 1 }] } },
     })[1] as AssistantTurn
     const first = trailing.segments[0]
-    assert.ok(first?.kind === 'step-group' && first.steps[0]?.kind === 'thinking')
-    assert.deepEqual([first.active, first.steps[0].thinking.active], [true, false])
+    assert.ok(first?.kind === 'thinking')
+    assert.deepEqual([presentAssistantTurn(trailing).hasOpenProcess, first.thinking.active], [true, false])
 
     // Settled + overlapping live dedupes callIds; mismatched taskId ignored
     const deduped = buildTimelineItems([makeHuman(1, 'Run'), makeAsst(2, [{ type: 'thinking', thinking: 'Plan #0' }, { type: 'text', text: 'Final #3' }], { responseId: 'live-turn-88', taskId: 88, timestamp: T0 + 20_500 })], {
@@ -297,7 +297,7 @@ describe('external turn traces: settled & live splicing, parsing, source resolut
     })
     assert.equal(activeSubs.size, 0)
 
-    // Idle standalone ConversationTimeline subscribes archiveDoc only & renders native StepGroup in SSR
+    // Idle standalone ConversationTimeline subscribes archiveDoc only & renders the execution log in SSR
     const idleConv = makeSummary(42, { status: 'idle', model: 'ext-driver/worker/m1', effectiveModelRef: 'tier/coding' })
     await withStoreRoot(store, e(ConversationTimeline, { conversation: idleConv, detailEntries: detail.entries.slice(0, 2), onRequestEdit: () => {} }), async () => {
       assert.deepEqual([activeSubs.get('test:driver/turn-archive#42'), activeSubs.has('test:driver/turn-live#42')], [1, false])

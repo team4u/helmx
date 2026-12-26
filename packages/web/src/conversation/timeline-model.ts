@@ -1,8 +1,8 @@
 /**
- * Timeline normalization, helpers, folding, and types (plain .ts, zero React/DOM deps).
+ * Timeline normalization, helpers and types (plain .ts, zero React/DOM deps).
  * Converts backend `ConversationEntry[]` + live `ConversationLive` into structured render items.
  */
-import { parseNonEmptyLocalizedText, pickDefinedFields, isJsonObject, isPlainObject, MCP_META_TOOL_NAME, TURN_FAILURE_ENTRY_KIND, formatModelDisplay, formatModelShortName, type ModelDisplayResolver } from '@helmx/protocol/browser'
+import { pickDefinedFields, isJsonObject, isPlainObject, MCP_META_TOOL_NAME, TURN_FAILURE_ENTRY_KIND, formatModelDisplay, formatModelShortName, type ModelDisplayResolver } from '@helmx/protocol/browser'
 import type {
   ContextReference,
   ConversationAttachmentRef,
@@ -85,8 +85,7 @@ export interface TurnFailureSegment {
 }
 export type AssistantSegment =
   | { kind: 'text'; key: string; text: string; interim?: true }
-  | { kind: 'step-group'; key: string; stepCount: number; steps: FoldableStep[]; active?: boolean }
-  | { kind: 'tool'; key: string; tool: ToolTrace }
+  | (FoldableStep & { key: string })
   | TurnFailureSegment
 export interface AssistantModelIdentity { provider: string; model: string; thinkingLevel?: string }
 export interface AssistantModelBoundaryInfo { readonly model: AssistantModelIdentity; readonly label: string }
@@ -480,9 +479,6 @@ export function buildAssistantModelBoundaries(items: ReadonlyArray<TimelineItem>
 export function* turnTools(segments: readonly AssistantSegment[]) {
   for (const segment of segments) {
     if (segment.kind === 'tool') yield segment.tool
-    else if (segment.kind === 'step-group') {
-      for (const step of segment.steps) if (step.kind === 'tool') yield step.tool
-    }
   }
 }
 
@@ -527,11 +523,11 @@ export function queuedAgentTextCollapse(text: string): QueuedAgentTextCollapse {
 
 export function isAssistantTurnBusy(turn: AssistantTurn, conversation: { id: number; status?: string }, options?: AssistantTurnBusyOptions): boolean {
   if (turn.live || (options?.isLatestTurn && (conversation.status === 'working' || conversation.status === 'blocked'))) return true
-  const isRunning = (tool: ToolTrace) =>
-    tool.status === 'running' || tool.status === 'unknown'
-  return turn.segments.some(
-    (seg) => (seg.kind === 'tool' && isRunning(seg.tool)) || (seg.kind === 'step-group' && (seg.active || seg.steps.some((s) => s.kind === 'tool' && isRunning(s.tool)))),
-  )
+  return turn.segments.some(segment => segment.kind === 'thinking' ? segment.thinking.active : isPendingTool(segment))
+}
+
+export function isPendingTool(segment: AssistantSegment): boolean {
+  return segment.kind === 'tool' && (segment.tool.status === 'running' || segment.tool.status === 'unknown')
 }
 
 export const toolStatusIcon = (tool: ToolTrace): string =>
@@ -583,88 +579,38 @@ export function unionDurationMs(intervals: ReadonlyArray<readonly [number, numbe
 }
 
 // ============================================================================
-// Step-Group Folding
+// Stable record identity
 // ============================================================================
 type RawSegment = (
   | Extract<AssistantSegment, { kind: 'text' | 'tool' | 'failure' }>
   | ({ kind: 'thinking' } & ThinkingTrace)
 ) & { failedAttempt?: true }
 
-export function toolRowView(tool: ToolTrace): QualifiedToolView | undefined {
-  const view = tool.toolView
-  if (view?.spec.detailClient && !view.spec.client && !view.spec.replaceRow) return undefined
-  return view
-}
-
-export function toolAnswerPlacement(tool: ToolTrace) {
-  if (tool.status !== 'done' || tool.isError) return undefined
-  const placement = toolRowView(tool)?.spec.placement
-  return placement === 'answer' || placement === 'after-answer' ? placement : undefined
-}
-
-export function toolPublicText(tool: ToolTrace, field: 'summaryField' | 'decisionField') {
-  const key = tool.toolView?.spec[field]
-  const meta = tool.presentationMeta
-  if (!key || !meta || !Object.hasOwn(meta, key)) return undefined
-  if (field === 'decisionField' && (tool.status !== 'done' || tool.isError)) return undefined
-  return parseNonEmptyLocalizedText(meta[key])
-}
-
-export function isDecisionRow(tool: ToolTrace) {
-  return tool.toolName === 'ask_user' || toolPublicText(tool, 'decisionField') !== undefined
-}
-
-export function isFoldableStep(step: FoldableStep): boolean {
-  if (step.kind === 'thinking') return true
-  const view = toolRowView(step.tool)
-  return !isDecisionRow(step.tool) && (view === undefined || view.spec.foldable === true)
-}
-
-function foldTurnSegments(raw: ReadonlyArray<RawSegment>, live = false): AssistantSegment[] {
+// History IDs differ from live frame IDs. Text and thinking retain their ordinal within the turn.
+function normalizeSegments(raw: readonly RawSegment[], live: boolean): AssistantSegment[] {
   const out: AssistantSegment[] = []
-  let textIndex = 0
-  // Live and committed blocks have different storage IDs but retain their position within the turn.
-  let thinkingIndex = 0
-  let buffer: FoldableStep[] = []
-  const flush = (trailing = false) => {
-    if (!buffer.length) return
-    const running = live && buffer.some(step => step.kind === 'tool' && step.tool.status === 'running')
-    const active = live && (trailing || running)
-    // Only flat thinking after the last tool can be active. Scan once even on long reasoning streams.
-    let flatActive = trailing && live && !running
-    for (let i = buffer.length - 1; i >= 0; i--) {
-      const step = buffer[i]!
-      if (step.kind === 'tool') flatActive = false
-      else step.thinking.active = step.thinking.live === 'generation' ? live : step.thinking.live === 'flat' && flatActive
-    }
-    out.push({ kind: 'step-group', key: `group:${out.length}`, stepCount: buffer.length, steps: buffer, active })
-    buffer = []
-  }
-  for (const seg of raw) {
-    if (seg.kind === 'thinking') {
-      const thinking: ThinkingTrace = { key: `think:${thinkingIndex++}`, text: seg.text ?? '' }
-      if (seg.live) thinking.live = seg.live
-      if (seg.responseDurationMs !== undefined) thinking.responseDurationMs = seg.responseDurationMs
-      buffer.push({ kind: 'thinking', thinking })
-    } else if (seg.kind === 'tool') {
-      const tool = live && seg.tool.status === 'unknown' ? { ...seg.tool, status: 'running' as const } : seg.tool
-      const step = { kind: 'tool', tool } as const
-      if (isFoldableStep(step)) buffer.push(step)
-      else {
-        flush()
-        out.push({ kind: 'tool', key: tool.key, tool })
-      }
-    } else if (seg.kind === 'failure') {
-      flush()
-      out.push({ kind: 'failure', key: seg.key, attempts: seg.attempts })
-    } else if (seg.text) {
-      flush()
+  let textIndex = 0, thinkingIndex = 0
+  for (const segment of raw) {
+    if (segment.kind === 'thinking') {
+      const key = `think:${thinkingIndex++}`
+      const thinking: ThinkingTrace = { key, text: segment.text, active: live && segment.live === 'generation' }
+      if (segment.responseDurationMs !== undefined) thinking.responseDurationMs = segment.responseDurationMs
+      if (segment.live) thinking.live = segment.live
+      out.push({ kind: 'thinking', key, thinking })
+    } else if (segment.kind === 'tool') {
+      const tool = segment.tool
+      out.push({ kind: 'tool', key: tool.key, tool: live && tool.status === 'unknown' ? { ...tool, status: 'running' } : tool })
+    } else if (segment.kind === 'failure') {
+      out.push({ kind: 'failure', key: segment.key, attempts: segment.attempts })
+    } else if (segment.text) {
       const last = out.at(-1)
-      if (last?.kind === 'text' && last.interim === seg.interim) last.text += seg.text
-      else out.push({ kind: 'text', key: `text:${textIndex++}`, text: seg.text, ...(seg.interim ? { interim: true } : {}) })
+      if (last?.kind === 'text' && last.interim === segment.interim) last.text += segment.text
+      else out.push({ kind: 'text', key: `text:${textIndex++}`, text: segment.text, ...(segment.interim ? { interim: true } : {}) })
     }
   }
-  flush(true)
+  // Flat snapshots lack a content cursor. Only a trailing thought with no pending tool is live.
+  const tail = out.at(-1)
+  if (live && tail?.kind === 'thinking' && tail.thinking.live === 'flat') tail.thinking.active = !out.some(isPendingTool)
   return out
 }
 
@@ -794,7 +740,7 @@ function flushTurn(acc: TurnAcc | null, items: TimelineItem[], live: boolean, fa
   // A trailing steer can leave an empty final chunk. Only the last non-empty one owns timing and failures.
   let last: AssistantTurn | undefined
   const emit = (raw: RawSegment[], chunkLive: boolean) => {
-    const segments = foldTurnSegments(raw, chunkLive)
+    const segments = normalizeSegments(raw, chunkLive)
     if (!segments.length) return
     last = {
       kind: 'assistant', key: `turn:${items.at(-1)?.key ?? fallbackPrevKey}`,

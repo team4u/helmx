@@ -72,13 +72,8 @@ function makeTimelineWithProcessTurns(p: string): TimelineItem[] {
     return {
       kind: 'assistant', key: `${p}:turn:${id}`, entryIds: [id], live: false,
       segments: [
-        {
-          kind: 'step-group', key: `${p}:steps:${id}`, stepCount: 2,
-          steps: [
-            { kind: 'thinking', thinking: { key: `${p}:think:${id}`, text: `${p}-${thought}` } },
-            { kind: 'tool', tool: { key: `${p}:tool:${id}`, callId: `${p}:call-${id}`, toolName, input, status: 'done', isError: false, resultText } },
-          ],
-        },
+        { kind: 'thinking', key: `${p}:think:${id}`, thinking: { key: `${p}:think:${id}`, text: `${p}-${thought}` } },
+        { kind: 'tool', key: `${p}:tool:${id}`, tool: { key: `${p}:tool:${id}`, callId: `${p}:call-${id}`, toolName, input, status: 'done', isError: false, resultText } },
         { kind: 'text', key: `${p}:txt:${id}`, text: `${p} ${answer}` },
       ],
     }
@@ -118,7 +113,7 @@ describe('timeline-workbench-ux', () => {
     const [convPrimary, convSplit, convDrawer] = [makeConv(1), makeConv(2), makeConv(3)]
     const drawerItems: TimelineItem[] = [{
       kind: 'assistant', key: 'drawer:turn:only-think', entryIds: [1], live: false,
-      segments: [{ kind: 'step-group', key: 'drawer:steps:1', stepCount: 1, steps: [{ kind: 'thinking', thinking: { key: 'drawer:think:1', text: '抽屉内单条思考' } }] }],
+      segments: [{ kind: 'thinking', key: 'drawer:think:1', thinking: { key: 'drawer:think:1', text: '抽屉内单条思考' } }],
     }]
     const store = makeTestStore({ conversations: [convPrimary, convSplit, convDrawer], conversationDetails: detailsMap([convPrimary, convSplit, convDrawer]) })
     const ui = await mountNode(store, e('div', null,

@@ -66,7 +66,7 @@ describe('timeline-containment', () => {
       estimateContainmentBucket(human(3, 'x'.repeat(600))), estimateContainmentBucket(human(4, 'x'.repeat(4000))),
       estimateContainmentBucket({ ...human(5, '短'), attachments: [{ id: 'a1', name: 'f.png', mimeType: 'image/png', size: 10 }] }),
       estimateContainmentBucket(turn(6, '短')), estimateContainmentBucket(turn(7, 'x'.repeat(6000))),
-      estimateContainmentBucket(turn(8, '', [{ kind: 'tool', key: 't1', tool: tool('t1') }, { kind: 'step-group', key: 'g', stepCount: 1, steps: [{ kind: 'tool', tool: tool('t2') }] }])),
+      estimateContainmentBucket(turn(8, '', [{ kind: 'tool', key: 't1', tool: tool('t1') }, { kind: 'tool', key: 't2', tool: tool('t2') }])),
       estimateContainmentBucket(card),
     ], ['xs', 'sm', 'sm', 'md', 'lg', 'md', 'sm', 'lg', 'sm', 'xs'])
 

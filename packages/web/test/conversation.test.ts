@@ -17,13 +17,14 @@ import {
   detectArtifactRef,
   filterRewoundEntries,
   findToolView,
-  isFoldableStep,
   lastEditableHumanInput,
   lastHumanTextOf,
   matchTimelineRenderer,
   parseHelmxInputData,
   toolSummaryText,
 } from '../src/conversation/timeline-model.js'
+import { toolPlacement } from '../src/conversation/tool-placement.js'
+import { presentAssistantTurn } from '../src/conversation/tool-execution-model.js'
 import { formatBytes, formatDurationMs } from '../src/lib/format.js'
 import { jsonOk, stubFetch, stubFetchJson, withFetchStub } from './helpers/fetch-stub.js'
 import { assistantEntry, collectToolTraces, entry, humanEntry, toolCall, toolRes } from './helpers/timeline-entries.js'
@@ -33,12 +34,10 @@ const enT = createWebTranslator('en')
 const rewindEntry = (id: number, fromEntryId: number, throughEntryId: number, omittedEntryIds: number[], omittedInputIds: string[] = [], createdAt = 1) =>
   entry(id, 'helmx.rewind', { data: { fromEntryId, throughEntryId, omittedEntryIds, omittedInputIds, createdAt } })
 
-const firstStepGroup = (items: ReturnType<typeof buildTimelineItems>) => {
+const firstTurn = (items: ReturnType<typeof buildTimelineItems>) => {
   const turn = items[0]!
   assert.ok(turn.kind === 'assistant')
-  const g = turn.segments[0]!
-  assert.ok(g.kind === 'step-group')
-  return { turn, g }
+  return turn
 }
 
 test('helmx.input 归一化、裸 pi.user 兜底、agent/trigger origin 与 parseHelmxInputData 校验', () => {
@@ -94,18 +93,16 @@ test('toolCall + toolResult 配对：状态/耗时/startedAt、presentationMeta 
   assert.deepEqual([orphan.length, orphan[0]!.callId, orphan[0]!.resultText], [1, 'orphan', '孤儿结果'])
 })
 
-test('step-group 收拢、isFoldableStep、findToolView / matchTimelineRenderer 与 plugin-card / divider', () => {
+test('按调用顺序归类步骤、toolPlacement、findToolView / matchTimelineRenderer 与 plugin-card / divider', () => {
   const errTurn = buildTimelineItems([
     assistantEntry(1, [{ type: 'thinking', thinking: '先想一下' }, toolCall('c1', 'read', { file_path: '/a' }), toolCall('c2', 'bash', { command: 'ls' }), toolCall('c3', 'bash', { command: 'boom' }), { type: 'text', text: '结论' }]),
     toolRes(2, 'c1', 'read', { text: 'ok' }), toolRes(3, 'c2', 'bash', { text: 'ok' }), toolRes(4, 'c3', 'bash', { isError: true, text: '失败' }),
   ]).find((i) => i.kind === 'assistant')!
   assert.ok(errTurn.kind === 'assistant')
-  const groups = errTurn.segments.filter((s) => s.kind === 'step-group')
-  assert.equal(groups.length, 1)
-  assert.ok(groups[0]!.kind === 'step-group' && groups[0]!.stepCount === 4)
-  assert.deepEqual(groups[0]!.steps.map((s) => s.kind), ['thinking', 'tool', 'tool', 'tool'])
-  assert.ok(groups[0]!.steps[3]!.kind === 'tool' && groups[0]!.steps[3]!.tool.callId === 'c3' && groups[0]!.steps[3]!.tool.isError)
-  assert.equal(errTurn.segments.filter((s) => s.kind === 'tool').length, 0)
+  const { steps } = presentAssistantTurn(errTurn)
+  assert.deepEqual(steps.map(s => s.kind), ['thinking', 'tool', 'tool', 'tool'])
+  assert.ok(steps[3]!.kind === 'tool' && steps[3]!.tool.callId === 'c3' && steps[3]!.tool.isError)
+  assert.deepEqual(errTurn.segments.map(s => s.kind), ['thinking', 'tool', 'tool', 'tool', 'text'])
   assert.ok(errTurn.segments.some((s) => s.kind === 'text' && s.text === '结论'))
 
   const toolViews = [
@@ -127,15 +124,14 @@ test('step-group 收拢、isFoldableStep、findToolView / matchTimelineRenderer 
   const traces = collectToolTraces(foldItems)
   assert.deepEqual([traces.length, traces[0]!.toolView?.pluginId, traces[1]!.toolView?.pluginId, traces[4]!.toolView?.pluginId],
     [6, 'builtin:superagent', 'builtin:workflow', 'builtin:steps'])
-  assert.deepEqual(traces.map((t) => isFoldableStep({ kind: 'tool', tool: t })), [false, true, true, true, true, false])
+  assert.deepEqual(traces.map(toolPlacement), ['record', 'step', 'step', 'step', 'step', 'decision'])
   const plainTraces = collectToolTraces(buildTimelineItems([assistantEntry(1, [toolCall('cx', 'subagent', { prompt: 'p' })])], {}))
-  assert.deepEqual([plainTraces[0]!.toolView, isFoldableStep({ kind: 'tool', tool: plainTraces[0]! })], [undefined, true])
+  assert.deepEqual([plainTraces[0]!.toolView, toolPlacement(plainTraces[0]!)], [undefined, 'step'])
   const foldTurn = foldItems.find((i) => i.kind === 'assistant')!
   assert.ok(foldTurn.kind === 'assistant')
-  assert.deepEqual(foldTurn.segments.filter((s) => s.kind === 'tool').map((s) => (s.kind === 'tool' ? s.tool.callId : '')), ['c1', 'c5'])
-  const fg = foldTurn.segments.find((s) => s.kind === 'step-group')
-  assert.ok(fg?.kind === 'step-group')
-  assert.deepEqual(fg.steps.map((s) => (s.kind === 'tool' ? s.tool.callId : undefined)), ['c2', 'c3', 'c4', 'c4b'])
+  const projection = presentAssistantTurn(foldTurn)
+  assert.deepEqual(projection.visibleBlocks.map(s => s.kind === 'tool' && s.tool.callId), ['c1', 'c5'])
+  assert.deepEqual(projection.steps.map(s => s.kind === 'tool' && s.tool.callId), ['c2', 'c3', 'c4', 'c4b'])
 
   // findToolView / matchTimelineRenderer / plugin-card / reset & compaction dividers
   const views = [{ pluginId: 'p1', spec: { id: 'tv', toolNames: ['dispatch_worker'] } }]
@@ -179,8 +175,8 @@ test('live 合并、去重、文本合并、时序与工具摘要/产物引用/�
 
   const ordered = buildTimelineItems([assistantEntry(1, [toolCall('call-1', 'bash', { command: 'pwd' })]), toolRes(2, 'call-1', 'bash', { text: '/tmp' }), assistantEntry(3, [{ type: 'text', text: '完成' }])])[0]
   assert.ok(ordered?.kind === 'assistant')
-  assert.deepEqual(ordered.segments.map((s) => s.kind), ['step-group', 'text'])
-  assert.ok(ordered.segments[0]!.kind === 'step-group' && ordered.segments[0]!.steps[0]!.kind === 'tool' && ordered.segments[0]!.steps[0]!.tool.callId === 'call-1')
+  assert.deepEqual(ordered.segments.map((s) => s.kind), ['tool', 'text'])
+  assert.ok(ordered.segments[0]!.kind === 'tool' && ordered.segments[0]!.tool.callId === 'call-1')
 
   const deduped = buildTimelineItems([assistantEntry(1, [{ type: 'text', text: '这是一条完整回复' }])], { live: { conversationId: 1, text: '这是一条完整回复', tools: [], updatedAt: 5 } })[0]
   assert.ok(deduped?.kind === 'assistant')
@@ -221,36 +217,34 @@ test('同名并发与嵌套调用重复使用调用 ID 时，输出、计时和�
   assert.notEqual(tools[0]!.key, tools[1]!.key)
 })
 
-test('step-group 与思考活动不变量：活跃边、tool.view 分段、live generation 尾块、标识稳定与 pending compaction', () => {
-  const th = firstStepGroup(buildTimelineItems([], { live: { conversationId: 1, text: '', thinking: '正在推理目录结构…', tools: [], updatedAt: 1 } }))
-  assert.deepEqual([th.turn.live, th.g.active, th.g.steps.length], [true, true, 1])
+test('执行过程与思考活动不变量：活跃边、tool.view 分段、live generation 尾块、标识稳定与 pending compaction', () => {
+  const th = firstTurn(buildTimelineItems([], { live: { conversationId: 1, text: '', thinking: '正在推理目录结构…', tools: [], updatedAt: 1 } }))
+  assert.deepEqual([th.live, th.segments[0]?.kind === 'thinking' && th.segments[0].thinking.active, th.segments.length], [true, true, 1])
 
   const baseEntries = [assistantEntry(1, [{ type: 'thinking', thinking: '先列出目录' }, toolCall('c1', 'bash', { command: 'ls -la' })]), toolRes(2, 'c1', 'bash', { text: 'total 0' })]
-  assert.equal(firstStepGroup(buildTimelineItems(baseEntries, { working: true })).g.active, true)
-  assert.equal(firstStepGroup(buildTimelineItems(baseEntries, { live: { conversationId: 1, text: '当前目录如下：', tools: [], updatedAt: 2 }, working: true })).g.active, false)
-  assert.equal(firstStepGroup(buildTimelineItems([assistantEntry(1, [{ type: 'thinking', thinking: '仅思考' }])])).g.active, false)
+  assert.equal(firstTurn(buildTimelineItems(baseEntries, { working: true })).live, true)
+  assert.equal(firstTurn(buildTimelineItems(baseEntries, { live: { conversationId: 1, text: '当前目录如下：', tools: [], updatedAt: 2 }, working: true })).segments.at(-1)?.kind, 'text')
+  assert.equal(firstTurn(buildTimelineItems([assistantEntry(1, [{ type: 'thinking', thinking: '仅思考' }])])).live, false)
 
   // tool.view 分段折叠
   const toolViews = [{ pluginId: 'builtin:swarm', spec: { id: 'swarm-dispatch', toolNames: ['swarm_dispatch_worker'], foldable: true } }]
   const swarmTurn = buildTimelineItems([assistantEntry(1, [{ type: 'thinking', thinking: '规划分派三个 worker' }, toolCall('c1', 'swarm_dispatch_worker', { name: 'impl', prompt: 'p' })])], { toolViews, working: true })[0]!
   assert.ok(swarmTurn.kind === 'assistant')
-  assert.deepEqual(swarmTurn.segments.map((s) => s.kind), ['step-group'])
-  const group = swarmTurn.segments[0]!
-  assert.ok(group.kind === 'step-group' && group.active && group.steps[0]!.kind === 'thinking' && !group.steps[0]!.thinking.active)
-  assert.ok(group.steps[1]!.kind === 'tool' && group.steps[1]!.tool.status === 'running' && group.steps[1]!.tool.toolView?.pluginId === 'builtin:swarm')
+  assert.deepEqual(swarmTurn.segments.map(s => s.kind), ['thinking', 'tool'])
+  const [thoughtStep, dispatch] = presentAssistantTurn(swarmTurn).steps
+  assert.ok(thoughtStep?.kind === 'thinking' && !thoughtStep.thinking.active)
+  assert.ok(dispatch?.kind === 'tool' && dispatch.tool.status === 'running' && dispatch.tool.toolView?.pluginId === 'builtin:swarm')
 
   const plainTurn = buildTimelineItems([assistantEntry(1, [{ type: 'thinking', thinking: '先看目录' }, toolCall('c1', 'bash', { command: 'ls' })])], { working: true })[0]!
-  assert.ok(plainTurn.kind === 'assistant' && plainTurn.segments[0]!.kind === 'step-group' && plainTurn.segments[0]!.active)
-  assert.equal(plainTurn.segments[0]!.steps[0]!.kind === 'thinking' ? plainTurn.segments[0]!.steps[0]!.thinking.active : undefined, false)
+  assert.ok(plainTurn.kind === 'assistant' && plainTurn.live && plainTurn.segments[0]?.kind === 'thinking')
+  assert.equal(plainTurn.segments[0].thinking.active, false)
 
   const nextTurn = buildTimelineItems([
     assistantEntry(1, [{ type: 'thinking', thinking: '规划分派' }, toolCall('c1', 'swarm_dispatch_worker', { name: 'impl', prompt: 'p' })]),
     toolRes(2, 'c1', 'swarm_dispatch_worker', { text: '{"ok":true}' }),
   ], { toolViews, live: { conversationId: 1, text: '', thinking: '汇总 worker 结果…', tools: [], updatedAt: 3 } })[0]!
   assert.ok(nextTurn.kind === 'assistant')
-  const nGroups = nextTurn.segments.filter((s) => s.kind === 'step-group')
-  assert.ok(nGroups.length === 1 && nGroups[0]!.active)
-  assert.deepEqual(nGroups[0]!.steps.map(step => step.kind === 'thinking' ? step.thinking.active : step.tool.status), [false, 'done', true])
+  assert.deepEqual(presentAssistantTurn(nextTurn).steps.map(step => step.kind === 'thinking' ? step.thinking.active : step.tool.status), [false, 'done', true])
 
   // live generation 思考活动不变量
   type GenBlock = { type: 'thinking'; thinking: string } | { type: 'text'; text: string } | { type: 'toolCall'; name: string; arguments?: unknown }
@@ -259,26 +253,27 @@ test('step-group 与思考活动不变量：活跃边、tool.view 分段、live 
   })
   const thought = (thinking: string): GenBlock => ({ type: 'thinking', thinking })
   const same = thought('完全一致的思考')
-  for (const [entries, options, active, flags, kinds] of [
-    [[], { live: genLive([thought('第一段推理已经结束'), thought('第二段推理正在增长')]) }, true, [false, true], ['step-group']],
-    [[], { live: genLive([thought('规划完毕，开始写参数'), { type: 'toolCall', name: 'write', arguments: { file_path: '/x' } }]) }, true, [false], ['step-group']],
-    [[assistantEntry(1, [thought('第一段落库'), thought('第二段落库'), toolCall('c1', 'bash', { command: 'ls' })])], { working: true }, true, [false, false, null], ['step-group']],
-    [[assistantEntry(1, [same])], { live: genLive([{ ...same }]) }, true, [false], ['step-group']],
-    [[], { live: genLive([thought('想完了'), { type: 'text', text: '正在输出' }], { text: '正在输出' }) }, false, [false], ['step-group', 'text']],
-    [[], { working: false, live: genLive([thought('残留快照')]) }, false, [false], ['step-group']],
+  for (const [entries, options, flags, kinds] of [
+    [[], { live: genLive([thought('第一段推理已经结束'), thought('第二段推理正在增长')]) }, [false, true], ['thinking', 'thinking']],
+    [[], { live: genLive([thought('规划完毕，开始写参数'), { type: 'toolCall', name: 'write', arguments: { file_path: '/x' } }]) }, [false], ['thinking']],
+    [[assistantEntry(1, [thought('第一段落库'), thought('第二段落库'), toolCall('c1', 'bash', { command: 'ls' })])], { working: true }, [false, false, null], ['thinking', 'thinking', 'tool']],
+    [[assistantEntry(1, [same])], { live: genLive([{ ...same }]) }, [false], ['thinking']],
+    [[], { live: genLive([thought('想完了'), { type: 'text', text: '正在输出' }], { text: '正在输出' }) }, [false], ['thinking', 'text']],
+    [[], { working: false, live: genLive([thought('残留快照')]) }, [false], ['thinking']],
   ] as const) {
-    const { turn, g } = firstStepGroup(buildTimelineItems(entries, options))
-    assert.equal(g.active, active)
-    assert.deepEqual(g.steps.map(step => step.kind === 'thinking' ? step.thinking.active : null), flags)
+    const turn = firstTurn(buildTimelineItems(entries, options))
+    const { steps } = presentAssistantTurn(turn)
+    assert.deepEqual(steps.map(step => step.kind === 'thinking' ? step.thinking.active : null), flags)
     assert.deepEqual(turn.segments.map(segment => segment.kind), kinds)
-    if (kinds.length === 2) assert.ok(turn.segments.some(s => s.kind === 'text' && s.text === '正在输出'))
+    if (kinds.at(-1) === 'text') assert.ok(turn.segments.some(s => s.kind === 'text' && s.text === '正在输出'))
   }
 
   // 多轮工具/流式正文期间 key 稳定性
   const userMsg = humanEntry(10, '检查目录与配置')
   const t1 = buildTimelineItems([userMsg], { working: true, live: { conversationId: 1, text: '', thinking: '先看目录', tools: [{ callId: 'c1', toolName: 'bash', input: { command: 'ls' }, status: 'running' }], updatedAt: 1 } }).find((i) => i.kind === 'assistant')!
   const t2 = buildTimelineItems([userMsg, assistantEntry(11, [{ type: 'thinking', thinking: '先看目录' }, toolCall('c1', 'bash', { command: 'ls' })]), toolRes(12, 'c1', 'bash', { text: 'package.json' }), assistantEntry(13, [{ type: 'thinking', thinking: '再读配置' }, toolCall('c2', 'read', { path: 'package.json' })])], { working: true }).find((i) => i.kind === 'assistant')!
-  assert.ok(t1.kind === 'assistant' && t2.kind === 'assistant' && t2.key === t1.key && t2.segments.length === 1 && t2.segments[0]!.kind === 'step-group' && t2.segments[0]!.active && t2.segments[0]!.steps.length === 4)
+  assert.ok(t1.kind === 'assistant' && t2.kind === 'assistant' && t2.key === t1.key && t2.live && t2.segments.length === 4)
+  assert.deepEqual(t1.segments.map(s => s.key), t2.segments.slice(0, 2).map(s => s.key))
 
   const u1 = humanEntry(1, '检查目录')
   const call1 = assistantEntry(2, [toolCall('c1', 'bash', { command: 'ls' })])
@@ -289,12 +284,12 @@ test('step-group 与思考活动不变量：活跃边、tool.view 分段、live 
     buildTimelineItems([u1, call1, res1, assistantEntry(4, [toolCall('c2', 'read', { path: 'package.json' })])], { working: true }),
   ].map((its) => {
     const t = its.find((i) => i.kind === 'assistant')
-    assert.ok(t?.kind === 'assistant' && t.segments[0]?.kind === 'step-group' && t.segments[0].active)
-    return t.segments[0]
+    assert.ok(t?.kind === 'assistant' && t.live)
+    return t
   })
-  assert.equal(new Set(toolGroups.map((g) => g.key)).size, 1)
-  assert.equal(toolGroups[2]!.steps.length, 2)
-  const firstTools = toolGroups.map((g) => { assert.ok(g.steps[0]?.kind === 'tool'); return g.steps[0].tool })
+  assert.equal(new Set(toolGroups.map(g => g.key)).size, 1)
+  assert.equal(toolGroups[2]!.segments.length, 2)
+  const firstTools = toolGroups.map(g => { assert.ok(g.segments[0]?.kind === 'tool'); return g.segments[0].tool })
   assert.equal(new Set(firstTools.map((t) => t.key)).size, 1)
   assert.deepEqual(firstTools.map((t) => t.status), ['running', 'done', 'done'])
 

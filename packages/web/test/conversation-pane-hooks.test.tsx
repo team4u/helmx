@@ -13,6 +13,7 @@ import { HostStoreProviders } from './helpers/host-store.js'
 import { makeAssistantEntry, makeConversation, makeUserEntry } from './helpers/fixtures.js'
 import { conversationsApi } from '../src/lib/api.js'
 import { buildTimelineItems } from '../src/conversation/timeline-model.js'
+import { useTimelineView } from '../src/conversation/use-timeline-view.js'
 import { useConversationPaneActions, useConversationPaneOutline } from '../src/conversation/conversation-pane/pane-hooks.js'
 import { ConversationPaneActions as PaneActionsBar } from '../src/conversation/conversation-pane/ConversationPaneActions.js'
 
@@ -30,7 +31,7 @@ test('useConversationPaneOutline 与 useConversationPaneActions 完整生命周�
   const store = makeTestStore({ conversations: [conversation] })
   const items = buildTimelineItems([makeUserEntry('第一问', { id: 1 }), makeAssistantEntry('# 标题\n回答', { id: 2 }), makeUserEntry('第二问', { id: 3 }), makeAssistantEntry('回答二', { id: 4 })])
   const h = await mountHook(store, () => ({
-    outline: useConversationPaneOutline(conversation.id, items, false, conversation.status),
+    outline: useConversationPaneOutline(conversation.id, useTimelineView(items, conversation, { tailTrimmed: false }), false, conversation.status),
     actions: useConversationPaneActions(conversation.id, conversation),
   }))
   // 1. Outline hook

@@ -20,12 +20,11 @@ import { TurnTouchedFilesBar } from './TurnTouchedFilesBar.js'
 import {
   assistantModelFullLabel,
   assistantModelShortLabel,
-  type AssistantSegment,
   isAssistantTurnBusy,
   type AssistantModelIdentity,
   type AssistantTurn,
 } from './timeline-model.js'
-import { presentAssistantTurn } from './tool-execution-model.js'
+import type { AssistantTurnPresentation, TurnBlock } from './tool-execution-model.js'
 import { extractTurnTouchedFiles } from './turn-touched-files.js'
 import { TurnTouchedFilesContext } from './turn-touched-files-context.js'
 
@@ -45,6 +44,7 @@ export function AssistantModelBoundary({ model, label }: { model: AssistantModel
 
 export interface AssistantTurnViewProps {
   turn: AssistantTurn
+  presentation: AssistantTurnPresentation
   conversation: ConversationSummary
   isLatestTurn?: boolean
   isTrailingTurn?: boolean
@@ -66,6 +66,7 @@ export const AssistantTurnView = memo(function AssistantTurnView(props: Assistan
 
 function AssistantTurnContent({
   turn,
+  presentation,
   conversation,
   isLatestTurn = false,
   isTrailingTurn,
@@ -85,9 +86,8 @@ function AssistantTurnContent({
   const lastTextSegment = useMemo(() => turn.segments.findLast(segment => segment.kind === 'text'), [turn.segments])
   const hasPendingAsk = typeof conversation.pendingAskCount === 'number' && Number.isFinite(conversation.pendingAskCount) && conversation.pendingAskCount > 0
   const isCurrentTurn = turn.live || (isTrailingTurn ?? isLatestTurn)
-  const isBlocked = isCurrentTurn && (conversation.status === 'blocked' || hasPendingAsk)
-  const presentation = useMemo(() => presentAssistantTurn(turn, { blocked: isBlocked, activeFailureKey: activeFailure?.key }), [turn, isBlocked, activeFailure?.key])
-  const { processBlocks: records, visibleBlocks, processState } = presentation
+  const isBlocked = presentation.processState === 'blocked'
+  const { processBlocks: records, visibleBlocks } = presentation
   // A running tool can move from the process into the reply while its dialog is open.
   const [selected, setSelected] = useState<DetailSelection | null>(null)
   const openDetail = useCallback((key: string, trigger: HTMLButtonElement) => setSelected({ key, trigger }), [])
@@ -164,21 +164,21 @@ function AssistantTurnContent({
     </>
   ) : null
 
-  const renderBlock = (block: Exclude<AssistantSegment, { kind: 'step-group' }>, answerKey?: string): ReactNode => {
+  const renderBlock = (block: TurnBlock, answerKey?: string): ReactNode => {
     if (block.kind === 'text') {
       return <MarkdownView key={block.key} answerBlock={answerKey} text={block.text} conversationId={conversation.id} streaming={turn.live && block === lastTextSegment} interrupted={turn.interrupted === true && block === lastTextSegment} />
     }
     if (block.kind === 'failure') {
       return <div key={block.key} data-answer-block={answerKey}>{block.key === activeFailure?.key ? activeFailure.notice : <TurnFailureHistoryRow failure={block} />}</div>
     }
-    const row = <TraceRow key={block.key} tool={block.tool} conversationId={conversation.id} onOpenDetail={openDetail} />
+    const row = <TraceRow key={block.key} tool={block.tool} placement={block.placement} conversationId={conversation.id} onOpenDetail={openDetail} />
     return answerKey === undefined ? row : <div key={block.key} data-answer-block={answerKey}>{row}</div>
   }
 
   return (
     <TurnTouchedFilesContext.Provider value={touchedFiles}>
       <div className="msg-ai-block" {...triggerProps}>
-        <TurnProcess records={records} visibleBlocks={visibleBlocks} state={processState} elapsed={isBlocked ? undefined : processElapsed}
+        <TurnProcess presentation={presentation} elapsed={isBlocked ? undefined : processElapsed}
           conversationId={conversation.id} showShortcutHint={isLatestProcessTurn} onInspect={onInspectTool}
           renderBlock={renderBlock} onOpenDetail={openDetail} />
         {visibleBlocks.map(block => renderBlock(block, block.key))}

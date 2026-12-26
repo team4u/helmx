@@ -34,7 +34,7 @@ const { ToolExpandedBody } = await import('../src/conversation/ToolExpandedBody.
 const { ProcessFixture } = await import('./helpers/timeline-fixture.js')
 const { TraceRow } = await import('../src/conversation/TimelineRows.js')
 const { ConversationActivityLine } = await import('../src/conversation/ConversationActivityLine.js')
-const { AssistantTurnView } = await import('../src/conversation/AssistantTurn.js')
+const { AssistantFixture: AssistantTurnView } = await import('./helpers/timeline-fixture.js')
 const { useTurnTouchedFiles } = await import('../src/conversation/turn-touched-files-context.js')
 const { bashBodyData, inputKvEntries } = await import('../src/conversation/tool-body-model.js')
 
@@ -919,11 +919,11 @@ test('AssistantTurnView：连续派工与详情、TurnTouchedFilesBar 联动与�
   const conv = makeConversation({ id: 9, status: 'idle', cwd: '/repo' })
   const subtasks = (running: boolean) => e(AssistantTurnView, { conversation: conv, onForkFromHere: async () => {}, turn: {
     kind: 'assistant', key: 'turn:9', entryIds: [901, 902], live: running,
-    segments: [{ kind: 'step-group', key: 'group:2', stepCount: 3, steps: [
-      { kind: 'tool', tool: trace({ key: 'tool:sub1', callId: 'sub1', toolName: 'subagent', status: running ? 'running' : 'done', input: { name: 'Worker Alpha', model: 'tier/reviewer', effort: 'medium' }, presentationMeta: running ? undefined : { model: 'provider/verified', effort: 'high' }, toolView }) },
-      { kind: 'tool', tool: trace({ key: 'tool:sub2', callId: 'sub2', toolName: 'subagent', status: running ? 'running' : 'error', isError: !running, input: { name: 'Worker Beta', model: 'provider/fast', effort: 'off' }, toolView }) },
-      { kind: 'tool', tool: trace({ key: 'tool:edit1', toolName: 'edit', input: { path: '/repo/src/app.ts' }, presentationMeta: validEditMeta([{ kind: 'add', newLine: 1, text: 'new line' }]) }) },
-    ] }],
+    segments: [
+      { kind: 'tool', key: 'tool:sub1', tool: trace({ key: 'tool:sub1', callId: 'sub1', toolName: 'subagent', status: running ? 'running' : 'done', input: { name: 'Worker Alpha', model: 'tier/reviewer', effort: 'medium' }, presentationMeta: running ? undefined : { model: 'provider/verified', effort: 'high' }, toolView }) },
+      { kind: 'tool', key: 'tool:sub2', tool: trace({ key: 'tool:sub2', callId: 'sub2', toolName: 'subagent', status: running ? 'running' : 'error', isError: !running, input: { name: 'Worker Beta', model: 'provider/fast', effort: 'off' }, toolView }) },
+      { kind: 'tool', key: 'tool:edit1', tool: trace({ key: 'tool:edit1', toolName: 'edit', input: { path: '/repo/src/app.ts' }, presentationMeta: validEditMeta([{ kind: 'add', newLine: 1, text: 'new line' }]) }) },
+    ],
   } })
   try {
     await withStoreRoot(subStore, subtasks(true), async ({ host, rerender }) => {
@@ -976,7 +976,7 @@ test('AssistantTurnView：连续派工与详情、TurnTouchedFilesBar 联动与�
     const regTurn: Parameters<typeof AssistantTurnView>[0]['turn'] = {
       kind: 'assistant', key: 'turn:22', entryIds: [2201], live: false,
       segments: [
-        { kind: 'step-group', key: 'group:g1', stepCount: 1, steps: [{ kind: 'tool', tool: trace({ key: 'tool:gen-err', toolName: 'webhook_call', status: 'error', isError: true, input: { token: 'super-secret-token', apiKey: 'sk-abc', endpoint: '/hooks/build' } }) }] },
+        { kind: 'tool', key: 'tool:gen-err', tool: trace({ key: 'tool:gen-err', toolName: 'webhook_call', status: 'error', isError: true, input: { token: 'super-secret-token', apiKey: 'sk-abc', endpoint: '/hooks/build' } }) },
       ],
     }
     await withStoreRoot(subStore, e(AssistantTurnView, { turn: regTurn, conversation: conv, onForkFromHere: async () => {} }), async ({ host }) => {
@@ -1029,16 +1029,13 @@ function multiFileTurn(conv: ReturnType<typeof makeConversation>) {
   const multiTurn: Parameters<typeof AssistantTurnView>[0]['turn'] = {
     kind: 'assistant', key: 'turn:multi-compact', entryIds: [1201], live: false,
     segments: [
-      {
-        kind: 'step-group', key: 'g-multi', stepCount: paths.length,
-        steps: paths.map((p, idx) => ({
-          kind: 'tool',
-          tool: trace({
-            key: `tool:e${idx}`, toolName: 'edit', input: { path: p },
-            presentationMeta: { ...validEditMeta([{ kind: 'add', newLine: 1, text: `change-${idx}` }]), path: p },
-          }),
-        })),
-      },
+      ...paths.map((p, idx) => ({
+        kind: 'tool' as const, key: `tool:e${idx}`,
+        tool: trace({
+          key: `tool:e${idx}`, toolName: 'edit', input: { path: p },
+          presentationMeta: { ...validEditMeta([{ kind: 'add', newLine: 1, text: `change-${idx}` }]), path: p },
+        }),
+      })),
       { kind: 'text', key: 't-multi', text: 'Done.' },
     ],
   }
@@ -1200,7 +1197,7 @@ test('TurnTouchedFilesBar：桌面居中 ModalDialog 预览 diff（列表/详情
   const { store: singleStore } = touchedFileWorkbench()
   const singleTurn: Parameters<typeof AssistantTurnView>[0]['turn'] = {
     kind: 'assistant', key: 'turn:single', entryIds: [1301], live: false,
-    segments: [{ kind: 'step-group', key: 'g-single', stepCount: 1, steps: [{ kind: 'tool', tool: trace({ key: 'tool:e0', toolName: 'edit', input: { path: 'src/a.ts' }, presentationMeta: { ...validEditMeta([{ kind: 'add', newLine: 1, text: 'solo' }]), path: 'src/a.ts' } }) }] }],
+    segments: [{ kind: 'tool', key: 'tool:e0', tool: trace({ key: 'tool:e0', toolName: 'edit', input: { path: 'src/a.ts' }, presentationMeta: { ...validEditMeta([{ kind: 'add', newLine: 1, text: 'solo' }]), path: 'src/a.ts' } }) }],
   }
   await withStoreRoot(singleStore, e(AssistantTurnView, { turn: singleTurn, conversation: conv, onForkFromHere: async () => {} }), async ({ host }) => {
     assert.ok(host.querySelector('.turn-touched-head-all-btn') === null)

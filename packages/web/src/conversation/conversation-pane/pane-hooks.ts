@@ -11,6 +11,7 @@ import { executeSingleArchiveWithUndo } from '../../shell/archive-ops.js'
 import { isConversationArchived } from '../archive-model.js'
 import { isConversationTailTrimmed } from '../entry-window-model.js'
 import type { OutlineJumpTarget } from '../ConversationOutlinePopover.js'
+import type { TimelineView } from '../use-timeline-view.js'
 import type { OutlineScrollRequest } from '../ConversationTimeline.js'
 import {
   buildConversationOutline, resolveOutlineNodeKey, type OutlineAnchor, type OutlineNode,
@@ -98,8 +99,10 @@ const EMPTY_OUTLINE_NODES: ReadonlyArray<OutlineNode> = []
 export type ConversationPaneOutline = Readonly<ReturnType<typeof useConversationPaneOutline>>
 
 export function useConversationPaneOutline(
-  conversationId: number, timelineItems: ReadonlyArray<TimelineItem>, hasEarlierHistory: boolean, conversationStatus: string | undefined,
+  conversationId: number, view: TimelineView, hasEarlier: boolean, conversationStatus: string | undefined,
 ) {
+  const { visibleItems: timelineItems, presentationFor } = view
+  const hasEarlierHistory = hasEarlier && !view.isForkFolded
   const { loadEarlierEntries } = useStoreActions()
   const { t, locale } = useWebLocale()
   const [open, setOpen] = useState(false)
@@ -109,8 +112,8 @@ export function useConversationPaneOutline(
   const tickRef = useRef(0)
 
   const nodes = useMemo(
-    () => (open ? buildConversationOutline(timelineItems, { locale, latestAssistantTurnFailed: conversationStatus === 'error' }, t) : EMPTY_OUTLINE_NODES),
-    [open, timelineItems, conversationStatus, t, locale],
+    () => (open ? buildConversationOutline(timelineItems, { locale, presentationFor, latestAssistantTurnFailed: !view.tailTrimmed && conversationStatus === 'error' }, t) : EMPTY_OUTLINE_NODES),
+    [open, timelineItems, presentationFor, view.tailTrimmed, conversationStatus, t, locale],
   )
   const activeNodeKey = useMemo(() => (!open || activeAnchor === undefined ? undefined : resolveOutlineNodeKey(nodes, activeAnchor)), [open, nodes, activeAnchor])
 

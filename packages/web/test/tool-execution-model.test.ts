@@ -3,10 +3,11 @@ import { test } from 'vitest'
 import type { ConversationEntry, ConversationLive, ExternalTurnTrace } from '@helmx/protocol'
 import { activityExcerpt, activityModel, activityTarget, commandProgress, recentConversationActivity, selectConversationActivity } from '../src/conversation/conversation-activity-model.js'
 import { redactDisplayText } from '../src/conversation/credential-patterns.js'
-import { buildTimelineItems, isFoldableStep, type AssistantSegment, type AssistantTurn, type FoldableStep, type QualifiedToolView, type ToolTrace } from '../src/conversation/timeline-model.js'
+import { toolPlacement } from '../src/conversation/tool-placement.js'
+import { buildTimelineItems, type AssistantSegment, type AssistantTurn, type QualifiedToolView, type ToolTrace } from '../src/conversation/timeline-model.js'
 import {
   appliedDiffTotals, presentAssistantTurn, toolLinePresentation,
-  summarizeTurnExecution, summarizeTurnTouchedFiles,
+  summarizeTurnTouchedFiles,
 } from '../src/conversation/tool-execution-model.js'
 import { computeCompactFileLabels, splitFilePathParts, type TurnTouchedFile } from '../src/conversation/turn-touched-files.js'
 
@@ -45,7 +46,7 @@ test('foldable summaries prefer a settled choice and never expose input prose or
   const spec = { id: 'approval', toolNames: ['approve'], foldable: true, summaryField: 'summary', decisionField: 'choice' }
   const tool = trace({ toolName: 'approve', toolView: { pluginId: 'demo', spec }, input: { prompt: 'private' },
     presentationMeta: { choice: { en: 'Accepted', 'zh-CN': '已批准' }, summary: 'Review' } })
-  const fold = (value: ToolTrace) => isFoldableStep({ kind: 'tool', tool: value })
+  const fold = (value: ToolTrace) => toolPlacement(value) === 'step'
   assert.equal(fold(tool), false)
   assert.equal(toolLinePresentation(tool, 'zh-CN').title, '已批准')
   for (const [summary, expected] of [['Token refresh', 'Token refresh'], ['token=private', 'token=[REDACTED]']]) {
@@ -73,7 +74,7 @@ test('applied diffs count successful edits only', () => {
 test('presentAssistantTurn separates process text and final answer while preserving failure and live guards', () => {
   const text = (key: string, value: string): AssistantSegment => ({ kind: 'text', key, text: value })
   const steps = (key: string, status: ToolTrace['status'] = 'done'): AssistantSegment => ({
-    kind: 'step-group', key, stepCount: 1, steps: [{ kind: 'tool', tool: trace({ key: `${key}:tool`, status }) }],
+    kind: 'tool', key, tool: trace({ key, status }),
   })
   const failure: AssistantSegment = { kind: 'failure', key: 'failure:3', attempts: [{ key: 'attempt:3', message: 'Provider finish_reason: error' }] }
   const work = [text('intro', '先检查'), steps('work')]
@@ -90,7 +91,7 @@ test('presentAssistantTurn separates process text and final answer while preserv
     [{ ...recovered, live: true }, [failure, ...work], [answer], 'provisional'],
   ] satisfies [AssistantTurn, AssistantSegment[], AssistantSegment[], string][]) {
     const view = presentAssistantTurn(turn)
-    assert.deepEqual([view.processBlocks, view.visibleBlocks, view.answerState], [process, visible, state], turn.key)
+    assert.deepEqual([view.processBlocks, view.visibleBlocks, view.answerState], [process.map(b => b.kind === 'tool' ? { ...b, placement: 'step' } : b), visible, state], turn.key)
   }
 
   const live = presentAssistantTurn({ ...mixed, live: true })
@@ -135,20 +136,20 @@ test('动态窗口优先保留在途调用，按原顺序展示并把输出跟�
 
 test('动态窗口按调用键滚动，步骤标题、并发和命令输出不能遮住当前命令', () => {
   const plugin = { pluginId: 'demo', spec: { id: 'phase', foldable: true, progressField: 'stage', toolNames: ['sample'] } }
-  const steps: FoldableStep[] = [
-    { kind: 'thinking', thinking: { key: 'why', text: 'private reasoning' } },
-    { kind: 'tool', tool: trace({ key: 'phase', toolName: 'sample', toolView: plugin, presentationMeta: { stage: '核对结果', other: 'internal' } }) },
+  const steps: AssistantSegment[] = [
+    { kind: 'thinking', key: 'why', thinking: { key: 'why', text: 'private reasoning' } },
+    { kind: 'tool', key: 'phase', tool: trace({ key: 'phase', toolName: 'sample', toolView: plugin, presentationMeta: { stage: '核对结果', other: 'internal' } }) },
   ]
   const segments: AssistantSegment[] = [
     { kind: 'text', key: 'progress', text: '## 最近进度\n其余内容', interim: true },
-    { kind: 'step-group', key: 'work', steps, stepCount: 2 },
+    ...steps,
   ]
   const preview = () => recentConversationActivity(segments, 4)
   assert.equal(preview().phase, '核对结果')
   assert.deepEqual(preview().rows, [{ kind: 'note', key: 'progress', text: '最近进度' }])
   const run = (key: string, command: string, status: ToolTrace['status']) => {
     const tool = trace({ key, toolName: 'shell', input: { command: `cd /root/code/.helmx-worktrees/repo && ${command}` }, status })
-    steps.push({ kind: 'tool', tool })
+    segments.push({ kind: 'tool', key, tool })
     return tool
   }
   run('1', 'git status', 'done'); run('2', 'git diff', 'done'); run('3', 'pnpm lint', 'done')
@@ -176,7 +177,7 @@ test('动态窗口按调用键滚动，步骤标题、并发和命令输出不�
   parallel.input = { path: 'config.ts' }
   parallel.resultText = '100% private file content'
   assert.ok(!preview().rows.some(row => row.kind === 'output'))
-  steps.push({ kind: 'tool', tool: trace({ toolName: 'sample', toolView: plugin, presentationMeta: {} }) })
+  segments.push({ kind: 'tool', key: 'clear', tool: trace({ toolName: 'sample', toolView: plugin, presentationMeta: {} }) })
   assert.equal(preview().phase, '')
   assert.equal(activityTarget(trace({ input: { code: 'hidden', token: 'sensitive' } }), true), '')
   assert.equal(activityTarget(trace({ input: { command: 'wc -c header.ts' } }), true), 'wc -c header.ts')
@@ -268,10 +269,10 @@ test('图文按生成顺序混排，后续操作稳定置尾，复制取最后�
 test('成功图文后继续思考、步骤或失败重试不丢正文，后续建议不能把普通进度变成回答', () => {
   const segments: AssistantSegment[] = [
     { kind: 'text', key: 'intro', text: '开始检查' }, card('suggest', offer),
-    { kind: 'step-group', key: 'work', stepCount: 1, steps: [{ kind: 'tool', tool: trace() }] },
+    { kind: 'tool', key: 'work', tool: trace({ key: 'work' }) },
     { kind: 'text', key: 'first', text: '第一段' }, card('one'),
     { kind: 'text', key: 'caption', text: '图注' },
-    { kind: 'step-group', key: 'think', stepCount: 1, steps: [{ kind: 'thinking', thinking: { key: 't', text: '继续' } }] },
+    { kind: 'thinking', key: 'think', thinking: { key: 'think', text: '继续' } },
     card('failed', chart, { status: 'error' }), card('invalid', offer, { isError: true }),
     { kind: 'failure', key: 'failure', attempts: [{ key: 'attempt', message: 'retry' }] },
     { kind: 'text', key: 'last', text: '第二段' },
@@ -286,7 +287,7 @@ test('成功图文后继续思考、步骤或失败重试不丢正文，后续�
 test('后续工具开始执行时保留此前图文，未确认的尾部文字仍留在过程', () => {
   const segments: AssistantSegment[] = [
     { kind: 'text', key: 'first', text: '前言' }, card('figure'), { kind: 'text', key: 'caption', text: '图注' },
-    { kind: 'step-group', key: 'work', stepCount: 1, steps: [{ kind: 'tool', tool: trace({ status: 'running' }) }] },
+    { kind: 'tool', key: 'work', tool: trace({ key: 'work', status: 'running' }) },
     { kind: 'text', key: 'last', text: '等待' },
   ]
   const result = presentAssistantTurn({ ...reply, live: true, segments })
@@ -301,7 +302,7 @@ test('未成功卡片留在过程，等待和中止不把文字当作最终回�
       const segments = [card('pending', view, { status })]
       const pending = presentAssistantTurn({ ...reply, segments })
       assert.equal(pending.hasOpenProcess, status !== 'error')
-      assert.deepEqual(pending.processBlocks, segments)
+      assert.deepEqual(pending.processBlocks, [{ ...segments[0], placement: 'process' }])
       assert.deepEqual(pending.visibleBlocks, [])
       assert.equal(pending.answerState, 'empty')
     }
@@ -368,13 +369,12 @@ test('实时轨迹与落库图文按同一位置拼接，停用插件后仍保�
     const turn = items.find(item => item.kind === 'assistant')!
     const result = presentAssistantTurn(turn)
     assert.deepEqual(result.visibleBlocks.map(b => b.kind === 'text' ? b.text : b.kind === 'tool' ? b.tool.callId : b.key), ['开头', 'b', '结论', 'd', 'a'])
-    assert.deepEqual(result.processBlocks.map(b => b.kind), ['step-group'])
+    assert.deepEqual(result.processBlocks.map(b => b.kind), ['thinking', 'tool'])
     assert.equal(result.copyText, '结论')
     assert.equal(result.answerState, turn.live ? 'provisional' : 'complete')
   }
   const disabled = presentAssistantTurn(buildTimelineItems(entries, { externalTraces }).find(item => item.kind === 'assistant')!)
-  assert.deepEqual(disabled.processBlocks.flatMap(b => b.kind === 'step-group'
-    ? b.steps.map(step => step.kind === 'tool' ? step.tool.callId : step.thinking.text) : [b.key]),
+  assert.deepEqual(disabled.processBlocks.map(b => b.kind === 'tool' ? b.tool.callId : b.kind === 'thinking' ? b.thinking.text : b.key),
     ['a', 'text:0', 'b', '继续核实', 'c', 'text:1', 'd'])
   assert.deepEqual(disabled.visibleBlocks, [])
 })
@@ -432,7 +432,7 @@ test('工具调用后的同条进度和下一条最终回答各自保留，复�
   assert.equal(presentAssistantTurn(live).answerState, 'empty')
   entries.push({ id: 4, kind: 'pi.assistant', model: [{ role: 'assistant', stopReason: 'stop', content: [{ type: 'text', text: '通过' }] }] })
   assert.equal(view().copyText, '通过')
-  assert.deepEqual(view().processBlocks.map((block) => block.kind === 'text' ? block.text : block.kind), ['step-group', '正在检查'])
+  assert.deepEqual(view().processBlocks.map((block) => block.kind === 'text' ? block.text : block.kind), ['tool', '正在检查'])
 })
 
 test('presentAssistantTurn keeps tool-stage text in the process when retry is aborted before any new content', () => {
@@ -450,33 +450,28 @@ test('presentAssistantTurn keeps tool-stage text in the process when retry is ab
   const turn = turns[0]!
   const view = presentAssistantTurn(turn)
   assert.deepEqual(view.visibleBlocks, [])
-  assert.deepEqual(view.processBlocks.map((b) => b.kind), ['failure', 'step-group', 'text'])
+  assert.deepEqual(view.processBlocks.map((b) => b.kind), ['failure', 'tool', 'text'])
   assert.equal(turn.interrupted, undefined)
 })
 
 test('touched files & turn execution summary', () => {
-  const steps: FoldableStep[] = [
-    { kind: 'thinking', thinking: { key: 'th1', text: 'Inspect files' } },
-    { kind: 'tool', tool: trace({ key: 'r1', input: { path: 'src/a.ts' } }) },
-    { kind: 'tool', tool: trace({ key: 'r2', input: { path: 'src/b.ts' } }) },
-    { kind: 'tool', tool: trace({ key: 'r3', input: { path: 'src/c.ts' } }) },
-    { kind: 'tool', tool: trace({ key: 'b1', toolName: 'bash', input: { command: 'pnpm test' } }) },
+  const steps: AssistantSegment[] = [
+    { kind: 'thinking', key: 'th1', thinking: { key: 'th1', text: 'Inspect files' } },
+    { kind: 'tool', key: 'r1', tool: trace({ key: 'r1', input: { path: 'src/a.ts' } }) },
+    { kind: 'tool', key: 'r2', tool: trace({ key: 'r2', input: { path: 'src/b.ts' } }) },
+    { kind: 'tool', key: 'r3', tool: trace({ key: 'r3', input: { path: 'src/c.ts' } }) },
+    { kind: 'tool', key: 'b1', tool: trace({ key: 'b1', toolName: 'bash', input: { command: 'pnpm test' } }) },
   ]
-  const activity = recentConversationActivity([{ kind: 'step-group', key: 'g', steps, stepCount: steps.length }], 4)
+  const activity = recentConversationActivity(steps, 4)
   assert.equal(activity.count, 4)
   assert.deepEqual(activity.rows.map(row => row.kind === 'tool' && [row.tool.key, row.fileCount]), [['r1', 3], ['b1', undefined]])
 
-  // summarizeTurnTouchedFiles & summarizeTurnExecution
+  // summarizeTurnTouchedFiles
   const files: TurnTouchedFile[] = [
     { conversationId: 1, path: 'a.ts', displayPath: 'a.ts', outsideCwd: false, kind: 'edit', addedLines: 5, removedLines: 2 },
     { conversationId: 1, path: 'b.ts', displayPath: 'b.ts', outsideCwd: false, kind: 'write', lineCount: 20 },
   ]
   assert.deepEqual(summarizeTurnTouchedFiles(files), { fileCount: 2, editCount: 1, writeCount: 1, totalAddedLines: 5, totalRemovedLines: 2, hasDiffStats: true })
-  const turn: AssistantTurn = {
-    kind: 'assistant', key: 'turn:1', entryIds: [10], live: false,
-    segments: [{ kind: 'step-group', key: 'g0', stepCount: 1, steps: [{ kind: 'tool', tool: trace({ key: 't1', status: 'error', isError: true }) }] }, { kind: 'text', key: 'x0', text: 'Final summary' }],
-  }
-  assert.deepEqual(summarizeTurnExecution(turn), { hasExecutionSteps: true, toolCount: 1, errorCount: 1, runningCount: 0, hasFinalText: true })
 
   // computeCompactFileLabels & splitFilePathParts
   assert.deepEqual(computeCompactFileLabels([

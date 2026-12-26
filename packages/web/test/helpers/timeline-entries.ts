@@ -30,7 +30,6 @@ export function collectToolTraces(items: readonly TimelineItem[]): ToolTrace[] {
     if (item.kind !== 'assistant') continue
     for (const seg of item.segments) {
       if (seg.kind === 'tool') traces.push(seg.tool)
-      else if (seg.kind === 'step-group') for (const s of seg.steps) if (s.kind === 'tool') traces.push(s.tool)
     }
   }
   return traces

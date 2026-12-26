@@ -1,5 +1,5 @@
 import { Component, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import type { ConversationEntry, ConversationForkSource, ConversationLive, ConversationSummary, ProfileStarterPrompt } from '@helmx/protocol/browser'
+import type { ConversationEntry, ConversationLive, ConversationSummary, ProfileStarterPrompt } from '@helmx/protocol/browser'
 import { Button, HelmxIcon, LoadingState, TimelineDetailGroup, useIsomorphicLayoutEffect, useModelDisplay, useSelectionAsk } from '@helmx/ui'
 import { createTimelineToolCallsStore, TimelineToolCallsContext } from '@helmx/plugin-client'
 import { useWebLocale } from '../i18n/use-web-locale.js'
@@ -8,13 +8,13 @@ import type { HelmxShortcutDetail } from '../shell/shortcuts-model.js'
 import { errorText } from '../lib/error-text.js'
 import { useConversationDetail, useHelmxExternalStore, useHighlightedEntryForConversation, useLoadError, useStoreActions } from '../lib/store-context.js'
 import { AssistantModelBoundary, AssistantTurnView } from './AssistantTurn.js'
-import { isConversationTailTrimmed } from './entry-window-model.js'
+import type { TimelineView } from './use-timeline-view.js'
 import { ContextDivider, ForkContextBoundary, PluginCard, QueuedIdleNotice, TimelineLiveWaitingRow, TurnErrorNotice } from './TimelineAuxRows.js'
 import { ConversationSelectionBar } from './ConversationSelection.js'
 import { extractMessageSelection } from './selection-source.js'
 import { TimelineHumanMessage } from './TimelineHumanMessage.js'
 import { StarterPromptList } from './StarterPromptList.js'
-import { canCollapseForkContext, defaultForkContextCollapsed, isEntryInInheritedForkContext, parsePositiveEntryId, partitionForkTimelineItems } from './fork-context-model.js'
+import { isEntryInInheritedForkContext, parsePositiveEntryId } from './fork-context-model.js'
 import type { OutlineAnchor } from './outline-model.js'
 import { selectEmptyPinnedStarters, type PromptTemplateModelPreset } from './prompt-templates-model.js'
 import { useTimelineEntryActions } from './timeline-actions.js'
@@ -23,13 +23,10 @@ import { resolveContainmentClass, supportsTimelineContainment, timelineAnchorId,
 import {
   buildAssistantModelBoundaries,
   collectToolCallsByName,
-  isQueuedTimelineItem,
   lastEditableHumanInput,
   type EditRequestTarget,
   type TimelineItem,
-  type TurnFailureSegment,
 } from './timeline-model.js'
-import { findLatestProcessTurnKey } from './tool-execution-model.js'
 import { useTimelineScroll, type TimelineOutlineScrollRequest } from './use-timeline-scroll.js'
 
 interface BeforeCommitProps {
@@ -54,7 +51,7 @@ export interface ConversationTimelineProps {
   conversation: ConversationSummary
   detailEntries: ReadonlyArray<ConversationEntry>
   live?: ConversationLive
-  timelineItems: ReadonlyArray<TimelineItem>
+  view: TimelineView
   editingEntryId?: number | null
   sendingPending?: boolean
   readingActive?: boolean
@@ -65,16 +62,13 @@ export interface ConversationTimelineProps {
   onRequestEdit: (target: EditRequestTarget) => void
   onRequestStarter?: (text: string, preset?: PromptTemplateModelPreset, options?: { autoSend?: boolean }) => void
   starters?: ProfileStarterPrompt[]
-  forkedFrom?: ConversationForkSource
-  forkContextCollapsed?: boolean
-  onForkContextCollapsedChange?: (collapsed: boolean) => void
 }
 
 export function ConversationTimeline({
   conversation,
   detailEntries,
   live,
-  timelineItems: items,
+  view,
   editingEntryId = null,
   sendingPending = false,
   readingActive = false,
@@ -85,9 +79,6 @@ export function ConversationTimeline({
   onRequestEdit,
   onRequestStarter,
   starters,
-  forkedFrom,
-  forkContextCollapsed,
-  onForkContextCollapsedChange,
 }: ConversationTimelineProps) {
   const store = useHelmxExternalStore()
   const highlightedEntry = useHighlightedEntryForConversation(conversation.id)
@@ -98,31 +89,18 @@ export function ConversationTimeline({
   const entryActions = useTimelineEntryActions(conversation, onRequestEdit)
   const [jumpingLatest, setJumpingLatest] = useState(false)
   const [loadingNewer, setLoadingNewer] = useState(false)
-  const [uncontrolledFork, setUncontrolledFork] = useState(() => ({ conversationId: conversation.id, collapsed: defaultForkContextCollapsed(conversation) }))
   const rootRef = useRef<HTMLDivElement | null>(null)
   const forkBoundaryRef = useRef<HTMLDivElement | null>(null)
   const pendingForkAnchorRef = useRef<{ conversationId: number; offsetTop: number } | null>(null)
 
-  useEffect(() => {
-    setUncontrolledFork((p) => (p.conversationId === conversation.id ? p : { conversationId: conversation.id, collapsed: defaultForkContextCollapsed(conversation) }))
-  }, [conversation.id])
-
-  const setForkCollapsed = useCallback((next: boolean) => {
-    if (onForkContextCollapsedChange) onForkContextCollapsedChange(next)
-    else setUncontrolledFork({ conversationId: conversation.id, collapsed: next })
-  }, [conversation.id, onForkContextCollapsedChange])
-
-  // Deep paging may have trimmed the live end: the window is history, so live-tail affordances stay off until "Jump to latest".
-  const tailTrimmed = isConversationTailTrimmed(conversationDetail)
+  const {
+    items, visibleItems, tailTrimmed, forkPartition, isForkFolded, canCollapseFork, setForkCollapsed,
+    lastAssistantKey, lastHumanKey, latestProcessTurnKey, hasLiveTurn, queuedCount, activeFailure: activeFailureSegment,
+  } = view
   const shownLive = tailTrimmed ? undefined : live
   const isWorking = !tailTrimmed && conversation.status === 'working'
   const isCompacting = !tailTrimmed && conversation.contextUsage?.compacting === true
-  const forkPartition = useMemo(() => partitionForkTimelineItems(items, forkedFrom ?? conversation.forkedFrom ?? conversationDetail?.forkedFrom), [items, forkedFrom, conversation.forkedFrom, conversationDetail?.forkedFrom])
-  const effectiveForkCollapsed = forkContextCollapsed ?? (uncontrolledFork.conversationId === conversation.id ? uncontrolledFork.collapsed : defaultForkContextCollapsed(conversation))
   const hasForkBoundary = forkPartition.anchorEntryId !== undefined && forkPartition.inheritedItems.length > 0
-  const canCollapseFork = canCollapseForkContext(forkPartition, { isWorking, sendingPending })
-  const isForkFolded = canCollapseFork && effectiveForkCollapsed
-  const visibleItems = isForkFolded ? forkPartition.branchItems : items
 
   const toolCalls = useMemo(() => collectToolCallsByName(items), [items])
   const [toolCallsStore] = useState(() => createTimelineToolCallsStore(toolCalls))
@@ -131,23 +109,11 @@ export function ConversationTimeline({
   const displayModel = useModelDisplay()
   const modelBoundaries = useMemo(() => buildAssistantModelBoundaries(items, displayModel), [items, displayModel])
   const modelTagTurnKeys = useMemo(() => selectModelTagTurnKeys(items), [items])
-  // Without the live end no rendered turn is the latest one, so latest-turn affordances (regenerate, retry) stay off.
-  const { hasLiveTurn, queuedCount, lastAssistantKey, lastHumanKey, trailingAssistantKey } = useMemo(() => {
-    const tail = items.findLast(item => !isQueuedTimelineItem(item))
-    return {
-      hasLiveTurn: items.some(item => item.kind === 'assistant' && item.live),
-      queuedCount: items.reduce((count, item) => isQueuedTimelineItem(item) ? count + 1 : count, 0),
-      lastAssistantKey: tailTrimmed ? undefined : items.findLast(item => item.kind === 'assistant')?.key,
-      lastHumanKey: items.findLast(item => item.kind === 'human' && item.origin === 'human')?.key,
-      trailingAssistantKey: !tailTrimmed && tail?.kind === 'assistant' ? tail.key : undefined,
-    }
-  }, [items, tailTrimmed])
-  const latestProcessTurnKey = useMemo(() => findLatestProcessTurnKey(visibleItems), [visibleItems])
 
   const renderedTailFingerprint = useMemo(() => {
     const last = items.at(-1)
     return last?.kind === 'assistant'
-      ? last.segments.map((s) => (s.kind === 'step-group' ? `g:${s.stepCount}:${s.active ? 1 : 0}` : s.kind === 'tool' ? `t:${s.tool.key}:${s.tool.status}` : s.kind === 'failure' ? `f:${s.key}:${s.attempts.length}` : `x:${s.text.length}`)).join(',')
+      ? last.segments.map((s) => (s.kind === 'thinking' ? `h:${s.key}:${s.thinking.active ? 1 : 0}` : s.kind === 'tool' ? `t:${s.tool.key}:${s.tool.status}` : s.kind === 'failure' ? `f:${s.key}:${s.attempts.length}` : `x:${s.text.length}`)).join(',')
       : ''
   }, [items])
   const contentFingerprint = `${conversation.status}:${isCompacting ? 1 : 0}:${shownLive?.updatedAt ?? 0}:${shownLive?.thinking?.length ?? 0}:${shownLive?.text.length ?? 0}:${shownLive?.queuedInputs?.map((q) => `${q.id}:${q.mode}`).join(',') ?? ''}`
@@ -276,12 +242,6 @@ export function ConversationTimeline({
   const showQueuedIdleNotice = !isWorking && conversation.status !== 'blocked' && conversation.status !== 'error' && !isCompacting && !sendingPending && queuedCount > 0
 
   const showActiveError = conversation.status === 'error' && !tailTrimmed
-  const activeFailureTurn = showActiveError && conversation.failureTaskId !== undefined ? visibleItems.findLast((item) =>
-    item.kind === 'assistant' && item.segments.some((s) => s.kind === 'failure' && s.attempts.at(-1)?.taskId === conversation.failureTaskId),
-  ) : undefined
-  const activeFailureSegment = activeFailureTurn?.kind === 'assistant' ? activeFailureTurn.segments.findLast((s): s is TurnFailureSegment =>
-    s.kind === 'failure' && s.attempts.at(-1)?.taskId === conversation.failureTaskId,
-  ) : undefined
   const errorNotice = showActiveError ? (
     <div ref={scroll.errorNoticeRef} className="timeline-error-notice-wrap">
       <TurnErrorNotice key={conversation.failureTaskId} failure={activeFailureSegment} conversation={conversation} editTarget={latestRetryTarget} onRequestEdit={onRequestEdit} onContinueTurn={entryActions.continueTurn} onClearTurnError={entryActions.clearTurnError} />
@@ -329,11 +289,11 @@ export function ConversationTimeline({
       >
         {modelBoundary ? <AssistantModelBoundary model={modelBoundary.model} label={modelBoundary.label} /> : null}
         <AssistantTurnView
-          turn={item}
-          activeFailure={activeFailureTurn === item && activeFailureSegment ? { key: activeFailureSegment.key, notice: errorNotice } : undefined}
+          turn={item} presentation={view.presentationFor(item)}
+          activeFailure={activeFailureSegment && item === view.failureTurn ? { key: activeFailureSegment.key, notice: errorNotice } : undefined}
           conversation={conversation}
           isLatestTurn={item.key === lastAssistantKey}
-          isTrailingTurn={item.key === trailingAssistantKey}
+          isTrailingTurn={item === view.trailing}
           modelTagVisible={modelTagTurnKeys.has(item.key)}
           isLatestProcessTurn={item.key === latestProcessTurnKey}
           onInspectTool={scroll.pauseFollowingForInspection}

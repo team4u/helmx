@@ -48,7 +48,7 @@ async function openProcess(host: HTMLElement) {
   }
 }
 
-test('isAssistantTurnBusy：live、最新 working/blocked、running 工具、active step-group、已结算派工', () => {
+test('isAssistantTurnBusy：live、最新 working/blocked、running 工具、active thinking、已结算派工', () => {
   assert.equal(isAssistantTurnBusy(makeTurn([{ kind: 'text', key: 'txt:1', text: '输出…' }], { live: true }), { id: 1, status: 'idle' }), true)
   const textTurn = makeTurn([{ kind: 'text', key: 'txt:1', text: '已有输出' }])
   assert.equal(isAssistantTurnBusy(textTurn, { id: 1, status: 'working' }, { isLatestTurn: true }), true)
@@ -56,7 +56,7 @@ test('isAssistantTurnBusy：live、最新 working/blocked、running 工具、act
   assert.equal(isAssistantTurnBusy(textTurn, { id: 1, status: 'working' }, { isLatestTurn: false }), false)
 
   assert.equal(isAssistantTurnBusy(makeTurn([{ kind: 'tool', key: 't:1', tool: { key: 't:1', toolName: 'bash', status: 'running', isError: false } }]), { id: 1, status: 'idle' }), true)
-  assert.equal(isAssistantTurnBusy(makeTurn([{ kind: 'step-group', key: 'g:1', stepCount: 1, active: true, steps: [{ kind: 'thinking', thinking: { key: 'th:1', text: '思考中' } }] }], { key: 'turn:2', entryIds: [2] }), { id: 1, status: 'idle' }), true)
+  assert.equal(isAssistantTurnBusy(makeTurn([{ kind: 'thinking', key: 'th:1', thinking: { key: 'th:1', text: '思考中', active: true } }], { key: 'turn:2', entryIds: [2] }), { id: 1, status: 'idle' }), true)
 
   const bgTurn = makeTurn([{ kind: 'tool', key: 't:wf', tool: { key: 't:wf', toolName: 'background_job', callId: 'call_bg_1', status: 'done', isError: false } }])
   assert.equal(isAssistantTurnBusy(bgTurn, { id: 1, status: 'working' }, { isLatestTurn: true }), true)
@@ -69,13 +69,10 @@ test('isAssistantTurnBusy：live、最新 working/blocked、running 工具、act
     assert.equal(isAssistantTurnBusy(subTurn, { id: 1, status: 'idle' }), true)
   }
 
-  const sgTurn = makeTurn([{
-    kind: 'step-group', key: 'group', stepCount: 2, active: false,
-    steps: [
-      { kind: 'tool', tool: { key: 't', callId: 'call', toolName: 'custom_tool', status: 'done', isError: false } },
-      { kind: 'tool', tool: { key: 'no-id', toolName: 'custom_tool', status: 'done', isError: false } },
-    ],
-  }], { key: 'g' })
+  const sgTurn = makeTurn([
+    { kind: 'tool', key: 't', tool: { key: 't', callId: 'call', toolName: 'custom_tool', status: 'done', isError: false } },
+    { kind: 'tool', key: 'no-id', tool: { key: 'no-id', toolName: 'custom_tool', status: 'done', isError: false } },
+  ], { key: 'g' })
   assert.equal(isAssistantTurnBusy(sgTurn, { id: 1 }), false)
 })
 

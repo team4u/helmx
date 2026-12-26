@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react'
 import { CONVERSATION_THREADS_SLOT, type ConversationSummary, type ConversationThreadAnchors } from '@helmx/protocol/browser'
 import { useHelmxSelector, usePluginCatalogReady, useStoreActions } from '../../lib/store-context.js'
 import { matchesUiScope } from '../../lib/types.js'
-import type { TimelineItem } from '../timeline-model.js'
+import { turnTools, type TimelineItem } from '../timeline-model.js'
 
 const noAnchors: readonly ConversationThreadAnchors[] = []
 
@@ -35,10 +35,8 @@ export function useThreadView(conversation: ConversationSummary | undefined, sta
       if (item.kind === 'human') return item.entryId && entries.has(item.entryId) ? { entryIds: [item.entryId] } : undefined
       if (item.kind !== 'assistant') return
       const callIds: string[] = []
-      if (calls.size) for (const segment of item.segments) {
-        for (const step of segment.kind === 'step-group' ? segment.steps : [segment]) {
-          if (step.kind === 'tool' && step.tool.callId && calls.has(step.tool.callId)) callIds.push(step.tool.callId)
-        }
+      if (calls.size) for (const tool of turnTools(item.segments)) {
+        if (tool.callId && calls.has(tool.callId)) callIds.push(tool.callId)
       }
       if (callIds.length || item.entryIds.some(entry => entries.has(entry))) return { entryIds: item.entryIds, callIds }
     }

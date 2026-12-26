@@ -6,12 +6,11 @@ import type { WebMessageTranslator } from '../i18n/catalog.js'
 import { formatDurationMs, formatStopwatchMs } from '../lib/format.js'
 import { useSseConnected } from '../lib/store-context.js'
 import { summarizeStepGroup, type StepGroupSummary } from './tool-body-model.js'
-import { appliedDiffTotals, type TurnProcessState } from './tool-execution-model.js'
+import { appliedDiffTotals, type TurnBlock, type AssistantTurnPresentation } from './tool-execution-model.js'
 import { commandProgress, isCommand, keepSettledOutput, recentConversationActivity, stepActivity, type ActivityOutput, type ActivityRow } from './conversation-activity-model.js'
 import { ActivityItem, ConversationActivityFeed } from './ConversationActivityLine.js'
 import { TraceDetails, TraceRow, type DetailSelection } from './TimelineRows.js'
 import { useStepGroupScroll } from './use-step-group-scroll.js'
-import type { AssistantSegment, FoldableStep } from './timeline-model.js'
 
 const PROCESS_TITLES = {
   running: 'conv.turn.processRunning', blocked: 'status.awaitingApproval',
@@ -19,16 +18,13 @@ const PROCESS_TITLES = {
 } as const
 const PREVIEW_LINES = 4
 
-type Block = Exclude<AssistantSegment, { kind: 'step-group' }>
 interface TurnProcessProps {
-  records: readonly AssistantSegment[]
-  visibleBlocks?: readonly Block[]
-  state: TurnProcessState
+  presentation: AssistantTurnPresentation
   conversationId: number
   elapsed?: string
   showShortcutHint?: boolean
   onInspect?: () => void
-  renderBlock: (block: Block) => ReactNode
+  renderBlock: (block: TurnBlock) => ReactNode
   onOpenDetail: (key: string, trigger: HTMLButtonElement) => void
 }
 
@@ -59,7 +55,8 @@ function buildStepTimingTooltip(
   return details && shortcutHint ? `${details}\n${shortcutHint}` : details || shortcutHint
 }
 
-export function TurnProcess({ records, visibleBlocks, state, conversationId, elapsed, showShortcutHint, onInspect, renderBlock, onOpenDetail }: TurnProcessProps) {
+export function TurnProcess({ presentation, conversationId, elapsed, showShortcutHint, onInspect, renderBlock, onOpenDetail }: TurnProcessProps) {
+  const { processBlocks: records, steps, visibleBlocks, processState: state } = presentation
   const { t } = useWebLocale()
   const bodyId = useId()
   const [open, setOpen] = useState(false)
@@ -67,7 +64,6 @@ export function TurnProcess({ records, visibleBlocks, state, conversationId, ela
   const [selected, setSelected] = useState<DetailSelection | null>(null)
   const live = state === 'running' || state === 'blocked'
   const connected = useSseConnected()
-  const steps = useMemo(() => records.flatMap<FoldableStep>(block => block.kind === 'step-group' ? block.steps : []), [records])
   const now = useSharedNowMs(connected && state === 'running' && steps.some(step => step.kind === 'tool' && step.tool.status === 'running' && step.tool.quietSince !== undefined && isCommand(step.tool)))
   const scroll = useStepGroupScroll({ enabled: open && !full, live, steps, onInspect: () => onInspect?.() })
   const summary = useMemo(() => summarizeStepGroup(steps), [steps])
@@ -85,7 +81,7 @@ export function TurnProcess({ records, visibleBlocks, state, conversationId, ela
     if (output.length !== seen.length || output.some((line, i) => line.key !== seen[i]?.key)) remember(output)
   }
   // A remote approval can move the open step out of the log, even removing the last group.
-  const moved = selected && visibleBlocks?.find(block => block.kind === 'tool' && block.key === selected.key)
+  const moved = selected && visibleBlocks.find(block => block.kind === 'tool' && block.key === selected.key)
   const detailSteps = moved?.kind === 'tool' ? [moved] : steps
 
   // Without tool time anchors, the cumulative duration may double-count parallel work.
@@ -97,7 +93,7 @@ export function TurnProcess({ records, visibleBlocks, state, conversationId, ela
   const inspect = (key: string, trigger: HTMLButtonElement) => {
     if (open) scroll.inspect()
     else onInspect?.()
-    if (records.some(block => block.kind === 'tool' && block.key === key)) onOpenDetail(key, trigger)
+    if (records.some(block => block.kind === 'tool' && block.key === key && block.placement !== 'step')) onOpenDetail(key, trigger)
     else setSelected({ key, trigger })
   }
   const renderRow = (row: ActivityRow) => {
@@ -139,12 +135,13 @@ export function TurnProcess({ records, visibleBlocks, state, conversationId, ela
         aria-label={open && !full ? title : undefined} tabIndex={open && !full ? 0 : undefined}
         onScroll={scroll.onScroll} onWheel={scroll.onWheel} onTouchStart={scroll.onTouchStart} onTouchMove={scroll.onTouchMove}>
         <div className="trace-group-steps" ref={scroll.contentRef}>
-          {records.map(block => block.kind === 'step-group'
-            ? open && block.steps.map(step => <Fragment key={step.kind === 'tool' ? step.tool.key : step.thinking.key}>
-                {item(stepActivity(step))}
-                {step.kind === 'tool' && commandProgress(step.tool, 2, now).map(line => item(line))}
-              </Fragment>)
-            : renderBlock(block))}
+          {records.map(block => {
+            if (block.kind !== 'thinking' && (block.kind !== 'tool' || block.placement !== 'step')) return renderBlock(block)
+            return open && <Fragment key={block.key}>
+              {item(stepActivity(block))}
+              {block.kind === 'tool' && commandProgress(block.tool, 2, now).map(line => item(line))}
+            </Fragment>
+          })}
         </div>
       </div>
       {open && !full && scroll.showLatest && <div className="trace-process-latest">

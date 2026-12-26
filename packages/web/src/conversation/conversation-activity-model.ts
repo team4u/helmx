@@ -171,15 +171,9 @@ export function recentConversationActivity(blocks: readonly AssistantSegment[], 
       const text = publicLine(block.text).replace(/^#{1,6}\s+/, '').replace(/\*\*|`/g, '').trim()
       if (text && text !== phase) add({ kind: 'note', key: block.key, text })
     } else if (block.kind === 'tool') inspect(block.tool)
-    else if (block.kind === 'step-group') {
-      for (const step of block.steps) {
-        if (step.kind === 'tool') inspect(step.tool)
-        else {
-          files = undefined
-          lastThought = stepActivity(step)
-          if (step.thinking.active) thinking = { kind: 'thinking', key: step.thinking.key, text: step.thinking.text, active: true }
-        }
-      }
+    else if (block.kind === 'thinking') {
+      lastThought = stepActivity(block)
+      if (block.thinking.active) thinking = { kind: 'thinking', key: block.key, text: block.thinking.text, active: true }
     }
   }
   const running = recent.filter(isRunningTool)

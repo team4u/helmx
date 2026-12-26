@@ -33,7 +33,7 @@ import { ConversationTitleGroup } from './conversation-pane/ConversationTitleGro
 import { useConversationPaneActions, useConversationPaneOutline, useConversationPaneTimeline } from './conversation-pane/pane-hooks.js'
 import { ConversationTimeline } from './ConversationTimeline.js'
 import { ConversationVisibilityContext } from './conversation-visibility-context.js'
-import { canCollapseForkContext, defaultForkContextCollapsed, partitionForkTimelineItems } from './fork-context-model.js'
+import { useTimelineView } from './use-timeline-view.js'
 import { selectEmptyPinnedStarters, type PromptTemplateModelPreset } from './prompt-templates-model.js'
 import type { EditRequestTarget } from './timeline-model.js'
 import { useWorkbenchTabs } from './workbench-hooks.js'
@@ -87,27 +87,14 @@ export function ConversationPane({ conversationId, initialEntryId, isSplit, onOp
   const [editingEntryId, setEditingEntryId] = useState<number | null>(null)
   const [sendingInFlight, setSendingInFlight] = useState(false)
   const [confirmAction, setConfirmAction] = useState<ConversationConfirmAction | null>(null)
-  const [forkCollapseState, setForkCollapseState] = useState<{ conversationId: number; collapsed: boolean } | null>(() =>
-    conversation !== undefined ? { conversationId, collapsed: defaultForkContextCollapsed(conversation) } : null,
-  )
   const prefillTickRef = useRef(0)
   const prevConvIdRef = useRef(conversationId)
-
-  useEffect(() => {
-    if (conversation === undefined) return
-    setForkCollapseState((prev) => prev !== null && prev.conversationId === conversationId ? prev : { conversationId, collapsed: defaultForkContextCollapsed(conversation) })
-  }, [conversationId, conversation])
-
-  const effectiveForkCollapsed = forkCollapseState !== null && forkCollapseState.conversationId === conversationId ? forkCollapseState.collapsed : defaultForkContextCollapsed(conversation)
-  const handleForkCollapsedChange = useCallback((collapsed: boolean): void => setForkCollapseState({ conversationId, collapsed }), [conversationId])
 
   const sendingPending = conversation !== undefined ? sendingPendingVisible(sendingInFlight, conversation.status) : false
   // A trimmed live end is history: an in-flight send belongs to the unloaded side and reappears on "Jump to latest".
   const visibleSendingPending = tailTrimmed ? false : sendingPending
-  const forkPartition = useMemo(() => partitionForkTimelineItems(timelineItems, forkedFrom), [timelineItems, forkedFrom])
-  const isForkFolded = canCollapseForkContext(forkPartition, { isWorking, sendingPending }) && effectiveForkCollapsed
-  const outlineTimelineItems = isForkFolded ? forkPartition.branchItems : timelineItems
-  const outline = useConversationPaneOutline(conversationId, outlineTimelineItems, isForkFolded ? false : hasEarlierHistory, conversation?.status)
+  const view = useTimelineView(timelineItems, conversation, { forkedFrom, tailTrimmed, sendingPending: visibleSendingPending })
+  const outline = useConversationPaneOutline(conversationId, view, hasEarlierHistory, conversation?.status)
   const actions = useConversationPaneActions(conversationId, conversation)
   const ready = detail !== undefined
   const [entryError, setEntryError] = useState<'missing' | 'unavailable'>()
@@ -229,7 +216,7 @@ export function ConversationPane({ conversationId, initialEntryId, isSplit, onOp
         conversation={conversation} isSplit={isSplit} isCompacting={isCompacting}
         compactPending={actions.actionPending === 'compact' || isCompacting} actionPending={actions.actionPending}
         archived={isConversationArchived(conversation)} canManageArchive={isConversationArchivable(conversation)}
-        outline={outline} timelineHasItems={outlineTimelineItems.length > 0}
+        outline={outline} timelineHasItems={view.visibleItems.length > 0}
         workbench={{ tabs: workbenchTabs, active: useGlobalWorkbench ? workbenchActive : undefined }}
         onRestoreRightStage={restoreRightStage ? expandRightStage : undefined}
         menuGroups={menuGroups} moreOpen={moreOpen} onMoreOpenChange={setMoreOpen} runAction={actions.runAction}
@@ -253,11 +240,10 @@ export function ConversationPane({ conversationId, initialEntryId, isSplit, onOp
             const anchors = threads.match?.(item)
             return anchors && threadSlot({ mode: 'inline', ...anchors })
           } : undefined}
-          conversation={conversation} detailEntries={detailEntries} timelineItems={timelineItems} readingActive={staged && !showMap && !assistantHome}
+          conversation={conversation} detailEntries={detailEntries} view={view} readingActive={staged && !showMap && !assistantHome}
           editingEntryId={editingEntryId} sendingPending={visibleSendingPending} outlineOpen={outline.open}
           outlineScrollRequest={outline.scrollRequest} onActiveOutlineChange={outline.onActiveAnchorChange}
           {...(live !== undefined ? { live } : {})} starters={pinnedStarters.length > 0 ? pinnedStarters : undefined}
-          forkedFrom={forkedFrom} forkContextCollapsed={effectiveForkCollapsed} onForkContextCollapsedChange={handleForkCollapsedChange}
           onRequestEdit={requestEdit} onRequestStarter={requestStarter}
         />
         </KeepAliveBoundary>

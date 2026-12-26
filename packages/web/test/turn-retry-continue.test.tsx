@@ -28,12 +28,7 @@ function collectTurn(turn: AssistantTurn) {
   for (const seg of turn.segments) {
     if (seg.kind === 'text') texts.push(seg.text)
     else if (seg.kind === 'tool') toolNames.push(seg.tool.toolName)
-    else if (seg.kind === 'step-group') {
-      for (const s of seg.steps) {
-        if (s.kind === 'thinking') thinking.push(s.thinking.text)
-        else if (s.kind === 'tool') toolNames.push(s.tool.toolName)
-      }
-    }
+    else if (seg.kind === 'thinking') thinking.push(seg.thinking.text)
   }
   return { texts, thinking, toolNames }
 }

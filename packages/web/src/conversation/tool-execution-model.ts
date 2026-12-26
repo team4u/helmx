@@ -2,83 +2,76 @@
 import { resolveLocalizedText, type HelmxLocale } from '@helmx/protocol/browser'
 import { activityTarget, publicLine } from './conversation-activity-model.js'
 import { checkEditToolResult } from './edit-diff-model.js'
-import { toolPublicText, toolAnswerPlacement, toolStatusIcon, toolSummaryText, type AssistantSegment, type AssistantTurn, type ToolTrace, type TimelineItem } from './timeline-model.js'
+import { toolPlacement, toolPublicText, type ToolPlacement } from './tool-placement.js'
+import { isPendingTool, type FoldableStep, toolStatusIcon, toolSummaryText, type AssistantSegment, type AssistantTurn, type ToolTrace, type TimelineItem } from './timeline-model.js'
 import type { TurnTouchedFile } from './turn-touched-files.js'
 
 export const isToolFailed = (t: ToolTrace): boolean => t.isError || t.status === 'error'
 
-type AnswerBlock = Extract<AssistantSegment, { kind: 'text' | 'tool' }>
+export type TurnRecord = Exclude<AssistantSegment, { kind: 'tool' }>
+  | (Extract<AssistantSegment, { kind: 'tool' }> & { placement: ToolPlacement })
+export type TurnBlock = Exclude<TurnRecord, { kind: 'thinking' }>
+type AnswerBlock = Extract<TurnBlock, { kind: 'text' | 'tool' }>
 export type TurnProcessState = 'running' | 'blocked' | 'interrupted' | 'settled'
 export type AssistantTurnAnswerState = 'provisional' | 'complete' | 'interrupted' | 'empty'
 export interface AssistantTurnPresentation {
-  readonly processBlocks: ReadonlyArray<AssistantSegment>
-  readonly visibleBlocks: ReadonlyArray<Exclude<AssistantSegment, { kind: 'step-group' }>>
+  readonly processBlocks: readonly TurnRecord[]
+  readonly visibleBlocks: readonly TurnBlock[]
+  readonly steps: readonly FoldableStep[]
   readonly copyText: string
   readonly processState: TurnProcessState
   readonly hasOpenProcess: boolean
   readonly answerState: AssistantTurnAnswerState
 }
 
-function hasRunningTool(block: AssistantSegment): boolean {
-  if (block.kind === 'tool') return block.tool.status === 'running' || block.tool.status === 'unknown'
-  if (block.kind === 'step-group') return block.steps.some((step) => step.kind === 'tool' && (step.tool.status === 'running' || step.tool.status === 'unknown'))
-  return false
-}
-
-/**
- * Projects a turn into process, reply text and actionable results.
- * The projection stays in Web because persisted entries and live frames describe facts, not presentation roles.
- */
+/** One ordered pass assigns records to the log, the reply and its follow-up actions. */
 export function presentAssistantTurn(turn: AssistantTurn, options: { blocked?: boolean; activeFailureKey?: string } = {}): AssistantTurnPresentation {
-  // External traces can leave a newline after the final tool.
-  const blocks = turn.segments.filter(block => block.kind !== 'text' || block.text.trim())
-  const hasOpenProcess = options.blocked === true || blocks.some(hasRunningTool)
-  const canPresentAnswer =
-    turn.isFinalChunk !== false &&
-    turn.endedWithFailure !== true &&
-    turn.interrupted !== true &&
-    !hasOpenProcess
-
-  const processBlocks: AssistantSegment[] = []
-  const visibleBlocks: Exclude<AssistantSegment, { kind: 'step-group' }>[] = []
-  const last = blocks.at(-1)
+  const processBlocks: TurnRecord[] = []
+  const steps: FoldableStep[] = []
+  const visibleBlocks: TurnBlock[] = []
+  const actions: AnswerBlock[] = []
+  const last = turn.segments.findLast(block => block.kind !== 'text' || block.text.trim())
   const failureKey = options.activeFailureKey ?? (last?.kind === 'failure' && turn.endedWithFailure ? last.key : undefined)
-  const actions: Extract<AnswerBlock, { kind: 'tool' }>[] = []
-  // Keep prose on both sides of an inline card together when execution resumes.
-  // Without a card only the trailing run is a reply. Follow-up actions never change this boundary.
+  let hasOpenProcess = options.blocked === true
+  let hasCard = false
+
+  // A completed inline figure anchors adjacent prose when more tools follow. A suggestion never does.
   const pending: AnswerBlock[] = []
-  const flush = (trailing = false) => {
-    // A later running call cannot revoke an earlier inline figure or its surrounding prose.
-    const confirmed = !trailing && pending.some(block => block.kind === 'tool')
+  const flush = (showText: boolean) => {
     for (const block of pending) {
-      if (block.kind === 'tool' || confirmed || (trailing && canPresentAnswer)) visibleBlocks.push(block)
+      if (block.kind === 'tool' || showText) visibleBlocks.push(block)
       else processBlocks.push(block)
     }
     pending.length = 0
   }
-  for (const block of blocks) {
+  for (const segment of turn.segments) {
+    const block: TurnRecord = segment.kind === 'tool' ? { ...segment, placement: toolPlacement(segment.tool) } : segment
+    if (block.kind === 'text' && !block.text.trim()) continue
     if (block.kind === 'text' && !block.interim) {
       pending.push(block)
       continue
     }
-    if (block.kind === 'tool') {
-      const placement = toolAnswerPlacement(block.tool)
-      if (placement) {
-        if (placement === 'after-answer') actions.push(block)
-        else pending.push(block)
-        continue
-      }
+    if (isPendingTool(block)) hasOpenProcess = true
+    if (block.kind === 'tool' && (block.placement === 'answer' || block.placement === 'after-answer')) {
+      hasCard = true
+      if (block.placement === 'after-answer') actions.push(block)
+      else pending.push(block)
+      continue
     }
-    flush()
-    // Standalone rows stay mounted in generation order, including when the execution log is closed.
-    const standalone = block.kind === 'tool' && (block.tool.toolView?.spec.placement ?? 'process') === 'process'
-    if (standalone || (block.kind === 'failure' && block.key === failureKey)) visibleBlocks.push(block)
-    else processBlocks.push(block)
+    flush(pending.some(item => item.kind === 'tool'))
+    if (block.kind === 'tool' && (block.placement === 'decision' || block.placement === 'record') ||
+        block.kind === 'failure' && block.key === failureKey) {
+      visibleBlocks.push(block)
+    } else {
+      processBlocks.push(block)
+      if (block.kind === 'thinking' || block.kind === 'tool' && block.placement === 'step') steps.push(block)
+    }
   }
-  flush(true)
-  for (const action of actions) visibleBlocks.push(action)
+  const canPresentAnswer = turn.isFinalChunk !== false && !turn.endedWithFailure && !turn.interrupted && !hasOpenProcess
+  flush(canPresentAnswer)
+  visibleBlocks.push(...actions)
   const copyText = canPresentAnswer ? visibleBlocks.findLast(block => block.kind === 'text')?.text ?? '' : ''
-  const hasAnswer = !!copyText || visibleBlocks.some(block => block.kind === 'tool' && toolAnswerPlacement(block.tool))
+  const hasAnswer = !!copyText || hasCard
   const answerState: AssistantTurnAnswerState = turn.interrupted === true
     ? 'interrupted'
     : !canPresentAnswer || !hasAnswer
@@ -88,11 +81,11 @@ export function presentAssistantTurn(turn: AssistantTurn, options: { blocked?: b
         : 'complete'
   const processState: TurnProcessState = turn.endedWithFailure && !failureKey ? 'interrupted'
     : options.blocked ? 'blocked' : turn.live ? 'running' : 'settled'
-  return { processBlocks, visibleBlocks, copyText, hasOpenProcess, answerState, processState }
+  return { processBlocks, visibleBlocks, steps, copyText, hasOpenProcess, answerState, processState }
 }
 
-export function findLatestProcessTurnKey(items: ReadonlyArray<TimelineItem>): string | undefined {
-  return items.findLast(item => item.kind === 'assistant' && presentAssistantTurn(item).processBlocks.length > 0)?.key
+export function findLatestProcessTurnKey(items: readonly TimelineItem[], presentationFor = presentAssistantTurn): string | undefined {
+  return items.findLast(item => item.kind === 'assistant' && presentationFor(item).processBlocks.length > 0)?.key
 }
 
 export function toolLinePresentation(tool: ToolTrace, locale: HelmxLocale, target?: string) {
@@ -139,16 +132,4 @@ export function summarizeTurnTouchedFiles(files: ReadonlyArray<TurnTouchedFile>)
     if (f.addedLines !== undefined || f.removedLines !== undefined) { hasDiffStats = true; totalAddedLines += f.addedLines ?? 0; totalRemovedLines += f.removedLines ?? 0 }
   }
   return { fileCount: files.length, editCount, writeCount, totalAddedLines, totalRemovedLines, hasDiffStats }
-}
-
-export interface TurnExecutionOutcomeSummary { readonly hasExecutionSteps: boolean; readonly toolCount: number; readonly errorCount: number; readonly runningCount: number; readonly hasFinalText: boolean }
-export function summarizeTurnExecution(turn: AssistantTurn): TurnExecutionOutcomeSummary {
-  let toolCount = 0, errorCount = 0, runningCount = 0, hasFinalText = false, hasExecutionSteps = false
-  const countTool = (t: ToolTrace) => { toolCount++; if (isToolFailed(t)) errorCount++; if (t.status === 'running') runningCount++ }
-  for (const seg of turn.segments) {
-    if (seg.kind === 'text') { if (seg.text.trim()) hasFinalText = true }
-    else if (seg.kind === 'step-group') { hasExecutionSteps = true; for (const s of seg.steps) if (s.kind === 'tool') countTool(s.tool) }
-    else if (seg.kind === 'tool') { hasExecutionSteps = true; countTool(seg.tool) }
-  }
-  return { hasExecutionSteps, toolCount, errorCount, runningCount, hasFinalText }
 }
