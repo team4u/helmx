@@ -6,7 +6,7 @@ import { actPointerDown, clickMenuItem, getByRole } from './helpers/dom-interact
 import { beforeAll, beforeEach, test } from 'vitest'
 import { createBuiltinHostHarness } from './helpers/builtin-clients.js'
 import { actClick, actType, buttonByText, ensureHappyDom, mustQuery, resetHappyDom } from './helpers/dom-harness.js'
-import { makeConversation } from './helpers/fixtures.js'
+import { deferred, makeConversation } from './helpers/fixtures.js'
 
 ensureHappyDom()
 const scope = { pluginId: 'builtin:projects', id: 'alpha' }
@@ -77,7 +77,7 @@ test('a missing sender is not replaced with the recipient, and stored or pending
     assert.match(container.textContent!, /Report delivery pending/)
     assert.doesNotMatch(container.textContent!, /Delivered to/)
     await actClick(buttonByText(container, 'Work details'))
-    assert.match(container.textContent!, /Review design.*Reviewed/)
+    assert.match(container.textContent!, /Reviewed.*Review design/)
     assert.doesNotMatch(container.textContent!, /Open conversation/)
     assert.ok(!container.querySelector('.helmx-list-row-trigger'))
   })
@@ -94,7 +94,7 @@ const evidence = [{ conversationId: 3, entryId: 25, artifactId: 'audit', runId: 
 const current = { ...task, revision: 2, reportId, summary: 'Rechecked on tablet', kind: 'result', delivery: 'delivered', evidence }
 function historyFixture() {
   const state = { phase: 'review', ownerVersion: 0, stopping: false, ownerConversationId: 1 as number | undefined, revision: 2, reports: [current], fail: false,
-    closed: false, unavailable: [] as string[] }
+    closed: false, delay: undefined as Promise<void> | undefined, unavailable: [] as string[] }
   const h = createBuiltinHostHarness({ pluginId, conversations: [makeConversation(1), makeConversation(2), makeConversation(3)],
     docs: { revision: { revision: 1 }, 'scope-directory': null }, onAction: (_, action, input) => {
       const { ownerConversationId, ownerVersion, phase, revision, reports } = state
@@ -111,6 +111,7 @@ function historyFixture() {
       }
       assert.equal(action, 'work_update')
       if (state.fail) throw new Error('Lost response')
+      if (state.delay) return state.delay
       if (input.operation === 'accept') state.phase = 'completed'
       if (input.operation === 'takeover') { state.ownerConversationId = Number(input.conversationId); state.ownerVersion++ }
       return { ...work, phase: state.phase, ownerConversationId: state.ownerConversationId, ownerVersion: state.ownerVersion }
@@ -130,7 +131,7 @@ test('history pages all work, loads one record, keeps old evidence and accepts o
   await h.withMount(h.view(), async () => {
     await h.open()
     assert.deepEqual(h.logs.actions[1]?.input, { conversationId: 1, includeClosed: true, limit: 10, offset: 10 })
-    assert.match(dialog().textContent!, /Awaiting review.*Rev 2.*Owner #1.*Include tablet.*Earlier rev 1.*Late result.*Rechecked on tablet.*run-42/)
+    assert.match(dialog().textContent!, /Awaiting review.*Rev 2.*Owner #1.*Rechecked on tablet.*run-42.*Include tablet.*Earlier rev 1.*Late result/)
     await actClick(buttonByText(dialog(), 'Accept delivery'))
     assert.match(confirm().textContent!, /Rechecked on tablet/)
     assert.doesNotMatch(confirm().textContent!, /Late result/)
@@ -219,15 +220,16 @@ test('a confirmation cannot accept an older revision after a second device updat
   })
 })
 
-async function reviewHandoff(label: string, name: RegExp) {
+async function selectOwner(label: string, name: RegExp) {
   await actClick(buttonByText(dialog(), label))
-  assert.ok(buttonByText(dialog(), 'Review handoff').disabled)
+  assert.ok(buttonByText(dialog(), 'Confirm handoff').disabled)
   await actClick(getByRole(dialog(), 'combobox', { name: 'New owner' }))
   const list = getByRole(document.body, 'listbox')
   const choices = list.textContent!
   await actClick(getByRole(list, 'option', { name }))
   assert.ok(!document.querySelector('[role="alertdialog"]'))
-  await actClick(buttonByText(dialog(), 'Review handoff'))
+  assert.ok(!buttonByText(dialog(), 'Confirm handoff').disabled)
+  assert.equal(document.querySelectorAll('[role="dialog"]').length, 1)
   return choices
 }
 
@@ -244,21 +246,26 @@ test('handoff explicitly targets an independent assistant, preserves the origina
     byConversation: { 1: 'alpha', 2: 'alpha', 8: 'old' } }, scope.pluginId)
   await h.withMount(h.view(), async () => {
     await h.open()
-    const choices = await reviewHandoff('Hand off', /#4 · Planning/)
+    const choices = await selectOwner('Hand off', /#4 · Planning/)
     assert.match(choices, /#2.*Design/)
     assert.match(choices, /#3.*personal.*#4.*personal/)
     assert.doesNotMatch(choices, /#[15678]/)
-    assert.match(confirm().textContent!, /#4 · Planning · personal · Independent.*Owner #1.*Requested by #1 · Worker #2/)
-    assert.match(confirm().textContent!, /Original request.*Review design.*Include tablet.*Rechecked on tablet.*Evidence #3.*25.*audit.*run-42/)
-    await actClick(buttonByText(confirm(), 'Cancel'))
+    const summary = getByRole(dialog(), 'region', { name: 'Handoff summary', selector: 'section' })
+    assert.match(summary.textContent!, /Current owner#1.*New owner#4 · Planning · personal · Independent.*Worker#2/)
+    assert.match(summary.textContent!, /worker stays the same.*future reports.*accept or cancel/)
+    const context = buttonByText(summary, 'Requirements, revisions and evidence')
+    assert.equal(context.getAttribute('aria-expanded'), 'false')
+    assert.doesNotMatch(dialog().textContent!, /Include tablet|audit|Accept delivery/)
+    await actClick(context)
+    assert.match(summary.textContent!, /Original request.*Review design.*Include tablet.*Rechecked on tablet.*Evidence #3.*25.*audit.*run-42/)
+    await actClick(buttonByText(dialog(), 'Cancel'))
     assert.deepEqual(h.writes(), [])
+    await selectOwner('Hand off', /#4 · Planning/)
     h.state.fail = true
-    await actClick(buttonByText(dialog(), 'Review handoff'))
-    await actClick(buttonByText(confirm(), 'Confirm handoff'))
+    await actClick(buttonByText(dialog(), 'Confirm handoff'))
     assert.match(dialog().textContent!, /Lost response/)
     h.state.fail = false
-    await actClick(buttonByText(dialog(), 'Review handoff'))
-    await actClick(buttonByText(confirm(), 'Confirm handoff'))
+    await actClick(buttonByText(dialog(), 'Confirm handoff'))
     assert.equal(h.writes().length, 2)
     assert.deepEqual(h.writes()[1], h.writes()[0])
     const { requestId, ...write } = h.writes()[0]!
@@ -283,11 +290,11 @@ for (const owner of [undefined, 1]) test(`the worker can assign an interrupted j
     assert.doesNotMatch(dialog().textContent!, /Assign owner/)
     h.state.phase = 'blocked'
     await act(async () => h.publishDoc('revision', { revision: 2 }))
-    await reviewHandoff('Assign owner', /#3 ·/)
-    assert.match(confirm().textContent!, /Blocked/)
+    await selectOwner('Assign owner', /#3 ·/)
+    assert.match(dialog().textContent!, /Blocked/)
 
     assert.deepEqual(h.writes(), [])
-    await actClick(buttonByText(confirm(), 'Confirm handoff'))
+    await actClick(buttonByText(dialog(), 'Confirm handoff'))
     const { requestId, ...write } = h.writes()[0]!
     assert.ok(requestId)
     assert.deepEqual(write, { workId: task.dispatchId, operation: 'takeover', expectedRevision: 2, expectedOwnerConversationId: owner ?? null, expectedOwnerVersion: 0, expectedOwnerScope: null, conversationId: 3 })
@@ -299,16 +306,17 @@ test('an archived destination or concurrent owner change invalidates a handoff e
   const h = historyFixture()
   await h.withMount(h.view(), async () => {
     await h.open()
-    await reviewHandoff('Hand off', /#3 ·/)
+    await selectOwner('Hand off', /#3 ·/)
     await h.updateConversation(makeConversation(3, { tags: ['helmx:archived'] }))
     assert.ok(!document.querySelector('[role="alertdialog"]'))
-    assert.ok(buttonByText(dialog(), 'Review handoff').disabled)
+    assert.ok(buttonByText(dialog(), 'Confirm handoff').disabled)
     await actClick(buttonByText(dialog(), 'Cancel'))
-    await reviewHandoff('Hand off', /#2 ·/)
+    await selectOwner('Hand off', /#2 ·/)
     h.state.ownerConversationId = 2
     await act(async () => h.publishDoc('revision', { revision: 2 }))
     assert.ok(!document.querySelector('[role="alertdialog"]'))
     assert.match(dialog().textContent!, /Rev 2.*Owner #2/)
+    assert.doesNotMatch(dialog().textContent!, /Confirm handoff|Handoff summary/)
     assert.deepEqual(h.writes(), [])
   })
 })
@@ -319,15 +327,16 @@ test('a second explicit handoff after ownership returns to the sender is a new r
   h.state.reports = [{ ...current, revision: 1 }]
   await h.withMount(h.view(), async () => {
     await h.open()
-    await reviewHandoff('Hand off', /#3 ·/)
-    assert.match(confirm().textContent!, /Paused.*Earlier report · Rev 1.*run-42/)
-    await actClick(buttonByText(confirm(), 'Confirm handoff'))
+    await selectOwner('Hand off', /#3 ·/)
+    await actClick(buttonByText(dialog(), 'Requirements, revisions and evidence'))
+    assert.match(dialog().textContent!, /Paused.*Earlier report · Rev 1.*run-42/)
+    await actClick(buttonByText(dialog(), 'Confirm handoff'))
     assert.match(dialog().textContent!, /Rev 2 · Owner #3/)
     h.state.ownerConversationId = 1
     h.state.ownerVersion++
     await act(async () => h.publishDoc('revision', { revision: 2 }))
-    await reviewHandoff('Hand off', /#3 ·/)
-    await actClick(buttonByText(confirm(), 'Confirm handoff'))
+    await selectOwner('Hand off', /#3 ·/)
+    await actClick(buttonByText(dialog(), 'Confirm handoff'))
     assert.equal(h.writes().length, 2)
     assert.notEqual(h.writes()[0]!.requestId, h.writes()[1]!.requestId)
     assert.equal(h.writes()[1]!.expectedOwnerVersion, 2)
@@ -343,8 +352,8 @@ test('a transferred worker cannot edit requirements and a handoff pins the selec
   await h.withMount(h.view(2), async () => {
     await h.open()
     assert.ok(!dialog().querySelector('[aria-label="Work actions"]'))
-    await reviewHandoff('Hand off', /#1 .*Design/)
-    await actClick(buttonByText(confirm(), 'Confirm handoff'))
+    await selectOwner('Hand off', /#1 .*Design/)
+    await actClick(buttonByText(dialog(), 'Confirm handoff'))
     assert.deepEqual(h.writes()[0]?.expectedOwnerScope, scope)
     assert.equal(h.writes()[0]?.expectedOwnerVersion, 1)
   })
@@ -359,9 +368,45 @@ test('a pending stop can be transferred without authorizing changes to the task'
     await h.open()
     assert.match(dialog().textContent!, /Stopping is unconfirmed/)
     assert.ok(!dialog().querySelector('[aria-label="Work actions"]'))
-    await reviewHandoff('Assign owner', /#3 ·/)
-    await actClick(buttonByText(confirm(), 'Confirm handoff'))
+    await selectOwner('Assign owner', /#3 ·/)
+    await actClick(buttonByText(dialog(), 'Confirm handoff'))
     assert.equal(h.writes().length, 1)
     assert.equal(h.writes()[0]?.operation, 'takeover')
+  })
+})
+
+test('a rename or project move requires a fresh choice, and a pending handoff locks the picker and submission', async () => {
+  const h = historyFixture()
+  const publish = (byConversation: Record<string, string>) => h.publishDoc('directory', {
+    groups: [{ id: scope.id, label: 'Design' }], byConversation,
+  }, scope.pluginId)
+  h.publishDoc('scope-directory', { pluginId: scope.pluginId, doc: 'directory' })
+  publish({})
+  await h.withMount(h.view(), async () => {
+    await h.open()
+    await selectOwner('Hand off', /#3 ·/)
+    const pickAgain = async (name: RegExp) => {
+      assert.ok(buttonByText(dialog(), 'Confirm handoff').disabled)
+      assert.match(dialog().textContent!, /Destination changed/)
+      assert.doesNotMatch(dialog().textContent!, /Handoff summary/)
+      await actClick(getByRole(dialog(), 'combobox', { name: 'New owner' }))
+      await actClick(getByRole(document.body, 'option', { name }))
+    }
+    await h.updateConversation(makeConversation(3, { title: 'Renamed' }))
+    await pickAgain(/Renamed.*Independent/)
+    await act(async () => publish({ 3: scope.id }))
+    await pickAgain(/Renamed.*Design/)
+    assert.deepEqual(h.writes(), [])
+    const pending = deferred<void>()
+    h.state.delay = pending.promise
+    const submit = buttonByText(dialog(), 'Confirm handoff')
+    await actClick(submit)
+    assert.ok(submit.disabled && buttonByText(dialog(), 'Cancel').disabled)
+    assert.ok(getByRole<HTMLButtonElement>(dialog(), 'combobox').disabled)
+    await actClick(submit)
+    assert.equal(h.writes().length, 1)
+    assert.deepEqual(h.writes()[0]?.expectedOwnerScope, scope)
+    await act(async () => pending.resolve())
+    assert.doesNotMatch(dialog().textContent!, /Confirm handoff/)
   })
 })

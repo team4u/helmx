@@ -1,11 +1,11 @@
 import type { DraftScope } from '@helmx/protocol/browser'
-import { useRef, useState } from 'react'
+import { useRef, useState, type ReactNode } from 'react'
 import { truncateText, usePluginAction } from '@helmx/plugin-client'
 import { Button, Callout, ConfirmDialog, DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger, Field, IconButton, ModalDialog, Stack, Textarea } from '@helmx/ui'
 import type { WorkView } from '../work-view.ts'
 import { useText } from './model.ts'
 import type { Request } from './topic-model.ts'
-import { workMeta, type Report } from './work-model.ts'
+import { canAcceptWork, workMeta, type Report } from './work-model.ts'
 import { WorkHandoff } from './work-handoff.tsx'
 
 type Operation = WorkView['operations'][number]
@@ -14,9 +14,10 @@ type Props = {
   report?: Report
   detail?: Request
   ownerIssue?: string
+  children?: ReactNode
 }
 
-export function WorkActions({ item, conversationId, ready, refresh, report, detail, ownerIssue }: Props) {
+export function WorkActions({ item, conversationId, ready, refresh, report, detail, ownerIssue, children }: Props) {
   const t = useText()
   const [selected, setSelected] = useState<{ operation: Operation; key: string }>()
   const [text, setText] = useState('')
@@ -26,12 +27,9 @@ export function WorkActions({ item, conversationId, ready, refresh, report, deta
   const workId = 'workId' in item ? item.workId : item.dispatchId
   const responsible = owner === conversationId
   const worker = conversationId === item.targetConversationId
-  const review = phase === 'review' && report?.kind === 'result' && !!report.reportId && report.delivery !== 'pending'
-    && report.revision === expectedRevision && report.dispatchId === workId
-    && (!('workId' in item) || (item.reportId === report.reportId && item.delivery !== 'pending' && !item.runIds?.length))
+  const accept = canAcceptWork(item, conversationId, report)
   const operations = (item.operations ?? []).filter(op => {
-    if (op === 'takeover') return false
-    if (op === 'accept') return responsible && review
+    if (op === 'takeover' || op === 'accept') return false
     if (op === 'cancel') return responsible
     return responsible || (worker && ownerVersion === 0)
   })
@@ -44,7 +42,8 @@ export function WorkActions({ item, conversationId, ready, refresh, report, deta
   // A confirmation or draft belongs to the version the reader actually saw.
   const key = JSON.stringify([conversationId, workId, expectedRevision, owner, ownerVersion, ownerIssue, phase, report?.reportId, report?.delivery, 'workId' in item && item.runIds])
   const operation = selected?.operation
-  const current = ready && selected?.key === key && operation && (operation === 'takeover' ? !!handoff : operations.includes(operation))
+  const allowed = operation === 'takeover' ? !!handoff : operation === 'accept' ? accept : operation && operations.includes(operation)
+  const current = ready && selected?.key === key && allowed
   const picking = operation === 'takeover' && !!current
   const choose = (operation: Operation) => { setText(''); action.clearError(); setSelected({ operation, key }) }
   const send = (actor: number, expectedOwnerScope?: DraftScope | null) => {
@@ -63,23 +62,23 @@ export function WorkActions({ item, conversationId, ready, refresh, report, deta
     cancel: t('End this work and keep its history. This cannot be undone.', '结束这项工作并保留记录。此操作不可撤销。'),
     accept: t('Accept this report and complete the work?', '确认这份回报满足当前要求并完成工作？'),
   }
-  if (!operations.length && !handoff && !selected) return null
+  if (!operations.length && !accept && !handoff && !selected) return children
   const name = truncateText('title' in item ? item.title : item.text, 96)
   const close = () => setSelected(undefined)
-  const inline = operations[0] === 'accept'
   return <>
-    {inline && <Button size="sm" disabled={!ready || action.pending} onClick={() => choose('accept')}>{labels.accept}</Button>}
     {handoff && <Button size="sm" disabled={!ready || action.pending} aria-expanded={picking}
       onClick={() => picking ? close() : choose('takeover')}>{labels.takeover}</Button>}
-    {operations.length > Number(inline) && <DropdownMenu>
+    {!picking && operations.length > 0 && <DropdownMenu>
       <DropdownMenuTrigger asChild><IconButton size="sm" icon="more-horizontal" label={t('Work actions', '工作操作')}
         pending={action.pending} disabled={!ready} /></DropdownMenuTrigger>
       <DropdownMenuContent portalled align="end">
-        {operations.slice(inline ? 1 : 0).map(op => <DropdownMenuItem key={op} danger={op === 'cancel'} onSelect={() => choose(op)}>{labels[op]}</DropdownMenuItem>)}
+        {operations.map(op => <DropdownMenuItem key={op} danger={op === 'cancel'} onSelect={() => choose(op)}>{labels[op]}</DropdownMenuItem>)}
       </DropdownMenuContent>
     </DropdownMenu>}
+    {accept && !picking && <Button size="sm" variant="primary" disabled={!ready || action.pending} onClick={() => choose('accept')}>{labels.accept}</Button>}
     {picking && handoff && <WorkHandoff task={handoff} work={'workId' in item ? item : undefined}
-      ownerIssue={ownerIssue} pending={action.pending} error={action.error} submit={send} close={close} />}
+      ownerIssue={ownerIssue} pending={action.pending} error={action.error} clearError={action.clearError} submit={send} close={close} />}
+    {!picking && children}
     {operation === 'amend' ? <ModalDialog open size="sm" title={labels.amend} initialFocus="first-field" onClose={close} closeDisabled={action.pending}
       onSubmit={submit} footer={<>
         <Button size="sm" variant="ghost" disabled={action.pending} onClick={close}>{t('Cancel', '返回')}</Button>

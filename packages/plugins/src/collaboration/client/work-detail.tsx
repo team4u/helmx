@@ -1,3 +1,4 @@
+import type { ReactNode } from 'react'
 import { isConversationArchived, PluginQueryState, PluginSlot, usePluginContext, usePluginQuery } from '@helmx/plugin-client'
 import { Badge, Button, Callout, EmptyState, MonoId, ScreenSection, Stack, ToolDetailText, formatTime } from '@helmx/ui'
 import type { DispatchList, WorkView } from '../work-view.ts'
@@ -8,7 +9,7 @@ import { WorkActions } from './work-actions.tsx'
 
 type Navigation = { jump: (route: string) => void; close: () => void }
 type DetailProps = Navigation & {
-  conversationId: number; ready: boolean; refresh: () => void; work?: WorkView; showEntry?: (id: number) => void
+  conversationId: number; ready: boolean; refresh: () => void; work?: WorkView; showEntry?: (id: number) => void; showQuestion?: (id: number) => void
 }
 
 export function WorkWarning({ unavailable }: { unavailable: string[] }) {
@@ -53,7 +54,7 @@ export function Changes({ task }: { task: Request }) {
   </>
 }
 
-export function WorkInfo({ task, work, receiptId, ...props }: Pick<DetailProps, 'work' | 'conversationId' | 'ready' | 'refresh'> & { task: Request; receiptId?: string }) {
+export function WorkInfo({ task, work, receiptId, children, ...props }: Pick<DetailProps, 'work' | 'conversationId' | 'ready' | 'refresh'> & { task: Request; receiptId?: string; children?: ReactNode }) {
   const t = useText()
   const report = currentReport(task, work)
   const status = work ? phaseStatus(work.phase, t) : requestStatus(task, undefined, t)
@@ -71,8 +72,12 @@ export function WorkInfo({ task, work, receiptId, ...props }: Pick<DetailProps, 
     {(work?.phase ?? task.phase) === 'uncertain' && <Callout tone="warn">{(work ?? task).operations?.includes('takeover')
       ? t('Stopping is unconfirmed. A new owner can retry the stop.', '停止结果待核实，交接后可由新负责人重试停止。')
       : t('Verify the last operation before a handoff. It may already have taken effect.', '上次操作可能已生效，请先核实结果再交接。')}</Callout>}
-    <WorkActions {...props} item={work ?? task} report={current ? report : undefined} detail={current ? task : undefined} ownerIssue={ownerIssue} />
-    <div className="text-muted tabular-nums w-full">{workParticipants(task, t)}</div>
+    <WorkActions {...props} item={work ?? task} report={current ? report : undefined} detail={current ? task : undefined} ownerIssue={ownerIssue}>
+      <Stack className="w-full" gap="md">
+        <div className="text-muted tabular-nums">{workParticipants(task, t)}</div>
+        {children}
+      </Stack>
+    </WorkActions>
   </Stack>
 }
 
@@ -84,31 +89,33 @@ export function WorkLookup({ revision, work, ...props }: DetailProps & { work: W
   return <WorkDetail {...props} task={task} work={work} ready={props.ready && query.ready} refresh={() => { query.retry(); props.refresh() }} />
 }
 
-export function WorkDetail({ task, work, showEntry, jump, close, ...props }: DetailProps & { task: Request }) {
+export function WorkDetail({ task, work, showEntry, showQuestion, jump, close, ...props }: DetailProps & { task: Request }) {
   const t = useText()
   const target = task.targetConversationId
   const report = currentReport(task, work)
-  return <>
-    <WorkInfo {...props} task={task} work={work} />
+  const renderReport = (r: Report) => <ScreenSection key={r.reportId} rule title={[
+    r.revision === task.revision ? t(`Rev ${r.revision}`, `第 ${r.revision} 版`) : t(`Earlier rev ${r.revision}`, `旧版 · 第 ${r.revision} 版`),
+    r.kind === 'blocked' ? t('Blocker', '阻塞回报') : t('Result', '工作回报'), deliveryLabel(r, t), formatTime(r.createdAt),
+  ].join(' · ')} titleExtra={task.decision?.reportId === r.reportId ? <Badge tone="ok">{t('Accepted', '已验收')}</Badge> : undefined}>
+    <ToolDetailText text={reportSummary(r, t)} />
+    {r.error && <Callout tone="warn">{r.error}</Callout>}
+    {r.entryId && <Button size="sm" variant="inline" onClick={() => showEntry ? showEntry(r.entryId!) : jump(`conversation:${target}?entry=${r.entryId}`)}>{t('View source', '查看原文')}</Button>}
+    <Evidence report={r} jump={jump} close={close} />
+  </ScreenSection>
+  return <WorkInfo {...props} task={task} work={work}>
     {work?.summary && work.summary !== task.text && work.summary !== report?.summary && work.summary !== task.error &&
       <div className="text-muted">{work.summary}</div>}
+    {task.error && <Callout tone="err">{task.error}</Callout>}
+    {report && renderReport(report)}
+    {report && task.worktreeId && <PluginSlot name="result-changes" slotProps={{ worktreeId: task.worktreeId, targetConversationId: target, reportedAt: report.createdAt, jump }} />}
     <ScreenSection title={task.local ? t('Local work', '本地工作') : t('Request', '委托内容')} rule
       titleExtra={<MonoId value={task.dispatchId} display={task.dispatchId.slice(0, 8)} />}>
       <ToolDetailText text={task.text} />
-      {task.error && <Callout tone="err">{task.error}</Callout>}
+      {showQuestion && task.sourceEntryId && <Button size="sm" variant="inline" onClick={() => showQuestion(task.sourceEntryId!)}>{t('Original question', '原问题')}</Button>}
       {task.parentWorkId && <div>{t('Parent work', '上级工作')} <MonoId value={task.parentWorkId} /></div>}
       {work?.runIds?.map(id => <div key={id}>{t('Run', '运行')} <MonoId value={id} /></div>)}
     </ScreenSection>
     <Changes task={task} />
-    {[...task.reports].reverse().map(r => <ScreenSection key={r.reportId} rule title={[
-      r.revision === task.revision ? t(`Rev ${r.revision}`, `第 ${r.revision} 版`) : t(`Earlier rev ${r.revision}`, `旧版 · 第 ${r.revision} 版`),
-      r.kind === 'blocked' ? t('Blocker', '阻塞回报') : t('Result', '工作回报'), deliveryLabel(r, t), formatTime(r.createdAt),
-    ].join(' · ')} titleExtra={task.decision?.reportId === r.reportId ? <Badge tone="ok">{t('Accepted', '已验收')}</Badge> : undefined}>
-      <ToolDetailText text={reportSummary(r, t)} />
-      {r.error && <Callout tone="warn">{r.error}</Callout>}
-      {r.entryId && <Button size="sm" variant="inline" onClick={() => showEntry ? showEntry(r.entryId!) : jump(`conversation:${target}?entry=${r.entryId}`)}>{t('View source', '查看原文')}</Button>}
-      <Evidence report={r} jump={jump} close={close} />
-    </ScreenSection>)}
-    {report && task.worktreeId && <PluginSlot name="result-changes" slotProps={{ worktreeId: task.worktreeId, targetConversationId: target, reportedAt: report.createdAt, jump }} />}
-  </>
+    {task.reports.toReversed().filter(r => r !== report).map(renderReport)}
+  </WorkInfo>
 }
