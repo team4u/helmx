@@ -16,6 +16,7 @@ export interface StandbyProfilePickerProps {
   onSelectProfile: (nextProfileId: string, closePicker: () => void) => void
   onReturnFocus: (explicit?: boolean) => boolean
   onFallbackFocusComposer: () => void
+  editorFocused?: () => boolean
 }
 
 export function StandbyProfilePicker({
@@ -27,6 +28,7 @@ export function StandbyProfilePicker({
   onSelectProfile,
   onReturnFocus,
   onFallbackFocusComposer,
+  editorFocused,
 }: StandbyProfilePickerProps): ReactNode {
   const { t } = useWebLocale()
   const { active } = useScreenTabHost()
@@ -38,7 +40,8 @@ export function StandbyProfilePicker({
     if (!active || !root || !isElementVisibleInDocument(root, { checkInert: true, checkVisibilityStyle: true })) return
     // The mobile picker hides its own trigger from assistive technology while open.
     if (!open && root.closest('[aria-hidden="true"]')) return
-    if (!canSwitch) { setOpen(false); onFallbackFocusComposer() }
+    // Enter an embedded editor first. Repeating New Topic there still offers role selection.
+    if (!canSwitch || (!open && editorFocused && !editorFocused())) { setOpen(false); onFallbackFocusComposer() }
     else setOpen((p) => !p)
     return true
   }, panel)

@@ -8,7 +8,7 @@ import { sidebarDestination, sidebarScope } from '../overview/sidebar-conversati
 import { useConversationGrouping } from '../overview/use-conversation-grouping.js'
 import { resolveNotificationRootId } from './quiet-notify-model.js'
 
-export function useSidebarNavigation(target: ResolvedTarget) {
+export function useSidebarNavigation(target: ResolvedTarget, conversationDrawer = false) {
   const { t } = useWebLocale()
   const { all: directories, directoryIssue } = useConversationGrouping('status')
   const rootId = useHelmxSelector(state => target.kind === 'conversation' ? resolveNotificationRootId(state.summaryById, target.conversationId) : undefined)
@@ -20,7 +20,11 @@ export function useSidebarNavigation(target: ResolvedTarget) {
   const previous = useRef<{ anchor: string; destination?: string }>(undefined)
   const changed = !directoryIssue && (!previous.current || previous.current.anchor !== anchor || previous.current.destination !== destination)
   const followPrimary = changed && previous.current !== undefined && target.kind === 'conversation'
-  const current = changed && destination ? destination : selected
+  // The mobile Conversations button always opens a list, even after browsing a directory.
+  const wasOpen = useRef(false)
+  const opening = conversationDrawer && !wasOpen.current && !directoryIssue
+  const list = destination && destination !== 'catalog' ? destination : 'independent'
+  const current = opening ? list : changed && destination ? destination : selected
   const scope = useMemo(() => sidebarScope(directories, current), [directories, current])
   const grouped = directories.length > 0 && current !== 'independent'
   const select = (next: string) => {
@@ -28,10 +32,10 @@ export function useSidebarNavigation(target: ResolvedTarget) {
     if (next !== 'independent') setLastGroup(next)
   }
   useIsomorphicLayoutEffect(() => {
-    if (!changed) return
-    previous.current = { anchor, destination }
-    if (destination && directories.length) select(destination)
-  }, [changed, anchor, destination, directories])
+    if (!conversationDrawer || opening) wasOpen.current = conversationDrawer
+    if (changed) previous.current = { anchor, destination }
+    if (opening || (changed && destination && directories.length)) select(current)
+  }, [changed, anchor, destination, directories, conversationDrawer, opening, current])
   const name = directories.length === 1 ? directories[0]!.label : t('shell.sidebar.groups')
   return { directories, directoryIssue, scope, grouped, name, select, lastGroup, destination, followPrimary }
 }

@@ -402,6 +402,7 @@ export interface SidebarProps {
   id?: string
   drawerMode?: boolean
   drawerOpen?: boolean
+  drawerSpace?: 'conversations'
   sidebarRef?: RefObject<HTMLElement | null>
   portalContainer?: HTMLElement | null
   onDrawerContent?: (node: HTMLElement | null) => void
@@ -415,7 +416,7 @@ export interface SidebarProps {
 }
 
 export function Sidebar({
-  onClose, onNavigateClose, id, drawerMode = false, drawerOpen = false, sidebarRef,
+  onClose, onNavigateClose, id, drawerMode = false, drawerOpen = false, drawerSpace, sidebarRef,
   portalContainer, onDrawerContent, onCloseAutoFocus, onContainerTabKeyDown, onResizingChange, mobileBottomNavVisible = false, onOpenOverlay,
 }: SidebarProps = {}) {
   const externalStore = useHelmxExternalStore()
@@ -442,10 +443,11 @@ export function Sidebar({
   const { entries: canonicalScreenEntries, pinned: railQuickEntries, unpinned } = useSidebarViews()
   const viewItems = useDirectoryViews()
   const activeQuickEntry = useMemo(() => railQuickEntries.find((e) => matchesScreenEntryTarget(primaryTarget, e.target)) ?? null, [railQuickEntries, primaryTarget])
-  const navigation = useSidebarNavigation(primaryTarget)
   const groupScreen = isConversationGroupScreen(primaryTarget, groupedUi.sidebarItems)
-  const isQuickEntrySpace = !groupScreen && activeQuickEntry !== null
-  const baseSpace: SidebarSpace | null = groupScreen ? 'conversations' : isQuickEntrySpace ? null : spaceForTarget(primaryTarget)
+  const conversationDrawer = drawerMode && drawerOpen && drawerSpace === 'conversations'
+  const navigation = useSidebarNavigation(primaryTarget, conversationDrawer)
+  const isQuickEntrySpace = !conversationDrawer && !groupScreen && activeQuickEntry !== null
+  const baseSpace: SidebarSpace | null = conversationDrawer || groupScreen ? 'conversations' : isQuickEntrySpace ? null : spaceForTarget(primaryTarget)
   const { indicator: attentionIndicator, background, viewedConversationIds } = useGlobalAttention()
   const assistantId = useHelmxSelector(recentAssistantId)
   const assistant = useConversationSummary(assistantId)
@@ -549,7 +551,7 @@ export function Sidebar({
           openOverlay={openOverlay}
           attentionIndicator={attentionIndicator}
           space={space}
-          suppressQuickEntryActive={effectiveViewsOverride}
+          suppressQuickEntryActive={effectiveViewsOverride || conversationDrawer}
           onOpenSpace={(nextSpace) => {
             if (nextSpace === 'views') {
               const hasUnpinned = unpinned.length > 0
@@ -565,7 +567,7 @@ export function Sidebar({
                 setViewPanel('manage')
                 return
               }
-              if (mobileViewsFallback || groupScreen || (hasUnpinned && !hasViewDestination)) {
+              if (conversationDrawer || mobileViewsFallback || groupScreen || (hasUnpinned && !hasViewDestination)) {
                 if (sidebarCollapsed && !drawerMode) setSidebarCollapsed(false)
                 setViewPanel('catalog')
                 return
@@ -583,13 +585,14 @@ export function Sidebar({
             setViewPanel(null)
             if (nextSpace === baseSpace) { if (sidebarCollapsed && !drawerMode) setSidebarCollapsed(false); return }
             openSpace(nextSpace)
+            if (conversationDrawer) handleNavigate?.()
           }}
           quickEntries={railQuickEntries}
           viewItems={viewItems}
           store={sidebarStore}
           openSidebarTarget={openSidebarTarget}
           onNavigate={handleNavigate}
-          onQuickEntrySelect={resetViewOverrides}
+          onQuickEntrySelect={conversationDrawer ? handleNavigate : resetViewOverrides}
         />
       )}
       <div className="sidebar-context">

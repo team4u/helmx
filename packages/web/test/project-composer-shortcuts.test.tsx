@@ -4,9 +4,9 @@ import * as React from 'react'
 import { act } from 'react'
 import { afterEach, test } from 'vitest'
 import { ScreenHostContext } from '@helmx/ui'
-import { standbyDraftKey, updateStandbyDraft } from '../src/conversation/conversation-stores.js'
+import { getStandbyDraft, getStandbyFocusRequest, standbyDraftKey, updateStandbyDraft } from '../src/conversation/conversation-stores.js'
 import { waitForComposerEditor } from './helpers/composer-editor-harness.js'
-import { ensureHappyDom, flushMicrotasks, mockMatchMedia, mountDomRoot, waitForCondition, type MountedDomRoot } from './helpers/dom-harness.js'
+import { actClick, ensureHappyDom, flushMicrotasks, mockMatchMedia, mountDomRoot, waitForCondition, type MountedDomRoot } from './helpers/dom-harness.js'
 import { makePlugin } from './helpers/fixtures.js'
 import { dispatchWindowKey, modInit } from './helpers/shortcuts-harness.js'
 import { DEFAULT_STANDBY_PROFILES, hasNotice, installStandbyFetch, makeGate, resetStandbyHarness, standbyState } from './helpers/standby-app-harness.js'
@@ -14,7 +14,10 @@ import { makeTestStore } from './helpers/store.js'
 
 ensureHappyDom()
 const { usePanelShortcut } = await import('@helmx/plugin-client')
+const { AgentStandbyPane } = await import('../src/conversation/AgentStandbyPane.js')
 const { GroupComposerHost } = await import('../src/conversation/GroupComposerHost.js')
+const { matchesWorkspaceNewTopic, startNewTopic } = await import('../src/shell/contextual-new-topic.js')
+const { WorkspaceTabBar } = await import('../src/shell/WorkspaceTabBar.js')
 const { useGlobalShortcuts } = await import('../src/lib/use-global-shortcuts.js')
 const { HostStoreProviders } = await import('./helpers/host-store.js')
 const project = { kind: 'screen' as const, pluginId: 'team', screenId: 'list', params: { team: 'alpha' } }
@@ -30,7 +33,7 @@ afterEach(() => {
   resetStandbyHarness()
 })
 
-async function mountProject({ overlay = false, split = false, claim = false } = {}) {
+async function mountProject({ overlay = false, split = false, claim = false, tabs = false } = {}) {
   installStandbyFetch()
   const store = makeTestStore({
     profiles: DEFAULT_STANDBY_PROFILES, conversations: standbyState.conversations,
@@ -58,6 +61,7 @@ async function mountProject({ overlay = false, split = false, claim = false } = 
     useGlobalShortcuts(store)
     return (
       <HostStoreProviders value={store}>
+        {tabs && <WorkspaceTabBar />}
         {overlay && <div data-helmx-panel="primary">
           <GroupComposerHost draftScope={{ pluginId: 'team', id: 'beta' }} isSplit={false} />
         </div>}
@@ -111,6 +115,9 @@ for (const panel of ['primary', 'split', 'overlay']) {
       assert.deepEqual(standbyState.actionCalls, [])
     }
     assert.ok(document.activeElement !== editor)
+    assert.ok(dispatchWindowKey(toggleProfile).defaultPrevented)
+    assert.ok(document.activeElement === editor && !document.querySelector('.agent-standby-profile-popover'))
+    act(() => editor.blur())
     assert.ok(dispatchWindowKey(modInit('i')).defaultPrevented)
     assert.ok(document.activeElement === editor)
     assert.ok(dispatchWindowKey(plus, editor).defaultPrevented)
@@ -155,8 +162,85 @@ test('a restored slot can take focus, while an inert or inactive editor does not
   root.host.removeAttribute('inert')
   assert.ok(dispatchWindowKey(modInit('i')).defaultPrevented && document.activeElement === field)
   act(() => field.blur())
+  await act(async () => startNewTopic(store))
+  assert.ok(document.activeElement === field)
+  assert.deepEqual(store.getPrimaryTarget(), project)
+  act(() => field.blur())
   await deactivate()
   for (const shortcut of [modInit('i'), plus]) assert.ok(!dispatchWindowKey(shortcut).defaultPrevented)
   assert.ok(dispatchWindowKey(toggleProfile).defaultPrevented)
   assert.equal(store.getPrimaryTarget().kind, 'agent')
+})
+
+for (const split of [false, true]) {
+  test(`tab bar New reuses the ${split ? 'split' : 'primary'} editor with its selected environment`, async t => {
+    const media = mockMatchMedia(query => query.startsWith('(min-width:'))
+    t.onTestFinished(() => media.restore())
+    const { store, root, deactivate } = await mountProject({ split, tabs: true })
+    const editor = await waitForComposerEditor(root.host)
+    const panel = split ? 'split' : 'primary'
+    const key = standbyDraftKey({ panel, profileId: 'assistant', draftScope })
+    const draft = { text: 'ongoing work', envCustomized: true, envNodeId: 'custom', envCwd: '/custom' }
+    act(() => updateStandbyDraft(key, draft))
+    const snapshot = getStandbyDraft(key)
+    const local = { kind: 'agent' as const, profileId: 'assistant', draftScope }
+    assert.equal(matchesWorkspaceNewTopic(store, local), !split)
+    assert.equal(matchesWorkspaceNewTopic(store, { ...local, profileId: 'coder' }), false)
+    assert.equal(matchesWorkspaceNewTopic(store, { ...local, draftScope: { ...draftScope, id: 'beta' } }), false)
+    const add = root.host.querySelector<HTMLButtonElement>('.workspace-tab-add-btn')!
+    await actClick(add)
+    assert.ok(document.activeElement === editor && editor.value === draft.text)
+    assert.ok(getStandbyDraft(key) === snapshot)
+    assert.deepEqual(split ? store.getRightTarget() : store.getPrimaryTarget(), project)
+    assert.equal(getStandbyFocusRequest(), null)
+    await deactivate()
+    await actClick(add)
+    assert.deepEqual(split ? store.getRightTarget() : store.getPrimaryTarget(), { kind: 'agent', profileId: 'assistant', draftScope })
+  })
+}
+
+test('new topic from another group or role does not claim the project editor', async () => {
+  const { store, root } = await mountProject()
+  const editor = await waitForComposerEditor(root.host)
+  await act(async () => startNewTopic(store, { profileId: 'coder' }))
+  assert.deepEqual(store.getPrimaryTarget(), { kind: 'agent', profileId: 'coder', draftScope })
+  act(() => store.actions.openTarget(project))
+  await act(async () => startNewTopic(store, { source: { ...project, params: { team: 'beta' } }, profileId: 'assistant' }))
+  assert.deepEqual(store.getPrimaryTarget(), { kind: 'agent', profileId: 'assistant', draftScope: { ...draftScope, id: 'beta' } })
+  assert.ok(document.activeElement !== editor)
+})
+
+test('a shared project draft focuses its visible owner and releases it when the split collapses', async t => {
+  const media = mockMatchMedia(query => query.startsWith('(min-width:'))
+  t.onTestFinished(() => media.restore())
+  const { store, root } = await mountProject()
+  const target = { kind: 'agent' as const, profileId: 'assistant', draftScope }
+  act(() => store.actions.openTarget(target, { split: true }))
+  await root.rerender(<HostStoreProviders value={store}>
+    <GroupComposerHost draftScope={draftScope} isSplit={false} />
+    <AgentStandbyPane {...target} isSplit />
+  </HostStoreProviders>)
+  const owner = await waitForComposerEditor(root.host, '.agent-standby-pane textarea.composer-textarea')
+  assert.ok(!root.host.querySelector('.agent-standby-embedded textarea.composer-textarea'))
+  act(() => owner.blur())
+  await act(async () => startNewTopic(store, { panel: 'primary', source: project }))
+  assert.ok(document.activeElement === owner)
+  assert.equal(store.getFocusedPanel(), 'split')
+  assert.deepEqual(store.getPrimaryTarget(), project)
+  act(() => store.actions.collapseRightStage())
+  const embedded = await waitForComposerEditor(root.host, '.agent-standby-embedded textarea.composer-textarea')
+  await act(async () => startNewTopic(store))
+  assert.ok(document.activeElement === embedded)
+  assert.equal(store.getFocusedPanel(), 'primary')
+  assert.deepEqual(store.getPrimaryTarget(), project)
+})
+
+test('a navigation during drawer dismissal cancels the original focus without opening a stale standby', async () => {
+  const { store, root } = await mountProject()
+  const editor = await waitForComposerEditor(root.host)
+  const next = { ...project, params: { team: 'beta' } }
+  await act(async () => startNewTopic(store, { onNavigate: () => store.actions.openTarget(next) }))
+  assert.deepEqual(store.getPrimaryTarget(), next)
+  assert.ok(document.activeElement !== editor)
+  assert.equal(getStandbyFocusRequest(), null)
 })

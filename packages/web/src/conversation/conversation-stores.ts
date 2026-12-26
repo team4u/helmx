@@ -31,6 +31,7 @@ import type { WebMessageTranslator } from '../i18n/catalog.js'
 import type { SubmitInputPayload } from '../lib/api.js'
 import type { SlashMenuItem } from '../lib/commands-model.js'
 import { errorText } from '../lib/error-text.js'
+import type { HelmxExternalStore } from '../lib/helmx-store.js'
 import { matchesVisiblePaneShortcut, PaneShortcutContext } from '../lib/pane-shortcuts.js'
 import { resolveFocusedPanel } from '../lib/panel-focus.js'
 import { isDraftScope, type AgentTarget } from '../lib/target-path-model.js'
@@ -414,10 +415,12 @@ const FORBIDDEN_META_KEYS = new Set(['__proto__', 'constructor', 'prototype'])
 export const EMPTY_STANDBY_DIRTY_KEYS: ReadonlyArray<string> = []
 
 interface StandbyEditor {
+  host: HelmxExternalStore | null
+  topicSlot?: string
   key: string
   panel: FocusedPanel
   embedded: boolean
-  focus: () => void
+  focus: () => boolean
 }
 
 interface StandbyStoreState {
@@ -509,16 +512,23 @@ export function standbyDraftKey(c: StandbyCoordinate): string {
 
 // A visible full page takes precedence over an embed. Activity disconnects the registration on hide.
 const subscribeEditors = (listener: () => void) => standbyStore.subscribe(state => state.editors, listener)
-export function useOtherStandbyEditor({ key, panel, embedded, focus }: StandbyEditor, active: boolean): StandbyEditor | null {
-  const editor = useMemo(() => ({ key, panel, embedded, focus }), [key, panel, embedded, focus])
+export function useOtherStandbyEditor({ host, topicSlot, key, panel, embedded, focus }: StandbyEditor, active: boolean): StandbyEditor | null {
+  const editor = useMemo(() => ({ host, topicSlot, key, panel, embedded, focus }), [host, topicSlot, key, panel, embedded, focus])
   useIsomorphicLayoutEffect(() => {
     if (!active) return
     standbyStore.setState(({ editors }) => ({ editors: [...editors, editor].sort((a, b) =>
       Number(a.embedded) - Number(b.embedded) || Number(a.panel === 'split') - Number(b.panel === 'split')) }))
     return () => standbyStore.setState(({ editors }) => ({ editors: editors.filter(entry => entry !== editor) }))
   }, [active, editor])
-  const owner = useSyncExternalStore(subscribeEditors, () => standbyStore.getState().editors.find(entry => entry.key === key), () => undefined)
+  const owner = useSyncExternalStore(subscribeEditors, () => standbyStore.getState().editors.find(entry => entry.host === host && entry.key === key), () => undefined)
   return owner && owner !== editor ? owner : null
+}
+
+// The slot ignores environment changes. Ownership still follows the exact draft coordinates.
+export function embeddedTopicEditor(host: HelmxExternalStore, panel: FocusedPanel, slot: string) {
+  const { editors } = standbyStore.getState()
+  const embed = editors.find(entry => entry.host === host && entry.panel === panel && entry.topicSlot === slot)
+  return embed && editors.find(entry => entry.host === host && entry.key === embed.key)
 }
 
 export const getStandbyDraft = (key: string): StandbyDraftState => standbyStore.getState().drafts.get(key) ?? EMPTY_STANDBY_DRAFT

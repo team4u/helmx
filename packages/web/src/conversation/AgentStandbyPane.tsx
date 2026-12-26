@@ -1,8 +1,9 @@
 /** Agent standby pane: first send persists the conversation. */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { flushSync } from 'react-dom'
 import { DEFAULT_PROFILE_ID, type ConversationScopeTarget } from '@helmx/protocol/browser'
 import {
-  Button, HelmxIcon, Stack, UiScopeContext, UiStateScopeContext, useScreenTabHost,
+  Button, HelmxIcon, isVisibleForInteraction, Stack, UiScopeContext, UiStateScopeContext, useScreenTabHost,
   useScreenTopbarNavigation, useScreenTopbarTrailing, useWindowHeader, useModelDisplay,
 } from '@helmx/ui'
 import { ComposerCommandContext, PluginClientContext, useHostModels, type ConversationDraftAction } from '@helmx/plugin-client'
@@ -21,7 +22,7 @@ import {
   useProfilesSlice,
   useStoreActions,
 } from '../lib/store-context.js'
-import type { AgentTarget } from '../lib/target-path-model.js'
+import { agentSlot, type AgentTarget } from '../lib/target-path-model.js'
 import { shouldOpenCenterInRightSplit, SPLIT_NARROW_MAX_WIDTH } from '../lib/types.js'
 import { useMaxWidthMediaQuery } from '../lib/use-media-query.js'
 import { useLastCreatedProfileId } from '../profiles/last-created-profile.js'
@@ -123,11 +124,19 @@ function StandbyPaneContent({ profileId, nodeId, cwd, draftScope, isSplit, purpo
     [profiles, conversations, plugins, groupedUi.sidebarItems, locale, lastCreatedProfileId],
   )
   const standbyProfileOptions = useMemo(() => buildStandbyProfileOptions(profileCandidates, profiles, displayModel), [profileCandidates, profiles, displayModel])
+  const editorFocused = useCallback(() => document.activeElement === textareaRef.current ||
+    !!templateHandleRef.current?.getRootElement?.()?.contains(document.activeElement), [])
   const focus = useCallback(() => {
-    if (templateHandleRef.current) templateHandleRef.current.focusFirstSlot()
+    const template = templateHandleRef.current
+    if (!isVisibleForInteraction(template?.getRootElement?.() ?? textareaRef.current)) return false
+    if (template) template.focusFirstSlot()
     else focusComposerInput(textareaRef)
-  }, [])
-  const otherEditor = useOtherStandbyEditor({ key: draftKey, panel, embedded, focus }, active && panelOpen && assetsLoaded && humanSelectable)
+    if (!editorFocused()) return false
+    if (embedded) document.activeElement?.scrollIntoView?.({ block: 'nearest' })
+    return true
+  }, [editorFocused, embedded])
+  const topicSlot = embedded && draftScope && !purpose ? agentSlot(target) : undefined
+  const otherEditor = useOtherStandbyEditor({ host: externalStore, topicSlot, key: draftKey, panel, embedded, focus }, active && panelOpen && assetsLoaded && humanSelectable)
   const standbyReady = !otherEditor && assetsLoaded && profile !== undefined && humanSelectable
   // A restored slot template focuses its first field on mount. Only a newly chosen template should do that.
   const [interactiveDraft, setInteractiveDraft] = useState<string | null>(null)
@@ -244,7 +253,7 @@ function StandbyPaneContent({ profileId, nodeId, cwd, draftScope, isSplit, purpo
                 if (isSplit && otherEditor.panel === 'primary') collapseRightStage()
                 setFocusedPanel(otherEditor.panel)
               }
-              if (otherEditor.embedded) { reveal(); otherEditor.focus() }
+              if (otherEditor.embedded) { flushSync(reveal); otherEditor.focus() }
               else openStandbyWithFocus({ panel: otherEditor.panel, ...target }, reveal)
             }}>
               {t(!embedded && otherEditor.panel === 'primary' ? 'shell.pane.main' : 'composer.standby.focusDraft')}
@@ -294,6 +303,7 @@ function StandbyPaneContent({ profileId, nodeId, cwd, draftScope, isSplit, purpo
                 onSelectProfile={switchProfile}
                 onReturnFocus={returnFocusToTextarea}
                 onFallbackFocusComposer={focus}
+                editorFocused={topicSlot ? editorFocused : undefined}
               />
               {!action?.inheritedEnvironment && <StandbyEnvBar key={draftKey} draftKey={draftKey} draft={draft} defaultEnv={defaultEnv} disabled={configLocked} onResetToDefault={resetEnvToDefault} />}
             </div>
