@@ -49,8 +49,8 @@ async function openProcess(host: HTMLElement) {
 }
 
 test('isAssistantTurnBusy：live、最新 working/blocked、running 工具、active thinking、已结算派工', () => {
-  assert.equal(isAssistantTurnBusy(makeTurn([{ kind: 'text', key: 'txt:1', text: '输出…' }], { live: true }), { id: 1, status: 'idle' }), true)
-  const textTurn = makeTurn([{ kind: 'text', key: 'txt:1', text: '已有输出' }])
+  assert.equal(isAssistantTurnBusy(makeTurn([{ kind: 'text', response: { state: 'streaming' }, key: 'txt:1', text: '输出…' }], { live: true }), { id: 1, status: 'idle' }), true)
+  const textTurn = makeTurn([{ kind: 'text', response: { state: 'settled' }, key: 'txt:1', text: '已有输出' }])
   assert.equal(isAssistantTurnBusy(textTurn, { id: 1, status: 'working' }, { isLatestTurn: true }), true)
   assert.equal(isAssistantTurnBusy(textTurn, { id: 1, status: 'blocked' }, { isLatestTurn: true }), true)
   assert.equal(isAssistantTurnBusy(textTurn, { id: 1, status: 'working' }, { isLatestTurn: false }), false)
@@ -87,11 +87,15 @@ test('ConversationTimeline：响应中隐藏分叉按钮，多段回复复制只
     makeUserEntry('帮我查一下配置', { id: 1 }),
     { id: 2, kind: 'pi.assistant', model: [{ role: 'assistant', content: [{ type: 'text', text: '我先读取配置文件看一下。' }, { type: 'toolCall', id: 'call_1', name: 'read', arguments: { path: 'config.json' } }] }] },
     { id: 3, kind: 'pi.tool-result', model: [{ role: 'toolResult', toolCallId: 'call_1', toolName: 'read', content: [{ type: 'text', text: '{"port":3202}' }] }] },
-    makeAssistantEntry('端口配置为 3202，运行正常。', { id: 4 }),
+    { id: 4, kind: 'pi.assistant', model: [{ role: 'assistant', stopReason: 'stop', content: [
+      { type: 'text', text: '端口配置为 3202，' }, { type: 'thinking', thinking: '核对' },
+      { type: 'text', text: '运行正常。' }, { type: 'thinking', thinking: '完毕' },
+    ] }] },
   ]
   await withMockClipboard(async ({ copied }) => {
     await withMountedRoot(renderTimelineTree(convIdle, entries), async ({ host }) => {
-      // The interim text before the tool call is process, not the answer: copy takes the final reply only, directly.
+      assert.equal(host.querySelector('.msg-ai-block > [data-answer-block]')?.textContent, '端口配置为 3202，运行正常。')
+      assert.doesNotMatch(host.querySelector('.msg-ai-process-body')!.textContent!, /端口配置为|运行正常/)
       const copyBtn = host.querySelector<HTMLButtonElement>('.msg-ai-block .msg-ai-footer .msg-hover-bar button[aria-label="Copy"]')!
       assert.ok(copyBtn.classList.contains('btn-icon-xs') && !copyBtn.classList.contains('helmx-copy-menu-trigger'))
       assert.equal(copyBtn.getAttribute('aria-haspopup'), null)

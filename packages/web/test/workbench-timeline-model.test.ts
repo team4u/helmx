@@ -26,10 +26,10 @@ test('timeline-model & workbench-model 产物分类、i18n 标签、回合关联
     kind: 'assistant', key: `model:turn:${n}`, entryIds: [n], live: false,
     segments: [
       { kind: 'thinking', key: `model:think:${n}`, thinking: { key: `model:think:${n}`, text: thinking } },
-      { kind: 'text', key: `model:txt:${n}`, text: `reply ${n}` },
+      { kind: 'text', response: { state: 'settled' }, key: `model:txt:${n}`, text: `reply ${n}` },
     ],
   })
-  const plainTurn: TimelineItem = { kind: 'assistant', key: 'model:turn:3-plain', entryIds: [3], live: false, segments: [{ kind: 'text', key: 'model:txt:3', text: 'plain' }] }
+  const plainTurn: TimelineItem = { kind: 'assistant', key: 'model:turn:3-plain', entryIds: [3], live: false, segments: [{ kind: 'text', response: { state: 'settled' }, key: 'model:txt:3', text: 'plain' }] }
   assert.equal(findLatestProcessTurnKey([stepTurn(1, 'early'), stepTurn(2, 'latest'), plainTurn]), 'model:turn:2')
   assert.ok(findLatestProcessTurnKey([plainTurn]) === undefined && findLatestProcessTurnKey([]) === undefined)
   assert.deepEqual(buildTimelineItems([]), [])

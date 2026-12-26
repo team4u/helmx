@@ -1160,7 +1160,7 @@ function multiFileTurn(conv: ReturnType<typeof makeConversation>) {
           presentationMeta: { ...validEditMeta([{ kind: 'add', newLine: 1, text: `change-${idx}` }]), path: p },
         }),
       })),
-      { kind: 'text', key: 't-multi', text: 'Done.' },
+      { kind: 'text', response: { state: 'settled' }, key: 't-multi', text: 'Done.' },
     ],
   }
   return e(AssistantTurnView, { turn: multiTurn, conversation: conv, onForkFromHere: async () => {} })

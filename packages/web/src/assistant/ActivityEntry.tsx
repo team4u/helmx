@@ -4,6 +4,7 @@ import { resolveLocalizedText, type AskSpec, type HelmxLocale } from '@helmx/pro
 import { Badge, Button, HelmxIcon, ListRow } from '@helmx/ui'
 import { askInputLayout, type AskDisplayField } from '../conversation/ask-dock/schema-model.js'
 import { stripInlineMarkdown } from '../conversation/outline-model.js'
+import { presentAssistantTurn } from '../conversation/tool-execution-model.js'
 import { buildTimelineItems } from '../conversation/timeline-model.js'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { formatFullTimestamp, formatMessageTime, summarizeSingleLine } from '../lib/format.js'
@@ -54,7 +55,7 @@ function ResultEntry(props: EntryProps) {
     if (!target.hasAssistantResult || !target.highlightEntryId || !entries.length) return
     const turn = buildTimelineItems(entries).findLast(item => item.kind === 'assistant')
     if (turn?.kind !== 'assistant' || turn.endedWithFailure || !turn.entryIds.includes(target.highlightEntryId)) return
-    const text = turn.segments.flatMap(s => s.kind === 'text' && !s.interim ? [s.text] : []).join('\n').trim()
+    const text = presentAssistantTurn(turn).copyText.trim()
     if (text) return { text, entryId: target.highlightEntryId }
   }, [entries, source])
   return <Entry {...props} detail={result?.text} entryId={result?.entryId} />

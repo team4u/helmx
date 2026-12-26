@@ -171,7 +171,7 @@ test('live 合并、去重、文本合并、时序与工具摘要/产物引用/�
     assistantEntry(2, [{ type: 'text', text: '第二' }, { type: 'thinking', thinking: '继续' }]),
   ]).filter((i) => i.kind === 'assistant')
   assert.equal(merged.length, 1)
-  assert.deepEqual(merged[0]!.segments.filter((s) => s.kind === 'text').map((s) => (s.kind === 'text' ? s.text : '')), ['第一第二'])
+  assert.deepEqual(merged[0]!.segments.filter((s) => s.kind === 'text').map((s) => (s.kind === 'text' ? s.text : '')), ['第一', '第二'])
 
   const ordered = buildTimelineItems([assistantEntry(1, [toolCall('call-1', 'bash', { command: 'pwd' })]), toolRes(2, 'call-1', 'bash', { text: '/tmp' }), assistantEntry(3, [{ type: 'text', text: '完成' }])])[0]
   assert.ok(ordered?.kind === 'assistant')
