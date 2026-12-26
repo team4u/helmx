@@ -4,8 +4,7 @@ import type { ConversationEntry, ConversationLive, ExternalTurnTrace } from '@he
 import { activityExcerpt, activityTarget, recentConversationActivity, selectConversationActivity } from '../src/conversation/conversation-activity-model.js'
 import { buildTimelineItems, type AssistantSegment, type AssistantTurn, type FoldableStep, type QualifiedToolView, type ToolTrace } from '../src/conversation/timeline-model.js'
 import {
-  extractToolTargetLabel, groupTurnRenderSegments, presentAssistantTurn,
-  summarizeToolCollection,
+  appliedDiffTotals, presentAssistantTurn, toolLinePresentation,
   summarizeTurnExecution, summarizeTurnTouchedFiles,
 } from '../src/conversation/tool-execution-model.js'
 import { computeCompactFileLabels, splitFilePathParts, type TurnTouchedFile } from '../src/conversation/turn-touched-files.js'
@@ -22,38 +21,25 @@ const validEditMeta = (added: number, removed: number) => ({
   },
 })
 
-test('extractToolTargetLabel & summarizeToolCollection: target extraction, sensitive key omission, parallel detection, edit diff aggregation', () => {
-  const longCmd = 'cd /root/code/helm && git rev-parse main && git merge-base main helmx/spawn-8f501a4e'
-  for (const [t, exp] of [
-    [trace({ toolName: 'read', input: { path: '/repo/packages/web/src/App.tsx' } }), '…/src/App.tsx'],
-    [trace({ toolName: 'subagent', input: { agentType: 'code', prompt: 'Audit auth flow' }, presentationMeta: { name: 'Auth Audit' } }), 'Auth Audit'],
-    [trace({ toolName: 'swarm_dispatch_worker', input: { memberName: 'reading' } }), '@reading'],
-    [trace({ toolName: 'bash', input: {} }), ''],
-    [trace({ toolName: 'bash', input: { command: `${longCmd}\necho second line` } }), longCmd],
-    [trace({ toolName: 'http_call', input: { token: 'sk-live-secret', endpoint: '/v1/ping' } }), 'endpoint=/v1/ping'],
-    [trace({ toolName: 'http_call', input: { apiKey: 'secret-key', password: 'pw' } }), ''],
-  ] as const) assert.equal(extractToolTargetLabel(t), exp)
+test('dispatch rows use localized titles and safe targets, independent of later execution status', () => {
+  const view = { pluginId: 'demo', spec: { id: 'job', toolNames: ['job'], actionId: 'start', title: { en: 'Dispatch', 'zh-CN': '派工' }, foldable: true } }
+  const tool = trace({ toolName: 'job', toolView: view, input: { label: 'Review', prompt: 'private' }, presentationMeta: { background: true, status: 'running' } })
+  assert.deepEqual(toolLinePresentation(tool, 'zh-CN', activityTarget(tool, true)), {
+    title: '派工', summary: 'Review', icon: 'check', error: false, spinning: false,
+  })
+  const action = { ...tool, toolName: 'run_action', input: { actionId: 'demo.start', input: { title: 'Check', text: 'private' } } }
+  assert.equal(activityTarget(action, false), 'Check')
+  assert.equal(activityTarget({ ...tool, input: { targetConversationId: 7, text: 'private' } }, true), '#7')
+  assert.equal(activityTarget({ ...tool, input: { prompt: 'private', script: 'secret' } }, true), '')
+  assert.equal(toolLinePresentation({ ...tool, isError: true }, 'en').icon, 'x')
+})
 
-  const t0 = 1_700_000_000_000
-  const pair = (first: Partial<ToolTrace>, second: Partial<ToolTrace>) => summarizeToolCollection([
-    trace({ key: '1', ...first }), trace({ key: '2', ...second }),
-  ])
-  for (const [a, b, parallel, cumulative, wall] of [
-    [{ durationMs: 200, endedAt: t0 + 200 }, { durationMs: 200, endedAt: t0 + 250 }, true, 400, 250],
-    [{ startedAt: t0, durationMs: 200, endedAt: t0 + 200 }, { startedAt: t0 + 200, durationMs: 150, endedAt: t0 + 350 }, false, 350, 350],
-    [{ startedAt: t0, input: { path: 'a.ts' } }, { startedAt: t0, durationMs: 0, endedAt: t0, input: { path: 'b.ts' } }, false, undefined, undefined],
-  ] as const) {
-    const summary = pair(a, b)
-    assert.deepEqual([summary.isParallel, summary.cumulativeDurationMs, summary.wallDurationMs, summary.doneCount], [parallel, cumulative, wall, 2])
-  }
-  const running = pair({ toolName: 'bash', status: 'running', input: { command: 'pnpm test' } }, { status: 'running', input: { path: 'src/a.ts' } })
-  assert.ok(running.isParallel && running.runningCount === 2 && running.wallDurationMs === undefined)
-
-  const editStats = summarizeToolCollection([
+test('applied diffs count successful edits only', () => {
+  const editStats = appliedDiffTotals([
     trace({ key: 'e1', toolName: 'edit', presentationMeta: validEditMeta(4, 1) }),
     trace({ key: 'e2', toolName: 'edit', status: 'error', isError: true, presentationMeta: validEditMeta(99, 99) }),
   ])
-  assert.ok(editStats.diffAddedLines === 4 && editStats.diffRemovedLines === 1 && editStats.errorCount === 1)
+  assert.ok(editStats?.diffAddedLines === 4 && editStats.diffRemovedLines === 1)
 })
 
 test('presentAssistantTurn separates process text and final answer while preserving failure and live guards', () => {
@@ -79,11 +65,11 @@ test('presentAssistantTurn separates process text and final answer while preserv
     assert.deepEqual([view.processBlocks, view.visibleBlocks, view.answerState], [process, visible, state], turn.key)
   }
 
-  const live = presentAssistantTurn({ ...mixed, live: true }, { backgroundActive: true })
+  const live = presentAssistantTurn({ ...mixed, live: true })
   assert.equal(live.processState, 'running')
   assert.equal(live.copyText, '完成结果')
-  assert.equal(presentAssistantTurn(mixed, { backgroundActive: true, blocked: true }).processState, 'blocked')
-  assert.equal(presentAssistantTurn(mixed, { backgroundActive: true }).processState, 'waiting')
+  assert.equal(presentAssistantTurn(mixed, { blocked: true }).processState, 'blocked')
+  assert.equal(presentAssistantTurn(mixed).processState, 'settled')
   assert.equal(presentAssistantTurn({ ...mixed, interrupted: true }).answerState, 'interrupted')
   assert.deepEqual(presentAssistantTurn({ ...mixed, isFinalChunk: false }).visibleBlocks, [])
   assert.deepEqual(presentAssistantTurn({ ...mixed, live: true, segments: [text('intro', '阶段'), steps('running', 'running'), text('live', '暂定')] }).visibleBlocks, [])
@@ -230,8 +216,7 @@ test('未成功卡片留在过程，等待和中止不把文字当作最终回�
   }
   const turn: AssistantTurn = { ...reply, segments: [card('one'), { kind: 'text', key: 'progress', text: '等待' }] }
   for (const result of [
-    presentAssistantTurn(turn, { blocked: true }), presentAssistantTurn(turn, { backgroundActive: true }),
-    presentAssistantTurn({ ...turn, followedByReport: true }), presentAssistantTurn({ ...turn, endedWithFailure: true }),
+    presentAssistantTurn(turn, { blocked: true }), presentAssistantTurn({ ...turn, endedWithFailure: true }),
   ]) {
     assert.deepEqual(result.visibleBlocks.map(b => b.key), ['one'])
     assert.deepEqual(result.processBlocks.map(b => b.key), ['progress'])
@@ -377,7 +362,7 @@ test('presentAssistantTurn keeps tool-stage text in the process when retry is ab
   assert.equal(turn.interrupted, undefined)
 })
 
-test('groupTurnRenderSegments, touched files & turn execution summary', () => {
+test('touched files & turn execution summary', () => {
   const steps: FoldableStep[] = [
     { kind: 'thinking', thinking: { key: 'th1', text: 'Inspect files' } },
     { kind: 'tool', tool: trace({ key: 'r1', input: { path: 'src/a.ts' } }) },
@@ -385,44 +370,9 @@ test('groupTurnRenderSegments, touched files & turn execution summary', () => {
     { kind: 'tool', tool: trace({ key: 'r3', input: { path: 'src/c.ts' } }) },
     { kind: 'tool', tool: trace({ key: 'b1', toolName: 'bash', input: { command: 'pnpm test' } }) },
   ]
-  // groupTurnRenderSegments
-  const mkView = (pluginId: string, id: string, toolNames: string[], exp: string, module = 'index.tsx') =>
-    ({ pluginId, spec: { id, toolNames, replaceRow: true, client: { module, export: exp } } })
-  const subView: QualifiedToolView = mkView('builtin:workflow', 'subagent-card', ['subagent'], 'SubagentToolView')
-  subView.spec.batch = { id: 'tasks', title: 'Subtasks', icon: 'bot' }
-  const boardView = mkView('builtin:swarm', 'board', ['swarm_board_read'], 'SwarmToolView', 'conversation.tsx')
-  const swarmView: QualifiedToolView = mkView('builtin:swarm', 'dispatch', ['swarm_dispatch_worker'], 'SwarmToolView', 'conversation.tsx')
-  swarmView.spec.batch = { id: 'tasks', title: 'Swarm tasks', icon: 'network' }
-  const segments: AssistantSegment[] = [
-    card('tool:step1', mkView('builtin:steps', 'steps-tool-row', ['update_steps'], 'StepsToolRow')),
-    card('tool:plan1', mkView('builtin:plan', 'plan-tool-row', ['plan_propose'], 'PlanToolRow')),
-    card('tool:board1', boardView),
-    card('tool:s1', subView, { input: { name: 'Worker A' } }),
-    card('tool:s2', subView, { input: { name: 'Worker B' } }),
-    card('tool:sw1', swarmView, { input: { memberName: 'reading' } }),
-    card('tool:sw2', swarmView, { input: { memberName: 'bench' } }),
-    { kind: 'tool', key: 'tool:ask', tool: trace({ key: 'tool:ask', toolName: 'ask_user', input: { title: 'Confirm?' } }) },
-    card('tool:s3', subView, { input: { name: 'Worker C' } }),
-    { kind: 'text', key: 'text:1', text: 'Done.' },
-  ]
-
-  const blocks = groupTurnRenderSegments(segments)
-  assert.deepEqual(blocks.map((b) => b.kind), ['tool', 'tool', 'tool', 'tool-batch', 'tool-batch', 'tool', 'tool', 'text'])
-  assert.deepEqual(blocks.filter(block => block.kind === 'tool-batch').map(block => [block.batch.title, block.tools.length, block.summary.targetsPreview]), [
-    ['Subtasks', 2, 'Worker A, Worker B'], ['Swarm tasks', 2, '@reading, @bench'],
-  ])
-
   const activity = recentConversationActivity([{ kind: 'step-group', key: 'g', steps, stepCount: steps.length }], 4)
   assert.equal(activity.count, 4)
   assert.deepEqual(activity.rows.map(row => row.kind === 'tool' && [row.tool.key, row.fileCount]), [['r1', 3], ['b1', undefined]])
-
-  const mixedTargets = summarizeToolCollection([
-    trace({ key: 'm1', input: { path: 'src/a.ts' } }),
-    trace({ key: 'm2', toolName: 'bash', status: 'error', isError: true, input: { command: 'pnpm test' } }),
-    trace({ key: 'm3', input: { path: 'src/b.ts' } }),
-    trace({ key: 'm4', input: { path: 'src/c.ts' }, status: 'running' }),
-  ])
-  assert.ok(mixedTargets.errorCount === 1 && mixedTargets.targetsPreview === 'src/c.ts, src/a.ts, pnpm test (+1)' && !('failedToolNames' in mixedTargets))
 
   // summarizeTurnTouchedFiles & summarizeTurnExecution
   const files: TurnTouchedFile[] = [

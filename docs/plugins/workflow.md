@@ -115,7 +115,7 @@ sequenceDiagram
 - **受管技能 `workflow`**：服务启动通过 `ctx.host.skills.ensureSkill` 自举（含 `references/dsl.md` 与 `references/subagents.md`），停用本插件后即时消失；使用 `isolation: 'worktree'` 且 `worktree` 技能可用时指引按需加载 `worktree` 技能，不硬编码跨插件动作。委派门槛、后台默认与「盲审」指引单一来源在 `SKILL.md`，`subagents.md` 只保留选项级细节：盲审用独立上下文（不 `fork`）加只含最小证据的自包含简报（diff 或提交区间、带退出码的失败命令与裁剪输出、约束），`fork` 继承父会话框架与盲点、不算盲审；确定性约束（测试、类型、lint）走 `gate` 而非按规范类别加审查 Agent。
 - **前端 5 个贡献面**：
   - `timelineRenderer` `background-report`：折叠展示后台汇报卡（完成默认折叠，失败/中止/损坏默认展开）；
-  - `toolView` `subagent-card` / `workflow-card` / `switch-model-card`：将调用收口为公共 `<TimelineRow>` + `<ModelBadge>`（`props.detail` 打开宿主详情；子会话 / 工作台跳转经 `navigation` 兄弟按钮，`PluginSlot` 注入的 worktree 检视动作包在 `<TimelineRowAction>` 内），时间线行和详情共享运行事实与时钟。详情分别展示派工回执、实际执行情况、工作流节点进度和切换模型的生效方式，宿主保留原始调试数据；
+  - `subagent` 和 `SubagentWorkflow` 各占一条普通执行记录。异步派工获接纳后即显示成功，耗时只计算本次调用。后台执行的状态和耗时可在活动托盘、工作台和按需打开的详情中查看。详情保留子会话、工作台和工作树检视入口。切换模型仍有独立工具行。
   - `slot` `active-tray`（`COMPOSER_DOCK_SLOT`）：仅在有在途或受阻任务时挂载，空闲返回 `null`；
   - `workbenchPanel` `tasks`：订阅按会话分片的 `runs`（单卡折叠仅渲染 `resultPreview`，展开结果才调 `inspect` 按需拉取并缓存完整 `result`），并通过 `<PluginSlot name="worktree-inspect" />` 与 `worktree-trace-inspect` 对接 [`builtin:changes`](changes.md)；面板头用 `<PaneToolbar>` 只承载真实数字与动作，面板名由右侧舞台标签承载；
   - `sidebarItem` + `screen` `library` + `command` + `helmx.search`：一级侧边栏「工作流库」独立快捷入口（`quickEntry: true`，`order: 21`，位于终端下方、不重复进入视图列表）附 `standaloneRunningCount` 与 `tone` 语义色状态指示灯（运行中 `accent` / 等待审批 `warn`）；全屏视图支持顶置「快捷预设」卡片面板（一键运行与 `confirmBeforeRun` 二次确认）、无必填参定义行尾一键运行、工作流定义/运行记录双视图、`meta.inputSchema` 表单、独立运行启动、单一互斥三弹窗（定义 / 预设 / `WorkflowRunDrawer` 实时观察、参数展示、全新重跑、断点重放与存为预设）；配套 `screenIds: ['library']` 上下文命令（`view-definitions`、`view-runs`）以及支持空态 `suggest`（快捷预设优先于定义）的 `helmx.search` 提供方。

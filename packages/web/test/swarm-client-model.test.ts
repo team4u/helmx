@@ -30,8 +30,8 @@ describe('swarm-client-model', () => {
     const byMethod = (m: string) => recorded.filter((r) => r.method === m).map((r) => r.spec)
 
     const toolViews = byMethod('toolView')
-    assert.ok(toolViews.every(view => view.replaceRow))
-    assert.deepEqual(toolViews.filter(view => view.batch).flatMap(view => view.toolNames), ['swarm_dispatch_worker'])
+    assert.ok(toolViews.every(view => view.foldable ? !view.client && view.detailClient : view.replaceRow))
+    assert.deepEqual(toolViews.filter(view => view.foldable).flatMap(view => view.toolNames), ['swarm_dispatch_worker'])
     assert.deepEqual(toolViews.flatMap(view => view.toolNames).sort(), [
       'swarm_abort_worker', 'swarm_archive_worker', 'swarm_board_post', 'swarm_board_read', 'swarm_board_status',
       'swarm_close_group', 'swarm_create_group', 'swarm_dispatch_worker', 'swarm_inspect_worker',

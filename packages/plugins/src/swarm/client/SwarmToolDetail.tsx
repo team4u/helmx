@@ -4,7 +4,7 @@ import { Button, EmptyState, KvGrid, Stack, ToolDetailSection, ToolDetailText, r
 import { readEnumValue, usePluginContext, usePluginLocale } from '@helmx/plugin-client'
 import { MEMBER_LIVE_STATES } from '../contracts-types.js'
 import { isNonNegInt, isPlainObject, isPosInt } from './board-model.ts'
-import { extractSwarmPresentationMeta, resolveSwarmToolFacts, resolveSwarmToolNavigation, SWARM_POST_KINDS } from './model-tool-view.ts'
+import { boardNavigation, extractSwarmPresentationMeta, resolveSwarmToolFacts, resolveSwarmToolNavigation, SWARM_POST_KINDS } from './model-tool-view.ts'
 import * as C from './copy.ts'
 
 type RecordValue = Readonly<Record<string, unknown>>
@@ -94,13 +94,16 @@ export function SwarmToolDetail(props: ToolDetailProps): ReactNode {
   const displayModel = useModelDisplay()
   const ctx = usePluginContext(), locale = usePluginLocale()
   const t: Translate = (en, zh) => resolveLocalizedText({ en, 'zh-CN': zh }, locale)
-  const input = isPlainObject(props.input) ? props.input : {}
+  const args = isPlainObject(props.input) ? props.input : {}
+  const wrapped = args.actionId === 'builtin:swarm.dispatch_worker'
+  const input = wrapped && isPlainObject(args.input) ? args.input : args
+  const toolName = wrapped ? 'swarm_dispatch_worker' : props.toolName.replace(/^mcp__helmx__/, '')
   const succeeded = props.status === 'done' && !props.isError
   const meta = succeeded ? extractSwarmPresentationMeta(props) ?? {} : {}
-  const facts = resolveSwarmToolFacts(props.toolName, input, meta)
+  const facts = resolveSwarmToolFacts(toolName, input, meta)
   const navigation = resolveSwarmToolNavigation(facts, ctx)
   const jump = (seq: number) => {
-    const target = resolveSwarmToolNavigation({ ...facts, seq }, ctx)
+    const target = facts.groupId && boardNavigation(ctx, facts.groupId, seq)
     return target && <Button size="xs" variant="inline" aria-label={t(`Open message #${seq} on the board`, `在黑板打开消息 #${seq}`)} onClick={() => { props.onClose(); target.open() }}>
       {t('Open on board', '在黑板打开')}
     </Button>
@@ -149,7 +152,7 @@ export function SwarmToolDetail(props: ToolDetailProps): ReactNode {
           { key: t('Fork entry', '分叉条目'), value: code(ref(input.forkEntryId)) },
           messageField,
           { key: t('Start mode', '启动方式'), value: wake },
-        ], capacity)}
+        ], <>{capacity}{facts.seq !== undefined && jump(facts.seq)}</>)}
         {textSection(t('Task brief', '任务全文'), facts.taskText)}
       </>
     }
@@ -234,7 +237,7 @@ export function SwarmToolDetail(props: ToolDetailProps): ReactNode {
         {renderSection(t('Archive member', '归档成员'), [
           ...identity,
           { key: t('Outcome', '结果'), value: facts.archived === true ? t('Archived', '已归档') : undefined },
-        ], capacity)}
+        ], <>{capacity}{facts.seq !== undefined && jump(facts.seq)}</>)}
         {removalDetails}
       </>
     case 'swarm_close_group':

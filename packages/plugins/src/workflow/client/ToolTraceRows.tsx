@@ -1,19 +1,13 @@
-/**
- * Timeline 26px trace rows for builtin:workflow (`SubagentToolView`, `WorkflowToolView`,
- * `BackgroundReportCard`, `SubagentSteerCard`, `WorkflowSwitchModelToolView`).
- * Exports only React components and TS types (Fast Refresh compliant).
- */
 import { useMemo, type ReactNode } from 'react'
 import type { TimelineRendererProps, ToolViewProps } from '@helmx/protocol/browser'
 import { Badge, Button, Callout, CopyButton, KvGrid, ModelBadge, StatusLight, TimelineDetailRow, TimelineRow, TimelineRowAction, formatCompactTimestamp } from '@helmx/ui'
-import { MarkdownView, usePluginContext, useToolActivity } from '@helmx/plugin-client'
-import { COPY, runStatusLabel, statusLabel, SWITCH_MODEL_APPLIED_COPY, traceOpenChildLabel, traceOpenParentLabel, traceOpenWorkbenchRunLabel, worktreeBadgeTitle } from './copy.js'
-import { ElapsedClock, WorkflowTimingClock } from './ElapsedClock.js'
-import { DetailBlock, ExternalExecutionSlot, MarkdownOrCode, ProgressBadge, StatusDot, WorktreeSlots } from './ExecutionPrimitives.js'
+import { MarkdownView, usePluginContext } from '@helmx/plugin-client'
+import { COPY, runStatusLabel, statusLabel, SWITCH_MODEL_APPLIED_COPY, traceOpenChildLabel, traceOpenParentLabel, traceOpenWorkbenchRunLabel } from './copy.js'
+import { ElapsedClock } from './ElapsedClock.js'
+import { DetailBlock, ExternalExecutionSlot, MarkdownOrCode, StatusDot } from './ExecutionPrimitives.js'
 import { useT, useWorkflowRunsDoc } from './hooks.js'
-import { isActiveExecutionStatus, isManagedWorktree, resolveSubagentElapsedMs } from './models.js'
-import { backgroundReportPreview, cleanInlineMarkdown, inspectString, isPlaceholderRunName, parseBackgroundReportEntry, parseSubagentSteerEntry, subagentSteerPreview, type BackgroundReportView } from './parsers.js'
-import { readSwitchModelToolTrace, useSubagentToolTrace, useWorkflowToolTrace } from './tool-trace.js'
+import { backgroundReportPreview, cleanInlineMarkdown, isPlaceholderRunName, parseBackgroundReportEntry, parseSubagentSteerEntry, subagentSteerPreview, type BackgroundReportView } from './parsers.js'
+import { readSwitchModelToolTrace } from './tool-trace.js'
 
 const cleanFirstLine = (text: string | undefined): string | undefined => (text?.trim() ? cleanInlineMarkdown(text.split(/\r?\n/, 1)[0] ?? '') : undefined)
 
@@ -22,85 +16,6 @@ function ReportDetailBody({ invalid, children }: { invalid?: { callout: string; 
     <div className="trace-expanded-body wf-report-expanded flex-col gap-2 selectable">
       {invalid ? <><Callout tone="err">{invalid.callout}</Callout><pre className="code-block-pre wf-pre selectable"><code>{invalid.rawText}</code></pre></> : children}
     </div>
-  )
-}
-
-export function SubagentToolView(props: ToolViewProps): ReactNode {
-  const ctx = usePluginContext(), { locale, t } = useT()
-  const { viewerConvId, execInfo, execMeta, childId, childSummary, bgRun, isLatest, isBgHandle, status, resolvedTitle, inputRec, modelSpec, callFailed } = useSubagentToolTrace(props)
-  const isRunningInBg = status === 'working' && isLatest && (bgRun?.status === 'running' || (!bgRun && isBgHandle && execInfo?.status === 'running'))
-  const isActive = isLatest && isActiveExecutionStatus(status)
-  useToolActivity(props.callId, isActive)
-
-  // 红叉只跟随本次调用自己的失败；子会话/后台 run 的真实执行状态仍由状态灯表达，摘要保留错误首行作诊断。
-  const isError = status === 'error' || status === 'aborted' || callFailed
-  const errorFirstLine = callFailed ? cleanFirstLine(typeof props.result === 'string' ? props.result : undefined) : isError ? cleanFirstLine(bgRun?.error) : undefined
-  const displaySummary = [execMeta?.nodeId, errorFirstLine].filter(Boolean).join(' · ') || undefined
-  const failedLabel = callFailed ? statusLabel('error', locale) : undefined
-  const targetWbRunId = bgRun?.id ?? execInfo?.runId
-  const navigation = childId !== undefined
-    ? { label: `${resolvedTitle.text} — ${traceOpenChildLabel(childId, locale)}`, onClick: () => ctx.openConversationInSplit(childId) }
-    : targetWbRunId !== undefined
-      ? { label: `${resolvedTitle.text} — ${traceOpenWorkbenchRunLabel(targetWbRunId, locale)}`, onClick: () => ctx.openWorkbench('tasks', { runId: targetWbRunId }) }
-      : undefined
-
-  const idTag = childId !== undefined ? (!resolvedTitle.isFallback ? `#${childId}` : undefined) : execMeta?.executionId
-  const settledMs = resolveSubagentElapsedMs({ backgroundRun: isLatest ? bgRun : undefined, summary: isLatest ? childSummary : undefined, startedAt: props.startedAt, durationMs: props.durationMs, status, isBackgroundHandle: isBgHandle })
-  const liveStartAt = isActive ? (bgRun?.status === 'running' ? bgRun.createdAt : props.startedAt ?? childSummary?.runStartedAt) : undefined
-  const worktree = execMeta?.worktree, worktreeIsManaged = worktree !== undefined && isManagedWorktree(worktree)
-  const worktreeTooltip = worktree ? worktreeBadgeTitle(worktree.branch, worktree.path, locale) : undefined
-  const traceNodeId = execMeta?.nodeId ?? (childSummary?.nodeId || undefined)
-  const externalExecId = childId === undefined ? (execMeta?.executionId ?? execInfo?.executionId) : undefined
-  const externalAgentType = execMeta?.agentType ?? (inputRec ? inspectString(inputRec, 'agentType') : undefined)
-  const hasSecondary = Boolean(idTag || childSummary?.profileId || modelSpec || worktree)
-
-  return (
-    <TimelineRow
-      title={resolvedTitle.text} icon={callFailed ? 'x' : 'bot'} stacked detail={props.detail} navigation={navigation} error={callFailed} errorLabel={failedLabel} summary={displaySummary}
-      badges={!isLatest ? <Badge tone="neutral">{t(COPY.resumedBelow)}</Badge> : undefined}
-      secondary={hasSecondary ? (
-        <>
-          {idTag ? <span className="tabular-nums" title={idTag}>{idTag}</span> : null}
-          {childId !== undefined && childSummary?.profileId ? <Badge tone="neutral" title={`@${childSummary.profileId}`}>{`@${childSummary.profileId}`}</Badge> : null}
-          <ModelBadge model={modelSpec?.model} thinkingLevel={modelSpec?.thinkingLevel} />
-          {worktree ? (
-            <Badge tone="neutral" icon="git-branch" className={`wf-wt-badge${worktreeIsManaged ? ' wf-wt-badge-compact' : ''}`} title={worktreeTooltip} aria-label={worktreeTooltip}>
-              {!worktreeIsManaged ? <span className="wf-wt-branch">{worktree.branch}</span> : null}
-            </Badge>
-          ) : null}
-        </>
-      ) : undefined}
-      statusLight={callFailed && status === 'error' ? undefined : <StatusDot status={status} label={isRunningInBg ? t(COPY.backgroundRunning) : statusLabel(status, locale)} />}
-      trailing={<ElapsedClock active={isActive} startedAt={liveStartAt} settledMs={settledMs} />}
-      actions={worktree || externalExecId ? (
-        <>
-          {worktree ? <TimelineRowAction><WorktreeSlots worktree={worktree} nodeId={traceNodeId} parentConversationId={viewerConvId} trace /></TimelineRowAction> : null}
-          {externalExecId ? <TimelineRowAction><ExternalExecutionSlot executionId={externalExecId} agentType={externalAgentType} label={resolvedTitle.text} nodeId={traceNodeId} status={status} surface="trace" /></TimelineRowAction> : null}
-        </>
-      ) : undefined}
-    />
-  )
-}
-
-export function WorkflowToolView(props: ToolViewProps): ReactNode {
-  const ctx = usePluginContext(), { locale, t } = useT()
-  const { run, status, title, isBgHandle, callFailed, done, total } = useWorkflowToolTrace(props)
-  useToolActivity(props.callId, run ? run.status === 'running' : props.status === 'running')
-  // 红叉只跟随本次调用自己的失败；run 的真实执行状态仍由状态灯表达，摘要保留错误首行作诊断。
-  const isError = status === 'error' || status === 'aborted' || callFailed
-  const summaryText =
-    isError && (run?.error?.trim() || (typeof props.result === 'string' && props.result.trim()))
-      ? cleanFirstLine(run?.error ?? (typeof props.result === 'string' ? props.result : undefined))
-      : run?.nodes?.find((n) => n.status === 'running')?.label || (isBgHandle ? t(COPY.backgroundDispatched) : undefined)
-
-  return (
-    <TimelineRow
-      title={title} icon={callFailed ? 'x' : 'workflow'} stacked detail={props.detail} error={callFailed} errorLabel={callFailed ? statusLabel('error', locale) : undefined} summary={summaryText}
-      navigation={run ? { label: `${title} — ${traceOpenWorkbenchRunLabel(run.id, locale)}`, onClick: () => ctx.openWorkbench('tasks', { runId: run.id }) } : undefined}
-      badges={<ProgressBadge done={done} total={total} mono />}
-      statusLight={callFailed && status === 'error' ? undefined : <StatusDot status={status} />}
-      trailing={run ? <WorkflowTimingClock run={run} /> : <ElapsedClock active={props.status === 'running' && !isBgHandle} startedAt={props.startedAt} settledMs={!isBgHandle ? props.durationMs : undefined} />}
-    />
   )
 }
 
@@ -220,7 +135,6 @@ export function WorkflowSwitchModelToolView(props: ToolViewProps): ReactNode {
   const ctx = usePluginContext(), { locale, t } = useT()
   const { targetConvId, targetRunId, model, effort, mode, isRunning, isError } = readSwitchModelToolTrace(props)
   const modeLabel = mode === undefined ? undefined : t(SWITCH_MODEL_APPLIED_COPY[mode])
-  useToolActivity(props.callId, isRunning)
 
   const errorLine = isError ? cleanFirstLine(typeof props.result === 'string' ? props.result : undefined) : undefined
   const title = t(COPY.switchModelTitle)

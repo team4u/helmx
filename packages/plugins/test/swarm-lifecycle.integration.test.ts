@@ -343,10 +343,10 @@ describe('builtin:swarm lifecycle, activation & index governance', { concurrent:
       const coord = await env.createCoord('Meta Coord')
       const views = kernel.plugins.listUi().flatMap(u => u.pluginId === SWARM_PLUGIN_ID && u.surface === 'tool.view' ? [u.spec as ToolViewSpec] : [])
       assert.deepEqual(views.flatMap(view => view.toolNames).sort(), [...SWARM_TOOL_NAMES].sort())
-      assert.deepEqual(views.filter(view => view.batch).flatMap(view => view.toolNames), ['swarm_dispatch_worker'])
+      assert.deepEqual(views.filter(view => view.foldable).flatMap(view => view.toolNames), ['swarm_dispatch_worker'])
       for (const view of views) {
-        assert.ok(view.replaceRow)
-        assert.deepEqual(view.client, { module: 'conversation.tsx', export: 'SwarmToolView' })
+        if (view.foldable) assert.ok(!view.client && !view.replaceRow)
+        else assert.deepEqual(view.client, { module: 'conversation.tsx', export: 'SwarmToolView' })
         assert.deepEqual(view.detailClient, { module: 'conversation.tsx', export: 'SwarmToolDetail' })
       }
       const checkTool = async <TOut>(toolName: string, input: Record<string, unknown>, expectedMeta: (out: TOut) => Record<string, unknown>): Promise<TOut> => {

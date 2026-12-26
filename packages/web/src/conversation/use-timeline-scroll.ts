@@ -373,10 +373,6 @@ export function useTimelineScroll({
         ? wrapper.querySelector<HTMLElement>(`[data-outline-card-id="${escapeAttrValue(cardId)}"]`)
         : headingIndex !== undefined ? wrapper.querySelectorAll<HTMLElement>(TURN_HEADING_SELECTOR)[headingIndex] : wrapper
       const target = findTarget()
-      if (cardId !== undefined && typeof CustomEvent === 'function') {
-        // Bubble from the card to its owning group. Events sent to the turn never reach its children.
-        ;(target ?? wrapper).dispatchEvent(new CustomEvent('helmx:reveal-outline-card', { detail: { cardId }, bubbles: true }))
-      }
       if (target && !target.closest('[hidden]')) reveal(target)
       else {
         if (target?.closest('.msg-ai-process-body[hidden]')) wrapper.querySelector<HTMLButtonElement>('[data-process-toggle="shell"]')?.click()

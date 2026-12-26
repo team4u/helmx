@@ -78,14 +78,14 @@ export function ConversationActivityFeed({ rows, reserved = 0, className, diagno
 export function ConversationActivityLineView({ activity, className, diagnostic, detailed }: {
   activity: ConversationActivity; className?: string; diagnostic?: string; detailed?: boolean
 }) {
-  const { t } = useWebLocale()
+  const { t, locale } = useWebLocale()
   let label: ReactNode
   let text: string | undefined
   let title: string
   let elapsed: ReactNode
   if (activity.kind === 'tool') {
     const { tool } = activity
-    const line = toolLinePresentation(tool, activityTarget(tool, !!detailed))
+    const line = toolLinePresentation(tool, locale, activityTarget(tool, !!detailed))
     title = line.title
     label = <>
       <span className={line.error ? 'helmx-timeline-row-icon conv-activity-error' : 'helmx-timeline-row-icon'} aria-hidden="true">

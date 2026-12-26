@@ -1,137 +1,25 @@
 /** Pure execution organization & summary model (plain .ts, zero React/DOM deps). */
-import type { ToolViewSpec } from '@helmx/protocol/browser'
+import { resolveLocalizedText, type HelmxLocale } from '@helmx/protocol/browser'
 import { checkEditToolResult } from './edit-diff-model.js'
-import { isStringRecord, toolAnswerPlacement, toolStatusIcon, toolSummaryText, ToolTiming, type AssistantSegment, type AssistantTurn, type ToolTrace, type TimelineItem } from './timeline-model.js'
-import { formatCompactFilePath, type TurnTouchedFile } from './turn-touched-files.js'
+import { toolAnswerPlacement, toolStatusIcon, toolSummaryText, type AssistantSegment, type AssistantTurn, type ToolTrace, type TimelineItem } from './timeline-model.js'
+import type { TurnTouchedFile } from './turn-touched-files.js'
 
-const MAX_TARGETS_PREVIEW = 3
-const nonEmpty = (v: unknown): string | undefined => (typeof v === 'string' && v.trim() !== '' ? v.trim() : undefined)
-const firstLine = (s: string): string => s.split(/\r?\n/, 1)[0]?.trim() ?? ''
 export const isToolFailed = (t: ToolTrace): boolean => t.isError || t.status === 'error'
 
-export function extractToolTargetLabel(tool: ToolTrace): string {
-  const input = isStringRecord(tool.input) ? tool.input : undefined
-  const meta = isStringRecord(tool.presentationMeta) ? tool.presentationMeta : undefined
-  const path = nonEmpty(meta?.path) ?? nonEmpty(input?.path) ?? nonEmpty(input?.file_path)
-  if (path) return formatCompactFilePath(path)
-  const member = nonEmpty(meta?.memberName) ?? nonEmpty(input?.memberName)
-  if (member) return `@${firstLine(member)}`
-  const label = nonEmpty(meta?.label) ?? nonEmpty(meta?.name) ?? nonEmpty(input?.label) ?? nonEmpty(input?.name) ?? nonEmpty(input?.agentType)
-  if (label) return firstLine(label)
-  const raw = toolSummaryText(tool.toolName, tool.input)
-  return raw ? firstLine(raw) : ''
-}
-
-export interface ToolBreakdownEntry { readonly toolName: string; readonly count: number; readonly errorCount: number; readonly runningCount: number }
-export interface ToolCollectionSummary {
-  readonly totalCount: number
-  readonly doneCount: number
-  readonly errorCount: number
-  readonly runningCount: number
-  readonly unknownCount: number
-  readonly isParallel: boolean
-  readonly cumulativeDurationMs?: number
-  readonly wallDurationMs?: number
-  readonly diffAddedLines?: number
-  readonly diffRemovedLines?: number
-  readonly toolBreakdown: ReadonlyArray<ToolBreakdownEntry>
-  readonly targetsPreview: string
-}
-
-export function summarizeToolCollection(tools: ReadonlyArray<ToolTrace>): ToolCollectionSummary {
-  let doneCount = 0, errorCount = 0, runningCount = 0, unknownCount = 0
-  const timing = new ToolTiming()
-  const breakdown = new Map<string, { count: number; errorCount: number; runningCount: number }>()
-  const runTargets: string[] = [], settledTargets: string[] = [], seenTargets = new Set<string>()
-
-  for (const tool of tools) {
-    const failed = isToolFailed(tool), running = tool.status === 'running'
-    if (running) runningCount++
-    else if (failed) errorCount++
-    else if (tool.status === 'done') doneCount++
-    else unknownCount++
-
-    const b = breakdown.get(tool.toolName) ?? { count: 0, errorCount: 0, runningCount: 0 }
-    b.count++; if (failed) b.errorCount++; if (running) b.runningCount++
-    breakdown.set(tool.toolName, b)
-
-    timing.record(tool.durationMs, tool.endedAt)
-    const target = extractToolTargetLabel(tool)
-    if (target && !seenTargets.has(target)) {
-      seenTargets.add(target)
-      ;(running ? runTargets : settledTargets).push(target)
-    }
-  }
-  const wallMs = timing.wall
-  const cumulativeMs = timing.total ?? 0
-  // 运行中目标在前表达真实进度；已结算目标按出现顺序排列，失败目标不插队、不被点名。
-  const ordered = [...runTargets, ...settledTargets]
-  const shown = ordered.slice(0, MAX_TARGETS_PREVIEW)
-  const hidden = ordered.length - shown.length
-  return {
-    totalCount: tools.length,
-    doneCount,
-    errorCount,
-    runningCount,
-    unknownCount,
-    isParallel: runningCount >= 2 || (wallMs !== undefined && cumulativeMs > wallMs),
-    ...(cumulativeMs > 0 ? { cumulativeDurationMs: cumulativeMs } : {}),
-    ...(wallMs !== undefined ? { wallDurationMs: wallMs } : {}),
-    ...appliedDiffTotals(tools),
-    toolBreakdown: Array.from(breakdown.entries(), ([toolName, c]) => ({ toolName, ...c })),
-    targetsPreview: shown.length > 0 ? (hidden > 0 ? `${shown.join(', ')} (+${hidden})` : shown.join(', ')) : '',
-  }
-}
-
-export type ToolBatch = NonNullable<ToolViewSpec['batch']>
-export type TurnRenderBlock = AssistantSegment
-  | { readonly kind: 'tool-batch'; readonly key: string; readonly batch: ToolBatch; readonly tools: ReadonlyArray<ToolTrace>; readonly summary: ToolCollectionSummary }
-
-export function groupTurnRenderSegments(segments: ReadonlyArray<AssistantSegment>): TurnRenderBlock[] {
-  const blocks: TurnRenderBlock[] = []
-  let tools: ToolTrace[] = []
-  const flush = () => {
-    const first = tools[0]
-    if (!first) return
-    const batch = first.toolView?.spec.batch
-    if (batch && tools.length > 1) blocks.push({ kind: 'tool-batch', key: `batch:${first.key}`, batch, tools, summary: summarizeToolCollection(tools) })
-    else blocks.push({ kind: 'tool', key: first.key, tool: first })
-    tools = []
-  }
-  for (const seg of segments) {
-    // External traces can leave a newline in a separate segment after the final tool.
-    if (seg.kind === 'text' && !seg.text.trim()) continue
-    if (seg.kind === 'tool' && seg.tool.toolView?.spec.batch) {
-      const view = seg.tool.toolView
-      const previous = tools[0]?.toolView
-      if (previous && (previous.pluginId !== view.pluginId || previous.spec.batch?.id !== view.spec.batch?.id)) flush()
-      tools.push(seg.tool)
-    } else {
-      flush()
-      blocks.push(seg)
-    }
-  }
-  flush()
-  return blocks
-}
-
 type AnswerBlock = Extract<AssistantSegment, { kind: 'text' | 'tool' }>
-export type TurnProcessState = 'running' | 'blocked' | 'waiting' | 'interrupted' | 'settled'
+export type TurnProcessState = 'running' | 'blocked' | 'interrupted' | 'settled'
 export type AssistantTurnAnswerState = 'provisional' | 'complete' | 'interrupted' | 'empty'
 export interface AssistantTurnPresentation {
-  readonly processBlocks: ReadonlyArray<TurnRenderBlock>
-  readonly visibleBlocks: ReadonlyArray<Exclude<TurnRenderBlock, { kind: 'step-group' }>>
+  readonly processBlocks: ReadonlyArray<AssistantSegment>
+  readonly visibleBlocks: ReadonlyArray<Exclude<AssistantSegment, { kind: 'step-group' }>>
   readonly copyText: string
   readonly processState: TurnProcessState
   readonly hasOpenProcess: boolean
   readonly answerState: AssistantTurnAnswerState
 }
 
-function hasRunningTool(block: TurnRenderBlock): boolean {
-  if (block.kind === 'tool' || block.kind === 'tool-batch') {
-    const tools = block.kind === 'tool' ? [block.tool] : block.tools
-    return tools.some((tool) => tool.status === 'running' || tool.status === 'unknown')
-  }
+function hasRunningTool(block: AssistantSegment): boolean {
+  if (block.kind === 'tool') return block.tool.status === 'running' || block.tool.status === 'unknown'
   if (block.kind === 'step-group') return block.steps.some((step) => step.kind === 'tool' && (step.tool.status === 'running' || step.tool.status === 'unknown'))
   return false
 }
@@ -140,20 +28,18 @@ function hasRunningTool(block: TurnRenderBlock): boolean {
  * Projects a turn into process, reply text and actionable results.
  * The projection stays in Web because persisted entries and live frames describe facts, not presentation roles.
  */
-export function presentAssistantTurn(turn: AssistantTurn, options: { blocked?: boolean; backgroundActive?: boolean; activeFailureKey?: string } = {}): AssistantTurnPresentation {
-  const blocks = groupTurnRenderSegments(turn.segments)
+export function presentAssistantTurn(turn: AssistantTurn, options: { blocked?: boolean; activeFailureKey?: string } = {}): AssistantTurnPresentation {
+  // External traces can leave a newline after the final tool.
+  const blocks = turn.segments.filter(block => block.kind !== 'text' || block.text.trim())
   const hasOpenProcess = options.blocked === true || blocks.some(hasRunningTool)
-  // A child cannot override the foreground state or move a live reply into the log.
-  const waiting = options.backgroundActive && !turn.live && !hasOpenProcess && !turn.endedWithFailure
   const canPresentAnswer =
-    !turn.followedByReport && !waiting &&
     turn.isFinalChunk !== false &&
     turn.endedWithFailure !== true &&
     turn.interrupted !== true &&
     !hasOpenProcess
 
-  const processBlocks: TurnRenderBlock[] = []
-  const visibleBlocks: Exclude<TurnRenderBlock, { kind: 'step-group' }>[] = []
+  const processBlocks: AssistantSegment[] = []
+  const visibleBlocks: Exclude<AssistantSegment, { kind: 'step-group' }>[] = []
   const last = blocks.at(-1)
   const failureKey = options.activeFailureKey ?? (last?.kind === 'failure' && turn.endedWithFailure ? last.key : undefined)
   const actions: Extract<AnswerBlock, { kind: 'tool' }>[] = []
@@ -184,7 +70,7 @@ export function presentAssistantTurn(turn: AssistantTurn, options: { blocked?: b
     }
     flush()
     // Standalone rows stay mounted in generation order, including when the execution log is closed.
-    const standalone = block.kind === 'tool-batch' || (block.kind === 'tool' && (block.tool.toolView?.spec.placement ?? 'process') === 'process')
+    const standalone = block.kind === 'tool' && (block.tool.toolView?.spec.placement ?? 'process') === 'process'
     if (standalone || (block.kind === 'failure' && block.key === failureKey)) visibleBlocks.push(block)
     else processBlocks.push(block)
   }
@@ -200,7 +86,7 @@ export function presentAssistantTurn(turn: AssistantTurn, options: { blocked?: b
         ? 'provisional'
         : 'complete'
   const processState: TurnProcessState = turn.endedWithFailure && !failureKey ? 'interrupted'
-    : options.blocked ? 'blocked' : turn.live ? 'running' : waiting ? 'waiting' : 'settled'
+    : options.blocked ? 'blocked' : turn.live ? 'running' : 'settled'
   return { processBlocks, visibleBlocks, copyText, hasOpenProcess, answerState, processState }
 }
 
@@ -208,10 +94,10 @@ export function findLatestProcessTurnKey(items: ReadonlyArray<TimelineItem>): st
   return items.findLast(item => item.kind === 'assistant' && presentAssistantTurn(item).processBlocks.length > 0)?.key
 }
 
-export function toolLinePresentation(tool: ToolTrace, summary = toolSummaryText(tool.toolName, tool.input)) {
+export function toolLinePresentation(tool: ToolTrace, locale: HelmxLocale, summary = toolSummaryText(tool.toolName, tool.input)) {
   const error = isToolFailed(tool)
   return {
-    title: tool.toolName,
+    title: tool.toolView?.spec.title ? resolveLocalizedText(tool.toolView.spec.title, locale) : tool.toolName,
     icon: error ? 'x' : toolStatusIcon(tool),
     spinning: tool.status === 'running' && !error,
     error,
@@ -219,7 +105,7 @@ export function toolLinePresentation(tool: ToolTrace, summary = toolSummaryText(
   }
 }
 
-function appliedDiffTotals(tools: readonly ToolTrace[]) {
+export function appliedDiffTotals(tools: readonly ToolTrace[]) {
   let totals: { diffAddedLines: number; diffRemovedLines: number } | undefined
   for (const tool of tools) {
     if (tool.toolName !== 'edit' || tool.status !== 'done' || tool.isError) continue

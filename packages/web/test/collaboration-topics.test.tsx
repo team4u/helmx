@@ -31,7 +31,7 @@ function fixture(topics: object[], tasks: object[] = [], locale: 'en' | 'zh-CN' 
     incomingDelay: undefined as Promise<void> | undefined, delay: undefined as Promise<void> | undefined }
   let revision = 0
   const h = createBuiltinHostHarness({ pluginId, locale, conversationId: 1,
-    conversations: [root, makeConversation(2, { title: 'Tablet', status: 'working', doing: 'Testing on iPad', runSubmissionId: 15 }),
+    conversations: [root, makeConversation(2, { title: 'Tablet', status: 'working', doing: 'Testing on iPad', runSubmissionId: 15, runStartedAt: 100 }),
       makeConversation(3, { title: 'Upstream' }), makeConversation(4, { title: 'Phone' }), makeConversation(5, { title: 'Desktop' })],
     docs: { revision: { generation: 'one', revision, recent: [] }, 'scope-directory': { pluginId: scope.pluginId, doc: 'groups' } },
     pluginDocs: { [`${scope.pluginId}/groups`]: directory },
@@ -316,7 +316,7 @@ test('changing unrelated directory entries preserves the open editor, while logo
 })
 
 const quiet: ConversationAttention = { hasRunning: false, hasWaiting: false, hasUnread: false, hasError: false, following: false }
-const question: ConversationAttention = { ...quiet, hasWaiting: true, target: { reason: 'question', conversationId: 22, askId: 'ask' } }
+const question: ConversationAttention = { ...quiet, hasWaiting: true, target: { reason: 'question', since: 110, conversationId: 22, askId: 'ask' } }
 function mapView(facts?: ReadonlyMap<number, ConversationAttention>, mobile = false) {
   return <ConversationAttentionContext.Provider value={{ getSnapshot: () => facts, subscribe: () => () => {} }}>
     <View {...props} mode="map" mobile={mobile} />
@@ -344,7 +344,7 @@ test('map ranks real questions, blockers, live work, open topics and results onc
   h.state.incomingDelay = late.promise
   const facts = new Map<number, ConversationAttention>([
     [2, question], [3, quiet], [4, { ...quiet, hasRunning: true }],
-    [5, { ...quiet, hasWaiting: true, target: { reason: 'blocked', conversationId: 5 } }],
+    [5, { ...quiet, hasWaiting: true, target: { reason: 'blocked', since: 105, conversationId: 5 } }],
   ])
   await h.withMount(mapView(facts), async ({ container }) => {
     assert.doesNotMatch(container.textContent!, /条委托/)

@@ -1,15 +1,13 @@
-import { memo, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react'
+import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import {
   Badge, Button, HelmxIcon, LoadingState,
-  resolveLocalizedText, StatusLight, TimelineDetail, TimelineRow, TimelineRowAction, useIsomorphicLayoutEffect, type BadgeTone,
+  TimelineDetail, TimelineRow, TimelineRowAction, useIsomorphicLayoutEffect, type BadgeTone,
 } from '@helmx/ui'
 import { isRecord } from '@helmx/plugin-client'
-import type { WebMessageTranslator } from '../i18n/catalog.js'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { conversationsApi } from '../lib/api.js'
 import { activityTarget, hasToolTiming, isCommand } from './conversation-activity-model.js'
 import { ToolElapsed } from './ToolElapsed.js'
-import { formatDurationMs } from '../lib/format.js'
 import { PluginUiView } from '../ui/PluginUiView.js'
 import { MarkdownView } from './MarkdownView.js'
 import { ToolExpandedBody } from './ToolExpandedBody.js'
@@ -27,22 +25,11 @@ import {
   toolRowStats,
   type AskUserToolOutcome,
 } from './tool-body-model.js'
-import {
-  toolLinePresentation,
-  type ToolBatch,
-  type ToolCollectionSummary,
-} from './tool-execution-model.js'
+import { toolLinePresentation } from './tool-execution-model.js'
 
 function renderToolElapsed(tool: ToolTrace): ReactNode {
   if (!hasToolTiming(tool)) return undefined
   return <ToolElapsed tool={tool} />
-}
-
-function buildCollectionTimingTooltip(s: Pick<ToolCollectionSummary, 'cumulativeDurationMs' | 'wallDurationMs'>, t: WebMessageTranslator): string | undefined {
-  if (s.wallDurationMs !== undefined && s.cumulativeDurationMs !== undefined && s.cumulativeDurationMs > s.wallDurationMs) {
-    return t('conv.exec.parallelTimeHint', { wall: formatDurationMs(s.wallDurationMs), cumulative: formatDurationMs(s.cumulativeDurationMs) })
-  }
-  return s.wallDurationMs === undefined && s.cumulativeDurationMs !== undefined ? t('conv.thinking.totalTimeTitle') : undefined
 }
 
 const ASK_OUTCOME_BADGE: Partial<Record<AskUserToolOutcome, { key: 'conv.ask.replied' | 'conv.ask.skipped' | 'conv.ask.outcomeSuperseded'; tone: BadgeTone }>> = {
@@ -68,7 +55,7 @@ export function TraceDetails({ steps, selected, onSelect, conversationId }: {
   onSelect: (selection: DetailSelection | null) => void
   conversationId: number
 }) {
-  const { t } = useWebLocale()
+  const { t, locale } = useWebLocale()
   const index = selected === null ? -1 : steps.findIndex((step) => foldableStepKey(step) === selected.key)
   const step = steps[index]
   useEffect(() => {
@@ -76,7 +63,7 @@ export function TraceDetails({ steps, selected, onSelect, conversationId }: {
   }, [step, selected, onSelect])
   if (step === undefined || selected === null) return null
 
-  const line = step.kind === 'tool' ? toolLinePresentation(step.tool) : undefined
+  const line = step.kind === 'tool' ? toolLinePresentation(step.tool, locale) : undefined
   const isAsk = step.kind === 'tool' && toolRowView(step.tool) === undefined && step.tool.toolName === 'ask_user'
   const ask = isAsk ? parseAskUserToolMeta(step.tool.presentationMeta) : undefined
   const running = step.kind === 'thinking' ? step.thinking.active === true : step.tool.status === 'running'
@@ -160,10 +147,10 @@ function FullAnswer({ entryId, ...props }: TraceRowProps & { entryId: number }) 
 
 function ToolRow({ tool, conversationId, activity, onOpenDetail }: TraceRowProps) {
   const [selected, setSelected] = useState<DetailSelection | null>(null)
-  const { t } = useWebLocale()
+  const { t, locale } = useWebLocale()
   const target = activity?.fileCount ? t('conv.exec.files', { count: activity.fileCount })
     : activity ? activityTarget(tool, true) : undefined
-  const line = toolLinePresentation(tool, target)
+  const line = toolLinePresentation(tool, locale, target)
   const rowFailed = line.error
   const toolView = activity?.compact ? undefined : toolRowView(tool)
   const isAskUserRow = toolView === undefined && tool.toolName === 'ask_user'
@@ -175,7 +162,7 @@ function ToolRow({ tool, conversationId, activity, onOpenDetail }: TraceRowProps
   const replaceRow = toolViewSpec?.replaceRow === true
   const outlineCardId = toolView !== undefined && toolViewSpec?.foldable !== true ? tool.key : undefined
   const detail = {
-    label: t('conv.tool.showIoAria', { name: tool.toolName }),
+    label: t('conv.tool.showIoAria', { name: line.title }),
     onOpen: (trigger: HTMLButtonElement) => {
       if (onOpenDetail !== undefined) onOpenDetail(tool.key, trigger)
       else setSelected({ key: tool.key, trigger })
@@ -251,74 +238,6 @@ function ToolRow({ tool, conversationId, activity, onOpenDetail }: TraceRowProps
     </div>
   )
 }
-
-export const ToolBatchGroup = memo(function ToolBatchGroup({
-  batch,
-  answerKey,
-  tools,
-  summary,
-  conversationId,
-  activeToolCallIds,
-}: {
-  batch: ToolBatch
-  answerKey?: string
-  tools: ReadonlyArray<ToolTrace>
-  summary: ToolCollectionSummary
-  conversationId: number
-  activeToolCallIds?: ReadonlySet<string>
-}): ReactNode {
-  const { locale, t } = useWebLocale()
-  const rootRef = useRef<HTMLDivElement | null>(null)
-  const bodyId = useId()
-  const [selected, setSelected] = useState<DetailSelection | null>(null)
-  const steps = useMemo(() => tools.map((tool): FoldableStep => ({ kind: 'tool', tool })), [tools])
-  const runningCount = useMemo(
-    () => (activeToolCallIds?.size ? tools.filter((tool) => tool.status === 'running' || (tool.callId !== undefined && activeToolCallIds.has(tool.callId))).length : summary.runningCount),
-    [tools, summary.runningCount, activeToolCallIds],
-  )
-  const hasActive = runningCount > 0
-  // 批次分组不向上报失败：不因失败自动展开，人工收起跨结算/再次活动保持，状态灯只在全部结算成功时给出 done，部分失败仅保留中性 n/total 进度。
-  const [open, setOpen] = useState(false)
-
-  useEffect(() => {
-    const el = rootRef.current
-    if (!el) return
-    const onReveal = (ev: Event) => {
-      const cardId = ev instanceof CustomEvent ? (ev.detail as { cardId?: unknown } | null)?.cardId : undefined
-      if (typeof cardId === 'string' && tools.some((tool) => tool.key === cardId)) setOpen(true)
-    }
-    el.addEventListener('helmx:reveal-outline-card', onReveal)
-    return () => el.removeEventListener('helmx:reveal-outline-card', onReveal)
-  }, [tools, setOpen])
-
-  const title = `${resolveLocalizedText(batch.title, locale)} (${tools.length})`
-  const settledDone = tools.filter((tool) => tool.status === 'done' && !tool.isError && !(tool.callId && activeToolCallIds?.has(tool.callId))).length
-  const allSettledDone = !hasActive && settledDone >= tools.length && tools.length > 0
-  const effectiveMs = summary.wallDurationMs ?? summary.cumulativeDurationMs
-  const lightLabel = hasActive ? t('conv.exec.runningOnlyCount', { running: runningCount }) : t('status.completed')
-
-  return (
-    <div ref={rootRef} className="trace-group trace-tool-batch" data-answer-block={answerKey}>
-      <TimelineRow
-        title={title}
-        icon={hasActive ? 'loader' : batch.icon}
-        spinning={hasActive}
-        summary={summary.targetsPreview || undefined}
-        disclosure={{ open, controls: bodyId, label: t('conv.exec.batchToggle', { title }), onToggle: () => setOpen(!open) }}
-        tooltip={buildCollectionTimingTooltip(summary, t)}
-        status={hasActive ? undefined : <Badge tone={allSettledDone ? 'ok' : 'neutral'} mono>{`${settledDone}/${tools.length}`}</Badge>}
-        statusLight={hasActive || allSettledDone ? <StatusLight tone={hasActive ? 'working' : 'done'} label={lightLabel} /> : undefined}
-        trailing={!hasActive && effectiveMs && effectiveMs > 0 ? formatDurationMs(effectiveMs) : undefined}
-      />
-      <div id={bodyId} hidden={!open}>
-        <div className="trace-group-steps">
-          {tools.map((tool) => <TraceRow key={tool.key} tool={tool} conversationId={conversationId} onOpenDetail={(key, trigger) => setSelected({ key, trigger })} />)}
-        </div>
-      </div>
-      <TraceDetails steps={steps} selected={selected} onSelect={setSelected} conversationId={conversationId} />
-    </div>
-  )
-})
 
 function ThinkingBody({ text, active, conversationId }: { text: string; active: boolean; conversationId?: number }) {
   const bodyRef = useRef<HTMLDivElement>(null)

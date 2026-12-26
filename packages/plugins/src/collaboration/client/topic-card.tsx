@@ -11,9 +11,9 @@ import { deliveryLabel, reportSummary, useConversationLink, useText } from './mo
 import { useAttentionTarget } from './use-attention-target.ts'
 import { conversationStatus, requestStatus, type Branch } from './topic-model.ts'
 
-type Props = Branch & { conversation: ConversationSummary; map: boolean; onBack: () => void; revision: CollaborationRevision; mobile: boolean; ready: boolean; refresh: () => void }
+type Props = Branch & { conversation: ConversationSummary; map: boolean; onBack: () => void; revision: CollaborationRevision; mobile: boolean; ready: boolean; monitorRequests: boolean; refresh: () => void }
 
-export function BranchCard({ relation, peer, incoming, conversation, map, onBack, revision, mobile, ready, refresh }: Props) {
+export function BranchCard({ relation, peer, incoming, conversation, map, onBack, revision, mobile, ready, monitorRequests, refresh }: Props) {
   const t = useText()
   const open = useConversationLink()
   const ctx = usePluginContext()
@@ -26,7 +26,9 @@ export function BranchCard({ relation, peer, incoming, conversation, map, onBack
   const editable = topic && !incoming && conclusion ? { relation: topic, peer: conversation, incoming: true } : undefined
   const file = conclusion?.artifact
   const report = task?.status === 'pending' ? undefined : task?.reports.at(-1)
-  const attention = useAttentionTarget(incoming ? undefined : peer, task)
+  const live = !incoming && (task ? monitorRequests : ready)
+  const attention = useAttentionTarget(live ? peer : undefined, task)
+  const action = attention?.action
   const status = task ? requestStatus(task, incoming ? conversation : peer, t) : conversationStatus(peer, t)
   const entry = conclusion?.entryId ?? report?.entryId
   const name = peer.title || `#${peer.id}`
@@ -55,7 +57,7 @@ export function BranchCard({ relation, peer, incoming, conversation, map, onBack
     </span>}
   </>
   const actions = <>
-    {attention?.action && <Button size="xs" variant="inline" onClick={attention.action.open}>{attention.action.label}</Button>}
+    {action && <Button size="xs" variant="inline" onClick={() => open(action.route, action.askId ? { askId: action.askId } : undefined)}>{action.label}</Button>}
     {map && relation.sourceEntryId && <Button size="xs" variant="inline" onClick={() => jump(`conversation:${source}?entry=${relation.sourceEntryId}`)}>{t('Original question', '原问题')}</Button>}
     {editable && <Button size="xs" variant="inline" disabled={!ready} aria-haspopup="dialog" onClick={() => setEditing(true)}>{t('Revise', '修订')}</Button>}
     {file && <Button size="xs" icon="file" variant="inline" title={file.name} onClick={() => ctx.openArtifact(file.id, { conversationId: file.conversationId, mode: 'modal' })}>
@@ -65,7 +67,7 @@ export function BranchCard({ relation, peer, incoming, conversation, map, onBack
     <Button size="xs" variant="inline" aria-haspopup="dialog" onClick={() => setDetails(true)}>{detailLabel}</Button>
   </>
   const route = <span className="mono">#{source} → #{target}</span>
-  const tone = attention ? attention.light === 'error' ? 'err' : 'warn' : status.tone
+  const tone = attention ? attention.failed ? 'err' : 'warn' : status.tone
   const badge = <Badge tone={tone}>{attention?.label ?? status.label}</Badge>
   return <>
     {map ? <article className="collab-node" data-tone={tone}>

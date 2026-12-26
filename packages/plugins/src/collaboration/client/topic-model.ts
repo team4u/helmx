@@ -1,3 +1,4 @@
+import type { ConversationAttention } from '@helmx/plugin-client'
 import type { ConversationSummary } from '@helmx/protocol/browser'
 import type { DispatchList } from '../dispatch-actions.ts'
 import type { useText } from './model.ts'
@@ -59,7 +60,8 @@ export function conversationStatus(peer: ConversationSummary, t: Text): Status {
   }
 }
 
-export function monitorsRequest(task: Request, worker: ConversationSummary): boolean {
+export function monitorsRequest(task: Request, worker: ConversationSummary, target?: ConversationAttention['target']): boolean {
+  if (target && (worker.runStartedAt === undefined || target.since < worker.runStartedAt)) return false
   return worker.id === task.targetConversationId && !task.turnEnded && !!(task.scope || task.independent)
     && !!task.submissionId && worker.runSubmissionId === task.submissionId
     && (task.status === 'pending' || (task.status === 'blocked' && task.reports.at(-1)?.automaticAsk === true))

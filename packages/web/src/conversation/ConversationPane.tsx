@@ -190,7 +190,6 @@ export function ConversationPane({ conversationId, isSplit, onOpenPaneWorkbench,
         ...(props.mode === 'header' && { registerAnchors: threads.registerAnchors }),
       } satisfies ConversationThreadsSlotProps} />
   )
-  const withActivity = !assistantHome && !isSplit && conversation.parentConversationId === undefined
   const header = assistantHome ? <AssistantHeader conversation={conversation} /> : (
     <header ref={headerRef} className="pane-topbar conversation-topbar">
       <ConversationTitleGroup
@@ -207,7 +206,7 @@ export function ConversationPane({ conversationId, isSplit, onOpenPaneWorkbench,
         {threads.view && <SegmentedControl size="sm" rootClassName="conversation-thread-switch" aria-label={t('shell.assistant.work')}
           value={threads.view} onValueChange={next => threads.select(next === 'map')}
           items={[{ value: 'chat', label: t('shell.assistant.chat') }, { value: 'map', label: t('shell.assistant.map') }]} />}
-        {withActivity && <ChangesButton conversationId={conversation.id} />}
+        {!isSplit && conversation.parentConversationId === undefined && <ChangesButton conversationId={conversation.id} />}
       </div>
       <ConversationPaneActions
         showOutline={!showMap}
@@ -255,5 +254,5 @@ export function ConversationPane({ conversationId, isSplit, onOpenPaneWorkbench,
       <ConversationConfirmDialogs conversationId={conversationId} confirmAction={confirmAction} onConfirmActionChange={setConfirmAction} onConfirmReset={() => void actions.resetContext()} onConfirmDelete={() => void actions.deleteConversation()} />
     </div>
   )
-  return withActivity ? <ConversationAttentionHost conversationId={conversation.id}>{pane}</ConversationAttentionHost> : pane
+  return <ConversationAttentionHost conversationId={conversation.id}>{pane}</ConversationAttentionHost>
 }

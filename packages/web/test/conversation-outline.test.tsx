@@ -34,9 +34,9 @@ const makeConv = (id: number, overrides: Partial<ConversationSummary> = {}) =>
 
 const seededFetch: typeof fetch = async () => new Response('', { headers: { 'x-helmx-client-hash': 'seeded' } })
 const outlineItems = (scope: ParentNode = document) => [...scope.querySelectorAll<HTMLButtonElement>('.conversation-outline-item')]
-const subagentToolView = {
+const exampleToolView = {
   pluginId: 'builtin:workflow', surface: 'tool.view',
-  spec: { id: 'subagent-card', toolNames: ['subagent'], replaceRow: true, client: { module: 'index.tsx', export: 'SubagentToolView' } },
+  spec: { id: 'example-card', toolNames: ['example'], replaceRow: true, client: { module: 'index.tsx', export: 'ExampleToolView' } },
 }
 
 async function withScrollSpy<T>(fn: (scrolled: HTMLElement[]) => Promise<T>): Promise<T> {
@@ -144,16 +144,16 @@ describe('conversation-outline', () => {
 
     // 业务卡二级锚 + plugin-card 定位
     seedPluginClientModule('builtin:workflow', 'index.tsx', {
-      SubagentToolView: () => e('div', { className: 'stub-subagent-card' }, 'subagent stub'),
+      ExampleToolView: () => e('div', { className: 'stub-example-card' }, 'example stub'),
       BackgroundReportCard: () => e('div', { className: 'stub-report-card' }, 'report stub'),
     })
     const cardEntries: ConversationEntry[] = [
-      qEntry(201, '派子代理调研Outline现状', 1000),
-      aEntry(202, [{ type: 'toolCall', id: 'call-1', name: 'subagent', arguments: { prompt: '调研Outline现状' } }]),
-      trEntry(203, 'call-1', 'subagent'),
+      qEntry(201, '展示大纲现状', 1000),
+      aEntry(202, [{ type: 'toolCall', id: 'call-1', name: 'example', arguments: { prompt: '调研Outline现状' } }]),
+      trEntry(203, 'call-1', 'example'),
       qEntry(204, '后台子代理任务已结算。以下为运行 abc123 的结果数据。', 3000, { origin: 'agent', whenBusy: 'followUp', meta: { renderer: 'workflow:background-report', backgroundRunId: 'abc123', kind: 'subagent_report' } }),
     ]
-    const uiContributions = [subagentToolView, { pluginId: 'builtin:workflow', surface: 'timeline.renderer', spec: { id: 'background-report', kinds: ['helmx.input'], matchMeta: { renderer: 'workflow:background-report' }, client: { module: 'index.tsx', export: 'BackgroundReportCard' } } }]
+    const uiContributions = [exampleToolView, { pluginId: 'builtin:workflow', surface: 'timeline.renderer', spec: { id: 'background-report', kinds: ['helmx.input'], matchMeta: { renderer: 'workflow:background-report' }, client: { module: 'index.tsx', export: 'BackgroundReportCard' } } }]
     await withFetchStub(seededFetch, async () => {
       await withPane(makeConv(11), cardEntries, { storeOpts: { uiContributions } }, async (host) => {
         assert.ok(host.querySelector('[data-outline-card-id="tool:call-1"]'))
@@ -166,7 +166,7 @@ describe('conversation-outline', () => {
         assert.deepEqual(outlineItems().map(kindOf), ['human', 'card', 'card'])
 
         await withScrollSpy(async (scrolled) => {
-          await actClick(outlineItems().find((b) => (b.textContent ?? '').includes('subagent：调研Outline现状'))!)
+          await actClick(outlineItems().find((b) => (b.textContent ?? '').includes('example：调研Outline现状'))!)
           assert.ok(scrolled.at(-1)!.getAttribute('data-outline-card-id') === 'tool:call-1' && host.querySelector('[data-entry-id="202"]')?.className.includes('entry-highlighted'))
           await actClick(document.querySelector<HTMLButtonElement>('.conversation-outline-trigger')!)
           await actClick(outlineItems().find((b) => (b.textContent ?? '').includes('后台子代理任务已结算'))!)
@@ -177,9 +177,9 @@ describe('conversation-outline', () => {
 
     // Popover 三态 + showModeToggle=false
     const popNodes = buildConversationOutline(buildTimelineItems([
-      qEntry(1, '人类第一问'), aEntry(2, [{ type: 'text', text: '# 一级结论\n详情' }, { type: 'toolCall', id: 'c1', name: 'subagent', arguments: { prompt: '巡检' } }]),
-      trEntry(21, 'c1', 'subagent'), qEntry(3, '后台代理触发输入', 2000, { origin: 'agent' }), { id: 4, kind: 'pi.compaction', model: [{ role: 'user', content: '摘要' }] },
-    ], { toolViews: [{ pluginId: 'builtin:workflow', spec: { id: 'subagent-card', toolNames: ['subagent'], replaceRow: true } }] }), undefined, enT)
+      qEntry(1, '人类第一问'), aEntry(2, [{ type: 'text', text: '# 一级结论\n详情' }, { type: 'toolCall', id: 'c1', name: 'example', arguments: { prompt: '巡检' } }]),
+      trEntry(21, 'c1', 'example'), qEntry(3, '后台代理触发输入', 2000, { origin: 'agent' }), { id: 4, kind: 'pi.compaction', model: [{ role: 'user', content: '摘要' }] },
+    ], { toolViews: [{ pluginId: 'builtin:workflow', spec: { id: 'example-card', toolNames: ['example'], replaceRow: true } }] }), undefined, enT)
     const store = makeTestStore()
     const renderPop = (showModeToggle: boolean) => e(HelmxExternalStoreContext.Provider, { value: store }, e(ConversationOutlinePopover, { nodes: popNodes, showModeToggle, portalled: false, forceMount: true, onSelectTarget: () => {} }))
     await withMountedRoot(renderPop(true), async ({ host, rerender }) => {
@@ -188,7 +188,7 @@ describe('conversation-outline', () => {
       const labels = () => outlineItems(host).map((el) => el.textContent ?? '')
       assert.equal(labels().length, 3)
       await actClick(btns[1]!); assert.equal(labels().length, 2)
-      await actClick(btns[2]!); assert.ok(labels().length === 5 && labels().some((t) => t.includes('subagent：巡检')) && labels().some((t) => t.includes('后台代理触发输入')))
+      await actClick(btns[2]!); assert.ok(labels().length === 5 && labels().some((t) => t.includes('example：巡检')) && labels().some((t) => t.includes('后台代理触发输入')))
       await rerender(renderPop(false))
       assert.ok(!host.querySelector('.conversation-outline-mode') && labels().length === 5)
     })
@@ -244,10 +244,10 @@ describe('conversation-outline', () => {
     })
 
     // 忽略嵌套卡片标题 + 粗指针触控聚焦
-    seedPluginClientModule('builtin:workflow', 'index.tsx', { SubagentToolView: () => e('div', { className: 'stub-nested-md-card' }, e('div', { className: 'msg-ai-body' }, e('h1', null, '嵌套H1'), e('h2', null, '嵌套H2'))) })
+    seedPluginClientModule('builtin:workflow', 'index.tsx', { ExampleToolView: () => e('div', { className: 'stub-nested-md-card' }, e('div', { className: 'msg-ai-body' }, e('h1', null, '嵌套H1'), e('h2', null, '嵌套H2'))) })
     await withFetchStub(seededFetch, async () => {
       await withScrollSpy(async (scrolled) => {
-        await withPane(makeConv(21), [qEntry(301, '嵌套'), aEntry(302, [{ type: 'toolCall', id: 'cn', name: 'subagent', arguments: { prompt: 'n' } }, { type: 'text', text: '# 回合主标题\n## 回合子标题' }]), trEntry(303, 'cn', 'subagent')], { storeOpts: { uiContributions: [subagentToolView] } }, async (host) => {
+        await withPane(makeConv(21), [qEntry(301, '嵌套'), aEntry(302, [{ type: 'toolCall', id: 'cn', name: 'example', arguments: { prompt: 'n' } }, { type: 'text', text: '# 回合主标题\n## 回合子标题' }]), trEntry(303, 'cn', 'example')], { storeOpts: { uiContributions: [exampleToolView] } }, async (host) => {
           assert.ok(host.querySelector('.stub-nested-md-card h1'))
           await actClick(host.querySelector<HTMLButtonElement>('.conversation-outline-trigger')!)
           await actClick(outlineItems().find((b) => (b.textContent ?? '').includes('回合子标题'))!)
@@ -338,13 +338,13 @@ describe('conversation-outline', () => {
   })
 
   test('大纲投影：单笔工具失败只有左侧 --err ×（读屏可知名义），文字保持中性；回合最终失败徽标保留', async () => {
-    const failedToolResult: ConversationEntry = { id: 7021, kind: 'pi.tool-result', model: [{ role: 'toolResult', toolCallId: 'c-err', toolName: 'subagent', isError: true, content: [{ type: 'text', text: 'boom' }] }] }
+    const failedToolResult: ConversationEntry = { id: 7021, kind: 'pi.tool-result', model: [{ role: 'toolResult', toolCallId: 'c-err', toolName: 'example', isError: true, content: [{ type: 'text', text: 'boom' }] }] }
     // Turn 1 ends with a failed tool call that still has a final answer (only the card is marked);
     // turn 2 fails as a whole without any content (the turn-level badge path).
     const nodes = buildConversationOutline(buildTimelineItems([
-      qEntry(701, '巡检'), aEntry(702, [{ type: 'toolCall', id: 'c-err', name: 'subagent', arguments: { prompt: '检查' } }, { type: 'text', text: '最终回答' }]), failedToolResult,
+      qEntry(701, '巡检'), aEntry(702, [{ type: 'toolCall', id: 'c-err', name: 'example', arguments: { prompt: '检查' } }, { type: 'text', text: '最终回答' }]), failedToolResult,
       qEntry(703, '重试'), aEntry(704, [{ type: 'toolCall', id: 'c-last', name: 'bash', arguments: { command: 'ls' } }]), trEntry(7041, 'c-last', 'bash'),
-    ], { toolViews: [{ pluginId: 'builtin:workflow', spec: { id: 'subagent-card', toolNames: ['subagent'], replaceRow: true } }] }), { latestAssistantTurnFailed: true }, enT)
+    ], { toolViews: [{ pluginId: 'builtin:workflow', spec: { id: 'example-card', toolNames: ['example'], replaceRow: true } }] }), { latestAssistantTurnFailed: true }, enT)
     const failedCard = nodes.find((n) => n.kind === 'card' && n.status === 'error')
     assert.ok(failedCard !== null, 'fixture yields an error tool card')
     const store = makeTestStore()
@@ -356,7 +356,7 @@ describe('conversation-outline', () => {
       assert.ok(leading !== null && leading.classList.contains('lucide-x') && leading.classList.contains('conversation-outline-card-error-icon'))
       assert.ok(card.querySelector('svg.lucide-alert-triangle') === null && card.querySelector('.conversation-outline-status-badge') === null)
       assert.equal(card.querySelector('.helmx-sr-only')?.textContent, 'Failed')
-      assert.match(card.querySelector('.conversation-outline-item-label')?.textContent ?? '', /subagent/)
+      assert.match(card.querySelector('.conversation-outline-item-label')?.textContent ?? '', /example/)
       // The turn-level failure keeps its own explicit badge on the assistant row.
       const failedTurn = [...host.querySelectorAll<HTMLElement>('.conversation-outline-assistant')].find((el) => el.querySelector('.conversation-outline-status-badge') !== null)
       assert.deepEqual([failedTurn?.querySelector('.conversation-outline-item-label')?.textContent, failedTurn?.querySelector('.conversation-outline-status-badge')?.textContent], ['This turn failed', 'Failed'])

@@ -102,7 +102,7 @@ export function summarizeJsonPreview(value: unknown, maxChars = 120): string {
 export interface SubagentExecutionInfo {
   nodeId?: string; conversationId?: number; executionId?: string; effectiveCwd?: string
   worktree?: { path: string; branch: string; id?: string; baseCommit?: string }
-  runId?: string; background?: boolean; status?: string
+  runId?: string; background?: boolean
 }
 export const readToolPresentationMeta = (props: Pick<ToolViewProps, 'presentationMeta'>): Readonly<Rec> | undefined => rec(props.presentationMeta)
 
@@ -114,7 +114,7 @@ export function parseSubagentExecutionInfo(presentationMeta: unknown): SubagentE
   const worktree = wt && wtPath !== undefined && wtBranch !== undefined ? { path: wtPath, branch: wtBranch, ...pickStr(wt, ['id', 'baseCommit']) } : undefined
   const info: SubagentExecutionInfo = {
     ...(exec ? { ...pickStr(exec, ['nodeId', 'executionId', 'effectiveCwd']), ...opt('conversationId', posInt(exec['conversationId'])), ...opt('worktree', worktree) } : {}),
-    ...pickStr(env, ['runId', 'status']),
+    ...pickStr(env, ['runId']),
     ...opt('background', bool(env, 'background')),
   }
   return info.conversationId !== undefined || info.executionId !== undefined || info.worktree !== undefined || info.runId !== undefined ? info : undefined

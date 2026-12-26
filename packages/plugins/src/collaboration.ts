@@ -100,8 +100,9 @@ export function createCollaborationPlugin(): PluginDefinition {
       })
       for (const kind of ['dispatch', 'report']) {
         ctx.ui.toolView({
-          id: kind, actionId: kind, toolNames: [`collaboration_${kind}`], replaceRow: true,
-          client: { module: 'timeline.tsx', export: 'DispatchRow' },
+          id: kind, actionId: kind, toolNames: [`collaboration_${kind}`], foldable: true,
+          title: kind === 'dispatch' ? { en: 'Delegate', 'zh-CN': '委托' } : { en: 'Report', 'zh-CN': '汇报' },
+          detailClient: { module: 'timeline.tsx', export: 'CollaborationToolDetail' },
         })
         ctx.ui.timelineRenderer({
           id: kind, kinds: ['helmx.input'], matchMeta: { renderer: `collaboration:${kind}` },

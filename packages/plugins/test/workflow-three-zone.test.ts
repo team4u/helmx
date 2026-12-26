@@ -7,7 +7,7 @@ import { React, act, createWorkflowHostHarness, findButtonByText, loadWorkflowCo
 
 const e = React.createElement
 mountSharedPluginNamespaces({ realHooks: true })
-const { WorkflowActiveTray, SubagentToolView, WorkflowWorkbenchPanel } = await loadWorkflowComponents('index.tsx', 'workbench.tsx')
+const { WorkflowActiveTray, WorkflowWorkbenchPanel } = await loadWorkflowComponents('index.tsx', 'workbench.tsx')
 
 const run = (p: Partial<WorkflowRunSummary>): WorkflowRunSummary => makeWorkflowRunSummary({ createdAt: 1_700_000_000_000, updatedAt: 1_700_000_002_000, ...p })
 const subRun = (id: string, convId: number, childId: number, extra: Partial<WorkflowRunSummary> = {}): WorkflowRunSummary =>
@@ -113,25 +113,10 @@ test('WorkflowActiveTray：无 #ID 噪音、常显耗时与 warn 提示、并发
   })
 })
 
-test('SubagentToolView 后台句柄禁暴露 ~34ms、无导航目标行不可点；WorkflowWorkbenchPanel 聚焦 runId 高亮与零 Emoji', async () => {
+test('WorkflowWorkbenchPanel 聚焦 runId 高亮与零 Emoji', async () => {
   const h = createWorkflowHostHarness({
     conversationId: 1, conversations: [rootConv], locale: 'en',
     runsByConversation: { 1: [run({ id: 'wf_first', kind: 'workflow', name: '首个流', status: 'completed', createdAt: 10, updatedAt: 20, nodes: [] }), run({ id: 'wf_target', kind: 'workflow', name: '目标流', status: 'completed', createdAt: 5, updatedAt: 8, nodes: [] })] },
-  })
-  await h.withMounted(
-    e(SubagentToolView, { callId: 'call_bg_handle', toolName: 'subagent', input: { prompt: '后台审计', background: true }, status: 'done', result: '已转入后台', durationMs: 34, conversationId: 1, presentationMeta: { ok: true, background: true, runId: 'wf_bg_handle', status: 'running' } }),
-    (ui) => {
-      assert.ok((ui.container.textContent ?? '').includes('Running in background') && !(ui.container.textContent ?? '').includes('34ms'))
-      act(() => ui.container.querySelector<HTMLElement>('button.helmx-timeline-row-body')!.click())
-      assert.equal(h.log.workbenchTabs.at(-1), 'plugin:builtin:workflow/tasks')
-    },
-  )
-  await h.withMounted(e(SubagentToolView, { callId: 'call_err', toolName: 'subagent', input: { prompt: '非法参数' }, status: 'error', result: 'Invalid nodeId parameter', conversationId: 1 }), (ui) => {
-    const rowBody = ui.container.querySelector<HTMLElement>('.helmx-timeline-row-body')!
-    assert.ok(ui.container.querySelector('.helmx-timeline-row button') === null && rowBody.tagName === 'DIV')
-    assert.deepEqual([rowBody.getAttribute('aria-expanded'), rowBody.getAttribute('aria-controls')], [null, null])
-    act(() => rowBody.click())
-    assert.ok(ui.container.querySelector('details') === null && h.log.workbenchTabs.length === 1 && ui.container.textContent?.includes('Invalid nodeId parameter'))
   })
   await h.withMounted(e(WorkflowWorkbenchPanel, { conversation: rootConv, params: { runId: 'wf_target' } }), (ui) => {
     assert.ok(ui.container.querySelector('[data-run-id="wf_target"]')?.classList.contains('wf-workbench-focused'))

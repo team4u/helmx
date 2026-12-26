@@ -11,7 +11,7 @@ import {
 
 const e = React.createElement
 mountSharedPluginNamespaces({ realHooks: true })
-const { SubagentToolView, WorkflowToolView, SubagentToolDetail, WorkflowToolDetail, WorkflowSwitchModelToolDetail, WorkflowWorkbenchPanel } = await loadWorkflowComponents('index.tsx', 'workbench.tsx')
+const { SubagentToolDetail, WorkflowToolDetail, WorkflowSwitchModelToolDetail, WorkflowWorkbenchPanel } = await loadWorkflowComponents('index.tsx', 'workbench.tsx')
 const worktreeSlots = await loadWorktreeSlots('interactions-chg')
 const makeRun = (p: Partial<WorkflowRunSummary>) => makeWorkflowRunSummary({ createdAt: 1, updatedAt: 2, ...p })
 const subProps = (callId: string, prompt: string, extra: Record<string, unknown> = {}) => ({ callId, toolName: 'subagent', input: { prompt }, status: 'running', conversationId: 1, ...extra })
@@ -85,25 +85,52 @@ test('子代理历史详情不借用后续回合状态、累计耗时或模型�
   })
 })
 
+test('同步子代理缺少开始时间时仍可从详情进入待审批会话', async () => {
+  const child = makeConvSummary(11, { parentConversationId: 1, parentToolCallId: 'sync-ask', status: 'blocked' })
+  const h = createWorkflowHostHarness({ conversationId: 1, conversations: [parent, child], locale: 'en' })
+  await h.withMounted(e(SubagentToolDetail, subProps('sync-ask', '部署', { onClose() {} })), async ({ container }) => {
+    const values = detailValues(container)
+    assert.deepEqual([values['Tool call'], values['Execution status'], values['Execution duration']], ['Running', 'Awaiting approval', 'No record available'])
+    await actClick(buttonByText(container, 'Open subagent conversation #11'))
+    assert.deepEqual(h.log.drawers, [11])
+  })
+})
+
+test('工具调用失败且未建立执行时，详情保留调用耗时，不从输出推测执行信息', async () => {
+  const h = createWorkflowHostHarness({ conversationId: 1, locale: 'en' })
+  for (const [toolName, Detail] of [['subagent', SubagentToolDetail], ['SubagentWorkflow', WorkflowToolDetail]] as const) {
+    await h.withMounted(e(Detail, {
+      callId: 'failed-call', toolName, conversationId: 1, status: 'error', durationMs: 21, onClose() {},
+      presentationMeta: { ok: false, status: 'failed' }, result: '{"runId":"wf_fake","status":"running","execution":{"conversationId":99}}',
+    }), ({ container }) => {
+      const values = detailValues(container)
+      assert.deepEqual([values['Tool call'], values['Call duration'], values['Execution status'], values['Execution duration']],
+        ['Failed', '21ms', 'No record available', 'No record available'])
+      assert.ok(container.querySelector('button') === null)
+    })
+  }
+})
+
 test('工作流详情展示已记录节点的进度，并按运行记录是否已投影选择导航', async () => {
-  const run = makeRun({ id: 'wf_graph', name: '图执行', kind: 'workflow', parentToolCallId: 'graph-detail', nodes: [
+  const run = makeRun({ id: 'wf_graph', createdAt: 1000, name: '图执行', kind: 'workflow', parentToolCallId: 'graph-detail', nodes: [
     makeWorkflowNode({ id: 'read', status: 'done' }), makeWorkflowNode({ id: 'build', status: 'running', label: '构建任务' }),
   ] })
-  const h = createWorkflowHostHarness({ conversationId: 1, runsByConversation: { 1: [run] }, locale: 'en' })
+  const h = createWorkflowHostHarness({ conversationId: 1, runsByConversation: { 1: [run] }, locale: 'en', serverNowMs: 13000 })
   let closed = 0
-  const props = { callId: 'graph-detail', toolName: 'SubagentWorkflow', status: 'done', conversationId: 1, onClose: () => { closed++ } }
+  const props = { callId: 'graph-detail', toolName: 'SubagentWorkflow', status: 'done', conversationId: 1, durationMs: 34, presentationMeta: { ok: true, background: true, runId: run.id, status: 'running' }, onClose: () => { closed++ } }
   await h.withMounted(e(WorkflowToolDetail, props), async ({ container }) => {
     assert.ok(container.textContent?.includes('图执行'))
-    assert.deepEqual(detailValues(container), { 'Execution status': 'Running', 'Recorded nodes': '1/2 completed', 'Run ID': run.id })
+    assert.deepEqual(detailValues(container), { 'Dispatch status': 'Dispatched', 'Dispatch duration': '34ms', 'Execution status': 'Running', 'Execution duration': '12s', 'Recorded nodes': '1/2 completed', 'Run ID': run.id })
     assert.match(container.textContent ?? '', /readCompleted.*构建任务Running/s)
-    h.setRuns(1, [{ ...run, status: 'aborted' }])
-    assert.deepEqual(detailValues(container), { 'Execution status': 'Aborted', 'Recorded nodes': '1/2 completed', 'Run ID': run.id })
+    h.setRuns(1, [{ ...run, status: 'aborted', settledAt: 5000, error: 'Cancelled by operator' }])
+    assert.match(container.textContent ?? '', /Cancelled by operator/)
+    assert.deepEqual(detailValues(container), { 'Dispatch status': 'Dispatched', 'Dispatch duration': '34ms', 'Execution status': 'Aborted', 'Execution duration': '4.0s', 'Recorded nodes': '1/2 completed', 'Run ID': run.id })
     await actClick(buttonByText(container, 'Open run record'))
     assert.deepEqual([closed, h.log.workbenchParams], [1, [{ runId: run.id }]])
   })
   await h.withMounted(e(WorkflowToolDetail, { ...props, callId: 'graph-old', presentationMeta: { ok: true, runId: 'wf_old', status: 'completed', label: '历史流程' } }), async ({ container }) => {
     assert.ok(container.textContent?.includes('历史流程'))
-    assert.deepEqual(detailValues(container), { 'Execution status': 'Completed', 'Recorded nodes': 'No record available', 'Run ID': 'wf_old' })
+    assert.deepEqual(detailValues(container), { 'Tool call': 'Completed', 'Call duration': '34ms', 'Execution status': 'Completed', 'Execution duration': 'No record available', 'Recorded nodes': 'No record available', 'Run ID': 'wf_old' })
     await actClick(buttonByText(container, 'Open run record'))
     assert.deepEqual([closed, h.log.screens], [2, ['screen:builtin:workflow/library?tab=runs&run=wf_old']])
   })
@@ -135,21 +162,35 @@ test('切换模型详情使用返回的有效模型和生效方式，缺少回�
   })
 })
 
-test('时间线与工作台导航：主按钮开抽屉/工作台、无 run 静态不可点、外部子代理不虚构抽屉、动作按钮不冒泡', async () => {
+test('外部派工详情提供执行入口与工作台导航', async () => {
+  const events: string[] = []
+  const node = makeWorkflowNode({ id: 'external', status: 'running', agentType: 'acp:runner', executionId: 'pane-42', nodeId: 'remote' })
+  const run = makeRun({ id: 'wf_ext', kind: 'subagent', parentToolCallId: 'ext_call', nodes: [node] })
+  const h = createWorkflowHostHarness({
+    conversationId: 1, runsByConversation: { 1: [run] }, locale: 'en',
+    externalExecutionSlot: ({ executionId, nodeId, agentType, status }) => e('button', {
+      onClick: () => events.push(`${agentType}/${nodeId}/${executionId}/${status}`),
+    }, 'Inspect execution'),
+  })
+  await h.withMounted(e(SubagentToolDetail, subProps('ext_call', '外部任务', {
+    status: 'done', onClose: () => events.push('close'),
+  })), async ({ container }) => {
+    assert.match(container.textContent ?? '', /pane-42/)
+    assert.doesNotMatch(container.textContent ?? '', /Open subagent conversation/)
+    await actClick(buttonByText(container, 'Inspect execution'))
+    assert.deepEqual(events, ['close', 'acp:runner/remote/pane-42/working'])
+    await actClick(buttonByText(container, 'Open run record'))
+    assert.deepEqual([h.log.workbenchTabs, h.log.workbenchParams], [['plugin:builtin:workflow/tasks'], [{ runId: run.id }]])
+  })
+})
+
+test('工作台导航：主按钮打开子会话，工作树动作按钮不冒泡', async () => {
   const child11 = makeConvSummary(11, { parentConversationId: 1, parentToolCallId: 'call-bg', status: 'working', doing: '正在跑测试' })
   const runs = [
     makeRun({ id: 'wf_bg', name: '后台任务', kind: 'subagent', parentToolCallId: 'call-bg', nodes: [makeWorkflowNode({ id: 'n', status: 'running', conversationId: 11, worktree: { path: '/wt/x', branch: 'helmx/x' } })] }),
-    makeRun({ id: 'wf_nodes', name: '节点工作流', kind: 'workflow', status: 'completed', parentToolCallId: 'wf_call', nodes: [makeWorkflowNode({ id: 'n1', kind: 'action', label: '落盘报告', output: 'ok' })] }),
-    makeRun({ id: 'wf_ext', name: '外部任务', kind: 'subagent', status: 'completed', parentToolCallId: 'ext_call', nodes: [makeWorkflowNode({ id: 'e1', executionId: 'pane-42' })] }),
   ]
   const h = createWorkflowHostHarness({ conversationId: 1, conversations: [parent, child11], runsByConversation: { 1: runs }, worktreeSlots, locale: 'en' })
 
-  await h.withMounted(e(SubagentToolView, subProps('call-bg', '去修构建')), (ui) => {
-    act(() => ui.container.querySelector<HTMLButtonElement>('button.helmx-timeline-row-body')!.click())
-    assert.deepEqual([h.log.drawers, h.log.screens], [[11], []])
-  })
-
-  h.log.drawers.length = 0
   await h.withMounted(e(WorkflowWorkbenchPanel, { conversation: parent }), async (ui) => {
     const mainBtn = ui.container.querySelector<HTMLButtonElement>('[data-run-id="wf_bg"] button.helmx-exec-card-main')!
     assert.equal(mainBtn.querySelectorAll('button').length, 0)
@@ -161,25 +202,6 @@ test('时间线与工作台导航：主按钮开抽屉/工作台、无 run 静�
     assert.ok(inspectBtn.classList.contains('chg-compact-slot-btn'))
     await actClick(inspectBtn)
     assert.deepEqual([h.log.workbenchTabs, h.log.workbenchParams, h.log.splitScreens, h.log.drawers], [['plugin:builtin:changes/changes'], [{ wt: 'local:/wt/x' }], [], []])
-  })
-
-  await h.withMounted(e(WorkflowToolView, { callId: 'wf_call', toolName: 'SubagentWorkflow', input: { script: 'x' }, status: 'done', conversationId: 1 }), (ui) => {
-    act(() => ui.container.querySelector<HTMLElement>('button.helmx-timeline-row-body')!.click())
-    assert.deepEqual([h.log.workbenchTabs.at(-1), h.log.workbenchParams.at(-1)], ['plugin:builtin:workflow/tasks', { runId: 'wf_nodes' }])
-  })
-  await h.withMounted(e(WorkflowToolView, { callId: 'wf_missing', toolName: 'SubagentWorkflow', input: { script: 'y' }, status: 'error', result: 'Invalid nodeId parameter', conversationId: 1 }), (ui) => {
-    const body = ui.container.querySelector<HTMLElement>('.helmx-timeline-row-body')!
-    // 调用自身失败且没有 run 可描述：只保留左侧红叉（含 Tooltip/读屏「Failed」），不出复述调用失败的红色状态灯
-    const icon = ui.container.querySelector<HTMLElement>('.helmx-timeline-row[data-error] .helmx-timeline-row-icon')!
-    assert.deepEqual([icon.getAttribute('title'), icon.getAttribute('aria-hidden'), icon.querySelector('.lucide-x') !== null, ui.container.querySelector('.helmx-status-light'), ui.container.querySelector('.lucide-workflow'), ui.container.querySelector('.helmx-timeline-row-summary')?.textContent], ['Failed', 'true', true, null, null, 'Invalid nodeId parameter'])
-    assert.ok(ui.container.querySelector('.helmx-timeline-row button') === null && body.tagName === 'DIV' && body.getAttribute('aria-expanded') === null)
-    const tabsBefore = h.log.workbenchTabs.length
-    act(() => body.click())
-    assert.ok(h.log.workbenchTabs.length === tabsBefore && ui.container.querySelector('details') === null && ui.container.textContent?.includes('Invalid nodeId parameter'))
-  })
-  await h.withMounted(e(SubagentToolView, subProps('ext_call', '外部任务', { status: 'done', presentationMeta: { ok: true, execution: { executionId: 'pane-42' } } })), (ui) => {
-    act(() => ui.container.querySelector<HTMLElement>('button.helmx-timeline-row-body')!.click())
-    assert.deepEqual([h.log.drawers, h.log.workbenchParams.at(-1)], [[], { runId: 'wf_ext' }])
   })
 })
 
@@ -250,33 +272,15 @@ test('单卡后台子代理 Resume、工作台顶栏批量 Resume failed 与 run
   }
 })
 
-test('防撑爆与元信息契约：helmx/spawn-* 紧凑徽章与短号、手工分支全名、同步 worktree 与 descriptor.id 判定', async () => {
+test('工作台元信息保留受管分支短号、手工分支全名、模型和门禁状态', async () => {
   const c502 = makeConvSummary(502, { parentConversationId: 1, parentToolCallId: 'call-managed', profileId: 'code2', status: 'working', title: '大纲高亮精确到标题节' })
   const c503 = makeConvSummary(503, { parentConversationId: 1, parentToolCallId: 'call-custom', profileId: 'reviewer', status: 'idle', title: '语义分支任务' })
-  const c601 = makeConvSummary(601, { parentConversationId: 1, parentToolCallId: 'call-sync-aborted', status: 'idle' })
-  const c701 = makeConvSummary(701, { parentConversationId: 1, parentToolCallId: 'call-meta-wt', status: 'idle' })
   const runs = [
     makeRun({ id: 'wf_managed', name: '大纲高亮精确到标题节', kind: 'subagent', parentToolCallId: 'call-managed', nodes: [makeWorkflowNode({ id: 'n1', status: 'running', conversationId: 502, cached: true, attempt: 2, gateCommand: 'pnpm test', gate: { ok: true, exitCode: 0, output: '' }, model: 'openai/glm-5', tokens: 2400, worktree: { path: '/repo/.helmx-worktrees/ef72f001', branch: 'helmx/spawn-ef72f001' } })] }),
     makeRun({ id: 'wf_custom', name: '语义分支任务', kind: 'subagent', status: 'completed', createdAt: 3, updatedAt: 4, parentToolCallId: 'call-custom', nodes: [makeWorkflowNode({ id: 'n2', conversationId: 503, worktree: { path: '/repo/.helmx-worktrees/oauth', branch: 'feat/oauth-flow' } })] }),
-    makeRun({ id: 'wf_multi', name: '并行验收流', kind: 'workflow', status: 'completed', createdAt: 5, updatedAt: 6, parentToolCallId: 'call-wf', nodes: [makeWorkflowNode({ id: 's1', kind: 'action', label: 'build' })] }),
   ]
-  const h = createWorkflowHostHarness({ conversationId: 1, conversations: [parent, c502, c503, c601, c701], runsByConversation: { 1: runs }, worktreeSlots, locale: 'en' })
+  const h = createWorkflowHostHarness({ conversationId: 1, conversations: [parent, c502, c503], runsByConversation: { 1: runs }, worktreeSlots, locale: 'en' })
 
-  await h.withMounted(e(SubagentToolView, subProps('call-managed', '大纲高亮精确到标题节')), (ui) => {
-    const wt = ui.container.querySelector('.wf-wt-badge')!
-    assert.ok(wt.classList.contains('wf-wt-badge-compact') && wt.textContent?.trim() === '' && /helmx\/spawn-ef72f001/.test(wt.getAttribute('title') ?? '') && /\/repo\/\.helmx-worktrees\/ef72f001/.test(wt.getAttribute('title') ?? ''))
-    const actions = ui.container.querySelectorAll('.helmx-timeline-row-actions button')
-    assert.ok(actions.length === 1 && actions[0]?.closest('.helmx-timeline-row-action') !== null && ui.container.querySelector('.helmx-timeline-row button.helmx-timeline-row-body') !== null && ui.container.querySelector('.helmx-timeline-row button.helmx-timeline-row-disclosure') === null)
-    const btns = [...ui.container.querySelectorAll('.helmx-timeline-row button')]
-    assert.equal(btns.some((b) => btns.some((o) => o !== b && b.contains(o))), false)
-  })
-  await h.withMounted(e(SubagentToolView, subProps('call-custom', '语义分支任务', { status: 'done' })), (ui) => {
-    const wt = ui.container.querySelector('.wf-wt-badge')!
-    assert.ok(!wt.classList.contains('wf-wt-badge-compact') && wt.querySelector('.wf-wt-branch')?.textContent === 'feat/oauth-flow' && wt.closest('.helmx-timeline-row-secondary') !== null && ui.container.querySelector('.helmx-timeline-row')?.hasAttribute('data-stacked'))
-  })
-  await h.withMounted(e(WorkflowToolView, { callId: 'call-wf', toolName: 'SubagentWorkflow', input: { script: 'return 1' }, status: 'done', conversationId: 1 }), (ui) => {
-    assert.equal(ui.container.querySelectorAll('.helmx-timeline-row button.helmx-timeline-row-disclosure').length, 0)
-  })
   await h.withMounted(e(WorkflowWorkbenchPanel, { conversation: parent }), (ui) => {
     const card = ui.container.querySelector('[data-run-id="wf_managed"]')!
     const header = card.querySelector('.helmx-exec-card-header')!
@@ -293,23 +297,20 @@ test('防撑爆与元信息契约：helmx/spawn-* 紧凑徽章与短号、手工
     assert.deepEqual([mWt.querySelector('.mono')?.textContent, cWt.querySelector('.mono')?.textContent], ['ef72f001', 'feat/oauth-flow'])
     assert.ok(/helmx\/spawn-ef72f001/.test(mWt.getAttribute('title') ?? '') && /\/repo\/\.helmx-worktrees\/ef72f001/.test(mWt.getAttribute('title') ?? '') && /feat\/oauth-flow/.test(cWt.getAttribute('title') ?? ''))
   })
+})
 
-  await h.withMounted(e(SubagentToolView, subProps('call-sync-aborted', '同步隔离任务', {
-    input: { prompt: '同步隔离任务', isolation: 'worktree', background: false }, status: 'error',
-    presentationMeta: { ok: false, status: 'aborted', execution: { nodeId: 'local', conversationId: 601, effectiveCwd: '/repo/.helmx-worktrees/sync-601', worktree: { id: 'local:/repo/.helmx-worktrees/sync-601', path: '/repo/.helmx-worktrees/sync-601', branch: 'helmx/spawn-sync601' } } },
-  })), async (ui) => {
-    const light = ui.container.querySelector('.helmx-timeline-row-light .helmx-status-light')!
-    const inspectBtn = ui.container.querySelector<HTMLButtonElement>('.helmx-timeline-row-actions [aria-label="View changes: helmx/spawn-sync601"]')!
-    assert.ok(/Aborted/.test(light.closest('.helmx-timeline-row-light')?.textContent ?? '') && ui.container.querySelector('.wf-wt-badge') !== null && inspectBtn.textContent?.trim() === '')
-    await actClick(inspectBtn)
-    assert.deepEqual([h.log.workbenchTabs, h.log.workbenchParams, h.log.splitScreens, h.log.drawers], [['plugin:builtin:changes/changes'], [{ wt: 'local:/repo/.helmx-worktrees/sync-601' }], [], []])
-  })
-  await h.withMounted(e(SubagentToolView, subProps('call-meta-wt', '元数据判定受管工作树', {
-    input: { prompt: '元数据判定受管工作树', isolation: 'worktree' }, status: 'done',
-    presentationMeta: { ok: true, status: 'completed', execution: { nodeId: 'local', conversationId: 701, worktree: { id: 'local:/repo/.helmx-worktrees/meta-701', path: '/repo/.helmx-worktrees/meta-701', branch: 'worker/custom-managed-name' } } },
-  })), (ui) => {
-    const wt = ui.container.querySelector('.wf-wt-badge')!
-    assert.ok(wt.classList.contains('wf-wt-badge-compact') && wt.textContent?.trim() === '')
+test('同步派工中止后，可从详情打开执行回执中的工作树', async () => {
+  const h = createWorkflowHostHarness({ conversationId: 1, worktreeSlots, locale: 'en' })
+  const worktree = { id: 'remote:/wt/601', path: '/wt/601', branch: 'helmx/spawn-sync601' }
+  let closed = 0
+  await h.withMounted(e(SubagentToolDetail, subProps('call-sync-aborted', '同步隔离任务', {
+    input: { prompt: '同步隔离任务', isolation: 'worktree', background: false }, status: 'error', onClose: () => { closed++ },
+    presentationMeta: { ok: false, status: 'aborted', execution: { nodeId: 'remote', conversationId: 601, worktree } },
+  })), async ({ container }) => {
+    const values = detailValues(container)
+    assert.deepEqual([values['Tool call'], values['Execution status'], values.Branch, values.Path], ['Failed', 'Aborted', worktree.branch, worktree.path])
+    await actClick(buttonByText(container, 'View changes: helmx/spawn-sync601'))
+    assert.deepEqual([closed, h.log.workbenchTabs, h.log.workbenchParams, h.log.drawers], [1, ['plugin:builtin:changes/changes'], [{ wt: worktree.id }], []])
   })
 })
 

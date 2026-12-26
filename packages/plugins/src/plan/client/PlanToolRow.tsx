@@ -9,7 +9,7 @@ import {
   Badge, Button, StatusLight, TimelineRow, TimelineRowAction,
   formatDurationMs, resolveLocalizedText, type StatusLightTone,
 } from '@helmx/ui'
-import { usePluginContext, usePluginLocale, useToolActivity } from '@helmx/plugin-client'
+import { usePluginContext, usePluginLocale } from '@helmx/plugin-client'
 import { PLAN_COPY, planHandoffConversationLabel, planOutcomeLabel, planSaveStatsLabel, planVersionLabel } from './copy.ts'
 import {
   extractFallbackToolTitle, extractFirstErrorLine, parsePlanToolPresentationMeta,
@@ -23,7 +23,6 @@ export function PlanToolRow(props: ToolViewProps): ReactNode {
   const t = (text: { en: string; 'zh-CN': string }) => resolveLocalizedText(text, locale)
 
   const isRunning = props.status === 'running'
-  useToolActivity(props.callId, isRunning)
 
   const meta = parsePlanToolPresentationMeta(props.presentationMeta)
   const isError = props.status === 'error' || props.isError === true || (meta?.kind === 'propose' && meta.outcome === 'error')

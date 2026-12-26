@@ -1,13 +1,12 @@
 import type { ToolViewProps } from '@helmx/protocol/browser'
-import { usePluginContext, usePluginLocale, usePlugins, useToolActivity } from '@helmx/plugin-client'
+import { usePluginContext, usePluginLocale, usePlugins } from '@helmx/plugin-client'
 import { TimelineRow } from '@helmx/ui'
 
-export function MemoryUpdateRow({ callId, status, isError, presentationMeta: meta, detail }: ToolViewProps) {
+export function MemoryUpdateRow({ status, isError, presentationMeta: meta, detail }: ToolViewProps) {
   const ctx = usePluginContext()
   const zh = usePluginLocale() === 'zh-CN'
   const { plugins } = usePlugins()
   const running = status === 'running'
-  useToolActivity(callId, running)
   const failed = isError || status === 'error'
   const projectId = typeof meta?.projectId === 'string' ? meta.projectId : undefined
   const scopeLabel = projectId ? zh ? '项目记忆' : 'Project memory' : zh ? '角色记忆' : 'Profile memory'

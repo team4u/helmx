@@ -8,7 +8,7 @@ export interface ConversationAttention {
   readonly hasError: boolean
   readonly hasUnread: boolean
   readonly following: boolean
-  readonly target?: { readonly conversationId: number; readonly askId?: string; readonly reason: 'question' | 'blocked' | 'error' }
+  readonly target?: { readonly conversationId: number; readonly askId?: string; readonly since: number; readonly reason: 'question' | 'blocked' | 'error' }
 }
 
 type Snapshot = ReadonlyMap<number, ConversationAttention>
@@ -17,11 +17,11 @@ export const ConversationAttentionContext = createContext<{
   getSnapshot(): Snapshot | undefined
 } | undefined>(undefined)
 
-/** An unavailable scope or missing root cannot establish inactivity. */
+/** For a single root, null denotes an unverified scope. Undefined means no provider. */
 export function useConversationAttention(): Snapshot | undefined
-export function useConversationAttention(rootId: number | null): ConversationAttention | undefined
+export function useConversationAttention(rootId: number | null): ConversationAttention | null | undefined
 export function useConversationAttention(rootId?: number | null) {
   const store = useContext(ConversationAttentionContext)
-  const read = () => rootId === undefined ? store?.getSnapshot() : rootId === null ? undefined : store?.getSnapshot()?.get(rootId)
+  const read = () => rootId === undefined ? store?.getSnapshot() : rootId === null || !store ? undefined : store.getSnapshot()?.get(rootId) ?? null
   return useSyncExternalStore(store && rootId !== null ? store.subscribe : () => NOOP_UNSUBSCRIBE, read, UNDEFINED_SNAPSHOT)
 }

@@ -6,22 +6,22 @@ import type { WebMessageTranslator } from '../i18n/catalog.js'
 import { formatDurationMs, formatStopwatchMs } from '../lib/format.js'
 import { useSseConnected } from '../lib/store-context.js'
 import { summarizeStepGroup, type StepGroupSummary } from './tool-body-model.js'
-import { summarizeToolCollection, type TurnProcessState, type TurnRenderBlock } from './tool-execution-model.js'
+import { appliedDiffTotals, type TurnProcessState } from './tool-execution-model.js'
 import { commandProgress, isCommand, keepSettledOutput, recentConversationActivity, stepActivity, type ActivityOutput, type ActivityRow } from './conversation-activity-model.js'
 import { ActivityItem, ConversationActivityFeed } from './ConversationActivityLine.js'
 import { TraceDetails, TraceRow, type DetailSelection } from './TimelineRows.js'
 import { useStepGroupScroll } from './use-step-group-scroll.js'
-import type { FoldableStep } from './timeline-model.js'
+import type { AssistantSegment, FoldableStep } from './timeline-model.js'
 
 const PROCESS_TITLES = {
-  running: 'conv.turn.processRunning', waiting: 'conv.turn.waitingForReport', blocked: 'status.awaitingApproval',
+  running: 'conv.turn.processRunning', blocked: 'status.awaitingApproval',
   interrupted: 'conv.turn.stopped', settled: 'conv.turn.process',
 } as const
 const PREVIEW_LINES = 4
 
-type Block = Exclude<TurnRenderBlock, { kind: 'step-group' }>
+type Block = Exclude<AssistantSegment, { kind: 'step-group' }>
 interface TurnProcessProps {
-  records: readonly TurnRenderBlock[]
+  records: readonly AssistantSegment[]
   state: TurnProcessState
   conversationId: number
   elapsed?: string
@@ -64,13 +64,13 @@ export function TurnProcess({ records, state, conversationId, elapsed, showShort
   const [open, setOpen] = useState(false)
   const [full, setFull] = useState(false)
   const [selected, setSelected] = useState<DetailSelection | null>(null)
-  const live = state === 'running' || state === 'blocked' || state === 'waiting'
+  const live = state === 'running' || state === 'blocked'
   const connected = useSseConnected()
   const steps = useMemo(() => records.flatMap<FoldableStep>(block => block.kind === 'step-group' ? block.steps : []), [records])
   const now = useSharedNowMs(connected && state === 'running' && steps.some(step => step.kind === 'tool' && step.tool.status === 'running' && step.tool.quietSince !== undefined && isCommand(step.tool)))
   const scroll = useStepGroupScroll({ enabled: open && !full, live, steps, onInspect: () => onInspect?.() })
   const summary = useMemo(() => summarizeStepGroup(steps), [steps])
-  const stats = useMemo(() => !open && !live ? summarizeToolCollection(steps.flatMap(step => step.kind === 'tool' ? [step.tool] : [])) : undefined, [open, live, steps])
+  const stats = useMemo(() => !open && !live ? appliedDiffTotals(steps.flatMap(step => step.kind === 'tool' ? [step.tool] : [])) : undefined, [open, live, steps])
   const timing = buildStepTimingTooltip(summary, showShortcutHint ? t('conv.thinking.toggleShortcutHint') : undefined, t)
   // Keep only the lines the reader has seen. A fresh visit to history starts with the header alone.
   const [reserved, reserve] = useState(0)

@@ -1,4 +1,4 @@
-/** builtin:workflow subagent / SubagentWorkflow 运行期关联与 WeakMap 索引测试。 */
+/** builtin:workflow subagent / SubagentWorkflow 运行期关联测试。 */
 import assert from 'node:assert/strict'
 import { test } from 'vitest'
 import type { WorkflowRunSummary } from '../src/contracts.js'
@@ -24,31 +24,11 @@ test('resolveSubagentConversationId：优先级与 resume 匹配/跨父拒绝；
   ]
   for (const [call, expected] of metaCases) assert.equal(m.resolveSubagentConversationId(call, 1, convs), expected)
 
+  assert.equal(m.resolveSubagentConversationId({ callId: 'call-abc' }, 1, [...convs, conv(13, 1, 'call-abc')]), undefined)
+  assert.equal(m.resolveSubagentConversationId({ callId: 'call-abc', presentationMeta: { ok: false } }, 1, convs), undefined)
   const resumeConvs = [conv(21, 1), conv(22, 2)]
   for (const [resume, expected] of [['21', 21], [21, 21], ['22', undefined], ['worker-1', undefined], [0, undefined], [-21, undefined], [1.5, undefined], [99, undefined]] as const) {
     assert.equal(m.resolveSubagentConversationId({ callId: 'call-xyz', input: { resume } }, 1, resumeConvs), expected)
-  }
-})
-
-test('buildSubagentLatestCallIndex & isLatestSubagentCallForTarget：WeakMap 缓存与 native/external 续接识别', () => {
-  const convs = [conv(42, 1)]
-  const timelineCalls = [
-    { callId: 'other_tool', toolName: 'bash', input: { command: 'ls' }, status: 'done' as const },
-    { callId: 'call_1', toolName: 'subagent', input: { prompt: '首轮' }, status: 'done' as const, presentationMeta: { ok: true, execution: { conversationId: 42 } } },
-    { callId: 'call_2', toolName: 'subagent', input: { prompt: '续接', resume: 42 }, status: 'done' as const, presentationMeta: { ok: true, execution: { conversationId: 42 } } },
-  ]
-  const indexA = m.buildSubagentLatestCallIndex(timelineCalls, 1, convs)
-  assert.ok(indexA === m.buildSubagentLatestCallIndex(timelineCalls, 1, convs))
-  assert.deepEqual([indexA.knownCallIds.has('other_tool'), indexA.latestByTarget.get('conv:42')], [false, 'call_2'])
-  for (const [callId, expected] of [['call_1', false], ['call_2', true], ['unlisted', true]] as const) {
-    assert.equal(m.isLatestSubagentCallForTarget({ callId, timelineCalls, conversationId: 1 }, 42, convs), expected)
-  }
-  const extCalls = [
-    { callId: 'ext_1', toolName: 'subagent', input: { prompt: '外部首轮' }, status: 'done' as const, presentationMeta: { ok: true, execution: { executionId: 'pane-42' } } },
-    { callId: 'ext_2', toolName: 'subagent', input: { prompt: '外部续接', resume: 'pane-42' }, status: 'running' as const },
-  ]
-  for (const [callId, expected] of [['ext_1', false], ['ext_2', true]] as const) {
-    assert.equal(m.isLatestSubagentCallForTarget({ callId, timelineCalls: extCalls, conversationId: 1 }, undefined, [], 'pane-42'), expected)
   }
 })
 
@@ -58,6 +38,13 @@ test('resolveWorkflowRunForTool / resolveSubagentExecutionMeta / isBackgroundWor
   assert.equal(m.resolveWorkflowRunForTool({ callId: 'call-wf' }, 2, dual), undefined)
   assert.equal(m.resolveWorkflowRunForTool({ callId: 'call-missing', presentationMeta: { ok: true, runId: 'run-a' } }, 1, dual)?.id, 'run-a')
   assert.equal(m.resolveWorkflowRunForTool({ callId: undefined }, 1, dual), undefined)
+
+  const reused = [dual[0]!, wfRun('wf_later', 1, 'completed', 12, 'call-wf')]
+  const later = { callId: 'call-wf', presentationMeta: { ok: true, runId: 'wf_later' } }
+  assert.equal(m.resolveSubagentExecutionMeta(later, 1, reused).run?.id, 'wf_later')
+  assert.equal(m.resolveWorkflowRunForTool(later, 1, dual), undefined)
+  assert.equal(m.resolveWorkflowRunForTool({ callId: 'call-wf' }, 1, reused), undefined)
+  assert.equal(m.resolveWorkflowRunForTool({ callId: 'call-wf', presentationMeta: { ok: false } }, 1, dual), undefined)
 
   for (const [raw, expected] of [[{ ok: true, background: true, runId: 'wf_1' }, true], [{ ok: true, runId: 'wf_1' }, false], ['{"background":true}', false]] as const) {
     assert.equal(m.isBackgroundWorkflowResultHandle(raw), expected)

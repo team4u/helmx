@@ -23,9 +23,10 @@ function classify(branch: Branch, attention: Attention) {
     : relation.status === 'result' && report?.kind === 'result' ? report : undefined
   // A later turn can keep a result visible, but cannot change the status of an old request.
   const outgoing = !incoming && (!task || task.scope || task.independent)
-  const monitor = outgoing && (!task || monitorsRequest(task, peer))
+  const active = outgoing && (!task || monitorsRequest(task, peer))
   const candidate = outgoing && result && (!task || report?.delivery === 'delivered')
-  const facts = monitor || candidate ? attention?.get(peer.id) : undefined
+  const facts = active || candidate ? attention?.get(peer.id) : undefined
+  const monitor = active && (!task || monitorsRequest(task, peer, facts?.target))
   const signal = monitor || candidate ? activity(branch, facts) : undefined
   const quiet = candidate && facts && signal === undefined && !facts.hasUnread && !peer.unread && !facts.following
   const live = monitor ? signal : undefined
@@ -46,11 +47,12 @@ export function orderBranches(items: Branch[], attention: Attention, previous?: 
   function olderResults() {
     return new Map(eligible.sort((a, b) => b.time - a.time).slice(recentResults).map(row => [row.key, row.time]))
   }
+  const older = olderResults()
   // Only explicit collapse may add hidden keys. A revision keeps its React key but changes its timestamp.
   const hidden = previous ? new Map([...previous.hidden].filter(([key, time]) => {
     const row = byKey.get(key)
-    return row?.quiet && row.time === time
-  })) : olderResults()
+    return older.has(key) && row?.time === time
+  })) : older
   const visible = new Set(previous?.visible.filter(key => byKey.has(key)))
   for (const { key } of rows) if (!hidden.has(key)) visible.add(key)
   const keys = [...visible]
@@ -59,7 +61,6 @@ export function orderBranches(items: Branch[], attention: Attention, previous?: 
   const order = unchanged ? previous : { visible: keys, hidden }
   function toggle(): MapOrder {
     if (hidden.size) return { visible: keys.concat([...hidden.keys()]), hidden: new Map() }
-    const older = olderResults()
     return { visible: keys.filter(key => !older.has(key)), hidden: older }
   }
   return {

@@ -41,7 +41,7 @@ test('export manifest locks SDK symbols, forbids @helmx/ui re-exports, shares pu
   for (const name of [
     'PluginClientHostContext', 'usePluginClientHost', 'PluginClientContext', 'usePluginContext',
     'createPluginClientContext', 'resolveWorkbenchPanelTabId', 'usePluginDocValue', 'usePluginDocValueState',
-    'usePluginSessionDocDiagnostics', 'usePluginSessionDocValue', 'ToolActivityContext', 'useToolActivity',
+    'usePluginSessionDocDiagnostics', 'usePluginSessionDocValue',
     'TimelineToolCallsContext', 'createTimelineToolCallsStore', 'useTimelineToolCalls',
     'ComposerCommandContext', 'createComposerCommandRegistry', 'useComposerCommand', 'ScreenParamsContext',
   ] as const) assert.ok(name in SDK && (SDK as Record<string, unknown>)[name] !== undefined, `${name} must be exported`)

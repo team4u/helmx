@@ -113,8 +113,6 @@ test('table-driven invalid specs reject with exact codes and path diagnostics ac
     ['markdown.codeBlock', { id: 'm1', languages: ['mermaid', 'mermaid'], client: VALID_CLIENT }, 'languages contains duplicate items'],
     ['markdown.codeBlock', { id: 'm1', languages: ['mermaid'] }, 'must declare a client component reference'],
     ['tool.view', { id: 'v1', toolNames: ['bash'], placement: 'pinned' }, 'placement must be'],
-    ...mapBad([null, {}, { id: 'jobs', title: {}, icon: 'bot' }], (batch) => ['tool.view', { id: 'v', toolNames: ['job'], client: VALID_CLIENT, batch }, 'batch requires']),
-    ...mapBad([{ foldable: true }, { placement: 'answer' }, { client: undefined }], (extra) => ['tool.view', { id: 'v', toolNames: ['job'], client: VALID_CLIENT, replaceRow: true, batch: { id: 'jobs', title: 'Jobs', icon: 'bot' }, ...extra }, 'batch requires']),
     ['tool.view', { id: 'v', toolNames: ['job'], progressField: 'title' }, 'progressField requires'],
     ...mapBad(['', 'not a key', 'nested.title', '__proto__', 42, null], (progressField) => ['tool.view', { id: 'v1', toolNames: ['bash'], progressField }, 'progressField must name']),
     ...['answer', 'after-answer'].flatMap(placement => mapBad(

@@ -29,8 +29,6 @@ export const memberAccessLabel = (access: 'readwrite' | 'readonly', locale: Helm
 // Tool trace rows
 export const TRACE_CREATE_GROUP = L('Start swarm group', '创建协同编组')
 export const TRACE_UPDATE_GROUP = L('Update swarm group', '更新协同编组')
-export const TRACE_DISPATCH = L('Dispatch member', '派工成员')
-export const TRACE_DISPATCH_STANDBY = L('Standby', '待命')
 export const TRACE_BOARD_POST = L('Board post', '黑板发布')
 export const TRACE_BOARD_READ = L('Read board', '读取协同记录')
 export const TRACE_BOARD_STATUS = L('Check status', '查看协同态势')

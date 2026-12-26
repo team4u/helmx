@@ -84,7 +84,7 @@ function Topics(props: Context) {
   const outgoing = branches(requests.data?.dispatches.filter(d => d.sourceConversationId === id
     && (mode === 'map' || (d.placement === 'inline' && include(d)))) ?? [], id, members, host.getConversationSummary)
   const cards = [...topics.filter(b => !b.incoming), ...outgoing]
-  const editor = { ready: query.ready, refresh: query.retry }
+  const editor = { ready: query.ready, monitorRequests: requests.ready && !!members, refresh: query.retry }
   if (anchored) return <Cards {...props} editor={editor} items={cards} />
   const group = members?.directory.groups.find(g => g.id === members.directory.byConversation[id])
   const bring = !group?.archived && <BringBack conversation={conversation} mobile={mobile} inbound={topics.filter(b => b.incoming)} mode={mode}
@@ -102,7 +102,7 @@ function Topics(props: Context) {
   </>
 }
 
-type WithEditor = Context & { editor: { ready: boolean; refresh: () => void } }
+type WithEditor = Context & { editor: { ready: boolean; monitorRequests: boolean; refresh: () => void } }
 
 type MapProps = WithEditor & { topics: Branch[]; outgoing: Branch[]; reads: ReturnType<typeof useSharedQuery>[] }
 

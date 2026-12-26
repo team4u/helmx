@@ -2,7 +2,7 @@
 import type { ReactNode } from 'react'
 import type { ToolViewProps } from '@helmx/protocol/browser'
 import { Badge, StatusLight, TimelineRow, formatDurationMs, type StatusLightTone } from '@helmx/ui'
-import { usePluginLocale, usePluginTranslator, useToolActivity } from '@helmx/plugin-client'
+import { usePluginLocale, usePluginTranslator } from '@helmx/plugin-client'
 import { STEPS_COPY, stepsToolRowSummary } from './copy.ts'
 import { extractFirstErrorLine, parseStepsToolPresentationMeta, resolveStepsProgressBadgeTone } from './models.ts'
 
@@ -10,7 +10,6 @@ export function StepsToolRow(props: ToolViewProps): ReactNode {
   const locale = usePluginLocale()
   const t = usePluginTranslator()
   const isRunning = props.status === 'running'
-  useToolActivity(props.callId, isRunning)
 
   const meta = parseStepsToolPresentationMeta(props.presentationMeta)
   const isError = props.status === 'error' || props.isError === true

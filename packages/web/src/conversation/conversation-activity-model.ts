@@ -1,6 +1,5 @@
 import type { ConversationLive } from '@helmx/protocol/browser'
-import { isSensitiveToolInputKey, isStringRecord, type AssistantTurn, type FoldableStep, type ToolTrace } from './timeline-model.js'
-import type { TurnRenderBlock } from './tool-execution-model.js'
+import { isSensitiveToolInputKey, isStringRecord, type AssistantSegment, type AssistantTurn, type FoldableStep, type ToolTrace } from './timeline-model.js'
 import { containsSensitiveCredentialPattern } from './credential-patterns.js'
 import { formatCompactFilePath } from './turn-touched-files.js'
 
@@ -63,6 +62,13 @@ export function activityTarget(tool: ToolTrace, compact: boolean): string {
   }
   const path = publicLine(filePath(tool))
   if (path) return compact ? formatCompactFilePath(path) : path
+  if (tool.toolView?.spec.title) {
+    const args = tool.toolView.spec.actionId && isStringRecord(input?.input) ? input.input : input
+    const target = publicLine(args?.label ?? args?.name ?? args?.title ?? tool.presentationMeta?.label ?? args?.agentType)
+    const id = args?.targetConversationId ?? tool.presentationMeta?.targetConversationId
+    if (target) return target
+    if (typeof id === 'number' && Number.isSafeInteger(id) && id > 0) return `#${id}`
+  }
   return publicLine(input?.actionId ?? input?.pattern ?? input?.query ?? input?.skillId ?? input?.label ?? input?.name ?? input?.endpoint)
 }
 
@@ -99,7 +105,7 @@ export function stepActivity(step: FoldableStep): ActivityRow {
 }
 
 /** Keep active operations on screen even when a newer parallel call has already finished. */
-export function recentConversationActivity(blocks: readonly TurnRenderBlock[], maxLines: number, now?: number) {
+export function recentConversationActivity(blocks: readonly AssistantSegment[], maxLines: number, now?: number) {
   const recent: ActivityRow[] = []
   const running: ToolTrace[] = []
   let phase = '', count = 0
@@ -138,7 +144,6 @@ export function recentConversationActivity(blocks: readonly TurnRenderBlock[], m
       const text = publicLine(block.text).replace(/^#{1,6}\s+/, '').replace(/\*\*|`/g, '').trim()
       if (text && text !== phase) add({ kind: 'note', key: block.key, text })
     } else if (block.kind === 'tool') inspect(block.tool)
-    else if (block.kind === 'tool-batch') block.tools.forEach(inspect)
     else if (block.kind === 'step-group') {
       for (const step of block.steps) {
         if (step.kind === 'tool') inspect(step.tool)
