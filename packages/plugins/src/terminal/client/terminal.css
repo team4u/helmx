@@ -461,14 +461,3 @@
   .term-select-overlay-hint,
   .term-select-overlay-desktop-only { display: none; }
 }
-
-.term-activity-preview { display: grid; gap: 5px; min-width: 0; }
-.term-activity-preview-status { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
-.term-activity-preview pre {
-  margin: 0;
-  overflow: clip;
-  color: var(--fg-secondary);
-  font: inherit;
-  font-family: var(--font-mono);
-}
-.term-activity-preview p { margin: 0; color: var(--fg-secondary); overflow-wrap: anywhere; }

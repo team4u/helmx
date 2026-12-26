@@ -118,7 +118,6 @@ describe('mobile-workspace-tabs', () => {
     await clickAndFlush(countBtn)
     const switcher = host.querySelector<HTMLElement>('.task-view')!
     assert.ok(switcher.querySelector('.helmx-tab-switcher-title:not(.sr-only)') === null)
-    assert.ok(switcher.querySelector('.task-grid') === null)
     for (const scope of ['Activity', 'Open']) {
       assert.ok([...switcher.querySelectorAll('button')].some((button) => button.textContent?.includes(scope)))
     }
@@ -258,6 +257,23 @@ describe('mobile-workspace-tabs', () => {
     assert.ok(host.querySelector('.task-view') && !group.isConnected)
   })
 
+  test('Open yields to a dirty workbench document when its close guard vetoes the request', async () => {
+    const store = makeMobileStore({ conversations: [makeConv(1)], plugins: NOTES_PLUGIN, uiContributions: NOTES_MULTI_DOC_UI })
+    store.actions.openTarget(noteTarget('draft.md'), { split: true })
+    const key = store.getRightStage().activeKey
+    store.setWorkspaceTabDynamicMeta(key, { title: 'Unsaved note', dirty: true }, 'split')
+    let requested = false
+    store.registerWorkspaceTabCloseGuard(key, async () => { requested = true; return false }, 'split')
+    store.actions.collapseRightStage()
+    const host = await mountMobileScreen(store, 'Primary')
+    await clickAndFlush(host.querySelector<HTMLButtonElement>('.helmx-tab-count-btn')!)
+    const row = host.querySelector<HTMLElement>(`[data-tab-key="right:${key}"]`)!
+    assert.ok(row.dataset.dirty === 'true' && row.textContent?.includes('Unsaved note'))
+    await clickAndFlush(row.querySelector<HTMLButtonElement>('.helmx-tab-switcher-close')!)
+    assert.ok(requested && host.querySelector('.task-view') === null)
+    assert.ok(store.getRightOpen() && store.getRightStage().activeKey === key)
+  })
+
   test('TaskView auto-dismisses when closing a dirty background tab is vetoed by close guard', async () => {
     const store = makeMobileStore({
       primaryTarget: noteTarget('dirty.md'), conversations: [makeConv(1, { title: 'Clean Chat' })],
@@ -312,7 +328,7 @@ describe('mobile-workspace-tabs', () => {
     let closed = false
     let controls!: ReturnType<typeof useTaskTabControls>
     function ControlsHost() {
-      controls = useTaskTabControls({ onClose: () => { closed = true }, afterClose: (run) => run() })
+      controls = useTaskTabControls(() => { closed = true })
       return null
     }
     await render(store, <ControlsHost />)
@@ -369,7 +385,7 @@ describe('mobile-workspace-tabs', () => {
     await flushMacrotask(0)
     const menuItems = queryAllByRole<HTMLElement>(document, 'menuitem')
     const labels = menuItems.map((el) => el.textContent?.trim())
-    assert.ok(!labels.includes('Move to right panel') && !labels.includes('Grid view'))
+    assert.ok(!labels.includes('Move to right panel'))
     for (const label of ['Reopen closed tab', 'Close others', 'Close all']) assert.ok(labels.includes(label))
     assert.ok(menuItems.every((el) => !el.classList.contains('helmx-dropdown-item-danger')))
 

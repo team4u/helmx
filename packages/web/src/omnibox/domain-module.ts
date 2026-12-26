@@ -7,8 +7,6 @@ import type { WebMessageTranslator } from '../i18n/catalog.js'
 import type { ModelDescriptor } from '../lib/api.js'
 import type { QualifiedCommand } from '../lib/commands-model.js'
 import type { FocusedPanel, GroupedUiSpecs, LocalePreference, ResolvedTarget, ThemePreference } from '../lib/types.js'
-import type { RightStageFrame } from '../lib/right-stage-model.js'
-import type { PaneActions } from '../shell/pane-actions.js'
 import type { GlobalActivitySummary } from '../shell/activity-model.js'
 import type { ConversationBackgroundIndex } from '../shell/conversation-status-model.js'
 import type { WorkspaceTabsControllerState } from '../shell/workspace-tabs-model.js'
@@ -27,10 +25,7 @@ export interface OmniboxActiveSurfaceSpec {
 
 export interface OmniboxDomainBuildContext {
   activeTarget: ResolvedTarget
-  paneActions?: PaneActions
-  convertPaneTargets?: readonly RightStageFrame[]
   activePanel: FocusedPanel
-  activePaneId?: string
   activeSurface: OmniboxSurfaceContext
   activeConversation: ConversationSummary | undefined
   workbenchOpen: boolean

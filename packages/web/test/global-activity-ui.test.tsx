@@ -68,7 +68,7 @@ describe('global-activity-ui', () => {
       const height = vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(240)
       const rowHeight = vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockReturnValue(46)
       const style = document.createElement('style')
-      style.textContent = '.task-view-items, .palette-body, .helmx-mobile-sheet-body { overflow-y: auto } .task-view-items { --task-columns: 3 }'
+      style.textContent = '.palette-body, .helmx-mobile-sheet-body { overflow-y: auto }'
       document.head.append(style)
       return () => { style.remove(); rowHeight.mockRestore(); height.mockRestore() }
     })
@@ -132,7 +132,7 @@ describe('global-activity-ui', () => {
         const host = await mountWithStore(activityStore(), <TaskView inline onClose={() => {}} />, true)
         const sheet = mustQuery(host, '.helmx-mobile-sheet.helmx-tab-switcher')
         const input = mustQuery<HTMLInputElement>(sheet, '.helmx-tab-switcher-search input')
-        assert.ok(sheet.querySelectorAll('.helmx-tab-switcher-row').length < 60 && !sheet.querySelector('.task-grid'))
+        assert.ok(sheet.querySelectorAll('.helmx-tab-switcher-row').length < 60)
         assert.equal(mustQuery(sheet, '[data-group-id="unread_done"] .helmx-tab-switcher-group-count').textContent, '126')
         assert.ok(!sheet.querySelector('[data-tab-key="activity-scope:conv:131"]'))
         const body = mustQuery<HTMLElement>(sheet, '.helmx-mobile-sheet-body')
@@ -163,28 +163,6 @@ describe('global-activity-ui', () => {
         await waitForCondition(() => patches.length === 126)
         assert.ok(patches.some((url) => url.endsWith('/6')) && patches.some((url) => url.endsWith('/131')))
       })
-    })
-
-    test('desktop grid and list move focus beyond the mounted cards, and search includes the tail', async () => {
-      setViewport(1280)
-      const host = await mountWithStore(activityStore(), <TaskView inline onClose={() => {}} />, true)
-      const items = mustQuery(host, '.task-view-items')
-      for (const stride of [3, 1]) {
-        if (stride === 1) await actClick(mustQuery(host, 'button[aria-label="List view"]'))
-        const rows = items.querySelectorAll<HTMLElement>('section:last-child [data-virtual-index]')
-        assert.ok(rows.length > 0 && rows.length < 40)
-        assert.equal(rows[0]!.querySelectorAll('.task-open').length, stride)
-        const last = mustQuery<HTMLButtonElement>(rows[rows.length - 1]!, '.task-open')
-        const id = Number(last.closest<HTMLElement>('[data-task-key]')!.dataset.taskKey!.split(':').at(-1))
-        const target = `[data-task-key="activity-scope:conv:${id + stride}"] .task-open`
-        assert.ok(!items.querySelector(target))
-        await act(async () => last.focus())
-        await actKey(last, 'ArrowDown')
-        assert.ok(document.activeElement === mustQuery(items, target))
-      }
-      await actType(mustQuery<HTMLInputElement>(host, '.task-toolbar input'), 'Report 131')
-      assert.ok(items.querySelector('[data-task-key="activity-scope:conv:131"] .task-open'))
-      assert.equal(items.querySelectorAll('.task-open').length, 1)
     })
   })
 
@@ -319,14 +297,18 @@ describe('global-activity-ui', () => {
       })
 
       setViewport(390, true)
-      const tasks = await mountWithStore(dStore, <TaskView inline onClose={() => {}} />, true)
+      const closeTasks = vi.fn()
+      const tasks = await mountWithStore(dStore, <TaskView inline onClose={closeTasks} />, true)
       await flushMacrotask(20)
       assert.deepEqual([...patches], [])
       assert.deepEqual([...actions], [])
       assert.ok(tasks.textContent?.includes('Finished report'))
       assert.ok(tasks.textContent?.includes('Failed workflow'))
       const done = mustQuery<HTMLElement>(tasks, '[data-tab-key="activity-scope:conv:4"]')
-      await actClick(mustQuery<HTMLButtonElement>(done, '.task-read'))
+      const read = mustQuery<HTMLButtonElement>(done, '.task-read')
+      assert.equal((await actKey(read, 'Enter')).defaultPrevented, false)
+      await actClick(read)
+      assert.equal(closeTasks.mock.calls.length, 0)
       await flushMacrotask(20)
       assert.deepEqual(patches.map(({ body }) => body), [{ unread: false, expectedStateSeq: 7 }])
       assert.equal(done.isConnected, false)

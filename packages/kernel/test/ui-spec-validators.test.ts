@@ -58,7 +58,6 @@ test('valid specs pass across all early and late UI surfaces', () => {
     ['screen', { id: 'docs', label: 'Docs', workspaceTabs: { keyParams: ['doc.id'] } }],
     ['screen', { id: 'ok-item-status', workspaceTabs: { keyParams: ['id'], requiredKeyParams: ['id'], itemIcon: 'terminal', titleParam: 'id', itemStatus: { doc: 'summary', itemsField: 'terminals', keyParam: 'id', pruneMissing: true } } }],
     ['screen', { id: 'ok-activity-full', label: 'Workflow Library', activity: { doc: 'runs-signal', itemsField: 'activityItems', itemParam: 'run', defaultParams: { tab: 'runs' }, quietNotify: false } }],
-    ['screen', { id: 'ok-activity-preview', client: VALID_CLIENT, activityPreview: { export: 'Preview', screenParam: 'run', workbenchPanel: 'tasks' } }],
     ['screen', { id: 'ok-activity-minimal', label: 'Activity Only', activity: { doc: 'activity', quietNotify: true } }],
     ['screen', { id: 'ok-activity-with-tabs-without-item-status', label: 'Tabs Without ItemStatus', workspaceTabs: { keyParams: ['path'] }, activity: { doc: 'activity', itemParam: 'edit' } }],
     ['settings.panel', localizedPanel],

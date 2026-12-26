@@ -364,7 +364,6 @@ test('multi-vault, restrictToCwd, complete_notes, Phase 2 Knowledge Hub (FTS5/ba
   assert.equal((uiList.find((u) => u.surface === 'plugin.slot' && (u.spec as Record<string, unknown>)['id'] === 'notes-preview-save-button')?.spec as Record<string, unknown>)['target'], PREVIEW_TOOLBAR_SLOT)
   const library = uiList.find((u) => u.surface === 'screen' && (u.spec as Record<string, unknown>)['id'] === 'library')?.spec as Record<string, unknown>
   assert.deepEqual(library['workspaceTabs'], { keyParams: ['vault', 'path'], requiredKeyParams: ['path'], itemIcon: 'file-text', titleParam: 'path' })
-  assert.deepEqual(library['activityPreview'], { export: 'NoteActivityPreview', screenParam: 'path' })
 
   assert.deepEqual((await h.invoke('complete_notes', { query: 'Work Architecture' })).items.map((i) => i.id), ['work-docs:README.md'])
   assert.ok((await h.invoke('search', { query: '缓存' })).hits.some((x) => x.path === 'topics/cache-architecture.md'))

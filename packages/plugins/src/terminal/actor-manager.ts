@@ -589,14 +589,6 @@ export class TerminalManager {
     }), scope)
   }
 
-  openPreview(id: string, scope?: TerminalScopeGuardContext) {
-    const actor = this.#ensureActor(this.#resolveOpenSession(id, scope))
-    return {
-      read: async () => this.#redact(await actor.readPreview()).slice(-4000),
-      subscribe: (changed: () => void, closed: () => void) => actor.subscribePreview(changed, closed),
-    }
-  }
-
   async read(input: ReadTerminalInput, scope?: TerminalScopeGuardContext): Promise<TerminalReadResult> {
     return this.#ensureActor(this.#resolveOpenSession(input.id, scope)).readOutput(input)
   }

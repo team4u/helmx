@@ -6,5 +6,3 @@ import './styles.css'
 
 export { WorkflowLibraryScreen } from './WorkflowLibrary.js'
 export type { WorkflowLibraryScreenProps } from './WorkflowLibrary.js'
-
-export { WorkflowActivityPreview } from './WorkflowActivityPreview.js'

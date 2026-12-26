@@ -195,7 +195,6 @@ export class TerminalActor {
   #reconnectAttempt = 0
   #attachConfirmedCount = 0
   #stateListeners = new Set<() => void>()
-  readonly #previewListeners = new Set<() => void>()
   #outputListeners = new Set<(lines: readonly string[]) => void>()
 
   #outputDirtyForInspect = false
@@ -301,23 +300,6 @@ export class TerminalActor {
   async captureVisibleScreenLines(): Promise<string[]> {
     if (this.#disposed || this.#pipe === undefined) return []
     return (await this.#sendControlCommand(this.#adapter.buildControlCapturePaneCommand(this.#paneTarget(), { ansi: false }))).lines
-  }
-
-  subscribePreview(changed: () => void, closed: () => void): () => void {
-    this.#previewListeners.add(changed)
-    const unsubscribe = this.subscribeState(changed)
-    this.signal.addEventListener('abort', closed, { once: true })
-    return () => {
-      this.#previewListeners.delete(changed)
-      unsubscribe()
-      this.signal.removeEventListener('abort', closed)
-    }
-  }
-
-  async readPreview(): Promise<string> {
-    if (!this.#pipe) return this.#ringBuffer.getText(5).content
-    const lines = (await this.#sendControlCommand(this.#adapter.buildControlCapturePaneCommand(this.#paneTarget(), { ansi: false, startLine: -5 }))).lines
-    return lines.join('\n').trimEnd().split('\n').slice(-5).join('\n')
   }
 
   clearUnreadAttention(): boolean { return !this.#disposed && this.#stateMachine.clearUnreadAttention() }
@@ -742,7 +724,6 @@ export class TerminalActor {
       await this.#sendControlCommand(this.#adapter.buildControlClearHistoryCommand(target))
     }
     this.#ringBuffer.clear()
-    for (const listener of this.#previewListeners) listener()
     this.#rehydrateAllClients()
     return { clearedHistory: true, alternateScreen: false }
   }
@@ -751,7 +732,6 @@ export class TerminalActor {
     if (data.length === 0) return
     const seq = ++this.#seq
     const completed = this.#ringBuffer.append(data)
-    for (const listener of this.#previewListeners) listener()
     this.#stateMachine.onOutputBytes(data)
     if (this.#outputListeners.size > 0 && completed.length > 0) this.#notifyOutputListeners(completed)
     this.#scheduleThrottledScreenInspect()

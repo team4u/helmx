@@ -1,210 +1,97 @@
 import { useMemo } from 'react'
-import type { HelmxIconName, StatusLightTone, TabStripItem, TabSwitcherGroup } from '@helmx/ui'
-import { useDescribePages } from './use-group-tab-items.js'
+import type { HelmxIconName, TabStripItem, TabSwitcherGroup } from '@helmx/ui'
+import { buildRightStageTabStripItems } from '../conversation/right-stage-view-model.js'
 import { useWebLocale } from '../i18n/use-web-locale.js'
-import { type RightStageFrame } from '../lib/right-stage-model.js'
-import type { WorkspaceGroup } from '../lib/split-group-model.js'
+import { isDuplicateOfPrimaryTarget, type RightStageScreenCatalog, type RightStageState } from '../lib/right-stage-model.js'
 import {
-  useGroupedUi, useHelmxSelector,
-  usePrimaryTarget, useRightStage, useWorkspaceTabs,
+  useConversationBackgroundSlice, useConversations, useGroupedUi, usePrimaryTarget,
+  useRightStage, useRightTabMeta, useWorkspaceTabs,
 } from '../lib/store-context.js'
-import type { HelmxZustandState } from '../lib/store/zustand-state.js'
 import type { OmniboxItem } from '../omnibox/types.js'
 import type { GlobalActivityGroup } from './activity-model.js'
-import { paneLabel, scopedRightPaneTarget, workspacePaneTarget } from './pane-actions.js'
-import { taskObjectKey } from './task-locations.js'
-import { resolveBackgroundTabsStatusLight, resolveWorkspaceTabTarget } from './workspace-tabs-model.js'
+import { resolveWorkspaceTabTarget, type WorkspaceTabsControllerState } from './workspace-tabs-model.js'
 
-export interface TaskCardData {
-  key: string
-  title: string
-  icon?: HelmxIconName
-  tone?: StatusLightTone
-  status?: string
-  detail?: string
-  source?: string
-  target?: RightStageFrame
-  tabKey?: string
-  rightTabKey?: string
+interface TaskItem extends TabStripItem {
   activityItem?: OmniboxItem
-  members?: readonly { title: string; detail?: string; tone?: StatusLightTone }[]
-  search: string
+  rightTabKey?: string
 }
 
-interface TaskSection {
-  key: string
-  label: string
-  cards: TaskCardData[]
-  group?: TabSwitcherGroup
-}
-
-function card(data: Omit<TaskCardData, 'search'>, terms: readonly string[] = []): TaskCardData {
-  const members = data.members?.flatMap((member) => [member.title, member.detail]) ?? []
-  const search = [data.title, data.detail, data.source, data.status, ...terms, ...members].filter(Boolean).join(' ').toLocaleLowerCase()
-  return { ...data, search }
+interface TaskSections {
+  items: readonly TaskItem[]
+  groups: readonly TabSwitcherGroup[]
 }
 
 export function buildActivitySections(
-  items: readonly OmniboxItem[],
-  groups: readonly Pick<GlobalActivityGroup, 'bucket' | 'label'>[],
-): TaskSection[] {
-  const sections = groups.map(({ bucket, label }): TaskSection => ({ key: bucket, label, cards: [] }))
-  for (const item of items) {
-    const activity = item.activity
-    const section = sections.find(({ key }) => key === activity?.bucket)
-    if (!activity || !section) continue
-    const target = item.intent.type === 'activate-tab' ? item.intent.splitTarget
-      : item.intent.type === 'navigate' ? item.intent.target : undefined
-    section.cards.push(card({
-      key: item.id, title: item.title, icon: item.icon as HelmxIconName | undefined,
-      tone: activity.statusTone, status: activity.statusLabel, source: activity.sourceLabel,
-      detail: activity.detail ?? item.metaText, activityItem: item, tabKey: activity.openTabKey ?? undefined,
-      target: target?.kind === 'group' ? undefined : target,
-    }, [item.metaText ?? '', ...Object.values(item.searchTerms).flat()]))
+  activityItems: readonly OmniboxItem[],
+  buckets: readonly Pick<GlobalActivityGroup, 'bucket' | 'label'>[],
+): TaskSections {
+  const items: TaskItem[] = []
+  const groups: TabSwitcherGroup[] = []
+  for (const { bucket, label } of buckets) {
+    const itemKeys: string[] = []
+    for (const item of activityItems) {
+      const activity = item.activity
+      if (activity?.bucket !== bucket) continue
+      const { statusLabel, sourceLabel } = activity
+      const detail = activity.detail ?? item.metaText
+      const subtitle = detail && detail !== item.title ? detail : sourceLabel
+      const search = [item.title, detail, sourceLabel, statusLabel, item.metaText, ...Object.values(item.searchTerms).flat()]
+      itemKeys.push(item.id)
+      items.push({
+        key: item.id, label: item.title, title: search.filter(Boolean).join(' '), fixed: true,
+        icon: item.icon as HelmxIconName | undefined, statusTone: activity.statusTone, statusLabel,
+        subtitle: [statusLabel, subtitle !== statusLabel && subtitle].filter(Boolean).join(' · '), activityItem: item,
+      })
+    }
+    if (itemKeys.length) groups.push({ id: bucket, label, itemKeys })
   }
-  return sections.filter(({ cards }) => cards.length)
+  return { items, groups }
 }
 
-function tabFields(item: TabStripItem) {
+export function buildOpenSections(
+  workspace: WorkspaceTabsControllerState, groups: readonly TabSwitcherGroup[],
+  right: RightStageState, rightItems: readonly TabStripItem[], screens: RightStageScreenCatalog,
+  labels: { open: string; right: string },
+): TaskSections {
+  const { tabs } = workspace.strip
+  const targets = tabs.map(tab => resolveWorkspaceTabTarget(workspace, tab.key))
+  const extra: TaskItem[] = []
+  for (const [index, frame] of right.tabs.entries()) {
+    if (targets.some(target => target && isDuplicateOfPrimaryTarget(frame, target, screens))) continue
+    const item = rightItems[index]!
+    // Keep the original key for close and pin, including primary-relative workbench tabs.
+    extra.push({ ...item, key: `right:${item.key}`, rightTabKey: item.key, subtitle: item.title !== item.label ? item.title : labels.right })
+  }
+  if (!extra.length) return { items: tabs, groups }
+  const main = tabs.length >= 4 ? groups : [{ id: 'open', label: labels.open, itemKeys: tabs.map(tab => tab.key) }]
   return {
-    title: item.label, icon: item.icon, tone: item.statusTone, status: item.statusLabel,
-    detail: item.subtitle || (item.title !== item.label ? item.title : undefined),
+    items: [...tabs, ...extra],
+    groups: [...main, { id: 'right', label: labels.right, itemKeys: extra.map(item => item.key) }],
   }
-}
-
-type OpenTasks = Pick<HelmxZustandState, 'workspaceTabs' | 'splitGroups' | 'floatingPages' | 'readingPaneTarget'> & {
-  screens: HelmxZustandState['groupedUi']['screens']
-  right: readonly RightStageFrame[]
-  primaryConversationId?: number
-  describe: (frames: readonly RightStageFrame[]) => TabStripItem[]
-  labels: Record<'open' | 'right' | 'floating' | 'minimized' | 'reading' | 'split', string>
-}
-
-export function buildOpenSections(input: OpenTasks, groups: readonly TabSwitcherGroup[]): TaskSection[] {
-  const { workspaceTabs, splitGroups, screens, labels, describe } = input
-  const tabs = workspaceTabs.strip.tabs
-  const keyOf = (frame: RightStageFrame) => taskObjectKey(frame, screens)
-  // Only groups referenced by the current strip own visible tasks.
-  const splitByTab = new Map<string, WorkspaceGroup>()
-  for (const { key } of tabs) {
-    const owner = resolveWorkspaceTabTarget(workspaceTabs, key)
-    const split = owner?.kind === 'group' && splitGroups[owner.groupId]
-    if (split) splitByTab.set(key, split)
-  }
-  const inSplit = new Set([...splitByTab.values()].flatMap((split) => split.panes.map(({ target }) => keyOf(target))))
-  const cards = new Map<string, TaskCardData>()
-  const byObject = new Map<string, TaskCardData>()
-  for (const tab of tabs) {
-    const split = splitByTab.get(tab.key)
-    const data = { ...tabFields(tab), key: tab.key, tabKey: tab.key }
-    if (split) {
-      const items = describe(split.panes.map((pane) => pane.target))
-      const members = items.slice(0, 4).map((item) => ({
-        title: item.label, detail: item.statusLabel ?? tabFields(item).detail, tone: item.statusTone,
-      }))
-      const status = resolveBackgroundTabsStatusLight([tab, ...items], '')
-      cards.set(tab.key, card({
-        ...data, members, source: labels.split, detail: items.map((item) => item.label).join(' · '),
-        tone: status?.statusTone ?? tab.statusTone, status: status?.statusLabel ?? tab.statusLabel,
-      }, items.flatMap((item) => [item.title ?? '', item.statusLabel ?? ''])))
-      continue
-    }
-    const target = workspacePaneTarget(workspaceTabs, tab.key)
-    const key = target && keyOf(target)
-    if (key && (inSplit.has(key) || byObject.has(key))) continue
-    const entry = card({ ...data, target }, [tab.title ?? ''])
-    cards.set(tab.key, entry)
-    if (key) byObject.set(key, entry)
-  }
-
-  const sections: TaskSection[] = []
-  if (tabs.length >= 4) {
-    for (const group of groups) {
-      const grouped: TaskCardData[] = []
-      for (const key of group.itemKeys) {
-        const entry = cards.get(key)
-        if (entry) grouped.push(entry)
-        cards.delete(key)
-      }
-      if (grouped.length) sections.push({ key: `group:${group.id}`, label: group.label, group, cards: grouped })
-    }
-  }
-  if (cards.size) sections.push({ key: 'open', label: labels.open, cards: [...cards.values()] })
-
-  const append = (location: 'right' | 'floating' | 'minimized' | 'reading', frames: readonly RightStageFrame[]) => {
-    if (!frames.length) return
-    const label = labels[location]
-    const extra: TaskCardData[] = []
-    const items = describe(frames)
-    frames.forEach((frame, index) => {
-      // A workbench short link resolves against the primary conversation, but closes by its original tab key.
-      const target = location === 'right' ? scopedRightPaneTarget(frame, input.primaryConversationId) : frame
-      const key = keyOf(target)
-      if (inSplit.has(key)) return
-      const previous = byObject.get(key)
-      if (previous) {
-        const sources = previous.source?.split(' · ') ?? []
-        if (!sources.includes(label)) {
-          previous.source = [...sources, label].join(' · ')
-          previous.search += ` ${label.toLowerCase()}`
-        }
-        return
-      }
-      const item = items[index]!
-      const entry = card({
-        ...tabFields(item), key: `${location}:${key}`, target, source: label,
-        ...(location === 'right' && { rightTabKey: item.key }),
-      }, [item.title ?? ''])
-      extra.push(entry)
-      byObject.set(key, entry)
-    })
-    if (extra.length) sections.push({ key: location, label, cards: extra })
-  }
-  append('right', input.right)
-  const floating: RightStageFrame[] = []
-  const minimized: RightStageFrame[] = []
-  for (const page of input.floatingPages) {
-    if (page.mode === 'minimized') minimized.push(page.target)
-    else floating.push(page.target)
-  }
-  append('floating', floating)
-  append('minimized', minimized)
-  if (input.readingPaneTarget && input.readingPaneTarget.kind !== 'group') append('reading', [input.readingPaneTarget])
-  return sections
 }
 
 export function useTaskSections(
-  scope: 'activity' | 'open',
-  activityItems: readonly OmniboxItem[],
-  groups: readonly TabSwitcherGroup[],
-  activityGroups: readonly GlobalActivityGroup[],
-): TaskSection[] {
-  const workspaceTabs = useWorkspaceTabs()
-  const splitGroups = useHelmxSelector((state) => state.splitGroups)
-  const floatingPages = useHelmxSelector((state) => state.floatingPages)
-  const readingPaneTarget = useHelmxSelector((state) => state.readingPaneTarget)
+  scope: 'activity' | 'open', activityItems: readonly OmniboxItem[],
+  groups: readonly TabSwitcherGroup[], activityGroups: readonly GlobalActivityGroup[],
+): TaskSections {
+  const workspace = useWorkspaceTabs()
   const rightStage = useRightStage()
   const primary = usePrimaryTarget()
-  const primaryConversationId = primary.kind === 'conversation' ? primary.conversationId : undefined
-  const describe = useDescribePages(primaryConversationId)
+  const conversations = useConversations()
+  const { snapshot } = useConversationBackgroundSlice()
+  const dynamicMetaByKey = useRightTabMeta()
   const groupedUi = useGroupedUi()
-  const { locale } = useWebLocale()
+  const { locale, t } = useWebLocale()
   return useMemo(() => {
     if (scope === 'activity') return buildActivitySections(activityItems, activityGroups)
-    const screens = groupedUi.screens
-    const zh = locale === 'zh-CN'
-    return buildOpenSections({
-      workspaceTabs, splitGroups, floatingPages, readingPaneTarget, screens,
-      right: rightStage.tabs, primaryConversationId,
-      labels: {
-        open: paneLabel(locale, 'openTabs'), right: paneLabel(locale, 'rightTabs'),
-        floating: zh ? '浮窗' : 'Floating', minimized: zh ? '最小化' : 'Minimized',
-        reading: zh ? '阅读中' : 'Reading', split: zh ? '标签组' : 'Tab group',
-      },
-      describe,
-    }, groups)
-  }, [
-    scope, activityItems, activityGroups, workspaceTabs, splitGroups, floatingPages, readingPaneTarget, rightStage,
-    primaryConversationId, describe, groupedUi, locale, groups,
-  ])
+    const rightItems = buildRightStageTabStripItems({
+      rightStage: { ...rightStage, activeKey: '' }, conversations, groupedUi, locale, t, dynamicMetaByKey,
+      dirtyTabKeys: new Set([...dynamicMetaByKey].filter(([, meta]) => meta.dirty).map(([key]) => key)),
+      background: snapshot.byConversation,
+      primaryConversationId: primary.kind === 'conversation' ? primary.conversationId : undefined,
+    })
+    return buildOpenSections(workspace, groups, rightStage, rightItems, groupedUi.screens, {
+      open: t('shell.tabs.openTabs'), right: t('common.workbench'),
+    })
+  }, [scope, activityItems, activityGroups, workspace, groups, rightStage, primary, conversations, snapshot, dynamicMetaByKey, groupedUi, locale, t])
 }

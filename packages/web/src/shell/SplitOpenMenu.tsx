@@ -24,10 +24,8 @@ import {
   useLocationTargets,
   useRightStage,
   useStoreActions,
-  useWorkspaceTabs,
 } from '../lib/store-context.js'
 import { isSameResolvedTarget, type ResolvedTarget } from '../lib/types.js'
-import { isPaneGroupTab } from './pane-actions.js'
 import { useSidebarViews } from './use-attention-indicator.js'
 
 export interface SplitOpenMenuProps {
@@ -59,8 +57,6 @@ export function SplitOpenMenu({
 }: SplitOpenMenuProps): ReactNode {
   const { t } = useWebLocale()
   const { primaryTarget } = useLocationTargets()
-  const workspace = useWorkspaceTabs()
-  const groupActive = isPaneGroupTab(workspace.strip.activeKey)
   const rightStage = useRightStage()
   const groupedUi = useGroupedUi()
   const { pinned, unpinned } = useSidebarViews()
@@ -95,22 +91,20 @@ export function SplitOpenMenu({
   const showViews = viewItems.length > 0 || showOverview
 
   useEffect(() => {
-    if (!visible || groupActive) setOpen(false)
-  }, [visible, groupActive])
+    if (!visible) setOpen(false)
+  }, [visible])
 
   useNavigationDismiss(open, () => setOpen(false))
 
   const handleOpenWb = (tab: string) =>
     onOpenWorkbenchTab ? onOpenWorkbenchTab(tab) : openRightWorkbench({ tab, ...(convId !== undefined ? { conversationId: convId } : {}) })
 
-  const handleOpenTarget = (target: ResolvedTarget) => {
-    if (target.kind === 'group') return
+  const handleOpenTarget = (target: Extract<ResolvedTarget, { kind: 'screen' | 'overview' }>) => {
     const key = rightStageFrameKey(target)
     if (openRightKeys.has(key)) activateRightTab(key)
     else openTarget(target, { split: true })
   }
 
-  if (groupActive) return null
   return (
     <DropdownMenu open={visible && open} onOpenChange={setOpen}>
       <Tooltip content={triggerTooltip ?? triggerLabel} side="bottom">

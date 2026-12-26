@@ -199,6 +199,9 @@ test('TabStrip DOM: zero nested buttons, roving nav, Mod+W ignored, clicks, auto
       assert.ok(closePrev !== null && q(host, 'button[aria-label="Close Recent"]') === null)
       await actClick(closePrev)
       assert.deepEqual([closed, activated], [['preview-1'], ['recent']])
+      await actEvent(tabs[2]!, new MouseEvent('click', { bubbles: true, ctrlKey: true }))
+      await actEvent(tabs[1]!, new MouseEvent('click', { bubbles: true, metaKey: true }))
+      assert.deepEqual(activated, ['recent', 'dirty-1', 'preview-1'])
 
       const midDown = new MouseEvent('mousedown', { button: 1, bubbles: true, cancelable: true })
       await actRender(() => {

@@ -78,8 +78,6 @@ function readAutoRecoverOnRestart(ctx: HelmxPluginContext): boolean {
   return raw
 }
 
-const WORKFLOW_PREVIEW_CLIENT = { module: 'library.tsx', export: 'WorkflowActivityPreview' }
-
 function registerWorkflowUi(ctx: HelmxPluginContext): void {
   const libraryTarget = WORKFLOW_LIBRARY_TARGET
   ctx.ui.timelineRenderer({ id: 'background-report', kinds: ['helmx.input'], matchMeta: { renderer: BACKGROUND_REPORT_RENDERER }, client: { module: 'index.tsx', export: 'BackgroundReportCard' } })
@@ -132,7 +130,6 @@ function registerWorkflowUi(ctx: HelmxPluginContext): void {
       quietNotify: false,
       markRead: { actionId: 'mark_read', itemIdParam: 'runId', tones: ['done', 'failed'] },
     },
-    activityPreview: { export: WORKFLOW_PREVIEW_CLIENT.export, screenParam: 'run', workbenchPanel: 'tasks' },
     client: { module: 'library.tsx', export: 'WorkflowLibraryScreen' },
   })
   ctx.ui.composerCompleter({
@@ -174,7 +171,6 @@ export function createWorkflowPlugin(): PluginDefinition {
     icon: 'workflow',
     version: '0.1.0',
     ...resolvePluginClientAssets(WORKFLOW_PLUGIN_ID, 'workflow', 'workflow_plugin_client_missing'),
-    clientEntries: [WORKFLOW_PREVIEW_CLIENT],
     definePlugin(ctx) {
       const runsDoc = ctx.sessionDoc<WorkflowRunSessionDocState>(WORKFLOW_RUNS_DOC, { runs: [] }, { public: true, durable: false })
       const badgesDoc = ctx.doc<WorkflowLocalizedBadgesDocState>(WORKFLOW_RUN_BADGES_DOC, { byConversation: {} }, { public: true, durable: false })

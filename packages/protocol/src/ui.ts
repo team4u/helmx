@@ -80,13 +80,6 @@ export interface ScreenActivitySpec extends NonNullable<ScreenFields['activity']
 export interface ScreenActivityMarkReadSpec extends NonNullable<ScreenActivitySpec['markRead']> {}
 export interface ScreenWorkspaceTabsSpec extends NonNullable<ScreenFields['workspaceTabs']> {}
 export interface ScreenWorkspaceTabItemStatusSpec extends NonNullable<ScreenWorkspaceTabsSpec['itemStatus']> {}
-/** A read-only activity view exported by the same client module as the screen. */
-export interface ScreenActivityPreviewSpec extends NonNullable<ScreenFields['activityPreview']> {}
-
-export interface ScreenActivityPreviewProps {
-  surface: 'screen' | 'workbench'
-  params?: Readonly<Record<string, string>>
-}
 
 export interface ScreenSpec extends UiSpecBase, ScreenFields {
   label: LocalizedText
