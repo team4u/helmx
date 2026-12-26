@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { act } from 'react'
 import { afterEach, test, vi } from 'vitest'
 import { OVERVIEW_CARD_META_SLOT } from '@helmx/protocol/browser'
-import { actClick, buttonByText, ensureHappyDom, mustQuery, resetHappyDom } from './helpers/dom-harness.js'
+import { actClick, actKey, buttonByText, ensureHappyDom, mustQuery, resetHappyDom, waitForCondition } from './helpers/dom-harness.js'
 import { makeAsk, makeAssistantEntry, makeConversation, makeConversationDetail, makePlugin, makeTestStore, makeUserEntry } from './helpers/fixtures.js'
 import { createViewport } from './helpers/shell-viewport.js'
 
@@ -101,6 +101,141 @@ test('project from descendant, global and independent counts follow directory me
   })
 })
 
+test('mobile changes keep the total and name, signal only real requests and jump to a collapsed approval', async () => {
+  viewport.set(390)
+  const store = setup()
+  await withStoreRoot(store, <><ChangesButton /><ChangesButton conversationId={1} /><ChangesButton conversationId={5} /></>, async ({ host }) => {
+    for (const [count, pending] of [[6, 2], [3, 2], [1, 0]] as const) {
+      const button = mustQuery(host, `[aria-label="只看变化 ${count}"]`)
+      assert.equal(button.textContent, `只看变化${count}`)
+      assert.equal(button.title, `只看变化 · ${pending} 条待答，共 ${count} 条变化`)
+      assert.equal(button.getAttribute('aria-description'), button.title)
+      assert.ok(button.querySelector('svg'))
+      assert.equal(!!button.querySelector('.badge-accent svg'), pending > 0)
+    }
+    await actClick(mustQuery(host, '[aria-label="只看变化 3"]'))
+    const sheet = mustQuery(document, '.helmx-mobile-sheet')
+    assert.equal(mustQuery(sheet, '.helmx-modal-title').textContent, '只看变化 · Alpine')
+    assert.equal(mustQuery(sheet, 'h3').textContent, '等你决定 2')
+    assert.equal(sheet.textContent!.split('现在发布吗？').length, 2)
+    const [first, second] = sheet.querySelectorAll('[role="listitem"]')
+    assert.match(first!.textContent!, /Alpine.*Release.*Review.*#2/)
+    assert.match(first!.textContent!, /Two checks passed.*Publish建议/)
+    assert.equal(sheet.querySelectorAll('[aria-pressed="true"]').length, 1)
+    assert.ok(!sheet.querySelector('button button, form, input, textarea'))
+    await actClick(buttonByText(second!, '去确认'))
+    assert.deepEqual(store.getNavSlice().requestedAsk, { conversationId: 2, id: 'a' })
+    assert.equal(store.getState().live.pendingAsks.length, 2)
+    assert.equal(store.getConversationSummary(3)?.unread, true)
+    assert.ok(!document.querySelector('[role="dialog"]'))
+  })
+})
+
+test('one request previews all its prompts and localized choices once and jumps directly without answering', async () => {
+  const ask = makeAsk({ id: 'release', kind: 'question', title: 'Questions', conversationId: 2, inputSchema: {
+    type: 'object', additionalProperties: false, properties: {
+      q1: { type: 'string', title: 'Which branch?' },
+      q2: { type: 'string', title: 'Which channel?', oneOf: [
+        ...Array.from({ length: 5 }, (_, i) => ({ const: `test${i}` })),
+        { const: 'stable', title: 'Stable', description: 'Fully tested', 'x-helmx': { recommended: true } },
+      ] },
+    },
+  } })
+  const store = makeTestStore({ conversations: [makeConversation(2, { title: 'Deploy' })], pendingAsks: [ask] })
+  const call = vi.spyOn(coreRpc, 'call')
+  await withStoreRoot(store, <ChangesButton conversationId={2} />, async ({ host }) => {
+    await actClick(mustQuery(host, '[aria-label="Changes only 1"]'))
+    const dialog = mustQuery(document, '[role="dialog"]')
+    assert.equal(mustQuery(dialog, 'h3').textContent, 'Waiting for you 1')
+    assert.deepEqual(dialog.textContent!.match(/Which [a-z]+\?/g), ['Which branch?', 'Which channel?'])
+    assert.match(dialog.textContent!, /test0.*test4.*StableRecommendedFully tested/)
+    await actClick(buttonByText(dialog, 'Answer'))
+    assert.deepEqual(store.getNavSlice().requestedAsk, { conversationId: 2, id: 'release' })
+    assert.equal(call.mock.calls.length, 0)
+  })
+})
+
+test('new requests leave the open question and focus in place, settled requests hand off without a stale action', async () => {
+  viewport.set(1280)
+  const first = makeAsk({ id: 'question', kind: 'question', title: 'Questions', description: 'Which channel?', inputSchema: {
+    type: 'object', additionalProperties: false, properties: { channel: { title: 'Which channel?', type: 'string', enum: ['Stable', 'Beta'] } },
+  } })
+  const next = makeAsk({ id: 'approval', title: 'Approve rollout?', createdAt: 20, decisions: [{ value: 'allow', label: 'Allow rollout', validateAnswers: true }] })
+  const store = makeTestStore({ conversations: [makeConversation(1, { title: 'Release', status: 'blocked', pendingAskCount: 2 })], pendingAsks: [first] })
+  await withStoreRoot(store, <ChangesButton />, async ({ host }) => {
+    const button = mustQuery(host, 'button')
+    await actClick(button)
+    const dialog = mustQuery(document, '[role="dialog"]')
+    assert.equal(dialog.textContent!.split('Which channel?').length, 2)
+    assert.match(dialog.textContent!, /Stable.*Beta/)
+    const trigger = buttonByText(dialog, /Which channel/)
+    act(() => trigger.focus())
+    await actKey(trigger, 'ArrowRight')
+    const answer = buttonByText(dialog, 'Answer')
+    assert.ok(document.activeElement === answer)
+    await act(async () => store.updateLive(s => ({ ...s, pendingAsks: [next, first] })))
+    assert.equal(button.title, 'Changes only · 2 pending, 2 changes in total')
+    assert.match(dialog.textContent!, /Which channel.*Stable.*Approve rollout/)
+    assert.doesNotMatch(dialog.textContent!, /Allow rollout/)
+    assert.ok(document.activeElement === answer)
+    await act(async () => store.updateLive(s => ({ ...s, pendingAsks: [next] })))
+    assert.ok(!answer.isConnected)
+    assert.doesNotMatch(dialog.textContent!, /Which channel|Answer/)
+    assert.match(dialog.textContent!, /Allow rollout/)
+    assert.ok(document.activeElement === buttonByText(dialog, /Approve rollout/))
+    await act(async () => store.updateLive(s => ({ ...s, pendingAsks: [] })))
+    assert.equal(button.title, 'Changes only · 0 pending, 1 change in total')
+    assert.ok(!button.querySelector('.badge-accent'))
+    assert.doesNotMatch(dialog.textContent!, /Approve rollout|Allow rollout/)
+    assert.ok(dialog.contains(document.activeElement))
+    assert.equal(store.getNavSlice().requestedAsk, undefined)
+  })
+})
+
+test('a late first request can expand without stealing focus, and an explicit collapse lasts until the dialog closes', async () => {
+  viewport.set(390)
+  const store = makeTestStore({ conversations: [makeConversation(1)] })
+  const ask = makeAsk({ title: 'Start release?', description: 'Staging passed.' })
+  await withStoreRoot(store, <ChangesButton />, async ({ host }) => {
+    const button = mustQuery(host, '[aria-label="Changes only 0"]')
+    act(() => button.focus())
+    await actClick(button)
+    const sheet = mustQuery(document, '.helmx-mobile-sheet')
+    const close = mustQuery(sheet, 'button[aria-label="Close"]')
+    act(() => close.focus())
+    await act(async () => store.updateLive(s => ({ ...s, pendingAsks: [ask] })))
+    assert.match(sheet.textContent!, /Staging passed/)
+    assert.ok(document.activeElement === close)
+    await actClick(buttonByText(sheet, /Start release/))
+    await act(async () => store.updateLive(s => ({ ...s, pendingAsks: [makeAsk({ id: 'later', createdAt: 10 }), ask] })))
+    assert.ok(!sheet.querySelector('[aria-pressed="true"]'))
+    await actClick(close)
+    await waitForCondition(() => document.activeElement === button)
+    await actClick(button)
+    assert.match(mustQuery(document, '[aria-pressed="true"]').textContent!, /Ask later/)
+  })
+})
+
+test('the changes list keeps the full request count while mounting only a window and one set of options', async () => {
+  vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(480)
+  vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockReturnValue(66)
+  const pendingAsks = Array.from({ length: 90 }, (_, i) => makeAsk({ id: `request-${i}`, createdAt: i, decisions: [
+    { value: 'yes', label: `Option ${i}`, validateAnswers: true },
+  ] }))
+  const store = makeTestStore({ conversations: [makeConversation(1)], pendingAsks })
+  await withStoreRoot(store, <ChangesButton />, async ({ host }) => {
+    await actClick(mustQuery(host, '[aria-label="Changes only 90"]'))
+    const dialog = mustQuery(document, '[role="dialog"]')
+    assert.equal(mustQuery(dialog, 'h3').textContent, 'Waiting for you 90')
+    assert.ok(dialog.querySelectorAll('[role="listitem"]').length < 90)
+    assert.deepEqual(dialog.textContent!.match(/Option [0-9]+/g), ['Option 89'])
+    await actClick(buttonByText(dialog, /request-88/))
+    assert.deepEqual(dialog.textContent!.match(/Option [0-9]+/g), ['Option 88'])
+    await actClick(buttonByText(dialog, /request-88/))
+    assert.doesNotMatch(dialog.textContent!, /Option/)
+  })
+})
+
 test('desktop preview reads without touching the pane, scoped mark read sends CAS and preserves pending decisions', async () => {
   viewport.set(1280)
   const store = setup()
@@ -123,8 +258,9 @@ test('desktop preview reads without touching the pane, scoped mark read sends CA
     assert.match(dialog.textContent!, /现在发布吗？.*Older/)
     assert.doesNotMatch(dialog.textContent!, /Audit|标为已读/)
     assert.ok(host.querySelector('[aria-label="只看变化 2"]'))
-    await actClick(buttonByText(dialog, /Older/))
-    await actClick(buttonByText(dialog, '去确认'))
+    const older = buttonByText(dialog, /Older/)
+    await actClick(older)
+    await actClick(buttonByText(older.closest('[role="listitem"]')!, '去确认'))
     assert.deepEqual(store.getNavSlice().requestedAsk, { conversationId: 2, id: 'a' })
   })
 })
@@ -219,6 +355,7 @@ test('a failed read stays visible with a diagnostic, and a broken directory cann
     assert.ok(host.querySelector('[aria-label="只看变化 3"]'))
     await act(async () => store.updateLive(s => ({ ...s, pluginDocs: { ...s.pluginDocs, 'team/groups': { revision: 2 } } })))
     assert.match(dialog.textContent!, /无法加载项目目录/)
+    assert.equal(mustQuery(host, '[aria-label="只看变化 0"] .badge').textContent, '0')
     assert.doesNotMatch(dialog.textContent!, /Alpine|Another|Audit|标为已读/)
     assert.equal(patch.mock.calls.length, 1)
   })

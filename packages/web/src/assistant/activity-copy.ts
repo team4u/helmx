@@ -2,6 +2,7 @@ import { useWebLocale } from '../i18n/use-web-locale.js'
 
 const zh = {
   greeting: (hour: number): string => hour < 5 ? '你好' : hour < 12 ? '早上好' : hour < 18 ? '下午好' : '晚上好',
+  changesSummary: (pending: number, count: number) => `${pending} 条待答，共 ${count} 条变化`,
   questions: (n: number) => `有 ${n} 件事等你拿主意。`,
   updates: (n: number) => `有 ${n} 条新动态。`,
   quiet: '暂时没有新变化。',
@@ -13,6 +14,7 @@ const zh = {
 }
 const en: typeof zh = {
   greeting: hour => hour < 5 ? 'Hello' : hour < 12 ? 'Good morning' : hour < 18 ? 'Good afternoon' : 'Good evening',
+  changesSummary: (pending, count) => `${pending} pending, ${count} ${count === 1 ? 'change' : 'changes'} in total`,
   questions: n => n === 1 ? 'One decision is waiting for you.' : `${n} decisions are waiting for you.`,
   updates: n => n === 1 ? 'You have one new update.' : `You have ${n} new updates.`,
   quiet: 'No new updates.',
