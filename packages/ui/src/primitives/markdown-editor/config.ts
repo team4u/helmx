@@ -9,8 +9,15 @@ import {
 import type { HelmxIconName } from '../../icons.js'
 import { GITHUB_ALERT_ICONS } from '../markdown-syntax.js'
 import type {
-  GitHubAlertKind, MarkdownEditorActiveState, MarkdownEditorCursorContext, MarkdownWysiwygEditorInstance,
+  GitHubAlertKind, MarkdownEditorActiveState, MarkdownEditorCursorContext, MarkdownFindMatchState, MarkdownWysiwygEditorInstance,
 } from './types.js'
+
+export const EMPTY_ACTIVE_STATE: MarkdownEditorActiveState = Object.freeze({
+  headingLevel: 0, bold: false, italic: false, strike: false, inlineCode: false,
+  codeBlock: false, codeBlockLanguage: '', bulletList: false, orderedList: false,
+  taskList: false, blockquote: false, linkHref: null, table: null,
+})
+export const EMPTY_FIND_MATCH_STATE: MarkdownFindMatchState = Object.freeze({ count: 0, activeIndex: -1 })
 
 // ---- Bilingual zero-emoji display copy ----
 
