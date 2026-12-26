@@ -399,6 +399,8 @@ export const conversationMessages = defineMessages({
   'conv.artifact.noInlinePreview': ['This file type has no inline preview; download it to view.', '此文件类型暂不支持在线预览，请下载后查看。'],
   'conv.artifact.textExceededDefault': ['Text exceeds the {limit} preview limit; decoding stopped. Download the file for the full content.', '文本内容超过 {limit} 预览上限，已停止解码。请下载文件查看完整内容。'],
   'conv.artifact.readingText': ['Reading text…', '正在读取文本…'],
+  'conv.html.enlarge': ['Enlarge preview', '放大预览'],
+  'conv.html.unsupported': ['This card requires an HTML file or a ZIP with index.html.', '原型卡片需要 HTML 文件或含 index.html 的 ZIP。'],
   'conv.html.preview': ['Preview', '预览'],
   'conv.html.run': ['Run JavaScript', '运行脚本'],
   'conv.html.trust': ['Run JavaScript only in prototypes you trust', '只运行来源可信的原型脚本'],

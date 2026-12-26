@@ -1,9 +1,10 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { ZoomPanOffset } from '@helmx/ui'
-import { previewKey, type PreviewPosition } from '../lib/preview-model.js'
+import { previewSurfaceKey, type PreviewPosition } from '../lib/preview-model.js'
 import { useHelmxExternalStore, useHelmxSelector } from '../lib/store-context.js'
 import { useStableCallback } from '../lib/use-stable-callback.js'
 import type { PreviewControllerState } from './preview-blob-hooks.js'
+import type { HtmlPreviewState } from './use-html-preview.js'
 import type { CodeLineRange } from './syntax-code-model.js'
 
 // Preserve the first visible source block when the move to a narrower pane reflows text.
@@ -22,14 +23,13 @@ function visibleAnchor(body: HTMLElement): PreviewPosition['anchor'] {
   return { selector: `[${attr}="${block.getAttribute(attr)}"]`, offset: block.getBoundingClientRect().top - top }
 }
 
-export function usePreviewReader(modal: boolean, active: boolean, preview: PreviewControllerState, range?: CodeLineRange, restoreRange?: (range: CodeLineRange | null) => void) {
+export function usePreviewReader(modal: boolean, active: boolean, preview: PreviewControllerState, html: HtmlPreviewState | undefined, range?: CodeLineRange, restoreRange?: (range: CodeLineRange | null) => void) {
   const doc = preview.document
   const store = useHelmxExternalStore()
   const memory = store?.previews
-  const key = previewKey(doc)
-  const groupKey = `${modal ? 'modal' : 'surface'}:${key}`
-  const siblings = useHelmxSelector(() => memory?.group(groupKey), () => undefined)
-  const transfer = useHelmxSelector(() => modal ? undefined : memory?.pending(key), () => undefined)
+  const key = previewSurfaceKey(doc, modal)
+  const siblings = useHelmxSelector(() => memory?.group(key), () => undefined)
+  const transfer = useHelmxSelector(() => memory?.pending(key), () => undefined)
   const [wrapped, setWrapped] = useState(false)
   const [zoom, setZoom] = useState<{ scale: number; offset: ZoomPanOffset }>({ scale: 1, offset: { x: 0, y: 0 } })
   const [readerKey, setReaderKey] = useState(key)
@@ -38,9 +38,10 @@ export function usePreviewReader(modal: boolean, active: boolean, preview: Previ
     setWrapped(false)
     setZoom({ scale: 1, offset: { x: 0, y: 0 } })
   }
-  const ready = preview.state.phase === 'loaded' && preview.textState !== 'decoding'
+  const archive = preview.html === 'zip' ? html : undefined
+  const ready = preview.state.phase === 'loaded' && preview.textState !== 'decoding' && (!archive || !!archive.path || archive.invalidArchive)
   const read = useStableCallback((body: HTMLElement): PreviewPosition => ({
-    view: preview.view, wrapped, range, ...zoom,
+    view: preview.view, wrapped, range, ...zoom, archivePage: archive?.path,
     top: body.scrollTop, left: body.querySelector('.preview-modal-code pre')?.scrollLeft ?? 0,
     anchor: visibleAnchor(body), time: body.querySelector<HTMLMediaElement>('video,audio')?.currentTime,
   }))
@@ -49,14 +50,17 @@ export function usePreviewReader(modal: boolean, active: boolean, preview: Previ
   useLayoutEffect(() => {
     if (!ready || !active || (restored.current === key && !transfer)) return
     restored.current = key
-    const position = modal ? memory?.position(key) : memory?.take(key)
+    // An explicit hand-off also applies when reusing a parked viewer or an open tab.
+    const position = transfer ? memory?.take(key) : modal ? memory?.position(key) : undefined
     if (!position) return
     pending.current = { key, position }
+    if (transfer && html?.running) html.toggleRunning()
+    if (position.archivePage && archive?.pages.includes(position.archivePage)) archive.setPath(position.archivePage)
     preview.setView(position.view)
     setWrapped(position.wrapped)
     restoreRange?.(position.range ?? null)
     setZoom({ scale: position.scale, offset: position.offset })
-  }, [ready, active, key, transfer, memory, modal, preview.setView, restoreRange])
+  }, [ready, active, key, transfer, memory, modal, preview.setView, restoreRange, archive, html])
   useEffect(() => {
     const position = pending.current?.key === key ? pending.current.position : undefined
     const body = preview.modalBodyRef.current
@@ -85,13 +89,12 @@ export function usePreviewReader(modal: boolean, active: boolean, preview: Previ
   const pin = () => {
     const body = preview.modalBodyRef.current
     if (!store || !body) return
+    const position = ready ? read(body) : undefined
     if (doc.kind === 'workspace-file') {
       const target = range ? { ...doc, startLine: range.start, endLine: range.end } : doc
-      if (ready) memory?.transfer(previewKey(target), read(body))
-      store.actions.openFilePreview({ ...target, mode: 'pinned' })
+      store.actions.openFilePreview({ ...target, mode: 'pinned', position })
     } else {
-      if (ready) memory?.transfer(key, read(body))
-      store.actions.openArtifactPreview({ ...doc, siblings, mode: 'pinned' })
+      store.actions.openArtifactPreview({ ...doc, siblings, mode: 'pinned', position })
     }
   }
   const index = doc.kind === 'artifact-preview' ? siblings?.indexOf(doc.artifactId) ?? -1 : -1

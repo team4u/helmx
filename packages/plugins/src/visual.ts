@@ -38,7 +38,7 @@ export function createVisualPlugin(): PluginDefinition {
     panel: { id: 'visual-cards', component: 'VisualWorkbenchPanel', order: 19 },
     presentation: {
       tool: 'present_visual', validate: validatePresentation,
-      description: 'Check and present a static HTML fragment (visual), static SVG (svg) or small complete offline HTML demo (html-preview, inline JS only on user Run). Load visual-cards first. For large or final deliverables link a .html Artifact, or a ZIP with index.html for linked pages.',
+      description: 'Check and present a static HTML fragment (visual), static SVG (svg) or small complete offline HTML demo (html-preview, inline JS only on user Run). Load visual-cards first. For a .html Artifact or ZIP with index.html, put [Design](artifact:<id> "html-preview") in its own reply paragraph. Group alternatives in that paragraph.',
     },
     validator: {
       id: 'validate', inputSchema, outputSchema, cli: 'Validate a visual or svg card',
