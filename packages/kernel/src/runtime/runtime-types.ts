@@ -1,91 +1,21 @@
-/**
- * Structural host interfaces for `KernelRuntime` consumers (`runtime-services`, `runtime-host-backend`,
- * `core-actions`). Extracting these interfaces into a leaf module eliminates type-only cycles against
- * `runtime.ts` without changing runtime behavior.
- */
-import type {
-  MaybePromise,
-  PluginManagementPort,
-  PluginSkillAsset,
-  PluginSummary,
-  ProcessTokenScope,
-  TurnRequestContext,
-} from '@helmx/protocol'
-import type { NodeForwardService } from '@helmx/envfabric'
-import type { ExecutionTargetPort } from './execution-ports.js'
-import type { PluginHost } from '../plugins/index.js'
-import type {
-  ProfileCatalogPort,
-  SkillStorePort,
-  TemplateStorePort,
-} from '../platform-ports.js'
-import type { ArtifactService as SvcArtifactService, SecretStash } from '../services/index.js'
-import type { AskService } from './asks.js'
-import type { ConversationService } from './conversation-service.js'
-import type { HubListenInfo } from './hub-access.js'
-import type { ModelRegistry } from './model-registry.js'
-import type { NodeManager } from './node-manager.js'
-import type { ProcessTokenAuthority } from '../shared/process-token-authority.js'
-import type { RuntimeAgentSpawn } from './runtime-agent-spawn.js'
-import type { RuntimeOwnershipManager } from './runtime-ownership.js'
-import type { RuntimeTriggerDispatcher } from './runtime-triggers.js'
-import type { ScopedSkillService } from './scoped-skills.js'
-import type { UiPreferencesStore } from './ui-preferences-store.js'
+/** Narrow runtime views derive from the public instance without importing the runtime at execution time. */
+import type { KernelRuntime } from './runtime.js'
 
-/** Minimal runtime surface required by `assembleRuntimeServices` (`runtime-services.ts`). */
-export interface RuntimeServicesHost {
-  readonly hubUrl: string
-  readonly hubListenInfo?: HubListenInfo
-  readonly isClosing: boolean
-  readonly started: boolean
-  readonly processToken: string | undefined
-  processTokenForScope?(scope: ProcessTokenScope): string | undefined
-  readonly plugins: PluginHost
-  /** External plugin management port (`undefined` when the composition root wired none). */
-  readonly pluginManagement: PluginManagementPort | undefined
-  listPluginsSnapshot(): ReadonlyArray<PluginSummary>
-}
+export type RuntimeServicesHost = Pick<KernelRuntime,
+  | 'hubUrl' | 'hubListenInfo' | 'isClosing' | 'started' | 'processToken' | 'processTokenForScope'
+  | 'plugins' | 'listPluginsSnapshot'
+>
 
-/** Structural runtime surface required by `registerCoreActions` (`core-actions/index.ts`): platform catalogs are
- * reached through their ports only (never a concrete platform service class). */
-export interface CoreActionsRuntimeHost extends Pick<RuntimeHostBackendSource,
-  'asks' | 'conversations' | 'models' | 'nodes' | 'pluginManagement' | 'profiles' | 'scopedSkills' | 'templates' | 'stash'
-> {
-  readonly artifacts: Pick<SvcArtifactService, 'list'>
-  readonly nodeForward: NodeForwardService
-  readonly skills: SkillStorePort
-  readonly uiPreferences: UiPreferencesStore
-}
+export type CoreActionsRuntimeHost = Pick<KernelRuntime,
+  | 'asks' | 'conversations' | 'models' | 'nodes' | 'pluginManagement' | 'profiles' | 'scopedSkills'
+  | 'templates' | 'stash' | 'nodeForward' | 'skills' | 'uiPreferences'
+> & { readonly artifacts: Pick<KernelRuntime['artifacts'], 'list'> }
 
-/** Structural runtime surface required by `createPluginHostBackend` (`runtime-host-backend.ts`): platform
- * catalogs reach the plugin host through narrow ports only. */
-export interface RuntimeHostBackendSource {
-  readonly isClosing: boolean
-  readonly dataDir: string
-  readonly profiles: ProfileCatalogPort
-  readonly skills: Pick<SkillStorePort, 'forgetManagedOwner'>
-  readonly scopedSkills: ScopedSkillService
-  readonly templates: TemplateStorePort
-  readonly stash: SecretStash
-  readonly envFabric: ExecutionTargetPort
-  readonly nodes: NodeManager
-  readonly triggers: RuntimeTriggerDispatcher
-  readonly conversations: ConversationService
-  readonly ownership: RuntimeOwnershipManager
-  readonly artifacts: SvcArtifactService
-  readonly models: ModelRegistry
-  readonly agentSpawn: RuntimeAgentSpawn
-  readonly asks: AskService
-  /** Kernel-owned in-memory process token authority (backing `ctx.host.issueScopedProcessToken`). */
-  readonly processTokens: Pick<ProcessTokenAuthority, 'createScopedProcessToken'>
-  /** Plugin host (build provider lookup for companion kit bundle export). */
-  readonly plugins: PluginHost
-  /** External plugin management port (`undefined` when the composition root wired none). */
-  readonly pluginManagement: PluginManagementPort | undefined
-  /** Storage writability guard shared by every kernel write path (fatal fault / closing). */
-  assertStorageWritable(): void
-  ensurePluginSkill(asset: PluginSkillAsset, pluginId: string): Promise<void>
-  onEvent(type: string, listener: (payload: unknown) => MaybePromise<void>): () => void
-  emitHostEvent(type: string, payload: unknown, options?: { broadcast?: boolean }): MaybePromise<void>
-  resolveTurnRequest(signal?: AbortSignal): TurnRequestContext | undefined
+export type RuntimeHostBackendSource = Pick<KernelRuntime,
+  | 'isClosing' | 'dataDir' | 'profiles' | 'scopedSkills' | 'templates' | 'stash' | 'envFabric' | 'nodes'
+  | 'triggers' | 'conversations' | 'ownership' | 'artifacts' | 'models' | 'agentSpawn' | 'asks' | 'plugins'
+  | 'pluginManagement' | 'assertStorageWritable' | 'ensurePluginSkill' | 'onEvent' | 'emitHostEvent' | 'resolveTurnRequest'
+> & {
+  readonly skills: Pick<KernelRuntime['skills'], 'forgetManagedOwner'>
+  readonly processTokens: Pick<KernelRuntime['processTokens'], 'createScopedProcessToken'>
 }

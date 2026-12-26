@@ -80,54 +80,6 @@ const hasHeader = (headers: Record<string, string>, target: string): boolean => 
   return Object.keys(headers).some((k) => k.toLowerCase() === lower)
 }
 
-interface ProtocolProbeRule {
-  match: (provider: Provider, primaryApi: string | undefined, custom?: ProviderConfig) => boolean
-  protocol: (primaryApi: string | undefined) => string
-  authHeader: string
-  formatAuth: (key: string) => string
-  extraHeaders?: Record<string, string>
-  url: (baseUrl: string, headers: Record<string, string>) => string
-}
-
-const PROBE_PROTOCOL_RULES: readonly ProtocolProbeRule[] = [
-  {
-    match: (_p, api, c) => c?.protocol === 'anthropic' || api === 'anthropic-messages',
-    protocol: () => 'anthropic',
-    authHeader: 'x-api-key',
-    formatAuth: (k) => k,
-    extraHeaders: { 'anthropic-version': ANTHROPIC_API_VERSION },
-    url: (base) => buildV1ModelsUrl(base, '?limit=100'),
-  },
-  {
-    match: (_p, api) => api === 'google-generative-ai',
-    protocol: () => 'google-generative-ai',
-    authHeader: 'x-goog-api-key',
-    formatAuth: (k) => k,
-    url: (base) => joinEndpointPath(base, 'models', '?pageSize=100'),
-  },
-  {
-    match: (p) => p.id === 'openrouter',
-    protocol: () => 'openrouter',
-    authHeader: 'authorization',
-    formatAuth: (k) => `Bearer ${k}`,
-    url: (base, h) => joinEndpointPath(base, hasHeader(h, 'authorization') ? 'models/user' : 'models'),
-  },
-  {
-    match: (p, api) => p.id === 'mistral' || api === 'mistral-conversations',
-    protocol: () => 'mistral',
-    authHeader: 'authorization',
-    formatAuth: (k) => `Bearer ${k}`,
-    url: (base) => buildV1ModelsUrl(base),
-  },
-  {
-    match: () => true,
-    protocol: (api) => api ?? 'openai-completions',
-    authHeader: 'authorization',
-    formatAuth: (k) => `Bearer ${k}`,
-    url: (base) => joinEndpointPath(base, 'models'),
-  },
-]
-
 function resolveProbeSpec(
   provider: Provider,
   configuredModels: readonly Model<Api>[],
@@ -152,14 +104,27 @@ function resolveProbeSpec(
     if (src) for (const [k, v] of Object.entries(src)) if (typeof v === 'string') headers[k] = v
   }
   const apiKey = authResult?.auth.apiKey?.trim()
-  const rule = PROBE_PROTOCOL_RULES.find((r) => r.match(provider, primaryApi, customConfig))!
-  if (apiKey && !hasHeader(headers, rule.authHeader) && !hasHeader(headers, 'authorization')) {
-    headers[rule.authHeader] = rule.formatAuth(apiKey)
+  const http = (protocol: string, url: string): ProbeSpec => ({ kind: 'http', protocol, url, headers })
+  const addKey = (name: string) => {
+    if (apiKey && !hasHeader(headers, name) && !hasHeader(headers, 'authorization')) {
+      headers[name] = name === 'authorization' ? `Bearer ${apiKey}` : apiKey
+    }
   }
-  for (const [k, v] of Object.entries(rule.extraHeaders ?? {})) {
-    if (!hasHeader(headers, k)) headers[k] = v
+  if (primaryApi === 'anthropic-messages') {
+    addKey('x-api-key')
+    if (!hasHeader(headers, 'anthropic-version')) headers['anthropic-version'] = ANTHROPIC_API_VERSION
+    return http('anthropic', buildV1ModelsUrl(baseUrl, '?limit=100'))
   }
-  return { kind: 'http', protocol: rule.protocol(primaryApi), url: rule.url(baseUrl, headers), headers }
+  if (primaryApi === 'google-generative-ai') {
+    addKey('x-goog-api-key')
+    return http(primaryApi, joinEndpointPath(baseUrl, 'models', '?pageSize=100'))
+  }
+  addKey('authorization')
+  if (provider.id === 'openrouter') {
+    return http('openrouter', joinEndpointPath(baseUrl, hasHeader(headers, 'authorization') ? 'models/user' : 'models'))
+  }
+  if (provider.id === 'mistral' || primaryApi === 'mistral-conversations') return http('mistral', buildV1ModelsUrl(baseUrl))
+  return http(primaryApi ?? 'openai-completions', joinEndpointPath(baseUrl, 'models'))
 }
 
 const abortReasonError = (signal: AbortSignal): Error =>
@@ -210,10 +175,7 @@ async function readBoundedText(response: Response, maxBytes: number, signal: Abo
   } finally {
     reader.releaseLock()
   }
-  const merged = new Uint8Array(totalBytes)
-  let offset = 0
-  for (const chunk of chunks) { merged.set(chunk, offset); offset += chunk.byteLength }
-  return new TextDecoder().decode(merged)
+  return new TextDecoder().decode(Buffer.concat(chunks, totalBytes))
 }
 
 function extractDiscoveredModels(payload: unknown): { totalCount: number; sampleIds: string[]; allIds: Set<string> } | null {
@@ -221,22 +183,17 @@ function extractDiscoveredModels(payload: unknown): { totalCount: number; sample
   const rawEntries = Array.isArray(payload) ? payload : Array.isArray(rec?.['data']) ? rec['data'] : Array.isArray(rec?.['models']) ? rec['models'] : undefined
   if (!rawEntries) return null
   const seen = new Set<string>()
-  const ordered: string[] = []
+  const sampleIds: string[] = []
   for (const item of rawEntries) {
-    const rawId =
-      typeof item === 'string'
-        ? item
-        : item && typeof item === 'object'
-          ? typeof (item as Record<string, unknown>)['id'] === 'string'
-            ? ((item as Record<string, unknown>)['id'] as string)
-            : typeof (item as Record<string, unknown>)['name'] === 'string'
-              ? ((item as Record<string, unknown>)['name'] as string)
-              : undefined
-          : undefined
-    const clean = typeof item === 'string' ? rawId?.trim() : rawId?.trim().replace(/^models\//, '')
-    if (clean && !seen.has(clean)) { seen.add(clean); ordered.push(clean) }
+    const raw = typeof item === 'string' ? item : item && typeof item === 'object'
+      ? (typeof item.id === 'string' ? item.id : item.name) : undefined
+    if (typeof raw !== 'string') continue
+    const clean = typeof item === 'string' ? raw.trim() : raw.trim().replace(/^models\//, '')
+    if (!clean || seen.has(clean)) continue
+    seen.add(clean)
+    if (sampleIds.length < MAX_DISCOVERED_MODELS) sampleIds.push(clean)
   }
-  return { totalCount: ordered.length, sampleIds: ordered.slice(0, MAX_DISCOVERED_MODELS), allIds: seen }
+  return { totalCount: seen.size, sampleIds, allIds: seen }
 }
 
 function matchesErrorChain(err: unknown, match: (e: Error, code: unknown) => boolean): boolean {
@@ -258,25 +215,19 @@ const isNetworkUnreachable = (err: unknown): boolean =>
 function classifyHttpFailureMessage(status: number, bodyText: string): string {
   const trimmed = bodyText.trim()
   if (!trimmed) return `HTTP ${status}`
-  if (trimmed.startsWith('{') || trimmed.startsWith('[')) {
+  const excerpt = (raw: string) => {
+    const clean = raw.replace(/\s+/g, ' ').trim()
+    return `HTTP ${status}: ${clean.length > MAX_HTTP_EXCERPT_CHARS ? `${clean.slice(0, MAX_HTTP_EXCERPT_CHARS)}…` : clean}`
+  }
+  if (trimmed.startsWith('{')) {
     try {
-      const parsed = JSON.parse(trimmed) as Record<string, unknown>
-      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-        const nested = parsed['error']
-        const raw =
-          nested && typeof nested === 'object' && typeof (nested as Record<string, unknown>)['message'] === 'string'
-            ? ((nested as Record<string, unknown>)['message'] as string)
-            : typeof nested === 'string' ? nested : typeof parsed['message'] === 'string' ? (parsed['message'] as string) : typeof parsed['detail'] === 'string' ? (parsed['detail'] as string) : undefined
-        if (raw !== undefined) {
-          const clean = raw.replace(/\s+/g, ' ').trim()
-          return `HTTP ${status}: ${clean.length > MAX_HTTP_EXCERPT_CHARS ? `${clean.slice(0, MAX_HTTP_EXCERPT_CHARS)}…` : clean}`
-        }
-      }
+      const { error, message, detail } = JSON.parse(trimmed)
+      const raw = [error?.message, error, message, detail].find((value) => typeof value === 'string')
+      if (raw !== undefined) return excerpt(raw)
     } catch { /* fall through */ }
   }
   if (/^(?:<!doctype|<html|<head|<body|<\?xml)/i.test(trimmed) || /<[a-z!/][^>]*>/i.test(trimmed)) return `HTTP ${status}`
-  const singleLine = trimmed.replace(/\s+/g, ' ')
-  return `HTTP ${status}: ${singleLine.length > MAX_HTTP_EXCERPT_CHARS ? `${singleLine.slice(0, MAX_HTTP_EXCERPT_CHARS)}…` : singleLine}`
+  return excerpt(trimmed)
 }
 
 async function probeDynamicProvider(

@@ -5,8 +5,7 @@ import assert from 'node:assert/strict'
 import { afterAll, beforeAll } from 'vitest'
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context'
 import type { Api, AssistantMessage, Model } from '@earendil-works/pi-ai'
-import { createProvider } from '@earendil-works/pi-ai/models'
-import { createFauxCore, fauxAssistantMessage } from '@earendil-works/pi-ai/providers/faux'
+import { fauxProvider, fauxAssistantMessage } from '@earendil-works/pi-ai/providers/faux'
 import { Harness, createRegistry } from '@earendil-works/pi-durable'
 import { HelmxError } from '@helmx/protocol'
 import type {
@@ -18,7 +17,7 @@ import type {
 import { ConversationTracker, type TrackerEvents } from '../../src/runtime/conversations.js'
 import type { KernelRuntime } from '../../src/runtime/index.js'
 import { getSdkConversation } from '../../src/runtime/sdk-ids.js'
-import type { ConvMeta } from '../../src/runtime/store.js'
+import { initialConversationState, type ConvMeta } from '../../src/runtime/store/conversation-repo.js'
 import { deferred, makeFauxModels, type CleanupRegistrar } from '../helpers.js'
 import type { TestRuntime } from './runtime-fixture.js'
 import { openStoreAt } from './store-fixture.js'
@@ -58,30 +57,15 @@ export function createReasoningFauxProvider(options: {
   provider: string
   models: ReasoningFauxModelSpec[]
 }) {
-  const core = createFauxCore({
+  const core = fauxProvider({
     provider: options.provider,
-    models: options.models.map((m) => ({ id: m.id, name: m.name ?? m.id })),
+    models: options.models.map((model) => ({ ...model, reasoning: model.reasoning ?? true })),
   })
-  const models = core.models.map((m, idx) => {
-    const spec = options.models[idx]!
-    return {
-      ...m,
-      reasoning: spec.reasoning ?? true,
-      ...(spec.thinkingLevelMap !== undefined ? { thinkingLevelMap: spec.thinkingLevelMap } : {}),
-    }
-  })
-  const provider = createProvider({
-    id: core.provider,
-    auth: { apiKey: { name: options.provider, resolve: async () => ({ auth: {} }) } },
-    models,
-    api: {
-      stream: core.stream as never,
-      streamSimple: core.streamSimple as never,
-      fetchDeferred: core.fetchDeferred as never,
-      cancelDeferred: core.cancelDeferred as never,
-    },
-  })
-  return { core, provider }
+  for (const [i, model] of core.models.entries()) {
+    const levels = options.models[i]!.thinkingLevelMap
+    if (levels) model.thinkingLevelMap = levels
+  }
+  return { core, provider: core.provider }
 }
 
 /** Builds a minimal pi-ai `Model` for custom-provider tests. */
@@ -129,10 +113,43 @@ export function makeAssistantReply(
   }
 }
 
+export function harnessOf(kernel: KernelRuntime): Harness {
+  return kernel['harness']
+}
+
+/** Pause an SDK lookup before I/O. Restore it on failure as well as explicit release. */
+export function pauseLookup(
+  t: CleanupRegistrar, kernel: KernelRuntime, slot: 'conversation' | 'submission', target?: number,
+) {
+  type Lookup = (id: never, ctx: Parameters<Harness['conversation']>[1]) => Promise<unknown>
+  const harness: Record<typeof slot, Lookup> = harnessOf(kernel)
+  const original = harness[slot]
+  const entered = deferred<void>()
+  const gate = deferred<void>()
+  const lookup = original.bind(harness)
+  let armed = true
+  const paused: Lookup = (id, ctx) => {
+    if (!armed || (target !== undefined && target !== Number(id))) return lookup(id, ctx)
+    armed = false
+    entered.resolve()
+    return gate.promise.then(() => lookup(id, ctx))
+  }
+  harness[slot] = paused
+  const release = () => {
+    if (harness[slot] === paused) harness[slot] = original
+    gate.resolve()
+  }
+  t.onTestFinished(release)
+  return { entered: entered.promise, release }
+}
+
+export function trackerOf(kernel: KernelRuntime): ConversationTracker {
+  return kernel['tracker']
+}
+
 /** Reads the live SDK `agent` record backing a runtime conversation. */
 export async function sdkAgent(kernel: KernelRuntime, id: number) {
-  const harness = (kernel as unknown as { harness: Parameters<typeof getSdkConversation>[0] }).harness
-  const conv = await getSdkConversation(harness, id, BACKGROUND_CONTEXT)
+  const conv = await getSdkConversation(harnessOf(kernel), id, BACKGROUND_CONTEXT)
   assert.ok(conv)
   return conv.agent(BACKGROUND_CONTEXT)
 }
@@ -144,9 +161,7 @@ export async function assertThinking(
   effective: string,
   override?: string,
 ): Promise<void> {
-  const summary = kernel.conversations.getConversation(id) as ConversationSummary & {
-    thinkingLevelOverride?: string
-  }
+  const summary = kernel.conversations.getConversation(id)
   assert.equal(summary.thinkingLevel, effective)
   assert.equal(summary.thinkingLevelOverride, override)
   assert.equal((await sdkAgent(kernel, id)).thinkingLevel, effective || 'off', 'real SDK state must match mirror')
@@ -154,7 +169,6 @@ export async function assertThinking(
 
 /** Creates a valid `ConvMeta` mirror row for raw `ConversationTracker` tests. */
 export function makeConvMeta(id: number, overrides: Partial<ConvMeta> = {}): ConvMeta {
-  const now = Date.now()
   return {
     id,
     title: `conversation ${id}`,
@@ -164,13 +178,7 @@ export function makeConvMeta(id: number, overrides: Partial<ConvMeta> = {}): Con
     cwd: '/tmp',
     model: 'faux/faux-1',
     thinkingLevel: '',
-    unread: false,
-    pinned: false,
-    stateChangeSeq: 1,
-    completionSeq: 0,
-    runDurationMs: 0,
-    createdAt: now,
-    updatedAt: now,
+    ...initialConversationState(Date.now()),
     ...overrides,
   }
 }

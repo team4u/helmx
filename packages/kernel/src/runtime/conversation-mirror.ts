@@ -51,7 +51,8 @@ export interface ConversationMirror {
   consumedInputs: Set<string> | undefined
   stagedContinueInputs: ConversationInput[] | undefined
   runTaskId: number | undefined
-  settledRunOrder: string[]
+  settledRuns?: Set<number>
+  lastEntryId?: number
   lastSettledRun: number | undefined
   settledInflight: number
   settledError: unknown
@@ -82,7 +83,7 @@ export function createConversationMirror(): ConversationMirror {
     detach: undefined, attaching: undefined, live: undefined, inbox: undefined,
     trackedInputs: new Map(), submissionIndex: new Map(),
     runFirstEntry: undefined, consumedInputs: undefined, stagedContinueInputs: undefined,
-    runTaskId: undefined, settledRunOrder: [], lastSettledRun: undefined,
+    runTaskId: undefined, lastSettledRun: undefined,
     settledInflight: 0, settledError: undefined, pendingSettlementDispatch: undefined, settledWaiters: [],
     lastEmittedEntry: 0, lastSeenEntryId: 0,
     pendingLive: undefined, liveDirty: false, liveTimer: undefined,

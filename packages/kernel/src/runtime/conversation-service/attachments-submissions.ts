@@ -25,7 +25,6 @@ import { BINARY_MIME, isTextMime } from '../../services/file-mime.js'
 import { normalizeContextReferences } from '../conversation-mirror.js'
 import { requireConv } from '../conversation-require.js'
 import { assistantTextOfModel, readEntryById, toConversationEntry } from '../entries.js'
-import { requireModelRef } from '../models.js'
 import {
   asConversationId,
   asSubmissionId,
@@ -189,6 +188,7 @@ export async function getConversationSubmission(
   id: number,
   requestId: string,
 ): Promise<ConversationSubmissionInfo | undefined> {
+  ctx.assertOpen()
   if (typeof requestId !== 'string' || requestId.trim() === '') {
     throw new HelmxError('validation_error', 'requestId must be a non-empty string', 400)
   }
@@ -220,6 +220,7 @@ export async function readQueuedInput(
   id: number,
   submissionId: number,
 ): Promise<ConversationQueuedInput | undefined> {
+  ctx.assertOpen()
   assertQueuedSubmissionId(id, submissionId)
   requireConv(ctx.store, id)
   await requireSdkConversation(ctx.harness, id)
@@ -310,63 +311,6 @@ export async function waitForInput(
   return { status: 'completed', conversationId: id, submissionId, entryId: Number(entry.id), text: ctx.stash.redact(assistantTextOfModel(entry.model)) }
 }
 
-async function requireOwnedQueuedSubmission(
-  ctx: ConversationCtx,
-  id: number,
-  raw: number,
-  actionLabel: string,
-  guard?: GuardedMutationExpectation,
-  assertBeforeCommit?: () => void,
-) {
-  if (ctx.o.isClosed()) throw new HelmxError('runtime_closed', `kernel is closing; rejecting ${actionLabel}`, 503)
-  assertQueuedSubmissionId(id, raw)
-  if (guard !== undefined) ctx.assertMutationGuard(id, guard)
-  assertBeforeCommit?.()
-  ctx.assertNotDeleting(id)
-  requireConv(ctx.store, id)
-  const sub = await getSdkSubmission(ctx.harness, raw, BACKGROUND_CONTEXT)
-  const rec = sub ? await sub.status(BACKGROUND_CONTEXT) : undefined
-  if (rec === undefined || !isSdkInputSubmissionFor(rec, id, raw)) {
-    throw new HelmxError('not_found', `submission ${raw} does not exist in conversation ${id}`, 404, { conversationId: id, submissionId: raw })
-  }
-  ctx.checkGuards(id, guard, assertBeforeCommit)
-}
-
-export async function withdrawQueuedInput(
-  ctx: ConversationCtx,
-  id: number,
-  opts: { submissionId: number },
-  guard?: GuardedMutationExpectation,
-  assertBeforeCommit?: () => void,
-): Promise<ConversationWithdrawResponse> {
-  const raw = opts.submissionId
-  await requireOwnedQueuedSubmission(ctx, id, raw, 'withdrawal', guard, assertBeforeCommit)
-  const subId = asSubmissionId(raw)
-  const { response, requestId } = await ctx.harness.commit(async (tx): Promise<{
-    response: ConversationWithdrawResponse; requestId?: string
-  }> => {
-    const record = await tx.submission(subId)
-    if (record === undefined || !isSdkInputSubmissionFor(record, id, raw)) {
-      throw new HelmxError('not_found', `submission ${raw} does not exist in conversation ${id}`, 404, { conversationId: id, submissionId: raw })
-    }
-    if (record.status !== 'queued') {
-      const status = record.status === 'placed' ? 'already_placed' : 'settled'
-      if (record.entry === undefined) return { response: { status } }
-      const placed = await tx.entry(record.entry)
-      return { response: { status, entryId: record.entry, ...withdrawnDraft(ctx, placed?.data) } }
-    }
-    const inbox = await tx.doc(InboxDoc, asConversationId(id))
-    const index = inbox.items.findIndex((item) => item.id === subId)
-    const draft = withdrawnDraft(ctx, inbox.items[index]?.entry?.data)
-    ctx.checkGuards(id, guard, assertBeforeCommit)
-    tx.settleSubmission(subId, { status: 'unanswered', reason: 'aborted' })
-    if (index >= 0) inbox.items.splice(index, 1)
-    return { response: { status: 'withdrawn', ...draft }, requestId: record.requestId }
-  }, BACKGROUND_CONTEXT)
-  if (response.status === 'withdrawn') ctx.tracker.dropSubmission(id, raw, requestId)
-  return response
-}
-
 function withdrawnDraft(ctx: ConversationCtx, data: unknown): Pick<ConversationWithdrawResponse, 'input'> {
   if (!isPlainObject(data) || typeof data['text'] !== 'string') return {}
   const input = {
@@ -377,44 +321,72 @@ function withdrawnDraft(ctx: ConversationCtx, data: unknown): Pick<ConversationW
   return { input: redactJsonValue(input, (text) => ctx.stash.redact(text), { stripUndefined: 'object-proto-only' }) as ConversationWithdrawResponse['input'] }
 }
 
-export async function promoteQueuedInput(
-  ctx: ConversationCtx,
-  id: number,
-  opts: { submissionId: number },
-  guard?: GuardedMutationExpectation,
-  assertBeforeCommit?: () => void,
-): Promise<ConversationPromoteQueuedResponse> {
-  const raw = opts.submissionId
-  await requireOwnedQueuedSubmission(ctx, id, raw, 'promotion', guard, assertBeforeCommit)
-  const subId = asSubmissionId(raw)
-  const result = await ctx.harness.commit<ConversationPromoteQueuedResponse | { status: 'not_found' }>(async (tx) => {
-    const record = await tx.submission(subId)
-    if (record === undefined || !isSdkInputSubmissionFor(record, id, raw)) return { status: 'not_found' as const }
-    if (record.status !== 'queued') {
-      return {
-        status: record.status === 'placed' ? ('already_placed' as const) : ('settled' as const),
-        ...('entry' in record && typeof record.entry === 'number' ? { entryId: record.entry } : {}),
+type QueuedMutation<R> = (
+  ctx: ConversationCtx, id: number, opts: { submissionId: number },
+  guard?: GuardedMutationExpectation, assertBeforeCommit?: () => void,
+) => Promise<R>
+
+function queuedMutation(action: 'withdrawal'): QueuedMutation<ConversationWithdrawResponse>
+function queuedMutation(action: 'promotion'): QueuedMutation<ConversationPromoteQueuedResponse>
+function queuedMutation(action: 'withdrawal' | 'promotion'): QueuedMutation<ConversationWithdrawResponse | ConversationPromoteQueuedResponse> {
+  return async (ctx, id, { submissionId }, guard, assertBeforeCommit) => {
+    if (ctx.isClosed()) throw new HelmxError('runtime_closed', `kernel is closing; rejecting ${action}`, 503)
+    assertQueuedSubmissionId(id, submissionId)
+    if (guard !== undefined) ctx.assertMutationGuard(id, guard)
+    assertBeforeCommit?.()
+    ctx.assertNotDeleting(id)
+    requireConv(ctx.store, id)
+    const missing = () => new HelmxError('not_found', `submission ${submissionId} does not exist in conversation ${id}`, 404, { conversationId: id, submissionId })
+    const sub = await getSdkSubmission(ctx.harness, submissionId, BACKGROUND_CONTEXT)
+    const current = await sub?.status(BACKGROUND_CONTEXT)
+    if (!current || !isSdkInputSubmissionFor(current, id, submissionId)) throw missing()
+    const check = () => ctx.checkGuards(id, guard, assertBeforeCommit)
+    check()
+
+    // Ownership and placement can change between the public lookup and the serialized SDK commit.
+    const subId = asSubmissionId(submissionId)
+    let requestId: string | undefined
+    const response = await ctx.harness.commit<ConversationWithdrawResponse | ConversationPromoteQueuedResponse | undefined>(async (tx) => {
+      const record = await tx.submission(subId)
+      if (!record || !isSdkInputSubmissionFor(record, id, submissionId)) {
+        if (action === 'withdrawal') throw missing()
+        return undefined
       }
-    }
-    ctx.checkGuards(id, guard, assertBeforeCommit)
-    const inbox = await tx.doc(InboxDoc, asConversationId(id))
-    const item = inbox.items.find((entry) => entry.id === subId)
-    if (item === undefined) return { status: 'already_placed' as const }
-    if (item.mode === 'write') {
-      throw new HelmxError('validation_error', `submission ${raw} is an internal write and cannot be promoted`, 400, {
-        conversationId: id,
-        submissionId: raw,
-      })
-    }
-    if (item.mode === 'steer') return { status: 'already_steer' as const }
-    item.mode = 'steer'
-    return { status: 'promoted' as const }
-  }, BACKGROUND_CONTEXT)
-  if (result.status === 'not_found') {
-    throw new HelmxError('not_found', `submission ${raw} does not exist in conversation ${id}`, 404, { conversationId: id, submissionId: raw })
+      if (record.status !== 'queued') {
+        const status = record.status === 'placed' ? 'already_placed' : 'settled'
+        if (record.entry === undefined) return { status }
+        const draft = action === 'withdrawal' ? withdrawnDraft(ctx, (await tx.entry(record.entry))?.data) : {}
+        return { status, entryId: record.entry, ...draft }
+      }
+      if (action === 'promotion') check()
+      const inbox = await tx.doc(InboxDoc, asConversationId(id))
+      const index = inbox.items.findIndex((item) => item.id === subId)
+      const item = inbox.items[index]
+      if (action === 'withdrawal') {
+        const draft = withdrawnDraft(ctx, item?.entry?.data)
+        check()
+        tx.settleSubmission(subId, { status: 'unanswered', reason: 'aborted' })
+        if (index >= 0) inbox.items.splice(index, 1)
+        requestId = record.requestId
+        return { status: 'withdrawn', ...draft }
+      }
+      if (!item) return { status: 'already_placed' }
+      if (item.mode === 'write') {
+        throw new HelmxError('validation_error', `submission ${submissionId} is an internal write and cannot be promoted`, 400, { conversationId: id, submissionId })
+      }
+      if (item.mode === 'steer') return { status: 'already_steer' }
+      check()
+      item.mode = 'steer'
+      return { status: 'promoted' }
+    }, BACKGROUND_CONTEXT)
+    if (!response) throw missing()
+    if (response.status === 'withdrawn') ctx.tracker.dropSubmission(id, submissionId, requestId)
+    return response
   }
-  return result
 }
+
+export const withdrawQueuedInput = queuedMutation('withdrawal')
+export const promoteQueuedInput = queuedMutation('promotion')
 
 async function abortLiveConversation(
   ctx: ConversationCtx, id: number, insideMutationGate: boolean, assertBeforeAbort: () => void,
@@ -453,7 +425,7 @@ export async function abortConversationGuarded(
   if (ctx.isDeleting(id)) return
   return ctx.withMutationGate(id, async () => {
     if (ctx.isDeleting(id)) return
-    if (!ctx.o.isStarted()) {
+    if (!ctx.isStarted()) {
       const inspection = await ctx.harness.inspect(BACKGROUND_CONTEXT)
       if (ctx.isDeleting(id)) return
       if (inspection.scheduling === 'paused') {
@@ -501,23 +473,23 @@ export async function completeConversationText(
       )
     }
   } else {
-    const rawGlobal = ctx.o.defaultModel()?.trim()
+    const rawGlobal = ctx.registry.defaultModel?.trim()
     effective = explicitModel || rawGlobal || undefined
     if (effective === undefined) {
       throw new HelmxError('model_not_configured', 'No explicit model or global defaultModel configured; cannot run stateless text completion', 409)
     }
   }
-  const ref = ctx.o.resolveModelRef !== undefined ? ctx.o.resolveModelRef(effective) : requireModelRef(effective)
-  const models = ctx.o.models()
+  const ref = ctx.registry.resolveModelRef(effective)
+  const models = ctx.registry.models
   const model = models.getModel(ref.provider, ref.modelId)
   if (model === undefined) {
     throw new HelmxError('model_not_found', `Effective model '${effective}' is not in the current model set (may have been removed on hot reload)`, 409, { model: effective })
   }
-  if ((ctx.o.isModelDisabled ?? (() => false))(ref.provider, ref.modelId)) {
+  if (ctx.registry.isModelDisabled(ref.provider, ref.modelId)) {
     throw new HelmxError('model_disabled', `Model ${ref.provider}/${ref.modelId} is disabled; cannot run text completion`, 409, { model: effective })
   }
-  if ('executionMode' in ref && ref.executionMode === 'agent_turn') {
-    const code = ctx.o.statelessCompletionErrorCodeOf?.(ref.provider) ?? 'stateless_completion_unsupported'
+  if (ref.executionMode === 'agent_turn') {
+    const code = ctx.registry.statelessCompletionErrorCodeOf(ref.provider)
     const canonicalRef = `${ref.provider}/${ref.modelId}`
     throw new HelmxError(code, `Model ${canonicalRef} uses executionMode 'agent_turn' and does not support stateless text completion`, 409, {
       model: effective,

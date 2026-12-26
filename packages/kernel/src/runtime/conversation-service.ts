@@ -3,7 +3,6 @@
  * under `runtime/conversation-service/` (profile-lifecycle, attachments-submissions, input-rewind, guarded-mutations).
  */
 import { createHash } from 'node:crypto'
-import type { ConversationRuntimeModelTarget } from '../shared/request-validation.js'
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context'
 import {
   DEFAULT_CONVERSATION_LIST_LIMIT,
@@ -11,89 +10,26 @@ import {
   isConversationArchived,
   splitSearchTerms,
   type ArtifactMetadata,
-  type ConversationAttachmentRef,
   type ConversationBulkDeleteResponse,
-  type ConversationDetail,
-  type ConversationDetailOptions,
-  type ConversationEntry,
-  type ConversationForkSource,
-  type ConversationGrepOptions,
-  type ConversationGrepResponse,
-  type ConversationInit,
   type ConversationInputAdmission,
-  type ConversationInputResult,
-  type ConversationSubmissionAccepted,
   type ConversationListFilter,
   type ConversationListPage,
   type ConversationListQuery,
-  type ConversationForkOptions,
   type ConversationPatch,
-  type ConversationPromoteQueuedResponse,
-  type ConversationSearchResponse,
-  type ConversationQueuedInput,
-  type ConversationSubmissionInfo,
   type ConversationSummary,
-  type ConversationWithdrawResponse,
   type GuardedMutationExpectation,
   type HelmxAgentReportOptions,
-  type HubActivityCounts,
-  type Profile,
-  type ReadArtifactOptions,
 } from '@helmx/protocol'
 import { normalizeAgentReportOptions } from '../plugins/host-api.js'
+import type { ConversationRuntimeModelTarget } from '../shared/request-validation.js'
 import { ConversationDetailService } from './conversation-detail.js'
 import { requireConv } from './conversation-require.js'
-import {
-  abortConversation,
-  abortConversationGuarded,
-  buildAttachmentBlock,
-  buildAttachmentContent,
-  completeConversationText,
-  getConversationSubmission,
-  readQueuedInput,
-  isArtifactAuthorized,
-  isArtifactReadable,
-  promoteQueuedInput,
-  readAuthorizedArtifact,
-  resolveAuthorizedAttachments,
-  waitForInput,
-  withdrawQueuedInput,
-  type PromptContent,
-  type ResolvedAttachmentItem,
-} from './conversation-service/attachments-submissions.js'
-import {
-  createConversationCtx,
-  type ConversationCtx,
-  type ConversationServiceOptions,
-  type ReadConversationFileOptions,
-} from './conversation-service/ctx.js'
-import { watchConversationFile, type FileWatchOptions } from './conversation-service/file-watch.js'
+import * as submissions from './conversation-service/attachments-submissions.js'
+import { createConversationCtx, type ConversationCtx, type ConversationServiceOptions, type ReadConversationFileOptions } from './conversation-service/ctx.js'
+import { watchConversationFile } from './conversation-service/file-watch.js'
 import { assertGuardShape } from './conversation-service/guarded-mutations.js'
-import {
-  collectHistoryBoundaries,
-  continueConversation,
-  submitInput,
-  type SubmitInputOptions,
-} from './conversation-service/input-rewind.js'
-import {
-  alignConversationModel,
-  alignConversations,
-  applyRuntimeModelOverride,
-  assertDeletionExcludesCaller,
-  bulkDeleteConversations,
-  compactConversation,
-  createConversation,
-  deleteConversation,
-  deleteConversationGuarded,
-  forkConversation,
-  readProfile,
-  recoverConversations,
-  resetConversation,
-  resetRuntimeModelOnRunEnd,
-  resolveEffectiveModelDetails,
-  resolveEffectiveThinkingLevel,
-  updateConversationConfiguration,
-} from './conversation-service/profile-lifecycle.js'
+import { collectHistoryBoundaries, continueConversation, submitInput, type SubmitInputOptions } from './conversation-service/input-rewind.js'
+import * as lifecycle from './conversation-service/profile-lifecycle.js'
 import type { SearchOptions } from './fts-search.js'
 import { normalizeConversationSearchInput } from './guards/conversation-guards.js'
 import type { ResolvedModelRef } from './models.js'
@@ -102,12 +38,40 @@ import type { ConversationFileContent, ConversationFileReadScope } from './works
 
 export type { ConversationFileContent, ConversationFileReadScope, ReadConversationFileOptions, SubmitInputOptions }
 
+type CommitCheck = { assertBeforeCommit?: () => void }
+type ContextOp<F extends typeof lifecycle.resetConversation | typeof lifecycle.compactConversation, C> =
+  (id: number, options?: Parameters<F>[2], check?: C) => ReturnType<F>
+type Mutation<T, R> = (ctx: ConversationCtx, id: number, input: T, guard?: GuardedMutationExpectation, check?: () => void) => Promise<R>
+
+// Configuration changes serialize even when they do not need the deletion gate.
+const update: Mutation<ConversationPatch, ConversationSummary> = (ctx, id, patch, guard, check) =>
+  ctx.withConversationChange(id, () => lifecycle.updateConversationConfiguration(ctx, id, patch, guard, check))
+
 export class ConversationService {
   private readonly ctx: ConversationCtx
   private readonly detailOps: ConversationDetailService
+  grepConversation
+  getConversationEntry
+  getConversationDetail
+  commitChildRegistration
+  assertMutationGuard
+  summaryWithOwnership
+  withOwnership
+  forkSourceOf
+  recordForkSource
+  setEffectiveModelRef
+  readConversationFile
 
   constructor(options: ConversationServiceOptions) {
     this.ctx = createConversationCtx(options)
+    this.commitChildRegistration = this.ctx.commitChildRegistration
+    this.assertMutationGuard = this.ctx.assertMutationGuard
+    this.summaryWithOwnership = this.ctx.summaryWithOwnership
+    this.withOwnership = this.ctx.withOwnership
+    this.forkSourceOf = this.ctx.forkSourceOf
+    this.recordForkSource = this.ctx.recordForkSource
+    this.setEffectiveModelRef = this.ctx.setEffectiveModelRef
+    this.readConversationFile = this.ctx.readConversationFile
     this.detailOps = new ConversationDetailService({
       harness: options.harness,
       store: options.store,
@@ -116,40 +80,39 @@ export class ConversationService {
       collectHistoryBoundaries,
       ensureContextUsage: (id) => options.tracker.ensureContextUsage(id),
     })
+    this.grepConversation = this.detailOps.grepConversation.bind(this.detailOps)
+    this.getConversationEntry = this.detailOps.getConversationEntry.bind(this.detailOps)
+    this.getConversationDetail = this.detailOps.getConversationDetail.bind(this.detailOps)
   }
 
-  private async runGuarded<T>(id: number, guard: GuardedMutationExpectation, op: () => Promise<T>): Promise<T> {
-    this.ctx.assertWritable()
-    assertGuardShape(guard)
-    return this.ctx.withMutationGate(id, op)
+  private operation<A extends unknown[], R>(op: (ctx: ConversationCtx, ...args: A) => R) {
+    return (...args: A) => op(this.ctx, ...args)
   }
 
-  private async runWritable<T>(
-    id: number,
-    extra: { assertBeforeCommit?: () => void } | undefined,
-    op: () => Promise<T>,
-    alwaysGate = true,
-  ): Promise<T> {
-    this.ctx.assertWritable()
-    return alwaysGate || extra?.assertBeforeCommit !== undefined ? this.ctx.withMutationGate(id, op) : op()
+  private guarded<T, R>(op: Mutation<T, R>) {
+    return async (id: number, input: T, guard: GuardedMutationExpectation = {}) => {
+      this.ctx.assertWritable()
+      assertGuardShape(guard)
+      return this.ctx.withMutationGate(id, () => op(this.ctx, id, input, guard))
+    }
+  }
+
+  private writable<T, R>(op: Mutation<T, R>, gate: (input: T) => boolean = () => true) {
+    return async (id: number, input: T, extra?: CommitCheck) => {
+      this.ctx.assertWritable()
+      const run = () => op(this.ctx, id, input, undefined, extra?.assertBeforeCommit)
+      return gate(input) || extra?.assertBeforeCommit !== undefined ? this.ctx.withMutationGate(id, run) : run()
+    }
   }
 
   deletingModeOf(id: number): 'guarded' | 'unguarded' | undefined {
     return this.ctx.deletingConversations.get(id)
   }
 
-  async commitChildRegistration(parentId: number, childId: number, onAdmitted: () => void): Promise<void> {
-    await this.ctx.commitChildRegistration(parentId, childId, onAdmitted)
-  }
-
-  assertMutationGuard(id: number, guard: GuardedMutationExpectation): void {
-    this.ctx.assertMutationGuard(id, guard)
-  }
-
   async abortConversationGuarded(id: number, guard: GuardedMutationExpectation): Promise<void> {
     this.ctx.assertWritable()
     assertGuardShape(guard)
-    return abortConversationGuarded(this.ctx, id, guard)
+    return submissions.abortConversationGuarded(this.ctx, id, guard)
   }
 
   async submitInputGuarded(
@@ -176,16 +139,9 @@ export class ConversationService {
     return submitInput(this.ctx, id, text, { ...opts, mutationGuard: guard })
   }
 
-  summaryWithOwnership(id: number): ConversationSummary { return this.ctx.summaryWithOwnership(id) }
-  withOwnership(summary: ConversationSummary): ConversationSummary { return this.ctx.withOwnership(summary) }
-  forkSourceOf(id: number): ConversationForkSource | undefined { return this.ctx.forkSourceOf(id) }
-  recordForkSource(conversationId: number, sourceConversationId: number, entryId?: number): void {
-    this.ctx.recordForkSource(conversationId, sourceConversationId, entryId)
-  }
   effectiveModelRefOf(id: number): string | undefined { return this.ctx.effectiveModelRefs.get(id) }
-  setEffectiveModelRef(id: number, rawRef: string | undefined): void { this.ctx.setEffectiveModelRef(id, rawRef) }
   isConversationBusy(id: number): boolean { return this.ctx.tracker.isConversationBusy(id) || this.ctx.tracker.hasQueuedInputs(id) }
-  activitySnapshot(): HubActivityCounts { return this.ctx.tracker.activitySnapshot() }
+  activitySnapshot() { return this.ctx.tracker.activitySnapshot() }
   onActivityBusyEntered(listener: () => void): () => void { return this.ctx.tracker.onActivityBusyEntered(listener) }
 
   private filterConversationMetas(filter?: ConversationListQuery) {
@@ -254,108 +210,65 @@ export class ConversationService {
     return this.ctx.summaryWithOwnership(id)
   }
 
-  getConversationDetail(id: number, options?: ConversationDetailOptions): Promise<ConversationDetail> {
-    return this.detailOps.getConversationDetail(id, options)
-  }
-  getConversationEntry(id: number, entryId: number): Promise<ConversationEntry> { return this.detailOps.getConversationEntry(id, entryId) }
-  grepConversation(options: ConversationGrepOptions, signal?: AbortSignal): Promise<ConversationGrepResponse> { return this.detailOps.grepConversation(options, signal) }
-  async getConversationSubmission(id: number, requestId: string): Promise<ConversationSubmissionInfo | undefined> {
-    this.ctx.assertOpen()
-    return getConversationSubmission(this.ctx, id, requestId)
-  }
-  async readQueuedInput(id: number, submissionId: number): Promise<ConversationQueuedInput | undefined> {
-    this.ctx.assertOpen()
-    return readQueuedInput(this.ctx, id, submissionId)
-  }
+  getConversationSubmission = this.operation(submissions.getConversationSubmission)
+  readQueuedInput = this.operation(submissions.readQueuedInput)
+
   async rebuildFts(listIds: () => Array<{ id: number; title: string }> = () => this.listConversations().map((c) => ({ id: c.id, title: c.title }))): Promise<void> {
     this.ctx.assertWritable()
     return this.detailOps.rebuildFts(listIds)
   }
 
-  readProfile(profileId: string): Promise<Profile | undefined> { return readProfile(this.ctx, profileId) }
+  readProfile(profileId: string) { return lifecycle.readProfile(this.ctx, profileId) }
   resolveEffectiveModelDetails(override: string | undefined, profileId: string): Promise<ResolvedModelRef | undefined> {
-    return resolveEffectiveModelDetails(this.ctx, override, profileId)
+    return lifecycle.resolveEffectiveModelDetails(this.ctx, override, profileId)
   }
   async resolveEffectiveModel(override: string | undefined, profileId: string): Promise<string | undefined> {
-    return (await resolveEffectiveModelDetails(this.ctx, override, profileId))?.canonicalRef
+    return (await lifecycle.resolveEffectiveModelDetails(this.ctx, override, profileId))?.canonicalRef
   }
   hasRuntimeModelOverride(id: number): boolean { return this.ctx.runtimeModelOverrides.has(id) }
   hasAutoResetRuntimeModel(id: number): boolean { return this.ctx.runtimeModelOverrides.get(id)?.resetOnRunEnd === true }
-  setConversationRuntimeModel(
-    id: number,
-    target: ConversationRuntimeModelTarget,
-    extra?: { assertBeforeCommit?: () => void },
-  ): Promise<ConversationSummary> {
-    return this.runWritable(id, extra, () => applyRuntimeModelOverride(this.ctx, id, target, undefined, extra?.assertBeforeCommit))
-  }
-  setConversationRuntimeModelGuarded(
-    id: number,
-    target: ConversationRuntimeModelTarget,
-    guard: GuardedMutationExpectation = {},
-  ): Promise<ConversationSummary> {
-    return this.runGuarded(id, guard, () => applyRuntimeModelOverride(this.ctx, id, target, guard))
-  }
-  resetRuntimeModelOnRunEnd(id: number, opts?: { insideMutationGate?: boolean }): Promise<void> {
-    return resetRuntimeModelOnRunEnd(this.ctx, id, opts)
-  }
+  setConversationRuntimeModel = this.writable<ConversationRuntimeModelTarget, ConversationSummary>(lifecycle.applyRuntimeModelOverride)
+  setConversationRuntimeModelGuarded = this.guarded<ConversationRuntimeModelTarget, ConversationSummary>(lifecycle.applyRuntimeModelOverride)
+  resetRuntimeModelOnRunEnd = this.operation(lifecycle.resetRuntimeModelOnRunEnd)
   resolveEffectiveThinkingLevel(
     override: string | undefined,
     profileId: string,
     modelRef?: { provider: string; modelId: string },
     tierThinkingLevel?: string,
   ): Promise<string | undefined> {
-    return resolveEffectiveThinkingLevel(this.ctx, override, profileId, modelRef, tierThinkingLevel)
+    return lifecycle.resolveEffectiveThinkingLevel(this.ctx, override, profileId, modelRef, tierThinkingLevel)
   }
-  alignConversationModel(
-    id: number,
-    emitEvent = false,
-    profileCache?: Map<string, Promise<Profile | undefined>>,
-    options?: { deferUnregisteredProvider?: boolean },
-  ): Promise<{ deferredProvider?: boolean }> {
-    return alignConversationModel(this.ctx, id, emitEvent, profileCache, options)
-  }
-  alignAllConversations(): Promise<void> { return alignConversations(this.ctx) }
+  alignConversationModel = this.operation(lifecycle.alignConversationModel)
+  alignAllConversations(): Promise<void> { return lifecycle.alignConversations(this.ctx) }
   async alignProfileConversations(profileId: string): Promise<void> {
     this.ctx.assertWritable()
-    return alignConversations(this.ctx, profileId)
+    return lifecycle.alignConversations(this.ctx, profileId)
   }
 
-  async createConversation(init: ConversationInit = {}): Promise<ConversationSummary> {
-    this.ctx.assertWritable()
-    return createConversation(this.ctx, init)
-  }
-  updateConversation(id: number, patch: ConversationPatch, extra?: { assertBeforeCommit?: () => void }): Promise<ConversationSummary> {
-    return this.runWritable(
-      id,
-      extra,
-      () => this.ctx.withConversationChange(id, () => updateConversationConfiguration(this.ctx, id, patch, undefined, extra?.assertBeforeCommit)),
-      // Tag writes must serialize with deletion even without an expectedStateSeq.
-      patch.tags !== undefined,
-    )
-  }
-  updateConversationGuarded(id: number, patch: ConversationPatch, guard: GuardedMutationExpectation = {}): Promise<ConversationSummary> {
-    return this.runGuarded(id, guard, () => this.ctx.withConversationChange(id, () => updateConversationConfiguration(this.ctx, id, patch, guard)))
-  }
+  createConversation = this.operation(lifecycle.createConversation)
+  // Tag writes must serialize with deletion even without an expectedStateSeq.
+  updateConversation = this.writable(update, (patch) => patch.tags !== undefined)
+  updateConversationGuarded = this.guarded(update)
   async deleteConversation(id: number, extra?: { assertBeforeCommit?: () => void; callerId?: number }): Promise<void> {
     this.ctx.assertWritable()
-    return deleteConversation(this.ctx, id, extra?.assertBeforeCommit, undefined, extra?.callerId)
+    return lifecycle.deleteConversation(this.ctx, id, extra?.assertBeforeCommit, undefined, extra?.callerId)
   }
   async deleteConversationGuarded(id: number, guard: GuardedMutationExpectation = {}, opts: { allowActive?: boolean } = {}): Promise<void> {
     this.ctx.assertWritable()
     assertGuardShape(guard)
-    return deleteConversationGuarded(this.ctx, id, guard, opts)
+    return lifecycle.deleteConversationGuarded(this.ctx, id, guard, opts)
   }
   async deleteConversations(ids: readonly number[], callerId?: number, expectedArchived?: boolean): Promise<ConversationBulkDeleteResponse> {
     this.ctx.assertWritable()
-    assertDeletionExcludesCaller(this.ctx, ids, callerId)
-    return bulkDeleteConversations(ids, (id, settled) => {
+    lifecycle.assertDeletionExcludesCaller(this.ctx, ids, callerId)
+    return lifecycle.bulkDeleteConversations(ids, (id, settled) => {
       // reserveDeletionSubtree runs this check under the subtree mutation gates before marking any node.
       const assertArchiveState = expectedArchived === undefined ? undefined : () => {
         if (isConversationArchived(requireConv(this.ctx.store, id)) !== expectedArchived) {
           throw new HelmxError('archive_state_conflict', `Conversation ${id} is ${expectedArchived ? 'no longer archived' : 'archived'}`, 409)
         }
       }
-      return deleteConversation(this.ctx, id, assertArchiveState, settled, callerId)
+      return lifecycle.deleteConversation(this.ctx, id, assertArchiveState, settled, callerId)
     })
   }
   async deleteConversationsGuarded(
@@ -365,21 +278,12 @@ export class ConversationService {
   ): Promise<ConversationBulkDeleteResponse> {
     this.ctx.assertWritable()
     assertGuardShape(guard)
-    return bulkDeleteConversations(ids, (id, settled) => deleteConversationGuarded(this.ctx, id, guard, opts, settled))
+    return lifecycle.bulkDeleteConversations(ids, (id, settled) => lifecycle.deleteConversationGuarded(this.ctx, id, guard, opts, settled))
   }
 
-  isArtifactAuthorized(conversationId: number, artifactConversationId: number): boolean {
-    return isArtifactAuthorized(this.ctx, conversationId, artifactConversationId)
-  }
-  isArtifactReadable(conversationId: number, artifactConversationId: number): boolean {
-    return isArtifactReadable(this.ctx, conversationId, artifactConversationId)
-  }
-  resolveAuthorizedAttachments(
-    conversationId: number,
-    attachmentIds: readonly string[],
-  ): Promise<Array<{ ref: ConversationAttachmentRef; metadata: ArtifactMetadata }>> {
-    return resolveAuthorizedAttachments(this.ctx, conversationId, attachmentIds)
-  }
+  isArtifactAuthorized = this.operation(submissions.isArtifactAuthorized)
+  isArtifactReadable = this.operation(submissions.isArtifactReadable)
+  resolveAuthorizedAttachments = this.operation(submissions.resolveAuthorizedAttachments)
   async createArtifact(conversationId: number, input: { name: string; bytes: Uint8Array; mimeType?: string }): Promise<ArtifactMetadata> {
     this.ctx.assertWritable()
     this.ctx.assertOpen()
@@ -390,25 +294,11 @@ export class ConversationService {
     if (!exists(conversationId)) throw new HelmxError('not_found', `conversation not found: ${conversationId}`, 404, { conversationId })
     return this.ctx.artifactsSvc.writeUploaded(conversationId, input, { conversationExists: exists })
   }
-  readAuthorizedArtifact(
-    conversationId: number,
-    artifactId: string,
-    options?: ReadArtifactOptions,
-  ): Promise<{ metadata: ArtifactMetadata; bytes: Uint8Array }> {
-    return readAuthorizedArtifact(this.ctx, conversationId, artifactId, options)
-  }
-  buildAttachmentBlock(resolved: ReadonlyArray<ResolvedAttachmentItem>): string { return buildAttachmentBlock(resolved) }
-  buildAttachmentContent(
-    effectiveText: string,
-    resolved: ReadonlyArray<ResolvedAttachmentItem>,
-    options?: { suffixText?: string },
-  ): Promise<PromptContent> {
-    return buildAttachmentContent(this.ctx, effectiveText, resolved, options)
-  }
+  readAuthorizedArtifact = this.operation(submissions.readAuthorizedArtifact)
+  buildAttachmentBlock = submissions.buildAttachmentBlock
+  buildAttachmentContent = this.operation(submissions.buildAttachmentContent)
 
-  submitInput(id: number, text: string, opts?: SubmitInputOptions): Promise<ConversationInputAdmission> {
-    return submitInput(this.ctx, id, text, opts)
-  }
+  submitInput = this.operation(submitInput)
   async deliverAgentReport(id: number, text: string, opts: HelmxAgentReportOptions): Promise<ConversationInputAdmission> {
     this.ctx.assertWritable()
     this.ctx.assertOpen()
@@ -425,63 +315,31 @@ export class ConversationService {
       throw error
     }
   }
-  continueConversation(id: number, opts?: { assertBeforeCommit?: () => void }): Promise<ConversationSubmissionAccepted> {
+  continueConversation(id: number, opts?: CommitCheck) {
     return continueConversation(this.ctx, id, opts)
   }
-  async continueConversationGuarded(id: number, guard: GuardedMutationExpectation = {}): Promise<ConversationSubmissionAccepted> {
+  async continueConversationGuarded(id: number, guard: GuardedMutationExpectation = {}) {
     this.ctx.assertWritable()
     assertGuardShape(guard)
     this.ctx.assertOpen()
     this.ctx.assertMutationGuard(id, guard)
     return continueConversation(this.ctx, id, { mutationGuard: guard })
   }
-  waitForInput(id: number, submissionId: number, signal?: AbortSignal): Promise<ConversationInputResult> {
-    return waitForInput(this.ctx, id, submissionId, signal)
-  }
-  withdrawQueuedInput(id: number, opts: { submissionId: number }, extra?: { assertBeforeCommit?: () => void }): Promise<ConversationWithdrawResponse> {
-    return this.runWritable(id, extra, () => withdrawQueuedInput(this.ctx, id, opts, undefined, extra?.assertBeforeCommit))
-  }
-  withdrawQueuedInputGuarded(id: number, opts: { submissionId: number }, guard: GuardedMutationExpectation = {}): Promise<ConversationWithdrawResponse> {
-    return this.runGuarded(id, guard, () => withdrawQueuedInput(this.ctx, id, opts, guard))
-  }
-  promoteQueuedInput(id: number, opts: { submissionId: number }, extra?: { assertBeforeCommit?: () => void }): Promise<ConversationPromoteQueuedResponse> {
-    return this.runWritable(id, extra, () => promoteQueuedInput(this.ctx, id, opts, undefined, extra?.assertBeforeCommit))
-  }
-  promoteQueuedInputGuarded(id: number, opts: { submissionId: number }, guard: GuardedMutationExpectation = {}): Promise<ConversationPromoteQueuedResponse> {
-    return this.runGuarded(id, guard, () => promoteQueuedInput(this.ctx, id, opts, guard))
-  }
-  async abortConversation(id: number, opts?: { assertBeforeCommit?: () => void }): Promise<void> {
+  waitForInput = this.operation(submissions.waitForInput)
+  withdrawQueuedInput = this.writable(submissions.withdrawQueuedInput)
+  withdrawQueuedInputGuarded = this.guarded(submissions.withdrawQueuedInput)
+  promoteQueuedInput = this.writable(submissions.promoteQueuedInput)
+  promoteQueuedInputGuarded = this.guarded(submissions.promoteQueuedInput)
+  async abortConversation(id: number, opts?: CommitCheck) {
     this.ctx.assertWritable()
-    return abortConversation(this.ctx, id, opts)
+    return submissions.abortConversation(this.ctx, id, opts)
   }
 
-  resetConversation(id: number, opts?: { handoff?: string }, extra?: { assertBeforeCommit?: () => void }): Promise<ConversationSummary> {
-    return this.runWritable(id, extra, () => resetConversation(this.ctx, id, opts, undefined, extra?.assertBeforeCommit), false)
-  }
-  resetConversationGuarded(id: number, opts?: { handoff?: string }, guard: GuardedMutationExpectation = {}): Promise<ConversationSummary> {
-    return this.runGuarded(id, guard, () => resetConversation(this.ctx, id, opts, guard))
-  }
-  compactConversation(
-    id: number,
-    opts?: { instructions?: string },
-    extra?: { assertBeforeCommit?: () => void },
-  ): Promise<{ taskId: number; conversation: ConversationSummary }> {
-    return this.runWritable(id, extra, () => compactConversation(this.ctx, id, opts, undefined, extra?.assertBeforeCommit))
-  }
-  compactConversationGuarded(
-    id: number,
-    opts?: { instructions?: string },
-    guard: GuardedMutationExpectation = {},
-  ): Promise<{ taskId: number; conversation: ConversationSummary }> {
-    return this.runGuarded(id, guard, () => compactConversation(this.ctx, id, opts, guard))
-  }
-  async forkConversation(
-    id: number,
-    opts?: ConversationForkOptions,
-  ): Promise<ConversationSummary> {
-    this.ctx.assertWritable()
-    return forkConversation(this.ctx, id, opts)
-  }
+  resetConversation: ContextOp<typeof lifecycle.resetConversation, CommitCheck> = this.writable(lifecycle.resetConversation, () => false)
+  resetConversationGuarded: ContextOp<typeof lifecycle.resetConversation, GuardedMutationExpectation> = this.guarded(lifecycle.resetConversation)
+  compactConversation: ContextOp<typeof lifecycle.compactConversation, CommitCheck> = this.writable(lifecycle.compactConversation)
+  compactConversationGuarded: ContextOp<typeof lifecycle.compactConversation, GuardedMutationExpectation> = this.guarded(lifecycle.compactConversation)
+  forkConversation = this.operation(lifecycle.forkConversation)
 
   async waitForIdle(id: number): Promise<void> {
     const conversation = await requireSdkConversation(this.ctx.harness, id)
@@ -489,22 +347,11 @@ export class ConversationService {
     await this.ctx.tracker.waitTurnSettled(id)
   }
   async getLastAssistantText(id: number): Promise<string> { return (await this.ctx.tracker.getLastAssistantText(id)) ?? '' }
-  async search(query: string, options?: SearchOptions): Promise<ConversationSearchResponse> {
+  async search(query: string, options?: SearchOptions) {
     const normalized = normalizeConversationSearchInput(query, options)
     return this.ctx.store.search(normalized.query, normalized.options)
   }
-  watchConversationFile(id: number, path: string, options: FileWatchOptions): Promise<void> {
-    return watchConversationFile(this.ctx, id, path, options)
-  }
-  readConversationFile(id: number, path: string, options?: ReadConversationFileOptions): Promise<ConversationFileContent> {
-    return this.ctx.readConversationFile(id, path, options)
-  }
-  completeConversationText(input: Parameters<typeof completeConversationText>[1]): Promise<string> {
-    return completeConversationText(this.ctx, input)
-  }
-  recover(
-    onMissingMirror: (id: number, parentConversationId: number | undefined, parentAt?: number) => Promise<void>,
-  ): Promise<{ deferredTierAlignment: boolean; tombstonesWithLiveTasks: number[] }> {
-    return recoverConversations(this.ctx, onMissingMirror)
-  }
+  watchConversationFile = this.operation(watchConversationFile)
+  completeConversationText = this.operation(submissions.completeConversationText)
+  recover = this.operation(lifecycle.recoverConversations)
 }

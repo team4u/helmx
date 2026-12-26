@@ -3,17 +3,17 @@
  */
 
 import { HelmxError, isArtifactKind, type ArtifactMetadata } from '@helmx/protocol'
-import type { SqliteExecutor } from '@earendil-works/chord/sqlite'
-import { addConvIndex, removeConvIndex } from './shared.js'
+import { ConversationRows, mirrorSql } from './shared.js'
 import type { SqliteMirrorQueue } from './write-queue.js'
 
 export type ArtifactRow = ArtifactMetadata
 
-export class ArtifactRepo {
-  private readonly artifacts = new Map<string, ArtifactRow>()
-  private readonly artifactsByConv = new Map<number, Set<string>>()
+const sql = mirrorSql('helmx_artifacts', [
+  'id', 'conversation_id', 'kind', 'name', 'path', 'mime_type', 'size', 'created_at',
+], ['conversation_id', 'created_at'])
 
-  constructor(private readonly queue: SqliteMirrorQueue) {}
+export class ArtifactRepo extends ConversationRows<ArtifactRow> {
+  constructor(queue: SqliteMirrorQueue) { super(queue, sql) }
 
   async load(): Promise<void> {
     for (const row of await this.queue.db.all<{
@@ -25,7 +25,7 @@ export class ArtifactRepo {
       mime_type: string
       size: number
       created_at: number
-    }>('SELECT id, conversation_id, kind, name, path, mime_type, size, created_at FROM helmx_artifacts')) {
+    }>(sql.select)) {
       if (!isArtifactKind(row.kind)) {
         throw new HelmxError(
           'store_data_corrupted',
@@ -34,7 +34,7 @@ export class ArtifactRepo {
           { id: row.id, kind: row.kind },
         )
       }
-      this.artifacts.set(row.id, {
+      this.index({
         id: row.id,
         conversationId: row.conversation_id,
         kind: row.kind,
@@ -44,29 +44,11 @@ export class ArtifactRepo {
         size: row.size,
         createdAt: row.created_at,
       })
-      addConvIndex(this.artifactsByConv, row.conversation_id, row.id)
     }
   }
 
   list(conversationId?: number): ArtifactRow[] {
-    if (conversationId !== undefined) {
-      const ids = this.artifactsByConv.get(conversationId)
-      if (ids === undefined || ids.size === 0) return []
-      const out: ArtifactRow[] = []
-      for (const id of ids) {
-        const row = this.artifacts.get(id)
-        if (row !== undefined) out.push({ ...row })
-      }
-      return out.sort((a, b) => a.createdAt - b.createdAt)
-    }
-    return [...this.artifacts.values()]
-      .map((a) => ({ ...a }))
-      .sort((a, b) => a.createdAt - b.createdAt)
-  }
-
-  get(id: string): ArtifactRow | undefined {
-    const row = this.artifacts.get(id)
-    return row ? { ...row } : undefined
+    return this.snapshot(conversationId)
   }
 
   put(row: ArtifactRow): void {
@@ -77,17 +59,10 @@ export class ArtifactRepo {
         kind: row.kind,
       })
     }
-    const prev = this.artifacts.get(row.id)
-    if (prev !== undefined && prev.conversationId !== row.conversationId) {
-      removeConvIndex(this.artifactsByConv, prev.conversationId, row.id)
-    }
-    this.artifacts.set(row.id, { ...row })
-    addConvIndex(this.artifactsByConv, row.conversationId, row.id)
+    this.index({ ...row })
     this.queue.enqueue(() =>
       this.queue.db.run(
-        `INSERT INTO helmx_artifacts (id, conversation_id, kind, name, path, mime_type, size, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-         ON CONFLICT(id) DO UPDATE SET kind=excluded.kind, name=excluded.name, path=excluded.path, mime_type=excluded.mime_type, size=excluded.size`,
+        sql.upsert,
         row.id,
         row.conversationId,
         row.kind,
@@ -102,24 +77,9 @@ export class ArtifactRepo {
 
   deleteByConversation(conversationId: number): string[] {
     this.queue.assertWritable()
-    const removed = this.deleteByConversationInMemory(conversationId)
-    this.queue.enqueue(() =>
-      this.queue.db.run('DELETE FROM helmx_artifacts WHERE conversation_id = ?', conversationId),
-    )
+    const removed = [...(this.byConv.get(conversationId) ?? [])]
+    this.deleteByConversationInMemory(conversationId)
+    this.queue.enqueue(() => this.deleteByConversationInTx(this.queue.db, conversationId))
     return removed
-  }
-
-  deleteByConversationInMemory(conversationId: number): string[] {
-    const ids = this.artifactsByConv.get(conversationId)
-    const removed: string[] = ids ? [...ids] : []
-    if (ids !== undefined) {
-      for (const id of ids) this.artifacts.delete(id)
-      this.artifactsByConv.delete(conversationId)
-    }
-    return removed
-  }
-
-  deleteByConversationInTx(tx: SqliteExecutor, conversationId: number): Promise<void> {
-    return tx.run('DELETE FROM helmx_artifacts WHERE conversation_id = ?', conversationId)
   }
 }

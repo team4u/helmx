@@ -3,7 +3,7 @@ import type { Models } from '@earendil-works/pi-ai'
 import type { Harness } from '@earendil-works/pi-durable'
 import { HelmxError, type AgentSpawnRequest } from '@helmx/protocol'
 import { getSdkConversation } from './sdk-ids.js'
-import { parseModelRef, resolveClampedThinkingLevel, resolveModelRefWith, type ModelRefParts, type ResolvedModelRef } from './models.js'
+import { parseModelRef, resolveClampedThinkingLevel, type ModelRefParts, type ResolvedModelRef } from './models.js'
 
 interface ForkAnchorContextMessage { role?: string; content?: unknown; toolCallId?: string }
 interface ForkAnchorContextView { entries: ReadonlyArray<{ id: number | string }>; contributions: ReadonlyArray<ReadonlyArray<ForkAnchorContextMessage>> }
@@ -41,7 +41,7 @@ export function resolveInheritedModelAndThinking(input: ForkModelAndThinkingInpu
   const rawExplicit = request.model || undefined, rawProfile = profile.model || undefined, rawParent = parentSummary?.model || undefined
   const parentModel = rawParent ? parseModelRef(rawParent) : undefined
   const winningRaw = request.fork === true ? (rawExplicit ?? (forkSameProfile ? (rawParent ?? rawProfile) : (rawProfile ?? rawParent))) : (rawExplicit ?? rawProfile)
-  const resolved = winningRaw ? resolveModelRefWith(winningRaw, resolveModelRef) : defaultModel()
+  const resolved: ReturnType<typeof defaultModel> = winningRaw ? (resolveModelRef ?? parseModelRef)(winningRaw) : defaultModel()
   const resolvedModel: ModelRefParts = { provider: resolved.provider, modelId: resolved.modelId }
   const tierThinking = resolved.tierThinkingLevel
 
