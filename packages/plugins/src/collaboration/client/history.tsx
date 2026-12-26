@@ -21,7 +21,7 @@ export function DispatchDialog({ conversationId, close, onNavigate }: { conversa
   const open = useConversationLink()
   const changes = usePluginDocState<{ revision: number }>('revision')
   const jump = (target: string) => { close(); open(target); onNavigate?.() }
-  return <ModalDialog open fullscreenOnMobile title={t('Request history', '委托记录')} meta={<MonoId value={`#${conversationId}`} />} onClose={close}>
+  return <ModalDialog open title={t('Request history', '委托记录')} meta={<MonoId value={`#${conversationId}`} />} onClose={close}>
     {changes.status !== 'ready' ? <PluginQueryState query={changes} /> : <Stack gap="md">
       <Requests conversationId={conversationId} revision={changes.data?.revision} jump={jump} />
       <Requests conversationId={conversationId} revision={changes.data?.revision} jump={jump} outgoing />

@@ -50,7 +50,7 @@ export function PortForwardRuleDialog({
     onDraftChange({ [key]: e.target.value })
 
   return (
-    <ModalDialog size="lg" fullscreenOnMobile
+    <ModalDialog size="lg"
       open={open}
       onClose={onClose}
       inline={inline}

@@ -35,7 +35,7 @@
 
 /* ---- Dockable Version History Panel ---- */
 .notes-history-panel { container-type: inline-size; }
-.notes-history-panel:not(.helmx-modal-fullscreen):not(.helmx-modal-docked) { max-width: min(1120px, 94vw); height: min(82vh, 760px); }
+.notes-history-panel:not(.helmx-modal-fullscreen, .helmx-modal-docked, .helmx-mobile-sheet) { max-width: min(1120px, 94vw); height: min(82vh, 760px); }
 .notes-history-rev-select-wrap { min-width: 190px; max-width: 340px; }
 .notes-history-rev-select-wrap > .helmx-select { width: 100%; max-width: 100%; }
 .notes-history-pager-count { color: var(--fg-muted); padding: 0 2px; }

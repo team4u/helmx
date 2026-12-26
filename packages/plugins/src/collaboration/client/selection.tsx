@@ -105,7 +105,7 @@ function SelectionDialog({ mode, heading, conversationId, entryId, text, mobile,
     }
     void action.run('dispatch', { sourceConversationId: conversationId, expectedScope, placement: 'inline', ...anchor, ...request.current })
   }
-  return <ModalDialog open fullscreenOnMobile title={heading} initialFocus="first-field" onClose={() => close()}
+  return <ModalDialog open title={heading} initialFocus="first-field" onClose={() => close()}
     closeDisabled={action.pending} onSubmit={canSubmit ? submit : undefined}
     description={dispatch ? t('A new conversation will receive only these instructions. Your draft stays here.', '新会话只会收到这份工作要求。原草稿会保留。')
       : t('The draft links to the source. A conversation is created when you send it. Existing drafts are kept.', '草稿会附上来源，首次发送时才创建会话。已有草稿会保留。')}

@@ -216,7 +216,7 @@ function CreateTerminalForm({
   )
 
   return (
-    <ModalDialog size="lg" fullscreenOnMobile
+    <ModalDialog size="lg"
       open={open} onClose={onClose} inline={inline} closeWatcher={false} initialFocus="first-field" title={t(TERMINAL_COPY.newTerminal)}
       onSubmit={canCreate ? () => void handleSubmit() : undefined}
       footer={
@@ -427,7 +427,7 @@ export function PresetManagerDialog({ open, inline, presets, onClose }: PresetMa
 
   return (
     <>
-      <ModalDialog size="lg" fullscreenOnMobile
+      <ModalDialog size="lg"
         open={open} onClose={onClose} inline={inline} closeWatcher={false} initialFocus="first-field"
         onSubmit={draft ? () => { if (canSave) void handleSave() } : undefined}
         onEscapeKeyDown={(event) => { if (draft) { event.preventDefault(); setDraft(null); setError(null) } }}

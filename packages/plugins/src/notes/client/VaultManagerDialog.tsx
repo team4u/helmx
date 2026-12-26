@@ -165,7 +165,7 @@ function VaultManagerWindow({
 
   if (mode === 'link') {
     return (
-      <ModalDialog size="md" fullscreenOnMobile
+      <ModalDialog size="md"
         open onClose={onClose} inline={inline} title={t(NOTES_COPY.linkVaultDrawerTitle)} initialFocus="first-field"
         onSubmit={() => void submitLink()}
         footer={
@@ -215,7 +215,7 @@ function VaultManagerWindow({
 
   return (
     <>
-      <ModalDialog size="md" fullscreenOnMobile
+      <ModalDialog size="md"
         open onClose={onClose} inline={inline} title={t(NOTES_COPY.manageVaultsDrawerTitle)}
         onEscapeKeyDown={(event) => { if (renaming !== null) { event.preventDefault(); setRenaming(null) } }}
         footer={

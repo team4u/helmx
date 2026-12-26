@@ -1,6 +1,6 @@
 import { useState, type ReactNode } from 'react'
 import type { ConversationSummary } from '@helmx/protocol/browser'
-import { Button, Dialog, EmptyState, List, ListRow, DialogTitle, IconButton, MobileSheet, ModalDialog, Stack } from '@helmx/ui'
+import { Button, EmptyState, IconButton, List, ListRow, ModalDialog, Stack } from '@helmx/ui'
 import { useText } from './project-model.ts'
 
 export function SaveButtons({ close, submit, disabled, pending, label }: {
@@ -17,9 +17,7 @@ export function SaveButtons({ close, submit, disabled, pending, label }: {
 export function ProjectPickerDialog({ mobile, title, pending, close, children }: {
   mobile: boolean; title: string; pending: boolean; close: () => void; children: ReactNode
 }) {
-  return mobile ? <Dialog open onOpenChange={next => { if (!next && !pending) close() }}>
-    <MobileSheet heading={<DialogTitle>{title}</DialogTitle>}>{children}</MobileSheet>
-  </Dialog> : <ModalDialog open size="sm" title={title} initialFocus="first-field" closeDisabled={pending} onClose={close}>
+  return <ModalDialog open sheet={mobile} size="sm" title={title} initialFocus={mobile ? 'container' : 'first-field'} closeDisabled={pending} onClose={close}>
     {children}
   </ModalDialog>
 }

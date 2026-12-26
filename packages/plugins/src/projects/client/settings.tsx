@@ -11,7 +11,7 @@ export function CreateProject({ close, created }: { close: () => void; created: 
   const action = usePluginAction<Project>({ onSuccess: created })
   const trimmed = name.trim()
   const submit = () => { if (trimmed && !action.pending) void action.run('create', { name: trimmed }) }
-  return <ModalDialog open fullscreenOnMobile size="sm" closeWatcher={false} initialFocus="first-field"
+  return <ModalDialog open size="sm" closeWatcher={false} initialFocus="first-field"
     title={t('New project', '新建项目')} onClose={close} closeDisabled={action.pending} onSubmit={submit}
     footer={<SaveButtons close={close} submit={submit} label={t('Create', '创建')} pending={action.pending} disabled={!trimmed} />}>
     <Field label={t('Name', '名称')} required error={action.error}>
@@ -49,7 +49,7 @@ export function ProjectSettings({ project, close, saved, deleted }: {
   const remove = t('Delete project', '删除项目')
   const archive = t('Archive project', '归档项目')
   const workspaces = base.resources.filter(r => r.kind === 'workspace')
-  return <ModalDialog open fullscreenOnMobile closeWatcher={false} initialFocus={archived ? 'container' : 'first-field'}
+  return <ModalDialog open closeWatcher={false} initialFocus={archived ? 'container' : 'first-field'}
     title={project.name} titleExtra={<Badge>{archived ? t('Archived', '已归档') : t('Settings', '设置')}</Badge>}
     meta={<MonoId value={project.id} />} onClose={close} closeDisabled={action.pending} onSubmit={canSave ? submit : undefined}
     footer={<>

@@ -69,7 +69,7 @@ export function AttachConversation({ project, directory, close, saved }: {
     projectId: project.id, conversationId, ...(fromProjectId ? { fromProjectId } : {}),
   })
   const label = t('Link conversation', '关联已有会话')
-  return <ModalDialog open fullscreenOnMobile closeWatcher={false} title={label} initialFocus="first-field" onClose={close} closeDisabled={action.pending}>
+  return <ModalDialog open closeWatcher={false} title={label} initialFocus="first-field" onClose={close} closeDisabled={action.pending}>
     <Stack gap="md">
       <SearchBox value={query} onChange={setQuery} ariaLabel={label} placeholder={t('Title, ID, profile or directory', '标题、编号、角色或目录')} />
       {action.error && <Callout tone="err">{action.error}</Callout>}
@@ -108,7 +108,7 @@ function ConversationDialog({ project, item, close, saved, revision }: {
   const remove = t('Remove from project', '移出项目')
   const setMain = main ? t('Unset main conversation', '取消主会话') : project.mainConversationId
     ? t(`Replace main conversation #${project.mainConversationId}`, `替换主会话 #${project.mainConversationId}`) : t('Set as main conversation', '设为主会话')
-  return <ModalDialog open fullscreenOnMobile closeWatcher={false} title={c.title || `#${c.id}`} meta={<MonoId value={`#${c.id}`} />}
+  return <ModalDialog open closeWatcher={false} title={c.title || `#${c.id}`} meta={<MonoId value={`#${c.id}`} />}
     titleExtra={<Badge>{bucketLabels(t)[item.bucket]}</Badge>} onClose={close} closeDisabled={action.pending}
     footer={<>
       {canEdit && <Button variant="danger" size="sm" disabled={action.pending} onClick={() => setDetach(true)}>{remove}</Button>}

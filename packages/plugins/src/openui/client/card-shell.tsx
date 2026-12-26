@@ -150,7 +150,7 @@ export function CardShell({ cardId, code, title, conversationId, detail, embedde
       {preview && <CardLayoutPreview source={{ language: 'ui', code, conversationId }} onClose={() => setPreview(false)}>
         {() => <OpenUiCardView code={code} conversationId={conversationId} readOnlyPreview initialState={workbench?.initialState} />}
       </CardLayoutPreview>}
-      {sourceOpen && <ModalDialog open onClose={() => setSourceOpen(false)} title={shellTr(locale, 'sourceDialogTitle')} size="lg" dockable fullscreenOnMobile
+      {sourceOpen && <ModalDialog open onClose={() => setSourceOpen(false)} title={shellTr(locale, 'sourceDialogTitle')} size="lg" dockable
         headerActions={<CopyButton text={code} ariaLabel={shellTr(locale, 'copySource')} />}>
         <pre className="openui-source selectable" tabIndex={0}><code>{code}</code></pre>
       </ModalDialog>}

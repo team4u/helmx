@@ -1,5 +1,5 @@
 import { useState, type ReactNode } from 'react'
-import { Dialog, DialogTitle, MobileSheet, ModalDialog, SegmentedControl } from '@helmx/ui'
+import { ModalDialog, SegmentedControl } from '@helmx/ui'
 import { usePluginClientHost } from './host-port.js'
 import { usePluginLocale } from './i18n.js'
 
@@ -31,15 +31,11 @@ export function ConversationPreview({ conversationId, entryId, title, status, ac
     ]} />
     {status}
   </>
-  const body = <>
+  return <ModalDialog open dockable sheet={mobile} size="lg" className="conversation-preview" title={<span className="sr-only">{title}</span>}
+    windowTitle={title} titleExtra={controls} headerActions={actions} flushBody onClose={onClose}>
     {visited && <div className="conversation-preview-chat" hidden={!chat}>
       <Pane key={conversationId} conversationId={conversationId} entryId={entryId} staged={chat} />
     </div>}
     {!chat && <div className="conversation-preview-files" role="region" tabIndex={0} aria-label={filesLabel}>{artifacts}</div>}
-  </>
-  return mobile ? <Dialog open onOpenChange={open => { if (!open) onClose() }}>
-    <MobileSheet className="conversation-preview" heading={<><DialogTitle className="sr-only">{title}</DialogTitle>{controls}</>}
-      headerActions={actions}>{body}</MobileSheet>
-  </Dialog> : <ModalDialog open dockable size="lg" className="conversation-preview" title={<span className="sr-only">{title}</span>}
-    windowTitle={title} titleExtra={controls} headerActions={actions} flushBody onClose={onClose}>{body}</ModalDialog>
+  </ModalDialog>
 }

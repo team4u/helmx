@@ -2,7 +2,7 @@ import { useCallback, useContext, useEffect, useLayoutEffect, useState } from 'r
 import type { ConversationHeaderSlotProps, ConversationMenuItem } from '@helmx/protocol/browser'
 import { GroupActivity, PaneShortcutContext, useConversation, useWorkbenchNavigation, usePluginAction, usePluginContext, usePluginDocState, usePluginLocale } from '@helmx/plugin-client'
 import {
-  Button, ConfirmDialog, Dialog, DialogTitle, HelmxIcon, MobileSheet,
+  Button, ConfirmDialog, HelmxIcon, ModalDialog,
   PopoverItem, SearchBox, Stack, useArrowItemNavigation,
 } from '@helmx/ui'
 import type { ProjectDirectory } from '../contracts.js'
@@ -75,11 +75,9 @@ function ProjectNavigation({ group, main, count, conversation, isSplit, mobile }
       </Button>
       <span aria-hidden="true">/</span>
     </span>
-    {mobile && sheet && <Dialog open onOpenChange={setSheet}>
-      <MobileSheet heading={<DialogTitle className="truncate">{group.label}</DialogTitle>}>
-        <ProjectOverview conversation={conversation} onNavigate={() => setSheet(false)} />
-      </MobileSheet>
-    </Dialog>}
+    {mobile && sheet && <ModalDialog open sheet title={<span className="project-overview-title truncate" title={group.label}>{group.label}</span>} onClose={() => setSheet(false)}>
+      <ProjectOverview conversation={conversation} onNavigate={() => setSheet(false)} />
+    </ModalDialog>}
   </>
 }
 

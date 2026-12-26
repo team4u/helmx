@@ -87,7 +87,7 @@ export function TriggerDetailDialog({
       : undefined
 
   return (
-    <ModalDialog size="md" fullscreenOnMobile
+    <ModalDialog size="md"
       open inline={inline} closeWatcher={false} onClose={onClose} aria-label={title} title={<span className="mono">{title}</span>}
       titleExtra={
         cronJob ? <Badge tone={cronJob.enabled ? 'ok' : 'neutral'}>{t(cronJob.enabled ? TRIGGERS_COPY.enabled : TRIGGERS_COPY.disabled)}</Badge>

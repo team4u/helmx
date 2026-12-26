@@ -6,9 +6,11 @@ import { createProxyMock, deferred } from '@helmx/test-kit'
 import { createReactDomHarness, ensureHappyDom, mustQuery, resetHappyDom } from '@helmx/test-kit/dom'
 import { PluginClientContext, PluginClientHostContext, type PluginClientHostPort } from '@helmx/plugin-client'
 import type { PluginClientContext as PluginContext, UiNoticeLevel } from '@helmx/protocol/browser'
-import type { NotesVaultInfo } from '../src/notes/client/models.ts'
+import type { NotesWorkspaceStore } from '../src/notes/client/notes-workspace-store.ts'
+import type { NoteReadResult, NotesVaultInfo } from '../src/notes/client/models.ts'
 
 ensureHappyDom()
+const { NoteInternalLinkPreview } = await import('../src/notes/client/NoteInternalLinkPreview.tsx')
 const { VaultManagerDialog } = await import('../src/notes/client/VaultManagerDialog.tsx')
 const { MoveNoteDialog } = await import('../src/notes/client/NoteOrganizeDialogs.tsx')
 const dom = createReactDomHarness({ react: React, act: (fn) => React.act(fn), loadCreateRoot: async () => (await import('react-dom/client')).createRoot })
@@ -22,10 +24,10 @@ const button = (host: ParentNode, text: string): HTMLButtonElement => {
   return match
 }
 
-function createVaultDialogHost() {
+function createNotesDialogHost(overrides: Partial<PluginClientHostPort> = {}) {
   const notices: Array<{ message: string; tone?: UiNoticeLevel }> = []
   const ctx = createProxyMock<PluginContext>({ pluginId: 'builtin:notes', locale: 'en', notify: (message: string, tone?: UiNoticeLevel) => notices.push({ message, tone }) })
-  const port = createProxyMock<PluginClientHostPort>({ subscribePrefs: () => noop, subscribeNodes: () => noop })
+  const port = createProxyMock<PluginClientHostPort>({ subscribePrefs: () => noop, subscribeNodes: () => noop, ...overrides })
   return {
     notices,
     wrap: (child: React.ReactNode) => (
@@ -37,7 +39,7 @@ function createVaultDialogHost() {
 }
 
 test('Vault manage results stay with their window and concurrent vault actions keep their own feedback', async () => {
-  const host = createVaultDialogHost()
+  const host = createNotesDialogHost()
   const work = vault('work', 'Work'), personal = vault('personal', 'Personal'), archive = vault('archive', 'Archive')
   const oldRename = deferred<NotesVaultInfo>(), newRename = deferred<NotesVaultInfo>()
   const oldUnlink = deferred(), newUnlink = deferred()
@@ -94,7 +96,7 @@ test('Vault manage results stay with their window and concurrent vault actions k
 })
 
 test('A completed rename keeps the draft belonging to another vault', async () => {
-  const host = createVaultDialogHost()
+  const host = createNotesDialogHost()
   const work = vault('work', 'Work'), personal = vault('personal', 'Personal')
   const rename = deferred<NotesVaultInfo>()
   await dom.withMountedRoot(host.wrap(
@@ -146,4 +148,36 @@ test('Move shows the folder kept after a failed move and retries without creatin
       assert.equal(closed, 1)
     },
   )
+})
+
+test('touch link preview retains its reader, outline and link focus across fullscreen changes', async () => {
+  const host = createNotesDialogHost({ markdown: { view: () => <h2 id="summary">Summary</h2>, codeBlock: () => null } })
+  const link = document.createElement('a')
+  const note = createProxyMock<NoteReadResult>({ title: 'Review', content: '## Summary' })
+  const store = createProxyMock<NotesWorkspaceStore>({ getResolveImageForNote: () => async () => null })
+  let returned: HTMLAnchorElement | undefined
+  function Preview() {
+    const [open, setOpen] = React.useState(true)
+    const focusRef = React.useRef<HTMLDivElement>(null)
+    return open && <NoteInternalLinkPreview store={store} focusRef={focusRef} onEnter={noop} onLeave={noop}
+      request={{ link, mobile: true, target: { vaultId: 'default', relPath: 'Review.md', anchor: 'summary' }, note }}
+      onClose={() => setOpen(false)} onReturnFocus={target => { returned = target }} />
+  }
+  await dom.withMountedRoot(host.wrap(<Preview />), async () => {
+    const dialog = mustQuery(document, '.notes-link-preview-sheet')
+    const reader = mustQuery<HTMLElement>(dialog, '[role="region"][aria-label="Review"]')
+    reader.scrollTop = 120
+    await dom.actClick(mustQuery(dialog, 'button[aria-label="Fullscreen"]'))
+    await dom.actClick(mustQuery(dialog, 'button[aria-label="Document outline"]'))
+    const heading = mustQuery(dialog, '[role="tree"] [data-heading-id="summary"]')
+    await dom.actKey(heading, 'Escape')
+    assert.ok(!heading.isConnected && reader.isConnected)
+    await dom.actClick(mustQuery(dialog, 'button[aria-label="Exit fullscreen"]'))
+    assert.ok(dialog.querySelector('[role="region"]') === reader)
+    assert.equal(reader.scrollTop, 120)
+    assert.ok(returned === undefined)
+    await dom.actClick(mustQuery(dialog, 'button[aria-label="Close"]'))
+    await dom.waitForCondition(() => returned === link)
+    assert.ok(!dialog.isConnected)
+  })
 })
