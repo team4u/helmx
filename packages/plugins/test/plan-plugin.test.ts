@@ -32,7 +32,7 @@ import {
   HANDOFF_GOAL_DISTILL_SYSTEM_PROMPT, assertHandoffTargetAnchor, extractHandoffCitations, formatHandoffEvidence,
   loadHandoffMaterialEntries, resolveHandoffTitle, selectBoundedHandoffEvidence, stripSelfHandoffCall, validateConfirmedHandoffDraft, validateDistilledBriefing,
 } from '../src/plan/handoff.js'
-import { MAX_PLAN_BADGE_ENTRIES, createPlanStateManager, resolveNextPreviousDraft } from '../src/plan/state.js'
+import { MAX_PLAN_BADGE_ENTRIES, resolveNextPreviousDraft } from '../src/plan/state.js'
 import { selectConversationEvidence } from '../src/conversation-evidence.js'
 import {
   MemorySessionDocStore, assertRejectsCode, deferred, makeConversationSummary,
@@ -714,16 +714,16 @@ test('lifecycle: start/reconcile/inUse/force-disable/conversation.deleted/stop, 
   for (let id = 2; id <= MAX_PLAN_BADGE_ENTRIES + 15; id += 1) {
     docMap.set(id, { conversationId: id, mode: 'normal', approved: { title: `Approved ${id}`, version: 1, artifactId: `art-${id}`, artifactName: 'plan-v1.md', approvedAt: id, handoffUsed: false } })
   }
-  let badgeState: PlanBadgesDoc = { byConversation: {} }
-  const state = createPlanStateManager({
-    ctx: { host: { getConversation: (id: number) => { if (id === 99_999) throw new HelmxError('not_found', 'gone', 404); return makeConversationSummary({ id }) }, cancelAsk: async () => {} } } as unknown as Parameters<typeof createPlanStateManager>[0]['ctx'],
-    recordDoc: { get: (cid: number) => docMap.get(cid) ?? null, set: (cid: number, v: PlanConversationRecord | null) => { if (v === null) docMap.delete(cid); else docMap.set(cid, v) }, delete: (cid: number) => { docMap.delete(cid) }, listConversationIds: () => [...docMap.keys()], flush: async () => {} } as unknown as Parameters<typeof createPlanStateManager>[0]['recordDoc'],
-    planDoc: { set: () => {}, delete: () => {}, get: () => undefined } as unknown as Parameters<typeof createPlanStateManager>[0]['planDoc'],
-    badgesDoc: { set: (doc: PlanBadgesDoc) => { badgeState = doc }, get: () => badgeState } as unknown as Parameters<typeof createPlanStateManager>[0]['badgesDoc'],
+  const sessionDocs = new MemorySessionDocStore()
+  for (const [id, record] of docMap) sessionDocs.setParsed(PLAN_PLUGIN_ID, PLAN_RECORD_DOC, id, record)
+  const badges = await openPlanHarness(t, {
+    deferServices: true, sessionDocs,
+    seedConversations: [...docMap.keys()].filter(id => id !== 99_999).map(id => makeConversationSummary({ id })),
   })
-  state.hydrateProjections()
-  assert.equal(state.listAllRecords().length, MAX_PLAN_BADGE_ENTRIES + 15)
-  assert.equal(docMap.has(99_999), false)
+  await badges.host.start()
+  const badgeState = badges.readBadgesDoc()
+  assert.equal(sessionDocs.listConversationIds(PLAN_PLUGIN_ID, PLAN_RECORD_DOC).length, MAX_PLAN_BADGE_ENTRIES + 15)
+  assert.equal(sessionDocs.get(PLAN_PLUGIN_ID, PLAN_RECORD_DOC, 99_999), undefined)
   assert.equal(Object.keys(badgeState.byConversation).length, MAX_PLAN_BADGE_ENTRIES)
   assert.equal(badgeState.byConversation['1']?.tone, 'warn')
   assert.equal(badgeState.byConversation['2'], undefined)

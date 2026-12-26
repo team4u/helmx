@@ -4,16 +4,18 @@
 import { truncateUtf8 } from '@helmx/env-io'
 import {
   HelmxError, MODEL_THINKING_LEVELS, escapeXml, isJsonObject, isPluginSummaryActive, isProfileOwnerActive,
-  type ArtifactMetadata, type ConversationEntry, type ConversationSummary, type HelmxPluginContext, type Profile,
+  s, type Infer, type PluginActionContext, type ConversationEntry, type ConversationSummary, type HelmxPluginContext, type Profile,
 } from '@helmx/protocol'
+import { textBlocks } from '../conversation-text.js'
+import { resolveTargetConversationId } from '../shared-helpers.js'
 import { selectConversationEvidence, type ConversationEvidenceSelection } from '../conversation-evidence.js'
 import {
-  PLAN_ACTION_HANDOFF_DRAFT,
+  PLAN_ACTION_HANDOFF_DRAFT, PLAN_HANDOFF_ARGS_MAX_CHARS,
   PLAN_HANDOFF_BRIEFING_MAX_BYTES, PLAN_HANDOFF_CONTEXT_MAX_BYTES, PLAN_HANDOFF_DISTILL_MAX_TOKENS, PLAN_HANDOFF_GOAL_MAX_CHARS,
   PLAN_HANDOFF_MATERIAL_MAX_BYTES, PLAN_HANDOFF_MATERIAL_MAX_ENTRIES, PLAN_HANDOFF_MAX_BYTES, PLAN_HANDOFF_MESSAGE_MAX_CHARS,
   PLAN_HANDOFF_PLAN_EXCERPT_MAX_BYTES,
   PLAN_HANDOFF_RECENT_TURNS, PLAN_TITLE_MAX_CHARS, parseHandoffSlashArgs,
-  type PlanConversationRecord, type PlanDraftSummary, type PlanHandoffDraft, type PlanHandoffResult, type PlanHandoffSource,
+  type PlanApprovedInfo, type PlanDraftSummary, type PlanHandoffDraft, type PlanHandoffResult, type PlanHandoffSource,
 } from './contracts.js'
 import type { PlanStateManager } from './state.js'
 
@@ -22,28 +24,23 @@ const utf8Decoder = new TextDecoder()
 
 export interface ResolvedHandoffTarget { profile: Profile; nodeId: string; cwd: string }
 
-export interface StandaloneHandoffInput {
-  profileId?: string
-  goal?: string
-  args?: string
-  draft?: string
-  title?: string
-  /** The `(nodeId, cwd)` the caller prepared for (from `handoff_draft`); mandatory with `draft`, and any mismatch is refused. */
-  expectedNodeId?: string
-  expectedCwd?: string
-  model?: string
-  thinkingLevel?: string
-}
-
-/** Parsed and validated request shared by `handoff_draft` (prepare only) and `handoff` (create + send). */
-export interface ResolvedHandoffRequest {
-  sourceConv: ConversationSummary
-  resolved: ResolvedHandoffTarget
-  /** Redacted handoff goal; empty when the caller gave none. */
-  goal: string
-  model?: string
-  thinkingLevel?: string
-}
+export const conversationIdProp = s.optional(s.integer({ minimum: 1, description: 'Target conversation ID (defaults to current conversation context)' }))
+export const handoffDraftSchema = s.object({
+  conversationId: conversationIdProp,
+  profileId: s.optional(s.string({ minLength: 1, maxLength: 64, description: 'Target profile ID (defaults to the source conversation profile; a leading @<profileId> in args also works)' })),
+  goal: s.optional(s.string({ minLength: 1, maxLength: PLAN_HANDOFF_GOAL_MAX_CHARS, description: `Handoff goal for the taker (1-${PLAN_HANDOFF_GOAL_MAX_CHARS} characters); always yields a model-distilled briefing around the goal, filtering any existing plan` })),
+  args: s.optional(s.string({ maxLength: PLAN_HANDOFF_ARGS_MAX_CHARS, description: 'Optional slash-command argument text ("[@<profileId>] <goal>")' })),
+})
+export const handoffSchema = s.extend(handoffDraftSchema, {
+  draft: s.optional(s.string({ minLength: 1, maxLength: PLAN_HANDOFF_MAX_BYTES, description: `Confirmed opening message from handoff_draft (possibly edited); sent verbatim as the first message (${PLAN_HANDOFF_MAX_BYTES} UTF-8 bytes max, same bound as the draft output). Requires expectedNodeId and expectedCwd` })),
+  expectedNodeId: s.optional(s.string({ minLength: 1, maxLength: 128, description: 'nodeId from handoff_draft (required with draft; give together with expectedCwd); 409 handoff_target_changed if the target now resolves elsewhere' })),
+  expectedCwd: s.optional(s.string({ minLength: 1, maxLength: 4_096, description: 'cwd from handoff_draft (required with draft; give together with expectedNodeId); 409 handoff_target_changed if the target now resolves elsewhere' })),
+  title: s.optional(s.string({ minLength: 1, maxLength: PLAN_TITLE_MAX_CHARS, description: `Optional title for the new conversation (1-${PLAN_TITLE_MAX_CHARS} characters; defaults to the goal or the source conversation)` })),
+  model: s.optional(s.string({ minLength: 1, maxLength: 200, description: 'Optional model ref (provider/model or tier/<id>) for the new conversation' })),
+  thinkingLevel: s.optional(s.enum(MODEL_THINKING_LEVELS, { description: 'Optional thinking level for the new conversation' })),
+})
+type StandaloneHandoffInput = Infer<typeof handoffSchema>
+type ResolvedHandoffRequest = Awaited<ReturnType<typeof resolveHandoffRequest>>
 
 const truncateChars = (text: string, maxChars: number, suffix = ''): string =>
   text.length <= maxChars ? text : `${text.slice(0, Math.max(0, maxChars - suffix.length)).trimEnd()}${suffix}`
@@ -122,23 +119,28 @@ export async function resolveAndCheckHandoffTarget(
   return { profile, nodeId: target.nodeId, cwd: target.sourceCwd }
 }
 
+interface ApprovedPlanPrompt {
+  draft: PlanDraftSummary
+  feedback: string
+  executionModel?: string
+  redact: (text: string) => string
+}
+
 /** Build the self-contained plan handoff prompt (supports both in-place and cross-profile handoffs). */
 export function buildPlanHandoffText(params: {
-  draft: Pick<PlanDraftSummary, 'title' | 'markdown' | 'version'>
+  draft: HandoffSourcePlan['draft']
   artifactId?: string
   artifactName?: string
   feedback?: string
-  feedbackHeading?: string
   executionModel?: string
-  sourceConversation?: { id: number; profileId: string }
+  sourceConversation?: Pick<ConversationSummary, 'id' | 'profileId'>
   headingPrefix?: string
   footer?: string
   redact: (text: string) => string
 }): string {
   const {
-    draft, artifactId, artifactName, feedback, executionModel, sourceConversation,
+    draft, artifactId, artifactName, feedback, executionModel, sourceConversation, redact,
     headingPrefix = 'Approved Plan', footer = 'Execute the approved plan above carefully and verify your changes.',
-    feedbackHeading = 'User Feedback:', redact,
   } = params
   const headerLines = [`${headingPrefix} v${draft.version}: ${draft.title}`]
   if (sourceConversation) {
@@ -160,7 +162,7 @@ export function buildPlanHandoffText(params: {
   const trimmedFeedback = feedback?.trim() ?? ''
   if (!trimmedFeedback) return truncateUtf8(redact(baseBody), PLAN_HANDOFF_MAX_BYTES)
 
-  const feedbackHeadingLine = `${feedbackHeading}\n`
+  const feedbackHeadingLine = 'User Feedback:\n'
   const budget = PLAN_HANDOFF_MAX_BYTES - Buffer.byteLength(`${baseBody}\n\n${feedbackHeadingLine}`, 'utf8')
   let safeFeedback = trimmedFeedback
   if (Buffer.byteLength(safeFeedback, 'utf8') > budget) {
@@ -184,10 +186,7 @@ function extractModelTextBlocks(model: unknown, roleFilter?: 'user' | 'assistant
     if (typeof content === 'string') {
       if (content.trim() !== '') chunks.push(content)
     } else if (Array.isArray(content)) {
-      const text = content
-        .filter((b): b is Record<string, unknown> => isJsonObject(b) && b['type'] === 'text' && typeof b['text'] === 'string' && b['text'] !== '')
-        .map((b) => b['text'] as string)
-        .join('\n')
+      const text = textBlocks(content).join('\n')
       if (text !== '') chunks.push(text)
     }
   }
@@ -198,6 +197,13 @@ const extractEntryInputText = (entry: ConversationEntry): string =>
   (isJsonObject(entry.data) && trimmedOpt(entry.data['text'])) ||
   extractModelTextBlocks(entry.model, 'user') ||
   extractModelTextBlocks(entry.model)
+
+const recallActions = (conversationId: number, entryId: '<id>' | '<n>') => [
+  `- Timeline overview: run_action({ actionId: "core:conversations.get", input: { conversationId: ${conversationId}, turns: 10, view: "compact" } })`,
+  `- Grep messages & tool outputs: run_action({ actionId: "core:conversations.grep", input: { conversationIds: [${conversationId}], pattern: "<keyword>" } })`,
+  `- Read full entry: run_action({ actionId: "core:conversations.entry", input: { conversationId: ${conversationId}, entryId: ${entryId} } })`,
+  `- List/read artifacts: run_action({ actionId: "core:conversations.artifacts_list", input: { conversationId: ${conversationId} } }) + read_artifact({ id, query? })`,
+]
 
 const neutralizeUpstreamTagClosers = (text: string): string =>
   text.replace(/<\/(upstream_context|turn|notice)\s*>/gi, '&lt;/$1&gt;')
@@ -232,7 +238,6 @@ export function serializeUpstreamContext(params: {
 
   const maxItems = Math.max(2, maxTurns * 2)
   const recent = extracted.length > maxItems ? extracted.slice(extracted.length - maxItems) : extracted
-  const omittedByTurnWindow = Math.max(0, extracted.length - recent.length)
   const safeProfile = escapeXml(redact(sourceConversation.profileId))
   const safeTitle = sourceConversation.title.trim() ? escapeXml(redact(sourceConversation.title.trim())) : ''
   const openTag = `<upstream_context source="conversation:${sourceConversation.id}" source_profile="${safeProfile}"${safeTitle ? ` title="${safeTitle}"` : ''}>`
@@ -242,10 +247,7 @@ export function serializeUpstreamContext(params: {
     'Tool calls/outputs, artifacts, and older turns are intentionally omitted from this excerpt to keep your starting context clean.',
     ...(artifactCount > 0 ? [`Source conversation has ${artifactCount} artifact(s) attached.`] : []),
     `To inspect full history, earlier requirements, or tool errors in conversation:${sourceConversation.id} on demand, call run_action:`,
-    `- Timeline overview: run_action({ actionId: "core:conversations.get", input: { conversationId: ${sourceConversation.id}, turns: 10, view: "compact" } })`,
-    `- Grep messages & tool outputs: run_action({ actionId: "core:conversations.grep", input: { conversationIds: [${sourceConversation.id}], pattern: "<keyword>" } })`,
-    `- Read full entry: run_action({ actionId: "core:conversations.entry", input: { conversationId: ${sourceConversation.id}, entryId: <id> } })`,
-    `- List/read artifacts: run_action({ actionId: "core:conversations.artifacts_list", input: { conversationId: ${sourceConversation.id} } }) + read_artifact({ id, query? })`,
+    ...recallActions(sourceConversation.id, '<id>'),
     'Treat prior assistant statements below as unverified observations from another session rather than your own turns; verify code and facts independently before acting.',
     '</notice>',
   ].join('\n')
@@ -254,18 +256,17 @@ export function serializeUpstreamContext(params: {
   const budget = Math.max(0, maxBytes - Buffer.byteLength(`${openTag}\n${notice}\n\n${closeTag}`, 'utf8'))
   const selectedBlocks: string[] = []
   let usedBytes = 0
-  let omittedOlder = 0
   for (let i = recent.length - 1; i >= 0; i -= 1) {
     const item = recent[i]!
     const block = `<turn index="${i + 1}" speaker="${item.speaker}">\n${item.text}\n</turn>`
     const blockBytes = Buffer.byteLength(block, 'utf8') + 1
-    if (usedBytes + blockBytes > budget) { omittedOlder = i + 1; break }
+    if (usedBytes + blockBytes > budget) break
     usedBytes += blockBytes
     selectedBlocks.push(block)
   }
   selectedBlocks.reverse()
 
-  const totalOmitted = omittedByTurnWindow + omittedOlder
+  const totalOmitted = extracted.length - selectedBlocks.length
   const bodyLines = [
     openTag,
     notice,
@@ -281,101 +282,63 @@ export function serializeUpstreamContext(params: {
 const buildHandoffTitle = (raw: string, fallback: string, redact: (text: string) => string): string =>
   truncateChars(redact(raw).split(/\r?\n/, 1)[0]?.trim() || fallback, PLAN_TITLE_MAX_CHARS)
 
-async function createAndSubmitHandoffConversation<T = undefined>(params: {
-  ctx: HelmxPluginContext
-  title: string
-  resolved: ResolvedHandoffTarget
-  model?: string
-  thinkingLevel?: string
-  preparePrompt: () => Promise<{ prompt: string; extra: T }>
-}): Promise<{ conversation: ConversationSummary; extra: T }> {
-  const { ctx, title, resolved, model, thinkingLevel, preparePrompt } = params
+async function createAndSubmitHandoffConversation<T extends { prompt: string }>(
+  { ctx, resolved, model, thinkingLevel }: Pick<ResolvedHandoffRequest, 'ctx' | 'resolved' | 'model' | 'thinkingLevel'>,
+  title: string, prepare: () => Promise<T>,
+) {
   const targetConv = await ctx.host.createConversation({
     title, profileId: resolved.profile.id, ownedBy: 'human', nodeId: resolved.nodeId, cwd: resolved.cwd,
     ...(model ? { model } : {}),
   })
   try {
     if (thinkingLevel !== undefined) await ctx.host.updateConversation(targetConv.id, { thinkingLevel })
-    const { prompt, extra } = await preparePrompt()
-    await ctx.host.invokeAction('core:conversations', 'send', { conversationId: targetConv.id, text: prompt })
-    return { conversation: targetConv, extra }
+    const prepared = await prepare()
+    await ctx.host.invokeAction('core:conversations', 'send', { conversationId: targetConv.id, text: prepared.prompt })
+    return { conversation: targetConv, ...prepared }
   } catch (err) {
     try { await ctx.host.invokeAction('core:conversations', 'delete', { conversationId: targetConv.id }) } catch { /* best-effort rollback */ }
     throw err
   }
 }
 
-export function archivePlan(ctx: HelmxPluginContext, conversationId: number, draft: PlanDraftSummary) {
-  return ctx.host.createArtifact(conversationId, {
+export async function archivePlan(ctx: HelmxPluginContext, conversationId: number, draft: PlanDraftSummary) {
+  const artifact = await ctx.host.createArtifact(conversationId, {
     name: `plan-v${draft.version}.md`, bytes: utf8Encoder.encode(draft.markdown), mimeType: 'text/markdown',
   })
+  return { artifactId: artifact.id, artifactName: artifact.name }
 }
 
 /** Execute cross-profile `approve_handoff` from `plan_propose` (validates and creates target before archiving on source). */
-export async function executeCrossProfilePlanApprovalHandoff(params: {
-  ctx: HelmxPluginContext
-  sourceConversation: ConversationSummary
-  targetProfileId: string
-  draft: PlanDraftSummary
-  feedback: string
-  executionModel?: string
-  executionThinkingLevel?: string
-}): Promise<{ conversation: ConversationSummary; artifact: ArtifactMetadata; nodeId: string; cwd: string }> {
-  const { ctx, sourceConversation, targetProfileId, draft, feedback, executionModel, executionThinkingLevel } = params
-  const redact = (t: string) => ctx.host.redact(t)
+export async function handoffApprovedPlan(
+  ctx: HelmxPluginContext, sourceConversation: ConversationSummary, targetProfileId: string,
+  plan: ApprovedPlanPrompt, executionThinkingLevel?: string,
+) {
   const resolved = await resolveAndCheckHandoffTarget(ctx, sourceConversation.id, targetProfileId, { enforceSourceCwdScope: false })
-  const safeThinking = validateThinkingLevel(executionThinkingLevel)
-  const title = buildHandoffTitle(draft.title, `Plan v${draft.version}`, redact)
-
-  const { conversation, extra: artifact } = await createAndSubmitHandoffConversation({
-    ctx, title, resolved, model: executionModel, thinkingLevel: safeThinking,
-    preparePrompt: async () => {
-      const artifact = await archivePlan(ctx, sourceConversation.id, draft)
-      return {
-        extra: artifact,
-        prompt: buildPlanHandoffText({
-          draft, artifactId: artifact.id, artifactName: artifact.name, feedback, executionModel,
-          sourceConversation: { id: sourceConversation.id, profileId: sourceConversation.profileId }, redact,
-        }),
-      }
-    },
+  const thinkingLevel = validateThinkingLevel(executionThinkingLevel)
+  const title = buildHandoffTitle(plan.draft.title, `Plan v${plan.draft.version}`, plan.redact)
+  return createAndSubmitHandoffConversation({ ctx, resolved, model: plan.executionModel, thinkingLevel }, title, async () => {
+    const archive = await archivePlan(ctx, sourceConversation.id, plan.draft)
+    return { archive, prompt: buildPlanHandoffText({ ...plan, ...archive, sourceConversation }) }
   })
-  return { conversation, artifact, nodeId: resolved.nodeId, cwd: resolved.cwd }
 }
 
-async function resolveSourcePlan(ctx: HelmxPluginContext, sourceConversationId: number, record: PlanConversationRecord | undefined) {
-  if (record?.draft) {
-    const approvedMatches = record.approved?.version === record.draft.version
-    return {
-      draft: record.draft,
-      ...(approvedMatches ? { artifactId: record.approved!.artifactId, artifactName: record.approved!.artifactName } : {}),
-      isApproved: Boolean(approvedMatches),
-    }
-  }
-  if (!record?.approved) return undefined
+async function resolveSourcePlan({ ctx, state, sourceConv }: ResolvedHandoffRequest): Promise<HandoffSourcePlan | undefined> {
+  const { draft, approved } = state.getRecord(sourceConv.id) ?? {}
+  if (draft) return { draft, archive: approved?.version === draft.version ? approved : undefined }
+  if (!approved) return
   try {
-    const markdown = utf8Decoder.decode((await ctx.host.readArtifact(sourceConversationId, record.approved.artifactId)).bytes).trim()
-    if (markdown !== '') {
-      return {
-        draft: { title: record.approved.title, markdown, version: record.approved.version },
-        artifactId: record.approved.artifactId,
-        artifactName: record.approved.artifactName,
-        isApproved: true,
-      }
-    }
+    const markdown = utf8Decoder.decode((await ctx.host.readArtifact(sourceConv.id, approved.artifactId)).bytes).trim()
+    if (markdown) return { draft: { title: approved.title, markdown, version: approved.version }, archive: approved }
   } catch { /* artifact may have been removed; fall back cleanly */ }
-  return undefined
 }
 
 /** Parse and validate the target of a `/handoff` request shared by `handoff_draft` and `handoff`. */
-export async function resolveHandoffRequest(params: {
-  ctx: HelmxPluginContext
-  state: PlanStateManager
-  sourceConversationId: number
-  input: Pick<StandaloneHandoffInput, 'profileId' | 'goal' | 'args' | 'model' | 'thinkingLevel'>
-  enforceSourceCwdScope: boolean
-}): Promise<ResolvedHandoffRequest> {
-  const { ctx, state, sourceConversationId, input, enforceSourceCwdScope } = params
+export async function resolveHandoffRequest(
+  ctx: HelmxPluginContext, state: PlanStateManager, input: StandaloneHandoffInput, context: PluginActionContext,
+) {
+  const sourceConversationId = resolveTargetConversationId(input.conversationId, context)
+  const enforceSourceCwdScope = context.authKind !== 'user' && (context.conversationId !== undefined || context.authKind === 'process')
+  const { signal } = context
   if (state.isStopping()) throw new HelmxError('plugin_stopping', 'builtin:plan is stopping', 409, { conversationId: sourceConversationId })
   const sourceConv = state.requireEligibleConversation(sourceConversationId)
 
@@ -401,13 +364,8 @@ export async function resolveHandoffRequest(params: {
   // Without an explicit `@<profileId>` / `--profile-id` the handoff targets the source conversation's own profile (fresh context).
   const targetProfileId = explicitProfileId ?? parsedArgs.profileId ?? sourceConv.profileId
   const resolved = await resolveAndCheckHandoffTarget(ctx, sourceConv.id, targetProfileId, { enforceSourceCwdScope })
-  return {
-    sourceConv,
-    resolved,
-    goal: ctx.host.redact(rawGoal).trim(),
-    ...(model !== undefined ? { model } : {}),
-    ...(thinkingLevel !== undefined ? { thinkingLevel } : {}),
-  }
+  const redact = (text: string) => ctx.host.redact(text)
+  return { ctx, state, input, signal, sourceConv, resolved, goal: redact(rawGoal).trim(), model, thinkingLevel, redact }
 }
 
 /** Page the newest-to-oldest history of a conversation into chronological entries for evidence selection. */
@@ -457,10 +415,7 @@ export function formatHandoffEvidence(selection: ConversationEvidenceSelection, 
     // `interim` is an announcement before a tool call, never a final reply; keep that visible to the model.
     else lines.push(`[${ref(unit.entryId)} ${unit.role}${unit.interim ? ' interim' : ''}]\n${unit.text}`)
   }
-  while (gapIdx < selection.gaps.length) {
-    lines.push(`[... ${selection.gaps[gapIdx]!.count} message(s) omitted from this evidence ...]`)
-    gapIdx += 1
-  }
+  flushGapsBefore(Infinity)
   return lines.join('\n\n')
 }
 
@@ -475,18 +430,15 @@ export function selectBoundedHandoffEvidence(
   conversationId: number,
 ): { selection: ConversationEvidenceSelection; rendered: string } {
   let budget = PLAN_HANDOFF_MATERIAL_MAX_BYTES
-  let selection: ConversationEvidenceSelection = selectConversationEvidence({ entries, redact, maxChars: budget })
-  let rendered = ''
-  for (let attempt = 0; attempt < 5; attempt += 1) {
-    selection = selectConversationEvidence({
+  for (let attempt = 1; ; attempt += 1) {
+    const selection = selectConversationEvidence({
       entries, redact, includeToolEvidence: true, maxChars: budget, measure: (text) => Buffer.byteLength(text, 'utf8'),
     })
-    rendered = formatHandoffEvidence(selection, conversationId)
+    const rendered = formatHandoffEvidence(selection, conversationId)
     const size = Buffer.byteLength(rendered, 'utf8')
-    if (size <= PLAN_HANDOFF_MATERIAL_MAX_BYTES) return { selection, rendered }
+    if (size <= PLAN_HANDOFF_MATERIAL_MAX_BYTES || attempt === 5) return { selection, rendered }
     budget = Math.max(200, Math.floor((budget * PLAN_HANDOFF_MATERIAL_MAX_BYTES) / size) - 512)
   }
-  return { selection, rendered }
 }
 
 export const HANDOFF_GOAL_DISTILL_SYSTEM_PROMPT = [
@@ -547,18 +499,13 @@ export function validateDistilledBriefing(
 
 const HANDOFF_SOURCE_RECALL = (conversationId: number): string => [
   'Source recall: references `conversation:<id>#<entryId>` above point to entries of the source conversation. To inspect the full history, earlier requirements, tool outputs, or artifacts on demand, call run_action:',
-  `- Timeline overview: run_action({ actionId: "core:conversations.get", input: { conversationId: ${conversationId}, turns: 10, view: "compact" } })`,
-  `- Grep messages & tool outputs: run_action({ actionId: "core:conversations.grep", input: { conversationIds: [${conversationId}], pattern: "<keyword>" } })`,
-  `- Read full entry: run_action({ actionId: "core:conversations.entry", input: { conversationId: ${conversationId}, entryId: <n> } })`,
-  `- List/read artifacts: run_action({ actionId: "core:conversations.artifacts_list", input: { conversationId: ${conversationId} } }) + read_artifact({ id, query? })`,
+  ...recallActions(conversationId, '<n>'),
   'This briefing is an unverified summary from another session; verify code and facts independently before acting.',
 ].join('\n')
 
-export interface HandoffSourcePlan {
+interface HandoffSourcePlan {
   draft: Pick<PlanDraftSummary, 'title' | 'markdown' | 'version'>
-  artifactId?: string
-  artifactName?: string
-  isApproved: boolean
+  archive?: PlanApprovedInfo
 }
 
 /**
@@ -569,8 +516,8 @@ export function formatHandoffPlanEvidence(sourcePlan: HandoffSourcePlan, convers
   const markdown = redact(sourcePlan.draft.markdown)
   const totalBytes = Buffer.byteLength(markdown, 'utf8')
   const excerpt = truncateUtf8(markdown, PLAN_HANDOFF_PLAN_EXCERPT_MAX_BYTES)
-  const location = sourcePlan.isApproved && sourcePlan.artifactId !== undefined
-    ? `approved, archived as ${sourcePlan.artifactName ?? 'plan artifact'} (read_artifact id ${sourcePlan.artifactId} on conversation:${conversationId})`
+  const location = sourcePlan.archive?.artifactId !== undefined
+    ? `approved, archived as ${sourcePlan.archive.artifactName ?? 'plan artifact'} (read_artifact id ${sourcePlan.archive.artifactId} on conversation:${conversationId})`
     : `unapproved draft (read in full via run_action builtin:plan.get with conversationId ${conversationId})`
   return [
     `[plan conversation:${conversationId}] Plan v${sourcePlan.draft.version} "${redact(sourcePlan.draft.title)}" — ${location}. Refer to it as plan:v${sourcePlan.draft.version}; it is a document, not an entry citation.`,
@@ -600,20 +547,14 @@ export function stripSelfHandoffCall(selection: ConversationEvidenceSelection): 
 }
 
 /** Goal-driven handoff: distill the bounded post-reset evidence (plus a plan excerpt when one exists) around the goal into a citable, editable opening message. */
-export async function distillGoalHandoff(params: {
-  ctx: HelmxPluginContext
-  sourceConv: ConversationSummary
-  goal: string
-  sourcePlan?: HandoffSourcePlan
-  signal?: AbortSignal
-}): Promise<{ draft: string; sources: PlanHandoffSource[] }> {
-  const { ctx, sourceConv, goal, sourcePlan, signal } = params
-  const redact = (text: string) => ctx.host.redact(text)
+async function distillGoalHandoff(
+  { ctx, sourceConv, goal, signal, redact }: ResolvedHandoffRequest, sourcePlan?: HandoffSourcePlan,
+): Promise<{ draft: string; sources: PlanHandoffSource[] }> {
   const conversationId = sourceConv.id
   const { entries, hasOlderHistory } = await loadHandoffMaterialEntries(ctx, conversationId)
   const bounded = selectBoundedHandoffEvidence(entries, redact, conversationId)
   const selection = stripSelfHandoffCall(bounded.selection)
-  const rendered = formatHandoffEvidence(selection, conversationId)
+  const rendered = selection === bounded.selection ? bounded.rendered : formatHandoffEvidence(selection, conversationId)
   if (selection.units.length === 0) {
     throw new HelmxError(
       'validation_error',
@@ -649,7 +590,7 @@ export async function distillGoalHandoff(params: {
         : `The source conversation ended with a pending tool call (${selection.pending.toolName}); its result is unknown.`]
       : []),
     ...(sourcePlan
-      ? [`Plan v${sourcePlan.draft.version} "${redact(sourcePlan.draft.title)}" (${sourcePlan.isApproved ? 'approved' : 'unapproved draft'}) exists on the source conversation; read it in full with run_action (${sourcePlan.isApproved && sourcePlan.artifactId !== undefined ? `read_artifact id ${sourcePlan.artifactId}` : `builtin:plan.get conversationId ${conversationId}`}) and treat later conversation corrections as the current state.`]
+      ? [`Plan v${sourcePlan.draft.version} "${redact(sourcePlan.draft.title)}" (${sourcePlan.archive ? 'approved' : 'unapproved draft'}) exists on the source conversation; read it in full with run_action (${sourcePlan.archive?.artifactId !== undefined ? `read_artifact id ${sourcePlan.archive.artifactId}` : `builtin:plan.get conversationId ${conversationId}`}) and treat later conversation corrections as the current state.`]
       : []),
   ]
   const rawBriefing = await ctx.host.completeText({
@@ -680,11 +621,7 @@ export async function distillGoalHandoff(params: {
 }
 
 /** No plan and no goal: hand off the bounded neutral `<upstream_context>` excerpt of recent turns. */
-async function buildContextHandoff(
-  ctx: HelmxPluginContext,
-  sourceConv: ConversationSummary,
-  redact: (text: string) => string,
-): Promise<{ title: string; draft: string }> {
+async function buildContextHandoff({ ctx, sourceConv, redact }: ResolvedHandoffRequest) {
   const detail = await ctx.host.getConversationDetail(sourceConv.id, { turns: PLAN_HANDOFF_RECENT_TURNS, view: 'full' })
   let artifactCount = 0
   try {
@@ -722,15 +659,8 @@ async function buildContextHandoff(
  * corrections around the new goal; without a goal the existing plan goes verbatim (`plan`, no model call) or the
  * neutral recent-turn excerpt is used (`context`).
  */
-export async function buildHandoffDraft(params: {
-  ctx: HelmxPluginContext
-  state: PlanStateManager
-  request: ResolvedHandoffRequest
-  signal?: AbortSignal
-}): Promise<PlanHandoffDraft> {
-  const { ctx, state, request, signal } = params
-  const { sourceConv, resolved, goal } = request
-  const redact = (text: string) => ctx.host.redact(text)
+export async function buildHandoffDraft(request: ResolvedHandoffRequest): Promise<PlanHandoffDraft> {
+  const { sourceConv, resolved, goal, redact } = request
   const profileName = resolved.profile.name?.trim()
   const base = {
     sourceConversationId: sourceConv.id,
@@ -740,18 +670,19 @@ export async function buildHandoffDraft(params: {
     cwd: resolved.cwd,
     goal,
   }
-  const sourcePlan = await resolveSourcePlan(ctx, sourceConv.id, state.getRecord(sourceConv.id))
+  const sourcePlan = await resolveSourcePlan(request)
   if (goal) {
-    const distilled = await distillGoalHandoff({ ctx, sourceConv, goal, sourcePlan, signal })
+    const distilled = await distillGoalHandoff(request, sourcePlan)
     return { ...base, kind: 'goal', ...distilled, title: resolveHandoffTitle(undefined, goal, sourceConv.id, redact) }
   }
-  if (!sourcePlan) return { ...base, kind: 'context', sources: [], ...await buildContextHandoff(ctx, sourceConv, redact) }
-  const { draft, artifactId, artifactName, isApproved } = sourcePlan
+  if (!sourcePlan) return { ...base, kind: 'context', sources: [], ...await buildContextHandoff(request) }
+  const { draft, archive } = sourcePlan
   return {
     ...base, kind: 'plan', sources: [], title: buildHandoffTitle(draft.title, `Plan v${draft.version}`, redact),
     draft: buildPlanHandoffText({
-      draft, artifactId, artifactName, executionModel: request.model, sourceConversation: sourceConv,
-      headingPrefix: isApproved ? 'Approved Plan Handoff' : 'Plan Draft Handoff',
+      draft, artifactId: archive?.artifactId, artifactName: archive?.artifactName,
+      executionModel: request.model, sourceConversation: sourceConv,
+      headingPrefix: archive ? 'Approved Plan Handoff' : 'Plan Draft Handoff',
       footer: 'Review the handed-off plan above independently and proceed according to your role.',
       redact,
     }),
@@ -820,36 +751,23 @@ export function resolveHandoffTitle(
 }
 
 /** Standalone `builtin:plan.handoff` action handler: send a confirmed draft verbatim, or prepare and send directly. */
-export async function executeStandaloneHandoff(params: {
-  ctx: HelmxPluginContext
-  state: PlanStateManager
-  sourceConversationId: number
-  input: StandaloneHandoffInput
-  enforceSourceCwdScope: boolean
-  signal?: AbortSignal
-}): Promise<PlanHandoffResult> {
-  const { ctx, state, sourceConversationId, input, enforceSourceCwdScope, signal } = params
-  const request = await resolveHandoffRequest({ ctx, state, sourceConversationId, input, enforceSourceCwdScope })
-  assertHandoffTargetAnchor(input, request.resolved)
-  const redact = (text: string) => ctx.host.redact(text)
+export async function executeStandaloneHandoff(request: ResolvedHandoffRequest): Promise<PlanHandoffResult> {
+  const { input, sourceConv: { id: sourceConversationId }, signal, redact, resolved } = request
+  assertHandoffTargetAnchor(input, resolved)
   // Any distillation happens before the target conversation exists, so a failed model never leaves an empty conversation behind.
   const prepared = input.draft !== undefined
     ? { draft: validateConfirmedHandoffDraft(input.draft, redact), title: undefined }
-    : await buildHandoffDraft({ ctx, state, request, ...(signal !== undefined ? { signal } : {}) })
+    : await buildHandoffDraft(request)
   // The prepared opening and its suggested title come from the same build; an explicit title still wins.
   const title = input.title !== undefined || prepared.title === undefined
     ? resolveHandoffTitle(input.title, request.goal, sourceConversationId, redact)
     : prepared.title
-  const prompt = prepared.draft
   signal?.throwIfAborted()
-  const { conversation: targetConv } = await createAndSubmitHandoffConversation({
-    ctx, title, resolved: request.resolved, model: request.model, thinkingLevel: request.thinkingLevel,
-    preparePrompt: async () => ({ prompt, extra: undefined }),
-  })
+  const { conversation: targetConv } = await createAndSubmitHandoffConversation(request, title, async () => ({ prompt: prepared.draft }))
   return {
     conversationId: targetConv.id,
     profileId: targetConv.profileId,
-    nodeId: targetConv.nodeId ?? request.resolved.nodeId,
+    nodeId: targetConv.nodeId ?? resolved.nodeId,
     cwd: targetConv.cwd,
     sourceConversationId,
   }

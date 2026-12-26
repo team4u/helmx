@@ -16,7 +16,7 @@ import {
   compareCodeUnit, compileValidator, formatValidationIssues, isJsonObject,
   isValidExternalPluginId, isValidModelTierId, isValidProfileId, parseModelTierRef, s,
   validateProfileInput, validatePromptTemplate,
-  type HelmxHostKitSyncApi, type HelmxHostProfilesPort,
+  type CompiledSchemaValidator, type HelmxHostKitSyncApi, type HelmxHostProfilesPort,
   type KitsStateFile, type KitSyncScope, type ModelTierSpec, type PluginPackageRecord, type PluginSummary,
   type PortableProfileSnapshot,
   type PortableTemplateModelPreset, type PortableTemplateSnapshot,
@@ -335,9 +335,10 @@ const kitManifestValidator = compileValidator(
     templates: s.optional(s.string()),
   }),
 )
-const upstreamProfileValidator = compileValidator(s.object({ modelHint: s.optional(s.string()) }, { additionalProperties: true }))
+const portableFields = s.object({ modelHint: s.optional(s.string()) }, { additionalProperties: true })
+const upstreamProfileValidator = compileValidator(portableFields)
 const upstreamTemplatesValidator = compileValidator(
-  s.object({ templates: s.array(s.object({ modelHint: s.optional(s.string()) }, { additionalProperties: true }), { maxItems: GLOBAL_TEMPLATES_MAX_ITEMS }) }),
+  s.object({ templates: s.array(portableFields, { maxItems: GLOBAL_TEMPLATES_MAX_ITEMS }) }),
 )
 
 function parseSyncedSnapshotMap<TRecord extends { baseDigest: string; base: { id: string }; baseModelPreset?: unknown }>(
@@ -392,22 +393,11 @@ interface LoadedUpstreamPlugin {
   readonly embeddedDigest?: string
   readonly remotePathUnsupported?: boolean
 }
-interface LoadedKitBundle {
-  readonly skillId: string
-  readonly skillSource?: 'data' | 'agents' | 'node'
-  readonly manifest: SkillKitManifest
-  readonly profiles: LoadedUpstreamProfile[]
-  readonly templates: LoadedUpstreamTemplate[]
-  readonly plugins: LoadedUpstreamPlugin[]
-}
-
-type SchemaValidator<T> = { check(v: unknown): v is T; errors(v: unknown): Parameters<typeof formatValidationIssues>[0] }
-
 function parseValidatedJson<T>(
   rawText: string,
   jsonLabel: string,
   schemaLabel: string,
-  validator: SchemaValidator<T>,
+  validator: CompiledSchemaValidator<T>,
   jsonDetails: Record<string, unknown>,
   schemaDetails: Record<string, unknown> = jsonDetails,
 ): T {
@@ -441,7 +431,7 @@ function buildLoadedPortableAsset<S extends PortableProfileSnapshot | PortableTe
 
 function parseKitManifestJson(rawText: string, skillId: string): SkillKitManifest {
   const parsed = parseValidatedJson(rawText, `${SKILL_KIT_MANIFEST_PATH} of skill '${skillId}'`, SKILL_KIT_MANIFEST_PATH, kitManifestValidator, { skillId })
-  const version = parsed.version !== undefined ? parsed.version.trim() : undefined
+  const version = parsed.version?.trim()
   if (version === '') throw kitErr('kit_manifest_invalid', `${SKILL_KIT_MANIFEST_PATH} version must be a non-empty string`, 400, { skillId })
 
   const assertNotDup = (seen: Set<string>, kind: 'plugin' | 'profile', id: string): void => {
@@ -449,34 +439,28 @@ function parseKitManifestJson(rawText: string, skillId: string): SkillKitManifes
     seen.add(id)
   }
 
-  let plugins: SkillKitPluginEntry[] | undefined
-  if (parsed.plugins !== undefined) {
-    const seen = new Set<string>()
-    plugins = parsed.plugins.map((item, i) => {
-      if (!isValidExternalPluginId(item.id)) {
-        throw kitErr('kit_manifest_invalid', `plugins[${i}].id '${item.id}' is invalid (must be an external plugin ID; builtin:/core: forbidden)`, 400, { skillId, index: i, pluginId: item.id })
-      }
-      assertNotDup(seen, 'plugin', item.id)
-      const hasSource = item.source !== undefined
-      if (hasSource === (item.path !== undefined)) {
-        throw kitErr('kit_manifest_invalid', `plugins[${i}] ('${item.id}') must declare exactly one of 'source' or 'path'`, 400, { skillId, pluginId: item.id })
-      }
-      return hasSource
-        ? { id: item.id, source: assertRemotePluginSource(item.source, 'kit_manifest_invalid') }
-        : { id: item.id, path: assertSafeKitRelativePath(item.path, `plugins[${i}].path`) }
-    })
-  }
+  const pluginIds = new Set<string>()
+  const plugins = parsed.plugins?.map((item, i) => {
+    if (!isValidExternalPluginId(item.id)) {
+      throw kitErr('kit_manifest_invalid', `plugins[${i}].id '${item.id}' is invalid (must be an external plugin ID; builtin:/core: forbidden)`, 400, { skillId, index: i, pluginId: item.id })
+    }
+    assertNotDup(pluginIds, 'plugin', item.id)
+    const hasSource = item.source !== undefined
+    if (hasSource === (item.path !== undefined)) {
+      throw kitErr('kit_manifest_invalid', `plugins[${i}] ('${item.id}') must declare exactly one of 'source' or 'path'`, 400, { skillId, pluginId: item.id })
+    }
+    return hasSource
+      ? { id: item.id, source: assertRemotePluginSource(item.source, 'kit_manifest_invalid') }
+      : { id: item.id, path: assertSafeKitRelativePath(item.path, `plugins[${i}].path`) }
+  })
 
-  let profiles: SkillKitProfileEntry[] | undefined
-  if (parsed.profiles !== undefined) {
-    const seen = new Set<string>()
-    profiles = parsed.profiles.map((item, i) => {
-      if (!isValidProfileId(item.id)) throw kitErr('kit_manifest_invalid', `profiles[${i}].id '${item.id}' is not a valid profile ID`, 400, { skillId, index: i, profileId: item.id })
-      if (item.id === DEFAULT_PROFILE_ID) throw kitErr('kit_manifest_invalid', `companion kit cannot target reserved default profile '${DEFAULT_PROFILE_ID}'`, 400, { skillId, profileId: item.id })
-      assertNotDup(seen, 'profile', item.id)
-      return { id: item.id, path: assertSafeKitRelativePath(item.path, `profiles[${i}].path`) }
-    })
-  }
+  const profileIds = new Set<string>()
+  const profiles = parsed.profiles?.map((item, i) => {
+    if (!isValidProfileId(item.id)) throw kitErr('kit_manifest_invalid', `profiles[${i}].id '${item.id}' is not a valid profile ID`, 400, { skillId, index: i, profileId: item.id })
+    if (item.id === DEFAULT_PROFILE_ID) throw kitErr('kit_manifest_invalid', `companion kit cannot target reserved default profile '${DEFAULT_PROFILE_ID}'`, 400, { skillId, profileId: item.id })
+    assertNotDup(profileIds, 'profile', item.id)
+    return { id: item.id, path: assertSafeKitRelativePath(item.path, `profiles[${i}].path`) }
+  })
 
   return omitUndefined({
     schemaVersion: SKILL_KIT_SCHEMA_VERSION,
@@ -504,34 +488,30 @@ function parseUpstreamProfileBundle(
   if (Object.hasOwn(obj, 'id') && obj['id'] !== entry.id) {
     throw kitErr('kit_manifest_invalid', `companion profile '${entry.id}' profile.json.id ('${String(obj['id'])}') does not match kit.json entry id`, 400, { skillId, profileId: entry.id })
   }
-  const cleaned: Record<string, unknown> = { ...obj, id: entry.id }
-  const initialHint = raw.modelHint?.trim() || undefined
-  delete cleaned['modelHint']
+  const { modelHint, ...fields } = raw
 
   let validated: Profile
   try {
-    validated = validateProfileInput(cleaned)
+    validated = validateProfileInput({ ...fields, id: entry.id })
   } catch (err) {
     throw kitErr('kit_manifest_invalid', `companion profile '${entry.id}' validation failed: ${errorMessageOf(err)}`, 400, { skillId, profileId: entry.id })
   }
-  return buildLoadedPortableAsset(skillId, 'profile', toPortableProfileSnapshot(validated, systemMdText), validated, initialHint)
+  return buildLoadedPortableAsset(skillId, 'profile', toPortableProfileSnapshot(validated, systemMdText), validated, modelHint?.trim() || undefined)
 }
 
 function parseUpstreamTemplatesBundle(skillId: string, templatesPath: string, templatesJsonText: string): LoadedUpstreamTemplate[] {
   const raw = parseValidatedJson(templatesJsonText, `'${templatesPath}'`, `'${templatesPath}'`, upstreamTemplatesValidator, { skillId, path: templatesPath })
   const seenIds = new Set<string>()
   return raw.templates.map((item, i) => {
-    const cleaned: Record<string, unknown> = { ...(item as Record<string, unknown>) }
-    const initialHint = item.modelHint?.trim() || undefined
-    delete cleaned['modelHint']
-    const validated = validatePromptTemplate(cleaned, {
+    const { modelHint, ...fields } = item
+    const validated = validatePromptTemplate(fields, {
       fail: (msg) => { throw kitErr('kit_manifest_invalid', `'${templatesPath}' templates[${i}]: ${msg}`, 400, { skillId, path: templatesPath, index: i }) },
     })
     if (seenIds.has(validated.id)) {
       throw kitErr('kit_duplicate_asset_id', `'${templatesPath}' declares duplicate template id '${validated.id}'`, 400, { skillId, kind: 'template', id: validated.id })
     }
     seenIds.add(validated.id)
-    return buildLoadedPortableAsset(skillId, 'template', toPortableTemplateSnapshot(validated), validated, initialHint)
+    return buildLoadedPortableAsset(skillId, 'template', toPortableTemplateSnapshot(validated), validated, modelHint?.trim() || undefined)
   })
 }
 
@@ -621,54 +601,24 @@ function reconcilePluginStatusItem(input: {
   })
 }
 
-function buildRecordedAssetMap<TUpstream extends { id: string }, TRecord>(opts: {
-  upstreams: readonly TUpstream[]
-  explicit?: ReadonlySet<string>
-  prev?: Readonly<Record<string, TRecord>>
-  resolve: (upstream: TUpstream, prevRec: TRecord | undefined, isExplicit: boolean) => TRecord | undefined
-}): Record<string, TRecord> {
-  const out: Record<string, TRecord> = {}
-  for (const upstream of opts.upstreams) {
-    const prevRec = opts.prev?.[upstream.id]
-    if (opts.explicit && !opts.explicit.has(upstream.id)) {
-      if (prevRec !== undefined) out[upstream.id] = prevRec
-      continue
+/** Validate requested IDs before loading local catalogs. Resolve ownership and baselines only under the ledger lock. */
+function selectKitAssets<T extends { id: string }>(skillId: string, kind: 'profile' | 'template' | 'plugin', assets: readonly T[], ids?: readonly string[]) {
+  const selected = ids && new Set(ids)
+  if (selected) {
+    const declared = new Set(assets.map(asset => asset.id))
+    for (const id of selected) {
+      if (!declared.has(id)) throw kitErr('validation_error', `${kind} '${id}' is not declared in '${skillId}' ${SKILL_KIT_MANIFEST_PATH}`, 400, { skillId, [`${kind}Id`]: id })
     }
-    const nextRec = opts.resolve(upstream, prevRec, opts.explicit !== undefined)
-    if (nextRec !== undefined) out[upstream.id] = nextRec
   }
-  return out
-}
-
-function recordPortableAssets<T extends Baseline, L>(opts: {
-  skillId: string; kind: 'profile' | 'template'
-  upstreams: readonly LoadedPortableAsset<T>[]
-  explicit?: ReadonlySet<string>; owners: ReadonlyMap<string, string>
-  locals: ReadonlyMap<string, L>; prev?: Readonly<Record<string, T>>
-  getManagedBy?: (local: L) => string | undefined
-}): Record<string, T> {
-  const idField = `${opts.kind}Id`
-  return buildRecordedAssetMap({
-    upstreams: opts.upstreams, explicit: opts.explicit, prev: opts.prev,
-    resolve: (upstream, prevRec, isExplicit) => {
-      const otherOwner = opts.owners.get(upstream.id)
-      if (otherOwner !== undefined) {
-        if (isExplicit) throw kitErr('kit_asset_owned_by_other', `${opts.kind} '${upstream.id}' is already owned by companion kit '${otherOwner}'`, 409, { skillId: opts.skillId, [idField]: upstream.id, ownerSkillId: otherOwner })
-        return undefined
-      }
-      const local = opts.locals.get(upstream.id)
-      if (local === undefined) {
-        if (isExplicit) throw kitErr('kit_asset_not_installed', `${opts.kind} '${upstream.id}' does not exist locally yet; ${opts.kind === 'profile' ? 'create' : 'save'} it before recording baseline`, 409, { skillId: opts.skillId, [idField]: upstream.id })
-        return prevRec // Preserve deleted_locally baseline so future updates never resurrect a user-deleted asset.
-      }
-      const managedBy = opts.getManagedBy?.(local)
-      if (managedBy !== undefined) {
-        if (isExplicit) throw kitErr('profile_managed_by_plugin', `profile '${upstream.id}' is managed by '${managedBy}' and cannot be claimed by a kit`, 403, { skillId: opts.skillId, profileId: upstream.id, managedByPlugin: managedBy })
-        return undefined
-      }
-      return upstream.record
-    },
-  })
+  return function record<R>(previous: Record<string, R> | undefined, resolve: (asset: T, prior: R | undefined, explicit: boolean) => R | undefined) {
+    const records: Record<string, R> = {}
+    for (const asset of assets) {
+      const prior = previous?.[asset.id]
+      const next = selected && !selected.has(asset.id) ? prior : resolve(asset, prior, selected !== undefined)
+      if (next !== undefined) records[asset.id] = next
+    }
+    return records
+  }
 }
 
 // --- Two-tier secret scanner & export helpers ---
@@ -794,7 +744,7 @@ export class KitSyncEngine {
     }
   }
 
-  private async loadKitBundle(skill: SkillSummary, scope: KitSyncScope): Promise<LoadedKitBundle> {
+  private async loadKitBundle(skill: SkillSummary, scope: KitSyncScope) {
     const localSkillDir = this.deps.kitSync.resolveLocalSkillDir(skill, scope)
     const readKitFile = async (relPath: string): Promise<string> => {
       try {
@@ -823,7 +773,7 @@ export class KitSyncEngine {
       const resolvedPath = walkSafeSkillPath(localSkillDir, relPath, skill.id, 'dir').targetReal
       return { id: entry.id, path: relPath, resolvedPath, sourceKey: `path:${relPath}`, embeddedDigest: hashAndVerifyEmbeddedPluginDir(resolvedPath, skill.id, relPath) }
     })
-    return omitUndefined({ skillId: skill.id, skillSource: skill.source, manifest, profiles, templates, plugins })
+    return { manifest, profiles, templates, plugins }
   }
 
   private resolveMissingTier(modelRef: string | undefined, tiers: Readonly<Record<string, ModelTierSpec>>): string | undefined {
@@ -848,7 +798,7 @@ export class KitSyncEngine {
     const kits: SkillKitStatusSummary[] = []
     for (const skill of visibleSkills) {
       if (!this.hasKitCandidate(skill, this.deps.kitSync.resolveLocalSkillDir(skill, scope))) continue
-      let bundle: LoadedKitBundle
+      let bundle: Awaited<ReturnType<typeof this.loadKitBundle>>
       try {
         bundle = await this.loadKitBundle(skill, scope)
       } catch (err) {
@@ -922,50 +872,54 @@ export class KitSyncEngine {
     }
 
     const bundle = await this.loadKitBundle(skill, scope)
-    const declaredChecks: ReadonlyArray<['profile' | 'template' | 'plugin', readonly string[] | undefined, Set<string>]> = [
-      ['profile', input.profiles, new Set(bundle.profiles.map((p) => p.id))],
-      ['template', input.templates, new Set(bundle.templates.map((t) => t.id))],
-      ['plugin', input.plugins, new Set(bundle.plugins.map((p) => p.id))],
-    ]
-    for (const [kind, ids, valid] of declaredChecks) {
-      for (const id of ids ?? []) {
-        if (!valid.has(id)) throw kitErr('validation_error', `${kind} '${id}' is not declared in '${input.id}' ${SKILL_KIT_MANIFEST_PATH}`, 400, { skillId: input.id, [`${kind}Id`]: id })
-      }
-    }
-
+    const recordProfiles = selectKitAssets(input.id, 'profile', bundle.profiles, input.profiles)
+    const recordTemplates = selectKitAssets(input.id, 'template', bundle.templates, input.templates)
+    const recordPlugins = selectKitAssets(input.id, 'plugin', bundle.plugins, input.plugins)
     const catalogs = await this.loadLocalCatalogs()
-    const toSet = (ids?: readonly string[]) => (ids !== undefined ? new Set(ids) : undefined)
 
     const nextState = await this.deps.withFileLock(this.statePath, async () => {
       const stateFile = await this.readStateUnlocked()
       const prevKit = stateFile.kits[input.id]
       const owners = indexKitAssetOwners(stateFile.kits, input.id)
 
+      const skillId = input.id
+      function portable<T extends Baseline>(kind: 'profile' | 'template', asset: LoadedPortableAsset<T>, prior: T | undefined, explicit: boolean) {
+        const { id } = asset
+        const section = kind === 'profile' ? 'profiles' : 'templates'
+        const ownerSkillId = owners[section].get(id)
+        const details = { skillId, [`${kind}Id`]: id }
+        if (ownerSkillId !== undefined) {
+          if (explicit) throw kitErr('kit_asset_owned_by_other', `${kind} '${id}' is already owned by companion kit '${ownerSkillId}'`, 409, { ...details, ownerSkillId })
+          return
+        }
+        if (!catalogs[section].has(id)) {
+          if (explicit) throw kitErr('kit_asset_not_installed', `${kind} '${id}' does not exist locally yet; ${kind === 'profile' ? 'create' : 'save'} it before recording baseline`, 409, details)
+          return prior // Preserve deleted_locally so updates never resurrect a user-deleted asset.
+        }
+        const managedByPlugin = kind === 'profile' ? catalogs.profiles.get(id)?.managedByPlugin : undefined
+        if (managedByPlugin !== undefined) {
+          if (explicit) throw kitErr('profile_managed_by_plugin', `profile '${id}' is managed by '${managedByPlugin}' and cannot be claimed by a kit`, 403, { ...details, managedByPlugin })
+          return
+        }
+        return asset.record
+      }
+
       const updated: SyncedKitState = {
-        skillId: input.id,
+        skillId,
         syncedAt: (this.deps.now ?? Date.now)(),
-        profiles: recordPortableAssets({
-          skillId: input.id, kind: 'profile', upstreams: bundle.profiles,
-          explicit: toSet(input.profiles), owners: owners.profiles, locals: catalogs.profiles, prev: prevKit?.profiles,
-          getManagedBy: (p) => p.managedByPlugin,
-        }),
-        templates: recordPortableAssets({
-          skillId: input.id, kind: 'template', upstreams: bundle.templates,
-          explicit: toSet(input.templates), owners: owners.templates, locals: catalogs.templates, prev: prevKit?.templates,
-        }),
-        plugins: buildRecordedAssetMap<LoadedUpstreamPlugin, SyncedKitPluginRecord>({
-          upstreams: bundle.plugins, explicit: toSet(input.plugins), prev: prevKit?.plugins,
-          resolve: (upstream, _prevRec, isExplicit) => {
-            if (upstream.remotePathUnsupported) {
-              if (isExplicit) throw kitErr('remote_plugin_path_unsupported', `plugin '${upstream.id}' uses embedded path '${upstream.path}' on a remote node and cannot be recorded as installed from Hub`, 400, { skillId: input.id, pluginId: upstream.id })
-              return undefined
-            }
-            if (!catalogs.plugins.has(upstream.id)) {
-              if (isExplicit) throw kitErr('kit_plugin_not_installed', `plugin '${upstream.id}' is not installed on Hub yet; install it before recording baseline`, 409, { skillId: input.id, pluginId: upstream.id })
-              return undefined
-            }
-            return omitUndefined({ approvedSourceKey: upstream.sourceKey, embeddedDigest: upstream.embeddedDigest })
-          },
+        profiles: recordProfiles(prevKit?.profiles, (asset, prior, explicit) => portable('profile', asset, prior, explicit)),
+        templates: recordTemplates(prevKit?.templates, (asset, prior, explicit) => portable('template', asset, prior, explicit)),
+        plugins: recordPlugins(prevKit?.plugins, (plugin, _prior, explicit) => {
+          const pluginId = plugin.id
+          if (plugin.remotePathUnsupported) {
+            if (explicit) throw kitErr('remote_plugin_path_unsupported', `plugin '${pluginId}' uses embedded path '${plugin.path}' on a remote node and cannot be recorded as installed from Hub`, 400, { skillId, pluginId })
+            return
+          }
+          if (!catalogs.plugins.has(pluginId)) {
+            if (explicit) throw kitErr('kit_plugin_not_installed', `plugin '${pluginId}' is not installed on Hub yet; install it before recording baseline`, 409, { skillId, pluginId })
+            return
+          }
+          return omitUndefined({ approvedSourceKey: plugin.sourceKey, embeddedDigest: plugin.embeddedDigest })
         }),
       }
       stateFile.kits[input.id] = updated
@@ -994,10 +948,7 @@ export class KitSyncEngine {
       input.skillId, profileIds, input.includeReferencedSkills === true, files, warnings,
     )
     const manifestTemplatesPath = await this.exportTemplates(templateIds, files, warnings)
-    const includedSkillIds =
-      input.includeReferencedSkills === true && referencedSkillIds.size > 0
-        ? await this.bundleReferencedSkills(referencedSkillIds, files, warnings)
-        : []
+    const includedSkillIds = await this.bundleReferencedSkills(referencedSkillIds, files, warnings)
     const manifestPlugins = await this.exportPlugins(pluginInputs, files, warnings)
 
     const manifest: SkillKitManifest = omitUndefined({

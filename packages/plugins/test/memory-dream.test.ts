@@ -7,14 +7,14 @@ import { pluginConfigProperties, HELMX_EXTERNAL_AGENT_CONTEXT_CAPABILITY_ID, typ
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { HelmxError, type ConversationSummary, type ModelCatalog, type PluginDocHandle, type TurnSettledPayload } from '@helmx/protocol'
-import { PluginHost } from '@helmx/kernel'
+import { openMemoryHost } from './helpers/memory-host.js'
 import { ProfileService } from '@helmx/platform'
 import { withFileLock } from '@helmx/env-io'
 import { createProfileFileHost } from '@helmx/platform/testing'
 import { createPluginBuildProvider } from '@helmx/plugin-build'
 import {
   FakeClock as BaseFakeClock,
-  MemoryDocStore, MemoryKvStore,
+  MemoryDocStore, openPluginHostHarness,
   createTempDir,
   deferred,
   makeConversationSummary,
@@ -49,6 +49,7 @@ import {
   type DreamCandidate,
   type DreamDoc,
   type DreamHostPorts,
+  type DreamRuntime,
 } from '../src/memory/dream.js'
 import { PROJECT_CONTEXT_CAPABILITY_ID, PROJECT_DELETED_EVENT, PROJECTS_PLUGIN_ID, type ProjectContextCapability, type Project } from '../src/projects/contracts.js'
 import { createMemoryPlugin } from '../src/memory.js'
@@ -68,8 +69,8 @@ class FakeClock extends BaseFakeClock {
   constructor(start: number) { super(start, { yieldMode: 'immediate' }) }
 }
 
-type CompleteTextCall = { conversationId: number; systemPrompt: string; text: string; maxTokens?: number; signal?: AbortSignal; model?: string }
-type CandRow = { id: string; humanText: string; assistantText?: string; conversationTitle: string; conversationId: number }
+type CompleteTextCall = Parameters<DreamHostPorts['completeText']>[0]
+type CandRow = Omit<DreamCandidate, 'collectedAt'>
 
 const makeSettled = (
   conversation: ConversationSummary,
@@ -93,75 +94,43 @@ const readCandidates = (dataDir: string, profileId: string): CandRow[] =>
 function seedEngineCandidates(
   dir: string,
   profileId: string,
-  candidates: Array<{ id: string; conversationId: number; conversationTitle: string; humanText: string; collectedAt: number }>,
+  candidates: DreamCandidate[],
 ): void {
   const profileDir = dreamDirOf(dir, profileId)
   mkdirSync(profileDir, { recursive: true })
   writeFileSync(join(profileDir, 'candidates.json'), JSON.stringify({ version: 1, candidates }), 'utf8')
 }
 
-async function makeHarness(t: TestContext, options: { startMs?: number } = {}) {
-  const dataDir = scratchDir(t, 'memory-dream')
-  const docs = new MemoryDocStore()
-  const clock = new FakeClock(options.startMs ?? T0)
-  const profiles = new ProfileService(dataDir)
-  await profiles.ensureDefault()
-  await profiles.save({ id: 'coder', name: 'coder', tags: [] })
+const redact = (text: string) => text.replaceAll('sk-secret-123', '[redacted]')
 
-  const listeners = new Map<string, Set<(payload: unknown) => unknown>>()
+async function makeHarness(t: TestContext, withoutSessionDocs = false) {
+  const clock = new FakeClock(T0)
   const backend = {
     lockRequests: [] as string[],
     completeTextCalls: [] as CompleteTextCall[],
     completeTextImpl: async (_input: CompleteTextCall) => '{"memory":"# Memory"}',
-    conversations: new Map<number, ConversationSummary>(),
-    atomicWriteImpl: undefined as ((path: string, content: string) => Promise<void>) | undefined,
-    events: [] as Array<{ level?: string; title: string; body: string }>,
-    async dispatchEvent(type: string, payload: unknown) {
-      for (const l of listeners.get(type) ?? []) await l(payload)
-    },
+    atomicWriteImpl: async (path: string, content: string) => writeFileSync(path, content, 'utf8'),
   }
-  const files = createProfileFileHost(dataDir, profiles)
-  const kv = new MemoryKvStore()
-  const host = new PluginHost({
-    kv, buildProvider: createPluginBuildProvider(),
-    dataDir,
-    docs,
-    host: {
-      ...files,
-      withFileLock<T>(path: string, fn: () => Promise<T>, opts?: { signal?: AbortSignal }) {
+  const h = await openMemoryHost(t, {
+    withoutSessionDocs, withCoder: true, seedConversations: [], pluginOptions: { dream: { clock: clock.api } },
+    overrides: files => ({
+      redact,
+      withFileLock(path, fn, opts) {
         backend.lockRequests.push(path)
         return files.withFileLock(path, fn, opts)
       },
-      redact: (text: string) => text.replaceAll('sk-secret-123', '[redacted]'),
-      atomicWriteFile: async (path: string, content: string) =>
-        backend.atomicWriteImpl ? backend.atomicWriteImpl(path, content) : writeFileSync(path, content, 'utf8'),
-      completeText: async (input: CompleteTextCall) => {
-        backend.completeTextCalls.push(input)
-        return backend.completeTextImpl(input)
+      atomicWriteFile: (path, content) => backend.atomicWriteImpl(path, content),
+      completeText(input) {
+        assert.ok(input.conversationId !== undefined)
+        const call = { ...input, conversationId: input.conversationId }
+        backend.completeTextCalls.push(call)
+        return backend.completeTextImpl(call)
       },
-      listConversations: (f?: { profileId?: string; topLevelOnly?: boolean }) =>
-        [...backend.conversations.values()].filter(
-          (c) => (f?.profileId === undefined || c.profileId === f.profileId) && (!f?.topLevelOnly || c.parentConversationId === undefined),
-        ),
-      getConversation: (id: number) => {
-        const found = backend.conversations.get(id)
-        if (!found) throw new HelmxError('not_found', `conversation ${id} not found`, 404, { conversationId: id })
-        return found
-      },
-      onEvent: (type: string, listener: (payload: unknown) => unknown) => {
-        const set = listeners.get(type) ?? new Set()
-        listeners.set(type, set)
-        set.add(listener)
-        return () => { set.delete(listener) }
-      },
-      emitEvent: (type: string, payload: unknown) => {
-        if (type === 'notification') backend.events.push(payload as { level?: string; title: string; body: string })
-      },
-    } as never,
+    }),
   })
-  await host.register(createMemoryPlugin({ dream: { clock: clock.api } }), { enabled: true })
-  t.onTestFinished(() => host.dispose().catch(() => {}))
-  return { host, docs, kv, clock, dataDir, store: new MemoryStore(createProfileFileHost(dataDir, profiles)), backend }
+  const list = h.backend.listConversations
+  h.backend.listConversations = filter => list(filter).filter(c => !filter?.profileId || c.profileId === filter.profileId)
+  return { ...h, clock, controls: backend }
 }
 
 type DreamHarness = Awaited<ReturnType<typeof makeHarness>>
@@ -171,7 +140,7 @@ const act = <T = unknown>(h: DreamHarness, action: string, input: Record<string,
 
 async function seedCandidate(h: DreamHarness, profileId: string, text = '以后都使用中文回复我', conversationId = 1): Promise<void> {
   const conv = makeConversationSummary({ id: conversationId, profileId })
-  h.backend.conversations.set(conversationId, conv)
+  h.conversations.set(conversationId, conv)
   await h.host.runHook('turn_settled', makeSettled(conv, [{ text, origin: 'human' }]) as never)
 }
 
@@ -188,7 +157,6 @@ function makeEngineDoc(docs: MemoryDocStore): PluginDocHandle<DreamDoc> {
 function makeEngineHarness(
   t: TestContext,
   options: {
-    startMs?: number
     memoryEnabled?: boolean
     modelTimeoutMs?: number
     reuse?: { dir: string; docs: MemoryDocStore; clock: FakeClock }
@@ -198,8 +166,7 @@ function makeEngineHarness(
 ) {
   const dir = options.reuse?.dir ?? scratchDir(t, 'memory-dream-engine')
   const docs = options.reuse?.docs ?? new MemoryDocStore()
-  const clock = options.reuse?.clock ?? new FakeClock(options.startMs ?? T0)
-  let memoryEnabled = options.memoryEnabled ?? true
+  const clock = options.reuse?.clock ?? new FakeClock(T0)
   let completeTextImpl: (input: CompleteTextCall) => Promise<string> = async () => '{"memory":"# Memory"}'
   let profilesListImpl: () => Promise<Array<{ id: string }>> = async () => [{ id: 'assistant' }]
   const calls: CompleteTextCall[] = []
@@ -209,13 +176,13 @@ function makeEngineHarness(
     {
       dataDir: join(dir, 'plugins', 'builtin%3Amemory'),
       doc: makeEngineDoc(docs),
-      redact: (text) => text.replaceAll('sk-secret-123', '[redacted]'),
+      redact,
       atomicWriteFile: async (p, c) => { writeFileSync(p, c, 'utf8') },
       completeText: async (input) => { calls.push(input); return completeTextImpl(input) },
       listConversations: () => [makeConversationSummary({ id: 1, profileId: 'assistant' })],
       store,
       profiles: { list: () => profilesListImpl() },
-      isMemoryEnabled: () => memoryEnabled,
+      isMemoryEnabled: () => options.memoryEnabled ?? true,
       emitError: (title, d) => { events.push({ level: 'error', title, detail: d instanceof Error ? d.message : String(d) }) },
       emitWarning: (title, d) => { events.push({ level: 'warning', title, detail: d instanceof Error ? d.message : String(d) }) },
       ...options.portOverrides,
@@ -226,7 +193,6 @@ function makeEngineHarness(
   return {
     engine, docs, clock, dir, store, calls, events,
     setCompleteText: (impl: (input: CompleteTextCall) => Promise<string>) => { completeTextImpl = impl },
-    setMemoryEnabled: (enabled: boolean) => { memoryEnabled = enabled },
     setProfilesList: (impl: () => Promise<Array<{ id: string }>>) => { profilesListImpl = impl },
   }
 }
@@ -446,7 +412,7 @@ test('MemoryStore 梦境 CAS：成功、冲突、文件消失、4k 锁内拒绝�
 test('dream 采集：turn_settled 过滤、脱敏先于截断、去重、代码块剥离与 Profile 开关隔离', async (t) => {
   const h = await makeHarness(t)
   const conv = makeConversationSummary({ id: 1, profileId: 'assistant', title: '聊天 sk-secret-123' })
-  h.backend.conversations.set(1, conv)
+  h.conversations.set(1, conv)
 
   for (const payload of [
     makeSettled(conv, [{ text: '以后都用中文回复我', origin: 'agent' }]),
@@ -480,7 +446,7 @@ test('dream 采集：turn_settled 过滤、脱敏先于截断、去重、代码�
 
   await act(h, 'configure', { profileId: 'coder', enabled: false })
   const coderConv = makeConversationSummary({ id: 9, profileId: 'coder' })
-  h.backend.conversations.set(9, coderConv)
+  h.conversations.set(9, coderConv)
   await h.host.runHook('turn_settled', makeSettled(coderConv, [{ text: '以后都用中文回复我哦', origin: 'human' }]) as never)
   assert.equal(existsSync(dreamDirOf(h.dataDir, 'coder')), false)
 })
@@ -495,24 +461,24 @@ test('dream 执行：空候选/无会话/成功 CAS/坏输出/CAS 冲突/目标�
     { ran: false, reason: 'no_candidates' },
   )
   await seedCandidate(h, 'assistant', '偏好深色主题', 77)
-  h.backend.conversations.delete(77)
+  h.conversations.delete(77)
   assert.deepEqual(
     await act<{ ran: boolean; reason?: string }>(h, 'dream', { profileId: 'assistant' }).then((r) => ({ ran: r.ran, reason: r.reason })),
     { ran: false, reason: 'no_conversation_for_model' },
   )
-  assert.equal(h.backend.completeTextCalls.length, 0)
+  assert.equal(h.controls.completeTextCalls.length, 0)
 
   // 成功 CAS 写回并消费候选 + dream_status
   await h.store.updateMemory('assistant', '# Memory\n旧偏好。', 'replace')
   await seedCandidate(h, 'assistant', '以后都用中文回复', 5)
-  h.backend.completeTextImpl = async (input) => {
+  h.controls.completeTextImpl = async (input) => {
     assert.equal(input.conversationId, 5)
     assert.ok(input.systemPrompt.includes('never invent') && input.text.includes('以后都用中文回复') && input.text.includes('旧偏好'))
     return '{"memory":"# Memory\\n- 以后都用中文回复\\n- 旧偏好"}'
   }
   const ok = await act<{ ran: boolean; applied: boolean; consumed?: number }>(h, 'dream', { profileId: 'assistant' })
   assert.deepEqual({ ran: ok.ran, applied: ok.applied, consumed: ok.consumed }, { ran: true, applied: true, consumed: 2 })
-  assert.equal(h.backend.completeTextCalls[0]!.maxTokens, DREAM_MAX_TOKENS)
+  assert.equal(h.controls.completeTextCalls[0]!.maxTokens, DREAM_MAX_TOKENS)
   assert.equal(await h.store.getMemory('assistant'), '# Memory\n- 以后都用中文回复\n- 旧偏好')
   assert.equal(readCandidates(h.dataDir, 'assistant').length, 0)
 
@@ -539,26 +505,26 @@ test('dream 执行：空候选/无会话/成功 CAS/坏输出/CAS 冲突/目标�
   await h.store.updateMemory('assistant', '# Memory\n旧偏好。', 'replace')
   await seedCandidate(h, 'assistant', '偏好深色主题', 5)
   for (const [reply, reason] of [['这不是 JSON', 'not_json'], [`{"memory":"${'x'.repeat(3_500)}"}`, 'over_budget']] as const) {
-    h.backend.completeTextImpl = async () => reply
+    h.controls.completeTextImpl = async () => reply
     await assert.rejects(() => act(h, 'dream', { profileId: 'assistant' }), isHelmxErr('dream_output_invalid', { reason }))
     assert.equal(await h.store.getMemory('assistant'), '# Memory\n旧偏好。')
     assert.equal(readCandidates(h.dataDir, 'assistant').length, 1)
   }
 
-  h.backend.completeTextImpl = async () => { throw new HelmxError('model_provider_failed', 'upstream leaked sk-secret-123 in request', 502) }
+  h.controls.completeTextImpl = async () => { throw new HelmxError('model_provider_failed', 'upstream leaked sk-secret-123 in request', 502) }
   await assert.rejects(() => act(h, 'dream', { profileId: 'assistant' }), isHelmxErr('model_provider_failed'))
   const recErr = h.docs.peek<{ runs: Record<string, { error?: string }> }>(ENGINE_DOC_KEY)!.runs.assistant!.error ?? ''
   assert.ok(recErr.includes('[redacted]') && !recErr.includes('sk-secret-123'))
-  assert.ok(h.backend.events.some((e) => e.title.includes('memory dream') && e.body.includes('[redacted]') && !e.body.includes('sk-secret-123')))
+  assert.ok(h.notifications.some((e) => e.title.includes('memory dream') && e.body.includes('[redacted]') && !e.body.includes('sk-secret-123')))
 
-  h.backend.completeTextImpl = async () => 'leaked raw sk-secret-123 marker — definitely not JSON'
+  h.controls.completeTextImpl = async () => 'leaked raw sk-secret-123 marker — definitely not JSON'
   await assert.rejects(() => act(h, 'dream', { profileId: 'assistant' }), isHelmxErr('dream_output_invalid', { reason: 'not_json' }))
   const parseRec = h.docs.peek<{ runs: Record<string, { error?: string }> }>(ENGINE_DOC_KEY)!.runs.assistant!.error ?? ''
   assert.ok(!parseRec.includes('leaked raw') && !parseRec.includes('sk-secret-123') && parseRec.includes('not_json'))
 
   // CAS 冲突放弃写回
   const gate = deferred()
-  h.backend.completeTextImpl = async () => { await gate.promise; return '{"memory":"# Memory\\n- 整理后的记忆"}' }
+  h.controls.completeTextImpl = async () => { await gate.promise; return '{"memory":"# Memory\\n- 整理后的记忆"}' }
   const pending = act<{ ran: boolean; applied?: boolean; conflict?: boolean }>(h, 'dream', { profileId: 'assistant' })
   await tick()
   await h.store.updateMemory('assistant', '# Memory\n人类手改的新内容', 'replace')
@@ -585,7 +551,7 @@ test('dream 复核：在途关闭记忆 / 等锁期间关闭 / 候选串行临�
   await h1.store.updateMemory('assistant', '# Memory\n旧偏好。', 'replace')
   await seedCandidate(h1, 'assistant', '偏好深色主题', 5)
   const gate = deferred()
-  h1.backend.completeTextImpl = async () => {
+  h1.controls.completeTextImpl = async () => {
     await act(h1, 'configure', { profileId: 'assistant', enabled: false })
     gate.resolve()
     return '{"memory":"# Memory\\n- 偏好深色主题"}'
@@ -608,10 +574,10 @@ test('dream 复核：在途关闭记忆 / 等锁期间关闭 / 候选串行临�
     await releaseLock.promise
   })
   await lockHeld.promise
-  h1.backend.completeTextCalls.length = 0
-  h1.backend.completeTextImpl = async () => '{"memory":"# Memory\\n- 偏好深色主题"}'
+  h1.controls.completeTextCalls.length = 0
+  h1.controls.completeTextImpl = async () => '{"memory":"# Memory\\n- 偏好深色主题"}'
   const pending = act<{ reason?: string; applied?: boolean }>(h1, 'dream', { profileId: 'assistant' })
-  await waitFor(() => h1.backend.completeTextCalls.length === 1, { timeoutMs: 10_000 })
+  await waitFor(() => h1.controls.completeTextCalls.length === 1, { timeoutMs: 10_000 })
   await tick()
   await act(h1, 'configure', { profileId: 'assistant', enabled: false })
   releaseLock.resolve()
@@ -623,12 +589,12 @@ test('dream 复核：在途关闭记忆 / 等锁期间关闭 / 候选串行临�
   // 3. 等候选串行临界区期间关闭记忆 -> 临界区内复核不落候选
   const h2 = await makeHarness(t)
   const [c1, c2] = [makeConversationSummary({ id: 1, profileId: 'assistant' }), makeConversationSummary({ id: 2, profileId: 'assistant' })]
-  h2.backend.conversations.set(1, c1)
-  h2.backend.conversations.set(2, c2)
+  h2.conversations.set(1, c1)
+  h2.conversations.set(2, c2)
   const enteredWrite = deferred()
   const releaseWrite = deferred()
   let heldFirst = false
-  h2.backend.atomicWriteImpl = async (p, content) => {
+  h2.controls.atomicWriteImpl = async (p, content) => {
     if (!heldFirst) { heldFirst = true; enteredWrite.resolve(); await releaseWrite.promise }
     writeFileSync(p, content, 'utf8')
   }
@@ -649,10 +615,10 @@ test('dream 复核：在途关闭记忆 / 等锁期间关闭 / 候选串行临�
 // ---------------------------------------------------------------------------
 
 test('dream 调度与配置：首启推进、暂停/恢复/校验、liveTasks 与 disable 409', async (t) => {
-  const h = await makeHarness(t, { startMs: T0 })
+  const h = await makeHarness(t)
   await h.store.updateMemory('assistant', '# Memory', 'replace')
   await seedCandidate(h, 'assistant', '偏好深色主题', 5)
-  h.backend.completeTextImpl = async () => '{"memory":"# Memory\\n- 偏好深色主题"}'
+  h.controls.completeTextImpl = async () => '{"memory":"# Memory\\n- 偏好深色主题"}'
 
   const seeded = h.docs.peek<{ nextRunAt?: number }>(ENGINE_DOC_KEY)
   assert.ok(seeded?.nextRunAt !== undefined && seeded.nextRunAt > T0)
@@ -660,21 +626,21 @@ test('dream 调度与配置：首启推进、暂停/恢复/校验、liveTasks �
   const scheduled = h.docs.peek<{ nextRunAt?: number }>(ENGINE_DOC_KEY)!
   assert.equal(scheduled.nextRunAt, Date.parse('2026-01-15T03:00:00Z'))
   await h.clock.advance(scheduled.nextRunAt! - T0 + 10)
-  await waitFor(() => h.backend.completeTextCalls.length === 1, { timeoutMs: 10_000 })
+  await waitFor(() => h.controls.completeTextCalls.length === 1, { timeoutMs: 10_000 })
   await waitFor(() => h.clock.activeTimers() >= 1, { timeoutMs: 10_000 })
   const nextAfter = h.docs.peek<{ nextRunAt?: number }>(ENGINE_DOC_KEY)!
   assert.ok(nextAfter.nextRunAt! > Date.parse('2026-01-15T03:00:00Z'))
   await h.clock.advance(nextAfter.nextRunAt! - (T0 + 10) + 10)
   await tick()
-  assert.equal(h.backend.completeTextCalls.length, 1)
+  assert.equal(h.controls.completeTextCalls.length, 1)
 
   // 暂停、恢复与校验
   await seedCandidate(h, 'assistant', '使用 pnpm', 5)
   const paused = await act<{ enabled: boolean; nextRunAt?: number }>(h, 'dream_configure', { enabled: false })
   assert.deepEqual({ enabled: paused.enabled, nextRunAt: paused.nextRunAt }, { enabled: false, nextRunAt: undefined })
-  const beforePauseCalls = h.backend.completeTextCalls.length
+  const beforePauseCalls = h.controls.completeTextCalls.length
   await h.clock.advance(3 * 24 * 3600 * 1_000)
-  assert.equal(h.backend.completeTextCalls.length, beforePauseCalls)
+  assert.equal(h.controls.completeTextCalls.length, beforePauseCalls)
 
   const resumed = await act<{ enabled: boolean; hour: number; nextRunAt: number }>(h, 'dream_configure', { enabled: true, hour: 4, timezone: 'UTC' })
   assert.equal(resumed.hour, 4)
@@ -686,26 +652,21 @@ test('dream 调度与配置：首启推进、暂停/恢复/校验、liveTasks �
   // dreamModel config schema & passthrough
   const field = pluginConfigProperties(h.host.getConfigSchema('builtin:memory'))?.dreamModel
   assert.deepEqual({ type: field?.type, format: field?.format }, { type: 'string', format: 'model' })
-  assert.equal(h.backend.completeTextCalls[0]!.model, undefined)
+  assert.equal(h.controls.completeTextCalls[0]!.model, undefined)
 
-  const dreamCfg = new Map<string, Record<string, unknown>>([['builtin:memory', { dreamModel: 'openai/gpt-5-mini' }]])
-  const hostWithConfig = new PluginHost({
-    buildProvider: createPluginBuildProvider(),
-    dataDir: h.dataDir,
-    docs: h.docs,
-    config: { get: (id) => dreamCfg.get(id) ?? {}, set: async (id, val) => { dreamCfg.set(id, val) } },
-    host: (h.host as unknown as { options: { host: unknown } }).options.host as never,
+  const { host: hostWithConfig } = await openPluginHostHarness(t, {
+    dataDir: h.dataDir, docs: h.docs, backend: h.backend,
+    initialConfig: { dreamModel: 'openai/gpt-5-mini' },
+    plugins: [createMemoryPlugin({ dream: { clock: h.clock.api } })],
   })
-  t.onTestFinished(() => hostWithConfig.dispose().catch(() => {}))
-  await hostWithConfig.register(createMemoryPlugin({ dream: { clock: h.clock.api } }), { enabled: true })
-  h.backend.completeTextCalls.length = 0
+  h.controls.completeTextCalls.length = 0
   await hostWithConfig.invokeAction('builtin:memory', 'dream', { profileId: 'assistant' })
-  assert.equal(h.backend.completeTextCalls[0]!.model, 'openai/gpt-5-mini')
+  assert.equal(h.controls.completeTextCalls[0]!.model, 'openai/gpt-5-mini')
 
   // PluginHost 层：在途 dream 期间 disable 被 409 拦截
   await seedCandidate(h, 'assistant', '偏好简洁回答', 5)
   const gate = deferred()
-  h.backend.completeTextImpl = async () => { await gate.promise; return '{"memory":"# Memory\\n- 偏好简洁回答"}' }
+  h.controls.completeTextImpl = async () => { await gate.promise; return '{"memory":"# Memory\\n- 偏好简洁回答"}' }
   const pendingAction = act(h, 'dream', { profileId: 'assistant' })
   await tick()
   await assert.rejects(() => h.host.disable('builtin:memory'), isHelmxErr('plugin_has_live_tasks'))
@@ -717,7 +678,7 @@ test('dream 调度与配置：首启推进、暂停/恢复/校验、liveTasks �
 
 test('dream 引擎级调度与取消：补跑/重启/stop/TTL/发送预算/无视 signal/瞬时报错/并发收敛', async (t) => {
   // 1. 过期补跑一次、claim 先行、重启不重跑
-  const h1 = makeEngineHarness(t, { startMs: T0 })
+  const h1 = makeEngineHarness(t)
   await h1.store.updateMemory('assistant', '# Memory', 'replace')
   seedEngineCandidates(h1.dir, 'assistant', [{ id: 'c1', conversationId: 1, conversationTitle: 't', humanText: '偏好深色主题', collectedAt: T0 }])
   h1.docs.set(ENGINE_DOC_KEY, { version: 1, config: { enabled: true, hour: 3, timezone: 'UTC' }, runs: {}, nextRunAt: T0 - 60_000 })
@@ -741,7 +702,7 @@ test('dream 引擎级调度与取消：补跑/重启/stop/TTL/发送预算/无�
   assert.equal(h1.docs.writes.filter((k) => k === ENGINE_DOC_KEY).length, writesAfterStop)
   assert.deepEqual(h1.engine.liveTasks(), [])
 
-  const restarted = makeEngineHarness(t, { reuse: { dir: h1.dir, docs: h1.docs, clock: h1.clock } })
+  const restarted = makeEngineHarness(t, { reuse: h1 })
   await restarted.engine.start()
   assert.equal(h1.docs.peek<{ nextRunAt?: number }>(ENGINE_DOC_KEY)!.nextRunAt, Date.parse('2026-01-15T03:00:00Z'))
   await restarted.clock.advance(60_000)
@@ -756,7 +717,7 @@ test('dream 引擎级调度与取消：补跑/重启/stop/TTL/发送预算/无�
   assert.deepEqual(restarted.engine.liveTasks(), [])
 
   // 2. TTL 过期候选清除（memoryEnabled=false 零模型调用）
-  const hTtl = makeEngineHarness(t, { startMs: T0, memoryEnabled: false })
+  const hTtl = makeEngineHarness(t, { memoryEnabled: false })
   seedEngineCandidates(hTtl.dir, 'assistant', [
     { id: 'stale', conversationId: 1, conversationTitle: 't', humanText: '过期候选', collectedAt: T0 - 15 * 24 * 3600 * 1_000 },
     { id: 'fresh', conversationId: 2, conversationTitle: 't', humanText: '新鲜候选', collectedAt: T0 },
@@ -769,7 +730,7 @@ test('dream 引擎级调度与取消：补跑/重启/stop/TTL/发送预算/无�
   assert.equal(hTtl.calls.length, 0)
 
   // 3. 发送预算 ~20k 整条新近优先、仅消费已发送
-  const hBudget = makeEngineHarness(t, { startMs: T0 })
+  const hBudget = makeEngineHarness(t)
   await hBudget.store.updateMemory('assistant', '# Memory', 'replace')
   const seeded = Array.from({ length: 30 }, (_, i) => ({
     id: `c${i}`, conversationId: 1, conversationTitle: 't', humanText: `候选 ${i}：${'x'.repeat(1_490)}`, collectedAt: T0 + i * 1_000,
@@ -789,7 +750,7 @@ test('dream 引擎级调度与取消：补跑/重启/stop/TTL/发送预算/无�
   process.on('unhandledRejection', onUnhandled)
   t.onTestFinished(() => { process.off('unhandledRejection', onUnhandled) })
 
-  const hCancel = makeEngineHarness(t, { startMs: T0 })
+  const hCancel = makeEngineHarness(t)
   await hCancel.store.updateMemory('assistant', '# Memory\n旧偏好。', 'replace')
   seedEngineCandidates(hCancel.dir, 'assistant', [{ id: 'c1', conversationId: 1, conversationTitle: 't', humanText: '偏好深色主题', collectedAt: T0 }])
   let late1: ((v: string) => void) | undefined
@@ -804,7 +765,7 @@ test('dream 引擎级调度与取消：补跑/重启/stop/TTL/发送预算/无�
   assert.equal(await hCancel.store.getMemory('assistant'), '# Memory\n旧偏好。')
   assert.equal(readCandidates(hCancel.dir, 'assistant').some((c) => c.id === 'c1'), true)
 
-  const hTimeout = makeEngineHarness(t, { startMs: T0, modelTimeoutMs: 60, reuse: { dir: hCancel.dir, docs: hCancel.docs, clock: hCancel.clock } })
+  const hTimeout = makeEngineHarness(t, { modelTimeoutMs: 60, reuse: hCancel })
   let late2: ((v: string) => void) | undefined
   hTimeout.setCompleteText(() => new Promise<string>((r) => { late2 = r }))
   await assert.rejects(() => hTimeout.engine.dreamFor('assistant'), isHelmxErr('dream_aborted'))
@@ -815,7 +776,7 @@ test('dream 引擎级调度与取消：补跑/重启/stop/TTL/发送预算/无�
   assert.deepEqual(unhandled, [])
 
   // 5. claim 后瞬时报错重挂下次排程
-  const hFlaky = makeEngineHarness(t, { startMs: T0 })
+  const hFlaky = makeEngineHarness(t)
   await hFlaky.store.updateMemory('assistant', '# Memory', 'replace')
   seedEngineCandidates(hFlaky.dir, 'assistant', [{ id: 'c1', conversationId: 1, conversationTitle: 't', humanText: '偏好深色主题', collectedAt: T0 }])
   hFlaky.docs.set(ENGINE_DOC_KEY, { version: 1, config: { enabled: true, hour: 3, timezone: 'UTC' }, runs: {}, nextRunAt: T0 + 10 })
@@ -899,7 +860,7 @@ test('dream 修复轮、多文件 CAS 冲突与锁内脱敏膨胀兜底', async 
   await seedCandidate(h, 'assistant', '新增部署端口约定：Hub 运行在 3202，Web 运行在 3201。', 5)
 
   let round = 0
-  h.backend.completeTextImpl = async (input) => {
+  h.controls.completeTextImpl = async (input) => {
     if (++round === 1) {
       assert.ok(input.systemPrompt.includes('3090 chars') && input.text.includes('strict limit: 3090 chars'))
       return JSON.stringify({ memory: `# Memory\n${'m'.repeat(4_214)}` })
@@ -927,17 +888,17 @@ test('dream 修复轮、多文件 CAS 冲突与锁内脱敏膨胀兜底', async 
 
   // 非可修复坏输出不触发第二轮
   await seedCandidate(h, 'assistant', '另一条长期偏好', 5)
-  h.backend.completeTextCalls.length = 0
-  h.backend.completeTextImpl = async () => 'not json'
+  h.controls.completeTextCalls.length = 0
+  h.controls.completeTextImpl = async () => 'not json'
   await assert.rejects(() => act(h, 'dream', { profileId: 'assistant' }), isHelmxErr('dream_output_invalid', { reason: 'not_json' }))
-  assert.equal(h.backend.completeTextCalls.length, 1)
-  assert.ok(h.backend.events.some((e) => e.level === 'warning' && e.title.includes('skipped write-back')))
+  assert.equal(h.controls.completeTextCalls.length, 1)
+  assert.ok(h.notifications.some((e) => e.level === 'warning' && e.title.includes('skipped write-back')))
 
   // 多文件 CAS 冲突
   await h.store.updateTopic('assistant', 'infra', { description: 'Infra', text: '# Infra\nOld line', mode: 'replace' })
   const entered = deferred()
   const gate = deferred()
-  h.backend.completeTextImpl = async () => {
+  h.controls.completeTextImpl = async () => {
     entered.resolve()
     await gate.promise
     return JSON.stringify({ memory: '# Memory\nCore updated', topics: [{ topic: 'infra', op: 'upsert', description: 'Infra', content: '# Infra\nDream line' }] })
@@ -949,7 +910,7 @@ test('dream 修复轮、多文件 CAS 冲突与锁内脱敏膨胀兜底', async 
   const conflictRes = await pending
   assert.deepEqual({ conflict: conflictRes.conflict, applied: conflictRes.applied }, { conflict: true, applied: false })
   assert.equal((await h.store.getTopic('assistant', 'infra')).content, '# Infra\nHuman edit')
-  assert.equal(h.backend.events.at(-1)?.level, 'warning')
+  assert.equal(h.notifications.at(-1)?.level, 'warning')
 
   // 锁内脱敏膨胀 -> over_cap warning
   const dir = scratchDir(t, 'dream-commit-limit')
@@ -973,17 +934,17 @@ test('dream 单源回合采集、积满触发/冷却/单飞唯一通知与 agent
   const bounded = boundHeadTailExcerpt(`${'HEAD_'.repeat(30)}${'M'.repeat(600)}${'_TAIL'.repeat(30)}`, MAX_CANDIDATE_ASSISTANT_CHARS)
   assert.ok(bounded.length <= MAX_CANDIDATE_ASSISTANT_CHARS && bounded.startsWith('HEAD_') && bounded.endsWith('_TAIL') && bounded.includes('[truncated]'))
 
-  const h = await makeHarness(t, { startMs: T0 })
+  const h = await makeHarness(t)
   await h.store.updateMemory('assistant', '# Memory', 'replace')
   const conv = makeConversationSummary({ id: 5, profileId: 'assistant', title: '长会话架构讨论' })
-  h.backend.conversations.set(5, conv)
+  h.conversations.set(5, conv)
   await h.host.runHook(
     'turn_settled',
     makeSettled(conv, [{ text: '以后都按这个方案走，先给结论再展开细节', origin: 'human' }], 'completed', '采用方案 B：先输出三行结论，再附详细论证。') as never,
   )
   assert.ok(readCandidates(h.dataDir, 'assistant')[0]!.assistantText?.includes('采用方案 B'))
 
-  h.backend.completeTextImpl = async (input) => {
+  h.controls.completeTextImpl = async (input) => {
     assert.ok(input.text.includes('assistant (disambiguation context only — NOT a fact source):') && input.text.includes('采用方案 B'))
     return JSON.stringify({ memory: '# Memory\n- 回复先给结论再展开细节', topics: [] })
   }
@@ -992,7 +953,7 @@ test('dream 单源回合采集、积满触发/冷却/单飞唯一通知与 agent
   assert.ok((await h.store.getMemory('assistant')).includes('回复先给结论再展开细节'))
 
   // 积满触发 / 冷却 / 单飞唯一通知 / stop 静默
-  const h2 = makeEngineHarness(t, { startMs: T0 })
+  const h2 = makeEngineHarness(t)
   await h2.store.updateMemory('assistant', '# Memory', 'replace')
   seedEngineCandidates(
     h2.dir,
@@ -1042,7 +1003,6 @@ test('dream 单源回合采集、积满触发/冷却/单飞唯一通知与 agent
     defaultModel: 'acp/fake/m1',
   })
   const hGuard = makeEngineHarness(t, {
-    startMs: T0,
     portOverrides: {
       getDreamModel: () => configuredDreamModel,
       listModels: () => listModelsImpl(),
@@ -1097,20 +1057,10 @@ test('dream 真实组合层：faux 模型输出经 completeText 写回 MEMORY.md
 
 const projectA = '39131589-247d-45d3-86df-4b467696f150'
 const projectB = '81ee55c6-2f5f-401d-a937-72422bc12cf6'
-interface ProjectStatus {
-  projectId: string
-  globalEnabled: boolean
-  config: { enabled: boolean; hour: number }
-  nextRunAt?: number
-  projects: Array<{
-    projectId: string; candidateCount: number; enabled: boolean; autoEnabled: boolean; lastRun?: { applied?: boolean; trigger: string; reason?: string }
-    lastChange?: { before: string; after: string; truncated: boolean; at: number }
-  }>
-  running: string[]
-}
+type ProjectStatus = Awaited<ReturnType<DreamRuntime['projectStatus']>>
 
-async function projectHarness(t: TestContext) {
-  const h = await makeHarness(t)
+async function projectHarness(t: TestContext, options: { withoutSessionDocs?: boolean } = {}) {
+  const h = await makeHarness(t, options.withoutSessionDocs)
   const directory = new Map<string, Project>()
   for (const id of [projectA, projectB]) directory.set(id, { id, name: id, createdAt: T0, updatedAt: T0, resources: [] })
   const membership = new Map([[1, projectA], [2, projectA], [3, projectB]])
@@ -1135,8 +1085,8 @@ test('项目 Memory 共用 CRUD、配额和工具，原生与 ACP 顶层按来�
   const h = await projectHarness(t)
   const projectId = projectA
   const conv = makeConversationSummary({ id: 1, profileId: 'assistant' })
-  h.backend.conversations.set(1, conv)
-  h.backend.conversations.set(2, makeConversationSummary({ id: 2, profileId: 'coder' }))
+  h.conversations.set(1, conv)
+  h.conversations.set(2, makeConversationSummary({ id: 2, profileId: 'coder' }))
   const tool = (input: Record<string, unknown>, conversationId = 1) => h.host.executeTool('update_memory', { mode: 'replace', ...input }, { conversationId })
   const get = (input: Record<string, unknown>) => h.host.invokeAction('builtin:memory', 'get', input, { conversationId: 1 }) as Promise<{ profileId?: string; projectId?: string; content: string }>
   const saved = await tool({ text: '项目约定' }) as { output: string; presentationMeta: unknown }
@@ -1189,7 +1139,7 @@ test('关闭项目记忆后等锁中的 set、delete 与 update_memory 拒写，
   await act(h, 'set', { projectId, topic: 'policy', text: '原约定' })
   const path = join(h.dir(projectId), 'MEMORY.md')
   const tool = (input: Record<string, unknown>) => h.host.executeTool('update_memory', input, { conversationId: 1 })
-  h.backend.lockRequests.length = 0
+  h.controls.lockRequests.length = 0
   const pending: Promise<void>[] = []
   await withFileLock(path, async () => {
     const edits = [
@@ -1202,7 +1152,7 @@ test('关闭项目记忆后等锁中的 set、delete 与 update_memory 拒写，
     ]
     for (const edit of edits) pending.push(assert.rejects(edit, isHelmxErr('memory_disabled_for_project', { status: 403 })))
     pending.push(act<{ reason?: string }>(h, 'dream', { projectId }).then(({ reason }) => assert.equal(reason, 'memory_disabled')))
-    await waitFor(() => h.backend.lockRequests.filter((p) => p === path).length === pending.length)
+    await waitFor(() => h.controls.lockRequests.filter((p) => p === path).length === pending.length)
     await act(h, 'configure', { projectId, enabled: false })
   })
   await Promise.all(pending)
@@ -1244,8 +1194,8 @@ test('每日项目目录扫描失败单独上报，已排期的 Profile 仍整�
   await waitFor(() => h.clock.activeTimers() >= 1)
   assert.equal(await h.store.getMemory('assistant'), '# Memory')
   assert.equal(readCandidates(h.dataDir, 'assistant').length, 0)
-  assert.equal(h.backend.events.length, 1)
-  assert.match(h.backend.events[0]!.title, /project directory scan failed/)
+  assert.equal(h.notifications.length, 1)
+  assert.match(h.notifications[0]!.title, /project directory scan failed/)
 })
 
 test('Profile Dream 优先用最近的非项目会话，避开更新的项目 ACP 会话', async (t) => {
@@ -1253,14 +1203,14 @@ test('Profile Dream 优先用最近的非项目会话，避开更新的项目 AC
   const profileId = 'assistant'
   await h.store.updateMemory(profileId, '旧版本', 'replace')
   await seedCandidate(h, profileId, '以后请用简体中文', 4)
-  h.backend.conversations.set(5, makeConversationSummary({ id: 5, profileId, updatedAt: 10 }))
-  h.backend.conversations.set(1, makeConversationSummary({ id: 1, profileId, updatedAt: 20, model: 'acp/fake/m1' }))
-  h.backend.completeTextImpl = async ({ conversationId }) => {
+  h.conversations.set(5, makeConversationSummary({ id: 5, profileId, updatedAt: 10 }))
+  h.conversations.set(1, makeConversationSummary({ id: 1, profileId, updatedAt: 20, model: 'acp/fake/m1' }))
+  h.controls.completeTextImpl = async ({ conversationId }) => {
     if (conversationId === 1) throw new HelmxError('acp_stateless_completion_unsupported', 'unsupported', 409)
     return '{"memory":"简体中文"}'
   }
   assert.ok((await act<{ applied: boolean }>(h, 'dream', { profileId })).applied)
-  assert.deepEqual(h.backend.completeTextCalls.map((call) => call.conversationId), [5])
+  assert.deepEqual(h.controls.completeTextCalls.map((call) => call.conversationId), [5])
   assert.equal(await h.store.getMemory(profileId), '简体中文')
 })
 
@@ -1271,7 +1221,7 @@ test('项目 Dream 固定候选归属，跨角色合并，暂停后仍可手动�
   await act(h, 'configure', { profileId: 'assistant', enabled: false })
   await seedCandidate(h, 'assistant', '项目发布默认需要两人复核', 1)
   await seedCandidate(h, 'coder', '此项目先审查后发布', 2)
-  const conv = h.backend.conversations.get(1)!
+  const conv = h.conversations.get(1)!
   for (const payload of [makeSettled(conv, [{ text: '不要写入代理消息', origin: 'agent' }]),
     makeSettled({ ...conv, parentConversationId: 9 }, [{ text: '不要写入子会话', origin: 'human' }])]) {
     await h.host.runHook('turn_settled', payload as never)
@@ -1284,11 +1234,11 @@ test('项目 Dream 固定候选归属，跨角色合并，暂停后仍可手动�
   assert.deepEqual([status.config.enabled, status.nextRunAt, status.projects[0]!.candidateCount, (await h.status(projectB)).projects[0]!.candidateCount], [false, undefined, 2, 1])
   assert.deepEqual((await act<{ profiles: unknown[] }>(h, 'dream_status')).profiles, [])
   await act(h, 'set', { projectId, topic: 'policy', text: '原有约定' })
-  h.backend.completeTextImpl = async () => JSON.stringify({ memory: '发布约定', topics: [{ op: 'upsert', topic: 'policy', content: '两人复核', description: '流程' }] })
+  h.controls.completeTextImpl = async () => JSON.stringify({ memory: '发布约定', topics: [{ op: 'upsert', topic: 'policy', content: '两人复核', description: '流程' }] })
   const result = await act<{ projectId: string; applied: boolean }>(h, 'dream', { projectId })
   assert.equal(result.projectId, projectId)
   assert.ok(result.applied && !('profileId' in result))
-  const call = h.backend.completeTextCalls[0]!
+  const call = h.controls.completeTextCalls[0]!
   assert.equal(call.conversationId, 2)
   assert.ok(call.text.includes('需要两人复核') && call.text.includes('先审查后发布') && !call.text.includes('第二个项目'))
   const first = (await h.status()).projects[0]!.lastChange!
@@ -1299,7 +1249,7 @@ test('项目 Dream 固定候选归属，跨角色合并，暂停后仍可手动�
   await act(h, 'dream', { projectId })
   assert.deepEqual((await h.status()).projects[0]!.lastChange, first)
   await seedCandidate(h, 'coder', '删除之前的发布审核流程', 2)
-  h.backend.completeTextImpl = async () => JSON.stringify({ memory: '发布约定', topics: [{ op: 'delete', topic: 'policy' }] })
+  h.controls.completeTextImpl = async () => JSON.stringify({ memory: '发布约定', topics: [{ op: 'delete', topic: 'policy' }] })
   await act(h, 'dream', { projectId })
   const last = (await h.status()).projects[0]!.lastChange!
   assert.ok(last.before.includes('两人复核') && !last.after.includes('两人复核'))
@@ -1328,15 +1278,15 @@ test('项目 Dream 定时、积满、全局与局部开关，等待写锁时暂�
   assert.deepEqual(await flags(), [true, false, false, false])
   await seedCandidate(h, 'coder', '另一个项目需要独立整理', 3)
   for (let i = 0; i < DREAM_AUTO_TRIGGER_CANDIDATES; i++) await seedCandidate(h, 'assistant', `项目持久偏好第 ${i} 条`, 1)
-  assert.equal(h.backend.completeTextCalls.length, 0)
+  assert.equal(h.controls.completeTextCalls.length, 0)
   await h.clock.advance(3 * 3600_000 + 1)
   await waitFor(() => h.clock.activeTimers() >= 1)
-  assert.deepEqual(h.backend.completeTextCalls.map((c) => c.conversationId), [3])
+  assert.deepEqual(h.controls.completeTextCalls.map((c) => c.conversationId), [3])
   assert.equal((await h.status(projectB)).projects[0]!.lastRun?.trigger, 'schedule')
   await h.pause(false)
   const entered = deferred<void>()
   const gate = deferred<void>()
-  h.backend.completeTextImpl = async () => { entered.resolve(); await gate.promise; return '{"memory":"自动整理"}' }
+  h.controls.completeTextImpl = async () => { entered.resolve(); await gate.promise; return '{"memory":"自动整理"}' }
   await seedCandidate(h, 'assistant', '积满恢复后触发', 1)
   await entered.promise
   await withFileLock(join(h.dir(projectId), 'MEMORY.md'), async () => {
@@ -1359,12 +1309,12 @@ test('项目 Dream 定时、积满、全局与局部开关，等待写锁时暂�
 })
 
 test('Projects 不可用时未知归属不采集，删除事件、能力恢复与 Memory 重启清理文件和项目状态', async (t) => {
-  const h = await projectHarness(t)
+  const h = await projectHarness(t, { withoutSessionDocs: true })
   const projectId = projectA
   await seedCandidate(h, 'assistant', '项目中的独立偏好', 1)
   await h.pause(true)
   await act(h, 'set', { projectId: projectB, text: '另一个项目' })
-  await h.backend.dispatchEvent(PROJECT_DELETED_EVENT, { projectId })
+  await h.dispatchEvent(PROJECT_DELETED_EVENT, { projectId })
   assert.ok(existsSync(h.dir(projectId)))
   await h.host.disable(PROJECTS_PLUGIN_ID)
   await seedCandidate(h, 'assistant', '项目不可用时的回合', 1)
@@ -1392,7 +1342,7 @@ test('项目 Dream 的 16k 对比预览保留每篇长主题中间的实际变�
   for (const topic of topics) {
     await act(h, 'set', { projectId: projectA, topic, description: '规则', text: content(`old-${topic}`) })
   }
-  h.backend.completeTextImpl = async () => JSON.stringify({
+  h.controls.completeTextImpl = async () => JSON.stringify({
     memory: MEMORY_DEFAULT, topics: topics.map((topic) => ({ op: 'upsert', topic, description: '规则', content: content(`new-${topic}`) })),
   })
   await act(h, 'dream', { projectId: projectA })
@@ -1407,7 +1357,7 @@ test('项目 Dream 联合 CAS 保留并发编辑，预览限制前后文本，�
   const h = await projectHarness(t)
   const projectId = projectA
   await seedCandidate(h, 'assistant', '保留并发修改与新偏好', 1)
-  h.backend.completeTextImpl = async () => {
+  h.controls.completeTextImpl = async () => {
     await act(h, 'set', { projectId, topic: 'edited', text: '人工编辑' })
     return '{"memory":"不可覆盖"}'
   }
@@ -1415,7 +1365,7 @@ test('项目 Dream 联合 CAS 保留并发编辑，预览限制前后文本，�
   assert.equal((await h.status()).projects[0]!.candidateCount, 1)
   assert.equal((await h.status()).projects[0]!.lastChange, undefined)
   assert.equal((await act<{ content: string }>(h, 'get', { projectId, topic: 'edited' })).content, '人工编辑')
-  h.backend.completeTextImpl = async () => JSON.stringify({
+  h.controls.completeTextImpl = async () => JSON.stringify({
     memory: MEMORY_DEFAULT, topics: ['one', 'two', 'three'].map((topic) => ({ op: 'upsert', topic, description: '规则', content: 'a'.repeat(7999) })),
   })
   await act(h, 'dream', { projectId })
@@ -1423,11 +1373,11 @@ test('项目 Dream 联合 CAS 保留并发编辑，预览限制前后文本，�
   assert.ok(lastChange && lastChange.after.length <= 16_000 && lastChange.after.includes('memory/three.md'))
   await seedCandidate(h, 'assistant', '请确认项目发布约定', 1)
   const entered = deferred<void>()
-  h.backend.completeTextImpl = gatedModelCall(entered)
+  h.controls.completeTextImpl = gatedModelCall(entered)
   const pending = assert.rejects(() => act(h, 'dream', { projectId }), isHelmxErr('dream_aborted'))
   await entered.promise
   h.directory.delete(projectId)
-  await h.backend.dispatchEvent(PROJECT_DELETED_EVENT, { projectId })
+  await h.dispatchEvent(PROJECT_DELETED_EVENT, { projectId })
   await pending
   assert.ok(!existsSync(h.dir(projectId)) && !h.kv.get('builtin:memory', 'projects', projectId))
   await assert.rejects(() => h.read(), isHelmxErr('project_not_found'))

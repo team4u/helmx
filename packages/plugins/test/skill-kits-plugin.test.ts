@@ -13,68 +13,32 @@ import {
   SKILL_KITS_PLUGIN_ID,
   SKILL_KITS_SKILL_ID,
   type CoreOperationSpec,
-  type HelmxPluginContext,
-  type JsonSchema,
-  type PluginActionSpec,
-  type PluginDefinition,
 } from '@helmx/protocol'
+import { hostBackendStub } from '@helmx/kernel/testing'
 import { createSkillKitsPlugin } from '../src/skill-kits.js'
+import { openPluginHostHarness } from './helpers/plugin-test-env.js'
 
-interface RecordedAction {
-  id: string
-  visibility: string | undefined
-  idempotent: boolean | undefined
-  exposeToPrompt: boolean | undefined
-  cli: unknown
-  inputSchema: JsonSchema
-  outputSchema: JsonSchema
-}
-
-test('builtin:skill-kits registers three internal implementation actions bound to the protocol skills.kits_* schemas', async () => {
-  const definition: PluginDefinition = createSkillKitsPlugin()
+test('builtin:skill-kits registers three internal implementation actions bound to the protocol skills.kits_* schemas', async t => {
+  const definition = createSkillKitsPlugin()
   assert.equal(definition.id, SKILL_KITS_PLUGIN_ID)
-  const actions: RecordedAction[] = []
   const ensured: string[] = []
-  let serviceStart: (() => Promise<void>) | undefined
-  const ctx = {
-    pluginId: definition.id,
-    dataDir: '/data/plugins/skill-kits',
-    getConfig: () => ({}),
-    action: (spec: PluginActionSpec<unknown, unknown>) => {
-      actions.push({
-        id: spec.id,
-        visibility: spec.visibility,
-        idempotent: spec.idempotent,
-        exposeToPrompt: spec.exposeToPrompt,
-        cli: spec.cli,
-        inputSchema: spec.inputSchema,
-        outputSchema: spec.outputSchema,
-      })
-    },
-    service: (spec: { start: () => Promise<void> }) => {
-      serviceStart = spec.start
-    },
-    host: {
-      kitSync: new Proxy({}, { get: () => () => { throw new Error('not used at definition time') } }),
-      profiles: {},
-      skills: {
-        list: async () => [],
-        readFile: async () => '',
-        ensureSkill: async (asset: { id: string }) => {
-          ensured.push(asset.id)
-        },
+  let serviceStart = false
+  const { host } = await openPluginHostHarness(t, {
+    deferServices: true,
+    backend: { skills: { ...hostBackendStub().skills, async ensureSkill(asset) { ensured.push(asset.id) } } },
+    plugins: [{ ...definition, definePlugin: ctx => definition.definePlugin({
+      ...ctx,
+      service(spec) {
+        serviceStart = typeof spec.start === 'function'
+        ctx.service(spec)
       },
-      listPlugins: () => [],
-      redact: (text: string) => text,
-      withFileLock: async (_path: string, fn: () => Promise<unknown>) => fn(),
-      atomicWriteFile: async () => {},
-    },
-  }
-  await definition.definePlugin(ctx as unknown as HelmxPluginContext)
+    }) }],
+  })
   assert.ok(serviceStart, 'plugin declares the SOP bootstrap service')
-  await serviceStart()
+  assert.deepEqual(ensured, [])
+  await host.start()
   assert.deepEqual(ensured, [SKILL_KITS_SKILL_ID])
-
+  const actions = host.listActions()
   const ops = (SKILL_CORE_OPERATIONS as readonly CoreOperationSpec[]).filter((op) => op.delegate?.pluginId === SKILL_KITS_PLUGIN_ID)
   assert.equal(ops.length, 3)
   assert.deepEqual(actions.map((a) => a.id).sort(), ['export', 'record', 'status'])

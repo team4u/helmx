@@ -4,10 +4,11 @@ import {
   HelmxError, compareCodeUnit, errorMessageOf, type ConversationSubmissionInfo, type ConversationSummary,
   type HelmxPluginContext, type PluginActionContext, type TurnSettledPayload,
 } from '@helmx/protocol'
+import { createScopeWriter } from '../scope-writes.js'
 import { compactOneLine } from '../search-utils.js'
-import { asDeletedConversationId, createSerialQueue, getConversationOrUndefined, reportPluginError } from '../shared-helpers.js'
+import { asDeletedConversationId, getConversationOrUndefined, reportPluginError } from '../shared-helpers.js'
 import { COLLABORATION_SCOPE_CAPABILITY_ID, sameScope, scopeProvider, type ConversationReport, type Coordination, type FollowUps, type ScopeProvider } from './contracts.js'
-import { dispatchMeta, registerDispatchActions, reportMeta, type DispatchInput, type ReportInput } from './dispatch-actions.js'
+import { dispatchMeta, dispatchRoute, registerDispatchActions, reportMeta, type DispatchInput, type ReportInput } from './dispatch-actions.js'
 import { active, type createLedger, identity, keyOf, reportHistory, reportView, status, submissionKey, type Dispatch, type Draft, type Report } from './dispatch-ledger.js'
 import { assertAvailable, assertCanDispatch, assertOnline, isolatePeer, resolvePeer } from './dispatch-target.js'
 import { caller, topLevel } from './member.js'
@@ -44,17 +45,15 @@ export function registerCoordination(ctx: HelmxPluginContext, followUps: FollowU
   }
 
   // Keep a single ledger writer even when the scope owner is disabled or reloaded.
-  const writes = createSerialQueue()
-  const writer = new AsyncLocalStorage<{ running: boolean }>()
+  const writes = createScopeWriter('dispatch_write_reentrant', 'Cannot change dispatches from a hook invoked by their own write')
   const scopeReplaced = Symbol('scope replaced while waiting')
   async function exclusive<T>(fn: () => Promise<T>, recovery = false): Promise<T> {
-    if (writer.getStore()?.running) throw new HelmxError('dispatch_write_reentrant', 'Cannot change dispatches from a hook invoked by their own write', 409)
+    writes.assertIdle()
     for (;;) {
       const provider = scopeProvider(ctx)?.impl
       const run = () => writes.enqueue(async (): Promise<T | typeof scopeReplaced> => {
         if (provider !== scopeProvider(ctx)?.impl) return scopeReplaced
-        const token = { running: true }
-        try { return await writer.run(token, fn) } finally { token.running = false }
+        return fn()
       })
       const result = await (provider ? provider.exclusive(run) : run())
       if (result !== scopeReplaced) return result
@@ -286,10 +285,9 @@ export function registerCoordination(ctx: HelmxPluginContext, followUps: FollowU
     } else {
       if (!active(task)) throw new HelmxError('dispatch_not_pending', `Dispatch ${task.dispatchId} is not waiting for a report`, 409)
       if (leftScope(task)) throw scopeChanged()
-      const { scope, dispatchId, sourceConversationId, targetConversationId } = task
       const last = task.reports.at(-1)
       report = {
-        ...(scope && { scope }), dispatchId, sourceConversationId, targetConversationId, reportId, kind: input.kind, summary,
+        ...dispatchRoute(task), reportId, kind: input.kind, summary,
         createdAt: Math.max(Date.now(), (last?.createdAt ?? 0) + 1), delivery: 'pending',
         ...(askKey && { askKey }),
         ...(input.entryId !== undefined ? { entryId: input.entryId } : {}),
@@ -448,7 +446,7 @@ export function registerCoordination(ctx: HelmxPluginContext, followUps: FollowU
       reportPluginError(host, { logTag: 'collaboration', title: 'Dispatch recovery failed', detail })
     }).finally(() => live.delete(job))
     live.add(job)
-    if (!writer.getStore()?.running) return job
+    if (!writes.writing()) return job
   }
   const hasPendingReports = () => running && !host.isClosing && ledger.outbox.size > 0
   function retry(id?: number) {

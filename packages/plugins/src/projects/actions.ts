@@ -4,8 +4,7 @@ import {
   membershipSchema, projectConversationIdSchema, projectFields, projectIdSchema, projectSchema,
   type Project, type ProjectMembership,
 } from './contracts.js'
-import { projectAction } from './write.js'
-import type { ProjectStore } from './ports.js'
+import type { ProjectStore } from './store.js'
 
 const project = { projectId: projectIdSchema }
 const member = { ...project, conversationId: projectConversationIdSchema }
@@ -47,7 +46,7 @@ export function registerProjectActions(ctx: HelmxPluginContext, store: ProjectSt
   function write<I, O>(id: string, description: string, inputSchema: Schema<I>, outputSchema: Schema<O>, fn: (input: I) => Promise<O>) {
     ctx.action<I, O>({
       id, description, inputSchema, outputSchema, visibility: 'public', exposeToPrompt: false,
-      handler: input => projectAction(store, () => fn(input)),
+      handler: input => store.exclusive(() => fn(input)),
     })
   }
   read('list', 'List projects, optionally including archived projects.', list, listResult,

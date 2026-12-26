@@ -6,7 +6,7 @@ import { activityItemSchema, activityOptions, activityPageSchema, readActivity }
 import { collectTrees } from '../collaboration/query-scope.js'
 import { compactOneLine, rankSearchCandidates } from '../search-utils.js'
 import { membershipSchema, projectIdSchema, PROJECTS_PLUGIN_ID, PROJECTS_SCREEN_ID, type ProjectActivity } from './contracts.js'
-import type { ProjectStore } from './ports.js'
+import type { ProjectStore } from './store.js'
 
 type ActivityStore = Pick<ProjectStore, 'members' | 'require' | 'membership' | 'resolve' | 'list'>
 

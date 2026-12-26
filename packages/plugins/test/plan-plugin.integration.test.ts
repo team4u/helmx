@@ -13,7 +13,7 @@ import { join } from 'node:path'
 import { afterAll, beforeAll, test, vi } from 'vitest'
 import { fauxAssistantMessage, fauxToolCall, type FauxResponseStep } from '@earendil-works/pi-ai/providers/faux'
 import { getCurrentTools } from '@earendil-works/pi-ai/utils/transcript'
-import { HelmxError } from '@helmx/protocol'
+import { HelmxError, type AskResponse } from '@helmx/protocol'
 import { openHelmxApp } from './helpers/hub-app-harness.js'
 import { createWorkflowPlugin } from '../src/workflow.js'
 import { TIERS_PLUGIN_ID } from '../src/tiers/contracts.js'
@@ -77,12 +77,18 @@ function captureRequest(sink: CapturedTurnRequest[], reply: string | ReturnType<
   }
 }
 
-async function capturedTurn(id: number, text: string, reply: string, options?: Parameters<PlanKernel['conversations']['submitInput']>[2]) {
+type InputOptions = Parameters<PlanKernel['conversations']['submitInput']>[2]
+
+async function playTurn(id: number, text: string, steps: FauxResponseStep[], options?: InputOptions) {
   const { kernel, faux } = sharedEnv
-  const requests: CapturedTurnRequest[] = []
-  faux.setResponses([captureRequest(requests, reply)])
+  faux.setResponses(steps)
   await kernel.conversations.submitInput(id, text, options)
   await kernel.conversations.waitForIdle(id)
+}
+
+async function capturedTurn(id: number, text: string, reply: string, options?: InputOptions) {
+  const requests: CapturedTurnRequest[] = []
+  await playTurn(id, text, [captureRequest(requests, reply)], options)
   return requests[0]!
 }
 
@@ -103,7 +109,7 @@ async function briefingCiting(kernel: PlanKernel, conversationId: number, goal: 
   return `## Goal\n${goal}\n\n## Decisions and Constraints\nHanded off from conversation:${conversationId} [conversation:${conversationId}#${ids[0]}]${ids.length > 1 ? ` [conversation:${conversationId}#${ids.at(-1)}]` : ''}`
 }
 
-async function waitAndAnswerPendingAsk(kernel: PlanKernel, response: import('@helmx/protocol').AskResponse, cid?: number) {
+async function waitAndAnswerPendingAsk(kernel: PlanKernel, response: AskResponse, cid?: number) {
   const pending = () => cid !== undefined ? kernel.asks.listPendingByConversation(cid) : kernel.asks.listAsks('pending')
   await waitFor(() => pending().length === 1, { timeoutMs: 10_000 })
   const ask = pending()[0]!
@@ -193,12 +199,10 @@ test('T5 & T6: plan_propose outcome matrix, tier/coder handoff, and disabled/mis
 
     // 1) No draft -> explicit error
     let noDraftSeen = ''
-    sharedEnv.faux.setResponses([
+    await playTurn(cid, 'propose without draft', [
       propose('No draft yet'),
       (ctx) => { noDraftSeen = JSON.stringify(ctx.messages); return fauxAssistantMessage('Need draft.') },
     ])
-    await kernel.conversations.submitInput(cid, 'propose without draft')
-    await kernel.conversations.waitForIdle(cid)
     assert.match(noDraftSeen, /No plan draft exists yet/i)
     assert.equal(kernel.asks.listAsks().length, 0)
 
@@ -262,31 +266,27 @@ test('T5 & T6: plan_propose outcome matrix, tier/coder handoff, and disabled/mis
     // 6) approve_handoff (same model) & 7) approve_handoff + tier/coder (auto-restores baseline after run)
     await planAct(kernel, 'set_mode', { conversationId: cid, mode: 'planning' })
     const seqBefore = kernel.conversations.getConversation(cid).completionSeq
-    const handoffReqs: CapturedTurnRequest[] = []
-    sharedEnv.faux.setResponses([
-      save('Cache Rollout v2', '# v2\nExecute cleanly.'),
-      propose('Propose v2'),
-      captureRequest(handoffReqs, 'Executed on fresh handoff context.'),
-    ])
-    await kernel.conversations.submitInput(cid, 'save v2 and propose handoff')
-    await waitAndAnswerPendingAsk(kernel, { decision: 'approve_handoff', answers: { feedback: 'Focus on step 1 first' } })
-    await kernel.conversations.waitForIdle(cid)
+    const approveFresh = async (text: string, steps: FauxResponseStep[], reply: string, answers: AskResponse['answers']) => {
+      const requests: CapturedTurnRequest[] = []
+      sharedEnv.faux.setResponses([...steps, captureRequest(requests, reply)])
+      await kernel.conversations.submitInput(cid, text)
+      await waitAndAnswerPendingAsk(kernel, { decision: 'approve_handoff', answers })
+      await kernel.conversations.waitForIdle(cid)
+      return requests[0]!
+    }
+    const fresh = await approveFresh('save v2 and propose handoff', [
+      save('Cache Rollout v2', '# v2\nExecute cleanly.'), propose('Propose v2'),
+    ], 'Executed on fresh handoff context.', { feedback: 'Focus on step 1 first' })
     assert.equal(kernel.conversations.getConversation(cid).completionSeq, seqBefore + 1)
-    assert.equal(handoffReqs[0]!.modelId, 'faux/faux-1')
-    assert.equal(handoffReqs[0]!.messages.filter((m) => m.role !== 'system').length, 1)
+    assert.equal(fresh.modelId, 'faux/faux-1')
+    assert.equal(fresh.messages.filter(m => m.role !== 'system').length, 1)
     assert.equal(readPlanSession(kernel, cid).approved?.artifactName, 'plan-v2.md')
 
     await planAct(kernel, 'set_mode', { conversationId: cid, mode: 'planning' })
-    const modelReqs: CapturedTurnRequest[] = []
-    sharedEnv.faux.setResponses([
-      save('Coder Plan', '# v3\nImplement with tier/coder.'),
-      propose('Propose v3'),
-      captureRequest(modelReqs, 'Executed on coder model.'),
-    ])
-    await kernel.conversations.submitInput(cid, 'save v3 and handoff to coder')
-    await waitAndAnswerPendingAsk(kernel, { decision: 'approve_handoff', answers: { executionModel: 'tier/coder', feedback: 'Proceed' } })
-    await kernel.conversations.waitForIdle(cid)
-    assert.equal(modelReqs[0]!.modelId, 'faux/coder')
+    const coder = await approveFresh('save v3 and handoff to coder', [
+      save('Coder Plan', '# v3\nImplement with tier/coder.'), propose('Propose v3'),
+    ], 'Executed on coder model.', { executionModel: 'tier/coder', feedback: 'Proceed' })
+    assert.equal(coder.modelId, 'faux/coder')
     assert.equal(kernel.conversations.getConversation(cid).runtimeModelOverride, undefined)
     assert.equal(readPlanSession(kernel, cid).approved?.executionModel, 'tier/coder')
 
@@ -412,9 +412,10 @@ test.each(['stale answer', 'concurrent answer', 'late publication'] as const)('d
 
 test('T7 & T9-skill: abort, set_mode/toggle cancelAsk, 409 gates, restart reconcile(), force-disable/re-enable, and managed skill', async () => {
   const dataDir = await makeTempDir('helmx-plan-t7-')
+  const boot = () => openMinimalRuntime([createWorkflowPlugin(), createPlanPlugin()], { dataDir, fauxOptions: { models: [{ id: 'faux-1' }] } })
   let activeRt: Awaited<ReturnType<typeof openMinimalRuntime>> | undefined
   try {
-    const rt1 = await openMinimalRuntime([createWorkflowPlugin(), createPlanPlugin()], { dataDir, fauxOptions: { models: [{ id: 'faux-1' }] } })
+    const rt1 = await boot()
     activeRt = rt1
     const { kernel: k1, faux: f1 } = rt1
 
@@ -481,7 +482,7 @@ test('T7 & T9-skill: abort, set_mode/toggle cancelAsk, 409 gates, restart reconc
     await rt1.close()
     activeRt = undefined
 
-    const rt2 = await openMinimalRuntime([createWorkflowPlugin(), createPlanPlugin()], { dataDir, fauxOptions: { models: [{ id: 'faux-1' }] } })
+    const rt2 = await boot()
     activeRt = rt2
     const { kernel: k2, faux: f2 } = rt2
     assert.equal(k2.asks.listAsks('pending').length, 0)
@@ -523,7 +524,7 @@ test('T8, T9, T10 & T11: subagent read_artifact + GC, bash/run_action guard, ask
   const jobsBefore = (await kernel.plugins.invokeAction('builtin:triggers', 'cron_list', {})) as { jobs: unknown[] }
   const seenRunAction: Array<{ isError?: boolean; text: string }> = []
   let sawBash = ''
-  sharedEnv.faux.setResponses([
+  await playTurn(pid, 'exercise read-only guard', [
     () => fauxAssistantMessage([
       fauxToolCall('bash', { command: 'pwd' }),
       fauxToolCall('run_action', { discover: true, pluginId: PLAN_PLUGIN_ID }),
@@ -538,8 +539,6 @@ test('T8, T9, T10 & T11: subagent read_artifact + GC, bash/run_action guard, ask
       return fauxAssistantMessage('Guard checked.')
     },
   ])
-  await kernel.conversations.submitInput(pid, 'exercise read-only guard')
-  await kernel.conversations.waitForIdle(pid)
   assert.ok(sawBash.includes(await localShellPwd(kernel, sharedEnv.dataDir)))
   assert.deepEqual(seenRunAction.map((r) => r.isError), [false, false, false, true, true])
   assert.ok(seenRunAction[3]!.text.includes("Cannot execute non-idempotent action 'builtin:plan.set_mode'"))
@@ -592,24 +591,20 @@ test('T8, T9, T10 & T11: subagent read_artifact + GC, bash/run_action guard, ask
 
   // T8: subagent reads approved artifact via read_artifact; normal mode run_action re-enters planning; reset & delete GC
   let childReadText = ''
-  sharedEnv.faux.setResponses([
+  await playTurn(pid, 'delegate reading approved plan', [
     () => fauxToolMsg('subagent', { label: 'read-plan', prompt: `Read ${artifactId}`, background: false }),
     () => fauxToolMsg('read_artifact', { id: artifactId }),
     (ctx) => { childReadText = JSON.stringify(ctx.messages); return fauxAssistantMessage('Read ok.') },
     () => fauxAssistantMessage('Subagent finished.'),
   ])
-  await kernel.conversations.submitInput(pid, 'delegate reading approved plan')
-  await kernel.conversations.waitForIdle(pid)
   assert.match(childReadText, /Execution Spec/)
   assert.match(childReadText, /Run verification/)
 
   // Outside planning mode, non-idempotent run_action executes normally
-  sharedEnv.faux.setResponses([
+  await playTurn(pid, 'enter planning via run_action', [
     () => fauxToolMsg('run_action', { actionId: 'builtin:plan.set_mode', input: { mode: 'planning' } }),
     () => fauxAssistantMessage('Entered planning via run_action.'),
   ])
-  await kernel.conversations.submitInput(pid, 'enter planning via run_action')
-  await kernel.conversations.waitForIdle(pid)
   assert.equal(readPlanSession(kernel, pid).mode, 'planning')
 
   // Manual resetConversation clears plan state
@@ -673,9 +668,7 @@ test('cross-profile handoff, standalone handoff, and Profile.restrictToCwd secur
 
     // 2) Standalone handoff: node_offline 409; goal-less neutral <upstream_context> with zero assistant-role injection; plan draft verbatim
     const convTurns = await kernel.conversations.createConversation({ title: 'Cache investigation' })
-    sharedEnv.faux.setResponses([fauxAssistantMessage('Cache might be stale under load.')])
-    await kernel.conversations.submitInput(convTurns.id, 'Why did cache miss spike?')
-    await kernel.conversations.waitForIdle(convTurns.id)
+    await playTurn(convTurns.id, 'Why did cache miss spike?', [fauxAssistantMessage('Cache might be stale under load.')])
     const callsBeforeHandoff = sharedEnv.faux.state.callCount
 
     await assertRejectsCode(() => planAct(kernel, PLAN_ACTION_HANDOFF, { conversationId: convTurns.id, profileId: 'remote-offline' }), 'node_offline', 409)
@@ -702,9 +695,7 @@ test('cross-profile handoff, standalone handoff, and Profile.restrictToCwd secur
 
     // 3) Profile.restrictToCwd blocks agent/process handoff to outside profile while allowing human /handoff & plan_propose
     const restrictedConv = await kernel.conversations.createConversation({ title: 'Restricted source', profileId: 'restricted-notes', cwd: restrictedDir })
-    sharedEnv.faux.setResponses([fauxAssistantMessage('Logged bug context.')])
-    await kernel.conversations.submitInput(restrictedConv.id, 'Log bug context')
-    await kernel.conversations.waitForIdle(restrictedConv.id)
+    await playTurn(restrictedConv.id, 'Log bug context', [fauxAssistantMessage('Logged bug context.')])
     const beforeRestricted = kernel.conversations.listConversations({}).length
 
     for (const [input, opts, checkHint] of [
@@ -832,7 +823,7 @@ test('goal-driven handoff: handoff_draft distills around the goal, confirmed dra
       handoffFromTool = toolJson(last.content) as PlanHandoffResult
       return fauxAssistantMessage('Handed off.')
     }
-    sharedEnv.faux.setResponses([
+    await playTurn(agentSrc.id, 'hand this off', [
       () => fauxToolMsg('run_action', { actionId: 'builtin:plan.handoff_draft', input: { args: '@reviewer Wrap up' } }),
       // The stateless distillation shares the faux queue: cite the agent conversation's own input entry.
       async () => fauxAssistantMessage(await briefingCiting(kernel, agentSrc.id, 'Wrap up')),
@@ -845,8 +836,6 @@ test('goal-driven handoff: handoff_draft distills around the goal, confirmed dra
       closingStep,
       closingStep,
     ])
-    await kernel.conversations.submitInput(agentSrc.id, 'hand this off')
-    await kernel.conversations.waitForIdle(agentSrc.id)
     assert.ok(draftFromTool?.kind === 'goal' && draftFromTool.draft.includes('[conversation:') && draftFromTool.profileId === 'reviewer', JSON.stringify({ draftFromTool }))
     // The agent's own `run_action handoff_draft` call is not evidence: no pending note, only the user's input is a source.
     assert.equal(draftFromTool.draft.includes('pending tool call'), false)
