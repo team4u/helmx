@@ -23,3 +23,7 @@
   bottom: auto; transform: none;
 }
 .helmx-selection-ask-bar--inline { position: relative; }
+.helmx-selection-ask-bar[data-action-labels] {
+  width: max-content; max-width: calc(100vw - 24px); flex-wrap: wrap; justify-content: center;
+}
+.helmx-selection-ask-bar[data-action-labels] [data-selection-action] { padding-inline: 6px; }

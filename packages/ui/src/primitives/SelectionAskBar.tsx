@@ -26,7 +26,7 @@ export interface SelectionAnchorRect {
 /** Secondary inline action (formatting, link, ...) rendered beside "Ask AI" inside the shared selection bar. */
 export interface SelectionAskAction {
   readonly id: string
-  readonly icon: HelmxIconName
+  readonly icon: HelmxIconName | (string & {})
   readonly label: string
   readonly title?: string
   readonly active?: boolean
@@ -47,6 +47,7 @@ export interface SelectionAskBarProps {
   onAskSelection?: (selectionText: string) => void
   /** Inline actions rendered after "Ask AI"; they share the bar's selection-preserving pointer guards and roving focus. */
   actions?: ReadonlyArray<SelectionAskAction>
+  showActionLabels?: boolean
   onDismiss?: () => void
   className?: string
 }
@@ -112,7 +113,7 @@ function computeFloatingCssVars(anchor: SelectionAnchorRect, measured: { width: 
 
 export function SelectionAskBar({
   open, selectionText, placement = 'floating', anchorRect = null, locale: localeProp,
-  askLabel, askTitle, active = true, onAskSelection, actions, onDismiss, className,
+  askLabel, askTitle, active = true, onAskSelection, actions, showActionLabels, onDismiss, className,
 }: SelectionAskBarProps): ReactNode {
   const viewportTop = useWindowControlsBottom()
   const contextLocale = useUiLocale()
@@ -120,7 +121,7 @@ export function SelectionAskBar({
   const { active: screenActive } = useScreenTabHost()
   const effectiveActive = active && screenActive
   const [measuredSize, setMeasuredSize] = useState<{ width: number; height: number } | null>(null)
-  const [, setViewportTick] = useState(0)
+  const [viewportTick, setViewportTick] = useState(0)
 
   const trimmed = selectionText.trim()
   const visible = open && trimmed !== '' && (onAskSelection !== undefined || (actions?.length ?? 0) > 0)
@@ -138,7 +139,7 @@ export function SelectionAskBar({
     const width = el.offsetWidth
     const height = el.offsetHeight
     setMeasuredSize((prev) => (prev && prev.width === width && prev.height === height ? prev : { width, height }))
-  }, [visible, needsMeasure, locale, askLabel, actions])
+  }, [visible, needsMeasure, locale, askLabel, actions, showActionLabels, viewportTick])
 
   useEffect(() => {
     if (!visible || !isTouchPlacement || typeof window === 'undefined') return
@@ -164,10 +165,11 @@ export function SelectionAskBar({
   if (!visible) return null
 
   const label = askLabel ?? resolveLocalizedText(uiCopy.askAi, locale)
+  const viewport = isTouchPlacement ? readSelectionVisualViewport(typeof window !== 'undefined' ? window : null) : null
   const touchLayout = isTouchPlacement
     ? computeTouchSelectionLayout(
         anchorRect,
-        readSelectionVisualViewport(typeof window !== 'undefined' ? window : null),
+        viewport,
         measuredSize,
         placement === 'bottom-dock',
         viewportTop,
@@ -192,9 +194,10 @@ export function SelectionAskBar({
       role="toolbar"
       aria-label={resolveLocalizedText(uiCopy.selectionActions, locale)}
       className={joinClass('helmx-selection-ask-bar', placementClass, visibleActions.length > 0 ? 'helmx-selection-ask-bar--actions' : undefined, className)}
-      style={barStyle}
+      style={showActionLabels && viewport ? { ...barStyle, maxWidth: `calc(${viewport.width}px - 24px)` } : barStyle}
       data-helmx-selection-bar="true"
       data-placement={effectivePlacement}
+      data-action-labels={showActionLabels || undefined}
       tabIndex={-1}
       onKeyDown={nav.onKeyDown}
       onFocusCapture={nav.onFocusCapture}
@@ -210,7 +213,13 @@ export function SelectionAskBar({
           {label}
         </Button>
       ) : null}
-      {visibleActions.map((action) => (
+      {visibleActions.map((action) => showActionLabels ? (
+        <Button
+          key={action.id} variant="ghost" size="sm" icon={action.icon} title={action.title ?? action.label}
+          data-selection-action={action.id} aria-pressed={action.active}
+          onPointerDown={preventDefaultEvent} onMouseDown={preventDefaultEvent} onClick={action.onSelect}
+        >{action.label}</Button>
+      ) : (
         <IconButton
           key={action.id} variant="ghost" size="sm" icon={action.icon} label={action.label}
           title={action.title ?? action.label} active={action.active === true} disabled={action.disabled === true}
