@@ -19,7 +19,7 @@ import type {
   UiPreferences,
   UsePluginsResult,
 } from '@helmx/protocol/browser'
-import { cloneUiPreferences, createDefaultUiPreferences, parseUiPreferencesStrict, resolveLocalizedText } from '@helmx/protocol/browser'
+import { cloneUiPreferences, createDefaultUiPreferences, parseUiPreferencesOrNull, parseUiPreferencesStrict, resolveLocalizedText } from '@helmx/protocol/browser'
 import { canUseAssistant } from '../assistant/personal.js'
 import { ArchiveUndoHistory } from '../conversation/archive-model.js'
 import { AskDrafts } from '../conversation/ask-dock/ask-drafts.js'
@@ -28,7 +28,7 @@ import { createWebTranslator, type WebMessageKey } from '../i18n/catalog.js'
 import { loadCachedUiPreferences, saveCachedUiPreferences } from '../shell/rail-views-preference.js'
 import { ESC_ABORT_WINDOW_MS } from '../shell/shortcuts-model.js'
 import { targetToWorkspaceTabKey, type WorkspaceTabsControllerState } from '../shell/workspace-tabs-model.js'
-import { authApi, coreRpc, setStoredToken } from './api.js'
+import { ApiClientError, authApi, coreRpc, setStoredToken } from './api.js'
 import { requestBrowserNotificationPermission } from './browser-notification.js'
 import { errorText } from './error-text.js'
 import { clearPendingEntries, emptyLiveState, type LiveState, type SseCursor } from './live-state.js'
@@ -526,17 +526,22 @@ export class HelmxExternalStore {
     try {
       while (this.uiPrefsPendingNext !== null) {
         const target = this.uiPrefsPendingNext
+        const expected = this.serverUiPreferences
         this.uiPrefsPendingNext = null
         try {
-          const saved = cloneUiPreferences(await coreRpc.call('preferences.ui_update', { ...target, expected: this.serverUiPreferences }))
+          const saved = cloneUiPreferences(await coreRpc.call('preferences.ui_update', { ...target, expected }))
           if (this.disposed || this.uiPrefsEpoch !== epoch) return
           this.serverUiPreferences = saved
           if (this.uiPrefsPendingNext === null) this.commitUiPreferences(saved)
         } catch (err) {
           if (this.disposed || this.uiPrefsEpoch !== epoch) return
-          if (err instanceof Error && 'code' in err && err.code === 'ui_preferences_conflict') {
+          if (err instanceof ApiClientError && err.code === 'ui_preferences_conflict') {
             // A queued edit was based on the same stale snapshot. Reapplying it would overwrite a different device's choice.
             this.uiPrefsPendingNext = null
+            if (expected === this.serverUiPreferences) {
+              const current = parseUiPreferencesOrNull(err.details?.current)
+              if (current) this.serverUiPreferences = current
+            }
           }
           if (this.uiPrefsPendingNext === null) {
             this.commitUiPreferences(cloneUiPreferences(this.serverUiPreferences))

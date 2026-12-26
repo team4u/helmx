@@ -1,8 +1,8 @@
-import type { WorkPhase, WorkView as Work } from '../work-view.ts'
+import type { WorkPhase, WorkView } from '../work-view.ts'
 import type { Request } from './topic-model.ts'
 import { sameScope, type useText } from './model.ts'
 
-export type WorkView = Work & Pick<Request, 'targetScope'>
+export type { WorkView }
 export type WorkPage = { items: WorkView[]; total: number; unavailable: string[] }
 export type Report = Request['reports'][number]
 type Text = ReturnType<typeof useText>

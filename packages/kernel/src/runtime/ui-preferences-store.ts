@@ -72,7 +72,7 @@ export class UiPreferencesStore {
     await this.options.config.updateBy((currentConfig) => {
       const prior = currentConfig.uiPreferences === undefined ? createDefaultUiPreferences() : parseUiPreferencesStrict(currentConfig.uiPreferences)
       if ('expected' in parsed && !areUiPreferencesEqual(prior, parsed.expected)) {
-        throw new HelmxError('ui_preferences_conflict', 'UI preferences changed. Reload the current preferences before editing.', 409)
+        throw new HelmxError('ui_preferences_conflict', 'UI preferences changed. Reload the current preferences before editing.', 409, { current: prior })
       }
       const id = validated.assistantConversationId
       if (id !== undefined && id !== prior.assistantConversationId) this.options.assertIndependent(id)

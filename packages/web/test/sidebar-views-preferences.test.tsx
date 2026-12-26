@@ -182,3 +182,21 @@ test('Sidebar inline manager pins, unpins, reorders, resets, and handles all-vie
     })
   })
 })
+
+
+test('a stale link restores the winning server snapshot without submitting coalesced edits against a different assistant', async () => {
+  const store = makeTestStore()
+  activeStore = store
+  const current = { ...store.getPrefsSlice().uiPreferences, assistantConversationId: 19 }
+  const calls: unknown[] = []
+  await withFetchStub(async (_, init) => {
+    calls.push(JSON.parse(String(init?.body)))
+    return jsonOk({ error: { code: 'ui_preferences_conflict', message: 'Changed', details: { current } } }, 409)
+  }, async () => {
+    store.actions.setAssistantConversation(8)
+    store.actions.updateSidebarViewsPreference({ pinnedOrder: ['plugin/screen'], pinnedOverrides: {} })
+    await flushMicrotasks()
+    assert.equal(calls.length, 1)
+    assert.deepEqual(store.getPrefsSlice().uiPreferences, current)
+  })
+})
