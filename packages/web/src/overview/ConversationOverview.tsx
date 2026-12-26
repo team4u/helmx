@@ -120,15 +120,43 @@ function OverviewLiveDurationReadout({
   )
 }
 
-function OverviewChildMatch({ hit, tabIndex, ctx }: { hit: OverviewDescendant; tabIndex: number; ctx: OverviewCardCtx }) {
+function OverviewErrorActions({ errors, conversationId, ctx }: {
+  errors: readonly ConversationSummary[]; conversationId: number; ctx: OverviewCardCtx
+}) {
+  const { t } = useWebLocale()
+  const [pending, setPending] = useState(false)
+  const dismiss = async () => {
+    if (pending) return
+    setPending(true)
+    try { await ctx.onClearErrors(errors) } finally { setPending(false) }
+  }
+  return <div className="overview-card-inline-actions overview-card-error-actions" onClick={event => event.stopPropagation()}>
+    {errors.slice(0, 3).map(error => (
+      <Button key={error.id} variant="secondary" size="xs" icon="arrow-up-right" className="overview-error-jump-btn" title={error.lastError?.trim() || undefined}
+        onClick={() => ctx.onOpenTarget(resolveErrorJumpTarget(error, ctx.getDetail?.(error.id)))}>
+        {error.id === conversationId ? t('shell.overview.jumpToError') : t('shell.overview.jumpToErrorMember', { id: error.id })}
+      </Button>
+    ))}
+    <Button variant="ghost" size="xs" pending={pending} className="overview-error-clear-btn" onClick={dismiss}>{t('shell.overview.dismissError')}</Button>
+  </div>
+}
+
+function OverviewChildMatch({ hit, asks, tabIndex, ctx }: {
+  hit: OverviewDescendant; asks: readonly AskSpec[]; tabIndex: number; ctx: OverviewCardCtx
+}) {
   const { t } = useWebLocale()
   const { batchMode } = ctx
   const pathId = useId()
   const menu = useContextMenuTrigger({ returnFocusSelector: TRIAGE_CARD_TRIGGER_SELECTOR, disabled: batchMode })
   const { conv, titleText, status } = buildConversationDescendantModel(hit, ctx.viewedConversationIds, t)
+  const failed = conv.status === 'error'
+  const attention = failed || asks.length > 0
   return (
     <TriageCard
       className="overview-card"
+      tone={attention ? 'attention' : 'default'}
+      attentionClassName="overview-card-attention"
+      attention={failed ? conv.lastError?.trim() || t('shell.overview.hasError') : undefined}
       disabled={batchMode}
       onActivate={() => ctx.onOpenConversation(conv.id)}
       onSplitOpen={batchMode ? undefined : () => ctx.onOpenSplit(conv.id)}
@@ -146,7 +174,10 @@ function OverviewChildMatch({ hit, tabIndex, ctx }: { hit: OverviewDescendant; t
       subtitleClassName="overview-card-sub"
       subtitle={<ConversationAncestorPath id={pathId} conversation={conv} />}
       {...menu.triggerProps}
-    />
+    >
+      {!batchMode && failed && <OverviewErrorActions errors={[conv]} conversationId={conv.id} ctx={ctx} />}
+      {!batchMode && asks.length > 0 && <OverviewAskList asks={asks} hostConversationId={conv.id} sourceTitle={() => titleText} />}
+    </TriageCard>
   )
 }
 
@@ -164,7 +195,7 @@ const OverviewCardView = memo(function OverviewCardView({
 }): ReactNode {
   const { t } = useWebLocale()
   const attentionId = useId()
-  const [pending, setPending] = useState({ error: false, unread: false })
+  const [markingRead, setMarkingRead] = useState(false)
   const { batchMode, viewedConversationIds, getDetail } = ctx
 
   const needsAttention = card.bucket === 'needs_attention'
@@ -215,12 +246,10 @@ const OverviewCardView = memo(function OverviewCardView({
       ? descendants.length === 1 ? t('shell.overview.quietDescendantOne') : t('shell.overview.quietDescendants', { count: descendants.length })
       : t('shell.overview.moreDescendants', { count: hiddenCount })
 
-  const errors = card.errorMembers.length ? card.errorMembers : [card.representative]
-  const dismiss = (kind: 'error' | 'unread') => {
-    if (pending[kind]) return
-    setPending(prev => ({ ...prev, [kind]: true }))
-    const request = kind === 'error' ? ctx.onClearErrors(errors) : ctx.onMarkRead(card.root)
-    void request.finally(() => setPending(prev => ({ ...prev, [kind]: false })))
+  const markRead = async () => {
+    if (markingRead) return
+    setMarkingRead(true)
+    try { await ctx.onMarkRead(card.root) } finally { setMarkingRead(false) }
   }
   const contextMenu = useContextMenuTrigger({ returnFocusSelector: TRIAGE_CARD_TRIGGER_SELECTOR, disabled: batchMode })
   const isHeadActionsOnly = !card.root.pinned && !status.hasLight && !batchMode
@@ -268,24 +297,7 @@ const OverviewCardView = memo(function OverviewCardView({
       context={showProjectTag ? <TriageProjectPill className="overview-card-project" labelClassName="overview-card-project-label" icon="folder" label={projectLabel!} title={projectKey} aria-label={`${t('shell.overview.projectFilterLabel')}: ${projectKey}`} onClick={() => ctx.onSelectProject(projectKey)} /> : undefined}
       {...contextMenu.triggerProps}
     >
-      {needsAttention && card.hasError && !batchMode && (
-        <div className="overview-card-inline-actions overview-card-error-actions" onClick={(e) => e.stopPropagation()}>
-          {errors.slice(0, 3).map((errConv) => (
-            <Button key={errConv.id} variant="secondary" size="xs" icon="arrow-up-right" className="overview-error-jump-btn" title={errConv.lastError?.trim() || undefined} onClick={() => ctx.onOpenTarget(resolveErrorJumpTarget(errConv, getDetail?.(errConv.id)))}>
-              {errConv.id === card.root.id ? t('shell.overview.jumpToError') : t('shell.overview.jumpToErrorMember', { id: errConv.id })}
-            </Button>
-          ))}
-          <Button
-            variant="ghost"
-            size="xs"
-            pending={pending.error}
-            className="overview-error-clear-btn"
-            onClick={() => dismiss('error')}
-          >
-            {t('shell.overview.dismissError')}
-          </Button>
-        </div>
-      )}
+      {needsAttention && card.hasError && !batchMode && <OverviewErrorActions errors={card.errorMembers} conversationId={card.root.id} ctx={ctx} />}
       {isUnreadDone && !batchMode && (
         <div className="overview-card-inline-actions overview-card-unread-actions" onClick={(e) => e.stopPropagation()}>
           <Button variant="secondary" size="xs" icon="arrow-up-right" className="overview-unread-jump-btn" onClick={() => ctx.onOpenTarget(resolveUnreadFinalResultTarget(card.root, getDetail?.(card.root.id)))}>
@@ -295,9 +307,9 @@ const OverviewCardView = memo(function OverviewCardView({
             variant="ghost"
             size="xs"
             icon="check"
-            pending={pending.unread}
+            pending={markingRead}
             className="overview-unread-mark-btn"
-            onClick={() => dismiss('unread')}
+            onClick={markRead}
           >
             {t('shell.overview.markRead')}
           </Button>
@@ -625,9 +637,12 @@ function OverviewContent({ isSplit, title, fixedScope, params: overviewParams, f
   }), [batch.batchMode, batch.toggleSelect, viewedConversationIds, externalStore, openConversation, openTargetRequest, openRightConversation, handleSelectProject, handleClearErrors, handleMarkOneRead, toggleCardExpanded])
 
   const renderCards = (list: ReadonlyArray<OverviewCard>, tabStop?: OverviewCard) => list.map((card) => {
-    if (card.childMatch) return <OverviewChildMatch key={overviewRowId(card)} hit={card.childMatch} tabIndex={card === tabStop ? 0 : -1} ctx={cardCtx} />
+    const id = overviewRowId(card)
+    // Each request has a single form host, including when both a root and its child match.
+    const asks = pendingAsksByConv.size === 0 ? EMPTY_PENDING_ASKS : searchDraft.trim() ? pendingAsksByConv.get(id) ?? EMPTY_PENDING_ASKS
+      : card.memberIds.flatMap(member => pendingAsksByConv.get(member) ?? []).sort((a, b) => a.createdAt - b.createdAt)
+    if (card.childMatch) return <OverviewChildMatch key={id} hit={card.childMatch} asks={asks} tabIndex={card === tabStop ? 0 : -1} ctx={cardCtx} />
     const pk = overviewProjectKey(card.root)
-    const asks = pendingAsksByConv.size === 0 ? EMPTY_PENDING_ASKS : card.memberIds.flatMap((id) => pendingAsksByConv.get(id) ?? []).sort((a, b) => a.createdAt - b.createdAt)
     return (
       <OverviewCardView
         key={card.root.id}
@@ -843,8 +858,13 @@ function OverviewContent({ isSplit, title, fixedScope, params: overviewParams, f
                 ariaLabel={t('shell.overview.searchLabel')}
                 clearLabel={t('common.clearSearch')}
                 onKeyDown={(e) => {
-                  if (e.key !== 'Escape' || isImeComposingEvent(e) || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey || searchDraft !== '') return
-                  closeSearchFromKeyboard()
+                  if (e.defaultPrevented || isImeComposingEvent(e) || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return
+                  if (e.key === 'Escape' && !searchDraft) closeSearchFromKeyboard()
+                  if (e.key !== 'Enter' || batch.batchMode || !anyFilterActive || visibleCards.length !== 1) return
+                  if (isArchivedView && (searchPending || archivePage.loading || archivePage.error || archivePage.matching.length !== 1)) return
+                  e.preventDefault()
+                  clearSearchTimer()
+                  openConversation(overviewRowId(visibleCards[0]!))
                 }}
               />
             </div>

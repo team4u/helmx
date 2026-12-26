@@ -317,7 +317,7 @@ export function buildArchivedOverviewCards(input: AttentionTreeInput): OverviewC
   return cards.sort((a, b) => b.root.createdAt - a.root.createdAt || b.root.id - a.root.id)
 }
 
-type SearchRoot = Pick<OverviewCard, 'root' | 'profileLabel'> & Partial<Pick<OverviewCard, 'summaryText'>>
+type SearchRoot = Pick<OverviewCard, 'root' | 'profileLabel'> & Partial<Pick<OverviewCard, 'summaryText' | 'representative'>>
 
 // A browsing row may open a pending child. Its key must stay on the root until a search singles out the child.
 export const overviewRowId = (card: Pick<OverviewCard, 'root' | 'childMatch'>) => card.childMatch?.conv.id ?? card.root.id
@@ -325,17 +325,20 @@ export const overviewRowId = (card: Pick<OverviewCard, 'root' | 'childMatch'>) =
 export function overviewSearch(filters: Partial<OverviewCardFilter>) {
   const needle = filters.query?.trim().toLowerCase() ?? ''
   const id = /^#?\d+$/.test(needle) ? Number(needle.replace(/^#/, '')) : undefined
+  const exact = id !== undefined && needle.startsWith('#')
   const includes = (text?: string) => text?.toLowerCase().includes(needle) === true
   const inScope = (root: ConversationSummary) =>
     (!filters.profileId || root.profileId === filters.profileId) &&
     (!filters.nodeId || overviewNodeKey(root) === filters.nodeId) &&
     (!filters.project || overviewProjectKey(root) === filters.project)
-  const matches = (conv: ConversationSummary) => conv.id === id || (id === undefined || !needle.startsWith('#')) && (
-    includes(conv.title) || (conv.status === 'working' && includes(conv.doing))
+  const matches = (conv: ConversationSummary) => conv.id === id || !exact && (
+    includes(conv.title) || (conv.status === 'working' && includes(conv.doing)) || (conv.status === 'error' && includes(conv.lastError))
   )
-  const matchesRoot = ({ root, profileLabel, summaryText }: SearchRoot) => matches(root) || (id === undefined && (
+  // A tree summary can quote a child's error. Only its source is a match for that text.
+  const matchesRoot = ({ root, profileLabel, representative, summaryText }: SearchRoot) => matches(root) || (!exact && (
     filters.directories?.some(d => conversationGroupMatchesQuery(d.byConversation.get(root.id), needle)) ||
-    includes(profileLabel) || includes(overviewNodeKey(root)) || includes(overviewProjectKey(root)) || includes(summaryText)
+    includes(profileLabel) || includes(overviewNodeKey(root)) || includes(overviewProjectKey(root)) ||
+    (!(representative?.status === 'error' && representative.lastError?.trim()) && includes(summaryText))
   ))
 
   function appendMatches(out: OverviewCard[], card: OverviewCard) {
@@ -345,7 +348,13 @@ export function overviewSearch(filters: Partial<OverviewCardFilter>) {
       out.push(openRoot ? { ...card, targetConversationId: card.root.id, directOpen: true } : card)
       return
     }
-    if (matchesRoot(card)) out.push({ ...card, targetConversationId: card.root.id, directOpen: true, directDescendants: [] })
+    if (matchesRoot(card)) {
+      const { root } = card
+      const errorMembers = card.errorMembers.filter(member => member.id === root.id)
+      const waitingMembers = card.waitingMembers.filter(member => member.id === root.id)
+      out.push({ ...card, targetConversationId: root.id, directOpen: true, directDescendants: [], representative: root,
+        errorMembers, waitingMembers, hasError: !!errorMembers.length, hasWaiting: !!waitingMembers.length })
+    }
     for (const { conv, backgroundActive } of card.descendants) {
       if (matches(conv)) out.push({ ...card, childMatch: { conv, backgroundActive }, targetConversationId: conv.id, directOpen: true, directDescendants: [] })
     }

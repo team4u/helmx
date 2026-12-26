@@ -149,6 +149,19 @@ test('搜索按根角色和工作目录限定整棵树，每个命中独立打�
   assert.equal(cards.find(c => c.root.id === 1)?.targetConversationId, 4)
 })
 
+test('子会话错误只命中自身，普通数字继续搜索标题、目录与错误，井号精确匹配', () => {
+  const cards = buildCards([
+    conv({ id: 1, title: 'Design', cwd: '/srv/release-2025' }),
+    conv({ id: 2, title: 'Log service', parentConversationId: 1, status: 'error', lastError: 'HTTP 502' }),
+    conv({ id: 3, title: '502 guide' }),
+  ])
+  const find = (query: string) => buildSidebarGroupedWorkingSet({ cards, query, t: enT })
+  assert.equal(find('HTTP').singleMatchId, 2)
+  assert.equal(find('2025').singleMatchId, 1)
+  assert.deepEqual(find('502').groups.flatMap(group => group.cards.map(overviewRowId)), [2, 3])
+  assert.deepEqual(find('#502').groups, [])
+})
+
 test('parseOverviewFilterParams / Repair / groupOverviewCards / URL hash 往返', () => {
   assert.deepEqual(parseOverviewFilterParams(undefined), { bucket: 'all', profileId: '', nodeId: '', project: '', source: 'human', query: '', groupBy: 'status' })
   assert.deepEqual(

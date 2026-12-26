@@ -777,6 +777,22 @@ test('总览同树命中可独立打开，标题路径、工作台、菜单和�
   })
 })
 
+test('总览搜索框 Enter 打开唯一命中，保留修饰键和输入法组词', async () => {
+  const store = overviewStore({ ...groupDirectoryFixture(), conversations: releaseTree,
+    primaryTarget: { kind: 'overview', params: { fixed: '1', scope: 'groups:demo:teams/roster/a', q: '上线' } } })
+  await withOverview(store, async ({ container }) => {
+    const input = container.querySelector<HTMLInputElement>('.overview-search-box input')!
+    await actKey(input, 'Enter')
+    assert.equal(store.getPrimaryTarget().kind, 'overview')
+    await actType(input, '#3')
+    await actKey(input, 'Enter', { isComposing: true })
+    await actKey(input, 'Enter', { shiftKey: true })
+    assert.equal(store.getPrimaryTarget().kind, 'overview')
+    await actKey(input, 'Enter')
+    assert.deepEqual(store.getPrimaryTarget(), { kind: 'conversation', conversationId: 3 })
+  })
+})
+
 test('侧栏只发布命中行，按会话定位，定位同树中未命中的会话时恢复浏览', async () => {
   const store = overviewStore({ conversations: releaseTree, primaryTarget: { kind: 'conversation', conversationId: 3 } })
   await withMountedRoot(e(HostStoreProviders, { value: store }, e(Sidebar)), async ({ container }) => {
