@@ -306,7 +306,8 @@ describe('ManagedWorktreeHold 与内部动作、机密防护与 before_turn 注�
     try {
       assert.equal((await runTurn({ conversation: { ...baseTurn.conversation, id: 32 } })).sections.some((s) => s.id === WORKTREE_CONTEXT_SECTION_ID), false)
       const acq = (await h2.host.invokeAction('builtin:worktree', 'acquire_worktree', { conversationId: 31, parentConversationId: 1, requestCwd: repo2, hold: { holdId: 'g:a', label: 'a' } }, {}, caller)) as { worktreeId: string; path: string; branch: string; baseCommit: string }
-      const inj = await runTurn()
+      const onTree = { ...baseTurn.conversation, cwd: acq.path }
+      const inj = await runTurn({ conversation: onTree })
       const sec = inj.sections.find((s) => s.id === WORKTREE_CONTEXT_SECTION_ID)!
       assert.ok(sec && sec.text.includes(acq.worktreeId) && sec.text.includes(`- branch: ${acq.branch}`) && sec.text.includes(`- baseCommit: ${acq.baseCommit.slice(0, 12)}`) && sec.text.includes('不包含源工作区未提交的改动'))
       const rec = rawRecords(docs2).find((r) => r.id === acq.worktreeId)!
@@ -317,10 +318,12 @@ describe('ManagedWorktreeHold 与内部动作、机密防护与 before_turn 注�
       assert.equal((await runTurn({ conversation: makeConversationSummary({ id: 34, nodeId: 'remote-x', cwd: acq.path }) })).sections.some((s) => s.id === WORKTREE_CONTEXT_SECTION_ID), false)
 
       await h2.host.invokeAction('builtin:worktree', 'release_worktree_hold', { worktreeId: acq.worktreeId, holdId: 'g:a' }, {}, caller)
-      assert.ok((await runTurn({ sections: inj.sections })).sections.some((s) => s.id === WORKTREE_CONTEXT_SECTION_ID))
+      assert.ok((await runTurn({ conversation: onTree, sections: inj.sections })).sections.some((s) => s.id === WORKTREE_CONTEXT_SECTION_ID))
+      const backInRepo = await runTurn({ sections: inj.sections })
+      assert.ok(!backInRepo.sections.some(s => s.id === WORKTREE_CONTEXT_SECTION_ID))
       const cIn = await cleanupFailClosedThenProceed((i) => h2.host.invokeAction('builtin:worktree', 'cleanup_worktree', i, {}, caller), { worktreeId: acq.worktreeId, deleteBranch: true })
       await h2.host.invokeAction('builtin:worktree', 'cleanup_worktree', cIn, {}, caller)
-      const afterClean = await runTurn({ sections: inj.sections })
+      const afterClean = await runTurn({ conversation: onTree, sections: inj.sections })
       assert.ok(!afterClean.sections.some((s) => s.id === WORKTREE_CONTEXT_SECTION_ID) && afterClean.tools.some((t) => t.name === 'cleanup_worktree'))
     } finally { await h2.close(); rmSync(dir2, { recursive: true, force: true }) }
 
