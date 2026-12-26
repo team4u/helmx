@@ -124,9 +124,9 @@ export function assembleRuntimeServices(
       seq: store.eventSeqNow,
       conversations: late.conversations.get().listConversations(),
       pendingAsks: late.asks.get().listAsks('pending'),
-      plugins: runtime.plugins ? runtime.plugins.list() : [],
-      ui: runtime.plugins ? runtime.plugins.listUi() : [],
-      pluginDocs: runtime.plugins?.listPublicDocs() ?? [],
+      plugins: runtime.plugins.list(),
+      ui: runtime.plugins.listUi(),
+      pluginDocs: runtime.plugins.listPublicDocs(),
       conversationLives: late.tracker.get().listLiveViews(),
       nodes: late.nodes.get().listNodesSync(),
       uiPreferences: late.uiPreferences.get().getSnapshot(),
@@ -202,7 +202,7 @@ export function assembleRuntimeServices(
     get hubUrl(): string { return runtime.hubUrl },
     redact,
     createStreamingRedactor: () => stashService.createStreamingRedactor(),
-    processToken: (scope) => (scope !== undefined && runtime.processTokenForScope ? runtime.processTokenForScope(scope) : runtime.processToken),
+    processToken: (scope) => (scope !== undefined ? runtime.processTokenForScope(scope) : runtime.processToken),
     artifacts: artifactsSvc,
     envFabric,
     nodeIdOf: (id) => store.getConv(id)?.nodeId ?? 'local',
@@ -375,10 +375,7 @@ export function assembleRuntimeServices(
       onForkPromptPrefix: (targetId, sourceId) => hookBridge.freezePromptPrefixFrom(targetId, sourceId),
       onConversationContextCleared: (id) => hookBridge.clearPromptPrefix(id),
       managedConversations: ownership.managedConversations,
-      cancelAsksByConversation: async (id) => { await asks.cancelByConversation(id) },
-      cancelPendingAsksForRewrite: (id) => asks.cancelByConversation(id, 'superseded'),
-      withAskAdmission: (id, operation) => asks.withInputAdmission(id, operation),
-      listPendingAskIds: (id) => asks.listPendingIds(id),
+      asks,
       supersedePendingAsks: async (id) => {
         for (const askId of asks.listPendingIds(id)) {
           try { await asks.cancelAsk(askId, 'superseded') }
@@ -387,7 +384,6 @@ export function assembleRuntimeServices(
           }
         }
       },
-      markOwnership: (id, owner) => ownership.markOwnership(id, owner),
       ownershipOf,
       guardInputScopes: (id, meta) => runtime.plugins.guardInputScopes(id, meta),
       runInputHook: (payload) => hookBridge.runHookChain('input', payload),
@@ -395,15 +391,7 @@ export function assembleRuntimeServices(
       isStarted: () => runtime.started,
       assertWritable,
       envFabric,
-      isModelDisabled: (p, m) => models.isModelDisabled(p, m),
-      defaultModel: () => models.defaultModel,
-      defaultThinkingLevel: () => models.defaultThinkingLevel,
-      modelThinkingLevelOf: (ref) => models.modelThinkingLevelOf(ref),
-      models: () => models.models,
-      parseModelRefOrThrow: (ref) => models.parseModelRefOrThrow(ref),
-      resolveModelRef: (ref) => models.resolveModelRef(ref),
-      statelessCompletionErrorCodeOf: (p) => models.statelessCompletionErrorCodeOf(p),
-      assertModelEnabled: (p, m) => models.assertModelEnabled(p, m),
+      registry: models,
       trustedPlatformOf: trustedPlatformFromEnvFabric(envFabric),
       resolveForkCwd: (input) => {
         for (const entry of runtime.plugins.consumeCapability<ForkCwdResolverCapability>(FORK_CWD_RESOLVER_CAPABILITY_ID)) {

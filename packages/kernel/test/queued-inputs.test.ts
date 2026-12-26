@@ -12,16 +12,15 @@ import { Harness, createRegistry } from '@earendil-works/pi-durable'
 import { MemoryStorage } from '@earendil-works/pi-durable/storage/memory'
 import { HelmxError, type ConversationLive } from '@helmx/protocol'
 import { MAX_INPUT_BYTES, MAX_INPUT_ENTRY_BYTES, MAX_QUEUED_INPUT_BYTES, MAX_QUEUED_INPUTS, submitDurableInput } from '../src/runtime/conversation-service/input-rewind.js'
-import type { ConversationTracker } from '../src/runtime/conversations.js'
 import { deriveConversationLive, type InboxItemLike } from '../src/runtime/entries.js'
 import type { KernelRuntime } from '../src/runtime/index.js'
 import { fauxToolMsg, assertRejectsCode, deferred, makeFauxModels, useTempDir, waitFor } from './helpers.js'
-import { findLive, holdNextTurn, registerHoldTool, openRawTracker } from './helpers/conv-fixture.js'
+import { findLive, holdNextTurn, registerHoldTool, openRawTracker, trackerOf, harnessOf } from './helpers/conv-fixture.js'
 import { submitAndWait, openTestRuntime } from './helpers/runtime-fixture.js'
 
 const mirrorOf = (k: KernelRuntime, cid: number) => {
-  const tracker = (k as unknown as { tracker: ConversationTracker }).tracker
-  return { tracker, mirror: tracker.core.mirrors.get(cid) }
+  const tracker = trackerOf(k)
+  return { tracker, mirror: tracker.mirrors.get(cid) }
 }
 const waitQueued = (k: KernelRuntime, cid: number, n: number) =>
   waitFor(() => (findLive(k, cid)?.queuedInputs?.length ?? 0) === n, 5_000)
@@ -128,11 +127,11 @@ describe('ConversationTracker & KernelRuntime queuedInputs', () => {
     const { id } = await k.conversations.createConversation({ title: 'queue budget' })
     await k.conversations.submitInput(id, 'running')
     await turn.started
-    const harness = (k as unknown as { harness: Harness }).harness
+    const harness = harnessOf(k)
     const conversation = (await harness.conversation(id as never, BACKGROUND_CONTEXT))!
     const send = (requestId: string, whenBusy: 'steer' | 'followUp') => submitDurableInput({
-      harness, conversation, conversationId: id, whenBusy, content: requestId,
-      input: { id: requestId, text: requestId, origin: 'agent', createdAt: 1 },
+      harness, conversation, conversationId: id, content: requestId,
+      input: { id: requestId, text: requestId, whenBusy, origin: 'agent', createdAt: 1 },
     })
     for (let n = 0; n < MAX_QUEUED_INPUTS - 2; n++) await send(`queued-${n}`, 'followUp')
     const raw = conversation.submit({ type: 'input', content: 'direct SDK item', whenBusy: 'steer' }, BACKGROUND_CONTEXT)
@@ -160,8 +159,8 @@ describe('ConversationTracker & KernelRuntime queuedInputs', () => {
     const conversation = await harness.createConversation({ ownership: { kind: 'ownerless' }, agent: { model: { provider: 'faux', modelId: 'faux-1' } } }, BACKGROUND_CONTEXT)
     const conversationId = Number(conversation.id)
     const send = (requestId: string, content: string, text = 'visible input') => submitDurableInput({
-      harness, conversation, conversationId, whenBusy: 'followUp', content,
-      input: { id: requestId, text, origin: 'human', createdAt: 1 },
+      harness, conversation, conversationId, content,
+      input: { id: requestId, text, whenBusy: 'followUp', origin: 'human', createdAt: 1 },
     })
     await assertRejectsCode(() => send('visible-over-limit', 'small', '字'.repeat(Math.ceil(MAX_INPUT_ENTRY_BYTES / 3))), 'conversation_input_too_large', 413)
     await assertRejectsCode(() => send('expanded-over-limit', 'x'.repeat(MAX_INPUT_BYTES)), 'conversation_input_too_large', 413)

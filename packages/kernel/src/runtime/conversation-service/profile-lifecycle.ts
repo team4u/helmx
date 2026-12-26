@@ -20,7 +20,7 @@ import { THINKING_LEVELS, clampThinkingLevelForModel, resolveClampedThinkingLeve
 import { asEntryId, asSdkThinkingLevel, getSdkConversation, requireSdkConversation, hasSdkLiveTasks, readSdkEntryPage, scanSdkConversations } from '../sdk-ids.js'
 import { resolveCleanForkAnchor } from '../spawn-fork.js'
 import { initialConversationState, type ConvMeta } from '../store/conversation-repo.js'
-import { normalizeSessionCwd, trustedPlatformFromEnvFabric } from '../target-cwd.js'
+import { normalizeSessionCwd } from '../target-cwd.js'
 import type { ConversationCtx } from './ctx.js'
 import { assertGuardedMutationTarget } from './guarded-mutations.js'
 
@@ -39,7 +39,7 @@ function assertPositiveInt(value: number, field: string): void {
   }
 }
 
-function validateThinkingLevelStr(raw: string): string {
+export function validateThinkingLevelStr(raw: string): string {
   const level = raw.trim()
   if (level !== '' && !THINKING_LEVELS.has(level)) {
     throw new HelmxError('validation_error', `invalid thinkingLevel '${level}'; valid values: ${[...THINKING_LEVELS].join(' | ')}`, 400)
@@ -62,7 +62,7 @@ export async function readProfile(ctx: ConversationCtx, profileId: string, profi
   try { assertProfileId(profileId) } catch (error) {
     throw new HelmxError('validation_error', error instanceof Error ? error.message : String(error), 400)
   }
-  try { return await ctx.o.profiles.get(profileId) } catch (error) {
+  try { return await ctx.profiles.get(profileId) } catch (error) {
     throw new HelmxError('profile_read_failed', `failed to read Profile ${profileId}: ${error instanceof Error ? error.message : String(error)}`, 500, { profileId })
   }
 }
@@ -79,9 +79,9 @@ export async function resolveEffectiveModelDetails(
   ctx: ConversationCtx, override: string | undefined, profileId: string, profileCache?: ProfileCache,
 ): Promise<ResolvedEffectiveModelDetails | undefined> {
   const profile = await requireProfile(ctx, profileId, profileCache)
-  const raw = override || profile.model || ctx.o.defaultModel()
+  const raw = override || profile.model || ctx.registry.defaultModel
   if (!raw) return undefined
-  const resolved = ctx.resolveRef(raw)
+  const resolved = ctx.registry.resolveModelRef(raw)
   return { ...resolved, rawRef: resolved.tierId !== undefined ? `${MODEL_TIER_PREFIX}/${resolved.tierId}` : raw }
 }
 
@@ -91,8 +91,8 @@ export async function resolveEffectiveThinkingLevel(
 ): Promise<string | undefined> {
   const profile = await requireProfile(ctx, profileId, profileCache)
   return resolveClampedThinkingLevel({
-    candidates: [override, tierThinkingLevel, modelRef !== undefined ? ctx.o.modelThinkingLevelOf(modelRef) : undefined, profile.thinkingLevel, ctx.o.defaultThinkingLevel()],
-    models: ctx.o.models(),
+    candidates: [override, tierThinkingLevel, modelRef !== undefined ? ctx.registry.modelThinkingLevelOf(modelRef) : undefined, profile.thinkingLevel, ctx.registry.defaultThinkingLevel],
+    models: ctx.registry.models,
     modelRef,
   })
 }
@@ -110,7 +110,7 @@ export async function alignConversationModel(
     const effectiveRefChanged = ctx.effectiveModelRefs.get(id) !== nextEffectiveModelRef
     const effective = resolved?.canonicalRef
     const ref = resolved ? { provider: resolved.provider, modelId: resolved.modelId } : undefined
-    const currentModels = ctx.o.models()
+    const currentModels = ctx.registry.models
     if (options?.deferUnregisteredProvider === true && ref !== undefined && typeof currentModels.getProvider === 'function' && currentModels.getProvider(ref.provider) === undefined) {
       if (effectiveRefChanged) ctx.setEffectiveModelRef(id, nextEffectiveModelRef)
       return { deferredProvider: true }
@@ -168,9 +168,9 @@ function resolveInitialCwd(
     (profile !== undefined && (profile.nodeId === undefined || profile.nodeId === nodeId) ? profile.cwd : undefined) ??
     (parentMeta !== undefined && (parentMeta.nodeId ?? 'local') === nodeId ? parentMeta.cwd : undefined)
   const normalize = (raw: string): string =>
-    normalizeSessionCwd(raw, { nodeId, trustedPlatform: ctx.o.trustedPlatformOf ?? trustedPlatformFromEnvFabric(undefined), entry: 'conversation.create' })
+    normalizeSessionCwd(raw, { nodeId, trustedPlatform: ctx.trustedPlatformOf, entry: 'conversation.create' })
   if (inheritedCwd !== undefined) return normalize(inheritedCwd)
-  if (nodeId === 'local') return normalize(ctx.o.toolDeps.defaultCwd)
+  if (nodeId === 'local') return normalize(ctx.toolDeps.defaultCwd)
   throw new HelmxError(
     'validation_error',
     `conversation targets remote node ${nodeId} without a cwd (Profile.cwd / parent conversation cwd / init.cwd are all unset; blind execution in node default directory is rejected)`,
@@ -191,6 +191,7 @@ function buildFreshConvMeta(fields: Pick<ConvMeta,
 }
 
 export async function createConversation(ctx: ConversationCtx, init: ConversationInit = {}): Promise<ConversationSummary> {
+  ctx.assertWritable()
   if (init.ownedBy !== undefined && init.ownedBy !== 'human' && init.ownedBy !== 'helmx') {
     throw new HelmxError('validation_error', `invalid conversation ownership: expected 'human' | 'helmx', got ${String(init.ownedBy)}`, 400, { ownedBy: init.ownedBy })
   }
@@ -215,7 +216,7 @@ export async function createConversation(ctx: ConversationCtx, init: Conversatio
   let frozenModelOverride: string | undefined
   let initTierThinking: string | undefined
   if (init.model !== undefined && init.model !== '') {
-    const resolvedInit = ctx.resolveRef(init.model)
+    const resolvedInit = ctx.registry.resolveModelRef(init.model)
     ctx.assertResolvedModelEnabled(resolvedInit)
     frozenModelOverride = resolvedInit.canonicalRef
     initTierThinking = resolvedInit.tierThinkingLevel
@@ -227,7 +228,7 @@ export async function createConversation(ctx: ConversationCtx, init: Conversatio
   }
   const nodeId = init.nodeId ?? profile.nodeId ?? parentMeta?.nodeId ?? 'local'
   const effectiveCwd = resolveInitialCwd(ctx, init, nodeId, profile, parentMeta)
-  const clampedTierThinkingOverride = initTierThinking !== undefined ? clampThinkingLevelForModel(ctx.o.models(), effectiveRef, initTierThinking) : undefined
+  const clampedTierThinkingOverride = initTierThinking !== undefined ? clampThinkingLevelForModel(ctx.registry.models, effectiveRef, initTierThinking) : undefined
   const effectiveThinking = await resolveEffectiveThinkingLevel(ctx, clampedTierThinkingOverride, profileId, effectiveRef, initTierThinking ?? effectiveDetails?.tierThinkingLevel)
   const sdkThinking = asSdkThinkingLevel(effectiveThinking)
   const conv = await ctx.harness.createConversation(
@@ -256,14 +257,15 @@ export async function updateConversationConfiguration(
   const meta = requireConv(ctx.store, id)
   const failureAckTaskId = patch.clearError === true
     ? (ctx.tracker.lastRunFailureTaskId(id) ?? meta.failureAckTaskId) : undefined
-  const failureAckPatch = patch.clearError === undefined ? {} : { failureAckTaskId }
+  const flags = {
+    ...pickDefinedFields(patch, 'pinned', 'unread'),
+    ...(patch.clearError === undefined ? {} : { failureAckTaskId }),
+  }
   if (isDisplayFlagPatch(patch)) {
     const hasPendingAsks = ctx.store.countAsksByConversation(id, 'pending') > 0
     ctx.store.upsertConv({
       ...meta,
-      ...(patch.pinned !== undefined ? { pinned: patch.pinned } : {}),
-      ...(patch.unread !== undefined ? { unread: patch.unread } : {}),
-      ...failureAckPatch,
+      ...flags,
       stateChangeSeq: guard === undefined && hasPendingAsks ? meta.stateChangeSeq : meta.stateChangeSeq + 1,
     })
     return publishUpsert(ctx, id)
@@ -276,7 +278,7 @@ export async function updateConversationConfiguration(
   if (patch.model === undefined) {
     nextOverride = meta.modelOverride
   } else if (patch.model !== null) {
-    const resolvedPatch = ctx.resolveRef(patch.model)
+    const resolvedPatch = ctx.registry.resolveModelRef(patch.model)
     ctx.assertResolvedModelEnabled(resolvedPatch)
     nextOverride = resolvedPatch.canonicalRef
     patchTierThinking = resolvedPatch.tierThinkingLevel
@@ -290,12 +292,12 @@ export async function updateConversationConfiguration(
       ? (patchTierThinking ?? (modelSwitched ? undefined : meta.thinkingLevelOverride))
       : patch.thinkingLevel === null ? undefined : validateThinkingLevelStr(patch.thinkingLevel) || undefined
   const effectiveRef = effectiveDetails ? { provider: effectiveDetails.provider, modelId: effectiveDetails.modelId } : undefined
-  const clampedOverride = effectiveRef ? clampThinkingLevelForModel(ctx.o.models(), effectiveRef, nextThinkingOverride) : nextThinkingOverride
+  const clampedOverride = effectiveRef ? clampThinkingLevelForModel(ctx.registry.models, effectiveRef, nextThinkingOverride) : nextThinkingOverride
   const nextThinking = await resolveEffectiveThinkingLevel(ctx, clampedOverride, nextProfileId, effectiveRef, patchTierThinking ?? effectiveDetails?.tierThinkingLevel)
   const cwdToNormalize = patch.cwd !== undefined ? patch.cwd : patch.nodeId !== undefined ? meta.cwd : undefined
   const effectivePatchCwd = cwdToNormalize === undefined ? undefined : normalizeSessionCwd(cwdToNormalize, {
     nodeId: patch.nodeId ?? meta.nodeId,
-    trustedPlatform: ctx.o.trustedPlatformOf ?? trustedPlatformFromEnvFabric(undefined),
+    trustedPlatform: ctx.trustedPlatformOf,
     entry: 'conversation.update',
   })
   const conversation = await requireSdkConversation(ctx.harness, id)
@@ -310,18 +312,22 @@ export async function updateConversationConfiguration(
     ...pickDefinedFields(patch, 'title', 'profileId', 'tags', 'nodeId'),
     ...(effectivePatchCwd !== undefined ? { cwd: effectivePatchCwd } : {}),
     model: effectiveModel ?? '', thinkingLevel: nextThinking ?? '', thinkingLevelOverride: clampedOverride, modelOverride: nextOverride,
-    ...(patch.pinned !== undefined ? { pinned: patch.pinned } : {}),
-    ...(patch.unread !== undefined ? { unread: patch.unread } : {}),
-    ...failureAckPatch,
+    ...flags,
     stateChangeSeq: latest.stateChangeSeq + 1,
   })
-  if (patch.nodeId !== undefined || patch.cwd !== undefined) ctx.o.evictConversationBase(id)
+  if (patch.nodeId !== undefined || patch.cwd !== undefined) ctx.evictConversationBase(id)
   if (patch.model !== undefined || patch.profileId !== undefined || patch.thinkingLevel !== undefined) {
     ctx.runtimeModelOverrides.delete(id)
     ctx.tracker.scheduleContextUsageRefresh(id)
   }
   ctx.setEffectiveModelRef(id, effectiveDetails?.rawRef)
   return publishUpsert(ctx, id)
+}
+
+export function assertRuntimeModelAvailable(ctx: ConversationCtx, resolved: ResolvedModelRef, model: string): void {
+  if (!ctx.registry.models.getModel(resolved.provider, resolved.modelId)) {
+    throw new HelmxError('model_not_found', `Runtime model '${resolved.canonicalRef}' is not available in the model catalog`, 404, { model })
+  }
 }
 
 export async function applyRuntimeModelOverride(
@@ -346,7 +352,7 @@ export async function applyRuntimeModelOverride(
       const meta = requireConv(ctx.store, id)
       const effectiveDetails = await resolveEffectiveModelDetails(ctx, meta.modelOverride, meta.profileId)
       ref = effectiveDetails ? { provider: effectiveDetails.provider, modelId: effectiveDetails.modelId } : undefined
-      const clampedOverride = ref ? clampThinkingLevelForModel(ctx.o.models(), ref, meta.thinkingLevelOverride) : meta.thinkingLevelOverride
+      const clampedOverride = ref ? clampThinkingLevelForModel(ctx.registry.models, ref, meta.thinkingLevelOverride) : meta.thinkingLevelOverride
       nextThinking = await resolveEffectiveThinkingLevel(ctx, clampedOverride, meta.profileId, ref, effectiveDetails?.tierThinkingLevel)
       canonicalModel = effectiveDetails?.canonicalRef ?? ''
       effectiveModelRef = effectiveDetails?.rawRef
@@ -356,10 +362,8 @@ export async function applyRuntimeModelOverride(
       }
       assertNoPendingAsk()
       const meta = requireConv(ctx.store, id)
-      const resolved = ctx.resolveRef(target.model.trim())
-      if (!ctx.o.models().getModel(resolved.provider, resolved.modelId)) {
-        throw new HelmxError('model_not_found', `Runtime model '${resolved.canonicalRef}' is not available in the model catalog`, 404, { model: target.model })
-      }
+      const resolved = ctx.registry.resolveModelRef(target.model.trim())
+      assertRuntimeModelAvailable(ctx, resolved, target.model)
       ctx.assertResolvedModelEnabled(resolved)
       ref = { provider: resolved.provider, modelId: resolved.modelId }
       if (target.thinkingLevel === undefined) {
@@ -368,7 +372,7 @@ export async function applyRuntimeModelOverride(
         throw new HelmxError('validation_error', 'thinkingLevel must be a string when provided', 400)
       } else {
         const level = validateThinkingLevelStr(target.thinkingLevel)
-        nextThinking = level === '' ? undefined : clampThinkingLevelForModel(ctx.o.models(), ref, level)
+        nextThinking = level === '' ? undefined : clampThinkingLevelForModel(ctx.registry.models, ref, level)
       }
       canonicalModel = resolved.canonicalRef
       effectiveModelRef = resolved.tierId !== undefined ? `${MODEL_TIER_PREFIX}/${resolved.tierId}` : undefined
@@ -458,7 +462,7 @@ async function reserveDeletionSubtree(
       }
       for (const nodeId of current) {
         ctx.assertNotDeleting(nodeId)
-        const owners = [...(ctx.o.managedConversations.get(nodeId) ?? [])]
+        const owners = [...(ctx.managedConversations.get(nodeId) ?? [])]
         if (owners.length > 0) {
           throw new HelmxError(
             'conversation_managed_by_plugin',
@@ -472,7 +476,7 @@ async function reserveDeletionSubtree(
         const { guard, allowActive } = guarded
         ctx.assertMutationGuard(id, guard)
         for (const nodeId of current) {
-          const ownedBy = ctx.o.ownershipOf(nodeId)
+          const ownedBy = ctx.ownershipOf(nodeId)
           if (ownedBy === 'human' || (guard.expectedOwnership !== undefined && ownedBy !== guard.expectedOwnership)) {
             throw new HelmxError(
               'ownership_conflict',
@@ -516,7 +520,7 @@ async function deleteOneConversation(ctx: ConversationCtx, id: number, assertGua
   assertGuarded?.()
   if (conversation) await conversation.abort(BACKGROUND_CONTEXT)
   assertGuarded?.()
-  await ctx.o.cancelAsksByConversation(id)
+  await ctx.asks.cancelByConversation(id)
   assertGuarded?.()
   const directParentId = ctx.store.getConv(id)?.parentConversationId
   const preserveOwnArtifacts = collectRetainedArtifactIds(ctx, id).has(id)
@@ -529,8 +533,8 @@ async function deleteOneConversation(ctx: ConversationCtx, id: number, assertGua
   ctx.setEffectiveModelRef(id, undefined)
   ctx.store.deleteConv(id, preserveOwnArtifacts ? { preserveArtifacts: true } : undefined)
   await ctx.store.flushPublic()
-  ctx.o.evictConversationBase(id)
-  ctx.o.onConversationDeleted?.(id)
+  ctx.evictConversationBase(id)
+  ctx.onConversationDeleted?.(id)
   ctx.events.publish('conversation.deleted', { conversationId: id })
   const reclaimable = collectReclaimableTombstonedIds(
     id, [directParentId, ctx.forkSources.get(id)?.conversationId],
@@ -561,7 +565,7 @@ export async function deleteConversationGuarded(
     for (const target of subtree) {
       const targetGuard: GuardedMutationExpectation = target === id ? guard : { expectedOwnership: guard.expectedOwnership }
       const assertTargetOwned = (): void =>
-        assertGuardedMutationTarget(ctx.o, target, targetGuard, { action: 'deletion', ...(target !== id ? { requestedConversationId: id } : {}) })
+        assertGuardedMutationTarget(ctx, target, targetGuard, { action: 'deletion', ...(target !== id ? { requestedConversationId: id } : {}) })
       assertTargetOwned()
       await deleteOneConversation(ctx, target, assertTargetOwned)
       settled.add(target)
@@ -627,7 +631,7 @@ export async function resetConversation(
 ): Promise<ConversationSummary> {
   const { conversation, safeText } = await prepareContextOp(ctx, id, opts, 'handoff', guard, assertBeforeCommit)
   await conversation.reset(safeText, BACKGROUND_CONTEXT)
-  ctx.o.onConversationContextCleared?.(id)
+  ctx.onConversationContextCleared?.(id)
   if (ctx.runtimeModelOverrides.has(id)) {
     ctx.runtimeModelOverrides.delete(id)
     await alignConversationModel(ctx, id)
@@ -648,6 +652,7 @@ export async function forkConversation(
   ctx: ConversationCtx, id: number,
   opts?: ConversationForkOptions,
 ): Promise<ConversationSummary> {
+  ctx.assertWritable()
   ctx.assertOpen()
   const explicitOwnedBy = opts?.ownedBy !== undefined ? assertValidConversationOwnership(opts.ownedBy) : undefined
   if (opts?.inheritPromptPrefix !== undefined && typeof opts.inheritPromptPrefix !== 'boolean') {
@@ -666,7 +671,7 @@ export async function forkConversation(
   const sourceConv = await requireSdkConversation(ctx.harness, id)
   const effectiveOwnedBy: ConversationOwnership = explicitOwnedBy ?? (sourceMeta.ownedBy === 'helmx' ? 'helmx' : 'human')
   const sourceNodeId = sourceMeta.nodeId ?? 'local'
-  const resolvedForkCwd = ctx.o.resolveForkCwd?.({ sourceConversationId: id, nodeId: sourceNodeId, cwd: sourceMeta.cwd })
+  const resolvedForkCwd = ctx.resolveForkCwd?.({ sourceConversationId: id, nodeId: sourceNodeId, cwd: sourceMeta.cwd })
   const effectiveCwd = resolvedForkCwd !== undefined && resolvedForkCwd.trim() !== '' ? resolvedForkCwd.trim() : sourceMeta.cwd
   const rawOverride = sourceMeta.modelOverride
   const forkedModelOverride =
@@ -709,7 +714,7 @@ export async function forkConversation(
     // Do not yield between exposing the new mirror row and initializing its session documents.
     if (explicitParentId === undefined) {
       try {
-        ctx.o.initializeFork({ sourceConversationId: id, targetConversationId: newId })
+        ctx.initializeFork({ sourceConversationId: id, targetConversationId: newId })
       } catch (error) {
         ctx.forkSources.delete(newId)
         ctx.store.deleteConv(newId)
@@ -721,7 +726,7 @@ export async function forkConversation(
   })
   await ctx.store.flushPublic()
   await alignConversationModel(ctx, newId)
-  if (opts?.inheritPromptPrefix === true) ctx.o.onForkPromptPrefix?.(newId, id)
+  if (opts?.inheritPromptPrefix === true) ctx.onForkPromptPrefix?.(newId, id)
   await ctx.tracker.observe(newId)
   return publishUpsert(ctx, newId)
 }
@@ -738,14 +743,14 @@ export async function recoverConversations(
   const tombstonesWithLiveTasks: number[] = []
   let deferredTierAlignment = false
   for (let cursor: unknown = undefined; ;) {
-    const page = await scanSdkConversations(ctx.o.storage, 500, cursor, BACKGROUND_CONTEXT)
+    const page = await scanSdkConversations(ctx.storage, 500, cursor, BACKGROUND_CONTEXT)
     for (const record of page.items) {
       const id = Number(record.id)
       if (record.parent?.conversationId !== undefined) {
         ctx.recordForkSource(id, Number(record.parent.conversationId), record.parent.at !== undefined ? Number(record.parent.at) : undefined)
       }
       if (ctx.store.isDeleted(id)) {
-        if (await hasSdkLiveTasks(ctx.o.storage, id, BACKGROUND_CONTEXT)) tombstonesWithLiveTasks.push(id)
+        if (await hasSdkLiveTasks(ctx.storage, id, BACKGROUND_CONTEXT)) tombstonesWithLiveTasks.push(id)
         continue
       }
       if (!ctx.store.getConv(id)) {

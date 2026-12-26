@@ -29,11 +29,6 @@ export interface SqliteMirrorQueueOptions {
 }
 
 export class SqliteMirrorQueue {
-  readonly db: NodeSqliteDatabase
-  private readonly onError: ((error: unknown) => void) | undefined
-  private readonly onDiagnostic: KernelDiagnosticSink | undefined
-  private readonly redactFn: ((text: string) => string) | undefined
-  private readonly fallbackRedact: (() => (text: string) => string) | undefined
   /**
    * Persistence tail chain: all enqueued writes execute serially in FIFO order.
    * The chain itself never rejects (errors are caught and recorded internally), so `flushPublic`/`close` simply await it.
@@ -43,13 +38,7 @@ export class SqliteMirrorQueue {
   /** First persistence error; once set, the store enters failed state and rejects subsequent writes. */
   private firstError: unknown = undefined
 
-  constructor(db: NodeSqliteDatabase, options: SqliteMirrorQueueOptions = {}) {
-    this.db = db
-    this.onError = options.onError
-    this.onDiagnostic = options.onDiagnostic
-    this.redactFn = options.redact
-    this.fallbackRedact = options.fallbackRedact
-  }
+  constructor(readonly db: NodeSqliteDatabase, private readonly options: SqliteMirrorQueueOptions = {}) {}
 
   /** First persistence failure error (read-only; `undefined` when healthy). */
   get error(): unknown {
@@ -76,9 +65,9 @@ export class SqliteMirrorQueue {
       // Later mirror snapshots may depend on a transaction that rolled back.
       if (this.firstError === undefined) return fn()
     }).catch((error: unknown) => {
-      const isFirst = this.firstError === undefined
-      this.markFailed(error)
-      if (isFirst) this.reportError(error)
+      if (this.firstError !== undefined) return
+      this.firstError = error
+      this.reportError(error)
     })
   }
 
@@ -115,21 +104,17 @@ export class SqliteMirrorQueue {
     return this.firstError
   }
 
-  private markFailed(error: unknown): void {
-    if (this.firstError === undefined) this.firstError = error
-  }
-
   private reportError(error: unknown): void {
-    if (this.onError !== undefined) {
+    if (this.options.onError !== undefined) {
       try {
-        this.onError(error)
+        this.options.onError(error)
       } catch {
         /* reporting itself must not throw */
       }
       return
     }
-    const redact = this.redactFn ?? this.fallbackRedact?.()
-    emitDiagnostic(this.onDiagnostic, redact, {
+    const redact = this.options.redact ?? this.options.fallbackRedact?.()
+    emitDiagnostic(this.options.onDiagnostic, redact, {
       level: 'error',
       source: 'store',
       message: 'store persistence error',

@@ -237,30 +237,11 @@ export async function listModelCatalog(
   }
 }
 
-export function requireModelRef(ref: string | undefined): ModelRefParts {
+export function requireModelRef(ref: string | undefined, resolve: (raw: string) => ModelRefParts & { tierThinkingLevel?: string } = parseModelRef) {
   if (!ref || ref.trim() === '') {
     throw new HelmxError('model_not_configured', 'No model configured: configure one in providers.json / Profile or set HELMX_MODEL', 503)
   }
-  return parseModelRef(ref)
-}
-
-export function resolveModelRefWith(
-  ref: string,
-  resolveModelRef?: (ref: string) => ResolvedModelRef,
-  parseFallback: (ref: string) => ModelRefParts = parseModelRef,
-): ResolvedModelRef {
-  if (resolveModelRef) return resolveModelRef(ref)
-  const parts = parseFallback(ref)
-  return { ...parts, canonicalRef: `${parts.provider}/${parts.modelId}` }
-}
-
-export function resolveDefaultModelRef(
-  defaultModel: string | undefined,
-  resolveModelRef?: (ref: string) => ResolvedModelRef,
-): ResolvedModelRef {
-  if (defaultModel && defaultModel.trim() !== '' && resolveModelRef) return resolveModelRef(defaultModel.trim())
-  const parts = requireModelRef(defaultModel)
-  return { ...parts, canonicalRef: `${parts.provider}/${parts.modelId}` }
+  return resolve(ref)
 }
 
 export function resolveClampedThinkingLevel(options: {

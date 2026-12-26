@@ -14,7 +14,6 @@ import {
   type AgentSpawnRequest,
   type ConversationAttachmentRef,
   type ConversationForkSource,
-  type ConversationInput,
   type ConversationPatch,
   type ConversationSummary,
   type WhenBusy,
@@ -481,23 +480,19 @@ async function submitChildInput(
   childId: number,
   opts: { text: string; content: PromptContent; whenBusy: WhenBusy; requestId?: string; attachments?: ConversationAttachmentRef[] },
 ): Promise<Submission> {
-  const inputId = opts.requestId ?? randomUUID()
-  const input: ConversationInput = {
-    id: inputId,
-    text: opts.text,
-    origin: 'agent',
-    whenBusy: opts.whenBusy,
-    createdAt: Date.now(),
-    ...(opts.attachments?.length ? { attachments: opts.attachments } : {}),
-  }
   const { submission } = await submitDurableInput({
     harness: deps.harness,
     conversation,
     conversationId: childId,
-    input,
-    whenBusy: opts.whenBusy,
     content: opts.content,
-    requestId: inputId,
+    input: {
+      id: opts.requestId ?? randomUUID(),
+      text: opts.text,
+      origin: 'agent',
+      whenBusy: opts.whenBusy,
+      createdAt: Date.now(),
+      ...(opts.attachments?.length ? { attachments: opts.attachments } : {}),
+    },
     tracker: deps.tracker,
     assertMutationGuard: () => assertChildOwnedByHelmx(deps, childId),
   })

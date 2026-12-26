@@ -10,13 +10,12 @@ import { describe, it } from 'vitest'
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context'
 import { fauxAssistantMessage } from '@earendil-works/pi-ai/providers/faux'
 import { TURN_FAILURE_ENTRY_KIND, type ConversationInput, type TurnFailureEntryData, type TurnOutcome } from '@helmx/protocol'
-import type { ConversationTracker } from '../src/runtime/conversations.js'
 import { getSdkConversation, scanSdkEntries } from '../src/runtime/sdk-ids.js'
 import { ASK_USER_TOOL_NAME } from '../src/runtime/tools.js'
 import { fauxToolMsg, assertRejectsCode, deferred, useTempDir, waitFor, type CleanupRegistrar } from './helpers.js'
 import { apiCall } from './helpers/http-api.js'
 import { submitAndWait, openTestRuntimeCtx, waitForConversationStatus, type TestRuntime } from './helpers/runtime-fixture.js'
-import { extractContentText } from './helpers/conv-fixture.js'
+import { extractContentText, harnessOf, trackerOf } from './helpers/conv-fixture.js'
 import { makeTestPlugin } from './helpers/plugin-fixture.js'
 
 interface RecordedHooks {
@@ -174,7 +173,7 @@ describe('Conversation continue (in-place turn retry)', () => {
     const { kernel: initial, faux } = await openContinueRuntime(t, dir)
     let kernel = initial
     await seedCompactable(kernel, 1, '压缩失败历史')
-    const lookupNative = (instance: TestRuntime) => getSdkConversation((instance as unknown as { harness: Parameters<typeof getSdkConversation>[0] }).harness, 1)
+    const lookupNative = (instance: TestRuntime) => getSdkConversation(harnessOf(instance), 1)
     const native = await lookupNative(kernel)
     assert.ok(native)
     await native.configure({ compaction: { keepRecentTokens: 100, reserveTokens: 124_000 } }, BACKGROUND_CONTEXT)
@@ -191,7 +190,7 @@ describe('Conversation continue (in-place turn retry)', () => {
     await kernel.conversations.submitInput(1, 'continue the work after compaction')
     await compactEntered.promise
     if (mode === 'startup recovery') {
-      const { tracker } = kernel as unknown as { tracker: ConversationTracker }
+      const tracker = trackerOf(kernel)
       tracker.stopObserving(1)
     }
     compactGate.resolve()

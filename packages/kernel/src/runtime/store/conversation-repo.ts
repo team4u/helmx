@@ -1,7 +1,7 @@
 import type { ConversationOwnership, ConversationSummary } from '@helmx/protocol'
 import { HelmxError, parseModelTierRef } from '@helmx/protocol'
 import type { SqliteExecutor } from '@earendil-works/chord/sqlite'
-import { parseStoredStringArray } from './shared.js'
+import { mirrorSql, parseStoredStringArray } from './shared.js'
 import type { SqliteMirrorQueue } from './write-queue.js'
 
 export interface ConvMeta extends Pick<ConversationSummary,
@@ -39,9 +39,11 @@ export interface ConversationSummaryInput extends Pick<ConversationSummary,
   meta: ConvMeta
 }
 
-const UPSERT_CONV_SQL = `INSERT INTO helmx_conversations (id, title, profile_id, tags, parent_conversation_id, parent_tool_call_id, owned_by, node_id, cwd, model, model_override, thinking_level, thinking_level_override, unread, pinned, state_change_seq, completion_seq, run_duration_ms, run_started_at, failure_ack_task_id, created_at, updated_at)
- VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
- ON CONFLICT(id) DO UPDATE SET title=excluded.title, profile_id=excluded.profile_id, tags=excluded.tags, parent_conversation_id=excluded.parent_conversation_id, parent_tool_call_id=excluded.parent_tool_call_id, owned_by=excluded.owned_by, node_id=excluded.node_id, cwd=excluded.cwd, model=excluded.model, model_override=excluded.model_override, thinking_level=excluded.thinking_level, thinking_level_override=excluded.thinking_level_override, unread=excluded.unread, pinned=excluded.pinned, state_change_seq=excluded.state_change_seq, completion_seq=excluded.completion_seq, run_duration_ms=excluded.run_duration_ms, run_started_at=excluded.run_started_at, failure_ack_task_id=excluded.failure_ack_task_id, updated_at=excluded.updated_at`
+const sql = mirrorSql('helmx_conversations', [
+  'id', 'title', 'profile_id', 'tags', 'parent_conversation_id', 'parent_tool_call_id', 'owned_by', 'node_id', 'cwd',
+  'model', 'model_override', 'thinking_level', 'thinking_level_override', 'unread', 'pinned', 'state_change_seq',
+  'completion_seq', 'run_duration_ms', 'run_started_at', 'failure_ack_task_id', 'created_at', 'updated_at',
+], ['created_at'])
 
 const normalizeOwner = (o: unknown): ConversationOwnership => (o === 'helmx' ? 'helmx' : 'human')
 const cloneConv = (meta: ConvMeta): ConvMeta => ({ ...meta, ownedBy: normalizeOwner(meta.ownedBy), tags: [...meta.tags], runDurationMs: meta.runDurationMs ?? 0 })
@@ -56,9 +58,7 @@ export class ConversationRepo {
       owned_by: string | null; node_id: string | null; cwd: string; model: string; model_override: string | null; thinking_level: string | null
       thinking_level_override: string | null; unread: number; pinned: number; state_change_seq: number; completion_seq: number
       run_duration_ms: number; run_started_at: number | null; failure_ack_task_id: number | null; created_at: number; updated_at: number
-    }>(
-      'SELECT id, title, profile_id, tags, parent_conversation_id, parent_tool_call_id, owned_by, node_id, cwd, model, model_override, thinking_level, thinking_level_override, unread, pinned, state_change_seq, completion_seq, run_duration_ms, run_started_at, failure_ack_task_id, created_at, updated_at FROM helmx_conversations',
-    )
+    }>(sql.select)
     for (const r of rows) {
       if (r.owned_by !== null && r.owned_by !== 'human' && r.owned_by !== 'helmx') {
         throw new HelmxError('store_data_corrupted', `Persisted data corrupted (helmx_conversations#${r.id}.owned_by): invalid ownership '${String(r.owned_by)}'`, 500, { id: r.id, ownedBy: r.owned_by })
@@ -134,10 +134,10 @@ export class ConversationRepo {
       snap.runStartedAt ?? null, snap.failureAckTaskId ?? null, snap.createdAt, snap.updatedAt,
     ] as const
     this.queue.enqueue(async () => {
-      if (!titleChanged) { await this.queue.db.run(UPSERT_CONV_SQL, ...params); return }
+      if (!titleChanged) { await this.queue.db.run(sql.upsert, ...params); return }
       const redactedTitle = fts.redactTitle(snap.title)
       await this.queue.db.transaction(async (tx) => {
-        await tx.run(UPSERT_CONV_SQL, ...params)
+        await tx.run(sql.upsert, ...params)
         await fts.updateTitleInTx(tx, snap.id, redactedTitle)
       })
     })

@@ -11,13 +11,13 @@ export interface FileWatchOptions extends ReadConversationFileOptions {
 export async function watchConversationFile(ctx: ConversationCtx, id: number, path: string, options: FileWatchOptions): Promise<void> {
   const lifetime = new AbortController()
   const signal = AbortSignal.any([options.signal, lifetime.signal])
-  const profileId = ctx.o.store.getConv(id)?.profileId
+  const profileId = ctx.store.getConv(id)?.profileId
   const readOptions = { ...options, signal }
   const access = await ctx.fileAccess(id, path, readOptions)
   const { nodeId, cwd } = access
   const { resolvedPath, targets } = await inspectWorkspaceFile(access)
   const assertCurrent = () => {
-    const conversation = ctx.o.store.getConv(id)
+    const conversation = ctx.store.getConv(id)
     if (!conversation || conversation.profileId !== profileId || conversation.cwd !== cwd || conversation.nodeId !== nodeId) {
       throw new HelmxError('workspace_changed', 'Conversation workspace changed or was deleted', 409)
     }

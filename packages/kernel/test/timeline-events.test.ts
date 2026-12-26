@@ -10,15 +10,15 @@ import assert from 'node:assert/strict'
 import { describe, it } from 'vitest'
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context'
 import { fauxAssistantMessage } from '@earendil-works/pi-ai/providers/faux'
-import { GenerationTask, type Harness, defineExtension, hook } from '@earendil-works/pi-durable'
+import { GenerationTask, defineExtension, hook } from '@earendil-works/pi-durable'
 import type { ConversationEntry, ConversationLive, HelmxEventFrame, HelmxSnapshot, HelmxTransientLiveFrame, TurnSettledPayload } from '@helmx/protocol'
 import { HelmxError } from '@helmx/protocol'
-import type { ConversationTracker, TrackerEvents } from '../src/runtime/conversations.js'
+import type { TrackerEvents } from '../src/runtime/conversations.js'
 import { deriveConversationLive, toConversationEntry } from '../src/runtime/entries.js'
 import { EventHub } from '../src/runtime/events.js'
-import { HelmxStore, summaryOf } from '../src/runtime/store.js'
+import { summaryOf } from '../src/runtime/store.js'
 import { fauxToolMsg, deferred, sleep, useTempDir as allocTempDir, waitFor, type CleanupRegistrar } from './helpers.js'
-import { openTrackerHarness } from './helpers/conv-fixture.js'
+import { openTrackerHarness, harnessOf, trackerOf } from './helpers/conv-fixture.js'
 import { submitAndWait, openTestRuntime } from './helpers/runtime-fixture.js'
 import { MAX_PUBLIC_ENTRY_BYTES } from '../src/runtime/entry-projection.js'
 
@@ -252,7 +252,7 @@ describe('ConversationTracker real SDK timeline and live events', () => {
     const wireEntry = await projected.promise
     assert.ok(Buffer.byteLength(JSON.stringify(wireEntry)) <= MAX_PUBLIC_ENTRY_BYTES)
     assert.equal((wireEntry.data as { truncated?: boolean })?.truncated, true)
-    const harness = (kernel as unknown as { harness: Harness }).harness
+    const harness = harnessOf(kernel)
     const sdkConv = (await harness.conversation(1 as never, BACKGROUND_CONTEXT))!
     await sdkConv.submit({ type: 'write', entry: { kind: 'helmx.note', data: { text: 'displaces the assistant entry' } } }, BACKGROUND_CONTEXT)
     releaseAfterRun.resolve()
@@ -324,7 +324,8 @@ describe('ConversationTracker real SDK timeline and live events', () => {
       const frameWithTool = snapshots.find(findTool)
       assert.deepEqual(findTool(frameWithTool)?.input, { path })
 
-      const { harness, tracker } = kernel as unknown as { harness: Harness; tracker: ConversationTracker }
+      const harness = harnessOf(kernel)
+      const tracker = trackerOf(kernel)
       const conversation = (await harness.conversation(1 as never, BACKGROUND_CONTEXT))!
       await conversation.submit({ type: 'write', entry: { kind: 'helmx.note', data: { text: 'Move the tool-calling entry outside the observer window' } } }, BACKGROUND_CONTEXT)
       tracker.stopObserving(1)
@@ -391,7 +392,7 @@ describe('ConversationTracker real SDK timeline and live events', () => {
     assert.deepEqual(committed, ['m-1'])
     assert.deepEqual(settled[0]!.inputs.map((i) => i.id), ['m-1'])
     assert.deepEqual(settled[0]!.inputs[0]!.meta, meta)
-    const mirror = sdk.tracker.core.mirrors.get(id)
+    const mirror = sdk.tracker.mirrors.get(id)
     assert.ok((mirror?.trackedInputs.size ?? 0) === 0 && (mirror?.submissionIndex.size ?? 0) === 0)
   })
 

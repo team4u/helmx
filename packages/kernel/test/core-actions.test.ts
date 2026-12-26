@@ -25,6 +25,7 @@ import { getModelDefaults, updateModelDefaults } from '../src/runtime/model-conf
 import { systemSectionsOf } from '../src/runtime/hook-projection.js'
 import type { KernelRuntime } from '../src/runtime/index.js'
 import { deferred, waitFor, type CleanupRegistrar } from './helpers.js'
+import { pauseLookup } from './helpers/conv-fixture.js'
 import { apiCall, type ApiCallResult } from './helpers/http-api.js'
 import { submitAndWait, openTestRuntime } from './helpers/runtime-fixture.js'
 import { makeTestPlugin } from './helpers/plugin-fixture.js'
@@ -585,138 +586,115 @@ describe('Core actions (core:*) parity, discovery, and security invariants', () 
 
   it('enforces expectedStateSeq CAS, closes TOCTOU races across all mutations, and supports absent guards', async (t) => {
     const k = await useCoreRuntime(t)
-    const harness = (k as unknown as {
-      harness: { conversation: (id: never, ctx: unknown) => Promise<unknown>; submission: (id: never, ctx: unknown) => Promise<unknown> }
-    }).harness
-    const realConv = harness.conversation.bind(harness)
-    const realSub = harness.submission.bind(harness)
-    let pendingRelease: (() => void) | undefined
-    const pauseNextConv = (targetId: number) => {
-      const gate = deferred<void>(); const entered = deferred<void>(); pendingRelease = gate.resolve; let armed = true
-      harness.conversation = (id: never, ctx: unknown) => {
-        if (!armed || Number(id) !== targetId) return realConv(id, ctx)
-        armed = false; entered.resolve(); return gate.promise.then(() => realConv(id, ctx))
-      }
-      return { entered: entered.promise, release: () => { harness.conversation = realConv; gate.resolve() } }
+    const helmxCaller = await k.conversations.createConversation({ title: 'Helmx Caller', ownedBy: 'helmx' })
+    const casTarget = await k.conversations.createConversation({ title: 'CAS Target', ownedBy: 'human' })
+
+    // 1. Stale expectedStateSeq rejects across all 8 mutations + double-fault ordering + exact CAS succeeds
+    const seqNow = k.conversations.getConversation(casTarget.id).stateChangeSeq
+    const stale = { conversationId: casTarget.id, expectedStateSeq: seqNow + 50 }
+    for (const [act, payload] of Object.entries({
+      update: { title: 'stale' },
+      runtime_model: { model: 'faux/faux-1' },
+      send: { text: 'stale' },
+      continue: {}, abort: {}, reset: {}, compact: {}, delete: {},
+    })) {
+      await postErr(k, 'conversations', act, { ...stale, ...payload }, 409, 'state_seq_conflict', helmxCaller.id)
     }
 
+    await postErr(k, 'conversations', 'send', { conversationId: casTarget.id, text: 'x', modelScope: 'nextTurn', expectedStateSeq: seqNow + 99 }, 400, 'validation_error', helmxCaller.id)
+    await apiErr(k, 'POST', `/api/conversations/${casTarget.id}/input`, 400, 'validation_error', { text: 'x', modelScope: 'nextTurn', expectedStateSeq: seqNow + 99 })
+
+    k.__faux.setResponses([fauxAssistantMessage('cas accepted')])
+    assert.match((await postOk(k, 'conversations', 'send', { conversationId: casTarget.id, text: 'fresh cas', expectedStateSeq: seqNow, wait: true }, helmxCaller.id)).text, /cas accepted/)
+    const nextSeq = k.conversations.getConversation(casTarget.id).stateChangeSeq
+    assert.ok(nextSeq > seqNow)
+    assert.deepEqual(await postOk(k, 'conversations', 'abort', { conversationId: casTarget.id, expectedStateSeq: nextSeq }, helmxCaller.id), { ok: true })
+    await postErr(k, 'conversations', 'abort', { conversationId: casTarget.id, expectedStateSeq: seqNow }, 409, 'state_seq_conflict')
+
+    // 2. Deterministic onInput-hook TOCTOU race on send
+    const sendRaceTarget = await k.conversations.createConversation({ title: 'Send Race', ownedBy: 'human' })
+    const hookEntered = deferred<void>(); const hookGate = deferred<void>()
+    await k.plugins.register(makeTestPlugin('test:send-race-barrier', (ctx) => {
+      ctx.hook.onInput(async (p) => { if (p.conversationId === sendRaceTarget.id) { hookEntered.resolve(); await hookGate.promise } })
+    }))
+    const sendSeq = k.conversations.getConversation(sendRaceTarget.id).stateChangeSeq
+    const sendRace = postErr(k, 'conversations', 'send', { conversationId: sendRaceTarget.id, text: 'race payload', expectedStateSeq: sendSeq }, 409, 'state_seq_conflict', helmxCaller.id)
+    await hookEntered.promise
+    await k.conversations.updateConversation(sendRaceTarget.id, { title: 'Advanced Mid-Send' })
+    hookGate.resolve(); await sendRace
+    assert.equal((await k.conversations.getConversationDetail(sendRaceTarget.id)).entries.some((e) => JSON.stringify(e).includes('race payload')), false)
+
+    // 3. Mid-await harness.conversation barrier races across all 7 mutations
+    const raceOps = {
+      send: { text: 'race inject' },
+      update: { title: 'race overwrite' },
+      reset: { handoff: 'race wipe' },
+      compact: { instructions: 'race compact' },
+      continue: {}, abort: {}, delete: {},
+    }
+    for (const [act, fields] of Object.entries(raceOps)) {
+      const target = await k.conversations.createConversation({ ownedBy: 'human' })
+      const seqBefore = target.stateChangeSeq
+      const barrier = pauseLookup(t, k, 'conversation', target.id)
+      const p = postErr(k, 'conversations', act, { ...fields, conversationId: target.id, expectedStateSeq: seqBefore }, 409, 'state_seq_conflict', helmxCaller.id)
+      await barrier.entered
+      const askId = `race-bump-${act}-${target.id}`
+      k.asks.createAsk({ id: askId, conversationId: target.id, title: 'Bump', kind: 'approval', inputSchema: { type: 'object', additionalProperties: false, properties: { ok: { type: 'boolean', title: 'OK' } } } }).catch(() => {})
+      await waitFor(() => k.conversations.getConversation(target.id).stateChangeSeq > seqBefore)
+      const seqAfter = k.conversations.getConversation(target.id).stateChangeSeq
+      barrier.release()
+      await p
+      const current = k.conversations.getConversation(target.id)
+      assert.equal(current.stateChangeSeq, seqAfter, act)
+      if (act === 'update') assert.equal(current.title, '')
+      if (act === 'send') {
+        const { entries } = await k.conversations.getConversationDetail(target.id, { limit: 20 })
+        assert.equal(entries.filter((e) => e.kind === 'helmx.input').length, 0)
+      }
+      await k.asks.cancelAsk(askId, 'cancelled')
+    }
+
+    // 4. Mid-await harness.submission barrier race on withdraw
+    const turnGate = deferred<void>()
+    const wTarget = await k.conversations.createConversation({ title: 'Withdraw Race', ownedBy: 'human' })
+    k.__faux.setResponses([(async () => { await turnGate.promise; return fauxAssistantMessage('first ok') }) as never, fauxAssistantMessage('queued survives')])
+    await k.conversations.submitInput(wTarget.id, 'hold')
+    await waitFor(() => k.conversations.getConversation(wTarget.id).status === 'working')
+    const queued = await k.conversations.submitInput(wTarget.id, 'queued item', { whenBusy: 'followUp' })
+    assert.equal(queued.status, 'accepted')
+    const wSeq = k.conversations.getConversation(wTarget.id).stateChangeSeq
+    const sub = pauseLookup(t, k, 'submission')
     try {
-      const helmxCaller = await k.conversations.createConversation({ title: 'Helmx Caller', ownedBy: 'helmx' })
-      const casTarget = await k.conversations.createConversation({ title: 'CAS Target', ownedBy: 'human' })
-
-      // 1. Stale expectedStateSeq rejects across all 8 mutations + double-fault ordering + exact CAS succeeds
-      const seqNow = k.conversations.getConversation(casTarget.id).stateChangeSeq
-      for (const [act, payload] of [
-        ['update', { conversationId: casTarget.id, title: 'stale', expectedStateSeq: seqNow + 50 }],
-        ['runtime_model', { conversationId: casTarget.id, model: 'faux/faux-1', expectedStateSeq: seqNow + 50 }],
-        ['send', { conversationId: casTarget.id, text: 'stale', expectedStateSeq: seqNow + 50 }],
-        ['continue', { conversationId: casTarget.id, expectedStateSeq: seqNow + 50 }],
-        ['abort', { conversationId: casTarget.id, expectedStateSeq: seqNow + 50 }],
-        ['reset', { conversationId: casTarget.id, expectedStateSeq: seqNow + 50 }],
-        ['compact', { conversationId: casTarget.id, expectedStateSeq: seqNow + 50 }],
-        ['delete', { conversationId: casTarget.id, expectedStateSeq: seqNow + 50 }],
-      ] as const) {
-        await postErr(k, 'conversations', act, payload, 409, 'state_seq_conflict', helmxCaller.id)
-      }
-
-      await postErr(k, 'conversations', 'send', { conversationId: casTarget.id, text: 'x', modelScope: 'nextTurn', expectedStateSeq: seqNow + 99 }, 400, 'validation_error', helmxCaller.id)
-      await apiErr(k, 'POST', `/api/conversations/${casTarget.id}/input`, 400, 'validation_error', { text: 'x', modelScope: 'nextTurn', expectedStateSeq: seqNow + 99 })
-
-      k.__faux.setResponses([fauxAssistantMessage('cas accepted')])
-      assert.match((await postOk(k, 'conversations', 'send', { conversationId: casTarget.id, text: 'fresh cas', expectedStateSeq: seqNow, wait: true }, helmxCaller.id)).text, /cas accepted/)
-      const nextSeq = k.conversations.getConversation(casTarget.id).stateChangeSeq
-      assert.ok(nextSeq > seqNow)
-      assert.deepEqual(await postOk(k, 'conversations', 'abort', { conversationId: casTarget.id, expectedStateSeq: nextSeq }, helmxCaller.id), { ok: true })
-      await postErr(k, 'conversations', 'abort', { conversationId: casTarget.id, expectedStateSeq: seqNow }, 409, 'state_seq_conflict')
-
-      // 2. Deterministic onInput-hook TOCTOU race on send
-      const sendRaceTarget = await k.conversations.createConversation({ title: 'Send Race', ownedBy: 'human' })
-      const hookEntered = deferred<void>(); const hookGate = deferred<void>()
-      await k.plugins.register(makeTestPlugin('test:send-race-barrier', (ctx) => {
-        ctx.hook.onInput(async (p) => { if (p.conversationId === sendRaceTarget.id) { hookEntered.resolve(); await hookGate.promise } })
-      }))
-      const sendSeq = k.conversations.getConversation(sendRaceTarget.id).stateChangeSeq
-      const sendRace = postErr(k, 'conversations', 'send', { conversationId: sendRaceTarget.id, text: 'race payload', expectedStateSeq: sendSeq }, 409, 'state_seq_conflict', helmxCaller.id)
-      await hookEntered.promise
-      await k.conversations.updateConversation(sendRaceTarget.id, { title: 'Advanced Mid-Send' })
-      hookGate.resolve(); await sendRace
-      assert.equal((await k.conversations.getConversationDetail(sendRaceTarget.id)).entries.some((e) => JSON.stringify(e).includes('race payload')), false)
-
-      // 3. Mid-await harness.conversation barrier races across all 7 mutations
-      const checkSeq = (cid: number, seq: number) => assert.equal(k.conversations.getConversation(cid).stateChangeSeq, seq)
-      const raceOps: Array<[string, (cid: number, seq: number) => Record<string, unknown>, (cid: number, seq: number) => Promise<void> | void]> = [
-        ['send', (cid, seq) => ({ conversationId: cid, text: 'race inject', expectedStateSeq: seq }), async (cid) => {
-          assert.equal((await k.conversations.getConversationDetail(cid, { limit: 20 })).entries.filter((e) => e.kind === 'helmx.input').length, 0)
-        }],
-        ['continue', (cid, seq) => ({ conversationId: cid, expectedStateSeq: seq }), checkSeq],
-        ['update', (cid, seq) => ({ conversationId: cid, title: 'race overwrite', expectedStateSeq: seq }), (cid, seq) => {
-          assert.equal(k.conversations.getConversation(cid).title, ''); checkSeq(cid, seq)
-        }],
-        ['abort', (cid, seq) => ({ conversationId: cid, expectedStateSeq: seq }), checkSeq],
-        ['reset', (cid, seq) => ({ conversationId: cid, handoff: 'race wipe', expectedStateSeq: seq }), checkSeq],
-        ['compact', (cid, seq) => ({ conversationId: cid, instructions: 'race compact', expectedStateSeq: seq }), checkSeq],
-        ['delete', (cid, seq) => ({ conversationId: cid, expectedStateSeq: seq }), checkSeq],
-      ]
-      for (const [act, build, verify] of raceOps) {
-        const target = await k.conversations.createConversation({ ownedBy: 'human' })
-        const seqBefore = target.stateChangeSeq
-        const barrier = pauseNextConv(target.id)
-        const p = postErr(k, 'conversations', act, build(target.id, seqBefore), 409, 'state_seq_conflict', helmxCaller.id)
-        await barrier.entered
-        const askId = `race-bump-${act}-${target.id}`
-        k.asks.createAsk({ id: askId, conversationId: target.id, title: 'Bump', kind: 'approval', inputSchema: { type: 'object', additionalProperties: false, properties: { ok: { type: 'boolean', title: 'OK' } } } }).catch(() => {})
-        await waitFor(() => k.conversations.getConversation(target.id).stateChangeSeq > seqBefore)
-        const seqAfter = k.conversations.getConversation(target.id).stateChangeSeq
-        barrier.release(); await p; await verify(target.id, seqAfter)
-        await k.asks.cancelAsk(askId, 'cancelled')
-      }
-
-      // 4. Mid-await harness.submission barrier race on withdraw
-      const turnGate = deferred<void>()
-      const wTarget = await k.conversations.createConversation({ title: 'Withdraw Race', ownedBy: 'human' })
-      k.__faux.setResponses([(async () => { await turnGate.promise; return fauxAssistantMessage('first ok') }) as never, fauxAssistantMessage('queued survives')])
-      await k.conversations.submitInput(wTarget.id, 'hold')
-      await waitFor(() => k.conversations.getConversation(wTarget.id).status === 'working')
-      const queued = await k.conversations.submitInput(wTarget.id, 'queued item', { whenBusy: 'followUp' })
-      assert.equal(queued.status, 'accepted')
-      const wSeq = k.conversations.getConversation(wTarget.id).stateChangeSeq
-      const subGate = deferred<void>(); const subEntered = deferred<void>(); let subArmed = true
-      harness.submission = (id: never, ctx: unknown) => {
-        if (!subArmed) return realSub(id, ctx)
-        subArmed = false; subEntered.resolve(); return subGate.promise.then(() => realSub(id, ctx))
-      }
-      try {
-        const attempt = postErr(k, 'conversations', 'withdraw', { conversationId: wTarget.id, submissionId: Number(queued.submissionId), expectedStateSeq: wSeq }, 409, 'state_seq_conflict', helmxCaller.id)
-        await subEntered.promise
-        await k.conversations.updateConversation(wTarget.id, { title: 'Withdraw Bumped' })
-        harness.submission = realSub; subGate.resolve(); await attempt
-      } finally {
-        harness.submission = realSub; subGate.resolve(); turnGate.resolve()
-        await k.conversations.waitForIdle(wTarget.id).catch(() => {})
-      }
-      assert.equal(await k.conversations.getLastAssistantText(wTarget.id), 'queued survives')
-
-      // 5. Mutations without expectedStateSeq succeed (both via action and direct undefined guard)
-      const absent = { assertBeforeCommit: undefined }
-      const noGuard = await k.conversations.createConversation({ title: 'absent guard', ownedBy: 'human' })
-      for (const [act, payload] of [
-        ['update', { conversationId: noGuard.id, title: 'renamed without guard' }],
-        ['runtime_model', { conversationId: noGuard.id, model: 'faux/faux-1' }],
-        ['reset', { conversationId: noGuard.id }],
-        ['abort', { conversationId: noGuard.id }],
-      ] as const) {
-        await postOk(k, 'conversations', act, payload)
-      }
-      assert.equal(k.conversations.getConversation(noGuard.id).title, 'renamed without guard')
-      await k.conversations.updateConversation(noGuard.id, { title: 'direct absent guard' }, absent)
-      assert.equal(k.conversations.getConversation(noGuard.id).title, 'direct absent guard')
-      await k.conversations.setConversationRuntimeModel(noGuard.id, null, absent)
-      await k.conversations.abortConversation(noGuard.id, absent)
-      await k.conversations.deleteConversation(noGuard.id, absent)
-      assert.equal(k.conversations.listConversations().some((c) => c.id === noGuard.id), false)
+      const attempt = postErr(k, 'conversations', 'withdraw', { conversationId: wTarget.id, submissionId: Number(queued.submissionId), expectedStateSeq: wSeq }, 409, 'state_seq_conflict', helmxCaller.id)
+      await sub.entered
+      await k.conversations.updateConversation(wTarget.id, { title: 'Withdraw Bumped' })
+      sub.release()
+      await attempt
     } finally {
-      harness.conversation = realConv; harness.submission = realSub; pendingRelease?.()
+      sub.release()
+      turnGate.resolve()
+      await k.conversations.waitForIdle(wTarget.id).catch(() => {})
     }
+    assert.equal(await k.conversations.getLastAssistantText(wTarget.id), 'queued survives')
+
+    // 5. Mutations without expectedStateSeq succeed (both via action and direct undefined guard)
+    const absent = { assertBeforeCommit: undefined }
+    const noGuard = await k.conversations.createConversation({ title: 'absent guard', ownedBy: 'human' })
+    for (const [act, payload] of [
+      ['update', { conversationId: noGuard.id, title: 'renamed without guard' }],
+      ['runtime_model', { conversationId: noGuard.id, model: 'faux/faux-1' }],
+      ['reset', { conversationId: noGuard.id }],
+      ['abort', { conversationId: noGuard.id }],
+    ] as const) {
+      await postOk(k, 'conversations', act, payload)
+    }
+    assert.equal(k.conversations.getConversation(noGuard.id).title, 'renamed without guard')
+    await k.conversations.updateConversation(noGuard.id, { title: 'direct absent guard' }, absent)
+    assert.equal(k.conversations.getConversation(noGuard.id).title, 'direct absent guard')
+    await k.conversations.setConversationRuntimeModel(noGuard.id, null, absent)
+    await k.conversations.abortConversation(noGuard.id, absent)
+    await k.conversations.deleteConversation(noGuard.id, absent)
+    assert.equal(k.conversations.listConversations().some((c) => c.id === noGuard.id), false)
   })
 
   it('single-source parity across HTTP, core:* actions, schemas, runtime_model, bulk_delete, and grep', async (t) => {

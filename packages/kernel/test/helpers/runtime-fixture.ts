@@ -15,13 +15,6 @@ export * from './tool-fixture.js'
 export type FauxHandle = ReturnType<typeof makeFauxModels>['faux']
 export type TestRuntime = KernelRuntime & { __faux: FauxHandle; __fabric: EnvFabric }
 
-export interface TestRuntimeCtx {
-  runtime: TestRuntime
-  dir: string
-  faux: FauxHandle
-  fabric: EnvFabric
-}
-
 export interface OpenRuntimeOpts extends Omit<Partial<KernelRuntimeOptions>, 'dataDir'> {
   /** Set `false` to skip injecting faux provider/models (keeps default model unset unless `model` is passed). */
   useFaux?: boolean
@@ -35,26 +28,17 @@ export async function openRuntime(dir: string, opts: OpenRuntimeOpts = {}): Prom
   const { useFaux = true, fauxOptions, execution, platform, cwd, model, models: customModels, ...rest } = opts
   const fauxBundle = useFaux && customModels === undefined ? makeFauxModels(fauxOptions) : undefined
   let createdFabric: EnvFabric | undefined
-  const executionFactory =
-    execution ??
-    ((ports) => {
-      const fabric = withLocalSkillHome(createEnvFabric(ports), dir)
-      createdFabric = fabric
-      return fabric
-    })
-  const resolvedModel = model !== undefined ? model : fauxBundle !== undefined ? 'faux/faux-1' : undefined
   const runtime = await KernelRuntime.open({
     ...rest,
-    execution: executionFactory,
+    execution: execution ?? ((ports) => {
+      createdFabric = withLocalSkillHome(createEnvFabric(ports), dir)
+      return createdFabric
+    }),
     platform: platform ?? createPlatform,
     dataDir: dir,
     cwd: cwd ?? dir,
-    ...(resolvedModel !== undefined ? { model: resolvedModel } : {}),
-    ...(customModels !== undefined
-      ? { models: customModels }
-      : fauxBundle !== undefined
-        ? { models: fauxBundle.models }
-        : {}),
+    model: model ?? (fauxBundle && 'faux/faux-1'),
+    models: customModels ?? fauxBundle?.models,
   })
   if (execution === undefined && createdFabric === undefined) {
     throw new Error('openRuntime: kernel did not create its EnvFabric')
@@ -63,6 +47,12 @@ export async function openRuntime(dir: string, opts: OpenRuntimeOpts = {}): Prom
     __faux: fauxBundle?.faux as FauxHandle,
     __fabric: createdFabric as EnvFabric,
   })
+}
+
+export async function openCatalogRuntime(dir: string, ids: string[], model?: string) {
+  // Passing a catalog without a model lets the runtime load HELMX_MODEL or config.json.
+  const { models, faux } = makeFauxModels({ models: ids.map((id) => ({ id })) })
+  return Object.assign(await openRuntime(dir, { models, model }), { __faux: faux })
 }
 
 /**
@@ -98,7 +88,7 @@ export async function openTestRuntime(
 export async function openTestRuntimeCtx(
   t: CleanupRegistrar,
   opts: OpenRuntimeOpts & { dir?: string; prefix?: string } = {},
-): Promise<TestRuntimeCtx> {
+) {
   const runtime = await openTestRuntime(t, opts)
   return { runtime, dir: runtime.dataDir, faux: runtime.__faux, fabric: runtime.__fabric }
 }

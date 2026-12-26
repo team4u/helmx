@@ -15,14 +15,11 @@ type WaiterOutcome = Omit<AskResult, 'id'> | { failure: unknown }
 export class AskService {
   private readonly store: HelmxStore
   private readonly admission = createKeyedMutex<number>()
-  private readonly waiters = new Map<string, Array<(outcome: WaiterOutcome) => void>>()
-  private readonly onEvent: (type: string, payload: unknown) => void
-  private readonly onConvPendingChanged: (conversationId: number) => void
-  private readonly validateConversation?: (conversationId: number) => boolean | Promise<boolean>
+  private readonly waiters = new Map<string, (outcome: WaiterOutcome) => void>()
   private readonly assertWritable: () => void
   private readonly redact: (text: string) => string
 
-  constructor(options: {
+  constructor(private readonly options: {
     store: HelmxStore
     onEvent: (type: string, payload: unknown) => void
     onConvPendingChanged: (conversationId: number) => void
@@ -31,22 +28,15 @@ export class AskService {
     redact?: (text: string) => string
   }) {
     this.store = options.store
-    this.onEvent = options.onEvent
-    this.onConvPendingChanged = options.onConvPendingChanged
-    this.validateConversation = options.validateConversation
     this.assertWritable = options.assertWritable ?? (() => {})
     this.redact = options.redact ?? ((text) => text)
   }
 
   listAsks(filter?: string | AskListFilter): AskSpec[] {
-    const rows =
-      filter === undefined
-        ? this.store.listAsks()
-        : typeof filter === 'string'
-          ? this.store.listAsks(filter)
-          : filter.conversationId !== undefined
-            ? this.store.listAsksByConversation(filter.conversationId, filter.status)
-            : this.store.listAsks(filter.status)
+    const status = typeof filter === 'string' ? filter : filter?.status
+    const rows = typeof filter === 'object' && filter.conversationId !== undefined
+      ? this.store.listAsksByConversation(filter.conversationId, status)
+      : this.store.listAsks(status)
     return rows.flatMap((row) => this.publicAsk(row) ?? [])
   }
 
@@ -115,28 +105,20 @@ export class AskService {
     // Waiters register before any visible side effects so synchronous cancel/answer in event callbacks still settles.
     let push!: (outcome: WaiterOutcome) => void
     const settled = new Promise<AskResult>((resolve, reject) => {
-      let done = false
-      push = (outcome: WaiterOutcome) => {
-        if (done) return
-        done = true
-        const current = this.waiters.get(id)
-        if (current) {
-          const index = current.indexOf(push)
-          if (index >= 0) current.splice(index, 1)
-          if (current.length === 0) this.waiters.delete(id)
-        }
+      // A rejected duplicate cannot register a second waiter. A late cleanup must not settle a reused id.
+      push = (outcome) => {
+        if (this.waiters.get(id) !== push) return
+        this.waiters.delete(id)
         if ('failure' in outcome) return reject(outcome.failure)
         resolve({ id: this.redact(id), ...outcome })
       }
-      const list = this.waiters.get(id) ?? []
-      list.push(push)
-      this.waiters.set(id, list)
+      this.waiters.set(id, push)
     })
 
     void this.admission.run(full.conversationId, async () => {
       let persisted = false
       try {
-        if (this.validateConversation && !(await this.validateConversation(full.conversationId))) {
+        if (this.options.validateConversation && !(await this.options.validateConversation(full.conversationId))) {
           throw new HelmxError('not_found', `conversation not found: ${full.conversationId}`, 404)
         }
         signal?.throwIfAborted()
@@ -151,17 +133,15 @@ export class AskService {
         })
         await this.store.flushPublic()
         persisted = true
-        this.onConvPendingChanged(full.conversationId)
-        await this.store.flushPublic()
+        await this.flushPendingChange(full.conversationId)
         const pending = this.store.getAsk(id)
-        if (pending?.status === 'pending') this.onEvent('ask.upsert', this.checkCurrentSecrets(full))
+        if (pending?.status === 'pending') this.options.onEvent('ask.upsert', this.checkCurrentSecrets(full))
       } catch (error) {
         try {
           if (persisted && this.store.error === undefined && this.store.deletePendingAsk(id)) {
             await this.store.flushPublic()
-            this.onConvPendingChanged(full.conversationId)
-            await this.store.flushPublic()
-            this.onEvent('ask.resolved', { askId: this.redact(id), status: 'cancelled', answers: {} })
+            await this.flushPendingChange(full.conversationId)
+            this.options.onEvent('ask.resolved', { askId: this.redact(id), status: 'cancelled', answers: {} })
           }
         } catch (cleanupError) {
           push({ failure: cleanupError })
@@ -230,7 +210,7 @@ export class AskService {
         await this.settle(row.id, 'superseded')
         continue
       }
-      this.onEvent('notification', {
+      this.options.onEvent('notification', {
         level: 'warning',
         title: 'Pending AskDoc remaining after restart',
         body: `AskDoc ${this.redact(ask.id)} (conversation ${ask.conversationId}) did not settle before process restart and remains pending for manual action`,
@@ -242,6 +222,11 @@ export class AskService {
   async cancelByConversation(conversationId: number, reason: 'cancelled' | 'superseded' = 'cancelled'): Promise<void> {
     this.assertWritable()
     await Promise.all(this.listPendingIds(conversationId).map((id) => this.settle(id, reason)))
+  }
+
+  private flushPendingChange(conversationId: number): Promise<void> {
+    this.options.onConvPendingChanged(conversationId)
+    return this.store.flushPublic()
   }
 
   private requirePendingRow(id: string): AskRow {
@@ -271,21 +256,16 @@ export class AskService {
         settledAt: Date.now(),
       })
       await this.store.flushPublic()
-      this.onConvPendingChanged(spec.conversationId)
-      await this.store.flushPublic()
+      await this.flushPendingChange(spec.conversationId)
       if (response !== undefined) {
         this.checkCurrentSecrets(settledSpec)
         normalizeAskResponse(response, this.redact)
       }
-      this.onEvent('ask.resolved', { askId: this.redact(id), ...result })
+      this.options.onEvent('ask.resolved', { askId: this.redact(id), ...result })
       if (response !== undefined) normalizeAskResponse(response, this.redact)
-      const waiters = this.waiters.get(id) ?? []
-      this.waiters.delete(id)
-      for (const waiter of waiters) waiter(result)
+      this.waiters.get(id)?.(result)
     } catch (error) {
-      const waiters = this.waiters.get(id) ?? []
-      this.waiters.delete(id)
-      for (const waiter of waiters) waiter({ failure: error })
+      this.waiters.get(id)?.({ failure: error })
       throw error
     }
   }

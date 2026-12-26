@@ -7,24 +7,9 @@ import { describe, it } from 'vitest'
 import { fauxAssistantMessage } from '@earendil-works/pi-ai/providers/faux'
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context'
 import type { ConversationInput, TurnSettledPayload } from '@helmx/protocol'
-import type { KernelRuntime } from '../src/runtime/index.js'
-import { ConversationTracker } from '../src/runtime/conversations.js'
 import { fauxToolMsg, deferred, sleep, useTempDir, waitFor, type CleanupRegistrar } from './helpers.js'
-import { collectSettled, holdNextTurn, openTrackerHarness } from './helpers/conv-fixture.js'
+import { collectSettled, holdNextTurn, openTrackerHarness, trackerOf } from './helpers/conv-fixture.js'
 import { submitAndWait, openTestRuntime } from './helpers/runtime-fixture.js'
-
-function trackerOf(kernel: KernelRuntime) {
-  const t = (kernel as unknown as { tracker: ConversationTracker }).tracker
-  return {
-    mirrors: t.core.mirrors,
-    settledRuns: t.settlement.settledRuns,
-    events: t.core.events,
-    emitSettled: (id: number, outcome: 'completed' | 'aborted' | 'failed', inputs: ConversationInput[], error?: string) =>
-      t.settlement.emitSettled(id, outcome, inputs, error),
-    stopObserving: (id: number) => t.stopObserving(id),
-    noteSettledRun: (cid: number, runKey: string) => t.settlement.noteSettledRun(cid, runKey),
-  }
-}
 
 const openNoResume = (t: CleanupRegistrar, prefix = 'helmx-tracker-') => openTestRuntime(t, { prefix, autoResume: false })
 
@@ -128,7 +113,7 @@ describe('duplicate requestId, restart recovery, and instant-settle SDK ordering
         const { tracker } = p2
         await tracker.observe(cid)
 
-        const mirror = tracker.core.mirrors.get(cid)
+        const mirror = tracker.mirrors.get(cid)
         assert.ok(mirror && mirror.trackedInputs.size >= 1 && mirror.submissionIndex.size >= 1)
         const tracked = [...mirror.trackedInputs.values()][0]!
         assert.ok(tracked.text === 'in-flight question before restart' && tracked.origin === 'agent')
@@ -175,7 +160,7 @@ describe('duplicate requestId, restart recovery, and instant-settle SDK ordering
         const outcomes = settled.filter((s) => s.conversation.id === id)
         assert.ok(outcomes.length === 1 && outcomes[0]!.outcome === expectedOutcome)
         assert.deepEqual(outcomes[0]!.inputs.map((i) => i.id), [input.id])
-        const mirror = tracker.core.mirrors.get(id)
+        const mirror = tracker.mirrors.get(id)
         assert.ok((mirror?.trackedInputs.size ?? 0) === 0 && (mirror?.submissionIndex.size ?? 0) === 0 && mirror?.consumedInputs === undefined)
       } finally {
         await raw.close()
@@ -211,10 +196,10 @@ describe('settledRuns capacity eviction and stopObserving cleanup', () => {
     const lateConv = await k.conversations.createConversation({})
     let fail!: (err: Error) => void
     const pending = new Promise<void>((_res, rej) => { fail = rej })
-    const orig = tracker.events.onTurnSettled
-    tracker.events.onTurnSettled = () => pending
+    const orig = tracker['o'].events.onTurnSettled
+    tracker['o'].events.onTurnSettled = () => pending
     try {
-      tracker.emitSettled(lateConv.id, 'completed', [], undefined)
+      tracker['emitSettled'](lateConv.id, 'completed', [], undefined)
       assert.ok((tracker.mirrors.get(lateConv.id)?.settledInflight ?? 0) > 0)
       tracker.stopObserving(lateConv.id)
       fail(new Error('late callback failure'))
@@ -222,34 +207,36 @@ describe('settledRuns capacity eviction and stopObserving cleanup', () => {
       await Promise.resolve()
       assert.equal(tracker.mirrors.has(lateConv.id), false)
     } finally {
-      tracker.events.onTurnSettled = orig
+      tracker['o'].events.onTurnSettled = orig
     }
     await k.conversations.deleteConversation(lateConv.id)
 
     // 2. Capacity eviction at 64.
     const capConv = await k.conversations.createConversation({})
-    for (let taskId = 1; taskId <= 70; taskId += 1) tracker.noteSettledRun(capConv.id, `${capConv.id}:${taskId}`)
-    const order = tracker.mirrors.get(capConv.id)?.settledRunOrder
-    assert.ok(order && order.length === 64 && order[0] === `${capConv.id}:7` && order.at(-1) === `${capConv.id}:70`)
-    for (let taskId = 1; taskId <= 6; taskId += 1) assert.equal(tracker.settledRuns.has(`${capConv.id}:${taskId}`), false)
-    assert.equal(tracker.settledRuns.has(`${capConv.id}:7`), true)
+    const mirror = tracker.mirrors.get(capConv.id)!
+    for (let taskId = 1; taskId <= 70; taskId += 1) tracker['noteSettledRun'](mirror, taskId)
+    const order = [...mirror.settledRuns!]
+    assert.ok(order.length === 64 && order[0] === 7 && order.at(-1) === 70)
+    for (let taskId = 1; taskId <= 6; taskId += 1) assert.equal(mirror.settledRuns!.has(taskId), false)
+    assert.equal(mirror.settledRuns!.has(7), true)
     await k.conversations.deleteConversation(capConv.id)
 
     // 3. Completed turn + deleteConversation cleans settledRuns & mirror.
     const conv = await k.conversations.createConversation({})
     k.__faux.setResponses([fauxAssistantMessage('answer text')])
     await submitAndWait(k.conversations, conv.id, 'question')
-    assert.ok(tracker.settledRuns.size >= 1 && tracker.mirrors.get(conv.id)?.lastSettledRun !== undefined)
+    const settledCount = () => [...tracker.mirrors.values()].reduce((sum, m) => sum + (m.settledRuns?.size ?? 0), 0)
+    assert.ok(settledCount() >= 1 && tracker.mirrors.get(conv.id)?.lastSettledRun !== undefined)
     await k.conversations.deleteConversation(conv.id)
-    assert.ok(tracker.settledRuns.size === 0 && !tracker.mirrors.has(conv.id))
+    assert.ok(settledCount() === 0 && !tracker.mirrors.has(conv.id))
 
     // 4. 50 create/delete cycles leave zero residual keys.
     for (let i = 0; i < 50; i += 1) {
       const c = await k.conversations.createConversation({})
-      tracker.noteSettledRun(c.id, `${c.id}:1`)
+      tracker['noteSettledRun'](tracker.mirrors.get(c.id)!, 1)
       await k.conversations.deleteConversation(c.id)
     }
-    assert.equal(tracker.settledRuns.size, 0)
+    assert.equal(settledCount(), 0)
     assert.deepEqual([...tracker.mirrors.keys()], [1])
   })
 })
