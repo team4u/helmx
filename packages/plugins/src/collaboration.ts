@@ -12,6 +12,7 @@ import {
   COLLABORATION_CAPABILITY_ID, COLLABORATION_PLUGIN_ID, scopeProvider, type Collaboration, type Coordination,
 } from './collaboration/contracts.js'
 import { DISCUSSION_ACTION, DISCUSSION_TOOL, registerDiscussion } from './collaboration/discussion.js'
+import { registerBrief } from './collaboration/brief.js'
 import { registerConsult } from './collaboration/consult.js'
 import { registerCoordination } from './collaboration/dispatch.js'
 import { createLedger } from './collaboration/dispatch-ledger.js'
@@ -96,6 +97,7 @@ export function createCollaborationPlugin(): PluginDefinition {
       ctx.service({id:'work-projection', start() {}, reconcile:updateWork, stop() {} })
       ctx.provide<Collaboration>(COLLABORATION_CAPABILITY_ID, { ...work, tracking: id => followUps.get(id) })
       registerConversationQueries(ctx)
+      registerBrief(ctx)
       registerConsult(ctx)
       ctx.provide<ToolNamesCapability>(INTERACTION_TOOLS_CAPABILITY_ID, { toolNames: [DISCUSSION_TOOL] })
       registerDiscussion(ctx)
