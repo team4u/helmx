@@ -37,6 +37,32 @@ async function fixture(t: TestContext, withProject = false) {
   return { ...runtime, plugins, conversations, source, target, project, projectId, scope, memory, offer, topics, input, bring, send, revision }
 }
 
+test('long conclusions round-trip in full while previews stay bounded and project memory remains opt-in', async t => {
+  const { plugins, target, source, offer, send, topics, bring, memory } = await fixture(t, true)
+  const entryId = await send((await offer()).reference)
+  const text = '第一段\n' + '这是长篇结论。'.repeat(8000) + '\n最后一句。'
+  const saved = await bring({ entryId, text })
+  assert.equal(saved.conclusion?.text, text)
+  const list = async (conversationId: number, options: object) =>
+    (await plugins.invokeAction(work, 'topics', { conversationId, ...options }) as TopicList).topics
+  const preview = (await list(source, { preview: true }))[0]!.conclusion!
+  assert.ok(preview.text.startsWith('第一段') && preview.text.length < 500)
+  assert.equal(preview.truncated, true)
+  assert.equal(preview.entryId, entryId)
+  assert.deepEqual(await list(source, { peerConversationId: target }), [saved])
+  assert.deepEqual(await list(target, { peerConversationId: source }), [saved])
+  assert.deepEqual(await list(target, { peerConversationId: target }), [])
+  const edit = { requestId: 'long-edit', text: text + '修订', expectedCreatedAt: saved.conclusion!.createdAt }
+  await assertRejectsCode(() => bring({ ...edit, remember: true }, source), 'memory_limit_exceeded')
+  assert.deepEqual(await topics(), [saved])
+  const revised = await bring(edit, source)
+  assert.equal(revised.conclusion?.text, edit.text)
+  await plugins.disable(work)
+  await plugins.enable(work)
+  assert.deepEqual(await topics(), [revised])
+  assert.ok(!(await memory('get')).content.includes('第一段'))
+})
+
 test('only placed references link peers, preserve verified call anchors, and expose edited conclusions on demand', async t => {
   const { kernel, plugins, conversations, faux, source, target, offer, send, topics, bring, input, revision } = await fixture(t)
   const sourceCallId = 'offer-release'

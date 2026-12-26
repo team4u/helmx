@@ -38,13 +38,12 @@
 .collab-node-links { padding: 5px 12px 10px; justify-content: flex-end; }
 .collab-node-links > button { min-height: var(--control-h-sm); }
 .collab-inline { display: grid; gap: 8px; margin-block: 10px; min-width: 0; }
-.collab-pending { margin-block: 10px; }
 .collab-work .helmx-action-card-description { display: grid; gap: 5px; }
 .collab-work-meta { color: var(--fg-muted); }
 .collab-proof { display: grid; gap: 6px; padding: 9px 12px; border-radius: var(--radius-sm); background: var(--bg-subtle); color: var(--fg); }
 .collab-returned { color: var(--ok); }
 .collab-quote { white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.6; }
-.collab-excerpt { display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+.collab-excerpt { overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
 @media (hover: hover) {
   .collab-node:has(.collab-node-main:hover) { border-color: var(--border-focus); box-shadow: var(--shadow-sm); }
   .collab-node-main:hover .collab-node-foot { color: var(--accent); }

@@ -1581,7 +1581,9 @@
       "qualifiedId": "builtin:collaboration:topics",
       "visibility": "public",
       "inputFields": [
-        "conversationId"
+        "conversationId",
+        "peerConversationId",
+        "preview"
       ]
     },
     {

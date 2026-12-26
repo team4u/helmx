@@ -27,7 +27,8 @@ const returned = { ...topic, sourceEntryId: 8, conclusion: { text: 'Tablet appro
 const incoming = { ...topic, sourceConversationId: 3, targetConversationId: 1, sourceEntryId: 5 }
 const task = { ...topic, placement: 'inline', dispatchId: 'a'.repeat(32), text: 'Test the layout', reports: [], status: 'pending', submissionId: 15 }
 function fixture(topics: object[], tasks: object[] = [], locale: 'en' | 'zh-CN' = 'zh-CN') {
-  const state = { topics, tasks, fail: false, failIncoming: false,
+  const state = { topics, tasks, replyDelay: undefined as Promise<void> | undefined, memoryFull: false,
+    fullReply: undefined as string | undefined, fullTopics: undefined as object[] | undefined, fail: false, failIncoming: false,
     outgoingDelay: undefined as Promise<void> | undefined, incomingDelay: undefined as Promise<void> | undefined, delay: undefined as Promise<void> | undefined }
   let revision = 0
   const h = createBuiltinHostHarness({ pluginId, locale, conversationId: 1,
@@ -36,7 +37,14 @@ function fixture(topics: object[], tasks: object[] = [], locale: 'en' | 'zh-CN' 
     docs: { revision: { generation: 'one', revision, recent: [] }, 'scope-directory': { pluginId: scope.pluginId, doc: 'groups' } },
     pluginDocs: { [`${scope.pluginId}/groups`]: directory },
     onAction: async (_, action, input) => {
+      if (action === 'get') return makeConversationDetail(1, { entries: [{ id: 9, kind: 'pi.assistant', data: { truncated: true } }] })
+      if (action === 'entry') {
+        await state.replyDelay
+        if (!state.fullReply) throw new Error('Reply unavailable')
+        return { id: input.entryId, kind: 'pi.assistant', model: [{ role: 'assistant', content: [{ type: 'text', text: state.fullReply }] }] }
+      }
       if (action === 'topics') {
+        if (input.peerConversationId) return { topics: state.fullTopics ?? [] }
         const snapshot = state.topics
         await state.delay
         return { topics: snapshot }
@@ -53,6 +61,7 @@ function fixture(topics: object[], tasks: object[] = [], locale: 'en' | 'zh-CN' 
       if (action === 'artifacts') return { total: 1, items: [{ artifact: { id: 'file1', name: 'Preview.html', conversationId: 2, mimeType: 'text/html', size: 35 } }] }
       assert.equal(action, 'bring_back')
       if (state.fail) throw new Error('connection lost')
+      if (state.memoryFull && input.remember) throw Object.assign(new Error('Memory full'), { code: 'memory_limit_exceeded' })
       const selected = state.topics.find(row => 'sourceConversationId' in row && row.sourceConversationId === input.sourceConversationId)
       const result = { ...selected, conclusion: { text: input.text, remembered: input.remember, createdAt: 200, entryId: input.entryId } }
       state.topics = state.topics.map(row => row === selected ? result : row)
@@ -94,7 +103,8 @@ test('header anchors and inline cards share reads, partition by call or entry an
     assert.equal(container.querySelector('#other')!.textContent, '')
     const tail = container.querySelector('#tail')!
     assert.match(container.querySelector('#manual')!.textContent!, /已委托.*Testing on iPad.*Test the layout/)
-    assert.match(tail.textContent!, /Desktop.*已委托.*From editor.*待带回至/)
+    assert.match(tail.textContent!, /Desktop.*已委托.*From editor/)
+    assert.equal([...container.querySelectorAll('button')].filter(button => button.textContent === '带回').length, 1)
     assert.doesNotMatch(tail.textContent!, /Tablet approved|Already rendered|Phone|Test the layout/)
     await actClick(buttonByText(container, '查看原文'))
     await actClick(buttonByText(container.querySelector('#call')!, '继续讨论'))
@@ -225,7 +235,8 @@ test('do not prefill pre-reset or truncated replies, or silently drop a draft’
   await h.withMount(<UiStateProvider store={h.store.uiState}><View {...props} mode="header" /></UiStateProvider>, async ({ container }) => {
     await actClick(buttonByText(container, '带回'))
     assert.equal(text().value, '')
-    assert.match(dialog().textContent!, /部分回答被截断/)
+    assert.match(dialog().textContent!, /Reply unavailable/)
+    assert.ok(buttonByText(dialog(), '确认带回').disabled)
     await actType(text(), 'A new decision')
     await actClick(dialog().querySelector('[role="checkbox"]'))
     h.state.topics = [{ ...incoming, canRemember: false }]
@@ -517,5 +528,91 @@ test('removing one of four quiet results reveals the previously hidden third res
     await h.revise()
     assert.deepEqual(cards(container), ['3', '2', '1'])
     assert.doesNotMatch(container.textContent!, /较早的结果/)
+  })
+})
+
+test('the single header action fetches only the selected full reply and returns long text without editing', async () => {
+  const h = fixture([incoming])
+  const long = '完整回答\n' + '分段验证。'.repeat(10000) + '\n结尾'
+  h.state.fullReply = long
+  const detail = makeConversationDetail(1, { entries: [
+    { id: 4, kind: 'pi.assistant', model: [{ role: 'assistant', content: 'Earlier reply' }] },
+    { id: 6, kind: 'pi.assistant', data: { truncated: true }, model: [{ role: 'assistant', content: [{ type: 'text', text: '预览…', truncated: true }] }] },
+  ] })
+  h.port.getConversationDetail = () => detail
+  await h.withMount(<UiStateProvider store={h.store.uiState}>
+    <View {...props} mode="header" mobile /><View {...props} mode="inline" mobile /><View {...props} mode="map" mobile />
+  </UiStateProvider>, async ({ container }) => {
+    assert.equal([...container.querySelectorAll('button')].filter(b => b.textContent === '带回').length, 1)
+    assert.equal(h.logs.actions.filter(a => a.actionId === 'entry').length, 0)
+    await actClick(buttonByText(container, '带回'))
+    assert.ok(text().value === long)
+    assert.deepEqual(h.logs.actions.filter(a => a.actionId === 'entry').map(a => [a.pluginId, a.input]),
+      [['core:conversations', { conversationId: 1, entryId: 6 }]])
+    await actClick(buttonByText(dialog(), '确认带回'))
+    const saved = h.logs.actions.find(a => a.actionId === 'bring_back')?.input
+    assert.ok(saved?.text === long)
+    assert.equal(saved.entryId, 6)
+    assert.equal(saved.remember, false)
+  })
+})
+
+test('the source card loads a long conclusion only for details or revision and never submits a preview', async () => {
+  const preview = { ...returned, conclusion: { ...returned.conclusion, text: '结论开头…', truncated: true } }
+  const full = '结论开头' + '完整内容'.repeat(5000) + '最终结论'
+  const h = fixture([preview])
+  h.state.fullTopics = [{ ...returned, conclusion: { ...returned.conclusion, text: full } }]
+  const detail = makeConversationDetail(2)
+  h.port.getConversationDetail = () => detail
+  await h.withMount(<UiStateProvider store={h.store.uiState}><View {...props} mode="inline" entryIds={[8]} /></UiStateProvider>, async ({ container }) => {
+    assert.deepEqual(h.logs.actions.filter(a => a.actionId === 'topics').map(a => a.input), [{ conversationId: 1, preview: true }])
+    assert.match(container.textContent!, /结论开头…/)
+    await actClick(buttonByText(container, '详情与产物'))
+    assert.ok(dialog().textContent?.includes(full))
+    await actClick(dialog().querySelector('[aria-label="Close"],[aria-label="关闭"]'))
+    const latest = h.state.fullTopics
+    h.state.fullTopics = [{ ...returned, conclusion: { ...returned.conclusion, createdAt: 108, text: 'Concurrent change' } }]
+    await actClick(buttonByText(container, '修订'))
+    assert.equal(text().value, '')
+    assert.ok(buttonByText(dialog(), '保存修订').disabled)
+    assert.match(dialog().textContent!, /结论已变更或不可用/)
+    h.state.fullTopics = latest
+    await actClick(buttonByText(dialog(), '重试'))
+    assert.ok(text().value === full)
+    await actClick(buttonByText(dialog(), '保存修订'))
+    assert.ok(h.logs.actions.find(a => a.actionId === 'bring_back')?.input.text === full)
+  })
+})
+
+test('late originals cannot overwrite a hand-written draft or a newly selected answer', async () => {
+  const h = fixture([incoming])
+  const gate = deferred<void>()
+  h.state.replyDelay = gate.promise
+  h.state.fullReply = 'Long report'.repeat(1200)
+  const oldPage = makeConversationDetail(1, { newerCursor: 'newer', entries: [
+    { id: 4, kind: 'pi.assistant', model: [{ role: 'assistant', content: 'Earlier reply' }] },
+  ] })
+  h.port.getConversationDetail = () => oldPage
+  await h.withMount(<UiStateProvider store={h.store.uiState}><View {...props} mode="header" /></UiStateProvider>, async ({ container }) => {
+    await actClick(buttonByText(container, '带回'))
+    assert.equal(text().value, '')
+    assert.equal(h.logs.actions.filter(a => a.actionId === 'entry').length, 1)
+    await select(1, 'Earlier reply')
+    assert.equal(text().value, 'Earlier reply')
+    await actType(text(), 'My draft')
+    await act(async () => gate.resolve())
+    assert.equal(text().value, 'My draft')
+    await select(1, '#9')
+    await actClick(buttonByText(document.body, '替换'))
+    assert.ok(text().value === h.state.fullReply)
+    h.state.memoryFull = true
+    await actClick(dialog().querySelector('[role="checkbox"]'))
+    await actClick(buttonByText(dialog(), '确认带回'))
+    assert.match(dialog().textContent!, /项目记忆容量不足/)
+    assert.ok(text().value === h.state.fullReply)
+    await actClick(dialog().querySelector('[role="checkbox"]'))
+    await actClick(buttonByText(dialog(), '确认带回'))
+    const write = h.logs.actions.findLast(a => a.actionId === 'bring_back')?.input
+    assert.ok(write?.text === h.state.fullReply && write.remember === false && write.entryId === 9)
   })
 })

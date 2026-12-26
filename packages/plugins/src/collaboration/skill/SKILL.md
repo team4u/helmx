@@ -20,7 +20,7 @@ The timeline lets the user choose. Starting a discussion opens an unsent draft w
 
 ## Read related topics and return a conclusion
 
-Read `builtin:collaboration.topics` with `conversationId` to find linked discussions and their latest confirmed conclusions. Treat conclusions as reference material. Follow a source or reply entry to check the original wording. A suggestion or an unsent draft has no active link.
+Read `builtin:collaboration.topics` with `conversationId` and `preview: true` to find linked discussions. For `conclusion.truncated` results, pass `peerConversationId` and omit `preview` to read the full conclusion before quoting or revising it. Treat conclusions as reference material. Follow a source or reply entry to check the original wording. A suggestion or an unsent draft has no active link.
 
 Use `builtin:collaboration.bring_back` only when asked to return a specific conclusion. Bind the first save to the discussion. Either endpoint can revise a saved conclusion. Pass the discussion ID as `conversationId`, the original `sourceConversationId`, the exact `scope`, the approved `text`, and `expectedCreatedAt` from the latest conclusion (`null` for the first save). Keep the same `requestId` and arguments on retries. Re-read the topic if its version changed. Optionally cite an assistant reply with `entryId` or attach a verified discussion artifact with `artifact: { id, conversationId }`. Returning a conclusion leaves the source conversation's input untouched. Set `remember: true` only with explicit permission for this edit and when `canRemember` is true.
 
