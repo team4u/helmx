@@ -16,8 +16,8 @@ async function setup(t: TestContext) {
     createWorktreePlugin(), { id: 'test:dispatch-target', definePlugin(context) { ctx = context } },
   ], { t })
   const scope: CollaborationScope = { id: 'example', workspaces: [] }
-  const peer = (source: ConversationSummary, existing?: ConversationSummary) => resolvePeer(
-    ctx, scope, source, { text: 'review' }, existing, init => ctx.host.createConversation(init),
+  const peer = (source: ConversationSummary, existing?: ConversationSummary, env: { nodeId?: string; cwd?: string } = {}) => resolvePeer(
+    ctx, scope, source, { text: 'review', ...env }, existing, init => ctx.host.createConversation(init),
   )
   return { kernel, scope, peer }
 }
@@ -62,6 +62,10 @@ test('同 Profile 新目标按默认节点、目录解析，缺省目录时从�
   assert.equal(await peer(source, existing), existing)
   await profiles.save(profile)
   assert.ok(sameRealPath((await peer(source)).cwd, repo))
+  scope.defaultWorkspaceId = 'workspace'
+  assert.ok(sameRealPath((await peer(source, undefined, { nodeId: 'local' })).cwd, repo))
+  assert.ok(sameRealPath((await peer(source, undefined, { cwd: repo })).cwd, repo))
+  await assertRejectsCode(() => peer(source, undefined, { nodeId: 'other' }), 'validation_error', 400)
   assert.equal(conversations.getConversation(id).cwd, source.cwd)
 })
 

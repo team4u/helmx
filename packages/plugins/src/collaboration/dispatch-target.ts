@@ -1,6 +1,6 @@
 import { posix, win32 } from 'node:path'
 import {
-  FORK_CWD_RESOLVER_CAPABILITY_ID, HelmxError, assertProfileId, deriveConversationTitle,
+  FORK_CWD_RESOLVER_CAPABILITY_ID, HelmxError, assertProfileId, deriveConversationTitle, pickDefinedFields,
   type ConversationInit, type ConversationSummary, type ForkCwdResolverCapability, type HelmxPluginContext, type Profile,
 } from '@helmx/protocol'
 import {
@@ -33,9 +33,10 @@ function contains(root: string, cwd: string) {
 }
 
 // When a same-node Profile has no cwd, the host would inherit even a temporary worktree.
-function inheritedLocation(ctx: HelmxPluginContext, source: ConversationSummary, profile: Profile) {
+function inheritedLocation(ctx: HelmxPluginContext, source: ConversationSummary, profile: Profile, input: DispatchInput) {
   const nodeId = source.nodeId ?? 'local'
-  if (profile.id !== source.profileId || profile.cwd !== undefined || (profile.nodeId ?? nodeId) !== nodeId) return
+  if (input.cwd !== undefined || profile.id !== source.profileId || (input.nodeId ?? profile.nodeId ?? nodeId) !== nodeId) return
+  if (profile.cwd !== undefined && (profile.nodeId ?? nodeId) === nodeId) return
   for (const { impl } of ctx.consume<ForkCwdResolverCapability>(FORK_CWD_RESOLVER_CAPABILITY_ID)) {
     const cwd = impl.resolveForkCwd({ sourceConversationId: source.id, nodeId, cwd: source.cwd })
     if (cwd !== undefined) return { nodeId, cwd }
@@ -46,10 +47,8 @@ export async function resolvePeer(
   ctx: HelmxPluginContext, scope: CollaborationScope | undefined, source: ConversationSummary, input: DispatchInput,
   existing: ConversationSummary | undefined, create: (init: ConversationInit) => Promise<ConversationSummary>, signal?: AbortSignal,
 ) {
-  if (input.targetConversationId !== undefined && (input.title !== undefined || input.workspaceId !== undefined || input.profileId !== undefined)) {
-    throw new HelmxError('validation_error', 'title, workspaceId and profileId apply only when creating a conversation', 400)
-  }
-  const workspaceId = existing ? undefined : input.workspaceId ?? scope?.defaultWorkspaceId
+  const explicit = input.nodeId !== undefined || input.cwd !== undefined
+  const workspaceId = existing || explicit ? undefined : input.workspaceId ?? scope?.defaultWorkspaceId
   const workspace = scope?.workspaces.find(w => w.id === workspaceId)
   if (workspaceId !== undefined && !workspace) throw new HelmxError('validation_error', `Unknown scope workspace ${workspaceId}`, 400)
   const profileId = existing?.profileId ?? input.profileId ?? scope?.defaultProfileId ?? source.profileId
@@ -64,10 +63,10 @@ export async function resolvePeer(
     if (parent.restrictToCwd || profile.restrictToCwd) throw new HelmxError('path_outside_workspace', 'restrictToCwd prohibits a separate worktree', 403)
     host.prepareAction(WORKTREE_PLUGIN_ID, 'worktree_attach_current', {})
   }
-  const location = existing ?? workspace ?? inheritedLocation(ctx, source, profile)
+  const location = existing ?? workspace ?? inheritedLocation(ctx, source, profile, input)
   const { nodeId, sourceCwd: cwd } = await host.resolveSpawnTarget({
     parentConversationId: source.id, profileId,
-    ...(location ? { requestNodeId: location.nodeId ?? 'local', requestCwd: location.cwd } : {}),
+    requestNodeId: location ? location.nodeId ?? 'local' : input.nodeId, requestCwd: location?.cwd ?? input.cwd,
   })
   assertOnline(ctx, nodeId)
   const canonical = (rootPath: string) => host.scopedFs({ nodeId, rootPath }).canonicalRoot(signal)
@@ -81,7 +80,10 @@ export async function resolvePeer(
     return existing
   }
   signal?.throwIfAborted()
-  return create({ ownedBy: 'human', profileId, nodeId, cwd, title: input.title?.trim() || deriveConversationTitle(input.text) })
+  return create({
+    ownedBy: 'human', profileId, nodeId, cwd, title: input.title?.trim() || deriveConversationTitle(input.text),
+    ...pickDefinedFields(input, 'model'),
+  })
 }
 
 export async function isolatePeer(ctx: HelmxPluginContext, peer: ConversationSummary, signal?: AbortSignal) {

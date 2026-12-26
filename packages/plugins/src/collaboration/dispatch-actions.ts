@@ -1,4 +1,5 @@
-import { DISPATCH_TOOLS_CAPABILITY_ID, pickDefinedFields, s, type DispatchToolsCapability, type HelmxPluginContext, type Infer, type PluginActionContext } from '@helmx/protocol'
+import { DISPATCH_TOOLS_CAPABILITY_ID, HelmxError, SCHEMA_PRIMITIVES, pickDefinedFields, s, type DispatchToolsCapability, type HelmxPluginContext, type Infer, type PluginActionContext } from '@helmx/protocol'
+import { draftInputFields } from '../draft-input.js'
 import { cid, expectedScopeSchema, scopeSchema } from './contracts.js'
 
 const id = s.string({ pattern: '^[a-f0-9]{32}$' })
@@ -8,10 +9,15 @@ const requestId = s.optional(s.string({ pattern: /\S/, maxLength: 256 }))
 const kind = s.enum(['result', 'blocked'])
 const entryId = s.optional(cid)
 const placement = { placement: s.optional(s.literal('inline')), sourceEntryId: s.optional(cid) }
+const creationFields = {
+  title: s.optional(title), profileId: s.optional(s.string({ pattern: /\S/, maxLength: 128 })), workspaceId: s.optional(s.string({ pattern: /\S/, maxLength: 128 })),
+  nodeId: s.optional(SCHEMA_PRIMITIVES.nodeIdString), cwd: s.optional(s.string({ pattern: /\S/ })),
+  ...draftInputFields,
+}
 const dispatchInput = s.object({
   ...placement, expectedScope: expectedScopeSchema,
   sourceConversationId: s.optional(cid), targetConversationId: s.optional(cid),
-  title: s.optional(title), profileId: s.optional(s.string({ pattern: /\S/, maxLength: 128 })), workspaceId: s.optional(s.string({ pattern: /\S/, maxLength: 128 })),
+  ...creationFields,
   text: s.string({ pattern: /\S/, maxLength: 32000 }), requestId,
   whenBusy: s.optional(s.enum(['steer', 'followUp', 'reject'])), isolation: s.optional(s.enum(['inherit', 'worktree'])),
 })
@@ -68,9 +74,18 @@ export function registerDispatchActions(ctx: HelmxPluginContext, handlers: {
 }) {
   ctx.provide<DispatchToolsCapability>(DISPATCH_TOOLS_CAPABILITY_ID, { toolNames: ['collaboration_dispatch'] })
   ctx.action<DispatchInput, DispatchIdentity>({
-    id: 'dispatch', exposeToPrompt: false, description: 'Delegate work to a peer only on explicit request. Set targetConversationId to continue an existing conversation (including one outside your scope), or omit it to create a peer in your scope with optional title, profileId and workspaceId. Include all necessary details in text. No history is shared. Reuse requestId on retries. Returns immediately after admission. Do not poll.',
+    id: 'dispatch', exposeToPrompt: false, description: 'Delegate work to a peer only on explicit request. Set targetConversationId to continue an existing conversation (including one outside your scope), or omit it to create a peer in your scope with optional title, profileId, workspaceId or explicit nodeId/cwd. Model settings, next-turn overrides, source attachments and references apply only to new conversations. Include all necessary details in text. No history is shared. Reuse requestId on retries. Returns immediately after admission. Do not poll.',
     inputSchema: dispatchInput, outputSchema: dispatchOutput, exposeAsTool: { name: 'collaboration_dispatch' }, scope: { topLevelOnly: true },
-    handler: handlers.dispatch,
+    handler(input, context) {
+      if (input.targetConversationId !== undefined) {
+        const key = Object.keys(input).find(k => Object.hasOwn(creationFields, k))
+        if (key) throw new HelmxError('validation_error', `${key} applies only when creating a conversation`, 400)
+      }
+      if (input.workspaceId !== undefined && (input.nodeId !== undefined || input.cwd !== undefined)) {
+        throw new HelmxError('validation_error', 'workspaceId cannot be combined with nodeId or cwd', 400)
+      }
+      return handlers.dispatch(input, context)
+    },
     presentationMetaSchema: s.object({ ...identity, renderer: s.literal('collaboration:dispatch') }), projectPresentationMeta: (_, out) => dispatchMeta(out),
   })
   ctx.action<ReportInput, ReportOutput>({

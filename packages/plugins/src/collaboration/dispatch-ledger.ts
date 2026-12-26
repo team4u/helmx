@@ -10,7 +10,8 @@ export type Report = ReportOutput & ConversationReport & { askKey?: string; atte
 export type Dispatch = Omit<DispatchList['dispatches'][number], 'reports' | 'status'> & {
   fingerprint: string
   state: 'preparing' | 'sending' | 'failed' | 'pending' | 'closed'
-  environment?: { profileId: string; nodeId: string; cwd: string }
+  environment: { profileId: string; nodeId: string; cwd: string; model?: string; thinkingLevel?: string }
+  attachmentIds?: string[]
   autoTracked?: boolean
   reports: Report[]
 }
