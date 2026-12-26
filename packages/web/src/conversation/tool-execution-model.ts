@@ -2,7 +2,7 @@
 import type { ConversationLive } from '@helmx/protocol/browser'
 import type { WebMessageTranslator } from '../i18n/catalog.js'
 import { checkEditToolResult } from './edit-diff-model.js'
-import { isStringRecord, toolStatusIcon, toolSummaryText, unionDurationMs, type AssistantSegment, type AssistantTurn, type FoldableStep, type ToolTrace } from './timeline-model.js'
+import { isStringRecord, toolAnswerPlacement, toolStatusIcon, toolSummaryText, unionDurationMs, type AssistantSegment, type AssistantTurn, type FoldableStep, type ToolTrace } from './timeline-model.js'
 import { summarizeStepGroup, type StepGroupSummary } from './tool-body-model.js'
 import { formatCompactFilePath, type TurnTouchedFile } from './turn-touched-files.js'
 
@@ -108,11 +108,12 @@ export type TurnRenderBlock = AssistantSegment
 
 const SUBAGENT_TOOLS = new Set(['subagent', 'SubagentWorkflow'])
 const SWARM_TOOLS = new Set(['swarm_dispatch_worker'])
-export const resolveBatchableTaskKind = (tool: ToolTrace): StandaloneTaskBatchKind | undefined =>
-  !tool.toolView ? undefined : SUBAGENT_TOOLS.has(tool.toolName) ? 'subagent' : SWARM_TOOLS.has(tool.toolName) ? 'swarm-dispatch' : undefined
+export function resolveBatchableTaskKind(tool: ToolTrace): StandaloneTaskBatchKind | undefined {
+  if (!tool.toolView || (tool.toolView.spec.placement ?? 'process') !== 'process') return undefined
+  return SUBAGENT_TOOLS.has(tool.toolName) ? 'subagent' : SWARM_TOOLS.has(tool.toolName) ? 'swarm-dispatch' : undefined
+}
 
-export function groupTurnRenderSegments(segments: ReadonlyArray<AssistantSegment>) {
-  const attachments: Extract<AssistantSegment, { kind: 'tool' }>[] = []
+export function groupTurnRenderSegments(segments: ReadonlyArray<AssistantSegment>): TurnRenderBlock[] {
   const blocks: TurnRenderBlock[] = []
   let batchKind: StandaloneTaskBatchKind | undefined
   let batchTools: ToolTrace[] = []
@@ -124,11 +125,6 @@ export function groupTurnRenderSegments(segments: ReadonlyArray<AssistantSegment
   segments.forEach((seg) => {
     // External traces can leave a newline in a separate segment after the final tool.
     if (seg.kind === 'text' && !seg.text.trim()) return
-    // Keep successful answer views out of both task batches and the trailing-text boundary.
-    if (seg.kind === 'tool' && seg.tool.toolView?.spec.placement === 'answer' && seg.tool.status === 'done' && !seg.tool.isError) {
-      attachments.push(seg)
-      return
-    }
     const nextKind = seg.kind === 'tool' ? resolveBatchableTaskKind(seg.tool) : undefined
     if (seg.kind === 'tool' && nextKind) {
       if (batchKind && batchKind !== nextKind) flush()
@@ -138,14 +134,15 @@ export function groupTurnRenderSegments(segments: ReadonlyArray<AssistantSegment
     blocks.push(seg)
   })
   flush()
-  return { blocks, attachments }
+  return blocks
 }
 
+type AnswerBlock = Extract<AssistantSegment, { kind: 'text' | 'tool' }>
 export type AssistantTurnAnswerState = 'provisional' | 'complete' | 'interrupted' | 'empty'
 export interface AssistantTurnPresentation {
   readonly processBlocks: ReadonlyArray<TurnRenderBlock>
-  readonly answerBlocks: ReadonlyArray<Extract<TurnRenderBlock, { kind: 'text' }>>
-  readonly attachments: ReadonlyArray<Extract<TurnRenderBlock, { kind: 'tool' }>>
+  readonly answerBlocks: ReadonlyArray<AnswerBlock>
+  readonly copyText: string
   readonly hasProcess: boolean
   readonly hasOpenProcess: boolean
   readonly answerState: AssistantTurnAnswerState
@@ -165,29 +162,54 @@ function hasRunningTool(block: TurnRenderBlock): boolean {
  * The projection stays in Web because persisted entries and live frames describe facts, not presentation roles.
  */
 export function presentAssistantTurn(turn: AssistantTurn, options: { blocked?: boolean; waitingForReport?: boolean } = {}): AssistantTurnPresentation {
-  const { blocks, attachments } = groupTurnRenderSegments(turn.segments)
-  const hasOpenProcess = blocks.some(hasRunningTool)
+  const blocks = groupTurnRenderSegments(turn.segments)
+  const hasOpenProcess = options.blocked === true || blocks.some(hasRunningTool)
   const canPresentAnswer =
     !turn.followedByReport && !options.waitingForReport &&
     turn.isFinalChunk !== false &&
     turn.endedWithFailure !== true &&
     turn.interrupted !== true &&
-    !hasOpenProcess &&
-    options.blocked !== true
-  const answerStart = canPresentAnswer
-    ? blocks.findLastIndex((block) => block.kind !== 'text' || block.interim) + 1
-    : blocks.length
-  const processBlocks = blocks.slice(0, answerStart)
-  const answerBlocks = blocks.slice(answerStart).filter((block) => block.kind === 'text')
+    !hasOpenProcess
+
+  const processBlocks: TurnRenderBlock[] = []
+  const answerBlocks: AnswerBlock[] = []
+  const actions: Extract<AnswerBlock, { kind: 'tool' }>[] = []
+  // Keep prose on both sides of an inline card together when execution resumes.
+  // Without a card only the trailing run is a reply. Follow-up actions never change this boundary.
+  const pending: AnswerBlock[] = []
+  const flush = (trailing = false) => {
+    const target = trailing || pending.some(b => b.kind === 'tool') ? answerBlocks : processBlocks
+    for (const block of pending) target.push(block)
+    pending.length = 0
+  }
+  for (const block of blocks) {
+    if (block.kind === 'text' && !block.interim && canPresentAnswer) {
+      pending.push(block)
+      continue
+    }
+    if (block.kind === 'tool') {
+      const placement = toolAnswerPlacement(block.tool)
+      if (placement) {
+        if (placement === 'after-answer') actions.push(block)
+        else pending.push(block)
+        continue
+      }
+    }
+    flush()
+    processBlocks.push(block)
+  }
+  flush(true)
+  for (const action of actions) answerBlocks.push(action)
+  const copyText = answerBlocks.findLast(block => block.kind === 'text')?.text ?? ''
   const hasProcess = processBlocks.length > 0
   const answerState: AssistantTurnAnswerState = turn.interrupted === true
     ? 'interrupted'
-    : !canPresentAnswer || (answerBlocks.length === 0 && attachments.length === 0)
+    : !canPresentAnswer || answerBlocks.length === 0
       ? 'empty'
       : turn.live
         ? 'provisional'
         : 'complete'
-  return { processBlocks, answerBlocks, attachments, hasProcess, hasOpenProcess: hasOpenProcess || options.blocked === true, answerState }
+  return { processBlocks, answerBlocks, copyText, hasProcess, hasOpenProcess, answerState }
 }
 
 export function toolLinePresentation(tool: ToolTrace) {

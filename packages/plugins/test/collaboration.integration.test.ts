@@ -85,9 +85,9 @@ test('停用项目后，独立会话仍可提议讨论、跟进、委托回报�
   const proposal = await call<DiscussionDestination>('suggest_discussion', {
     conversationId: source, suggestions: [{ title: 'Build settings', draft: 'Which profiles?', targetConversationId: target }],
   }, source)
-  const answerViews = plugins.listUi().flatMap(view =>
-    view.pluginId === work && view.surface === 'tool.view' && isJsonObject(view.spec) && view.spec.placement === 'answer' ? [view.spec.actionId] : [])
-  assert.deepEqual(answerViews, ['suggest_discussion'])
+  const followUpViews = plugins.listUi().flatMap(view =>
+    view.pluginId === work && view.surface === 'tool.view' && isJsonObject(view.spec) && view.spec.placement === 'after-answer' ? [view.spec.actionId] : [])
+  assert.deepEqual(followUpViews, ['suggest_discussion'])
   assert.equal(proposal.scope, null)
   assert.equal(proposal.reference.provider, work)
   assert.equal(conversations.getConversation(target).completionSeq, 0)

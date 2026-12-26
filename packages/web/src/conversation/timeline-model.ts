@@ -610,6 +610,12 @@ export function toolRowView(tool: ToolTrace): QualifiedToolView | undefined {
   return view
 }
 
+export function toolAnswerPlacement(tool: ToolTrace) {
+  if (tool.status !== 'done' || tool.isError) return undefined
+  const placement = toolRowView(tool)?.spec.placement
+  return placement === 'answer' || placement === 'after-answer' ? placement : undefined
+}
+
 export function isFoldableStep(step: FoldableStep): boolean {
   if (step.kind === 'thinking') return true
   const view = toolRowView(step.tool)
@@ -1307,7 +1313,10 @@ function markBackgroundProgress(items: TimelineItem[]): void {
       if (id && pending.get(id) === item.renderer.pluginId) {
         pending.delete(id)
         const previous = items[index - 1]
-        if (previous?.kind === 'assistant' && !previous.endedWithFailure && previous.segments.at(-1)?.kind === 'text') previous.followedByReport = true
+        if (previous?.kind === 'assistant' && !previous.endedWithFailure) {
+          const last = previous.segments.findLast(seg => seg.kind !== 'tool' || !toolAnswerPlacement(seg.tool))
+          if (last?.kind === 'text') previous.followedByReport = true
+        }
         continue
       }
       // At a clipped page head, retain only visible launches explicitly referenced by this report.

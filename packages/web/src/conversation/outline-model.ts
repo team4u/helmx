@@ -7,6 +7,7 @@ import {
   parseHelmxInputData,
   toolRowView,
   toolSummaryText,
+  type AssistantSegment,
   type AssistantTurn,
   type DividerItem,
   type HumanInputItem,
@@ -14,6 +15,7 @@ import {
   type TimelineItem,
   type ToolTrace,
 } from './timeline-model.js'
+import { presentAssistantTurn } from './tool-execution-model.js'
 
 export interface OutlineHumanNode {
   kind: 'human'; key: string; entryId: string; turnIndex: number; label: string; fullText: string
@@ -116,8 +118,8 @@ export function summarizePluginCardEntry(entry: TimelineRendererProps['entry'], 
   return { label: entry.kind, searchText: entry.kind }
 }
 
-function scanAssistantTurnTextHeadings(turn: AssistantTurn) {
-  const textSegments = turn.segments.filter((seg): seg is Extract<typeof seg, { kind: 'text' }> => seg.kind === 'text')
+function scanAssistantTurnTextHeadings(segments: readonly AssistantSegment[]) {
+  const textSegments = segments.filter((seg): seg is Extract<typeof seg, { kind: 'text' }> => seg.kind === 'text')
   const scannedPerSegment: ScannedHeading[][] = textSegments.map(() => [])
   const allHeadings: ScannedHeading[] = []
   if (textSegments.length === 1) {
@@ -160,14 +162,19 @@ function appendAssistantNodes(
   turn: AssistantTurn, parentHumanKey: string | undefined, failed: boolean, out: OutlineNode[], tt: WebMessageTranslator,
 ): void {
   const anchorId = String(turn.entryIds[0] ?? turn.key)
-  const { textSegments, scannedPerSegment, allHeadings } = scanAssistantTurnTextHeadings(turn)
+  const { processBlocks, answerBlocks } = presentAssistantTurn(turn)
+  // A batch has one outline anchor per tool, in rendered order.
+  const segments = processBlocks.flatMap<AssistantSegment>(block => block.kind === 'tool-batch'
+    ? block.tools.map(tool => ({ kind: 'tool' as const, key: tool.key, tool }))
+    : [block]).concat(answerBlocks)
+  const { textSegments, scannedPerSegment, allHeadings } = scanAssistantTurnTextHeadings(segments)
   const totalHeadings = allHeadings.length
   const hasText = textSegments.some((seg) => seg.text.trim() !== '')
   const fullMarkdown = hasText && totalHeadings === 0 ? textSegments.map((seg) => seg.text).join('\n\n') : ''
 
   let bodyEmitted = false, cardEmitted = false, textSegIndex = 0
   let lastHeadingKey: string | undefined
-  for (const seg of turn.segments) {
+  for (const seg of segments) {
     if (seg.kind === 'text') {
       const segHeadings = scannedPerSegment[textSegIndex++] ?? []
       if (totalHeadings > 0) {

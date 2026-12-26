@@ -10,6 +10,7 @@ import {
   OVERVIEW_CARD_META_SLOT,
   RESERVED_SLASH_COMMANDS,
   SIDEBAR_ITEM_BADGE_FIELDS,
+  TOOL_VIEW_PLACEMENTS,
   UI_SPEC_PATTERNS,
   UI_SPEC_SCHEMAS,
   UI_SURFACES,
@@ -74,7 +75,7 @@ const TOOL_VIEW_RULES: readonly PathRule[] = [
   ['/batch', 'batch requires an id, title and icon'],
   ['/progressField', 'progressField must name a top-level presentation metadata field'],
   ['/foldable', (s) => `foldable must be boolean value (actual:${typeof s['foldable']})`],
-  ['/placement', "placement must be 'process' or 'answer'"],
+  ['/placement', `placement must be one of ${TOOL_VIEW_PLACEMENTS.join(' | ')}`],
   ['/toolNames', ' toolNames must be non-empty string array'],
   ['/actionId', 'actionId must be a valid action identifier'],
 ];
@@ -312,8 +313,8 @@ export class UiSpecValidation {
       this.reject('batch requires a standalone process view');
     }
     if (spec.progressField && !spec.foldable) this.reject('progressField requires a foldable view');
-    if (spec.placement === 'answer' && (!spec.client || !spec.replaceRow || spec.foldable)) {
-      this.reject("placement 'answer' requires a client with replaceRow: true and cannot be foldable");
+    if (spec.placement !== undefined && spec.placement !== 'process' && (!spec.client || !spec.replaceRow || spec.foldable)) {
+      this.reject(`placement '${spec.placement}' requires a client with replaceRow: true and cannot be foldable`);
     }
   }
 
