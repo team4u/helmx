@@ -90,6 +90,21 @@ test.each([
   } finally { restore() }
 })
 
+test.each(['#/', '#/assistant', '#/assistant?right=overview', '#/overview?right=assistant'])('已关联助手从 %s 恢复真实会话和分屏，不增加历史', async (hash) => {
+  const snapshot = snapshotOf([CONV_ROOT])
+  onTestFinished(stubHomeFetch({ snapshotPayload: { ...snapshot, uiPreferences: { sidebarViews: { pinnedOverrides: {}, pinnedOrder: [] }, assistantConversationId: 1 } } }))
+  resetEmptyHash()
+  window.history.replaceState(null, '', hash)
+  const history = window.history.length
+  await withProbeApp(async app => {
+    const expected = hash === '#/' ? '#/c/1' : hash.replace('assistant', hash.startsWith('#/overview') ? 'c%2F1' : 'c/1')
+    await app.waitFor(allReady)
+    await app.waitFor(() => window.location.hash === expected)
+    assert.equal(window.history.length, history)
+    assert.equal(app.probe().primaryTarget.kind, hash.startsWith('#/overview') ? 'overview' : 'conversation')
+  })
+})
+
 test('显式主屏目标与弹窗深链入口均不触发首页落地', async (t) => {
   t.onTestFinished(stubHomeFetch({ snapshotPayload: snapshotOf([CONV_ROOT]) }))
   window.history.replaceState(null, '', '#/settings/profiles')
@@ -165,7 +180,7 @@ test('App 空 Hash 落地骨架屏不闪现 ProfileCenter、无角色揭开兜�
       await waitForCondition(() => host.querySelector('.home-landing-skeleton') !== null, 10_000, 15)
       assert.equal(sawProfileCenter, false)
       await act(async () => { profGate.resolve() })
-      await waitForCondition(() => host.querySelector('.assistant-home') !== null, 10_000, 15)
+      await waitForCondition(() => host.querySelector('.agent-standby-pane') !== null, 10_000, 15)
       assert.ok(!sawProfileCenter && host.querySelector('.home-landing-skeleton') === null && window.location.hash === '#/assistant')
     } finally { obs.disconnect() }
   })
@@ -204,7 +219,7 @@ test('App 空 Hash 落地骨架屏不闪现 ProfileCenter、无角色揭开兜�
   t.onTestFinished(() => { allowSecond = true; secondConnect.resolve(); resetSseClientTimings(); r4() })
   window.history.replaceState(null, '', '#/assistant')
   await withMountedRoot(e(App, { connectionBannerDelayMs: 80 }), async ({ host }) => {
-    await waitForCondition(() => host.querySelector('.assistant-home') !== null, 10_000, 10)
+    await waitForCondition(() => host.querySelector('.agent-standby-pane') !== null, 10_000, 10)
     assert.ok(host.querySelector('[data-notice="reconnecting"]') === null)
     await act(async () => { closeStream?.(); await new Promise((r) => setTimeout(r, 25)) })
     assert.ok(host.querySelector('[data-notice="reconnecting"]') === null)

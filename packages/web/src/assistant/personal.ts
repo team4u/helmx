@@ -1,9 +1,8 @@
-import { isConversationArchived, type ConversationSummary } from '@helmx/protocol/browser'
+import { isConversationArchived, isPluginSummaryActive, type ConversationSummary } from '@helmx/protocol/browser'
 import type { WebMessageTranslator } from '../i18n/catalog.js'
 import { coreRpc } from '../lib/api.js'
 import type { HelmxExternalStore, HelmxZustandState } from '../lib/helmx-store.js'
 import { readGroupDirectory } from '../lib/conversation-directory.js'
-import { useHelmxSelector } from '../lib/store-context.js'
 
 export function canLinkAssistant(c?: ConversationSummary) {
   return c !== undefined && !c.hasGroupMembership && c.parentConversationId === undefined && c.ownedBy !== 'helmx' && !isConversationArchived(c)
@@ -14,6 +13,8 @@ export function canUseAssistant(s: HelmxZustandState, id: number, verified?: Con
   if (!canLinkAssistant(s.summaryById.get(id) ?? verified)) return false
   for (const { pluginId, spec } of s.groupedUi.sidebarItems) {
     if (!spec.conversationGroups) continue
+    const plugin = s.pluginById.get(pluginId)
+    if (!plugin || !isPluginSummaryActive(plugin)) continue
     const directory = readGroupDirectory(s.live.pluginDocs[`${pluginId}/${spec.conversationGroups.doc}`])
     if (!directory || directory.byConversation.has(id)) return false
   }
@@ -28,12 +29,13 @@ export async function assertAssistantTarget(store: HelmxExternalStore | null, id
   }
 }
 
-/** Reuse the actual conversation window and its draft. A split editor keeps ownership. */
-export function useAssistantWindow(active: boolean) {
-  return useHelmxSelector(s => {
-    const id = active && s.prefs.uiPreferences.assistantConversationId
-    if (!id || !canUseAssistant(s, id)) return null
-    if (s.nav.rightStage.tabs.some(tab => tab.kind === 'conversation' && tab.conversationId === id)) return null
-    return id
-  })
+export function assistantConversationId(state: HelmxZustandState) {
+  const id = state.prefs.uiPreferences.assistantConversationId
+  return id !== undefined && canUseAssistant(state, id) ? id : undefined
+}
+
+/** Resolve the shortcut only against a live catalog. An open conversation keeps its own identity on rebind. */
+export function assistantTarget(state: HelmxZustandState) {
+  const conversationId = state.auth.sseConnected ? assistantConversationId(state) : undefined
+  return conversationId === undefined ? { kind: 'assistant' } as const : { kind: 'conversation', conversationId } as const
 }

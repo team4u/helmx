@@ -39,7 +39,8 @@ import { ConversationPreviewCard, ConversationPreviewRow } from '../conversation
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { conversationsApi } from '../lib/api.js'
 import { activeTargetForPanel } from '../lib/panel-focus.js'
-import { useAuthConnection, useHelmxExternalStore, useProfilesSlice, useStoreActions } from '../lib/store-context.js'
+import { assistantConversationId } from '../assistant/personal.js'
+import { useAuthConnection, useHelmxSelector, useHelmxExternalStore, useProfilesSlice, useStoreActions } from '../lib/store-context.js'
 import {
   buildConversationDescendantModel,
   buildConversationTreeItemModel,
@@ -721,7 +722,12 @@ export function SidebarConversationList({ store, background, viewedConversationI
   const focusedTarget = activeTargetForPanel(primary, store.rightTarget, store.focusedPanel, store.rightOpen)
   const focusedConversationId = focusedTarget.kind === 'conversation' ? focusedTarget.conversationId : null
 
-  const includeRoot = useMemo(() => conversationRootFilter(scope, directories), [scope, directories])
+  const assistantId = useHelmxSelector(assistantConversationId)
+  const includeRoot = useMemo(() => {
+    const includes = conversationRootFilter(scope, directories)
+    if (!assistantId) return includes
+    return (root: ConversationSummary) => root.id !== assistantId && (!includes || includes(root))
+  }, [scope, directories, assistantId])
   const baseCards = useMemo(
     () => buildOverviewCards({ conversations: effectiveConversations, background, profiles: store.profiles, plugins: store.plugins, t, includeRoot, attention }),
     [effectiveConversations, background, store.profiles, store.plugins, t, includeRoot, attention],
@@ -873,16 +879,16 @@ export function SidebarConversationList({ store, background, viewedConversationI
 
   const primaryId = primary.kind === 'conversation' ? primary.conversationId : undefined
   const topicProfile = primary.kind === 'agent' && primary.draftScope?.id === scope?.group.id && primary.draftScope?.pluginId === scope?.directory.pluginId
-    ? primary.profileId : primaryId && allCards.some(c => c.memberIds.includes(primaryId)) ? externalStore?.getConversationSummary(primaryId)?.profileId : undefined
+    ? primary.profileId : primaryId && (primaryId === assistantId || allCards.some(c => c.memberIds.includes(primaryId))) ? externalStore?.getConversationSummary(primaryId)?.profileId : undefined
   const lastPrimary = useRef(followPrimary ? undefined : primaryId)
   useEffect(() => {
-    if (primaryId !== undefined && lastPrimary.current !== primaryId) {
+    if (primaryId !== undefined && primaryId !== assistantId && lastPrimary.current !== primaryId) {
       const row = rovingContainerRef.current?.querySelector<HTMLElement>(`[data-conversation-id="${primaryId}"]`)
       if (row) row.scrollIntoView?.({ block: 'nearest' })
       else listWindow.apiRef.current?.scrollToIndex(entries.findIndex(entry => entry.key === primaryId))
     }
     lastPrimary.current = primaryId
-  }, [primaryId, entries, listWindow.apiRef])
+  }, [primaryId, assistantId, entries, listWindow.apiRef])
 
   const handleLocateActive = () => {
     const res = resolveLocateConversationTarget({
@@ -1026,7 +1032,7 @@ export function SidebarConversationList({ store, background, viewedConversationI
                   onClick={() => { if (filterOpen) { setSearch(''); setSearchOpen(false) } else setSearchOpen(true) }}
                 />
               </Tooltip>
-              {focusedConversationId !== null && (!directories.length || allCards.some(c => c.memberIds.includes(focusedConversationId))) && (
+              {focusedConversationId !== null && focusedConversationId !== assistantId && (!directories.length || allCards.some(c => c.memberIds.includes(focusedConversationId))) && (
                 <IconButton className="sidebar-header-icon-btn" data-sidebar-action="locate" size="sm" icon="arrow-down-to-line"
                   label={t('shell.sidebar.locateCurrent')} onClick={handleLocateActive} />
               )}

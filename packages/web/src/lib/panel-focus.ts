@@ -15,7 +15,7 @@ export interface FocusInputShortcutPlan {
   composerPanel: FocusedPanel | null
 }
 
-const isComposerKind = (kind?: string) => kind === 'conversation' || kind === 'agent'
+export const isComposerKind = (kind?: string) => kind === 'conversation' || kind === 'agent' || kind === 'assistant'
 const isNonComposerRight = (f?: RightStageFrame) => f?.kind === 'workbench' || f?.kind === 'file' || f?.kind === 'artifact'
 const isClaimable = (kind?: string) => kind === 'screen' || kind === 'workbench'
 

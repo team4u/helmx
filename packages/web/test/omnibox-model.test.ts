@@ -367,7 +367,7 @@ describe('omnibox-model', () => {
     const keyB = 'screen:builtin:notes/library?note=docs%2Froadmap.md'
 
     const catalog = collectOmniboxDomainCatalog(makeDomainCtx({
-      activeTarget: { kind: 'conversation', conversationId: 10 }, primaryTarget: { kind: 'conversation', conversationId: 10 },
+      assistantConversationId: 10, activeTarget: { kind: 'conversation', conversationId: 10 }, primaryTarget: { kind: 'conversation', conversationId: 10 },
       conversations: convs, plugins: [notesPlugin], groupedUi: { screens: [{ pluginId: 'builtin:notes', spec: notesSpec }] },
       workspaceTabs: {
         strip: {
@@ -389,6 +389,10 @@ describe('omnibox-model', () => {
       },
     }))
 
+    const assistant = catalog.pageItems.find(item => item.id === 'builtin:open-assistant')
+    assert.deepEqual(assistant?.intent, { type: 'navigate', target: { kind: 'conversation', conversationId: 10 } })
+    assert.equal(assistant?.workspaceTabKey, 'c/10')
+    assert.equal(assistant?.workspaceTabActive, true)
     const allEmpty = catalogView(catalog)
     assert.deepEqual([allEmpty.sections[0]?.key, allEmpty.sections[0]?.items[0]?.workspaceTabKey, allEmpty.sections[0]?.viewAllScope, allEmpty.scopeCounts.tabs], ['open-tabs', keyA, 'tabs', 5])
     assert.equal(allEmpty.sections[0]?.items.some((i) => i.workspaceTabKey === 'c/10'), false)

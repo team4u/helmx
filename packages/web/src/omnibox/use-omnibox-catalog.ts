@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { assistantConversationId } from '../assistant/personal.js'
 import { usePendingActions } from '../centers/center-hooks.js'
 import { copyToClipboard, useModelDisplay } from '@helmx/ui'
 import { buildAsyncMessageItems } from '../conversation/omnibox-contributor.js'
@@ -15,7 +16,7 @@ import { openConversationLink } from '../lib/workbench-navigation.js'
 import { useCommandFocus } from '../lib/command-focus.js'
 import {
   useAuthConnection, useCatalogActions, useConversationBackgroundSlice, useConversations, useConversationSummary,
-  useCredentials, useGroupedUi, useHelmxExternalStore, useLocationTargets, useModels,
+  useCredentials, useGroupedUi, useHelmxExternalStore, useHelmxSelector, useLocationTargets, useModels,
   useNodes, usePluginConfigCatalog, usePlugins, useProfilesSlice, useProviders,
   useRightStage, useSidebarCollapsed, useSkills, useStoreActions, useTemplates,
   useThemePreferencesState, useWorkbenchState, useWorkspaceTabs,
@@ -195,9 +196,10 @@ export function useOmniboxCatalog({
   const openTargetRaw = useCallback((target: string) => actions.openTarget(target), [actions.openTarget])
   const { openWorkspaceTabKeys, reopenableWorkspaceTab } = useWorkspaceTabHistory(workspaceTabs)
 
+  const assistantId = useHelmxSelector(s => s.auth.sseConnected ? assistantConversationId(s) : undefined)
   const workbenchPanels = useVisibleWorkbenchPanels(groupedUi.workbenchPanels, activeConversation?.id)
   const domainCatalog = useMemo(() => collectOmniboxDomainCatalog({
-    activeTarget, activePanel, activeSurface, activeConversation, workbenchOpen, rightOpen, rightLocked,
+    activeTarget, activePanel, activeSurface, activeConversation, assistantConversationId: assistantId, workbenchOpen, rightOpen, rightLocked,
     rightCollapsedTabCount: !rightOpen ? rightStage.tabs.length : 0, sidebarCollapsed, themePreference,
     localePref, quietNotifyEnabled, conversations, background, profiles, templates, providers, credentials,
     models, displayModel, skills, nodes, plugins, enabledPluginIds, actions: catalogActions, pluginConfigCatalog, groupedUi: { ...groupedUi, workbenchPanels },
@@ -210,7 +212,7 @@ export function useOmniboxCatalog({
     setLocalePreference: actions.setLocalePreference, setLocale: actions.setLocale, setQuietNotify: actions.setQuietNotify,
   }), [
     activeTarget, activePanel, activeSurface, activeConversation, workbenchOpen, rightOpen, rightLocked,
-    rightStage.tabs.length, sidebarCollapsed, themePreference, localePref, quietNotifyEnabled, conversations,
+    assistantId, rightStage.tabs.length, sidebarCollapsed, themePreference, localePref, quietNotifyEnabled, conversations,
     background, profiles, templates, providers, credentials, models, displayModel, skills, nodes, plugins, enabledPluginIds,
     catalogActions, pluginConfigCatalog, groupedUi, workbenchPanels, scopedPluginCommands, workspaceTabs, openWorkspaceTabKeys,
     reopenableWorkspaceTab, globalActivity, primaryTarget, locale, t, actions, invokePluginCommand, openTargetRaw,

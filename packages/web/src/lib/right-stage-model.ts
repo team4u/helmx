@@ -181,7 +181,7 @@ export function rekeyRightStageDocFrames(
   return remapFrames(stage, frame => annotateRightStageFrame(frame, screens), true)
 }
 
-function remapFrames(stage: RightStageState, transform: (frame: RightStageFrame) => RightStageFrame, completeMru = false) {
+export function remapFrames(stage: RightStageState, transform: (frame: RightStageFrame) => RightStageFrame, completeMru = false) {
   const rekeyed = new Map<string, string>()
   const byKey = new Map<string, RightStageFrame>()
   for (const frame of stage.tabs) {

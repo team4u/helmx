@@ -27,8 +27,7 @@ import {
   TooltipProvider,
   useIsomorphicLayoutEffect,
 } from '@helmx/ui'
-import { AssistantHome } from './assistant/AssistantHome.js'
-import { useAssistantWindow } from './assistant/personal.js'
+import { AssistantStandby } from './assistant/AssistantStandby.js'
 import { AgentStandbyPane } from './conversation/AgentStandbyPane.js'
 import { ConversationWindowStage } from './conversation/ConversationWindowStage.js'
 import { RightStageShell, type RightStageShellProps, type RightStageTargetRenderOptions } from './conversation/RightStageShell.js'
@@ -164,7 +163,7 @@ function renderPaneTarget(target: ResolvedTarget, options: { panel: 'primary' | 
   const { panel, ...tabOptions } = options
   const splitProps = panel === 'split' ? { isSplit: true as const } : {}
   switch (target.kind) {
-    case 'assistant': return <AssistantHome {...splitProps} />
+    case 'assistant': return <AssistantStandby {...splitProps} />
     case 'conversation': return null
     case 'agent': return <AgentStandbyPane key={standbyDraftKey({ panel, ...target })} {...target} {...splitProps} />
     case 'screen': return panel === 'split' ? (
@@ -214,7 +213,6 @@ function MobileNavToggleButton({ toggleRef, sidebarOpen, mobileSidebarId, onTogg
 
 const PrimaryStage = memo(function PrimaryStage() {
   const primaryTarget = usePrimaryTarget()
-  const assistantId = useAssistantWindow(primaryTarget.kind === 'assistant')
   const homeLandingPending = useHomeLandingPending()
   const { t } = useWebLocale()
   if (homeLandingPending) return (
@@ -228,10 +226,10 @@ const PrimaryStage = memo(function PrimaryStage() {
     </div>
   )
   return <>
-    <ConversationWindowStage activeConversationId={primaryTarget.kind === 'conversation' ? primaryTarget.conversationId : assistantId} assistantHome={assistantId !== null} />
+    <ConversationWindowStage activeConversationId={primaryTarget.kind === 'conversation' ? primaryTarget.conversationId : null} />
     <ScreenWindowStage activeScreenTarget={primaryTarget.kind === 'screen' ? primaryTarget : null} />
     <Suspense fallback={<div className="screen-loading"><LoadingState label={t('conv.shell.loadingView')} iconSize={13} /></div>}>
-      {assistantId === null && renderPaneTarget(primaryTarget, { panel: 'primary' })}
+      {renderPaneTarget(primaryTarget, { panel: 'primary' })}
     </Suspense>
   </>
 })

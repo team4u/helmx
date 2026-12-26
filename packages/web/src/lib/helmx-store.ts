@@ -19,7 +19,8 @@ import type {
   UiPreferences,
   UsePluginsResult,
 } from '@helmx/protocol/browser'
-import { cloneUiPreferences, createDefaultUiPreferences, resolveLocalizedText } from '@helmx/protocol/browser'
+import { cloneUiPreferences, createDefaultUiPreferences, parseUiPreferencesStrict, resolveLocalizedText } from '@helmx/protocol/browser'
+import { canUseAssistant } from '../assistant/personal.js'
 import { ArchiveUndoHistory } from '../conversation/archive-model.js'
 import { AskDrafts } from '../conversation/ask-dock/ask-drafts.js'
 import { clearPendingComposerInserts, resetRecoverableDrafts, resetStandbyDrafts } from '../conversation/conversation-stores.js'
@@ -136,6 +137,7 @@ export class HelmxExternalStore {
   private uiPrefsInFlight = false
   private uiPrefsPendingNext: UiPreferences | null = null
   private uiPrefsEpoch = 0
+  private assistantRevision = 0
   private sseWakeupCallback: ((opts?: { force?: boolean }) => void) | null = null
   private disposed = false
 
@@ -462,6 +464,7 @@ export class HelmxExternalStore {
   }
 
   private commitUiPreferences(uiPreferences: UiPreferences): void {
+    if (this.getPrefsSlice().uiPreferences.assistantConversationId !== uiPreferences.assistantConversationId) this.assistantRevision++
     saveCachedUiPreferences(this.uiState, uiPreferences)
     this.patchPrefs({ uiPreferences })
   }
@@ -475,6 +478,31 @@ export class HelmxExternalStore {
 
   updateSidebarViewsPreference = (sidebarViews: SidebarViewsPreference): void => {
     this.saveUiPreferences({ ...this.getPrefsSlice().uiPreferences, sidebarViews })
+  }
+
+  getAssistantRevision = () => this.assistantRevision
+
+  // First sends may outlive the standby editor and SSE can lag behind another browser.
+  // Check the server again before an automatic link, including changes during the read.
+  async linkNewAssistant(id: number, revision: number): Promise<void> {
+    const epoch = this.uiPrefsEpoch
+    const active = () => !this.disposed && epoch === this.uiPrefsEpoch && this.getAuthenticated()
+    const unchanged = () => active() && this.getAuthSlice().sseConnected && revision === this.assistantRevision &&
+      this.getPrefsSlice().uiPreferences.assistantConversationId === undefined
+    const warn = (err?: unknown) => {
+      if (active()) this.pushNotice({ type: 'notification', level: 'warning', target: { kind: 'conversation', conversationId: id },
+        title: this.ttInternal('shell.assistant.unbound', { id }), ...(err !== undefined && { body: errorText(err) }) })
+    }
+    if (!unchanged()) return warn()
+    try {
+      const before = this.getPrefsSlice().uiPreferences
+      const latest = parseUiPreferencesStrict(await coreRpc.call('preferences.ui_get'))
+      if (!unchanged()) return warn()
+      if (latest.assistantConversationId !== undefined || before === this.getPrefsSlice().uiPreferences) this.applyServerUiPreferences(latest)
+      if (latest.assistantConversationId !== undefined || !unchanged()) return warn()
+      if (this.getConversationSummary(id) && !canUseAssistant(this.getState(), id)) return warn(this.ttInternal('shell.assistant.unavailable'))
+      this.actions.setAssistantConversation(id)
+    } catch (err) { warn(err) }
   }
 
   setAssistantConversation = (id: number | undefined): void => {
@@ -596,6 +624,7 @@ export class HelmxExternalStore {
     this.askDrafts.clear()
     this.cancelInFlightAuthCheck()
     this.uiPrefsEpoch += 1
+    this.assistantRevision++
     this.uiPrefsInFlight = false
     this.uiPrefsPendingNext = null
     this.serverUiPreferences = createDefaultUiPreferences()

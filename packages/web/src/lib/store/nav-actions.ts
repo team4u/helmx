@@ -2,6 +2,7 @@
  * Navigation, unified right-stage stack, search-highlight, and double-Esc
  * abort state machine for HelmxExternalStore.
  */
+import { assistantTarget } from '../../assistant/personal.js'
 import { clearStandbyFocusRequest } from '../../conversation/conversation-stores.js'
 import { enterFocusModePatch, exitFocusModePatch } from '../../shell/focus-mode-model.js'
 import { isConversationAbortable, persistSidebarCollapsed } from '../../shell/shortcuts-model.js'
@@ -305,7 +306,8 @@ export function createStoreNavActions(
 
     openTarget: (target, opts) => {
       const convs = store.getLiveState().conversations
-      const resolved = typeof target === 'string' ? resolveTargetString(target, convs) : target
+      const raw = typeof target === 'string' ? resolveTargetString(target, convs) : target
+      const resolved = raw?.kind === 'assistant' ? assistantTarget(store.getState()) : raw
       if (!resolved) {
         store.pushNotice({ type: 'notification', level: 'warning', title: store.ttInternal('shell.nav.targetNotReady'), body: typeof target === 'string' ? target : store.ttInternal('shell.nav.invalidTarget') })
         return
@@ -409,7 +411,14 @@ export function createStoreNavActions(
 
     applyExternalLocation: (parsed) => {
       clearStandbyFocusRequest()
+      const { primaryTarget, rightFrame } = parsed
+      const alias = primaryTarget.kind === 'assistant' || rightFrame?.kind === 'assistant' ? assistantTarget(store.getState()) : undefined
       store.pendingHistoryMode = null
+      if (alias?.kind === 'conversation') {
+        store.pendingHistoryMode = 'replace'
+        parsed = { ...parsed, primaryTarget: primaryTarget.kind === 'assistant' ? alias : primaryTarget,
+          rightFrame: rightFrame?.kind === 'assistant' ? alias : rightFrame }
+      }
       if (tabs.revealRightDraft(parsed.primaryTarget)) { store.pendingHistoryMode = 'replace'; return }
       store.lastSyncedLocation = parsed
       tabs.openPrimary(parsed.primaryTarget, { focus: false, external: parsed })
@@ -421,7 +430,7 @@ export function createStoreNavActions(
       const restored = tabs.resolveHomeLandingCandidate(input, isInlineRightStageViewport())
       if (!restored) {
         const home = defaultSpaceTarget('conversations', input)
-        if (home) publicNavActions.openTarget({ kind: 'assistant' }, { history: 'replace' })
+        if (home || store.getPrefsSlice().uiPreferences.assistantConversationId) publicNavActions.openTarget({ kind: 'assistant' }, { history: 'replace' })
         return
       }
       store.pendingHistoryMode = 'replace'

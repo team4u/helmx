@@ -69,6 +69,7 @@ export function installStandbyFetch(): void {
     if (url === '/api/auth/status') return jsonResponse({ configured: true, authenticated: true })
     if (url === '/api/events') return feed.connect(init?.signal)
     if (method === 'GET') {
+      if (url === '/api/preferences/ui') return jsonResponse({ sidebarViews: { pinnedOverrides: {}, pinnedOrder: [] } })
       if (url === '/api/profiles') {
         if (standbyState.assetsGate) await standbyState.assetsGate.promise
         return standbyState.profilesFail ? failJson('internal_error', 'profiles down') : jsonResponse(standbyState.profiles ?? DEFAULT_STANDBY_PROFILES)

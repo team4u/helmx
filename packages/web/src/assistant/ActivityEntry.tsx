@@ -1,7 +1,11 @@
 import { Fragment, useMemo } from 'react'
 import { questionLabel, usePluginClientHost } from '@helmx/plugin-client'
-import { resolveLocalizedText, type AskSpec, type HelmxLocale } from '@helmx/protocol/browser'
+import { isPluginSummaryActive, isValidCoreOwnerId, resolveLocalizedText, type AskSpec, type HelmxLocale } from '@helmx/protocol/browser'
 import { Badge, Button, HelmxIcon, ListRow } from '@helmx/ui'
+import { assistantConversationId } from './personal.js'
+import { useHelmxExternalStore, useHelmxSelector } from '../lib/store-context.js'
+import type { HelmxZustandState } from '../lib/helmx-store.js'
+import { askDraftKey } from '../conversation/ask-dock/ask-drafts.js'
 import { WorkAskCard } from '../conversation/ask-dock/WorkAsk.js'
 import { askInputLayout, type AskDisplayField } from '../conversation/ask-dock/schema-model.js'
 import { stripInlineMarkdown } from '../conversation/outline-model.js'
@@ -9,7 +13,7 @@ import { presentAssistantTurn } from '../conversation/tool-execution-model.js'
 import { buildTimelineItems } from '../conversation/timeline-model.js'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { isQuiet } from '../lib/quiet-turn.js'
-import { formatFullTimestamp, formatMessageTime, summarizeSingleLine } from '../lib/format.js'
+import { formatFullTimestamp, formatMessageTime } from '../lib/format.js'
 import { resolveUnreadFinalResultTarget } from '../overview/overview-actions-model.js'
 import { useTaskPreviewTail } from '../shell/task-preview-tail.js'
 import { useActivityCopy } from './activity-copy.js'
@@ -22,11 +26,11 @@ const tones = { question: 'warn', blocked: 'warn', error: 'err', done: 'ok', run
 
 interface EntryProps {
   item: ActivityItem
-  featured?: boolean
+  assistantId?: number
   preview: boolean
   expanded: boolean
   onToggle: () => void
-  onLeave?: () => void
+  onLeave: () => void
 }
 
 interface PreviewField {
@@ -74,18 +78,35 @@ export function ActivityEntry(props: EntryProps) {
   return <Entry {...props} />
 }
 
-function Entry({ item, featured, expanded, onToggle, onLeave, detail, entryId }: EntryProps & { detail?: string; entryId?: number }) {
+function canAnswerHere(state: HelmxZustandState, ask: AskSpec, assistantId: number) {
+  if (!state.auth.authenticated || !state.auth.sseConnected || assistantConversationId(state) !== assistantId) return false
+  const owner = ask.ownerPluginId
+  if (!owner || isValidCoreOwnerId(owner)) return true
+  const plugin = state.pluginById.get(owner)
+  return !!plugin && isPluginSummaryActive(plugin)
+}
+
+function Entry({ item, assistantId, expanded, onToggle, onLeave, detail, entryId }: EntryProps & { detail?: string; entryId?: number }) {
   const { locale, t } = useWebLocale()
   const copy = useActivityCopy()
   const host = usePluginClientHost()
   const { source, root, kind, at, work } = item
   const ask = item.ask?.status === 'pending' ? item.ask : undefined
+  const store = useHelmxExternalStore()
+  const answerable = useHelmxSelector(s => !work && !!ask && assistantId !== undefined && canAnswerHere(s, ask, assistantId))
+  const inline = ask && (work ?? (answerable && assistantId !== undefined && {
+    ask, source, isCurrent: () => {
+      const state = store?.getState()
+      return !!state && canAnswerHere(state, ask, assistantId) &&
+        !!state.pendingAsksByConv.get(source.id)?.some(current => current.status === 'pending' && askDraftKey(current) === askDraftKey(ask))
+    },
+  }))
   const sourceTitle = source.title.trim() || t('conv.labelWithId', { id: source.id })
-  const title = useMemo(() => ask && !(work && expanded)
-    ? questionLabel(ask, locale) ?? resolveLocalizedText(ask.title, locale) : work?.title ?? sourceTitle, [ask, locale, sourceTitle, work, expanded])
+  const title = useMemo(() => ask && !(inline && expanded)
+    ? questionLabel(ask, locale) ?? resolveLocalizedText(ask.title, locale) : work?.title ?? sourceTitle, [ask, locale, sourceTitle, work, expanded, inline])
   const context = [...new Set([item.project, root.id !== source.id && root.title.trim(), (ask || work) && sourceTitle, ask && !expanded && work?.title])]
     .filter(value => value && value !== title).join(' / ')
-  const fields = useMemo(() => ask && !work && (expanded || featured) ? previewFields(ask, locale, title) : [], [ask, work, locale, expanded, featured, title])
+  const fields = useMemo(() => ask && !inline && expanded ? previewFields(ask, locale, title) : [], [ask, inline, locale, expanded, title])
   const askText = ask?.description ?? ask?.hint
   const text = askText ? resolveLocalizedText(askText, locale) : detail || item.detail
   const excerpt = text && stripInlineMarkdown(text.slice(0, 640).replace(/^#{1,6}\s+/, ''))
@@ -96,29 +117,28 @@ function Entry({ item, featured, expanded, onToggle, onLeave, detail, entryId }:
   const stamp = formatMessageTime(at)
   const targetEntry = entryId ?? (kind === 'done' && !isQuiet(source) || kind === 'error' ? source.lastEntryId : undefined)
   const jump = () => {
-    if (ask && work && !work.isCurrent()) return
-    onLeave?.()
+    if (inline && !inline.isCurrent()) return
+    onLeave()
     if (ask) return host.openTarget(`conversation:${ask.conversationId}`, { askId: ask.id })
     const target = `conversation:${source.id}`
     host.openTarget(targetEntry ? `${target}?entry=${targetEntry}` : target)
   }
-  const answerHere = ask && work && !expanded
-  const action = ask && work && expanded ? copy.open
+  const answerHere = inline && !expanded
+  const action = inline && expanded ? copy.open
     : ask ? ask.kind === 'approval' ? copy.review : copy.answer
     : kind === 'blocked' ? copy.handle : targetEntry ? copy.original : copy.open
-  const primary = featured ? !(work && ask && expanded) : onLeave && ask && expanded && !work
-  const go = <Button size={featured ? 'md' : 'sm'} variant={primary ? 'primary' : 'secondary'}
-    aria-label={ask && !featured ? `${action} · ${title} · #${source.id}` : undefined} onClick={answerHere ? onToggle : jump}>
+  const go = <Button size="sm" variant={ask && expanded && !inline ? 'primary' : 'secondary'}
+    aria-label={ask ? `${action} · ${title} · #${source.id}` : undefined} onClick={answerHere ? onToggle : jump}>
     {action}<HelmxIcon name={answerHere ? 'chevron-down' : 'arrow-right'} size={14} />
   </Button>
   const meta = <span className="assistant-source">
     {context && <span className="truncate">{context}</span>}<span className="mono">#{source.id}</span>
     <time title={formatFullTimestamp(at)}>{stamp}</time>
   </span>
-  const more = expanded && work && ask ? <div onClick={event => event.stopPropagation()}>
-    <WorkAskCard row={work} compact />
+  const more = expanded && inline ? <div onClick={event => event.stopPropagation()}>
+    <WorkAskCard row={inline} compact />
   </div> : expanded && (!ask || description || fields.length > 0) ? <div className="assistant-detail">
-    {!featured && !ask && <>{meta}<strong>{title}</strong></>}
+    {!ask && <>{meta}<strong>{title}</strong></>}
     {work && <Badge tone={tones[kind]}>{label}</Badge>}
     {description && <p>{description.length > 2400 ? `${description.slice(0, 2400)}…` : description}</p>}
     {fields.map(({ key, prompt, options }) => <Fragment key={key}>
@@ -131,22 +151,8 @@ function Entry({ item, featured, expanded, onToggle, onLeave, detail, entryId }:
         </li>)}
       </ul>}
     </Fragment>)}
-    {!featured && !ask && go}
+    {!ask && go}
   </div> : null
-  if (featured) return (
-    <article className="assistant-focus">
-      <div className="assistant-focus-meta"><Badge tone={tones[kind]}>{label}</Badge>{meta}</div>
-      <h2>{expanded ? title : summarizeSingleLine(title, 140)}</h2>
-      {!expanded && description && excerpt && <p className="assistant-excerpt">{summarizeSingleLine(excerpt, 190)}</p>}
-      {more}
-      <div className="assistant-actions">
-        {go}
-        {(work && ask ? expanded : description || fields.length > 0 || title.length > 140) && <Button variant="ghost" onClick={onToggle} aria-expanded={expanded}>
-          {expanded ? copy.collapse : copy.details}<HelmxIcon name={expanded ? 'chevron-up' : 'chevron-down'} size={13} />
-        </Button>}
-      </div>
-    </article>
-  )
   if (ask) return (
     <ListRow data-request-key={item.key} className="assistant-request" selected={expanded} onSelect={onToggle}
       leading={<HelmxIcon name={expanded ? 'chevron-down' : 'chevron-right'} size={14} />}

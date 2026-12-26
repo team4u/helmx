@@ -4,7 +4,7 @@
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
 import { afterEach, describe, test, vi } from 'vitest'
-import { createElement as e } from 'react'
+import { act, createElement as e } from 'react'
 import type { ConversationSummary, Profile, PromptTemplate } from '@helmx/protocol'
 import { actClick, resetHappyDom, waitForCondition } from './helpers/dom-harness.js'
 import { actPointerDown, findByRole, queryByRole } from './helpers/dom-interactions.js'
@@ -45,7 +45,7 @@ function autoSendSpy(id: (index: number) => string) {
 describe('prompt template autoSend', () => {
   afterEach(() => { resetStandbyDrafts(); resetHappyDom() })
 
-  test('switching to the assistant home and back keeps the editor and never replays an auto-send starter', async () => {
+  test('linking and unlinking a conversation keeps the editor and never replays an auto-send starter', async () => {
     const { ConversationPane } = await import('../src/conversation/ConversationPane.js')
     const { submit, submits } = autoSendSpy(i => `starter-${i}`)
     const conv = makeConv(42, { profileId: 'assistant' })
@@ -53,14 +53,15 @@ describe('prompt template autoSend', () => {
       models: pickerModels, profiles: [{ id: 'assistant', name: 'Assistant', starters: [{ label: 'Instant', prompt: 'Send once', autoSend: true }] }],
       conversationDetails: { 42: makeConversationDetail(conv) },
     })
-    const pane = (assistantHome: boolean) => <ConversationPane conversationId={42} assistantHome={assistantHome} />
+    const prefs = store.getPrefsSlice().uiPreferences
     await withApiStubs(conversationsApi, { submitInput: submit }, async () => {
-      await withStoreRoot(store, pane(false), async ({ host, rerender }) => {
+      await withStoreRoot(store, <ConversationPane conversationId={42} />, async ({ host }) => {
         const editor = await waitForComposerEditor(host)
         await actClick(await findByRole(host, 'button', { name: /Instant/ }))
         await waitForCondition(() => submits.length === 1)
-        await rerender(pane(true))
-        await rerender(pane(false))
+        act(() => store.applyServerUiPreferences({ ...prefs, assistantConversationId: 42 }))
+        act(() => store.actions.openTarget('assistant'))
+        act(() => store.applyServerUiPreferences(prefs))
         assert.equal(submits.length, 1)
         assert.ok(editor === await waitForComposerEditor(host))
       })

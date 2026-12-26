@@ -8,7 +8,7 @@ import { ConversationDirtySinkContext } from '../conversation-window-model.js'
 import { AskCard } from './AskCard.js'
 import { askDraftKey } from './ask-drafts.js'
 
-export function WorkAskCard({ row, compact = false }: { row: TrackedWork; compact?: boolean }) {
+export function WorkAskCard({ row, compact = false }: { row: Pick<TrackedWork, 'source' | 'ask' | 'isCurrent'>; compact?: boolean }) {
   const host = usePluginClientHost()
   const { ask, source, isCurrent } = row
   if (!ask) return null

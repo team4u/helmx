@@ -833,16 +833,17 @@ function previewFamilyOfTabKey(key: string, catalog: WorkspaceTabsCatalog): stri
   return 'work'
 }
 
-export function rekeyPreCatalogScreenTabs(
+export function reconcileWorkspaceTabKeys(
   state: WorkspaceTabsControllerState,
   screens: ScreenEntries,
+  assistant?: Extract<ResolvedTarget, { kind: 'conversation' }>,
 ): { state: WorkspaceTabsControllerState; rekeyed: Map<string, string> } {
   const rekeyed = new Map<string, string>()
-  if (!screens.length || !state.strip.tabs.length) return { state, rekeyed }
+  if ((!screens.length && !assistant) || !state.strip.tabs.length) return { state, rekeyed }
   const byKey = new Map<string, TabStripItem>()
   for (const tab of state.strip.tabs) {
-    const target = tab.key.startsWith('screen:') ? state.targetByKey[tab.key] : undefined
-    const mapped = target?.kind === 'screen' ? targetToWorkspaceTabKey(target, screens) : tab.key
+    const target = tab.key === 'assistant' ? assistant : screens.length && tab.key.startsWith('screen:') ? state.targetByKey[tab.key] : undefined
+    const mapped = target ? targetToWorkspaceTabKey(target, screens) : tab.key
     if (mapped !== tab.key) rekeyed.set(tab.key, mapped)
     const existing = byKey.get(mapped)
     if (!existing) byKey.set(mapped, mapped === tab.key ? tab : { ...tab, key: mapped })
@@ -854,12 +855,15 @@ export function rekeyPreCatalogScreenTabs(
   const nextTabs = [...byKey.values()]
   const mru = normalizeTabMru(state.strip.mru.map(remap), keys)
   const remappedActive = remap(state.strip.activeKey)
+  const targetByKey = remapRecordKeys(state.targetByKey, rekeyed)
+  const linked = rekeyed.get('assistant')
+  if (linked && assistant && targetByKey[linked]?.kind !== 'conversation') targetByKey[linked] = assistant
   const activeKey = keys.has(remappedActive) ? remappedActive : (mru[0] ?? nextTabs[0]?.key ?? '')
   return {
     state: {
       ...state,
       strip: { tabs: nextTabs, activeKey, mru },
-      targetByKey: remapRecordKeys(state.targetByKey, rekeyed),
+      targetByKey,
       persistedLabels: remapRecordKeys(state.persistedLabels, rekeyed),
       suppressedAutoPinKeys: Array.from(new Set(state.suppressedAutoPinKeys.map(remap))),
     },

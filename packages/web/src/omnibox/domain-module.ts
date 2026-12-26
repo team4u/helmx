@@ -28,6 +28,7 @@ export interface OmniboxDomainBuildContext {
   activePanel: FocusedPanel
   activeSurface: OmniboxSurfaceContext
   activeConversation: ConversationSummary | undefined
+  assistantConversationId?: number
   workbenchOpen: boolean
   rightOpen: boolean
   rightLocked?: boolean
