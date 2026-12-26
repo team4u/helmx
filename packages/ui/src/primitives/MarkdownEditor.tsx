@@ -12,6 +12,7 @@ import {
 } from 'react'
 import type { TemplateSlotFormat } from '@helmx/protocol/browser'
 import { Callout } from '../callout.js'
+import { useIsomorphicLayoutEffect } from '../use-isomorphic-layout-effect.js'
 import { joinClass } from '../join-class.js'
 import { resolveLocalizedText, useUiLocale } from '../ui-locale-context.js'
 import { Button, IconButton } from './Button.js'
@@ -312,6 +313,7 @@ export const MarkdownEditor = React.forwardRef<MarkdownEditorHandle, MarkdownEdi
         lastEmittedValue: null as string | null,
         prevSyncedValue: value,
         prevSyncedMode: effectiveMode,
+        prevSupportsFrontmatter: supportsFrontmatter,
         linkInitialText: '',
         quickPickOpen: false,
         quickPickDismissedPrefix: null as string | null,
@@ -347,7 +349,8 @@ export const MarkdownEditor = React.forwardRef<MarkdownEditorHandle, MarkdownEdi
         editable: canEdit, placeholder, highlightTemplateSlots, codeBlockLabels, alertLabels, attributes,
         hasCodeBlockPreview: editorHost.hasCodeBlockPreview,
       },
-      readBody: () => readMarkdown(latestRef.current.value),
+      // Serialization strips trailing YAML newlines. Keep the local draft intact while the runtime loads.
+      readBody: () => rt.bodyValue,
       onRequestCodeLanguagePicker: req => { if (canEdit) setCodeLangPicker(req) },
       onRequestLinkPopover: () => openLinkPopover(!linkOpen),
       onRequestFind: openFindBar,
@@ -422,7 +425,7 @@ export const MarkdownEditor = React.forwardRef<MarkdownEditorHandle, MarkdownEdi
       L.props.onModeChange?.(nextMode)
     }, [])
 
-    const readMarkdown = useCallback((text: string) => {
+    const syncMarkdown = useCallback((text: string) => {
       const { frontmatter, body } = parseEditorFrontmatter(text, latestRef.current.supportsFrontmatter)
       syncFrontmatterState(frontmatter)
       rt.bodyValue = body
@@ -535,7 +538,7 @@ export const MarkdownEditor = React.forwardRef<MarkdownEditorHandle, MarkdownEdi
       },
       applyMarkdownEdit: (nextValue) => {
         if (latestRef.current.effectiveMode === 'wysiwyg') {
-          const body = readMarkdown(nextValue)
+          const body = syncMarkdown(nextValue)
           if (editorRef.current) {
             if (body !== editorRef.current.getMarkdown()) editorRef.current.applyMarkdownEdit(body)
             else emitValueChange(composeEditorMarkdown(rt.frontmatter, body))
@@ -555,7 +558,7 @@ export const MarkdownEditor = React.forwardRef<MarkdownEditorHandle, MarkdownEdi
       getMarkdown: () => latestRef.current.effectiveMode === 'wysiwyg' && editorRef.current
         ? composeEditorMarkdown(rt.frontmatter, editorRef.current.getMarkdown())
         : latestRef.current.value,
-    }), [commitSourceTextEdit, currentEditor, sourceSelection, emitValueChange, focusEditor, insertTextImpl, readMarkdown, replaceBeforeCursorImpl, rt, setMode, syncFrontmatterState])
+    }), [commitSourceTextEdit, currentEditor, sourceSelection, emitValueChange, focusEditor, insertTextImpl, syncMarkdown, replaceBeforeCursorImpl, rt, setMode, syncFrontmatterState])
 
     // ---- Shared selection bar: inline formatting + "Ask AI" over the WYSIWYG text selection ----
 
@@ -738,13 +741,17 @@ export const MarkdownEditor = React.forwardRef<MarkdownEditorHandle, MarkdownEdi
       return () => document.removeEventListener('click', onClick)
     }, [effectiveMode, resolvedControlId])
 
-    useEffect(() => {
+    useIsomorphicLayoutEffect(() => {
       const pending = rt.lastEmittedValue
-      if (value === rt.prevSyncedValue && effectiveMode === rt.prevSyncedMode && pending === null) return
-      rt.prevSyncedValue = value; rt.prevSyncedMode = effectiveMode; rt.lastEmittedValue = null
+      const modeChanged = effectiveMode !== rt.prevSyncedMode || supportsFrontmatter !== rt.prevSupportsFrontmatter
+      if (!modeChanged && value === rt.prevSyncedValue && pending === null) return
+      rt.prevSyncedValue = value
+      rt.prevSyncedMode = effectiveMode
+      rt.prevSupportsFrontmatter = supportsFrontmatter
+      rt.lastEmittedValue = null
       if (effectiveMode !== 'wysiwyg') return
-      if (pending !== null && (value === pending || (pending.endsWith('\n') && value === pending.slice(0, -1)))) return
-      const body = readMarkdown(value)
+      if (!modeChanged && pending !== null && (value === pending || (pending.endsWith('\n') && value === pending.slice(0, -1)))) return
+      const body = syncMarkdown(value)
       if (editorRef.current && body !== editorRef.current.getMarkdown()) {
         editorRef.current.setMarkdown(body, variant === 'document' ? { preserveSelection: true } : undefined)
       }
@@ -823,7 +830,7 @@ export const MarkdownEditor = React.forwardRef<MarkdownEditorHandle, MarkdownEdi
         next = text.slice(0, target.from) + replacement + text.slice(target.to)
         anchor = target.from + replacement.length
       }
-      emitValueChange(next)
+      emitValueChange(next, effectiveMode === 'source')
       const remaining = findLiteralRangesInText(next, query, matchCase)
       selectSourceMatch(remaining, findClosestMatchIndex(remaining, anchor))
     }

@@ -1122,6 +1122,31 @@ describe('MarkdownEditor shared keymap, selectDomRange, incremental serializatio
       assert.ok(document.activeElement === pm)
     }))
 
+  test('metadata keeps unfinished lines across runtime load and editor creation', async () => {
+    const runtime = await preloadMarkdownEditorRuntime()
+    const loading = deferred<MarkdownEditorRuntime>(), creating = deferred(), release = deferred()
+    const loader = createMarkdownEditorLoader(() => loading.promise)
+    await withStatefulEditor('---\ntitle: Hello\n---\n\nBody', { loader }, async ({ host, getVal }) => {
+      const field = q<HTMLTextAreaElement>(host, '.helmx-md-frontmatter-textarea')!
+      await actType(field, 'title: Hello\n')
+      await actAsync(() => loading.resolve({
+        async createMarkdownWysiwygEditor(options) {
+          creating.resolve()
+          await release.promise
+          return runtime.createMarkdownWysiwygEditor(options)
+        },
+      }))
+      await creating.promise
+      assert.equal(field.value, 'title: Hello\n')
+      await actType(field, `${field.value}author: A\n`)
+      await actAsync(release.resolve)
+      await waitNoQ(host, '.helmx-md-loading')
+      assert.equal(field.value, 'title: Hello\nauthor: A\n')
+      await actType(field, `${field.value}priority: 1`)
+      assert.equal(getVal(), '---\ntitle: Hello\nauthor: A\npriority: 1\n---\n\nBody')
+    }, '.helmx-md-loading')
+  })
+
   test('changes made during creation reach the same editor before onReady without emitting edits', async () => {
     const runtime = await preloadMarkdownEditorRuntime()
     const created = deferred(), release = deferred()
