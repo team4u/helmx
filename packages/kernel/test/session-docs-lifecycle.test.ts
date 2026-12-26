@@ -5,28 +5,16 @@
  */
 import assert from 'node:assert/strict'
 import { test } from 'vitest'
+import { withTimeout } from '@helmx/test-kit'
 import { createModels } from '@earendil-works/pi-ai/models'
 import { openAuthenticatedHub } from './helpers/http-api.js'
 import type { PluginSessionDocHandle } from '@helmx/protocol'
 import { openHelmxDatabase } from '../src/runtime/sqlite.js'
 import type { CleanupRegistrar } from './helpers.js'
-import { openTestRuntimeCtx, type TestRuntime } from './helpers/runtime-fixture.js'
+import { openTestRuntimeCtx } from './helpers/runtime-fixture.js'
 import { makeTestPlugin } from './helpers/plugin-fixture.js'
 
-interface App {
-  kernel: TestRuntime
-  url: string
-  token: string
-  metrics: PluginSessionDocHandle<{ n: number }>
-}
-
-interface SseStream {
-  waitFor(pattern: RegExp, timeoutMs?: number): Promise<string>
-  drain(timeoutMs?: number): Promise<string>
-  close(): Promise<void>
-}
-
-async function openApp(t: CleanupRegistrar): Promise<App> {
+async function openApp(t: CleanupRegistrar) {
   const { runtime: kernel } = await openTestRuntimeCtx(t, {
     prefix: 'helmx-sd-lifecycle-', useFaux: false, model: 'faux/faux-1', models: createModels() as never, autoResume: false,
   })
@@ -43,11 +31,12 @@ const sseUrl = (url: string, cid: number, pluginId = 'p:lifecycle', docName = 'm
 const muxUrl = (url: string, subs: ReadonlyArray<{ pluginId: string; name: string; conversationId: number }>) =>
   `${url}/api/session-docs/events?${subs.map((s) => `sub=${encodeURIComponent(s.pluginId)}/${encodeURIComponent(s.name)}/${s.conversationId}`).join('&')}`
 
-async function openSse(t: CleanupRegistrar, url: string, token: string): Promise<SseStream> {
+async function openSse(t: CleanupRegistrar, url: string, token: string) {
   const ac = new AbortController()
   const res = await fetch(url, { headers: { authorization: `Bearer ${token}`, accept: 'text/event-stream' }, signal: ac.signal })
   assert.equal(res.status, 200)
-  const reader = (res.body as ReadableStream<Uint8Array>).getReader()
+  assert.ok(res.body)
+  const reader = res.body.getReader()
   const decoder = new TextDecoder()
   let buf = ''
   const close = async () => { ac.abort(); await reader.cancel().catch(() => {}) }
@@ -58,11 +47,7 @@ async function openSse(t: CleanupRegistrar, url: string, token: string): Promise
     while (pattern === null || !pattern.test(buf)) {
       const rem = deadline - Date.now()
       if (rem <= 0) throw new Error(`Timed out waiting for ${pattern ?? 'SSE EOF'} (buffer=${JSON.stringify(buf)})`)
-      let timer: ReturnType<typeof setTimeout> | undefined
-      const next = await Promise.race([
-        reader.read(),
-        new Promise<never>((_, rej) => { timer = setTimeout(() => rej(new Error(`Timed out waiting for ${pattern ?? 'SSE EOF'}`)), rem) }),
-      ]).finally(() => { if (timer !== undefined) clearTimeout(timer) })
+      const next = await withTimeout(reader.read(), rem, `Timed out waiting for ${pattern ?? 'SSE EOF'}`)
       if (next.done) {
         if (pattern === null) return buf
         throw new Error(`SSE stream closed before ${pattern} (buffer=${JSON.stringify(buf)})`)
@@ -71,7 +56,7 @@ async function openSse(t: CleanupRegistrar, url: string, token: string): Promise
     }
     return buf
   }
-  return { waitFor: (p, ms = 10_000) => readUntil(p, ms), drain: (ms = 10_000) => readUntil(null, ms), close }
+  return { waitFor: (p: RegExp, ms = 10_000) => readUntil(p, ms), drain: (ms = 10_000) => readUntil(null, ms), close }
 }
 
 async function expectSseStatus(url: string, token: string, expected: number): Promise<void> {
@@ -80,27 +65,18 @@ async function expectSseStatus(url: string, token: string, expected: number): Pr
   await res.arrayBuffer()
 }
 
-test('dedicated SSE: closes on plugin disable (with 404 reconnect), conversation.deleted, and kernel.close()', async (t) => {
-  const app1 = await openApp(t)
-  app1.metrics.set(1, { n: 1 })
-  const done1 = (await openSse(t, sseUrl(app1.url, 1), app1.token)).drain()
-  await app1.kernel.plugins.disable('p:lifecycle')
-  assert.match(await done1, /event: snapshot/)
-  await expectSseStatus(sseUrl(app1.url, 1), app1.token, 404)
-
-  const app2 = await openApp(t)
-  const conv = await app2.kernel.conversations.createConversation({})
-  app2.metrics.set(conv.id, { n: 1 })
-  const done2 = (await openSse(t, sseUrl(app2.url, conv.id), app2.token)).drain()
-  await app2.kernel.conversations.deleteConversation(conv.id)
-  assert.match(await done2, /event: snapshot/)
-
-  const app3 = await openApp(t)
-  app3.metrics.set(1, { n: 1 })
-  const done3 = (await openSse(t, sseUrl(app3.url, 1), app3.token)).drain()
-  await app3.kernel.close()
-  assert.match(await done3, /event: snapshot/)
-  assert.equal(app3.kernel.sessionDocEvents.subscriberCount, 0)
+test.for(['disable', 'conversation.deleted', 'kernel.close'] as const)('dedicated SSE closes on %s', async (action, t) => {
+  const { kernel, metrics, token, url } = await openApp(t)
+  const id = action === 'conversation.deleted' ? (await kernel.conversations.createConversation({})).id : 1
+  metrics.set(id, { n: 1 })
+  const stream = sseUrl(url, id)
+  const done = (await openSse(t, stream, token)).drain()
+  if (action === 'disable') await kernel.plugins.disable('p:lifecycle')
+  else if (action === 'conversation.deleted') await kernel.conversations.deleteConversation(id)
+  else await kernel.close()
+  assert.match(await done, /event: snapshot/)
+  assert.equal(kernel.sessionDocEvents.subscriberCount, 0)
+  if (action === 'disable') await expectSseStatus(stream, token, 404)
 })
 
 test('transient sessionDoc (durable: false): HTTP GET + dedicated SSE + conversation.deleted cleanup with zero SQLite rows', async (t) => {

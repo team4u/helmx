@@ -2,16 +2,61 @@
  * Descending conversation detail pagination primitives and 3-state turn-boundary state machine.
  */
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context'
-import type { Harness } from '@earendil-works/pi-durable'
-import { coveredByRewind, rewindIntervalOf, type RewindInterval } from './conversation-service/input-rewind.js'
+import type { Conversation, Cursor, EntryRecord, Page } from '@earendil-works/pi-durable'
+import { HelmxError } from '@helmx/protocol'
 import { scanSdkEntries } from './sdk-ids.js'
+
+export interface RewindInterval { from: number; through: number; marker: number }
+
+export function rewindIntervalOf(entry: { id: number | string; kind: string; data?: unknown }): RewindInterval | undefined {
+  if (entry.kind !== 'helmx.rewind') return undefined
+  const data = entry.data as { fromEntryId?: unknown; throughEntryId?: unknown } | undefined
+  const from = Number(data?.fromEntryId)
+  if (!Number.isSafeInteger(from) || from <= 0) return undefined
+  const marker = Number(entry.id)
+  const through = Number(data?.throughEntryId)
+  if (!Number.isSafeInteger(marker) || !Number.isSafeInteger(through) || through < from || through >= marker) {
+    throw new HelmxError('invalid_rewind_entry', `History overwrite marker ${entry.id} has an invalid interval`, 500)
+  }
+  return { from, through, marker }
+}
+
+export const coveredByRewind = (entryId: number, intervals: ReadonlyArray<RewindInterval>): boolean =>
+  intervals.some((cut) => entryId >= cut.from && entryId <= cut.through)
+
+/** Keep cursor lifetime inside the SDK read (including reads inside a transaction). */
+export async function* historyPages(read: (cursor?: Cursor) => Promise<Page<EntryRecord, Cursor>>) {
+  let cursor: Cursor | undefined
+  do {
+    const page = await read(cursor)
+    yield page.items
+    cursor = page.next
+  } while (cursor !== undefined)
+}
+
+export async function collectHistoryBoundaries(conversation: DetailConversationHandle) {
+  const cuts: RewindInterval[] = []
+  const resets: number[] = []
+  for await (const entries of historyPages(cursor => scanSdkEntries(conversation, 'ascending', 100, cursor))) {
+    for (const raw of entries) {
+      if (raw.kind === 'pi.reset') resets.push(raw.id)
+      else collectRewind(raw, cuts)
+    }
+  }
+  return { cuts, latestResetEntryId: resets.findLast(id => !coveredByRewind(id, cuts)) }
+}
+
+export function collectRewind(raw: RawDetailEntry, cuts: RewindInterval[]): void {
+  const interval = rewindIntervalOf(raw)
+  if (interval) cuts.push(interval)
+}
 
 export const TURN_SOFT_ENTRY_BUDGET = 200
 export const TURN_HARD_ENTRY_CAP = 500
 const TURN_SCAN_BATCH_SIZE = 100
 const TURN_LOOKAHEAD_BATCH_SIZE = 20
 
-export type DetailConversationHandle = NonNullable<Awaited<ReturnType<Harness['conversation']>>>
+export type DetailConversationHandle = Pick<Conversation, 'entries'>
 export interface RawDetailEntry { readonly id: number; readonly kind: string; readonly model?: readonly unknown[]; readonly data?: unknown }
 export interface PageEntriesResult { readonly collected: RawDetailEntry[]; readonly nextCursor: unknown }
 export type DescendingEntryVisibility = 'hidden' | 'rewind_marker' | 'displayable'
@@ -20,10 +65,7 @@ export type TurnEntryDecision = 'collect' | 'stop_before'
 
 export function classifyDescendingEntry(raw: RawDetailEntry, rewindCuts: RewindInterval[], collectRewindsInline: boolean): DescendingEntryVisibility {
   if (raw.kind === 'helmx.rewind') {
-    if (collectRewindsInline) {
-      const iv = rewindIntervalOf(raw)
-      if (iv !== undefined) rewindCuts.push(iv)
-    }
+    if (collectRewindsInline) collectRewind(raw, rewindCuts)
     return 'rewind_marker'
   }
   if (raw.kind === 'pi.system' || coveredByRewind(raw.id, rewindCuts)) return 'hidden'

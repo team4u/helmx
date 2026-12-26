@@ -94,13 +94,8 @@ export class AskService {
         { askId: safeId, existingStatus },
       )
     }
-    const createdAt = Date.now()
-    const full = this.checkCurrentSecrets({
-      ...redactedSpec,
-      id,
-      status: 'pending',
-      createdAt,
-    })
+    const full = this.checkCurrentSecrets({ ...redactedSpec, id, status: 'pending', createdAt: Date.now() })
+    const { conversationId, ownerPluginId, expectedStateSeq, createdAt } = full
 
     // Waiters register before any visible side effects so synchronous cancel/answer in event callbacks still settles.
     let push!: (outcome: WaiterOutcome) => void
@@ -115,32 +110,24 @@ export class AskService {
       this.waiters.set(id, push)
     })
 
-    void this.admission.run(full.conversationId, async () => {
+    void this.admission.run(conversationId, async () => {
       let persisted = false
       try {
-        if (this.options.validateConversation && !(await this.options.validateConversation(full.conversationId))) {
-          throw new HelmxError('not_found', `conversation not found: ${full.conversationId}`, 404)
+        if (this.options.validateConversation && !(await this.options.validateConversation(conversationId))) {
+          throw new HelmxError('not_found', `conversation not found: ${conversationId}`, 404)
         }
         signal?.throwIfAborted()
-        this.store.putAsk({
-          id,
-          conversationId: full.conversationId,
-          ownerPluginId: full.ownerPluginId,
-          specJson: JSON.stringify(full),
-          status: 'pending',
-          expectedStateSeq: full.expectedStateSeq,
-          createdAt,
-        })
+        this.store.putAsk({ id, conversationId, ownerPluginId, specJson: JSON.stringify(full), status: 'pending', expectedStateSeq, createdAt })
         await this.store.flushPublic()
         persisted = true
-        await this.flushPendingChange(full.conversationId)
+        await this.flushPendingChange(conversationId)
         const pending = this.store.getAsk(id)
         if (pending?.status === 'pending') this.options.onEvent('ask.upsert', this.checkCurrentSecrets(full))
       } catch (error) {
         try {
           if (persisted && this.store.error === undefined && this.store.deletePendingAsk(id)) {
             await this.store.flushPublic()
-            await this.flushPendingChange(full.conversationId)
+            await this.flushPendingChange(conversationId)
             this.options.onEvent('ask.resolved', { askId: this.redact(id), status: 'cancelled', answers: {} })
           }
         } catch (cleanupError) {
@@ -156,39 +143,28 @@ export class AskService {
   async answerAsk(id: string, input: AskResponse): Promise<AskSpec> {
     this.assertWritable()
     const response = normalizeAskResponse(input, this.redact)
-    const { expectedStateSeq } = response
+    const { expectedStateSeq: clientSeq } = response
     const row = this.requirePendingRow(id)
     const spec = parseAskSpecRow(row)
-    const declaredWatermark = spec.expectedStateSeq
-
-    if (expectedStateSeq !== undefined && declaredWatermark !== undefined && expectedStateSeq !== declaredWatermark) {
-      throw new HelmxError(
-        'ask_state_conflict',
-        `expectedStateSeq=${expectedStateSeq} does not match persisted AskDoc watermark ${declaredWatermark} (stale client view)`,
-        409,
-        { askId: this.redact(id), clientSeq: expectedStateSeq, storedSeq: declaredWatermark },
-      )
+    const storedSeq = spec.expectedStateSeq
+    // The client saw the original spec. Sibling asks can advance the row without changing that spec.
+    const currentSeq = storedSeq === undefined ? this.store.getConv(row.conversationId)?.stateChangeSeq : undefined
+    const expected = storedSeq ?? currentSeq
+    if (clientSeq !== undefined && expected !== undefined && clientSeq !== expected) {
+      const source = storedSeq === undefined ? 'current conversation stateChangeSeq' : 'persisted AskDoc watermark'
+      throw new HelmxError('ask_state_conflict', `expectedStateSeq=${clientSeq} does not match ${source} ${expected} (stale client view)`, 409, {
+        askId: this.redact(id), clientSeq, ...(storedSeq === undefined ? { currentSeq } : { storedSeq }),
+      })
     }
-
-    const conv = this.store.getConv(row.conversationId)
-    if (declaredWatermark !== undefined && conv !== undefined) {
-      const activeWatermark = row.expectedStateSeq ?? declaredWatermark
-      if (conv.stateChangeSeq > activeWatermark) {
+    if (storedSeq !== undefined) {
+      const live = this.store.getConv(row.conversationId)
+      if (live && live.stateChangeSeq > (row.expectedStateSeq ?? storedSeq)) {
         await this.settle(id, 'superseded')
         throw new HelmxError(
-          'ask_state_conflict',
-          'Conversation state advanced before the answer was submitted. The AskDoc was superseded.',
-          409,
-          { askId: this.redact(id), storedSeq: declaredWatermark, currentSeq: conv.stateChangeSeq, status: 'superseded' },
+          'ask_state_conflict', 'Conversation state advanced before the answer was submitted. The AskDoc was superseded.', 409,
+          { askId: this.redact(id), storedSeq, currentSeq: live.stateChangeSeq, status: 'superseded' },
         )
       }
-    } else if (expectedStateSeq !== undefined && conv !== undefined && conv.stateChangeSeq !== expectedStateSeq) {
-      throw new HelmxError(
-        'ask_state_conflict',
-        `expectedStateSeq=${expectedStateSeq} does not match current conversation stateChangeSeq ${conv.stateChangeSeq} (stale client view)`,
-        409,
-        { askId: this.redact(id), clientSeq: expectedStateSeq, currentSeq: conv.stateChangeSeq },
-      )
     }
 
     const safeSpec = this.checkCurrentSecrets(spec)

@@ -14,12 +14,12 @@ import {
 import { compactingOf } from './context-usage.js'
 import { ContextUsageRefresh } from './context-usage-refresh.js'
 import {
-  ConversationMirror, inputFromMeta, type InboxItemShape, type LiveStateShape,
+  ConversationMirror, emptyActivity, type InboxItemShape, type LiveStateShape,
 } from './conversation-mirror.js'
-import { coveredByRewind, rewindIntervalOf, type RewindInterval } from './conversation-service/input-rewind.js'
+import { historyPages } from './conversation-pagination.js'
 import {
-  collectWindowWatermarks, detectCompactionTransitions, endsAssistantHistory, extractHelmxInputMetas,
-  isReportableRunFailure, lastErrorOf, latestVisibleEntryIdOf, loadRunInputEntriesFromSdk,
+  endsAssistantHistory, inputsOf, windowWatermarks,
+  isReportableRunFailure, lastErrorOf, loadRunInputEntriesFromSdk,
   loadTurnInputsSince, readLatestAssistantText, readToolRoundAssistant, statusNow, summaryKeyOf,
 } from './conversation-tracker-helpers.js'
 import { emitDiagnostic, type KernelDiagnosticInput, type KernelDiagnosticSink } from './diagnostics.js'
@@ -86,10 +86,7 @@ export class ConversationTracker {
 
   private readonly activityBusyListeners = new Set<() => void>()
   private activityBusyAggregate = false
-  private busyActiveTotal = 0
-  private busyCompactionsTotal = 0
-  private busyQueuedTotal = 0
-  private busySettlingTotal = 0
+  private readonly totals = emptyActivity()
 
   private readonly usage: ContextUsageRefresh
   private readonly liveHost: TrackerLiveHost
@@ -240,21 +237,19 @@ export class ConversationTracker {
       if (meta?.runStartedAt !== undefined) this.o.store.upsertConv({ ...meta, runStartedAt: undefined })
     }
     noteCompactionFailure(this.liveHost, this.notifiedCompactionFailures, id, live)
-    const watermarks = collectWindowWatermarks(view.entries, mirror.lastEmittedEntry, mirror.lastSeenEntryId)
-    mirror.lastEmittedEntry = watermarks.watermark
-    mirror.lastSeenEntryId = watermarks.seenEntryId
+    const { latest, latestVisible } = windowWatermarks(view.entries, mirror.lastEmittedEntry)
+    mirror.lastEmittedEntry = Math.max(mirror.lastEmittedEntry, latest)
     const tail = view.entries.at(-1)
     mirror.lastAssistantEntryId = tail !== undefined && assistantTextOfEntry(tail) !== '' ? Number(tail.id)
       : view.before === undefined || (tail !== undefined && endsAssistantHistory(tail)) ? 0 : undefined
-    if (watermarks.usageWatermark >= 0) this.usage.advanceWatermarkTo(id, watermarks.usageWatermark)
-    let initialLastEntryId = latestVisibleEntryIdOf(view.entries)
-    this.advanceLastEntryId(id, mirror, initialLastEntryId, this.o.store.getConv(id)?.lastEntryId ?? 0)
+    if (latest >= 0) this.usage.advanceWatermarkTo(id, latest)
+    this.advanceLastEntryId(id, mirror, latestVisible, this.o.store.getConv(id)?.lastEntryId ?? 0)
     const inboxItems = (view.docs['pi.inbox'] as { items?: InboxItemShape[] } | undefined)?.items ?? []
     mirror.adoptInbox(inboxItems)
     this.syncAndNotifyActivity(mirror)
     if (live?.run !== undefined || compactingOf(live?.compactions) === true) this.usage.schedule(id)
-    if (initialLastEntryId === 0 && view.before !== undefined) {
-      initialLastEntryId = await this.scanLatestVisibleEntryId(id)
+    if (latestVisible === 0 && view.before !== undefined) {
+      const initialLastEntryId = await this.scanLatestVisibleEntryId(id)
       if (this.mirrors.get(id)?.observeGeneration !== generation) return
       this.advanceLastEntryId(id, mirror, initialLastEntryId)
     }
@@ -276,7 +271,7 @@ export class ConversationTracker {
         mirror.adoptContinued(continued)
       }
     }
-    for (const meta of extractHelmxInputMetas(loaded.entries)) mirror.track(inputFromMeta(meta))
+    for (const input of inputsOf(loaded.entries)) mirror.track(input)
     for (const { submissionId, requestId } of loaded.pairs) mirror.submissionIndex.set(submissionId, requestId)
     mirror.adoptInbox(inboxItems)
     for (const submissionId of live.run.inputs) this.markConsumed(id, submissionId)
@@ -296,22 +291,11 @@ export class ConversationTracker {
   private async scanLatestVisibleEntryId(id: number): Promise<number> {
     const conversation = await getSdkConversation(this.o.harness, id, BACKGROUND_CONTEXT)
     if (!conversation || typeof conversation.entries !== 'function') return 0
-    const cuts: RewindInterval[] = []
-    for (let cursor: unknown = undefined; ;) {
-      const page = await scanSdkEntries(conversation, 'descending', 100, cursor, BACKGROUND_CONTEXT)
-      for (const raw of page.items) {
-        if (raw.kind === 'helmx.rewind') {
-          const cut = rewindIntervalOf(raw)
-          if (cut !== undefined) cuts.push(cut)
-        }
-        const numeric = Number(raw.id)
-        if (!Number.isSafeInteger(numeric) || numeric <= 0 || raw.kind === 'pi.system') continue
-        if (raw.kind !== 'helmx.rewind' && coveredByRewind(numeric, cuts)) continue
-        return numeric
-      }
-      if (page.next === undefined) return 0
-      cursor = page.next
+    for await (const entries of historyPages(cursor => scanSdkEntries(conversation, 'descending', 100, cursor))) {
+      const { latestVisible } = windowWatermarks(entries, 0, true)
+      if (latestVisible) return latestVisible
     }
+    return 0
   }
 
   private adopt(id: number, view: ConversationView, appended: readonly EntryRecord[]): void {
@@ -342,23 +326,24 @@ export class ConversationTracker {
         ? Number(live.run.first)
         : undefined
       const min = liveFirst !== undefined ? Math.max(mirror.runFirstEntry ?? 0, liveFirst) : mirror.runFirstEntry
-      for (const meta of extractHelmxInputMetas(appended, min)) mirror.track(inputFromMeta(meta))
+      for (const input of inputsOf(appended, min)) mirror.track(input)
     }
     const previousInbox = mirror.inbox
     const prevSteers = new Set<number>((previousInbox ?? []).filter((i) => i.mode === 'steer').map((i) => i.id))
     const inboxItems = (view.docs['pi.inbox'] as { items?: InboxItemShape[] } | undefined)?.items ?? []
     const hasNewSteer = inboxItems.some((item) => item.mode === 'steer' && !prevSteers.has(item.id))
     mirror.adoptInbox(inboxItems)
+    const previousWatermark = mirror.lastEmittedEntry
     this.emitNewEntries(id, appended)
+    const { latestVisible, newCompaction } = windowWatermarks(appended, previousWatermark)
 
-    const compaction = detectCompactionTransitions(appended, prev, live, mirror.lastSeenEntryId)
-    mirror.lastSeenEntryId = compaction.nextSeenEntryId
-    if (compaction.finishedCompactionsToReconcile.length > 0) {
-      void reconcileFinishedCompactions(this.liveHost, id, mirror.observeGeneration, compaction.finishedCompactionsToReconcile)
+    // Only the transition to an idle, empty compaction set without a new entry needs reconciliation.
+    if (prev?.compactions?.length && !live?.compactions?.length && !live?.run && !newCompaction) {
+      void reconcileFinishedCompactions(this.liveHost, id, mirror.observeGeneration, prev.compactions)
     }
 
     const prevLast = mirror.lastEntryId ?? this.o.store.getConv(id)?.lastEntryId ?? 0
-    const lastEntryAdvanced = this.advanceLastEntryId(id, mirror, latestVisibleEntryIdOf(appended), prevLast)
+    const lastEntryAdvanced = this.advanceLastEntryId(id, mirror, latestVisible, prevLast)
 
     if (live?.runFailure?.taskId !== prev?.runFailure?.taskId) {
       const persisted = this.recordTurnFailure(id, live?.runFailure, appended)
@@ -499,7 +484,7 @@ export class ConversationTracker {
     prevRun: LiveStateShape['run'] | undefined, live: LiveStateShape | undefined, runContinued: boolean,
     assistant: { entryId: number; text: string } | undefined,
   ): boolean {
-    if (prevRun === undefined || (live?.run && live.run.taskId === prevRun.taskId) || runContinued) return false
+    if (prevRun === undefined || runContinued) return false
     if (!mirror.settledRuns?.has(prevRun.taskId)) {
       this.noteSettledRun(mirror, prevRun.taskId)
       mirror.lastSettledRun = prevRun.taskId
@@ -643,15 +628,10 @@ export class ConversationTracker {
 
   isConversationBusy(conversationId: number): boolean {
     const m = this.mirrors.get(conversationId)
-    return m !== undefined && (m.busyActive > 0 || m.busyCompactions > 0 || m.busyQueued > 0 || m.busySettling > 0)
+    return m !== undefined && isHubActivityBusy(m.activity)
   }
 
-  activitySnapshot(): HubActivityCounts {
-    return {
-      activeConversations: this.busyActiveTotal, activeCompactions: this.busyCompactionsTotal,
-      queuedConversations: this.busyQueuedTotal, settlingConversations: this.busySettlingTotal,
-    }
-  }
+  activitySnapshot(): HubActivityCounts { return { ...this.totals } }
 
   onActivityBusyEntered(listener: () => void): () => void {
     this.activityBusyListeners.add(listener)
@@ -659,22 +639,19 @@ export class ConversationTracker {
   }
 
   private syncMirrorActivity(mirror: ConversationMirror, removing = false): void {
-    const nextActive: 0 | 1 = !removing && mirror.live?.run !== undefined ? 1 : 0
-    const nextCompactions = removing ? 0 : mirror.live?.compactions?.length ?? 0
-    const nextQueued: 0 | 1 = (nextActive > 0 || nextCompactions > 0) && (mirror.inbox?.length ?? 0) > 0 ? 1 : 0
-    const nextSettling: 0 | 1 = !removing && mirror.settledInflight > 0 ? 1 : 0
-    this.busyActiveTotal += nextActive - mirror.busyActive
-    this.busyCompactionsTotal += nextCompactions - mirror.busyCompactions
-    this.busyQueuedTotal += nextQueued - mirror.busyQueued
-    this.busySettlingTotal += nextSettling - mirror.busySettling
-    mirror.busyActive = nextActive
-    mirror.busyCompactions = nextCompactions
-    mirror.busyQueued = nextQueued
-    mirror.busySettling = nextSettling
+    const counts = mirror.activity
+    const set = (key: keyof HubActivityCounts, value: number) => {
+      this.totals[key] += value - counts[key]
+      counts[key] = value
+    }
+    set('activeConversations', Number(!removing && mirror.live?.run !== undefined))
+    set('activeCompactions', removing ? 0 : mirror.live?.compactions?.length ?? 0)
+    set('queuedConversations', Number(counts.activeConversations + counts.activeCompactions > 0 && !!mirror.inbox?.length))
+    set('settlingConversations', Number(!removing && mirror.settledInflight > 0))
   }
 
   private noteActivityMutation(): void {
-    const busy = isHubActivityBusy(this.activitySnapshot())
+    const busy = isHubActivityBusy(this.totals)
     if (busy === this.activityBusyAggregate) return
     this.activityBusyAggregate = busy
     if (!busy) return

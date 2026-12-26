@@ -5,7 +5,7 @@
 import { HelmxError, isPlainObject, type AskResponse, type AskSpec } from '@helmx/protocol'
 import type { SqliteExecutor } from '@earendil-works/chord/sqlite'
 import { isValidAskStatus, normalizeAskResponse, normalizeAskSpec, validateAskAnswer } from '../ask-validation.js'
-import { ConversationRows, mirrorSql, parseStoredJson, removeConvIndex } from './shared.js'
+import { ConversationRows, parseStoredJson } from './shared.js'
 import type { SqliteMirrorQueue } from './write-queue.js'
 
 export interface AskRow extends Pick<AskSpec, 'id' | 'conversationId' | 'ownerPluginId' | 'status' | 'expectedStateSeq' | 'createdAt'> {
@@ -14,52 +14,22 @@ export interface AskRow extends Pick<AskSpec, 'id' | 'conversationId' | 'ownerPl
   settledAt?: number
 }
 
-const sql = mirrorSql('helmx_asks', [
-  'id', 'conversation_id', 'owner_plugin_id', 'spec', 'status', 'result', 'expected_state_seq', 'created_at', 'settled_at',
-])
-
 export class AskRepo extends ConversationRows<AskRow> {
-  constructor(queue: SqliteMirrorQueue) { super(queue, sql) }
-
-  async load(): Promise<void> {
-    for (const row of await this.queue.db.all<{
-      id: string
-      conversation_id: number
-      owner_plugin_id: string | null
-      spec: string
-      status: string
-      result: string | null
-      expected_state_seq: number | null
-      created_at: number
-      settled_at: number | null
-    }>(sql.select)) {
-      if (!isValidAskStatus(row.status)) {
-        throw new HelmxError(
-          'store_data_corrupted',
-          `Persisted data corrupted (helmx_asks#${row.id}.status): invalid ask status '${String(row.status)}'`,
-          500,
-          { id: row.id, status: row.status },
-        )
-      }
-      const loaded: AskRow = {
-        id: row.id,
-        conversationId: row.conversation_id,
-        ownerPluginId: row.owner_plugin_id ?? undefined,
-        specJson: row.spec,
-        status: row.status,
-        resultJson: row.result ?? undefined,
-        expectedStateSeq: row.expected_state_seq ?? undefined,
-        createdAt: row.created_at,
-        settledAt: row.settled_at ?? undefined,
-      }
-      this.indexRow(loaded)
-    }
+  constructor(queue: SqliteMirrorQueue) {
+    super(queue, 'helmx_asks', {
+      id: 'id', conversationId: 'conversation_id', ownerPluginId: 'owner_plugin_id', specJson: 'spec', status: 'status',
+      resultJson: 'result', expectedStateSeq: 'expected_state_seq', createdAt: 'created_at', settledAt: 'settled_at',
+    })
   }
 
-  private indexRow(row: AskRow): void {
-    const spec = parseAskSpecRow(row)
-    parseStoredAskResult(`helmx_asks#${row.id}.result`, row.resultJson, spec)
-    this.index(row)
+  protected validate(row: AskRow, loading: boolean): void {
+    const { id, status } = row
+    if (!isValidAskStatus(status)) {
+      if (loading) throw new HelmxError('store_data_corrupted',
+        `Persisted data corrupted (helmx_asks#${id}.status): invalid ask status '${String(status)}'`, 500, { id, status })
+      throw new HelmxError('validation_error', `Invalid ask status: ${String(status)}`, 400, { id, status })
+    }
+    parseStoredAskResult(`helmx_asks#${id}.result`, row.resultJson, parseAskSpecRow(row))
   }
 
   list(status?: string): AskRow[] {
@@ -71,59 +41,23 @@ export class AskRepo extends ConversationRows<AskRow> {
   }
 
   countByConversation(conversationId: number, status?: string): number {
-    const ids = this.byConv.get(conversationId)
-    if (ids === undefined || ids.size === 0) return 0
-    if (status === undefined) return ids.size
+    if (status === undefined) return this.byConv.get(conversationId)?.size ?? 0
     let count = 0
-    for (const id of ids) {
-      if (this.rows.get(id)?.status === status) count += 1
-    }
+    for (const row of this.matching(conversationId)) if (row.status === status) count++
     return count
   }
 
   earliestPendingCreatedAt(conversationId: number): number | undefined {
-    const ids = this.byConv.get(conversationId)
-    if (ids === undefined || ids.size === 0) return undefined
     let earliest: number | undefined
-    for (const id of ids) {
-      const row = this.rows.get(id)
-      if (row !== undefined && row.status === 'pending' && (earliest === undefined || row.createdAt < earliest)) {
-        earliest = row.createdAt
-      }
+    for (const row of this.matching(conversationId)) {
+      if (row.status === 'pending' && (earliest === undefined || row.createdAt < earliest)) earliest = row.createdAt
     }
     return earliest
   }
 
-  put(input: AskRow): void {
-    this.queue.assertWritable()
-    const row = { ...input }
-    if (!isValidAskStatus(row.status)) {
-      throw new HelmxError('validation_error', `Invalid ask status: ${String(row.status)}`, 400, {
-        id: row.id,
-        status: row.status,
-      })
-    }
-    this.indexRow(row)
-    this.queue.enqueue(() =>
-      this.queue.db.run(
-        sql.upsert,
-        row.id,
-        row.conversationId,
-        row.ownerPluginId ?? null,
-        row.specJson,
-        row.status,
-        row.resultJson ?? null,
-        row.expectedStateSeq ?? null,
-        row.createdAt,
-        row.settledAt ?? null,
-      ),
-    )
-  }
-
   advancePendingWatermarksInMemory(conversationId: number, previous: number, next: number): void {
-    for (const id of this.byConv.get(conversationId) ?? []) {
-      const row = this.rows.get(id)
-      if (row?.status === 'pending' && row.expectedStateSeq === previous) this.rows.set(id, { ...row, expectedStateSeq: next })
+    for (const row of this.matching(conversationId)) {
+      if (row.status === 'pending' && row.expectedStateSeq === previous) this.index(row.id, { ...row, expectedStateSeq: next })
     }
   }
 
@@ -138,8 +72,7 @@ export class AskRepo extends ConversationRows<AskRow> {
     this.queue.assertWritable()
     const row = this.rows.get(id)
     if (row?.status !== 'pending') return false
-    this.rows.delete(id)
-    removeConvIndex(this.byConv, row.conversationId, id)
+    this.remove(id)
     this.queue.enqueue(() => this.queue.db.run('DELETE FROM helmx_asks WHERE id = ?', id))
     return true
   }

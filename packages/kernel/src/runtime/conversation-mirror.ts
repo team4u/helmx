@@ -5,9 +5,9 @@
 import {
   omitUndefined,
   pickDefinedFields,
-  MAX_CONTEXT_REFERENCES_PER_INPUT, isPlainObject,
+  MAX_CONTEXT_REFERENCES_PER_INPUT, isJsonObject, isPlainObject,
   type ContextReference, type ConversationInput, type ConversationInputChannel,
-  type ConversationLive, type InputOrigin, type QueuedConversationInput, type WhenBusy,
+  type ConversationLive, type HubActivityCounts, type InputOrigin, type QueuedConversationInput, type WhenBusy,
 } from '@helmx/protocol'
 import { contextReferenceViolation } from '../shared/conversation-shape.js'
 import type { LiveCompactionFailureShape, LiveCompactionShape } from './context-usage.js'
@@ -29,17 +29,9 @@ export interface InboxItemShape {
   entry?: { kind?: string; data?: unknown }
 }
 
-export interface HelmxInputMeta {
-  id?: string
-  text?: string
-  origin?: InputOrigin
-  whenBusy?: WhenBusy
-  createdAt?: number
-  meta?: Record<string, unknown>
-  attachments?: unknown
-  references?: unknown
-  channel?: unknown
-}
+export const emptyActivity = (): HubActivityCounts => ({
+  activeConversations: 0, activeCompactions: 0, queuedConversations: 0, settlingConversations: 0,
+})
 
 export class ConversationMirror {
   detach: (() => void) | undefined
@@ -60,7 +52,6 @@ export class ConversationMirror {
   pendingSettlementDispatch: Promise<void> | undefined
   settledWaiters: Array<() => void> = []
   lastEmittedEntry = 0
-  lastSeenEntryId = 0
   pendingLive: ConversationLive | 'dirty' | undefined
   liveTimer: ReturnType<typeof setTimeout> | undefined
   lastEmittedLive: ConversationLive | undefined
@@ -70,25 +61,29 @@ export class ConversationMirror {
   lastAssistantEntryId: number | undefined
   pendingAskCount = 0
   readonly steerListeners = new Set<() => void>()
-  busyActive: 0 | 1 = 0
-  busyCompactions = 0
-  busyQueued: 0 | 1 = 0
-  busySettling: 0 | 1 = 0
+  readonly activity = emptyActivity()
   queued?: { inbox: readonly InboxItemShape[]; inputs: QueuedConversationInput[] }
 
   track(input: ConversationInput): void {
     const existing = this.trackedInputs.get(input.id)
-    this.trackedInputs.set(input.id, existing ? mergeInputMeta(existing, input) : input)
+    if (!existing) {
+      this.trackedInputs.set(input.id, input)
+      return
+    }
+    const merged = { ...input }
+    for (const key of ['meta', 'attachments', 'references', 'whenBusy', 'channel'] as const) {
+      if (input[key] === undefined && existing[key] !== undefined) Object.assign(merged, { [key]: existing[key] })
+    }
+    this.trackedInputs.set(input.id, merged)
   }
 
   adoptInbox(items: readonly InboxItemShape[]): void {
     this.inbox = items
     for (const { mode, entry, id } of items) {
-      if (mode === 'write' || entry?.kind !== 'helmx.input') continue
-      const data = entry.data as HelmxInputMeta | undefined
-      if (typeof data?.id !== 'string' || typeof data.text !== 'string') continue
-      this.submissionIndex.set(id, data.id)
-      this.track(inputFromMeta(data))
+      const input = mode !== 'write' && inputOf(entry)
+      if (!input) continue
+      this.submissionIndex.set(id, input.id)
+      this.track(input)
     }
   }
 
@@ -144,7 +139,7 @@ export class ConversationMirror {
     for (const { id, mode, entry } of this.inbox ?? []) {
       if (mode === 'write') continue
       submissions.add(id)
-      const data = entry?.data as HelmxInputMeta | undefined
+      const data = entry?.data as { id?: unknown } | undefined
       const request = entry?.kind === 'helmx.input' && typeof data?.id === 'string' ? data.id : this.submissionIndex.get(id)
       if (request !== undefined) requests.add(request)
     }
@@ -198,29 +193,26 @@ export function normalizeContextReferences(raw: unknown): ContextReference[] | u
   return out.length > 0 ? out : undefined
 }
 
-export function inputFromMeta(meta: HelmxInputMeta): ConversationInput {
-  const channel = normalizeInputChannel(meta.channel)
-  const references = normalizeContextReferences(meta.references)
-  return {
-    id: meta.id!,
-    text: meta.text!,
-    origin: meta.origin ?? 'human',
-    ...(typeof meta.whenBusy === 'string' ? { whenBusy: meta.whenBusy } : {}),
-    createdAt: meta.createdAt ?? Date.now(),
-    ...(isPlainObject(meta.meta) ? { meta: meta.meta } : {}),
-    ...(Array.isArray(meta.attachments) ? { attachments: meta.attachments as ConversationInput['attachments'] } : {}),
-    ...(references !== undefined ? { references } : {}),
-    ...(channel !== undefined ? { channel } : {}),
-  }
+export function publicInputOrigin(value: unknown): InputOrigin {
+  return value === 'agent' || value === 'trigger' ? value : 'human'
 }
 
-export function mergeInputMeta(existing: ConversationInput, rebuilt: ConversationInput): ConversationInput {
-  return {
-    ...rebuilt,
-    ...(existing.meta !== undefined && rebuilt.meta === undefined ? { meta: existing.meta } : {}),
-    ...(existing.attachments !== undefined && rebuilt.attachments === undefined ? { attachments: existing.attachments } : {}),
-    ...(existing.references !== undefined && rebuilt.references === undefined ? { references: existing.references } : {}),
-    ...(existing.whenBusy !== undefined && rebuilt.whenBusy === undefined ? { whenBusy: existing.whenBusy } : {}),
-    ...(existing.channel !== undefined && rebuilt.channel === undefined ? { channel: existing.channel } : {}),
-  }
+/** One decoder for committed entries, startup recovery and the live inbox. */
+export function inputOf(entry: { kind?: string; data?: unknown } | undefined, previewAt?: number): ConversationInput | undefined {
+  if (entry?.kind !== 'helmx.input') return undefined
+  const preview = previewAt !== undefined
+  const valid = preview ? isPlainObject : isJsonObject
+  if (!valid(entry.data)) return undefined
+  const { id, text, origin, createdAt, whenBusy, meta, attachments, references, channel } = entry.data
+  if (typeof id !== 'string' || typeof text !== 'string') return undefined
+  return omitUndefined({
+    id, text,
+    origin: preview ? publicInputOrigin(origin) : (origin ?? 'human') as InputOrigin,
+    createdAt: preview ? (typeof createdAt === 'number' && Number.isFinite(createdAt) ? createdAt : previewAt) : (createdAt ?? Date.now()) as number,
+    whenBusy: !preview && typeof whenBusy === 'string' ? whenBusy as WhenBusy : undefined,
+    meta: isPlainObject(meta) ? meta : undefined,
+    attachments: Array.isArray(attachments) && (!preview || attachments.length) ? attachments : undefined,
+    references: normalizeContextReferences(references),
+    channel: normalizeInputChannel(channel),
+  })
 }

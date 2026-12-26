@@ -5,13 +5,14 @@ import { join } from 'node:path'
 import { describe, it } from 'vitest'
 import { fauxAssistantMessage } from '@earendil-works/pi-ai/providers/faux'
 import { openNodeSqliteDatabase } from '@earendil-works/chord/sqlite/node'
+import type { PluginSessionDocHandle } from '@helmx/protocol'
 import { openHelmxDatabase } from '../src/runtime/sqlite.js'
 import { purgeUnreferencedTombstones } from '../src/runtime/store/pi-gc.js'
 import { collectReachableConversationIds, collectReclaimableTombstonedIds } from '../src/runtime/conversation-reachability.js'
 import { createDiagnosticEmitter } from '../src/runtime/diagnostics.js'
 import { withResource, useTempDir } from './helpers.js'
 import { withRawDb } from './helpers/store-fixture.js'
-import { submitAndWait, openRuntime } from './helpers/runtime-fixture.js'
+import { submitAndWait, openRuntime, openTestRuntime } from './helpers/runtime-fixture.js'
 
 const ZERO_COUNTS = { conversations: 0, entries: 0, tasks: 0, submissions: 0, documents: 0, documentRevisions: 0, recordIds: 0, artifacts: 0 }
 
@@ -46,6 +47,14 @@ function inspectConversationRows(dbPath: string, cid: number) {
 }
 
 describe('boot-time pi_* tombstone GC & reachability', () => {
+  it('keeps the upload authorization horizon separate from unbounded garbage collection', async (t) => {
+    const { conversations } = await openTestRuntime(t)
+    for (let id = 2; id <= 50; id++) conversations.recordForkSource(id, id - 1)
+    for (const [ancestor, expected] of [[50, true], [18, true], [17, false], [1, false], [51, false]] as const) {
+      assert.equal(conversations.isArtifactAuthorized(50, ancestor), expected, `ancestor ${ancestor}`)
+    }
+  })
+
   it('reachability walks >32 hops without truncation, terminates on cycles, and purges 7 pi_* tables + artifacts monotonically', async (t) => {
     const parents = new Map<number, number[]>()
     for (let id = 2; id <= 50; id++) parents.set(id, [id - 1])
@@ -80,29 +89,41 @@ describe('boot-time pi_* tombstone GC & reachability', () => {
       assert.ok((await rt2.conversations.createConversation({ title: 'after-gc' })).id >= nextIdBefore)
     })
 
-    const after1 = inspectConversationRows(dbPath, 1)
-    const after2 = inspectConversationRows(dbPath, conv2Id)
-    assert.deepEqual(after1.counts, ZERO_COUNTS)
-    assert.deepEqual(after2.counts, ZERO_COUNTS)
-    assert.ok(after1.tombstoned && after2.tombstoned && after1.nextId >= nextIdBefore)
-    assert.equal(existsSync(join(dir, 'artifacts', '1')), false)
-    assert.equal(existsSync(join(dir, 'artifacts', String(conv2Id))), false)
+    for (const id of [1, conv2Id]) {
+      const after = inspectConversationRows(dbPath, id)
+      assert.deepEqual(after.counts, ZERO_COUNTS)
+      assert.ok(after.tombstoned && after.nextId >= nextIdBefore)
+      assert.equal(existsSync(join(dir, 'artifacts', String(id))), false)
+    }
   })
 
   it('protects multi-hop forked ancestors & unmirrored forks, purges chain + disk artifacts, and fails safe on schema mismatch', async (t) => {
     const dir = useTempDir(t, 'helmx-pi-gc-fork-')
     const dbPath = join(dir, 'state.sqlite')
+    const privateRows = (id: number) => withRawDb(dbPath, db => db.prepare(
+      "SELECT value FROM helmx_plugin_session_docs WHERE plugin_id = 'test:private' AND conversation_id = ?",
+    ).all(id).length, true)
     const { idA, idB, idC } = await withResource(openRuntime(dir), async (rt1) => {
       rt1.__faux.setResponses([fauxAssistantMessage('ancestor A secret answer'), fauxAssistantMessage('middle hop B answer'), fauxAssistantMessage('leaf C answer')])
       const convA = await rt1.conversations.createConversation({ title: 'A' })
-      await rt1.conversations.submitInput(convA.id, 'prompt A'); await rt1.conversations.waitForIdle(convA.id)
+      await submitAndWait(rt1.conversations, convA.id, 'prompt A')
       await rt1.artifacts.writeUploaded(convA.id, { name: 'a-note.txt', bytes: Buffer.from('shared'), mimeType: 'text/plain' })
       const convB = await rt1.conversations.forkConversation(convA.id)
-      await rt1.conversations.submitInput(convB.id, 'prompt B'); await rt1.conversations.waitForIdle(convB.id)
+      await submitAndWait(rt1.conversations, convB.id, 'prompt B')
       const convC = await rt1.conversations.forkConversation(convB.id)
-      await rt1.conversations.submitInput(convC.id, 'prompt C'); await rt1.conversations.waitForIdle(convC.id)
+      await submitAndWait(rt1.conversations, convC.id, 'prompt C')
+      let privateDoc!: PluginSessionDocHandle<number>
+      await rt1.plugins.register({
+        id: 'test:private',
+        definePlugin(ctx) { privateDoc = ctx.sessionDoc('notes', 0) },
+      })
+      for (const { id } of [convA, convB, convC]) privateDoc.set(id, 1)
+      await privateDoc.flush()
+      await rt1.plugins.disable('test:private')
+      assert.deepEqual([convA, convB, convC].map(c => privateRows(c.id)), [1, 1, 1])
       await rt1.conversations.deleteConversation(convA.id)
       await rt1.conversations.deleteConversation(convB.id)
+      assert.deepEqual([convA, convB, convC].map(c => privateRows(c.id)), [0, 0, 1])
       return { idA: convA.id, idB: convB.id, idC: convC.id }
     })
 
@@ -112,7 +133,9 @@ describe('boot-time pi_* tombstone GC & reachability', () => {
       assert.match(texts, /middle hop B answer/)
       assert.ok(inspectConversationRows(dbPath, idA).counts.conversations === 1 && inspectConversationRows(dbPath, idA).counts.artifacts === 1)
       assert.ok(inspectConversationRows(dbPath, idB).counts.conversations === 1)
+      assert.deepEqual([idA, idB, idC].map(privateRows), [0, 0, 1])
       await rt2.conversations.deleteConversation(idC)
+      assert.equal(privateRows(idC), 0)
     })
 
     // Unmirrored fork D protects ancestor A while B & C purge

@@ -2,7 +2,6 @@ import { BACKGROUND_CONTEXT, type Context } from '@earendil-works/chord/context'
 import { boundOutput } from '@earendil-works/chord/output'
 import type { Conversation, EntryId, EntryRecord } from '@earendil-works/pi-durable'
 import {
-  omitUndefined,
   HelmxError,
   isPlainObject,
   type ConversationEntry,
@@ -12,7 +11,7 @@ import {
   type ConversationLiveModelIdentity,
   type QueuedConversationInput,
 } from '@helmx/protocol'
-import { normalizeContextReferences, normalizeInputChannel, type LiveStateShape } from './conversation-mirror.js'
+import { inputOf, type LiveStateShape } from './conversation-mirror.js'
 
 export interface EntryRecordLike {
   readonly id: number
@@ -71,18 +70,6 @@ export function toConversationEntry(record: EntryRecordLike): ConversationEntry 
   return entry
 }
 
-function concatStreamedBlocks(message: unknown, blockType: 'text' | 'thinking'): string {
-  const content = message && typeof message === 'object' ? (message as { content?: unknown }).content : undefined
-  if (!Array.isArray(content)) return ''
-  let out = ''
-  for (const b of content) {
-    if (b && typeof b === 'object' && (b as Record<string, unknown>)['type'] === blockType && typeof (b as Record<string, unknown>)[blockType] === 'string') {
-      out += (b as Record<string, string>)[blockType]!
-    }
-  }
-  return out
-}
-
 const normalizeThinking = (v: unknown): string | undefined => {
   if (typeof v !== 'string') return undefined
   const t = v.trim()
@@ -108,53 +95,51 @@ function liveModelOf(message: unknown, fallback?: ConversationLiveModelIdentity)
   return fallback ? buildModelIdentity(fallback.provider, fallback.model, normalizeThinking(fallback.thinkingLevel)) : undefined
 }
 
-function liveMessageOf(message: unknown): ConversationLiveMessage | undefined {
+function liveBlocksOf(message: unknown) {
+  let text = '', thinking = ''
   const content = message && typeof message === 'object' ? (message as { content?: unknown }).content : undefined
-  if (!Array.isArray(content)) return undefined
+  if (!Array.isArray(content)) return { text, thinking }
   const blocks: ConversationLiveMessage['content'] = []
   for (const raw of content) {
     if (!raw || typeof raw !== 'object') continue
     const b = raw as { type?: unknown; text?: unknown; thinking?: unknown; name?: unknown; arguments?: unknown }
-    if (b.type === 'text' && typeof b.text === 'string') blocks.push({ type: 'text', text: b.text })
-    else if (b.type === 'thinking' && typeof b.thinking === 'string') blocks.push({ type: 'thinking', thinking: b.thinking })
-    else if (b.type === 'toolCall' && typeof b.name === 'string') blocks.push({ type: 'toolCall', name: b.name, ...('arguments' in b ? { arguments: b.arguments } : {}) })
+    if (b.type === 'text' && typeof b.text === 'string') {
+      text += b.text
+      blocks.push({ type: 'text', text: b.text })
+    } else if (b.type === 'thinking' && typeof b.thinking === 'string') {
+      thinking += b.thinking
+      blocks.push({ type: 'thinking', thinking: b.thinking })
+    } else if (b.type === 'toolCall' && typeof b.name === 'string') blocks.push({ type: 'toolCall', name: b.name, ...('arguments' in b ? { arguments: b.arguments } : {}) })
   }
-  if (blocks.length === 0) return undefined
+  if (blocks.length === 0) return { text, thinking }
   const out = (message as { usage?: { output?: unknown } }).usage?.output
-  return { content: blocks, ...(typeof out === 'number' && Number.isFinite(out) && out > 0 ? { usage: { output: out } } : {}) }
+  const projected = { content: blocks, ...(typeof out === 'number' && Number.isFinite(out) && out > 0 ? { usage: { output: out } } : {}) }
+  return { text, thinking, projected }
 }
 
 export function liveGenerationOf(
   generation: { attempt?: unknown; message?: unknown } | undefined,
   runTaskId: unknown,
   observedModel?: ConversationLiveModelIdentity,
+  blocks?: ReturnType<typeof liveBlocksOf>,
 ): ConversationLiveGeneration | undefined {
   if (!generation || typeof generation !== 'object') return undefined
   const { attempt, message: rawMsg } = generation
   if (typeof attempt !== 'number' || !Number.isInteger(attempt) || attempt <= 0) return undefined
   if (typeof runTaskId !== 'number' || !Number.isInteger(runTaskId) || runTaskId <= 0) return undefined
-  const model = liveModelOf(rawMsg, observedModel), message = liveMessageOf(rawMsg)
+  const model = liveModelOf(rawMsg, observedModel)
+  const message = (blocks ?? liveBlocksOf(rawMsg)).projected
   return { taskId: runTaskId, attempt, ...(model !== undefined ? { model } : {}), ...(message !== undefined ? { message } : {}) }
 }
 
 export function deriveQueuedInputs(inboxItems: ReadonlyArray<InboxItemLike> | undefined, fallbackCreatedAt: number): QueuedConversationInput[] {
   const out: QueuedConversationInput[] = []
   for (const item of inboxItems ?? []) {
-    if ((item.mode !== 'steer' && item.mode !== 'followUp') || item.entry?.kind !== 'helmx.input') continue
+    if (item.mode !== 'steer' && item.mode !== 'followUp') continue
     const submissionId = Number(item.id)
     if (!Number.isSafeInteger(submissionId) || submissionId <= 0) continue
-    const d = isPlainObject(item.entry.data) ? item.entry.data : undefined
-    if (!d || typeof d['id'] !== 'string' || typeof d['text'] !== 'string') continue
-    const attachments = Array.isArray(d['attachments']) && d['attachments'].length > 0 ? (d['attachments'] as QueuedConversationInput['attachments']) : undefined
-    const references = normalizeContextReferences(d['references'])
-    const channel = normalizeInputChannel(d['channel'])
-    const meta = isPlainObject(d['meta']) ? d['meta'] : undefined
-    out.push({
-      id: d['id'], submissionId, text: d['text'], mode: item.mode,
-      origin: d['origin'] === 'agent' || d['origin'] === 'trigger' ? d['origin'] : 'human',
-      createdAt: typeof d['createdAt'] === 'number' && Number.isFinite(d['createdAt']) ? d['createdAt'] : fallbackCreatedAt,
-      ...omitUndefined({ attachments, references, channel, meta }),
-    })
+    const input = inputOf(item.entry, fallbackCreatedAt)
+    if (input) out.push({ ...input, submissionId, mode: item.mode })
   }
   return out.sort((a, b) => (a.mode === 'steer' ? 0 : 1) - (b.mode === 'steer' ? 0 : 1))
 }
@@ -226,14 +211,15 @@ export function deriveConversationLive(
       ...(input !== undefined ? { input } : {}), ...(result ? { result } : {}),
     })
   }
-  const thinking = concatStreamedBlocks(src.generation?.message, 'thinking')
+  const blocks = liveBlocksOf(src.generation?.message)
+  const { text, thinking } = blocks
   const runTaskId = src.run?.taskId
   const matchingActive = activeObserved && typeof runTaskId === 'number' && Number.isInteger(runTaskId) && runTaskId > 0 && activeObserved.taskId === runTaskId ? activeObserved : undefined
   const rawGen = src.generation ?? (matchingActive ? { attempt: matchingActive.attempt } : undefined)
-  const generation = liveGenerationOf(rawGen, runTaskId, matchingActive && rawGen?.attempt === matchingActive.attempt ? matchingActive.model : undefined)
+  const generation = liveGenerationOf(rawGen, runTaskId, matchingActive && rawGen?.attempt === matchingActive.attempt ? matchingActive.model : undefined, blocks)
   const queuedInputs = precomputedQueuedInputs ?? deriveQueuedInputs(inboxItems, updatedAt)
   return {
-    conversationId, text: concatStreamedBlocks(src.generation?.message, 'text'),
+    conversationId, text,
     ...(thinking ? { thinking } : {}), tools,
     ...(generation !== undefined ? { generation } : {}),
     ...(queuedInputs.length > 0 ? { queuedInputs } : {}),

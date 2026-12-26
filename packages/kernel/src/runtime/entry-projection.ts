@@ -1,4 +1,5 @@
-import { omitUndefined, type ConversationEntry } from '@helmx/protocol'
+import { isJsonObject as isObj, omitUndefined, type ConversationEntry } from '@helmx/protocol'
+import { publicInputOrigin } from './conversation-mirror.js'
 
 const SIGNATURE_KEYS: ReadonlySet<string> = new Set(['thinkingSignature', 'textSignature', 'thoughtSignature'])
 export const TOOL_RESULT_TRUNCATE_THRESHOLD_CHARS = 1536
@@ -12,7 +13,6 @@ const COMPACT_TEXT_MAX_CHARS = 400
 const COMPACT_TOOL_ARGS_MAX_CHARS = 240
 const COMPACT_TOOL_RESULT_MAX_CHARS = 200
 
-const isObj = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === 'object' && !Array.isArray(v)
 const isPlainTextContent = (c: unknown): c is string | ReadonlyArray<{ type: 'text'; text: string }> =>
   typeof c === 'string' || (Array.isArray(c) && c.every((b) => isObj(b) && b['type'] === 'text' && typeof b['text'] === 'string'))
 const isImageBlock = (b: unknown): b is { type: 'image'; mimeType: string } => isObj(b) && b['type'] === 'image' && typeof b['mimeType'] === 'string'
@@ -74,21 +74,14 @@ function truncatePlainText(text: string): { text: string; totalChars: number; to
 
 function projectToolResultMessage(message: unknown): unknown {
   if (!isObj(message) || (message['role'] !== 'toolResult' && message['role'] !== 'tool')) return message
-  const content = message['content']
-  if (Array.isArray(content) && content.some(isImageBlock)) {
-    const blocks = content.map((b) => (isImageBlock(b) ? { type: 'text' as const, text: `[image: ${b.mimeType}]` } : b))
-    if (isPlainTextContent(blocks)) {
-      const text = combinedTextOf(blocks)
-      if (shouldTruncateToolText(text)) {
-        const t = truncatePlainText(text)
-        return { ...message, content: [{ type: 'text', text: t.text }], truncated: true as const, totalChars: t.totalChars, totalLines: t.totalLines }
-      }
-    }
-    return { ...message, content: blocks, truncated: true as const }
+  const raw = message['content']
+  const content = Array.isArray(raw) && raw.some(isImageBlock)
+    ? raw.map(block => isImageBlock(block) ? { type: 'text', text: `[image: ${block.mimeType}]` } : block)
+    : raw
+  const text = isPlainTextContent(content) ? combinedTextOf(content) : undefined
+  if (text === undefined || !shouldTruncateToolText(text)) {
+    return raw === content ? message : { ...message, content, truncated: true }
   }
-  if (!isPlainTextContent(content)) return message
-  const text = combinedTextOf(content)
-  if (!shouldTruncateToolText(text)) return message
   const t = truncatePlainText(text)
   return {
     ...message, content: typeof content === 'string' ? t.text : [{ type: 'text', text: t.text }],
@@ -215,7 +208,7 @@ function projectPublicInput(entry: ConversationEntry, view: 'full' | 'compact'):
   const fields: Record<string, unknown> = {
     id: typeof id === 'string' && id.length <= 128 ? id : undefined,
     text: typeof text === 'string' ? text : '',
-    origin: origin === 'agent' || origin === 'trigger' ? origin : 'human',
+    origin: publicInputOrigin(origin),
     createdAt: typeof createdAt === 'number' ? createdAt : undefined,
     whenBusy: whenBusy === 'steer' || whenBusy === 'followUp' || whenBusy === 'reject' ? whenBusy : undefined,
     ...truncation,

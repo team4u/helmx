@@ -59,45 +59,34 @@ const settlesWithin = <T>(p: Promise<T>, label: string, ms = 2_000): Promise<T> 
   withTimeout(p, ms, `${label}: promise did not settle within ${ms}ms (hang regression)`)
 
 describe('Ask lifecycle: synchronous & async settlement', () => {
-  it('synchronous cancelAsk(superseded) and answerAsk inside ask.upsert settle without hanging', async (t) => {
-    const { store } = await openService(t)
-    let hookSup!: AskService
-    hookSup = new AskService({
-      store,
-      onEvent: (type, payload) => { if (type === 'ask.upsert') void hookSup.cancelAsk((payload as { id: string }).id, 'superseded') },
-      onConvPendingChanged: () => {},
+  it.for([
+    { status: 'superseded', answers: {} },
+    { status: 'answered', answers: { x: 'sync answer' } },
+  ] as const)('synchronous $status inside ask.upsert settles without hanging', async ({ status, answers }, t) => {
+    const { service, store } = await openService(t, {
+      onEvent(type, payload) {
+        if (type !== 'ask.upsert') return
+        const { id } = payload as { id: string }
+        if (status === 'answered') void service.answerAsk(id, { answers })
+        else void service.cancelAsk(id, status)
+      },
     })
-    const sup = await settlesWithin(hookSup.createAsk(BASE_SPEC), 'sync superseded')
-    assert.deepEqual([sup.status, sup.answers, store.getAsk(sup.id)!.status], ['superseded', {}, 'superseded'])
-
-    let hookAns!: AskService
-    hookAns = new AskService({
-      store,
-      onEvent: (type, payload) => { if (type === 'ask.upsert') void hookAns.answerAsk((payload as { id: string }).id, { answers: { x: 'sync answer' } }) },
-      onConvPendingChanged: () => {},
-    })
-    const ans = await settlesWithin(hookAns.createAsk(BASE_SPEC), 'sync answer')
-    assert.deepEqual([ans.status, ans.answers], ['answered', { x: 'sync answer' }])
+    const result = await settlesWithin(service.createAsk(BASE_SPEC), status)
+    assert.deepEqual(result, { id: result.id, status, answers })
+    assert.equal(store.getAsk(result.id)?.status, status)
   })
 
-  it('all three terminal outcomes resolve accurately; validation and sync putAsk failures reject without leaking waiters', async (t) => {
+  it.for(['answered', 'cancelled', 'superseded'] as const)('resolves %s with its terminal answers', async (status, t) => {
+    const { service, pending } = await openService(t, { validateConversation: (id) => id === 1 })
+    const { id, result } = await pending({ ...BASE_SPEC, title: status })
+    if (status === 'answered') await service.answerAsk(id, { answers: { x: 'ok' } })
+    else await service.cancelAsk(id, status)
+    assert.equal(typeof id, 'string')
+    assert.deepEqual(await settlesWithin(result, status), { id, status, answers: status === 'answered' ? { x: 'ok' } : {} })
+  })
+
+  it('validation and sync putAsk failures reject without leaking waiters', async (t) => {
     const { service, pending, store } = await openService(t, { validateConversation: (id) => id === 1 })
-
-    const outcomes: Array<['answered' | 'cancelled' | 'superseded', Record<string, string>]> = [
-      ['answered', { x: 'ok' }],
-      ['cancelled', {}],
-      ['superseded', {}],
-    ]
-    for (const [status, expected] of outcomes) {
-      const { id, result: p } = await pending({ ...BASE_SPEC, title: status })
-      if (status === 'answered') await service.answerAsk(id, { answers: { x: 'ok' } })
-      else await service.cancelAsk(id, status)
-      const res = await settlesWithin(p, status)
-      assert.equal(res.status, status)
-      assert.deepEqual(res.answers, expected)
-      assert.equal(typeof res.id, 'string')
-    }
-
     // Validation failures
     await assertRejectsCode(() => service.createAsk({ ...BASE_SPEC, inputSchema: { type: 'array' } }), 'validation_error')
     await assertRejectsCode(() => service.createAsk({ ...BASE_SPEC, conversationId: 424242 }), 'not_found')
@@ -115,11 +104,10 @@ describe('Ask lifecycle: synchronous & async settlement', () => {
     assert.deepEqual([cancelled.status, cancelled.answers], ['cancelled', {}])
 
     // Synchronous putAsk failure reclaims waiter cleanly
-    const raw = store as unknown as { putAsk: (row: unknown) => void }
-    const origPut = raw.putAsk.bind(store)
-    raw.putAsk = () => { throw new HelmxError('store_flush_failed', 'simulated persist failure', 500) }
+    const origPut = store.putAsk
+    store.putAsk = () => { throw new HelmxError('store_flush_failed', 'simulated persist failure', 500) }
     await assertRejectsCode(() => service.createAsk(BASE_SPEC), 'store_flush_failed')
-    raw.putAsk = origPut
+    store.putAsk = origPut
     assert.equal(service.listAsks('pending').length, 0)
     const { result: okP } = await pending()
     await service.answerAsk(service.listAsks('pending')[0]!.id, { answers: { x: 'v' } })
@@ -225,29 +213,15 @@ describe('Ask persistence & event publish failures: never return false success',
     restore()
   })
 
-  it('terminal sync putAsk throw and ask.resolved publish throw both reject caller and createAsk waiter without hanging', async (t) => {
-    const { service, pending, store } = await openService(t)
-    const raw = store as unknown as { putAsk: (row: unknown) => void }
-    const origPut = raw.putAsk.bind(store)
-
-    const { id: askId, result: pAns } = await pending()
-    raw.putAsk = () => { throw new HelmxError('store_closed', 'sync write failure', 409) }
-    await assertRejectsCode(() => service.answerAsk(askId, { answers: { x: 'v' } }), 'store_closed')
-    await assertRejectsCode(() => settlesWithin(pAns, 'answer sync put fail'), 'store_closed')
-    raw.putAsk = origPut
-
-    const { result: pCan } = await pending({ ...BASE_SPEC, id: 'cancel-put-fail', title: 'cancel' })
-    raw.putAsk = () => { throw new HelmxError('store_closed', 'sync write failure', 409) }
-    await assertRejectsCode(() => service.cancelAsk('cancel-put-fail'), 'store_closed')
-    await assertRejectsCode(() => settlesWithin(pCan, 'cancel sync put fail'), 'store_closed')
-    raw.putAsk = origPut
-
-    const { service: failing, pending: pendingEvent } = await openService(t, {
-      onEvent: (type) => { if (type === 'ask.resolved') throw new Error('event publish fault') },
+  it.for(['answer', 'cancel', 'publish'] as const)('%s fault rejects the caller and waiter without hanging', async (fault, t) => {
+    const { service, pending, store } = await openService(t, {
+      onEvent(type) { if (fault === 'publish' && type === 'ask.resolved') throw new Error('event publish fault') },
     })
-    const { id: evtAskId, result: pEvt } = await pendingEvent()
-    await assert.rejects(() => failing.answerAsk(evtAskId, { answers: { x: 'v' } }), /event publish fault/)
-    await assert.rejects(() => settlesWithin(pEvt, 'event publish failed'), /event publish fault/)
+    const { id, result } = await pending(fault === 'cancel' ? { ...BASE_SPEC, id: 'cancel-put-fail', title: 'cancel' } : BASE_SPEC)
+    if (fault !== 'publish') store.putAsk = () => { throw new HelmxError('store_closed', 'sync write failure', 409) }
+    const failure = fault === 'publish' ? /event publish fault/ : isHelmxError('store_closed', 409, 'sync write failure')
+    const caller = fault === 'cancel' ? service.cancelAsk(id) : service.answerAsk(id, { answers: { x: 'v' } })
+    await Promise.all([assert.rejects(caller, failure), assert.rejects(settlesWithin(result, fault), failure)])
   })
 })
 
@@ -276,43 +250,43 @@ describe('Ask pre-allocated ID, CAS expectedStateSeq & corruption handling', () 
     await assertRejectsCode(() => service.createAsk({ ...BASE_SPEC, id: 'dup-2' }), 'ask_id_conflict', 409)
   })
 
-  it('CAS expectedStateSeq: stale client seq 409, live seq advance supersedes, unwatermarked guard, concurrent race settles once', async (t) => {
-    const { service, pending, store } = await openService(t)
+  it.for([
+    { title: 'CAS', declared: 10, stale: 9, client: 10, x: 'v' },
+    { title: 'CAS omitted', declared: 5, x: 'v' },
+    { title: 'cas-match', declared: 5, live: 5, client: 5, x: 'ok' },
+    { title: 'cas-client-only', live: 6, stale: 5, client: 6, x: 'fresh' },
+  ] satisfies { title: string; declared?: number; live?: number; stale?: number; client?: number; x: string }[])(
+    '$title checks the client watermark before accepting one answer', async ({ title, declared, live, stale, client, x }, t) => {
+      const { service, pending, store } = await openService(t)
+      if (live !== undefined) {
+        store.upsertConv(makeConvMeta(1, { stateChangeSeq: live, model: '' }))
+        await store.flushPublic()
+      }
+      const { id, result } = await pending({ ...BASE_SPEC, title, id: live ? title : undefined, expectedStateSeq: declared })
+      if (stale !== undefined) {
+        const error = await rejectsCode(service.answerAsk(id, { answers: { x: live ? 'old' : x }, expectedStateSeq: stale }), 'ask_state_conflict', 409)
+        assert.deepEqual(error.details, { askId: id, clientSeq: stale, ...(declared ? { storedSeq: declared } : { currentSeq: live }) })
+        assert.equal(store.getAsk(id)?.status, 'pending')
+      }
+      const response = { answers: { x }, ...(client === undefined ? {} : { expectedStateSeq: client }) }
+      assert.equal((await service.answerAsk(id, response)).status, 'answered')
+      assert.deepEqual(await settlesWithin(result, title), { id, status: 'answered', answers: { x } })
+    },
+  )
 
-    // 1. Static expectedStateSeq without conv row: stale 9 -> 409, matching 10 / omitted -> answered
-    const { id: askA, result: pa } = await pending({ ...BASE_SPEC, expectedStateSeq: 10, title: 'CAS' })
-    await rejectsCode(service.answerAsk(askA, { answers: { x: 'v' }, expectedStateSeq: 9 }), 'ask_state_conflict', 409)
-    assert.equal((await service.answerAsk(askA, { answers: { x: 'v' }, expectedStateSeq: 10 })).status, 'answered')
-    assert.equal((await settlesWithin(pa, 'matching seq')).status, 'answered')
-
-    const { result: pb } = await pending({ ...BASE_SPEC, expectedStateSeq: 5, title: 'CAS omitted' })
-    assert.equal((await service.answerAsk(service.listAsks('pending')[0]!.id, { answers: { x: 'v' } })).status, 'answered')
-    assert.equal((await settlesWithin(pb, 'omitted seq')).status, 'answered')
-
-    // 2. Live conversation stateChangeSeq atomics
+  it('live seq advance supersedes before conflict and concurrent answers settle once', async (t) => {
+    const { service, pending, store, events } = await openService(t)
     store.upsertConv(makeConvMeta(1, { stateChangeSeq: 5, model: '' }))
     await store.flushPublic()
-
-    const { result: p1 } = await pending({ ...BASE_SPEC, id: 'cas-match', expectedStateSeq: 5 })
-    assert.equal((await service.answerAsk('cas-match', { answers: { x: 'ok' }, expectedStateSeq: 5 })).status, 'answered')
-    assert.equal((await settlesWithin(p1, 'cas-match')).status, 'answered')
-
-    const { result: p2 } = await pending({ ...BASE_SPEC, id: 'cas-stale', expectedStateSeq: 5 })
+    const { result } = await pending({ ...BASE_SPEC, id: 'cas-stale', expectedStateSeq: 5 })
     store.upsertConv(makeConvMeta(1, { stateChangeSeq: 6, model: '' }))
     await store.flushPublic()
-    await assertRejectsCode(() => service.answerAsk('cas-stale', { answers: { x: 'late' }, expectedStateSeq: 5 }), 'ask_state_conflict', 409)
-    const s2 = await settlesWithin(p2, 'cas-stale')
-    assert.deepEqual([s2.status, s2.answers], ['superseded', {}])
+    const conflict = await rejectsCode(service.answerAsk('cas-stale', { answers: { x: 'late' }, expectedStateSeq: 5 }), 'ask_state_conflict', 409)
+    assert.deepEqual(conflict.details, { askId: 'cas-stale', storedSeq: 5, currentSeq: 6, status: 'superseded' })
+    assert.deepEqual(events.at(-1), { type: 'ask.resolved', payload: { askId: 'cas-stale', status: 'superseded', answers: {} } })
+    assert.deepEqual(await settlesWithin(result, 'cas-stale'), { id: 'cas-stale', status: 'superseded', answers: {} })
     assert.deepEqual([store.getAsk('cas-stale')!.status, store.getAsk('cas-stale')!.resultJson], ['superseded', undefined])
 
-    // 3. Unwatermarked ask + client seq vs live seq (6): 5 -> 409 pending, 6 -> answered
-    const { result: p3 } = await pending({ ...BASE_SPEC, id: 'cas-client-only' })
-    await assertRejectsCode(() => service.answerAsk('cas-client-only', { answers: { x: 'old' }, expectedStateSeq: 5 }), 'ask_state_conflict', 409)
-    assert.equal(store.getAsk('cas-client-only')!.status, 'pending')
-    assert.equal((await service.answerAsk('cas-client-only', { answers: { x: 'fresh' }, expectedStateSeq: 6 })).status, 'answered')
-    assert.deepEqual((await settlesWithin(p3, 'cas-client-only')).answers, { x: 'fresh' })
-
-    // 4. Concurrent answerAsk in same tick: exactly one wins, other gets ask_already_settled
     const { result: p4 } = await pending({ ...BASE_SPEC, id: 'cas-race', expectedStateSeq: 6 })
     const [first, second] = await Promise.allSettled([
       service.answerAsk('cas-race', { answers: { x: 'winner' }, expectedStateSeq: 6 }),
@@ -322,6 +296,7 @@ describe('Ask pre-allocated ID, CAS expectedStateSeq & corruption handling', () 
     assert.equal(second.status, 'rejected')
     assert.ok(second.reason instanceof HelmxError && second.reason.code === 'ask_already_settled')
     assert.deepEqual((await settlesWithin(p4, 'cas-race')).answers, { x: 'winner' })
+    assert.equal(events.filter(e => e.type === 'ask.resolved').length, 2)
   })
 
   it('corrupted AskRow specJson or status/conversationId skew throws store_data_corrupted', async (t) => {
