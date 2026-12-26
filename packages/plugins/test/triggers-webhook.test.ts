@@ -276,8 +276,9 @@ test('公开路由：HTTP 语义、body 限流/UTF-8、关闭态、isolated/dedi
   assert.equal((await callWebhook(h.host, 'hook', '', 'topsecret', { method: 'GET' })).status, 404)
 
   // targetConversationId / closing 409 / missing target 404
-  await wh(h, 'webhook_create', { id: 'direct', secret: 'topsecret', targetConversationId: 7 })
-  assert.equal((await callWebhook(h.host, 'direct', 'payload', 'topsecret')).status, 202)
+  await wh(h, 'webhook_create', { id: 'direct', secret: 'topsecret', targetConversationId: 7, replyToConversationId: 5 })
+  assert.equal((await callWebhook(h.host, 'direct', '{"replyToConversationId":6}', 'topsecret')).status, 202)
+  assert.equal(h.backend.dispatched.at(-1)!.replyToConversationId, 5)
   assert.equal(h.backend.dispatched.at(-1)!.targetConversationId, 7)
   h.backend.closing = true
   assert.equal((await callWebhook(h.host, 'direct', 'payload', 'topsecret')).status, 409)

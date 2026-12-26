@@ -4,7 +4,7 @@
 import { randomUUID } from 'node:crypto'
 import { pickDefinedFields, HelmxError, s, type Infer } from '@helmx/protocol'
 import {
-  TRIGGER_DELETE_OUTPUT, TRIGGER_ID_INPUT, TRIGGER_ID_SCHEMA, hasTargetPatch,
+  replyAddress, TRIGGER_DELETE_OUTPUT, TRIGGER_ID_INPUT, TRIGGER_ID_SCHEMA, hasTargetPatch,
   DEFAULT_TRIGGER_KEEP_LAST, MAX_DESCRIPTION, MAX_TRIGGER_KEEP_LAST,
   assertTriggerTargetPatchSyntax, mergeTriggerTargetPatch, pickTriggerTarget,
 } from '../contracts.js'
@@ -25,6 +25,7 @@ const CRON_BASE_INPUT_SCHEMA = s.object({
   catchUp: s.optional(s.boolean()),
   description: s.optional(s.string({ maxLength: MAX_DESCRIPTION, description: 'Job description (empty string clears description on update)' })),
   timezone: s.optional(s.string({ description: 'IANA timezone name (e.g. Asia/Shanghai; defaults to UTC)' })),
+  replyToConversationId: replyAddress,
   targetConversationId: s.optional(s.integer({
     minimum: 1, maximum: Number.MAX_SAFE_INTEGER,
     description: 'Explicit existing conversation ID to deliver into with followUp (mutually exclusive with mode/profileId/keepLast)',

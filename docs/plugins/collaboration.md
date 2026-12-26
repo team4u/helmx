@@ -120,7 +120,7 @@
 
 ## 向个人助手发送项目事件
 
-只有在本轮用户或已配置的触发器（`trigger`）明确要求通知时，有效项目成员会话才能调用 `builtin:collaboration.brief_assistant`。提供当前项目 `scope`、本轮原始输入的 `sourceEntryId`、简短的 `summary` 和明确指定的 `assistantConversationId`。收件人必须是独立的 `@assistant` 顶层人类会话。收件人必填。系统不会按默认或最近使用的会话投递。
+只有在本轮用户或已配置的触发器（`trigger`）明确要求通知时，有效项目成员会话才能调用 `builtin:collaboration.brief_assistant`。提供当前项目 `scope`、本轮原始输入的 `sourceEntryId`、简短的 `summary` 和明确指定的 `assistantConversationId`。收件人必须是独立的 `@assistant` 顶层人类会话。用户发送时用 `@` 选择一个具体的会话，触发器则在配置中指定 `replyToConversationId`。原始输入必须与本次的收件人一致。只写号码、只提角色、引用多个会话或在 Webhook 正文中提供地址都不能确定收件人。系统不会按默认或最近使用的会话投递。
 
 例如，你有日程和开发两个个人助手会话，默认打开日程。若发布触发器明确要求通知开发会话，就必须传开发会话的编号。之后更改默认打开位置也不会改变收件人。
 

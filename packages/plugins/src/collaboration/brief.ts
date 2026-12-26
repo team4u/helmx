@@ -1,5 +1,5 @@
 import {
-  CORE_CONVERSATION_GROUPS, HelmxError, isConversationArchived, isJsonObject, s, type HelmxPluginContext, type Infer,
+  CORE_CONVERSATION_GROUPS, CORE_CONVERSATION_REF_PROVIDER, HelmxError, isConversationArchived, isJsonObject, s, type HelmxPluginContext, type Infer,
 } from '@helmx/protocol'
 import { isPersonalAssistant } from '../assistant.js'
 import { readEntry } from './anchors.js'
@@ -23,7 +23,7 @@ export function registerBrief(ctx: HelmxPluginContext) {
   const destinations = ctx.sessionDoc<Record<string, { target: number; fingerprint: string }>>('brief-destinations', {})
   ctx.action<Infer<typeof inputSchema>, Infer<typeof outputSchema>>({
     id: 'brief_assistant', scope: { topLevelOnly: true }, exposeToPrompt: false, inputSchema, outputSchema,
-    description: 'Relay a requested project alert to the independent assistant conversation specified by the user or trigger. Never infer a destination from recent activity. Cite the original input entry. Never relay a peer message, use for routine progress or duplicate an assigned work report. A receipt confirms admission only.',
+    description: 'Relay a requested project alert to the independent assistant conversation referenced by the user or configured as replyToConversationId on the trigger. Never infer a destination from recent activity. Cite the original input entry. Never relay a peer message, use for routine progress or duplicate an assigned work report. A receipt confirms admission only.',
     async handler(input, context) {
       const { scope, assistantConversationId: target, sourceEntryId } = input
       const source = caller(input.conversationId, context)
@@ -42,6 +42,15 @@ export function registerBrief(ctx: HelmxPluginContext) {
       if (event.kind !== 'helmx.input' || !isJsonObject(data) || !['human', 'trigger'].includes(String(data.origin)) ||
         (context.authKind !== 'user' && !context.turnInputs?.some(i => i.origin === data.origin && i.id === data.id))) {
         throw new HelmxError('brief_source_invalid', 'Cite the current human or trigger input. Use report for delegated work.', 409)
+      }
+      // Verify the address on the original input before reserving its one delivery slot.
+      if (data.origin === 'trigger') {
+        if (!isJsonObject(data.meta) || data.meta.replyToConversationId !== target) throw changed()
+      } else {
+        const references = Array.isArray(data.references) ? data.references : []
+        const addresses = references.filter(ref => isJsonObject(ref) && ref.provider === CORE_CONVERSATION_REF_PROVIDER)
+        if (addresses.length !== 1 || !isJsonObject(addresses[0]) || typeof addresses[0].id !== 'string' ||
+          addresses[0].id.trim().replace(/^#/, '') !== String(target)) throw changed()
       }
       const requestId = `collaboration:brief:${keyOf(scope.pluginId, scope.id, source, sourceEntryId)}`
       return provider.exclusive(async () => {

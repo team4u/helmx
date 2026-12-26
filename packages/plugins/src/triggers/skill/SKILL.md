@@ -16,6 +16,8 @@ By default, triggers run in **automated sessions** (`ownedBy: 'helmx'`, tagged `
 - **`mode: "dedicated"`**: reuses one persistent automated conversation dedicated to that trigger (`whenBusy: "followUp"`), ideal for stateful monitoring that remembers prior checks.
 - **`targetConversationId: <id>`**: mutually exclusive with `mode` / `profileId` / `keepLast`; delivers into an explicit existing conversation with `whenBusy: "followUp"` (never interrupts an active turn with `steer`; fails loudly if deleted).
 
+For requested project alerts, specify the user-designated return address as `replyToConversationId` alongside `targetConversationId`. Submit the target alone to remove the address. Webhook text cannot set this field.
+
 When the user wants delivery to an existing conversation, specify its `targetConversationId`. A profile only selects the role for automated runs. The conversation opened by default and recent activity do not identify a recipient.
 
 Scheduled cron ticks in automated modes (`isolated` / `dedicated`) skip overlapping fires while a previous run for that job is still `working` or `blocked` (recorded in `lastSkippedAt` / `lastSkipReason`).
@@ -25,8 +27,8 @@ Scheduled cron ticks in automated modes (`isolated` / `dedicated`) skip overlapp
 Inside Agent turns, always call these actions via `run_action({ actionId, input })` — never shell out to `helmx cron` via `bash`:
 
 - `builtin:triggers.cron_list` (`{}`) — list all cron jobs with `mode`, `nextRunAt`, `lastRunAt`, `lastError`, and `lastSkippedAt`. (CLI for terminals/scripts: `helmx cron list --json`)
-- `builtin:triggers.cron_create` (`{ id, schedule, text, timezone?, description?, enabled?, catchUp?, mode?, profileId?, keepLast?, targetConversationId? }`) — create a periodic cron job. (CLI for terminals/scripts: `helmx cron create`)
-- `builtin:triggers.cron_update` (`{ id, description?, schedule?, timezone?, text?, enabled?, catchUp?, mode?, profileId?, keepLast?, targetConversationId? }`) — update an existing cron job (at least one field besides `id` required; `description: ""` clears description; recomputes `nextRunAt` and reschedules timer while preserving run history). (CLI for terminals/scripts: `helmx cron update`)
+- `builtin:triggers.cron_create` (`{ id, schedule, text, timezone?, description?, enabled?, catchUp?, mode?, profileId?, keepLast?, targetConversationId?, replyToConversationId? }`) — create a periodic cron job. (CLI for terminals/scripts: `helmx cron create`)
+- `builtin:triggers.cron_update` (`{ id, description?, schedule?, timezone?, text?, enabled?, catchUp?, mode?, profileId?, keepLast?, targetConversationId?, replyToConversationId? }`) — update an existing cron job (at least one field besides `id` required; `description: ""` clears description; recomputes `nextRunAt` and reschedules timer while preserving run history). (CLI for terminals/scripts: `helmx cron update`)
 - `builtin:triggers.cron_delete` (`{ id }`) — delete a cron job. (CLI for terminals/scripts: `helmx cron delete`)
 - `builtin:triggers.cron_trigger` (`{ id }`) — manually deliver one trigger immediately (returns `{ triggered, conversationId }`). (CLI for terminals/scripts: `helmx cron trigger`)
 
@@ -42,6 +44,6 @@ Inside Agent turns, always call these actions via `run_action({ actionId, input 
 Inside Agent turns, call `webhook_list`, `webhook_update`, and `webhook_delete` via `run_action({ actionId, input })` — do not shell out to `helmx webhook` via `bash`:
 
 - `builtin:triggers.webhook_list` (`{}`) — list configured webhook endpoints (metadata only, no secrets). (CLI for terminals/scripts: `helmx webhook list --json`)
-- `builtin:triggers.webhook_update` (`{ id, description?, mode?, profileId?, keepLast?, targetConversationId? }`) — update webhook metadata or delivery target without touching its stored secret (at least one field besides `id` required; `description: ""` clears description; `secret` cannot be passed; safe to call via `run_action`). (CLI for terminals/scripts: `helmx webhook update`)
+- `builtin:triggers.webhook_update` (`{ id, description?, mode?, profileId?, keepLast?, targetConversationId?, replyToConversationId? }`) — update webhook metadata or delivery target without touching its stored secret (at least one field besides `id` required; `description: ""` clears description; `secret` cannot be passed; safe to call via `run_action`). (CLI for terminals/scripts: `helmx webhook update`)
 - `builtin:triggers.webhook_delete` (`{ id }`) — delete a webhook endpoint and its stored secret. (CLI for terminals/scripts: `helmx webhook delete`)
 - **Creating webhooks (`builtin:triggers.webhook_create`) is CLI / HTTP / UI-only**: its scope excludes all conversation contexts (`403`) so HMAC secrets never enter model conversation history. Ask the user to run `helmx webhook create` in their own terminal (or use the Web UI / HTTP API; supports `--mode isolated|dedicated`, `--profile-id`, `--keep-last`, or `--target-conversation-id`), then share the inbound endpoint URL and required signing headers: `x-helmx-signature: sha256=<hex>`, `x-helmx-timestamp: <unix-seconds>` (within ±300s), and `x-helmx-delivery-id: <1..128-id>` (`[A-Za-z0-9._:-]`), computing HMAC-SHA256 over `${timestamp}.${deliveryId}.${rawBody}` (exact raw request body bytes).

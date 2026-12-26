@@ -2,7 +2,7 @@
  * triggers/delivery.ts: shared delivery, overlap inspection, and isolated-run retention for cron and webhook.
  * Text passes through raw (kernel `dispatchTrigger` applies unified defang anti-escape wrapping once).
  */
-import { HelmxError, type ConversationSummary, type ExternalTriggerEnvelope, type HelmxHostTriggerApi } from '@helmx/protocol'
+import { HelmxError, pickDefinedFields, type ConversationSummary, type ExternalTriggerEnvelope, type HelmxHostTriggerApi } from '@helmx/protocol'
 import { errorMessageOf, getConversationOrUndefined, isConversationNotFoundError } from '../shared-helpers.js'
 import {
   DEFAULT_TRIGGER_KEEP_LAST, DEFAULT_TRIGGER_PROFILE_ID, TRIGGER_DEDICATED_TAG, TRIGGER_ISOLATED_TAG, TRIGGER_TAG,
@@ -11,7 +11,7 @@ import {
 } from './contracts.js'
 
 export type TriggerDeliveryTarget =
-  | { kind: 'conversation'; conversationId: number }
+  | { kind: 'conversation'; conversationId: number; replyToConversationId?: number }
   | { kind: 'isolated'; triggerKind: TriggerKind; triggerId: string; label?: string; timezone?: string; profileId?: string; keepLast?: number }
   | {
       kind: 'dedicated'; triggerKind: TriggerKind; triggerId: string; label?: string; profileId?: string
@@ -19,7 +19,7 @@ export type TriggerDeliveryTarget =
     }
 
 export interface TriggerDispatchResult { conversationId: number }
-export type TriggerPayload = Omit<ExternalTriggerEnvelope, 'targetConversationId'>
+export type TriggerPayload = Omit<ExternalTriggerEnvelope, 'targetConversationId' | 'replyToConversationId'>
 export type DispatchTriggerHelper = (event: TriggerPayload, target: TriggerDeliveryTarget) => Promise<TriggerDispatchResult>
 
 export interface TriggerDeliverySource extends TriggerTargetState {
@@ -119,7 +119,7 @@ export async function assertTriggerProfileExists(
 }
 
 export function buildTriggerDeliveryTarget(source: TriggerDeliverySource): TriggerDeliveryTarget {
-  if (source.targetConversationId !== undefined) return { kind: 'conversation', conversationId: source.targetConversationId }
+  if (source.targetConversationId !== undefined) return { kind: 'conversation', conversationId: source.targetConversationId, ...pickDefinedFields(source, 'replyToConversationId') }
   if (source.mode === 'dedicated') {
     return {
       kind: 'dedicated', triggerKind: source.triggerKind, triggerId: source.id, label: source.description,
@@ -210,16 +210,16 @@ export function createDeliveryDispatch(options: {
   const assertNotClosing = (source: string): void => {
     if (isClosing()) throw new HelmxError('runtime_closing', 'the runtime is closing; new trigger deliveries are rejected', 409, { source })
   }
-  const dispatchTo = async (event: TriggerPayload, conversationId: number): Promise<void> => {
+  const dispatchTo = async (event: TriggerPayload, conversationId: number, replyToConversationId?: number): Promise<void> => {
     assertNotClosing(event.source)
-    await host.dispatchTrigger({ ...event, targetConversationId: conversationId, whenBusy: event.whenBusy ?? 'followUp' })
+    await host.dispatchTrigger({ ...event, targetConversationId: conversationId, ...(replyToConversationId && { replyToConversationId }), whenBusy: event.whenBusy ?? 'followUp' })
   }
 
   return async (event, target) => {
     assertNotClosing(event.source)
     if (target.kind === 'conversation') {
       assertConversationExists(host, target.conversationId)
-      await dispatchTo(event, target.conversationId)
+      await dispatchTo(event, target.conversationId, target.replyToConversationId)
       return { conversationId: target.conversationId }
     }
 

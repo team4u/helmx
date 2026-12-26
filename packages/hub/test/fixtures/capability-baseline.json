@@ -1689,6 +1689,8 @@
       "inputFields": [
         "conversationId",
         "expectedOwnerConversationId",
+        "expectedOwnerScope",
+        "expectedOwnerVersion",
         "expectedRevision",
         "operation",
         "reportId",
@@ -2902,6 +2904,7 @@
         "keepLast",
         "mode",
         "profileId",
+        "replyToConversationId",
         "schedule",
         "targetConversationId",
         "text",
@@ -2938,6 +2941,7 @@
         "keepLast",
         "mode",
         "profileId",
+        "replyToConversationId",
         "schedule",
         "targetConversationId",
         "text",
@@ -2953,6 +2957,7 @@
         "keepLast",
         "mode",
         "profileId",
+        "replyToConversationId",
         "secret",
         "targetConversationId"
       ]
@@ -2978,6 +2983,7 @@
         "keepLast",
         "mode",
         "profileId",
+        "replyToConversationId",
         "targetConversationId"
       ]
     },

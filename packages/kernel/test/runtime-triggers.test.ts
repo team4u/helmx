@@ -16,6 +16,9 @@ test('missing and invalid targets fail before submission', async () => {
   for (const targetConversationId of [undefined, null, '5', 0, -1, 1.5, NaN, Infinity, Number.MAX_SAFE_INTEGER + 1]) {
     await assertRejectsCode(() => dispatcher.dispatchTrigger({ ...event, targetConversationId } as ExternalTriggerEnvelope), 'validation_error', 400)
   }
+  for (const replyToConversationId of [null, '5', 0, -1, event.targetConversationId, Number.MAX_SAFE_INTEGER + 1]) {
+    await assertRejectsCode(() => dispatcher.dispatchTrigger({ ...event, replyToConversationId } as ExternalTriggerEnvelope), 'validation_error', 400)
+  }
   assert.equal(submitInput.mock.calls.length, 0)
 })
 

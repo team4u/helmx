@@ -23,6 +23,8 @@ export type TriggerKind = 'cron' | 'webhook'
 export const TRIGGER_ID_RE = /^[A-Za-z0-9_-]{1,64}$/
 export const TRIGGER_ID_SCHEMA = s.string({ pattern: TRIGGER_ID_RE.source })
 export const TRIGGER_ID_INPUT = s.object({ id: TRIGGER_ID_SCHEMA })
+export const replyAddress = s.optional(s.integer({ minimum: 1, maximum: Number.MAX_SAFE_INTEGER,
+  description: 'Optional return address paired with targetConversationId. Resubmit the target alone to remove the address.' }))
 export const TRIGGER_DELETE_OUTPUT = s.object({ deleted: s.boolean() })
 
 export function triggerActions(ctx: HelmxPluginContext, kind: TriggerKind) {
@@ -103,6 +105,7 @@ export function assertTriggerKeepLast(keepLast: unknown): number {
 
 export interface NormalizedTriggerTarget {
   targetConversationId?: number
+  replyToConversationId?: number
   mode?: TriggerSessionMode
   profileId?: string
   keepLast?: number
@@ -115,14 +118,17 @@ export interface TriggerTargetState extends NormalizedTriggerTarget {
 export type TriggerTargetPatch = NormalizedTriggerTarget
 
 export const pickTriggerTarget = (src: TriggerTargetState): TriggerTargetState =>
-  pickDefinedFields(src, 'targetConversationId', 'mode', 'profileId', 'keepLast', 'dedicatedConversationId')
+  pickDefinedFields(src, 'targetConversationId', 'replyToConversationId', 'mode', 'profileId', 'keepLast', 'dedicatedConversationId')
 
 export const hasTargetPatch = (patch: TriggerTargetPatch): boolean =>
-  patch.targetConversationId !== undefined || patch.mode !== undefined || patch.profileId !== undefined || patch.keepLast !== undefined
+  patch.targetConversationId !== undefined || patch.replyToConversationId !== undefined || patch.mode !== undefined || patch.profileId !== undefined || patch.keepLast !== undefined
 
 export function assertTriggerTargetPatchSyntax(patch: TriggerTargetPatch): void {
   const hasConv = patch.targetConversationId !== undefined
   const hasAutomated = patch.mode !== undefined || patch.profileId !== undefined || patch.keepLast !== undefined
+  if (patch.replyToConversationId !== undefined && (!hasConv || !isPosInt(patch.replyToConversationId) || patch.replyToConversationId === patch.targetConversationId)) {
+    throw new HelmxError('validation_error', 'Specify both a target conversation and a distinct reply address', 400, { field: 'replyToConversationId' })
+  }
   if (hasConv && hasAutomated) {
     throw new HelmxError('validation_error', 'targetConversationId is mutually exclusive with mode, profileId, and keepLast', 400, { field: 'targetConversationId' })
   }
@@ -149,7 +155,7 @@ export function mergeTriggerTargetPatch(existing: TriggerTargetState, patch: Tri
 }
 
 function resolveTriggerTarget(existing: TriggerTargetState, patch: TriggerTargetPatch): TriggerTargetState {
-  if (patch.targetConversationId !== undefined) return { targetConversationId: patch.targetConversationId }
+  if (patch.targetConversationId !== undefined) return { targetConversationId: patch.targetConversationId, ...pickDefinedFields(patch, 'replyToConversationId') }
   const previousMode = existing.mode ?? 'isolated'
   const mode = patch.mode ?? previousMode
   const profileId = patch.profileId ?? existing.profileId
@@ -172,6 +178,8 @@ export function assertStoredTriggerTarget(
 ): void {
   if ('targetProfileId' in raw) fail('uses removed targetProfileId field (use mode + profileId)')
   const hasConv = raw.targetConversationId !== undefined
+  if (raw.replyToConversationId !== undefined && (!hasConv || !isPosInt(raw.replyToConversationId) || raw.replyToConversationId === raw.targetConversationId))
+    fail('has an invalid replyToConversationId')
   if (hasConv && !isPosInt(raw.targetConversationId)) fail('has an invalid targetConversationId')
   if (raw.mode !== undefined && raw.mode !== 'isolated' && raw.mode !== 'dedicated') fail("mode must be 'isolated' or 'dedicated'")
   if (raw.profileId !== undefined && !isValidProfileId(raw.profileId)) fail('has an invalid profileId')

@@ -15,6 +15,8 @@ export interface ExternalTriggerEnvelope {
   text: string
   /** The plugin resolves its delivery policy to one existing conversation before dispatch. */
   targetConversationId: number
+  /** Optional return address from trusted trigger configuration, never from the external body. */
+  replyToConversationId?: number
   whenBusy?: WhenBusy
   metadata?: Record<string, unknown>
   createdAt: number

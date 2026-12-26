@@ -70,6 +70,8 @@ Cron 与 Webhook 共用插件投递层（`delivery.ts`）。插件先根据投�
 2. **专用持续会话（`mode: 'dedicated'`）**：每个触发器固定绑定并复用 1 条专属 `ownedBy: 'helmx'` 会话（打标 `trigger:dedicated`，并发入站单飞创建，原会话被删除时下次自动重建，绝不误用 `trigger:isolated` 会话），以 `whenBusy: 'followUp'` 排队，适合需要跨次保留上下文的持续监控。
 3. **显式注入已有会话（`targetConversationId: <id>`）**：与 `mode` / `profileId` / `keepLast` 互斥；直接向指定会话以 `whenBusy: 'followUp'` 排队投递（不打断人类当前输入），目标不存在显式报 `404 not_found`，绝不静默漂移到其他会话。
 
+项目会话需要按约定向指定助手汇报时，创建或更新 Cron、Webhook 时可同时提供 `targetConversationId` 和 `replyToConversationId`。前者接收事件，后者是另一条会话的明确回报地址。仅重新提交 `targetConversationId` 即清除回报地址。外部请求正文不能指定或覆盖该地址。配置本身不会发送第二条消息，实际通知由[会话协作](collaboration.md)核对原始事件和收件人后投递。
+
 当宿主处于关闭阶段（`isClosing`）时，新投递一律拒绝（`409 runtime_closing`）。
 
 ### 2. Cron 定时编排

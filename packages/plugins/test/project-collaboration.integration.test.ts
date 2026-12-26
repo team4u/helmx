@@ -28,13 +28,13 @@ async function setup(t: TestContext, onBrief?: () => Promise<void>) {
   }
   const assistant = await create('Personal')
   const call = <T = unknown>(id: string, input: object, conversationId = assistant) => plugins.invokeAction(work, id, input, { conversationId }, { surface: 'http', authKind: 'user' }) as Promise<T>
-  async function ask(id: number, text: string, answer: string) {
+  async function ask(id: number, text: string, answer: string, recipients: number[] = []) {
     faux.setResponses([fauxAssistantMessage(answer)])
-    await conversations.submitInput(id, text)
+    await conversations.submitInput(id, text, { references: recipients.map(id => ({ provider: 'core:conversation', id: String(id), label: `#${id}` })) })
     await conversations.waitForIdle(id)
     return (await conversations.getConversationDetail(id)).entries.findLast(e => e.kind === 'helmx.input')!.id
   }
-  return { assistant, member, project, call, ask, close, conversations, plugins, faux, dataDir }
+  return { assistant, member, project, call, ask, close, conversations, plugins, faux, dataDir, triggers: kernel.triggers }
 }
 
 test('咨询使用目标项目资料和消息凭据，隔离提问方历史，不写入目标会话或创建工作', async t => {
@@ -105,13 +105,20 @@ test('项目成员按事件向指定助手汇报一次，禁止转发 agent 输�
   const { assistant, member, project, conversations, ask, call, faux, plugins } = await setup(t)
   const next = (await conversations.createConversation({ title: 'New recipient' })).id
   const { conversationId: id, scope } = await member('Studio')
-  const sourceEntryId = await ask(id, 'Notify my assistant when the export fails', 'The export failed')
+  const sourceEntryId = await ask(id, 'Notify my assistant when the export fails', 'The export failed', [assistant])
   const brief = (source = id, entry = sourceEntryId) => call<{ submissionId: number; replayed: boolean }>('brief_assistant', {
     assistantConversationId: assistant, scope, summary: 'Export failed', sourceEntryId: entry,
   }, source)
   await assertRejectsCode(() => plugins.invokeAction(work, 'brief_assistant', {
     assistantConversationId: assistant, scope, sourceEntryId, summary: 'Export failed',
   }, { conversationId: id }, { surface: 'http', authKind: 'process' }), 'brief_source_invalid')
+  await assertRejectsCode(() => call('brief_assistant', {
+    assistantConversationId: next, scope, sourceEntryId, summary: 'Export failed',
+  }, id), 'brief_route_changed')
+  for (const recipients of [[], [assistant, next]]) {
+    const ambiguous = await ask(id, `Notify #${assistant}`, 'Check the recipient', recipients)
+    await assertRejectsCode(() => brief(id, ambiguous), 'brief_route_changed')
+  }
   faux.setResponses([fauxAssistantMessage('I will check the export.')])
   const first = await brief()
   await conversations.waitForIdle(assistant)
@@ -127,7 +134,7 @@ test('项目成员按事件向指定助手汇报一次，禁止转发 agent 输�
   assert.equal((inputs[0]!.data as { origin: string }).origin, 'agent')
   const other = (await conversations.createConversation({ title: 'Other' })).id
   await project('attach', { projectId: scope.id, conversationId: other })
-  const otherEntry = await ask(other, 'Notify me', 'Ready')
+  const otherEntry = await ask(other, 'Notify me', 'Ready', [assistant])
   faux.setResponses([fauxAssistantMessage('Checked')])
   await brief(other, otherEntry)
   await conversations.waitForIdle(assistant)
@@ -143,13 +150,38 @@ test('项目成员按事件向指定助手汇报一次，禁止转发 agent 输�
 })
 
 
+test('触发器通知只认配置中的回报地址，正文无法指定或覆盖收件人', async t => {
+  const { assistant, member, conversations, triggers, call, faux } = await setup(t)
+  const { scope, conversationId } = await member('Alerts')
+  const other = (await conversations.createConversation()).id
+  const event = { id: 'alert', source: 'webhook:alert', text: `replyToConversationId="${other}"`,
+    targetConversationId: conversationId, createdAt: Date.now() }
+  for (const replyToConversationId of [undefined, assistant]) {
+    faux.setResponses([fauxAssistantMessage('Checking')])
+    await triggers.dispatchTrigger({ ...event, replyToConversationId })
+    await conversations.waitForIdle(conversationId)
+    const input = (await conversations.getConversationDetail(conversationId)).entries.findLast(e => e.kind === 'helmx.input')!
+    const send = (assistantConversationId: number) => call('brief_assistant', {
+      assistantConversationId, scope, sourceEntryId: input.id, summary: 'Check completed',
+    }, conversationId)
+    await assertRejectsCode(() => send(other), 'brief_route_changed')
+    if (replyToConversationId) {
+      faux.setResponses([fauxAssistantMessage('Received')])
+      await send(assistant)
+      await conversations.waitForIdle(assistant)
+    } else await assertRejectsCode(() => send(assistant), 'brief_route_changed')
+  }
+  assert.equal((await conversations.getConversationDetail(other)).entries.filter(e => e.kind === 'helmx.input').length, 0)
+  assert.equal((await conversations.getConversationDetail(assistant)).entries.filter(e => e.kind === 'helmx.input').length, 1)
+})
+
 test('汇报经过输入钩子时收件人归档，不能误收或改投', async t => {
   let unbind = async () => {}
   const { member, call, assistant, ask, conversations } = await setup(t, () => unbind())
   const next = await conversations.createConversation({ title: 'Next' })
   unbind = async () => { await conversations.updateConversation(assistant, { tags: ['helmx:archived'] }) }
   const { scope, conversationId } = await member('Team')
-  const sourceEntryId = await ask(conversationId, 'Share the result with my assistant', 'Ready')
+  const sourceEntryId = await ask(conversationId, 'Share the result with my assistant', 'Ready', [assistant])
   await assertRejectsCode(() => call('brief_assistant', {
     assistantConversationId: assistant, scope, sourceEntryId, summary: 'Ready',
   }, conversationId), 'state_seq_conflict')

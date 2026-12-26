@@ -3,7 +3,7 @@ import { HelmxError, escapeXml, type ExternalTriggerEnvelope, type WhenBusy } fr
 interface RuntimeTriggerDispatcherDeps {
   readonly assertWritable?: () => void
   readonly redact?: (text: string) => string
-  submitInput(id: number, text: string, opts: { origin: 'trigger'; whenBusy: WhenBusy; requestId?: string }): Promise<unknown>
+  submitInput(id: number, text: string, opts: { origin: 'trigger'; whenBusy: WhenBusy; requestId?: string; meta?: Record<string, unknown> }): Promise<unknown>
 }
 
 export class RuntimeTriggerDispatcher {
@@ -15,7 +15,12 @@ export class RuntimeTriggerDispatcher {
     const id = escapeXml(redact(envelope.id))
     const source = escapeXml(redact(envelope.source))
     const body = escapeXml(redact(envelope.text))
-    return `<external_event id="${id}" source="${source}" untrusted="true">\n${body}\n</external_event>`
+    const reply = envelope.replyToConversationId
+    if (reply !== undefined && (!Number.isSafeInteger(reply) || reply < 1 || reply === envelope.targetConversationId)) {
+      throw new HelmxError('validation_error', 'Invalid trigger return address', 400, { field: 'replyToConversationId' })
+    }
+    const address = reply === undefined ? '' : ` replyToConversationId="${reply}"`
+    return `<external_event id="${id}" source="${source}"${address} untrusted="true">\n${body}\n</external_event>`
   }
 
   async dispatchTrigger(envelope: ExternalTriggerEnvelope): Promise<void> {
@@ -36,6 +41,7 @@ export class RuntimeTriggerDispatcher {
     await this.deps.submitInput(target, this.defang(envelope), {
       origin: 'trigger',
       whenBusy,
+      ...(envelope.replyToConversationId !== undefined && { meta: { replyToConversationId: envelope.replyToConversationId } }),
       ...(envelope.requestId !== undefined ? { requestId: envelope.requestId } : {}),
     })
   }

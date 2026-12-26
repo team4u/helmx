@@ -27,7 +27,10 @@ export function formatTriggerTargetSummary(
   row: NormalizedTriggerTarget,
   locale: HelmxLocale = DEFAULT_HELMX_LOCALE,
 ): string {
-  if (row.targetConversationId !== undefined) return triggerTargetConversation(row.targetConversationId, locale)
+  if (row.targetConversationId !== undefined) {
+    const delivery = triggerTargetConversation(row.targetConversationId, locale)
+    return row.replyToConversationId ? `${delivery} · ${locale === 'zh-CN' ? '回报给' : 'Reply to'} #${row.replyToConversationId}` : delivery
+  }
   const modeLabel = row.mode === 'dedicated' ? resolveLocalizedText(TRIGGERS_COPY.modeDedicated, locale) : triggerModeIsolated(row.keepLast, locale)
   return `${modeLabel} · ${triggerTargetProfile(row.profileId || DEFAULT_TRIGGER_PROFILE_ID, locale)}`
 }

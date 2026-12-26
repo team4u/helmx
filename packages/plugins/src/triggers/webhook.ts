@@ -12,7 +12,7 @@ import {
   TRIGGER_ID_SCHEMA, TRIGGER_ID_INPUT, TRIGGER_DELETE_OUTPUT, hasTargetPatch, triggerActions,
   MAX_DESCRIPTION, MAX_TRIGGER_KEEP_LAST, TRIGGERS_PLUGIN_ID, TRIGGER_ID_RE,
   assertDescription, assertTriggerId, assertTriggerTargetPatchSyntax, assertWebhookSecret,
-  assertWebhooksDoc, mergeTriggerTargetPatch, normalizeTriggerTargetInput, pickTriggerTarget,
+  replyAddress, assertWebhooksDoc, mergeTriggerTargetPatch, normalizeTriggerTargetInput, pickTriggerTarget,
   triggerRequestPrefix, webhookPublicMeta, webhookSecretKey,
   type WebhookMeta, type WebhooksDoc,
 } from './contracts.js'
@@ -42,6 +42,7 @@ const WEBHOOK_UPDATE_INPUT_SCHEMA = s.object({
   profileId: s.optional(s.string({ minLength: 1, maxLength: 64 })),
   keepLast: s.optional(s.integer({ minimum: 1, maximum: MAX_TRIGGER_KEEP_LAST })),
   targetConversationId: s.optional(SCHEMA_PRIMITIVES.safePositiveInt),
+  replyToConversationId: replyAddress,
 })
 const WEBHOOK_CREATE_INPUT_SCHEMA = s.extend(WEBHOOK_UPDATE_INPUT_SCHEMA, { secret: s.string({ minLength: 1, maxLength: 512 }) })
 const WEBHOOK_LIST_OUTPUT_SCHEMA: Schema<{ webhooks: object[] }> = s.object({ webhooks: s.array(s.anyObject()) })
