@@ -16,6 +16,30 @@ export function isImeComposingEvent(event: ImeComposingEventLike | null | undefi
   return event.isComposing === true || event.keyCode === 229 || event.nativeEvent?.isComposing === true || event.nativeEvent?.keyCode === 229
 }
 
+/** The owner of an overlay also owns its uncontrolled open state. */
+export function useOpenState({ open, defaultOpen = false, onOpenChange }: {
+  open?: boolean; defaultOpen?: boolean; onOpenChange?: (next: boolean) => void
+}) {
+  const [local, setLocal] = React.useState(defaultOpen)
+  const change = useCallback((next: boolean) => {
+    if (open === undefined) setLocal(next)
+    onOpenChange?.(next)
+  }, [open, onOpenChange])
+  return [open ?? local, change] as const
+}
+
+/** Wait for the portal to attach before selecting the editable contents. */
+export function useSelectOnOpen(open: boolean, input: React.RefObject<HTMLInputElement | null>) {
+  React.useEffect(() => {
+    if (!open) return
+    const timer = setTimeout(() => {
+      input.current?.focus()
+      input.current?.select()
+    }, 0)
+    return () => clearTimeout(timer)
+  }, [open, input])
+}
+
 export interface OverlayLayer {
   overlayZIndex: number
   contentZIndex: number
@@ -249,6 +273,31 @@ function captureFocusAnchor(excludeRoot?: HTMLElement | null): CapturedFocusAnch
   return { previous, previousWasFocusVisible: elementMatchesFocusVisible(previous), container, ancestors, preferredIndex: Math.max(0, idx) }
 }
 
+/** Return to the opener, or to the nearest surviving target after a destructive action. */
+export function returnOverlayFocus(
+  event: Event,
+  content: HTMLElement | null,
+  anchor: Partial<CapturedFocusAnchor>,
+  fromMenu = false,
+): void {
+  if (event.defaultPrevented) return
+  if (fromMenu) event.preventDefault()
+  if (focusMovedToOverlay(content, fromMenu)) {
+    event.preventDefault()
+    return
+  }
+  const { previous } = anchor
+  let target = previous && isElementVisiblyFocusable(previous, content) ? previous : null
+  if (!target) target = findFallbackFocusTarget({ ...anchor, excludeRoot: content })
+  else if (!fromMenu && !anchor.previousWasFocusVisible && target.matches('[role="region"][tabindex="0"]')) {
+    target = findPassiveFocusHost(target, content) ?? target
+  }
+  if (target) {
+    event.preventDefault()
+    target.focus({ preventScroll: true })
+  }
+}
+
 export function useDialogFocusReturn({
   onOpenAutoFocus,
   onCloseAutoFocus,
@@ -257,46 +306,19 @@ export function useDialogFocusReturn({
 }: DialogFocusReturnOptions): DialogFocusReturnHandlers {
   const focusAnchorRef = useRef<CapturedFocusAnchor>(EMPTY_ANCHOR)
 
-  const handleOpenAutoFocus = useCallback(
-    (event: Event) => {
-      focusAnchorRef.current = captureFocusAnchor(contentRef.current)
-      if (onOpenAutoFocus !== undefined) {
-        onOpenAutoFocus(event)
-        return
-      }
-      if (focusContainerOnOpen) {
-        event.preventDefault()
-        contentRef.current?.focus({ preventScroll: true })
-      }
-    },
-    [onOpenAutoFocus, focusContainerOnOpen, contentRef],
-  )
+  const handleOpenAutoFocus = useCallback((event: Event) => {
+    focusAnchorRef.current = captureFocusAnchor(contentRef.current)
+    if (onOpenAutoFocus) onOpenAutoFocus(event)
+    else if (focusContainerOnOpen) {
+      event.preventDefault()
+      contentRef.current?.focus({ preventScroll: true })
+    }
+  }, [onOpenAutoFocus, focusContainerOnOpen, contentRef])
 
-  const handleCloseAutoFocus = useCallback(
-    (event: Event) => {
-      onCloseAutoFocus?.(event)
-      if (event.defaultPrevented) return
-      if (focusMovedToOverlay(contentRef.current)) {
-        event.preventDefault()
-        return
-      }
-      const anchor = focusAnchorRef.current
-      const prev = anchor.previous
-      if (prev !== null && isElementVisiblyFocusable(prev, contentRef.current)) {
-        const passive = prev.getAttribute('role') === 'region' && prev.getAttribute('tabindex') === '0'
-        const target = passive && !anchor.previousWasFocusVisible ? (findPassiveFocusHost(prev, contentRef.current) ?? prev) : prev
-        event.preventDefault()
-        target.focus({ preventScroll: true })
-        return
-      }
-      const fallback = findFallbackFocusTarget({ ...anchor, excludeRoot: contentRef.current })
-      if (fallback !== null) {
-        event.preventDefault()
-        fallback.focus({ preventScroll: true })
-      }
-    },
-    [onCloseAutoFocus, contentRef],
-  )
+  const handleCloseAutoFocus = useCallback((event: Event) => {
+    onCloseAutoFocus?.(event)
+    returnOverlayFocus(event, contentRef.current, focusAnchorRef.current)
+  }, [onCloseAutoFocus, contentRef])
 
   return { onOpenAutoFocus: handleOpenAutoFocus, onCloseAutoFocus: handleCloseAutoFocus }
 }

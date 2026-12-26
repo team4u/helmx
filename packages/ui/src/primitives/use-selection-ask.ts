@@ -125,12 +125,8 @@ export interface UseSelectionAskContainerProps {
   readonly onKeyUp: (event?: KeyboardEvent<HTMLElement>) => void
 }
 
-export interface UseSelectionAskResult<TData = string> {
+export interface UseSelectionAskResult<TData = string> extends SelectionAskState<TData> {
   readonly open: boolean
-  readonly text: string
-  readonly data: TData | null
-  readonly placement: SelectionAskBarPlacement
-  readonly anchorRect: SelectionAnchorRect | null
   readonly sync: () => void
   readonly clear: (clearDomSelection?: boolean) => void
   readonly containerProps: UseSelectionAskContainerProps
@@ -205,22 +201,16 @@ export function useSelectionAsk<TData = string>({ containerRef, enabled, extract
   const lastPointerTypeRef = useRef<'mouse' | 'touch' | 'pen'>('mouse')
   const pointerDownActiveRef = useRef(false)
   const composingRef = useRef(false)
-  const touchDebounceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
-  const scrollSyncRafRef = useRef<number | null>(null)
-
-  const clearTimer = useCallback(() => {
-    if (touchDebounceTimerRef.current !== null) {
-      clearTimeout(touchDebounceTimerRef.current)
-      touchDebounceTimerRef.current = null
-    }
+  const timer = useRef<ReturnType<typeof setTimeout>>(undefined)
+  const frame = useRef<number>(undefined)
+  const cancelScroll = useCallback(() => {
+    if (frame.current !== undefined && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(frame.current)
+    frame.current = undefined
   }, [])
-
-  const clearScrollRaf = useCallback(() => {
-    if (scrollSyncRafRef.current !== null && typeof cancelAnimationFrame === 'function') {
-      cancelAnimationFrame(scrollSyncRafRef.current)
-      scrollSyncRafRef.current = null
-    }
-  }, [])
+  const cancelScheduled = useCallback(() => {
+    clearTimeout(timer.current)
+    cancelScroll()
+  }, [cancelScroll])
 
   const clearFloating = useCallback(() => {
     setState((prev) => (prev.text !== '' && prev.placement === 'floating' ? emptyState<TData>() : prev))
@@ -228,15 +218,14 @@ export function useSelectionAsk<TData = string>({ containerRef, enabled, extract
 
   const clear = useCallback(
     (clearDomSelection = false) => {
-      clearTimer()
-      clearScrollRaf()
+      cancelScheduled()
       setState((prev) => (prev.text === '' ? prev : emptyState<TData>()))
       if (clearDomSelection) {
         const doc = containerRef.current?.ownerDocument ?? (typeof document !== 'undefined' ? document : undefined)
         ;(doc?.getSelection?.() ?? (typeof window !== 'undefined' ? window.getSelection?.() : null))?.removeAllRanges?.()
       }
     },
-    [clearScrollRaf, clearTimer, containerRef],
+    [cancelScheduled, containerRef],
   )
 
   const isTouchOrNarrowContext = useCallback(() => {
@@ -286,8 +275,8 @@ export function useSelectionAsk<TData = string>({ containerRef, enabled, extract
       if (isTouchOrNarrowContext()) {
         const sel = doc.getSelection?.() ?? win?.getSelection?.() ?? null
         if (!sel || sel.isCollapsed || sel.rangeCount === 0) { clear(false); return }
-        clearTimer()
-        touchDebounceTimerRef.current = setTimeout(() => { touchDebounceTimerRef.current = null; sync() }, TOUCH_SELECTION_DEBOUNCE_MS)
+        clearTimeout(timer.current)
+        timer.current = setTimeout(sync, TOUCH_SELECTION_DEBOUNCE_MS)
       } else if (!pointerDownActiveRef.current) {
         sync()
       }
@@ -307,12 +296,11 @@ export function useSelectionAsk<TData = string>({ containerRef, enabled, extract
     }, { signal })
     win?.addEventListener('pointercancel', () => { pointerDownActiveRef.current = false }, { signal })
     return () => {
-      clearTimer()
-      clearScrollRaf()
+      cancelScheduled()
       composingRef.current = false
       controller.abort()
     }
-  }, [clear, clearScrollRaf, clearTimer, containerRef, enabled, isTouchOrNarrowContext, onPointerUp, sync])
+  }, [clear, cancelScheduled, containerRef, enabled, isTouchOrNarrowContext, onPointerUp, sync])
 
   const visible = enabled && state.text !== ''
   const floating = state.placement === 'floating'
@@ -321,9 +309,8 @@ export function useSelectionAsk<TData = string>({ containerRef, enabled, extract
     const doc = containerRef.current?.ownerDocument ?? document
     const scheduleSync = () => {
       if (typeof requestAnimationFrame !== 'function') return sync()
-      if (scrollSyncRafRef.current !== null) return
-      scrollSyncRafRef.current = requestAnimationFrame(() => {
-        scrollSyncRafRef.current = null
+      frame.current ??= requestAnimationFrame(() => {
+        frame.current = undefined
         sync()
       })
     }
@@ -335,11 +322,11 @@ export function useSelectionAsk<TData = string>({ containerRef, enabled, extract
     doc.addEventListener('scroll', onScroll, { capture: true, passive: true })
     const unobserve = floating ? undefined : observeVisualViewport(doc.defaultView ?? (typeof window !== 'undefined' ? window : null), scheduleSync)
     return () => {
-      clearScrollRaf()
+      cancelScroll()
       doc.removeEventListener('scroll', onScroll, { capture: true })
       unobserve?.()
     }
-  }, [clearFloating, clearScrollRaf, containerRef, floating, visible, sync])
+  }, [clearFloating, cancelScroll, containerRef, floating, visible, sync])
 
   const onPointerDown = useCallback(
     (event: PointerEvent<HTMLElement>) => {

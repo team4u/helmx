@@ -662,66 +662,63 @@ describe('MarkdownEditor SSR & DOM interactions', () => {
   test('code blocks support Mod+Enter, triple-Enter at end, boundary ArrowDown/ArrowUp, empty Backspace, Shift+Enter newline, and trailing canvas click escape', async () => {
     const loader = preloadLoader()
 
-    // 1. Mod+Enter (without Shift) exits code block; Shift+Enter inserts a literal newline inside document code_block
-    await withStatefulEditor('```ts\nconst x = 1\n```', { variant: 'document', loader }, async ({ pm, ref, getVal, focus, ins }) => {
-      await focus('end')
-      assert.equal(ref.current!.getActiveState().codeBlock, true)
-      assert.ok((await actKey(pm, 'Enter', { shiftKey: true })).defaultPrevented)
-      assert.equal(ref.current!.getActiveState().codeBlock, true)
-      await ins('const y = 2')
-      assert.equal(getVal(), '```ts\nconst x = 1\nconst y = 2\n```')
+    const codeBlock = (markdown: string, edge: 'start' | 'end', run: (actions: {
+      press: (key: string, inCode: boolean, prevented?: boolean, options?: KeyboardEventInit) => Promise<void>
+      insert: (text: string, expected: string) => Promise<void>
+      focus: EditorCtx['focus']
+    }) => Promise<void>) => withStatefulEditor(markdown, { variant: 'document', loader }, async ({ pm, ref, getVal, focus, ins }) => {
+      await focus(edge)
+      const check = (expected: boolean) => assert.equal(ref.current!.getActiveState().codeBlock, expected)
+      check(true)
+      await run({
+        async press(key, inCode, prevented, options) {
+          const event = await actKey(pm, key, options)
+          if (prevented !== undefined) assert.equal(event.defaultPrevented, prevented, key)
+          check(inCode)
+        },
+        async insert(text, expected) {
+          await ins(text)
+          assert.equal(getVal(), expected)
+        },
+        async focus(next) {
+          await focus(next)
+          check(true)
+        },
+      })
+    })
 
-      assert.ok((await actKey(pm, 'Enter', { ctrlKey: true })).defaultPrevented)
-      assert.equal(ref.current!.getActiveState().codeBlock, false)
-      await ins('Below via Mod+Enter')
-      assert.equal(getVal(), '```ts\nconst x = 1\nconst y = 2\n```\n\nBelow via Mod+Enter')
+    // 1. Mod+Enter (without Shift) exits code block; Shift+Enter inserts a literal newline inside document code_block
+    await codeBlock('```ts\nconst x = 1\n```', 'end', async ({ press, insert }) => {
+      await press('Enter', true, true, { shiftKey: true })
+      await insert('const y = 2', '```ts\nconst x = 1\nconst y = 2\n```')
+      await press('Enter', false, true, { ctrlKey: true })
+      await insert('Below via Mod+Enter', '```ts\nconst x = 1\nconst y = 2\n```\n\nBelow via Mod+Enter')
     })
 
     // 2. Triple-Enter at end strips trailing blank lines & exits (middle-of-block Enter does NOT exit)
-    await withStatefulEditor('```ts\nconst a = 1\n```', { variant: 'document', loader }, async ({ pm, ref, getVal, focus, ins }) => {
-      await focus('end')
-      await actKey(pm, 'Enter'); assert.equal(ref.current!.getActiveState().codeBlock, true)
-      await actKey(pm, 'Enter'); assert.equal(ref.current!.getActiveState().codeBlock, true)
-      await actKey(pm, 'Enter'); assert.equal(ref.current!.getActiveState().codeBlock, false)
-      await ins('After triple enter')
-      assert.equal(getVal(), '```ts\nconst a = 1\n```\n\nAfter triple enter')
+    await codeBlock('```ts\nconst a = 1\n```', 'end', async ({ press, insert }) => {
+      for (const stays of [true, true, false]) await press('Enter', stays)
+      await insert('After triple enter', '```ts\nconst a = 1\n```\n\nAfter triple enter')
     })
-    await withStatefulEditor('```ts\nconst a = 1\n\nconst b = 2\n```', { variant: 'document', loader }, async ({ pm, ref, focus }) => {
-      await focus('start')
-      await actKey(pm, 'Enter')
-      assert.equal(ref.current!.getActiveState().codeBlock, true)
-    })
+    await codeBlock('```ts\nconst a = 1\n\nconst b = 2\n```', 'start', ({ press }) => press('Enter', true))
 
     // 3. Boundary ArrowDown (at end of trailing code block) & ArrowUp (at start of leading code block) insert adjacent paragraphs
-    await withStatefulEditor('```ts\nconst z = 1\n```', { variant: 'document', loader }, async ({ pm, ref, getVal, focus, ins }) => {
-      await focus('start')
+    await codeBlock('```ts\nconst z = 1\n```', 'start', async ({ press, insert, focus }) => {
       // Not at end of code block: ArrowDown does NOT force-insert a trailing paragraph
-      assert.equal((await actKey(pm, 'ArrowDown')).defaultPrevented, false)
-      assert.equal(ref.current!.getActiveState().codeBlock, true)
-
+      await press('ArrowDown', true, false)
       // At offset 0 of leading code block: ArrowUp inserts a paragraph above
-      assert.ok((await actKey(pm, 'ArrowUp')).defaultPrevented)
-      assert.equal(ref.current!.getActiveState().codeBlock, false)
-      await ins('Above code')
-      assert.equal(getVal(), 'Above code\n\n```ts\nconst z = 1\n```')
-
+      await press('ArrowUp', false, true)
+      await insert('Above code', 'Above code\n\n```ts\nconst z = 1\n```')
       // At very end of trailing code block: ArrowDown inserts a paragraph below
       await focus('end')
-      assert.equal(ref.current!.getActiveState().codeBlock, true)
-      assert.ok((await actKey(pm, 'ArrowDown')).defaultPrevented)
-      assert.equal(ref.current!.getActiveState().codeBlock, false)
-      await ins('Below code')
-      assert.equal(getVal(), 'Above code\n\n```ts\nconst z = 1\n```\n\nBelow code')
+      await press('ArrowDown', false, true)
+      await insert('Below code', 'Above code\n\n```ts\nconst z = 1\n```\n\nBelow code')
     })
 
     // 4. Backspace inside an empty code block converts it back to a paragraph
-    await withStatefulEditor('```ts\n```', { variant: 'document', loader }, async ({ pm, ref, getVal, focus, ins }) => {
-      await focus('start')
-      assert.equal(ref.current!.getActiveState().codeBlock, true)
-      assert.ok((await actKey(pm, 'Backspace')).defaultPrevented)
-      assert.equal(ref.current!.getActiveState().codeBlock, false)
-      await ins('Plain text')
-      assert.equal(getVal(), 'Plain text')
+    await codeBlock('```ts\n```', 'start', async ({ press, insert }) => {
+      await press('Backspace', false, true)
+      await insert('Plain text', 'Plain text')
     })
 
     // 5. Clicking blank surface below a trailing code block / collapsed preview appends a paragraph without expanding preview

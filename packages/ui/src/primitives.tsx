@@ -207,19 +207,30 @@ export function Screen(props: ScreenProps): ReactNode {
     return () => { onSidebarClaimChange(false) }
   }, [topbarMode, hosted, isHostActive, onSidebarClaimChange, hasSidebar, resolvedSidebarLabel])
 
-  const tabMetaRef = useRef({
-    pushed: false,
-    last: null as ScreenTabMetaUpdate | null,
-    lastSink: undefined as ((meta: ScreenTabMetaUpdate) => void) | undefined,
-    sink: onTabMetaChange,
-    pending: null as ScreenTabMetaUpdate | null,
-    scheduled: false,
+  const [metadata] = useState(() => {
+    let last: ScreenTabMetaUpdate | undefined
+    let lastSink: typeof onTabMetaChange
+    let pending: (() => void) | undefined
+    function publish(sink: typeof onTabMetaChange, next: ScreenTabMetaUpdate) {
+      pending = undefined
+      if (!sink || !last && Object.values(next).every(value => value === undefined)) return
+      if (last && lastSink === sink && isSameScreenTabMeta(last, next)) return
+      last = next
+      lastSink = sink
+      sink(next)
+    }
+    // Coalesce hidden-tab `<Activity mode="hidden">` metadata diffs via post-render microtask.
+    function schedule(sink: typeof onTabMetaChange, next: ScreenTabMetaUpdate) {
+      if (last && isSameScreenTabMeta(last, next)) {
+        pending = undefined
+        return
+      }
+      if (!pending) queueMicrotask(() => pending?.())
+      pending = () => publish(sink, next)
+    }
+    return { publish, schedule, cancel: () => { pending = undefined } }
   })
-  tabMetaRef.current.sink = onTabMetaChange
-
-  const hasAnyTabMeta =
-    tabTitle !== undefined || tabIcon !== undefined || tabTooltip !== undefined ||
-    tabDirty !== undefined || tabStatusTone !== undefined || tabStatusLabel !== undefined
+  const sink = !topbarMode && hosted ? onTabMetaChange : undefined
   const nextTabMeta: ScreenTabMetaUpdate = {
     title: tabTitle,
     icon: tabIcon,
@@ -228,43 +239,12 @@ export function Screen(props: ScreenProps): ReactNode {
     ...(tabStatusTone !== undefined ? { statusTone: tabStatusTone } : {}),
     ...(tabStatusLabel !== undefined ? { statusLabel: tabStatusLabel } : {}),
   }
-
-  // Coalesce hidden-tab `<Activity mode="hidden">` metadata diffs via post-render microtask.
-  if (
-    !topbarMode && hosted && !isHostActive && onTabMetaChange !== undefined &&
-    typeof document !== 'undefined' && typeof queueMicrotask === 'function' &&
-    (hasAnyTabMeta || tabMetaRef.current.pushed) &&
-    (tabMetaRef.current.last === null || !isSameScreenTabMeta(tabMetaRef.current.last, nextTabMeta))
-  ) {
-    tabMetaRef.current.pending = nextTabMeta
-    if (!tabMetaRef.current.scheduled) {
-      tabMetaRef.current.scheduled = true
-      queueMicrotask(() => {
-        const st = tabMetaRef.current
-        st.scheduled = false
-        const pending = st.pending
-        st.pending = null
-        if (pending === null || st.sink === undefined) return
-        if (st.last !== null && isSameScreenTabMeta(st.last, pending)) return
-        st.pushed = true
-        st.last = pending
-        st.lastSink = st.sink
-        st.sink(pending)
-      })
-    }
-  }
-
+  if (sink && !isHostActive && typeof document !== 'undefined' && typeof queueMicrotask === 'function') {
+    metadata.schedule(sink, nextTabMeta)
+  } else metadata.cancel()
   useEffect(() => {
-    if (topbarMode || !hosted || onTabMetaChange === undefined) return
-    const st = tabMetaRef.current
-    st.pending = null
-    if (!hasAnyTabMeta && !st.pushed) return
-    if (st.last !== null && st.lastSink === onTabMetaChange && isSameScreenTabMeta(st.last, nextTabMeta)) return
-    st.pushed = true
-    st.last = nextTabMeta
-    st.lastSink = onTabMetaChange
-    onTabMetaChange(nextTabMeta)
-  }, [topbarMode, hosted, onTabMetaChange, tabTitle, tabIcon, tabTooltip, tabDirty, tabStatusTone, tabStatusLabel])
+    metadata.publish(sink, nextTabMeta)
+  }, [metadata, sink, tabTitle, tabIcon, tabTooltip, tabDirty, tabStatusTone, tabStatusLabel])
 
   const beforeTabCloseRef = useRef<ScreenBeforeTabCloseHandler | undefined>(onBeforeTabClose)
   beforeTabCloseRef.current = onBeforeTabClose

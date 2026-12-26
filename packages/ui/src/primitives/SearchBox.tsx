@@ -3,7 +3,8 @@ import { useMergedRef } from '../has-renderable.js'
 import { HelmxIcon } from '../icons.js'
 import { useUiTranslator } from '../ui-locale-context.js'
 import { uiCopy } from '../ui-copy.js'
-import { isImeComposingEvent, ScreenToolbarContext } from './primitive-helpers.js'
+import { isPlainNavKey } from './roving-nav.js'
+import { ScreenToolbarContext } from './primitive-helpers.js'
 
 export type SearchBoxVariant = 'default' | 'toolbar'
 export type SearchBoxSize = 'sm' | 'md'
@@ -58,6 +59,12 @@ export function SearchBox({
   const resolvedClearLabel = clearLabel ?? t(uiCopy.clear)
   const containerClass = mergeUniqueClasses(VARIANT_CLASS[variant], SURFACE_CLASS[surface], className, size === 'sm' ? 'search-box-sm' : undefined)
 
+  const clear = (restoreFocus: boolean) => {
+    onChange('')
+    if (restoreFocus) internalInputRef.current?.focus({ preventScroll: true })
+    onCleared?.()
+  }
+
   return (
     <div className={containerClass} style={style}>
       {icon !== undefined ? icon : <HelmxIcon name="search" size={size === 'sm' ? 13 : 14} />}
@@ -77,17 +84,11 @@ export function SearchBox({
         onChange={(e) => onChange(e.target.value)}
         onKeyDown={(e) => {
           onKeyDown?.(e)
-          if (!escapeClearEnabled || disabled || e.defaultPrevented || isImeComposingEvent(e)) return
-          if (e.key === 'Escape' && !e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey) {
-            e.preventDefault()
-            e.stopPropagation()
-            if (value !== '') {
-              onChange('')
-              onCleared?.()
-            } else {
-              e.currentTarget.blur()
-            }
-          }
+          if (!escapeClearEnabled || disabled || e.key !== 'Escape' || !isPlainNavKey(e)) return
+          e.preventDefault()
+          e.stopPropagation()
+          if (value) clear(false)
+          else e.currentTarget.blur()
         }}
       />
       {clearable && value !== '' && (
@@ -97,11 +98,7 @@ export function SearchBox({
           title={resolvedClearLabel}
           aria-label={resolvedClearLabel}
           disabled={disabled}
-          onClick={() => {
-            onChange('')
-            internalInputRef.current?.focus({ preventScroll: true })
-            onCleared?.()
-          }}
+          onClick={() => clear(true)}
         >
           {clearIcon}
         </button>

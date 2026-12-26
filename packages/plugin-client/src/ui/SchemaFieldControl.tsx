@@ -96,16 +96,13 @@ const catalogs = {
 
 const UNIT_MS = { ms: 1, s: 1000, min: 60000, h: 3600000 } as const
 
-interface DraftInputProps<T = string> {
+type DraftInputProps<T = string> = Pick<SchemaFieldControlProps, 'invalid' | 'id' | 'placeholder'> & {
   value: T
   onChange: (value: T) => void
   locale: HelmxLocale
   size: 'sm' | 'md'
   disabled: boolean
-  invalid?: boolean
-  id?: string
   'aria-label'?: string
-  placeholder?: string
 }
 
 function UnitField({ spec, value, onChange, locale, ...input }: DraftInputProps & { spec: Extract<SchemaFieldSpec, { kind: 'number' }> }) {
@@ -219,14 +216,19 @@ function ModelFieldControl({ spec, value, id, ariaLabel, size, invalid, disabled
   )
 }
 
-export function SchemaFieldControl({
+export function SchemaFieldControl(props: SchemaFieldControlProps): React.JSX.Element {
+  const hostLocale = usePluginLocale()
+  const locale = props.locale ?? hostLocale
+  const copy = useResolvedCopy(SCHEMA_FIELD_COPY, locale, props.copy)
+  return <ResolvedSchemaFieldControl {...props} locale={locale} copy={copy} />
+}
+
+/** SchemaForm resolves locale and nested model-picker overrides once for the whole form. */
+export function ResolvedSchemaFieldControl({
   spec, value, onChange, id, ariaLabel, placeholder, size = 'md', invalid, disabled = false,
   inline = false, popoverClassName = 'helmx-select-popover-wide', browseNodeId, browseDisabledReason,
-  locale: localeProp, copy: copyOverride, onNotice,
-}: SchemaFieldControlProps): React.JSX.Element {
-  const hostLocale = usePluginLocale()
-  const locale = localeProp ?? hostLocale
-  const copy = useResolvedCopy(SCHEMA_FIELD_COPY, locale, copyOverride)
+  locale, copy, onNotice,
+}: SchemaFieldControlProps & { locale: HelmxLocale; copy: SchemaFieldControlCopy }): React.JSX.Element {
   const control = { id, invalid, disabled, 'aria-label': ariaLabel }
   if (spec.kind === 'boolean') {
     const checked = value === true
@@ -269,7 +271,7 @@ export function SchemaFieldControl({
   }
   if (spec.kind === 'directory' || spec.kind === 'file') {
     return <DirectoryInput {...draft} inline={inline} mode={spec.kind} ariaLabel={ariaLabel} placeholder={placeholder}
-      nodeId={spec.nodeId ?? browseNodeId ?? 'local'} locale={localeProp} browseDisabledReason={browseDisabledReason} />
+      nodeId={spec.nodeId ?? browseNodeId ?? 'local'} locale={locale} browseDisabledReason={browseDisabledReason} />
   }
 
   if (spec.multiline) return <Textarea {...input} rows={3} mono={spec.mono} maxLength={spec.maxLength} />

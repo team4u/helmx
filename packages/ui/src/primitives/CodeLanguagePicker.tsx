@@ -6,6 +6,7 @@ import { HelmxIcon } from '../icons.js'
 import { useUiTranslator } from '../ui-locale-context.js'
 import { Popover, PopoverAnchor, PopoverContent, PopoverItem, PopoverPortal } from './Popover.js'
 import { SearchBox } from './SearchBox.js'
+import { useSelectOnOpen } from './primitive-helpers.js'
 import { usePopoverOptions, isPlainNavKey } from './roving-nav.js'
 import { filterCodeBlockLanguages, MARKDOWN_EDITOR_COPY } from './markdown-editor/config.js'
 
@@ -24,40 +25,23 @@ export function CodeLanguagePicker({
   const t = useUiTranslator()
 
   const searchInputRef = useRef<HTMLInputElement | null>(null)
-  const virtualAnchorRef = useRef<HTMLElement | null>(anchorEl)
-  virtualAnchorRef.current = anchorEl
-  const lastAnchorRef = useRef<HTMLElement | null>(anchorEl)
-  if (open && anchorEl !== null) lastAnchorRef.current = anchorEl
-  const wasOpenRef = useRef(false)
-  const shouldRestoreFocusRef = useRef(false)
+  const anchor = useRef(anchorEl)
+  if (open && anchorEl) anchor.current = anchorEl
+  const dismissed = useRef<'open' | 'restore' | undefined>(undefined)
   const [query, setQuery] = useState('')
-
-  const restoreAnchorFocus = useCallback((): void => {
-    const target = lastAnchorRef.current
-    if (target !== null && target.isConnected) target.focus({ preventScroll: true })
-  }, [])
-
+  const restoreAnchorFocus = () => {
+    if (anchor.current?.isConnected) anchor.current.focus({ preventScroll: true })
+  }
+  useSelectOnOpen(open, searchInputRef)
   useEffect(() => {
-    const wasOpen = wasOpenRef.current
-    wasOpenRef.current = open
-    if (!open) {
+    if (open) dismissed.current = 'open'
+    else if (dismissed.current) {
       setQuery('')
-      if (wasOpen) {
-        const active = typeof document !== 'undefined' ? document.activeElement : null
-        const focusLost =
-          shouldRestoreFocusRef.current || active === null || active === document.body || active === document.documentElement
-        shouldRestoreFocusRef.current = false
-        if (focusLost) restoreAnchorFocus()
-      }
-      return
+      const active = document.activeElement
+      if (dismissed.current === 'restore' || !active || active === document.body || active === document.documentElement) restoreAnchorFocus()
+      dismissed.current = undefined
     }
-    shouldRestoreFocusRef.current = false
-    const timer = setTimeout(() => {
-      searchInputRef.current?.focus()
-      searchInputRef.current?.select()
-    }, 0)
-    return () => clearTimeout(timer)
-  }, [open, restoreAnchorFocus])
+  }, [open])
 
   const { items, customCandidate } = useMemo(() => filterCodeBlockLanguages(query), [query])
   const totalCount = items.length + (customCandidate !== null ? 1 : 0)
@@ -68,14 +52,9 @@ export function CodeLanguagePicker({
   const nav = usePopoverOptions(totalCount, open && totalCount > 0, index => {
     const language = items[index]?.value ?? customCandidate
     if (language === null) return
-    shouldRestoreFocusRef.current = true
+    dismissed.current = 'restore'
     onSelectLanguage(language)
-  }, initialActiveIndex)
-
-  useEffect(() => {
-    if (open) nav.setActiveIndex(initialActiveIndex)
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [query, open, initialActiveIndex])
+  }, initialActiveIndex, `${initialActiveIndex}:${query}`)
 
   const handleSearchKeyDown = useCallback((event: KeyboardEvent<HTMLInputElement>): void => {
     if (!isPlainNavKey(event)) return
@@ -84,7 +63,7 @@ export function CodeLanguagePicker({
     event.stopPropagation()
     if (event.key === 'Enter') nav.pickActive()
     else {
-      shouldRestoreFocusRef.current = true
+      dismissed.current = 'restore'
       onClose()
     }
   }, [nav, onClose])
@@ -93,7 +72,7 @@ export function CodeLanguagePicker({
 
   return (
     <Popover open={open} onOpenChange={(nextOpen) => { if (!nextOpen) onClose() }}>
-      <PopoverAnchor virtualRef={virtualAnchorRef} />
+      <PopoverAnchor virtualRef={anchor} />
       <PopoverPortal container={portalContainer}>
         <PopoverContent
           portalled={false}

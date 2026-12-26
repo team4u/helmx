@@ -7,10 +7,10 @@ import { readSchemaValuePath, type HelmxLocale, type UiNoticeLevel } from '@helm
 import { Button, ErrorText, Field, HelperText, IconButton, Input, isImeComposingEvent, ScreenSection, Stack } from '@helmx/ui'
 import { usePluginLocale } from '../i18n.js'
 import { useResolvedCopy } from '../internal/hooks.js'
-import { SchemaFieldControl } from './SchemaFieldControl.js'
+import { ResolvedSchemaFieldControl } from './SchemaFieldControl.js'
 import { SCHEMA_FIELD_COPY, type SchemaFieldControlCopyOverride } from './schema-field-model.js'
 import {
-  MAX_SCHEMA_FORM_ROWS, SCHEMA_FORM_COPY, emptySchemaFormDraft, schemaRowPaths, isStructuredDraft, resolveSchemaFieldPlaceholder, schemaFormFieldError, visibleSchemaField, schemaFormPath, schemaFormRangeEndpoints, toSchemaFieldSpec,
+  MAX_SCHEMA_FORM_ROWS, SCHEMA_FORM_COPY, emptySchemaFormDraft, schemaRowPaths, isStructuredField, isStructuredDraft, resolveSchemaFieldPlaceholder, schemaFormFieldError, visibleSchemaField, schemaFormPath, schemaFormRangeEndpoints, toSchemaFieldSpec,
   type SchemaFormCopy, type SchemaFormDraftValue, type SchemaFormFieldSpec, type SchemaFormRow,
 } from './schema-form-model.js'
 
@@ -69,31 +69,26 @@ function SchemaFormGroup({ title, actions, collapsed, errorKeys, submitFocusTick
     title={title} titleExtra={actions} count={!disclosure.open && errorKeys.length > 0 ? containsErrors : undefined} rule>{children}</ScreenSection>
 }
 
-function valueAt(values: SchemaFormProps['values'], fields: SchemaFormProps['fields'], path: readonly string[]): SchemaFormDraftValue | undefined {
-  const [key, ...rest] = path
-  if (key === undefined) return undefined
-  let field = fields.find((spec) => spec.key === key)
-  let current = Object.hasOwn(values, key) ? values[key] : undefined
+function linkedBrowseNode(values: SchemaFormProps['values'], fields: SchemaFormProps['fields'], path: readonly string[], ref: string) {
+  const relative = ref.startsWith('./')
+  const parts = readSchemaValuePath(relative ? ref.slice(1) : ref)
+  if (!parts) return
+  const [key, ...rest] = relative ? [...path.slice(0, -1), ...parts] : parts
+  if (key === undefined) return
+  let field = fields.find(spec => spec.key === key)
+  let value = Object.hasOwn(values, key) ? values[key] : undefined
   for (const part of rest) {
-    if (current === undefined && field?.required && field.kind === 'object') current = emptySchemaFormDraft(field)
-    if (!isStructuredDraft(current)) return undefined
-    if (current.kind === 'object') {
-      field = field?.fields?.find((spec) => spec.key === part)
-      current = Object.hasOwn(current.values, part) ? current.values[part] : undefined
+    if (value === undefined && field?.required && field.kind === 'object') value = emptySchemaFormDraft(field)
+    if (!isStructuredDraft(value)) return
+    if (value.kind === 'object') {
+      field = field?.fields?.find(spec => spec.key === part)
+      value = Object.hasOwn(value.values, part) ? value.values[part] : undefined
     } else {
       field = field?.item
-      current = current.kind === 'array' ? (/^(0|[1-9]\d*)$/.test(part) ? current.rows[Number(part)]?.value : undefined)
-        : current.rows.find((row) => row.name === part)?.value
+      value = value.kind === 'array' ? (/^(0|[1-9]\d*)$/.test(part) ? value.rows[Number(part)]?.value : undefined)
+        : value.rows.find(row => row.name === part)?.value
     }
   }
-  return current
-}
-
-function linkedBrowseNode(values: SchemaFormProps['values'], fields: SchemaFormProps['fields'], path: readonly string[], ref: string): string | undefined {
-  const relative = ref.startsWith('./')
-  const segments = readSchemaValuePath(relative ? ref.slice(1) : ref)
-  if (segments === undefined) return undefined
-  const value = valueAt(values, fields, relative ? [...path.slice(0, -1), ...segments] : segments)
   return typeof value === 'string' && value.trim() !== '' ? value : undefined
 }
 
@@ -128,12 +123,6 @@ export function SchemaForm({
     if (reveal) focusFirstInvalidControl(stackRef.current)
   }, [disabled, renderedErrors, submitFocusTick])
 
-  const triggerSubmit = (): void => {
-    if (disabled || onSubmit === undefined) return
-    setSubmitFocusTick((prev) => prev + 1)
-    onSubmit()
-  }
-
   const rowTotal = countRows(values)
   const renderField = (spec: SchemaFormFieldSpec, path: readonly string[], parent: string, value: SchemaFormDraftValue | undefined, change: (next: SchemaFormDraftValue | undefined) => void, row = false, labelFallback?: string, siblings = values, siblingTouched = touched): ReactNode => {
     const field = visibleSchemaField(spec, siblings, siblingTouched)
@@ -148,16 +137,14 @@ export function SchemaForm({
     if (error !== undefined) renderedErrors.push(JSON.stringify([fieldPath, error]))
     const defaultLabel = labelFallback !== undefined && field.label === field.key ? labelFallback : field.label
     const label = presentation?.label ?? defaultLabel
-    const initializing = field.kind === 'object' || field.kind === 'array' || field.kind === 'dictionary'
-    if (initializing) {
+    if (isStructuredField(field)) {
       const isPresent = isStructuredDraft(value)
       const draft = isPresent ? value : emptySchemaFormDraft(field)
       const hasRemove = isPresent && !field.required && presentation?.actions === undefined
-      const showAdd = !isPresent
       const showContents = isPresent || field.required
       const actions = <span className="flex-row-sm">
         {presentation?.actions}
-        {showAdd && <Button size="xs" icon="plus" disabled={disabled} onClick={() => change(draft)}>{formCopy.add}</Button>}
+        {!isPresent && <Button size="xs" icon="plus" disabled={disabled} onClick={() => change(draft)}>{formCopy.add}</Button>}
         {hasRemove && <IconButton size="xs" icon="x" disabled={disabled} label={`${formCopy.remove} ${field.label}`} onClick={() => change(undefined)} />}
       </span>
       if (!isStructuredDraft(draft)) return null
@@ -180,7 +167,7 @@ export function SchemaForm({
     const pathField = field.kind === 'file' || field.kind === 'directory'
     const node = !pathField || field.nodeRef === undefined ? browseNodeId : linkedBrowseNode(values, fields, path, field.nodeRef)
     const browseDisabledReason = pathField && field.nodeRef !== undefined && node === undefined ? formCopy.browseNodeRequired : undefined
-    const control = <SchemaFieldControl
+    const control = <ResolvedSchemaFieldControl
       spec={toSchemaFieldSpec(field, formCopy.unsetLabel, node)} id={presentation?.id}
       value={isStructuredDraft(value) ? undefined : value} onChange={(next) => {
         const clear = next === '' && (field.widget === 'month' || field.widget === 'timezone' || ['model', 'node', 'profile', 'conversation'].includes(field.kind) || ['date', 'date-time', 'time', 'uri', 'email'].includes(field.format ?? ''))
@@ -209,33 +196,32 @@ export function SchemaForm({
       ordered[next] = rows[index]!
       changeRows(ordered)
     }
-    const locate = schemaRowPaths(pointer, draft.kind)
+    const dictionary = draft.kind === 'dictionary'
+    const locate = schemaRowPaths(pointer, draft.kind, field.label)
     return <Stack gap="sm">
       {rows.map((entry, index) => {
-        const name = entry.name ?? ''
-        const rowTitle = draft.kind === 'dictionary' ? formCopy.entryValue : `${field.label} ${index + 1}`
-        const dictionary = draft.kind === 'dictionary'
-        const { path: rowPath, invalid } = locate(index, name)
+        const { name, path: rowPath, invalid, label, key } = locate(index, entry)
+        const rowTitle = dictionary ? formCopy.entryValue : label
         const keyError = invalid ? fieldErrors?.[rowPath] : undefined
         const update = (next: SchemaFormRow) => changeRows(rows.map((candidate) => candidate.id === entry.id ? next : candidate))
         return <Stack key={entry.id} gap="xs">
           <div className="flex-row-sm">
             {dictionary && <Input size={size} value={name} disabled={disabled} invalid={keyError !== undefined}
               placeholder={formCopy.entryKey} aria-label={`${formCopy.entryKey} ${index + 1}`} onChange={(event) => update({ ...entry, name: event.target.value })} />}
-            {draft.kind === 'array' && rows.length > 1 && <>
+            {!dictionary && rows.length > 1 && <>
               <IconButton size="xs" icon="arrow-up" label={`${formCopy.moveUp} ${rowTitle}`} disabled={disabled || index === 0} onClick={() => moveRow(index, index - 1)} />
               <IconButton size="xs" icon="arrow-down" label={`${formCopy.moveDown} ${rowTitle}`} disabled={disabled || index === rows.length - 1} onClick={() => moveRow(index, index + 1)} />
             </>}
             <IconButton size="xs" icon="x" label={`${formCopy.remove} ${rowTitle} (${index + 1})`} disabled={disabled} onClick={() => changeRows(rows.filter((candidate) => candidate.id !== entry.id))} />
           </div>
-          {renderField({ ...item, label: rowTitle }, [...path, draft.kind === 'array' ? String(index) : name], rowPath, entry.value, (next) => {
+          {renderField({ ...item, label: rowTitle }, [...path, key], rowPath, entry.value, (next) => {
             if (next !== undefined) update({ ...entry, value: next })
           }, true)}
         </Stack>
       })}
       <div><Button size={size} icon="plus" disabled={disabled || rows.length >= (field.maxItems ?? MAX_SCHEMA_FORM_ROWS) || rowTotal >= maxRows} onClick={() => {
         const id = rows.reduce((next, row) => Math.max(next, row.id + 1), 0)
-        changeRows([...rows, { id, name: draft.kind === 'dictionary' ? '' : undefined, value: emptySchemaFormDraft(item) }])
+        changeRows([...rows, { id, name: dictionary ? '' : undefined, value: emptySchemaFormDraft(item) }])
       }}>{formCopy.add}</Button></div>
     </Stack>
   }
@@ -252,7 +238,7 @@ export function SchemaForm({
     const advanced: SchemaFormFieldSpec[] = []
     for (const field of specs) {
       if (field === range?.start || field === range?.end) continue
-      if (field.collapsed && field.kind !== 'object' && field.kind !== 'array' && field.kind !== 'dictionary') advanced.push(field)
+      if (field.collapsed && !isStructuredField(field)) advanced.push(field)
       else regular.push(render(field))
     }
     const firstAdvancedError = renderedErrors.length
@@ -272,22 +258,21 @@ export function SchemaForm({
     </Stack>
   )
 
-  if (onSubmit !== undefined) {
-    return (
-      <form
-        id={id} noValidate
-        onSubmit={(event) => { event.preventDefault(); triggerSubmit() }}
-        onKeyDown={(event) => {
-          if (event.defaultPrevented || disabled || isImeComposingEvent(event)) return
-          if ((event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey && event.key === 'Enter') {
-            event.preventDefault(); event.stopPropagation(); triggerSubmit()
-          }
-        }}
-      >
-        {content}
-      </form>
-    )
+  if (!onSubmit) return content
+  const submit = () => {
+    if (disabled) return
+    setSubmitFocusTick(previous => previous + 1)
+    onSubmit()
   }
-
-  return content
+  return (
+    <form id={id} noValidate onSubmit={event => { event.preventDefault(); submit() }} onKeyDown={event => {
+      if (disabled || event.defaultPrevented || event.key !== 'Enter' || !event.metaKey && !event.ctrlKey ||
+          event.altKey || event.shiftKey || isImeComposingEvent(event)) return
+      event.preventDefault()
+      event.stopPropagation()
+      submit()
+    }}>
+      {content}
+    </form>
+  )
 }

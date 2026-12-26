@@ -1,6 +1,5 @@
 /** Public helpers shared by both SDK entries. Keep this module free of React and Radix. */
-export { resolveDefaultChainThinkingLevel, resolveEffectiveThinkingLevel } from './ui/model-picker-model.js'
-export type { DefaultThinkingLevelChain } from './ui/model-picker-model.js'
+export { resolveDefaultChainThinkingLevel, resolveEffectiveThinkingLevel, type DefaultThinkingLevelChain } from './thinking-level.js'
 export {
   DEFAULT_SCHEMA_FORM_COPY, SCHEMA_FORM_ENUM_UNSET_VALUE, ZH_CN_SCHEMA_FORM_COPY,
   allowsUnsetChoice, buildSchemaFormInitialState, buildSchemaFormInitialValues, extractSchemaFormFields,

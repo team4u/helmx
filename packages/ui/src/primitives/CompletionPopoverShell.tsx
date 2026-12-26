@@ -89,8 +89,7 @@ export function CompletionPopoverShell({
 
   const internalContentRef = useRef<HTMLDivElement | null>(null)
   const internalSearchInputRef = useRef<HTMLInputElement | null>(null)
-  const interactedOutsideRef = useRef(false)
-  const dismissedByEscapeRef = useRef(false)
+  const dismissal = useRef<'outside' | 'escape' | undefined>(undefined)
 
   const assignContentRef = useMergedRef(internalContentRef, contentRef)
   const assignSearchInputRef = useMergedRef(internalSearchInputRef, search?.inputRef)
@@ -122,8 +121,7 @@ export function CompletionPopoverShell({
       className={joinClass('helmx-completion-popover', className)}
       aria-label={ariaLabel}
       onOpenAutoFocus={(e) => {
-        interactedOutsideRef.current = false
-        dismissedByEscapeRef.current = false
+        dismissal.current = undefined
         e.preventDefault()
         if (!isInteractive) return
         if (!isCoarseTouchViewport() && internalSearchInputRef.current !== null && !internalSearchInputRef.current.disabled) {
@@ -133,25 +131,12 @@ export function CompletionPopoverShell({
         }
       }}
       onCloseAutoFocus={(e) => {
-        if (!isInteractive) {
-          e.preventDefault()
-          return
-        }
-        const interactedOutside = interactedOutsideRef.current
-        const dismissedByEscape = dismissedByEscapeRef.current
-        interactedOutsideRef.current = false
-        dismissedByEscapeRef.current = false
-        if (interactedOutside) return
-        if (dismissedByEscape) {
-          e.preventDefault()
-          if (onReturnFocus?.() === true) return
-          const triggerEl = triggerRef?.current
-          if (triggerEl && triggerEl.isConnected && !('disabled' in triggerEl && (triggerEl as HTMLButtonElement).disabled)) {
-            triggerEl.focus({ preventScroll: true })
-          }
-          return
-        }
+        if (!isInteractive) return e.preventDefault()
+        if (dismissal.current === 'outside') return
         e.preventDefault()
+        if (dismissal.current !== 'escape' || onReturnFocus?.() === true) return
+        const trigger = triggerRef?.current
+        if (trigger?.isConnected && !('disabled' in trigger && trigger.disabled)) trigger.focus({ preventScroll: true })
       }}
       onInteractOutside={(e) => {
         if (e.target instanceof Node) {
@@ -164,7 +149,7 @@ export function CompletionPopoverShell({
             return
           }
         }
-        interactedOutsideRef.current = true
+        dismissal.current = 'outside'
       }}
       onEscapeKeyDown={(e) => {
         if (escapeBehavior === 'prevent') e.preventDefault()
@@ -180,7 +165,7 @@ export function CompletionPopoverShell({
           internalSearchInputRef.current?.focus({ preventScroll: true })
           return
         }
-        dismissedByEscapeRef.current = true
+        dismissal.current ??= 'escape'
       }}
       onMouseDown={(e: MouseEvent<HTMLDivElement>) => {
         if (effectivePreserveFocus && !(typeof Element !== 'undefined' && e.target instanceof Element && e.target.closest('input, textarea, [contenteditable="true"]') !== null)) {
@@ -194,17 +179,7 @@ export function CompletionPopoverShell({
       {search !== undefined ? (
         <div className="helmx-completion-search">
           <SearchBox
-            value={search.value}
-            onChange={search.onChange}
-            onKeyDown={search.onKeyDown}
-            disabled={search.disabled}
-            placeholder={search.placeholder}
-            clearLabel={search.clearLabel}
-            inputRole={search.inputRole}
-            ariaAutocomplete={search.ariaAutocomplete}
-            ariaControls={search.ariaControls}
-            ariaExpanded={search.ariaExpanded}
-            ariaActiveDescendant={search.ariaActiveDescendant}
+            {...search}
             inputRef={assignSearchInputRef}
             size="sm"
             surface="subtle"

@@ -3,7 +3,8 @@ import { IconButton } from './Button.js'
 import { Dialog, DialogTitle } from './Dialog.js'
 import { MobileSheet } from './MobileSheet.js'
 import { ModalDialog } from './ModalDialog.js'
-import { hasSelectionInside, isImeComposingEvent } from './primitive-helpers.js'
+import { isPlainNavKey } from './roving-nav.js'
+import { hasSelectionInside } from './primitive-helpers.js'
 import { TimelineRow, type TimelineRowProps } from './TimelineRow.js'
 
 export interface TimelineDetailProps {
@@ -52,7 +53,7 @@ export function TimelineDetail({ trigger, onClose, title, icon, meta, navigation
     navigation.onChange(index)
   }
   const onKeyDown = (event: KeyboardEvent) => {
-    if (navigation === undefined || event.defaultPrevented || event.shiftKey || event.altKey || event.ctrlKey || event.metaKey || isImeComposingEvent(event)) return
+    if (navigation === undefined || !isPlainNavKey(event)) return
     if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return
     const target = event.target
     if (!(target instanceof Element) || target.closest('input, textarea, [contenteditable]:not([contenteditable="false"]), pre, [role="menu"], [role="listbox"], [role="tablist"], [role="slider"]')) return

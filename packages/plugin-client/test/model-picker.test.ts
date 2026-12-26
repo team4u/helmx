@@ -7,10 +7,11 @@ import { PLUGIN_CLIENT_SHARED_EXPORTS, formatModelShortName as protocolFormatMod
 import { createReactivePort } from '@helmx/test-kit'
 import { Field } from '@helmx/ui'
 import * as SDK from '../src/index.js'
+import { resolveDefaultChainThinkingLevel, resolveEffectiveThinkingLevel } from '../src/pure.js'
 import { ModelPickerControl, type ModelPickerControlProps } from '../src/ui/ModelPicker.js'
 import {
   DEFAULT_MODEL_PICKER_COPY, formatModelPickerCopy, formatModelRowDisplay, formatModelShortName,
-  initialModelActiveIndex, resolveDefaultChainThinkingLevel, resolveEffectiveThinkingLevel, stepActiveIndex,
+  initialModelActiveIndex, stepActiveIndex,
 } from '../src/ui/model-picker-model.js'
 import type { PluginClientHostPort, PluginClientModelsPort } from '../src/host-port.js'
 import { useHostModels } from '../src/conversation-hooks.js'
@@ -64,6 +65,7 @@ test('model picker manifest, pure helpers, and resolveDefaultChainThinkingLevel 
   for (const name of ['useHostModels', 'ModelPickerControl', 'formatModelShortName', 'resolveEffectiveThinkingLevel', 'usePanelShortcut']) {
     assert.ok((PLUGIN_CLIENT_SHARED_EXPORTS as readonly string[]).includes(name) && typeof (SDK as Record<string, unknown>)[name] === 'function')
   }
+  assert.equal(resolveEffectiveThinkingLevel, SDK.resolveEffectiveThinkingLevel)
   assert.equal(formatModelShortName, protocolFormatModelShortName)
   for (const [inp, exp] of [
     ['anthropic/claude-3-7-sonnet', 'claude-3-7-sonnet'], ['magpie/auto/glm-5.3', 'glm-5.3'],

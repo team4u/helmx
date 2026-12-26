@@ -1,3 +1,4 @@
+import { nonBlank } from '../has-renderable.js'
 import * as React from 'react'
 import { HelmxIcon } from '../icons.js'
 import { joinClass } from '../join-class.js'
@@ -25,15 +26,6 @@ export type IconButtonProps = Omit<React.ComponentPropsWithoutRef<'button'>, 'ch
     pending?: boolean
   }
 
-const VARIANT_CLASS: Record<ButtonVariant, string> = {
-  secondary: 'btn btn-secondary',
-  primary: 'btn btn-primary',
-  ghost: 'btn btn-ghost',
-  danger: 'btn btn-danger',
-  inline: 'btn btn-inline',
-}
-const SIZE_CLASS: Record<ButtonSize, string> = { md: '', sm: 'btn-sm', xs: 'btn-xs' }
-const ICON_BTN_SIZE_CLASS: Record<ButtonSize, string> = { md: 'btn-icon', sm: 'btn-icon-sm', xs: 'btn-icon-xs' }
 const ICON_PX: Record<ButtonSize, number> = { md: 14, sm: 13, xs: 12 }
 
 function renderIconNode(icon: string | React.ReactNode | undefined, pending: boolean, px: number): React.ReactNode {
@@ -57,7 +49,7 @@ export const Button = React.forwardRef<HTMLButtonElement, ButtonProps>(function 
     <button
       ref={ref}
       type={type}
-      className={joinClass(VARIANT_CLASS[variant], SIZE_CLASS[resolvedSize] || undefined, pill ? 'btn-pill' : undefined, className)}
+      className={joinClass(`btn btn-${variant}`, resolvedSize !== 'md' && `btn-${resolvedSize}`, pill ? 'btn-pill' : undefined, className)}
       {...rest}
       disabled={disabled || pending}
       aria-busy={pending ? true : ariaBusy}
@@ -68,10 +60,6 @@ export const Button = React.forwardRef<HTMLButtonElement, ButtonProps>(function 
   )
 })
 
-const nonBlank = (v: string | undefined): string | undefined => {
-  const t = v?.trim()
-  return t ? t : undefined
-}
 
 export const IconButton = React.forwardRef<HTMLButtonElement, IconButtonProps>(function IconButton(
   {
@@ -87,7 +75,7 @@ export const IconButton = React.forwardRef<HTMLButtonElement, IconButtonProps>(f
     <button
       ref={ref}
       type={type}
-      className={joinClass(VARIANT_CLASS[variant], ICON_BTN_SIZE_CLASS[size], pill ? 'btn-pill' : undefined, active === true ? 'is-active' : undefined, className)}
+      className={joinClass(`btn btn-${variant}`, size === 'md' ? 'btn-icon' : `btn-icon-${size}`, pill ? 'btn-pill' : undefined, active === true ? 'is-active' : undefined, className)}
       {...rest}
       disabled={disabled || pending}
       aria-busy={pending ? true : ariaBusy}

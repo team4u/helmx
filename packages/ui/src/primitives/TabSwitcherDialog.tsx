@@ -163,9 +163,7 @@ export function TabSwitcherDialog({
   const [contentEl, setContentEl] = useState<HTMLDivElement | null>(null)
   const assignContentRef = useMergedRef(contentRef, setContentEl)
   const searchInputRef = useRef<HTMLInputElement | null>(null)
-  const activeRowRef = useRef<HTMLDivElement | null>(null)
-  const scrolledOnOpenRef = useRef(false)
-  const scrollRafRef = useRef<number | null>(null)
+  const centered = useRef<number | true>(undefined)
   const [queries, setQueries] = useState<ReadonlyMap<string, string>>(() => new Map())
   const positions = useRef(new Map<string, number>())
   const hasModes = Boolean(modes && modes.length >= 2)
@@ -190,25 +188,26 @@ export function TabSwitcherDialog({
   }, [open, mode])
   const [menuOpen, setMenuOpen] = useState(false)
 
-  const cancelScroll = (): void => {
-    if (scrollRafRef.current !== null && typeof cancelAnimationFrame === 'function') {
-      cancelAnimationFrame(scrollRafRef.current)
-      scrollRafRef.current = null
+  const centerActiveRow = (node: HTMLDivElement) => {
+    if (centered.current !== undefined) return
+    const center = () => {
+      centered.current = true
+      if (node.isConnected) node.scrollIntoView?.({ block: 'center' })
     }
-  }
-
-  const centerActiveRow = (node: HTMLDivElement): void => {
-    scrolledOnOpenRef.current = true
-    if (typeof requestAnimationFrame === 'function') {
-      cancelScroll()
-      scrollRafRef.current = requestAnimationFrame(() => { scrollRafRef.current = null; if (node.isConnected) node.scrollIntoView?.({ block: 'center' }) })
-    } else if (node.isConnected) node.scrollIntoView?.({ block: 'center' })
+    if (typeof requestAnimationFrame === 'function') centered.current = requestAnimationFrame(center)
+    else center()
   }
 
   useEffect(() => {
-    if (!open) { setQueries((prev) => prev.size ? new Map() : prev); setMenuOpen(false); scrolledOnOpenRef.current = false; cancelScroll(); return }
-    if (!scrolledOnOpenRef.current && activeRowRef.current) centerActiveRow(activeRowRef.current)
-    return cancelScroll
+    if (!open) {
+      setQueries(previous => previous.size ? new Map() : previous)
+      setMenuOpen(false)
+      return
+    }
+    return () => {
+      if (typeof centered.current === 'number' && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(centered.current)
+      centered.current = undefined
+    }
   }, [open])
 
   useNavigationDismiss(open, () => { setMenuOpen(false); onOpenChange(false) })
@@ -295,9 +294,9 @@ export function TabSwitcherDialog({
   }
   const initialIndex = useMemo(() => rows.length ? Math.max(0, entries.findIndex(entry => entry.item.key === activeKey)) : -1,
     [rows.length, entries, activeKey])
-  const listNav = useListKeyboardNav({ count: rows.length, initialIndex, enabled: open && !hasCustomBody, onSelect: activate })
-
-  useEffect(() => { if (open && !hasCustomBody) listNav.setActiveIndex(initialIndex) }, [open, hasCustomBody, query, initialIndex, listNav.setActiveIndex])
+  const listNav = useListKeyboardNav({
+    count: rows.length, initialIndex, enabled: open && !hasCustomBody, onSelect: activate, resetKey: `${initialIndex}:${query}`,
+  })
 
   const getOptionId = (index: number): string => `${baseId}-opt-${index}`
   const activeOptionId = rows[listNav.activeIndex] ? getOptionId(listNav.activeIndex) : undefined
@@ -339,7 +338,7 @@ export function TabSwitcherDialog({
         aria-posinset={virtual ? localIndex + 1 : undefined} aria-setsize={virtual ? list.length : undefined}
         ref={(node) => {
           listItemRef(node)
-          if (isActive) { activeRowRef.current = node; if (node && open && !scrolledOnOpenRef.current) centerActiveRow(node) }
+          if (isActive && node && open) centerActiveRow(node)
         }}
         className={joinClass('helmx-tab-switcher-row', isActive ? 'is-active' : undefined, isHighlighted ? 'is-highlighted' : undefined)}
         data-tab-key={item.key} data-active={isActive ? 'true' : undefined} data-highlighted={isHighlighted ? 'true' : undefined}

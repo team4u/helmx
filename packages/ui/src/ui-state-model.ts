@@ -31,8 +31,6 @@ export interface UiStateStoreOptions {
 }
 
 interface NormalizedAddress {
-  readonly owner: string
-  readonly key: string
   readonly scopeKey: string | undefined
   readonly baseKey: string
   readonly canonicalKey: string
@@ -40,17 +38,14 @@ interface NormalizedAddress {
 
 interface CacheEntry {
   value: unknown
-  readonly addr: NormalizedAddress
   ts: number
   persistedTiers: number
 }
 
 interface PendingWrite {
   timer: ReturnType<typeof setTimeout>
-  readonly addr: NormalizedAddress
-  readonly entry: CacheEntry
-  readonly json: string
-  readonly tier: UiStateTier
+  readonly mask: number
+  flush: () => void
 }
 
 const DEFAULT_TIER: UiStateTier = 'local'
@@ -78,37 +73,27 @@ function normalizeAddress(prefix: string, addr: UiStateAddress): NormalizedAddre
   const scopeKey = normalizeScopeKey(addr.scopeKey)
   const baseKey = `${prefix}${encodeURIComponent(addr.owner)}:${encodeURIComponent(addr.key)}`
   const canonicalKey = scopeKey !== undefined ? `${baseKey}@${encodeURIComponent(scopeKey)}` : baseKey
-  return { owner: addr.owner, key: addr.key, scopeKey, baseKey, canonicalKey }
+  return { scopeKey, baseKey, canonicalKey }
 }
 
-function parseCanonicalKey(prefix: string, rawKey: string): NormalizedAddress | null {
-  if (!rawKey.startsWith(prefix)) return null
-  const body = rawKey.slice(prefix.length)
-  const colonIdx = body.indexOf(':')
-  if (body.length === 0 || colonIdx === -1) return null
-  const rest = body.slice(colonIdx + 1)
-  const atIdx = rest.indexOf('@')
+function storedScope(prefix: string, key: string): string | undefined {
+  if (!key.startsWith(prefix)) return
+  const match = /^[^:]*:[^@]*@(.+)$/s.exec(key.slice(prefix.length))
+  if (!match) return
   try {
-    const owner = decodeURIComponent(body.slice(0, colonIdx))
-    if (atIdx === -1) return normalizeAddress(prefix, { owner, key: decodeURIComponent(rest) })
-    const encScope = rest.slice(atIdx + 1)
-    if (encScope.length === 0) return null
-    return normalizeAddress(prefix, { owner, key: decodeURIComponent(rest.slice(0, atIdx)), scopeKey: decodeURIComponent(encScope) })
-  } catch {
-    return null
-  }
+    decodeURIComponent(match[0])
+    return decodeURIComponent(match[1]!)
+  } catch { return undefined }
 }
 
-function parseStoredEnvelope(raw: string): { readonly v: unknown; readonly t: number } | null {
+function parseStoredEnvelope(raw: string | null, parse?: (value: unknown) => unknown) {
+  if (raw === null) return
   try {
-    const decoded = JSON.parse(raw)
-    if (decoded === null || typeof decoded !== 'object' || Array.isArray(decoded)) return null
-    const rec = decoded as Record<string, unknown>
-    if (!Object.hasOwn(rec, 'v') || typeof rec['t'] !== 'number' || !Number.isFinite(rec['t'])) return null
-    return { v: rec['v'], t: rec['t'] }
-  } catch {
-    return null
-  }
+    const record = JSON.parse(raw)
+    if (!record || typeof record !== 'object' || Array.isArray(record) || !Object.hasOwn(record, 'v') || !Number.isFinite(record.t)) return
+    const value = parse ? parse(record.v) : record.v
+    if (value !== undefined) return { value, ts: record.t as number }
+  } catch { return undefined }
 }
 
 function resolveDefaultStorage(kind: 'sessionStorage' | 'localStorage'): UiStateStorageLike | null {
@@ -140,8 +125,8 @@ export class UiStateStore {
   private readonly sessionStorage: UiStateStorageLike | null
   private readonly localStorage: UiStateStorageLike | null
   private readonly keyPrefix: string
-  private readonly cache = new Map<string, CacheEntry>()
-  private readonly knownKeys = new Set<string>()
+  // A partial clear keeps the address discoverable on storage adapters without key().
+  private readonly cache = new Map<string, CacheEntry | undefined>()
   private readonly listeners = new Map<string, Set<() => void>>()
   private readonly pendingWrites = new Map<string, PendingWrite>()
   private unbindUnload: (() => void) | null = null
@@ -153,30 +138,25 @@ export class UiStateStore {
     if (options.autoBindUnload !== false) this.bindUnloadListeners()
   }
 
-  get<T>(addr: UiStateAddress, initialValue: T, options?: UiStateReadWriteOptions<T>): T {
-    const normalized = normalizeAddress(this.keyPrefix, addr)
-    const cached = this.cache.get(normalized.canonicalKey)
-    if (cached !== undefined) return cached.value as T
+  private read<T>(key: string, options?: UiStateReadWriteOptions<T>): CacheEntry | undefined {
+    const cached = this.cache.get(key)
+    if (cached) return cached
     for (const { storage, mask } of this.resolveReadStorages(options?.tier ?? DEFAULT_TIER)) {
-      const raw = safeGet(storage, normalized.canonicalKey)
-      if (raw === null) continue
-      const parsed = this.parseRawEnvelope(raw, options?.parse)
-      if (!parsed.ok) continue
-      this.knownKeys.add(normalized.canonicalKey)
-      this.cache.set(normalized.canonicalKey, { value: parsed.value, addr: normalized, ts: parsed.ts, persistedTiers: mask })
-      return parsed.value
+      const parsed = parseStoredEnvelope(safeGet(storage, key), options?.parse)
+      if (parsed) return { ...parsed, persistedTiers: mask }
     }
-    return initialValue
+  }
+
+  get<T>(addr: UiStateAddress, initialValue: T, options?: UiStateReadWriteOptions<T>): T {
+    const { canonicalKey } = normalizeAddress(this.keyPrefix, addr)
+    const entry = this.read(canonicalKey, options)
+    if (!entry) return initialValue
+    this.cache.set(canonicalKey, entry)
+    return entry.value as T
   }
 
   has<T = unknown>(addr: UiStateAddress, options?: UiStateReadWriteOptions<T>): boolean {
-    const normalized = normalizeAddress(this.keyPrefix, addr)
-    if (this.cache.has(normalized.canonicalKey)) return true
-    for (const { storage } of this.resolveReadStorages(options?.tier ?? DEFAULT_TIER)) {
-      const raw = safeGet(storage, normalized.canonicalKey)
-      if (raw !== null && this.parseRawEnvelope(raw, options?.parse).ok) return true
-    }
-    return false
+    return this.read(normalizeAddress(this.keyPrefix, addr).canonicalKey, options) !== undefined
   }
 
   set<T>(addr: UiStateAddress, value: T, options?: UiStateReadWriteOptions<T>): void {
@@ -187,38 +167,30 @@ export class UiStateStore {
     const maxScopes = options?.maxScopes ?? DEFAULT_UI_STATE_MAX_SCOPES
     const debounceMs = options?.debounceMs ?? 0
 
-    const existing = this.cache.get(normalized.canonicalKey)
-    const sameValue = existing !== undefined && Object.is(existing.value, value)
-    if (sameValue) {
-      const pending = this.pendingWrites.get(normalized.canonicalKey)
-      const covered =
-        (existing.persistedTiers & requestedMask) === requestedMask ||
-        (debounceMs > 0 && pending !== undefined && ((existing.persistedTiers | tierMask(pending.tier)) & requestedMask) === requestedMask)
-      if (covered) return
+    const key = normalized.canonicalKey
+    const existing = this.cache.get(key)
+    let persistedTiers = MASK_NONE
+    if (existing && Object.is(existing.value, value)) {
+      persistedTiers = existing.persistedTiers
+      const pending = debounceMs > 0 ? this.pendingWrites.get(key)?.mask ?? MASK_NONE : MASK_NONE
+      if (((persistedTiers | pending) & requestedMask) === requestedMask) return
     }
 
     const ts = nextTs()
-    const entry: CacheEntry = {
-      value,
-      addr: normalized,
-      ts,
-      persistedTiers: sameValue ? existing.persistedTiers : MASK_NONE,
-    }
-    this.cache.set(normalized.canonicalKey, entry)
-    this.knownKeys.add(normalized.canonicalKey)
-    this.cancelPendingWrite(normalized.canonicalKey)
+    const entry = { value, ts, persistedTiers }
+    this.cache.set(key, entry)
+    this.cancelPendingWrite(key)
 
     const encoded = this.serializeEnvelope(value, ts, options?.serialize)
     if (encoded === null || utf8ByteLength(encoded) > maxBytes) {
       entry.persistedTiers &= ~requestedMask
       this.removeFromTiers(normalized, tier)
     } else if (debounceMs > 0) {
-      const timer = setTimeout(() => {
-        this.pendingWrites.delete(normalized.canonicalKey)
-        const writtenMask = this.writeToTiers(normalized, encoded, tier)
-        if (this.cache.get(normalized.canonicalKey) === entry) entry.persistedTiers |= writtenMask
-      }, debounceMs)
-      this.pendingWrites.set(normalized.canonicalKey, { timer, addr: normalized, entry, json: encoded, tier })
+      const flush = () => {
+        this.pendingWrites.delete(key)
+        entry.persistedTiers |= this.writeToTiers(normalized, encoded, tier)
+      }
+      this.pendingWrites.set(key, { timer: setTimeout(flush, debounceMs), flush, mask: requestedMask })
     } else {
       entry.persistedTiers |= this.writeToTiers(normalized, encoded, tier)
     }
@@ -230,16 +202,16 @@ export class UiStateStore {
 
   clear<T = unknown>(addr: UiStateAddress, options?: UiStateReadWriteOptions<T>): void {
     const normalized = normalizeAddress(this.keyPrefix, addr)
-    this.cancelPendingWrite(normalized.canonicalKey)
-    this.cache.delete(normalized.canonicalKey)
-    if (options?.tier === undefined || options.tier === 'hybrid') {
-      this.knownKeys.delete(normalized.canonicalKey)
-      for (const s of this.resolveAllStorages()) safeRemove(s, normalized.canonicalKey)
-    } else {
-      this.removeFromTiers(normalized, options.tier)
-      if (this.resolveAllStorages().length <= 1) this.knownKeys.delete(normalized.canonicalKey)
+    const key = normalized.canonicalKey
+    const tier = options?.tier ?? 'hybrid'
+    if (tier === 'hybrid') this.deleteKeyEverywhere(key, this.resolveAllStorages())
+    else {
+      this.cancelPendingWrite(key)
+      if (this.cache.has(key) && this.resolveAllStorages().length > 1) this.cache.set(key, undefined)
+      else this.cache.delete(key)
+      this.removeFromTiers(normalized, tier)
     }
-    this.notifyKey(normalized.canonicalKey)
+    this.notifyKey(key)
   }
 
   subscribe(addr: UiStateAddress, listener: () => void): () => void {
@@ -256,20 +228,16 @@ export class UiStateStore {
   }
 
   flushAll(): void {
-    if (this.pendingWrites.size === 0) return
-    const snapshot = [...this.pendingWrites.values()]
-    this.pendingWrites.clear()
-    for (const p of snapshot) {
-      clearTimeout(p.timer)
-      const mask = this.writeToTiers(p.addr, p.json, p.tier)
-      if (this.cache.get(p.addr.canonicalKey) === p.entry) p.entry.persistedTiers |= mask
+    for (const pending of [...this.pendingWrites.values()]) {
+      clearTimeout(pending.timer)
+      pending.flush()
     }
   }
 
   evictScope(scopeKey: string): void {
     const target = normalizeScopeKey(scopeKey)
     if (target === undefined) return
-    this.evictMatching(this.keyPrefix, (key) => parseCanonicalKey(this.keyPrefix, key)?.scopeKey === target)
+    this.evictMatching(this.keyPrefix, (key) => storedScope(this.keyPrefix, key) === target)
   }
 
   evictOwner(owner: string): void {
@@ -281,7 +249,6 @@ export class UiStateStore {
     this.pendingWrites.clear()
     const toRemove = this.collectCandidateKeys(this.keyPrefix)
     this.cache.clear()
-    this.knownKeys.clear()
     for (const s of this.resolveAllStorages()) {
       for (const key of toRemove) safeRemove(s, key)
     }
@@ -314,7 +281,6 @@ export class UiStateStore {
   private deleteKeyEverywhere(key: string, storages: UiStateStorageLike[]): void {
     this.cancelPendingWrite(key)
     this.cache.delete(key)
-    this.knownKeys.delete(key)
     for (const s of storages) safeRemove(s, key)
   }
 
@@ -346,9 +312,7 @@ export class UiStateStore {
 
   private collectCandidateKeys(prefix: string): Set<string> {
     const keys = new Set<string>()
-    for (const src of [this.cache.keys(), this.pendingWrites.keys(), this.knownKeys]) {
-      for (const k of src) if (k.startsWith(prefix)) keys.add(k)
-    }
+    for (const key of this.cache.keys()) if (key.startsWith(prefix)) keys.add(key)
     for (const s of this.resolveAllStorages()) {
       if (typeof s.key !== 'function') continue
       try {
@@ -360,18 +324,6 @@ export class UiStateStore {
       } catch { /* ignore */ }
     }
     return keys
-  }
-
-  private parseRawEnvelope<T>(raw: string, parse?: (raw: unknown) => T | undefined): { ok: true; value: T; ts: number } | { ok: false } {
-    const env = parseStoredEnvelope(raw)
-    if (env === null) return { ok: false }
-    if (parse === undefined) return { ok: true, value: env.v as T, ts: env.t }
-    try {
-      const validated = parse(env.v)
-      return validated === undefined ? { ok: false } : { ok: true, value: validated, ts: env.t }
-    } catch {
-      return { ok: false }
-    }
   }
 
   private serializeEnvelope<T>(value: T, ts: number, serialize?: (value: T) => unknown): string | null {
@@ -426,30 +378,20 @@ export class UiStateStore {
         liveOthers.push({ key, ts: cached.ts })
         continue
       }
-      let found = false
-      let latestTs = 0
-      for (const s of storages) {
-        const raw = safeGet(s, key)
-        if (raw === null) continue
-        found = true
-        const env = parseStoredEnvelope(raw)
-        if (env !== null && env.t > latestTs) latestTs = env.t
+      let latest: number | undefined
+      for (const storage of storages) {
+        const raw = safeGet(storage, key)
+        if (raw !== null) latest = Math.max(latest ?? 0, parseStoredEnvelope(raw)?.ts ?? 0)
       }
-      if (found) liveOthers.push({ key, ts: latestTs })
-      else this.knownKeys.delete(key)
+      if (latest === undefined) this.cache.delete(key)
+      else liveOthers.push({ key, ts: latest })
     }
-
     const overflow = liveOthers.length + 1 - limit
     if (overflow <= 0) return []
-    liveOthers.sort((a, b) => a.ts - b.ts)
-    const evicted: string[] = []
-    for (let i = 0; i < overflow; i++) {
-      const victim = liveOthers[i]
-      if (!victim) break
-      this.deleteKeyEverywhere(victim.key, storages)
-      evicted.push(victim.key)
-    }
-    return evicted
+    return liveOthers.sort((a, b) => a.ts - b.ts).slice(0, overflow).map(({ key }) => {
+      this.deleteKeyEverywhere(key, storages)
+      return key
+    })
   }
 
   private notifyKey(canonicalKey: string): void {

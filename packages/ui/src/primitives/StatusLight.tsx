@@ -1,3 +1,4 @@
+import { nonBlank } from '../has-renderable.js'
 import { isValidElement, useId, type ReactNode } from 'react'
 import { joinClass } from '../join-class.js'
 import { normalizeStatusLightTone, statusLightDotClass, type StatusLightTone } from './status-light-model.js'
@@ -19,10 +20,6 @@ export type StatusLightProps = StatusLightBaseProps &
     | { tone: StatusLightTone; status?: never; decorative: true; label?: never; 'aria-label'?: never }
   )
 
-const nonBlank = (v: string | undefined): string | undefined => {
-  const t = v?.trim()
-  return t ? t : undefined
-}
 
 function hasNonBlankNodeText(node: ReactNode): boolean {
   if (typeof node === 'string') return node.trim().length > 0

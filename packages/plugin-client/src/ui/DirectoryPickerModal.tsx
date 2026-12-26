@@ -11,7 +11,7 @@ import {
 import { PluginClientHostContext, type PluginClientNodesPort } from '../host-port.js'
 import { usePluginLocale } from '../i18n.js'
 import { formatErrorMessage } from '../client-utils.js'
-import { useAsyncRequest, useLatest, useResolvedCopy } from '../internal/hooks.js'
+import { isAbortError, useAsyncRequest, useLatest, useResolvedCopy } from '../internal/hooks.js'
 import {
   DIRECTORY_PICKER_COPY, ancestorPathsOf, filterDirectoryEntries, resolveDirectorySelection,
   formatDirectoryPickerCopy, isFileDirectoryEntry, isNotDirectoryError, isTildeOrAbsolutePath,
@@ -38,16 +38,18 @@ function isNarrowOrCoarseViewport(): boolean {
   catch { return false }
 }
 
-export function DirectoryPickerModal({
-  open, nodeId, initialPath, mode = 'directory', inline = false,
-  locale: localeProp, copy: copyOverride, listDirs: listDirsProp, onClose, onSelect,
-}: DirectoryPickerModalProps) {
+export function DirectoryPickerModal(props: DirectoryPickerModalProps) {
+  const host = useContext(PluginClientHostContext)
+  const locale = usePluginLocale()
+  const copy = useResolvedCopy(DIRECTORY_PICKER_COPY, props.locale ?? locale, props.copy)
+  return props.open ? <DirectoryPicker {...props} copy={copy} listDirs={props.listDirs ?? host?.listNodeDirs} /> : null
+}
+
+export function DirectoryPicker({
+  nodeId, initialPath, mode = 'directory', inline = false, copy, listDirs: effectiveListDirs, onClose, onSelect, onCloseAutoFocus,
+}: Omit<DirectoryPickerModalProps, 'open' | 'copy' | 'locale'> & { copy: DirectoryPickerCopy; onCloseAutoFocus?: (event: Event) => void }) {
   const isFileMode = mode === 'file'
-  const hostLocale = usePluginLocale()
-  const hostPort = useContext(PluginClientHostContext)
-  const copy = useResolvedCopy(DIRECTORY_PICKER_COPY, localeProp ?? hostLocale, copyOverride)
   const effectiveNodeId = nodeId.trim() || 'local'
-  const effectiveListDirs = listDirsProp ?? hostPort?.listNodeDirs
   const hasListDirs = effectiveListDirs !== undefined
 
   const [listing, setListing] = useState<NodeDirectoryListing | null>(null)
@@ -58,7 +60,7 @@ export function DirectoryPickerModal({
   const [error, setError] = useState<string | null>(null)
   const [fallbackNotice, setFallbackNotice] = useState<string | null>(null)
 
-  const { loading, start, abort, setLoading, isAbort } = useAsyncRequest()
+  const { loading, run, abort } = useAsyncRequest()
   const latest = useLatest({ initialPath, copy, list: effectiveListDirs })
 
   const filterInputRef = useRef<HTMLInputElement | null>(null)
@@ -71,32 +73,27 @@ export function DirectoryPickerModal({
     setFallbackNotice(null)
     if (!listFn) {
       abort()
-      setLoading(false)
       setError(latest.current.copy.nodeUnavailableTooltip)
       return
     }
-    const { signal, isCurrent, finish } = start()
-    const list = (path?: string) => listFn(effectiveNodeId, {
-      ...(path !== undefined && path !== '' ? { path } : {}),
-      ...(isFileMode ? { includeFiles: true } : {}),
-      signal,
-    })
     setError(null)
-    try {
-      let result: InitialDirectoryProbeResult
+    await run(async (signal): Promise<InitialDirectoryProbeResult> => {
+      const list = (path?: string) => listFn(effectiveNodeId, {
+        ...(path !== undefined && path !== '' ? { path } : {}),
+        ...(isFileMode ? { includeFiles: true } : {}),
+        signal,
+      })
+      if (initial) return resolveInitialDirectoryProbe(targetPath, { isFileMode, list })
       try {
-        result = initial ? await resolveInitialDirectoryProbe(targetPath, { isFileMode, list }) : { listing: await list(targetPath) }
+        return { listing: await list(targetPath) }
       } catch (error) {
         // Only initial probes walk ancestors. An explicit file jump may try its immediate parent once.
-        if (initial || !isCurrent() || isAbort(error, signal) || !isFileMode || !targetPath || !isNotDirectoryError(error)) throw error
+        if (isAbortError(error, signal) || !isFileMode || !targetPath || !isNotDirectoryError(error)) throw error
         const parent = ancestorPathsOf(targetPath, undefined, 1)[0]
         if (parent === undefined) throw error
-        const listing = await list(parent)
-        if (!isCurrent()) return
-        result = resolveDirectorySelection(listing, targetPath, true)
+        return resolveDirectorySelection(await list(parent), targetPath, true)
       }
-      if (!isCurrent()) return
-      const { listing, matchedFilePath, matchedFileHidden, fellBackFrom } = result
+    }, ({ listing, matchedFilePath, matchedFileHidden, fellBackFrom }) => {
       setListing(listing)
       setPathInput(listing.path)
       setQuery('')
@@ -105,41 +102,30 @@ export function DirectoryPickerModal({
       if (fellBackFrom !== undefined) {
         setFallbackNotice(formatDirectoryPickerCopy(latest.current.copy.fallbackNotice, { requested: fellBackFrom, resolved: listing.path }))
       }
-    } catch (error) {
-      if (isCurrent() && !isAbort(error, signal)) setError(formatErrorMessage(error, latest.current.copy.loadFailed))
-    } finally {
-      finish()
-    }
-  }, [abort, effectiveNodeId, isAbort, isFileMode, latest, setLoading, start])
+    }, error => {
+      if (!isAbortError(error)) setError(formatErrorMessage(error, latest.current.copy.loadFailed))
+    })
+  }, [abort, effectiveNodeId, isFileMode, latest, run])
 
   useEffect(() => {
     setSelectedFilePath(null)
     setQuery('')
-    if (!open) {
-      abort()
-      setLoading(false)
-      setError(null)
-      setFallbackNotice(null)
-      return
-    }
     setListing(null)
     setShowHidden(false)
     const path = (latest.current.initialPath ?? '').trim()
     if (hasListDirs) setPathInput(isTildeOrAbsolutePath(path) ? path : '')
     void loadDir(path, true)
-    if (hasListDirs) return abort
-  }, [open, hasListDirs, abort, loadDir, latest, setLoading])
+  }, [hasListDirs, loadDir, latest])
 
   useEffect(() => {
-    if (!open) return
     if (breadcrumbsRef.current !== null) breadcrumbsRef.current.scrollLeft = breadcrumbsRef.current.scrollWidth
     if (bodyRef.current !== null) bodyRef.current.scrollTop = 0
-  }, [open, listing?.path])
+  }, [listing?.path])
 
   const filtered = useMemo(() => filterDirectoryEntries(listing?.entries ?? [], { query, showHidden }), [listing, query, showHidden])
   const nav = useListKeyboardNav({
-    count: filtered.visible.length,
-    enabled: open && !loading && filtered.visible.length > 0,
+    count: filtered.visible.length, resetKey: JSON.stringify([listing?.path, query, showHidden]),
+    enabled: !loading && filtered.visible.length > 0,
     onSelect: (index) => {
       const entry = filtered.visible[index]
       if (entry === undefined) return
@@ -147,10 +133,6 @@ export function DirectoryPickerModal({
       else void loadDir(entry.path)
     },
   })
-
-  useEffect(() => { nav.setActiveIndex(-1) }, [listing?.path, query, showHidden, nav.setActiveIndex])
-
-  if (!open) return null
 
   const breadcrumbs = listing !== null ? splitPathBreadcrumbs(listing.path, listing.platform) : []
   const canGoUp = !loading && listing !== null && listing.parent !== null
@@ -186,7 +168,7 @@ export function DirectoryPickerModal({
 
   return (
     <ModalDialog
-      open={open} onClose={onClose} inline={inline} size="md" flushBody className="dir-picker-modal"
+      open onClose={onClose} onCloseAutoFocus={onCloseAutoFocus} inline={inline} size="md" flushBody className="dir-picker-modal"
       icon={isFileMode ? 'file' : 'folder-open'} title={isFileMode ? copy.titleFile : copy.title}
       titleExtra={<Badge mono icon={effectiveNodeId === 'local' ? 'laptop' : 'server'}>{effectiveNodeId}</Badge>}
       onOpenAutoFocus={isNarrowOrCoarseViewport() ? undefined : (event) => { event.preventDefault(); filterInputRef.current?.focus({ preventScroll: true }) }}

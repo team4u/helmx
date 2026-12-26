@@ -97,16 +97,14 @@ export class ModalWindowRegistry {
   private dockRatio: number
   private resizingDock = false
   private floatingWindowsHidden = false
-  private onDockActivate: (() => void) | undefined
-  private onDockRatioCommit: ((ratio: number) => void) | undefined
+  private callbacks: Pick<ModalWindowRegistryOptions, 'onDockActivate' | 'onDockRatioCommit'>
   private snapshotCache: ModalWindowSnapshot
   private shelfPointerDown: Event | null = null
 
   constructor(options: ModalWindowRegistryOptions = {}) {
     this.canDock = options.canDock ?? true
     this.dockRatio = clampModalDockRatio(options.initialDockRatio ?? DEFAULT_MODAL_DOCK_RATIO)
-    this.onDockActivate = options.onDockActivate
-    this.onDockRatioCommit = options.onDockRatioCommit
+    this.callbacks = { ...options }
     this.snapshotCache = this.buildSnapshot()
   }
 
@@ -118,8 +116,7 @@ export class ModalWindowRegistry {
   getSnapshot = (): ModalWindowSnapshot => this.snapshotCache
 
   setCallbacks(callbacks: { onDockActivate?: () => void; onDockRatioCommit?: (ratio: number) => void }): void {
-    this.onDockActivate = callbacks.onDockActivate
-    this.onDockRatioCommit = callbacks.onDockRatioCommit
+    this.callbacks = { ...callbacks }
   }
 
   setCanDock(next: boolean): void {
@@ -148,10 +145,8 @@ export class ModalWindowRegistry {
 
   commitDockRatio = (next: number): void => {
     const clamped = clampModalDockRatio(next)
-    const changed = this.dockRatio !== clamped
-    this.dockRatio = clamped
-    if (changed) this.commit()
-    this.onDockRatioCommit?.(clamped)
+    this.setDockRatio(clamped)
+    this.callbacks.onDockRatioCommit?.(clamped)
   }
 
   setResizingDock = (resizing: boolean): void => {
@@ -177,33 +172,26 @@ export class ModalWindowRegistry {
     const mode = this.canEnter(initialMode, meta) ? initialMode : 'modal'
     const requestedRestore = initialRestoreMode ?? (mode === 'minimized' ? 'modal' : mode)
     const restoreMode = this.allowedByWindow(requestedRestore, meta) ? requestedRestore : 'modal'
-    const enteredDock = mode === 'docked'
     this.demoteConflict(id, mode)
     this.records.set(id, { id, meta, mode, restoreMode, floatingMaximized: false })
-    this.commit()
-    if (enteredDock && this.canDock) this.onDockActivate?.()
+    this.commit(mode)
   }
 
   updateMeta(id: string, meta: ModalWindowMeta): void {
     const rec = this.records.get(id)
     if (!rec) return
     const prev = rec.meta
-    const prevIconStr = typeof prev.icon === 'string' ? prev.icon : null
-    const nextIconStr = typeof meta.icon === 'string' ? meta.icon : null
-    const iconChanged =
-      prevIconStr !== null || nextIconStr !== null ? prevIconStr !== nextIconStr : Boolean(prev.icon) !== Boolean(meta.icon)
+    const iconKey = (icon: ReactNode) => typeof icon === 'string' ? icon : Boolean(icon)
+    const iconChanged = iconKey(prev.icon) !== iconKey(meta.icon)
     const changed =
       prev.titleText !== meta.titleText || prev.statusTone !== meta.statusTone || iconChanged || prev.closeDisabled !== meta.closeDisabled ||
       prev.allowMinimize !== meta.allowMinimize || prev.windowSize !== meta.windowSize
     rec.meta = meta
     const invalidMode = !this.allowedByWindow(rec.mode, meta)
     const invalidRestore = !this.allowedByWindow(rec.restoreMode, meta)
-    if (invalidRestore) {
-      rec.restoreMode = 'modal'
-    }
-    if (invalidMode) {
-      this.setMode(id, 'modal')
-    } else if (changed || invalidRestore) this.commit()
+    if (invalidRestore) rec.restoreMode = 'modal'
+    if (invalidMode) this.setMode(id, 'modal')
+    else if (changed || invalidRestore) this.commit()
   }
 
   unregister(id: string): void {
@@ -224,8 +212,7 @@ export class ModalWindowRegistry {
       rec.mode = nextMode
       rec.restoreMode = nextMode
     }
-    this.commit()
-    if (nextMode === 'docked' && this.canDock) this.onDockActivate?.()
+    this.commit(nextMode)
   }
 
   restore = (id: string): void => {
@@ -312,9 +299,10 @@ export class ModalWindowRegistry {
     }
   }
 
-  private commit(): void {
+  private commit(entered?: ModalWindowMode): void {
     this.snapshotCache = this.buildSnapshot()
     for (const listener of this.listeners) listener()
+    if (entered === 'docked' && this.canDock) this.callbacks.onDockActivate?.()
   }
 }
 

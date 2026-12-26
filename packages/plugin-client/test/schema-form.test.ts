@@ -79,42 +79,34 @@ test('schema-form exports, field extraction (13 kinds + invalid + proto guard), 
   assert.deepEqual([defaults['title'], defaults['ratio'], defaults['dryRun'], defaults['level'], defaults['scopes'], defaults['node']],
     ['', '0.5', false, 'opt:1', ['test'], 'local'])
 
-  const seeded = SDK.buildSchemaFormInitialValues(fields, {
+  const deployment = {
     title: 'Deploy v2', count: 3, dryRun: true, env: 'prod', level: 3, scopes: ['lint', 'build'],
     paths: ['src', 'tests'], repoDir: '/srv/repo', configFile: '/srv/repo/app.toml', extra: { owner: 'ops' },
-  })
+  }
+  const seeded = SDK.buildSchemaFormInitialValues(fields, deployment)
   assert.deepEqual([seeded['title'], seeded['count'], seeded['dryRun'], seeded['env'], seeded['level'], seeded['scopes'], seeded['extra']],
     ['Deploy v2', '3', true, 'opt:1', 'opt:2', ['lint', 'build'], '{"owner":"ops"}'])
-
-  const valid = SDK.validateAndBuildSchemaFormPayload(fields, seeded, 'en')
-  assert.equal(valid.ok, true)
-  if (valid.ok) {
-    assert.deepEqual(valid.payload, {
-      title: 'Deploy v2', ratio: 0.5, count: 3, dryRun: true, env: 'prod', level: 3, scopes: ['lint', 'build'],
-      paths: ['src', 'tests'], node: 'local', repoDir: '/srv/repo', configFile: '/srv/repo/app.toml', extra: { owner: 'ops' },
-    })
-  }
+  assert.deepEqual(SDK.validateAndBuildSchemaFormPayload(fields, seeded, 'en'), {
+    ok: true, payload: { ...deployment, ratio: 0.5, node: 'local' },
+  })
 
   const invalidValues: SDK.SchemaFormValues = {
     ...defaults, title: '', ratio: '2.5', count: '1.5', env: '',
     scopes: ['lint', 'test', 'build'], paths: ['a', 'b', 'c', 'd'], extra: '{bad json}',
   }
-  const errEn = SDK.validateAndBuildSchemaFormPayload(fields, invalidValues, 'en')
-  assert.equal(errEn.ok, false)
-  if (!errEn.ok) {
-    for (const [k, re] of [
-      ['title', /Task Title is required/], ['ratio', /between 0 and 1/], ['count', /must be an integer/],
-      ['env', /env is required/], ['scopes', /at most 2 items/], ['paths', /at most 3 items/], ['extra', /Invalid JSON/],
-    ] as const) assert.match(errEn.fieldErrors[k] ?? '', re)
-    assert.match(errEn.summary, /7 fields invalid/)
-  }
-  const errZh = SDK.validateAndBuildSchemaFormPayload(fields, invalidValues, 'zh-CN')
-  assert.equal(errZh.ok, false)
-  if (!errZh.ok) {
-    for (const [k, re] of [
-      ['title', /必填项/], ['ratio', /介于 0 和 1 之间/], ['count', /必须为整数/], ['scopes', /最多允许 2 项/], ['extra', /JSON 无效/],
-    ] as const) assert.match(errZh.fieldErrors[k] ?? '', re)
-    assert.match(errZh.summary, /有 7 个字段校验未通过/)
+  for (const [locale, summary, errors] of [
+    ['en', /7 fields invalid/, {
+      title: /Task Title is required/, ratio: /between 0 and 1/, count: /must be an integer/, env: /env is required/,
+      scopes: /at most 2 items/, paths: /at most 3 items/, extra: /Invalid JSON/,
+    }],
+    ['zh-CN', /有 7 个字段校验未通过/, {
+      title: /必填项/, ratio: /介于 0 和 1 之间/, count: /必须为整数/, scopes: /最多允许 2 项/, extra: /JSON 无效/,
+    }],
+  ] as const) {
+    const result = SDK.validateAndBuildSchemaFormPayload(fields, invalidValues, locale)
+    assert.ok(!result.ok)
+    for (const [key, pattern] of Object.entries(errors)) assert.match(result.fieldErrors[key] ?? '', pattern)
+    assert.match(result.summary, summary)
   }
 
   const boundsFields = SDK.extractSchemaFormFields({

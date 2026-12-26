@@ -35,25 +35,17 @@ function isCloseWatcherMobileViewport(): boolean {
 }
 
 export function findTopOpenPopper(doc: Document): HTMLElement | null {
-  const poppers = doc.querySelectorAll<HTMLElement>(OPEN_POPPER_SELECTOR)
-  for (let i = poppers.length - 1; i >= 0; i -= 1) {
-    const popper = poppers[i]!
-    if (isNonTooltipPopper(popper)) return popper
-  }
-  return null
+  return Array.from(doc.querySelectorAll<HTMLElement>(OPEN_POPPER_SELECTOR)).findLast(isNonTooltipPopper) ?? null
 }
 
 export function dispatchCloseWatcherEscape(container: HTMLElement | null): boolean {
   if (!container || !container.isConnected) return false
   const doc = container.ownerDocument
   const active = doc.activeElement
-  const topPopper = findTopOpenPopper(doc)
+  const surface = findTopOpenPopper(doc) ?? container
   // Match Radix DismissableLayer's document-level Escape semantics: target the topmost
   // non-tooltip popper first so nested menus/selects/popovers close before the dialog.
-  const target =
-    topPopper !== null
-      ? (active instanceof HTMLElement && topPopper.contains(active) ? active : topPopper)
-      : (active instanceof HTMLElement && container.contains(active) ? active : container)
+  const target = active instanceof HTMLElement && surface.contains(active) ? active : surface
   target.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', bubbles: true, cancelable: true }))
   return true
 }

@@ -6,7 +6,7 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuPortal, DropdownMenuTrig
 import { useFloatingPortalContainer } from './floating-portal-container.js'
 import type { ContextMenuPoint } from './context-menu-model.js'
 import { useNavigationDismiss } from './tab-group-model.js'
-import { focusAncestors, focusMovedToOverlay, findFallbackFocusTarget, getOpenOverlayCount, isElementVisiblyFocusable } from './primitive-helpers.js'
+import { focusAncestors, returnOverlayFocus, getOpenOverlayCount } from './primitive-helpers.js'
 
 export interface PointDropdownMenuProps extends Omit<DropdownMenuContentProps, 'children' | 'portalled'> {
   point: ContextMenuPoint | null
@@ -80,16 +80,14 @@ function MountedPointDropdownMenu({
     (event: Event) => {
       onCloseAutoFocus?.(event)
       if (event.defaultPrevented) return
-      event.preventDefault()
-      if (typeof document === 'undefined' || getOpenOverlayCount() > openOverlayCountAtMountRef.current) return
-      if (focusMovedToOverlay(contentRef.current, true)) return
-      const snapshot = focusSnapshotRef.current
-      const preferred = resolveTarget(returnFocusRef, returnFocusTarget) ?? snapshot.target
-      const target =
-        preferred !== null && isElementVisiblyFocusable(preferred, contentRef.current)
-          ? preferred
-          : findFallbackFocusTarget({ container: snapshot.container, ancestors: snapshot.ancestors, excludeRoot: contentRef.current })
-      target?.focus({ preventScroll: true })
+      if (typeof document === 'undefined' || getOpenOverlayCount() > openOverlayCountAtMountRef.current) {
+        event.preventDefault()
+        return
+      }
+      const { target, container, ancestors } = focusSnapshotRef.current
+      returnOverlayFocus(event, contentRef.current, {
+        previous: resolveTarget(returnFocusRef, returnFocusTarget) ?? target, container, ancestors,
+      }, true)
     },
     [onCloseAutoFocus, returnFocusRef, returnFocusTarget],
   )

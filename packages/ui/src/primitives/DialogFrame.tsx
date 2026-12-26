@@ -13,6 +13,7 @@ import {
   OverlayLayerContext,
   useDialogFocusReturn,
   useOverlayLayer,
+  useOpenState,
   useRegisterFloatingLayer,
 } from './primitive-helpers.js'
 
@@ -49,18 +50,11 @@ function dialogParts({ Root, Portal, Title, Description, Overlay, Content }: typ
   const alert = Content === RadixAlertDialog.Content
   function DialogRoot(props: RadixDialog.DialogProps & DialogFrameOptions & { overlayActive?: boolean }) {
     const { overlayActive, inline = false, closeWatcher = true, open, defaultOpen, onOpenChange, children, ...restProps } = props
-    const [uncontrolledOpen, setUncontrolledOpen] = React.useState(defaultOpen ?? false)
-    const isOverlayOpen = overlayActive ?? (open ?? uncontrolledOpen)
+    const [isOpen, handleOpenChange] = useOpenState({ open, defaultOpen, onOpenChange })
+    const isOverlayOpen = overlayActive ?? isOpen
     const [layer, setContent] = useOverlayLayer(isOverlayOpen)
-    const handleOpenChange = React.useCallback(
-      (nextOpen: boolean) => {
-        if (open === undefined) setUncontrolledOpen(nextOpen)
-        onOpenChange?.(nextOpen)
-      },
-      [open, onOpenChange],
-    )
     return (
-      <Root {...restProps} {...(open === undefined ? { defaultOpen } : { open })} onOpenChange={handleOpenChange}>
+      <Root {...restProps} open={isOpen} onOpenChange={handleOpenChange}>
         <DialogFrameContext.Provider value={{ inline, closeWatcher: closeWatcher && isOverlayOpen, setContent }}>
           <OverlayLayerContext.Provider value={layer}>{children}</OverlayLayerContext.Provider>
         </DialogFrameContext.Provider>
@@ -114,16 +108,12 @@ function dialogParts({ Root, Portal, Title, Description, Overlay, Content }: typ
     useRegisterFloatingLayer(contentRef)
     useCloseWatcher(closeWatcher, () => { dispatchCloseWatcherEscape(contentRef.current) })
     const attach = useMergedRef(contentRef, setContent, ref)
-    const outsideProps: Pick<RadixDialog.DialogContentProps, 'onPointerDownOutside' | 'onInteractOutside'> = alert ? {} : {
-      onPointerDownOutside(event) {
+    type OutsideEvent = Parameters<NonNullable<RadixDialog.DialogContentProps['onInteractOutside']>>[0]
+    const outside = <E extends OutsideEvent>(handler?: (event: E) => void) =>
+      (event: E) => {
         if (shouldExemptOutsideEvent(contentRef.current, event)) event.preventDefault()
-        onPointerDownOutside?.(event)
-      },
-      onInteractOutside(event) {
-        if (shouldExemptOutsideEvent(contentRef.current, event)) event.preventDefault()
-        onInteractOutside?.(event)
-      },
-    }
+        handler?.(event)
+      }
     return (
       <Content
         ref={attach}
@@ -131,16 +121,12 @@ function dialogParts({ Root, Portal, Title, Description, Overlay, Content }: typ
         data-plugin-id={pluginScopeId}
         className={className ?? 'helmx-modal'}
         style={layeredZStyle(style, layer?.contentZIndex)}
-        onOpenAutoFocus={focusReturn.onOpenAutoFocus}
-        onCloseAutoFocus={focusReturn.onCloseAutoFocus}
+        {...focusReturn}
         onEscapeKeyDown={(event: KeyboardEvent) => {
-          if (isImeComposingEvent(event)) {
-            event.preventDefault()
-            return
-          }
-          onEscapeKeyDown?.(event)
+          if (isImeComposingEvent(event)) event.preventDefault()
+          else onEscapeKeyDown?.(event)
         }}
-        {...outsideProps}
+        {...(!alert && { onPointerDownOutside: outside(onPointerDownOutside), onInteractOutside: outside(onInteractOutside) })}
         {...restProps}
       />
     )
@@ -188,14 +174,6 @@ export function ModalShell({
   footer,
   children,
 }: ModalShellProps): ReactNode {
-  const renderedIcon =
-    typeof icon === 'string'
-      ? icon !== ''
-        ? <HelmxIcon name={icon} size={15} />
-        : null
-      : hasRenderable(icon)
-        ? icon
-        : null
   const hasDetails = hasRenderable(meta) || hasRenderable(description) || hasRenderable(headerDetails)
   const hasHeaderTools = hasRenderable(headerActions)
   const headerRef = useWindowHeader()
@@ -213,9 +191,9 @@ export function ModalShell({
         )}
       >
         <div className="helmx-modal-header-main">
-          {renderedIcon !== null && (
+          {hasRenderable(icon) && (
             <span className="helmx-modal-icon" aria-hidden="true">
-              {renderedIcon}
+              {typeof icon === 'string' ? <HelmxIcon name={icon} size={15} /> : icon}
             </span>
           )}
           <div className="helmx-modal-title-col">

@@ -36,31 +36,22 @@ test('useScreenDialog: manifest locked, syncs push/replace/close, hasItem guard,
     latest.openItem('')
     assert.equal(calls.length, 0)
 
+    const transition = async (patch: Call['patch'], mode: typeof latest.mode, itemId?: string, push = false) => {
+      assert.deepEqual(calls.at(-1), { patch, options: push ? { push: true } : undefined })
+      await rerender(hostedTree())
+      assert.deepEqual([latest.open, latest.creating, latest.mode, latest.itemId], [mode !== 'closed', mode === 'create', mode, itemId])
+      assert.equal(host.querySelector('.helmx-modal') !== null, latest.open)
+    }
     latest.openItem('a', { extra: '1' })
-    assert.deepEqual(calls.at(-1), { patch: { extra: '1', create: undefined, edit: 'a' }, options: { push: true } })
-    await rerender(hostedTree())
-    assert.deepEqual([latest.open, latest.mode, latest.itemId], [true, 'edit', 'a'])
-    assert.ok(host.querySelector('.helmx-modal') !== null)
-
+    await transition({ extra: '1', create: undefined, edit: 'a' }, 'edit', 'a', true)
     latest.openItem('b')
-    assert.deepEqual(calls.at(-1), { patch: { create: undefined, edit: 'b' }, options: undefined })
-    await rerender(hostedTree())
-    assert.equal(latest.itemId, 'b')
-
+    await transition({ create: undefined, edit: 'b' }, 'edit', 'b')
     latest.openCreate({ tab: 'tiers' })
-    assert.deepEqual(calls.at(-1), { patch: { tab: 'tiers', edit: undefined, create: '1' }, options: undefined })
-    await rerender(hostedTree())
-    assert.deepEqual([latest.open, latest.creating, latest.mode, latest.itemId], [true, true, 'create', undefined])
-
+    await transition({ tab: 'tiers', edit: undefined, create: '1' }, 'create')
     await actClick(host.querySelector('button[aria-label="Close"]'))
-    assert.deepEqual(calls.at(-1), { patch: { edit: undefined, create: undefined }, options: undefined })
-    await rerender(hostedTree())
-    assert.equal(latest.open, false)
-
+    await transition({ edit: undefined, create: undefined }, 'closed')
     latest.openCreate()
-    assert.deepEqual(calls.at(-1), { patch: { edit: undefined, create: '1' }, options: { push: true } })
-    await rerender(hostedTree())
-    assert.equal(latest.open, true)
+    await transition({ edit: undefined, create: '1' }, 'create', undefined, true)
 
     currentParams = { edit: 'deleted-id' }
     await rerender(hostedTree())

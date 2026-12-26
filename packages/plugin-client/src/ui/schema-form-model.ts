@@ -68,13 +68,19 @@ export const schemaFormPath = schemaValuePath
 const isSchemaFormKey = (key: string): boolean => key !== '' && !FORBIDDEN_FIELD_KEYS.has(key)
 
 /** Invalid dictionary keys use their row index in both rendered errors and submission diagnostics. */
-export function schemaRowPaths(parent: string, kind: SchemaFormCollectionDraft['kind']) {
+export function schemaRowPaths(parent: string, kind: SchemaFormCollectionDraft['kind'], label: string) {
   const seen = new Set<string>()
-  return (index: number, name: string) => {
-    const invalid = kind === 'dictionary' && (!isSchemaFormKey(name) || seen.has(name))
-    if (kind === 'dictionary' && !invalid) seen.add(name)
-    return { path: schemaFormPath(parent, kind === 'array' || invalid ? index : name), invalid }
+  return (index: number, { name = '' }: SchemaFormRow) => {
+    const dictionary = kind === 'dictionary'
+    const invalid = dictionary && (!isSchemaFormKey(name) || seen.has(name))
+    if (dictionary && !invalid) seen.add(name)
+    const key = dictionary ? name : String(index)
+    return { name, key, invalid, path: schemaFormPath(parent, invalid ? index : key), label: dictionary ? name : `${label} ${index + 1}` }
   }
+}
+
+export function isStructuredField({ kind }: SchemaFormFieldSpec) {
+  return kind === 'object' || kind === 'array' || kind === 'dictionary'
 }
 
 const errorKey = (parent: string, key: string): string => parent === '' && !key.startsWith('/') ? key : schemaFormPath(parent, key)
@@ -208,8 +214,8 @@ export function toSchemaFieldSpec(field: SchemaFormFieldSpec, unsetLabel?: strin
         ...(field.minimum !== undefined ? { minimum: field.minimum } : {}),
         ...(field.maximum !== undefined ? { maximum: field.maximum } : {}),
       }
-    case 'conversation': return { kind: 'conversation', allowUnset, ...unsetOpt }
     case 'model': return { kind: 'model', allowReset: allowUnset }
+    case 'conversation':
     case 'node':
     case 'profile': return { kind: field.kind, allowUnset, ...unsetOpt }
     case 'directory':
@@ -382,7 +388,7 @@ function initializeFields(fields: ReadonlyArray<SchemaFormFieldSpec>, initialVal
       }
       invalidFields.push(field.key)
     }
-    if (field.kind !== 'object' && field.kind !== 'array' && field.kind !== 'dictionary') values[field.key] = emptySchemaFormDraft(field)
+    if (!isStructuredField(field)) values[field.key] = emptySchemaFormDraft(field)
   }
   return { values, touched, invalidFields }
 }
@@ -434,7 +440,6 @@ export function validateAndBuildSchemaFormPayload(
   const maxRows = options.maxRows ?? MAX_SCHEMA_FORM_ROWS
   const omitted = new Set(options.omitPaths)
   let remainingRows = maxRows
-  const putError = (path: string, message: string): void => { fieldErrors[path] = message }
   const compileRecord = (specs: ReadonlyArray<SchemaFormFieldSpec>, values: Readonly<Record<string, SchemaFormDraftValue | undefined>>, touched: Readonly<Record<string, boolean>> | undefined, parent: string): Record<string, unknown> => {
     const out: Record<string, unknown> = {}
     for (const field of specs) {
@@ -451,7 +456,7 @@ export function validateAndBuildSchemaFormPayload(
     if (field.hasDefault && options.omitDefaults && (!touched || raw === undefined)) return undefined
     const { label, kind, minItems, maxItems } = field
     const fail = (template: string, params?: Record<string, string | number>) => {
-      putError(reportAt, formatCopyTemplate(template, { label, ...params }))
+      fieldErrors[reportAt] = formatCopyTemplate(template, { label, ...params })
       return undefined
     }
     const missing = () => required ? fail(copy.fieldRequired) : undefined
@@ -470,7 +475,7 @@ export function validateAndBuildSchemaFormPayload(
         const endPath = schemaFormPath(path, 'end')
         if (!Object.hasOwn(fieldErrors, startPath) && !Object.hasOwn(fieldErrors, endPath) && isSchemaDateRangeReversed(
           field.widget, record['start'] ?? endpoints.start.defaultValue, record['end'] ?? endpoints.end.defaultValue,
-        )) putError(endPath, copy.rangeReversed)
+        )) fieldErrors[endPath] = copy.rangeReversed
       }
       return record
     }
@@ -483,20 +488,19 @@ export function validateAndBuildSchemaFormPayload(
       if (rows.length > limit) return fail(copy.fieldMaxItemsMany, { maxItems: limit })
       const array: unknown[] = []
       const dictionary: Record<string, unknown> = {}
-      const locate = schemaRowPaths(path, kind)
+      const locate = schemaRowPaths(path, kind, label)
       for (const [index, row] of rows.entries()) {
-        const name = row.name ?? ''
-        const { path: rowPath, invalid } = locate(index, name)
-        if (invalid) { putError(rowPath, copy.fieldInvalidKey); continue }
-        const rowValue = compileField({ ...field.item, label: kind === 'dictionary' ? name : `${field.label} ${index + 1}` }, row.value, true, rowPath, rowPath)
+        const { name, path: rowPath, invalid, label } = locate(index, row)
+        if (invalid) { fieldErrors[rowPath] = copy.fieldInvalidKey; continue }
+        const rowValue = compileField({ ...field.item, label }, row.value, true, rowPath, rowPath)
         if (rowValue === undefined) {
-          if (options.partial) putError(rowPath, formatCopyTemplate(copy.fieldRequired, { label: field.label }))
+          if (options.partial) fieldErrors[rowPath] = formatCopyTemplate(copy.fieldRequired, { label: field.label })
           continue
         }
         if (kind === 'array') array.push(rowValue)
         else dictionary[name] = rowValue
       }
-      if (field.uniqueItems && new Set(array.map((item) => JSON.stringify(item))).size !== array.length) putError(reportAt, formatCopyTemplate(copy.fieldDuplicate, { label: field.label }))
+      if (field.uniqueItems && new Set(array.map((item) => JSON.stringify(item))).size !== array.length) fail(copy.fieldDuplicate)
       return kind === 'array' ? array : dictionary
     }
     if (isStructuredDraft(raw)) return missing()

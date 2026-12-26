@@ -2,7 +2,7 @@ import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
 import { afterEach, test, vi } from 'vitest'
 import * as React from 'react'
-import { actKey, actRender, flushMacrotask, makeRect, mustQuery, resetHappyDom, withMountedRoot } from './helpers/dom-harness.js'
+import { checkRovingGrid, actKey, actRender, flushMacrotask, makeRect, mustQuery, resetHappyDom, withMountedRoot } from './helpers/dom-harness.js'
 import {
   CardGrid, Dialog, DialogContent, DialogPortal, DialogTitle, List, ListRow, SelectCard, Switch,
   useArrowItemNavigation, useListKeyboardNav,
@@ -82,18 +82,8 @@ test('applyRovingTabIndex, CardGrid, List, horizontal [hidden] skip, and useList
     async ({ host }) => {
       const triggers = [...host.querySelectorAll<HTMLButtonElement>('.helmx-select-card-trigger')]
       const actions = [...host.querySelectorAll<HTMLButtonElement>('.extra')]
-      assert.deepEqual([triggers.length, actions.length], [3, 3])
       bindRects(triggers, [rect(0, 0), rect(120, 0), rect(120, 60)])
-      assert.deepEqual([triggers[0]!.tabIndex, triggers[1]!.tabIndex, triggers[2]!.tabIndex], [0, -1, -1]); assert.ok(actions.every((b) => b.tabIndex === -1))
-
-      await actRender(() => triggers[0]!.focus())
-      await actKey(triggers[0]!, 'ArrowRight'); assert.ok(document.activeElement === actions[0])
-      await actKey(actions[0]!, 'ArrowLeft'); assert.ok(document.activeElement === triggers[0])
-      await actKey(triggers[0]!, 'ArrowRight'); await actKey(actions[0]!, 'ArrowRight')
-      assert.ok(document.activeElement === triggers[1]); assert.deepEqual([triggers[1]!.tabIndex, triggers[0]!.tabIndex], [0, -1])
-      await actKey(triggers[1]!, 'ArrowDown'); assert.ok(document.activeElement === triggers[2])
-      await actKey(triggers[2]!, 'ArrowUp'); assert.ok(document.activeElement === triggers[1])
-      assert.ok(!(await actKey(triggers[1]!, 'ArrowDown', { shiftKey: true })).defaultPrevented && document.activeElement === triggers[1])
+      await checkRovingGrid(triggers, actions)
     },
   )
 
