@@ -126,6 +126,7 @@ export function summarizeDelivery(posts: Iterable<BoardPost>, select: (p: BoardP
 }
 
 const groupHeaderLines = (group: CollabGroupRecord): string[] => [
+  ...(group.workId ? [`Work ID ${group.workId} (revision ${group.revision})`] : []),
   `Group: ${truncateUtf8(escapeXml(group.title), 1024)} (${escapeXml(group.id)})`,
   ...(group.objective?.trim() ? [`Objective: ${truncateUtf8(escapeXml(group.objective), 2048)}`] : []),
 ]

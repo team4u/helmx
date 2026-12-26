@@ -83,7 +83,7 @@ export interface PersistedSubagentSpec extends Pick<AgentSpawnRequest,
 }
 
 interface RunHeaderBase extends RunProgressSnapshot, Pick<WorkflowRunSummary,
-  'id' | 'name' | 'conversationId' | 'parentToolCallId' | 'status' | 'createdAt' | 'updatedAt' |
+  'id' | 'name' | 'workId' | 'revision' | 'conversationId' | 'parentToolCallId' | 'status' | 'createdAt' | 'updatedAt' |
   'settledAt' | 'error' | 'errorCode' | 'resumable' | 'nonResumableCode' | 'hasResult' |
   'resultPreview' | 'replayedFrom' | 'journalIoErrors'
 > {

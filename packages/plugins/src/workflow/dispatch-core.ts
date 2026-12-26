@@ -18,6 +18,8 @@ import {
   DEFAULT_MAX_SUBAGENT_DEPTH,
   HARD_MAX_SUBAGENT_DEPTH,
   WORKFLOW_DATE_RULES_SCHEMA,
+  WORK_ID_INPUT,
+  workIdentity,
   extractWorktreeExecutionMeta,
   withWorkflowSpawnMeta,
   type WorkflowRunSummary,
@@ -141,7 +143,7 @@ function resolveSubagentResume(
     rejectRunning(`Subagent target '${resume}' (active run '${active.runId}')`,
       active.notifyParentOnSettle ?? workflows.findRunHeader?.(active.runId)?.notifyParentOnSettle, isHumanOwner && native)
   }
-  return { resume, agentType }
+  return { resume, agentType, prior: header }
 }
 
 const executionBaseFields = {
@@ -201,6 +203,7 @@ const BACKGROUND_PARAM_DESC =
   'Omit by default (human conversations start in background and auto-report on settlement; automated/worker sessions run synchronously with parallel calls in one turn already concurrent). Never pass background: true; only pass background: false in top-level human conversations for seconds-long read-only queries'
 
 export const subagentInputSchema = s.object({
+  workId: WORK_ID_INPUT,
   prompt: s.string({ description: 'Task instructions' }),
   label: s.optional(s.string({ description: 'Short descriptive label (4-40 chars)' })),
   agentType: s.optional(
@@ -257,6 +260,7 @@ export const subagentInputSchema = s.object({
 })
 
 export const workflowToolInputSchema = s.object({
+  workId: WORK_ID_INPUT,
   script: s.optional(s.string({ description: 'Inline DSL script source' })),
   scriptPath: s.optional(
     s.string({ description: 'Script file path on the conversation node (relative paths resolve against conversation cwd)' }),
@@ -286,6 +290,7 @@ export interface WorkflowDispatchDeps {
 }
 
 export interface WorkflowDispatchCallContext extends Pick<PluginToolContext, 'conversationId' | 'callId' | 'signal'> {
+  inputIds?: readonly string[]
   turnReferences?: PluginToolContext['turnReferences']
   onResolved?: (info: AgentExecutionInfo) => void
 }
@@ -305,6 +310,7 @@ function buildBackgroundSubagentOutcome(
     ok: true as const,
     background: true as const,
     runId: summary.id,
+    ...workIdentity(summary),
     status: summary.status,
     execution: headerExec !== undefined ? executionOf(headerExec) : undefined,
   })
@@ -382,26 +388,31 @@ export async function executeSubagentDispatch(
 
   const redact = (text: string) => ctx.host.redact(text)
   const hasCallId = typeof execCtx.callId === 'string' && execCtx.callId !== ''
-  const existingBgRun = background && hasCallId ? workflows.findRunByParentToolCall(execCtx.conversationId, execCtx.callId!) : undefined
-  if (existingBgRun !== undefined) {
-    if (existingBgRun.notifyParentOnSettle === false && (existingBgRun.status === 'failed' || existingBgRun.status === 'aborted')) {
-      const message = existingBgRun.error ?? '后台子代理启动前失败'
+  const existing = hasCallId ? workflows.findRunByParentToolCall(execCtx.conversationId, execCtx.callId!) : undefined
+  if (existing !== undefined && (background || existing.workId !== undefined)) {
+    if (existing.kind !== 'subagent' || (args['workId'] !== undefined && args['workId'] !== existing.workId)) {
+      badArg('重放请求与已有子代理运行不匹配')
+    }
+    if (!background) return foregroundSubagentOutcome(workflows, existing.id, execCtx.signal)
+    if (existing.notifyParentOnSettle === false && (existing.status === 'failed' || existing.status === 'aborted')) {
+      const message = existing.error ?? '后台子代理启动前失败'
       throw new WorkflowDispatchError('subagent_failed', message, 500, message)
     }
-    return buildBackgroundSubagentOutcome(workflows, existingBgRun.id, existingBgRun.kind === 'subagent' ? existingBgRun.execution : undefined)
+    return buildBackgroundSubagentOutcome(workflows, existing.id, existing.execution)
   }
 
-  const existingSyncChild =
-    !background && hasCallId && rawResume === undefined
-      ? ctx.host.listConversations().find((c) => c.parentConversationId === execCtx.conversationId && c.parentToolCallId === execCtx.callId)
-      : undefined
-
-  const { resume, agentType } = rawResume === undefined
+  const { resume, agentType, prior } = rawResume === undefined
     ? { resume: undefined, agentType: explicitAgentType }
     : resolveSubagentResume(workflows, execCtx, rawResume, explicitAgentType,
         typeof ctx.host.getConversationOwnership === 'function'
           ? ctx.host.getConversationOwnership(execCtx.conversationId) === 'human'
           : background)
+
+  const work = workflows.resolveWork(execCtx.conversationId, optionalString(args['workId']), prior, execCtx.inputIds)
+  const existingSyncChild =
+    !work && !background && hasCallId && rawResume === undefined
+      ? ctx.host.listConversations().find((c) => c.parentConversationId === execCtx.conversationId && c.parentToolCallId === execCtx.callId)
+      : undefined
 
   // Replay reattaches only the common fields. New calls use these same normalized
   // values for both the deduplication signature and the actual spawn.
@@ -424,7 +435,7 @@ export async function executeSubagentDispatch(
   let releaseClaim: (() => void) | undefined
   if (existingSyncChild === undefined) {
     const signature = subagentCallSignature({ ...common, ...fresh, label, maxSubagentDepth }, redact)
-    const dedupKey = `${execCtx.conversationId}\u0000${signature}`
+    const dedupKey = `${execCtx.conversationId}\u0000${work?.workId ?? ''}:${work?.revision ?? ''}\u0000${signature}`
     const inflightConflict = inflightSubagents.findConflict(dedupKey, execCtx.callId)
     if (inflightConflict !== undefined) {
       const owner = inflightConflict.callId === undefined ? '' : ` (callId=${inflightConflict.callId})`
@@ -432,7 +443,8 @@ export async function executeSubagentDispatch(
         `duplicate_subagent_call: identical subagent call is already in flight${owner}; reuse that call or pass a distinct label for intentional parallel copies`, 409)
     }
     const activeDuplicate = (workflows.listActiveSubagentRuns?.(execCtx.conversationId) ?? []).find(
-      (run) => (execCtx.callId === undefined || run.parentToolCallId !== execCtx.callId) && subagentCallSignature(run.spec, redact) === signature,
+      (run) => (execCtx.callId === undefined || run.parentToolCallId !== execCtx.callId) &&
+        run.workId === work?.workId && run.revision === work?.revision && subagentCallSignature(run.spec, redact) === signature,
     )
     if (activeDuplicate !== undefined) {
       const notifyOnSettle = activeDuplicate.notifyParentOnSettle ?? workflows.findRunHeader?.(activeDuplicate.runId)?.notifyParentOnSettle
@@ -456,12 +468,13 @@ export async function executeSubagentDispatch(
       signal: execCtx.signal,
     })
 
-    if (background) {
+    if (background || work !== undefined) {
       assertCanSpawn(execCtx.conversationId)
       const started = await workflows.startBackgroundAgent(
         compactObj({ ...baseSpawnRequest, ...fresh, title: resume === undefined ? label : undefined }),
-        compactObj({ parentToolCallId: execCtx.callId, label, notifyParentOnSettle: true }),
+        compactObj({ parentToolCallId: execCtx.callId, label, notifyParentOnSettle: background, work, inputIds: execCtx.inputIds }),
       )
+      if (!background) return await foregroundSubagentOutcome(workflows, started.run.id, execCtx.signal)
       return buildBackgroundSubagentOutcome(workflows, started.run.id, started.execution)
     }
 
@@ -490,7 +503,7 @@ export async function executeSubagentDispatch(
 export async function executeWorkflowGraphDispatch(
   deps: Pick<WorkflowDispatchDeps, 'workflows' | 'assertCanSpawn' | 'resolveBackground'>,
   args: Record<string, unknown>,
-  execCtx: Pick<WorkflowDispatchCallContext, 'conversationId' | 'callId' | 'signal' | 'turnReferences'>,
+  execCtx: Pick<WorkflowDispatchCallContext, 'conversationId' | 'callId' | 'signal' | 'turnReferences' | 'inputIds'>,
 ) {
   const { workflows, assertCanSpawn, resolveBackground } = deps
   if (args['label'] !== undefined && (typeof args['label'] !== 'string' || args['label'].trim() === '')) {
@@ -505,11 +518,14 @@ export async function executeWorkflowGraphDispatch(
   const existing = typeof callId === 'string' && callId !== '' ? workflows.findRunByParentToolCall(conversationId, callId) : undefined
   let runId: string
   let started: WorkflowRunSummary | undefined
-  if (existing) runId = existing.id
-  else {
+  if (existing) {
+    if (args['workId'] !== undefined && args['workId'] !== existing.workId) badArg('重放请求与已有工作流运行不匹配')
+    runId = existing.id
+  } else {
     assertCanSpawn(conversationId)
     started = await workflows.run(
       compactObj({
+        workId: optionalString(args['workId']),
         script: optionalString(args['script']),
         scriptPath: optionalString(args['scriptPath']),
         name: optionalString(args['name']),
@@ -521,7 +537,7 @@ export async function executeWorkflowGraphDispatch(
         resumeFromRunId: optionalString(args['resumeFromRunId']),
         conversationId,
       }),
-      compactObj({ parentToolCallId: callId, notifyParentOnSettle: background, turnReferences, signal }),
+      compactObj({ parentToolCallId: callId, notifyParentOnSettle: background, inputIds: execCtx.inputIds, turnReferences, signal }),
     )
     runId = started.id
   }
@@ -529,6 +545,21 @@ export async function executeWorkflowGraphDispatch(
     return { ok: true, background: true as const, summary: started ?? workflows.getRun(runId) }
   }
 
+  const summary = await waitForForeground(workflows, runId, signal)
+  return { ok: summary.status !== 'failed' && summary.status !== 'aborted', summary }
+}
+
+async function foregroundSubagentOutcome(workflows: WorkflowService, runId: string, signal?: AbortSignal) {
+  const summary = await waitForForeground(workflows, runId, signal)
+  if (summary.status !== 'completed') {
+    throw new WorkflowDispatchError(summary.errorCode ?? summary.status, summary.error ?? `子代理 ${runId} 未完成`, 409)
+  }
+  const { header, detail } = workflows.loadRunHeaderAndDetail(runId)
+  const execution = header.kind === 'subagent' ? subagentExecutionOf(header, detail) : undefined
+  return compactObj({ ok: true as const, runId, ...workIdentity(summary), result: summary.result, execution: execution && executionOf(execution) })
+}
+
+async function waitForForeground(workflows: WorkflowService, runId: string, signal?: AbortSignal) {
   let summary = workflows.getRun(runId)
   const onAbort = () => {
     if (workflows.isAutoRecoverOnRestart() && workflows.isHostClosing()) return
@@ -543,5 +574,5 @@ export async function executeWorkflowGraphDispatch(
     }
     summary = workflows.getRun(runId)
   }
-  return { ok: summary.status !== 'failed' && summary.status !== 'aborted', summary }
+  return summary
 }

@@ -3,7 +3,7 @@
  */
 import { NODE_ID_PATTERN, s, type Infer } from '@helmx/protocol'
 import {
-  BOARD_POST_KINDS, GROUP_ID_PATTERN, MAX_BOARD_POST_BODY_CHARS, MEMBER_LIVE_STATES, MEMBER_NAME_PATTERN,
+  BOARD_POST_KINDS, groupWorkFields, GROUP_ID_PATTERN, MAX_BOARD_POST_BODY_CHARS, MEMBER_LIVE_STATES, MEMBER_NAME_PATTERN,
   PROFILE_ID_PATTERN, boardPostSchema, boardMemberSchema, retainedWorktreeSchema, uncleanedWorktreeSchema,
 } from './contracts.js'
 
@@ -65,6 +65,7 @@ export const dispatchInputSchema = s.object({
 })
 
 export const createGroupInputSchema = s.object({
+  workId: groupWorkFields.workId,
   title: s.string({ minLength: 1, maxLength: 120, description: 'Swarm collaboration group title' }),
   objective: s.optional(s.string({ maxLength: 4000, description: 'Shared squad objective and global constraints injected into every wakeup and report header' })),
   conversationId: s.optional(posInt('Target top-level coordinator conversation ID')),
@@ -149,6 +150,7 @@ export const closeGroupInputSchema = s.object({
 export const completerInputSchema = s.object({ query: s.optional(s.string()), conversationId: s.optional(posInt()) })
 
 const groupViewInfoSchema = s.object({
+  ...groupWorkFields,
   id: s.string(), title: s.string(), objective: s.optional(s.string()), coordinatorConversationId: s.number(),
   status: s.enum(['active', 'closed'] as const), coordinatorDetached: s.optional(s.boolean()),
   activeWorkerCount: s.number(), maxWorkersPerGroup: s.optional(posInt()), headSeq: s.number(),
@@ -219,6 +221,7 @@ export const closeGroupOutputSchema = s.object({
 })
 
 const listGroupSummarySchema = s.object({
+  ...groupWorkFields,
   groupId: s.string(), title: s.string(), objective: s.optional(s.string()), status: s.enum(['active', 'closed'] as const),
   coordinatorConversationId: posInt(), headSeq: nonNegInt(), memberCount: nonNegInt(), activeMemberCount: nonNegInt(),
   activeWorkingMembers: s.array(s.string()), retainedWorktreeCount: nonNegInt(),

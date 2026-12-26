@@ -485,8 +485,10 @@ export class StartupRecoveryCoordinator {
           let item = planned
           let source: RecoverySource | undefined
           if (planned.kind === 'reattach') {
-            try { source = this.readRecoverySource(planned.header) }
-            catch (error) {
+            try {
+              if (planned.header.conversationId !== undefined) this.core.assertWorkCurrent(planned.header.conversationId, planned.header)
+              source = this.readRecoverySource(planned.header)
+            } catch (error) {
               if (!(error instanceof HelmxError)) throw error
               item = {
                 kind: 'fail_and_abort', header: planned.header, code: error.code, reason: error.message,

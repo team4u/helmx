@@ -3,7 +3,7 @@ import { fauxAssistantMessage } from '@earendil-works/pi-ai/providers/faux'
 import { HELMX_CONTEXT_RESOLVER_CAPABILITY_ID, type PluginContextResolver } from '@helmx/protocol'
 import { test, vi, type TestContext } from 'vitest'
 import { createWorkflowPlugin } from '../src/workflow.js'
-import type { WorkflowRunSummary } from '../src/contracts.js'
+import { CONVERSATION_ACTIVITY_CAPABILITY_ID, WORK_BINDING_CAPABILITY_ID, type ConversationActivityCapability, type WorkBindingCapability, type WorkflowRunSummary } from '../src/contracts.js'
 import { WORKFLOW_PLUGIN_ID, workflowReference } from '../src/workflow/reference-model.js'
 import { readPersistedDetail } from './helpers/workflow-recovery-harness.js'
 import { assertRejectsCode, fauxToolMsg, openMinimalRuntime, waitFor } from './helpers/plugin-test-env.js'
@@ -258,4 +258,40 @@ test('a pending approval leaves an unrelated scoped process launch free to compl
   await asks.cancelAsk(ask.id)
   await conversations.waitForIdle(id)
   assert.deepEqual((await runs(id)).map((run) => run.savedName), ['beta'])
+})
+
+test('委托工作引用在原生、Action 和进程启动时要求真实审批，撤销或修订后不能启动', async t => {
+  const { kernel, asks, conversations, newConversation, runs, onlyAsk, answer, submitRun } = await fixture(t)
+  const workId = 'c'.repeat(32)
+  let revision = 1
+  await kernel.plugins.register({ id: 'test:binding', name: 'binding', definePlugin(ctx) {
+    ctx.provide<WorkBindingCapability>(WORK_BINDING_CAPABILITY_ID, {
+      resolve: () => ({ workId, revision, references: [alpha] }),
+    })
+  } })
+  const activity = kernel.plugins.consumeCapability<ConversationActivityCapability>(CONVERSATION_ACTIVITY_CAPABILITY_ID)[0]!.impl
+  for (const surface of ['native', 'run_graph', 'run'] as const) {
+    const id = await newConversation()
+    await submitRun(id, surface, { name: 'alpha', workId, ...(surface === 'run' ? { wait: true } : { background: false }) }, [])
+    const ask = await onlyAsk(id)
+    assert.deepEqual(await runs(id), [])
+    await activity.abortWork!(workId, revision + 1)
+    assert.equal(asks.listPendingByConversation(id)[0]?.id, ask.id)
+    if (surface === 'native') await activity.abortWork!(workId, revision)
+    else {
+      if (surface === 'run_graph') revision++
+      await answer(ask, 'run')
+    }
+    await conversations.waitForIdle(id)
+    assert.deepEqual(asks.listPendingByConversation(id), [])
+    assert.deepEqual((await runs(id)).map(r => [r.workId, r.revision, r.status]), surface === 'run' ? [[workId, revision, 'completed']] : [])
+  }
+  const id = await newConversation()
+  const pending = kernel.plugins.invokeAction(WORKFLOW_PLUGIN_ID, 'run', { name: 'alpha', wait: true },
+    { conversationId: id }, { surface: 'http', authKind: 'process' })
+  const refused = assertRejectsCode(() => pending, 'workflow_approval_not_granted')
+  await waitFor(() => asks.listPendingByConversation(id).length === 1)
+  await answer(asks.listPendingByConversation(id)[0]!, 'reject')
+  await refused
+  assert.deepEqual(await runs(id), [])
 })

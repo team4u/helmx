@@ -19,6 +19,8 @@ import {
 import { encodeBoundedJson, MAX_WORKER_MESSAGE_BYTES, RUN_SETUP_TIMEOUT_MS } from '../budgets.js'
 import {
   extractWorktreeExecutionMeta,
+  workIdentity,
+  type WorkBinding,
   parseWorkflowSpawnMeta,
   withWorkflowSpawnMeta,
   type WorkflowNodeState,
@@ -56,6 +58,8 @@ function baseSpawnFromSpec(spec: PersistedSubagentSpec, runId?: string): Partial
 }
 
 export interface BackgroundOptions {
+  work?: WorkBinding
+  inputIds?: readonly string[]
   parentToolCallId?: string
   label?: string
   notifyParentOnSettle?: boolean
@@ -137,6 +141,7 @@ export class SubagentRunDriver {
     const header: SubagentRunHeader = compactObj({
       id: runId,
       kind: 'subagent' as const,
+      ...workIdentity(options?.work),
       name,
       conversationId: request.parentConversationId,
       parentToolCallId,
@@ -165,7 +170,7 @@ export class SubagentRunDriver {
   async resumeSubagentByRunId(
     replayHeader: SubagentRunHeader,
     replayDetail: RunDetail,
-    opts: { parentToolCallId?: string; explicitLabel?: string; notifyParentOnSettle?: boolean; hasSources: boolean },
+    opts: { work?: WorkBinding; parentToolCallId?: string; explicitLabel?: string; notifyParentOnSettle?: boolean; hasSources: boolean },
   ): Promise<WorkflowRunSummary> {
     if (opts.hasSources) {
       throw new HelmxError('validation_error', '对单子代理执行 resumeFromRunId 时不允许同时提供 name/script/scriptPath', 400)
@@ -193,6 +198,7 @@ export class SubagentRunDriver {
           ...baseSpawnFromSpec(verdict.spec),
         },
         compactObj({
+          work: opts.work,
           parentToolCallId: opts.parentToolCallId,
           label: opts.explicitLabel ?? (replayHeader.name !== '' ? replayHeader.name : undefined),
           notifyParentOnSettle: opts.notifyParentOnSettle ?? true,
