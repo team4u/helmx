@@ -385,7 +385,7 @@ export function assembleRuntimeServices(
       },
       onForkPromptPrefix: (targetId, sourceId) => hookBridge.freezePromptPrefixFrom(targetId, sourceId),
       onConversationContextCleared: (id) => hookBridge.clearPromptPrefix(id),
-      managedConversations: ownership.managedConversations,
+      management: ownership,
       asks,
       supersedePendingAsks: async (id) => {
         for (const askId of asks.listPendingIds(id)) {

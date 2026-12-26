@@ -287,6 +287,9 @@ export class RuntimeAgentSpawn {
     }
     return this.deps.hookBridge.runHookAround('agent_spawn', request, async (finalRequest) => {
       validateSpawnRequest(finalRequest, request.agentId)
+      if (finalRequest.resume === undefined && finalRequest.reattach === undefined) {
+        this.deps.conversations.assertCanAttachChild(finalRequest.parentConversationId)
+      }
       const forkChanged =
         request.fork !== true ||
         finalRequest.agentType !== request.agentType ||

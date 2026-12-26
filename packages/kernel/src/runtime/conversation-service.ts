@@ -51,7 +51,6 @@ export class ConversationService {
   getConversationDetail
   commitChildRegistration
   resolveAuthorizedAttachments
-  assertMutationGuard
   summaryWithOwnership
   withOwnership
   forkSourceOf
@@ -63,7 +62,6 @@ export class ConversationService {
     this.ctx = createConversationCtx(options)
     this.resolveAuthorizedAttachments = this.ctx.resolveAuthorizedAttachments
     this.commitChildRegistration = this.ctx.commitChildRegistration
-    this.assertMutationGuard = this.ctx.assertMutationGuard
     this.summaryWithOwnership = this.ctx.summaryWithOwnership
     this.withOwnership = this.ctx.withOwnership
     this.forkSourceOf = this.ctx.forkSourceOf
@@ -86,18 +84,38 @@ export class ConversationService {
     return (...args: A) => op(this.ctx, ...args)
   }
 
+  // Attach to external writes only. Settlement and model restoration also use the lifecycle helpers.
+  private mutationCheck(id: number, check?: () => void) {
+    this.ctx.management.assertNotExclusive(id)
+    return () => {
+      check?.()
+      this.ctx.management.assertNotExclusive(id)
+    }
+  }
+
+  assertCanAttachChild(parentId: number): void {
+    this.ctx.requireAttachableParent(parentId)
+  }
+
+  assertMutationGuard(id: number, guard: GuardedMutationExpectation): void {
+    this.ctx.management.assertNotExclusive(id)
+    this.ctx.assertMutationGuard(id, guard)
+  }
+
   private guarded<T, R>(op: Mutation<T, R>) {
     return async (id: number, input: T, guard: GuardedMutationExpectation = {}) => {
       this.ctx.assertWritable()
       assertGuardShape(guard)
-      return this.ctx.withMutationGate(id, () => op(this.ctx, id, input, guard))
+      const check = this.mutationCheck(id)
+      return this.ctx.withMutationGate(id, () => op(this.ctx, id, input, guard, check))
     }
   }
 
   private writable<T, R>(op: Mutation<T, R>, gate: (input: T) => boolean = () => true) {
     return async (id: number, input: T, extra?: CommitCheck) => {
       this.ctx.assertWritable()
-      const run = () => op(this.ctx, id, input, undefined, extra?.assertBeforeCommit)
+      const check = this.mutationCheck(id, extra?.assertBeforeCommit)
+      const run = () => op(this.ctx, id, input, undefined, check)
       return gate(input) || extra?.assertBeforeCommit !== undefined ? this.ctx.withMutationGate(id, run) : run()
     }
   }
@@ -145,7 +163,7 @@ export class ConversationService {
       )
     }
     this.ctx.assertOpen()
-    this.ctx.assertMutationGuard(id, guard)
+    this.assertMutationGuard(id, guard)
     return submitInput(this.ctx, id, text, { ...opts, mutationGuard: guard })
   }
 
@@ -308,13 +326,13 @@ export class ConversationService {
   buildAttachmentContent = this.operation(submissions.buildAttachmentContent)
 
   submitInput = this.operation(submitInput)
-  async deliverAgentReport(id: number, text: string, opts: HelmxAgentReportOptions): Promise<ConversationInputAdmission> {
+  async deliverAgentReport(id: number, text: string, opts: HelmxAgentReportOptions, pluginId?: string): Promise<ConversationInputAdmission> {
     this.ctx.assertWritable()
     this.ctx.assertOpen()
     const normalized = normalizeAgentReportOptions(id, text, opts)
     requireConv(this.ctx.store, id)
     try {
-      return await submitAgentReport(this.ctx, id, text, normalized)
+      return await submitAgentReport(this.ctx, id, text, normalized, pluginId)
     } catch (error) {
       // A concurrent delivery can win while input hooks run, advancing the watermark before our final checks.
       if (error instanceof HelmxError && (error.code === 'state_seq_conflict' || error.code === 'ask_pending')) {
@@ -331,7 +349,7 @@ export class ConversationService {
     this.ctx.assertWritable()
     assertGuardShape(guard)
     this.ctx.assertOpen()
-    this.ctx.assertMutationGuard(id, guard)
+    this.assertMutationGuard(id, guard)
     return continueConversation(this.ctx, id, { mutationGuard: guard })
   }
   waitForInput = this.operation(submissions.waitForInput)

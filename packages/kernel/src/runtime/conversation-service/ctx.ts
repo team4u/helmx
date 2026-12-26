@@ -23,6 +23,7 @@ import type { ConversationTracker } from '../conversations.js'
 import type { EventHub } from '../events.js'
 import type { ExecutionTargetPort } from '../execution-ports.js'
 import type { ResolvedModelRef } from '../models.js'
+import type { RuntimeOwnershipManager } from '../runtime-ownership.js'
 import type { HelmxToolDeps } from '../tool-deps.js'
 import type { HelmxStore } from '../store.js'
 import type { TrustedNodePlatformSource } from '../target-cwd.js'
@@ -45,7 +46,7 @@ export interface ConversationServiceOptions {
   readonly initializeFork: ForkInitializerCapability['initializeFork']
   readonly onForkPromptPrefix?: (targetConversationId: number, sourceConversationId: number) => void
   readonly onConversationContextCleared?: (conversationId: number) => void
-  readonly managedConversations: Map<number, Set<string>>
+  readonly management: Pick<RuntimeOwnershipManager, 'assertNotExclusive' | 'assertDeletable'>
   readonly asks: Pick<AskService, 'cancelByConversation' | 'listPendingIds' | 'pendingCount' | 'withInputAdmission'>
   readonly supersedePendingAsks: (id: number) => Promise<void>
   readonly ownershipOf: (id: number) => ConversationOwnership
@@ -123,14 +124,32 @@ export function createConversationCtx(o: ConversationServiceOptions) {
     unmarkDeleting: (ids: readonly number[]) => {
       for (const id of ids) deletingConversations.delete(id)
     },
-    commitChildRegistration(parentId: number, childId: number, onAdmitted: () => void): Promise<void> {
-      return ctx.withMutationGate(parentId, async () => {
-        if (!ctx.exists(parentId)) {
+    requireAttachableParent(parentId: number) {
+      const parent = ctx.store.getConv(parentId)
+      if (!parent || ctx.isDeleting(parentId) || ctx.store.isDeleted(parentId)) {
+        throw new HelmxError('not_found', `Parent conversation ${parentId} not found`, 404, { parentConversationId: parentId })
+      }
+      ctx.management.assertNotExclusive(parentId)
+      return parent
+    },
+    commitChildRegistration(parentId: number | undefined, childId: number, onAdmitted: () => void, forkSourceId?: number): Promise<void> {
+      const ids = [parentId, forkSourceId].filter(id => id !== undefined)
+      return ctx.withMutationGates(ids, async () => {
+        try {
+          if (forkSourceId !== undefined && !ctx.exists(forkSourceId)) {
+            throw new HelmxError('not_found', `conversation not found: ${forkSourceId}`, 404, { conversationId: forkSourceId })
+          }
+          if (parentId !== undefined) ctx.requireAttachableParent(parentId)
+          onAdmitted()
+        } catch (error) {
+          // The SDK has already allocated the child. Recovery must not recreate its mirror after a refusal.
+          const registered = ctx.store.getConv(childId) !== undefined
+          ctx.forkSources.delete(childId)
           ctx.store.deleteConv(childId)
           await ctx.store.flushPublic()
-          throw new HelmxError('not_found', `Parent conversation ${parentId} not found`, 404, { parentConversationId: parentId })
+          if (registered) ctx.events.publish('conversation.deleted', { conversationId: childId })
+          throw error
         }
-        onAdmitted()
       })
     },
     assertMutationGuard: (id: number, guard: GuardedMutationExpectation) => assertGuardedMutationTarget(o, id, guard, { action: 'mutation' }),
