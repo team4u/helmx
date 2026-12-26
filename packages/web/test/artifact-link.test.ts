@@ -1,16 +1,14 @@
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
 import { describe, test } from 'vitest'
-import * as React from 'react'
+import { Fragment, createElement as e } from 'react'
 import { renderToString } from 'react-dom/server'
 import { parseArtifactUrl } from '@helmx/plugin-client'
 import { actClick } from './helpers/dom-harness.js'
 import { HostStoreProviders, withStoreRoot } from './helpers/host-store.js'
 import { makeTestStore } from './helpers/store.js'
 
-Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true, React })
 const { MarkdownView } = await import('../src/conversation/MarkdownView.js')
-const e = React.createElement
 
 describe('artifact-link & MarkdownView links/anchors', () => {
   const ssrMd = (text: string, conversationId = 1) =>
@@ -73,7 +71,7 @@ describe('artifact-link & MarkdownView links/anchors', () => {
       })
 
       const fnMd = '正文引用[^1]。\n\n[^1]: 脚注说明。'
-      await withStoreRoot(makeTestStore(), e(React.Fragment, null, e(MarkdownView, { text: fnMd, conversationId: 1 }), e(MarkdownView, { text: fnMd, conversationId: 1 })), async ({ host }) => {
+      await withStoreRoot(makeTestStore(), e(Fragment, null, e(MarkdownView, { text: fnMd, conversationId: 1 }), e(MarkdownView, { text: fnMd, conversationId: 1 })), async ({ host }) => {
         const bodies = [...host.querySelectorAll('.msg-ai-body')]
         const fn1 = bodies[0]!.querySelector<HTMLElement>('#user-content-fn-1')!
         const fn2 = bodies[1]!.querySelector<HTMLElement>('#user-content-fn-1')!

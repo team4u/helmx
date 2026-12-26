@@ -3,24 +3,15 @@
  */
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
-import { afterAll, beforeAll, describe, test } from 'vitest'
-import * as React from 'react'
-import { act, useEffect } from 'react'
+import { beforeAll, describe, test } from 'vitest'
+import { act, createElement as e, useEffect } from 'react'
 import type { PluginUiContribution } from '@helmx/protocol'
 import { GITHUB_ALERT_KINDS, isGitHubAlertKind } from '@helmx/ui'
 import {
   extractAstHeadings, extractTableMarkdownSource, remarkGithubAlerts,
   remarkHeadingIndices, slugifyMarkdownHeading, splitStreamingMarkdownBlocks,
 } from '../src/conversation/markdown-model.js'
-import { MarkdownView } from '../src/conversation/MarkdownView.js'
-import { resetPluginClientCache, seedPluginClientModule } from '../src/lib/plugin-client.js'
-import { getBaselineFetch, mountDomRoot } from './helpers/dom-harness.js'
-import { stubFetch } from './helpers/fetch-stub.js'
-import { HostStoreProviders } from './helpers/host-store.js'
-import { makeTestStore } from './helpers/store.js'
-
-Object.assign(globalThis, { React, IS_REACT_ACT_ENVIRONMENT: true })
-const e = React.createElement
+import { markdownView, seedCodeBlock } from './helpers/markdown-streaming.js'
 const pluginStats = { mounts: 0, unmounts: 0, renders: 0 }
 const resetStats = () => { pluginStats.mounts = pluginStats.unmounts = pluginStats.renders = 0 }
 
@@ -34,23 +25,7 @@ const counterContribs: PluginUiContribution[] = [['cnt'], ['typescript']].map((l
   spec: { id: `counter-${languages.join('-')}`, languages, client: { module: 'index.tsx', export: 'CountingCodeBlock' } },
 }))
 
-function installSeededEnv(): () => void {
-  const realFetch = getBaselineFetch()
-  seedPluginClientModule('builtin:test-stream-counter', 'index.tsx', { CountingCodeBlock })
-  const restore = stubFetch(async (input, init) => {
-    const u = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
-    return u.includes('/client.mjs') ? new Response('', { status: 200, headers: { 'x-helmx-client-hash': 'seeded' } }) : realFetch(input, init)
-  })
-  return () => { restore(); resetPluginClientCache() }
-}
-
-interface ViewProps { text: string; streaming?: boolean; breaks?: boolean; locale?: 'en' | 'zh-CN' }
-async function withView<T>(init: ViewProps, fn: (v: { host: HTMLElement; render: (p: Omit<ViewProps, 'locale'>) => Promise<void> }) => Promise<T> | T): Promise<T> {
-  const store = makeTestStore({ uiContributions: counterContribs, ...(init.locale ? { locale: init.locale } : {}) })
-  const tree = (p: Omit<ViewProps, 'locale'>) => e(HostStoreProviders, { value: store }, e(MarkdownView, p))
-  const m = await mountDomRoot(tree(init))
-  try { return await fn({ host: m.host, render: (p) => m.rerender(tree(p)) }) } finally { m.unmount() }
-}
+const withView = markdownView(counterContribs)
 
 const longPara = (label: string) => `${label}：${'这是用于超过整篇渲染阈值的流式正文段落'.repeat(12)}`
 const richDoc = [
@@ -65,9 +40,7 @@ const thresholdAppend = '，继续输出直到最后一个段落完成。'.repea
 const assertJoin = (text: string, blocks: string[]) => assert.equal(blocks.join(''), text)
 
 describe('markdown-streaming', () => {
-  let restoreEnv: (() => void) | undefined
-  beforeAll(() => { restoreEnv = installSeededEnv() })
-  afterAll(() => { restoreEnv?.() })
+  beforeAll(() => seedCodeBlock('builtin:test-stream-counter', { CountingCodeBlock }))
 
   test('splitStreamingMarkdownBlocks、extractAstHeadings 与 remarkHeadingIndices 纯函数契约', () => {
     assert.deepEqual(splitStreamingMarkdownBlocks('a\n\nb'), ['a\n\n', 'b'])

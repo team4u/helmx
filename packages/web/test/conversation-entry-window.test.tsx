@@ -7,8 +7,7 @@ import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
 import { afterEach, describe, test } from 'vitest'
 import { deferred } from '@helmx/test-kit'
-import * as React from 'react'
-import { act } from 'react'
+import { act, createElement as e } from 'react'
 import type { ConversationEntry, ConversationLive, ConversationSummary } from '@helmx/protocol'
 import { jsonOk, withFetchJson, withFetchStub, type RecordedFetchCall } from './helpers/fetch-stub.js'
 import { actClick, flushMacrotask, mountDomRoot, resetHappyDom, type MountedDomRoot } from './helpers/dom-harness.js'
@@ -20,8 +19,6 @@ import { ENTRY_WINDOW_MAX_ENTRIES, readEntryWindow, type EntryWindowState, type 
 import { applyConversationEntry, type LiveState } from '../src/lib/live-state.js'
 import type { HelmxExternalStore } from '../src/lib/helmx-store.js'
 
-Object.assign(globalThis, { React, IS_REACT_ACT_ENVIRONMENT: true })
-const e = React.createElement
 
 const conv = (id = 1, overrides: Partial<ConversationSummary> = {}): ConversationSummary =>
   makeConversation(id, { title: '条目窗口会话', cwd: '/tmp', model: 'faux/model', createdAt: 1, updatedAt: 1, stateChangeSeq: 1, ...overrides })

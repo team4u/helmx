@@ -5,13 +5,12 @@
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
 import { test, vi } from 'vitest'
-import * as React from 'react'
-import { act } from 'react'
+import { act, createElement as e } from 'react'
 import type { ActionManifest, ArtifactMetadata, ConversationSummary, PluginUiContribution } from '@helmx/protocol'
 import { conversationsApi } from '../src/lib/api.js'
 import { groupUiContributions } from '../src/lib/types.js'
 import { createWebTranslator } from '../src/i18n/catalog.js'
-import type { ComposerProps } from '../src/conversation/Composer.js'
+import { coderConversation, composerStore, withComposerEditor, type ComposerApp } from './helpers/composer-app.js'
 import type { TestStoreOverrides } from './helpers/store.js'
 import { CommandPopover, CompletionPopover } from '../src/conversation/ComposerPopover.js'
 import { KeepAliveBoundary } from '@helmx/ui'
@@ -30,21 +29,15 @@ import {
 } from '../src/conversation/composer-completion-model.js'
 import {
   appendComposerText,
-  findVisibleComposerEditor,
   readComposerText,
   setComposerSelection,
-  typeComposerText,
-  waitForComposerEditor,
 } from './helpers/composer-editor-harness.js'
-import { actClick, actKey, ensureHappyDom, flushAct, flushMacrotask, withMountedRoot } from './helpers/dom-harness.js'
+import { actClick, actKey, flushAct, flushMacrotask, withMountedRoot } from './helpers/dom-harness.js'
 import { deferred, makeConversation, makePlugin, makeTestStore, stubStoreActions } from './helpers/fixtures.js'
-import { HostStoreProviders, withStoreRoot } from './helpers/host-store.js'
+import { HostStoreProviders } from './helpers/host-store.js'
 import { withApiStubs } from './helpers/fetch-stub.js'
 import { readHostStyles } from './helpers/host-styles.js'
 
-ensureHappyDom()
-const { Composer } = await import('../src/conversation/Composer.js')
-const e = React.createElement
 const enT = createWebTranslator('en')
 
 // ---------------------------------------------------------------------------
@@ -128,7 +121,7 @@ test('pure model: token detection, replacement, trigger/scope sorting, validatio
 // ---------------------------------------------------------------------------
 
 const conv = (id: number, tags: string[] = []): ConversationSummary =>
-  makeConversation(id, { title: `会话 ${id}`, profileId: 'coder', tags, cwd: '/w', model: 'p/m', thinkingLevel: 'off', createdAt: 0, updatedAt: 0 })
+  coderConversation(id, { tags })
 
 const artFixture = (id: string, name: string, mimeType: string, size: number): ArtifactMetadata => ({
   id, conversationId: 0, kind: 'upload', name, path: `artifacts/0/${name}`, mimeType, size, createdAt: 1,
@@ -145,16 +138,15 @@ const manifest = (pluginId: string, id: string, idempotent = true): ActionManife
   pluginId, id, description: '', inputSchema: {}, outputSchema: {}, idempotent,
 })
 
-function completionControls(host: HTMLElement) {
-  const ta = () => {
-    const el = findVisibleComposerEditor(host)
-    if (!el) throw new Error('the composer editor must exist')
-    return el
-  }
+function completionControls(app: ComposerApp, conversation: ConversationSummary) {
+  const { host } = app
   return {
-    ta,
-    type: async (text: string) => { await typeComposerText(ta(), text); await flushAct(1) },
-    key: (k: string, init?: KeyboardEventInit) => actKey(ta(), k, init),
+    ...app,
+    async type(text: string) {
+      await app.type(text)
+      await flushAct(1)
+    },
+    rerenderPrefill: (prefill: Parameters<ComposerApp['show']>[1]) => app.show(conversation, prefill),
     completionPopover: () => host.querySelector<HTMLElement>('.composer-completion-popover'),
     completionItems: () => [...host.querySelectorAll<HTMLElement>('.composer-completion-popover [role="option"]')],
   }
@@ -166,22 +158,13 @@ async function withComposerApp(
     artifacts?: ArtifactMetadata[]
     invokePluginAction?: ReturnType<typeof makeTestStore>['actions']['invokePluginAction']
   },
-  fn: (app: ReturnType<typeof completionControls> & {
-    host: HTMLElement
-    store: ReturnType<typeof makeTestStore>
-    rerenderPrefill: (p: ComposerProps['prefill']) => Promise<void>
-  }) => Promise<void>,
+  fn: (app: ReturnType<typeof completionControls>) => Promise<void>,
 ) {
-  const store = makeTestStore({
-    conversations: [conversation], conversationArtifacts: { [conversation.id]: artifacts ?? [] },
-    primaryTarget: { kind: 'conversation', conversationId: conversation.id }, ...options,
+  const store = composerStore(conversation, {
+    conversationArtifacts: { [conversation.id]: artifacts ?? [] }, ...options,
     actionOverrides: { invokePluginAction: invokePluginAction ?? (async () => ({ items: [] })) },
   })
-  const render = (prefill: ComposerProps['prefill']) => e(Composer, { conversation, prefill })
-  await withStoreRoot(store, render(null), async ({ host, rerender }) => {
-    await waitForComposerEditor(host)
-    await fn({ host, store, ...completionControls(host), rerenderPrefill: p => rerender(render(p)) })
-  })
+  await withComposerEditor(store, conversation, app => fn(completionControls(app, conversation)))
 }
 
 function withSubmissions(run: (submit: ReturnType<typeof submissionSpy>) => Promise<void>) {
@@ -208,9 +191,9 @@ test('interaction: @ doc source (no artifacts), Enter picks without sending, no-
       await act(async () => { app.ta().dispatchEvent(ev) })
       await flushAct(1)
       assert.deepEqual([ev.defaultPrevented, stopped, submit.mock.calls.length], [true, true, 0])
-      assert.equal(readComposerText(app.ta()), '请看 @记忆库 ')
+      assert.equal(app.text(), '请看 @记忆库 ')
       await act(async () => { appendComposerText(app.ta(), '!') })
-      assert.equal(readComposerText(app.ta()), '请看 @记忆库 !')
+      assert.equal(app.text(), '请看 @记忆库 !')
       assert.ok(app.completionPopover() === null)
 
       await app.type('@记忆库 帮我看下代码')
@@ -226,7 +209,7 @@ test('interaction: @ doc source (no artifacts), Enter picks without sending, no-
       assert.ok(app.completionPopover() === null && app.completionItems().length === 0)
       await app.type('@报告')
       assert.equal(app.completionItems().length, 0)
-      assert.equal(readComposerText(app.ta()), '@报告')
+      assert.equal(app.text(), '@报告')
       assert.equal((await app.key('Enter')).defaultPrevented, true)
       await flushMacrotask(30)
     })
@@ -257,18 +240,18 @@ test('interaction: @ doc source (no artifacts), Enter picks without sending, no-
         app.ta().dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', isComposing: true, bubbles: true, cancelable: true }))
         app.ta().dispatchEvent(new Event('compositionend', { bubbles: true }))
       })
-      assert.equal(readComposerText(app.ta()), '@')
+      assert.equal(app.text(), '@')
       assert.notEqual(app.completionPopover(), null)
 
       // Mid-caret replacement preserves post-caret text
       await app.type('#旧 后面的')
       await act(async () => { setComposerSelection(app.ta(), 1, 2); appendComposerText(app.ta(), '词') })
       await flushAct(1)
-      assert.equal(readComposerText(app.ta()), '#词 后面的')
+      assert.equal(app.text(), '#词 后面的')
       assert.ok(app.completionPopover() !== null)
       await app.key('Enter')
       await flushAct(1)
-      assert.equal(readComposerText(app.ta()), '#词语  后面的')
+      assert.equal(app.text(), '#词语  后面的')
 
       // Slash popover unaffected
       await app.type('/')
@@ -285,13 +268,13 @@ test('interaction: @ doc source (no artifacts), Enter picks without sending, no-
       // prefill.onlyIfEmpty refuses non-empty draft with notice, fills when empty
       await app.type('正在编辑的草稿')
       await app.rerenderPrefill({ text: '引导词', tick: 1, onlyIfEmpty: true })
-      assert.equal(readComposerText(app.ta()), '正在编辑的草稿')
+      assert.equal(app.text(), '正在编辑的草稿')
       assert.ok(app.store.getNotices().some((n) => String(n.title).includes('Handle the current draft before picking a starter')))
       await app.type('')
       await app.rerenderPrefill({ text: '引导词', tick: 2, onlyIfEmpty: true })
-      assert.equal(readComposerText(app.ta()), '引导词')
+      assert.equal(app.text(), '引导词')
       await app.rerenderPrefill({ text: 'Edit and resend', tick: 3 })
-      assert.equal(readComposerText(app.ta()), 'Edit and resend')
+      assert.equal(app.text(), 'Edit and resend')
     })
   })
 })
@@ -332,7 +315,7 @@ test('interaction: action source manifest check, late-response race, >50 cap cyc
     await app.key('Escape')
     late.resolve({ items: [{ id: 'late', label: '@晚到', insertText: '@晚到 ' }] })
     await flushMacrotask(30)
-    assert.ok(app.completionPopover() === null && readComposerText(app.ta()) === '@')
+    assert.ok(app.completionPopover() === null && app.text() === '@')
   })
 
   // >50 cap cycling
@@ -364,7 +347,7 @@ test('interaction: action source manifest check, late-response race, >50 cap cyc
     assert.equal((await app.key('Tab', { shiftKey: true })).defaultPrevented, false)
     assert.equal((await app.key('Tab')).defaultPrevented, true)
     await flushAct(1)
-    assert.equal(readComposerText(app.ta()), '@候选3 ')
+    assert.equal(app.text(), '@候选3 ')
   })
 
   // Multi-source @ category directory -> lock -> Backspace unlock -> query pick
@@ -400,7 +383,7 @@ test('interaction: action source manifest check, late-response race, >50 cap cyc
 
     assert.equal((await app.key('Backspace')).defaultPrevented, true)
     await flushAct(1)
-    assert.equal(readComposerText(app.ta()), '@')
+    assert.equal(app.text(), '@')
     assert.deepEqual(app.completionItems().map((el) => el.getAttribute('data-completion-category')), ['p-roles/roles', 'p-notes/notes', 'p-files/files'])
     assert.equal((await app.key('Backspace')).defaultPrevented, false)
 
@@ -410,7 +393,7 @@ test('interaction: action source manifest check, late-response race, >50 cap cyc
     assert.equal((await app.key('Backspace')).defaultPrevented, false)
     await app.key('Enter')
     await flushAct(1)
-    assert.equal(readComposerText(app.ta()), '@file-0.ts ')
+    assert.equal(app.text(), '@file-0.ts ')
   })
 
   // Cross-group search capping, View all drill-down, Back to All, category-name jump
@@ -431,7 +414,7 @@ test('interaction: action source manifest check, late-response race, >50 cap cyc
 
     await actClick(moreBtns[0]!)
     await flushAct(1)
-    assert.deepEqual([readComposerText(app.ta()), app.completionItems().length], ['@common', 18])
+    assert.deepEqual([app.text(), app.completionItems().length], ['@common', 18])
     assert.match(app.completionPopover()!.querySelector('.composer-completion-locked-title')?.textContent ?? '', /Notes/)
 
     await actClick(app.completionPopover()!.querySelector<HTMLButtonElement>('.composer-completion-back'))
@@ -442,7 +425,7 @@ test('interaction: action source manifest check, late-response race, >50 cap cyc
     assert.equal(app.completionItems()[0]!.getAttribute('data-completion-category'), 'p-files/files')
     await app.key('Enter')
     await flushAct(1)
-    assert.deepEqual([readComposerText(app.ta()), app.completionItems().length], ['请看 @', 12])
+    assert.deepEqual([app.text(), app.completionItems().length], ['请看 @', 12])
     assert.match(app.completionPopover()!.querySelector('.composer-completion-locked-title')?.textContent ?? '', /Workspace Files/)
   })
 })
@@ -480,14 +463,14 @@ test('interaction: workflow candidates insert two structured references and pres
       })
       await flushMacrotask(220)
       await app.key('Enter')
-      assert.equal(readComposerText(app.ta()), 'Compare with')
+      assert.equal(app.text(), 'Compare with')
       assert.equal(app.ta().selectionStart, 'Compare '.length)
       assert.equal(submit.mock.calls.length, 0)
 
       await app.type('Compare with @audit')
       await flushMacrotask(220)
       await app.key('Enter')
-      assert.equal(readComposerText(app.ta()), 'Compare with ')
+      assert.equal(app.text(), 'Compare with ')
       assert.equal(app.host.querySelectorAll('.composer-file-ref-chip').length, 2)
       await app.key('Enter')
       await flushAct(1)
@@ -530,7 +513,7 @@ test('interaction: @ references capsules (dedupe, preview, empty-body submit, er
         await flushAct(1)
       }
       await pick('检查 @app')
-      assert.equal(readComposerText(app.ta()), '检查 ')
+      assert.equal(app.text(), '检查 ')
       let chips = [...app.host.querySelectorAll('.composer-attachments .composer-file-ref-chip')]
       assert.deepEqual([chips.length, chips[0]?.querySelector('.composer-file-ref-label')?.textContent, chips[0]?.getAttribute('title')], [1, 'app.ts', 'app.ts — src/app.ts'])
 
@@ -538,7 +521,7 @@ test('interaction: @ references capsules (dedupe, preview, empty-body submit, er
       assert.equal(app.host.querySelectorAll('.composer-file-ref-chip').length, 1)
 
       await pick('@intro')
-      assert.equal(readComposerText(app.ta()), ' ')
+      assert.equal(app.text(), ' ')
       chips = [...app.host.querySelectorAll('.composer-attachments .composer-file-ref-chip')]
       assert.equal(chips.length, 2)
 
@@ -562,7 +545,7 @@ test('interaction: @ references capsules (dedupe, preview, empty-body submit, er
       assert.deepEqual([submit.mock.calls.length, app.host.querySelectorAll('.composer-file-ref-chip').length], [2, 0])
 
       await app.rerenderPrefill({ text: '编辑正文', entryId: 55, references: [wsRef], tick: 1 })
-      assert.equal(readComposerText(app.ta()), '编辑正文')
+      assert.equal(app.text(), '编辑正文')
       assert.equal(app.host.querySelector('.composer-file-ref-chip .composer-file-ref-label')?.textContent, 'app.ts')
       await actClick(app.host.querySelector<HTMLButtonElement>('.composer-edit-cancel'))
       assert.equal(app.host.querySelectorAll('.composer-file-ref-chip').length, 0)
@@ -575,7 +558,7 @@ test('interaction: @ references capsules (dedupe, preview, empty-body submit, er
       } })))
       await app.key('ArrowUp')
       await flushAct(1)
-      assert.equal(readComposerText(app.ta()), '排队消息')
+      assert.equal(app.text(), '排队消息')
       assert.equal(app.host.querySelector('.composer-file-ref-chip .composer-file-ref-label')?.textContent, 'Intro Guide')
     })
   })

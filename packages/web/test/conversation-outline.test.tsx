@@ -1,8 +1,7 @@
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
 import { afterEach, describe, test } from 'vitest'
-import * as React from 'react'
-import { act } from 'react'
+import { act, createElement as e } from 'react'
 import type { ConversationEntry, ConversationSummary } from '@helmx/protocol'
 import { createWebTranslator } from '../src/i18n/catalog.js'
 import {
@@ -19,11 +18,9 @@ import { makeConversation } from './helpers/fixtures.js'
 import { HelmxExternalStoreContext, makeTestStore, type TestStoreOverrides } from './helpers/store.js'
 
 const enT = createWebTranslator('en')
-Object.assign(globalThis, { React, IS_REACT_ACT_ENVIRONMENT: true })
 const { HostStoreProviders } = await import('./helpers/host-store.js')
 const { ConversationPane } = await import('../src/conversation/ConversationPane.js')
 const { ConversationOutlinePopover } = await import('../src/conversation/ConversationOutlinePopover.js')
-const e = React.createElement
 
 const qEntry = (id: number, text: string, createdAt = 1000, extra: Record<string, unknown> = {}): ConversationEntry =>
   ({ id, kind: 'helmx.input', data: { id: `in-${id}`, text, origin: 'human', ...extra }, createdAt })

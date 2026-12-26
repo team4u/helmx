@@ -2,12 +2,11 @@ import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
 import { act } from 'react'
 import { afterEach, test } from 'vitest'
-import { actClick, actKey, actType, ensureHappyDom, resetHappyDom, waitForCondition } from './helpers/dom-harness.js'
+import { actClick, actKey, actType, resetHappyDom, waitForCondition } from './helpers/dom-harness.js'
 import { deferred, makeAsk, makeConversation, makeTestStore } from './helpers/fixtures.js'
 import { jsonOk, withFetchJson } from './helpers/fetch-stub.js'
 import { getComposerDirtySummary } from '../src/conversation/conversation-stores.js'
 
-ensureHappyDom()
 const { AskDock } = await import('../src/conversation/AskDock.js')
 const { withStoreRoot } = await import('./helpers/host-store.js')
 afterEach(resetHappyDom)

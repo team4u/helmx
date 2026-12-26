@@ -1,5 +1,5 @@
 import * as React from 'react'
-import type { ConversationSummary, Profile } from '@helmx/protocol'
+import type { ActionManifest, ConversationSummary, PluginSummary, PluginUiContribution, Profile, SkillSummary } from '@helmx/protocol'
 import { jsonResponse } from '@helmx/test-kit'
 import type { ModelDescriptor } from '../../src/lib/api.js'
 import { resetCompletionQueryDebounceMs } from '../../src/conversation/composer-completion-model.js'
@@ -7,15 +7,13 @@ import { resetStandbyDrafts, standbyDraftKey } from '../../src/conversation/conv
 import type { HelmxExternalStore } from '../../src/lib/helmx-store.js'
 import { resetPluginClientCache } from '../../src/lib/plugin-client.js'
 import type { ResolvedTarget } from '../../src/lib/types.js'
-import { readComposerText, setComposerText } from './composer-editor-harness.js'
-import { flushMicrotasks, mountDomRoot, resetHappyDom, typeIntoControl, waitForCondition, type MountedDomRoot } from './dom-harness.js'
+import { actKey, flushMicrotasks, mountDomRoot, resetHappyDom, typeIntoControl, waitForCondition, type MountedDomRoot } from './dom-harness.js'
 import { stubFetch } from './fetch-stub.js'
-import { deferred, makeConversation, makeSnapshotFrame } from './fixtures.js'
-import { hangingEventStream, type SseFrameSender } from './sse-stream.js'
+import { deferred, makeConversation } from './fixtures.js'
+import { conversationFeed } from './conversation-feed.js'
 import { makeTestStore, type TestStoreOverrides } from './store.js'
 
 const e = React.createElement
-const enc = new TextEncoder()
 
 export interface Gate { promise: Promise<void>; resolve: () => void }
 export const makeGate = (): Gate => deferred<void>()
@@ -41,8 +39,8 @@ const initialState = () => ({
   uploadStarted: false, createGate: undefined as Gate | undefined, submitGate: undefined as Gate | undefined,
   uploadGate: undefined as Gate | undefined, assetsGate: undefined as Gate | undefined, actionGate: undefined as Gate | undefined,
   createFailures: 0, submitFailures: 0, inputHandled: false, uploadFailures: 0, profilesFail: false, resetCalls: [] as number[],
-  profiles: undefined as Array<Record<string, unknown>> | undefined, skills: [] as Array<Record<string, unknown>>,
-  plugins: [] as Array<Record<string, unknown>>, ui: [] as Array<Record<string, unknown>>, actions: [] as Array<Record<string, unknown>>,
+  profiles: undefined as Profile[] | undefined, skills: [] as SkillSummary[],
+  plugins: [] as PluginSummary[], ui: [] as PluginUiContribution[], actions: [] as ActionManifest[],
   docs: {} as Record<string, unknown>, actionCalls: [] as Array<{ pluginId: string; actionId: string; body: Record<string, unknown> }>,
   actionResponse: undefined as ((p: string, a: string, body: Record<string, unknown>) => unknown) | undefined,
   actionError: undefined as string | undefined, modelsOverride: undefined as ModelsCatalogOverride | undefined,
@@ -50,10 +48,14 @@ const initialState = () => ({
 
 export type StandbyHarnessState = ReturnType<typeof initialState>
 export const standbyState: StandbyHarnessState = initialState()
-export const eventFrame = (seq: number, event: unknown): Uint8Array => enc.encode(`event: message\ndata: ${JSON.stringify({ seq, event })}\n\n`)
-
-let [eventSeq, sendEvent, restoreFetch, activeMounted, activeStore]: [number, SseFrameSender | undefined, (() => void) | undefined, MountedDomRoot | undefined, HelmxExternalStore | undefined] = [1, undefined, undefined, undefined, undefined]
-export const sendStandbySseEvent = (event: unknown): void => { sendEvent?.(eventFrame(++eventSeq, event)) }
+let activeMounted: MountedDomRoot | undefined
+let activeStore: HelmxExternalStore | undefined
+let restoreFetch: (() => void) | undefined
+let eventSeq = 1
+const feed = conversationFeed(() => ({
+  seq: eventSeq, conversations: standbyState.conversations, plugins: standbyState.plugins, ui: standbyState.ui, nodes: DEFAULT_NODES as never[],
+}))
+export const sendStandbySseEvent = (event: unknown): void => { feed.emit?.(++eventSeq, event) }
 const parseBody = (init?: RequestInit): Record<string, unknown> => JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>
 const failJson = (code: string, message: string) => jsonResponse({ error: { code, message } }, 500)
 
@@ -65,12 +67,7 @@ export function installStandbyFetch(): void {
     const m = (re: RegExp, req = 'POST') => (method === req ? re.exec(url) : null)
     let hit: RegExpExecArray | null
     if (url === '/api/auth/status') return jsonResponse({ configured: true, authenticated: true })
-    if (url === '/api/events') {
-      return new Response(hangingEventStream((send) => {
-        sendEvent = send
-        send(enc.encode(makeSnapshotFrame({ bootId: 'test-boot', seq: eventSeq, conversations: standbyState.conversations, plugins: standbyState.plugins as never[], ui: standbyState.ui as never[], nodes: DEFAULT_NODES as never[] })))
-      }, { signal: init?.signal, onTeardown: () => { sendEvent = undefined } }), { status: 200, headers: { 'content-type': 'text/event-stream' } })
-    }
+    if (url === '/api/events') return feed.connect(init?.signal)
     if (method === 'GET') {
       if (url === '/api/profiles') {
         if (standbyState.assetsGate) await standbyState.assetsGate.promise
@@ -150,7 +147,8 @@ export function resetStandbyHarness(clearPluginCache = false): void {
   activeMounted?.unmount(); activeMounted = undefined
   activeStore?.dispose(); activeStore = undefined
   document.body.innerHTML = ''; window.history.replaceState(null, '', '/')
-  restoreFetch?.(); restoreFetch = undefined; sendEvent = undefined; eventSeq = 1
+  restoreFetch?.(); restoreFetch = undefined; eventSeq = 1
+  feed.reset()
   resetStandbyHarnessState(); resetStandbyDrafts(); resetCompletionQueryDebounceMs()
   if (clearPluginCache) resetPluginClientCache()
   resetHappyDom()
@@ -175,10 +173,10 @@ export async function mountStandbyPane(primaryTarget: ResolvedTarget = { kind: '
   installStandbyFetch()
   const cat = standbyState.modelsOverride ?? DEFAULT_MODEL_CATALOG
   const store = (activeStore = makeTestStore({
-    profiles: (standbyState.profiles ?? DEFAULT_STANDBY_PROFILES) as unknown as Profile[],
+    profiles: standbyState.profiles ?? DEFAULT_STANDBY_PROFILES,
     models: toModels(cat), modelDefaults: cat.defaultModel !== undefined ? { defaultModel: cat.defaultModel } : {},
-    skills: standbyState.skills as unknown as TestStoreOverrides['skills'], plugins: standbyState.plugins as unknown as TestStoreOverrides['plugins'],
-    uiContributions: standbyState.ui as unknown as TestStoreOverrides['uiContributions'], actions: standbyState.actions as unknown as TestStoreOverrides['actions'],
+    skills: standbyState.skills, plugins: standbyState.plugins,
+    uiContributions: standbyState.ui, actions: standbyState.actions,
     pluginDocs: { ...standbyState.docs }, nodes: [{ id: 'local', kind: 'local', online: true }, { id: 'remote-1', kind: 'byom', online: true }],
     conversations: standbyState.conversations, primaryTarget, focusedPanel: 'primary', ...overrides,
   }))
@@ -198,14 +196,17 @@ export async function mountStandbyPane(primaryTarget: ResolvedTarget = { kind: '
 
 export const settle = (): Promise<void> => flushMicrotasks()
 export const MAIN_LABEL = 'Type the first message to 个人助理'
-export const typeInto = (el: HTMLElement, text: string): void => { if (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) typeIntoControl(el, text); else setComposerText(el, text) }
-export function textarea(label: string): HTMLTextAreaElement {
+export const MAIN_SEL = `textarea.composer-textarea[aria-label="${MAIN_LABEL}"]`
+export const typeText = (el: HTMLInputElement | HTMLTextAreaElement, text: string) => React.act(() => typeIntoControl(el, text))
+export function textarea(label = MAIN_LABEL): HTMLTextAreaElement {
   const el = document.querySelector<HTMLTextAreaElement>(`textarea.composer-textarea[aria-label="${label}"]`)
   if (el !== null) return el
   throw new Error(`the input must exist: ${label}`)
 }
-export const readInputText = (el: HTMLElement): string => (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement ? el.value : readComposerText(el))
-export const pressEnter = (el: HTMLElement): void => { el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })) }
+export async function typeAndSend(input: HTMLTextAreaElement, text: string, count = 1) {
+  typeText(input, text)
+  for (let i = 0; i < count; i++) await actKey(input, 'Enter')
+}
 export function dropFiles(el: HTMLElement, files: File[]): void {
   const ev = new Event('drop', { bubbles: true, cancelable: true })
   Object.defineProperty(ev, 'dataTransfer', { value: { files } })

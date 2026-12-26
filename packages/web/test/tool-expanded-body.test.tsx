@@ -4,8 +4,7 @@
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
 import { test } from 'vitest'
-import * as React from 'react'
-import { act } from 'react'
+import { act, createElement as e, memo, type ReactElement } from 'react'
 import type { ConversationEntry, ConversationLive, ToolDetailProps, ToolViewProps } from '@helmx/protocol'
 import type { FoldableStep, ToolTrace } from '../src/conversation/timeline-model.js'
 import { resetServerClock } from '../src/lib/server-clock.js'
@@ -13,7 +12,6 @@ import {
   actClick,
   actKey,
   buttonByText,
-  ensureHappyDom,
   flushMacrotask,
   mockMatchMedia,
   waitForCondition,
@@ -23,11 +21,9 @@ import {
 } from './helpers/dom-harness.js'
 import { actHover } from './helpers/dom-interactions.js'
 import { makeConversation, makePlugin, makeTestStore, stubStoreActions } from './helpers/fixtures.js'
+import { assistantEntry, humanEntry, toolCall, toolRes } from './helpers/timeline-entries.js'
 import { readHostStyles } from './helpers/host-styles.js'
 import { withFetchStub } from './helpers/fetch-stub.js'
-
-const e = React.createElement
-ensureHappyDom()
 
 const { HostStoreProviders, withStoreRoot } = await import('./helpers/host-store.js')
 const { resetPluginClientCache, seedPluginClientModule } = await import('../src/lib/plugin-client.js')
@@ -106,7 +102,7 @@ const validEditMeta = (rows: unknown[] = [], truncated = false): Record<string, 
   },
 })
 
-async function withHostStyles<T>(el: React.ReactElement, fn: (m: MountedDomRoot) => Promise<T>): Promise<T> {
+async function withHostStyles<T>(el: ReactElement, fn: (m: MountedDomRoot) => Promise<T>): Promise<T> {
   const style = document.createElement('style')
   style.textContent = readHostStyles()
   document.head.appendChild(style)
@@ -791,7 +787,7 @@ test('ConversationTimeline 端到端装配：presentationMeta 透传与 Timeline
   const observedShards = new Map<string, ReadonlyArray<{ callId: string; status: string; presentationMeta?: Readonly<Record<string, unknown>> }>>()
   const shardRenders = new Map<string, number>()
 
-  const SubagentShardObserver = React.memo(function SubagentShardObserver({ callId }: { callId: string }) {
+  const SubagentShardObserver = memo(function SubagentShardObserver({ callId }: { callId: string }) {
     const calls = useTimelineToolCalls('subagent')
     observedShards.set(callId, calls)
     shardRenders.set(callId, (shardRenders.get(callId) ?? 0) + 1)
@@ -810,11 +806,14 @@ test('ConversationTimeline 端到端装配：presentationMeta 透传与 Timeline
   const plugins = [makePlugin({ id: 'demo:wf-probe', clientHashes: { 'index.tsx': 'h-tl-1' } })]
   const metaNative = { ok: true, execution: { conversationId: 42 } }
   const metaExternal = { ok: true, execution: { executionId: 'pane-99' } }
-  const initialEntries: ConversationEntry[] = [
-    { id: 1, kind: 'helmx.input', data: { text: '执行子任务', origin: 'human' } },
-    { id: 2, kind: 'pi.assistant', model: [{ role: 'assistant', content: [{ type: 'toolCall', id: 'sub_1', name: 'subagent', arguments: { prompt: '首轮' } }, { type: 'toolCall', id: 'ext_1', name: 'subagent', arguments: { prompt: '外部首轮', agentType: 'herdr:codex' } }] }] },
-    { id: 3, kind: 'pi.tool-result', model: [{ role: 'toolResult', toolCallId: 'sub_1', toolName: 'subagent', content: [{ type: 'text', text: '首轮完成' }], details: metaNative, isError: false }] },
-    { id: 4, kind: 'pi.tool-result', model: [{ role: 'toolResult', toolCallId: 'ext_1', toolName: 'subagent', content: [{ type: 'text', text: '外部首轮完成' }], details: metaExternal, isError: false }] },
+  const initialEntries = [
+    humanEntry(1, '执行子任务'),
+    assistantEntry(2, [
+      toolCall('sub_1', 'subagent', { prompt: '首轮' }),
+      toolCall('ext_1', 'subagent', { prompt: '外部首轮', agentType: 'herdr:codex' }),
+    ]),
+    toolRes(3, 'sub_1', 'subagent', { text: '首轮完成', details: metaNative }),
+    toolRes(4, 'ext_1', 'subagent', { text: '外部首轮完成', details: metaExternal }),
   ]
   const noop = () => {}
   const tlUi = (entries: ConversationEntry[], live?: ConversationLive) =>
@@ -836,15 +835,15 @@ test('ConversationTimeline 端到端装配：presentationMeta 透传与 Timeline
 
       const withBash: ConversationEntry[] = [
         ...initialEntries,
-        { id: 5, kind: 'pi.assistant', model: [{ role: 'assistant', content: [{ type: 'toolCall', id: 'bash_1', name: 'bash', arguments: { command: 'ls' } }] }] },
-        { id: 6, kind: 'pi.tool-result', model: [{ role: 'toolResult', toolCallId: 'bash_1', toolName: 'bash', content: [{ type: 'text', text: 'ok' }], details: { exitCode: 0 }, isError: false }] },
+        assistantEntry(5, [toolCall('bash_1', 'bash', { command: 'ls' })]),
+        toolRes(6, 'bash_1', 'bash', { text: 'ok', details: { exitCode: 0 } }),
       ]
       await rerender(tlUi(withBash, { conversationId: 1, updatedAt: 200, text: '正在继续处理…', tools: [{ callId: 'read_live', toolName: 'read', status: 'running', input: { path: 'a.ts' } }] }))
       await waitForCondition(() => host.textContent?.includes('正在继续处理…') === true)
       assert.equal(observedShards.get('sub_1'), initialShard)
       assert.equal(shardRenders.get('sub_1'), rendersBefore)
 
-      await rerender(tlUi([...withBash, { id: 7, kind: 'pi.assistant', model: [{ role: 'assistant', content: [{ type: 'toolCall', id: 'sub_2', name: 'subagent', arguments: { resume: 42, prompt: '续接' } }] }] }]))
+      await rerender(tlUi([...withBash, assistantEntry(7, [toolCall('sub_2', 'subagent', { resume: 42, prompt: '续接' })])]))
       await waitForCondition(() => host.querySelectorAll('.subagent-probe').length === 3)
       const updated = observedShards.get('sub_1')!
       assert.notEqual(updated, initialShard)
@@ -867,16 +866,7 @@ test('AssistantTurnView：子任务批处理、TurnTouchedFilesBar 联动与防�
         statusLight: e(StatusLight, { status: props['status'] === 'running' ? 'working' : props['status'] === 'error' ? 'failed' : 'done', label: String(props['status']) }),
       }),
   }, 'h1')
-  const workbenchCalls: Array<{ tab?: string; conversationId?: number; params?: Record<string, unknown> }> = []
-  const subStore = makeTestStore({
-    locale: 'en',
-    plugins: [
-      makePlugin({ id: 'demo:subtasks', clientHashes: { 'index.tsx': 'h1' } }),
-      makePlugin({ id: 'builtin:changes', actions: ['inspect_workspace', 'inspect_workspace_file'] }),
-    ],
-    uiContributions: [{ pluginId: 'builtin:changes', surface: 'workbench.panel', spec: { id: 'changes', label: { en: 'Changes', 'zh-CN': '变更' }, icon: 'file-diff', layout: 'full-bleed', preferredWidth: 'wide', purpose: 'workspace-changes', client: { module: 'index.tsx', export: 'X' } } }],
-    actionOverrides: { openRightWorkbench: (opts) => { if (opts) workbenchCalls.push(opts) } },
-  })
+  const { store: subStore, workbenchCalls } = touchedFileWorkbench([makePlugin({ id: 'demo:subtasks', clientHashes: { 'index.tsx': 'h1' } })])
   const makeCardView = (toolNames: string[]) => ({ pluginId: 'demo:subtasks', spec: { id: `c-${toolNames[0]}`, toolNames, replaceRow: true, client: { module: 'index.tsx', export: 'SubRow' } } })
   const conv = makeConversation({ id: 9, status: 'idle', cwd: '/repo' })
   const t0 = 1_700_000_000_000
@@ -891,9 +881,11 @@ test('AssistantTurnView：子任务批处理、TurnTouchedFilesBar 联动与防�
     ],
   })
 
+  const subtasks = (running: boolean) => e(AssistantTurnView, { turn: makeSubTurn(running), conversation: conv, onForkFromHere: async () => {} })
   try {
-    await withStoreRoot(subStore, e(AssistantTurnView, { turn: makeSubTurn(true), conversation: conv, onForkFromHere: async () => {} }), async ({ host, rerender }) => {
-      const batchBtn = host.querySelector<HTMLButtonElement>('.trace-subtask-batch button.helmx-timeline-row-body')!
+    await withStoreRoot(subStore, subtasks(true), async ({ host, rerender }) => {
+      const toggle = () => host.querySelector<HTMLButtonElement>('.trace-subtask-batch button.helmx-timeline-row-body')!
+      const batchBtn = toggle()
       assert.equal(batchBtn.getAttribute('aria-expanded'), 'true')
       assert.match(batchBtn.textContent ?? '', /Subtasks \(2\)/)
       assert.doesNotMatch(batchBtn.textContent ?? '', /Parallel|并行|0\/2/)
@@ -901,18 +893,18 @@ test('AssistantTurnView：子任务批处理、TurnTouchedFilesBar 联动与防�
       // 运行中人工收起 → 结算 → 同一批次再次活动：收起保持（新失败结算不清除人工操作），用户点击才重新打开
       await actClick(batchBtn)
       assert.equal(batchBtn.getAttribute('aria-expanded'), 'false')
-      await rerender(e(AssistantTurnView, { turn: makeSubTurn(false), conversation: conv, onForkFromHere: async () => {} }))
-      const settledBtn = host.querySelector<HTMLButtonElement>('.trace-subtask-batch button.helmx-timeline-row-body')!
+      await rerender(subtasks(false))
+      const settledBtn = toggle()
       assert.deepEqual([settledBtn.getAttribute('aria-expanded'), settledBtn.querySelector('.helmx-timeline-row-trailing')?.textContent], ['false', '2.5s'])
       assert.match(settledBtn.textContent ?? '', /2\/2/)
-      await rerender(e(AssistantTurnView, { turn: makeSubTurn(true), conversation: conv, onForkFromHere: async () => {} }))
-      const rerunBtn = host.querySelector<HTMLButtonElement>('.trace-subtask-batch button.helmx-timeline-row-body')!
+      await rerender(subtasks(true))
+      const rerunBtn = toggle()
       assert.equal(rerunBtn.getAttribute('aria-expanded'), 'false')
       await actClick(rerunBtn)
       assert.equal(rerunBtn.getAttribute('aria-expanded'), 'true')
 
-      await rerender(e(AssistantTurnView, { turn: makeSubTurn(false), conversation: conv, onForkFromHere: async () => {} }))
-      const settledAgainBtn = host.querySelector<HTMLButtonElement>('.trace-subtask-batch button.helmx-timeline-row-body')!
+      await rerender(subtasks(false))
+      const settledAgainBtn = toggle()
       assert.equal(settledAgainBtn.getAttribute('aria-expanded'), 'true')
       await actClick(settledAgainBtn)
       assert.equal(settledAgainBtn.getAttribute('aria-expanded'), 'false')
@@ -944,7 +936,7 @@ test('AssistantTurnView：子任务批处理、TurnTouchedFilesBar 联动与防�
       locale: 'en', plugins: [makePlugin({ id: 'thirdparty:decoy', actions: [] })],
       uiContributions: [{ pluginId: 'thirdparty:decoy', surface: 'workbench.panel', spec: { id: 'changes', label: { en: 'Changes', 'zh-CN': '变更' }, client: { module: 'index.tsx', export: 'Fake' } } }],
     })
-    await withStoreRoot(decoyStore, e(AssistantTurnView, { turn: makeSubTurn(false), conversation: conv, onForkFromHere: async () => {} }), async ({ host }) => {
+    await withStoreRoot(decoyStore, subtasks(false), async ({ host }) => {
       assert.equal([...host.querySelectorAll('button')].some((b) => b.textContent?.includes('View changes')), false)
     })
 
@@ -1004,12 +996,16 @@ test('AssistantTurnView：子任务批处理、TurnTouchedFilesBar 联动与防�
   }
 })
 
-const touchedFileWorkbench = (workbenchCalls: Array<{ tab?: string; conversationId?: number; params?: Record<string, unknown> }>) => makeTestStore({
-  locale: 'en',
-  plugins: [makePlugin({ id: 'builtin:changes', actions: ['inspect_workspace', 'inspect_workspace_file'] })],
-  uiContributions: [{ pluginId: 'builtin:changes', surface: 'workbench.panel', spec: { id: 'changes', label: { en: 'Changes', 'zh-CN': '变更' }, icon: 'file-diff', layout: 'full-bleed', preferredWidth: 'wide', purpose: 'workspace-changes', client: { module: 'index.tsx', export: 'X' } } }],
-  actionOverrides: { openRightWorkbench: (opts) => { if (opts) workbenchCalls.push(opts) } },
-})
+function touchedFileWorkbench(plugins: ReturnType<typeof makePlugin>[] = []) {
+  const workbenchCalls: Array<NonNullable<Parameters<ReturnType<typeof makeTestStore>['actions']['openRightWorkbench']>[0]>> = []
+  const store = makeTestStore({
+    locale: 'en',
+    plugins: [...plugins, makePlugin({ id: 'builtin:changes', actions: ['inspect_workspace', 'inspect_workspace_file'] })],
+    uiContributions: [{ pluginId: 'builtin:changes', surface: 'workbench.panel', spec: { id: 'changes', label: { en: 'Changes', 'zh-CN': '变更' }, icon: 'file-diff', layout: 'full-bleed', preferredWidth: 'wide', purpose: 'workspace-changes', client: { module: 'index.tsx', export: 'X' } } }],
+    actionOverrides: { openRightWorkbench: opts => { if (opts) workbenchCalls.push(opts) } },
+  })
+  return { store, workbenchCalls }
+}
 
 function multiFileTurn(conv: ReturnType<typeof makeConversation>) {
   const paths = [
@@ -1054,9 +1050,8 @@ async function openSecondDiff(dialog: HTMLElement) {
 
 test('TurnTouchedFilesBar：桌面居中 ModalDialog 预览 diff（列表/详情/返回、上一项下一项与安全左右键、完整文件固定意图、焦点归还）', async () => {
   const { isSafeArrowPagingTarget, resolveAdjacentDiffFileKey } = await import('../src/conversation/turn-touched-viewer-model.js')
-  const workbenchCalls: Array<{ tab?: string; conversationId?: number; params?: Record<string, unknown> }> = []
   const fileCalls: Array<Parameters<ReturnType<typeof makeTestStore>['actions']['openFilePreview']>[0]> = []
-  const store = touchedFileWorkbench(workbenchCalls)
+  const { store, workbenchCalls } = touchedFileWorkbench()
   stubStoreActions(store, { openFilePreview: (opts) => { if (opts.mode === 'pinned') opts.onPromote?.(); fileCalls.push(opts) } })
   const conv = makeConversation({ id: 12, status: 'idle', cwd: '/repo' })
   const viewerEl = () => document.querySelector<HTMLElement>('.turn-touched-viewer-modal[role="dialog"]')
@@ -1195,7 +1190,7 @@ test('TurnTouchedFilesBar：桌面居中 ModalDialog 预览 diff（列表/详情
   })
 
   // 单文件回合：无「全部」入口，chip 直达详情且无翻页控件
-  const singleStore = touchedFileWorkbench([])
+  const { store: singleStore } = touchedFileWorkbench()
   const singleTurn: Parameters<typeof AssistantTurnView>[0]['turn'] = {
     kind: 'assistant', key: 'turn:single', entryIds: [1301], live: false,
     segments: [{ kind: 'step-group', key: 'g-single', stepCount: 1, steps: [{ kind: 'tool', tool: trace({ key: 'tool:e0', toolName: 'edit', input: { path: 'src/a.ts' }, presentationMeta: { ...validEditMeta([{ kind: 'add', newLine: 1, text: 'solo' }]), path: 'src/a.ts' } }) }] }],
@@ -1216,8 +1211,7 @@ test('TurnTouchedFilesBar：桌面居中 ModalDialog 预览 diff（列表/详情
 })
 
 test('TurnTouchedFilesBar：紧凑容器 MobileSheet 列表/详情往返与 CloseWatcher 返回手势', async () => {
-  const workbenchCalls: Array<{ tab?: string; conversationId?: number; params?: Record<string, unknown> }> = []
-  const store = touchedFileWorkbench(workbenchCalls)
+  const { store, workbenchCalls } = touchedFileWorkbench()
   const conv = makeConversation({ id: 12, status: 'idle', cwd: '/repo' })
   const sheetEl = () => document.querySelector<HTMLElement>('.turn-touched-sheet[role="dialog"]')
 

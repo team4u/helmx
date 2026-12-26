@@ -4,16 +4,16 @@
  */
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
-import { afterEach, describe, test } from 'vitest'
-import * as React from 'react'
-import { act } from 'react'
+import { afterEach, describe, test, vi } from 'vitest'
+import { act, createElement as e, useState } from 'react'
+import type { ComposerProps } from '../src/conversation/Composer.js'
 import { renderToStaticMarkup } from 'react-dom/server'
 import type { ConversationSummary, Profile, PromptTemplate } from '@helmx/protocol'
-import { actClick, actEvent, actKey, actType, buttonByText, ensureHappyDom, flushMacrotask, mockMatchMedia, mountDomRoot, resetHappyDom, waitForCondition, type MountedDomRoot } from './helpers/dom-harness.js'
+import { actClick, actEvent, actKey, actType, buttonByText, flushMacrotask, mockMatchMedia, resetHappyDom, waitForCondition, type MountedDomRoot } from './helpers/dom-harness.js'
 import { clickMenuItem, getByRole, getByText, queryAllByRole } from './helpers/dom-interactions.js'
-import { withFetchJson } from './helpers/fetch-stub.js'
+import { withApiStubs, withFetchJson } from './helpers/fetch-stub.js'
 import { makeConversation, makeTestStore, stubStoreActions, type TestStoreOverrides } from './helpers/fixtures.js'
-import { conversationsApi, assetsApi } from '../src/lib/api.js'
+import { conversationsApi, assetsApi, type SubmitInputPayload } from '../src/lib/api.js'
 import { getStandbyDraft, resetStandbyDrafts, standbyDraftKey, updateStandbyDraft } from '../src/conversation/conversation-stores.js'
 import { resetRecoverableDrafts } from '../src/conversation/conversation-stores.js'
 import {
@@ -26,17 +26,14 @@ import {
   waitForComposerEditor,
 } from './helpers/composer-editor-harness.js'
 
-ensureHappyDom()
-
 const { ModelPickerControl } = await import('@helmx/plugin-client')
-const { HostStoreProviders } = await import('./helpers/host-store.js')
+const { HostStoreProviders, mountStoreRoot } = await import('./helpers/host-store.js')
 const { AgentStandbyPane } = await import('../src/conversation/AgentStandbyPane.js')
 const { Composer } = await import('../src/conversation/Composer.js')
 const { ConversationWindowStage } = await import('../src/conversation/ConversationWindowStage.js')
 const { ProfileDetailDialog } = await import('../src/profiles/ProfileDetailDialog.js')
 const { TemplateDetailDialog } = await import('../src/profiles/TemplateDetailDialog.js')
 
-const e = React.createElement
 const EMOJI_REGEX = /[\u{1F300}-\u{1F9FF}][\u{2600}-\u{26FF}]?[\u{2700}-\u{27BF}]?/u
 
 const defaultModels = [{ id: 'openai/gpt-5', provider: 'openai', modelId: 'gpt-5', available: true, thinkingLevels: ['off', 'high'] }]
@@ -55,17 +52,14 @@ const notesProfile: Profile = {
 const makeConv = (id: number, overrides: Partial<ConversationSummary> = {}) =>
   makeConversation(id, { title: `conv-${id}`, profileId: 'notes', cwd: '/work', model: 'openai/gpt-5', thinkingLevel: 'off', createdAt: id, updatedAt: id, ...overrides })
 
-const createdStores: Array<ReturnType<typeof makeTestStore>> = []
 let mounted: MountedDomRoot | undefined
 
 function makeStore(overrides: TestStoreOverrides = {}) {
-  const store = makeTestStore({
+  return makeTestStore({
     profiles: [notesProfile], models: defaultModels, modelDefaults: { defaultModel: 'openai/gpt-5' },
     nodes: [{ id: 'local', kind: 'local', online: true }], primaryTarget: { kind: 'agent', profileId: 'notes' },
     rightTarget: null, focusedPanel: 'primary', ...overrides,
   })
-  createdStores.push(store)
-  return store
 }
 
 const makeConvStore = (conv: ConversationSummary, overrides: TestStoreOverrides = {}) =>
@@ -91,36 +85,30 @@ const pickerSearch = (layer: HTMLElement): HTMLInputElement => layer.querySelect
 const templateOptionLabels = (layer: HTMLElement) => [...layer.querySelectorAll<HTMLElement>('[role="option"] .popover-item-label')].map((el) => el.textContent ?? '')
 const pickTemplate = async (layer: HTMLElement, label: string) => { await actClick(getByRole(layer, 'option', { name: label })); await flushMacrotask(20) }
 
-interface ConvApiSpy {
-  createdInits: Array<Record<string, unknown>>
-  patched: Array<{ id: number; body: Record<string, unknown> }>
-  submitted: Array<{ id: number; payload: Record<string, unknown> }>
-}
-
-async function withConvApiStub<T>(opts: { createId?: number; submissionIdPrefix?: string } = {}, fn: (spy: ConvApiSpy) => Promise<T>): Promise<T> {
-  const spy: ConvApiSpy = { createdInits: [], patched: [], submitted: [] }
-  const { create: origCreate, patch: origPatch, submitInput: origSubmit, rewrite: origRewrite } = conversationsApi
-  const createId = opts.createId ?? 99
-  const prefix = opts.submissionIdPrefix ?? 's'
-  conversationsApi.create = (async (init: Record<string, unknown> = {}) => { spy.createdInits.push(init); return makeConv(createId, { model: String(init.model ?? 'openai/gpt-5') }) }) as unknown as typeof conversationsApi.create
-  conversationsApi.patch = (async (id: number, body: Record<string, unknown>) => { spy.patched.push({ id, body }); return makeConv(id) }) as unknown as typeof conversationsApi.patch
-  conversationsApi.submitInput = (async (id: number, payload: Record<string, unknown>) => { spy.submitted.push({ id, payload }); return { submissionId: `${prefix}-${spy.submitted.length}` } }) as unknown as typeof conversationsApi.submitInput
-  conversationsApi.rewrite = conversationsApi.submitInput
-  try { return await fn(spy) } finally {
-    conversationsApi.create = origCreate
-    conversationsApi.patch = origPatch
-    conversationsApi.submitInput = origSubmit
-    conversationsApi.rewrite = origRewrite
+function templateApi({ createId = 99, submissionIdPrefix = 's' }: { createId?: number; submissionIdPrefix?: string }) {
+  const create = vi.fn<typeof conversationsApi.create>(async init => makeConv(createId, { model: String(init?.model ?? 'openai/gpt-5') }))
+  const patch = vi.fn<typeof conversationsApi.patch>(async id => makeConv(id))
+  let seq = 0
+  const submit = vi.fn(async (_id: number, _payload: SubmitInputPayload) => ({ submissionId: `${submissionIdPrefix}-${++seq}` }))
+  const submitInput = submit as unknown as typeof conversationsApi.submitInput
+  return {
+    stubs: { create, patch, submitInput, rewrite: submitInput },
+    calls: { created: create.mock.calls, patched: patch.mock.calls, submitted: submit.mock.calls },
   }
 }
 
+function withConvApiStub<T>(opts: Parameters<typeof templateApi>[0], fn: (calls: ReturnType<typeof templateApi>['calls']) => Promise<T>) {
+  const { stubs, calls } = templateApi(opts)
+  return withApiStubs(conversationsApi, stubs, () => fn(calls))
+}
+
 const mountStandby = async (store: ReturnType<typeof makeStore>, profileId = 'notes') => {
-  mounted = await mountDomRoot(e(HostStoreProviders, { value: store }, e(AgentStandbyPane, { profileId })))
+  mounted = await mountStoreRoot(store, e(AgentStandbyPane, { profileId }))
   return mounted
 }
 
-const mountComposer = async (store: ReturnType<typeof makeStore>, conversation: ConversationSummary, extraProps: Record<string, unknown> = {}) => {
-  mounted = await mountDomRoot(e(HostStoreProviders, { value: store }, e(Composer, { conversation, prefill: null, ...extraProps })))
+const mountComposer = async (store: ReturnType<typeof makeStore>, conversation: ConversationSummary, extraProps: Partial<Pick<ComposerProps, 'isSplit' | 'prefill'>> = {}) => {
+  mounted = await mountStoreRoot(store, e(Composer, { conversation, prefill: null, ...extraProps }))
   return mounted
 }
 
@@ -133,7 +121,6 @@ describe('TemplateSlotComposer & starter integration', () => {
   afterEach(() => {
     mounted?.unmount()
     mounted = undefined
-    while (createdStores.length > 0) createdStores.pop()!.dispose()
     resetStandbyDrafts()
     resetRecoverableDrafts()
     resetHappyDom()
@@ -239,7 +226,7 @@ describe('TemplateSlotComposer & starter integration', () => {
       assert.equal(contentTa.getAttribute('aria-invalid'), null)
       await actKey(contentTa, 'Enter')
       await flushMacrotask(10)
-      assert.deepEqual([submitted.length, submitted[0]!.payload.text], [1, '提炼以下内容要点存入 inbox（出处：无）：\n第一条要点\n第二条要点'])
+      assert.deepEqual([submitted.length, submitted[0]![1].text], [1, '提炼以下内容要点存入 inbox（出处：无）：\n第一条要点\n第二条要点'])
 
       // IME guards + Esc dropdown/clear/unwrap + Radix Select + Edit/Clear buttons
       const organizeBtn = m.host.querySelectorAll<HTMLButtonElement>('.timeline-starter-btn')[2]!
@@ -382,7 +369,7 @@ describe('TemplateSlotComposer & starter integration', () => {
       await actType(focusInput, '前端体验')
       await actKey(focusInput, 'Enter', { ctrlKey: true })
       await flushMacrotask(10)
-      assert.deepEqual([submitted.length, submitted[0]!.id, submitted[0]!.payload.whenBusy, submitted[0]!.payload.text],
+      assert.deepEqual([submitted.length, submitted[0]![0], submitted[0]![1].whenBusy, submitted[0]![1].text],
         [1, 11, 'followUp', '扫描 inbox 最近 7天 的笔记，围绕 前端体验 给出合并归档建议。'])
       m.unmount()
     })
@@ -392,11 +379,11 @@ describe('TemplateSlotComposer & starter integration', () => {
     const stageStore = makeStore({ conversations: [convA, convB], conversationDetails: { 21: { ...convA, entries: [] }, 22: { ...convB, entries: [] } }, primaryTarget: { kind: 'conversation', conversationId: 21 } })
     let setActiveId!: (id: number) => void
     function StageHarness() {
-      const [activeId, setId] = React.useState(21)
+      const [activeId, setId] = useState(21)
       setActiveId = setId
       return e(ConversationWindowStage, { activeConversationId: activeId })
     }
-    mounted = await mountDomRoot(e(HostStoreProviders, { value: stageStore }, e(StageHarness)))
+    mounted = await mountStoreRoot(stageStore, e(StageHarness))
     const paneA = mounted.host.querySelector<HTMLElement>('.helmx-pane')!
     await actClick(paneA.querySelectorAll<HTMLButtonElement>('.timeline-starter-btn')[1])
     await actType(paneA.querySelector<HTMLInputElement>('input[data-slot-name="出处"]'), 'RFC-42')
@@ -442,15 +429,15 @@ describe('TemplateSlotComposer & starter integration', () => {
     const applied: Array<[string, string | null]> = []
     let resetCount = 0
     function PickerHarness() {
-      const [scope, setScope] = React.useState<'nextTurn' | 'session'>('nextTurn')
-      const [model, setModel] = React.useState('openai/gpt-5')
+      const [scope, setScope] = useState<'nextTurn' | 'session'>('nextTurn')
+      const [model, setModel] = useState('openai/gpt-5')
       return e(ModelPickerControl, {
         variant: 'field', effectiveModel: model, activeThinkingLevel: 'high', presetScopeMode: { scope, onScopeChange: setScope }, resetLabel: '不预设模型',
         copy: { defaultModeLabel: '会话', nextTurnModeLabel: '临时', tempOverrideBadge: '临时', sessionPresetBadge: '会话', nextTurnModeHint: '仅对下一条消息生效', sessionModeHint: '切换会话模型，后续多轮持续生效' },
         onApply: (m, l) => { applied.push([m, l]); setModel(m) }, onResetDefault: () => { resetCount += 1; setModel('') },
       })
     }
-    mounted = await mountDomRoot(e(HostStoreProviders, { value: zhStore }, e(PickerHarness)))
+    mounted = await mountStoreRoot(zhStore, e(PickerHarness))
     const trigger = mounted.host.querySelector<HTMLButtonElement>('button[role="combobox"]')!
     assert.match(trigger.textContent ?? '', /gpt-5.*临时/s)
     assert.ok(mounted.host.querySelector('.composer-model-next-turn-clear') === null)
@@ -469,7 +456,7 @@ describe('TemplateSlotComposer & starter integration', () => {
       starters: [{ label: '系统架构评审', prompt: '评审 {{服务名}}', model: 'anthropic/claude-sonnet-4', thinkingLevel: 'high', modelScope: 'session' }],
     }
     const archStore = makeStore({ locale: 'zh-CN', models: twoModels.map((m) => ({ ...m, label: m.provider === 'anthropic' ? 'Claude Sonnet 4' : 'GPT-5' })), profiles: [archProfile] })
-    mounted = await mountDomRoot(e(HostStoreProviders, { value: archStore }, e(ProfileDetailDialog, { profile: archProfile, isNew: false, open: true, inline: true, onClose: () => {} })))
+    mounted = await mountStoreRoot(archStore, e(ProfileDetailDialog, { profile: archProfile, isNew: false, open: true, inline: true, onClose: () => {} }))
     const toggleBtn = mounted.host.querySelector<HTMLButtonElement>('.profile-starter-toggle')!
     assert.equal(toggleBtn.getAttribute('aria-expanded'), 'false')
     for (const pat of [/系统架构评审/, /置顶/, /Claude Sonnet 4 · high · 会话/, /1 个变量/]) assert.match(toggleBtn.textContent ?? '', pat)
@@ -489,7 +476,7 @@ describe('TemplateSlotComposer & starter integration', () => {
     assetsApi.saveTemplate = (async (id: string, body: Record<string, unknown>) => { savedCalls.push({ id, body }); return { id, ...body } as PromptTemplate }) as unknown as typeof assetsApi.saveTemplate
     try {
       const tpl: PromptTemplate = { id: 'arch-tpl', label: '架构模版', prompt: '评审方案', model: 'anthropic/claude-sonnet-4', thinkingLevel: 'high', modelScope: 'nextTurn' }
-      mounted = await mountDomRoot(e(HostStoreProviders, { value: archStore }, e(TemplateDetailDialog, { template: tpl, isNew: false, open: true, inline: true, onClose: () => {} })))
+      mounted = await mountStoreRoot(archStore, e(TemplateDetailDialog, { template: tpl, isNew: false, open: true, inline: true, onClose: () => {} }))
       const tplTrigger = mounted.host.querySelector<HTMLButtonElement>('#template-form-model')!
       assert.match(tplTrigger.textContent ?? '', /临时/)
       await actClick(tplTrigger)
@@ -523,13 +510,13 @@ describe('TemplateSlotComposer & starter integration', () => {
       await actType(modInput, 'auth-token')
       await actKey(modInput, 'Enter')
       await flushMacrotask(10)
-      assert.deepEqual([submitted.length, submitted[0]!.payload.text, submitted[0]!.payload.model, submitted[0]!.payload.thinkingLevel], [1, '请评审 auth-token 的安全性', 'openai/gpt-5', 'high'])
+      assert.deepEqual([submitted.length, submitted[0]![1].text, submitted[0]![1].model, submitted[0]![1].thinkingLevel], [1, '请评审 auth-token 的安全性', 'openai/gpt-5', 'high'])
       m.unmount()
     })
 
     // Standby session-scoped preset + rollback on clear
     resetStandbyDrafts()
-    await withConvApiStub({ createId: 101, submissionIdPrefix: 's-standby-session' }, async ({ createdInits, patched, submitted }) => {
+    await withConvApiStub({ createId: 101, submissionIdPrefix: 's-standby-session' }, async ({ created, patched, submitted }) => {
       const store = makeStore({
         locale: 'zh-CN', models: twoModels,
         templates: [{ id: 'session-arch', label: '架构会话模板', prompt: '设计 {{模块}} 方案', model: 'anthropic/claude-sonnet-4', thinkingLevel: 'high', modelScope: 'session' }],
@@ -552,7 +539,7 @@ describe('TemplateSlotComposer & starter integration', () => {
       await actType(modInput, 'gateway')
       await actKey(modInput, 'Enter')
       await flushMacrotask(10)
-      assert.deepEqual([createdInits[0]?.model, patched[0]?.body, submitted.length, submitted[0]!.payload.model], ['anthropic/claude-sonnet-4', { thinkingLevel: 'high' }, 1, undefined])
+      assert.deepEqual([created[0]?.[0]?.model, patched[0]?.[1], submitted.length, submitted[0]![1].model], ['anthropic/claude-sonnet-4', { thinkingLevel: 'high' }, 1, undefined])
       m.unmount()
     })
 
@@ -582,7 +569,7 @@ describe('TemplateSlotComposer & starter integration', () => {
       await actType(verInput, 'v0.9.0')
       await actKey(verInput, 'Enter')
       await flushMacrotask(10)
-      assert.deepEqual([submitted[0]!.payload.text, submitted[0]!.payload.model, submitted[0]!.payload.thinkingLevel], ['核对版本 v0.9.0 的变更风险', 'openai/gpt-5', 'high'])
+      assert.deepEqual([submitted[0]![1].text, submitted[0]![1].model, submitted[0]![1].thinkingLevel], ['核对版本 v0.9.0 的变更风险', 'openai/gpt-5', 'high'])
 
       // Session-scoped template: zero network on pick, rollback on clear, no rollback after manual pick
       const opts3 = await typeSlash(await waitForComposerEditor(m.host), '/长程')
@@ -609,7 +596,7 @@ describe('TemplateSlotComposer & starter integration', () => {
       await actType(topicInput, '权限边界')
       await actKey(topicInput, 'Enter')
       await flushMacrotask(10)
-      assert.deepEqual(submitted[1]?.payload, { text: '分析 权限边界 的长期方案', model: 'anthropic/claude-sonnet-4', thinkingLevel: 'high', modelScope: 'session' })
+      assert.deepEqual(submitted[1]?.[1], { text: '分析 权限边界 的长期方案', model: 'anthropic/claude-sonnet-4', thinkingLevel: 'high', modelScope: 'session' })
     })
   })
 
@@ -667,7 +654,7 @@ describe('TemplateSlotComposer & starter integration', () => {
       await actType(slotInput, '构建产物')
       await actKey(slotInput, 'Enter')
       await flushMacrotask(10)
-      assert.deepEqual(submitted[0]?.payload, { text: '请核验 构建产物 的结果', model: 'openai/gpt-5', thinkingLevel: 'high', modelScope: 'nextTurn' })
+      assert.deepEqual(submitted[0]?.[1], { text: '请核验 构建产物 的结果', model: 'openai/gpt-5', thinkingLevel: 'high', modelScope: 'nextTurn' })
       m.unmount()
     })
 
@@ -700,14 +687,14 @@ describe('TemplateSlotComposer & starter integration', () => {
       assert.ok(!m.host.querySelector('.composer-edit-banner') && !m.host.querySelector('[data-template-slot-composer]') && !m.host.querySelector('.composer-model-temp-badge'))
 
       const nextPrefill = { text: '第二条历史消息', entryId: 24, attachments: [{ id: 'att-edit-2', name: 'log.txt', size: 64, mimeType: 'text/plain' }], tick: 2 }
-      await m.rerender(e(HostStoreProviders, { value: store }, e(Composer, { conversation: conv91, prefill: nextPrefill })))
+      await m.rerender(e(Composer, { conversation: conv91, prefill: nextPrefill }))
       const opts2 = await typeSlash(await waitForComposerEditor(m.host), '/定向')
       await actClick(opts2.find((el) => (el.textContent ?? '').includes('定向复盘')))
       const dimInput = m.host.querySelector<HTMLInputElement>('input[data-slot-name="维度"]')!
       await actType(dimInput, '安全性')
       await actKey(dimInput, 'Enter')
       await flushMacrotask(10)
-      assert.deepEqual(submitted[0]?.payload, { text: '请按 安全性 复盘本轮改动', entryId: 24, expectedStateSeq: 1, model: 'openai/gpt-5', thinkingLevel: 'high', modelScope: 'nextTurn', attachments: ['att-edit-2'] })
+      assert.deepEqual(submitted[0]?.[1], { text: '请按 安全性 复盘本轮改动', entryId: 24, expectedStateSeq: 1, model: 'openai/gpt-5', thinkingLevel: 'high', modelScope: 'nextTurn', attachments: ['att-edit-2'] })
     })
   })
 })

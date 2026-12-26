@@ -1,16 +1,14 @@
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
 import { afterEach, beforeEach, describe, test } from 'vitest'
-import * as React from 'react'
-import { StrictMode, act } from 'react'
+import { StrictMode, act, createElement as e, useState } from 'react'
 import { PREVIEW_TOOLBAR_SLOT, type ArtifactMetadata, type ConversationSummary, type PreviewToolbarSlotProps } from '@helmx/protocol'
-import { actClick, actKey, ensureHappyDom, flushMacrotask, resetHappyDom, waitForCondition, withMountedRoot } from './helpers/dom-harness.js'
-import { clickMenuItem } from './helpers/dom-interactions.js'
+import { actClick, actKey, ensureHappyDom, resetHappyDom, waitForCondition, withMountedRoot } from './helpers/dom-harness.js'
+import { clickTab, flushPreview as flush, trackObjectUrls } from './helpers/preview.js'
+import { actPointerDown, clickMenuItem } from './helpers/dom-interactions.js'
 import { jsonOk, withPreviewFetch } from './helpers/fetch-stub.js'
 import { deferred, makeConversation, makePlugin, makeTestStore, stubStoreActions } from './helpers/fixtures.js'
 import type { NormalizedComposerInsertPayload } from '../src/conversation/conversation-stores.js'
-
-ensureHappyDom()
 
 const { WorkspaceFileSurface } = await import('../src/conversation/WorkspaceFileSurface.js')
 const { WorkspaceFilePreviewModal } = await import('../src/conversation/WorkspaceFilePreviewModal.js')
@@ -20,20 +18,14 @@ const { clearPendingComposerInserts, registerComposerInsertTarget } = await impo
 const { seedPluginClientModule } = await import('../src/lib/plugin-client.js')
 const { HostStoreProviders, withStoreRoot } = await import('./helpers/host-store.js')
 
-const e = React.createElement
 const conv = (id: number, cwd: string, extra: Partial<Pick<ConversationSummary, 'status' | 'completionSeq' | 'nodeId'>> = {}) => makeConversation(id, { title: `Conv ${id}`, cwd, ...extra })
 const artifactMeta = (id: string, conversationId: number, name: string, mimeType: string, size: number): ArtifactMetadata => ({ id, conversationId, kind: 'upload', name, path: `artifacts/${conversationId}/${name}`, mimeType, size, createdAt: 1767225600000 })
 const mdResp = (text: string) => new Response(new Blob([text], { type: 'text/markdown' }), { status: 200, headers: { 'Content-Type': 'text/markdown; charset=utf-8' } })
 const pngBytes = new Uint8Array([137, 80, 78, 71])
-const flush = async (rounds = 8) => { for (let i = 0; i < rounds; i++) await flushMacrotask(0) }
-const clickTab = async (scope: ParentNode, label: string) => {
-  const tab = [...scope.querySelectorAll<HTMLButtonElement>('[role="tab"]')].find((el) => el.textContent?.includes(label))!
-  await act(async () => { tab.dispatchEvent(new MouseEvent('mousedown', { button: 0, bubbles: true })); tab.click() }); await flush()
-}
 const menuItemLabels = () => [...document.body.querySelectorAll<HTMLElement>('[role="menu"] [role="menuitem"]')].map((el) => (el.querySelector('.helmx-dropdown-item-label')?.textContent ?? el.textContent ?? '').trim())
 /** 「刷新文件」是次级操作，收在「更多」菜单里；复制、引用、下载保持内联（PaneToolbar P0–P3）。 */
 const openPreviewMore = async () => {
-  await act(async () => { document.querySelector<HTMLButtonElement>('button.preview-more-trigger')!.dispatchEvent(new PointerEvent('pointerdown', { button: 0, bubbles: true, cancelable: true })) })
+  await actPointerDown(document.querySelector('button.preview-more-trigger'))
   await flush()
 }
 const refreshViaMenu = async () => {
@@ -43,11 +35,8 @@ const refreshViaMenu = async () => {
 }
 
 async function withObjectUrlShim<T>(fn: (shim: { active: () => string[] }) => Promise<T>): Promise<T> {
-  const origCreate = URL.createObjectURL, origRevoke = URL.revokeObjectURL, live = new Set<string>()
-  let seq = 0
-  URL.createObjectURL = (() => { const u = `blob:surface-test-${++seq}`; live.add(u); return u }) as typeof URL.createObjectURL
-  URL.revokeObjectURL = ((u: string) => { live.delete(u) }) as typeof URL.revokeObjectURL
-  try { return await fn({ active: () => [...live] }) } finally { URL.createObjectURL = origCreate; URL.revokeObjectURL = origRevoke }
+  const shim = trackObjectUrls('surface-test')
+  try { return await fn(shim) } finally { shim.restore() }
 }
 
 describe('PreviewSurfaces & PreviewShell contracts', () => {
@@ -249,14 +238,16 @@ describe('PreviewSurfaces & PreviewShell contracts', () => {
           await flush(); assert.ok(host.querySelector('[data-slot-probe="workspace-file:surface"]'))
           assert.deepEqual(received.findLast((x) => x.source.kind === 'workspace-file' && x.surface === 'surface' && x.loaded)!.source, expectedFileSrc)
         })
-        await withStoreRoot(s31, e(ArtifactPreviewModal, { artifactId: 'art-csv', conversationId: 32, onClose: () => {}, inline: true }), async ({ host }) => {
-          await flush(); const t = host.querySelector('.helmx-modal-toolbar')!
-          assert.ok(t.querySelector('button[aria-label="Copy"]') && t.querySelector('[data-slot-probe="artifact:modal"]') && t.querySelector('button[aria-label="Download"]'))
-        })
-        await withStoreRoot(s31, e(ArtifactPreviewSurface, { artifactId: 'art-csv', conversationId: 32 }), async ({ host }) => {
-          await flush(); const tb = host.querySelector('.preview-surface-toolbar')!
-          assert.ok(tb.querySelector('button[aria-label="Copy"]') && tb.querySelector('[data-slot-probe="artifact:surface"]') && tb.querySelector('button[aria-label="Download"]'))
-        })
+        const csv = { artifactId: 'art-csv', conversationId: 32 }
+        for (const surface of ['modal', 'surface'] as const) {
+          const modal = surface === 'modal'
+          const view = modal ? <ArtifactPreviewModal {...csv} onClose={() => {}} inline /> : <ArtifactPreviewSurface {...csv} />
+          await withStoreRoot(s31, view, async ({ host }) => {
+            await flush()
+            const bar = host.querySelector(modal ? '.helmx-modal-toolbar' : '.preview-surface-toolbar')!
+            assert.ok(bar.querySelector('button[aria-label="Copy"]') && bar.querySelector(`[data-slot-probe="artifact:${surface}"]`) && bar.querySelector('button[aria-label="Download"]'), surface)
+          })
+        }
         await withStoreRoot(s31, e(WorkspaceFilePreviewModal, { conversationId: 32, path: '/var/img/chart.png', onClose: () => {}, inline: true }), async ({ host }) => {
           await waitForCondition(() => host.querySelector('img.preview-modal-image') !== null)
           const t = host.querySelector('.helmx-modal-header-tools')!
@@ -303,7 +294,7 @@ describe('PreviewSurfaces & PreviewShell contracts', () => {
       await withPreviewFetch(async () => mdResp('# Focus Check\n\nBody'), async () => {
         const s = makeTestStore({ conversations: [conv(34, '/repo')] })
         function FocusHarness() {
-          const [open, setOpen] = React.useState(false)
+          const [open, setOpen] = useState(false)
           return e(HostStoreProviders, { value: s }, e('button', { type: 'button', 'data-open-preview': 'true', onClick: () => setOpen(true) }, 'Open'), open ? e(WorkspaceFilePreviewModal, { conversationId: 34, path: 'docs/focus.md', onClose: () => setOpen(false), inline: true }) : null)
         }
         await withMountedRoot(e(FocusHarness), async ({ host }) => {

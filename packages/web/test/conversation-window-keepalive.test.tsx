@@ -1,19 +1,17 @@
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
 import { afterEach, describe, test } from 'vitest'
-import * as React from 'react'
-import { act } from 'react'
+import { Fragment, StrictMode, act, createElement as e, type ReactElement, useContext } from 'react'
 import type { ConversationEntry, ConversationSummary } from '@helmx/protocol'
-import { hangingEventStream, type SseFrameSender } from './helpers/sse-stream.js'
+import { conversationFeed, stubConversationReads } from './helpers/conversation-feed.js'
 import { actClick, flushMicrotasks, mockMatchMedia, mountDomRoot, resetHappyDom, waitForCondition, type MockMatchMediaHandle, type MountedDomRoot } from './helpers/dom-harness.js'
 import { actHashChange, openMenuAndClick } from './helpers/dom-interactions.js'
-import { jsonOk, stubFetch } from './helpers/fetch-stub.js'
-import { deferred, makeAssistantEntry, makeConversation, makeSnapshotFrame, makeUserEntry } from './helpers/fixtures.js'
+import { jsonOk } from './helpers/fetch-stub.js'
+import { deferred, makeAssistantEntry, makeConversation, makeUserEntry } from './helpers/fixtures.js'
 import { findVisibleComposerEditor, readComposerText, setComposerText, waitForComposerEditor } from './helpers/composer-editor-harness.js'
 import type { HelmxExternalStore } from '../src/lib/helmx-store.js'
 import type { ResolvedTarget } from '../src/lib/types.js'
 
-Object.assign(globalThis, { React, IS_REACT_ACT_ENVIRONMENT: true })
 const { ConversationPane } = await import('../src/conversation/ConversationPane.js')
 const { ConversationWindowStage } = await import('../src/conversation/ConversationWindowStage.js')
 const { RightStageShell } = await import('../src/conversation/RightStageShell.js')
@@ -26,12 +24,11 @@ const { createPluginClientHostPort } = await import('../src/lib/plugin-client-ho
 const { openConversationLink } = await import('../src/lib/workbench-navigation.js')
 const { dispatchComposerInsert, getComposerDirtySummary } = await import('../src/conversation/conversation-stores.js')
 const { App: HelmxApp } = await import('../src/App.js')
-const e = React.createElement
 
 let mounted: MountedDomRoot | undefined
 let restoreFetch: (() => void) | undefined
 let mediaHandle: MockMatchMediaHandle | undefined
-let sendEvent: SseFrameSender | undefined
+const feed = conversationFeed(() => ({ conversations }))
 let navigateTo: ((target: ResolvedTarget, opts?: { split?: boolean }) => void) | undefined
 let storeRef: HelmxExternalStore | undefined
 const detailFetchLog: number[] = []
@@ -45,22 +42,9 @@ const mockDesktopInlineViewport = () => { mediaHandle?.restore(); mediaHandle = 
 
 function installFetch(): void {
   restoreFetch?.()
-  restoreFetch = stubFetch(async (input, init) => {
-    const url = String(input), method = init?.method ?? 'GET'
-    if (url === '/api/auth/status') return jsonOk({ configured: true, authenticated: true })
-    if (url === '/api/events') {
-      return new Response(
-        hangingEventStream((send) => { sendEvent = send; send(new TextEncoder().encode(makeSnapshotFrame({ bootId: 'test-boot', conversations }))) }, { signal: init?.signal, onTeardown: () => { sendEvent = undefined } }),
-        { status: 200, headers: { 'content-type': 'text/event-stream' } },
-      )
-    }
-    if (/^\/api\/conversations\/(\d+)\/artifacts$/.test(url) && method === 'GET') return jsonOk([])
-    const dm = /^\/api\/conversations\/(\d+)/.exec(url)
-    if (dm && method === 'GET') {
-      const cid = Number(dm[1]); detailFetchLog.push(cid)
-      return jsonOk({ ...(conversations.find((item) => item.id === cid) ?? summary(cid)), entries: detailEntriesOverride[cid] ?? [] })
-    }
-    return jsonOk(method === 'GET' ? [] : {})
+  restoreFetch = stubConversationReads(feed, id => {
+    detailFetchLog.push(id)
+    return { ...(conversations.find(c => c.id === id) ?? summary(id)), entries: detailEntriesOverride[id] ?? [] }
   })
 }
 
@@ -68,7 +52,7 @@ function Harness({ limit, rightStageShell, rightLimit }: { limit?: number; right
   const store = useHelmxStore()
   const rightStage = useRightStage()
   const hasRemembered = useHasRememberedRightConversations()
-  storeRef = React.useContext(HelmxExternalStoreContext) ?? undefined
+  storeRef = useContext(HelmxExternalStoreContext) ?? undefined
   navigateTo = (t, opts) => store.openTarget(t, opts)
   const activeConversationId = store.primaryTarget.kind === 'conversation' ? store.primaryTarget.conversationId : null
   const primary = e('div', { className: 'helmx-primary-pane' }, e(ConversationWindowStage, { activeConversationId, ...(limit !== undefined ? { limit } : {}) }))
@@ -80,14 +64,14 @@ function Harness({ limit, rightStageShell, rightLimit }: { limit?: number; right
       ) : null,
     ))
   }
-  return e(React.Fragment, null, primary,
+  return e(Fragment, null, primary,
     store.rightTarget?.kind === 'conversation'
       ? e('div', { className: 'helmx-split-pane' }, e(ConversationPane, { key: `split-conv-${store.rightTarget.conversationId}`, conversationId: store.rightTarget.conversationId, isSplit: true }))
       : null,
   )
 }
 
-async function mountTree(hash: string, tree: React.ReactElement) {
+async function mountTree(hash: string, tree: ReactElement) {
   mounted?.unmount()
   document.body.innerHTML = ''
   window.history.replaceState(null, '', hash)
@@ -98,7 +82,7 @@ async function mountTree(hash: string, tree: React.ReactElement) {
 
 const mount = (hash: string, opts: { strictMode?: boolean; limit?: number; rightStageShell?: boolean; rightLimit?: number } = {}) => {
   const tree = e(Harness, opts)
-  return mountTree(hash, e(HelmxStoreProvider, null, opts.strictMode ? e(React.StrictMode, null, tree) : tree))
+  return mountTree(hash, e(HelmxStoreProvider, null, opts.strictMode ? e(StrictMode, null, tree) : tree))
 }
 const mountRealApp = (hash: string) => mountTree(hash, e(HelmxApp))
 const findPanes = (cid: number) => [...document.querySelectorAll<HTMLElement>('.helmx-pane')].filter((p) => p.querySelector('.pane-title-btn')?.textContent?.includes(`keepalive-c${cid}`))
@@ -120,15 +104,15 @@ async function navHash(hash: string) {
   await actHashChange(hash)
   await flushMicrotasks()
 }
-const eventFrame = (seq: number, event: unknown) => new TextEncoder().encode(`event: message\ndata: ${JSON.stringify({ seq, event })}\n\n`)
-const pushEvent = async (seq: number, event: unknown) => { await act(async () => sendEvent!(eventFrame(seq, event))); await flushMicrotasks() }
+const pushEvent = async (seq: number, event: unknown) => { await act(async () => feed.emit!(seq, event)); await flushMicrotasks() }
 
 describe('conversation-window-keepalive', () => {
   afterEach(() => {
     mounted?.unmount(); mounted = undefined
     mediaHandle?.restore(); mediaHandle = undefined
     restoreFetch?.(); restoreFetch = undefined
-    sendEvent = navigateTo = storeRef = undefined
+    feed.reset()
+    navigateTo = storeRef = undefined
     detailEntriesOverride = {}
     conversations = [summary(1), summary(2), summary(3), summary(4)]
     resetHappyDom()
@@ -336,7 +320,7 @@ describe('conversation-window-keepalive', () => {
     assert.ok(!storeRef!.requests.loadingDetailIds.has(3) && storeRef!.getLiveState().pendingEntries[3] === undefined)
 
     c3Mode = 'fail'
-    await act(async () => { const p = storeRef!.actions.loadConversationDetail(3, true); sendEvent!(eventFrame(5, { type: 'conversation.entry', conversationId: 3, entry: { id: 302, kind: 'pi.assistant' } })); await p })
+    await act(async () => { const p = storeRef!.actions.loadConversationDetail(3, true); feed.emit!(5, { type: 'conversation.entry', conversationId: 3, entry: { id: 302, kind: 'pi.assistant' } }); await p })
     await flushMicrotasks(); assert.equal(storeRef!.getLiveState().pendingEntries[3], undefined)
 
     // 右舞台 worker 跨 tab 保活 + SSE 合入 + 显式关闭释放 + 双层 LRU + real App

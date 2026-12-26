@@ -3,10 +3,10 @@
  */
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
-import { beforeEach, test } from 'vitest'
-import * as React from 'react'
+import { beforeEach, test, vi } from 'vitest'
+import { coderConversation as conv } from './helpers/composer-app.js'
+import { conversationHooks } from './helpers/conversation-hooks.js'
 import { act } from 'react'
-import { UiStateProvider } from '@helmx/ui'
 import type { ConversationSummary } from '@helmx/protocol'
 import { conversationsApi, pluginsApi } from '../src/lib/api.js'
 import type { QualifiedCommand } from '../src/lib/commands-model.js'
@@ -15,63 +15,49 @@ import { useComposerSend, type ComposerSendInput, type ComposerSendApi } from '.
 import { getRecoverableDraft, resetRecoverableDrafts } from '../src/conversation/conversation-stores.js'
 import { useTimelineEntryActions } from '../src/conversation/timeline-actions.js'
 import type { EditRequestTarget } from '../src/conversation/timeline-model.js'
-import { ensureHappyDom, flushAct, mountDomRoot, resetHappyDom } from './helpers/dom-harness.js'
-import { deferred, makeConversation, makePlugin } from './helpers/fixtures.js'
-import { HelmxExternalStoreContext, makeTestStore } from './helpers/store.js'
+import { flushAct, resetHappyDom } from './helpers/dom-harness.js'
+import { deferred, makePlugin } from './helpers/fixtures.js'
+import { makeTestStore } from './helpers/store.js'
 
-ensureHappyDom()
-
-const conv = (id: number, overrides: Partial<ConversationSummary> = {}): ConversationSummary =>
-  makeConversation(id, { title: `会话 ${id}`, profileId: 'coder', cwd: '/w', model: 'p/m', thinkingLevel: 'off', createdAt: 0, updatedAt: 0, ...overrides })
 const pingCommand: QualifiedCommand = { pluginId: 'builtin:demo', spec: { id: 'ping', title: 'Ping', slash: 'ping', actionId: 'ping' } }
 
 type HostProps = Partial<Omit<ComposerSendInput, 'textareaRef' | 'confirmGroupChange'>>
-const unmountProbes: Array<() => void> = []
+const { mountHook, unmountHooks } = conversationHooks()
 
 async function mount(props: HostProps = {}) {
   let current = { conversation: conv(1), prefill: null, working: false, envConfigurable: false, slashPluginCommands: [], ...props }
   const store = makeTestStore({ conversations: [current.conversation] })
   const confirmation = { questions: [] as string[], accept: false }
-  let latest!: ComposerSendApi
   const textarea = document.createElement('textarea')
   const textareaRef = { current: textarea as HTMLTextAreaElement | null }
-  const Probe = (): React.ReactNode => {
-    latest = useComposerSend({
-      confirmGroupChange: async message => { confirmation.questions.push(message); return confirmation.accept },
-      ...current, textareaRef,
-    })
-    return null
-  }
-  const tree = () => React.createElement(HelmxExternalStoreContext.Provider, { value: store },
-    React.createElement(UiStateProvider, { store: store.uiState }, React.createElement(Probe)))
-  const m = await mountDomRoot(tree())
-  unmountProbes.push(m.unmount)
+  const m = await mountHook(store, () => useComposerSend({
+    confirmGroupChange: async message => { confirmation.questions.push(message); return confirmation.accept },
+    ...current, textareaRef,
+  }), { uiState: true })
   m.host.appendChild(textarea)
   return {
-    store, confirmation, api: () => latest, notices: () => store.getNotices(),
-    rerender: async (patch: HostProps) => { current = { ...current, ...patch }; await m.rerender(tree()) },
-    detachTextarea: () => { textareaRef.current = null }, unmount: m.unmount,
+    ...m, confirmation,
+    rerender: async (patch: HostProps) => {
+      current = { ...current, ...patch }
+      await m.rerender()
+    },
+    detachTextarea: () => { textareaRef.current = null },
   }
 }
 
 type Harness = Awaited<ReturnType<typeof mount>>
 const actSend = (h: Harness, ...args: Parameters<ComposerSendApi['send']>) => act(async () => { await h.api().send(...args) })
 
-function stubApi(opts?: { submitGate?: Promise<void>; submitError?: Error }) {
-  const submits: Array<{ id: number; payload: Record<string, unknown> }> = []
+const accepted = { status: 'accepted', submissionId: 1 } as const
+function stubApi() {
+  const submitInput = vi.fn<typeof conversationsApi.submitInput>().mockResolvedValue(accepted)
+  conversationsApi.submitInput = conversationsApi.rewrite = submitInput
   const resets: number[] = [], compacts: string[] = []
   const actions: Array<{ pluginId: string; actionId: string }> = []
-  conversationsApi.submitInput = async (id, payload) => {
-    submits.push({ id, payload })
-    if (opts?.submitGate) await opts.submitGate
-    if (opts?.submitError) throw opts.submitError
-    return { status: 'accepted', submissionId: 1 }
-  }
-  conversationsApi.rewrite = conversationsApi.submitInput
-  conversationsApi.reset = (async (id: number) => { resets.push(id); return conv(id) }) as typeof conversationsApi.reset
+  conversationsApi.reset = async id => { resets.push(id); return conv(id) }
   conversationsApi.compact = (async (id: number, ins?: string) => { compacts.push(ins ?? ''); return { conversationId: id, summaryEntryId: 'e1', removedEntryIds: [] } }) as unknown as typeof conversationsApi.compact
   pluginsApi.invokeAction = (async (pluginId: string, actionId: string) => { actions.push({ pluginId, actionId }); return { ok: true } }) as typeof pluginsApi.invokeAction
-  return { submits, resets, compacts, actions }
+  return { submitInput, submits: submitInput.mock.calls, actions, resets, compacts }
 }
 
 beforeEach(() => {
@@ -80,15 +66,14 @@ beforeEach(() => {
   return () => {
     Object.assign(conversationsApi, original)
     pluginsApi.invokeAction = invokeAction
-    for (const unmount of unmountProbes.splice(0)) unmount()
+    unmountHooks()
     resetRecoverableDrafts()
     resetHappyDom()
   }
 })
 
 test('prefill/cancelEdit/insertTextState, send success/rollback, slash commands, envBlocker & sendExplicit', async () => {
-  const opts: { submitError?: Error } = {}
-  const api = stubApi(opts)
+  const api = stubApi()
   const [sending, newThreads]: [boolean[], number[]] = [[], []]
   const h = await mount({
     prefill: { text: '旧消息', entryId: 7, attachments: [{ id: 'art-1', name: 'a.txt', mimeType: 'text/plain', size: 3 }], tick: 1 },
@@ -104,15 +89,17 @@ test('prefill/cancelEdit/insertTextState, send success/rollback, slash commands,
 
   // Send success + empty no-op
   act(() => h.api().setDraftState('  你好  ')); await actSend(h)
-  assert.deepEqual([api.submits[0], h.api().text, sending], [{ id: 1, payload: { text: '你好' } }, '', [true, false]])
+  assert.deepEqual([api.submits[0], h.api().text, sending], [[1, { text: '你好' }], '', [true, false]])
   await actSend(h); assert.equal(api.submits.length, 1)
 
   // Send failure rollback
-  opts.submitError = new Error('boom')
+  api.submitInput.mockRejectedValue(new Error('boom'))
   await h.rerender({ prefill: { text: '回滚消息', entryId: 9, tick: 3 } })
   await actSend(h)
-  assert.deepEqual([api.submits[1]!.payload.entryId, h.api().text, h.api().editingEntryId, h.notices().at(-1)!.level, h.notices().at(-1)!.target], [9, '回滚消息', 9, 'error', { kind: 'conversation', conversationId: 1 }])
-  opts.submitError = undefined
+  const failedEdit = api.submits[1]![1]
+  assert.ok('entryId' in failedEdit)
+  assert.deepEqual([failedEdit.entryId, h.api().text, h.api().editingEntryId, h.notices().at(-1)!.level, h.notices().at(-1)!.target], [9, '回滚消息', 9, 'error', { kind: 'conversation', conversationId: 1 }])
+  api.submitInput.mockResolvedValue(accepted)
   act(() => h.api().cancelEdit())
 
   // Slash commands
@@ -134,9 +121,9 @@ test('prefill/cancelEdit/insertTextState, send success/rollback, slash commands,
   await h.rerender({ working: true }); act(() => h.api().setDraftState('草稿'))
   await act(async () => h.api().sendExplicit('  显式文本  '))
   await act(async () => h.api().sendExplicit('跟进', 'followUp'))
-  assert.deepEqual(api.submits.slice(3).map((s) => [s.payload.text, s.payload.whenBusy, s.payload.attachments]), [['显式文本', 'steer', undefined], ['跟进', 'followUp', undefined]])
+  assert.deepEqual(api.submits.slice(3).map(([, payload]) => [payload.text, payload.whenBusy, payload.attachments]), [['显式文本', 'steer', undefined], ['跟进', 'followUp', undefined]])
   assert.equal(h.api().text, '草稿')
-  opts.submitError = new Error('nope')
+  api.submitInput.mockRejectedValue(new Error('nope'))
   await act(async () => { await assert.rejects(() => h.api().sendExplicit('再试'), /nope/) })
   assert.equal(h.notices().at(-1)!.level, 'error')
 })
@@ -154,7 +141,7 @@ test('send captures the text, attachment and reference staged in the same editor
     await assert.rejects(() => composer.send('steer', true), /already in flight|正在进行中/)
     await pending
   })
-  assert.deepEqual(api.submits, [{ id: 1, payload: { text: 'Review the spec', attachments: ['attachment'], references: [reference] } }])
+  assert.deepEqual(api.submits, [[1, { text: 'Review the spec', attachments: ['attachment'], references: [reference] }]])
   assert.deepEqual([h.api().text, h.api().attachments, h.api().references], ['', [], []])
 })
 
@@ -174,8 +161,7 @@ function setGroup(h: Harness, group: string | null, active = true) {
 }
 
 test('a moved draft keeps its original group through edits, cancellation, session restore and failed submission', async () => {
-  const opts: { submitError?: Error } = {}
-  const api = stubApi(opts)
+  const api = stubApi()
   const h = await mount()
   const { questions } = h.confirmation
   setGroup(h, 'a')
@@ -192,15 +178,15 @@ test('a moved draft keeps its original group through edits, cancellation, sessio
   await act(async () => { await assert.rejects(() => h.api().send(undefined, true), /cancelled/) })
   assert.equal(questions[1], questions[0])
   h.confirmation.accept = true
-  opts.submitError = new Error('stale directory')
+  api.submitInput.mockRejectedValue(new Error('stale directory'))
   await actSend(h)
   assert.equal(h.api().text, 'first edited')
-  assert.deepEqual(api.submits[0]?.payload, { text: 'first edited', meta: { 'test:teams': { scopeId: 'b' } } })
-  opts.submitError = undefined
+  assert.deepEqual(api.submits[0]?.[1], { text: 'first edited', meta: { 'test:teams': { scopeId: 'b' } } })
+  api.submitInput.mockResolvedValue(accepted)
   setGroup(h, null)
   await actSend(h)
   assert.match(questions.at(-1)!, /Alpha.*No group/)
-  assert.deepEqual(api.submits[1]?.payload.meta, { 'test:teams': { scopeId: null } })
+  assert.deepEqual(api.submits[1]?.[1].meta, { 'test:teams': { scopeId: null } })
   assert.equal(h.api().text, '')
 })
 
@@ -223,16 +209,18 @@ test('references alone pin membership, and only real group changes require confi
   assert.match(questions[1]!, /No group.*Beta/)
   setGroup(h, null)
   await actSend(h)
-  assert.deepEqual(api.submits[0]?.payload, { text: 'unlinked', meta: { 'test:teams': { scopeId: null } } })
+  assert.deepEqual(api.submits[0]?.[1], { text: 'unlinked', meta: { 'test:teams': { scopeId: null } } })
   act(() => h.api().setDraftState('ordinary'))
   setGroup(h, 'a', false)
   await actSend(h)
-  assert.deepEqual(api.submits[1]?.payload, { text: 'ordinary' })
+  assert.deepEqual(api.submits[1]?.[1], { text: 'ordinary' })
   setGroup(h, 'b')
   await h.rerender({ prefill: { text: 'edit', entryId: 8, tick: 1 } })
   await actSend(h)
-  assert.deepEqual(api.submits[2]?.payload.meta, { 'test:teams': { scopeId: 'b' } })
-  assert.equal(api.submits[2]?.payload.entryId, 8)
+  assert.deepEqual(api.submits[2]?.[1].meta, { 'test:teams': { scopeId: 'b' } })
+  const edit = api.submits[2]![1]
+  assert.ok('entryId' in edit)
+  assert.equal(edit.entryId, 8)
   assert.equal(questions.length, 2)
 })
 
@@ -257,17 +245,16 @@ test('a file selected before a move retains its original group during upload', a
 })
 
 test('keeps the temporary model with the draft on failure and on queue withdrawal', async () => {
-  const opts: { submitError?: Error } = {}
-  const api = stubApi(opts)
+  const api = stubApi()
   const staged: NextTurnModelOverride = { model: 'anthropic/claude-opus-4-6', thinkingLevel: 'high' }
   const h = await mount()
-  opts.submitError = new Error('transient')
+  api.submitInput.mockRejectedValue(new Error('transient'))
   act(() => { h.api().setDraftState('首次失败'); h.api().setModelOverride(staged) })
   await actSend(h)
-  assert.deepEqual(api.submits[0]?.payload, { text: '首次失败', ...staged })
+  assert.deepEqual(api.submits[0]?.[1], { text: '首次失败', ...staged })
   assert.deepEqual(h.api().modelOverride, staged)
 
-  opts.submitError = undefined
+  api.submitInput.mockResolvedValue(accepted)
   await h.rerender({ working: true })
   await actSend(h)
   assert.equal(api.submits.length, 1)
@@ -286,7 +273,7 @@ test('keeps the temporary model with the draft on failure and on queue withdrawa
   act(() => h.api().restoreRecoverableDraft())
   await h.rerender({ working: false })
   await actSend(h)
-  assert.deepEqual(api.submits[1]?.payload, { text: '首次失败', ...staged })
+  assert.deepEqual(api.submits[1]?.[1], { text: '首次失败', ...staged })
   assert.equal(h.api().modelOverride, undefined)
 })
 
@@ -316,14 +303,22 @@ test('editing a history preview loads the original draft and preserves newer typ
 })
 
 test('P0-2/P0-3/P1-4: recoverableDraft on fail/switch/unmount, /clear /compact concurrency', async () => {
-  let gate = deferred<void>()
-  const opts: { submitGate?: Promise<void> } = { submitGate: gate.promise }
-  const api = stubApi(opts)
+  const api = stubApi()
   const h = await mount({ prefill: { text: '未发送正文', entryId: 15, attachments: [{ id: 'art-fail', name: 'report.pdf', mimeType: 'application/pdf', size: 128 }], tick: 1 } })
-  let p!: Promise<void>
-  act(() => { p = h.api().send() }); await flushAct()
-  act(() => h.api().setDraftState('新输入内容'))
-  await act(async () => { gate.reject(new Error('network timeout')); await p })
+  async function failSend(message: string, during: () => void | Promise<void>) {
+    const gate = deferred<void>()
+    api.submitInput.mockImplementation(async () => {
+      await gate.promise
+      return accepted
+    })
+    let pending!: Promise<void>
+    act(() => { pending = h.api().send() })
+    await flushAct()
+    const action = during()
+    if (action) await action
+    await act(async () => { gate.reject(new Error(message)); await pending })
+  }
+  await failSend('network timeout', () => { act(() => h.api().setDraftState('新输入内容')) })
   const n1 = h.notices().at(-1)!
   assert.ok(h.api().text === '新输入内容' && h.api().editingEntryId === null && n1.level === 'error' && /network timeout/.test(n1.body ?? '') && /未发送正文/.test(n1.body ?? '') && /report\.pdf/.test(n1.body ?? ''))
   assert.deepEqual([h.api().recoverableDraft?.text, h.api().recoverableDraft?.entryId, h.api().recoverableDraft?.attachments.length], ['未发送正文', 15, 1])
@@ -331,23 +326,19 @@ test('P0-2/P0-3/P1-4: recoverableDraft on fail/switch/unmount, /clear /compact c
   act(() => h.api().restoreRecoverableDraft())
   assert.deepEqual([h.api().text, h.api().editingEntryId, h.api().attachments[0]!.name, h.api().recoverableDraft], ['未发送正文', 15, 'report.pdf', null])
 
-  gate = deferred<void>(); opts.submitGate = gate.promise
-  act(() => { p = h.api().send() }); await flushAct(); await h.rerender({ conversation: conv(2), prefill: null })
-  await act(async () => { gate.reject(new Error('switched fail')); await p })
+  await failSend('switched fail', () => h.rerender({ conversation: conv(2), prefill: null }))
   assert.ok(h.api().text === '' && getRecoverableDraft(1)?.text === '未发送正文')
   await h.rerender({ conversation: conv(1), prefill: null })
   assert.deepEqual([h.api().text, h.api().editingEntryId, h.api().attachments[0]!.name, getRecoverableDraft(1)], ['未发送正文', 15, 'report.pdf', null])
 
-  gate = deferred<void>(); opts.submitGate = gate.promise
-  act(() => { p = h.api().send() }); await flushAct(); h.unmount()
-  await act(async () => { gate.reject(new Error('unmounted fail')); await p })
+  await failSend('unmounted fail', () => { h.unmount() })
   assert.ok(/unmounted fail/.test(h.notices().at(-1)!.body ?? '') && getRecoverableDraft(1)?.text === '未发送正文')
   const re = await mount()
   assert.deepEqual([re.api().text, re.api().editingEntryId, re.api().attachments[0]!.name, getRecoverableDraft(1)], ['未发送正文', 15, 'report.pdf', null])
   re.unmount()
 
   // P1-4 /clear & /compact concurrency guard & strict error
-  opts.submitGate = undefined
+  api.submitInput.mockResolvedValue(accepted)
   const hc = await mount()
   const resetGate = deferred<ConversationSummary>()
   conversationsApi.reset = (() => resetGate.promise) as typeof conversationsApi.reset
@@ -364,7 +355,7 @@ test('P0-2/P0-3/P1-4: recoverableDraft on fail/switch/unmount, /clear /compact c
   await act(async () => { await assert.rejects(() => hc.api().send('steer', true), /compact unavailable/) })
   assert.ok(hc.api().text === '/compact 保留结论' && hc.notices().at(-1)!.level === 'error')
   act(() => hc.api().setDraftState('后续消息')); await actSend(hc)
-  assert.equal(api.submits.at(-1)!.payload.text, '后续消息')
+  assert.equal(api.submits.at(-1)![1].text, '后续消息')
   hc.unmount()
 })
 
@@ -401,12 +392,10 @@ test('withdrawQueuedInput: attachment-only dirty, unmount and timeline withdrawQ
 
   const store = makeTestStore({ conversations: [conv(3)] })
   const editCalls: EditRequestTarget[] = []
-  let withdrawTimeline!: (subId: number, target: EditRequestTarget) => Promise<void>
-  const m3 = await mountDomRoot(React.createElement(HelmxExternalStoreContext.Provider, { value: store }, React.createElement(() => { withdrawTimeline = useTimelineEntryActions(conv(3), (t) => editCalls.push(t)).withdrawQueuedForEdit; return null })))
-  unmountProbes.push(m3.unmount)
+  const m3 = await mountHook(store, () => useTimelineEntryActions(conv(3), t => editCalls.push(t)))
   const w3 = deferred<Awaited<ReturnType<typeof conversationsApi.withdraw>>>()
   conversationsApi.withdraw = (() => w3.promise) as typeof conversationsApi.withdraw
-  const p3 = withdrawTimeline(4, { text: '时间线撤回', attachments: [{ id: 'tl-1', name: 'notes.txt', mimeType: 'text/plain', size: 22 }] })
+  const p3 = m3.api().withdrawQueuedForEdit(4, { text: '时间线撤回', attachments: [{ id: 'tl-1', name: 'notes.txt', mimeType: 'text/plain', size: 22 }] })
   await flushAct(); m3.unmount()
   w3.resolve({ status: 'withdrawn' }); await act(async () => p3)
   assert.ok(editCalls.length === 0 && getRecoverableDraft(3)?.text === '时间线撤回' && getRecoverableDraft(3)?.attachments[0]!.name === 'notes.txt' && /时间线撤回/.test(store.getNotices().at(-1)!.body ?? '') && /notes\.txt/.test(store.getNotices().at(-1)!.body ?? ''))

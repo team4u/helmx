@@ -6,20 +6,18 @@ import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
 import { afterEach, test } from 'vitest'
 import { readFileSync } from 'node:fs'
-import * as React from 'react'
-import { act } from 'react'
+import { act, createElement as e } from 'react'
 import type { ComposerMenuSlotProps, ComposerScopeProps, ComposerStatusSlotProps, ComposerToolbarSlotProps, ConversationSummary } from '@helmx/protocol'
 import { COMPOSER_MENU_SLOT, COMPOSER_STATUS_SLOT, COMPOSER_TOOLBAR_SLOT } from '@helmx/protocol'
 import { getStandbyDraft, resetStandbyDrafts, standbyDirtyDraftKeys, standbyDraftKey } from '../src/conversation/conversation-stores.js'
 import { readComposerText, typeComposerText, waitForComposerEditor } from './helpers/composer-editor-harness.js'
 import { applySnapshot, emptyLiveState, mergeConversationDetail } from '../src/lib/live-state.js'
-import { actClick, actKey, ensureHappyDom, flushMacrotask, resetHappyDom, waitForCondition, withMountedRoot } from './helpers/dom-harness.js'
+import { actClick, actKey, flushMacrotask, resetHappyDom, waitForCondition, withMountedRoot } from './helpers/dom-harness.js'
 import { jsonOk, withFetchStub } from './helpers/fetch-stub.js'
 import { makeAsk, makeConversation, makePlugin, makeSnapshot, makeTestStore } from './helpers/fixtures.js'
 import { readHostStyles } from './helpers/host-styles.js'
 import { resetPluginClientCache, seedPluginClientModule } from '../src/lib/plugin-client.js'
 
-ensureHappyDom()
 const { renderToStaticMarkup } = await import('react-dom/server')
 const { DropdownMenuItem } = await import('@helmx/ui')
 const { useComposerCommand, usePluginContext } = await import('@helmx/plugin-client')
@@ -27,7 +25,6 @@ const { Composer } = await import('../src/conversation/Composer.js')
 const { AgentStandbyPane } = await import('../src/conversation/AgentStandbyPane.js')
 const { HostStoreProviders } = await import('./helpers/host-store.js')
 
-const e = React.createElement
 const q = <T extends Element = HTMLElement>(s: string, r: ParentNode = document) => r.querySelector<T>(s)
 const qa = <T extends Element = HTMLElement>(s: string, r: ParentNode = document) => [...r.querySelectorAll<T>(s)]
 const COMPOSER_CSS = readFileSync(new URL('../src/styles/composer.css', import.meta.url), 'utf8')
