@@ -12,42 +12,31 @@ $result = "initial"
 a = Button("First", @Call("test:jobs.one", {}, "result"))
 b = Button("Second", @Call("test:jobs.two", {}, "result"))`
 
-test('the same button is locked and a stale reply never overwrites a newer result', async t => {
+for (const [label, action, latest] of [
+  ['First', 'one', 'newest'], ['Refresh', 'read', 'updated'],
+] as const) test(`${label} shares the ordering gate with other buttons and a stale reply never overwrites a newer result`, async t => {
   const first = deferred<string>()
-  const h = await mount(t, program, { invoke: async (_, id) => (id === 'one' ? first.promise : 'newest') })
+  const h = await mount(t, program, { invoke: async (_, id) => id === action ? first.promise : latest })
   assert.equal(h.calls.length, 0)
-  const button = h.button('First')
-  await dom.actClick(button)
-  assert.ok(button.disabled)
-  await dom.actClick(button)
+  const button = action === 'one' ? h.button(label) : undefined
+  if (button) {
+    await dom.actClick(button)
+    assert.ok(button.disabled)
+    await dom.actClick(button)
+  } else {
+    await dom.actEvent(mustQuery(h.container, '.openui-more'), new PointerEvent('pointerdown', { bubbles: true, button: 0 }))
+    await dom.actClick(queryByText(document, /Refresh/, '[role="menuitem"]'))
+  }
   await h.click('Second')
-  assert.deepEqual(
-    h.calls.map(c => c.actionId),
-    ['one', 'two'],
-  )
+  assert.deepEqual(h.calls.map(c => [c.actionId, c.intent]), [[action, button ? undefined : 'query'], ['two', undefined]])
   await dom.actRender(() => first.resolve('stale'))
-  assert.match(h.text, /newest/)
+  assert.ok(h.text.includes(latest))
   assert.doesNotMatch(h.text, /stale/)
-  assert.ok(!button.disabled)
+  if (button) assert.ok(!button.disabled)
   await h.render('root = Card([Text("another")])')
   await h.render(program)
   assert.match(h.text, /initial/)
   assert.equal(h.calls.length, 2)
-})
-
-test('manual refresh shares the ordering gate with buttons and carries the read-only intent', async t => {
-  const refresh = deferred<string>()
-  const h = await mount(t, program, { invoke: async (_, id) => (id === 'read' ? refresh.promise : 'updated') })
-  await dom.actEvent(mustQuery(h.container, '.openui-more'), new PointerEvent('pointerdown', { bubbles: true, button: 0 }))
-  await dom.actClick(queryByText(document, /Refresh/, '[role="menuitem"]'))
-  await h.click('Second')
-  await dom.actRender(() => refresh.resolve('stale'))
-  assert.deepEqual(
-    h.calls.map(c => c.intent),
-    ['query', undefined],
-  )
-  assert.match(h.text, /updated/)
-  assert.doesNotMatch(h.text, /stale/)
 })
 
 test('a pending action is confined to its card after a code change', async t => {

@@ -277,3 +277,35 @@ $quota = "idle"`
   assert.equal(live.value, 'private-draft')
   assert.deepEqual(actions, [])
 })
+
+test('逐字符输入保留只读边界，绑定、别名和动作在围栏闭合后才可交互', async t => {
+  const code = `root = Card([TextInput("Region", $region), Text($region), summary, send], "Settings")
+summary = Text("Region=" + $region)
+$region = "华东"
+send = Button("Send", @Send($region))`
+  const { host, actions, update } = await mount(t, '', { streaming: true })
+  let previous: HTMLInputElement | null = null
+  for (let i = 1; i <= code.length; i++) {
+    await update({ streaming: true, code: code.slice(0, i) })
+    assert.doesNotMatch(host.textContent!, /undefined/, `character ${i}`)
+    assert.ok(!host.querySelector('[data-card-id]'))
+    const field = host.querySelector('input')
+    if (field) assert.ok(field.disabled && field.closest('[inert]'))
+    if (code.slice(0, i).endsWith('华东')) assert.ok(previous && field === previous)
+    previous = field
+  }
+  const check = () => {
+    assert.equal(mustQuery<HTMLInputElement>(host, 'input').value, '华东')
+    assert.match(host.textContent!, /Region=华东/)
+    return buttonByText(host, /^Send$/)
+  }
+  assert.ok(check().disabled)
+  await dom.actClick(check())
+  await update({ code })
+  assert.deepEqual(actions, [])
+  await dom.actClick(check())
+  assert.deepEqual(actions, ['send'])
+  await update({ code: code.replace('summary =', 'other =') })
+  assert.ok(host.querySelector('[role="alert"]') && !host.querySelector('input'))
+  assert.deepEqual(actions, ['send'])
+})

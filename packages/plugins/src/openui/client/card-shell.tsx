@@ -7,10 +7,10 @@ import {
 import type { ToolViewProps } from '@helmx/protocol/browser'
 import { CardLayoutPreview, usePluginContext, usePluginLocale } from '@helmx/plugin-client'
 import type { CardProgram } from './use-card-program.ts'
-import { OpenUiCardView, PreparedCardView, type CardViewState } from './card-view.tsx'
-import { CardModalFeedbackContext } from './primitive-context.ts'
+import { OpenUiCardView, PreparedCardView } from './card-view.tsx'
+import { useCardRuntime } from './card-runtime.ts'
 import { shellTr } from './shell-copy.ts'
-import { pickPinnableParams, type CardParams } from './workspace/pinned-model.ts'
+import type { CardParams } from './workspace/pinned-model.ts'
 import './shell.css'
 
 interface CardShellProps {
@@ -39,7 +39,6 @@ const serverSnapshot = () => false
 
 export function CardShell({ cardId, code, title, conversationId, detail, embedded, program, pinned, onTogglePin, workbench }: CardShellProps): ReactNode {
   const valid = !!program.ready && !program.waiting && !program.paramError
-  const bindKeys = program.ready?.bindKeys
   const locale = usePluginLocale()
   const ctx = usePluginContext()
   const bodyId = useId()
@@ -48,16 +47,8 @@ export function CardShell({ cardId, code, title, conversationId, detail, embedde
   const [preview, setPreview] = useState(false)
   const [sourceOpen, setSourceOpen] = useState(false)
   const [fullscreen, setFullscreen] = useState(false)
-  const [viewState, setViewState] = useState<CardViewState>()
-  const refreshHandle = useRef<(() => Promise<boolean>) | null>(null)
-  const params = useRef<CardParams>(workbench?.initialState ?? {})
-  useIsomorphicLayoutEffect(() => {
-    params.current = workbench?.initialState ?? {}
-  }, [workbench?.initialState])
-  const onStateChange = useCallback((state: Readonly<Record<string, unknown>>) => {
-    // The runtime reports deliberate edits only. Preserve untouched bindings from the saved snapshot.
-    if (bindKeys) params.current = pickPinnableParams({ ...workbench?.initialState, ...state }, bindKeys)
-  }, [bindKeys, workbench?.initialState])
+  const runtime = useCardRuntime(program, { conversationId, inline: fullscreen, initialState: workbench?.initialState })
+  const hasTitle = !!runtime.root?.props.title
 
   // A portal keeps its React identity only while the target stays the same. Move the target itself
   // so both presentations share pending actions, results, unsaved fields and the refresh handle.
@@ -94,16 +85,16 @@ export function CardShell({ cardId, code, title, conversationId, detail, embedde
   }
   const items = (
     <>
-      {valid && viewState?.available && (
-        <DropdownMenuItem icon="refresh-cw" disabled={viewState.refreshing}
-          onSelect={() => { void refreshHandle.current?.() }}>
-          {shellTr(locale, viewState.refreshing ? 'refreshing' : 'refresh')}
+      {runtime.refresh && (
+        <DropdownMenuItem icon="refresh-cw" disabled={runtime.refreshing}
+          onSelect={runtime.refresh}>
+          {shellTr(locale, runtime.refreshing ? 'refreshing' : 'refresh')}
         </DropdownMenuItem>
       )}
-      {onTogglePin && <DropdownMenuItem icon={pinned ? 'pin-off' : 'pin'} onSelect={() => onTogglePin(params.current)}>
+      {onTogglePin && <DropdownMenuItem icon={pinned ? 'pin-off' : 'pin'} onSelect={() => onTogglePin(runtime.edits.saved)}>
         {shellTr(locale, pinned ? 'unpinFromWorkbench' : 'pinToWorkbench')}
       </DropdownMenuItem>}
-      {workbench && valid && <DropdownMenuItem icon="settings" onSelect={() => workbench.onEditParams(params.current)}>
+      {workbench && valid && <DropdownMenuItem icon="settings" onSelect={() => workbench.onEditParams(runtime.edits.saved)}>
         {shellTr(locale, 'pinnedEditParams')}
       </DropdownMenuItem>}
       {!fullscreen && <DropdownMenuItem icon="maximize" onSelect={() => setFullscreen(true)}>{shellTr(locale, 'fullscreen')}</DropdownMenuItem>}
@@ -129,16 +120,13 @@ export function CardShell({ cardId, code, title, conversationId, detail, embedde
   const actions = !workbench && !fullscreen && (
     <div className="openui-actions">
       {pinned && <span role="img" aria-label={shellTr(locale, 'pinnedBadge')}><HelmxIcon name="pin" size={12} /></span>}
-      {viewState?.refreshing && <span role="status" aria-label={shellTr(locale, 'refreshing')}><HelmxIcon name="loader" size={12} className="spin-slow" /></span>}
+      {runtime.refreshing && <span role="status" aria-label={shellTr(locale, 'refreshing')}><HelmxIcon name="loader" size={12} className="spin-slow" /></span>}
       {menu}
     </div>
   )
   const view = (
-    <CardModalFeedbackContext.Provider value={fullscreen}>
-      <PreparedCardView result={program} key={workbench?.revision} code={code} conversationId={conversationId} chrome="embedded"
-        initialState={workbench?.initialState} onStateChange={onStateChange}
-        headerActions={valid && viewState?.hasTitle && actions} onViewStateChange={setViewState} refreshHandleRef={refreshHandle} />
-    </CardModalFeedbackContext.Provider>
+    <PreparedCardView result={program} runtime={runtime} key={workbench?.revision} code={code} conversationId={conversationId}
+      chrome="embedded" headerActions={hasTitle && actions} />
   )
   const content = (
     <>
@@ -180,5 +168,5 @@ export function CardShell({ cardId, code, title, conversationId, detail, embedde
       {content}
     </div>
   )
-  return <CardSurface {...shell} actions={(!valid || !viewState?.hasTitle) && actions}>{content}</CardSurface>
+  return <CardSurface {...shell} actions={!hasTitle && actions}>{content}</CardSurface>
 }

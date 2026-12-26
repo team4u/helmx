@@ -1,5 +1,5 @@
 import { Rejection, type SourceLocations } from './diagnostics.js'
-import { autoClose, parseExpression, split, tokenize, walkAST, type ASTNode } from '@openuidev/lang-core'
+import { autoClose, parseExpression, split, tokenize, type ASTNode } from '@openuidev/lang-core'
 
 export const OPENUI_LIMITS = Object.freeze({
   maxBytes: 128 * 1024,
@@ -41,7 +41,8 @@ type Tokens = ReturnType<typeof tokenize>
 // parseExpression deliberately recovers missing operands as Null, accepts missing
 // separators and ignores trailing tokens. Check its consumption against the AST
 // without interpreting operator precedence or re-parsing expressions.
-function checkedExpression(path: string, tokens: Tokens, pending: boolean): ASTNode | undefined {
+function checkedExpression(id: string, start: number, tokens: Tokens, pending: boolean, locations: SourceLocations) {
+  const path = `/${id}`
   const stack: number[] = []
   let ops = 0,
     count = 0,
@@ -72,34 +73,11 @@ function checkedExpression(path: string, tokens: Tokens, pending: boolean): ASTN
   }
   if (pending && (stack.length || operators.has(tokens.at(-1)!.t))) return undefined
   const expr = parseExpression(tokens)
-  walkAST(expr, node => {
-    // One token per leaf, operator, or call name. Parentheses include grouping
-    // and are accounted for separately by bracket balance and call count.
-    count--
-    switch (node.k) {
-      case 'Comp':
-        calls--
-        count -= Math.max(0, node.args.length - 1)
-        break
-      case 'Arr':
-        count -= 1 + Math.max(0, node.els.length - 1)
-        break
-      case 'Obj':
-        count -= 1 + 2 * node.entries.length + Math.max(0, node.entries.length - 1)
-        break
-      case 'Ternary':
-      case 'Index':
-      case 'Member':
-      case 'Assign':
-        count--
-        break
-      case 'Null':
-        nulls--
-        break
-    }
-  })
-  if (stack.length || count || calls || nulls) {
-    if (pending && nulls < 0) return undefined
+  // Source alignment already visits every node. Count the expected tokens there
+  // so a recovered expression cannot silently lose operands, separators or calls.
+  const expected = locations.record(id, start, expr, tokens, paren, comma)
+  if (stack.length || count !== expected.count || calls !== expected.calls || nulls !== expected.nulls) {
+    if (pending && nulls < expected.nulls) return undefined
     const unexpected = tokens.find(({ t }, i) => i && startsValue.has(t) && endsValue.has(tokens[i - 1]!.t))
     throw new Rejection(path, 'syntax', 'Missing operand or separator, or unexpected tokens after expression', unexpected?.start ?? tokens.at(-1)?.start)
   }
@@ -110,8 +88,7 @@ export function readProgram(code: string, streaming: boolean, locations: SourceL
   if (code.length > OPENUI_LIMITS.maxBytes || new TextEncoder().encode(code).length > OPENUI_LIMITS.maxBytes) {
     throw new Rejection('/', 'input_limit', `Program exceeds ${OPENUI_LIMITS.maxBytes} bytes`)
   }
-  // The renderer extracts message sections and markdown fences before parsing.
-  // Only bare DSL may cross this boundary, so both passes see the same program.
+  // Never accept message sections or fences. Validation and rendering must see the same bare DSL.
   const forbidden = /\]\]>openui:|```|<\s*\/?\s*script\b|javascript\s*:/i.exec(code)
   if (forbidden) {
     throw new Rejection('/', 'forbidden_source', 'Scripts, fences and OpenUI message bundles are not allowed', forbidden.index)
@@ -141,12 +118,11 @@ export function readProgram(code: string, streaming: boolean, locations: SourceL
     const pending = streaming && stop === text.length
     const incomplete = autoClose(text.slice(start, stop)).wasIncomplete
     if (incomplete && !pending) throw new Rejection(path, 'syntax', 'Unclosed string or bracket', stop)
-    const expr = checkedExpression(path, rhs, pending)
+    const expr = checkedExpression(id, start, rhs, pending, locations)
     if (incomplete || !expr) break
     // A trailing name may still grow into a reference or a call.
     if (pending && expr.k === 'Ref' && expr.n !== id && !definitions.has(expr.n)) break
     if (definitions.has(id)) throw new Rejection(path, 'duplicate_statement', `Duplicate statement ${id}`, start)
-    locations.record(id, start, expr, rhs, paren, comma)
     definitions.set(id, expr)
     end = stop
   }

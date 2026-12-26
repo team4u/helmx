@@ -1,12 +1,10 @@
-import { createContext, useEffect, useRef, useState, type Dispatch, type ReactNode, type SetStateAction } from 'react'
+import { useState, type Dispatch, type ReactNode, type SetStateAction } from 'react'
 import type { ActionCatalog } from '../program.js'
 import type { UiNoticeLevel } from '@helmx/protocol/browser'
 import { resolveLocalizedText, type HelmxLocale, type LocalizedText } from '@helmx/ui'
 export { formatSpecText, records, str } from './data-format.ts'
 export { isSafeStateKey } from '../data-contract.js'
 export type EvalScope = Record<string, unknown>
-
-export const CardModalFeedbackContext = createContext(false)
 
 export interface SpecRenderContext {
   controlId?: string
@@ -43,12 +41,10 @@ export { isImeComposingEvent as isComposingKey } from '@helmx/ui'
 /** Preserves uncommitted local input across parent re-renders while re-syncing whenever `remote` changes. */
 export function useRemoteSyncedState<T>(remote: T, areEqual: (a: T, b: T) => boolean): [T, Dispatch<SetStateAction<T>>] {
   const [local, setLocal] = useState<T>(remote)
-  const prevRemoteRef = useRef<T>(remote)
-  useEffect(() => {
-    if (!areEqual(prevRemoteRef.current, remote)) {
-      prevRemoteRef.current = remote
-      setLocal(remote)
-    }
-  }, [remote, areEqual])
+  const [previous, setPrevious] = useState(remote)
+  if (!areEqual(previous, remote)) {
+    setPrevious(remote)
+    setLocal(remote)
+  }
   return [local, setLocal]
 }

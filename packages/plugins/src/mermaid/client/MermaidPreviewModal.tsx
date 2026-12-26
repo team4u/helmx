@@ -3,8 +3,8 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } fro
 import {
   Badge, Button, CopyButton, IconButton, LoadingState, ModalDialog, PaneToolbar, SegmentedControl, ZoomPanStage,
 } from '@helmx/ui'
-import { usePluginContext, usePluginLocale, usePluginTranslator } from '@helmx/plugin-client'
-import { getCachedMermaidSvg, renderMermaidPreview, retainMermaidFrame } from './mermaid-preview-render.ts'
+import { usePluginLocale, usePluginTranslator } from '@helmx/plugin-client'
+import { useMermaid } from './use-mermaid.ts'
 import { prepareModalMermaidSvg } from './mermaid-svg.ts'
 import { MermaidFailure } from './MermaidFailure.tsx'
 import { MERMAID_COPY as C, mermaidModalStatus } from './copy.ts'
@@ -15,18 +15,13 @@ const STEP = 0.2
 const clampScale = (v: number): number => Math.min(MAX_SCALE, Math.max(MIN_SCALE, Number(v.toFixed(2))))
 
 export function MermaidPreviewModal({ code, svg, onClose }: { code: string; svg?: string | null; onClose: () => void }): ReactNode {
-  const { theme } = usePluginContext()
   const locale = usePluginLocale()
   const t = usePluginTranslator()
-  const [id] = useState(() => `helmx-mermaid-modal-${Math.random().toString(36).slice(2)}`)
   const [scale, setScale] = useState(1)
   const [offset, setOffset] = useState({ x: 0, y: 0 })
   const [view, setView] = useState<'diagram' | 'source'>('diagram')
-  const [renderedSvg, setRenderedSvg] = useState<string | null>(() => svg ?? getCachedMermaidSvg(theme, code, id))
-  const [error, setError] = useState<string | null>(null)
-  const [retryCount, setRetryCount] = useState(0)
-
-  const lastRef = useRef({ theme, code, retryCount })
+  const { svg: renderedSvg, error, retry } = useMermaid(code, undefined, svg)
+  const prepared = useMemo(() => renderedSvg === undefined ? null : prepareModalMermaidSvg(renderedSvg), [renderedSvg])
   const scaleRef = useRef(scale)
   scaleRef.current = scale
   const stageContainerRef = useRef<HTMLDivElement | null>(null)
@@ -40,40 +35,17 @@ export function MermaidPreviewModal({ code, svg, onClose }: { code: string; svg?
     return true
   }
 
-  useEffect(retainMermaidFrame, [])
-  useEffect(() => {
-    if (svg) { setRenderedSvg(svg); setError(null) }
-  }, [svg])
-
-  useEffect(() => {
-    const prev = lastRef.current
-    const codeChanged = prev.code !== code
-    const changed = prev.theme !== theme || codeChanged || prev.retryCount !== retryCount
-    lastRef.current = { theme, code, retryCount }
-    if (codeChanged) { setScale(1); setOffset({ x: 0, y: 0 }) }
-    if (svg && !changed) return
-    if (changed) { setRenderedSvg(null); setError(null) }
-    let cancelled = false
-    const stale = (): boolean => cancelled
-    void (async () => {
-      try {
-        const out = await renderMermaidPreview({ theme, id, code, isStale: stale, isVisible: () => true })
-        if (!stale()) { setRenderedSvg(out); setError(null) }
-      } catch (err) {
-        if (!stale()) { setRenderedSvg(null); setError(err instanceof Error ? err.message : String(err)) }
-      }
-    })()
-    return () => { cancelled = true }
-  }, [code, id, svg, theme, retryCount])
-
-  const prepared = useMemo(() => (renderedSvg !== null ? prepareModalMermaidSvg(renderedSvg) : null), [renderedSvg])
-
   useEffect(() => {
     if (view !== 'diagram' || prepared === null) { autoFocusedStageRef.current = false; return }
     if (!autoFocusedStageRef.current) focusStage()
   }, [view, prepared])
 
   const resetView = useCallback(() => { scaleRef.current = 1; setScale(1); setOffset({ x: 0, y: 0 }) }, [])
+  const previousCode = useRef(code)
+  useEffect(() => {
+    if (previousCode.current !== code) resetView()
+    previousCode.current = code
+  }, [code, resetView])
   const zoomBy = useCallback((d: number) => {
     const cur = scaleRef.current
     const next = clampScale(cur + d)
@@ -124,9 +96,9 @@ export function MermaidPreviewModal({ code, svg, onClose }: { code: string; svg?
             <div className="mermaid-svg-layer" dangerouslySetInnerHTML={{ __html: prepared.svg }} />
           </ZoomPanStage>
         </div>
-      ) : error !== null ? (
+      ) : error !== undefined ? (
         <div className="mermaid-modal-status">
-          <MermaidFailure message={error} retry={() => { setError(null); setRenderedSvg(null); setRetryCount(n => n + 1) }} />
+          <MermaidFailure message={error} retry={retry} />
         </div>
       ) : (
         <div className="mermaid-modal-status">

@@ -1,5 +1,11 @@
 import { createHash } from 'node:crypto'
-import { HelmxError, s, type HelmxPluginContext, type Infer } from '@helmx/protocol'
+import { dirname } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { HelmxError, s, type HelmxPluginContext, type Infer, type LocalizedText, type PluginDefinition, type Schema } from '@helmx/protocol'
+import { loadManagedSkillAsset, resolvePluginClientAssets } from './asset-paths.js'
+
+const readOnly = { visibility: 'public', idempotent: true, readOnly: true, exposeToPrompt: false } as const
+const client = (name: string) => ({ module: 'index.tsx', export: name })
 
 interface Diagnostic {
   code: string
@@ -31,7 +37,7 @@ export function registerCardPresentation<L extends string>(ctx: HelmxPluginConte
     warnings: s.array(s.string()), instruction: s.string(),
   })
   ctx.action<Infer<typeof input>, Infer<typeof receipt>>({
-    id: 'present', visibility: 'public', idempotent: true, readOnly: true, exposeToPrompt: false,
+    id: 'present', ...readOnly,
     description: `${options.description} The Web answer uses this exact input on success. Fix diagnostics before retrying. Never repeat a successful card as a fence.`,
     exposeAsTool: { name: options.tool, replay: 'safe' },
     inputSchema: input, outputSchema: receipt, presentationMetaSchema: receipt,
@@ -55,6 +61,52 @@ export function registerCardPresentation<L extends string>(ctx: HelmxPluginConte
   })
   ctx.ui.toolView({
     id: 'present', actionId: 'present', toolNames: [options.tool], replaceRow: true, placement: 'answer',
-    client: { module: 'index.tsx', export: 'CardAnswer' },
+    client: client('CardAnswer'),
   })
+}
+
+/** Presentation and validation share a checker, but only the validator accepts optional flags. */
+export function cardPlugin<L extends string, Input, Output extends { ok: boolean; issues: readonly Diagnostic[] }>(spec: {
+  dir: string
+  name: LocalizedText
+  icon: string
+  description: LocalizedText
+  dependencies: string[]
+  languages: readonly [L, ...L[]]
+  block: { id: string; component: string }
+  panel: { id: string; component: string; order: number }
+  presentation: { tool: string; description: string }
+  skill: { id: string; files?: string[]; references: () => Record<string, string> }
+  validator: { id: string; description: string; cli: string; inputSchema: Schema<Input>; outputSchema: Schema<Output> }
+  validate: (input: Input | { code: string; language: L }, ctx: HelmxPluginContext) => Output
+}): PluginDefinition {
+  const { dir, name, icon, description, languages, block, panel, skill, validator } = spec
+  const id = `builtin:${dir}`
+  const assets = resolvePluginClientAssets(id, dir, `${dir}_client_missing`)
+  const pkg = dirname(dirname(fileURLToPath(import.meta.url)))
+  return {
+    id, name, icon, description, version: '0.1.0', ...assets,
+    ...(!assets.prebuiltClientDir && { npmDependencies: Object.fromEntries(spec.dependencies.map(dep => [dep, pkg])) }),
+    definePlugin(ctx) {
+      const validate = (input: Input | { code: string; language: L }) => spec.validate(input, ctx)
+      registerCardPresentation(ctx, { ...spec.presentation, languages, validate })
+      ctx.ui.markdownCodeBlock({ id: block.id, languages: [...languages], client: client(block.component) })
+      ctx.ui.workbenchPanel({ id: panel.id, label: name, icon, order: panel.order, client: client(panel.component) })
+      const { cli, ...action } = validator
+      ctx.action<Input, Output>({
+        ...action, ...readOnly, handler: validate,
+        cli: { command: [dir, 'validate'], description: cli, positional: [{ field: 'code', required: true }] },
+      })
+      ctx.service({
+        id: `${skill.id}-skill`,
+        async start() {
+          const asset = loadManagedSkillAsset({
+            pluginId: id, skillId: skill.id, relativeDir: `${dir}/skill`, references: skill.files, missingErrorCode: `${dir}_skill_missing`,
+          })
+          await ctx.host.skills.ensureSkill({ ...asset, references: { ...asset.references, ...skill.references() } })
+        },
+        async stop() {},
+      })
+    },
+  }
 }

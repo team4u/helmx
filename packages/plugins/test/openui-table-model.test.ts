@@ -98,16 +98,18 @@ test('resolveRowKeys/readRowPath: rowKey 优先、无稳定键回退索引并标
 })
 
 test('排序：数值按数值、日期按时间、文本按 locale 排序，缺失值恒排末尾', () => {
-  assert.ok(compareCellValues(300.5, 1200, 'number', 'en') < 0)
-  assert.ok(compareCellValues('1,200', '300.5', 'number', 'en') > 0, '千分位字符串按数值比较')
-  assert.ok(compareCellValues(null, -1, 'number', 'en') > 0, 'null 排末尾')
-  assert.ok(compareCellValues(undefined, null, 'number', 'en') === 0)
-  assert.ok(compareCellValues('2026-12-01', '2026-12-03T10:00:00Z', 'date', 'en') < 0)
-  assert.ok(compareCellValues(1_799_000_000_000, '2026-11-01', 'date', 'en') > 0, 'epoch ms 与 ISO 可混比')
-  assert.ok(compareCellValues(1_700_000_000, '2026-11-01', 'date', 'en') < 0, 'epoch 秒自动升为毫秒')
-  assert.ok(compareCellValues('node-2', 'node-10', 'text', 'en') < 0, 'numeric collation')
-  assert.ok(compareCellValues('a', 'B', 'text', 'en') < 0, '大小写不敏感')
-  assert.ok(compareCellValues('2', '10', 'text', 'en') < 0, '纯数字文本仍按数值')
+  for (const [format, left, right, order] of [
+    ['number', 300.5, 1200, -1],
+    ['number', '1,200', '300.5', 1], // 千分位字符串按数值比较
+    ['number', null, -1, 1], // null 排末尾
+    ['number', undefined, null, 0],
+    ['date', '2026-12-01', '2026-12-03T10:00:00Z', -1],
+    ['date', 1_799_000_000_000, '2026-11-01', 1], // epoch ms 与 ISO 可混比
+    ['date', 1_700_000_000, '2026-11-01', -1], // 秒自动升为毫秒
+    ['text', 'node-2', 'node-10', -1], // numeric collation
+    ['text', 'a', 'B', -1], // 大小写不敏感
+    ['text', '2', '10', -1],
+  ] as const) assert.equal(Math.sign(compareCellValues(left, right, format, 'en')), order, `${format}: ${left} vs ${right}`)
   assert.equal(toDateMs('not-a-date'), Number.NaN)
   assert.equal(toNumber('abc'), Number.NaN)
   assert.equal(toNumber('87%'), 87)
@@ -115,23 +117,25 @@ test('排序：数值按数值、日期按时间、文本按 locale 排序，缺
 
 test('搜索与列筛选：即时搜索命中格式化文本、数值范围、日期范围、枚举集合、in 列表', () => {
   const keys = columns.map((c) => ({ key: c.key, format: c.format }))
-  assert.equal(matchesSearch(rows[0]!, 'NODE-A', keys), true)
-  assert.equal(matchesSearch(rows[1]!, 'node-a', keys), false)
-  assert.equal(matchesSearch(rows[0]!, '1,200', keys), true, '按格式化文本命中')
-  assert.equal(matchesSearch(rows[0]!, '2026-12-01', keys), true)
-  assert.equal(matchesSearch(rows[0]!, '', keys), true)
+  const matching = (predicate: (row: typeof rows[number]) => boolean) => rows.filter(predicate).map(row => row.id)
+  for (const [query, expected] of [
+    ['NODE-A', ['a']], ['node-a', ['a']], ['1,200', ['a', 'c']], ['2026-12-01', ['a']], ['', ['a', 'b', 'c']],
+  ] as const) assert.deepEqual(matching(row => matchesSearch(row, query, keys)), expected, query)
 
-  assert.equal(matchesColumnFilter(rows[0]!, 'cost', 'currency', { op: 'gte', value: 1000 }), true)
-  assert.equal(matchesColumnFilter(rows[1]!, 'cost', 'currency', { op: 'gte', value: 1000 }), false)
-  assert.equal(matchesColumnFilter(rows[1]!, 'status', 'text', { op: 'eq', value: new Set(['offline', 'degraded']) }), true)
-  assert.equal(matchesColumnFilter(rows[0]!, 'status', 'text', { op: 'ne', value: 'online' }), false)
-  assert.equal(matchesColumnFilter(rows[2]!, 'cost', 'currency', { op: 'gt', value: 1000 }), true, '字符串数值按数值比较')
-  assert.equal(matchesColumnFilter(rows[0]!, 'startedAt', 'date', { op: 'lt', value: '2026-12-02' }), true)
-  assert.equal(matchesColumnFilter({ d: '2026-11-29T10:00:00Z' }, 'd', 'date', { op: 'lte', value: '2026-11-29' }), false, '日末之后的时刻不算在当天内')
-  assert.equal(matchesColumnFilter({ d: '2026-11-28T10:00:00Z' }, 'd', 'date', { op: 'lte', value: '2026-11-29' }), true)
-  assert.equal(matchesColumnFilter(rows[1]!, 'diskGb', 'number', { op: 'gt', value: 1 }), false, 'null 不满足范围')
-  assert.equal(matchesColumnFilter(rows[0]!, 'status', 'text', { op: 'in', value: ['online', 'x'] }), true)
-  assert.equal(matchesColumnFilter(rows[0]!, 'status', 'text', { op: 'in', value: [] }), false)
+  for (const [key, format, op, value, expected] of [
+    ['cost', 'currency', 'gte', 1000, ['a', 'c']],
+    ['cost', 'currency', 'gt', 1000, ['a', 'c']], // 字符串数值按数值比较
+    ['status', 'text', 'eq', new Set(['offline', 'degraded']), ['b', 'c']],
+    ['status', 'text', 'ne', 'online', ['b', 'c']],
+    ['startedAt', 'date', 'lt', '2026-12-02', ['a', 'c']],
+    ['diskGb', 'number', 'gt', 1, ['a', 'c']], // null 不满足范围
+    ['status', 'text', 'in', ['online', 'x'], ['a']],
+    ['status', 'text', 'in', [], []],
+  ] as const) assert.deepEqual(matching(row => matchesColumnFilter(row, key, format, { op, value })), expected, `${key} ${op}`)
+  for (const day of [28, 29]) {
+    const d = `2026-11-${day}T10:00:00Z`
+    assert.equal(matchesColumnFilter({ d }, 'd', 'date', { op: 'lte', value: '2026-11-29' }), day === 28, d)
+  }
 
   const en = enumValues(rows, 'status', 'text')
   assert.deepEqual(en, { values: ['online', 'offline', 'degraded'], truncated: false })
@@ -142,12 +146,10 @@ test('搜索与列筛选：即时搜索命中格式化文本、数值范围、�
 })
 
 test('外部联动 filter：value 等于 allValue 或通配符时不过滤，否则严格按字段等值', () => {
-  const all = { field: 'status', value: 'all', allValue: 'all' }
-  assert.equal(rows.filter((r) => matchesExternalFilter(r, all)).length, 3)
-  assert.equal(rows.filter((r) => matchesExternalFilter(r, { field: 'status', value: '*', allValue: '*' })).length, 3)
-  assert.equal(rows.filter((r) => matchesExternalFilter(r, { field: 'status', value: null, allValue: 'all' })).length, 3, 'null 视为不过滤')
-  assert.equal(rows.filter((r) => matchesExternalFilter(r, { field: 'status', value: 'online', allValue: 'all' })).length, 1)
-  assert.equal(rows.filter((r) => matchesExternalFilter(r, null)).length, 3)
+  for (const [value, allValue, count] of [['all', 'all', 3], ['*', '*', 3], [null, 'all', 3], ['online', 'all', 1]] as const) {
+    assert.equal(rows.filter(row => matchesExternalFilter(row, { field: 'status', value, allValue })).length, count, String(value))
+  }
+  assert.equal(rows.filter(row => matchesExternalFilter(row, null)).length, 3)
   assert.equal(matchesExternalFilter({ id: 7 }, { field: 'id', value: '7', allValue: 'all' }), true, '数值/字符串等值宽松比较')
 })
 
@@ -170,20 +172,14 @@ test('分页与汇总：pageSlice 夹取页码、汇总 sum/avg/count/min/max �
   assert.equal(withSeven.pageSizeOptions[0], 7, 'pageSize 不在选项中时补入')
   assert.equal(DEFAULT_PAGE_SIZE, 10)
 
-  const summary = computeSummary(rows, [
-    { key: 'cost', agg: 'sum' },
-    { key: 'cost', agg: 'avg' },
-    { key: 'diskGb', agg: 'count' },
-    { key: 'diskGb', agg: 'max' },
-    { key: 'cost', agg: 'min' },
-    { key: 'name', agg: 'sum' },
-    { key: 'nope', agg: 'sum' },
-    { key: 'cost', agg: 'bogus' },
-  ])
-  assert.deepEqual(summary.cells.map((c) => [c.key, c.kind, c.value]), [
-    ['cost', 'sum', 2700.5], ['cost', 'avg', 900.1666666666666], ['diskGb', 'count', 2], ['diskGb', 'max', 512], ['cost', 'min', 300.5], ['name', 'sum', undefined],
-    ['nope', 'sum', undefined],
-  ], '汇总字段不要求是可见列；非数值/缺列汇总为 undefined')
+  // 汇总字段不要求是可见列，非数值/缺列汇总为 undefined。
+  const expected = [
+    ['cost', 'sum', 2700.5], ['cost', 'avg', 900.1666666666666], ['diskGb', 'count', 2],
+    ['diskGb', 'max', 512], ['cost', 'min', 300.5], ['name', 'sum', undefined], ['nope', 'sum', undefined],
+  ] as const
+  const rules = expected.map(([key, agg]) => ({ key, agg }))
+  const summary = computeSummary(rows, [...rules, { key: 'cost', agg: 'bogus' }])
+  assert.deepEqual(summary.cells.map(c => [c.key, c.kind, c.value]), expected)
   assert.equal(computeSummary(rows, 'nope').cells.length, 0)
 })
 
@@ -235,23 +231,17 @@ test('格式化：金额/百分比/日期/字节/耗时/compact 随 locale 且�
   assert.equal(cell(isoMs, 'datetime').length > 10, true, 'datetime 含时间')
   assert.match(cell(isoMs, 'date'), /2025/, 'date 为本地短日期')
   assert.equal(cell('2026-12-03', 'date'), cell(new Date(2026, 11, 3).getTime(), 'date'), 'YYYY-MM-DD 按本地午夜不跳日')
-  assert.equal(cell(1536, 'bytes'), '1.5 KiB')
-  assert.equal(cell(2 * 1024 ** 3, 'bytes'), '2.0 GiB')
-  assert.equal(cell(500, 'bytes'), '500 B')
-  assert.equal(cell(1530, 'duration'), '1.5s')
-  assert.equal(cell(72_000, 'duration'), '1m12s')
-  assert.equal(cell(3_600_000, 'duration'), '1h0m')
-  assert.equal(cell(1_234_567, 'compact'), '1.2M')
+  for (const [format, values, expected] of [
+    ['bytes', [1536, 2 * 1024 ** 3, 500], ['1.5 KiB', '2.0 GiB', '500 B']],
+    ['duration', [1530, 72_000, 3_600_000], ['1.5s', '1m12s', '1h0m']],
+    ['compact', [1_234_567], ['1.2M']],
+  ] as const) assert.deepEqual(values.map(value => cell(value, format)), expected, format)
   assert.equal(cell({ a: 1 }, 'text'), '{"a":1}')
 })
 
 test('Badge 语义与选择集：状态推断、单键切换、刷新后清理陈旧键', () => {
-  assert.equal(inferBadgeTone('online'), 'ok')
-  assert.equal(inferBadgeTone('running'), 'accent')
-  assert.equal(inferBadgeTone('failed'), 'err')
-  assert.equal(inferBadgeTone('Pending'), 'warn')
-  assert.equal(inferBadgeTone('whatever'), 'neutral')
-  assert.equal(inferBadgeTone(null), 'neutral')
+  assert.deepEqual(['online', 'running', 'failed', 'Pending', 'whatever', null].map(inferBadgeTone),
+    ['ok', 'accent', 'err', 'warn', 'neutral', 'neutral'])
 
   let selected: ReadonlySet<string> = new Set(['a'])
   selected = toggleSelection(selected, 'b')

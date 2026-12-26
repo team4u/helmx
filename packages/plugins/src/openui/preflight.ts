@@ -1,6 +1,6 @@
 import { Rejection, SourceLocations, type Issue } from './diagnostics.js'
-import { createParser, type ASTNode, type Library } from '@openuidev/lang-core'
-import { checkDeclarations, type ActionCatalog } from './preflight-actions.js'
+import { createParser, type ASTNode, type Library, type ParseResult, type Parser } from '@openuidev/lang-core'
+import { checkDeclarations, resolveAlias, type ActionCatalog } from './preflight-actions.js'
 import type { DataSize } from './state-data.js'
 import { OPENUI_LIMITS, readProgram } from './preflight-source.js'
 
@@ -339,7 +339,11 @@ function inspect(definitions: Map<string, ASTNode>, library: Library, streaming:
   return { nodes: total.nodes, depth: total.depth, components: [...components], calls }
 }
 
+// Only compiled parameter maps are shared. Every card has its own statements and state.
+const parsers = new WeakMap<Library, Parser>()
+
 type Analysis = ReturnType<typeof checkDeclarations> & {
+  parsed: ParseResult
   locations: SourceLocations
   checkState(state: ReadonlyMap<string, DataSize>): void
 }
@@ -347,9 +351,14 @@ type Analysis = ReturnType<typeof checkDeclarations> & {
 export function preflight(code: string, library: Library, streaming = false, catalog?: ActionCatalog) {
   const issues: Issue[] = []
   const locations = new SourceLocations(code)
-  const result = { program: '', issues, nodes: 0, depth: 0, components: [] as string[], analysis: undefined as Analysis | undefined }
+  const result = { program: '', pendingTitle: undefined as string | undefined, issues, nodes: 0, depth: 0, components: [] as string[], analysis: undefined as Analysis | undefined }
   try {
     const { definitions, program, pending } = readProgram(code, streaming, locations)
+    // Pending titles must come from a complete literal, never from evaluating a partial expression.
+    const root = definitions.get('root')
+    const title = root?.k === 'Comp' && root.name === 'Card' ? root.args[1] : undefined
+    const literal = title?.k === 'Ref' ? definitions.get(title.n) : title
+    if (literal?.k === 'Str') result.pendingTitle = literal.v.trim().slice(0, 80)
     if (pending) issues.push(locations.issue(new Rejection('/', 'incomplete', 'Waiting for the rest of the statement', code.length), 'warning'))
     if (!definitions.size) {
       if (!streaming) throw new Rejection('/', 'no-root', 'Expected an OpenUI program')
@@ -357,13 +366,7 @@ export function preflight(code: string, library: Library, streaming = false, cat
     }
     const { nodes, depth, components, calls } = inspect(definitions, library, streaming)
     Object.assign(result, { nodes, depth, components })
-    result.analysis = {
-      locations,
-      ...checkDeclarations(definitions, calls, library, streaming, catalog),
-      checkState: state => {
-        inspect(definitions, library, streaming, state)
-      },
-    }
+    const declarations = checkDeclarations(definitions, calls, library, streaming, catalog)
     // createParser can evaluate state defaults. Only call it after checking the
     // entire graph, including unreachable statements and both ternary branches.
     const schema = library.toJSONSchema()
@@ -376,8 +379,7 @@ export function preflight(code: string, library: Library, streaming = false, cat
       if (args.length > keys.length) throw new Rejection(path, 'excess-args', `${name} takes at most ${keys.length} arguments`, args[keys.length])
       const shape = fn ? (library.actions?.[name] ?? library.functions?.[name])?.params.shape : library.components[name]?.props.shape
       for (const [i, key] of keys.entries()) {
-        let arg = args[i]
-        while (arg?.k === 'Ref') arg = definitions.get(arg.n)
+        const arg = args[i] && resolveAlias(definitions, args[i])
         const required = def?.required?.includes(key) && (def.properties?.[key] as { default?: unknown })?.default === undefined
         if (i >= args.length && required) throw new Rejection(`${path}/${key}`, 'missing-required', `${name} requires ${key}`, call)
         if (arg?.k === 'Str' || arg?.k === 'Num' || arg?.k === 'Bool' || (arg?.k === 'Null' && required)) {
@@ -386,15 +388,26 @@ export function preflight(code: string, library: Library, streaming = false, cat
         }
       }
     }
-    const { meta } = createParser(schema, library.root).parse(program)
+    let parser = parsers.get(library)
+    if (!parser) {
+      parser = createParser(schema, library.root)
+      parsers.set(library, parser)
+    }
+    const parsed = parser.parse(program)
+    const { meta } = parsed
     for (const { code, message, path, statementId, severity } of meta.errors) {
       issues.push(locations.issue(new Rejection(`/${statementId ?? 'root'}${path}`, code, message), severity))
     }
     if (meta.incomplete || (!streaming && meta.unresolved.length))
       throw new Rejection('/', 'unresolved', 'Incomplete or unresolved program')
-    if (!issues.some(i => i.severity === 'error') && (!streaming || definitions.has('root'))) result.program = program
-    else if (streaming && !definitions.has('root')) {
+    if (streaming && !definitions.has('root')) {
       for (const issue of issues) if (issue.code === 'no-root') issue.severity = 'warning'
+    } else if (!issues.some(i => i.severity === 'error')) {
+      result.program = program
+      result.analysis = {
+        ...declarations, parsed, locations,
+        checkState: state => { inspect(definitions, library, streaming, state) },
+      }
     }
   } catch (error) {
     const rejection =

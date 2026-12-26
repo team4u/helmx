@@ -68,12 +68,20 @@ function mount(t: TestContext, detached = false) {
     })
     return [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')]
   }
+  const click = (label: string | RegExp, root: ParentNode = container) => React.act(async () => buttonByText(root, label).click())
+  async function choose(label: string, also?: string) {
+    const items = await openMenu()
+    const item = items.find(button => button.textContent === label)
+    if (also) assert.ok(items.some(button => button.textContent === also), also)
+    assert.ok(item, label)
+    await React.act(async () => item.click())
+  }
   t.onTestFinished(() => { React.act(() => root.unmount()); container.remove(); vi.unstubAllGlobals(); resetHappyDom() })
-  return { render, container, opens, store, openMenu, sends }
+  return { render, container, opens, store, openMenu, sends, choose, click }
 }
 
 test('streaming is inert, interrupted and rejected sources remain literal, closed blocks are independent', async (t) => {
-  const { render, container } = mount(t)
+  const { render, container, click } = mount(t)
   const unsafe = '<img src="https://example.invalid/x" onerror="parent.hack()">'
   await render(<VisualCodeBlock language="visual" code={unsafe} streaming interrupted />)
   assert.match(container.textContent!, /Generating/)
@@ -81,7 +89,7 @@ test('streaming is inert, interrupted and rejected sources remain literal, close
   await render(<VisualCodeBlock language="visual" code={unsafe} interrupted />)
   assert.match(container.textContent!, /stopped/)
   assert.ok(!container.querySelector('pre'))
-  await React.act(async () => buttonByText(container, /^Source$/).click())
+  await click(/^Source$/)
   assert.equal(container.querySelector('code')?.textContent, unsafe)
   await render(<>
     <VisualCodeBlock language="visual" code={code} />
@@ -95,7 +103,7 @@ test('streaming is inert, interrupted and rejected sources remain literal, close
   assert.ok(!container.querySelector('img,#unique-point'))
   assert.match(container.textContent!, /blocked element/i)
   assert.ok(!container.textContent!.includes(unsafe))
-  await React.act(async () => buttonByText(container, /^Source$/).click())
+  await click(/^Source$/)
   assert.deepEqual([...container.querySelectorAll('pre code')].map((n) => n.textContent), [unsafe, code, 'div{display:flex}'])
 })
 
@@ -144,11 +152,9 @@ test('read-only previews expose inspection and copy only', async (t) => {
 })
 
 test('pin opens its scoped workbench, restores only that conversation and requires confirmation for removal', async (t) => {
-  const { render, openMenu, store, container, opens } = mount(t)
+  const { render, choose, store, container, opens, click } = mount(t)
   await render(<VisualCodeBlock language="visual" code={code} conversationId={12} />)
-  const pin = (await openMenu()).find((item) => item.textContent === 'Pin to workbench')
-  assert.ok(pin)
-  await React.act(async () => pin.click())
+  await choose('Pin to workbench')
   const [entry] = store.get<Pin[]>(addr, [])
   assert.ok(entry && entry.code === code)
   assert.deepEqual(opens, [{ tab: 'visual-cards', params: { entryId: entry.id } }])
@@ -157,13 +163,15 @@ test('pin opens its scoped workbench, restores only that conversation and requir
   assert.match(container.textContent!, /No pinned cards/)
   await panel(12)
   assert.match(container.textContent!, /Reservoir capacity/)
-  const remove = container.querySelector<HTMLButtonElement>('button[aria-label="Remove pin"]')
-  assert.ok(remove)
-  await React.act(async () => remove.click())
+  const remove = () => React.act(async () => container.querySelector<HTMLButtonElement>('button[aria-label="Remove pin"]')!.click())
+  await remove()
+  assert.ok(document.querySelector('[role=alertdialog]'))
+  await panel(13)
+  await panel(12)
+  assert.ok(!document.querySelector('[role=alertdialog]'))
+  await remove()
   assert.ok(store.has(addr))
-  const confirm = [...document.querySelectorAll('button')].find((button) => button.textContent === 'Remove pin')
-  assert.ok(confirm)
-  await React.act(async () => confirm.click())
+  await click('Remove pin', document.querySelector('[role=alertdialog]')!)
   assert.ok(!store.has(addr))
   assert.match(container.textContent!, /No pinned cards/)
 })
@@ -174,19 +182,19 @@ test('storage is bounded, strips extra fields, and never trusts restored content
   for (const bad of [null, [{}], [entry, entry], [{ ...entry, language: 'html' }], [{ ...entry, code: 'a'.repeat(65536) }]]) {
     assert.equal(parsePins(bad), undefined)
   }
-  const { store, render, container } = mount(t)
+  const { store, render, container, click } = mount(t)
   store.set(addr, [entry])
   await render(<VisualWorkbenchPanel conversation={makeConversationSummary({ id: 12 })} />)
   assert.ok(!container.querySelector('script,iframe,.visual-frame'))
   assert.ok(!container.querySelector('pre'))
-  await React.act(async () => buttonByText(container, /^Source$/).click())
+  await click(/^Source$/)
   assert.equal(container.querySelector('pre code')?.textContent, entry.code)
   React.act(() => store.evictScope('conv:12'))
   assert.match(container.textContent!, /No pinned cards/)
 })
 
 test('pending titles stay literal, visual details open from the menu button and no card action runs automatically', async t => {
-  const { render, container, openMenu, sends } = mount(t)
+  const { render, container, choose, sends } = mount(t)
   const onOpen = vi.fn()
   const detail = { label: 'Tool details', onOpen }
   await render(<VisualCodeBlock language="svg" code="<svg><title>Wind</title><path" streaming detail={detail} />)
@@ -194,18 +202,14 @@ test('pending titles stay literal, visual details open from the menu button and 
   assert.ok(!container.querySelector('svg title, iframe, button, pre'))
   await render(<VisualCodeBlock language="visual" code={code} conversationId={12} detail={detail} />)
   const trigger = container.querySelector('button')
-  const items = await openMenu()
-  const open = items.find(item => item.textContent === detail.label)
-  assert.ok(open && items.some(item => item.textContent === 'Export HTML'))
-  await React.act(async () => open.click())
+  await choose(detail.label, 'Export HTML')
   assert.ok(onOpen.mock.calls[0]?.[0] === trigger)
   assert.deepEqual(sends, [])
 })
 
 test('visual diagnostics and source copy independently. Only confirmation targets the scoped conversation', async t => {
-  const { render, container, sends } = mount(t)
+  const { render, container, sends, click } = mount(t)
   const invalid = '<section><script>never()</script>```</section>'
-  const click = (name: string, root: ParentNode = container) => React.act(async () => buttonByText(root, name).click())
   await render(<VisualCodeBlock language="visual" code={invalid} conversationId={12} />)
   await withMockClipboard(async ({ copied }) => {
     await click('Copy source')
@@ -232,21 +236,21 @@ test('visual diagnostics and source copy independently. Only confirmation target
 })
 
 test('frame load failures expose a local retry and a separate regeneration request', async t => {
-  const { render, container, sends } = mount(t, true)
+  const { render, container, sends, click } = mount(t, true)
   await render(<VisualCodeBlock language="visual" code={code} conversationId={12} />)
   const frame = container.querySelector('iframe')!
   await React.act(async () => { frame.dispatchEvent(new Event('error')) })
   assert.ok(!container.querySelector('iframe, pre'))
   assert.match(container.textContent!, /Request regeneration/)
-  await React.act(async () => buttonByText(container, 'Technical details').click())
+  await click('Technical details')
   assert.match(container.textContent!, /frame_load_failed/)
-  await React.act(async () => buttonByText(container, 'Render again').click())
+  await click('Render again')
   assert.ok(container.querySelector('iframe') && !container.querySelector('[role="alert"]'))
   assert.deepEqual(sends, [])
 })
 
 test('layout feedback uses only the current reading and original source, with explicit review', async t => {
-  const { render, sends } = mount(t)
+  const { render, sends, click } = mount(t)
   let measure!: (reading: CardMeasurement) => void
   let fail!: () => void
   await render(<CardLayoutPreview isolated source={{ code, language: 'visual', conversationId: 12 }} onClose={() => {}}>
@@ -254,11 +258,11 @@ test('layout feedback uses only the current reading and original source, with ex
   </CardLayoutPreview>)
   const reading = { width: 280, height: 330, smallText: 2, collisions: 0, overflow: 0 }
   await React.act(async () => measure(reading))
-  await React.act(async () => buttonByText(document, 'Request regeneration').click())
+  await click('Request regeneration', document)
   const preview = document.querySelector('[role="dialog"] pre')!.textContent!
   assert.ok(preview.includes(code) && preview.includes('280 × 330') && !preview.includes('private preview content'))
   assert.deepEqual(sends, [])
-  await React.act(async () => buttonByText(document, 'Send request').click())
+  await click('Send request', document)
   assert.deepEqual(sends, [{ conversationId: 12, text: preview, whenBusy: 'followUp' }])
   await React.act(async () => measure({ ...reading, smallText: 0 }))
   assert.doesNotMatch(document.body.textContent!, /Request regeneration/)

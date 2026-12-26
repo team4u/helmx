@@ -27,6 +27,10 @@ function chartRoot(t: TestContext) {
   return { container: view.container, render }
 }
 
+const textsOf = (root: ParentNode, selector: string) => [...root.querySelectorAll(selector)].map(node => node.textContent ?? '')
+const dataRows = (root: ParentNode) => [...root.querySelectorAll('.openui-chart-data-table tbody tr')].map(row => textsOf(row, 'td'))
+const legendValues = (root: ParentNode) => textsOf(root, '.openui-chart-legend-value')
+
 const SALES = [
   { month: 'Jan', revenue: 120, cost: 80, region: 'east' },
   { month: 'Feb', revenue: 0, cost: 60, region: 'east' },
@@ -119,14 +123,14 @@ test('chart-geometry: 折线断点/单调插值不越界/面积/圆弧/热力色
   assert.equal(sparklinePath([1, 2], 100, 30, 2, 5), 'M2 28L98 21.5', 'passing compare scales the line into the same Y domain as the baseline and end dot')
   assert.equal(sparklinePath([null], 100, 30), '')
 
-  const up = trendText(130, 100, undefined)
-  assert.deepEqual([up.direction, up.text], ['up', '+30.0%'])
-  const down = trendText(80, 100, 0)
-  assert.deepEqual([down.direction, down.text], ['down', '-20%'])
-  const fromZero = trendText(5, 0, undefined)
-  assert.deepEqual([fromZero.direction, fromZero.pct, fromZero.text], ['up', null, '+5'])
-  const flat = trendText(5, 5, undefined)
-  assert.equal(flat.direction, 'flat')
+  for (const [value, baseline, decimals, direction, text] of [
+    [130, 100, undefined, 'up', '+30.0%'], [80, 100, 0, 'down', '-20%'], [5, 0, undefined, 'up', '+5'],
+  ] as const) {
+    const trend = trendText(value, baseline, decimals)
+    assert.deepEqual([trend.direction, trend.text], [direction, text])
+    if (!baseline) assert.equal(trend.pct, null)
+  }
+  assert.equal(trendText(5, 5, undefined).direction, 'flat')
 })
 
 /* ------------------------------------------------------------------ rendering */
@@ -141,19 +145,20 @@ test('LineChart: 零值/负值/空值真实绘制、重复 x 标签保留、SR �
   assert.equal(container.querySelectorAll('svg path[stroke]:not([fill="none"])').length, 0, 'lines are stroke-only paths')
   const linePaths = [...container.querySelectorAll('svg path[fill="none"]')]
   assert.equal(linePaths.length, 2)
-  assert.match(linePaths[0]!.getAttribute('d')!, /^M/, 'revenue line exists')
-  assert.equal((linePaths[0]!.getAttribute('d')!.match(/[CL]/g) ?? []).length, 3, 'Jan→Feb (zero) and Apr→May→May segments are drawn; only null breaks')
-  assert.equal(linePaths[0]!.getAttribute('d')!.includes('NaN'), false)
-  assert.equal((linePaths[0]!.getAttribute('d')!.match(/M/g) ?? []).length, 2, 'null value (Mar) breaks the path into two segments')
+  const path = linePaths[0]!.getAttribute('d')!
+  assert.match(path, /^M/, 'revenue line exists')
+  assert.equal((path.match(/[CL]/g) ?? []).length, 3, 'Jan→Feb (zero) and Apr→May→May segments are drawn; only null breaks')
+  assert.equal(path.includes('NaN'), false)
+  assert.equal((path.match(/M/g) ?? []).length, 2, 'null value (Mar) breaks the path into two segments')
   assert.equal(container.querySelectorAll('svg circle').length, 11, '5 present revenue points (incl. zero and negative) + 6 cost points drawn as dots')
-  const texts = [...container.querySelectorAll('svg text')].map((n) => n.textContent ?? '')
+  const texts = textsOf(container, 'svg text')
   assert.equal(texts.filter((s) => s === 'May').length, 2, 'duplicate x labels are kept, not deduplicated')
   for (const s of texts) assert.equal(/NaN|undefined/.test(s), false)
 
   const table = container.querySelector('table.openui-chart-data-table')!
   assert.ok(table !== null && table.classList.contains('sr-only'))
-  assert.deepEqual([...table.querySelectorAll('thead th')].map((n) => n.textContent), ['month', '营收', '成本'])
-  const rows = [...table.querySelectorAll('tbody tr')].map((tr) => [...tr.querySelectorAll('td')].map((n) => n.textContent))
+  assert.deepEqual(textsOf(table, 'thead th'), ['month', '营收', '成本'])
+  const rows = dataRows(container)
   assert.deepEqual(rows[1], ['Feb', '0.00', '60.00'])
   assert.deepEqual(rows[2], ['Mar', '—', '70.00'])
   assert.deepEqual(rows[4], ['May', '-40.00', '55.00'])
@@ -180,16 +185,17 @@ $month = ""`)
 test('LineChart: 图例切换显隐（至少保留一系列）、非法声明显式降级、超限截断提示', (t) => {
   const { container, render } = chartRoot(t)
   render('LineChart', { data: SALES, x: 'month', series: [{ field: 'revenue' }, { field: 'cost' }] })
-  const chips = [...container.querySelectorAll('.openui-chart-legend button')] as HTMLButtonElement[]
+  const legend = () => [...container.querySelectorAll<HTMLButtonElement>('.openui-chart-legend button')]
+  const chips = legend()
   assert.equal(chips.length, 2)
   assert.equal(chips[0]!.getAttribute('aria-pressed'), 'true')
   React.act(() => chips[1]!.click())
-  const afterHide = [...container.querySelectorAll('.openui-chart-legend button')] as HTMLButtonElement[]
+  const afterHide = legend()
   assert.equal(afterHide[1]!.getAttribute('aria-pressed'), 'false')
   assert.equal(container.querySelectorAll('svg path[fill="none"]').length, 1)
   assert.equal(afterHide[1]!.textContent, 'cost', 'the hidden series chip keeps its label')
   React.act(() => afterHide[0]!.click())
-  assert.equal([...container.querySelectorAll('.openui-chart-legend button')][0]!.getAttribute('aria-pressed'), 'true', 'the last visible series cannot be hidden')
+  assert.equal(legend()[0]!.getAttribute('aria-pressed'), 'true', 'the last visible series cannot be hidden')
   assert.equal(container.querySelectorAll('svg path[fill="none"]').length, 1)
 
   render('LineChart', { data: 'not-array', x: 'a', series: [{ label: 'noField' }] })
@@ -219,7 +225,7 @@ trend = LineChart(${JSON.stringify(data)}, "day", [{field:"v",label:"V"}], {show
   for (const h of hits) {
     assert.ok(Number.parseFloat(h.style.left) >= 0 && Number.parseFloat(h.style.left) + Number.parseFloat(h.style.width) <= 100.01, 'all line hit buttons stay inside 0..100%')
   }
-  const xTexts = [...container.querySelectorAll('svg text')].map((n) => n.textContent ?? '').filter((s) => s.startsWith('D'))
+  const xTexts = textsOf(container, 'svg text').filter((s) => s.startsWith('D'))
   assert.ok(xTexts.length <= 9, `labels thinned to <= 9 (got ${xTexts.length})`)
   assert.equal(xTexts.at(-1), 'D20', 'the last label is always kept')
 
@@ -232,22 +238,14 @@ trend = LineChart(${JSON.stringify(data)}, "day", [{field:"v",label:"V"}], {show
   assert.deepEqual(calls, [{ pluginId: 'test:charts', actionId: 'pick', conversationId: 19,
     input: { day: 'D4', value: 3, series: 'v', item: { day: 'D4', v: 3 }, index: 3, source: 'history' } }])
 
-  const key = (k: string) => dom.actKey(plot, k)
-  const activeIndex = () => (document.activeElement as HTMLElement | null)?.dataset['openuiIndex']
-  await key('ArrowRight')
-  assert.equal(activeIndex(), '4')
-  await key('End')
-  assert.equal(activeIndex(), '19')
-  await key('ArrowLeft')
-  assert.equal(activeIndex(), '18')
-  await key('Home')
-  assert.equal(activeIndex(), '0')
-  await key('ArrowDown')
-  assert.equal(activeIndex(), '1')
-  await key('Enter')
+  for (const [key, index] of [['ArrowRight', '4'], ['End', '19'], ['ArrowLeft', '18'], ['Home', '0'], ['ArrowDown', '1']] as const) {
+    await dom.actKey(plot, key)
+    assert.equal((document.activeElement as HTMLElement | null)?.dataset['openuiIndex'], index, key)
+  }
+  await dom.actKey(plot, 'Enter')
   assert.equal(calls.length, 2)
   assert.deepEqual(calls[1]!.input, { day: 'D2', value: 1, series: 'v', item: { day: 'D2', v: 1 }, index: 1, source: 'history' })
-  await key(' ')
+  await dom.actKey(plot, ' ')
   assert.equal(calls.length, 3)
   assert.deepEqual(calls[2], calls[1])
 })
@@ -288,7 +286,7 @@ test('BarChart: 分组/堆叠/横向自动切换、负值向下、yMax 覆盖、
   render('BarChart', { data: SALES, x: 'month', series: [{ field: 'revenue' }, { field: 'cost' }], config: { yMax: 300 } })
   const rects = [...container.querySelectorAll('svg rect')]
   assert.equal(rects.length, 11, '5 present revenue (incl. zero and negative) + 6 cost')
-  const yTexts = [...container.querySelectorAll('svg text')].map((n) => n.textContent ?? '')
+  const yTexts = textsOf(container, 'svg text')
   assert.ok(yTexts.includes('300'), 'explicit yMax is honoured on the axis (without redundant .00 when format is omitted)')
   assert.match(container.textContent ?? '', /1 empty value\(s\)/)
   const axisLine = container.querySelector('svg line.openui-chart-axis-line')!
@@ -333,9 +331,8 @@ donut = DonutChart(parts, "name", "n", {innerLabel:"总计",innerValue:$total,fo
   assert.match(container.textContent ?? '', /1 empty value\(s\)/)
   assert.equal(container.querySelector('.openui-chart-donut-value')!.textContent, '97.00', 'innerValue is evaluated against $total')
   assert.equal(container.querySelector('.openui-chart-donut-label')!.textContent, '总计')
-  const legendValues = [...container.querySelectorAll('.openui-chart-legend-value')].map((n) => n.textContent)
-  assert.deepEqual(legendValues, ['60.00 (60.0%)', '30.00 (30.0%)', '5.00 (5.0%)', '5.00 (5.0%)'], 'legend chips show formatted value + share')
-  const tableRows = [...container.querySelectorAll('.openui-chart-data-table tbody tr')].map((tr) => [...tr.querySelectorAll('td')].map((n) => n.textContent))
+  assert.deepEqual(legendValues(container), ['60.00 (60.0%)', '30.00 (30.0%)', '5.00 (5.0%)', '5.00 (5.0%)'], 'legend chips show formatted value + share')
+  const tableRows = dataRows(container)
   assert.deepEqual(tableRows[0], ['a', '60.00', '60.0%'])
 
   await dom.actClick(paths[1])
@@ -343,9 +340,7 @@ donut = DonutChart(parts, "name", "n", {innerLabel:"总计",innerValue:$total,fo
 
   // Hiding slices re-normalizes visible slices to a complete ring (when 1 remains, single-ring seam-free path)
   const donutLegendBtns = [...container.querySelectorAll('.openui-chart-legend button')] as HTMLButtonElement[]
-  React.act(() => donutLegendBtns[1]!.click())
-  React.act(() => donutLegendBtns[2]!.click())
-  React.act(() => donutLegendBtns[3]!.click())
+  for (const i of [1, 2, 3]) React.act(() => donutLegendBtns[i]!.click())
   const onlyRemaining = container.querySelector('path.openui-chart-slice')!
   assert.ok(onlyRemaining.classList.contains('openui-chart-slice--single'), 'hiding all other slices re-normalizes remaining slice to a full seam-free ring')
 
@@ -368,7 +363,7 @@ test('Sparkline: number 数组与对象数组、空值跳过、compare 基线、
   assert.equal(svg.querySelector('path')!.getAttribute('d'), 'M2 28L79.33 2L118 15')
   assert.equal(svg.querySelectorAll('line.openui-chart-baseline').length, 1, 'compare draws a dashed baseline')
   assert.equal(svg.querySelectorAll('circle').length, 1, 'the last present point is emphasised')
-  assert.deepEqual([...container.querySelectorAll('.openui-chart-data-table tbody tr')].map((tr) => tr.querySelectorAll('td')[1]!.textContent), ['1.00', '—', '3.00', '2.00'])
+  assert.deepEqual(dataRows(container).map(row => row[1]), ['1.00', '—', '3.00', '2.00'])
 
   render('Sparkline', { data: [{ v: 5 }, { v: 7 }], value: 'v' })
   assert.equal(container.querySelector('svg path')!.getAttribute('d'), 'M2 26L98 2', 'default 100x28 sparkline, two points span the full width')
@@ -386,23 +381,24 @@ test('Sparkline: number 数组与对象数组、空值跳过、compare 基线、
 test('Progress: 0..1 与 value/max 比例、多段、越界钳制与 aria-valuetext、负值诊断、striped', (t) => {
   const { container, render } = chartRoot(t)
   render('Progress', { value: 0.42, config: { label: '发布进度' } }, 'zh-CN')
-  const bar = container.querySelector('[role="progressbar"]')!
-  assert.equal(bar.getAttribute('aria-valuenow'), '0.42')
-  assert.equal(bar.getAttribute('aria-valuemax'), '1')
-  assert.match(bar.getAttribute('aria-valuetext')!, /42\.0%/)
-  assert.equal(bar.querySelectorAll('.openui-chart-progress-fill').length, 1)
+  const checkProgress = (now: string, max: string, label: RegExp, fills: number) => {
+    const bar = container.querySelector('[role="progressbar"]')!
+    assert.equal(bar.getAttribute('aria-valuenow'), now)
+    assert.equal(bar.getAttribute('aria-valuemax'), max)
+    assert.match(bar.getAttribute('aria-valuetext')!, label)
+    assert.equal(bar.querySelectorAll('.openui-chart-progress-fill').length, fills)
+    return bar
+  }
+  checkProgress('0.42', '1', /42\.0%/, 1)
   assert.equal(container.querySelector('.openui-chart-progress-value')!.textContent, '42.0%')
 
   render('Progress', { value: 0.5, config: { showValue: false } })
   assert.ok(container.querySelector('.openui-chart-progress-meta') === null, 'omits empty progress header row when neither label nor value is shown')
 
   render('Progress', { value: 7, max: 4, config: { segments: [{ value: 3, tone: 'ok', label: 'done' }, { value: 4, tone: 'warn', label: 'running' }], striped: true } })
-  const multi = container.querySelector('[role="progressbar"]')!
-  assert.equal(multi.querySelectorAll('.openui-chart-progress-fill').length, 2)
-  assert.ok(multi.querySelector('.openui-chart-progress-fill--striped') !== null)
-  assert.equal(multi.getAttribute('aria-valuenow'), '4', 'overflow is clamped to max')
-  assert.match(multi.getAttribute('aria-valuetext')!, /4 \/ 4.*clamped/)
-  assert.deepEqual([...container.querySelectorAll('.openui-chart-legend-value')].map((n) => n.textContent), ['3', '4'])
+  const multi = checkProgress('4', '4', /4 \/ 4.*clamped/, 2)
+  assert.ok(multi.querySelector('.openui-chart-progress-fill--striped'))
+  assert.deepEqual(legendValues(container), ['3', '4'])
 
   render('Progress', { value: 12, max: 4, config: { segments: [{ value: 9 }, { value: 3 }] } })
   assert.deepEqual([...container.querySelectorAll<HTMLElement>('.openui-chart-progress-fill')].map(node => node.style.width), ['75%', '25%'])
@@ -470,20 +466,18 @@ test('Heatmap 网格上限截断与空数据提示', (t) => {
 
 test('Trend: 涨跌与 invert 语义、auto/显式 tone、基线为零显示绝对差、flat 显示 neutral、双语', (t) => {
   const { container, render } = chartRoot(t)
-  render('Trend', { value: 130, baseline: 100, config: { label: '周营收' } })
-  const badge = container.querySelector('.badge')!
-  assert.ok(badge.classList.contains('badge-ok'), 'an increase is good by default')
-  assert.equal(badge.textContent, '+30.0%')
-  assert.equal(container.querySelector('.openui-chart-trend-value')!.textContent, '130.00')
-  assert.match(container.textContent ?? '', /vs baseline 100.00/)
-
-  render('Trend', { value: 130, baseline: 100, config: { invert: true, label: '错误率' } }, 'zh-CN')
-  assert.ok(container.querySelector('.badge')!.classList.contains('badge-err'), 'invert flips good/bad')
-  assert.match(container.textContent ?? '', /相对基线 100/)
-
-  render('Trend', { value: 3, baseline: 0, config: { tone: 'warn' } })
-  assert.equal(container.querySelector('.badge')!.textContent, '+3', 'zero baseline shows the absolute delta instead of a bogus percentage')
-  assert.ok(container.querySelector('.badge')!.classList.contains('badge-warn'))
+  for (const [value, baseline, config, locale, tone, text, caption] of [
+    [130, 100, { label: '周营收' }, 'en', 'ok', '+30.0%', /vs baseline 100.00/],
+    [130, 100, { invert: true, label: '错误率' }, 'zh-CN', 'err', '+30.0%', /相对基线 100/],
+    [3, 0, { tone: 'warn' }, 'en', 'warn', '+3', /vs baseline 0/], // zero baseline shows the absolute delta
+  ] as const) {
+    render('Trend', { value, baseline, config }, locale)
+    const badge = container.querySelector('.badge')!
+    assert.ok(badge.classList.contains(`badge-${tone}`), tone)
+    assert.equal(badge.textContent, text)
+    assert.equal(container.querySelector('.openui-chart-trend-value')!.textContent, `${value}.00`)
+    assert.match(container.textContent!, caption)
+  }
 
   render('Trend', { value: 3, baseline: 3, config: { showDelta: false } })
   assert.ok(container.querySelector('.badge') === null)

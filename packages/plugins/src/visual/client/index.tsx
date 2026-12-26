@@ -9,7 +9,7 @@ import { copy as C } from './copy.ts'
 import { downloadCard } from './document.ts'
 import { Drawing, DrawingPreview } from './Drawing.tsx'
 import { Frame } from './Frame.tsx'
-import { newPin, parsePins, usePins } from './pins.ts'
+import { newPin, parsePins, usePins, type Pin } from './pins.ts'
 import { VisualError, isVisualLanguage, languages } from '../policy.js'
 import { inspectCard, type CardSource } from '../sanitize.js'
 import './styles.css'
@@ -48,9 +48,9 @@ function Card({ language, code, conversationId, readOnlyPreview, panel, detail }
   const canPin = !readOnlyPreview && !panel && conversationId !== undefined
   const [pins, setPins] = usePins(canPin ? conversationId : undefined)
   const { card, layout } = useMemo(() => inspectCard({ language, code }), [language, code])
-  const [failed, setFailed] = useState<typeof card>()
   const [view, setView] = useState<'source' | 'expanded' | 'layout' | null>(null)
-  const onFailure = useCallback(() => { setFailed(card); setView(null) }, [card])
+  const [failed, setFailed] = useState(false)
+  const onFailure = useCallback(() => { setFailed(true); setView(null) }, [])
   const trigger = useRef<HTMLButtonElement>(null)
   const contextMenu = useContextMenuTrigger({ returnFocusSelector: '.visual-more', disabled: view !== null })
   const block = { language, code, conversationId, readOnlyPreview }
@@ -84,6 +84,7 @@ function Card({ language, code, conversationId, readOnlyPreview, panel, detail }
       {detail && <DropdownMenu.Item icon="info" onSelect={() => { if (trigger.current) detail.onOpen(trigger.current) }}>{detail.label}</DropdownMenu.Item>}
     </>
   )
+  const expanded = <Frame card={card} expanded onFailure={onFailure} />
   const menu = (
     <DropdownMenu>
       <DropdownMenu.Trigger asChild>
@@ -96,8 +97,8 @@ function Card({ language, code, conversationId, readOnlyPreview, panel, detail }
     <CardSurface className="visual-card" actions={menu}
       data-swipe-ignore="true" {...contextMenu.triggerProps}>
       <PointDropdownMenu {...contextMenu.menuProps} aria-label={t(C.more)}>{items}</PointDropdownMenu>
-      {failed === card ? <CodeBlockView.Failure {...block} summary={t(C.failed)} diagnostic={`frame_load_failed · ${t(C.failed)}`}
-        retry={() => setFailed(undefined)} /> : <Drawing card={card} layout={layout} onFailure={onFailure} />}
+      {failed ? <CodeBlockView.Failure {...block} summary={t(C.failed)} diagnostic={`frame_load_failed · ${t(C.failed)}`}
+        retry={() => setFailed(false)} /> : <Drawing card={card} layout={layout} onFailure={onFailure} />}
       {view === 'layout' && <DrawingPreview card={card} layout={layout} source={{ language, code, conversationId }} onClose={() => setView(null)} />}
       {(view === 'expanded' || view === 'source') && (
         <ModalDialog open dockable onClose={() => setView(null)} title={view === 'source' ? t(C.source) : title}
@@ -105,9 +106,9 @@ function Card({ language, code, conversationId, readOnlyPreview, panel, detail }
           headerActions={<CopyButton text={code} label={t(C.copy)} responsiveLabel />}>
           {view === 'source' ? <Source code={code} /> : card.size ? (
             <ZoomPanStage intrinsicSize={card.size} aria-label={title} allowUpscale maxUpscale={Infinity} doubleTapToggleZoom showControls>
-              <Frame card={card} expanded onFailure={onFailure} />
+              {expanded}
             </ZoomPanStage>
-          ) : <Frame card={card} expanded onFailure={onFailure} />}
+          ) : expanded}
         </ModalDialog>
       )}
     </CardSurface>
@@ -117,31 +118,28 @@ function Card({ language, code, conversationId, readOnlyPreview, panel, detail }
 export function VisualWorkbenchPanel({ conversation, params }: Partial<WorkbenchPanelProps>) {
   const ctx = usePluginContext()
   const conversationId = conversation?.id ?? ctx.conversationId
-  const entryId = typeof params?.entryId === 'string' ? params.entryId : ''
-  return <Panel key={conversationId} conversationId={conversationId} entryId={entryId} />
-}
-
-function Panel({ conversationId, entryId }: { conversationId?: number; entryId: string }) {
-  const ctx = usePluginContext()
+  const entryId = params?.entryId
   const t = usePluginTranslator()
   const [pins, setPins, clear] = usePins(conversationId)
-  const [pending, setPending] = useState<string>()
+  const [pending, setPending] = useState<Pin>()
   const active = pins.find((pin) => pin.id === entryId) ?? pins[0]
+  if (pending && pending !== active) setPending(undefined)
   if (!active) return <EmptyState compact title={t(C.empty)} hint={t(C.hint)} />
   return (
-    <div className="visual-panel">
+    <div className="visual-panel" key={conversationId}>
       <PaneToolbar label={t(C.preview)} density="compact"
         meta={<Select size="sm" aria-label={t(C.preview)} value={active.id} onChange={(event) => ctx.openWorkbench('visual-cards', { entryId: event.target.value })}
           options={pins.map(({ id, title }, i) => ({ value: id, label: `${pins.length - i} · ${title}` }))} />}
-        actions={<IconButton size="sm" label={t(C.remove)} icon="trash-2" onClick={() => setPending(active.id)} />} />
-      <CodeBlockView.Boundary key={active.id} code={active.code} language={active.language} conversationId={conversationId}>
+        actions={<IconButton size="sm" label={t(C.remove)} icon="trash-2" onClick={() => setPending(active)} />} />
+      <CodeBlockView.Boundary key={`${conversationId}:${active.id}:${active.language}:${active.code}`} code={active.code} language={active.language} conversationId={conversationId}>
         <Card code={active.code} language={active.language} conversationId={conversationId} panel />
       </CodeBlockView.Boundary>
-      <ConfirmDialog open={pending === active.id} danger onOpenChange={(open) => { if (!open) setPending(undefined) }}
+      <ConfirmDialog open={pending === active} danger onOpenChange={(open) => { if (!open) setPending(undefined) }}
         title={t(C.confirm)} description={t(C.keep)} confirmText={t(C.remove)} onCancel={() => setPending(undefined)}
         onConfirm={() => {
+          if (pending !== active) return
           if (pins.length === 1) clear()
-          else setPins((current) => current.filter((p) => p.id !== pending))
+          else setPins((current) => current.filter((p) => p.id !== pending.id))
           setPending(undefined)
         }} />
     </div>

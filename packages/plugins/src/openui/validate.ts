@@ -3,6 +3,7 @@ import { evaluate, walkAST, type ASTNode, type EvaluationContext } from '@openui
 import { actionKey } from './data-contract.js'
 import { Rejection } from './diagnostics.js'
 import { library } from './library.js'
+import { resolveAlias } from './preflight-actions.js'
 import { OPENUI_LIMITS } from './preflight.js'
 import { inspectProgram, type ActionCatalog } from './program.js'
 import { SPEC_LIMITS } from './spec-contract.js'
@@ -34,12 +35,8 @@ function constant(node: ASTNode, definitions: Map<string, ASTNode>): unknown {
 const checkInput: NonNullable<ActionCatalog['checkInput']> = (manifest, input, definitions, path, call) => {
   if (input?.k === 'Comp') return // @Event("form") supplies the entire object
   const partial = new Set<unknown>([undefined])
-  function resolve(node: ASTNode) {
-    while (node.k === 'Ref' && definitions.has(node.n)) node = definitions.get(node.n)!
-    return node
-  }
   function read(raw: ASTNode): unknown {
-    const node = resolve(raw)
+    const node = resolveAlias(definitions, raw)
     switch (node.k) {
       case 'Str': case 'Bool': case 'Num': return node.v
       case 'Null': return null
@@ -68,7 +65,7 @@ const checkInput: NonNullable<ActionCatalog['checkInput']> = (manifest, input, d
     const next: ASTNode | undefined = source.k === 'Obj' ? source.entries.find(([k]) => k === key)?.[1]
       : source.k === 'Arr' ? source.els[Number(key)] : undefined
     if (!next) break
-    source = resolve(next)
+    source = resolveAlias(definitions, next)
   }
   const reason = issue.keyword === 'boolean' ? 'field is not allowed' : issue.message ?? 'invalid value'
   throw new Rejection(`${path}/input${location}`, 'invalid_input', `Action input${location} ${reason}`, source,

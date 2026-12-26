@@ -8,6 +8,7 @@ import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
 import { test, type TestContext } from 'vitest'
 import { deferred } from '@helmx/test-kit'
+import { buttonByText, withMockClipboard } from '@helmx/test-kit/dom'
 import type { ElementNode } from '@openuidev/lang-core'
 import type { EvalScope, SpecRenderContext } from '../src/openui/client/primitive-context.js'
 import { setupOpenUiClient } from './helpers/openui-client.js'
@@ -86,6 +87,21 @@ const setInput = (input: HTMLInputElement, value: string) => React.act(() => {
   input.dispatchEvent(new Event('input', { bubbles: true }))
 })
 const findButton = (root: HTMLElement, text: string) => [...root.querySelectorAll('button')].find((b) => (b.textContent ?? '').trim() === text || b.getAttribute('aria-label') === text)
+function confirmAction(ctx: ReturnType<typeof makeCtx>, root: HTMLElement, label: string, prompt?: string) {
+  const before = ctx.dispatches.length
+  const button = findButton(root, label)
+  assert.ok(button, label)
+  for (const choice of ['Cancel', 'Confirm']) {
+    click(button)
+    const dialog = document.querySelector('[role="alertdialog"]')
+    assert.ok(dialog, label)
+    if (prompt) assert.ok(dialog.textContent?.includes(prompt), prompt)
+    assert.equal(ctx.dispatches.length, before, '确认前不派发')
+    click(buttonByText(dialog, choice))
+    assert.equal(ctx.dispatches.length, before + Number(choice === 'Confirm'), choice)
+  }
+  return ctx.dispatches[before]!
+}
 const textOf = (el: Element | null) => el?.textContent ?? ''
 
 test('基础渲染：列推断、格式化、Badge/进度条、summary 行、空表与行数上限提示', (t) => {
@@ -133,14 +149,15 @@ test('排序：表头点击切换 asc/desc/none，数值与日期按类型比较
   const sortBtn = (label: string) => [...container.querySelectorAll('.openui-th-btn')].find((b) => (b.textContent ?? '').includes(label))!
   const firstCell = () => container.querySelector('tbody tr.openui-row td:nth-child(3)')?.textContent ?? ''
   assert.ok(firstCell() === '$1,200.00')
-  click(sortBtn('Cost'))
-  assert.ok(container.querySelector('th[aria-sort]')?.getAttribute('aria-sort') === 'ascending')
-  assert.ok(firstCell() === '$3.00', '数值升序（不是字符串比较）')
-  click(sortBtn('Cost'))
-  assert.ok(container.querySelector('th[aria-sort]')?.getAttribute('aria-sort') === 'descending')
-  assert.ok(firstCell() === '$1,200.00')
-  click(sortBtn('Cost'))
-  assert.ok(container.querySelector('th[aria-sort]') === null, '第三次点击清除排序')
+  for (const [order, first] of [
+    ['ascending', '$3.00'], // 数值升序（不是字符串比较）
+    ['descending', '$1,200.00'],
+    [undefined, '$1,200.00'], // 第三次点击清除排序
+  ] as const) {
+    click(sortBtn('Cost'))
+    assert.equal(container.querySelector('th[aria-sort]')?.getAttribute('aria-sort'), order)
+    assert.equal(firstCell(), first)
+  }
   click(sortBtn('Started'))
   assert.ok(container.querySelector('tbody tr.openui-row td:nth-child(1)')?.textContent === 'node-h', '日期升序（diskGb 列因 progress 不参与）')
   render({ rowKey: 'id', rows, columns: [{ key: 'name', label: 'Name' }], defaultSort: { key: 'name', order: 'desc' }, sortable: true })
@@ -175,29 +192,24 @@ test('即时搜索与列筛选：搜索即筛、枚举多选、数值范围、�
   assert.ok(container.querySelector('.openui-filter-panel') === null, '应用后面板收起')
   assert.ok(filterBtns[0]!.getAttribute('aria-pressed') === 'true')
 
-  click(filterBtns[1]!)
-  const [min, max] = [...container.querySelectorAll('.openui-filter-range input')] as HTMLInputElement[]
-  setInput(min!, '50')
-  setInput(max!, '1300')
-  click(findButton(container, 'Apply')!)
-  assert.ok(rowCount(container) === 3, 'online 且 50..1300 → a(1200)/d(99)/e(50)')
-  click(filterBtns[1]!)
-  const [min2, max2] = [...container.querySelectorAll('.openui-filter-range input')] as HTMLInputElement[]
-  assert.ok(min2!.value === '50', '重新打开时回显生效中的范围')
-  assert.ok(max2!.value === '1300')
-  setInput(min2!, '500')
-  setInput(max2!, '100')
-  click(findButton(container, 'Apply')!)
-  assert.ok(rowCount(container) === 0, 'min > max 得到空结果（诚实为空，不静默交换）')
+  const range = (index: number, lower: string, upper?: string, previous?: string[]) => {
+    click(filterBtns[index]!)
+    const fields = [...container.querySelectorAll<HTMLInputElement>('.openui-filter-range input')]
+    if (previous) assert.deepEqual(fields.map(input => input.value), previous, '重新打开时回显生效中的范围')
+    setInput(fields[0]!, lower)
+    if (upper) setInput(fields[1]!, upper)
+    click(findButton(container, 'Apply')!)
+  }
+  range(1, '50', '1300')
+  assert.equal(rowCount(container), 3, 'online 且 50..1300 → a(1200)/d(99)/e(50)')
+  range(1, '500', '100', ['50', '1300'])
+  assert.equal(rowCount(container), 0, 'min > max 得到空结果（诚实为空，不静默交换）')
   assert.match(bodyText(container), /No rows match the current filters/)
   click(filterBtns[1]!)
   click(findButton(container, 'Clear filter')!)
   assert.ok(rowCount(container) === 4, '清除 cost 筛选后仍保留 status 筛选')
 
-  click(filterBtns[2]!)
-  const [from] = [...container.querySelectorAll('.openui-filter-range input')] as HTMLInputElement[]
-  setInput(from!, '2026-09-01')
-  click(findButton(container, 'Apply')!)
+  range(2, '2026-09-01')
   assert.ok(rowCount(container) === 3, 'online 且 9 月之后：a(12-01)、d(10-01)、e(09-01)')
   assert.match(textOf(container.querySelector('.openui-toolbar-meta')), /2/, '活动筛选计数')
 })
@@ -247,28 +259,20 @@ test('多选/批量：全选半选反选、跨页保留、危险批量经 Confir
   }, ctx)
   assert.equal(ctx.dispatches.length, 0)
   assert.ok(rowCount(container) === 3)
-  const headBox = container.querySelector('thead [role="checkbox"]') as HTMLButtonElement
-  assert.ok(headBox.getAttribute('aria-checked') === 'false')
-  const rowBoxes = () => [...container.querySelectorAll('tbody [role="checkbox"]')] as HTMLButtonElement[]
-  click(rowBoxes()[0]!)
-  assert.ok(headBox.getAttribute('aria-checked') === 'mixed', '半选')
-  assert.ok((ctx.state['selected'] as string[]).join(',') === 'a')
-  click(headBox)
-  assert.ok(headBox.getAttribute('aria-checked') === 'true')
-  assert.ok((ctx.state['selected'] as string[]).join(',') === 'a,b,c')
+  const headBox = container.querySelector('thead [role="checkbox"]')!
+  const rowBoxes = () => [...container.querySelectorAll('tbody [role="checkbox"]')]
+  assert.equal(headBox.getAttribute('aria-checked'), 'false')
+  for (const [button, checked, selected] of [[rowBoxes()[0]!, 'mixed', ['a']], [headBox, 'true', ['a', 'b', 'c']]] as const) {
+    click(button)
+    assert.equal(headBox.getAttribute('aria-checked'), checked)
+    assert.deepEqual(ctx.state.selected, selected)
+  }
   assert.ok(textOf(container.querySelector('.batch-bar')).includes('3 selected'))
   click(findButton(container, 'Ask AI')!)
-  const sent = ctx.dispatches.at(-1)!
-  assert.ok(Array.isArray((sent.scope['$selection'] as {rows:unknown[]}).rows))
-  assert.match(JSON.stringify(sent.scope['$selection']), /node-a/)
+  assert.deepEqual(ctx.dispatches.at(-1)?.scope.$selection, { keys: ['a', 'b', 'c'], rows: rows.slice(0, 3) })
   // 危险批量动作（variant: danger）经共享 ConfirmDialog 门控：确认前零派发，确认后才发
-  const beforeArchive = ctx.dispatches.length
-  click(findButton(container, 'Archive')!)
-  assert.equal(ctx.dispatches.length, beforeArchive, '确认前不派发')
-  const confirmBtn = [...document.querySelectorAll('button')].find((b) => (b.textContent ?? '').trim() === 'Confirm')!
-  assert.ok(confirmBtn !== undefined)
-  click(confirmBtn)
-  assert.deepEqual((ctx.dispatches.at(-1)!.scope['$selection'] as {keys:unknown[]}).keys, ['a','b','c'])
+  const archive = confirmAction(ctx, container, 'Archive')
+  assert.deepEqual(archive.scope.$selection, { keys: ['a', 'b', 'c'], rows: rows.slice(0, 3) })
 
   // 翻页：跨页保留
   click(container.querySelector('button[aria-label="Next page"]')!)
@@ -304,17 +308,9 @@ test('rowActions：$row 作用域派发、危险动作经 ConfirmDialog、只读
   assert.deepEqual(ctx.dispatches[0]!.scope['$row'],rows[1])
   assert.ok(ctx.dispatches[0]!.key.endsWith('-row-b-0'), 'pendingKey 按行键稳定')
 
-  click(findButton(container, 'Purge')!)
-  assert.equal(ctx.dispatches.length, 1, '确认前不派发')
-  assert.ok(document.body.querySelector('[role="alertdialog"]') !== null, 'ConfirmDialog 已打开')
-  const cancelBtn = [...document.querySelectorAll('button')].find((b) => (b.textContent ?? '').trim() === 'Cancel')!
-  assert.ok(cancelBtn !== undefined)
-  click(cancelBtn)
-  assert.equal(ctx.dispatches.length, 1, '取消不派发')
-  click(findButton(container, 'Purge')!)
-  click([...document.querySelectorAll('button')].find((b) => (b.textContent ?? '').trim() === 'Confirm')!)
-  assert.deepEqual(ctx.dispatches[1]!.scope['$row'], rows[0])
-  assert.ok(ctx.dispatches[1]!.key.endsWith('-row-a-1'))
+  const purge = confirmAction(ctx, container, 'Purge')
+  assert.deepEqual(purge.scope.$row, rows[0])
+  assert.ok(purge.key.endsWith('-row-a-1'))
 
   const errCtx = { ...makeCtx(), actionError: (key: string) => key.endsWith('-row-a-0') ? 'boom' : undefined }
   render({ rowKey: 'id', rows, rowActions: [{ label: 'Go', action: send() }] }, errCtx)
@@ -327,15 +323,11 @@ test('rowActions：$row 作用域派发、危险动作经 ConfirmDialog、只读
 
   const ro = makeCtx({ readOnly: true })
   render({ rowKey: 'id', rows, columns, rowActions: [{ label: 'X', variant: 'danger', action: send() }], sortable: true, selectable: true, expandable: true, searchable: true, exportable: true }, ro)
-  assert.ok(findButton(container, 'X')!.disabled === true)
-  assert.ok(container.querySelector('.openui-th-btn') === null, '只读时表头不可排序')
-  assert.ok((container.querySelector('tbody [role="checkbox"]') as HTMLButtonElement).disabled === true)
-  assert.ok(container.querySelector('tbody button[aria-expanded]')!.hasAttribute('disabled') === true)
-  assert.ok((container.querySelector('.search-box input') as HTMLInputElement).disabled === true, '只读时搜索框禁用')
-  assert.ok(container.querySelector('.openui-toolbar-actions') === null, '只读时导出入口隐藏')
+  assertReadOnly(container, 'tbody')
+  assert.ok(findButton(container, 'X')!.disabled)
   click(findButton(container, 'X')!)
   assert.deepEqual(ro.dispatches, [])
-  assert.ok(document.body.querySelector('[role="alertdialog"]') === null, '只读时不弹确认框也不派发')
+  assert.ok(!document.body.querySelector('[role="alertdialog"]'), '只读时不弹确认框也不派发')
 
   const roErr: SpecRenderContext = { ...makeCtx({ readOnly: true }), actionError: () => 'boom' }
   render({ rowKey: 'id', rows, rowActions: [{ label: 'Go', action: send() }] }, roErr)
@@ -352,28 +344,14 @@ test('描述符层 confirm（rowActions[].confirm / batchActions[].confirm）：
     batchActions: [{ label: 'Purge', confirm: 'Purge selected rows?', action: send() }],
     selectable: true,
   }, ctx)
-  // 行级：描述符 confirm 文案出现在对话框，确认前零派发
-  click(findButton(container.querySelector<HTMLElement>('tr[data-row-key="b"]')!, 'Export row')!)
-  const dialog = document.body.querySelector('[role="alertdialog"]')
-  assert.ok(dialog !== null, '无 danger 变体也弹 ConfirmDialog（此前直接派发）')
-  assert.ok(textOf(dialog).includes('Export this row?'), '描述符层 confirm 作为 description')
-  assert.equal(ctx.dispatches.length, 0, '确认前零派发')
-  click([...document.querySelectorAll('button')].find((b) => (b.textContent ?? '').trim() === 'Cancel')!)
-  assert.equal(ctx.dispatches.length, 0, '取消不派发')
-  click(findButton(container.querySelector<HTMLElement>('tr[data-row-key="b"]')!, 'Export row')!)
-  click([...document.querySelectorAll('button')].find((b) => (b.textContent ?? '').trim() === 'Confirm')!)
-  assert.equal(ctx.dispatches.length, 1)
-  assert.deepEqual(ctx.dispatches[0]!.scope['$row'],rows[1])
-  assert.ok(ctx.dispatches[0]!.key.endsWith('-row-b-0'), 'pendingKey 不变')
-
-  // 批量级：描述符 confirm + $selection 作用域
-  const rowBoxes = [...container.querySelectorAll('tbody [role="checkbox"]')] as HTMLButtonElement[]
-  click(rowBoxes[0]!)
-  click(findButton(container, 'Purge')!)
-  assert.ok(textOf(document.body.querySelector('[role="alertdialog"]')).includes('Purge selected rows?'))
-  assert.equal(ctx.dispatches.length, 1, '批量确认前零派发')
-  click([...document.querySelectorAll('button')].find((b) => (b.textContent ?? '').trim() === 'Confirm')!)
-  assert.deepEqual((ctx.dispatches[1]!.scope['$selection'] as {keys:unknown[]}).keys, ['a'])
+  // 行级与批量级的描述符确认都必须保留原始作用域，且取消不派发。
+  const row = container.querySelector<HTMLElement>('tr[data-row-key="b"]')!
+  const exported = confirmAction(ctx, row, 'Export row', 'Export this row?')
+  assert.deepEqual(exported.scope.$row, rows[1])
+  assert.ok(exported.key.endsWith('-row-b-0'), 'pendingKey 不变')
+  click(container.querySelector('tbody [role="checkbox"]')!)
+  const purge = confirmAction(ctx, container, 'Purge', 'Purge selected rows?')
+  assert.deepEqual(purge.scope.$selection, { keys: ['a'], rows: [rows[0]] })
 
   // 普通操作无需确认
   render({ rowKey: 'id', rows, columns, rowActions: [{ label: 'Silent', action: send() }] })
@@ -470,29 +448,32 @@ test('批量确认期间目标消失，不能再提交旧选中键', (t) => {
   assert.ok(!document.querySelector('[role="alertdialog"]'))
   assert.equal(dispatches.length, 0)
   click(findButton(container, 'Delete')!)
-  click(findButton(document.body, 'Confirm')!)
+  click(buttonByText(document.body, 'Confirm'))
   assert.deepEqual(dispatches.at(-1)?.scope.$selection, { keys: ['b'], rows: [rows[1]] })
 })
 
 test('稳定行键：同一实例刷新保留仍存在的选中/展开并剔除消失行；无稳定键数据集变化必须清理', (t) => {
   // 同一挂载实例上更新 props，模拟刷新；验证状态按 rowKey 对齐而不是按索引。
   const { container, update } = mount(t)
-  const checkedKeys = () => [...container.querySelectorAll('tbody tr.openui-row')].filter((tr) => tr.querySelector('[role="checkbox"]')?.getAttribute('aria-checked') === 'true').map((tr) => tr.getAttribute('data-row-key'))
-  update({ rowKey: 'id', rows, columns, selectable: true, expandable: true })
-  const rowBoxes = () => [...container.querySelectorAll('tbody [role="checkbox"]')] as HTMLButtonElement[]
+  const checkedKeys = () => [...container.querySelectorAll('tbody tr.openui-row')]
+    .filter(tr => tr.querySelector('[role="checkbox"]')?.getAttribute('aria-checked') === 'true')
+    .map(tr => tr.getAttribute('data-row-key'))
+  const rowBoxes = () => [...container.querySelectorAll<HTMLButtonElement>('tbody [role="checkbox"]')]
+  const stable = (items: typeof rows) => update({ rowKey: 'id', rows: items, columns, selectable: true, expandable: true })
+  stable(rows)
   click(rowBoxes()[0]!) // a
   click(rowBoxes()[2]!) // c
   click(container.querySelector('tbody tr.openui-row[data-row-key="a"] button[aria-expanded]')!)
   assert.deepEqual(checkedKeys(), ['a', 'c'])
-  assert.ok(container.querySelectorAll('tr.openui-row-details').length === 1)
-  // 刷新：c 消失、其余顺序不变 → a 保留、c 剔除、展开保留
-  update({ rowKey: 'id', rows: rows.filter((r) => r.id !== 'c'), columns, selectable: true, expandable: true })
-  assert.deepEqual(checkedKeys(), ['a'], 'a 仍选中、c 被剔除')
-  assert.ok(container.querySelectorAll('tr.openui-row-details').length === 1, 'a 展开保留')
-  // 刷新：顺序打乱 → 选中仍跟随 rowKey 而非索引
-  update({ rowKey: 'id', rows: [...rows].reverse().filter((r) => r.id !== 'c'), columns, selectable: true, expandable: true })
-  assert.deepEqual(checkedKeys(), ['a'], '顺序变化后选中仍绑定 a')
-  assert.ok(container.querySelector('tr.openui-row-expanded')?.getAttribute('data-row-key') === 'a', '展开仍绑定 a')
+  assert.equal(container.querySelectorAll('tr.openui-row-details').length, 1)
+  // 刷新后剔除 c，顺序变化后选中与展开仍跟随 a。
+  const remaining = rows.filter(row => row.id !== 'c')
+  for (const items of [remaining, [...remaining].reverse()]) {
+    stable(items)
+    assert.deepEqual(checkedKeys(), ['a'])
+    assert.equal(container.querySelectorAll('tr.openui-row-details').length, 1)
+    assert.equal(container.querySelector('tr.openui-row-expanded')?.getAttribute('data-row-key'), 'a')
+  }
 
   // 无稳定键（索引键）：数据变化时必须清理，避免旧索引命中新行
   update({ rows: [{ name: 'a' }, { name: 'b' }], selectable: true, expandable: true })
@@ -531,45 +512,52 @@ test('分页：范围文案、页码夹取、每页条数切换、双语', (t) =
 
 test('导出：点击时才序列化（渲染不预造），单格式直接复制，多格式菜单；exportable:false 隐藏', async (t) => {
   const { container, render } = mount(t)
-  const copied: string[] = []
   const write = deferred<void>()
-  const origClipboard = (globalThis.navigator as { clipboard?: unknown } | undefined)?.clipboard
-  Object.defineProperty(globalThis.navigator, 'clipboard', { configurable: true, value: { writeText: async (text: string) => { copied.push(text); if (copied.length === 2) await write.promise } } })
-  t.onTestFinished(() => { if (origClipboard === undefined) delete (globalThis.navigator as { clipboard?: unknown }).clipboard; else Object.defineProperty(globalThis.navigator, 'clipboard', { configurable: true, value: origClipboard }) })
-  const ctx = makeCtx()
-  render({ rowKey: 'id', rows, columns, exportable: true, filter: { field: 'status', value: 'online', allValue: 'all' } }, ctx)
-  assert.ok(container.querySelector('.openui-toolbar-actions button') !== null)
-  const menuTrigger = container.querySelector('.openui-toolbar-actions button')!
-  React.act(() => { menuTrigger.dispatchEvent(new PointerEvent('pointerdown', { button: 0, bubbles: true, cancelable: true })) })
-  assert.equal(copied.length, 0, '打开菜单不复制')
-  const menuItems = [...document.querySelectorAll('[role="menuitem"]')]
-  assert.ok(menuItems.length === 3)
-  await React.act(async () => { (menuItems[0] as HTMLElement).click() })
-  assert.equal(copied.length, 1, '点击菜单项才序列化复制')
-  assert.ok(copied[0]!.split('\r\n').length === 5, 'online 4 行 + 表头')
-  assert.deepEqual(ctx.notices, [{ message: 'Table data copied', tone: 'success' }])
+  return withMockClipboard(async clipboard => {
+    const { copied, writeText } = clipboard
+    clipboard.writeText = async text => {
+      await writeText(text)
+      if (copied.length === 2) await write.promise
+    }
+    const ctx = makeCtx()
+    render({ rowKey: 'id', rows, columns, exportable: true, filter: { field: 'status', value: 'online', allValue: 'all' } }, ctx)
+    assert.ok(container.querySelector('.openui-toolbar-actions button') !== null)
+    const menuTrigger = container.querySelector('.openui-toolbar-actions button')!
+    React.act(() => { menuTrigger.dispatchEvent(new PointerEvent('pointerdown', { button: 0, bubbles: true, cancelable: true })) })
+    assert.equal(copied.length, 0, '打开菜单不复制')
+    const menuItems = [...document.querySelectorAll('[role="menuitem"]')]
+    assert.ok(menuItems.length === 3)
+    await React.act(async () => { (menuItems[0] as HTMLElement).click() })
+    assert.equal(copied.length, 1, '点击菜单项才序列化复制')
+    assert.ok(copied[0]!.split('\r\n').length === 5, 'online 4 行 + 表头')
+    assert.deepEqual(ctx.notices, [{ message: 'Table data copied', tone: 'success' }])
 
-  render({ rowKey: 'id', rows, columns, exportable: false })
-  assert.ok(container.querySelector('.openui-toolbar-actions') === null)
-  render({ rowKey: 'id', rows, columns, exportable: ['json'] })
-  assert.ok(container.querySelector('.openui-toolbar-actions button') !== null, '单选项渲染直接按钮')
-  const exportButton = container.querySelector<HTMLButtonElement>('.openui-toolbar-actions button')!
-  await React.act(async () => { exportButton.click(); exportButton.click() })
-  assert.equal(copied.length, 2)
-  assert.ok(exportButton.disabled)
-  assert.ok(copied[1]!.startsWith('['))
-  await React.act(async () => write.resolve())
-  assert.ok(!exportButton.disabled)
+    render({ rowKey: 'id', rows, columns, exportable: false })
+    assert.ok(container.querySelector('.openui-toolbar-actions') === null)
+    render({ rowKey: 'id', rows, columns, exportable: ['json'] })
+    assert.ok(container.querySelector('.openui-toolbar-actions button') !== null, '单选项渲染直接按钮')
+    const exportButton = container.querySelector<HTMLButtonElement>('.openui-toolbar-actions button')!
+    await React.act(async () => { exportButton.click(); exportButton.click() })
+    assert.equal(copied.length, 2)
+    assert.ok(exportButton.disabled)
+    assert.ok(copied[1]!.startsWith('['))
+    await React.act(async () => write.resolve())
+    assert.ok(!exportButton.disabled)
+  })
 })
+
+function assertReadOnly(container: HTMLElement, section: 'thead' | 'tbody') {
+  for (const selector of ['.search-box input', `${section} [role="checkbox"]`, 'tbody button[aria-expanded]']) {
+    assert.ok(container.querySelector<HTMLInputElement>(selector)?.disabled, selector)
+  }
+  assert.ok(!container.querySelector('.openui-th-btn, .openui-toolbar-actions'), '只读时表头不可排序，导出入口隐藏')
+}
 
 test('只读：搜索/过滤/选择/展开/导出全部禁用或隐藏，但内容可浏览', (t) => {
   const { container, render } = mount(t)
   render({ rowKey: 'id', rows, columns, searchable: true, selectable: true, exportable: true, pagination: { pageSize: 2 }, expandable: { children: [{ component: 'Text', text: 'x' }] } }, makeCtx({ readOnly: true }))
   assert.ok(rowCount(container) === 2, '内容仍可浏览')
-  assert.ok((container.querySelector('.search-box input') as HTMLInputElement).disabled === true)
-  assert.ok(container.querySelector('.openui-toolbar-actions') === null)
-  assert.ok(container.querySelector('thead [role="checkbox"]')?.hasAttribute('disabled') === true)
-  assert.ok(container.querySelector('tbody button[aria-expanded]')?.hasAttribute('disabled') === true)
+  assertReadOnly(container, 'thead')
   assert.ok(container.querySelector('.batch-bar') === null)
 })
 

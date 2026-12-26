@@ -12,6 +12,10 @@ import {
   flattenExportData, isExportFormat, mimeTypeFor, rawNumericCell, safeExportFilename, serializeExport, toCsv, toJson, toMarkdown, type ExportColumn,
 } from '../src/openui/client/data-export.js'
 
+function samples(format: SpecValueFormat, values: unknown[], expected: string[]) {
+  assert.deepEqual(values.map(value => formatSpecValue(value, { format })), expected, format)
+}
+
 function formatted(format: SpecValueFormat, value: unknown, expected: string, options?: Omit<FormatSpecValueOptions, 'format'>) {
   assert.equal(formatSpecValue(value, { format, ...options }), expected, `${format}(${String(value)})`)
 }
@@ -33,10 +37,7 @@ test('data-format: 数值/整数/紧凑/千分位与缺省占位', () => {
   formatted('number', 1234.567, '1,235', { decimals: -3 })
   formatted('number', '1234.5', '1,235', { decimals: 0 })
   // text：字符串原样、对象 JSON、缺省空串（导出友好）
-  formatted('text', 'plain', 'plain')
-  formatted('text', { a: 1 }, '{"a":1}')
-  formatted('text', undefined, '')
-  formatted('text', null, '')
+  samples('text', ['plain', { a: 1 }, undefined, null], ['plain', '{"a":1}', '', ''])
   // 千分位
   assert.equal(formatGroupedNumber(1234567.891), '1,234,567.89')
   assert.equal(formatGroupedNumber(1234567, 'zh-CN'), '1,234,567')
@@ -65,20 +66,16 @@ test('data-format: 金额（符号/ISO 代码/千分位/负数）、百分比（
   formatted('currency', 0, '$0', { decimals: 0 })
   formatted('currency', 1234.5, '€1,234.50', { unit: '€', locale: 'en' })
   formatted('currency', 1234567.891, '¥1,234,567.89', { locale: 'zh-CN' })
-  formatted('currency', 99, 'USD 99.00', { currency: 'USD' })
-  formatted('currency', 99, 'EUR 99', { currency: 'EUR', decimals: 0 })
-  formatted('currency', 99, '€99.00', { currency: '€' })
-  formatted('currency', 99, '$99.00', { currency: '  ' })
+  for (const [currency, expected, decimals] of [
+    ['USD', 'USD 99.00'], ['EUR', 'EUR 99', 0], ['€', '€99.00'], ['  ', '$99.00'],
+  ] as const) formatted('currency', 99, expected, { currency, decimals })
   // 百分比输入是分数：0.42 -> 42.0%
-  formatted('percent', 0.42, '42.0%')
+  samples('percent', [0.42, '0.5', '42%', '4a%'], ['42.0%', '50.0%', '42.0%', '—'])
   formatted('percent', 0.42345, '42.35%', { decimals: 2 })
   formatted('percent', 1, '100%', { decimals: 0 })
   formatted('percent', -0.1, '-10%', { decimals: 0 })
-  formatted('percent', '0.5', '50.0%')
   // 已带 % 的字符串不再乘 100
-  formatted('percent', '42%', '42.0%')
   formatted('percent', '42.5 %', '43%', { decimals: 0 })
-  formatted('percent', '4a%', '—')
 })
 
 test('data-format: 日期/日期时间（数字、ISO、YYYY-MM-DD、本地化）、字节与耗时', () => {
@@ -95,28 +92,17 @@ test('data-format: 日期/日期时间（数字、ISO、YYYY-MM-DD、本地化�
   formatted('datetime', '2024-05-01', '2024-05-01 00:00', { locale: 'zh-CN' })
   formatted('date', 'bogus', '—')
   // 字节：复用 @helmx/ui 的 1024 进制与舍入规则
-  formatted('bytes', 512, '512 B')
-  formatted('bytes', 1536, '1.5 KiB')
-  formatted('bytes', 5 * 1024 * 1024, '5.0 MiB')
-  formatted('bytes', -1, '—')
-  formatted('bytes', '2048', '2.0 KiB')
+  samples('bytes', [512, 1536, 5 * 1024 * 1024, -1, '2048'], ['512 B', '1.5 KiB', '5.0 MiB', '—', '2.0 KiB'])
   // 耗时：输入毫秒，复用宿主分档规则
-  formatted('duration', 850, '850ms')
-  formatted('duration', 1500, '1.5s')
-  formatted('duration', 125_000, '2m5s')
-  formatted('duration', 3_725_000, '1h2m')
-  formatted('duration', -5, '—')
+  samples('duration', [850, 1500, 125_000, 3_725_000, -5], ['850ms', '1.5s', '2m5s', '1h2m', '—'])
 })
 
 test('data-format: 图表数值与有符号差值', () => {
   assert.equal(formatChartValue(0.42, 'percent'), '42.0%')
   assert.equal(formatChartValue(12_345, 'compact', { decimals: 0 }), '12K')
   assert.equal(formatChartValue(null, 'number'), '—')
-  assert.equal(formatSignedDelta(12.5), '+12.5')
-  assert.equal(formatSignedDelta(-3), '-3')
-  assert.equal(formatSignedDelta(0), '0')
+  assert.deepEqual([12.5, -3, 0, Number.NaN].map(n => formatSignedDelta(n)), ['+12.5', '-3', '0', '—'])
   assert.equal(formatSignedDelta(0.04, 2), '+0.04')
-  assert.equal(formatSignedDelta(Number.NaN), '—')
 })
 
 test('data-export: 数据扁平化（数组/对象/列声明/标量）与单元格编码', () => {
@@ -160,10 +146,8 @@ test('data-export: CSV 公式注入防护、引号转义、CRLF 与格式化列'
     assert.equal(escapeCsvFormula(raw), `'${raw}`)
   }
   for (const raw of ['safe text', 'a=b']) assert.equal(escapeCsvFormula(raw), raw)
-  assert.equal(csvQuote('a,b'), '"a,b"')
-  assert.equal(csvQuote('say "hi"'), '"say ""hi"""')
-  assert.equal(csvQuote('line\nbreak'), '"line\nbreak"')
-  assert.equal(csvQuote('plain'), 'plain')
+  assert.deepEqual(['a,b', 'say "hi"', 'line\nbreak', 'plain'].map(csvQuote),
+    ['"a,b"', '"say ""hi"""', '"line\nbreak"', 'plain'])
 
   const table = flattenExportData(
     [{ name: '=HYPERLINK("http://evil")', amount: 1234.5, when: '2024-05-01' }, { name: 'ok', amount: -2, when: null }],
@@ -224,15 +208,12 @@ test('data-export: serializeExport 统一入口、安全文件名、MIME/扩展�
   assert.equal(extensionFor('markdown'), '.md')
   assert.equal(mimeTypeFor('csv'), 'text/csv;charset=utf-8')
   // 文件名：仅 ASCII 字母数字 - _，去首尾点/横线，保留设备名，空值回退
-  assert.equal(safeExportFilename('季度 报表: Q2/2024!'), 'Q2-2024')
-  assert.equal(safeExportFilename('...report...'), 'report')
-  assert.equal(safeExportFilename('con'), '_con')
-  assert.equal(safeExportFilename('LPT1'), '_LPT1')
-  assert.equal(safeExportFilename(''), 'export')
+  assert.deepEqual(
+    ['季度 报表: Q2/2024!', '...report...', 'con', 'LPT1', '', '   ', '__proto__'].map(name => safeExportFilename(name)),
+    ['Q2-2024', 'report', '_con', '_LPT1', 'export', 'export', '__proto__'],
+  )
   assert.equal(safeExportFilename(undefined, 'fallback'), 'fallback')
-  assert.equal(safeExportFilename('   '), 'export')
-  assert.equal(safeExportFilename('x'.repeat(100)).length, 64)
-  assert.equal(safeExportFilename('__proto__'), '__proto__')
+  assert.equal(safeExportFilename('x'.repeat(100)), 'x'.repeat(64))
   const result = serializeExport([{ a: 1 }, { a: 2 }], { format: 'json', filename: 'my data', title: 'T' })
   assert.equal(result.filename, 'my-data.json')
   assert.equal(result.mimeType, 'application/json;charset=utf-8')

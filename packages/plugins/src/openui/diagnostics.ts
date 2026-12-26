@@ -59,8 +59,10 @@ export class SourceLocations {
     this.statements.set(id, start)
     let i = 0
     let component = 0
+    let count = 0, calls = 0, nulls = 0
     const list = (args: ASTNode[], object = false) => {
       i++
+      count += Math.max(0, args.length - 1) + (object ? 2 * args.length : 0)
       for (const arg of args) {
         if (object) i += 2 // key and colon
         visit(arg)
@@ -75,6 +77,11 @@ export class SourceLocations {
       this.nodes.set(node, offset)
       // Inline components receive a per-statement preorder index in lang-core.
       if (node.k === 'Comp' && !node.fn) this.components.set(node === expr ? id : `${id}.${component++}`, offset)
+      // Parentheses are balanced separately. Compound operators use two
+      // tokens, as do array/object delimiters. A call counts its name once.
+      count += ['Arr', 'Obj', 'Ternary', 'Index', 'Member', 'Assign'].includes(node.k) ? 2 : 1
+      if (node.k === 'Comp') calls++
+      if (node.k === 'Null') nulls++
       switch (node.k) {
         case 'Comp': i++; list(node.args); break
         case 'Arr': list(node.els); break
@@ -90,6 +97,7 @@ export class SourceLocations {
       i += groups
     }
     visit(expr)
+    return { count, calls, nulls }
   }
 
   issue(error: Rejection, severity: 'error' | 'warning' = 'error') {

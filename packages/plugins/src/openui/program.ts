@@ -1,5 +1,8 @@
 import {
+  createStore,
   evaluate,
+  evaluateRoot,
+  type OpenUIError,
   isElementNode,
   isReactiveAssign,
   type ActionPlan,
@@ -8,14 +11,13 @@ import {
   type EvaluationContext,
   type Store,
 } from '@openuidev/lang-core'
-import { createRendererRuntime } from '@openuidev/lang-core/runtime'
 import { Rejection } from './diagnostics.js'
 import { EVENT, isSafeStateKey } from './data-contract.js'
 import { bindings, componentSchemas, library, type ComponentName } from './library.js'
 import { checkDestination, type ActionCatalog } from './preflight-actions.js'
 import { checkPublicInput, checkSecretAction, secretFields } from './secret.js'
 import { measureData } from './state-data.js'
-import { preflight } from './preflight.js'
+import { OPENUI_LIMITS, preflight } from './preflight.js'
 import { inspectSchemaFieldTree } from './spec-contract.js'
 
 export type { ActionCatalog }
@@ -93,7 +95,7 @@ export function checkTree(root: ElementNode, store: Pick<Store, 'get'>, declarat
     if (!isElementNode(candidate)) throw new Error('Expected a component in a child slot')
     current = candidate.componentId ?? candidate.statementId ?? current
     const name = candidate.typeName
-    if (++count > 1000 || !Object.hasOwn(componentSchemas, name)) throw new Error(`Invalid component or node limit exceeded (${name})`)
+    if (++count > OPENUI_LIMITS.maxNodes || !Object.hasOwn(componentSchemas, name)) throw new Error(`Invalid component or node limit exceeded (${name})`)
     if (displayOnly && (bindings.has(name) || ['Table', 'SchemaForm', 'Tabs', 'Accordion', 'Button'].includes(name)))
       throw new Error('Table details are display-only')
     const { props, bind } = controlProps(candidate, key => store.get(`$${key}`))
@@ -158,47 +160,40 @@ export function checkTree(root: ElementNode, store: Pick<Store, 'get'>, declarat
   return { bindKeys: bound, title }
 }
 
+// Only @Event participates in expression evaluation. Helmx dispatches actions after a gesture.
+const schema = library.toJSONSchema()
+const functions = Object.fromEntries(Object.entries(library.functions).map(([name, definition]) =>
+  [name, { ...schema.functions![name]!, fn: definition.fn }],
+))
+
 export function prepareProgram(code: string, streaming = false, catalog?: ActionCatalog) {
   const { analysis, ...checked } = preflight(code, library, streaming, catalog)
-  const { issues, program } = checked
-  if (!analysis || issues.some(issue => issue.severity === 'error') || !program) return { ...checked, ready: null }
+  if (!analysis) return { ...checked, ready: null }
   try {
-    let diagnostics: string[] = []
-    const runtime = createRendererRuntime({
-      library,
-      callbacks: () => ({
-        onError(errors) {
-          diagnostics = errors.filter(error => error.severity !== 'warning').map(error => error.message)
-        },
-      }),
-    })
-    const { view: renderer } = runtime.render(program, streaming)
-    const parsed = runtime.getParseResult()
-    if (!parsed || parsed.queryStatements.length || parsed.mutationStatements.length) throw new Error('Expected a local OpenUI program')
-    const { states, bindKeys, checkState } = analysis
+    const { states, bindKeys, checkState, parsed } = analysis
+    if (parsed.queryStatements.length || parsed.mutationStatements.length) throw new Error('Expected a local OpenUI program')
     const defaults = Object.fromEntries([...states].map(name => [name, parsed.stateDeclarations[name]]))
     let sizes = new Map(Object.entries(defaults).map(([name, value]) => [name, measureData(value)]))
     if (sizes.size) checkState(sizes)
-    // lang-core unwraps one field envelope on every read. Wrap even plain
-    // objects so a business property named "value" survives that operation.
-    renderer.store.initialize(Object.fromEntries(Object.entries(defaults).map(([name, value]) => [name, { value }])), {})
-    const read = (name: string) => renderer.getFieldValue(undefined, name)
-    const get = (key: string) => read(`$${key}`)
+    // The expression evaluator reads plain data directly. A business property named
+    // "value" never passes through the renderer's form-field unwrapping convention.
+    const store = createStore()
+    store.initialize(defaults, {})
+    const evaluationContext: EvaluationContext = {
+      getState: store.get, resolveRef: () => undefined, functions, actions: schema.actions,
+    }
+    const get = (key: string) => store.get(`$${key}`)
     const write = (key: unknown, value: unknown) => {
       if (!isSafeStateKey(key) || !states.has(`$${key}`)) throw new Error('Invalid or undeclared state key')
       const name = `$${key}`
       const next = new Map(sizes).set(name, measureData(value))
       checkState(next)
       sizes = next
-      renderer.setFieldValue(undefined, undefined, name, value, false)
+      store.set(name, value)
     }
     // Expose subscriptions and evaluation, keeping all writes behind checkState.
-    const { subscribe, getSnapshot } = renderer.store
-    const view = {
-      store: { subscribe, getSnapshot, get: read },
-      isStreaming: renderer.isStreaming,
-      evaluationContext: renderer.evaluationContext,
-    }
+    const { subscribe, getSnapshot } = store
+    const view = { store: { subscribe, getSnapshot, get: store.get }, isStreaming: streaming, evaluationContext }
     if (!streaming && analysis.secrets.size) {
       // Inactive branches have no rendered action plan. Let lang-core evaluate
       // just the checked calls with their immutable statement references.
@@ -218,19 +213,19 @@ export function prepareProgram(code: string, streaming = false, catalog?: Action
       }
     }
     const render = () => {
-      const { tree } = runtime.render(program, streaming)
-      runtime.reportOnServer()
-      if (!streaming && diagnostics.length) throw new Error(diagnostics.join('\n').slice(0, 800))
-      if (!tree.root || tree.root.typeName !== 'Card') throw new Error('Start with root = Card([...])')
-      return tree.root
+      const errors: OpenUIError[] = []
+      const root = evaluateRoot(parsed, { ctx: evaluationContext, library, store, errors })
+      if (!streaming && errors.length) throw new Error(errors.map(e => e.message).join('\n').slice(0, 800))
+      if (root?.typeName !== 'Card') throw new Error('Start with root = Card([...])')
+      return root
     }
     const root = render()
     const title = streaming ? '' : checkTree(root, view.store, defaults, catalog).title
-    return { ...checked, ready: { render, view, defaults, root, title, bindKeys, get, write } }
+    return { ...checked, ready: { render, view, defaults, root, title, bindKeys, get, write, initial: getSnapshot() } }
   } catch (error) {
     if (!streaming) {
       const rejection = error instanceof Rejection ? error : new Rejection('/root', 'invalid_program', error instanceof Error ? error.message : 'Invalid OpenUI program')
-      issues.push(analysis.locations.issue(rejection))
+      checked.issues.push(analysis.locations.issue(rejection))
     }
     return { ...checked, ready: null }
   }

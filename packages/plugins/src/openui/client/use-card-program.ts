@@ -14,11 +14,12 @@ export function useCardProgram(code: string, conversationId?: number, initialSta
       if (!watched.size) return ''
       if (!port.isActionCatalogReady()) return 'loading'
       return JSON.stringify([...watched].map(id => {
-        const action = port.getActionManifest(id)
+        const action = catalog.getActionManifest(id)
         return action && [action.visibility, action.readOnly, action.inputSchema]
       }))
     }
     function prepare() {
+      watched.clear()
       const parsed = prepareProgram(code, streaming, catalog)
       const { ready } = parsed
       let paramError: string | undefined
@@ -28,7 +29,7 @@ export function useCardProgram(code: string, conversationId?: number, initialSta
         } catch (error) { paramError = String(error) }
       }
       const contract = signature()
-      return { ready, issues: parsed.issues, paramError, catalog, contract, waiting: contract === 'loading' }
+      return { ready, program: parsed.program, pendingTitle: parsed.pendingTitle, issues: parsed.issues, paramError, catalog, contract, waiting: contract === 'loading' }
     }
     let current = prepare()
     return () => {

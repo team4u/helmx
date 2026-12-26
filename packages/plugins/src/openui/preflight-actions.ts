@@ -30,6 +30,11 @@ export function checkDestination(name: string, actionId: string, catalog?: Actio
 }
 
 // Run only after the reference graph is known to be acyclic and bounded.
+export function resolveAlias(definitions: Map<string, ASTNode>, node: ASTNode): ASTNode {
+  while (node.k === 'Ref' && definitions.has(node.n)) node = definitions.get(node.n)!
+  return node
+}
+
 export function checkDeclarations(
   definitions: Map<string, ASTNode>,
   calls: Map<Call, string>,
@@ -42,10 +47,7 @@ export function checkDeclarations(
   const results = new Set<string>()
   const secrets = new Map<Call, string>()
   const states = new Set<string>()
-  const resolve = (node?: ASTNode) => {
-    while (node?.k === 'Ref' && definitions.has(node.n)) node = definitions.get(node.n)
-    return node
-  }
+  const resolve = (node?: ASTNode) => node && resolveAlias(definitions, node)
   function* branches(raw?: ASTNode): Generator<ASTNode> {
     const node = resolve(raw)
     if (node?.k === 'Ternary') {

@@ -52,25 +52,22 @@ export interface FlatTable {
  *  - array of scalars -> single `value` column
  */
 export function flattenExportData(data: unknown, columns?: readonly (ExportColumn | string)[]): FlatTable {
-  const declared = columns?.map(parseColumn)
-  if (isRecord(data) && Array.isArray(data['rows']) && (declared !== undefined || Array.isArray(data['columns']) || !('columns' in data))) {
-    const cols = declared ?? (Array.isArray(data['columns']) ? (data['columns'] as unknown[]).map(parseColumn) : undefined)
-    return toFlatTable(data['rows'], cols)
-  }
-  return toFlatTable(data, declared)
+  const shaped = isRecord(data) && Array.isArray(data.rows) && (columns !== undefined || Array.isArray(data.columns) || !('columns' in data))
+  const declared = columns ?? (shaped && Array.isArray(data.columns) ? data.columns : [])
+  const explicit = declared.flatMap(parseColumn)
+  return toFlatTable(shaped ? data.rows : data, explicit)
 }
 
-const parseColumn = (raw: unknown): ExportColumn | null => {
-  if (typeof raw === 'string') return raw.trim() === '' ? null : { key: raw }
-  if (!isRecord(raw) || typeof raw['key'] !== 'string' || raw['key'] === '') return null
+function parseColumn(raw: unknown): FlatTable['columns'] {
+  if (typeof raw === 'string') return raw.trim() ? [{ key: raw, label: raw }] : []
+  if (!isRecord(raw) || typeof raw.key !== 'string' || !raw.key) return []
   const format = raw['format']
   const decimals = raw['decimals']
-  return {
-    key: raw['key'],
-    ...(typeof raw['label'] === 'string' ? { label: raw['label'] } : {}),
+  return [{
+    key: raw.key, label: typeof raw.label === 'string' ? raw.label : raw.key,
     ...(isSpecValueFormat(format) ? { format } : {}),
     ...(typeof decimals === 'number' ? { decimals } : {}),
-  }
+  }]
 }
 
 export type NumericCellMode = 'raw' | 'formatted'
@@ -114,8 +111,7 @@ const csvCell = (raw: unknown, text: string, col: { format?: SpecValueFormat }, 
   return csvQuote(guard && !numeric ? escapeCsvFormula(text) : text)
 }
 
-function toFlatTable(data: unknown, declared?: ReadonlyArray<ExportColumn | null>): FlatTable {
-  const explicit = declared?.filter((c): c is ExportColumn => c !== null)
+function toFlatTable(data: unknown, columns: FlatTable['columns']): FlatTable {
   let rows: Array<Record<string, unknown>>
   if (Array.isArray(data)) {
     if (data.every((item) => isRecord(item))) rows = data as Array<Record<string, unknown>>
@@ -128,10 +124,7 @@ function toFlatTable(data: unknown, declared?: ReadonlyArray<ExportColumn | null
     rows = [{ value: data }]
   }
 
-  let columns: FlatTable['columns']
-  if (explicit !== undefined && explicit.length > 0) {
-    columns = explicit.map((c) => ({ key: c.key, label: c.label ?? c.key, ...(c.format !== undefined ? { format: c.format } : {}), ...(c.decimals !== undefined ? { decimals: c.decimals } : {}) }))
-  } else {
+  if (!columns.length) {
     const order = new Set<string>()
     for (const row of rows) for (const key of Object.keys(row)) order.add(key)
     columns = Array.from(order, key => ({ key, label: key }))
@@ -158,15 +151,9 @@ function flattenObject(obj: Record<string, unknown>, prefix = ''): Record<string
 // CSV
 // ---------------------------------------------------------------------------
 
-const FORMULA_LEAD_RE = /^[\s]*[=+\-@]/
-const DANGEROUS_LEAD_RE = /^[\t\r]/
-
 /** Neutralise spreadsheet formulas while preserving the visible text: prefix a leading `= + - @` (after whitespace) with `'`. */
 export function escapeCsvFormula(text: string): string {
-  let out = text
-  if (DANGEROUS_LEAD_RE.test(out)) out = `'${out}`
-  else if (FORMULA_LEAD_RE.test(out)) out = `'${out}`
-  return out
+  return /^[\t\r]|^\s*[=+\-@]/.test(text) ? `'${text}` : text
 }
 
 export function csvQuote(text: string): string {
@@ -252,10 +239,9 @@ export interface ExportResult {
 /** Serialize `data` for `data:export`; throws `ExportError` on unsupported shapes or budget overflow. */
 export function serializeExport(data: unknown, options: ExportOptions): ExportResult {
   const table = flattenExportData(data, options.columns)
-  const locale = options.locale ?? 'en'
-  const text = options.format === 'csv' ? toCsv(table, { locale, numericCells: options.numericCells })
-    : options.format === 'markdown' ? toMarkdown(table, { title: options.title, locale })
-    : toJson(table, { title: options.title })
+  const { locale, numericCells, title } = options
+  const text = options.format === 'csv' ? toCsv(table, { locale, numericCells })
+    : options.format === 'markdown' ? toMarkdown(table, { title, locale }) : toJson(table, { title })
   return {
     format: options.format,
     filename: `${safeExportFilename(options.filename, options.title)}${extensionFor(options.format)}`,

@@ -10,7 +10,7 @@ import {
 } from '@helmx/ui'
 import type { EvalScope } from './primitive-context.ts'
 import { CARD_COPY, cardCopy, cardFormat as fill, cardTr } from './copy.ts'
-import { ActionConfirmation, InlineActionError, readOnlyTitle } from './control-feedback.tsx'
+import { useActionConfirm, InlineActionError, readOnlyTitle } from './control-feedback.tsx'
 import { actionButton } from './control-model.ts'
 import type { ActionPlan } from '@openuidev/lang-core'
 import { asPlainObject, bool, records, str, tr, type SpecRenderContext } from './primitive-context.ts'
@@ -136,17 +136,24 @@ function FilterPanel({ column, rows, initial, ctx, onApply }: {
   const numeric = column.format !== 'text' && column.format !== 'date'
   const date = column.format === 'date'
   const enumInfo = useMemo(() => (!numeric && !date ? enumValues(rows, column.key, column.format) : { values: [], truncated: false }), [rows, column, numeric, date])
-  const [checked, setChecked] = useState<Set<string>>(() => new Set(initial?.value instanceof Set ? initial.value : initial?.value !== undefined ? [String(initial.value)] : []))
+  const [checked, setChecked] = useState<ReadonlySet<string>>(() => new Set(initial?.value instanceof Set ? initial.value : initial?.value !== undefined ? [String(initial.value)] : []))
   const bound = (key: string) => String(asPlainObject(initial?.value)?.[key] ?? '')
-  const min = useState(() => numeric ? bound('min') : '')
-  const max = useState(() => numeric ? bound('max') : '')
-  const from = useState(() => date ? bound('from') : '')
-  const to = useState(() => date ? bound('to') : '')
-  const [lower, setLower] = date ? from : min
-  const [upper, setUpper] = date ? to : max
+  const [draft, setDraft] = useState(() => ({
+    min: numeric ? bound('min') : '', max: numeric ? bound('max') : '',
+    from: date ? bound('from') : '', to: date ? bound('to') : '',
+  }))
+  const lower = date ? draft.from : draft.min
+  const upper = date ? draft.to : draft.max
+  const input = (key: keyof typeof draft, label: TableCopyKey) => {
+    const text = tc(ctx, label)
+    const field = <Input size="sm" type={date ? 'date' : 'number'} value={draft[key]}
+      aria-label={date ? undefined : text} placeholder={date ? undefined : text}
+      onChange={event => setDraft({ ...draft, [key]: event.target.value })} />
+    return date ? <label>{text}{field}</label> : field
+  }
   const parse = date ? toDateMs : toNumber
   const invalid = (numeric || date) && [lower, upper].some(raw => raw.trim() !== '' && Number.isNaN(parse(raw)))
-  const empty = checked.size === 0 && [min, max, from, to].every(([value]) => !value.trim())
+  const empty = checked.size === 0 && Object.values(draft).every(value => !value.trim())
   const apply = (): void => {
     if (invalid || empty) return
     const value = date ? { from: lower.trim() || undefined, to: upper.trim() || undefined }
@@ -163,25 +170,18 @@ function FilterPanel({ column, rows, initial, ctx, onApply }: {
             {enumInfo.values.map((value) => (
               <Checkbox
                 key={value} checked={checked.has(value)} label={value}
-                onChange={(next) => setChecked((prev) => { const n = new Set(prev); if (next) n.add(value); else n.delete(value); return n })}
+                onChange={() => setChecked(prev => toggleSelection(prev, value))}
               />
             ))}
           </div>
         )
       )}
-      {numeric && (
-        <div className="openui-filter-range">
-          <Input size="sm" type="number" aria-label={tc(ctx, 'filterMin')} placeholder={tc(ctx, 'filterMin')} value={lower} onChange={(e) => setLower(e.target.value)} />
-          <span className="openui-table-muted">–</span>
-          <Input size="sm" type="number" aria-label={tc(ctx, 'filterMax')} placeholder={tc(ctx, 'filterMax')} value={upper} onChange={(e) => setUpper(e.target.value)} />
-        </div>
-      )}
-      {date && (
-        <div className="openui-filter-range openui-filter-dates">
-          <label>{tc(ctx, 'filterFrom')}<Input size="sm" type="date" value={lower} onChange={(e) => setLower(e.target.value)} /></label>
-          <label>{tc(ctx, 'filterTo')}<Input size="sm" type="date" value={upper} onChange={(e) => setUpper(e.target.value)} /></label>
-        </div>
-      )}
+      {numeric && <div className="openui-filter-range">
+        {input('min', 'filterMin')}<span className="openui-table-muted">–</span>{input('max', 'filterMax')}
+      </div>}
+      {date && <div className="openui-filter-range openui-filter-dates">
+        {input('from', 'filterFrom')}{input('to', 'filterTo')}
+      </div>}
       {enumInfo.truncated && <div className="openui-table-muted openui-filter-hint">{tc(ctx, 'filterTooMany')}</div>}
       {invalid && <div className="openui-filter-error" role="alert">{tc(ctx, date ? 'filterInvalidDate' : 'filterInvalidNumber')}</div>}
       <div className="openui-filter-actions">
@@ -308,31 +308,26 @@ export function TableImpl({ node: { props: resolved }, ctx }: SpecImplProps<'Tab
   const [pageSize, setPageSize] = useState(pagination?.pageSize ?? DEFAULT_PAGE_SIZE)
   const remoteKeys = useMemo(() => Array.isArray(selectedKeys) ? [...new Set(selectedKeys.map(String))] : null, [selectedKeys])
   const [localSelection, setSelected] = useState<ReadonlySet<string>>(() => pruneSelection(new Set(remoteKeys), rowByKey))
-  const selected = pruneSelection(localSelection, rowByKey)
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(() => new Set())
   const filterTrigger = useRef<HTMLButtonElement>(null)
   const [filterColumnKey, setFilterColumnKey] = useState<string | null>(null)
 
   // Compare the input keys before pruning so even an all-invalid external edit clears local selection.
-  const datasetRef = useRef({ identities, stableKeys, remoteKeys })
-  useEffect(() => {
-    const prev = datasetRef.current
-    datasetRef.current = { identities, stableKeys, remoteKeys }
-    const reset = (!prev.stableKeys || !stableKeys) && !sameKeys(prev.identities, identities)
-    if (remoteKeys && (!prev.remoteKeys || !sameKeys(prev.remoteKeys, remoteKeys))) {
-      setSelected(pruneSelection(new Set(remoteKeys), rowByKey))
-    } else {
-      setSelected(s => reset ? new Set() : pruneSelection(s, rowByKey))
-    }
-    setExpanded(s => reset ? new Set() : pruneSelection(s, rowByKey))
-    setPage(p => Math.min(p, Math.max(1, Math.ceil(rows.length / pageSize))))
-  }, [identities, stableKeys, remoteKeys, rowByKey, rows.length, pageSize])
+  const [previous, setPrevious] = useState({ identities, stableKeys, remoteKeys })
+  const selected = pruneSelection(localSelection, rowByKey)
+  if (identities !== previous.identities || remoteKeys !== previous.remoteKeys) {
+    setPrevious({ identities, stableKeys, remoteKeys })
+    const reset = (!previous.stableKeys || !stableKeys) && !sameKeys(previous.identities, identities)
+    const changed = remoteKeys && (!previous.remoteKeys || !sameKeys(previous.remoteKeys, remoteKeys))
+    setSelected(changed ? pruneSelection(new Set(remoteKeys), rowByKey) : reset ? new Set() : selected)
+    setExpanded(reset ? new Set() : pruneSelection(expanded, rowByKey))
+    setPage(Math.min(page, Math.max(1, Math.ceil(rows.length / pageSize))))
+  }
 
   // A confirmation is only valid for the original row or the exact batch the user saw.
   const selectedIds = [...selected].map(key => rowByKey.get(key)!.identity)
-  const [confirmState, setConfirmState] = useState<{
-    title: string; description?: string; target: string | string[]; run: () => void
-  } | null>(null)
+  const { gate, dialog } = useActionConfirm<string | string[]>(ctx, undefined, target =>
+    typeof target === 'string' ? identities.includes(target) : sameKeys(target, selectedIds))
   function renderActions(actions: Row[], scope: EvalScope, target: string | string[]) {
     const row = typeof target === 'string'
     const prefix = row ? target : 'batch'
@@ -342,11 +337,7 @@ export function TableImpl({ node: { props: resolved }, ctx }: SpecImplProps<'Tab
       const desc = actionButton(raw, scope, fallback, cardCopy('confirmTitle', locale), row)
       if (raw.visible === false) return null
       const run = () => ctx.runAction(raw.action, scope, pendingKey, row ? 'inline' : undefined)
-      const request = () => {
-        if (readOnly) return
-        if (desc.confirm) setConfirmState({ ...desc.confirm, target, run })
-        else run()
-      }
+      const request = () => gate(run, desc.confirm, target)
       const pending = ctx.isPending(pendingKey)
       const button = (
         <Button key={i} size={row ? 'xs' : 'sm'} disabled={readOnly} pending={pending} variant={desc.variant}
@@ -364,10 +355,6 @@ export function TableImpl({ node: { props: resolved }, ctx }: SpecImplProps<'Tab
       )
     })
   }
-  const canConfirm = !readOnly && confirmState !== null && (typeof confirmState.target === 'string'
-    ? identities.includes(confirmState.target) : sameKeys(confirmState.target, selectedIds))
-  useEffect(() => { if (!canConfirm) setConfirmState(null) }, [canConfirm])
-
   // ---- dispatch helpers (user interaction only) ----
   function dispatchLocal(rawAction: unknown, extra: EvalScope, pendingKey: string) {
     const directive = (rawAction as ActionPlan | null)?.steps?.[0]
@@ -411,7 +398,7 @@ export function TableImpl({ node: { props: resolved }, ctx }: SpecImplProps<'Tab
   const allVisibleSelected = visibleKeys.length > 0 && visibleKeys.every((k) => selected.has(k))
   const someVisibleSelected = visibleKeys.some((k) => selected.has(k))
   function selectionScope(selection: ReadonlySet<string>) {
-    const valid = [...pruneSelection(selection, rowByKey)]
+    const valid = [...selection]
     const selectedRows = valid.map(key => rowByKey.get(key)!.row)
     return { $selection: { keys: valid, rows: selectedRows }, $rows: selectedRows }
   }
@@ -671,11 +658,7 @@ export function TableImpl({ node: { props: resolved }, ctx }: SpecImplProps<'Tab
           }
         />
       )}
-      <ActionConfirmation locale={locale} open={canConfirm} confirm={confirmState ?? undefined}
-        onOpenChange={(open) => { if (!open) setConfirmState(null) }}
-        onConfirm={() => { setConfirmState(null); if (canConfirm) confirmState.run() }}
-        onCancel={() => setConfirmState(null)}
-      />
+      {dialog}
       {pagination && (
         <div className="openui-table-pagination" role="group" aria-label={tc(ctx, 'pageSize')}>
           <span className="openui-table-muted tabular-nums">

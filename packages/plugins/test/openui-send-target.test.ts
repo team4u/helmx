@@ -44,22 +44,19 @@ $result = []`
   const button = (ready.root.props['children'] as ElementNode[])[0]!.props['action']
   const dispatch = (raw: unknown) => executeAction(raw, {}, ready, host, catalog, 19, 'en', new SequenceGate(), () => true)
   const frame = () => checkTree(ready.render(), ready.view.store, ready.defaults, catalog)
-  actions.delete('test:jobs.run')
-  assert.equal(prepareProgram(code, false, catalog).ready, null)
-  assert.throws(frame, /Unknown action/)
-  await assert.rejects(dispatch(button), /Unknown action/)
-  actions.set('test:jobs.run', { ...run, visibility: 'internal' })
-  assert.throws(frame, /Internal action/)
-  await assert.rejects(dispatch(button), /Internal action/)
-  actions.set('test:jobs.run', { ...run, inputSchema: {
-    properties: { config: { properties: { token: { type: 'string', 'x-helmx': { secret: true } } } } },
-  } })
-  await assert.rejects(dispatch(button), /secret/i)
-  actions.set('test:jobs.run', run)
-  actions.set('test:jobs.list', { ...list, readOnly: false })
-  assert.equal(prepareProgram(code, false, catalog).ready, null)
-  assert.throws(frame, /read-only/)
-  await assert.rejects(dispatch(ready.root.props['refresh']), /read-only/)
+  for (const [replacement, reason] of [
+    [undefined, /Unknown action/],
+    [{ ...run, visibility: 'internal' }, /Internal action/],
+    [{ ...run, inputSchema: { properties: { config: { properties: { token: { type: 'string', 'x-helmx': { secret: true } } } } } } }, /secret/i],
+    [{ ...list, readOnly: false }, /read-only/],
+  ] as const) {
+    actions.set('test:jobs.run', run)
+    if (replacement) actions.set(`test:jobs.${replacement.id}`, replacement)
+    else actions.delete('test:jobs.run')
+    assert.equal(prepareProgram(code, false, catalog).ready, null)
+    assert.throws(frame, reason)
+    await assert.rejects(dispatch(replacement?.id === 'list' ? ready.root.props['refresh'] : button), reason)
+  }
   assert.equal(calls, 0)
   actions.set('test:jobs.list', list)
   assert.doesNotThrow(frame)

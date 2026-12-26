@@ -38,12 +38,7 @@ export function SchemaFormImpl({ node: { props }, ctx }: SpecImplProps<'SchemaFo
   const remoteDraft = useMemo<SchemaFormDraftState>(() => {
     if (!extracted.supported) return { seedKey: '', values: {}, touched: {}, fieldErrors: {} }
     const initial = buildSchemaFormInitialState(extracted.fields, rawInitialValues, SPEC_LIMITS.maxSchemaFields)
-    const seedKey = JSON.stringify({
-      fields: extracted.fields,
-      values: initial.values,
-      touched: initial.touched,
-      invalidFields: initial.invalidFields,
-    })
+    const seedKey = JSON.stringify([extracted.fields, initial.values, initial.touched, initial.invalidFields])
     return { seedKey, values: initial.values, touched: initial.touched, fieldErrors: {}, invalidSeed: initial.invalidFields.length > 0 }
   }, [extracted, rawInitialValues])
 
