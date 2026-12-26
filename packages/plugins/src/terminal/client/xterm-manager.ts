@@ -307,7 +307,7 @@ export class XtermManager {
   private lastContainerSize = { width: 0, height: 0 }
   private lastEmittedSize: { cols: number; rows: number } | null = null
   private readonly disposables: Array<{ dispose(): void }> = []
-  private containerCleanups: Array<() => void> = []
+  private readonly events = new AbortController()
 
   constructor(options: XtermManagerOptions) {
     this.opts = options; this.leaseId = options.leaseId; this.active = options.active
@@ -365,13 +365,10 @@ export class XtermManager {
     }
 
     const handleKey = createTerminalKeyEventHandler({
+      ...options,
       getTerminal: () => (this.disposed ? null : this.terminal),
       onCopied: (text) => this.opts.onClipboardCopy?.(text),
       onPaste: (text) => { if (typeof this.terminal.paste === 'function') this.terminal.paste(text); else options.onData?.(text) },
-      onPasteFiles: options.onPasteFiles, onPasteError: options.onPasteError,
-      onAgentCtrlVInsecureHint: options.onAgentCtrlVInsecureHint, onAgentUndo: options.onAgentUndo,
-      isAgentTerminal: options.isAgentTerminal, onOpenSearch: options.onOpenSearch, onZoom: options.onZoom,
-      onToggleSendBox: options.onToggleSendBox, onOpenShortcuts: options.onOpenShortcuts, onClearTerminal: options.onClearTerminal,
     })
     this.terminal.attachCustomKeyEventHandler?.((event) => options.canHandleKeys?.() !== false && handleKey(event))
 
@@ -402,17 +399,12 @@ export class XtermManager {
     this.container = container
     this.terminal.open(container)
 
+    const { signal } = this.events
     const ta = this.terminal.textarea
-    if (ta) {
-      const onF = () => this.opts.onFocusChange?.(true), onB = () => this.opts.onFocusChange?.(false)
-      ta.addEventListener('focus', onF); ta.addEventListener('blur', onB)
-      this.containerCleanups.push(() => { ta.removeEventListener('focus', onF); ta.removeEventListener('blur', onB) })
-    }
-
-    const cancelAnchor = (): void => { if (!this.disposed) this.pendingHydrationAnchor = null }
-    container.addEventListener('wheel', cancelAnchor, { passive: true, capture: true })
-    container.addEventListener('touchmove', cancelAnchor, { passive: true, capture: true })
-    this.containerCleanups.push(() => { container.removeEventListener('wheel', cancelAnchor, { capture: true }); container.removeEventListener('touchmove', cancelAnchor, { capture: true }) })
+    ta?.addEventListener('focus', () => this.opts.onFocusChange?.(true), { signal })
+    ta?.addEventListener('blur', () => this.opts.onFocusChange?.(false), { signal })
+    const cancelAnchor = () => { this.pendingHydrationAnchor = null }
+    for (const event of ['wheel', 'touchmove']) container.addEventListener(event, cancelAnchor, { signal, passive: true, capture: true })
 
     if (this.opts.onPasteFiles) {
       const onPaste = (ev: Event): void => {
@@ -421,15 +413,13 @@ export class XtermManager {
         if (!files.length) return
         ce.preventDefault(); ce.stopPropagation(); this.opts.onPasteFiles?.(files)
       }
-      container.addEventListener('paste', onPaste, { capture: true })
-      this.containerCleanups.push(() => container.removeEventListener('paste', onPaste, { capture: true }))
+      container.addEventListener('paste', onPaste, { signal, capture: true })
     }
 
     const getTerm = () => (this.disposed ? null : this.terminal), onCopied = (t: string) => this.opts.onClipboardCopy?.(t)
-    this.containerCleanups.push(
-      attachCopyOnSelect({ container, getTerminal: getTerm, isEnabled: () => this.copyOnSelectEnabled, onCopied }),
-      attachCanvasRightClickCopy({ container, getTerminal: getTerm, onCopied }),
-    )
+    const copy = { container, getTerminal: getTerm, onCopied }
+    signal.addEventListener('abort', attachCopyOnSelect({ ...copy, isEnabled: () => this.copyOnSelectEnabled }), { once: true })
+    signal.addEventListener('abort', attachCanvasRightClickCopy(copy), { once: true })
 
     if (typeof ResizeObserver !== 'undefined') {
       this.resizeObserver = new ResizeObserver((entries) => {
@@ -684,10 +674,9 @@ export class XtermManager {
   dispose(): void {
     if (this.disposed) return
     this.disposed = true; this.active = false; this.hydrationPending = false; this.pendingResetFrame = null; this.pendingHydrationAnchor = null
-    this.cancelPendingFit(); this.timers.cancel('remoteReport'); this.timers.cancel('webglRestore')
+    this.cancelPendingFit(); this.timers.clear()
     this.resizeObserver?.disconnect(); this.resizeObserver = null
-    for (const c of this.containerCleanups) { try { c() } catch { /* ignore */ } }
-    this.containerCleanups = []
+    this.events.abort()
     this.detachWebgl()
     for (const d of this.disposables) { try { d.dispose() } catch { /* ignore */ } }
     this.disposables.length = 0

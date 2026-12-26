@@ -11,6 +11,11 @@ export class TimeoutSlots<Key extends string> {
     this.#handles.delete(key)
   }
 
+  clear(): void {
+    for (const timer of this.#handles.values()) clearTimeout(timer)
+    this.#handles.clear()
+  }
+
   schedule(key: Key, delayMs: number, run: () => void): void {
     this.cancel(key)
     const timer = setTimeout(() => {

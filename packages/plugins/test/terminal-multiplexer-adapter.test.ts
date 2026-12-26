@@ -269,14 +269,10 @@ describe('managed psmux.conf, Windows probe script & parseWindowsProbeJson', () 
 
   it('parses probe JSON across ready, noisy, missing, incompatible, arm64, error, arch, and override edge cases', () => {
     const ok = parseWindowsProbeJson(probeJson(), 1234)
-    assert.equal(ok.status, 'ready')
-    assert.equal(ok.available, true)
-    assert.equal(ok.arch, 'x64')
-    assert.equal(ok.version, 'psmux 3.4.0 (bfa1503 2026-12-13)')
-    assert.equal(ok.buildCommit, 'bfa1503')
-    assert.equal(ok.buildDate, '2026-12-13')
-    assert.equal(ok.managedBinDir, PSMUX_CTX.binDir)
-    assert.equal(ok.probedAt, 1234)
+    assert.partialDeepStrictEqual(ok, {
+      status: 'ready', available: true, arch: 'x64', version: 'psmux 3.4.0 (bfa1503 2026-12-13)',
+      buildCommit: 'bfa1503', buildDate: '2026-12-13', managedBinDir: PSMUX_CTX.binDir, probedAt: 1234,
+    })
     assert.deepEqual(ok.installedBinaries, { claude: true, codex: true, agy: false })
     assert.deepEqual(ok.runtimeContext, {
       platform: 'win32', arch: 'x64', backend: 'psmux', binaryPath: MANAGED_BIN,
@@ -286,53 +282,32 @@ describe('managed psmux.conf, Windows probe script & parseWindowsProbeJson', () 
     })
     assert.equal(parseWindowsProbeJson(`#< CLIXML\n${probeJson()}\n`).status, 'ready')
 
-    // Non-zero exitCode candidate refused
-    const badExit = parseWindowsProbeJson(probeJson({
-      candidates: [{ path: MANAGED_BIN, source: 'managed', exists: true, versionOutput: approvedOut(), exitCode: 1, error: null }],
-    }))
-    assert.equal(badExit.status, 'incompatible')
-    assert.equal(badExit.available, false)
-    assert.equal(badExit.runtimeContext, undefined)
-    assert.match(badExit.errorMessage ?? '', /bfa1503/)
-
-    // Missing / incompatible / overrideMissing
-    const missing = parseWindowsProbeJson(probeJson({ candidates: [] }))
-    assert.equal(missing.status, 'missing')
-    assert.equal(missing.errorCode, 'terminal_psmux_unavailable')
-    assert.equal(missing.installHint, `Place an approved psmux.exe at ${MANAGED_BIN} (the file name must stay psmux.exe; version and arch go in the parent directory), then re-run the probe.`)
-
-    const incomp = parseWindowsProbeJson(probeJson({
-      candidates: [{ path: PATH_BIN, source: 'path', exists: true, versionOutput: approvedOut('20aa1d7', '2026-12-13'), exitCode: 0, error: null }],
-    }))
-    assert.equal(incomp.status, 'incompatible')
-    assert.equal(incomp.errorCode, 'terminal_psmux_incompatible')
-    assert.equal(incomp.buildCommit, '20aa1d7')
-    assert.match(incomp.errorMessage ?? '', /20aa1d7/)
-    assert.match(incomp.errorMessage ?? '', /bfa1503/)
-    assert.ok(incomp.installHint?.includes('\\psmux-bfa1503-x64\\psmux.exe') && !incomp.installHint?.includes('psmux-bfa1503-x64.exe'))
-
-    const ovMissing = parseWindowsProbeJson(probeJson({ envOverridePath: 'D:\\gone\\psmux.exe', candidates: [] }))
-    assert.equal(ovMissing.status, 'missing')
-    assert.match(ovMissing.errorMessage ?? '', /HELMX_PSMUX_PATH/)
-    assert.match(ovMissing.errorMessage ?? '', /No other location was probed/)
+    const candidate = (path: string, versionOutput = approvedOut(), exitCode = 0) => ({
+      path, source: path === MANAGED_BIN ? 'managed' : 'path', exists: true, versionOutput, exitCode, error: null,
+    })
+    const parse = (overrides: Record<string, unknown>) => parseWindowsProbeJson(probeJson(overrides))
+    const overridden = (path: string) => parse({ envOverridePath: path, candidates: [{ ...candidate(path), source: 'override' }] })
+    for (const [input, expected, messages] of [
+      [{ candidates: [candidate(MANAGED_BIN, approvedOut(), 1)] }, { status: 'incompatible' }, [/bfa1503/]],
+      [{ candidates: [candidate(PATH_BIN, approvedOut('20aa1d7', '2026-12-13'))] },
+        { status: 'incompatible', errorCode: 'terminal_psmux_incompatible', buildCommit: '20aa1d7' }, [/20aa1d7/, /bfa1503/]],
+      [{ envOverridePath: 'D:\\gone\\psmux.exe', candidates: [] }, { status: 'missing' }, [/HELMX_PSMUX_PATH/, /No other location was probed/]],
+      [{ configError: 'Access denied' }, { status: 'error', errorCode: 'terminal_psmux_config_failed' }, [/Access denied/]],
+    ] as const) {
+      const result = parse(input)
+      assert.partialDeepStrictEqual(result, { ...expected, available: false })
+      assert.equal(result.runtimeContext, undefined)
+      for (const message of messages) assert.match(result.errorMessage ?? '', message)
+      if ('buildCommit' in expected) assert.ok(result.installHint?.includes('\\psmux-bfa1503-x64\\psmux.exe') && !result.installHint.includes('psmux-bfa1503-x64.exe'))
+    }
+    assert.partialDeepStrictEqual(parse({ candidates: [] }), {
+      status: 'missing', errorCode: 'terminal_psmux_unavailable',
+      installHint: `Place an approved psmux.exe at ${MANAGED_BIN} (the file name must stay psmux.exe; version and arch go in the parent directory), then re-run the probe.`,
+    })
 
     // Higher PATH version + ARM64 + config/shell/JSON errors
-    const newer = parseWindowsProbeJson(probeJson({
-      arch: 'ARM64',
-      candidates: [
-        { path: MANAGED_BIN, source: 'managed', exists: true, versionOutput: approvedOut(), exitCode: 0, error: null },
-        { path: PATH_BIN, source: 'path', exists: true, versionOutput: 'tmux 3.4.1\npsmux 3.4.1 (abc1234 2026-12-20)', exitCode: 0, error: null },
-      ],
-    }))
-    assert.equal(newer.status, 'ready')
-    assert.equal(newer.arch, 'arm64')
-    assert.equal(newer.runtimeContext?.binaryPath, PATH_BIN)
-    assert.equal(newer.runtimeContext?.arch, 'arm64')
-
-    const cfgErr = parseWindowsProbeJson(probeJson({ configError: 'Access denied' }))
-    assert.equal(cfgErr.status, 'error')
-    assert.equal(cfgErr.errorCode, 'terminal_psmux_config_failed')
-    assert.match(cfgErr.errorMessage ?? '', /Access denied/)
+    const newer = parse({ arch: 'ARM64', candidates: [candidate(MANAGED_BIN), candidate(PATH_BIN, 'tmux 3.4.1\npsmux 3.4.1 (abc1234 2026-12-20)')] })
+    assert.partialDeepStrictEqual(newer, { status: 'ready', arch: 'arm64', runtimeContext: { binaryPath: PATH_BIN, arch: 'arm64' } })
     assert.equal(parseWindowsProbeJson(probeJson({ defaultShell: null })).errorCode, 'terminal_probe_failed')
     assert.equal(parseWindowsProbeJson('not json').errorCode, 'terminal_probe_failed')
     assert.match(parseWindowsProbeJson('{ broken }').errorMessage ?? '', /invalid JSON/)
@@ -362,14 +337,14 @@ describe('managed psmux.conf, Windows probe script & parseWindowsProbeJson', () 
       assert.equal(viaNode.errorCode, 'terminal_psmux_incompatible')
       assert.match(viaNode.errorMessage ?? '', /must point at a binary named exactly 'psmux\.exe'/)
       assert.ok((viaNode.errorMessage ?? '').includes(base) && /No other location was probed/.test(viaNode.errorMessage ?? ''))
-      const viaHub = parseWindowsProbeJson(probeJson({ envOverridePath: ov, candidates: [{ path: ov, source: 'override', exists: true, versionOutput: approvedOut(), exitCode: 0, error: null }] }))
+      const viaHub = overridden(ov)
       assert.equal(viaHub.status, 'incompatible')
       assert.equal(viaHub.runtimeContext, undefined)
     }
 
     // Relative / drive-relative / NT-prefix overrides rejected by both parser & validator
     for (const ov of ['.\\tools\\psmux.exe', './tools/psmux.exe', '..\\psmux.exe', 'psmux.exe', 'C:psmux.exe', 'C:tools\\psmux.exe', '\\psmux.exe', '\\\\?\\C:\\tools\\psmux.exe', '\\\\.\\C:\\tools\\psmux.exe']) {
-      const r = parseWindowsProbeJson(probeJson({ envOverridePath: ov, candidates: [{ path: ov, source: 'override', exists: true, versionOutput: approvedOut(), exitCode: 0, error: null }] }))
+      const r = overridden(ov)
       assert.equal(r.status, 'incompatible', ov)
       assert.equal(r.errorCode, 'terminal_psmux_incompatible')
       assert.equal(r.runtimeContext, undefined)
@@ -379,7 +354,7 @@ describe('managed psmux.conf, Windows probe script & parseWindowsProbeJson', () 
     }
     for (const okOv of ['C:\\tools\\psmux.exe', 'C:\\Tools\\PSMUX.EXE', 'c:/TOOLS/PSMUX.exe', 'D:\\psmux dir\\psmux.exe', '\\\\srv\\share\\tools\\psmux.exe', '\\\\srv\\share\\psmux.exe']) {
       assert.equal(isValidPsmuxOverridePath(okOv), true, okOv)
-      const r = parseWindowsProbeJson(probeJson({ envOverridePath: okOv, candidates: [{ path: okOv, source: 'override', exists: true, versionOutput: approvedOut(), exitCode: 0, error: null }] }))
+      const r = overridden(okOv)
       assert.equal(r.status, 'ready', okOv)
       assert.equal(r.runtimeContext?.binaryPath, okOv)
     }

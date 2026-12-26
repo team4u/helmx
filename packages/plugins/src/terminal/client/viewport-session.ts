@@ -3,6 +3,7 @@
  * owns XtermManager, TerminalWsClient, MobileViewportPanController, TouchInertiaScroll, KeepAlive
  * retention, synchronous mobile height-lock/fit-freeze, attachment uploads, search, and status pills.
  */
+import { scheduleFocus } from './shortcut-reorder.ts'
 import type { ContextReference } from '@helmx/protocol/browser'
 import { isImeComposingEvent, type KeepAliveBoundaryHandle, type LocalizedText } from '@helmx/ui'
 import {
@@ -43,7 +44,7 @@ import {
   dataTransferHasFileDrag,
   extractDroppedFiles,
   formatAttachedPathsForTerminal,
-  isLocalhostHostname,
+  isLocalhostHostname, terminalUrlPort,
   uploadTerminalAttachment,
   type ExtractedTerminalUrl,
 } from './clipboard-links.ts'
@@ -93,7 +94,6 @@ export class ViewportSessionSnapshot {
   desktopSendBoxOpen = false
   pendingSendBoxInsert: { seq: number; text: string } | null = null
   mobileKeyboardOpen = false
-  mobilePanelLocked = false
   mobileActivePanel: MobileBottomPanel = 'none'
   lockedStageSize: LockedStageSize | null = null
   pageVisible = typeof document === 'undefined' || document.visibilityState === 'visible'
@@ -154,15 +154,8 @@ export function resolveMobileLinkMeta(
   try {
     const parsed = new URL(url)
     const isHttp = parsed.protocol === 'http:' || parsed.protocol === 'https:'
-    let forwardPort: number | undefined
-    if (nodeId !== 'local' && portForwardActive && isLocalhostHostname(parsed.hostname)) {
-      if (parsed.port !== '') {
-        const n = Number(parsed.port)
-        if (Number.isSafeInteger(n) && n >= 1 && n <= 65535) forwardPort = n
-      } else {
-        forwardPort = parsed.protocol === 'https:' || parsed.protocol === 'wss:' ? 443 : 80
-      }
-    }
+    const forwardPort = nodeId !== 'local' && portForwardActive && isLocalhostHostname(parsed.hostname)
+      ? terminalUrlPort(parsed) : undefined
     return { isHttp, forwardPort }
   } catch {
     return { isHttp: false, forwardPort: undefined }
@@ -228,6 +221,10 @@ export class TerminalViewportSession {
     if (!changed) return
     this.snap = { ...this.snap, ...partial }
     this.notify()
+  }
+
+  get mobilePanelLocked() {
+    return this.snap.mobileActivePanel === 'shortcuts' || this.snap.mobileActivePanel === 'virtual-keyboard'
   }
 
   private get baseNativeKbDisabled(): boolean {
@@ -443,22 +440,14 @@ export class TerminalViewportSession {
   scheduleAutoFocus(): (() => void) | undefined {
     const { active, autoFocusOnActivate = false, autoFocusBlocked = false } = this.host.props
     if (!active || this.host.isMobileLayout || !autoFocusOnActivate) return undefined
-    let cancelled = false
-    const tryFocus = (): void => {
-      if (cancelled) return
+    return scheduleFocus(() => {
       const blocked =
         autoFocusBlocked || this.xtermNativeKeyboardDisabled || this.snap.searchOpen ||
         this.snap.desktopSendBoxOpen || this.snap.selectMode || this.snap.urlDrawerOpen
       if (shouldAutoFocusTerminalCanvas({ active: this.host.props.active, isMobile: this.host.isMobileLayout, autoFocusOnActivate, blocked, container: this.host.containerRef.current })) {
         this.focusTerminal()
       }
-    }
-    if (typeof requestAnimationFrame === 'function') {
-      const id = requestAnimationFrame(tryFocus)
-      return () => { cancelled = true; if (typeof cancelAnimationFrame === 'function') cancelAnimationFrame(id) }
-    }
-    const timer = setTimeout(tryFocus, 0)
-    return () => { cancelled = true; clearTimeout(timer) }
+    })
   }
 
   syncTextareaLock(): void { syncXtermTextareaMobileLock(this.getXterm(), this.xtermNativeKeyboardDisabled) }
@@ -511,9 +500,9 @@ export class TerminalViewportSession {
 
   syncFitFreezeAndStageLock(updateLock = true): void {
     const isMobile = this.host.isMobileLayout
-    const panelOpen = this.snap.mobilePanelLocked || this.snap.mobileActivePanel !== 'none'
+    const panelOpen = this.snap.mobileActivePanel !== 'none'
     const osKb = this.snap.mobileKeyboardOpen || Boolean(this.host.stageRef.current?.hasAttribute('data-keyboard-visible'))
-    const transientOpen = this.snap.mobilePanelLocked || osKb
+    const transientOpen = this.mobilePanelLocked || osKb
     const overlayOpen = panelOpen || osKb
     this.manager?.setFitFrozen((isMobile || this.snap.lockedStageSize === null ? transientOpen : overlayOpen) || this.snap.selectMode)
     this.panController?.setActive(isMobile || overlayOpen)
@@ -523,12 +512,6 @@ export class TerminalViewportSession {
     } else if (!overlayOpen && !isMobile && this.snap.lockedStageSize !== null) {
       this.patch({ lockedStageSize: null })
     }
-  }
-
-  handleMobilePanelOpenChange = (locked: boolean): void => {
-    this.snap = { ...this.snap, mobilePanelLocked: locked }
-    this.syncFitFreezeAndStageLock(true)
-    this.notify()
   }
 
   handleMobileActivePanelChange = (panel: MobileBottomPanel): void => {
@@ -547,7 +530,7 @@ export class TerminalViewportSession {
       if (stageEl.scrollTop !== 0) stageEl.scrollTop = 0
 
       const osKb = this.snap.mobileKeyboardOpen || Boolean(this.host.stageRef.current?.hasAttribute('data-keyboard-visible'))
-      const isTransient = this.snap.mobilePanelLocked || osKb
+      const isTransient = this.mobilePanelLocked || osKb
       const isOverlay = isTransient || this.snap.mobileActivePanel !== 'none'
       if (!isOverlay) this.lastUnlockedStageSize = { width, height }
 
@@ -604,7 +587,7 @@ export class TerminalViewportSession {
             this.syncStageSizeFn()
             resetWinScroll()
             if (!this.snap.touchSelecting) this.panController?.sync(true)
-            if (!this.snap.mobilePanelLocked && !this.snap.selectMode) this.manager?.fitIfVisible(false, true)
+            if (!this.mobilePanelLocked && !this.snap.selectMode) this.manager?.fitIfVisible(false, true)
             this.manager?.refreshCanvas()
           })
         }
@@ -620,7 +603,7 @@ export class TerminalViewportSession {
     if ((this.host.isMobileLayout || hasBottomPanelOpen || this.snap.mobileKeyboardOpen) && !this.snap.touchSelecting) {
       this.panController?.sync(false)
     }
-    if (lockedStageHeight !== null && !this.snap.mobileKeyboardOpen && !this.snap.mobilePanelLocked && !this.snap.selectMode && (this.host.isMobileLayout || !hasBottomPanelOpen)) {
+    if (lockedStageHeight !== null && !this.snap.mobileKeyboardOpen && !this.mobilePanelLocked && !this.snap.selectMode && (this.host.isMobileLayout || !hasBottomPanelOpen)) {
       this.manager?.scheduleFit(false)
     }
   }

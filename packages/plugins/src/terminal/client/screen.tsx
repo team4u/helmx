@@ -19,7 +19,7 @@ import {
   usePersistedState, useScreenSidebarHosted, useScreenTabHost,
 } from '@helmx/ui'
 import {
-  useHostNodes, usePluginClientHost, usePluginCommand, usePluginContext, usePluginLocale, usePluginTranslator,
+  usePluginCommand, usePluginContext, usePluginLocale, usePluginTranslator,
   usePlugins, useScreenDialog, useScreenParams,
 } from '@helmx/plugin-client'
 import {
@@ -33,9 +33,9 @@ import {
   type TerminalCreateSeed, type TerminalGroupBy,
 } from './list-model.ts'
 import {
-  buildNodeDisplayNames, getTerminalScreenRuntime,
-  type TerminalItemActions, useTerminalCollection, useTerminalActions, useTerminalItemMenus, useTerminalList, useTerminalLiveDocs,
-  useTerminalPreferences, useTerminalRuntimeDetails, useTerminalViewportControls,
+  buildNodeDisplayNames,
+  type TerminalItemActions, useTerminalCollection, useTerminalActions, useTerminalItemMenus, useTerminalList,
+  useTerminalPreferences, useTerminalViewportControls,
 } from './live-docs.ts'
 import type { TerminalWsClientOptions } from './ws-client.ts'
 import type { XtermAddonConstructors } from './xterm-manager.ts'
@@ -74,6 +74,14 @@ function terminalGroupOptions(t: ReturnType<typeof usePluginTranslator>) {
     { value: 'project', label: t(TERMINAL_COPY.groupByProject), icon: 'folder' },
     { value: 'node', label: t(TERMINAL_COPY.groupByNode), icon: 'server' },
   ] as const
+}
+
+function useGrouping(surface: 'sidebar' | 'overview') {
+  const [searchQuery, onSearchChange] = useState('')
+  const [groupBy, onGroupByChange] = usePersistedState<TerminalGroupBy>(`terminal-${surface}-group-by`, 'status', { tier: 'local', parse: parsePersistedTerminalGroupBy })
+  const [collapsedGroups, setCollapsed] = usePersistedState<Record<string, boolean>>(`terminal-${surface}-collapsed-groups`, {}, { tier: 'local', parse: parsePersistedCollapsedNodes })
+  const onToggleGroup = (key: string) => setCollapsed(prev => ({ ...prev, [key]: !prev[key] }))
+  return { groupBy, onGroupByChange, searchQuery, onSearchChange, collapsedGroups, onToggleGroup }
 }
 
 function TerminalSidebar(props: SidebarListProps): ReactNode {
@@ -258,16 +266,13 @@ export function TerminalWorkspaceScreen(props: TerminalWorkspaceScreenProps): Re
   const ctx = usePluginContext()
   const locale = usePluginLocale()
   const t = usePluginTranslator()
-  const nodes = useHostNodes()
   const { plugins } = usePlugins()
   const screenScope = useScreenParams()
   const tabHost = useScreenTabHost()
-  const runtimeStore = getTerminalScreenRuntime(usePluginClientHost())
   const isSplit = screenScope?.isSplit ?? props.isSplit ?? false
   const { hosted: sidebarHosted, closeMobileSidebar } = useScreenSidebarHosted()
 
   const changesPluginActive = useMemo(() => isPluginActive(plugins, 'builtin:changes'), [plugins])
-  const { rawSessions, rawSummary, presets, ...liveDocs } = useTerminalLiveDocs()
 
   const params = screenScope?.params ?? props.params
   const setParams = screenScope?.setParams ?? props.setParams
@@ -283,8 +288,8 @@ export function TerminalWorkspaceScreen(props: TerminalWorkspaceScreenProps): Re
     scope: { params, setParams },
   })
 
-  const [sidebarSearchQuery, setSidebarSearchQuery] = useState('')
-  const [overviewSearchQuery, setOverviewSearchQuery] = useState('')
+  const sidebar = useGrouping('sidebar')
+  const overview = useGrouping('overview')
   const [selectedNodeFilter, setSelectedNodeFilter] = useState('all')
   const [selectedProjectFilter, setSelectedProjectFilter] = useState('all')
   const [statusFilter, setStatusFilter] = useState<TerminalOverviewStatusFilter>('all')
@@ -298,20 +303,12 @@ export function TerminalWorkspaceScreen(props: TerminalWorkspaceScreenProps): Re
   const keybindingDialogOpen = dialog.itemId === 'shortcuts' || dialog.itemId === 'shortcuts-create'
   const toolbarDialogOpen = dialog.itemId === 'toolbar'
 
-  const [sidebarGroupBy, setSidebarGroupBy] = usePersistedState<TerminalGroupBy>('terminal-sidebar-group-by', 'status', { tier: 'local', parse: parsePersistedTerminalGroupBy })
-  const [overviewGroupBy, setOverviewGroupBy] = usePersistedState<TerminalGroupBy>('terminal-overview-group-by', 'status', { tier: 'local', parse: parsePersistedTerminalGroupBy })
-  const [sidebarCollapsedGroups, setSidebarCollapsedGroups] = usePersistedState<Record<string, boolean>>('terminal-sidebar-collapsed-groups', {}, { tier: 'local', parse: parsePersistedCollapsedNodes })
-  const [overviewCollapsedGroups, setOverviewCollapsedGroups] = usePersistedState<Record<string, boolean>>('terminal-overview-collapsed-groups', {}, { tier: 'local', parse: parsePersistedCollapsedNodes })
-
   const preferences = useTerminalPreferences()
   const paramId = params?.['id'] ?? ''
-  const hasOpenSessions = liveDocs.sessions.some((session) => session.desiredState !== 'closing')
-  const showList = tabHost.active && hasOpenSessions && (paramId === '' || sidebarHosted || sidebarPopoverOpen)
-  const showDetails = tabHost.active && titlePopoverOpen && paramId !== ''
-  const runtimeById = useTerminalRuntimeDetails(runtimeStore, { rawSessions, rawSummary }, {
-    enabled: showList || showDetails, force: showDetails, watchVisibility: showList,
+  const { terminals, nodes, presets, sessions, rawSessions, rawSummary, update } = useTerminalList({
+    list: tabHost.active && (paramId === '' || sidebarHosted || sidebarPopoverOpen),
+    details: tabHost.active && titlePopoverOpen && paramId !== '',
   })
-  const terminals = useTerminalList(liveDocs, nodes, runtimeById)
   const nodeNames = useMemo(() => buildNodeDisplayNames(nodes, t(TERMINAL_COPY.localNode)), [nodes, t])
   const nodeOnlineMap = useMemo(() => new Map((nodes ?? []).map((n) => [n.id, n.online])), [nodes])
 
@@ -348,7 +345,7 @@ export function TerminalWorkspaceScreen(props: TerminalWorkspaceScreenProps): Re
   const viewport = useTerminalViewportControls(activeTerminalId, preferences, (mode) => {
     setPendingMacroSeed(null)
     dialog.openItem(mode)
-  }, runtimeStore.update)
+  }, update)
   const { controllerRef, shortcutsPopoverOpen } = viewport
 
   usePluginCommand('search-terminal', () => controllerRef.current?.openSearch(), { enabled: hasActiveTerminal })
@@ -425,9 +422,7 @@ export function TerminalWorkspaceScreen(props: TerminalWorkspaceScreenProps): Re
   const sidebarElement = (
     <TerminalSidebar
       {...collection} activeId={activeTerminal?.id ?? ''} isOverviewMode={isOverviewMode}
-      createDialogOpen={createDialogOpen} groupBy={sidebarGroupBy} onGroupByChange={setSidebarGroupBy}
-      searchQuery={sidebarSearchQuery} onSearchChange={setSidebarSearchQuery}
-      collapsedGroups={sidebarCollapsedGroups} onToggleGroup={(k) => setSidebarCollapsedGroups({ ...sidebarCollapsedGroups, [k]: !sidebarCollapsedGroups[k] })}
+      createDialogOpen={createDialogOpen} {...sidebar}
       onOpenOverview={handleOpenOverview} onSelectTerminal={handleSelectTerminal} {...itemActions}
       onOpenCreate={(seed) => handleOpenCreateDialog(seed?.nodeId, seed?.cwd)}
     />
@@ -478,9 +473,9 @@ export function TerminalWorkspaceScreen(props: TerminalWorkspaceScreenProps): Re
       className="term-overview-toolbar" label={t(TERMINAL_COPY.allTerminalsOverview)}
       actions={
         <SearchBox
-          variant="toolbar" size="sm" className="term-overview-search-box" value={overviewSearchQuery}
+          variant="toolbar" size="sm" className="term-overview-search-box" value={overview.searchQuery}
           placeholder={t(TERMINAL_COPY.searchTerminals)} ariaLabel={t(TERMINAL_COPY.sidebarFilter)} clearLabel={t(TERMINAL_COPY.clearFilter)}
-          onChange={setOverviewSearchQuery}
+          onChange={overview.onSearchChange}
         />
       }
     >
@@ -494,25 +489,19 @@ export function TerminalWorkspaceScreen(props: TerminalWorkspaceScreenProps): Re
         </TabsList>
       </Tabs>
       <div className="term-overview-filter-selects">
-        {projectOptions.length > 0 || selectedProjectFilter !== 'all' ? (
-          <Select
-            size="sm" className="term-overview-filter-select" aria-label={t(TERMINAL_COPY.projectFilterLabel)} value={selectedProjectFilter}
-            options={[{ value: 'all', label: t(TERMINAL_COPY.projectFilterAll) }, ...projectOptions]}
-            onChange={(e) => setSelectedProjectFilter(e.target.value || 'all')}
+        {([
+          [projectOptions, selectedProjectFilter, setSelectedProjectFilter, TERMINAL_COPY.projectFilterLabel, TERMINAL_COPY.projectFilterAll, 1],
+          [nodeOptions, selectedNodeFilter, setSelectedNodeFilter, TERMINAL_COPY.nodeFilterLabel, TERMINAL_COPY.allNodes, 2],
+        ] as const).map(([options, value, setValue, label, all, minimum]) => options.length >= minimum || value !== 'all' ? (
+          <Select key={label.en} size="sm" className="term-overview-filter-select" aria-label={t(label)} value={value}
+            options={[{ value: 'all', label: t(all) }, ...options]} onChange={e => setValue(e.target.value || 'all')}
           />
-        ) : null}
-        {nodeOptions.length >= 2 || selectedNodeFilter !== 'all' ? (
-          <Select
-            size="sm" className="term-overview-filter-select" aria-label={t(TERMINAL_COPY.nodeFilterLabel)} value={selectedNodeFilter}
-            options={[{ value: 'all', label: t(TERMINAL_COPY.allNodes) }, ...nodeOptions]}
-            onChange={(e) => setSelectedNodeFilter(e.target.value || 'all')}
-          />
-        ) : null}
+        ) : null)}
         <Select<TerminalGroupBy>
           size="sm" className="term-overview-filter-select term-overview-group-select" prefixIcon="layers"
-          aria-label={t(TERMINAL_COPY.groupByLabel)} value={overviewGroupBy}
+          aria-label={t(TERMINAL_COPY.groupByLabel)} value={overview.groupBy}
           options={terminalGroupOptions(t).map(({ value, label }) => ({ value, label }))}
-          onChange={(e) => setOverviewGroupBy(e.target.value as TerminalGroupBy)}
+          onChange={(e) => overview.onGroupByChange(e.target.value as TerminalGroupBy)}
         />
       </div>
     </ScreenToolbar>
@@ -579,19 +568,18 @@ export function TerminalWorkspaceScreen(props: TerminalWorkspaceScreenProps): Re
           ) : (
             <TerminalOverviewStage
               {...collection}
-              groupBy={overviewGroupBy} collapsedGroups={overviewCollapsedGroups}
-              onToggleGroup={(k) => setOverviewCollapsedGroups({ ...overviewCollapsedGroups, [k]: !overviewCollapsedGroups[k] })}
+              {...overview}
               selectedNodeFilter={selectedNodeFilter} selectedProjectFilter={selectedProjectFilter} onSelectProjectFilter={setSelectedProjectFilter}
-              statusFilter={statusFilter} searchQuery={overviewSearchQuery}
+              statusFilter={statusFilter}
               onSelectTerminal={handleSelectTerminal} {...itemActions}
               onPruneExited={() => actions.setConfirmPruneOpen(true)} pruningExited={actions.pruningExited}
-              onResetFilters={() => { setSelectedNodeFilter('all'); setSelectedProjectFilter('all'); setStatusFilter('all'); setOverviewSearchQuery('') }}
+              onResetFilters={() => { setSelectedNodeFilter('all'); setSelectedProjectFilter('all'); setStatusFilter('all'); overview.onSearchChange('') }}
             />
           )}
         </div>
 
         <CreateTerminalDialog
-          open={createDialogOpen} inline={props.inlineDialog} nodes={nodes} presets={presets} sessions={liveDocs.sessions}
+          open={createDialogOpen} inline={props.inlineDialog} nodes={nodes} presets={presets} sessions={sessions}
           initialNodeId={createSeed.nodeId ?? (params?.['node'] || undefined)} initialCwd={createSeed.cwd ?? params?.['cwd']}
           initialPresetId={createSeed.presetId ?? params?.['preset']} initialModel={createSeed.model ?? params?.['model']}
           onClose={closeCreateDialog} onCreated={handleCreated}

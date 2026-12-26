@@ -10,11 +10,10 @@ import { randomBytes } from 'node:crypto'
 import { mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { PassThrough } from 'node:stream'
 import { describe, it, vi } from 'vitest'
 import { HelmxError, validateOrThrow, type ScopedFsTarget, type ScopedNodeFs } from '@helmx/protocol'
 import {
-  FakeChannelClient,
+  barrier, FakeChannelClient,
   FakePipeHandle,
   createLocalPosixProvider,
   createMemoryDoc,
@@ -175,50 +174,59 @@ describe('builtin:terminal contracts & schemas', () => {
 
 describe('builtin:terminal tmux-protocol byte framer & parser', () => {
   it('decodes %output/%extended-output octal escapes & split UTF-8 byte-by-byte', () => {
-    const wire = Buffer.concat([
-      Buffer.from('%output %0 ', 'ascii'), Buffer.from('你好世界', 'utf8'),
-      Buffer.from('\\015\\012\\134\\033[32m', 'ascii'), Buffer.from('🚀', 'utf8'), Buffer.from('\\033[0m\n', 'ascii'),
-    ])
-    const outs: Array<{ paneId: string; data: Uint8Array }> = []
-    const p1 = new TmuxControlParser({ onOutput: (ev) => outs.push(ev) })
-    for (let i = 0; i < wire.length; i += 1) p1.feed(wire.subarray(i, i + 1))
-    assert.deepEqual(outs.map((o) => [o.paneId, dec.decode(o.data)]), [['%0', '你好世界\r\n\\\x1b[32m🚀\x1b[0m']])
+    for (const [prefix, paneId, body, expected] of [
+      ['%output %0 ', '%0', '你好世界\\015\\012\\134\\033[32m🚀\\033[0m', '你好世界\r\n\\\x1b[32m🚀\x1b[0m'],
+      ['%extended-output %3 12 : ', '%3', '终端输出\\015\\012', '终端输出\r\n'],
+    ] as const) {
+      const outputs: string[][] = []
+      const parser = new TmuxControlParser({ onOutput: ev => outputs.push([ev.paneId, dec.decode(ev.data)]) })
+      for (const byte of enc.encode(`${prefix}${body}\n`)) parser.feed(Uint8Array.of(byte))
+      assert.deepEqual(outputs, [[paneId, expected]])
+    }
 
     const octalUtf8 = decodeTmuxOctalBytes(enc.encode('\\344\\270\\255'))
     assert.deepEqual(Array.from(octalUtf8), [0xe4, 0xb8, 0xad])
     assert.equal(dec.decode(octalUtf8), '中')
-
-    const extOuts: Array<{ paneId: string; data: Uint8Array }> = []
-    const p2 = new TmuxControlParser({ onOutput: (ev) => extOuts.push(ev) })
-    const extWire = Buffer.from('%extended-output %3 12 : 终端输出\\015\\012\n', 'utf8')
-    for (let i = 0; i < extWire.length; i += 1) p2.feed(extWire.subarray(i, i + 1))
-    assert.deepEqual(extOuts.map((o) => [o.paneId, dec.decode(o.data)]), [['%3', '终端输出\r\n']])
   })
 
-  it('matches %begin/%end/%error FIFO, ignores flags=0, protects payload, rejects pending on fail, and flags line overflow', async () => {
-    const unsolicited: number[] = []
+  it.each(['\n', '\r\n'])('matches FIFO replies, literal payload and notifications with %j framing', async eol => {
+    const unsolicited: number[] = [], notifications: string[] = [], errors: string[] = []
     const subs: Array<{ name: string; paneId: string; value: string }> = []
     const exits: Array<string | undefined> = []
     const parser = new TmuxControlParser({
-      onUnsolicitedCommand: (res) => unsolicited.push(res.commandNumber),
-      onSubscriptionChanged: (ev) => subs.push({ name: ev.name, paneId: ev.paneId, value: ev.value }),
-      onExit: (ev) => exits.push(ev.reason),
+      onUnsolicitedCommand: res => unsolicited.push(res.commandNumber),
+      onSubscriptionChanged: ev => subs.push({ name: ev.name, paneId: ev.paneId, value: ev.value }),
+      onNotification: ev => notifications.push(ev.raw),
+      onProtocolError: ev => errors.push(`${ev.code}: ${ev.message}`),
+      onExit: ev => exits.push(ev.reason),
     })
-    const cmd1 = parser.enqueueCommand()
-    const cmd2 = parser.enqueueCommand()
+    const ok = parser.enqueueCommand(), fail = parser.enqueueCommand()
+    const windows = eol === '\r\n'
+    const capture = windows ? parser.enqueueCommand() : undefined
+    const lines = ['line 1', ...(windows ? [] : ['%end 999 999 1']), '%output %0 literal text inside capture']
+    const subscription = '%subscription-changed helmx_meta $0 @0 0 %0 : agy\t'
     parser.feed(enc.encode([
-      '%begin 1700000000 10 0', '%end 1700000000 10 0',
-      '%begin 1700000000 11 1', 'line 1', '%end 999 999 1', '%output %0 literal text inside capture', '%end 1700000000 11 1',
-      '%subscription-changed helmx_meta $0 @0 0 %0 : agy\tMy:Title\t0\t\tneeds_attention:Approve: file.ts?',
+      '%begin 1700000000 10 0', '%end 1700000000 10 0', '%begin 1700000000 11 1', ...lines, '%end 1700000000 11 1',
+      ...(windows ? [] : [subscription + 'My:Title\t0\t\tneeds_attention:Approve: file.ts?']),
       '%begin 1700000001 12 1', "can't find pane: %99", '%error 1700000001 12 1',
+      ...(windows ? [subscription + 'Title', '%layout-change layout1 @0 80x24,0x0,1', '%begin 1 13 1', 'line with\\015 escape', '%end 1 13 1'] : []),
       '%exit server exited', '',
-    ].join('\n')))
-    assert.deepEqual((await cmd1).lines, ['line 1', '%end 999 999 1', '%output %0 literal text inside capture'])
-    await assert.rejects(cmd2, (e: unknown) => e instanceof TmuxCommandError && e.commandNumber === 12 && /can't find pane/.test(e.message))
+    ].join(eol)))
+    const result = await ok
+    assert.deepEqual(result.lines, lines)
+    assert.equal(result.rawLines[0]!.length, 'line 1'.length)
+    await assert.rejects(fail, (e: unknown) => e instanceof TmuxCommandError && e.commandNumber === 12 && /can't find pane/.test(e.message))
+    assert.deepEqual(errors, [])
     assert.deepEqual(unsolicited, [10])
-    assert.deepEqual(subs, [{ name: 'helmx_meta', paneId: '%0', value: 'agy\tMy:Title\t0\t\tneeds_attention:Approve: file.ts?' }])
     assert.deepEqual(exits, ['server exited'])
+    if (capture) {
+      assert.deepEqual((await capture).lines, ['line with\\015 escape'])
+      assert.ok(notifications.includes('%layout-change layout1 @0 80x24,0x0,1'))
+      assert.ok(notifications.every(n => !n.endsWith('\r')))
+    } else assert.deepEqual(subs, [{ name: 'helmx_meta', paneId: '%0', value: 'agy\tMy:Title\t0\t\tneeds_attention:Approve: file.ts?' }])
+  })
 
+  it('rejects pending commands on failure and bounds line buffers', async () => {
     const errs: string[] = []
     const pSmall = new TmuxControlParser({ onProtocolError: (ev) => errs.push(ev.code) }, 32)
     const pending = pSmall.enqueueCommand()
@@ -396,26 +404,20 @@ describe('builtin:terminal 3-axis state machine & summary projector', () => {
     sm1.onUserInput({ submitted: true })
     sm1.onOutputBytes(enc.encode(`> /copy\r\n\x1b]52;c;${Buffer.alloc(4_000, 'R').toString('base64')}\x07Copied.\r\n`))
     assert.notEqual(sm1.snapshot.agentSignal.kind, 'needs_attention')
-    sm1.onUserInput({ submitted: false })
-    advance(50)
-    sm1.onOutputBytes(enc.encode('\x07'))
-    assert.notEqual(sm1.snapshot.agentSignal.kind, 'needs_attention')
+    const bellAfterInput = (submitted: boolean, delay: number) => {
+      sm1.onUserInput({ submitted })
+      advance(delay)
+      sm1.onOutputBytes(enc.encode('\x07'))
+      return sm1.snapshot.agentSignal
+    }
+    assert.notEqual(bellAfterInput(false, 50).kind, 'needs_attention')
     sm1.onOutputBytes(enc.encode('\x1b]9;Approval required\x07'))
-    assert.deepEqual([sm1.snapshot.agentSignal.kind, sm1.snapshot.agentSignal.summary], ['needs_attention', 'Approval required'])
-    sm1.onUserInput({ submitted: false })
-    advance(500)
-    sm1.onOutputBytes(enc.encode('\x07'))
-    assert.deepEqual([sm1.snapshot.agentSignal.kind, sm1.snapshot.agentSignal.source], ['needs_attention', 'osc_bell'])
+    assert.partialDeepStrictEqual(sm1.snapshot.agentSignal, { kind: 'needs_attention', summary: 'Approval required' })
+    assert.partialDeepStrictEqual(bellAfterInput(false, 500), { kind: 'needs_attention', source: 'osc_bell' })
     sm1.onScreenCapture(['⠋ Working...', 'esc to interrupt'])
-    sm1.onUserInput({ submitted: false })
-    advance(20)
-    sm1.onOutputBytes(enc.encode('\x07'))
-    assert.equal(sm1.snapshot.agentSignal.kind, 'needs_attention')
+    assert.equal(bellAfterInput(false, 20).kind, 'needs_attention')
     sm1.onScreenCapture(['> ', '? for shortcuts'])
-    sm1.onUserInput({ submitted: true })
-    advance(20)
-    sm1.onOutputBytes(enc.encode('\x07'))
-    assert.equal(sm1.snapshot.agentSignal.kind, 'needs_attention')
+    assert.equal(bellAfterInput(true, 20).kind, 'needs_attention')
     sm1.dispose()
 
     // 2. Arbitrary %output never flips working, send grace, 3-capture PendingIdle, focus/unreadAttention, hook precedence, buried-tail boundary
@@ -488,47 +490,51 @@ describe('builtin:terminal 3-axis state machine & summary projector', () => {
     const sm3 = new TerminalStateMachine({ presetId: 'qwen', presetCommand: 'qwen', statusStrategy: 'agent-heuristic', blockedPatterns: ['Waiting for user confirmation'], debounceMs: 0, pendingIdleMs: 0, oscProgressTtlMs: 5_000 })
     sm3.setProcessState('running')
     sm3.onTmuxMetadata({ foregroundCommand: 'qwen', paneTitle: 'qwen', paneDead: false })
-    sm3.onOutputBytes(Buffer.from('\x1b]9;4;3\x07'))
-    assert.deepEqual([sm3.snapshot.agentSignal.kind, sm3.isOscProgressActive()], ['working', true])
-    sm3.onScreenCapture(['> '])
-    assert.equal(sm3.snapshot.agentSignal.kind, 'working')
-    sm3.onScreenCapture(['Waiting for user confirmation...'])
-    assert.deepEqual([sm3.snapshot.agentSignal.kind, sm3.isOscProgressActive()], ['needs_attention', false])
-    sm3.onOutputBytes(Buffer.from('\x1b]9;4;1;60\x07'))
-    assert.deepEqual([sm3.snapshot.agentSignal.kind, sm3.snapshot.agentSignal.summary], ['working', 'Working (60%)'])
-    sm3.onOutputBytes(Buffer.from('\x1b]9;4;0\x07'))
-    assert.deepEqual([sm3.isOscProgressActive(), sm3.snapshot.agentSignal.kind], [false, 'idle_hint'])
-    sm3.onOutputBytes(Buffer.from('\x1b]9;4;3\x07'))
-    advance(5_000)
-    assert.deepEqual([sm3.isOscProgressActive(), sm3.snapshot.agentSignal.kind], [false, 'idle_hint'])
-    sm3.onOutputBytes(Buffer.from('\x1b]9;4;4\x07'))
-    assert.equal(sm3.snapshot.agentSignal.kind, 'idle_hint')
-    sm3.onOutputBytes(Buffer.from('\x1b]9;4;2\x07'))
-    assert.equal(sm3.snapshot.agentSignal.kind, 'needs_attention')
+    const progress = (state: string) => sm3.onOutputBytes(Buffer.from(`\x1b]9;4;${state}\x07`))
+    for (const [step, kind, active, summary] of [
+      [() => progress('3'), 'working', true],
+      [() => sm3.onScreenCapture(['> ']), 'working', true],
+      [() => sm3.onScreenCapture(['Waiting for user confirmation...']), 'needs_attention', false],
+      [() => progress('1;60'), 'working', true, 'Working (60%)'],
+      [() => progress('0'), 'idle_hint', false],
+      [() => progress('3'), 'working', true],
+      [() => advance(5_000), 'idle_hint', false],
+      [() => progress('4'), 'idle_hint', false],
+      [() => progress('2'), 'needs_attention', false],
+    ] as const) {
+      step()
+      assert.deepEqual([sm3.snapshot.agentSignal.kind, sm3.isOscProgressActive()], [kind, active])
+      if (summary) assert.equal(sm3.snapshot.agentSignal.summary, summary)
+    }
     sm3.dispose()
 
     // 4. Fast-enter working, bgWorkActive + handoff window, idleVerificationPending, stale unread clear
     let now4 = 10_000
     const sm4 = new TerminalStateMachine({ presetId: 'agy', statusStrategy: 'agent-heuristic', debounceMs: 400, pendingIdleMs: 1_200, now: () => now4 })
+    const captureAfter = (delay: number, line: string, count = 1) => {
+      for (let i = 0; i < count; i++) {
+        now4 += delay
+        sm4.onScreenCapture([line])
+      }
+    }
     sm4.setProcessState('running'); sm4.setFocusedClients(0)
     sm4.onScreenCapture(['⠋ Thinking...'])
     assert.deepEqual([sm4.snapshot.agentSignal.kind, sm4.snapshot.unreadAttention], ['working', false])
     sm4.setBackgroundWorkActive(true)
-    for (let i = 0; i < 3; i += 1) { now4 += 300; sm4.onScreenCapture(['> Ready prompt']) }
+    captureAfter(300, '> Ready prompt', 3)
     assert.deepEqual([sm4.snapshot.agentSignal.kind, sm4.isPendingIdleActive()], ['working', false])
     sm4.setBackgroundWorkActive(false)
     assert.equal(sm4.isPendingIdleActive(), true)
-    now4 += 250; sm4.onScreenCapture(['> Ready prompt'])
-    now4 += 250; sm4.onScreenCapture(['> Ready prompt'])
+    captureAfter(250, '> Ready prompt', 2)
     assert.equal(sm4.snapshot.agentSignal.kind, 'working')
-    now4 += 250; sm4.onScreenCapture(['⠙ Summarizing results...'])
+    captureAfter(250, '⠙ Summarizing results...')
     assert.deepEqual([sm4.isPendingIdleActive(), sm4.snapshot.agentSignal.kind], [false, 'working'])
     sm4.setIdleVerificationPending(true)
-    for (let i = 0; i < 3; i += 1) { now4 += 250; sm4.onScreenCapture(['> Done']) }
+    captureAfter(250, '> Done', 3)
     assert.equal(sm4.snapshot.agentSignal.kind, 'working')
     sm4.setIdleVerificationPending(false)
     assert.deepEqual([sm4.snapshot.agentSignal.kind, sm4.snapshot.unreadAttention], ['idle_hint', true])
-    now4 += 100; sm4.onScreenCapture(['⠹ Starting next task...'])
+    captureAfter(100, '⠹ Starting next task...')
     assert.deepEqual([sm4.snapshot.agentSignal.kind, sm4.snapshot.unreadAttention], ['working', false])
     sm4.dispose()
 
@@ -823,9 +829,7 @@ describe('builtin:terminal actor & manager (mocked pipes)', () => {
         nodeIpc: { listNodes: () => [{ id: 'code2', online: true, platform: 'linux' }], isOnline: () => true },
         async openPipeProcess() {
           if (mode === 'timeout') throw new HelmxError('node_pipe_timeout', 'timed out', 504)
-          const [stdin, stdout, stderr] = [new PassThrough(), new PassThrough(), new PassThrough()]
-          stdout.write(Buffer.from('TMUX_FOUND=1\nTMUX_VERSION=tmux 3.5a\n')); stdout.end(); stderr.end()
-          return { pipeId: 'p1', stdin, stdout, stderr, exited: Promise.resolve({ exitCode: 0, signal: null }), kill: () => {}, close: () => {} }
+          return FakePipeHandle.completed('TMUX_FOUND=1\nTMUX_VERSION=tmux 3.5a\n')
         },
         async execEnv() { throw new Error('unused') },
       },
@@ -887,12 +891,12 @@ describe('builtin:terminal actor & manager (mocked pipes)', () => {
     })
 
     // 2. Hydration >256KiB overflow -> desynced -> re-hydrate recovery
+    const capture = barrier()
     let holdCap = true
-    let releaseCap: (() => void) | undefined
     const hq = makeFakeTmuxProvider({
       onCommand(cmd, _s, _p, reply) {
         if (!cmd.startsWith('capture-pane')) return false
-        if (holdCap) releaseCap = () => reply('snapshot-1')
+        if (holdCap) void capture.block().then(() => reply('snapshot-1'))
         else reply('snapshot-recovered')
         return true
       },
@@ -900,11 +904,12 @@ describe('builtin:terminal actor & manager (mocked pipes)', () => {
     await hq.withActor({ session: { id: 'term_hq1' } }, async (hqActor, pipe) => {
       const c = new FakeChannelClient()
       hqActor.attachClient(c)
-      await waitForCondition(() => releaseCap !== undefined)
+      await capture.wait()
       const chunk = 'A'.repeat(32 * 1024)
       for (let i = 0; i < 9; i += 1) pipe.pushStdout(`%output %0 ${chunk}\n`)
       await waitForCondition(() => c.desynced('hydration_queue_overflow'))
-      holdCap = false; releaseCap?.()
+      holdCap = false
+      capture.resume()
       await waitForCondition(() => c.ready && c.concatBinaryUtf8().includes('snapshot-recovered'))
     })
 
@@ -965,45 +970,19 @@ describe('builtin:terminal actor & manager (mocked pipes)', () => {
   })
 
   it('enforces create/send dedup, generation CAS, cancellable wait, nodeBusyReason, offline tombstones, and concurrent sessionsDoc safety', async () => {
-    let nodeOnline = true
-    const killed: string[] = []
-    const sessionsDoc = createMemoryDoc<TerminalSessionsDoc>({ items: [] })
-    let releaseRespawn: (() => void) | undefined
-    let releaseKill: (() => void) | undefined
-    let holdRespawn = false
-    let holdKill = false
-
-    const { provider, lastPipe } = makeFakeTmuxProvider({
-      getNodeInfo: (id) => (id === 'node-1' ? { id: 'node-1', online: nodeOnline, platform: 'linux' } : undefined),
-      paneMeta: tmuxPaneMetaLine({ width: 120, height: 32 }),
-      async onExec(_nid, cmd, args) {
-        if (cmd === 'tmux' && args.includes('respawn-pane')) {
-          if (holdRespawn) { holdRespawn = false; await new Promise<void>((r) => { releaseRespawn = r }) }
-          return { exitCode: 0, stderr: '', stdout: '' }
-        }
-        if (cmd === 'tmux' && args.includes('list-sessions')) {
-          return { exitCode: 0, stderr: '', stdout: sessionsDoc.get().items.map((s) => `${s.tmuxSessionName}\t%0\t${s.ownerId}\t${s.id}\t0\t\tbash\ttitle`).join('\n') + '\n' }
-        }
-        if (cmd === 'tmux' && args.includes('kill-session')) {
-          if (holdKill) { holdKill = false; await new Promise<void>((r) => { releaseKill = r }) }
-          const idx = args.indexOf('-t')
-          if (idx !== -1 && args[idx + 1]) killed.push(args[idx + 1]!)
-          return { exitCode: 0, stderr: '', stdout: '' }
-        }
-        return undefined
-      },
-    })
-
-    await withManager(provider, { sessionsDoc, debounceMs: 10 }, async ({ manager }) => {
+    const respawn = barrier(), kill = barrier()
+    const node = lifecycleNode(0, { 'respawn-pane': respawn.block, 'kill-session': kill.block })
+    await withManager(node.provider, node.options, async ({ manager, sessionsDoc }) => {
       const c1 = await manager.create({ nodeId: 'node-1', cwd: '/work', requestId: 'req-create-1' })
       const dup = await manager.create({ nodeId: 'node-1', cwd: '/work', requestId: 'req-create-1' })
       assert.deepEqual([c1.deduplicated, dup.deduplicated, dup.item.id], [false, true, c1.item.id])
       assert.equal(manager.nodeBusyReason('node-1'), undefined)
 
-      const s1 = await manager.send({ id: c1.item.id, text: 'echo hi', enter: true, requestId: 'send-req-1', expectedGeneration: 1 })
-      const pipe = lastPipe()!
+      const send = (expectedGeneration: number) => manager.send({ id: c1.item.id, text: 'echo hi', enter: true, requestId: 'send-req-1', expectedGeneration })
+      const s1 = await send(1)
+      const pipe = node.lastPipe()!
       const cnt = pipe.commands('send-keys').length
-      const sDup = await manager.send({ id: c1.item.id, text: 'echo hi', enter: true, requestId: 'send-req-1', expectedGeneration: 1 })
+      const sDup = await send(1)
       assert.deepEqual([s1.deduplicated, sDup.deduplicated, pipe.commands('send-keys').length], [false, true, cnt])
       await assert.rejects(manager.send({ id: c1.item.id, text: 'nope', expectedGeneration: 99 }), isHelmxErr('terminal_generation_conflict', 409))
 
@@ -1023,33 +1002,42 @@ describe('builtin:terminal actor & manager (mocked pipes)', () => {
 
       // Concurrent create during slow restart & slow close must never overwrite sessionsDoc
       const t2 = await manager.create({ nodeId: 'node-1', cwd: '/work', title: 'T2' })
-      holdRespawn = true
       const rp = manager.restart({ id: c1.item.id })
-      await waitForCondition(() => releaseRespawn !== undefined)
+      await respawn.wait()
+      const retry = send(2)
+      const stale = assert.rejects(send(1), isHelmxErr('terminal_generation_conflict', 409))
       const t3 = await manager.create({ nodeId: 'node-1', cwd: '/work', title: 'T3' })
-      releaseRespawn!()
+      respawn.resume()
       assert.equal((await rp).item.generation, 2)
+      assert.equal((await retry).deduplicated, false)
+      await stale
+      assert.equal((await send(2)).deduplicated, true)
+      assert.deepEqual(manager.liveTasks(), [])
       assert.deepEqual(sessionsDoc.get().items.map((s) => s.id).sort(), [c1.item.id, t2.item.id, t3.item.id].sort())
 
-      holdKill = true
       const cp = manager.close({ id: t2.item.id })
-      await waitForCondition(() => releaseKill !== undefined)
-      const t4 = await manager.create({ nodeId: 'node-1', cwd: '/work', title: 'T4' })
-      releaseKill!()
+      let t4
+      try {
+        await kill.wait()
+        assert.equal(sessionsDoc.get().items.find(s => s.id === t2.item.id)?.desiredState, 'closing')
+        assert.throws(() => manager.authorizeTerminalChannel(t2.item.id), isHelmxErr('not_found', 404))
+        await assert.rejects(manager.read({ id: t2.item.id }), isHelmxErr('not_found', 404))
+        t4 = await manager.create({ nodeId: 'node-1', cwd: '/work', title: 'T4' })
+      } finally { kill.resume() }
       await cp
       assert.deepEqual(sessionsDoc.get().items.map((s) => s.id).sort(), [c1.item.id, t3.item.id, t4.item.id].sort())
       await manager.close({ id: t3.item.id })
       await manager.close({ id: t4.item.id })
 
       // Offline close tombstone -> reconcile kills & cleans on reconnect
-      const beforeKills = killed.length
-      nodeOnline = false
+      const beforeKills = node.count('kill-session')
+      node.descriptor.online = false
       await manager.onNodeChanged('node-1', false)
       const closed = await manager.close({ id: c1.item.id })
       assert.deepEqual([closed.closed, closed.tombstoned, sessionsDoc.get().items[0]?.desiredState], [true, true, 'closing'])
-      nodeOnline = true
+      node.descriptor.online = true
       await manager.onNodeChanged('node-1', true)
-      assert.equal(killed.length, beforeKills + 1)
+      assert.equal(node.count('kill-session'), beforeKills + 1)
       assert.equal(sessionsDoc.get().items.length, 0)
     })
   })
@@ -1441,6 +1429,22 @@ describe('builtin:terminal real local tmux 3.5a & agy integration', () => {
       await assert.rejects(manager.read({ id, grep: 'NEEDLE_ANCHOR' }), isHelmxErr('node_offline', 409))
       assert.equal((await manager.read({ id, lines: 20 })).source, 'cached_tail')
       nodeState.online = true; await manager.onNodeChanged('local', true)
+      const client = await FakeChannelClient.connect(c => manager.attachClient(id, c, { cols: 104, rows: 27 }))
+      assert.match(client.concatBinaryUtf8(), /SCROLL_0120 NEEDLE_ANCHOR/)
+      await waitForCondition(async () => {
+        await manager.read({ id, lines: 1 })
+        const item = manager.list().items[0]!
+        return item.cols === 104 && item.rows === 27
+      })
+      assert.deepEqual(await manager.clear({ id }), { id, clearedHistory: true, alternateScreen: false })
+      assert.doesNotMatch((await manager.read({ id, lines: 500 })).content, /NEEDLE_ANCHOR/)
+      await manager.send({ id, steps: [{ key: 'C-u' }, { text: 'exit 7' }, { key: 'Enter' }] })
+      assert.equal((await manager.wait({ id, targets: ['exited'], timeoutMs: 5_000 })).status, 'matched')
+      // tmux may publish pane_dead before the child status is collected.
+      await waitForCondition(async () => {
+        await manager.wait({ id, targets: ['exited'], timeoutMs: 500 })
+        return manager.list().items[0]?.exitCode === 7
+      })
       await manager.close({ id })
     })
   })
@@ -1451,29 +1455,20 @@ describe('builtin:terminal real local tmux 3.5a & agy integration', () => {
 // ===========================================================================
 
 describe('builtin:terminal hydration scrollback & pre-hydration resize invariants', () => {
-  it('buildHydrationSnapshotPayload handles sparse/blank/filled/leading-blank-history/all-blank-history/alt-screen layouts', () => {
-    assert.equal(
-      buildHydrationSnapshotPayload({ lines: ['prompt$ echo hi', 'hi', 'prompt$ ', ...Array.from({ length: 29 }, () => '')], rows: 32, alternateOn: false, cursorX: 0, cursorY: 2, cursorVisible: true }),
-      'prompt$ echo hi\r\nhi\r\nprompt$ \x1b[0m\x1b[?25h\x1b[3;1H',
-    )
-    assert.equal(
-      buildHydrationSnapshotPayload({ lines: Array.from({ length: 32 }, () => ''), rows: 32, alternateOn: false, cursorX: 0, cursorY: 0, cursorVisible: true }),
-      '\x1b[0m\x1b[?25h\x1b[1;1H',
-    )
-    const filled = buildHydrationSnapshotPayload({ lines: [...Array.from({ length: 29 }, (_, i) => `row-${i}`), '', '', ''], rows: 32, alternateOn: false, cursorX: 7, cursorY: 28, cursorVisible: true })
-    assert.ok(filled.startsWith('row-0\r\nrow-1\r\n') && filled.endsWith('row-28\x1b[0m\x1b[?25h\x1b[29;8H'))
-    assert.equal(
-      buildHydrationSnapshotPayload({ lines: ['', '\x1b[0m   ', '', 'hist-1', 'hist-2', 'vis-0', 'vis-1', 'vis-2', 'vis-3', 'vis-4', 'vis-5', '', ''], rows: 8, alternateOn: false, cursorX: 4, cursorY: 5, cursorVisible: true }),
-      `${['hist-1', 'hist-2', 'vis-0', 'vis-1', 'vis-2', 'vis-3', 'vis-4', 'vis-5', '', ''].join('\r\n')}\x1b[0m\x1b[?25h\x1b[6;5H`,
-    )
-    assert.equal(
-      buildHydrationSnapshotPayload({ lines: ['', '   ', '\x1b[0m', 'prompt$ ls', 'README.md', '', '', '', '', '', ''], rows: 8, alternateOn: false, cursorX: 2, cursorY: 1, cursorVisible: true }),
-      'prompt$ ls\r\nREADME.md\x1b[0m\x1b[?25h\x1b[2;3H',
-    )
-    assert.equal(
-      buildHydrationSnapshotPayload({ lines: Array.from({ length: 12 }, (_, i) => `alt-${i}`), rows: 6, alternateOn: true, cursorX: 10, cursorY: 9, cursorVisible: false }),
-      `${['alt-0', 'alt-1', 'alt-2', 'alt-3', 'alt-4', 'alt-5'].join('\r\n')}\x1b[0m\x1b[?25l\x1b[6;11H`,
-    )
+  const blank = (rows: number) => Array<string>(rows).fill('')
+  const numbered = (prefix: string, rows: number) => Array.from({ length: rows }, (_, i) => `${prefix}-${i}`)
+  const history = ['hist-1', 'hist-2', ...numbered('vis', 6), '', '']
+  it.each([
+    ['sparse', ['prompt$ echo hi', 'hi', 'prompt$ ', ...blank(29)], 32, 0, 2, 'prompt$ echo hi\r\nhi\r\nprompt$ ', '3;1'],
+    ['blank', blank(32), 32, 0, 0, '', '1;1'],
+    ['filled', [...numbered('row', 29), '', '', ''], 32, 7, 28, numbered('row', 29).join('\r\n'), '29;8'],
+    ['leading blanks', ['', '\x1b[0m   ', '', ...history], 8, 4, 5, history.join('\r\n'), '6;5'],
+    ['blank history', ['', '   ', '\x1b[0m', 'prompt$ ls', 'README.md', ...blank(6)], 8, 2, 1, 'prompt$ ls\r\nREADME.md', '2;3'],
+    ['alternate', numbered('alt', 12), 6, 10, 9, numbered('alt', 6).join('\r\n'), '6;11'],
+  ] as const)('buildHydrationSnapshotPayload preserves %s layout', (layout, lines, rows, cursorX, cursorY, body, cursor) => {
+    const alternateOn = layout === 'alternate'
+    const snapshot = buildHydrationSnapshotPayload({ lines, rows, alternateOn, cursorX, cursorY, cursorVisible: !alternateOn })
+    assert.equal(snapshot, `${body}\x1b[0m\x1b[?25${alternateOn ? 'l' : 'h'}\x1b[${cursor}H`)
   })
 
   it('pre-hydrates with initialSize resize before capture, preserves unreadAttention on mouse wheel, and parses ps descendant trees', async () => {
@@ -1650,17 +1645,19 @@ describe('builtin:terminal hydration scrollback & pre-hydration resize invariant
 // 10. Review Regression Hardening & Attachments
 // ===========================================================================
 
-function lifecycleNode(execDelayMs = 0) {
+function lifecycleNode(execDelayMs = 0, gates: Record<string, () => Promise<void>> = {}) {
+  const descriptor = { id: 'node-1', online: true, platform: 'linux' }
   const faults = { setOptionExitCode: 0, killExitCode: 0, listExitCode: 0 }
   const sessions = new Map<string, string>()
   const ownerId = 'aabbccddeeff'
   const { provider, lastPipe, executions } = makeFakeTmuxProvider({
-    nodes: { 'node-1': { id: 'node-1', online: true, platform: 'linux' } },
+    nodes: { 'node-1': descriptor },
     paneMeta: tmuxPaneMetaLine({ width: 120, height: 32 }),
     captureBody: 'snapshot',
     async onExec(_nid, cmd, args) {
       if (execDelayMs > 0) await new Promise((r) => setTimeout(r, execDelayMs))
       if (cmd !== 'tmux') return
+      for (const [operation, gate] of Object.entries(gates)) if (args.includes(operation)) await gate()
       if (args.includes('new-session')) {
         const name = args[args.indexOf('-s') + 1] ?? 'unknown'
         sessions.set(name, `id-${name}`)
@@ -1679,7 +1676,7 @@ function lifecycleNode(execDelayMs = 0) {
       }
     },
   })
-  return { provider, lastPipe, sessions, faults, options: { ownerId, debounceMs: 10 }, count: (cmd: string) => executions('tmux', cmd).length }
+  return { descriptor, provider, lastPipe, sessions, faults, options: { ownerId, debounceMs: 10 }, count: (cmd: string) => executions('tmux', cmd).length }
 }
 
 describe('builtin:terminal review regression hardening', () => {
@@ -1736,6 +1733,88 @@ describe('builtin:terminal review regression hardening', () => {
       const s2 = await manager.create({ nodeId: 'node-1', cwd: '/work' })
       assert.equal((await manager.close({ id: s2.item.id })).tombstoned, false)
       assert.deepEqual([sessionsDoc.get().items.length, launchDoc.get().sessions[s2.item.id]], [0, undefined])
+    })
+  })
+
+  it.each([
+    ['stale generation', 99, undefined, 'terminal_generation_conflict', 409],
+    ['outside caller scope', 1, { restricted: true, conversationNodeId: 'local', conversationCwd: '/elsewhere' }, 'path_outside_workspace', 403],
+  ] as const)('checks %s before sharing a pending send', async (_, expectedGeneration, scope, code, status) => {
+    const send = barrier()
+    const node = makeFakeTmuxProvider({ onCommand(cmd, _seq, _pipe, reply) {
+      if (!cmd.startsWith('send-keys')) return
+      void send.block().then(() => reply())
+      return true
+    } })
+    await withManager(node.provider, {}, async ({ manager }) => {
+      const { item: { id } } = await manager.create({ nodeId: 'local', cwd: '/work' })
+      const request = { id, requestId: 'shared', text: 'echo' }
+      const first = manager.send(request)
+      await send.wait()
+      const retry = manager.send({ ...request, expectedGeneration }, scope)
+      send.resume()
+      await Promise.all([first, assert.rejects(retry, isHelmxErr(code, status))])
+      assert.equal(node.lastPipe()!.commands('send-keys').length, 1)
+      assert.deepEqual(manager.liveTasks(), [])
+    })
+  })
+
+  it('reconnects while an earlier attach is stalled and retires the late pipe', async () => {
+    const stale = barrier()
+    let attempt = 0
+    const node = makeFakeTmuxProvider({ beforeOpen: () => ++attempt === 2 ? stale.block() : undefined })
+    await node.withActor({}, async actor => {
+      actor.detach()
+      const late = actor.attach()
+      await stale.wait()
+      actor.detach()
+      const current = actor.attach()
+      stale.resume()
+      await Promise.all([late, current])
+      assert.equal(attempt, 3)
+      assert.equal(node.pipes.filter(p => !p.closed).length, 1)
+      assert.ok(actor.isPipeAttached)
+      for (const pipe of node.pipes) assert.equal(pipe.stdout.listenerCount('data'), pipe.closed ? 0 : 1)
+    })
+  })
+
+  it.each(['timeout', 'cancelled'] as const)('ends a wait on %s even during the initial metadata read', async status => {
+    const query = barrier()
+    let stall = false
+    const node = makeFakeTmuxProvider({ onCommand(command, _seq, _pipe, reply) {
+      if (!stall || !command.startsWith('display-message')) return
+      void query.block().then(() => reply(tmuxPaneMetaLine()))
+      return true
+    } })
+    await withManager(node.provider, {}, async ({ manager }) => {
+      const { item: { id } } = await manager.create({ nodeId: 'local', cwd: '/work' })
+      const caller = new AbortController()
+      stall = true
+      try {
+        const wait = manager.wait({ id, timeoutMs: 100, matchText: 'never' }, undefined, caller.signal)
+        await query.wait()
+        assert.ok(manager.nodeBusyReason('local'))
+        if (status === 'cancelled') caller.abort()
+        assert.equal((await wait).status, status)
+        assert.equal(manager.nodeBusyReason('local'), undefined)
+        assert.ok(!manager.inUse().some(item => item.kind === 'terminal_wait'))
+      } finally { query.resume() }
+    })
+  })
+
+  it('retains a tombstone when a same-name remote has a different terminal stamp', async () => {
+    const node = lifecycleNode()
+    await withManager(node.provider, node.options, async ({ manager, sessionsDoc }) => {
+      const { item } = await manager.create({ nodeId: 'node-1', cwd: '/work' })
+      node.sessions.set(item.tmuxSessionName, 'other')
+      assert.ok((await manager.close({ id: item.id })).tombstoned)
+      await manager.reconcile()
+      assert.equal(node.count('kill-session'), 0)
+      assert.equal(sessionsDoc.get().items[0]?.desiredState, 'closing')
+      node.sessions.set(item.tmuxSessionName, item.id)
+      await Promise.all([manager.reconcile(), manager.reconcile()])
+      assert.equal(node.count('kill-session'), 1)
+      assert.deepEqual(sessionsDoc.get().items, [])
     })
   })
 
@@ -2006,14 +2085,13 @@ describe('SP-6a terminal backend refactor invariants', () => {
     assert.ok(lb.length <= 120 && ls.length <= 120 && lb !== ls && ls.startsWith('Claude Code #2 ('))
     assert.equal(allocateUniqueAutoTerminalTitle({ presetName: 'Agy #2 (dev)', cwd: '/work/helm', existingTitles: new Set(['Agy #2 (dev) (helm)']) }), 'Agy #2 (dev) #2 (helm)')
 
-    const releaseSpawns: Array<() => void> = []
-    let pauseSpawns = false
+    const spawns = barrier<void>(3)
     const tp = makeFakeTmuxProvider({
       probeStdout: makeProbeStdout({ version: 'tmux 3.4', bins: { agy: true, claude: true } }),
       onCommand: (_c, _s, _p, reply) => { reply(); return true },
       async onExec(_n, cmd, args) {
         if (cmd === 'tmux' && args.includes('new-session')) {
-          if (pauseSpawns) await new Promise<void>((r) => releaseSpawns.push(r))
+          if (args.includes('/work/race')) await spawns.block()
           return args.includes('FAIL_ME=1') ? { stdout: '', stderr: 'fail', exitCode: 1 } : { stdout: '', stderr: '', exitCode: 0 }
         }
         return undefined
@@ -2033,15 +2111,12 @@ describe('SP-6a terminal backend refactor invariants', () => {
       const [l1, l2] = [await manager.create({ nodeId: 'local', cwd: longCwd, presetId: 'claude' }), await manager.create({ nodeId: 'local', cwd: longCwd, presetId: 'claude' })]
       assert.ok(l1.item.title.length <= 120 && l2.item.title.length <= 120 && l1.item.title !== l2.item.title && l2.item.title.startsWith('Claude Code #2 ('))
 
-      pauseSpawns = true
-      const [pA, pB, pF] = [
-        manager.create({ nodeId: 'local', cwd: '/work/race', presetId: 'agy', requestId: 'req-a' }),
-        manager.create({ nodeId: 'local', cwd: '/work/race', presetId: 'agy', requestId: 'req-b' }),
-        manager.create({ nodeId: 'local', cwd: '/work/race', presetId: 'agy', env: { FAIL_ME: '1' }, requestId: 'req-fail' }),
-      ]
-      await waitForCondition(() => releaseSpawns.length === 3, 2_000)
-      pauseSpawns = false
-      while (releaseSpawns.length > 0) releaseSpawns.shift()!()
+      const race = { nodeId: 'local', cwd: '/work/race', presetId: 'agy' }
+      const pA = manager.create({ ...race, requestId: 'req-a' })
+      const pB = manager.create({ ...race, requestId: 'req-b' })
+      const pF = manager.create({ ...race, env: { FAIL_ME: '1' }, requestId: 'req-fail' })
+      await spawns.wait()
+      spawns.resume()
       const [rA, rB] = await Promise.all([pA, pB])
       await assert.rejects(pF, isHelmxErr('terminal_create_failed'))
       assert.deepEqual([rA.item.title, rB.item.title].sort(), ['Agy #2 (race)', 'Agy (race)'])

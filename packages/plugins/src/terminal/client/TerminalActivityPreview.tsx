@@ -1,27 +1,21 @@
 import { useEffect, useState } from 'react'
 import type { ScreenActivityPreviewProps } from '@helmx/protocol/browser'
 import { EmptyState, LoadingState, StatusLight } from '@helmx/ui'
-import { useConversation, useHostNodes, usePluginContext, usePluginLocale } from '@helmx/plugin-client'
-import { resolveTerminalWorkbenchSelection, useTerminalLiveDocs, useTerminalList, useWorkbenchSelectedTerminal } from './live-docs.ts'
-import { formatErrorMessage, resolveTerminalStatusPresentation, type TerminalListItem, type TerminalRuntimeDetail } from './types.ts'
+import { useConversation, usePluginContext, usePluginLocale } from '@helmx/plugin-client'
+import { useTerminalList, useWorkbenchSelection } from './live-docs.ts'
+import { formatErrorMessage, resolveTerminalStatusPresentation, type TerminalListItem } from './types.ts'
 import './terminal.css'
-
-const EMPTY_RUNTIME: ReadonlyMap<string, TerminalRuntimeDetail> = new Map()
 
 export function TerminalActivityPreview({ surface, params }: ScreenActivityPreviewProps) {
   const ctx = usePluginContext()
   const locale = usePluginLocale()
-  const nodes = useHostNodes()
-  const docs = useTerminalLiveDocs()
-  const terminals = useTerminalList(docs, nodes, EMPTY_RUNTIME)
+  const { terminals, rawSessions } = useTerminalList()
   const conversationId = surface === 'workbench' ? ctx.conversationId : undefined
   const { summary } = useConversation(conversationId, { includeDetail: false, includeLive: false })
-  const [selectedId] = useWorkbenchSelectedTerminal(conversationId)
-  const terminal = surface === 'workbench'
-    ? resolveTerminalWorkbenchSelection(terminals, conversationId, summary?.nodeId ?? 'local', summary?.cwd ?? '', selectedId, params).activeTerminal
-    : terminals.find((item) => item.id === params?.['id'])
+  const { activeTerminal } = useWorkbenchSelection(terminals, conversationId, summary?.nodeId ?? 'local', summary?.cwd ?? '', params)
+  const terminal = surface === 'workbench' ? activeTerminal : terminals.find(item => item.id === params?.['id'])
   if (!terminal) {
-    if (docs.rawSessions === undefined) return <LoadingState iconSize={13} />
+    if (rawSessions === undefined) return <LoadingState iconSize={13} />
     return <EmptyState compact title={locale === 'zh-CN' ? '终端不可用' : 'Terminal unavailable'} />
   }
   return <TerminalTail key={`${terminal.id}:${terminal.generation}`} terminal={terminal} />

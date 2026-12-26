@@ -3,16 +3,16 @@ import type { TerminalAgentSignalKind, TerminalProcessState } from './contracts.
 const L = (en: string, zh: string) => ({ en, 'zh-CN': zh })
 
 export const TERMINAL_STATUS = {
-  offline: { tone: 'idle', badge: 'warn', label: L('Offline', '离线') },
-  error: { tone: 'failed', badge: 'err', label: L('Error', '错误') },
-  exited: { tone: null, badge: undefined, label: L('Exited', '已退出') },
-  'exit-ok': { tone: 'done', badge: 'ok', label: L('Exited', '已退出') },
-  'exit-failed': { tone: 'failed', badge: 'err', label: L('Exited', '已退出') },
-  starting: { tone: 'working', badge: 'accent', label: L('Starting', '启动中') },
-  blocked: { tone: 'blocked', badge: 'warn', label: L('Needs Attention', '待确认') },
-  working: { tone: 'working', badge: 'accent', label: L('Working', '工作中') },
-  done: { tone: 'done', badge: 'ok', label: L('Done', '已完成') },
-  idle: { tone: null, badge: undefined, label: L('Idle', '就绪') },
+  offline: { bucket: 'attention', tone: 'idle', badge: 'warn', label: L('Offline', '离线') },
+  error: { bucket: 'attention', tone: 'failed', badge: 'err', label: L('Error', '错误') },
+  exited: { bucket: 'exited', tone: null, badge: undefined, label: L('Exited', '已退出') },
+  'exit-ok': { bucket: 'unread', tone: 'done', badge: 'ok', label: L('Exited', '已退出') },
+  'exit-failed': { bucket: 'attention', tone: 'failed', badge: 'err', label: L('Exited', '已退出') },
+  starting: { bucket: 'running', tone: 'working', badge: 'accent', label: L('Starting', '启动中') },
+  blocked: { bucket: 'attention', tone: 'blocked', badge: 'warn', label: L('Needs Attention', '待确认') },
+  working: { bucket: 'running', tone: 'working', badge: 'accent', label: L('Working', '工作中') },
+  done: { bucket: 'unread', tone: 'done', badge: 'ok', label: L('Done', '已完成') },
+  idle: { bucket: 'idle', tone: null, badge: undefined, label: L('Idle', '就绪') },
 } as const
 export const TERMINAL_OFFLINE_DETAIL = L('Node offline', '节点离线')
 

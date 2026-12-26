@@ -1,7 +1,8 @@
 /**
  * Facade & shared transport-neutral ports/helpers for `builtin:terminal`.
  */
-import type { Readable, Writable } from 'node:stream'
+import { setTimeout as delay } from 'node:timers/promises'
+import type { OpenPipeProcessInput, PipeProcessHandle } from '@helmx/protocol'
 import {
   MAX_LINE_SCAN_CHARS,
   MAX_WAIT_MATCHED_LINE_LENGTH,
@@ -29,13 +30,7 @@ export function isPassiveTerminalInput(input: InputCheck): boolean {
 
 export function abortableSleep(ms: number, signal?: AbortSignal): Promise<boolean> {
   if (ms <= 0) return Promise.resolve(!signal?.aborted)
-  if (signal?.aborted) return Promise.resolve(false)
-  return new Promise<boolean>((resolve) => {
-    const onAbort = () => { clearTimeout(timer); resolve(false) }
-    const timer = setTimeout(() => { signal?.removeEventListener('abort', onAbort); resolve(true) }, ms)
-    timer.unref?.()
-    signal?.addEventListener('abort', onAbort, { once: true })
-  })
+  return delay(ms, true, { signal, ref: false }).catch(() => false)
 }
 
 export type TerminalRedact = (text: string) => string
@@ -121,15 +116,8 @@ export function mergePresetModelItems(
   return merged
 }
 
-export interface TerminalPipeOpenInput {
-  command: string; args?: readonly string[]; cwd: string; env?: Record<string, string>
-  unsetEnv?: readonly string[]; detached?: boolean; detachable?: boolean; timeoutMs?: number
-}
-export interface TerminalPipeHandle {
-  readonly pipeId: string; readonly stdin: Writable; readonly stdout: Readable; readonly stderr: Readable
-  readonly exited: Promise<{ exitCode: number | null; signal: string | null }>
-  kill(signal?: NodeJS.Signals): void; close(): void
-}
+export type TerminalPipeOpenInput = OpenPipeProcessInput
+export type TerminalPipeHandle = PipeProcessHandle
 export interface TerminalExecResult { stdout: string; stderr: string; exitCode: number | null }
 export interface TerminalNodeDescriptor { id: string; online: boolean; platform?: string }
 export interface TerminalEnvExecResult { ok: boolean; exitCode: number | null; output: string; timedOut: boolean }

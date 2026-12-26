@@ -2,6 +2,7 @@
  * Pure grouping, filtering, and presentation helpers shared by the terminal sidebar
  * and `TerminalOverviewStage` (Fast Refresh safe — pure TS, no JSX).
  */
+import { TERMINAL_STATUS } from '../terminal-status.js'
 import { formatProjectPathLabel, normalizeProjectPathKey, resolveLocalizedText, type HelmxLocale, type StatusLightTone } from '@helmx/ui'
 import {
   TERMINAL_COPY, TERMINAL_STATUS_FILTERS, statusForItem, formatRelativeActivityTime, resolveTerminalRecencyTimestamp, resolveTerminalStatusPresentation,
@@ -25,16 +26,9 @@ export const parsePersistedTerminalGroupBy = (raw: unknown): TerminalGroupBy | u
   typeof raw === 'string' && VALID_GROUP_BY.has(raw) ? (raw as TerminalGroupBy) : undefined
 
 const isErrorStatus = (status: ReturnType<typeof statusForItem>): boolean =>
-  status === 'offline' || status === 'error' || status === 'exit-failed'
+  status === 'offline' || TERMINAL_STATUS[status].tone === 'failed'
 
-export const resolveTerminalStatusBucket = (item: TerminalListItem) => statusBucket(statusForItem(item))
-
-function statusBucket(status: ReturnType<typeof statusForItem>): TerminalStatusBucket {
-  if (isErrorStatus(status) || status === 'blocked') return 'attention'
-  if (status === 'starting' || status === 'working') return 'running'
-  if (status === 'done' || status === 'exit-ok') return 'unread'
-  return status === 'exited' ? 'exited' : 'idle'
-}
+export const resolveTerminalStatusBucket = (item: TerminalListItem) => TERMINAL_STATUS[statusForItem(item)].bucket
 
 export const resolveTerminalProjectKey = (item: Pick<TerminalListItem, 'cwd'>): string => normalizeProjectPathKey(item.cwd)
 
@@ -183,7 +177,7 @@ export function resolveTerminalContextSummary(item: TerminalListItem): string | 
 function resolveTerminalItemDisplay(item: TerminalListItem, labels: TerminalLabels, now: number) {
   const { locale, nodeNames, presetNameById, allProjectKeys } = labels
   const status = statusForItem(item)
-  const bucket = statusBucket(status)
+  const { bucket } = TERMINAL_STATUS[status]
   const projectKey = resolveTerminalProjectKey(item)
   const recencyTs = resolveTerminalRecencyTimestamp(item)
   return {

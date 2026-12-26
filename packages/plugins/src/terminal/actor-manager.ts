@@ -178,7 +178,7 @@ interface CreatePreflightReady {
 }
 type SessionIdentity = Pick<TerminalSession, 'id' | 'ownerId' | 'tmuxSessionName' | 'nodeId'>
 type TerminalBackend = Pick<OnlineBackend, 'adapter' | 'runtimeContext'>
-type RemoteKillStatus = 'killed' | 'absent' | 'unconfirmed'
+type RemoteSessions = { backend: TerminalBackend; epoch: number; byName: Map<string, ListedTmuxSession> }
 
 function toWindowsCapabilities(r: WindowsProbeResult): NodeTmuxCapabilities {
   return {
@@ -256,8 +256,7 @@ export class TerminalManager {
   readonly #nodeProbes = new Map<string, NodeProbe>()
   readonly #agyModelProbes = new Map<string, AgyModelProbe>()
   readonly #activeWaits = new Map<string, ActiveWaitRecord>()
-  readonly #activeSends = new Set<string>()
-  readonly #inFlightSends = new Map<string, Promise<SendResult>>()
+  readonly #sends = new Map<string, { id: string; requestId?: string; run: Promise<SendResult> }>()
   readonly #sendDedup: SendDedupCache
   readonly #locks = createKeyedQueue<string>()
   readonly #unsubscribes: Array<() => void> = []
@@ -265,7 +264,7 @@ export class TerminalManager {
   #provisioning = 0
   #ownerId!: string
   #stopController = new AbortController()
-  #stopped = false
+  get #stopped() { return this.#stopController.signal.aborted }
 
   constructor(options: TerminalManagerOptions) {
     this.#opts = options
@@ -275,7 +274,6 @@ export class TerminalManager {
   }
 
   async start(): Promise<void> {
-    this.#stopped = false
     this.#stopController = new AbortController()
     const existing = this.#opts.identityDoc.get()
     if (existing && typeof existing.ownerId === 'string' && existing.ownerId.length >= 8) {
@@ -560,6 +558,8 @@ export class TerminalManager {
       },
       (curLaunch) => ({ ...curLaunch, sessions: { ...curLaunch.sessions, [id]: launch } }),
     )
+    // Once durable, shutdown must leave the remote process for the next reconcile.
+    if (this.#stopped) return committed
     const actor = this.#ensureActor(committed, launch)
     const confirmedBefore = actor.attachConfirmedCount
     await actor.attach().catch(async (err) => {
@@ -602,34 +602,35 @@ export class TerminalManager {
   }
 
   async send(input: SendTerminalInput, scope?: TerminalScopeGuardContext, callerSignal?: AbortSignal): Promise<SendResult> {
-    const trimmedId = input.id.trim()
-    const dedupKey = input.requestId?.trim() ? `${trimmedId}:${input.requestId.trim()}` : undefined
-    if (dedupKey) {
-      const inFlight = this.#inFlightSends.get(dedupKey)
-      if (inFlight) { try { return { ...(await inFlight), deduplicated: true } } catch { /* retry on failure */ } }
+    const id = input.id.trim()
+    const requestId = input.requestId?.trim()
+    // Each caller needs its own scope and generation checks, even when sharing a write.
+    const pending = requestId && this.#findSend(id, requestId)
+    if (pending) {
+      this.#resolveOpenSession(id, scope)
+      const result = await pending.run.catch(() => undefined)
+      if (result) {
+        this.#assertGeneration(result, input.expectedGeneration)
+        validateSendInput(input)
+        return { ...result, deduplicated: true }
+      }
+      return this.send(input, scope, callerSignal)
     }
-    const sendId = `terminal-send:${trimmedId}:${randomUUID()}`
-    this.#activeSends.add(sendId)
-    const run = this.#locks.enqueue(`term:${trimmedId}`, async () => {
-      const session = this.#resolveOpenSession(input.id, scope)
-      this.#assertGeneration(session, input.expectedGeneration)
+    const run = this.#withOpenSession<SendResult>(input, scope, async (session) => {
       validateSendInput(input)
-      const settledKey = dedupKey ? `${dedupKey}:${session.generation}` : undefined
-      if (settledKey && this.#sendDedup.has(settledKey)) return { id: session.id, accepted: true, deduplicated: true, generation: session.generation }
-      const stop = this.#stopController.signal
-      await this.#ensureActor(session).sendInput({
-        text: input.text, enter: input.enter, keys: input.keys, bracketedPaste: input.bracketedPaste,
-        enterDelayMs: input.enterDelayMs, steps: input.steps, humanInteraction: false,
-        signal: callerSignal ? AbortSignal.any([callerSignal, stop]) : stop,
-      })
-      if (settledKey) this.#sendDedup.record(settledKey)
-      return { id: session.id, accepted: true, deduplicated: false, generation: session.generation }
+      const settledKey = JSON.stringify([id, requestId, session.generation])
+      const deduplicated = !!requestId && this.#sendDedup.has(settledKey)
+      if (!deduplicated) {
+        const stop = this.#stopController.signal
+        const signal = callerSignal ? AbortSignal.any([callerSignal, stop]) : stop
+        await this.#ensureActor(session).sendInput({ ...input, humanInteraction: false, signal })
+        if (requestId) this.#sendDedup.record(settledKey)
+      }
+      return { id, accepted: true, deduplicated, generation: session.generation }
     })
-    if (dedupKey) this.#inFlightSends.set(dedupKey, run)
-    try { return await run } finally {
-      this.#activeSends.delete(sendId)
-      if (dedupKey && this.#inFlightSends.get(dedupKey) === run) this.#inFlightSends.delete(dedupKey)
-    }
+    const taskId = `terminal-send:${id}:${randomUUID()}`
+    this.#sends.set(taskId, { id, requestId, run })
+    try { return await run } finally { this.#sends.delete(taskId) }
   }
 
   async wait(input: WaitTerminalInput, scope?: TerminalScopeGuardContext, callerSignal?: AbortSignal): Promise<TerminalWaitResult> {
@@ -638,12 +639,9 @@ export class TerminalManager {
     if (!Number.isFinite(timeoutMs) || timeoutMs < 100 || timeoutMs > MAX_WAIT_TIMEOUT_MS) {
       throw new HelmxError('validation_error', `wait timeoutMs must be between 100 and ${MAX_WAIT_TIMEOUT_MS}`, 400, { timeoutMs })
     }
-    let matchText: string | undefined
-    if (input.matchText !== undefined) {
-      if (typeof input.matchText !== 'string' || input.matchText.length < 1 || input.matchText.length > MAX_WAIT_MATCH_TEXT_LENGTH) {
-        throw new HelmxError('validation_error', `wait matchText must be between 1 and ${MAX_WAIT_MATCH_TEXT_LENGTH} characters`, 400)
-      }
-      matchText = input.matchText
+    const { matchText } = input
+    if (matchText !== undefined && (typeof matchText !== 'string' || matchText.length < 1 || matchText.length > MAX_WAIT_MATCH_TEXT_LENGTH)) {
+      throw new HelmxError('validation_error', `wait matchText must be between 1 and ${MAX_WAIT_MATCH_TEXT_LENGTH} characters`, 400)
     }
     const caseSens = input.matchCaseSensitive === true
     const targets = new Set<TerminalWaitTarget>(input.targets?.length ? input.targets : matchText ? MATCH_TEXT_DEFAULT_WAIT_TARGETS : DEFAULT_WAIT_TARGETS)
@@ -668,66 +666,60 @@ export class TerminalManager {
     }
     const matchLines = (lines: readonly string[]) => (matchText !== undefined ? findMatchingTextLine(lines, matchText, caseSens, this.#redact) : undefined)
 
-    if (callerSignal?.aborted || this.#stopController.signal.aborted) return buildRes('cancelled')
-    if (actor.isPipeAttached) await actor.refreshMetadata().catch(() => undefined)
-    if (matchText !== undefined) {
-      const ringHit = matchLines(actor.getRingBufferCompletedLines(50))
-      if (ringHit !== undefined) return buildRes('matched', 'match_text', ringHit)
-      if (actor.isPipeAttached) {
-        const screenHit = matchLines(await actor.captureVisibleScreenLines().catch(() => []))
-        if (screenHit !== undefined) return buildRes('matched', 'match_text', screenHit)
-      }
-    }
-    const immediate = checkMatch()
-    if (immediate !== undefined) return buildRes('matched', immediate)
-
+    const stop = this.#stopController.signal
+    const signal = AbortSignal.any(callerSignal ? [callerSignal, stop, actor.signal] : [stop, actor.signal])
+    if (signal.aborted) return buildRes('cancelled')
     const waitId = randomUUID()
     this.#activeWaits.set(waitId, { terminalId: session.id, nodeId: session.nodeId })
     return new Promise<TerminalWaitResult>((resolve) => {
-      let settled = false, refreshInFlight = false
-      const finish = (status: TerminalWaitResult['status'], matchedTarget?: TerminalWaitMatchedTarget, matchedLine?: string): void => {
-        if (settled) return
-        settled = true
-        clearTimeout(timer); clearInterval(metaTimer); unsubState(); unsubOutput?.()
-        callerSignal?.removeEventListener('abort', onAbort)
-        this.#stopController.signal.removeEventListener('abort', onAbort)
-        this.#activeWaits.delete(waitId)
-        resolve(buildRes(status, matchedTarget, matchedLine))
+      let polling: false | 'initial' | 'refresh' = false
+      const finish = (...args: Parameters<typeof buildRes>) => {
+        if (!this.#activeWaits.delete(waitId)) return
+        clearTimeout(timer)
+        clearInterval(metaTimer)
+        unsubState()
+        unsubOutput?.()
+        signal.removeEventListener('abort', cancel)
+        resolve(buildRes(...args))
       }
-      const onAbort = () => finish('cancelled')
-      const unsubState = actor.subscribeState(() => { const hit = checkMatch(); if (hit) finish('matched', hit) })
-      const unsubOutput = matchText !== undefined ? actor.subscribeOutput((lines) => { const h = matchLines(lines); if (h !== undefined) finish('matched', 'match_text', h) }) : undefined
-      const metaTimer = setInterval(async () => {
-        if (settled || refreshInFlight || !actor.isPipeAttached) return
-        refreshInFlight = true
-        try {
-          await actor.refreshMetadata().catch(() => undefined)
-          if (!settled && matchText !== undefined && actor.isPipeAttached) {
-            const h = matchLines(await actor.captureVisibleScreenLines().catch(() => []))
-            if (h !== undefined) { finish('matched', 'match_text', h); return }
+      const cancel = () => finish('cancelled')
+      const matchState = () => {
+        const target = checkMatch()
+        if (target) finish('matched', target)
+      }
+      const matchOutput = (lines: readonly string[]) => {
+        const hit = matchLines(lines)
+        if (hit !== undefined) finish('matched', 'match_text', hit)
+      }
+      const poll = async (initial = false) => {
+        if (polling) return
+        polling = initial ? 'initial' : 'refresh'
+        if (actor.isPipeAttached) await actor.refreshMetadata().catch(() => undefined)
+        if (!this.#activeWaits.has(waitId)) return
+        if (matchText !== undefined) {
+          if (initial) matchOutput(actor.getRingBufferCompletedLines(50))
+          if (this.#activeWaits.has(waitId) && actor.isPipeAttached) {
+            matchOutput(await actor.captureVisibleScreenLines().catch(() => []))
           }
-        } finally {
-          refreshInFlight = false
-          if (!settled) { const hit = checkMatch(); if (hit) finish('matched', hit) }
         }
-      }, 250)
-      metaTimer.unref?.()
+        polling = false
+        matchState()
+      }
+      // Install cancellation and the deadline before even the first control command.
+      const unsubState = actor.subscribeState(() => { if (polling !== 'initial') matchState() })
+      const unsubOutput = matchText === undefined ? undefined : actor.subscribeOutput(matchOutput)
       const timer = setTimeout(() => finish('timeout'), timeoutMs)
+      const metaTimer = setInterval(poll, 250)
       timer.unref?.()
-      callerSignal?.addEventListener('abort', onAbort, { once: true })
-      this.#stopController.signal.addEventListener('abort', onAbort, { once: true })
-      if (callerSignal?.aborted || this.#stopController.signal.aborted) { finish('cancelled'); return }
-      const postRing = matchLines(actor.getRingBufferCompletedLines(50))
-      if (postRing !== undefined) { finish('matched', 'match_text', postRing); return }
-      const postHit = checkMatch()
-      if (postHit) finish('matched', postHit)
+      metaTimer.unref?.()
+      signal.addEventListener('abort', cancel, { once: true })
+      void poll(true)
     })
   }
 
   async restart(input: { id: string; expectedGeneration?: number }, scope?: TerminalScopeGuardContext): Promise<{ item: TerminalViewItem }> {
-    return this.#locks.enqueue(`term:${input.id}`, async () => {
-      const session = this.#resolveOpenSession(input.id, scope)
-      this.#assertGeneration(session, input.expectedGeneration)
+    this.#endSendBatch(input.id.trim())
+    return this.#withOpenSession(input, scope, async (session) => {
       const backend = await this.#requireOnlineTerminalNode(session.nodeId, false)
       const launch = this.#getLaunch().sessions[session.id]
       const cwd = await this.#resolveRestartCwd(session, backend.runtimeContext, scope)
@@ -737,7 +729,6 @@ export class TerminalManager {
       const updated: TerminalSession = { ...session, generation: session.generation + 1 }
       await this.#mutateSessions((cur) => cur.map((s) => (s.id === session.id ? updated : s)))
       const actor = this.#ensureActor(updated, launch)
-      actor.updateSession(updated)
       actor.markProcessState('running', { exitCode: null })
       if (!actor.isPipeAttached) await actor.attach()
       else await actor.refreshMetadata().catch(() => undefined)
@@ -758,8 +749,7 @@ export class TerminalManager {
 
   async rename(input: { id: string; title: string }, scope?: TerminalScopeGuardContext): Promise<{ item: TerminalViewItem }> {
     const title = validateTerminalTitle(input.title)
-    return this.#locks.enqueue(`term:${input.id}`, async () => {
-      const session = this.#resolveOpenSession(input.id, scope)
+    return this.#withOpenSession(input, scope, async (session) => {
       const updated: TerminalSession = { ...session, title }
       await this.#mutateSessions((cur) => cur.map((s) => (s.id === session.id ? updated : s)))
       this.#actors.get(session.id)?.updateSession(updated)
@@ -770,25 +760,26 @@ export class TerminalManager {
 
   async close(input: { id: string }, scope?: TerminalScopeGuardContext): Promise<{ id: string; closed: boolean; tombstoned: boolean }> {
     const trimmed = input.id.trim()
+    this.#endSendBatch(trimmed)
     return this.#locks.enqueue(`term:${trimmed}`, async () => {
       const session = this.#getSessions().find((s) => s.id === trimmed)
       if (!session) throw new HelmxError('not_found', `Terminal '${input.id}' not found`, 404, { id: input.id })
       assertTerminalAccessAllowedByScope(scope, session)
-      const actor = this.#actors.get(session.id)
-      if (actor) { actor.dispose(1000, 'terminal_closed'); this.#actors.delete(session.id) }
-      const status: RemoteKillStatus = this.#opts.provider.getNodeInfo(session.nodeId)?.online ? await this.#killOwnedRemoteSession(session) : 'unconfirmed'
-      const tombstoned = status === 'unconfirmed'
-      if (tombstoned) {
-        await this.#mutateSessions((cur) => cur.map((s) => (s.id === session.id ? { ...s, desiredState: 'closing' } : s)))
-      } else await this.#removeSessions(new Set([session.id]))
-      this.#publishSummary()
+      // Persist intent before remote I/O. Reads and tickets bypass the operation queue.
+      if (session.desiredState === 'open') {
+        await this.#mutateSessions(cur => cur.map(s => s.id === trimmed ? { ...s, desiredState: 'closing' } : s))
+        this.#actors.get(trimmed)?.dispose(1000, 'terminal_closed')
+        this.#actors.delete(trimmed)
+        this.#publishSummary()
+      }
+      const remote = await this.#listRemoteSessions(session.nodeId)
+      const tombstoned = !(await this.#finishClose(session, remote))
       return { id: session.id, closed: true, tombstoned }
     })
   }
 
   async clear(input: { id: string }, scope?: TerminalScopeGuardContext): Promise<TerminalClearResult> {
-    return this.#locks.enqueue(`term:${input.id}`, async () => {
-      const session = this.#resolveOpenSession(input.id, scope)
+    return this.#withOpenSession(input, scope, async (session) => {
       if (!this.#opts.provider.getNodeInfo(session.nodeId)?.online) {
         throw new HelmxError('node_offline', `Compute node '${session.nodeId}' is offline; cannot clear terminal '${session.id}'`, 409, { id: session.id, nodeId: session.nodeId })
       }
@@ -894,10 +885,10 @@ export class TerminalManager {
   async #runAgyModelsProbe(nodeId: string): Promise<AgyModelProbeResult> {
     const fail = (probeReason: string) => ({ probeReason })
     if (!this.#opts.provider.execEnv) return fail('exec_env_unavailable')
-    if (this.#stopped || this.#stopController.signal.aborted) return fail('plugin_stopped')
+    if (this.#stopped) return fail('plugin_stopped')
     try {
       const res = await this.#opts.provider.execEnv({ command: ['agy', 'models'], nodeId, timeoutMs: PRESET_MODELS_PROBE_TIMEOUT_MS }, { signal: this.#stopController.signal })
-      if (this.#stopped || this.#stopController.signal.aborted) return fail('plugin_stopped')
+      if (this.#stopped) return fail('plugin_stopped')
       if (res.timedOut) return fail('timeout')
       if (!res.ok || (res.exitCode !== null && res.exitCode !== 0)) {
         const lo = res.output.toLowerCase()
@@ -935,43 +926,31 @@ export class TerminalManager {
     if (this.#stopped) return
     const allSessions = this.#getSessions()
     const nodeIds = new Set(allSessions.filter((s) => targetNodeId === undefined || s.nodeId === targetNodeId).map((s) => s.nodeId))
-    const removedTombstones = new Set<string>()
     for (const nodeId of nodeIds) {
-      const node = this.#opts.provider.getNodeInfo(nodeId)
-      const nodeSessions = allSessions.filter((s) => s.nodeId === nodeId)
-      if (!node?.online) {
-        for (const s of nodeSessions) if (s.desiredState === 'open') this.#ensureActor(s).markProcessState('offline')
-        continue
-      }
-      let caps: NodeTmuxCapabilities
-      try { caps = (await this.probeNode({ nodeId })).capabilities } catch { continue }
-      const probe = this.#probe(nodeId)
-      const backend = probe.ready
-      if (!caps.available || caps.status !== 'ready' || !backend) continue
-      const { probeEpoch } = backend
-      const listed = await this.#listRemoteSessions(nodeId, this.ownerId, backend)
-      if (listed.kind === 'error' || this.#stopped || probe.epoch !== probeEpoch) continue
-
-      const owned = new Map<string, ListedTmuxSession>()
-      for (const e of listed.entries) if (e.ownerId === this.ownerId && e.terminalId) owned.set(e.terminalId, e)
-      for (const session of nodeSessions) {
-        if (this.#stopped || probe.epoch !== probeEpoch) break
-        const remote = owned.get(session.id)
-        if (session.desiredState === 'closing') {
-          if (remote && remote.ownerId === this.ownerId) {
-            const killed = await this.#killSession(nodeId, this.ownerId, remote.sessionName, backend)
-            if (!killed) continue
+      const online = this.#opts.provider.getNodeInfo(nodeId)?.online
+      const remote = online ? await this.#listRemoteSessions(nodeId, true) : undefined
+      if (online && !remote) continue
+      for (const initial of allSessions) {
+        if (initial.nodeId !== nodeId || this.#stopped) continue
+        await this.#locks.enqueue(`term:${initial.id}`, async () => {
+          // The listing can predate a concurrent close, restart or node change.
+          if (this.#stopped || (remote && this.#probe(nodeId).epoch !== remote.epoch)) return
+          const session = this.#getSessions().find(s => s.id === initial.id)
+          if (!session || session.generation !== initial.generation || session.desiredState !== initial.desiredState) return
+          if (session.desiredState === 'closing') return this.#finishClose(session, remote)
+          const actor = this.#ensureActor(session)
+          if (!remote) return actor.markProcessState('offline')
+          const entry = remote.byName.get(session.tmuxSessionName)
+          if (!entry || !this.#owns(session, entry)) {
+            actor.detach()
+            actor.markProcessState('exited')
+            return
           }
-          removedTombstones.add(session.id)
-          continue
-        }
-        const actor = this.#ensureActor(session)
-        if (!remote) { actor.detach(); actor.markProcessState('exited'); continue }
-        actor.markProcessState(remote.paneDead ? 'exited' : 'running', { exitCode: remote.paneDead ? remote.exitCode : null })
-        await actor.attach().catch(() => undefined)
+          actor.markProcessState(entry.paneDead ? 'exited' : 'running', { exitCode: entry.paneDead ? entry.exitCode : null })
+          await actor.attach().catch(() => undefined)
+        })
       }
     }
-    if (removedTombstones.size > 0) await this.#removeSessions(removedTombstones)
     this.#publishSummary()
   }
 
@@ -986,7 +965,7 @@ export class TerminalManager {
     return undefined
   }
 
-  liveTasks(): string[] { return [...this.#activeSends] }
+  liveTasks(): string[] { return [...this.#sends.keys()] }
 
   inUse(): PluginInUseItem[] {
     const items: PluginInUseItem[] = []
@@ -1001,28 +980,44 @@ export class TerminalManager {
 
   /** Deterministic 5-step lossless `stop()` (NEVER kills any node multiplexer server or session). */
   async stop(): Promise<void> {
-    this.#stopped = true
     this.#stopController.abort()
     try { this.#opts.onRevokeChannels?.() } catch { /* best effort */ }
     for (const a of this.#actors.values()) a.closeAllClients(4009, 'plugin_stopped')
     for (const a of this.#actors.values()) a.dispose(4009, 'plugin_stopped')
     this.#actors.clear()
     while (this.#unsubscribes.length > 0) try { this.#unsubscribes.pop()?.() } catch { /* ignore */ }
-    this.#sendDedup.clear(); this.#inFlightSends.clear()
     for (const probe of this.#nodeProbes.values()) probe.invalidate()
     this.#agyModelProbes.clear()
     await this.#locks.drain()
+    this.#sendDedup.clear()
     await Promise.all([this.#opts.sessionsDoc.flush(), this.#opts.presetsDoc.flush(), this.#opts.launchDoc.flush()])
   }
 
   // Internal helpers
+  #withOpenSession<T>(input: { id: string; expectedGeneration?: number }, scope: TerminalScopeGuardContext | undefined, run: (session: TerminalSession) => Promise<T>) {
+    return this.#locks.enqueue(`term:${input.id.trim()}`, () => {
+      const session = this.#resolveOpenSession(input.id, scope)
+      this.#assertGeneration(session, input.expectedGeneration)
+      return run(session)
+    })
+  }
+
   #resolveOpenSession(id: string, scope?: TerminalScopeGuardContext): TerminalSession {
     const s = this.#requireOpenSession(id)
     assertTerminalAccessAllowedByScope(scope, s)
     return s
   }
 
-  #assertGeneration(session: TerminalSession, expected?: number): void {
+  #findSend(id: string, requestId: string) {
+    for (const send of this.#sends.values()) if (send.id === id && send.requestId === requestId) return send
+  }
+
+  // A queued restart/close splits the FIFO. Later retries must re-enter the lock.
+  #endSendBatch(id: string) {
+    for (const send of this.#sends.values()) if (send.id === id) send.requestId = undefined
+  }
+
+  #assertGeneration(session: Pick<TerminalSession, 'id' | 'generation'>, expected?: number): void {
     if (expected !== undefined && expected !== session.generation) {
       throw new HelmxError('terminal_generation_conflict', `Generation conflict on terminal '${session.id}': expected ${expected}, current ${session.generation}`, 409, { id: session.id, expectedGeneration: expected, currentGeneration: session.generation })
     }
@@ -1076,30 +1071,24 @@ export class TerminalManager {
     return raw?.trim() ? this.#redactText(raw.trim()) : undefined
   }
 
-  async #resolveNodeBackend(nodeId: string): Promise<TerminalBackend | undefined> {
-    const cached = this.#probe(nodeId).ready
-    if (cached) return cached
+  async #listRemoteSessions(nodeId: string, probeRequired = false): Promise<RemoteSessions | undefined> {
     const node = this.#opts.provider.getNodeInfo(nodeId)
-    if (!node?.online) return undefined
-    if (node.platform === 'win32') {
-      try {
-        const probe = await this.probeNode({ nodeId })
-        if (probe.capabilities.status === 'ready') return this.#probe(nodeId).ready
-      } catch { /* fall through */ }
-      return undefined
-    }
+    if (!node?.online || this.#stopped) return
+    const probe = this.#probe(nodeId)
     const platform = (node.platform ?? 'linux') as NodeJS.Platform
-    return { adapter: getAdapter(platform), runtimeContext: { platform, backend: 'tmux', binaryPath: 'tmux' } }
-  }
-
-  async #listRemoteSessions(nodeId: string, ownerId: string, backend: TerminalBackend): Promise<{ kind: 'ok'; entries: ListedTmuxSession[] } | { kind: 'error'; message: string }> {
+    const needsProbe = probeRequired || platform === 'win32'
+    if (needsProbe && !probe.ready) await probe.ensureReady().catch(() => undefined)
+    if (this.#stopped || (needsProbe && !probe.ready)) return
+    const backend: TerminalBackend = probe.ready ?? { adapter: getAdapter(platform), runtimeContext: { platform, backend: 'tmux', binaryPath: 'tmux' } }
+    const { epoch } = probe
     const { adapter } = backend
-    const res = await this.#execAdapter(nodeId, backend, adapter.buildListSessionsArgs(ownerId))
-      .catch((err) => ({ stdout: '', stderr: errorMessageOf(err), exitCode: 1 as number | null }))
+    const res = await this.#execAdapter(nodeId, backend, adapter.buildListSessionsArgs(this.ownerId)).catch(() => undefined)
+    if (!res || this.#stopped || probe.epoch !== epoch) return
     const parsed = adapter.parseListSessionsResult(res.stdout, res.stderr, res.exitCode ?? 1)
-    if (parsed.kind === 'empty') return { kind: 'ok', entries: [] }
-    if (parsed.kind === 'error') return { kind: 'error', message: parsed.message }
-    return { kind: 'ok', entries: parseListSessionsOutput(parsed.stdout) }
+    if (parsed.kind === 'error') return
+    const entries = parsed.kind === 'empty' ? [] : parseListSessionsOutput(parsed.stdout)
+    if (parsed.kind !== 'empty' && entries.length !== parsed.stdout.split(/\r?\n/).filter(Boolean).length) return
+    return { backend, epoch, byName: new Map(entries.map(e => [e.sessionName, e])) }
   }
 
   async #persistPresets(nextDoc: TerminalPresetsDoc, nextLaunch: Record<string, TerminalLaunchConfig>): Promise<void> {
@@ -1133,13 +1122,6 @@ export class TerminalManager {
     })
   }
 
-  async #removeSessions(ids: ReadonlySet<string>): Promise<void> {
-    if (!ids.size) return
-    const removed = this.#getSessions().filter((s) => ids.has(s.id))
-    await this.#mutateSessions((cur) => cur.filter((s) => !ids.has(s.id)), (launch) => pruneSessionLaunch(launch, new Set(this.#getSessions().map((s) => s.id))))
-    if (removed.length && this.#opts.onSessionsRemoved) await Promise.resolve(this.#opts.onSessionsRemoved(removed)).catch(() => undefined)
-  }
-
   #requireOpenSession(id: string): TerminalSession {
     const trimmed = id.trim()
     const found = this.#getSessions().find((s) => s.id === trimmed && s.desiredState === 'open')
@@ -1148,6 +1130,7 @@ export class TerminalManager {
   }
 
   #ensureActor(session: TerminalSession, launch?: TerminalLaunchConfig): TerminalActor {
+    if (this.#stopped) throw new HelmxError('aborted', 'Terminal manager stopped', 499)
     const existing = this.#actors.get(session.id)
     if (existing) {
       existing.updateSession(session)
@@ -1241,14 +1224,20 @@ export class TerminalManager {
     for (const [on, args] of optional) if (on) await this.#execAdapter(nodeId, backend, args, { timeoutMs: 5_000 }).catch(() => undefined)
   }
 
-  async #killOwnedRemoteSession(session: TerminalSession): Promise<RemoteKillStatus> {
-    const resolved = await this.#resolveNodeBackend(session.nodeId)
-    if (!resolved) return 'unconfirmed'
-    const listed = await this.#listRemoteSessions(session.nodeId, session.ownerId, resolved)
-    if (listed.kind === 'error') return 'unconfirmed'
-    const match = listed.entries.find((e) => e.sessionName === session.tmuxSessionName && e.ownerId === session.ownerId)
-    if (!match) return 'absent'
-    return await this.#killSession(session.nodeId, session.ownerId, match.sessionName, resolved) ? 'killed' : 'unconfirmed'
+  #owns(session: TerminalSession, entry: ListedTmuxSession) {
+    return session.ownerId === this.ownerId && entry.ownerId === this.ownerId && entry.terminalId === session.id
+  }
+
+  /** Only a confirmed absence or successful, ownership-checked kill retires a record. */
+  async #finishClose(session: TerminalSession, remote?: RemoteSessions): Promise<boolean> {
+    const { id, nodeId, ownerId, tmuxSessionName } = session
+    if (!remote || this.#stopped || ownerId !== this.ownerId || remote.epoch !== this.#probe(nodeId).epoch) return false
+    const entry = remote.byName.get(tmuxSessionName)
+    if (entry && (!this.#owns(session, entry) || !(await this.#killSession(nodeId, ownerId, tmuxSessionName, remote.backend)))) return false
+    if (remote.epoch !== this.#probe(nodeId).epoch) return false
+    await this.#mutateSessions(cur => cur.filter(s => s.id !== id), launch => pruneSessionLaunch(launch, this.getSessionIds()))
+    await Promise.resolve(this.#opts.onSessionsRemoved?.([session])).catch(() => undefined)
+    return true
   }
 
   async #killSession(nodeId: string, ownerId: string, name: string, backend: TerminalBackend): Promise<boolean> {

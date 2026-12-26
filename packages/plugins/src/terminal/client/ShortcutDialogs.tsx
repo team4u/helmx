@@ -11,7 +11,7 @@ import {
   PopoverHeader, PopoverPortal, PopoverTrigger, SearchBox, Stack, TabCount, Tabs, TabsList, TabsTrigger,
   formatShortcutDisplay, isImeComposingEvent, useListKeyboardNav, usePersistedState, useScreenTabHost, type HelmxIconName,
 } from '@helmx/ui'
-import { usePluginContext, usePluginTranslator } from '@helmx/plugin-client'
+import { usePluginAction, usePluginTranslator } from '@helmx/plugin-client'
 import { formatErrorMessage, type TerminalPreset } from './types.ts'
 import {
   cloneDefaultKeybindings, DEFAULT_MOBILE_TOOLBAR_IDS, MAX_KEYBINDING_STEPS, TERMINAL_INPUT_COPY,
@@ -211,23 +211,36 @@ const EMPTY_DRAFT: MacroDraftState = {
   label: '', labelTouched: false, icon: 'zap', showInDesktop: true, pinToMobileBar: false, processes: [],
 }
 
-export function TerminalShortcutsDialog({
+function newMacroDraft(seed?: TerminalShortcutCreateSeed | null, defaultProcess?: string, pinMobile = false): MacroDraftState {
+  const process = normalizeProcessScope(seed?.process ?? defaultProcess)
+  return {
+    ...EMPTY_DRAFT, commandDraft: seed ? { text: seed.text, dispatch: 'sendbox' } : EMPTY_DRAFT.commandDraft,
+    pinToMobileBar: pinMobile, processes: process ? [process] : [],
+  }
+}
+
+export function TerminalShortcutsDialog(props: TerminalShortcutsDialogProps): ReactNode {
+  return props.open ? <ShortcutForm {...props} /> : null
+}
+
+function ShortcutForm({
   open, inline, onClose, initialTab = 'macros', initialMode = 'list', initialCreateSeed = null, preferencesOverride, presets,
 }: TerminalShortcutsDialogProps): ReactNode {
-  const ctx = usePluginContext(), t = usePluginTranslator(), { active: screenActive } = useScreenTabHost()
+  const t = usePluginTranslator(), { active: screenActive } = useScreenTabHost()
   const drawerBodyRef = useRef<HTMLDivElement | null>(null)
   const prefs = useTerminalPreferences(preferencesOverride)
   const [activeTab, setActiveTab] = useState<TerminalShortcutsDialogTab>(initialTab)
   const [listSearch, setListSearch] = useState('')
   const [processFilter, setProcessFilter] = useState('all')
-  const [editing, setEditing] = useState<'create' | TerminalKeybinding | null>(null)
-  const [draft, setDraft] = useState<MacroDraftState>(EMPTY_DRAFT)
+  const [editing, setEditing] = useState<'create' | TerminalKeybinding | null>(
+    initialTab === 'macros' && (initialMode === 'create' || initialCreateSeed) ? 'create' : null,
+  )
+  const [draft, setDraft] = useState(() => newMacroDraft(initialCreateSeed))
   const [recording, setRecording] = useState(false)
   const [optimisticBindings, setOptimisticBindings] = useState<TerminalKeybinding[] | null>(null)
-  const [draftIds, setDraftIds] = useState<string[]>([])
+  const [draftIds, setDraftIds] = useState(() => [...prefs.mobileToolbarIds])
   const [selectedKeybarId, setSelectedKeybarId] = useState<string | null>(null)
-  const [saving, setSaving] = useState(false)
-  const [errorMessage, setErrorMessage] = useState<string | null>(null)
+  const { pending: saving, error: errorMessage, clearError, run } = usePluginAction<TerminalPreferencesDoc>({ formatError: formatErrorMessage })
   const [deleteTarget, setDeleteTarget] = useState<TerminalKeybinding | null>(null)
   const [resetTarget, setResetTarget] = useState<'macros' | 'keybar' | null>(null)
 
@@ -239,35 +252,23 @@ export function TerminalShortcutsDialog({
   useEffect(() => { setOptimisticBindings(null) }, [prefs.keybindings])
   useEffect(() => { if (!screenActive) setRecording(false) }, [screenActive])
 
-  const openCreateEditor = useCallback((opts?: { pinMobile?: boolean; seed?: TerminalShortcutCreateSeed | null; defaultProcess?: string }) => {
-    const seed = opts?.seed ?? null, proc = normalizeProcessScope(seed?.process ?? opts?.defaultProcess)
-    setActiveTab('macros'); setEditing('create'); setRecording(false); setErrorMessage(null)
-    setDraft({
-      ...EMPTY_DRAFT, commandDraft: seed ? { text: seed.text, dispatch: 'sendbox' } : { text: '', dispatch: 'execute' },
-      pinToMobileBar: Boolean(opts?.pinMobile), processes: proc !== '' ? [proc] : [],
-    })
-  }, [])
-  const openEditEditor = useCallback((b: TerminalKeybinding) => {
+  const openCreateEditor = (opts: { pinMobile?: boolean; defaultProcess?: string }) => {
+    setActiveTab('macros')
+    setEditing('create')
+    setRecording(false)
+    clearError()
+    setDraft(newMacroDraft(null, opts.defaultProcess, opts.pinMobile))
+  }
+  const openEditEditor = (b: TerminalKeybinding) => {
     const inf = inferMacroEditorDraft(b)
-    setActiveTab('macros'); setEditing(b); setRecording(false); setErrorMessage(null)
+    setActiveTab('macros'); setEditing(b); setRecording(false); clearError()
     setDraft({
       editorMode: inf.mode, commandDraft: inf.command, chordDraft: inf.chord, steps: inf.steps, selectedStepIdx: null,
       label: b.label, labelTouched: true, icon: resolveShortcutIcon(b.icon), showInDesktop: b.showInDesktop !== false,
       pinToMobileBar: mobileBarSet.has(`kb:${b.id}`), processes: b.processes ? [...b.processes] : [],
     })
-  }, [mobileBarSet])
+  }
 
-  const prevOpenRef = useRef(false)
-  useEffect(() => {
-    const justOpened = open && !prevOpenRef.current
-    prevOpenRef.current = open
-    if (!open) { setRecording(false); setResetTarget(null); return }
-    if (!justOpened) return
-    setActiveTab(initialTab); setListSearch(''); setProcessFilter('all'); setErrorMessage(null)
-    setDeleteTarget(null); setResetTarget(null); setRecording(false); setDraftIds([...prefs.mobileToolbarIds]); setSelectedKeybarId(null)
-    if (initialTab === 'macros' && (initialMode === 'create' || initialCreateSeed !== null)) openCreateEditor({ seed: initialCreateSeed })
-    else setEditing(null)
-  }, [open, initialTab, initialMode, initialCreateSeed, prefs.mobileToolbarIds, openCreateEditor])
   useEffect(() => {
     if (open) setDraftIds((prev) => (prev.length === 0 && prefs.mobileToolbarIds.length > 0 && activeTab !== 'keybar' ? [...prefs.mobileToolbarIds] : prev))
   }, [open, activeTab, prefs.mobileToolbarIds])
@@ -327,13 +328,17 @@ export function TerminalShortcutsDialog({
     })
   }
 
-  const persistPreferences = async (payload: { keybindings?: TerminalKeybinding[]; mobileToolbarIds?: string[] }): Promise<boolean> => {
-    setSaving(true); setErrorMessage(null)
-    try { await ctx.callAction('preferences_save', payload); return true }
-    catch (err) { setErrorMessage(formatErrorMessage(err)); return false }
-    finally { setSaving(false) }
-  }
+  const persistPreferences = (payload: Partial<Pick<TerminalPreferencesDoc, 'keybindings' | 'mobileToolbarIds'>>, onSuccess?: () => void) =>
+    run('preferences_save', payload, { onSuccess })
 
+  const saveBindings = (keybindings: TerminalKeybinding[], id: string, pin: boolean, done: () => void) => {
+    const mobileToolbarIds = syncToolbarToken(prefs.mobileToolbarIds, `kb:${id}`, pin)
+    return persistPreferences({ keybindings, ...(mobileToolbarIds && { mobileToolbarIds }) }, () => {
+      if (mobileToolbarIds) setDraftIds(mobileToolbarIds)
+      done()
+    })
+  }
+  const closeEditor = (): void => { setRecording(false); setEditing(null) }
   const handleSaveEditor = async (): Promise<void> => {
     const trimmedLabel = effectiveLabel.trim()
     if (trimmedLabel === '' || compiledMacro.steps.length === 0 || saving) return
@@ -346,11 +351,7 @@ export function TerminalShortcutsDialog({
     }
     const nextKeybindings = prefs.keybindings.some((x) => x.id === nextItem.id)
       ? prefs.keybindings.map((x) => (x.id === nextItem.id ? nextItem : x)) : [...prefs.keybindings, nextItem]
-    const nextToolbarIds = syncToolbarToken(prefs.mobileToolbarIds, `kb:${nextItem.id}`, draft.pinToMobileBar)
-    if (await persistPreferences({ keybindings: nextKeybindings, ...(nextToolbarIds !== undefined ? { mobileToolbarIds: nextToolbarIds } : {}) })) {
-      if (nextToolbarIds !== undefined) setDraftIds(nextToolbarIds)
-      setRecording(false); setEditing(null)
-    }
+    await saveBindings(nextKeybindings, nextItem.id, draft.pinToMobileBar, closeEditor)
   }
   const handleReorderMacros = async (from: number, to: number): Promise<void> => {
     if (from === to || saving) return
@@ -360,17 +361,16 @@ export function TerminalShortcutsDialog({
   }
   const handleConfirmDelete = async (): Promise<void> => {
     if (!deleteTarget || saving) return
-    const id = deleteTarget.id, nextToolbarIds = syncToolbarToken(prefs.mobileToolbarIds, `kb:${id}`, false)
-    if (await persistPreferences({ keybindings: prefs.keybindings.filter((x) => x.id !== id), ...(nextToolbarIds !== undefined ? { mobileToolbarIds: nextToolbarIds } : {}) })) {
-      if (nextToolbarIds !== undefined) setDraftIds(nextToolbarIds)
+    const { id } = deleteTarget
+    await saveBindings(prefs.keybindings.filter(x => x.id !== id), id, false, () => {
       setDeleteTarget(null)
       if (editing !== 'create' && editing?.id === id) setEditing(null)
-    }
+    })
   }
   const handleConfirmReset = async (): Promise<void> => {
     if (saving || resetTarget === null) return
     if (resetTarget === 'macros') {
-      if (await persistPreferences({ keybindings: cloneDefaultKeybindings() })) setResetTarget(null)
+      await persistPreferences({ keybindings: cloneDefaultKeybindings() }, () => setResetTarget(null))
     } else {
       const defaults = [...DEFAULT_MOBILE_TOOLBAR_IDS]
       setDraftIds(defaults); setSelectedKeybarId(null); setResetTarget(null)
@@ -392,7 +392,6 @@ export function TerminalShortcutsDialog({
   const activeCreateProcess = effectiveProcessFilter !== 'all' && effectiveProcessFilter !== 'common' ? effectiveProcessFilter : undefined
   const isEditing = activeTab === 'macros' && editing !== null, isEditingExisting = isEditing && editing !== 'create'
   const canSaveMacro = !saving && effectiveLabel.trim() !== '' && compiledMacro.steps.length > 0
-  const closeEditor = (): void => { setRecording(false); setEditing(null) }
   const dialogBase = { inline, danger: true, pending: saving }
 
   return (
@@ -423,7 +422,7 @@ export function TerminalShortcutsDialog({
             ) : (
               <>
                 <Button variant="ghost" size="sm" disabled={saving} onClick={onClose}>{t(TERMINAL_INPUT_COPY.cancel)}</Button>
-                <Button variant="primary" size="sm" pending={saving} disabled={!keybarDirty} data-testid="terminal-toolbar-save-btn" onClick={async () => { if (!saving && (await persistPreferences({ mobileToolbarIds: draftIds }))) onClose() }}>
+                <Button variant="primary" size="sm" pending={saving} disabled={!keybarDirty} data-testid="terminal-toolbar-save-btn" onClick={() => void persistPreferences({ mobileToolbarIds: draftIds }, onClose)}>
                   {t(TERMINAL_INPUT_COPY.save)}
                 </Button>
               </>
@@ -437,7 +436,7 @@ export function TerminalShortcutsDialog({
         >
           <Stack gap="md">
             {!isEditing ? (
-              <Tabs variant="underline" value={activeTab} onValueChange={(next) => { if (next === 'macros' || next === 'keybar') { setActiveTab(next); setErrorMessage(null) } }}>
+              <Tabs variant="underline" value={activeTab} onValueChange={(next) => { if (next === 'macros' || next === 'keybar') { setActiveTab(next); clearError() } }}>
                 <TabsList scrollable>
                   <TabsTrigger value="macros" data-testid="terminal-shortcuts-tab-macros">{t(TERMINAL_INPUT_COPY.unifiedTabMacros)}<TabCount>{displayedBindings.length}</TabCount></TabsTrigger>
                   <TabsTrigger value="keybar" data-testid="terminal-shortcuts-tab-keybar">{t(TERMINAL_INPUT_COPY.unifiedTabKeybar)}<TabCount>{draftIds.length}</TabCount></TabsTrigger>

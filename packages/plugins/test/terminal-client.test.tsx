@@ -632,34 +632,24 @@ describe('builtin:terminal client frontend', () => {
       },
       { multiDocHosted: true, active: true },
     )
-    const conv = { id: 42, profileId: 'assistant', nodeId: 'local', cwd: '/workspace/proj', title: 'Project' } as unknown as ConversationSummary
-    await withMountedTerminal(
-      React.createElement(TerminalWorkbenchPanel, { conversation: conv, inlineDialog: true, wsOptionsOverride: makeWsOptions({ ticket: 'tkt-wb' }).wsOptionsOverride, xtermCtors: ctors }),
-      harness,
-      ({ container }) => {
-        assert.ok(container.querySelector('select') === null)
-        assertTextMatches(container.textContent ?? '', ['agy · proj'], ['train-shell'])
-      },
-    )
-    // 空态：节点 · 目录只在空态提示里出现一次，工具栏不再重复连接信息
-    await withMountedTerminal(
-      React.createElement(TerminalWorkbenchPanel, { inlineDialog: true, conversation: { id: 77, profileId: 'assistant', nodeId: 'local', cwd: '/elsewhere', title: 'Empty' } as unknown as ConversationSummary, xtermCtors: createFakeXtermCtors().ctors }),
-      harness,
-      ({ container }) => {
-        assert.ok(container.querySelector('.term-workbench-scope') === null)
-        assert.equal(container.textContent?.match(/local · \/elsewhere/g)?.length, 1)
-        assertTextMatches(container.textContent ?? '', ['当前工作区暂无关联终端', '快启'])
-      },
-    )
-    // 远端节点已指定但目录为空且尚无终端：空态仍独立呈现已知节点（快启会带该节点进新建页），不虚构目录
-    await withMountedTerminal(
-      React.createElement(TerminalWorkbenchPanel, { inlineDialog: true, conversation: { id: 78, profileId: 'assistant', nodeId: 'gpu-9', cwd: '', title: 'Remote no cwd' } as unknown as ConversationSummary, xtermCtors: createFakeXtermCtors().ctors }),
-      harness,
-      ({ container }) => {
-        const hint = container.querySelector('.term-empty-stage .empty-state-hint')
-        assert.ok(hint?.textContent === 'gpu-9', `空态提示应为 gpu-9，实得「${hint?.textContent ?? ''}」`)
-      },
-    )
+    const workbench = (id: number, nodeId: string, cwd: string, title: string, check: (root: HTMLElement) => void) => {
+      const conversation = { id, profileId: 'assistant', nodeId, cwd, title } as ConversationSummary
+      return withMountedTerminal(<TerminalWorkbenchPanel conversation={conversation} inlineDialog xtermCtors={ctors}
+        wsOptionsOverride={makeWsOptions({ ticket: 'tkt-wb' }).wsOptionsOverride} />, harness, ({ container }) => check(container))
+    }
+    await workbench(42, 'local', '/workspace/proj', 'Project', root => {
+      assert.ok(root.querySelector('select') === null)
+      assertTextMatches(root.textContent ?? '', ['agy · proj'], ['train-shell'])
+    })
+    // Only the empty state displays the node and cwd. A remote node without a cwd is still known.
+    await workbench(77, 'local', '/elsewhere', 'Empty', root => {
+      assert.ok(root.querySelector('.term-workbench-scope') === null)
+      assert.equal(root.textContent?.match(/local · \/elsewhere/g)?.length, 1)
+      assertTextMatches(root.textContent ?? '', ['当前工作区暂无关联终端', '快启'])
+    })
+    await workbench(78, 'gpu-9', '', 'Remote no cwd', root => {
+      assert.equal(mustQuery(root, '.term-empty-stage .empty-state-hint').textContent, 'gpu-9')
+    })
     await withMountedTerminal(
       React.createElement(NodeTerminalsSection, { nodeId: 'gpu-1', isLocal: false, isOnline: true, isNew: false }),
       harness,
@@ -1815,12 +1805,58 @@ describe('builtin:terminal client frontend', () => {
       agentSignal: { kind: 'working' as const, source: 'tmux_meta' as const, confidence: 'medium' as const, summary: 'Running tools', updatedAt: 2000 },
     }]])
     assert.equal(types.parseSummaryDoc({ items: [...stale.values()] }).byId.size, 0)
-    const l1 = types.synthesizeTerminalList(sessions, new Map([['term-a', { id: 'term-a', processState: 'running' as const, signalKind: 'working' as const, unreadAttention: false, attachedClients: 0 }]]), stale, undefined)
-    assert.deepEqual([l1[0]!.agentSignal.kind, l1[0]!.agentSignal.summary, l1[0]!.attachedClients, l1[0]!.cols], ['working', 'Running tools', 0, 120])
-    const l2 = types.synthesizeTerminalList(sessions, new Map([['term-a', { id: 'term-a', processState: 'running' as const, signalKind: 'idle_hint' as const, unreadAttention: true, attachedClients: 0 }]]), stale, undefined)
-    assert.deepEqual([l2[0]!.agentSignal.kind, l2[0]!.agentSignal.summary, l2[0]!.unreadAttention, l2[0]!.foregroundCommand], ['idle_hint', undefined, true, 'claude'])
-    const l3 = types.synthesizeTerminalList(sessions, new Map([['term-a', { id: 'term-a', processState: 'exited' as const, signalKind: 'unknown' as const, unreadAttention: true, attachedClients: 0 }]]), stale, undefined)
-    assert.deepEqual([l3[0]!.processState, l3[0]!.unreadAttention], ['exited', true])
+    for (const [processState, signalKind, unreadAttention, summary] of [
+      ['running', 'working', false, 'Running tools'], ['running', 'idle_hint', true, undefined], ['exited', 'unknown', true, undefined],
+    ] as const) {
+      const entry = { id: 'term-a', processState, signalKind, unreadAttention, attachedClients: 0 }
+      const [item] = types.synthesizeTerminalList(sessions, new Map([[entry.id, entry]]), stale, undefined)
+      assert.partialDeepStrictEqual(item, { processState, unreadAttention, attachedClients: 0, cols: 120, foregroundCommand: 'claude' })
+      assert.deepEqual([item?.agentSignal.kind, item?.agentSignal.summary], [signalKind, summary])
+    }
+  })
+
+  test('a late list cannot replace WS fields or override an offline host node', async () => {
+    const store = getTerminalScreenRuntime({})
+    const pending = deferred<unknown>()
+    const read = store.hydrate({ callAction: () => pending.promise })
+    await Promise.resolve()
+    const session = makeTerminalSession({ nodeId: 'remote' })
+    store.update({ id: session.id, processState: 'running', foregroundCommand: 'live', lastActivityAt: 30, unreadAttention: true })
+    pending.resolve({ items: [makeTerminalViewItem({ ...session, foregroundCommand: 'old', lastActivityAt: 20 })] })
+    await read
+    const [row] = types.synthesizeTerminalList([session], new Map(), store.getSnapshot(), [{ id: 'remote', online: false, kind: 'byom' }])
+    assert.deepEqual([row?.processState, row?.nodeOnline, row?.foregroundCommand, row?.lastActivityAt, row?.unreadAttention], ['offline', false, 'live', 30, true])
+  })
+
+  test('coalesces revisions, retries failed reads and retires stale replies on release', async () => {
+    const runtime = getTerminalScreenRuntime({})
+    const release = runtime.subscribe(() => {})
+    const pending = deferred<unknown>()
+    let calls = 0
+    const read = (revision: number) => runtime.hydrate({
+      docs: { rawSessions: revision, rawSummary: 1 },
+      callAction: async () => {
+        calls++
+        if (revision === 1) return pending.promise
+        if (revision === 4 && calls === 3) throw new Error('offline')
+        return { items: [makeTerminalViewItem({ id: `v${revision}` })] }
+      },
+    }, { minIntervalMs: 5000 })
+    const first = read(1)
+    await Promise.resolve()
+    for (const revision of [1, 2, 3]) assert.ok(read(revision) === first)
+    pending.resolve({ items: [makeTerminalViewItem({ id: 'old' })] })
+    await first
+    assert.equal(calls, 2)
+    await read(4)
+    assert.deepEqual([...runtime.getSnapshot().keys()], ['v3'])
+    await read(4)
+    assert.deepEqual([...runtime.getSnapshot().keys()], ['v4'])
+    const late = read(5)
+    await Promise.resolve()
+    release()
+    await late
+    assert.equal(runtime.getSnapshot().size, 0)
   })
 
   test('pane focus hands one terminal between workbench and screen while all sockets receive output', async () => {
@@ -2191,19 +2227,17 @@ describe('builtin:terminal client frontend', () => {
       getTerminal: () => fakeTerm, isMac, onOpenSearch: () => { searchCalls += 1 }, onZoom: (d) => { zoomDirs.push(d) },
       onToggleSendBox: () => { sendBoxCalls += 1 }, onOpenShortcuts: () => { shortcutsCalls += 1 }, onClearTerminal: () => { clearCalls += 1 },
     })
-    const mac = makeHandler(true)
-    for (const [init, expected] of [
-      [{ key: 'f', ctrlKey: true }, true], [{ key: 'k', ctrlKey: true }, true], [{ key: '-', ctrlKey: true }, true],
-      [{ key: 'f', metaKey: true }, false], [{ key: 'k', metaKey: true }, false], [{ key: '-', metaKey: true }, false],
-      [{ key: 'e', metaKey: true, shiftKey: true }, false], [{ key: 'm', metaKey: true, shiftKey: true }, false], [{ key: 'l', metaKey: true, shiftKey: true }, false],
-    ] as Array<[KeyboardEventInit, boolean]>) assert.equal(mac(new KeyboardEvent('keydown', init)), expected)
-    assert.deepEqual([searchCalls, zoomDirs, sendBoxCalls, shortcutsCalls, clearCalls], [1, ['out'], 1, 1, 1])
-    const linux = makeHandler(false)
-    for (const [init, expected] of [
-      [{ key: 'f', ctrlKey: true }, true], [{ key: 'k', ctrlKey: true }, true], [{ key: '-', ctrlKey: true }, true],
-      [{ key: 'f', ctrlKey: true, shiftKey: true }, false], [{ key: '_', ctrlKey: true, shiftKey: true }, false], [{ key: 'e', ctrlKey: true, shiftKey: true }, false],
-    ] as Array<[KeyboardEventInit, boolean]>) assert.equal(linux(new KeyboardEvent('keydown', init)), expected)
-    assert.deepEqual([searchCalls, zoomDirs, sendBoxCalls], [2, ['out', 'out'], 2])
+    for (const isMac of [true, false]) {
+      const handler = makeHandler(isMac)
+      const chord = (key: string, mods: KeyboardEventInit) => handler(new KeyboardEvent('keydown', { key, ...mods }))
+      for (const key of ['f', 'k', '-']) assert.equal(chord(key, { ctrlKey: true }), true, key)
+      if (isMac) for (const key of ['f', 'k', '-']) assert.equal(chord(key, { metaKey: true }), false, key)
+      for (const key of isMac ? ['e', 'm', 'l'] : ['f', '_', 'e']) {
+        assert.equal(chord(key, { ctrlKey: !isMac, metaKey: isMac, shiftKey: true }), false, key)
+      }
+      assert.deepEqual([searchCalls, zoomDirs, sendBoxCalls, shortcutsCalls, clearCalls],
+        isMac ? [1, ['out'], 1, 1, 1] : [2, ['out', 'out'], 2, 1, 1])
+    }
   })
 
   test('TerminalOverviewStage filters by status, restarts exited cards, and triggers prune_exited; sidebar exposes Overview entry and collapsed attention light', async () => {
@@ -2391,21 +2425,23 @@ describe('builtin:terminal client frontend', () => {
     const pastedFiles: File[][] = [], pastedTexts: string[] = []
     let insecureHints = 0
     const pngFile = new File([new Uint8Array([0x89, 0x50, 0x4e, 0x47])], 'clip.png', { type: 'image/png' })
-    const shellEv = new KeyboardEvent('keydown', { key: 'v', ctrlKey: true, cancelable: true })
-    assert.equal(clip.createTerminalKeyEventHandler({ getTerminal: () => fakeTerm, isMac: false, isAgentTerminal: () => false, onPasteFiles: (f) => pastedFiles.push(f) })(shellEv), true)
-    assert.equal(shellEv.defaultPrevented, false)
-    const linuxEv = new KeyboardEvent('keydown', { key: 'v', ctrlKey: true, cancelable: true })
-    assert.equal(clip.createTerminalKeyEventHandler({ getTerminal: () => fakeTerm, isMac: false, isAgentTerminal: () => true, onPasteFiles: (f) => pastedFiles.push(f) })(linuxEv), false)
-    assert.equal(linuxEv.defaultPrevented, false)
-    const macEv = new KeyboardEvent('keydown', { key: 'v', ctrlKey: true, cancelable: true })
-    assert.equal(clip.createTerminalKeyEventHandler({ getTerminal: () => fakeTerm, isMac: true, isAgentTerminal: () => true, onPasteFiles: (f) => pastedFiles.push(f), onPaste: (t) => pastedTexts.push(t), readClipboardContentImpl: async () => ({ kind: 'files', files: [pngFile] }) })(macEv), false)
-    assert.equal(macEv.defaultPrevented, true)
+    const paste = (isMac: boolean, agent: boolean, options: Partial<Parameters<typeof clip.createTerminalKeyEventHandler>[0]> = {}, shiftKey = false) => {
+      const event = new KeyboardEvent('keydown', { key: shiftKey ? 'V' : 'v', ctrlKey: true, shiftKey, cancelable: true })
+      const handle = clip.createTerminalKeyEventHandler({
+        getTerminal: () => fakeTerm, isMac, isAgentTerminal: () => agent, onPasteFiles: f => pastedFiles.push(f), ...options,
+      })
+      return [handle(event), event.defaultPrevented]
+    }
+    assert.deepEqual(paste(false, false), [true, false])
+    assert.deepEqual(paste(false, true), [false, false])
+    const onPaste = (t: string) => pastedTexts.push(t)
+    assert.deepEqual(paste(true, true, { onPaste, readClipboardContentImpl: async () => ({ kind: 'files', files: [pngFile] }) }), [false, true])
     await waitFor(() => pastedFiles.length === 1)
     assert.ok(pastedFiles.length === 1 && pastedFiles[0]?.[0]?.name === 'clip.png')
-    clip.createTerminalKeyEventHandler({ getTerminal: () => fakeTerm, isMac: true, isAgentTerminal: () => true, onPasteFiles: (f) => pastedFiles.push(f), onAgentCtrlVInsecureHint: () => { insecureHints += 1 }, readClipboardContentImpl: async () => ({ kind: 'error', error: 'insecure' }) })(new KeyboardEvent('keydown', { key: 'v', ctrlKey: true, cancelable: true }))
+    paste(true, true, { onAgentCtrlVInsecureHint: () => { insecureHints += 1 }, readClipboardContentImpl: async () => ({ kind: 'error', error: 'insecure' }) })
     await waitFor(() => insecureHints === 1)
     assert.equal(insecureHints, 1)
-    clip.createTerminalKeyEventHandler({ getTerminal: () => fakeTerm, isMac: false, onPasteFiles: (f) => pastedFiles.push(f), onPaste: (t) => pastedTexts.push(t), readClipboardContentImpl: async () => ({ kind: 'text', text: 'hello' }) })(new KeyboardEvent('keydown', { key: 'V', ctrlKey: true, shiftKey: true, cancelable: true }))
+    paste(false, false, { onPaste, readClipboardContentImpl: async () => ({ kind: 'text', text: 'hello' }) }, true)
     await waitFor(() => pastedTexts.length === 1)
     assert.deepEqual(pastedTexts, ['hello'])
   })
@@ -2413,26 +2449,18 @@ describe('builtin:terminal client frontend', () => {
   test('createTerminalKeyEventHandler routes agent Ctrl+Z and macOS Cmd+Z to undo without breaking shell Ctrl+Z, and TerminalViewport remaps agent \\x1a to \\x1f', async () => {
     const fakeTerm = { hasSelection: () => false, getSelection: () => '', clearSelection: () => {} } as never
     let undoCount = 0
-    const mk = (isMac: boolean, isAgent: boolean) => clip.createTerminalKeyEventHandler({ getTerminal: () => fakeTerm, isMac, isAgentTerminal: () => isAgent, onAgentUndo: () => { undoCount += 1 } })
-    for (const isMac of [false, true]) {
-      const ev = new KeyboardEvent('keydown', { key: 'z', ctrlKey: true, cancelable: true })
-      assert.ok(mk(isMac, false)(ev) === true && !ev.defaultPrevented)
+    for (const [isMac, agent, modifier, undo] of [
+      [false, false, 'ctrl', 0], [true, false, 'ctrl', 0], [false, true, 'ctrl', 1],
+      [false, true, 'shift', 1], [false, true, 'alt', 1], [true, true, 'meta', 2], [true, true, 'ctrl', 3],
+    ] as const) {
+      const handle = clip.createTerminalKeyEventHandler({ getTerminal: () => fakeTerm, isMac, isAgentTerminal: () => agent, onAgentUndo: () => { undoCount += 1 } })
+      const event = new KeyboardEvent('keydown', {
+        key: modifier === 'shift' ? 'Z' : 'z', cancelable: true, metaKey: modifier === 'meta', altKey: modifier === 'alt',
+        ctrlKey: modifier === 'ctrl' || modifier === 'shift', shiftKey: modifier === 'shift',
+      })
+      const handled = agent && (modifier === 'ctrl' || modifier === 'meta')
+      assert.deepEqual([handle(event), event.defaultPrevented, undoCount], [!handled, handled, undo])
     }
-    assert.equal(undoCount, 0)
-    const linuxAgent = mk(false, true)
-    const lCtrlZ = new KeyboardEvent('keydown', { key: 'z', ctrlKey: true, cancelable: true })
-    assert.equal(linuxAgent(lCtrlZ), false)
-    assert.equal(lCtrlZ.defaultPrevented, true)
-    assert.equal(undoCount, 1)
-    assert.equal(linuxAgent(new KeyboardEvent('keydown', { key: 'Z', ctrlKey: true, shiftKey: true, cancelable: true })), true)
-    assert.equal(linuxAgent(new KeyboardEvent('keydown', { key: 'z', altKey: true, cancelable: true })), true)
-    assert.equal(undoCount, 1)
-    const macAgent = mk(true, true)
-    for (const init of [{ key: 'z', metaKey: true, cancelable: true }, { key: 'z', ctrlKey: true, cancelable: true }] as const) {
-      const ev = new KeyboardEvent('keydown', init)
-      assert.ok(macAgent(ev) === false && ev.defaultPrevented)
-    }
-    assert.equal(undoCount, 3)
     for (const [presetId, expectedByte] of [['agy', '\x1f'], ['shell', '\x1a']] as const) {
       await withViewport({
         id: `term_ctrlz_${presetId}`, title: presetId, presetId, agentSignal: { kind: 'idle_hint', source: 'tmux_meta', confidence: 'high', updatedAt: 1000 },
@@ -3097,6 +3125,27 @@ describe('SP-6a terminal client parse-helpers and bundle hygiene', () => {
       const splitBefore = splitTerm.focusCount
       assert.ok(fire('split').defaultPrevented && splitTerm.focusCount === splitBefore + 1)
     })
+  })
+
+  test('hidden screens defer list reads and switch hosts without leaking a late result', async () => {
+    let hidden = true
+    const restore = patchDescriptors([[document, 'visibilityState', { configurable: true, get: () => hidden ? 'hidden' : 'visible' }]])
+    const late = deferred<unknown>()
+    const docs = makeScreenDocs([{ id: 'same', title: 'Terminal' }], 'pending')
+    const old = createHarness({ docs, onAction: () => late.promise })
+    const current = createHarness({ docs, onAction: () => ({ items: [makeTerminalViewItem({ id: 'same', foregroundCommand: 'current-host' })] }) })
+    try {
+      const screen = makeWorkspaceEl()
+      await withMountedTerminal(screen, old, async ({ container, rerender }) => {
+        assert.equal(old.actionCalls.length, 0)
+        hidden = false
+        await act(async () => { document.dispatchEvent(new Event('visibilitychange')) })
+        assert.deepEqual(old.actionCalls.map(c => c.actionId), ['list'])
+        await rerender(screen, current)
+        await act(async () => late.resolve({ items: [makeTerminalViewItem({ id: 'same', foregroundCommand: 'old-host' })] }))
+        assertTextMatches(container.textContent ?? '', ['current-host'], ['old-host'])
+      })
+    } finally { restore() }
   })
 
   test('TerminalWorkspaceScreen hosted sidebar hydrates list on active terminal tabs, deduplicates KeepAlive tabs, and preserves monotonic WS lastActivityAt', async () => {

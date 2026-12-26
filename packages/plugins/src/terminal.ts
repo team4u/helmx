@@ -4,6 +4,8 @@
  * and transport-neutral `ctx.channel`.
  */
 import { truncateUtf8 } from '@helmx/env-io'
+import { finished } from 'node:stream/promises'
+import type { Readable } from 'node:stream'
 import { existsSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -83,33 +85,18 @@ function terminalExcerpt(text: string, maxBytes: number): string {
   return text.slice(start)
 }
 
-function collectBoundedStream(stream: NodeJS.ReadableStream & { readableEnded?: boolean; destroyed?: boolean }) {
+function collectBoundedStream(stream: Readable, signal: AbortSignal) {
   const chunks: Buffer[] = []
   let bytes = 0
-  stream.on('data', (chunk: Buffer | Uint8Array | string) => {
+  const collect = (chunk: Uint8Array | string) => {
+    if (bytes >= MAX_EXEC_OUTPUT_BYTES) return
     const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)
-    if (bytes < MAX_EXEC_OUTPUT_BYTES) { chunks.push(buf); bytes += buf.length }
-  })
-  const done: Promise<void> = stream.readableEnded || stream.destroyed
-    ? Promise.resolve()
-    : new Promise<void>((resolveDone) => {
-        let settled = false
-        const finish = (): void => {
-          if (settled) return
-          settled = true
-          clearTimeout(drainTimer)
-          stream.removeListener('end', finish)
-          stream.removeListener('close', finish)
-          stream.removeListener('error', finish)
-          resolveDone()
-        }
-        const drainTimer = setTimeout(finish, 1_000)
-        drainTimer.unref?.()
-        stream.once('end', finish)
-        stream.once('close', finish)
-        stream.once('error', finish)
-      })
-  return { done, toString: () => Buffer.concat(chunks).toString('utf8') }
+    chunks.push(buf.subarray(0, MAX_EXEC_OUTPUT_BYTES - bytes))
+    bytes += buf.length
+  }
+  stream.on('data', collect)
+  const done = finished(stream, { signal, writable: false, cleanup: true }).catch(() => undefined)
+  return { done, text: () => Buffer.concat(chunks).toString('utf8'), release: () => stream.off('data', collect) }
 }
 
 export function createHostTerminalPipeProvider(ctx: HelmxPluginContext): TerminalPipeProvider {
@@ -150,33 +137,37 @@ export function createHostTerminalPipeProvider(ctx: HelmxPluginContext): Termina
       return { stdout: '', stderr: err instanceof Error ? err.message : String(err), exitCode: 127 }
     }
 
-    const out = collectBoundedStream(pipe.stdout)
-    const errStream = collectBoundedStream(pipe.stderr)
-    try { pipe.stdin.end() } catch { /* ignore already-ended stdin */ }
-
-    let timedOut = false
-    const timer = setTimeout(() => {
-      timedOut = true
-      try { pipe.kill('SIGKILL') } catch { /* ignore */ }
-      pipe.close()
-    }, timeoutMs)
-    timer.unref?.()
-
+    // The child can exit before the last transport frame. Start the drain budget at exit.
+    const drain = new AbortController()
+    const out = collectBoundedStream(pipe.stdout, drain.signal)
+    const err = collectBoundedStream(pipe.stderr, drain.signal)
+    try { pipe.stdin.end() } catch { /* already closed */ }
+    let timer = setTimeout(() => {
+      drain.abort()
+      try { pipe.kill('SIGKILL') } catch { /* already exited */ }
+      try { pipe.close() } catch { /* already closed */ }
+    }, timeoutMs).unref()
     try {
       const exit = await pipe.exited
       clearTimeout(timer)
-      if (!timedOut) await Promise.all([out.done, errStream.done])
-      const stderr = errStream.toString()
-      return {
-        stdout: out.toString(),
-        stderr: timedOut ? `${stderr}\ncommand timed out after ${timeoutMs}ms`.trim() : stderr,
-        exitCode: timedOut ? null : exit.exitCode,
+      const timedOut = drain.signal.aborted
+      if (!timedOut) {
+        timer = setTimeout(() => drain.abort(), 1_000).unref()
+        await Promise.all([out.done, err.done])
       }
-    } catch (err) {
+      const stderr = err.text()
+      return {
+        stdout: out.text(), exitCode: timedOut ? null : exit.exitCode,
+        stderr: timedOut ? `${stderr}\ncommand timed out after ${timeoutMs}ms`.trim() : stderr,
+      }
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error)
+      return { stdout: out.text(), stderr: [err.text(), message].filter(Boolean).join('\n'), exitCode: null }
+    } finally {
       clearTimeout(timer)
-      const stderr = errStream.toString()
-      const msg = err instanceof Error ? err.message : String(err)
-      return { stdout: out.toString(), stderr: stderr.length > 0 ? `${stderr}\n${msg}` : msg, exitCode: null }
+      drain.abort()
+      out.release()
+      err.release()
     }
   }
 

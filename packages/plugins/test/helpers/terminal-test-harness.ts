@@ -9,7 +9,7 @@ import { PassThrough } from 'node:stream'
 import * as React from 'react'
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
-import { createMemoryDoc, createProxyMock, createReactivePort, deferred, waitFor } from '@helmx/test-kit'
+import { createMemoryDoc, createProxyMock, createReactivePort, deferred, waitFor, withTimeout } from '@helmx/test-kit'
 import { cleanupTestTmuxServers } from '@helmx/test-kit/node'
 import {
   createReactDomHarness, ensureHappyDom, mockMatchMedia as stubMatchMedia,
@@ -27,6 +27,7 @@ import type {
   NodeTmuxCapabilities, TerminalIdentityDoc, TerminalKeybinding, TerminalLaunchDoc,
   TerminalPresetsDoc, TerminalServerControlMessage, TerminalSession, TerminalSessionsDoc, TerminalSummaryDoc,
 } from '../../src/terminal/contracts.js'
+import { createHostTerminalPipeProvider } from '../../src/terminal.js'
 import { projectTerminalSummary } from '../../src/terminal/state-machine.js'
 import {
   CREATE_INPUT_SCHEMA, DUPLICATE_INPUT_SCHEMA, PROBE_NODE_INPUT_SCHEMA, PRESET_MODELS_INPUT_SCHEMA,
@@ -112,6 +113,17 @@ export function makeScreenDocs(rows: readonly (Partial<TerminalListItem> & {
 // Backend Test Fakes & Harness
 // ---------------------------------------------------------------------------
 
+// Pause at the exact I/O boundary so invalidation cannot race the test's own polling.
+export function barrier<T = void>(arrivals = 1) {
+  const entered = deferred()
+  const release = deferred<T>()
+  return {
+    wait: () => withTimeout(entered.promise, 1_000, 'expected terminal operation to reach barrier'),
+    block: () => { if (--arrivals === 0) entered.resolve(); return release.promise },
+    resume: release.resolve,
+  }
+}
+
 export class FakeChannelClient implements TerminalChannelClient {
   readonly jsonMessages: TerminalServerControlMessage[] = []
   readonly binaryChunks: Uint8Array[] = []
@@ -173,6 +185,12 @@ export class FakePipeHandle implements TerminalPipeHandle {
       }
     })
   }
+  static completed(stdout: string) {
+    const pipe = new FakePipeHandle()
+    pipe.pushStdout(stdout)
+    pipe.emitExited()
+    return pipe
+  }
   commands(prefix: string, since = 0): string[] {
     return this.writtenCommands.slice(since).filter((cmd) => cmd.startsWith(prefix))
   }
@@ -194,41 +212,25 @@ export async function waitForCondition(predicate: () => boolean | Promise<boolea
 }
 
 export function createLocalPosixProvider(nodeState: { online: boolean; platform?: string }): TerminalPipeProvider {
-  const ensureOnline = (nodeId: string): void => {
-    if (nodeId !== 'local' || !nodeState.online) throw new HelmxError('node_offline', `Node '${nodeId}' is offline`, 409)
+  const getNodeInfo = (nodeId: string) => nodeId === 'local'
+    ? { id: nodeId, online: nodeState.online, platform: nodeState.platform ?? process.platform } : undefined
+  const openPipeProcess: TerminalPipeProvider['openPipeProcess'] = async (nodeId, input) => {
+    if (!getNodeInfo(nodeId)?.online) throw new HelmxError('node_offline', `Node '${nodeId}' is offline`, 409)
+    const child = spawn(input.command, [...(input.args ?? [])], {
+      cwd: input.cwd, env: { ...process.env, ...(input.env ?? {}) }, stdio: ['pipe', 'pipe', 'pipe'], detached: input.detached === true,
+    })
+    const exited = new Promise<{ exitCode: number | null; signal: string | null }>((resolve, reject) => {
+      child.once('error', reject); child.once('exit', (exitCode, signal) => resolve({ exitCode, signal }))
+    })
+    return {
+      pipeId: `local-${child.pid ?? randomBytes(4).toString('hex')}`,
+      stdin: child.stdin!, stdout: child.stdout!, stderr: child.stderr!, exited,
+      kill(signal) { try { child.kill(signal) } catch { /* ignore */ } },
+      close() { try { child.stdin?.end(); child.kill('SIGTERM') } catch { /* ignore */ } },
+    }
   }
-  return {
-    getNodeInfo: (nodeId): TerminalNodeDescriptor | undefined =>
-      nodeId === 'local' ? { id: 'local', online: nodeState.online, platform: nodeState.platform ?? process.platform } : undefined,
-    async openPipeProcess(nodeId, input): Promise<TerminalPipeHandle> {
-      ensureOnline(nodeId)
-      const child = spawn(input.command, [...(input.args ?? [])], {
-        cwd: input.cwd, env: { ...process.env, ...(input.env ?? {}) }, stdio: ['pipe', 'pipe', 'pipe'], detached: input.detached === true,
-      })
-      const exited = new Promise<{ exitCode: number | null; signal: string | null }>((resolve, reject) => {
-        child.once('error', reject); child.once('exit', (exitCode, signal) => resolve({ exitCode, signal }))
-      })
-      return {
-        pipeId: `local-${child.pid ?? randomBytes(4).toString('hex')}`,
-        stdin: child.stdin!, stdout: child.stdout!, stderr: child.stderr!, exited,
-        kill(signal) { try { child.kill(signal) } catch { /* ignore */ } },
-        close() { try { child.stdin?.end(); child.kill('SIGTERM') } catch { /* ignore */ } },
-      }
-    },
-    async exec(nodeId, command, args, options): Promise<TerminalExecResult> {
-      ensureOnline(nodeId)
-      return new Promise<TerminalExecResult>((resolve, reject) => {
-        const child = spawn(command, [...args], { cwd: options?.cwd, env: { ...process.env, ...(options?.env ?? {}) }, stdio: ['ignore', 'pipe', 'pipe'] })
-        const [out, err]: [Buffer[], Buffer[]] = [[], []]
-        child.stdout.on('data', (c: Buffer) => out.push(c))
-        child.stderr.on('data', (c: Buffer) => err.push(c))
-        const timer = setTimeout(() => { try { child.kill('SIGTERM') } catch { /* ignore */ } reject(new Error(`exec timeout: ${command}`)) }, options?.timeoutMs ?? 15_000)
-        timer.unref?.()
-        child.once('error', (e) => { clearTimeout(timer); reject(e) })
-        child.once('close', (exitCode) => { clearTimeout(timer); resolve({ stdout: Buffer.concat(out).toString('utf8'), stderr: Buffer.concat(err).toString('utf8'), exitCode }) })
-      })
-    },
-  }
+  const { exec } = createHostTerminalPipeProvider({ host: { openPipeProcess, nodeIpc: { listNodes: () => [getNodeInfo('local')] } } } as never)
+  return { getNodeInfo, openPipeProcess, exec }
 }
 
 /**
