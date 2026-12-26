@@ -312,7 +312,7 @@ test('Swarm tool details replay business facts and close before navigating to re
   })
   const hostPort = makeSwarmClientHostPort({
     convs: [], sessionDocs: new Map(),
-    renderWorktree: (id) => React.createElement('button', { onClick: () => navigation.push(id) }, 'Inspect changes'),
+    renderWorktree: (id, onNavigate) => React.createElement('button', { onClick: () => { onNavigate(); navigation.push(id) } }, 'Inspect changes'),
     indexDoc: {
       workers: [{ conversationId: 99, coordinatorConversationId: 10, groupId: 'grp_new', name: 'coder', profileId: 'assistant', createdAt: 1000 }],
       groups: [{ id: 'grp_new', title: 'Current board', coordinatorConversationId: 10, status: 'active', headSeq: 99 }],
