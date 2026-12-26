@@ -4,7 +4,7 @@ import {
   type ConversationScope, type ConversationSummary, type HelmxPluginContext,
   type Infer, type MaybePromise, type PluginActionContext, type PluginDocHandle, type PluginSessionDocHandle, type TurnOutcome,
 } from '@helmx/protocol'
-import { SWARM_PLUGIN_ID } from '../contracts.js'
+import { SWARM_PLUGIN_ID, WORK_ID_INPUT, workIdentity } from '../contracts.js'
 import {
   BOARD_POST_KINDS, hasStandbyBrief, type StandbyMember, type MemberLiveState,
   type BoardBadgesDoc, type BoardPost, type BoardPostKind, type BoardStateDoc, type BoardViewDoc,
@@ -122,7 +122,7 @@ export interface CollabGroupRuntime {
   syncCoordinatorProjection(coordinatorConversationId: number): void
   onConversationUpsert(conversationId: number): void
   onConversationDeleted(conversationId: number): Promise<void>
-  createGroup(input: { coordinatorConversationId: number; title: string; objective?: string; createKey?: string }): Promise<CollabGroupRecord>
+  createGroup(input: { coordinatorConversationId: number; workId?: string; inputIds?: readonly string[]; title: string; objective?: string; createKey?: string }): Promise<CollabGroupRecord>
   updateGroup(groupId: string, patch: { title?: string; objective?: string }): Promise<void>
   addMemberWithBrief(
     groupId: string,
@@ -219,7 +219,10 @@ export const memberStateSchema = s.extend(boardMemberSchema, {
   dispatchKey: s.optional(nonEmptyStr()),
 })
 
+export const groupWorkFields = { workId: WORK_ID_INPUT, revision: s.optional(posInt()) }
+
 const collabGroupRecordSchema = s.object({
+  ...groupWorkFields,
   id: s.string({ minLength: 1, maxLength: 64, pattern: GROUP_ID_PATTERN }),
   title: nonEmptyStr(), objective: s.optional(s.string()), coordinatorConversationId: posInt(),
   createKey: s.optional(nonEmptyStr()), status: s.enum(['active', 'closed'] as const),
@@ -239,6 +242,7 @@ export const swarmIndexDocSchema = s.object({
     profileId: nonEmptyStr(), groupId: nonEmptyStr(), name: nonEmptyStr(), createdAt: nonNegNum(),
   })),
   groups: s.array(s.object({
+    ...groupWorkFields,
     id: nonEmptyStr(), title: nonEmptyStr(), coordinatorConversationId: posInt(),
     status: s.enum(['active', 'closed'] as const), coordinatorDetached: s.optional(s.boolean()),
     activeWorkerCount: nonNegInt(), headSeq: nonNegInt(),
@@ -359,6 +363,7 @@ export function assertBoardPostKind(value: unknown): BoardPostKind {
 }
 
 export const toGroupSummary = (r: CollabGroupRecord): CollabGroupSummary => ({
+  ...workIdentity(r),
   id: r.id, title: r.title, coordinatorConversationId: r.coordinatorConversationId, status: r.status,
   ...(r.coordinatorDetached !== undefined ? { coordinatorDetached: r.coordinatorDetached } : {}),
   activeWorkerCount: r.members.filter((m) => m.lifecycle === 'active').length,
@@ -386,6 +391,7 @@ export function assertIndexDoc(value: unknown): SwarmIndexDoc {
 export function assertCollabGroupRecord(value: unknown): CollabGroupRecord {
   validateOrThrow(collabGroupRecordSchema, value, '协作组元数据损坏或非法', 'swarm_doc_corrupt', 500, { pluginId: SWARM_PLUGIN_ID })
   const rec = value as CollabGroupRecord
+  if ((rec.workId === undefined) !== (rec.revision === undefined)) throw swarmError('swarm_doc_corrupt', '协作组工作归属不完整', 500)
   if (rec.inflightReport && rec.inflightReport.fromSeq > rec.inflightReport.toSeq) {
     throw swarmError('swarm_doc_corrupt', '协作组元数据损坏：inflightReport seq 范围非法', 500)
   }

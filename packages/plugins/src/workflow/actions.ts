@@ -12,7 +12,7 @@ import {
   type PluginActionSpec,
   type Schema,
 } from '@helmx/protocol'
-import { WORKFLOW_DATE_RULES_SCHEMA, type WorkflowRunSummary } from '../contracts.js'
+import { turnInputIds, WORK_ID_INPUT, WORKFLOW_DATE_RULES_SCHEMA, type WorkflowRunSummary } from '../contracts.js'
 import {
   type WorkflowDispatchDeps,
   executeSubagentDispatch,
@@ -70,6 +70,7 @@ const SAVE_INPUT_SCHEMA = s.object({
 })
 
 const RUNS_INPUT_SCHEMA = s.object({
+  workId: WORK_ID_INPUT,
   conversationId: s.optional(s.integer({ minimum: 1, description: 'Filter by conversation' })),
   savedName: s.optional(s.string({ minLength: 1, description: 'Filter by saved workflow name' })),
   presetId: s.optional(s.string({ minLength: 1, description: 'Filter by workflow preset ID' })),
@@ -83,6 +84,7 @@ const RUNS_INPUT_SCHEMA = s.object({
 })
 
 const RUN_ACTION_INPUT_SCHEMA = s.object({
+  workId: WORK_ID_INPUT,
   name: s.optional(s.string({ description: 'Saved workflow name (mutually exclusive with reference / script / scriptPath / skill / preset / rerunFromRunId / resumeFromRunId)' })),
   reference: WORKFLOW_REFERENCE_INPUT,
   script: s.optional(s.string({ description: 'Orchestration script source (inline)' })),
@@ -230,7 +232,7 @@ export function registerWorkflowActions(ctx: HelmxPluginContext, deps: WorkflowA
   })
 
   action('runs', RUNS_INPUT_SCHEMA, RUNS_OUTPUT_SCHEMA, {
-    description: 'List workflow and subagent run records with optional conversationId, savedName, presetId, standalone, status, query, and pagination filters',
+    description: 'List workflow and subagent run records with optional conversationId, workId, savedName, presetId, standalone, status, query, and pagination filters',
     idempotent: true,
     cli: { description: 'List workflow run records' },
     async handler(input, context) {
@@ -247,6 +249,7 @@ export function registerWorkflowActions(ctx: HelmxPluginContext, deps: WorkflowA
       const runs = workflows.listRuns().filter((r) => {
         if (standalone !== undefined && (r.conversationId === undefined) !== standalone) return false
         if (filter !== undefined && r.conversationId !== filter) return false
+        if (input.workId !== undefined && r.workId !== input.workId) return false
         if (savedName !== undefined && r.savedName !== savedName) return false
         if (presetId !== undefined && r.presetId !== presetId) return false
         if (status !== undefined && r.status !== status) return false
@@ -297,8 +300,10 @@ export function registerWorkflowActions(ctx: HelmxPluginContext, deps: WorkflowA
         }
         request.conversationId ??= context.conversationId
       }
-      if (request.conversationId !== undefined) assertCanSpawn(request.conversationId)
-      const started = await workflows.run(request, { turnReferences: context.turnReferences, signal: context.signal })
+      const priorId = request.resumeFromRunId ?? request.rerunFromRunId
+      const target = request.conversationId ?? (priorId !== undefined ? workflows.findRunHeader(priorId)?.conversationId : undefined)
+      if (target !== undefined) assertCanSpawn(target)
+      const started = await workflows.run(request, { notifyBoundWork: wait !== true, inputIds: turnInputIds(context), turnReferences: context.turnReferences, signal: context.signal })
       if (wait === true) {
         await workflows.wait(started.id)
         const terminal = workflows.getRun(started.id)
@@ -425,7 +430,7 @@ export function registerWorkflowActions(ctx: HelmxPluginContext, deps: WorkflowA
             continue
           }
           if (item.conversationId !== undefined) assertCanSpawn(item.conversationId)
-          resumed.push(await workflows.run({ resumeFromRunId: item.id }))
+          resumed.push(await workflows.run({ resumeFromRunId: item.id }, { inputIds: turnInputIds(context), turnReferences: context.turnReferences, signal: context.signal }))
         } catch (error) {
           skipped.push({ runId: item.id, reason: error instanceof Error ? error.message : String(error), kind: 'failed' })
         }
@@ -443,7 +448,7 @@ export function registerWorkflowActions(ctx: HelmxPluginContext, deps: WorkflowA
         ctx,
         deps,
         rest,
-        compactObj({ conversationId: requireTargetConversationId(inputConvId, context.conversationId), signal: context.signal }),
+        compactObj({ conversationId: requireTargetConversationId(inputConvId, context.conversationId), inputIds: turnInputIds(context), signal: context.signal }),
       )
     },
   })
@@ -456,7 +461,7 @@ export function registerWorkflowActions(ctx: HelmxPluginContext, deps: WorkflowA
       return executeWorkflowGraphDispatch(
         deps,
         rest,
-        compactObj({ conversationId: requireTargetConversationId(inputConvId, context.conversationId), signal: context.signal, turnReferences: context.turnReferences }),
+        compactObj({ conversationId: requireTargetConversationId(inputConvId, context.conversationId), inputIds: turnInputIds(context), signal: context.signal, turnReferences: context.turnReferences }),
       )
     },
   })

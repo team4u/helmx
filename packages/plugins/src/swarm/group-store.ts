@@ -2,6 +2,7 @@
 import { randomUUID } from 'node:crypto'
 import { join } from 'node:path'
 import { redactJsonValue, type HelmxPluginContext } from '@helmx/protocol'
+import { resolveWorkBinding, workIdentity } from '../contracts.js'
 import { createKeyedQueue, errorMessageOf, isConversationNotFoundError } from '../shared-helpers.js'
 import {
   ACTIONABLE_WAKE_KINDS, COORDINATOR_BATCH_WINDOW_MS, COORDINATOR_ESCALATION_KINDS,
@@ -610,6 +611,10 @@ export function createCollabGroupRuntime(ctx: HelmxPluginContext, getCoordinator
           if (input.createKey !== undefined && existing.createKey === ctx.host.redact(input.createKey)) return existing
           throw swarmError('swarm_group_already_active', `会话 #${input.coordinatorConversationId} 已存在活跃协作组 '${existing.id}'（同会话限 1 个活跃组）`, 409, { conversationId: input.coordinatorConversationId, groupId: existing.id })
         }
+        if (input.createKey !== undefined) {
+          const closedId = groupCatalog().closedCreationId(input.coordinatorConversationId, ctx.host.redact(input.createKey))
+          if (closedId) throw groupClosedError(closedId, '原建组请求已结单，不能重放')
+        }
         const now = Date.now(), groupId = generateGroupId()
         const record: CollabGroupRecord = {
           id: groupId, title: input.title.trim(), coordinatorConversationId: input.coordinatorConversationId,
@@ -617,7 +622,10 @@ export function createCollabGroupRuntime(ctx: HelmxPluginContext, getCoordinator
           ...(input.objective?.trim() ? { objective: input.objective.trim() } : {}),
           ...(input.createKey !== undefined ? { createKey: input.createKey } : {}),
         }
-        const saved = await runGroupLocked(groupId, async () => persistLocked(record), 1024 + 2 * (record.title.length + (record.objective?.length ?? 0)))
+        const saved = await runGroupLocked(groupId, async () => {
+          const binding = resolveWorkBinding(ctx, input.coordinatorConversationId, input.workId, input.inputIds)
+          return persistLocked({ ...record, ...workIdentity(binding) })
+        }, 1024 + 2 * (record.title.length + (record.objective?.length ?? 0)))
         syncCoordinatorProjectionSafely(saved.coordinatorConversationId, { syncIndex: true })
         return saved
       }))

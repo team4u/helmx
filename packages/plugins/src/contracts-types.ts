@@ -138,6 +138,8 @@ export interface WorkflowRunsSignalDocState {
 
 /** builtin:workflow 的 run/runs/inspect 动作与会话投影使用的运行摘要。 */
 export interface WorkflowRunSummary {
+  workId?: string
+  revision?: number
   id: string
   name: string
   /** 关联父会话 ID；独立运行（standalone）时缺省。 */
@@ -251,6 +253,9 @@ export interface WorkflowPresetView extends WorkflowPreset {
 }
 
 export interface ConversationExecution {
+  workId?: string
+  revision?: number
+  childConversationIds?: number[]
   kind: 'workflow' | 'subagent' | 'swarm'
   id: string
   title: string

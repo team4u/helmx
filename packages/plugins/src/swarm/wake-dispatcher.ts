@@ -1,3 +1,4 @@
+import { workIdentity } from '../contracts.js'
 /**
  * builtin:swarm worker wakeup delivery & micro-batched coordinator report dispatcher.
  */
@@ -228,7 +229,7 @@ export function createWakeDispatcher(ports: WakeDispatcherPorts) {
         await ports.ctx.host.deliverAgentReport(group.coordinatorConversationId, envelope, {
           whenBusy: 'followUp', requestId,
           meta: {
-            renderer: BOARD_REPORT_RENDERER, groupId, fromSeq, toSeq, postCount: selected.count, posts: receipt.posts,
+            ...workIdentity(group), renderer: BOARD_REPORT_RENDERER, groupId, fromSeq, toSeq, postCount: selected.count, posts: receipt.posts,
             ...(receipt.truncatedPostsCount > 0 ? { truncatedPostsCount: receipt.truncatedPostsCount } : {}),
             ...(activeWorkingMembers.length > 0 ? { activeWorkingMembers: activeWorkingMembers } : {}),
             ...(isIdleCatchup ? { idleCatchup: true } : {}),

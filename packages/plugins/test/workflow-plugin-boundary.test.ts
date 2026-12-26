@@ -11,6 +11,7 @@ import {
 import { workflowPluginFixture } from './helpers/workflow-plugin-fixture.js'
 import { pluginToolResult } from '@helmx/kernel/testing'
 import {
+  CONVERSATION_ACTIVITY_CAPABILITY_ID, WORK_BINDING_CAPABILITY_ID, type WorkBindingCapability, type ConversationActivityCapability,
   CONVERSATION_DEPTH_CAPABILITY_ID, DISPATCH_TOOLS_CAPABILITY_ID, PLANNING_ORCHESTRATION_TOOLS_CAPABILITY_ID,
   WORKFLOW_PLUGIN_ID, type ConversationDepthCapability, type PlanningOrchestrationToolsCapability,
 } from '../src/contracts.js'
@@ -22,7 +23,7 @@ import { WORKFLOW_FORKED_CONTEXT_SECTION } from '../src/workflow/hooks.js'
 import { resolveActionId } from '../src/workflow/runs/index.js'
 import { createWorktreePlugin } from '../src/worktree.js'
 import {
-  assertNoUnhandledRejection, assertRejectsCode, makeConversationSummary,
+  assertNoUnhandledRejection, assertRejectsCode, deferred, makeConversationSummary, waitFor,
 } from './helpers/plugin-test-env.js'
 import { WorkflowPluginBackendStub } from './helpers/workflow-plugin-host-harness.js'
 
@@ -374,4 +375,81 @@ test('派工/规划能力清单、before_turn 叶子剥离与 EXTERNAL_AGENT_CON
   }
   assert.deepEqual(await cap.buildContext({ conversation: normalChild, nodeId: 'local', cwd: '/repo', isTopLevel: false, readOnly: false, mcp }), [])
   assert.deepEqual(await cap.buildContext({ conversation: fixture.backend.getConversation(1), nodeId: 'local', cwd: '/repo', isTopLevel: true, readOnly: false, mcp }), [])
+})
+
+test('工作归属按版本隔离同会话的派工、中止、通知与已结算运行凭证', async () => {
+  const workId = 'a'.repeat(32), other = 'b'.repeat(32)
+  const children = [21, 22, 23, 24]
+  const finish = deferred<string>()
+  const reports: Array<{ parent?: number; meta?: Record<string, unknown> }> = []
+  const backend = fixture.backend
+  backend.spawnAgent = async req => {
+    assert.ok(req)
+    const id = children.shift()!
+    backend.conversations.set(id, makeConversationSummary({ id, parentConversationId: 1 }))
+    req.onResolved?.({ conversationId: id })
+    if (id === 23) return 'sync'
+    return new Promise<string>((resolve, reject) => {
+      req.signal!.addEventListener('abort', () => reject(new HelmxError('aborted', 'cancelled', 409)), { once: true })
+      void finish.promise.then(resolve)
+    })
+  }
+  backend.abortConversationGuarded = async () => {}
+  backend.deliverAgentReport = async (parent?: number, _text?: string, options?: { meta?: Record<string, unknown> }) => {
+    reports.push({ parent, meta: options?.meta })
+  }
+  const activityOf = (host: Awaited<ReturnType<typeof fixture.open>>) =>
+    host.consumeCapability<ConversationActivityCapability>(CONVERSATION_ACTIVITY_CAPABILITY_ID)[0]!.impl
+  const prior = await fixture.withHost(async host => {
+    const activity = activityOf(host)
+    const spawn = (id: string) => host.invokeAction(WORKFLOW_PLUGIN_ID, 'subagent', { conversationId: 1, prompt: 'shared task', workId: id }) as Promise<{ runId: string }>
+    await assertRejectsCode(() => spawn(workId), 'work_binding_unavailable')
+    let revision = 2
+    await host.register({ id: 'test:binding', name: 'binding', definePlugin(ctx) {
+      ctx.provide<WorkBindingCapability>(WORK_BINDING_CAPABILITY_ID, {
+        resolve: (id, requested) => id === 1 ? { workId: requested ?? workId, revision } : undefined,
+      })
+    } })
+    const first = await spawn(workId)
+    await assertRejectsCode(() => spawn(workId), 'duplicate_subagent_call')
+    const second = await spawn(other)
+    const active = () => activity.active(new Set([1])).map(row => row.execution)
+    assert.deepEqual(active().map(run => [run.id, run.workId, run.revision, run.childConversationIds]),
+      [[first.runId, workId, 2, [21]], [second.runId, other, 2, [22]]])
+    await activity.abortWork!(workId, 1)
+    assert.equal(active().length, 2)
+    await activity.abortWork!(workId, 2)
+    assert.deepEqual(active().map(run => run.id), [second.runId])
+    assert.equal(activity.ownsRun!(other, 2, first.runId), false)
+    assert.equal(activity.ownsRun!(workId, 2, first.runId, 22), false)
+    assert.equal(activity.ownsRun!(workId, 2, first.runId, 21), true)
+    const sync = () => host.executeTool('subagent', { prompt: 'sync task', background: false }, toolContext({ callId: 'same' })) as
+      Promise<{ structuredOutput: { result: string; runId: string; workId: string } }>
+    const { structuredOutput } = await sync()
+    assert.equal(structuredOutput.result, 'sync')
+    assert.equal(structuredOutput.workId, workId)
+    assert.deepEqual((await sync()).structuredOutput, structuredOutput)
+    assert.equal(activity.ownsRun!(workId, 2, structuredOutput.runId, 23), true)
+    const { run: graph } = await host.invokeAction(WORKFLOW_PLUGIN_ID, 'run', {
+      conversationId: 1, workId, script: 'export const meta = { name: "bound", description: "fixture" }\nreturn await agent("inspect")',
+    }) as { run: { id: string } }
+    await waitFor(() => active().some(r => r.id === graph.id && r.childConversationIds?.includes(24)))
+    await activity.abortWork!(workId, 2)
+    assert.equal(activity.ownsRun!(workId, 2, graph.id, 24), true)
+    assert.deepEqual(active().map(run => run.id), [second.runId])
+    finish.resolve('done')
+    await waitFor(() => reports.length === 3)
+    assert.deepEqual(reports.map(({ parent, meta }) => [parent, meta?.workId, meta?.revision, meta?.backgroundRunId, meta?.kind]),
+      [[1, workId, 2, first.runId, 'subagent_report'], [1, workId, 2, graph.id, 'workflow_report'], [1, other, 2, second.runId, 'subagent_report']])
+    revision++
+    await assertRejectsCode(() => host.invokeAction(WORKFLOW_PLUGIN_ID, 'run', { resumeFromRunId: first.runId }), 'work_revision_conflict')
+    return structuredOutput.runId
+  })
+  await fixture.withHost(async host => {
+    const activity = activityOf(host)
+    assert.equal(activity.ownsRun!(workId, 2, prior, 23), true)
+    assert.equal(activity.ownsRun!(workId, 3, prior), false)
+    const { runs } = await host.invokeAction(WORKFLOW_PLUGIN_ID, 'runs', { workId }) as { runs: { workId: string; revision: number }[] }
+    assert.deepEqual(runs.map(r => [r.workId, r.revision]), [[workId, 2], [workId, 2], [workId, 2]])
+  })
 })

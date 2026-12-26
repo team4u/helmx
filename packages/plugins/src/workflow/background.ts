@@ -2,7 +2,7 @@
  * builtin:workflow 后台结算通知与 background 缺省策略。
  */
 import { HelmxError, safeResultText, type HelmxAgentReportOptions } from '@helmx/protocol'
-import type { WorkflowRunSummary } from '../contracts.js'
+import { workIdentity, type WorkflowRunSummary } from '../contracts.js'
 import { compactObj } from './runs/run-repository.js'
 import type { BackgroundReportInfo } from './runs/types.js'
 import { executionOf } from './tools.js'
@@ -85,10 +85,12 @@ export function createBackgroundReporter(deps: BackgroundReporterDeps): Backgrou
       const isSubagent = run.kind === 'subagent'
       const otherRunningTasks = deps
         .listActiveRuns()
-        .filter((c) => c.id !== run.id && c.conversationId === info.parentConversationId && c.status === 'running')
+        .filter((c) => c.id !== run.id && c.conversationId === info.parentConversationId && c.status === 'running' &&
+          c.workId === run.workId && c.revision === run.revision)
         .map((c) => ({ runId: c.id, name: c.name, kind: c.kind ?? 'workflow' }))
       const report = compactObj({
         runId: run.id,
+        ...workIdentity(run),
         name: run.name,
         status: run.status,
         otherRunningTasks,
@@ -118,6 +120,7 @@ export function createBackgroundReporter(deps: BackgroundReporterDeps): Backgrou
           requestId: `helmx:${isSubagent ? 'subagent' : 'workflow'}-report:${run.id}`,
           meta: {
             backgroundRunId: run.id,
+            ...workIdentity(run),
             kind: isSubagent ? 'subagent_report' : 'workflow_report',
             renderer: BACKGROUND_REPORT_RENDERER,
             report: reportMeta,

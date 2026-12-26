@@ -27,6 +27,8 @@ import {
   WORKFLOW_RUNS_SIGNAL_DOC,
   WORKFLOW_RUN_BADGES_DOC,
   WORKFLOW_SKILL_ID,
+  resolveWorkBinding,
+  workIdentity,
   type ConversationDepthCapability,
   type ConversationSpawnGuardCapability,
   type PlanningOrchestrationToolsCapability,
@@ -45,7 +47,7 @@ import {
   type ManagedSubagentEntry,
 } from './workflow/hooks.js'
 import { createRunsProjection, type WorkflowLocalizedBadgesDocState } from './workflow/projection.js'
-import { createWorkflowEngineHost, isAutoRecoverEnvDisabled, WorkflowService, type RunHeader } from './workflow/runs/index.js'
+import { childIdsOfHeader, createWorkflowEngineHost, isAutoRecoverEnvDisabled, WorkflowService, type RunHeader } from './workflow/runs/index.js'
 import { WORKFLOW_LIBRARY_TARGET } from './workflow/reference-model.js'
 import { confirmWorkflowLaunch, registerWorkflowReferences } from './workflow/references.js'
 import { createWorkflowSearchProvider } from './workflow/search.js'
@@ -260,6 +262,7 @@ export function createWorkflowPlugin(): PluginDefinition {
         concurrency: initialConcurrency,
         autoRecoverOnRestart: isEffectiveAutoRecover,
         deferReconcile: true,
+        resolveWork: (id, requested, inputs) => resolveWorkBinding(ctx, id, requested, inputs),
         async confirmLaunch(launch) {
           const args = await confirmWorkflowLaunch(ctx, launch)
           registry.assertCanSpawn(launch.target.id)
@@ -358,10 +361,19 @@ export function createWorkflowPlugin(): PluginDefinition {
       }
       registerWorkflowTools(ctx, sharedDispatchDeps)
       ctx.provide<ConversationActivityCapability>(CONVERSATION_ACTIVITY_CAPABILITY_ID, {
-        active: (ids) => workflows.listActiveRuns().flatMap(({ id, name, kind, status, conversationId }) =>
-          conversationId !== undefined && ids.has(conversationId) && status === 'running'
-            ? [{ conversationId, execution: { kind: kind ?? 'workflow', id, title: name, status, target: `${WORKFLOW_LIBRARY_TARGET}?tab=runs&run=${encodeURIComponent(id)}` } }]
-            : []),
+        active: (ids) => workflows.activeExecutions(ids).map(({ header, conversationId, childConversationIds }) => ({
+          conversationId, execution: {
+            kind: header.kind, id: header.id, title: header.name, status: header.status,
+            target: `${WORKFLOW_LIBRARY_TARGET}?tab=runs&run=${encodeURIComponent(header.id)}`,
+            ...workIdentity(header), childConversationIds,
+          },
+        })),
+        abortWork: (workId, revision) => workflows.abortWork(workId, revision),
+        ownsRun(workId, revision, runId, conversationId) {
+          const header = workflows.findRunHeader(runId)
+          return header !== undefined && header.workId === workId && header.revision === revision &&
+            (conversationId === undefined || header.conversationId === conversationId || childIdsOfHeader(header).includes(conversationId))
+        },
       })
       ctx.provide<DispatchToolsCapability>(DISPATCH_TOOLS_CAPABILITY_ID, { toolNames: [...WORKFLOW_DISPATCH_TOOL_NAMES] })
       ctx.provide<PlanningOrchestrationToolsCapability>(PLANNING_ORCHESTRATION_TOOLS_CAPABILITY_ID, {

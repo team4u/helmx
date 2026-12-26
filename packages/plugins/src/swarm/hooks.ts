@@ -103,7 +103,7 @@ export function registerSwarmHooks(ctx: HelmxPluginContext, coordinator: SwarmCo
     if (groups.findActiveGroupByCoordinator(conv.id) === undefined) {
       const firstLine = rawTask.split(/\r?\n/, 1)[0]?.trim() ?? ''
       await ensureCoordinatorGroup(ctx, coordinator, {
-        conversationId: conv.id, title: (firstLine || conv.title.trim() || 'Swarm 协同任务').slice(0, 80),
+        conversationId: conv.id, inputIds: [payload.input.id], title: (firstLine || conv.title.trim() || 'Swarm 协同任务').slice(0, 80),
         ...(rawTask !== '' ? { objective: rawTask.slice(0, 240) } : {}), reuseExisting: true,
       })
     }

@@ -62,7 +62,7 @@ function captureTools(opts: {
     tool(spec: RegisteredTool) { tools.set(spec.name, spec) },
   } as unknown as HelmxPluginContext
   registerWorkflowTools(ctx, {
-    workflows: { isHostClosing: () => false, isAutoRecoverOnRestart: () => false, ...opts.workflows } as never,
+    workflows: { isHostClosing: () => false, isAutoRecoverOnRestart: () => false, resolveWork: () => undefined, findRunByParentToolCall: () => undefined, ...opts.workflows } as never,
     assertCanSpawn: () => {},
     resolveBackground: opts.resolveBackground ?? ((_c, explicit) => ({ ok: true, background: explicit === true })),
     inflightSubagents: new InflightSubagentRegistry(),

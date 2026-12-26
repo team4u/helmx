@@ -1,6 +1,6 @@
 import { trackLatest } from '../task-lifetime.js'
 import { HelmxError, type ConversationSummary, type HelmxPluginContext } from '@helmx/protocol'
-import type { WorktreeInspectResult } from '../contracts.js'
+import { workIdentity, type WorktreeInspectResult } from '../contracts.js'
 import {
   ARCHIVED_COORDINATOR_TAG, ARCHIVED_WORKER_TAG, COORDINATOR_TAG, WORKER_TAG,
   assertGroupId, groupClosedError, groupNotFoundError, isPosIntId, isStateSeqConflictError, isStatusActiveRun,
@@ -65,7 +65,7 @@ export function createSwarmDispatchGuard() {
 }
 
 export interface EnsureCoordinatorGroupInput {
-  conversationId: number; title: string; objective?: string; reuseExisting?: boolean; createKey?: string
+  conversationId: number; title: string; objective?: string; workId?: string; inputIds?: readonly string[]; reuseExisting?: boolean; createKey?: string
 }
 
 const inflightGroupCreations = new WeakMap<SwarmCoordinator, Map<number, Promise<GroupResult>>>()
@@ -204,10 +204,13 @@ export async function ensureCoordinatorGroup(
     }
     if (input.reuseExisting || input.createKey !== undefined) {
       const existing = groups.findActiveGroupByCoordinator(targetId)
-      if (existing && (input.reuseExisting || existing.createKey === input.createKey)) return syncAndReturn(existing.id)
+      if (existing && (input.reuseExisting || existing.createKey === input.createKey)) {
+        if (input.workId !== undefined && input.workId !== existing.workId) throw swarmError('work_binding_conflict', '重放请求与已有协作组的工作归属不符', 409)
+        return syncAndReturn(existing.id)
+      }
     }
     const created = await groups.createGroup({
-      coordinatorConversationId: targetId, title: input.title.trim().slice(0, 120),
+      coordinatorConversationId: targetId, title: input.title.trim().slice(0, 120), workId: input.workId, inputIds: input.inputIds,
       ...(input.objective !== undefined ? { objective: input.objective } : {}),
       ...(input.createKey !== undefined ? { createKey: input.createKey } : {}),
     })
@@ -399,7 +402,7 @@ export function createGroupHandlers(
   const { enqueueDispatch, groups, readConversationOrUndefined } = coordinator
 
   const createGroup = async (
-    input: CreateGroupInput, contextConvId: number | undefined, idempotencyKey?: string, callerPrincipal?: string,
+    input: CreateGroupInput, contextConvId: number | undefined, idempotencyKey?: string, callerPrincipal?: string, inputIds?: readonly string[],
   ): Promise<GroupResult> => {
     if (contextConvId === undefined && callerPrincipal !== undefined) {
       throw swarmError('conversation_scope_violation', `受限主体 '${callerPrincipal}' 未绑定会话，无权创建协作组`, 403, { callerPrincipal })
@@ -411,7 +414,7 @@ export function createGroupHandlers(
     const targetConvId = input.conversationId ?? contextConvId
     if (!isPosIntId(targetConvId)) throw new HelmxError('validation_error', 'create_group 需要有效的目标主控会话 conversationId', 400, {})
     return ensureCoordinatorGroup(ctx, coordinator, {
-      conversationId: targetConvId, title: input.title, reuseExisting: false,
+      conversationId: targetConvId, title: input.title, reuseExisting: false, workId: input.workId, inputIds,
       ...(input.objective !== undefined ? { objective: input.objective } : {}),
       ...(idempotencyKey ? { createKey: idempotencyKey } : {}),
     })
@@ -521,6 +524,7 @@ export function createGroupHandlers(
       if (input.coordinatorConversationId !== undefined && g.coordinatorConversationId !== input.coordinatorConversationId) continue
       const activeMembers = g.status === 'active' ? g.members.filter((m) => m.lifecycle === 'active') : []
       const summary: ListGroupSummary = {
+        ...workIdentity(g),
         groupId: g.id, title: g.title, ...(g.objective !== undefined ? { objective: g.objective } : {}),
         status: g.status, coordinatorConversationId: g.coordinatorConversationId, headSeq: g.headSeq,
         memberCount: g.members.length + (g.archivedMemberCount ?? 0), activeMemberCount: activeMembers.length,

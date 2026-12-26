@@ -20,6 +20,8 @@ import {
   type PluginKvListResult,
 } from '@helmx/protocol'
 import {
+  WORK_ID_PATTERN,
+  workIdentity,
   isWorkflowNonResumableCode,
   extractWorktreeExecutionMeta,
   worktreeExecutionMeta,
@@ -326,6 +328,9 @@ function validateHeader(key: string, value: unknown): RunHeader {
   if (r['kind'] !== 'workflow' && r['kind'] !== 'subagent') fail('kind invalid')
   if (r['kind'] === 'subagent' ? !isPosInt(r['conversationId']) : r['conversationId'] !== undefined && !isPosInt(r['conversationId'])) {
     fail('conversationId invalid')
+  }
+  if (r['workId'] !== undefined || r['revision'] !== undefined) {
+    if (r['conversationId'] === undefined || typeof r['workId'] !== 'string' || !WORK_ID_PATTERN.test(r['workId']) || !isPosInt(r['revision'])) fail('work binding invalid')
   }
   if (r['carrierConversationId'] !== undefined && !isPosInt(r['carrierConversationId'])) fail('carrierConversationId invalid')
   if (r['nodeId'] !== undefined && !isValidNodeId(r['nodeId'])) fail('nodeId invalid')
@@ -849,7 +854,7 @@ export class RunRepository {
       isInterrupted && resumable === false && resumedByRunId === undefined ? header.nonResumableCode : undefined
     const wf = header.kind === 'workflow' ? header : undefined
     return compactObj({
-      id: header.id, name: header.name, conversationId: header.conversationId, kind: header.kind,
+      id: header.id, name: header.name, conversationId: header.conversationId, kind: header.kind, ...workIdentity(header),
       runtime: wf?.runtime, savedName: wf?.savedName, presetId: wf?.presetId, presetName: wf?.presetName,
       skillSource: wf?.skillSource, description: wf?.description, phases: wf?.phases,
       carrierConversationId: wf?.carrierConversationId, nodeId: wf?.nodeId, cwd: wf?.cwd, profileId: wf?.profileId,

@@ -12,7 +12,7 @@ import {
 import { loadManagedSkillAsset, resolvePluginClientAssets } from './asset-paths.js'
 import { asDeletedConversationId, createKeyedQueue, getConversationOrUndefined, reportPluginError } from './shared-helpers.js'
 import {
-  CONVERSATION_ACTIVITY_CAPABILITY_ID, type ConversationActivityCapability,
+  CONVERSATION_ACTIVITY_CAPABILITY_ID, workIdentity, type ConversationActivityCapability,
   CONVERSATION_DEPTH_CAPABILITY_ID, CONVERSATION_SPAWN_GUARD_CAPABILITY_ID, DISPATCH_TOOLS_CAPABILITY_ID,
   EXTERNAL_MCP_EXTRA_ACTIONS_CAPABILITY_ID, PLANNING_ORCHESTRATION_TOOLS_CAPABILITY_ID, WORKFLOW_PLUGIN_ID, WORKTREE_PLUGIN_ID,
   type ConversationDepthCapability, type ConversationSpawnGuardCapability, type ExternalMcpExtraActionsCapability,
@@ -129,7 +129,7 @@ export function createSwarmPlugin(): PluginDefinition {
         groups: groupsRuntime, settlingWorkers,
       }
 
-      registerSwarmActions(ctx, coordinator, dispatchGuard)
+      const { closeGroup } = registerSwarmActions(ctx, coordinator, dispatchGuard)
       ctx.provide<PluginContextResolver>(HELMX_CONTEXT_RESOLVER_CAPABILITY_ID, {
         resolve({ reference, conversation, maxBytes, signal }) {
           return Promise.resolve(
@@ -145,10 +145,22 @@ export function createSwarmPlugin(): PluginDefinition {
         },
       })
       ctx.provide<ConversationActivityCapability>(CONVERSATION_ACTIVITY_CAPABILITY_ID, {
-        active: (ids) => [...groupsRuntime.activeGroups()].flatMap(({ id, title, coordinatorConversationId, members }) => {
+        ownsRun(workId, revision, runId, conversationId) {
+          const group = groupsRuntime.getGroup(runId)
+          return group !== undefined && group.workId === workId && group.revision === revision &&
+            (conversationId === undefined || group.coordinatorConversationId === conversationId || groupsRuntime.findMember(group, conversationId) !== undefined)
+        },
+        async abortWork(workId, revision) {
+          const matches = [...groupsRuntime.activeGroups()].filter(group => group.workId === workId && group.revision === revision)
+          await Promise.all(matches.map(group => closeGroup({ groupId: group.id, abortRunning: true, keepWorktree: true }, group.coordinatorConversationId)))
+        },
+        active: (ids) => [...groupsRuntime.activeGroups()].flatMap(group => {
+          const { id, title, coordinatorConversationId, members } = group
           if (!ids.has(coordinatorConversationId)) return []
-          const busy = members.some(m => m.lifecycle === 'active' && isWorkerBusy(coordinator, m, undefined, id))
+          const workers = members.filter(m => m.lifecycle === 'active')
+          const busy = workers.some(m => isWorkerBusy(coordinator, m, undefined, id))
           return [{ conversationId: coordinatorConversationId, execution: {
+            ...workIdentity(group), childConversationIds: workers.map(m => m.conversationId),
             kind: 'swarm', id, title, status: busy ? 'running' : 'idle', target: `conversation:${coordinatorConversationId}`,
           } }]
         }),

@@ -2,6 +2,7 @@
  * builtin:swarm single-point action & model-tool declarations.
  */
 import type { ConversationScope, HelmxPluginContext, MaybePromise, PluginActionContext, Schema } from '@helmx/protocol'
+import { turnInputIds } from '../contracts.js'
 import { DIRECT_WORK_GUIDELINE } from '../dispatch-guidelines.js'
 import {
   BOARD_POST_LABELS, COORDINATOR_SCOPE, HISTORY_PARTICIPANT_SCOPE, PARTICIPANT_SCOPE, isMemberStandby, memberDisplayRef, readCallerPrincipal,
@@ -93,7 +94,7 @@ function detailWorktrees(worktrees: readonly (RetainedWorktreeInfo | UncleanedWo
   }))
 }
 
-export function registerSwarmActions(ctx: HelmxPluginContext, coordinator: SwarmCoordinator, guard = createSwarmDispatchGuard()): void {
+export function registerSwarmActions(ctx: HelmxPluginContext, coordinator: SwarmCoordinator, guard = createSwarmDispatchGuard()) {
   const redact = (value: string) => ctx.host.redact(value)
   const { createGroup, updateGroup, closeGroup, listGroups } = createGroupHandlers(ctx, coordinator, guard)
   const { dispatchWorker, abortWorker, switchWorkerModel, inspectWorker, archiveWorker } = createWorkerHandlers(ctx, coordinator, guard)
@@ -133,7 +134,7 @@ export function registerSwarmActions(ctx: HelmxPluginContext, coordinator: Swarm
       'Once active, call load_skill({ skillId: "swarm" }) when available before dispatching workers via swarm_dispatch_worker.',
     ],
     inputSchema: Schemas.createGroupInputSchema, outputSchema: Schemas.createGroupOutputSchema,
-    handler: (input, c) => createGroup(input, c.conversationId, callKeyOf(c), readCallerPrincipal(c)),
+    handler: (input, c) => createGroup(input, c.conversationId, callKeyOf(c), readCallerPrincipal(c), turnInputIds(c)),
     formatOutput: (_i, r) => `Created swarm group "${r.group.title}" (${r.groupId}, maxActiveWorkers=${r.maxWorkersPerGroup}).`,
     projectPresentationMeta: groupPresentation,
   })
@@ -344,4 +345,5 @@ export function registerSwarmActions(ctx: HelmxPluginContext, coordinator: Swarm
     visibility: 'ui', idempotent: true, scope: PARTICIPANT_SCOPE, inputSchema: Schemas.completerInputSchema, outputSchema: Schemas.completerOutputSchema,
     handler: (input: Schemas.CompleterInput, c: PluginActionContext) => completeBoardMembers(input, c.conversationId),
   })
+  return { closeGroup }
 }
