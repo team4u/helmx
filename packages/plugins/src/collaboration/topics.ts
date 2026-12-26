@@ -14,12 +14,17 @@ import { collectTrees } from './query-scope.js'
 import { caller, topLevel } from './member.js'
 
 const scope = s.nullable(scopeSchema)
-const text = s.string({ pattern: /\S/, maxLength: 8000 })
+const text = s.string({ pattern: /\S/ })
+const previewLength = 320
+const topicQuery = s.object({
+  conversationId: cid, peerConversationId: s.optional(cid),
+  preview: s.optional(s.boolean({ description: 'Return excerpts for long conclusions and mark them truncated.' })),
+})
 const entryId = s.optional(cid)
 const artifactRef = { id: SCHEMA_PRIMITIVES.idString, conversationId: cid }
 const topic = s.object({
   sourceConversationId: cid, targetConversationId: cid, ...anchorFields, createdAt: cid, scope, canRemember: s.boolean(),
-  conclusion: s.optional(s.object({ text, entryId, createdAt: cid, remembered: s.boolean(), artifact: s.optional(s.object({ ...artifactRef, name: s.string() })) })),
+  conclusion: s.optional(s.object({ text, truncated: s.optional(s.literal(true)), entryId, createdAt: cid, remembered: s.boolean(), artifact: s.optional(s.object({ ...artifactRef, name: s.string() })) })),
 })
 const bringBack = s.object({
   conversationId: cid, sourceConversationId: cid, scope, text, entryId, remember: s.optional(s.boolean()),
@@ -241,13 +246,23 @@ export function registerTopics(ctx: HelmxPluginContext, changed: () => void) {
   function view({ receipts: _, ...row }: Row): DiscussionTopic {
     return { ...row, canRemember: !!row.scope && !!memory(row.scope)?.enabled(row.scope.id) }
   }
-  ctx.action<{ conversationId: number }, TopicList>({
+  function preview(row: Row): DiscussionTopic {
+    const result = view(row)
+    const conclusion = result.conclusion
+    if (!conclusion || conclusion.text.length <= previewLength) return result
+    const head = conclusion.text.slice(0, previewLength - 1).replace(/[\uD800-\uDBFF]$/, '')
+    return { ...result, conclusion: { ...conclusion, text: `${head.trimEnd()}…`, truncated: true } }
+  }
+  ctx.action<Infer<typeof topicQuery>, TopicList>({
     id: 'topics', readOnly: true, idempotent: true, exposeToPrompt: false,
     description: 'Read linked independent discussions and their latest confirmed conclusions for this conversation. Conclusions are reference material only.',
-    inputSchema: s.object({ conversationId: cid }), outputSchema: s.object({ topics: s.array(topic) }),
-    handler({ conversationId }, context) {
+    inputSchema: topicQuery, outputSchema: s.object({ topics: s.array(topic) }),
+    handler({ conversationId, peerConversationId, preview: abbreviated }, context) {
       topLevel(ctx, caller(conversationId, context))
-      const topics = [...related(conversationId)].filter(valid).map(view).sort((a, b) => b.createdAt - a.createdAt)
+      const topics = [...related(conversationId)]
+        .filter(row => peerConversationId === undefined ||
+          (row.sourceConversationId === conversationId ? row.targetConversationId : row.sourceConversationId) === peerConversationId)
+        .filter(valid).map(abbreviated ? preview : view).sort((a, b) => b.createdAt - a.createdAt)
       return { topics }
     },
   })
@@ -283,7 +298,7 @@ export function registerTopics(ctx: HelmxPluginContext, changed: () => void) {
         const artifact = previous ? previous.artifact : await resolveArtifact(ctx, target, input.artifact)
         check()
         const conclusion = { ...(artifact && { artifact }), text: host.redact(input.text.trim()), ...(entryId && { entryId }), createdAt, remembered: remember }
-        if (!checkSchema(text, conclusion.text)) throw new HelmxError('validation_error', '脱敏后的结论必须为 1–8000 个字符。', 400)
+        if (!checkSchema(text, conclusion.text)) throw new HelmxError('validation_error', '脱敏后的结论不能为空。', 400)
         if (previous) return { ...view(row), conclusion }
         if (row.sourceEntryId) await readEntry(ctx, source, row.sourceEntryId)
         if (entryId && (await readEntry(ctx, target, entryId)).kind !== 'pi.assistant') {
