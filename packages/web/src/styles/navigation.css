@@ -118,8 +118,7 @@
 .remote-node-tag { font-size: 10.5px; color: var(--fg-muted); max-width: 80px; min-width: 0; overflow-x: clip; text-overflow: ellipsis; white-space: nowrap; }
 .sidebar-search { margin-bottom: 4px; }
 .sidebar-filter-chips { flex-wrap: nowrap; margin-block: 2px 4px; }
-.sidebar-filter-chips .helmx-toggle-chip { gap: 4px; }
-.sidebar-filter-chips .helmx-toggle-chip > svg { flex-shrink: 0; }
+.sidebar-filter-chips .helmx-toggle-chip:first-child:not(:only-child) { flex-shrink: 0; max-width: 55%; }
 .sidebar-inline-profile { flex: 1; display: flex; align-items: baseline; gap: 6px; }
 .sidebar-inline-profile .sidebar-overview-meta-profile { max-width: min(42%, 5em); font-weight: 400; color: var(--fg-muted); font-size: 11px; }
 .sidebar-view-all-btn[data-complete] { font-size: 11px; color: var(--fg-subtle); margin-top: 0; }
