@@ -72,23 +72,19 @@ describe('prompt template autoSend', () => {
         assert.equal(text(), '')
 
         // Non-empty draft, working, pendingAsk -> fall back to filling editor without sending
-        await type('Context first: ')
-        await openPlusAndClick(host, 'Quick Review')
-        assert.equal(submits.length, 1)
-        assert.equal(text(), 'Context first: Run a quick review of recent changes.')
         // A full selection is replaced by the pick only (auto-send never fires over replaced text)
-        await type('obsolete selection')
-        setComposerSelection(ta(), 0, ta().value.length)
-        await openPlusAndClick(host, 'Quick Review')
-        assert.equal(submits.length, 1)
-        assert.equal(text(), 'Run a quick review of recent changes.')
-
-        for (const patch of [{ status: 'working' as const }, { status: 'idle' as const, pendingAskCount: 1 }]) {
-          await type('')
-          await show(makeConv(42, patch))
+        const review = 'Run a quick review of recent changes.'
+        for (const [draft, expected, patch] of [
+          ['Context first: ', `Context first: ${review}`],
+          ['obsolete selection', review],
+          ['', review, { status: 'working' }],
+          ['', review, { status: 'idle', pendingAskCount: 1 }],
+        ] as const) {
+          await type(draft)
+          if (draft === 'obsolete selection') setComposerSelection(ta(), 0, ta().value.length)
+          if (patch) await show(makeConv(42, patch))
           await openPlusAndClick(host, 'Quick Review')
-          assert.equal(submits.length, 1)
-          assert.equal(text(), 'Run a quick review of recent changes.')
+          assert.deepEqual([submits.length, text()], [1, expected])
         }
 
         // Prefill autoSend fires once per tick

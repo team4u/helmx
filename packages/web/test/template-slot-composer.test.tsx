@@ -4,7 +4,7 @@
  */
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
-import { afterEach, describe, test, vi } from 'vitest'
+import { afterEach, beforeEach, describe, test, vi } from 'vitest'
 import { act, createElement as e, useState } from 'react'
 import type { ComposerProps } from '../src/conversation/Composer.js'
 import { renderToStaticMarkup } from 'react-dom/server'
@@ -83,7 +83,7 @@ const openTemplatePicker = async () => {
 }
 const pickerSearch = (layer: HTMLElement): HTMLInputElement => layer.querySelector<HTMLInputElement>('.helmx-completion-search input')!
 const templateOptionLabels = (layer: HTMLElement) => [...layer.querySelectorAll<HTMLElement>('[role="option"] .popover-item-label')].map((el) => el.textContent ?? '')
-const pickTemplate = async (layer: HTMLElement, label: string) => { await actClick(getByRole(layer, 'option', { name: label })); await flushMacrotask(20) }
+const pickTemplate = async (label: string) => { await actClick(getByRole(await openTemplatePicker(), 'option', { name: label })); await flushMacrotask(20) }
 
 function templateApi({ createId = 99, submissionIdPrefix = 's' }: { createId?: number; submissionIdPrefix?: string }) {
   const create = vi.fn<typeof conversationsApi.create>(async init => makeConv(createId, { model: String(init?.model ?? 'openai/gpt-5') }))
@@ -118,6 +118,7 @@ async function typeSlash(ta: HTMLTextAreaElement, text: string): Promise<HTMLEle
 }
 
 describe('TemplateSlotComposer & starter integration', () => {
+  beforeEach(stubMatchMediaFalse)
   afterEach(() => {
     mounted?.unmount()
     mounted = undefined
@@ -127,7 +128,6 @@ describe('TemplateSlotComposer & starter integration', () => {
   })
 
   test('StandbyIntro: freeform no-hijack, template vs plain starters, duplicate slot sync, remount persistence, and inline->multiline upgrade', async () => {
-    stubMatchMediaFalse()
     const store = makeStore()
     const m = await mountStandby(store)
     const ta = await waitForComposerEditor(m.host)
@@ -191,7 +191,6 @@ describe('TemplateSlotComposer & starter integration', () => {
   })
 
   test('Tab/Shift+Tab cycling, required validation, IME guards, Esc unwrap/clear, Radix Select enum, and valid submit', async () => {
-    stubMatchMediaFalse()
     await withConvApiStub({ createId: 99 }, async ({ submitted }) => {
       const m = await mountStandby(makeStore())
       const starterBtns = m.host.querySelectorAll<HTMLButtonElement>('.timeline-starter-btn')
@@ -280,7 +279,6 @@ describe('TemplateSlotComposer & starter integration', () => {
   })
 
   test('Composer `+` menu single template entry over the `/` source, caret-safe `/` trigger, Mod+Enter queue send, and ConversationWindowStage keepalive', async () => {
-    stubMatchMediaFalse()
     await withConvApiStub({}, async ({ submitted }) => {
       const conv = makeConv(11, { status: 'working' })
       const store = makeConvStore(conv, { templates: [{ id: 'daily-summary', label: '每日总结', prompt: '总结今天的工作进展' }] })
@@ -326,11 +324,11 @@ describe('TemplateSlotComposer & starter integration', () => {
       await flushMacrotask(0)
       assert.ok(document.body.querySelector('.composer-template-popover') === null && document.activeElement === ta && readComposerText(ta) === 'existing draft /')
       // A slotted template with other text in the draft is rejected: text and caret stay exactly as they were
-      await pickTemplate(await openTemplatePicker(), '整理笔记')
+      await pickTemplate('整理笔记')
       assert.ok(readComposerText(ta) === 'existing draft /' && document.activeElement === ta && store.getNotices().length === 1 && store.getNotices()[0]!.level === 'warning')
       assert.match(String(store.getNotices()[0]!.title), /Clear or select existing text before opening a template with variables/)
       // A plain template is inserted at the caret; the pick never rewrites text the user typed
-      await pickTemplate(await openTemplatePicker(), '每日总结')
+      await pickTemplate('每日总结')
       assert.equal(readComposerText(ta), 'existing draft /总结今天的工作进展')
 
       // Partial selection: Esc keeps text + selection; a slotted pick is rejected without touching them; a plain pick replaces only the selection
@@ -341,23 +339,23 @@ describe('TemplateSlotComposer & starter integration', () => {
       await flushMacrotask(0)
       assert.deepEqual([readComposerText(ta), ta.selectionStart, ta.selectionEnd], ['keep head keep tail', 5, 9])
       assert.ok(document.activeElement === ta)
-      await pickTemplate(await openTemplatePicker(), '整理笔记')
+      await pickTemplate('整理笔记')
       assert.ok(readComposerText(ta) === 'keep head keep tail' && ta.selectionStart === 5 && ta.selectionEnd === 9 && document.activeElement === ta)
       // Identical warnings are de-duplicated by the notice store, so the same explanation stays on screen once
       assert.deepEqual(store.getNotices().map((n) => n.level), ['warning'])
-      await pickTemplate(await openTemplatePicker(), '每日总结')
+      await pickTemplate('每日总结')
       assert.equal(readComposerText(ta), 'keep 总结今天的工作进展 keep tail')
       await waitForCondition(() => ta.selectionStart === 14 && ta.selectionEnd === 14)
 
       // Clean draft → slotted template from the picker opens the slot editor; the apply logic owns focus (first empty slot), the picker never takes it back
       await typeComposerText(ta, '')
-      await pickTemplate(await openTemplatePicker(), '剪藏摘录')
+      await pickTemplate('剪藏摘录')
       const contentSlot = m.host.querySelector<HTMLTextAreaElement>('textarea[data-slot-name="原文内容"]')
       assert.ok(contentSlot !== null && document.activeElement === contentSlot)
       await actClick(m.host.querySelector<HTMLButtonElement>('.template-slot-clear-btn')); await flushMacrotask(10)
       assert.ok(readComposerText(await waitForComposerEditor(m.host)) === '')
       // While a template session is open `+` hides text triggers and templates but keeps manage
-      await pickTemplate(await openTemplatePicker(), '整理笔记')
+      await pickTemplate('整理笔记')
       assert.ok(m.host.querySelector('[data-template-slot-composer]') !== null)
       await openPlusMenu()
       assert.ok(document.body.querySelector('.composer-plus-menu-templates-item') === null && document.body.querySelector('.composer-plus-menu-mention-item') === null && document.body.querySelector('.composer-plus-menu-slash-item') === null)
@@ -394,7 +392,6 @@ describe('TemplateSlotComposer & starter integration', () => {
   })
 
   test('SchemaFieldControl @directory/@file/@model/@node/@profile forwarding, bilingual ProfileStartersCard, ModelPickerControl presetScopeMode, and TemplateDetailDialog', async () => {
-    stubMatchMediaFalse()
     // Bilingual ProfileStartersCard SSR syntax hint
     const renderProfile = (locale: 'en' | 'zh-CN') =>
       renderToStaticMarkup(e(HostStoreProviders, { value: makeStore({ locale }) }, e(ProfileDetailDialog, { profile: notesProfile, isNew: false, open: true, inline: true, onClose: () => {} })))
@@ -414,7 +411,7 @@ describe('TemplateSlotComposer & starter integration', () => {
       const conv = makeConv(31, { profileId: 'ops', nodeId: 'gpu-box', cwd: '/srv' })
       const store = makeConvStore(conv, { profiles: [remoteProfile, notesProfile], nodes: [{ id: 'local', kind: 'local', online: true }, { id: 'gpu-box', kind: 'byom', online: true }] })
       const m = await mountComposer(store, conv)
-      await pickTemplate(await openTemplatePicker(), '远端目录评审')
+      await pickTemplate('远端目录评审')
       const editor = m.host.querySelector<HTMLElement>('[data-template-slot-composer]')!
       assert.ok(editor !== null && editor.querySelector('select') === null)
       for (const fmt of ['directory', 'file', 'model', 'node', 'profile']) assert.ok(editor.querySelector(`[data-slot-format="${fmt}"]`) !== null)
@@ -492,7 +489,6 @@ describe('TemplateSlotComposer & starter integration', () => {
   })
 
   test('Template model presets (nextTurn & session) in Standby and Composer, slash fuzzy search, and rollback rules', async () => {
-    stubMatchMediaFalse()
     // Standby nextTurn preset
     await withConvApiStub({ createId: 88, submissionIdPrefix: 's-standby' }, async ({ submitted }) => {
       const m = await mountStandby(makeStore({ models: [{ ...defaultModels[0]!, label: 'GPT-5' }], templates: [{ id: 'deep-review', label: '深度代码评审', prompt: '请评审 {{模块}} 的安全性', model: 'openai/gpt-5', thinkingLevel: 'high' }] }))
@@ -534,7 +530,7 @@ describe('TemplateSlotComposer & starter integration', () => {
       const restored = getStandbyDraft(key)
       assert.deepEqual([restored.model, restored.thinkingLevel, restored.nextTurnModel, restored.nextTurnThinkingLevel, restored.templateModelRollback], ['openai/gpt-5', 'off', 'openai/gpt-5', 'high', undefined])
 
-      await pickTemplate(await openTemplatePicker(), '架构会话模板')
+      await pickTemplate('架构会话模板')
       const modInput = m.host.querySelector<HTMLInputElement>('input[data-slot-name="模块"]')!
       await actType(modInput, 'gateway')
       await actKey(modInput, 'Enter')
@@ -601,7 +597,6 @@ describe('TemplateSlotComposer & starter integration', () => {
   })
 
   test('Manage templates entry (with/without templates), ownedBy=helmx parity, and history-edit mode integration', async () => {
-    stubMatchMediaFalse()
     const opened: Array<{ target: unknown; opts: unknown }> = []
     const spyOpen = (s: ReturnType<typeof makeStore>) =>
       stubStoreActions(s, { openTarget: ((target: unknown, opts: unknown) => { opened.push({ target, opts }) }) as typeof s.actions.openTarget })
@@ -648,7 +643,7 @@ describe('TemplateSlotComposer & starter integration', () => {
       await openPlusMenu()
       assert.ok(document.body.querySelector('.composer-plus-menu-templates-item[role="menuitem"]') !== null && document.body.querySelector('.composer-plus-menu-manage-item[role="menuitem"]') !== null)
       await actKey(document.body.querySelector<HTMLElement>('.composer-plus-menu')!, 'Escape'); await flushMacrotask(0)
-      await pickTemplate(await openTemplatePicker(), '子代理核验')
+      await pickTemplate('子代理核验')
       const slotInput = m.host.querySelector<HTMLInputElement>('input[data-slot-name="目标"]')!
       assert.ok(slotInput !== null && !slotInput.disabled && /临时/.test(m.host.textContent ?? ''))
       await actType(slotInput, '构建产物')
@@ -680,7 +675,7 @@ describe('TemplateSlotComposer & starter integration', () => {
       await flushMacrotask(0)
       assert.deepEqual([readComposerText(ta), ta.selectionStart, ta.selectionEnd], [editDraft, 0, editDraft.length])
       assert.ok(document.activeElement === ta && m.host.querySelector('.composer-edit-banner') !== null)
-      await pickTemplate(await openTemplatePicker(), '定向复盘')
+      await pickTemplate('定向复盘')
       assert.ok(m.host.querySelector('[data-template-slot-composer]') !== null && m.host.querySelector('.composer-edit-banner') !== null && /临时/.test(m.host.textContent ?? ''))
 
       await actClick(m.host.querySelector<HTMLButtonElement>('.composer-edit-cancel'))

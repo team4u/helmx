@@ -5,13 +5,16 @@ import { previewIntent, type PreviewModifiers } from '../../lib/preview-model.js
  * send path, draft actions, profile/env navigation, and attachment items.
  * Pure .ts module (Fast Refresh safe).
  */
-import { useCallback, useContext, useEffect, useRef, useState, useSyncExternalStore, type RefObject } from 'react'
+import { useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore, type RefObject } from 'react'
 import { isPluginSummaryActive, type ComposerToolbarSlotProps, type DraftScope, type HelmxLocale, type Profile } from '@helmx/protocol/browser'
+import { useStore } from 'zustand'
+import { createStore } from 'zustand/vanilla'
+import { useStableCallback } from '../../lib/use-stable-callback.js'
 import { useIsomorphicLayoutEffect, useScreenTabHost } from '@helmx/ui'
 import { createComposerCommandRegistry, type ComposerCommandInvokeMeta } from '@helmx/plugin-client'
 import type { WebMessageTranslator } from '../../i18n/catalog.js'
 import { conversationsApi } from '../../lib/api.js'
-import { matchPluginSlash, removeTokenBeforeCaret, type QualifiedCommand } from '../../lib/commands-model.js'
+import { matchPluginSlash, type QualifiedCommand } from '../../lib/commands-model.js'
 import { resolveVisiblePanel } from '../../lib/panel-focus.js'
 import { focusedPaneShortcutScope, PaneShortcutContext } from '../../lib/pane-shortcuts.js'
 import { isElementVisibleInDocument } from '../../lib/dom-visibility.js'
@@ -22,20 +25,17 @@ import type { HelmxStoreActions } from '../../lib/store/types.js'
 import { agentSlot, agentStandbyTarget, type AgentTarget } from '../../lib/target-path-model.js'
 import { isInlineRightStageViewport, isSameResolvedTarget } from '../../lib/types.js'
 import { useIsMobileViewport } from '../../lib/use-media-query.js'
-import { useStableCallback } from '../../lib/use-stable-callback.js'
 import { openNewTopic } from '../../shell/new-topic-navigation.js'
 import { recordLastCreatedProfile } from '../../profiles/last-created-profile.js'
 import type { AgentStandbyPaneProps } from '../AgentStandbyPane.js'
 import type { ComposerAttachmentItem } from '../ComposerInputShell.js'
-import { resolveSlashTemplateApplication, resolveStarterApplication, type TemplateApplyDecision } from '../composer-model.js'
+import { useComposerPrompts } from '../composer-shell-props.js'
 import {
   admitStandbyFiles,
   clearStandbyDraft,
   clearStandbyFocusRequest,
   currentStandbyDraftEpoch,
   executeStandbySend,
-  focusComposerInput,
-  focusComposerInputWithCaret,
   getStandbyDraft,
   getStandbyFocusRequest,
   resetEnvStandbyDraft,
@@ -55,8 +55,8 @@ import {
   type StandbySendModelPreflight,
   type StandbySendResult,
 } from '../conversation-stores.js'
-import { dispatchPluginSlashCommand } from '../plugin-command-exec.js'
-import type { ApplyStarterOptions, PromptTemplateModelPreset } from '../prompt-templates-model.js'
+import { commandEdit, dispatchPluginSlashCommand, useCommandMenu } from '../plugin-command-exec.js'
+import type { PromptTemplateModelPreset } from '../prompt-templates-model.js'
 
 // ---- Attachment chips ----
 export function buildStandbyAttachmentItems(
@@ -76,7 +76,7 @@ export function buildStandbyAttachmentItems(
       previewUrl: previewUrls?.get(att.key),
       badge: { label: t('composer.standby.attachmentPending'), tone: 'neutral', className: 'agent-standby-attachment-state' },
       removeDisabled: busy,
-      onRemove: () => updateStandbyDraft(draftKey, { localFiles: draft.localFiles.filter((i) => i.key !== att.key) }),
+      onRemove: () => updateStandbyDraft(draftKey, { localFiles: getStandbyDraft(draftKey).localFiles.filter(i => i.key !== att.key) }),
     })),
     ...draft.uploaded.map((att): ComposerAttachmentItem => ({
       key: att.artifactId,
@@ -86,7 +86,7 @@ export function buildStandbyAttachmentItems(
       ...(openArtifactPreview && draft.conversationId !== undefined ? { onPreview: (event: PreviewModifiers) => openArtifactPreview({ artifactId: att.artifactId, conversationId: draft.conversationId, siblings: draft.uploaded.map((a) => a.artifactId), ...previewIntent(event) }) } : {}),
       badge: { label: t('composer.standby.attachmentUploaded'), tone: 'ok', className: 'agent-standby-attachment-state' },
       removeDisabled: busy,
-      onRemove: () => updateStandbyDraft(draftKey, { uploaded: draft.uploaded.filter((i) => i.artifactId !== att.artifactId) }),
+      onRemove: () => updateStandbyDraft(draftKey, { uploaded: getStandbyDraft(draftKey).uploaded.filter(i => i.artifactId !== att.artifactId) }),
     })),
   ]
 }
@@ -125,12 +125,9 @@ export function useStandbyFocus(input: StandbyFocusInput): void {
   const matchingReq = focusRequest && focusRequest.panel === panel && agentSlot(focusRequest) === slot ? focusRequest : null
   const matchingSeq = matchingReq?.seq ?? null
   const consumedSeqRef = useRef<number | null>(null)
-  const ctxRef = useRef({ panel, focusedPanel, rightOpen, rightMaximized, rightOverlayOpen, activeModal, isMobile, sending })
-  ctxRef.current = { panel, focusedPanel, rightOpen, rightMaximized, rightOverlayOpen, activeModal, isMobile, sending }
-
-  const tryFocus = useCallback((req: StandbyFocusRequest | null): boolean => {
+  const tryFocus = useStableCallback((req: StandbyFocusRequest | null): boolean => {
     const el = textareaRef.current
-    const ctx = ctxRef.current
+    const ctx = { panel, focusedPanel, rightOpen, rightMaximized, rightOverlayOpen, activeModal, isMobile, sending }
     if (!el || !el.isConnected || el.disabled || ctx.sending) return false
     const scope = externalStore === null ? undefined : focusedPaneShortcutScope(externalStore)
     if (scope?.id !== paneId) return false
@@ -145,7 +142,7 @@ export function useStandbyFocus(input: StandbyFocusInput): void {
     autoFocusedKeyRef.current = standbyIdentity
     if (req !== null) { consumedSeqRef.current = req.seq; clearStandbyFocusRequest(req.seq) }
     return true
-  }, [externalStore, paneId, paneRef, standbyIdentity, textareaRef])
+  })
 
   useIsomorphicLayoutEffect(() => {
     if (embedded || !matchingReq || matchingReq.seq === consumedSeqRef.current) return
@@ -158,8 +155,7 @@ export function useStandbyFocus(input: StandbyFocusInput): void {
 
   useEffect(() => {
     if (embedded || !standbyReady) return
-    const pendingReq = matchingReq && matchingReq.seq !== consumedSeqRef.current ? matchingReq : null
-    if (!pendingReq && autoFocusedKeyRef.current === standbyIdentity) return
+    if ((!matchingReq || matchingReq.seq === consumedSeqRef.current) && autoFocusedKeyRef.current === standbyIdentity) return
     const run = (): void => {
       const raw = getStandbyFocusRequest()
       const live = raw && raw.panel === panel && agentSlot(raw) === slot && raw.seq !== consumedSeqRef.current ? raw : null
@@ -194,40 +190,33 @@ export function useStandbyDraftActions(input: {
     }
   }, [draftKey, pushNotice, t])
 
-  const applyDecision = useCallback((decision: TemplateApplyDecision, preset: PromptTemplateModelPreset | undefined, anchored: boolean) => {
-    if (decision.kind === 'blocked') { pushNotice({ type: 'notification', level: 'warning', title: t(decision.reasonKey) }); return }
-    let presetPatch: Partial<StandbyDraftState> = {}
-    if (preset && !anchored) {
-      const cur = getStandbyDraft(draftKey)
-      const rollback = cur.templateModelRollback ?? { model: cur.model, thinkingLevel: cur.thinkingLevel, nextTurnModel: cur.nextTurnModel, nextTurnThinkingLevel: cur.nextTurnThinkingLevel }
-      presetPatch = preset.modelScope === 'session'
-        ? { model: preset.model, thinkingLevel: preset.thinkingLevel, nextTurnModel: undefined, nextTurnThinkingLevel: undefined, templateModelRollback: rollback }
-        : { nextTurnModel: preset.model, nextTurnThinkingLevel: preset.thinkingLevel, templateModelRollback: rollback }
-    }
-    if (decision.kind === 'template') {
-      updateStandbyDraft(draftKey, { templateSession: decision.init.session, text: decision.init.text, ...presetPatch })
-      return
-    }
-    updateStandbyDraft(draftKey, { text: decision.text, templateSession: undefined, ...presetPatch })
-    if (decision.shouldAutoSend && onAutoSend && (!canAutoSend || canAutoSend())) { onAutoSend(); return }
-    requestAnimationFrame(() => focusComposerInputWithCaret(textareaRef, decision.nextCaret))
-  }, [canAutoSend, draftKey, onAutoSend, pushNotice, t, textareaRef])
-
-  const applyStarter = useCallback((prompt: string, preset?: PromptTemplateModelPreset, options?: ApplyStarterOptions) => {
-    const rec = getStandbyDraft(draftKey)
-    if (rec.sending) return
-    applyDecision(resolveStarterApplication(rec.text, rec.templateSession !== undefined, textareaRef.current, prompt, options), preset, rec.conversationId !== undefined)
-  }, [applyDecision, draftKey, textareaRef])
+  const { applyStarter, applySlashTemplate } = useComposerPrompts({
+    textareaRef, deferFocus: true,
+    read() {
+      const draft = getStandbyDraft(draftKey)
+      return draft.sending ? undefined : draft
+    },
+    warn: reason => pushNotice({ type: 'notification', level: 'warning', title: t(reason) }),
+    apply(change, preset) {
+      const draft = getStandbyDraft(draftKey)
+      if (!preset || draft.conversationId !== undefined) return updateStandbyDraft(draftKey, change)
+      const { model, thinkingLevel, nextTurnModel, nextTurnThinkingLevel } = draft
+      const templateModelRollback = draft.templateModelRollback ?? { model, thinkingLevel, nextTurnModel, nextTurnThinkingLevel }
+      const override = preset.modelScope === 'session'
+        ? { model: preset.model, thinkingLevel: preset.thinkingLevel, nextTurnModel: undefined, nextTurnThinkingLevel: undefined }
+        : { nextTurnModel: preset.model, nextTurnThinkingLevel: preset.thinkingLevel }
+      updateStandbyDraft(draftKey, { ...change, ...override, templateModelRollback })
+    },
+    autoSend() {
+      if (!onAutoSend || canAutoSend?.() === false) return false
+      onAutoSend()
+      return true
+    },
+  })
 
   const applyPinnedStarter = useCallback((prompt: string, preset?: PromptTemplateModelPreset, options?: { autoSend?: boolean }) => {
     applyStarter(prompt, preset, { onlyIfEmpty: true, ...(options?.autoSend ? { autoSend: true } : {}) })
   }, [applyStarter])
-
-  const applySlashTemplate = useCallback((prompt: string, preset?: PromptTemplateModelPreset, options?: { autoSend?: boolean }) => {
-    const rec = getStandbyDraft(draftKey)
-    if (rec.sending) return
-    applyDecision(resolveSlashTemplateApplication(rec.text, rec.templateSession !== undefined, textareaRef.current, prompt, options), preset, rec.conversationId !== undefined)
-  }, [applyDecision, draftKey, textareaRef])
 
   return { addFiles, applyStarter, applyPinnedStarter, applySlashTemplate }
 }
@@ -246,34 +235,29 @@ export function useStandbyPluginCommands(input: {
   const { draftKey, textareaRef, invokePluginAction, pushNotice, locale, t } = input
   const [commandRegistry] = useState(() => createComposerCommandRegistry())
   const commandRegistryVersion = useSyncExternalStore(commandRegistry.subscribe, commandRegistry.getVersion, commandRegistry.getVersion)
-  const commandPendingRef = useRef(false)
-  const [runningCommand, setRunningCommand] = useState<QualifiedCommand | null>(null)
-  const commandGenRef = useRef(0)
-  const prevDraftKeyRef = useRef(draftKey)
-  const mountedRef = useRef(true)
-
-  useEffect(() => { mountedRef.current = true; return () => { mountedRef.current = false } }, [])
-  useEffect(() => {
-    if (prevDraftKeyRef.current === draftKey) return
-    prevDraftKeyRef.current = draftKey
-    commandGenRef.current += 1
-    commandPendingRef.current = false
-    setRunningCommand(null)
+  const command = useMemo(() => {
+    const store = createStore<QualifiedCommand | null>(() => null)
+    return { store, generation: 0, mounted: false, get current() { return store.getState() !== null } }
   }, [draftKey])
+  const runningCommand = useStore(command.store)
+  useIsomorphicLayoutEffect(() => {
+    command.mounted = true
+    return () => { command.mounted = false }
+  }, [command])
 
-  const executeStandbyPluginCommand = useCallback(
+  const executeStandbyPluginCommand = useStableCallback(
     (cmd: QualifiedCommand, mode: 'token' | 'clear' | 'none', invokeMeta?: ComposerCommandInvokeMeta) => {
       const rec = getStandbyDraft(draftKey)
-      if (commandPendingRef.current || rec.sending) return
-      const gen = ++commandGenRef.current
+      if (command.current || rec.sending) return
+      const gen = ++command.generation
       const epoch = currentStandbyDraftEpoch()
-      const beforeText = rec.text
-      const caret = textareaRef.current?.selectionStart ?? beforeText.length
-      const resolved = mode === 'token' ? removeTokenBeforeCaret(beforeText, caret) : { next: '', nextCaret: 0 }
+      const edit = commandEdit(mode, textareaRef, () => getStandbyDraft(draftKey),
+        patch => updateStandbyDraft(draftKey, patch), before => updateStandbyDraft(draftKey, { text: before.text }),
+        () => command.mounted && epoch === currentStandbyDraftEpoch() && gen === command.generation)
       void dispatchPluginSlashCommand({
         cmd,
         generation: gen,
-        isCurrentGeneration: (g) => g === commandGenRef.current,
+        isCurrentGeneration: (g) => g === command.generation,
         commandRegistry,
         ...(rec.conversationId !== undefined ? { conversationId: rec.conversationId, noticeTarget: { kind: 'conversation' as const, conversationId: rec.conversationId } } : {}),
         invokePluginAction,
@@ -281,34 +265,14 @@ export function useStandbyPluginCommands(input: {
         locale,
         t,
         ...(invokeMeta !== undefined ? { invokeMeta } : {}),
-        applyDraftUpdate: () => {
-          if (mode === 'none') return
-          updateStandbyDraft(draftKey, { text: resolved.next })
-          if (mode === 'token') focusComposerInputWithCaret(textareaRef, resolved.nextCaret)
-        },
-        restoreDraftIfUntouched: () => {
-          if (mode !== 'none' && mountedRef.current && epoch === currentStandbyDraftEpoch() && gen === commandGenRef.current && getStandbyDraft(draftKey).text === resolved.next) {
-            updateStandbyDraft(draftKey, { text: beforeText })
-          }
-        },
-        setPending: (pending, command) => {
-          commandPendingRef.current = pending
-          if (mountedRef.current) setRunningCommand(command)
-        },
-        prefillTarget: {
-          readDraft: () => getStandbyDraft(draftKey).text,
-          replaceDraft: (next) => { if (!mountedRef.current) return; updateStandbyDraft(draftKey, { text: next }); focusComposerInputWithCaret(textareaRef, next.length) },
-          focusEnd: () => { if (mountedRef.current) focusComposerInput(textareaRef, 'end') },
-        },
+        ...edit,
+        setPending: (_, value) => command.store.setState(value, true),
       }).catch(() => {})
     },
-    [commandRegistry, draftKey, invokePluginAction, locale, pushNotice, t],
   )
 
-  const runPluginCommand = useStableCallback((cmd: QualifiedCommand) => executeStandbyPluginCommand(cmd, 'token', { source: 'menu' }))
-  const runPluginCommandDirect = useStableCallback((cmd: QualifiedCommand, meta?: ComposerCommandInvokeMeta) => executeStandbyPluginCommand(cmd, 'none', meta ?? { source: 'menu' }))
-
-  return { commandRegistry, commandRegistryVersion, runningCommand, commandPendingRef, executeStandbyPluginCommand, runPluginCommand, runPluginCommandDirect }
+  const menuCommands = useCommandMenu(executeStandbyPluginCommand)
+  return { commandRegistry, commandRegistryVersion, runningCommand, commandPendingRef: command, executeStandbyPluginCommand, ...menuCommands }
 }
 
 // ---- Send ----
@@ -344,7 +308,7 @@ export function useStandbySend(input: {
     return () => { generation.current += 1 }
   }, [active, draftKey, embedded, isSplit, paneId])
 
-  const send = useCallback((): Promise<StandbySendResult> => {
+  const send = (): Promise<StandbySendResult> => {
     const origin = store?.getNavSlice()
     const started = generation.current
     const viewingPanel = () => {
@@ -387,14 +351,17 @@ export function useStandbySend(input: {
       isStillViewing: () => viewingPanel() !== null,
       onCreated: uiState && ((createdProfileId) => recordLastCreatedProfile(uiState, createdProfileId)),
       onSubmitted: ({ conversationId, text, references }) => {
-        draftPersistence.clearSavedDraft(scopeKey)
-        if (text.trim() !== '') draftPersistence.recordInputHistory(scopeKey, text, references)
+        const current = getStandbyDraft(draftKey)
+        if (current.text || current.references.length) {
+          if (!current.uneditedPrefill && !current.templateSession) draftPersistence.writeSavedDraft(scopeKey, current)
+        } else draftPersistence.clearSavedDraft(scopeKey)
+        draftPersistence.recordInputHistory(scopeKey, text, references)
         purpose?.onAccepted(conversationId)
       },
     }, t, modelDefaultEnv, modelPreflight, profile)
-  }, [active, embedded, paneId, paneRef, purpose, draftPersistence, uiState, store, scopeKey, target, isSplit, openTarget, pushNotice, t, modelDefaultEnv, modelPreflight, profile])
+  }
 
-  const submitDraft = useCallback(() => {
+  const submitDraft = useStableCallback(() => {
     const rec = getStandbyDraft(draftKey)
     if (commandPendingRef.current || rec.sending) return
     const matched = matchPluginSlash(rec.text.trim(), slashPluginCommands)
@@ -411,7 +378,7 @@ export function useStandbySend(input: {
       return
     }
     void send()
-  }, [draftKey, draftPersistence, executeStandbyPluginCommand, scopeKey, pushNotice, send, slashPluginCommands, t])
+  })
 
   return { submitDraft }
 }

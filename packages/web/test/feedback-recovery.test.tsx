@@ -19,7 +19,7 @@ import { patchSseClientTimings, resetSseClientTimings } from '../src/lib/live-st
 import { computeDeletionImpact } from '../src/shell/bulk-delete-ops.js'
 import { actClick, actKey, buttonByText, ensureHappyDom, flushMacrotask, flushMicrotasks, mockMatchMedia, mustQuery, resetHappyDom, waitForCondition, withMountedRoot } from './helpers/dom-harness.js'
 import { actPointerDown, getByRole, openMenuAndClick } from './helpers/dom-interactions.js'
-import { jsonOk, withFetchStub } from './helpers/fetch-stub.js'
+import { jsonOk, withApiStubs, withFetchStub } from './helpers/fetch-stub.js'
 import { deferred, makeConversation, makeSnapshotFrame } from './helpers/fixtures.js'
 import { controlledEventStream } from './helpers/sse-stream.js'
 import { makeTestStore } from './helpers/store.js'
@@ -48,12 +48,6 @@ afterEach(() => { resetHappyDom(); resetSseClientTimings() })
 
 const setConvs = (store: ReturnType<typeof makeTestStore>, conversations: ConversationSummary[]) =>
   act(async () => { store.updateLive((prev) => ({ ...prev, conversations })) })
-
-async function withApiStub<K extends keyof typeof conversationsApi, R>(overrides: Partial<Pick<typeof conversationsApi, K>>, fn: () => Promise<R>): Promise<R> {
-  const orig = Object.fromEntries(Object.keys(overrides).map((k) => [k, conversationsApi[k as K]]))
-  Object.assign(conversationsApi, overrides)
-  try { return await fn() } finally { Object.assign(conversationsApi, orig) }
-}
 
 async function openRowMenuAndClick(host: HTMLElement, itemText: string): Promise<void> {
   await openMenuAndClick(mustQuery<HTMLButtonElement>(host, 'button[aria-haspopup="menu"]'), itemText)
@@ -142,7 +136,7 @@ test('single & batch archive Undo: live tag merge, CAS expectedStateSeq, no focu
   const calls1: Array<{ id: number; body: Record<string, unknown> }> = []
   const undoGate = deferred<ConversationSummary>()
   const conv1 = makeConversation(1, { title: 'Task 1', tags: ['important'], stateChangeSeq: 3 })
-  await withApiStub({
+  await withApiStubs(conversationsApi, {
     patch: (async (id, body) => {
       calls1.push({ id, body: body as Record<string, unknown> })
       return calls1.length === 1 ? makeConversation(1, { title: 'Task 1', tags: ['important', ARCHIVED_TAG], stateChangeSeq: 4 }) : undoGate.promise
@@ -168,7 +162,7 @@ test('single & batch archive Undo: live tag merge, CAS expectedStateSeq, no focu
   // 2) Single Undo when concurrently deleted
   const calls2: Array<{ id: number; body: Record<string, unknown> }> = []
   const delConv = makeConversation(1, { tags: [] })
-  await withApiStub({
+  await withApiStubs(conversationsApi, {
     patch: (async (id, body) => { calls2.push({ id, body: body as Record<string, unknown> }); return makeConversation(1, { tags: [ARCHIVED_TAG], stateChangeSeq: 2 }) }) as typeof conversationsApi.patch,
   }, async () => {
     const store = makeTestStore({ conversations: [delConv] })
@@ -182,7 +176,7 @@ test('single & batch archive Undo: live tag merge, CAS expectedStateSeq, no focu
 
   // 3) Batch archive Undo restores fulfilled surviving items only
   const calls3: Array<{ id: number; body: Record<string, unknown> }> = []
-  await withApiStub({
+  await withApiStubs(conversationsApi, {
     patch: (async (id, body) => {
       calls3.push({ id, body: body as Record<string, unknown> })
       if (id === 2 && calls3.length <= 3) throw new Error('409 conflict on #2')
@@ -209,7 +203,7 @@ test('single & batch archive Undo: live tag merge, CAS expectedStateSeq, no focu
 
   // 4) Late-SSE quick Undo (single & batch) + concurrent delete/revert guard
   const calls4: Array<{ id: number; body: Record<string, unknown> }> = []
-  await withApiStub({
+  await withApiStubs(conversationsApi, {
     patch: (async (id, body) => { const seq = calls4.length + 10; calls4.push({ id, body: body as Record<string, unknown> }); return makeConversation(id, { title: `Task ${id}`, tags: (body as { tags?: string[] }).tags ?? [], stateChangeSeq: seq }) }) as typeof conversationsApi.patch,
   }, async () => {
     const c1 = makeConversation(1, { title: 'Task 1', tags: ['keep'], stateChangeSeq: 3 })
@@ -317,7 +311,7 @@ test('computeDeletionImpact, ConversationConfirmDialogs, and ConversationRowActi
   const store = makeTestStore({ conversations: [c1, c2] })
   const removeCalls: number[] = []
   const gate = deferred<{ ok: true }>()
-  await withApiStub({ remove: ((id: number) => { removeCalls.push(id); return gate.promise }) as typeof conversationsApi.remove }, async () => {
+  await withApiStubs(conversationsApi, { remove: ((id: number) => { removeCalls.push(id); return gate.promise }) as typeof conversationsApi.remove }, async () => {
     await withStoreRoot(store, e(React.Fragment, null, e(ConversationRowActionsMenu, { conversation: c1, enableDelete: true }), e(ToastOverlay)), async ({ host }) => {
       await openRowMenuAndClick(host, 'Delete conversation')
       const dialog = getByRole(document, 'alertdialog')
@@ -397,7 +391,7 @@ test('ConversationPaneError, diagnoseTurnError & TurnErrorNotice, conversationsA
   const compactCalls: Array<{ id: number; instructions?: string; opts?: { expectedStateSeq?: number } }> = []
   const errConv = makeConversation(1, { status: 'error', lastError: 'context_length_exceeded: 200k tokens', stateChangeSeq: 7 })
   const noticeStore = makeTestStore()
-  await withApiStub({ compact: (async (id: number, instructions?: string, opts?: { expectedStateSeq?: number }) => { compactCalls.push({ id, instructions, opts }); return { queued: true } }) as unknown as typeof conversationsApi.compact }, async () => {
+  await withApiStubs(conversationsApi, { compact: (async (id: number, instructions?: string, opts?: { expectedStateSeq?: number }) => { compactCalls.push({ id, instructions, opts }); return { queued: true } }) as unknown as typeof conversationsApi.compact }, async () => {
     await withStoreRoot(noticeStore, e(TurnErrorNotice, { conversation: errConv, editTarget: undefined, onRequestEdit: () => {}, onContinueTurn: async () => {}, onClearTurnError: async () => {} }), async ({ host }) => {
       assert.ok(host.textContent?.includes('context_length_exceeded: 200k tokens') && host.textContent?.includes('Context exceeded the model window limit'))
       await actClick(buttonByText(host, 'Compact context')!); await flushMicrotasks()
@@ -428,7 +422,7 @@ test('ConversationPaneError, diagnoseTurnError & TurnErrorNotice, conversationsA
   const [conv1, conv2] = [makeConversation(1, { status: 'error', stateChangeSeq: 3 }), makeConversation(2, { status: 'error', stateChangeSeq: 8 })]
   let actionsRef: ReturnType<typeof useTimelineEntryActions> | null = null
   const Probe = ({ conv }: { conv: ConversationSummary }) => { actionsRef = useTimelineEntryActions(conv, () => {}); return null }
-  await withApiStub({
+  await withApiStubs(conversationsApi, {
     continue: ((id: number, opts?: { expectedStateSeq?: number }) => { cCalls.push({ id, seq: opts?.expectedStateSeq }); const g = deferred<{ status: 'accepted'; submissionId: number }>(); cGates.set(id, g); return g.promise }) as typeof conversationsApi.continue,
     patch: ((id: number, body: Record<string, unknown>) => { pCalls.push({ id, body }); const g = deferred<ConversationSummary>(); pGates.set(id, g); return g.promise }) as typeof conversationsApi.patch,
   }, async () => {
@@ -455,7 +449,8 @@ test('ToastOverlay Escape, non-focus-stealing, custom action rejection, and moda
       await act(async () => { store1.pushNotice({ type: 'notification', level: 'info', title: 'Archived', action: { label: 'Undo', onAction: () => {} } }) })
       assert.ok(document.activeElement === input && mustQuery(host, '.toast-item').getAttribute('data-swipe-ignore') === 'true')
       const closeBtn = mustQuery<HTMLButtonElement>(host, '.toast-close-btn')
-      closeBtn.focus(); await actKey(closeBtn, 'Escape')
+      act(() => closeBtn.focus())
+      await actKey(closeBtn, 'Escape')
       assert.equal(store1.getNotices().length, 0)
     })
   } finally { input.remove() }
@@ -515,7 +510,8 @@ test('ToastOverlay Escape, non-focus-stealing, custom action rejection, and moda
     assert.ok(overlay.getAttribute('aria-hidden') === null && !overlay.hasAttribute('inert') && overlay.getAttribute('aria-live') === 'polite' && document.body.style.pointerEvents === 'none')
 
     const [firstBtn, undoBtn, closeBtn] = [mustQuery<HTMLButtonElement>(drawer, '.drawer-first-btn'), mustQuery<HTMLButtonElement>(overlay, '.toast-custom-action-btn'), mustQuery<HTMLButtonElement>(overlay, '.toast-close-btn')]
-    await act(async () => { closeBtn.focus() }); assert.ok(document.activeElement === closeBtn)
+    act(() => closeBtn.focus())
+    assert.ok(document.activeElement === closeBtn)
     assert.equal((await actKey(closeBtn, 'Tab')).defaultPrevented, true); assert.ok(document.activeElement === firstBtn)
     assert.equal((await actKey(firstBtn, 'Tab', { shiftKey: true })).defaultPrevented, true); assert.ok(document.activeElement === closeBtn)
 

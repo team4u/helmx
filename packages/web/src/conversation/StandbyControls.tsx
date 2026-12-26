@@ -1,16 +1,15 @@
 /** Standby-specific model picker and starting-environment bar. */
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type * as React from 'react'
-import { MODEL_TIER_PREFIX, parseModelTierRef, type ConversationSummary, type Profile } from '@helmx/protocol/browser'
+import { type ConversationSummary, type Profile } from '@helmx/protocol/browser'
 import {
   Button, Dialog, DialogTitle, DialogTrigger, ErrorText, HelmxIcon, MobileSheet,
   Popover, PopoverContent, PopoverHeader, PopoverTrigger, useModelDisplay,
 } from '@helmx/ui'
-import { ModelPickerControl, resolveEffectiveThinkingLevel, useHostModels } from '@helmx/plugin-client'
+import { ModelPickerControl } from '@helmx/plugin-client'
 import { useWebLocale } from '../i18n/use-web-locale.js'
-import { conversationsApi, type ModelCatalogDefaults } from '../lib/api.js'
-import { errorText } from '../lib/error-text.js'
-import { useModels, useNodes, useStoreActions } from '../lib/store-context.js'
+import type { ModelCatalogDefaults } from '../lib/api.js'
+import { useNodes } from '../lib/store-context.js'
 import { isImeComposing } from '../lib/ime.js'
 import { SPLIT_NARROW_MAX_WIDTH } from '../lib/types.js'
 import { useMaxWidthMediaQuery } from '../lib/use-media-query.js'
@@ -26,7 +25,7 @@ import {
   type StandbyDefaultEnv,
   type StandbyDraftState,
 } from './conversation-stores.js'
-import { useModelPickerControlAdapter, useModelPickerShortcutHint } from './model-picker-adapter.js'
+import { useComposerModelPicker } from './model-picker-adapter.js'
 import { useEnvNodeHome } from './use-env-node-home.js'
 
 export interface StandbyModelPickerProps {
@@ -51,23 +50,16 @@ export function StandbyModelPicker({
   onReturnFocus,
 }: StandbyModelPickerProps): React.JSX.Element {
   const displayModel = useModelDisplay()
-  const models = useModels()
-  const hostModels = useHostModels()
-  const shortcut = useModelPickerShortcutHint()
-  const { pushNotice } = useStoreActions()
   const { t } = useWebLocale()
-  const { copy, onNotice, onOpenModelsCenter } = useModelPickerControlAdapter(anchoredConversation?.id, isSplit)
-  const [patching, setPatching] = useState(false)
+  const { adapter, tier, levels, thinking, shortcut, patch, pending: patching } = useComposerModelPicker(draft.conversationId, isSplit)
   const pickerDisabled = disabled || patching
 
   const anchoredModel = anchoredConversation?.model || undefined
   const anchoredTierRef = anchoredConversation?.effectiveModelRef || undefined
   const effectiveModel = anchoredModel ?? resolveStandbyEffectiveModel(draft.model, profile.model, modelDefaults.defaultModel)
-  const findTier = (id: string | undefined) =>
-    id && parseModelTierRef(id) !== undefined ? hostModels?.modelTiers?.find((tier) => `${MODEL_TIER_PREFIX}/${tier.id}` === id) : undefined
-  const activeTier = findTier(effectiveModel)
+  const activeTier = tier(effectiveModel)
   const resolvedConcrete = activeTier?.model ?? effectiveModel
-  const currentLevels = (resolvedConcrete ? models.find((m) => m.id === resolvedConcrete)?.thinkingLevels : undefined) ?? activeTier?.thinkingLevels ?? ['off']
+  const currentLevels = levels(resolvedConcrete, activeTier)
   const effectiveThinkingLevel = resolveStandbyThinkingLevel(
     currentLevels,
     anchoredConversation?.thinkingLevel || draft.thinkingLevel || activeTier?.thinkingLevel,
@@ -75,10 +67,7 @@ export function StandbyModelPicker({
     profile.thinkingLevel,
     modelDefaults.defaultThinkingLevel,
   )
-  const thinkingSuffix =
-    currentLevels.some((l) => l !== 'off') && effectiveThinkingLevel && effectiveThinkingLevel !== 'off'
-      ? t('composer.model.thinkingSuffix', { level: effectiveThinkingLevel })
-      : ''
+  const thinkingSuffix = thinking(resolvedConcrete, effectiveThinkingLevel, currentLevels).suffix
 
   const stagedModel = draft.nextTurnModel || undefined
   const stagedThinking = draft.nextTurnThinkingLevel || undefined
@@ -88,9 +77,7 @@ export function StandbyModelPicker({
     buttonTitle = t('composer.model.lockedNote')
   } else if (stagedModel || stagedThinking) {
     const targetModel = stagedModel ?? effectiveModel
-    const levels = (targetModel ? models.find((m) => m.id === targetModel)?.thinkingLevels : undefined) ?? findTier(targetModel)?.thinkingLevels ?? ['off']
-    const stagedLevel = resolveEffectiveThinkingLevel(levels, stagedThinking ?? (stagedModel ? '' : effectiveThinkingLevel))
-    const stagedSuffix = levels.some((l) => l !== 'off') && stagedLevel && stagedLevel !== 'off' ? t('composer.model.thinkingSuffix', { level: stagedLevel }) : ''
+    const stagedSuffix = thinking(targetModel, stagedThinking ?? (stagedModel ? '' : effectiveThinkingLevel)).suffix
     const baseline = currentDisplay.title || t('composer.model.baselineDefault')
     buttonTitle = t('composer.model.nextTurnTitle', { model: displayModel(targetModel).title || baseline, thinking: stagedSuffix, baseline, shortcut })
   } else {
@@ -104,20 +91,13 @@ export function StandbyModelPicker({
     draftPatch: Partial<StandbyDraftState>,
     failKey: 'composer.model.switchFailed' | 'composer.model.restoreFailed',
   ): Promise<void> => {
-    const anchoredId = draft.conversationId
-    if (anchoredId === undefined) {
-      updateStandbyDraft(draftKey, { ...draftPatch, thinkingLevelSynced: undefined, templateModelRollback: undefined, error: null })
-      return
-    }
-    setPatching(true)
-    try {
-      await conversationsApi.patch(anchoredId, patchBody)
-      updateStandbyDraft(draftKey, { ...draftPatch, thinkingLevelSynced: true, templateModelRollback: undefined, error: null })
-    } catch (err) {
-      pushNotice({ type: 'notification', level: 'error', title: t(failKey), body: errorText(err), target: { kind: 'conversation', conversationId: anchoredId } })
-    } finally {
-      setPatching(false)
-    }
+    await patch(patchBody, failKey, () => {
+      if (getStandbyDraft(draftKey).conversationId !== draft.conversationId) return
+      updateStandbyDraft(draftKey, {
+        ...draftPatch, thinkingLevelSynced: draft.conversationId === undefined ? undefined : true,
+        templateModelRollback: undefined, error: null,
+      })
+    })
   }
 
   return (
@@ -144,9 +124,7 @@ export function StandbyModelPicker({
       buttonTitle={buttonTitle}
       disabled={pickerDisabled}
       pending={patching}
-      copy={copy}
-      onNotice={onNotice}
-      onOpenModelsCenter={onOpenModelsCenter}
+      {...adapter}
       onReturnFocus={onReturnFocus}
       onApply={(model, level) => patchOrUpdate(level === null ? { model } : { model, thinkingLevel: level }, { model, thinkingLevel: level ?? undefined }, 'composer.model.switchFailed')}
       onResetDefault={() => patchOrUpdate({ model: null, thinkingLevel: null }, { model: undefined, thinkingLevel: undefined }, 'composer.model.restoreFailed')}

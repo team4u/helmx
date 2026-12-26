@@ -28,6 +28,7 @@ import {
 } from '@helmx/ui'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { insertTriggerSymbol, type QualifiedCommand } from '../lib/commands-model.js'
+import { useStableCallback } from '../lib/use-stable-callback.js'
 import { formatBytes } from '../lib/format.js'
 import { isImeComposing } from '../lib/ime.js'
 import { matchesVisiblePaneShortcut, PaneShortcutContext } from '../lib/pane-shortcuts.js'
@@ -171,9 +172,8 @@ export function ComposerInputShell({
   const composerBoxRef = useRef<HTMLDivElement | null>(null)
   const plusTriggerRef = useRef<HTMLButtonElement | null>(null)
   const plusMenuContentRef = useRef<HTMLDivElement | null>(null)
-  const [plusMenuOpen, setPlusMenuOpen] = useState(false)
-  const [historyOpen, setHistoryOpen] = useState(false)
-  const [templatePickerOpen, setTemplatePickerOpen] = useState(false)
+  const [menu, setMenu] = useState<'plus' | 'history' | 'templates' | null>(null)
+  const plusMenuOpen = menu === 'plus'
   const [expanded, setExpanded] = useState(false)
   const [lightboxAtt, setLightboxAtt] = useState<{ src: string; name: string } | null>(null)
   const slashListboxId = useId()
@@ -207,58 +207,47 @@ export function ComposerInputShell({
     if (lightboxAtt !== null && !attachments.some((att) => att.previewUrl === lightboxAtt.src)) setLightboxAtt(null)
   }, [attachments, lightboxAtt])
 
-  const plusMenuOpenRef = useRef(plusMenuOpen)
-  plusMenuOpenRef.current = plusMenuOpen
-  const menuFlagsRef = useRef<{ closedByAction: boolean; openedByKeyboard: boolean; focusAfterClose: 'none' | 'preserve-caret' | 'end' | 'history' | 'templates' }>({
-    closedByAction: false,
-    openedByKeyboard: false,
-    focusAfterClose: 'none',
-  })
+  const openedByKeyboard = useRef(false)
+  const returnTo = useRef<'preserve-caret' | 'end' | 'history' | 'templates' | 'none' | null>(null)
   const closePlusMenu = useCallback(() => {
-    menuFlagsRef.current = { closedByAction: true, openedByKeyboard: false, focusAfterClose: 'none' }
-    setPlusMenuOpen(false)
+    returnTo.current = 'none'
+    setMenu(null)
   }, [])
 
   const paneId = useContext(PaneShortcutContext)
   const shortcutPanel = shortcuts?.panel ?? 'primary'
   const shortcutActive = useScreenTabHost().active && shortcuts?.active !== false
-  const onRunShortcutCommandRef = useRef(shortcuts?.onRunShortcutCommand)
-  onRunShortcutCommandRef.current = shortcuts?.onRunShortcutCommand
   const plusMenuDisabled = plusMenu.disabled ?? false
   const uploadDisabled = plusMenu.uploadDisabled ?? false
   const { textareaRef } = draft
 
+  const onShortcut = useStableCallback((event: Event) => {
+    const detail = (event as CustomEvent<Partial<HelmxShortcutDetail> | undefined>).detail
+    if (!detail || event.defaultPrevented) return
+    if (detail.action === 'run-plugin-command') {
+      if (typeof detail.pluginId === 'string' && typeof detail.commandId === 'string' && matchesVisiblePaneShortcut(composerBoxRef.current, detail, shortcutPanel, paneId)) {
+        if (shortcuts?.onRunShortcutCommand?.(detail.pluginId, detail.commandId, detail.source)) event.preventDefault()
+      }
+      return
+    }
+    if (detail.action !== 'toggle-plus-menu') return
+    const triggerEl = plusTriggerRef.current
+    if (plusMenuDisabled || !triggerEl || triggerEl.disabled || !matchesVisiblePaneShortcut(triggerEl, detail, shortcutPanel, paneId)) return
+    event.preventDefault()
+    openedByKeyboard.current = !plusMenuOpen
+    returnTo.current = plusMenuOpen ? 'end' : null
+    setMenu(plusMenuOpen ? null : 'plus')
+    if (plusMenuOpen) focusComposerInput(textareaRef)
+  })
   useEffect(() => {
     if (!shortcutActive || typeof window === 'undefined') return
-    const onShortcut = (event: Event): void => {
-      const detail = (event as CustomEvent<Partial<HelmxShortcutDetail> | undefined>).detail
-      if (!detail || event.defaultPrevented) return
-      if (detail.action === 'run-plugin-command') {
-        if (typeof detail.pluginId === 'string' && typeof detail.commandId === 'string' && matchesVisiblePaneShortcut(composerBoxRef.current, detail, shortcutPanel, paneId)) {
-          if (onRunShortcutCommandRef.current?.(detail.pluginId, detail.commandId, detail.source)) event.preventDefault()
-        }
-        return
-      }
-      if (detail.action !== 'toggle-plus-menu') return
-      const triggerEl = plusTriggerRef.current
-      if (plusMenuDisabled || !triggerEl || triggerEl.disabled || !matchesVisiblePaneShortcut(triggerEl, detail, shortcutPanel, paneId)) return
-      event.preventDefault()
-      if (plusMenuOpenRef.current) {
-        menuFlagsRef.current = { closedByAction: true, openedByKeyboard: false, focusAfterClose: 'end' }
-        setPlusMenuOpen(false)
-        focusComposerInput(textareaRef)
-      } else {
-        menuFlagsRef.current = { closedByAction: false, openedByKeyboard: true, focusAfterClose: 'none' }
-        setPlusMenuOpen(true)
-      }
-    }
     window.addEventListener('helmx:shortcut', onShortcut)
     return () => window.removeEventListener('helmx:shortcut', onShortcut)
-  }, [shortcutActive, shortcutPanel, paneId, plusMenuDisabled, textareaRef])
+  }, [shortcutActive, onShortcut])
 
   useEffect(() => {
-    if (!plusMenuOpen || !menuFlagsRef.current.openedByKeyboard) return
-    menuFlagsRef.current.openedByKeyboard = false
+    if (!plusMenuOpen || !openedByKeyboard.current) return
+    openedByKeyboard.current = false
     if (typeof window === 'undefined' || typeof window.requestAnimationFrame !== 'function') return
     const rafId = window.requestAnimationFrame(() => {
       const content = plusMenuContentRef.current
@@ -270,11 +259,10 @@ export function ComposerInputShell({
   }, [plusMenuOpen])
 
   useEffect(() => {
-    registerComposerFocusRequestListener(textareaRef, () => {
-      if (plusMenuOpenRef.current) menuFlagsRef.current.focusAfterClose = 'end'
-    })
+    if (!plusMenuOpen) return
+    registerComposerFocusRequestListener(textareaRef, () => { returnTo.current = 'end' })
     return () => registerComposerFocusRequestListener(textareaRef, null)
-  }, [textareaRef])
+  }, [textareaRef, plusMenuOpen])
 
   const canUseTextTriggers = slots.templateEditor === undefined
   const templateItems = useMemo(() => completions.slashMenuItems.filter((item) => item.kind === 'template' && item.template !== undefined), [completions.slashMenuItems])
@@ -341,12 +329,19 @@ export function ComposerInputShell({
     return true
   }, [draft.readOnly, isCoarseTouch, textareaRef])
 
+  function selectMenuItem(destination: typeof returnTo.current, action?: () => void) {
+    return () => {
+      returnTo.current = destination
+      action?.()
+    }
+  }
+
   const manageTemplatesItem = plusMenu.onManageTemplates ? (
     <DropdownMenuItem
       icon="sliders"
       className="composer-plus-menu-manage-item"
       title={t('composer.plusMenu.manageTemplatesTitle')}
-      onSelect={() => { menuFlagsRef.current.closedByAction = true; plusMenu.onManageTemplates?.() }}
+      onSelect={selectMenuItem('none', () => plusMenu.onManageTemplates?.())}
     >
       {t('composer.plusMenu.manageTemplatesItem')}
     </DropdownMenuItem>
@@ -478,8 +473,8 @@ export function ComposerInputShell({
           {slots.history !== undefined ? (
             <ComposerHistoryPopover
               {...slots.history}
-              open={historyOpen}
-              onOpenChange={setHistoryOpen}
+              open={menu === 'history'}
+              onOpenChange={open => setMenu(open ? 'history' : null)}
               anchorRef={composerBoxRef}
               triggerRef={plusTriggerRef}
               onReturnFocus={() => {
@@ -491,8 +486,8 @@ export function ComposerInputShell({
           ) : null}
           {hasTemplateItems ? (
             <ComposerTemplatePicker
-              open={templatePickerOpen}
-              onOpenChange={setTemplatePickerOpen}
+              open={menu === 'templates'}
+              onOpenChange={open => setMenu(open ? 'templates' : null)}
               items={templateItems}
               onSelect={(item) => { if (item.template !== undefined) plusMenu.onApplyStarter?.(item.template) }}
               anchorRef={composerBoxRef}
@@ -528,14 +523,10 @@ export function ComposerInputShell({
               <DropdownMenuRoot
                 open={plusMenuOpen}
                 onOpenChange={(next) => {
-                  if (next) {
-                    menuFlagsRef.current.closedByAction = false
-                    menuFlagsRef.current.focusAfterClose = 'none'
-                    // Reopening `+` supersedes the pickers it launched, so one list is on screen at a time.
-                    setHistoryOpen(false)
-                    setTemplatePickerOpen(false)
-                  } else menuFlagsRef.current.openedByKeyboard = false
-                  setPlusMenuOpen(next)
+                  // Reopening `+` supersedes the pickers it launched, so one list is on screen at a time.
+                  if (next) returnTo.current = null
+                  else openedByKeyboard.current = false
+                  setMenu(next ? 'plus' : null)
                 }}
               >
                 <DropdownMenuTrigger asChild>
@@ -545,7 +536,7 @@ export function ComposerInputShell({
                     variant="ghost"
                     size="sm"
                     className="composer-plus-trigger"
-                    data-state={plusMenuOpen || historyOpen || templatePickerOpen ? 'open' : 'closed'}
+                    data-state={menu ? 'open' : 'closed'}
                     aria-label={t('composer.plusMenu.aria')}
                     title={hideShortcutHints ? t('composer.plusMenu.titleMobile') : t('composer.plusMenu.title', { shortcut: COMPOSER_SHORTCUTS.togglePlusMenu })}
                     disabled={plusMenuDisabled}
@@ -558,50 +549,47 @@ export function ComposerInputShell({
                   side="top"
                   sideOffset={8}
                   className="composer-plus-menu"
-                  onEscapeKeyDown={() => { menuFlagsRef.current.closedByAction = false; menuFlagsRef.current.focusAfterClose = 'none' }}
-                  onCloseAutoFocus={(event) => {
-                    const { focusAfterClose, closedByAction } = menuFlagsRef.current
-                    menuFlagsRef.current.focusAfterClose = 'none'
-                    menuFlagsRef.current.closedByAction = false
-                    if (focusAfterClose === 'history') { event.preventDefault(); setHistoryOpen(true); return }
-                    if (focusAfterClose === 'templates') { event.preventDefault(); setTemplatePickerOpen(true); return }
-                    if (focusAfterClose === 'end') { event.preventDefault(); focusComposerInput(textareaRef, 'end'); return }
-                    if (focusAfterClose === 'preserve-caret') { event.preventDefault(); focusComposerInput(textareaRef); return }
+                  onEscapeKeyDown={() => { returnTo.current = null }}
+                  onCloseAutoFocus={event => {
+                    const destination = returnTo.current
+                    returnTo.current = null
                     const active = document.activeElement
-                    if (closedByAction || (active !== null && active !== document.body && active !== document.documentElement)) event.preventDefault()
+                    if (destination || (active && active !== document.body && active !== document.documentElement)) event.preventDefault()
+                    if (destination === 'history' || destination === 'templates') setMenu(destination)
+                    if (destination === 'end' || destination === 'preserve-caret') focusComposerInput(textareaRef, destination === 'end' ? 'end' : undefined)
                   }}
                 >
                   {hasQuickSection ? (
                     <>
                       {canUseTextTriggers ? (
                         <>
-                          <DropdownMenuItem icon="at-sign" className="composer-plus-menu-mention-item" disabled={draft.readOnly} onSelect={() => { menuFlagsRef.current.closedByAction = true; menuFlagsRef.current.focusAfterClose = 'preserve-caret'; triggerQuickSymbol('@') }}>
+                          <DropdownMenuItem icon="at-sign" className="composer-plus-menu-mention-item" disabled={draft.readOnly} onSelect={selectMenuItem('preserve-caret', () => triggerQuickSymbol('@'))}>
                             {t('composer.toolbar.mentionTrigger')}
                           </DropdownMenuItem>
-                          <DropdownMenuItem icon="slash" className="composer-plus-menu-slash-item" shortcut={hideShortcutHints ? undefined : <Kbd size="sm" desktopOnly>/</Kbd>} disabled={draft.readOnly} title={t('composer.plusMenu.slashSearchTitle')} onSelect={() => { menuFlagsRef.current.closedByAction = true; menuFlagsRef.current.focusAfterClose = 'preserve-caret'; triggerQuickSymbol('/') }}>
+                          <DropdownMenuItem icon="slash" className="composer-plus-menu-slash-item" shortcut={hideShortcutHints ? undefined : <Kbd size="sm" desktopOnly>/</Kbd>} disabled={draft.readOnly} title={t('composer.plusMenu.slashSearchTitle')} onSelect={selectMenuItem('preserve-caret', () => triggerQuickSymbol('/'))}>
                             {t('composer.toolbar.slashTrigger')}
                           </DropdownMenuItem>
                           {hasTemplateItems ? (
-                            <DropdownMenuItem icon="layout-list" className="composer-plus-menu-templates-item" disabled={draft.readOnly || plusMenu.templatesDisabled} title={t('composer.plusMenu.templatesTitle')} onSelect={() => { menuFlagsRef.current.closedByAction = true; menuFlagsRef.current.focusAfterClose = 'templates' }}>
+                            <DropdownMenuItem icon="layout-list" className="composer-plus-menu-templates-item" disabled={draft.readOnly || plusMenu.templatesDisabled} title={t('composer.plusMenu.templatesTitle')} onSelect={selectMenuItem('templates')}>
                               {t('composer.plusMenu.templatesItem')}
                             </DropdownMenuItem>
                           ) : null}
                         </>
                       ) : null}
                       {slots.history !== undefined ? (
-                        <DropdownMenuItem icon="history" className="composer-plus-menu-history-item" disabled={slots.history.disabled} onSelect={() => { menuFlagsRef.current.closedByAction = true; menuFlagsRef.current.focusAfterClose = 'history' }}>
+                        <DropdownMenuItem icon="history" className="composer-plus-menu-history-item" disabled={slots.history.disabled} onSelect={selectMenuItem('history')}>
                           {t('composer.history.buttonTitle')}
                         </DropdownMenuItem>
                       ) : null}
                       {showMenuExpandItem ? (
-                        <DropdownMenuItem icon="maximize-2" className="composer-plus-menu-expand-item" shortcut={hideShortcutHints ? undefined : <Kbd size="sm" desktopOnly>{expandShortcutLabel}</Kbd>} onSelect={() => { menuFlagsRef.current.closedByAction = true; menuFlagsRef.current.focusAfterClose = 'preserve-caret'; setExpanded(true) }}>
+                        <DropdownMenuItem icon="maximize-2" className="composer-plus-menu-expand-item" shortcut={hideShortcutHints ? undefined : <Kbd size="sm" desktopOnly>{expandShortcutLabel}</Kbd>} onSelect={selectMenuItem('preserve-caret', () => setExpanded(true))}>
                           {t('composer.expand.openLabel')}
                         </DropdownMenuItem>
                       ) : null}
                       <DropdownMenuSeparator />
                     </>
                   ) : null}
-                  <DropdownMenuItem icon="paperclip" disabled={uploadDisabled} onSelect={() => { menuFlagsRef.current.closedByAction = true; files.openFilePicker() }}>
+                  <DropdownMenuItem icon="paperclip" disabled={uploadDisabled} onSelect={selectMenuItem('none', () => files.openFilePicker())}>
                     {plusMenu.uploadButtonLabel}
                   </DropdownMenuItem>
                   {hasToolsSection ? (
@@ -618,7 +606,7 @@ export function ComposerInputShell({
                             icon={cmd.spec.icon ?? 'terminal'}
                             shortcut={formattedShortcut !== undefined && !hideShortcutHints ? <span className="composer-plus-menu-command-hints">{slashHint !== undefined && <span>{slashHint}</span>}<Kbd size="sm" desktopOnly>{formattedShortcut}</Kbd></span> : slashHint}
                             disabled={plusMenu.commandsDisabled}
-                            onSelect={() => { menuFlagsRef.current.closedByAction = true; plusMenu.onRunCommand?.(cmd) }}
+                            onSelect={selectMenuItem('none', () => plusMenu.onRunCommand?.(cmd))}
                           >
                             {resolveLocalizedText(cmd.spec.title, locale)}
                           </DropdownMenuItem>

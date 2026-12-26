@@ -142,12 +142,17 @@ function completionControls(app: ComposerApp, conversation: ConversationSummary)
   const { host } = app
   return {
     ...app,
+    async enter() {
+      await app.key('Enter')
+      await flushAct(1)
+    },
     async type(text: string) {
       await app.type(text)
       await flushAct(1)
     },
     rerenderPrefill: (prefill: Parameters<ComposerApp['show']>[1]) => app.show(conversation, prefill),
     completionPopover: () => host.querySelector<HTMLElement>('.composer-completion-popover'),
+    chips: () => [...host.querySelectorAll('.composer-file-ref-chip')],
     completionItems: () => [...host.querySelectorAll<HTMLElement>('.composer-completion-popover [role="option"]')],
   }
 }
@@ -198,8 +203,7 @@ test('interaction: @ doc source (no artifacts), Enter picks without sending, no-
 
       await app.type('@记忆库 帮我看下代码')
       assert.ok(app.completionPopover() === null)
-      await app.key('Enter')
-      await flushAct(1)
+      await app.enter()
       assert.equal(submit.mock.calls.length, 1)
     })
 
@@ -249,8 +253,7 @@ test('interaction: @ doc source (no artifacts), Enter picks without sending, no-
       await flushAct(1)
       assert.equal(app.text(), '#词 后面的')
       assert.ok(app.completionPopover() !== null)
-      await app.key('Enter')
-      await flushAct(1)
+      await app.enter()
       assert.equal(app.text(), '#词语  后面的')
 
       // Slash popover unaffected
@@ -366,10 +369,11 @@ test('interaction: action source manifest check, late-response race, >50 cap cyc
       return { items: [{ id: `${pluginId}-0`, label: `${pluginId}-0`, insertText: `@${pluginId}-0 ` }] }
     },
   }, async (app) => {
+    const categories = () => app.completionItems().map(el => el.getAttribute('data-completion-category'))
     await app.type('@')
     await flushMacrotask(220)
     assert.equal(catCalls.length, 0)
-    assert.deepEqual(app.completionItems().map((el) => el.getAttribute('data-completion-category')), ['p-roles/roles', 'p-notes/notes', 'p-files/files'])
+    assert.deepEqual(categories(), ['p-roles/roles', 'p-notes/notes', 'p-files/files'])
     assert.ok(app.completionItems()[0]!.querySelector('svg') !== null)
 
     const openFiles = async () => {
@@ -384,15 +388,14 @@ test('interaction: action source manifest check, late-response race, >50 cap cyc
     assert.equal((await app.key('Backspace')).defaultPrevented, true)
     await flushAct(1)
     assert.equal(app.text(), '@')
-    assert.deepEqual(app.completionItems().map((el) => el.getAttribute('data-completion-category')), ['p-roles/roles', 'p-notes/notes', 'p-files/files'])
+    assert.deepEqual(categories(), ['p-roles/roles', 'p-notes/notes', 'p-files/files'])
     assert.equal((await app.key('Backspace')).defaultPrevented, false)
 
     await openFiles()
     await app.type('@file')
     await flushMacrotask(220)
     assert.equal((await app.key('Backspace')).defaultPrevented, false)
-    await app.key('Enter')
-    await flushAct(1)
+    await app.enter()
     assert.equal(app.text(), '@file-0.ts ')
   })
 
@@ -423,8 +426,7 @@ test('interaction: action source manifest check, late-response race, >50 cap cyc
 
     await app.type('请看 @文件')
     assert.equal(app.completionItems()[0]!.getAttribute('data-completion-category'), 'p-files/files')
-    await app.key('Enter')
-    await flushAct(1)
+    await app.enter()
     assert.deepEqual([app.text(), app.completionItems().length], ['请看 @', 12])
     assert.match(app.completionPopover()!.querySelector('.composer-completion-locked-title')?.textContent ?? '', /Workspace Files/)
   })
@@ -471,9 +473,8 @@ test('interaction: workflow candidates insert two structured references and pres
       await flushMacrotask(220)
       await app.key('Enter')
       assert.equal(app.text(), 'Compare with ')
-      assert.equal(app.host.querySelectorAll('.composer-file-ref-chip').length, 2)
-      await app.key('Enter')
-      await flushAct(1)
+      assert.equal(app.chips().length, 2)
+      await app.enter()
       assert.equal(submit.mock.calls.length, 1)
       const [, body] = submit.mock.calls[0]!
       assert.deepEqual([body.text, body.references], ['Compare with', refs])
@@ -500,17 +501,13 @@ test('interaction: @ references capsules (dedupe, preview, empty-body submit, er
         },
       },
     }, async (app) => {
-      const previewCalls: unknown[] = []
-      const openTargetCalls: Array<{ target: unknown; opts: unknown }> = []
-      stubStoreActions(app.store, {
-        openFilePreview: ((req: unknown) => { previewCalls.push(req) }) as typeof app.store.actions.openFilePreview,
-        openTarget: ((target: unknown, opts?: unknown) => { openTargetCalls.push({ target, opts }) }) as typeof app.store.actions.openTarget,
-      })
+      const openFilePreview = vi.fn<typeof app.store.actions.openFilePreview>()
+      const openTarget = vi.fn<typeof app.store.actions.openTarget>()
+      stubStoreActions(app.store, { openFilePreview, openTarget })
 
       const pick = async (text: string) => {
         await app.type(text)
-        await app.key('Enter')
-        await flushAct(1)
+        await app.enter()
       }
       await pick('检查 @app')
       assert.equal(app.text(), '检查 ')
@@ -518,7 +515,7 @@ test('interaction: @ references capsules (dedupe, preview, empty-body submit, er
       assert.deepEqual([chips.length, chips[0]?.querySelector('.composer-file-ref-label')?.textContent, chips[0]?.getAttribute('title')], [1, 'app.ts', 'app.ts — src/app.ts'])
 
       await pick('检查 @app')
-      assert.equal(app.host.querySelectorAll('.composer-file-ref-chip').length, 1)
+      assert.equal(app.chips().length, 1)
 
       await pick('@intro')
       assert.equal(app.text(), ' ')
@@ -527,28 +524,28 @@ test('interaction: @ references capsules (dedupe, preview, empty-body submit, er
 
       const fileChip = chips[0]!.querySelector<HTMLButtonElement>('button.composer-file-ref-preview')!
       await actClick(fileChip)
-      const { source, ...filePreview } = previewCalls[0] as { source?: HTMLElement }
+      const { source, ...filePreview } = openFilePreview.mock.calls[0]![0]
       assert.ok(source === fileChip)
       assert.deepEqual(filePreview, { conversationId: 12, path: 'src/app.ts', startLine: 10, endLine: 20 })
       await actClick(chips[1]!.querySelector<HTMLButtonElement>('button.composer-file-ref-preview'))
-      assert.deepEqual(openTargetCalls[0], { target: 'screen:plugin:docs/view?path=guides%2Fintro.md', opts: { split: true } })
+      assert.deepEqual(openTarget.mock.calls[0], ['screen:plugin:docs/view?path=guides%2Fintro.md', { split: true }])
 
       submit.mockRejectedValueOnce(new Error('network_boom'))
       const sendBtn = app.host.querySelector<HTMLButtonElement>('button.btn-send')!
       assert.equal(sendBtn.disabled, false)
       await actClick(sendBtn)
       await flushAct(1)
-      assert.deepEqual([submit.mock.calls.length, submit.mock.calls[0]?.[1].text, submit.mock.calls[0]?.[1].references, app.host.querySelectorAll('.composer-file-ref-chip').length], [1, '', [wsRef, pluginRef], 2])
+      assert.deepEqual([submit.mock.calls.length, submit.mock.calls[0]?.[1].text, submit.mock.calls[0]?.[1].references, app.chips().length], [1, '', [wsRef, pluginRef], 2])
 
       await actClick(sendBtn)
       await flushAct(1)
-      assert.deepEqual([submit.mock.calls.length, app.host.querySelectorAll('.composer-file-ref-chip').length], [2, 0])
+      assert.deepEqual([submit.mock.calls.length, app.chips().length], [2, 0])
 
       await app.rerenderPrefill({ text: '编辑正文', entryId: 55, references: [wsRef], tick: 1 })
       assert.equal(app.text(), '编辑正文')
       assert.equal(app.host.querySelector('.composer-file-ref-chip .composer-file-ref-label')?.textContent, 'app.ts')
       await actClick(app.host.querySelector<HTMLButtonElement>('.composer-edit-cancel'))
-      assert.equal(app.host.querySelectorAll('.composer-file-ref-chip').length, 0)
+      assert.equal(app.chips().length, 0)
 
       conversationsApi.withdraw = async () => ({ status: 'withdrawn', input: { text: '排队消息' } })
       act(() => app.store.updateLive(live => ({ ...live, conversationLives: {
@@ -690,30 +687,24 @@ test('CSS cascade, CommandPopover/CompletionPopover shared primitives, null-anch
   }, async (app) => {
     const ta = app.ta()
     assert.deepEqual([ta.getAttribute('role'), ta.getAttribute('aria-expanded')], [null, null])
-
-    await app.type('@')
-    const listbox = app.completionPopover()!.querySelector<HTMLElement>('[role="listbox"]')!
-    const opts = app.completionItems()
-    assert.ok(listbox.id !== '' && opts.length === 2)
-    assert.deepEqual([ta.getAttribute('role'), ta.getAttribute('aria-expanded'), ta.getAttribute('aria-controls'), ta.getAttribute('aria-activedescendant')], ['combobox', 'true', listbox.id, opts[0]!.id])
-    for (const [k, init] of [['ArrowDown', { altKey: true }], ['ArrowUp', { altKey: true }], ['Enter', { shiftKey: true }], ['Tab', { shiftKey: true }]] as const) {
-      assert.equal((await app.key(k, init)).defaultPrevented, false)
+    for (const symbol of ['@', '/']) {
+      await app.type(symbol)
+      const listbox = app.completionPopover()!.querySelector<HTMLElement>('[role="listbox"]')!
+      const options = app.completionItems()
+      assert.ok(listbox.id && (symbol === '@' ? options.length === 2 : options.length >= 2))
+      assert.deepEqual(['role', 'aria-expanded', 'aria-controls', 'aria-activedescendant'].map(name => ta.getAttribute(name)),
+        ['combobox', 'true', listbox.id, options[0]!.id])
+      for (const [key, init] of [['ArrowDown', { altKey: true }], ['ArrowUp', { altKey: true }], ['Enter', { shiftKey: true }], ['Tab', { shiftKey: true }]] as const) {
+        assert.equal((await app.key(key, init)).defaultPrevented, false)
+      }
+      assert.equal(ta.getAttribute('aria-activedescendant'), options[0]!.id)
+      if (symbol === '/') continue
+      await app.key('ArrowDown')
+      assert.equal(ta.getAttribute('aria-activedescendant'), options[1]!.id)
+      await app.key('Tab')
+      await flushAct(1)
+      assert.deepEqual([readComposerText(ta), ta.getAttribute('role'), ta.getAttribute('aria-activedescendant')], ['@beta ', null, null])
     }
-    assert.equal(ta.getAttribute('aria-activedescendant'), opts[0]!.id)
-    await app.key('ArrowDown')
-    assert.equal(ta.getAttribute('aria-activedescendant'), opts[1]!.id)
-    await app.key('Tab')
-    await flushAct(1)
-    assert.deepEqual([readComposerText(ta), ta.getAttribute('role'), ta.getAttribute('aria-activedescendant')], ['@beta ', null, null])
-
-    await app.type('/')
-    const slashListbox = document.body.querySelector<HTMLElement>('.composer-completion-popover [role="listbox"]')!
-    const slashOpts = [...document.body.querySelectorAll<HTMLElement>('.composer-completion-popover [role="option"]')]
-    assert.ok(slashOpts.length >= 2)
-    assert.deepEqual([ta.getAttribute('role'), ta.getAttribute('aria-expanded'), ta.getAttribute('aria-controls'), ta.getAttribute('aria-activedescendant')], ['combobox', 'true', slashListbox.id, slashOpts[0]!.id])
-    assert.equal((await app.key('ArrowDown', { altKey: true })).defaultPrevented, false)
-    assert.equal((await app.key('Enter', { shiftKey: true })).defaultPrevented, false)
-    assert.equal(ta.getAttribute('aria-activedescendant'), slashOpts[0]!.id)
   })
 })
 
