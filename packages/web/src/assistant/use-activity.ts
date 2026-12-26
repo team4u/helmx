@@ -44,7 +44,7 @@ export function useActivity(conversationId?: number) {
     if (activeRun && !seen.has(activeRun) && isPageActive()) setKeys(prev => rememberRuns(prev, [activeRun]))
   }, [activeRun, seen, setKeys])
   const count = items.reduce((n, item) => item.seen ? n : n + 1, 0)
-  return { items, count, scope, directoryIssue, setKeys }
+  return { items, count, scope, directories: all, directoryIssue, setKeys }
 }
 
 export type Activity = ReturnType<typeof useActivity>

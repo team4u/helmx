@@ -1,9 +1,12 @@
 import { useEffect, useMemo, useState } from 'react'
 import { useSharedNowMs } from '@helmx/plugin-client'
-import { Badge, Button, Dialog, DialogTitle, EmptyState, HelmxIcon, List, LoadingState, MobileSheet, ModalDialog, VirtualRows } from '@helmx/ui'
+import { Badge, Button, Dialog, DialogTitle, EmptyState, HelmxIcon, List, ListRow, LoadingState, MobileSheet, ModalDialog, VirtualRows } from '@helmx/ui'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { SPLIT_NARROW_MAX_WIDTH } from '../lib/types.js'
 import { useMaxWidthMediaQuery } from '../lib/use-media-query.js'
+import { useConversations, useStoreActions } from '../lib/store-context.js'
+import { conversationGroupTarget, conversationScopeKey } from '../overview/conversation-groups.js'
+import { isConversationArchived } from '../conversation/archive-model.js'
 import { ActivityEntry } from './ActivityEntry.js'
 import { Sunrise } from './Sunrise.js'
 import { useActivityCopy } from './activity-copy.js'
@@ -91,6 +94,41 @@ export function ChangesButton({ conversationId }: { conversationId?: number }) {
   </>
 }
 
+function RecentProjects({ directories }: Pick<Activity, 'directories'>) {
+  const { locale } = useWebLocale()
+  const { openTarget } = useStoreActions()
+  const conversations = useConversations()
+  const rows = useMemo(() => {
+    const active = conversations.filter(c => c.parentConversationId === undefined && c.ownedBy !== 'helmx' && !isConversationArchived(c))
+    const byId = new Map(active.map(c => [c.id, c]))
+    return directories.flatMap(directory => {
+      const latest = new Map<string, number>()
+      for (const c of active) {
+        const group = directory.byConversation.get(c.id)
+        if (group && !group.archived) latest.set(group.id, Math.max(latest.get(group.id) ?? 0, c.updatedAt))
+      }
+      return [...latest].map(([id, updatedAt]) => {
+        const group = directory.groups.get(id)!
+        const main = group.mainConversationId && directory.byConversation.get(group.mainConversationId) === group ? byId.get(group.mainConversationId) : undefined
+        return { group, directory, updatedAt, main }
+      })
+    }).sort((a, b) => b.updatedAt - a.updatedAt).slice(0, 4)
+  }, [directories, conversations])
+  if (!rows.length) return null
+  const heading = locale === 'zh-CN' ? '最近项目' : 'Recent projects'
+  return <section>
+    <div className="assistant-recent-heading"><h3>{heading}</h3></div>
+    <List label={heading} className="assistant-list">
+      {rows.map(({ group, directory, main }) => <ListRow key={conversationScopeKey(directory, group.id)}
+        leading={<span className="assistant-symbol"><HelmxIcon name={directory.icon} size={16} /></span>}
+        title={<span className="assistant-line"><span className="truncate">{group.label}</span>
+          {main && <small className="truncate">{main.title || `#${main.id}`}</small>}</span>}
+        trailing={<HelmxIcon name="chevron-right" size={14} />}
+        onSelect={() => openTarget(main ? { kind: 'conversation', conversationId: main.id } : conversationGroupTarget(directory, group.id, directory.homeParams))} />)}
+    </List>
+  </section>
+}
+
 export function AssistantActivity() {
   const activity = useActivity()
   const copy = useActivityCopy()
@@ -115,6 +153,7 @@ export function AssistantActivity() {
         </div>
         {focus && <ActivityEntry featured item={focus} preview={previews.has(focus.source.id)} expanded={expanded === focus.key}
           onToggle={() => setExpanded(expanded === focus.key ? undefined : focus.key)} />}
+        {!focus && !recent.length && !activity.directoryIssue && <RecentProjects directories={activity.directories} />}
         {recent.length > 0 && <section>
           <div className="assistant-recent-heading">
             <h3>{copy.recent}</h3>

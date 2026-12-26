@@ -153,6 +153,21 @@ test('quiet, already read and unattended automated completions leave no invented
   })
 })
 
+test('a quiet assistant can reopen the actual project main or its home without marking new activity', async () => {
+  const store = setup()
+  await act(async () => store.updateLive(live => ({ ...live,
+    conversations: [makeConversation(1, { title: 'Release' }), makeConversation(4)], pendingAsks: [],
+    pluginDocs: { 'team/groups': { ...directory, groups: [{ id: 'one', label: 'Alpine', mainConversationId: 1 }, directory.groups[1]] } },
+  })))
+  await withStoreRoot(store, <AssistantActivity />, async ({ host }) => {
+    assert.match(host.textContent!, /最近项目/)
+    await actClick(buttonByText(host, /Alpine/))
+    assert.deepEqual(store.getPrimaryTarget(), { kind: 'conversation', conversationId: 1 })
+    await actClick(buttonByText(host, /Canyon/))
+    assert.deepEqual(store.getPrimaryTarget(), { kind: 'screen', pluginId: 'team', screenId: 'list', params: { team: 'two' } })
+  })
+})
+
 test('a structured question previews the actual prompt and recommendations, then hands off to AskDock', async () => {
   const ask = makeAsk({ conversationId: 2, kind: 'question', title: 'Questions', inputSchema: {
     type: 'object', additionalProperties: false, required: ['q1'], properties: {
