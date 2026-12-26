@@ -1,14 +1,11 @@
 import assert from 'node:assert/strict'
 import { test } from 'vitest'
-import * as React from 'react'
 import { renderToString } from 'react-dom/server'
 import type { ConversationEntry, ConversationLive, ConversationStatus, ConversationSummary } from '@helmx/protocol'
 import { sendingPendingVisible } from '../src/conversation/composer-model.js'
 import { buildTimelineItems, type HumanInputItem } from '../src/conversation/timeline-model.js'
-import { TimelineFixture as ConversationTimeline } from './helpers/timeline-fixture.js'
-import { HostStoreProviders } from './helpers/host-store.js'
+import { timelineTree } from './helpers/timeline-tree.js'
 import { makeConversation } from './helpers/fixtures.js'
-import { makeTestStore } from './helpers/store.js'
 
 function renderTimeline(
   status: ConversationStatus,
@@ -19,16 +16,9 @@ function renderTimeline(
     title: '测试会话', cwd: '/tmp', model: 'faux/faux-1', thinkingLevel: 'off', status,
     pendingAskCount: status === 'blocked' ? 1 : 0, createdAt: 1, updatedAt: 1,
   })
-  const store = makeTestStore({ conversations: [conversation], conversationDetails: { 1: { ...conversation, entries } } })
-  return renderToString(React.createElement(
-    HostStoreProviders, { value: store },
-    React.createElement(ConversationTimeline, {
-      conversation, detailEntries: entries,
-      ...(options.sending !== undefined ? { sendingPending: sendingPendingVisible(options.sending, status) } : {}),
-      ...(options.live !== undefined ? { live: options.live } : {}),
-      onRequestEdit: () => {},
-    }),
-  ))
+  return renderToString(timelineTree(conversation, entries, { conversationDetails: { 1: { ...conversation, entries } } }, {
+    live: options.live, sendingPending: options.sending === undefined ? undefined : sendingPendingVisible(options.sending, status),
+  }))
 }
 const waitingCount = (html: string) => (html.match(/class="msg-origin-tag msg-live-(?:waiting|indicator)"/g) ?? []).length
 

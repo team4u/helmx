@@ -120,27 +120,6 @@ function AssistantTurnContent({
   const durationText = turn.durationMs && turn.durationMs > 0 ? formatDurationMs(turn.durationMs) : ''
   const hasTimeInfo = !isGenerating && (displayTime !== '' || durationText !== '')
   const fullTimestamp = formatFullTimestamp(timeMs)
-  const hasModelMs = Boolean(turn.modelDurationMs && turn.modelDurationMs > 0)
-  const hasToolMs = Boolean(turn.toolDurationMs && turn.toolDurationMs > 0)
-  const hasRetryMs = Boolean(turn.retryDurationMs && turn.retryDurationMs > 0)
-  const effToolMs = turn.toolWallDurationMs ?? turn.toolDurationMs
-  const hasEffToolMs = Boolean(effToolMs && effToolMs > 0)
-  const hasOverlap = turn.toolWallDurationMs !== undefined && turn.toolDurationMs !== undefined && turn.toolDurationMs > turn.toolWallDurationMs
-  const showBreakdown = hasEffToolMs || hasRetryMs || (hasModelMs && turn.durationMs !== undefined && turn.durationMs !== turn.modelDurationMs)
-
-  const breakdownParts: string[] = []
-  if (showBreakdown) {
-    if (hasModelMs) breakdownParts.push(t('conv.turn.modelDuration', { duration: formatDurationMs(turn.modelDurationMs) }))
-    if (hasRetryMs) breakdownParts.push(t('conv.turn.retryDuration', { duration: formatDurationMs(turn.retryDurationMs) }))
-    if (hasEffToolMs) {
-      if (hasOverlap) breakdownParts.push(t('conv.turn.toolsWallWithCumulative', { wall: formatDurationMs(turn.toolWallDurationMs), cumulative: formatDurationMs(turn.toolDurationMs) }))
-      else if (turn.toolWallDurationMs !== undefined) breakdownParts.push(t('conv.turn.toolsWallDuration', { duration: formatDurationMs(turn.toolWallDurationMs) }))
-      else if (hasToolMs) breakdownParts.push(t('conv.turn.toolsDuration', { duration: formatDurationMs(turn.toolDurationMs) }))
-    }
-  }
-  const baseTooltip = fullTimestamp && durationText ? t('conv.turn.completedAtTook', { time: fullTimestamp, duration: durationText }) : fullTimestamp ? t('conv.turn.completedAt', { time: fullTimestamp }) : durationText ? t('conv.turn.took', { duration: durationText }) : ''
-  const tooltipText = [baseTooltip, breakdownParts.join(' · ')].filter(Boolean).join('\n')
-
   const showHoverBar = !isGenerating && (lastText !== '' || turn.entryIds.length > 0)
   const displayModel = useModelDisplay()
   const modelFull = turn.model ? assistantModelFullLabel(turn.model, t, displayModel) : ''
@@ -155,16 +134,33 @@ function AssistantTurnContent({
   if (modelShort !== '') metaPopoverItems.push({ key: t('common.model'), value: modelFull })
   if (fullTimestamp) metaPopoverItems.push({ key: t('conv.turn.metaCompletedAt'), value: fullTimestamp })
   if (durationText) metaPopoverItems.push({ key: t('conv.turn.metaDuration'), value: durationText })
-  if (showBreakdown && hasModelMs) metaPopoverItems.push({ key: t('conv.turn.metaModelTime'), value: formatDurationMs(turn.modelDurationMs) })
-  if (hasRetryMs) metaPopoverItems.push({ key: t('conv.turn.metaRetryTime'), value: formatDurationMs(turn.retryDurationMs) })
-  if (showBreakdown && hasEffToolMs) {
-    if (turn.toolWallDurationMs !== undefined) {
-      metaPopoverItems.push({
-        key: t('conv.turn.metaToolsWallTime'),
-        value: hasOverlap ? t('conv.turn.metaToolsWallValueWithCumulative', { wall: formatDurationMs(turn.toolWallDurationMs), cumulative: formatDurationMs(turn.toolDurationMs) }) : formatDurationMs(turn.toolWallDurationMs),
-      })
-    } else if (hasToolMs) metaPopoverItems.push({ key: t('conv.turn.metaToolsTime'), value: formatDurationMs(turn.toolDurationMs) })
+  // Keep the tooltip and the metadata popover in the same order, including parallel tool time.
+  const breakdown: string[] = []
+  const addTime = (key: string, value: string, hint: string) => {
+    metaPopoverItems.push({ key, value })
+    breakdown.push(hint)
   }
+  const { modelDurationMs, retryDurationMs, toolWallDurationMs, toolDurationMs } = turn
+  const toolMs = toolWallDurationMs ?? toolDurationMs
+  const showBreakdown = (toolMs ?? 0) > 0 || (retryDurationMs ?? 0) > 0 || (turn.durationMs !== undefined && turn.durationMs !== modelDurationMs)
+  for (const [ms, key, hint] of [
+    [showBreakdown ? modelDurationMs : undefined, 'conv.turn.metaModelTime', 'conv.turn.modelDuration'],
+    [retryDurationMs, 'conv.turn.metaRetryTime', 'conv.turn.retryDuration'],
+  ] as const) {
+    if (!ms || ms <= 0) continue
+    const duration = formatDurationMs(ms)
+    addTime(t(key), duration, t(hint, { duration }))
+  }
+  if (toolMs && toolMs > 0) {
+    const duration = formatDurationMs(toolMs)
+    if (toolWallDurationMs === undefined) addTime(t('conv.turn.metaToolsTime'), duration, t('conv.turn.toolsDuration', { duration }))
+    else if ((toolDurationMs ?? 0) > toolMs) {
+      const times = { wall: duration, cumulative: formatDurationMs(toolDurationMs) }
+      addTime(t('conv.turn.metaToolsWallTime'), t('conv.turn.metaToolsWallValueWithCumulative', times), t('conv.turn.toolsWallWithCumulative', times))
+    } else addTime(t('conv.turn.metaToolsWallTime'), duration, t('conv.turn.toolsWallDuration', { duration }))
+  }
+  const baseTooltip = fullTimestamp && durationText ? t('conv.turn.completedAtTook', { time: fullTimestamp, duration: durationText }) : fullTimestamp ? t('conv.turn.completedAt', { time: fullTimestamp }) : durationText ? t('conv.turn.took', { duration: durationText }) : ''
+  const tooltipText = [baseTooltip, breakdown.join(' · ')].filter(Boolean).join('\n')
 
   const { triggerProps, menuProps, forking, fork: forkFromTail } = useMessageMenu(historyMenuActive, turn.entryIds.at(-1) || undefined, onForkFromHere)
 

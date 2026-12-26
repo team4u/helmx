@@ -1,7 +1,7 @@
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
 import { test, vi } from 'vitest'
-import type { ConversationEntry, ConversationSummary } from '@helmx/protocol'
+import type { ConversationEntry, ConversationLive, ConversationSummary } from '@helmx/protocol'
 import { actClick, actEvent, ensureHappyDom, flushMicrotasks, withMockClipboard, withMountedRoot } from './helpers/dom-harness.js'
 import { makeAssistantEntry, makeConversation, makeTestStore, makeUserEntry } from './helpers/fixtures.js'
 
@@ -12,7 +12,8 @@ const { renderToString } = await import('react-dom/server')
 const { isAssistantTurnBusy } = await import('../src/conversation/timeline-model.js')
 type AssistantTurn = import('../src/conversation/timeline-model.js').AssistantTurn
 const { HostStoreProviders } = await import('./helpers/host-store.js')
-const { TimelineFixture: ConversationTimeline } = await import('./helpers/timeline-fixture.js')
+const { timelineTree } = await import('./helpers/timeline-tree.js')
+const { assistantEntry, toolCall, toolRes } = await import('./helpers/timeline-entries.js')
 const { ConversationPaneError } = await import('../src/conversation/conversation-pane/ConversationPaneStates.js')
 const e = React.createElement
 
@@ -24,13 +25,28 @@ const makeTurn = (segments: AssistantTurn['segments'], overrides: Partial<Assist
 })
 const makeConv = (overrides: Partial<ConversationSummary> = {}) =>
   makeConversation(1, { profileId: 'default', model: '', thinkingLevel: '', completionSeq: 0, createdAt: 100, updatedAt: 200, ...overrides })
-const renderTimelineTree = (
-  conv: ConversationSummary,
-  detailEntries: ConversationEntry[],
-  opts: { live?: React.ComponentProps<typeof ConversationTimeline>['live']; locale?: 'en' | 'zh-CN' } = {},
-) =>
-  e(HostStoreProviders, { value: makeTestStore({ conversations: [conv], ...(opts.locale ? { locale: opts.locale } : {}) }) },
-    e(ConversationTimeline, { conversation: conv, detailEntries, live: opts.live, onRequestEdit: () => {} }))
+const renderTimelineTree = (conv: ConversationSummary, entries: ConversationEntry[],
+  { live, locale }: { live?: ConversationLive; locale?: 'en' | 'zh-CN' } = {},
+) => timelineTree(conv, entries, locale ? { locale } : {}, { live })
+
+async function openProcess(host: HTMLElement) {
+  await actClick(host.querySelector('[data-process-toggle="shell"]'))
+  const group = host.querySelector<HTMLButtonElement>('[data-process-toggle="shell"]')!
+  const viewport = host.querySelector<HTMLDivElement>('.trace-process-body')!
+  const tool = () => viewport.querySelector<HTMLButtonElement>('button.helmx-timeline-row-body')!
+  let height = 500, top = 0
+  Object.defineProperties(viewport, {
+    clientHeight: { value: 200 }, scrollHeight: { get: () => height },
+    scrollTop: { get: () => top, set: (value: number) => { top = Math.min(value, height - 200) } },
+  })
+  return {
+    group, viewport, tool, setHeight: (value: number) => { height = value },
+    scrollTo: (value: number) => {
+      viewport.scrollTop = value
+      return actEvent(viewport, new Event('scroll'))
+    },
+  }
+}
 
 test('isAssistantTurnBusy：live、最新 working/blocked、running 工具、active step-group、后台活动 callId 与无工具名特判', () => {
   assert.equal(isAssistantTurnBusy(makeTurn([{ kind: 'text', key: 'txt:1', text: '输出…' }], { live: true }), { id: 1, status: 'idle' }), true)
@@ -266,51 +282,34 @@ test('等待处理只影响尾回合，历史回复保留正文和折叠状态',
 test('限高执行列表跟随更新，翻阅和展开输出后保留阅读状态', async () => {
   const working = makeConv({ status: 'working' })
   const user = makeUserEntry('看命令输出', { id: 1 })
-  const call = (index: number): ConversationEntry => ({
-    id: index * 2, kind: 'pi.assistant',
-    model: [{ role: 'assistant', content: [{ type: 'toolCall', id: `cmd-${index}`, name: 'bash', arguments: { command: `echo cmd-${index}` } }] }],
-  })
-  const result = (index: number): ConversationEntry => ({
-    id: index * 2 + 1, kind: 'pi.tool-result',
-    model: [{ role: 'toolResult', toolCallId: `cmd-${index}`, toolName: 'bash', durationMs: 250, content: [{ type: 'text', text: `finished-${index}` }] }],
-  })
+  const call = (index: number) => assistantEntry(index * 2, [toolCall(`cmd-${index}`, 'bash', { command: `echo cmd-${index}` })])
+  const result = (index: number) => toolRes(index * 2 + 1, `cmd-${index}`, 'bash', { durationMs: 250, text: `finished-${index}` })
   const live = (partial: string) => ({ conversationId: 1, text: '', updatedAt: 1, tools: [
     { callId: 'cmd-1', toolName: 'bash', status: 'running' as const, result: partial },
   ] })
   const entries = [user, call(1)]
   await withMountedRoot(renderTimelineTree(working, entries, { live: live('partial output') }), async ({ host, rerender }) => {
-    await actClick(host.querySelector('[data-process-toggle="shell"]'))
-    const group = host.querySelector<HTMLButtonElement>('[data-process-toggle="shell"]')!
-    const viewport = host.querySelector<HTMLDivElement>('.trace-process-body')!
-    const tool = () => viewport.querySelector<HTMLButtonElement>('button.helmx-timeline-row-body')!
+    const { group, viewport, tool, setHeight, scrollTo } = await openProcess(host)
     const latest = () => host.querySelector<HTMLButtonElement>('.trace-process-latest button')
     const update = (text: string) => rerender(renderTimelineTree(working, entries, { live: live(text) }))
     assert.equal(group.getAttribute('aria-expanded'), 'true')
     assert.ok(viewport.classList.contains('trace-process-limited'))
-    let top = 0
-    let height = 500
-    Object.defineProperties(viewport, {
-      clientHeight: { value: 200 }, scrollHeight: { get: () => height },
-      scrollTop: { get: () => top, set: (value: number) => { top = Math.min(value, height - 200) } },
-    })
     await update('more output')
-    assert.equal(top, 300)
-    top = 80
-    await actEvent(viewport, new Event('scroll'))
+    assert.equal(viewport.scrollTop, 300)
+    await scrollTo(80)
     assert.ok(latest() === null)
-    height = 600
+    setHeight(600)
     await update('latest output')
-    assert.equal(top, 80)
+    assert.equal(viewport.scrollTop, 80)
     // A programmatic disclosure reveal reaching the bottom must not re-enable auto-follow.
     viewport.setAttribute('data-disclosure-scrolling', '')
-    top = 400
-    await actEvent(viewport, new Event('scroll'))
+    await scrollTo(400)
     viewport.removeAttribute('data-disclosure-scrolling')
-    height = 640
+    setHeight(640)
     await update('after disclosure scroll')
-    assert.equal(top, 400)
+    assert.equal(viewport.scrollTop, 400)
     await actClick(latest())
-    assert.equal(top, 440)
+    assert.equal(viewport.scrollTop, 440)
     assert.ok(latest() === null)
 
     const first = tool()
@@ -318,9 +317,9 @@ test('限高执行列表跟随更新，翻阅和展开输出后保留阅读状�
     assert.equal(first.getAttribute('aria-haspopup'), 'dialog')
     assert.match(findDetail()?.querySelector('.trace-cmd-head')?.textContent ?? '', /echo cmd-1/)
     assert.match(findDetail()?.querySelector('pre')?.textContent ?? '', /after disclosure scroll/)
-    height = 700
+    setHeight(700)
     await update('after disclosure scroll\nnew line')
-    assert.equal(top, 440)
+    assert.equal(viewport.scrollTop, 440)
     assert.match(findDetail()?.querySelector('pre')?.textContent ?? '', /new line/)
 
     await actClick(host.querySelector('button[aria-label="Show full execution list"]'))
@@ -354,20 +353,10 @@ test.each(['wheel', 'bottom', 'latest', 'reading', 'close-output', 'keep-output'
     tools: [{ callId: 'call', toolName: 'bash', status: 'running', result: `output ${updatedAt}` }],
   } })
   await withMountedRoot(liveTree(1), async ({ host, rerender }) => {
-    await actClick(host.querySelector('[data-process-toggle="shell"]'))
-    const group = host.querySelector<HTMLButtonElement>('[data-process-toggle="shell"]')!
-    const viewport = host.querySelector<HTMLDivElement>('.trace-process-body')!
-    const tool = viewport.querySelector<HTMLButtonElement>('button.helmx-timeline-row-body')!
-    let top = 0
-    let height = 500
-    const clientHeight = 200
-    Object.defineProperties(viewport, {
-      clientHeight: { value: clientHeight }, scrollHeight: { get: () => height },
-      scrollTop: { get: () => top, set: (value: number) => { top = Math.min(value, height - clientHeight) } },
-    })
-    const scrollTo = (nextTop: number) => { viewport.scrollTop = nextTop; return actEvent(viewport, new Event('scroll')) }
+    const { group, viewport, tool: firstTool, setHeight, scrollTo } = await openProcess(host)
+    const tool = firstTool()
     await rerender(liveTree(2))
-    assert.equal(top, 300)
+    assert.equal(viewport.scrollTop, 300)
 
     if (action === 'wheel') {
       await actEvent(viewport, new WheelEvent('wheel', { deltaY: -1, bubbles: true }))
@@ -377,13 +366,13 @@ test.each(['wheel', 'bottom', 'latest', 'reading', 'close-output', 'keep-output'
     } else {
       if (action === 'keep-output') await actClick(tool)
       await scrollTo(80)
-      height = 600
+      setHeight(600)
       await rerender(liveTree(3))
-      assert.equal(top, 80)
+      assert.equal(viewport.scrollTop, 80)
       if (action === 'bottom') await scrollTo(400)
       if (action === 'latest' || action === 'keep-output') {
         await actClick(host.querySelector('.trace-process-latest button'))
-        assert.equal(top, 400)
+        assert.equal(viewport.scrollTop, 400)
       }
     }
 
@@ -443,11 +432,11 @@ test('ConversationTimeline：校准秒表（等待/生成/工具/阻塞/缺起�
       assert.match(host.querySelector('.trace-process-body .helmx-timeline-row-trailing')?.textContent ?? '', /^7s$/)
 
       const actions = ['git status', 'git diff --stat', 'pnpm build', 'pnpm verify']
-      const completedEntries: ConversationEntry[] = [userEntry, ...actions.flatMap((command, index): ConversationEntry[] => {
+      const completedEntries = [userEntry, ...actions.flatMap((command, index) => {
         const callId = `recent_${index}`
         return [
-          { id: 2 + index * 2, kind: 'pi.assistant', model: [{ role: 'assistant', content: [{ type: 'toolCall', id: callId, name: 'bash', arguments: { command } }] }] },
-          { id: 3 + index * 2, kind: 'pi.tool-result', model: [{ role: 'toolResult', toolCallId: callId, toolName: 'bash', content: [{ type: 'text', text: 'done' }], isError: false, ...(index >= 2 ? { durationMs: 1_300 + (index - 2) * 600 } : {}) }] },
+          assistantEntry(2 + index * 2, [toolCall(callId, 'bash', { command })]),
+          toolRes(3 + index * 2, callId, 'bash', { text: 'done', durationMs: index >= 2 ? 1_300 + (index - 2) * 600 : undefined }),
         ]
       })]
       const finalLive = { conversationId: 1, text: '正在总结', tools: [], updatedAt: now - 5_000 }
@@ -479,5 +468,21 @@ test('ConversationTimeline：校准秒表（等待/生成/工具/阻塞/缺起�
     await rerender(e(HostStoreProviders, { value: makeTestStore({ conversations: [errConv] }) }, e(ConversationPaneError, { conversationId: 1, detailError: 'network timeout', onRetry: () => {} })))
     const errBtns = [...host.querySelectorAll<HTMLButtonElement>('.pane-error-actions button')]
     assert.ok(errBtns.length === 2 && errBtns.every((b) => b.classList.contains('btn-sm')))
+  })
+})
+
+test('流式回答重复标题避开已有后缀，前文重写后更新锚点，结算保留节点', async () => {
+  const { markdownView } = await import('./helpers/markdown-streaming.js')
+  const text = '# 标题\n\n## 标题-1\n\n### 标题\n\n## **标题**'
+  await markdownView([])({ text, streaming: true }, async ({ host, render }) => {
+    const headings = () => [...host.querySelectorAll<HTMLElement>('[data-heading-index]')]
+    const ids = () => headings().map(node => [node.dataset.headingIndex, node.id])
+    assert.deepEqual(ids(), [['0', '标题'], ['1', '标题-1'], ['2', '标题-2'], ['3', '标题-3']])
+    const rewritten = text.replace('# 标题', '# 开始')
+    await render({ text: rewritten, streaming: true })
+    assert.deepEqual(ids(), [['0', '开始'], ['1', '标题-1'], ['2', '标题'], ['3', '标题-2']])
+    const before = headings()
+    await render({ text: rewritten, streaming: false })
+    assert.ok(before.every((node, index) => headings()[index] === node))
   })
 })

@@ -255,24 +255,22 @@ test('step-group 与思考活动不变量：活跃边、tool.view 分段、live 
   const genLive = (content: GenBlock[], extra: Partial<ConversationLive> = {}): ConversationLive => ({
     conversationId: 1, text: '', tools: [], updatedAt: 1, generation: { taskId: 7, attempt: 1, message: { content } }, ...extra,
   })
-  const two = firstStepGroup(buildTimelineItems([], { live: genLive([{ type: 'thinking', thinking: '第一段推理已经结束' }, { type: 'thinking', thinking: '第二段推理正在增长' }]) }))
-  assert.deepEqual(two.g.steps.map((s) => (s.kind === 'thinking' ? s.thinking.active : null)), [false, true])
-  assert.equal(two.g.active, true)
-
-  const arg = firstStepGroup(buildTimelineItems([], { live: genLive([{ type: 'thinking', thinking: '规划完毕，开始写参数' }, { type: 'toolCall', name: 'write', arguments: { file_path: '/x' } }]) }))
-  assert.deepEqual([arg.turn.segments.length, arg.g.steps[0]!.kind === 'thinking' && arg.g.steps[0]!.thinking.active, arg.g.active], [1, false, true])
-
-  const persisted = firstStepGroup(buildTimelineItems([assistantEntry(1, [{ type: 'thinking', thinking: '第一段落库' }, { type: 'thinking', thinking: '第二段落库' }, toolCall('c1', 'bash', { command: 'ls' })])], { working: true }))
-  assert.ok(persisted.g.active && persisted.g.steps.filter((s) => s.kind === 'thinking').every((s) => s.kind === 'thinking' && !s.thinking.active))
-
-  const overlap = firstStepGroup(buildTimelineItems([assistantEntry(1, [{ type: 'thinking', thinking: '完全一致的思考' }])], { live: genLive([{ type: 'thinking', thinking: '完全一致的思考' }]) }))
-  assert.deepEqual([overlap.g.steps.length, overlap.g.steps[0]!.kind === 'thinking' && overlap.g.steps[0]!.thinking.active], [1, false])
-
-  const textT = firstStepGroup(buildTimelineItems([], { live: genLive([{ type: 'thinking', thinking: '想完了' }, { type: 'text', text: '正在输出' }], { text: '正在输出' }) }))
-  assert.ok(!textT.g.active && textT.g.steps[0]!.kind === 'thinking' && !textT.g.steps[0]!.thinking.active && textT.turn.segments.some((s) => s.kind === 'text' && s.text === '正在输出'))
-
-  const settled = firstStepGroup(buildTimelineItems([], { working: false, live: genLive([{ type: 'thinking', thinking: '残留快照' }]) }))
-  assert.ok(!settled.g.active && settled.g.steps[0]!.kind === 'thinking' && !settled.g.steps[0]!.thinking.active)
+  const thought = (thinking: string): GenBlock => ({ type: 'thinking', thinking })
+  const same = thought('完全一致的思考')
+  for (const [entries, options, active, flags, kinds] of [
+    [[], { live: genLive([thought('第一段推理已经结束'), thought('第二段推理正在增长')]) }, true, [false, true], ['step-group']],
+    [[], { live: genLive([thought('规划完毕，开始写参数'), { type: 'toolCall', name: 'write', arguments: { file_path: '/x' } }]) }, true, [false], ['step-group']],
+    [[assistantEntry(1, [thought('第一段落库'), thought('第二段落库'), toolCall('c1', 'bash', { command: 'ls' })])], { working: true }, true, [false, false, null], ['step-group']],
+    [[assistantEntry(1, [same])], { live: genLive([{ ...same }]) }, true, [false], ['step-group']],
+    [[], { live: genLive([thought('想完了'), { type: 'text', text: '正在输出' }], { text: '正在输出' }) }, false, [false], ['step-group', 'text']],
+    [[], { working: false, live: genLive([thought('残留快照')]) }, false, [false], ['step-group']],
+  ] as const) {
+    const { turn, g } = firstStepGroup(buildTimelineItems(entries, options))
+    assert.equal(g.active, active)
+    assert.deepEqual(g.steps.map(step => step.kind === 'thinking' ? step.thinking.active : null), flags)
+    assert.deepEqual(turn.segments.map(segment => segment.kind), kinds)
+    if (kinds.length === 2) assert.ok(turn.segments.some(s => s.kind === 'text' && s.text === '正在输出'))
+  }
 
   // 多轮工具/流式正文期间 key 稳定性
   const userMsg = humanEntry(10, '检查目录与配置')

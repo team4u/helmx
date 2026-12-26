@@ -1,25 +1,25 @@
 /**
  * timeline-model 视图纯函数单测：toolStatusIcon、buildToolViewProps、buildActiveEntryIndex、
- * resolveAssistantAnchorEntry 与 buildSettledTimelinePrefix + buildLiveTimelineTail 引用稳定性。
+ * resolveAssistantAnchorEntry 与 buildSettledTimelinePrefix + projectTimeline 引用稳定性。
  */
 import assert from 'node:assert/strict'
 import { test } from 'vitest'
 import type { ConversationEntry, ConversationLive } from '@helmx/protocol'
 import {
   buildActiveEntryIndex,
-  buildLiveTimelineTail,
+  projectTimeline,
   buildSettledTimelinePrefix,
   buildTimelineItems,
   buildToolViewProps,
   findToolView,
   resolveAssistantAnchorEntry,
   toolStatusIcon,
-  type AssistantTurn,
   type ToolTrace,
 } from '../src/conversation/timeline-model.js'
 
+import { assistantEntry, collectToolTraces, entry, humanEntry, toolCall, toolRes } from './helpers/timeline-entries.js'
+
 const trace = (overrides?: Partial<ToolTrace>): ToolTrace => ({ key: 'tool:1', toolName: 'bash', status: 'done', isError: false, ...overrides })
-const entry = (id: number, kind: string, extra?: Partial<ConversationEntry>): ConversationEntry => ({ id, kind, ...extra })
 const aEntry = (id: number, text?: string) => entry(id, 'pi.assistant', text !== undefined ? { model: [{ role: 'assistant', content: [{ type: 'text', text }] }] } : undefined)
 
 test('toolStatusIcon 与 buildToolViewProps 映射及可选字段省略', () => {
@@ -86,7 +86,7 @@ test('原生与外部追踪使用相同工具视图，保留原始调用、结�
   const result = 'raw output'
   const presentationMeta = { count: 2 }
   const native = buildTimelineItems([
-    entry(1, 'pi.assistant', { model: [{ role: 'assistant', content: [{ type: 'toolCall', id: 'c', name: 'run_action', arguments: actionInput }] }] }),
+    assistantEntry(1, [toolCall('c', 'run_action', actionInput)]),
     entry(2, 'pi.tool-result', { model: [{ role: 'toolResult', toolCallId: 'c', content: [{ type: 'text', text: result }], details: presentationMeta }] }),
   ], { toolViews })
   const toolName = 'mcp__helmx__helmx_action'
@@ -149,20 +149,19 @@ test('buildActiveEntryIndex 与 resolveAssistantAnchorEntry', () => {
   }
 })
 
-test('buildSettledTimelinePrefix + buildLiveTimelineTail：历史项与 ToolTrace 保持 === 稳定且与 buildTimelineItems 严格等价', () => {
+test('buildSettledTimelinePrefix + projectTimeline：历史项与 ToolTrace 保持 === 稳定且与 buildTimelineItems 严格等价', () => {
   const entries: ConversationEntry[] = [
-    entry(1, 'helmx.input', { data: { id: 'in-1', text: '第一轮', origin: 'human', createdAt: 10 } }),
-    entry(2, 'pi.assistant', { model: [{ role: 'assistant', content: [{ type: 'toolCall', id: 'call_hist', name: 'edit', arguments: { path: 'a.ts' } }] }] }),
-    entry(3, 'pi.tool-result', { model: [{ role: 'toolResult', toolCallId: 'call_hist', toolName: 'edit', isError: false, content: [{ type: 'text', text: 'edited a.ts' }] }] }),
+    humanEntry(1, '第一轮', { id: 'in-1', createdAt: 10 }),
+    assistantEntry(2, [toolCall('call_hist', 'edit', { path: 'a.ts' })]),
+    toolRes(3, 'call_hist', 'edit', { text: 'edited a.ts' }),
     aEntry(4, '第一轮完成'),
-    entry(5, 'helmx.input', { data: { id: 'in-2', text: '第二轮', origin: 'human', createdAt: 20 } }),
-    entry(6, 'pi.assistant', { model: [{ role: 'assistant', content: [{ type: 'toolCall', id: 'call_mid', name: 'bash', arguments: { command: 'ls' } }] }] }),
-    entry(7, 'pi.tool-result', { model: [{ role: 'toolResult', toolCallId: 'call_mid', toolName: 'bash', isError: false, content: [{ type: 'text', text: 'src\npackage.json' }] }] }),
+    humanEntry(5, '第二轮', { id: 'in-2', createdAt: 20 }),
+    assistantEntry(6, [toolCall('call_mid', 'bash', { command: 'ls' })]),
+    toolRes(7, 'call_mid', 'bash', { text: 'src\npackage.json' }),
   ]
   const prefix = buildSettledTimelinePrefix(entries)
-  assert.deepEqual([prefix.items.length, prefix.tailTurnEntries.length], [3, 2])
-  const firstTool = (t: AssistantTurn) => t.segments.flatMap((s) => (s.kind === 'tool' ? [s.tool] : s.kind === 'step-group' ? s.steps.filter((x) => x.kind === 'tool').map((x) => x.tool) : []))[0]
-  const settledToolRef = firstTool(prefix.items[1] as AssistantTurn)
+  assert.deepEqual([prefix.items.length, prefix.tail?.entryIds], [3, [6, 7]])
+  const [settledToolRef] = collectToolTraces([prefix.items[1]!])
   assert.ok(settledToolRef !== undefined)
 
   const live1: ConversationLive = {
@@ -176,11 +175,33 @@ test('buildSettledTimelinePrefix + buildLiveTimelineTail：历史项与 ToolTrac
   }
   const live2: ConversationLive = { ...live1, text: '部分回答 1 + 增量 2', updatedAt: 101 }
   const states = [live1, live2]
-  const projections = states.map((live) => [...prefix.items, ...buildLiveTimelineTail(prefix, { live, working: true })])
+  const projections = states.map((live) => projectTimeline(prefix, { live, working: true }))
   const [first, second] = projections
   assert.ok(first!.slice(0, 3).every((item, index) => item === second![index]))
-  assert.ok(firstTool(second![1] as AssistantTurn) === settledToolRef)
+  assert.ok(collectToolTraces([second![1]!])[0] === settledToolRef)
   for (const [index, live] of states.entries()) {
     assert.deepEqual(projections[index], buildTimelineItems(entries, { live, working: true }))
+  }
+})
+
+test('尾回合在实时失败、工具输入补齐及后续帧之间隔离，重复 callId 按工具名匹配', () => {
+  const prefix = buildSettledTimelinePrefix([assistantEntry(1, [
+    { type: 'toolCall', id: 'dup', name: 'run_action' }, toolCall('dup', 'bash', {}),
+  ])], { toolViews: [actionView] })
+  const read = (tools?: ConversationLive['tools']) => collectToolTraces(projectTimeline(prefix, {
+    live: tools && { conversationId: 1, tools, text: '', updatedAt: 3 },
+  }))
+  const failed = read([{ callId: 'dup', toolName: 'run_action', status: 'error', input: actionInput, result: 'failed' }])
+  const running = read([{ callId: 'dup', toolName: 'bash', status: 'running', result: 'live' }])
+  assert.deepEqual(running.map(t => t.resultText), [undefined, 'live'])
+  const fresh = read([])
+  const idle = read()
+  assert.deepEqual(failed.map(t => [t.status, t.isError, t.resultText, t.toolView]), [
+    ['error', true, 'failed', actionView], ['running', false, undefined, undefined],
+  ])
+  for (const [tools, status] of [[fresh, 'running'], [idle, 'unknown']] as const) {
+    assert.deepEqual(tools.map(t => t.status), [status, status])
+    assert.equal(tools[1]!.resultText, undefined)
+    assert.ok(!('input' in tools[0]!) && !('resultText' in tools[0]!) && !tools[0]!.toolView)
   }
 })

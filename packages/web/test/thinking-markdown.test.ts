@@ -13,7 +13,7 @@ import { HostStoreProviders } from './helpers/host-store.js'
 
 const e = React.createElement
 ;(globalThis as Record<string, unknown>).React = React
-const { TimelineFixture: ConversationTimeline } = await import('./helpers/timeline-fixture.js')
+const { timelineTree } = await import('./helpers/timeline-tree.js')
 const { ProcessFixture } = await import('./helpers/timeline-fixture.js')
 
 const render = (el: React.ReactElement, convs: ConversationSummary[] = []) =>
@@ -21,7 +21,7 @@ const render = (el: React.ReactElement, convs: ConversationSummary[] = []) =>
 const mkConv = (overrides: Partial<ConversationSummary> = {}) =>
   makeConversation(1, { profileId: 'assistant', title: '测试', cwd: '/tmp', model: 'faux/faux-1', thinkingLevel: 'off', ...overrides })
 const renderTimeline = (conv: ConversationSummary, detailEntries: ConversationEntry[], live?: ConversationLive) =>
-  render(e(ConversationTimeline, { conversation: conv, detailEntries, ...(live ? { live } : {}), onRequestEdit: () => {} }), [conv])
+  renderToString(timelineTree(conv, detailEntries, {}, { live }))
 
 test('HumanMessage 胶囊与思考详情渲染 Markdown，等待态显示生成提示', async () => {
   const humanHtml = renderTimeline(mkConv(), [

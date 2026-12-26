@@ -13,30 +13,24 @@ import {
   buildAssistantModelBoundaries, buildTimelineItems, parseAssistantModelIdentity,
   parseLiveModelIdentity, sameAssistantModelIdentity, type AssistantModelIdentity, type AssistantTurn,
 } from '../src/conversation/timeline-model.js'
-import { makeConversation, makeTestStore, makeUserEntry } from './helpers/fixtures.js'
-import { HostStoreProviders } from './helpers/host-store.js'
+import { assistantEntry as legEntry, collectToolTraces, toolRes } from './helpers/timeline-entries.js'
+import { makeConversation, makeUserEntry } from './helpers/fixtures.js'
 
 const enT = createWebTranslator('en')
-const e = React.createElement
 ;(globalThis as Record<string, unknown>).React = React
-const { TimelineFixture: ConversationTimeline } = await import('./helpers/timeline-fixture.js')
+const { timelineTree } = await import('./helpers/timeline-tree.js')
 
 const mEntry = (id: number, provider: string, model: string, blocks: unknown[], opts: { thinkingLevel?: string; providerThinkingLevel?: string } = {}): ConversationEntry =>
   ({ id, kind: 'pi.assistant', model: [{ role: 'assistant', provider, model, ...opts, content: blocks, timestamp: 1731234510000, stopReason: 'stop' }] })
-const legEntry = (id: number, blocks: unknown[]): ConversationEntry => ({ id, kind: 'pi.assistant', model: [{ role: 'assistant', content: blocks }] })
 const hEntry = (id: number, text: string) => makeUserEntry(text, { id })
-const trEntry = (id: number, callId: string, text: string): ConversationEntry =>
-  ({ id, kind: 'pi.tool-result', model: [{ role: 'toolResult', toolCallId: callId, toolName: 'bash', content: [{ type: 'text', text }], isError: false }] })
+const trEntry = (id: number, callId: string, text: string) => toolRes(id, callId, 'bash', { text })
 const txt = (text: string) => [{ type: 'text', text }]
 const assistantTurns = (items: ReturnType<typeof buildTimelineItems>): AssistantTurn[] => items.filter((i): i is AssistantTurn => i.kind === 'assistant')
 const boundaryKeys = (items: ReturnType<typeof buildTimelineItems>) => [...buildAssistantModelBoundaries(items).keys()]
-const collectTraces = (turn: AssistantTurn) => turn.segments.flatMap((s) => s.kind === 'tool' ? [s.tool] : s.kind === 'step-group' ? s.steps.filter((x) => x.kind === 'tool').map((x) => x.tool) : [])
 const makeSummary = (id: number, status: 'idle' | 'working') => makeConversation(id, { title: '测试会话', profileId: 'default', cwd: '/root/test', model: 'other/current-config', thinkingLevel: '', status })
 
 const renderTimeline = (entries: ConversationEntry[], conv: ConversationSummary, live?: ConversationLive, timelineItems?: ReturnType<typeof buildTimelineItems>) =>
-  renderToString(e(HostStoreProviders, { value: makeTestStore({ conversations: [conv] }) }, e(ConversationTimeline, {
-    conversation: conv, detailEntries: entries, ...(live ? { live } : {}), ...(timelineItems ? { timelineItems } : {}), onRequestEdit: () => {},
-  })))
+  renderToString(timelineTree(conv, entries, {}, { live, timelineItems }))
 
 test('身份解析、标签消歧、相等比较与 normalizeModelCatalogInfo', () => {
   const validCases: Array<[ConversationEntry, AssistantModelIdentity]> = [
@@ -137,7 +131,7 @@ test('回合拆分、未知污染、A→B→C、工具配对、跨 human / reset
     trEntry(2, 'call-1', '/root/code/helm'), mEntry(3, 'faux', 'glm-4.7', txt('B')),
   ])
   const tTurns = assistantTurns(toolAB)
-  assert.deepEqual([tTurns[0]!.entryIds, collectTraces(tTurns[0]!)[0]?.status, collectTraces(tTurns[0]!)[0]?.resultText, tTurns[1]!.entryIds, collectTraces(tTurns[1]!).length, boundaryKeys(toolAB)],
+  assert.deepEqual([tTurns[0]!.entryIds, collectToolTraces([tTurns[0]!])[0]?.status, collectToolTraces([tTurns[0]!])[0]?.resultText, tTurns[1]!.entryIds, collectToolTraces([tTurns[1]!]).length, boundaryKeys(toolAB)],
     [[1, 2], 'done', '/root/code/helm', [3], 0, [tTurns[1]!.key]])
 
   const crossDiff = buildTimelineItems([hEntry(1, 'q1'), mEntry(2, 'faux', 'glm-4.6', txt('A')), hEntry(3, 'q2'), mEntry(4, 'faux', 'glm-4.7', txt('B'))])

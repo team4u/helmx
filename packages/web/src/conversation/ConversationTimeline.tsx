@@ -211,13 +211,6 @@ export function ConversationTimeline({
     return () => window.removeEventListener('helmx:shortcut', onShortcut)
   }, [paneId, scroll.innerRef])
 
-  const highlightClass = (anchorId: string, entryIds?: ReadonlyArray<number>): string => {
-    const ids = entryIds?.length ? entryIds.map(String) : [anchorId]
-    return (highlightedEntry?.conversationId === conversation.id && ids.includes(String(highlightedEntry.entryId))) || (scroll.localHighlightEntryId !== null && ids.includes(scroll.localHighlightEntryId))
-      ? ' entry-highlighted'
-      : ''
-  }
-
   const containmentEnabled = useMemo(() => supportsTimelineContainment(), [])
   const releasedEntryIds = useMemo(() => {
     const ids = new Set<string>()
@@ -296,39 +289,39 @@ export function ConversationTimeline({
   ) : undefined
 
   const renderItem = (item: TimelineItem): ReactNode => {
-    const cvClass = resolveContainmentClass(item, cvExclusions, containmentEnabled)
-    const joinCv = (base: string) => `${base}${cvClass ? ` ${cvClass}` : ''}`.trim()
+    const anchorId = timelineAnchorId(item)
+    const ids = item.kind === 'assistant' ? item.entryIds
+      : item.kind === 'plugin-card' && item.entries && item.entries.length > 1 ? item.entries.map(entry => entry.id) : undefined
+    const matches = (target: string) => ids?.length ? ids.some(id => String(id) === target) : anchorId === target
+    const highlighted = (highlightedEntry?.conversationId === conversation.id && matches(String(highlightedEntry.entryId))) ||
+      (scroll.localHighlightEntryId !== null && matches(scroll.localHighlightEntryId))
+    const wrapper = {
+      tabIndex: -1, ref: scroll.highlightScrollRef, 'data-entry-id': anchorId,
+      'data-entry-ids': (item.kind === 'assistant' && item.turnKey) || (ids && ids.length > 1) ? ids?.join(',') : undefined,
+      className: [item.kind === 'human' && 'timeline-human-wrap', highlighted && 'entry-highlighted',
+        resolveContainmentClass(item, cvExclusions, containmentEnabled)].filter(Boolean).join(' '),
+    }
     if (item.kind === 'human') {
-      const hl = highlightClass(timelineAnchorId(item))
       const isEditing = editingEntryId !== null && item.queuedMode === undefined && item.entryId === editingEntryId
       return (
-        <div key={item.key} tabIndex={-1} className={`timeline-human-wrap ${hl}${cvClass ? ` ${cvClass}` : ''}`} ref={scroll.highlightScrollRef} data-entry-id={timelineAnchorId(item)}>
-          <TimelineHumanMessage item={item} conversation={conversation} isEditing={isEditing} isHighlighted={hl !== ''} onRequestEdit={onRequestEdit} onForkFromHere={entryActions.forkFromHere} onWithdrawQueuedEdit={entryActions.withdrawQueuedForEdit} onDiscardQueued={entryActions.discardQueued} onPromoteQueued={entryActions.promoteQueued} />
+        <div key={item.key} {...wrapper}>
+          <TimelineHumanMessage item={item} conversation={conversation} isEditing={isEditing} isHighlighted={highlighted} onRequestEdit={onRequestEdit} onForkFromHere={entryActions.forkFromHere} onWithdrawQueuedEdit={entryActions.withdrawQueuedForEdit} onDiscardQueued={entryActions.discardQueued} onPromoteQueued={entryActions.promoteQueued} />
           {renderRelated?.(item)}
         </div>
       )
     }
-    if (item.kind === 'divider') {
-      return <div key={item.key} tabIndex={-1} className={joinCv(highlightClass(timelineAnchorId(item)))} ref={scroll.highlightScrollRef} data-entry-id={timelineAnchorId(item)}><ContextDivider item={item} conversationId={conversation.id} /></div>
-    }
-    if (item.kind === 'plugin-card') {
-      const cardIds = item.entries && item.entries.length > 1 ? item.entries.map((e) => e.id) : undefined
-      return (
-        <div key={item.key} tabIndex={-1} className={joinCv(highlightClass(timelineAnchorId(item), cardIds))} ref={scroll.highlightScrollRef} data-entry-id={timelineAnchorId(item)} data-entry-ids={cardIds?.join(',')}>
-          <PluginCard item={item} conversationId={conversation.id} conversation={conversation} onPromoteQueued={entryActions.promoteQueued} />
-        </div>
-      )
-    }
-    const anchorId = timelineAnchorId(item)
+    if (item.kind === 'divider') return <div key={item.key} {...wrapper}><ContextDivider item={item} conversationId={conversation.id} /></div>
+    if (item.kind === 'plugin-card') return (
+      <div key={item.key} {...wrapper}>
+        <PluginCard item={item} conversationId={conversation.id} conversation={conversation} onPromoteQueued={entryActions.promoteQueued} />
+          {renderRelated?.(item)}
+      </div>
+    )
     const modelBoundary = modelBoundaries.get(item.key)
     return (
       <div
         key={item.key}
-        tabIndex={-1}
-        className={joinCv(highlightClass(anchorId, item.entryIds))}
-        ref={scroll.highlightScrollRef}
-        data-entry-id={anchorId}
-        data-entry-ids={item.turnKey || item.entryIds.length > 1 ? item.entryIds.join(',') : undefined}
+        {...wrapper}
         data-turn-key={item.key}
         data-turn-live={item.live || undefined}
         data-turn-tail-id={item.entryIds.at(-1)}

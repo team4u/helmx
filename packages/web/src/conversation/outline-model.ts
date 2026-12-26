@@ -7,7 +7,6 @@ import {
   parseHelmxInputData,
   toolRowView,
   toolSummaryText,
-  type AssistantSegment,
   type AssistantTurn,
   type DividerItem,
   type HumanInputItem,
@@ -119,33 +118,6 @@ export function summarizePluginCardEntry(entry: TimelineRendererProps['entry'], 
   return { label: entry.kind, searchText: entry.kind }
 }
 
-function scanAssistantTurnTextHeadings(segments: readonly AssistantSegment[]) {
-  const textSegments = segments.filter((seg): seg is Extract<typeof seg, { kind: 'text' }> => seg.kind === 'text')
-  const scannedPerSegment: ScannedHeading[][] = textSegments.map(() => [])
-  const allHeadings: ScannedHeading[] = []
-  if (textSegments.length === 1) {
-    const scanned = scanConversationHeadings(textSegments[0]!.text)
-    scannedPerSegment[0] = scanned
-    allHeadings.push(...scanned)
-  } else if (textSegments.length > 1) {
-    const endLines: number[] = []
-    let cursorLine = 1
-    for (const seg of textSegments) {
-      const lineCount = seg.text.split(/\r?\n/).length
-      endLines.push(cursorLine + lineCount - 1)
-      cursorLine += lineCount + 1
-    }
-    const scanned = scanConversationHeadings(textSegments.map((seg) => seg.text).join('\n\n'))
-    let segIdx = 0
-    for (const heading of scanned) {
-      while (segIdx + 1 < endLines.length && heading.line > endLines[segIdx]!) segIdx += 1
-      scannedPerSegment[segIdx]!.push(heading)
-    }
-    allHeadings.push(...scanned)
-  }
-  return { textSegments, scannedPerSegment, allHeadings }
-}
-
 function makeAssistantNode(
   turn: AssistantTurn, anchorId: string, label: string, fullText: string, parentHumanKey: string | undefined, status?: OutlineAssistantStatus,
 ): OutlineAssistantNode {
@@ -164,49 +136,48 @@ function appendAssistantNodes(
 ): void {
   const anchorId = timelineAnchorId(turn)
   const { processBlocks, visibleBlocks } = presentAssistantTurn(turn)
-  // A batch has one outline anchor per tool, in rendered order.
-  const segments = [...processBlocks, ...visibleBlocks].flatMap<AssistantSegment>(block => block.kind === 'tool-batch'
-    ? block.tools.map(tool => ({ kind: 'tool' as const, key: tool.key, tool }))
-    : [block])
-  const { textSegments, scannedPerSegment, allHeadings } = scanAssistantTurnTextHeadings(segments)
-  const totalHeadings = allHeadings.length
-  const hasText = textSegments.some((seg) => seg.text.trim() !== '')
-  const fullMarkdown = hasText && totalHeadings === 0 ? textSegments.map((seg) => seg.text).join('\n\n') : ''
-
-  let bodyEmitted = false, cardEmitted = false, textSegIndex = 0
+  const blocks = [...processBlocks, ...visibleBlocks]
+  const markdown = blocks.filter(block => block.kind === 'text').map(block => block.text).join('\n\n')
+  // Parse the whole reply so heading ancestry and fences span cards. Consume headings in DOM order.
+  const headings = markdown ? scanConversationHeadings(markdown) : []
+  const headingKey = (index: number) => `outline:heading:${turn.key}:${index}`
+  const parent = parentHumanKey === undefined ? {} : { parentHumanKey }
+  const start = out.length
+  let headingIndex = 0, line = 1
+  const lastText = blocks.findLast(block => block.kind === 'text')
   let lastHeadingKey: string | undefined
-  for (const seg of segments) {
-    if (seg.kind === 'text') {
-      const segHeadings = scannedPerSegment[textSegIndex++] ?? []
-      if (totalHeadings > 0) {
-        for (const h of segHeadings) {
-          lastHeadingKey = `outline:heading:${turn.key}:${h.headingIndex}`
-          out.push({
-            kind: 'heading', key: lastHeadingKey, entryId: anchorId,
-            headingIndex: h.headingIndex, level: h.level, text: h.text,
-            parentHeadingKey: h.parentHeadingIndex === undefined ? undefined : `outline:heading:${turn.key}:${h.parentHeadingIndex}`,
-            ...(parentHumanKey !== undefined ? { parentHumanKey } : {}),
-          })
-        }
-      } else if (hasText && !bodyEmitted) {
-        bodyEmitted = true
-        out.push(makeAssistantNode(turn, anchorId, summarizeOutlineText(fullMarkdown, 0, tt), fullMarkdown, parentHumanKey))
+  const appendCard = (tool: ToolTrace) => {
+    if (!toolRowView(tool)) return
+    const summary = toolSummaryText(tool.toolName, tool.input)
+    out.push({
+      kind: 'card', key: `outline:card:${turn.key}:${tool.key}`, entryId: anchorId, cardId: tool.key,
+      label: truncateLabel(summary ? `${tool.toolName}：${summary}` : tool.toolName),
+      searchText: summary ? `${tool.toolName}\n${summary}` : tool.toolName,
+      parentHeadingKey: lastHeadingKey, ...parent,
+      ...(tool.status !== 'unknown' ? { status: tool.status } : {}),
+    })
+  }
+  for (const block of blocks) {
+    // A batch has one outline anchor per tool, in rendered order.
+    if (block.kind === 'tool-batch') block.tools.forEach(appendCard)
+    else if (block.kind === 'tool') appendCard(block.tool)
+    else if (block.kind === 'text') {
+      if (line === 1 && !headings.length) {
+        out.push(makeAssistantNode(turn, anchorId, summarizeOutlineText(markdown, 0, tt), markdown, parentHumanKey))
       }
-    } else if (seg.kind === 'tool' && toolRowView(seg.tool) !== undefined) {
-      cardEmitted = true
-      const tool: ToolTrace = seg.tool
-      const summary = toolSummaryText(tool.toolName, tool.input)
-      out.push({
-        kind: 'card', key: `outline:card:${turn.key}:${tool.key}`, entryId: anchorId, cardId: tool.key,
-        label: truncateLabel(summary !== '' ? `${tool.toolName}：${summary}` : tool.toolName),
-        searchText: summary !== '' ? `${tool.toolName}\n${summary}` : tool.toolName,
-        parentHeadingKey: lastHeadingKey,
-        ...(tool.status !== 'unknown' ? { status: tool.status } : {}),
-        ...(parentHumanKey !== undefined ? { parentHumanKey } : {}),
-      })
+      line = block === lastText ? Infinity : line + block.text.split('\n').length + 1
+      while (headingIndex < headings.length && headings[headingIndex]!.line < line - 1) {
+        const h = headings[headingIndex++]!
+        lastHeadingKey = headingKey(h.headingIndex)
+        out.push({
+          kind: 'heading', key: lastHeadingKey, entryId: anchorId, ...parent,
+          headingIndex: h.headingIndex, level: h.level, text: h.text,
+          parentHeadingKey: h.parentHeadingIndex === undefined ? undefined : headingKey(h.parentHeadingIndex),
+        })
+      }
     }
   }
-  if (!bodyEmitted && totalHeadings === 0 && !cardEmitted) {
+  if (out.length === start) {
     const status: OutlineAssistantStatus = turn.live ? 'generating' : failed ? 'failed' : 'no-content'
     out.push(makeAssistantNode(turn, anchorId, tt(ASSISTANT_STATUS_KEY[status]), '', parentHumanKey, status))
   }
@@ -220,12 +191,7 @@ export function buildConversationOutline(
   const nodes: OutlineNode[] = []
   let humanTurnCount = 0
   let lastHumanKey: string | undefined
-  let lastAssistantIndex = -1
-  if (options.latestAssistantTurnFailed === true) {
-    for (let i = items.length - 1; i >= 0; i--) {
-      if (items[i]!.kind === 'assistant') { lastAssistantIndex = i; break }
-    }
-  }
+  const lastAssistantIndex = options.latestAssistantTurnFailed ? items.findLastIndex(item => item.kind === 'assistant') : -1
   for (let i = 0; i < items.length; i++) {
     const item = items[i]!
     if (item.kind === 'human') {

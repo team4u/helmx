@@ -26,9 +26,9 @@ import { resolveScreenTargetMeta } from './context-references.js'
 import { useConversationVisibility } from './conversation-visibility-context.js'
 import { ImageLightboxModal } from './ImageLightboxModal.js'
 import {
-  allocateHeadingSlug, encodeHeadingSlugSeed, extractBlockHeadingStats, extractTableMarkdownSource, isFencedCodeBlockClosed,
-  rehypeMarkdownSourcePositions, remarkEmptyLineBreaks, remarkGithubAlerts, remarkHeadingIndices, remarkHeadingSlugs,
-  splitStreamingMarkdownBlocks, type BlockHeadingStats, type MarkdownNodePosition,
+  extractTableMarkdownSource, isFencedCodeBlockClosed,
+  rehypeMarkdownSourcePositions, remarkEmptyLineBreaks, remarkGithubAlerts, remarkHeadingIndices,
+  streamingBlocks, type StreamingBlock, type MarkdownNodePosition,
 } from './markdown-model.js'
 import { openWorkspaceFileVerified, useKeepAliveBlobUrl } from './preview-blob-hooks.js'
 import { StandardCodeBlock } from './StandardCodeBlock.js'
@@ -45,8 +45,8 @@ const GITHUB_ALERT_META: Record<GitHubAlertKind, { icon: HelmxIconName; labelKey
   warning: { icon: GITHUB_ALERT_ICONS.warning, labelKey: 'conv.markdown.alertWarning' },
   caution: { icon: GITHUB_ALERT_ICONS.caution, labelKey: 'conv.markdown.alertCaution' },
 }
-const wholeDocPlugins: Options['remarkPlugins'] = [remarkGfm, remarkEmptyLineBreaks, remarkGithubAlerts, remarkHeadingIndices, remarkHeadingSlugs]
-const wholeDocBreaksPlugins: Options['remarkPlugins'] = [remarkGfm, remarkEmptyLineBreaks, remarkGithubAlerts, remarkBreaks, remarkHeadingIndices, remarkHeadingSlugs]
+const wholeDocPlugins = buildRemarkPlugins(false)
+const wholeDocBreaksPlugins = buildRemarkPlugins(true)
 const FOOTNOTE_BACKREF_ARROW_RE = /^\u21a9[\ufe0e\ufe0f]?$/
 const EXPLICIT_URL_SCHEME_RE = /^[a-zA-Z][a-zA-Z\d+.-]*:/
 const SAFE_MEDIA_PREFIXES = ['blob:', 'data:image/', 'data:audio/', 'data:video/', 'https://', 'http://'] as const
@@ -88,12 +88,10 @@ function markdownSourceLineProps(props: object) {
   }
 }
 
-function buildRemarkPlugins(breaks: boolean, headingOffset?: number, slugSeed = ''): Options['remarkPlugins'] {
-  if (headingOffset === undefined && slugSeed === '') return breaks ? wholeDocBreaksPlugins : wholeDocPlugins
+function buildRemarkPlugins(breaks: boolean, block?: StreamingBlock): Options['remarkPlugins'] {
   const plugins: NonNullable<Options['remarkPlugins']> = [remarkGfm, remarkEmptyLineBreaks, remarkGithubAlerts]
   if (breaks) plugins.push(remarkBreaks)
-  plugins.push(headingOffset === undefined ? remarkHeadingIndices : [remarkHeadingIndices, { offset: headingOffset }])
-  plugins.push(slugSeed === '' ? remarkHeadingSlugs : [remarkHeadingSlugs, { slugSeed }])
+  plugins.push(block ? [remarkHeadingIndices, { offset: block.offset, ids: block.ids }] : remarkHeadingIndices)
   return plugins
 }
 
@@ -613,15 +611,15 @@ function HelmxTargetLink({ target, rawHref, inline, onLinkClickRef, children }: 
 }
 
 const StreamingMarkdownBlock = memo(function StreamingMarkdownBlock({
-  block, headingOffset, slugSeed, components, deferMediaFetch, breaks,
+  block, components, deferMediaFetch, breaks,
 }: {
-  block: string; headingOffset: number; slugSeed: string; components: Components; deferMediaFetch: boolean; breaks: boolean
+  block: StreamingBlock; components: Components; deferMediaFetch: boolean; breaks: boolean
 }): ReactNode {
   return (
     <DeferWorkspaceMediaContext.Provider value={deferMediaFetch}>
-      <MarkdownSourceContext.Provider value={block}>
-        <Markdown remarkPlugins={buildRemarkPlugins(breaks, headingOffset, slugSeed)} urlTransform={passthroughMarkdownUrl} components={components}>
-          {block}
+      <MarkdownSourceContext.Provider value={block.source}>
+        <Markdown remarkPlugins={buildRemarkPlugins(breaks, block)} urlTransform={passthroughMarkdownUrl} components={components}>
+          {block.source}
         </Markdown>
       </MarkdownSourceContext.Provider>
     </DeferWorkspaceMediaContext.Provider>
@@ -779,14 +777,12 @@ export const MarkdownView = memo(function MarkdownView({
     }
   }, [conversationId, conversationCwd, workspaceBaseDir, treeWorkspaces, mode, openArtifactPreview, openFilePreview, pushNotice, t, hasResolveImage, hasBlockAccessory, sourcePositions, isInlineNavigationLink])
 
-  const lastSplitTextRef = useRef<string | null>(null)
-  const headingCacheRef = useRef<Map<string, BlockHeadingStats> | null>(null)
-  const lastSplitText = lastSplitTextRef.current
-  const useBlocks = streaming === true || interrupted === true || (lastSplitText !== null && (text.startsWith(lastSplitText) || lastSplitText.startsWith(text)))
+  const stream = useRef<{ text: string; blocks: StreamingBlock[] } | null>(null)
+  const previous = stream.current
+  const useBlocks = streaming || interrupted || (previous && (text.startsWith(previous.text) || previous.text.startsWith(text)))
 
   if (!useBlocks) {
-    lastSplitTextRef.current = null
-    headingCacheRef.current = null
+    stream.current = null
     const frontmatter = extractMarkdownFrontmatter(text)
     const bodyText = frontmatter !== null ? frontmatter.body : text
     return (
@@ -810,30 +806,8 @@ export const MarkdownView = memo(function MarkdownView({
     )
   }
 
-  const blocks = splitStreamingMarkdownBlocks(text)
-  lastSplitTextRef.current = text
-  const headingCache = (headingCacheRef.current ??= new Map<string, BlockHeadingStats>())
-  const liveSources = new Set<string>()
-  const offsets: number[] = [], slugSeeds: string[] = []
-  const slugOccurrences = new Map<string, number>()
-  let headingTotal = 0
-  const lastBlockIndex = blocks.length - 1
-  for (let i = 0; i < blocks.length; i++) {
-    const block = blocks[i]!
-    offsets.push(headingTotal)
-    if (i === lastBlockIndex) {
-      slugSeeds.push(slugOccurrences.size === 0 ? '' : encodeHeadingSlugSeed(slugOccurrences, extractBlockHeadingStats(block).baseSlugs))
-      continue
-    }
-    liveSources.add(block)
-    let stats = headingCache.get(block)
-    if (stats === undefined) { stats = extractBlockHeadingStats(block); headingCache.set(block, stats) }
-    slugSeeds.push(encodeHeadingSlugSeed(slugOccurrences, stats.baseSlugs))
-    headingTotal += stats.headingCount
-    for (const base of stats.baseSlugs) allocateHeadingSlug(base, slugOccurrences)
-  }
-  for (const source of headingCache.keys()) if (!liveSources.has(source)) headingCache.delete(source)
-
+  const blocks = previous?.text === text ? previous.blocks : streamingBlocks(text, previous?.blocks ?? [])
+  stream.current = { text, blocks }
   return (
     <MarkdownBlockAccessoryContext.Provider value={blockAccessory}>
     <div className={rootClass} data-answer-block={answerBlock}>
@@ -842,10 +816,8 @@ export const MarkdownView = memo(function MarkdownView({
           {index > 0 && '\n'}
           <StreamingMarkdownBlock
             block={block}
-            headingOffset={offsets[index] ?? 0}
-            slugSeed={slugSeeds[index] ?? ''}
             components={components}
-            deferMediaFetch={streaming === true && index === lastBlockIndex}
+            deferMediaFetch={streaming === true && index === blocks.length - 1}
             breaks={breaks === true}
           />
         </Fragment>

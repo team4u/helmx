@@ -140,44 +140,42 @@ describe('conversation-archive-menu', () => {
     patchRequests = []; deleteRequests = []; holdPatch = false; pendingPatches = []; historyLog = []; eventSeq = 2
   })
 
-  test('明细菜单归档本机/远端主屏、右舞台与堆叠右舞台会话，以及恢复已归档会话', async () => {
-    // 1. 本机主屏归档 replace 跳待命
+  const primaryCases = [
+    { id: 1, env: { cwd: '/tmp' }, hash: '#/a/assistant?cwd=%2Ftmp' },
+    { id: 3, env: { nodeId: 'remote-node', cwd: '/remote/work' }, hash: '#/a/assistant?node=remote-node&cwd=%2Fremote%2Fwork' },
+  ]
+  const expectStandby = ({ env, hash }: typeof primaryCases[number]) => {
+    assert.deepEqual(observed?.primary, { kind: 'agent', profileId: 'assistant', ...env })
+    assert.deepEqual(historyLog.at(-1), { method: 'replace', hash })
+    assert.equal(window.location.hash, hash)
+  }
+
+  test.each(primaryCases)('明细菜单归档主屏会话 $id 后继承节点与目录', async target => {
     spyHistory()
-    conversations = [summary(1, { tags: ['important'] })]
-    await mount('#/c/1'); await archiveMenuAction('Archive conversation')
-    assert.deepEqual(patchRequests, [{ url: '/api/conversations/1', method: 'PATCH', body: { tags: ['important', ARCHIVED_TAG] } }])
-    assert.deepEqual(observed?.primary, { kind: 'agent', profileId: 'assistant', cwd: '/tmp' })
-    assert.ok(observed?.notices.some((n) => n.title === 'Conversation #1 archived'))
-    const localHash = `#/a/assistant?cwd=${encodeURIComponent('/tmp')}`
-    assert.deepEqual(historyLog.at(-1), { method: 'replace', hash: localHash })
-    assert.equal(window.location.hash, localHash)
+    const tags = target.id === 1 ? ['important'] : []
+    conversations = [summary(target.id, { ...target.env, tags })]
+    await mount(`#/c/${target.id}`)
+    await archiveMenuAction('Archive conversation')
+    assert.deepEqual(patchRequests, [{ url: `/api/conversations/${target.id}`, method: 'PATCH', body: { tags: [...tags, ARCHIVED_TAG] } }])
+    assert.ok(observed?.notices.some(n => n.title === `Conversation #${target.id} archived`))
+    expectStandby(target)
+  })
 
-    // 2. 远端主屏归档继承节点与目录
-    mounted?.unmount(); patchRequests = []; historyLog = []
-    conversations = [summary(3, { nodeId: 'remote-node', cwd: '/remote/work' })]
-    await mount('#/c/3'); await archiveMenuAction('Archive conversation')
-    assert.deepEqual(observed?.primary, { kind: 'agent', profileId: 'assistant', nodeId: 'remote-node', cwd: '/remote/work' })
-    assert.equal(window.location.hash, `#/a/assistant?node=remote-node&cwd=${encodeURIComponent('/remote/work')}`)
-
-    // 3. 右舞台单页归档替换为待命，堆叠右舞台剥离栈顶保留下层帧
-    mounted?.unmount(); patchRequests = []
+  test.each([false, true])('右舞台单页归档替换为待命，堆叠时保留下层帧 (堆叠 %s)', async stacked => {
     conversations = [summary(1), summary(2)]
-    await mount('#/c/1?right=c/2'); await archiveMenuAction('Archive conversation', 1)
+    await mount(stacked ? '#/c/1?right=wb/artifacts' : '#/c/1?right=c/2')
+    if (stacked) { await actHashChange('#/c/1?right=c/2'); await settle() }
+    await archiveMenuAction('Archive conversation', 1)
     assert.equal(patchRequests[0]?.url, '/api/conversations/2')
     assert.deepEqual(observed?.primary, { kind: 'conversation', conversationId: 1 })
-    assert.deepEqual(observed?.split, { kind: 'agent', profileId: 'assistant', cwd: '/tmp' })
+    if (stacked) assert.deepEqual(observed?.rightStage.tabs, [{ kind: 'workbench', tab: 'artifacts' }])
+    else assert.deepEqual(observed?.split, { kind: 'agent', profileId: 'assistant', cwd: '/tmp' })
+  })
 
-    mounted?.unmount(); patchRequests = []
-    await mount('#/c/1?right=wb/artifacts')
-    await actHashChange('#/c/1?right=c/2'); await settle()
-    await archiveMenuAction('Archive conversation', 1)
-    assert.deepEqual(observed?.primary, { kind: 'conversation', conversationId: 1 })
-    assert.deepEqual(observed?.rightStage.tabs, [{ kind: 'workbench', tab: 'artifacts' }])
-
-    // 4. 恢复已归档会话不导航
-    mounted?.unmount(); patchRequests = []
+  test('恢复已归档会话不导航', async () => {
     conversations = [summary(1, { tags: ['important', ARCHIVED_TAG] })]
-    await mount('#/c/1'); await archiveMenuAction('Restore conversation')
+    await mount('#/c/1')
+    await archiveMenuAction('Restore conversation')
     assert.deepEqual(patchRequests, [{ url: '/api/conversations/1', method: 'PATCH', body: { tags: ['important'] } }])
     assert.deepEqual(observed?.primary, { kind: 'conversation', conversationId: 1 })
     assert.ok(observed?.notices.some((n) => n.title === 'Conversation #1 restored'))
@@ -277,17 +275,12 @@ describe('conversation-archive-menu', () => {
       assert.deepEqual(observed?.rightStage.tabs, [])
     })
 
-    test.each([
-      { id: 1, env: { cwd: '/tmp' }, hash: '#/a/assistant?cwd=%2Ftmp' },
-      { id: 3, env: { nodeId: 'remote-node', cwd: '/remote/work' }, hash: '#/a/assistant?node=remote-node&cwd=%2Fremote%2Fwork' },
-    ])('删除主屏会话 $id 后 replace 回原节点和目录的待命态', async ({ id, env, hash }) => {
+    test.each(primaryCases)('删除主屏会话 $id 后 replace 回原节点和目录的待命态', async target => {
       spyHistory()
-      await mount(`#/c/${id}`)
-      await clickDelete(0, id)
+      await mount(`#/c/${target.id}`)
+      await clickDelete(0, target.id)
       await finishDelete()
-      assert.deepEqual(observed?.primary, { kind: 'agent', profileId: 'assistant', ...env })
-      assert.deepEqual(historyLog.at(-1), { method: 'replace', hash })
-      assert.equal(window.location.hash, hash)
+      expectStandby(target)
     })
 
     test('删除请求等待期间用户切换会话，迟到的删除事件不覆盖新导航', async () => {

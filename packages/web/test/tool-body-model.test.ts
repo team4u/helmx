@@ -127,33 +127,27 @@ test('toolRowStats 与 summarizeStepGroup 统计口径（应用/待执行/插件
   assert.equal(summarizeStepGroup([toolStep({ durationMs: 0 }), toolStep({ durationMs: Number.NaN }), toolStep({ durationMs: 250 }), toolStep({ durationMs: 150 })]).toolDurationMs, 400)
   assert.deepEqual(summarizeStepGroup([]), { stepCount: 0, thinkingCount: 0, toolCount: 0, errorCount: 0, runningCount: 0 })
 
-  const modelAndTool = summarizeStepGroup([
-    thinkingStep('th1', { responseDurationMs: 3200 }), thinkingStep('th2', { responseDurationMs: 1800 }),
-    toolStep({ durationMs: 500 }), toolStep({ durationMs: 700 }),
+  const timing = (model: (number | undefined)[], tools: number[]) => summarizeStepGroup([
+    ...model.map((responseDurationMs, i) => thinkingStep(`th${i + 1}`, responseDurationMs === undefined ? {} : { responseDurationMs })),
+    ...tools.map(durationMs => toolStep({ durationMs })),
   ])
-  assert.ok(modelAndTool.modelDurationMs === 5000 && modelAndTool.toolDurationMs === 1200)
-
-  const noModel = summarizeStepGroup([
-    thinkingStep('th1'), thinkingStep('th2', { responseDurationMs: 0 }), thinkingStep('th3', { responseDurationMs: -100 }),
-    thinkingStep('th4', { responseDurationMs: Number.NaN }), thinkingStep('th5', { responseDurationMs: Number.POSITIVE_INFINITY }),
-    toolStep({ durationMs: 400 }),
-  ])
-  assert.ok(!('modelDurationMs' in noModel) && noModel.toolDurationMs === 400)
-  const partialModel = summarizeStepGroup([
-    thinkingStep('th1', { responseDurationMs: 1000 }), thinkingStep('th2', { responseDurationMs: Number.NaN }), thinkingStep('th3', { responseDurationMs: 600 }),
-  ])
-  assert.ok(partialModel.modelDurationMs === 1600 && !('toolDurationMs' in partialModel))
+  for (const [model, tools, expected] of [
+    [[3200, 1800], [500, 700], { modelDurationMs: 5000, toolDurationMs: 1200 }],
+    [[undefined, 0, -100, NaN, Infinity], [400], { toolDurationMs: 400 }],
+    [[1000, NaN, 600], [], { modelDurationMs: 1600 }],
+  ] satisfies [(number | undefined)[], number[], object][]) {
+    const { stepCount, toolCount, thinkingCount, errorCount, runningCount, ...actual } = timing(model, tools)
+    assert.deepEqual(actual, expected)
+    assert.deepEqual([stepCount, toolCount, thinkingCount, errorCount, runningCount], [model.length + tools.length, tools.length, model.length, 0, 0])
+  }
 
   // Parallel wall union vs sequential vs missing endedAt
-  const parallel = summarizeStepGroup([
-    toolStep({ key: 't1', endedAt: 100_000, durationMs: 10_000 }), toolStep({ key: 't2', endedAt: 100_200, durationMs: 10_000 }),
-    toolStep({ key: 't3', endedAt: 99_900, durationMs: 9_800 }), toolStep({ key: 't4', endedAt: 100_100, durationMs: 9_900 }),
-  ])
-  assert.ok(parallel.toolDurationMs === 39_700 && parallel.toolWallDurationMs === 10_200)
-  const sequential = summarizeStepGroup([
-    toolStep({ key: 's1', endedAt: 20_000, durationMs: 1_000 }), toolStep({ key: 's2', endedAt: 27_000, durationMs: 2_000 }),
-  ])
-  assert.ok(sequential.toolDurationMs === 3_000 && sequential.toolWallDurationMs === 3_000)
-  const mixed = summarizeStepGroup([toolStep({ key: 'm1', endedAt: 50_000, durationMs: 3_000 }), toolStep({ key: 'm2', durationMs: 2_000 })])
-  assert.ok(mixed.toolDurationMs === 5_000 && !('toolWallDurationMs' in mixed))
+  for (const [tools, expected] of [
+    [[['t1', 100_000, 10_000], ['t2', 100_200, 10_000], ['t3', 99_900, 9_800], ['t4', 100_100, 9_900]], { toolDurationMs: 39_700, toolWallDurationMs: 10_200 }],
+    [[['s1', 20_000, 1_000], ['s2', 27_000, 2_000]], { toolDurationMs: 3_000, toolWallDurationMs: 3_000 }],
+    [[['m1', 50_000, 3_000], ['m2', undefined, 2_000]], { toolDurationMs: 5_000 }],
+  ] as const) {
+    const steps = tools.map(([key, endedAt, durationMs]) => toolStep({ key, durationMs, ...(endedAt === undefined ? {} : { endedAt }) }))
+    assert.deepEqual(summarizeStepGroup(steps), { stepCount: steps.length, thinkingCount: 0, toolCount: steps.length, errorCount: 0, runningCount: 0, ...expected })
+  }
 })

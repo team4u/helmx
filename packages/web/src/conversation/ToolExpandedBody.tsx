@@ -19,6 +19,7 @@ import {
 } from './edit-diff-model.js'
 import { useWorkspaceFileOpener, workspaceFileRequestKey } from './preview-blob-hooks.js'
 import { PluginUiView } from '../ui/PluginUiView.js'
+import { isToolFailed } from './tool-execution-model.js'
 import { buildToolViewProps, type ToolTrace } from './timeline-model.js'
 import {
   asRecord,
@@ -44,8 +45,7 @@ import { resolveWorkspaceFileRef } from './workspace-file-url.js'
 export interface ToolBodyProps { tool: ToolTrace; conversationId: number; resultFetch: ToolResultFullTextState }
 
 const DIFF_FOLD_ROWS = 32
-const WRITE_PREVIEW_LINES = 12
-const READ_PREVIEW_LINES = 12
+const FILE_PREVIEW_LINES = 12
 const BASH_TAIL_LINES = 8
 const DETAIL_PREVIEW_LINES = 24
 const DETAIL_PREVIEW_CHARS = 2400
@@ -177,32 +177,34 @@ function ErrorPreBlock({ tool, resultFetch }: { tool: ToolTrace; resultFetch: To
   )
 }
 
-function OutputFoldOrTruncFooter({
-  tool,
-  resultFetch,
-  slice,
-  expanded,
-  hiddenDirection,
-  showHiddenPrefix = false,
-  onToggle,
-}: {
-  tool: ToolTrace
-  resultFetch: ToolResultFullTextState
-  slice: { hiddenLines: number; totalLines: number }
-  expanded: boolean
-  hiddenDirection: 'above' | 'below'
-  showHiddenPrefix?: boolean
-  onToggle: () => void
-}): ReactNode {
+// Writes preview the submitted source. Only read/bash preview a potentially truncated result.
+function useLinePreview({ tool, resultFetch }: ToolBodyProps, text: string | undefined, kind: 'read' | 'write' | 'bash') {
   const { t } = useWebLocale()
-  const hiddenKey: WebMessageKey = hiddenDirection === 'above' ? 'conv.tool.collapsedAbove' : 'conv.tool.collapsedBelow'
-  if (tool.resultTruncation) {
-    return <TruncatedOutputFooter tool={tool} resultFetch={resultFetch} hiddenNote={slice.hiddenLines > 0 && !expanded ? t(hiddenKey, { count: slice.hiddenLines }) : undefined} />
+  const tail = kind === 'bash'
+  const [expanded, setExpanded] = useState(tail && tool.status === 'running')
+  const slice = useMemo(() => {
+    if (text === undefined || (tail && !text)) return
+    return tail ? tailLines(text, BASH_TAIL_LINES) : headLines(text, FILE_PREVIEW_LINES)
+  }, [tail, text])
+  if (!slice || text === undefined) return
+  const { hiddenLines, totalLines } = slice
+  const truncated = kind !== 'write' && !!tool.resultTruncation
+  const folded = !expanded && hiddenLines > 0
+  const range = { shown: totalLines - hiddenLines, total: totalLines }
+  const summary = tail
+    ? folded && t('conv.bash.lastOfLines', range)
+    : folded ? t(truncated ? 'conv.tool.firstOfPreview' : 'conv.tool.firstOfLines', range)
+      : t(truncated ? 'conv.tool.linesPreviewed' : 'conv.tool.linesTotal', { count: totalLines })
+  const hidden = folded ? t(tail ? 'conv.tool.collapsedAbove' : 'conv.tool.collapsedBelow', { count: hiddenLines }) : undefined
+  let footer: ReactNode = null
+  if (truncated) {
+    footer = <TruncatedOutputFooter tool={tool} resultFetch={resultFetch} hiddenNote={hidden} />
+  } else if (hiddenLines > 0) {
+    const label = expanded ? t('common.collapse') : t('conv.tool.expandAll', { count: totalLines })
+    const toggle = <FoldToggleButton expanded={expanded} label={label} onToggle={() => setExpanded(v => !v)} />
+    footer = tail ? <div className="trace-out-foot">{hidden && <span className="trace-tool-note">{hidden}</span>}{toggle}</div> : toggle
   }
-  if (slice.hiddenLines <= 0) return null
-  const btn = <FoldToggleButton expanded={expanded} label={expanded ? t('common.collapse') : t('conv.tool.expandAll', { count: slice.totalLines })} onToggle={onToggle} />
-  if (!showHiddenPrefix) return btn
-  return <div className="trace-out-foot">{!expanded ? <span className="trace-tool-note">{t(hiddenKey, { count: slice.hiddenLines })}</span> : null}{btn}</div>
+  return { text, shown: expanded ? text : slice.visible, summary, footer }
 }
 
 function ToolValuePreview({ text, format }: { text: string; format: 'text' | 'json' }): ReactNode {
@@ -280,13 +282,14 @@ function PathSuffix({ path, conversationId, startLine }: { path?: string; conver
 function EditToolBody({ tool, conversationId, resultFetch }: ToolBodyProps): ReactNode {
   const { t } = useWebLocale()
   const inputPath = inputPathOf(tool.input)
-  const pending = useMemo(() => (tool.status === 'running' || tool.status === 'error' || tool.isError ? buildPendingEditDiff(tool.input) : undefined), [tool.input, tool.status, tool.isError])
+  const showPending = tool.status === 'running' || isToolFailed(tool)
+  const pending = useMemo(() => showPending ? buildPendingEditDiff(tool.input) : undefined, [tool.input, showPending])
   const check = useMemo(() => (tool.status === 'done' && !tool.isError ? checkEditToolResult(tool.presentationMeta) : undefined), [tool.status, tool.isError, tool.presentationMeta])
 
   if (tool.status === 'running') {
     return (<><div className="trace-section-label">{t('conv.edit.pendingHunks', { path: '' })}<PathSuffix path={inputPath} conversationId={conversationId} /></div><PendingDiffView pending={pending} /><RawToolData tool={tool} resultFetch={resultFetch} /></>)
   }
-  if (tool.status === 'error' || tool.isError) {
+  if (isToolFailed(tool)) {
     return (<><div className="trace-section-label">{t('conv.edit.errorLabel', { path: '' })}<PathSuffix path={inputPath} conversationId={conversationId} /></div><ErrorPreBlock tool={tool} resultFetch={resultFetch} /><div className="trace-section-label">{t('conv.edit.requestedHunksFailed')}</div><PendingDiffView pending={pending} /><RawToolData tool={tool} resultFetch={resultFetch} /></>)
   }
   if (tool.status === 'done') {
@@ -323,28 +326,27 @@ function EditToolBody({ tool, conversationId, resultFetch }: ToolBodyProps): Rea
   return (<><div className="trace-section-label">{t('conv.edit.resultUnknown', { path: '' })}<PathSuffix path={inputPath} conversationId={conversationId} /></div><span className="trace-tool-note">{t('conv.edit.noResult')}</span><RawToolData tool={tool} resultFetch={resultFetch} defaultOpen /></>)
 }
 
-function WriteToolBody({ tool, conversationId, resultFetch }: ToolBodyProps): ReactNode {
+function WriteToolBody(props: ToolBodyProps): ReactNode {
+  const { tool, conversationId, resultFetch } = props
   const { t } = useWebLocale()
   const data = useMemo(() => writeBodyData(tool), [tool])
-  const [expanded, setExpanded] = useState(false)
-  const failed = tool.status === 'error' || tool.isError
+  const preview = useLinePreview(props, data.content, 'write')
+  const failed = isToolFailed(tool)
   const labelKey: WebMessageKey = tool.status === 'running' ? 'conv.write.pending' : failed ? 'conv.write.contentFailed' : tool.status === 'done' ? 'conv.write.content' : 'conv.write.contentUnknown'
-  const slice = data.content !== undefined ? headLines(data.content, WRITE_PREVIEW_LINES) : undefined
-  const foldable = Boolean(slice && slice.hiddenLines > 0)
   return (
     <>
       <div className="trace-section-label">{t(labelKey)}<PathSuffix path={data.path} conversationId={conversationId} />{data.bytesWritten !== undefined ? t('conv.write.wroteBytes', { bytes: formatBytes(data.bytesWritten) }) : ''}</div>
       {failed ? <ErrorPreBlock tool={tool} resultFetch={resultFetch} /> : null}
-      {data.content === undefined ? (
+      {!preview ? (
         <span className="trace-tool-note">{t('conv.write.missingContent')}</span>
       ) : (
         <div className="trace-code-sec">
           <div className="trace-code-head">
-            <span className="trace-tool-note">{expanded || !foldable ? t('conv.tool.linesTotal', { count: data.lineCount! }) : t('conv.tool.firstOfLines', { shown: slice!.totalLines - slice!.hiddenLines, total: slice!.totalLines })}</span>
-            <CopyButton text={data.content} label={t('conv.write.copySource')} />
+            <span className="trace-tool-note">{preview.summary}</span>
+            <CopyButton text={preview.text} label={t('conv.write.copySource')} />
           </div>
-          <SyntaxCode code={expanded ? data.content : slice!.visible} language={data.language} />
-          {foldable ? <FoldToggleButton expanded={expanded} label={expanded ? t('common.collapse') : t('conv.tool.expandAll', { count: data.lineCount! })} onToggle={() => setExpanded((v) => !v)} /> : null}
+          <SyntaxCode code={preview.shown} language={data.language} />
+          {preview.footer}
         </div>
       )}
       <RawToolData tool={tool} resultFetch={resultFetch} defaultOpen={failed} />
@@ -352,17 +354,18 @@ function WriteToolBody({ tool, conversationId, resultFetch }: ToolBodyProps): Re
   )
 }
 
-function ReadToolBody({ tool, conversationId, resultFetch }: ToolBodyProps): ReactNode {
+function ReadToolBody(props: ToolBodyProps): ReactNode {
+  const { tool, conversationId, resultFetch } = props
   const { t } = useWebLocale()
   const data = useMemo(() => readBodyData(tool), [tool])
-  const readStartLine = useMemo(() => readOffsetLineOf(tool.input), [tool.input])
-  const [expanded, setExpanded] = useState(false)
-  const failed = tool.status === 'error' || tool.isError
-  const truncated = tool.resultTruncation !== undefined
+  const readStartLine = readOffsetLineOf(tool.input)
+  const failed = isToolFailed(tool)
+  const image = data.mimeType !== undefined || data.imageUnsupportedByModel !== undefined
+  const preview = useLinePreview(props, failed || image ? undefined : data.content, 'read')
   const pathSuffix = <PathSuffix path={data.path} conversationId={conversationId} startLine={readStartLine} />
 
   if (failed) return (<><div className="trace-section-label">{t('conv.read.failed')}{pathSuffix}</div><ErrorPreBlock tool={tool} resultFetch={resultFetch} /><RawToolData tool={tool} resultFetch={resultFetch} defaultOpen /></>)
-  if (data.mimeType !== undefined || data.imageUnsupportedByModel !== undefined) {
+  if (image) {
     return (
       <>
         <div className="trace-section-label">{t('conv.read.imageResult')}{pathSuffix}</div>
@@ -374,12 +377,10 @@ function ReadToolBody({ tool, conversationId, resultFetch }: ToolBodyProps): Rea
       </>
     )
   }
-  if (data.content === undefined) {
+  if (!preview) {
     return (<><div className="trace-section-label">{t(tool.status === 'running' ? 'conv.read.reading' : 'conv.read.result')}{pathSuffix}</div><span className="trace-tool-note">{t(tool.status === 'running' ? 'conv.read.nothingYet' : 'conv.read.noOutput')}</span><RawToolData tool={tool} resultFetch={resultFetch} defaultOpen={tool.status !== 'running'} /></>)
   }
-  const slice = headLines(data.content, READ_PREVIEW_LINES)
-  const shown = expanded ? data.content : slice.visible
-  const footer = <OutputFoldOrTruncFooter tool={tool} resultFetch={resultFetch} slice={slice} expanded={expanded} hiddenDirection="below" onToggle={() => setExpanded((v) => !v)} />
+  const { shown, summary, footer } = preview
   return (
     <>
       {data.isSpill ? (
@@ -387,18 +388,14 @@ function ReadToolBody({ tool, conversationId, resultFetch }: ToolBodyProps): Rea
           <div className="trace-section-label">{t('conv.read.withArtifacts')}{pathSuffix}</div>
           <pre tabIndex={0} className="code-block-pre">{shown}</pre>
           {footer}
-          {!truncated ? <span className="trace-tool-note">{t('conv.read.headPreviewNote')}</span> : null}
+          {!tool.resultTruncation ? <span className="trace-tool-note">{t('conv.read.headPreviewNote')}</span> : null}
         </>
       ) : (
         <div className="trace-code-sec">
           <div className="trace-section-label">{t('conv.read.result')}{pathSuffix}</div>
           <div className="trace-code-head">
-            <span className="trace-tool-note">
-              {expanded || slice.hiddenLines <= 0
-                ? t(truncated ? 'conv.tool.linesPreviewed' : 'conv.tool.linesTotal', { count: slice.totalLines })
-                : t(truncated ? 'conv.tool.firstOfPreview' : 'conv.tool.firstOfLines', { shown: slice.totalLines - slice.hiddenLines, total: slice.totalLines })}
-            </span>
-            {truncated ? <ResultCopyGate text={data.content} label={t('conv.read.copyContent')} tool={tool} resultFetch={resultFetch} /> : <CopyButton text={data.content} label={t('conv.read.copyContent')} />}
+            <span className="trace-tool-note">{summary}</span>
+            <ResultCopyGate text={preview.text} label={t('conv.read.copyContent')} tool={tool} resultFetch={resultFetch} />
           </div>
           <SyntaxCode code={shown} language={data.language} />
           {footer}
@@ -409,15 +406,15 @@ function ReadToolBody({ tool, conversationId, resultFetch }: ToolBodyProps): Rea
   )
 }
 
-function BashToolBody({ tool, resultFetch }: ToolBodyProps): ReactNode {
+function BashToolBody(props: ToolBodyProps): ReactNode {
+  const { tool, resultFetch } = props
   const { t } = useWebLocale()
   const data = useMemo(() => bashBodyData(tool), [tool])
-  const [expanded, setExpanded] = useState(tool.status === 'running')
+  const preview = useLinePreview(props, data.output, 'bash')
   const outputRef = useRef<HTMLPreElement>(null)
   const followOutput = useRef(true)
-  const failed = tool.status === 'error' || tool.isError
-  const slice = data.output ? tailLines(data.output, BASH_TAIL_LINES) : undefined
-  const output = expanded ? data.output : slice?.visible
+  const failed = isToolFailed(tool)
+  const output = preview?.shown
   useLayoutEffect(() => {
     const element = outputRef.current
     if (element && followOutput.current && tool.status === 'running') element.scrollTop = element.scrollHeight
@@ -434,7 +431,7 @@ function BashToolBody({ tool, resultFetch }: ToolBodyProps): ReactNode {
           {data.cwd ? <span className="trace-tool-note mono" title={data.cwd}>{t('conv.bash.cwdMeta', { cwd: data.cwd })}</span> : null}
         </div>
       ) : null}
-      {!slice ? (
+      {!preview ? (
         tool.status === 'running' ? <span className="trace-tool-note">{t('conv.tool.executing')}</span>
           : (tool.status === 'done' && !tool.isError) || (data.exitCode !== undefined && data.exitCode !== null) ? <span className="trace-tool-note">{t('conv.tool.noOutput')}</span> : null
       ) : (
@@ -442,9 +439,9 @@ function BashToolBody({ tool, resultFetch }: ToolBodyProps): ReactNode {
           <div className="trace-code-head">
             <div className="trace-section-label">
               {t(tool.status === 'running' ? 'conv.bash.outputExecuting' : 'conv.tool.output')}
-              {slice.hiddenLines > 0 && !expanded ? <span className="trace-tool-note">{` · ${t('conv.bash.lastOfLines', { shown: slice.totalLines - slice.hiddenLines, total: slice.totalLines })}`}</span> : null}
+              {preview.summary && <span className="trace-tool-note">{` · ${preview.summary}`}</span>}
             </div>
-            {tool.status !== 'running' ? <ResultCopyGate text={data.output!} label={t('conv.tool.copyOutput')} tool={tool} resultFetch={resultFetch} /> : null}
+            {tool.status !== 'running' ? <ResultCopyGate text={preview.text} label={t('conv.tool.copyOutput')} tool={tool} resultFetch={resultFetch} /> : null}
           </div>
           <pre
             ref={outputRef}
@@ -455,7 +452,7 @@ function BashToolBody({ tool, resultFetch }: ToolBodyProps): ReactNode {
               followOutput.current = element.scrollHeight - element.scrollTop - element.clientHeight <= 24
             }}
           >{output}</pre>
-          <OutputFoldOrTruncFooter tool={tool} resultFetch={resultFetch} slice={slice} expanded={expanded} hiddenDirection="above" showHiddenPrefix onToggle={() => setExpanded((v) => !v)} />
+          {preview.footer}
         </>
       )}
       <RawToolData tool={tool} resultFetch={resultFetch} />
@@ -467,7 +464,7 @@ function ToolOutput({ tool, resultFetch }: Pick<ToolBodyProps, 'tool' | 'resultF
   const { t } = useWebLocale()
   const output = tool.resultText
   const json = useMemo(() => output !== undefined && !tool.resultTruncation && !tool.artifactRef ? formatToolJson(output) : undefined, [output, tool.resultTruncation, tool.artifactRef])
-  const failed = tool.status === 'error' || tool.isError
+  const failed = isToolFailed(tool)
   if (output === undefined && !failed) return <span className="trace-tool-note">{t(tool.status === 'running' ? 'conv.tool.executing' : 'conv.tool.noOutput')}</span>
   const content = <ToolValuePreview text={json ?? (failed ? output || t('conv.edit.noErrorDetails') : output ?? '')} format={json === undefined ? 'text' : 'json'} />
   return (
@@ -545,7 +542,7 @@ export function ToolExpandedBody({ tool, conversationId, onClose }: {
   const { t } = useWebLocale()
   const resultFetch = useToolResultFullText(tool, conversationId)
   const Body = Object.hasOwn(TOOL_BODY_MAP, tool.toolName) ? TOOL_BODY_MAP[tool.toolName]! : GenericToolBody
-  const failed = tool.status === 'error' || tool.isError
+  const failed = isToolFailed(tool)
   const view = tool.toolView
   const detailClient = view?.spec.detailClient
   const slotProps: ToolDetailProps | undefined = onClose ? { ...buildToolViewProps(tool, conversationId), status: tool.status, onClose } : undefined

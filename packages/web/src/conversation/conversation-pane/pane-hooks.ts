@@ -16,7 +16,7 @@ import {
   buildConversationOutline, resolveOutlineNodeKey, type OutlineAnchor, type OutlineNode,
 } from '../outline-model.js'
 import {
-  buildLiveTimelineTail, buildSettledTimelinePrefix, mergeTimelinePrefixAndTail, type TimelineItem,
+  buildSettledTimelinePrefix, projectTimeline, type TimelineItem,
 } from '../timeline-model.js'
 import { useExternalTurnTraces } from '../use-external-turn-traces.js'
 
@@ -180,9 +180,6 @@ export function useTimelineItems({ conversationId, detailEntries, summary, detai
   const settledPrefix = useMemo(() => buildSettledTimelinePrefix(detailEntries, {
     timelineRenderers, toolViews, externalTraces: { settled },
   }), [detailEntries, timelineRenderers, toolViews, settled])
-  const timelineTail = useMemo(() => buildLiveTimelineTail(settledPrefix, {
-    live, working, compacting, timelineRenderers, toolViews, externalTraces: { settled, live: externalLive },
-  }), [settledPrefix, live, working, compacting, timelineRenderers, toolViews, settled, externalLive])
-
-  return useMemo(() => mergeTimelinePrefixAndTail(settledPrefix, timelineTail), [settledPrefix, timelineTail])
+  return useMemo(() => projectTimeline(settledPrefix, { live, working, compacting, externalLive }),
+    [settledPrefix, live, working, compacting, externalLive])
 }
