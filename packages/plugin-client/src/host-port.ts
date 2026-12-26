@@ -160,6 +160,7 @@ export interface GroupComposerPurpose {
 }
 
 export interface GroupAttentionItem {
+  askId?: string
   root: ConversationSummary
   target: ConversationSummary
   /** A tracking provider also reports an unresolved issue for this root in this group. */

@@ -6,6 +6,8 @@ import type { CollaborationRevision } from '../../collaboration.ts'
 import type { ScopeDirectory } from '../discussion.ts'
 import type { DispatchList } from '../dispatch-actions.ts'
 import { useDispatchQuery } from './dispatch-query.ts'
+import { monitorsRequest } from './topic-model.ts'
+import { useAttentionTarget } from './use-attention-target.ts'
 import { decodeActionResult, questionLabel, reportSummary, useConversationLink, useText } from './model.ts'
 
 const record = (value: unknown): Record<string, unknown> => asRecord(value) ?? {}
@@ -122,13 +124,17 @@ function DirectoryCard({ binding, ...row }: VerifiedProps & { binding: ScopeDire
   return <VerifiedCard {...row} members={byConversation} />
 }
 
-function useProgress(task: Task, enabled: boolean) {
+function useProgress(task: Task, enabled: boolean): {
+  label: string; light: string; text?: string; askId?: string; action?: { label: string; open: () => void }
+} | undefined {
   const t = useText()
   const locale = usePluginLocale()
   const { summary: worker, pendingAsks } = useConversation(enabled ? task.targetConversationId : undefined, {
     includeDetail: false, includeLive: false,
   })
-  if (!worker || !task.submissionId || task.submissionId !== worker.runSubmissionId) return
+  const attention = useAttentionTarget(worker, task)
+  if (!worker || !monitorsRequest(task, worker)) return
+  if (attention) return attention
   if (worker.pendingAskCount) {
     // Other actions may independently request approval in the same conversation during this run.
     const ask = pendingAsks.find(a => a.conversationId === worker.id && a.status === 'pending' && a.kind === 'question'
@@ -199,11 +205,12 @@ function VerifiedCard(row: VerifiedProps & { members?: Record<string, string> })
   const navigation = destination !== undefined && peer ? {
     label: t(`Open conversation #${peer}`, `打开会话 #${peer}`), onClick: () => jump(`conversation:${peer}`, progress?.askId ? { askId: progress.askId } : undefined),
   } : undefined
-  return <TimelineRow key={progress?.askId} title={truncateText(name, 18)} icon={report ? 'message-square' : 'arrow-right'} stacked
+  return <TimelineRow title={truncateText(name, 18)} icon={report ? 'message-square' : 'arrow-right'} stacked
     secondary={label} summary={truncateText(text.replace(/\s+/g, ' ').trim(), 240)} status={status}
     tooltip={`${name} · ${route}\n${truncateText(report ? text : task.text, 500)}`}
     statusLight={progress?.light && <StatusLight status={progress.light} label={progress.label} />}
     navigation={navigation} detail={navigation ? undefined : detail} actions={<>
+      {progress?.action && <TimelineRowAction><Button size="xs" variant="inline" onClick={progress.action.open}>{progress.action.label}</Button></TimelineRowAction>}
       {entry !== undefined && <TimelineRowAction><Button size="xs" variant="inline" onClick={() => jump(`conversation:${target}?entry=${entry}`)}>{t('View source', '查看原文')}</Button></TimelineRowAction>}
       {navigation && detail && <TimelineRowAction><IconButton size="xs" icon="info" label={detail.label} aria-haspopup="dialog" onClick={event => detail.onOpen(event.currentTarget)} /></TimelineRowAction>}
     </>} />

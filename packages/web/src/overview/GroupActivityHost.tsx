@@ -1,7 +1,9 @@
 import { useMemo } from 'react'
 import type { GroupActivityProps, GroupAttentionItem } from '@helmx/plugin-client'
+import { useHelmxSelector } from '../lib/store-context.js'
 import { useAttentionTrees } from '../shell/use-attention-indicator.js'
-import { byRecency, overviewTreeBucket } from './overview-model.js'
+import { overviewTreeBucket } from './overview-model.js'
+import { compareAttention, treeAttention, type AttentionItem } from './tree-attention.js'
 import { useConversationGrouping } from './use-conversation-grouping.js'
 import { useConversationTracking } from './use-conversation-tracking.js'
 
@@ -9,26 +11,32 @@ export function GroupActivityHost({ pluginId, directoryDoc, groupId, attentionLi
   const { scope, directories, includeRoot } = useConversationGrouping('status', `groups:${pluginId}/${directoryDoc}/${groupId}`)
   const { attention } = useConversationTracking(directories, scope)
   const trees = useAttentionTrees()
+  const asks = useHelmxSelector(s => s.pendingAsksByConv)
   const counts = useMemo(() => {
     if (!scope?.group || !includeRoot) return
-    const preview: GroupAttentionItem[] = []
+    const preview: { item: AttentionItem; row: GroupAttentionItem }[] = []
     let needsAttention = 0, running = 0
     for (const tree of trees) {
-      if (!includeRoot(tree.root)) continue
-      const bucket = overviewTreeBucket(tree, attention)
-      if (bucket === 'running') running++
-      if (bucket !== 'needs_attention') continue
+      const { root } = tree
+      if (!includeRoot(root)) continue
+      if (attentionLimit <= 0) {
+        if (overviewTreeBucket(tree, attention) === 'needs_attention' || (asks.size && tree.members.some(c => asks.get(c.id)?.some(a => a.status === 'pending' && a.conversationId === c.id)))) needsAttention++
+        else if (tree.hasMachineActive) running++
+        continue
+      }
+      const item = treeAttention(tree, asks, attention)[0]
+      if (!item) {
+        if (tree.hasMachineActive) running++
+        continue
+      }
       needsAttention++
-      if (attentionLimit <= 0) continue
-      const { root, members, targetConversationId } = tree
-      const at = preview.findIndex(row => byRecency(root, row.root) < 0)
+      const at = preview.findIndex(p => compareAttention(item, p.item) < 0)
       if (at === -1 && preview.length >= attentionLimit) continue
-      const target = tree.hasWaiting ? members.find(c => c.id === targetConversationId)!
-        : tree.hasError ? tree.representative : root
-      preview.splice(at === -1 ? preview.length : at, 0, { root, target, tracked: attention.has(root.id) })
+      const row = { root, target: item.source, askId: item.ask?.id, tracked: attention.has(root.id) }
+      preview.splice(at === -1 ? preview.length : at, 0, { item, row })
       if (preview.length > attentionLimit) preview.pop()
     }
-    return { needsAttention, running, attention: preview }
-  }, [trees, scope, includeRoot, attention, attentionLimit])
+    return { needsAttention, running, attention: preview.map(p => p.row) }
+  }, [trees, scope, includeRoot, attention, attentionLimit, asks])
   return children(counts)
 }

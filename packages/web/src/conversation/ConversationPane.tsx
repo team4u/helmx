@@ -6,6 +6,7 @@ import { CONVERSATION_HEADER_SLOT, CONVERSATION_THREADS_SLOT, type ConversationH
 import { useConversationMenuItems } from '../ui/use-conversation-menu-items.js'
 import { AssistantHeader } from '../assistant/AssistantHome.js'
 import { AssistantActivity, ChangesButton } from '../assistant/AssistantActivity.js'
+import { ConversationAttentionHost } from '../overview/ConversationAttentionHost.js'
 import { useThreadView } from './conversation-pane/thread-view.js'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { KeepAliveBoundary, SegmentedControl, useScreenTopbarNavigation, useWindowHeader } from '@helmx/ui'
@@ -189,6 +190,7 @@ export function ConversationPane({ conversationId, isSplit, onOpenPaneWorkbench,
         ...(props.mode === 'header' && { registerAnchors: threads.registerAnchors }),
       } satisfies ConversationThreadsSlotProps} />
   )
+  const withActivity = !assistantHome && !isSplit && conversation.parentConversationId === undefined
   const header = assistantHome ? <AssistantHeader conversation={conversation} /> : (
     <header ref={headerRef} className="pane-topbar conversation-topbar">
       <ConversationTitleGroup
@@ -205,7 +207,7 @@ export function ConversationPane({ conversationId, isSplit, onOpenPaneWorkbench,
         {threads.view && <SegmentedControl size="sm" rootClassName="conversation-thread-switch" aria-label={t('shell.assistant.work')}
           value={threads.view} onValueChange={next => threads.select(next === 'map')}
           items={[{ value: 'chat', label: t('shell.assistant.chat') }, { value: 'map', label: t('shell.assistant.map') }]} />}
-        {!isSplit && conversation.parentConversationId === undefined && <ChangesButton conversationId={conversation.id} />}
+        {withActivity && <ChangesButton conversationId={conversation.id} />}
       </div>
       <ConversationPaneActions
         showOutline={!showMap}
@@ -222,7 +224,7 @@ export function ConversationPane({ conversationId, isSplit, onOpenPaneWorkbench,
       />
     </header>
   )
-  return (
+  const pane = (
     <div className={assistantHome ? 'helmx-pane assistant-home' : 'helmx-pane'} data-conversation-staged={staged ? 'true' : 'false'}>
       {hostNavigation.headerSlot ? createPortal(header, hostNavigation.headerSlot) : header}
       <ConversationVisibilityContext.Provider value={visibility}>
@@ -253,4 +255,5 @@ export function ConversationPane({ conversationId, isSplit, onOpenPaneWorkbench,
       <ConversationConfirmDialogs conversationId={conversationId} confirmAction={confirmAction} onConfirmActionChange={setConfirmAction} onConfirmReset={() => void actions.resetContext()} onConfirmDelete={() => void actions.deleteConversation()} />
     </div>
   )
+  return withActivity ? <ConversationAttentionHost conversationId={conversation.id}>{pane}</ConversationAttentionHost> : pane
 }

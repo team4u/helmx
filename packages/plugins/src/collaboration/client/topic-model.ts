@@ -59,8 +59,13 @@ export function conversationStatus(peer: ConversationSummary, t: Text): Status {
   }
 }
 
+export function monitorsRequest(task: Request, worker: ConversationSummary): boolean {
+  return worker.id === task.targetConversationId && !task.turnEnded && !!(task.scope || task.independent)
+    && !!task.submissionId && worker.runSubmissionId === task.submissionId
+    && (task.status === 'pending' || (task.status === 'blocked' && task.reports.at(-1)?.automaticAsk === true))
+}
+
 export function requestStatus(task: Request, worker: ConversationSummary, t: Text): Status {
-  const live = !task.turnEnded && (task.scope || task.independent) && task.submissionId && worker.runSubmissionId === task.submissionId
   switch (task.status) {
     case 'preparing': return { label: t('Preparing', '准备中'), tone: 'neutral' }
     case 'sending': return { label: t('Sending', '投递中'), tone: 'accent' }
@@ -71,6 +76,6 @@ export function requestStatus(task: Request, worker: ConversationSummary, t: Tex
       if (!task.reports.at(-1)?.automaticAsk) return { label: t('Blocked', '遇到阻塞'), tone: 'warn' }
       break
   }
-  if (live && (worker.pendingAskCount || worker.status === 'working' || worker.status === 'blocked')) return conversationStatus(worker, t)
+  if (monitorsRequest(task, worker) && (worker.pendingAskCount || worker.status === 'working' || worker.status === 'blocked' || worker.status === 'error')) return conversationStatus(worker, t)
   return { label: task.turnEnded ? t('Turn ended · Awaiting report', '本轮结束 · 等待回报') : t('Awaiting report', '等待回报'), tone: 'neutral' }
 }

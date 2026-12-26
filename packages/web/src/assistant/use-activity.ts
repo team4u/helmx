@@ -2,14 +2,11 @@ import { useEffect, useMemo, useState } from 'react'
 import { usePersistedState } from '@helmx/ui'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { isPageActive } from '../lib/browser-notification.js'
-import { useConversationSummary, useHelmxSelector } from '../lib/store-context.js'
+import type { ConversationActivity } from '../overview/use-conversation-activity.js'
 import { conversationScopeKey } from '../overview/conversation-groups.js'
 import { markConversationsRead } from '../overview/overview-actions-model.js'
-import { useConversationGrouping, useConversationScopeCheck } from '../overview/use-conversation-grouping.js'
-import { useConversationTracking } from '../overview/use-conversation-tracking.js'
-import { useActivityBackground, useAttentionTrees, useReadingTargets, useViewedConversations } from '../shell/use-attention-indicator.js'
-import { resolveNotificationRootId } from '../shell/quiet-notify-model.js'
-import { projectOf, collectChanges } from './activity-model.js'
+import { useConversationScopeCheck } from '../overview/use-conversation-grouping.js'
+import { collectChanges } from './activity-model.js'
 
 const MAX_SEEN_RUNS = 512
 const parseSeen = (value: unknown): string[] => Array.isArray(value) ? value.filter((key): key is string =>
@@ -21,22 +18,13 @@ function rememberRuns(previous: string[], keys: string[]) {
   return unique.size === previous.length ? previous : [...unique].slice(-MAX_SEEN_RUNS)
 }
 
-export function useActivity(conversationId?: number) {
-  const { all, directoryIssue } = useConversationGrouping('status')
-  const trees = useAttentionTrees()
-  const conversation = useConversationSummary(conversationId)
-  const rootId = useHelmxSelector(s => conversationId === undefined ? undefined : resolveNotificationRootId(s.summaryById, conversationId))
-  const asks = useHelmxSelector(s => s.pendingAsksByConv)
-  const { background } = useActivityBackground()
-  const viewed = useViewedConversations(useReadingTargets())
-  const project = useMemo(() => rootId === undefined ? undefined : projectOf(all, rootId), [all, rootId])
-  const scope = useMemo(() => conversationId === undefined || rootId === undefined ? undefined : { id: conversationId, rootId, project, conversation },
-    [conversationId, rootId, project, conversation])
-  const { tracking, attention } = useConversationTracking(all, project)
+export function useActivity(activity: ConversationActivity) {
+  const { scope, directoryIssue, trees, directories, pending, background, tracking, viewed } = activity
+  const conversationId = scope?.id
   const [keys, setKeys] = usePersistedState<string[]>('assistant-seen-runs', [], { tier: 'local', parse: parseSeen })
   const seen = useMemo(() => new Set(keys), [keys])
-  const items = useMemo(() => scope && directoryIssue ? [] : collectChanges({ trees, directories: all, scope, asks, background, tracking, attention, viewed, seen }),
-    [scope, directoryIssue, trees, all, asks, background, tracking, attention, viewed, seen])
+  const items = useMemo(() => scope && directoryIssue ? [] : collectChanges({ trees, directories, scope, pending, background, tracking, viewed, seen }),
+    [scope, directoryIssue, trees, directories, pending, background, tracking, viewed, seen])
   // Only reading the actual conversation or explicitly marking it read acknowledges a run.
   const activeRun = conversationId !== undefined && viewed.has(conversationId)
     ? items.find(item => item.source.id === conversationId)?.progressKey : undefined
@@ -44,7 +32,7 @@ export function useActivity(conversationId?: number) {
     if (activeRun && !seen.has(activeRun) && isPageActive()) setKeys(prev => rememberRuns(prev, [activeRun]))
   }, [activeRun, seen, setKeys])
   const count = items.reduce((n, item) => item.seen ? n : n + 1, 0)
-  return { items, count, scope, directories: all, directoryIssue, setKeys }
+  return { items, count, scope, directories, directoryIssue, setKeys }
 }
 
 export type Activity = ReturnType<typeof useActivity>

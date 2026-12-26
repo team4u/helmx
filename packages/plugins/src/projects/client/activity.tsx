@@ -175,8 +175,8 @@ function useActivitySummaries(projectId: string, directory: ProjectDirectory | u
   return byId
 }
 
-function AttentionRow({ root, targetId, main, multipleProfiles, report, execution, jump, select }: {
-  root: ConversationSummary; targetId: number; main: boolean; multipleProfiles?: boolean
+function AttentionRow({ root, targetId, askId, main, multipleProfiles, report, execution, jump, select }: {
+  root: ConversationSummary; targetId: number; askId?: string; main: boolean; multipleProfiles?: boolean
   report?: ProjectActivityItem['report']; execution?: string; jump: (address: string, options?: OpenScreenOptions) => void; select?: () => void
 }) {
   const t = useText()
@@ -184,7 +184,7 @@ function AttentionRow({ root, targetId, main, multipleProfiles, report, executio
   const locale = usePluginLocale()
   const { pendingAsks, summary } = useConversation(targetId, { includeDetail: false, includeLive: false })
   const subject = targetId === root.id ? root : summary
-  const ask = pendingAsks[0]
+  const ask = pendingAsks.find(a => a.status === 'pending' && a.conversationId === targetId && (askId === undefined || a.id === askId))
   const pending = !!subject?.pendingAskCount
   const review = ask?.kind === 'question' ? t('Answer', '前往回答') : ask?.kind === 'approval' ? t('Review approval', '前往审批') : t('Review', '前往处理')
   const reason = (ask && (questionLabel(ask, locale) ?? translate(ask.title))) || (pending && t('Awaiting a response', '等待回复'))
@@ -237,11 +237,11 @@ export function ProjectProgress({ project, jump, open }: ProgressProps & { open:
         </>}
         <ProjectResults projectId={project.id} jump={jump} />
       </Stack>
-      {!!rows.length && <List density="compact" label={t('Needs your attention', '需要你处理')}>{rows.map(({ root, target, tracked }) => {
+      {!!rows.length && <List density="compact" label={t('Needs your attention', '需要你处理')}>{rows.map(({ root, target, tracked, askId }) => {
         const props = { root, main: project.mainConversationId === root.id, jump }
-        return collaboration && tracked && target.id === root.id && !target.pendingAskCount && target.status !== 'error'
+        return collaboration && tracked && !askId && target.id === root.id && !target.pendingAskCount && target.status !== 'error'
           ? <BlockerRow key={root.id} {...props} projectId={project.id} />
-          : <AttentionRow key={root.id} {...props} targetId={target.id} />
+          : <AttentionRow key={root.id} {...props} targetId={target.id} askId={askId} />
       })}</List>}
     </>
   }}</GroupActivity>

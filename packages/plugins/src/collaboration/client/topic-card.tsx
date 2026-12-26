@@ -8,6 +8,7 @@ import { useSharedQuery } from './dispatch-query.ts'
 import { Editor } from './bring-back.tsx'
 import { DispatchPager } from './history.tsx'
 import { deliveryLabel, reportSummary, useConversationLink, useText } from './model.ts'
+import { useAttentionTarget } from './use-attention-target.ts'
 import { conversationStatus, requestStatus, type Branch } from './topic-model.ts'
 
 type Props = Branch & { conversation: ConversationSummary; map: boolean; onBack: () => void; revision: CollaborationRevision; mobile: boolean; ready: boolean; refresh: () => void }
@@ -25,6 +26,7 @@ export function BranchCard({ relation, peer, incoming, conversation, map, onBack
   const editable = topic && !incoming && conclusion ? { relation: topic, peer: conversation, incoming: true } : undefined
   const file = conclusion?.artifact
   const report = task?.status === 'pending' ? undefined : task?.reports.at(-1)
+  const attention = useAttentionTarget(incoming ? undefined : peer, task)
   const status = task ? requestStatus(task, incoming ? conversation : peer, t) : conversationStatus(peer, t)
   const entry = conclusion?.entryId ?? report?.entryId
   const name = peer.title || `#${peer.id}`
@@ -40,7 +42,8 @@ export function BranchCard({ relation, peer, incoming, conversation, map, onBack
   const label = task ? t('Open conversation', '打开会话') : incoming ? t('Open source', '打开原会话') : t('Continue discussion', '继续讨论')
   const detailLabel = task ? t('Reports & files', '回报与产物') : t('Details & files', '详情与产物')
   const summary = <>
-    {status.progress && <span className="line-clamp-2">{status.progress}</span>}
+    {attention?.text && <span className="line-clamp-2">{attention.text}</span>}
+    {status.progress && status.progress !== attention?.text && <span className="line-clamp-2">{status.progress}</span>}
     {task && <span className="line-clamp-2">{task.text}</span>}
     {report && <span className="collab-proof">
       <span className="collab-excerpt">{reportSummary(report, t)}</span>
@@ -52,6 +55,7 @@ export function BranchCard({ relation, peer, incoming, conversation, map, onBack
     </span>}
   </>
   const actions = <>
+    {attention?.action && <Button size="xs" variant="inline" onClick={attention.action.open}>{attention.action.label}</Button>}
     {map && relation.sourceEntryId && <Button size="xs" variant="inline" onClick={() => jump(`conversation:${source}?entry=${relation.sourceEntryId}`)}>{t('Original question', '原问题')}</Button>}
     {editable && <Button size="xs" variant="inline" disabled={!ready} aria-haspopup="dialog" onClick={() => setEditing(true)}>{t('Revise', '修订')}</Button>}
     {file && <Button size="xs" icon="file" variant="inline" title={file.name} onClick={() => ctx.openArtifact(file.id, { conversationId: file.conversationId, mode: 'modal' })}>
@@ -61,9 +65,10 @@ export function BranchCard({ relation, peer, incoming, conversation, map, onBack
     <Button size="xs" variant="inline" aria-haspopup="dialog" onClick={() => setDetails(true)}>{detailLabel}</Button>
   </>
   const route = <span className="mono">#{source} → #{target}</span>
-  const badge = <Badge tone={status.tone}>{status.label}</Badge>
+  const tone = attention ? attention.light === 'error' ? 'err' : 'warn' : status.tone
+  const badge = <Badge tone={tone}>{attention?.label ?? status.label}</Badge>
   return <>
-    {map ? <article className="collab-node" data-tone={status.tone}>
+    {map ? <article className="collab-node" data-tone={tone}>
       <button type="button" className="collab-node-main" onClick={() => jump(`conversation:${peer.id}`)}>
         <span className="collab-node-head"><span><HelmxIcon name={icon} size={16} />{kind}</span>{badge}</span>
         <strong>{name}</strong>

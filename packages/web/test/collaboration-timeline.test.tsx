@@ -6,7 +6,9 @@ import { beforeAll, beforeEach, test } from 'vitest'
 import type { AskSpec, TimelineRendererProps, ToolViewProps } from '@helmx/protocol/browser'
 import { createBuiltinHostHarness } from './helpers/builtin-clients.js'
 import { actClick, buttonByText, ensureHappyDom, resetHappyDom } from './helpers/dom-harness.js'
-import { deferred, makeConversation, makeConversationDetail } from './helpers/fixtures.js'
+import { useConversationAttention } from '@helmx/plugin-client'
+import { ConversationAttentionHost } from '../src/overview/ConversationAttentionHost.js'
+import { deferred, makeAsk, makePlugin, makeConversation, makeConversationDetail } from './helpers/fixtures.js'
 
 ensureHappyDom()
 let Work: ComponentType<ToolViewProps>
@@ -426,5 +428,65 @@ test('a failed shared refresh drops old links and a retry updates all copies wit
     await act(async () => stale.resolve())
     assert.equal(container.textContent!.match(/已结束/g)?.length, 2)
     assert.equal(h.logs.actions.length, 4)
+  })
+})
+
+test('a verified live dispatch follows its execution tree, preserves root navigation and drops stale actions on a scope or run change', async () => {
+  const h = fixture(true)
+  const scope = { pluginId: 'test:groups', id: 'team' }
+  await h.group(scope)
+  h.state.task = { ...dispatch, scope }
+  const directory = { revision: 1, groups: [{ id: 'team', label: 'Team' }], byConversation: { 1: 'team', 2: 'team' } }
+  const worker = makeConversation(2, { status: 'working', runSubmissionId: 21, runStartedAt: 5, doing: 'Running tests' })
+  const child = makeConversation(4, { parentConversationId: 2, ownedBy: 'helmx' })
+  const ask = makeAsk({ id: 'question', conversationId: 4, kind: 'question', createdAt: 9, inputSchema: {}, title: 'Which branch?' })
+  const approval = makeAsk({ id: 'approval', conversationId: 4, createdAt: 12, title: 'Start the deploy?' })
+  const jumps: unknown[] = []
+  h.port.openTarget = (address, opts) => jumps.push([address, opts?.split, opts?.askId])
+  h.store.updateLive(live => ({ ...live, plugins: [makePlugin({ id: scope.pluginId })],
+    pluginDocs: { 'test:groups/directory': directory },
+    uiContributions: [{ pluginId: scope.pluginId, surface: 'sidebar.item', spec: { id: 'groups', label: 'Groups', target: 'screen:test:groups/groups',
+      conversationGroups: { doc: 'directory', label: 'Group', groupParam: 'id' } } }],
+    conversations: [makeConversation(1), worker, makeConversation(3), child], pendingAsks: [ask, approval],
+  }))
+  let renders = 0
+  function Probe() {
+    const facts = useConversationAttention(2)
+    renders++
+    return <output>{facts?.target?.askId}</output>
+  }
+  await h.withMount(<ConversationAttentionHost conversationId={1}>
+    <Probe /><Work {...props} toolName="collaboration_dispatch" presentationMeta={{ ...request, scope }} />
+  </ConversationAttentionHost>, async ({ container }) => {
+    assert.match(container.textContent!, /Start the deploy.*待审批/)
+    assert.doesNotMatch(container.textContent!, /Which branch/)
+    const before = renders
+    await h.updateConversation({ ...worker, doing: 'More log output' })
+    assert.equal(renders, before)
+    await actClick(buttonByText(container, '前往审批'))
+    await actClick(buttonByText(container, /已委托/))
+    assert.deepEqual(jumps, [['conversation:4', true, 'approval'], ['conversation:2', true, undefined]])
+    await act(async () => h.store.updateLive(live => ({ ...live, pendingAsks: [ask] })))
+    assert.match(container.textContent!, /Which branch.*执行会话待答/)
+    await actClick(buttonByText(container, '前往回答'))
+    assert.deepEqual(jumps.at(-1), ['conversation:4', true, 'question'])
+    await h.updateConversation({ ...worker, runSubmissionId: 22 })
+    assert.doesNotMatch(container.textContent!, /Which branch|前往回答/)
+    await h.updateConversation(worker)
+    await act(async () => h.publishDoc('directory', { ...directory, byConversation: { 1: 'team' } }, scope.pluginId))
+    assert.doesNotMatch(container.textContent!, /Which branch|前往回答/)
+    await act(async () => h.publishDoc('directory', directory, scope.pluginId))
+    await h.updateConversation({ ...child, status: 'blocked' })
+    await act(async () => h.store.updateLive(live => ({ ...live, pendingAsks: [] })))
+    assert.match(container.textContent!, /等待处理/)
+    await actClick(buttonByText(container, '查看会话'))
+    assert.deepEqual(jumps.at(-1), ['conversation:4', true, undefined])
+    await h.updateConversation({ ...child, status: 'error', lastError: 'Tablet offline' })
+    assert.match(container.textContent!, /Tablet offline.*出错/)
+    h.state.task = { ...dispatch, scope, status: 'result', reports: [{ ...result, delivery: 'stored' }] }
+    await h.revise()
+    assert.match(container.textContent!, /Passed on tablet.*已保存/)
+    assert.doesNotMatch(container.textContent!, /Tablet offline|查看会话/)
+    assert.equal(h.logs.actions.length, 2)
   })
 })

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useContext, useEffect, useMemo, useState } from 'react'
 import { useSharedNowMs } from '@helmx/plugin-client'
 import { Badge, Button, Dialog, DialogTitle, EmptyState, HelmxIcon, List, ListRow, LoadingState, MobileSheet, ModalDialog, VirtualRows } from '@helmx/ui'
 import { useWebLocale } from '../i18n/use-web-locale.js'
@@ -11,6 +11,7 @@ import { ActivityEntry } from './ActivityEntry.js'
 import { Sunrise } from './Sunrise.js'
 import { useActivityCopy } from './activity-copy.js'
 import type { ActivityItem } from './activity-model.js'
+import { ConversationActivityContext, useConversationActivity, type ConversationActivity } from '../overview/use-conversation-activity.js'
 import { useActivity, useMarkRead, type Activity } from './use-activity.js'
 import './assistant-activity.css'
 
@@ -82,7 +83,17 @@ function ChangesDialog({ activity, close }: { activity: Activity; close: () => v
 }
 
 export function ChangesButton({ conversationId }: { conversationId?: number }) {
-  const activity = useActivity(conversationId)
+  const shared = useContext(ConversationActivityContext)
+  return shared && shared.scope?.id === conversationId ? <Changes sources={shared} /> : <StandaloneChanges conversationId={conversationId} />
+}
+
+function StandaloneChanges({ conversationId }: { conversationId?: number }) {
+  return <Changes sources={useConversationActivity(conversationId)} />
+}
+
+function Changes({ sources }: { sources: ConversationActivity }) {
+  const conversationId = sources.scope?.id
+  const activity = useActivity(sources)
   const [open, setOpen] = useState(false)
   const copy = useActivityCopy()
   const count = activity.scope && activity.directoryIssue ? '…' : activity.count
@@ -130,7 +141,7 @@ function RecentProjects({ directories }: Pick<Activity, 'directories'>) {
 }
 
 export function AssistantActivity() {
-  const activity = useActivity()
+  const activity = useActivity(useConversationActivity())
   const copy = useActivityCopy()
   const now = useSharedNowMs(true, 60_000)
   const [initialTime] = useState(Date.now)

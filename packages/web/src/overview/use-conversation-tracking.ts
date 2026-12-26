@@ -46,6 +46,6 @@ export function useConversationTracking(directories: readonly ConversationDirect
         })) attention.add(id)
       }
     }
-    return { tracking, attention }
-  }, [docs, directories, scope])
+    return { tracking, attention, ready: Object.keys(docs).length === sources.size }
+  }, [docs, directories, scope, sources])
 }

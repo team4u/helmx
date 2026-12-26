@@ -1244,3 +1244,37 @@ test('an unrelated directory revision keeps the active workbench report mounted 
     assert.ok(!document.querySelector('[role="dialog"]'))
   })
 })
+
+test('project preview ranks actual descendant requests before recent errors and pins the exact pending request', async () => {
+  const { GroupActivityHost } = await import('../src/overview/GroupActivityHost.js')
+  const h = setup()
+  h.port.groupActivity = GroupActivityHost
+  const first = makeAsk({ conversationId: 9, id: 'old', createdAt: 1, title: 'Earlier approval' })
+  const latest = makeAsk({ conversationId: 9, id: 'new', createdAt: 20, kind: 'question', title: 'Which platform?', inputSchema: { type: 'object', properties: { platform: { type: 'string', title: 'Which platform?' } } } })
+  const errors = [10, 11, 12].map(id => makeConversation(id, { status: 'error', lastError: 'Issue', updatedAt: 100 + id }))
+  const child = makeConversation(9, { parentConversationId: 2, ownedBy: 'helmx', pendingAskCount: 0 })
+  const jumps: unknown[] = []
+  h.port.openTarget = (target, options) => jumps.push([target, options?.askId])
+  h.store.updateLive(live => ({ ...live,
+    plugins: [...live.plugins, makePlugin({ id: pluginId })],
+    uiContributions: [...live.uiContributions, { pluginId, surface: 'sidebar.item', spec: { id: 'projects', label: 'Projects', target: 'screen:builtin:projects/projects',
+      conversationGroups: { doc: 'directory', label: 'Project', groupParam: 'projectId' } } }],
+    conversations: [conversation, { ...review, status: 'working', pendingAskCount: 0 }, child, ...errors], pendingAsks: [first, latest],
+  }))
+  await h.revise({ byConversation: { 1: 'alpha', 2: 'alpha', 10: 'alpha', 11: 'alpha', 12: 'alpha' } })
+  await h.withMount(<Panel conversation={conversation} />, async ({ container }) => {
+    const rows = () => Array.from(container.querySelectorAll('[data-conversation-id]'), el => el.getAttribute('data-conversation-id'))
+    assert.deepEqual(rows(), ['2', '12', '11'])
+    assert.match(container.textContent!, /Needs attention\s*4/)
+    assert.match(container.textContent!, /Which platform/)
+    await click('Answer')
+    assert.deepEqual(jumps, [['conversation:9', 'new']])
+    await act(async () => h.store.updateLive(live => ({ ...live, pendingAsks: [first] })))
+    assert.doesNotMatch(container.textContent!, /Which platform/)
+    await click('Review approval')
+    assert.deepEqual(jumps.at(-1), ['conversation:9', 'old'])
+    await act(async () => h.store.updateLive(live => ({ ...live, pendingAsks: [] })))
+    assert.deepEqual(rows(), ['12', '11', '10'])
+    assert.match(container.textContent!, /Needs attention\s*3/)
+  })
+})
