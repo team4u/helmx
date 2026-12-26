@@ -187,8 +187,8 @@ test('从汇报快照打开工作树和外部执行，无需查询当前运行',
   const events: string[] = []
   const h = createWorkflowHostHarness({
     conversationId: 1, locale: 'en', worktreeSlots: await loadWorktreeSlots('report-chg'),
-    externalExecutionSlot: ({ executionId, nodeId, agentType, status }) => e('button', {
-      onClick: () => events.push(`${agentType}/${nodeId}/${executionId}/${status}`),
+    externalExecutionSlot: ({ executionId, nodeId, agentType, status, onNavigate }) => e('button', {
+      onClick: () => { assert.ok(typeof onNavigate === 'function'); onNavigate(); events.push(`${agentType}/${nodeId}/${executionId}/${status}`) },
     }, 'Inspect execution'),
   })
   const entry = makeReportEntry({ report: { agentType: 'acp:runner', execution: {

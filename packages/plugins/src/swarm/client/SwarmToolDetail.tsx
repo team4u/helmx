@@ -73,9 +73,7 @@ function BoardReadDetails({ meta, t, locale, jump }: {
 }
 
 function WorktreeField({ id, mode, onClose }: { id: string; mode: 'member' | 'retained'; onClose: () => void }) {
-  return <>{code(id)}<span onClickCapture={onClose}>
-    <PluginSlot name="worktree-actions" inline slotProps={{ worktreeId: id, mode }} />
-  </span></>
+  return <>{code(id)}<PluginSlot name="worktree-actions" inline slotProps={{ worktreeId: id, mode, onNavigate: onClose }} /></>
 }
 
 function WorktreeDetails({ worktrees, total, title, t, onClose }: { worktrees: unknown; total: unknown; title: string; t: Translate; onClose: () => void }) {

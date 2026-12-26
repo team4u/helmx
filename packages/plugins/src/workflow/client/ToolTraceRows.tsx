@@ -42,13 +42,13 @@ function ReportExpandedBody({ view, parentId, close }: { view: BackgroundReportV
         ...(worktree ? [{ key: t(COPY.nodeKvWorktree), value: (
           <span className="flex-row-sm">
             <span className="mono">{worktree.branch} · {worktree.path}</span>
-            <span onClickCapture={close}><WorktreeSlots worktree={worktree} nodeId={nodeId} parentConversationId={parentId} trace /></span>
+            <WorktreeSlots worktree={worktree} nodeId={nodeId} parentConversationId={parentId} trace onNavigate={close} />
           </span>
         ) }] : []),
         ...(executionId ? [{ key: t(COPY.nodeKvExecution), value: (
           <span className="flex-row-sm">
             <span className="mono">{executionId}</span>
-            <span onClickCapture={close}><ExternalExecutionSlot executionId={executionId} agentType={view.agentType} label={view.name ?? view.runId} nodeId={nodeId} status={view.status} surface="trace" /></span>
+            <ExternalExecutionSlot executionId={executionId} agentType={view.agentType} label={view.name ?? view.runId} nodeId={nodeId} status={view.status} surface="trace" onNavigate={close} />
           </span>
         ) }] : []),
       ]} />

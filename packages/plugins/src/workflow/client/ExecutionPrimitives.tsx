@@ -41,9 +41,9 @@ export function RunModelBadges({ specs, max }: { specs: ReadonlyArray<ExecutionM
   )
 }
 
-export interface WorktreeSlotsProps { worktree?: WorktreeExecutionDescriptor; nodeId?: string; taskLabel?: string; parentConversationId?: number; trace?: boolean }
+export interface WorktreeSlotsProps { worktree?: WorktreeExecutionDescriptor; nodeId?: string; taskLabel?: string; parentConversationId?: number; trace?: boolean; onNavigate?: () => void }
 
-export function WorktreeSlots({ worktree, nodeId, taskLabel, parentConversationId, trace = false }: WorktreeSlotsProps): ReactNode {
+export function WorktreeSlots({ worktree, nodeId, taskLabel, parentConversationId, trace = false, onNavigate }: WorktreeSlotsProps): ReactNode {
   if (!worktree) return null
   return (
     <PluginSlot
@@ -52,20 +52,20 @@ export function WorktreeSlots({ worktree, nodeId, taskLabel, parentConversationI
       slotProps={{
         worktree: { path: worktree.path, branch: worktree.branch, ...(worktree.id !== undefined ? { id: worktree.id } : {}) },
         ...(nodeId !== undefined ? { nodeId } : {}),
-        ...(trace ? {} : { baseCommit: worktree.baseCommit, taskLabel: !isPlaceholderNodeLabel(taskLabel) ? taskLabel : undefined }),
+        ...(trace ? { onNavigate } : { baseCommit: worktree.baseCommit, taskLabel: !isPlaceholderNodeLabel(taskLabel) ? taskLabel : undefined }),
         parentConversationId,
       }}
     />
   )
 }
 
-export function ExternalExecutionSlot(props: { executionId: string; agentType?: string; label: string; nodeId?: string; status?: string; surface: 'card' | 'trace' }): ReactNode {
+export function ExternalExecutionSlot(props: { executionId: string; agentType?: string; label: string; nodeId?: string; status?: string; surface: 'card' | 'trace'; onNavigate?: () => void }): ReactNode {
   return (
     <PluginSlot
       name="external-execution-inspect"
       inline
       slotProps={{
-        executionId: props.executionId, label: props.label, surface: props.surface,
+        executionId: props.executionId, label: props.label, surface: props.surface, onNavigate: props.onNavigate,
         ...(props.agentType !== undefined ? { agentType: props.agentType } : {}),
         ...(props.nodeId !== undefined ? { nodeId: props.nodeId } : {}),
         ...(props.status !== undefined ? { status: props.status } : {}),

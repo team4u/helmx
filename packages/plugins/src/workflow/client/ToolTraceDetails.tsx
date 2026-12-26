@@ -104,9 +104,7 @@ export function SubagentToolDetail(props: ToolDetailProps): ReactNode {
           ...(externalId ? [{ key: t(COPY.nodeKvExecution), value: (
             <span className="flex-row-sm">
               <span className="mono">{externalId}</span>
-              <span onClickCapture={props.onClose}>
-                <ExternalExecutionSlot executionId={externalId} agentType={agentType} label={trace.title} nodeId={nodeId} status={executionStatus} surface="trace" />
-              </span>
+              <ExternalExecutionSlot executionId={externalId} agentType={agentType} label={trace.title} nodeId={nodeId} status={executionStatus} surface="trace" onNavigate={props.onClose} />
             </span>
           ) }] : []),
           ...(worktree === undefined && inputRec?.['isolation'] === 'worktree' ? [{ key: t(COPY.toolRequestedIsolation), value: t(COPY.nodeKvWorktree) }] : []),
@@ -119,9 +117,7 @@ export function SubagentToolDetail(props: ToolDetailProps): ReactNode {
       </ToolDetailSection>
       {worktree ? (
         <ToolDetailSection title={t(COPY.nodeKvWorktree)} actions={
-          <span onClickCapture={props.onClose}>
-            <WorktreeSlots worktree={worktree} nodeId={nodeId} parentConversationId={props.conversationId} trace />
-          </span>
+          <WorktreeSlots worktree={worktree} nodeId={nodeId} parentConversationId={props.conversationId} trace onNavigate={props.onClose} />
         }>
           <KvGrid items={[
             ...(worktree.branch ? [{ key: t(COPY.toolWorktreeBranch), value: <span className="mono">{worktree.branch}</span> }] : []),

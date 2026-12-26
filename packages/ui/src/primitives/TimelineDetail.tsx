@@ -7,7 +7,8 @@ import { Dialog, DialogTitle } from './Dialog.js'
 import { MobileSheet } from './MobileSheet.js'
 import { ModalDialog } from './ModalDialog.js'
 import { isPlainNavKey } from './roving-nav.js'
-import { hasSelectionInside } from './primitive-helpers.js'
+import { FloatingPortalContainerContext } from './floating-portal-container.js'
+import { hasSelectionInside, OverlayLayerContext, type OverlayLayer } from './primitive-helpers.js'
 import { TimelineRow, type TimelineRowProps } from './TimelineRow.js'
 
 export interface TimelineDetailProps {
@@ -98,12 +99,21 @@ export interface TimelineDetailRowProps extends Omit<TimelineRowProps, 'detail' 
   children: ReactNode | ((onClose: () => void) => ReactNode)
 }
 
+interface Outlet { element: HTMLDivElement; layer: OverlayLayer | null }
+
+// Portals keep the source plugin's context. Floating controls belong to the destination dialog.
+function DetailOutlet({ attach }: { attach: (value: Outlet | null) => void }) {
+  const layer = useContext(OverlayLayerContext)
+  const ref = useCallback((element: HTMLDivElement | null) => attach(element && { element, layer }), [attach, layer])
+  return <div ref={ref} />
+}
+
 interface DetailGroup {
   register: (id: string, button: HTMLButtonElement | null, title: string) => void
   open: (id: string, trigger: HTMLButtonElement) => void
   close: () => void
   selected?: string
-  outlet: HTMLDivElement | null
+  outlet: Outlet | null
 }
 const GroupContext = createContext<DetailGroup | null>(null)
 
@@ -116,7 +126,7 @@ export function TimelineDetailGroup({ children, previousLabel, nextLabel, onInsp
 }) {
   const [buttons] = useState(() => new Map<string, { button: HTMLButtonElement; title: string }>())
   const [selection, select] = useState<{ id: string; trigger: HTMLButtonElement } | null>(null)
-  const [outlet, setOutlet] = useState<HTMLDivElement | null>(null)
+  const [outlet, setOutlet] = useState<Outlet | null>(null)
   const register = useCallback((id: string, button: HTMLButtonElement | null, title: string) => {
     if (button) buttons.set(id, { button, title })
     else buttons.delete(id)
@@ -142,7 +152,7 @@ export function TimelineDetailGroup({ children, previousLabel, nextLabel, onInsp
         previousLabel, nextLabel, count: rows.length, index,
         onChange: index => select({ ...selection, id: rows[index]![0] }),
       } : undefined}>
-      <div ref={setOutlet} />
+      <DetailOutlet attach={setOutlet} />
     </TimelineDetail>}
   </>
 }
@@ -159,7 +169,11 @@ export function TimelineDetailRow({ detailTitle, children, ...row }: TimelineDet
   return <>
     <TimelineRow {...row} detail={{ label: title, triggerRef: attach, onOpen: group ? button => group.open(id, button) : setTrigger }} />
     {group?.selected === id && group.outlet && createPortal(
-      <GroupContext.Provider value={null}><UiScope>{body()}</UiScope></GroupContext.Provider>, group.outlet,
+      <OverlayLayerContext.Provider value={group.outlet.layer}>
+        <FloatingPortalContainerContext.Provider value={null}>
+          <GroupContext.Provider value={null}><UiScope>{body()}</UiScope></GroupContext.Provider>
+        </FloatingPortalContainerContext.Provider>
+      </OverlayLayerContext.Provider>, group.outlet.element,
     )}
     {trigger && <TimelineDetail trigger={trigger} onClose={close} title={title}>{body()}</TimelineDetail>}
   </>

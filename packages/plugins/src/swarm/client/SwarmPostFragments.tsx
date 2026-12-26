@@ -37,8 +37,8 @@ export function PostWorktreeLine({ snapshot, locale, onNavigate }: PostWorktreeL
     <div className="sw-panel-post-worktree flex-row-sm text-xs">
       <HelmxIcon name="git-branch" size={11} />
       <span className="truncate">{C.panelWorktreeSummary(snapshot, locale)}</span>
-      <span className="sw-panel-post-worktree-actions shrink-0" onClickCapture={onNavigate}>
-        <PluginSlot name="worktree-actions" inline slotProps={{ worktreeId: snapshot.worktreeId, ...(snapshot.branch !== undefined ? { branch: snapshot.branch } : {}), mode: 'snapshot' }} />
+      <span className="sw-panel-post-worktree-actions shrink-0">
+        <PluginSlot name="worktree-actions" inline slotProps={{ worktreeId: snapshot.worktreeId, ...(snapshot.branch !== undefined ? { branch: snapshot.branch } : {}), mode: 'snapshot', onNavigate }} />
       </span>
     </div>
   )
