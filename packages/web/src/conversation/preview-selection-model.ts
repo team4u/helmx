@@ -45,15 +45,14 @@ export function computeClickedLineRange(current: PreviewLineRange | undefined, c
   return current !== undefined && current.start === clickedLine && current.end === undefined ? null : { start: clickedLine }
 }
 
-export function formatPreviewLineSuffix(startLine?: number, endLine?: number): string {
-  if (startLine === undefined || !Number.isSafeInteger(startLine) || startLine <= 0) return ''
-  return endLine !== undefined && Number.isSafeInteger(endLine) && endLine > startLine ? `#L${startLine}-L${endLine}` : `#L${startLine}`
+function formatLineRange(start: number | undefined, end: number | undefined, prefix: string, separator: string): string {
+  if (start === undefined || !Number.isSafeInteger(start) || start <= 0) return ''
+  const tail = end !== undefined && Number.isSafeInteger(end) && end > start ? `${separator}${end}` : ''
+  return `${prefix}${start}${tail}`
 }
 
-export function formatPreviewDisplayRange(startLine?: number, endLine?: number): string {
-  if (startLine === undefined || !Number.isSafeInteger(startLine) || startLine <= 0) return ''
-  return endLine !== undefined && Number.isSafeInteger(endLine) && endLine > startLine ? `:${startLine}-${endLine}` : `:${startLine}`
-}
+export const formatPreviewLineSuffix = (start?: number, end?: number): string => formatLineRange(start, end, '#L', '-L')
+export const formatPreviewDisplayRange = (start?: number, end?: number): string => formatLineRange(start, end, ':', '-')
 
 function codeFence(text: string): string {
   let length = 3

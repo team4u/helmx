@@ -1,4 +1,4 @@
-import { splitSearchTerms, type OmniboxContextMatch, type OmniboxSurfaceContext } from '@helmx/protocol/browser'
+import { parseCanonicalId, splitSearchTerms, type OmniboxContextMatch, type OmniboxSurfaceContext } from '@helmx/protocol/browser'
 import { findPinyinHighlightSpans, matchChinesePinyin } from './pinyin.js'
 import {
   OMNIBOX_SCOPES, type HighlightSegment, type OmniboxEscapeAction, type OmniboxItem,
@@ -115,12 +115,6 @@ export function tokenizeOmniboxQuery(query: string): string[] {
   return splitSearchTerms(query).map((term) => term.toLowerCase())
 }
 
-export function parsePositiveIntStrict(raw: string): number | null {
-  if (!/^[1-9]\d*$/.test(raw)) return null
-  const value = Number(raw)
-  return Number.isSafeInteger(value) && value > 0 ? value : null
-}
-
 export function parseOmniboxQuery(raw: string, selectedScope: OmniboxScope): ParsedOmniboxQuery {
   const trimmed = raw.trim()
   let prefixMode: OmniboxPrefixMode = null
@@ -137,8 +131,8 @@ export function parseOmniboxQuery(raw: string, selectedScope: OmniboxScope): Par
     searchText,
     searchLower: searchText.toLowerCase(),
     tokens,
-    exactConversationId: prefixMode === '#' && !/\s/.test(trimmed) ? parsePositiveIntStrict(trimmed.slice(1)) : null,
-    numericId: prefixMode === null ? parsePositiveIntStrict(trimmed) : null,
+    exactConversationId: prefixMode === '#' && !/\s/.test(trimmed) ? (parseCanonicalId(trimmed.slice(1)) ?? null) : null,
+    numericId: prefixMode === null ? (parseCanonicalId(trimmed) ?? null) : null,
     hasSettingIntent: tokens.some((tok) => SETTING_INTENT_TOKENS.has(tok)),
   }
 }

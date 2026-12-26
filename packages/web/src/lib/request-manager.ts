@@ -1,3 +1,4 @@
+import { parseCanonicalId } from '@helmx/protocol/browser'
 import type { ConversationWatermark } from './sync-watermarks.js'
 
 export const FAILED_DOC_RETRY_COOLDOWN_MS = 30_000
@@ -5,10 +6,7 @@ export const isAbortError = (err: unknown): boolean => err !== null && typeof er
 
 function parseConversationDetailKey(key: string): number | undefined {
   if (!key.startsWith('conversation:')) return undefined
-  const raw = key.slice('conversation:'.length)
-  if (!/^[1-9]\d*$/.test(raw)) return undefined
-  const id = Number(raw)
-  return Number.isSafeInteger(id) && id > 0 ? id : undefined
+  return parseCanonicalId(key.slice('conversation:'.length))
 }
 
 export interface ControlledRequestContext { signal: AbortSignal; isStale: () => boolean; release: () => void }

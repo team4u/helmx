@@ -1,5 +1,4 @@
-import type { ConversationEntry } from '@helmx/protocol/browser'
-import { parsePositiveEntryId } from './fork-context-model.js'
+import { parseCanonicalId, type ConversationEntry } from '@helmx/protocol/browser'
 import { buildActiveEntryIndex, resolveAssistantAnchorEntry } from './timeline-entries.js'
 
 function element(node: Node) {
@@ -21,7 +20,7 @@ export function extractMessageSelection(container: HTMLElement, selection: Selec
   // A turn can start with tool calls and its DOM anchor can be a non-numeric steered fragment key.
   // A streaming answer may only have IDs for earlier tool calls. Cite the conversation until it settles.
   let id: number | undefined
-  if (turnKey === undefined) id = parsePositiveEntryId(entryId)
+  if (turnKey === undefined) id = parseCanonicalId(entryId)
   else if (!turnLive) {
     const ids = (entryIds ?? entryId ?? '').split(',').map(Number)
     id = resolveAssistantAnchorEntry(ids, buildActiveEntryIndex(entries))?.id

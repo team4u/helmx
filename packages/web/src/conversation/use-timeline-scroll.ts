@@ -1,11 +1,11 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { DISCLOSURE_SCROLLING_ATTR, useReadingPosition } from '@helmx/ui'
-import type { ConversationEntry, ConversationLive, ConversationSummary } from '@helmx/protocol/browser'
+import { parseCanonicalId, type ConversationEntry, type ConversationLive, type ConversationSummary } from '@helmx/protocol/browser'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { errorText } from '../lib/error-text.js'
 import { useHelmxExternalStore, useStoreActions } from '../lib/store-context.js'
 import { useStableCallback } from '../lib/use-stable-callback.js'
-import { isEntryInInheritedForkContext, parsePositiveEntryId } from './fork-context-model.js'
+import { isEntryInInheritedForkContext } from './fork-context-model.js'
 import type { OutlineAnchor } from './outline-model.js'
 import { entryAnchorId, timelineAnchorId } from './timeline-entries.js'
 import { resolveCharsPerLine } from './timeline-containment-model.js'
@@ -102,7 +102,7 @@ export function useTimelineScroll({
   })
   const { pending, isPending } = reading
   const reveal = useStableCallback((entryId: string) => {
-    if (!isForkFolded || !(isEntryInInheritedForkContext(parsePositiveEntryId(entryId), forkPartition.anchorEntryId) ||
+    if (!isForkFolded || !(isEntryInInheritedForkContext(parseCanonicalId(entryId), forkPartition.anchorEntryId) ||
       forkPartition.inheritedItems.some(item => timelineAnchorId(item) === entryId))) return false
     setForkCollapsed(false)
     return true

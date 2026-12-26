@@ -17,6 +17,7 @@ import type { GroupedUiSpecs, RightStageFrame } from '../lib/types.js'
 import type { ConversationBackgroundIndex } from '../shell/conversation-status-model.js'
 import { COMPACT_WORKBENCH_SPLIT_RATIO, DEFAULT_SPLIT_RATIO } from '../shell/split-ratio-model.js'
 import { extractScreenTitleParamBasename, resolveConversationTabStatus } from '../shell/workspace-tabs-model.js'
+import { formatPreviewDisplayRange } from './preview-selection-model.js'
 
 export interface ResolvedWorkbenchPanelMeta { layout: WorkbenchPanelLayout; preferredWidth: WorkbenchPanelWidth; spec?: WorkbenchPanelSpec }
 export interface RightFrameParentInfo { readonly parentId: number; readonly label: string }
@@ -91,11 +92,6 @@ export function resolveRightFrameIcon(frame: RightStageFrame, groupedUi?: Pick<G
   return STATIC_FRAME_ICONS[frame.kind] ?? 'layout-grid'
 }
 
-function formatLineRangeSuffix(startLine?: number, endLine?: number): string {
-  if (startLine === undefined || !Number.isSafeInteger(startLine) || startLine <= 0) return ''
-  return endLine !== undefined && Number.isSafeInteger(endLine) && endLine > startLine ? `:${startLine}-${endLine}` : `:${startLine}`
-}
-
 export function resolveRightFrameLabel({
   frame, conversations, activeConversationDetailTitle, primaryConversationId, artifactNames, groupedUi, locale, t,
 }: {
@@ -136,7 +132,7 @@ export function resolveRightFrameLabel({
 }
 
 export function resolveRightFrameTitle({ frame, label }: { frame: RightStageFrame; label: string }): string {
-  if (frame.kind === 'file') return `${frame.path.trim()}${formatLineRangeSuffix(frame.startLine, frame.endLine)}`
+  if (frame.kind === 'file') return `${frame.path.trim()}${formatPreviewDisplayRange(frame.startLine, frame.endLine)}`
   return frame.kind === 'artifact' ? frame.artifactId : label
 }
 

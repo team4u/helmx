@@ -1,14 +1,8 @@
-import { isPlainObject, isPrototypeParamKey, type DraftScope } from '@helmx/protocol/browser'
+import { encodeNavigationSegment as encodeSegment, parsePositiveSafeInt, isPlainObject, isPrototypeParamKey, type DraftScope } from '@helmx/protocol/browser'
 import type { ResolvedTarget } from './types.js'
 
-export const encodeSegment = (value: string): string => encodeURIComponent(value).replace(/%3A/gi, ':')
 export const decodeSegment = (value: string): string | null => {
   try { const d = decodeURIComponent(value); return d === '' ? null : d } catch { return null }
-}
-export const parsePositiveInt = (raw: string): number | null => {
-  if (!/^\d+$/.test(raw)) return null
-  const n = Number(raw)
-  return Number.isSafeInteger(n) && n > 0 ? n : null
 }
 
 const singleDecoded = (raw: string): string | null => (!raw || raw.includes('/') ? null : decodeSegment(raw))
@@ -56,7 +50,7 @@ export function parseAgentSlot(raw: string): AgentTarget | null {
 export function parseTargetValue(raw: string): ResolvedTarget | null {
   if (raw === 'assistant') return { kind: 'assistant' }
   if (raw === 'overview') return { kind: 'overview' }
-  if (raw.startsWith('c/')) { const id = parsePositiveInt(raw.slice(2)); return id !== null ? { kind: 'conversation', conversationId: id } : null }
+  if (raw.startsWith('c/')) { const id = parsePositiveSafeInt(raw.slice(2)); return id !== null ? { kind: 'conversation', conversationId: id } : null }
   if (raw.startsWith('a/')) return parseAgentSlot(raw.slice(2))
   if (raw.startsWith('views/')) {
     const parts = raw.slice(6).split('/')

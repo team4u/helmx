@@ -16,10 +16,16 @@ const ARTIFACT_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/
 export const isPrototypeParamKey = (key: string): boolean => PROTOTYPE_PARAM_KEY_RE.test(key)
 export const encodeNavigationSegment = (value: string): string => encodeURIComponent(value).replace(/%3A/gi, ':')
 
-function parsePositiveSafeInt(raw: string): number | null {
+export function parsePositiveSafeInt(raw: string): number | null {
   if (!POSITIVE_INT_RE.test(raw)) return null
   const value = Number(raw)
   return Number.isSafeInteger(value) && value > 0 ? value : null
+}
+
+/** Stored keys and exact ID searches require canonical decimal spelling. URL segments may have leading zeros. */
+export function parseCanonicalId(raw: string | undefined): number | undefined {
+  if (raw === undefined || raw.startsWith('0')) return undefined
+  return parsePositiveSafeInt(raw) ?? undefined
 }
 
 /** Strictly parse `k1=v1&k2=v2` query string (`undefined` when empty, `null` when invalid). */

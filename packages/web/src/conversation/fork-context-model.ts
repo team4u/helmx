@@ -4,8 +4,6 @@ import { timelineEntryIds } from './timeline-entries.js'
 import { isQueuedTimelineItem } from './timeline-input.js'
 import type { TimelineItem } from './timeline-model.js'
 
-const POSITIVE_INT_RE = /^[1-9]\d*$/
-
 export interface ForkContextPartition {
   readonly anchorEntryId: number | undefined
   readonly inheritedItems: ReadonlyArray<TimelineItem>
@@ -15,12 +13,6 @@ export interface ForkContextPartition {
 export interface ForkContextCollapseGuard {
   readonly isWorking: boolean
   readonly sendingPending?: boolean
-}
-
-export function parsePositiveEntryId(raw: string | undefined): number | undefined {
-  if (raw === undefined || !POSITIVE_INT_RE.test(raw)) return undefined
-  const n = Number(raw)
-  return Number.isSafeInteger(n) && n > 0 ? n : undefined
 }
 
 export function resolveForkAnchorEntryId(forkedFrom: ConversationForkSource | undefined): number | undefined {

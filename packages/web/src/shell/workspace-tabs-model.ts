@@ -1,4 +1,5 @@
 import {
+  parseCanonicalId,
   resolveLocalizedText,
   type ConversationSummary,
   type HelmxLocale,
@@ -187,12 +188,6 @@ const remapRecordKeys = <V>(rec: Readonly<Record<string, V>>, rekeyed: ReadonlyM
   return out
 }
 
-function parsePositiveConversationId(raw: string): number | null {
-  if (!/^[1-9]\d*$/.test(raw)) return null
-  const id = Number(raw)
-  return Number.isSafeInteger(id) && id > 0 ? id : null
-}
-
 function isCleanIdentifierSegment(value: string): boolean {
   if (value === '' || value.trim() !== value || isPrototypeParamKey(value)) return false
   for (let i = 0; i < value.length; i++) {
@@ -344,8 +339,8 @@ export function parseWorkspaceTabKeyToTarget(key: string): ResolvedTarget | null
   if (key === 'assistant') return { kind: 'assistant' }
   if (key === 'overview') return { kind: 'overview' }
   if (key.startsWith('c/')) {
-    const id = parsePositiveConversationId(key.slice(2))
-    return id !== null ? { kind: 'conversation', conversationId: id } : null
+    const id = parseCanonicalId(key.slice(2))
+    return id !== undefined ? { kind: 'conversation', conversationId: id } : null
   }
   if (key.startsWith('agent:')) {
     const agent = parseAgentSlot(key.slice(6))
@@ -518,7 +513,7 @@ export function buildWorkspaceTabItem(
   activeKey?: string,
 ): TabStripItem {
   if (key.startsWith('c/')) {
-    const id = parsePositiveConversationId(key.slice(2)) ?? 0
+    const id = parseCanonicalId(key.slice(2)) ?? 0
     const conv = conversationIndex(catalog.conversations).get(id)
     const fallback = catalog.t('conv.labelWithId', { id })
     const label = conv ? conv.title.trim() || fallback : persistedLabel?.trim() || fallback
@@ -616,8 +611,8 @@ const isConversationPruned = (id: number, catalog: WorkspaceTabsCatalog): boolea
 
 export function isWorkspaceTabKeyPruned(key: string, catalog: WorkspaceTabsCatalog): boolean {
   if (key.startsWith('c/')) {
-    const id = parsePositiveConversationId(key.slice(2))
-    return id === null || isConversationPruned(id, catalog)
+    const id = parseCanonicalId(key.slice(2))
+    return id === undefined || isConversationPruned(id, catalog)
   }
   if (key.startsWith('screen:')) {
     const parsed = parseScreenTabKey(key)
@@ -779,8 +774,8 @@ function settleTabs(
     if (target) targets[key] = target
     const dynamic = meta?.get(key)
     const editing = key === change.edited
-    const id = key.startsWith('c/') ? parsePositiveConversationId(key.slice(2)) : null
-    const conv = id !== null ? conversationIndex(catalog.conversations).get(id) : undefined
+    const id = key.startsWith('c/') ? parseCanonicalId(key.slice(2)) : undefined
+    const conv = id !== undefined ? conversationIndex(catalog.conversations).get(id) : undefined
     const label = (editing && dynamic?.title?.trim()) || prev.persistedLabels[key]
     if (label !== undefined && !(change.reconcile && (conv || parseBaseScreenEntry(key, catalog.groupedUi.screens)))) labels[key] = label
     let preview = tab.preview
@@ -1102,8 +1097,8 @@ function resolveScreenTabSubtitleParts(key: string, catalog: WorkspaceTabsCatalo
 
 export function resolveWorkspaceTabSubtitle(key: string, catalog: WorkspaceTabsCatalog): string | undefined {
   if (key.startsWith('c/')) {
-    const id = parsePositiveConversationId(key.slice(2))
-    const conv = id !== null ? conversationIndex(catalog.conversations).get(id) : undefined
+    const id = parseCanonicalId(key.slice(2))
+    const conv = id !== undefined ? conversationIndex(catalog.conversations).get(id) : undefined
     return conv ? resolveAgentProfileLabel(conv.profileId, catalog).trim() || undefined : undefined
   }
   if (key.startsWith('screen:')) {

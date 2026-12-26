@@ -1,4 +1,4 @@
-import type { DraftScope, SidebarItemSpec } from '@helmx/protocol/browser'
+import { isRecord, parseCanonicalId, type DraftScope, type SidebarItemSpec } from '@helmx/protocol/browser'
 
 export interface ConversationGroup {
   id: string
@@ -9,7 +9,6 @@ export interface ConversationGroup {
   archived?: boolean
 }
 
-const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value)
 const nonBlank = (value: unknown): value is string => typeof value === 'string' && !!value.trim()
 const isGroup = (value: unknown): value is ConversationGroup => isRecord(value) && nonBlank(value.id) && nonBlank(value.label)
   && ['profileId', 'nodeId', 'cwd'].every((field) => value[field] === undefined || nonBlank(value[field]))
@@ -33,9 +32,10 @@ export function readGroupDirectory(doc: unknown): GroupDirectory | undefined {
   }
   const byConversation = new Map<number, ConversationGroup>()
   for (const [key, id] of Object.entries(doc.byConversation)) {
-    if (typeof id !== 'string' || !/^[1-9]\d*$/.test(key) || !Number.isSafeInteger(Number(key))) return
+    const conversationId = parseCanonicalId(key)
+    if (typeof id !== 'string' || conversationId === undefined) return
     const group = groups.get(id)
-    if (group) byConversation.set(Number(key), group)
+    if (group) byConversation.set(conversationId, group)
   }
   const directory = { groups, byConversation }
   directories.set(doc, directory)

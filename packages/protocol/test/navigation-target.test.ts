@@ -1,8 +1,18 @@
 import assert from 'node:assert/strict'
 import { describe, test } from 'vitest'
-import { formatNavigationTargetHash, parseNavigationTarget, parseScreenTargetQuery } from '../src/navigation-target.js'
+import { formatNavigationTargetHash, parseCanonicalId, parsePositiveSafeInt, parseNavigationTarget, parseScreenTargetQuery } from '../src/navigation-target.js'
 
 describe('navigation-target pure codec', () => {
+  test('URL segments and canonical IDs differ only on leading zeros', () => {
+    assert.equal(parsePositiveSafeInt('007'), 7)
+    assert.equal(parseCanonicalId('007'), undefined)
+    assert.equal(parseCanonicalId('7'), 7)
+    for (const raw of ['', '0', '+1', '-1', ' 1', '1e2', '1.1', '9007199254740992']) {
+      assert.equal(parsePositiveSafeInt(raw), null)
+      assert.equal(parseCanonicalId(raw), undefined)
+    }
+  })
+
   test('parses valid explicit-scheme navigation targets across plugins, conversations, agents, and artifacts', () => {
     const cases: Array<[string, ReturnType<typeof parseNavigationTarget>]> = [
       ['screen:builtin:notes/library?vault=archive&path=inbox%2F2026-12%2F%E7%AC%94%E8%AE%B0%201.md', { kind: 'screen', pluginId: 'builtin:notes', screenId: 'library', params: { vault: 'archive', path: 'inbox/2026-12/笔记 1.md' } }],

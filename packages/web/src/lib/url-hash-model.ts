@@ -1,14 +1,13 @@
-import { CONVERSATION_ENTRY_QUERY_KEY, normalizeTargetPath, pathRulesForShape, targetPathShape } from '@helmx/protocol/browser'
+import { CONVERSATION_ENTRY_QUERY_KEY, encodeNavigationSegment, parsePositiveSafeInt, PRIMARY_SCREEN_PARAM_PREFIX, normalizeTargetPath, pathRulesForShape, targetPathShape } from '@helmx/protocol/browser'
 import {
   isOpeningCenterDrawer, isSameRightStageFrame, isSkillsScopeChanged, isValidRightTabToken,
   normalizeRightStageFrame, normalizeWorkbenchTab, shouldPushRightStageFrameHistory,
   type RightStageFrame,
 } from './right-stage-model.js'
-import { decodeSegment, encodeSegment, formatTargetValue, parsePositiveInt, parseTargetValue } from './target-path-model.js'
+import { decodeSegment, formatTargetValue, parseTargetValue } from './target-path-model.js'
 import { isPrototypeParamKey, isSameResolvedTarget, SCREEN_PARAM_KEY_PATTERN, type ActiveModal, type ResolvedTarget } from './types.js'
 
 export const SYMMETRIC_BACK_FALLBACK_MS = 120
-export const PRIMARY_SCREEN_PARAM_PREFIX = 'sp.'
 export const SPLIT_SCREEN_PARAM_PREFIX = 'ssp.'
 
 export interface WorkspaceLocationState {
@@ -53,9 +52,9 @@ function normalizeHashWorkspacePath(raw: string): string | null {
 
 function parseHashLineRange(raw: string | null): { startLine?: number; endLine?: number } {
   const match = raw ? /^(\d+)(?:-(\d+))?$/.exec(raw) : null
-  const startLine = match ? parsePositiveInt(match[1]!) : null
+  const startLine = match ? parsePositiveSafeInt(match[1]!) : null
   if (startLine === null) return {}
-  const endLine = match![2] !== undefined ? parsePositiveInt(match![2]) : null
+  const endLine = match![2] !== undefined ? parsePositiveSafeInt(match![2]) : null
   return endLine !== null && endLine >= startLine ? { startLine, endLine } : { startLine }
 }
 
@@ -99,7 +98,7 @@ function formatScreenParams(t: ResolvedTarget | RightStageFrame, prefix: string)
  */
 const parseConversationEntryParam = (params: URLSearchParams): number | undefined => {
   const raw = params.getAll(CONVERSATION_ENTRY_QUERY_KEY)
-  return raw.length === 1 ? (parsePositiveInt(raw[0]!) ?? undefined) : undefined
+  return raw.length === 1 ? (parsePositiveSafeInt(raw[0]!) ?? undefined) : undefined
 }
 
 const formatConversationEntryParam = (t: { kind: string; entryId?: number }): Array<[string, string]> =>
@@ -149,7 +148,7 @@ export function formatRightFrameToken(frame: RightStageFrame, opts?: { includeSc
     return `file@${frame.conversationId}?${q.toString()}`
   }
   if (frame.kind === 'artifact') {
-    const base = `artifact/${encodeSegment(frame.artifactId.trim())}`
+    const base = `artifact/${encodeNavigationSegment(frame.artifactId.trim())}`
     return frame.conversationId !== undefined && Number.isSafeInteger(frame.conversationId) && frame.conversationId > 0 ? `${base}?conv=${frame.conversationId}` : base
   }
   const base = frame.kind === 'workbench'
@@ -165,17 +164,17 @@ export function parseRightFrameToken(raw: string): RightStageFrame | null {
   const { path, params } = tokenParts(raw)
   if (path.startsWith('wb@') || path.startsWith('wb/')) {
     const slash = path.indexOf('/')
-    const conversationId = path.startsWith('wb@') ? parsePositiveInt(path.slice(3, slash)) : undefined
+    const conversationId = path.startsWith('wb@') ? parsePositiveSafeInt(path.slice(3, slash)) : undefined
     const tab = path.slice(slash + 1)
     if (slash < 0 || conversationId === null || !isValidRightTabToken(tab)) return null
     const values = extractScreenParams(params, SPLIT_SCREEN_PARAM_PREFIX)
     return { kind: 'workbench', tab: normalizeWorkbenchTab(tab), ...(conversationId && { conversationId }), ...(values && { params: values }) }
   }
-  if (path.startsWith('file@')) return fileTarget('file', parsePositiveInt(path.slice(5)), params)
+  if (path.startsWith('file@')) return fileTarget('file', parsePositiveSafeInt(path.slice(5)), params)
   if (path.startsWith('artifact/')) {
     const segment = path.slice(9)
     const artifactId = !segment.includes('/') && decodeSegment(segment)
-    const conversationId = parsePositiveInt(params.get('conv') ?? '')
+    const conversationId = parsePositiveSafeInt(params.get('conv') ?? '')
     return artifactId ? { kind: 'artifact', artifactId, ...(conversationId && { conversationId }) } : null
   }
   const target = parseTargetValue(path)
@@ -192,7 +191,7 @@ function parseActiveModal(params: URLSearchParams): ActiveModal {
   if (!key || !Object.hasOwn(MODAL_KEY_TO_KIND, key)) return null
   const kind = MODAL_KEY_TO_KIND[key as keyof typeof MODAL_KEY_TO_KIND]
   const subId = params.get('id') || undefined
-  const cid = parsePositiveInt(params.get('conv') ?? '')
+  const cid = parsePositiveSafeInt(params.get('conv') ?? '')
   if (kind === 'artifact-preview') return subId ? { kind, artifactId: subId, ...(cid !== null ? { conversationId: cid } : {}) } : null
   if (kind === 'skill-preview') return subId ? { kind, skillId: subId, ...(cid !== null ? { conversationId: cid } : {}) } : null
   return fileTarget(kind, cid, params)
