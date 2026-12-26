@@ -79,6 +79,41 @@ describe('timeline-outline-calibration', () => {
     assert.equal(calls.length, 1)
   })
 
+  test('等待展开的目标让位给新跳转和键盘翻页', async () => {
+    const calls = stubScrollIntoView()
+    const deferred = (tick: number) => ({ entries, outlineScrollRequest: { entryId: '2', cardId: 'pending', tick } })
+    const { scroller } = await timeline.renderTimeline(deferred(1))
+    await timeline.rerenderTimeline({ entries, outlineScrollRequest: { entryId: '1', tick: 2 } })
+    raf.flush(8)
+    assert.deepEqual(calls.map(node => node.dataset.entryId), ['1'])
+    await timeline.rerenderTimeline(deferred(3))
+    act(() => { scroller.dispatchEvent(new KeyboardEvent('keydown', { key: 'PageDown' })) })
+    raf.flush(8)
+    assert.equal(calls.length, 1)
+  })
+
+  test('触控笔按下取消校准，随后用户滚动的位置不会被校正', async () => {
+    stubScrollIntoView()
+    const view = await locate('outline', () => 300)
+    view.flush(2)
+    act(() => { view.scroller.dispatchEvent(new PointerEvent('pointerdown', { pointerType: 'pen' })) })
+    view.expectWrites(60, [])
+  })
+
+  test('大纲定位中收到输入时仍以目标标题为准', async () => {
+    stubScrollIntoView()
+    const view = await locate('outline', () => 300)
+    await timeline.rerenderTimeline({ ...outline(), entries: [...entries, hEntry(3, '新输入')] })
+    view.expectWrites(8, [300])
+  })
+
+  test('StrictMode 重连后仍会执行尚未落点的大纲跳转', async () => {
+    const calls = stubScrollIntoView()
+    await timeline.renderTimeline({ strict: true, entries, outlineScrollRequest: { entryId: '2', cardId: 'pending', tick: 1 } })
+    raf.flush(2)
+    assert.deepEqual(calls.map(node => node.dataset.entryId), ['2'])
+  })
+
   test('换会话取消旧校准，新会话校准不被误杀', async () => {
     stubScrollIntoView()
     const view = await locate('initial', () => -30)
