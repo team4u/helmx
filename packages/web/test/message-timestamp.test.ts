@@ -6,8 +6,7 @@ import type { ConversationEntry } from '@helmx/protocol'
 import { formatFullTimestamp, formatMessageTime, formatTokens } from '../src/lib/format.js'
 import { createServerClock } from '../src/lib/server-clock.js'
 import { buildTimelineItems, type AssistantTurn, type HumanInputItem } from '../src/conversation/timeline-model.js'
-import { presentAssistantTurn } from '../src/conversation/tool-execution-model.js'
-import { summarizeStepGroup } from '../src/conversation/tool-body-model.js'
+import { isProcessStep, presentAssistantTurn, summarizeProcess } from '../src/conversation/turn-presentation.js'
 import { makeConversation, makeTestStore as makeMockStore } from './helpers/fixtures.js'
 import { HostStoreProviders } from './helpers/host-store.js'
 
@@ -128,9 +127,9 @@ test('执行过程耗时归属、跨阶段去重、toolView 拆分、非法/负�
       ...(visible ? [{ type: 'text', text: '回答正文' }] : []),
     ]
     const turn = firstTurn([processEntry({ id: 1, timestamp: t0, durationMs: model, content }), resultEntry(2, 'c1', { durationMs: tool })])
-    const { steps } = presentAssistantTurn(turn)
+    const steps = presentAssistantTurn(turn).process.filter(isProcessStep)
     assert.deepEqual(steps.map(step => step.kind === 'thinking' ? step.thinking.responseDurationMs : step.tool.durationMs), [...durations, tool])
-    const summary = summarizeStepGroup(steps)
+    const summary = summarizeProcess(steps)
     assert.equal('modelDurationMs' in summary, !visible)
     assert.deepEqual([summary.modelDurationMs, summary.toolDurationMs], [durations[0], tool])
     assert.deepEqual([turn.durationMs, turn.modelDurationMs, turn.toolDurationMs], [model + tool, model, tool])
@@ -144,10 +143,10 @@ test('执行过程耗时归属、跨阶段去重、toolView 拆分、非法/负�
     processEntry({ id: 4, timestamp: t0 + 2300, durationMs: 2000, content: [{ type: 'thinking', thinking: '第二轮' }, bash('c2')] }),
     resultEntry(5, 'c2', { durationMs: 700 }),
   ])
-  const { steps, processBlocks, copyText } = presentAssistantTurn(splitTurn)
+  const { process: steps, copyText } = presentAssistantTurn(splitTurn)
   assert.equal(copyText, '中间说明')
-  assert.deepEqual(processBlocks.map(block => block.kind), ['thinking', 'tool', 'thinking', 'tool'])
-  const s1 = summarizeStepGroup(steps.slice(0, 2)), s2 = summarizeStepGroup(steps.slice(2))
+  assert.deepEqual(steps.map(block => block.kind), ['thinking', 'tool', 'thinking', 'tool'])
+  const s1 = summarizeProcess(steps.slice(0, 2)), s2 = summarizeProcess(steps.slice(2))
   assert.deepEqual([steps.length, s1.modelDurationMs, s1.toolDurationMs, s2.modelDurationMs, s2.toolDurationMs, splitTurn.modelDurationMs, splitTurn.toolDurationMs, splitTurn.durationMs],
     [4, 1000, 500, 2000, 700, 3800, 1200, 5000])
 
@@ -156,9 +155,9 @@ test('执行过程耗时归属、跨阶段去重、toolView 拆分、非法/负�
     processEntry({ id: 1, timestamp: t0, durationMs: 1500, content: [{ type: 'thinking', thinking: '派发' }, { type: 'toolCall', id: 'c1', name: 'special', arguments: {} }] }),
     resultEntry(2, 'c1', { toolName: 'special', durationMs: 300 }),
   ], { toolViews: [{ pluginId: 'builtin:test', spec: { id: 'special-view', toolNames: ['special'], placement: 'answer', client: { module: 'index.tsx', export: 'Card' } } }] })[0] as AssistantTurn
-  const { steps: tvSteps, visibleBlocks } = presentAssistantTurn(tvTurn)
+  const { process: tvSteps, answer } = presentAssistantTurn(tvTurn)
   assert.ok(tvSteps.length === 1 && tvSteps[0]?.kind === 'thinking' && tvSteps[0].thinking.responseDurationMs === 1500)
-  assert.ok(visibleBlocks.length === 1 && visibleBlocks[0]?.kind === 'tool' && visibleBlocks[0].tool.durationMs === 300)
+  assert.ok(answer.length === 1 && answer[0]?.kind === 'tool' && answer[0].tool.durationMs === 300)
 
   // Invalid / missing / negative durations
   for (const bad of [Number.NaN, -5, 0, Number.POSITIVE_INFINITY, undefined]) {
@@ -166,28 +165,28 @@ test('执行过程耗时归属、跨阶段去重、toolView 拆分、非法/负�
       processEntry({ id: 1, timestamp: t0, durationMs: bad, content: [{ type: 'thinking', thinking: '思考' }, bash()] }),
       resultEntry(2, 'c1', { durationMs: 100 }),
     ])[0] as AssistantTurn)
-    assert.equal((g.steps[0] as { thinking: { responseDurationMs?: number } }).thinking.responseDurationMs, undefined)
-    assert.equal(summarizeStepGroup(g.steps).toolDurationMs, 100)
+    assert.equal((g.process[0] as { thinking: { responseDurationMs?: number } }).thinking.responseDurationMs, undefined)
+    assert.equal(summarizeProcess(g.process).toolDurationMs, 100)
   }
   const negG = presentAssistantTurn(firstTurn([
     processEntry({ id: 1, timestamp: t0, durationMs: 900, content: [{ type: 'thinking', thinking: '思考' }, bash()] }),
     resultEntry(2, 'c1', { durationMs: -50 }),
   ]))
-  assert.deepEqual([(negG.steps[1] as { tool: { durationMs?: number } }).tool.durationMs, 'toolDurationMs' in summarizeStepGroup(negG.steps)], [undefined, false])
+  assert.deepEqual([(negG.process[1] as { tool: { durationMs?: number } }).tool.durationMs, 'toolDurationMs' in summarizeProcess(negG.process)], [undefined, false])
 
   // Parallel & sequential cumulative sums
-  const parSum = summarizeStepGroup(presentAssistantTurn(firstTurn([
+  const parSum = summarizeProcess(presentAssistantTurn(firstTurn([
     processEntry({ id: 1, timestamp: t0, durationMs: 800, content: [{ type: 'thinking', thinking: '并行' }, bash(), bash('c2')] }),
     resultEntry(2, 'c1', { durationMs: 5000 }), resultEntry(3, 'c2', { durationMs: 5000 }),
-  ])).steps)
+  ])).process)
   assert.deepEqual([parSum.modelDurationMs, parSum.toolDurationMs], [800, 10000])
 
-  const seqSum = summarizeStepGroup(presentAssistantTurn(firstTurn([
+  const seqSum = summarizeProcess(presentAssistantTurn(firstTurn([
     processEntry({ id: 1, timestamp: t0, durationMs: 800, content: [{ type: 'thinking', thinking: '顺序' }, bash()] }),
     resultEntry(2, 'c1'),
     processEntry({ id: 3, timestamp: t0 + 1000, durationMs: 400, content: [{ type: 'thinking', thinking: '继续' }, bash('c2')] }),
     resultEntry(4, 'c2', { durationMs: 1200 }),
-  ])).steps)
+  ])).process)
   assert.deepEqual([seqSum.modelDurationMs, seqSum.toolDurationMs], [1200, 1200])
 })
 

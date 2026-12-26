@@ -19,7 +19,7 @@ import {
 } from './edit-diff-model.js'
 import { useWorkspaceFileOpener, workspaceFileRequestKey } from './preview-blob-hooks.js'
 import { PluginUiView } from '../ui/PluginUiView.js'
-import { isToolFailed } from './tool-execution-model.js'
+import { isToolFailed } from './tool-placement.js'
 import { buildToolViewProps, type ToolTrace } from './timeline-model.js'
 import { redactDisplayText } from './credential-patterns.js'
 import {

@@ -1,5 +1,5 @@
 /** Timeline render-containment & viewport reading-anchor pure-function layer (zero React/DOM deps). */
-import { presentAssistantTurn } from './tool-execution-model.js'
+import { presentAssistantTurn } from './turn-presentation.js'
 import { isQueuedTimelineItem, type TimelineItem } from './timeline-model.js'
 
 export type ContainmentBucket = 'xs' | 'sm' | 'md' | 'lg'
@@ -45,9 +45,9 @@ export function estimateContainmentBucket(item: TimelineItem, options?: Containm
     return bucketByHeight(lines * LINE_HEIGHT_PX + attachmentHeight + HUMAN_CHROME_PX)
   }
   // Offscreen history reserves one disclosure for the entire process, regardless of its length.
-  const { visibleBlocks, processBlocks } = (options?.presentationFor ?? presentAssistantTurn)(item)
-  let chars = 0, rows = processBlocks.length ? 1 : 0
-  for (const seg of visibleBlocks) {
+  const { answer, process } = (options?.presentationFor ?? presentAssistantTurn)(item)
+  let chars = 0, rows = process.length ? 1 : 0
+  for (const seg of answer) {
     if (seg.kind === 'text') chars += seg.text.length
     else rows += 1
   }

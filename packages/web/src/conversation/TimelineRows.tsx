@@ -6,10 +6,9 @@ import {
 import { isRecord } from '@helmx/plugin-client'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { conversationsApi } from '../lib/api.js'
-import { hasToolTiming, isCommand } from './conversation-activity-model.js'
+import { hasToolTiming, isCommand, toolLinePresentation } from './tool-line.js'
 import { ToolElapsed } from './ToolElapsed.js'
 import { PluginUiView } from '../ui/PluginUiView.js'
-import { TurnDetails } from './TurnDetails.js'
 import { ToolExpandedBody } from './ToolExpandedBody.js'
 import {
   buildToolViewProps,
@@ -21,8 +20,7 @@ import {
   toolRowStats,
   type AskUserToolOutcome,
 } from './tool-body-model.js'
-import { toolPlacement, toolRowView, type ToolPlacement } from './tool-placement.js'
-import { toolLinePresentation } from './tool-execution-model.js'
+import { isStepPlacement, replacesToolRow, toolRowView, type ToolPlacement } from './tool-placement.js'
 
 function renderToolElapsed(tool: ToolTrace): ReactNode {
   if (!hasToolTiming(tool)) return undefined
@@ -36,20 +34,19 @@ const ASK_OUTCOME_BADGE: Partial<Record<AskUserToolOutcome, { key: 'conv.ask.rep
 }
 
 interface TraceRowProps {
-  placement?: ToolPlacement
+  placement: ToolPlacement
   tool: ToolTrace
   conversationId: number
   activity?: 'expanded' | 'compact'
-  onOpenDetail?: OpenTimelineDetail
+  onOpenDetail: OpenTimelineDetail
 }
 
 export const TraceRow = memo(function TraceRow(props: TraceRowProps) {
-  const { tool, conversationId } = props
-  const placement = props.placement ?? (props.activity ? 'step' : toolPlacement(tool))
+  const { tool, conversationId, placement } = props
   if (tool.inputTruncated && tool.inputEntryId && tool.callId && (placement === 'answer' || placement === 'after-answer')) {
     return <FullAnswer key={`${conversationId}/${tool.inputEntryId}/${tool.callId}`} {...props} entryId={tool.inputEntryId} />
   }
-  return <ToolRow {...props} placement={placement} />
+  return <ToolRow {...props} />
 })
 
 // An answer renderer must never interpret a compact preview as a complete input.
@@ -87,15 +84,7 @@ function FullAnswer({ entryId, ...props }: TraceRowProps & { entryId: number }) 
   return <ToolRow {...props} tool={{ ...tool, input: loaded.input }} />
 }
 
-function ToolRow(props: TraceRowProps) {
-  const { tool, conversationId, onOpenDetail } = props
-  if (onOpenDetail) return <ToolRowContent {...props} onOpenDetail={onOpenDetail} />
-  return <TurnDetails key={conversationId} conversationId={conversationId} steps={[{ kind: 'tool', tool }]}>
-    {open => <ToolRowContent {...props} onOpenDetail={open} />}
-  </TurnDetails>
-}
-
-function ToolRowContent({ tool, placement, conversationId, activity, onOpenDetail }: TraceRowProps & { onOpenDetail: OpenTimelineDetail }) {
+function ToolRow({ tool, placement, conversationId, activity, onOpenDetail }: TraceRowProps) {
   const { t, locale } = useWebLocale()
   const { badge: model, ...line } = toolLinePresentation(tool, locale, activity ? 'compact' : 'full')
   const rowFailed = line.error
@@ -105,8 +94,7 @@ function ToolRowContent({ tool, placement, conversationId, activity, onOpenDetai
   const elapsed = renderToolElapsed(tool)
   const settledStatus = activity || tool.status === 'running' || rowFailed ? undefined : elapsed === undefined && tool.status === 'done' ? t('status.completed') : undefined
   const stats = useMemo(() => activity === 'compact' ? undefined : toolRowStats(tool, t), [tool, t, activity])
-  const toolViewSpec = toolView?.spec
-  const replaceRow = toolViewSpec?.replaceRow || toolViewSpec?.placement === 'answer' || toolViewSpec?.placement === 'after-answer'
+  const replaceRow = !!toolView && replacesToolRow(placement, tool)
   const detail = {
     label: t('conv.tool.showIoAria', { name: line.title }),
     onOpen: (trigger: HTMLButtonElement) => onOpenDetail(tool.key, trigger),
@@ -168,7 +156,7 @@ function ToolRowContent({ tool, placement, conversationId, activity, onOpenDetai
   ) : null
 
   return (
-    <div data-outline-card-id={placement !== 'step' ? tool.key : undefined}>
+    <div data-outline-card-id={isStepPlacement(placement) || activity ? undefined : tool.key}>
       {replaceRow ? view : (
         <>
           {hostRow}

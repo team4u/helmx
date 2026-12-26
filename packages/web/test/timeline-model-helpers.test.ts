@@ -6,7 +6,6 @@ import assert from 'node:assert/strict'
 import { test } from 'vitest'
 import type { ConversationEntry, ConversationLive } from '@helmx/protocol'
 import {
-  isAssistantTurnBusy,
   buildActiveEntryIndex,
   projectTimeline,
   buildSettledTimelinePrefix,
@@ -18,7 +17,7 @@ import {
   type ToolTrace,
 } from '../src/conversation/timeline-model.js'
 
-import { presentAssistantTurn } from '../src/conversation/tool-execution-model.js'
+import { presentAssistantTurn } from '../src/conversation/turn-presentation.js'
 import { assistantEntry, collectToolTraces, entry, humanEntry, toolCall, toolRes } from './helpers/timeline-entries.js'
 
 const trace = (overrides?: Partial<ToolTrace>): ToolTrace => ({ key: 'tool:1', toolName: 'bash', status: 'done', isError: false, ...overrides })
@@ -258,7 +257,7 @@ test('回执重复标记同一工具时不误配给另一工具，已结算的�
   assert.ok(turn?.kind === 'assistant')
   const view = presentAssistantTurn(turn)
   assert.deepEqual(collectToolTraces([turn]).map(t => [t.toolName, t.resultText]), [['read', 'one'], ['bash', undefined], ['read', 'two']])
-  assert.deepEqual([view.copyText, view.answerState, isAssistantTurnBusy(turn, { id: 1, status: 'idle' })], ['answer', 'complete', false])
+  assert.deepEqual([view.copyText, view.answerState, view.busy], ['answer', 'complete', false])
 })
 
 test('quiet entries retain boundaries, skip plugin renderers, SDK echoes, tool results and queued wakes, and leave published replies intact', () => {

@@ -1,12 +1,14 @@
 import type { ConversationLive } from '@helmx/protocol/browser'
 import type { WebMessageTranslator } from '../i18n/catalog.js'
 import { formatDurationMs } from '../lib/format.js'
-import { isActionTool, isStringRecord, type AssistantSegment, type AssistantTurn, type FoldableStep, type ToolTrace } from './timeline-model.js'
+import type { AssistantTurn, ToolTrace } from './timeline-model.js'
 import { redactDisplayText } from './credential-patterns.js'
-import { formatCompactFilePath } from './turn-touched-files.js'
+import { clipLine, isCommand, publicLine } from './tool-line.js'
+import { isToolFailed } from './tool-placement.js'
+import { presentAssistantTurn, type ProcessRecord } from './turn-presentation.js'
 
 export type ConversationActivity =
-  | { kind: 'tool'; tool: ToolTrace }
+  | Extract<ProcessRecord, { kind: 'tool' }>
   | { kind: 'thinking'; text: string; active?: boolean; durationMs?: number }
   | { kind: 'generating'; text?: string }
   | { kind: 'blocked'; text?: string }
@@ -16,58 +18,10 @@ export type ConversationActivity =
 export type ActivityRow = { key: string } & ConversationActivity
 export type ActivityOutput = Extract<ActivityRow, { kind: 'output' }>
 
-export function hasToolTiming(tool: ToolTrace) {
-  return tool.status === 'running' && !tool.isError
-    ? tool.startedAt !== undefined && Number.isFinite(tool.startedAt) && tool.startedAt > 0
-    : tool.durationMs !== undefined && Number.isFinite(tool.durationMs) && tool.durationMs >= 0
-}
-
-// A banner can appear outside the active conversation. Never serialize arbitrary arguments or tool results here.
-function clipLine(line: string) {
-  return line.length > 512 ? `${line.slice(0, 511)}…` : line
-}
-
-export function publicLine(value: unknown): string {
-  if (typeof value !== 'string') return ''
-  return clipLine(redactDisplayText(value.trimStart().split(/[\r\n]/, 1)[0]!.trimEnd()).text)
-}
-
 export function activityExcerpt(text: string | undefined): string {
   if (!text) return ''
   const last = redactDisplayText(text).text.trimEnd().split(/[\r\n]/).at(-1)!
   return clipLine(last.trimStart()).replace(/^(?:#{1,6}|[-*])\s+/, '').replace(/\s+/g, ' ')
-}
-
-export function isCommand(tool: ToolTrace): tool is ToolTrace & { input: { command: string } } {
-  return tool.toolName === 'bash' && isStringRecord(tool.input) && typeof tool.input.command === 'string' && !!tool.input.command.trim()
-}
-
-export type ToolLineMode = 'full' | 'preview' | 'compact'
-
-/** Native tools have fixed public arguments. Plugin fields are selected only by their tool view. */
-export function nativeToolSummary(tool: ToolTrace, mode: ToolLineMode = 'full'): string {
-  const input = isStringRecord(tool.input) ? tool.input : undefined
-  if (isCommand(tool)) {
-    const command = publicLine(tool.input.command)
-    if (mode === 'full') return command
-    // Repository commands commonly start with the same long working directory.
-    return command.replace(/^cd\s+(?:"[^"]+"|'[^']+'|[^;&|]+?)\s*&&\s*(?=\S)/, '')
-      .replace(/(\s(?:-e|-c|--eval|--execute)(?:\s+|=))(?![\w./-]+\.[\w-]+$).*$/, '$1…')
-  }
-  if (isActionTool(tool.toolName)) return publicLine(input?.actionId ?? input?.query)
-  switch (tool.toolName) {
-    case 'read': case 'write': case 'edit': case 'register_artifact': {
-      const path = publicLine(input?.path ?? input?.file_path ?? tool.presentationMeta?.path)
-      return mode === 'compact' ? formatCompactFilePath(path) : path
-    }
-    case 'read_artifact': return publicLine(tool.presentationMeta?.name ?? input?.id)
-    case 'load_skill': return publicLine(input?.skillId)
-    case 'ask_user': {
-      const first = Array.isArray(input?.questions) && input.questions[0]
-      return publicLine(isStringRecord(first) ? first.question : input?.title)
-    }
-    default: return ''
-  }
 }
 
 // A command may also print a file, a diff or an environment dump. Only preview short progress lines.
@@ -93,8 +47,8 @@ export function commandProgress(tool: ToolTrace, limit: number): ActivityOutput[
   return output
 }
 
-export function stepActivity(step: FoldableStep): ActivityRow {
-  if (step.kind === 'tool') return { kind: 'tool', tool: step.tool, key: step.tool.key }
+export function stepActivity(step: Extract<ProcessRecord, { kind: 'tool' | 'thinking' }>): ActivityRow {
+  if (step.kind === 'tool') return step
   const { key, active, responseDurationMs } = step.thinking
   return { kind: 'thinking', key, text: '', active, durationMs: responseDurationMs }
 }
@@ -113,27 +67,18 @@ function isRunningTool(row: ActivityRow): row is Extract<ActivityRow, { kind: 't
 }
 
 /** Running calls take priority for space, but keep their original position as peers settle. */
-export function recentConversationActivity(blocks: readonly AssistantSegment[], maxLines: number) {
-  const recent: ActivityRow[] = []
-  let count = 0
-  const add = (row: ActivityRow) => {
-    recent.push(row)
-    if (recent.length > maxLines) recent.splice(Math.max(0, recent.findIndex(item => !isRunningTool(item))), 1)
+export function recentProcessRows(records: readonly ProcessRecord[], maxLines: number): ActivityRow[] {
+  const rows: ActivityRow[] = []
+  for (const record of records) {
+    if (record.kind === 'failure' || record.kind === 'tool' && record.placement === 'log') continue
+    if (record.kind === 'text') {
+      const text = publicLine(record.text).replace(/^#{1,6}\s+/, '').replace(/\*\*|`/g, '').trim()
+      if (!text) continue
+      rows.push({ kind: 'note', key: record.key, text })
+    } else rows.push(stepActivity(record))
+    if (rows.length > maxLines) rows.splice(Math.max(0, rows.findIndex(item => !isRunningTool(item))), 1)
   }
-  for (const block of blocks) {
-    if (block.kind === 'text') {
-      const text = publicLine(block.text).replace(/^#{1,6}\s+/, '').replace(/\*\*|`/g, '').trim()
-      if (text) add({ kind: 'note', key: block.key, text })
-    } else if (block.kind === 'tool' || block.kind === 'thinking') {
-      if (block.kind === 'tool') {
-        count++
-        const { tool } = block
-        if (tool.toolView?.spec.placement === 'log' && !tool.isError && tool.status !== 'error') continue
-      }
-      add(stepActivity(block))
-    }
-  }
-  return { rows: recent, count }
+  return rows
 }
 
 // Only a dedicated background activity surface can spend spare rows on output.
@@ -152,17 +97,18 @@ function withCommandProgress(rows: ActivityRow[], maxLines: number) {
 }
 
 export function selectConversationActivity(turn: AssistantTurn | undefined, live: ConversationLive | undefined, maxLines = 1) {
-  const { rows } = recentConversationActivity(turn?.segments ?? [], maxLines)
+  const records = turn ? presentAssistantTurn(turn).process : []
+  const rows = recentProcessRows(records, maxLines)
   const latest = rows.at(-1)
   const running = rows.findLast(isRunningTool)
   // Only the current-activity line uses a live excerpt. Ordered rows never need the thought body.
-  const thought = !running && turn?.segments.findLast(s => s.kind === 'thinking' && s.thinking.active)
+  const thought = !running && records.findLast(s => s.kind === 'thinking' && s.thinking.active)
   const active = running ?? (thought && thought.kind === 'thinking' ? { kind: 'thinking' as const, ...thought.thinking } : undefined)
   if (maxLines > 1 && running) withCommandProgress(rows, maxLines)
   const content = live?.generation?.message?.content
   const last = content?.at(-1)
   const text = last?.type === 'text' ? last.text : !content ? live?.text : undefined
-  const failed = latest?.kind === 'tool' && (latest.tool.isError || latest.tool.status === 'error') &&
+  const failed = latest?.kind === 'tool' && isToolFailed(latest.tool) &&
     live?.tools.some(tool => tool.callId === latest.tool.callId && tool.status !== 'running')
   const current: ConversationActivity = active ?? (failed && !text?.trim() ? latest : { kind: 'generating', text })
   if (current.kind === 'generating') {

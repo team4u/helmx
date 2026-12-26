@@ -21,7 +21,7 @@ import { deferred, makeAsk, makeConversation, makeTestStore } from './helpers/fi
 
 const { PaneShortcutContext } = await import('../src/lib/pane-shortcuts.js')
 const { AskDock } = await import('../src/conversation/AskDock.js')
-const { TraceRow } = await import('../src/conversation/TimelineRows.js')
+const { TraceRowFixture: TraceRow } = await import('./helpers/timeline-fixture.js')
 const { ToolExpandedBody } = await import('../src/conversation/ToolExpandedBody.js')
 const { TestStoreProvider } = await import('./helpers/host-store.js')
 type HelmxExternalStore = import('../src/lib/helmx-store.js').HelmxExternalStore

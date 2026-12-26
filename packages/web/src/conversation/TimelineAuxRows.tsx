@@ -5,18 +5,18 @@
 import { useContext, useRef, useState, type ReactNode, type RefObject } from 'react'
 import type { ConversationSummary } from '@helmx/protocol/browser'
 import { Button, Callout, CopyButton, HelmxIcon, Stack, TimelineDetailRow, TimelineRow, ToolDetailSection, useModelDisplay } from '@helmx/ui'
-import { resolveElementShortcutScope, useSharedNowMs } from '@helmx/plugin-client'
+import { resolveElementShortcutScope } from '@helmx/plugin-client'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { conversationsApi } from '../lib/api.js'
 import { errorText } from '../lib/error-text.js'
-import { formatDurationMs, formatFullTimestamp, resolveConversationTiming } from '../lib/format.js'
+import { formatDurationMs, formatFullTimestamp } from '../lib/format.js'
 import { PaneShortcutContext } from '../lib/pane-shortcuts.js'
 import { useHelmxExternalStore } from '../lib/store-context.js'
 import type { HelmxShortcutDetail } from '../shell/shortcuts-model.js'
 import { PluginUiView } from '../ui/PluginUiView.js'
 import { MarkdownView } from './MarkdownView.js'
 import { isStringRecord } from './timeline-model.js'
-import { TurnLiveIndicator } from './TurnLiveIndicator.js'
+import { TimedTurnIndicator } from './TurnLiveIndicator.js'
 import { useQueuedInputFull } from './use-queued-input-full.js'
 import { assistantModelFullLabel, type DividerItem, type EditRequestTarget, type PluginCardItem, type TurnFailureSegment } from './timeline-model.js'
 import { diagnoseTurnError } from './turn-error-recovery-model.js'
@@ -325,12 +325,9 @@ export function QueuedIdleNotice({ count, onContinueTurn }: { count: number; onC
 }
 
 export function TimelineLiveWaitingRow({ conversation, isWorking }: { conversation: ConversationSummary; isWorking: boolean }) {
-  const clockActive = isWorking && typeof conversation.runStartedAt === 'number' && Number.isFinite(conversation.runStartedAt) && conversation.runStartedAt >= 0
-  const nowMs = useSharedNowMs(clockActive)
-  const currentRunMs = clockActive ? resolveConversationTiming(conversation, nowMs).currentRunMs : undefined
   return (
     <div className="msg-ai-block msg-live-waiting">
-      <TurnLiveIndicator status="generating" elapsedMs={currentRunMs} />
+      <TimedTurnIndicator status="generating" conversation={isWorking ? conversation : undefined} />
     </div>
   )
 }

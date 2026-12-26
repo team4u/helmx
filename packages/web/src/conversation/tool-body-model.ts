@@ -1,11 +1,11 @@
-/** Pure data extraction & aggregation for built-in tool expanded bodies and step groups. */
+/** Pure data extraction for built-in tool expanded bodies. */
 import { isRecord, type ToolEditDiff } from '@helmx/protocol/browser'
 import type { WebMessageTranslator } from '../i18n/catalog.js'
 import { languageFromFilename } from './code-language.js'
 import { buildPendingEditDiff, checkEditToolResult } from './edit-diff-model.js'
 import { REDACTED, redactDisplayText, redactInputField } from './credential-patterns.js'
 import { toolRowView } from './tool-placement.js'
-import { ToolTiming, type FoldableStep, type ToolResultTruncation, type ToolTrace } from './timeline-model.js'
+import type { ToolResultTruncation, ToolTrace } from './timeline-model.js'
 
 export const asRecord = (v: unknown): Record<string, unknown> | undefined => (isRecord(v) ? v : undefined)
 const strField = (rec: Record<string, unknown> | undefined, key: string): string | undefined => (typeof rec?.[key] === 'string' ? (rec[key] as string) : undefined)
@@ -204,43 +204,4 @@ export function formatAskUserInlineSummary(meta: AskUserToolMeta | undefined, fa
   if (meta?.outcome === 'answered' && meta.items?.length) return meta.items.map((i) => `${i.question} → ${i.answer}`).join(' · ')
   if (meta && meta.title !== 'Clarifying Questions' && meta.title !== '问题确认') return meta.title
   return fallback
-}
-
-export interface StepGroupSummary {
-  stepCount: number
-  thinkingCount: number
-  toolCount: number
-  errorCount: number
-  runningCount: number
-  modelDurationMs?: number
-  toolDurationMs?: number
-  toolWallDurationMs?: number
-}
-
-export function summarizeStepGroup(steps: ReadonlyArray<FoldableStep>): StepGroupSummary {
-  let thinkingCount = 0, toolCount = 0, errorCount = 0, runningCount = 0, modelSum = 0
-  const timing = new ToolTiming()
-  for (const step of steps) {
-    if (step.kind === 'thinking') {
-      thinkingCount += 1
-      const m = step.thinking.responseDurationMs
-      if (typeof m === 'number' && Number.isFinite(m) && m > 0) modelSum += m
-      continue
-    }
-    toolCount += 1
-    if (step.tool.isError || step.tool.status === 'error') errorCount += 1
-    if (step.tool.status === 'running') runningCount += 1
-    timing.record(step.tool.durationMs, step.tool.endedAt)
-  }
-  const toolWallDurationMs = timing.wall
-  return {
-    stepCount: steps.length,
-    thinkingCount,
-    toolCount,
-    errorCount,
-    runningCount,
-    ...(modelSum > 0 ? { modelDurationMs: modelSum } : {}),
-    ...(timing.total ? { toolDurationMs: timing.total } : {}),
-    ...(toolWallDurationMs !== undefined ? { toolWallDurationMs } : {}),
-  }
 }

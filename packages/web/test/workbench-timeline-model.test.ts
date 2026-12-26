@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'vitest'
 import type { ArtifactMetadata, ConversationEntry, ConversationSummary, PluginSummary, PluginUiContribution } from '@helmx/protocol'
-import { findLatestProcessTurnKey } from '../src/conversation/tool-execution-model.js'
+import { findLatestProcessTurnKey } from '../src/conversation/turn-presentation.js'
 import { buildTimelineItems, type TimelineItem } from '../src/conversation/timeline-model.js'
 import {
   artifactFormatLabel, artifactKindLabel, artifactMimeRedundant, buildArtifactTurnCorrelationMap,

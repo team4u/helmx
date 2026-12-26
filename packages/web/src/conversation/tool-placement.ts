@@ -45,13 +45,24 @@ export function toolLineFields(tool: ToolTrace) {
   return { summary, badge, outcome: outcome(tool) }
 }
 
+export const isToolFailed = (tool: ToolTrace): boolean => tool.isError || tool.status === 'error'
+
 /** Unsettled answer cards remain inspectable in the process with their own row client. */
 export function toolPlacement(tool: ToolTrace) {
   if (tool.toolName === 'ask_user' || outcome(tool)) return 'decision'
   const placement = tool.toolView?.spec.placement
-  if (!placement || placement === 'step' || placement === 'log') return 'step'
+  if (placement === 'log') return isToolFailed(tool) ? 'step' : 'log'
+  if (!placement || placement === 'step') return 'step'
   if (placement === 'record') return placement
   return tool.status === 'done' && !tool.isError ? placement : 'process'
 }
 
 export type ToolPlacement = ReturnType<typeof toolPlacement>
+
+export function isStepPlacement(placement: ToolPlacement): placement is 'step' | 'log' {
+  return placement === 'step' || placement === 'log'
+}
+
+export function replacesToolRow(placement: ToolPlacement, tool: ToolTrace) {
+  return placement === 'answer' || placement === 'after-answer' || placement === 'process' || tool.toolView?.spec.replaceRow === true
+}

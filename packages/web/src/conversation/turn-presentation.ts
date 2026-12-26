@@ -1,0 +1,138 @@
+import { hasPendingTool, ToolTiming, type AssistantSegment, type AssistantTurn, type TimelineItem } from './timeline-model.js'
+import { isStepPlacement, isToolFailed, toolPlacement, type ToolPlacement } from './tool-placement.js'
+
+type ToolSegment = Extract<AssistantSegment, { kind: 'tool' }>
+export type ToolRecord<P extends ToolPlacement = ToolPlacement> = P extends ToolPlacement ? ToolSegment & { placement: P } : never
+type TextBlock = Extract<AssistantSegment, { kind: 'text' }>
+type MessageBlock = Extract<AssistantSegment, { kind: 'text' | 'failure' }>
+export type ProcessStep = Extract<AssistantSegment, { kind: 'thinking' }> | ToolRecord<'step' | 'log'>
+export type ProcessRecord = ProcessStep | MessageBlock | ToolRecord<'process'>
+export type AnswerBlock = MessageBlock | ToolRecord<'record' | 'decision' | 'answer' | 'after-answer'>
+export type TurnBlock = AnswerBlock | ToolRecord<'process'>
+
+export interface AssistantTurnPresentation {
+  readonly process: readonly ProcessRecord[]
+  readonly answer: readonly AnswerBlock[]
+  readonly copyText: string
+  readonly lastText?: TextBlock
+  readonly processState: 'running' | 'blocked' | 'interrupted' | 'settled'
+  readonly busy: boolean
+  readonly answerState: 'provisional' | 'complete' | 'interrupted' | 'empty'
+}
+
+/** Only execution steps participate in next/previous navigation and step timing. */
+export function isProcessStep(record: ProcessRecord | AnswerBlock): record is ProcessStep {
+  return record.kind === 'thinking' || (record.kind === 'tool' && isStepPlacement(record.placement))
+}
+
+/** Resolve the current record by identity, even if a receipt has moved it into the answer. */
+export function resolveTurnDetail(view: AssistantTurnPresentation, key: string) {
+  const record = view.process.find(item => item.key === key) ?? view.answer.find(item => item.key === key)
+  if (!record) return
+  if (!isProcessStep(record)) return { record }
+  const steps = view.process.filter(isProcessStep)
+  return { record, steps, index: steps.indexOf(record) }
+}
+
+/** A response owns its Markdown even across thoughts. A tool or failure ends a contiguous block. */
+export function presentAssistantTurn(turn: AssistantTurn, options: { blocked?: boolean; working?: boolean; activeFailureKey?: string } = {}): AssistantTurnPresentation {
+  const process: ProcessRecord[] = []
+  const answer: AnswerBlock[] = []
+  const actions: ToolRecord<'after-answer'>[] = []
+  const last = turn.segments.findLast(block => block.kind !== 'text' || block.text.trim())
+  const failureKey = options.activeFailureKey ?? (last?.kind === 'failure' && turn.endedWithFailure ? last.key : undefined)
+  const hasOpenProcess = options.blocked === true || hasPendingTool(turn)
+  const canAnswer = turn.isFinalChunk !== false && !options.blocked
+  const canStream = canAnswer && !turn.endedWithFailure && !turn.interrupted && !hasOpenProcess
+  let busy = turn.live || hasOpenProcess || !!options.working
+  let hasCard = false
+  let prose: TextBlock | undefined
+  const endProse = () => {
+    if (prose?.text.trim()) answer.push(prose)
+    prose = undefined
+  }
+  for (const segment of turn.segments) {
+    if (segment.kind === 'thinking') {
+      busy ||= !!segment.thinking.active
+      process.push(segment)
+      continue
+    }
+    if (segment.kind === 'text') {
+      const { response } = segment
+      if (response !== prose?.response) endProse()
+      if ((response.state === 'settled' && canAnswer) || (response.state === 'streaming' && canStream)) {
+        if (prose) prose.text += segment.text
+        else prose = { ...segment }
+      } else if (segment.text.trim()) process.push(segment)
+      continue
+    }
+    endProse()
+    if (segment.kind === 'failure') {
+      if (segment.key === failureKey) answer.push(segment)
+      else process.push(segment)
+      continue
+    }
+    const block: ToolRecord = { ...segment, placement: toolPlacement(segment.tool) }
+    switch (block.placement) {
+      case 'step': case 'log': case 'process': process.push(block); break
+      case 'after-answer': hasCard = true; actions.push(block); break
+      case 'answer': hasCard = true; answer.push(block); break
+      case 'decision': case 'record': answer.push(block); break
+    }
+  }
+  endProse()
+  answer.push(...actions)
+  const text = answer.filter(block => block.kind === 'text')
+  const copyText = text.map(block => block.text).join('\n\n')
+  const lastText = turn.interrupted ? process.findLast(block => block.kind === 'text') : text.at(-1)
+  const answerState = turn.interrupted ? 'interrupted'
+    : lastText ? (lastText.response.state === 'streaming' ? 'provisional' : 'complete')
+    : canStream && hasCard ? (turn.live ? 'provisional' : 'complete') : 'empty'
+  const processState = turn.endedWithFailure && !failureKey ? 'interrupted'
+    : options.blocked ? 'blocked' : turn.live ? 'running' : 'settled'
+  return { process, answer, copyText, lastText, busy, answerState, processState }
+}
+
+export function findLatestProcessTurnKey(items: readonly TimelineItem[], presentationFor = presentAssistantTurn): string | undefined {
+  return items.findLast(item => item.kind === 'assistant' && presentationFor(item).process.length > 0)?.key
+}
+
+export interface ProcessSummary {
+  stepCount: number
+  thinkingCount: number
+  toolCount: number
+  errorCount: number
+  runningCount: number
+  modelDurationMs?: number
+  toolDurationMs?: number
+  toolWallDurationMs?: number
+}
+
+export function summarizeProcess(records: readonly ProcessRecord[]): ProcessSummary {
+  let thinkingCount = 0, toolCount = 0, errorCount = 0, runningCount = 0, modelSum = 0
+  const timing = new ToolTiming()
+  for (const step of records) {
+    if (step.kind !== 'tool' && step.kind !== 'thinking') continue
+    if (step.kind === 'thinking') {
+      thinkingCount += 1
+      const m = step.thinking.responseDurationMs
+      if (typeof m === 'number' && Number.isFinite(m) && m > 0) modelSum += m
+      continue
+    }
+    toolCount += 1
+    if (isToolFailed(step.tool)) errorCount += 1
+    if (step.tool.status === 'running') runningCount += 1
+    if (isProcessStep(step)) timing.record(step.tool.durationMs, step.tool.endedAt)
+  }
+  const toolWallDurationMs = timing.wall
+  return {
+    stepCount: thinkingCount + toolCount,
+    thinkingCount,
+    toolCount,
+    errorCount,
+    runningCount,
+    ...(modelSum > 0 ? { modelDurationMs: modelSum } : {}),
+    ...(timing.total ? { toolDurationMs: timing.total } : {}),
+    ...(toolWallDurationMs !== undefined ? { toolWallDurationMs } : {}),
+  }
+}

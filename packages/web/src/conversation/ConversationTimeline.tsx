@@ -296,7 +296,6 @@ export function ConversationTimeline({
           activeFailure={activeFailureSegment && item === view.failureTurn ? { key: activeFailureSegment.key, notice: errorNotice } : undefined}
           conversation={conversation}
           isLatestTurn={item.key === lastAssistantKey}
-          isTrailingTurn={item === view.trailing}
           modelTagVisible={modelTagTurnKeys.has(item.key)}
           isLatestProcessTurn={item.key === latestProcessTurnKey}
           onInspectTool={scroll.pauseFollowingForInspection}
