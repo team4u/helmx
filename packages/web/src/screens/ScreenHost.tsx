@@ -57,15 +57,13 @@ export function ScreenHost({
   // evicted) split instance must never write params into whichever frame is active now. Primary
   // instances own theirs only while visible. Read through a ref at call time so stale async
   // callbacks observe the latest commit and never write after hide or unmount.
-  const splitOwnsParams = isSplit !== true || targetOverride === undefined || isSameResolvedTarget(rightTarget, targetOverride)
-  const ownsParams = isSplit === true ? splitOwnsParams : isVisible
-  const ownsParamsRef = useRef(ownsParams)
-  ownsParamsRef.current = ownsParams
-  // Synchronously flip on React 19 <Activity mode="hidden"> commit before deferred re-renders.
+  const current = isSplit ? rightTarget : primaryTarget
+  const ownsParams = isVisible && (!targetOverride || isSameResolvedTarget(current, targetOverride))
+  const paramsOwner = useRef<string | null>(null)
   useIsomorphicLayoutEffect(() => {
-    ownsParamsRef.current = ownsParams
-    return () => { ownsParamsRef.current = false }
-  }, [ownsParams])
+    paramsOwner.current = ownsParams ? coordKey : null
+    return () => { paramsOwner.current = null }
+  }, [ownsParams, coordKey])
 
   const canHostSidebar = isSplit !== true && isVisible && sidebarSlotCtx !== null && matched !== undefined
   const setOwnedClaim = sidebarSlotCtx?.setOwnedClaim
@@ -145,11 +143,11 @@ export function ScreenHost({
       isSplit: isSplit === true,
       params,
       setParams: (patch: Record<string, string | undefined>, options?: { push?: boolean }) => {
-        if (!ownsParamsRef.current) return
+        if (paramsOwner.current !== coordKey) return
         setScreenParams(patch, { split: isSplit === true, push: options?.push })
       },
     }
-  }, [pluginId, screenId, isSplit, target, setScreenParams])
+  }, [pluginId, screenId, isSplit, target, setScreenParams, coordKey])
 
   const slotProps = useMemo<Record<string, unknown>>(
     () => ({ pluginId, screenId, ...screenScope }),

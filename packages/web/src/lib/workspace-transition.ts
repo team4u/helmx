@@ -119,7 +119,12 @@ export function transitionPrimary(
     if (promotedRightFrameKey !== undefined) {
       next.autoCollapsed = false
       const stage = closeRightStageTab(live, promotedRightFrameKey)
-      if (same || locked) { patch.rightStage = stage; return }
+      if (same || locked) {
+        patch.rightStage = stage
+        patch.rightCollapsed = !inline
+        patch.rightMaximized = false
+        return
+      }
       park({ stage, collapsed: false, maximized: false })
       return take()
     }

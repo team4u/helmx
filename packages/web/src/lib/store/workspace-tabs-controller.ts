@@ -54,7 +54,6 @@ import {
   setRememberedTabRightStage,
   type RememberedTabRightStage,
   type RightStageFrame,
-  type RightStageScreenFrame,
   type RightStageState,
   type RightStageTabMode,
 } from '../right-stage-model.js'
@@ -216,7 +215,7 @@ export class StoreWorkspaceTabsController {
   isRightTabDirty = (key: string): boolean => this.state.rightTabMeta.get(key)?.dirty === true
 
   private getRightStageDirtyKeys(): string[] {
-    const keys: string[] = []
+    const keys = getComposerDirtySummary().conversationIds.map(id => `c:${id}`)
     for (const [key, meta] of this.state.rightTabMeta) if (meta.dirty === true) keys.push(key)
     return keys
   }
@@ -238,7 +237,7 @@ export class StoreWorkspaceTabsController {
   }
 
   getRememberedRightFrames(): Pick<HelmxZustandState, 'rememberedRightConversationIds' | 'rememberedRightDrafts'> {
-    const drafts: RightStageScreenFrame[] = []
+    const drafts: Array<HelmxZustandState['rememberedRightDrafts'][number]> = []
     const ids = new Set<number>()
     const missingDraftKeys = new Set(this.getRightStageDirtyKeys())
     for (const frame of this.state.nav.rightStage.tabs) missingDraftKeys.delete(rightStageFrameKey(frame))
@@ -246,7 +245,7 @@ export class StoreWorkspaceTabsController {
     for (const entry of stages) {
       for (const frame of entry.stage.tabs) {
         if (frame.kind === 'conversation') ids.add(frame.conversationId)
-        else if (frame.kind === 'screen' && missingDraftKeys.delete(rightStageFrameKey(frame))) drafts.push(frame)
+        else if ((frame.kind === 'screen' || frame.kind === 'workbench') && missingDraftKeys.delete(rightStageFrameKey(frame))) drafts.push(frame)
       }
     }
     return { rememberedRightDrafts: drafts, rememberedRightConversationIds: [...ids].sort((a, b) => a - b) }
@@ -763,6 +762,10 @@ export class StoreWorkspaceTabsController {
       pending.set(key, token)
       if (!current()) return
       try {
+        if (!guard && panel === 'split' && editor.kind === 'workbench' && meta?.dirty) {
+          this.notifyDirtyRightFrameBlocked()
+          return false
+        }
         const result = guard ? guard() : true
         return isThenable(result) ? Promise.resolve(result).then(ok => ok === true, () => false) : result === true
       } catch { return false }

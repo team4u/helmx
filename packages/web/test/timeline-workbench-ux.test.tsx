@@ -837,7 +837,7 @@ describe('timeline-workbench-ux', () => {
     assert.equal(store.getNavSlice().rightOpen, true)
   })
 
-  test('工作台将插件参数写回当前右栏标签并报告脏态', async () => {
+  test.each([1, 2])('工作台保留会话 %i 的插件草稿和路由参数', async id => {
     const { usePluginContext, useScreenParams } = await import('@helmx/plugin-client')
     const panel = 'plugin:sample/bound'
     seedPluginClientModule('sample', 'index.tsx', {
@@ -853,16 +853,27 @@ describe('timeline-workbench-ux', () => {
       plugins: [makePlugin({ id: 'sample', clientHashes: { 'index.tsx': 'h1' } })],
       uiContributions: [{ pluginId: 'sample', surface: 'workbench.panel', spec: { id: 'bound', label: 'Bound', client: { module: 'index.tsx', export: 'BoundPanel' } } }],
     })
-    store.actions.openRightConversation(2)
-    store.actions.openRightWorkbench({ conversationId: 2, tab: panel, params: { file: 'initial.md' } })
+    if (id === 1) {
+      const short = { kind: 'workbench' as const, tab: panel, params: { file: 'initial.md' } }
+      const key = `wb:primary:${panel}`
+      store.patchNav({ rightStage: { tabs: [short], activeKey: key, mru: [key] } })
+    } else store.actions.openRightWorkbench({ conversationId: id, tab: panel, params: { file: 'initial.md' } })
     const ui = await mountNode(store, <RightStageShell activeConversationId={1} inline renderTargetPane={() => null} />)
-    await waitForCondition(() => ui.host.textContent?.includes('#2 initial.md') === true)
-    await actClick(buttonByText(ui.host, '#2 initial.md'))
+    await waitForCondition(() => ui.host.textContent?.includes(`#${id} initial.md`) === true)
+    const editor = buttonByText(ui.host, `#${id} initial.md`)
+    await actClick(editor)
     assert.deepEqual(store.getRightStage().tabs, [
-      { kind: 'conversation', conversationId: 2 },
-      { kind: 'workbench', conversationId: 2, tab: panel, params: { file: 'updated.md' } },
+      { kind: 'workbench', conversationId: id, tab: panel, params: { file: 'updated.md' } },
     ])
-    assert.equal(store.getState().rightTabMeta.get(store.getRightStage().activeKey)?.dirty, true)
+    const key = store.getRightStage().activeKey
+    assert.equal(store.getState().rightTabMeta.get(key)?.dirty, true)
+    await act(async () => store.actions.openTarget('conversation:2'))
+    assert.ok(editor.isConnected && store.getState().rightTabMeta.get(key)?.dirty)
+    await act(async () => store.actions.activateWorkspaceTab('c/1'))
+    await act(async () => store.actions.expandRightStage())
+    assert.ok(buttonByText(ui.host, `#${id} initial.md`) === editor)
+    await act(async () => store.actions.closeRightTab(key))
+    assert.ok(editor.isConnected && store.getRightStage().activeKey === key)
   })
 
   test('ArtifactsTab 分类筛选/搜索、关联回合跳转、引用回填/拖放与父子任务关联分组（含未授权跨会话回退）', async t => {

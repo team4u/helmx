@@ -2,6 +2,7 @@ import { memo, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { EditorSlot } from '../shell/WorkspaceEditors.js'
 import { useConversations } from '../lib/store-context.js'
 import { useRetainedConversationWindows } from '../lib/store/use-retained-conversation-windows.js'
+import { getComposerDirtySummary } from './conversation-stores.js'
 import { ConversationEditor } from './ConversationEditor.js'
 import {
   DEFAULT_CONVERSATION_WINDOW_LIMIT,
@@ -26,7 +27,7 @@ export function ConversationWindowStage({ activeConversationId, assistantHome, l
 
   useLayoutEffect(() => {
     if (activeConversationId === null) return
-    setWindows((cur) => touchConversationWindows(cur, activeConversationId, limit, busyIdsRef.current))
+    setWindows((cur) => touchConversationWindows(cur, activeConversationId, limit, busyIdsRef.current, getComposerDirtySummary().conversationIds))
   }, [activeConversationId, limit])
 
   useRetainedConversationWindows(windows, 'primary')

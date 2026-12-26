@@ -13,7 +13,7 @@ import { ScreenParamsContext } from '@helmx/plugin-client'
 import type { ScreenParamsScope } from '@helmx/protocol/browser'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import {
-  activeRightStageFrame, canPromoteRightFrame, collectRightStageConversationFrameIds,
+  activeRightStageFrame, bindRightWorkbenchFrames, canPromoteRightFrame, collectRightStageConversationFrameIds,
   collectOpenWorkbenchTabs, computeRightStageKeptAliveKeys, DEFAULT_RIGHT_STAGE_CONVERSATION_WINDOW_LIMIT, MAX_RIGHT_STAGE_KEEPALIVE_FRAMES,
   rightFrameParamsEqual, resolveRightWorkbenchConversationId, rightStageFrameKey, type RightStageFrame, type RightStageState,
 } from '../lib/right-stage-model.js'
@@ -34,6 +34,7 @@ import { formatModShortcut } from '../shell/shortcuts-model.js'
 import { SplitOpenMenu } from '../shell/SplitOpenMenu.js'
 import { LockRightStageButton, MaximizeRightStageButton } from '../ui/SplitControls.js'
 import { ArtifactPreviewSurface } from './ArtifactPreviewSurface.js'
+import { getComposerDirtySummary } from './conversation-stores.js'
 import { ConversationEditor } from './ConversationEditor.js'
 import { EditorSlot } from '../shell/WorkspaceEditors.js'
 import { screenEditorKey, targetToWorkspaceTabKey } from '../shell/workspace-tabs-model.js'
@@ -251,12 +252,22 @@ function RightStageAuxiliaryFrameHost({
   onCloseTab: (options?: { force?: boolean }) => void
 }): ReactNode {
   const { screens } = useGroupedUi()
-  const { onTabMetaChange, setBeforeTabClose } = useScreenTabBinding('split', frameKey)
-  const handleDirtyChange = useCallback((dirty: boolean) => onTabMetaChange({ dirty }), [onTabMetaChange])
+  const relativePanel = frame.kind === 'workbench' && frame.conversationId === undefined
+  const bindingKey = relativePanel ? rightStageFrameKey({ ...frame, conversationId: primaryConversationId }) : frameKey
+  const { onTabMetaChange, setBeforeTabClose } = useScreenTabBinding('split', bindingKey)
 
   const { t } = useWebLocale()
   const store = useHelmxExternalStore()
   const { setScreenParams, setWorkbenchTab } = useStoreActions()
+  // A short link is relative to the main conversation until its first edit. Give the
+  // draft a stable owner before it can be parked or locked across conversations.
+  const handleDirtyChange = useCallback((dirty: boolean) => {
+    if (!dirty || !relativePanel || !store) return onTabMetaChange({ dirty })
+    store.runInBatch(() => {
+      store.patchNav({ rightStage: bindRightWorkbenchFrames(store.getRightStage(), primaryConversationId) })
+      onTabMetaChange({ dirty })
+    })
+  }, [onTabMetaChange, primaryConversationId, relativePanel, store])
   const updateWorkbenchParams = useCallback<ScreenParamsScope['setParams']>((patch, options) => {
     const nav = store?.getNavSlice()
     if (nav?.rightOpen && nav.rightStage.activeKey === frameKey) setScreenParams(patch, { ...options, split: true })
@@ -339,10 +350,10 @@ export function RightStageShell({
   const activeFrame = activeRightStageFrame(rightStage)
   const hasLiveRightTabs = rightStage.tabs.length > 0 && activeFrame !== undefined
   const isVisibleStage = rightOpen && hasLiveRightTabs
-  const activeInlineConvId = inline && isVisibleStage && activeFrame.kind === 'conversation' ? activeFrame.conversationId : null
+  const activeConvId = isVisibleStage && activeFrame.kind === 'conversation' ? activeFrame.conversationId : null
 
   const [convWindows, setConvWindows] = useState<ReadonlyArray<ConversationWindowEntry>>(() =>
-    activeInlineConvId !== null ? [{ conversationId: activeInlineConvId, lastUsedAt: 1 }] : [],
+    activeConvId !== null ? [{ conversationId: activeConvId, lastUsedAt: 1 }] : [],
   )
   const busyIdsRef = useRef(busyConversationIds(conversations))
   busyIdsRef.current = busyConversationIds(conversations)
@@ -350,14 +361,13 @@ export function RightStageShell({
 
   useIsomorphicLayoutEffect(() => {
     setConvWindows((current) => {
-      if (!inline) return current.length === 0 ? current : []
       const pruned = pruneConversationWindows(current, eligibleConvIds)
-      return activeInlineConvId !== null && eligibleConvIds.has(activeInlineConvId)
-        ? touchConversationWindows(pruned, activeInlineConvId, conversationWindowLimit, busyIdsRef.current)
+      return activeConvId !== null && eligibleConvIds.has(activeConvId)
+        ? touchConversationWindows(pruned, activeConvId, conversationWindowLimit, busyIdsRef.current, getComposerDirtySummary().conversationIds)
         : pruned
     })
-  }, [inline, eligibleConvIds, activeInlineConvId, conversationWindowLimit])
-  useRetainedConversationWindows(convWindows, 'right', inline)
+  }, [eligibleConvIds, activeConvId, conversationWindowLimit])
+  useRetainedConversationWindows(convWindows, 'right')
 
   const activeConvDetail = useConversationDetail(activeFrame?.kind === 'conversation' ? activeFrame.conversationId : undefined)
   const workbenchScopeConvId = resolveRightWorkbenchConversationId(activeFrame, activeConversationId)
@@ -435,7 +445,8 @@ export function RightStageShell({
 
   const renderAuxFrame = (frame: Exclude<RightStageFrame, { kind: 'conversation' }>, key: string) => (
     <RightStageAuxiliaryFrameHost
-      key={key} frameKey={key} frame={frame} isActive={key === rightStage.activeKey} isVisible={isVisibleStage && key === rightStage.activeKey}
+      key={frame.kind === 'workbench' && !frame.conversationId ? rightStageFrameKey({ ...frame, conversationId: activeConversationId }) : key}
+      frameKey={key} frame={frame} isActive={key === rightStage.activeKey} isVisible={isVisibleStage && key === rightStage.activeKey}
       primaryConversationId={activeConversationId} renderTargetPane={renderTargetPane}
       onPinTab={() => actions.pinRightTab(key)} onCloseTab={(options) => actions.closeRightTab(key, options)}
     />
@@ -495,18 +506,11 @@ export function RightStageShell({
       {/* Stable child positions: live non-conversation tabs always render from the same list, so
           collapsing, reopening or crossing the inline/overlay boundary never remounts a document. */}
       <div className="right-stage-body">
-        {inline
-          ? convWindows.map((win) => {
-              const key = `c:${win.conversationId}`
-              return <RightStageConversationFrameHost key={key} conversationId={win.conversationId} isActive={isVisibleStage && key === rightStage.activeKey} />
-            })
-          : null}
+        {convWindows.map(({ conversationId }) => (
+          <RightStageConversationFrameHost key={conversationId} conversationId={conversationId} isActive={conversationId === activeConvId} />
+        ))}
         {[...rightStage.tabs, ...rememberedDrafts].map((frame) => {
-          if (frame.kind === 'conversation') {
-            if (inline || !keptAliveKeys.has(rightStageFrameKey(frame))) return null
-            const key = rightStageFrameKey(frame)
-            return <RightStageConversationFrameHost key={key} conversationId={frame.conversationId} isActive={isVisibleStage && key === rightStage.activeKey} />
-          }
+          if (frame.kind === 'conversation') return null
           const key = rightStageFrameKey(frame)
           return keptAliveKeys.has(key) || dirtyTabKeySet.has(key) ? renderAuxFrame(frame, key) : null
         })}
@@ -628,7 +632,7 @@ export function RightStageShell({
     if (!isVisibleStage && stageSwitcherOpen) setStageSwitcherOpen(false)
   }, [isVisibleStage, stageSwitcherOpen])
 
-  if (!hasLiveRightTabs && !rememberedDrafts.length && (!inline || !convWindows.length)) return null
+  if (!hasLiveRightTabs && !rememberedDrafts.length && !convWindows.length) return null
 
   // The persistent stage portal has its own React ancestry. Put its floating layers in the
   // overlay's DOM for hit testing and focus, and use the default body portal in the inline pane.

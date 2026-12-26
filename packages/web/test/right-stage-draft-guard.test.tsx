@@ -198,6 +198,16 @@ describe('right-stage-draft-guard', () => {
     await doAndSettle(() => S().openRightConversation(11))
     const composer = await waitForComposerEditor(activeFrame())
     await doAndSettle(() => { setComposerText(composer, 'discussion'); composer.setSelectionRange(2, 7) })
+    await doAndSettle(() => mockViewportWidth(false))
+    assert.ok(q('.right-stage-overlay-dialog')?.contains(composer))
+    await doAndSettle(() => S().collapseRightStage())
+    await doAndSettle(() => S().openTarget('conversation:999'))
+    assert.ok(composer.isConnected)
+    await doAndSettle(() => S().activateWorkspaceTab('c/1'))
+    await doAndSettle(() => S().expandRightStage())
+    await doAndSettle(() => mockViewportWidth(true))
+    assert.ok(activeFrame().contains(composer))
+    await doAndSettle(() => { composer.focus(); composer.setSelectionRange(2, 7) })
     await doAndSettle(() => S().promoteRightTargetToPrimary())
     assert.ok(q('.helmx-primary-pane')!.contains(composer))
     assert.deepEqual([control.external!.getNavSlice().focusedPanel, composer.value, composer.selectionStart, composer.selectionEnd], ['primary', 'discussion', 2, 7])
@@ -216,6 +226,15 @@ describe('right-stage-draft-guard', () => {
     const primary = q('.helmx-primary-pane [data-testid="draft-input"]')
     const right = q('[data-testid="draft-input"]', activeFrame())
     assert.ok(primary && right && right !== primary)
+  })
+
+  test('a moved editor ignores a late parameter update targeting its previous panel', async () => {
+    await mountDrafts('a.md')
+    const lateWrite = control.writeParams.get('a.md')!
+    await doAndSettle(() => S().promoteRightTargetToPrimary())
+    await openDoc('b.md')
+    await doAndSettle(lateWrite)
+    assert.equal(visibleDocPath(), 'b.md')
   })
 
   test('unlock restores the current tab’s editor and leaves the locked workspace with its source', async () => {

@@ -190,8 +190,13 @@ describe('conversation-window-keepalive', () => {
     // LRU 淘汰 + 分屏保护
     await mount('#/c/1', { limit: 2 })
     const lruA = findPane(1)!; setScrollAt(paneScroller(lruA), 300)
-    await act(async () => setComposerText(paneTextarea(lruA), 'doomed draft'))
+    await act(async () => setComposerText(paneTextarea(lruA), 'protected draft'))
     assert.ok(storeRef!.getConversationDetail(1) && storeRef!.getConversationArtifactsMap()[1])
+    await openConv(2); await openConv(3)
+    assert.ok(windowCount() === 2 && lruA.isConnected && !findPane(2) && getComposerDirtySummary().anyDirty)
+    await openConv(1)
+    assert.equal(readComposerText(paneTextarea(lruA)), 'protected draft')
+    await act(async () => setComposerText(paneTextarea(lruA), ''))
     await openConv(2); await openConv(3)
     assert.ok(windowCount() === 2 && !lruA.isConnected && !getComposerDirtySummary().anyDirty && !storeRef!.getConversationDetail(1) && !storeRef!.getConversationArtifactsMap()[1])
 
