@@ -6,6 +6,7 @@ import { formatTargetValue } from '../lib/target-path-model.js'
 import type { ResolvedTarget } from '../lib/types.js'
 import { sidebarDestination, sidebarScope } from '../overview/sidebar-conversation-groups.js'
 import { useConversationGrouping } from '../overview/use-conversation-grouping.js'
+import { useRememberOverviewFilters } from './use-conversation-filters.js'
 import { resolveNotificationRootId } from './quiet-notify-model.js'
 
 export function useSidebarNavigation(target: ResolvedTarget) {
@@ -13,6 +14,8 @@ export function useSidebarNavigation(target: ResolvedTarget) {
   const { all: directories, directoryIssue } = useConversationGrouping('status')
   const rootId = useHelmxSelector(state => target.kind === 'conversation' ? resolveNotificationRootId(state.summaryById, target.conversationId) : undefined)
   const destination = sidebarDestination(directories, target, rootId)
+  const fixed = target.kind === 'overview' && target.params?.fixed === '1' && target.params.scope === destination && !directoryIssue && directories.length ? target.params : undefined
+  useRememberOverviewFilters(fixed?.scope, fixed?.q ?? '', fixed?.profile ?? '')
   const [lastGroup, setLastGroup] = usePersistedState('sidebar-last-group', 'catalog', { tier: 'session', parse: v => typeof v === 'string' ? v : undefined })
   const [selected, setSelected] = useState('independent')
   // Browsing is local until a primary navigation or a membership change. Right-pane focus never selects a directory.

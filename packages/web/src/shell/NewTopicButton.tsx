@@ -29,7 +29,7 @@ export function NewTopicButton({ candidates, profiles, variant, className, activ
   const displayModel = useModelDisplay()
   const store = useHelmxExternalStore()
   const [open, setOpen] = useState(false)
-  if (!candidates.length) return null
+  if (!candidates.length && !profileId) return null
   const sidebar = variant === 'sidebar'
   const origin = { scope: scope ?? null, profileId, panel, onNavigate }
   const target = store && contextualTopicTarget(store, origin)
@@ -39,10 +39,15 @@ export function NewTopicButton({ candidates, profiles, variant, className, activ
   const label = group ? t('shell.agents.newTopicUnder', { label: group.label }) : text
   const title = group ? label : t('conv.pane.newTopicWithShortcut', { shortcut: formatModShiftShortcut('O') })
   const style = sidebar ? 'secondary' : 'primary'
-  const main = () => { void startNewTopic(store, origin) }
+  const unavailable = !!profileId && !candidates.some(c => c.profileId === profileId)
+  const main = () => {
+    if (!unavailable) { void startNewTopic(store, origin); return }
+    store?.actions.pushNotice({ type: 'notification', level: 'warning', title: t('shell.sidebar.profileUnavailable', { id: profileId }) })
+    if (candidates.length) setOpen(true)
+  }
   const current = active ? 'page' : undefined
   const content = <span className={sidebar ? undefined : 'pane-action-label'}>{text}</span>
-  if (candidates.length === 1 && !group) return (
+  if (!candidates.length || (candidates.length === 1 && !group && !unavailable)) return (
     <Button variant={style} size="sm" className={className} icon="plus" aria-label={label} aria-current={current} title={title} onClick={main}>{content}</Button>
   )
   const options = buildStandbyProfileOptions(candidates, group ? profiles.map(p => ({

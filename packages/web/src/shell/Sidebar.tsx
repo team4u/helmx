@@ -30,7 +30,6 @@ import {
   useWindowHeader,
   type OverlayLayer,
 } from '@helmx/ui'
-import { DEFAULT_PROFILE_ID } from '@helmx/protocol/browser'
 import { recentAssistantId } from '../assistant/personal.js'
 import { ConversationStatusLight } from '../ui/ConversationStatusLight.js'
 import { useWebLocale } from '../i18n/use-web-locale.js'
@@ -449,8 +448,6 @@ export function Sidebar({
   const { indicator: attentionIndicator, background, viewedConversationIds } = useGlobalAttention()
   const assistantId = useHelmxSelector(recentAssistantId)
   const assistant = useConversationSummary(assistantId)
-  const assistantActive = primaryTarget.kind === 'assistant' || (primaryTarget.kind === 'conversation' && primaryTarget.conversationId === assistantId)
-    || (!assistantId && primaryTarget.kind === 'agent' && !primaryTarget.draftScope && primaryTarget.profileId === DEFAULT_PROFILE_ID)
   const trees = useAttentionTrees()
   const assistantTree = useMemo(() => assistantId === undefined ? undefined : trees.find(tree => tree.root.id === assistantId), [trees, assistantId])
   const sidebarSlotCtx = useScreenSidebarSlot()
@@ -617,13 +614,19 @@ export function Sidebar({
           </div>
         </div>
         {contextSpace === 'conversations' && <div className="assistant-nav">
-          <Button size="sm" variant="ghost" icon="orbit" aria-current={assistantActive ? 'page' : undefined} title={assistant ? `#${assistant.id} ${assistant.title}`.trim() : undefined}
+          <Button size="sm" variant="ghost" icon="orbit" aria-label={t('shell.assistant.title')} title={assistant ? `#${assistant.id} ${assistant.title}`.trim() : undefined}
             onClick={() => { openTarget({ kind: 'assistant' }, { tabMode: 'pinned' }); handleNavigate?.() }}>
-            {t('shell.assistant.title')}
+            <span>{t('shell.assistant.title')}</span>
+            {assistant && <span className="assistant-destination truncate">{assistant.title || `#${assistant.id}`}</span>}
             {assistant && <ConversationStatusLight conv={assistant} showDone={assistant.unread && !viewedConversationIds.has(assistant.id)}
               aggregate={assistantTree && { activeCount: assistantTree.activeDescendantCount, errorCount: Number(assistantTree.hasError), waitingCount: Number(assistantTree.hasWaiting) }}
               background={assistantTree && { active: assistantTree.backgroundActive, summary: assistantTree.backgroundSummary }} />}
           </Button>
+          <Tooltip content={t('shell.overview.title')} side="bottom">
+            <IconButton size="sm" icon="layout-grid" className="sidebar-global-overview" aria-label={t('shell.overview.title')}
+              aria-current={primaryTarget.kind === 'overview' && primaryTarget.params?.fixed !== '1' ? 'page' : undefined}
+              onClick={() => { openTarget({ kind: 'overview' }); handleNavigate?.() }} />
+          </Tooltip>
           <IconButton size="sm" icon="activity" label={t('shell.assistant.activity')}
             onClick={() => openOverlay(() => setActiveModal({ kind: 'command-palette', initialScope: 'activity' }))} />
           {compactRail && <IconButton size="sm" icon="search" label={t('shell.globalSearch')}

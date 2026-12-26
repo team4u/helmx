@@ -12,7 +12,7 @@ import {
   mockMatchMedia, resetHappyDom, waitForCondition,
 } from './helpers/dom-harness.js'
 import {
-  actDoubleClick, actHover, actTouch, getByLabel, getByRole, openMenuAndClick, queryByRole,
+  actDoubleClick, actHover, actTouch, getByRole, openMenuAndClick, queryByRole,
 } from './helpers/dom-interactions.js'
 import { getStandbyFocusRequest, resetStandbyDrafts, standbyDraftKey, updateStandbyDraft } from '../src/conversation/conversation-stores.js'
 import { stubFetchJson, type RecordedFetchCall } from './helpers/fetch-stub.js'
@@ -79,7 +79,7 @@ const rootIds = (container: HTMLElement) => [...container.querySelectorAll<HTMLE
 const tab = (container: HTMLElement, index: number) => container.querySelectorAll<HTMLButtonElement>('.sidebar-scope-tabs [role="tab"]')[index]!
 const enter = async (container: HTMLElement, id: string) => {
   await actClick(tab(container, 1))
-  await actClick(groupRow(container, id)!.querySelector('.sidebar-directory-name'))
+  await actClick(groupRow(container, id)!.querySelector('.sidebar-directory-browse'))
 }
 
 test('独立会话与项目列表互斥，下钻不导航，项目名、项目操作与归档按目标范围打开', async () => {
@@ -96,8 +96,7 @@ test('独立会话与项目列表互斥，下钻不导航，项目名、项目�
   assert.equal(tab(container, 1).querySelector('.sidebar-directory-pending')?.textContent, '1')
   await actClick(container.querySelector('.sidebar-view-all-btn'))
   assert.deepEqual(open.mock.lastCall?.[0], { kind: 'overview', params: { scope: 'independent', fixed: '1' } })
-  await actClick(container.querySelector('.sidebar-topic-actions button'))
-  assert.deepEqual(open.mock.lastCall?.[0], { kind: 'overview' })
+  assert.equal(container.querySelector('.sidebar-view-all-btn')?.textContent, 'All independent conversations')
   await actClick(tab(container, 1))
   assert.deepEqual(rootIds(container), [])
   assert.deepEqual(store.getSidebarWorkingSet(), [])
@@ -112,7 +111,12 @@ test('独立会话与项目列表互斥，下钻不导航，项目名、项目�
   assert.deepEqual(open.mock.lastCall?.[0], overview)
   navigate.mockClear()
   await actClick(groupRow(container, 'a')!.querySelector('.sidebar-directory-name'))
-  assert.equal(navigate.mock.calls.length, 0)
+  assert.equal(navigate.mock.calls.length, 1)
+  assert.deepEqual(open.mock.lastCall?.[0], { ...screen, params: { tab: 'home', teamId: 'a' } })
+  await actClick(container.querySelector('.sidebar-directory-back'))
+  await actClick(groupRow(container, 'a')!.querySelector('.sidebar-directory-browse'))
+  assert.equal(navigate.mock.calls.length, 1)
+  assert.equal(container.querySelector('.sidebar-view-all-btn')?.textContent, 'All Team conversations')
   assert.deepEqual(rootIds(container), [1])
   assert.deepEqual(store.getSidebarWorkingSet(), [11])
   const alpha = groupRow(container, 'a')!
@@ -159,6 +163,63 @@ test('角色筛选按根会话匹配，保留各范围的关键字并传给总�
   assert.ok(document.activeElement === container.querySelector('[data-conversation-id="3"] .nav-open'))
 })
 
+test('收起筛选保留条件，新话题优先选中筛选角色，固定总览与侧栏同步清除', async () => {
+  const store = makeTestStore({ ...groupDirectoryFixture(), profiles: DEFAULT_PROFILES, primaryTarget: { kind: 'conversation', conversationId: 3 },
+    conversations: [conv({ id: 3 }), conv({ id: 5, profileId: 'coder', title: 'Release plan' }), conv({ id: 6, profileId: 'coder', title: 'Release notes' }),
+      conv({ id: 1 }), conv({ id: 4, profileId: 'coder' })],
+  })
+  const container = await renderList(store)
+  const toggle = () => actClick(container.querySelector('.sidebar-filter-toggle'))
+  const input = () => container.querySelector<HTMLInputElement>('.sidebar-search-input')!
+  const newTopic = () => actClick(container.querySelector('.sidebar-new-topic-btn'))
+  const chips = () => [...container.querySelectorAll('.sidebar-filter-chips button')].map(el => el.textContent)
+  await filterByProfile(container, '编码专员')
+  await actType(input(), 'Release')
+  await toggle()
+  assert.deepEqual(chips(), ['编码专员', 'Release'])
+  await newTopic()
+  assert.deepEqual(store.getPrimaryTarget(), { kind: 'agent', profileId: 'coder' })
+  await actClick(buttonByText(container.querySelector('.sidebar-filter-chips')!, 'Release'))
+  assert.deepEqual(chips(), ['编码专员'])
+  await toggle()
+  await actType(input(), 'missing')
+  assert.deepEqual(rootIds(container), [])
+  await actClick(buttonByText(container, 'Clear filter'))
+  assert.deepEqual(rootIds(container), [6, 5, 3])
+  assert.ok(document.activeElement === input())
+  await toggle()
+  await filterByProfile(container, '编码专员')
+  await actType(input(), 'Release')
+  await actKey(input(), 'Enter')
+  const params = { scope: 'independent', fixed: '1' }
+  assert.deepEqual(store.getPrimaryTarget(), { kind: 'overview', params: { ...params, profile: 'coder', q: 'Release' } })
+  await withOverview(store, async ({ container: overview }) => {
+    await actType(input(), 'notes')
+    assert.equal(overview.querySelector<HTMLInputElement>('.overview-search-box input')?.value, 'notes')
+    await actClick(overview.querySelector('.overview-clear-filters-inline'))
+    assert.deepEqual(store.getPrimaryTarget(), { kind: 'overview', params })
+    assert.equal(input().value, '')
+  })
+  act(() => store.actions.openTarget('conversation:3'))
+  assert.deepEqual(rootIds(container), [6, 5, 3])
+  await enter(container, 'a')
+  await filterByProfile(container, '个人助理')
+  await newTopic()
+  assert.deepEqual(store.getPrimaryTarget(), { kind: 'agent', profileId: 'assistant', nodeId: 'remote', cwd: '/work/tools', draftScope: { pluginId: 'demo:teams', id: 'a' } })
+})
+
+test('筛选的角色不能新建时提示并提供其他可用角色，避免误用另一个角色', async () => {
+  const store = makeTestStore({ profiles: [DEFAULT_PROFILES[0]!], primaryTarget: { kind: 'conversation', conversationId: 1 },
+    conversations: [conv({ id: 1 }), conv({ id: 2, profileId: 'gone' })] })
+  const container = await renderList(store)
+  await filterByProfile(container, 'gone')
+  await actClick(container.querySelector('.sidebar-new-topic-btn'))
+  assert.deepEqual(store.getPrimaryTarget(), { kind: 'conversation', conversationId: 1 })
+  assert.match(store.getNotices().at(-1)?.title ?? '', /@gone/)
+  await actClick(document.querySelector('.profile-picker-popover [data-profile-id="assistant"]'))
+  assert.deepEqual(store.getPrimaryTarget(), { kind: 'agent', profileId: 'assistant' })
+})
+
 test('按角色和编号查找会话时，孙会话的审批不会接管根行与总览卡片的跳转', async () => {
   const store = makeTestStore({ profiles: DEFAULT_PROFILES, primaryTarget: { kind: 'overview' }, conversations: [
     conv({ id: 1, title: 'Release' }), conv({ id: 2, parentConversationId: 1 }),
@@ -177,7 +238,7 @@ test('按角色和编号查找会话时，孙会话的审批不会接管根行�
   await openRoot()
   assert.deepEqual(current(), { kind: 'conversation', conversationId: 1 })
   assert.deepEqual(store.getSidebarWorkingSet(), [1])
-  await actKey(input, 'Enter')
+  await actClick(container.querySelector('.sidebar-view-all-btn'))
   await withOverview(store, async ({ container: overview }) => {
     await actClick(cardById(overview, 1))
     assert.deepEqual(current(), { kind: 'conversation', conversationId: 1 })
@@ -214,6 +275,8 @@ test('置顶独立分组，最近仅列八条，搜索、当前会话和项目�
   await actType(input, 'Build 3')
   assert.deepEqual(rootIds(container), [3])
   await actKey(input, 'Enter')
+  assert.deepEqual(store.getPrimaryTarget(), { kind: 'conversation', conversationId: 3 })
+  await actClick(container.querySelector('.sidebar-view-all-btn'))
   assert.deepEqual(store.getPrimaryTarget(), { kind: 'overview', params: { q: 'Build 3', fixed: '1', scope: 'groups:demo:teams/roster/a' } })
   await actType(input, 'Approval')
   assert.deepEqual(rootIds(container), [2])
@@ -221,6 +284,7 @@ test('置顶独立分组，最近仅列八条，搜索、当前会话和项目�
   assert.ok(document.activeElement === container.querySelector('[data-conversation-id="2"] .nav-open'))
   await actKey(document.activeElement!, 'ArrowDown')
   assert.ok(document.activeElement === container.querySelector('[data-conversation-id="13"] .nav-open'))
+  await actKey(input, 'Escape')
   await actClick(container.querySelector('.sidebar-filter-toggle'))
   assert.deepEqual(rootIds(container), ids)
   await act(async () => { store.actions.openTarget({ kind: 'conversation', conversationId: 3 }) })
@@ -280,9 +344,7 @@ test('各范围独立记住筛选、折叠和滚动，独立会话的搜索结�
   await actClick(container.querySelector('.sidebar-filter-toggle'))
   const input = () => container.querySelector<HTMLInputElement>('.sidebar-search-input')!
   await actType(input(), 'tools')
-  await actClick(container.querySelector('.sidebar-topic-actions button'))
-  assert.deepEqual(store.getPrimaryTarget(), { kind: 'overview' })
-  await actKey(input(), 'Enter')
+  await actClick(container.querySelector('.sidebar-view-all-btn'))
   assert.deepEqual(store.getPrimaryTarget(), { kind: 'overview', params: { q: 'tools', scope: 'independent', fixed: '1' } })
   await withOverview(store, ({ container: overview }) => {
     assert.equal(overview.querySelectorAll('.overview-card').length, 1)
@@ -293,10 +355,10 @@ test('各范围独立记住筛选、折叠和滚动，独立会话的搜索结�
   await actClick(container.querySelector('[data-group-key="bucket:quiet"] .sidebar-overview-section-toggle'))
   assert.deepEqual(rootIds(container), [4])
   await actClick(container.querySelector('.sidebar-directory-back'))
-  await actClick(groupRow(container, 'b')!.querySelector('.sidebar-directory-name'))
+  await actClick(groupRow(container, 'b')!.querySelector('.sidebar-directory-browse'))
   assert.deepEqual(rootIds(container), [2])
   await actClick(container.querySelector('.sidebar-directory-back'))
-  await actClick(groupRow(container, 'a')!.querySelector('.sidebar-directory-name'))
+  await actClick(groupRow(container, 'a')!.querySelector('.sidebar-directory-browse'))
   assert.ok(container.querySelector('[data-group-key="bucket:quiet"] [aria-expanded="false"]'))
   await actClick(container.querySelector('.sidebar-filter-toggle'))
   await actType(input(), 'Build')
@@ -456,9 +518,9 @@ test('pinning via row menu and trimmed duplicate meta + honest running status', 
     // 空闲且无补充信息的会话单行：标题行内直接带更新时间，不再有第二行元信息
     const dupRow = findRowByTitle(container, '个人助理')
     assert.ok(dupRow.querySelector('.sidebar-overview-meta-profile') === null && dupRow.querySelector('.helmx-working-set-row-head time') !== null && dupRow.querySelector('.helmx-working-set-row-meta') === null)
-    // 多角色且未按角色分组时角色名不可推导：空闲行仍以第二行补充角色 + 更新时间
+    // 空闲行的角色与时间都在标题行。
     const quietRole = findRowByTitle(container, '昨日调研')
-    assert.ok(quietRole.querySelector('.helmx-working-set-row-meta .sidebar-overview-meta-profile')?.textContent === '编码专员' && quietRole.querySelector('.helmx-working-set-row-meta time') !== null && quietRole.querySelector('.helmx-working-set-row-head time') === null)
+    assert.ok(quietRole.querySelector('.helmx-working-set-row-head .sidebar-overview-meta-profile')?.textContent === '编码专员' && quietRole.querySelector('.helmx-working-set-row-meta') === null && quietRole.querySelector('.helmx-working-set-row-head time') !== null)
     // 活跃会话保留第二行：角色（多角色时不可推导）+ 进度摘要 + 运行计时
     const runningMeta = pinnedRow.querySelector('.helmx-working-set-row-meta')!
     assert.ok(runningMeta.querySelector('.sidebar-overview-meta-profile')?.textContent === '编码专员' && pinnedRow.querySelector('.helmx-working-set-row-head time') === null)
@@ -467,7 +529,7 @@ test('pinning via row menu and trimmed duplicate meta + honest running status', 
     await flushMicrotasks()
     assert.deepEqual(patches[0], { id: 1, body: { pinned: true } })
 
-    await actClick(getByLabel(container, '会话总览', { selector: 'button', exact: true }))
+    await actClick(container.querySelector('.sidebar-view-all-btn'))
     assert.deepEqual(store.getPrimaryTarget(), { kind: 'overview' })
   } finally { restore() }
 })

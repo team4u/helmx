@@ -453,7 +453,7 @@ test('手机侧栏与总览在项目待命页实际聚焦输入框', async () =>
     await actClick(container.querySelector<HTMLButtonElement>('.mobile-nav-toggle')!)
     await actClick(container.querySelector('.sidebar-directory-back'))
     const row = container.querySelector('[data-sidebar-group="groups:demo:teams/roster/a"]')!
-    await actClick(row.querySelector('.sidebar-directory-name'))
+    await actClick(row.querySelector('.sidebar-directory-browse'))
     assert.ok(container.querySelector('.sidebar-open'))
     await clickAndWait(container.querySelector('.sidebar-new-topic-btn'), () => focused('coder') && !container.querySelector('.sidebar-open'))
     assert.equal(window.location.hash, '#/a/coder/scope/demo:teams/a?node=remote&cwd=%2Fwork%2Ftools')

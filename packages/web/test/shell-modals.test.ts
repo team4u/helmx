@@ -375,7 +375,7 @@ test('SSR 渲染回归：Sidebar 控件、无 Emoji、状态圆点、Activity Ra
       primaryTarget: { kind: 'conversation', conversationId: 1 }, rightTarget: { kind: 'agent', profileId: 'coder' }, focusedPanel: 'split',
     }),
   }, e(Sidebar)))
-  assert.ok(splitHtml.includes('sidebar-overview-item-quiet nav-item-split') && !splitHtml.includes('nav-pane-tag') && splitHtml.includes('sidebar-new-topic-btn is-active nav-item-focused'))
+  assert.ok(splitHtml.includes('sidebar-overview-item-quiet sidebar-overview-item-single nav-item-split') && !splitHtml.includes('nav-pane-tag') && splitHtml.includes('sidebar-new-topic-btn is-active nav-item-focused'))
   const start = splitHtml.indexOf('sidebar-new-topic-btn is-active nav-item-focused')
   assert.ok(splitHtml.slice(start, splitHtml.indexOf('>', start)).includes('aria-current="page"'))
 })

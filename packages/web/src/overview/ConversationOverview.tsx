@@ -367,7 +367,7 @@ export function ConversationOverview({ isSplit = false }: ConversationOverviewPr
   return (
     <OverviewAskCards pendingAsks={pendingAsks} isSplit={isSplit} onOpenSource={isSplit ? openConversation : openRightConversation}>
       {issue ? (
-        <Screen topbar className={`conversation-overview${isSplit ? ' is-split' : ''}`} dataView="conversation-overview" icon="activity" title={title}>
+        <Screen topbar className={`conversation-overview${isSplit ? ' is-split' : ''}`} dataView="conversation-overview" icon="layout-grid" title={title}>
           <ConversationScopeStatus issue={issue} onClear={() => fixed
             ? openTarget({ kind: 'overview' }, { split: isSplit })
             : setScreenParams({ scope: undefined }, { split: isSplit })} />
@@ -457,9 +457,9 @@ function OverviewContent({ isSplit, title, fixedScope, params: overviewParams, f
   const handleSearchChange = useCallback((next: string) => {
     setSearchDraft(next)
     clearSearchTimer()
-    if (!next) { applyFilterParam({ q: undefined }); return }
+    if (fixedScope || !next) { applyFilterParam({ q: next || undefined }); return }
     searchTimerRef.current = setTimeout(() => { searchTimerRef.current = null; applyFilterParam({ q: next.trim() ? next : undefined }) }, getOverviewSearchDebounceMs())
-  }, [applyFilterParam, clearSearchTimer])
+  }, [applyFilterParam, clearSearchTimer, fixedScope])
 
   const clearAllFilters = useCallback(() => {
     clearSearchTimer()
@@ -710,10 +710,10 @@ function OverviewContent({ isSplit, title, fixedScope, params: overviewParams, f
       layout="contained"
       className={`conversation-overview${isSplit ? ' is-split' : ''}`}
       dataView="conversation-overview"
-      icon="activity"
+      icon="layout-grid"
       title={title}
       subtitle={<span className="tabular-nums">{statsSubtitle}</span>}
-      actions={!scope?.group?.archived && <NewTopicButton variant="toolbar" scope={scope} className={scope?.group ? 'overview-scoped-newtopic-btn' : 'overview-newtopic-btn'} candidates={newTopicCandidates} profiles={profiles} panel={isSplit ? 'split' : 'primary'} />}
+      actions={!scope?.group?.archived && <NewTopicButton variant="toolbar" profileId={profileFilter || undefined} scope={scope} className={scope?.group ? 'overview-scoped-newtopic-btn' : 'overview-newtopic-btn'} candidates={newTopicCandidates} profiles={profiles} panel={isSplit ? 'split' : 'primary'} />}
       toolbar={
         <ScreenToolbar
           className="overview-toolbar"

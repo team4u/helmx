@@ -60,14 +60,14 @@ function ActivityList({ items, title, assistantId, onLeave, previews, expanded, 
   )
 }
 
-function ChangesDialog({ activity, close }: { activity: Activity; close: () => void }) {
+function ChangesDialog({ activity, label, close }: { activity: Activity; label: string; close: () => void }) {
   const mobile = useMaxWidthMediaQuery(SPLIT_NARROW_MAX_WIDTH)
   const { t } = useWebLocale()
   const copy = useActivityCopy()
   const { scope, items, unavailable, directoryIssue } = activity
   const read = useMarkRead(activity)
   const scopeName = scope && (scope.project?.group?.label || scope.conversation?.title || `#${scope.id}`)
-  const title = scopeName ? `${copy.changes} · ${scopeName}` : copy.changes
+  const title = scopeName ? `${label} · ${scopeName}` : label
   const pending = usePendingRows(items)
   // Until a row is chosen, follow the first live request. An explicit collapse opts out.
   const [selected, setSelected] = useState<string | null>()
@@ -97,12 +97,14 @@ function ChangesDialog({ activity, close }: { activity: Activity; close: () => v
     const titles = { question: copy.attention, blocked: copy.attention, error: copy.attention, done: copy.completed, following: copy.following }
     for (const item of items) {
       if (isPending(item)) continue
-      const name = item.kind === 'running' ? (item.seen ? copy.ongoing : copy.progress) : titles[item.kind]
+      const name = item.work?.phase === 'review' ? copy.phases.review!
+        : item.kind === 'running' ? (item.seen ? copy.ongoing : copy.progress) : titles[item.kind]
       const section = sections.get(name)
       if (section) section.push(item)
       else sections.set(name, [item])
     }
-    return Array.from(sections)
+    const order = [copy.decide, copy.phases.review!, copy.attention, copy.completed, copy.progress, copy.following, copy.ongoing]
+    return order.flatMap(label => sections.has(label) ? [[label, sections.get(label)!] as const] : [])
   }, [items, pending, copy])
   const previews = usePreviewIds(items.filter(item => item.kind === 'done').slice(0, 4))
   const action = (read.available || read.pending) && <Button size="sm" icon="check" pending={read.pending} onClick={read.mark}>{copy.read}</Button>
@@ -114,6 +116,10 @@ function ChangesDialog({ activity, close }: { activity: Activity; close: () => v
     {directoryIssue?.status === 'error' && <EmptyState compact title={copy.directoryError} action={<Button size="sm" onClick={directoryIssue.retry}>{t('common.retry')}</Button>} />}
     {directoryIssue?.status === 'loading' && !items.length && <LoadingState />}
     {!directoryIssue && !items.length && !unavailable.length && <EmptyState compact title={copy.quiet} />}
+    {groups.map(([label, rows]) => <section key={label}>
+      <h3>{label} <span>{rows.length}</span></h3>
+      <ActivityList title={label} assistantId={activity.assistantId} items={rows} onLeave={close} previews={previews} expanded={expanded} pinned={rows === pending ? pinned : undefined} onExpand={setSelected} />
+    </section>)}
     {!!unavailable.length && <section>
       <h3>{copy.unavailable} <span>{unavailable.length}</span></h3>
       <List label={copy.unavailable} density="compact">
@@ -125,10 +131,6 @@ function ChangesDialog({ activity, close }: { activity: Activity; close: () => v
           }} />
       </List>
     </section>}
-    {groups.map(([label, rows]) => <section key={label}>
-      <h3>{label} <span>{rows.length}</span></h3>
-      <ActivityList title={label} assistantId={activity.assistantId} items={rows} onLeave={close} previews={previews} expanded={expanded} pinned={rows === pending ? pinned : undefined} onExpand={setSelected} />
-    </section>)}
   </div>
   return <ModalDialog open sheet={mobile} onClose={close} title={title} headerActions={mobile && action} footer={!mobile && action}>{body}</ModalDialog>
 }
@@ -149,13 +151,14 @@ function Changes({ sources }: { sources: ConversationActivity }) {
   const copy = useActivityCopy()
   const { count, items } = activity
   const pending = useMemo(() => items.filter(isPending).length, [items])
-  const summary = `${copy.changes} · ${copy.changesSummary(pending, count)}`
+  const label = sources.global ? copy.global : sources.scope?.project ? copy.project : copy.related
+  const summary = `${label} · ${copy.changesSummary(pending, count)}`
   return <>
     <Button variant="ghost" size="sm" icon="history" title={summary} aria-description={summary}
-      aria-label={`${copy.changes} ${count}`} aria-haspopup="dialog" aria-expanded={open} onClick={() => setOpen(true)}>
-      <span className="pane-action-label">{copy.changes}</span>
-      <Badge className="tabular-nums" tone={pending ? 'accent' : 'neutral'} icon={pending ? 'help-circle' : undefined}>{count}</Badge>
+      aria-label={count ? `${label} ${count}` : label} aria-haspopup="dialog" aria-expanded={open} onClick={() => setOpen(true)}>
+      <span className="pane-action-label">{label}</span>
+      {count > 0 && <Badge className="tabular-nums" tone={pending ? 'accent' : 'neutral'} icon={pending ? 'help-circle' : undefined}>{count}</Badge>}
     </Button>
-    {open && <ChangesDialog key={conversationId} activity={activity} close={() => setOpen(false)} />}
+    {open && <ChangesDialog key={conversationId} activity={activity} label={label} close={() => setOpen(false)} />}
   </>
 }

@@ -99,7 +99,7 @@ test('Sidebar 当前会话保留、搜索透传、总览入口与单/多角色�
   assert.ok(document.activeElement === document.body.querySelector('.sidebar-overview-open'))
   input.focus()
   await actKey(input, 'Enter')
-  assert.deepEqual(store.getPrimaryTarget(), { kind: 'overview', params: { q: '历史会话 101' } })
+  assert.deepEqual(store.getPrimaryTarget(), { kind: 'conversation', conversationId: 101 })
   assert.equal(closeCount, 1)
 
   await actKey(input, 'Escape')
