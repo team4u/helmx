@@ -204,6 +204,7 @@ test('工厂注册、webhook CRUD、0600 凭据、stash 脱敏、校验边界与
     { id: 'bad id', secret: 'x'.repeat(32) }, { id: 'ok', secret: 'a\u0000b' }, { id: 'ok', secret: 'x'.repeat(600) },
     { id: 'ok', secret: 'x'.repeat(32), targetConversationId: 1, profileId: 'worker' },
     { id: 'ok', secret: 'x'.repeat(32), mode: 'dedicated', keepLast: 5 },
+    { id: 'ok', secret: 'x'.repeat(32), targetConversationId: Number.MAX_SAFE_INTEGER + 1 },
     { id: 'ok', secret: 'x'.repeat(32), targetConversationId: 0 }, { id: 'ok', secret: 'x'.repeat(32), extra: 1 },
   ]) {
     await rejectsCode(wh(h, 'webhook_create', bad), 'validation_error', 400)
@@ -252,7 +253,7 @@ test('公开路由：HTTP 语义、body 限流/UTF-8、关闭态、isolated/dedi
   assert.deepEqual(await ok.json(), { accepted: true })
   const env = h.backend.dispatched[0]!
   assert.deepEqual({ id: env.id, source: env.source, text: env.text, whenBusy: env.whenBusy }, { id: `webhook:hook:${okId}`, source: 'webhook:hook', text: 'hello raw body', whenBusy: 'followUp' })
-  const createdConv = h.backend.conversations.get(env.targetConversationId!)!
+  const createdConv = h.backend.conversations.get(env.targetConversationId)!
   assert.deepEqual({ ownedBy: createdConv.ownedBy, tags: createdConv.tags }, { ownedBy: 'helmx', tags: [TRIGGER_TAG, 'webhook:hook', TRIGGER_ISOLATED_TAG] })
 
   // UTF-8 & invalid UTF-8 400
@@ -287,16 +288,22 @@ test('公开路由：HTTP 语义、body 限流/UTF-8、关闭态、isolated/dedi
   // dedicated 复用 + isolated keepLast 保留 error + ghost profile 400
   await wh(h, 'webhook_create', { id: 'to-worker', secret: 'topsecret', mode: 'dedicated', profileId: 'worker' })
   assert.equal((await callWebhook(h.host, 'to-worker', 'p1', 'topsecret')).status, 202)
-  const dedId = h.backend.dispatched.at(-1)!.targetConversationId!
+  const dedId = h.backend.dispatched.at(-1)!.targetConversationId
   assert.ok(dedId >= 100 && h.backend.conversations.get(dedId)!.ownedBy === 'helmx' && h.backend.conversations.get(dedId)!.profileId === 'worker')
   assert.equal((await callWebhook(h.host, 'to-worker', 'p2', 'topsecret')).status, 202)
   assert.equal(h.backend.dispatched.at(-1)!.targetConversationId, dedId)
+  await h.backend.deleteConversationGuarded(dedId)
+  assert.equal((await callWebhook(h.host, 'to-worker', 'p3', 'topsecret')).status, 202)
+  const rebuilt = h.backend.getConversation(h.backend.dispatched.at(-1)!.targetConversationId)
+  assert.notEqual(rebuilt.id, dedId)
+  assert.equal(rebuilt.profileId, 'worker')
+  assert.deepEqual(rebuilt.tags, [TRIGGER_TAG, 'webhook:to-worker', TRIGGER_DEDICATED_TAG])
 
   await wh(h, 'webhook_create', { id: 'to-watchdog', secret: 'topsecret', mode: 'isolated', profileId: 'watchdog', keepLast: 2 })
   const ids: number[] = []
   for (const [body, status] of [['a', 'done'], ['b', 'error'], ['c', 'done'], ['d', undefined]] as const) {
     assert.equal((await callWebhook(h.host, 'to-watchdog', body, 'topsecret')).status, 202)
-    const id = h.backend.dispatched.at(-1)!.targetConversationId!
+    const id = h.backend.dispatched.at(-1)!.targetConversationId
     ids.push(id)
     if (status) h.backend.conversations.get(id)!.status = status
   }
@@ -307,17 +314,17 @@ test('公开路由：HTTP 语义、body 限流/UTF-8、关闭态、isolated/dedi
   const s = 'whsec-mode-isolation-tags'
   await wh(h, 'webhook_create', { id: 'sw', secret: s, mode: 'isolated', profileId: 'worker', keepLast: 1 })
   await callWebhook(h.host, 'sw', 'iso-1', s)
-  const iso1 = h.backend.dispatched.at(-1)!.targetConversationId!
+  const iso1 = h.backend.dispatched.at(-1)!.targetConversationId
   assert.deepEqual(h.backend.conversations.get(iso1)!.tags, [TRIGGER_TAG, 'webhook:sw', TRIGGER_ISOLATED_TAG])
   h.backend.conversations.get(iso1)!.status = 'done'
   await callWebhook(h.host, 'sw', 'iso-2', s)
-  const iso2 = h.backend.dispatched.at(-1)!.targetConversationId!
+  const iso2 = h.backend.dispatched.at(-1)!.targetConversationId
   h.backend.conversations.get(iso2)!.status = 'done'
   assert.equal(h.backend.conversations.has(iso1), false)
 
   await wh(h, 'webhook_update', { id: 'sw', mode: 'dedicated' })
   await callWebhook(h.host, 'sw', 'ded-1', s)
-  const swDed = h.backend.dispatched.at(-1)!.targetConversationId!
+  const swDed = h.backend.dispatched.at(-1)!.targetConversationId
   assert.ok(swDed !== iso2)
   assert.deepEqual(h.backend.conversations.get(swDed)!.tags, [TRIGGER_TAG, 'webhook:sw', TRIGGER_DEDICATED_TAG])
   h.backend.conversations.get(swDed)!.status = 'done'
@@ -331,7 +338,7 @@ test('公开路由：HTTP 语义、body 限流/UTF-8、关闭态、isolated/dedi
 
   await wh(h, 'webhook_update', { id: 'sw', mode: 'isolated', keepLast: 1 })
   await callWebhook(h.host, 'sw', 'iso-3', s)
-  h.backend.conversations.get(h.backend.dispatched.at(-1)!.targetConversationId!)!.status = 'done'
+  h.backend.conversations.get(h.backend.dispatched.at(-1)!.targetConversationId)!.status = 'done'
   await callWebhook(h.host, 'sw', 'iso-4', s)
   assert.deepEqual([h.backend.conversations.has(iso2), h.backend.conversations.has(swDed)], [false, true])
 })
@@ -582,7 +589,7 @@ test('停用门禁、在途并发（删除/重建/更新 rev/body 读取/stop �
   const ded1 = await upd({ mode: 'dedicated' })
   assert.deepEqual({ mode: ded1.mode, profileId: ded1.profileId, keepLast: ded1.keepLast }, { mode: 'dedicated', profileId: 'worker', keepLast: undefined })
   await callWebhook(hUpd.host, 'deploy', 'm1', sec)
-  const ded1Id = hUpd.backend.dispatched.at(-1)!.targetConversationId!
+  const ded1Id = hUpd.backend.dispatched.at(-1)!.targetConversationId
   assert.equal((await upd({ description: 'watch' })).dedicatedConversationId, ded1Id)
   const chgProf = await upd({ profileId: 'watchdog' })
   assert.deepEqual({ profileId: chgProf.profileId, ded: chgProf.dedicatedConversationId }, { profileId: 'watchdog', ded: undefined })

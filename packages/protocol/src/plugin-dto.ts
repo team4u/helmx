@@ -13,7 +13,8 @@ export interface ExternalTriggerEnvelope {
   readonly requestId?: string
   source: string
   text: string
-  targetConversationId?: number
+  /** The plugin resolves its delivery policy to one existing conversation before dispatch. */
+  targetConversationId: number
   whenBusy?: WhenBusy
   metadata?: Record<string, unknown>
   createdAt: number

@@ -41,7 +41,7 @@ export function triggerActions(ctx: HelmxPluginContext, kind: TriggerKind) {
 }
 
 export const isValidProfileId = (v: unknown): v is string => typeof v === 'string' && v.length > 0 && v.length <= 64 && !/\s|[/\\]/.test(v)
-const isPosInt = (v: unknown): v is number => typeof v === 'number' && Number.isInteger(v) && v > 0
+const isPosInt = (v: unknown): v is number => typeof v === 'number' && Number.isSafeInteger(v) && v > 0
 const isFiniteTime = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v) && v >= 0
 
 export const triggerSourceTag = (kind: TriggerKind, id: string): string => `${kind}:${id}`

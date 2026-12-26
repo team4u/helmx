@@ -3,7 +3,7 @@
  */
 import { test, type TestContext } from 'vitest'
 import assert from 'node:assert/strict'
-import { HelmxError, type ConversationSummary, type ExternalTriggerEnvelope, type PluginDefinition } from '@helmx/protocol'
+import { HelmxError, type ConversationSummary, type PluginDefinition } from '@helmx/protocol'
 import { PluginHost } from '@helmx/kernel'
 import { hostBackendStub } from '@helmx/kernel/testing'
 import { createPluginBuildProvider } from '@helmx/plugin-build'
@@ -19,7 +19,7 @@ import {
   type CronDoc,
   type CronJob,
 } from '../src/triggers/cron.js'
-import type { TriggerDeliveryTarget, TriggerDispatchResult } from '../src/triggers/delivery.js'
+import type { TriggerDeliveryTarget, TriggerDispatchResult, TriggerPayload } from '../src/triggers/delivery.js'
 import { FakeClock, MemoryDocStore, assertRejectsCode, createTempDir, deferred, waitFor as baseWaitFor } from './helpers/plugin-test-env.js'
 
 const MIN = 60_000
@@ -45,7 +45,7 @@ function makeHarness(
   const docs = new MemoryDocStore()
   if (docSeed !== undefined) docs.set('builtin:triggers:crons', docSeed)
   const clock = new FakeClock(startMs)
-  const dispatched: Array<{ envelope: ExternalTriggerEnvelope; target: TriggerDeliveryTarget }> = []
+  const dispatched: Array<{ envelope: TriggerPayload; target: TriggerDeliveryTarget }> = []
   const events: Array<{ type: string; payload: unknown }> = []
   const dataDir = createTempDir(t, 'helmx-cron-test-')
   const profileSet = options?.profileIds ? new Set(options.profileIds) : undefined
@@ -55,7 +55,7 @@ function makeHarness(
     docs, clock, dispatched, events, dataDir,
     flushCalls: 0,
     flushImpl: async () => {},
-    dispatchImpl: async (envelope: ExternalTriggerEnvelope, target: TriggerDeliveryTarget): Promise<TriggerDispatchResult> => {
+    dispatchImpl: async (envelope: TriggerPayload, target: TriggerDeliveryTarget): Promise<TriggerDispatchResult> => {
       dispatched.push({ envelope, target })
       return { conversationId: target.kind === 'conversation' ? target.conversationId : 42 }
     },
@@ -129,13 +129,15 @@ test('纯函数：schedule/timezone/DST/advanceAfterFire/envelope/normalizeCronI
   assert.deepEqual([advanceAfterFire('*/5 * * * *', 'UTC', T0_5, T0_5), advanceAfterFire('*/5 * * * *', 'UTC', T0_5, T0 + 12 * MIN)], [T10, T15])
 
   const env = buildCronEnvelope(seedJob({ id: 'x', targetConversationId: 7 }), T0_5)
-  assert.deepEqual({ source: env.source, id: env.id, createdAt: env.createdAt, targetConversationId: env.targetConversationId }, { source: 'cron:x', id: `cron:x:${T0_5}`, createdAt: T0_5, targetConversationId: 7 })
+  assert.deepEqual({ source: env.source, id: env.id, createdAt: env.createdAt }, { source: 'cron:x', id: `cron:x:${T0_5}`, createdAt: T0_5 })
+  assert.equal('targetConversationId' in env, false)
 
   const norm = normalizeCronInput({ id: 'a_1', schedule: '*/5 * * * *', text: 'hi' })
   assert.deepEqual({ tz: norm.timezone, enabled: norm.enabled, catchUp: norm.catchUp, mode: norm.mode, keepLast: norm.keepLast }, { tz: 'UTC', enabled: true, catchUp: false, mode: 'isolated', keepLast: 10 })
   assert.ok(norm.rev.length > 0)
   for (const [inp, pat] of [
     [{ id: 'a', schedule: '* * * * *', text: 'x', targetConversationId: 1, profileId: 'p' }, /mutually exclusive/],
+    [{ id: 'a', schedule: '* * * * *', text: 'x', targetConversationId: Number.MAX_SAFE_INTEGER + 1 }, /targetConversationId/],
     [{ id: 'a', schedule: '* * * * *', text: 'x', mode: 'dedicated', keepLast: 5 }, /keepLast/],
     [{ id: 'bad.id', schedule: '* * * * *', text: 'x' }, /invalid cron id/],
     [{ id: 'a', schedule: '* * * * *', text: '' }, /text/],

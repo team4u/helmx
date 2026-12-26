@@ -10,12 +10,12 @@ import { join } from 'node:path'
 import process from 'node:process'
 import { DatabaseSync } from 'node:sqlite'
 import { fauxAssistantMessage } from '@earendil-works/pi-ai/providers/faux'
-import { HelmxError, PROFILE_DETAIL_SECTION_SLOT, type ConversationSummary, type ExternalTriggerEnvelope } from '@helmx/protocol'
+import { HelmxError, PROFILE_DETAIL_SECTION_SLOT, type ConversationSummary } from '@helmx/protocol'
 import { createHelmx } from '../../hub/src/app.js'
 import { createHubHandler } from '@helmx/hub-http'
 import { createPluginBuildProvider } from '@helmx/plugin-build'
 import { disableMemoryDreamSchedule } from '@helmx/test-kit'
-import { createDeliveryDispatch } from '../src/triggers/delivery.js'
+import { createDeliveryDispatch, type TriggerPayload } from '../src/triggers/delivery.js'
 import { createTriggersPlugin } from '../src/triggers.js'
 import {
   assertRejectsCode,
@@ -146,6 +146,8 @@ test('triggers4-5: cron_trigger isolated/defang/direct/dedicated/keepLast 完整
   assert.equal((await invoke<{ conversationId: number }>('cron_trigger', { id: 'direct-hit' })).conversationId, target.id)
   await kernel.conversations.waitForIdle(target.id)
   assert.match(await lastInputJson(target.id), /直达目标会话的事件/)
+  await kernel.conversations.deleteConversation(target.id)
+  await assert.rejects(() => invoke('cron_trigger', { id: 'direct-hit' }), { code: 'not_found', status: 404 })
 
   await invoke('cron_create', { id: 'stateful-watch', schedule: '0 0 * * *', enabled: false, mode: 'dedicated', text: '巡检' })
   env.faux.setResponses([fauxAssistantMessage('1'), fauxAssistantMessage('2')])
@@ -277,7 +279,7 @@ test('triggers10, 13-14: 重启签名恢复 + 关闭态拦截 + dedicated 单飞
 
   // 14. dedicated 并发单飞创建 & 失败清缓存重试
   const convs: ConversationSummary[] = []
-  const targets: Array<number | undefined> = []
+  const targets: number[] = []
   let creations = 0
   let createImpl!: (init: { profileId?: string; tags?: string[]; ownedBy?: 'human' | 'helmx' }) => Promise<ConversationSummary>
   const dFlight = createDeliveryDispatch({
@@ -290,7 +292,7 @@ test('triggers10, 13-14: 重启签名恢复 + 关闭态拦截 + dedicated 单飞
     profiles: { get: async (id) => ({ id }) },
     isClosing: () => false,
   })
-  const ev = (id: string): ExternalTriggerEnvelope => ({ id, source: `cron:${id}`, text: '载荷', createdAt: 1 })
+  const ev = (id: string): TriggerPayload => ({ id, source: `cron:${id}`, text: '载荷', createdAt: 1 })
   const cGate = deferred()
   createImpl = async (init) => { creations += 1; await cGate.promise; const c = makeConversationSummary({ id: 42, ...init }); convs.push(c); return c }
   const t1 = { kind: 'dedicated' as const, triggerKind: 'cron' as const, triggerId: 'j1', profileId: 'fresh' }

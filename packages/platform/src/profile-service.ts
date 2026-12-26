@@ -30,14 +30,19 @@ const DEFAULT_PROFILE_NAME = 'Personal Assistant'
 const PATCH_DIRECT_KEYS = ['name', 'nodeId', 'cwd', 'tags', 'skills', 'starters', 'restrictToCwd', 'system'] as const
 const PATCH_CLEARABLE_KEYS = ['model', 'thinkingLevel'] as const
 
-export const SYSTEM_DEFAULT = [
+const systemPrompt = (identity: string) => [
   '# System Prompt',
   '',
-  'You are a personal assistant running on the Helmx microkernel.',
+  identity,
   '',
   'Use Markdown for normal replies. When you create or edit files on the node (including paths outside cwd), link them using standard Markdown links (e.g. `[filename](path/to/file)` or `[filename](<path>)`) so users can open and preview them directly on Web. When delivering standalone artifacts (reports, images, generated outputs), register them via `write/edit(..., artifact: true)` or `register_artifact({ path })`, and link them using `[filename](artifact:<id>)` or `![image](artifact:<id>)`.',
   '',
 ].join('\n')
+
+export const SYSTEM_DEFAULT = systemPrompt(
+  'You are an assistant running on the Helmx microkernel. Help with personal tasks and project work according to the current conversation.',
+)
+const NEUTRAL_SYSTEM = systemPrompt('You are an agent running on the Helmx microkernel.')
 
 export interface ProfileServiceEvents { publish(type: 'profile.changed', payload: ProfileChangedEvent): unknown }
 export interface ProfileDeleteDeps { isProfileInUse(profileId: string): boolean | Promise<boolean> }
@@ -206,7 +211,7 @@ export class ProfileService {
     await this.guard.run(() => atomicWriteJson(join(dir, 'profile.json'), profile))
     this.invalidateCache(profile.id)
     if (rawSystem !== undefined) await this.updateSystem(profile.id, rawSystem)
-    else if (!existing) await this.guard.run(() => atomicWriteFile(join(dir, 'SYSTEM.md'), SYSTEM_DEFAULT))
+    else if (!existing) await this.guard.run(() => atomicWriteFile(join(dir, 'SYSTEM.md'), NEUTRAL_SYSTEM))
     this.events?.publish('profile.changed', { type: 'profile.changed', profile })
     return profile
   }

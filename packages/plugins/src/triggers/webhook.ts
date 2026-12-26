@@ -41,7 +41,7 @@ const WEBHOOK_UPDATE_INPUT_SCHEMA = s.object({
   mode: s.optional(s.enum(['isolated', 'dedicated'] as const)),
   profileId: s.optional(s.string({ minLength: 1, maxLength: 64 })),
   keepLast: s.optional(s.integer({ minimum: 1, maximum: MAX_TRIGGER_KEEP_LAST })),
-  targetConversationId: s.optional(s.integer({ minimum: 1 })),
+  targetConversationId: s.optional(SCHEMA_PRIMITIVES.safePositiveInt),
 })
 const WEBHOOK_CREATE_INPUT_SCHEMA = s.extend(WEBHOOK_UPDATE_INPUT_SCHEMA, { secret: s.string({ minLength: 1, maxLength: 512 }) })
 const WEBHOOK_LIST_OUTPUT_SCHEMA: Schema<{ webhooks: object[] }> = s.object({ webhooks: s.array(s.anyObject()) })
@@ -454,7 +454,6 @@ function createWebhookRequestHandler(
             source: `webhook:${id}`,
             text: host.redact(text),
             whenBusy: 'followUp',
-            ...(metaAtDispatch.targetConversationId !== undefined ? { targetConversationId: metaAtDispatch.targetConversationId } : {}),
             createdAt: Date.now(),
           },
           buildTriggerDeliveryTarget({

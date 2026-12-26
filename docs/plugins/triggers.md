@@ -62,7 +62,9 @@ curl -X POST "http://127.0.0.1:3202/api/plugins/builtin%3Atriggers/routes/webhoo
 
 ### 1. 两种隔离模式与显式投递目标
 
-Cron 与 Webhook 共享同一套投递层（`delivery.ts`），事件正文先过 SecretStash 脱敏（`ctx.host.redact`），再由内核 `dispatchTrigger` 统一加套 `<external_event>` 防逃逸信封（绝不双层包裹）。三种投递方式互斥：
+Cron 与 Webhook 共用插件投递层（`delivery.ts`）。插件先根据投递方式确定一个具体会话，再调用 `ctx.host.dispatchTrigger`。宿主要求 `ExternalTriggerEnvelope.targetConversationId` 为正安全整数。缺失或格式非法时返回 `400 validation_error`，目标不存在或在提交时已删除则返回 `404 not_found`。宿主只尝试向指定 ID 投递一次，统一脱敏、转义并包裹一层 `<external_event>` 信封。
+
+默认打开设置只影响导航。要把事件投递到已有会话，请明确指定该会话的 ID。宿主不会按角色或最近活动推断收件人。以下三种投递方式互斥。
 
 1. **单次隔离会话（`mode: 'isolated'`，默认）**：每次触发在目标 `profileId`（缺省 `assistant`）下创建全新的 `ownedBy: 'helmx'` 顶层会话（打标 `['trigger', 'cron:<id>' | 'webhook:<id>', 'trigger:isolated']`），以 `whenBusy: 'followUp'` 投递。当回合 `completed` 结算（`turn_settled`）或新触发到来时，通过 `deleteConversationGuarded` 自动清理超出 `keepLast`（默认 `10`，范围 `1..100`）的旧已结算会话——**正在运行（`working`）、等待审批（`blocked` / `pendingAskCount > 0`）、失败（`error`）及 `trigger:dedicated` 会话永不自动删除**。
 2. **专用持续会话（`mode: 'dedicated'`）**：每个触发器固定绑定并复用 1 条专属 `ownedBy: 'helmx'` 会话（打标 `trigger:dedicated`，并发入站单飞创建，原会话被删除时下次自动重建，绝不误用 `trigger:isolated` 会话），以 `whenBusy: 'followUp'` 排队，适合需要跨次保留上下文的持续监控。

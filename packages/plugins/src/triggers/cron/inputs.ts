@@ -26,7 +26,7 @@ const CRON_BASE_INPUT_SCHEMA = s.object({
   description: s.optional(s.string({ maxLength: MAX_DESCRIPTION, description: 'Job description (empty string clears description on update)' })),
   timezone: s.optional(s.string({ description: 'IANA timezone name (e.g. Asia/Shanghai; defaults to UTC)' })),
   targetConversationId: s.optional(s.integer({
-    minimum: 1,
+    minimum: 1, maximum: Number.MAX_SAFE_INTEGER,
     description: 'Explicit existing conversation ID to deliver into with followUp (mutually exclusive with mode/profileId/keepLast)',
   })),
   mode: s.optional(s.enum(['isolated', 'dedicated'] as const, {

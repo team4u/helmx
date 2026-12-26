@@ -1,10 +1,10 @@
 /**
  * builtin:triggers cron shared contracts: persisted `crons` doc shape, scheduler ports, and explicit error helpers.
  */
-import { HelmxError, type ConversationSummary, type ExternalTriggerEnvelope } from '@helmx/protocol'
+import { HelmxError, type ConversationSummary } from '@helmx/protocol'
 import type { SchedulerClock } from '../../durable-scheduler.js'
 import { TRIGGER_ID_RE, type ProfileLookup, type TriggerTargetState } from '../contracts.js'
-import type { TriggerDeliveryTarget, TriggerDispatchResult } from '../delivery.js'
+import type { DispatchTriggerHelper } from '../delivery.js'
 
 export const CRON_DOC_NAME = 'crons'
 export const ID_PATTERN = TRIGGER_ID_RE
@@ -31,7 +31,7 @@ export interface CronJob extends TriggerTargetState {
 export interface CronDoc { version: 1; jobs: CronJob[] }
 
 export interface CronDeps {
-  dispatchTrigger(event: ExternalTriggerEnvelope, target: TriggerDeliveryTarget): Promise<TriggerDispatchResult>
+  dispatchTrigger: DispatchTriggerHelper
   findActiveRun?(jobId: string): ConversationSummary | undefined
   profiles?: ProfileLookup
 }

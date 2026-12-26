@@ -147,7 +147,7 @@ test('stop window blocks all new-work calls with 409 plugin_context_expired and 
         ['setConversationRuntimeModel', () => ctx.host.setConversationRuntimeModel(1, { model: 'faux/faux-1' })],
         ['listModels', () => ctx.host.listModels()],
         ['createConversation', () => ctx.host.createConversation({ title: 'late' } as never)],
-        ['dispatchTrigger', () => ctx.host.dispatchTrigger({ kind: 'webhook' } as never)],
+        ['dispatchTrigger', () => ctx.host.dispatchTrigger({ id: 'evt-1', source: 'webhook:test', targetConversationId: 1, text: 'hi', createdAt: 1 })],
         ['createAsk', () => ctx.host.createAsk({ conversationId: 1, ownerPluginId: 'x', title: 't' } as never)],
         ['execEnv', () => ctx.host.execEnv({ command: ['ls'] })],
         ['resetConversationGuarded', () => ctx.host.resetConversationGuarded(1)],

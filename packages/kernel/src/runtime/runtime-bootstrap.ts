@@ -23,7 +23,6 @@ import { normalizePublicHubUrl } from './hub-access.js'
 import type { ResolvedModelRef } from './model-registry.js'
 import { assertModelsStoreHealthyAtBoot, createFileModelsStore } from './models-store.js'
 import { buildModels, wrapModelsForCompaction, type CompactionModelResolution } from './models.js'
-import { DEFAULT_CONVERSATION_TITLE } from './runtime-triggers.js'
 import { asSdkThinkingLevel, getSdkConversation, scanSdkEntries, scanSdkEntriesSince } from './sdk-ids.js'
 import { openHelmxDatabase, type HelmxDatabase } from './sqlite.js'
 import { HelmxStore } from './store.js'
@@ -292,7 +291,7 @@ export async function ensureInitialConversation(deps: {
     const now = Date.now()
     deps.store.upsertConv({
       id,
-      title: DEFAULT_CONVERSATION_TITLE,
+      title: 'person assist',
       profileId: DEFAULT_PROFILE_ID,
       tags: [DEFAULT_PROFILE_ID],
       nodeId: 'local',

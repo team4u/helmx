@@ -459,12 +459,8 @@ export function assembleRuntimeServices(
   )
 
   const triggers = new RuntimeTriggerDispatcher({
-    store,
     assertWritable,
     redact,
-    getConversation: (id) => conversations.getConversation(id),
-    getConversationOwnership: ownershipOf,
-    createConversation: (cInit) => conversations.createConversation(cInit),
     submitInput: (id, text, opts) => conversations.submitInput(id, text, opts),
   })
 

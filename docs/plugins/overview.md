@@ -134,7 +134,7 @@ sequenceDiagram
 
 | 能力切片 | 端口成员 | 核心约束与 501 / 权限语义 |
 | :--- | :--- | :--- |
-| 外部事件 `HelmxHostTriggerApi` | `dispatchTrigger(envelope)` | 经统一防逃逸包裹投递；无显式目标会话时选最新无父链 `human` 归属 assistant 会话 |
+| 外部事件 `HelmxHostTriggerApi` | `dispatchTrigger(envelope)` | 插件须提供 `targetConversationId`。宿主对事件脱敏、转义后只向该会话投递，目标不存在时返回 `404 not_found` |
 | 输入与会话 `HelmxHostConversationApi` | `deliverAgentReport`、`submitInputGuarded`、`createConversation`、`forkConversation`、`listConversations`、`searchConversations`、`getConversation`、`getConversationDetail`、`getConversationSubmission`、`updateConversation`、`updateConversationGuarded`、`setConversationRuntimeModel`、`abortAgentSubmission`、`abortConversationGuarded`、`deleteConversationGuarded`、`resetConversationGuarded`、`compactConversationGuarded`、`getConversationOwnership`、`manageConversation`、`markConversationOwnership` | 支持全平权会话协作（`*Guarded` 端口专供内部后台 GC 与恢复回路做 `expectedOwnership` / `expectedStateSeq` 原子复核）；可选后端端口未接线时显式报 `501 not_supported`；`manageConversation` 保护活跃会话免被删除（`409 conversation_managed_by_plugin`） |
 | 人机审批 `HelmxHostAskApi` | `createAsk`、`cancelAsk` | `AskDoc` 支持 `expectedStateSeq` 乐观锁；`createAsk` 在 answered / cancelled / superseded 三态均正常 resolve |
 | 子代理与执行 `HelmxHostAgentApi` | `spawnAgent`、`runGate`、`execEnv`、`resolveSpawnTarget`、`listActiveSpawnExecutions` | 靶点继承或显式覆盖 `nodeId`/`cwd`，节点离线显式报 `409 node_offline`，绝不静默回退 `local` |

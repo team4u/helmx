@@ -16,6 +16,8 @@ By default, triggers run in **automated sessions** (`ownedBy: 'helmx'`, tagged `
 - **`mode: "dedicated"`**: reuses one persistent automated conversation dedicated to that trigger (`whenBusy: "followUp"`), ideal for stateful monitoring that remembers prior checks.
 - **`targetConversationId: <id>`**: mutually exclusive with `mode` / `profileId` / `keepLast`; delivers into an explicit existing conversation with `whenBusy: "followUp"` (never interrupts an active turn with `steer`; fails loudly if deleted).
 
+When the user wants delivery to an existing conversation, specify its `targetConversationId`. A profile only selects the role for automated runs. The conversation opened by default and recent activity do not identify a recipient.
+
 Scheduled cron ticks in automated modes (`isolated` / `dedicated`) skip overlapping fires while a previous run for that job is still `working` or `blocked` (recorded in `lastSkippedAt` / `lastSkipReason`).
 
 ## Cron actions (`run_action`)
