@@ -295,3 +295,31 @@ test('咨询无法绕过来源或指定会话的计划模式，拒绝伪装成�
   }
   assert.equal(conversations.listConversations({ tag: 'consult' }).length, 0)
 })
+
+test('咨询生成中关闭 Hub 后只接续原投递，保留独立历史并回收原临时会话', async t => {
+  const plugins = () => [createProjectsPlugin(), createCollaborationPlugin()]
+  const a = await openMinimalRuntime(plugins(), { t, fauxOptions: { tokensPerSecond: 20, tokenSize: { min: 1, max: 1 } } })
+  const { conversations } = a.kernel
+  const { id } = await conversations.createConversation({ title: 'Session' })
+  const project = await a.kernel.plugins.invokeAction(projects, 'create', { name: 'Active' }) as Project
+  const input = { text: 'Check', targetScope: { pluginId: projects, id: project.id }, requestId: 'restart' }
+  const live = deferred()
+  const off = a.kernel.events.subscribeTransientLive(frame => { if (frame.live.text.length) live.resolve() })
+  a.faux.setResponses([fauxAssistantMessage('Streaming an unfinished answer when the Hub shuts down')])
+  const initial = a.kernel.plugins.invokeAction(work, 'consult', input, { conversationId: id }).catch(e => e)
+  await live.promise
+  off()
+  const active = conversations.listConversations({ tag: 'consult' })
+  assert.equal(active.length, 1)
+  assert.equal(active[0]!.status, 'working')
+  await a.close()
+  await initial
+  const b = await openMinimalRuntime(plugins(), { t, dataDir: a.dataDir, autoStart: false, autoResume: true })
+  b.faux.setResponses([fauxAssistantMessage('Answer after restart')])
+  await b.kernel.start()
+  const result = await b.kernel.plugins.invokeAction(work, 'consult', input, { conversationId: id }) as { answer: string }
+  assert.equal(result.answer, 'Answer after restart')
+  assert.equal(b.faux.state.callCount, 1)
+  assert.equal(b.kernel.conversations.listConversations({ tag: 'consult' }).length, 0)
+  assert.equal(b.kernel.conversations.getConversation(id).completionSeq, 0)
+})
