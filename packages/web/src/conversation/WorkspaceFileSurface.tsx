@@ -1,9 +1,8 @@
 import { useCallback, useEffect, useMemo, useState, type DragEvent, type ReactNode } from 'react'
-import type { PreviewToolbarSlotProps } from '@helmx/protocol/browser'
 import { Badge } from '@helmx/ui'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { usePreviewComposer } from './use-preview-composer.js'
-import { PreviewShell, type PreviewModalChromeOptions, type PreviewPresentation } from './PreviewShell.js'
+import { PreviewShell, type PreviewModalChromeOptions } from './PreviewShell.js'
 import { useWorkspaceFilePreview } from './preview-blob-hooks.js'
 import {
   buildAuthorizedWorkspaceReference,
@@ -50,18 +49,6 @@ export function WorkspaceFilePreview({ conversationId, path, startLine, endLine,
     if (ref) writeContextRefDragData(event.dataTransfer, ref, buildOutsideWorkspacePathReference(path, start, end).trim())
   }, [path, reference, effectiveHighlightLines])
 
-  const source = useMemo<PreviewToolbarSlotProps['source']>(
-    () => ({
-      kind: 'workspace-file', conversationId, path,
-      ...(preview.resolvedPath !== undefined ? { resolvedPath: preview.resolvedPath } : {}),
-      ...(preview.nodeId !== undefined ? { nodeId: preview.nodeId } : {}),
-    }),
-    [conversationId, path, preview.resolvedPath, preview.nodeId],
-  )
-  const presentation: PreviewPresentation = modal !== undefined
-    ? { ...modal, kind: 'modal', ariaLabel: t('conv.workspaceFile.previewAria', { path }), onWindowModeChange: preview.handleWindowModeChange, preferToolbar: preview.isTextLike }
-    : { kind: 'surface', surfaceKind: 'file' }
-
   const showRemoteNode = preview.nodeId !== undefined && preview.nodeId !== 'local'
   const headerBadges = !preview.insideCwd || showRemoteNode || effectiveLineBadge !== null || preview.staleVisible || preview.watchError ? (
     <>
@@ -75,30 +62,17 @@ export function WorkspaceFilePreview({ conversationId, path, startLine, endLine,
 
   return (
     <PreviewShell
-      document={{ kind: 'workspace-file', conversationId, path, startLine, endLine }}
-      onRestoreRange={setManualLineRange}
-      presentation={presentation}
       preview={preview}
-      title={path}
-      name={preview.fileName}
-      source={source}
-      conversationId={conversationId}
-      workspaceBaseDir={preview.workspaceBaseDir}
+      modal={modal}
+      onRestoreRange={setManualLineRange}
       highlightLines={effectiveHighlightLines}
-      loadingLabel={t('conv.workspaceFile.loading')}
-      errorLabel={preview.state.phase === 'error' ? t('conv.workspaceFile.loadFailed', { message: preview.state.message }) : ''}
-      copyText={preview.text}
-      onRetry={preview.handleManualRefresh}
       headerBadges={headerBadges}
       active={active}
       onLineClick={preview.isTextLike ? handleLineClick : undefined}
       {...composer}
       onDragStartSource={preview.insideCwd ? handleDragStart : undefined}
-      secondaryActions={[{ id: 'refresh', icon: 'rotate-cw', label: t('conv.workspaceFile.refresh'), disabled: preview.refreshing, onSelect: preview.handleManualRefresh }]}
     />
   )
 }
 
-export function WorkspaceFileSurface(props: WorkspaceFileSurfaceProps): ReactNode {
-  return <WorkspaceFilePreview {...props} />
-}
+export const WorkspaceFileSurface = WorkspaceFilePreview

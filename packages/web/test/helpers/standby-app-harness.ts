@@ -7,7 +7,7 @@ import { resetStandbyDrafts, standbyDraftKey } from '../../src/conversation/conv
 import type { HelmxExternalStore } from '../../src/lib/helmx-store.js'
 import { resetPluginClientCache } from '../../src/lib/plugin-client.js'
 import type { ResolvedTarget } from '../../src/lib/types.js'
-import { readComposerText, setComposerText, waitForComposerEditor } from './composer-editor-harness.js'
+import { readComposerText, setComposerText } from './composer-editor-harness.js'
 import { flushMicrotasks, mountDomRoot, resetHappyDom, typeIntoControl, waitForCondition, type MountedDomRoot } from './dom-harness.js'
 import { stubFetch } from './fetch-stub.js'
 import { deferred, makeConversation, makeSnapshotFrame } from './fixtures.js'
@@ -156,8 +156,6 @@ export function resetStandbyHarness(clearPluginCache = false): void {
   resetHappyDom()
 }
 
-const waitForEditors = async (host: HTMLElement) => { for (const el of host.querySelectorAll('.composer-editor-host')) await waitForComposerEditor(el) }
-
 export async function mountStandbyApp(hash: string): Promise<void> {
   const { App } = await import('../../src/App.js')
   window.history.replaceState(null, '', hash)
@@ -165,7 +163,6 @@ export async function mountStandbyApp(hash: string): Promise<void> {
   activeMounted = await mountDomRoot(e(App))
   await waitForCondition(() => document.querySelector('.helmx-shell') !== null && document.querySelector('[data-notice="reconnecting"]') === null && (standbyState.profilesFail || !document.body.textContent?.includes('Loading profile info')))
   await flushMicrotasks()
-  await waitForEditors(activeMounted.host)
 }
 
 const toModels = (c: ModelsCatalogOverride): ModelDescriptor[] =>
@@ -196,7 +193,6 @@ export async function mountStandbyPane(primaryTarget: ResolvedTarget = { kind: '
   }
   activeMounted = await mountDomRoot(e(HostStoreProviders, { value: store }, e(Host)))
   await flushMicrotasks()
-  await waitForEditors(activeMounted.host)
   return store
 }
 

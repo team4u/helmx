@@ -503,7 +503,8 @@ export function useArtifactPreview({ artifactId, conversationId }: { artifactId:
   const download = useCallback(() => artifactsApi.downloadToBrowser(artifactId, name), [artifactId, name])
 
   const retry = useCallback((): void => { void revalidate() }, [revalidate])
-  return { state, refreshing, retry, meta, name, ...content, download }
+  const document = { kind: 'artifact-preview', artifactId, conversationId } as const
+  return { document, state, refreshing, retry, meta, name, ...content, download }
 }
 
 export function useWorkspaceFilePreview({
@@ -583,7 +584,7 @@ export function useWorkspaceFilePreview({
     if (restored) refreshVisible(true)
   })
 
-  const handleManualRefresh = useStableCallback(() => {
+  const retry = useStableCallback(() => {
     if (watchError) setWatchAttempt((attempt) => attempt + 1)
     return revalidate()
   })
@@ -603,9 +604,12 @@ export function useWorkspaceFilePreview({
   )
   const download = useCallback(() => conversationsApi.downloadWorkspaceFileToBrowser(conversationId, path, fileName), [conversationId, path, fileName])
 
+  const documentTarget = { kind: 'workspace-file', conversationId, path, startLine, endLine } as const
   return {
-    state, refreshing, watchError, refreshError, staleVisible: refreshError !== null && state.phase === 'loaded',
-    ...content, fileName, workspaceBaseDir, resolvedPath, insideCwd, nodeId, highlightLines,
-    handleWindowModeChange, handleManualRefresh, download,
+    document: documentTarget, state, refreshing, watchError, refreshError, staleVisible: refreshError !== null && state.phase === 'loaded',
+    ...content, name: fileName, workspaceBaseDir, resolvedPath, insideCwd, nodeId, highlightLines,
+    handleWindowModeChange, retry, download,
   }
 }
+
+export type PreviewControllerState = ReturnType<typeof useArtifactPreview | typeof useWorkspaceFilePreview>

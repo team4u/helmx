@@ -103,11 +103,7 @@ export function summarizeToolCollection(tools: ReadonlyArray<ToolTrace>): ToolCo
 }
 
 export type StandaloneTaskBatchKind = 'subagent' | 'swarm-dispatch'
-export type TurnRenderBlock =
-  | Extract<AssistantSegment, { kind: 'failure' }>
-  | { readonly kind: 'text'; readonly key: string; readonly text: string; readonly segmentIndex: number; readonly interim?: true }
-  | { readonly kind: 'step-group'; readonly key: string; readonly segment: Extract<AssistantSegment, { kind: 'step-group' }> }
-  | Extract<AssistantSegment, { kind: 'tool' }>
+export type TurnRenderBlock = AssistantSegment
   | { readonly kind: 'tool-batch'; readonly key: string; readonly batchKind: StandaloneTaskBatchKind; readonly tools: ReadonlyArray<ToolTrace>; readonly summary: ToolCollectionSummary }
 
 const SUBAGENT_TOOLS = new Set(['subagent', 'SubagentWorkflow'])
@@ -125,7 +121,7 @@ export function groupTurnRenderSegments(segments: ReadonlyArray<AssistantSegment
     else if (batchTools.length > 1 && batchKind) blocks.push({ kind: 'tool-batch', key: `batch:${batchTools[0]!.key}`, batchKind, tools: batchTools, summary: summarizeToolCollection(batchTools) })
     batchTools = []; batchKind = undefined
   }
-  segments.forEach((seg, i) => {
+  segments.forEach((seg) => {
     // External traces can leave a newline in a separate segment after the final tool.
     if (seg.kind === 'text' && !seg.text.trim()) return
     // Keep successful answer views out of both task batches and the trailing-text boundary.
@@ -139,9 +135,7 @@ export function groupTurnRenderSegments(segments: ReadonlyArray<AssistantSegment
       batchKind = nextKind; batchTools.push(seg.tool); return
     }
     flush()
-    if (seg.kind === 'text') blocks.push({ ...seg, segmentIndex: i })
-    else if (seg.kind === 'step-group') blocks.push({ kind: 'step-group', key: seg.key, segment: seg })
-    else blocks.push(seg)
+    blocks.push(seg)
   })
   flush()
   return { blocks, attachments }
@@ -162,7 +156,7 @@ function hasRunningTool(block: TurnRenderBlock): boolean {
     const tools = block.kind === 'tool' ? [block.tool] : block.tools
     return tools.some((tool) => tool.status === 'running' || tool.status === 'unknown')
   }
-  if (block.kind === 'step-group') return block.segment.steps.some((step) => step.kind === 'tool' && (step.tool.status === 'running' || step.tool.status === 'unknown'))
+  if (block.kind === 'step-group') return block.steps.some((step) => step.kind === 'tool' && (step.tool.status === 'running' || step.tool.status === 'unknown'))
   return false
 }
 

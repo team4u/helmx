@@ -1,13 +1,7 @@
-import { isPlainObject, type DraftScope } from '@helmx/protocol/browser'
-import { useUiStateStore } from '@helmx/ui'
-import { useMemo } from 'react'
+import type { DraftScope } from '@helmx/protocol/browser'
 import { draftGroup, readGroupDirectory } from '../lib/conversation-directory.js'
 import type { HelmxExternalStore } from '../lib/helmx-store.js'
-import { isDraftScope } from '../lib/target-path-model.js'
 import { conversationDraftProviders } from './agent-standby/conversation-draft-scope.js'
-import {
-  COMPOSER_DRAFT_KEY, parsePersistedSessionDraft, useComposerDraftPersistence, type PersistedSessionDraft,
-} from './conversation-stores.js'
 
 export function readComposerGroups(store: HelmxExternalStore | null, conversationId: number) {
   const providers = new Map<string, string | null>()
@@ -34,32 +28,4 @@ export function composerGroupLabels(store: HelmxExternalStore | null, groups: re
     const group = store && draftGroup(scope, store.getGroupedUi().sidebarItems, store.getPluginDoc)
     return group?.label ?? scope.id
   }).join(', ')
-}
-
-export type ConversationSessionDraft = PersistedSessionDraft & { groups?: DraftScope[] }
-
-function parseConversationDraft(raw: unknown): ConversationSessionDraft | undefined {
-  const draft = parsePersistedSessionDraft(raw)
-  if (!draft || !isPlainObject(raw)) return
-  const groups = raw.groups
-  if (!Array.isArray(groups) || !groups.every(isDraftScope)) return draft
-  return { ...draft, groups: groups.map(({ pluginId, id }) => ({ pluginId, id })) }
-}
-
-/** Keep membership and content in the same session record, including across an explicit restore. */
-export function useConversationDraftPersistence() {
-  const persistence = useComposerDraftPersistence()
-  const store = useUiStateStore()
-  return useMemo(() => {
-    const address = (scopeKey: string) => ({ owner: 'host', key: COMPOSER_DRAFT_KEY, scopeKey })
-    return {
-      ...persistence,
-      readSavedDraft: (scopeKey: string) => store?.get(address(scopeKey), null, { tier: 'session', parse: parseConversationDraft }) ?? null,
-      writeSavedDraft(scopeKey: string, draft: Omit<ConversationSessionDraft, 'updatedAt'>) {
-        const saved = parseConversationDraft({ ...draft, updatedAt: Date.now() })
-        if (saved) store?.set(address(scopeKey), saved, { tier: 'session', debounceMs: 250 })
-        else persistence.clearSavedDraft(scopeKey)
-      },
-    }
-  }, [persistence, store])
 }

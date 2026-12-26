@@ -5,7 +5,6 @@
  */
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { DISCLOSURE_SCROLLING_ATTR, findOutlineReadingIndex, getOutlineReadingLine, listenForOutlineScrollInput, useReadingPosition } from '@helmx/ui'
-import type * as React from 'react'
 import type { ConversationEntry } from '@helmx/protocol/browser'
 import type { HelmxStoreValue } from '../lib/types.js'
 import { captureTimelineReadingPosition, parseTimelineReadingPosition } from './timeline-reading-position.js'
@@ -39,74 +38,54 @@ function findEntryElement(container: HTMLElement | null, entryId: string): HTMLE
 }
 
 // Bounded plateau calibration for smooth locate scrolls & initial bottom-stick under content-visibility.
-function calibrateAnchorAfterSmoothScroll(opts: {
-  scroller: HTMLElement; target: HTMLElement; alignment: AnchorAlignment
-}): () => void {
-  const { scroller, target, alignment } = opts
-  let finished = false, corrections = 0, frame = 0, quietFrames = 0, frames = 0
-  let lastTop = scroller.scrollTop, lastDelta = Number.NaN
-  const cancel = (): void => {
-    if (finished) return
-    finished = true
-    if (frame !== 0) cancelAnimationFrame(frame)
-    for (const type of PHYSICAL_CANCEL_EVENTS) scroller.removeEventListener(type, cancel)
-    scroller.removeEventListener('keydown', cancel)
-  }
-  for (const type of PHYSICAL_CANCEL_EVENTS) scroller.addEventListener(type, cancel, { passive: true })
-  scroller.addEventListener('keydown', cancel, { passive: true })
-  const tick = (): void => {
-    if (finished) return
-    if (!target.isConnected) { cancel(); return }
-    if (++frames > 450) { cancel(); return }
-    const top = scroller.scrollTop
-    const t = target.getBoundingClientRect(), s = scroller.getBoundingClientRect()
-    const delta = alignment === 'center' ? (t.top + t.height / 2) - (s.top + s.height / 2) : t.top - s.top - (typeof alignment === 'number' ? alignment : 0)
-    quietFrames = top === lastTop && Math.abs(delta - lastDelta) <= 1 ? quietFrames + 1 : 0
-    lastTop = top; lastDelta = delta
-    if (quietFrames >= 3) {
-      if (Math.abs(delta) > 2) {
-        if (corrections >= 3) { cancel(); return }
-        corrections += 1; quietFrames = 0; scroller.scrollTop += delta
-      } else if (quietFrames >= 45) { cancel() }
-    }
-    if (!finished) frame = requestAnimationFrame(tick)
-  }
-  frame = requestAnimationFrame(tick)
-  return cancel
-}
-
-function calibrateInitialStickToBottom(opts: {
-  scroller: HTMLElement; onEnd?: (reason: InitialBottomEndReason) => void
-}): () => void {
-  const { scroller, onEnd } = opts
+function calibrateScroll(scroller: HTMLElement, goal:
+  | { target: HTMLElement; alignment: AnchorAlignment }
+  | { onEnd: (reason: InitialBottomEndReason) => void },
+): () => void {
+  const anchor = 'target' in goal
+  const element = anchor ? goal.target : scroller
+  let lastTop = anchor ? scroller.scrollTop : Number.NaN
+  let lastSample = Number.NaN
   let finished = false, frame = 0, corrections = 0, quietFrames = 0, frames = 0
-  let lastTop = Number.NaN, lastHeight = Number.NaN
   const finish = (reason: InitialBottomEndReason): void => {
     if (finished) return
     finished = true
     if (frame !== 0) cancelAnimationFrame(frame)
     for (const type of PHYSICAL_CANCEL_EVENTS) scroller.removeEventListener(type, onPhysical)
     scroller.removeEventListener('keydown', onKeyDown)
-    onEnd?.(reason)
+    if (!anchor) goal.onEnd(reason)
   }
-  const onPhysical = (): void => finish('user-input')
-  const onKeyDown = (e: KeyboardEvent): void => { if (SCROLL_NAV_KEYS.has(e.key)) finish('user-input') }
+  const onPhysical = () => finish('user-input')
+  const onKeyDown = (e: KeyboardEvent) => { if (anchor || SCROLL_NAV_KEYS.has(e.key)) onPhysical() }
   for (const type of PHYSICAL_CANCEL_EVENTS) scroller.addEventListener(type, onPhysical, { passive: true })
   scroller.addEventListener('keydown', onKeyDown, { passive: true })
+
+  const sample = () => {
+    if (!anchor) return scroller.scrollHeight
+    const t = element.getBoundingClientRect(), s = scroller.getBoundingClientRect()
+    const offset = goal.alignment === 'center' ? (s.height - t.height) / 2 : goal.alignment === 'start' ? 0 : goal.alignment
+    return t.top - s.top - offset
+  }
   const tick = (): void => {
     if (finished) return
-    if (!scroller.isConnected || ++frames > 300) { finish('settled'); return }
-    const top = scroller.scrollTop, height = scroller.scrollHeight
-    const distanceFromBottom = height - top - scroller.clientHeight
-    quietFrames = top === lastTop && height === lastHeight ? quietFrames + 1 : 0
-    lastTop = top; lastHeight = height
+    if (!element.isConnected || ++frames > (anchor ? 450 : 300)) return finish('settled')
+    const top = scroller.scrollTop
+    const value = sample()
+    const stable = anchor ? Math.abs(value - lastSample) <= 1 : value === lastSample
+    quietFrames = top === lastTop && stable ? quietFrames + 1 : 0
+    lastTop = top
+    lastSample = value
     if (quietFrames >= 3) {
-      if (distanceFromBottom > 1) {
-        if (corrections >= 8) { finish('settled'); return }
-        corrections += 1; quietFrames = 0
-        scroller.scrollTop = scroller.scrollHeight
-        lastTop = scroller.scrollTop
-      } else if (quietFrames >= 48) { finish('settled'); return }
+      const adjust = anchor ? Math.abs(value) > 2 : value - top - scroller.clientHeight > 1
+      if (adjust) {
+        if (++corrections > (anchor ? 3 : 8)) return finish('settled')
+        quietFrames = 0
+        if (anchor) scroller.scrollTop += value
+        else {
+          scroller.scrollTop = scroller.scrollHeight
+          lastTop = scroller.scrollTop
+        }
+      } else if (quietFrames >= (anchor ? 45 : 48)) return finish('settled')
     }
     if (!finished) frame = requestAnimationFrame(tick)
   }
@@ -148,25 +127,7 @@ export interface UseTimelineScrollOptions {
   canSaveReadingPosition?: () => boolean
 }
 
-export interface UseTimelineScrollResult {
-  scrollRef: React.RefObject<HTMLDivElement | null>
-  innerRef: React.RefObject<HTMLDivElement | null>
-  bottomRef: React.RefObject<HTMLDivElement | null>
-  errorNoticeRef: React.RefObject<HTMLDivElement | null>
-  charsPerLine: number
-  loadingOlder: boolean
-  restoringEntryId?: number
-  localHighlightEntryId: string | null
-  showScrollBottom: boolean
-  hasUnreadScrollUpdates: boolean
-  unreadMessageCount: number
-  highlightScrollRef: (node: HTMLDivElement | null) => void
-  scrollToBottomAndFollow: () => void
-  pauseFollowingForInspection: () => void
-  loadEarlierEntries: () => void
-  captureBeforeEntriesCommit: (nextConversationId: number, nextEntries: ReadonlyArray<ConversationEntry>) => void
-  jumpToTimelineAnchor: (target: { entryId: string; headingIndex?: number; cardId?: string }) => void
-}
+export type UseTimelineScrollResult = ReturnType<typeof useTimelineScroll>
 
 export function useTimelineScroll({
   conversationId,
@@ -193,7 +154,7 @@ export function useTimelineScroll({
   onRevealReadingEntry,
   latestResetEntryId,
   canSaveReadingPosition,
-}: UseTimelineScrollOptions): UseTimelineScrollResult {
+}: UseTimelineScrollOptions) {
   const [loadingOlder, setLoadingOlder] = useState(false)
   const [showScrollBottom, setShowScrollBottom] = useState(false)
   const [hasUnreadScrollUpdates, setHasUnreadScrollUpdates] = useState(false)
@@ -308,7 +269,7 @@ export function useTimelineScroll({
     activeCalibrationRef.current = {
       conversationId,
       kind: 'anchor',
-      cancel: calibrateAnchorAfterSmoothScroll({ scroller, target, alignment }),
+      cancel: calibrateScroll(scroller, { target, alignment }),
     }
   }, [conversationId, stopFollowingBottom])
 
@@ -403,64 +364,48 @@ export function useTimelineScroll({
   }, [conversationId, clearPendingFramesAndTimers, notifySwitch, setFollowingBottom])
 
   const jumpToOutlineTarget = useCallback(
-    (target: { entryId: string; headingIndex?: number; cardId?: string }): void => {
-      const targetWrapper = findEntryElement(innerRef.current, target.entryId)
-      if (targetWrapper === null) return
+    ({ entryId, headingIndex, cardId }: OutlineAnchor): boolean => {
+      const wrapper = findEntryElement(innerRef.current, entryId)
+      if (!wrapper) return false
       stopFollowingBottom()
-
-      let scrollEl: HTMLElement = targetWrapper
-      let cardMatchedNow = true
-      if (target.cardId !== undefined) {
+      const reveal = (el: HTMLElement) => {
+        el.scrollIntoView({ behavior: 'smooth', block: 'start' })
+        armScrollCalibration(el, 'start')
+      }
+      if (cardId !== undefined) {
         if (typeof CustomEvent === 'function') {
-          targetWrapper.dispatchEvent(new CustomEvent('helmx:reveal-outline-card', { detail: { cardId: target.cardId }, bubbles: true }))
+          wrapper.dispatchEvent(new CustomEvent('helmx:reveal-outline-card', { detail: { cardId }, bubbles: true }))
         }
-        const cardSelector = `[data-outline-card-id="${escapeAttrValue(target.cardId)}"]`
-        const cardEl = targetWrapper.querySelector<HTMLElement>(cardSelector)
-        if (cardEl !== null) {
-          scrollEl = cardEl
-        } else {
-          cardMatchedNow = false
+        const findCard = () => wrapper.querySelector<HTMLElement>(`[data-outline-card-id="${escapeAttrValue(cardId)}"]`)
+        const card = findCard()
+        if (card) reveal(card)
+        else {
           if (deferredCardFrameRef.current !== 0) cancelAnimationFrame(deferredCardFrameRef.current)
           deferredCardFrameRef.current = requestAnimationFrame(() => {
             deferredCardFrameRef.current = 0
-            if (!mountedRef.current || !targetWrapper.isConnected) return
-            const revealed = targetWrapper.querySelector<HTMLElement>(cardSelector)
-            if (revealed !== null) {
-              revealed.scrollIntoView({ behavior: 'smooth', block: 'start' })
-              armScrollCalibration(revealed, 'start')
-            }
+            if (!mountedRef.current || !wrapper.isConnected) return
+            const revealed = findCard()
+            if (revealed) reveal(revealed)
           })
+          wrapper.scrollIntoView({ behavior: 'smooth', block: 'start' })
         }
-      } else if (target.headingIndex !== undefined) {
-        const matchedHeading = targetWrapper.querySelectorAll<HTMLElement>(TURN_HEADING_SELECTOR)[target.headingIndex]
-        if (matchedHeading !== undefined) scrollEl = matchedHeading
-      }
-
-      if (cardMatchedNow) {
-        scrollEl.scrollIntoView({ behavior: 'smooth', block: 'start' })
-        armScrollCalibration(scrollEl, 'start')
       } else {
-        targetWrapper.scrollIntoView({ behavior: 'smooth', block: 'start' })
+        const heading = headingIndex === undefined ? undefined : wrapper.querySelectorAll<HTMLElement>(TURN_HEADING_SELECTOR)[headingIndex]
+        reveal(heading ?? wrapper)
       }
-      targetWrapper.focus({ preventScroll: true })
-      setLocalHighlightEntryId(target.entryId)
-      const anchor: OutlineAnchor = {
-        entryId: target.entryId,
-        ...(target.headingIndex !== undefined ? { headingIndex: target.headingIndex } : {}),
-        ...(target.cardId !== undefined ? { cardId: target.cardId } : {}),
-      }
+      wrapper.focus({ preventScroll: true })
+      setLocalHighlightEntryId(entryId)
+      const anchor = { entryId, ...(headingIndex !== undefined ? { headingIndex } : {}), ...(cardId !== undefined ? { cardId } : {}) }
       outlineJumpAnchorRef.current = anchor
-      if (anchorTrackingEnabled && outlineOpenRef.current) {
-        lastPublishedOutlineAnchorRef.current = anchor
-        notifyActiveOutlineChange(anchor)
-      }
+      publishAnchor(anchor, true)
       if (outlineHighlightTimerRef.current !== null) clearTimeout(outlineHighlightTimerRef.current)
       outlineHighlightTimerRef.current = setTimeout(() => {
         outlineHighlightTimerRef.current = null
-        if (mountedRef.current) setLocalHighlightEntryId((cur) => (cur === target.entryId ? null : cur))
+        if (mountedRef.current) setLocalHighlightEntryId((cur) => (cur === entryId ? null : cur))
       }, 2400)
+      return true
     },
-    [anchorTrackingEnabled, armScrollCalibration, notifyActiveOutlineChange, stopFollowingBottom],
+    [armScrollCalibration, publishAnchor, stopFollowingBottom],
   )
 
   useLayoutEffect(() => {
@@ -478,9 +423,7 @@ export function useTimelineScroll({
 
   useEffect(() => {
     if (!outlineScrollRequest || outlineScrollRequest.tick === lastOutlineTickRef.current) return
-    if (findEntryElement(innerRef.current, outlineScrollRequest.entryId) === null) return
-    lastOutlineTickRef.current = outlineScrollRequest.tick
-    jumpToOutlineTarget(outlineScrollRequest)
+    if (jumpToOutlineTarget(outlineScrollRequest)) lastOutlineTickRef.current = outlineScrollRequest.tick
   }, [outlineScrollRequest, anchorSignature, jumpToOutlineTarget])
 
   useLayoutEffect(() => {
@@ -606,8 +549,7 @@ export function useTimelineScroll({
     if (state.consumed || state.active || !stickToBottomRef.current || scroller === null) return
     activeCalibrationRef.current?.cancel()
     state.active = true
-    const cancel = calibrateInitialStickToBottom({
-      scroller,
+    const cancel = calibrateScroll(scroller, {
       onEnd: (reason) => {
         state.active = false
         if (reason !== 'cancelled') state.consumed = true

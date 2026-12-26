@@ -11,7 +11,7 @@ import type { ComposerScopeProps, ConversationSummary, QueuedConversationInput }
 import { COMPOSER_DOCK_SLOT } from '@helmx/protocol'
 import { canRecallOnArrowUp, isCaretAtFirstLine, isComposerSubmitEnterEvent, isPlainArrowUpEvent, latestRecallableQueuedInput } from '../src/conversation/keybindings-model.js'
 import { resolveStandbyEffectiveModel, resolveStandbyThinkingLevel, resetStandbyDrafts } from '../src/conversation/conversation-stores.js'
-import { findVisibleComposerEditor, readComposerText, typeComposerText, waitForComposerEditor } from './helpers/composer-editor-harness.js'
+import { findVisibleComposerEditor, readComposerText, typeComposerText } from './helpers/composer-editor-harness.js'
 import { actClick, actKey, ensureHappyDom, flushAct, flushMacrotask, mockMatchMedia, mountDomRoot, waitForCondition, type MockMatchMediaHandle, type MountedDomRoot } from './helpers/dom-harness.js'
 import { withFetchStub } from './helpers/fetch-stub.js'
 import { jsonResponse, makeAsk, makeConversation, makePlugin, makeTestStore } from './helpers/fixtures.js'
@@ -82,7 +82,6 @@ describe('composer-keybindings', () => {
     const m = await mountDomRoot(node)
     if (panel) m.host.setAttribute('data-helmx-panel', panel)
     mountedRoots.push(m)
-    if (q('.composer-editor-host', m.host)) await waitForComposerEditor(m.host)
     return m.host
   }
 

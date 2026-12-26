@@ -193,7 +193,7 @@ function StandbyPaneContent({ profileId, nodeId, cwd, draftScope, isSplit, purpo
     commandPendingRef: commands.commandPendingRef, executeStandbyPluginCommand: commands.executeStandbyPluginCommand,
     slashPluginCommands, pushNotice, t,
   })
-  const { addFiles, applyStarter, applyPinnedStarter, applySlashTemplate } = useStandbyDraftActions({
+  const draftActions = useStandbyDraftActions({
     draftKey, textareaRef, pushNotice, t, canAutoSend, onAutoSend: submitDraft,
   })
   const { resetEnvToDefault, switchProfile, setDraftScope } = useStandbyProfileNavigation({ draftKey, panel, target, embedded, purpose, pushNotice, t })
@@ -273,7 +273,7 @@ function StandbyPaneContent({ profileId, nodeId, cwd, draftScope, isSplit, purpo
                   {projectName ? t('composer.standby.projectHeading', { name: projectName }) : t('composer.standby.heading')}
                 </h1>
                 {pinnedStarters.length > 0 && (
-                  <StarterPromptList starters={pinnedStarters} disabled={draft.sending} className="agent-standby-starters" onSelect={applyPinnedStarter} />
+                  <StarterPromptList starters={pinnedStarters} disabled={draft.sending} className="agent-standby-starters" onSelect={draftActions.applyPinnedStarter} />
                 )}
               </div>
             )}
@@ -324,21 +324,15 @@ function StandbyPaneContent({ profileId, nodeId, cwd, draftScope, isSplit, purpo
               effectiveModel={effectiveModel}
               modelDefaultEnv={modelDefaultEnv}
               envError={envError}
-              anchored={draft.conversationId !== undefined}
               anchoredConversation={anchoredConversation}
               standbyScopeTarget={standbyScopeTarget}
-              commandRegistry={commands.commandRegistry}
-              runningCommand={commands.runningCommand}
+              commands={commands}
+              draftActions={draftActions}
               slashPluginCommands={slashPluginCommands}
-              onRunPluginCommand={commands.runPluginCommand}
-              onRunPluginCommandDirect={commands.runPluginCommandDirect}
               isSplit={isSplit}
               textareaRef={textareaRef}
               templateHandleRef={templateHandleRef}
               onSend={submitDraft}
-              onAddFiles={addFiles}
-              onApplyStarter={applyStarter}
-              onApplySlashTemplate={applySlashTemplate}
             />
           </ComposerCommandContext.Provider>
         ) : null}

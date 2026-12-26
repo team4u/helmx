@@ -9,10 +9,7 @@ import { COMPOSER_MENU_SLOT, CORE_WORKSPACE_REF_PROVIDER, type ContextReference,
 import { insertTriggerSymbol, type QualifiedCommand } from '../src/lib/commands-model.js'
 import { resolveSlashTemplateApplication, resolveStarterApplication } from '../src/conversation/composer-model.js'
 import {
-  buildComposerCompletionGroup,
-  buildComposerDndGroup,
-  buildComposerDraftGroup,
-  buildComposerPlusMenuGroup,
+  bindComposerEditor,
   useComposerShellWiring,
   useComposerTemplateControls,
   useTemplateExitFocus,
@@ -50,40 +47,29 @@ const completions: UseComposerCompletionsResult = {
 const textareaRef = { current: null }
 const onKeyDown = (): void => {}
 
-test('shell prop builders: draft, dnd, plusMenu, and completion groups forward state and handler identities', () => {
+test('editor preserves draft, file, menu and completion handlers and detects tokens after writing', () => {
   const calls: string[] = []
-  const draft = buildComposerDraftGroup({
-    textareaRef, ariaLabel: 'aria', value: 'hello', placeholder: 'ph',
-    onDraftTextChange: (next) => calls.push(`draft:${next}`), onKeyDown,
-    completions: { ...completions, detectPopover: (v, c) => calls.push(`detect:${v}@${c}`) }, fileHandlers,
-  })
-  assert.ok(draft.textareaRef === textareaRef && draft.onKeyDown === onKeyDown && draft.onKeyUp === completions.handleTextareaKeyUp && draft.onClick === completions.handleTextareaClick && draft.onPaste === fileHandlers.onPaste)
+  const fields = { textareaRef, ariaLabel: 'aria', value: 'hello', placeholder: 'ph', onKeyDown }
+  const menu = {
+    uploadButtonLabel: 'upload', uploadDisabled: true, renderSlot: () => null,
+    commands: [], commandsDisabled: false, onRunCommand: noop,
+  }
+  const popovers = { ...completions, detectPopover: (v: string, c: number) => calls.push(`detect:${v}@${c}`) }
+  const editor = bindComposerEditor(fields, next => calls.push(`draft:${next}`), fileHandlers, popovers, menu)
+  const { draft } = editor
+  assert.ok(draft.textareaRef === textareaRef && draft.onKeyDown === onKeyDown)
   assert.deepEqual([draft.ariaLabel, draft.value, draft.placeholder, 'readOnly' in draft], ['aria', 'hello', 'ph', false])
   draft.onTextChange('hello @al', 9)
   assert.deepEqual(calls, ['draft:hello @al', 'detect:hello @al@9'])
-  assert.equal(buildComposerDraftGroup({ textareaRef, ariaLabel: 'aria', value: '', placeholder: 'ph', readOnly: true, onDraftTextChange: noop, onKeyDown, completions, fileHandlers }).readOnly, true)
-
-  const dnd = buildComposerDndGroup(fileHandlers)
-  assert.ok(dnd.dragging && dnd.onDragEnter === fileHandlers.onDragEnter && dnd.onDragOver === fileHandlers.onDragOver && dnd.onDragLeave === fileHandlers.onDragLeave && dnd.onDrop === fileHandlers.onDrop)
-
-  const renderSlot = () => null
-  const commands: [] = []
-  const onRunCommand = () => {}
-  const menu = buildComposerPlusMenuGroup(fileHandlers, { uploadButtonLabel: 'upload', uploadDisabled: true, renderSlot, commands, commandsDisabled: false, onRunCommand })
-  assert.ok(menu.fileInputRef === fileHandlers.fileInputRef && menu.onOpenFilePicker === fileHandlers.openFilePicker && menu.onFileInputChange === fileHandlers.onFileInputChange)
-  assert.ok(menu.renderSlot === renderSlot && menu.commands === commands && menu.onRunCommand === onRunCommand)
+  // The shell consumes these objects directly, including paste, drop, category and file-picker handlers.
+  assert.ok(editor.files === fileHandlers && editor.files.dragging)
+  assert.ok(editor.completions === popovers)
+  assert.deepEqual([popovers.slashOpen, popovers.popoverQuery, popovers.completionOpen, popovers.completionTrigger], [true, 'sk', false, '@'])
+  assert.ok(editor.plusMenu === menu)
   assert.deepEqual([menu.uploadButtonLabel, menu.uploadDisabled, menu.commandsDisabled], ['upload', true, false])
-  const standbyMenu = buildComposerPlusMenuGroup(fileHandlers, { uploadButtonLabel: 'choose', disabled: true })
-  assert.deepEqual([standbyMenu.disabled, 'commands' in standbyMenu, 'uploadDisabled' in standbyMenu], [true, false, false])
-
-  const group = buildComposerCompletionGroup(completions)
-  assert.deepEqual([group.slashOpen, group.popoverQuery, group.completionOpen, group.completionTrigger], [true, 'sk', false, '@'])
-  assert.ok(
-    group.slashMenuItems === completions.slashMenuItems && group.detectPopover === completions.detectPopover && group.onPickSlash === completions.applySlashPick &&
-    group.onCloseSlash === completions.closeSlashPopover && group.completionSnapshot === completions.completionSnapshot &&
-    group.onPickCompletion === completions.applyCompletionPick && group.onSelectCompletionCategory === completions.selectCompletionCategory &&
-    group.onClearCompletionCategory === completions.clearCompletionCategory && group.onCloseCompletion === completions.closeCompletionPopover,
-  )
+  const standby = bindComposerEditor({ ...fields, readOnly: true }, noop, fileHandlers, completions, { uploadButtonLabel: 'choose', disabled: true })
+  assert.equal(standby.draft.readOnly, true)
+  assert.deepEqual([standby.plusMenu.disabled, 'commands' in standby.plusMenu, 'uploadDisabled' in standby.plusMenu], [true, false, false])
 })
 
 test('insertTriggerSymbol keeps a word separator, replaces the selection and clamps the caret', () => {
@@ -137,10 +123,10 @@ test('useComposerShellWiring: plusMenu dedupe, IME Enter guard, and active vs st
   const [submits, extraKeys]: [string[], string[]] = [[], []]
   const Probe = ({ props }: { props: ComposerShellWiringInput }) => { latest = useComposerShellWiring(props); return null }
   const baseInput = (): ComposerShellWiringInput => ({
-    textareaRef: { current: ta }, draftText: '', readLiveDraft: () => '', setDraftState: noop,
+    textareaRef: { current: ta }, text: '', readLiveDraft: () => '', setDraftState: noop,
     ariaLabel: 'input', placeholder: 'ph', conversation: conv, profile, skillScope: undefined,
-    slashPluginCommands: [slotCmd, plainCmd], onRunPluginCommand: noop, onRunPluginCommandDirect: noop,
-    resetKey: 7, references: refs, onStageReference: noop, onRemoveReference: noop,
+    slashPluginCommands: [slotCmd, plainCmd], runPluginCommand: noop, runPluginCommandDirect: noop,
+    resetKey: 7, references: refs, stageReference: noop, stageReferences: noop, removeReference: noop, acceptArtifact: noop,
     referencesDisabled: true, shortcutActive: false, onFiles: noop, renderMenuSlot: () => null,
     onSubmitEnter: () => submits.push('enter'), onExtraKeyDown: (ev) => extraKeys.push(ev.key),
   })
