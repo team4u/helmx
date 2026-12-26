@@ -167,43 +167,30 @@ async function serveClientModule(ctx: RouteContext, kernel: Pick<PluginRoutesTar
   return new Response(compiled.code, { status: 200, headers })
 }
 
-async function trackReadableStream(body: ReadableStream<Uint8Array>, signal: AbortSignal | undefined, onEnd: () => void): Promise<ReadableStream<Uint8Array>> {
+/** A task covers the producer lifetime. Observe the source itself so buffered
+ * responses release on EOF without a consumer having to request one more chunk. */
+function trackReadableStream(body: ReadableStream<Uint8Array>, signal: AbortSignal, onEnd: () => void) {
   const reader = body.getReader()
-  const buffered: Uint8Array[] = []
-  let inFlight: Promise<void> | null = null, closed = false, errored = false, finished = false, streamError: unknown
-  const finish = () => { if (!finished) { finished = true; signal?.removeEventListener('abort', onAbort); onEnd() } }
-  const onAbort = () => { buffered.length = 0; closed = true; finish(); void reader.cancel(signal?.reason).catch(() => {}) }
-  if (signal) { if (signal.aborted) onAbort(); else signal.addEventListener('abort', onAbort, { once: true }) }
-
-  const startRead = (): Promise<void> => {
-    if (inFlight) return inFlight
-    if (closed || errored) return Promise.resolve()
-    return (inFlight = reader.read().then(
-      (res) => { inFlight = null; if (!closed) { if (res.done) { closed = true; finish() } else if (res.value) buffered.push(res.value) } },
-      (err) => { inFlight = null; if (!closed) { errored = true; streamError = err; finish() } },
-    ))
+  const finish = () => {
+    signal.removeEventListener('abort', onAbort)
+    onEnd()
   }
-
-  if (!finished) {
-    void startRead(); await Promise.resolve(); await Promise.resolve()
-    if (!inFlight && !closed && !errored && buffered.length === 1) { void startRead(); await Promise.resolve(); await Promise.resolve() }
+  const cancel = (reason: unknown) => {
+    finish()
+    return reader.cancel(reason).catch(() => {})
   }
-
+  const onAbort = () => { void cancel(signal.reason) }
+  if (signal.aborted) onAbort()
+  else signal.addEventListener('abort', onAbort, { once: true })
+  void reader.closed.then(finish, finish)
   return new ReadableStream<Uint8Array>({
     async pull(controller) {
-      for (;;) {
-        if (buffered.length > 0) {
-          controller.enqueue(buffered.shift()!)
-          if (buffered.length === 0 && closed) { controller.close(); finish() }
-          return
-        }
-        if (errored) { finish(); controller.error(streamError); return }
-        if (closed) { finish(); controller.close(); return }
-        await startRead()
-      }
+      const { done, value } = await reader.read()
+      if (done) controller.close()
+      else controller.enqueue(value)
     },
-    async cancel(reason) { buffered.length = 0; closed = true; finish(); await reader.cancel(reason).catch(() => {}) },
-  })
+    cancel,
+  }, { highWaterMark: 2 })
 }
 
 async function dispatchPluginRoute(
@@ -227,7 +214,7 @@ async function dispatchPluginRoute(
     if (!(response instanceof Response)) throw new HelmxError('invalid_route_handler_output', 'Plugin route handler must return a Response', 500)
     const headers = new Headers(response.headers)
     headers.set('x-helmx-plugin-route', '1')
-    const body = response.body && await trackReadableStream(response.body, request.signal, endTask)
+    const body = response.body && trackReadableStream(response.body, request.signal, endTask)
     if (!body) endTask()
     const payload = body && kernel.stash ? await redactPluginBody(body, headers, kernel.stash) : body
     return new Response(payload, { status: response.status, statusText: response.statusText, headers })

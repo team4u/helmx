@@ -2,31 +2,17 @@
  * ProviderService (`@helmx/platform`): manages `providers.json` (custom model gateway manifest).
  * Rejects secret fields at the boundary (API keys belong exclusively in `credentials.json`).
  */
-import { join } from 'node:path'
 import {
-  compileValidator,
   isJsonObject,
   MODEL_TIER_PREFIX,
   REQUEST_SCHEMA_PATTERNS,
-  s,
   type ProviderConfig,
 } from '@helmx/protocol'
-import { catalogEntries, LockedJsonStore, WriteGuard, type PlatformWriteOptions } from './write-guard.js'
+import { CatalogStore, type PlatformWriteOptions } from './write-guard.js'
 
 export type { PlatformWriteOptions, ProviderConfig }
 
 const BANNED_SECRET_FIELDS = ['apiKey', 'api_key', 'secret', 'token', 'password', 'credential'] as const
-
-const PROVIDER_CONFIG_VALIDATOR = compileValidator(
-  s.object({
-    id: s.string({ pattern: REQUEST_SCHEMA_PATTERNS.id.source }),
-    protocol: s.enum(['openai', 'anthropic'] as const),
-    baseUrl: s.string({ pattern: '^https?://.+' }),
-    models: s.array(s.string({ minLength: 1 }), { minItems: 1 }),
-    enabled: s.boolean(),
-    label: s.optional(s.string({ minLength: 1 })),
-  }, { additionalProperties: true }),
-)
 
 function assertProviderId(id: string): void {
   if (typeof id !== 'string' || !REQUEST_SCHEMA_PATTERNS.id.test(id)) throw new Error(`illegal provider id: ${id}`)
@@ -40,44 +26,25 @@ function validateProviderConfig(input: unknown): ProviderConfig {
       throw new Error(`provider config must not contain secret field '${banned}' (store secrets in credentials.json)`)
     }
   }
-  const rawId = input['id']
-  if (typeof rawId !== 'string') throw new Error(`provider id must be a string: ${String(rawId)}`)
-  assertProviderId(rawId)
-  if (!PROVIDER_CONFIG_VALIDATOR.check(input)) {
-    if (input['protocol'] !== 'openai' && input['protocol'] !== 'anthropic') {
-      throw new Error(`provider '${rawId}' protocol must be 'openai' | 'anthropic'`)
-    }
-    if (typeof input['baseUrl'] !== 'string' || !/^https?:\/\/.+/.test(input['baseUrl'])) {
-      throw new Error(`provider '${rawId}' baseUrl must be an http(s) URL`)
-    }
-    const models = input['models']
-    if (!Array.isArray(models) || models.length === 0 || models.some((m) => typeof m !== 'string' || m === '')) {
-      throw new Error(`provider '${rawId}' models must be a non-empty string array`)
-    }
-    if (typeof input['enabled'] !== 'boolean') throw new Error(`provider '${rawId}' enabled must be a boolean`)
-    throw new Error(`provider '${rawId}' label must be a non-empty string`)
+  const { id, protocol, baseUrl, enabled, label } = input
+  if (typeof id !== 'string') throw new Error(`provider id must be a string: ${String(id)}`)
+  assertProviderId(id)
+  if (protocol !== 'openai' && protocol !== 'anthropic') throw new Error(`provider '${id}' protocol must be 'openai' | 'anthropic'`)
+  if (typeof baseUrl !== 'string' || !/^https?:\/\/.+/.test(baseUrl)) throw new Error(`provider '${id}' baseUrl must be an http(s) URL`)
+  const models: unknown[] = Array.isArray(input.models) ? [...input.models] : []
+  if (!models.length || !models.every((model): model is string => typeof model === 'string' && model.length > 0)) {
+    throw new Error(`provider '${id}' models must be a non-empty string array`)
   }
-  return {
-    id: input.id,
-    protocol: input.protocol,
-    baseUrl: input.baseUrl,
-    models: [...input.models],
-    enabled: input.enabled,
-    ...(typeof input.label === 'string' ? { label: input.label } : {}),
-  }
+  if (typeof enabled !== 'boolean') throw new Error(`provider '${id}' enabled must be a boolean`)
+  if (label !== undefined && (typeof label !== 'string' || !label)) throw new Error(`provider '${id}' label must be a non-empty string`)
+  return { id, protocol, baseUrl, models, enabled, ...(label !== undefined ? { label } : {}) }
 }
 
 export class ProviderService {
-  private readonly store: LockedJsonStore<ProviderConfig[]>
-  private readonly guard: WriteGuard
+  private readonly store: CatalogStore<ProviderConfig>
 
   constructor(dataDir: string, options: PlatformWriteOptions = {}) {
-    this.guard = new WriteGuard(options)
-    this.store = new LockedJsonStore({
-      path: join(dataDir, 'providers.json'),
-      guard: this.guard,
-      normalize: (raw) => catalogEntries(raw, 'providers').map(validateProviderConfig),
-    })
+    this.store = new CatalogStore(dataDir, 'providers', options, items => items.map(validateProviderConfig))
   }
 
   list(): Promise<ProviderConfig[]> {
@@ -90,7 +57,7 @@ export class ProviderService {
   }
 
   async save(providers: ProviderConfig[]): Promise<ProviderConfig[]> {
-    this.guard.check()
+    this.store.check()
     if (!Array.isArray(providers)) throw new Error('providers must be an array')
     const validated = providers.map(validateProviderConfig)
     const ids = new Set<string>()
@@ -98,16 +65,12 @@ export class ProviderService {
       if (ids.has(p.id)) throw new Error(`duplicate provider id: ${p.id}`)
       ids.add(p.id)
     }
-    return this.store.write({ providers: validated }, validated)
+    return this.store.replace(validated)
   }
 
   async delete(id: string): Promise<void> {
-    this.guard.check()
+    this.store.check()
     assertProviderId(id)
-    await this.store.mutate((current) => {
-      const next = current.filter((p) => p.id !== id)
-      if (next.length === current.length) throw new Error(`provider not found: ${id}`)
-      return { next: { providers: next }, result: undefined }
-    })
+    await this.store.remove(id, () => new Error(`provider not found: ${id}`))
   }
 }

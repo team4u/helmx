@@ -1,7 +1,6 @@
 /**
  * TemplateService (`@helmx/platform`): manages `<dataDir>/templates.json` for global prompt templates.
  */
-import { join } from 'node:path'
 import {
   assertTemplateId,
   GLOBAL_TEMPLATES_MAX_ITEMS,
@@ -11,7 +10,7 @@ import {
   type PromptTemplate,
   type TemplatesChangedEvent,
 } from '@helmx/protocol'
-import { assertModelPresetEnabled, catalogEntries, LockedJsonStore, WriteGuard, type PlatformWriteOptions } from './write-guard.js'
+import { assertModelPresetEnabled, CatalogStore, type PlatformWriteOptions } from './write-guard.js'
 
 export type { PromptTemplate }
 
@@ -23,8 +22,7 @@ export interface TemplateServiceEvents {
   publish(type: 'templates.changed', payload: TemplatesChangedEvent): unknown
 }
 
-function normalizeTemplatesFile(raw: unknown): PromptTemplate[] {
-  const list = catalogEntries(raw, 'templates')
+function normalizeTemplatesFile(list: unknown[]): PromptTemplate[] {
   if (list.length > GLOBAL_TEMPLATES_MAX_ITEMS) {
     throw new Error(`templates.json exceeds maximum capacity of ${GLOBAL_TEMPLATES_MAX_ITEMS} items`)
   }
@@ -38,16 +36,10 @@ function normalizeTemplatesFile(raw: unknown): PromptTemplate[] {
 }
 
 export class TemplateService {
-  private readonly store: LockedJsonStore<PromptTemplate[]>
-  private readonly guard: WriteGuard
+  private readonly store: CatalogStore<PromptTemplate>
 
   constructor(dataDir: string, private readonly events?: TemplateServiceEvents, options: PlatformWriteOptions = {}) {
-    this.guard = new WriteGuard(options)
-    this.store = new LockedJsonStore({
-      path: join(dataDir, 'templates.json'),
-      guard: this.guard,
-      normalize: normalizeTemplatesFile,
-    })
+    this.store = new CatalogStore(dataDir, 'templates', options, normalizeTemplatesFile)
   }
 
   list(): Promise<PromptTemplate[]> {
@@ -60,7 +52,7 @@ export class TemplateService {
   }
 
   async save(id: string, input: unknown, hooks?: TemplateSaveHooks): Promise<PromptTemplate> {
-    this.guard.check()
+    this.store.check()
     assertTemplateId(id)
     if (!isJsonObject(input)) throw new HelmxError('validation_error', 'template body must be a JSON object', 400)
     if (Object.hasOwn(input, 'id') && input['id'] !== id) {
@@ -69,30 +61,22 @@ export class TemplateService {
     const template = validatePromptTemplate(input, { idOverride: id })
     assertModelPresetEnabled(template.model, hooks?.assertModelEnabled)
 
-    const saved = await this.store.mutate((current) => {
+    await this.store.mutate((current) => {
       const idx = current.findIndex((item) => item.id === id)
       if (idx === -1 && current.length >= GLOBAL_TEMPLATES_MAX_ITEMS) {
         throw new HelmxError('validation_error', `global templates limit reached (at most ${GLOBAL_TEMPLATES_MAX_ITEMS} items)`, 400)
       }
-      const next = idx !== -1 ? current.map((item, i) => (i === idx ? template : item)) : [...current, template]
-      return { next: { templates: next }, result: template }
+      current[idx < 0 ? current.length : idx] = template
     })
 
-    this.events?.publish('templates.changed', { type: 'templates.changed', template: saved } satisfies TemplatesChangedEvent)
-    return saved
+    this.events?.publish('templates.changed', { type: 'templates.changed', template })
+    return template
   }
 
   async delete(id: string): Promise<void> {
-    this.guard.check()
+    this.store.check()
     assertTemplateId(id)
-    const removed = await this.store.mutate((current) => {
-      const existing = current.find((item) => item.id === id)
-      if (existing === undefined) {
-        throw new HelmxError('not_found', `template not found: ${id}`, 404, { templateId: id })
-      }
-      return { next: { templates: current.filter((item) => item.id !== id) }, result: existing }
-    })
-
-    this.events?.publish('templates.changed', { type: 'templates.changed', template: removed, removed: true } satisfies TemplatesChangedEvent)
+    const removed = await this.store.remove(id, () => new HelmxError('not_found', `template not found: ${id}`, 404, { templateId: id }))
+    this.events?.publish('templates.changed', { type: 'templates.changed', template: removed, removed: true })
   }
 }

@@ -96,8 +96,25 @@ const detailOf = (overrides: Partial<ConversationDetail> = {}): ConversationDeta
 
 let makeKernel: (overrides?: HttpTestPorts) => KernelHttpTarget
 
-const call = <T = unknown>(handler: (req: Request) => Promise<Response>, method: string, path: string, opts?: Omit<CallHubOptions, 'token'>) =>
-  callHubHandler<T>(handler, method, path, { ...opts, token })
+type Method = 'GET' | 'POST' | 'PATCH' | 'PUT' | 'DELETE' | 'OPTIONS' | 'HEAD'
+type HttpCase = readonly [method: Method, path: string, status: number, body?: unknown, code?: string]
+
+function client(overrides?: HttpTestPorts) {
+  const handler = createHubHandler(makeKernel(overrides))
+  const call = <T = unknown>(method: Method, path: string, opts?: CallHubOptions) =>
+    callHubHandler<T>(handler, method, path, { token, ...opts })
+  const check = async <T = unknown>(method: Method, path: string, status: number, opts?: CallHubOptions, code?: string) => {
+    const result = await call<T>(method, path, opts)
+    const label = `${method} ${path}`
+    assert.equal(result.status, status, label)
+    if (code !== undefined) assert.equal((result.body as ApiErrorBody).error.code, code, label)
+    return result
+  }
+  const cases = async (rows: readonly HttpCase[]) => {
+    for (const [method, path, status, body, code] of rows) await check(method, path, status, { body }, code)
+  }
+  return { handler, call, check, cases }
+}
 
 beforeAll(async () => {
   services = createHttpServices(await makeTempDir('helmx-http-test-'))
@@ -258,77 +275,64 @@ afterAll(async () => { hub0.close(); await pluginHost.dispose(); await cleanupDi
 // ---------------------------------------------------------------------------
 
 test('auth lifecycle: pre-setup 401/status, setup, login, weak password, repeat setup 409, and token verification', async (t) => {
-  const handler = createHubHandler(makeKernel({ auth: new AccountService(useTempDir(t, 'helmx-auth-')) }))
-  const unauth = await call<ApiErrorBody>(handler, 'GET', '/api/conversations', { auth: false })
-  assert.equal(unauth.status, 401)
-  assert.equal(unauth.body.error.code, 'unauthorized')
+  const { call, check } = client({ auth: new AccountService(useTempDir(t, 'helmx-auth-')) })
+  await check('GET', '/api/conversations', 401, { auth: false }, 'unauthorized')
 
-  assert.deepEqual((await call(handler, 'GET', '/api/auth/status', { auth: false })).body, { configured: false, authenticated: false })
-  assert.deepEqual((await callHubHandler(handler, 'GET', '/api/auth/status', { token: 'deadbeef-token' })).body, { configured: false, authenticated: false })
+  assert.deepEqual((await call('GET', '/api/auth/status', { auth: false })).body, { configured: false, authenticated: false })
+  assert.deepEqual((await call('GET', '/api/auth/status', { token: 'deadbeef-token' })).body, { configured: false, authenticated: false })
 
   // Login before setup -> 409 not_setup
   const freshDir = await useTempDir(t, 'helmx-http-nosetup-')
-  const preLogin = await call<ApiErrorBody>(createHubHandler(makeKernel({ auth: new AccountService(freshDir) })), 'POST', '/api/auth/login', { auth: false, body: { password: '{{SECRET_nsetup9q}}' } })
-  assert.equal(preLogin.status, 409)
-  assert.equal(preLogin.body.error.code, 'not_setup')
+  await client({ auth: new AccountService(freshDir) }).check('POST', '/api/auth/login', 409, { auth: false, body: { password: '{{SECRET_nsetup9q}}' } }, 'not_setup')
 
   // Setup & post-setup status matrix
-  const setup = await call<{ token: string }>(handler, 'POST', '/api/auth/setup', { auth: false, body: { password: 'hunter2hunter2' } })
-  assert.equal(setup.status, 200)
+  const setup = await check<{ token: string }>('POST', '/api/auth/setup', 200, { auth: false, body: { password: 'hunter2hunter2' } })
   const token = setup.body.token
-  assert.deepEqual((await call(handler, 'GET', '/api/auth/status', { auth: false })).body, { configured: true, authenticated: false })
-  assert.deepEqual((await callHubHandler(handler, 'GET', '/api/auth/status', { token: 'deadbeef'.repeat(8) })).body, { configured: true, authenticated: false })
-  assert.deepEqual((await callHubHandler(handler, 'GET', '/api/auth/status', { token })).body, { configured: true, authenticated: true })
+  assert.deepEqual((await call('GET', '/api/auth/status', { auth: false })).body, { configured: true, authenticated: false })
+  assert.deepEqual((await call('GET', '/api/auth/status', { token: 'deadbeef'.repeat(8) })).body, { configured: true, authenticated: false })
+  assert.deepEqual((await call('GET', '/api/auth/status', { token })).body, { configured: true, authenticated: true })
 
   // Weak password 400, repeat setup 409, login 200/401, Bearer check
-  assert.equal((await call<ApiErrorBody>(handler, 'POST', '/api/auth/setup', { auth: false, body: { password: 'short' } })).body.error.code, 'weak_password')
-  assert.equal((await call(handler, 'POST', '/api/auth/setup', { auth: false, body: { password: 'another-pass-123' } })).status, 409)
-  assert.equal((await call(handler, 'POST', '/api/auth/login', { auth: false, body: { password: 'hunter2hunter2' } })).status, 200)
-  const badLogin = await call<ApiErrorBody>(handler, 'POST', '/api/auth/login', { auth: false, body: { password: 'wrong-password-9' } })
-  assert.equal(badLogin.status, 401)
-  assert.equal(badLogin.body.error.code, 'invalid_credentials')
+  assert.equal((await call<ApiErrorBody>('POST', '/api/auth/setup', { auth: false, body: { password: 'short' } })).body.error.code, 'weak_password')
+  await check('POST', '/api/auth/setup', 409, { auth: false, body: { password: 'another-pass-123' } })
+  await check('POST', '/api/auth/login', 200, { auth: false, body: { password: 'hunter2hunter2' } })
+  await check('POST', '/api/auth/login', 401, { auth: false, body: { password: 'wrong-password-9' } }, 'invalid_credentials')
 
-  assert.equal((await call(handler, 'GET', '/api/conversations', { auth: false })).status, 401)
-  assert.equal((await callHubHandler(handler, 'GET', '/api/conversations', { token: 'deadbeef'.repeat(8) })).status, 401)
-  assert.ok(Array.isArray((await callHubHandler<{ conversations: unknown }>(handler, 'GET', '/api/conversations', { token })).body.conversations))
+  await check('GET', '/api/conversations', 401, { auth: false })
+  await check('GET', '/api/conversations', 401, { token: 'deadbeef'.repeat(8) })
+  assert.ok(Array.isArray((await call<{ conversations: unknown }>('GET', '/api/conversations', { token })).body.conversations))
 })
 
 test('prevents cross-site pre-setup hijack (403 origin / 415 content-type) and CORS fencing', async (t) => {
   const evilDir = await useTempDir(t, 'helmx-http-evil-')
   const evilAuth = new AccountService(evilDir)
-  const handler = createHubHandler(makeKernel({ auth: evilAuth }))
+  const { check } = client({ auth: evilAuth })
 
-  const mal = await call<ApiErrorBody>(handler, 'POST', '/api/auth/setup', { auth: false, origin: 'https://evil.example', contentType: 'text/plain', raw: JSON.stringify({ password: 'evil-password-123' }) })
-  assert.equal(mal.status, 403)
-  assert.equal(mal.body.error.code, 'origin_not_allowed')
+  const mal = await check('POST', '/api/auth/setup', 403, { auth: false, origin: 'https://evil.example', contentType: 'text/plain', raw: JSON.stringify({ password: 'evil-password-123' }) }, 'origin_not_allowed')
   assert.equal(mal.headers.get('access-control-allow-origin'), null)
 
-  const nonJson = await call<ApiErrorBody>(handler, 'POST', '/api/auth/setup', { auth: false, origin: 'http://192.168.31.26:3201', host: '192.168.31.26:3202', contentType: 'text/plain', raw: JSON.stringify({ password: 'evil-password-123' }) })
-  assert.equal(nonJson.status, 415)
-  assert.equal(nonJson.body.error.code, 'unsupported_media_type')
+  await check('POST', '/api/auth/setup', 415, { auth: false, origin: 'http://192.168.31.26:3201', host: '192.168.31.26:3202', contentType: 'text/plain', raw: JSON.stringify({ password: 'evil-password-123' }) }, 'unsupported_media_type')
   assert.deepEqual(await evilAuth.status(), { configured: false })
 
-  assert.equal((await call(handler, 'OPTIONS', '/api/auth/setup', { auth: false, origin: 'https://evil.example', host: '127.0.0.1:3202' })).status, 403)
-  assert.equal((await call(handler, 'POST', '/api/auth/setup', { auth: false, origin: 'null', host: '127.0.0.1:3202', body: { password: 'hijack-password-123' } })).status, 403)
+  await check('OPTIONS', '/api/auth/setup', 403, { auth: false, origin: 'https://evil.example', host: '127.0.0.1:3202' })
+  await check('POST', '/api/auth/setup', 403, { auth: false, origin: 'null', host: '127.0.0.1:3202', body: { password: 'hijack-password-123' } })
 
-  const sameHostPre = await call(handler, 'OPTIONS', '/api/auth/setup', { auth: false, origin: 'http://192.168.31.26:3201', host: '192.168.31.26:3202' })
-  assert.equal(sameHostPre.status, 204)
+  const sameHostPre = await check('OPTIONS', '/api/auth/setup', 204, { auth: false, origin: 'http://192.168.31.26:3201', host: '192.168.31.26:3202' })
   assert.equal(sameHostPre.headers.get('access-control-allow-origin'), 'http://192.168.31.26:3201')
 
-  const ok = await call(handler, 'POST', '/api/auth/setup', { auth: false, origin: 'http://192.168.31.26:3201', host: '192.168.31.26:3202', body: { password: 'legit-password-123' } })
-  assert.equal(ok.status, 200)
+  const ok = await check('POST', '/api/auth/setup', 200, { auth: false, origin: 'http://192.168.31.26:3201', host: '192.168.31.26:3202', body: { password: 'legit-password-123' } })
   assert.equal(ok.headers.get('access-control-allow-origin'), 'http://192.168.31.26:3201')
-  assert.equal((await call(handler, 'POST', '/api/auth/setup', { auth: false, contentType: 'text/plain', raw: JSON.stringify({ password: 'legit-password-789' }) })).status, 415)
-  assert.equal((await call(handler, 'POST', '/api/auth/login', { auth: false, body: { password: 'legit-password-123' } })).status, 200)
+  await check('POST', '/api/auth/setup', 415, { auth: false, contentType: 'text/plain', raw: JSON.stringify({ password: 'legit-password-789' }) })
+  await check('POST', '/api/auth/login', 200, { auth: false, body: { password: 'legit-password-123' } })
 
   // Bearer API CORS reflects allowed origin without Access-Control-Allow-Credentials
-  const mainHandler = createHubHandler(makeKernel())
+  const main = client()
   for (const origin of ['http://localhost:3201', 'http://192.168.31.26:3201']) {
-    const r = await call(mainHandler, 'GET', '/api/conversations', { origin })
+    const r = await main.call('GET', '/api/conversations', { origin })
     assert.equal(r.headers.get('access-control-allow-origin'), origin)
     assert.equal(r.headers.get('access-control-allow-credentials'), null)
   }
-  const pre = await call(mainHandler, 'OPTIONS', '/api/conversations', { auth: false, origin: 'http://localhost:3201' })
+  const pre = await main.call('OPTIONS', '/api/conversations', { auth: false, origin: 'http://localhost:3201' })
   assert.equal(pre.status, 204)
   assert.equal(pre.headers.get('access-control-allow-origin'), 'http://localhost:3201')
   assert.equal(pre.headers.get('access-control-allow-credentials'), null)
@@ -363,13 +367,14 @@ test('bearer gate: managed process tokens (plain/scoped/tampered/disposed), user
   assert.equal((await gate(managed.token)).status, 401)
   assert.equal((await gate('f'.repeat(64))).status, 401)
 
-  const unboundHandler = createHubHandler(makeKernel({ auth: undefined }))
-  assert.equal((await callHubHandler<ApiErrorBody>(unboundHandler, 'GET', '/api/conversations', { token: userToken })).body.error.code, 'platform_unavailable')
-  for (const [m, p] of [['GET', '/api/auth/status'], ['POST', '/api/auth/login'], ['POST', '/api/auth/setup']] as const) {
-    const r = await callHubHandler<ApiErrorBody>(unboundHandler, m, p, { auth: false, ...(m === 'POST' ? { body: { password: 'unbound-password' } } : {}) })
-    assert.equal(r.status, 501)
-    assert.equal(r.body.error.code, 'platform_unavailable')
-  }
+  const unbound = client({ auth: undefined })
+  const login = { auth: false, body: { password: 'unbound-password' } }
+  for (const [method, path, opts] of [
+    ['GET', '/api/conversations', { token: userToken }],
+    ['GET', '/api/auth/status', { auth: false }],
+    ['POST', '/api/auth/login', login],
+    ['POST', '/api/auth/setup', login],
+  ] as const) await unbound.check(method, path, 501, opts, 'platform_unavailable')
 })
 
 // ---------------------------------------------------------------------------
@@ -377,52 +382,49 @@ test('bearer gate: managed process tokens (plain/scoped/tampered/disposed), user
 // ---------------------------------------------------------------------------
 
 test('conversations CRUD, bulk-delete, model validation, list filters (parent/all/ownedBy/topLevelOnly), and detail/entry routes', async () => {
-  const handler = createHubHandler(makeKernel())
+  const { call, check, cases } = client()
 
   // CRUD + model validation
-  const created = await call<ConversationSummary>(handler, 'POST', '/api/conversations', { body: { title: 'test conversation', cwd: '/tmp', tags: ['worker'] } })
-  assert.equal(created.status, 201)
-  const patched = await call<ConversationSummary>(handler, 'PATCH', `/api/conversations/${created.body.id}`, { body: { title: 'renamed', pinned: true } })
+  const created = await check<ConversationSummary>('POST', '/api/conversations', 201, { body: { title: 'test conversation', cwd: '/tmp', tags: ['worker'] } })
+  const patched = await call<ConversationSummary>('PATCH', `/api/conversations/${created.body.id}`, { body: { title: 'renamed', pinned: true } })
   assert.equal(patched.body.pinned, true)
-  assert.equal((await call(handler, 'DELETE', `/api/conversations/${created.body.id}`)).status, 200)
-  assert.equal((await call(handler, 'GET', `/api/conversations/${created.body.id}`)).status, 404)
+  await check('DELETE', `/api/conversations/${created.body.id}`, 200)
+  await check('GET', `/api/conversations/${created.body.id}`, 404)
 
   // Bulk delete partial success & validation
-  const a = await call<ConversationSummary>(handler, 'POST', '/api/conversations', { body: { title: 'a', cwd: '/tmp' } })
-  const b = await call<ConversationSummary>(handler, 'POST', '/api/conversations', { body: { title: 'b', cwd: '/tmp' } })
-  const bulk = await call<ConversationBulkDeleteResponse>(handler, 'POST', '/api/conversations/bulk-delete', { body: { ids: [a.body.id, b.body.id, 999999] } })
-  assert.equal(bulk.status, 200)
+  const a = await call<ConversationSummary>('POST', '/api/conversations', { body: { title: 'a', cwd: '/tmp' } })
+  const b = await call<ConversationSummary>('POST', '/api/conversations', { body: { title: 'b', cwd: '/tmp' } })
+  const bulk = await check<ConversationBulkDeleteResponse>('POST', '/api/conversations/bulk-delete', 200, { body: { ids: [a.body.id, b.body.id, 999999] } })
   assert.deepEqual(bulk.body.deleted.sort(), [a.body.id, b.body.id].sort())
   assert.equal(bulk.body.failures[0]!.code, 'not_found')
   for (const body of [{ ids: [] }, { ids: Array.from({ length: 1001 }, (_, i) => i + 1) }, { ids: [0, 3] }, { ids: [3], force: true }]) {
-    assert.equal((await call(handler, 'POST', '/api/conversations/bulk-delete', { body })).status, 400)
+    await check('POST', '/api/conversations/bulk-delete', 400, { body })
   }
-  assert.equal((await call(handler, 'GET', '/api/conversations/bulk-delete')).status, 405)
-  assert.equal((await call(handler, 'POST', '/api/conversations/bulk-delete/extra', { body: { ids: [3] } })).status, 404)
+  await check('GET', '/api/conversations/bulk-delete', 405)
+  await check('POST', '/api/conversations/bulk-delete/extra', 404, { body: { ids: [3] } })
 
   // Model create/patch validation
-  assert.equal((await call(handler, 'POST', '/api/conversations', { body: { model: '' } })).status, 400)
-  assert.equal((await call(handler, 'POST', '/api/conversations', { body: { model: 'gpt-4o' } })).status, 400)
-  const okModel = await call<ConversationSummary>(handler, 'POST', '/api/conversations', { body: { model: 'openai/gpt-4o' } })
-  assert.equal(okModel.status, 201)
+  await cases([
+    ['POST', '/api/conversations', 400, { model: '' }],
+    ['POST', '/api/conversations', 400, { model: 'gpt-4o' }],
+  ])
+  const okModel = await check<ConversationSummary>('POST', '/api/conversations', 201, { body: { model: 'openai/gpt-4o' } })
   conversations.delete(okModel.body.id)
 
   for (const model of ['openai/gpt-4o', null, 'gateway/group/smart']) {
-    assert.equal((await call(handler, 'PATCH', `/api/conversations/${ROOT_ID}`, { body: { model } })).status, 200)
+    await check('PATCH', `/api/conversations/${ROOT_ID}`, 200, { body: { model } })
     assert.deepEqual(updateCalls.at(-1)?.patch, { model })
   }
   for (const bad of ['gpt-4o', 'openai /gpt', 'openai/ gpt', ' ', 42]) {
-    assert.equal((await call(handler, 'PATCH', `/api/conversations/${ROOT_ID}`, { body: { model: bad } })).status, 400)
+    await check('PATCH', `/api/conversations/${ROOT_ID}`, 400, { body: { model: bad } })
   }
-  for (const bad of [
-    ['GET', '/api/conversations/abc', undefined],
-    ['POST', '/api/conversations', { title: 123 }],
-    ['POST', '/api/conversations', { title: 'x', bogus: true }],
-  ] as const) {
-    assert.equal((await call(handler, bad[0], bad[1], bad[2] ? { body: bad[2] } : undefined)).status, 400)
-  }
+  await cases([
+    ['GET', '/api/conversations/abc', 400],
+    ['POST', '/api/conversations', 400, { title: 123 }],
+    ['POST', '/api/conversations', 400, { title: 'x', bogus: true }],
+  ])
 
-  const list = async (query = '') => (await call<{ conversations: ConversationSummary[] }>(handler, 'GET', `/api/conversations${query}`)).body.conversations
+  const list = async (query = '') => (await call<{ conversations: ConversationSummary[] }>('GET', `/api/conversations${query}`)).body.conversations
   assert.deepEqual((await list('?profileId=worker')).map((c) => c.id), [2])
   assert.deepEqual(await list('?profileId=nobody'), [])
   assert.ok((await list('?level=top')).every((c) => c.parentConversationId === undefined))
@@ -440,7 +442,7 @@ test('conversations CRUD, bulk-delete, model validation, list filters (parent/al
     const human = (await list('?level=all&ownedBy=human')).map((c) => c.id)
     assert.ok(human.includes(4) && !human.includes(3) && !human.includes(50))
     for (const bad of ['parentConversationId=abc', 'parentConversationId=0', 'parentConversationId=1.5', 'all=true', 'topLevelOnly=true', 'level=children', 'ownedBy=bot']) {
-      assert.equal((await call(handler, 'GET', `/api/conversations?${bad}`)).status, 400, bad)
+      await check('GET', `/api/conversations?${bad}`, 400)
     }
   } finally {
     conversations.delete(50)
@@ -448,36 +450,35 @@ test('conversations CRUD, bulk-delete, model validation, list filters (parent/al
 
   // Detail & entry endpoints
   detailFixture = detailOf()
-  const detail = await call<ConversationDetail>(handler, 'GET', `/api/conversations/${ROOT_ID}`)
+  const detail = await call<ConversationDetail>('GET', `/api/conversations/${ROOT_ID}`)
   assert.equal(detail.body.entries.length, 2)
   assert.equal(typeof detail.body.nextCursor, 'string')
-  assert.equal((await call(handler, 'GET', `/api/conversations/${ROOT_ID}?limit=10&cursor=${encodeURIComponent('{"a":1}')}`)).status, 200)
+  await check('GET', `/api/conversations/${ROOT_ID}?limit=10&cursor=${encodeURIComponent('{"a":1}')}`, 200)
   assert.deepEqual(detailCalls.at(-1)?.opts, { limit: 10, cursor: '{"a":1}', view: 'compact' })
-  assert.equal((await call(handler, 'GET', `/api/conversations/${ROOT_ID}?turns=10&cursor=${encodeURIComponent('{"a":2}')}`)).status, 200)
+  await check('GET', `/api/conversations/${ROOT_ID}?turns=10&cursor=${encodeURIComponent('{"a":2}')}`, 200)
   assert.deepEqual(detailCalls.at(-1)?.opts, { turns: 10, cursor: '{"a":2}', view: 'compact' })
   for (const bad of ['limit=0', 'limit=-1', 'limit=abc', 'limit=501', 'turns=0', 'turns=-1', 'turns=abc', 'turns=51', 'turns=1.5', 'limit=10&turns=2', 'cursor=']) {
-    assert.equal((await call(handler, 'GET', `/api/conversations/${ROOT_ID}?${bad}`)).status, 400, bad)
+    await check('GET', `/api/conversations/${ROOT_ID}?${bad}`, 400)
   }
   detailFixture = undefined
-  assert.equal((await call(handler, 'GET', '/api/conversations/999')).status, 404)
-  assert.equal((await call(handler, 'GET', `/api/conversations/${ROOT_ID}/entries`)).status, 404)
+  await check('GET', '/api/conversations/999', 404)
+  await check('GET', `/api/conversations/${ROOT_ID}/entries`, 404)
 
   entryFixture = { id: 7, kind: 'pi.tool-result', model: [{ role: 'toolResult', toolCallId: 'c1', toolName: 'bash', content: [{ type: 'text', text: 'x'.repeat(4000) }] }] }
-  const ent = await call<{ model: [{ content: [{ text: string }] }] }>(handler, 'GET', `/api/conversations/${ROOT_ID}/entries/7`)
-  assert.equal(ent.status, 200)
+  const ent = await check<{ model: [{ content: [{ text: string }] }] }>('GET', `/api/conversations/${ROOT_ID}/entries/7`, 200)
   assert.equal(ent.body.model[0].content[0].text.length, 4000)
   assert.deepEqual(entryCalls.at(-1), { id: ROOT_ID, entryId: 7 })
-  assert.equal((await call(handler, 'GET', '/api/conversations/999/entries/7')).status, 404)
+  await check('GET', '/api/conversations/999/entries/7', 404)
   entryFixture = undefined
-  assert.equal((await call(handler, 'GET', `/api/conversations/${ROOT_ID}/entries/8`)).status, 404)
-  for (const bad of ['0', '-1', 'abc', '1.5', '999999999999999999999999']) assert.equal((await call(handler, 'GET', `/api/conversations/${ROOT_ID}/entries/${bad}`)).status, 400)
-  assert.equal((await call(handler, 'GET', `/api/conversations/${ROOT_ID}/entries/7/extra`)).status, 404)
-  assert.equal((await call(handler, 'POST', `/api/conversations/${ROOT_ID}/entries/7`, { body: {} })).status, 404)
+  await check('GET', `/api/conversations/${ROOT_ID}/entries/8`, 404)
+  for (const bad of ['0', '-1', 'abc', '1.5', '999999999999999999999999']) await check('GET', `/api/conversations/${ROOT_ID}/entries/${bad}`, 400)
+  await check('GET', `/api/conversations/${ROOT_ID}/entries/7/extra`, 404)
+  await check('POST', `/api/conversations/${ROOT_ID}/entries/7`, 404, { body: {} })
 })
 
 test('JSON response gzip negotiation, Vary merge, Content-Length, and SSE/HEAD bypass', async () => {
   detailFixture = detailOf({ entries: [{ id: 12, kind: 'pi.tool-result', model: [{ role: 'toolResult', toolCallId: 'c9', toolName: 'bash', content: [{ type: 'text', text: 'y'.repeat(8192) }] }] }] })
-  const handler = createHubHandler(makeKernel())
+  const { handler, call } = client()
   const authHdr = { authorization: `Bearer ${token}` }
 
   const res = await handler(new Request(`http://127.0.0.1:3202/api/conversations/${ROOT_ID}?limit=50`, { headers: { ...authHdr, 'accept-encoding': 'gzip, br', origin: 'http://x' } }))
@@ -494,7 +495,7 @@ test('JSON response gzip negotiation, Vary merge, Content-Length, and SSE/HEAD b
   assert.ok((small.headers.get('vary') ?? '').toLowerCase().includes('accept-encoding'))
   assert.ok(Array.isArray(JSON.parse(await small.text()).conversations))
 
-  assert.equal((await call(handler, 'GET', `/api/conversations/${ROOT_ID}?limit=50`)).headers.get('content-encoding'), null)
+  assert.equal((await call('GET', `/api/conversations/${ROOT_ID}?limit=50`)).headers.get('content-encoding'), null)
   const q0 = await handler(new Request(`http://127.0.0.1:3202/api/conversations/${ROOT_ID}?limit=50`, { headers: { ...authHdr, 'accept-encoding': 'gzip;q=0, br' } }))
   assert.equal(q0.headers.get('content-encoding'), null)
   await q0.text()
@@ -509,83 +510,85 @@ test('JSON response gzip negotiation, Vary merge, Content-Length, and SSE/HEAD b
 })
 
 test('input/meta/wait/replaceFromEntryId/abort, queue withdraw/promote, search filters, and path decoding', async () => {
-  const handler = createHubHandler(makeKernel())
+  const { call, check, cases } = client()
+  const root = `/api/conversations/${ROOT_ID}`
 
   // Input + meta + replaceFromEntryId + wait=1
-  assert.equal((await call(handler, 'POST', `/api/conversations/${ROOT_ID}/input`, { body: { text: '你好', whenBusy: 'followUp' } })).status, 202)
+  await check('POST', `${root}/input`, 202, { body: { text: '你好', whenBusy: 'followUp' } })
   assert.deepEqual(submitted.at(-1)?.opts, { whenBusy: 'followUp' })
-  assert.equal((await call(handler, 'POST', `/api/conversations/${ROOT_ID}/input`, { body: { text: 'x', meta: { source: 'cron', extra: { nested: [1, 2] } } } })).status, 202)
+  await check('POST', `${root}/input`, 202, { body: { text: 'x', meta: { source: 'cron', extra: { nested: [1, 2] } } } })
   assert.deepEqual(submitted.at(-1)?.opts, { meta: { source: 'cron', extra: { nested: [1, 2] } } })
-  assert.equal((await call(handler, 'POST', `/api/conversations/${ROOT_ID}/rewrite`, { body: { text: 'rewrite', entryId: 5, expectedStateSeq: conversations.get(ROOT_ID)!.stateChangeSeq } })).status, 202)
+  await check('POST', `${root}/rewrite`, 202, { body: { text: 'rewrite', entryId: 5, expectedStateSeq: conversations.get(ROOT_ID)!.stateChangeSeq } })
   assert.deepEqual(submitted.at(-1)?.opts, { replaceFromEntryId: 5, expectedStateSeq: conversations.get(ROOT_ID)!.stateChangeSeq })
-  assert.equal((await call(handler, 'POST', `/api/conversations/${ROOT_ID}/input`, { body: { text: 'plain' } })).status, 202)
+  await check('POST', `${root}/input`, 202, { body: { text: 'plain' } })
   assert.equal('replaceFromEntryId' in (submitted.at(-1)!.opts ?? {}), false)
 
   for (const badBody of [{ text: 'x', origin: 'alien' }, { text: 'x', whenBusy: 'wait' }, { text: 'x', meta: [1] }, { text: 'x', meta: 'cron' }, { text: 'x', meta: {}, extra: true }, ...[0, -3, 1.5, Number.MAX_SAFE_INTEGER + 1, '5'].map((v) => ({ text: 'x', replaceFromEntryId: v }))]) {
-    assert.equal((await call(handler, 'POST', `/api/conversations/${ROOT_ID}/input`, { body: badBody })).status, 400)
+    await check('POST', `${root}/input`, 400, { body: badBody })
   }
 
   waitForInputResult = { status: 'completed', conversationId: ROOT_ID, submissionId: 10, text: '你好', entryId: 9 }
-  const waited = await call<ConversationInputResult>(handler, 'POST', `/api/conversations/${ROOT_ID}/input?wait=1`, { body: { text: '你好' } })
-  assert.equal(waited.status, 200)
+  const waited = await check<ConversationInputResult>('POST', `${root}/input?wait=1`, 200, { body: { text: '你好' } })
   assert.equal(waited.body.submissionId, 10)
   assert.deepEqual(waitForInputCalls.at(-1), { id: ROOT_ID, submissionId: 10 })
-  assert.equal((await call(handler, 'POST', `/api/conversations/${ROOT_ID}/input?wait=yes`, { body: { text: 'x' } })).status, 400)
+  await check('POST', `${root}/input?wait=yes`, 400, { body: { text: 'x' } })
   waitForInputError = new HelmxError('input_unanswered', 'aborted', 409, { reason: 'aborted' })
-  assert.equal((await call<ApiErrorBody>(handler, 'POST', `/api/conversations/${ROOT_ID}/input?wait=1`, { body: { text: 'x' } })).body.error.code, 'input_unanswered')
+  await check('POST', `${root}/input?wait=1`, 409, { body: { text: 'x' } }, 'input_unanswered')
   waitForInputError = undefined
   waitForInputResult = undefined
 
   // Queued input read: full untruncated text, null once dequeued, 404 for foreign submissions
-  const queuedFull = await call<ConversationQueuedInput>(handler, 'GET', `/api/conversations/${ROOT_ID}/queued-input/42`)
-  assert.equal(queuedFull.status, 200)
+  const queuedFull = await check<ConversationQueuedInput>('GET', `${root}/queued-input/42`, 200)
   assert.deepEqual([queuedFull.body.submissionId, queuedFull.body.mode, queuedFull.body.input.text.length, queuedFull.body.input.meta], [42, 'steer', 9000, { renderer: 'ext:queued-report' }])
-  assert.deepEqual((await call(handler, 'GET', `/api/conversations/${ROOT_ID}/queued-input/43`)).body, null)
-  assert.equal((await call(handler, 'GET', `/api/conversations/${ROOT_ID}/queued-input/404`)).status, 404)
-  for (const bad of ['0', '-1', 'abc', '1.5', '999999999999999999999999']) assert.equal((await call(handler, 'GET', `/api/conversations/${ROOT_ID}/queued-input/${bad}`)).status, 400)
-  assert.equal((await call(handler, 'GET', '/api/conversations/999/queued-input/42')).status, 404)
-  assert.equal((await call(handler, 'GET', `/api/conversations/${ROOT_ID}/queued-input/42/extra`)).status, 404)
-  assert.equal((await call(handler, 'POST', `/api/conversations/${ROOT_ID}/queued-input/42`, { body: {} })).status, 404)
+  assert.deepEqual((await call('GET', `${root}/queued-input/43`)).body, null)
+  await check('GET', `${root}/queued-input/404`, 404)
+  for (const bad of ['0', '-1', 'abc', '1.5', '999999999999999999999999']) await check('GET', `${root}/queued-input/${bad}`, 400)
+  await check('GET', '/api/conversations/999/queued-input/42', 404)
+  await check('GET', `${root}/queued-input/42/extra`, 404)
+  await check('POST', `${root}/queued-input/42`, 404, { body: {} })
 
   // Queue withdraw/promote + abort
-  for (const [path, expected, log] of [[`/api/conversations/${ROOT_ID}/withdraw`, 'withdrawn', withdrawn], [`/api/conversations/${ROOT_ID}/promote`, 'promoted', promoted]] as const) {
-    assert.deepEqual((await call(handler, 'POST', path, { body: { submissionId: 42 } })).body, { status: expected })
+  for (const [path, expected, log] of [[`${root}/withdraw`, 'withdrawn', withdrawn], [`${root}/promote`, 'promoted', promoted]] as const) {
+    assert.deepEqual((await call('POST', path, { body: { submissionId: 42 } })).body, { status: expected })
     assert.deepEqual(log.at(-1), { id: ROOT_ID, submissionId: 42 })
-    for (const body of [{}, { submissionId: 0 }, { submissionId: 1.5 }, { submissionId: 1, extra: true }]) assert.equal((await call(handler, 'POST', path, { body })).status, 400)
-    assert.equal((await call(handler, 'POST', path.replace(`/${ROOT_ID}/`, '/88888/'), { body: { submissionId: 1 } })).status, 404)
-    assert.equal((await call(handler, 'POST', `${path}/x`, { body: { submissionId: 1 } })).status, 404)
+    for (const body of [{}, { submissionId: 0 }, { submissionId: 1.5 }, { submissionId: 1, extra: true }]) await check('POST', path, 400, { body })
+    assert.equal((await call('POST', path.replace(`/${ROOT_ID}/`, '/88888/'), { body: { submissionId: 1 } })).status, 404)
+    await check('POST', `${path}/x`, 404, { body: { submissionId: 1 } })
   }
-  assert.equal((await call(handler, 'POST', `/api/conversations/${ROOT_ID}/abort`)).status, 200)
+  await check('POST', `${root}/abort`, 200)
   assert.ok(aborted.includes(ROOT_ID))
 
   // Path decoding & extra segment 404s
-  assert.deepEqual((await call(handler, 'GET', '/api/plugins/builtin%3Atriggers/config')).body, (await call(handler, 'GET', '/api/plugins/builtin:triggers/config')).body)
-  assert.equal((await call<ApiErrorBody>(handler, 'GET', '/api/plugins/builtin%3Aassistant%zz/config')).body.error.code, 'invalid_path_encoding')
-  assert.equal((await call(handler, 'GET', '/api/profiles/a%2Fb')).status, 400)
-  for (const [m, p] of [['GET', '/api/auth/status/foo'], ['POST', '/api/workflows/runs/run-1/abort/extra'], ['POST', '/api/workflows/run/x/extra/deep'], ['GET', '/api/artifacts/some-id/content/extra']] as const) {
-    assert.equal((await call(handler, m, p)).status, 404, p)
-  }
+  assert.deepEqual((await call('GET', '/api/plugins/builtin%3Atriggers/config')).body, (await call('GET', '/api/plugins/builtin:triggers/config')).body)
+  await check('GET', '/api/plugins/builtin%3Aassistant%zz/config', 400, undefined, 'invalid_path_encoding')
+  await cases([
+    ['GET', '/api/profiles/a%2Fb', 400],
+    ['GET', '/api/auth/status/foo', 404],
+    ['POST', '/api/workflows/runs/run-1/abort/extra', 404],
+    ['POST', '/api/workflows/run/x/extra/deep', 404],
+    ['GET', '/api/artifacts/some-id/content/extra', 404],
+  ])
 
   // Search filters
   searchCalls.length = 0
-  assert.equal((await call(handler, 'GET', '/api/search?q=hello')).status, 200)
+  await check('GET', '/api/search?q=hello', 200)
   assert.deepEqual(searchCalls.at(-1), { q: 'hello', options: undefined })
-  assert.equal((await call(handler, 'GET', '/api/search?q=hello&profileId=worker&ownedBy=helmx&topLevelOnly=1&limit=25&maxPerConversation=5')).status, 200)
+  await check('GET', '/api/search?q=hello&profileId=worker&ownedBy=helmx&topLevelOnly=1&limit=25&maxPerConversation=5', 200)
   assert.deepEqual(searchCalls.at(-1), { q: 'hello', options: { profileId: 'worker', ownedBy: 'helmx', topLevelOnly: true, limit: 25, maxPerConversation: 5 } })
-  assert.equal((await call(handler, 'GET', '/api/search?q=hello&topLevelOnly=false&limit=100&maxPerConversation=20')).status, 200)
+  await check('GET', '/api/search?q=hello&topLevelOnly=false&limit=100&maxPerConversation=20', 200)
   assert.deepEqual(searchCalls.at(-1)?.options, { topLevelOnly: false, limit: 100, maxPerConversation: 20 })
-  assert.equal((await call(handler, 'GET', '/api/search?q=hello&maxPerConversation=1')).status, 200)
+  await check('GET', '/api/search?q=hello&maxPerConversation=1', 200)
   for (const conversationIds of [[], [1, 2, 1], Array.from({ length: 500 }, (_, i) => i + 1)]) {
     const params = new URLSearchParams({ q: 'hello', conversationIds: JSON.stringify(conversationIds), offset: '2' })
-    assert.equal((await call(handler, 'GET', `/api/search?${params}`)).status, 200)
+    await check('GET', `/api/search?${params}`, 200)
     assert.deepEqual(searchCalls.at(-1)?.options, { conversationIds, offset: 2 })
   }
   const beforeBad = searchCalls.length
   for (const raw of ['', '1', '1,2', 'null', '{}', '[0]', '[-1]', '[1.1]', '["1"]', '[9007199254740992]', JSON.stringify(Array(1001).fill(1)), '[]&conversationId=2', '[]&conversationIds=[1]']) {
-    assert.equal((await call(handler, 'GET', `/api/search?q=hello&conversationIds=${raw}`)).status, 400, raw)
+    await check('GET', `/api/search?q=hello&conversationIds=${raw}`, 400)
   }
   for (const qs of ['q=', 'q=hello&profileId=', 'q=hello&profileId=%20%20', 'q=hello&ownedBy=bot', 'q=hello&topLevelOnly=maybe', 'q=hello&limit=0', 'q=hello&limit=-5', 'q=hello&limit=101', 'q=hello&limit=1.5', 'q=hello&limit=abc', 'q=hello&limit=', 'q=hello&maxPerConversation=0', 'q=hello&maxPerConversation=-2', 'q=hello&maxPerConversation=21', 'q=hello&maxPerConversation=1.5', 'q=hello&maxPerConversation=abc', 'q=hello&maxPerConversation=']) {
-    assert.equal((await call(handler, 'GET', `/api/search?${qs}`)).status, 400, qs)
+    await check('GET', `/api/search?${qs}`, 400)
   }
   assert.equal(searchCalls.length, beforeBad)
 })
@@ -595,7 +598,7 @@ test('input/meta/wait/replaceFromEntryId/abort, queue withdraw/promote, search f
 // ---------------------------------------------------------------------------
 
 test('SSE snapshot, incremental events, disconnect cleanup, and 401 unauthenticated', async () => {
-  const handler = createHubHandler(makeKernel())
+  const { handler } = client()
   assert.equal((await handler(new Request('http://127.0.0.1:3202/api/events'))).status, 401)
   const ctrl = new AbortController()
   const res = await handler(new Request('http://127.0.0.1:3202/api/events', { headers: { authorization: `Bearer ${token}` }, signal: ctrl.signal }))
@@ -607,29 +610,28 @@ test('SSE snapshot, incremental events, disconnect cleanup, and 401 unauthentica
   assert.ok(dec.decode((await reader.read()).value).includes('conversation.upsert'))
   const before = hub0.subscriberCount
   ctrl.abort()
-  await new Promise((r) => setTimeout(r, 50))
   assert.equal(hub0.subscriberCount, before - 1)
 })
 
 test('profiles CRUD, events, missing SYSTEM.md, disabled model 409, in-use 409, skills allowlist, and managedByPlugin protection', async () => {
   const { dataDir } = services
-  const handler = createHubHandler(makeKernel())
+  const { call, check, cases } = client()
   const profileEvents: Array<{ profile: Profile; removed?: boolean }> = []
   const off = hub0.subscribe(({ event }) => { if (event.type === 'profile.changed' && 'profile' in event) profileEvents.push(event) })
   try {
-    const created = await call<{ memory?: unknown }>(handler, 'POST', '/api/profiles', { body: { id: 'researcher', name: 'Researcher', system: '# Researcher' } })
+    const created = await call<{ memory?: unknown }>('POST', '/api/profiles', { body: { id: 'researcher', name: 'Researcher', system: '# Researcher' } })
     assert.equal(created.status, 201)
     assert.equal(created.body.memory, undefined)
     assert.equal(profileEvents.length, 1)
     assert.equal(profileEvents[0]!.profile.system, undefined)
-    assert.ok((await call<{ id: string }[]>(handler, 'GET', '/api/profiles')).body.some((p) => p.id === 'researcher'))
+    assert.ok((await call<{ id: string }[]>('GET', '/api/profiles')).body.some((p) => p.id === 'researcher'))
 
-    const put = await call<Profile>(handler, 'PUT', '/api/profiles/researcher', { body: { name: 'Senior Researcher', system: '# Updated' } })
+    const put = await call<Profile>('PUT', '/api/profiles/researcher', { body: { name: 'Senior Researcher', system: '# Updated' } })
     assert.equal(put.body.system, '# Updated')
     assert.equal(profileEvents.length, 2)
-    assert.equal((await call(handler, 'PUT', '/api/profiles/researcher', { body: { memory: '# old' } })).status, 400)
-    assert.equal((await call(handler, 'DELETE', '/api/profiles/researcher')).status, 200)
-    assert.equal((await call(handler, 'GET', '/api/profiles/researcher')).status, 404)
+    await check('PUT', '/api/profiles/researcher', 400, { body: { memory: '# old' } })
+    await check('DELETE', '/api/profiles/researcher', 200)
+    await check('GET', '/api/profiles/researcher', 404)
     assert.equal(profileEvents[2]!.removed, true)
   } finally {
     off()
@@ -638,110 +640,113 @@ test('profiles CRUD, events, missing SYSTEM.md, disabled model 409, in-use 409, 
   // Missing SYSTEM.md -> explicit 404
   await profiles.save({ id: 'missing-system', name: 'Missing Body' })
   await rm(join(dataDir, 'profiles', 'missing-system', 'SYSTEM.md'))
-  assert.equal((await call(handler, 'GET', '/api/profiles/missing-system')).status, 404)
+  await check('GET', '/api/profiles/missing-system', 404)
 
   // Disabled model pre-flight 409
-  const dmHandler = createHubHandler(makeKernel({ models: {
+  const disabled = client({ models: {
     assertModelEnabled(p, m) {
       if (p === 'faux' && m === 'disabled-model') throw new HelmxError('model_disabled', 'disabled', 409)
     },
-  } }))
-  assert.equal((await call(dmHandler, 'POST', '/api/profiles', { body: { id: 'disabled-bind', name: 'x', model: 'faux/disabled-model' } })).status, 409)
+  } })
+  await disabled.check('POST', '/api/profiles', 409, { body: { id: 'disabled-bind', name: 'x', model: 'faux/disabled-model' } })
   assert.equal(await profiles.get('disabled-bind'), undefined)
   await profiles.save({ id: 'put-target', name: 'existing' })
-  assert.equal((await call(dmHandler, 'PUT', '/api/profiles/put-target', { body: { name: 'x', model: 'faux/disabled-model' } })).status, 409)
-  assert.equal((await call<Profile>(dmHandler, 'PUT', '/api/profiles/put-target', { body: { name: 'x', model: 'faux/model' } })).body.model, 'faux/model')
+  await disabled.check('PUT', '/api/profiles/put-target', 409, { body: { name: 'x', model: 'faux/disabled-model' } })
+  assert.equal((await disabled.call<Profile>('PUT', '/api/profiles/put-target', { body: { name: 'x', model: 'faux/model' } })).body.model, 'faux/model')
 
   // Unknown field 400, default assistant protected, bound profile 409
-  assert.equal((await call(handler, 'POST', '/api/profiles', { body: { id: 'ops', runtime: { kind: 'herdr' } } })).status, 400)
-  assert.ok([403, 409].includes((await call(handler, 'DELETE', '/api/profiles/assistant')).status))
+  await check('POST', '/api/profiles', 400, { body: { id: 'ops', runtime: { kind: 'herdr' } } })
+  assert.ok([403, 409].includes((await call('DELETE', '/api/profiles/assistant')).status))
   await profiles.save({ id: 'bound-profile', name: 'in use' })
-  const boundConv = await call<ConversationSummary>(handler, 'POST', '/api/conversations', { body: { title: 'bound', profileId: 'bound-profile' } })
-  assert.equal((await call<ApiErrorBody>(handler, 'DELETE', '/api/profiles/bound-profile')).body.error.code, 'profile_in_use')
+  const boundConv = await call<ConversationSummary>('POST', '/api/conversations', { body: { title: 'bound', profileId: 'bound-profile' } })
+  await check('DELETE', '/api/profiles/bound-profile', 409, undefined, 'profile_in_use')
   conversations.get(boundConv.body.id)!.profileId = 'assistant'
-  assert.equal((await call(handler, 'DELETE', '/api/profiles/bound-profile')).status, 200)
+  await check('DELETE', '/api/profiles/bound-profile', 200)
   conversations.delete(boundConv.body.id)
 
   // Skills allowlist 3-state round-trip
-  const sk = await call<Profile>(handler, 'POST', '/api/profiles', { body: { id: 'skills-profile', name: 'sk', skills: ['helmx-cli', 'future-skill', 'helmx-cli'] } })
+  const sk = await call<Profile>('POST', '/api/profiles', { body: { id: 'skills-profile', name: 'sk', skills: ['helmx-cli', 'future-skill', 'helmx-cli'] } })
   assert.deepEqual(sk.body.skills, ['helmx-cli', 'future-skill'])
-  assert.deepEqual((await call<Profile>(handler, 'PUT', '/api/profiles/skills-profile', { body: { name: 'sk', skills: [] } })).body.skills, [])
+  assert.deepEqual((await call<Profile>('PUT', '/api/profiles/skills-profile', { body: { name: 'sk', skills: [] } })).body.skills, [])
   assert.deepEqual(JSON.parse(await readFile(join(dataDir, 'profiles', 'skills-profile', 'profile.json'), 'utf8')).skills, [])
-  assert.equal((await call<Profile>(handler, 'PUT', '/api/profiles/skills-profile', { body: { name: 'sk' } })).body.skills, undefined)
-  assert.equal((await call(handler, 'POST', '/api/profiles', { body: { id: 'bad-sk', skills: ['../profiles/assistant'] } })).status, 400)
-  assert.equal((await call(handler, 'PUT', '/api/profiles/skills-profile', { body: { skills: 'helmx-cli' } })).status, 400)
+  assert.equal((await call<Profile>('PUT', '/api/profiles/skills-profile', { body: { name: 'sk' } })).body.skills, undefined)
+  await check('POST', '/api/profiles', 400, { body: { id: 'bad-sk', skills: ['../profiles/assistant'] } })
+  await check('PUT', '/api/profiles/skills-profile', 400, { body: { skills: 'helmx-cli' } })
 
   // managedByPlugin hosting protection
   await profiles.save({ id: 'hub-managed', name: 'managed', managedByPlugin: 'builtin:superagent' })
-  assert.equal((await call<ApiErrorBody>(handler, 'DELETE', '/api/profiles/hub-managed')).body.error.code, 'profile_managed_by_plugin')
-  assert.equal((await call(handler, 'PUT', '/api/profiles/hub-managed', { body: { name: 'renamed' } })).status, 403)
-  assert.equal((await call(handler, 'PUT', '/api/profiles/hub-managed', { body: { name: 'renamed', managedByPlugin: 'builtin:other' } })).status, 403)
-  assert.equal((await call(handler, 'PUT', '/api/profiles/hub-managed', { body: { name: 'kept', managedByPlugin: 'builtin:superagent' } })).status, 200)
-  assert.equal((await call(handler, 'POST', '/api/profiles', { body: { id: 'fake-managed', managedByPlugin: 'builtin:superagent' } })).status, 403)
-  assert.equal((await call(handler, 'POST', '/api/profiles', { body: { id: 'hub-managed', name: 'overwrite' } })).status, 403)
+  const managed = '/api/profiles/hub-managed'
+  await cases([
+    ['DELETE', managed, 403, undefined, 'profile_managed_by_plugin'],
+    ['PUT', managed, 403, { name: 'renamed' }, 'profile_managed_by_plugin'],
+    ['PUT', managed, 403, { name: 'renamed', managedByPlugin: 'builtin:other' }, 'profile_managed_by_plugin'],
+    ['PUT', managed, 200, { name: 'kept', managedByPlugin: 'builtin:superagent' }],
+    ['POST', '/api/profiles', 403, { id: 'fake-managed', managedByPlugin: 'builtin:superagent' }, 'profile_managed_by_plugin'],
+    ['POST', '/api/profiles', 403, { id: 'hub-managed', name: 'overwrite' }, 'profile_managed_by_plugin'],
+  ])
   await profiles.save({ id: 'ordinary', name: 'ord' })
-  assert.equal((await call(handler, 'PUT', '/api/profiles/ordinary', { body: { name: 'spoof', managedByPlugin: 'builtin:superagent' } })).status, 403)
+  await check('PUT', '/api/profiles/ordinary', 403, { body: { name: 'spoof', managedByPlugin: 'builtin:superagent' } })
   for (const bad of [{ managedByPlugin: '' }, { managedByPlugin: '  ' }, { managedByPlugin: 42 }, { humanSelectable: 'false' }]) {
-    assert.equal((await call(handler, 'POST', '/api/profiles', { body: { id: 'bad-meta', ...bad } })).status, 400)
+    await check('POST', '/api/profiles', 400, { body: { id: 'bad-meta', ...bad } })
   }
 })
 
 test('providers, credentials, skills, and models endpoints (incl. single-pass redaction, default partial update & refresh)', async () => {
   const { dataDir, stash } = services
-  const handler = createHubHandler(makeKernel())
+  const { call, check } = client()
 
   // Providers
   const arr = [{ id: 'groq', protocol: 'openai', baseUrl: 'https://api.groq.com/v1', models: ['llama-3.3-70b'], enabled: true }]
-  assert.equal((await call(handler, 'PUT', '/api/providers', { body: { providers: arr } })).status, 200)
-  assert.equal((await call<{ id: string }[]>(handler, 'GET', '/api/providers')).body[0]!.id, 'groq')
+  await check('PUT', '/api/providers', 200, { body: { providers: arr } })
+  assert.equal((await call<{ id: string }[]>('GET', '/api/providers')).body[0]!.id, 'groq')
   for (const bad of [arr, { providers: [{ id: 'x', protocol: 'grpc', baseUrl: 'ftp://x', models: [], enabled: true }] }, 'nope']) {
-    assert.equal((await call(handler, 'PUT', '/api/providers', { body: bad })).status, 400)
+    await check('PUT', '/api/providers', 400, { body: bad })
   }
 
   // Credentials (zero plaintext)
-  assert.equal((await call(handler, 'PUT', '/api/credentials/groq', { body: { value: 'sk-super-secret' } })).status, 200)
-  const creds = await call(handler, 'GET', '/api/credentials')
+  await check('PUT', '/api/credentials/groq', 200, { body: { value: 'sk-super-secret' } })
+  const creds = await call('GET', '/api/credentials')
   assert.deepEqual(creds.body, [{ id: 'groq', configured: true }])
   assert.ok(!creds.text.includes('sk-super-secret'))
-  assert.equal((await call(handler, 'DELETE', '/api/credentials/groq')).status, 200)
-  assert.deepEqual((await call(handler, 'GET', '/api/credentials')).body, [])
+  await check('DELETE', '/api/credentials/groq', 200)
+  assert.deepEqual((await call('GET', '/api/credentials')).body, [])
 
   // Skills list/read/traversal
   const skillDir = join(dataDir, 'skills', 'demo-skill')
   await mkdir(join(skillDir, 'references'), { recursive: true })
   await writeFile(join(skillDir, 'SKILL.md'), '---\nname: demo\ndescription: demo\n---\n# Demo\n')
   await writeFile(join(skillDir, 'references', 'guide.md'), '# Guide\ncontent')
-  assert.ok((await call<{ id: string }[]>(handler, 'GET', '/api/skills')).body.some((s) => s.id === 'demo-skill'))
-  assert.ok((await call<{ text: string }>(handler, 'GET', '/api/skills/demo-skill')).body.text.includes('# Demo'))
-  assert.ok((await call<{ text: string }>(handler, 'GET', '/api/skills/demo-skill?path=references/guide.md')).body.text.includes('# Guide'))
-  assert.equal((await call<ApiErrorBody>(handler, 'GET', '/api/skills/demo-skill?path=../../../etc/passwd')).body.error.code, 'path_traversal')
+  assert.ok((await call<{ id: string }[]>('GET', '/api/skills')).body.some((s) => s.id === 'demo-skill'))
+  assert.ok((await call<{ text: string }>('GET', '/api/skills/demo-skill')).body.text.includes('# Demo'))
+  assert.ok((await call<{ text: string }>('GET', '/api/skills/demo-skill?path=references/guide.md')).body.text.includes('# Guide'))
+  assert.equal((await call<ApiErrorBody>('GET', '/api/skills/demo-skill?path=../../../etc/passwd')).body.error.code, 'path_traversal')
 
   // Models catalog, providers single-pass redaction, default partial update & refresh
-  assert.ok(Array.isArray((await call<{ models: unknown }>(handler, 'GET', '/api/models')).body.models))
-  assert.equal((await call<{ id: string }[]>(handler, 'GET', '/api/models/providers')).body[0]!.id, 'faux')
-  assert.equal((await call(handler, 'GET', '/api/models/providers/extra')).status, 404)
+  assert.ok(Array.isArray((await call<{ models: unknown }>('GET', '/api/models')).body.models))
+  assert.equal((await call<{ id: string }[]>('GET', '/api/models/providers')).body[0]!.id, 'faux')
+  await check('GET', '/api/models/providers/extra', 404)
 
   stash.addRedaction('lead[REDACTED]')
   stash.addRedaction('synthetic-secret')
   const redKernel = makeKernel({ models: { listModelProviders: () => [{ id: 'p', name: 'leadsynthetic-secret', modelCount: 0, authMethods: [] }] } })
-  assert.equal((await call<{ name: string }[]>(createHubHandler(redKernel), 'GET', '/api/models/providers')).body[0]!.name, 'lead[REDACTED]')
+  assert.equal((await callHubHandler<{ name: string }[]>(createHubHandler(redKernel), 'GET', '/api/models/providers', { token })).body[0]!.name, 'lead[REDACTED]')
 
   const { models } = createMockRoutesKernel().ports
-  const modH = createHubHandler(makeKernel({ models }))
+  const model = client({ models })
   for (const body of [{ thinkingLevel: 'high' }, { model: '' }, { compactionModel: 'faux/compact', compactionThinkingLevel: 'low' }]) {
-    assert.equal((await call(modH, 'PUT', '/api/models/default', { body })).status, 200)
+    await model.check('PUT', '/api/models/default', 200, { body })
   }
   for (const bad of [{}, { model: null }, { compactionModel: 123 }, { compactionThinkingLevel: false }, { thinkingLevel: 3 }, { other: 'high' }]) {
-    assert.equal((await call(modH, 'PUT', '/api/models/default', { body: bad })).status, 400)
+    await model.check('PUT', '/api/models/default', 400, { body: bad })
   }
   assert.equal(models.setDefaultModel.mock.calls.length, 3)
 
   for (const opts of [{ raw: '' }, { body: {} }, { body: { provider: 'magpie' } }, { body: { providers: ['magpie', 'radius'], force: false } }]) {
-    assert.equal((await call(modH, 'POST', '/api/models/refresh', opts)).status, 200)
+    await model.check('POST', '/api/models/refresh', 200, opts)
   }
   assert.deepEqual(models.refreshModels.mock.calls.map(args => args[0]), [{}, {}, { providers: ['magpie'] }, { providers: ['magpie', 'radius'], force: false }])
   for (const opts of [{ body: { provider: 42 } }, { body: { force: 'yes' } }, { body: { unknown: 1 } }, { raw: '{oops' }]) {
-    assert.equal((await call(modH, 'POST', '/api/models/refresh', opts)).status, 400)
+    await model.check('POST', '/api/models/refresh', 400, opts)
   }
 })
 
@@ -751,21 +756,21 @@ test('providers, credentials, skills, and models endpoints (incl. single-pass re
 
 test('artifacts: list/content, UTF-8 disposition, raw binary, forged metadata/symlink/kind/perm guards', async () => {
   const { dataDir, artifacts, stash } = services
-  const handler = createHubHandler(makeKernel())
+  const { handler, call, check } = client()
   const noteSrc = join(dataDir, 'note.md')
   await writeFile(noteSrc, '# artifact\ncontent')
   const meta = await artifacts.register(ROOT_ID, noteSrc, { name: 'note.md' })
-  assert.ok((await call<{ id: string }[]>(handler, 'GET', `/api/conversations/${ROOT_ID}/artifacts`)).body.some((a) => a.id === meta.id))
-  const content = await call(handler, 'GET', `/api/artifacts/${meta.id}/content?inline=1`)
+  assert.ok((await call<{ id: string }[]>('GET', `/api/conversations/${ROOT_ID}/artifacts`)).body.some((a) => a.id === meta.id))
+  const content = await call('GET', `/api/artifacts/${meta.id}/content?inline=1`)
   assert.equal(content.headers.get('content-type'), 'text/markdown')
   assert.equal(content.headers.get('cache-control'), 'private, max-age=31536000, immutable')
   assert.equal(content.headers.get('content-disposition'), 'inline; filename="note.md"; filename*=UTF-8\'\'note.md')
-  assert.equal((await call(handler, 'GET', '/api/artifacts/no-such-id/content')).status, 404)
+  await check('GET', '/api/artifacts/no-such-id/content', 404)
 
   // Non-ASCII filename
   const zh = await artifacts.writeUploaded(1, { name: '验收说明.md', mimeType: 'text/markdown', bytes: new TextEncoder().encode('# 中文文件') })
   for (const suffix of ['', '?inline=1']) {
-    const r = await call(handler, 'GET', `/api/artifacts/${zh.id}/content${suffix}`)
+    const r = await call('GET', `/api/artifacts/${zh.id}/content${suffix}`)
     assert.match(r.headers.get('content-disposition') ?? '', /filename\*=UTF-8''%E9/)
     assert.equal(r.text, '# 中文文件')
   }
@@ -803,10 +808,10 @@ test('artifacts: list/content, UTF-8 disposition, raw binary, forged metadata/sy
     { id: 'e5', conv: ROOT_ID, path: `artifacts/${ROOT_ID}/${seg}`, code: 'artifact_metadata_illegal', secret: 'NEVER', kind: 'bogus' },
     { id: 'e6', conv: ROOT_ID, path: `artifacts/${ROOT_ID}/${seg}`, code: 'artifact_metadata_illegal', secret: 'NEVER', kind: undefined },
   ]
-  const evilH = createHubHandler(makeKernel({ artifacts: evilArts }))
+  const evil = client({ artifacts: evilArts })
   for (const c of evilCases) {
     evilRepo.put({ id: c.id, conversationId: c.conv, kind: c.kind as never, name: c.id, path: c.path, mimeType: 'text/plain', size: 1, createdAt: Date.now() })
-    const r = await call<ApiErrorBody>(evilH, 'GET', `/api/artifacts/${c.id}/content`)
+    const r = await evil.call<ApiErrorBody>('GET', `/api/artifacts/${c.id}/content`)
     assert.equal(r.status, 500, c.id)
     assert.equal(r.body.error.code, c.code, c.id)
     assert.ok(!r.text.includes(c.secret))
@@ -820,13 +825,13 @@ test('artifacts: list/content, UTF-8 disposition, raw binary, forged metadata/sy
   if (process.platform === 'win32') {
     await rm(target); await mkdir(target)
     try {
-      const r = await call<ApiErrorBody>(evilH, 'GET', `/api/artifacts/${permMeta.id}/content`)
+      const r = await evil.call<ApiErrorBody>('GET', `/api/artifacts/${permMeta.id}/content`)
       assert.equal(r.status, 500)
       assert.equal(r.body.error.code, 'artifact_path_illegal')
     } finally { await rm(target, { recursive: true, force: true }) }
   } else {
     await chmod(target, 0o000)
-    const r = await call<ApiErrorBody>(evilH, 'GET', `/api/artifacts/${permMeta.id}/content`)
+    const r = await evil.call<ApiErrorBody>('GET', `/api/artifacts/${permMeta.id}/content`)
     if (process.getuid?.() === 0) assert.equal(r.status, 200)
     else { assert.equal(r.status, 500); assert.equal(r.body.error.code, 'internal_error') }
     await chmod(target, 0o644)
@@ -835,48 +840,47 @@ test('artifacts: list/content, UTF-8 disposition, raw binary, forged metadata/sy
 
 test('real PluginHost routes, manifest, docs, actions (null/undefined/visibility), redaction, productRoutes, and bounds', async () => {
   const { stash } = services
-  const handler = createHubHandler(makeKernel())
+  const { handler, call, check } = client()
   privateHandlerCalls = []
 
   // Public/private/encoded plugin routes + X-Helmx-Plugin-Route 401 header
-  const pub = await call<{ got: string }>(handler, 'POST', '/api/plugins/builtin:triggers/routes/webhook/hook-1', { auth: false, body: {} })
+  const pub = await call<{ got: string }>('POST', '/api/plugins/builtin:triggers/routes/webhook/hook-1', { auth: false, body: {} })
   assert.equal(pub.body.got, '/api/plugins/builtin:triggers/routes/webhook/hook-1')
-  assert.equal((await call<{ got: string }>(handler, 'POST', '/api/plugins/builtin%3Atriggers/routes/webhook/hook-2', { auth: false, body: {} })).body.got, '/api/plugins/builtin%3Atriggers/routes/webhook/hook-2')
+  assert.equal((await call<{ got: string }>('POST', '/api/plugins/builtin%3Atriggers/routes/webhook/hook-2', { auth: false, body: {} })).body.got, '/api/plugins/builtin%3Atriggers/routes/webhook/hook-2')
   assert.equal((await handler(new Request('http://localhost/api/plugins/builtin:triggers/routes/webhook/raw', { method: 'POST', headers: { 'content-type': 'text/plain' }, body: 'raw' }))).status, 200)
-  assert.equal((await call(handler, 'GET', '/api/plugins/builtin:triggers/routes/status', { auth: false })).status, 401)
+  await check('GET', '/api/plugins/builtin:triggers/routes/status', 401, { auth: false })
   assert.equal(privateHandlerCalls.length, 0)
-  assert.deepEqual((await call(handler, 'GET', '/api/plugins/builtin:triggers/routes/status')).body, { ok: true })
-  assert.equal((await call(handler, 'GET', '/api/plugins/builtin:triggers/routes/nothing')).status, 404)
-  assert.equal((await call(handler, 'POST', '/api/plugins/builtin:triggers/routes/webhook/hook-1/extra', { auth: false, body: {} })).status, 401)
-  assert.equal((await call(handler, 'POST', '/api/plugins/builtin:triggers/routes/webhook/hook-1/extra', { body: {} })).status, 404)
+  assert.deepEqual((await call('GET', '/api/plugins/builtin:triggers/routes/status')).body, { ok: true })
+  await check('GET', '/api/plugins/builtin:triggers/routes/nothing', 404)
+  await check('POST', '/api/plugins/builtin:triggers/routes/webhook/hook-1/extra', 401, { auth: false, body: {} })
+  await check('POST', '/api/plugins/builtin:triggers/routes/webhook/hook-1/extra', 404, { body: {} })
 
-  const hub401 = await call(handler, 'GET', '/api/plugins/builtin:triggers/routes/status', { auth: false, origin: 'http://localhost:3201' })
+  const hub401 = await call('GET', '/api/plugins/builtin:triggers/routes/status', { auth: false, origin: 'http://localhost:3201' })
   assert.equal(hub401.headers.get('x-helmx-plugin-route'), null)
-  const plugin401 = await call(handler, 'GET', '/api/plugins/builtin:triggers/routes/status?probe=plugin-401', { origin: 'http://localhost:3201' })
-  assert.equal(plugin401.status, 401)
+  const plugin401 = await check('GET', '/api/plugins/builtin:triggers/routes/status?probe=plugin-401', 401, { origin: 'http://localhost:3201' })
   assert.equal(plugin401.headers.get('x-helmx-plugin-route'), '1')
   assert.ok((plugin401.headers.get('access-control-expose-headers') ?? '').toLowerCase().includes('x-helmx-plugin-route'))
 
   // Plugins list, config {values}, manifest, docs
-  assert.ok((await call<{ id: string }[]>(handler, 'GET', '/api/plugins')).body.some((p) => p.id === 'builtin:triggers'))
-  const cfgSet = await call<ApiErrorBody>(handler, 'PUT', '/api/plugins/builtin:triggers/config', { body: { values: { retries: 3 } } })
+  assert.ok((await call<{ id: string }[]>('GET', '/api/plugins')).body.some((p) => p.id === 'builtin:triggers'))
+  const cfgSet = await call<ApiErrorBody>('PUT', '/api/plugins/builtin:triggers/config', { body: { values: { retries: 3 } } })
   assert.ok(cfgSet.status === 200 || (cfgSet.status === 501 && cfgSet.body.error.code === 'config_store_unavailable'))
-  assert.equal((await call(handler, 'PUT', '/api/plugins/builtin:triggers/config', { body: { retries: 3 } })).status, 400)
+  await check('PUT', '/api/plugins/builtin:triggers/config', 400, { body: { retries: 3 } })
 
-  const man = (await call(handler, 'GET', '/api/plugins/builtin%3Atriggers/manifest')).body as PluginManifestProjection
+  const man = (await call('GET', '/api/plugins/builtin%3Atriggers/manifest')).body as PluginManifestProjection
   assert.deepEqual(man.actions.map((a) => a.id), ['echo'])
   assert.equal(man.routes.length, 2)
-  assert.equal((await call(handler, 'GET', '/api/plugins/builtin:triggers/manifest', { auth: false })).status, 401)
-  assert.equal((await call(handler, 'GET', '/api/plugins/builtin:missing/manifest')).status, 404)
-  assert.equal((await call(handler, 'POST', '/api/plugins/builtin:triggers/manifest', { body: {} })).status, 405)
-  assert.equal((await call(handler, 'GET', '/api/plugins/builtin:triggers/manifest/extra')).status, 404)
+  await check('GET', '/api/plugins/builtin:triggers/manifest', 401, { auth: false })
+  await check('GET', '/api/plugins/builtin:missing/manifest', 404)
+  await check('POST', '/api/plugins/builtin:triggers/manifest', 405, { body: {} })
+  await check('GET', '/api/plugins/builtin:triggers/manifest/extra', 404)
 
-  assert.deepEqual((await call(handler, 'GET', '/api/plugins/builtin:statusboard/docs/board')).body, { pluginId: 'builtin:statusboard', name: 'board', value: { count: 42 } })
+  assert.deepEqual((await call('GET', '/api/plugins/builtin:statusboard/docs/board')).body, { pluginId: 'builtin:statusboard', name: 'board', value: { count: 42 } })
   for (const p of ['/api/plugins/builtin:statusboard/docs/secret-board', '/api/plugins/builtin:statusboard/docs/nope', '/api/plugins/builtin:ghost/docs/board', '/api/plugins/builtin:statusboard/docs/board/extra']) {
-    assert.equal((await call(handler, 'GET', p)).status, 404, p)
+    await check('GET', p, 404)
   }
-  assert.equal((await call(handler, 'GET', '/api/plugins/builtin:statusboard/docs/board', { auth: false })).status, 401)
-  assert.equal((await call(handler, 'GET', '/api/plugins/builtin:statusboard/docs/.hidden')).status, 400)
+  await check('GET', '/api/plugins/builtin:statusboard/docs/board', 401, { auth: false })
+  await check('GET', '/api/plugins/builtin:statusboard/docs/.hidden', 400)
 
   // Actions: raw null, undefined 500, visibility enforcement
   await pluginHost.register({
@@ -886,11 +890,9 @@ test('real PluginHost routes, manifest, docs, actions (null/undefined/visibility
       ctx.action({ id: 'get-undefined', description: 'undef', inputSchema: { type: 'object' }, outputSchema: { type: 'object' }, handler: () => undefined })
     },
   })
-  const nul = await call(handler, 'POST', '/api/actions/builtin:nullish/get-null', { body: { input: {} } })
-  assert.equal(nul.status, 200); assert.equal(nul.text, 'null')
-  const undef = await call<ApiErrorBody>(handler, 'POST', '/api/actions/builtin:nullish/get-undefined', { body: { input: {} } })
-  assert.equal(undef.status, 500); assert.ok(['invalid_output', 'invalid_plugin_output'].includes(undef.body.error.code))
-  assert.deepEqual((await call(handler, 'POST', '/api/actions/builtin:triggers/echo', { body: { input: { text: 'hi' } } })).body, { echoed: 'hi' })
+  const nul = await check('POST', '/api/actions/builtin:nullish/get-null', 200, { body: { input: {} } }); assert.equal(nul.text, 'null')
+  const undef = await check<ApiErrorBody>('POST', '/api/actions/builtin:nullish/get-undefined', 500, { body: { input: {} } }); assert.ok(['invalid_output', 'invalid_plugin_output'].includes(undef.body.error.code))
+  assert.deepEqual((await call('POST', '/api/actions/builtin:triggers/echo', { body: { input: { text: 'hi' } } })).body, { echoed: 'hi' })
 
   await pluginHost.register({
     id: 'builtin:vischeck', name: 'vischeck',
@@ -901,10 +903,10 @@ test('real PluginHost routes, manifest, docs, actions (null/undefined/visibility
       ctx.action({ id: 'internal-only', description: 'int', visibility: 'internal', inputSchema: { type: 'object' }, outputSchema: okSchema, handler: () => ({ ok: true }) })
     },
   })
-  const visListed = ((await call(handler, 'GET', '/api/actions')).body as Array<{ pluginId: string; id: string; visibility?: string }>).filter((a) => a.pluginId === 'builtin:vischeck')
+  const visListed = ((await call('GET', '/api/actions')).body as Array<{ pluginId: string; id: string; visibility?: string }>).filter((a) => a.pluginId === 'builtin:vischeck')
   assert.deepEqual(visListed.map((a) => [a.id, a.visibility]), [['pub', 'public'], ['ui-only', 'ui']])
-  assert.deepEqual((await call(handler, 'POST', '/api/actions/builtin%3Avischeck/ui-only', { body: { input: {} } })).body, { ok: true, caller: null })
-  assert.equal((await call<ApiErrorBody>(handler, 'POST', '/api/actions/builtin%3Avischeck/internal-only', { body: { input: {} } })).body.error.code, 'action_visibility_forbidden')
+  assert.deepEqual((await call('POST', '/api/actions/builtin%3Avischeck/ui-only', { body: { input: {} } })).body, { ok: true, caller: null })
+  assert.equal((await call<ApiErrorBody>('POST', '/api/actions/builtin%3Avischeck/internal-only', { body: { input: {} } })).body.error.code, 'action_visibility_forbidden')
 
   // Outbound JSON recursive redaction & error.details redaction & FileNotFoundError -> 404
   const tricky = 'sk-"quoted"\nline-break\ttab'
@@ -916,13 +918,13 @@ test('real PluginHost routes, manifest, docs, actions (null/undefined/visibility
     return { hits: [{ snippet: `p ${tricky} [REDACTED]` }, { nested: { list: [tricky, { deep: tricky }] } }], hasMore: false }
   }
   const hRed = createHubHandler(kRed)
-  const redRes = await call(hRed, 'GET', '/api/search?q=leak')
+  const redRes = await callHubHandler(hRed, 'GET', '/api/search?q=leak', { token })
   assert.ok(!redRes.text.includes('sk-"quoted"') && redRes.text.includes('[REDACTED]'))
-  const errRes = await call(hRed, 'GET', '/api/search?q=err')
+  const errRes = await callHubHandler(hRed, 'GET', '/api/search?q=err', { token })
   assert.equal(errRes.status, 500); assert.ok(!errRes.text.includes(errSec))
 
   const fnfKernel = makeKernel({ plugins: { getConfig: () => { throw new FileNotFoundError('config.json') } } })
-  assert.equal((await call(createHubHandler(fnfKernel), 'GET', '/api/plugins/builtin:triggers/config')).status, 404)
+  assert.equal((await callHubHandler(createHubHandler(fnfKernel), 'GET', '/api/plugins/builtin:triggers/config', { token })).status, 404)
 
   // productRoutes + jsonOk shared-DAG redaction
   const seen: string[] = []
@@ -940,10 +942,11 @@ test('real PluginHost routes, manifest, docs, actions (null/undefined/visibility
       return undefined
     },
   })
-  assert.equal((await call(prodH, 'GET', '/api/product/hello', { auth: false })).status, 401)
-  assert.deepEqual((await call(prodH, 'GET', '/api/product/hello')).body, { ok: true, authKind: 'user', hasRed: true })
-  assert.deepEqual((await call(prodH, 'GET', '/api/product/shared-dag')).body, { left: { label: 'shared-ok' }, right: { label: 'shared-ok' } })
-  assert.equal((await call(prodH, 'GET', '/api/conversations')).status, 200)
+  const product = (method: Method, path: string, opts?: CallHubOptions) => callHubHandler(prodH, method, path, { token, ...opts })
+  assert.equal((await product('GET', '/api/product/hello', { auth: false })).status, 401)
+  assert.deepEqual((await product('GET', '/api/product/hello')).body, { ok: true, authKind: 'user', hasRed: true })
+  assert.deepEqual((await product('GET', '/api/product/shared-dag')).body, { left: { label: 'shared-ok' }, right: { label: 'shared-ok' } })
+  assert.equal((await product('GET', '/api/conversations')).status, 200)
   assert.deepEqual(seen, ['/api/product/hello', '/api/product/shared-dag', '/api/conversations'])
 })
 
@@ -953,10 +956,8 @@ it.each([
   { label: 'unknown route', method: 'GET', path: '/api/no-such-thing', opts: {}, status: 404, code: 'not_found' },
   { label: 'unsupported method', method: 'PUT', path: '/api/conversations', opts: {}, status: 405, code: undefined },
   { label: 'non-/api prefix', method: 'GET', path: '/favicon.ico', opts: {}, status: 404, code: undefined },
-])('request bounds & routing errors: $label -> $status', async ({ method, path, opts, status, code }) => {
-  const res = await call<ApiErrorBody>(createHubHandler(makeKernel()), method, path, opts)
-  assert.equal(res.status, status)
-  if (code !== undefined) assert.equal(res.body.error.code, code)
+] as const)('request bounds & routing errors: $label -> $status', async ({ method, path, opts, status, code }) => {
+  await client().check(method, path, status, opts, code)
 })
 
 test('POST /api/env/exec stream=true: isolates stdout/stderr redactors & preserves tail stream attribution', async () => {

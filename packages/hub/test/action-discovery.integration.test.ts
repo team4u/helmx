@@ -7,7 +7,7 @@ import type { ConversationEntry, PluginDefinition } from '@helmx/protocol'
 import { initGitRepo } from '@helmx/test-kit/git'
 import { PROCESS_SCAN_SUPPORTED, useTempDir } from '@helmx/test-kit/node'
 import assert from 'node:assert/strict'
-import { mkdirSync, writeFileSync } from 'node:fs'
+import { writeRawPlugin } from './helpers/plugin-files.js'
 import { join } from 'node:path'
 import { afterAll, beforeAll, test } from 'vitest'
 import { captureTurn, managementOf, openHubTestEnv, runTurn, type HubTestEnv } from './helpers/hub-test-env.js'
@@ -50,10 +50,9 @@ test('动作目录生命周期：普通插件启用进目录、XML 转义与紧�
   } finally { await host.disable('demo:plain').catch(() => {}) }
 
   // 磁盘外部插件
-  const extDir = join(env.dataDir, 'installed-plugins', 'external-notice')
-  mkdirSync(extDir, { recursive: true })
-  writeFileSync(join(extDir, 'plugin.json'), JSON.stringify({ id: 'external-notice', name: 'external notify', version: '1.0.0', main: 'index.mjs' }))
-  writeFileSync(join(extDir, 'index.mjs'), `export default { id: 'external-notice', definePlugin(ctx) { ctx.action({ id: 'send', description: 'disk ext notify', promptGuidelines: ['EXTERNAL_NOTICE_GUIDE guide'], inputSchema: { type: 'object', properties: { text: { type: 'string' } }, required: ['text'], additionalProperties: false }, outputSchema: { type: 'object', properties: { delivered: { type: 'boolean' } }, required: ['delivered'] }, handler: () => ({ delivered: true }) }) } }`)
+  writeRawPlugin(join(env.dataDir, 'installed-plugins'), 'external-notice', {
+    id: 'external-notice', name: 'external notify', version: '1.0.0', main: 'index.mjs',
+  }, { 'index.mjs': `export default { id: 'external-notice', definePlugin(ctx) { ctx.action({ id: 'send', description: 'disk ext notify', promptGuidelines: ['EXTERNAL_NOTICE_GUIDE guide'], inputSchema: { type: 'object', properties: { text: { type: 'string' } }, required: ['text'], additionalProperties: false }, outputSchema: { type: 'object', properties: { delivered: { type: 'boolean' } }, required: ['delivered'] }, handler: () => ({ delivered: true }) }) } }` })
   try {
     assert.ok((await managementOf(env.kernel).rescan()).registered.includes('external-notice'))
     assert.ok(!actionsSection(await captureTurn(env, conv.id, 'before enable'))?.includes('external-notice'))

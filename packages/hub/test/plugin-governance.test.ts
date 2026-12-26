@@ -1,6 +1,7 @@
 /**
  * 插件治理、故障隔离、配置分层与 25 个内置插件契约投影专项测试。
  */
+import { writeTree, writeExternalPlugin } from './helpers/plugin-files.js'
 import { JsonConfigFile } from '@helmx/env-io'
 import { PluginHost, type PluginHostBackend } from '@helmx/kernel'
 import { HelmxPluginConfigStore, createPluginHostBackendFixture } from '@helmx/kernel/testing'
@@ -38,14 +39,6 @@ function makeHostFixture(dataDir: string) {
   return { host, payloads, backend, close: () => host.dispose() }
 }
 
-function writeExternalPlugin(pluginsDir: string, dir: string, src: string): string {
-  const p = join(pluginsDir, dir)
-  mkdirSync(p, { recursive: true })
-  writeFileSync(join(p, 'plugin.json'), JSON.stringify({ id: dir, main: 'index.mjs' }))
-  writeFileSync(join(p, 'index.mjs'), src)
-  return p
-}
-
 async function rejectsCode(promise: Promise<unknown>, code: string, status?: number): Promise<HelmxError> {
   let caught!: HelmxError
   await assert.rejects(promise, (err: unknown) => {
@@ -60,19 +53,15 @@ async function rejectsCode(promise: Promise<unknown>, code: string, status?: num
 test('createHelmx 外部插件混合故障隔离、reload/enable 自愈恢复与 builtin:triggers 占用预检', async (t) => {
   const dataDir = join(useTempDir(t, 'helmx-gov-app-'), 'hub')
   const pluginsDir = join(dataDir, 'installed-plugins')
-  mkdirSync(pluginsDir, { recursive: true })
 
   const PING = (id: string) => `export default { id: '${id}', name: '${id}', async definePlugin(ctx) { ctx.action({ id: 'ping', description: 'probe', inputSchema: { type: 'object', additionalProperties: false }, outputSchema: { type: 'object', required: ['ok'], additionalProperties: false, properties: { ok: { type: 'boolean' } } }, handler: () => ({ ok: true }) }) } }\n`
   writeExternalPlugin(pluginsDir, 'good-plugin', PING('good-plugin'))
-  mkdirSync(join(pluginsDir, 'bad-json'), { recursive: true })
-  writeFileSync(join(pluginsDir, 'bad-json', 'plugin.json'), '{ broken !!')
-  mkdirSync(join(pluginsDir, 'missing-entry'), { recursive: true })
-  writeFileSync(join(pluginsDir, 'missing-entry', 'plugin.json'), JSON.stringify({ main: 'ghost.mjs' }))
+  writeTree(pluginsDir, {
+    'bad-json/plugin.json': '{ broken !!',
+    'missing-entry/plugin.json': JSON.stringify({ main: 'ghost.mjs' }),
+    'fix-me/plugin.json': '{ broken',
+  })
   writeExternalPlugin(pluginsDir, 'bad-define', "export default { id: 'bad-define', name: 'crash', definePlugin() { throw new Error('define phase crash') } }\n")
-
-  const fixDir = join(pluginsDir, 'fix-me')
-  mkdirSync(fixDir, { recursive: true })
-  writeFileSync(join(fixDir, 'plugin.json'), '{ broken')
 
   const healDir = writeExternalPlugin(pluginsDir, 'self-heal', `import { existsSync } from 'node:fs'\nexport default { id: 'self-heal', name: 'self-heal', async definePlugin(ctx) { if (existsSync(new URL('./broken.flag', import.meta.url))) throw new Error('not ready'); ctx.action({ id: 'ping', description: 'p', inputSchema: { type: 'object', additionalProperties: false }, outputSchema: { type: 'object', required: ['ok'], additionalProperties: false, properties: { ok: { type: 'boolean' } } }, handler: () => ({ ok: true }) }) } }\n`)
   writeFileSync(join(healDir, 'broken.flag'), '1')
@@ -95,8 +84,7 @@ test('createHelmx 外部插件混合故障隔离、reload/enable 自愈恢复与
     assert.deepEqual([badDef.status, badDef.error?.stage, badDef.hooks, badDef.actions, badDef.tools], ['failed', 'define', [], [], []])
 
     await rejectsCode(kernel.plugins.enable('fix-me'), 'plugin_load_failed', 409)
-    writeFileSync(join(fixDir, 'index.mjs'), PING('fix-me'))
-    writeFileSync(join(fixDir, 'plugin.json'), JSON.stringify({ id: 'fix-me', main: 'index.mjs' }))
+    writeExternalPlugin(pluginsDir, 'fix-me', PING('fix-me'))
     const reloaded = await managementOf(kernel).reload('fix-me')
     assert.deepEqual([reloaded.summary.status, reloaded.summary.error], ['disabled', undefined])
     await kernel.plugins.enable('fix-me')

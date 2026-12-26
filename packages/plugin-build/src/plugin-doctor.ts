@@ -28,6 +28,15 @@ export interface PluginDoctorOptions {
   createDoctorHost: PluginDoctorHostFactory;
 }
 
+export function doctorOptionsOf({ host, buildProvider }: { host: Pick<PluginDoctorOptions, 'createDoctorHost'>; buildProvider?: PluginBuildProvider }): PluginDoctorOptions {
+  return { createDoctorHost: host.createDoctorHost, buildProvider };
+}
+
+export function firstDoctorFailure(report: PluginDoctorReport): string {
+  const first = report.checks.find(check => check.error !== undefined);
+  return first?.error ? `${first.label}: ${first.error.message}` : 'unknown check failed';
+}
+
 const toErrorInfo = (err: unknown) =>
   err instanceof HelmxError
     ? { code: err.code, message: err.message, ...(err.details !== undefined ? { details: err.details } : {}) }
@@ -47,12 +56,10 @@ async function verifyClientExports(
   refs: ReadonlyArray<{ module: string; export: string }>,
   loadExports: (moduleRef: string) => Promise<ReadonlyArray<string>> | ReadonlyArray<string>,
 ): Promise<void> {
-  const seen = new Set<string>();
+  const modules = new Map<string, readonly string[]>();
   for (const ref of refs) {
-    const key = `${ref.module}#${ref.export}`;
-    if (seen.has(key)) continue;
-    seen.add(key);
-    const exports = await loadExports(ref.module);
+    const exports = modules.get(ref.module) ?? await loadExports(ref.module);
+    modules.set(ref.module, exports);
     if (!exports.includes(ref.export)) {
       throw new HelmxError(
         'invalid_client_export',

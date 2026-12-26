@@ -11,7 +11,7 @@ import type {
 import { assertDoctorTargetDir, HelmxError } from '@helmx/protocol';
 import { findSourceDirByPluginId, reloadExternalPlugin, requirePluginSummary } from './external-loader.js';
 import { externalPluginsDir } from './installed-plugins-dir.js';
-import { doctorPluginDir, type PluginDoctorOptions } from './plugin-doctor.js';
+import { doctorPluginDir, doctorOptionsOf, firstDoctorFailure, type PluginDoctorOptions } from './plugin-doctor.js';
 import { PluginPackageManager, type PluginPackageManagerOptions } from './package-manager.js';
 import { PluginPackageManagerStore } from './package-store.js';
 import { rescanExternalPlugins, scanExternalPlugins } from './scan-visitor.js';
@@ -21,11 +21,6 @@ export interface CreatePluginManagementOptions extends Omit<PluginPackageManager
 }
 
 type ManagementDeps = Pick<CreatePluginManagementOptions, 'dataDir' | 'host' | 'buildProvider'>;
-
-const doctorOptionsOf = (deps: ManagementDeps): PluginDoctorOptions => ({
-  ...(deps.buildProvider !== undefined ? { buildProvider: deps.buildProvider } : {}),
-  createDoctorHost: deps.host.createDoctorHost,
-});
 
 export async function doctorExternalPlugin(
   options: PluginDoctorOptions & { dataDir: string },
@@ -64,30 +59,24 @@ export async function reloadExternalPluginFlow(
   options: { doctor?: boolean } = {},
 ): Promise<PluginReloadResult> {
   deps.host.assertPluginUpdateIdle(pluginId);
+  const preflight = async (dir: string) => {
+    const report = await doctorPluginDir(dir, doctorOptionsOf(deps));
+    if (!report.ok) throw new HelmxError(
+      'plugin_reload_preflight_failed',
+      `Plugin ${pluginId} reload preflight failed (${firstDoctorFailure(report)}); keeping existing instance`,
+      422,
+      { pluginId, dir, report },
+    );
+  };
   const result = await reloadExternalPlugin(deps.dataDir, pluginId, deps.host, {
-    ...(deps.buildProvider !== undefined ? { buildProvider: deps.buildProvider } : {}),
-    doctor:
-      options.doctor === false
-        ? undefined
-        : async (dir) => {
-            const report = await doctorPluginDir(dir, doctorOptionsOf(deps));
-            if (!report.ok) {
-              const first = report.checks.find((c) => c.error !== undefined);
-              throw new HelmxError(
-                'plugin_reload_preflight_failed',
-                `Plugin ${pluginId} reload preflight failed (${first ? `${first.label}: ${first.error!.message}` : 'unknown check failed'}); keeping existing instance`,
-                422,
-                { pluginId, dir, report },
-              );
-            }
-          },
+    buildProvider: deps.buildProvider, doctor: options.doctor === false ? undefined : preflight,
   });
   const summary = await requirePluginSummary(deps.host, pluginId, {
     code: 'plugin_reload_failed',
     message: `Plugin ${pluginId} missing from host summary list after reload (inconsistent internal state)`,
     details: { pluginId },
   });
-  return { pluginId, wasEnabled: result.wasEnabled, generation: result.generation, summary };
+  return { ...result, summary };
 }
 
 export function createPluginManagement(options: CreatePluginManagementOptions): PluginManagementPort {

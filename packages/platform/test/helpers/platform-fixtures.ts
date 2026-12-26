@@ -2,11 +2,13 @@
  * Shared test fixtures for `@helmx/platform` (`errnoError`, `isHelmx`, write-guard helpers,
  * `seedSkill`, lock-holding helper, and rename/temp-close spy helpers).
  */
+import assert from 'node:assert/strict'
 import fsp, { mkdir, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { vi } from 'vitest'
 import { HelmxError } from '@helmx/protocol'
-import { withFileLock } from '@helmx/env-io'
+import { snapshotFiles } from '@helmx/test-kit/node'
+import { getJsonConfigGeneration, JsonConfigFile, withFileLock } from '@helmx/env-io'
 import { deferred } from '@helmx/test-kit'
 import type { PlatformWriteOptions } from '../../src/index.js'
 
@@ -61,34 +63,48 @@ export async function holdFileLocks(...lockPaths: string[]): Promise<{ release()
   }
 }
 
-export const isAtomicWriteTemp = (p: string): boolean =>
-  /\.[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.tmp$/.test(p)
-
-/** Spy `fsp.open` so closing a matching temp file invokes `onClose()`. */
-export function spyTempClose(onClose: () => void, filter: (path: string) => boolean = () => true) {
+/** Inject shutdown between temp close and rename, or while the first EPERM is retried. */
+export async function expectConfigVeto(
+  dir: string, window: 'temp close' | 'EPERM backoff' | 'lock wait', guard: ReturnType<typeof guardUntilHostCloses>,
+  write: () => Promise<unknown>, root = dir,
+) {
+  const path = join(dir, 'config.json')
+  const before = await snapshotFiles(root)
+  const canonical = await new JsonConfigFile(path).getCanonicalPath()
+  assert.ok(canonical)
+  const generation = getJsonConfigGeneration(canonical)
   const realOpen = fsp.open.bind(fsp)
-  return vi.spyOn(fsp, 'open').mockImplementation(async (...args: Parameters<typeof fsp.open>) => {
+  const realRename = fsp.rename.bind(fsp)
+  let attempts = 0
+  const open = vi.spyOn(fsp, 'open').mockImplementation(async (...args: Parameters<typeof fsp.open>) => {
     const handle = await realOpen(...args)
-    if (filter(String(args[0]))) {
-      const realClose = handle.close.bind(handle)
-      handle.close = async () => { await realClose(); onClose() }
+    if (window === 'temp close' && /\.[0-9a-f-]{36}\.tmp$/.test(String(args[0]))) {
+      const close = handle.close.bind(handle)
+      handle.close = async () => { await close(); guard.close() }
     }
     return handle
   })
-}
-
-/** Spy `fsp.rename` targeting `targetSuffix`; counts calls and optionally injects an error/hook. */
-export function spyConfigRename(targetSuffix: string, onMatch?: (attempt: number) => void) {
-  const realRename = fsp.rename.bind(fsp)
-  let attempts = 0
-  const spy = vi.spyOn(fsp, 'rename').mockImplementation(async (...args: Parameters<typeof fsp.rename>) => {
-    if (String(args[1]).endsWith(targetSuffix)) {
-      attempts += 1
-      onMatch?.(attempts)
+  const rename = vi.spyOn(fsp, 'rename').mockImplementation(async (...args: Parameters<typeof fsp.rename>) => {
+    if (String(args[1]).endsWith(path)) {
+      attempts++
+      if (window === 'EPERM backoff') { guard.close(); throw errnoError('EPERM') }
     }
     return realRename(...args)
   })
-  return { spy, attempts: () => attempts, restore: () => spy.mockRestore() }
+  try {
+    const lock = window === 'lock wait' ? await holdFileLocks(path) : undefined
+    const rejected = assert.rejects(write, isHelmx('runtime_closed', 503))
+    if (lock) {
+      guard.close()
+      try { assert.equal(guard.checks(), 1) } finally { await lock.release() }
+    }
+    await rejected
+    if (lock) assert.equal(guard.checks(), 2)
+    assert.equal(guard.closed(), true)
+    assert.equal(attempts, window === 'EPERM backoff' ? 1 : 0)
+    assert.equal(getJsonConfigGeneration(canonical), generation)
+    assert.deepEqual(await snapshotFiles(root), before)
+  } finally { rename.mockRestore(); open.mockRestore() }
 }
 
 /** Seed a skill directory under `<root>/skills/<id>` (or directly under `<root>/<id>` when `direct: true`). */

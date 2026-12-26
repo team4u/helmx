@@ -70,18 +70,7 @@ async function compileUncached(
       const hitAfterLock = tryDiskHit();
       if (hitAfterLock) return hitAfterLock;
       const built = await compileClientBundle({ pluginId, rootReal, entryReal, moduleRef, stagingDir, npmRoots });
-      return await persistCompiledBundle({
-        stagingDir,
-        baseName,
-        depsListPath,
-        memKey,
-        pluginId,
-        rootReal,
-        list: built.list,
-        mainJs: built.mainJs,
-        entryExports: built.entryExports,
-        chunks: built.chunks,
-      });
+      return persistCompiledBundle(stagingDir, depsListPath, memKey, pluginId, built);
     },
     { waitMs: 60_000, pollMs: 25, settleGraceMs: 2_000 },
   );

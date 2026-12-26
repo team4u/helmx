@@ -10,6 +10,7 @@ import { type EventHub } from '@helmx/kernel'
 import { AccountService } from '@helmx/platform'
 import { createHubHandler, type SseTransportOptions } from '../src/index.js'
 import { createStreamAdmission } from '../src/sse.js'
+import { ndjsonStreamResponse } from '../src/ndjson-stream.js'
 import { makeConversationSummary, waitFor as waitForCondition, withTimeout } from '@helmx/test-kit'
 import { makeTempDir, cleanupDir } from '@helmx/test-kit/node'
 import { expectHttpError, collectSse, createHttpTestKernel, makeEventHub, parseSseBlocks as parseSse, readStreamToDone as readToDone } from './helpers/mock-kernel.js'
@@ -358,4 +359,32 @@ test('oversized live input queues preserve snapshots, resume, and other conversa
   assert.equal(frame.event, 'resumed')
   assertQueue((frame.data as HelmxResumedFrame).conversationLives?.find((item) => item.conversationId === 39))
   await resumed.cancel()
+})
+
+test.each(['drain', 'cancel', 'abort'] as const)('NDJSON holds capacity after producer completion through %s', async (end) => {
+  const admit = createStreamAdmission(1)
+  const client = new AbortController()
+  let disposed = 0
+  const response = ndjsonStreamResponse(new Request('http://localhost', { signal: client.signal }), {
+    maxPendingBytes: 384, keepaliveMs: 0, admit,
+  }, (write, signal, finish) => {
+    write('first')
+    write('second')
+    write('overflow')
+    assert.equal(signal.aborted, true)
+    finish()
+    return () => { disposed++ }
+  })
+  assert.equal(disposed, 1)
+  const reader = response.body!.getReader()
+  assert.equal(new TextDecoder().decode((await reader.read()).value), '"first"\n')
+  assert.throws(admit, { code: 'stream_capacity_exceeded', status: 429 })
+  if (end === 'drain') {
+    assert.equal(await readToDone(reader), '"second"\n{"type":"error","error":{"code":"stream_backpressure","message":"Stream output exceeded the unread byte budget"}}\n')
+  } else if (end === 'abort') {
+    client.abort(new Error('lost client'))
+    await assert.rejects(reader.read(), /lost client/)
+  } else await reader.cancel()
+  admit()()
+  assert.equal(disposed, 1)
 })

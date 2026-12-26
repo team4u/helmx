@@ -207,25 +207,20 @@ test('ctx.route: redacts text/*, +json, SSE across chunks while passing binary u
   assert.ok(!sseText.includes(secretA) && sseText.includes('[REDACTED]') && sseText.includes('data: done'))
   assert.equal(env.host.activeTaskCount('ext:redact'), 0)
 
-  const cancelRes = await env.req(`${prefix}/events`)
-  assert.equal(env.host.activeTaskCount('ext:redact'), 1)
-  await cancelRes.body!.cancel('client-gone')
-  assert.equal(env.host.activeTaskCount('ext:redact'), 0)
-  assert.equal(sseCancelled, true)
-
-  const abortCtrl = new AbortController()
-  const abortRes = await env.req(`${prefix}/events`, { signal: abortCtrl.signal })
-  assert.equal(env.host.activeTaskCount('ext:redact'), 1)
-  abortCtrl.abort(new Error('disconnect'))
-  assert.equal(env.host.activeTaskCount('ext:redact'), 0)
-  assert.equal(sseCancelled, true)
-  await abortRes.body!.cancel().catch(() => {})
-
-  const errRes = await env.req(`${prefix}/events`)
-  assert.equal(env.host.activeTaskCount('ext:redact'), 1)
-  sseController!.error(new Error('upstream boom'))
-  await assert.rejects(() => errRes.text())
-  assert.equal(env.host.activeTaskCount('ext:redact'), 0)
+  for (const end of ['cancel', 'abort', 'error'] as const) {
+    const client = new AbortController()
+    const res = await env.req(`${prefix}/events`, end === 'abort' ? { signal: client.signal } : {})
+    assert.equal(env.host.activeTaskCount('ext:redact'), 1, end)
+    if (end === 'cancel') await res.body!.cancel('client-gone')
+    if (end === 'abort') client.abort(new Error('disconnect'))
+    if (end === 'error') {
+      sseController!.error(new Error('upstream boom'))
+      await assert.rejects(() => res.text(), /upstream boom/)
+    }
+    assert.equal(env.host.activeTaskCount('ext:redact'), 0, end)
+    assert.equal(sseCancelled, end !== 'error', end)
+    if (end === 'abort') await res.body!.cancel().catch(() => {})
+  }
 
   await env.host.disable('ext:redact')
   assert.equal(env.host.get('ext:redact')?.enabled, false)
@@ -307,43 +302,38 @@ test('A6-HTTP pre-compressed plugin responses: gzip/deflate/br decompress & reda
   const secret = 'sk-PRECOMPRESSED-SECRET-999'
   stash.addRedaction(secret)
 
+  const cases = [
+    ['/gzip-json', gzipSync(JSON.stringify({ token: secret, ok: true })), 'application/json', 'gzip', { token: '[REDACTED]', ok: true }],
+    ['/deflate-text', deflateSync(`line:${secret}`), 'text/plain; charset=utf-8', 'deflate', 'line:[REDACTED]'],
+    ['/br-json', brotliCompressSync(JSON.stringify({ secret })), 'application/json', 'br', { secret: '[REDACTED]' }],
+    ['/gzip-bomb', gzipSync(Buffer.alloc(17 * 1024 * 1024, 0x20)), 'text/plain', 'gzip', { error: 'plugin_response_too_large' }],
+    ['/corrupt', Buffer.from('invalid gzip'), 'text/plain', 'gzip', { error: 'invalid_plugin_response_encoding' }],
+    ['/unknown-json', Buffer.from(secret), 'application/json', 'zstd', { error: 'unsupported_plugin_response_encoding' }],
+    ['/unknown-bin', Buffer.from([1, 2, 3, 4]), 'application/octet-stream', 'custom', [1, 2, 3, 4]],
+  ] as const
   const env = await createPluginHostHarness(t, [{
     id: 'ext:precomp',
     definePlugin(ctx) {
-      const specs: Array<[string, BodyInit, string, string]> = [
-        ['/gzip-json', gzipSync(Buffer.from(JSON.stringify({ token: secret, ok: true }))), 'application/json', 'gzip'],
-        ['/deflate-text', deflateSync(Buffer.from(`line:${secret}`)), 'text/plain; charset=utf-8', 'deflate'],
-        ['/br-json', brotliCompressSync(Buffer.from(JSON.stringify({ secret }))), 'application/json', 'br'],
-        ['/gzip-bomb', gzipSync(Buffer.alloc(17 * 1024 * 1024, 0x20)), 'text/plain', 'gzip'],
-        ['/unknown-json', Buffer.from(secret), 'application/json', 'zstd'],
-        ['/unknown-bin', Buffer.from([1, 2, 3, 4]), 'application/octet-stream', 'custom'],
-      ]
-      for (const [path, body, ct, ce] of specs) {
+      for (const [path, body, ct, ce] of cases) {
         ctx.route({ method: 'GET', path, handler: () => new Response(body, { headers: { 'content-type': ct, 'content-encoding': ce } }) })
       }
     },
   }], { stash })
 
-  const prefix = routePrefix('ext:precomp')
-  const gz = await env.req(`${prefix}/gzip-json`)
-  assert.equal(gz.headers.get('content-encoding'), null)
-  assert.deepEqual(await gz.json(), { token: '[REDACTED]', ok: true })
-
-  const def = await env.req(`${prefix}/deflate-text`)
-  assert.equal(def.headers.get('content-encoding'), null)
-  assert.equal(await def.text(), 'line:[REDACTED]')
-
-  const br = await env.req(`${prefix}/br-json`)
-  assert.equal(br.headers.get('content-encoding'), null)
-  assert.deepEqual(await br.json(), { secret: '[REDACTED]' })
-
-  assert.equal((await env.req(`${prefix}/gzip-bomb`)).status, 502)
-  const unkJson = await env.req(`${prefix}/unknown-json`)
-  assert.equal(unkJson.status, 502)
-  assert.equal((await unkJson.text()).includes(secret), false)
-
-  const unkBin = await env.req(`${prefix}/unknown-bin`)
-  assert.equal(unkBin.status, 200)
-  assert.equal(unkBin.headers.get('content-encoding'), 'custom')
-  assert.deepEqual(Array.from(new Uint8Array(await unkBin.arrayBuffer())), [1, 2, 3, 4])
+  for (const [path, , , , expected] of cases) {
+    const res = await env.req(routePrefix('ext:precomp') + path)
+    if (typeof expected === 'object' && 'error' in expected) {
+      assert.equal(res.status, 502, path)
+      const text = await res.text()
+      assert.equal(text.includes(secret), false, path)
+      assert.equal(JSON.parse(text).error.code, expected.error, path)
+    } else {
+      assert.equal(res.status, 200, path)
+      assert.equal(res.headers.get('content-encoding'), Array.isArray(expected) ? 'custom' : null, path)
+      const value = Array.isArray(expected) ? [...new Uint8Array(await res.arrayBuffer())]
+        : typeof expected === 'string' ? await res.text() : await res.json()
+      assert.deepEqual(value, expected, path)
+    }
+    assert.equal(env.host.activeTaskCount('ext:precomp'), 0, path)
+  }
 })

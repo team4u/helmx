@@ -3,7 +3,7 @@
  * revalidation over the prebuilt `dist-client` layout, and workspace built-in cache discovery.
  */
 import { createHash } from 'node:crypto';
-import { mkdirSync, readdirSync, readFileSync, statSync, unlinkSync } from 'node:fs';
+import { readdirSync, readFileSync, statSync, unlinkSync } from 'node:fs';
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
@@ -18,6 +18,7 @@ import {
   type PrebuiltClientManifest,
 } from '@helmx/protocol';
 import { atomicWriteFileSync, readPrebuiltClientBundle } from '@helmx/env-io';
+import type { BuiltClientArtifacts } from './client-bundler.js';
 import { writePrebuiltModuleArtifacts } from './client-artifacts.js';
 import { isPluginSharedContract } from './client-containment.js';
 import { isInside, isMissingErrno, realpathOrNull, safeFileName, sha256, tryFs } from './client-paths.js';
@@ -242,31 +243,13 @@ export function buildDepsList(options: {
   };
 }
 
-export async function persistCompiledBundle(params: {
-  stagingDir: string;
-  baseName: string;
-  depsListPath: string;
-  memKey: string;
-  pluginId: string;
-  rootReal: string;
-  list: DepsListFile;
-  mainJs: string;
-  entryExports: string[];
-  chunks: Readonly<Record<string, { code: string; gzipped?: Uint8Array }>>;
-}): Promise<PluginClientBundle> {
-  const { stagingDir, baseName, depsListPath, memKey, pluginId, rootReal, list, mainJs, entryExports, chunks } = params;
-  mkdirSync(stagingDir, { recursive: true });
+export async function persistCompiledBundle(
+  stagingDir: string, depsListPath: string, memKey: string, pluginId: string, built: BuiltClientArtifacts,
+): Promise<PluginClientBundle> {
+  const { list, mainJs, entryExports, chunks } = built;
+  const baseName = safeFileName(list.module);
   const artifactDir = moduleArtifactDir(stagingDir, list.module);
-  const { entry, files } = await writePrebuiltModuleArtifacts({
-    dir: artifactDir,
-    pluginId,
-    entryFile: `${baseName}.${list.contentHash}.mjs`,
-    contentHash: list.contentHash,
-    mainJs,
-    exports: entryExports,
-    chunks,
-    emitGzip: true,
-  });
+  const { entry, files } = await writePrebuiltModuleArtifacts(artifactDir, pluginId, built, true);
   const manifest: PrebuiltClientManifest = { version: PREBUILT_CLIENT_MANIFEST_VERSION, modules: { [list.module]: entry } };
   atomicWriteFileSync(join(artifactDir, PREBUILT_CLIENT_MANIFEST_FILE), `${JSON.stringify(assertPrebuiltClientManifest(manifest, artifactDir))}\n`);
   atomicWriteFileSync(depsListPath, `${JSON.stringify(list)}\n`);
@@ -286,7 +269,7 @@ export async function persistCompiledBundle(params: {
     exports: entryExports,
     chunks: { ...chunks },
   };
-  recordMemoryCache(memKey, rootReal, list, result);
+  recordMemoryCache(memKey, list.root, list, result);
   return result;
 }
 

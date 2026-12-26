@@ -56,7 +56,13 @@ export async function startHubControlServer(options: {
   const record: HubControlRecord = {
     instanceId, endpoint, pid: process.pid, version: options.version, port: options.port, startedAt: new Date().toISOString(),
   }
-  await atomicWriteJson(recordPath, record, { mode: 0o600 })
+  try {
+    await atomicWriteJson(recordPath, record, { mode: 0o600 })
+  } catch (error) {
+    // Before publication only the socket belongs to this instance.
+    await server.close()
+    throw error
+  }
   return {
     endpoint,
     instanceId,

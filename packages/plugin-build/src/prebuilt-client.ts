@@ -29,7 +29,6 @@ import {
   normalizeContainmentPath,
   realPathOrThrow,
   resolveNearestRealpathSync,
-  safeFileName,
 } from './client-paths.js';
 import { dedupePreserveOrder } from './plugin-manifest.js';
 
@@ -172,16 +171,7 @@ export async function buildPluginClientBundleDir(options: BuildPluginClientBundl
     let bytesSum = 0;
     for (const { moduleRef, entryReal } of resolvedEntries) {
       const built = await compileClientBundle({ pluginId, rootReal, entryReal, moduleRef, stagingDir: stagingOut, npmRoots });
-      const { entry, bytes } = await writePrebuiltModuleArtifacts({
-        dir: stagingOut,
-        pluginId,
-        entryFile: `${safeFileName(moduleRef)}.${built.list.contentHash}.mjs`,
-        contentHash: built.list.contentHash,
-        mainJs: built.mainJs,
-        exports: built.entryExports,
-        chunks: built.chunks,
-        emitGzip,
-      });
+      const { entry, bytes } = await writePrebuiltModuleArtifacts(stagingOut, pluginId, built, emitGzip);
       manifestModules[moduleRef] = entry;
       bytesSum += bytes;
     }

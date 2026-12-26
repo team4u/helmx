@@ -69,16 +69,18 @@ export async function assertProcessAuth(
       { pluginId: action.pluginId, actionId: action.actionId, authKind: 'process' },
     )
   }
-  const conversationId = ctx.processScope?.conversationId
-  if (conversationId !== undefined) {
-    kernel.plugins?.assertConversationActionGuard?.({
-      conversationId,
-      pluginId: action.pluginId,
-      actionId: action.actionId,
-      idempotent: action.idempotent === true,
-      surface: 'run_action',
-    })
-  }
+  checkConversationGuard(ctx, kernel, action)
+}
+
+export function checkConversationGuard(
+  ctx: Pick<RouteContext, 'authKind' | 'processScope'>, kernel: ProcessAuthKernelPort, action: ProcessAuthActionMeta,
+): void {
+  const conversationId = ctx.authKind === 'process' ? ctx.processScope?.conversationId : undefined
+  if (conversationId === undefined) return
+  kernel.plugins?.assertConversationActionGuard?.({
+    conversationId, pluginId: action.pluginId, actionId: action.actionId,
+    idempotent: action.idempotent === true, surface: 'run_action',
+  })
 }
 
 export async function assertProcessRequestAuth(

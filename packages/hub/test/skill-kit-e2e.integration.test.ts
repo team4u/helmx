@@ -6,18 +6,10 @@
 import { fauxToolMsg } from '@helmx/kernel/testing'
 import type { SkillKitExportResult, SkillKitsStatusResponse } from '@helmx/protocol'
 import assert from 'node:assert/strict'
-import { mkdirSync, writeFileSync } from 'node:fs'
-import { dirname, join } from 'node:path'
+import { writeTree } from './helpers/plugin-files.js'
+import { join } from 'node:path'
 import { test } from 'vitest'
 import { openHubTestEnv, captureTurn, useTempDir } from './helpers/hub-test-env.js'
-
-const writeFiles = (base: string, files: Record<string, string>) => {
-  for (const [rel, content] of Object.entries(files)) {
-    const full = join(base, rel)
-    mkdirSync(dirname(full), { recursive: true })
-    writeFileSync(full, content, 'utf8')
-  }
-}
 
 test('E2E cross-track: createHelmx export-kit (bundle) -> load_skill folding -> install/sync -> GET /api/skills/kits', async (t) => {
   const workDir = useTempDir(t, 'helmx-skill-kit-e2e-')
@@ -26,7 +18,7 @@ test('E2E cross-track: createHelmx export-kit (bundle) -> load_skill folding -> 
   const producer = await openHubTestEnv({ transport: 'handler', prefix: 'helmx-kit-producer-' })
   t.onTestFinished(() => producer.close())
 
-  writeFiles(join(producer.dataDir, 'installed-plugins', 'calc-kit-plug'), {
+  writeTree(join(producer.dataDir, 'installed-plugins', 'calc-kit-plug'), {
     'node_modules/tiny-kit-esm/package.json': JSON.stringify({ name: 'tiny-kit-esm', type: 'module', main: 'index.js' }),
     'node_modules/tiny-kit-esm/index.js': 'export function doubleNum(n) { return n * 2 }\n',
     'node_modules/tiny-kit-ui/package.json': JSON.stringify({ name: 'tiny-kit-ui', type: 'module', main: 'index.js' }),
@@ -45,7 +37,7 @@ test('E2E cross-track: createHelmx export-kit (bundle) -> load_skill folding -> 
     id: 'kit-reviewer', name: 'Kit Reviewer', nodeId: 'local', cwd: join(workDir, 'private-workspace'),
     model: 'faux/faux-1', thinkingLevel: 'medium', system: 'Review code carefully.\n', skills: ['reviewer-kit'], restrictToCwd: true,
   })).status, 201)
-  writeFiles(join(producer.dataDir, 'profiles', 'kit-reviewer'), { 'MEMORY.md': '# Private L3 Memory\nNever export me.\n' })
+  writeTree(join(producer.dataDir, 'profiles', 'kit-reviewer'), { 'MEMORY.md': '# Private L3 Memory\nNever export me.\n' })
   assert.equal((await producer.call('PUT', '/api/templates/kit-prompt', { label: 'Kit Review Prompt', prompt: 'Inspect git diff for {{target=HEAD}}', model: 'faux/faux-1' })).status, 200)
 
   const expRes = await producer.call<SkillKitExportResult>('POST', '/api/skills/kits/export', {
@@ -65,7 +57,7 @@ test('E2E cross-track: createHelmx export-kit (bundle) -> load_skill folding -> 
   // 2. Consumer Hub
   const consumer = await openHubTestEnv({ transport: 'handler', prefix: 'helmx-kit-consumer-' })
   t.onTestFinished(() => consumer.close())
-  writeFiles(join(consumer.dataDir, 'skills', 'reviewer-kit'), files)
+  writeTree(join(consumer.dataDir, 'skills', 'reviewer-kit'), files)
 
   const before = await consumer.call<SkillKitsStatusResponse>('GET', '/api/skills/kits')
   const kit = before.body.kits[0]!

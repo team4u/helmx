@@ -18,7 +18,7 @@ import { compactActionSignature, hubVersion, isPermanentlyForbiddenScopedAction 
 import { CORE_OPERATION_BY_ACTION, coreIsIdempotent } from './core-operation-router.js'
 import { DEFAULT_MAX_BODY_BYTES, errorResponse, jsonOk, readJsonValue, routeNotFound, type JsonRedactor, type RouteContext } from './http-utils.js'
 import { invokeHttpAction, type PluginRoutesTarget } from './plugin-routes.js'
-import { assertProcessRequestAuth, assertScopedProcessActionAllowed, isScopedProcessToken } from './process-auth.js'
+import { assertProcessRequestAuth, assertScopedProcessActionAllowed, checkConversationGuard, isScopedProcessToken } from './process-auth.js'
 
 export { MCP_DIRECT_TOOL_LIMIT, MCP_META_TOOL_NAME }
 export type McpRoutesTarget = Pick<PluginRoutesTarget, 'plugins' | 'stash'>
@@ -49,29 +49,32 @@ const rpcOk = (r: JsonRedactor | undefined, id: JsonRpcId, result: unknown) => j
 const rpcErr = (r: JsonRedactor | undefined, id: JsonRpcId, code: number, message: string, status = 200) =>
   jsonOk(r, { jsonrpc: '2.0', id, error: { code, message } }, { status })
 
-const isIdempotent = (m: ActionManifest, op: CoreOperationSpec | undefined) =>
-  m.idempotent === true || (op !== undefined && coreIsIdempotent(op))
-
-function allowedByLiveGuard(ctx: RouteContext, kernel: Pick<McpRoutesTarget, 'plugins'>, m: ActionManifest, op: CoreOperationSpec | undefined): boolean {
-  const convId = ctx.authKind === 'process' ? ctx.processScope?.conversationId : undefined
-  if (convId === undefined || typeof kernel.plugins.assertConversationActionGuard !== 'function') return true
-  try {
-    kernel.plugins.assertConversationActionGuard({ conversationId: convId, pluginId: m.pluginId, actionId: m.id, idempotent: isIdempotent(m, op), surface: 'run_action' })
-    return true
-  } catch (err) { if (err instanceof HelmxError) return false; throw err }
+function guardAction(m: ActionManifest, op?: CoreOperationSpec) {
+  const idempotent = m.idempotent === true || (op !== undefined && coreIsIdempotent(op))
+  return { pluginId: m.pluginId, actionId: m.id, idempotent }
 }
 
-async function listPermitted(ctx: RouteContext, kernel: Pick<McpRoutesTarget, 'plugins'>, applyGuards = true): Promise<ActionManifest[]> {
+/** Discovery hides writes blocked by a live guard. Execution still resolves their
+ * static names and rechecks the guard to return the actual denial to the caller. */
+async function permittedActions(ctx: RouteContext, kernel: McpRoutesTarget, forCall: boolean) {
   const allowSet = ctx.authKind === 'process' && isScopedProcessToken(ctx.processScope) ? new Set(ctx.processScope.allowActions) : undefined
-  return (await kernel.plugins.listActions())
-    .filter((a) => {
-      if (a.visibility !== 'public' || isPermanentlyForbiddenScopedAction(a.pluginId, a.id)) return false
-      const op = CORE_OPERATION_BY_ACTION.get(`${a.pluginId}:${a.id}`)
-      if (op && (op.action === false || (ctx.authKind === 'process' && (op.http.processAuth ?? 'allow') === 'forbid'))) return false
-      if (allowSet && !allowSet.has(`${a.pluginId}.${a.id}`)) return false
-      return !applyGuards || allowedByLiveGuard(ctx, kernel, a, op)
-    })
-    .sort((a, b) => compareCodeUnit(`${a.pluginId}.${a.id}`, `${b.pluginId}.${b.id}`))
+  const callable = (await kernel.plugins.listActions()).filter(({ pluginId, id, visibility }) => {
+    if (visibility !== 'public' || isPermanentlyForbiddenScopedAction(pluginId, id)) return false
+    const op = CORE_OPERATION_BY_ACTION.get(`${pluginId}:${id}`)
+    if (op?.action === false || (ctx.authKind === 'process' && op?.http.processAuth === 'forbid')) return false
+    return !allowSet || allowSet.has(`${pluginId}.${id}`)
+  })
+  const compare = (a: ActionManifest, b: ActionManifest) => compareCodeUnit(`${a.pluginId}.${a.id}`, `${b.pluginId}.${b.id}`)
+  // Preserve the order in which each surface consults the live guard.
+  if (forCall) callable.sort(compare)
+  const discoverable = callable.filter(action => {
+    try {
+      checkConversationGuard(ctx, kernel, guardAction(action, CORE_OPERATION_BY_ACTION.get(`${action.pluginId}:${action.id}`)))
+      return true
+    } catch (err) { if (err instanceof HelmxError) return false; throw err }
+  })
+  if (!forCall) discoverable.sort(compare)
+  return { discoverable, callable }
 }
 
 function buildMetaTool(permitted: readonly ActionManifest[]) {
@@ -100,11 +103,9 @@ async function invokeMcpAction(ctx: RouteContext, kernel: McpRoutesTarget, m: Ac
     if (ctx.authKind === 'process') {
       assertScopedProcessActionAllowed(ctx, pluginId, actionId)
       const op = CORE_OPERATION_BY_ACTION.get(`${pluginId}:${actionId}`)
-      const idempotent = isIdempotent(m, op)
-      await assertProcessRequestAuth(ctx, op?.http.processAuth ?? 'allow', { pluginId, actionId, idempotent })
-      if (!ctx.assertProcessAuth && ctx.processScope?.conversationId !== undefined) {
-        kernel.plugins.assertConversationActionGuard?.({ conversationId: ctx.processScope.conversationId, pluginId, actionId, idempotent, surface: 'run_action' })
-      }
+      const action = guardAction(m, op)
+      await assertProcessRequestAuth(ctx, op?.http.processAuth ?? 'allow', action)
+      if (!ctx.assertProcessAuth) checkConversationGuard(ctx, kernel, action)
     }
     const res = await invokeHttpAction(ctx, kernel.plugins, pluginId, actionId, input)
     return { content: [{ type: 'text', text: safeResultText(res, redact) }] }
@@ -194,7 +195,7 @@ export async function handleMcpDomain(ctx: RouteContext, kernel: McpRoutesTarget
   }
   if (method === 'ping') return rpcOk(redactor, id, {})
   if (method === 'tools/list') {
-    const permitted = await listPermitted(ctx, kernel)
+    const { discoverable: permitted } = await permittedActions(ctx, kernel, false)
     const { directToolMap, includeMeta } = resolveMcpToolProjection(permitted)
     const tools = [...directToolMap.entries()].map(([name, m]) => ({
       name,
@@ -214,11 +215,11 @@ export async function handleMcpDomain(ctx: RouteContext, kernel: McpRoutesTarget
     }
     const args = (params['arguments'] as Record<string, unknown> | undefined) ?? {}
     const toolName = params['name']
-    const staticPerm = await listPermitted(ctx, kernel, false)
-    const livePerm = staticPerm.filter((a) => allowedByLiveGuard(ctx, kernel, a, CORE_OPERATION_BY_ACTION.get(`${a.pluginId}:${a.id}`)))
-    const [liveProj, staticProj] = [resolveMcpToolProjection(livePerm), resolveMcpToolProjection(staticPerm)]
+    const actions = await permittedActions(ctx, kernel, true)
+    const liveProj = resolveMcpToolProjection(actions.discoverable)
+    const staticProj = resolveMcpToolProjection(actions.callable)
     if ((liveProj.includeMeta || staticProj.includeMeta) && toolName === MCP_META_TOOL_NAME) {
-      return rpcOk(redactor, id, await handleMetaTool(ctx, kernel, { discoverable: livePerm, callable: staticPerm }, args))
+      return rpcOk(redactor, id, await handleMetaTool(ctx, kernel, actions, args))
     }
     const manifest = liveProj.directToolMap.get(toolName) ?? staticProj.directToolMap.get(toolName)
     if (!manifest) return rpcErr(redactor, id, -32602, `Unknown tool: ${toolName}`)

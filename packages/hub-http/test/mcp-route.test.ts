@@ -28,21 +28,30 @@ function makeMcpHarness(
   })
 }
 
+type Tool = { name: string; description: string; annotations: { readOnlyHint: boolean } }
+type DiscoveryItem = { actionId: string; idempotent: boolean }
+type RpcResult<T> = { id: number; result: T } | { id: number; error: { code: number } }
+
 let nextRpcId = 1
-async function mcpJson(env: PluginHostHttpHarness, method: string, params?: unknown, opts?: McpOptions): Promise<any> {
-  const res = await env.postMcp({ jsonrpc: '2.0', id: nextRpcId++, method, ...(params !== undefined ? { params } : {}) }, opts)
+async function mcpJson<T>(env: PluginHostHttpHarness, method: string, params?: unknown, opts?: McpOptions) {
+  const id = nextRpcId++
+  const res = await env.postMcp({ jsonrpc: '2.0', id, method, ...(params !== undefined ? { params } : {}) }, opts)
   assert.equal(res.status, 200)
-  return res.json()
+  const reply = await res.json() as RpcResult<T>
+  assert.equal(reply.id, id)
+  return reply
 }
 
-async function listTools(env: PluginHostHttpHarness, token?: string): Promise<Array<{ name: string; description: string; annotations: { readOnlyHint: boolean } }>> {
-  const json = await mcpJson(env, 'tools/list', undefined, token ? { token } : undefined)
+async function listTools(env: PluginHostHttpHarness, token?: string) {
+  const json = await mcpJson<{ tools: Tool[] }>(env, 'tools/list', undefined, { token })
+  assert.ok('result' in json)
   return json.result.tools
 }
 
-async function callTool(env: PluginHostHttpHarness, name: string, args: Record<string, unknown> = {}, token?: string): Promise<ToolResult> {
-  const json = await mcpJson(env, 'tools/call', { name, arguments: args }, token ? { token } : undefined)
-  return json.result as ToolResult
+async function callTool(env: PluginHostHttpHarness, name: string, args: Record<string, unknown> = {}, token?: string) {
+  const json = await mcpJson<ToolResult>(env, 'tools/call', { name, arguments: args }, { token })
+  assert.ok('result' in json)
+  return json.result
 }
 
 function registerCoreHidden(host: PluginHost, pluginId: string, id: string): void {
@@ -72,14 +81,14 @@ test('/api/mcp: GET 405, auth required, Origin guard, and JSON-RPC 2.0 handshake
   const initJson = await (await env.postMcp({
     jsonrpc: '2.0', id: 1, method: 'initialize',
     params: { protocolVersion: '2025-03-26', clientInfo: { name: 'test-client', version: '1.0' } },
-  })).json() as any
+  })).json() as { result: { protocolVersion: string; capabilities: unknown; serverInfo: { name: string; version: string } } }
   assert.equal(initJson.result.protocolVersion, '2025-03-26')
   assert.deepEqual(initJson.result.capabilities, { tools: { listChanged: false } })
   assert.equal(initJson.result.serverInfo.name, 'helmx')
   assert.ok(initJson.result.serverInfo.version.length > 0)
 
   assert.equal((await env.postMcp({ jsonrpc: '2.0', method: 'notifications/initialized' })).status, 202)
-  const unknown = await (await env.postMcp({ jsonrpc: '2.0', id: 'req-9', method: 'server/discover' })).json() as any
+  const unknown = await (await env.postMcp({ jsonrpc: '2.0', id: 'req-9', method: 'server/discover' })).json() as { id: string; error: { code: number } }
   assert.equal(unknown.id, 'req-9')
   assert.equal(unknown.error.code, -32601)
 
@@ -157,6 +166,7 @@ test('/api/mcp & /api/actions: scoped hxr~ enforcement, direct tools (<=12), per
   assert.ok(!errRes.content[0]!.text.includes(secretValue) && errRes.content[0]!.text.includes('[REDACTED]'))
 
   const blocked = await mcpJson(env, 'tools/call', { name: 'ext_notes_search', arguments: {} }, { token: scoped.token })
+  assert.ok('error' in blocked)
   assert.equal(blocked.error.code, -32602)
 
   // 3. HTTP /api/actions & global route gate for scoped token
@@ -211,7 +221,7 @@ test('/api/mcp: > 12 permitted actions fold into single helmx_action meta-tool (
 
   const disc = await callTool(env, MCP_META_TOOL_NAME, { discover: true, pluginId: 'ext:many', query: 'number 14' })
   assert.equal(disc.isError, undefined)
-  assert.deepEqual(JSON.parse(disc.content[0]!.text).map((d: any) => [d.actionId, d.idempotent]), [['ext:many.op_14', true]])
+  assert.deepEqual(JSON.parse(disc.content[0]!.text).map((d: DiscoveryItem) => [d.actionId, d.idempotent]), [['ext:many.op_14', true]])
 
   const descOk = await callTool(env, MCP_META_TOOL_NAME, { actionId: 'ext:many.op_01', describe: true })
   assert.equal(descOk.isError, undefined)
@@ -361,9 +371,10 @@ test('/api/mcp: enforces CONVERSATION_ACTION_GUARD_CAPABILITY_ID live on tools/l
   readOnlyConv1 = true
   const disc = await callTool(env, MCP_META_TOOL_NAME, { discover: true }, meta.token)
   assert.equal(disc.isError, undefined)
-  assert.deepEqual(JSON.parse(disc.content[0]!.text).map((d: any) => d.actionId), ['ext:notes.read'])
+  assert.deepEqual(JSON.parse(disc.content[0]!.text).map((d: DiscoveryItem) => d.actionId), ['ext:notes.read'])
   const metaBlocked = await callTool(env, MCP_META_TOOL_NAME, { actionId: 'ext:notes.save', input: {} }, meta.token)
   assert.equal(metaBlocked.isError, true)
   assert.ok(metaBlocked.content[0]!.text.includes('action_read_only_violation'))
+  assert.equal(saveCalls, 2)
   meta.dispose()
 })

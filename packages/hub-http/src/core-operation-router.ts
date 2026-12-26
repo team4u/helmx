@@ -103,7 +103,9 @@ function groupRoutes(operations: readonly CoreOperationSpec[], defaultMethodNotA
   return byLength
 }
 
-function validatePathParam(raw: string, fieldName: string, validator?: CoreOperationParamValidator): string | number {
+export function validatePathParam(raw: string, fieldName: string, validator: 'nodeId' | 'forwardId'): string
+export function validatePathParam(raw: string, fieldName: string, validator?: CoreOperationParamValidator): string | number
+export function validatePathParam(raw: string, fieldName: string, validator?: CoreOperationParamValidator): string | number {
   const decoded = decodeSegment(raw)
   switch (validator) {
     case 'nodeId':
