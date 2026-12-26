@@ -1,4 +1,4 @@
-import { DISPATCH_TOOLS_CAPABILITY_ID, HelmxError, SCHEMA_PRIMITIVES, pickDefinedFields, s, type DispatchToolsCapability, type HelmxPluginContext, type Infer, type PluginActionContext } from '@helmx/protocol'
+import { DISPATCH_TOOLS_CAPABILITY_ID, HelmxError, errorMessageOf, SCHEMA_PRIMITIVES, pickDefinedFields, s, type DispatchToolsCapability, type HelmxPluginContext, type Infer, type PluginActionContext } from '@helmx/protocol'
 import { draftInputFields } from '../draft-input.js'
 import { cid, expectedScopeSchema, scopeSchema } from './contracts.js'
 
@@ -24,6 +24,7 @@ const dispatchInput = s.object({
 const reportInput = s.object({
   dispatchId: id, revision: cid, evidence: s.optional(evidence), conversationId: s.optional(cid), kind, summary: s.string({ pattern: /\S/, maxLength: 8000 }), entryId, requestId,
 })
+const closeInput = s.object({ dispatchId: id, conversationId: s.optional(cid), expectedRevision: cid })
 const listInput = s.object({
   scope, dispatchId: s.optional(id), targetConversationId: s.optional(cid), sourceConversationId: s.optional(cid),
   orderBy: s.optional(s.literal('resultAt')),
@@ -49,6 +50,13 @@ const listOutput = s.object({ total: s.integer(), dispatches: s.array(s.object({
   status: s.enum(['preparing', 'sending', 'failed', 'pending', 'blocked', 'result', 'closed']), error: s.optional(s.string()),
   reports: s.array(s.object({ ...reportFields, createdAt: s.number(), summary: s.string(), automaticAsk: s.optional(s.literal(true)) })),
 })) })
+export const requestConflict = () => new HelmxError('request_id_conflict', 'That requestId already identifies a different operation', 409)
+export function dispatchDiagnostic(ctx: HelmxPluginContext, error: unknown) {
+  return ctx.host.redact(error instanceof HelmxError ? `${error.code}: ${error.message}` : errorMessageOf(error)).slice(0, 500)
+}
+
+export type CloseDispatchInput = Infer<typeof closeInput>
+export type DispatchQuery = Infer<typeof listInput>
 export type DispatchInput = Infer<typeof dispatchInput>
 export type ReportInput = Infer<typeof reportInput>
 export type DispatchIdentity = Infer<typeof dispatchOutput>
@@ -79,8 +87,8 @@ export function reportMeta(report: Omit<ReportOutput, 'next'>) {
 export function registerDispatchActions(ctx: HelmxPluginContext, handlers: {
   dispatch(input: DispatchInput, context: PluginActionContext): Promise<DispatchIdentity>
   report(input: ReportInput, context: PluginActionContext): Promise<ReportOutput>
-  close(input: { dispatchId: string; conversationId?: number; expectedRevision: number }, context:PluginActionContext): Promise<{ closed: true }>
-  list(input: Infer<typeof listInput>): DispatchList
+  close(input: CloseDispatchInput, context: PluginActionContext): Promise<{ closed: true }>
+  list(input: DispatchQuery): DispatchList
 }) {
   ctx.provide<DispatchToolsCapability>(DISPATCH_TOOLS_CAPABILITY_ID, { toolNames: ['collaboration_dispatch'] })
   ctx.action<DispatchInput, DispatchIdentity>({
@@ -103,9 +111,9 @@ export function registerDispatchActions(ctx: HelmxPluginContext, handlers: {
   })
   ctx.action({
     id: 'close_dispatch', exposeToPrompt: false, description: 'Close a pending request without reporting success. Withdraw an unplaced request. Already running conversations continue.',
-    inputSchema: s.object({ dispatchId: id, conversationId:s.optional(cid), expectedRevision:cid }), outputSchema: s.object({ closed: s.literal(true) }), handler: handlers.close,
+    inputSchema: closeInput, outputSchema: s.object({ closed: s.literal(true) }), handler: handlers.close,
   })
-  ctx.action<Infer<typeof listInput>, DispatchList>({
+  ctx.action<DispatchQuery, DispatchList>({
     id: 'dispatches', exposeToPrompt: false, description: 'List dispatches with all reports, newest dispatch first. A scope includes sent and received work. Set orderBy to resultAt for final results only, newest report first, including undelivered results. Scoped results require current target membership. Use limit=0 to count. For resultAt, preview=true shortens text and summary. Pass the last result’s createdAt and dispatchId in afterResult to read older results.',
     inputSchema: listInput, outputSchema: listOutput, idempotent: true, readOnly: true, handler: handlers.list,
   })

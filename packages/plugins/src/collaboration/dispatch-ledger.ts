@@ -1,11 +1,14 @@
 import { createHash, randomUUID } from 'node:crypto'
-import { HelmxError, type ContextReference, type ConversationInit, type PluginKvHandle, type DraftScope, type HelmxPluginContext } from '@helmx/protocol'
+import { HelmxError, type ContextReference, type ConversationInit, type ConversationSummary, type PluginKvHandle, type DraftScope, type HelmxPluginContext } from '@helmx/protocol'
+import { getConversationOrUndefined } from '../shared-helpers.js'
 import type { WorkChange } from './work-contracts.js'
 import type { WorkWait } from './work-wait.js'
 import { dispatchRoute, type DispatchList, type ReportOutput } from './dispatch-actions.js'
 import { sameScope, type ConversationReport } from './contracts.js'
 
 export const keyOf = (...fields: unknown[]) => createHash('sha256').update(JSON.stringify(fields)).digest('hex').slice(0, 32)
+export type DispatchLedger = ReturnType<typeof createLedger>
+export const askKey = (target: ConversationSummary) => keyOf('ask', target.pendingAskSince ?? target.stateChangeSeq)
 export const submissionKey = (task: Dispatch) => task.inputKey ?? `collaboration:dispatch:${task.dispatchId}`
 export type Wake = { key: string; text?: string; reason: 'amend' | 'resume' | 'wait' | 'nudge'; recipient: number; error?: string }
 export type WorkCommand = { key: string; fingerprint: string; change: WorkChange }
@@ -47,6 +50,12 @@ export function parentLink(parent?: Dispatch) {
   if (!parent) return {}
   const sources = parent.local ? parent.parentSources : [...(parent.parentSources ?? []), parent.sourceConversationId]
   return { parentWorkId: parent.dispatchId, ...(sources && { parentSources: sources }) }
+}
+
+export function clearWaitAndPause(task: Dispatch) {
+  delete task.waiting
+  delete task.paused
+  delete task.pausedBy
 }
 
 export function involvesScope(task: Dispatch, scope: DraftScope) {
@@ -106,6 +115,17 @@ export function createLedger(ctx: HelmxPluginContext) {
     let peers = byTarget.get(task.targetConversationId)
     if (!peers) byTarget.set(task.targetConversationId, peers = new Set())
     peers.add(task)
+  }
+  const outstanding = (id: number) => [...byTarget.get(id) ?? []].filter(active)
+  const submissionFor = (task: Dispatch) => ctx.host.getConversationSubmission(task.targetConversationId, submissionKey(task))
+  function currentBlocker(task: Dispatch, report: Report) {
+    if (!report.askKey) return true
+    const target = getConversationOrUndefined(ctx.host, task.targetConversationId)
+    return !!target?.pendingAskCount && report.askKey === askKey(target)
+  }
+  function visibleStatus(task: Dispatch): DispatchList['dispatches'][number]['status'] {
+    const last = latestReport(task)
+    return active(task) && last?.askKey && !currentBlocker(task, last) ? 'pending' : status(task)
   }
   function blockedScopes(id: number) {
     const scopes: (DraftScope | null)[] = []
@@ -227,5 +247,9 @@ export function createLedger(ctx: HelmxPluginContext) {
     await Promise.all([tasks.flush(), reports.flush(), commands.flush()])
     return removed
   }
-  return { prepare, open, wakes, history, changes, command: (key: string) => commands.get(key), findReport, records, outbox, queued, asking, unwatch, byTarget, blockedScopes, save, nextReportAt, saveReport, removeIf, createPeer }
+  return {
+    prepare, open, wakes, history, changes, command: (key: string) => commands.get(key), findReport, records,
+    outbox, queued, asking, unwatch, byTarget, outstanding, submissionFor, visibleStatus, currentBlocker, blockedScopes,
+    save, nextReportAt, saveReport, removeIf, createPeer,
+  }
 }
