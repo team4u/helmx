@@ -1,6 +1,6 @@
-import type { ConversationEntry } from '@helmx/protocol/browser'
+import type { ConversationEntry, ConversationLive, ConversationSummary } from '@helmx/protocol/browser'
 import type { TimelineItem } from './timeline-model.js'
-import { countNewTimelineMessages } from './timeline-unread-model.js'
+import { newTimelineMessages } from './timeline-unread-model.js'
 
 export type ScrollMode = 'initial' | 'following' | 'reading' | 'paused' | 'restoring' | 'locating'
 export const followsBottom = (mode: ScrollMode) => mode === 'initial' || mode === 'following'
@@ -10,16 +10,29 @@ export interface ScrollPosition { top: number; max: number }
 const AT_BOTTOM = 32
 const SHOW_BACK_TO_BOTTOM = 240
 
-export function readingHistory({ mode, position }: { mode: ScrollMode; position: ScrollPosition }) {
-  return !followsBottom(mode) && position.max - position.top > 48
-}
+export type ScrollEvent = 'open' | 'follow' | 'inspect' | 'locate' | 'restore' | 'read' | 'input' | 'settled' | 'disconnect'
+  | { type: 'scroll'; previous: ScrollPosition; position: ScrollPosition; tailTrimmed: boolean }
 
-export function modeAfterScroll(mode: ScrollMode, previous: ScrollPosition, { top, max }: ScrollPosition, tailTrimmed: boolean): ScrollMode {
-  // Calibration owns its own scroll events. A layout clamp may arrive after the content has grown again.
-  if (!keepsReadingPosition(mode) && mode !== 'following') return mode
-  if (top < previous.top && max === previous.max && max - top > 1) return 'reading'
-  if (mode === 'reading' && !tailTrimmed && top > previous.top && max - top <= AT_BOTTOM) return 'following'
-  return mode
+export function nextScrollMode(mode: ScrollMode, event: ScrollEvent): ScrollMode {
+  switch (event) {
+    case 'open': return 'initial'
+    case 'follow': return 'following'
+    case 'inspect': return 'paused'
+    case 'locate': return 'locating'
+    case 'restore': return 'restoring'
+    case 'read': return 'reading'
+    case 'input': return mode === 'following' ? mode : 'reading'
+    case 'settled': return mode === 'initial' ? 'following' : 'reading'
+    case 'disconnect': return mode === 'locating' || mode === 'restoring' ? 'reading' : mode
+    default: {
+      // Calibration owns its own scroll events. Layout can clamp top before delivering a scroll.
+      if (!keepsReadingPosition(mode) && mode !== 'following') return mode
+      const { previous, position: { top, max }, tailTrimmed } = event
+      if (top < previous.top && max === previous.max && max - top > 1) return 'reading'
+      if (mode === 'reading' && !tailTrimmed && top > previous.top && max - top <= AT_BOTTOM) return 'following'
+      return mode
+    }
+  }
 }
 
 // A zero count denotes a streaming update without a new message.
@@ -34,9 +47,16 @@ export function bottomIndicator(previous: typeof CAUGHT_UP, mode: ScrollMode, di
 export interface TimelineSnapshot {
   detailEntries: readonly ConversationEntry[]
   visibleItems: readonly TimelineItem[]
-  lastHumanKey: string | undefined
-  contentFingerprint: string
-  renderedTailFingerprint: string
+  lastHumanKey?: string
+  tailTrimmed: boolean
+  status: ConversationSummary['status']
+  compacting: boolean
+  live?: ConversationLive
+  ready: boolean
+  readingActive: boolean
+  sendingPending: boolean
+  latestEntryId: number
+  lastReset: number
 }
 
 export function prependsHistory(previous: readonly ConversationEntry[], entries: readonly ConversationEntry[]) {
@@ -44,20 +64,23 @@ export function prependsHistory(previous: readonly ConversationEntry[], entries:
   return head !== undefined && entries[0]?.id !== head && entries.some(entry => entry.id === head)
 }
 
-export function timelineUpdate(previous: TimelineSnapshot, next: TimelineSnapshot, options: {
-  mode: ScrollMode; readingActive: boolean; tailTrimmed: boolean; sendingPending: boolean
-}): 'follow' | number | undefined {
-  const { mode, readingActive, tailTrimmed, sendingPending } = options
-  if (followsBottom(mode)) return
-  const followNewInput = keepsReadingPosition(mode) && (sendingPending || (!readingActive && !tailTrimmed))
-  const { detailEntries: entries, visibleItems: items, lastHumanKey } = next
-  const count = (messages: readonly TimelineItem[]) => countNewTimelineMessages(previous.visibleItems, messages, previous.detailEntries, entries)
-  if (followNewInput && lastHumanKey !== undefined && previous.lastHumanKey !== lastHumanKey) {
-    const human = items.find(item => item.key === lastHumanKey)
-    if (human && count([human]) > 0) return 'follow'
+export type TimelineUpdate = 'follow' | 'reload' | { added: number } | undefined
+
+export function timelineUpdate(previous: TimelineSnapshot | undefined, next: TimelineSnapshot, mode: ScrollMode): TimelineUpdate {
+  const { readingActive, sendingPending, detailEntries, visibleItems, lastHumanKey } = next
+  if (readingActive && previous?.latestEntryId && next.lastReset > previous.latestEntryId) return next.tailTrimmed ? 'reload' : 'follow'
+  if (sendingPending && !previous?.sendingPending) return 'follow'
+  // Paging through history (including the page that closes the gap) is not a live delivery.
+  if (followsBottom(mode) || !previous?.ready || !next.ready || previous.tailTrimmed || next.tailTrimmed) return
+  const added = newTimelineMessages(previous.visibleItems, visibleItems, previous.detailEntries, detailEntries)
+  if (keepsReadingPosition(mode) && (sendingPending || !readingActive) && lastHumanKey !== previous.lastHumanKey &&
+    added.some(item => item.key === lastHumanKey)) return 'follow'
+  if (added.length || previous.status !== next.status || previous.compacting !== next.compacting || previous.live !== next.live) {
+    return { added: added.length }
   }
-  const added = items === previous.visibleItems ? 0 : count(items)
-  if (added || previous.contentFingerprint !== next.contentFingerprint) return added
-  if (previous.renderedTailFingerprint === next.renderedTailFingerprint) return
-  if (previous.detailEntries.at(-1)?.id !== entries.at(-1)?.id || !prependsHistory(previous.detailEntries, entries)) return 0
+  // External traces can replace the projected turn without a new live frame. History
+  // refreshes also rebuild turns, so only compare identity inside a stable window.
+  const tail = visibleItems.at(-1)
+  if (tail?.kind === 'assistant' && (detailEntries === previous.detailEntries
+    ? tail !== previous.visibleItems.at(-1) : detailEntries.at(-1)?.id !== previous.detailEntries.at(-1)?.id)) return { added: 0 }
 }
