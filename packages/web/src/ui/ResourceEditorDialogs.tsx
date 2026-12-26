@@ -24,13 +24,17 @@ export function ResourceEditorDialogs<TDraft>({
         cancelText={t('common.cancel')} danger pending={editor.deleting} inline={inline}
         onConfirm={() => void editor.confirmDelete()}
       />
-      <ConfirmDialog
-        open={editor.showDiscardConfirm}
-        onOpenChange={(next) => { if (!next) editor.cancelDiscard() }}
-        title={t('ui.editor.discardConfirm.title')} description={t('ui.editor.discardConfirm.body')}
-        confirmText={t('ui.editor.discardConfirm.confirm')} cancelText={t('ui.editor.discardConfirm.cancel')}
-        danger inline={inline} onConfirm={editor.discard}
-      />
+      <DiscardChangesDialog open={editor.showDiscardConfirm} onCancel={editor.cancelDiscard} onDiscard={editor.discard} inline={inline} />
     </>
   )
+}
+
+export function DiscardChangesDialog({ open, inline, onCancel, onDiscard }: {
+  open: boolean; inline: boolean; onCancel: () => void; onDiscard: () => void
+}) {
+  const { t } = useWebLocale()
+  return <ConfirmDialog open={open} onOpenChange={next => { if (!next) onCancel() }}
+    title={t('ui.editor.discardConfirm.title')} description={t('ui.editor.discardConfirm.body')}
+    confirmText={t('ui.editor.discardConfirm.confirm')} cancelText={t('ui.editor.discardConfirm.cancel')}
+    danger inline={inline} onConfirm={onDiscard} />
 }

@@ -127,6 +127,16 @@ try {
       await click('Open compact split preview')
       await browser('wait', '.preview-surface-toolbar button')
       await clearsControls('.preview-surface-toolbar button', titlebar, height)
+      if (height > 600) {
+        await click('Inspect steps')
+        await browser('wait', '.helmx-mobile-sheet-body')
+        await browser('mouse', 'move', '210', '420')
+        await browser('mouse', 'wheel', '200')
+        await browser('wait', '--fn', `document.querySelector('.helmx-mobile-sheet-body').scrollTop > 0`)
+        assert.equal(await browser('eval', `document.elementFromPoint(200, 50).matches('.helmx-mobile-sheet-backdrop')`), 'true')
+        await clickAt(200, 50)
+        await browser('wait', '--fn', `!document.querySelector('.helmx-mobile-sheet')`)
+      }
       await click('Return from split')
       await click('Open tab switcher')
       await insideWindow('.helmx-mobile-sheet', top, height)
@@ -169,6 +179,9 @@ try {
       const box = await expectSheet(details, width, height)
       if (height > 600) {
         assert.ok(box.top > height / 2)
+        await click('Browse directory')
+        await browser('wait', '.dir-picker-breadcrumbs')
+        await browser('fill', '.dir-picker-search input', 'comp')
         // Simulate a keyboard that shrinks and pans the visual viewport without resizing the page.
         await browser('eval', `(() => {
           Object.defineProperties(visualViewport, {
@@ -176,6 +189,13 @@ try {
           })
           visualViewport.dispatchEvent(new Event('resize'))
         })()`)
+        await insideWindow('.dir-picker-modal', 12, 252)
+        await insideWindow('.dir-picker-footer button', 12, 252)
+        const results = await rect('.dir-picker-body')
+        assert.ok(results.bottom - results.top >= 48)
+        await browser('press', 'Escape')
+        await browser('press', 'Escape')
+        await browser('wait', '--fn', `!document.querySelector('.dir-picker-modal')`)
         await insideWindow(details, 12, 252)
         await insideWindow(`${details} .helmx-modal-footer button`, 12, 252)
         await browser('eval', `(() => {
@@ -370,6 +390,7 @@ try {
   await browser('set', 'viewport', '420', '740')
   await browser('open', 'http://127.0.0.1:3201/?notice=0.14.420#/a/assistant?modal=skill&id=reader')
   await browser('wait', '.skill-reader-doc')
+  const historyLength = await browser('eval', 'history.length')
   const reader = '.skill-preview-modal'
   const sheet = await expectSheet(reader, 420, 740)
   await browser('eval', `(() => {
@@ -386,8 +407,16 @@ try {
   assert.deepEqual(await expectSheet(reader, 420, 740), sheet)
   assert.equal(await browser('eval', `document.querySelector('.skill-reader-scroll').scrollTop`), '200')
   assert.match(await browser('eval', 'getSelection().toString()'), /Reading guide/)
+  await browser('eval', `document.querySelector('.skill-reader-scroll').scrollTop = 1e5`)
+  const atEnd = `(() => { const el = document.querySelector('.skill-reader-scroll'); return el.scrollHeight - el.scrollTop - el.clientHeight <= 1 })()`
+  await browser('wait', '--fn', atEnd)
+  await click('Fullscreen')
+  await browser('wait', '--fn', atEnd)
+  await click('Exit fullscreen')
+  await browser('wait', '--fn', atEnd)
   await clickAt(200, 50)
   await browser('wait', '--fn', `!document.querySelector('.skill-preview-modal') && !location.hash.includes('modal=skill')`)
+  assert.equal(await browser('eval', 'history.length'), historyLength)
   console.log('Mobile skill preview, fullscreen, reading position, selection and backdrop dismissal: passed')
 
   const sendNotice = async (title) => {

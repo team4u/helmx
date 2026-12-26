@@ -298,3 +298,19 @@ test('ModelDetailDialog: SSE preservation, stale test discard (#160), guided set
     })
   })
 })
+
+
+test('provider draft survives cancelled dismissal and closes directly after save', async () => {
+  let closes = 0
+  await withDrawer({ provider: makeProvider(), onClose: () => { closes++ }, onSave: () => {} }, { locale: 'en' }, async ({ container }) => {
+    const key = container.querySelector<HTMLInputElement>('#model-drawer-api-key')!
+    await actType(key, 'unsaved')
+    await actKey(key, 'Escape')
+    await actClick(buttonByText(container, 'Keep editing'))
+    assert.equal(closes, 0)
+    assert.equal(key.value, 'unsaved')
+    await actKey(key, 'Enter', { ctrlKey: true })
+    await actKey(key, 'Escape')
+    assert.equal(closes, 1)
+  })
+})

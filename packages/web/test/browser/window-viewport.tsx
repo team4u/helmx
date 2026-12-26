@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import '../../src/styles.css'
 import '../../src/responsive.css'
-import { PluginClientContext, PluginClientHostContext, createPluginClientContext } from '@helmx/plugin-client'
+import { DirectoryPickerModal, PluginClientContext, PluginClientHostContext, createPluginClientContext } from '@helmx/plugin-client'
 import { Button, Input, ModalDialog, ConfirmDialog, Dialog, DialogContent, DialogOverlay, DialogPortal, DialogTitle, DropdownMenu, ModalMinimizedBar, ModalWindowProvider, PaneToolbar, PointDropdownMenu, Popover, ScreenFrame, Select, SelectionAskBar, TabStrip, TabSwitcherDialog, WindowViewportProvider } from '@helmx/ui'
 import { MermaidPreviewModal } from '../../../plugins/src/mermaid/client/MermaidPreviewModal.tsx'
 import { MarkdownView } from '../../src/conversation/MarkdownView.js'
@@ -29,6 +29,8 @@ function Fixture({ store }: { store: HelmxExternalStore }) {
   const [showConversationHeader, setShowConversationHeader] = useState(false)
   const [splitPreview, setSplitPreview] = useState(false)
   const [mermaid, setMermaid] = useState(false)
+  const [nested, setNested] = useState(false)
+  const [directory, setDirectory] = useState(false)
   const [drawer, setDrawer] = useState(false)
   const [confirmation, setConfirmation] = useState(false)
   const [providerOpen, setProviderOpen] = useState(false)
@@ -59,6 +61,10 @@ function Fixture({ store }: { store: HelmxExternalStore }) {
           <DialogOverlay className="right-stage-overlay-backdrop" />
           <DialogContent className="right-stage-overlay-dialog" aria-describedby={undefined}>
             <DialogTitle className="sr-only">Split file preview</DialogTitle>
+            <Button onClick={() => setNested(true)}>Inspect steps</Button>
+            {nested && <ModalDialog open dockable allowDock={false} allowMinimize={false} title="Steps" onClose={() => setNested(false)}>
+              {sampleTabs.map(tab => <p key={tab.key}>{tab.label}</p>)}
+            </ModalDialog>}
             <PaneToolbar className="preview-surface-toolbar" start={<Button onClick={() => setSplitPreview(false)}>Return from split</Button>} meta="notes.md" />
           </DialogContent>
         </DialogPortal>
@@ -103,6 +109,9 @@ function Fixture({ store }: { store: HelmxExternalStore }) {
         footer={<Button onClick={() => setDrawer(false)}>Done</Button>}>
         <fieldset hidden disabled><Input aria-label="Unavailable field" /></fieldset>
         <Input aria-label="Draft" />
+        <Button onClick={() => setDirectory(true)}>Browse directory</Button>
+        <DirectoryPickerModal open={directory} nodeId="local" initialPath="/project/src" onClose={() => setDirectory(false)} onSelect={() => setDirectory(false)}
+          listDirs={async () => ({ nodeId: 'local', path: '/project/src', parent: '/project', entries: [{ name: 'components', path: '/project/src/components' }], truncated: false })} />
         <Button onClick={() => {
           store.pushNotice({ type: 'notification', level: 'warning', title: 'Background update' })
           setConfirmation(true)

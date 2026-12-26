@@ -172,7 +172,7 @@
 .helmx-modal-floating-frame {
   position: fixed; z-index: calc(var(--z-floating) + 2); box-sizing: border-box;
 }
-.helmx-modal-floating-frame > .helmx-modal-event-scope > .helmx-modal[data-window-mode] {
+.helmx-modal-floating-frame > .helmx-modal[data-window-mode] {
   position: relative;
   border: 1px solid var(--border); border-radius: var(--radius-md); box-shadow: var(--shadow-lg);
   animation: none; container-type: inline-size;

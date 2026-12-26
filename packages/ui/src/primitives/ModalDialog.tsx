@@ -162,8 +162,9 @@ function modalBackdropClass(fullscreen: boolean, sheet: boolean, className?: str
   )
 }
 
-function DockableFrameWrapper({ mode, hidden, isEffectiveFullscreen, sheet, dockWidthCss, overlayClassName, rect, children }: {
+function DockableFrameWrapper({ mode, modal, hidden, isEffectiveFullscreen, sheet, dockWidthCss, overlayClassName, rect, children }: {
   mode: ModalWindowMode
+  modal: boolean
   hidden: boolean
   isEffectiveFullscreen: boolean
   sheet: boolean
@@ -183,8 +184,9 @@ function DockableFrameWrapper({ mode, hidden, isEffectiveFullscreen, sheet, dock
     ? ({ zIndex: layer.overlayZIndex, '--dialog-layer-z': layer.overlayZIndex } as CSSProperties)
     : mode === 'docked' ? ({ '--helmx-modal-dock-width': dockWidthCss } as CSSProperties)
       : rect ? { left: rect.x, top: rect.y, width: rect.width, height: rect.height } : undefined
+  const Frame = modal ? DialogOverlay : 'div'
   return (
-    <div
+    <Frame
       ref={backdrop}
       data-swipe-ignore={sheet || undefined}
       data-plugin-id={pluginScopeId}
@@ -196,7 +198,7 @@ function DockableFrameWrapper({ mode, hidden, isEffectiveFullscreen, sheet, dock
       inert={hidden || undefined}
     >
       {children}
-    </div>
+    </Frame>
   )
 }
 
@@ -283,7 +285,10 @@ function DockableModalDialog(props: ModalDialogProps): ReactNode {
   const isFloating = effectiveMode === 'floating'
   const hidden = isMinimized || (snap.floatingWindowsHidden && isFloating)
   const isEffectiveFullscreen = isModalSurface && (effectiveMode === 'fullscreen' || size === 'fullscreen')
-  const sheet = useModalSheet(open, props.sheet) && isModalSurface && !isEffectiveFullscreen
+  const compact = useModalSheet(open, props.sheet)
+  const sheet = compact && isModalSurface && !isEffectiveFullscreen
+  // A nested reader needs its own Radix scroll lock above the parent dialog.
+  const modal = isModalSurface && (compact || !snap.canDock || (!allowDock && !allowMinimize))
   const geometry = useModalWindowGeometry({
     enabled: open && isFloating && !hidden,
     registry, entry, closeDisabled, hasShelf: snap.minimizedEntries.length > 0,
@@ -403,39 +408,44 @@ function DockableModalDialog(props: ModalDialogProps): ReactNode {
   return (
     <>
       <span ref={anchorRef} hidden aria-hidden="true" />
-      <Dialog open={open} modal={false} overlayActive={open && isModalSurface} inline={inline} closeWatcher={closeWatcher}
+      <Dialog open={open} modal={modal} overlayActive={open && isModalSurface} inline={inline} closeWatcher={closeWatcher}
         onOpenChange={(isOpen) => { if (!isOpen && isModalSurface && !closeDisabled) onClose() }}>
         {open && <DialogPortal inline={inline} container={props.portalContainer}>
-          <DockableFrameWrapper mode={effectiveMode} hidden={hidden} isEffectiveFullscreen={isEffectiveFullscreen} rect={geometry.rect}
-            sheet={sheet} dockWidthCss={formatModalDockWidthCss(snap.dockRatio)} overlayClassName={overlayClassName}>
-            <div className="helmx-modal-event-scope"
-              onFocusCapture={isFloating ? props.onWindowActivate : undefined}
-              onPointerDownCapture={(event) => {
-                if (isFloating) props.onWindowActivate?.()
-                // Radix defers outside dismissal until click, when an icon hit by the press may have been replaced.
-                if (isModalSurface && event.target instanceof Node && contentRef.current?.contains(event.target)) {
-                  insidePointerDowns.current.add(event.nativeEvent)
-                }
-              }}
-              onScrollCapture={(event) => {
-                if (hidden || !(event.target instanceof HTMLElement) || !shellHost?.contains(event.target)) return
-                const el = event.target
-                for (const tracked of scrollPositions.current.keys()) {
-                  if (!shellHost.contains(tracked)) scrollPositions.current.delete(tracked)
-                }
-                if (el.scrollTop === 0 && el.scrollLeft === 0) scrollPositions.current.delete(el)
-                else scrollPositions.current.set(el, { top: el.scrollTop, left: el.scrollLeft })
-              }}
-              onKeyDown={(event) => {
-                contentProps.onKeyDown?.(event)
-                if (!event.defaultPrevented) handleModalTabKeyDown(event)
-              }}
-              onPointerDown={geometry.onPointerDown} onPointerMove={geometry.onPointerMove} onPointerUp={geometry.onPointerUp}
-              onPointerCancel={geometry.onPointerCancel} onLostPointerCapture={geometry.onPointerCancel}
-              onDoubleClick={isFloating && !closeDisabled ? (event) => {
-                const target = event.target
-                if (target instanceof Element && event.currentTarget.contains(target) && target.closest('.helmx-modal-header') && !target.closest('button, a, input, textarea, [contenteditable]')) toggleMaximized()
-              } : undefined}>
+          <div className="helmx-modal-event-scope"
+            onFocusCapture={isFloating ? props.onWindowActivate : undefined}
+            onPointerDownCapture={(event) => {
+              if (isFloating) props.onWindowActivate?.()
+              // Radix defers outside dismissal until click, when an icon hit by the press may have been replaced.
+              if (isModalSurface && event.target instanceof Node && contentRef.current?.contains(event.target)) {
+                insidePointerDowns.current.add(event.nativeEvent)
+              }
+            }}
+            onScrollCapture={(event) => {
+              if (hidden || !(event.target instanceof HTMLElement) || !shellHost?.contains(event.target)) return
+              const el = event.target
+              for (const tracked of scrollPositions.current.keys()) {
+                if (!shellHost.contains(tracked)) scrollPositions.current.delete(tracked)
+              }
+              // Growing the viewport clamps scrollTop and emits a scroll without user input.
+              // Keep the original offset until the reader actually moves away from that edge.
+              const saved = scrollPositions.current.get(el)
+              if (maximized && saved && saved.top > el.scrollTop && saved.left === el.scrollLeft &&
+                el.scrollTop + el.clientHeight >= el.scrollHeight - 1) return
+              if (el.scrollTop === 0 && el.scrollLeft === 0) scrollPositions.current.delete(el)
+              else scrollPositions.current.set(el, { top: el.scrollTop, left: el.scrollLeft })
+            }}
+            onKeyDown={(event) => {
+              contentProps.onKeyDown?.(event)
+              if (!event.defaultPrevented) handleModalTabKeyDown(event)
+            }}
+            onPointerDown={geometry.onPointerDown} onPointerMove={geometry.onPointerMove} onPointerUp={geometry.onPointerUp}
+            onPointerCancel={geometry.onPointerCancel} onLostPointerCapture={geometry.onPointerCancel}
+            onDoubleClick={isFloating && !closeDisabled ? (event) => {
+              const target = event.target
+              if (target instanceof Element && event.currentTarget.contains(target) && target.closest('.helmx-modal-header') && !target.closest('button, a, input, textarea, [contenteditable]')) toggleMaximized()
+            } : undefined}>
+            <DockableFrameWrapper mode={effectiveMode} modal={modal} hidden={hidden} isEffectiveFullscreen={isEffectiveFullscreen} rect={geometry.rect}
+              sheet={sheet} dockWidthCss={formatModalDockWidthCss(snap.dockRatio)} overlayClassName={overlayClassName}>
               {isModalSurface ? (
                 <DialogContent {...contentProps} ref={attachContent} tabIndex={-1} aria-modal="true" data-window-mode={effectiveMode}
                   onCloseAutoFocus={(event) => {
@@ -455,9 +465,9 @@ function DockableModalDialog(props: ModalDialogProps): ReactNode {
                   {shellHost === null && shell}
                 </div>
               )}
-              {shellHost !== null && createPortal(shell, shellHost)}
-            </div>
-          </DockableFrameWrapper>
+            </DockableFrameWrapper>
+            {shellHost !== null && createPortal(shell, shellHost)}
+          </div>
         </DialogPortal>}
       </Dialog>
     </>

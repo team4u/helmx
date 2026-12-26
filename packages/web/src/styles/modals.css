@@ -111,7 +111,7 @@
 .palette-footer-shortcuts-btn { display: inline-flex; align-items: center; gap: 6px; flex-shrink: 0; color: var(--fg-muted); font-size: 11.5px; }
 .palette-footer-shortcuts-btn:focus-visible { outline: none; color: var(--fg); box-shadow: 0 0 0 1px var(--border-focus); }
 .palette-close-btn { height: 22px; padding: 0 6px; flex-shrink: 0; display: inline-flex; align-items: center; }
-.shortcuts-modal { max-width: 520px; }
+.shortcuts-modal.helmx-modal-md { max-width: 520px; }
 .shortcuts-modal-body { gap: 16px; }
 .shortcuts-section { display: flex; flex-direction: column; gap: 4px; }
 .shortcuts-section-title { margin: 0; padding: 0 8px 2px; font-size: 11px; font-weight: 600; color: var(--fg-muted); letter-spacing: 0.02em; text-transform: uppercase; user-select: none; }
@@ -159,7 +159,7 @@
   .omnibox-preview-back-mobile { display: inline-flex; }
   .omnibox-preview-close-desktop { display: none; }
   .helmx-modal.shortcuts-modal { max-width: none; }
-  .helmx-modal.dir-picker-modal { max-width: none; height: min(620px, 86dvh); }
+  .helmx-modal.dir-picker-modal { max-width: none; height: min(620px, 86dvh); container: directory-picker / size; }
   .dir-picker-body { height: auto; max-height: none; }
   .dir-picker-footer { flex-direction: column; align-items: stretch; }
   .dir-picker-footer-actions { justify-content: flex-end; }
@@ -170,4 +170,12 @@
   .palette-close-btn { min-height: 32px; padding: 0 8px; }
   .omnibox-row-more-btn, .omnibox-close-tab-btn { min-width: 32px; min-height: 32px; }
   .omnibox-secondary-btn { min-height: 28px; }
+}
+
+/* Keep the filter, results and confirmation visible above the keyboard. */
+@container directory-picker (max-height: 340px) {
+  .dir-picker-modal .dir-picker-breadcrumbs, .dir-picker-modal .dir-picker-footer-path { display: none; }
+  .dir-picker-modal .dir-picker-nav, .dir-picker-modal .dir-picker-filter-bar, .dir-picker-modal .dir-picker-body { padding-block: 4px; }
+  .dir-picker-modal .dir-picker-shell { overflow-y: auto; }
+  .dir-picker-modal .dir-picker-body { min-height: 48px; }
 }
