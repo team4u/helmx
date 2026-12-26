@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import {
+  INTERACTION_TOOLS_CAPABILITY_ID, type ToolNamesCapability,
   CONVERSATION_HEADER_SLOT, CONVERSATION_THREADS_SLOT, CONVERSATION_SELECTION_SLOT, HELMX_EXTERNAL_AGENT_CONTEXT_CAPABILITY_ID, OVERVIEW_CARD_META_SLOT,
   type ExternalAgentContextCapability, type ExternalAgentContextContribution, type HelmxPluginContext, type PluginDefinition,
 } from '@helmx/protocol'
@@ -91,6 +92,7 @@ export function createCollaborationPlugin(): PluginDefinition {
       ctx.service({id:'work-projection', start() {}, reconcile:updateWork, stop() {} })
       ctx.provide<Collaboration>(COLLABORATION_CAPABILITY_ID, { ...work, tracking: id => followUps.get(id) })
       registerConversationQueries(ctx)
+      ctx.provide<ToolNamesCapability>(INTERACTION_TOOLS_CAPABILITY_ID, { toolNames: [DISCUSSION_TOOL] })
       registerDiscussion(ctx)
       const topics = registerTopics(ctx, changed)
       registerGuidance(ctx, work, topics)

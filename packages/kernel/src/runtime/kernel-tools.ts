@@ -50,7 +50,7 @@ function discover(host: ActionHost, conversation: ConversationSummary, redact: (
   const prefix = filter?.endsWith(':')
   const q = query?.trim().toLowerCase()
   return host
-    .listActions()
+    .listActions(conversation.id)
     .filter((m) => {
       if (!isPublic(m)) return false
       if (filter !== undefined && !(prefix ? m.pluginId.startsWith(filter) : m.pluginId === filter)) return false
@@ -115,10 +115,10 @@ export function createRunActionTool({ getPluginHost, getConversation, redact }: 
         const actionId = qualified.slice(dot + 1)
         const host = getPluginHost()
         if (!host) return fail('plugin host not initialized')
-        const lookup = () => host.listActions().find((m) => m.pluginId === pluginId && m.id === actionId)
+        const lookup = () => host.listActions(conversationId).find((m) => m.pluginId === pluginId && m.id === actionId)
         if (args.describe === true) {
           const manifest = lookup()
-          if (!manifest) return fail(`Plugin '${pluginId}' does not declare action '${actionId}' (or is disabled)`)
+          if (!manifest) return fail(`Plugin '${pluginId}' does not declare action '${actionId}' for this conversation, is disabled, or is outside the allowed scope`)
           if (!isPublic(manifest)) return fail(`Action '${qualified}' has visibility '${manifest.visibility}' and cannot be inspected via run_action`)
           if (!matchesConversationScope(manifest.scope, getConversation(conversationId))) {
             return fail(`Action '${qualified}' cannot be queried in conversation ${conversationId} (outside allowed scope)`)

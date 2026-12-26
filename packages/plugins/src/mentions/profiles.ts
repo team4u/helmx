@@ -17,6 +17,7 @@ import {
   type ComposerCompletionItem,
   type ContextReference,
   type ConversationSummary,
+  type ConversationToolPolicy,
   type MaybePromise,
   type PluginSummary,
   type Profile,
@@ -96,8 +97,9 @@ export async function resolveProfileContextReference(options: {
   maxBytes: number
   signal?: AbortSignal
   host: ProfileContextResolverHost
+  toolPolicy?: ConversationToolPolicy
 }): Promise<ResolvedContextReferenceContent> {
-  const { reference, conversation, maxBytes, signal, host } = options
+  const { reference, conversation, maxBytes, signal, host, toolPolicy } = options
   const assertNotAborted = () => {
     if (signal?.aborted) throw new HelmxError('aborted', 'Profile context reference resolution aborted', 499)
   }
@@ -147,7 +149,8 @@ export async function resolveProfileContextReference(options: {
       `- @${safeId} is this conversation's own active profile; handle the user's request directly rather than delegating to yourself.`,
     )
   } else {
-    const dispatchTools = host.collectDispatchToolNames(activePluginIds)
+    const provided = host.collectDispatchToolNames(activePluginIds)
+    const dispatchTools = toolPolicy ? provided.filter(name => toolPolicy.allowsTool(name)) : provided
     const dispatchHint = formatDispatchToolGuidance(safeId, dispatchTools)
     lines.push(
       `- The user explicitly selected @${safeId} via the @ completion menu (intentional structured mention, not incidental text).`,
@@ -157,13 +160,15 @@ export async function resolveProfileContextReference(options: {
             '- Provide self-contained context and relevant artifact IDs when delegating (subagents do not inherit full parent history or target MEMORY.md automatically, and cross-node/cwd files do not auto-sync).',
             '- If dispatch tools are stripped in this turn (e.g. read-only /plan mode or subagent depth limit), do NOT fabricate delegation; handle honestly within the current mode (e.g. planning only) or explain the restriction.',
           ]
-        : [
-            '- No dispatch plugin is currently active, so you cannot delegate to this role right now; do NOT fabricate a delegation — answer honestly based on available metadata or inform the user that a dispatch plugin (e.g. workflow or swarm) must be enabled.',
-          ]),
+        : [provided.length
+            ? '- Dispatch is unavailable in this conversation. Use the role metadata only and do not impersonate the selected role.'
+            : '- No dispatch plugin is currently active. Use the role metadata only and do not claim to have delegated.']),
       `- If the user is only asking about @${safeId}'s metadata/scope or explicitly excluding @${safeId}, follow the user's explicit instruction.`,
     )
   }
 
-  const readMoreHint = `Inspect profile '${safeId}' via run_action({ actionId: "core:profiles.get", input: { id: ${JSON.stringify(safeId)} } }).`
+  const readMoreHint = toolPolicy && (toolPolicy.readOnlyActions || !toolPolicy.allowsTool('run_action'))
+    ? `Open profile '${safeId}' in the Profiles screen for more detail.`
+    : `Inspect profile '${safeId}' via run_action({ actionId: "core:profiles.get", input: { id: ${JSON.stringify(safeId)} } }).`
   return boundMentionContent(host.redact(lines.join('\n')), maxBytes, readMoreHint)
 }

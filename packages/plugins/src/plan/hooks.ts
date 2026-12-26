@@ -91,12 +91,14 @@ export function registerPlanHooks(ctx: HelmxPluginContext, state: PlanStateManag
         return { action: 'transform', value: { ...turn, tools, sections: baseSections } }
       }
 
+      const canPropose = turn.tools.some(tool => tool.name === PLAN_TOOL_PROPOSE)
+      const text = canPropose ? PLAN_MODE_SYSTEM_SECTION : EXTERNAL_PLAN_MODE_SECTION
       return {
         action: 'transform',
         value: {
           ...turn,
           tools: turn.tools.filter((tool) => PLAN_MODE_TOOL_WHITELIST.has(tool.name)),
-          sections: [...baseSections, { id: PLAN_MODE_SECTION_ID, text: PLAN_MODE_SYSTEM_SECTION }],
+          sections: [...baseSections, { id: PLAN_MODE_SECTION_ID, text }],
         },
       }
     },

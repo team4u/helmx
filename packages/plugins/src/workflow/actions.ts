@@ -194,14 +194,14 @@ export function registerWorkflowActions(ctx: HelmxPluginContext, deps: WorkflowA
 
   action('list', SCHEMA_PRIMITIVES.emptyObject, LIST_OUTPUT_SCHEMA, {
     description: 'List saved workflows',
-    idempotent: true,
+    idempotent: true, readOnly: true,
     cli: { description: 'List saved workflow definitions' },
     handler: async () => ({ workflows: workflows.list() }),
   })
 
   action('get', WORKFLOW_NAME_INPUT_SCHEMA, GET_OUTPUT_SCHEMA, {
     description: 'Read the full definition of a saved workflow (read-only source and metadata; Web/AI are read-only, no editing)',
-    idempotent: true,
+    idempotent: true, readOnly: true,
     cli: { description: 'Read a saved workflow definition (read-only source and metadata)', positional: [{ field: 'name', required: true }] },
     async handler(input) {
       try {
@@ -233,7 +233,7 @@ export function registerWorkflowActions(ctx: HelmxPluginContext, deps: WorkflowA
 
   action('runs', RUNS_INPUT_SCHEMA, RUNS_OUTPUT_SCHEMA, {
     description: 'List workflow and subagent run records with optional conversationId, workId, savedName, presetId, standalone, status, query, and pagination filters',
-    idempotent: true,
+    idempotent: true, readOnly: true,
     cli: { description: 'List workflow run records' },
     async handler(input, context) {
       const { conversationId, savedName, presetId, standalone, status, q, limit, offset: rawOffset } = input
@@ -264,7 +264,7 @@ export function registerWorkflowActions(ctx: HelmxPluginContext, deps: WorkflowA
 
   action('inspect', RUN_ID_INPUT_SCHEMA, RUN_OUTPUT_SCHEMA, {
     description: 'Inspect a single workflow or subagent run by runId (status, steps, child executions, result, and error)',
-    idempotent: true,
+    idempotent: true, readOnly: true,
     cli: { description: 'Inspect a single workflow run', positional: RUN_ID_POSITIONAL },
     handler: async (input) => runViewById(workflows, input.runId),
   })
@@ -321,7 +321,7 @@ export function registerWorkflowActions(ctx: HelmxPluginContext, deps: WorkflowA
 
   action('preset_list', SCHEMA_PRIMITIVES.emptyObject, PRESET_LIST_OUTPUT_SCHEMA, {
     description: 'List saved workflow launch presets with O(1) lastRun summary and live health status',
-    idempotent: true,
+    idempotent: true, readOnly: true,
     cli: { command: ['workflows', 'presets'], description: 'List saved workflow launch presets' },
     handler: async () => ({ presets: workflows.listPresets() }),
   })

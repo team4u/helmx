@@ -1,10 +1,12 @@
 # 旁路快问（`builtin:btw`）
 
-`builtin:btw` 提供不污染主对话历史的临时分叉旁问、跨角色（`@<profileId>`）独立审视与按需选择性回灌能力：在不向主对话 `JSONL` 时间线写入任何消息、不中断主回合进行中的前提下，同角色旁问基于父会话最新干净锚点分叉并复用前缀缓存，跨角色旁问则以纯代码构造的反谄媚 `<upstream_context>` 包在目标 Profile 上启动独立侧边会话；直接复用右舞台原生 `ConversationPane` 进行流式查看与多轮追问，支持 **`[回灌主对话]`**（按回合勾选并附注）、**`[保存为对话]`**（0ms 原地转正为人类对话）或 **`[销毁]`**，并在闲置到期后自动回收。
+`builtin:btw` 在右舞台打开临时会话，支持多轮追问。旁问不会中断主回合，也不会自动把消息写入主对话历史。同角色旁问从父会话最近的干净锚点分叉，独立装配工具与提示词。指定其他角色时，目标 Profile 在独立会话中读取 `<upstream_context>` 上下文包。
+
+用户可以按回合选择要回灌的问答并附注、将旁问保存为正式对话，或直接销毁。闲置到期的旁问由系统自动回收。
 
 ## 适用场景
 
-- **主任务执行中顺手查证（同角色快路径）**：主会话正在 `working` 或工具执行过程中，输入 `/btw <问题>` 立刻在右舞台原生面板发起临时分叉旁问而不打断或污染主上下文；发往 `#btw` 的用户消息为原汁原味的纯问题文本（零 XML 外壳污染），默认冻结提示词前缀（`inheritPromptPrefix: true`），跨多轮持续命中父会话 `prefixSha256`。
+- **主任务执行中顺手查证**。在主会话工作时输入 `/btw <问题>`，即可在右舞台发起同角色旁问。旁问保留原始问题文本，主会话继续执行。
 - **跨角色第二意见（`/btw @<profileId> <问题>`）**：无需离开当前主对话，直接点名另一个 Profile（如 `/btw @reviewer 检查这版迁移计划的锁顺序`）在右舞台发起独立审视；目标 Profile 经 `ctx.host.resolveSpawnTarget` 解析 `(nodeId, sourceCwd)`（离线节点显式 `409 node_offline` 失败，绝不静默回落本机），父会话近期记录与当前 `builtin:plan` 计划草稿以纯代码（零额外 LLM 调用）序列化为中性 `<upstream_context>` 放在用户消息中，绝不将父助手回复伪装为目标角色的 `role: 'assistant'`。
 - **回灌主对话**。旁问结束后，点「回灌主对话」可勾选一轮或多轮问答。默认选中最近完成的一轮。列表从新到旧排列，长答复可展开。执行中插话的文字与原问题合并在同一轮。发送时按原对话顺序合成一条报告，可加附注，默认保留旁问。
 - **执行与停止**。Web 旁问默认没有执行时限，可随时停止。超时或中止后，主对话托盘和旁问控制条显示原因。在旁问输入框继续发消息即可开启下一轮。正常完成的旁问在读完后从主对话托盘收起。
@@ -26,12 +28,10 @@
 
 ## 核心运行机制
 
-### 1. 同角色前缀冻结 vs 跨角色反谄媚上下文包
+### 1. 同角色历史分叉与跨角色上下文包
 
 1. **防套娃分叉**：若 `ask` 收到的目标会话本身就是受管 `#btw`，自动解析到其原父会话 `#parent`，校验新请求后中止并销毁旧 `#btw`，再从 `#parent` 发起新旁问，绝不产生 `#btw -> #btw` 链。
-2. **同角色快路径（`profileId` 省略或等于父会话 `profileId`）**：
-   - 当源会话未处于只读 Plan Mode 且未指定不同模型时，`forkConversation` 传入 `inheritPromptPrefix: true`；内核 `HookBridge` 在第 1 轮及后续未切模型的追问轮次持续复用冻结前缀，对齐父会话精确的 `prefixSha256`。
-   - 指定 `model` 或 `pluginEpoch` 变更时自动退回完整 `onBeforeTurn` 装配链；父会话无可见历史（`fork_empty_history`）时回退为 `createConversation` 继承父会话配置。
+2. **同角色分叉**。省略 `profileId` 或指定父会话的角色时，`forkConversation` 继承历史。若父会话没有可见历史（`fork_empty_history`），则用 `createConversation` 继承父会话配置。旁问每轮独立装配系统段、工具和动作目录，`ask` 返回 `prefixInherited: false`。冻结父会话前缀会同时带入父会话的工具声明和派工指引，因此旁问放弃这项缓存优化。
 3. **跨角色独立路径（`profileId !== parent.profileId`）**：
    - **前置强校验（先检后替）**：销毁旧 `#btw` 前先核验目标 Profile 存在（缺失报 `404 not_found`）、其 `managedByPlugin` 所属插件处于激活态（`isProfileOwnerActive`，停用报 `409 profile_owner_inactive`），并经 `ctx.host.resolveSpawnTarget({ parentConversationId, profileId, fork: false })` 解析 `(nodeId, sourceCwd)`（节点离线直接报 `409 node_offline`，绝不回落本机）。
    - **纯代码反谄媚 `<upstream_context>` 包（零额外 LLM 调用）**：不调用 `forkConversation`，而是在目标 Profile 上 `createConversation({ ownedBy: 'helmx', tags: ['btw'], ... })`，将父会话 ID / Profile ID、父会话活跃 `builtin:plan` 草稿/已批计划（经 `ctx.host.invokeAction('builtin:plan', 'get', ...)` 读取，插件停用时优雅跳过）及经 `ctx.host.redact` 脱敏且受长度/轮次上限约束的父会话近期对话序列化为中性 `<transcript>` 文本置于用户消息中，并提示可按需用只读工具查验父会话条目与产物。
@@ -44,11 +44,20 @@
 
 ### 3. 全生命周期守卫（覆盖同角色与跨角色多轮追问）
 
-`#btw` 存活期间持续登记在受管会话表与 `ctx.kv('btw')` 中，所有轮次均受三道守卫约束：
+BTW 按受管会话 ID 提供 `helmx.conversation-tool-policy`。内核在构建模型请求和执行调用时分别解析当前策略。多个提供方的限制同时生效。`keep` 转正后，原会话解除旁问限制。
 
-1. **`onAgentSpawn` 硬拦截（priority 400）**：只要发起方会话是受管 `#btw`，一律拒绝并抛出 `409 btw_spawn_forbidden`，禁止旁问套娃派生子代理或工作流。
-2. **`onBeforeTurn` 工具裁切（priority -50）**：未命中 `frozenPrefixes` 快路径时，裁掉副作用与派生工具（`ask_user`、`update_steps`、`plan_save`、`plan_propose`、`subagent`、`SubagentWorkflow`、`swarm_create_group`、`swarm_dispatch_worker`）。
-3. **Plan Mode 只读守卫延续**：继承父会话只读态（或在父会话动态切入 Plan Mode 时即时感知），在任意轮次将工具裁切为 `BTW_READ_ONLY_TOOLS`（`read`、`read_artifact`、`load_skill`、`bash`、`run_action`）、注入 `<btw_plan_mode>` 规则段，并通过 `CONVERSATION_ACTION_GUARD_CAPABILITY_ID` 拦截非幂等 `run_action` / 插件动作（`403 action_read_only_violation`）。
+| 入口 | 受管旁问的行为 |
+| --- | --- |
+| 普通工具 | 保留会话作用域内的文件工具、记忆工具和其他普通 `ctx.tool`。内核提问工具沿用其顶层人类会话作用域。 |
+| 派工、编排和交互工具 | 提供方通过 `helmx.dispatch-tools`、`helmx.planning-orchestration-tools` 或 `helmx.interaction-tools` 声明 `toolNames`。旁问排除这些名称。作用域与策略先于 `before_turn` 生效，工具指引、协作提示和角色目录按可用工具生成。显式角色引用保留角色资料。 |
+| `run_action` 与动作工具 | 只允许声明 `readOnly: true` 的动作。若动作还映射为工具，其别名也须符合工具策略。规则覆盖动作目录、`discover`、`describe`、按 ID 执行和直接调用工具。单独声明 `idempotent: true` 仍可能写入状态。带旁问调用上下文的插件调用和进程令牌也受检查。 |
+| 协作工作 | 可以查询 `work`、`work_effects`，禁止创建、更新、持久等待、发布和请求执行。模型也不能借用其他会话 ID 发送消息、交接、派工或自行转正。 |
+| 派生前置检查 | `helmx.conversation-spawn-guard` 拦截以旁问为来源的协作派工与工作流启动。`onAgentSpawn` 继续阻断宿主派生，返回 `409 btw_spawn_forbidden`。 |
+| 只读 Plan Mode | 创建时继承父会话的只读约束。父会话或旁问随后进入计划模式时也动态检查。仅保留 `read`、`read_artifact`、`load_skill`、`bash`、`run_action`，注入 `<btw_plan_mode>`，同时执行既有动作守卫。 |
+
+**接入新工具**。用注册工具时的同一名称声明能力。例如交互式审批工具可调用 `ctx.provide<ToolNamesCapability>(INTERACTION_TOOLS_CAPABILITY_ID, { toolNames: [approvalTool] })`。动作工具填写实际 `exposeAsTool` 别名。纯查询动作应同时声明 `readOnly: true` 与 `idempotent: true`。未声明只读的动作会被拒绝，含未标注的查询。直接工具依赖提供方如实声明能力。
+
+**验证边界**。受限工具或别名在插件执行入口返回 `403 conversation_scope_violation`，未声明只读的动作返回 `403 action_read_only_violation`。模型工具调用会收到错误结果。授权的人类仍可从 Web 选择回灌、转正和销毁。普通旁问允许文件与记忆写入。Plan Mode 下 `bash` 只用于观察，这一要求依靠提示词。这里的工具与动作检查无法隔离任意 Shell 命令、外部系统或进程内可信插件。
 
 ### 4. 锁边界、原地转正、闲置回收、重启生存与停用治理
 
@@ -71,7 +80,7 @@
 
 | 项目 | 标识 / 用法 | 说明 |
 | :--- | :--- | :--- |
-| 配置 `model` | `string` (`format: 'model'`, 默认 `""`) | 可选：覆盖 `/btw` 使用的模型 ID；同角色留空复用父会话模型以命中前缀缓存，跨角色留空使用目标 Profile 默认模型 |
+| 配置 `model` | `string` (`format: 'model'`, 默认 `""`) | 可覆盖 `/btw` 使用的模型 ID。留空时，同角色复用父会话模型，跨角色使用目标 Profile 默认模型 |
 | 配置 `timeoutMs` | `number` (`5000..600000`, 默认 `120000`) | 仅用于一次性旁问（`keepOpen: false`）。Web 和 `--keep-open` 默认不限时。单次 `ask` 显式指定的 `timeoutMs` 仅约束首轮，`wait` 只控制是否等待返回。 |
 | 配置 `idleTtlMs` | `number` (`60000..86400000`, 默认 `1800000`) | 保留态 `#btw` 闲置自动回收毫秒数（默认 30 分钟） |
 | 动作 `ask` | `POST /api/actions/builtin:btw/ask` | 入参 `{ question, conversationId?, profileId?, model?, timeoutMs?, wait?, keepOpen? }`（CLI: `helmx btw ask <question> --current [--profile-id <id>] [--keep-open]`） |

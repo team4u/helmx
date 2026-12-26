@@ -3,7 +3,7 @@
  * artifact archival, and optional fresh-context/model handoff.
  */
 import {
-  COMPOSER_DOCK_SLOT,
+  COMPOSER_DOCK_SLOT, INTERACTION_TOOLS_CAPABILITY_ID, type ToolNamesCapability,
   COMPOSER_MENU_SLOT,
   COMPOSER_TOOLBAR_SLOT,
   HELMX_EXTERNAL_AGENT_CONTEXT_CAPABILITY_ID,
@@ -87,6 +87,7 @@ export function createPlanPlugin(options: PlanPluginOptions = {}): PluginDefinit
         return typeof raw === 'string' && raw.trim() !== '' ? raw.trim() : undefined
       }
       registerPlanHooks(ctx, state)
+      ctx.provide<ToolNamesCapability>(INTERACTION_TOOLS_CAPABILITY_ID, { toolNames: [PLAN_TOOL_SAVE, PLAN_TOOL_PROPOSE] })
       registerPlanTools(ctx, state, getExecutionModel)
 
       registerReadOnlyGuard(ctx, id => state.getRecord(id)?.mode === 'planning'
@@ -119,7 +120,7 @@ export function createPlanPlugin(options: PlanPluginOptions = {}): PluginDefinit
         ctx.action<I, PlanSessionView>({
           ...publicAction, id, description: `${description} (--conversation-id or --current)`,
           inputSchema, outputSchema: PLAN_SESSION_VIEW_SCHEMA,
-          ...(id === 'get' ? { idempotent: true } : {}),
+          ...(id === 'get' ? { idempotent: true, readOnly: true } : {}),
           handler: (input, context) => run(resolveTargetConversationId(input.conversationId, context), input),
         })
       }

@@ -5,6 +5,7 @@
 import { createKeyedMutex } from '@helmx/env-io';
 import {
   CONVERSATION_ACTION_GUARD_CAPABILITY_ID,
+  CONVERSATION_TOOL_POLICY_CAPABILITY_ID,
   CORE_CONVERSATION_GROUPS,
   HelmxError,
   compareCodeUnit,
@@ -15,10 +16,13 @@ import {
   ownValue,
   pluginConfigMetadata,
   pluginConfigProperties,
+  resolveConversationToolPolicy,
   s,
   type ActionManifest,
   type ConversationActionGuardCapability,
   type ConversationSummary,
+  type ConversationToolPolicy,
+  type ConversationToolPolicyCapability,
   type HookName,
   type HookPayloadMap,
   type HookResult,
@@ -47,6 +51,8 @@ import {
 import { createDiagnosticEmitter, type KernelDiagnosticEmitter } from '../runtime/diagnostics.js';
 import {
   CapabilityRegistry,
+  allowsAction,
+  assertActionPolicy,
   parseQualifiedActionId,
   type ActionCallerIdentity,
   type ActionDelegate,
@@ -278,12 +284,21 @@ export class PluginHost {
     return out.sort((a, b) => compareCodeUnit(a.pluginId, b.pluginId));
   }
   assertProviderAvailable(pluginId: string): void { assertProviderAvailable(this.plugins.get(pluginId), pluginId); }
-  listTools(conversation?: ConversationSummary): CapabilityDescriptor[] { this.assertNotDisposed(); return this.capabilityRegistry.listTools(getActiveEnabledPluginIds(this.plugins), conversation); }
+  toolPolicy(conversationId: number): ConversationToolPolicy | undefined {
+    const providers = this.consumeCapability<ConversationToolPolicyCapability>(CONVERSATION_TOOL_POLICY_CAPABILITY_ID);
+    return resolveConversationToolPolicy(providers, conversationId);
+  }
+  listTools(conversation?: ConversationSummary): CapabilityDescriptor[] {
+    this.assertNotDisposed();
+    return this.capabilityRegistry.listTools(getActiveEnabledPluginIds(this.plugins), conversation, conversation && this.toolPolicy(conversation.id));
+  }
   listRoutes(): PluginRouteEntry[] { this.assertNotDisposed(); return this.capabilityRegistry.listRoutes(getActiveEnabledPluginIds(this.plugins)); }
-  listActions(): ActionManifest[] {
+  listActions(conversationId?: number): ActionManifest[] {
     this.assertNotDisposed();
     const activeIds = getActiveEnabledPluginIds(this.plugins);
-    return this.capabilityRegistry.listActions(this.coreOwnerIds.size === 0 ? activeIds : [...activeIds, ...this.coreOwnerIds]);
+    const actions = this.capabilityRegistry.listActions(this.coreOwnerIds.size === 0 ? activeIds : [...activeIds, ...this.coreOwnerIds]);
+    const policy = conversationId === undefined ? undefined : this.toolPolicy(conversationId);
+    return policy ? actions.filter(action => allowsAction(policy, action)) : actions;
   }
   listUi(): PluginUiContribution[] { this.assertNotDisposed(); return this.uiRegistry.listUi(getActiveEnabledPluginIds(this.plugins)); }
 
@@ -565,6 +580,7 @@ export class PluginHost {
       getConversation: (id: number) => this.options.host.getConversation(id),
       tracker: this.tracker,
       isPluginRegistered: (pluginId: string) => this.plugins.has(pluginId) || this.coreOwnerIds.has(pluginId),
+      toolPolicy: (id: number) => this.toolPolicy(id),
       assertConversationActionGuard: (input: Parameters<ConversationActionGuardCapability['assertActionAllowed']>[0]) =>
         this.assertConversationActionGuard(input),
     };
@@ -573,6 +589,12 @@ export class PluginHost {
   assertConversationActionGuard(input: Parameters<ConversationActionGuardCapability['assertActionAllowed']>[0]): void {
     for (const p of this.consumeCapability<ConversationActionGuardCapability>(CONVERSATION_ACTION_GUARD_CAPABILITY_ID)) {
       if (p.impl && typeof p.impl.assertActionAllowed === 'function') p.impl.assertActionAllowed(input);
+    }
+    // Process routes may call this guard without going through the action registry.
+    const policy = this.toolPolicy(input.conversationId);
+    if (policy) {
+      const binding = this.capabilityRegistry.getActionBinding(input.pluginId, input.actionId);
+      assertActionPolicy(policy, binding ?? input, input.conversationId, `${input.pluginId}.${input.actionId}`);
     }
   }
 
