@@ -1,5 +1,5 @@
 /** builtin:steps: live task step checklist driven by `update_steps`. */
-import { COMPOSER_DOCK_SLOT, type PluginDefinition } from '@helmx/protocol'
+import { COMPOSER_DOCK_SLOT, INTERACTION_TOOLS_CAPABILITY_ID, type ToolNamesCapability, type PluginDefinition } from '@helmx/protocol'
 import { resolvePluginClientAssets } from './asset-paths.js'
 import { sessionAction } from './context-receipt/session.js'
 import { CONVERSATION_INPUT } from './context-receipt/session-contracts.js'
@@ -52,6 +52,7 @@ export function createStepsPlugin(options: StepsPluginOptions = {}): PluginDefin
 
       ctx.service({ id: 'steps-runtime', prepare: state.prepare, start: state.start, stop: state.stop })
 
+      ctx.provide<ToolNamesCapability>(INTERACTION_TOOLS_CAPABILITY_ID, { toolNames: [STEPS_TOOL_UPDATE] })
       ctx.tool<UpdateStepsInput>({
         name: STEPS_TOOL_UPDATE,
         description: 'Show a live step checklist for multi-step work (full-list replacement semantics; up to 12 short steps).',
@@ -83,7 +84,7 @@ export function createStepsPlugin(options: StepsPluginOptions = {}): PluginDefin
 
       const view = { inputSchema: CONVERSATION_INPUT, outputSchema: STEPS_SESSION_VIEW_SCHEMA }
       sessionAction(ctx, {
-        ...view, id: 'get', visibility: 'public', idempotent: true,
+        ...view, id: 'get', visibility: 'public', idempotent: true, readOnly: true,
         description: 'Read current live checklist steps for a conversation (--conversation-id or --current)',
       }, state.getView)
       sessionAction(ctx, {

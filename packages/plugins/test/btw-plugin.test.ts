@@ -11,9 +11,9 @@ import {
   type HelmxPluginContext, type ModelCatalog, type PluginKvHandle, type PluginSessionDocHandle,
 } from '@helmx/protocol'
 import {
-  BTW_DEFAULT_IDLE_TTL_MS, BTW_DISALLOWED_SIDE_EFFECT_TOOLS, BTW_JOIN_REPORT_RENDERER,
+  BTW_DEFAULT_IDLE_TTL_MS, BTW_JOIN_REPORT_RENDERER,
   BTW_MAX_IDLE_TTL_MS, BTW_MAX_TIMEOUT_MS, BTW_MIN_IDLE_TTL_MS, BTW_MIN_TIMEOUT_MS,
-  BTW_PLAN_MODE_SECTION_ID, BTW_PLUGIN_ID, BTW_TAG, buildCrossProfileBtwPrompt,
+  BTW_PLUGIN_ID, BTW_TAG, buildCrossProfileBtwPrompt,
   extractBtwTurnSnapshot, extractEntryToolUpdates, extractBtwTurns,
   formatBtwJoinPayload, formatBtwTempTitle, mergeToolCalls, normalizeBtwIdleTtlMs,
   normalizeBtwModel, normalizeBtwTimeoutMs, parseBtwAskQuery, parseUpstreamPlanView,
@@ -72,10 +72,6 @@ describe('btw-plugin pure helpers & client models', () => {
     for (const [q, pid] of [['@reviewer', undefined], ['check', 'tier/strong']] as const) {
       assert.throws(() => parseBtwAskQuery(q, pid), (e: unknown) => e instanceof HelmxError && e.code === 'validation_error' && e.status === 400)
     }
-    for (const tl of ['ask_user', 'update_steps', 'plan_save', 'plan_propose', 'subagent', 'SubagentWorkflow', 'swarm_create_group', 'swarm_dispatch_worker']) {
-      assert.ok(BTW_DISALLOWED_SIDE_EFFECT_TOOLS.has(tl))
-    }
-
     // sliceEntriesAfterBaseline + extractBtwTurnSnapshot
     const entries: ConversationEntry[] = [{ id: 1, kind: 'helmx.input' }, { id: 2, kind: 'pi.assistant' }, { id: 3, kind: 'helmx.input' }, { id: 4, kind: 'pi.assistant' }]
     assert.deepEqual(sliceEntriesAfterBaseline(entries, 2), { found: true, entries: [entries[2]!, entries[3]!] })
@@ -341,10 +337,12 @@ describe('BtwRunner lifecycle & guards', () => {
     h.runner.handleConversationEntry({ type: 'conversation.entry', conversationId: b5, entry: { id: 10, kind: 'helmx.input' } })
     assert.ok(t1.cleared && h.kvMap.get(String(b5))?.lastActivityAt === 15_000)
 
+    assert.equal(h.runner.toolPolicy(10), undefined)
+    assert.equal(h.runner.toolPolicy(b5)?.allowsTool('write'), true)
     h.setParentReadOnly(true)
-    const filtered = h.runner.filterBeforeTurn({ conversation: { id: b5 }, tools: [{ name: 'read' }, { name: 'write' }, { name: 'subagent' }, { name: 'run_action' }], sections: [] })!
-    assert.deepEqual(filtered.tools.map((t) => t.name), ['read', 'run_action'])
-    assert.ok(filtered.sections.some((s) => s.id === BTW_PLAN_MODE_SECTION_ID))
+    const policy = h.runner.toolPolicy(b5)!
+    assert.deepEqual(['read', 'write', 'custom_probe', 'run_action'].filter(policy.allowsTool), ['read', 'run_action'])
+    assert.equal(policy.readOnlyActions, true)
 
     h.fakeTimers.fireLatest(30_000)
     await new Promise((r) => setImmediate(r))
@@ -492,7 +490,7 @@ describe('BtwRunner lifecycle & guards', () => {
 
     // Same-profile fast path + validation failures don't destroy existing #btw
     const same = await h.open('same', { profileId: 'assistant' })
-    assert.ok(!same.crossProfile && same.prefixInherited && h.forkParents.length === 1)
+    assert.ok(!same.crossProfile && !same.prefixInherited && h.forkParents.length === 1)
     await assertRejectsCode(() => h.open('@missing-role x'), 'not_found', 404)
     await assertRejectsCode(() => h.open('x', { profileId: 'disabled-prof' }), 'profile_owner_inactive', 409)
     assert.equal(h.convs.has(same.btwConversationId!), true)

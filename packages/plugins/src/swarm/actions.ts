@@ -336,7 +336,7 @@ export function registerSwarmActions(ctx: HelmxPluginContext, coordinator: Swarm
 
   ctx.action({
     id: 'list_groups', description: 'List swarm collaboration groups with bounded metadata summaries (optionally filtered by status or coordinatorConversationId).',
-    exposeToPrompt: false, idempotent: true, cli: { command: ['swarm', 'list-groups'], description: 'List swarm collaboration groups' },
+    exposeToPrompt: false, idempotent: true, readOnly: true, cli: { command: ['swarm', 'list-groups'], description: 'List swarm collaboration groups' },
     inputSchema: Schemas.listGroupsInputSchema, outputSchema: Schemas.listGroupsOutputSchema, handler: (input: Schemas.ListGroupsInput) => listGroups(input),
   })
 

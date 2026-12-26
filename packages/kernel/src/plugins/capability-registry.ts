@@ -8,6 +8,7 @@ import {
   type ConversationActionGuardCapability,
   type ConversationScope,
   type ConversationSummary,
+  type ConversationToolPolicy,
   type JsonSchema,
   type MaybePromise,
   type PluginActionContext,
@@ -69,6 +70,7 @@ export interface CapabilityExecutionOptions {
   tracker: PluginTaskTracker;
   isPluginRegistered: (pluginId: string) => boolean;
   caller?: ActionCallerIdentity;
+  toolPolicy?: (conversationId: number) => ConversationToolPolicy | undefined;
   assertConversationActionGuard?: ConversationActionGuardCapability['assertActionAllowed'];
 }
 
@@ -104,6 +106,22 @@ function actionDescriptor({ manifest, tool, projectPresentationMeta }: ActionEnt
 
 function actionFlags(manifest: ActionManifest) {
   return { idempotent: manifest.idempotent === true, readOnly: manifest.readOnly === true };
+}
+
+type ActionAccess = Pick<ActionManifest, 'toolName' | 'readOnly' | 'idempotent'>;
+
+export function allowsAction(policy: ConversationToolPolicy, action: ActionAccess): boolean {
+  return (!policy.readOnlyActions || action.readOnly === true) &&
+    (action.toolName === undefined || policy.allowsTool(action.toolName));
+}
+
+export function assertActionPolicy(policy: ConversationToolPolicy, action: ActionAccess, conversationId: number, qualifiedId: string): void {
+  if (allowsAction(policy, action)) return;
+  if (policy.readOnlyActions && !action.readOnly) {
+    const kind = action.idempotent ? 'action' : 'non-idempotent action';
+    throw new HelmxError('action_read_only_violation', `Cannot execute ${kind} '${qualifiedId}' in conversation ${conversationId}: only actions declared readOnly are allowed`, 403);
+  }
+  throw new HelmxError('conversation_scope_violation', `Action '${qualifiedId}' is not allowed in conversation ${conversationId}`, 403);
 }
 
 export function descriptorSchemas(
@@ -241,27 +259,29 @@ export class CapabilityRegistry {
     for (const { manifest } of this.actions.entriesOf(pluginId).values()) if (manifest.toolName) names.push(manifest.toolName);
     return names;
   }
-  getActionBinding(pluginId: string, actionId: string): { idempotent: boolean; readOnly: boolean; visibility: PluginActionVisibility } | undefined {
+  getActionBinding(pluginId: string, actionId: string): { idempotent: boolean; readOnly: boolean; visibility: PluginActionVisibility; toolName?: string } | undefined {
     const entry = this.actions.get(pluginId, actionId)?.manifest;
-    return entry && { ...actionFlags(entry), visibility: entry.visibility };
+    return entry && { ...actionFlags(entry), visibility: entry.visibility, ...pickDefinedFields(entry, 'toolName') };
   }
   listActions(activePluginIds: Iterable<string>): ActionManifest[] { return this.actions.listManifests(activePluginIds); }
   listRoutes(activePluginIds: Iterable<string>): PluginRouteEntry[] { return this.routes.list(activePluginIds); }
 
-  listTools(activePluginIds: Iterable<string>, conversation?: ConversationSummary): CapabilityDescriptor[] {
+  listTools(activePluginIds: Iterable<string>, conversation?: ConversationSummary, policy?: ConversationToolPolicy): CapabilityDescriptor[] {
     const activeList = Array.isArray(activePluginIds) ? activePluginIds : [...activePluginIds];
     const activeKey = activeList.join('\0');
-    if (conversation === undefined && this.cachedUnscopedTools?.activeKey === activeKey) {
+    if (conversation === undefined && !policy && this.cachedUnscopedTools?.activeKey === activeKey) {
       return cloneDescriptorList(this.cachedUnscopedTools.list);
     }
     const out: CapabilityDescriptor[] = [];
     for (const pluginId of activeList) {
       for (const tool of this.tools.entriesOf(pluginId).values()) {
-        if (conversation === undefined || matchesConversationScope(tool.spec.scope, conversation)) out.push(toolDescriptor(pluginId, tool));
+        if (conversation && !matchesConversationScope(tool.spec.scope, conversation)) continue;
+        if (!policy || policy.allowsTool(tool.spec.name)) out.push(toolDescriptor(pluginId, tool));
       }
       for (const action of this.actions.entriesOf(pluginId).values()) {
         const { toolName, scope } = action.manifest;
-        if (toolName && (conversation === undefined || matchesConversationScope(scope, conversation))) out.push(actionDescriptor(action, toolName));
+        if (!toolName || (conversation && !matchesConversationScope(scope, conversation))) continue;
+        if (!policy || allowsAction(policy, action.manifest)) out.push(actionDescriptor(action, toolName));
       }
     }
     const seen = new Set<string>(), dupes = new Set<string>();
@@ -270,7 +290,7 @@ export class CapabilityRegistry {
       const duplicates = [...dupes];
       throw new HelmxError('duplicate_tool_name', `Plugin tool name conflict (provider-safe names must be unique): ${duplicates.join(', ')}`, 500, { duplicates });
     }
-    if (conversation === undefined) this.cachedUnscopedTools = { activeKey, list: cloneDescriptorList(out) };
+    if (conversation === undefined && !policy) this.cachedUnscopedTools = { activeKey, list: cloneDescriptorList(out) };
     return out;
   }
 
@@ -312,6 +332,10 @@ export class CapabilityRegistry {
         surface: caller.surface === 'plugin' ? 'plugin' : 'run_action',
       });
     }
+    if ((caller.surface === 'tool' || caller.surface === 'run_action') && context.conversationId !== undefined) {
+      const policy = options.toolPolicy?.(context.conversationId);
+      if (policy) assertActionPolicy(policy, entry.manifest, context.conversationId, `${pluginId}.${actionId}`);
+    }
     return { entry, caller, flags };
   }
 
@@ -345,6 +369,10 @@ export class CapabilityRegistry {
       const { pluginId, spec } = found;
       options.assertActive(pluginId);
       assertScopeAllows(pluginId, `Tool ${name}`, spec.scope, context.conversationId, options.getConversation);
+      const policy = options.toolPolicy?.(context.conversationId);
+      if (policy && !policy.allowsTool(name)) {
+        throw new HelmxError('conversation_scope_violation', `Tool '${name}' is not allowed in conversation ${context.conversationId}`, 403);
+      }
       validatePluginInput(pluginId, name, spec.inputSchema, input);
       return options.tracker.withTask(pluginId, `tool:${name}`, () => Promise.resolve(spec.execute(input as never, context)));
     }

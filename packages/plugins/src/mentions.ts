@@ -1,6 +1,7 @@
 /** builtin:mentions: unified `@` completion (roles, workspace files, conversations & artifacts) and context-reference resolution plugin. */
 import {
   CORE_CONVERSATION_REF_PROVIDER,
+  CONVERSATION_TOOL_POLICY_CAPABILITY_ID, resolveConversationToolPolicy, type ConversationToolPolicyCapability,
   HELMX_CONTEXT_RESOLVER_CAPABILITY_ID,
   HelmxError,
   s,
@@ -285,8 +286,9 @@ export function createMentionsPlugin(): PluginDefinition {
           const { reference } = request
           const refId = typeof reference.id === 'string' ? reference.id.trim() : ''
           if (refId.startsWith(PROFILE_REF_PREFIX)) {
+            const providers = ctx.consume<ConversationToolPolicyCapability>(CONVERSATION_TOOL_POLICY_CAPABILITY_ID)
             return resolveProfileContextReference({
-              ...request,
+              ...request, toolPolicy: resolveConversationToolPolicy(providers, request.conversation.id),
               host: {
                 getProfile: (id) => profiles.get(id),
                 getProfileSystem: (id) => profiles.getSystem(id),

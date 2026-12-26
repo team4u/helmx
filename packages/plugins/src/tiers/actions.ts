@@ -1,7 +1,7 @@
 import type { ActionManifest, HelmxPluginContext, PluginActionSpec, Schema } from '@helmx/protocol'
 
 /** Keep the handler's input and output tied to the schemas passed to the host. */
-export type ActionFields<I, O> = Pick<ActionManifest, 'id' | 'description' | 'visibility' | 'idempotent' | 'cli'> & {
+export type ActionFields<I, O> = Pick<ActionManifest, 'id' | 'description' | 'visibility' | 'idempotent' | 'readOnly' | 'cli'> & {
   inputSchema: Schema<I>
   outputSchema: Schema<O>
 }

@@ -235,9 +235,33 @@ export interface ProvidedCapability<T = unknown> {
   readonly impl: T
 }
 
-export const DISPATCH_TOOLS_CAPABILITY_ID = 'helmx.dispatch-tools' as const
-export interface DispatchToolsCapability {
+export interface ToolNamesCapability {
   readonly toolNames: readonly string[]
+}
+export const DISPATCH_TOOLS_CAPABILITY_ID = 'helmx.dispatch-tools' as const
+export type DispatchToolsCapability = ToolNamesCapability
+/** Interactive prompts and persistent task UI, including action-backed tool aliases. */
+export const INTERACTION_TOOLS_CAPABILITY_ID = 'helmx.interaction-tools' as const
+
+/** A synchronous restriction on the caller's model tools and actions. Resolve anew at admission. */
+export const CONVERSATION_TOOL_POLICY_CAPABILITY_ID = 'helmx.conversation-tool-policy' as const
+export interface ConversationToolPolicy {
+  allowsTool(name: string): boolean
+  readonly readOnlyActions: boolean
+}
+export interface ConversationToolPolicyCapability {
+  resolve(conversationId: number): ConversationToolPolicy | undefined
+}
+
+export function resolveConversationToolPolicy(
+  providers: readonly ProvidedCapability<ConversationToolPolicyCapability>[], conversationId: number,
+): ConversationToolPolicy | undefined {
+  const policies = providers.map(p => p.impl.resolve(conversationId)).filter(p => p !== undefined)
+  if (policies.length === 0) return
+  return {
+    allowsTool: name => policies.every(p => p.allowsTool(name)),
+    readOnlyActions: policies.some(p => p.readOnlyActions),
+  }
 }
 
 export const MODEL_TIERS_CAPABILITY_ID = 'helmx.model-tiers' as const
