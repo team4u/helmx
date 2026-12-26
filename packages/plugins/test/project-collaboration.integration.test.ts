@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { writeFile } from 'node:fs/promises'
+import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { test, type TestContext } from 'vitest'
 import { fauxAssistantMessage } from '@earendil-works/pi-ai/providers/faux'
@@ -8,7 +8,7 @@ import type { WorkView } from '../src/collaboration/work-contracts.js'
 import { createMemoryPlugin } from '../src/memory.js'
 import { PROJECTS_PLUGIN_ID as projects, createProjectsPlugin } from '../src/projects.js'
 import type { Project } from '../src/projects/contracts.js'
-import { assertRejectsCode, openMinimalRuntime } from './helpers/plugin-test-env.js'
+import { assertRejectsCode, deferred, fauxToolMsg, openMinimalRuntime } from './helpers/plugin-test-env.js'
 
 async function setup(t: TestContext, onBrief?: () => Promise<void>) {
   const { kernel, faux, dataDir } = await openMinimalRuntime([createCollaborationPlugin(), createProjectsPlugin(), createMemoryPlugin(), {
@@ -19,15 +19,13 @@ async function setup(t: TestContext, onBrief?: () => Promise<void>) {
   const { conversations, plugins, uiPreferences } = kernel
   const create = async (title: string) => (await conversations.createConversation({ title })).id
   const project = (id: string, input: object) => plugins.invokeAction(projects, id, input) as Promise<Project>
-  async function main(name: string) {
+  async function member(name: string) {
     const { id } = await project('create', { name, instructions: `${name}-rules` })
     const conversationId = await create(name)
     await project('attach', { projectId: id, conversationId })
-    await project('set_main', { projectId: id, conversationId })
     return { scope: { pluginId: projects, id }, conversationId }
   }
   const assistant = await create('Personal')
-  await uiPreferences.update({ ...uiPreferences.getSnapshot(), assistantConversationId: assistant })
   const call = <T = unknown>(id: string, input: object, conversationId = assistant) => plugins.invokeAction(work, id, input, { conversationId }, { surface: 'http', authKind: 'user' }) as Promise<T>
   async function ask(id: number, text: string, answer: string) {
     faux.setResponses([fauxAssistantMessage(answer)])
@@ -35,19 +33,19 @@ async function setup(t: TestContext, onBrief?: () => Promise<void>) {
     await conversations.waitForIdle(id)
     return (await conversations.getConversationDetail(id)).entries.findLast(e => e.kind === 'helmx.input')!.id
   }
-  return { assistant, main, project, call, ask, uiPreferences, conversations, plugins, faux, dataDir }
+  return { assistant, member, project, call, ask, uiPreferences, conversations, plugins, faux, dataDir }
 }
 
 test('咨询使用目标项目资料和消息凭据，隔离提问方历史，不写入目标会话或创建工作', async t => {
-  const { assistant, main, plugins, call, ask, conversations, faux } = await setup(t)
-  const { conversationId: id, scope } = await main('Compiler')
+  const { assistant, member, plugins, call, ask, conversations, faux } = await setup(t)
+  const { conversationId: id, scope } = await member('Compiler')
   await plugins.invokeAction('builtin:memory', 'set', { projectId: scope.id, text: 'Prefer native targets' })
   await ask(assistant, 'Unrelated private detail', 'Personal answer')
   const entryId = await ask(id, 'Which platform?', 'Build on Linux.')
   const before = await conversations.getConversationDetail(id)
   let prompt = ''
   faux.setResponses([context => { prompt = JSON.stringify(context); return fauxAssistantMessage('Linux first.') }])
-  const input = { text: 'Preferred build?', targetScope: scope, entryIds: [entryId], requestId: 'first' }
+  const input = { text: 'Preferred build?', targetScope: scope, targetConversationId: id, entryIds: [entryId], requestId: 'first' }
   const [one, two] = await Promise.all([1, 2].map(() => call<{ targetConversationId: number; entryIds: number[]; answer: string }>('consult', input)))
   assert.deepEqual(one, two)
   assert.equal(one!.targetConversationId, id)
@@ -55,36 +53,34 @@ test('咨询使用目标项目资料和消息凭据，隔离提问方历史，�
   assert.equal(one!.answer, 'Linux first.')
   assert.match(prompt, /Compiler-rules/)
   assert.match(prompt, /Prefer native targets/)
-  assert.match(prompt, /Build on Linux/)
+  assert.match(prompt, /Which platform/)
+  assert.doesNotMatch(prompt, /Build on Linux/)
   assert.doesNotMatch(prompt, /Unrelated private detail|Personal answer/)
   assert.deepEqual((await conversations.getConversationDetail(id)).entries, before.entries)
   assert.equal((await call<{ total: number }>('work', { range: 'global' })).total, 0)
 })
 
-test('咨询拒绝失效项目、自己和错配成员，主会话在回答前变更则丢弃过期意见', async t => {
-  const { assistant, main, project, call, conversations, faux } = await setup(t)
-  const a = await main('Editor')
-  const b = await main('Printer')
+test('咨询拒绝失效项目、自己和错配成员，项目在回答前变更则丢弃过期意见', async t => {
+  const { assistant, member, project, call, faux } = await setup(t)
+  const a = await member('Editor')
+  const b = await member('Printer')
   const consult = (values: object) => call('consult', { text: 'Compare models', requestId: 'question', ...values })
   await assertRejectsCode(() => consult({ targetScope: a.scope, targetConversationId: b.conversationId }), 'consult_unavailable')
   await assertRejectsCode(() => consult({ targetConversationId: assistant }), 'consult_self')
   faux.setResponses([async () => {
-    const other = (await conversations.createConversation({ title: 'New main' })).id
-    await project('attach', { projectId: a.scope.id, conversationId: other })
-    await project('set_main', { projectId: a.scope.id, conversationId: other })
+    await project('archive', { projectId: a.scope.id })
     return fauxAssistantMessage('Obsolete')
   }])
   await assertRejectsCode(() => consult({ targetScope: a.scope }), 'consult_unavailable')
-  await project('set_main', { projectId: a.scope.id, conversationId: null })
-  await assertRejectsCode(() => consult({ targetScope: a.scope }), 'consult_no_main')
+  await assertRejectsCode(() => consult({ targetScope: b.scope, entryIds: [1], requestId: 'no-peer' }), 'validation_error')
   await project('archive', { projectId: b.scope.id })
-  await assertRejectsCode(() => consult({ targetConversationId: b.conversationId }), 'consult_unavailable')
+  await assertRejectsCode(() => consult({ targetConversationId: b.conversationId, requestId: 'archived' }), 'consult_unavailable')
 })
 
 test('跨项目同一项工作可从两端和全局查看，个人助手可直接查指定项目，不能越过责任人验收', async t => {
-  const { main, call, conversations, faux } = await setup(t)
-  const a = await main('Editor')
-  const b = await main('Printer')
+  const { member, call, conversations, faux } = await setup(t)
+  const a = await member('Editor')
+  const b = await member('Printer')
   faux.setResponses([fauxAssistantMessage('Checking')])
   const { dispatchId } = await call<{dispatchId: string}>('dispatch', {
     targetConversationId: b.conversationId, targetScope: b.scope, text: 'Check output', requestId: 'printer',
@@ -104,9 +100,10 @@ test('跨项目同一项工作可从两端和全局查看，个人助手可直�
   await assertRejectsCode(() => read({ range: 'global', scope: b.scope }), 'validation_error')
 })
 
-test('项目主会话按事件向固定助手汇报一次，禁止转发 agent 输入、旧绑定和普通成员冒充主会话', async t => {
-  const { assistant, main, project, conversations, ask, call, faux, uiPreferences, plugins } = await setup(t)
-  const { conversationId: id, scope } = await main('Studio')
+test('项目成员按事件向指定助手汇报一次，禁止转发 agent 输入或重复改投', async t => {
+  const { assistant, member, project, conversations, ask, call, faux, plugins } = await setup(t)
+  const next = (await conversations.createConversation({ title: 'New recipient' })).id
+  const { conversationId: id, scope } = await member('Studio')
   const sourceEntryId = await ask(id, 'Notify my assistant when the export fails', 'The export failed')
   const brief = (source = id, entry = sourceEntryId) => call<{ submissionId: number; replayed: boolean }>('brief_assistant', {
     assistantConversationId: assistant, scope, summary: 'Export failed', sourceEntryId: entry,
@@ -129,39 +126,39 @@ test('项目主会话按事件向固定助手汇报一次，禁止转发 agent �
   assert.equal((inputs[0]!.data as { origin: string }).origin, 'agent')
   const other = (await conversations.createConversation({ title: 'Other' })).id
   await project('attach', { projectId: scope.id, conversationId: other })
-  await assertRejectsCode(() => brief(other), 'brief_route_changed')
+  const otherEntry = await ask(other, 'Notify me', 'Ready')
+  faux.setResponses([fauxAssistantMessage('Checked')])
+  await brief(other, otherEntry)
+  await conversations.waitForIdle(assistant)
   faux.setResponses([fauxAssistantMessage('Received')])
   await conversations.deliverAgentReport(id, 'forward this', { requestId: 'other', meta: { renderer: 'test' } })
   await conversations.waitForIdle(id)
   const forwarded = (await conversations.getConversationDetail(id)).entries.findLast(e => e.kind === 'helmx.input')!
   await assertRejectsCode(() => brief(id, forwarded.id), 'brief_source_invalid')
-  const next = (await conversations.createConversation({ title: 'New recipient' })).id
-  await uiPreferences.update({ ...uiPreferences.getSnapshot(), assistantConversationId: next })
   await plugins.disable(work)
   await plugins.enable(work)
   await assertRejectsCode(() => call('brief_assistant', { assistantConversationId: next, scope, sourceEntryId, summary: 'Again' }, id), 'brief_route_changed')
-  await uiPreferences.update({ sidebarViews: uiPreferences.getSnapshot().sidebarViews })
-  await assertRejectsCode(() => brief(), 'brief_route_changed')
+  assert.ok((await brief()).replayed)
 })
 
 
-test('汇报经过输入钩子时更换助手，原会话和新会话都不会误收消息', async t => {
+test('汇报经过输入钩子时收件人归档，不能误收或改投', async t => {
   let unbind = async () => {}
-  const { main, call, assistant, ask, uiPreferences, conversations } = await setup(t, () => unbind())
+  const { member, call, assistant, ask, conversations } = await setup(t, () => unbind())
   const next = await conversations.createConversation({ title: 'Next' })
-  unbind = async () => { await uiPreferences.update({ ...uiPreferences.getSnapshot(), assistantConversationId: next.id }) }
-  const { scope, conversationId } = await main('Team')
+  unbind = async () => { await conversations.updateConversation(assistant, { tags: ['helmx:archived'] }) }
+  const { scope, conversationId } = await member('Team')
   const sourceEntryId = await ask(conversationId, 'Share the result with my assistant', 'Ready')
   await assertRejectsCode(() => call('brief_assistant', {
     assistantConversationId: assistant, scope, sourceEntryId, summary: 'Ready',
-  }, conversationId), 'brief_route_changed')
+  }, conversationId), 'state_seq_conflict')
   for (const id of [assistant, next.id]) assert.ok(!(await conversations.getConversationDetail(id)).entries.some(e => e.kind === 'helmx.input'))
 })
 
 
 test('咨询只带上明确选定的项目资料页，标明截断和来源，资源失效时不调用模型', async t => {
-  const { dataDir, main, project, call, faux } = await setup(t)
-  const { scope } = await main('Reader')
+  const { dataDir, member, project, call, faux } = await setup(t)
+  const { scope } = await member('Reader')
   const path = join(dataDir, 'manual.md')
   await writeFile(path, 'old section\ncurrent rule\n' + 'abc'.repeat(1300))
   await project('update', { projectId: scope.id, resources: [{ id: 'guide', name: 'guide', kind: 'file', nodeId: 'local', path }] })
@@ -179,14 +176,66 @@ test('咨询只带上明确选定的项目资料页，标明截断和来源，�
 })
 
 test('目标历史在咨询期间被清空时，不能返回已失效的上下文和结论', async t => {
-  const { main, ask, call, conversations, faux } = await setup(t)
-  const { scope, conversationId } = await main('Review')
+  const { member, ask, call, conversations, faux } = await setup(t)
+  const { scope, conversationId } = await member('Review')
   const entry = await ask(conversationId, 'Which rule?', 'Previous rule')
   faux.setResponses([async () => {
     await conversations.resetConversation(conversationId)
     return fauxAssistantMessage('Previous rule')
   }])
   await assertRejectsCode(() => call('consult', {
-    targetScope: scope, entryIds: [entry], text: 'What should we use?', requestId: 'reset',
+    targetScope: scope, targetConversationId: conversationId, entryIds: [entry], text: 'What should we use?', requestId: 'reset',
   }), 'consult_unavailable')
+})
+
+test('空项目通过临时会话使用真实工具，回收后按请求号查证，重放不重复执行', async t => {
+  const { project, call, conversations, faux, dataDir } = await setup(t)
+  const cwd = join(dataDir, 'workspace')
+  await mkdir(cwd)
+  const { id } = await project('create', { name: 'Workspace', defaultWorkspaceId: 'repo', resources: [
+    { kind: 'workspace', id: 'repo', name: 'Local', cwd, nodeId: 'local' },
+  ] })
+  const input = { targetScope: { pluginId: projects, id }, text: 'Run the authorized marker check exactly once.', requestId: 'real-tool' }
+  const marker = join(cwd, 'runs.txt')
+  let result = ''
+  faux.setResponses([
+    fauxToolMsg('bash', { command: `node -e "require('node:fs').appendFileSync('runs.txt','1'); console.log('workspace-check-ok')"` }),
+    context => { result = JSON.stringify(context.messages.at(-1)); return fauxAssistantMessage('Checked') },
+  ])
+  const first = await call<{ answer: string; cwd: string }>('consult', input)
+  assert.match(result, /workspace-check-ok/)
+  assert.equal(first.answer, 'Checked')
+  assert.equal(first.cwd, cwd)
+  assert.equal(conversations.listConversations({ tag: 'consult' }).length, 0)
+  assert.deepEqual(await call('consult', input), first)
+  assert.deepEqual(await call('consult_status', { requestId: input.requestId }), { status: 'completed', result: first })
+  await assertRejectsCode(() => call('consult', { ...input, text: 'Another request' }), 'request_id_conflict')
+  assert.equal(await readFile(marker, 'utf8'), '1')
+})
+
+test('咨询忙碌的会话时使用全新上下文，原回合和并行咨询互不干扰', async t => {
+  const { member, call, conversations, faux } = await setup(t)
+  const { conversationId, scope } = await member('Busy')
+  const entered = deferred(), release = deferred()
+  const calls: string[] = []
+  faux.setResponses([
+    async () => { entered.resolve(); await release.promise; return fauxAssistantMessage('Original answer') },
+    context => { calls.push(JSON.stringify(context)); return fauxAssistantMessage('First answer') },
+    context => { calls.push(JSON.stringify(context)); return fauxAssistantMessage('Second answer') },
+  ])
+  try {
+    await conversations.submitInput(conversationId, 'private-original-information')
+    await entered.promise
+    const answers = await Promise.all(['a', 'b'].map(requestId => call<{ answer: string }>('consult', {
+      requestId, targetScope: scope, targetConversationId: conversationId, text: `Live check ${requestId}`,
+    })))
+    assert.deepEqual(answers.map(a => a.answer).sort(), ['First answer', 'Second answer'])
+    assert.equal(conversations.getConversation(conversationId).status, 'working')
+    assert.equal(conversations.listConversations({ tag: 'consult' }).length, 0)
+    assert.doesNotMatch(calls.join('\n'), /private-original-information/)
+  } finally { release.resolve() }
+  await conversations.waitForIdle(conversationId)
+  const original = JSON.stringify((await conversations.getConversationDetail(conversationId)).entries)
+  assert.match(original, /Original answer/)
+  assert.doesNotMatch(original, /Live check/)
 })

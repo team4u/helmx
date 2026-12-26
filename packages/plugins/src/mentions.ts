@@ -236,7 +236,7 @@ export function createMentionsPlugin(): PluginDefinition {
         const maxItems = input.limit ?? 20
         const items = []
         for (const conv of ctx.host.listConversations({ sort: 'updatedAt', limit: 200 })) {
-          if (selfConvId !== undefined && conv.id === selfConvId) continue
+          if (conv.id === selfConvId || (conv.ownedBy === 'helmx' && conv.tags.includes('consult'))) continue
           const idStr = String(conv.id)
           const title = conv.title.trim() ? redact(conv.title.trim()) : `Conversation #${conv.id}`
           const safeProfileId = redact(conv.profileId)
