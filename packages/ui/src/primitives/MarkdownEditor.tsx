@@ -653,9 +653,7 @@ export const MarkdownEditor = React.forwardRef<MarkdownEditorHandle, MarkdownEdi
     const slashNav = usePopoverOptions(visibleSlashItems.length, slashOpen && slashCommandsEnabled && visibleSlashItems.length > 0, index => {
       const item = visibleSlashItems[index]
       if (item) handlePickSlashCommand(item)
-    })
-    const setSlashActiveIndex = slashNav.setActiveIndex
-    useEffect(() => { if (slashOpen && visibleSlashItems.length > 0) setSlashActiveIndex(0) }, [slashOpen, slashQuery, visibleSlashItems.length, setSlashActiveIndex])
+    }, 0, `${visibleSlashItems.length}:${slashQuery}`)
 
     function syncMenus(ctx: MarkdownEditorCursorContext, allowOpen: boolean, source = false): void {
       const { textBeforeCursor: prefix, textAfterCursor } = ctx

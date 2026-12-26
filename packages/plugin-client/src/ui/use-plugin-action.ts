@@ -1,12 +1,11 @@
 /**
- * Shared plugin action invocation hook (`usePluginAction`): ref-backed mutex,
+ * Shared plugin action invocation hook (`usePluginAction`): synchronous mutex,
  * error capture, unmount safety, and optional error toast notifications.
  */
-import { useCallback, useRef, useState } from 'react'
-import { useIsomorphicLayoutEffect } from '@helmx/ui'
+import { useCallback, useState } from 'react'
 import { formatErrorMessage } from '../client-utils.js'
-import { useLatest } from '../internal/hooks.js'
-import { usePluginContext } from '../plugin-context.js'
+import { useLatest, useRequestSlot } from '../internal/hooks.js'
+import { useRequiredPluginContextBase } from '../plugin-context.js'
 
 export interface UsePluginActionOptions<TResult = unknown> {
   formatError?: (error: unknown, actionId: string) => string
@@ -32,40 +31,27 @@ export interface UsePluginActionResult<TResult = unknown> {
 }
 
 export function usePluginAction<TResult = unknown>(hookOptions?: UsePluginActionOptions<TResult>): UsePluginActionResult<TResult> {
-  const ctx = usePluginContext()
-  const [pendingKey, setPendingKey] = useState<string | undefined>(undefined)
-  const [error, setError] = useState<string | undefined>(undefined)
-  const inFlightKeyRef = useRef<string | undefined>(undefined)
-  const activeRef = useRef(false)
-  const ctxRef = useLatest(ctx)
+  const ctxRef = useLatest(useRequiredPluginContextBase())
   const optionsRef = useLatest(hookOptions)
-
-  useIsomorphicLayoutEffect(() => {
-    activeRef.current = true
-    // Activity preserves state while hidden, but the request may have settled with effects disconnected.
-    setPendingKey(inFlightKeyRef.current)
-    return () => { activeRef.current = false }
-  }, [])
-
+  const [slot, pendingKey] = useRequestSlot<string>()
+  const [error, setError] = useState<string>()
   const clearError = useCallback(() => setError(undefined), [])
 
   const run = useCallback(
     async <T = TResult>(actionId: string, input?: unknown, callOptions?: RunPluginActionOptions<T>): Promise<T | undefined> => {
-      if (inFlightKeyRef.current !== undefined) return undefined
-      inFlightKeyRef.current = callOptions?.key ?? actionId
-      if (activeRef.current) { setPendingKey(inFlightKeyRef.current); setError(undefined) }
+      if (slot.current !== undefined) return undefined
+      slot.set(callOptions?.key ?? actionId)
+      if (slot.active) clearError()
+      const { pluginId, conversationId } = callOptions ?? {}
+      const target = pluginId === undefined && conversationId === undefined ? undefined : {
+        ...(pluginId !== undefined && { pluginId }),
+        ...(conversationId !== undefined && { conversationId }),
+      }
       let result: T
       try {
-        const callOpts =
-          callOptions?.pluginId !== undefined || callOptions?.conversationId !== undefined
-            ? {
-                ...(callOptions.pluginId !== undefined ? { pluginId: callOptions.pluginId } : {}),
-                ...(callOptions.conversationId !== undefined ? { conversationId: callOptions.conversationId } : {}),
-              }
-            : undefined
-        result = (await ctxRef.current.callAction(actionId, input, callOpts)) as T
+        result = await ctxRef.current.callAction(actionId, input, target) as T
       } catch (err) {
-        if (activeRef.current) {
+        if (slot.active) {
           const message = optionsRef.current?.formatError?.(err, actionId) ?? formatErrorMessage(err)
           setError(message)
           if (optionsRef.current?.notifyError === true) ctxRef.current.notify(message, 'error')
@@ -74,16 +60,15 @@ export function usePluginAction<TResult = unknown>(hookOptions?: UsePluginAction
         }
         return undefined
       } finally {
-        inFlightKeyRef.current = undefined
-        if (activeRef.current) setPendingKey(undefined)
+        slot.set()
       }
-      if (activeRef.current) {
+      if (slot.active) {
         callOptions?.onSuccess?.(result)
         optionsRef.current?.onSuccess?.(result as unknown as TResult, actionId)
       }
       return result
     },
-    [ctxRef, optionsRef],
+    [ctxRef, optionsRef, slot, clearError],
   )
 
   return { pending: pendingKey !== undefined, pendingKey, error, run, clearError }

@@ -2,7 +2,7 @@
  * URL-hash-backed dialog controller for plugin Screen views.
  * Pure `.ts` hook module (Fast Refresh friendly).
  */
-import { useCallback, useMemo, useState } from 'react'
+import { useMemo, useState } from 'react'
 import type { ScreenParamsScope } from '@helmx/protocol/browser'
 import { useLatest } from '../internal/hooks.js'
 import { useScreenParams } from '../screen-params.js'
@@ -28,55 +28,37 @@ export interface UseScreenDialogResult {
 }
 
 export function useScreenDialog(options?: UseScreenDialogOptions): UseScreenDialogResult {
-  const param = options?.param ?? 'edit'
-  const createParam = options?.createParam
-  const contextScope = useScreenParams()
-  const overrideSetParams = options?.scope?.setParams
-  const hasOverrideScope = typeof overrideSetParams === 'function'
-  const activeSetParams = hasOverrideScope ? overrideSetParams : contextScope?.setParams
-  const isHosted = typeof activeSetParams === 'function'
-  const activeParams = hasOverrideScope ? options?.scope?.params : contextScope?.params
+  const { param = 'edit', createParam, hasItem, scope } = options ?? {}
+  const context = useScreenParams()
+  const { params, setParams } = (typeof scope?.setParams === 'function' ? scope : context) ?? {}
+  const [local, setLocal] = useState<{ item?: string; creating?: boolean }>({})
+  const creating = createParam !== undefined && (setParams ? params?.[createParam] === '1' : local.creating === true)
+  const itemId = creating ? undefined : (setParams ? params?.[param] : local.item) || undefined
+  const open = creating || (itemId !== undefined && (hasItem?.(itemId) ?? true))
+  const mode = creating ? 'create' : open ? 'edit' : 'closed'
+  const latest = useLatest({ open, setParams })
 
-  const [local, setLocal] = useState<{ item?: string; creating: boolean }>({ creating: false })
-
-  const creating = createParam !== undefined ? (isHosted ? activeParams?.[createParam] === '1' : local.creating) : false
-  const rawItem = isHosted ? activeParams?.[param] : local.item
-  const itemId = creating ? undefined : rawItem !== undefined && rawItem !== '' ? rawItem : undefined
-  const open = creating || (itemId !== undefined && (options?.hasItem ? options.hasItem(itemId) : true))
-  const mode: ScreenDialogMode = creating ? 'create' : open ? 'edit' : 'closed'
-
-  const stateRef = useLatest({ open, isHosted, setParams: activeSetParams })
-
-  const mutate = useCallback(
-    (patch: Record<string, string | undefined>, pushIfClosed: boolean, nextCreating: boolean, nextItem: string | undefined) => {
-      const { open: isOpen, isHosted: hosted, setParams } = stateRef.current
-      if (hosted) { setParams?.(patch, pushIfClosed && !isOpen ? { push: true } : undefined); return }
-      setLocal({ creating: nextCreating, item: nextItem })
-    },
-    [stateRef],
-  )
-
-  const openItem = useCallback(
-    (id: string, extraPatch?: Record<string, string | undefined>) => {
-      if (id !== '') mutate({ ...extraPatch, ...(createParam !== undefined ? { [createParam]: undefined } : {}), [param]: id }, true, false, id)
-    },
-    [param, createParam, mutate],
-  )
-
-  const openCreate = useCallback(
-    (extraPatch?: Record<string, string | undefined>) => {
-      if (createParam !== undefined) mutate({ ...extraPatch, [param]: undefined, [createParam]: '1' }, true, true, undefined)
-    },
-    [param, createParam, mutate],
-  )
-
-  const close = useCallback(
-    (extraPatch?: Record<string, string | undefined>) => {
-      mutate({ ...extraPatch, [param]: undefined, ...(createParam !== undefined ? { [createParam]: undefined } : {}) }, false, false, undefined)
-    },
-    [param, createParam, mutate],
-  )
-
-  const dialogProps = useMemo(() => ({ open, onClose: () => close() }), [open, close])
-  return { open, mode, itemId, creating, openItem, openCreate, close, dialogProps }
+  const actions = useMemo(() => {
+    type Patch = Record<string, string | undefined>
+    function navigate(item?: string, creating = false, extra?: Patch) {
+      const { open, setParams } = latest.current
+      if (!setParams) return setLocal({ item, creating })
+      const patch = { ...extra }
+      if (item === undefined) patch[param] = undefined
+      if (createParam !== undefined) patch[createParam] = creating ? '1' : undefined
+      if (item !== undefined) patch[param] = item
+      setParams(patch, !open && (creating || item !== undefined) ? { push: true } : undefined)
+    }
+    return {
+      openItem(id: string, extra?: Patch) {
+        if (id) navigate(id, false, extra)
+      },
+      openCreate(extra?: Patch) {
+        if (createParam !== undefined) navigate(undefined, true, extra)
+      },
+      close: (extra?: Patch) => navigate(undefined, false, extra),
+    }
+  }, [latest, param, createParam])
+  const dialogProps = useMemo(() => ({ open, onClose: () => actions.close() }), [open, actions])
+  return { open, mode, itemId, creating, ...actions, dialogProps }
 }

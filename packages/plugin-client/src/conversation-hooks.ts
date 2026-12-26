@@ -124,15 +124,9 @@ function subscribeSharedNow(
   }
   const entry: SharedTickerEntry = { source, getServerNow, notify }
   bucket.entries.add(entry)
-  let released = false
   return () => {
-    if (released) return
-    released = true
-    const current = sharedTickers.get(intervalMs)
-    if (!current) return
-    current.entries.delete(entry)
-    if (current.entries.size === 0) {
-      if (current.timer !== undefined) globalThis.clearInterval?.(current.timer)
+    if (bucket.entries.delete(entry) && bucket.entries.size === 0) {
+      if (bucket.timer !== undefined) globalThis.clearInterval?.(bucket.timer)
       sharedTickers.delete(intervalMs)
     }
   }

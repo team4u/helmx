@@ -16,3 +16,5 @@ export function useMergedRef<T>(first: ForwardedRef<T>, second?: ForwardedRef<T>
     assignRef(third, node)
   }, [first, second, third])
 }
+
+export const nonBlank = (value?: string) => value?.trim() || undefined

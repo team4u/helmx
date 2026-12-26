@@ -3,10 +3,11 @@
  * `useLatest`, `useHostSubscription`, `useKeyedHostSubscription`, `useAsyncRequest`, `useResolvedCopy`.
  */
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type RefObject } from 'react'
+import { useIsomorphicLayoutEffect } from '@helmx/ui'
 import type { HelmxLocale } from '@helmx/protocol/browser'
 import type { ScopedCopyBundle } from './scoped-copy.js'
 
-const isAbortError = (error: unknown, signal?: AbortSignal): boolean =>
+export const isAbortError = (error: unknown, signal?: AbortSignal): boolean =>
   Boolean(signal?.aborted) || (error instanceof Error && error.name === 'AbortError')
 
 export const NOOP_UNSUBSCRIBE = (): void => {}
@@ -65,41 +66,52 @@ export function useKeyedHostSubscription<P extends object, K, T>(
   return useHostStore(port, args, subscribe, getSnapshot, fallback, serverSnapshot)
 }
 
+/** The slot is synchronous for same-tick callers. Activity only disconnects its view. */
+export function useRequestSlot<T>() {
+  const [pending, publish] = useState<T>()
+  const [slot] = useState(() => ({
+    current: undefined as T | undefined,
+    active: false,
+    set(value?: T) {
+      this.current = value
+      if (this.active) publish(() => value)
+    },
+  }))
+  useIsomorphicLayoutEffect(() => {
+    slot.active = true
+    // Activity preserves state while hidden, but the request may have settled with effects disconnected.
+    slot.set(slot.current)
+    return () => { slot.active = false }
+  }, [slot])
+  return [slot, pending] as const
+}
+
+/** Picker reads are replaceable. A replaced request cannot publish or clear its successor. */
 export function useAsyncRequest() {
-  const [loading, setLoading] = useState(false)
-  const abortRef = useRef<AbortController | null>(null)
-  const mountedRef = useRef(true)
-
-  const abort = useCallback((): void => {
-    abortRef.current?.abort()
-    abortRef.current = null
-  }, [])
-
-  useEffect(() => {
-    mountedRef.current = true
-    return () => {
-      mountedRef.current = false
-      abort()
-    }
-  }, [abort])
-
-  const start = useCallback(() => {
-    abortRef.current?.abort()
+  const [slot, pending] = useRequestSlot<AbortController>()
+  const abort = useCallback(() => {
+    slot.current?.abort()
+    slot.set()
+  }, [slot])
+  useEffect(() => abort, [abort])
+  const run = useCallback(async <T>(
+    read: (signal: AbortSignal) => Promise<T>,
+    accept: (value: T) => void,
+    fail: (error: unknown) => void,
+  ) => {
+    slot.current?.abort()
     const controller = new AbortController()
-    abortRef.current = controller
-    if (mountedRef.current) setLoading(true)
-    return {
-      signal: controller.signal,
-      isCurrent: () => mountedRef.current && abortRef.current === controller && !controller.signal.aborted,
-      finish: () => {
-        if (abortRef.current !== controller) return
-        abortRef.current = null
-        if (mountedRef.current) setLoading(false)
-      },
+    slot.set(controller)
+    try {
+      const result = await read(controller.signal)
+      if (slot.current === controller) accept(result)
+    } catch (error) {
+      if (slot.current === controller) fail(error)
+    } finally {
+      if (slot.current === controller) slot.set()
     }
-  }, [])
-
-  return { loading, start, abort, setLoading, isAbort: isAbortError }
+  }, [slot])
+  return { loading: !!pending, run, abort }
 }
 
 export function useResolvedCopy<T extends object, TOverride = Partial<T>>(

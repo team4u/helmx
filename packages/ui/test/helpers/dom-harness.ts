@@ -59,3 +59,21 @@ export function createLocaleStore(initial: HelmxLocale = 'en') {
   const setLocale = (locale: HelmxLocale) => { set(locale) }
   return { getLocale: get, subscribe, setLocale, emit: () => setLocale(get()) }
 }
+
+/** Both card layouts have a single Tab stop and a trailing action before the next column. */
+export async function checkRovingGrid(triggers: HTMLElement[], actions: HTMLElement[]) {
+  assert.deepEqual([triggers.length, actions.length], [3, 3])
+  const [first, second, third] = triggers
+  assert.deepEqual(triggers.map(item => item.tabIndex), [0, -1, -1])
+  assert.ok(actions.every(button => button.tabIndex === -1))
+  await actRender(() => first!.focus())
+  for (const [key, target] of [
+    ['ArrowRight', actions[0]], ['ArrowLeft', first], ['ArrowRight', actions[0]],
+    ['ArrowRight', second], ['ArrowDown', third], ['ArrowUp', second],
+  ] as const) {
+    await actKey(document.activeElement, key)
+    assert.ok(document.activeElement === target, `expected ${key} to focus ${target?.textContent}`)
+    if (target === second) assert.deepEqual([second!.tabIndex, first!.tabIndex], [0, -1])
+  }
+  assert.ok(!(await actKey(second!, 'ArrowDown', { shiftKey: true })).defaultPrevented && document.activeElement === second)
+}

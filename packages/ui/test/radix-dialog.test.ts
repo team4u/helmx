@@ -148,10 +148,20 @@ function installCloseWatcherTestEnv(initialMobile: boolean) {
   Object.defineProperty(window, 'CloseWatcher', { configurable: true, value: FakeCloseWatcher })
   return {
     watchers,
-    activeWatchers: () => watchers.filter((w) => !w.destroyed),
-    setMobile(next: boolean) {
+    count(expected: number) {
+      assert.equal(watchers.filter(w => !w.destroyed).length, expected)
+    },
+    async close(render?: () => Promise<void>) {
+      const active = watchers.filter(w => !w.destroyed)
+      assert.equal(active.length, 1)
+      active[0]!.fireClose()
+      await render?.()
+      await flushMacrotask(0)
+    },
+    async setMobile(next: boolean, expected = Number(next)) {
       mobile = next
-      return media.notify()
+      await media.notify()
+      this.count(expected)
     },
     restore() {
       if (original) Object.defineProperty(window, 'CloseWatcher', original)
@@ -182,31 +192,24 @@ test('Dialog/ConfirmDialog CloseWatcher: mobile-only, opt-out, popper-first, pen
 
       // 2. Resizing into mobile arms a watcher; resizing back to desktop destroys it
       await env.setMobile(true)
-      assert.equal(env.activeWatchers().length, 1)
       await env.setMobile(false)
-      assert.equal(env.activeWatchers().length, 0)
       await env.setMobile(true)
-      assert.equal(env.activeWatchers().length, 1)
 
       // 3. Nested real Radix DropdownMenu intercepts Escape first, then watcher re-arms to close the dialog
       menuOpen = true
       await rerender(renderDialog())
       assert.ok(document.querySelector('[data-radix-popper-content-wrapper]') !== null)
       await actEvent(document.body, new Event('noop'))
-      env.activeWatchers()[0]!.fireClose()
-      await rerender(renderDialog())
-      await flushMacrotask(0)
+      await env.close(() => rerender(renderDialog()))
       assert.equal(menuOpen, false)
       assert.equal(open, true)
-      assert.equal(env.activeWatchers().length, 1)
+      env.count(1)
 
       // 4. Next back gesture closes the dialog and leaves zero active watchers
       await actEvent(document.body, new Event('noop'))
-      env.activeWatchers()[0]!.fireClose()
-      await rerender(renderDialog())
-      await flushMacrotask(0)
+      await env.close(() => rerender(renderDialog()))
       assert.equal(open, false)
-      assert.equal(env.activeWatchers().length, 0)
+      env.count(0)
 
       // 5. Opt-out (URL-driven overlays) never instantiates a watcher
       open = true
@@ -240,22 +243,17 @@ test('Dialog/ConfirmDialog CloseWatcher: mobile-only, opt-out, popper-first, pen
       // Open child after parent (real interaction order so Radix DismissableLayer & CloseWatcher stack match)
       childOpen = true
       await rerender(renderNested())
-      assert.equal(env.activeWatchers().length, 0)
+      env.count(0)
       await env.setMobile(true)
-      assert.equal(env.activeWatchers().length, 1)
 
-      env.activeWatchers()[0]!.fireClose()
-      await rerender(renderNested())
-      await flushMacrotask(0)
+      await env.close(() => rerender(renderNested()))
       assert.equal(childOpen, false)
       assert.equal(parentOpen, true)
-      assert.equal(env.activeWatchers().length, 1)
+      env.count(1)
 
-      env.activeWatchers()[0]!.fireClose()
-      await rerender(renderNested())
-      await flushMacrotask(0)
+      await env.close(() => rerender(renderNested()))
       assert.equal(parentOpen, false)
-      assert.equal(env.activeWatchers().length, 0)
+      env.count(0)
     })
 
     // 8. ConfirmDialog pending blocks dismissal and re-arms CloseWatcher until idle
@@ -268,15 +266,13 @@ test('Dialog/ConfirmDialog CloseWatcher: mobile-only, opt-out, popper-first, pen
         onConfirm: () => {},
       })
     await withMountedRoot(renderConfirm(true), async ({ rerender }) => {
-      assert.equal(env.activeWatchers().length, 1)
-      env.activeWatchers()[0]!.fireClose()
-      await flushMacrotask(0)
+      env.count(1)
+      await env.close()
       assert.equal(confirmOpen, true)
-      assert.equal(env.activeWatchers().length, 1)
+      env.count(1)
 
       await rerender(renderConfirm(false))
-      env.activeWatchers()[0]!.fireClose()
-      await flushMacrotask(0)
+      await env.close()
       assert.equal(confirmOpen, false)
     })
   } finally {

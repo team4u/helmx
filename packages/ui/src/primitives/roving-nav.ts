@@ -38,6 +38,8 @@ export interface UseListKeyboardNavOptions {
   clearOutOfBounds?: boolean
   loop?: boolean
   activeIndex?: number
+  /** A real pointer can leave a nested keyboard choice even when it returns to the same row. */
+  onHover?: (index: number) => void
   onActiveIndexChange?: (index: number) => void
   onSelect?: (index: number) => void
   isDisabled?: (index: number) => boolean
@@ -276,10 +278,7 @@ export function useListKeyboardNav(options: UseListKeyboardNavOptions): UseListK
 
   const hoverGuard = useListHoverGuard()
   const prevRef = useRef({ enabled, count, resetKey })
-  const current = {
-    enabled, count, resetKey, activeIndex: effectiveActiveIndex, controlled: controlledActiveIndex !== undefined,
-    loop: options.loop, onActiveIndexChange: options.onActiveIndexChange, onSelect: options.onSelect, isDisabled: options.isDisabled,
-  }
+  const current = { ...options, enabled, activeIndex: effectiveActiveIndex, controlled: controlledActiveIndex !== undefined }
   const latest = useRef(current)
   latest.current = current
 
@@ -321,7 +320,10 @@ export function useListKeyboardNav(options: UseListKeyboardNavOptions): UseListK
       if (!hoverGuard.allowHover(event)) return
       const { enabled, count, isDisabled } = latest.current
       const next = clampNavIndex(index, count)
-      if (enabled && next >= 0 && !isDisabled?.(next)) move(next, 'hover')
+      if (enabled && next >= 0 && !isDisabled?.(next)) {
+        move(next, 'hover')
+        latest.current.onHover?.(next)
+      }
     }
     const resumeHover = (target: EventTarget | null) => {
       if (!(target instanceof Node)) return
@@ -385,8 +387,8 @@ export function useListKeyboardNav(options: UseListKeyboardNavOptions): UseListK
 }
 
 /** Mouse, Enter and Tab must commit the same row, including synthetic last choices. */
-export function usePopoverOptions(count: number, enabled: boolean, pick: (index: number) => void, initialIndex = 0) {
-  const nav = useListKeyboardNav({ count, enabled, initialIndex, onSelect: pick })
+export function usePopoverOptions(count: number, enabled: boolean, pick: (index: number) => void, initialIndex = 0, resetKey?: string) {
+  const nav = useListKeyboardNav({ count, enabled, initialIndex, onSelect: pick, resetKey })
   const option = (index: number, selected = nav.activeIndex === index) => ({
     ref: nav.getItemRef(index),
     role: 'option',

@@ -44,17 +44,26 @@ export function usePanelShortcut(
   handler: (event: Event) => boolean | void,
   fallback: HelmxPanel = 'primary',
 ): void {
+  usePaneListener(rootRef, action, fallback, event => {
+    if (!event.defaultPrevented && handler(event) === true) event.preventDefault()
+  })
+}
+
+export function usePaneListener(
+  rootRef: { readonly current: Element | null } | undefined,
+  action: string | undefined,
+  fallback: HelmxPanel,
+  listener: (event: Event, detail: Partial<HelmxShortcutEventDetail>) => void,
+) {
   const paneId = useContext(PaneShortcutContext)
-  const handlerRef = useLatest(handler)
+  const latest = useLatest(listener)
   useEffect(() => {
-    if (typeof window === 'undefined') return
-    const onShortcut = (event: Event): void => {
-      if (event.defaultPrevented) return
+    if (action === undefined || typeof window === 'undefined') return
+    const onShortcut = (event: Event) => {
       const detail = (event as CustomEvent<Partial<HelmxShortcutEventDetail> | undefined>).detail
-      if (detail == null || detail.action !== action || !matchesPaneShortcut(rootRef.current, detail, fallback, paneId)) return
-      if (handlerRef.current(event) === true) event.preventDefault()
+      if (detail?.action === action && matchesPaneShortcut(rootRef?.current, detail, fallback, paneId)) latest.current(event, detail)
     }
     window.addEventListener(HELMX_SHORTCUT_EVENT, onShortcut)
     return () => window.removeEventListener(HELMX_SHORTCUT_EVENT, onShortcut)
-  }, [rootRef, action, fallback, paneId, handlerRef])
+  }, [rootRef, action, fallback, paneId, latest])
 }

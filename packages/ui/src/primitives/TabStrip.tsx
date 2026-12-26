@@ -112,27 +112,32 @@ export function TabStrip({
   const pendingFocusKeyRef = useRef<string | null>(null)
 
   const [rovingKey, setRovingKey] = useState<string | null>(null)
-  const [overflowOpen, setOverflowOpen] = useState(false)
-  const [stripMenuOpen, setStripMenuOpen] = useState(false)
-  const [compactSwitcherOpen, setCompactSwitcherOpen] = useState(false)
+  const [surface, setSurface] = useState<'overflow' | 'menu' | 'switcher'>()
+  const overflowOpen = surface === 'overflow'
+  const stripMenuOpen = surface === 'menu'
+  const compactSwitcherOpen = surface === 'switcher'
+  // A delayed Radix close must not dismiss the next surface.
+  const toggle = (name: NonNullable<typeof surface>) => (open: boolean) =>
+    setSurface(current => open ? name : current === name ? undefined : current)
+  const setCompactSwitcherOpen = toggle('switcher')
+  const setOverflowOpen = toggle('overflow')
+  const closeStripMenu = useCallback(() => setSurface(current => current === 'menu' ? undefined : current), [])
 
   const reorder = useTabStripReorder({ items, visible, onActivate, onReorder, listRef, itemRefs })
   const tabContextMenu = useContextMenuTrigger<string>({
     returnFocusSelector: 'button[role="tab"]',
     disabled: reorder.isReordering || !visible,
-    onOpen: () => { setStripMenuOpen(false); setOverflowOpen(false) },
+    onOpen: () => setSurface(undefined),
   })
   const closeTabContextMenu = tabContextMenu.close
 
   useEffect(() => {
     if (visible) return
-    setCompactSwitcherOpen(false)
-    setOverflowOpen(false)
-    setStripMenuOpen(false)
+    setSurface(undefined)
     closeTabContextMenu()
   }, [visible, closeTabContextMenu])
 
-  useNavigationDismiss(overflowOpen || stripMenuOpen, () => { setOverflowOpen(false); setStripMenuOpen(false) })
+  useNavigationDismiss(overflowOpen || stripMenuOpen, () => setSurface(undefined))
 
   const itemsLayoutKey = useMemo(() => items.map((i) => `${i.key}\u001f${i.label}`).join('\u001e'), [items])
   // The overflow trigger can shrink the list again after activation. Follow layout changes only,
@@ -227,7 +232,6 @@ export function TabStrip({
     if (related === null || !event.currentTarget.contains(related)) setRovingKey(null)
   }, [])
 
-  const closeStripMenu = useCallback(() => setStripMenuOpen(false), [])
   const activeStripItem = activeKey ? items.find(item => item.key === activeKey) : undefined
   const contextItem = tabContextMenu.target == null ? undefined : items.find(item => item.key === tabContextMenu.target)
   const closableCount = items.reduce((count, item) => item.fixed ? count : count + 1, 0)
@@ -300,7 +304,7 @@ export function TabStrip({
     const button = tabButtonRefs.current.get(item.key) ?? null
     tabContextMenu.openFor(item.key, event, { returnFocusElement: button, keyboardAnchorElement: button })
   }
-  useEffect(() => { if (!showMenu && stripMenuOpen) setStripMenuOpen(false) }, [showMenu, stripMenuOpen])
+  useEffect(() => { if (!showMenu && stripMenuOpen) closeStripMenu() }, [showMenu, stripMenuOpen, closeStripMenu])
   const dismissContext = tabContextMenu.open && contextMenu == null
   useEffect(() => { if (dismissContext) closeTabContextMenu() }, [dismissContext, closeTabContextMenu])
 
@@ -520,7 +524,7 @@ export function TabStrip({
 
           {beforeMenu}
           {showMenu && (
-            <DropdownMenu open={visible && stripMenuOpen} onOpenChange={(nextOpen) => { if (nextOpen) closeTabContextMenu(); setStripMenuOpen(nextOpen) }}>
+            <DropdownMenu open={visible && stripMenuOpen} onOpenChange={(nextOpen) => { if (nextOpen) closeTabContextMenu(); toggle('menu')(nextOpen) }}>
               <DropdownMenuTrigger asChild>
                 <button type="button" className="helmx-tab-strip-menu-btn" aria-label={tabActions} title={tabActions}>
                   <HelmxIcon name="more-horizontal" size={14} />

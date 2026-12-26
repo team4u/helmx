@@ -4,7 +4,7 @@
  */
 import { useCallback, useEffect, useMemo, useRef } from 'react'
 import type { PluginDocLoadStatus, PluginDocState } from '@helmx/protocol/browser'
-import { useKeepAliveBoundary, type KeepAliveBoundaryHandle } from '@helmx/ui'
+import { useKeepAliveBoundary, useKeepAliveCleanup } from '@helmx/ui'
 import {
   usePluginClientHost, type PluginClientAuthPort, type PluginClientDocsPort,
   type PluginSessionDocKey, type PluginSessionDocState,
@@ -15,15 +15,27 @@ import { useRequiredPluginContextBase } from './plugin-context.js'
 export type { PluginDocLoadStatus, PluginDocState }
 export type PluginSessionDocOptions = number | { conversationId?: number; pluginId?: string }
 
-function readHasPluginDoc(this: PluginClientDocsPort, docKey: string): boolean {
-  return this.hasPluginDoc !== undefined ? this.hasPluginDoc(docKey) : this.getPluginDocValue(docKey) !== undefined
+// A loaded document can explicitly contain undefined. Its presence and value share one notification.
+const MISSING_DOC = Symbol('missing document')
+function readPluginDoc(this: PluginClientDocsPort, key: string) {
+  const value = this.getPluginDocValue(key)
+  return (this.hasPluginDoc ? this.hasPluginDoc(key) : value !== undefined) ? value : MISSING_DOC
+}
+
+function useDocState<T>(loaded: boolean, value: unknown, error: string | undefined, retry: () => void): PluginDocState<T> {
+  return useMemo(() => ({
+    data: loaded ? value as T : undefined,
+    status: error !== undefined ? 'error' : loaded ? 'ready' : 'loading',
+    ...(error !== undefined && { error }),
+    retry,
+  }), [loaded, value, error, retry])
 }
 
 export function usePluginDocValueState<T = unknown>(pluginId: string, docName: string): PluginDocState<T> {
   const port: PluginClientDocsPort & PluginClientAuthPort = usePluginClientHost()
   const docKey = `${pluginId}/${docName}`
-  const value = useKeyedHostSubscription(port, docKey, port.subscribePluginDoc, port.getPluginDocValue, undefined) as T | undefined
-  const hasDoc = useKeyedHostSubscription(port, docKey, port.subscribePluginDoc, readHasPluginDoc, false)
+  const value = useKeyedHostSubscription(port, docKey, port.subscribePluginDoc, readPluginDoc, MISSING_DOC)
+  const hasDoc = value !== MISSING_DOC
   const error = useKeyedHostSubscription(port, `doc:${docKey}`, port.subscribeLoadError, port.getLoadError, undefined)
   const authenticated = useHostSubscription(port, port.subscribeAuthenticated, port.getAuthenticated, false)
 
@@ -36,15 +48,7 @@ export function usePluginDocValueState<T = unknown>(pluginId: string, docName: s
     void (port.retryPluginDoc ?? port.ensurePluginDoc).call(port, pluginId, docName)
   }, [port, pluginId, docName])
 
-  return useMemo<PluginDocState<T>>(
-    () => ({
-      data: hasDoc ? value : undefined,
-      status: error !== undefined ? 'error' : hasDoc ? 'ready' : 'loading',
-      ...(error !== undefined ? { error } : {}),
-      retry,
-    }),
-    [hasDoc, value, error, retry],
-  )
+  return useDocState<T>(hasDoc, value, error, retry)
 }
 
 export const usePluginDocValue = <T = unknown>(pluginId: string, docName: string): T | undefined =>
@@ -74,38 +78,20 @@ export function usePluginSessionDocDiagnostics(
     () => (pluginId !== undefined && conversationId !== undefined && docName !== '' ? { pluginId, docName, conversationId } : undefined),
     [pluginId, docName, conversationId],
   )
-  const retainRef = useRef<{
-    boundary: KeepAliveBoundaryHandle
-    retainFn: (k: PluginSessionDocKey) => () => void
-    keyId: string
-    release: () => void
-    reg: { unregister: () => void; touch: () => void }
-  } | null>(null)
-
+  const retained = useRef<{ key: typeof key; boundary: typeof boundary; retain: typeof retainSessionDoc; release: () => void } | null>(null)
+  const release = useCallback(() => {
+    retained.current?.release()
+    retained.current = null
+  }, [])
+  useKeepAliveCleanup(release)
   useEffect(() => {
-    const releaseCurrent = (): void => {
-      const current = retainRef.current
-      if (current === null) return
-      retainRef.current = null
-      current.reg.unregister()
-      current.release()
+    const current = retained.current
+    if (current && current.boundary === boundary && current.key === key && current.retain === retainSessionDoc) return
+    release()
+    if (boundary && key && retainSessionDoc) {
+      retained.current = { key, boundary, retain: retainSessionDoc, release: retainSessionDoc(key) }
     }
-    if (boundary === null || retainSessionDoc === undefined || key === undefined) { releaseCurrent(); return }
-    const keyId = `${key.pluginId}\u0000${key.docName}\u0000${key.conversationId}`
-    const existing = retainRef.current
-    if (existing !== null && existing.boundary === boundary && existing.retainFn === retainSessionDoc && existing.keyId === keyId) {
-      existing.reg.touch()
-    } else {
-      releaseCurrent()
-      const release = retainSessionDoc(key)
-      const reg = boundary.registerCleanup(() => {
-        if (retainRef.current?.release === release) retainRef.current = null
-        release()
-      })
-      retainRef.current = { boundary, retainFn: retainSessionDoc, keyId, release, reg }
-    }
-    return () => { if (!boundary.isHidden()) releaseCurrent() }
-  }, [boundary, retainSessionDoc, key])
+  }, [boundary, retainSessionDoc, key, release])
 
   return useKeyedHostSubscription(
     port, key, port.subscribeSessionDoc, port.getSessionDocState, EMPTY_SESSION_DOC, EMPTY_SESSION_DOC_SNAPSHOT,
@@ -126,20 +112,16 @@ export function usePluginSessionDocState<T = unknown>(
 ): PluginDocState<T> {
   const ctx = useRequiredPluginContextBase()
   const port: PluginClientDocsPort = usePluginClientHost()
-  const optsObj = typeof conversationIdOrOptions === 'object' && conversationIdOrOptions !== null ? conversationIdOrOptions : undefined
-  const pluginId = optsObj?.pluginId ?? ctx.pluginId
-  const conversationId = typeof conversationIdOrOptions === 'number' ? conversationIdOrOptions : (optsObj?.conversationId ?? ctx.conversationId)
+  const options = typeof conversationIdOrOptions === 'number' ? { conversationId: conversationIdOrOptions } : conversationIdOrOptions
+  const pluginId = options?.pluginId ?? ctx.pluginId
+  const conversationId = options?.conversationId ?? ctx.conversationId
   const hasTarget = conversationId !== undefined && docName !== ''
-  const raw = usePluginSessionDocDiagnostics(docName, { pluginId, ...(conversationId !== undefined ? { conversationId } : {}) })
+  const raw = usePluginSessionDocDiagnostics(docName, { pluginId, conversationId })
   const retry = useCallback((): void => {
     if (hasTarget) port.retrySessionDoc?.({ pluginId, docName, conversationId })
   }, [hasTarget, port, pluginId, docName, conversationId])
 
-  return useMemo<PluginDocState<T>>(() => {
-    if (!hasTarget) return { data: undefined, status: 'ready', retry }
-    if (raw.error !== undefined) return { data: undefined, status: 'error', error: raw.error, retry }
-    return raw.hasValue ? { data: raw.value as T | undefined, status: 'ready', retry } : { data: undefined, status: 'loading', retry }
-  }, [hasTarget, raw.error, raw.hasValue, raw.value, retry])
+  return useDocState<T>(!hasTarget || raw.hasValue, raw.error === undefined ? raw.value : undefined, raw.error, retry)
 }
 
 export const usePluginSessionDoc = <T = unknown>(

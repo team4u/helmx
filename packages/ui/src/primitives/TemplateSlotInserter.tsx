@@ -1,12 +1,13 @@
 /**
  * Built-in `{{...}}` template slot builder popover & `{{` quick-pick menu (Fast Refresh compliant).
  */
-import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent, type ReactNode } from 'react'
+import { useId, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent, type ReactNode } from 'react'
 import type { TemplateSlotFormat } from '@helmx/protocol/browser'
 import { useUiTranslator } from '../ui-locale-context.js'
 import { Button } from './Button.js'
 import { Input } from './Input.js'
 import { Popover, PopoverAnchor, PopoverContent, PopoverHeader, PopoverItem, PopoverPortal, PopoverTrigger } from './Popover.js'
+import { isImeComposingEvent, useSelectOnOpen } from './primitive-helpers.js'
 import type { usePopoverOptions } from './roving-nav.js'
 import { Select, type SelectOption } from './Select.js'
 import {
@@ -72,11 +73,7 @@ export function TemplateSlotBuilderPopover({
     }) ?? activePreset.syntaxHint
   ), [activePreset, effectivePresetId, name, defaultValue, enumOptionsText])
 
-  useEffect(() => {
-    if (!open) return
-    const timer = setTimeout(() => { nameInputRef.current?.focus(); nameInputRef.current?.select() }, 0)
-    return () => clearTimeout(timer)
-  }, [open])
+  useSelectOnOpen(open, nameInputRef)
 
   const handleApply = (): void => {
     if (previewToken === null) return
@@ -86,7 +83,7 @@ export function TemplateSlotBuilderPopover({
   }
   const handleCancel = (): void => { onOpenChange(false); onCancelFocusEditor?.() }
   const handleInputKeyDown = (event: KeyboardEvent<HTMLInputElement>): void => {
-    if (event.nativeEvent.isComposing || event.keyCode === 229) return
+    if (isImeComposingEvent(event)) return
     if (event.key === 'Enter') { event.preventDefault(); event.stopPropagation(); if (previewToken !== null) handleApply() }
     else if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); handleCancel() }
   }

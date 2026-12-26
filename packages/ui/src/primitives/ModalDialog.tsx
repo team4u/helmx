@@ -75,13 +75,6 @@ export interface ModalDialogProps extends Omit<ModalShellProps, 'windowControls'
   children: ReactNode
 }
 
-const SIZE_CLASS: Record<ModalDialogSize, string> = {
-  sm: 'helmx-modal-sm',
-  md: 'helmx-modal-md',
-  lg: 'helmx-modal-lg',
-  fullscreen: 'helmx-modal-fullscreen',
-}
-
 const FIRST_FIELD_SELECTOR = [
   'input:not([type="hidden"]):not([readonly])',
   'textarea:not([readonly])',
@@ -102,35 +95,38 @@ function findMinimizedRestoreButton(windowId: string): HTMLButtonElement | null 
   )
 }
 
-function renderShell(props: ModalDialogProps, close: ReactNode, windowControls?: ReactNode): ReactNode {
-  const { title, description } = props
+function renderShell(props: ModalDialogProps, closeLabel: string, windowControls?: ReactNode, windowMode?: ModalWindowMode): ReactNode {
+  const { title, description, closeDisabled, onClose } = props
+  const nonModal = windowMode && windowMode !== 'modal' && windowMode !== 'fullscreen'
+  const close = <IconButton icon="x" size="sm" label={closeLabel} disabled={closeDisabled}
+    onMouseDown={nonModal ? keepPointerFocus : undefined} onClick={windowMode ? onClose : undefined} />
   return (
     <ModalShell
       {...props}
       title={<DialogTitle className="helmx-modal-title">{title}</DialogTitle>}
       description={hasRenderable(description) ? <DialogDescription className="helmx-modal-desc">{description}</DialogDescription> : undefined}
       windowControls={windowControls}
-      close={close}
+      close={windowMode ? close : <DialogClose asChild>{close}</DialogClose>}
     />
   )
 }
 
+function keepPointerFocus(event: { preventDefault(): void }) {
+  event.preventDefault()
+}
+
 function modalContentProps(
   props: ModalDialogProps,
-  sizeClass: string,
+  size: ModalDialogSize | 'docked',
   contentRef: { current: HTMLDivElement | null },
   modalSurface = true,
 ): DialogContentProps {
   const { onSubmit } = props
   return {
-    className: joinClass('helmx-modal', sizeClass, props.className),
+    className: joinClass('helmx-modal', `helmx-modal-${size}`, props.className),
     'aria-label': props['aria-label'],
     ...(hasRenderable(props.description) ? {} : { 'aria-describedby': undefined }),
-    onOpenAutoFocus(event) {
-      if (props.onOpenAutoFocus !== undefined) {
-        props.onOpenAutoFocus(event)
-        return
-      }
+    onOpenAutoFocus: props.onOpenAutoFocus ?? (event => {
       event.preventDefault()
       const content = contentRef.current
       if (!modalSurface || content === null) return
@@ -139,7 +135,7 @@ function modalContentProps(
         : undefined
       const field = fields && Array.from(fields).find((element) => !element.matches(':disabled') && isElementVisiblyFocusable(element))
       ;(field ?? content).focus({ preventScroll: true })
-    },
+    }),
     onKeyDown: !modalSurface || onSubmit === undefined ? undefined : (event) => {
       if (event.defaultPrevented || event.key !== 'Enter' || event.shiftKey || event.altKey || event.ctrlKey === event.metaKey || isImeComposingEvent(event)) return
       // Leave the shortcut to the innermost dialog, including portalled children.
@@ -239,39 +235,32 @@ function DockableModalDialog(props: ModalDialogProps): ReactNode {
   } = props
   const resolvedTitleText = (windowTitle?.trim() || extractModalWindowTitleText(title)).trim()
   const windowMeta = { title, statusTone: props.windowStatusTone, titleText: resolvedTitleText, icon, closeDisabled, onClose, allowDock, allowMinimize, windowSize: size }
-  const optionsRef = useRef({ windowMeta, defaultWindowMode })
-  optionsRef.current = { windowMeta, defaultWindowMode }
+  const registration = useRef({ windowMeta, defaultWindowMode })
+  registration.current = { windowMeta, defaultWindowMode }
   const [fallbackMode, setFallbackMode] = useState<ModalWindowMode>(defaultWindowMode === 'fullscreen' ? 'fullscreen' : 'modal')
   if (!open || savedWindow.current?.id !== windowId) savedWindow.current = null
 
   useIsomorphicLayoutEffect(() => {
-    const inRightPane = Boolean(anchorRef.current?.closest('[data-helmx-panel="split"], .helmx-right-pane'))
-    setInsideRightStage(inRightPane)
-    if (!open || registry === null) return
-    const { windowMeta: meta, defaultWindowMode: initial } = optionsRef.current
-    const nonDock = meta.windowSize === 'fullscreen' ? 'fullscreen' : 'modal'
+    if (!open || !registry) return
+    const split = Boolean(anchorRef.current?.closest('[data-helmx-panel="split"], .helmx-right-pane'))
+    setInsideRightStage(split)
+    const { windowMeta: meta, defaultWindowMode: initial } = registration.current
+    const fallback = meta.windowSize === 'fullscreen' ? 'fullscreen' : 'modal'
+    const allowed = <M extends ModalWindowMode>(mode: M) => split && mode === 'docked' ? fallback : mode
     const saved = savedWindow.current
-    const candidate = saved?.mode ?? initial
-    const restore = saved?.restoreMode ?? initial
-    registry.register(windowId,
-      { ...meta, allowDock: meta.allowDock && !inRightPane },
-      inRightPane && candidate === 'docked' ? nonDock : candidate,
-      inRightPane && restore === 'docked' ? nonDock : restore,
-    )
+    registry.register(windowId, { ...meta, allowDock: meta.allowDock && !split },
+      allowed(saved?.mode ?? initial), allowed(saved?.restoreMode ?? initial))
     return () => {
-      if (openRef.current) {
-        const latest = registry.getEntry(windowId)
-        if (latest !== undefined) savedWindow.current = { id: windowId, mode: latest.mode, restoreMode: latest.restoreMode }
-      }
+      const latest = registry.getEntry(windowId)
+      if (openRef.current && latest) savedWindow.current = { id: windowId, mode: latest.mode, restoreMode: latest.restoreMode }
       registry.unregister(windowId)
     }
   }, [open, registry, windowId])
 
   useIsomorphicLayoutEffect(() => {
-    if (open && registry !== null) {
-      const inRightPane = Boolean(anchorRef.current?.closest('[data-helmx-panel="split"], .helmx-right-pane'))
-      registry.updateMeta(windowId, { ...optionsRef.current.windowMeta, allowDock: allowDock && !inRightPane })
-    }
+    if (!open || !registry) return
+    const split = Boolean(anchorRef.current?.closest('[data-helmx-panel="split"], .helmx-right-pane'))
+    registry.updateMeta(windowId, { ...windowMeta, allowDock: allowDock && !split })
   }, [open, registry, windowId, title, resolvedTitleText, icon, props.windowStatusTone, closeDisabled, onClose, allowDock, allowMinimize, size])
 
   const entry = snap.entries.find((e) => e.id === windowId)
@@ -364,7 +353,6 @@ function DockableModalDialog(props: ModalDialogProps): ReactNode {
     }
   }
 
-  const keepPointerFocus = (event: { preventDefault(): void }) => event.preventDefault()
   const preserveFocus = !isModalSurface ? keepPointerFocus : undefined
   const showFullscreenToggle = isFloating || size !== 'fullscreen'
   const maximized = isFloating ? geometry.maximized : effectiveMode === 'fullscreen'
@@ -373,7 +361,6 @@ function DockableModalDialog(props: ModalDialogProps): ReactNode {
     else requestMode(maximized ? 'modal' : 'fullscreen')
   }
   const titleLabel = props['aria-label'] || resolvedTitleText || t(uiCopy.restoreWindow)
-  const closeButton = <IconButton icon="x" size="sm" label={closeLabel} disabled={closeDisabled} onMouseDown={preserveFocus} onClick={onClose} />
   const windowControls = canMinimize || canDock || showFullscreenToggle ? (
     <span className="helmx-modal-window-controls">
       {canMinimize && <IconButton icon="minus" size="sm" label={t(uiCopy.minimizeWindow)} disabled={closeDisabled}
@@ -394,13 +381,13 @@ function DockableModalDialog(props: ModalDialogProps): ReactNode {
       )}
     </span>
   ) : undefined
-  const contentSizeClass = isDocked ? 'helmx-modal-docked' : isEffectiveFullscreen ? 'helmx-modal-fullscreen' : SIZE_CLASS[size]
-  const contentProps = modalContentProps(props, contentSizeClass, contentRef, isModalSurface)
+  const contentSize = isDocked ? 'docked' : isEffectiveFullscreen ? 'fullscreen' : size
+  const contentProps = modalContentProps(props, contentSize, contentRef, isModalSurface)
   const shell = (
     <>
       <Activity mode={hidden ? 'hidden' : 'visible'}>
         <div className="helmx-modal-main-content">
-          {renderShell(props, closeButton, windowControls)}
+          {renderShell(props, closeLabel, windowControls, effectiveMode)}
         </div>
       </Activity>
       {isFloating && !maximized && RESIZE_EDGES.map((edge) => <div key={edge} data-window-resize={edge} aria-hidden="true" />)}
@@ -492,15 +479,11 @@ function StandardModalDialog(props: ModalDialogProps): ReactNode {
           <DialogContent
             ref={contentRef}
             tabIndex={-1}
-            {...modalContentProps(props, SIZE_CLASS[size], contentRef)}
+            {...modalContentProps(props, size, contentRef)}
             onPointerDownOutside={(event) => { if (closeDisabled) event.preventDefault() }}
             onInteractOutside={(event) => { if (closeDisabled) event.preventDefault() }}
           >
-            {renderShell(props, (
-              <DialogClose asChild>
-                <IconButton icon="x" size="sm" label={closeLabel} disabled={props.closeDisabled} />
-              </DialogClose>
-            ))}
+            {renderShell(props, closeLabel)}
           </DialogContent>
         </DialogOverlay>
       </DialogPortal>

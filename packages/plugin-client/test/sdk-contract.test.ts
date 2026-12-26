@@ -85,19 +85,19 @@ function createReactiveHostPort(init: PortStateInit = {}) {
   const pluginDocs = createKeyedReactivePort<string, unknown>(Object.entries(init.pluginDocs ?? { 'p1/state': { ok: 1 } }))
 
   const port = makeStubHostPort({
-    getAuthenticated: () => auth.get(), subscribeAuthenticated: (l: () => void) => auth.subscribe(l),
+    getAuthenticated: auth.get, subscribeAuthenticated: auth.subscribe,
     getTheme: () => prefs.get().theme, subscribePrefs: (l: () => void) => prefs.subscribe(l),
     getLocale: init.locale === null ? undefined : () => prefs.get().locale ?? 'en',
     getTranslate: init.translate === null ? undefined : () => (t: Parameters<SDK.LocaleTranslator>[0]) => resolveLocalizedText(t, prefs.get().locale ?? 'en'),
     getNodes: undefined, subscribeNodes: undefined,
-    getConversations: () => convs.get(), subscribeConversations: (l: () => void) => convs.subscribe(l),
-    getConversationSummary: (id: number) => summaries.get(id), subscribeConversationSummary: (id: number, l: () => void) => summaries.subscribe(id, l),
-    getConversationDetail: (id: number) => details.get(id), subscribeConversationDetail: (id: number, l: () => void) => details.subscribe(id, l),
-    getConversationLive: (id: number) => lives.get(id), subscribeConversationLive: (id: number, l: () => void) => lives.subscribe(id, l),
+    getConversations: convs.get, subscribeConversations: convs.subscribe,
+    getConversationSummary: summaries.get, subscribeConversationSummary: summaries.subscribe,
+    getConversationDetail: details.get, subscribeConversationDetail: details.subscribe,
+    getConversationLive: lives.get, subscribeConversationLive: lives.subscribe,
     getConversationPendingAsks: (id: number) => asksByConv.get(id) ?? EMPTY_ASKS,
-    getLoadError: (k: string) => loadErrors.get(k), subscribeLoadError: (k: string, l: () => void) => loadErrors.subscribe(k, l),
-    getPluginsSnapshot: () => plugins.get(), subscribePlugins: (l: () => void) => plugins.subscribe(l),
-    getPluginDocValue: (k: string) => pluginDocs.get(k), subscribePluginDoc: (k: string, l: () => void) => pluginDocs.subscribe(k, l),
+    getLoadError: loadErrors.get, subscribeLoadError: loadErrors.subscribe,
+    getPluginsSnapshot: plugins.get, subscribePlugins: plugins.subscribe,
+    getPluginDocValue: pluginDocs.get, subscribePluginDoc: pluginDocs.subscribe,
     ensurePluginDoc: (pluginId: string, docName: string) => { log.docs.push({ pluginId, docName }); return Promise.resolve({ ok: 1 }) },
     getPluginSessionDoc: (pluginId: string, docName: string, conversationId: number) => { log.docs.push({ pluginId, docName, conversationId }); return Promise.resolve({ session: true }) },
     getSessionDocState: (key: SDK.PluginSessionDocKey) => ({ hasValue: true, deleted: false, connected: true, value: { key: `${key.pluginId}/${key.docName}/${key.conversationId}` } }),
@@ -185,10 +185,11 @@ test('hooks fetch through port, auto-ensure missing docs, inherit session conv, 
 })
 
 test('useHostModels / useHostNodes / useHostProfiles: absent/SSR undefined, honest three-state, isolated', async () => {
-  let absentModels: SDK.HostModelsSlice | undefined = { models: [] }, absentNodes: SDK.HostNodesSlice | undefined = [], absentProfiles: SDK.HostProfilesSlice | undefined = []
-  await withMountedRoot(withHost(createReactiveHostPort().port, e(() => {
-    absentModels = SDK.useHostModels(); absentNodes = SDK.useHostNodes(); absentProfiles = SDK.useHostProfiles(); return null
-  })), () => { assert.ok(absentModels === undefined && absentNodes === undefined && absentProfiles === undefined) })
+  const EmptyCatalogProbe = () => {
+    assert.deepEqual([SDK.useHostModels(), SDK.useHostNodes(), SDK.useHostProfiles()], [undefined, undefined, undefined])
+    return null
+  }
+  await withMountedRoot(withHost(createReactiveHostPort().port, e(EmptyCatalogProbe)), () => {})
 
   const entries: ReadonlyArray<SDK.HostModelEntry> = [
     { id: 'openai/gpt-4o', provider: 'openai', modelId: 'gpt-4o', available: true, thinkingLevels: ['off', 'high'] },
@@ -205,16 +206,13 @@ test('useHostModels / useHostNodes / useHostProfiles: absent/SSR undefined, hone
   const profilesCell = createReactivePort<SDK.HostProfilesSlice | undefined>([assistantProfile])
   const reactive = createReactiveHostPort({
     overrides: {
-      getModels: () => modelsCell.get(), subscribeModels: (l) => modelsCell.subscribe(l),
-      getNodes: () => nodesCell.get(), subscribeNodes: (l) => nodesCell.subscribe(l),
-      getProfiles: () => profilesCell.get(), subscribeProfiles: (l) => profilesCell.subscribe(l),
+      getModels: modelsCell.get, subscribeModels: modelsCell.subscribe,
+      getNodes: nodesCell.get, subscribeNodes: nodesCell.subscribe,
+      getProfiles: profilesCell.get, subscribeProfiles: profilesCell.subscribe,
     },
   })
 
-  let ssrNodes: SDK.HostNodesSlice | undefined = [localNode], ssrProfiles: SDK.HostProfilesSlice | undefined = [assistantProfile]
-  renderToString(withHost(reactive.port, e(() => { ssrNodes = SDK.useHostNodes(); ssrProfiles = SDK.useHostProfiles(); return null })))
-  assert.ok(ssrNodes === undefined && ssrProfiles === undefined)
-
+  renderToString(withHost(reactive.port, e(EmptyCatalogProbe)))
   nodesCell.set(undefined); profilesCell.set(undefined)
   const renders = { models: 0, nodes: 0, profiles: 0 }
   const seen: { models?: SDK.HostModelsSlice; nodes?: SDK.HostNodesSlice; profiles?: SDK.HostProfilesSlice } = {}

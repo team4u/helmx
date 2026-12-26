@@ -11,10 +11,11 @@ import {
 } from '@helmx/ui'
 import { useHostModels } from '../conversation-hooks.js'
 import { usePluginClientHost } from '../host-port.js'
+import { resolveEffectiveThinkingLevel } from '../thinking-level.js'
 import { usePanelShortcut } from './pane-shortcut.js'
 import {
   EMPTY_TIERS, MODEL_PICKER_COPY, formatModelPickerCopy, formatModelRowDisplay,
-  isAgentTurnModelEntry, isAgentTurnTierEntry, resolveEffectiveThinkingLevel,
+  isAgentTurnModelEntry, isAgentTurnTierEntry,
   useModelPickerState,
   type ModelPickerControlProps, type ModelPickerInitialMode, type ModelPickerNextTurnMode,
   type ModelPickerPresetScopeMode, type ModelPickerSize, type ModelPickerVariant,
@@ -187,7 +188,7 @@ export function ModelPickerControl(props: ModelPickerControlProps) {
     return (
       <div
         key={id} id={optionIdFor(idx)} role="option" tabIndex={-1} aria-selected={isCurrent}
-        ref={node => state.setItemRef(idx, node)} data-current={isCurrent || undefined}
+        ref={state.getItemRef(idx)} data-current={isCurrent || undefined}
         data-execution-mode={agentTurn ? 'agent_turn' : undefined}
         className={`popover-item composer-model-row${idx === state.activeIndex ? ' popover-item-active' : ''}`}
         onMouseEnter={event => state.hoverItem(idx, event)}

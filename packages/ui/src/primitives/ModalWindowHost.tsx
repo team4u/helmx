@@ -21,13 +21,10 @@ import {
   useModalWindowRegistry,
   useModalWindowSnapshot,
   type ModalWindowEntry,
+  type ModalWindowRegistryOptions,
 } from './modal-window-model.js'
 
-export interface ModalWindowProviderProps {
-  canDock?: boolean
-  initialDockRatio?: number
-  onDockActivate?: () => void
-  onDockRatioCommit?: (ratio: number) => void
+export interface ModalWindowProviderProps extends ModalWindowRegistryOptions {
   registry?: ModalWindowRegistry
   hideFloatingWindows?: boolean
   children: ReactNode
@@ -72,8 +69,6 @@ export function ModalDockStageSlot({ ariaLabel, resizeHint }: ModalDockStageSlot
   const registry = useModalWindowRegistry()
   const snap = useModalWindowSnapshot()
   const activePointerIdRef = useRef<number | null>(null)
-  const latestRatioRef = useRef(snap.dockRatio)
-  latestRatioRef.current = snap.dockRatio
 
   if (registry === null || !snap.canDock || snap.dockedEntry === null) return null
 
@@ -89,25 +84,21 @@ export function ModalDockStageSlot({ ariaLabel, resizeHint }: ModalDockStageSlot
       }
     }
     registry.setResizingDock(false)
-    registry.commitDockRatio(latestRatioRef.current)
+    registry.commitDockRatio(registry.getSnapshot().dockRatio)
   }
 
   const handleKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
-    const next =
-      event.key === 'ArrowLeft'
-        ? stepModalDockRatio(snap.dockRatio, MODAL_DOCK_RATIO_STEP)
-        : event.key === 'ArrowRight'
-          ? stepModalDockRatio(snap.dockRatio, -MODAL_DOCK_RATIO_STEP)
-          : event.key === 'Home'
-            ? MIN_MODAL_DOCK_RATIO
-            : event.key === 'End'
-              ? MAX_MODAL_DOCK_RATIO
-              : event.key === 'Enter' || event.key === '0'
-                ? DEFAULT_MODAL_DOCK_RATIO
-                : null
-    if (next === null) return
+    const shortcuts: Record<string, number> = {
+      ArrowLeft: stepModalDockRatio(snap.dockRatio, MODAL_DOCK_RATIO_STEP),
+      ArrowRight: stepModalDockRatio(snap.dockRatio, -MODAL_DOCK_RATIO_STEP),
+      Home: MIN_MODAL_DOCK_RATIO,
+      End: MAX_MODAL_DOCK_RATIO,
+      Enter: DEFAULT_MODAL_DOCK_RATIO,
+      '0': DEFAULT_MODAL_DOCK_RATIO,
+    }
+    const next = shortcuts[event.key]
+    if (typeof next !== 'number') return
     event.preventDefault()
-    latestRatioRef.current = next
     registry.commitDockRatio(next)
   }
 
@@ -141,17 +132,12 @@ export function ModalDockStageSlot({ ariaLabel, resizeHint }: ModalDockStageSlot
           if (activePointerIdRef.current === null || event.pointerId !== activePointerIdRef.current) return
           const w = typeof window !== 'undefined' ? window.innerWidth : 0
           if (w <= 0) return
-          const next = clampModalDockRatio((w - event.clientX) / w)
-          latestRatioRef.current = next
-          registry.setDockRatio(next)
+          registry.setDockRatio((w - event.clientX) / w)
         }}
         onPointerUp={(e: PointerEvent<HTMLDivElement>) => { if (e.pointerId === activePointerIdRef.current) finishDrag(e.currentTarget, e.pointerId) }}
         onPointerCancel={(e: PointerEvent<HTMLDivElement>) => { if (e.pointerId === activePointerIdRef.current) finishDrag(e.currentTarget, e.pointerId) }}
         onLostPointerCapture={(e) => finishDrag(e.currentTarget, null)}
-        onDoubleClick={() => {
-          latestRatioRef.current = DEFAULT_MODAL_DOCK_RATIO
-          registry.commitDockRatio(DEFAULT_MODAL_DOCK_RATIO)
-        }}
+        onDoubleClick={() => registry.commitDockRatio(DEFAULT_MODAL_DOCK_RATIO)}
         onKeyDown={handleKeyDown}
       />
       <div className="helmx-modal-dock-slot" aria-hidden="true" />

@@ -2,13 +2,13 @@
  * Shared working directory / file form control (`DirectoryInput`).
  * Exports only the component and its props type (Fast Refresh compliant).
  */
-import { useContext, useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react'
+import { useContext, useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react'
 import type { HelmxLocale } from '@helmx/protocol/browser'
 import { Button, Input } from '@helmx/ui'
 import { PluginClientHostContext, type PluginClientNodesPort } from '../host-port.js'
 import { usePluginLocale } from '../i18n.js'
 import { useResolvedCopy } from '../internal/hooks.js'
-import { DirectoryPickerModal } from './DirectoryPickerModal.js'
+import { DirectoryPicker } from './DirectoryPickerModal.js'
 import {
   DIRECTORY_PICKER_COPY, resolveBrowseNodeTarget, resolveBrowseNodeTooltip,
   type DirectoryPickerCopy, type DirectoryPickerMode,
@@ -52,41 +52,23 @@ export function DirectoryInput({
   const nodes = useOptionalHostNodes()
   const [pickerOpen, setPickerOpen] = useState(false)
   const inputRef = useRef<HTMLInputElement | null>(null)
-  const triggerRef = useRef<HTMLButtonElement | null>(null)
   const shouldFocusInputOnCloseRef = useRef(false)
 
   const copy = useResolvedCopy(DIRECTORY_PICKER_COPY, localeProp ?? hostLocale, copyOverride)
   const effectiveListDirs = listDirsProp ?? hostPort?.listNodeDirs
-  const browseTarget = useMemo(
-    () => resolveBrowseNodeTarget(nodeId, nodes, { hasListDirs: effectiveListDirs !== undefined }),
-    [nodeId, nodes, effectiveListDirs],
-  )
-  const defaultBrowseAria = mode === 'file' ? copy.browseFileAria : copy.browseAria
+  const browseTarget = resolveBrowseNodeTarget(nodeId, nodes, { hasListDirs: effectiveListDirs !== undefined })
+  const browseAria = browseAriaLabel ?? (mode === 'file' ? copy.browseFileAria : copy.browseAria)
   const canBrowseNow = !disabled && !readOnly && browseDisabledReason === undefined && browseTarget.canBrowse
-  const browseTitle = useMemo(
-    () => resolveBrowseNodeTooltip(browseTarget, copy, browseAriaLabel ?? defaultBrowseAria),
-    [browseTarget, copy, browseAriaLabel, defaultBrowseAria],
-  )
+  const browseTitle = browseDisabledReason ?? resolveBrowseNodeTooltip(browseTarget, copy, browseAria)
 
   useEffect(() => { if (!canBrowseNow) setPickerOpen(false) }, [canBrowseNow])
   useEffect(() => { setPickerOpen(false) }, [resetKey])
-
   useEffect(() => {
-    if (pickerOpen || !shouldFocusInputOnCloseRef.current) return
-    shouldFocusInputOnCloseRef.current = false
-    const focusInput = (): void => {
-      const input = inputRef.current
-      if (input !== null && input.isConnected && !input.disabled) input.focus({ preventScroll: true })
+    if (pickerOpen) shouldFocusInputOnCloseRef.current = false
+    else if (shouldFocusInputOnCloseRef.current) {
+      shouldFocusInputOnCloseRef.current = false
+      inputRef.current?.focus({ preventScroll: true })
     }
-    focusInput()
-    if (typeof window === 'undefined') return
-    const timer = window.setTimeout(() => {
-      const active = typeof document !== 'undefined' ? document.activeElement : null
-      if (active === null || active === document.body || active === document.documentElement || active === triggerRef.current) {
-        focusInput()
-      }
-    }, 0)
-    return () => window.clearTimeout(timer)
   }, [pickerOpen])
 
   return (
@@ -98,18 +80,22 @@ export function DirectoryInput({
         value={value} onChange={(event) => onChange(event.target.value)} onKeyDown={onKeyDown}
       />
       <Button
-        ref={triggerRef} type="button" size={size} icon={mode === 'file' ? 'file' : 'folder-open'}
-        className="cwd-picker-trigger" disabled={!canBrowseNow} title={browseDisabledReason ?? browseTitle}
-        aria-label={browseAriaLabel ?? defaultBrowseAria} onClick={() => setPickerOpen(true)}
+        type="button" size={size} icon={mode === 'file' ? 'file' : 'folder-open'}
+        className="cwd-picker-trigger" disabled={!canBrowseNow} title={browseTitle}
+        aria-label={browseAria} onClick={() => setPickerOpen(true)}
       >
         {browseLabel ?? copy.browse}
       </Button>
-      <DirectoryPickerModal
-        open={pickerOpen} inline={inline} mode={mode} nodeId={browseTarget.nodeId} initialPath={value}
-        locale={localeProp} copy={copyOverride} listDirs={listDirsProp}
+      {pickerOpen && <DirectoryPicker
+        inline={inline} mode={mode} nodeId={browseTarget.nodeId} initialPath={value}
+        copy={copy} listDirs={effectiveListDirs}
+        onCloseAutoFocus={event => {
+          // A selection already moved focus to the input. Ordinary dismissals return to Browse.
+          if (inputRef.current && inputRef.current === document.activeElement) event.preventDefault()
+        }}
         onClose={() => setPickerOpen(false)}
         onSelect={(dir) => { shouldFocusInputOnCloseRef.current = true; setPickerOpen(false); onChange(dir) }}
-      />
+      />}
     </div>
   )
 }

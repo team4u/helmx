@@ -5,7 +5,7 @@ import { uiCopy } from '../ui-copy.js'
 import { joinClass } from '../join-class.js'
 import { hasRenderable } from '../has-renderable.js'
 import { Button } from './Button.js'
-import { isImeComposingEvent } from './primitive-helpers.js'
+import { isPlainNavKey } from './roving-nav.js'
 
 export type StackDirection = 'vertical' | 'horizontal'
 export type StackGap = 'none' | 'xs' | 'sm' | 'md' | 'lg' | 'xl'
@@ -21,11 +21,6 @@ export interface StackProps extends React.ComponentPropsWithoutRef<'div'> {
   inline?: boolean
 }
 
-const DIRECTION_CLASS: Record<StackDirection, string> = { vertical: 'helmx-stack-vertical', horizontal: 'helmx-stack-horizontal' }
-const GAP_CLASS: Record<StackGap, string> = { none: 'helmx-stack-gap-none', xs: 'helmx-stack-gap-xs', sm: 'helmx-stack-gap-sm', md: 'helmx-stack-gap-md', lg: 'helmx-stack-gap-lg', xl: 'helmx-stack-gap-xl' }
-const ALIGN_CLASS: Record<StackAlign, string> = { start: 'helmx-stack-align-start', center: 'helmx-stack-align-center', end: 'helmx-stack-align-end', stretch: 'helmx-stack-align-stretch', baseline: 'helmx-stack-align-baseline' }
-const JUSTIFY_CLASS: Record<StackJustify, string> = { start: 'helmx-stack-justify-start', center: 'helmx-stack-justify-center', end: 'helmx-stack-justify-end', between: 'helmx-stack-justify-between' }
-
 export const Stack = React.forwardRef<HTMLDivElement, StackProps>(function Stack(
   { direction = 'vertical', gap = 'sm', align, justify, wrap = false, inline = false, className, children, ...rest },
   ref,
@@ -36,10 +31,10 @@ export const Stack = React.forwardRef<HTMLDivElement, StackProps>(function Stack
       className={joinClass(
         'helmx-stack',
         inline ? 'helmx-stack-inline' : undefined,
-        DIRECTION_CLASS[direction],
-        GAP_CLASS[gap],
-        align ? ALIGN_CLASS[align] : undefined,
-        justify ? JUSTIFY_CLASS[justify] : undefined,
+        `helmx-stack-${direction}`,
+        `helmx-stack-gap-${gap}`,
+        align && `helmx-stack-align-${align}`,
+        justify && `helmx-stack-justify-${justify}`,
         wrap ? 'helmx-stack-wrap' : undefined,
         className,
       )}
@@ -73,7 +68,7 @@ export function BatchBar({
       data-selected-count={selectedCount}
       onKeyDown={(e) => {
         onKeyDown?.(e)
-        if (e.defaultPrevented || isImeComposingEvent(e) || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return
+        if (!isPlainNavKey(e)) return
         if (e.key === 'Escape' && onExit && !exitDisabled) {
           e.preventDefault()
           e.stopPropagation()

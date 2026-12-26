@@ -13,7 +13,7 @@ import {
   useContextMenuTrigger,
 } from '../src/index.js'
 import {
-  actClick, actKey, actMouse, actRender, assertExcludesAll, assertIncludesAll, makeRect, mustQuery, resetHappyDom, withMountedRoot,
+  checkRovingGrid, actClick, actKey, actMouse, actRender, assertExcludesAll, assertIncludesAll, makeRect, mustQuery, resetHappyDom, withMountedRoot,
 } from './helpers/dom-harness.js'
 
 afterEach(() => resetHappyDom())
@@ -134,14 +134,7 @@ test('TriageCard: click delegation, text selection guard, Mod+Enter split, and 4
       assert.deepEqual([grid.querySelectorAll(TRIAGE_CARD_SELECTOR).length, triggers.length, actions.length], [3, 3, 3])
       const rects = [makeRect({ left: 0, top: 0, width: 120, height: 60 }), makeRect({ left: 160, top: 0, width: 120, height: 60 }), makeRect({ left: 160, top: 80, width: 120, height: 60 })]
       triggers.forEach((b, i) => { b.getBoundingClientRect = () => rects[i]! })
-      assert.ok(triggers[0]!.tabIndex === 0 && triggers[1]!.tabIndex === -1 && triggers[2]!.tabIndex === -1 && actions.every((b) => b.tabIndex === -1))
-
-      await actRender(() => triggers[0]!.focus())
-      await actKey(triggers[0]!, 'ArrowRight'); assert.ok(document.activeElement === actions[0])
-      await actKey(actions[0]!, 'ArrowLeft'); assert.ok(document.activeElement === triggers[0])
-      await actKey(triggers[0]!, 'ArrowRight'); await actKey(actions[0]!, 'ArrowRight'); assert.ok(document.activeElement === triggers[1])
-      await actKey(triggers[1]!, 'ArrowDown'); assert.ok(document.activeElement === triggers[2])
-      await actKey(triggers[2]!, 'ArrowUp'); assert.ok(document.activeElement === triggers[1])
+      await checkRovingGrid(triggers, actions)
       const staticTriggers = [...host.querySelectorAll<HTMLButtonElement>(`[data-testid="static-grid"] ${TRIAGE_CARD_TRIGGER_SELECTOR}`)]
       assert.ok(staticTriggers.length === 2 && staticTriggers.every((b) => b.tabIndex === 0))
     },

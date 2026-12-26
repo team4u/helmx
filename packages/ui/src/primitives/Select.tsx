@@ -10,6 +10,7 @@ import { useListKeyboardNav } from './roving-nav.js'
 import {
   isImeComposingEvent,
   useOverlayChildStyle,
+  useOpenState,
   type MultiSelectChangeEvent,
   type SelectChangeEvent,
   type SelectOption,
@@ -88,13 +89,13 @@ function optionContent(option: SelectOption, radix = false) {
 function useSharedSelectState<T extends string>(props: SelectProps<T>, onClose?: () => void) {
   const t = useUiTranslator()
   const control = useChoiceControlProps(props)
-  const [internalOpen, setInternalOpen] = useState(false)
-  const isOpen = props.open ?? internalOpen
-  const handleOpenChange = (nextOpen: boolean) => {
-    if (props.open === undefined) setInternalOpen(nextOpen)
-    if (!nextOpen) onClose?.()
-    props.onOpenChange?.(nextOpen)
-  }
+  const [isOpen, handleOpenChange] = useOpenState({
+    open: props.open,
+    onOpenChange(next) {
+      if (!next) onClose?.()
+      props.onOpenChange?.(next)
+    },
+  })
   const { options, value, multiple, size, direction, className, style } = props
   const values = useMemo(() => multiple ? Array.from(value ?? []) : [value], [multiple, value])
   const selected = values[0]

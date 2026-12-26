@@ -77,36 +77,27 @@ export function buildResourceSelectOptions<T extends ResourceSelectItem>(
   opts: BuildResourceSelectOptionsConfig = {},
 ): ResourceSelectOption[] {
   const unsetValue = opts.unsetValue ?? ''
-  const out: ResourceSelectOption[] = []
-  const seen = new Set<string>(items.map((item) => item.id))
-
-  if (opts.allowUnset === true && opts.unsetLabel !== undefined && !seen.has(unsetValue)) {
-    out.push({ value: unsetValue, label: opts.unsetLabel })
-    seen.add(unsetValue)
-  }
-
-  const rawValues = Array.isArray(currentValue) ? currentValue : currentValue !== undefined ? [currentValue] : []
-  const missingEntries: ResourceSelectOption[] = []
-  for (const raw of rawValues) {
+  const options = items.map(({ id, label, description, disabled }) => ({
+    value: id, label,
+    ...(description !== undefined && { description }),
+    ...(disabled === true && { disabled }),
+  }))
+  const seen = new Set(options.map(option => option.value))
+  const unset = opts.allowUnset === true && opts.unsetLabel !== undefined && !seen.has(unsetValue)
+  if (unset) seen.add(unsetValue)
+  const missing: ResourceSelectOption[] = []
+  const current = typeof currentValue === 'string' ? [currentValue] : currentValue ?? []
+  for (const raw of current) {
     if (opts.allowUnset === true && raw === unsetValue) continue
-    const trimmed = raw.trim()
-    if (trimmed !== '' && !seen.has(trimmed)) {
-      seen.add(trimmed)
-      missingEntries.push({ value: trimmed, label: opts.missingLabel ? opts.missingLabel(trimmed) : trimmed })
+    const value = raw.trim()
+    if (value && !seen.has(value)) {
+      seen.add(value)
+      missing.push({ value, label: opts.missingLabel ? opts.missingLabel(value) : value })
     }
   }
-
-  if (opts.missingPosition !== 'after') out.push(...missingEntries)
-  for (const item of items) {
-    out.push({
-      value: item.id,
-      label: item.label,
-      ...(item.description !== undefined ? { description: item.description } : {}),
-      ...(item.disabled === true ? { disabled: true } : {}),
-    })
-  }
-  if (opts.missingPosition === 'after') out.push(...missingEntries)
-  return out
+  const result = opts.missingPosition === 'after' ? [...options, ...missing] : [...missing, ...options]
+  if (unset) result.unshift({ value: unsetValue, label: opts.unsetLabel! })
+  return result
 }
 
 export interface BuildEnumSelectOptionsConfig { allowUnset?: boolean; unsetValue?: string; unsetLabel?: string }
