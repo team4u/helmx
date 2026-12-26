@@ -192,7 +192,7 @@ export function Editor({ active, conversation, inbound, mobile, mode, onBack, re
     </Field>}
     <ArtifactChoices conversationId={id} value={value.artifact} disabled={busy} onChoose={artifact => update({ artifact })} />
     <Field label={t('Only this text will be returned. The full discussion stays here.', '只带回这一段，完整讨论留在原处')}>
-      <Textarea rows={6} value={value.text} disabled={busy} onChange={e => update({ text: e.target.value })} />
+      <Textarea rows={mobile ? 4 : 6} value={value.text} disabled={busy} onChange={e => update({ text: e.target.value })} />
     </Field>
     {tooLong && <Callout tone="warn">{t('Shorten the conclusion to 8,000 characters.', '请将结论缩短至 8000 字以内。')}</Callout>}
     {unavailable && <Callout tone="warn">{t('Project memory is unavailable. Restore it or uncheck the option to return only the conclusion.', '项目记忆不可用。请恢复记忆，或取消勾选后仅带回结论。')}</Callout>}
@@ -206,7 +206,7 @@ export function Editor({ active, conversation, inbound, mobile, mode, onBack, re
   </Stack>
   return <>
     {mobile ? <Dialog open onOpenChange={open => { if (!open) dismiss() }}>
-      <MobileSheet heading={<DialogTitle>{title}</DialogTitle>}><Stack gap="md">{body}<Stack direction="horizontal" justify="end" wrap>{footer}</Stack></Stack></MobileSheet>
+      <MobileSheet heading={<DialogTitle>{title}</DialogTitle>} footer={footer}>{body}</MobileSheet>
     </Dialog> : <ModalDialog open title={title} initialFocus={saved ? 'container' : 'first-field'} closeDisabled={busy} onClose={dismiss} onSubmit={submit} footer={footer}>{body}</ModalDialog>}
     {confirm && <ConfirmDialog open title={confirm === 'close' ? t('Close and keep this draft?', '保留草稿并关闭？') : t('Replace the text with this reply?', '用这条回答替换当前内容？')}
       confirmText={confirm === 'close' ? t('Keep draft', '保留草稿') : t('Replace', '替换')} cancelText={t('Keep editing', '继续编辑')}

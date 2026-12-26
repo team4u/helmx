@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { CONVERSATION_THREADS_SLOT, type ConversationSummary, type ConversationThreadAnchors } from '@helmx/protocol/browser'
-import { useHelmxSelector, useStoreActions } from '../../lib/store-context.js'
+import { useHelmxSelector, usePluginCatalogReady, useStoreActions } from '../../lib/store-context.js'
 import { matchesUiScope } from '../../lib/types.js'
 import type { TimelineItem } from '../timeline-model.js'
 
@@ -8,6 +8,7 @@ const noAnchors: readonly ConversationThreadAnchors[] = []
 
 export function useThreadView(conversation: ConversationSummary | undefined, staged: boolean, isSplit: boolean) {
   const { openTarget } = useStoreActions()
+  const catalogReady = usePluginCatalogReady()
   const enabled = useHelmxSelector(s => !!conversation && staged && s.groupedUi.pluginSlots.some(({ spec }) =>
     spec.target === CONVERSATION_THREADS_SLOT && matchesUiScope(conversation, spec.scope)))
   const requested = useHelmxSelector(({ nav: { primaryTarget } }) => staged && !isSplit && primaryTarget.kind === 'conversation' &&
@@ -19,7 +20,7 @@ export function useThreadView(conversation: ConversationSummary | undefined, sta
   }, [id, openTarget])
   const onBack = useCallback(() => select(false), [select])
   // Retiring the contribution must also restore the timeline’s read receipts and canonical URL.
-  useEffect(() => { if (!enabled && requested === 'map') onBack() }, [enabled, requested, onBack])
+  useEffect(() => { if (catalogReady && !enabled && requested === 'map') onBack() }, [catalogReady, enabled, requested, onBack])
   const [sources, setSources] = useState(noAnchors)
   const registerAnchors = useCallback((anchors: ConversationThreadAnchors) => {
     setSources(list => [...list, anchors])
