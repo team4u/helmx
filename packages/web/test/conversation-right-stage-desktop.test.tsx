@@ -158,6 +158,51 @@ describe('conversation-right-stage-desktop', () => {
     assert.deepEqual(observed?.rightStage.tabs, [wbArt])
   })
 
+  test('Markdown 预览跨分栏与覆盖层、手机后退再前进时恢复同一阅读容器的滚动位置', async () => {
+    const urls = trackObjectUrls('stage-scroll')
+    try {
+      mockViewportWidth(true)
+      await mountReal('#/settings/profiles', {
+        onFetch: (url) => url.includes('/files/content')
+          ? new Response('## Section\n\nText\n\n'.repeat(30), { headers: { 'content-type': 'text/markdown' } })
+          : undefined,
+      }, { waitForRightStage: false })
+      await act(async () => { window.location.hash = '#/settings/profiles?right=file%401%3Fpath%3DREADME.md' })
+      await waitForCondition(() => !!q('.right-stage-shell .artifact-markdown-preview'))
+      const reader = q('.right-stage-shell .preview-modal-body')!
+      const scroll = (top: number) => act(() => {
+        reader.scrollTop = top
+        reader.dispatchEvent(new Event('scroll'))
+      })
+      const overlay = '.right-stage-overlay-dialog .preview-modal-body'
+      scroll(522)
+      // Chrome loses the offset without a scroll event when the host is hidden and reparented.
+      reader.scrollTop = 0
+      await act(async () => mockViewportWidth(false))
+      await waitForCondition(() => q(overlay) === reader)
+      assert.equal(reader.scrollTop, 522)
+
+      scroll(760)
+      await act(async () => window.history.back())
+      await waitForCondition(() => q('.right-stage-shell[hidden] .preview-modal-body') === reader)
+      scroll(0)
+      await act(async () => window.history.forward())
+      await waitForCondition(() => q(overlay) === reader)
+      assert.equal(reader.scrollTop, 760)
+
+      scroll(580)
+      reader.scrollTop = 0
+      await act(async () => mockViewportWidth(true))
+      await waitForCondition(() => q('.right-stage-shell:not([hidden]) .preview-modal-body') === reader)
+      assert.equal(reader.scrollTop, 580)
+
+      scroll(0)
+      await act(async () => mockViewportWidth(false))
+      await waitForCondition(() => q(overlay) === reader)
+      assert.equal(reader.scrollTop, 0, 'a deliberate scroll to the top clears the remembered offset')
+    } finally { urls.restore() }
+  })
+
   test('端到端集成：桌面文件/产物 PreviewSurface、预览槽复用与双击固定、active 保活及窄屏弹窗/深链回退', async () => {
     const urls = trackObjectUrls('e2e-preview')
 

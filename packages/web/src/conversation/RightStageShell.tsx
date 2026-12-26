@@ -524,6 +524,21 @@ export function RightStageShell({
   const convertTargets = inline && paneActions && isVisibleStage
     ? splitPaneTargets(workspaceTabs, rightStage, groupedUi.screens, workbenchScopeConvId)
     : []
+  // Chrome can drop scroll offsets as soon as the old slot is hidden, before the host moves.
+  // Conversation timelines and manual viewports manage their own reading positions.
+  const scrollPositions = useRef(new Map<HTMLElement, { top: number; left: number }>())
+  const restoreScroll = useCallback(() => {
+    const host = stageHostRef.current
+    for (const [el, pos] of scrollPositions.current) {
+      if (!host?.contains(el) || el.closest('[data-activity-scroll="manual"]')) scrollPositions.current.delete(el)
+      else if (!el.closest('[hidden]')) {
+        if (el.scrollTop !== pos.top) el.scrollTop = pos.top
+        if (el.scrollLeft !== pos.left) el.scrollLeft = pos.left
+      }
+    }
+  }, [])
+  useIsomorphicLayoutEffect(restoreScroll, [restoreScroll, inline, isVisibleStage, rightStage.activeKey])
+
   const stageInner = (
     <>
       {!mergedNavigation && hasLiveRightTabs ? (
@@ -540,7 +555,15 @@ export function RightStageShell({
       ) : null}
       {/* Stable child positions: live non-conversation tabs always render from the same list, so
           collapsing, reopening or crossing the inline/overlay boundary never remounts a document. */}
-      <div className="right-stage-body">
+      <div className="right-stage-body" onScrollCapture={({ target, currentTarget }) => {
+        if (!(target instanceof HTMLElement) || !currentTarget.contains(target) ||
+          target.closest('[hidden], .right-stage-conv-frame, [data-activity-scroll="manual"]')) return
+        const positions = scrollPositions.current
+        for (const el of positions.keys()) if (!currentTarget.contains(el)) positions.delete(el)
+        const { scrollTop: top, scrollLeft: left } = target
+        if (top === 0 && left === 0) positions.delete(target)
+        else positions.set(target, { top, left })
+      }}>
         {inline
           ? convWindows.map((win) => {
               const key = `c:${win.conversationId}`
@@ -622,7 +645,9 @@ export function RightStageShell({
     overlaySlotRef.current = el
     // `null` means the dialog content is going away: park the host back in the hidden inline slot.
     placeStageHost(el)
-  }, [placeStageHost])
+    // Radix can mount the portal after the shell's layout effect.
+    if (el) restoreScroll()
+  }, [placeStageHost, restoreScroll])
 
   // Floating layers opened from the stage are dismissed as soon as it gets hidden so a collapsed
   // stage never leaves residue or a trapped focus.
