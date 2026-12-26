@@ -7,7 +7,7 @@ import { ModalDialog } from '@helmx/ui'
 import { ScreenParamsContext, useScreenDialog } from '@helmx/plugin-client'
 import { withLiveStore } from './helpers/live-store-harness.js'
 import { useHelmxStore } from '../src/lib/store-context.js'
-import type { HelmxStoreValue } from '../src/lib/types.js'
+import type { HelmxStoreValue, ResolvedTarget } from '../src/lib/types.js'
 import { ModelCenter } from '../src/models/ModelCenter.js'
 import { NodeCenter } from '../src/nodes/NodeCenter.js'
 import { ProfileCenter } from '../src/profiles/ProfileCenter.js'
@@ -81,29 +81,21 @@ test('深链恢复 + setParams replace/push + 主分屏双开隔离 + openTarget
   // 2. setParams 默认 replace + { push: true } 后退/前进 + 主/分屏独立
   await withPage('#/views/test:nav/board?sp.tab=runs&right=views/test:nav/board&ssp.tab=logs', async (current) => {
     const before = window.history.length
-    await navigate(() => board(current()).setParams({ tab: 'graph' }))
-    assert.equal(window.history.length, before)
-    assert.deepEqual(board(current()).params, { tab: 'graph' })
-    assert.deepEqual(board(current(), true).params, { tab: 'logs' })
-    let q = query()
-    assert.ok(q.get('sp.tab') === 'graph' && q.get('ssp.tab') === 'logs')
-
-    await navigate(() => board(current(), true).setParams({ tab: undefined }))
-    assert.deepEqual(board(current(), true).params, {})
-    assert.deepEqual(board(current()).params, { tab: 'graph' })
-    q = query()
-    assert.ok(q.get('sp.tab') === 'graph' && q.get('ssp.tab') === null)
-
-    const beforePush = window.history.length
-    await navigate(() => board(current()).setParams({ runId: 'wf_1' }, { push: true }))
-    assert.equal(window.history.length, beforePush + 1)
-    assert.deepEqual(board(current()).params, { tab: 'graph', runId: 'wf_1' })
-
-    await navigate(() => window.history.back())
-    assert.deepEqual(board(current()).params, { tab: 'graph' })
-
-    await navigate(() => window.history.forward())
-    assert.deepEqual(board(current()).params, { tab: 'graph', runId: 'wf_1' })
+    const graph = { tab: 'graph' }
+    const run = { ...graph, runId: 'wf_1' }
+    for (const [action, main, split, pushes] of [
+      [() => board(current()).setParams(graph), graph, 'logs', 0],
+      [() => board(current(), true).setParams({ tab: undefined }), graph, null, 0],
+      [() => board(current()).setParams({ runId: 'wf_1' }, { push: true }), run, null, 1],
+      [() => window.history.back(), graph, null, 1],
+      [() => window.history.forward(), run, null, 1],
+    ] as const) {
+      await navigate(action)
+      assert.equal(window.history.length, before + pushes)
+      assert.deepEqual(board(current()).params, main)
+      assert.deepEqual(board(current(), true).params, split ? { tab: split } : {})
+      assert.deepEqual([query().get('sp.tab'), query().get('ssp.tab')], ['graph', split])
+    }
   })
 
   // 3. openTarget 字符串直携参数 + 后退 + 非法键拒绝
@@ -126,56 +118,43 @@ test('深链恢复 + setParams replace/push + 主分屏双开隔离 + openTarget
 
 test('overview sp.* 筛选参数与 skills 节点选择参数的历史栈与还原', async () => {
 
-  // Overview sp.*
-  await withPage('#/overview', async (current) => {
-    assert.deepEqual(current().primaryTarget, { kind: 'overview' })
+  const overview = { kind: 'overview' } as const
+  const running = { ...overview, params: { bucket: 'running' } }
+  const skills = { kind: 'skills' } as const
+  const remote = { ...skills, nodeId: 'remote-1' }
+  const detail = { ...remote, skillId: 'deploy-runbook' }
+  const route = (current: () => HelmxStoreValue) => {
     const before = window.history.length
-    await navigate(() => current().setScreenParams({ bucket: 'running', profile: 'coder' }))
-    assert.equal(window.history.length, before)
-    assert.deepEqual(current().primaryTarget, { kind: 'overview', params: { bucket: 'running', profile: 'coder' } })
-    assert.equal(window.location.hash, '#/overview?sp.bucket=running&sp.profile=coder')
-
-    await navigate(() => current().setScreenParams({ profile: undefined }))
-    assert.equal(window.location.hash, '#/overview?sp.bucket=running')
-
-    await navigate(() => current().openTarget('conversation:1'))
-    assert.equal(window.history.length, before + 1)
-
-    await navigate(() => window.history.back())
-    assert.deepEqual(current().primaryTarget, { kind: 'overview', params: { bucket: 'running' } })
-
-    await navigate(() => window.history.forward())
-    assert.deepEqual(current().primaryTarget, { kind: 'conversation', conversationId: 1 })
-
-    await navigate(() => current().openTarget({ kind: 'overview' }))
-    assert.deepEqual(current().primaryTarget, { kind: 'overview' })
-    assert.equal(window.location.hash, '#/overview')
+    return async (action: () => void, target: ResolvedTarget, hash: string, pushes?: number) => {
+      await navigate(action)
+      assert.deepEqual(current().primaryTarget, target)
+      assert.equal(window.location.hash, hash)
+      if (pushes !== undefined) assert.equal(window.history.length, before + pushes)
+    }
+  }
+  await withPage('#/overview', async current => {
+    assert.deepEqual(current().primaryTarget, overview)
+    const step = route(current)
+    const filters = { bucket: 'running', profile: 'coder' }
+    const conversation = { kind: 'conversation', conversationId: 1 } as const
+    await step(() => current().setScreenParams(filters), { ...overview, params: filters }, '#/overview?sp.bucket=running&sp.profile=coder', 0)
+    await step(() => current().setScreenParams({ profile: undefined }), running, '#/overview?sp.bucket=running', 0)
+    await step(() => current().openTarget('conversation:1'), conversation, '#/c/1', 1)
+    await step(() => window.history.back(), running, '#/overview?sp.bucket=running')
+    await step(() => window.history.forward(), conversation, '#/c/1')
+    await step(() => current().openTarget(overview), overview, '#/overview')
   })
 
-  // Skills node query param
-  await withPage('#/settings/skills?node=remote-1', async (current) => {
-    assert.deepEqual(current().primaryTarget, { kind: 'skills', nodeId: 'remote-1' })
-    const before = window.history.length
-
-    await navigate(() => current().openTarget({ kind: 'skills', nodeId: 'code2' }))
-    assert.deepEqual([window.history.length, window.location.hash], [before + 1, '#/settings/skills?node=code2'])
-
-    await navigate(() => current().openTarget({ kind: 'skills' }))
-    assert.ok(window.history.length === before + 2 && window.location.hash === '#/settings/skills')
-
-    await navigate(() => current().openTarget({ kind: 'skills', skillId: 'deploy-runbook', nodeId: 'remote-1' }))
-    assert.equal(window.location.hash, '#/settings/skills/deploy-runbook?node=remote-1')
-    assert.deepEqual(current().primaryTarget, { kind: 'skills', skillId: 'deploy-runbook', nodeId: 'remote-1' })
-    assert.equal(window.history.length, before + 3)
-
-    await navigate(() => current().openTarget({ kind: 'skills', nodeId: 'remote-1' }))
-    assert.deepEqual(current().primaryTarget, { kind: 'skills', nodeId: 'remote-1' })
-
-    await navigate(() => window.history.back())
-    assert.deepEqual(current().primaryTarget, { kind: 'skills' })
-
-    await navigate(() => window.history.forward())
-    assert.deepEqual(current().primaryTarget, { kind: 'skills', nodeId: 'remote-1' })
+  await withPage('#/settings/skills?node=remote-1', async current => {
+    assert.deepEqual(current().primaryTarget, remote)
+    const step = route(current)
+    const code = { ...skills, nodeId: 'code2' }
+    await step(() => current().openTarget(code), code, '#/settings/skills?node=code2', 1)
+    await step(() => current().openTarget(skills), skills, '#/settings/skills', 2)
+    await step(() => current().openTarget(detail), detail, '#/settings/skills/deploy-runbook?node=remote-1', 3)
+    await step(() => current().openTarget(remote), remote, '#/settings/skills?node=remote-1')
+    await step(() => window.history.back(), skills, '#/settings/skills')
+    await step(() => window.history.forward(), remote, '#/settings/skills?node=remote-1')
   })
 })
 
@@ -204,15 +183,13 @@ test('useScreenDialog 端到端真实 history：后退关抽屉、开关无幽�
     assert.equal(window.location.hash, '#/views/test:nav/board')
 
     const lenOnBoard = window.history.length
-    await navigate(() => drawerHandle!.openItem('tier-a'))
-    assert.equal(window.history.length, lenOnBoard + 1)
-    assert.equal(drawerHandle!.open, true)
-    assert.equal(window.location.hash, '#/views/test:nav/board?sp.edit=tier-a')
-
-    await navigate(() => drawerHandle!.openItem('tier-b'))
-    assert.equal(window.history.length, lenOnBoard + 1)
-    assert.equal(drawerHandle!.itemId, 'tier-b')
-    assert.equal(window.location.hash, '#/views/test:nav/board?sp.edit=tier-b')
+    for (const id of ['tier-a', 'tier-b']) {
+      await navigate(() => drawerHandle!.openItem(id))
+      assert.equal(window.history.length, lenOnBoard + 1)
+      assert.equal(drawerHandle!.open, true)
+      assert.equal(drawerHandle!.itemId, id)
+      assert.equal(window.location.hash, `#/views/test:nav/board?sp.edit=${id}`)
+    }
 
     await navigate(() => window.history.back())
     assert.equal(window.location.hash, '#/views/test:nav/board')

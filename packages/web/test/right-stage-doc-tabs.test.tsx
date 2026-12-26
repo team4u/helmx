@@ -28,29 +28,25 @@ describe('right-stage-doc-tabs', () => {
 
   test('split note targets become independent right-stage tabs derived from keyParams', async () => {
     await mount('#/c/1', { list: conversations, ui: [NOTES_UI] })
+    const open = (path: string) => storeHandle!.openTarget({ kind: 'screen', pluginId: 'builtin:notes', screenId: 'library', params: { path } }, { split: true })
+    const a = 'views:builtin:notes/library?path=inbox%2Fa.md'
+    const b = 'views:builtin:notes/library?path=inbox%2Fb.md'
+    const check = (keys: string[], active: string) => {
+      const stage = storeHandle!.rightStage
+      assert.deepEqual(stage.tabs.map(rightStageFrameKey), keys)
+      assert.equal(stage.activeKey, active)
+    }
     await doAndSettle(() => {
-      storeHandle!.openTarget({ kind: 'screen', pluginId: 'builtin:notes', screenId: 'library', params: { path: 'inbox/a.md' } }, { split: true })
-      storeHandle!.openTarget({ kind: 'screen', pluginId: 'builtin:notes', screenId: 'library', params: { path: 'inbox/b.md' } }, { split: true })
+      open('inbox/a.md')
+      open('inbox/b.md')
     })
-    const stage = storeHandle!.rightStage
-    assert.equal(stage.tabs.length, 2)
-    assert.deepEqual(stage.tabs.map(rightStageFrameKey), [
-      'views:builtin:notes/library?path=inbox%2Fa.md',
-      'views:builtin:notes/library?path=inbox%2Fb.md',
-    ])
-    assert.equal(stage.activeKey, 'views:builtin:notes/library?path=inbox%2Fb.md')
-
-    await doAndSettle(() => {
-      storeHandle!.openTarget({ kind: 'screen', pluginId: 'builtin:notes', screenId: 'library', params: { path: 'inbox/a.md' } }, { split: true })
-    })
-    assert.equal(storeHandle!.rightStage.tabs.length, 2)
-    assert.equal(storeHandle!.rightStage.activeKey, 'views:builtin:notes/library?path=inbox%2Fa.md')
-
+    check([a, b], b)
+    await doAndSettle(() => open('inbox/a.md'))
+    check([a, b], a)
     await doAndSettle(() => { storeHandle!.setScreenParams({ anchor: 'section' }, { split: true }) })
     await doAndSettle(() => { storeHandle!.closeTarget('screen:builtin:notes/library?path=inbox%2Fa.md', { force: true }) })
     await waitForCondition(() => storeHandle!.rightStage.tabs.length === 1)
-    assert.deepEqual(storeHandle!.rightStage.tabs.map(rightStageFrameKey), ['views:builtin:notes/library?path=inbox%2Fb.md'])
-    assert.equal(storeHandle!.rightStage.activeKey, 'views:builtin:notes/library?path=inbox%2Fb.md')
+    check([b], b)
   })
 
   test.each([true, false])('a portalled dialog closes independently of the right-stage overlay (compact=%s)', async (compact) => {

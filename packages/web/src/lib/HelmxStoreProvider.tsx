@@ -82,6 +82,20 @@ function HelmxStoreEffects({ store, boot, onHistory }: { store: HelmxExternalSto
   useEffect(() => { applyDocumentLocale(locale) }, [locale])
 
   useEffect(() => {
+    // A hosted editor may keep tabDirty=true across many keystrokes. Capture
+    // input before the plugin handler can navigate away from its current frame.
+    const edited = (event: Event) => {
+      if (!(event.target instanceof Element)) return
+      const key = event.target.closest<HTMLElement>('[data-screen-tab-key]')?.dataset.screenTabKey
+      if (event.target.closest('.right-stage-frame[data-right-frame-visible="true"]')) {
+        store.navActions.editorChanged('split', store.getRightStage().activeKey)
+      } else if (key) store.navActions.editorChanged('primary', key)
+    }
+    document.addEventListener('input', edited, true)
+    return () => document.removeEventListener('input', edited, true)
+  }, [store])
+
+  useEffect(() => {
     if (typeof window === 'undefined' || localePreference !== 'auto') return
     const handler = () => store.handleBrowserLanguageChange()
     window.addEventListener('languagechange', handler)
@@ -199,7 +213,8 @@ function HelmxStoreEffects({ store, boot, onHistory }: { store: HelmxExternalSto
   }, [flushLatestLocation, store, onHistory])
 
   useEffect(() => {
-    if (!authenticated) return
+    // A newer navigation may have committed between render and this passive effect.
+    if (!authenticated || locationState !== store.getLocationState()) return
     const nextHash = formatLocationHash(locationState)
     if (pendingBackRef.current) { pendingBackRef.current.superseded = true; return }
     if (nextHash === window.location.hash) { store.lastSyncedLocation = locationState; store.pendingHistoryMode = null; return }

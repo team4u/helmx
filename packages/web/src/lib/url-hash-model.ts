@@ -62,15 +62,6 @@ function parseHashLineRange(raw: string | null): { startLine?: number; endLine?:
 const formatLineRange = (start: number, end?: number): string =>
   end !== undefined && Number.isSafeInteger(end) && end >= start ? `${start}-${end}` : String(start)
 
-const extractEnv = (params: URLSearchParams, includeCwd: boolean): { nodeId?: string; cwd?: string } => {
-  const node = params.get('node')
-  const cwd = includeCwd ? params.get('cwd') : null
-  return { ...(node ? { nodeId: node } : {}), ...(cwd ? { cwd } : {}) }
-}
-
-const applyTargetEnv = (t: Extract<ResolvedTarget, { kind: 'agent' | 'skills' }>, env: { nodeId?: string; cwd?: string }): ResolvedTarget =>
-  env.nodeId === undefined && env.cwd === undefined ? t : { ...t, ...env }
-
 function formatTargetEnvParams(t: ResolvedTarget): Array<[string, string]> {
   if (t.kind === 'skills') return t.nodeId ? [['node', t.nodeId]] : []
   if (t.kind !== 'agent') return []
@@ -78,15 +69,17 @@ function formatTargetEnvParams(t: ResolvedTarget): Array<[string, string]> {
 }
 
 function extractScreenParams(params: URLSearchParams, prefix: string): Record<string, string> | undefined {
-  const candidates = new Map<string, { key: string; value: string } | null>()
-  const dups = new Set<string>()
-  for (const [rawKey, rawVal] of params) {
-    if (candidates.has(rawKey)) { dups.add(rawKey); continue }
-    const key = rawKey.startsWith(prefix) ? rawKey.slice(prefix.length) : ''
-    candidates.set(rawKey, key && rawVal && SCREEN_PARAM_KEY_PATTERN.test(key) && !isPrototypeParamKey(key) ? { key, value: rawVal } : null)
-  }
+  const seen = new Set<string>()
   const out: Record<string, string> = {}
-  for (const [rawKey, parsed] of candidates) if (!dups.has(rawKey) && parsed) out[parsed.key] = parsed.value
+  for (const [raw, value] of params) {
+    if (!raw.startsWith(prefix)) continue
+    const key = raw.slice(prefix.length)
+    if (!SCREEN_PARAM_KEY_PATTERN.test(key) || isPrototypeParamKey(key)) continue
+    // Even an empty first value makes a second occurrence ambiguous.
+    if (seen.has(key)) delete out[key]
+    else if (value) out[key] = value
+    seen.add(key)
+  }
   return Object.keys(out).length > 0 ? out : undefined
 }
 
@@ -97,13 +90,6 @@ function formatScreenParams(t: ResolvedTarget | RightStageFrame, prefix: string)
     .sort()
     .map((k) => [`${prefix}${k}`, t.params![k]!])
 }
-
-const applyScreenParams = (
-  t: ({ kind: 'screen'; pluginId: string; screenId: string } | { kind: 'overview' }) & { params?: Record<string, string> },
-  params: Record<string, string> | undefined,
-): ResolvedTarget => (params ? { ...t, params } : t)
-
-type ConversationAnchored = { kind: 'conversation'; conversationId: number; entryId?: number }
 
 /**
  * Conversation entry anchor (`?entry=<id>`): it belongs to the live location hash so a deep link is shareable and
@@ -119,20 +105,26 @@ const parseConversationEntryParam = (params: URLSearchParams): number | undefine
 const formatConversationEntryParam = (t: { kind: string; entryId?: number }): Array<[string, string]> =>
   t.entryId !== undefined && Number.isSafeInteger(t.entryId) && t.entryId > 0 ? [[CONVERSATION_ENTRY_QUERY_KEY, String(t.entryId)]] : []
 
-const withConversationEntry = (t: ConversationAnchored, entryId: number | undefined): ConversationAnchored =>
-  entryId === undefined ? { kind: 'conversation', conversationId: t.conversationId } : { kind: 'conversation', conversationId: t.conversationId, entryId }
-
-const conversationEntryAnchor = (t: ResolvedTarget | null): number | undefined => (t?.kind === 'conversation' ? t.entryId : undefined)
-
-function parseTargetToken(raw: string, screenPrefix: string): ResolvedTarget | null {
-  const q = raw.indexOf('?')
-  const target = parseTargetValue(q === -1 ? raw : raw.slice(0, q))
-  if (!target || q === -1) return target
-  const params = new URLSearchParams(raw.slice(q + 1))
-  if (target.kind === 'agent') return applyTargetEnv(target, extractEnv(params, true))
-  if (target.kind === 'skills') return applyTargetEnv(target, extractEnv(params, false))
-  if (target.kind === 'screen' || target.kind === 'overview') return applyScreenParams(target, extractScreenParams(params, screenPrefix))
+function applyQuery(target: ResolvedTarget, params: URLSearchParams, prefix: string, live: boolean): ResolvedTarget {
+  if (target.kind === 'agent' || target.kind === 'skills') {
+    const nodeId = params.get('node')
+    const cwd = target.kind === 'agent' && params.get('cwd')
+    return { ...target, ...(nodeId && { nodeId }), ...(cwd && { cwd }) }
+  }
+  if (target.kind === 'screen' || target.kind === 'overview') {
+    const values = extractScreenParams(params, prefix)
+    return values ? { ...target, params: values } : target
+  }
+  if (live && target.kind === 'conversation') {
+    const entryId = parseConversationEntryParam(params)
+    if (entryId) return { ...target, entryId }
+  }
   return target
+}
+
+function tokenParts(raw: string) {
+  const q = raw.indexOf('?')
+  return { path: q < 0 ? raw : raw.slice(0, q), params: new URLSearchParams(q < 0 ? '' : raw.slice(q + 1)) }
 }
 
 /** Tab identity token (WorkspaceScene): never carries the conversation entry anchor. */
@@ -142,20 +134,13 @@ export function formatResolvedTargetToken(target: ResolvedTarget): string {
   return q.length === 0 ? base : `${base}?${new URLSearchParams(q).toString()}`
 }
 
-export const parseResolvedTargetToken = (raw: string): ResolvedTarget | null =>
-  raw ? parseTargetToken(raw, PRIMARY_SCREEN_PARAM_PREFIX) : null
+export function parseResolvedTargetToken(raw: string): ResolvedTarget | null {
+  const { path, params } = tokenParts(raw)
+  const target = parseTargetValue(path)
+  return target && applyQuery(target, params, PRIMARY_SCREEN_PARAM_PREFIX, false)
+}
 
 export function formatRightFrameToken(frame: RightStageFrame, opts?: { includeScreenParams?: boolean }): string {
-  if (frame.kind === 'conversation') {
-    const entry = formatConversationEntryParam(frame)
-    return entry.length === 0 ? `c/${frame.conversationId}` : `c/${frame.conversationId}?${new URLSearchParams(entry).toString()}`
-  }
-  if (frame.kind === 'workbench') {
-    const tab = normalizeWorkbenchTab(frame.tab)
-    const base = frame.conversationId !== undefined ? `wb@${frame.conversationId}/${tab}` : `wb/${tab}`
-    const q = opts?.includeScreenParams ? formatScreenParams(frame, SPLIT_SCREEN_PARAM_PREFIX) : []
-    return q.length > 0 ? `${base}?${new URLSearchParams(q).toString()}` : base
-  }
   if (frame.kind === 'file') {
     const q = new URLSearchParams([['path', frame.path.trim()]])
     if (frame.startLine !== undefined && Number.isSafeInteger(frame.startLine) && frame.startLine > 0) q.set('line', formatLineRange(frame.startLine, frame.endLine))
@@ -165,52 +150,40 @@ export function formatRightFrameToken(frame: RightStageFrame, opts?: { includeSc
     const base = `artifact/${encodeSegment(frame.artifactId.trim())}`
     return frame.conversationId !== undefined && Number.isSafeInteger(frame.conversationId) && frame.conversationId > 0 ? `${base}?conv=${frame.conversationId}` : base
   }
-  const base = formatTargetValue(frame)
-  const q = [...formatTargetEnvParams(frame), ...(opts?.includeScreenParams ? formatScreenParams(frame, SPLIT_SCREEN_PARAM_PREFIX) : [])]
-  return q.length === 0 ? base : `${base}?${new URLSearchParams(q).toString()}`
+  const base = frame.kind === 'workbench'
+    ? `${frame.conversationId === undefined ? 'wb' : `wb@${frame.conversationId}`}/${normalizeWorkbenchTab(frame.tab)}`
+    : formatTargetValue(frame)
+  const query = frame.kind === 'workbench' ? [] : formatTargetEnvParams(frame)
+  if (frame.kind === 'conversation') query.push(...formatConversationEntryParam(frame))
+  if (opts?.includeScreenParams) query.push(...formatScreenParams(frame, SPLIT_SCREEN_PARAM_PREFIX))
+  return query.length ? `${base}?${new URLSearchParams(query)}` : base
 }
 
 export function parseRightFrameToken(raw: string): RightStageFrame | null {
-  if (raw.startsWith('c/')) {
-    const q = raw.indexOf('?')
-    const id = parsePositiveInt(q === -1 ? raw.slice(2) : raw.slice(2, q))
-    if (id === null) return null
-    const entryId = q === -1 ? undefined : parseConversationEntryParam(new URLSearchParams(raw.slice(q + 1)))
-    return withConversationEntry({ kind: 'conversation', conversationId: id }, entryId)
+  const { path, params } = tokenParts(raw)
+  if (path.startsWith('wb@') || path.startsWith('wb/')) {
+    const slash = path.indexOf('/')
+    const conversationId = path.startsWith('wb@') ? parsePositiveInt(path.slice(3, slash)) : undefined
+    const tab = path.slice(slash + 1)
+    if (slash < 0 || conversationId === null || !isValidRightTabToken(tab)) return null
+    const values = extractScreenParams(params, SPLIT_SCREEN_PARAM_PREFIX)
+    return { kind: 'workbench', tab: normalizeWorkbenchTab(tab), ...(conversationId && { conversationId }), ...(values && { params: values }) }
   }
-  if (raw.startsWith('wb@') || raw.startsWith('wb/')) {
-    const q = raw.indexOf('?')
-    const pathPart = q === -1 ? raw : raw.slice(0, q)
-    const params = q === -1 ? undefined : extractScreenParams(new URLSearchParams(raw.slice(q + 1)), SPLIT_SCREEN_PARAM_PREFIX)
-    if (raw.startsWith('wb@')) {
-      const rest = pathPart.slice(3)
-      const slash = rest.indexOf('/')
-      const cid = slash > 0 ? parsePositiveInt(rest.slice(0, slash)) : null
-      const tab = slash > 0 ? rest.slice(slash + 1) : ''
-      return cid !== null && isValidRightTabToken(tab) ? { kind: 'workbench', conversationId: cid, tab: normalizeWorkbenchTab(tab), ...(params ? { params } : {}) } : null
-    }
-    const tab = pathPart.slice(3)
-    return isValidRightTabToken(tab) ? { kind: 'workbench', tab: normalizeWorkbenchTab(tab), ...(params ? { params } : {}) } : null
+  if (path.startsWith('file@')) return fileTarget('file', parsePositiveInt(path.slice(5)), params)
+  if (path.startsWith('artifact/')) {
+    const segment = path.slice(9)
+    const artifactId = !segment.includes('/') && decodeSegment(segment)
+    const conversationId = parsePositiveInt(params.get('conv') ?? '')
+    return artifactId ? { kind: 'artifact', artifactId, ...(conversationId && { conversationId }) } : null
   }
-  if (raw.startsWith('file@')) {
-    const q = raw.indexOf('?')
-    const cid = q === -1 ? null : parsePositiveInt(raw.slice(5, q))
-    if (cid === null) return null
-    const sub = new URLSearchParams(raw.slice(q + 1))
-    const rawPath = sub.get('path')
-    const path = rawPath !== null ? normalizeHashWorkspacePath(rawPath) : null
-    return path !== null ? { kind: 'file', conversationId: cid, path, ...parseHashLineRange(sub.get('line')) } : null
-  }
-  if (raw.startsWith('artifact/')) {
-    const q = raw.indexOf('?')
-    const rawArt = (q === -1 ? raw : raw.slice(0, q)).slice(9)
-    const artifactId = rawArt && !rawArt.includes('/') ? decodeSegment(rawArt) : null
-    if (!artifactId) return null
-    const cid = q === -1 ? null : parsePositiveInt(new URLSearchParams(raw.slice(q + 1)).get('conv') ?? '')
-    return cid !== null ? { kind: 'artifact', artifactId, conversationId: cid } : { kind: 'artifact', artifactId }
-  }
-  const target = parseTargetToken(raw, SPLIT_SCREEN_PARAM_PREFIX)
-  return target && target.kind !== 'conversation' && target.kind !== 'group' ? target : null
+  const target = parseTargetValue(path)
+  const frame = target && applyQuery(target, params, SPLIT_SCREEN_PARAM_PREFIX, true)
+  return frame?.kind === 'group' ? null : frame
+}
+
+function fileTarget<K extends 'file' | 'workspace-file'>(kind: K, conversationId: number | null, params: URLSearchParams) {
+  const path = normalizeHashWorkspacePath(params.get('path') ?? '')
+  return path && conversationId ? { kind, conversationId, path, ...parseHashLineRange(params.get('line')) } : null
 }
 
 function parseActiveModal(params: URLSearchParams): ActiveModal {
@@ -221,36 +194,31 @@ function parseActiveModal(params: URLSearchParams): ActiveModal {
   const cid = parsePositiveInt(params.get('conv') ?? '')
   if (kind === 'artifact-preview') return subId ? { kind, artifactId: subId, ...(cid !== null ? { conversationId: cid } : {}) } : null
   if (kind === 'skill-preview') return subId ? { kind, skillId: subId, ...(cid !== null ? { conversationId: cid } : {}) } : null
-  const rawPath = params.get('path')
-  const path = cid !== null && rawPath !== null ? normalizeHashWorkspacePath(rawPath) : null
-  return path !== null ? { kind, conversationId: cid!, path, ...parseHashLineRange(params.get('line')) } : null
+  return fileTarget(kind, cid, params)
 }
 
-function splitHash(rawHash: string): { path: string; params: URLSearchParams } {
-  const raw = rawHash.startsWith('#') ? rawHash.slice(1) : rawHash
-  const q = raw.indexOf('?')
-  return {
-    path: (q === -1 ? raw : raw.slice(0, q)).replace(/^\/+/, '').replace(/\/+$/, ''),
-    params: new URLSearchParams(q === -1 ? '' : raw.slice(q + 1)),
-  }
+function splitHash(rawHash: string) {
+  const { path, params } = tokenParts(rawHash.startsWith('#') ? rawHash.slice(1) : rawHash)
+  return { path: path.replace(/^\/+/, '').replace(/\/+$/, ''), params }
 }
 
 export const hashHasPrimaryTarget = (rawHash: string): boolean => parseTargetValue(splitHash(rawHash).path) !== null
 
 export function readBootLocation(): StoreBootLocation {
   const rawHash = typeof window !== 'undefined' ? window.location.hash : ''
-  const parsed = parseLocationHash(rawHash)
-  return { location: parsed, needsHomeLanding: !hashHasPrimaryTarget(rawHash) && parsed.activeModal === null && parsed.rightFrame === null }
+  const { path, params } = splitHash(rawHash)
+  const target = parseTargetValue(path)
+  const location = readLocation(target, params)
+  return { location, needsHomeLanding: !target && !location.activeModal && !location.rightFrame }
 }
 
 export function parseLocationHash(rawHash: string): WorkspaceLocationState {
   const { path, params } = splitHash(rawHash)
-  let primary = parseTargetValue(path) ?? DEFAULT_PRIMARY
-  if (primary.kind === 'agent') primary = applyTargetEnv(primary, extractEnv(params, true))
-  else if (primary.kind === 'skills') primary = applyTargetEnv(primary, extractEnv(params, false))
-  else if (primary.kind === 'screen' || primary.kind === 'overview') primary = applyScreenParams(primary, extractScreenParams(params, PRIMARY_SCREEN_PARAM_PREFIX))
-  else if (primary.kind === 'conversation') primary = withConversationEntry(primary, parseConversationEntryParam(params))
+  return readLocation(parseTargetValue(path), params)
+}
 
+function readLocation(target: ResolvedTarget | null, params: URLSearchParams): WorkspaceLocationState {
+  const primary = applyQuery(target ?? DEFAULT_PRIMARY, params, PRIMARY_SCREEN_PARAM_PREFIX, true)
   const ssp = extractScreenParams(params, SPLIT_SCREEN_PARAM_PREFIX)
   let rightFrame: RightStageFrame | null = null
   const tokens = primary.kind === 'group' ? [] : params.getAll('right')
@@ -303,7 +271,7 @@ function isSamePersistedModal(a: PersistedModal, b: PersistedModal): boolean {
 export function isSameLocationState(a: WorkspaceLocationState, b: WorkspaceLocationState): boolean {
   if (!isSameResolvedTarget(a.primaryTarget, b.primaryTarget)) return false
   // Same conversation with a different entry anchor is a different location (hash must sync and highlight must re-apply).
-  if (conversationEntryAnchor(a.primaryTarget) !== conversationEntryAnchor(b.primaryTarget)) return false
+  if (a.primaryTarget.kind === 'conversation' && b.primaryTarget.kind === 'conversation' && a.primaryTarget.entryId !== b.primaryTarget.entryId) return false
   if ((a.rightFrame === null) !== (b.rightFrame === null)) return false
   if (a.rightFrame && b.rightFrame && !isSameRightStageFrame(a.rightFrame, b.rightFrame)) return false
   const ma = normalizeModal(a.activeModal)
@@ -311,8 +279,12 @@ export function isSameLocationState(a: WorkspaceLocationState, b: WorkspaceLocat
   return (ma === null) === (mb === null) && (!ma || !mb || isSamePersistedModal(ma, mb))
 }
 
-const primarySlotKey = (t: ResolvedTarget | null): string =>
-  !t ? '' : t.kind === 'conversation' ? `c/${t.conversationId}` : t.kind === 'agent' ? formatTargetValue(t) : t.kind === 'screen' ? `views/${encodeSegment(t.pluginId)}/${encodeSegment(t.screenId)}` : t.kind === 'group' ? formatTargetValue(t) : t.kind === 'overview' ? 'overview' : `settings/${t.kind}`
+function primarySlotKey(target: ResolvedTarget): string {
+  switch (target.kind) {
+    case 'conversation': case 'agent': case 'screen': case 'group': case 'overview': return formatTargetValue(target)
+    default: return `settings/${target.kind}`
+  }
+}
 
 export function shouldPushLocationHistory(prev: WorkspaceLocationState, next: WorkspaceLocationState): boolean {
   if (

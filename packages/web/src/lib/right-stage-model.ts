@@ -1,8 +1,10 @@
 import {
-  openTab,
+  activateTab,
+  pinTab,
   reorderTab,
   type TabStripState,
 } from '@helmx/ui'
+import { openWorkspaceItem, retainWorkspaceItems } from './workspace-strip.js'
 import { screenDocumentQuery } from './screen-document-key.js'
 import { agentSlot } from './target-path-model.js'
 import { normalizeTabMru } from './tab-mru.js'
@@ -175,12 +177,16 @@ export function rekeyRightStageDocFrames(
   stage: RightStageState,
   screens: RightStageScreenCatalog | undefined,
 ): { stage: RightStageState; rekeyed: Map<string, string> } {
+  if (!screens?.length || !stage.tabs.length) return { stage, rekeyed: new Map() }
+  return remapFrames(stage, frame => annotateRightStageFrame(frame, screens), true)
+}
+
+function remapFrames(stage: RightStageState, transform: (frame: RightStageFrame) => RightStageFrame, completeMru = false) {
   const rekeyed = new Map<string, string>()
-  if (!screens || screens.length === 0 || stage.tabs.length === 0) return { stage, rekeyed }
   const byKey = new Map<string, RightStageFrame>()
   for (const frame of stage.tabs) {
     const oldKey = rightStageFrameKey(frame)
-    const next = annotateRightStageFrame(frame, screens)
+    const next = transform(frame)
     const nextKey = rightStageFrameKey(next)
     if (nextKey !== oldKey) rekeyed.set(oldKey, nextKey)
     if (!byKey.has(nextKey) || oldKey === stage.activeKey) byKey.set(nextKey, next)
@@ -188,7 +194,7 @@ export function rekeyRightStageDocFrames(
   if (rekeyed.size === 0) return { stage, rekeyed }
   const remap = (key: string): string => rekeyed.get(key) ?? key
   const keys = new Set(byKey.keys())
-  const mru = normalizeTabMru(stage.mru.map(remap), keys, keys)
+  const mru = normalizeTabMru(stage.mru.map(remap), keys, completeMru ? keys : undefined)
   const active = remap(stage.activeKey)
   const preview = stage.previewKey === undefined ? undefined : remap(stage.previewKey)
   return { stage: makeState([...byKey.values()], keys.has(active) ? active : mru[0]!, mru, preview), rekeyed }
@@ -242,14 +248,19 @@ function makeState(
     : { tabs, activeKey, mru, ...(previewKey !== undefined ? { previewKey } : {}) }
 }
 
-function toStrip(stage: RightStageState): TabStripState {
-  return {
-    ...stage,
-    tabs: stage.tabs.map((frame) => {
-      const key = rightStageFrameKey(frame)
-      return { key, label: key, preview: stage.previewKey === key }
-    }),
-  }
+// Keep frame objects outside the strip. Unchanged frames retain their instance identity
+// across selection, ordering, eviction and asynchronous close confirmation.
+function changeStrip(stage: RightStageState, change: (strip: TabStripState) => TabStripState, opened?: RightStageFrame): RightStageState {
+  const frames = new Map(stage.tabs.map(frame => [rightStageFrameKey(frame), frame]))
+  const tabs = Array.from(frames.keys(), key => ({ key, label: key, preview: stage.previewKey === key }))
+  const strip = { tabs, mru: stage.mru, activeKey: stage.activeKey }
+  const updated = change(strip)
+  if (updated === strip) return stage
+  if (opened) frames.set(rightStageFrameKey(opened), opened)
+  const ordered = updated.tabs.map(tab => frames.get(tab.key)!)
+  const preview = updated.tabs.find(tab => tab.preview)?.key
+  const next = makeState(ordered, updated.activeKey, touchMru(updated.mru, ordered), preview)
+  return isSameRightStageState(stage, next) ? stage : next
 }
 
 function capRightStage(stage: RightStageState, protectedKeys: readonly string[]): RightStageState {
@@ -295,60 +306,33 @@ export function openRightStageTab(
 ): RightStageState {
   const normalized = normalizeRightStageFrame(frame)
   const key = rightStageFrameKey(normalized)
-  const mode: RightStageTabMode = opts?.mode ?? 'pinned'
   const protectedKeys = opts?.protectedKeys ?? []
-  const base = stage.previewKey && protectedKeys.includes(stage.previewKey) ? pinRightStageTab(stage, stage.previewKey) : stage
-  const updated = openTab(toStrip(base), { key, label: key }, { mode })
-  const framesByKey = new Map(stage.tabs.map((item) => [rightStageFrameKey(item), item]))
-  framesByKey.set(key, normalized)
-  const tabs = updated.tabs.map((item) => framesByKey.get(item.key)!)
-  const previewKey = updated.tabs.find((item) => item.preview)?.key
-  const next = capRightStage(makeState(tabs, key, touchMru(updated.mru, tabs, key), previewKey), protectedKeys)
-  return isSameRightStageState(stage, next) ? stage : next
+  const next = changeStrip(stage, strip => {
+    const base = stage.previewKey && protectedKeys.includes(stage.previewKey) ? pinTab(strip, stage.previewKey) : strip
+    return openWorkspaceItem(base, { key, label: key }, opts?.mode ?? 'pinned')
+  }, normalized)
+  return capRightStage(next, protectedKeys)
 }
 
-export function activateRightStageTab(stage: RightStageState, key: string): RightStageState {
-  if (!stage.tabs.some((frame) => rightStageFrameKey(frame) === key)) return stage
-  const mru = touchMru(stage.mru, stage.tabs, key)
-  return key === stage.activeKey && strArrEq(stage.mru, mru) ? stage : { ...stage, activeKey: key, mru }
-}
+export const activateRightStageTab = (stage: RightStageState, key: string): RightStageState =>
+  changeStrip(stage, strip => activateTab(strip, key))
 
-export function pinRightStageTab(stage: RightStageState, key: string): RightStageState {
-  return stage.previewKey !== key ? stage : makeState(stage.tabs, stage.activeKey, stage.mru)
-}
+export const pinRightStageTab = (stage: RightStageState, key: string): RightStageState =>
+  stage.previewKey === key ? changeStrip(stage, strip => pinTab(strip, key)) : stage
 
-export function reorderRightStageTab(stage: RightStageState, fromKey: string, toIndex: number): RightStageState {
-  const strip = toStrip(stage)
-  const updated = reorderTab(strip, fromKey, toIndex)
-  if (updated === strip) return stage
-  const framesByKey = new Map(stage.tabs.map((frame) => [rightStageFrameKey(frame), frame]))
-  return { ...stage, tabs: updated.tabs.map((tab) => framesByKey.get(tab.key)!) }
-}
-
-function pickSurvivingActiveKey(stage: RightStageState, surviving: ReadonlySet<string>, fallback?: string): string {
-  if (surviving.has(stage.activeKey)) return stage.activeKey
-  if (fallback !== undefined && surviving.has(fallback)) return fallback
-  const recent = stage.mru.find((key) => surviving.has(key))
-  if (recent !== undefined) return recent
-  // Incomplete history prefers the nearest left neighbour, then the first remaining tab.
-  const keys = stage.tabs.map(rightStageFrameKey)
-  const index = keys.indexOf(stage.activeKey)
-  const left = index > 0 ? keys.slice(0, index).reverse().find((key) => surviving.has(key)) : undefined
-  return left ?? surviving.values().next().value!
-}
+export const reorderRightStageTab = (stage: RightStageState, fromKey: string, toIndex: number): RightStageState =>
+  changeStrip(stage, strip => reorderTab(strip, fromKey, toIndex))
 
 export function pruneRightStageFrames(
   stage: RightStageState,
   shouldPrune: (frame: RightStageFrame) => boolean,
   fallbackActiveKey?: string,
 ): RightStageState {
-  const tabs = stage.tabs.filter((frame) => !shouldPrune(frame))
+  const tabs = stage.tabs.filter(frame => !shouldPrune(frame))
   if (tabs.length === stage.tabs.length) return stage
-  if (tabs.length === 0) return EMPTY_RIGHT_STAGE
-  const surviving = new Set(tabs.map(rightStageFrameKey))
-  const activeKey = pickSurvivingActiveKey(stage, surviving, fallbackActiveKey)
-  const previewKey = stage.previewKey !== undefined && surviving.has(stage.previewKey) ? stage.previewKey : undefined
-  return makeState(tabs, activeKey, touchMru(stage.mru, tabs, activeKey !== stage.activeKey ? activeKey : undefined), previewKey)
+  if (!tabs.length) return EMPTY_RIGHT_STAGE
+  const keep = new Set(tabs.map(rightStageFrameKey))
+  return changeStrip(stage, strip => retainWorkspaceItems(strip, keep, fallbackActiveKey, true))
 }
 
 export const closeRightStageTab = (stage: RightStageState, key: string): RightStageState =>
@@ -365,18 +349,15 @@ export function replaceRightStageTab(
   opts?: { mode?: RightStageTabMode },
 ): RightStageState {
   const normalized = normalizeRightStageFrame(frame)
-  const nextKey = rightStageFrameKey(normalized)
-  const fromIdx = stage.tabs.findIndex((t) => rightStageFrameKey(t) === fromKey)
-  if (fromIdx === -1) return openRightStageTab(stage, normalized, opts)
-  const preview = stage.previewKey === fromKey && opts?.mode !== 'pinned'
-  if (nextKey !== fromKey && stage.tabs.some((tab) => rightStageFrameKey(tab) === nextKey)) {
-    return openRightStageTab(closeRightStageTab(stage, fromKey), normalized, { mode: preview ? 'preview' : 'pinned' })
+  const key = rightStageFrameKey(normalized)
+  const mode = stage.previewKey === fromKey && opts?.mode !== 'pinned' ? 'preview' : 'pinned'
+  if (!stage.tabs.some(tab => rightStageFrameKey(tab) === fromKey)) return openRightStageTab(stage, normalized, opts)
+  // A collision releases the source with this strip's MRU policy before focusing the survivor.
+  if (key !== fromKey && stage.tabs.some(tab => rightStageFrameKey(tab) === key)) {
+    return openRightStageTab(closeRightStageTab(stage, fromKey), normalized, { mode })
   }
-  const tabs = stage.tabs.slice()
-  tabs[fromIdx] = normalized
-  const previewKey = stage.previewKey !== fromKey ? stage.previewKey : preview ? nextKey : undefined
-  const next = makeState(tabs, nextKey, touchMru(stage.mru, tabs, nextKey), previewKey)
-  return fromKey === nextKey && isSameRightStageState(stage, next) ? stage : next
+  return changeStrip(stage, strip => openWorkspaceItem(strip, { key, label: key }, mode,
+    strip.tabs.find(tab => tab.key === fromKey)), normalized)
 }
 
 export function replaceActiveRightWorkbenchTab(stage: RightStageState, tab: string): RightStageState {
@@ -494,18 +475,8 @@ export function resolveRightWorkbenchConversationId(frame: RightStageFrame | und
 /** The primary-relative short link has a concrete owner before its stage can follow other tabs. */
 export function bindRightWorkbenchFrames(stage: RightStageState, conversationId: number | undefined): RightStageState {
   if (conversationId === undefined) return stage
-  const keys = new Map<string, string>()
-  const frames = new Map<string, RightStageFrame>()
-  for (const frame of stage.tabs) {
-    const key = rightStageFrameKey(frame)
-    const bound = frame.kind === 'workbench' && frame.conversationId === undefined ? { ...frame, conversationId } : frame
-    const boundKey = rightStageFrameKey(bound)
-    if (boundKey !== key) keys.set(key, boundKey)
-    if (!frames.has(boundKey) || key === stage.activeKey) frames.set(boundKey, bound)
-  }
-  if (keys.size === 0) return stage
-  const remap = (key: string): string => keys.get(key) ?? key
-  return makeState([...frames.values()], remap(stage.activeKey), normalizeTabMru(stage.mru.map(remap), new Set(frames.keys())), stage.previewKey === undefined ? undefined : remap(stage.previewKey))
+  return remapFrames(stage, frame => frame.kind === 'workbench' && frame.conversationId === undefined
+    ? { ...frame, conversationId } : frame).stage
 }
 
 export function collectOpenWorkbenchTabs(stage: RightStageState, conversationId: number | undefined, primaryId?: number): Set<string> {
@@ -603,15 +574,6 @@ export function isSameRememberedTabRightStage(a?: RememberedTabRightStage, b?: R
   return !!a && !!b && a.collapsed === b.collapsed && a.maximized === b.maximized && isSameRightStageState(a.stage, b.stage)
 }
 
-export const rightStagePlacementAfterDroppingFrames = (
-  live: { rightCollapsed: boolean; rightMaximized: boolean },
-  stage: RightStageState,
-): RememberedTabRightStage => ({
-  stage,
-  collapsed: stage.tabs.length > 0 && live.rightCollapsed,
-  maximized: stage.tabs.length > 0 && !live.rightCollapsed && live.rightMaximized,
-})
-
 export function restoreRememberedRightStage(
   remembered: RememberedTabRightStage | undefined,
   primaryTarget: ResolvedTarget,
@@ -643,29 +605,18 @@ export function setRememberedTabRightStage(
   }
 }
 
-export function pruneRightStageMemory(
+export function mapRememberedStages(
   memory: Map<string, RememberedTabRightStage>,
-  options: { shouldPruneTabKey?: (tabKey: string) => boolean; shouldPruneFrame?: (frame: RightStageFrame) => boolean },
+  transform: (stage: RightStageState) => RightStageState,
+  drop?: (owner: string) => boolean,
 ): boolean {
   let changed = false
-  for (const [key, entry] of [...memory.entries()]) {
-    if (options.shouldPruneTabKey?.(key) === true) { memory.delete(key); changed = true; continue }
-    if (options.shouldPruneFrame) {
-      const pruned = pruneRightStageFrames(entry.stage, options.shouldPruneFrame)
-      if (pruned.tabs.length === 0) { memory.delete(key); changed = true }
-      else if (!isSameRightStageState(pruned, entry.stage)) {
-        memory.set(key, { stage: pruned, collapsed: entry.collapsed, maximized: entry.collapsed ? false : entry.maximized })
-        changed = true
-      }
-    }
+  for (const [key, entry] of memory) {
+    const stage = drop?.(key) ? EMPTY_RIGHT_STAGE : transform(entry.stage)
+    if (stage === entry.stage && stage.tabs.length) continue
+    if (stage.tabs.length) memory.set(key, { ...entry, stage })
+    else memory.delete(key)
+    changed = true
   }
   return changed
 }
-
-export const pruneConversationFromRightStageMemory = (
-  memory: Map<string, RememberedTabRightStage>,
-  deletedConversationId: number,
-): boolean => pruneRightStageMemory(memory, {
-  shouldPruneTabKey: (tabKey) => tabKey === `c/${deletedConversationId}`,
-  shouldPruneFrame: (frame) => isConvBound(frame, deletedConversationId),
-})

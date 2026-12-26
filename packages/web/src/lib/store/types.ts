@@ -45,6 +45,9 @@ export interface NavSlice extends LocationTargetsSlice, WorkbenchSlice, Pick<Hel
   requestedAsk?: { conversationId: number; id: string }
 }
 
+/** These fields are projections of the active right frame in resolveNavigation. */
+export type NavigationChange = Partial<Omit<NavSlice, 'rightTarget' | 'rightOpen' | 'workbenchOpen'>>
+
 export interface ConversationBackgroundSlice {
   badgeDocs: ReadonlyArray<BackgroundBadgeDocRef>
   pendingBadgeDocs: ReadonlySet<string>

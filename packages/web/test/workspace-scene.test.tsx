@@ -92,6 +92,22 @@ function seedAuthenticatedStore(
   return store
 }
 
+// Each load gets a fresh UiStateStore. Refresh reuses the session storage, a new
+// browser tab shares only the durable baseline.
+function browserTab(local = createMemoryUiStateStorage()) {
+  const session = createMemoryUiStateStorage()
+  return (hash: string, options?: Parameters<typeof seedAuthenticatedStore>[1]) =>
+    seedAuthenticatedStore(hash, { needsHomeLanding: hash === '#/', uiState: makeUiState(local, session), ...options })
+}
+
+function expectStage(store: HelmxExternalStore, count: number, collapsed: boolean, active?: string) {
+  const nav = store.getNavSlice()
+  assert.equal(nav.rightStage.tabs.length, count)
+  assert.equal(nav.rightCollapsed, collapsed)
+  assert.equal(nav.rightOpen, count > 0 && !collapsed)
+  if (active) assert.equal(nav.rightStage.activeKey, active)
+}
+
 function cleanupDom(): void {
   resetPluginClientCache(); clearWindowUiStateStorage(); resetHappyDom(); setViewportWidth(1280)
 }
@@ -269,45 +285,31 @@ describe('WorkspaceScene store single-source lifecycle & multi-tab companion rig
     setViewportWidth(1280)
     const store = seedAuthenticatedStore('#/c/1')
 
-    store.navActions.openRightWorkbench({ tab: 'artifacts' })
-    store.navActions.openTarget({ kind: 'screen', pluginId: 'notes', screenId: 'library', params: { note: 'side-conv.md' } }, { split: true })
-    store.navActions.setRightMaximized(true)
-    assert.ok(store.getNavSlice().rightStage.tabs.length === 2 && store.getNavSlice().rightMaximized)
-
-    store.navActions.openTarget({ kind: 'screen', pluginId: 'notes', screenId: 'library', params: { note: 'main.md' } }, { tabMode: 'pinned' })
-    assert.equal(store.getNavSlice().rightStage.tabs.length, 0)
-    store.navActions.openRightConversation(2)
-    store.navActions.collapseRightStage()
-    assert.ok(store.getNavSlice().rightCollapsed && store.getNavSlice().rightStage.tabs.length === 1)
-
-    store.navActions.openTarget({ kind: 'overview', params: { filter: 'running' } }, { tabMode: 'pinned' })
-    store.navActions.openTarget({ kind: 'screen', pluginId: 'plan', screenId: 'board', params: { lane: 'todo' } }, { split: true })
-    assert.equal(store.getNavSlice().rightStage.activeKey, 'views:plan/board')
-
-    store.navActions.openTarget({ kind: 'profiles', tab: 'templates', templateId: 'tpl-2' }, { tabMode: 'pinned' })
-    store.navActions.openRightConversation(1)
-    assert.equal(store.getNavSlice().rightStage.activeKey, 'c:1')
-
-    store.navActions.openTarget({ kind: 'agent', profileId: 'coder' })
-    store.navActions.openTarget({ kind: 'screen', pluginId: 'notes', screenId: 'library', params: { note: 'draft-ref.md' } }, { split: true })
-    assert.equal(store.getNavSlice().rightStage.activeKey, 'views:notes/library')
-
-    const checks: Array<[string, ResolvedTarget | null, string, boolean, boolean?]> = [
-      ['c/1', null, 'views:notes/library', false, true],
-      ['screen:notes/library', { kind: 'screen', pluginId: 'notes', screenId: 'library', params: { note: 'main.md' } }, 'c:2', true],
-      ['overview', { kind: 'overview', params: { filter: 'running' } }, 'views:plan/board', false],
-      ['settings:profiles', { kind: 'profiles', tab: 'templates', templateId: 'tpl-2' }, 'c:1', false],
-      ['agent:coder', null, 'views:notes/library', false],
+    const nav = store.navActions
+    const scenarios: Array<[string, ResolvedTarget, RightStageFrame, string, 'maximized' | 'collapsed' | 'open']> = [
+      ['c/1', { kind: 'conversation', conversationId: 1 }, noteScreen('side-conv.md'), 'views:notes/library', 'maximized'],
+      ['screen:notes/library', noteScreen('main.md'), { kind: 'conversation', conversationId: 2 }, 'c:2', 'collapsed'],
+      ['overview', { kind: 'overview', params: { filter: 'running' } },
+        { kind: 'screen', pluginId: 'plan', screenId: 'board', params: { lane: 'todo' } }, 'views:plan/board', 'open'],
+      ['settings:profiles', { kind: 'profiles', tab: 'templates', templateId: 'tpl-2' }, { kind: 'conversation', conversationId: 1 }, 'c:1', 'open'],
+      ['agent:coder', { kind: 'agent', profileId: 'coder' }, noteScreen('draft-ref.md'), 'views:notes/library', 'open'],
     ]
-    for (const [key, expectedPrimary, activeRight, collapsed, maximized] of checks) {
-      store.actions.activateWorkspaceTab(key)
-      if (expectedPrimary) assert.deepEqual(store.getPrimaryTarget(), expectedPrimary)
-      assert.equal(store.getNavSlice().rightStage.activeKey, activeRight)
-      assert.equal(store.getNavSlice().rightCollapsed, collapsed)
-      if (maximized !== undefined) {
-        assert.equal(store.getNavSlice().rightMaximized, maximized)
-        const noteFrame = store.getNavSlice().rightStage.tabs.find((f) => f.kind === 'screen')
-        assert.deepEqual(noteFrame?.kind === 'screen' ? noteFrame.params : undefined, { note: 'side-conv.md' })
+    for (const phase of ['open', 'restore']) {
+      for (const [key, target, right, activeKey, mode] of scenarios) {
+        if (phase === 'restore') store.actions.activateWorkspaceTab(key)
+        else {
+          if (key === 'c/1') nav.openRightWorkbench({ tab: 'artifacts' })
+          else nav.openTarget(target, target.kind === 'agent' ? undefined : { tabMode: 'pinned' })
+          if (mode === 'collapsed') expectStage(store, 0, false)
+          if (right.kind === 'conversation') nav.openRightConversation(right.conversationId)
+          else if (right.kind === 'screen') nav.openTarget(right, { split: true })
+          if (mode === 'maximized') nav.setRightMaximized(true)
+          if (mode === 'collapsed') nav.collapseRightStage()
+        }
+        assert.deepEqual(store.getPrimaryTarget(), target, `${phase} ${key}`)
+        expectStage(store, mode === 'maximized' ? 2 : 1, mode === 'collapsed', activeKey)
+        assert.equal(store.getRightMaximized(), mode === 'maximized')
+        assert.deepEqual(store.getRightStage().tabs.at(-1), right)
       }
     }
 
@@ -321,10 +323,9 @@ describe('WorkspaceScene store single-source lifecycle & multi-tab companion rig
 
   it('restores a split document preview by keyParams even when its hash carries extra view state', () => {
     setViewportWidth(1280)
-    const local = createMemoryUiStateStorage()
-    const session = createMemoryUiStateStorage()
+    const load = browserTab()
     const uiContributions = [{ pluginId: 'notes', surface: 'screen', spec: { id: 'library', label: 'Notes', workspaceTabs: { keyParams: ['note'], titleParam: 'note' } } }]
-    const source = seedAuthenticatedStore('#/c/1', { uiState: makeUiState(local, session), uiContributions })
+    const source = load('#/c/1', { uiContributions })
     const note = (note: string, anchor: string): ResolvedTarget => ({ kind: 'screen', pluginId: 'notes', screenId: 'library', params: { note, anchor } })
     source.actions.openTarget(note('a.md', 'intro'), { split: true, tabMode: 'pinned' })
     source.actions.openTarget(note('b.md', 'heading'), { split: true, tabMode: 'preview' })
@@ -334,7 +335,7 @@ describe('WorkspaceScene store single-source lifecycle & multi-tab companion rig
     const hash = formatLocationHash(source.getLocationState())
     source.dispose()
 
-    const restored = seedAuthenticatedStore(hash, { uiState: makeUiState(local, session), uiContributions })
+    const restored = load(hash, { uiContributions })
     assert.deepEqual(restored.getRightStage().tabs.map(rightStageFrameKey), [keyA, keyB])
     assert.deepEqual(restored.getRightStage().mru, [keyB, keyA])
     assert.equal(restored.getRightStage().previewKey, keyB)
@@ -344,13 +345,12 @@ describe('WorkspaceScene store single-source lifecycle & multi-tab companion rig
     restored.dispose()
   })
 
-  it('persists dual-tier scenes across F5 reload, browser tabs, bare #/ cold boot, and back/forward navigation', () => {
+  it('persists dual-tier scenes across refresh, browser tabs and locked workbench navigation', () => {
     setViewportWidth(1280)
     const sharedLocal = createMemoryUiStateStorage()
-    const sessionTabA = createMemoryUiStateStorage()
-    const sessionTabB = createMemoryUiStateStorage()
-
-    const storeA = seedAuthenticatedStore('#/c/1', { uiState: makeUiState(sharedLocal, sessionTabA) })
+    const reload = browserTab(sharedLocal)
+    const anotherTab = browserTab(sharedLocal)
+    const storeA = reload('#/c/1')
     storeA.actions.pinWorkspaceTab('c/1')
     storeA.navActions.openRightWorkbench({ tab: 'artifacts' })
     storeA.navActions.openTarget({ kind: 'screen', pluginId: 'notes', screenId: 'library', params: { note: 'side.md' } }, { split: true })
@@ -364,9 +364,8 @@ describe('WorkspaceScene store single-source lifecycle & multi-tab companion rig
     storeA.actions.activateWorkspaceTab('c/1')
     storeA.dispose()
 
-    const reloadWithRight = seedAuthenticatedStore('#/c/1?right=wb@1/files', { uiState: makeUiState(sharedLocal, sessionTabA) })
-    assert.ok(!reloadWithRight.getNavSlice().rightCollapsed && reloadWithRight.getNavSlice().rightStage.tabs.length === 3)
-    assert.equal(reloadWithRight.getNavSlice().rightStage.activeKey, 'wb:1:files')
+    const reloadWithRight = reload('#/c/1?right=wb@1/files')
+    expectStage(reloadWithRight, 3, false, 'wb:1:files')
     const reloadKeys = reloadWithRight.getWorkspaceTabs().strip.tabs.map((t) => t.key)
     assert.ok(reloadKeys.includes('overview') && reloadKeys.includes('agent:coder') && reloadKeys.includes('screen:notes/library'))
     reloadWithRight.actions.activateWorkspaceTab('screen:notes/library')
@@ -374,27 +373,26 @@ describe('WorkspaceScene store single-source lifecycle & multi-tab companion rig
     assert.ok(reloadWithRight.getNavSlice().rightStage.activeKey === 'c:2' && reloadWithRight.getNavSlice().rightCollapsed)
     reloadWithRight.dispose()
 
-    const reloadNoRight = seedAuthenticatedStore('#/c/1', { uiState: makeUiState(sharedLocal, sessionTabA) })
-    assert.ok(reloadNoRight.getNavSlice().rightStage.tabs.length === 3 && reloadNoRight.getNavSlice().rightCollapsed)
-    reloadNoRight.navActions.expandRightStage()
-    assert.ok(!reloadNoRight.getNavSlice().rightCollapsed && reloadNoRight.getNavSlice().rightStage.tabs.length === 3)
-    reloadNoRight.dispose()
-
-    setViewportWidth(800)
-    const reloadNarrow = seedAuthenticatedStore('#/c/1', { uiState: makeUiState(sharedLocal, sessionTabA) })
-    assert.ok(reloadNarrow.getNavSlice().rightStage.tabs.length === 3 && reloadNarrow.getNavSlice().rightCollapsed)
-    reloadNarrow.dispose()
+    for (const width of [1280, 800]) {
+      setViewportWidth(width)
+      const restored = reload('#/c/1')
+      expectStage(restored, 3, true)
+      if (width === 1280) {
+        restored.navActions.expandRightStage()
+        expectStage(restored, 3, false)
+      }
+      restored.dispose()
+    }
     setViewportWidth(1280)
-
-    const storeTabB = seedAuthenticatedStore('#/c/1', { uiState: makeUiState(sharedLocal, sessionTabB) })
+    const storeTabB = anotherTab('#/c/1')
     const tabBKeys = storeTabB.getWorkspaceTabs().strip.tabs.map((t) => t.key)
     assert.ok(tabBKeys.includes('c/1') && tabBKeys.includes('screen:notes/library') && !tabBKeys.includes('overview') && !tabBKeys.includes('agent:coder'))
     assert.equal(storeTabB.getWorkspaceTabs().recentlyClosed[0]?.key, 'c/2')
     storeTabB.dispose()
 
     // A locked stage keeps its workbench source and parameters when a third conversation becomes primary and after reload.
-    const lockedLocal = createMemoryUiStateStorage(), lockedSession = createMemoryUiStateStorage()
-    const lockedWriter = seedAuthenticatedStore('#/c/1', { uiState: makeUiState(lockedLocal, lockedSession) })
+    const loadLocked = browserTab()
+    const lockedWriter = loadLocked('#/c/1')
     lockedWriter.actions.openRightConversation(2)
     lockedWriter.actions.openRightWorkbench({ tab: 'artifacts', conversationId: 1, params: { file: 'README.md' } })
     lockedWriter.actions.setRightLocked(true)
@@ -402,60 +400,86 @@ describe('WorkspaceScene store single-source lifecycle & multi-tab companion rig
     const lockedHash = formatLocationHash(lockedWriter.getLocationState())
     assert.match(lockedHash, /right=wb%401%2Fartifacts&ssp.file=README.md/)
     lockedWriter.dispose()
-    const lockedReload = seedAuthenticatedStore(lockedHash, { uiState: makeUiState(lockedLocal, lockedSession) })
+    const lockedReload = loadLocked(lockedHash)
     assert.equal(lockedReload.getNavSlice().rightLocked, true)
     assert.deepEqual(lockedReload.getRightStage().tabs, [
       { kind: 'conversation', conversationId: 2 },
       { kind: 'workbench', conversationId: 1, tab: 'artifacts', params: { file: 'README.md' } },
     ])
     lockedReload.dispose()
+  })
 
-    // Cold boot #/ (desktop, StrictMode double-mount, narrow, archived fallback)
-    const bootLocal = createMemoryUiStateStorage(), bootSession = createMemoryUiStateStorage()
-    const writer = seedAuthenticatedStore('#/c/1', { uiState: makeUiState(bootLocal, bootSession) })
-    writer.actions.pinWorkspaceTab('c/1'); writer.navActions.openRightWorkbench({ tab: 'artifacts' }); writer.dispose()
+  // Retain the same storage through desktop, StrictMode remount, narrow and archived boots.
+  it('lands only after the catalog is ready and skips archived conversations', () => {
+    const load = browserTab()
+    const writer = load('#/c/1')
+    writer.actions.pinWorkspaceTab('c/1')
+    writer.navActions.openRightWorkbench({ tab: 'artifacts' })
+    writer.dispose()
+    for (const mode of ['desktop', 'remount', 'narrow', 'archived']) {
+      setViewportWidth(mode === 'narrow' ? 768 : 1280)
+      const archived = mode === 'archived'
+      const store = load('#/', archived ? {
+        conversations: [makeConv(1, 'Alpha', { tags: archiveConversationTags([]) }), makeConv(2, 'Beta')],
+      } : undefined)
+      if (mode === 'remount') store.dispose()
+      store.settleHomeLanding()
+      assert.deepEqual(store.getPrimaryTarget(), archived ? { kind: 'agent', profileId: 'coder' } : { kind: 'conversation', conversationId: 1 }, mode)
+      if (!archived) expectStage(store, 1, mode === 'narrow', 'wb:1:artifacts')
+      if (mode === 'desktop') assert.equal(store.pendingHistoryMode, 'replace')
+      store.dispose()
+    }
+  })
 
-    const desktopBoot = seedAuthenticatedStore('#/', { uiState: makeUiState(bootLocal, bootSession), needsHomeLanding: true })
-    desktopBoot.settleHomeLanding()
-    assert.deepEqual(desktopBoot.getPrimaryTarget(), { kind: 'conversation', conversationId: 1 })
-    assert.ok(desktopBoot.getNavSlice().rightStage.activeKey === 'wb:1:artifacts' && !desktopBoot.getNavSlice().rightCollapsed)
-    assert.equal(desktopBoot.pendingHistoryMode, 'replace')
-    desktopBoot.dispose()
+  it.each([390, 1023, 1024, 1320])('back without right= preserves both tabs, selection and closed history at %i px', width => {
+    setViewportWidth(width)
+    const store = seedAuthenticatedStore('#/c/1')
+    onTestFinished(() => store.dispose())
+    const nav = store.navActions
+    nav.openRightWorkbench({ tab: 'artifacts' })
+    nav.openRightConversation(2)
+    const original = store.getRightStage()
+    for (const switchOwner of [false, true]) {
+      if (switchOwner) {
+        nav.openTarget({ kind: 'screen', pluginId: 'notes', screenId: 'library' }, { tabMode: 'pinned' })
+        nav.openRightWorkbench({ tab: 'files' })
+      }
+      nav.applyExternalLocation(parseLocationHash('#/c/1'))
+      expectStage(store, 2, true, 'c:2')
+      assert.deepEqual(store.getRightStage(), original)
+      assert.deepEqual(store.getWorkspaceTabs().recentlyClosed, [])
+      nav.expandRightStage()
+      expectStage(store, 2, false, 'c:2')
+      nav.collapseRightStage()
+    }
+    nav.closeRightStage()
+    expectStage(store, 0, false)
+  })
 
-    const strictBoot = seedAuthenticatedStore('#/', { uiState: makeUiState(bootLocal, bootSession), needsHomeLanding: true })
-    strictBoot.dispose(); strictBoot.settleHomeLanding()
-    assert.deepEqual(strictBoot.getPrimaryTarget(), { kind: 'conversation', conversationId: 1 })
-    assert.equal(strictBoot.getNavSlice().rightStage.activeKey, 'wb:1:artifacts')
-    strictBoot.dispose()
-
-    setViewportWidth(768)
-    const narrowBoot = seedAuthenticatedStore('#/', { uiState: makeUiState(bootLocal, bootSession), needsHomeLanding: true })
-    narrowBoot.settleHomeLanding()
-    assert.ok(narrowBoot.getNavSlice().rightStage.activeKey === 'wb:1:artifacts' && narrowBoot.getNavSlice().rightCollapsed)
-    narrowBoot.dispose()
-    setViewportWidth(1280)
-
-    const archivedBoot = seedAuthenticatedStore('#/', {
-      uiState: makeUiState(bootLocal, bootSession), needsHomeLanding: true,
-      conversations: [makeConv(1, 'Alpha', { tags: archiveConversationTags([]) }), makeConv(2, 'Beta')],
-    })
-    archivedBoot.settleHomeLanding()
-    assert.deepEqual(archivedBoot.getPrimaryTarget(), { kind: 'agent', profileId: 'coder' })
-    archivedBoot.dispose()
-
-    // Non-destructive applyExternalLocation back/forward without ?right=
-    const navStore = seedAuthenticatedStore('#/c/1')
-    navStore.navActions.openRightWorkbench({ tab: 'artifacts' })
-    navStore.navActions.openRightConversation(2)
-    navStore.navActions.applyExternalLocation(parseLocationHash('#/c/1'))
-    assert.ok(navStore.getNavSlice().rightStage.tabs.length === 2 && navStore.getNavSlice().rightCollapsed)
-    navStore.navActions.openTarget({ kind: 'screen', pluginId: 'notes', screenId: 'library' }, { tabMode: 'pinned' })
-    navStore.navActions.openRightWorkbench({ tab: 'files' })
-    navStore.navActions.applyExternalLocation(parseLocationHash('#/c/1'))
-    assert.ok(navStore.getNavSlice().rightStage.tabs.length === 2 && navStore.getNavSlice().rightCollapsed)
-    navStore.navActions.closeRightStage()
-    assert.equal(navStore.getNavSlice().rightStage.tabs.length, 0)
-    navStore.dispose()
+  it('publishes one layout for each move, collapse, history step and guarded close', () => {
+    const store = seedAuthenticatedStore('#/c/1')
+    onTestFinished(() => store.dispose())
+    const events: string[] = []
+    const { actions } = store
+    actions.openTarget('conversation:2')
+    onTestFinished(store.zustand.subscribe(state => events.push(formatLocationHash(state.locationState))))
+    const step = (run: () => void, ...expected: string[]) => {
+      run()
+      assert.deepEqual(events.splice(0), expected)
+      assert.deepEqual(store.getWorkspaceTabs().recentlyClosed, [])
+    }
+    const split = '#/c/1?right=c%2F2'
+    store.registerWorkspaceTabCloseGuard('c/2', () => false)
+    step(() => actions.moveWorkspaceTabToRightStage())
+    store.registerWorkspaceTabCloseGuard('c/2', null)
+    step(() => actions.moveWorkspaceTabToRightStage(), split)
+    step(actions.collapseRightStage, '#/c/1')
+    step(actions.expandRightStage, split)
+    step(() => store.navActions.applyExternalLocation(parseLocationHash('#/c/1')), '#/c/1')
+    store.registerWorkspaceTabCloseGuard('c:2', () => false, 'split')
+    step(actions.closeRightStage, split)
+    step(() => actions.closeRightStage({ force: true }), '#/c/1')
+    expectStage(store, 0, false)
   })
 
   it('prunes deleted conversations (evicting uiState scope), disabled plugins, and clears all state on logout', () => {
@@ -509,7 +533,7 @@ function activeSplitGroup(store: HelmxExternalStore): WorkspaceGroup {
   return group
 }
 
-const noteScreen = (note: string, section?: string): RightStageFrame => ({
+const noteScreen = (note: string, section?: string): Extract<RightStageFrame, { kind: 'screen' }> => ({
   kind: 'screen', pluginId: 'notes', screenId: 'library', params: { note, ...(section ? { section } : {}) },
 })
 const noteDocContributions = UI_CONTRIBUTIONS.map((entry) => entry.pluginId === 'notes' && entry.surface === 'screen'
@@ -749,8 +773,9 @@ describe('Split groups in the workspace scene', () => {
 
   it('restores group state across refresh, forward, back, closed-tab reopen, and a separate tab', () => {
     setViewportWidth(1280)
-    const local = createMemoryUiStateStorage(), session = createMemoryUiStateStorage()
-    const store = seedAuthenticatedStore('#/c/1', { uiState: makeUiState(local, session) })
+    const local = createMemoryUiStateStorage()
+    const load = browserTab(local)
+    const store = load('#/c/1')
     store.actions.openRightConversation(2)
     store.actions.setRightLocked(true)
     store.actions.setRightMaximized(true)
@@ -764,7 +789,7 @@ describe('Split groups in the workspace scene', () => {
     store.actions.updateSplitGroup({ ...group, title: 'My panes', layout: 'columns', ratios: [2, 3], maximizedId: group.panes[1]!.id, focusedId: group.panes[1]!.id })
     store.dispose()
 
-    const coldBoot = seedAuthenticatedStore('#/', { uiState: makeUiState(local), needsHomeLanding: true })
+    const coldBoot = browserTab(local)('#/')
     coldBoot.settleHomeLanding()
     assert.equal(activeSplitGroup(coldBoot).id, group.id)
     assert.equal(coldBoot.getRightStage().tabs.length, 0)
@@ -773,7 +798,7 @@ describe('Split groups in the workspace scene', () => {
     assert.equal(coldBoot.getNavSlice().rightLocked, true)
     coldBoot.dispose()
 
-    const refreshed = seedAuthenticatedStore(hash, { uiState: makeUiState(local, session) })
+    const refreshed = load(hash)
     const restored = activeSplitGroup(refreshed)
     assert.deepEqual(restored.ratios, [2, 3])
     assert.equal(restored.maximizedId, group.panes[1]!.id)
@@ -797,7 +822,7 @@ describe('Split groups in the workspace scene', () => {
     assert.equal(refreshed.getNavSlice().rightLocked, true)
     refreshed.dispose()
 
-    const anotherTab = seedAuthenticatedStore('#/c/1', { uiState: makeUiState(local) })
+    const anotherTab = browserTab(local)('#/c/1')
     assert.equal(anotherTab.getWorkspaceTabs().recentlyClosed[0]?.label, 'My panes')
     anotherTab.actions.reopenLastClosedWorkspaceTab()
     assert.deepEqual(activeSplitGroup(anotherTab), restored)

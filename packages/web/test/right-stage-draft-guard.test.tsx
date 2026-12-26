@@ -190,16 +190,21 @@ describe('right-stage-draft-guard', () => {
     assert.ok(S().rightOpen && input === draftInput('a.md') && input.value === 'local only')
   })
 
-  test('a late guard may not close a newly opened instance with the same key', async () => {
-    await mountDrafts('delayed.md')
-    await actType(draftInput('delayed.md'), 'first')
-    control.modes['delayed.md'] = 'async'
-    await clickAndWait(closeBtn('delayed.md'), () => control.pendingResolvers.length === 1)
-    await doAndSettle(() => S().closeRightTab(frameKey('delayed.md'), { force: true }))
-    await openDoc('delayed.md')
-    await actType(draftInput('delayed.md'), 'second')
+  test.each(['same-key reopen', 'continued typing'])('a late guard cannot discard the new draft after %s', async change => {
+    const path = 'delayed.md'
+    await mountDrafts(path)
+    await actType(draftInput(path), 'first')
+    control.modes[path] = 'async'
+    await clickAndWait(closeBtn(path), () => control.pendingResolvers.length === 1)
+    if (change === 'same-key reopen') {
+      await doAndSettle(() => S().closeRightTab(frameKey(path), { force: true }))
+      await openDoc(path)
+    }
+    const editor = draftInput(path)
+    await actType(editor, 'second')
     await act(async () => { control.pendingResolvers[0]!() })
-    assert.equal(draftInput('delayed.md').value, 'second')
+    assert.ok(editor === draftInput(path))
+    assert.equal(editor.value, 'second')
   })
 
   test('every close path shares one guard: Alt+W / × / batch stop at the first veto, reveal the asking frame, never stack dialogs, and only close what was requested', async () => {
@@ -213,26 +218,26 @@ describe('right-stage-draft-guard', () => {
     await selectDoc('a.md')
     await waitForCondition(() => S().focusedPanel === 'split')
 
-    // Alt+W used to close without asking: now it runs the same guard as × and keeps the tab.
-    await actKey(window, 'w', { altKey: true, code: 'KeyW' })
-    await waitForCondition(() => q('[role="alertdialog"]') !== null)
-    assert.deepEqual([S().rightStage.tabs.length, control.guards], [3, ['a.md']])
-    assert.equal(q('[data-testid="confirm-path"]')?.textContent, 'a.md')
-    await clickAndWait(dialogButton('Keep editing'), () => q('[role="alertdialog"]') === null)
-    assert.equal(draftInput('a.md').value, 'conflicting draft')
-
-    await clickAndWait(closeBtn('a.md'), () => q('[role="alertdialog"]') !== null)
-    assert.deepEqual(control.guards, ['a.md', 'a.md'])
-
-    // "Close all" from the strip menu with a clean tab active: the background veto wins attention,
-    // later guards are not consulted, and exactly one confirmation is on screen.
-    await clickAndWait(dialogButton('Keep editing'), () => q('[role="alertdialog"]') === null)
-    await selectDoc('b.md')
-    await openMenuAndClick(q('.right-stage-tab-bar .helmx-tab-strip-menu-btn'), 'Close all', { exact: true })
-    await waitForCondition(() => q('[role="alertdialog"]') !== null && S().rightStage.activeKey === frameKey('a.md'))
-    assert.equal(qa('[role="alertdialog"]').length, 1)
-    assert.deepEqual(control.guards, ['a.md', 'a.md', 'a.md'])
-    assert.deepEqual(openPaths(), ['a.md', 'b.md', 'c.md'])
+    // Exercise each real trigger on the same draft. The batch must stop before
+    // consulting b or c, and surface the single confirmation for background a.
+    const triggers = [
+      () => actKey(window, 'w', { altKey: true, code: 'KeyW' }),
+      () => actClick(closeBtn('a.md')),
+      async () => {
+        await selectDoc('b.md')
+        await openMenuAndClick(q('.right-stage-tab-bar .helmx-tab-strip-menu-btn'), 'Close all', { exact: true })
+      },
+    ]
+    for (const [index, trigger] of triggers.entries()) {
+      await trigger()
+      await waitForCondition(() => q('[role="alertdialog"]') !== null && S().rightStage.activeKey === frameKey('a.md'))
+      assert.equal(qa('[role="alertdialog"]').length, 1)
+      assert.equal(q('[data-testid="confirm-path"]')?.textContent, 'a.md')
+      assert.deepEqual(control.guards, Array(index + 1).fill('a.md'))
+      assert.deepEqual(openPaths(), ['a.md', 'b.md', 'c.md'])
+      if (index < triggers.length - 1) await clickAndWait(dialogButton('Keep editing'), () => !q('[role="alertdialog"]'))
+      assert.equal(draftInput('a.md').value, 'conflicting draft')
+    }
 
     // Discard confirms through the screen's own forced close: only the vetoed tab goes away.
     await clickAndWait(dialogButton('Discard changes'), () => S().rightStage.tabs.length === 2)
@@ -331,12 +336,14 @@ describe('right-stage-draft-guard', () => {
     assert.ok(draftInput('m.md') === input && input.value === 'keep this draft')
 
     // Crossing the breakpoint inline → overlay keeps the very same mounted editor.
-    await act(async () => { mockViewportWidth(true) })
-    await waitForCondition(() => q('.helmx-panes.has-right .helmx-right-pane:not([hidden]) [data-testid="doc-path"]')?.textContent === 'm.md')
-    assert.ok(draftInput('m.md') === input && input.value === 'keep this draft' && q('.right-stage-overlay-dialog') === null)
-    await act(async () => { mockViewportWidth(false) })
-    await waitForCondition(() => q('.right-stage-overlay-dialog [data-testid="doc-path"]')?.textContent === 'm.md')
-    assert.ok(draftInput('m.md') === input && input.value === 'keep this draft' && qa('[data-testid="doc-path"]').length === 1)
+    for (const inline of [true, false]) {
+      await act(async () => { mockViewportWidth(inline) })
+      const parent = inline ? '.helmx-panes.has-right .helmx-right-pane:not([hidden])' : '.right-stage-overlay-dialog'
+      await waitForCondition(() => q(`${parent} [data-testid="doc-path"]`)?.textContent === 'm.md')
+      assert.ok(draftInput('m.md') === input && input.value === 'keep this draft')
+      assert.equal(qa('.right-stage-overlay-dialog').length, inline ? 0 : 1)
+      assert.equal(qa('[data-testid="doc-path"]').length, 1)
+    }
 
     // An open menu inside the stage is dismissed when the stage collapses.
     await actPointerDown(q('.right-stage-overlay-dialog [data-testid="doc-more"]'))
