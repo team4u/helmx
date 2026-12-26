@@ -133,23 +133,28 @@ describe('notes-hub-widgets', () => {
   test('NoteHistoryDrawer opens directly docked on desktop, preserves docked across KeepAliveBoundary, and gates restore behind ConfirmDialog', async () => {
     let initCalls = 0; const [selectedRevs, restoredRevs]: [string[], string[]] = [[], []]
     const registry = new ModalWindowRegistry({ canDock: true })
-    const baseProps = {
-      open: true, inline: true, onClose: noop, locale: 'zh-CN', noteTitle: 'System Design', notePath: 'topics/design.md',
-      initializingGit: false, loadingHistory: false, loadingRevision: false, restoring: false,
-      onSelectRev: (rev: string) => selectedRevs.push(rev), onInitGit: () => void (initCalls += 1), onRestore: (rev: string) => restoredRevs.push(rev),
+    const entries = [
+      { rev: 'abcdef1234567', shortRev: 'abcdef1', date: '2026-12-04', timestamp: 1_796_371_200_000, author: 'Alice', subject: 'Refine architecture section' },
+      { rev: '1234567abcdef', shortRev: '1234567', date: '2026-12-03', timestamp: 1_796_284_800_000, author: 'Alice', subject: 'Initial draft' },
+    ]
+    const ctx = makeSpyHost({ pluginId: 'builtin:notes', locale: 'zh-CN', callAction: async id => id === 'history'
+      ? { gitAvailable: !!initCalls, canInitGit: !initCalls, entries: initCalls ? entries : [] }
+      : { content: 'Historical body\nUnchanged line' } })
+    const store = {
+      closeHistory: noop, selectHistoryRev: (rev: string) => selectedRevs.push(rev),
+      writeHistory: (_id: number, restore?: { rev: string }) => restore ? restoredRevs.push(restore.rev) : initCalls++,
     }
+    const drawer = (id: number, content: string) => e(mods.NoteHistoryDrawer, {
+      store, history: { id }, inline: true, locale: 'zh-CN', vaultId: 'default', notePath: 'topics/design.md', note: { title: 'System Design', content },
+    })
     const wrap = (active: boolean, child: React.ReactElement) => (
-      <UiLocaleProvider locale="zh-CN"><ModalWindowProvider registry={registry} canDock><KeepAliveBoundary active={active}>{child}</KeepAliveBoundary><ModalDockStageSlot /></ModalWindowProvider></UiLocaleProvider>
+      <PluginClientContext.Provider value={ctx}><UiLocaleProvider locale="zh-CN"><ModalWindowProvider registry={registry} canDock>
+        <KeepAliveBoundary active={active}>{child}</KeepAliveBoundary><ModalDockStageSlot />
+      </ModalWindowProvider></UiLocaleProvider></PluginClientContext.Provider>
     )
-    await withMountedRoot(wrap(true, e(mods.NoteHistoryDrawer, { ...baseProps, gitAvailable: false, canInitGit: true, entries: [], selectedRev: null, selectedContent: null, currentContent: 'Current body' })), async ({ host, rerender }) => {
+    await withMountedRoot(wrap(true, drawer(1, 'Current body')), async ({ host, rerender }) => {
       await actClick(buttonByText(host, '初始化 Git')); assert.equal(initCalls, 1)
-      const readyEl = e(mods.NoteHistoryDrawer, {
-        ...baseProps, gitAvailable: true, canInitGit: false, selectedRev: 'abcdef1234567', selectedContent: 'Historical body\nUnchanged line', currentContent: 'Current body\nUnchanged line',
-        entries: [
-          { rev: 'abcdef1234567', shortRev: 'abcdef1', date: '2026-12-04', timestamp: 1_796_371_200_000, author: 'Alice', subject: 'Refine architecture section' },
-          { rev: '1234567abcdef', shortRev: '1234567', date: '2026-12-03', timestamp: 1_796_284_800_000, author: 'Alice', subject: 'Initial draft' },
-        ],
-      })
+      const readyEl = drawer(2, 'Current body\nUnchanged line')
       await rerender(wrap(true, readyEl))
       assert.ok(host.querySelector('.notes-history-panel') !== null && host.querySelector('.notes-history-sidebar') === null && host.querySelector('.notes-history-rev-select-wrap') !== null && host.querySelector('[data-window-mode="docked"]') !== null)
       assert.ok(registry.getSnapshot().dockedEntry !== null && !EMOJI_RE.test(host.textContent ?? '') && host.querySelector('.helmx-diff-surface')?.classList.contains('is-wrap'))

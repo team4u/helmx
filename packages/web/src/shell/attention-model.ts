@@ -7,6 +7,7 @@ import { collectAttentionTrees, type AttentionTreeInput } from './attention-tree
 import type { ConversationBackgroundIndex } from './conversation-status-model.js'
 import {
   collectExcludedScreenItemIds,
+  collectNavigationDocs,
   resolveScreenActivitySource,
   resolveScreenAggregateDocStatus,
   resolveScreenBadgeDocStatus,
@@ -162,20 +163,7 @@ export function collectMobileNavAttentionDocs(
   entries: ReadonlyArray<MobileNavScreenEntry>,
   screens: ReadonlyArray<QualifiedUiSpec<ScreenSpec>>,
 ): MobileNavAttentionDocRef[] {
-  const byCoord = new Map(screens.map((s) => [`${s.pluginId}/${s.spec.id}`, s] as const))
-  const seen = new Set<string>()
-  const refs: MobileNavAttentionDocRef[] = []
-  const push = (pluginId: string, doc: string) => {
-    const key = `${pluginId}/${doc}`
-    if (!seen.has(key)) { seen.add(key); refs.push({ pluginId, doc }) }
-  }
-  for (const entry of entries) {
-    const screen = byCoord.get(`${entry.target.pluginId}/${entry.target.screenId}`)
-    const src = screen ? resolveScreenActivitySource(screen.spec) : null
-    if (screen && src) push(screen.pluginId, src.doc)
-    else if (entry.badge) push(entry.pluginId, entry.badge.doc)
-  }
-  return refs
+  return collectNavigationDocs(entries, screens, 'fallback')
 }
 
 export function buildScreenEntriesAttention(input: {

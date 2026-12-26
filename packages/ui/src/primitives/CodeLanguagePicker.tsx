@@ -2,13 +2,12 @@
  * Searchable Radix `<Popover>` language picker for `<MarkdownEditor />` code blocks (Fast Refresh compliant).
  */
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
-import type { LocalizedText } from '@helmx/protocol/browser'
 import { HelmxIcon } from '../icons.js'
-import { resolveLocalizedText, useUiLocale } from '../ui-locale-context.js'
+import { useUiTranslator } from '../ui-locale-context.js'
 import { Popover, PopoverAnchor, PopoverContent, PopoverItem, PopoverPortal } from './Popover.js'
 import { SearchBox } from './SearchBox.js'
 import { isImeComposingEvent } from './primitive-helpers.js'
-import { useListKeyboardNav } from './roving-nav.js'
+import { usePopoverOptions } from './roving-nav.js'
 import { filterCodeBlockLanguages, MARKDOWN_EDITOR_COPY } from './markdown-editor/config.js'
 
 export interface CodeLanguagePickerProps {
@@ -23,8 +22,7 @@ export interface CodeLanguagePickerProps {
 export function CodeLanguagePicker({
   open, anchorEl, currentLanguage, portalContainer, onSelectLanguage, onClose,
 }: CodeLanguagePickerProps): ReactNode {
-  const locale = useUiLocale()
-  const t = useCallback((entry: LocalizedText) => resolveLocalizedText(entry, locale), [locale])
+  const t = useUiTranslator()
 
   const searchInputRef = useRef<HTMLInputElement | null>(null)
   const virtualAnchorRef = useRef<HTMLElement | null>(anchorEl)
@@ -66,27 +64,14 @@ export function CodeLanguagePicker({
   const totalCount = items.length + (customCandidate !== null ? 1 : 0)
   const normalizedCurrent = currentLanguage.trim().toLowerCase()
 
-  const initialActiveIndex = useMemo(() => {
-    if (query.trim() !== '') return totalCount > 0 ? 0 : -1
-    const idx = items.findIndex((item) => item.value === normalizedCurrent)
-    return idx >= 0 ? idx : 0
-  }, [items, normalizedCurrent, query, totalCount])
-
-  const commitLanguage = useCallback((lang: string): void => {
+  const initialActiveIndex = useMemo(() => query.trim() ? 0 : Math.max(0, items.findIndex(item => item.value === normalizedCurrent)),
+    [items, query, normalizedCurrent])
+  const nav = usePopoverOptions(totalCount, open && totalCount > 0, index => {
+    const language = items[index]?.value ?? customCandidate
+    if (language === null) return
     shouldRestoreFocusRef.current = true
-    onSelectLanguage(lang)
-  }, [onSelectLanguage])
-
-  const nav = useListKeyboardNav({
-    count: totalCount,
-    initialIndex: initialActiveIndex,
-    loop: true,
-    enabled: open && totalCount > 0,
-    onSelect: (index) => {
-      if (index >= 0 && index < items.length) commitLanguage(items[index]!.value)
-      else if (customCandidate !== null && index === items.length) commitLanguage(customCandidate)
-    },
-  })
+    onSelectLanguage(language)
+  }, initialActiveIndex)
 
   useEffect(() => {
     if (open) nav.setActiveIndex(initialActiveIndex)
@@ -96,22 +81,15 @@ export function CodeLanguagePicker({
   const handleSearchKeyDown = useCallback((event: KeyboardEvent<HTMLInputElement>): void => {
     if (event.defaultPrevented || isImeComposingEvent(event)) return
     if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return
-    if (event.key === 'ArrowDown' || event.key === 'ArrowUp' || event.key === 'Home' || event.key === 'End') {
-      nav.onKeyDown(event)
-      return
-    }
-    if (event.key === 'Enter') {
-      event.preventDefault()
-      event.stopPropagation()
-      if (nav.activeIndex >= 0 && nav.activeIndex < items.length) commitLanguage(items[nav.activeIndex]!.value)
-      else if (customCandidate !== null) commitLanguage(customCandidate)
-    } else if (event.key === 'Escape') {
-      event.preventDefault()
-      event.stopPropagation()
+    if (event.key !== 'Enter' && event.key !== 'Escape') return nav.onKeyDown(event)
+    event.preventDefault()
+    event.stopPropagation()
+    if (event.key === 'Enter') nav.pickActive()
+    else {
       shouldRestoreFocusRef.current = true
       onClose()
     }
-  }, [nav, items, customCandidate, commitLanguage, onClose])
+  }, [nav, onClose])
 
   if (!open || anchorEl === null) return null
 
@@ -146,30 +124,17 @@ export function CodeLanguagePicker({
               return (
                 <PopoverItem
                   key={opt.value === '' ? '__plain__' : opt.value}
-                  ref={nav.getItemRef(idx)}
-                  role="option"
-                  aria-selected={isSelected}
-                  active={nav.activeIndex === idx}
+                  {...nav.option(idx, isSelected)}
                   selected={isSelected}
                   className="mono"
                   trailing={isSelected ? <span className="helmx-md-lang-check" aria-hidden="true"><HelmxIcon name="check" size={12} /></span> : undefined}
-                  onMouseEnter={(e) => nav.hoverIndex(idx, e)}
-                  onClick={() => commitLanguage(opt.value)}
                 >
                   {opt.value === '' ? t(MARKDOWN_EDITOR_COPY.codePlainText) : opt.label}
                 </PopoverItem>
               )
             })}
             {customCandidate !== null ? (
-              <PopoverItem
-                ref={nav.getItemRef(items.length)}
-                role="option"
-                aria-selected={false}
-                active={nav.activeIndex === items.length}
-                icon="plus"
-                onMouseEnter={(e) => nav.hoverIndex(items.length, e)}
-                onClick={() => commitLanguage(customCandidate)}
-              >
+              <PopoverItem {...nav.option(items.length, false)} icon="plus">
                 {`${t(MARKDOWN_EDITOR_COPY.codeUseCustomPrefix)} ${customCandidate}`}
               </PopoverItem>
             ) : null}

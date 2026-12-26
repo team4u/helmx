@@ -8,7 +8,7 @@ import { previewIntent, type PreviewModifiers } from '../../lib/preview-model.js
 import { useCallback, useContext, useEffect, useRef, useState, useSyncExternalStore, type RefObject } from 'react'
 import { isPluginSummaryActive, type ComposerToolbarSlotProps, type DraftScope, type HelmxLocale, type Profile } from '@helmx/protocol/browser'
 import { useIsomorphicLayoutEffect, useScreenTabHost } from '@helmx/ui'
-import { createComposerCommandRegistry, type ComposerCommandInvokeMeta, type ComposerCommandRegistry } from '@helmx/plugin-client'
+import { createComposerCommandRegistry, type ComposerCommandInvokeMeta } from '@helmx/plugin-client'
 import type { WebMessageTranslator } from '../../i18n/catalog.js'
 import { conversationsApi } from '../../lib/api.js'
 import { matchPluginSlash, removeTokenBeforeCaret, type QualifiedCommand } from '../../lib/commands-model.js'
@@ -173,12 +173,7 @@ export function useStandbyFocus(input: StandbyFocusInput): void {
 }
 
 // ---- Draft actions ----
-export interface StandbyDraftActions {
-  readonly addFiles: (files: ReadonlyArray<File>) => void
-  readonly applyStarter: (prompt: string, preset?: PromptTemplateModelPreset, options?: ApplyStarterOptions) => void
-  readonly applyPinnedStarter: (prompt: string, preset?: PromptTemplateModelPreset, options?: { autoSend?: boolean }) => void
-  readonly applySlashTemplate: (prompt: string, preset?: PromptTemplateModelPreset, options?: { autoSend?: boolean }) => void
-}
+export type StandbyDraftActions = ReturnType<typeof useStandbyDraftActions>
 
 export function useStandbyDraftActions(input: {
   draftKey: string
@@ -187,7 +182,7 @@ export function useStandbyDraftActions(input: {
   t: WebMessageTranslator
   canAutoSend?: () => boolean
   onAutoSend?: () => void
-}): StandbyDraftActions {
+}) {
   const { draftKey, textareaRef, pushNotice, t, canAutoSend, onAutoSend } = input
 
   const addFiles = useCallback((files: ReadonlyArray<File>) => {
@@ -238,15 +233,7 @@ export function useStandbyDraftActions(input: {
 }
 
 // ---- Plugin commands ----
-export interface StandbyPluginCommands {
-  readonly commandRegistry: ComposerCommandRegistry
-  readonly commandRegistryVersion: number
-  readonly runningCommand: QualifiedCommand | null
-  readonly commandPendingRef: RefObject<boolean>
-  readonly executeStandbyPluginCommand: (cmd: QualifiedCommand, mode: 'token' | 'clear' | 'none', invokeMeta?: ComposerCommandInvokeMeta) => void
-  readonly runPluginCommand: (cmd: QualifiedCommand) => void
-  readonly runPluginCommandDirect: (cmd: QualifiedCommand, meta?: ComposerCommandInvokeMeta) => void
-}
+export type StandbyPluginCommands = ReturnType<typeof useStandbyPluginCommands>
 
 export function useStandbyPluginCommands(input: {
   draftKey: string
@@ -255,7 +242,7 @@ export function useStandbyPluginCommands(input: {
   pushNotice: HelmxStoreActions['pushNotice']
   locale: HelmxLocale
   t: WebMessageTranslator
-}): StandbyPluginCommands {
+}) {
   const { draftKey, textareaRef, invokePluginAction, pushNotice, locale, t } = input
   const [commandRegistry] = useState(() => createComposerCommandRegistry())
   const commandRegistryVersion = useSyncExternalStore(commandRegistry.subscribe, commandRegistry.getVersion, commandRegistry.getVersion)
@@ -325,9 +312,7 @@ export function useStandbyPluginCommands(input: {
 }
 
 // ---- Send ----
-export interface StandbySendActions {
-  readonly submitDraft: () => void
-}
+export type StandbySendActions = ReturnType<typeof useStandbySend>
 
 export function useStandbySend(input: {
   purpose?: AgentStandbyPaneProps['purpose']
@@ -344,7 +329,7 @@ export function useStandbySend(input: {
   slashPluginCommands: ReadonlyArray<QualifiedCommand>
   pushNotice: HelmxStoreActions['pushNotice']
   t: WebMessageTranslator
-}): StandbySendActions {
+}) {
   const { draftKey, target, modelDefaultEnv, modelPreflight, profile, isSplit, embedded, paneRef, purpose, commandPendingRef, executeStandbyPluginCommand, slashPluginCommands, pushNotice, t } = input
   const { openTarget } = useStoreActions()
   const draftPersistence = useComposerDraftPersistence()

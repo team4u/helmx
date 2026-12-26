@@ -27,7 +27,6 @@ import type {
   AgentWithMetaResult,
   CompiledSchema,
   JournalAgentExecution,
-  JournalScope,
   JournalWriteInput,
   ResumeAgentOptions,
   WorkerAgentCallPayload,
@@ -36,23 +35,6 @@ import type {
   WorkflowSpawnRequest,
   WorkflowSpawnResult,
 } from './types.js'
-
-interface ResolvedAgentCall {
-  opts: ValidatedAgentCall
-  scope: JournalScope
-  workflowRootPath: string
-  compiledSchema?: CompiledSchema
-  index: number
-  attemptLimit: number
-  agentId: string
-  label: string
-  agentType: string
-  model?: string
-  isolation?: 'worktree'
-  nodeId?: string
-  node: WorkflowNodeState
-  resumed?: CompletedChild
-}
 
 type AgentAttemptRecord = Omit<
   Extract<JournalWriteInput, { type: 'agent' }>,
@@ -84,7 +66,7 @@ function setNodeOutput(node: WorkflowNodeState, text: string, compiledSchema?: C
 
 function applyExecutionToNode(
   node: WorkflowNodeState,
-  info: AgentExecutionInfo | JournalAgentExecution,
+  info: AgentExecutionInfo | JournalAgentExecution = {},
   resolvedModel?: string,
   resolvedThinkingLevel?: string,
 ): void {
@@ -101,28 +83,17 @@ function applyExecutionToNode(
   }
 }
 
-function applyReplayedMeta(node: WorkflowNodeState, entry: Extract<WorkflowJournalEntry, { type: 'agent' }>): void {
-  if (entry.execution !== undefined) applyExecutionToNode(node, entry.execution)
-  if (entry.model !== undefined && entry.model.trim() !== '') node.model = entry.model.trim()
-  if (entry.gate !== undefined) node.gate = entry.gate
-}
-
-function resolveAgentCall(
-  run: WorkflowRunState,
-  callId: number,
-  payload: WorkerAgentCallPayload,
-): ResolvedAgentCall | undefined {
+function prepareAgentCall(run: WorkflowRunState, callId: number, payload: WorkerAgentCallPayload) {
+  const reject = (error: string) => run.respondError(callId, error, true)
   let opts: ValidatedAgentCall
   try { opts = validateAgentCallOptions(payload.prompt, payload.opts, payload.goalMode === true) }
-  catch (error) { run.respondOptionError(callId, error); return undefined }
+  catch (error) { return run.respondOptionError(callId, error) }
 
   if (opts.gate !== undefined && run.host.runGate === undefined) {
-    run.respondError(callId, 'This workflow host cannot run gate commands.', true)
-    return undefined
+    return reject('This workflow host cannot run gate commands.')
   }
   if (opts.resume !== undefined && run.host.resumeAgent === undefined) {
-    run.respondError(callId, 'This workflow host cannot resume agents.', true)
-    return undefined
+    return reject('This workflow host cannot resume agents.')
   }
 
   const scope = readCallScope(payload)
@@ -136,235 +107,77 @@ function resolveAgentCall(
       const known = [...run.completedByLabel.values()]
         .filter((child) => child.workflowRootPath === workflowRootPath)
         .map((child) => child.label)
-      run.respondError(
-        callId,
+      return reject(
         `agent() opts.resume: no agent has completed under the label "${opts.resume}" in this run. ${
           known.length === 0 ? 'No agent has completed yet.' : `Known labels: ${known.map((l) => `"${l}"`).join(', ')}.`
         }`,
-        true,
       )
-      return undefined
     }
   }
 
   let compiledSchema: CompiledSchema | undefined
   if (opts.schema !== undefined) {
     const comp = compileJsonSchema(opts.schema)
-    if (!comp.ok) { run.respondError(callId, comp.message, true); return undefined }
+    if (!comp.ok) return reject(comp.message)
     compiledSchema = comp.compiled
   }
 
-  if (run.agentCount >= run.agentCap) {
-    run.respondError(callId, `Workflow exceeded its cap of ${run.agentCap} agents.`, true)
-    return undefined
-  }
-
-  const index = run.nextCallIndex()
-  run.agentCount++
-  const maxAttempts = opts.maxAttempts ?? 1
-  const previousAttempts = run.retryFailedCalls && maxAttempts > 1 ? run.replay.terminalFailureAttempt(scope) : 0
-  const logicalId = scope.scopePath === 'root' ? String(scope.scopeCallIndex) : `${scope.scopePath}:${scope.scopeCallIndex}`
-  const agentId = resumed?.agentId ?? `wf-agent-${logicalId}`
-  const label = opts.label ?? resumed?.label ?? derivedLabel(opts.prompt)
-  const agentType = resumed?.agentType ?? opts.agentType ?? 'assistant'
-  const model = resumed !== undefined ? resumed.model : opts.model
-  const isolation = resumed !== undefined ? resumed.isolation : opts.isolation
-  const nodeId = resumed !== undefined ? undefined : opts.nodeId
-  run.openLaunches.set(callId, label)
-  run.nodeIndexByCallId.set(callId, index)
-
-  const node: WorkflowNodeState = omitUndefined({
-    id: `agent-${index}`, kind: 'agent' as const, status: 'pending' as const, label, agentType, prompt: opts.prompt,
-    model, schema: compiledSchema?.schema, phaseIndex: payload.ambientPhaseIndex, phaseTitle: payload.ambientPhaseTitle,
-    gateCommand: opts.gate,
-  })
-  run.emitNode(index, node)
-
-  return {
-    opts, scope, workflowRootPath, compiledSchema, index,
-    attemptLimit: previousAttempts + maxAttempts,
-    agentId, label, agentType, model, isolation, nodeId, node, resumed,
-  }
+  return { opts, scope, resumed, compiledSchema, workflowRootPath }
 }
 
-class AgentCallRunner {
-  private attempt = 1
-  private attemptIndex: number
-  private attemptPrompt: string
-  private attemptKey: string
-  private resumeTarget?: CompletedChild
-  private reattachEntry?: StartedAgentEntry
-  private replayedEntry?: Extract<WorkflowJournalEntry, { type: 'agent' }>
+export async function handleAgentCall(run: WorkflowRunState, callId: number, payload: WorkerAgentCallPayload): Promise<void> {
+  const call = prepareAgentCall(run, callId, payload)
+  if (!call) return
+  const { opts, scope, resumed, compiledSchema, workflowRootPath } = call
+  const label = opts.label ?? resumed?.label ?? derivedLabel(opts.prompt)
+  const agentType = resumed?.agentType ?? opts.agentType ?? 'assistant'
+  const { model, isolation } = resumed ?? opts
+  const slot = run.allocateSlot(callId, 'agent', label, payload, label, {
+    agentType, prompt: opts.prompt, model, schema: compiledSchema?.schema, gateCommand: opts.gate,
+  })
+  if (!slot) return
+  const logicalId = scope.scopePath === 'root' ? String(scope.scopeCallIndex) : `${scope.scopePath}:${scope.scopeCallIndex}`
+  const agentId = resumed?.agentId ?? `wf-agent-${logicalId}`
+  const maxAttempts = opts.maxAttempts ?? 1
+  const attemptLimit = maxAttempts + (run.retryFailedCalls && maxAttempts > 1 ? run.replay.terminalFailureAttempt(scope) : 0)
+  const { index, node } = slot
+  const emit = () => run.emitNode(index, node)
+  const reject = (error: string) => run.respondError(callId, error, true)
+  let attempt = 1
+  let attemptIndex = index
+  let prompt = opts.prompt
+  let key = agentJournalKey(opts)
+  let resumeTarget = resumed
 
-  constructor(
-    private readonly run: WorkflowRunState,
-    private readonly callId: number,
-    private readonly payload: WorkerAgentCallPayload,
-    private readonly cfg: ResolvedAgentCall,
-  ) {
-    this.attemptIndex = cfg.index
-    this.attemptPrompt = cfg.opts.prompt
-    this.attemptKey = agentJournalKey(cfg.opts)
-    this.resumeTarget = cfg.resumed
-  }
-
-  private recordAttempt(entry: AgentAttemptRecord): Promise<void> {
-    return this.run.recordBestEffort({ type: 'agent', ...this.cfg.scope, ...entry })
-  }
-
-  private completedChild(handle: { resumeRef?: string; replayed?: true } = {}): CompletedChild {
-    const { agentId, label, agentType, workflowRootPath, isolation, node } = this.cfg
-    return omitUndefined({
-      agentId, label, agentType, workflowRootPath,
-      model: node.model ?? this.cfg.model, isolation, resumeRef: handle.resumeRef, replayed: handle.replayed,
+  const record = (entry: AgentAttemptRecord) => run.recordBestEffort({ type: 'agent', ...scope, ...entry })
+  const child = (handle?: { resumeRef?: string; replayed?: true }): CompletedChild =>
+    omitUndefined({ agentId, label, agentType, workflowRootPath, model: node.model ?? model, isolation, ...handle })
+  const remember = (target: CompletedChild) => run.completedByLabel.set(scopedResumeKey(workflowRootPath, label), target)
+  const respond = (entry: AgentAttemptRecord, output: unknown) => {
+    if (payload.withMeta !== true) return run.respond(callId, true, output)
+    const meta: AgentWithMetaResult = omitUndefined({
+      ok: entry.ok, output, attempts: entry.attempt ?? 1,
+      error: entry.ok ? undefined : entry.error,
+      timedOut: !entry.ok && entry.timedOut === true ? true : undefined,
+      execution: entry.execution as AgentWithMetaResult['execution'],
+      gate: entry.gate,
     })
+    run.respond(callId, true, meta)
   }
 
-  private recordCompleted(handle?: { resumeRef?: string; replayed?: true }): void {
-    const child = this.completedChild(handle)
-    this.run.completedByLabel.set(scopedResumeKey(child.workflowRootPath, child.label), child)
-  }
-
-  private respondOutcome(params: {
-    ok: boolean
-    output: unknown
-    attempts: number
-    error?: string
-    timedOut?: boolean
-    execution?: JournalAgentExecution
-    gate?: WorkflowGateResult
-  }): void {
-    if (this.payload.withMeta !== true) {
-      this.run.respond(this.callId, true, params.ok ? params.output : null)
-      return
-    }
-    const metaRes: AgentWithMetaResult = omitUndefined({
-      ok: params.ok, output: params.output, attempts: params.attempts,
-      error: params.error,
-      timedOut: params.timedOut === true ? true : undefined,
-      execution: params.execution as AgentWithMetaResult['execution'],
-      gate: params.gate,
-    })
-    this.run.respond(this.callId, true, metaRes)
-  }
-
-  private matchOrReattach(allowFailure: boolean, resumed: boolean): boolean {
-    const { run, cfg } = this
-    const started =
-      run.inPlaceResume && run.replay.history(cfg.scope, this.attempt) === undefined
-        ? run.replay.startedAgent(cfg.scope, this.attempt, this.attemptKey)
-        : undefined
-    if (started !== undefined) {
-      this.reattachEntry = started
-      this.replayedEntry = undefined
-      return false
-    }
-    const res = run.replay.match(cfg.scope, this.attemptKey, 'agent', { attempt: this.attempt, allowFailure, resumed })
-    if (res.conflictError !== undefined) { run.respondError(this.callId, res.conflictError, true); return true }
-    this.replayedEntry = res.hit && res.entry?.type === 'agent' ? res.entry : undefined
-    return false
-  }
-
-  private async replayFailedAttempts(): Promise<boolean> {
-    const { run, cfg } = this
-    const { opts, scope, attemptLimit, agentId, node } = cfg
-    if (this.matchOrReattach((opts.maxAttempts ?? 1) > 1, opts.resume !== undefined)) return true
-
-    while (this.replayedEntry !== undefined && !this.replayedEntry.ok) {
-      const failed = this.replayedEntry
-      const redactedError = run.redactText(failed.error ?? 'Agent failed.')
-      applyReplayedMeta(node, failed)
-      Object.assign(node, { attempt: this.attempt, status: 'failed' as const, cached: true, error: redactedError })
-      run.replayedCount++
-      if (run.shouldPersistReplay()) {
-        const { type: _t, v: _v, seq: _s, scopePath: _sp, scopeCallIndex: _sc, ...rest } = failed
-        await this.recordAttempt({ ...rest, error: redactedError, index: this.attemptIndex })
-      }
-      run.emitNode(cfg.index, node)
-
-      const persistedHandle = executionResumeRef(failed.execution)
-      if (!(this.attempt < attemptLimit && persistedHandle !== undefined && run.host.resumeAgent !== undefined &&
-        (run.retryFailedCalls || !redactedError.startsWith('[model_quota_exhausted]')))) {
-        if (run.replay.history(scope, this.attempt + 1) !== undefined) {
-          const conflict = run.replay.miss(scope)
-          if (conflict.conflictError !== undefined) { run.respondError(this.callId, conflict.conflictError, true); return true }
-        }
-        if (persistedHandle !== undefined) this.recordCompleted({ resumeRef: persistedHandle })
-        this.respondOutcome({
-          ok: false, output: null, attempts: this.attempt, error: redactedError,
-          timedOut: failed.timedOut === true, execution: failed.execution, gate: failed.gate,
-        })
-        return true
-      }
-
-      this.resumeTarget = this.completedChild({ resumeRef: persistedHandle })
-      this.attemptPrompt = agentRetryPrompt(opts.prompt, this.attempt, redactedError)
-      this.attempt++
-      this.attemptIndex = run.nextCallIndex()
-      this.attemptKey = agentJournalKey({ ...opts, prompt: this.attemptPrompt, resume: agentId })
-      if (this.matchOrReattach(true, true)) return true
-      if (this.reattachEntry !== undefined) break
-    }
-    return false
-  }
-
-  private async replayCachedSuccess(): Promise<boolean> {
-    const { run, cfg } = this
-    let entry = this.replayedEntry
-    if (entry !== undefined && entry.ok && cfg.compiledSchema !== undefined) {
-      if (!applySchema({ ok: true, text: entry.text ?? '' }, cfg.compiledSchema).ok) {
-        entry = undefined
-        const conflict = run.replay.miss(cfg.scope)
-        if (conflict.conflictError !== undefined) { run.respondError(this.callId, conflict.conflictError, true); return true }
-      }
-    }
-    if (entry === undefined || !entry.ok) return false
-
-    const { node, compiledSchema } = cfg
-    applyReplayedMeta(node, entry)
-    const at = Date.now()
-    Object.assign(node, {
-      prompt: entry.prompt ?? this.attemptPrompt, attempt: entry.attempt ?? this.attempt,
-      status: 'done' as const, cached: true, startedAt: at, settledAt: at, durationMs: 0,
-    })
-    const replayedText = entry.text ?? ''
-    const parsedOutput = setNodeOutput(node, replayedText, compiledSchema)
-    run.replayedCount++
-
-    const nativeResumeRef =
-      entry.execution?.conversationId !== undefined && entry.execution.executionId === undefined
-        ? String(entry.execution.conversationId)
-        : undefined
-    this.recordCompleted(nativeResumeRef !== undefined ? { resumeRef: nativeResumeRef } : { replayed: true })
-    run.emitNode(cfg.index, node)
-    if (run.shouldPersistReplay()) {
-      await this.recordAttempt(omitUndefined({
-        index: this.attemptIndex, key: entry.key, ok: true, text: replayedText,
-        resumed: entry.resumed === true ? (true as const) : undefined,
-        model: entry.model, execution: entry.execution, gate: entry.gate, attempt: entry.attempt, prompt: entry.prompt,
-      }))
-    }
-    this.respondOutcome({
-      ok: true, output: parsedOutput, attempts: entry.attempt ?? 1, execution: entry.execution, gate: entry.gate,
-    })
-    return true
-  }
-
-  private async launchAttempt(
+  async function launchAttempt(
     currentReattach: StartedAgentEntry | undefined,
     isNativeReattach: boolean,
     acquiredPermit: boolean,
   ): Promise<{ result: WorkflowSpawnResult; pendingStartedWrite?: Promise<void> }> {
-    const { run, cfg, payload } = this
-    const { opts, node, agentId, scope, compiledSchema } = cfg
     const spawnRequestId =
       currentReattach?.requestId ??
       (run.options.runId !== undefined
-        ? `helmx:spawn:${run.options.runId}:${scope.scopePath}:${scope.scopeCallIndex}:${this.attempt}`
+        ? `helmx:spawn:${run.options.runId}:${scope.scopePath}:${scope.scopeCallIndex}:${attempt}`
         : undefined)
 
     let pendingStartedWrite: Promise<void> | undefined
-    const markNativeReattachResolved = run.beginNativeReattach(journalCoordKey(scope, this.attempt), isNativeReattach)
+    const markNativeReattachResolved = run.beginNativeReattach(journalCoordKey(scope, attempt), isNativeReattach)
 
     const onResolved = (info: AgentExecutionInfo, resolvedModel?: string, resolvedThinkingLevel?: string): void => {
       applyExecutionToNode(node, info, resolvedModel, resolvedThinkingLevel)
@@ -374,15 +187,15 @@ class AgentCallRunner {
         const snap = executionSnapshotOf(node)
         if (snap !== undefined) {
           pendingStartedWrite = run.recordBestEffort({
-            type: 'agent_started', ...scope, index: this.attemptIndex, key: this.attemptKey,
-            attempt: this.attempt, requestId: spawnRequestId, execution: snap,
+            type: 'agent_started', ...scope, index: attemptIndex, key,
+            attempt, requestId: spawnRequestId, execution: snap,
           })
         }
       }
-      run.emitNode(cfg.index, node)
+      emit()
     }
     const preserveLiveModel = (): void => {
-      const latest = run.nodeAt(cfg.index)
+      const latest = run.nodeAt(index)
       if (latest?.conversationId === undefined || latest.conversationId !== node.conversationId) return
       if (latest.model !== undefined) node.model = latest.model
       if (latest.thinkingLevel !== undefined) node.thinkingLevel = latest.thinkingLevel
@@ -391,7 +204,7 @@ class AgentCallRunner {
     const onGateResult = (gateResult: WorkflowGateResult): void => {
       preserveLiveModel()
       node.gate = gateResult
-      if (run.inflightAgents.has(agentId)) run.emitNode(cfg.index, node)
+      if (run.inflightAgents.has(agentId)) emit()
     }
 
     const sharedHostOpts: Omit<ResumeAgentOptions, 'resumeRef'> = omitUndefined({
@@ -404,19 +217,19 @@ class AgentCallRunner {
     run.inflightAgents.add(agentId)
     try {
       let result: WorkflowSpawnResult
-      if (this.resumeTarget !== undefined && run.host.resumeAgent !== undefined && currentReattach === undefined) {
+      if (resumeTarget !== undefined && run.host.resumeAgent !== undefined && currentReattach === undefined) {
         result = await run.host.resumeAgent(
-          this.resumeTarget.agentId,
-          this.attemptPrompt,
-          omitUndefined({ resumeRef: this.resumeTarget.resumeRef, ...sharedHostOpts }),
+          resumeTarget.agentId,
+          prompt,
+          omitUndefined({ resumeRef: resumeTarget.resumeRef, ...sharedHostOpts }),
         )
       } else {
         const reattachConvId = currentReattach?.execution.conversationId
         const req: WorkflowSpawnRequest = omitUndefined({
-          agentId, index: this.attemptIndex, prompt: this.attemptPrompt, label: cfg.label, agentType: cfg.agentType,
-          model: cfg.model, effort: opts.effort, isolation: cfg.isolation,
+          agentId, index: attemptIndex, prompt, label, agentType,
+          model, effort: opts.effort, isolation,
           phaseIndex: payload.ambientPhaseIndex, phaseTitle: payload.ambientPhaseTitle,
-          nodeId: reattachConvId === undefined ? cfg.nodeId : undefined,
+          nodeId: reattachConvId === undefined ? opts.nodeId : undefined,
           cwd: opts.cwd,
           reattach: reattachConvId !== undefined
             ? omitUndefined({ conversationId: reattachConvId, effectiveCwd: currentReattach?.execution.effectiveCwd })
@@ -428,14 +241,10 @@ class AgentCallRunner {
 
       encodeBoundedJson(result, MAX_WORKER_MESSAGE_BYTES, 'workflow agent outcome')
       preserveLiveModel()
-      if (result.executionInfo !== undefined) {
-        applyExecutionToNode(node, result.executionInfo, result.model, result.thinkingLevel)
-      } else {
-        applyModelAndThinking(node, result.model, result.thinkingLevel)
-      }
+      applyExecutionToNode(node, result.executionInfo, result.model, result.thinkingLevel)
       if (result.gate !== undefined && node.gate === undefined) node.gate = result.gate
       if (result.ok) {
-        this.recordCompleted()
+        remember(child())
         if (compiledSchema !== undefined) result = applySchema(result, compiledSchema)
         if (result.ok && opts.gate !== undefined) {
           result = await applyGate({
@@ -457,120 +266,122 @@ class AgentCallRunner {
     }
   }
 
-  async execute(): Promise<void> {
-    if (await this.replayFailedAttempts()) return
-    if (await this.replayCachedSuccess()) return
-
-    const { run, cfg } = this
-    const { opts, node, compiledSchema, index, agentId, attemptLimit } = cfg
-    if (cfg.resumed?.replayed === true) {
-      run.respondError(
-        this.callId,
-        `agent() opts.resume: "${opts.resume}" only exists as a replayed (cached) context with no live ` +
-          'conversation in this run to continue; a replayed context cannot be resumed. Re-run the workflow without resumeFromRunId.',
-        true,
-      )
-      return
+  // A replay prefix ends at the first cache miss or unfinished launch. All later attempts are live.
+  let replaying = true
+  for (;;) {
+    const reattach = replaying && run.inPlaceResume ? run.replay.startedAgent(scope, attempt, key) : undefined
+    let cached: Extract<WorkflowJournalEntry, { type: 'agent' }> | undefined
+    if (replaying && !reattach) {
+      const match = run.replay.match(scope, key, 'agent', { attempt, allowFailure: maxAttempts > 1, resumed: resumeTarget !== undefined })
+      if (match.conflictError !== undefined) return reject(match.conflictError)
+      if (match.entry?.type === 'agent') cached = match.entry
+      if (cached?.ok && compiledSchema && !applySchema({ ok: true, text: cached.text ?? '' }, compiledSchema).ok) {
+        const miss = run.replay.miss(scope)
+        if (miss.conflictError !== undefined) return reject(miss.conflictError)
+        cached = undefined
+      }
     }
 
-    for (;;) {
-      const currentReattach = this.reattachEntry
-      this.reattachEntry = undefined
-      const isNativeReattach =
-        currentReattach !== undefined &&
-        currentReattach.execution.conversationId !== undefined &&
-        currentReattach.execution.executionId === undefined
-      const permit = await run.acquireAgentPermit(this.callId, isNativeReattach)
+    let entry: AgentAttemptRecord
+    if (cached) {
+      const { type: _type, v: _v, seq: _seq, scopePath: _path, scopeCallIndex: _call, ...rest } = cached
+      entry = { ...rest, index: attemptIndex }
+      applyExecutionToNode(node, cached.execution, cached.model)
+      if (cached.gate !== undefined) node.gate = cached.gate
+      node.cached = true
+      node.attempt = attempt
+      run.replayedCount++
+    } else {
+      replaying = false
+      if (resumed?.replayed === true) {
+        return reject(`agent() opts.resume: "${opts.resume}" only exists as a replayed (cached) context with no live ` +
+          'conversation in this run to continue; a replayed context cannot be resumed. Re-run the workflow without resumeFromRunId.')
+      }
+      const native = reattach?.execution.conversationId !== undefined && reattach.execution.executionId === undefined
+      const permit = await run.acquireAgentPermit(callId, native)
       if (!permit.ok) return
-
       const startedAt = Date.now()
-      Object.assign(node, { status: 'running' as const, attempt: this.attempt, prompt: this.attemptPrompt, startedAt })
+      Object.assign(node, { status: 'running', attempt, prompt, startedAt })
       delete node.cached
       delete node.error
-      if (this.attempt > 1) delete node.gate
-      run.emitNode(index, node)
+      if (attempt > 1) delete node.gate
+      emit()
       if (run.workerStopped) {
         if (permit.acquired) run.semaphore.release()
         return
       }
-
-      const { result, pendingStartedWrite } = await this.launchAttempt(currentReattach, isNativeReattach, permit.acquired)
+      const { result, pendingStartedWrite } = await launchAttempt(reattach, native, permit.acquired)
       if (pendingStartedWrite !== undefined) await pendingStartedWrite
       if (run.workerStopped || run.isSuspended()) return
 
-      const finishedAt = Date.now()
-      node.settledAt = finishedAt
-      node.durationMs = finishedAt - startedAt
-      const execution = executionSnapshotOf(node)
-      const baseRecord = omitUndefined({
-        index: this.attemptIndex, key: this.attemptKey,
-        resumed: this.resumeTarget !== undefined ? (true as const) : undefined,
-        attempt: this.attempt, prompt: this.attemptPrompt,
-        model: node.model, execution, gate: node.gate,
+      node.settledAt = Date.now()
+      node.durationMs = node.settledAt - startedAt
+      entry = omitUndefined({
+        index: attemptIndex, key, resumed: resumeTarget ? true as const : undefined, attempt, prompt,
+        model: node.model, execution: executionSnapshotOf(node), gate: node.gate, ok: result.ok,
+        text: result.ok ? result.text ?? '' : undefined,
+        error: result.ok ? undefined : (result.error ?? 'Agent failed.').slice(0, 8192),
+        timedOut: !result.ok && result.timedOut === true ? true : undefined,
       })
+    }
 
-      if (result.ok) {
-        const text = result.text ?? ''
-        node.status = 'done'
-        const parsedOutput = setNodeOutput(node, text, compiledSchema)
-        run.emitNode(index, node)
-        await this.recordAttempt({ ...baseRecord, ok: true, text })
-        this.respondOutcome({ ok: true, output: parsedOutput, attempts: this.attempt, execution, gate: node.gate })
-        return
+    if (entry.ok) {
+      const text = entry.text ?? ''
+      if (cached) {
+        const at = Date.now()
+        Object.assign(node, { prompt: entry.prompt ?? prompt, startedAt: at, settledAt: at, durationMs: 0 })
+        const exec = entry.execution
+        remember(child(exec?.conversationId !== undefined && exec.executionId === undefined
+          ? { resumeRef: String(exec.conversationId) } : { replayed: true }))
       }
-
-      const resumeRef = executionResumeRef(node)
-      const failureHandle = resumeRef !== undefined ? this.completedChild({ resumeRef }) : undefined
-      if (failureHandle !== undefined) this.recordCompleted({ resumeRef })
-      const redactedErr = run.redactText((result.error ?? 'Agent failed.').slice(0, 8192))
-      const failedAttempt: AgentAttemptRecord = omitUndefined({
-        ...baseRecord, ok: false as const, error: redactedErr,
-        timedOut: result.timedOut === true ? true : undefined,
-      })
-
-      if (redactedErr.startsWith(`[${WORKFLOW_BUDGET_EXCEEDED}]`)) {
-        node.status = 'failed'
-        node.error = redactedErr
-        run.emitNode(index, node)
-        await this.recordAttempt(failedAttempt)
-        run.finish({ status: 'failed', error: redactedErr })
-        return
+      node.status = 'done'
+      const output = setNodeOutput(node, text, compiledSchema)
+      emit()
+      if (!cached) await record(entry)
+      else if (run.shouldPersistReplay()) {
+        await record(omitUndefined({
+          index: attemptIndex, key, ok: true, text, resumed: entry.resumed === true ? true as const : undefined,
+          model: entry.model, execution: entry.execution, gate: entry.gate, attempt: entry.attempt, prompt: entry.prompt,
+        }))
       }
+      return respond(entry, output)
+    }
 
-      if (failureHandle !== undefined && this.attempt < attemptLimit && run.host.resumeAgent !== undefined &&
-        !redactedErr.startsWith('[model_quota_exhausted]')) {
-        await this.recordAttempt(failedAttempt)
-        this.attemptPrompt = agentRetryPrompt(opts.prompt, this.attempt, redactedErr)
-        this.attempt++
-        this.resumeTarget = failureHandle
-        this.attemptIndex = run.nextCallIndex()
-        this.attemptKey = agentJournalKey({ ...opts, prompt: this.attemptPrompt, resume: agentId })
-        node.status = 'pending'
-        node.attempt = this.attempt
-        run.emitNode(index, node)
-        continue
-      }
-
+    const error = run.redactText(entry.error ?? 'Agent failed.')
+    entry.error = error
+    const resumeRef = executionResumeRef(entry.execution)
+    const target = resumeRef === undefined ? undefined : child({ resumeRef })
+    const overBudget = !cached && error.startsWith(`[${WORKFLOW_BUDGET_EXCEEDED}]`)
+    const quotaBlocked = error.startsWith('[model_quota_exhausted]') && !(cached && run.retryFailedCalls)
+    const retry = !overBudget && !quotaBlocked && attempt < attemptLimit && target !== undefined && run.host.resumeAgent !== undefined
+    // A live failure publishes its handle immediately. Replayed failures only publish at the end of the prefix.
+    if (!cached && target) remember(target)
+    if (cached || !retry) {
       node.status = 'failed'
-      node.error = redactedErr
-      run.emitNode(index, node)
-      await this.recordAttempt(failedAttempt)
-      this.respondOutcome({
-        ok: false, output: null, attempts: this.attempt, error: redactedErr,
-        timedOut: result.timedOut === true, execution, gate: node.gate,
-      })
-      return
+      node.error = error
+      if (cached && run.shouldPersistReplay()) await record(entry)
+      emit()
+    }
+    if (!cached) await record(entry)
+    if (overBudget) return run.finish({ status: 'failed', error })
+    if (!retry) {
+      if (cached && run.replay.history(scope, attempt + 1) !== undefined) {
+        const miss = run.replay.miss(scope)
+        if (miss.conflictError !== undefined) return reject(miss.conflictError)
+      }
+      if (cached && target) remember(target)
+      return respond(entry, null)
+    }
+
+    prompt = agentRetryPrompt(opts.prompt, attempt, error)
+    attempt++
+    resumeTarget = target
+    attemptIndex = run.nextCallIndex()
+    key = agentJournalKey({ ...opts, prompt, resume: agentId })
+    if (!cached) {
+      node.status = 'pending'
+      node.attempt = attempt
+      emit()
     }
   }
-}
-
-/** Handles one worker `agent()` / `goal()` call end-to-end (config -> replay -> live execution). */
-export async function handleAgentCall(
-  run: WorkflowRunState,
-  callId: number,
-  payload: WorkerAgentCallPayload,
-): Promise<void> {
-  const cfg = resolveAgentCall(run, callId, payload)
-  if (cfg === undefined) return
-  await new AgentCallRunner(run, callId, payload, cfg).execute()
 }

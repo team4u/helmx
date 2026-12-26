@@ -315,3 +315,22 @@ export function createReactivePort<T>(initial: T): ReactivePort<T> {
     },
   }
 }
+
+/** Independent snapshots and subscriptions for host ports indexed by conversation or document. */
+export function createKeyedReactivePort<K, V>(initial?: Iterable<[K, V]>) {
+  const cells = new Map<K, ReactivePort<V | undefined>>()
+  function cell(key: K) {
+    let entry = cells.get(key)
+    if (!entry) {
+      entry = createReactivePort<V | undefined>(undefined)
+      cells.set(key, entry)
+    }
+    return entry
+  }
+  if (initial) for (const [key, value] of initial) cell(key).set(() => value)
+  return {
+    get: (key: K) => cells.get(key)?.get(),
+    set: (key: K, value: V | undefined) => { cell(key).set(() => value) },
+    subscribe: (key: K, listener: () => void) => cell(key).subscribe(listener),
+  }
+}

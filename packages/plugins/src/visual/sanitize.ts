@@ -19,7 +19,7 @@ export const htmlTags = words(`div span article section aside header footer main
   details summary ul ol li dl dt dd table caption colgroup col thead tbody tfoot tr th td progress meter style`)
 const voidTags = words('br hr wbr col')
 export const common = words('class role aria-label aria-hidden aria-labelledby aria-describedby lang dir')
-export const geometry = words('x y cx cy r rx ry x1 x2 y1 y2 fx fy fr dx dy width height offset textLength pathLength')
+export const geometry = words('viewBox d points transform gradientTransform x y cx cy r rx ry x1 x2 y1 y2 fx fy fr dx dy width height offset textLength pathLength')
 export const svgAttrs = words(`preserveAspectRatio gradientUnits spreadMethod lengthAdjust`)
 export const htmlAttrs = words('title datetime scope')
 export const resourceAttrs = new Map([
@@ -87,9 +87,10 @@ function cardStats() {
 
 /** No browser parser ever sees the source. Emit only literal allowlisted names, quoted attributes and escaped text. */
 function sanitize({ language, code }: CardSource, stats: ReturnType<typeof cardStats>, position: { offset: number }): { card: CleanCard; layout: DrawingLayout } {
-  stats.bytes = new TextEncoder().encode(code).length
+  const encoder = new TextEncoder()
+  stats.bytes = encoder.encode(code).length
   if (stats.bytes > MAX_SOURCE) {
-    position.offset = new TextEncoder().encodeInto(code, new Uint8Array(MAX_SOURCE)).read
+    position.offset = encoder.encodeInto(code, new Uint8Array(MAX_SOURCE)).read
     throw new VisualError('size')
   }
   let brackets = 0, equals = 0
@@ -163,7 +164,7 @@ function sanitize({ language, code }: CardSource, stats: ReturnType<typeof cardS
       else if (svg && tag === 'use' && name === 'href') refs.add(node, name, value, position.offset)
       else if (svg && resourceAttrs.get(tag)?.has(name)) resourceAttribute(name, value)
       else if (svg && name === 'xmlns') check(tag === 'svg' && value === svgNS, 'attribute', name)
-      else if (svg && (name === 'd' || name === 'points' || name === 'transform' || name === 'gradientTransform' || name === 'viewBox' || geometry.has(name))) {
+      else if (svg && geometry.has(name)) {
         const nums = value.match(numberPattern) ?? []
         stats.coordinates += nums.length
         check(stats.coordinates <= limits.coordinates && nums.every((v) => Math.abs(Number(v)) <= limits.coordinateMagnitude), 'complexity', name)

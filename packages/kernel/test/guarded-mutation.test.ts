@@ -9,28 +9,13 @@ import { test } from 'vitest'
 import { fauxAssistantMessage } from '@earendil-works/pi-ai/providers/faux'
 import { ARCHIVED_TAG, HelmxError } from '@helmx/protocol'
 import { createHubHandler, type KernelHttpTarget } from '@helmx/hub-http'
-import type { KernelRuntime } from '../src/runtime/index.js'
-import { fauxToolMsg, assertRejectsCode, deferred, useTempDir, waitFor, type CleanupRegistrar } from './helpers.js'
+import { pauseLookup } from './helpers/conv-fixture.js'
+import { fauxToolMsg, assertRejectsCode, deferred, useTempDir, waitFor } from './helpers.js'
 import { openRuntime, openTestRuntime } from './helpers/runtime-fixture.js'
 import { makeTestPlugin } from './helpers/plugin-fixture.js'
 
 type AsyncLookupFn = (id: never, ctx: unknown) => Promise<unknown>
 
-function barrierLookup(t: CleanupRegistrar, kernel: KernelRuntime, slot: 'conversation' | 'submission', once = false) {
-  const harness = (kernel as unknown as { harness: Record<'conversation' | 'submission', AsyncLookupFn> }).harness
-  const real = harness[slot].bind(harness) as AsyncLookupFn
-  const gate = deferred<void>()
-  t.onTestFinished(() => { harness[slot] = real; gate.resolve() })
-  let fired = false
-  harness[slot] = ((id: never, ctx: unknown) => {
-    if (once && fired) return real(id, ctx)
-    fired = true
-    return gate.promise.then(() => real(id, ctx))
-  }) as AsyncLookupFn
-  return { release: () => { harness[slot] = real; gate.resolve() } }
-}
-
-const flushToBarrier = () => new Promise<void>((r) => setImmediate(r))
 const isErr = (code: string, status: number) => (e: unknown) => e instanceof HelmxError && e.code === code && e.status === status
 
 test('mid-await ownership flip races reject 409 with zero side effects (abort, submit, reset, compact, update, delete) + control', async (t) => {
@@ -42,17 +27,17 @@ test('mid-await ownership flip races reject 409 with zero side effects (abort, s
     void k.conversations.submitInput(1, 'q').catch(() => {})
     await waitFor(() => k.conversations.getConversation(1).status === 'working')
 
-    const b1 = barrierLookup(t, k, 'conversation')
+    const b1 = pauseLookup(t, k, 'conversation')
     const guarded = k.conversations.abortConversationGuarded(1, { expectedOwnership: 'helmx' })
-    await flushToBarrier(); k.ownership.markOwnership(1, 'human'); b1.release()
+    await b1.entered; k.ownership.markOwnership(1, 'human'); b1.release()
     await assert.rejects(guarded, isErr('ownership_conflict', 409))
     assert.equal(k.conversations.getConversation(1).status, 'working')
 
     // Control: plain abortConversation still aborts across same barrier
     k.ownership.markOwnership(1, 'helmx')
-    const b2 = barrierLookup(t, k, 'conversation')
+    const b2 = pauseLookup(t, k, 'conversation')
     const plain = k.conversations.abortConversation(1)
-    await flushToBarrier(); k.ownership.markOwnership(1, 'human'); b2.release()
+    await b2.entered; k.ownership.markOwnership(1, 'human'); b2.release()
     await plain; await k.conversations.waitForIdle(1).catch(() => {})
     assert.equal(k.conversations.getConversation(1).status, 'idle'); assert.equal(k.conversations.getConversation(1).completionSeq, 1)
   }
@@ -62,9 +47,9 @@ test('mid-await ownership flip races reject 409 with zero side effects (abort, s
   // submit
   const cSub = await k.conversations.createConversation({}); k.ownership.markOwnership(cSub.id, 'helmx')
   k.__faux.setResponses([fauxAssistantMessage('never')])
-  const bSub = barrierLookup(t, k, 'conversation')
+  const bSub = pauseLookup(t, k, 'conversation')
   const pSub = k.conversations.submitInputGuarded(cSub.id, 'auto', { origin: 'agent' }, { expectedOwnership: 'helmx' })
-  await flushToBarrier(); k.ownership.markOwnership(cSub.id, 'human'); bSub.release()
+  await bSub.entered; k.ownership.markOwnership(cSub.id, 'human'); bSub.release()
   await assert.rejects(pSub, isErr('ownership_conflict', 409))
   assert.equal(k.conversations.getConversation(cSub.id).title, '')
   assert.equal((await k.conversations.getConversationDetail(cSub.id)).entries.filter((e) => e.kind === 'helmx.input').length, 0)
@@ -75,9 +60,9 @@ test('mid-await ownership flip races reject 409 with zero side effects (abort, s
   k.__faux.setResponses([fauxAssistantMessage('before reset')])
   await k.conversations.submitInput(cRes.id, 'seed', { origin: 'agent' }); await k.conversations.waitForIdle(cRes.id)
   const seqRes = k.conversations.getConversation(cRes.id).stateChangeSeq
-  const bRes = barrierLookup(t, k, 'conversation')
+  const bRes = pauseLookup(t, k, 'conversation')
   const pRes = k.conversations.resetConversationGuarded(cRes.id, { handoff: 'must not land' }, { expectedOwnership: 'helmx', expectedStateSeq: seqRes })
-  await flushToBarrier(); k.ownership.markOwnership(cRes.id, 'human'); bRes.release()
+  await bRes.entered; k.ownership.markOwnership(cRes.id, 'human'); bRes.release()
   await assert.rejects(pRes, isErr('ownership_conflict', 409))
   assert.equal(k.conversations.getConversation(cRes.id).stateChangeSeq, seqRes)
   assert.equal(JSON.stringify((await k.conversations.getConversationDetail(cRes.id)).entries).includes('must not land'), false)
@@ -89,9 +74,9 @@ test('mid-await ownership flip races reject 409 with zero side effects (abort, s
     ['delete', (id: number, seq: number) => k.conversations.deleteConversationGuarded(id, { expectedOwnership: 'helmx', expectedStateSeq: seq }), (id: number) => assert.equal(k.conversations.getConversation(id).ownedBy, 'human')],
   ] as const) {
     const c = await k.conversations.createConversation({ title: 'before', ownedBy: 'helmx' })
-    const b = barrierLookup(t, k, 'conversation')
+    const b = pauseLookup(t, k, 'conversation')
     const p = invoke(c.id, c.stateChangeSeq)
-    await flushToBarrier(); k.ownership.markOwnership(c.id, 'human'); b.release()
+    await b.entered; k.ownership.markOwnership(c.id, 'human'); b.release()
     await assert.rejects(p, isErr('ownership_conflict', 409), kind)
     verify(c.id, c.stateChangeSeq)
   }
@@ -112,9 +97,9 @@ test('guarded withdraw & promote mid-await submission barrier races + success pa
 
   // Withdraw race -> 409, queued executes; then withdraw success -> withdrawn
   const w1 = await holdTurn('w-race', 'first', 'queued done')
-  const bw = barrierLookup(t, k, 'submission', true)
+  const bw = pauseLookup(t, k, 'submission')
   const pw = k.conversations.withdrawQueuedInputGuarded(w1.conv.id, { submissionId: w1.subId }, { expectedOwnership: 'helmx' })
-  await flushToBarrier(); k.ownership.markOwnership(w1.conv.id, 'human'); bw.release()
+  await bw.entered; k.ownership.markOwnership(w1.conv.id, 'human'); bw.release()
   await assert.rejects(pw, isErr('ownership_conflict', 409))
   w1.gate.resolve(); await k.conversations.waitForIdle(w1.conv.id)
   assert.equal(await k.conversations.getLastAssistantText(w1.conv.id), 'queued done')
@@ -126,9 +111,9 @@ test('guarded withdraw & promote mid-await submission barrier races + success pa
 
   // Promote race -> 409, flip back to helmx -> promoted
   const pr = await holdTurn('p-race', 'first-p', 'queued-p')
-  const bp = barrierLookup(t, k, 'submission', true)
+  const bp = pauseLookup(t, k, 'submission')
   const pp = k.conversations.promoteQueuedInputGuarded(pr.conv.id, { submissionId: pr.subId }, { expectedOwnership: 'helmx' })
-  await flushToBarrier(); k.ownership.markOwnership(pr.conv.id, 'human'); bp.release()
+  await bp.entered; k.ownership.markOwnership(pr.conv.id, 'human'); bp.release()
   await assert.rejects(pp, isErr('ownership_conflict', 409))
   k.ownership.markOwnership(pr.conv.id, 'helmx')
   assert.equal((await k.conversations.promoteQueuedInputGuarded(pr.conv.id, { submissionId: pr.subId }, { expectedOwnership: 'helmx' })).status, 'promoted')
@@ -277,11 +262,11 @@ test('批量删除在变更锁内核验归档状态，先提交的恢复保留�
   const child = await service.createConversation({ parentConversationId: restored.id })
   const archived = await service.createConversation({ tags: [ARCHIVED_TAG] })
   const cascade = await service.createConversation({ parentConversationId: archived.id })
-  const gate = barrierLookup(t, k, 'conversation', true)
+  const gate = pauseLookup(t, k, 'conversation')
   const restore = service.updateConversation(restored.id, { tags: ['keep'] })
-  await flushToBarrier()
+  await gate.entered
   const deletion = service.deleteConversations([restored.id, archived.id], undefined, true)
-  await flushToBarrier()
+  await new Promise<void>((resolve) => setImmediate(resolve))
   gate.release()
   await restore
   const result = await deletion
@@ -364,9 +349,9 @@ test('HTTP process token parity, agent origin, CAS, self-mutation/self-approval 
     const parent = await k.conversations.createConversation({ title: `p-${mode}` })
     const child = await k.conversations.createConversation({ title: `c-${mode}`, parentConversationId: parent.id })
     k.__faux.setResponses([fauxAssistantMessage('zombie')])
-    const b = barrierLookup(t, k, 'conversation')
+    const b = pauseLookup(t, k, 'conversation')
     const del = mode === 'single' ? k.conversations.deleteConversation(parent.id) : k.conversations.deleteConversations([parent.id])
-    await flushToBarrier()
+    await b.entered
     const cSub = k.conversations.submitInput(child.id, 'late')
     b.release()
     await Promise.all([del, assert.rejects(cSub, isErr('not_found', 404))])

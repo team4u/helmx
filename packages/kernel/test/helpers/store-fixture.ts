@@ -15,13 +15,6 @@ export function withRawDb<T>(dbPath: string, fn: (db: DatabaseSync) => T, readOn
   try { return fn(db) } finally { db.close() }
 }
 
-export interface TestStoreHandle {
-  dir: string
-  store: HelmxStore
-  database: HelmxDatabase
-  reopen: () => Promise<{ store: HelmxStore; database: HelmxDatabase }>
-}
-
 /** Creates a fresh temp directory and registers `t.onTestFinished` to remove it after the test. */
 export async function createTempDir(t: CleanupRegistrar, prefix = 'helmx-test-'): Promise<string> {
   const dir = await makeTempDir(prefix)
@@ -30,10 +23,13 @@ export async function createTempDir(t: CleanupRegistrar, prefix = 'helmx-test-')
 }
 
 /** Opens a real SQLite-backed `HelmxStore` at `dir` and loads its snapshot. */
-export async function openStoreAt(dir: string): Promise<{ store: HelmxStore; database: HelmxDatabase }> {
+export async function openStoreAt(dir: string, options?: ConstructorParameters<typeof HelmxStore>[1]) {
   const database = await openHelmxDatabase(dir)
-  const store = new HelmxStore(database)
-  await store.load()
+  const store = new HelmxStore(database, options)
+  try { await store.load() } catch (error) {
+    await database.close()
+    throw error
+  }
   return { store, database }
 }
 
@@ -41,7 +37,7 @@ export async function openStoreAt(dir: string): Promise<{ store: HelmxStore; dat
 export async function openTestStore(
   t: CleanupRegistrar,
   options: { parentDir?: string; prefix?: string } = {},
-): Promise<TestStoreHandle> {
+) {
   const dir = await mkdtemp(join(options.parentDir ?? tmpdir(), options.prefix ?? 'helmx-store-'))
   const openDbs: HelmxDatabase[] = []
   const reopen = async () => {

@@ -18,6 +18,7 @@ export { stripUndefinedProperties, type StripUndefinedOptions } from './shared/j
 export { parseSearchTerms, type ParsedSearchQuery } from './runtime/fts-search.js';
 export { readSanitizedPluginConfig, resolvePluginDoctorTarget } from './runtime/guards/index.js';
 export {
+  createCoreCommands,
   createAskCommands,
   createConversationCommands,
   createModelCommands,

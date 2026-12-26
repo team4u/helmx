@@ -28,7 +28,7 @@ import type { EventHub } from './events.js'
 import type { ExecutionTargetPort } from './execution-ports.js'
 import type { HookBridge } from './hook-bridge.js'
 import type { ModelRegistry } from './model-registry.js'
-import { resolveDefaultModelRef } from './models.js'
+import { requireModelRef } from './models.js'
 import { assertSpawnForkFields, resolveCleanForkAnchor, resolveForkMode, resolveInheritedModelOverride } from './spawn-fork.js'
 import { assertSpawnRequestModes } from './spawn-reattach.js'
 import { resolveSpawnTargetChain, resolveSpawnTargetNodeId } from './spawn-target.js'
@@ -336,7 +336,7 @@ export class RuntimeAgentSpawn {
       agentSessions: this.agentSessions.forParent(finalRequest.parentConversationId),
       structuredOutputSessions: this.structuredOutputSessions,
       getLastAssistantText: (id) => tracker.getLastAssistantText(id),
-      resolveModel: () => resolveDefaultModelRef(models.defaultModel, (ref) => models.resolveModelRef(ref)),
+      resolveModel: () => requireModelRef(models.defaultModel?.trim(), (ref) => models.resolveModelRef(ref)),
       resolveModelRef: (ref) => models.resolveModelRef(ref),
       assertModelEnabled: (p, m) => models.assertModelEnabled(p, m),
       resolveThinkingLevel: () => models.defaultThinkingLevel,

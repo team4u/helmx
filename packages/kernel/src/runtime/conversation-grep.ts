@@ -3,6 +3,7 @@ import { setImmediate as yieldToEventLoop } from 'node:timers/promises'
 import { awaitWithContext, BACKGROUND_CONTEXT, withAbortSignal, type Context } from '@earendil-works/chord/context'
 import type { Conversation, Cursor } from '@earendil-works/pi-durable'
 import {
+  omitUndefined,
   HelmxError,
   REQUEST_SCHEMAS,
   isPlainObject,
@@ -87,10 +88,7 @@ function* grepEvents(record: EntryRecordLike): Generator<GrepEvent> {
         const duration = message['durationMs']
         yield {
           role: 'tool', phase: 'result', text: textContentOf(message['content']),
-          ...(toolName !== undefined ? { toolName } : {}),
-          ...(toolCallId !== undefined ? { toolCallId } : {}),
-          ...(isError !== undefined ? { isError } : {}),
-          ...(errorCode !== undefined ? { errorCode } : {}),
+          ...omitUndefined({ toolName, toolCallId, isError, errorCode }),
           ...(typeof duration === 'number' && Number.isFinite(duration) && duration >= 0 ? { durationMs: duration } : {}),
         }
         break

@@ -19,44 +19,46 @@ import {
 
 export type { DispatchWorkerResult, ListGroupSummary }
 
-export interface SwarmDispatchGuard {
-  isClosing(groupId: string): boolean
-  beginClosing(groupId: string): void
-  endClosing(groupId: string): void
-  hasPendingMember(groupId: string, name: string): boolean
-  pendingCount(groupId: string): number
-  getPendingByKey(groupId: string, key: string): Promise<DispatchWorkerResult> | undefined
-  reserve(groupId: string, name: string, key: string | undefined, promise: Promise<DispatchWorkerResult>): () => void
-  awaitInflight(groupId: string): Promise<void>
-}
+export type SwarmDispatchGuard = ReturnType<typeof createSwarmDispatchGuard>
 
-export function createSwarmDispatchGuard(): SwarmDispatchGuard {
+export function createSwarmDispatchGuard() {
+  type Dispatch = { key?: string; promise: Promise<DispatchWorkerResult> }
   const closing = new Set<string>()
-  const pending = new Map<string, Map<string, { key?: string; promise: Promise<DispatchWorkerResult> }>>()
+  const pending = new Map<string, Map<string, Dispatch>>()
   return {
-    isClosing: (id) => closing.has(id),
-    beginClosing: (id) => void closing.add(id),
-    endClosing: (id) => void closing.delete(id),
-    hasPendingMember: (id, name) => pending.get(id)?.has(name) === true,
-    pendingCount: (id) => pending.get(id)?.size ?? 0,
-    getPendingByKey: (id, key) => { for (const e of pending.get(id)?.values() ?? []) if (e.key === key) return e.promise; return undefined },
-    reserve: (id, name, key, promise) => {
-      const map = pending.get(id) ?? new Map()
-      pending.set(id, map)
-      const entry = { ...(key ? { key } : {}), promise }
-      map.set(name, entry)
-      let done = false
-      return () => {
-        if (done) return
-        done = true
-        const cur = pending.get(id)
-        if (cur?.get(name) === entry) { cur.delete(name); if (cur.size === 0) pending.delete(id) }
-      }
+    isClosing: (id: string) => closing.has(id),
+    endClosing: (id: string) => closing.delete(id),
+    async beginClosing(id: string) {
+      closing.add(id)
+      const running = pending.get(id)
+      if (running) await Promise.allSettled([...running.values()].map((entry) => entry.promise))
     },
-    awaitInflight: async (id) => {
-      for (let map = pending.get(id); map && map.size > 0; map = pending.get(id)) {
-        await Promise.allSettled([...map.values()].map((e) => e.promise))
+    start(
+      group: CollabGroupRecord, name: string, key: string | undefined,
+      getConfig: SwarmCoordinator['getConfig'], run: () => Promise<DispatchWorkerResult>,
+    ) {
+      const running = pending.get(group.id) ?? new Map<string, Dispatch>()
+      if (key) for (const entry of running.values()) if (entry.key === key) return entry.promise
+      if (running.has(name)) {
+        throw swarmError('swarm_member_conflict', `协作组 '${group.id}' 中成员名 '${name}' 正在派工中`, 409, { groupId: group.id, name })
       }
+      const maxMembers = getConfig().maxWorkersPerGroup
+      if (group.members.filter((m) => m.lifecycle === 'active').length + running.size >= maxMembers) {
+        throw swarmError(
+          'swarm_group_member_limit',
+          `协作组 '${group.id}' 活跃成员数已达上限 ${maxMembers}；请先调用 swarm_archive_worker 归档已完成切片的空闲成员释放名额，或分批派工`,
+          409, { groupId: group.id, maxWorkersPerGroup: maxMembers },
+        )
+      }
+      const promise = Promise.resolve().then(run)
+      pending.set(group.id, running)
+      running.set(name, { key, promise })
+      const release = () => {
+        running.delete(name)
+        if (!running.size) pending.delete(group.id)
+      }
+      void promise.then(release, release)
+      return promise
     },
   }
 }
@@ -455,9 +457,8 @@ export function createGroupHandlers(
     }
 
     return enqueueDispatch(`group:${group.id}`, async () => {
-      dispatchGuard.beginClosing(group.id)
       try {
-        await dispatchGuard.awaitInflight(group.id)
+        await dispatchGuard.beginClosing(group.id)
         const freshGroup = groups.getGroup(group.id)
         if (!freshGroup) throw groupNotFoundError(group.id)
         if (freshGroup.status === 'closed') {

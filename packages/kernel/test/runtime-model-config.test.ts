@@ -5,17 +5,13 @@ import { join } from 'node:path'
 import { describe, it } from 'vitest'
 import { fauxAssistantMessage } from '@earendil-works/pi-ai/providers/faux'
 import { HelmxError } from '@helmx/protocol'
-import { assertRejectsCode, cleanupDir, makeFauxModels, useTempDir } from './helpers.js'
+import { assertRejectsCode, cleanupDir, useTempDir } from './helpers.js'
 import { installCleanModelEnv } from './helpers/conv-fixture.js'
-import { submitAndWait, openRuntime, openTestRuntime, writeProfile, type TestRuntime } from './helpers/runtime-fixture.js'
+import { submitAndWait, openCatalogRuntime, openTestRuntime, writeProfile, type TestRuntime } from './helpers/runtime-fixture.js'
 
 installCleanModelEnv()
 
-async function openCfgRuntime(dir: string, opts: { model?: string; ids?: string[] } = {}): Promise<TestRuntime> {
-  const { models, faux } = makeFauxModels({ models: (opts.ids ?? ['faux-1']).map((id) => ({ id })) })
-  const rt = await openRuntime(dir, { models, ...(opts.model !== undefined ? { model: opts.model } : {}) })
-  return Object.assign(rt, { __faux: faux })
-}
+const both = ['faux-1', 'faux-2']
 
 async function sendAndAssertModel(kernel: TestRuntime, convId: number, reply: string, provider: string, modelId: string): Promise<void> {
   kernel.__faux.setResponses([fauxAssistantMessage(reply)])
@@ -31,7 +27,7 @@ describe('config.json.model global model', () => {
   it('without options/env, config.model applies to root and new conversations and drives real faux requests', async (t) => {
     const dir = useTempDir(t, 'helmx-model-cfg-c1-')
     writeFileSync(join(dir, 'config.json'), JSON.stringify({ model: 'faux/faux-1' }))
-    const kernel = await openCfgRuntime(dir)
+    const kernel = await openCatalogRuntime(dir, ['faux-1'])
     t.onTestFinished(() => kernel.close())
     assert.equal(kernel.conversations.getConversation(1).model, 'faux/faux-1')
     assert.equal((await kernel.conversations.createConversation({})).model, 'faux/faux-1')
@@ -45,7 +41,7 @@ describe('config.json.model global model', () => {
       const dir = join(root, sub)
       mkdirSync(dir, { recursive: true })
       writeFileSync(join(dir, 'config.json'), JSON.stringify({ model }))
-      await assertRejectsCode(() => openCfgRuntime(dir), 'config_corrupt')
+      await assertRejectsCode(() => openCatalogRuntime(dir, ['faux-1']), 'config_corrupt')
     }
   })
 })
@@ -57,7 +53,7 @@ describe('global model source priority', () => {
     process.env['HELMX_MODEL'] = 'faux/faux-1'
     t.onTestFinished(() => { delete process.env['HELMX_MODEL'] })
 
-    const k1 = await openCfgRuntime(dir, { ids: ['faux-1', 'faux-2'] })
+    const k1 = await openCatalogRuntime(dir, both)
     let convId = 0
     try {
       const conv = await k1.conversations.createConversation({})
@@ -68,7 +64,7 @@ describe('global model source priority', () => {
       await k1.close()
     }
 
-    const k2 = await openCfgRuntime(dir, { model: 'faux/faux-2', ids: ['faux-1', 'faux-2'] })
+    const k2 = await openCatalogRuntime(dir, both, 'faux/faux-2')
     t.onTestFinished(() => k2.close())
     assert.equal(k2.conversations.getConversation(convId).model, 'faux/faux-2')
     await sendAndAssertModel(k2, convId, 'options answer', 'faux', 'faux-2')
@@ -80,7 +76,7 @@ describe('Profile.model, assistant precedence, and validation', () => {
     const dir = useTempDir(t, 'helmx-model-cfg-p3-')
     writeProfile(dir, 'worker', { name: 'W', model: 'faux/faux-2' })
     writeProfile(dir, 'empty', { name: 'E', model: '' })
-    const kernel = await openCfgRuntime(dir, { model: 'faux/faux-1', ids: ['faux-1', 'faux-2'] })
+    const kernel = await openCatalogRuntime(dir, both, 'faux/faux-1')
     t.onTestFinished(() => kernel.close())
 
     const conv = await kernel.conversations.createConversation({ profileId: 'worker' })
@@ -94,7 +90,7 @@ describe('Profile.model, assistant precedence, and validation', () => {
   it('conversation #1 uses assistant Profile.model (above global) and persists after restart without global config', async (t) => {
     const dir = useTempDir(t, 'helmx-model-cfg-p4-')
     writeProfile(dir, 'assistant', { name: 'assist', model: 'faux/faux-2' })
-    const k1 = await openCfgRuntime(dir, { model: 'faux/faux-1', ids: ['faux-1', 'faux-2'] })
+    const k1 = await openCatalogRuntime(dir, both, 'faux/faux-1')
     try {
       assert.equal(k1.conversations.getConversation(1).model, 'faux/faux-2')
       await sendAndAssertModel(k1, 1, 'conversation answer', 'faux', 'faux-2')
@@ -102,7 +98,7 @@ describe('Profile.model, assistant precedence, and validation', () => {
       await k1.close()
     }
 
-    const k2 = await openCfgRuntime(dir, { ids: ['faux-1', 'faux-2'] })
+    const k2 = await openCatalogRuntime(dir, both)
     t.onTestFinished(() => k2.close())
     assert.equal(k2.conversations.getConversation(1).model, 'faux/faux-2')
     await sendAndAssertModel(k2, 1, 'after restart answer', 'faux', 'faux-2')
@@ -122,7 +118,7 @@ describe('Profile.model, assistant precedence, and validation', () => {
   it('corrupt JSON -> profile_read_failed; deleted -> profile_not_found / validation_error; zero faux calls', async (t) => {
     const dir = useTempDir(t, 'helmx-model-cfg-p6-')
     writeProfile(dir, 'worker', { name: 'W', model: 'faux/faux-1' })
-    const kernel = await openCfgRuntime(dir)
+    const kernel = await openCatalogRuntime(dir, ['faux-1'])
     t.onTestFinished(() => kernel.close())
     const conv = await kernel.conversations.createConversation({ profileId: 'worker' })
     assert.equal(conv.model, 'faux/faux-1')

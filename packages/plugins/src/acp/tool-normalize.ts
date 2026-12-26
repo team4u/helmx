@@ -3,6 +3,7 @@
  */
 import { createHash } from 'node:crypto'
 import {
+  omitUndefined,
   isJsonObject,
   redactJsonValue,
   validateEditToolResult,
@@ -532,9 +533,7 @@ function timingFields(
   const endedAt = validTs(raw.updatedAt)
   const durationMs = startedAt !== undefined && endedAt !== undefined && endedAt >= startedAt ? endedAt - startedAt : undefined
   return {
-    ...(startedAt !== undefined ? { startedAt } : {}),
-    ...(endedAt !== undefined ? { endedAt } : {}),
-    ...(durationMs !== undefined ? { durationMs } : {}),
+    ...omitUndefined({ startedAt, endedAt, durationMs }),
   }
 }
 

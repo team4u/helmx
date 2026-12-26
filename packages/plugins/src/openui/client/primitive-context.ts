@@ -1,38 +1,27 @@
 import { createContext, useEffect, useRef, useState, type Dispatch, type ReactNode, type SetStateAction } from 'react'
-import type { PluginClientActionPort } from '@helmx/plugin-client'
+import type { ActionCatalog } from '../program.js'
 import type { UiNoticeLevel } from '@helmx/protocol/browser'
 import { resolveLocalizedText, type HelmxLocale, type LocalizedText } from '@helmx/ui'
-import type { ElementNode } from '@openuidev/lang-core'
-import { str } from './data-format.ts'
-export { formatSpecText, str } from './data-format.ts'
+export { formatSpecText, records, str } from './data-format.ts'
 export { isSafeStateKey } from '../data-contract.js'
 export type EvalScope = Record<string, unknown>
-export type ControlNode = Pick<ElementNode, 'props'>
 
 export const CardModalFeedbackContext = createContext(false)
 
-export type SpecActionOutcome = { ok: true } | { ok: false; error: string }
-
 export interface SpecRenderContext {
   controlId?: string
-  getActionManifest?: PluginClientActionPort['getActionManifest']
+  catalog?: ActionCatalog
   /** Roll back only if no later change has superseded this gesture. */
   beginEdit?(key: string, value: unknown): false | (() => void)
   /** Gesture values are provided only while handling the corresponding event. */
   scope: EvalScope
   locale: HelmxLocale
-  conversationId?: number
   browseNodeId?: string
-  pluginId?: string
   /** Read-only preview (document editor): primitives must disable real interaction and never dispatch. */
   readOnly?: boolean
-  /** True while a user-triggered refresh action is in flight (card shows "refreshing" state). */
-  refreshing?: boolean
   renderChildren(children: unknown, scope?: EvalScope): ReactNode
-  /** Fire-and-forget dispatch (legacy path). Kept void for existing callers; prefer `runActionAsync` when a rollback is needed. */
-  runAction(rawAction: unknown, scope: EvalScope, pendingKey: string, feedback?: 'inline'): void
-  /** Awaited dispatch resolving to the action outcome; rejections are captured (never thrown) so callers can roll back. */
-  runActionAsync?(rawAction: unknown, scope: EvalScope, pendingKey: string): Promise<SpecActionOutcome>
+  /** Bound controls can roll back an optimistic edit if dispatch fails. */
+  runAction(raw: unknown, scope: EvalScope, key: string, feedback?: 'inline', rollback?: () => void): void
   isPending(pendingKey: string): boolean
   isSucceeded?(pendingKey: string): boolean
   /** Inline error message for a control (undefined when none). */
@@ -48,13 +37,8 @@ export interface SpecRenderContext {
 
 export const tr = (ctx: SpecRenderContext, text: LocalizedText): string => resolveLocalizedText(text, ctx.locale)
 export const bool = (v: unknown): boolean => v === true
-export const ownProp = <T,>(record: Record<string, T>, key: string): T | undefined =>
-  Object.prototype.hasOwnProperty.call(record, key) ? record[key] : undefined
-export const asPlainObject = (v: unknown): Record<string, unknown> | null =>
-  v !== null && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : null
-export const propStr = (node: ControlNode, _ctx: SpecRenderContext, key: string, fallback = ''): string => str(node.props[key], fallback)
-export const isComposingKey = (e: { keyCode?: number; nativeEvent?: { isComposing?: boolean; keyCode?: number } }): boolean =>
-  Boolean(e.nativeEvent?.isComposing || e.keyCode === 229 || e.nativeEvent?.keyCode === 229)
+export { asRecord as asPlainObject } from '@helmx/plugin-client'
+export { isImeComposingEvent as isComposingKey } from '@helmx/ui'
 
 /** Preserves uncommitted local input across parent re-renders while re-syncing whenever `remote` changes. */
 export function useRemoteSyncedState<T>(remote: T, areEqual: (a: T, b: T) => boolean): [T, Dispatch<SetStateAction<T>>] {

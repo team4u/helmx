@@ -5,81 +5,80 @@
 import assert from 'node:assert/strict'
 import { test } from 'vitest'
 import {
-  formatChartValue, formatGroupedNumber, formatSignedDelta, formatSpecValue, isSpecValueFormat, toEpochMs, toFiniteNumber,
+  type FormatSpecValueOptions, type SpecValueFormat, formatChartValue, formatGroupedNumber, formatSignedDelta, formatSpecValue, isSpecValueFormat, toEpochMs, toFiniteNumber,
 } from '../src/openui/client/data-format.js'
 import {
   CSV_BOM, ExportError, MAX_EXPORT_BYTES, MAX_EXPORT_CELL_LENGTH, csvQuote, escapeCsvFormula, extensionFor,
   flattenExportData, isExportFormat, mimeTypeFor, rawNumericCell, safeExportFilename, serializeExport, toCsv, toJson, toMarkdown, type ExportColumn,
 } from '../src/openui/client/data-export.js'
 
+function formatted(format: SpecValueFormat, value: unknown, expected: string, options?: Omit<FormatSpecValueOptions, 'format'>) {
+  assert.equal(formatSpecValue(value, { format, ...options }), expected, `${format}(${String(value)})`)
+}
+
 test('data-format: 数值/整数/紧凑/千分位与缺省占位', () => {
   assert.equal(isSpecValueFormat('currency'), true)
   assert.equal(isSpecValueFormat('javascript'), false)
   assert.equal(toFiniteNumber('12.5'), 12.5)
-  assert.equal(toFiniteNumber('—'), null)
-  assert.equal(toFiniteNumber(null), null)
-  assert.equal(toFiniteNumber('abc'), null)
+  for (const invalid of ['—', null, 'abc']) assert.equal(toFiniteNumber(invalid), null)
   // number：按 locale 千分位分组，小数位固定（与表格列同一规则）
-  assert.equal(formatSpecValue(1234.567, { format: 'number', decimals: 1 }), '1,234.6')
-  assert.equal(formatSpecValue(1234.567, { format: 'number' }), '1,234.57')
-  assert.equal(formatSpecValue(10, { format: 'number' }), '10.00')
-  assert.equal(formatSpecValue(1234567.5, { format: 'number', locale: 'zh-CN' }), '1,234,567.50')
-  assert.equal(formatSpecValue(1234.567, { format: 'integer' }), '1,235')
-  assert.equal(formatSpecValue(-0.5, { format: 'integer' }), '0')
-  assert.equal(formatSpecValue(-0.6, { format: 'integer' }), '-1')
-  assert.equal(formatSpecValue(1234.567891, { format: 'number', decimals: 99 }), '1,234.567891')
-  assert.equal(formatSpecValue(1234.567, { format: 'number', decimals: -3 }), '1,235')
-  assert.equal(formatSpecValue('1234.5', { format: 'number', decimals: 0 }), '1,235')
+  formatted('number', 1234.567, '1,234.6', { decimals: 1 })
+  formatted('number', 1234.567, '1,234.57')
+  formatted('number', 10, '10.00')
+  formatted('number', 1234567.5, '1,234,567.50', { locale: 'zh-CN' })
+  formatted('integer', 1234.567, '1,235')
+  formatted('integer', -0.5, '0')
+  formatted('integer', -0.6, '-1')
+  formatted('number', 1234.567891, '1,234.567891', { decimals: 99 })
+  formatted('number', 1234.567, '1,235', { decimals: -3 })
+  formatted('number', '1234.5', '1,235', { decimals: 0 })
   // text：字符串原样、对象 JSON、缺省空串（导出友好）
-  assert.equal(formatSpecValue('plain', { format: 'text' }), 'plain')
-  assert.equal(formatSpecValue({ a: 1 }, { format: 'text' }), '{"a":1}')
-  assert.equal(formatSpecValue(undefined, { format: 'text' }), '')
-  assert.equal(formatSpecValue(null, { format: 'text' }), '')
+  formatted('text', 'plain', 'plain')
+  formatted('text', { a: 1 }, '{"a":1}')
+  formatted('text', undefined, '')
+  formatted('text', null, '')
   // 千分位
   assert.equal(formatGroupedNumber(1234567.891), '1,234,567.89')
   assert.equal(formatGroupedNumber(1234567, 'zh-CN'), '1,234,567')
   assert.equal(formatGroupedNumber(12), '12')
   assert.equal(formatGroupedNumber('x'), '—')
   // 紧凑
-  assert.equal(formatSpecValue(12_345, { format: 'compact' }), '12.3K')
-  assert.equal(formatSpecValue(-2_500_000, { format: 'compact', decimals: 0 }), '-3M')
-  assert.equal(formatSpecValue(999, { format: 'compact' }), '999.0')
-  assert.equal(formatSpecValue(1e12, { format: 'compact' }), '1.0T')
+  formatted('compact', 12_345, '12.3K')
+  formatted('compact', -2_500_000, '-3M', { decimals: 0 })
+  formatted('compact', 999, '999.0')
+  formatted('compact', 1e12, '1.0T')
   // 无 format：类型保真
-  assert.equal(formatSpecValue('text'), 'text')
-  assert.equal(formatSpecValue(true), 'true')
-  assert.equal(formatSpecValue(null), 'null')
-  assert.equal(formatSpecValue(undefined), '—')
-  assert.equal(formatSpecValue({ a: 1 }), '{"a":1}')
-  assert.equal(formatSpecValue([1, 2]), '[1,2]')
+  for (const [raw, expected] of [
+    ['text', 'text'], [true, 'true'], [null, 'null'], [undefined, '—'], [{ a: 1 }, '{"a":1}'], [[1, 2], '[1,2]'],
+  ] as const) assert.equal(formatSpecValue(raw), expected)
   // 有 format 时缺省占位可定制，且绝不出 NaN
-  assert.equal(formatSpecValue('abc', { format: 'number' }), '—')
+  formatted('number', 'abc', '—')
   assert.equal(formatSpecValue('abc', { format: 'number' }, '--'), '--')
-  assert.equal(formatSpecValue(undefined, { format: 'date' }), '—')
-  assert.equal(formatSpecValue(null, { format: 'bytes' }), '—')
+  formatted('date', undefined, '—')
+  formatted('bytes', null, '—')
 })
 
 test('data-format: 金额（符号/ISO 代码/千分位/负数）、百分比（分数契约）', () => {
-  assert.equal(formatSpecValue(1234.5, { format: 'currency', locale: 'en' }), '$1,234.50')
-  assert.equal(formatSpecValue(1234.5, { format: 'currency', locale: 'zh-CN' }), '¥1,234.50')
-  assert.equal(formatSpecValue(-1234.5, { format: 'currency', locale: 'en' }), '-$1,234.50')
-  assert.equal(formatSpecValue(0, { format: 'currency', decimals: 0 }), '$0')
-  assert.equal(formatSpecValue(1234.5, { format: 'currency', unit: '€', locale: 'en' }), '€1,234.50')
-  assert.equal(formatSpecValue(1234567.891, { format: 'currency', locale: 'zh-CN' }), '¥1,234,567.89')
-  assert.equal(formatSpecValue(99, { format: 'currency', currency: 'USD' }), 'USD 99.00')
-  assert.equal(formatSpecValue(99, { format: 'currency', currency: 'EUR', decimals: 0 }), 'EUR 99')
-  assert.equal(formatSpecValue(99, { format: 'currency', currency: '€' }), '€99.00')
-  assert.equal(formatSpecValue(99, { format: 'currency', currency: '  ' }), '$99.00')
+  formatted('currency', 1234.5, '$1,234.50', { locale: 'en' })
+  formatted('currency', 1234.5, '¥1,234.50', { locale: 'zh-CN' })
+  formatted('currency', -1234.5, '-$1,234.50', { locale: 'en' })
+  formatted('currency', 0, '$0', { decimals: 0 })
+  formatted('currency', 1234.5, '€1,234.50', { unit: '€', locale: 'en' })
+  formatted('currency', 1234567.891, '¥1,234,567.89', { locale: 'zh-CN' })
+  formatted('currency', 99, 'USD 99.00', { currency: 'USD' })
+  formatted('currency', 99, 'EUR 99', { currency: 'EUR', decimals: 0 })
+  formatted('currency', 99, '€99.00', { currency: '€' })
+  formatted('currency', 99, '$99.00', { currency: '  ' })
   // 百分比输入是分数：0.42 -> 42.0%
-  assert.equal(formatSpecValue(0.42, { format: 'percent' }), '42.0%')
-  assert.equal(formatSpecValue(0.42345, { format: 'percent', decimals: 2 }), '42.35%')
-  assert.equal(formatSpecValue(1, { format: 'percent', decimals: 0 }), '100%')
-  assert.equal(formatSpecValue(-0.1, { format: 'percent', decimals: 0 }), '-10%')
-  assert.equal(formatSpecValue('0.5', { format: 'percent' }), '50.0%')
+  formatted('percent', 0.42, '42.0%')
+  formatted('percent', 0.42345, '42.35%', { decimals: 2 })
+  formatted('percent', 1, '100%', { decimals: 0 })
+  formatted('percent', -0.1, '-10%', { decimals: 0 })
+  formatted('percent', '0.5', '50.0%')
   // 已带 % 的字符串不再乘 100
-  assert.equal(formatSpecValue('42%', { format: 'percent' }), '42.0%')
-  assert.equal(formatSpecValue('42.5 %', { format: 'percent', decimals: 0 }), '43%')
-  assert.equal(formatSpecValue('4a%', { format: 'percent' }), '—')
+  formatted('percent', '42%', '42.0%')
+  formatted('percent', '42.5 %', '43%', { decimals: 0 })
+  formatted('percent', '4a%', '—')
 })
 
 test('data-format: 日期/日期时间（数字、ISO、YYYY-MM-DD、本地化）、字节与耗时', () => {
@@ -89,24 +88,24 @@ test('data-format: 日期/日期时间（数字、ISO、YYYY-MM-DD、本地化�
   assert.equal(toEpochMs('not-a-date'), null)
   assert.equal(toEpochMs(undefined), null)
   const ms = new Date(2024, 4, 6, 9, 7).getTime()
-  assert.equal(formatSpecValue(ms, { format: 'date', locale: 'en' }), '05/06/2024')
-  assert.equal(formatSpecValue(ms, { format: 'date', locale: 'zh-CN' }), '2024-05-06')
-  assert.equal(formatSpecValue(ms, { format: 'datetime', locale: 'en' }), '05/06/2024 09:07')
-  assert.equal(formatSpecValue('2024-05-01', { format: 'date', locale: 'zh-CN' }), '2024-05-01')
-  assert.equal(formatSpecValue('2024-05-01', { format: 'datetime', locale: 'zh-CN' }), '2024-05-01 00:00')
-  assert.equal(formatSpecValue('bogus', { format: 'date' }), '—')
+  formatted('date', ms, '05/06/2024', { locale: 'en' })
+  formatted('date', ms, '2024-05-06', { locale: 'zh-CN' })
+  formatted('datetime', ms, '05/06/2024 09:07', { locale: 'en' })
+  formatted('date', '2024-05-01', '2024-05-01', { locale: 'zh-CN' })
+  formatted('datetime', '2024-05-01', '2024-05-01 00:00', { locale: 'zh-CN' })
+  formatted('date', 'bogus', '—')
   // 字节：复用 @helmx/ui 的 1024 进制与舍入规则
-  assert.equal(formatSpecValue(512, { format: 'bytes' }), '512 B')
-  assert.equal(formatSpecValue(1536, { format: 'bytes' }), '1.5 KiB')
-  assert.equal(formatSpecValue(5 * 1024 * 1024, { format: 'bytes' }), '5.0 MiB')
-  assert.equal(formatSpecValue(-1, { format: 'bytes' }), '—')
-  assert.equal(formatSpecValue('2048', { format: 'bytes' }), '2.0 KiB')
+  formatted('bytes', 512, '512 B')
+  formatted('bytes', 1536, '1.5 KiB')
+  formatted('bytes', 5 * 1024 * 1024, '5.0 MiB')
+  formatted('bytes', -1, '—')
+  formatted('bytes', '2048', '2.0 KiB')
   // 耗时：输入毫秒，复用宿主分档规则
-  assert.equal(formatSpecValue(850, { format: 'duration' }), '850ms')
-  assert.equal(formatSpecValue(1500, { format: 'duration' }), '1.5s')
-  assert.equal(formatSpecValue(125_000, { format: 'duration' }), '2m5s')
-  assert.equal(formatSpecValue(3_725_000, { format: 'duration' }), '1h2m')
-  assert.equal(formatSpecValue(-5, { format: 'duration' }), '—')
+  formatted('duration', 850, '850ms')
+  formatted('duration', 1500, '1.5s')
+  formatted('duration', 125_000, '2m5s')
+  formatted('duration', 3_725_000, '1h2m')
+  formatted('duration', -5, '—')
 })
 
 test('data-format: 图表数值与有符号差值', () => {
@@ -157,15 +156,10 @@ test('data-export: CSV 表头对推断键和显式列名执行公式防护，再
 
 test('data-export: CSV 公式注入防护、引号转义、CRLF 与格式化列', () => {
   // 以 = + - @ 或 TAB/CR 开头的单元格前置单引号，其余原样
-  assert.equal(escapeCsvFormula('=SUM(A1:A2)'), "'=SUM(A1:A2)")
-  assert.equal(escapeCsvFormula('+cmd'), "'+cmd")
-  assert.equal(escapeCsvFormula('-1'), "'-1")
-  assert.equal(escapeCsvFormula('@risk'), "'@risk")
-  assert.equal(escapeCsvFormula('  =x'), "'  =x")
-  assert.equal(escapeCsvFormula('\tfoo'), "'\tfoo")
-  assert.equal(escapeCsvFormula('\rfoo'), "'\rfoo")
-  assert.equal(escapeCsvFormula('safe text'), 'safe text')
-  assert.equal(escapeCsvFormula('a=b'), 'a=b')
+  for (const raw of ['=SUM(A1:A2)', '+cmd', '-1', '@risk', '  =x', '\tfoo', '\rfoo']) {
+    assert.equal(escapeCsvFormula(raw), `'${raw}`)
+  }
+  for (const raw of ['safe text', 'a=b']) assert.equal(escapeCsvFormula(raw), raw)
   assert.equal(csvQuote('a,b'), '"a,b"')
   assert.equal(csvQuote('say "hi"'), '"say ""hi"""')
   assert.equal(csvQuote('line\nbreak'), '"line\nbreak"')
@@ -213,11 +207,9 @@ test('data-export: CSV 公式注入防护、引号转义、CRLF 与格式化列'
 test('data-export: Markdown 表格（标题/转义/空数据）与 JSON（标题元数据/紧凑）', () => {
   const table = flattenExportData([{ name: 'a|b', note: 'line1\nline2', n: 1.5 }], [{ key: 'name', label: 'Name' }, { key: 'note', label: 'Note' }, { key: 'n', label: 'N', format: 'number', decimals: 1 }])
   const md = toMarkdown(table, { title: 'Report #1' })
-  assert.equal(md.split('\n')[0], '# Report #1')
-  assert.equal(md.split('\n')[1], '')
-  assert.equal(md.split('\n')[2], '| Name | Note | N |')
-  assert.equal(md.split('\n')[3], '| --- | --- | --- |')
-  assert.equal(md.split('\n')[4], '| a\\|b | line1<br>line2 | 1.5 |')
+  assert.deepEqual(md.split('\n'), [
+    '# Report #1', '', '| Name | Note | N |', '| --- | --- | --- |', '| a\\|b | line1<br>line2 | 1.5 |',
+  ])
   assert.equal(toMarkdown(flattenExportData([]), { locale: 'zh-CN' }), '（无数据）')
   assert.equal(toMarkdown(flattenExportData([])), '(no data)')
   const json = toJson(table, { title: 'T' })

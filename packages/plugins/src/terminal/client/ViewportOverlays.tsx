@@ -15,8 +15,9 @@ import { TERMINAL_COPY, TERMINAL_MAX_FONT_SIZE, TERMINAL_MIN_FONT_SIZE, formatSc
 import { TERMINAL_INPUT_COPY } from './keybindings.ts'
 import { copyTextPreservingFocus, formatTerminalShortcut, openSafeExternalUrl } from './clipboard-links.ts'
 import { isTerminalElementVisible } from './parse-helpers.ts'
-import type { ScrollbackStateSnapshot, SearchResultsSnapshot } from './xterm-manager.ts'
-import type { TerminalViewportController, TerminalViewportUiState } from './TerminalViewport.tsx'
+import type { ViewportSessionSnapshot } from './viewport-session.ts'
+import type { SearchResultsSnapshot } from './xterm-manager.ts'
+import type { TerminalActions, TerminalViewportControls } from './live-docs.ts'
 
 const TOUCH_SELECTING_HINT = { en: 'Drag to select, release to copy', 'zh-CN': '拖动划选，松手自动复制' } as const
 const preventDefault = (e: { preventDefault(): void }): void => e.preventDefault()
@@ -24,27 +25,21 @@ const NO_FOCUS = { onPointerDown: preventDefault, onMouseDown: preventDefault } 
 
 export interface TerminalMoreMenuProps {
   terminal?: TerminalListItem
-  viewportState: TerminalViewportUiState
-  controllerRef: RefObject<TerminalViewportController | null>
+  viewport: TerminalViewportControls
+  actions: TerminalActions
   inline?: boolean
   onOpenPresets?: () => void
   onOpenShortcutsManager?: () => void
   onOpenToolbarManager?: () => void
   onOpenFullScreen?: () => void
   onOpenCreate?: () => void
-  onRequestDuplicate?: () => void
-  onRequestNewFromTerminal?: () => void
-  onRequestRename?: () => void
-  onRestart?: () => void
-  onRequestClose?: () => void
+  onRequestNewFromTerminal: (item: TerminalListItem) => void
 }
 
-export function TerminalMoreMenu(props: TerminalMoreMenuProps): ReactNode {
-  const {
-    terminal, viewportState, controllerRef, inline, onOpenPresets, onOpenShortcutsManager,
-    onOpenToolbarManager, onOpenFullScreen, onOpenCreate, onRequestDuplicate,
-    onRequestNewFromTerminal, onRequestRename, onRestart, onRequestClose,
-  } = props
+export function TerminalMoreMenu({
+  terminal, viewport: { viewportState, controllerRef }, actions, inline, onOpenPresets, onOpenShortcutsManager,
+  onOpenToolbarManager, onOpenFullScreen, onOpenCreate, onRequestNewFromTerminal,
+}: TerminalMoreMenuProps): ReactNode {
   const t = usePluginTranslator()
   const searchShortcut = formatTerminalShortcut('⌘F', 'Ctrl+Shift+F')
   const clearShortcut = formatShortcutDisplay(TERMINAL_SHORTCUTS['clear-terminal'])
@@ -85,9 +80,9 @@ export function TerminalMoreMenu(props: TerminalMoreMenuProps): ReactNode {
             <DropdownMenuItem icon="search" shortcut={<Kbd size="sm" desktopOnly>{searchShortcut}</Kbd>} onSelect={() => controllerRef.current?.openSearch()}>{t(TERMINAL_COPY.search)}</DropdownMenuItem>
             <DropdownMenuItem icon="globe" onSelect={() => controllerRef.current?.openUrlExtractor()}>{t(TERMINAL_COPY.extractLinks)}</DropdownMenuItem>
             <DropdownMenuItem icon="copy" onSelect={() => controllerRef.current?.openSelectMode()}>{t(TERMINAL_COPY.selectText)}</DropdownMenuItem>
-            {onRequestRename ? <DropdownMenuItem icon="edit-3" data-testid="terminal-menu-rename" onSelect={onRequestRename}>{t(TERMINAL_COPY.rename)}</DropdownMenuItem> : null}
-            {onRequestDuplicate ? <DropdownMenuItem icon="copy" data-testid="terminal-menu-duplicate" onSelect={onRequestDuplicate}>{t(TERMINAL_COPY.duplicateTerminal)}</DropdownMenuItem> : null}
-            {onRequestNewFromTerminal ? <DropdownMenuItem icon="layers" data-testid="terminal-menu-new-from-terminal" onSelect={onRequestNewFromTerminal}>{t(TERMINAL_COPY.newFromTerminal)}</DropdownMenuItem> : null}
+            <DropdownMenuItem icon="edit-3" data-testid="terminal-menu-rename" onSelect={() => void actions.startRename(terminal)}>{t(TERMINAL_COPY.rename)}</DropdownMenuItem>
+            <DropdownMenuItem icon="copy" data-testid="terminal-menu-duplicate" onSelect={() => void actions.duplicate(terminal)}>{t(TERMINAL_COPY.duplicateTerminal)}</DropdownMenuItem>
+            <DropdownMenuItem icon="layers" data-testid="terminal-menu-new-from-terminal" onSelect={() => void onRequestNewFromTerminal(terminal)}>{t(TERMINAL_COPY.newFromTerminal)}</DropdownMenuItem>
             <DropdownMenuSeparator />
             <DropdownMenuItem icon="eraser" shortcut={<Kbd size="sm" desktopOnly>{clearShortcut}</Kbd>} data-testid="terminal-menu-clear" onSelect={() => void controllerRef.current?.clearTerminal()}>{t(TERMINAL_COPY.clearTerminal)}</DropdownMenuItem>
             <DropdownMenuItem icon="refresh-cw" onSelect={() => controllerRef.current?.redraw()}>{t(TERMINAL_COPY.redraw)}</DropdownMenuItem>
@@ -123,9 +118,9 @@ export function TerminalMoreMenu(props: TerminalMoreMenuProps): ReactNode {
             <DropdownMenuSeparator />
             <DropdownMenuItem icon="keyboard" checked={viewportState.keybarChecked} onSelect={() => controllerRef.current?.toggleKeybar()}>{t(TERMINAL_COPY.showBottomKeybar)}</DropdownMenuItem>
             <DropdownMenuItem icon={themeMeta.icon} trailing={t(themeMeta.copy)} data-testid="terminal-menu-theme-mode" onSelect={() => controllerRef.current?.cycleThemeMode()}>{t(TERMINAL_COPY.themeModeLabel)}</DropdownMenuItem>
-            {onRestart || onRequestClose ? <DropdownMenuSeparator /> : null}
-            {onRestart ? <DropdownMenuItem icon="rotate-cw" onSelect={onRestart}>{t(TERMINAL_COPY.restart)}</DropdownMenuItem> : null}
-            {onRequestClose ? <DropdownMenuItem icon="trash-2" danger onSelect={onRequestClose}>{t(TERMINAL_COPY.closeTerminal)}</DropdownMenuItem> : null}
+            <DropdownMenuSeparator />
+            <DropdownMenuItem icon="rotate-cw" onSelect={() => void actions.restart(terminal)}>{t(TERMINAL_COPY.restart)}</DropdownMenuItem>
+            <DropdownMenuItem icon="trash-2" danger onSelect={() => void actions.requestClose(terminal)}>{t(TERMINAL_COPY.closeTerminal)}</DropdownMenuItem>
           </>
         ) : globalItems}
       </DropdownMenuContent>
@@ -288,23 +283,12 @@ export function ViewportSearchPill({ inputRef, query, countLabel, caseSensitive,
   )
 }
 
-export interface ViewportNoticePillsProps {
-  uploadingAttachmentCount: number
-  fileDragOver: boolean
-  selectMode: boolean
-  touchSelecting: boolean
-  copiedNotice: boolean
+export function ViewportNoticePills({ snapshot, belowSearch, onScrollToBottom }: {
+  snapshot: ViewportSessionSnapshot
   belowSearch: boolean
-  scrollbackState: ScrollbackStateSnapshot
-  desktopSendBoxOpen: boolean
-  hasMobileLink: boolean
   onScrollToBottom: () => void
-}
-
-export function ViewportNoticePills({
-  uploadingAttachmentCount, fileDragOver, selectMode, touchSelecting, copiedNotice,
-  belowSearch, scrollbackState, desktopSendBoxOpen, hasMobileLink, onScrollToBottom,
-}: ViewportNoticePillsProps): ReactNode {
+}): ReactNode {
+  const { uploadingAttachmentCount, fileDragOver, selectMode, touchSelecting, copiedNotice, scrollbackState, desktopSendBoxOpen, pendingMobileLink } = snapshot
   const t = usePluginTranslator()
   const locale = usePluginLocale()
   const rightCls = `term-floating-pill term-copied-pill${belowSearch ? ' term-copied-pill--below-search' : ''}`
@@ -327,7 +311,7 @@ export function ViewportNoticePills({
       {scrollbackState.scrolledUp && !selectMode ? (
         <button
           type="button"
-          className={`term-floating-pill term-scroll-bottom-pill${desktopSendBoxOpen ? ' term-scroll-bottom-pill--above-sendbox' : ''}${hasMobileLink ? ' term-scroll-bottom-pill--above-link-pill' : ''}`}
+          className={`term-floating-pill term-scroll-bottom-pill${desktopSendBoxOpen ? ' term-scroll-bottom-pill--above-sendbox' : ''}${pendingMobileLink ? ' term-scroll-bottom-pill--above-link-pill' : ''}`}
           aria-label={t(TERMINAL_COPY.scrollToBottom)}
           title={t(TERMINAL_COPY.scrollToBottom)}
           data-testid="terminal-scroll-bottom-pill"

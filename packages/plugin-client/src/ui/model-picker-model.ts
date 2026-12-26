@@ -218,25 +218,27 @@ export const isAgentTurnTierEntry = (
 export const EMPTY_TIERS: ReadonlyArray<ModelTierCatalogEntry> = []
 export const EMPTY_MODELS: ReadonlyArray<HostModelEntry> = []
 
+type PickerRow = HostModelEntry | { id: string; tier: ModelTierCatalogEntry }
+
 const CLOSED_CATALOG = {
-  filteredTiers: EMPTY_TIERS,
+  filteredTiers: [],
   filteredModels: EMPTY_MODELS,
-  navItems: [] as ReadonlyArray<{ id: string }>,
+  navItems: [] as readonly PickerRow[],
   syncKey: '',
   initialActiveIndex: -1,
   allUnavailable: false,
 }
 
-export function filterModelPickerCatalog(
+function filterModelPickerCatalog(
   open: boolean,
   query: string,
   rawTiers: ReadonlyArray<ModelTierCatalogEntry>,
   models: ReadonlyArray<HostModelEntry>,
-  excludeAgentTurnModels = false,
+  modelsById: ReadonlyMap<string, HostModelEntry>,
+  excludeAgentTurnModels: boolean,
 ) {
   if (!open) return CLOSED_CATALOG
   const q = query.toLowerCase()
-  const modelsById = new Map(models.map((m) => [m.id, m]))
   const eligibleTiers = excludeAgentTurnModels ? rawTiers.filter((t) => !isAgentTurnTierEntry(t, modelsById)) : rawTiers
   const eligibleModels = excludeAgentTurnModels ? models.filter((m) => !isAgentTurnModelEntry(m)) : models
   const matchesModel = (ref: string, label?: string) => ref.toLowerCase().includes(q) || label?.toLowerCase().includes(q)
@@ -244,12 +246,9 @@ export function filterModelPickerCatalog(
     (t) =>
       t.available && t.disabled !== true &&
       (q === '' || `${MODEL_TIER_PREFIX}/${t.id}`.toLowerCase().includes(q) || matchesModel(t.model, modelsById.get(t.model)?.label) || (t.description?.toLowerCase().includes(q) ?? false)),
-  )
+  ).map(tier => ({ id: `${MODEL_TIER_PREFIX}/${tier.id}`, tier }))
   const filteredModels = eligibleModels.filter((m) => m.available && m.disabled !== true && matchesModel(m.id, m.label))
-  const navItems = [
-    ...filteredTiers.map((t) => ({ id: `${MODEL_TIER_PREFIX}/${t.id}` })),
-    ...filteredModels.map((m) => ({ id: m.id })),
-  ]
+  const navItems: PickerRow[] = [...filteredTiers, ...filteredModels]
   return {
     filteredTiers,
     filteredModels,
@@ -317,10 +316,11 @@ export function useModelPickerState(
     if (open && pickerScope === 'nextTurn' && (nextTurnMode === undefined || isNextTurnDisabled)) setOpen(false)
   }, [open, pickerScope, nextTurnMode, isNextTurnDisabled, setOpen])
 
+  const modelsById = useMemo(() => new Map(models.map(model => [model.id, model])), [models])
   const rawTiers = allowTiers ? catalog?.modelTiers ?? EMPTY_TIERS : EMPTY_TIERS
   const filtered = useMemo(
-    () => filterModelPickerCatalog(open, query, rawTiers, models, excludeAgentTurnModels),
-    [open, query, rawTiers, models, excludeAgentTurnModels],
+    () => filterModelPickerCatalog(open, query, rawTiers, models, modelsById, excludeAgentTurnModels),
+    [open, query, rawTiers, models, modelsById, excludeAgentTurnModels],
   )
   const [activeIndex, setActiveIndex] = useState(-1)
   const [activeLevelIndex, setActiveLevelIndex] = useState(-1)
@@ -391,9 +391,9 @@ export function useModelPickerState(
   const setItemRef = useCallback((index: number, node: HTMLElement | null): void => { itemRefs.current[index] = node }, [])
 
   const activeModelLevels = (): ReadonlyArray<string> | null => {
-    if (!showThinkingLevels || activeIndex < filtered.filteredTiers.length) return null
-    const levels = filtered.filteredModels[activeIndex - filtered.filteredTiers.length]?.thinkingLevels ?? ['off']
-    return levels.some((l) => l !== 'off') ? levels : null
+    const row = filtered.navItems[activeIndex]
+    if (!showThinkingLevels || !row || 'tier' in row) return null
+    return row.thinkingLevels?.some(level => level !== 'off') ? row.thinkingLevels : null
   }
 
   const handlePopoverKeyDown = (event: KeyboardEvent<HTMLElement>): void => {
@@ -450,7 +450,7 @@ export function useModelPickerState(
     open, setOpen, handlePopoverOpenChange, setPickerScope,
     activeNextTurnTab, hasStagedNextTurn, stagedNextTurnModel, stagedNextTurnThinking, isNextTurnDisabled,
     refreshing: refreshReq.loading, query, setQuery, activeIndex, setActiveIndex, hoverItem, activeLevelIndex, setActiveLevelIndex,
-    filtered, rootRef, contentRef, searchInputRef, interactedOutsideRef, setItemRef,
+    filtered, modelsById, rootRef, contentRef, searchInputRef, interactedOutsideRef, setItemRef,
     refreshCatalog, applySelection, openNextTurnPicker, resetDefault, handlePopoverKeyDown,
   }
 }

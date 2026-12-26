@@ -41,7 +41,7 @@ export function registerWorkflowTools(ctx: HelmxPluginContext, deps: WorkflowToo
   function failure(kind: 'workflow' | 'subagent', error: unknown, context: PluginToolContext, resolved?: AgentExecutionInfo) {
     if (workflows.isHostClosing() && workflows.isAutoRecoverOnRestart() && context.signal?.aborted) throw error
     const rejected = error instanceof WorkflowDispatchError && resolved === undefined
-    const message = rejected ? error.toolMessage : error instanceof Error ? error.message : String(error)
+    const message = error instanceof Error ? error.message : String(error)
     const result = rejected ? error.toolResult : message
     const execution = resolved !== undefined ? executionOf(resolved) : undefined
     const suffix = execution === undefined ? '' : `\n${safeResultText({ execution })}`
@@ -50,7 +50,7 @@ export function registerWorkflowTools(ctx: HelmxPluginContext, deps: WorkflowToo
       isError: true,
       structuredOutput: kind === 'workflow' ? { ok: false, summary: result } : compactObj({ ok: false, result, execution }),
       presentationMeta: rejected ? { ok: false } : compactObj({
-        ok: false, status: 'failed', execution: resolved !== undefined ? presentationExecutionOf(resolved) : undefined,
+        ok: false, status: 'failed', execution: presentationExecutionOf(execution),
       }),
     }
   }
@@ -73,33 +73,27 @@ export function registerWorkflowTools(ctx: HelmxPluginContext, deps: WorkflowToo
     async execute(args, context) {
       let resolved: AgentExecutionInfo | undefined
       try {
-        const outcome = await executeSubagentDispatch(
-          ctx,
-          coreDeps,
-          args,
-          compactObj({
-            conversationId: context.conversationId,
-            callId: context.callId,
-            signal: context.signal,
-            onResolved: (info: AgentExecutionInfo) => {
-              resolved = info
-              const execMeta = presentationExecutionOf(info)
-              context.setAbortFallback?.({
-                output: safeResultText({ ok: false, status: 'aborted', execution: executionOf(info) }),
-                presentationMeta: compactObj({ ok: false, status: 'aborted', execution: execMeta }),
-              })
-            },
-          }),
-        )
-        const background = outcome.kind === 'background'
-        const execution = outcome.execution !== undefined ? presentationExecutionOf(outcome.execution) : undefined
+        const payload = await executeSubagentDispatch(ctx, coreDeps, args, {
+          conversationId: context.conversationId,
+          callId: context.callId,
+          signal: context.signal,
+          onResolved(info) {
+            resolved = info
+            const execution = executionOf(info)
+            context.setAbortFallback?.({
+              output: safeResultText({ ok: false, status: 'aborted', execution }),
+              presentationMeta: compactObj({ ok: false, status: 'aborted', execution: presentationExecutionOf(execution) }),
+            })
+          },
+        })
+        const background = 'background' in payload
         return {
-          output: toolOutput(outcome.payload, background ? outcome.status : undefined),
-          structuredOutput: outcome.payload,
+          output: toolOutput(payload, background ? payload.status : undefined),
+          structuredOutput: payload,
           presentationMeta: compactObj({
             ok: true,
-            ...(background ? { background, runId: outcome.runId, status: outcome.status } : { status: 'completed' }),
-            execution,
+            ...(background ? { background, runId: payload.runId, status: payload.status } : { status: 'completed' }),
+            execution: presentationExecutionOf(payload.execution),
           }),
         }
       } catch (error) {
@@ -124,13 +118,8 @@ export function registerWorkflowTools(ctx: HelmxPluginContext, deps: WorkflowToo
     presentationMetaSchema: workflowPresentationMetaSchema,
     async execute(args, context) {
       try {
-        const outcome = await executeWorkflowGraphDispatch(
-          coreDeps,
-          args,
-          compactObj({ conversationId: context.conversationId, callId: context.callId, signal: context.signal, turnReferences: context.turnReferences }),
-        )
-        const { run, payload } = outcome
-        const background = outcome.kind === 'background'
+        const payload = await executeWorkflowGraphDispatch(coreDeps, args, context)
+        const { summary: run, background } = payload
         return {
           output: toolOutput(background ? payload : run, background ? run.status : undefined),
           ...(!payload.ok ? { isError: true } : {}),

@@ -3,9 +3,10 @@
  * store, composer controller, session draft/history persistence, and slash prefs.
  * Pure .ts module (hooks + pure functions + TS types; Fast Refresh & SSR safe).
  */
-import { useCallback, useContext, useEffect, useMemo, useRef, useSyncExternalStore } from 'react'
+import { useCallback, useContext, useEffect, useMemo, useSyncExternalStore } from 'react'
 import {
   CORE_CONVERSATION_REF_PROVIDER, CORE_WORKSPACE_REF_PROVIDER,
+  isPlainObject,
   MODEL_TIER_PREFIX,
   MODEL_THINKING_LEVELS,
   MODEL_REF_PATTERN,
@@ -13,7 +14,6 @@ import {
   formatModelDisplay, type ModelDisplayResolver,
   parseModelTierRef,
   type PublicArtifactMetadata,
-  type ComposerController,
   type ContextReference,
   type ConversationEntry,
   type ConversationInit,
@@ -21,7 +21,6 @@ import {
   type DraftScope,
   type HostModelsSlice,
   type Profile,
-  type WhenBusy,
 } from '@helmx/protocol/browser'
 import { matchesPaneShortcut } from '@helmx/plugin-client'
 import { resolveEffectiveThinkingLevel } from '@helmx/plugin-client/pure'
@@ -34,7 +33,7 @@ import { isElementVisibleInDocument } from '../lib/dom-visibility.js'
 import { errorText } from '../lib/error-text.js'
 import { matchesVisiblePaneShortcut, PaneShortcutContext } from '../lib/pane-shortcuts.js'
 import { resolveFocusedPanel } from '../lib/panel-focus.js'
-import type { AgentTarget } from '../lib/target-path-model.js'
+import { isDraftScope, type AgentTarget } from '../lib/target-path-model.js'
 import type { ActiveModal, FocusedPanel } from '../lib/types.js'
 import { hasDialogOpen, type HelmxShortcutDetail } from '../shell/shortcuts-model.js'
 import { isTextInputElement } from '../shell/version-watch-model.js'
@@ -1067,7 +1066,7 @@ export function initialStandbyProfileActiveIndex(
 }
 
 // ============================================================================
-// 5. Composer Controller & Focus Helpers
+// 5. Composer Focus Helpers
 // ============================================================================
 const focusRequestListeners = new WeakMap<object, () => void>()
 
@@ -1141,50 +1140,6 @@ export function useFocusComposerShortcut({ textareaRef, templateComposerRef, pan
   }, [textareaRef, templateComposerRef, panel, paneId, staged])
 }
 
-export interface ComposerControllerBindings {
-  text: string
-  readDraft?: () => string
-  attachments: ReadonlyArray<{ artifactId: string; name: string; size: number; mimeType: string }>
-  sending: boolean
-  textareaRef: { current: HTMLTextAreaElement | null }
-  setDraftState: (text: string) => void
-  insertTextState: (fragment: string) => void
-  submitDraft: (whenBusy?: WhenBusy) => Promise<void>
-  submitExplicitText: (text: string, whenBusy?: WhenBusy) => Promise<void>
-}
-
-export function useComposerController(bindings: ComposerControllerBindings): ComposerController {
-  const explicitInFlightRef = useRef(false)
-  const latest = useRef(bindings)
-  latest.current = bindings
-
-  const setDraft = useCallback((text: string) => {
-    latest.current.setDraftState(text)
-    focusComposerInputWithCaret(latest.current.textareaRef, text.length)
-  }, [])
-  const insertText = useCallback((fragment: string) => { latest.current.insertTextState(fragment) }, [])
-  const submit = useCallback((text?: string, options?: { whenBusy?: WhenBusy }) => {
-    if (text === undefined) return latest.current.submitDraft(options?.whenBusy)
-    if (explicitInFlightRef.current) return Promise.reject(new Error('composer_busy'))
-    explicitInFlightRef.current = true
-    return latest.current.submitExplicitText(text, options?.whenBusy).finally(() => { explicitInFlightRef.current = false })
-  }, [])
-
-  return useMemo<ComposerController>(
-    () => ({
-      get draft() { return latest.current.readDraft?.() ?? latest.current.text },
-      get attachments() {
-        return latest.current.attachments.map((a) => ({ id: a.artifactId, name: a.name, mimeType: a.mimeType, size: a.size }))
-      },
-      get sending() { return latest.current.sending },
-      setDraft,
-      insertText,
-      submit,
-    }),
-    [setDraft, insertText, submit],
-  )
-}
-
 // ============================================================================
 // 6. Session Draft Persistence & Input History
 // ============================================================================
@@ -1212,6 +1167,7 @@ export interface PersistedSessionDraft {
   readonly text: string
   readonly references: ContextReference[]
   readonly updatedAt: number
+  readonly groups?: DraftScope[]
   readonly modelOverride?: NextTurnModelOverride
 }
 export interface InputHistoryItem {
@@ -1351,25 +1307,36 @@ export function recallComposerHistory(
 
 const EMPTY_HISTORY: InputHistoryItem[] = []
 const SESSION_DRAFT_OPTIONS = { tier: 'session', parse: (value: unknown) => parsePersistedSessionDraft(value) ?? undefined } as const
+// Group membership must be validated and restored atomically with the conversation draft.
+const CONVERSATION_DRAFT_OPTIONS = {
+  tier: 'session',
+  parse(raw: unknown): PersistedSessionDraft | undefined {
+    if (!isPlainObject(raw)) return
+    const draft = parsePersistedSessionDraft(raw)
+    if (!draft || !Array.isArray(raw.groups) || !raw.groups.every(isDraftScope)) return draft ?? undefined
+    return { ...draft, groups: raw.groups.map(({ pluginId, id }) => ({ pluginId, id })) }
+  },
+} as const
+const draftOptions = (key: string) => key.startsWith('conv:') ? CONVERSATION_DRAFT_OPTIONS : SESSION_DRAFT_OPTIONS
 const SESSION_HISTORY_OPTIONS = { tier: 'session', parse: parsePersistedInputHistory } as const
 const draftAddress = (scopeKey: string) => ({ owner: 'host', key: COMPOSER_DRAFT_KEY, scopeKey })
 
 export const readSavedComposerDraft = (store: UiStateStore | null, scopeKey: string): PersistedSessionDraft | null =>
-  scopeKey ? store?.get(draftAddress(scopeKey), null, SESSION_DRAFT_OPTIONS) ?? null : null
+  scopeKey ? store?.get(draftAddress(scopeKey), null, draftOptions(scopeKey)) ?? null : null
 
 export function useComposerDraftPersistence() {
   const store = useUiStateStore()
   return useMemo(() => {
     const clearSavedDraft = (scopeKey: string): void => {
-      if (scopeKey) store?.clear(draftAddress(scopeKey), SESSION_DRAFT_OPTIONS)
+      if (scopeKey) store?.clear(draftAddress(scopeKey), draftOptions(scopeKey))
     }
     return {
       clearSavedDraft,
       readSavedDraft: (scopeKey: string) => readSavedComposerDraft(store, scopeKey),
-      writeSavedDraft(scopeKey: string, draft: { text: string; references: ReadonlyArray<ContextReference>; modelOverride?: NextTurnModelOverride }): void {
+      writeSavedDraft(scopeKey: string, draft: { text: string; references: ReadonlyArray<ContextReference>; modelOverride?: NextTurnModelOverride; groups?: DraftScope[] }): void {
         if (!store || !scopeKey) return
-        const saved = parsePersistedSessionDraft({ ...draft, updatedAt: Date.now() })
-        if (saved === null) clearSavedDraft(scopeKey)
+        const saved = draftOptions(scopeKey).parse({ ...draft, updatedAt: Date.now() })
+        if (saved === undefined) clearSavedDraft(scopeKey)
         else store.set(draftAddress(scopeKey), saved, { tier: 'session', debounceMs: 250 })
       },
       recordInputHistory(scopeKey: string, text: string, references?: ReadonlyArray<ContextReference>): void {
@@ -1479,19 +1446,31 @@ export function fuzzyScoreSlashItem(
   return minScore + Math.floor(totalScore / (tokens.length * 10)) + boost
 }
 
+function pickSlashItems<T extends SlashMenuItem>(byId: ReadonlyMap<string, T>, ids: readonly string[], used = new Set<string>()) {
+  const picked: T[] = []
+  for (const id of ids) {
+    const item = byId.get(id)
+    if (item && !used.has(id)) {
+      used.add(id)
+      picked.push(item)
+    }
+  }
+  return picked
+}
+
 export function partitionSlashMenuItems<T extends SlashMenuItem>(
   items: ReadonlyArray<T>,
   query: string,
   prefs: SlashMenuPrefs,
 ): { sections: SlashMenuSection<T>[]; flat: T[] } {
   const normalized = query.trim()
-  const favSet = new Set(prefs.favoriteIds)
-  const recentRank = new Map(prefs.recentIds.map((id, i) => [id, i] as const))
   if (normalized !== '') {
+    const favSet = new Set(prefs.favoriteIds)
+    const recentRank = new Map(prefs.recentIds.map((id, i) => [id, i] as const))
     const flat = items
-      .map((item, index) => ({ item, score: fuzzyScoreSlashItem(item, normalized, favSet, recentRank), index }))
+      .map(item => ({ item, score: fuzzyScoreSlashItem(item, normalized, favSet, recentRank) }))
       .filter((e) => e.score > 0)
-      .sort((a, b) => b.score - a.score || a.index - b.index)
+      .sort((a, b) => b.score - a.score)
       .map((e) => e.item)
     return { sections: flat.length > 0 ? [{ kind: 'all', items: flat }] : [], flat }
   }
@@ -1501,19 +1480,8 @@ export function partitionSlashMenuItems<T extends SlashMenuItem>(
   }
   const byId = new Map(items.map((item) => [item.id, item] as const))
   const used = new Set<string>()
-  const pick = (ids: ReadonlyArray<string>): T[] => {
-    const list: T[] = []
-    for (const id of ids) {
-      const hit = byId.get(id)
-      if (hit !== undefined && !used.has(id)) {
-        used.add(id)
-        list.push(hit)
-      }
-    }
-    return list
-  }
-  const favorites = pick(prefs.favoriteIds)
-  const recent = pick(prefs.recentIds)
+  const favorites = pickSlashItems(byId, prefs.favoriteIds, used)
+  const recent = pickSlashItems(byId, prefs.recentIds, used)
   const rest = items.filter((item) => !used.has(item.id))
   const sections: SlashMenuSection<T>[] = []
   if (favorites.length > 0) sections.push({ kind: 'favorites', items: favorites })
@@ -1528,38 +1496,21 @@ export function resolvePinnedQuickActions<T extends SlashMenuItem>(
 ): T[] {
   if (pinnedIds.length === 0 || items.length === 0) return []
   const byId = new Map(items.map((item) => [item.id, item] as const))
-  const seen = new Set<string>()
-  const out: T[] = []
-  for (const id of pinnedIds) {
-    if (seen.has(id)) continue
-    const item = byId.get(id)
-    if (item !== undefined) {
-      seen.add(id)
-      out.push(item)
-    }
-  }
-  return out
+  return pickSlashItems(byId, pinnedIds)
 }
 
-export interface UseComposerSlashPrefsResult {
-  readonly favoriteIds: string[]
-  readonly recentIds: string[]
-  readonly pinnedIds: string[]
-  readonly toggleFavorite: (id: string) => void
-  readonly recordRecent: (id: string) => void
-  readonly togglePinned: (id: string) => void
-  readonly unpin: (id: string) => void
-}
+export type UseComposerSlashPrefsResult = ReturnType<typeof useComposerSlashPrefs>
 
 const EMPTY_IDS: string[] = []
+const idListOptions = (max: number) => ({ tier: 'local' as const, parse: (raw: unknown) => parseSlashIdList(raw, max) })
+const favoriteOptions = idListOptions(MAX_SLASH_FAVORITES)
+const recentOptions = idListOptions(MAX_SLASH_RECENT)
+const pinnedOptions = idListOptions(MAX_PINNED_ACTIONS)
 
-export function useComposerSlashPrefs(): UseComposerSlashPrefsResult {
-  const parseFav = useCallback((raw: unknown) => parseSlashIdList(raw, MAX_SLASH_FAVORITES), [])
-  const parseRec = useCallback((raw: unknown) => parseSlashIdList(raw, MAX_SLASH_RECENT), [])
-  const parsePin = useCallback((raw: unknown) => parseSlashIdList(raw, MAX_PINNED_ACTIONS), [])
-  const [favoriteIds, setFavoriteIds] = usePersistedState<string[]>(COMPOSER_SLASH_FAVORITES_KEY, EMPTY_IDS, { tier: 'local', parse: parseFav })
-  const [recentIds, setRecentIds] = usePersistedState<string[]>(COMPOSER_SLASH_RECENT_KEY, EMPTY_IDS, { tier: 'local', parse: parseRec })
-  const [pinnedIds, setPinnedIds] = usePersistedState<string[]>(COMPOSER_PINNED_ACTIONS_KEY, EMPTY_IDS, { tier: 'local', parse: parsePin })
+export function useComposerSlashPrefs() {
+  const [favoriteIds, setFavoriteIds] = usePersistedState(COMPOSER_SLASH_FAVORITES_KEY, EMPTY_IDS, favoriteOptions)
+  const [recentIds, setRecentIds] = usePersistedState(COMPOSER_SLASH_RECENT_KEY, EMPTY_IDS, recentOptions)
+  const [pinnedIds, setPinnedIds] = usePersistedState(COMPOSER_PINNED_ACTIONS_KEY, EMPTY_IDS, pinnedOptions)
   const toggleFavorite = useCallback((id: string) => setFavoriteIds((p) => toggleSlashId(p, id, MAX_SLASH_FAVORITES)), [setFavoriteIds])
   const recordRecent = useCallback((id: string) => setRecentIds((p) => pushRecentSlashId(p, id, MAX_SLASH_RECENT)), [setRecentIds])
   const togglePinned = useCallback((id: string) => setPinnedIds((p) => toggleSlashId(p, id, MAX_PINNED_ACTIONS)), [setPinnedIds])

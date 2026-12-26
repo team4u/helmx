@@ -8,7 +8,8 @@ import { test } from 'vitest'
 import { HelmxError, type PluginDocHandle, type PluginSessionDocHandle } from '@helmx/protocol'
 import { PLUGIN_DOC_MAX_JSON_BYTES, type PluginHostBackend } from '../src/plugins/index.js'
 import { PluginDocRegistry } from '../src/plugins/doc-registry.js'
-import { MemoryDocStore } from './helpers.js'
+import { createPluginDoctorHost } from '../src/plugins/plugin-doctor-host.js'
+import { MemoryDocStore, useTempDir } from './helpers.js'
 import { makeTestPlugin, MemorySessionDocStore, createTestPluginHost, rejectsCode, throwsCode } from './helpers/plugin-fixture.js'
 
 const MAX = PLUGIN_DOC_MAX_JSON_BYTES
@@ -25,6 +26,18 @@ function setupHost(hostOverrides?: Partial<PluginHostBackend>) {
   return { host, docs, sessionDocs, events }
 }
 
+test('doctor reads an unwritten durable document with the same JSON isolation as the runtime', async (t) => {
+  const doctor = createPluginDoctorHost(useTempDir(t))
+  t.onTestFinished(() => doctor.dispose())
+  let nested: unknown = null
+  for (let i = 0; i < 1_800; i++) nested = { n: nested }
+  await doctor.register(makeTestPlugin('p:deep', ctx => {
+    const doc = ctx.doc('state', { nested })
+    doc.get().nested = null
+    assert.equal(JSON.stringify(doc.get().nested), JSON.stringify(nested))
+  }), { enabled: false, onManifestProjected: () => {} })
+})
+
 test('initial values exceeding 2 MiB reject with 413 plugin_doc_too_large and complete details', async () => {
   assert.equal(MAX, 2 * 1024 * 1024)
   const { host, docs, sessionDocs } = setupHost()
@@ -35,7 +48,7 @@ test('initial values exceeding 2 MiB reject with 413 plugin_doc_too_large and co
     assert.deepEqual({ ...(err.details as object) }, { pluginId, name: 'big', kind, bytes: MAX + 2, maxBytes: MAX })
     assert.equal(host.list().length, 0)
     assert.equal(docs.store.size, 0)
-    assert.equal(sessionDocs.store.size, 0)
+    assert.equal(sessionDocs.size, 0)
   }
 })
 
@@ -72,7 +85,7 @@ test('set/update exceeding cap reject leaving prior value, store, and events unt
   const sErr = throwsCode(() => sdH.set(7, { n: 2, blob: 'w'.repeat(MAX) }), 'plugin_doc_too_large', 413)
   assert.deepEqual([
     (sErr.details as Record<string, unknown>).kind, (sErr.details as Record<string, unknown>).conversationId,
-    sdH.get(7), sessionDocs.store.get('p:doc\x00runs\x007'), events.length,
+    sdH.get(7), sessionDocs.get('p:doc', 'runs', 7), events.length,
   ], ['sessionDoc', 7, { n: 1 }, JSON.stringify({ n: 1 }), baseline])
   throwsCode(() => sdH.update(7, (s) => ({ ...s, blob: 'v'.repeat(MAX) })), 'plugin_doc_too_large', 413)
   assert.deepEqual([sdH.get(7), events.length], [{ n: 1 }, baseline])

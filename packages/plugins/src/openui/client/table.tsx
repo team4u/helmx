@@ -4,20 +4,21 @@
  * cross-page selection with batch actions, pagination, summary row, cell formatting/badge/progress,
  * export (copy CSV/JSON/Markdown), row expansion and narrow-screen stacking.
  */
-import { Fragment, useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react'
+import { Fragment, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react'
 import {
   Badge, BatchBar, Button, Callout, Checkbox, DropdownMenuContent, DropdownMenuItem, DropdownMenuRoot, DropdownMenuTrigger, EmptyState, HelmxIcon, IconButton, Input, KvGrid, LoadingState, SearchBox, Select, copyToClipboard, isImeComposingEvent,
 } from '@helmx/ui'
 import type { EvalScope } from './primitive-context.ts'
 import { CARD_COPY, cardCopy, cardFormat as fill, cardTr } from './copy.ts'
 import { ActionConfirmation, InlineActionError, readOnlyTitle } from './control-feedback.tsx'
-import { resolveActionDescriptor } from './prop-resolver.ts'
+import { actionButton } from './control-model.ts'
 import type { ActionPlan } from '@openuidev/lang-core'
-import { asPlainObject, bool, propStr, str, tr, type SpecRenderContext } from './primitive-context.ts'
+import { asPlainObject, bool, records, str, tr, type SpecRenderContext } from './primitive-context.ts'
+import { EXPORT_FORMATS, isExportFormat } from '../data-contract.js'
 import { formatSpecValue } from './data-format.ts'
 import {
   DEFAULT_PAGE_SIZE, MAX_BATCH_ACTIONS, MAX_EXPAND_FIELDS, computeSummary, compareCellValues,
-  enumValues, formatCellForSearch, inferBadgeTone, isExportFormat, matchesColumnFilter, matchesExternalFilter, matchesSearch,
+  enumValues, formatCellForSearch, inferBadgeTone, matchesColumnFilter, matchesExternalFilter, matchesSearch,
   pageSlice, parseColumns, parseFilters, parsePagination, parseRows, pruneSelection, readRowPath, resolveRowKeys, serializeTableRows,
   toggleSelection, toNumber, toDateMs, unkeyedRowIdentities,
   type ColumnFilter, type ColumnSpec, type ExportFormat, type SortOrder, type TableLimitsNotice,
@@ -31,7 +32,7 @@ const sameKeys = (a: string[], b: string[]) => a.length === b.length && a.every(
 
 const LOCAL_DIRECTIVE_TYPES = new Set(['set', 'reset'])
 
-export const TABLE_COPY = {
+const TABLE_COPY = {
   searchPlaceholder: { en: 'Search…', 'zh-CN': '搜索…' },
   filterLabel: { en: 'Filter', 'zh-CN': '筛选' },
   sortAscending: { en: 'Sorted ascending', 'zh-CN': '已升序' },
@@ -81,7 +82,6 @@ export const TABLE_COPY = {
 
 type TableCopyKey = keyof typeof TABLE_COPY
 const tc = (ctx: SpecRenderContext, key: TableCopyKey): string => tr(ctx, TABLE_COPY[key])
-const records = (raw: unknown) => Array.isArray(raw) ? raw.map(asPlainObject).filter(item => item !== null) : []
 
 function LimitNotices({ notices }: { notices: TableLimitsNotice[] }): ReactNode {
   if (notices.length === 0) return null
@@ -126,11 +126,10 @@ function HeaderCell({ column, ctx, sort, onSort, filterActive, filterOpen, onOpe
 }
 
 /** Inline column filter: enum checklist, numeric range or date range (local draft applied on confirm). */
-function FilterPanel({ column, rows, initial, locale, onApply }: {
-  column: ColumnSpec; rows: Row[]; initial: ColumnFilter | undefined; locale: 'en' | 'zh-CN'
+function FilterPanel({ column, rows, initial, ctx, onApply }: {
+  column: ColumnSpec; rows: Row[]; initial: ColumnFilter | undefined; ctx: SpecRenderContext
   onApply: (filter: ColumnFilter | null) => void
 }): ReactNode {
-  const copyCtx = { locale } as SpecRenderContext
   // The inline panel may be many wrapped header lines away from its trigger.
   const panel = useRef<HTMLDivElement>(null)
   useEffect(() => { panel.current?.focus() }, [])
@@ -156,10 +155,10 @@ function FilterPanel({ column, rows, initial, locale, onApply }: {
     onApply({ op: 'eq', value })
   }
   return (
-    <div ref={panel} tabIndex={-1} className="openui-filter-panel" role="group" aria-label={`${tc(copyCtx, 'filterLabel')} ${column.label}`}>
-      <span className="openui-filter-title">{tc(copyCtx, 'filterLabel')} · {column.label}</span>
+    <div ref={panel} tabIndex={-1} className="openui-filter-panel" role="group" aria-label={`${tc(ctx, 'filterLabel')} ${column.label}`}>
+      <span className="openui-filter-title">{tc(ctx, 'filterLabel')} · {column.label}</span>
       {!numeric && !date && (
-        enumInfo.values.length === 0 ? <div className="openui-table-muted">{tc(copyCtx, 'filterNoOptions')}</div> : (
+        enumInfo.values.length === 0 ? <div className="openui-table-muted">{tc(ctx, 'filterNoOptions')}</div> : (
           <div className="openui-filter-options">
             {enumInfo.values.map((value) => (
               <Checkbox
@@ -172,22 +171,22 @@ function FilterPanel({ column, rows, initial, locale, onApply }: {
       )}
       {numeric && (
         <div className="openui-filter-range">
-          <Input size="sm" type="number" aria-label={tc(copyCtx, 'filterMin')} placeholder={tc(copyCtx, 'filterMin')} value={lower} onChange={(e) => setLower(e.target.value)} />
+          <Input size="sm" type="number" aria-label={tc(ctx, 'filterMin')} placeholder={tc(ctx, 'filterMin')} value={lower} onChange={(e) => setLower(e.target.value)} />
           <span className="openui-table-muted">–</span>
-          <Input size="sm" type="number" aria-label={tc(copyCtx, 'filterMax')} placeholder={tc(copyCtx, 'filterMax')} value={upper} onChange={(e) => setUpper(e.target.value)} />
+          <Input size="sm" type="number" aria-label={tc(ctx, 'filterMax')} placeholder={tc(ctx, 'filterMax')} value={upper} onChange={(e) => setUpper(e.target.value)} />
         </div>
       )}
       {date && (
         <div className="openui-filter-range openui-filter-dates">
-          <label>{tc(copyCtx, 'filterFrom')}<Input size="sm" type="date" value={lower} onChange={(e) => setLower(e.target.value)} /></label>
-          <label>{tc(copyCtx, 'filterTo')}<Input size="sm" type="date" value={upper} onChange={(e) => setUpper(e.target.value)} /></label>
+          <label>{tc(ctx, 'filterFrom')}<Input size="sm" type="date" value={lower} onChange={(e) => setLower(e.target.value)} /></label>
+          <label>{tc(ctx, 'filterTo')}<Input size="sm" type="date" value={upper} onChange={(e) => setUpper(e.target.value)} /></label>
         </div>
       )}
-      {enumInfo.truncated && <div className="openui-table-muted openui-filter-hint">{tc(copyCtx, 'filterTooMany')}</div>}
-      {invalid && <div className="openui-filter-error" role="alert">{tc(copyCtx, date ? 'filterInvalidDate' : 'filterInvalidNumber')}</div>}
+      {enumInfo.truncated && <div className="openui-table-muted openui-filter-hint">{tc(ctx, 'filterTooMany')}</div>}
+      {invalid && <div className="openui-filter-error" role="alert">{tc(ctx, date ? 'filterInvalidDate' : 'filterInvalidNumber')}</div>}
       <div className="openui-filter-actions">
-        <Button size="sm" variant="ghost" onClick={() => onApply(null)}>{tc(copyCtx, 'filterClear')}</Button>
-        <Button size="sm" variant="secondary" disabled={invalid || empty} onClick={apply}>{tc(copyCtx, 'filterApply')}</Button>
+        <Button size="sm" variant="ghost" onClick={() => onApply(null)}>{tc(ctx, 'filterClear')}</Button>
+        <Button size="sm" variant="secondary" disabled={invalid || empty} onClick={apply}>{tc(ctx, 'filterApply')}</Button>
       </div>
     </div>
   )
@@ -212,12 +211,7 @@ function columnPredicate(column: ColumnSpec, filter: ColumnFilter) {
 /** Cell renderer: formatted text, mono, badge and inline progress bar. */
 function TableCell({ column, row, locale }: { column: ColumnSpec; row: Row; locale: 'en' | 'zh-CN' }): ReactNode {
   const value = readRowPath(row, column.key)
-  if (column.badge) {
-    const text = value === undefined || value === null ? '—' : formatCellForSearch(value, column.format === 'text' ? 'text' : column.format, locale, column.decimals)
-    const tone = column.badge.toneMap.get(String(value)) ?? inferBadgeTone(value)
-    return <Badge tone={tone}>{text}</Badge>
-  }
-  if (column.progress) {
+  if (!column.badge && column.progress) {
     const n = toNumber(value)
     const max = column.progress.max ?? 1
     const ratio = Number.isNaN(n) || max === 0 ? 0 : Math.max(0, Math.min(1, max === 1 && Math.abs(n) > 1 ? n / 100 : n / max))
@@ -230,18 +224,22 @@ function TableCell({ column, row, locale }: { column: ColumnSpec; row: Row; loca
     )
   }
   const text = value === undefined || value === null ? '—' : formatCellForSearch(value, column.format, locale, column.decimals)
+  if (column.badge) return <Badge tone={column.badge.toneMap.get(String(value)) ?? inferBadgeTone(value)}>{text}</Badge>
   return column.mono ? <span className="mono">{text}</span> : <>{text}</>
 }
 
 /** Expanded row content: display-only spec children rendered with `$row` scope, else the declared/remaining row fields as a KvGrid. */
-function RowDetails({ row, expandNode, detailFields, ctx }: { row: Row; expandNode: unknown; detailFields: Array<{ key: string; label: string }>; ctx: SpecRenderContext }): ReactNode {
-  if (expandNode) {
-    return <div className="openui-row-details-body">{ctx.renderChildren(expandNode, { $row: row })}</div>
-  }
-  const items = detailFields.map(({ key, label }) => {
-    const v = readRowPath(row, key)
-    const value = v === undefined || v === null ? '—' : typeof v === 'string' ? v : typeof v === 'number' || typeof v === 'boolean' ? String(v) : JSON.stringify(v) ?? String(v)
-    return { key: label || key, value }
+function RowDetails({ row, expand, columns, ctx }: {
+  row: Row; expand: { fields: Row[]; children?: unknown[] }; columns: ColumnSpec[]; ctx: SpecRenderContext
+}) {
+  if (expand.children) return <div className="openui-row-details-body">{ctx.renderChildren(expand.children, { $row: row })}</div>
+  // Only enumerate hidden fields when the user actually expands a row.
+  const fields: Row[] = expand.fields.length ? expand.fields
+    : Object.keys(row).filter(key => !columns.some(c => c.key === key)).slice(0, MAX_EXPAND_FIELDS).map(key => ({ key }))
+  const items = fields.map(field => {
+    const key = str(field.key)
+    const value = readRowPath(row, key)
+    return { key: str(field.label) || key, value: value == null ? '—' : formatCellForSearch(value, 'text') }
   })
   return <KvGrid items={items} />
 }
@@ -250,61 +248,43 @@ function RowDetails({ row, expandNode, detailFields, ctx }: { row: Row; expandNo
 /* Main Table                                                                   */
 /* --------------------------------------------------------------------------- */
 
-export function TableImpl({ node, ctx, resolved }: SpecImplProps): ReactNode {
+export function TableImpl({ node: { props: resolved }, ctx }: SpecImplProps<'Table'>): ReactNode {
   const reactId = useId()
   const tableId = ctx.controlId ?? reactId
   const locale: 'en' | 'zh-CN' = ctx.locale === 'zh-CN' ? 'zh-CN' : 'en'
   const readOnly = ctx.readOnly === true
-  const copyCtx = useMemo<SpecRenderContext>(() => ({ ...ctx, locale }), [ctx, locale])
 
   // Data props have already been evaluated by OpenUI.
-  const rawRows = resolved['rows']
-  const rowKeyProp = str(resolved['rowKey'])
-  const { rows, total, notices: rowNotices } = useMemo(() => parseRows(rawRows, locale), [rawRows, locale])
-  const columnsRaw = resolved['columns']
-  const { columns, notices: colNotices } = useMemo(() => parseColumns(columnsRaw, rows[0], locale), [columnsRaw, rows[0], locale])
-  const tableSortable = bool(resolved['sortable'])
-  const defaultSortRaw = asPlainObject(resolved['defaultSort'])
-  const searchable = bool(resolved['searchable'])
-  const searchKeysRaw = resolved['searchKeys']
-  const selectable = bool(resolved['selectable'])
-  const paginationRaw = resolved['pagination']
-  const pagination = useMemo(() => parsePagination(paginationRaw), [paginationRaw])
-  const rawSummary = resolved['summary']
+  const { rows: data, columns: spec, filter, exportable, selectedKeys, searchKeys, onFilterChange, onSelectionChange } = resolved
+  const { rows, total, notices: rowNotices } = useMemo(() => parseRows(data, locale), [data, locale])
+  const { columns, notices: colNotices } = useMemo(() => parseColumns(spec, rows[0], locale), [spec, rows[0], locale])
+  const pagination = useMemo(() => parsePagination(resolved.pagination), [resolved.pagination])
+  const searchable = bool(resolved.searchable)
+  const selectable = bool(resolved.selectable)
+  const loading = bool(resolved.loading)
+  const empty = str(resolved.empty)
+  const externalFilter = useMemo(() => asPlainObject(filter) && filter
+    ? { field: str(filter.field), value: filter.value, allValue: filter.allValue ?? 'all' } : null, [filter])
+  const exportFormats = exportable === true ? EXPORT_FORMATS : Array.isArray(exportable) ? exportable.filter(isExportFormat) : []
   // Row and batch gestures resolve @Event only after the user chooses a target.
-  const batchActions = records(node.props['batchActions']).slice(0, MAX_BATCH_ACTIONS)
-  const expandableProp = node.props['expandable']
-  const expandable = expandableProp !== undefined && expandableProp !== false && expandableProp !== null
-  const exportRaw = resolved['exportable']
-  const exportFormats: ExportFormat[] = exportRaw === true ? ['csv', 'json', 'markdown'] : Array.isArray(exportRaw) ? exportRaw.filter(isExportFormat) : []
-  const dense = bool(resolved['dense'])
-  const loading = bool(resolved['loading'])
-  const empty = propStr(node, ctx, 'empty')
-  const externalFilterRaw = asPlainObject(resolved['filter'])
-  const externalFilter = externalFilterRaw
-    ? { field: str(externalFilterRaw['field']), value: externalFilterRaw['value'], allValue: externalFilterRaw['allValue'] ?? 'all' }
-    : null
-  const onFilterChangeRaw = node.props['onFilterChange']
-  const onSelectionChangeRaw = node.props['onSelectionChange']
-  const rowActions = records(node.props['rowActions'])
-  const rowActionsExpanded = bool(resolved['rowActionsExpanded'])
-  const selectedBindRaw = resolved['selectedKeys']
-  const filtersRaw = resolved['filters']
-  const initialFilters = useMemo(() => parseFilters(filtersRaw, columns), [filtersRaw, columns])
+  const batchActions = records(resolved.batchActions).slice(0, MAX_BATCH_ACTIONS)
+  const rowActions = records(resolved.rowActions).slice(0, resolved.rowActionsExpanded === true ? undefined : 3)
 
-  // ---- expansion spec: `expandable: true | { fields?: [{key,label?}] } | { children?: display nodes[] }`
-  // (final contract: both forms distinct; `children` is display-only, action props rejected before render;
-  // bare `true` shows the row's non-column fields).
+  // Children are display-only. A bare true shows the remaining fields.
+  const expandable = resolved.expandable != null && resolved.expandable !== false
   const expandSpec = useMemo(() => {
-    const expandObj = asPlainObject(expandableProp)
-    const fieldsRaw = Array.isArray(expandableProp) ? expandableProp : expandObj?.['fields']
-    const fields = records(fieldsRaw).filter(f => str(f['key']) !== '').slice(0, MAX_EXPAND_FIELDS)
-      .map(f => ({ key: str(f['key']), label: str(f['label'], str(f['key'])) }))
-    const children = expandObj?.['children']
-    return { fields, node: !Array.isArray(fieldsRaw) && Array.isArray(children) && children.length ? children : null }
-  }, [expandableProp])
+    const raw = resolved.expandable
+    const obj = asPlainObject(raw)
+    const fields = Array.isArray(raw) ? raw : obj?.fields
+    const children = obj?.children
+    return {
+      fields: records(fields).filter(f => str(f.key) !== '').slice(0, MAX_EXPAND_FIELDS),
+      children: !Array.isArray(fields) && Array.isArray(children) && children.length ? children : undefined,
+    }
+  }, [resolved.expandable])
 
   // ---- row keys ----
+  const rowKeyProp = str(resolved.rowKey)
   const { keys, stable: stableKeys, duplicate } = useMemo(() => resolveRowKeys(rows, rowKeyProp), [rows, rowKeyProp])
 
   // Index keys remain public for selection. Action feedback follows the row even if its index changes.
@@ -317,15 +297,16 @@ export function TableImpl({ node, ctx, resolved }: SpecImplProps): ReactNode {
   // ---- local UI state ----
   const [search, setSearch] = useState('')
   const [sort, setSort] = useState<{ key: string; order: SortOrder } | null>(() => {
-    const key = str(defaultSortRaw?.['key'])
+    const defaultSortRaw = asPlainObject(resolved.defaultSort)
+    const key = str(defaultSortRaw?.key)
     if (!key || !columns.some((c) => c.key === key)) return null
     const order = str(defaultSortRaw?.['order']) === 'desc' ? 'desc' : 'asc'
     return { key, order }
   })
-  const [columnFilters, setColumnFilters] = useState<Map<string, ColumnFilter>>(() => new Map(initialFilters))
+  const [columnFilters, setColumnFilters] = useState(() => parseFilters(resolved.filters, columns))
   const [page, setPage] = useState(1)
   const [pageSize, setPageSize] = useState(pagination?.pageSize ?? DEFAULT_PAGE_SIZE)
-  const remoteKeys = useMemo(() => Array.isArray(selectedBindRaw) ? [...new Set(selectedBindRaw.map(String))] : null, [selectedBindRaw])
+  const remoteKeys = useMemo(() => Array.isArray(selectedKeys) ? [...new Set(selectedKeys.map(String))] : null, [selectedKeys])
   const [localSelection, setSelected] = useState<ReadonlySet<string>>(() => pruneSelection(new Set(remoteKeys), rowByKey))
   const selected = pruneSelection(localSelection, rowByKey)
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(() => new Set())
@@ -355,13 +336,12 @@ export function TableImpl({ node, ctx, resolved }: SpecImplProps): ReactNode {
   function renderActions(actions: Row[], scope: EvalScope, target: string | string[]) {
     const row = typeof target === 'string'
     const prefix = row ? target : 'batch'
+    const fallback = tr(ctx, CARD_COPY.actionFallback)
     return actions.map((raw, i) => {
       const pendingKey = `${tableId}-${prefix}-${i}`
-      const desc = resolveActionDescriptor(raw, scope, {
-        fallbackLabel: tr(copyCtx, CARD_COPY.actionFallback), confirmFallbackTitle: cardCopy('confirmTitle', locale), allowToneAlias: row,
-      })
-      if (!desc.visible) return null
-      const run = () => row ? ctx.runAction(desc.action, scope, pendingKey, 'inline') : ctx.runAction(desc.action, scope, pendingKey)
+      const desc = actionButton(raw, scope, fallback, cardCopy('confirmTitle', locale), row)
+      if (raw.visible === false) return null
+      const run = () => ctx.runAction(raw.action, scope, pendingKey, row ? 'inline' : undefined)
       const request = () => {
         if (readOnly) return
         if (desc.confirm) setConfirmState({ ...desc.confirm, target, run })
@@ -379,7 +359,7 @@ export function TableImpl({ node, ctx, resolved }: SpecImplProps): ReactNode {
       return (
         <span key={i} className="openui-row-action">
           {button}
-          {error !== undefined && <InlineActionError message={error} ctx={copyCtx} pending={pending} onRetry={readOnly || desc.confirm ? undefined : request} />}
+          {error !== undefined && <InlineActionError message={error} ctx={ctx} pending={pending} onRetry={readOnly || desc.confirm ? undefined : request} />}
         </span>
       )
     })
@@ -389,19 +369,19 @@ export function TableImpl({ node, ctx, resolved }: SpecImplProps): ReactNode {
   useEffect(() => { if (!canConfirm) setConfirmState(null) }, [canConfirm])
 
   // ---- dispatch helpers (user interaction only) ----
-  const dispatchLocal = useCallback((rawAction: unknown, extra: Record<string, unknown>, pendingKey: string) => {
+  function dispatchLocal(rawAction: unknown, extra: EvalScope, pendingKey: string) {
     const directive = (rawAction as ActionPlan | null)?.steps?.[0]
     if (!directive || !LOCAL_DIRECTIVE_TYPES.has(str(directive['type']))) {
-      ctx.notify?.(tc(copyCtx, 'localOnlyDirective'), 'warning')
+      ctx.notify?.(tc(ctx, 'localOnlyDirective'), 'warning')
       return
     }
     void ctx.runAction(rawAction, { ...ctx.scope, ...extra }, pendingKey)
-  }, [ctx, copyCtx])
+  }
 
   // ---- derived: filter → sort → paginate ----
   const filteredEntries = useMemo(() => {
-    const searchKeys = Array.isArray(searchKeysRaw) ? searchKeysRaw.map(k => str(k)).filter(Boolean) : []
-    const searchableColumns = searchKeys.length ? searchKeys.flatMap(key => columns.find(c => c.key === key) ?? []) : columns
+    const fields = Array.isArray(searchKeys) ? searchKeys.map(k => str(k)).filter(Boolean) : []
+    const searchableColumns = fields.length ? fields.flatMap(key => columns.find(c => c.key === key) ?? []) : columns
     const predicates = [...columnFilters].flatMap(([key, filter]) => {
       const column = columns.find(c => c.key === key)
       return column ? [columnPredicate(column, filter)] : []
@@ -416,7 +396,7 @@ export function TableImpl({ node, ctx, resolved }: SpecImplProps): ReactNode {
       }
     }
     return out
-  }, [rowByKey, externalFilter, search, searchKeysRaw, columnFilters, columns, sort, locale])
+  }, [rowByKey, externalFilter, search, searchKeys, columnFilters, columns, sort, locale])
 
   const filtered = useMemo(() => filteredEntries.map(entry => entry.row), [filteredEntries])
   const paged = pagination ? pageSlice(filteredEntries, page, pageSize) : null
@@ -424,21 +404,21 @@ export function TableImpl({ node, ctx, resolved }: SpecImplProps): ReactNode {
   const visibleKeys = visible.map(entry => entry.key)
 
   // ---- summary over filtered (not paged) rows ----
-  const summary = useMemo(() => computeSummary(filtered, columns, rawSummary), [filtered, columns, rawSummary])
+  const summary = useMemo(() => computeSummary(filtered, resolved.summary), [filtered, resolved.summary])
 
   // ---- selection helpers ----
   const selectedCount = selected.size
   const allVisibleSelected = visibleKeys.length > 0 && visibleKeys.every((k) => selected.has(k))
   const someVisibleSelected = visibleKeys.some((k) => selected.has(k))
-  const selectionScope = useCallback((selection: ReadonlySet<string>) => {
+  function selectionScope(selection: ReadonlySet<string>) {
     const valid = [...pruneSelection(selection, rowByKey)]
     const selectedRows = valid.map(key => rowByKey.get(key)!.row)
     return { $selection: { keys: valid, rows: selectedRows }, $rows: selectedRows }
-  }, [rowByKey])
+  }
   const batchScope = batchActions.length && selectedCount ? { ...ctx.scope, ...selectionScope(selected) } : ctx.scope
   function select(next: ReadonlySet<string>) {
     setSelected(next)
-    if (onSelectionChangeRaw !== undefined) dispatchLocal(onSelectionChangeRaw, selectionScope(next), `${tableId}-selection`)
+    if (onSelectionChange !== undefined) dispatchLocal(onSelectionChange, selectionScope(next), `${tableId}-selection`)
   }
   function selectVisible(invert: boolean) {
     const next = new Set(selected)
@@ -450,9 +430,9 @@ export function TableImpl({ node, ctx, resolved }: SpecImplProps): ReactNode {
   }
 
   function emitFilterChange(nextSearch: string, nextFilters: Map<string, ColumnFilter>) {
-    if (onFilterChangeRaw === undefined) return
+    if (onFilterChange === undefined) return
     const $filter = { search: nextSearch, column: Object.fromEntries(nextFilters), external: externalFilter }
-    dispatchLocal(onFilterChangeRaw, { $filter }, `${tableId}-filter`)
+    dispatchLocal(onFilterChange, { $filter }, `${tableId}-filter`)
   }
 
   const onSearchChange = (value: string): void => { setSearch(value); setPage(1); emitFilterChange(value, columnFilters) }
@@ -481,14 +461,14 @@ export function TableImpl({ node, ctx, resolved }: SpecImplProps): ReactNode {
   const [exportErrorText, setExportErrorText] = useState<string | null>(null)
   const exportInFlight = useRef(false)
   const [exportPending, setExportPending] = useState(false)
-  const copyExport = useCallback(async (format: ExportFormat): Promise<void> => {
+  async function copyExport(format: ExportFormat) {
     if (exportInFlight.current) return
     let text: string
     try {
       text = serializeTableRows(filtered, columns, format, locale)
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err)
-      setExportErrorText(`${tc(copyCtx, 'exportTooLarge')}${message}`)
+      setExportErrorText(`${tc(ctx, 'exportTooLarge')}${message}`)
       return
     }
     exportInFlight.current = true
@@ -501,33 +481,39 @@ export function TableImpl({ node, ctx, resolved }: SpecImplProps): ReactNode {
       exportInFlight.current = false
       setExportPending(false)
     }
-  }, [filtered, columns, locale, ctx, copyCtx])
+  }
   const exportLabels = { csv: 'exportCsv', json: 'exportJson', markdown: 'exportMarkdown' } as const
 
   // ---- render ----
   const colSpan = Math.max(1, columns.length + (selectable ? 1 : 0) + (expandable ? 1 : 0) + (rowActions.length > 0 ? 1 : 0))
-  const tableLabel = propStr(node, ctx, 'title') || undefined
+  const tableLabel = str(resolved['title']) || undefined
   // Read-only previews keep the rows visible and suppress interactions.
-  const exportLabel = tc(copyCtx, 'export')
+  const exportLabel = tc(ctx, 'export')
+  const exportTrigger = (
+    <Button size="sm" variant="secondary" icon="download" aria-label={exportLabel} title={exportLabel} pending={exportPending}
+      onClick={exportFormats.length === 1 ? () => void copyExport(exportFormats[0]!) : undefined}>
+      <span className="pane-action-label">{exportLabel}</span>
+    </Button>
+  )
   const showToolbar = searchable || (exportFormats.length > 0 && !readOnly)
   const activeFilterCount = columnFilters.size + (externalFilter && externalFilter.value !== externalFilter.allValue && externalFilter.value !== null && externalFilter.value !== undefined && !(typeof externalFilter.value === 'string' && (externalFilter.value === '*' || externalFilter.value.toLowerCase() === 'all')) ? 1 : 0)
   const summaryLabelCell = columns[0]?.key
   const summaryByColumn = new Map(summary.cells.map(c => [c.key, c]))
 
   return (
-    <div className={dense ? 'openui-table-wrap openui-table-dense' : 'openui-table-wrap'} data-table-id={tableId}>
+    <div className={resolved.dense === true ? 'openui-table-wrap openui-table-dense' : 'openui-table-wrap'} data-table-id={tableId}>
       <LimitNotices notices={[...rowNotices, ...colNotices]} />
       {(duplicate || !stableKeys) && (
-        <div className="openui-table-muted openui-table-hint" role="status">{tc(copyCtx, duplicate ? 'duplicateRowKey' : 'unstableRowKey')}</div>
+        <div className="openui-table-muted openui-table-hint" role="status">{tc(ctx, duplicate ? 'duplicateRowKey' : 'unstableRowKey')}</div>
       )}
       {showToolbar && (
         <div className="openui-table-toolbar" role="toolbar" aria-label={tableLabel ?? 'Table'}>
           {searchable && (
-            <SearchBox size="sm" value={search} onChange={onSearchChange} disabled={readOnly} placeholder={str(resolved['searchPlaceholder']) || tc(copyCtx, 'searchPlaceholder')} ariaLabel={tc(copyCtx, 'searchPlaceholder')} />
+            <SearchBox size="sm" value={search} onChange={onSearchChange} disabled={readOnly} placeholder={str(resolved['searchPlaceholder']) || tc(ctx, 'searchPlaceholder')} ariaLabel={tc(ctx, 'searchPlaceholder')} />
           )}
           {columns.some((c) => c.filterable) && (
             <span className="openui-toolbar-meta">
-              {activeFilterCount > 0 && <Badge tone="accent">{tc(copyCtx, 'filterLabel')} · {activeFilterCount}</Badge>}
+              {activeFilterCount > 0 && <Badge tone="accent">{tc(ctx, 'filterLabel')} · {activeFilterCount}</Badge>}
             </span>
           )}
           {exportErrorText !== null && !readOnly && (
@@ -538,21 +524,13 @@ export function TableImpl({ node, ctx, resolved }: SpecImplProps): ReactNode {
           )}
           {exportFormats.length > 0 && !readOnly && (
             <span className="openui-toolbar-actions">
-              {exportFormats.length === 1 ? (
-                <Button size="sm" variant="secondary" icon="download" aria-label={exportLabel} title={exportLabel} pending={exportPending} onClick={() => void copyExport(exportFormats[0]!)}>
-                  <span className="pane-action-label">{exportLabel}</span>
-                </Button>
-              ) : (
+              {exportFormats.length === 1 ? exportTrigger : (
                 <DropdownMenuRoot>
-                  <DropdownMenuTrigger asChild>
-                    <Button size="sm" variant="secondary" icon="download" aria-label={exportLabel} title={exportLabel} pending={exportPending}>
-                      <span className="pane-action-label">{exportLabel}</span>
-                    </Button>
-                  </DropdownMenuTrigger>
+                  <DropdownMenuTrigger asChild>{exportTrigger}</DropdownMenuTrigger>
                   <DropdownMenuContent align="end" portalled>
                     {exportFormats.map((format) => (
                       <DropdownMenuItem key={format} icon="download" onSelect={() => void copyExport(format)}>
-                        {tc(copyCtx, exportLabels[format])}
+                        {tc(ctx, exportLabels[format])}
                       </DropdownMenuItem>
                     ))}
                   </DropdownMenuContent>
@@ -571,14 +549,14 @@ export function TableImpl({ node, ctx, resolved }: SpecImplProps): ReactNode {
                   <th scope="col" className="openui-table-select-col">
                     <Checkbox
                       checked={allVisibleSelected} indeterminate={!allVisibleSelected && someVisibleSelected} disabled={readOnly || visibleKeys.length === 0}
-                      label={tc(copyCtx, 'selectAll')} onChange={() => selectVisible(false)}
+                      label={tc(ctx, 'selectAll')} onChange={() => selectVisible(false)}
                     />
                   </th>
                 )}
                 {columns.map((column) => (
                   <HeaderCell
-                    key={column.key} column={column} ctx={copyCtx}
-                    sort={sort} onSort={readOnly || !(column.sortable || tableSortable) ? null : () => toggleSort(column.key)}
+                    key={column.key} column={column} ctx={ctx}
+                    sort={sort} onSort={readOnly || !(column.sortable || resolved.sortable === true) ? null : () => toggleSort(column.key)}
                     filterActive={columnFilters.has(column.key)} filterOpen={filterColumn === column}
                     onOpenFilter={readOnly || !column.filterable ? null : (trigger) => {
                       filterTrigger.current = trigger
@@ -586,8 +564,8 @@ export function TableImpl({ node, ctx, resolved }: SpecImplProps): ReactNode {
                     }}
                   />
                 ))}
-                {expandable && <th scope="col" className="openui-table-expand-col"><span className="helmx-sr-only">{tc(copyCtx, 'details')}</span></th>}
-                {rowActions.length > 0 && <th scope="col" className="openui-table-actions-col">{tc(copyCtx, 'actions')}</th>}
+                {expandable && <th scope="col" className="openui-table-expand-col"><span className="helmx-sr-only">{tc(ctx, 'details')}</span></th>}
+                {rowActions.length > 0 && <th scope="col" className="openui-table-actions-col">{tc(ctx, 'actions')}</th>}
               </tr>
               {filterColumn && (
                 <tr className="openui-filter-row" onKeyDown={(e) => {
@@ -597,7 +575,7 @@ export function TableImpl({ node, ctx, resolved }: SpecImplProps): ReactNode {
                 }}>
                   <th scope="col" colSpan={colSpan}>
                     <FilterPanel
-                      key={filterColumn.key} column={filterColumn} rows={rows} locale={locale}
+                      key={filterColumn.key} column={filterColumn} rows={rows} ctx={ctx}
                       initial={columnFilters.get(filterColumn.key)} onApply={(f) => applyColumnFilter(filterColumn.key, f)}
                     />
                   </th>
@@ -607,21 +585,17 @@ export function TableImpl({ node, ctx, resolved }: SpecImplProps): ReactNode {
             <tbody>
               {visible.length === 0 && (
                 <tr><td colSpan={colSpan} className="openui-table-empty">
-                  <EmptyState compact title={empty || (search || columnFilters.size > 0 ? tc(copyCtx, 'noRowsAfterFilter') : tr(copyCtx, CARD_COPY.tableEmpty))} />
+                  <EmptyState compact title={empty || (search || columnFilters.size > 0 ? tc(ctx, 'noRowsAfterFilter') : tr(ctx, CARD_COPY.tableEmpty))} />
                 </td></tr>
               )}
               {visible.map(({ row, key, identity }) => {
-                const rowScope: EvalScope = { ...ctx.scope, $row: row }
                 const isExpanded = expanded.has(key)
-                const detailFields = expandSpec.fields.length > 0
-                  ? expandSpec.fields
-                  : Object.keys(row).filter((k) => !columns.some((c) => c.key === k)).slice(0, MAX_EXPAND_FIELDS).map((k) => ({ key: k, label: k }))
                 return (
                   <Fragment key={key}>
                     <tr className={isExpanded ? 'openui-row openui-row-expanded' : selected.has(key) ? 'openui-row openui-row-selected' : 'openui-row'} data-row-key={key}>
                       {selectable && (
                         <td className="openui-table-select-col">
-                          <Checkbox checked={selected.has(key)} disabled={readOnly} aria-label={`${tc(copyCtx, 'selectRow')} ${key}`} onChange={() => select(toggleSelection(selected, key))} />
+                          <Checkbox checked={selected.has(key)} disabled={readOnly} aria-label={`${tc(ctx, 'selectRow')} ${key}`} onChange={() => select(toggleSelection(selected, key))} />
                         </td>
                       )}
                       {columns.map((column) => (
@@ -633,7 +607,7 @@ export function TableImpl({ node, ctx, resolved }: SpecImplProps): ReactNode {
                         <td className="openui-table-expand-col">
                           <IconButton
                             size="sm" variant="ghost" icon={isExpanded ? 'chevron-down' : 'chevron-right'} disabled={readOnly}
-                            label={isExpanded ? tc(copyCtx, 'collapseRow') : tc(copyCtx, 'expandRow')} aria-expanded={isExpanded}
+                            label={isExpanded ? tc(ctx, 'collapseRow') : tc(ctx, 'expandRow')} aria-expanded={isExpanded}
                             onClick={() => setExpanded((prev) => toggleSelection(prev, key))}
                           />
                         </td>
@@ -641,7 +615,7 @@ export function TableImpl({ node, ctx, resolved }: SpecImplProps): ReactNode {
                       {rowActions.length > 0 && (
                         <td className="openui-table-actions-cell">
                           <div className="openui-row-actions">
-                            {renderActions(rowActionsExpanded ? rowActions : rowActions.slice(0, 3), rowScope, identity)}
+                            {renderActions(rowActions, { ...ctx.scope, $row: row }, identity)}
                           </div>
                         </td>
                       )}
@@ -649,7 +623,7 @@ export function TableImpl({ node, ctx, resolved }: SpecImplProps): ReactNode {
                     {expandable && isExpanded && (
                       <tr className="openui-row-details" data-row-key={`${key}::details`}>
                         <td colSpan={colSpan}>
-                          <RowDetails row={row} expandNode={expandSpec.node} detailFields={detailFields} ctx={ctx} />
+                          <RowDetails row={row} expand={expandSpec} columns={columns} ctx={ctx} />
                         </td>
                       </tr>
                     )}
@@ -663,7 +637,7 @@ export function TableImpl({ node, ctx, resolved }: SpecImplProps): ReactNode {
                   {selectable && <td />}
                   {columns.map((column) => {
                     const cell = summaryByColumn.get(column.key)
-                    const aggLabel = tc(copyCtx, cell?.kind === 'avg' ? 'aggAvg' : cell?.kind === 'count' ? 'aggCount' : cell?.kind === 'min' ? 'aggMin' : cell?.kind === 'max' ? 'aggMax' : 'aggSum')
+                    const aggLabel = tc(ctx, cell?.kind === 'avg' ? 'aggAvg' : cell?.kind === 'count' ? 'aggCount' : cell?.kind === 'min' ? 'aggMin' : cell?.kind === 'max' ? 'aggMax' : 'aggSum')
                     return (
                       <td key={column.key} className={`openui-align-${column.align}`} data-label={cell ? column.label : undefined}>
                         {cell ? (
@@ -671,7 +645,7 @@ export function TableImpl({ node, ctx, resolved }: SpecImplProps): ReactNode {
                             <span className="openui-table-muted openui-summary-label">{cell.label || aggLabel}</span>
                             <span className="tabular-nums">{cell.value === undefined ? '—' : formatSpecValue(cell.value, { format: cell.kind === 'count' ? 'integer' : column.format, locale, ...(cell.kind === 'count' ? { decimals: 0 } : column.decimals !== undefined ? { decimals: column.decimals } : {}) })}</span>
                           </span>
-                        ) : column.key === summaryLabelCell ? <span className="openui-table-muted openui-summary-label">{tc(copyCtx, 'summaryLabel')}</span> : null}
+                        ) : column.key === summaryLabelCell ? <span className="openui-table-muted openui-summary-label">{tc(ctx, 'summaryLabel')}</span> : null}
                     </td>
                     )
                   })}
@@ -687,12 +661,12 @@ export function TableImpl({ node, ctx, resolved }: SpecImplProps): ReactNode {
       {selectable && selectedCount > 0 && batchActions.length > 0 && (
         <BatchBar
           className="openui-table-batch" selectedCount={selectedCount}
-          selectedLabel={fill(tc(copyCtx, 'selectedCount'), { count: selectedCount })}
-          exitLabel={tc(copyCtx, 'clearSelection')} exitDisabled={readOnly} onExit={readOnly ? undefined : () => select(new Set())}
+          selectedLabel={fill(tc(ctx, 'selectedCount'), { count: selectedCount })}
+          exitLabel={tc(ctx, 'clearSelection')} exitDisabled={readOnly} onExit={readOnly ? undefined : () => select(new Set())}
           actions={
             <>
               {renderActions(batchActions, batchScope, selectedIds)}
-              <Button size="sm" variant="ghost" disabled={readOnly || visibleKeys.length === 0} onClick={() => selectVisible(true)}>{tc(copyCtx, 'invertSelection')}</Button>
+              <Button size="sm" variant="ghost" disabled={readOnly || visibleKeys.length === 0} onClick={() => selectVisible(true)}>{tc(ctx, 'invertSelection')}</Button>
             </>
           }
         />
@@ -703,19 +677,19 @@ export function TableImpl({ node, ctx, resolved }: SpecImplProps): ReactNode {
         onCancel={() => setConfirmState(null)}
       />
       {pagination && (
-        <div className="openui-table-pagination" role="group" aria-label={tc(copyCtx, 'pageSize')}>
+        <div className="openui-table-pagination" role="group" aria-label={tc(ctx, 'pageSize')}>
           <span className="openui-table-muted tabular-nums">
-            {filtered.length === 0 ? fill(tc(copyCtx, 'pageEmpty'), { total: total }) : fill(tc(copyCtx, 'pageRange'), { start: (paged!.start + 1), end: paged!.end, total: filtered.length })}
+            {filtered.length === 0 ? fill(tc(ctx, 'pageEmpty'), { total: total }) : fill(tc(ctx, 'pageRange'), { start: (paged!.start + 1), end: paged!.end, total: filtered.length })}
           </span>
           <Select
-            size="sm" aria-label={tc(copyCtx, 'pageSize')} value={String(pageSize)}
+            size="sm" aria-label={tc(ctx, 'pageSize')} value={String(pageSize)}
             options={pagination.pageSizeOptions.map((n) => ({ label: String(n), value: String(n) }))}
             onChange={(e) => { const n = Number(e.target.value); if (Number.isFinite(n)) { setPageSize(n); setPage(1) } }}
           />
           <span className="openui-page-controls">
-            <IconButton size="sm" variant="ghost" icon="chevron-left" label={tc(copyCtx, 'previousPage')} title={readOnly ? readOnlyTitle(ctx) : undefined} disabled={readOnly || paged!.page <= 1} onClick={() => setPage((p) => Math.max(1, p - 1))} />
-            <span className="tabular-nums" aria-live="polite">{fill(tc(copyCtx, 'pageLabel'), { page: paged!.page, count: paged!.pageCount })}</span>
-            <IconButton size="sm" variant="ghost" icon="chevron-right" label={tc(copyCtx, 'nextPage')} title={readOnly ? readOnlyTitle(ctx) : undefined} disabled={readOnly || paged!.page >= paged!.pageCount} onClick={() => setPage((p) => Math.min(paged!.pageCount, p + 1))} />
+            <IconButton size="sm" variant="ghost" icon="chevron-left" label={tc(ctx, 'previousPage')} title={readOnly ? readOnlyTitle(ctx) : undefined} disabled={readOnly || paged!.page <= 1} onClick={() => setPage((p) => Math.max(1, p - 1))} />
+            <span className="tabular-nums" aria-live="polite">{fill(tc(ctx, 'pageLabel'), { page: paged!.page, count: paged!.pageCount })}</span>
+            <IconButton size="sm" variant="ghost" icon="chevron-right" label={tc(ctx, 'nextPage')} title={readOnly ? readOnlyTitle(ctx) : undefined} disabled={readOnly || paged!.page >= paged!.pageCount} onClick={() => setPage((p) => Math.min(paged!.pageCount, p + 1))} />
           </span>
         </div>
       )}

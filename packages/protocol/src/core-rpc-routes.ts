@@ -75,7 +75,7 @@ type SendInput = ConvMutation & Pick<ConversationInput, 'text' | 'meta' | 'whenB
   modelScope?: Assets.PromptModelScope
 }
 type RewriteInput = Omit<SendInput, 'whenBusy'> & { entryId: number; expectedStateSeq: number }
-type TemplateInput = Pick<Assets.PromptTemplate, 'id' | 'label' | 'prompt' | 'model' | 'modelScope'> & {
+type TemplateInput = Pick<Assets.PromptTemplate, 'id' | 'label' | 'prompt' | 'autoSend' | 'model' | 'modelScope'> & {
   thinkingLevel?: '' | ModelThinkingLevel
 }
 

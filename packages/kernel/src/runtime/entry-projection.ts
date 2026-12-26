@@ -1,4 +1,4 @@
-import type { ConversationEntry } from '@helmx/protocol'
+import { omitUndefined, type ConversationEntry } from '@helmx/protocol'
 
 const SIGNATURE_KEYS: ReadonlySet<string> = new Set(['thinkingSignature', 'textSignature', 'thoughtSignature'])
 export const TOOL_RESULT_TRUNCATE_THRESHOLD_CHARS = 1536
@@ -144,10 +144,7 @@ function projectCompactAssistantMessage(message: unknown): unknown {
   ) : undefined
   return {
     role, content,
-    ...(timestamp !== undefined ? { timestamp } : {}),
-    ...(durationMs !== undefined ? { durationMs } : {}),
-    ...(stopReason !== undefined ? { stopReason } : {}),
-    ...(errorMessage !== undefined ? { errorMessage } : {}),
+    ...omitUndefined({ timestamp, durationMs, stopReason, errorMessage }),
     ...(tokens !== undefined ? { usage: tokens } : {}),
   }
 }
@@ -161,11 +158,7 @@ function projectCompactToolResultMessage(message: unknown): unknown {
   const truncated = totalChars > COMPACT_TOOL_RESULT_MAX_CHARS
   const result = {
     role,
-    ...(toolCallId !== undefined ? { toolCallId } : {}),
-    ...(toolName !== undefined ? { toolName } : {}),
-    ...(isError !== undefined ? { isError } : {}),
-    ...(timestamp !== undefined ? { timestamp } : {}),
-    ...(durationMs !== undefined ? { durationMs } : {}),
+    ...omitUndefined({ toolCallId, toolName, isError, timestamp, durationMs }),
   }
   if (isPlain && !truncated) return { ...result, content }
   let previewText = truncated ? `${rawText.slice(0, COMPACT_TOOL_RESULT_MAX_CHARS)}…` : rawText

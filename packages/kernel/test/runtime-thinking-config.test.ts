@@ -11,17 +11,14 @@ import { HelmxError } from '@helmx/protocol'
 import { ModelRegistry } from '../src/runtime/model-registry.js'
 import { createFileModelsStore } from '../src/runtime/models-store.js'
 import { SecretStash } from '../src/services/index.js'
-import { assertRejectsCode, makeFauxModels, useTempDir } from './helpers.js'
+import { assertRejectsCode, useTempDir } from './helpers.js'
 import { assertThinking, installCleanModelEnv, recordUpserts, sdkAgent } from './helpers/conv-fixture.js'
-import { submitAndWait, createTempDir, openRuntime, type TestRuntime } from './helpers/runtime-fixture.js'
+import { submitAndWait, createTempDir, openCatalogRuntime } from './helpers/runtime-fixture.js'
 import { spawnChild } from './helpers/spawn-fixture.js'
 
 installCleanModelEnv()
 
-async function openTwoModel(dir: string): Promise<TestRuntime> {
-  const { models, faux } = makeFauxModels({ models: [{ id: 'faux-1' }, { id: 'faux-2' }] })
-  return Object.assign(await openRuntime(dir, { models }), { __faux: faux })
-}
+const openTwoModel = (dir: string) => openCatalogRuntime(dir, ['faux-1', 'faux-2'])
 
 async function openFixture(t: TestContext) {
   const dir = await createTempDir(t, 'helmx-thinking-')

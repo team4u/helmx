@@ -5,6 +5,7 @@ import {
   type HelmxLocale,
   type LocalizedText,
   type ScreenActivityMarkReadSpec,
+  type WorkspaceTabStatusTone,
   type ScreenSpec,
   type ScreenWorkspaceTabsSpec,
   type SidebarBadgeTone,
@@ -85,7 +86,15 @@ const VALID_TONES: ReadonlySet<string> = new Set<string>(WORKSPACE_TAB_STATUS_TO
 
 const isPlainObject = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === 'object' && !Array.isArray(v)
 const readField = (doc: unknown, field: string): unknown => (isPlainObject(doc) ? doc[field] : undefined)
-const readItemId = (rec: Record<string, unknown>, trim = false): string => {
+export function screenItems(doc: unknown, field?: string): readonly unknown[] | undefined {
+  const items = readField(doc, field ?? 'items')
+  return Array.isArray(items) ? items : undefined
+}
+
+export const screenStatusTone = (tone: unknown): WorkspaceTabStatusTone | null =>
+  typeof tone === 'string' && VALID_TONES.has(tone) ? tone as WorkspaceTabStatusTone : null
+
+export const screenItemId = (rec: Record<string, unknown>, trim = false): string => {
   const raw = rec['id']
   return typeof raw === 'string' ? (trim ? raw.trim() : raw) : typeof raw === 'number' ? String(raw) : ''
 }
@@ -146,6 +155,22 @@ export function buildScreenActivityTargetParams(
   return Object.keys(params).length > 0 ? params : undefined
 }
 
+export function collectNavigationDocs(
+  entries: ReadonlyArray<{ pluginId: string; target: ResolvedTarget; badge?: SidebarItemBadgeSpec }>,
+  screens: ReadonlyArray<QualifiedUiSpec<ScreenSpec>>, badges: 'always' | 'fallback',
+): ScreenActivityDocRef[] {
+  const byCoord = new Map(screens.map((screen) => [`${screen.pluginId}/${screen.spec.id}`, screen.spec]))
+  const refs = new Map<string, ScreenActivityDocRef>()
+  const add = (pluginId: string, doc: string) => refs.set(`${pluginId}/${doc}`, { pluginId, doc })
+  for (const { target, pluginId, badge } of entries) {
+    const spec = target.kind === 'screen' && byCoord.get(`${target.pluginId}/${target.screenId}`)
+    const source = spec && resolveScreenActivitySource(spec)
+    if (badge && (badges === 'always' || !source)) add(pluginId, badge.doc)
+    if (source && target.kind === 'screen') add(target.pluginId, source.doc)
+  }
+  return [...refs.values()]
+}
+
 export function collectScreenActivityDocs(
   screens: ReadonlyArray<QualifiedUiSpec<ScreenSpec>>,
   options?: { quietNotifyOnly?: boolean },
@@ -177,18 +202,17 @@ export function resolveScreenActivityItems(input: {
     if (!source) continue
     const docKey = `${screen.pluginId}/${source.doc}`
     if (!Object.hasOwn(input.pluginDocs, docKey)) continue
-    const rawItems = readField(input.pluginDocs[docKey], source.itemsField)
-    if (!Array.isArray(rawItems)) continue
+    const rawItems = screenItems(input.pluginDocs[docKey], source.itemsField)
+    if (!rawItems) continue
     const screenLabel = resolveLocalizedText(screen.spec.label, input.locale).trim() || screen.spec.id
     for (const entry of rawItems) {
       if (!isPlainObject(entry)) continue
-      const itemId = readItemId(entry, true)
+      const itemId = screenItemId(entry, true)
       if (!itemId) continue
       const dedupKey = `${screen.pluginId}/${screen.spec.id}:${itemId}`
       if (seen.has(dedupKey)) continue
-      const rawTone = entry['statusTone']
-      if (typeof rawTone !== 'string' || !VALID_TONES.has(rawTone)) continue
-      const tone = rawTone as StatusLightTone
+      const tone = screenStatusTone(entry['statusTone'])
+      if (!tone) continue
       if ((STATUS_LIGHT_PRIORITY[tone] ?? 0) <= 0) continue
       seen.add(dedupKey)
       const subtitle = resolveOptLocalized(entry['subtitle'], input.locale)
@@ -267,6 +291,16 @@ export function resolveSidebarViewBadge(input: {
   return badgeResult
 }
 
+export function screenMarkReadAction(spec: ScreenActivityMarkReadSpec | undefined, tone: unknown) {
+  return spec && (tone === 'done' || tone === 'failed') && (spec.tones ?? ['done']).includes(tone) ? spec : undefined
+}
+
+export function findScreenItem(doc: unknown, field: string, id: string, trim = false): Record<string, unknown> | undefined {
+  for (const item of screenItems(doc, field) ?? []) {
+    if (isPlainObject(item) && screenItemId(item, trim) === id) return item
+  }
+}
+
 export function resolveScreenItemDocStatus(
   pluginId: string,
   wsSpec: ScreenWorkspaceTabsSpec | undefined,
@@ -279,21 +313,18 @@ export function resolveScreenItemDocStatus(
   if (!wsSpec || !is || !params || !pluginDocs) return { hasDoc: false }
   const docKey = `${pluginId}/${is.doc}`
   if (!Object.hasOwn(pluginDocs, docKey)) return { hasDoc: false }
-  const rawItems = readField(pluginDocs[docKey], is.itemsField ?? 'items')
   const matchKey = is.keyParam ?? wsSpec.keyParams[0]
   const matchValue = matchKey ? params[matchKey] : undefined
-  if (!Array.isArray(rawItems) || !matchValue) return { hasDoc: true }
-  for (const entry of rawItems) {
-    if (!isPlainObject(entry) || readItemId(entry) !== matchValue) continue
-    const itemTitle = resolveOptLocalized(entry['title'], locale)
-    const rawTone = entry['statusTone']
-    if (typeof rawTone !== 'string' || !VALID_TONES.has(rawTone)) return { hasDoc: true, ...(itemTitle ? { itemTitle } : {}) }
-    const tone = rawTone as StatusLightTone
-    if (isActive && tone === 'done') return { hasDoc: true, ...(itemTitle ? { itemTitle } : {}) }
-    const label = entry['statusLabel'] !== undefined ? resolveLocalizedText(entry['statusLabel'] as LocalizedText, locale).trim() : ''
-    return { hasDoc: true, statusTone: tone, ...(label ? { statusLabel: label } : {}), ...(itemTitle ? { itemTitle } : {}) }
-  }
-  return { hasDoc: true }
+  const entry = matchValue && findScreenItem(pluginDocs[docKey], is.itemsField ?? 'items', matchValue)
+  if (!entry) return { hasDoc: true }
+  const itemTitle = resolveOptLocalized(entry['title'], locale)
+  const status: ResolvedScreenDocStatus = { hasDoc: true, ...(itemTitle ? { itemTitle } : {}) }
+  const tone = screenStatusTone(entry['statusTone'])
+  if (!tone || (isActive && tone === 'done')) return status
+  status.statusTone = tone
+  const label = entry['statusLabel'] !== undefined ? resolveLocalizedText(entry['statusLabel'] as LocalizedText, locale).trim() : ''
+  if (label) status.statusLabel = label
+  return status
 }
 
 export function resolveScreenAggregateDocStatus(
@@ -307,8 +338,8 @@ export function resolveScreenAggregateDocStatus(
   if (!source || !pluginDocs) return { hasDoc: false }
   const docKey = `${pluginId}/${source.doc}`
   if (!Object.hasOwn(pluginDocs, docKey)) return { hasDoc: false }
-  const rawItems = readField(pluginDocs[docKey], source.itemsField)
-  if (!Array.isArray(rawItems)) return { hasDoc: true, activeCount: 0 }
+  const rawItems = screenItems(pluginDocs[docKey], source.itemsField)
+  if (!rawItems) return { hasDoc: true, activeCount: 0 }
 
   let bestRank = 0
   let bestTone: StatusLightTone | undefined
@@ -316,11 +347,10 @@ export function resolveScreenAggregateDocStatus(
   let activeCount = 0
   for (const entry of rawItems) {
     if (!isPlainObject(entry)) continue
-    const idStr = readItemId(entry)
+    const idStr = screenItemId(entry)
     if (idStr && options?.excludedItemIds?.has(idStr)) continue
-    const rawTone = entry['statusTone']
-    if (typeof rawTone !== 'string' || !VALID_TONES.has(rawTone)) continue
-    const tone = rawTone as StatusLightTone
+    const tone = screenStatusTone(entry['statusTone'])
+    if (!tone) continue
     if (options?.suppressDone && tone === 'done') continue
     const rank = STATUS_LIGHT_PRIORITY[tone] ?? 0
     if (rank <= 0) continue

@@ -1,4 +1,5 @@
 /** Pure chart data model for builtin:openui chart primitives: numeric coercion, limits, scales, formatting (no React). */
+import { tones } from '../data-contract.js'
 import { SPEC_LIMITS } from '../spec-contract.js'
 
 export const MAX_CHART_POINTS = SPEC_LIMITS.maxChartPoints
@@ -7,12 +8,12 @@ export const MAX_HEATMAP_COLS = 40
 export const MAX_HEATMAP_ROWS = SPEC_LIMITS.maxHeatmapCells / MAX_HEATMAP_COLS
 
 /** Semantic tone closed set - identical to spec-contract CHART_TONE so validate_spec and rendering agree. */
-export type ChartTone = 'accent' | 'ok' | 'warn' | 'err'
+export type ChartTone = typeof tones[number]
 export type ChartLocale = 'en' | 'zh-CN'
 export type { SpecValueFormat as ChartFormat } from '../data-contract.js'
 export { isSpecValueFormat as isChartFormat } from '../data-contract.js'
 
-const CHART_TONES: ReadonlySet<string> = new Set<ChartTone>(['accent', 'ok', 'warn', 'err'])
+const CHART_TONES: ReadonlySet<string> = new Set(tones)
 
 export const isChartTone = (v: unknown): v is ChartTone => typeof v === 'string' && CHART_TONES.has(v)
 
@@ -25,13 +26,8 @@ export const clampNumber = (v: unknown, fallback: number, min: number, max: numb
 
 export const readChartTone = (v: unknown, fallback: ChartTone = 'accent'): ChartTone => (isChartTone(v) ? v : fallback)
 
-export interface ChartRecord { [key: string]: unknown }
-
-/** Rows must be plain objects; non-object entries are dropped. */
-export const readChartRows = (raw: unknown): ChartRecord[] =>
-  Array.isArray(raw)
-    ? raw.filter((r): r is ChartRecord => r !== null && typeof r === 'object' && !Array.isArray(r))
-    : []
+export type ChartRecord = Record<string, unknown>
+export { records as readChartRows } from './data-format.ts'
 
 /** `tone` is defined only when the spec explicitly chose a valid semantic tone; omitted/invalid falls back to the categorical chart palette. */
 export interface ChartSeries { field: string; label: string; tone?: ChartTone }

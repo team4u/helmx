@@ -1,4 +1,4 @@
-/** Shared trigger-popover and auto-grow hooks for Composer and StandbyComposer. */
+/** Shared trigger-popover hook for Composer and StandbyComposer. */
 import { useCallback, useEffect, useState } from 'react'
 import type { ComposerCompleterSpec, ContextReference, ConversationScopeTarget, ConversationSummary } from '@helmx/protocol/browser'
 import { replaceSlashToken } from '../lib/commands-model.js'
@@ -7,33 +7,11 @@ import type { QualifiedUiSpec } from '../lib/types.js'
 import { useStableCallback } from '../lib/use-stable-callback.js'
 import { detectCompletionToken, replaceReferenceToken, replaceTriggerToken, type CompletionToken, type MergedCompletionItem } from './composer-completion-model.js'
 import { focusWithCaret } from './conversation-stores.js'
-import { useComposerCompletionSources, type CompletionSourceSnapshot } from './use-composer-completion.js'
-
-export function autoGrowTextarea(el: HTMLTextAreaElement | null): void {
-  if (!el) return
-  el.style.height = '0px'
-  el.style.height = `${el.scrollHeight}px`
-}
-
-export function useElementWidthResize(ref: { current: HTMLElement | null }, onResize: () => void): void {
-  const onResizeStable = useStableCallback(onResize)
-  useEffect(() => {
-    const el = ref.current
-    if (!el || typeof ResizeObserver === 'undefined') return
-    let width = el.clientWidth
-    const ro = new ResizeObserver(() => {
-      if (el.clientWidth === width) return
-      width = el.clientWidth
-      onResizeStable()
-    })
-    ro.observe(el)
-    return () => ro.disconnect()
-  }, [ref, onResizeStable])
-}
+import { useComposerCompletionSources } from './use-composer-completion.js'
 
 export interface UseComposerPopoversInput {
   textareaRef: { current: HTMLTextAreaElement | null }
-  draftText: string
+  text: string
   readLiveDraft: () => string
   setDraftState: (next: string) => void
   completers: ReadonlyArray<QualifiedUiSpec<ComposerCompleterSpec>>
@@ -41,32 +19,15 @@ export interface UseComposerPopoversInput {
   scopeTarget?: ConversationScopeTarget
   profileId?: string
   resetKey: string | number
-  onStageReference?: (reference: ContextReference) => void
+  stageReference: (reference: ContextReference) => void
   disabled?: boolean
 }
 
-export interface UseComposerPopoversResult {
-  slashOpen: boolean
-  popoverQuery: string
-  completionOpen: boolean
-  completionTrigger: '@' | '#' | ':'
-  completionSnapshot: CompletionSourceSnapshot
-  detectPopover: (value: string, caret: number) => void
-  handleTextareaKeyUp: (e: React.KeyboardEvent<HTMLTextAreaElement>) => void
-  handleTextareaClick: (e: React.MouseEvent<HTMLTextAreaElement>) => void
-  shouldDeferKeyToPopover: (e: React.KeyboardEvent<HTMLTextAreaElement>) => boolean
-  applySlashPick: (apply: string) => void
-  closeSlashPopover: () => void
-  applyCompletionPick: (entry: MergedCompletionItem) => void
-  selectCompletionCategory: (sourceKey: string, options?: { clearQuery?: boolean }) => void
-  clearCompletionCategory: () => void
-  closeCompletionPopover: () => void
-  resetPopovers: () => void
-}
+export type UseComposerPopoversResult = ReturnType<typeof useComposerPopovers>
 
 export function useComposerPopovers({
   textareaRef,
-  draftText,
+  text,
   readLiveDraft,
   setDraftState,
   completers,
@@ -74,9 +35,9 @@ export function useComposerPopovers({
   scopeTarget,
   profileId,
   resetKey,
-  onStageReference,
+  stageReference,
   disabled = false,
-}: UseComposerPopoversInput): UseComposerPopoversResult {
+}: UseComposerPopoversInput) {
   const [{ token, lockedSourceKey }, setPopover] = useState<{
     token: CompletionToken | null
     lockedSourceKey?: string
@@ -85,7 +46,7 @@ export function useComposerPopovers({
   const slashOpen = token?.trigger === '/'
   const resetPopovers = useCallback(() => setPopover(prev => prev.token || prev.lockedSourceKey ? { token: null } : prev), [])
   useEffect(resetPopovers, [resetKey, resetPopovers])
-  useEffect(() => { if (disabled || draftText === '') resetPopovers() }, [disabled, draftText, resetPopovers])
+  useEffect(() => { if (disabled || text === '') resetPopovers() }, [disabled, text, resetPopovers])
 
   const detectPopover = useCallback((value: string, caret: number) => {
     if (disabled) return
@@ -113,7 +74,7 @@ export function useComposerPopovers({
     applyReplacement((text, caret) => entry.item.reference !== undefined
       ? replaceReferenceToken(text, caret)
       : replaceTriggerToken(text, caret, entry.item.insertText))
-    if (entry.item.reference !== undefined) onStageReference?.(entry.item.reference)
+    if (entry.item.reference !== undefined) stageReference(entry.item.reference)
   })
   const changeCategory = useStableCallback((sourceKey?: string, options?: { clearQuery?: boolean }) => {
     const el = textareaRef.current
@@ -134,7 +95,7 @@ export function useComposerPopovers({
 
   const completionSnapshot = useComposerCompletionSources({ token: completionToken, completers, lockedSourceKey, conversation, scopeTarget, profileId })
   const completionOpen = completionSnapshot.hasSources
-  const completionTrigger = completionToken && completionToken.trigger !== '/' ? completionToken.trigger : '@'
+  const completionTrigger: Exclude<CompletionToken['trigger'], '/'> = completionToken && completionToken.trigger !== '/' ? completionToken.trigger : '@'
 
   const handleTextareaKeyUp = useCallback((e: React.KeyboardEvent<HTMLTextAreaElement>) => {
     if (e.key === 'ArrowLeft' || e.key === 'ArrowRight' || e.key === 'Home' || e.key === 'End') {

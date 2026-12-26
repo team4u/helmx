@@ -5,7 +5,7 @@
  */
 import { test } from 'vitest'
 import { UI_SURFACES, type PluginUiContribution, type UiSurfaceName } from '@helmx/protocol'
-import { validateUiSpecEarly, validateUiSpecLate, type UiSpecContext } from '../src/plugins/ui-spec-validators.js'
+import { UiSpecValidation } from '../src/plugins/ui-spec-validators.js'
 import { throwsCode } from './helpers/plugin-fixture.js'
 
 const PROTOTYPE_KEYS = ['__proto__', 'constructor', 'prototype'] as const
@@ -13,9 +13,9 @@ const VALID_CLIENT = { module: 'a.tsx', export: 'X' }
 
 function validateSurface(surface: UiSurfaceName, spec: Record<string, unknown>, siblings: PluginUiContribution[] = []): void {
   const id = typeof spec['id'] === 'string' ? spec['id'] : 'x'
-  const ctx: UiSpecContext = { pluginId: 'p1', fnName: UI_SURFACES[surface].method, surface, clientRoot: undefined, hasBuildProvider: true, siblings }
-  if (UI_SURFACES[surface].phase === 'early') validateUiSpecEarly(surface, spec, id, ctx)
-  else validateUiSpecLate(surface, spec, id, ctx)
+  const validation = new UiSpecValidation('p1', surface, id, spec, siblings)
+  validation.common()
+  validation.validate(UI_SURFACES[surface].phase)
 }
 
 type InvalidCase = readonly [surface: UiSurfaceName, spec: Record<string, unknown>, msg: string, code?: string, siblings?: PluginUiContribution[], status?: number]

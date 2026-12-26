@@ -25,7 +25,7 @@ const ICONS = {
   chevron: [{ d: 'm6 9 6 6 6-6' }],
 } as const
 
-function createVectorIcon(doc: Document, size: number, paths: ReadonlyArray<Record<string, string>>): SVGSVGElement {
+export function createVectorIcon(doc: Document, size: number, paths: ReadonlyArray<Record<string, string>>): SVGSVGElement {
   const svg = doc.createElementNS(SVG_NS, 'svg')
   const base = { width: String(size), height: String(size), viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', 'stroke-width': '1.75', 'stroke-linecap': 'round', 'stroke-linejoin': 'round', 'aria-hidden': 'true' }
   for (const [k, v] of Object.entries(base)) svg.setAttribute(k, v)

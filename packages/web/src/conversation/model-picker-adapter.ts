@@ -15,32 +15,7 @@ export const useModelPickerShortcutHint = (): string =>
 export function buildModelPickerControlCopy(t: WebMessageTranslator, locale: HelmxLocale): ModelPickerControlCopy {
   return {
     ...resolveModelPickerCopy(locale),
-    buttonAria: t('composer.model.buttonAria'),
-    levelSuffix: t('composer.model.levelSuffix'),
-    defaultLabel: t('composer.model.defaultLabel'),
-    defaultModeLabel: t('composer.model.defaultModeLabel'),
-    nextTurnModeLabel: t('composer.model.nextTurnModeLabel'),
     nextTurnModeHint: t('composer.model.nextTurnModeHint'),
-    sessionModeHint: t('composer.model.sessionModeHint'),
-    tempOverrideBadge: t('composer.model.tempOverrideBadge'),
-    sessionPresetBadge: t('composer.model.sessionPresetBadge'),
-    clearNextTurnLabel: t('composer.model.clearNextTurnLabel'),
-    clearStagedSessionLabel: t('composer.model.clearStagedSessionLabel'),
-    modeBarAria: t('composer.model.modeBarAria'),
-    catalogUnavailable: t('composer.model.catalogUnavailable'),
-    searchAria: t('composer.model.searchAria'),
-    searchPlaceholder: t('composer.model.searchPlaceholder'),
-    refreshCatalog: t('composer.model.refreshCatalog'),
-    tiersHeader: t('composer.model.tiersHeader'),
-    tierRowTitle: t('composer.model.tierRowTitle'),
-    listHeader: t('composer.model.listHeader'),
-    navHint: t('composer.kbd.navConfirm'),
-    emptyCatalog: t('composer.model.emptyCatalog'),
-    openModelsCenter: t('composer.model.openModelsCenter'),
-    noMatches: t('composer.model.noMatches'),
-    thinkingHeader: t('composer.model.thinkingHeader'),
-    rowDefaultTitle: t('composer.model.rowDefaultTitle'),
-    levelChipTitle: t('composer.model.levelChipTitle'),
   }
 }
 

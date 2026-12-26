@@ -3,7 +3,7 @@
  * `ScopedSkillService.readForHost`, `readFileBounded` TOCTOU symlink guard, and `TurnContextAssembler`.
  */
 import assert from 'node:assert/strict'
-import { mkdirSync, renameSync, symlinkSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, renameSync, symlinkSync, writeFileSync } from 'node:fs'
 import { realpath } from 'node:fs/promises'
 import { join } from 'node:path'
 import { test } from 'vitest'
@@ -214,7 +214,7 @@ test('Skill catalog & TurnContextAssembler: empty/remote roots, filtering, manag
 test('load_skill live reads, path safety, whitelist, caps, permission fail, symlinks, mid-read 502, and readFileBounded TOCTOU', async (t) => {
   const ws = await useTempDir(t, 'helmx-node-skills-ws-')
   const dir = writeNodeSkill(ws, 'node-tool', SKILL_MD('Node Tool', 'v1 desc'), { 'references/guide.md': '# v1\n' })
-  writeNodeSkill(ws, 'node-other', SKILL_MD('Node Other', 'd'))
+  const other = writeNodeSkill(ws, 'node-other', SKILL_MD('Node Other', 'd'))
   const env = await createSkillEnv(t)
   env.conversations.set(1, makeConv(1, { cwd: ws }))
 
@@ -270,13 +270,14 @@ test('load_skill live reads, path safety, whitelist, caps, permission fail, syml
   const symIds = (await env.scopedSkills.listCatalog({ nodeId: 'local', cwd: symWs })).skills.map((s) => s.id)
   assert.ok(symIds.includes('real-skill') && !symIds.includes('z-linked-skill'))
 
+  const raceFile = join(dir, 'SKILL.md')
   const raceEnv = await createSkillEnv(t, {
     envFor: () => controlledEnv(ws, {
       wrapReader: (p, reader): BinaryReader => {
-        if (!p.endsWith('SKILL.md')) return reader
+        if (!sameFileSystemPath(p, raceFile)) return reader
         let n = 0
         return {
-          info: async (ctx) => { if (++n === 2) writeFileSync(p, SKILL_MD('Node Tool', 'changed mid-read')); return reader.info(ctx) },
+          info: async (ctx) => { if (++n === 2) writeFileSync(raceFile, SKILL_MD('Node Tool', 'changed mid-read')); return reader.info(ctx) },
           read: (o, l, c) => reader.read(o, l, c), scanLines: (o, c) => reader.scanLines(o, c), close: (c) => reader.close(c),
         }
       },
@@ -284,6 +285,9 @@ test('load_skill live reads, path safety, whitelist, caps, permission fail, syml
   })
   raceEnv.conversations.set(1, makeConv(1, { cwd: ws, nodeId: 'remote-1' }))
   await loadSkillErr(raceEnv, 1, { skillId: 'node-tool' }, 'node_skill_read_failed', 502)
+
+  assert.equal(readFileSync(raceFile, 'utf8'), SKILL_MD('Node Tool', 'changed mid-read'))
+  assert.equal(readFileSync(join(other, 'SKILL.md'), 'utf8'), SKILL_MD('Node Other', 'd'))
 
   // readFileBounded canonicalizes withinDir and traps post-open intermediate symlink swaps
   const base = await useTempDir(t, 'helmx-bounded-toctou-')

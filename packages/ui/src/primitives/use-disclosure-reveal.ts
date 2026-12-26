@@ -13,33 +13,21 @@ const PEEK_RATIO = 0.45
 const SMOOTH_GUARD_MS = 700
 const INSTANT_GUARD_MS = 100
 
+const scrollEndEvents = ['scrollend', 'wheel', 'touchstart', 'pointerdown', 'keydown']
 const activeScrollGuards = new WeakMap<HTMLElement, () => void>()
 
 function markDisclosureScrolling(container: HTMLElement, durationMs: number): void {
   activeScrollGuards.get(container)?.()
   container.setAttribute(DISCLOSURE_SCROLLING_ATTR, '')
-  const doc = container.ownerDocument ?? document
-  const view = doc.defaultView ?? window
-  let timer: number | undefined
+  const view = container.ownerDocument?.defaultView ?? window
   const cleanup = (): void => {
-    if (timer !== undefined) {
-      view.clearTimeout(timer)
-      timer = undefined
-    }
+    view.clearTimeout(timer)
     container.removeAttribute(DISCLOSURE_SCROLLING_ATTR)
-    container.removeEventListener('scrollend', cleanup)
-    container.removeEventListener('wheel', cleanup)
-    container.removeEventListener('touchstart', cleanup)
-    container.removeEventListener('pointerdown', cleanup)
-    container.removeEventListener('keydown', cleanup)
+    for (const type of scrollEndEvents) container.removeEventListener(type, cleanup)
     if (activeScrollGuards.get(container) === cleanup) activeScrollGuards.delete(container)
   }
-  container.addEventListener('scrollend', cleanup, { passive: true })
-  container.addEventListener('wheel', cleanup, { passive: true })
-  container.addEventListener('touchstart', cleanup, { passive: true })
-  container.addEventListener('pointerdown', cleanup, { passive: true })
-  container.addEventListener('keydown', cleanup, { passive: true })
-  timer = view.setTimeout(cleanup, durationMs)
+  const timer = view.setTimeout(cleanup, durationMs)
+  for (const type of scrollEndEvents) container.addEventListener(type, cleanup, { passive: true })
   activeScrollGuards.set(container, cleanup)
 }
 

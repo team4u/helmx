@@ -8,7 +8,7 @@ import {
   type AskSpec, type ConversationDetail, type ConversationLive, type ConversationSummary,
   type NodeInfo, type PluginSummary, type Profile, type UsePluginsResult,
 } from '@helmx/protocol'
-import { createReactivePort, makeConversationSummary, makePluginSummary, makeProfile } from '@helmx/test-kit'
+import { createKeyedReactivePort, createReactivePort, makeConversationSummary, makePluginSummary, makeProfile } from '@helmx/test-kit'
 import { CopyButton } from '@helmx/ui'
 import * as SDK from '../src/index.js'
 import * as PureSDK from '../src/pure.js'
@@ -60,13 +60,6 @@ const EMPTY_ASKS: AskSpec[] = Object.freeze([]) as unknown as AskSpec[]
 const withPlugin = (port: SDK.PluginClientHostPort, pluginId: string, convId: number | undefined, ...children: React.ReactNode[]) =>
   withHost(port, withPluginCtx(SDK.createPluginClientContext(port, pluginId, convId), ...children))
 
-function makeKeyed<K, V>(initial?: Iterable<[K, V]>) {
-  const cells = new Map<K, ReturnType<typeof createReactivePort<V | undefined>>>()
-  const cell = (k: K) => cells.get(k) ?? (cells.set(k, createReactivePort<V | undefined>(undefined)), cells.get(k)!)
-  if (initial) for (const [k, v] of initial) cell(k).set(v)
-  return { get: (k: K) => cells.get(k)?.get(), set: (k: K, v: V | undefined) => { cell(k).set(v) }, subscribe: (k: K, l: () => void) => cell(k).subscribe(l) }
-}
-
 function createReactiveHostPort(init: PortStateInit = {}) {
   const log = {
     actions: [] as Array<{ pluginId: string; actionId: string; input: unknown; conversationId?: number; opts?: { intent?: 'query' } }>,
@@ -82,14 +75,14 @@ function createReactiveHostPort(init: PortStateInit = {}) {
     theme: init.theme ?? 'dark', locale: init.locale === null ? undefined : (init.locale ?? 'zh-CN'),
   })
   const convs = createReactivePort<ConversationSummary[]>(init.conversations ?? [makeSummary(7)])
-  const summaries = makeKeyed<number, ConversationSummary>(convs.get().map((c) => [c.id, c]))
-  const details = makeKeyed<number, ConversationDetail>(Object.entries(init.conversationDetails ?? {}).map(([k, v]) => [Number(k), v]))
-  const lives = makeKeyed<number, ConversationLive>(Object.entries(init.conversationLives ?? {}).map(([k, v]) => [Number(k), v]))
+  const summaries = createKeyedReactivePort<number, ConversationSummary>(convs.get().map((c) => [c.id, c]))
+  const details = createKeyedReactivePort<number, ConversationDetail>(Object.entries(init.conversationDetails ?? {}).map(([k, v]) => [Number(k), v]))
+  const lives = createKeyedReactivePort<number, ConversationLive>(Object.entries(init.conversationLives ?? {}).map(([k, v]) => [Number(k), v]))
   const asksByConv = new Map<number, AskSpec[]>()
   for (const a of init.pendingAsks ?? []) asksByConv.set(a.conversationId, [...(asksByConv.get(a.conversationId) ?? []), a])
-  const loadErrors = makeKeyed<string, string>()
+  const loadErrors = createKeyedReactivePort<string, string>()
   const plugins = createReactivePort<UsePluginsResult>({ plugins: init.plugins ?? [], screens: [] })
-  const pluginDocs = makeKeyed<string, unknown>(Object.entries(init.pluginDocs ?? { 'p1/state': { ok: 1 } }))
+  const pluginDocs = createKeyedReactivePort<string, unknown>(Object.entries(init.pluginDocs ?? { 'p1/state': { ok: 1 } }))
 
   const port = makeStubHostPort({
     getAuthenticated: () => auth.get(), subscribeAuthenticated: (l: () => void) => auth.subscribe(l),

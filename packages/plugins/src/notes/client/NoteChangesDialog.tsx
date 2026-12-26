@@ -1,19 +1,25 @@
 import { useMemo, useState, type ReactNode } from 'react'
 import { Button, Callout, DiffView, EmptyState, LoadingState, ModalDialog, PaneToolbar, SegmentedControl, buildTextDiffHunks } from '@helmx/ui'
-import { usePluginTranslator } from '@helmx/plugin-client'
-import type { NoteReadResult } from './models.ts'
+import { usePluginTranslator, usePluginQuery } from '@helmx/plugin-client'
+import { vaultActionParam, type NoteReadResult } from './models.ts'
 import { NOTES_COPY } from './copy.ts'
 
-export function NoteChangesDialog({ base, disk, draft, error, onClose, onReload, onKeepDraft }: {
+export function NoteChangesDialog({ base, note, vaultId, draft, onClose, onReload, onKeepDraft }: {
   base: string
-  disk: NoteReadResult | undefined
+  note: NoteReadResult
+  vaultId: string
   draft?: string
-  error?: string
   onClose: () => void
   onReload?: () => void
   onKeepDraft?: (diskSha256: string) => void
 }): ReactNode {
   const t = usePluginTranslator()
+  const remote = usePluginQuery<NoteReadResult>('read', { ...vaultActionParam(vaultId), path: note.path }, {
+    enabled: draft !== undefined, revision: note.sha256,
+  })
+  // Overwrites are only allowed against the disk version actually shown in this dialog.
+  const disk = draft === undefined ? note : remote.ready ? remote.data : undefined
+  const error = remote.error
   const [side, setSide] = useState<'disk' | 'draft'>('disk')
   const compared = side === 'draft' ? draft : disk?.content
   const diff = useMemo(() => compared === undefined ? null : buildTextDiffHunks(base, compared, { contextLines: 3 }), [base, compared])

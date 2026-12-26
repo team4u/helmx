@@ -31,7 +31,6 @@ import {
   stubMatchMedia, stubResizeObserver, withMountedTerminal,
 } from './helpers/terminal-test-harness.js'
 import { drainTerminalClock, startTerminalClock } from './helpers/terminal-dom-clock.js'
-import type { XtermAddonConstructors } from '../src/terminal/client/xterm-manager.ts'
 import { buildHydrationSnapshotPayload } from '../src/terminal/actor.js'
 
 const types = await import('../src/terminal/client/types.ts')
@@ -600,17 +599,12 @@ describe('builtin:terminal client frontend', () => {
 
   test('TerminalWorkspaceScreen, TerminalWorkbenchPanel, NodeTerminalsSection, and TerminalSettingsPanel render cleanly and uphold all UI invariants', async () => {
     const { ctors } = createFakeXtermCtors()
-    const summaryDoc = {
-      attentionCount: 1, attentionTone: 'warn', hasWorking: true,
-      terminals: [
-        { id: 'term-local-1', title: 'agy · proj', processState: 'running', signalKind: 'needs_attention', unreadAttention: true, attachedClients: 1, statusTone: 'blocked', statusLabel: { en: 'Needs Attention', 'zh-CN': '待确认' } },
-        { id: 'term-gpu-1', title: 'train-shell', processState: 'running', signalKind: 'working', unreadAttention: false, attachedClients: 0, statusTone: 'working', statusLabel: { en: 'Working', 'zh-CN': '工作中' } },
-      ],
-    }
     const docs = makeScreenDocs([
-      { id: 'term-local-1', cwd: '/workspace/proj', title: 'agy · proj', presetId: 'agy', conversationId: 42 },
-      { id: 'term-gpu-1', nodeId: 'gpu-1', cwd: '/data/train', title: 'train-shell', generation: 2, createdAt: 2000 },
-    ], summaryDoc)
+      { id: 'term-local-1', cwd: '/workspace/proj', title: 'agy · proj', presetId: 'agy', conversationId: 42,
+        signalKind: 'needs_attention', unreadAttention: true, attachedClients: 1 },
+      { id: 'term-gpu-1', nodeId: 'gpu-1', cwd: '/data/train', title: 'train-shell', generation: 2, createdAt: 2000, signalKind: 'working' },
+    ])
+    const summaryDoc = docs[`${TERMINAL_PLUGIN_ID}/${TERMINAL_SUMMARY_DOC}`]
     assert.equal(types.parseSessionsDoc(docs[`${TERMINAL_PLUGIN_ID}/${TERMINAL_SESSIONS_DOC}`]).length, 2)
     assert.equal(types.parseSummaryDoc(summaryDoc).attentionCount, 1)
     const harness = createHarness({ locale: 'zh-CN', docs })
@@ -1036,7 +1030,7 @@ describe('builtin:terminal client frontend', () => {
       makeWorkspaceEl({ id: 'term-local-1' }, { wsOptionsOverride: makeWsOptions({ ticket: 'tkt-no-changes' }).wsOptionsOverride, xtermCtors: createFakeXtermCtors().ctors }),
       createHarness({
         locale: 'zh-CN', plugins: [{ id: 'builtin:changes', enabled: false, status: 'disabled' } as PluginSummary],
-        docs: makeScreenDocs([{ id: 'term-local-1', cwd: '/workspace/proj', title: 'shell · proj' }], { items: [] }),
+        docs: makeScreenDocs([{ id: 'term-local-1', cwd: '/workspace/proj', title: 'shell · proj' }]),
       }),
       ({ container }) => { assert.equal(hasTestId(container, 'terminal-split-changes-btn'), false) },
       { multiDocHosted: true, active: true },
@@ -1047,10 +1041,7 @@ describe('builtin:terminal client frontend', () => {
     const tabMetaUpdates: ScreenTabMetaUpdate[] = []
     const harness = createHarness({
       locale: 'en',
-      docs: makeScreenDocs([{ id: 'term-wired-1', cwd: '/workspace/helmx', title: 'agy · helmx', presetId: 'agy' }], {
-        attentionCount: 1, attentionTone: 'warn', hasWorking: false,
-        items: [{ id: 'term-wired-1', processState: 'running', signalKind: 'needs_attention', unreadAttention: true, attachedClients: 1 }],
-      }),
+      docs: makeScreenDocs([{ id: 'term-wired-1', cwd: '/workspace/helmx', title: 'agy · helmx', presetId: 'agy', signalKind: 'needs_attention', unreadAttention: true, attachedClients: 1 }]),
     })
     await withDetachedSlots(['pane-actions'], async ([hostActionsSlot]) => {
       await withMountedTerminal(
@@ -1135,7 +1126,7 @@ describe('builtin:terminal client frontend', () => {
     mgr.dispose()
     await withMountedTerminal(
       makeWorkspaceEl({ id: 'term-light-1' }, { wsOptionsOverride: makeWsOptions({ ticket: 'tkt-light' }).wsOptionsOverride, xtermCtors: ctors }),
-      createHarness({ locale: 'zh-CN', theme: 'light', docs: makeScreenDocs([{ id: 'term-light-1', cwd: '/workspace/helmx', title: 'agy · helmx', presetId: 'agy' }], { items: [] }) }),
+      createHarness({ locale: 'zh-CN', theme: 'light', docs: makeScreenDocs([{ id: 'term-light-1', cwd: '/workspace/helmx', title: 'agy · helmx', presetId: 'agy' }]) }),
       async ({ container }) => {
         const vp = byTestId(container, 'terminal-viewport')
         const liveTerm = tracker.terminals.at(-1)!
@@ -1165,17 +1156,12 @@ describe('builtin:terminal client frontend', () => {
     assert.equal(xm.MOBILE_HEIGHT_SETTLE_MS, 180)
     assert.equal(xm.REMOTE_REPORT_DEBOUNCE_MS, 150)
     ensureHappyDom({ react: React })
-    const { ctors, tracker } = createFakeXtermCtors()
     const resizeEvents: Array<{ cols: number; rows: number }> = []
     const ro = stubResizeObserver()
     let rect = { width: 390, height: 700 }
-    class DynamicFitAddon {
-      private term: FakeTerminal | null = null
-      activate(term: FakeTerminal): void { this.term = term }
-      fit(): void { tracker.fits += 1; if (this.term) { this.term.cols = Math.max(20, Math.floor(rect.width / 8)); this.term.rows = Math.max(5, Math.floor(rect.height / 20)) } }
-      dispose(): void {}
-    }
-    const dynCtors: XtermAddonConstructors = { ...ctors, FitAddonCtor: DynamicFitAddon as unknown as XtermAddonConstructors['FitAddonCtor'] }
+    const { ctors: dynCtors, tracker } = createFakeXtermCtors({
+      fit: () => ({ cols: Math.max(20, Math.floor(rect.width / 8)), rows: Math.max(5, Math.floor(rect.height / 20)) }),
+    })
     const el = document.createElement('div')
     document.body.appendChild(el)
     el.getBoundingClientRect = () => makeRect(rect.width, rect.height)
@@ -1496,28 +1482,16 @@ describe('builtin:terminal client frontend', () => {
   })
 
   test('TerminalOverviewStage hydrates via list action, aligns status buckets 1:1 with StatusLight, never reorders on click, and uses shared TriageCard & WorkingSet primitives', async () => {
-    const docs = makeScreenDocs([
-      { id: 'term-old', cwd: '/workspace/legacy', title: 'legacy-shell', createdAt: 1000 },
-      { id: 'term-active', nodeId: 'gpu-1', cwd: '/workspace/helmx', title: 'agy · helmx', presetId: 'agy', model: 'gemini-4-neon-high', createdAt: 1500 },
-      { id: 'term-idle-shell', cwd: '/workspace/docs', title: 'docs-claude', presetId: 'claude', createdAt: 1200 },
-    ], {
-      attentionCount: 1, attentionTone: 'warn', hasWorking: true,
-      items: [
-        { id: 'term-old', processState: 'running', signalKind: 'needs_attention', unreadAttention: true, attachedClients: 0 },
-        { id: 'term-active', processState: 'running', signalKind: 'working', unreadAttention: false, attachedClients: 2 },
-        { id: 'term-idle-shell', processState: 'running', signalKind: 'unknown', unreadAttention: false, attachedClients: 0 },
-      ],
-    })
-    const harness = createHarness({
-      locale: 'zh-CN', docs,
-      onAction: (actionId) => actionId === 'list' ? {
-        items: [
-          { id: 'term-old', processState: 'running', unreadAttention: true, attachedClients: 0, lastActivityAt: 2000, nodeOnline: true, agentSignal: { kind: 'needs_attention', source: 'hook', confidence: 'high', summary: 'Waiting for approval', updatedAt: 2000 } },
-          { id: 'term-active', processState: 'running', unreadAttention: false, attachedClients: 2, foregroundCommand: 'pnpm test', lastActivityAt: 9000, nodeOnline: true, agentSignal: { kind: 'working', source: 'tmux_meta', confidence: 'medium', updatedAt: 9000 } },
-          { id: 'term-idle-shell', processState: 'running', unreadAttention: false, attachedClients: 0, lastActivityAt: 3000, nodeOnline: true, agentSignal: { kind: 'unknown', source: 'none', confidence: 'low', updatedAt: 0 } },
-        ],
-      } : { ok: true },
-    })
+    const items = [
+      makeTerminalViewItem({ id: 'term-old', cwd: '/workspace/legacy', title: 'legacy-shell', createdAt: 1000,
+        unreadAttention: true, attachedClients: 0, lastActivityAt: 2000,
+        agentSignal: { kind: 'needs_attention', source: 'hook', confidence: 'high', summary: 'Waiting for approval', updatedAt: 2000 } }),
+      makeTerminalViewItem({ id: 'term-active', nodeId: 'gpu-1', cwd: '/workspace/helmx', title: 'agy · helmx', presetId: 'agy', model: 'gemini-4-neon-high', createdAt: 1500,
+        attachedClients: 2, foregroundCommand: 'pnpm test', lastActivityAt: 9000,
+        agentSignal: { kind: 'working', source: 'tmux_meta', confidence: 'medium', updatedAt: 9000 } }),
+      makeTerminalViewItem({ id: 'term-idle-shell', cwd: '/workspace/docs', title: 'docs-claude', presetId: 'claude', createdAt: 1200, attachedClients: 0, lastActivityAt: 3000 }),
+    ]
+    const harness = createHarness({ docs: makeScreenDocs(items, 'pending'), onAction: (id) => id === 'list' ? { items } : { ok: true } })
     await withOverview(harness, async (container, sidebarSlot, toolbarSlot) => {
       assert.ok(harness.actionCalls.some((c) => c.actionId === 'list'))
       assert.equal(container.querySelector('.screen-container')?.getAttribute('data-screen-layout'), 'contained')
@@ -1555,9 +1529,7 @@ describe('builtin:terminal client frontend', () => {
     const { ctors, tracker } = createFakeXtermCtors()
     const harness = createHarness({
       locale: 'zh-CN',
-      docs: makeScreenDocs([{ id: 'term-int-1', cwd: '/repo/app', title: 'Integration Shell', desiredState: 'running' as 'open' }], {
-        items: [{ id: 'term-int-1', processState: 'running', signalKind: 'idle', unreadAttention: false }],
-      }),
+      docs: makeScreenDocs([{ id: 'term-int-1', cwd: '/repo/app', title: 'Integration Shell', signalKind: 'idle_hint' }]),
     })
     await withMountedTerminal(
       makeWorkspaceEl({}, { wsOptionsOverride: makeWsOptions({ ticket: 'tkt-overview-menu' }).wsOptionsOverride, xtermCtors: ctors }),
@@ -1858,6 +1830,7 @@ describe('builtin:terminal client frontend', () => {
       id: 'term-a', processState: 'running' as const, foregroundCommand: 'claude', cols: 120, rows: 40, attachedClients: 1, unreadAttention: false,
       agentSignal: { kind: 'working' as const, source: 'tmux_meta' as const, confidence: 'medium' as const, summary: 'Running tools', updatedAt: 2000 },
     }]])
+    assert.equal(types.parseSummaryDoc({ items: [...stale.values()] }).byId.size, 0)
     const l1 = types.synthesizeTerminalList(sessions, new Map([['term-a', { id: 'term-a', processState: 'running' as const, signalKind: 'working' as const, unreadAttention: false, attachedClients: 0 }]]), stale, undefined)
     assert.deepEqual([l1[0]!.agentSignal.kind, l1[0]!.agentSignal.summary, l1[0]!.attachedClients, l1[0]!.cols], ['working', 'Running tools', 0, 120])
     const l2 = types.synthesizeTerminalList(sessions, new Map([['term-a', { id: 'term-a', processState: 'running' as const, signalKind: 'idle_hint' as const, unreadAttention: true, attachedClients: 0 }]]), stale, undefined)
@@ -2272,26 +2245,21 @@ describe('builtin:terminal client frontend', () => {
   })
 
   test('TerminalOverviewStage filters by status, restarts exited cards, and triggers prune_exited; sidebar exposes Overview entry and collapsed attention light', async () => {
-    const actionCalls: Array<{ id: string; input: unknown }> = []
-    const sessions = [
-      makeTerminalSession({ id: 't_run', cwd: '/repo/a', title: 'Running Shell', createdAt: 1_700_000_001_000 }),
-      makeTerminalSession({ id: 't_attn', nodeId: 'gpu-01', cwd: '/repo/b', title: 'Agy Review', presetId: 'agy', createdAt: 1_700_000_002_000 }),
-      makeTerminalSession({ id: 't_exit0', cwd: '/repo/c', title: 'Clean Exited', createdAt: 1_700_000_003_000 }),
-    ]
+    const items = ([
+      { id: 't_run', cwd: '/repo/a', title: 'Running Shell', createdAt: 1_700_000_001_000, kind: 'working' },
+      { id: 't_attn', nodeId: 'gpu-01', cwd: '/repo/b', title: 'Agy Review', presetId: 'agy', createdAt: 1_700_000_002_000, kind: 'needs_attention' },
+      { id: 't_exit0', cwd: '/repo/c', title: 'Clean Exited', createdAt: 1_700_000_003_000, kind: 'idle_hint', exitCode: 0 },
+    ] as const).map(({ kind, ...session }) => makeTerminalViewItem({
+      ...makeTerminalSession(session), processState: 'exitCode' in session ? 'exited' : 'running', exitCode: 'exitCode' in session ? session.exitCode : null,
+      agentSignal: { kind, source: 'tmux_meta', confidence: 'high', updatedAt: session.createdAt },
+      unreadAttention: kind === 'needs_attention', attachedClients: 0,
+    }))
     const harness = createHarness({
       locale: 'en',
       nodes: [{ id: 'local', kind: 'local', hostname: 'local', online: true }, { id: 'gpu-01', kind: 'byom', hostname: 'gpu-01', online: true }],
-      docs: makeScreenDocs(sessions, {
-        attentionCount: 1, attentionTone: 'warn', hasWorking: true,
-        items: [
-          { id: 't_run', processState: 'running', signalKind: 'working', unreadAttention: false, attachedClients: 0 },
-          { id: 't_attn', processState: 'running', signalKind: 'needs_attention', unreadAttention: true, attachedClients: 0 },
-          { id: 't_exit0', processState: 'exited', signalKind: 'idle_hint', unreadAttention: false, attachedClients: 0 },
-        ],
-      }),
-      onAction: async (actionId, input) => {
-        actionCalls.push({ id: actionId, input })
-        if (actionId === 'list') return { items: sessions.map((s) => makeTerminalViewItem({ ...s, processState: s.id === 't_exit0' ? 'exited' : 'running', exitCode: s.id === 't_exit0' ? 0 : null, agentSignal: { kind: s.id === 't_attn' ? 'needs_attention' : s.id === 't_run' ? 'working' : 'idle_hint', source: 'tmux_meta', confidence: 'high', updatedAt: s.createdAt }, unreadAttention: s.id === 't_attn', attachedClients: 0 })) }
+      docs: makeScreenDocs(items, 'pending'),
+      onAction: async (actionId) => {
+        if (actionId === 'list') return { items }
         if (actionId === 'prune_exited') return { closedIds: ['t_exit0'], tombstonedIds: [], skippedCount: 2 }
         return { ok: true }
       },
@@ -2317,12 +2285,12 @@ describe('builtin:terminal client frontend', () => {
       assert.ok(exitedCards.length === 1 && exitedCards[0]?.getAttribute('data-terminal-id') === 't_exit0')
       await openMenuByKey(container, 'terminal-overview-actions-t_exit0')
       await clickTestId(document.body, 'terminal-overview-restart-t_exit0')
-      assert.ok(actionCalls.some((c) => c.id === 'restart'))
+      assert.ok(harness.actionCalls.some((c) => c.actionId === 'restart'))
       await clickTestId(container, 'terminal-overview-prune-exited')
       const confirmPruneBtn = [...container.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent?.trim() === 'Clean Exited' && b.className.includes('danger'))
       assert.ok(confirmPruneBtn !== undefined)
       await actClick(confirmPruneBtn)
-      assert.ok(actionCalls.some((c) => c.id === 'prune_exited'))
+      assert.ok(harness.actionCalls.some((c) => c.actionId === 'prune_exited'))
     }, { hosted: true, multiDocHosted: true })
   })
 
@@ -2373,10 +2341,7 @@ describe('builtin:terminal client frontend', () => {
       docs: makeScreenDocs([
         { id: 'term_focus_a', cwd: '/repo/a', title: 'Shell A', conversationId: 7, createdAt: 1000 },
         { id: 'term_focus_b', cwd: '/repo/a', title: 'Shell B', conversationId: 7, createdAt: 2000 },
-      ], {
-        attentionCount: 0, attentionTone: 'neutral', hasWorking: false,
-        items: ['term_focus_a', 'term_focus_b'].map((id) => ({ id, processState: 'running', signalKind: 'unknown', unreadAttention: false, attachedClients: 1 })),
-      }),
+      ].map((row) => ({ ...row, signalKind: 'unknown' as const, attachedClients: 1 }))),
     })
     try {
       const pcXterm = createFakeXtermCtors()
@@ -2880,11 +2845,10 @@ describe('builtin:terminal client frontend', () => {
   })
 
   test('XtermManager fitIfVisible resizes directly via proposeDimensions without FitAddon.fit destructive clear and skips no-op dimension proposals', async () => {
-    const { ctors, tracker } = createFakeXtermCtors()
     let proposed = { cols: 100, rows: 30 }, rect = { width: 800, height: 600 }
-    class ProposingFitAddon { activate() {} proposeDimensions() { return proposed } fit() { tracker.fits += 1 } dispose() {} }
+    const { ctors, tracker } = createFakeXtermCtors({ propose: () => proposed })
     const el = document.createElement('div'); document.body.appendChild(el); el.getBoundingClientRect = () => makeRect(rect.width, rect.height)
-    const mgr = new xm.XtermManager({ leaseId: 'term-direct-resize', fontSize: 13, active: true, ctors: { ...ctors, FitAddonCtor: ProposingFitAddon as unknown as XtermAddonConstructors['FitAddonCtor'] } })
+    const mgr = new xm.XtermManager({ leaseId: 'term-direct-resize', fontSize: 13, active: true, ctors })
     try {
       mgr.mount(el)
       const term = tracker.terminals[0]!
@@ -2984,15 +2948,10 @@ describe('SP-6a terminal client parse-helpers and bundle hygiene', () => {
   })
 
   test('TerminalWorkspaceScreen sidebar/overview new-from-terminal opens pre-filled drawer and MoreMenu duplicates terminal', async () => {
-    const actionCalls: Array<{ id: string; input: unknown }> = []
     const harness = createHarness({
       locale: 'zh-CN', nodes: [{ id: 'local', kind: 'local', online: true, hostname: '本机' }],
-      docs: makeScreenDocs([{ id: 'term-src', cwd: '/work/alpha', title: 'Agy (alpha)', presetId: 'agy', model: 'gemini-4-neon-high' }], {
-        attentionCount: 0, attentionTone: 'neutral', hasWorking: false,
-        terminals: [{ id: 'term-src', title: 'Agy (alpha)', processState: 'running', signalKind: 'idle_hint', unreadAttention: false, attachedClients: 0 }],
-      }),
-      onAction: async (actionId, input) => {
-        actionCalls.push({ id: actionId, input })
+      docs: makeScreenDocs([{ id: 'term-src', cwd: '/work/alpha', title: 'Agy (alpha)', presetId: 'agy', model: 'gemini-4-neon-high', signalKind: 'idle_hint' }]),
+      onAction: async (actionId) => {
         if (actionId === 'probe_node') return { nodeId: 'local', online: true, capabilities: { platform: 'linux', supported: true, backend: 'tmux', status: 'ready', available: true, version: 'tmux 3.5a' }, presets: [{ id: 'agy', name: 'Agy', probeBinary: 'agy', available: true, builtin: true }] }
         if (actionId === 'duplicate') return { item: { id: 'term-dup-2', title: 'Agy #2 (alpha)' }, deduplicated: false }
         if (actionId === 'create') return { item: { id: 'term-from-tpl' }, deduplicated: false }
@@ -3013,11 +2972,11 @@ describe('SP-6a terminal client parse-helpers and bundle hygiene', () => {
       await openMenuByKey(document.body, 'terminal-sidebar-actions-term-src')
       await clickTestId(document.body, 'terminal-sidebar-new-from-term-src')
       await actClick(mustButtonByText(container, '创建', { includes: true }))
-      const ci = actionCalls.find((c) => c.id === 'create')?.input as Record<string, unknown>
+      const ci = harness.actionCalls.find((c) => c.actionId === 'create')?.input as Record<string, unknown>
       assert.deepEqual({ nodeId: ci['nodeId'], cwd: ci['cwd'], presetId: ci['presetId'], model: ci['model'] }, { nodeId: 'local', cwd: '/work/alpha', presetId: 'agy', model: 'gemini-4-neon-high' })
       await openMenuByKey(container, 'terminal-more-menu-trigger')
       await clickTestId(document.body, 'terminal-menu-duplicate')
-      assert.equal((actionCalls.find((c) => c.id === 'duplicate')?.input as Record<string, unknown>)['id'], 'term-src')
+      assert.equal((harness.actionCalls.find((c) => c.actionId === 'duplicate')?.input as Record<string, unknown>)['id'], 'term-src')
     })
   })
 
@@ -3032,10 +2991,7 @@ describe('SP-6a terminal client parse-helpers and bundle hygiene', () => {
       makeWorkspaceEl({ id: 'term-ghost' }),
       createHarness({
         locale: 'en',
-        docs: makeScreenDocs([{ id: 'term-live', cwd: '/work', title: 'Live Shell' }], {
-          attentionCount: 0, attentionTone: 'neutral', hasWorking: false,
-          terminals: [{ id: 'term-live', title: 'Live Shell', processState: 'running', signalKind: 'idle_hint', unreadAttention: false, attachedClients: 0 }],
-        }),
+        docs: makeScreenDocs([{ id: 'term-live', cwd: '/work', title: 'Live Shell', signalKind: 'idle_hint' }]),
       }),
       async ({ container }) => {
         assert.ok(container.querySelector('.term-overview-stage') === null)
@@ -3058,20 +3014,9 @@ describe('SP-6a terminal client parse-helpers and bundle hygiene', () => {
       [window, 'visualViewport', { value: makeMockVv(844), configurable: true }],
       [window, 'innerHeight', { value: 844, configurable: true }],
     ])
-    const buildProposingCtors = () => {
-      const { ctors, tracker } = createFakeXtermCtors()
-      let boundEl: HTMLElement | null = null
-      class HeightAwareTerminal extends (ctors.TerminalCtor as unknown as new (opts?: unknown) => Record<string, unknown>) {
-        open(el: HTMLElement): void { boundEl = el; (super.open as (e: HTMLElement) => void)(el) }
-      }
-      class HeightProposingFitAddon {
-        activate() {}
-        proposeDimensions() { return { cols: 48, rows: Math.max(8, Math.floor((boundEl ? boundEl.getBoundingClientRect().height : 584) / 18)) } }
-        fit() { tracker.fits += 1 }
-        dispose() {}
-      }
-      return { tracker, ctors: { ...ctors, TerminalCtor: HeightAwareTerminal as unknown as XtermAddonConstructors['TerminalCtor'], FitAddonCtor: HeightProposingFitAddon as unknown as XtermAddonConstructors['FitAddonCtor'] } }
-    }
+    const buildProposingCtors = () => createFakeXtermCtors({
+      propose: (term) => ({ cols: 48, rows: Math.max(8, Math.floor((term.mountedInto?.getBoundingClientRect().height ?? 584) / 18)) }),
+    })
     const terminalItem = makeTerminalViewItem({ id: 'term-mobile-kb-restore', cwd: '/workspace/helm', title: 'Agy #4 (helm)', presetId: 'agy', agentSignal: { kind: 'idle_hint', source: 'tmux_meta', confidence: 'medium', updatedAt: 1000 } })
     const sharedHarness = createHarness({ locale: 'zh-CN' })
     try {
@@ -3164,10 +3109,7 @@ describe('SP-6a terminal client parse-helpers and bundle hygiene', () => {
     ]
     const harness = createHarness({
       nodes: [{ id: 'local', kind: 'local', hostname: 'local', online: true }, { id: 'code2', kind: 'byom', hostname: 'code2', online: true }],
-      docs: makeScreenDocs([...workers, idle, done], {
-        attentionCount: 0, attentionTone: 'neutral', hasWorking: true,
-        items: runtimeItems.map(({ id, processState, agentSignal, unreadAttention }) => ({ id, processState, signalKind: agentSignal.kind, unreadAttention, attachedClients: 0 })),
-      }),
+      docs: makeScreenDocs(runtimeItems, 'pending'),
       onAction: async (id) => id === 'list' ? { items: runtimeItems } : { ok: true },
     })
     await withOverview(harness, async (container, sidebarSlot, toolbarSlot) => {
@@ -3235,10 +3177,7 @@ describe('SP-6a terminal client parse-helpers and bundle hygiene', () => {
     let listCallCount = 0, listResponseLastActivity = recentActivity
     const harness = createHarness({
       locale: 'zh-CN', nodes: [{ id: 'local', kind: 'local', hostname: 'local', online: true }, { id: 'code2', kind: 'byom', hostname: 'code2', online: true }],
-      docs: makeScreenDocs(sessions, {
-        attentionCount: 0, attentionTone: 'neutral', hasWorking: false,
-        terminals: sessions.map((s) => ({ id: s.id, processState: 'running', signalKind: 'idle_hint', unreadAttention: false, attachedClients: s.id === 't-active' ? 1 : 0, statusTone: null })),
-      }),
+      docs: makeScreenDocs(sessions.map((s) => ({ ...s, signalKind: 'idle_hint', attachedClients: s.id === 't-active' ? 1 : 0 }))),
       onAction: async (actionId) => {
         if (actionId !== 'list') return { ok: true }
         listCallCount += 1

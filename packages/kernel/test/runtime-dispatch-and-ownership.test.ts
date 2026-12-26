@@ -7,11 +7,10 @@ import assert from 'node:assert/strict'
 import { describe, it, vi } from 'vitest'
 import { fauxAssistantMessage } from '@earendil-works/pi-ai/providers/faux'
 import { HelmxError, type ConversationSummary, type HelmxEventFrame } from '@helmx/protocol'
-import type { ConversationTracker } from '../src/runtime/conversations.js'
 import { fauxToolMsg, assertRejectsCode, deferred, makeFauxModels, sleep, useTempDir } from './helpers.js'
 import { openTestRuntime, writeProfile, type TestRuntime } from './helpers/runtime-fixture.js'
 import { spawnChild } from './helpers/spawn-fixture.js'
-import { recordUpserts, registerHoldTool } from './helpers/conv-fixture.js'
+import { recordUpserts, registerHoldTool, trackerOf } from './helpers/conv-fixture.js'
 import { makeTestPlugin } from './helpers/plugin-fixture.js'
 
 const inputEntriesOf = async (k: TestRuntime, id: number) =>
@@ -327,7 +326,7 @@ describe('conversation management protection and ownership', () => {
     const conv = await k.conversations.createConversation({ title: 'background conversation to delete' })
     k.ownership.markOwnership(conv.id, 'helmx')
     const stale = k.conversations.getConversation(conv.id)
-    const callback = (k as unknown as { tracker: ConversationTracker }).tracker.core.events.onSummaryChanged
+    const callback = trackerOf(k)['o'].events.onSummaryChanged
     const frames: HelmxEventFrame[] = []
     t.onTestFinished(k.events.subscribe((frame) => frames.push(frame)))
 

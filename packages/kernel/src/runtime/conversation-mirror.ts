@@ -3,6 +3,7 @@
  * so `stopObserving` reclaims all state in a single `Map.delete`.
  */
 import {
+  omitUndefined,
   pickDefinedFields,
   MAX_CONTEXT_REFERENCES_PER_INPUT, isPlainObject,
   type ContextReference, type ConversationInput, type ConversationInputChannel,
@@ -51,7 +52,8 @@ export interface ConversationMirror {
   consumedInputs: Set<string> | undefined
   stagedContinueInputs: ConversationInput[] | undefined
   runTaskId: number | undefined
-  settledRunOrder: string[]
+  settledRuns?: Set<number>
+  lastEntryId?: number
   lastSettledRun: number | undefined
   settledInflight: number
   settledError: unknown
@@ -82,7 +84,7 @@ export function createConversationMirror(): ConversationMirror {
     detach: undefined, attaching: undefined, live: undefined, inbox: undefined,
     trackedInputs: new Map(), submissionIndex: new Map(),
     runFirstEntry: undefined, consumedInputs: undefined, stagedContinueInputs: undefined,
-    runTaskId: undefined, settledRunOrder: [], lastSettledRun: undefined,
+    runTaskId: undefined, lastSettledRun: undefined,
     settledInflight: 0, settledError: undefined, pendingSettlementDispatch: undefined, settledWaiters: [],
     lastEmittedEntry: 0, lastSeenEntryId: 0,
     pendingLive: undefined, liveDirty: false, liveTimer: undefined,
@@ -107,9 +109,7 @@ export function normalizeInputChannel(raw: unknown): ConversationInputChannel | 
   const senderName = optChannelField(raw['senderName'])
   return {
     pluginId,
-    ...(externalMessageId !== undefined ? { externalMessageId } : {}),
-    ...(externalThreadId !== undefined ? { externalThreadId } : {}),
-    ...(senderName !== undefined ? { senderName } : {}),
+    ...omitUndefined({ externalMessageId, externalThreadId, senderName }),
   }
 }
 

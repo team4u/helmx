@@ -5,7 +5,7 @@
 import { HelmxError, isPlainObject, type AskResponse, type AskSpec } from '@helmx/protocol'
 import type { SqliteExecutor } from '@earendil-works/chord/sqlite'
 import { isValidAskStatus, normalizeAskResponse, normalizeAskSpec, validateAskAnswer } from '../ask-validation.js'
-import { addConvIndex, parseStoredJson, removeConvIndex } from './shared.js'
+import { ConversationRows, mirrorSql, parseStoredJson, removeConvIndex } from './shared.js'
 import type { SqliteMirrorQueue } from './write-queue.js'
 
 export interface AskRow extends Pick<AskSpec, 'id' | 'conversationId' | 'ownerPluginId' | 'status' | 'expectedStateSeq' | 'createdAt'> {
@@ -14,11 +14,12 @@ export interface AskRow extends Pick<AskSpec, 'id' | 'conversationId' | 'ownerPl
   settledAt?: number
 }
 
-export class AskRepo {
-  private readonly asks = new Map<string, AskRow>()
-  private readonly asksByConv = new Map<number, Set<string>>()
+const sql = mirrorSql('helmx_asks', [
+  'id', 'conversation_id', 'owner_plugin_id', 'spec', 'status', 'result', 'expected_state_seq', 'created_at', 'settled_at',
+])
 
-  constructor(private readonly queue: SqliteMirrorQueue) {}
+export class AskRepo extends ConversationRows<AskRow> {
+  constructor(queue: SqliteMirrorQueue) { super(queue, sql) }
 
   async load(): Promise<void> {
     for (const row of await this.queue.db.all<{
@@ -31,9 +32,7 @@ export class AskRepo {
       expected_state_seq: number | null
       created_at: number
       settled_at: number | null
-    }>(
-      'SELECT id, conversation_id, owner_plugin_id, spec, status, result, expected_state_seq, created_at, settled_at FROM helmx_asks',
-    )) {
+    }>(sql.select)) {
       if (!isValidAskStatus(row.status)) {
         throw new HelmxError(
           'store_data_corrupted',
@@ -60,55 +59,34 @@ export class AskRepo {
   private indexRow(row: AskRow): void {
     const spec = parseAskSpecRow(row)
     parseStoredAskResult(`helmx_asks#${row.id}.result`, row.resultJson, spec)
-    const prev = this.asks.get(row.id)
-    if (prev !== undefined && prev.conversationId !== row.conversationId) {
-      removeConvIndex(this.asksByConv, prev.conversationId, row.id)
-    }
-    this.asks.set(row.id, row)
-    addConvIndex(this.asksByConv, row.conversationId, row.id)
+    this.index(row)
   }
 
   list(status?: string): AskRow[] {
-    return [...this.asks.values()]
-      .filter((a) => (status ? a.status === status : true))
-      .map((a) => ({ ...a }))
-      .sort((a, b) => a.createdAt - b.createdAt)
+    return this.snapshot(undefined, status ? (row) => row.status === status : undefined)
   }
 
   listByConversation(conversationId: number, status?: string): AskRow[] {
-    const ids = this.asksByConv.get(conversationId)
-    if (ids === undefined || ids.size === 0) return []
-    const out: AskRow[] = []
-    for (const id of ids) {
-      const row = this.asks.get(id)
-      if (row === undefined || (status !== undefined && row.status !== status)) continue
-      out.push({ ...row })
-    }
-    return out.sort((a, b) => a.createdAt - b.createdAt)
+    return this.snapshot(conversationId, status === undefined ? undefined : (row) => row.status === status)
   }
 
   countByConversation(conversationId: number, status?: string): number {
-    const ids = this.asksByConv.get(conversationId)
+    const ids = this.byConv.get(conversationId)
     if (ids === undefined || ids.size === 0) return 0
     if (status === undefined) return ids.size
     let count = 0
     for (const id of ids) {
-      if (this.asks.get(id)?.status === status) count += 1
+      if (this.rows.get(id)?.status === status) count += 1
     }
     return count
   }
 
-  get(id: string): AskRow | undefined {
-    const row = this.asks.get(id)
-    return row ? { ...row } : undefined
-  }
-
   earliestPendingCreatedAt(conversationId: number): number | undefined {
-    const ids = this.asksByConv.get(conversationId)
+    const ids = this.byConv.get(conversationId)
     if (ids === undefined || ids.size === 0) return undefined
     let earliest: number | undefined
     for (const id of ids) {
-      const row = this.asks.get(id)
+      const row = this.rows.get(id)
       if (row !== undefined && row.status === 'pending' && (earliest === undefined || row.createdAt < earliest)) {
         earliest = row.createdAt
       }
@@ -128,17 +106,7 @@ export class AskRepo {
     this.indexRow(row)
     this.queue.enqueue(() =>
       this.queue.db.run(
-        `INSERT INTO helmx_asks (id, conversation_id, owner_plugin_id, spec, status, result, expected_state_seq, created_at, settled_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-         ON CONFLICT(id) DO UPDATE SET
-           conversation_id=excluded.conversation_id,
-           owner_plugin_id=excluded.owner_plugin_id,
-           spec=excluded.spec,
-           status=excluded.status,
-           result=excluded.result,
-           expected_state_seq=excluded.expected_state_seq,
-           created_at=excluded.created_at,
-           settled_at=excluded.settled_at`,
+        sql.upsert,
         row.id,
         row.conversationId,
         row.ownerPluginId ?? null,
@@ -153,9 +121,9 @@ export class AskRepo {
   }
 
   advancePendingWatermarksInMemory(conversationId: number, previous: number, next: number): void {
-    for (const id of this.asksByConv.get(conversationId) ?? []) {
-      const row = this.asks.get(id)
-      if (row?.status === 'pending' && row.expectedStateSeq === previous) this.asks.set(id, { ...row, expectedStateSeq: next })
+    for (const id of this.byConv.get(conversationId) ?? []) {
+      const row = this.rows.get(id)
+      if (row?.status === 'pending' && row.expectedStateSeq === previous) this.rows.set(id, { ...row, expectedStateSeq: next })
     }
   }
 
@@ -168,23 +136,12 @@ export class AskRepo {
 
   deletePending(id: string): boolean {
     this.queue.assertWritable()
-    const row = this.asks.get(id)
+    const row = this.rows.get(id)
     if (row?.status !== 'pending') return false
-    this.asks.delete(id)
-    removeConvIndex(this.asksByConv, row.conversationId, id)
+    this.rows.delete(id)
+    removeConvIndex(this.byConv, row.conversationId, id)
     this.queue.enqueue(() => this.queue.db.run('DELETE FROM helmx_asks WHERE id = ?', id))
     return true
-  }
-
-  deleteByConversationInMemory(conversationId: number): void {
-    const askIds = this.asksByConv.get(conversationId)
-    if (askIds === undefined) return
-    for (const askId of askIds) this.asks.delete(askId)
-    this.asksByConv.delete(conversationId)
-  }
-
-  deleteByConversationInTx(tx: SqliteExecutor, conversationId: number): Promise<void> {
-    return tx.run('DELETE FROM helmx_asks WHERE conversation_id = ?', conversationId)
   }
 }
 

@@ -11,12 +11,12 @@ import {
 } from 'react'
 import type { UiNoticeLevel } from '@helmx/protocol/browser'
 import { Callout, useIsomorphicLayoutEffect, useKeepAliveCleanup } from '@helmx/ui'
-import { CodeBlockView, usePluginClientHost, usePluginContext, usePluginLocale } from '@helmx/plugin-client'
+import { CodeBlockView, usePluginContext, usePluginLocale } from '@helmx/plugin-client'
 import { useCardProgram, type CardProgram } from './use-card-program.ts'
 import { checkTree, type ReadyProgram } from '../program.js'
-import { CardModalFeedbackContext, type EvalScope, type SpecActionOutcome, type SpecRenderContext } from './primitive-context.ts'
+import { CardModalFeedbackContext, type EvalScope, type SpecRenderContext } from './primitive-context.ts'
 import { SequenceGate, setStatus, type StateMap, type StatusMap } from './card-runtime.ts'
-import { cardCopy, cardTr } from './copy.ts'
+import { cardTr } from './copy.ts'
 import { shellTr } from './shell-copy.ts'
 import { actionDiagnostic, issueSummary, pendingTitle, renderDiagnostic } from './shell-feedback.ts'
 import { SpecNodeList } from './spec-primitives.tsx'
@@ -76,7 +76,6 @@ function ActiveCard({
   refreshHandleRef,
 }: OpenUiCardViewProps & { program: ReadyProgram; catalog: CardProgram['catalog'] }) {
   const host = usePluginContext()
-  const { getActionManifest } = usePluginClientHost()
   const locale = usePluginLocale()
   const { store } = program.view
   const snapshot = useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot)
@@ -128,15 +127,17 @@ function ActiveCard({
     if (blocked.current || !active.current) return false
     try {
       const previous = program.get(key)
+      const save = (next: unknown) => {
+        if (!program.bindKeys.has(key)) return
+        edits.current = { ...edits.current, [key]: next }
+        onStateChange?.(pickPinnableParams(edits.current, program.bindKeys))
+      }
       const saved = edits.current[key]
       const version = gate.issue()
       program.write(key, value)
       gate.claim(`$${key}`, version)
       if (status['edit']) update(prev => setStatus(prev, 'edit', null))
-      if (program.bindKeys.has(key)) {
-        edits.current = { ...edits.current, [key]: value }
-        onStateChange?.(pickPinnableParams(edits.current, program.bindKeys))
-      }
+      save(value)
       return () => {
         if (!active.current || !gate.claim(`$${key}`, version)) return
         try {
@@ -144,10 +145,7 @@ function ActiveCard({
         } catch (error) {
           editFailure(error)
         }
-        if (program.bindKeys.has(key)) {
-          edits.current = { ...edits.current, [key]: saved }
-          onStateChange?.(pickPinnableParams(edits.current, program.bindKeys))
-        }
+        save(saved)
       }
     } catch (error) {
       editFailure(error)
@@ -155,9 +153,8 @@ function ActiveCard({
     }
   }
   const dispatch = useCallback(
-    async (raw: unknown, scope: EvalScope, key: string, feedback = true): Promise<SpecActionOutcome> => {
-      if (blocked.current || !active.current) return { ok: false, error: cardCopy('previewReadonly', locale) }
-      if (pending.has(key)) return { ok: false, error: 'inflight' }
+    async (raw: unknown, scope: EvalScope, key: string, feedback = true): Promise<boolean> => {
+      if (blocked.current || !active.current || pending.has(key)) return false
       pending.add(key)
       clearTimeout(timers.get(key))
       update(prev => setStatus(prev, key, { pending: true, succeeded: false, error: undefined }))
@@ -167,7 +164,7 @@ function ActiveCard({
           scope,
           program,
           host,
-          getActionManifest,
+          catalog,
           conversationId,
           locale,
           gate,
@@ -183,7 +180,7 @@ function ActiveCard({
             }, 1500),
           )
         }
-        return { ok: true }
+        return true
       } catch (error) {
         const secret = scope['$secret'] === true
         const message = secret
@@ -196,12 +193,12 @@ function ActiveCard({
           setFailure({ key, diagnostic: actionDiagnostic(raw, error) })
           if (!feedback) notify(message, 'error')
         }
-        return { ok: false, error: message }
+        return false
       } finally {
         pending.delete(key)
       }
     },
-    [program, host, getActionManifest, conversationId, locale, notify, gate, pending, timers],
+    [program, host, catalog, conversationId, locale, notify, gate, pending, timers],
   )
 
   const refresh = frame.root?.props['refresh']
@@ -209,7 +206,7 @@ function ActiveCard({
   const available = !!refresh && !readOnly
   useEffect(() => {
     if (!refreshHandleRef) return
-    refreshHandleRef.current = available ? async () => (await dispatch(refresh, {}, 'refresh')).ok : null
+    refreshHandleRef.current = available ? () => dispatch(refresh, {}, 'refresh') : null
     return () => {
       refreshHandleRef.current = null
     }
@@ -222,19 +219,17 @@ function ActiveCard({
   const ctx: SpecRenderContext = {
     locale,
     readOnly,
-    conversationId,
     scope: {},
-    refreshing,
     notify,
     getState: program.get,
     beginEdit,
     setState: (key, value) => beginEdit(key, value) !== false,
-    getActionManifest,
+    catalog,
     renderChildren: (nodes, scope) => <SpecNodeList nodes={nodes} ctx={scope ? { ...ctx, scope, readOnly: true } : ctx} />,
-    runAction: (raw, scope, key, feedback) => {
-      void dispatch(raw, scope, key, feedback === 'inline')
+    runAction: (raw, scope, key, feedback, rollback) => {
+      const result = dispatch(raw, scope, key, feedback === 'inline')
+      if (rollback) void result.then(ok => { if (!ok) rollback() })
     },
-    runActionAsync: dispatch,
     isPending: key => !!status[key]?.pending,
     isSucceeded: key => !!status[key]?.succeeded,
     actionError: key => status[key]?.error,

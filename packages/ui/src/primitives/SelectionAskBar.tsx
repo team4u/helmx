@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react'
+import { useEffect, useState, type CSSProperties, type ReactNode } from 'react'
 import type { HelmxIconName } from '../icons.js'
 import { joinClass } from '../join-class.js'
 import { useScreenTabHost } from '../screen-host.js'
@@ -9,7 +9,7 @@ import { Button, IconButton } from './Button.js'
 import { isImeComposingEvent } from './primitive-helpers.js'
 import { useArrowItemNavigation } from './roving-nav.js'
 import { useWindowControlsBottom } from './window-viewport.js'
-import { computeTouchSelectionLayout, readSelectionVisualViewport } from './use-selection-ask.js'
+import { computeTouchSelectionLayout, observeVisualViewport, readSelectionVisualViewport } from './use-selection-ask.js'
 
 export type SelectionAskBarPlacement = 'floating' | 'touch-floating' | 'bottom-dock'
 
@@ -119,7 +119,6 @@ export function SelectionAskBar({
   const locale = localeProp ?? contextLocale
   const { active: screenActive } = useScreenTabHost()
   const effectiveActive = active && screenActive
-  const barRef = useRef<HTMLDivElement | null>(null)
   const [measuredSize, setMeasuredSize] = useState<{ width: number; height: number } | null>(null)
   const [, setViewportTick] = useState(0)
 
@@ -131,7 +130,7 @@ export function SelectionAskBar({
 
   // Single-stop roving: Tab lands once on the bar, Left/Right move across "Ask AI" and the inline actions.
   const nav = useArrowItemNavigation<HTMLDivElement>({ itemSelector: 'button', orientation: 'horizontal', roving: true, enabled: visible })
-  const assignBarRef = (el: HTMLDivElement | null): void => { barRef.current = el; nav.containerRef.current = el }
+  const barRef = nav.containerRef
 
   useIsomorphicLayoutEffect(() => {
     const el = barRef.current
@@ -143,15 +142,7 @@ export function SelectionAskBar({
 
   useEffect(() => {
     if (!visible || !isTouchPlacement || typeof window === 'undefined') return
-    const vv = window.visualViewport
-    if (!vv) return
-    const onChange = () => setViewportTick((n) => n + 1)
-    vv.addEventListener('resize', onChange)
-    vv.addEventListener('scroll', onChange)
-    return () => {
-      vv.removeEventListener('resize', onChange)
-      vv.removeEventListener('scroll', onChange)
-    }
+    return observeVisualViewport(window, () => setViewportTick(n => n + 1))
   }, [visible, isTouchPlacement])
 
   useEffect(() => {
@@ -182,22 +173,11 @@ export function SelectionAskBar({
         viewportTop,
       )
     : null
-  const effectivePlacement = touchLayout
-    ? touchLayout.mode
-    : isDesktopFloating
-      ? 'floating'
-      : 'inline'
-  const placementClass =
-    effectivePlacement === 'bottom-dock'
-      ? joinClass(
-          'helmx-selection-ask-bar--bottom-dock',
-          touchLayout?.useVisualViewportVars ? 'helmx-selection-ask-bar--bottom-dock-vv' : undefined,
-        )
-      : effectivePlacement === 'touch-floating'
-        ? 'helmx-selection-ask-bar--touch-floating'
-        : effectivePlacement === 'floating'
-          ? 'helmx-selection-ask-bar--floating'
-          : 'helmx-selection-ask-bar--inline'
+  const effectivePlacement = touchLayout?.mode ?? (isDesktopFloating ? 'floating' : 'inline')
+  const placementClass = joinClass(
+    `helmx-selection-ask-bar--${effectivePlacement}`,
+    touchLayout?.useVisualViewportVars && 'helmx-selection-ask-bar--bottom-dock-vv',
+  )
   const barStyle = touchLayout
     ? touchLayout.vars
     : isDesktopFloating
@@ -208,7 +188,7 @@ export function SelectionAskBar({
 
   return (
     <div
-      ref={assignBarRef}
+      ref={barRef}
       role="toolbar"
       aria-label={resolveLocalizedText(uiCopy.selectionActions, locale)}
       className={joinClass('helmx-selection-ask-bar', placementClass, visibleActions.length > 0 ? 'helmx-selection-ask-bar--actions' : undefined, className)}

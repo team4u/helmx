@@ -158,13 +158,8 @@ export type BoundaryMatch = (
 export class CancellationTracker {
   private readonly cancellingCounts = new Map<number, number>()
   private readonly boundaryCancels = new Map<string, Promise<void>>()
-  private readonly active: Map<string, ActiveRun>
-  private readonly parentConversationOf: (id: number) => number | undefined
 
-  constructor(options: CancellationTrackerOptions) {
-    this.active = options.active
-    this.parentConversationOf = options.parentConversationOf
-  }
+  constructor(private readonly options: CancellationTrackerOptions) {}
 
   isCancelling(conversationId: number): boolean {
     return this.cancellingCounts.has(conversationId)
@@ -189,20 +184,18 @@ export class CancellationTracker {
   }
 
   private async runBoundaryCancel(key: string, initialBoundarySeeds: readonly number[], match: BoundaryMatch): Promise<void> {
-    const held: number[] = []
     const seeds = new Set<number>()
     const markSeed = (id: number): void => {
       if (seeds.has(id)) return
       seeds.add(id)
       this.cancellingCounts.set(id, (this.cancellingCounts.get(id) ?? 0) + 1)
-      held.push(id)
     }
     for (const seed of initialBoundarySeeds) markSeed(seed)
 
     const parentCache = new Map<number, number | undefined>()
     const parentOf = (id: number): number | undefined => {
       if (!parentCache.has(id)) {
-        try { parentCache.set(id, this.parentConversationOf(id)) } catch { parentCache.set(id, undefined) }
+        try { parentCache.set(id, this.options.parentConversationOf(id)) } catch { parentCache.set(id, undefined) }
       }
       return parentCache.get(id)
     }
@@ -210,21 +203,19 @@ export class CancellationTracker {
     const isWithin = (candidate: number, seed: number): boolean => isAncestorOrSelf(candidate, seed, parentOf)
 
     const aborted = new Set<ActiveRun>()
+    const pending = (run: ActiveRun) => !aborted.has(run) && match(run, isWithin, seeds)
+    const markChildren = (run: ActiveRun) => {
+      for (const childId of run.childConversations) markSeed(childId)
+    }
     try {
       for (let round = 0; round < 64; round++) {
-        let expanded = false
-        for (const run of aborted) {
-          for (const childId of run.childConversations) {
-            if (!seeds.has(childId)) {
-              markSeed(childId)
-              expanded = true
-            }
-          }
-        }
-        const next = [...this.active.values()].filter((r) => !aborted.has(r) && match(r, isWithin, seeds))
-        if (next.length === 0 && !expanded) break
+        // Abort callbacks can publish previously unknown children synchronously.
+        const previousSize = seeds.size
+        aborted.forEach(markChildren)
+        const next = [...this.options.active.values()].filter(pending)
+        if (next.length === 0 && seeds.size === previousSize) break
         for (const run of next) {
-          for (const childId of run.childConversations) markSeed(childId)
+          markChildren(run)
           for (const convId of [run.conversationId, run.carrierConversationId]) {
             if (convId === undefined) continue
             for (const seed of seeds) {
@@ -240,23 +231,21 @@ export class CancellationTracker {
         }
       }
 
-      if (aborted.size > 0 && [...this.active.values()].some((r) => !aborted.has(r) && match(r, isWithin, seeds))) {
+      if (aborted.size > 0 && [...this.options.active.values()].some(pending)) {
         process.stderr.write(`workflow: boundary cancel ${key} reached 64-round cap\n`)
       }
 
       await Promise.all([...aborted].map((r) => r.done))
 
-      for (const run of aborted) {
-        for (const childId of run.childConversations) markSeed(childId)
-      }
-      for (const run of [...this.active.values()].filter((r) => !aborted.has(r) && match(r, isWithin, seeds))) {
-        for (const childId of run.childConversations) markSeed(childId)
+      aborted.forEach(markChildren)
+      for (const run of [...this.options.active.values()].filter(pending)) {
+        markChildren(run)
         run.userAborted = true
         run.abort.abort()
         await run.done
       }
     } finally {
-      for (const id of held) {
+      for (const id of seeds) {
         const count = this.cancellingCounts.get(id) ?? 1
         if (count <= 1) this.cancellingCounts.delete(id)
         else this.cancellingCounts.set(id, count - 1)
@@ -415,6 +404,10 @@ export class RunCoordinatorCore {
     const { repo } = this.deps
     // The execution handle must survive a failed detail write once a child has started.
     return repo.checkpointRun(header, detail, headerFirst).then(() => repo.flush())
+  }
+
+  liveRun(runId: string): ActiveRun | undefined {
+    return this.active.get(runId) ?? this.settling.get(runId)
   }
 
   liveSummaryOf(run: ActiveRun, includeArgs = false): WorkflowRunSummary {
@@ -906,25 +899,20 @@ export class WorkflowService {
   }
 
   findRunHeader(runId: string): RunHeader | undefined {
-    const run = this.core.active.get(runId) ?? this.core.settling.get(runId)
+    const run = this.core.liveRun(runId)
     return run !== undefined ? this.core.headerWithProgress(run) : this.repo.tryGetHeader(runId)
   }
 
   listRuns(): WorkflowRunSummary[] {
-    const seen = new Set<string>()
-    const out: WorkflowRunSummary[] = []
-    for (const active of this.core.active.values()) {
-      seen.add(active.runId)
-      out.push(this.core.liveSummaryOf(active))
-    }
+    const out = Array.from(this.core.active.values(), (run) => this.core.liveSummaryOf(run))
     for (const header of this.repo.listHeaders()) {
-      if (!seen.has(header.id)) out.push(this.repo.summaryOfHeader(header))
+      if (!this.core.active.has(header.id)) out.push(this.repo.summaryOfHeader(header))
     }
     return out.sort((a, b) => b.createdAt - a.createdAt)
   }
 
   getRun(runId: string): WorkflowRunSummary {
-    const active = this.core.active.get(runId) ?? this.core.settling.get(runId)
+    const active = this.core.liveRun(runId)
     if (active !== undefined) return this.core.liveSummaryOf(active, true)
     return this.repo.fullSummaryOf(this.repo.getHeader(runId))
   }
@@ -951,7 +939,7 @@ export class WorkflowService {
   }
 
   async wait(runId: string): Promise<unknown> {
-    const run = this.core.active.get(runId) ?? this.core.settling.get(runId)
+    const run = this.core.liveRun(runId)
     if (run !== undefined) {
       await run.done
       if (run.settleError !== undefined) throw run.settleError
@@ -1001,7 +989,7 @@ export class WorkflowService {
   async syncNodeModel(runId: string, nodeId: string, spec: { model: string; thinkingLevel?: string }): Promise<void> {
     const model = this.redact(spec.model.trim()) || undefined
     const thinking = normalizeWorkflowThinkingLevel(spec.thinkingLevel)
-    const active = this.core.active.get(runId) ?? this.core.settling.get(runId)
+    const active = this.core.liveRun(runId)
     if (active !== undefined) {
       const node = active.progress.orderedNodes().find((candidate) => candidate.id === nodeId)
       if (node === undefined) return
@@ -1089,7 +1077,7 @@ export class WorkflowService {
   }
 
   private assertResumeAvailable(runId: string): void {
-    if (this.core.active.has(runId) || this.core.settling.has(runId)) {
+    if (this.core.liveRun(runId)) {
       throw new HelmxError('conflict', `工作流 ${runId} 仍在运行中`, 409, { runId })
     }
     const existingTakeover = this.repo.getTakenOverBy(runId)

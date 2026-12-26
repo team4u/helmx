@@ -19,7 +19,10 @@ const {
 const { TerminalTitlePopover } = await import('../src/terminal/client/TerminalTitlePopover.tsx')
 const { TerminalWorkspaceScreen } = await import('../src/terminal/client/screen.tsx')
 
-const createMinimalXtermCtors = () => createFakeXtermAddonConstructors().ctors
+const apiDocs = (createdAt: number) => makeScreenDocs([{
+  id: 'term-1', nodeId: 'gpu-1', cwd: '/srv/app', title: 'API Server', presetId: 'agy', model: 'gemini-4-neon-high',
+  tmuxSessionName: 'helmx_api_1', createdAt, signalKind: 'working', attachedClients: 1,
+}])
 
 function HostedScreenShell({ title, multiDocHosted = true, children }: { title: string; multiDocHosted?: boolean; children: React.ReactNode }): React.JSX.Element {
   const [headerTitleSlot, setHeaderTitleSlot] = useState<HTMLSpanElement | null>(null)
@@ -103,10 +106,7 @@ describe('TerminalTitlePopover & topbar title popover', () => {
     const createdAt = Date.UTC(2026, 4, 1, 8, 0, 0), lastActivityAt = Date.UTC(2026, 4, 1, 8, 30, 0)
     const harness = createHarness({
       locale: 'zh-CN',
-      docs: makeScreenDocs([{ id: 'term-1', nodeId: 'gpu-1', cwd: '/srv/app', title: 'API Server', presetId: 'agy', model: 'gemini-4-neon-high', tmuxSessionName: 'helmx_api_1', createdAt }], {
-        attentionCount: 0, attentionTone: 'neutral', hasWorking: true,
-        items: [{ id: 'term-1', processState: 'running', signalKind: 'working', unreadAttention: false, attachedClients: 1 }],
-      }),
+      docs: apiDocs(createdAt),
       onAction: (actionId) =>
         actionId === 'list'
           ? { items: [{ id: 'term-1', processState: 'running', foregroundCommand: 'pnpm test', paneTitle: 'vitest watch', cols: 120, rows: 36, attachedClients: 3, lastActivityAt, nodeOnline: true, agentSignal: { kind: 'working', source: 'output_heuristic', confidence: 'medium', summary: 'Running tests', updatedAt: lastActivityAt } }] }
@@ -116,7 +116,7 @@ describe('TerminalTitlePopover & topbar title popover', () => {
     await withMountedTerminal(
       <HostedScreenShell title="终端" multiDocHosted>
         <TerminalWorkspaceScreen
-          params={{ id: 'term-1' }} inlineDialog xtermCtors={createMinimalXtermCtors()}
+          params={{ id: 'term-1' }} inlineDialog xtermCtors={createFakeXtermAddonConstructors().ctors}
           wsOptionsOverride={offlineWs}
         />
       </HostedScreenShell>,
@@ -152,7 +152,7 @@ describe('TerminalTitlePopover & topbar title popover', () => {
     document.body.innerHTML = ''
     await withMountedTerminal(
       <HostedScreenShell title="终端" multiDocHosted>
-        <TerminalWorkspaceScreen params={{}} inlineDialog xtermCtors={createMinimalXtermCtors()} />
+        <TerminalWorkspaceScreen params={{}} inlineDialog xtermCtors={createFakeXtermAddonConstructors().ctors} />
       </HostedScreenShell>,
       harness,
       async ({ container: overviewHost }) => {
@@ -167,16 +167,13 @@ describe('TerminalTitlePopover & topbar title popover', () => {
   test('split pane (hosted, multiDocHosted: false): header title follows the open terminal instead of the screen name', async () => {
     const harness = createHarness({
       locale: 'zh-CN',
-      docs: makeScreenDocs([{ id: 'term-1', nodeId: 'gpu-1', cwd: '/srv/app', title: 'API Server', presetId: 'agy', model: 'gemini-4-neon-high', tmuxSessionName: 'helmx_api_1', createdAt: 0 }], {
-        attentionCount: 0, attentionTone: 'neutral', hasWorking: true,
-        items: [{ id: 'term-1', processState: 'running', signalKind: 'working', unreadAttention: false, attachedClients: 1 }],
-      }),
+      docs: apiDocs(0),
     })
 
     await withMountedTerminal(
       <HostedScreenShell title="终端" multiDocHosted={false}>
         <TerminalWorkspaceScreen
-          params={{ id: 'term-1' }} isSplit inlineDialog xtermCtors={createMinimalXtermCtors()}
+          params={{ id: 'term-1' }} isSplit inlineDialog xtermCtors={createFakeXtermAddonConstructors().ctors}
           wsOptionsOverride={offlineWs}
         />
       </HostedScreenShell>,

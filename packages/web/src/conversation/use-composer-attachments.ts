@@ -16,21 +16,11 @@ export interface UseComposerAttachmentsOptions {
   disabled?: boolean
 }
 
-export interface UseComposerAttachmentsResult {
-  fileInputRef: React.RefObject<HTMLInputElement | null>
-  dragging: boolean
-  openFilePicker: () => void
-  onPaste: (e: React.ClipboardEvent) => void
-  onDragEnter: (e: React.DragEvent) => void
-  onDragOver: (e: React.DragEvent) => void
-  onDragLeave: (e: React.DragEvent) => void
-  onDrop: (e: React.DragEvent) => void
-  onFileInputChange: (e: React.ChangeEvent<HTMLInputElement>) => void
-}
+export type UseComposerAttachmentsResult = ReturnType<typeof useComposerAttachments>
 
 export function useComposerAttachments({
   onFiles, onDropReferences, onDropArtifacts, onDropRejectedArtifact, disabled = false,
-}: UseComposerAttachmentsOptions): UseComposerAttachmentsResult {
+}: UseComposerAttachmentsOptions) {
   const fileInputRef = useRef<HTMLInputElement | null>(null)
   const dragDepthRef = useRef(0)
   const [dragging, setDragging] = useState(false)

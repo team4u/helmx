@@ -35,7 +35,7 @@ import {
   type AcpStatusDoc,
   type AcpUsage,
 } from './contracts.js'
-import type { AcpMcpStatus } from './session-doc-types.js'
+import type { AcpConversationBinding, AcpMcpStatus } from './session-doc-types.js'
 import {
   buildInitializeParams,
   classifyAcpSoftError,
@@ -76,23 +76,19 @@ export interface AcpPoolOptions {
   probeTimeoutMs?: number
 }
 
-export interface AcpSessionSlot {
-  executionId: string
-  agentId: string
-  conversationId?: number
-  parentConversationId: number
-  nodeId: string
-  cwd: string
+interface SlotTarget {
+  readonly conversationId: number
+  readonly nodeId: string
+  readonly cwd: string
+  onContextOccupancyUpdate?: (occupancy: AcpContextOccupancy) => void
+}
+
+export interface AcpSessionSlot extends SlotTarget {
+  readonly agentId: string
   acpSessionId: string
   transport: AcpJsonRpcTransport
   initInfo: ParsedInitializeInfo
-  hasLiveConfigOptions?: boolean
-  modelConfigOptionId?: string
-  modelOptionValues?: string[]
-  thinkingConfigOptionId?: string
-  currentThinkingValues?: string[]
-  currentModelId?: string
-  currentThinkingValue?: string
+  config?: AcpConfigOptionsState
   availableModes?: AcpSessionModeOption[]
   defaultModeId?: string
   currentModeId?: string
@@ -100,49 +96,30 @@ export interface AcpSessionSlot {
   cleanupLogFile?: () => void
   status: 'running' | 'awaiting_ask' | 'idle'
   lastActiveAt: number
-  dedicated: boolean
-  activeTurnAbort?: AbortController
   tokenHandle?: ScopedProcessTokenHandle
   allowActionsKey?: string
   hadExtraMcpActions?: boolean
-  mcpStatus?: AcpMcpStatus
+  mcpStatus: AcpMcpStatus
   contextOccupancy?: AcpContextOccupancy
-  onContextOccupancyUpdate?: (occupancy: AcpContextOccupancy) => void
 }
 
-export interface AcpFreshSlotOptions {
+interface OpenSlotOptions extends SlotTarget {
   agent: AcpAgentConfig
-  executionId: string
-  conversationId?: number
-  parentConversationId: number
-  nodeId: string
-  cwd: string
+  mcpPlan?: AcpConversationMcpPlan
+  resume?: AcpConversationBinding
   modelOption: AcpModelOption
   thinkingLevel?: string
   isSyntheticDefault?: boolean
-  dedicated: boolean
-  mcpServers: AcpMcpServerHttpSpec[]
   requireMcpHttp?: boolean
-  hubUrlMissing?: boolean
   nestedFromParentConversationId?: number
-  tokenHandle?: ScopedProcessTokenHandle
-  allowActionsKey?: string
-  hadExtraMcpActions?: boolean
   enableFormElicitation?: boolean
-  onContextOccupancyUpdate?: (occupancy: AcpContextOccupancy) => void
   signal?: AbortSignal
-}
-
-export interface AcpColdResumeOptions extends AcpFreshSlotOptions {
-  acpSessionId: string
-  expectedMcpConnected: boolean
 }
 
 export interface AcpTurnRunOptions {
   slot: AcpSessionSlot
   agent: AcpAgentConfig
   promptBlocks: Array<Record<string, unknown>>
-  parentConversationId: number
   signal?: AbortSignal
   steerCancelSignal?: AbortSignal
   isReadOnly?: () => boolean
@@ -157,10 +134,8 @@ export interface AcpTurnRunOptions {
 
 export interface AcpTurnRunResult {
   text: string
-  thoughtSummary?: string
   rawToolCalls: AcpRawToolCallState[]
   usage?: AcpUsage
-  stopReason?: string
   cancelledForSteer?: boolean
   slotSurvived?: boolean
 }
@@ -212,7 +187,7 @@ export class AcpProcessPool {
   private readonly idleSweepIntervalMs: number
   private readonly probeTimeoutMs: number
 
-  private readonly slots = new Map<string, AcpSessionSlot>()
+  private readonly slots = new Map<number, AcpSessionSlot>()
   private readonly inFlightExecutions = new Set<string>()
   private readonly openingByAgent = new Map<string, number>()
   private readonly capacityWaiters = new Map<string, Set<AcpCapacityWaiter>>()
@@ -268,7 +243,7 @@ export class AcpProcessPool {
   liveTasks(): string[] {
     const active = new Set<string>()
     for (const slot of this.slots.values()) {
-      if (isSlotActive(slot)) active.add(`acp:${slot.executionId}`)
+      if (isSlotActive(slot)) active.add(`acp:${conversationSlotExecutionId(slot.conversationId)}`)
     }
     for (const execId of this.inFlightExecutions) active.add(`acp:${execId}`)
     return [...active]
@@ -277,34 +252,25 @@ export class AcpProcessPool {
   nodeBusyReason(nodeId: string): string | undefined {
     for (const slot of this.slots.values()) {
       if (slot.nodeId === nodeId && isSlotActive(slot)) {
-        return `ACP execution ${slot.executionId} is active on node ${nodeId}`
+        return `ACP execution ${conversationSlotExecutionId(slot.conversationId)} is active on node ${nodeId}`
       }
     }
     return undefined
   }
 
-  private counts(agentId?: string): AcpAgentStatusCounts {
+  counts(agentId?: string): AcpAgentStatusCounts {
     const counts = { active: 0, idle: 0 }
-    for (const [id, opening] of this.openingByAgent) {
-      if (agentId === undefined || id === agentId) counts.active += opening
-    }
+    if (agentId === undefined) {
+      for (const opening of this.openingByAgent.values()) counts.active += opening
+    } else counts.active = this.openingByAgent.get(agentId) ?? 0
     for (const slot of this.slots.values()) {
       if (agentId === undefined || slot.agentId === agentId) counts[isSlotActive(slot) ? 'active' : 'idle'] += 1
     }
     return counts
   }
 
-  countsForAgent(agentId: string): AcpAgentStatusCounts {
-    return this.counts(agentId)
-  }
-
-  totalCounts(): { activeExecutions: number; warmIdleProcesses: number } {
-    const { active, idle } = this.counts()
-    return { activeExecutions: active, warmIdleProcesses: idle }
-  }
-
   hasActiveExecutionsForAgent(agentId: string): boolean {
-    return this.countsForAgent(agentId).active > 0 || this.capacityWaiters.has(agentId)
+    return this.capacityWaiters.has(agentId) || this.counts(agentId).active > 0
   }
 
   registerSecretRedaction(storeKey: string, value: string): void {
@@ -407,18 +373,13 @@ export class AcpProcessPool {
   }
 
   async handleConversationDeleted(conversationId: number): Promise<void> {
-    for (const slot of [...this.slots.values()]) {
-      if (slot.parentConversationId === conversationId || slot.conversationId === conversationId) this.destroySlot(slot)
-    }
+    const slot = this.getConversationSlot(conversationId)
+    if (slot) this.destroySlot(slot)
     this.publishStatus()
   }
 
-  getSlot(executionId: string): AcpSessionSlot | undefined {
-    return this.slots.get(executionId)
-  }
-
   getConversationSlot(conversationId: number): AcpSessionSlot | undefined {
-    return this.slots.get(conversationSlotExecutionId(conversationId))
+    return this.slots.get(conversationId)
   }
 
   claimWarmSlot(slot: AcpSessionSlot): void {
@@ -428,7 +389,7 @@ export class AcpProcessPool {
   }
 
   markSlotIdle(slot: AcpSessionSlot): void {
-    if (this.slots.get(slot.executionId) !== slot || slot.transport.isClosed) return
+    if (this.slots.get(slot.conversationId) !== slot || slot.transport.isClosed) return
     this.setSlotIdle(slot)
     this.notifyCapacityWaiters(slot.agentId)
   }
@@ -452,17 +413,9 @@ export class AcpProcessPool {
     return false
   }
 
-  nonEvictableCountForAgent(agentId: string): number {
-    let busy = this.openingByAgent.get(agentId) ?? 0
-    for (const slot of this.slots.values()) {
-      if (slot.agentId === agentId && (slot.status !== 'idle' || slot.dedicated)) busy += 1
-    }
-    return busy
-  }
-
   assertNestedSpawnCapacity(agent: AcpAgentConfig, parentConversationId: number): void {
     if (!this.hasActiveSlotInAncestorChain(parentConversationId, agent.id)) return
-    const busyCount = this.nonEvictableCountForAgent(agent.id)
+    const busyCount = this.counts(agent.id).active
     if (busyCount + 1 > agent.maxConcurrentSessions) {
       throw new HelmxError(
         'acp_nested_capacity_risk',
@@ -675,24 +628,6 @@ export class AcpProcessPool {
   // Session Open / Cold Resume / Prompt Execution
   // -------------------------------------------------------------------------
 
-  async openFreshSlot(opts: AcpFreshSlotOptions): Promise<AcpSessionSlot> {
-    return this.openSlot(opts)
-  }
-
-  async openColdResumedSlot(opts: AcpColdResumeOptions): Promise<AcpSessionSlot> {
-    const persistedSessionId = opts.acpSessionId.trim()
-    if (!persistedSessionId) {
-      opts.tokenHandle?.dispose()
-      throw new HelmxError(
-        'acp_session_unresumable',
-        `ACP execution '${opts.executionId}' has no persisted acpSessionId and cannot be resumed`,
-        409,
-        { executionId: opts.executionId },
-      )
-    }
-    return this.openSlot(opts, { sessionId: persistedSessionId, expectedMcpConnected: opts.expectedMcpConnected })
-  }
-
   async applyModelAndThinking(
     slot: AcpSessionSlot,
     modelOption: AcpModelOption,
@@ -703,30 +638,28 @@ export class AcpProcessPool {
     const request = (method: string, params: Record<string, unknown>) =>
       slot.transport.request(method, { sessionId: slot.acpSessionId, ...params }, { timeoutMs: ACP_PIPE_OPEN_TIMEOUT_MS, signal })
 
-    const setConfigOption = async (configId: string, value: string): Promise<boolean> =>
+    const setConfigOption = async (configId: string, value: string) =>
       this.applyConfigOptionsUpdate(slot, await request('session/set_config_option', { configId, value }))
 
     const setModelViaConfigOrLegacy = async (modelId: string, preferSetModel = false): Promise<void> => {
-      const viaConfig = () => setConfigOption(slot.modelConfigOptionId ?? 'model', modelId)
+      const viaConfig = () => setConfigOption(slot.config?.modelConfigOptionId ?? 'model', modelId)
       const viaModel = async () => this.applyConfigOptionsUpdate(slot, await request('session/set_model', { modelId }))
-      const configFirst = !preferSetModel && Boolean(slot.modelConfigOptionId)
-      let updated: boolean
+      const configFirst = !preferSetModel && Boolean(slot.config?.modelConfigOptionId)
       try {
-        updated = await (configFirst ? viaConfig() : viaModel())
+        await (configFirst ? viaConfig() : viaModel())
       } catch (err) {
         if (!isMethodNotFoundError(err)) throw err
-        updated = await (configFirst ? viaModel() : viaConfig())
+        await (configFirst ? viaModel() : viaConfig())
       }
-      if (!updated) slot.currentModelId = modelId
     }
 
     const applyLiveThoughtLevel = async (requestedEffort: string): Promise<void> => {
-      const values = slot.currentThinkingValues
+      const values = slot.config?.thinkingValues
       if (!values?.length) return
       const resolved = closestEffort(requestedEffort, values)
       if (!resolved) return
-      const configId = slot.thinkingConfigOptionId ?? modelOption.thinkingOptionId ?? 'thought_level'
-      if (!(await setConfigOption(configId, resolved))) slot.currentThinkingValue = resolved
+      const configId = slot.config?.thinkingConfigOptionId ?? modelOption.thinkingOptionId ?? 'thought_level'
+      await setConfigOption(configId, resolved)
     }
 
     const trimmedThinking = thinkingLevel?.trim() ?? ''
@@ -735,8 +668,8 @@ export class AcpProcessPool {
 
     if (isSyntheticDefault) {
       if (hasRequestedThinking) {
-        if (slot.hasLiveConfigOptions) await applyLiveThoughtLevel(trimmedThinking)
-        else await setConfigOption(modelOption.thinkingOptionId ?? slot.thinkingConfigOptionId ?? 'thought_level', trimmedThinking)
+        if (slot.config) await applyLiveThoughtLevel(trimmedThinking)
+        else await setConfigOption(modelOption.thinkingOptionId ?? 'thought_level', trimmedThinking)
       }
       return
     }
@@ -751,9 +684,9 @@ export class AcpProcessPool {
       return ai === bi ? 0 : ai === -1 ? 1 : bi === -1 ? -1 : ai - bi
     })
     const selectVariant = async (variant: string, base: string, effort: string, locked: boolean) => {
-      const live = slot.modelOptionValues
+      const live = slot.config?.modelOptionValues
       if (live?.includes(variant)) return setModelViaConfigOrLegacy(variant)
-      if (!live?.includes(base)) return setModelViaConfigOrLegacy(variant, locked || Boolean(live?.length) || !slot.modelConfigOptionId)
+      if (!live?.includes(base)) return setModelViaConfigOrLegacy(variant, locked || Boolean(live?.length) || !slot.config?.modelConfigOptionId)
       await setModelViaConfigOrLegacy(base)
       await applyLiveThoughtLevel(effort)
     }
@@ -768,11 +701,11 @@ export class AcpProcessPool {
     // Bare model without inline suffix or `effortModelIds`.
     await setModelViaConfigOrLegacy(modelOption.id)
     if (!hasRequestedThinking) return
-    if (slot.hasLiveConfigOptions) {
+    if (slot.config) {
       await applyLiveThoughtLevel(trimmedThinking)
     } else if (modelOption.supportedThinkingValues?.length) {
       const resolved = closestEffort(trimmedThinking, modelOption.supportedThinkingValues) ?? trimmedThinking
-      await setConfigOption(modelOption.thinkingOptionId ?? slot.thinkingConfigOptionId ?? 'thought_level', resolved)
+      await setConfigOption(modelOption.thinkingOptionId ?? 'thought_level', resolved)
     }
   }
 
@@ -795,12 +728,11 @@ export class AcpProcessPool {
 
   async runSessionPrompt(opts: AcpTurnRunOptions): Promise<AcpTurnRunResult> {
     const { slot, agent } = opts
-    const turnAbort = new AbortController()
-    slot.activeTurnAbort = turnAbort
+    const slotIsLive = () => !slot.transport.isClosed && this.slots.get(slot.conversationId) === slot
+    const executionId = conversationSlotExecutionId(slot.conversationId)
     this.claimWarmSlot(slot)
 
     let assistantText = ''
-    let thoughtText = ''
     const toolCallsById = new Map<string, AcpRawToolCallState>()
     let settledUsage: AcpUsage | undefined
     const { signal, steerCancelSignal } = opts
@@ -809,7 +741,7 @@ export class AcpProcessPool {
     let cancelKind: 'abort' | 'steer' | undefined
     let promptSettled = false
     let closeError: Error | undefined
-    const abortError = () => new HelmxError('aborted', `ACP execution '${slot.executionId}' aborted`, 499, { executionId: slot.executionId })
+    const abortError = () => new HelmxError('aborted', `ACP execution '${executionId}' aborted`, 499, { executionId })
     const requestCancellation = (kind: 'abort' | 'steer'): void => {
       if (kind === 'steer' && (cancelKind || promptSettled)) return
       const first = cancelKind === undefined
@@ -820,7 +752,6 @@ export class AcpProcessPool {
     const cancelForSteer = () => requestCancellation('steer')
     signal?.addEventListener('abort', abort, { once: true })
     steerCancelSignal?.addEventListener('abort', cancelForSteer, { once: true })
-    turnAbort.signal.addEventListener('abort', abort, { once: true })
 
     slot.transport.setHandlers({
       onNotification: (method, params) => {
@@ -840,7 +771,6 @@ export class AcpProcessPool {
         } else if (kind === 'agent_thought_chunk' || kind === 'thought_chunk') {
           const text = extractChunkText(update)
           if (text !== '') {
-            thoughtText += text
             slot.lastActiveAt = Date.now()
             opts.onThinkingDelta?.(text)
           }
@@ -889,7 +819,7 @@ export class AcpProcessPool {
         return handleAcpInboundRequest(method, params, {
           host: this.ctx.host,
           agentId: agent.id,
-          parentConversationId: opts.parentConversationId,
+          parentConversationId: slot.conversationId,
           approvalMode: agent.approvalMode,
           ...(opts.isReadOnly !== undefined ? { isReadOnly: opts.isReadOnly } : {}),
           onEnterAsk: (permissionReq) => {
@@ -933,12 +863,9 @@ export class AcpProcessPool {
 
     try {
       if (signal?.aborted) throw abortError()
-      const slotIsLive = () => !slot.transport.isClosed && this.slots.get(slot.executionId) === slot
       if (steerCancelSignal?.aborted) {
         cancelForSteer()
-        if (slotIsLive()) this.setSlotIdle(slot)
-        else this.publishStatus()
-        return { text: '', rawToolCalls: [], stopReason: 'cancelled', cancelledForSteer: true, slotSurvived: slotIsLive() }
+        return { text: '', rawToolCalls: [], cancelledForSteer: true, slotSurvived: slotIsLive() }
       }
 
       const prompt = slot.transport.request('session/prompt', { sessionId: slot.acpSessionId, prompt: opts.promptBlocks }).then(
@@ -948,15 +875,13 @@ export class AcpProcessPool {
       opts.onPromptDispatched?.()
       let outcome = await Promise.race([prompt, cancellation])
       if (closeError) throw closeError
-      let slotSurvived: boolean | undefined
       if (cancelKind) {
         slot.transport.notify('session/cancel', { sessionId: slot.acpSessionId })
         if (outcome === undefined) {
           outcome = await drainUntil(prompt, this.cancelDrainMs)
         }
         if (cancelKind === 'abort') throw abortError()
-        slotSurvived = outcome !== undefined && slotIsLive()
-        if (!slotSurvived) this.destroySlot(slot)
+        if (outcome === undefined || !slotIsLive()) this.destroySlot(slot)
       } else if (outcome && !outcome.ok) {
         throw outcome.error instanceof Error ? outcome.error : new Error(String(outcome.error))
       }
@@ -976,61 +901,34 @@ export class AcpProcessPool {
         }
       }
 
-      const baseResult: AcpTurnRunResult = {
-        text: assistantText,
-        ...(thoughtText !== '' ? { thoughtSummary: thoughtText } : {}),
-        rawToolCalls: [...toolCallsById.values()],
-        ...(settledUsage !== undefined ? { usage: settledUsage } : {}),
-      }
-
-      if (cancelKind === 'steer') {
-        if (slotSurvived) this.setSlotIdle(slot)
-        else this.publishStatus()
-        return {
-          ...baseResult,
-          stopReason: typeof respObj['stopReason'] === 'string' ? respObj['stopReason'] : 'cancelled',
-          cancelledForSteer: true,
-          slotSurvived,
-        }
-      }
+      const result = { text: assistantText, rawToolCalls: [...toolCallsById.values()], usage: settledUsage }
+      if (cancelKind === 'steer') return { ...result, cancelledForSteer: true, slotSurvived: outcome !== undefined && slotIsLive() }
 
       const softErr = classifyAcpSoftError(assistantText, settledUsage, slot.logFilePath, (t) => this.ctx.host.redact(t))
       if (softErr) {
         throw new HelmxError(softErr.errorCode, softErr.message, softErr.errorCode === 'acp_auth_required' ? 401 : 502, {
-          executionId: slot.executionId,
+          executionId,
           agentId: agent.id,
           ...(softErr.sessionInvalidated ? { sessionInvalidated: true } : {}),
         })
       }
 
-      this.setSlotIdle(slot)
-      return {
-        ...baseResult,
-        ...(typeof respObj['stopReason'] === 'string' ? { stopReason: respObj['stopReason'] } : {}),
-      }
+      return result
     } catch (err) {
-      const isAbortErr = cancelKind === 'abort' || (err instanceof HelmxError && err.code === 'aborted')
-      if (!slot.transport.isClosed && !isAbortErr && !isAcpSessionInvalidatedError(err)) {
-        this.setSlotIdle(slot)
-      } else {
+      if (slot.transport.isClosed || cancelKind === 'abort' || (err instanceof HelmxError && err.code === 'aborted') || isAcpSessionInvalidatedError(err)) {
         this.destroySlot(slot)
-        this.publishStatus()
       }
       throw err
     } finally {
-      slot.activeTurnAbort = undefined
+      if (slotIsLive()) this.setSlotIdle(slot)
+      else this.publishStatus()
       signal?.removeEventListener('abort', abort)
       steerCancelSignal?.removeEventListener('abort', cancelForSteer)
-      turnAbort.signal.removeEventListener('abort', abort)
       if (!slot.transport.isClosed) {
         this.installIdleSlotHandlers(slot)
         if (!isSlotActive(slot) && cancelKind !== 'steer') this.notifyCapacityWaiters(slot.agentId)
       }
     }
-  }
-
-  abortSlot(executionId: string): void {
-    this.slots.get(executionId)?.activeTurnAbort?.abort()
   }
 
   // -------------------------------------------------------------------------
@@ -1067,47 +965,55 @@ export class AcpProcessPool {
     throw new HelmxError('acp_auth_failed', `ACP authentication failed: ${this.ctx.host.redact(errorMessageOf(lastErr))}`, 502)
   }
 
-  private async openSlot(
-    params: AcpFreshSlotOptions,
-    resume?: { sessionId: string; expectedMcpConnected: boolean },
-  ): Promise<AcpSessionSlot> {
+  async openSlot(params: OpenSlotOptions): Promise<AcpSessionSlot> {
+    const { agent, cwd, nodeId, conversationId, signal, mcpPlan, resume } = params
+    const executionId = conversationSlotExecutionId(conversationId)
+    let tokenHandle: ScopedProcessTokenHandle | undefined
     let openingReserved = false
     const releaseOpening = (notifyWaiters: boolean): void => {
       if (!openingReserved) return
       openingReserved = false
-      const next = (this.openingByAgent.get(params.agent.id) ?? 1) - 1
-      if (next <= 0) this.openingByAgent.delete(params.agent.id)
-      else this.openingByAgent.set(params.agent.id, next)
-      if (notifyWaiters) this.notifyCapacityWaiters(params.agent.id)
+      const next = (this.openingByAgent.get(agent.id) ?? 1) - 1
+      if (next <= 0) this.openingByAgent.delete(agent.id)
+      else this.openingByAgent.set(agent.id, next)
+      if (notifyWaiters) this.notifyCapacityWaiters(agent.id)
     }
 
     let transport: AcpJsonRpcTransport | undefined
     let cleanupLogFile: (() => void) | undefined
     try {
-      await this.acquireOpeningCapacity(params.agent, {
-        nestedFromParentConversationId: params.nestedFromParentConversationId,
-        signal: params.signal,
-      })
+      const mcpServers: AcpMcpServerHttpSpec[] = []
+      if (mcpPlan?.hubUrl !== undefined && mcpPlan.allowActions.length) {
+        tokenHandle = this.ctx.host.issueScopedProcessToken({
+          nodeId, conversationId, principal: `plugin:builtin:acp:conv:${conversationId}`, allowActions: mcpPlan.allowActions,
+        })
+        mcpServers.push(buildMcpHttpSpec(mcpPlan.hubUrl, tokenHandle.token))
+      }
+      const sessionId = resume?.acpSessionId.trim()
+      if (resume && !sessionId) {
+        throw new HelmxError('acp_session_unresumable', `ACP execution '${executionId}' has no persisted acpSessionId and cannot be resumed`, 409, { executionId })
+      }
+      await this.acquireOpeningCapacity(agent, params)
       openingReserved = true
-      if (params.signal?.aborted) {
-        throw new HelmxError('aborted', `ACP slot open aborted for agent '${params.agent.id}'`, 499, { agentId: params.agent.id })
+      if (signal?.aborted) {
+        throw new HelmxError('aborted', `ACP slot open aborted for agent '${agent.id}'`, 499, { agentId: agent.id })
       }
 
       const launch = prepareAcpLaunch({
-        command: params.agent.command,
-        args: params.agent.args,
-        env: params.agent.env,
-        secretEnv: await this.loadAgentSecrets(params.agent),
-        nodeId: params.nodeId,
+        command: agent.command,
+        args: agent.args,
+        env: agent.env,
+        secretEnv: await this.loadAgentSecrets(agent),
+        nodeId,
         dataDir: this.ctx.dataDir,
-        logKey: params.executionId,
+        logKey: executionId,
       })
       cleanupLogFile = launch.cleanupLogFile
       transport = await this.openAcpTransport(launch, {
-        nodeId: params.nodeId,
-        cwd: params.cwd,
+        nodeId,
+        cwd,
         timeoutMs: ACP_PIPE_OPEN_TIMEOUT_MS,
-        signal: params.signal,
+        signal,
       })
 
       let openOccupancy: AcpContextOccupancy | undefined
@@ -1125,26 +1031,27 @@ export class AcpProcessPool {
         },
       })
 
-      const initInfo = await this.initializeTransport(transport, ACP_PIPE_OPEN_TIMEOUT_MS, params.signal, {
+      const initInfo = await this.initializeTransport(transport, ACP_PIPE_OPEN_TIMEOUT_MS, signal, {
         enableFormElicitation: params.enableFormElicitation === true,
       })
       if (params.requireMcpHttp && !initInfo.supportsMcpHttp) {
         throw new HelmxError(
           'acp_mcp_http_unsupported',
-          `ACP agent '${params.agent.id}' does not advertise agentCapabilities.mcpCapabilities.http = true`,
+          `ACP agent '${agent.id}' does not advertise agentCapabilities.mcpCapabilities.http = true`,
           400,
-          { agentId: params.agent.id },
+          { agentId: agent.id },
         )
       }
 
-      const useMcp = params.mcpServers.length > 0 && initInfo.supportsMcpHttp
-      const tokenHandle = useMcp ? params.tokenHandle : undefined
-      if (!useMcp) params.tokenHandle?.dispose()
-      const mcpStatus: AcpMcpStatus = !initInfo.supportsMcpHttp ? 'unsupported' : params.hubUrlMissing ? 'hub_url_missing' : useMcp ? 'mounted' : 'unsupported'
+      const useMcp = mcpServers.length > 0 && initInfo.supportsMcpHttp
+      if (!useMcp && tokenHandle) {
+        tokenHandle.dispose()
+        tokenHandle = undefined
+      }
+      const mcpStatus: AcpMcpStatus = !initInfo.supportsMcpHttp ? 'unsupported' : mcpPlan?.hubUrlMissing ? 'hub_url_missing' : useMcp ? 'mounted' : 'unsupported'
 
-      const { executionId, agent, cwd, signal } = params
       // The routing decision compared the previous connection's session context.
-      if (resume && resume.expectedMcpConnected !== useMcp) {
+      if (resume && (resume.mcpStatus === 'mounted') !== useMcp) {
         throw new HelmxError('acp_session_unresumable', 'ACP MCP connection changed since the session opened', 409)
       }
       if (resume && !initInfo.resumable && !initInfo.loadable) {
@@ -1156,65 +1063,48 @@ export class AcpProcessPool {
         )
       }
       const raw = await this.openSession(
-        transport, initInfo, cwd, useMcp ? params.mcpServers : [], { timeoutMs: ACP_PIPE_OPEN_TIMEOUT_MS, signal },
-        resume && { sessionId: resume.sessionId, executionId },
+        transport, initInfo, cwd, useMcp ? mcpServers : [], { timeoutMs: ACP_PIPE_OPEN_TIMEOUT_MS, signal },
+        sessionId ? { sessionId, executionId } : undefined,
       )
       const catalog = parseSessionOpenResult(raw, initInfo.initModels)
-      const acpSessionId = catalog.sessionId || resume?.sessionId
+      const acpSessionId = catalog.sessionId || sessionId
       if (!acpSessionId) {
         throw new HelmxError('acp_protocol_error', `ACP agent '${agent.id}' returned empty sessionId from session/new`, 502)
       }
-      const defaultModeId = resolveDefaultSessionModeId(catalog.availableModes, catalog.currentModeId)
-      const config = catalog.hasConfigOptions ? catalog.configOptionsState : undefined
-      const modelConfigOptionId = config?.modelConfigOptionId ?? catalog.modelConfigOptionId
-      const thinkingConfigOptionId = config?.thinkingConfigOptionId ?? catalog.thinkingConfigOptionId
-      const currentModelId = config?.currentModelId ?? catalog.currentModelId
-
       const slot: AcpSessionSlot = {
-        executionId: params.executionId,
-        agentId: params.agent.id,
-        ...(params.conversationId !== undefined ? { conversationId: params.conversationId } : {}),
-        parentConversationId: params.parentConversationId,
-        nodeId: params.nodeId,
-        cwd: params.cwd,
+        agentId: agent.id,
+        conversationId,
+        nodeId,
+        cwd,
         acpSessionId,
         transport,
         initInfo,
-        ...(catalog.hasConfigOptions ? { hasLiveConfigOptions: true } : {}),
-        ...(modelConfigOptionId ? { modelConfigOptionId } : {}),
-        ...(config?.modelOptionValues !== undefined ? { modelOptionValues: config.modelOptionValues } : {}),
-        ...(thinkingConfigOptionId ? { thinkingConfigOptionId } : {}),
-        ...(config?.thinkingValues !== undefined ? { currentThinkingValues: config.thinkingValues } : {}),
-        ...(currentModelId ? { currentModelId } : {}),
-        ...(config?.currentThinkingValue !== undefined ? { currentThinkingValue: config.currentThinkingValue } : {}),
-        ...(catalog.availableModes !== undefined ? { availableModes: catalog.availableModes } : {}),
-        ...(defaultModeId !== undefined ? { defaultModeId } : {}),
-        ...(catalog.currentModeId !== undefined ? { currentModeId: catalog.currentModeId } : {}),
-        ...(launch.logFilePath ? { logFilePath: launch.logFilePath } : {}),
-        ...(cleanupLogFile ? { cleanupLogFile } : {}),
+        config: catalog.hasConfigOptions ? catalog.configOptionsState : undefined,
+        availableModes: catalog.availableModes,
+        defaultModeId: resolveDefaultSessionModeId(catalog.availableModes, catalog.currentModeId),
+        currentModeId: catalog.currentModeId,
+        logFilePath: launch.logFilePath,
+        cleanupLogFile,
         status: 'running',
         lastActiveAt: Date.now(),
-        dedicated: params.dedicated,
-        ...(tokenHandle !== undefined ? { tokenHandle } : {}),
-        ...(params.allowActionsKey !== undefined ? { allowActionsKey: params.allowActionsKey } : {}),
-        ...(params.hadExtraMcpActions === true ? { hadExtraMcpActions: true } : {}),
+        tokenHandle,
+        allowActionsKey: mcpPlan?.allowActionsKey,
+        hadExtraMcpActions: mcpPlan?.hadExtraMcpActions,
         mcpStatus,
-        ...(openOccupancy !== undefined ? { contextOccupancy: openOccupancy } : {}),
-        ...(params.onContextOccupancyUpdate !== undefined ? { onContextOccupancyUpdate: params.onContextOccupancyUpdate } : {}),
+        contextOccupancy: openOccupancy,
+        onContextOccupancyUpdate: params.onContextOccupancyUpdate,
       }
-      if (!slot.hasLiveConfigOptions && openConfigOptionsRaw !== undefined) {
-        this.applyConfigOptionsUpdate(slot, openConfigOptionsRaw)
-      }
+      if (!slot.config && openConfigOptionsRaw) this.applyConfigOptionsUpdate(slot, openConfigOptionsRaw)
       this.installIdleSlotHandlers(slot)
 
-      await this.applyModelAndThinking(slot, params.modelOption, params.thinkingLevel, params.signal, params.isSyntheticDefault === true)
-      this.slots.set(params.executionId, slot)
+      await this.applyModelAndThinking(slot, params.modelOption, params.thinkingLevel, signal, params.isSyntheticDefault === true)
+      this.slots.set(conversationId, slot)
       releaseOpening(false)
       this.publishStatus()
       return slot
     } catch (err) {
       releaseOpening(true)
-      params.tokenHandle?.dispose()
+      tokenHandle?.dispose()
       transport?.close()
       cleanupLogFile?.()
       throw err
@@ -1279,7 +1169,7 @@ export class AcpProcessPool {
     const openingCount = this.openingByAgent.get(agentId) ?? 0
     const needed = agentSlots.length + openingCount - agent.maxConcurrentSessions + 1
     if (needed > 0) {
-      const idle = agentSlots.filter((s) => s.status === 'idle' && !s.dedicated).sort((a, b) => a.lastActiveAt - b.lastActiveAt)
+      const idle = agentSlots.filter((s) => s.status === 'idle').sort((a, b) => a.lastActiveAt - b.lastActiveAt)
       if (idle.length < needed) return false
       for (const slot of idle.slice(0, needed)) this.destroySlot(slot, { notifyWaiters: false })
     }
@@ -1394,33 +1284,10 @@ export class AcpProcessPool {
     }
   }
 
-  mintConversationMcpSpec(
-    conversationId: number,
-    nodeId: string,
-    plan: AcpConversationMcpPlan,
-  ): { mcpServers: AcpMcpServerHttpSpec[]; tokenHandle?: ScopedProcessTokenHandle } {
-    if (plan.hubUrl === undefined || plan.allowActions.length === 0) return { mcpServers: [] }
-    const tokenHandle = this.ctx.host.issueScopedProcessToken({
-      nodeId,
-      principal: `plugin:builtin:acp:conv:${conversationId}`,
-      conversationId,
-      allowActions: plan.allowActions,
-    })
-    return { mcpServers: [buildMcpHttpSpec(plan.hubUrl, tokenHandle.token)], tokenHandle }
-  }
-
-  private applyConfigOptionsUpdate(slot: AcpSessionSlot, raw: unknown): boolean {
-    const state = extractConfigOptionsState(raw)
-    if (state === undefined) return false
-    if (!slot.hasLiveConfigOptions && !extractRawConfigArray(raw)?.length) return false
-    slot.hasLiveConfigOptions = true
-    slot.modelConfigOptionId = state.modelConfigOptionId
-    slot.modelOptionValues = state.modelOptionValues
-    slot.thinkingConfigOptionId = state.thinkingConfigOptionId
-    slot.currentThinkingValues = state.thinkingValues
-    slot.currentModelId = state.currentModelId
-    slot.currentThinkingValue = state.currentThinkingValue
-    return true
+  private applyConfigOptionsUpdate(slot: AcpSessionSlot, raw: unknown): void {
+    const options = extractRawConfigArray(raw)
+    // An empty list clears an existing live configuration, but cannot establish one.
+    if (options && (options.length || slot.config)) slot.config = extractConfigOptionsState(options)
   }
 
   private recordSlotContextOccupancy(slot: AcpSessionSlot, occupancy: AcpContextOccupancy): void {
@@ -1462,7 +1329,7 @@ export class AcpProcessPool {
   }
 
   private retireClosedSlot(slot: AcpSessionSlot): void {
-    if (this.slots.get(slot.executionId) !== slot) return
+    if (this.slots.get(slot.conversationId) !== slot) return
     this.releaseSlot(slot, false)
     this.publishStatus()
     this.notifyCapacityWaiters(slot.agentId)
@@ -1474,8 +1341,8 @@ export class AcpProcessPool {
   }
 
   private releaseSlot(slot: AcpSessionSlot, closeTransport: boolean): void {
-    const current = this.slots.get(slot.executionId) === slot
-    if (current) this.slots.delete(slot.executionId)
+    const current = this.slots.get(slot.conversationId) === slot
+    if (current) this.slots.delete(slot.conversationId)
     if (closeTransport) slot.transport.close()
     this.releaseSlotResources(slot)
     if (current) this.onSlotClosed?.(slot)

@@ -3,20 +3,14 @@
  * (`textarea.composer-textarea[data-composer-draft-managed="true"]`) across `@helmx/web` tests.
  */
 import { act } from 'react'
-import { waitForCondition } from './dom-harness.js'
+import { setNativeControlValue, waitForCondition } from './dom-harness.js'
 
 const COMPOSER_EDITABLE_SELECTOR = 'textarea.composer-textarea[data-composer-draft-managed="true"]'
 
-function setNativeTextareaValue(ta: HTMLTextAreaElement, value: string): void {
-  const proto = Object.getPrototypeOf(ta) as HTMLTextAreaElement | null
-  const descriptor =
-    (proto !== null ? Object.getOwnPropertyDescriptor(proto, 'value') : undefined) ??
-    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')
-  if (descriptor?.set !== undefined) {
-    descriptor.set.call(ta, value)
-  } else {
-    ta.value = value
-  }
+function focusTextarea(el: HTMLElement): HTMLTextAreaElement {
+  if (!(el instanceof HTMLTextAreaElement)) throw new Error('Expected composer HTMLTextAreaElement')
+  el.focus()
+  return el
 }
 
 /** Find a mounted composer textarea within `container`. */
@@ -48,38 +42,27 @@ export function readComposerText(el: HTMLElement): string {
 
 /** Replace the entire composer textarea value and fire an input event for React. */
 export function setComposerText(el: HTMLElement, text: string): void {
-  if (!(el instanceof HTMLTextAreaElement)) {
-    throw new Error('Expected composer HTMLTextAreaElement')
-  }
-  el.focus()
-  setNativeTextareaValue(el, text)
-  el.setSelectionRange(text.length, text.length)
-  el.dispatchEvent(new Event('input', { bubbles: true }))
+  setNativeControlValue(focusTextarea(el), text, { setSelectionRange: true })
 }
 
 /** Insert plain text at the current textarea selection and fire an input event for React. */
 export function appendComposerText(el: HTMLElement, text: string): void {
-  if (!(el instanceof HTMLTextAreaElement)) {
-    throw new Error('Expected composer HTMLTextAreaElement')
-  }
-  el.focus()
+  const textarea = focusTextarea(el)
   if (text === '') return
-  const start = el.selectionStart ?? el.value.length
-  const end = el.selectionEnd ?? start
-  const next = `${el.value.slice(0, start)}${text}${el.value.slice(end)}`
-  const caret = start + text.length
-  setNativeTextareaValue(el, next)
-  el.setSelectionRange(caret, caret)
-  el.dispatchEvent(new Event('input', { bubbles: true }))
+  const { value, selectionStart, selectionEnd } = textarea
+  const next = value.slice(0, selectionStart) + text + value.slice(selectionEnd)
+  // Mid-string completions need the new caret before React processes the input event.
+  const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')?.set
+  if (setter) setter.call(textarea, next)
+  else textarea.value = next
+  const caret = selectionStart + text.length
+  textarea.setSelectionRange(caret, caret)
+  textarea.dispatchEvent(new Event('input', { bubbles: true }))
 }
 
 /** Focus the textarea and set its selection range by character offset. */
 export function setComposerSelection(el: HTMLElement, startOffset: number, endOffset = startOffset): void {
-  if (!(el instanceof HTMLTextAreaElement)) {
-    throw new Error('Expected composer HTMLTextAreaElement')
-  }
-  el.focus()
-  el.setSelectionRange(startOffset, endOffset)
+  focusTextarea(el).setSelectionRange(startOffset, endOffset)
 }
 
 /** Async act wrapper for `setComposerText`. */

@@ -10,23 +10,17 @@ import type { SqliteMirrorQueue } from './write-queue.js'
 
 export class SeqRepo {
   private eventSeq = 0
-  /** Coalesced target value for in-queue `helmx_seq` flushes (updated in place before the queued task starts). */
-  private pendingEventSeq: number | undefined = undefined
   private seqFlushQueued = false
   private ftsSchemaVersion = 0
 
   constructor(private readonly queue: SqliteMirrorQueue) {}
 
   async load(): Promise<void> {
-    const seqRow = await this.queue.db.get<{ value: number }>(
-      "SELECT value FROM helmx_seq WHERE key = 'events'",
+    const rows = await this.queue.db.all<{ key: string; value: number }>(
+      'SELECT key, value FROM helmx_seq WHERE key IN (?, ?)', 'events', FTS_SCHEMA_VERSION_KEY,
     )
-    this.eventSeq = seqRow?.value ?? 0
-    const ftsVerRow = await this.queue.db.get<{ value: number }>(
-      'SELECT value FROM helmx_seq WHERE key = ?',
-      FTS_SCHEMA_VERSION_KEY,
-    )
-    this.ftsSchemaVersion = ftsVerRow?.value ?? 0
+    this.eventSeq = rows.find((row) => row.key === 'events')?.value ?? 0
+    this.ftsSchemaVersion = rows.find((row) => row.key === FTS_SCHEMA_VERSION_KEY)?.value ?? 0
   }
 
   /** True when the derived FTS5 table was newly migrated/recreated or a prior rebuild did not finish committing. */
@@ -40,7 +34,7 @@ export class SeqRepo {
 
   /**
    * Persist event sequence: accepts non-negative safe integers only and never regresses monotonically.
-   * Coalesces bursts in-queue on the FIFO tail chain (updating `pendingEventSeq` in place if the queued task
+   * Coalesces bursts in-queue on the FIFO tail chain (reading the latest watermark if the queued task
    * has not started executing yet, with zero timers and 100% strict `flushPublic()` FIFO semantics).
    */
   setEventSeq(seq: number): void {
@@ -52,17 +46,13 @@ export class SeqRepo {
     this.queue.assertWritable()
     if (seq < this.eventSeq) return // Reject regression: keep the higher watermark
     this.eventSeq = seq
-    this.pendingEventSeq = seq
     if (this.seqFlushQueued) return
     this.seqFlushQueued = true
     this.queue.enqueue(async () => {
       this.seqFlushQueued = false
-      const target = this.pendingEventSeq
-      this.pendingEventSeq = undefined
-      if (target === undefined) return
       await this.queue.db.run(
         "INSERT INTO helmx_seq (key, value) VALUES ('events', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-        target,
+        this.eventSeq,
       )
     })
   }

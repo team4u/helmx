@@ -1,9 +1,10 @@
+import { badgeTones } from './data-contract.js'
 import { z } from 'zod/v4'
 import { SPEC_LIMITS as limits } from './spec-contract.js'
 
 const children = z.array(z.unknown())
 const label = z.string().trim().min(1).max(limits.maxStringChars)
-const tone = z.enum(['neutral', 'accent', 'ok', 'warn', 'err']).optional()
+const tone = z.enum(badgeTones).optional()
 const icon = z.enum([
   'folder', 'star', 'code', 'message-circle', 'message-square', 'layout', 'git-branch', 'history',
   'arrow-down', 'check-circle', 'check', 'clock', 'activity', 'sun', 'globe', 'map', 'book-open',

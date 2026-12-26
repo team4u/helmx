@@ -14,6 +14,7 @@ import {
 } from './models.ts'
 
 export interface CachedVaultIndexEntry {
+  readonly revision?: number
   readonly data?: NotesIndexResult
   readonly error?: string
   readonly nodeOffline: boolean
@@ -133,11 +134,11 @@ export async function ensureNotesVaultIndex(
     let next: CachedVaultIndexEntry
     try {
       const data = await response as NotesIndexResult
-      next = { data, error: undefined, nodeOffline: false, metaRev: metaRev ?? null, stale: false }
+      next = { data, revision: store.version + 1, error: undefined, nodeOffline: false, metaRev: metaRev ?? null, stale: false }
     } catch (err) {
       const prev = indexByVault.get(vaultId)
       next = {
-        ...(prev?.data !== undefined ? { data: prev.data } : {}),
+        ...(prev?.data !== undefined ? { data: prev.data, revision: prev.revision } : {}),
         error: err instanceof Error ? err.message : String(err),
         nodeOffline: isNodeOfflineError(err), metaRev: metaRev ?? prev?.metaRev ?? null, stale: true,
       }

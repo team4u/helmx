@@ -1,7 +1,7 @@
 /**
  * TOCTOU-safe bounded UTF-8 file reader over any `ExecutionEnv`-shaped environment (SDK-free).
  */
-import { targetPathShape, type BoundedFileReadResult, type BoundedReadFailure, type ScopedFileReadOptions } from '@helmx/protocol'
+import { omitUndefined, targetPathShape, type BoundedFileReadResult, type BoundedReadFailure, type ScopedFileReadOptions } from '@helmx/protocol'
 import { closeSync, constants as fsConstants, fstatSync, lstatSync, openSync, readSync, readlinkSync, realpathSync } from 'node:fs'
 import { join, sep } from 'node:path'
 
@@ -191,9 +191,7 @@ export async function readFileBounded<TCtx>(
     const { withinDir, maxBytes, requireCanonicalRoot, rejectSymlinks, rejectBinary } = options
     const result = await env.readScopedFile(path, {
       withinDir, maxBytes,
-      ...(requireCanonicalRoot !== undefined ? { requireCanonicalRoot } : {}),
-      ...(rejectSymlinks !== undefined ? { rejectSymlinks } : {}),
-      ...(rejectBinary !== undefined ? { rejectBinary } : {}),
+      ...omitUndefined({ requireCanonicalRoot, rejectSymlinks, rejectBinary }),
     }, ctx)
     return result.ok ? result.value : mapAbsentOrRefuse('open', result.error)
   }

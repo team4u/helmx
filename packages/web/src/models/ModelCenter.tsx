@@ -1,6 +1,6 @@
 import type * as React from 'react'
 import { useCallback, useEffect, useMemo, useState } from 'react'
-import type { ModelProviderSummary, ProviderConfig } from '@helmx/protocol/browser'
+import { omitUndefined, type ModelProviderSummary, type ProviderConfig } from '@helmx/protocol/browser'
 import { Badge, HelmxIcon, Stack, usePersistedState, useModelDisplay } from '@helmx/ui'
 import { modelCatalogRefreshNotice, resolveModelPickerCopy, useHostModels } from '@helmx/plugin-client'
 import { resolveDefaultChainThinkingLevel } from '@helmx/plugin-client/pure'
@@ -53,9 +53,7 @@ export function ModelCenter({ isSplit = false, inlineDialog = false, providers: 
     if ([defaultModel, defaultThinkingLevel, defaultCompactionModel, defaultCompactionThinkingLevel, modelThinkingLevels].every((v) => v === undefined)) return null
     return {
       defaultModel: defaultModel ?? '', defaultThinkingLevel: defaultThinkingLevel ?? '',
-      ...(modelThinkingLevels !== undefined ? { modelThinkingLevels } : {}),
-      ...(defaultCompactionModel !== undefined ? { defaultCompactionModel } : {}),
-      ...(defaultCompactionThinkingLevel !== undefined ? { defaultCompactionThinkingLevel } : {}),
+      ...omitUndefined({ modelThinkingLevels, defaultCompactionModel, defaultCompactionThinkingLevel }),
     }
   }, [modelDefaults, savedDefaultOverride])
 

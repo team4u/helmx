@@ -4,6 +4,7 @@
  * 100% public DOM/xterm APIs (zero `_core`), mobile height-settle & fit-freeze guards,
  * content-anchored reconnect hydration scroll preservation, clipboard/URL/search integration.
  */
+import { TimeoutSlots } from '../timeout-slots.js'
 import * as xtermMod from '@xterm/xterm'
 import type { ITerminalAddon, ITheme, Terminal } from '@xterm/xterm'
 import * as fitMod from '@xterm/addon-fit'
@@ -294,7 +295,7 @@ export class XtermManager {
   private webglAddon: WebglAddon | null = null
   private container: HTMLElement | null = null
   private resizeObserver: ResizeObserver | null = null
-  private readonly timers: Partial<Record<TimerKey, ReturnType<typeof setTimeout>>> = {}
+  private readonly timers = new TimeoutSlots<TimerKey>()
   private rafId: number | null = null
   private active: boolean
   private fitFrozen = false; private frozenDirty = false; private frozenForce = false
@@ -436,14 +437,13 @@ export class XtermManager {
         if (this.fitFrozen) { this.frozenDirty = true; return }
         const { width, height } = this.readContainerSize(entries[entries.length - 1])
         if (width <= 0 || height <= 0) return
-        this.clearTimer('unfreeze'); this.clearTimer('mobileSettle')
+        this.timers.cancel('unfreeze'); this.timers.cancel('mobileSettle')
         if (this.isMobileFn() && this.lastContainerSize.width > 0 && width === this.lastContainerSize.width && height !== this.lastContainerSize.height) {
-          this.timers.mobileSettle = setTimeout(() => {
-            delete this.timers.mobileSettle
+          this.timers.schedule('mobileSettle', this.mobileHeightSettleMs, () => {
             if (this.disposed || !this.active) return
             if (this.fitFrozen) { this.frozenDirty = true; return }
             this.fitIfVisible(false, true); this.refreshCanvas()
-          }, this.mobileHeightSettleMs)
+          })
           return
         }
         this.scheduleFit(false)
@@ -460,7 +460,7 @@ export class XtermManager {
   setActive(nextActive: boolean): void {
     if (this.disposed) return
     const wasActive = this.active; this.active = nextActive
-    if (!nextActive) { if (wasActive) { this.cancelPendingFit(); this.clearTimer('webglRestore') } return }
+    if (!nextActive) { if (wasActive) { this.cancelPendingFit(); this.timers.cancel('webglRestore') } return }
     this.tryAttachWebgl()
     if (!wasActive) {
       if (!this.lastScrolledUp) this.scrollToBottom()
@@ -509,7 +509,7 @@ export class XtermManager {
     if (this.disposed || this.fitFrozen === frozen) return
     this.fitFrozen = frozen
     if (frozen) {
-      if (this.timers.resize !== undefined || this.rafId !== null || this.timers.mobileSettle !== undefined) this.frozenDirty = true
+      if (this.timers.has('resize') || this.rafId !== null || this.timers.has('mobileSettle')) this.frozenDirty = true
       this.cancelPendingFit(); return
     }
     if (!this.active) return
@@ -518,11 +518,9 @@ export class XtermManager {
     this.refreshCanvas()
     if (!force && !dirty) return
     if (this.isMobileFn()) {
-      this.clearTimer('unfreeze')
-      this.timers.unfreeze = setTimeout(() => {
-        delete this.timers.unfreeze
+      this.timers.schedule('unfreeze', this.mobileHeightSettleMs, () => {
         if (!this.disposed && this.active && !this.fitFrozen) { this.fitIfVisible(force, true); this.refreshCanvas() }
-      }, this.mobileHeightSettleMs)
+      })
     } else {
       this.scheduleFit(force)
     }
@@ -540,7 +538,7 @@ export class XtermManager {
 
   resetRenderer(): void {
     if (this.disposed) return
-    this.clearTimer('webglRestore')
+    this.timers.cancel('webglRestore')
     if (this.webglAddon !== null) this.detachWebgl()
     this.clearTextureAtlas()
     if (this.active && this.container) this.tryAttachWebgl()
@@ -686,7 +684,7 @@ export class XtermManager {
   dispose(): void {
     if (this.disposed) return
     this.disposed = true; this.active = false; this.hydrationPending = false; this.pendingResetFrame = null; this.pendingHydrationAnchor = null
-    this.cancelPendingFit(); this.clearTimer('remoteReport'); this.clearTimer('webglRestore')
+    this.cancelPendingFit(); this.timers.cancel('remoteReport'); this.timers.cancel('webglRestore')
     this.resizeObserver?.disconnect(); this.resizeObserver = null
     for (const c of this.containerCleanups) { try { c() } catch { /* ignore */ } }
     this.containerCleanups = []
@@ -708,17 +706,16 @@ export class XtermManager {
 
   private reportDimensionsIfChanged(cols: number, rows: number, forceEmit: boolean, immediateReport: boolean): boolean {
     if (!forceEmit && this.lastEmittedSize?.cols === cols && this.lastEmittedSize?.rows === rows) return false
-    this.clearTimer('remoteReport')
+    this.timers.cancel('remoteReport')
     if (immediateReport || forceEmit || this.lastEmittedSize === null) {
       this.lastEmittedSize = { cols, rows }; this.opts.onResize?.(cols, rows); return true
     }
-    this.timers.remoteReport = setTimeout(() => {
-      delete this.timers.remoteReport
+    this.timers.schedule('remoteReport', this.remoteReportDebounceMs, () => {
       if (this.disposed || !this.active || this.fitFrozen) return
       const { cols: curCols, rows: curRows } = this.terminal
       if (curCols <= 0 || curRows <= 0 || (this.lastEmittedSize?.cols === curCols && this.lastEmittedSize?.rows === curRows)) return
       this.lastEmittedSize = { cols: curCols, rows: curRows }; this.opts.onResize?.(curCols, curRows)
-    }, this.remoteReportDebounceMs)
+    })
     return true
   }
 
@@ -728,15 +725,13 @@ export class XtermManager {
       if (this.rafId !== null) cancelAnimationFrame(this.rafId)
       this.rafId = requestAnimationFrame(() => { this.rafId = null; this.fitIfVisible(forceEmit, false) })
     } else {
-      this.clearTimer('resize')
-      this.timers.resize = setTimeout(() => { delete this.timers.resize; this.fitIfVisible(forceEmit, false) }, 0)
+      this.timers.schedule('resize', 0, () => this.fitIfVisible(forceEmit, false))
     }
   }
 
-  private clearTimer(key: TimerKey): void { const h = this.timers[key]; if (h !== undefined) { clearTimeout(h); delete this.timers[key] } }
 
   private cancelPendingFit(): void {
-    this.clearTimer('resize'); this.clearTimer('mobileSettle'); this.clearTimer('unfreeze')
+    this.timers.cancel('resize'); this.timers.cancel('mobileSettle'); this.timers.cancel('unfreeze')
     if (this.rafId !== null && typeof cancelAnimationFrame === 'function') { cancelAnimationFrame(this.rafId); this.rafId = null }
   }
 
@@ -749,11 +744,9 @@ export class XtermManager {
       addon.onContextLoss(() => {
         this.detachWebgl(); this.clearTextureAtlas()
         if (!this.disposed && this.active) {
-          this.clearTimer('webglRestore')
-          this.timers.webglRestore = setTimeout(() => {
-            delete this.timers.webglRestore
+          this.timers.schedule('webglRestore', 250, () => {
             if (!this.disposed && this.active) { this.tryAttachWebgl(); this.clearTextureAtlas() }
-          }, 250)
+          })
         }
       })
       this.terminal.loadAddon(addon as unknown as ITerminalAddon)

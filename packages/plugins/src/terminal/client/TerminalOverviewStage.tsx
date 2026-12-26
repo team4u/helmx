@@ -5,7 +5,7 @@
  */
 import { useId, useMemo, type ReactNode } from 'react'
 import {
-  Button, EmptyState, PointDropdownMenu, ScreenSection, StatusLight,
+  Button, EmptyState, ScreenSection, StatusLight,
   TRIAGE_CARD_ACTION_SELECTOR, TRIAGE_CARD_SELECTOR, TRIAGE_CARD_TRIGGER_SELECTOR,
   TriageCard, TriageCardGrid, TriageProjectPill, useArrowItemNavigation,
   type StatusLightTone, type TriageCardTone,
@@ -20,10 +20,10 @@ import {
   matchesTerminalStatusFilter, resolveTerminalItemDisplay, resolveTerminalProjectKey,
   shouldShowTerminalOverviewSectionHeaders, type TerminalGroupBy, type TerminalStatusBucket,
 } from './list-model.ts'
-import { useNowTick, useTerminalItemMenus } from './live-docs.ts'
-import { TerminalActionMenu, TerminalActionMenuItems, TerminalStatusLight } from './terminal-actions.tsx'
+import { type TerminalItemActions, useNowTick, useTerminalItemMenus } from './live-docs.ts'
+import { TerminalActionMenu, TerminalContextMenu, TerminalStatusLight } from './terminal-actions.tsx'
 
-export interface TerminalOverviewStageProps {
+export interface TerminalOverviewStageProps extends TerminalItemActions {
   items: readonly TerminalListItem[]
   presets: readonly TerminalPreset[]
   nodeNames: ReadonlyMap<string, string>
@@ -37,11 +37,6 @@ export interface TerminalOverviewStageProps {
   statusFilter: TerminalOverviewStatusFilter
   searchQuery: string
   onSelectTerminal: (id: string) => void
-  onOpenSplitTerminal?: (id: string) => void
-  onRequestRestart?: (item: TerminalListItem) => void
-  onRequestNewFromTerminal?: (item: TerminalListItem) => void
-  onRequestRename: (item: TerminalListItem) => void
-  onRequestClose: (item: TerminalListItem) => void
   onPruneExited?: () => void
   pruningExited?: boolean
   onResetFilters: () => void
@@ -60,8 +55,7 @@ export function TerminalOverviewStage(props: TerminalOverviewStageProps): ReactN
   const {
     items, presets, nodeNames, nodeOnlineMap, groupBy, collapsedGroups, onToggleGroup,
     selectedNodeFilter, selectedProjectFilter, onSelectProjectFilter, statusFilter, searchQuery,
-    onSelectTerminal, onOpenSplitTerminal, onRequestRestart, onRequestNewFromTerminal, onRequestRename,
-    onRequestClose, onPruneExited, pruningExited = false, onResetFilters,
+    onSelectTerminal, onOpenSplitTerminal, onPruneExited, pruningExited = false, onResetFilters,
   } = props
   const locale = usePluginLocale()
   const t = usePluginTranslator()
@@ -94,15 +88,12 @@ export function TerminalOverviewStage(props: TerminalOverviewStageProps): ReactN
     [showSectionHeaders, filteredItems, groupBy, nodeNames, nodeOnlineMap, locale, allProjectKeys],
   )
 
-  const menus = useTerminalItemMenus(filteredItems, null, TRIAGE_CARD_TRIGGER_SELECTOR)
+  const menus = useTerminalItemMenus(props, 'terminal-overview', TRIAGE_CARD_TRIGGER_SELECTOR, filteredItems)
   const cardNav = useArrowItemNavigation<HTMLDivElement>({
     itemSelector: TRIAGE_CARD_TRIGGER_SELECTOR, rowSelector: TRIAGE_CARD_SELECTOR, rowActionSelector: TRIAGE_CARD_ACTION_SELECTOR,
     orientation: 'grid', roving: true, enabled: showSectionHeaders,
   })
 
-  const menuActions = {
-    testIdPrefix: 'terminal-overview', onOpenSplitTerminal, onRequestRestart, onRequestNewFromTerminal, onRequestRename, onRequestClose,
-  }
   const pruneLabel = `${t(TERMINAL_COPY.pruneExited)} (${exitedCountInScope})`
   const pruneExitedButton = exitedCountInScope > 0 && onPruneExited ? (
     <Button
@@ -137,12 +128,7 @@ export function TerminalOverviewStage(props: TerminalOverviewStageProps): ReactN
         onActivate={() => onSelectTerminal(item.id)}
         onSplitOpen={onOpenSplitTerminal ? () => onOpenSplitTerminal(item.id) : undefined}
         status={d.status.tone !== null ? <TerminalStatusLight status={d.status} /> : undefined}
-        actions={
-          <TerminalActionMenu
-            {...menuActions} item={item} open={menus.openBtnMenuId === item.id} closeMenu={menus.closeBtnMenu}
-            onOpenChange={(open) => { if (open) menus.closeContextMenu(); menus.setOpenBtnMenuId(open ? item.id : null) }}
-          />
-        }
+        actions={<TerminalActionMenu menus={menus} item={item} />}
         attention={d.isAttention && d.summaryText !== undefined ? d.summaryText : undefined}
         attentionProps={d.isAttention && d.summaryText !== undefined ? { title: d.summaryText } : undefined}
         subtitle={subParts.length > 0 ? subParts : undefined} subtitleClassName="term-overview-card-sub"
@@ -192,9 +178,7 @@ export function TerminalOverviewStage(props: TerminalOverviewStageProps): ReactN
         </>
       )}
 
-      <PointDropdownMenu {...menus.contextMenu.menuProps} aria-label={t(TERMINAL_COPY.moreActions)}>
-        {menus.contextTargetItem ? <TerminalActionMenuItems {...menuActions} item={menus.contextTargetItem} closeMenu={menus.closeContextMenu} /> : null}
-      </PointDropdownMenu>
+      <TerminalContextMenu menus={menus} />
     </div>
   )
 }

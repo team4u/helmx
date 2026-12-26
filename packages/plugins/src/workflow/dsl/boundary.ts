@@ -5,6 +5,7 @@
 import { availableParallelism } from 'node:os'
 import { Script } from 'node:vm'
 import {
+  omitUndefined,
   activeSchemaFieldBranch, agentTypeSyntaxError, applySchemaDefaults, assertJsonSafe, assertSchemaCompilable, compileValidator, definePlainJsonProperty,
   ENV_EXEC_MAX_TIMEOUT_MS, errorMessageOf, formatValidationIssues, FORBIDDEN_JSON_KEY_SET, isPlainObject, isValidNodeId, NODE_ID_PATTERN,
   readSchemaFieldCondition, schemaFormInputIssues, schemaFormMetadataIssue, schemaValuePath, validateOrThrow, type JsonSchema, type SchemaFormInputIssue,
@@ -47,12 +48,7 @@ export interface ValidateWorkflowInputArgsOptions {
   applyDefaults?: boolean
 }
 
-/** Strip `undefined`-valued own properties while preserving key order and exact object shape. */
-export function omitUndefined<T extends object>(obj: T): T {
-  const out: Record<string, unknown> = {}
-  for (const [k, v] of Object.entries(obj)) if (v !== undefined) out[k] = v
-  return out as T
-}
+export { omitUndefined }
 
 const hasDefault = (prop: Record<string, unknown>): boolean =>
   Object.hasOwn(prop, 'default') && prop['default'] !== undefined

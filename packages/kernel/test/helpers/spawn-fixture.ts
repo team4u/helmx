@@ -15,33 +15,14 @@ import { createEnvFabric } from '@helmx/envfabric'
 import type { ExecutionTargetPort } from '@helmx/kernel'
 import { HelmxError, type AgentSpawnRequest, type ConversationSummary } from '@helmx/protocol'
 import type { KernelRuntime } from '../../src/runtime/index.js'
+import { readLatestAssistantText } from '../../src/runtime/conversation-tracker-helpers.js'
+import { parseModelRef } from '../../src/runtime/models.js'
+import { getSdkConversation } from '../../src/runtime/sdk-ids.js'
 import { RuntimeAgentSpawn } from '../../src/runtime/runtime-agent-spawn.js'
 import { runNativeSpawn, type NativeSpawnDeps } from '../../src/runtime/spawn.js'
 import type { TrustedPlatformHost } from '../../src/runtime/target-cwd.js'
 import { ArtifactService, SecretStash } from '../../src/services/index.js'
 import { cleanupDir, makeConversationSummary, makeFauxModels, makeTempDir, type CleanupRegistrar } from '../helpers.js'
-
-export type SpawnFauxHandle = ReturnType<typeof makeFauxModels>['faux']
-
-export interface SpawnMirrorRecord {
-  profileId: string
-  cwd: string
-  nodeId?: string
-  model: string
-  modelOverride?: string
-}
-
-export interface NativeSpawnEnv {
-  harness: Harness
-  deps: NativeSpawnDeps
-  faux: SpawnFauxHandle
-  defaultCwd: string
-  dataDir: string
-  mirrors: Map<number, SpawnMirrorRecord>
-  updates: Array<{ id: number; patch: Record<string, unknown> }>
-  run(request: Record<string, unknown>): Promise<unknown>
-  close(): Promise<void>
-}
 
 export interface NativeSpawnEnvOptions {
   platforms?: Record<string, string>
@@ -67,19 +48,21 @@ export function platformHostOf(
 }
 
 /** Opens a real SDK `Harness` (MemoryStorage) + faux provider + `NativeSpawnDeps` fixture. */
-export async function openNativeSpawnEnv(options: NativeSpawnEnvOptions = {}): Promise<NativeSpawnEnv> {
+export async function useNativeSpawnEnv(t: CleanupRegistrar, options: NativeSpawnEnvOptions = {}) {
   const { models, faux } = makeFauxModels()
   const storage = new MemoryStorage()
   const registry = createRegistry()
   const harness = await Harness.open(storage, { models: () => models, registry }, BACKGROUND_CONTEXT)
   const stash = new SecretStash()
-  const parents = new Map<number, number>()
   const profiles = new Map(Object.entries(options.profiles ?? { assistant: {} }))
-  const mirrors = new Map<number, SpawnMirrorRecord>()
+  const mirrors = new Map<number, ConversationSummary>()
   const updates: Array<{ id: number; patch: Record<string, unknown> }> = []
-  const lastTexts = new Map<number, string>()
-  const observers = new Map<number, () => void>()
   const dataDir = await makeTempDir(options.prefix ?? 'helmx-spawn-')
+  t.onTestFinished(async () => {
+    await harness.close(BACKGROUND_CONTEXT)
+    await storage.close(BACKGROUND_CONTEXT)
+    await cleanupDir(dataDir)
+  })
   const defaultCwd = join(dataDir, 'default-cwd')
   mkdirSync(defaultCwd, { recursive: true })
 
@@ -114,60 +97,28 @@ export async function openNativeSpawnEnv(options: NativeSpawnEnvOptions = {}): P
     artifacts: new ArtifactService(dataDir, { get: () => undefined, list: () => [], put: () => {}, deleteByConversation: () => {} } as never),
     envFabric,
     harness,
-    getLastAssistantText: (id) => lastTexts.get(id),
+    getLastAssistantText: async (id) => {
+      const conv = await getSdkConversation(harness, id)
+      return conv && readLatestAssistantText((query, limit, cursor) => conv.entries(query, limit, cursor, BACKGROUND_CONTEXT))
+    },
     resolveModel: () => ({ provider: 'faux', modelId: 'faux-1' }),
     agentSessions: new Map(),
     structuredOutputSessions: new Map(),
     registerChildConversation: async ({ childId, parentId, profileId, childCwd, nodeId, modelMirror }) => {
-      parents.set(childId, parentId)
-      mirrors.set(childId, {
-        profileId,
-        cwd: childCwd,
-        ...(nodeId !== undefined ? { nodeId } : {}),
-        model: modelMirror || 'faux/faux-1',
-      })
-      const conv = await harness.conversation(childId as never, BACKGROUND_CONTEXT)
-      if (!conv) return
-      const observer = {
-        advance: (call: { kind: string; value: { entries: Array<{ kind: string; model?: ReadonlyArray<{ content?: ReadonlyArray<{ type: string; text?: string }> }> }> } }) => {
-          if (call.kind !== 'value') return
-          for (let i = call.value.entries.length - 1; i >= 0; i -= 1) {
-            const entry = call.value.entries[i]!
-            if (entry.kind !== 'pi.assistant') continue
-            const text = (entry.model?.[0]?.content ?? [])
-              .filter((b) => b.type === 'text' && typeof b.text === 'string')
-              .map((b) => b.text as string)
-              .join('\n')
-            if (text !== '') {
-              lastTexts.set(childId, text)
-              break
-            }
-          }
-        },
-        end: () => {},
-      }
-      const observation = await harness.observeConversation(childId as never, observer as never, BACKGROUND_CONTEXT)
-      observers.set(childId, () => observation.detach())
-    },
-    resolveProfile: async (profileId) => {
-      const p = profiles.get(profileId)
-      return p ? { model: p.model, cwd: p.cwd, nodeId: p.nodeId, runtime: p.runtime as never } : undefined
-    },
-    getParentOfConversation: (childId) => parents.get(childId),
-    getModelOverride: (childId) => mirrors.get(childId)?.modelOverride,
-    getConversation: (childId) => {
-      const m = mirrors.get(childId)
-      if (!m) return undefined
-      return makeConversationSummary({
+      mirrors.set(childId, makeConversationSummary({
         id: childId,
         title: `subagent ${childId}`,
-        profileId: m.profileId,
-        cwd: m.cwd,
-        model: m.model,
-        thinkingLevel: '',
-        ...(m.nodeId !== undefined ? { nodeId: m.nodeId } : {}),
-      })
+        parentConversationId: parentId,
+        profileId,
+        cwd: childCwd,
+        nodeId,
+        model: modelMirror || 'faux/faux-1',
+      }))
     },
+    resolveProfile: async (id) => profiles.get(id),
+    getParentOfConversation: (id) => mirrors.get(id)?.parentConversationId,
+    getModelOverride: (id) => mirrors.get(id)?.modelOverride,
+    getConversation: (id) => mirrors.get(id),
     updateConversation: async (childId, patch) => {
       updates.push({ id: childId, patch: patch as Record<string, unknown> })
       const m = mirrors.get(childId)
@@ -178,45 +129,22 @@ export async function openNativeSpawnEnv(options: NativeSpawnEnvOptions = {}): P
       m.model = m.modelOverride ?? profiles.get(m.profileId)?.model ?? 'faux/faux-1'
       const conv = await harness.conversation(childId as never, BACKGROUND_CONTEXT)
       if (!conv) throw new HelmxError('not_found', `child conversation not found: ${childId}`, 404)
-      const slash = m.model.indexOf('/')
-      await conv.configure(
-        {
-          ...(patch.cwd !== undefined ? { cwd: patch.cwd } : {}),
-          ...(slash > 0 ? { model: { provider: m.model.slice(0, slash), modelId: m.model.slice(slash + 1) } } : {}),
-        } as never,
-        BACKGROUND_CONTEXT,
-      )
-      return deps.getConversation(childId)!
+      await conv.configure({ cwd: patch.cwd, model: parseModelRef(m.model) }, BACKGROUND_CONTEXT)
+      return m
     },
     installChildExtension: (extension) => registry.install(extension),
   }
 
   return {
-    harness,
+    harness: harness as Harness,
     deps,
     faux,
     defaultCwd,
     dataDir,
     mirrors,
     updates,
-    run: (request) => runNativeSpawn(deps, request as never),
-    async close() {
-      for (const detach of observers.values()) detach()
-      await harness.close(BACKGROUND_CONTEXT)
-      await storage.close(BACKGROUND_CONTEXT)
-      await cleanupDir(dataDir)
-    },
+    run: (request: Record<string, unknown>) => runNativeSpawn(deps, request as never),
   }
-}
-
-/** Auto-cleaned `openNativeSpawnEnv` bound to `t.onTestFinished`. */
-export async function useNativeSpawnEnv(
-  t: CleanupRegistrar,
-  options: NativeSpawnEnvOptions = {},
-): Promise<NativeSpawnEnv> {
-  const env = await openNativeSpawnEnv(options)
-  t.onTestFinished(() => env.close())
-  return env
 }
 
 /** Minimal `RuntimeAgentSpawn` stub for `resolveSpawnTarget` and entry-guard unit tests. */

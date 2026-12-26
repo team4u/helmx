@@ -27,7 +27,7 @@ import { collectEnabledPluginIds, isHumanSelectableProfile, isProfileVisible } f
 import { buildCanonicalScreenSidebarEntries, isEffectiveQuickEntry, partitionSidebarViewEntries, screenKeyOf } from './rail-views-preference.js'
 import {
   SIDEBAR_BADGE_STATUS_TONE,
-  resolveScreenActivitySource,
+  collectNavigationDocs,
   resolveSidebarBadgeStatusTone,
   resolveSidebarItemBadge,
   resolveSidebarViewBadge,
@@ -403,24 +403,7 @@ export function extractSidebarViews(
 }
 
 export function collectSidebarBadgeDocs(items: ReadonlyArray<SidebarViewItem>, screens?: ReadonlyArray<QualifiedUiSpec<ScreenSpec>>): SidebarBadgeDocRef[] {
-  const screenByCoord = new Map((screens ?? []).map((s) => [`${s.pluginId}/${s.spec.id}`, s] as const))
-  const seen = new Set<string>()
-  const refs: SidebarBadgeDocRef[] = []
-  const push = (pluginId: string, doc: string) => {
-    const key = `${pluginId}/${doc}`
-    if (!seen.has(key)) {
-      seen.add(key)
-      refs.push({ pluginId, doc })
-    }
-  }
-  for (const item of items) {
-    if (item.badge) push(item.pluginId, item.badge.doc)
-    if (item.target.kind !== 'screen') continue
-    const screen = screenByCoord.get(`${item.target.pluginId}/${item.target.screenId}`)
-    const src = screen ? resolveScreenActivitySource(screen.spec) : null
-    if (screen && src) push(screen.pluginId, src.doc)
-  }
-  return refs
+  return collectNavigationDocs(items, screens ?? [], 'always')
 }
 
 export const sidebarBadgeCountLabel = (count: number): string => (count > 99 ? '99+' : String(count))

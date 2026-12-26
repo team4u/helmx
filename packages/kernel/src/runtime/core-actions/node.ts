@@ -4,6 +4,7 @@
 import { BACKGROUND_CONTEXT, withAbortSignal } from '@earendil-works/chord/context'
 import type { NodeForwardService } from '@helmx/envfabric'
 import {
+  omitUndefined,
   HelmxError,
   NODE_CORE_OPERATIONS,
   isAbsoluteTargetPath,
@@ -13,7 +14,6 @@ import {
   targetPathShape,
   type NodeForwardSession,
 } from '@helmx/protocol'
-import { pickDefined } from '../../shared/json.js'
 import type { ProfileReader } from '../../platform-ports.js'
 import { ValidationError, requireHttpUrl } from '../../shared/request-validation.js'
 import type { ConversationService } from '../conversation-service.js'
@@ -171,14 +171,14 @@ export function createNodeCommands(deps: NodeCommandsDeps): CoreOperationCommand
     'nodes.list': () => nodes.listNodes(),
     'nodes.endpoints': () => nodes.getHubAccess(),
     'nodes.dirs': async (input, caller) => {
-      const nodeId = input.id as string
+      const nodeId = input.id
       const path = typeof input.path === 'string' ? input.path : undefined
       if (caller.nodeDirsCwdScope && caller.conversationId !== undefined) {
         await assertNodesDirsCwdScope(deps, caller.conversationId, nodeId, path, caller.signal)
       }
       return nodes.listNodeDirectories(
         nodeId,
-        pickDefined({ path, includeFiles: input.includeFiles === true ? true : undefined, signal: caller.signal }),
+        omitUndefined({ path, includeFiles: input.includeFiles === true ? true : undefined, signal: caller.signal }),
       )
     },
     'nodes.upgrade_check': (input, caller) => {
@@ -190,23 +190,23 @@ export function createNodeCommands(deps: NodeCommandsDeps): CoreOperationCommand
       return nodes.checkNodeUpgrade(nodeId, registryUrl !== undefined ? { registryUrl } : {})
     },
     'nodes.forwards': () => deps.nodeForward.list(),
-    'nodes.forward_inspect': (input) => requireForwardSession(deps, input.id as string),
+    'nodes.forward_inspect': (input) => requireForwardSession(deps, input.id),
     'nodes.remove': async (input) => {
-      await nodes.removeNode(input.id as string)
+      await nodes.removeNode(input.id)
       return { ok: true }
     },
     'nodes.upgrade': (input) =>
       nodes.upgradeNode(
-        input.id as string,
-        pickDefined({
-          targetVersion: input.targetVersion !== undefined ? requireStrictSemverField(input.targetVersion as string) : undefined,
+        input.id,
+        omitUndefined({
+          targetVersion: input.targetVersion !== undefined ? requireStrictSemverField(input.targetVersion) : undefined,
           registryUrl: input.registryUrl !== undefined ? requireHttpUrl(input.registryUrl, 'registryUrl') : undefined,
-          force: input.force as boolean | undefined,
+          force: input.force,
         }),
       ),
-    'nodes.auto_upgrade_retry': (input) => ({ ok: true, autoUpgrade: nodes.retryNodeAutoUpgrade(input.id as string) }),
+    'nodes.auto_upgrade_retry': (input) => ({ ok: true, autoUpgrade: nodes.retryNodeAutoUpgrade(input.id) }),
     'nodes.forward_stop': async (input) => {
-      const id = input.id as string
+      const id = input.id
       requireForwardSession(deps, id)
       await deps.nodeForward.stop(id)
       return { ok: true }

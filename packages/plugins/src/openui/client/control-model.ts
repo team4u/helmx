@@ -1,10 +1,10 @@
-export interface NumericInputSpec {
-  min?: number
-  max?: number
-  step?: number
-  unit?: string
-  integer?: boolean
-}
+import type { ComponentProps } from '../library.js'
+import { buttonVariants } from '../data-contract.js'
+import { str } from './data-format.ts'
+import { eventValues } from './events.ts'
+import type { EvalScope } from './primitive-context.ts'
+
+export type NumericInputSpec = NonNullable<ComponentProps<'TextInput'>['config']>
 
 export type ParsedNumericInput =
   | { ok: true; value: number }
@@ -40,4 +40,19 @@ export type CheckboxSubmitMode = 'change' | 'deferred'
 /** `submitOn: 'change'` → fire on each toggle; otherwise defer to an explicit submit (batched). */
 export function resolveCheckboxSubmitMode(raw: unknown): CheckboxSubmitMode {
   return raw === 'change' ? 'change' : 'deferred'
+}
+
+const variants = new Set<string>(buttonVariants)
+
+/** Resolve only the button presentation. The action still needs the actual gesture at dispatch. */
+export function actionButton(raw: Record<string, unknown>, scope: EvalScope, fallback: string, title: string, row = false) {
+  const style = eventValues(raw.variant ?? (row ? raw.tone : undefined), scope)
+  const variant = row && style === 'err' ? 'danger' : row && style === 'accent' ? 'primary' : style
+  const prompt = eventValues(raw.confirm, scope)
+  return {
+    label: str(eventValues(raw.label, scope), fallback),
+    icon: str(eventValues(raw.icon, scope)) || undefined,
+    variant: typeof variant === 'string' && variants.has(variant) ? variant as typeof buttonVariants[number] : 'secondary' as const,
+    confirm: style === 'danger' || prompt ? { title, description: typeof prompt === 'string' ? prompt : undefined } : undefined,
+  }
 }

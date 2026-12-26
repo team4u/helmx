@@ -3,32 +3,24 @@
  * and close/rename modals. Exports only React components and TS types (Fast Refresh compliant).
  */
 import { TERMINAL_SHORTCUTS } from '../shortcuts.js'
-import type { ReactNode, RefObject } from 'react'
+import type { ReactNode } from 'react'
 import {
   Button, Callout, ConfirmDialog, DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuPortal,
-  DropdownMenuSeparator, DropdownMenuTrigger, IconButton, Input, ModalDialog, StatusLight,
+  DropdownMenuSeparator, DropdownMenuTrigger, IconButton, Input, ModalDialog, PointDropdownMenu, StatusLight,
   formatShortcutDisplay, isImeComposingEvent, type HelmxIconName,
 } from '@helmx/ui'
 import { usePluginTranslator } from '@helmx/plugin-client'
 import { TERMINAL_COPY, type TerminalListItem, type TerminalStatusPresentation } from './types.ts'
-import { TERMINAL_INPUT_COPY, type TerminalPreferencesDoc } from './keybindings.ts'
+import { TERMINAL_INPUT_COPY } from './keybindings.ts'
 import { DesktopShortcutPopover } from './ShortcutDialogs.tsx'
-import type { TerminalViewportController, TerminalViewportUiState } from './TerminalViewport.tsx'
+import type { TerminalActions, TerminalViewportControls, useTerminalItemMenus } from './live-docs.ts'
 
-export interface TerminalActionMenuItemsProps {
-  item: TerminalListItem
-  testIdPrefix: string
-  closeMenu: () => void
-  onOpenSplitTerminal?: (id: string) => void
-  onRequestRestart?: (item: TerminalListItem) => void
-  onRequestNewFromTerminal?: (item: TerminalListItem) => void
-  onRequestRename: (item: TerminalListItem) => void
-  onRequestClose: (item: TerminalListItem) => void
-}
+type TerminalMenus = ReturnType<typeof useTerminalItemMenus>
 
-export function TerminalActionMenuItems({
-  item, testIdPrefix, closeMenu, onOpenSplitTerminal, onRequestRestart, onRequestNewFromTerminal, onRequestRename, onRequestClose,
-}: TerminalActionMenuItemsProps): ReactNode {
+function TerminalActionMenuItems({ item, menus: { testIdPrefix, actions }, closeMenu }: {
+  item: TerminalListItem; menus: TerminalMenus; closeMenu: () => void
+}): ReactNode {
+  const { onOpenSplitTerminal, onRequestRestart, onRequestNewFromTerminal, onRequestRename, onRequestClose } = actions
   const t = usePluginTranslator()
   const run = (fn: () => void) => () => { closeMenu(); fn() }
   return (
@@ -59,24 +51,29 @@ export function TerminalActionMenuItems({
   )
 }
 
-export interface TerminalActionMenuProps extends TerminalActionMenuItemsProps {
-  open: boolean
-  onOpenChange: (open: boolean) => void
+export function TerminalContextMenu({ menus }: { menus: TerminalMenus }): ReactNode {
+  const t = usePluginTranslator()
+  const { contextMenu, contextTargetItem } = menus
+  return (
+    <PointDropdownMenu {...contextMenu.menuProps} aria-label={t(TERMINAL_COPY.moreActions)}>
+      {contextTargetItem ? <TerminalActionMenuItems menus={menus} item={contextTargetItem} closeMenu={contextMenu.close} /> : null}
+    </PointDropdownMenu>
+  )
 }
 
-export function TerminalActionMenu({ open, onOpenChange, ...rest }: TerminalActionMenuProps): ReactNode {
+export function TerminalActionMenu({ menus, item }: { menus: TerminalMenus; item: TerminalListItem }): ReactNode {
   const t = usePluginTranslator()
   return (
-    <DropdownMenu open={open} onOpenChange={onOpenChange}>
+    <DropdownMenu open={menus.openBtnMenuId === item.id} onOpenChange={(open) => menus.setButtonOpen(item.id, open)}>
       <DropdownMenuTrigger asChild>
         <IconButton
           variant="ghost" size="xs" icon="more-horizontal" tabIndex={-1}
-          label={t(TERMINAL_COPY.moreActions)} data-testid={`${rest.testIdPrefix}-actions-${rest.item.id}`}
+          label={t(TERMINAL_COPY.moreActions)} data-testid={`${menus.testIdPrefix}-actions-${item.id}`}
         />
       </DropdownMenuTrigger>
       <DropdownMenuPortal>
         <DropdownMenuContent align="end" sideOffset={4}>
-          <TerminalActionMenuItems {...rest} />
+          <TerminalActionMenuItems menus={menus} item={item} closeMenu={menus.closeBtnMenu} />
         </DropdownMenuContent>
       </DropdownMenuPortal>
     </DropdownMenu>
@@ -88,47 +85,24 @@ export function TerminalStatusLight({ status }: { status: TerminalStatusPresenta
   return <StatusLight size="sm" tone={status.tone} label={status.badgeLabel ?? status.tooltip} title={status.tooltip} />
 }
 
-export interface TerminalViewportToolbarControlsProps {
+export function TerminalViewportToolbarControls({ terminal, viewport, sendBoxDesktopOnly }: {
   terminal: TerminalListItem
-  viewportState: TerminalViewportUiState
-  controllerRef: RefObject<TerminalViewportController | null>
-  shortcutsPopoverOpen: boolean
-  onShortcutsPopoverOpenChange: (open: boolean) => void
-  processOverride: string | null
-  onProcessOverrideChange: (next: string | null) => void
-  shortcutsPinned: boolean
-  onShortcutsPinnedChange: (next: boolean) => void
-  preferences: TerminalPreferencesDoc
-  onOpenCreate: () => void
-  onOpenManager: () => void
+  viewport: TerminalViewportControls
   sendBoxDesktopOnly?: boolean
-}
-
-export function TerminalViewportToolbarControls({
-  terminal, viewportState, controllerRef, shortcutsPopoverOpen, onShortcutsPopoverOpenChange,
-  processOverride, onProcessOverrideChange, shortcutsPinned, onShortcutsPinnedChange,
-  preferences, onOpenCreate, onOpenManager, sendBoxDesktopOnly = false,
-}: TerminalViewportToolbarControlsProps): ReactNode {
+}): ReactNode {
+  const { viewportState, controllerRef, popoverProps } = viewport
   const t = usePluginTranslator()
   return (
     <>
       <DesktopShortcutPopover
         className="term-topbar-desktop-only"
-        open={shortcutsPopoverOpen}
-        onOpenChange={onShortcutsPopoverOpenChange}
+        {...popoverProps}
         activePresetId={terminal.presetId}
         activeProcess={terminal.activeProcess}
         foregroundCommand={terminal.foregroundCommand}
-        processOverride={processOverride}
-        onProcessOverrideChange={onProcessOverrideChange}
         onSendSequence={(seq) => controllerRef.current?.sendSequence(seq)}
         onInsertToSendBox={(text) => controllerRef.current?.insertToSendBox(text)}
         onReturnFocus={() => controllerRef.current?.focusTerminal()}
-        onOpenCreate={onOpenCreate}
-        onOpenManager={onOpenManager}
-        preferencesOverride={preferences}
-        pinned={shortcutsPinned}
-        onPinnedChange={onShortcutsPinnedChange}
       />
       <IconButton
         variant="ghost" size="sm" icon="message-square"
@@ -174,61 +148,48 @@ export function TerminalDialogFooter({
   )
 }
 
-export interface TerminalCloseConfirmDialogProps {
-  item: TerminalListItem | null
-  pending: boolean
+export function TerminalActionDialogs({ actions, inline, showItemContext }: {
+  actions: TerminalActions
   inline?: boolean
   showItemContext?: boolean
-  onConfirm: (item: TerminalListItem) => void
-  onClose: () => void
-}
-
-export function TerminalCloseConfirmDialog({
-  item, pending, inline, showItemContext = false, onConfirm, onClose,
-}: TerminalCloseConfirmDialogProps): ReactNode {
+}): ReactNode {
   const t = usePluginTranslator()
+  const { pendingCloseItem: item, renaming: pending, renameDraft: value, renameError: error, confirmRename } = actions
+  const cancelClose = () => actions.setPendingCloseItem(null)
+  const cancelRename = () => actions.setRenamingItem(null)
   return (
-    <ConfirmDialog
-      open={item !== null}
-      onOpenChange={(open) => !open && onClose()}
-      title={t(TERMINAL_COPY.confirmCloseTitle)}
-      description={showItemContext && item ? `${item.title} (${item.nodeId} · ${item.cwd}) — ${t(TERMINAL_COPY.confirmCloseDesc)}` : t(TERMINAL_COPY.confirmCloseDesc)}
-      confirmText={t(TERMINAL_COPY.closeTerminal)}
-      cancelText={t(TERMINAL_COPY.cancel)}
-      danger pending={pending} inline={inline}
-      onConfirm={() => item && onConfirm(item)}
-      onCancel={onClose}
-    />
-  )
-}
-
-export interface TerminalRenameModalProps {
-  open: boolean; value: string; pending: boolean; inline?: boolean
-  error?: string | null; onChange: (next: string) => void; onConfirm: () => void; onClose: () => void
-}
-
-export function TerminalRenameModal({ open, value, pending, inline, error, onChange, onConfirm, onClose }: TerminalRenameModalProps): ReactNode {
-  const t = usePluginTranslator()
-  return (
-    <ModalDialog
-      open={open} onClose={onClose} size="sm" title={t(TERMINAL_COPY.rename)} inline={inline}
-      footer={
-        <TerminalDialogFooter
-          cancelDisabled={pending} onCancel={onClose}
-          primaryLabel={t(TERMINAL_COPY.save)} primaryPending={pending} primaryDisabled={value.trim() === ''} onPrimary={onConfirm}
-        />
-      }
-    >
-      {error && <Callout tone="err"><span role="alert">{error}</span></Callout>}
-      <Input
-        value={value}
-        placeholder={t(TERMINAL_COPY.renamePlaceholder)}
-        onChange={(e) => onChange(e.target.value)}
-        onKeyDown={(e) => {
-          if (isImeComposingEvent(e)) return
-          if (e.key === 'Enter' && value.trim() !== '') { e.preventDefault(); onConfirm() }
-        }}
+    <>
+      <ConfirmDialog
+        open={item !== null}
+        onOpenChange={(open) => !open && cancelClose()}
+        title={t(TERMINAL_COPY.confirmCloseTitle)}
+        description={showItemContext && item ? `${item.title} (${item.nodeId} · ${item.cwd}) — ${t(TERMINAL_COPY.confirmCloseDesc)}` : t(TERMINAL_COPY.confirmCloseDesc)}
+        confirmText={t(TERMINAL_COPY.closeTerminal)}
+        cancelText={t(TERMINAL_COPY.cancel)}
+        danger pending={actions.closing} inline={inline}
+        onConfirm={() => item && void actions.executeClose(item)}
+        onCancel={cancelClose}
       />
-    </ModalDialog>
+      <ModalDialog
+        open={actions.renamingItem !== null} onClose={cancelRename} size="sm" title={t(TERMINAL_COPY.rename)} inline={inline}
+        footer={
+          <TerminalDialogFooter
+            cancelDisabled={pending} onCancel={cancelRename}
+            primaryLabel={t(TERMINAL_COPY.save)} primaryPending={pending} primaryDisabled={value.trim() === ''} onPrimary={confirmRename}
+          />
+        }
+      >
+        {error && <Callout tone="err"><span role="alert">{error}</span></Callout>}
+        <Input
+          value={value}
+          placeholder={t(TERMINAL_COPY.renamePlaceholder)}
+          onChange={(e) => actions.setRenameDraft(e.target.value)}
+          onKeyDown={(e) => {
+            if (isImeComposingEvent(e)) return
+            if (e.key === 'Enter' && value.trim() !== '') { e.preventDefault(); void confirmRename() }
+          }}
+        />
+      </ModalDialog>
+    </>
   )
 }

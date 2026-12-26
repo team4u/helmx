@@ -1,8 +1,8 @@
 import type { ContextReference, ConversationStatus, PromptModelScope } from '@helmx/protocol/browser'
 import type { WebMessageTranslator } from '../i18n/catalog.js'
-import { insertAtCaret, removeTokenBeforeCaret, replaceSlashToken } from '../lib/commands-model.js'
+import { insertAtCaret, matchPluginSlash, removeTokenBeforeCaret, replaceSlashToken, type QualifiedCommand } from '../lib/commands-model.js'
 import { formatModShortcut } from '../shell/shortcuts-model.js'
-import type { EditRequestTarget } from '../conversation/timeline-model.js'
+import { extractUserMessageText, type EditRequestTarget } from './timeline-model.js'
 import { contextReferenceKey, mergeContextReferences } from './context-references.js'
 import type { ApplyStarterOptions } from './prompt-templates-model.js'
 import { createTemplateSession } from './template-slots-model.js'
@@ -62,6 +62,23 @@ export function parseCompactSlashCommand(payload: string): { instructions?: stri
     return rest !== '' ? { instructions: rest } : {}
   }
   return null
+}
+
+export type ComposerCommand =
+  | { kind: 'plugin'; cmd: QualifiedCommand; args?: string }
+  | { kind: 'new' }
+  | { kind: 'clear' }
+  | { kind: 'compact'; instructions?: string }
+
+/** Resolve the trimmed draft the same way for the send button and submission. */
+export function resolveComposerCommand(text: string, commands: readonly QualifiedCommand[]): ComposerCommand | undefined {
+  if (!text.startsWith('/')) return
+  const plugin = matchPluginSlash(text, commands)
+  if (plugin) return { kind: 'plugin', ...plugin }
+  if (text === '/new') return { kind: 'new' }
+  if (text === '/clear') return { kind: 'clear' }
+  const compact = parseCompactSlashCommand(text)
+  if (compact) return { kind: 'compact', ...compact }
 }
 
 export const shouldRestoreEditOnFailure = sameDraftVersion
@@ -132,30 +149,17 @@ function resetHandoffText(entry: EnvSubtitleEntry): string {
   if (entry.data && typeof entry.data === 'object' && typeof (entry.data as { handoff?: unknown }).handoff === 'string') {
     return (entry.data as { handoff: string }).handoff
   }
-  if (!Array.isArray(entry.model)) return ''
-  let text = ''
-  for (const msg of entry.model) {
-    if (!msg || typeof msg !== 'object' || (msg as { role?: unknown }).role !== 'user') continue
-    const content = (msg as { content?: unknown }).content
-    if (typeof content === 'string') text += content
-    else if (Array.isArray(content)) {
-      for (const p of content) {
-        if (p && typeof p === 'object' && (p as { type?: unknown }).type === 'text' && typeof (p as { text?: unknown }).text === 'string') {
-          text += (p as { text: string }).text
-        }
-      }
-    }
-  }
-  return text
+  return extractUserMessageText(entry)
 }
 
 export function canConfigureSessionEnv(entries: ReadonlyArray<EnvSubtitleEntry> | undefined, status: string): boolean {
   if (status === 'working' || status === 'blocked' || entries === undefined) return false
-  let start = 0
   for (let i = entries.length - 1; i >= 0; i--) {
-    if (entries[i]!.kind === 'pi.reset') { start = i; break }
+    const entry = entries[i]!
+    if (entry.kind === 'pi.reset') return resetHandoffText(entry).trim() === ''
+    if (CONVERSATIONAL_ENTRY_KINDS.has(entry.kind)) return false
   }
-  return !entries.slice(start).some((e) => CONVERSATIONAL_ENTRY_KINDS.has(e.kind) || (e.kind === 'pi.reset' && resetHandoffText(e).trim() !== ''))
+  return true
 }
 
 export interface EnvSubtitleInput { profileLabel: string; nodeId?: string; cwd: string; segments?: number; compact?: boolean }

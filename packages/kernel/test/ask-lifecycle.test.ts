@@ -7,13 +7,12 @@ import { describe, it } from 'vitest'
 import { HelmxError, type AskAnswers } from '@helmx/protocol'
 import { withTimeout } from '@helmx/test-kit'
 import { AskService } from '../src/runtime/asks.js'
-import { openHelmxDatabase } from '../src/runtime/sqlite.js'
-import { HelmxStore } from '../src/runtime/store.js'
+import type { HelmxStore } from '../src/runtime/store.js'
 import { SecretStash } from '../src/services/index.js'
 import { assertRejectsCode, deferred, waitFor, type CleanupRegistrar } from './helpers.js'
 import { rejectsCode } from './helpers/plugin-fixture.js'
 import { makeConvMeta } from './helpers/conv-fixture.js'
-import { createTempDir } from './helpers/runtime-fixture.js'
+import { createTempDir, openStoreAt } from './helpers/runtime-fixture.js'
 
 const BASE_SPEC = {
   conversationId: 1,
@@ -32,9 +31,7 @@ async function openService(
   } = {},
 ) {
   const dir = await createTempDir(t, 'helmx-ask-lifecycle-')
-  const database = await openHelmxDatabase(dir)
-  const store = new HelmxStore(database, options.onError !== undefined ? { onError: options.onError } : {})
-  await store.load()
+  const { store, database } = await openStoreAt(dir, { onError: options.onError })
   t.onTestFinished(async () => {
     await store.close().catch(() => {})
     await database.close().catch(() => {})
@@ -342,7 +339,7 @@ describe('Ask pre-allocated ID, CAS expectedStateSeq & corruption handling', () 
 
   it('corrupted AskRow specJson or status/conversationId skew throws store_data_corrupted', async (t) => {
     const { service, store } = await openService(t)
-    const asksMap = (store as unknown as { askRepo: { asks: Map<string, { id: string; conversationId: number; specJson: string; status: string; createdAt: number }> } }).askRepo.asks
+    const asksMap = (store as unknown as { askRepo: { rows: Map<string, { id: string; conversationId: number; specJson: string; status: string; createdAt: number }> } }).askRepo.rows
 
     asksMap.set('corrupt-1', { id: 'corrupt-1', conversationId: 1, specJson: '{"not":"an-ask-spec"}', status: 'pending', createdAt: 1 })
     assert.throws(() => service.getAsk('corrupt-1'), (e: unknown) => e instanceof HelmxError && e.code === 'store_data_corrupted')

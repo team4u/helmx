@@ -6,6 +6,7 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'vitest'
 import { HelmxError } from '@helmx/protocol'
+import { isHelmxErr } from './helpers/terminal-test-harness.js'
 import {
   PSMUX_DEFAULT_UNSET_ENV,
   PsmuxAdapter,
@@ -43,7 +44,6 @@ import { TmuxControlParser } from '../src/terminal/tmux-protocol.js'
 const enc = new TextEncoder()
 const dec = new TextDecoder('utf-8')
 const [ESC, BEL] = [String.fromCharCode(0x1b), String.fromCharCode(0x07)]
-const isHelmxErr = (code: string, status: number) => (err: unknown) => err instanceof HelmxError && err.code === code && err.status === status
 
 const OWNER = 'a1b2c3d4e5f6'
 const MANAGED_BIN = 'C:\\Users\\dev\\.helmx\\terminal\\bin\\psmux-bfa1503-x64\\psmux.exe'
@@ -106,8 +106,8 @@ describe('terminal adapter identifier safety', () => {
     }
     assert.throws(() => assertValidOwnerId('ab__cd'), (err: unknown) => err instanceof HelmxError && /without '__'/.test(err.message))
     assert.throws(() => TmuxAdapter.buildControlSendNamedKeyCommand('%0; kill-server', 'Enter'), isHelmxErr('validation_error', 400))
-    assert.throws(() => PsmuxAdapter.buildKillSessionArgs(PSMUX_CTX, OWNER, 'term_01; rm -rf /'), isHelmxErr('validation_error', 400))
-    assert.throws(() => PsmuxAdapter.buildNewSessionArgs(PSMUX_CTX, { ownerId: OWNER, sessionName: 'bad__name', cwd: 'C:\\work' }), isHelmxErr('validation_error', 400))
+    assert.throws(() => PsmuxAdapter.buildKillSessionArgs(OWNER, 'term_01; rm -rf /'), isHelmxErr('validation_error', 400))
+    assert.throws(() => PsmuxAdapter.launch(PSMUX_CTX, { ownerId: OWNER, sessionName: 'bad__name', cwd: 'C:\\work' }), isHelmxErr('validation_error', 400))
   })
 })
 
@@ -415,16 +415,16 @@ describe('resolveWindowsCommand', () => {
     assert.ok(broken.kind === 'unresolved' && /not an absolute .exe/.test(broken.reason))
 
     // Adapter boundary rejects unlaunchable commands; no/empty command creates shell
-    assert.throws(() => PsmuxAdapter.buildNewSessionArgs(PSMUX_CTX, { ownerId: OWNER, sessionName: 'term_01', cwd: 'C:\\work', command: 'unknown-cli' }), isHelmxErr('validation_error', 400))
-    assert.throws(() => PsmuxAdapter.buildRespawnPaneArgs(PSMUX_CTX, { ownerId: OWNER, target: 'term_01', cwd: 'C:\\work', command: '.\\claude.cmd' }), isHelmxErr('validation_error', 400))
-    assert.throws(() => PsmuxAdapter.buildNewSessionArgs(PSMUX_CTX, { ownerId: OWNER, sessionName: 'term_01', cwd: 'C:\\work', command: 'C:\\tools\\claude' }), isHelmxErr('validation_error', 400))
-    assert.throws(() => PsmuxAdapter.buildNewSessionArgs(PSMUX_CTX, { ownerId: OWNER, sessionName: 'term_01', cwd: 'C:\\work', command: 'nope' }), (e: unknown) => e instanceof HelmxError && /never searches PATH/.test(e.message))
+    assert.throws(() => PsmuxAdapter.launch(PSMUX_CTX, { ownerId: OWNER, sessionName: 'term_01', cwd: 'C:\\work', command: 'unknown-cli' }), isHelmxErr('validation_error', 400))
+    assert.throws(() => PsmuxAdapter.launch(PSMUX_CTX, { ownerId: OWNER, target: 'term_01', cwd: 'C:\\work', command: '.\\claude.cmd' }), isHelmxErr('validation_error', 400))
+    assert.throws(() => PsmuxAdapter.launch(PSMUX_CTX, { ownerId: OWNER, sessionName: 'term_01', cwd: 'C:\\work', command: 'C:\\tools\\claude' }), isHelmxErr('validation_error', 400))
+    assert.throws(() => PsmuxAdapter.launch(PSMUX_CTX, { ownerId: OWNER, sessionName: 'term_01', cwd: 'C:\\work', command: 'nope' }), (e: unknown) => e instanceof HelmxError && /never searches PATH/.test(e.message))
 
-    const shellArgv = PsmuxAdapter.buildNewSessionArgs(PSMUX_CTX, { ownerId: OWNER, sessionName: 'term_01', cwd: 'C:\\work' })
+    const shellArgv = PsmuxAdapter.launch(PSMUX_CTX, { ownerId: OWNER, sessionName: 'term_01', cwd: 'C:\\work' })
     assert.equal(shellArgv.includes('--'), false)
     assert.deepEqual(shellArgv.slice(-3), ['-P', '-F', '#{pane_id}'])
-    assert.equal(PsmuxAdapter.buildRespawnPaneArgs(PSMUX_CTX, { ownerId: OWNER, target: 'term_01', cwd: 'C:\\work' }).includes('--'), false)
-    assert.equal(PsmuxAdapter.buildNewSessionArgs(PSMUX_CTX, { ownerId: OWNER, sessionName: 'term_02', cwd: 'C:\\work', command: '' }).includes('--'), false)
+    assert.equal(PsmuxAdapter.launch(PSMUX_CTX, { ownerId: OWNER, target: 'term_01', cwd: 'C:\\work' }).includes('--'), false)
+    assert.equal(PsmuxAdapter.launch(PSMUX_CTX, { ownerId: OWNER, sessionName: 'term_02', cwd: 'C:\\work', command: '' }).includes('--'), false)
   })
 })
 
@@ -532,27 +532,29 @@ describe('getAdapter, TmuxAdapter & PsmuxAdapter', () => {
     assert.equal(PsmuxAdapter.clearHistoryMode, 'exec')
     assert.equal(TmuxAdapter.buildControlClearHistoryCommand('%0'), 'clear-history -t %0')
     assert.equal(PsmuxAdapter.buildControlClearHistoryCommand('%0'), 'clear-history -t %0')
-    assert.deepEqual(PsmuxAdapter.buildClearHistoryArgs(PSMUX_CTX, OWNER, 'term_01'), ['-L', 'helmx-a1b2c3d4e5f6', '-f', 'NUL', 'clear-history', '-t', 'term_01'])
-    assert.deepEqual(TmuxAdapter.buildClearHistoryArgs(PSMUX_CTX, OWNER, 'term_01'), ['-L', 'helmx-a1b2c3d4e5f6', '-f', '/dev/null', 'clear-history', '-t', 'term_01'])
+    assert.deepEqual(PsmuxAdapter.buildClearHistoryArgs(OWNER, 'term_01'), ['-L', 'helmx-a1b2c3d4e5f6', '-f', 'NUL', 'clear-history', '-t', 'term_01'])
+    assert.deepEqual(TmuxAdapter.buildClearHistoryArgs(OWNER, 'term_01'), ['-L', 'helmx-a1b2c3d4e5f6', '-f', '/dev/null', 'clear-history', '-t', 'term_01'])
   })
 
   it('TmuxAdapter builds CLI/control commands and classifies list-sessions results', () => {
-    const argv = TmuxAdapter.buildNewSessionArgs(PSMUX_CTX, {
+    const argv = TmuxAdapter.launch(PSMUX_CTX, {
       ownerId: OWNER, sessionName: 'term_01', cwd: '/workspace/my app', cols: 100, rows: 40,
       env: { HELMX_TERMINAL_ID: 'term_01', FOO: 'bar; rm -rf /' }, command: 'agy', args: ['--model', 'gemini; echo pwn'],
     })
     assert.deepEqual(argv.slice(0, 4), ['-L', 'helmx-a1b2c3d4e5f6', '-f', '/dev/null'])
     const nsIdx = argv.indexOf('new-session')
     const hlIdx = argv.indexOf('history-limit')
-    assert.ok(hlIdx > 0 && hlIdx < nsIdx && argv[hlIdx + 1] === '10000')
+    assert.ok(nsIdx > 0 && hlIdx > 0 && hlIdx < nsIdx && argv[hlIdx + 1] === '10000')
+    assert.deepEqual(argv.slice(hlIdx - 2, hlIdx), ['set-option', '-g'])
+    assert.equal(argv[argv.indexOf('-c') + 1], '/workspace/my app')
     assert.deepEqual(argv.slice(nsIdx, nsIdx + 15), ['new-session', '-d', '-s', 'term_01', '-c', '/workspace/my app', '-x', '100', '-y', '40', '-e', 'HELMX_TERMINAL_ID=term_01', '-e', 'FOO=bar; rm -rf /', '-P'])
     assert.deepEqual(argv.slice(argv.indexOf('--')), ['--', 'agy', '--model', 'gemini; echo pwn'])
 
-    assert.deepEqual(TmuxAdapter.buildSetOptionArgs(PSMUX_CTX, OWNER, 'term_01', 'remain-on-exit', 'on', 'window'), ['-L', 'helmx-a1b2c3d4e5f6', '-f', '/dev/null', 'set-option', '-w', '-t', 'term_01', 'remain-on-exit', 'on'])
-    assert.deepEqual(TmuxAdapter.buildRespawnPaneArgs(PSMUX_CTX, { ownerId: OWNER, target: '%3', cwd: '/w', env: { A: '1' }, command: 'claude' }), ['-L', 'helmx-a1b2c3d4e5f6', '-f', '/dev/null', 'respawn-pane', '-k', '-t', '%3', '-c', '/w', '-e', 'A=1', '--', 'claude'])
-    assert.deepEqual(TmuxAdapter.buildListSessionsArgs(PSMUX_CTX, OWNER), ['-L', 'helmx-a1b2c3d4e5f6', '-f', '/dev/null', 'list-sessions', '-F', LIST_SESSIONS_FORMAT])
-    assert.deepEqual(TmuxAdapter.buildKillSessionArgs(PSMUX_CTX, OWNER, 'term_01'), ['-L', 'helmx-a1b2c3d4e5f6', '-f', '/dev/null', 'kill-session', '-t', 'term_01'])
-    assert.deepEqual(TmuxAdapter.buildControlAttachArgs(PSMUX_CTX, OWNER, 'term_01', { pauseAfterSec: 2 }), ['-L', 'helmx-a1b2c3d4e5f6', '-f', '/dev/null', '-C', 'attach-session', '-t', 'term_01', '-f', 'pause-after=2'])
+    assert.deepEqual(TmuxAdapter.buildSetOptionArgs(OWNER, 'term_01', 'remain-on-exit', 'on', 'window'), ['-L', 'helmx-a1b2c3d4e5f6', '-f', '/dev/null', 'set-option', '-w', '-t', 'term_01', 'remain-on-exit', 'on'])
+    assert.deepEqual(TmuxAdapter.launch(PSMUX_CTX, { ownerId: OWNER, target: '%3', cwd: '/w', env: { A: '1' }, command: 'claude' }), ['-L', 'helmx-a1b2c3d4e5f6', '-f', '/dev/null', 'respawn-pane', '-k', '-t', '%3', '-c', '/w', '-e', 'A=1', '--', 'claude'])
+    assert.deepEqual(TmuxAdapter.buildListSessionsArgs(OWNER), ['-L', 'helmx-a1b2c3d4e5f6', '-f', '/dev/null', 'list-sessions', '-F', LIST_SESSIONS_FORMAT])
+    assert.deepEqual(TmuxAdapter.buildKillSessionArgs(OWNER, 'term_01'), ['-L', 'helmx-a1b2c3d4e5f6', '-f', '/dev/null', 'kill-session', '-t', 'term_01'])
+    assert.deepEqual(TmuxAdapter.buildControlAttachArgs(OWNER, 'term_01', 2), ['-L', 'helmx-a1b2c3d4e5f6', '-f', '/dev/null', '-C', 'attach-session', '-t', 'term_01', '-f', 'pause-after=2'])
     assert.equal(TmuxAdapter.buildControlResizeCommand(120, 30), 'refresh-client -C 120x30')
     assert.equal(TmuxAdapter.buildControlResizeCommand(0, 0), 'refresh-client -C 10x4')
     assert.equal(TmuxAdapter.buildControlResizeCommand(10_000, 10_000), 'refresh-client -C 500x200')
@@ -562,7 +564,8 @@ describe('getAdapter, TmuxAdapter & PsmuxAdapter', () => {
     assert.equal(TmuxAdapter.buildControlHydrationQueryCommand('%0'), 'display-message -p -t %0 "#{pane_id}\t#{alternate_on}\t#{cursor_x}\t#{cursor_y}\t#{cursor_flag}\t#{pane_width}\t#{pane_height}\t#{pane_dead}\t#{pane_dead_status}\t#{pane_current_command}\t#{pane_title}\t#{@helmx_state}\t#{pane_pid}"')
     assert.equal(TmuxAdapter.buildControlSendNamedKeyCommand('%0', 'C-c'), 'send-keys -t %0 C-c')
     assert.equal(TmuxAdapter.buildControlInterruptCommand('%0'), 'send-keys -t %0 C-c')
-    assert.deepEqual(TmuxAdapter.buildExecEnv(PSMUX_CTX, { A: '1' }), { env: { A: '1' }, unsetEnv: [] })
+    assert.deepEqual(TmuxAdapter.buildExecEnv(PSMUX_CTX, { A: '1' }), { env: { A: '1' } })
+    assert.deepEqual(TmuxAdapter.buildExecEnv(PSMUX_CTX, {}), {})
 
     assert.deepEqual(TmuxAdapter.parseListSessionsResult('term_01\t%0', '', 0), { kind: 'ok', stdout: 'term_01\t%0' })
     for (const err of ['no server running on /tmp/tmux-1000/helmx-a1b2c3d4e5f6', 'no sessions', 'error connecting to /tmp/x: No such file or directory']) {
@@ -593,7 +596,7 @@ describe('getAdapter, TmuxAdapter & PsmuxAdapter', () => {
     })
     assert.throws(() => PsmuxAdapter.buildExecEnv({ platform: 'win32', backend: 'psmux', binaryPath: 'x' }, undefined), isHelmxErr('terminal_psmux_unavailable', 500))
 
-    const argv = PsmuxAdapter.buildNewSessionArgs(PSMUX_CTX, {
+    const argv = PsmuxAdapter.launch(PSMUX_CTX, {
       ownerId: OWNER, sessionName: 'term_01', cwd: 'C:\\work\\my app', cols: 120, rows: 30,
       env: { HELMX_TERMINAL_ID: 'term_01' }, command: 'claude', args: ['--model', 'opus'],
     })
@@ -603,23 +606,23 @@ describe('getAdapter, TmuxAdapter & PsmuxAdapter', () => {
       '-P', '-F', '#{pane_id}', '--', PSMUX_CTX.resolvedBinaries!.claude, '--model', 'opus',
     ])
     assert.ok(!argv.includes(';'))
-    const ps1 = PsmuxAdapter.buildNewSessionArgs(PSMUX_CTX, { ownerId: OWNER, sessionName: 'term_02', cwd: 'C:\\work', command: 'agy', args: ['x'] })
+    const ps1 = PsmuxAdapter.launch(PSMUX_CTX, { ownerId: OWNER, sessionName: 'term_02', cwd: 'C:\\work', command: 'agy', args: ['x'] })
     assert.deepEqual(ps1.slice(ps1.indexOf('--')), ['--', PSMUX_CTX.defaultShell!, '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', PSMUX_CTX.resolvedBinaries!.agy, 'x'])
-    assert.throws(() => PsmuxAdapter.buildNewSessionArgs({ platform: 'win32', backend: 'psmux', binaryPath: 'x' }, { ownerId: OWNER, sessionName: 'term_01', cwd: 'C:\\work' }), isHelmxErr('terminal_psmux_unavailable', 500))
+    assert.throws(() => PsmuxAdapter.launch({ platform: 'win32', backend: 'psmux', binaryPath: 'x' }, { ownerId: OWNER, sessionName: 'term_01', cwd: 'C:\\work' }), isHelmxErr('terminal_psmux_unavailable', 500))
 
-    const setWin = PsmuxAdapter.buildSetOptionArgs(PSMUX_CTX, OWNER, 'term_01', 'remain-on-exit', 'on', 'window')
-    assert.deepEqual(PsmuxAdapter.buildSetOptionArgs(PSMUX_CTX, OWNER, 'term_01', '@helmx_owner', OWNER, 'session'), ['-L', 'helmx-a1b2c3d4e5f6', '-f', 'NUL', 'set-option', '-t', 'term_01', '@helmx_owner', OWNER])
+    const setWin = PsmuxAdapter.buildSetOptionArgs(OWNER, 'term_01', 'remain-on-exit', 'on', 'window')
+    assert.deepEqual(PsmuxAdapter.buildSetOptionArgs(OWNER, 'term_01', '@helmx_owner', OWNER, 'session'), ['-L', 'helmx-a1b2c3d4e5f6', '-f', 'NUL', 'set-option', '-t', 'term_01', '@helmx_owner', OWNER])
     assert.deepEqual(setWin, ['-L', 'helmx-a1b2c3d4e5f6', '-f', 'NUL', 'set-option', '-w', '-t', 'term_01', 'remain-on-exit', 'on'])
-    assert.deepEqual(PsmuxAdapter.buildSetOptionArgs(PSMUX_CTX, OWNER, '%0', 'x', 'y', 'pane'), ['-L', 'helmx-a1b2c3d4e5f6', '-f', 'NUL', 'set-option', '-p', '-t', '%0', 'x', 'y'])
-    const respawn = PsmuxAdapter.buildRespawnPaneArgs(PSMUX_CTX, { ownerId: OWNER, target: 'term_01', cwd: 'C:\\work', env: { A: '1' }, command: 'codex', args: [] })
+    assert.deepEqual(PsmuxAdapter.buildSetOptionArgs(OWNER, '%0', 'x', 'y', 'pane'), ['-L', 'helmx-a1b2c3d4e5f6', '-f', 'NUL', 'set-option', '-p', '-t', '%0', 'x', 'y'])
+    const respawn = PsmuxAdapter.launch(PSMUX_CTX, { ownerId: OWNER, target: 'term_01', cwd: 'C:\\work', env: { A: '1' }, command: 'codex', args: [] })
     assert.deepEqual(respawn, ['-L', 'helmx-a1b2c3d4e5f6', '-f', 'NUL', 'respawn-pane', '-k', '-t', 'term_01', '-c', 'C:\\work', '-e', 'A=1', '--', PSMUX_CTX.resolvedBinaries!.codex])
     for (const a of [setWin, respawn]) assert.ok(!a.some((x) => /^-[a-z]{2,}$/.test(x)))
-    assert.deepEqual(PsmuxAdapter.buildListSessionsArgs(PSMUX_CTX, OWNER), ['-L', 'helmx-a1b2c3d4e5f6', '-f', 'NUL', 'list-sessions', '-F', LIST_SESSIONS_FORMAT])
-    assert.deepEqual(PsmuxAdapter.buildKillSessionArgs(PSMUX_CTX, OWNER, 'term_01'), ['-L', 'helmx-a1b2c3d4e5f6', '-f', 'NUL', 'kill-session', '-t', 'term_01'])
+    assert.deepEqual(PsmuxAdapter.buildListSessionsArgs(OWNER), ['-L', 'helmx-a1b2c3d4e5f6', '-f', 'NUL', 'list-sessions', '-F', LIST_SESSIONS_FORMAT])
+    assert.deepEqual(PsmuxAdapter.buildKillSessionArgs(OWNER, 'term_01'), ['-L', 'helmx-a1b2c3d4e5f6', '-f', 'NUL', 'kill-session', '-t', 'term_01'])
 
-    const attach = PsmuxAdapter.buildControlAttachArgs(PSMUX_CTX, OWNER, 'term_01', { pauseAfterSec: 2 })
+    const attach = PsmuxAdapter.buildControlAttachArgs(OWNER, 'term_01', 2)
     assert.deepEqual(attach, ['-L', 'helmx-a1b2c3d4e5f6', '-f', 'NUL', '-C', 'attach-session', '-t', 'term_01'])
-    assert.deepEqual(PsmuxAdapter.buildControlAttachArgs(PSMUX_CTX, OWNER, 'term_01'), attach)
+    assert.deepEqual(PsmuxAdapter.buildControlAttachArgs(OWNER, 'term_01'), attach)
 
     assert.equal(PsmuxAdapter.buildControlResizeCommand(120, 30), 'refresh-client -C 120,30')
     assert.equal(PsmuxAdapter.buildControlResizeCommand(9999, 2), 'refresh-client -C 500,4')

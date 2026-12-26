@@ -1,5 +1,6 @@
 import { truncateUtf8 } from '@helmx/env-io'
 import {
+  omitUndefined,
   pickDefinedFields,
   CONTEXT_REF_MAX_SINGLE_BYTES,
   CONTEXT_REF_MAX_TOTAL_BYTES,
@@ -104,9 +105,7 @@ function assertValidResolvedContent(provider: string, id: string, raw: unknown):
   if (contextHint !== undefined && typeof contextHint !== 'string') fail('returned non-string contextHint')
   return {
     content: obj['content'],
-    ...(totalBytes !== undefined ? { totalBytes } : {}),
-    ...(readMoreHint !== undefined ? { readMoreHint } : {}),
-    ...(contextHint !== undefined ? { contextHint } : {}),
+    ...omitUndefined({ totalBytes, readMoreHint, contextHint }),
   }
 }
 

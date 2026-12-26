@@ -1,13 +1,15 @@
 import {
   useCallback,
   useEffect,
+  useMemo,
   useRef,
   useState,
   type FocusEvent as ReactFocusEvent,
   type KeyboardEvent as ReactKeyboardEvent,
+  type MouseEvent as ReactMouseEvent,
   type RefObject,
 } from 'react'
-import { isImeComposingEvent } from './primitive-helpers.js'
+import { isImeComposingEvent, isVisibleThrough } from './primitive-helpers.js'
 
 export interface UseListKeyboardNavKeyEvent {
   key: string
@@ -398,6 +400,20 @@ export function useListKeyboardNav(options: UseListKeyboardNavOptions): UseListK
   return { activeIndex: effectiveActiveIndex, setActiveIndex, hoverIndex, onKeyDown, getItemRef }
 }
 
+/** Mouse, Enter and Tab must commit the same row, including synthetic last choices. */
+export function usePopoverOptions(count: number, enabled: boolean, pick: (index: number) => void, initialIndex = 0) {
+  const nav = useListKeyboardNav({ count, enabled, initialIndex, onSelect: pick })
+  const option = (index: number, selected = nav.activeIndex === index) => ({
+    ref: nav.getItemRef(index),
+    role: 'option',
+    active: nav.activeIndex === index,
+    'aria-selected': selected,
+    onMouseEnter: (event: ReactMouseEvent) => nav.hoverIndex(index, event),
+    onClick: () => pick(index),
+  })
+  return { ...nav, option, pickActive: () => pick(nav.activeIndex) }
+}
+
 function isTextEditableTarget(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) return false
   if (target.isContentEditable || target instanceof HTMLTextAreaElement) return true
@@ -407,68 +423,16 @@ function isTextEditableTarget(target: EventTarget | null): boolean {
   return false
 }
 
-function isElementNavigable(element: HTMLElement, boundary: HTMLElement, visible: Set<HTMLElement>): boolean {
-  if (element.closest('[hidden], [inert], [aria-hidden="true"]') !== null) return false
-  if ((element as HTMLButtonElement).disabled === true || element.getAttribute('aria-disabled') === 'true') return false
-  if (typeof window !== 'undefined' && typeof window.getComputedStyle === 'function') {
-    for (let cur: HTMLElement | null = element; cur !== null; cur = cur === boundary ? null : cur.parentElement) {
-      if (visible.has(cur)) break
-      const s = window.getComputedStyle(cur)
-      if (s.display === 'none' || s.visibility === 'hidden' || s.visibility === 'collapse') return false
-    }
-    // Only share verified paths within this synchronous scan. A later render can hide any ancestor.
-    for (let cur: HTMLElement | null = element; cur && !visible.has(cur); cur = cur.parentElement) {
-      visible.add(cur)
-      if (cur === boundary) break
-    }
-  }
-  return true
-}
-
-export function collectArrowNavigationItems(container: HTMLElement, itemSelector: string): HTMLElement[] {
+function navigable(root: HTMLElement, selector: string, boundary = root, exclude?: HTMLElement): HTMLElement[] {
   const visible = new Set<HTMLElement>()
-  return Array.from(container.querySelectorAll<HTMLElement>(itemSelector)).filter((el) => isElementNavigable(el, container, visible))
-}
-
-function collectRowActions(
-  row: HTMLElement,
-  container: HTMLElement,
-  rowActionSelector: string,
-  primaryTrigger: HTMLElement | null,
-): HTMLElement[] {
-  const visible = new Set<HTMLElement>()
-  return Array.from(row.querySelectorAll<HTMLElement>(rowActionSelector)).filter(
-    (el) => el !== primaryTrigger && !(primaryTrigger !== null && primaryTrigger.contains(el)) && isElementNavigable(el, container, visible),
+  return Array.from(root.querySelectorAll<HTMLElement>(selector)).filter(el =>
+    !exclude?.contains(el) && (el as HTMLButtonElement).disabled !== true && isVisibleThrough(el, boundary.parentElement, visible),
   )
 }
 
-export function resolveArrowNavigationOwner(
-  container: HTMLElement,
-  itemSelector: string,
-  target: EventTarget | null,
-): HTMLElement | null {
-  if (!(target instanceof Element)) return null
-  const owner = target.closest(itemSelector)
-  return owner !== null && container.contains(owner) ? (owner as HTMLElement) : null
-}
-
-function resolveRowActionOwner(
-  container: HTMLElement,
-  itemSelector: string,
-  rowSelector: string,
-  rowActionSelector: string,
-  target: EventTarget | null,
-) {
-  if (!(target instanceof Element)) return null
-  const action = target.closest<HTMLElement>(rowActionSelector)
-  if (action === null || !container.contains(action)) return null
-  const row = action.closest<HTMLElement>(rowSelector)
-  if (row === null || !container.contains(row)) return null
-  const primaryTrigger = collectArrowNavigationItems(row, itemSelector)[0] ?? null
-  if (primaryTrigger === null) return null
-  const actions = collectRowActions(row, container, rowActionSelector, primaryTrigger)
-  const actionIndex = actions.indexOf(action)
-  return actionIndex < 0 ? null : { primaryTrigger, actions, actionIndex }
+function closestWithin(container: HTMLElement, target: EventTarget | null, selector: string) {
+  const el = target instanceof Element ? target.closest<HTMLElement>(selector) : null
+  return el && container.contains(el) ? el : null
 }
 
 export function applyRovingTabIndex(items: ReadonlyArray<HTMLElement>, preferred?: HTMLElement | null): HTMLElement | null {
@@ -518,129 +482,94 @@ export function useArrowItemNavigation<T extends HTMLElement = HTMLDivElement>(
   const { itemSelector, orientation, enabled = true, roving = false, rowSelector, rowActionSelector } = options
   const containerRef = useRef<T | null>(null)
   const lastStopRef = useRef<HTMLElement | null>(null)
-  const hasRowActions = rowSelector !== undefined && rowActionSelector !== undefined
+  const { onKeyDown, onFocusCapture, reconcile } = useMemo(() => {
+    const hasActions = rowSelector !== undefined && rowActionSelector !== undefined
 
-  const syncRoving = useCallback(
-    (container: HTMLElement, items: ReadonlyArray<HTMLElement>, preferred?: HTMLElement | null) => {
+    // Action focus belongs to the row's primary trigger, which remains the only Tab stop.
+    function actionOwner(container: HTMLElement, target: EventTarget | null) {
+      if (!hasActions) return
+      const action = closestWithin(container, target, rowActionSelector)
+      const row = action && closestWithin(container, action, rowSelector)
+      if (!row) return
+      const primary = navigable(row, itemSelector)[0]
+      if (!primary) return
+      const actions = navigable(row, rowActionSelector, container, primary)
+      const index = actions.indexOf(action)
+      if (index >= 0) return { primary, actions, index }
+    }
+
+    function sync(container: HTMLElement, items: HTMLElement[], preferred?: HTMLElement | null) {
+      if (!items.length) return
       lastStopRef.current = applyRovingTabIndex(items, preferred)
-      if (!hasRowActions) return
+      if (!hasActions) return
       for (const row of container.querySelectorAll<HTMLElement>(rowSelector)) {
         // Most rows have no actions. Avoid a second computed-style scan of their primary triggers.
         if (!row.querySelector(rowActionSelector)) continue
-        const primary = collectArrowNavigationItems(row, itemSelector)[0] ?? null
-        if (primary === null) continue
-        for (const action of collectRowActions(row, container, rowActionSelector, primary)) {
+        const primary = navigable(row, itemSelector)[0]
+        if (!primary) continue
+        for (const action of navigable(row, rowActionSelector, container, primary)) {
           if (action.tabIndex !== -1) action.tabIndex = -1
         }
       }
-    },
-    [hasRowActions, itemSelector, rowSelector, rowActionSelector],
-  )
-
-  const focusItem = useCallback(
-    (
-      event: ReactKeyboardEvent<HTMLElement>,
-      container: HTMLElement,
-      items: ReadonlyArray<HTMLElement>,
-      target: HTMLElement,
-      rovingOwner: HTMLElement = target,
-    ) => {
-      event.preventDefault()
-      if (roving) syncRoving(container, items, rovingOwner)
-      target.focus()
-    },
-    [roving, syncRoving],
-  )
-
-  const resolveNextItem = (
-    items: ReadonlyArray<HTMLElement>,
-    origin: HTMLElement,
-    key: string,
-  ): HTMLElement | null => {
-    if (key === 'Home') return items[0] ?? null
-    if (key === 'End') return items[items.length - 1] ?? null
-    if (orientation === 'grid') {
-      return resolveGridNavigationNeighbor(items.map(measure), measure(origin), key as 'ArrowLeft' | 'ArrowRight' | 'ArrowUp' | 'ArrowDown')
     }
-    const step = key === 'ArrowDown' || key === 'ArrowRight' ? 1 : -1
-    return items[items.indexOf(origin) + step] ?? null
-  }
 
-  const onKeyDown = useCallback(
-    (event: ReactKeyboardEvent<HTMLElement>) => {
+    function reconcile(container: HTMLElement) {
+      const active = container.ownerDocument.activeElement
+      const preferred = active === lastStopRef.current ? lastStopRef.current : actionOwner(container, active)?.primary
+      sync(container, navigable(container, itemSelector), preferred)
+    }
+
+    function onFocusCapture({ currentTarget: container, target }: ReactFocusEvent<HTMLElement>) {
+      if (!roving || !enabled) return
+      const owner = closestWithin(container, target, itemSelector) ?? actionOwner(container, target)?.primary
+      if (owner) sync(container, navigable(container, itemSelector), owner)
+    }
+
+    function onKeyDown(event: ReactKeyboardEvent<HTMLElement>) {
       if (!enabled || !isPlainNavKey(event)) return
-      const { key } = event
-      const isVerticalKey = key === 'ArrowDown' || key === 'ArrowUp'
-      const isHorizontalKey = key === 'ArrowLeft' || key === 'ArrowRight'
-      const isJumpKey = key === 'Home' || key === 'End'
-      const allowsVertical = orientation === 'vertical' || orientation === 'grid'
-      const allowsHorizontal = orientation === 'horizontal' || orientation === 'grid' || (orientation === 'vertical' && hasRowActions)
-      if (!isJumpKey && !(allowsVertical && isVerticalKey) && !(allowsHorizontal && isHorizontalKey)) return
+      const { key, currentTarget: container, target } = event
+      const jump = key === 'Home' || key === 'End'
+      const horizontal = key === 'ArrowLeft' || key === 'ArrowRight'
+      const vertical = key === 'ArrowUp' || key === 'ArrowDown'
+      if (!jump && !vertical && !horizontal) return
+      if (vertical && orientation === 'horizontal') return
+      if (horizontal && orientation === 'vertical' && !hasActions) return
 
-      const container = event.currentTarget
-      const items = collectArrowNavigationItems(container, itemSelector)
-      if (items.length === 0) return
-
-      const current = resolveArrowNavigationOwner(container, itemSelector, event.target)
-      const actionOwner = current === null && hasRowActions && !isTextEditableTarget(event.target)
-        ? resolveRowActionOwner(container, itemSelector, rowSelector, rowActionSelector, event.target)
-        : null
-      const origin = current ?? actionOwner?.primaryTrigger
+      const trigger = closestWithin(container, target, itemSelector)
+      const action = trigger || isTextEditableTarget(target) ? undefined : actionOwner(container, target)
+      const origin = trigger ?? action?.primary
       if (!origin) return
-
-      if (key === 'ArrowRight' && hasRowActions) {
-        const row = origin.closest<HTMLElement>(rowSelector)
-        const followingAction = actionOwner
-          ? actionOwner.actions[actionOwner.actionIndex + 1]
-          : orientation !== 'horizontal' && row && container.contains(row)
-            ? collectRowActions(row, container, rowActionSelector, origin)[0]
-            : undefined
-        if (followingAction) {
-          focusItem(event, container, items, followingAction, origin)
-          return
-        }
-        if (orientation === 'vertical' || (actionOwner && orientation !== 'grid')) return
+      const items = navigable(container, itemSelector)
+      if (!items.length) return
+      const focus = (next: HTMLElement, owner = next) => {
+        event.preventDefault()
+        if (roving) sync(container, items, owner)
+        next.focus()
       }
-      if (key === 'ArrowLeft') {
-        if (actionOwner) {
-          focusItem(event, container, items, actionOwner.actions[actionOwner.actionIndex - 1] ?? origin, origin)
-          return
+
+      if (horizontal && hasActions) {
+        if (action && key === 'ArrowLeft') return focus(action.actions[action.index - 1] ?? origin, origin)
+        if (key === 'ArrowRight') {
+          const row = !action && orientation !== 'horizontal' && closestWithin(container, origin, rowSelector)
+          const next = action ? action.actions[action.index + 1] : row && navigable(row, rowActionSelector, container, origin)[0]
+          if (next) return focus(next, origin)
+          if (action && orientation !== 'grid') return
         }
         if (orientation === 'vertical') return
       }
-      const next = resolveNextItem(items, origin, key)
-      if (next !== null && (next !== origin || (actionOwner && isJumpKey))) focusItem(event, container, items, next)
-    },
-    [enabled, orientation, hasRowActions, itemSelector, rowSelector, rowActionSelector, focusItem],
-  )
-
-  const onFocusCapture = useCallback(
-    (event: ReactFocusEvent<HTMLElement>) => {
-      if (!roving || !enabled) return
-      const container = event.currentTarget
-      const items = collectArrowNavigationItems(container, itemSelector)
-      if (items.length === 0) return
-      const owner =
-        resolveArrowNavigationOwner(container, itemSelector, event.target) ??
-        (hasRowActions ? resolveRowActionOwner(container, itemSelector, rowSelector, rowActionSelector, event.target)?.primaryTrigger ?? null : null)
-      if (owner !== null) syncRoving(container, items, owner)
-    },
-    [roving, enabled, itemSelector, hasRowActions, rowSelector, rowActionSelector, syncRoving],
-  )
+      const step = key === 'ArrowDown' || key === 'ArrowRight' ? 1 : -1
+      const next = key === 'Home' ? items[0] : key === 'End' ? items.at(-1)
+        : orientation === 'grid' ? resolveGridNavigationNeighbor(items.map(measure), measure(origin), key)
+        : items[items.indexOf(origin) + step]
+      if (next && (next !== origin || (action && jump))) focus(next)
+    }
+    return { onKeyDown, onFocusCapture, reconcile }
+  }, [itemSelector, orientation, enabled, roving, rowSelector, rowActionSelector])
 
   useEffect(() => {
     if (!roving || !enabled || containerRef.current === null) return
     const container = containerRef.current
-    const sync = () => {
-      const items = collectArrowNavigationItems(container, itemSelector)
-      if (items.length === 0) return
-      const active = container.ownerDocument.activeElement
-      let preferred: HTMLElement | null = lastStopRef.current !== null && active === lastStopRef.current ? lastStopRef.current : null
-      if (preferred === null && hasRowActions && active instanceof Element && container.contains(active)) {
-        preferred = resolveRowActionOwner(container, itemSelector, rowSelector, rowActionSelector, active)?.primaryTrigger ?? null
-      }
-      syncRoving(container, items, preferred)
-    }
+    const sync = () => reconcile(container)
     sync()
     // A virtualizer can replace the mounted triggers without rendering this parent.
     const windows = container.querySelectorAll('.helmx-virtual-rows')

@@ -3,14 +3,12 @@
  * Why: seven chart kinds share one frame (title / legend / empty / truncation / a11y table / tooltip / selection dispatch)
  * so keyboard, i18n, narrow-screen and honest-empty behaviour stay identical across them.
  */
-import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
 import { Tooltip, resolveLocalizedText, type LocalizedText } from '@helmx/ui'
-import type { EvalScope, ControlNode } from './primitive-context.ts'
-import { readBool } from './prop-resolver.ts'
 import { str, type SpecRenderContext } from './primitive-context.ts'
-import { clampNumber, isChartFormat, readChartTone, type ChartFormat, type ChartLocale, type ChartRecord, type ChartSeries, type ChartTone } from './chart-model.ts'
+import { clampNumber, isChartFormat, readChartTone, type ChartFormat, type ChartLocale, type ChartRecord, type ChartTone } from './chart-model.ts'
 import { formatChartValue, formatGroupedNumber } from './data-format.ts'
-import { seriesColorVariable } from './chart-geometry.ts'
+import { cardFormat } from './copy.ts'
 
 export const CHART_COPY = {
   noData: { en: 'No data', 'zh-CN': '暂无数据' },
@@ -44,19 +42,8 @@ export type Locale = ChartLocale
 export const chartLocale = (locale: string): Locale => (locale === 'zh-CN' ? 'zh-CN' : 'en')
 
 export function chartText(locale: Locale, key: ChartCopyKey, params: Record<string, string | number> = {}): string {
-  let text = resolveLocalizedText(CHART_COPY[key], locale)
-  for (const [k, v] of Object.entries(params)) text = text.replaceAll(`{${k}}`, String(v))
-  return text
+  return cardFormat(resolveLocalizedText(CHART_COPY[key], locale), params)
 }
-
-/** Palette slot for a series (CSS variable + index; explicit semantic tone wins, otherwise categorical --chart-1..8). */
-export interface PaletteEntry { tone?: ChartTone; variable: string; index: number }
-
-export const seriesPalette = (series: ReadonlyArray<ChartSeries>): PaletteEntry[] =>
-  series.map((s, i) => ({ ...(s.tone !== undefined ? { tone: s.tone } : {}), variable: seriesColorVariable(s.tone, i), index: i }))
-
-/** Legend chips toggle visibility only when the card is interactive (read-only / streaming previews keep them inert). */
-export const legendToggleEnabled = (ctx: SpecRenderContext): boolean => ctx.readOnly !== true
 
 /* ------------------------------------------------------------------ prop readers */
 
@@ -66,7 +53,7 @@ export const propField = (props: ChartProps, key: string): string => str(props[k
 export const hasExplicitFormat = (props: ChartProps): boolean => isChartFormat(props['format'])
 export const propFormat = (props: ChartProps): ChartFormat => isChartFormat(props['format']) ? props['format'] : 'number'
 export const propTone = (props: ChartProps, fallback: ChartTone): ChartTone => readChartTone(props['tone'], fallback)
-export { readBool as propBool }
+export const propBool = (props: ChartProps, key: string, fallback: boolean) => typeof props[key] === 'boolean' ? props[key] : fallback
 
 export interface Formatter { (value: number): string }
 
@@ -119,39 +106,34 @@ export function ChartDiagnostics({ messages }: { locale: Locale; messages: strin
 
 export interface ChartSelection { category: unknown; value: number | null; series: string | null; item: ChartRecord; index: number }
 
-/** Category-wide hits use explicit nulls so @Event("series") and @Event("value") remain readable. */
-export const selectionScope = (scope: EvalScope, sel: ChartSelection): EvalScope => ({
-  ...scope,
-  $category: sel.category,
-  $value: sel.value,
-  $series: sel.series,
-  $item: sel.item,
-  $index: sel.index,
-})
-
 export interface TipPoint { x: number; y: number; title: string; lines: Array<{ label: string; value: string; color?: string }> }
 
-export interface SelectDispatcher {
-  enabled: boolean
-  onSelect(sel: ChartSelection): void
-  isPending(index: number): boolean
-}
-
-/** `onSelect` prop presence turns the chart into an interactive control; each data item gets its own pending key. */
-export function useChartSelection(node: ControlNode, ctx: SpecRenderContext): SelectDispatcher {
-  const action = node.props['onSelect']
-  const reactId = useId()
-  const baseKey = ctx.controlId ?? reactId
-  const readOnly = ctx.readOnly === true
-  const onSelect = useCallback((sel: ChartSelection) => {
-    if (action === undefined || readOnly) return
-    ctx.runAction(action, selectionScope(ctx.scope, sel), `${baseKey}-${sel.index}`)
-  }, [action, baseKey, ctx, readOnly])
-  return {
-    enabled: action !== undefined && !readOnly,
-    onSelect,
-    isPending: (index: number) => ctx.isPending(`${baseKey}-${index}`),
+/** Category-wide hits retain explicit nulls. Each item owns its pending key. */
+export function useChartSelection(action: unknown, ctx: SpecRenderContext) {
+  const id = useId()
+  const key = (index: number) => `${ctx.controlId ?? id}-${index}`
+  const enabled = action !== undefined && !ctx.readOnly
+  function onSelect({ category, value, series, item, index }: ChartSelection) {
+    if (!enabled) return
+    ctx.runAction(action, { ...ctx.scope, $category: category, $value: value, $series: series, $item: item, $index: index }, key(index))
   }
+  function svgItem(label: string, selection: ChartSelection, hover: (i: number | null) => void) {
+    const select = () => onSelect(selection)
+    const enter = () => hover(selection.index)
+    return {
+      role: enabled ? 'button' : undefined,
+      tabIndex: enabled ? 0 : undefined,
+      'aria-label': enabled ? `${label}. ${chartText(ctx.locale, 'selectHint')}` : label,
+      onMouseEnter: enter, onFocus: enter, onBlur: () => hover(null), onClick: select,
+      onKeyDown(e: React.KeyboardEvent) {
+        if (e.key !== 'Enter' && e.key !== ' ') return
+        e.preventDefault()
+        e.stopPropagation()
+        select()
+      },
+    }
+  }
+  return { enabled, onSelect, svgItem, isPending: (index: number) => ctx.isPending(key(index)) }
 }
 
 /* ------------------------------------------------------------------ legend */
@@ -164,35 +146,30 @@ export function ChartLegend({ items, locale, onToggle, label, vertical }: {
   if (items.length === 0) return null
   const hiddenCount = items.filter((i) => i.hidden).length
   const listClass = ['openui-chart-legend', vertical ? 'openui-chart-legend--vertical' : ''].filter(Boolean).join(' ')
-  if (onToggle === undefined) {
-    return (
-      <ul className={listClass} aria-label={label}>
-        {items.map((item) => (
-          <li key={item.key} className={item.hidden ? 'openui-chart-legend-item openui-chart-legend-item--hidden' : 'openui-chart-legend-item'} aria-hidden={item.hidden || undefined}>
-            <span className="openui-chart-swatch" style={{ background: item.color }} aria-hidden="true" />
-            <span className="openui-chart-legend-label">{item.label}</span>
-            {item.value !== undefined && <span className="openui-chart-legend-value tabular-nums">{item.value}</span>}
-          </li>
-        ))}
-      </ul>
+  const entries = items.map(({ key, label, value, hidden, color }) => {
+    const content = <>
+      <span className="openui-chart-swatch" style={{ background: color, opacity: onToggle ? (hidden ? 0.35 : 1) : undefined }} aria-hidden="true" />
+      <span className="openui-chart-legend-label">{label}</span>
+      {value !== undefined && <span className="openui-chart-legend-value tabular-nums">{value}</span>}
+    </>
+    if (!onToggle) return (
+      <li key={key} className={hidden ? 'openui-chart-legend-item openui-chart-legend-item--hidden' : 'openui-chart-legend-item'} aria-hidden={hidden || undefined}>
+        {content}
+      </li>
     )
-  }
+    return (
+      <Tooltip key={key} content={hidden ? chartText(locale, 'seriesHidden', { label }) : value} disabled={!value && !hidden}>
+        <button type="button" className={hidden ? 'openui-chart-legend-btn openui-chart-legend-btn--hidden' : 'openui-chart-legend-btn'}
+          aria-pressed={!hidden} onClick={() => onToggle(key)}>
+          {content}
+        </button>
+      </Tooltip>
+    )
+  })
+  if (!onToggle) return <ul className={listClass} aria-label={label}>{entries}</ul>
   return (
     <div role="group" aria-label={label ?? chartText(locale, 'legendToggle')} className={`${listClass} openui-chart-legend--toggle`}>
-      {items.map((item) => (
-        <Tooltip key={item.key} content={item.hidden ? chartText(locale, 'seriesHidden', { label: item.label }) : item.value} disabled={!item.value && !item.hidden}>
-          <button
-            type="button"
-            className={item.hidden ? 'openui-chart-legend-btn openui-chart-legend-btn--hidden' : 'openui-chart-legend-btn'}
-            aria-pressed={!item.hidden}
-            onClick={() => onToggle(item.key)}
-          >
-            <span className="openui-chart-swatch" style={{ background: item.color, opacity: item.hidden ? 0.35 : 1 }} aria-hidden="true" />
-            <span className="openui-chart-legend-label">{item.label}</span>
-            {item.value !== undefined && <span className="openui-chart-legend-value tabular-nums">{item.value}</span>}
-          </button>
-        </Tooltip>
-      ))}
+      {entries}
       {hiddenCount > 0 && <span className="sr-only">{chartText(locale, 'emptyValues', { count: hiddenCount })}</span>}
     </div>
   )

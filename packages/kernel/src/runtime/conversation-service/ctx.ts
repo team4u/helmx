@@ -3,7 +3,6 @@
  * replacing per-submodule `*Host` callback bags with direct access to options, state maps, and locks.
  */
 import type { Harness, Storage } from '@earendil-works/pi-durable'
-import type { Models } from '@earendil-works/pi-ai'
 import { createKeyedMutex } from '@helmx/env-io'
 import {
   HelmxError,
@@ -18,10 +17,12 @@ import {
 } from '@helmx/protocol'
 import type { ProfileReader } from '../../platform-ports.js'
 import type { ArtifactService as SvcArtifactService, SecretStash } from '../../services/index.js'
+import type { AskService } from '../asks.js'
+import type { ModelRegistry } from '../model-registry.js'
 import type { ConversationTracker } from '../conversations.js'
 import type { EventHub } from '../events.js'
 import type { ExecutionTargetPort } from '../execution-ports.js'
-import { resolveModelRefWith, type ResolvedModelRef } from '../models.js'
+import type { ResolvedModelRef } from '../models.js'
 import type { HelmxToolDeps } from '../tool-deps.js'
 import type { HelmxStore } from '../store.js'
 import type { TrustedNodePlatformSource } from '../target-cwd.js'
@@ -44,29 +45,20 @@ export interface ConversationServiceOptions {
   readonly onForkPromptPrefix?: (targetConversationId: number, sourceConversationId: number) => void
   readonly onConversationContextCleared?: (conversationId: number) => void
   readonly managedConversations: Map<number, Set<string>>
-  readonly cancelAsksByConversation: (id: number) => Promise<void>
-  readonly cancelPendingAsksForRewrite: (id: number) => Promise<void>
-  readonly withAskAdmission: <T>(id: number, operation: () => Promise<T>) => Promise<T>
-  readonly listPendingAskIds?: (id: number) => string[]
-  readonly supersedePendingAsks?: (id: number) => Promise<void>
-  readonly markOwnership: (id: number, owner: ConversationOwnership) => void
+  readonly asks: Pick<AskService, 'cancelByConversation' | 'listPendingIds' | 'pendingCount' | 'withInputAdmission'>
+  readonly supersedePendingAsks: (id: number) => Promise<void>
   readonly ownershipOf: (id: number) => ConversationOwnership
   readonly guardInputScopes: (conversationId: number, meta: Record<string, unknown>) => (() => void) | undefined
   readonly runInputHook: (payload: unknown) => Promise<{ action: string; value?: unknown; reason?: string; result?: unknown } | undefined>
   readonly isClosed: () => boolean
   readonly isStarted: () => boolean
-  readonly defaultModel: () => string | undefined
-  readonly defaultThinkingLevel: () => string | undefined
-  readonly modelThinkingLevelOf: (ref: { provider: string; modelId: string }) => string | undefined
-  readonly models: () => Models
-  readonly parseModelRefOrThrow: (ref: string) => { provider: string; modelId: string }
-  readonly resolveModelRef?: (ref: string) => ResolvedModelRef
-  readonly statelessCompletionErrorCodeOf?: (providerId: string) => string
-  readonly assertModelEnabled: (provider: string, modelId: string) => void
-  readonly trustedPlatformOf?: TrustedNodePlatformSource
-  readonly assertWritable?: () => void
+  readonly registry: Pick<ModelRegistry,
+    'models' | 'defaultModel' | 'defaultThinkingLevel' | 'modelThinkingLevelOf' | 'resolveModelRef' |
+    'statelessCompletionErrorCodeOf' | 'assertModelEnabled' | 'isModelDisabled'
+  >
+  readonly trustedPlatformOf: TrustedNodePlatformSource
+  readonly assertWritable: () => void
   readonly envFabric: ExecutionTargetPort
-  readonly isModelDisabled?: (providerId: string, modelId: string) => boolean
   readonly resolveForkCwd?: (input: { sourceConversationId: number; nodeId: string; cwd: string }) => string | undefined
   readonly resolvePluginContextResolver?: (provider: string) => PluginContextResolver | undefined
 }
@@ -93,24 +85,14 @@ export function createConversationCtx(o: ConversationServiceOptions) {
   const runtimeModelOverrides = new Map<number, RuntimeModelOverride>()
   const effectiveModelRefs = new Map<number, string>()
   const forkSources = new Map<number, ConversationForkSource>()
-  const historyEditsInFlight = new Set<number>()
 
   const ctx = {
-    o,
-    // Keep the public SDK alias in declaration emit instead of its private harness/types path.
-    harness: o.harness as Harness,
-    store: o.store,
-    tracker: o.tracker,
-    events: o.events,
-    artifactsSvc: o.artifactsSvc,
-    stash: o.stash,
-    mutationMutex,
-    conversationChanges,
+    ...o,
     deletingConversations,
     runtimeModelOverrides,
     effectiveModelRefs,
     forkSources,
-    historyEditsInFlight,
+    historyEditsInFlight: new Set<number>(),
     withMutationGate: <T>(id: number, op: () => Promise<T>) => mutationMutex.run(id, op),
     withMutationGates: <T>(ids: readonly number[], op: () => Promise<T>): Promise<T> => {
       const sorted = [...new Set(ids)].sort((a, b) => a - b)
@@ -118,7 +100,6 @@ export function createConversationCtx(o: ConversationServiceOptions) {
       return runAt(0)
     },
     withConversationChange: <T>(id: number, change: () => Promise<T>) => conversationChanges.run(id, change),
-    assertWritable: (): void => o.assertWritable?.(),
     assertOpen: () => {
       if (o.isClosed()) throw new HelmxError('runtime_closed', 'kernel is closing; rejecting new input submission', 503)
     },
@@ -182,10 +163,9 @@ export function createConversationCtx(o: ConversationServiceOptions) {
       if (rawRef !== undefined && parseModelTierRef(rawRef) !== undefined) effectiveModelRefs.set(id, rawRef)
       else effectiveModelRefs.delete(id)
     },
-    resolveRef: (ref: string) => resolveModelRefWith(ref, o.resolveModelRef, o.parseModelRefOrThrow),
     assertResolvedModelEnabled: (resolved: ResolvedModelRef) => {
-      if (resolved.tierId !== undefined) o.assertModelEnabled(MODEL_TIER_PREFIX, resolved.tierId)
-      else o.assertModelEnabled(resolved.provider, resolved.modelId)
+      if (resolved.tierId !== undefined) o.registry.assertModelEnabled(MODEL_TIER_PREFIX, resolved.tierId)
+      else o.registry.assertModelEnabled(resolved.provider, resolved.modelId)
     },
     async readConversationFile(id: number, path: string, options?: ReadConversationFileOptions): Promise<ConversationFileContent> {
       return readWorkspaceFile(await ctx.fileAccess(id, path, options))

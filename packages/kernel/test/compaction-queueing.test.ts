@@ -11,9 +11,8 @@ import type { HelmxEventFrame } from '@helmx/protocol'
 import type { KernelRuntime } from '../src/runtime/index.js'
 import { systemSectionsOf } from '../src/runtime/hook-projection.js'
 import { MAX_QUEUED_INPUTS } from '../src/runtime/conversation-service/input-rewind.js'
-import type { ConversationTracker } from '../src/runtime/conversations.js'
 import { assertRejectsCode, deferred, sleep, useTempDir, waitFor, type CleanupRegistrar } from './helpers.js'
-import { extractContentText, findLive } from './helpers/conv-fixture.js'
+import { extractContentText, findLive, trackerOf } from './helpers/conv-fixture.js'
 import { submitAndWait, openRuntime, openTestRuntime, type FauxHandle } from './helpers/runtime-fixture.js'
 import { spawnChild } from './helpers/spawn-fixture.js'
 
@@ -153,8 +152,8 @@ describe('Compaction queueing, empty-skip reconciliation & rewind guard', () => 
     assert.deepEqual(findLive(k2, 1)?.queuedInputs?.map((q) => q.text), ['kept across abort'])
     assert.equal(k2.activitySnapshot().queuedConversations, 0)
 
-    const tracker = (k2 as unknown as { tracker: ConversationTracker }).tracker
-    const mirror = tracker.core.mirrors.get(1)
+    const tracker = trackerOf(k2)
+    const mirror = tracker.mirrors.get(1)
     assert.equal(tracker.isConversationBusy(1), false)
     assert.equal(mirror?.trackedInputs.size, 1)
     assert.equal(mirror?.submissionIndex.size, 1)

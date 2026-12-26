@@ -1,17 +1,17 @@
 /**
  * Built-in `{{...}}` template slot builder popover & `{{` quick-pick menu (Fast Refresh compliant).
  */
-import { useCallback, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent, type ReactNode } from 'react'
-import type { LocalizedText, TemplateSlotFormat } from '@helmx/protocol/browser'
-import { resolveLocalizedText, useUiLocale } from '../ui-locale-context.js'
+import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent, type ReactNode } from 'react'
+import type { TemplateSlotFormat } from '@helmx/protocol/browser'
+import { useUiTranslator } from '../ui-locale-context.js'
 import { Button } from './Button.js'
 import { Input } from './Input.js'
 import { Popover, PopoverAnchor, PopoverContent, PopoverHeader, PopoverItem, PopoverPortal, PopoverTrigger } from './Popover.js'
-import type { ListHoverPointerEvent, UseListKeyboardNavKeyEvent } from './roving-nav.js'
+import type { usePopoverOptions } from './roving-nav.js'
 import { Select, type SelectOption } from './Select.js'
 import {
   MARKDOWN_EDITOR_COPY, buildCustomSlotToken, buildPresetQuickToken,
-  filterTemplateSlotPresets, findTemplateSlotPreset, type TemplateSlotPresetId,
+  filterTemplateSlotPresets, findTemplateSlotPreset, type TemplateSlotPresetDescriptor, type TemplateSlotPresetId,
 } from './markdown-editor/config.js'
 
 export interface TemplateSlotBuilderPopoverProps {
@@ -24,18 +24,6 @@ export interface TemplateSlotBuilderPopoverProps {
   onInsertToken: (token: string) => void
   onCancelFocusEditor?: () => void
 }
-
-export interface TemplateSlotQuickPickProps {
-  open: boolean
-  activeIndex: number
-  allowedFormats?: ReadonlyArray<TemplateSlotFormat>
-  onActiveIndexChange: (index: number, event?: ListHoverPointerEvent) => void
-  getItemRef: (index: number) => (node: HTMLElement | null) => void
-  onPickPresetToken: (token: string) => void
-  onOpenCustomBuilder: () => void
-}
-
-export type { UseListKeyboardNavKeyEvent }
 
 function SlotField({ htmlFor, label, children }: { htmlFor?: string; label: string; children: ReactNode }): ReactNode {
   return (
@@ -52,8 +40,7 @@ export function TemplateSlotBuilderPopover({
   open, onOpenChange, disabled = false, showTriggerButton,
   allowedFormats, portalContainer, onInsertToken, onCancelFocusEditor,
 }: TemplateSlotBuilderPopoverProps): ReactNode {
-  const locale = useUiLocale()
-  const t = useCallback((entry: LocalizedText) => resolveLocalizedText(entry, locale), [locale])
+  const t = useUiTranslator()
   const presetFieldId = useId()
   const nameInputId = useId()
   const defaultInputId = useId()
@@ -69,8 +56,8 @@ export function TemplateSlotBuilderPopover({
   const effectivePresetId: TemplateSlotPresetId = visiblePresets.some((i) => i.id === presetId) ? presetId : (visiblePresets[0]?.id ?? 'required')
   const activePreset = useMemo(() => findTemplateSlotPreset(effectivePresetId), [effectivePresetId])
   const presetOptions = useMemo<ReadonlyArray<SelectOption>>(
-    () => visiblePresets.map((item) => ({ value: item.id, label: resolveLocalizedText(item.label, locale) })),
-    [visiblePresets, locale],
+    () => visiblePresets.map((item) => ({ value: item.id, label: t(item.label) })),
+    [visiblePresets, t],
   )
   const previewToken = useMemo(
     () => buildCustomSlotToken({ presetId: effectivePresetId, name, defaultValue, enumOptionsText }),
@@ -159,46 +146,24 @@ export function TemplateSlotBuilderPopover({
   )
 }
 
-export function TemplateSlotQuickPick({
-  open, activeIndex, allowedFormats, onActiveIndexChange, getItemRef, onPickPresetToken, onOpenCustomBuilder,
-}: TemplateSlotQuickPickProps): ReactNode {
-  const locale = useUiLocale()
-  const t = useCallback((entry: LocalizedText) => resolveLocalizedText(entry, locale), [locale])
-  const visiblePresets = useMemo(() => filterTemplateSlotPresets(allowedFormats), [allowedFormats])
-  if (!open) return null
-  const customIdx = visiblePresets.length
+export function TemplateSlotQuickPick({ presets, nav }: {
+  presets: readonly TemplateSlotPresetDescriptor[]
+  nav: ReturnType<typeof usePopoverOptions>
+}): ReactNode {
+  const t = useUiTranslator()
   return (
     <div className="helmx-md-quickpick" role="listbox" tabIndex={-1} aria-label={t(MARKDOWN_EDITOR_COPY.quickPickTitle)} onMouseDown={(e: MouseEvent<HTMLElement>) => e.preventDefault()}>
       <PopoverHeader title={t(MARKDOWN_EDITOR_COPY.quickPickTitle)} divider />
       <div className="helmx-md-quickpick-list">
-        {visiblePresets.map((preset, index) => {
+        {presets.map((preset, index) => {
           const token = buildPresetQuickToken(preset)
-          const isActive = activeIndex === index
           return (
-            <PopoverItem
-              key={preset.id}
-              ref={getItemRef(index)}
-              role="option"
-              aria-selected={isActive}
-              active={isActive}
-              trailing={<span className="helmx-md-quickpick-token mono">{token}</span>}
-              onMouseEnter={(e) => onActiveIndexChange(index, e)}
-              onClick={() => onPickPresetToken(token)}
-            >
+            <PopoverItem key={preset.id} {...nav.option(index)} trailing={<span className="helmx-md-quickpick-token mono">{token}</span>}>
               {t(preset.label)}
             </PopoverItem>
           )
         })}
-        <PopoverItem
-          ref={getItemRef(customIdx)}
-          role="option"
-          aria-selected={activeIndex === customIdx}
-          active={activeIndex === customIdx}
-          icon="sliders"
-          meta={t(MARKDOWN_EDITOR_COPY.quickPickCustomMeta)}
-          onMouseEnter={(e) => onActiveIndexChange(customIdx, e)}
-          onClick={onOpenCustomBuilder}
-        >
+        <PopoverItem {...nav.option(presets.length)} icon="sliders" meta={t(MARKDOWN_EDITOR_COPY.quickPickCustomMeta)}>
           {t(MARKDOWN_EDITOR_COPY.quickPickCustom)}
         </PopoverItem>
       </div>

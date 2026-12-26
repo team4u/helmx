@@ -9,21 +9,18 @@ import assert from 'node:assert/strict'
 import { test, type TestContext } from 'vitest'
 import { deferred } from '@helmx/test-kit'
 import type { ElementNode } from '@openuidev/lang-core'
-import type { EvalScope } from '../src/openui/client/primitive-context.js'
+import type { EvalScope, SpecRenderContext } from '../src/openui/client/primitive-context.js'
 import { setupOpenUiClient } from './helpers/openui-client.js'
 
-const { React, ReactDOMClient, loadBundle } = await setupOpenUiClient()
-interface TableImplProps { nodes: ElementNode[]; ctx: Record<string, unknown> }
-const { SpecNodeList, __helmxClientCss: css } = await loadBundle<{
-  SpecNodeList: React.ComponentType<TableImplProps>; __helmxClientCss?: string
-}>('spec-primitives.tsx')
+const { React, primitives } = await setupOpenUiClient()
+const { root, css } = await primitives()
 
 interface Dispatch { raw: unknown; scope: EvalScope; key: string }
 interface CtxOptions {
   locale?: 'en' | 'zh-CN'
   readOnly?: boolean
   state?: Record<string, unknown>
-  renderChildren?: (nodes: ElementNode[], ctx: Record<string, unknown>) => unknown
+  renderChildren?: SpecRenderContext['renderChildren']
 }
 
 function makeCtx(options: CtxOptions = {}) {
@@ -52,24 +49,14 @@ function makeCtx(options: CtxOptions = {}) {
 }
 
 function mount(t: TestContext) {
-  const container = document.createElement('div')
-  document.body.appendChild(container)
-  const root = ReactDOMClient.createRoot(container)
-  t.onTestFinished(() => { React.act(() => root.unmount()); container.remove() })
+  const view = root(t)
   let serial = 0
   const ctx = makeCtx()
   // A new key isolates scenarios. Updates keep both component state and dispatch history.
-  const render = (props: Record<string, unknown>, context: Record<string, unknown> = makeCtx()) => {
-    const nodes: ElementNode[] = [{ type: 'element', typeName: 'Table', partial: false, props }]
-    React.act(() => { root.render(React.createElement(SpecNodeList, { key: serial, nodes, ctx: context })) })
-  }
   return {
-    container, dispatches: ctx.dispatches,
-    update: (props: Record<string, unknown>) => render(props, ctx),
-    render: (props: Record<string, unknown>, context?: Record<string, unknown>) => {
-      serial += 1
-      render(props, context)
-    },
+    container: view.container, dispatches: ctx.dispatches,
+    update: (props: Record<string, unknown>) => view.render('Table', props, ctx, serial),
+    render: (props: Record<string, unknown>, context: SpecRenderContext = makeCtx()) => view.render('Table', props, context, ++serial),
   }
 }
 
@@ -350,7 +337,7 @@ test('rowActions：$row 作用域派发、危险动作经 ConfirmDialog、只读
   assert.deepEqual(ro.dispatches, [])
   assert.ok(document.body.querySelector('[role="alertdialog"]') === null, '只读时不弹确认框也不派发')
 
-  const roErr: Record<string, unknown> = { ...makeCtx({ readOnly: true }), actionError: () => 'boom' }
+  const roErr: SpecRenderContext = { ...makeCtx({ readOnly: true }), actionError: () => 'boom' }
   render({ rowKey: 'id', rows, rowActions: [{ label: 'Go', action: send() }] }, roErr)
   assert.ok(container.querySelector('.openui-inline-error button') === null, '只读时不渲染重试按钮')
 })
@@ -398,7 +385,7 @@ test('行展开：expandable.fields 与 expandable.children 两形态各自生�
   const { container, render } = mount(t)
   const rendered: ElementNode[] = []
   let gesture: Record<string,unknown> | undefined
-  const ctx = makeCtx({ renderChildren: (nodes, scope) => { rendered.push(...nodes); gesture = scope; return null } })
+  const ctx = makeCtx({ renderChildren: (nodes, scope) => { rendered.push(...nodes as ElementNode[]); gesture = scope; return null } })
 
   // fields 形态：嵌套 key label
   render({ rowKey: 'id', rows, columns, expandable: { fields: [{ key: 'meta.region', label: 'Region' }, { key: 'id' }] } }, ctx)
@@ -426,7 +413,7 @@ test('行操作键跟随原始行身份，重复引用、替换同位置的行�
   const { container, update, dispatches } = mount(t)
   const render = (items: unknown[]) => update({
     rows: items, columns: [{ key: 'name' }],
-    rowActions: [{ label: 'Open', action: { steps: [{ type: 'custom_action', name: 'Send', params: { text: 'x' } }] } }],
+    rowActions: [{ label: 'Open', action: send() }],
   })
   const invoke = (index: number) => {
     click(container.querySelectorAll('.openui-row-action button')[index]!)
@@ -450,7 +437,7 @@ test('selectedKeys 初始和外部回显都只保留全表有效键，翻页与�
   const spec = {
     rows, columns, selectable: true, pagination: { pageSize: 2 },
     onSelectionChange: { steps: [{ type: 'set', target: '$selected' }] },
-    batchActions: [{ label: 'Collect', action: { steps: [{ type: 'custom_action', name: 'Send', params: { text: 'x' } }] } }],
+    batchActions: [{ label: 'Collect', action: send() }],
   }
   update({ ...spec, selectedKeys: ['absent'] })
   assert.ok(!container.querySelector('.batch-bar'))
@@ -474,7 +461,7 @@ test('批量确认期间目标消失，不能再提交旧选中键', (t) => {
   const { container, update, dispatches } = mount(t)
   const spec = {
     rows, columns, selectable: true, selectedKeys: ['a', 'b'],
-    batchActions: [{ label: 'Delete', variant: 'danger', action: { steps: [{ type: 'custom_action', name: 'Send', params: { text: 'x' } }] } }],
+    batchActions: [{ label: 'Delete', variant: 'danger', action: send() }],
   }
   update(spec)
   click(findButton(container, 'Delete')!)

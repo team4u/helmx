@@ -9,7 +9,7 @@ import { ensureHappyDom, resetHappyDom } from '@helmx/test-kit/dom'
 import { useTempDir } from '@helmx/test-kit/node'
 import {
   HELMX_EXTERNAL_AGENT_CONTEXT_CAPABILITY_ID, HelmxError, createExternalMcpActionToolResolver, validateOrThrow,
-  type ConversationSummary, type ExternalAgentContextCapability, type HelmxPluginContext, type McpProjectableAction, type ModelCatalog, type Profile,
+  type ConversationSummary, type ExternalAgentContextCapability, type McpProjectableAction, type ModelCatalog, type Profile,
 } from '@helmx/protocol'
 import {
   EXTERNAL_MCP_EXTRA_ACTIONS_CAPABILITY_ID, MODEL_MCP_READINESS_CAPABILITY_ID, SWARM_PLUGIN_ID,
@@ -23,13 +23,13 @@ import { createWorkerHandlers } from '../src/swarm/actions-worker.js'
 import { createBoardHandlers } from '../src/swarm/actions-board.js'
 import { activeSwarmGroupWorkerSection, formatWorkerWakeupEnvelope } from '../src/swarm/board-router.js'
 import { evaluateSilentExit } from '../src/swarm/board-stall.js'
-import { BOARD_STATE_DOC_NAME, COORDINATOR_TAG, WORKER_TAG, resolveSwarmConfig, type SwarmCoordinator } from '../src/swarm/contracts.js'
+import { BOARD_STATE_DOC_NAME, COORDINATOR_TAG, WORKER_TAG } from '../src/swarm/contracts.js'
 import { parseBoardView } from '../src/swarm/client/board-model.ts'
 import { buildSwarmPanelModel } from '../src/swarm/client/model-panel.ts'
 import { buildSwarmTraySummary } from '../src/swarm/client/model-tray.ts'
 import { resolveSwarmToolClickTarget, resolveSwarmToolFacts } from '../src/swarm/client/model-tool-view.ts'
 import {
-  createTestCollabRuntime, makeFakeSwarmCtx, makeGroup, makeMember, makeSwarmClientCtx, makeSwarmClientHostPort,
+  makeMockCollabRuntime, watchDispatch, makeGroup, makeMember, makeSwarmClientCtx, makeSwarmClientHostPort,
   mountSwarmPluginDefinition, setupSwarmClientRuntime,
 } from './helpers/swarm-unit-harness.js'
 
@@ -43,91 +43,15 @@ interface SingleTrackHarnessOptions {
 function createSingleTrackHarness(t: TestContext, dataDir: string, options: SingleTrackHarnessOptions = {}) {
   const repoDir = join(dataDir, 'repo')
   mkdirSync(repoDir, { recursive: true })
-  let nextConvId = 2
-  const convs = new Map<number, ConversationSummary>([
-    [1, makeConversationSummary({ id: 1, title: 'Coordinator', profileId: 'assistant', nodeId: 'local', cwd: repoDir, model: 'openai/gpt-5', tags: [COORDINATOR_TAG] })],
+  const convs = new Map<number, Record<string, unknown>>([
+    [1, { ...makeConversationSummary({ id: 1, title: 'Coordinator', profileId: 'assistant', nodeId: 'local', cwd: repoDir, model: 'openai/gpt-5', tags: [COORDINATOR_TAG] }) }],
   ])
-  const profiles = new Map<string, Profile>([['assistant', { id: 'assistant', name: 'Assistant' } as Profile], ...(options.profiles ?? []).map((p) => [p.id, p] as const)])
-  const resolveSpawnCalls: Array<{ parentConversationId: number; profileId: string; requestNodeId?: string; requestCwd?: string; fork?: boolean }> = []
-  const createConvCalls: Array<Record<string, unknown>> = []
-  const forkConvCalls: Array<{ sourceId: number; init: Record<string, unknown> }> = []
-  const abortCalls: Array<{ id: number; opts?: Record<string, unknown> }> = []
   const acquireWorktreeCalls: Array<Record<string, unknown>> = []
-  const onlineNodes = options.onlineNodes ?? new Set(['local'])
-  let indexDoc: unknown = { workers: [], groups: [] }
-  let badgesDoc: unknown = { byConversation: {} }
-  const boardViewDocs = new Map<number, unknown>()
-  const resolveTier = (raw?: string) => raw?.startsWith('tier/') ? options.modelCatalog?.modelTiers?.find((t) => t.id === raw.slice(5)) : undefined
-
-  const { rawCtx } = makeFakeSwarmCtx({
-    dataDir,
+  const { rawCtx, fakeCtx, runtime: groups, coordinator } = makeMockCollabRuntime(t, dataDir, {
+    ...options, convs, nextConvIdStart: 2, defaultModel: 'openai/gpt-5',
     consume: (capId) => capId === MODEL_MCP_READINESS_CAPABILITY_ID ? (options.mcpReadinessChecks ?? []).map((impl, idx) => ({ pluginId: `ext:readiness-${idx}`, impl })) : [],
     host: {
       getConversationOwnership: (id: number) => (id === 1 ? 'human' : 'helmx'),
-      listConversations: () => [...convs.values()],
-      listModels: async () => options.modelCatalog ?? { models: [], thinkingLevels: {} },
-      profiles: { get: async (id: string) => profiles.get(id) },
-      nodeIpc: { isOnline: (nodeId: string) => onlineNodes.has(nodeId) },
-      resolveSpawnTarget: async (req: { parentConversationId: number; profileId: string; requestNodeId?: string; requestCwd?: string; fork?: boolean }) => {
-        resolveSpawnCalls.push(req)
-        const parent = convs.get(req.parentConversationId)
-        const prof = profiles.get(req.profileId)
-        const nodeId = req.requestNodeId ?? prof?.nodeId ?? parent?.nodeId ?? 'local'
-        const sourceCwd = req.requestCwd ?? (prof?.nodeId === undefined || prof.nodeId === nodeId ? prof?.cwd : undefined) ?? ((parent?.nodeId ?? 'local') === nodeId ? parent?.cwd : undefined)
-        if (!sourceCwd) throw new HelmxError('validation_error', `spawn targets remote node '${nodeId}' without a cwd`, 400, { nodeId })
-        if (prof?.restrictToCwd === true && parent?.cwd && !sourceCwd.startsWith(parent.cwd)) throw new HelmxError('path_outside_workspace', `cwd '${sourceCwd}' outside '${parent.cwd}'`, 403)
-        return { nodeId, sourceCwd }
-      },
-      createConversation: async (init: Record<string, unknown>) => {
-        createConvCalls.push(init)
-        const id = nextConvId++
-        const rawModel = typeof init['model'] === 'string' ? init['model'] : undefined
-        const tier = resolveTier(rawModel)
-        const summary = makeConversationSummary({
-          id, title: String(init['title'] ?? `Worker #${id}`), profileId: String(init['profileId'] ?? 'assistant'),
-          nodeId: String(init['nodeId'] ?? 'local'), cwd: String(init['cwd'] ?? repoDir),
-          model: tier ? tier.model : (rawModel ?? 'openai/gpt-5'), ...(tier?.thinkingLevel ? { thinkingLevel: tier.thinkingLevel } : {}),
-          tags: Array.isArray(init['tags']) ? [...(init['tags'] as string[])] : [],
-          parentConversationId: typeof init['parentConversationId'] === 'number' ? init['parentConversationId'] : undefined,
-        })
-        convs.set(id, summary)
-        return summary
-      },
-      forkConversation: async (sourceId: number, init: Record<string, unknown>) => {
-        forkConvCalls.push({ sourceId, init })
-        const source = convs.get(sourceId)
-        if (!source) throw new HelmxError('not_found', `source #${sourceId} missing`, 404)
-        const id = nextConvId++
-        const summary = makeConversationSummary({ ...source, id, title: String(init['title'] ?? source.title), parentConversationId: typeof init['parentConversationId'] === 'number' ? init['parentConversationId'] : undefined, stateChangeSeq: 1, completionSeq: 0 })
-        convs.set(id, summary)
-        return summary
-      },
-      updateConversation: async (id: number, patch: Record<string, unknown>) => {
-        const cur = convs.get(id)
-        if (!cur) throw new HelmxError('not_found', `conv #${id} missing`, 404)
-        const tier = typeof patch['model'] === 'string' ? resolveTier(patch['model']) : undefined
-        const next: ConversationSummary = {
-          ...cur,
-          ...(typeof patch['profileId'] === 'string' ? { profileId: patch['profileId'] } : {}),
-          ...(Array.isArray(patch['tags']) ? { tags: [...(patch['tags'] as string[])] } : {}),
-          ...(typeof patch['nodeId'] === 'string' ? { nodeId: patch['nodeId'] } : {}),
-          ...(typeof patch['cwd'] === 'string' ? { cwd: patch['cwd'] } : {}),
-          model: typeof patch['model'] === 'string' ? (tier ? tier.model : patch['model']) : cur.model,
-          thinkingLevel: typeof patch['thinkingLevel'] === 'string' ? patch['thinkingLevel'] : (tier?.thinkingLevel ?? cur.thinkingLevel),
-          stateChangeSeq: (cur.stateChangeSeq ?? 1) + 1,
-        }
-        convs.set(id, next)
-        return next
-      },
-      updateConversationGuarded: async (id: number, patch: Record<string, unknown>) => rawCtx.host.updateConversation(id, patch),
-      abortConversationGuarded: async (id: number, opts?: Record<string, unknown>) => {
-        abortCalls.push({ id, ...(opts ? { opts } : {}) })
-        const cur = convs.get(id)
-        if (cur) convs.set(id, { ...cur, status: 'idle', completionSeq: cur.completionSeq + 1, stateChangeSeq: (cur.stateChangeSeq ?? 1) + 1 })
-      },
-      submitInputGuarded: async () => {},
-      getConversationDetail: async (id: number) => { const cur = convs.get(id); if (!cur) throw new HelmxError('not_found', `conv #${id} missing`, 404); return { ...cur, entries: [] } },
-      listArtifacts: async () => [],
       invokeAction: async (pluginId: string, actionId: string, input: Record<string, unknown>) => {
         if (pluginId !== 'builtin:worktree' || actionId !== 'acquire_worktree') return {}
         acquireWorktreeCalls.push(input)
@@ -137,28 +61,12 @@ function createSingleTrackHarness(t: TestContext, dataDir: string, options: Sing
       },
     },
   })
-  const fakeCtx = Object.assign(rawCtx, { getConfig: () => ({}) }) as unknown as HelmxPluginContext
-  let coordRef!: SwarmCoordinator
-  const groups = createTestCollabRuntime(t, fakeCtx, () => coordRef)
-  coordRef = {
-    isActive: () => true, isShutdown: () => false, getConfig: () => resolveSwarmConfig({}),
-    getDocs: () => ({
-      index: { get: () => indexDoc, set: (v: unknown) => { indexDoc = v } },
-      boardBadges: { get: () => badgesDoc, set: (v: unknown) => { badgesDoc = v } },
-      boardState: { get: (id: number) => boardViewDocs.get(id) ?? null, set: (id: number, v: unknown) => { boardViewDocs.set(id, v) } },
-    }) as never,
-    readIndex: () => indexDoc as never, writeIndex: (n) => { indexDoc = n; return n },
-    readConversationOrUndefined: (id) => (id === undefined ? undefined : convs.get(id)),
-    readMemberRuntime: (m) => convs.get(m.conversationId),
-    reportError: () => {}, enqueueDispatch: async <T>(_k: string, fn: () => Promise<T>) => fn(),
-    track: async <T>(_l: string, fn: () => T | Promise<T>) => fn(), groups, settlingWorkers: new Map<string, number>(),
-  }
   const guard = createSwarmDispatchGuard()
   return {
-    repoDir, convs, groups, resolveSpawnCalls, createConvCalls, forkConvCalls, abortCalls, acquireWorktreeCalls,
-    groupHandlers: createGroupHandlers(fakeCtx, coordRef, guard),
-    workerHandlers: createWorkerHandlers(fakeCtx, coordRef, guard),
-    boardHandlers: createBoardHandlers(fakeCtx, coordRef),
+    repoDir, convs, groups, ...watchDispatch(rawCtx), acquireWorktreeCalls,
+    groupHandlers: createGroupHandlers(fakeCtx, coordinator, guard),
+    workerHandlers: createWorkerHandlers(fakeCtx, coordinator, guard),
+    boardHandlers: createBoardHandlers(fakeCtx, coordinator),
   }
 }
 
@@ -234,11 +142,11 @@ test('swarm-single-track: pre-checks MODEL_MCP_READINESS_CAPABILITY_ID upfront o
   assert.deepEqual(readinessCalls.at(-1), { modelRef: 'ext/no-mcp/default', nodeId: 'local' })
   await assertRejectsCode(() => h.workerHandlers.dispatchWorker({ groupId, name: 'remote-blocked', prompt: 'Do remote', model: 'tier/remote-tier' }, 1), 'remote_hub_url_missing', 409)
   assert.deepEqual(readinessCalls.at(-1), { modelRef: 'ext/remote-agent/v1', nodeId: 'remote-1' })
-  assert.deepEqual([h.createConvCalls.length, h.acquireWorktreeCalls.length], [0, 0])
+  assert.deepEqual([h.createCalls.length, h.acquireWorktreeCalls.length], [0, 0])
 
   const ready = await h.workerHandlers.dispatchWorker({ groupId, name: 'coder', prompt: 'Build feature', model: 'tier/ready-tier' }, 1)
   const coderConv = h.convs.get(ready.workerConversationId)!
-  assert.deepEqual([h.createConvCalls[0]?.['model'], coderConv.model, coderConv.thinkingLevel, readinessCalls.at(-1)], ['tier/ready-tier', 'ext/ready-agent/v2', 'high', { modelRef: 'ext/ready-agent/v2', nodeId: 'local' }])
+  assert.deepEqual([h.createCalls[0]?.[0]['model'], coderConv.model, coderConv.thinkingLevel, readinessCalls.at(-1)], ['tier/ready-tier', 'ext/ready-agent/v2', 'high', { modelRef: 'ext/ready-agent/v2', nodeId: 'local' }])
 
   h.convs.set(ready.workerConversationId, { ...coderConv, status: 'working' })
   await assertRejectsCode(() => h.workerHandlers.switchWorkerModel({ groupId, name: 'coder', model: 'tier/broken-mcp', restart: true }, 1), 'runtime_mcp_unsupported', 409)
@@ -248,7 +156,7 @@ test('swarm-single-track: pre-checks MODEL_MCP_READINESS_CAPABILITY_ID upfront o
     workerConversationId: ready.workerConversationId, name: 'coder', model: 'openai/gpt-5', effort: 'medium', appliedMode: 'live',
   })
   const forked = await h.workerHandlers.dispatchWorker({ groupId, name: 'reviewer', prompt: 'Review', forkFrom: 'coder', model: 'tier/ready-tier', access: 'readonly' }, 1)
-  assert.deepEqual([h.forkConvCalls[0]?.sourceId, h.convs.get(forked.workerConversationId)?.model, h.convs.get(forked.workerConversationId)?.thinkingLevel], [ready.workerConversationId, 'ext/ready-agent/v2', 'high'])
+  assert.deepEqual([h.forkCalls[0]?.[0], h.convs.get(forked.workerConversationId)?.model, h.convs.get(forked.workerConversationId)?.thinkingLevel], [ready.workerConversationId, 'ext/ready-agent/v2', 'high'])
 })
 
 test('swarm-single-track: applies generic ModelCatalogEntry.{defaultNodeId, defaultCwd} before acquire_worktree & createConversation with same-node cwd guard', async (t) => {
@@ -268,14 +176,14 @@ test('swarm-single-track: applies generic ModelCatalogEntry.{defaultNodeId, defa
 
   const wtWorker = await h.workerHandlers.dispatchWorker({ groupId, name: 'remote-wt', prompt: 'Edit', model: 'ext/remote-coder/default', isolation: 'worktree' }, 1)
   assert.deepEqual(
-    [h.resolveSpawnCalls[0]?.requestNodeId, h.resolveSpawnCalls[0]?.requestCwd, h.acquireWorktreeCalls[0]?.['requestNodeId'], h.acquireWorktreeCalls[0]?.['requestCwd'], h.convs.get(wtWorker.workerConversationId)?.nodeId, h.convs.get(wtWorker.workerConversationId)?.cwd],
+    [h.resolveCalls[0]?.[0].requestNodeId, h.resolveCalls[0]?.[0].requestCwd, h.acquireWorktreeCalls[0]?.['requestNodeId'], h.acquireWorktreeCalls[0]?.['requestCwd'], h.convs.get(wtWorker.workerConversationId)?.nodeId, h.convs.get(wtWorker.workerConversationId)?.cwd],
     ['remote-1', '/srv/remote-repo', 'remote-1', '/srv/remote-repo', 'remote-1', '/srv/remote-repo/.wt-1'],
   )
   const localOverride = await h.workerHandlers.dispatchWorker({ groupId, name: 'local-override', prompt: 'Local', model: 'ext/remote-coder/default', nodeId: 'local' }, 1)
-  assert.deepEqual([h.resolveSpawnCalls[1]?.requestNodeId, h.resolveSpawnCalls[1]?.requestCwd, h.convs.get(localOverride.workerConversationId)?.cwd], ['local', undefined, h.repoDir])
+  assert.deepEqual([h.resolveCalls[1]?.[0].requestNodeId, h.resolveCalls[1]?.[0].requestCwd, h.convs.get(localOverride.workerConversationId)?.cwd], ['local', undefined, h.repoDir])
 
   const customCwd = await h.workerHandlers.dispatchWorker({ groupId, name: 'custom-cwd', prompt: 'Custom', model: 'ext/remote-coder/default', cwd: '/srv/custom-repo' }, 1)
-  assert.deepEqual([h.resolveSpawnCalls[2]?.requestCwd, h.convs.get(customCwd.workerConversationId)?.cwd], ['/srv/custom-repo', '/srv/custom-repo'])
+  assert.deepEqual([h.resolveCalls[2]?.[0].requestCwd, h.convs.get(customCwd.workerConversationId)?.cwd], ['/srv/custom-repo', '/srv/custom-repo'])
   await assertRejectsCode(() => h.workerHandlers.dispatchWorker({ groupId, name: 'restricted-escape', prompt: 'Fail', profileId: 'restricted', model: 'ext/local-coder/default' }, 1), 'path_outside_workspace', 403)
 })
 

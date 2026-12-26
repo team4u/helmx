@@ -7,15 +7,8 @@ import type {
   ActionManifest,
   CommandSpec,
   ConversationSummary,
-  CredentialSummary,
-  HelmxLocale,
-  NodeInfo,
   OmniboxPluginHit,
-  PluginConfigCatalogEntry,
   PluginSummary,
-  Profile,
-  PromptTemplate,
-  ProviderConfig,
   SkillSummary,
 } from '@helmx/protocol/browser'
 import {
@@ -24,8 +17,6 @@ import {
   buildRecentConversationItems,
 } from '../src/conversation/omnibox-contributor.js'
 import { createWebTranslator } from '../src/i18n/catalog.js'
-import type { ModelDescriptor } from '../src/lib/api.js'
-import type { QualifiedCommand } from '../src/lib/commands-model.js'
 import type { GroupedUiSpecs, ResolvedTarget } from '../src/lib/types.js'
 import type { OmniboxDomainBuildContext } from '../src/omnibox/domain-module.js'
 import { collectOmniboxDomainCatalog, OMNIBOX_DOMAIN_MODULES } from '../src/omnibox/domain-registry.js'
@@ -89,17 +80,7 @@ const makeEmptyGroupedUi = (overrides: Partial<GroupedUiSpecs> = {}): GroupedUiS
   ...overrides,
 })
 
-interface MakeDomainCtxOptions {
-  activeTarget?: ResolvedTarget; activeConversation?: ConversationSummary; conversations?: ReadonlyArray<ConversationSummary>
-  profiles?: ReadonlyArray<Profile>; templates?: ReadonlyArray<PromptTemplate>; plugins?: ReadonlyArray<PluginSummary>
-  enabledPluginIds?: ReadonlySet<string>; providers?: ReadonlyArray<ProviderConfig>; credentials?: ReadonlyArray<CredentialSummary>
-  models?: ReadonlyArray<ModelDescriptor>; skills?: ReadonlyArray<SkillSummary>; nodes?: ReadonlyArray<NodeInfo>
-  actions?: ReadonlyArray<ActionManifest>; pluginConfigCatalog?: ReadonlyArray<PluginConfigCatalogEntry>
-  groupedUi?: Partial<GroupedUiSpecs>; scopedPluginCommands?: ReadonlyArray<QualifiedCommand>; locale?: HelmxLocale
-  sidebarCollapsed?: boolean; themePreference?: 'system' | 'light' | 'dark'; localePref?: 'auto' | HelmxLocale
-  quietNotifyEnabled?: boolean; workbenchOpen?: boolean; rightOpen?: boolean
-  workspaceTabs?: OmniboxDomainBuildContext['workspaceTabs']; primaryTarget?: ResolvedTarget
-}
+type MakeDomainCtxOptions = Partial<Omit<OmniboxDomainBuildContext, 'groupedUi'>> & { groupedUi?: Partial<GroupedUiSpecs> }
 
 function makeDomainCtx(opts: MakeDomainCtxOptions = {}): OmniboxDomainBuildContext {
   const locale = opts.locale ?? 'en'
@@ -129,12 +110,7 @@ type BuildViewInput = Parameters<typeof buildOmniboxView>[0]
 const viewFor = (overrides: Partial<BuildViewInput> = {}) =>
   buildOmniboxView({ query: '', scope: 'all', contextItems: [], recentConversationItems: [], pageItems: [], commandItems: [], conversationItems: [], asyncPluginItems: [], asyncMessageItems: [], ...overrides })
 const catalogView = (c: ReturnType<typeof collectOmniboxDomainCatalog>, overrides: Partial<BuildViewInput> = {}) =>
-  viewFor({
-    activeSurface: c.activeSurfaceSpec.surface, activeSurfaceSpec: c.activeSurfaceSpec,
-    openTabItems: c.openTabItems, closedTabItems: c.closedTabItems, tabGroups: c.tabGroups,
-    contextItems: c.contextItems, recentConversationItems: c.recentConversationItems,
-    pageItems: c.pageItems, commandItems: c.commandItems, conversationItems: c.conversationItems, ...overrides,
-  })
+  viewFor({ activeSurface: c.activeSurfaceSpec.surface, ...c, ...overrides })
 
 describe('omnibox-model', () => {
   test('query prefix parsing, scope cycling, 6-layer Escape, surface protocol sanitization & suggest eligibility', () => {

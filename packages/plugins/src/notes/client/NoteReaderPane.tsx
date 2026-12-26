@@ -2,175 +2,110 @@
  * Unified Note Reader & Editor pane (`NoteReaderPane`).
  * Fast Refresh compliant: exports only React components and TS types.
  */
-import { useCallback, useEffect, useRef, type ReactNode } from 'react'
+import { useRef, type ReactNode } from 'react'
 import { HelmxIcon, useIsomorphicLayoutEffect, useReadingPosition, type MarkdownEditorHandle } from '@helmx/ui'
 import { usePluginTranslator } from '@helmx/plugin-client'
 import {
-  NOTES_DEFAULT_VAULT_ID, formatModifiedTimestamp, formatNoteShortTimestamp, getParentFolder,
+  formatModifiedTimestamp, formatNoteShortTimestamp, getParentFolder,
   splitFolderSegments,
 } from './models.ts'
-import { NoteBodySurface, type NoteBodySurfaceProps } from './NoteBodySurface.tsx'
+import { NoteBodySurface } from './NoteBodySurface.tsx'
+import type { NotesLibraryModel } from './useNotesLibraryModel.ts'
 import { NOTES_COPY } from './copy.ts'
 import { captureNoteViewportSnapshot, computeEditorFocusTarget, parseStoredNoteViewport, recordNoteReadingCaret, resolveNoteEditorSelection, restoreNoteViewportSnapshot, type NoteViewportSnapshot } from './viewport-anchor.ts'
 
-export interface NoteReaderPaneProps extends Omit<NoteBodySurfaceProps, 'note' | 'loading' | 'error' | 'onSave' | 'onBodyEditorReady'> {
-  activeNote: NoteBodySurfaceProps['note']
-  noteLoading: boolean
-  noteError: string | undefined
-  onSaveEdit: () => void
-  onReaderBodyRef?: (el: HTMLDivElement | null) => void
-  consumePendingViewportSnapshot?: () => NoteViewportSnapshot | null
-  onSelectFolder: (dirPath: string) => void
+export interface NoteReaderPaneProps {
+  model: NotesLibraryModel
+  portalContainer: HTMLElement | null
+  showExternalChanges: boolean
+  onCloseExternalChanges: () => void
 }
 
 export function NoteReaderPane(props: NoteReaderPaneProps): ReactNode {
-  const {
-    locale, vaultId = NOTES_DEFAULT_VAULT_ID, notePath, sessionKey, activeNote, editing,
-    initialFocus = null, onReaderBodyRef, consumePendingViewportSnapshot, onSelectFolder,
-    noteLoading, noteError, onSaveEdit, anchor, isActiveTab = true, ...restBodyProps
-  } = props
+  const { locale, activeSession, selectedPath: notePath, anchor, anchorRequest, hostTabActive: isActiveTab, readerRef: readerBodyRef, store } = props.model
+  const vaultId = activeSession?.vaultId ?? props.model.activeVaultId
+  const sessionKey = activeSession?.key ?? ''
+  const editing = activeSession?.editing ?? false
+  const initialFocus = activeSession?.initialEditFocus
+  const activeNote = activeSession?.note
   const t = usePluginTranslator()
-  const readerBodyRef = useRef<HTMLDivElement | null>(null)
   const paperRef = useRef<HTMLDivElement | null>(null)
-  const onReaderBodyRefRef = useRef(onReaderBodyRef)
-  onReaderBodyRefRef.current = onReaderBodyRef
-  const consumeSnapshotRef = useRef(consumePendingViewportSnapshot)
-  consumeSnapshotRef.current = consumePendingViewportSnapshot
-  const assignReaderBodyRef = useCallback((el: HTMLDivElement | null): void => {
-    readerBodyRef.current = el
-    onReaderBodyRefRef.current?.(el)
-  }, [])
-
-  useIsomorphicLayoutEffect(() => {
-    const callback = onReaderBodyRefRef.current
-    if (callback === undefined) return
-    if (readerBodyRef.current !== null) callback(readerBodyRef.current)
-    return () => { callback(null) }
-  }, [sessionKey])
-
-  const activeEnterSnapshotRef = useRef<NoteViewportSnapshot | null>(null)
-  const bodyReadyHandledForCycleRef = useRef(false)
-  const pendingReadRestoreRafRef = useRef<number | null>(null)
-  const prevEditingRef = useRef(editing)
-  const prevTabIdentityRef = useRef(sessionKey ?? notePath)
   const lastEditSnapshot = useRef<NoteViewportSnapshot | null>(null)
+  const pendingFrame = useRef<number | undefined>(undefined)
 
-  const restoreReadViewport = useCallback(
-    (exitSnapshot: NoteViewportSnapshot): void => {
-      if (readerBodyRef.current === null) return
-      const firstResult = restoreNoteViewportSnapshot(readerBodyRef.current, 'read', exitSnapshot)
-      if (typeof requestAnimationFrame === 'function') {
-        const expectedTop = firstResult.appliedScrollTop
-        pendingReadRestoreRafRef.current = requestAnimationFrame(() => {
-          pendingReadRestoreRafRef.current = null
-          const scroller = readerBodyRef.current
-          if (scroller !== null && !prevEditingRef.current && Math.abs(scroller.scrollTop - expectedTop) <= 2) {
-            restoreNoteViewportSnapshot(scroller, 'read', exitSnapshot)
-          }
-        })
+  const cancelRestore = () => {
+    if (pendingFrame.current !== undefined && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(pendingFrame.current)
+    pendingFrame.current = undefined
+  }
+
+  const restoreReadViewport = (scroller: HTMLElement, snapshot: NoteViewportSnapshot) => {
+    const { appliedScrollTop } = restoreNoteViewportSnapshot(scroller, 'read', snapshot)
+    if (typeof requestAnimationFrame !== 'function') return
+    cancelRestore()
+    pendingFrame.current = requestAnimationFrame(() => {
+      pendingFrame.current = undefined
+      if (readerBodyRef.current === scroller && Math.abs(scroller.scrollTop - appliedScrollTop) <= 2) {
+        restoreNoteViewportSnapshot(scroller, 'read', snapshot)
       }
-    },
-    [],
-  )
+    })
+  }
 
-  const releaseHeightLock = useCallback((): void => {
-    if (paperRef.current !== null && paperRef.current.style.minHeight !== '') paperRef.current.style.minHeight = ''
-  }, [])
-  const cancelPendingReadRestoreRaf = useCallback((): void => {
-    if (pendingReadRestoreRafRef.current !== null && typeof cancelAnimationFrame === 'function') {
-      cancelAnimationFrame(pendingReadRestoreRafRef.current)
-      pendingReadRestoreRafRef.current = null
+  useIsomorphicLayoutEffect(() => { lastEditSnapshot.current = null }, [sessionKey])
+  useIsomorphicLayoutEffect(() => {
+    const paper = paperRef.current
+    const scroller = readerBodyRef.current
+    // Only the ready editor consumes the entry snapshot. It may hydrate before or after layout.
+    const snapshot = editing && initialFocus === 'body' && store.peekViewport(sessionKey)
+    if (snapshot && snapshot.scrollTop > 4 && snapshot.contentHeight > 0 && paper && scroller) {
+      paper.style.minHeight = `${Math.ceil(snapshot.contentHeight)}px`
+      scroller.scrollTop = Math.round(snapshot.scrollTop)
     }
-  }, [])
-
-  const takePendingEnterSnapshot = useCallback((): NoteViewportSnapshot | null => {
-    if (activeEnterSnapshotRef.current !== null) {
-      const snap = activeEnterSnapshotRef.current
-      activeEnterSnapshotRef.current = null
-      return snap
+    return () => {
+      if (paper) paper.style.minHeight = ''
+      cancelRestore()
     }
-    return consumeSnapshotRef.current?.() ?? null
-  }, [])
+  }, [editing, initialFocus, readerBodyRef, sessionKey, store])
 
   useIsomorphicLayoutEffect(() => {
-    const tabIdentity = sessionKey ?? notePath
-    if (prevTabIdentityRef.current !== tabIdentity) {
-      prevTabIdentityRef.current = tabIdentity
-      prevEditingRef.current = editing
-      lastEditSnapshot.current = null
-      activeEnterSnapshotRef.current = null
-      bodyReadyHandledForCycleRef.current = false
-      cancelPendingReadRestoreRaf()
-      releaseHeightLock()
-      return
-    }
-    const wasEditing = prevEditingRef.current
-    if (wasEditing === editing) {
-      if (!editing && isActiveTab && activeNote !== undefined) {
-        const initialSnap = consumeSnapshotRef.current?.() ?? null
-        if (initialSnap !== null) restoreReadViewport(initialSnap)
-      }
-      return
-    }
-    prevEditingRef.current = editing
-    cancelPendingReadRestoreRaf()
-
-    if (!wasEditing && editing) {
-      if (bodyReadyHandledForCycleRef.current) { bodyReadyHandledForCycleRef.current = false; releaseHeightLock(); return }
-      const snapshot = consumeSnapshotRef.current?.() ?? null
-      if (initialFocus === 'title') { activeEnterSnapshotRef.current = null; releaseHeightLock(); return }
-      activeEnterSnapshotRef.current = snapshot
-      // Hold pre-switch paper height while Milkdown hydrates asynchronously to avoid scroll flash.
-      if (snapshot !== null && snapshot.scrollTop > 4 && snapshot.contentHeight > 0 && paperRef.current !== null && readerBodyRef.current !== null) {
-        paperRef.current.style.minHeight = `${Math.ceil(snapshot.contentHeight)}px`
-        readerBodyRef.current.scrollTop = Math.round(snapshot.scrollTop)
-      }
-      return
-    }
-
-    activeEnterSnapshotRef.current = null
-    bodyReadyHandledForCycleRef.current = false
-    releaseHeightLock()
-    const exitSnapshot = consumeSnapshotRef.current?.() ?? null
-    if (exitSnapshot !== null) { lastEditSnapshot.current = exitSnapshot; restoreReadViewport(exitSnapshot) }
-  }, [activeNote, anchor, editing, initialFocus, isActiveTab, notePath, sessionKey, cancelPendingReadRestoreRaf, releaseHeightLock, restoreReadViewport])
-
-  useEffect(() => () => { cancelPendingReadRestoreRaf(); releaseHeightLock() }, [cancelPendingReadRestoreRaf, releaseHeightLock])
+    const scroller = readerBodyRef.current
+    if (editing || !activeNote || !scroller) return
+    const pending = store.peekViewport(sessionKey)
+    if (!pending || (!isActiveTab && pending.sourceMode !== 'edit')) return
+    store.takeViewport(sessionKey)
+    if (pending.sourceMode === 'edit') lastEditSnapshot.current = pending
+    restoreReadViewport(scroller, pending)
+  }, [activeNote, anchor, editing, isActiveTab, sessionKey, store, readerBodyRef])
 
   useReadingPosition<NoteViewportSnapshot>({
     scopeKey: `note:${vaultId}:${notePath}`,
     scroller: readerBodyRef,
     active: isActiveTab && !editing,
     ready: activeNote !== undefined,
-    skipRestore: anchor ? `${anchor}:${props.anchorRequest ?? 0}` : editing,
+    skipRestore: anchor ? `${anchor}:${anchorRequest}` : editing,
     parse: parseStoredNoteViewport,
     capture: (scroller) => scroller.scrollTop <= 4 ? null : captureNoteViewportSnapshot(scroller, 'read', { viewportOnly: true }),
-    restore: (_scroller, snapshot) => restoreReadViewport(snapshot),
+    restore: restoreReadViewport,
   })
 
-  const handleBodyEditorReady = useCallback(
-    (editor: MarkdownEditorHandle): void => {
-      bodyReadyHandledForCycleRef.current = true
-      const snapshot = takePendingEnterSnapshot()
-      releaseHeightLock()
-      if (snapshot === null) { editor.focus('start'); return }
-      const restored = restoreNoteViewportSnapshot(readerBodyRef.current, 'edit', snapshot)
-      const scroller = readerBodyRef.current
-      const previous = lastEditSnapshot.current
-      // Reuse an earlier caret only when the reader is still in the same place.
-      const selection = snapshot.selection ?? (previous && Math.abs(previous.scrollTop - snapshot.scrollTop) < 24 ? previous.selection : undefined)
-      if (selection && scroller) {
-        const range = resolveNoteEditorSelection(scroller, selection)
-        if (range && editor.selectDomRange?.(range)) return
-      }
-      const focusTarget = computeEditorFocusTarget(restored, snapshot)
-      if (focusTarget !== null && editor.focusAtPoint(focusTarget.point, { avoidCodeBlockPreview: focusTarget.avoidCodeBlockPreview })) {
-        return
-      }
-      editor.focus('start')
-    },
-    [releaseHeightLock, takePendingEnterSnapshot],
-  )
+  const handleBodyEditorReady = (editor: MarkdownEditorHandle): void => {
+    const snapshot = store.takeViewport(sessionKey)
+    if (paperRef.current) paperRef.current.style.minHeight = ''
+    if (snapshot === null) { editor.focus('start'); return }
+    const restored = restoreNoteViewportSnapshot(readerBodyRef.current, 'edit', snapshot)
+    const scroller = readerBodyRef.current
+    const previous = lastEditSnapshot.current
+    // Reuse an earlier caret only when the reader is still in the same place.
+    const selection = snapshot.selection ?? (previous && Math.abs(previous.scrollTop - snapshot.scrollTop) < 24 ? previous.selection : undefined)
+    if (selection && scroller) {
+      const range = resolveNoteEditorSelection(scroller, selection)
+      if (range && editor.selectDomRange?.(range)) return
+    }
+    const focusTarget = computeEditorFocusTarget(restored, snapshot)
+    if (focusTarget !== null && editor.focusAtPoint(focusTarget.point, { avoidCodeBlockPreview: focusTarget.avoidCodeBlockPreview })) {
+      return
+    }
+    editor.focus('start')
+  }
 
   const parentSegments = splitFolderSegments(getParentFolder(notePath))
   const fullModifiedTs = activeNote !== undefined ? formatModifiedTimestamp(activeNote.modifiedAt, locale) : ''
@@ -179,7 +114,7 @@ export function NoteReaderPane(props: NoteReaderPaneProps): ReactNode {
 
   return (
     <div className="notes-reader-surface flex-col flex-1">
-      <div ref={assignReaderBodyRef} className="notes-reader-body flex-1"
+      <div ref={readerBodyRef} className="notes-reader-body flex-1"
         onPointerUp={(event) => { if (!editing) recordNoteReadingCaret(event.currentTarget, event.nativeEvent) }}>
         <div ref={paperRef} className="notes-reader-paper flex-col w-full min-w-0">
           {!editing ? (
@@ -190,22 +125,7 @@ export function NoteReaderPane(props: NoteReaderPaneProps): ReactNode {
             </header>
           ) : null}
 
-          <NoteBodySurface
-            {...restBodyProps}
-            locale={locale}
-            vaultId={vaultId}
-            notePath={notePath}
-            sessionKey={sessionKey}
-            note={activeNote}
-            loading={noteLoading}
-            error={noteError}
-            editing={editing}
-            isActiveTab={isActiveTab}
-            anchor={anchor}
-            initialFocus={initialFocus}
-            onSave={onSaveEdit}
-            onBodyEditorReady={handleBodyEditorReady}
-          />
+          {activeSession && <NoteBodySurface {...props} session={activeSession} onBodyEditorReady={handleBodyEditorReady} />}
           {!editing && (parentSegments.length > 0 || shortModifiedTs !== '') ? (
             <div className="notes-reader-meta flex-row flex-wrap min-w-0 text-muted">
               {parentSegments.length > 0 ? (
@@ -214,7 +134,7 @@ export function NoteReaderPane(props: NoteReaderPaneProps): ReactNode {
                   {parentSegments.map((seg, idx) => (
                     <span key={seg.path} className="notes-reader-folder-seg">
                       {idx > 0 ? <span className="notes-breadcrumb-sep" aria-hidden="true">/</span> : null}
-                      <button type="button" className="notes-breadcrumb-btn" onClick={() => onSelectFolder(seg.path)}>
+                      <button type="button" className="notes-breadcrumb-btn" onClick={() => store.selectFolder(seg.path)}>
                         {seg.label}
                       </button>
                     </span>

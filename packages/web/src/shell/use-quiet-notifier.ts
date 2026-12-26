@@ -1,13 +1,12 @@
 import { useEffect, useLayoutEffect, useMemo, useRef } from 'react'
 import type { ConversationSummary } from '@helmx/protocol/browser'
+import { useActivityDocs, useActivityBackground } from './use-attention-indicator.js'
 import { createWebTranslator } from '../i18n/catalog.js'
 import { isPageActive, readBrowserNotificationPermission, showBrowserNotification } from '../lib/browser-notification.js'
 import {
   useAuthConnection,
-  useConversationBackgroundSlice,
   useConversations,
   useGroupedUi,
-  usePluginDocsSubset,
   useStoreActions,
   useThemePreferencesState,
   type HelmxStoreActions,
@@ -108,27 +107,14 @@ function deliverScreenNotification(
 export function useQuietNotifier(): void {
   const conversations = useConversations()
   const groupedUi = useGroupedUi()
-  const { badgeDocs, pendingBadgeDocs, snapshot: backgroundSnapshot } = useConversationBackgroundSlice()
+  const { background, pendingBadgeDocs } = useActivityBackground()
   const { authenticated, sseConnected } = useAuthConnection()
   const { locale, quietNotifyEnabled } = useThemePreferencesState()
-  const { ensurePluginDoc, openTarget } = useStoreActions()
+  const { openTarget } = useStoreActions()
 
   const localeRef = useRef(locale)
-  const background = backgroundSnapshot.byConversation
-
-  useEffect(() => {
-    if (!authenticated) return
-    for (const ref of badgeDocs) if (pendingBadgeDocs.has(`${ref.pluginId}/${ref.doc}`)) void ensurePluginDoc(ref.pluginId, ref.doc)
-  }, [badgeDocs, pendingBadgeDocs, authenticated, ensurePluginDoc])
-
   const screenDocRefs = useMemo(() => collectScreenItemStatusDocs(groupedUi.screens), [groupedUi.screens])
-  const screenDocKeys = useMemo(() => screenDocRefs.map((r) => `${r.pluginId}/${r.doc}`), [screenDocRefs])
-  const screenPluginDocs = usePluginDocsSubset(screenDocKeys)
-
-  useEffect(() => {
-    if (!authenticated || !quietNotifyEnabled) return
-    for (const ref of screenDocRefs) if (!Object.hasOwn(screenPluginDocs, `${ref.pluginId}/${ref.doc}`)) void ensurePluginDoc(ref.pluginId, ref.doc)
-  }, [screenDocRefs, screenPluginDocs, authenticated, quietNotifyEnabled, ensurePluginDoc])
+  const screenPluginDocs = useActivityDocs(screenDocRefs, quietNotifyEnabled)
 
   const snapshot = useMemo(() => resolveActivitySnapshot({ conversations, background, pendingBadgeDocs }), [conversations, background, pendingBadgeDocs])
   const screenSnapshot = useMemo(() => resolveScreenItemActivitySnapshot({ screens: groupedUi.screens, pluginDocs: screenPluginDocs }), [groupedUi.screens, screenPluginDocs])

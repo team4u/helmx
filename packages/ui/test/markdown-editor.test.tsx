@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import * as React from 'react'
 import { renderToString } from 'react-dom/server'
 import { afterEach, describe, test } from 'vitest'
+import { deferred } from '@helmx/test-kit'
 import {
   GITHUB_ALERT_ICONS, GITHUB_ALERT_KINDS,
   Field, KeepAliveBoundary, MarkdownEditor, MarkdownEditorHostProvider, UiLocaleProvider,
@@ -57,17 +58,18 @@ async function withStatefulEditor<T>(
   initial: string,
   props: Omit<Partial<React.ComponentProps<typeof MarkdownEditor>>, 'value' | 'onChange' | 'ref'>,
   fn: (ctx: EditorCtx) => Promise<T> | T,
-  readySelector = '.helmx-md-prosemirror',
+  readySelector: string | null = '.helmx-md-prosemirror',
+  wrap: (editor: React.ReactElement) => React.ReactElement = editor => editor,
 ): Promise<T> {
   const ref = React.createRef<MarkdownEditorHandle>()
   let latest = initial, setState!: (n: string) => void
   function Harness() {
     const [val, setVal] = React.useState(initial)
     latest = val; setState = (n) => { latest = n; setVal(n) }
-    return <MarkdownEditor ref={ref} variant="document" {...props} value={val} onChange={(n) => { latest = n; setVal(n) }} />
+    return wrap(<MarkdownEditor ref={ref} variant="document" {...props} value={val} onChange={setState} />)
   }
   return withMountedRoot(<Harness />, async ({ host }) => {
-    await waitForCondition(() => q(host, readySelector) !== null && ref.current !== null)
+    if (readySelector) await waitForCondition(() => q(host, readySelector) !== null && ref.current !== null)
     return fn({
       host, pm: q(host, '.helmx-md-prosemirror')!, ref, getVal: () => latest,
       setVal: (n) => actAsync(() => setState(n)), edit: (md) => actAsync(() => ref.current!.applyMarkdownEdit(md)),
@@ -89,17 +91,15 @@ async function withKeepAliveEditor(
       return { ...inst, destroy: () => { stats.destroyCalls += 1; inst.destroy() } }
     },
   }))
-  const ref = React.createRef<MarkdownEditorHandle>()
-  let latest = initial, setActive!: (a: boolean) => void, setMounted!: (m: boolean) => void
-  function Harness() {
-    const [active, sa] = React.useState(true), [mounted, sm] = React.useState(true), [val, setVal] = React.useState(initial)
-    latest = val; setActive = sa; setMounted = sm
-    return mounted ? <KeepAliveBoundary active={active}><MarkdownEditor ref={ref} variant="document" value={val} onChange={(n) => { latest = n; setVal(n) }} loader={loader} /></KeepAliveBoundary> : null
+  let setActive!: (a: boolean) => void, setMounted!: (m: boolean) => void
+  function Boundary({ children }: React.PropsWithChildren) {
+    const [active, sa] = React.useState(true), [mounted, sm] = React.useState(true)
+    setActive = sa
+    setMounted = sm
+    return mounted ? <KeepAliveBoundary active={active}>{children}</KeepAliveBoundary> : null
   }
-  await withMountedRoot(<Harness />, async ({ host }) => {
-    await waitForCondition(() => q(host, '.helmx-md-prosemirror') !== null && ref.current !== null)
-    await fn({ host, ref, stats, getVal: () => latest, setActive, setMounted })
-  })
+  await withStatefulEditor(initial, { loader }, ctx => fn({ ...ctx, stats, setActive, setMounted }), undefined,
+    editor => <Boundary>{editor}</Boundary>)
 }
 
 async function withMermaidEditor(
@@ -107,21 +107,11 @@ async function withMermaidEditor(
   opts: { readySelector: string; loader?: ReturnType<typeof preloadLoader> },
   fn: (ctx: { host: HTMLElement; ref: React.RefObject<MarkdownEditorHandle | null>; getVal: () => string }) => Promise<void>,
 ) {
-  const ref = React.createRef<MarkdownEditorHandle>()
-  let latest = initial
-  function Harness() {
-    const [val, setVal] = React.useState(initial)
-    latest = val
-    return (
-      <MarkdownEditorHostProvider hasCodeBlockPreview={(l) => l === 'mermaid'} renderCodeBlockPreview={({ language, code }) => <div className="test-mermaid-diagram" data-lang={language}>{`DIAGRAM:${code}`}</div>}>
-        <MarkdownEditor ref={ref} variant="document" value={val} onChange={setVal} loader={opts.loader} />
-      </MarkdownEditorHostProvider>
-    )
-  }
-  await withMountedRoot(<Harness />, async ({ host }) => {
-    await waitQ(host, opts.readySelector)
-    await fn({ host, ref, getVal: () => latest })
-  })
+  await withStatefulEditor(initial, { loader: opts.loader }, fn, opts.readySelector, editor => (
+    <MarkdownEditorHostProvider hasCodeBlockPreview={(l) => l === 'mermaid'} renderCodeBlockPreview={({ language, code }) => <div className="test-mermaid-diagram" data-lang={language}>{`DIAGRAM:${code}`}</div>}>
+      {editor}
+    </MarkdownEditorHostProvider>
+  ))
 }
 
 describe('MarkdownEditor round-trip through the production WYSIWYG runtime & helpers', () => {
@@ -385,18 +375,12 @@ describe('MarkdownEditor SSR & DOM interactions', () => {
       '> [!WARNING]\n> 警告正文', '> [!CAUTION]\n> 警示正文',
     ].join('\n\n')
     let setLocale!: (next: 'zh-CN' | 'en') => void
-    function Harness() {
+    function Locale({ children }: React.PropsWithChildren) {
       const [locale, sl] = React.useState<'zh-CN' | 'en'>('zh-CN')
-      const [val, setVal] = React.useState(sample)
       setLocale = sl
-      return (
-        <UiLocaleProvider locale={locale}>
-          <MarkdownEditor variant="document" value={val} onChange={setVal} />
-        </UiLocaleProvider>
-      )
+      return <UiLocaleProvider locale={locale}>{children}</UiLocaleProvider>
     }
-    await withMountedRoot(<Harness />, async ({ host }) => {
-      await waitQ(host, '.helmx-md-alert-marker')
+    await withStatefulEditor(sample, {}, async ({ host }) => {
       const alerts = qa(host, 'blockquote.helmx-md-alert')
       assert.equal(alerts.length, 5)
       assert.deepEqual(
@@ -414,20 +398,19 @@ describe('MarkdownEditor SSR & DOM interactions', () => {
       )
       await actRender(() => setLocale('zh-CN'))
       await waitForCondition(() => q(host, '.helmx-md-alert-marker')?.getAttribute('data-alert-label') === '说明')
-    })
+    }, '.helmx-md-alert-marker', editor => <Locale>{editor}</Locale>)
   })
 
   test('destroys mount cleanly on <Activity mode="hidden"> and flushes deferred focus after load', async () => {
     const styleEl = document.head.appendChild(Object.assign(document.createElement('style'), { textContent: '.helmx-md-host--hidden { display: none; }' }))
-    const ref = React.createRef<MarkdownEditorHandle>()
     let setVis!: (v: boolean) => void
-    function Harness() {
-      const [vis, sv] = React.useState(true), [val, setVal] = React.useState('Activity test')
+    function Visibility({ children }: React.PropsWithChildren) {
+      const [vis, sv] = React.useState(true)
       setVis = sv
-      return <React.Activity mode={vis ? 'visible' : 'hidden'}><MarkdownEditor ref={ref} variant="composer" value={val} onChange={setVal} /></React.Activity>
+      return <React.Activity mode={vis ? 'visible' : 'hidden'}>{children}</React.Activity>
     }
     try {
-      await withMountedRoot(<Harness />, async ({ host }) => {
+      await withStatefulEditor('Activity test', { variant: 'composer' }, async ({ host, ref }) => {
         await actRender(() => ref.current?.focus('end'))
         await waitForCondition(() => q(host, '.helmx-md-prosemirror') !== null && q(host, '.helmx-md-host--hidden') === null)
         await waitForCondition(() => document.activeElement === q(host, '.helmx-md-prosemirror'))
@@ -437,7 +420,7 @@ describe('MarkdownEditor SSR & DOM interactions', () => {
         await actRender(() => ref.current?.focus('end'))
         await waitForCondition(() => qa(host, '.helmx-md-mount').length === 1 && document.activeElement === q(host, '.helmx-md-prosemirror'))
         assert.equal(qa(host, '.helmx-md-mount').length, 1)
-      })
+      }, null, editor => <Visibility>{editor}</Visibility>)
     } finally { styleEl.remove() }
   })
 
@@ -491,24 +474,27 @@ describe('MarkdownEditor SSR & DOM interactions', () => {
   })
 
   test('clicking host padding focuses editor and clicking loading surface flushes focus + onReady', async () => {
-    let resolveLoader!: (r: MarkdownEditorRuntime) => void, readyCalls = 0, readyWhileHidden = false
-    const deferred = createMarkdownEditorLoader(() => new Promise<MarkdownEditorRuntime>((r) => { resolveLoader = r }))
-    function Harness() {
-      const [val, setVal] = React.useState('Initial text')
-      return <MarkdownEditor variant="composer" promptSafe toolbarVisible={false} value={val} onChange={setVal} loader={deferred} onReady={() => { readyCalls += 1; const pm = q(document, '.helmx-md-prosemirror'); if (!pm || pm.closest('.helmx-md-host--hidden') !== null) readyWhileHidden = true }} />
-    }
-    await withMountedRoot(<Harness />, async ({ host }) => {
+    const pending = deferred<MarkdownEditorRuntime>()
+    let readyCalls = 0, readyWhileHidden = false
+    await withStatefulEditor('Initial text', {
+      variant: 'composer', promptSafe: true, toolbarVisible: false, loader: createMarkdownEditorLoader(() => pending.promise),
+      onReady() {
+        readyCalls += 1
+        const pm = q(document, '.helmx-md-prosemirror')
+        if (!pm || pm.closest('.helmx-md-host--hidden') !== null) readyWhileHidden = true
+      },
+    }, async ({ host }) => {
       const hostEl = q(host, '.helmx-md-host')!
       assert.ok(hostEl.classList.contains('helmx-md-host--hidden') && readyCalls === 0)
       await actMouse(q(host, '.helmx-md-loading'), 'click')
       const real = await preloadMarkdownEditorRuntime()
-      await actAsync(() => resolveLoader(real))
+      await actAsync(() => pending.resolve(real))
       await waitForCondition(() => readyCalls === 1 && q(host, '.helmx-md-prosemirror') !== null)
       const pm = q(host, '.helmx-md-prosemirror')!
       assert.ok(!readyWhileHidden && !hostEl.classList.contains('helmx-md-host--hidden') && document.activeElement === pm)
       pm.blur(); assert.ok(document.activeElement !== pm)
       await actMouse(hostEl, 'click'); assert.ok(document.activeElement === pm)
-    })
+    }, '.helmx-md-loading')
   })
 
   test('applyMarkdownEdit pushes onto WYSIWYG undo stack, preserves near cursor, and updates Source mode', () =>
@@ -859,6 +845,13 @@ describe('MarkdownEditor SSR & DOM interactions', () => {
       assert.equal(q(bar, '.helmx-md-find-count')?.textContent, '1/2')
       await actType(q<HTMLInputElement>(bar, 'input[aria-label="Replacement text"]'), 'baz')
       await actClick(buttonByText(bar, /^Replace all$/)); assert.equal(getVal(), 'baz bar baz')
+      await actKey(q<HTMLInputElement>(bar, 'input'), 'Escape')
+      await actRender(() => { ref.current!.openFind() })
+      const replacement = q<HTMLInputElement>(host, 'input[aria-label="Replacement text"]')!
+      assert.equal(replacement.value, 'baz')
+      await actType(q<HTMLInputElement>(host, 'input[aria-label="Find text"]'), 'bar')
+      await actKey(replacement, 'Enter')
+      assert.equal(getVal(), 'baz baz baz')
     }, '.helmx-md-source-textarea')
 
     await withStatefulEditor('hello world', { variant: 'field', loader }, async ({ host, pm }) => {
@@ -1079,21 +1072,46 @@ describe('MarkdownEditor shared keymap, selectDomRange, incremental serializatio
       assert.ok(document.activeElement === pm)
     }))
 
+  test('a late editor from a replaced loader cannot publish changes or displace the live instance', async () => {
+    const runtime = await preloadMarkdownEditorRuntime()
+    const created = deferred<Parameters<MarkdownEditorRuntime['createMarkdownWysiwygEditor']>[0]>()
+    const release = deferred()
+    const events: string[] = []
+    const slow = createMarkdownEditorLoader(async () => ({
+      async createMarkdownWysiwygEditor(options) {
+        const instance = await runtime.createMarkdownWysiwygEditor(options)
+        created.resolve(options)
+        await release.promise
+        return { ...instance, destroy: () => { events.push('destroy'); instance.destroy() } }
+      },
+    }))
+    const view = (value: string, loader?: typeof slow) => (
+      <MarkdownEditor value={value} loader={loader} onChange={text => events.push(text)} onReady={() => events.push(value)} />
+    )
+    await withMountedRoot(view('first', slow), async ({ host, rerender }) => {
+      const pending = await created.promise
+      await rerender(view('second'))
+      await waitForCondition(() => events.includes('second'))
+      assert.ok(pending.signal?.aborted)
+      pending.onUserMarkdownChange('stale')
+      await actAsync(release.resolve)
+      assert.deepEqual(events, ['second', 'destroy'])
+      assert.deepEqual(qa(host, '.helmx-md-prosemirror').map(node => node.textContent), ['second'])
+    })
+  })
+
   test('loadingContent replaces the default spinner while the runtime hydrates and clears once ready', async () => {
-    let resolveLoader!: (r: MarkdownEditorRuntime) => void
-    const deferred = createMarkdownEditorLoader(() => new Promise<MarkdownEditorRuntime>((r) => { resolveLoader = r }))
-    function Harness() {
-      const [val, setVal] = React.useState('Kept body')
-      return <MarkdownEditor variant="document" value={val} onChange={setVal} loader={deferred} loadingContent={<div className="test-loading-keep">Kept body</div>} />
-    }
+    const pending = deferred<MarkdownEditorRuntime>()
     const realRuntime = await preloadMarkdownEditorRuntime()
-    await withMountedRoot(<Harness />, async ({ host }) => {
+    await withStatefulEditor('Kept body', {
+      loader: createMarkdownEditorLoader(() => pending.promise), loadingContent: <div className="test-loading-keep">Kept body</div>,
+    }, async ({ host }) => {
       const loading = q(host, '.helmx-md-loading')!
       assert.ok(loading !== null && q(loading, '.test-loading-keep') !== null && q(loading, '.helmx-loading-state') === null && q(loading, '.helmx-md-prosemirror') === null)
-      await actAsync(() => resolveLoader(realRuntime))
+      await actAsync(() => pending.resolve(realRuntime))
       await waitForCondition(() => q(host, '.helmx-md-prosemirror') !== null && q(host, '.helmx-md-loading') === null)
       assert.ok(q(host, '.test-loading-keep') === null && q(host, '.helmx-md-prosemirror')?.textContent?.includes('Kept body'))
-    })
+    }, '.helmx-md-loading')
   })
 
   test('IME composition never pops the slash menu or {{ quick-pick; compositionend re-syncs the triggers', async () => {

@@ -6,6 +6,7 @@
  * zoom plane, and leading /skill + structured references.
  */
 import './helpers/register-happy-dom.js'
+import { createComposerCommandRegistry } from '@helmx/plugin-client'
 import assert from 'node:assert/strict'
 import { afterEach, describe, it } from 'vitest'
 import * as React from 'react'
@@ -44,6 +45,7 @@ const { StepGroup } = await import('../src/conversation/TimelineRows.js')
 const { TimelineFixture: ConversationTimeline } = await import('./helpers/timeline-fixture.js')
 const { TimelineHumanMessage } = await import('../src/conversation/TimelineHumanMessage.js')
 const { AssistantTurnView } = await import('../src/conversation/AssistantTurn.js')
+const { useComposerShellWiring } = await import('../src/conversation/composer-shell-props.js')
 const { ComposerInputShell } = await import('../src/conversation/ComposerInputShell.js')
 const { ComposerSendControls } = await import('../src/conversation/ComposerSendControls.js')
 const { StandbyComposer } = await import('../src/conversation/agent-standby/StandbyComposer.js')
@@ -78,21 +80,6 @@ const humanRow = (item: HumanInputItem, conversation: ConversationSummary, extra
 const pickMsgMenuItem = async (scope: Element, matcher: RegExp) => {
   await openMenuAndClick(scope.querySelector('.msg-more-trigger'), matcher)
   await flushMacrotask(0)
-}
-
-function makeShellProps(overrides: Partial<React.ComponentProps<typeof ComposerInputShell>> = {}): React.ComponentProps<typeof ComposerInputShell> {
-  return {
-    attachments: [],
-    draft: { textareaRef: React.createRef<HTMLTextAreaElement | null>(), ariaLabel: 'Message', value: '', placeholder: 'Ask', onTextChange: noop, onKeyUp: noop, onClick: noop, onKeyDown: noop, onPaste: noop },
-    dnd: { dragging: false, onDragEnter: noop, onDragOver: noop, onDragLeave: noop, onDrop: noop },
-    plusMenu: { fileInputRef: React.createRef<HTMLInputElement | null>(), uploadButtonLabel: 'Upload', onOpenFilePicker: noop, onFileInputChange: noop },
-    completions: { slashOpen: false, popoverQuery: '', slashMenuItems: [], detectPopover: noop, onPickSlash: noop, onCloseSlash: noop, completionOpen: false, completionTrigger: '@', completionSnapshot: { hasSources: false, items: [], total: 0, truncated: false, loading: false, errors: [] }, onPickCompletion: noop, onCloseCompletion: noop },
-    slots: {
-      modelPicker: e('span', null, 'model'),
-      sendControls: e(ComposerSendControls, { working: false, editingEntryId: null, sending: false, uploading: 0, envBlocker: { blocked: false, reason: null }, text: '', hasAttachments: false, send: asyncNoop, abortTurn: asyncNoop }),
-    },
-    ...overrides,
-  }
 }
 
 describe('WebUI conversation UX improvements', () => {
@@ -307,20 +294,31 @@ describe('WebUI conversation UX improvements', () => {
     // Composer thumbnail lightbox, pure-attachment sends, and IconButton size="sm" plus trigger
     const emptyDraft: StandbyDraftState = { ...EMPTY_STANDBY_DRAFT, model: 'openai/gpt-5', uploaded: [{ artifactId: 'up-1', name: 'snap.png', size: 512, mimeType: 'image/png' }] }
     const profile: Profile = { id: 'assistant', name: 'Assistant' }
-    const baseShell = makeShellProps({
-      shortcuts: { panel: 'primary', active: true },
-      attachments: [{ key: 'img-1', name: 'preview.png', size: 4096, icon: 'image', previewUrl: 'blob:local-preview', onRemove: noop }],
-      slots: {
-        modelPicker: e('span', null, 'model'),
-        sendControls: e(ComposerSendControls, { working: false, editingEntryId: null, sending: false, uploading: 0, envBlocker: { blocked: false, reason: null }, text: '', hasAttachments: true, send: asyncNoop, abortTurn: asyncNoop }),
-      },
-    })
+    function Shell() {
+      const wiring = useComposerShellWiring({
+        textareaRef: React.useRef<HTMLTextAreaElement>(null), text: '', readLiveDraft: () => '', setDraftState: noop,
+        ariaLabel: 'Message', placeholder: 'Ask', conversation: undefined, profile, skillScope: undefined,
+        slashPluginCommands: [], runPluginCommand: noop, runPluginCommandDirect: noop,
+        resetKey: 1, references: [], stageReference: noop, stageReferences: noop, removeReference: noop, acceptArtifact: noop,
+        onFiles: noop, renderMenuSlot: () => null, onSubmitEnter: noop, shortcutActive: true,
+      })
+      return e(ComposerInputShell, {
+        ...wiring.shellProps,
+        attachments: [{ key: 'img-1', name: 'preview.png', size: 4096, icon: 'image', previewUrl: 'blob:local-preview', onRemove: noop }],
+        slots: {
+          modelPicker: e('span', null, 'model'),
+          sendControls: e(ComposerSendControls, { working: false, editingEntryId: null, sending: false, uploading: 0, envBlocker: { blocked: false, reason: null }, text: '', hasAttachments: true, send: asyncNoop, abortTurn: asyncNoop }),
+        },
+      })
+    }
     const { host: cHost } = await mountWithStore(e('div', null,
-      e(ComposerInputShell, { ...baseShell, plusMenu: { ...baseShell.plusMenu, renderSlot: () => null } }),
+      e(Shell),
       e(StandbyComposer, {
         draftKey: 'primary:assistant', draft: emptyDraft, profile, modelDefaults: { defaultModel: 'openai/gpt-5', defaultThinkingLevel: 'off' },
-        envError: null, anchored: false, anchoredConversation: undefined, runningCommand: null, slashPluginCommands: [], onRunPluginCommand: noop,
-        textareaRef: React.createRef<HTMLTextAreaElement | null>(), onSend: noop, onAddFiles: noop,
+        envError: null, anchoredConversation: undefined, slashPluginCommands: [],
+        commands: { commandRegistry: createComposerCommandRegistry(), runningCommand: null, runPluginCommand: noop, runPluginCommandDirect: noop },
+        draftActions: { addFiles: noop, applyStarter: noop, applySlashTemplate: noop },
+        textareaRef: React.createRef<HTMLTextAreaElement | null>(), onSend: noop,
       }),
     ), { profiles: [profile], models: [{ id: 'openai/gpt-5', provider: 'openai', modelId: 'gpt-5', available: true, thinkingLevels: ['off', 'high'] }] })
 

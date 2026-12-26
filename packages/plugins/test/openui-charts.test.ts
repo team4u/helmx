@@ -9,25 +9,22 @@ import {
   readChartSeries, toChartNumber, valueDomain, type ChartSeries,
 } from '../src/openui/client/chart-model.js'
 import { formatChartValue } from '../src/openui/client/data-format.js'
-import { arcPath, areaPath, chartAriaLabel, chartSummary, heatScale, linePath, monotonePath, showSliceLabel, sparklinePath, trendText } from '../src/openui/client/chart-geometry.js'
+import { arcPath, curvePaths, chartAriaLabel, chartSummary, heatScale, linePath, showSliceLabel, sparklineGeometry, trendText } from '../src/openui/client/chart-geometry.js'
 
 import { setupOpenUiFixtures } from './helpers/openui-fixtures.js'
 
-const { React, ReactDOMClient, loadBundle, mount, dom } = await setupOpenUiFixtures()
-const { SpecNodeList } = await loadBundle<typeof import('../src/openui/client/spec-primitives.js')>('spec-primitives.tsx')
+const { React, primitives, mount, dom } = await setupOpenUiFixtures()
+const { root } = await primitives()
 
 // Drive geometry and defensive rendering directly, including invalid or oversized data.
 function chartRoot(t: TestContext) {
-  const container = document.createElement('div')
-  document.body.appendChild(container)
-  const root = ReactDOMClient.createRoot(container)
-  t.onTestFinished(() => { React.act(() => root.unmount()); container.remove() })
+  const view = root(t)
   function render(typeName: string, props: ElementNode['props'], locale: SpecRenderContext['locale'] = 'en') {
-    const node: ElementNode = { type: 'element', typeName, props, partial: false }
-    const ctx: SpecRenderContext = { scope: {}, locale, runAction: () => assert.fail('unexpected chart action'), isPending: () => false, renderChildren: () => null }
-    React.act(() => { root.render(React.createElement(SpecNodeList, { nodes: [node], ctx })) })
+    view.render(typeName, props, {
+      scope: {}, locale, runAction: () => assert.fail('unexpected chart action'), isPending: () => false, renderChildren: () => null,
+    })
   }
-  return { container, render }
+  return { container: view.container, render }
 }
 
 const SALES = [
@@ -89,10 +86,10 @@ test('chart-geometry: 折线断点/单调插值不越界/面积/圆弧/热力色
   const pts = [{ x: 0, y: 10 }, { x: 10, y: 5 }, { x: 20, y: 0 }]
   assert.equal(linePath(pts, new Set()), 'M0 10L10 5L20 0')
   assert.equal(linePath(pts, new Set([1])), 'M0 10 M10 5L20 0', 'a break restarts the path so empty values leave a gap instead of a line')
-  const mono = monotonePath([...pts, { x: 30, y: 20 }, { x: 40, y: 2 }], new Set())
+  const { line: mono } = curvePaths([...pts, { x: 30, y: 20 }, { x: 40, y: 2 }], new Set())
   assert.match(mono, /^M0 10C/)
-  assert.equal(monotonePath(pts.slice(0, 2), new Set()), 'M0 10L10 5', 'two points cannot curve')
-  const area = areaPath(linePath(pts, new Set()), 30, pts, new Set())
+  assert.equal(curvePaths(pts.slice(0, 2), new Set()).line, 'M0 10L10 5', 'two points cannot curve')
+  const { area } = curvePaths(pts, new Set(), 30)
   assert.match(area, /^M0 10C.*L20 30L0 30Z$/, 'area top contour uses smooth monotone curve matching the line')
 
   const arc = arcPath(50, 50, 40, 25, 0, Math.PI)
@@ -116,6 +113,7 @@ test('chart-geometry: 折线断点/单调插值不越界/面积/圆弧/热力色
   assert.equal(chartAriaLabel('line', '营收', '3 items', 'zh-CN'), '营收：折线图，3 items')
   assert.equal(chartSummary([1, 2, null], 'number', 'en'), '3 items, max 2.00, min 1.00, 1 empty', 'shared number default = 2 decimals')
   assert.equal(chartSummary([null], 'number', 'zh-CN'), '无有效数据')
+  const sparklinePath = (...args: Parameters<typeof sparklineGeometry>) => sparklineGeometry(...args)?.path ?? ''
   assert.equal(sparklinePath([1, null, 3], 100, 30), 'M2 28L98 2', 'x follows the original index so gaps stay visible')
   assert.equal(sparklinePath([1, 2, 3, 4], 100, 30), 'M2 28L34 19.33L66 10.67L98 2')
   assert.equal(sparklinePath([1, 2], 100, 30, 2, 5), 'M2 28L98 21.5', 'passing compare scales the line into the same Y domain as the baseline and end dot')

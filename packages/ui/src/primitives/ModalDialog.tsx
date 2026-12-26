@@ -23,7 +23,7 @@ import { FieldContext } from './field-context.js'
 import { ModalShell } from './DialogFrame.js'
 import { useModalWindowGeometry } from './use-modal-window-geometry.js'
 import type { WindowRect } from './modal-window-geometry.js'
-import { findFallbackFocusTarget, isElementVisiblyFocusable, isImeComposingEvent, OverlayLayerContext } from './primitive-helpers.js'
+import { findFallbackFocusTarget, isElementVisiblyFocusable, isImeComposingEvent, listTabStops, OverlayLayerContext } from './primitive-helpers.js'
 import {
   extractModalWindowTitleText,
   formatModalDockWidthCss,
@@ -95,18 +95,6 @@ const SIZE_CLASS: Record<ModalDialogSize, string> = {
   fullscreen: 'helmx-modal-fullscreen',
 }
 
-const FOCUSABLE_SELECTOR = [
-  'a[href]',
-  'button:not([disabled])',
-  'input:not([disabled]):not([type="hidden"])',
-  'textarea:not([disabled])',
-  'select:not([disabled])',
-  'summary',
-  '[contenteditable="true"]',
-  '[contenteditable=""]',
-  '[tabindex]:not([tabindex="-1"])',
-].join(', ')
-
 const FIRST_FIELD_SELECTOR = [
   'input:not([type="hidden"]):not([readonly])',
   'textarea:not([readonly])',
@@ -118,20 +106,6 @@ const FIRST_FIELD_SELECTOR = [
   '[role="checkbox"]',
 ].join(', ')
 
-function listDialogFocusables(container: HTMLElement): HTMLElement[] {
-  return Array.from(container.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)).filter((el) => {
-    if (el.hasAttribute('disabled') || el.getAttribute('aria-disabled') === 'true') return false
-    if (el.getAttribute('tabindex') === '-1' || el.closest('[hidden], [inert], [aria-hidden="true"]') !== null) return false
-    if (typeof window !== 'undefined' && typeof window.getComputedStyle === 'function') {
-      for (let cur: HTMLElement | null = el; cur !== null && cur !== container; cur = cur.parentElement) {
-        const s = window.getComputedStyle(cur)
-        if (s.display === 'none' || s.visibility === 'hidden' || s.visibility === 'collapse') return false
-      }
-    }
-    return true
-  })
-}
-
 function findMinimizedRestoreButton(windowId: string): HTMLButtonElement | null {
   if (typeof document === 'undefined') return null
   return (
@@ -141,42 +115,25 @@ function findMinimizedRestoreButton(windowId: string): HTMLButtonElement | null 
   )
 }
 
-function ModalDialogShell({
-  props,
-  closeLabel,
-  windowControls,
-  closeNode,
-}: {
+function ModalDialogShell({ props, closeLabel, windowControls, closeNode }: {
   props: ModalDialogProps
   closeLabel: string
   windowControls?: ReactNode
   closeNode?: ReactNode
 }): ReactNode {
-  const hasDescription = hasRenderable(props.description)
+  const { title, description } = props
   return (
     <ModalShell
-      title={<DialogTitle className="helmx-modal-title">{props.title}</DialogTitle>}
-      icon={props.icon}
-      titleExtra={props.titleExtra}
-      meta={props.meta}
-      description={hasDescription ? <DialogDescription className="helmx-modal-desc">{props.description}</DialogDescription> : undefined}
-      headerDetails={props.headerDetails}
-      headerActions={props.headerActions}
+      {...props}
+      title={<DialogTitle className="helmx-modal-title">{title}</DialogTitle>}
+      description={hasRenderable(description) ? <DialogDescription className="helmx-modal-desc">{description}</DialogDescription> : undefined}
       windowControls={windowControls}
-      toolbar={props.toolbar}
-      close={
-        closeNode ?? (
-          <DialogClose asChild>
-            <IconButton icon="x" size="sm" label={closeLabel} disabled={props.closeDisabled} />
-          </DialogClose>
-        )
-      }
-      flushBody={props.flushBody ?? false}
-      bodyClassName={props.bodyClassName}
-      footer={props.footer}
-    >
-      {props.children}
-    </ModalShell>
+      close={closeNode ?? (
+        <DialogClose asChild>
+          <IconButton icon="x" size="sm" label={closeLabel} disabled={props.closeDisabled} />
+        </DialogClose>
+      )}
+    />
   )
 }
 
@@ -412,7 +369,7 @@ function DockableModalDialog(props: ModalDialogProps): ReactNode {
   const handleModalTabKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>): void => {
     const container = contentRef.current
     if (!isModalSurface || event.key !== 'Tab' || !container || !(event.target instanceof Node) || !container.contains(event.target)) return
-    const focusables = listDialogFocusables(container)
+    const focusables = listTabStops(container, container)
     const active = document.activeElement
     const edge = event.shiftKey ? focusables[0] : focusables.at(-1)
     const target = event.shiftKey ? focusables.at(-1) : focusables[0]

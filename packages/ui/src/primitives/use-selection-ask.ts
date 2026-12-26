@@ -26,6 +26,17 @@ export interface ComputedTouchSelectionLayout {
   readonly vars: CSSProperties | undefined
 }
 
+export function observeVisualViewport(win: Window | null, onChange: () => void) {
+  const viewport = win?.visualViewport
+  if (!viewport) return
+  viewport.addEventListener('resize', onChange)
+  viewport.addEventListener('scroll', onChange)
+  return () => {
+    viewport.removeEventListener('resize', onChange)
+    viewport.removeEventListener('scroll', onChange)
+  }
+}
+
 export function readSelectionVisualViewport(win: Window | null): SelectionVisualViewportBox | null {
   if (!win) return null
   const layoutW = win.innerWidth > 0 ? win.innerWidth : 0
@@ -245,37 +256,29 @@ export function useSelectionAsk<TData = string>({ containerRef, enabled, extract
     const range = sel.getRangeAt(0)
     if (!container.contains(range.startContainer) || !container.contains(range.endContainer)) { clear(false); return }
 
-    let text: string
-    let data: TData
-    if (extractRef.current) {
-      const extracted = extractRef.current(container, sel, range)
-      if (!extracted || extracted.text.trim() === '') { clear(false); return }
-      text = extracted.text.trim()
-      data = extracted.data
-    } else {
-      text = sel.toString().trim()
-      if (text === '') { clear(false); return }
-      data = text as unknown as TData
-    }
+    const extracted = extractRef.current ? extractRef.current(container, sel, range) : { text: sel.toString() }
+    const text = extracted?.text.trim()
+    if (!extracted || !text) return clear(false)
+    const data = 'data' in extracted ? extracted.data : text as unknown as TData
     const anchorRect = readSelectionAnchorRect(range, container)
-    if (isTouchOrNarrowContext()) {
-      const layout = computeTouchSelectionLayout(anchorRect, readSelectionVisualViewport(win), null)
-      setState({ text, data, placement: layout.mode, anchorRect })
-      return
-    }
-    setState({ text, data, placement: 'floating', anchorRect })
+    const placement = isTouchOrNarrowContext()
+      ? computeTouchSelectionLayout(anchorRect, readSelectionVisualViewport(win), null).mode
+      : 'floating'
+    setState({ text, data, placement, anchorRect })
   }, [clear, containerRef, enabled, isTouchOrNarrowContext])
+
+  const onPointerUp = useCallback(() => {
+    pointerDownActiveRef.current = false
+    if (!isTouchOrNarrowContext()) sync()
+  }, [isTouchOrNarrowContext, sync])
 
   useEffect(() => {
     if (!enabled) {
       pointerDownActiveRef.current = false
       composingRef.current = false
-      clear(false)
+      return clear(false)
     }
-  }, [enabled, clear])
-
-  useEffect(() => {
-    if (!enabled || typeof document === 'undefined') return
+    if (typeof document === 'undefined') return
     const doc = containerRef.current?.ownerDocument ?? document
     const win = doc.defaultView ?? (typeof window !== 'undefined' ? window : null)
     const onSelectionChange = () => {
@@ -289,81 +292,54 @@ export function useSelectionAsk<TData = string>({ containerRef, enabled, extract
         sync()
       }
     }
-    const onWinPointerUp = () => {
-      if (!pointerDownActiveRef.current) return
-      pointerDownActiveRef.current = false
-      if (!isTouchOrNarrowContext()) sync()
-    }
-    const onWinPointerCancel = () => {
-      pointerDownActiveRef.current = false
-    }
-    const onCompositionStart = (event: Event) => {
-      const container = containerRef.current
-      if (container && event.target instanceof Node && container.contains(event.target)) {
+    const controller = new AbortController()
+    const { signal } = controller
+    doc.addEventListener('selectionchange', onSelectionChange, { signal })
+    doc.addEventListener('compositionstart', event => {
+      if (event.target instanceof Node && containerRef.current?.contains(event.target)) {
         composingRef.current = true
         clear(false)
       }
-    }
-    const onCompositionEnd = () => {
-      if (composingRef.current) composingRef.current = false
-    }
-    doc.addEventListener('selectionchange', onSelectionChange)
-    doc.addEventListener('compositionstart', onCompositionStart, true)
-    doc.addEventListener('compositionend', onCompositionEnd, true)
-    win?.addEventListener('pointerup', onWinPointerUp)
-    win?.addEventListener('pointercancel', onWinPointerCancel)
+    }, { signal, capture: true })
+    doc.addEventListener('compositionend', () => { composingRef.current = false }, { signal, capture: true })
+    win?.addEventListener('pointerup', () => {
+      if (pointerDownActiveRef.current) onPointerUp()
+    }, { signal })
+    win?.addEventListener('pointercancel', () => { pointerDownActiveRef.current = false }, { signal })
     return () => {
       clearTimer()
       clearScrollRaf()
       composingRef.current = false
-      doc.removeEventListener('selectionchange', onSelectionChange)
-      doc.removeEventListener('compositionstart', onCompositionStart, true)
-      doc.removeEventListener('compositionend', onCompositionEnd, true)
-      win?.removeEventListener('pointerup', onWinPointerUp)
-      win?.removeEventListener('pointercancel', onWinPointerCancel)
+      controller.abort()
     }
-  }, [clear, clearScrollRaf, clearTimer, containerRef, enabled, isTouchOrNarrowContext, sync])
+  }, [clear, clearScrollRaf, clearTimer, containerRef, enabled, isTouchOrNarrowContext, onPointerUp, sync])
 
-  const hasFloating = enabled && state.text !== '' && state.placement === 'floating'
+  const visible = enabled && state.text !== ''
+  const floating = state.placement === 'floating'
   useEffect(() => {
-    if (!hasFloating || typeof document === 'undefined') return
+    if (!visible || typeof document === 'undefined') return
     const doc = containerRef.current?.ownerDocument ?? document
-    const onScroll = (event: Event) => {
-      const container = containerRef.current
-      if (container && (event.target === doc || (event.target instanceof Node && event.target.contains(container)))) clearFloating()
-    }
-    doc.addEventListener('scroll', onScroll, { capture: true, passive: true })
-    return () => doc.removeEventListener('scroll', onScroll, { capture: true })
-  }, [clearFloating, containerRef, hasFloating])
-
-  const hasTouchBar = enabled && state.text !== '' && (state.placement === 'touch-floating' || state.placement === 'bottom-dock')
-  useEffect(() => {
-    if (!hasTouchBar || typeof document === 'undefined') return
-    const doc = containerRef.current?.ownerDocument ?? document
-    const win = doc.defaultView ?? (typeof window !== 'undefined' ? window : null)
     const scheduleSync = () => {
-      if (typeof requestAnimationFrame !== 'function') { sync(); return }
+      if (typeof requestAnimationFrame !== 'function') return sync()
       if (scrollSyncRafRef.current !== null) return
       scrollSyncRafRef.current = requestAnimationFrame(() => {
         scrollSyncRafRef.current = null
         sync()
       })
     }
+    const handleScroll = floating ? clearFloating : scheduleSync
     const onScroll = (event: Event) => {
       const container = containerRef.current
-      if (container && (event.target === doc || (event.target instanceof Node && event.target.contains(container)))) scheduleSync()
+      if (container && (event.target === doc || (event.target instanceof Node && event.target.contains(container)))) handleScroll()
     }
     doc.addEventListener('scroll', onScroll, { capture: true, passive: true })
-    const vv = win?.visualViewport
-    vv?.addEventListener('resize', scheduleSync)
-    vv?.addEventListener('scroll', scheduleSync)
+    const unobserve = floating ? undefined : observeVisualViewport(doc.defaultView ?? (typeof window !== 'undefined' ? window : null), scheduleSync)
     return () => {
       clearScrollRaf()
       doc.removeEventListener('scroll', onScroll, { capture: true })
-      vv?.removeEventListener('resize', scheduleSync)
-      vv?.removeEventListener('scroll', scheduleSync)
+      unobserve?.()
     }
-  }, [clearScrollRaf, containerRef, hasTouchBar, sync])
+  }, [clearFloating, clearScrollRaf, containerRef, floating, visible, sync])
 
   const onPointerDown = useCallback(
     (event: PointerEvent<HTMLElement>) => {
@@ -377,10 +353,6 @@ export function useSelectionAsk<TData = string>({ containerRef, enabled, extract
     },
     [clearFloating],
   )
-  const onPointerUp = useCallback(() => {
-    pointerDownActiveRef.current = false
-    if (!isTouchOrNarrowContext()) sync()
-  }, [isTouchOrNarrowContext, sync])
   const onKeyUp = useCallback(
     (event?: KeyboardEvent<HTMLElement>) => {
       if (composingRef.current || (event !== undefined && isImeComposingEvent(event.nativeEvent))) return
@@ -394,5 +366,5 @@ export function useSelectionAsk<TData = string>({ containerRef, enabled, extract
     [onPointerDown, onPointerUp, onKeyUp],
   )
 
-  return { open: state.text !== '', text: state.text, data: state.data, placement: state.placement, anchorRect: state.anchorRect, sync, clear, containerProps }
+  return { open: state.text !== '', ...state, sync, clear, containerProps }
 }

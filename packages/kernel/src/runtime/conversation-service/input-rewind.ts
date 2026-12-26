@@ -22,12 +22,11 @@ import { assertReferenceProviders, redactAndDedupeContextReferences, resolveCont
 import { requireConv } from '../conversation-require.js'
 import { assertConversationExpectedStateSeq } from '../guards/conversation-guards.js'
 import { loadTurnInputsSince } from '../conversation-tracker-helpers.js'
-import { THINKING_LEVELS, type ResolvedModelRef } from '../models.js'
 import { asConversationId, asEntryId, requireSdkConversation, getSdkSubmission } from '../sdk-ids.js'
 import type { ConvMeta } from '../store.js'
 import { abortConversation, buildAttachmentContent, resolveAuthorizedAttachments, type PromptContent } from './attachments-submissions.js'
 import type { ConversationCtx } from './ctx.js'
-import { applyRuntimeModelOverride, resolveEffectiveModelDetails, updateConversationConfiguration } from './profile-lifecycle.js'
+import { applyRuntimeModelOverride, assertRuntimeModelAvailable, resolveEffectiveModelDetails, updateConversationConfiguration, validateThinkingLevelStr } from './profile-lifecycle.js'
 
 export const MAX_INPUT_ENTRY_BYTES = 1024 * 1024
 // Allow an inlined image at the artifact size limit, including its base64 encoding.
@@ -62,14 +61,14 @@ export interface DurableInputTracker {
   dropInput(conversationId: number, inputId: string): void
 }
 
+type PreparedInput = ConversationInput & { whenBusy: WhenBusy }
+
 export interface DurableInputSubmitOptions {
   readonly harness: Harness
   readonly conversation: Conversation
   readonly conversationId: number
-  readonly input: ConversationInput
-  readonly whenBusy: WhenBusy
+  readonly input: PreparedInput
   readonly content: PromptContent
-  readonly requestId?: string
   readonly whenIdle?: 'reject'
   readonly onAbort?: 'withdraw' | 'keep'
   readonly tracker?: DurableInputTracker
@@ -113,10 +112,10 @@ export async function collectHistoryBoundaries(conversation: Conversation): Prom
   return { cuts, latestResetEntryId: resets.findLast((id) => !coveredByRewind(id, cuts)) }
 }
 
-function buildInputEntryData(input: ConversationInput, whenBusy: WhenBusy) {
+function buildInputEntryData(input: PreparedInput) {
   return copyJson(
     {
-      id: input.id, text: input.text, origin: input.origin, createdAt: input.createdAt, whenBusy,
+      id: input.id, text: input.text, origin: input.origin, createdAt: input.createdAt, whenBusy: input.whenBusy,
       ...(input.whenPendingAsk !== undefined ? { whenPendingAsk: input.whenPendingAsk } : {}),
       ...(input.meta !== undefined ? { meta: input.meta } : {}),
       ...(input.attachments?.length ? { attachments: input.attachments } : {}),
@@ -139,11 +138,11 @@ function assertInputSize(conversationId: number, actualBytes: number, maxBytes: 
   throw new HelmxError('conversation_input_too_large', `Conversation ${conversationId} input is ${actualBytes} bytes and exceeds the ${maxBytes}-byte limit`, 413, { conversationId, actualBytes, maxBytes })
 }
 
-function prepareAdmission(conversationId: number, input: ConversationInput, content: PromptContent, whenBusy: WhenBusy, onAbort?: 'withdraw' | 'keep') {
-  const entry = { kind: 'helmx.input', data: buildInputEntryData(input, whenBusy) }
+function prepareAdmission(conversationId: number, input: PreparedInput, content: PromptContent, onAbort?: 'withdraw' | 'keep') {
+  const entry = { kind: 'helmx.input', data: buildInputEntryData(input) }
   assertInputSize(conversationId, Buffer.byteLength(JSON.stringify(entry)), MAX_INPUT_ENTRY_BYTES)
   const queued = {
-    mode: whenBusy === 'steer' ? 'steer' as const : 'followUp' as const,
+    mode: input.whenBusy === 'steer' ? 'steer' as const : 'followUp' as const,
     content: copyJson(content, { omitUndefinedProperties: true }) as JsonRepresentation<UserInput>,
     entry,
     ...(onAbort === 'keep' ? { onAbort: 'keep' as const } : {}),
@@ -175,9 +174,9 @@ function assertQueueCapacity(conversationId: number, items: ReadonlyArray<{ mode
 }
 
 export async function submitDurableInput(options: DurableInputSubmitOptions): Promise<DurableInputSubmitResult> {
-  const { harness, conversation, conversationId, input, whenBusy, content, whenIdle, onAbort, tracker, assertMutationGuard, requireEmptyInbox, oneTurnModel } = options
-  const requestId = options.requestId ?? input.id
-  const { queued, bytes } = prepareAdmission(conversationId, input, content, whenBusy, onAbort)
+  const { harness, conversation, conversationId, input, content, whenIdle, onAbort, tracker, assertMutationGuard, requireEmptyInbox, oneTurnModel } = options
+  const { id: requestId, whenBusy } = input
+  const { queued, bytes } = prepareAdmission(conversationId, input, content, onAbort)
   const convId = asConversationId(conversationId)
   let registered = false
   let admission: { submissionId: SubmissionId; fresh: boolean }
@@ -276,10 +275,10 @@ async function validateReplaceTarget(conversation: Conversation, id: number, raw
 
 async function rewriteConversationFrom(
   ctx: ConversationCtx, id: number, conversation: Conversation, replaceFromEntryId: number,
-  newInput: { finalInput: ConversationInput; content: PromptContent },
+  newInput: { finalInput: ConversationInput & { whenBusy: 'reject' }; content: PromptContent },
   assertBeforeRewrite: () => void, insideGate: boolean,
 ): Promise<ConversationSubmissionAccepted> {
-  const { queued } = prepareAdmission(id, newInput.finalInput, newInput.content, 'reject')
+  const { queued } = prepareAdmission(id, newInput.finalInput, newInput.content)
   assertBeforeRewrite()
   const hadLiveRun = ctx.tracker.hasLiveWork(id)
   if (hadLiveRun || ctx.tracker.isCompacting(id)) {
@@ -290,7 +289,7 @@ async function rewriteConversationFrom(
   }
   assertBeforeRewrite()
   if (insideGate) assertNoPendingAsks(ctx, id, 'rewrite')
-  else await ctx.o.cancelPendingAsksForRewrite(id)
+  else await ctx.asks.cancelByConversation(id, 'superseded')
   const createdAt = Date.now()
   const commit = async (): Promise<ConversationSubmissionAccepted> => {
     ctx.assertNotDeleting(id)
@@ -387,8 +386,8 @@ function channelsEqual(expected: ConversationInputChannel | undefined, actual: u
 
 interface PrepareInputHost {
   readonly stash: { redact(text: string): string }
-  readonly resolvePluginContextResolver?: ConversationCtx['o']['resolvePluginContextResolver']
-  readonly runInputHook: ConversationCtx['o']['runInputHook']
+  readonly resolvePluginContextResolver?: ConversationCtx['resolvePluginContextResolver']
+  readonly runInputHook: ConversationCtx['runInputHook']
   readonly resolveAuthorizedAttachments: (conversationId: number, ids: string[]) => Promise<Array<{ ref: ConversationAttachmentRef; metadata: ArtifactMetadata }>>
 }
 
@@ -450,35 +449,25 @@ export async function prepareInput(
   if (finalInput.origin !== origin) throw new HelmxError('invalid_hook_result', `input hook must not modify input.origin (${origin} -> ${String(finalInput.origin)})`, 500)
   if (finalInput.id !== inputId) throw new HelmxError('invalid_hook_result', `input hook must not modify input.id (${inputId} -> ${String(finalInput.id)})`, 500)
   if (!channelsEqual(safeChannel, finalInput.channel)) throw new HelmxError('invalid_hook_result', 'input hook must not forge or modify input.channel', 500)
-  finalWhenBusy = finalWhenBusy ?? 'steer'
-  const cleanInput = { ...finalInput }
-  if (finalWhenPendingAsk === undefined) delete cleanInput.whenPendingAsk
-  if (safeChannel === undefined) delete cleanInput.channel
-  finalInput = {
-    ...cleanInput, id: inputId, origin, whenBusy: finalWhenBusy,
-    ...(finalWhenPendingAsk !== undefined ? { whenPendingAsk: finalWhenPendingAsk } : {}),
-    ...(safeChannel !== undefined ? { channel: safeChannel } : {}),
-  }
-  const finalIds = finalInput.attachments?.map((a) => a.id) ?? []
+  const input = { ...finalInput, id: inputId, origin, whenBusy: finalWhenBusy ?? 'steer' }
+  if (finalWhenPendingAsk === undefined) delete input.whenPendingAsk
+  else input.whenPendingAsk = finalWhenPendingAsk
+  if (safeChannel === undefined) delete input.channel
+  else input.channel = safeChannel
+  const finalIds = input.attachments?.map((a) => a.id) ?? []
   const resolvedAttachments = finalIds.length > 0 ? await resolveAtts(id, finalIds) : undefined
-  const effectiveText = redact(finalInput.text)
-  const redactedRefs = finalInput.references?.length ? redactAndDedupeContextReferences(finalInput.references, redact) : undefined
-  finalInput = {
-    ...finalInput,
-    ...(finalInput.meta !== undefined ? { meta: redactJsonValue(finalInput.meta, redact) as Record<string, unknown> } : {}),
-    text: effectiveText,
-    attachments: resolvedAttachments?.map((r) => r.ref),
-    references: redactedRefs?.length ? redactedRefs : undefined,
-  }
-  return {
-    kind: 'final' as const, finalInput, finalWhenBusy, effectiveText, resolvedAttachments,
-    ...(finalWhenPendingAsk !== undefined ? { finalWhenPendingAsk } : {}),
-  }
+  input.text = redact(input.text)
+  const redactedRefs = input.references?.length ? redactAndDedupeContextReferences(input.references, redact) : undefined
+  if (input.meta !== undefined) input.meta = redactJsonValue(input.meta, redact) as Record<string, unknown>
+  input.attachments = resolvedAttachments?.map((r) => r.ref)
+  input.references = redactedRefs?.length ? redactedRefs : undefined
+  return { kind: 'final' as const, input, resolvedAttachments }
 }
 
-function applyFirstInputTitle(ctx: ConversationCtx, meta: ConvMeta, effectiveText: string, attachmentNames?: ReadonlyArray<string>, referenceLabels?: ReadonlyArray<string>): void {
+function applyFirstInputTitle(ctx: ConversationCtx, meta: ConvMeta, input: ConversationInput): void {
   if (meta.title !== '') return
-  const src = effectiveText.trim() !== '' ? effectiveText : (attachmentNames?.find((n) => n.trim() !== '') ?? referenceLabels?.find((l) => l.trim() !== '') ?? '')
+  const src = input.text.trim() ? input.text
+    : input.attachments?.find((a) => a.name.trim())?.name ?? input.references?.find((r) => r.label.trim())?.label ?? ''
   ctx.store.upsertConv({ ...meta, title: deriveConversationTitle(src), stateChangeSeq: meta.stateChangeSeq + 1, updatedAt: Date.now() })
 }
 
@@ -493,60 +482,57 @@ function normalizeSubmitOverrides(opts: SubmitInputOptions | undefined) {
   if (opts?.model !== undefined && (typeof opts.model !== 'string' || opts.model.trim() === '')) {
     throw new HelmxError('validation_error', 'model must be a non-empty model reference string', 400)
   }
-  let normalizedOneTurnThinking: string | undefined
-  if (opts?.thinkingLevel !== undefined) {
-    if (typeof opts.thinkingLevel !== 'string') throw new HelmxError('validation_error', 'thinkingLevel must be a string when provided', 400)
-    const trimmed = opts.thinkingLevel.trim()
-    if (trimmed !== '' && !THINKING_LEVELS.has(trimmed)) {
-      throw new HelmxError('validation_error', `invalid thinkingLevel '${trimmed}'; valid values: ${[...THINKING_LEVELS].join(' | ')}`, 400)
-    }
-    normalizedOneTurnThinking = trimmed
+  if (opts?.thinkingLevel !== undefined && typeof opts.thinkingLevel !== 'string') {
+    throw new HelmxError('validation_error', 'thinkingLevel must be a string when provided', 400)
   }
-  let normalizedModelScope: PromptModelScope | undefined
-  if (opts?.modelScope !== undefined) {
-    if (typeof opts.modelScope !== 'string' || !(PROMPT_MODEL_SCOPES as readonly string[]).includes(opts.modelScope)) {
-      throw new HelmxError('validation_error', `invalid modelScope: expected 'nextTurn' | 'session', got ${String(opts.modelScope)}`, 400)
-    }
-    normalizedModelScope = opts.modelScope
+  const thinkingLevel = opts?.thinkingLevel === undefined ? undefined : validateThinkingLevelStr(opts.thinkingLevel)
+  const scope = opts?.modelScope
+  if (scope !== undefined && !(PROMPT_MODEL_SCOPES as readonly string[]).includes(scope)) {
+    throw new HelmxError('validation_error', `invalid modelScope: expected 'nextTurn' | 'session', got ${String(scope)}`, 400)
   }
-  const trimmedOneTurnModel = opts?.model?.trim()
-  const hasModelOverride = trimmedOneTurnModel !== undefined || normalizedOneTurnThinking !== undefined
-  if (normalizedModelScope !== undefined && !hasModelOverride) {
-    throw new HelmxError('validation_error', 'modelScope requires model or thinkingLevel', 400)
-  }
-  return { trimmedOneTurnModel, normalizedOneTurnThinking, hasModelOverride, effectiveModelScope: normalizedModelScope ?? 'nextTurn' }
+  const model = opts?.model?.trim()
+  if (model !== undefined || thinkingLevel !== undefined) return { model, thinkingLevel, scope: scope ?? 'nextTurn' }
+  if (scope !== undefined) throw new HelmxError('validation_error', 'modelScope requires model or thinkingLevel', 400)
+  return undefined
 }
 
 function assertIdleForOneTurnOverride(ctx: ConversationCtx, id: number): void {
-  const pendingAskCount = ctx.o.listPendingAskIds !== undefined ? ctx.o.listPendingAskIds(id).length : ctx.store.countAsksByConversation(id, 'pending')
+  const pendingAskCount = ctx.asks.pendingCount(id)
   if (pendingAskCount > 0 || ctx.tracker.isConversationBusy(id) || ctx.tracker.isCompacting(id)) {
     throw new HelmxError('conversation_busy', `Cannot apply one-turn model override while conversation ${id} is busy or awaiting ask resolution`, 409, { conversationId: id })
   }
 }
 
 function assertNoPendingAsks(ctx: ConversationCtx, id: number, reasonLabel = 'whenPendingAsk=reject'): void {
-  const pendingAskIds = ctx.o.listPendingAskIds !== undefined
-    ? ctx.o.listPendingAskIds(id)
-    : ctx.store.listAsksByConversation(id, 'pending').map((ask) => ask.id)
+  const pendingAskIds = ctx.asks.listPendingIds(id)
   if (pendingAskIds.length > 0) {
-    throw new HelmxError('ask_pending', `conversation ${id} has ${pendingAskIds.length} pending AskDoc(s); rejecting submission (${reasonLabel})`, 409, { conversationId: id, pendingAskIds: pendingAskIds.map((askId) => ctx.o.stash.redact(askId)) })
+    throw new HelmxError('ask_pending', `conversation ${id} has ${pendingAskIds.length} pending AskDoc(s); rejecting submission (${reasonLabel})`, 409, { conversationId: id, pendingAskIds: pendingAskIds.map((askId) => ctx.stash.redact(askId)) })
   }
 }
 
-async function resolveConfiguredModelForTurn(
-  ctx: ConversationCtx, id: number, convMeta: { modelOverride?: string; profileId: string }, enforce: boolean,
-): Promise<ResolvedModelRef | undefined> {
-  const effectiveDetails = await resolveEffectiveModelDetails(ctx, convMeta.modelOverride, convMeta.profileId)
-  if (!enforce) return effectiveDetails
-  if (!effectiveDetails) {
+async function resolveTurnOverride(
+  ctx: ConversationCtx, id: number, convMeta: ConvMeta, override?: ReturnType<typeof normalizeSubmitOverrides>,
+) {
+  if (override) assertIdleForOneTurnOverride(ctx, id)
+  // Resolve the configured profile even for an explicit model so a broken profile still fails before hooks.
+  const configured = await resolveEffectiveModelDetails(ctx, convMeta.modelOverride, convMeta.profileId)
+  const chosen = override?.model === undefined ? configured : ctx.registry.resolveModelRef(override.model)
+  if (!chosen) {
     throw new HelmxError(
       'model_not_configured',
       `no model configured for conversation ${id} (profile ${convMeta.profileId}) or globally: configure a model on the Profile, HELMX_MODEL, config.json.model, or conversation`,
       503, { conversationId: id, profileId: convMeta.profileId },
     )
   }
-  ctx.assertResolvedModelEnabled(effectiveDetails)
-  return effectiveDetails
+  // Explicit selections report a missing model before checking its disabled flag.
+  if (override?.model === undefined) ctx.assertResolvedModelEnabled(chosen)
+  if (!override) return undefined
+  const { scope, model, thinkingLevel } = override
+  assertRuntimeModelAvailable(ctx, chosen, model ?? chosen.canonicalRef)
+  if (model !== undefined) ctx.assertResolvedModelEnabled(chosen)
+  return scope === 'nextTurn'
+    ? { scope, target: { model: model ?? chosen.canonicalRef, thinkingLevel, resetOnRunEnd: true } }
+    : { scope, patch: { model, thinkingLevel: thinkingLevel === '' ? null : thinkingLevel } }
 }
 
 async function expandLeadingSkills(ctx: ConversationCtx, id: number, origin: InputOrigin, text: string, assertPostIo: () => void): Promise<{ skillBlock?: string; userBody: string }> {
@@ -556,7 +542,7 @@ async function expandLeadingSkills(ctx: ConversationCtx, id: number, origin: Inp
     throw new HelmxError('validation_error', `invalid /skill:<id> invocation '${skillInvoke.rawToken}': ${skillInvoke.reason}`, 400, { token: skillInvoke.rawToken })
   }
   if (skillInvoke.kind !== 'match') return { userBody: text }
-  const loader = ctx.o.toolDeps.loadSkillForConversation
+  const loader = ctx.toolDeps.loadSkillForConversation
   if (!loader) throw new HelmxError('not_implemented', 'ScopedSkillService is not configured to resolve /skill:<id> invocations', 501, { skillId: skillInvoke.skillIds[0] })
   const blocks: string[] = []
   for (const skillId of skillInvoke.skillIds) {
@@ -589,7 +575,7 @@ export async function submitInput(ctx: ConversationCtx, id: number, text: string
     assertReferences?.()
   }
   if (opts?.requestId === undefined) assertBeforeCommit()
-  const { trimmedOneTurnModel, normalizedOneTurnThinking, hasModelOverride, effectiveModelScope } = normalizeSubmitOverrides(opts)
+  const override = normalizeSubmitOverrides(opts)
 
   ctx.assertNotDeleting(id)
   const convMeta = requireConv(ctx.store, id)
@@ -614,67 +600,40 @@ export async function submitInput(ctx: ConversationCtx, id: number, text: string
     if (refViolation !== null) throw new HelmxError('validation_error', `invalid references: ${refViolation}`, 400, { conversationId: id })
   }
 
-  if (hasModelOverride) assertIdleForOneTurnOverride(ctx, id)
-  const effectiveDetails = await resolveConfiguredModelForTurn(ctx, id, convMeta, trimmedOneTurnModel === undefined)
-
-  let oneTurnTarget: { model: string; thinkingLevel?: string; resetOnRunEnd: true } | undefined
-  let sessionPatch: ConversationPatch | undefined
-  if (hasModelOverride) {
-    const chosen = trimmedOneTurnModel !== undefined ? ctx.resolveRef(trimmedOneTurnModel) : effectiveDetails
-    if (chosen !== undefined) {
-      if (!ctx.o.models().getModel(chosen.provider, chosen.modelId)) {
-        throw new HelmxError('model_not_found', `Runtime model '${chosen.canonicalRef}' is not available in the model catalog`, 404, { model: trimmedOneTurnModel ?? chosen.canonicalRef })
-      }
-      if (trimmedOneTurnModel !== undefined) ctx.assertResolvedModelEnabled(chosen)
-      if (effectiveModelScope === 'nextTurn') {
-        oneTurnTarget = {
-          model: trimmedOneTurnModel ?? chosen.canonicalRef,
-          ...(normalizedOneTurnThinking !== undefined ? { thinkingLevel: normalizedOneTurnThinking } : {}),
-          resetOnRunEnd: true,
-        }
-      }
-    }
-    if (effectiveModelScope === 'session') {
-      sessionPatch = {
-        ...(trimmedOneTurnModel !== undefined ? { model: trimmedOneTurnModel } : {}),
-        ...(normalizedOneTurnThinking !== undefined ? { thinkingLevel: normalizedOneTurnThinking || null } : {}),
-      }
-    }
-  }
-
+  const change = await resolveTurnOverride(ctx, id, convMeta, override)
   if (opts?.whenPendingAsk === 'reject') assertNoPendingAsks(ctx, id)
   const replaceFromEntryId = await validateReplaceTarget(conversation, id, opts?.replaceFromEntryId)
   const initialAttachments = opts?.attachments?.length ? await resolveAuthorizedAttachments(ctx, id, opts.attachments) : undefined
-  if (opts?.meta) assertInputScopes = ctx.o.guardInputScopes(id, opts.meta)
+  if (opts?.meta) assertInputScopes = ctx.guardInputScopes(id, opts.meta)
   const prepared = await prepareInput({
     stash: ctx.stash,
-    runInputHook: ctx.o.runInputHook,
-    resolvePluginContextResolver: ctx.o.resolvePluginContextResolver,
+    runInputHook: ctx.runInputHook,
+    resolvePluginContextResolver: ctx.resolvePluginContextResolver,
     resolveAuthorizedAttachments: (convId, ids) => resolveAuthorizedAttachments(ctx, convId, ids),
   }, id, text, opts, initialAttachments)
   if (opts?.mutationGuard !== undefined) ctx.assertMutationGuard(id, opts.mutationGuard)
   assertBeforeCommit()
   if (prepared.kind === 'handled') return { status: 'handled' }
-  assertInputSize(id, Buffer.byteLength(prepared.effectiveText), MAX_INPUT_ENTRY_BYTES)
-  if (prepared.finalWhenPendingAsk === 'reject') assertNoPendingAsks(ctx, id)
+  const { input, resolvedAttachments } = prepared
+  assertInputSize(id, Buffer.byteLength(input.text), MAX_INPUT_ENTRY_BYTES)
+  if (input.whenPendingAsk === 'reject') assertNoPendingAsks(ctx, id)
 
   ctx.assertOpen()
   const assertPostIoGuards = (): void => {
-    ctx.assertOpen(); ctx.assertNotDeleting(id)
-    if (opts?.mutationGuard !== undefined) ctx.assertMutationGuard(id, opts.mutationGuard)
-    assertBeforeCommit()
+    ctx.assertOpen()
+    ctx.checkGuards(id, opts?.mutationGuard, assertBeforeCommit)
   }
 
-  const { skillBlock, userBody } = await expandLeadingSkills(ctx, id, prepared.finalInput.origin, prepared.effectiveText, assertPostIoGuards)
+  const { skillBlock, userBody } = await expandLeadingSkills(ctx, id, input.origin, input.text, assertPostIoGuards)
   let referencesBlock: string | undefined
-  if (prepared.finalInput.references?.length) {
+  if (input.references?.length) {
     const resolved = await resolveContextReferencesBlock({
-      references: prepared.finalInput.references,
+      references: input.references,
       conversation: ctx.summaryWithOwnership(id),
       readWorkspaceFile: (rawPath, signal) => ctx.readConversationFile(id, rawPath, { scope: 'workspace', ...(signal !== undefined ? { signal } : {}) }),
       getConversationSummary: (cid) => { requireConv(ctx.store, cid); return ctx.summaryWithOwnership(cid) },
       listConversationArtifacts: (cid) => ctx.artifactsSvc.list(cid),
-      resolvePluginContextResolver: ctx.o.resolvePluginContextResolver,
+      resolvePluginContextResolver: ctx.resolvePluginContextResolver,
       redact: (t) => ctx.stash.redact(t),
     })
     referencesBlock = resolved.block
@@ -685,25 +644,23 @@ export async function submitInput(ctx: ConversationCtx, id: number, text: string
   const promptParts = [skillBlock, referencesBlock].filter((p): p is string => p !== undefined)
   if (userBody.trim() !== '' || promptParts.length === 0) promptParts.push(userBody)
   const modelPromptText = promptParts.join('\n\n')
-  const content = prepared.resolvedAttachments !== undefined ? await buildAttachmentContent(ctx, modelPromptText, prepared.resolvedAttachments) : modelPromptText
+  const content = resolvedAttachments !== undefined ? await buildAttachmentContent(ctx, modelPromptText, resolvedAttachments) : modelPromptText
 
   const applySessionPatch = (patch: ConversationPatch, enforceCas: boolean) => {
     return ctx.withConversationChange(id, () => updateConversationConfiguration(ctx, id, patch, undefined, enforceCas ? assertBeforeCommit : undefined))
   }
-  const applyRuntimeModel = (target: { model: string; thinkingLevel?: string; resetOnRunEnd?: boolean } | null, insideGate: boolean) => {
-    if (insideGate) return applyRuntimeModelOverride(ctx, id, target)
-    ctx.assertWritable()
-    return ctx.withMutationGate(id, () => applyRuntimeModelOverride(ctx, id, target))
-  }
 
-  const dispatchWithModelOverride = async <T>(insideGate: boolean, dispatch: (effectiveGuard?: GuardedMutationExpectation) => Promise<T>): Promise<T> => {
-    if (sessionPatch !== undefined) {
-      assertIdleForOneTurnOverride(ctx, id)
-      await conversation.commit(async (tx) => assertNoQueuedModelInput(id, (await tx.doc(InboxDoc, asConversationId(id))).items), BACKGROUND_CONTEXT)
+  // Both override paths already hold the mutation and ask gates here. Ordinary one-turn
+  // submissions configure the SDK atomically inside admit instead of switching beforehand.
+  const dispatchWithModelOverride = async <T>(dispatch: (effectiveGuard?: GuardedMutationExpectation) => Promise<T>): Promise<T> => {
+    if (!change) return dispatch(opts?.mutationGuard)
+    assertIdleForOneTurnOverride(ctx, id)
+    await conversation.commit(async (tx) => assertNoQueuedModelInput(id, (await tx.doc(InboxDoc, asConversationId(id))).items), BACKGROUND_CONTEXT)
+    if (change.scope === 'session') {
       if (opts?.mutationGuard !== undefined) ctx.assertMutationGuard(id, opts.mutationGuard)
       assertBeforeCommit()
       const prev = requireConv(ctx.store, id)
-      const updated = await applySessionPatch(sessionPatch, true)
+      const updated = await applySessionPatch(change.patch, true)
       if (expectedSeq !== undefined) expectedSeq = updated.stateChangeSeq
       const effectiveGuard: GuardedMutationExpectation | undefined = opts?.mutationGuard !== undefined
         ? { ...opts.mutationGuard, ...(opts.mutationGuard.expectedStateSeq !== undefined ? { expectedStateSeq: updated.stateChangeSeq } : {}) }
@@ -713,29 +670,23 @@ export async function submitInput(ctx: ConversationCtx, id: number, text: string
         throw err
       }
     }
-    if (oneTurnTarget !== undefined) {
-      assertIdleForOneTurnOverride(ctx, id)
-      await conversation.commit(async (tx) => assertNoQueuedModelInput(id, (await tx.doc(InboxDoc, asConversationId(id))).items), BACKGROUND_CONTEXT)
-      await applyRuntimeModel(oneTurnTarget, insideGate)
-      try { return await dispatch(opts?.mutationGuard) } catch (err) {
-        await applyRuntimeModel(null, insideGate).catch(() => {})
-        throw err
-      }
+    await applyRuntimeModelOverride(ctx, id, change.target)
+    try { return await dispatch(opts?.mutationGuard) } catch (err) {
+      await applyRuntimeModelOverride(ctx, id, null).catch(() => {})
+      throw err
     }
-    return dispatch(opts?.mutationGuard)
   }
 
-  const attachmentNames = prepared.resolvedAttachments?.map((r) => r.ref.name)
-  const referenceLabels = prepared.finalInput.references?.map((r) => r.label)
   const applyTitleIfPresent = (): void => {
     const latestMeta = ctx.store.getConv(id)
-    if (latestMeta !== undefined && !ctx.store.isDeleted(id)) applyFirstInputTitle(ctx, latestMeta, prepared.effectiveText, attachmentNames, referenceLabels)
+    if (latestMeta !== undefined && !ctx.store.isDeleted(id)) applyFirstInputTitle(ctx, latestMeta, input)
   }
 
-  const assertPendingAsk = prepared.finalWhenPendingAsk === 'reject' ? () => assertNoPendingAsks(ctx, id) : undefined
+  const assertPendingAsk = input.whenPendingAsk === 'reject' ? () => assertNoPendingAsks(ctx, id) : undefined
   if (replaceFromEntryId !== undefined) {
-    const finalInput = { ...prepared.finalInput, whenBusy: 'reject' as const }
+    const finalInput = { ...input, whenBusy: 'reject' as const }
     const requireIdle = expectedSeq !== undefined
+    const gateRewrite = requireIdle || change !== undefined
     const assertRewindAllowed = (): void => {
       ctx.assertNotDeleting(id)
       assertBeforeCommit()
@@ -753,17 +704,17 @@ export async function submitInput(ctx: ConversationCtx, id: number, text: string
       }
       assertNotAlreadyRewound(current.entries, replaceFromEntryId)
       assertRewindAllowed()
-      const rewrite = () => dispatchWithModelOverride(requireIdle || hasModelOverride, async () => {
+      const rewrite = () => dispatchWithModelOverride(async () => {
         const result = await rewriteConversationFrom(
           ctx, id, conversation, replaceFromEntryId,
           { finalInput, content },
-          assertRewindAllowed, requireIdle || hasModelOverride,
+          assertRewindAllowed, gateRewrite,
         )
         applyTitleIfPresent()
         return result
       })
-      const dispatch = () => hasModelOverride ? ctx.o.withAskAdmission(id, rewrite) : rewrite()
-      return await (requireIdle || hasModelOverride ? ctx.withMutationGate(id, dispatch) : dispatch())
+      const dispatch = () => change ? ctx.asks.withInputAdmission(id, rewrite) : rewrite()
+      return await (gateRewrite ? ctx.withMutationGate(id, dispatch) : dispatch())
     } finally { ctx.historyEditsInFlight.delete(id) }
   }
 
@@ -772,7 +723,7 @@ export async function submitInput(ctx: ConversationCtx, id: number, text: string
 
   const submit = async (): Promise<ConversationSubmissionAccepted> => {
     combinedBeforeCommit()
-    if (opts?.requestId !== undefined && hasModelOverride) {
+    if (opts?.requestId !== undefined && change) {
       const previous = await conversation.commit((tx) => tx.submissionByRequest(asConversationId(id), opts.requestId!), BACKGROUND_CONTEXT)
       if (previous !== undefined) return { status: 'accepted', submissionId: previous.id }
     }
@@ -780,9 +731,8 @@ export async function submitInput(ctx: ConversationCtx, id: number, text: string
       const onAbort = opts?.onAbort ?? (opts?.whenIdle === 'reject' ? 'withdraw' : 'keep')
       return submitDurableInput({
         harness: ctx.harness, conversation, conversationId: id,
-        input: { ...prepared.finalInput, text: prepared.effectiveText, whenBusy: prepared.finalWhenBusy, attachments: prepared.resolvedAttachments?.map((r) => r.ref) },
-        whenBusy: prepared.finalWhenBusy, content, requestId: opts?.requestId ?? prepared.finalInput.id,
-        whenIdle: opts?.whenIdle, onAbort, tracker: ctx.tracker, requireEmptyInbox: sessionPatch !== undefined || (opts?.preserveRejectPolicies && prepared.finalWhenBusy === 'reject'), oneTurnModel,
+        input, content,
+        whenIdle: opts?.whenIdle, onAbort, tracker: ctx.tracker, requireEmptyInbox: change?.scope === 'session' || (opts?.preserveRejectPolicies && input.whenBusy === 'reject'), oneTurnModel,
         assertMutationGuard: () => {
           if (effectiveGuard !== undefined) ctx.assertMutationGuard(id, effectiveGuard)
           combinedBeforeCommit()
@@ -791,23 +741,23 @@ export async function submitInput(ctx: ConversationCtx, id: number, text: string
       })
     }
     let admitted: DurableInputSubmitResult | undefined
-    if (oneTurnTarget !== undefined) {
+    if (change?.scope === 'nextTurn') {
       assertIdleForOneTurnOverride(ctx, id)
-      await applyRuntimeModelOverride(ctx, id, oneTurnTarget, opts?.mutationGuard, combinedBeforeCommit, async (change, markOverride) => {
-        admitted = await admit(opts?.mutationGuard, { change, markOverride })
+      await applyRuntimeModelOverride(ctx, id, change.target, opts?.mutationGuard, combinedBeforeCommit, async (agentChange, markOverride) => {
+        admitted = await admit(opts?.mutationGuard, { change: agentChange, markOverride })
       })
     } else {
-      admitted = await dispatchWithModelOverride(true, admit)
+      admitted = await dispatchWithModelOverride(admit)
     }
     if (admitted === undefined) throw new Error('Input admission did not produce a submission')
     applyTitleIfPresent()
-    if (!hasModelOverride && opts?.mutationGuard === undefined && assertPendingAsk === undefined && prepared.finalInput.origin === 'human' && prepared.finalWhenBusy !== 'reject') {
-      await ctx.o.supersedePendingAsks?.(id)
+    if (!change && opts?.mutationGuard === undefined && assertPendingAsk === undefined && input.origin === 'human' && input.whenBusy !== 'reject') {
+      await ctx.supersedePendingAsks(id)
     }
     return { status: 'accepted', submissionId: admitted.submissionId }
   }
-  const lockAsks = hasModelOverride || (opts?.preserveRejectPolicies && assertPendingAsk !== undefined)
-  return ctx.withMutationGate(id, () => lockAsks ? ctx.o.withAskAdmission(id, submit) : submit())
+  const lockAsks = change !== undefined || (opts?.preserveRejectPolicies && assertPendingAsk !== undefined)
+  return ctx.withMutationGate(id, () => lockAsks ? ctx.asks.withInputAdmission(id, submit) : submit())
 }
 
 export async function continueConversation(
@@ -819,16 +769,14 @@ export async function continueConversation(
     throw new HelmxError('validation_error', `conversationId must be a positive safe integer (received ${String(id)})`, 400, { conversationId: id })
   }
   const assertContinueGuards = (): void => {
-    ctx.assertNotDeleting(id)
-    if (opts?.mutationGuard !== undefined) ctx.assertMutationGuard(id, opts.mutationGuard)
-    opts?.assertBeforeCommit?.()
+    ctx.checkGuards(id, opts?.mutationGuard, opts?.assertBeforeCommit)
     assertNoPendingAsks(ctx, id, 'continue')
   }
   ctx.assertNotDeleting(id)
   const convMeta = requireConv(ctx.store, id)
   const conversation = await requireSdkConversation(ctx.harness, id)
   ctx.assertNotDeleting(id)
-  await resolveConfiguredModelForTurn(ctx, id, convMeta, true)
+  await resolveTurnOverride(ctx, id, convMeta)
   assertContinueGuards()
 
   return ctx.withMutationGate(id, async () => {

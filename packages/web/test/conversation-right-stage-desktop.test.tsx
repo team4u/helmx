@@ -258,7 +258,7 @@ describe('conversation-right-stage-desktop', () => {
         await actClick(q<HTMLButtonElement>('[role="dialog"].preview-modal button[aria-label="Close preview"]')!)
         await waitForCondition(() => q('[role="dialog"].preview-modal') === null)
       }
-      mockViewportWidth(false)
+      await act(async () => mockViewportWidth(false))
       await actClick(firstChip)
       await waitForCondition(() => q('[role="dialog"].preview-modal .code-line[data-line="3"]') !== null)
       assert.ok(!q('.right-stage-overlay-dialog') && /L3/.test(q('[role="dialog"].preview-modal')?.textContent ?? ''))

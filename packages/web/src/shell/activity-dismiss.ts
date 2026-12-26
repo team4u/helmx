@@ -1,5 +1,6 @@
 import type { ConversationSummary } from '@helmx/protocol/browser'
 import type { WebMessageTranslator } from '../i18n/catalog.js'
+import { conversationIndex } from '../lib/conversation-index.js'
 import { batchResultNotice } from '../lib/batch-result-notice.js'
 import type { ToastNotice } from '../lib/types.js'
 import { resolveOmniboxItemDismissAction, type OmniboxDismissIndicatorAction } from '../omnibox/item-helpers.js'
@@ -16,14 +17,14 @@ export interface ActivityDismissDeps {
 export async function executeOmniboxDismissAction(action: OmniboxDismissIndicatorAction, deps: ActivityDismissDeps): Promise<boolean> {
   const { conversations, invokePluginAction, pushNotice, t } = deps
   if (action.kind === 'mark-conv-read') {
-    const conv = conversations.find((c) => c.id === action.conversationId)
+    const conv = conversationIndex(conversations).get(action.conversationId)
     if (!conv?.unread) return true
     const outcome = await markConversationsRead([conv])
     if (outcome.rejected > 0) { pushNotice(markReadBatchNotice(outcome, t)); return false }
     return true
   }
   if (action.kind === 'clear-conv-error') {
-    const targets = action.conversationIds.map((id) => conversations.find((c) => c.id === id)).filter((c): c is ConversationSummary => c?.status === 'error')
+    const targets = action.conversationIds.map((id) => conversationIndex(conversations).get(id)).filter((c): c is ConversationSummary => c?.status === 'error')
     if (targets.length === 0) return true
     const outcome = await acknowledgeConversationErrors(targets)
     if (outcome.rejected > 0) { pushNotice(clearErrorBatchNotice(outcome, t)); return false }
@@ -54,7 +55,7 @@ export async function executeMarkAllDoneActivityRead(
     if (item.activity?.bucket !== 'unread_done') continue
     const action = resolveOmniboxItemDismissAction(item)
     if (action?.kind === 'mark-conv-read') {
-      const conv = conversations.find((c) => c.id === action.conversationId)
+      const conv = conversationIndex(conversations).get(action.conversationId)
       if (conv?.unread) convTargets.push({ itemId: item.id, conv })
     } else if (action?.kind === 'mark-plugin-read') {
       pluginTargets.push({ itemId: item.id, action })

@@ -16,55 +16,24 @@ export function DeleteImpactSummary({ mode, targetIds }: DeleteImpactSummaryProp
   const impact = computeDeletionImpact(targetIds, conversations, live?.pendingAsks ?? [], store?.getConversationArtifactsMap())
   const targetConv = mode === 'single' && targetIds.length === 1 ? conversations.find((c) => c.id === targetIds[0]) : undefined
   const targetTitle = targetConv ? targetConv.title.trim() || t('conv.labelWithId', { id: targetConv.id }) : undefined
-  const rows: Array<{ key: string; icon: string; text: string; tone?: 'warn' | 'note'; tabular?: boolean }> = []
-  if (targetConv && targetTitle) {
-    rows.push({ key: 'target', icon: 'message-square', text: t('conv.pane.deleteImpactTarget', { id: targetConv.id, title: targetTitle }) })
-  }
-  if (impact.descendantCount > 0) {
-    rows.push({
-      key: 'children',
-      icon: 'git-branch',
-      tone: 'warn',
-      tabular: true,
-      text: t(mode === 'single' ? 'conv.pane.deleteImpactChildren' : 'shell.batch.deleteImpactSubtrees', { count: impact.descendantCount }),
-    })
-  }
-  if (impact.activeRunCount > 0) {
-    rows.push({
-      key: 'active',
-      icon: 'alert-triangle',
-      tone: 'warn',
-      tabular: true,
-      text: t(mode === 'single' ? 'conv.pane.deleteImpactActive' : 'shell.batch.deleteImpactActive', { count: impact.activeRunCount }),
-    })
-  }
-  if (impact.pendingAskCount > 0) {
-    rows.push({
-      key: 'asks',
-      icon: 'alert-circle',
-      tone: 'warn',
-      tabular: true,
-      text: t(mode === 'single' ? 'conv.pane.deleteImpactPendingAsks' : 'conv.pane.deleteImpactPendingAsks', { count: impact.pendingAskCount }),
-    })
-  }
-  if (mode === 'single' && impact.knownArtifactCount > 0) {
-    rows.push({ key: 'artifacts', icon: 'paperclip', tabular: true, text: t('conv.pane.deleteImpactArtifacts', { count: impact.knownArtifactCount }) })
-  }
-  rows.push({
-    key: 'note',
-    icon: 'info',
-    tone: 'note',
-    text: t(mode === 'single' ? 'conv.pane.deleteImpactWorkspaceSafe' : 'shell.batch.deleteImpactScopeNote'),
-  })
-
+  const single = mode === 'single'
+  const row = (icon: string, text: string, tone?: 'warn' | 'note', tabular = tone === 'warn') => (
+    <div className={`delete-impact-item${tone ? ` delete-impact-item-${tone}` : ''}`}>
+      <HelmxIcon name={icon} size={13} className="delete-impact-icon" />
+      <span className={tabular ? 'tabular-nums' : undefined}>{text}</span>
+    </div>
+  )
+  const { descendantCount, activeRunCount, pendingAskCount, knownArtifactCount } = impact
   return (
     <div className="delete-impact-summary" role="region" aria-label={t('shell.batch.deleteConfirmAria')}>
-      {rows.map((r) => (
-        <div key={r.key} className={`delete-impact-item${r.tone ? ` delete-impact-item-${r.tone}` : ''}`}>
-          <HelmxIcon name={r.icon} size={13} className="delete-impact-icon" />
-          <span className={r.tabular ? 'tabular-nums' : undefined}>{r.text}</span>
-        </div>
-      ))}
+      {targetConv && targetTitle && row('message-square', t('conv.pane.deleteImpactTarget', { id: targetConv.id, title: targetTitle }))}
+      {descendantCount > 0 && row('git-branch',
+        t(single ? 'conv.pane.deleteImpactChildren' : 'shell.batch.deleteImpactSubtrees', { count: descendantCount }), 'warn')}
+      {activeRunCount > 0 && row('alert-triangle',
+        t(single ? 'conv.pane.deleteImpactActive' : 'shell.batch.deleteImpactActive', { count: activeRunCount }), 'warn')}
+      {pendingAskCount > 0 && row('alert-circle', t('conv.pane.deleteImpactPendingAsks', { count: pendingAskCount }), 'warn')}
+      {single && knownArtifactCount > 0 && row('paperclip', t('conv.pane.deleteImpactArtifacts', { count: knownArtifactCount }), undefined, true)}
+      {row('info', t(single ? 'conv.pane.deleteImpactWorkspaceSafe' : 'shell.batch.deleteImpactScopeNote'), 'note')}
     </div>
   )
 }

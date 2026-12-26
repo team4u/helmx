@@ -21,7 +21,6 @@ import {
 import { countPausedUnreadWakeups, findMemberBrief, synthesizeBoardView, truncateUtf8 } from './board-router.js'
 import { hasUnresolvedTask, reconcileOrphanConversations, reconcileOrphanWorktreeHolds } from './recovery.js'
 import { isIgnorableWorktreeError, releaseWorktreeHold } from './worktree-bridge.js'
-import { createWakeDispatcher } from './wake-dispatcher.js'
 import { createBoardProjections } from './projections.js'
 import { createMemberHealing } from './member-healing.js'
 import { appendPostAndPersistMetaLocked, commitMetaAndRelease, loadGroupFromDisk } from './group-disk.js'
@@ -365,10 +364,10 @@ export function createCollabGroupRuntime(ctx: HelmxPluginContext, getCoordinator
     return post
   }
 
-  const dispatcher = createWakeDispatcher({
-    ctx, getCoordinator, isAlive,
-    getGroup, scanPosts,
-    updateGroupMeta, updateMember,
+  const healing = createMemberHealing({
+    ctx, getCoordinator, isAlive, logDiagnostic,
+    getGroup, scanPosts, updateGroupMeta, updateMember, appendPost,
+    releaseManagedWorker: workerHolds.releaseManagedWorker,
     reportLockPath: (id) => join(groupDirOf(id), 'report.lock'),
     wakeupLockPath: (id, name) => join(groupDirOf(id), `wakeup-${name}.lock`),
     resolveMemberLive, getBusyActiveMemberNames,
@@ -380,17 +379,13 @@ export function createCollabGroupRuntime(ctx: HelmxPluginContext, getCoordinator
     },
   })
 
+  const { dispatcher } = healing
   const projections = createBoardProjections({
     getCoordinator, isStopping: () => stopping,
     getActiveGroups: () => groupsById.values(),
     getRecentClosedGroups: (limit) => groupCatalog().recentClosedProjections(limit),
     getPosts: (id) => { const g = groupsById.get(id); return g && projectPosts(g) },
     getArchivedMembers: (g) => groupCatalog().page(g), resolveMemberLive,
-  })
-
-  const healing = createMemberHealing({
-    ctx, getCoordinator, isAlive, logDiagnostic, dispatcher,
-    store: { getGroup, scanPosts, updateGroupMeta, updateMember, appendPost, releaseManagedWorker: workerHolds.releaseManagedWorker },
   })
 
   const findActiveGroupByCoordinator = (id: number): CollabGroupRecord | undefined => {
@@ -745,8 +740,8 @@ export function createCollabGroupRuntime(ctx: HelmxPluginContext, getCoordinator
       await flushCoordinatorOrCheckStall(group)
     },
 
-    hasInflightWakeup: (groupId, memberName) => dispatcher.hasInflightWakeup(groupId, memberName),
-    awaitInflightWakeup: (groupId, memberName) => dispatcher.awaitInflightWakeup(groupId, memberName),
+    hasInflightWakeup: dispatcher.hasInflightWakeup,
+    awaitInflightWakeup: dispatcher.awaitInflightWakeup,
 
     async afterMemberArchived(groupId: string) {
       if (!isAlive()) return

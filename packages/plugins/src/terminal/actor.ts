@@ -38,17 +38,6 @@ export function abortableSleep(ms: number, signal?: AbortSignal): Promise<boolea
   })
 }
 
-export function linkAbortSignals(signals: ReadonlyArray<AbortSignal | undefined>): { signal: AbortSignal; cleanup: () => void } {
-  const controller = new AbortController()
-  const active = signals.filter((s): s is AbortSignal => s !== undefined)
-  const onAbort = () => { if (!controller.signal.aborted) controller.abort() }
-  for (const sig of active) {
-    if (sig.aborted) { controller.abort(); return { signal: controller.signal, cleanup: () => undefined } }
-    sig.addEventListener('abort', onAbort, { once: true })
-  }
-  return { signal: controller.signal, cleanup: () => { for (const sig of active) sig.removeEventListener('abort', onAbort) } }
-}
-
 export type TerminalRedact = (text: string) => string
 export const identityRedact: TerminalRedact = (text) => text
 

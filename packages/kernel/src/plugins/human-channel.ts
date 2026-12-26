@@ -4,6 +4,7 @@
  * up-front and synchronously at commit points, and stamps unforgeable `channel.pluginId`.
  */
 import {
+  omitUndefined,
   HelmxError,
   isPlainObject,
   parseLocalizedText,
@@ -19,7 +20,6 @@ import {
   type HumanChannelSubmitOptions,
   type PluginHumanChannelInfo,
 } from '@helmx/protocol';
-import { pickDefined } from '../shared/json.js';
 import type { HostApiDependencies } from './host-api.js';
 import { jsonClone } from './shared.js';
 import type { PluginHostHumanChannelBackend, PluginState } from './types.js';
@@ -153,7 +153,7 @@ export function normalizeHumanChannelSpec(pluginId: string, spec: HumanChannelSp
   if (spec.description !== undefined && description === undefined) {
     throw invalidChannelSpec(pluginId, "description must be a valid LocalizedText (string or { en, 'zh-CN' } map)", 'description');
   }
-  return pickDefined({
+  return omitUndefined({
     label: jsonClone(label),
     icon: spec.icon,
     description: description !== undefined ? jsonClone(description) : undefined,
@@ -194,13 +194,13 @@ export function normalizeHumanChannelSubmitOptions(
   assertVal(opts.thinkingLevel === undefined || typeof opts.thinkingLevel === 'string', 'channel.submitInput thinkingLevel must be a string');
   assertVal(opts.meta === undefined || isPlainObject(opts.meta), 'channel.submitInput meta must be a plain object');
 
-  const channel: ConversationInputChannel = pickDefined({
+  const channel: ConversationInputChannel = omitUndefined({
     pluginId,
     externalMessageId: assertOptionalBoundedChannelString(raw, 'externalMessageId'),
     externalThreadId: assertOptionalBoundedChannelString(raw, 'externalThreadId'),
     senderName: assertOptionalBoundedChannelString(raw, 'senderName'),
   });
-  return pickDefined({
+  return omitUndefined({
     whenBusy: opts.whenBusy,
     whenPendingAsk: opts.whenPendingAsk,
     attachments: opts.attachments !== undefined ? [...opts.attachments] : undefined,
@@ -297,7 +297,7 @@ export function createHumanChannelHandle(
       assertVal(opts === undefined || isPlainObject(opts), 'channel.forkConversation opts must be a plain object');
       const raw = (opts ?? {}) as Record<string, unknown>;
       assertVal(raw['ownedBy'] === undefined && raw['parentConversationId'] === undefined, 'channel.forkConversation rejects caller-supplied ownedBy or parentConversationId');
-      const forcedOpts: Pick<ConversationForkOptions, 'entryId' | 'title' | 'ownedBy'> = pickDefined({
+      const forcedOpts: Pick<ConversationForkOptions, 'entryId' | 'title' | 'ownedBy'> = omitUndefined({
         entryId: opts?.entryId,
         title: opts?.title,
         ownedBy: 'human' as const,

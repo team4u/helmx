@@ -7,13 +7,14 @@ import { beforeAll, describe, test } from 'vitest'
 import * as React from 'react'
 import { act } from 'react'
 import type {
-  ComposerController, ComposerScopeProps, ConversationDetail, ConversationLive,
+  ComposerController, ComposerScopeProps, ConversationLive,
   ConversationSummary, PluginClientContext as PluginClientContextType, TimelineRendererProps,
 } from '@helmx/protocol'
-import type { PluginClientHostPort, PluginSessionDocKey, PluginSessionDocState } from '@helmx/plugin-client'
+import { createKeyedReactivePort } from '@helmx/test-kit'
+import { createSessionDocHost } from './helpers/plugin-session-doc.js'
 import { BTW_COPY } from '../../plugins/src/btw/client/copy.ts'
 import { BTW_COMMAND_ID, BTW_JOIN_REPORT_RENDERER, BTW_PLUGIN_ID, BTW_SESSION_DOC, BTW_TAG, type BtwSessionState } from '../../plugins/src/btw/client/types.ts'
-import { createBuiltinHostHarness, loadTestActivityLine, importBuiltinClientModule } from './helpers/builtin-clients.js'
+import { loadTestActivityLine, importBuiltinClientModule } from './helpers/builtin-clients.js'
 import { actClick, actType, buttonByText, ensureHappyDom, mustQuery, withMountedRoot } from './helpers/dom-harness.js'
 import { makeConversation, makeSpyHost } from './helpers/fixtures.js'
 
@@ -64,64 +65,15 @@ const makeSpyCtx = (overrides: Partial<PluginClientContextType> = {}, nextBtwId 
 const conversationActivityLine = await loadTestActivityLine()
 
 function createHarness() {
-  const base = createBuiltinHostHarness({ pluginId: BTW_PLUGIN_ID })
-  const docStates = new Map<string, PluginSessionDocState>()
-  const docL = new Map<string, Set<() => void>>()
-  const summaryMap = new Map<number, ConversationSummary>()
-  const summaryL = new Map<number, Set<() => void>>()
-  const detailMap = new Map<number, ConversationDetail | undefined>()
-  const detailL = new Map<number, Set<() => void>>()
-  const liveStates = new Map<number, ConversationLive | undefined>()
-  const liveL = new Map<number, Set<() => void>>()
-  const convListL = new Set<() => void>()
-  let convList: ConversationSummary[] = []
+  const { hostPort, setDocValue, setConversationSummary } = createSessionDocHost(BTW_PLUGIN_ID, BTW_SESSION_DOC)
+  const live = createKeyedReactivePort<number, ConversationLive>()
   const loadDetailCalls: number[] = []
-  const EMPTY: PluginSessionDocState = { hasValue: false, deleted: false, connected: false }
-  const keyStr = (k: PluginSessionDocKey) => `${k.pluginId}/${k.docName}/${k.conversationId}`
-  const addL = <K,>(map: Map<K, Set<() => void>>, key: K, fn: () => void) => {
-    const set = map.get(key) ?? new Set<() => void>()
-    map.set(key, set)
-    set.add(fn)
-    return () => { set.delete(fn) }
-  }
-  const emit = <K,>(map: Map<K, Set<() => void>>, key: K) => { for (const fn of [...(map.get(key) ?? [])]) fn() }
-
-  const hostPort = {
-    ...base.port,
-    conversationActivityLine,
-    getConversations: () => convList,
-    subscribeConversations: (fn: () => void) => { convListL.add(fn); return () => { convListL.delete(fn) } },
-    getConversationSummary: (id: number) => summaryMap.get(id),
-    subscribeConversationSummary: (id: number, fn: () => void) => addL(summaryL, id, fn),
-    getConversationDetail: (id: number) => detailMap.get(id),
-    subscribeConversationDetail: (id: number, fn: () => void) => addL(detailL, id, fn),
-    getConversationLive: (id: number) => liveStates.get(id),
-    subscribeConversationLive: (id: number, fn: () => void) => addL(liveL, id, fn),
-    subscribeSessionDoc: (key: PluginSessionDocKey, fn: () => void) => addL(docL, keyStr(key), fn),
-    getSessionDocState: (key: PluginSessionDocKey) => docStates.get(keyStr(key)) ?? EMPTY,
-    retrySessionDoc: () => {},
-    loadConversationDetail: async (id: number) => { loadDetailCalls.push(id) },
-    markdown: { view: ({ text }: { text: string }) => e('div', { className: 'stub-markdown' }, text) },
-  } as unknown as PluginClientHostPort
-
-  return {
-    hostPort, loadDetailCalls,
-    setDocValue: (conversationId: number, value: unknown) => {
-      const k = `${BTW_PLUGIN_ID}/${BTW_SESSION_DOC}/${conversationId}`
-      docStates.set(k, { value, hasValue: true, deleted: false, connected: true })
-      emit(docL, k)
-    },
-    setConversationSummary: (summary: ConversationSummary | undefined, id = summary?.id) => {
-      if (id === undefined) return
-      if (summary === undefined) summaryMap.delete(id)
-      else summaryMap.set(id, summary)
-      convList = [...summaryMap.values()]
-      emit(summaryL, id)
-      for (const l of [...convListL]) l()
-    },
-    setConversationDetail: (id: number, detail: ConversationDetail | undefined) => { detailMap.set(id, detail); emit(detailL, id) },
-    setLiveValue: (id: number, value: ConversationLive | undefined) => { liveStates.set(id, value); emit(liveL, id) },
-  }
+  hostPort.conversationActivityLine = conversationActivityLine
+  hostPort.getConversationLive = live.get
+  hostPort.subscribeConversationLive = live.subscribe
+  hostPort.loadConversationDetail = async (id) => { loadDetailCalls.push(id); return undefined }
+  hostPort.markdown.view = ({ text }) => e('div', { className: 'stub-markdown' }, text)
+  return { hostPort, loadDetailCalls, setDocValue, setConversationSummary, setLiveValue: live.set }
 }
 
 async function withTray<T>(

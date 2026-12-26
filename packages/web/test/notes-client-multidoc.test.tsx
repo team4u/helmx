@@ -6,7 +6,7 @@ import { isApplePlatform } from '@helmx/protocol/browser'
 import { setBuiltinClientStub } from './helpers/builtin-clients.js'
 import {
   MODIFIED_OVERVIEW_MS, SAMPLE_INDEX, SAMPLE_NOTES, actClick, actKey, actType, buttonByText,
-  clickMenuItemByText, createDeferred, createDomWysiwygLoader, createHarness,
+  blurNoteTitle, queryTitleInput, clickMenuItemByText, createDeferred, createDomWysiwygLoader, createHarness,
   askAboutParagraph, createNotesMemoryActions, dispatchNotesCommand, e, findCardMain, findSidebarFile, findTabItem, findTabTrigger, getWysiwygBody, makeNoteFixture,
   expandSidebarDir, makePngResponse, makeStandbyCall, makeVault, noteLineMeta, openDropdownMenu, setWysiwygBody, settle,
   setupNotesTestSuite, toggleBoldViaSelectionBar, waitForCondition, waitForProseMirror, withBlobUrlMock, withMockClipboard,
@@ -91,7 +91,7 @@ describe('notes-client-multidoc', () => {
       await waitForProseMirror(pane())
       const title = pane().querySelector<HTMLTextAreaElement>('.notes-wysiwyg-title-input')
       assert.ok(title !== null && document.activeElement === title)
-      assert.equal(harness.logs.actions.filter(({ actionId }) => actionId === 'read').length, 0)
+      assert.equal(harness.calls('read').length, 0)
     })
     await withNotesMounted({ locale: 'en', observeHost: true, onAction: mem.onAction }, { path: createdDoc.path }, ({ topbarActionsSlot }) => { assert.ok(buttonByText(topbarActionsSlot, 'Edit') !== null) })
   })
@@ -141,7 +141,7 @@ describe('notes-client-multidoc', () => {
       await act(async () => deferredIndex.resolve(structuredClone(SAMPLE_INDEX))); await settle()
       await clickMenuItemByText(stageHost, 'Delete')
       await actClick([...stageHost.querySelectorAll('[role="alertdialog"] button')].find((b) => (b.textContent ?? '').trim() === 'Delete'))
-      assert.ok(harness.logs.actions.some((a) => a.actionId === 'delete'))
+      assert.ok(harness.calls('delete').length > 0)
       assert.deepEqual(harness.logs.closeTabCalls, [{ force: true }])
     })
   })
@@ -180,7 +180,7 @@ describe('notes-client-multidoc', () => {
       const target = await harness.mount({ path: linked, anchor: 'chapter' })
       try {
         assert.match(target.stageHost.textContent ?? '', /Verified content/)
-        assert.equal(harness.logs.actions.filter((a) => a.actionId === 'read' && a.input['path'] === linked).length, 1)
+        assert.equal(harness.calls('read', linked).length, 1)
       } finally {
         target.unmount()
       }
@@ -200,7 +200,7 @@ describe('notes-client-multidoc', () => {
       await toggleBoldViaSelectionBar(stageHost)
       assert.equal(harness.logs.tabMetaUpdates.at(-1)?.dirty, true)
       let allowed = false; await act(async () => { allowed = await getBeforeTabClose()!() })
-      assert.ok(allowed && stageHost.querySelector('[role="alertdialog"]') === null && harness.logs.actions.filter((a) => a.actionId === 'save').length === 1)
+      assert.ok(allowed && stageHost.querySelector('[role="alertdialog"]') === null && harness.calls('save').length === 1)
       unmount(); assert.equal(c1.destroys, 1)
     })
 
@@ -243,10 +243,10 @@ describe('notes-client-multidoc', () => {
     const mem = createNotesMemoryActions({ shaPrefix: 'sha-flushed-on-hide' })
     await withNotesMounted({ locale: 'en', observeHost: true, initialActive: false, autoSaveDelayMs: 60_000, metaRev: 1, onAction: mem.onAction }, { path: 'topics/overview.md' }, async ({ stageHost, topbarActionsSlot, setActive, harness }) => {
       await act(async () => { dispatchNotesCommand('edit-note'); dispatchNotesCommand('ask-ai-note'); dispatchNotesCommand('new-note') })
-      assert.ok(harness.logs.actions.filter((a) => a.actionId === 'create').length === 0 && harness.logs.standbyCalls.length === 0 && buttonByText(topbarActionsSlot, 'Edit') !== null)
+      assert.ok(harness.calls('create').length === 0 && harness.logs.standbyCalls.length === 0 && buttonByText(topbarActionsSlot, 'Edit') !== null)
       await setActive(true); await act(async () => dispatchNotesCommand('edit-note')); await waitForProseMirror(stageHost); assert.equal(harness.logs.pinCount, 1)
       await setWysiwygBody(stageHost, '# Vault Overview\n\nFlushed when hidden.'); await setActive(false)
-      await waitForCondition(() => harness.logs.actions.some((a) => a.actionId === 'save'))
+      await waitForCondition(() => harness.calls('save').length > 0)
     })
     await withNotesMounted({ locale: 'en', isSplit: true, hostedSidebar: false, onAction: mem.onAction }, { path: 'topics/overview.md' }, ({ stageHost, headerTitleSlot }) => {
       assert.ok(stageHost.querySelector('.notes-tabstrip') === null)
@@ -321,7 +321,7 @@ describe('notes-client-multidoc', () => {
       shaPrefix: 'sha-split-guard',
       beforeSave: () => { throw Object.assign(new Error('409 conflict'), { code: 'conflict', status: 409 }) },
     })
-    await withNotesMounted({ locale: 'en', isSplit: true, observeHost: true, autoSaveDelayMs: 60_000, metaRev: 1, editorLoader: createDomWysiwygLoader(), onAction: mem.onAction }, { path: 'topics/overview.md', anchor: 'L3' }, async ({ stageHost, topbarActionsSlot, getBeforeTabClose, harness }) => {
+    await withNotesMounted({ locale: 'en', isSplit: true, observeHost: true, autoSaveDelayMs: 60_000, metaRev: 1, onAction: mem.onAction }, { path: 'topics/overview.md', anchor: 'L3' }, async ({ stageHost, topbarActionsSlot, getBeforeTabClose, harness }) => {
       await waitForCondition(() => buttonByText(topbarActionsSlot, 'Edit') !== null)
       assert.equal(await getBeforeTabClose()!(), true)
       await actClick(buttonByText(topbarActionsSlot, 'Edit')); await waitForProseMirror(stageHost)
@@ -363,12 +363,9 @@ describe('notes-client-multidoc', () => {
     const originalPath = 'topics/overview.md'
     const savedPath = rename ? 'topics/Renamed while closing.md' : originalPath
     const draft = 'Body saved by the in-flight Done.'
-    const save = createDeferred<void>()
-    const renameGate = createDeferred<void>()
-    const mem = createNotesMemoryActions({
-      beforeSave: () => save.promise,
-      onAction: async (id) => { if (id === 'rename') await renameGate.promise },
-    })
+    const mem = createNotesMemoryActions()
+    const save = mem.holdNext('save')
+    const renameGate = mem.holdNext('rename')
     await withNotesHost({ isSplit, autoSaveDelayMs: 60_000, onAction: mem.onAction }, { path: 'topics/linked.md' }, async ({ host, pane, openNote, getParams, harness }) => {
       const writes = () => harness.logs.actions.filter(({ actionId }) => actionId === 'save' || actionId === 'rename')
       try {
@@ -449,10 +446,10 @@ Unsaved draft`)
     const mem = createNotesMemoryActions({
       onAction: (id, input) => { if (id === 'rename' && String(input['title'] ?? '') === 'Linked Guide') throw Object.assign(new Error('already exists'), { code: 'already_exists', status: 409 }); return undefined },
     })
-    await withNotesHost({ locale: 'en', autoSaveDelayMs: 60_000, metaRev: 1, editorLoader: createDomWysiwygLoader({ mounts: 0, destroys: 0 }), onAction: mem.onAction }, { path: 'topics/overview.md' }, async ({ host, pane, getParams, harness }) => {
+    await withNotesHost({ locale: 'en', autoSaveDelayMs: 60_000, metaRev: 1, onAction: mem.onAction }, { path: 'topics/overview.md' }, async ({ host, pane, getParams, harness }) => {
       const stageHost = pane()
       await actClick(buttonByText(stageHost, 'Edit')); await waitForProseMirror(stageHost)
-      const titleInput = stageHost.querySelector<HTMLTextAreaElement>('textarea.notes-wysiwyg-title-input')!
+      const titleInput = queryTitleInput(stageHost)
       await actType(titleInput, 'Linked Guide'); await actKey(titleInput, 'Enter'); await settle()
       assert.ok(harness.logs.openScreens.length === 0 && (stageHost.querySelector('.notes-wysiwyg-title-error')?.textContent ?? '').includes('already exists') && titleInput.value === 'Linked Guide')
       await actType(titleInput, 'System Architecture'); await actKey(titleInput, 'Enter'); await settle()
@@ -472,14 +469,14 @@ Unsaved draft`)
     const mem = createNotesMemoryActions({
       onAction: (id, input) => { if (id !== 'create_folder') return undefined; const p = String(input['path'] ?? ''); mem.indexData.tree.push({ name: p, path: p, kind: 'dir', count: 0, children: [] }); return { path: p, created: true } },
     })
-    await withNotesMounted({ locale: 'en', observeHost: true, autoSaveDelayMs: 60_000, metaRev: 1, editorLoader: createDomWysiwygLoader({ mounts: 0, destroys: 0 }), onAction: mem.onAction }, { path: 'topics/overview.md' }, async ({ stageHost, topbarActionsSlot, harness }) => {
+    await withNotesMounted({ locale: 'en', observeHost: true, autoSaveDelayMs: 60_000, metaRev: 1, onAction: mem.onAction }, { path: 'topics/overview.md' }, async ({ stageHost, topbarActionsSlot, harness }) => {
       await openDropdownMenu(topbarActionsSlot.querySelector<HTMLButtonElement>('button[aria-label="Note actions"]')!)
       await clickMenuItemByText(stageHost, 'Move to...')
       await actClick(buttonByText(stageHost, 'New folder'))
       await actType(stageHost.querySelector<HTMLInputElement>('.helmx-modal input[placeholder="e.g. projects/alpha"]')!, 'projects/q4', { dispatchChange: true })
       await actClick(buttonByText(stageHost, 'Move'))
-      assert.deepEqual(harness.logs.actions.find((a) => a.actionId === 'create_folder')?.input, { path: 'projects/q4' })
-      assert.deepEqual(harness.logs.actions.find((a) => a.actionId === 'rename')?.input, { path: 'topics/overview.md', newPath: 'projects/q4/overview.md' })
+      assert.deepEqual(harness.calls('create_folder')[0]?.input, { path: 'projects/q4' })
+      assert.deepEqual(harness.calls('rename')[0]?.input, { path: 'topics/overview.md', newPath: 'projects/q4/overview.md' })
       assert.deepEqual(harness.logs.openScreens[0], {
         target: 'screen:builtin:notes/library?path=projects%2Fq4%2Foverview.md',
         options: { tabMode: 'pinned', history: 'replace', replaceTarget: 'screen:builtin:notes/library?path=topics%2Foverview.md' },
@@ -495,29 +492,16 @@ Unsaved draft`)
   })
 
   test('typing during rename preserves the draft and Ask AI uses the saved final path', async () => {
-    let renameGate: ReturnType<typeof createDeferred<void>> | null = null
-    const mem = createNotesMemoryActions({
-      shaPrefix: 'sha-md-race',
-      onAction: async (id) => {
-        if (id === 'rename' && renameGate) {
-          const gate = renameGate
-          renameGate = null
-          await gate.promise
-        }
-      },
-    })
+    const mem = createNotesMemoryActions({ shaPrefix: 'sha-md-race' })
 
     // 1. Keep the title rename pending while typing in the body.
-    await withNotesMounted({ locale: 'en', observeHost: true, autoSaveDelayMs: 60_000, metaRev: 1, editorLoader: createDomWysiwygLoader({ mounts: 0, destroys: 0 }), onAction: (id, input) => {
+    await withNotesMounted({ locale: 'en', observeHost: true, autoSaveDelayMs: 60_000, metaRev: 1, onAction: (id, input) => {
       if (id === 'save') throw new Error('The source frame cannot persist the carried draft')
       return mem.onAction(id, input)
     } }, { path: 'topics/overview.md' }, async ({ stageHost, topbarActionsSlot, harness }) => {
       await actClick(buttonByText(topbarActionsSlot, 'Edit')); const pm1 = await waitForProseMirror(stageHost)
-      const titleInput = stageHost.querySelector<HTMLTextAreaElement>('textarea.notes-wysiwyg-title-input')!
-      const gate = createDeferred<void>(); renameGate = gate
-      await actType(titleInput, 'Chrome Repro Note')
-      await act(async () => { titleInput.focus(); pm1.focus() })
-      await waitForCondition(() => harness.logs.actions.filter((a) => a.actionId === 'rename').length === 1)
+      const gate = mem.holdNext('rename')
+      const titleInput = await blurNoteTitle(stageHost, pm1, 'Chrome Repro Note', harness)
 
       await setWysiwygBody(stageHost, '# Chrome Repro Note\n\nMust survive multiDoc tab replacement.')
       await act(async () => gate.resolve())
@@ -528,28 +512,25 @@ Unsaved draft`)
       })
       // In-place live editor stayed mounted and focus remained in body (did NOT jump back to title input).
       assert.ok(document.activeElement === pm1 && document.activeElement !== titleInput)
-      assert.equal(harness.logs.actions.filter((a) => a.actionId === 'save' && a.input['path'] === 'topics/overview.md').length, 0)
+      assert.equal(harness.calls('save', 'topics/overview.md').length, 0)
     })
 
     assert.equal(mem.noteStore['topics/Chrome Repro Note.md']?.content, SAMPLE_NOTES['topics/overview.md']!.content)
 
     // A cold replacement under StrictMode keeps the carried draft and the body focus policy.
-    await withNotesMounted({ locale: 'en', observeHost: true, strictMode: true, wrapInActivity: true, autoSaveDelayMs: 25, metaRev: 1, editorLoader: createDomWysiwygLoader({ mounts: 0, destroys: 0 }), onAction: mem.onAction }, { path: 'topics/Chrome Repro Note.md' }, async ({ stageHost, topbarActionsSlot, harness }) => {
+    await withNotesMounted({ locale: 'en', observeHost: true, strictMode: true, wrapInActivity: true, autoSaveDelayMs: 25, metaRev: 1, onAction: mem.onAction }, { path: 'topics/Chrome Repro Note.md' }, async ({ stageHost, topbarActionsSlot, harness }) => {
       assert.ok(buttonByText(topbarActionsSlot, 'Done') !== null)
-      assert.equal(harness.logs.actions.filter(({ actionId }) => actionId === 'read').length, 0)
+      assert.equal(harness.calls('read').length, 0)
       const pm = await waitForProseMirror(stageHost)
-      const replacementTitle = stageHost.querySelector<HTMLTextAreaElement>('textarea.notes-wysiwyg-title-input')!
+      const replacementTitle = queryTitleInput(stageHost)
       assert.ok(document.activeElement !== replacementTitle, 'cold-mounted replacement tab after blur rename must not steal focus back to title')
       assert.equal(pm.getAttribute('data-markdown'), '# Chrome Repro Note\n\nMust survive multiDoc tab replacement.')
-      await waitForCondition(() => harness.logs.actions.some(({ actionId, input }) => actionId === 'save' && input['path'] === 'topics/Chrome Repro Note.md'))
+      await waitForCondition(() => harness.calls('save', 'topics/Chrome Repro Note.md').length > 0)
       await waitForCondition(() => mem.noteStore['topics/Chrome Repro Note.md']?.content.includes('Must survive multiDoc tab replacement.') === true)
 
       // 2. Edit title (blur rename held) + type + select + click Ask AI -> flushes body to final path, replaces tab into reading mode, opens @notes standby with final path#L3
-      const titleInput = stageHost.querySelector<HTMLTextAreaElement>('textarea.notes-wysiwyg-title-input')!
-      const gate2 = createDeferred<void>(); renameGate = gate2
-      await actType(titleInput, 'MultiDoc Ask Final')
-      await act(async () => { titleInput.focus(); pm.focus() })
-      await waitForCondition(() => harness.logs.actions.filter((a) => a.actionId === 'rename').length === 1)
+      const gate2 = mem.holdNext('rename')
+      await blurNoteTitle(stageHost, pm, 'MultiDoc Ask Final', harness)
 
       await setWysiwygBody(stageHost, '# MultiDoc Ask Final\n\nHandoff line in renamed multiDoc tab.')
       await askAboutParagraph(stageHost, pm, 'Handoff line in renamed multiDoc tab.')

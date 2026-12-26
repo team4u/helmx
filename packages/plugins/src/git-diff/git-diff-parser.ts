@@ -1,5 +1,5 @@
 /** Pure git-diff validation and `-z` / unified-diff parsers (zero Node/env side effects). */
-import { HelmxError } from '@helmx/protocol'
+import { omitUndefined, HelmxError } from '@helmx/protocol'
 import type {
   GitDiffCommitEntry,
   GitDiffFileEntry,
@@ -105,9 +105,7 @@ export function parsePorcelainV2Z(output: string): ParsedPorcelainV2 {
   return {
     oid,
     branch,
-    ...(upstream !== undefined ? { upstream } : {}),
-    ...(ahead !== undefined ? { ahead } : {}),
-    ...(behind !== undefined ? { behind } : {}),
+    ...omitUndefined({ upstream, ahead, behind }),
     dirtyFileCount,
     untrackedPaths,
   }

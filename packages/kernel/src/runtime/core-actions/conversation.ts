@@ -1,8 +1,7 @@
 /**
  * `core:conversations` commands shared by `core:conversations.*` actions and `/api/conversations` + `/api/search` routes.
  */
-import { CONVERSATION_CORE_OPERATIONS, HelmxError, type ConversationDetailOptions, type ConversationGrepOptions, type ConversationInputAdmission, type ConversationListQuery, type MaybePromise } from '@helmx/protocol'
-import { pickDefined } from '../../shared/json.js'
+import { omitUndefined, CONVERSATION_CORE_OPERATIONS, HelmxError, type ConversationInputAdmission, type MaybePromise } from '@helmx/protocol'
 import {
   normalizeConversationCompactBody,
   normalizeConversationForkBody,
@@ -75,8 +74,7 @@ export function createConversationCommands(
     prepare: (body: Record<string, unknown>) => T,
     run: (id: number, value: T, access: ConversationMutationAccess, caller: CoreOperationCaller) => MaybePromise<unknown>,
     selfAction?: SelfMutationAction,
-  ): CoreOperationCommand => (input, caller) => {
-    const mutation = input as MutationInput & Record<string, unknown>
+  ): CoreOperationCommand<MutationInput> => (mutation, caller) => {
     if (selfAction !== undefined) {
       assertNotSelfConversationId(caller.conversationId, mutation.conversationId, `core:conversations.${selfAction}`, { actionId: selfAction })
     }
@@ -101,38 +99,37 @@ export function createConversationCommands(
       })
       return settleSubmission(deps, caller, id, admission, wait)
     })
-  const acknowledge = (command: CoreOperationCommand): CoreOperationCommand => async (input, caller) => {
+  const acknowledge = (command: CoreOperationCommand<MutationInput>): CoreOperationCommand<MutationInput> => async (input, caller) => {
     await command(input, caller)
     return { ok: true }
   }
   return {
     'conversations.search': (input) => {
       const { q, ...rest } = input
-      const options = pickDefined(rest)
-      return conversations.search(q as string, Object.keys(options).length > 0 ? options : undefined)
+      const options = omitUndefined(rest)
+      return conversations.search(q, Object.keys(options).length > 0 ? options : undefined)
     },
 
-    'conversations.list': (input) => conversations.listConversationPage(input as ConversationListQuery),
+    'conversations.list': (input) => conversations.listConversationPage(input),
 
     'conversations.get': (input) => {
       const { conversationId, view = 'compact', ...page } = input
-      if (view === 'summary') return conversations.getConversation(conversationId as number)
-      return conversations.getConversationDetail(conversationId as number, { ...pickDefined(page), view } as ConversationDetailOptions)
+      if (view === 'summary') return conversations.getConversation(conversationId)
+      return conversations.getConversationDetail(conversationId, { ...omitUndefined(page), view })
     },
 
-    'conversations.entry': (input) => conversations.getConversationEntry(input.conversationId as number, input.entryId as number),
+    'conversations.entry': (input) => conversations.getConversationEntry(input.conversationId, input.entryId),
 
-    'conversations.queued_input': async (input) => (await conversations.readQueuedInput(input.conversationId as number, input.submissionId as number)) ?? null,
+    'conversations.queued_input': async (input) => (await conversations.readQueuedInput(input.conversationId, input.submissionId)) ?? null,
 
-    'conversations.grep': (input, caller) => {
-      const options = input as ConversationGrepOptions
+    'conversations.grep': (options, caller) => {
       const query = options.conversationIds === undefined && caller.conversationId !== undefined
         ? { ...options, conversationIds: [caller.conversationId], afterResetOnly: options.afterResetOnly ?? true }
         : options
       return conversations.grepConversation(query, caller.signal)
     },
 
-    'conversations.create': (input) => conversations.createConversation(normalizeConversationInit(input as Parameters<typeof normalizeConversationInit>[0])),
+    'conversations.create': (input) => conversations.createConversation(normalizeConversationInit(input)),
 
     'conversations.update': mutate(fromValidated(normalizeConversationPatch), (id, patch, access) =>
       conversations.updateConversation(id, patch, commitOptions(access))),
@@ -165,9 +162,9 @@ export function createConversationCommands(
 
     'conversations.fork': (input, caller) => {
       const { conversationId, ...body } = input
-      const forkOpts = normalizeConversationForkBody(body as Parameters<typeof normalizeConversationForkBody>[0])
+      const forkOpts = normalizeConversationForkBody(body)
       const ownedBy = forkOpts.ownedBy ?? (caller.forkDefaultsToHuman ? 'human' : undefined)
-      return conversations.forkConversation(conversationId as number, { ...forkOpts, ...(ownedBy !== undefined ? { ownedBy } : {}) })
+      return conversations.forkConversation(conversationId, { ...forkOpts, ...(ownedBy !== undefined ? { ownedBy } : {}) })
     },
 
     'conversations.delete': acknowledge(mutate(() => undefined, (id, _, access, caller) =>
@@ -176,10 +173,10 @@ export function createConversationCommands(
         ...(caller.conversationId !== undefined ? { callerId: caller.conversationId } : {}),
       }), 'delete')),
 
-    'conversations.bulk_delete': (input, caller) => conversations.deleteConversations(input.ids as number[], caller.conversationId, input.expectedArchived as boolean | undefined),
+    'conversations.bulk_delete': (input, caller) => conversations.deleteConversations(input.ids, caller.conversationId, input.expectedArchived),
 
     'conversations.artifacts_list': async (input) => {
-      const artifacts = await deps.artifacts.list(input.conversationId as number)
+      const artifacts = await deps.artifacts.list(input.conversationId)
       return artifacts.map(({ path: _path, ...metadata }) => metadata)
     },
   }

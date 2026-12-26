@@ -189,6 +189,37 @@ export async function setWysiwygBody(host: ParentNode, nextMarkdown: string): Pr
   await act(async () => { pm.dispatchEvent(new CustomEvent('test:set-markdown', { detail: nextMarkdown })) })
 }
 export async function enterEdit(stageHost: ParentNode): Promise<HTMLElement> { await actClick(buttonByText(stageHost, 'Edit')); return waitForProseMirror(stageHost) }
+export const queryTitleInput = (scope: ParentNode) => scope.querySelector<HTMLTextAreaElement>('textarea.notes-wysiwyg-title-input')!
+
+export async function blurNoteTitle(host: ParentNode, body: HTMLElement, title: string, harness: NotesHarness, expected = 1) {
+  const input = queryTitleInput(host)
+  await actType(input, title)
+  await act(async () => { input.focus(); body.focus() })
+  await waitForCondition(() => harness.calls('rename').length === expected)
+  return input
+}
+
+export async function selectNoteText(node: Node, text?: string, rect?: DOMRect) {
+  const range = document.createRange()
+  if (text === undefined) range.selectNodeContents(node)
+  else {
+    const offset = node.textContent?.indexOf(text) ?? -1
+    assert.ok(offset >= 0, `Missing paragraph text: ${text}`)
+    range.setStart(node, offset)
+    range.setEnd(node, offset + text.length)
+  }
+  if (rect) {
+    range.getClientRects = () => Object.assign([rect], { item: (i: number) => i === 0 ? rect : null })
+    range.getBoundingClientRect = () => rect
+  }
+  await act(async () => {
+    const selection = window.getSelection()!
+    selection.removeAllRanges()
+    selection.addRange(range)
+    document.dispatchEvent(new Event('selectionchange'))
+  })
+}
+
 /**
  * Inline formatting moved from the persistent toolbar into the shared selection bar:
  * select the first prose paragraph, wait for the floating bar, toggle Bold through it.
@@ -196,11 +227,7 @@ export async function enterEdit(stageHost: ParentNode): Promise<HTMLElement> { a
 export async function actViaSelectionBar(stageHost: ParentNode, action: 'bold' | 'italic' | 'strike' | 'inline-code' | 'link'): Promise<void> {
   const pm = stageHost.querySelector<HTMLElement>('.helmx-md-host .ProseMirror'); assert.ok(pm !== null)
   const textNode = pm.querySelector('p')?.firstChild; assert.ok(textNode !== null && textNode !== undefined)
-  await act(async () => {
-    const r = document.createRange(); r.setStart(textNode, 0); r.setEnd(textNode, textNode.textContent?.length ?? 0)
-    const sel = window.getSelection()!; sel.removeAllRanges(); sel.addRange(r)
-    document.dispatchEvent(new Event('selectionchange'))
-  })
+  await selectNoteText(textNode)
   const sel = `[data-helmx-selection-bar="true"] [data-selection-action="${action}"]`
   await waitForCondition(() => stageHost.querySelector<HTMLButtonElement>(sel) !== null)
   await actClick(stageHost.querySelector<HTMLButtonElement>(sel))
@@ -234,17 +261,7 @@ export const makeStandbyCall = (id: string, label: string, hint: string, target:
 })
 export async function askAboutParagraph(stageHost: HTMLElement, pm: HTMLElement, text: string) {
   const node = pm.querySelector('p')!.firstChild!
-  const start = (node.textContent ?? '').indexOf(text)
-  assert.ok(start >= 0, `Missing paragraph text: ${text}`)
-  await act(async () => {
-    const range = document.createRange()
-    range.setStart(node, start)
-    range.setEnd(node, start + text.length)
-    const selection = window.getSelection()!
-    selection.removeAllRanges()
-    selection.addRange(range)
-    document.dispatchEvent(new Event('selectionchange'))
-  })
+  await selectNoteText(node, text)
   const selector = '[data-helmx-selection-bar="true"] button'
   await waitForCondition(() => !!stageHost.querySelector(selector))
   await actClick(stageHost.querySelector(selector))
@@ -552,7 +569,9 @@ export function createHarness(options: NotesHarnessOptions) {
       unmount: () => { mounted.unmount(); store.dispose() },
     }
   }
-  return { logs, port, ctx, mount, mountHost }
+  const calls = (actionId: string, path?: string) => logs.actions.filter(call =>
+    call.actionId === actionId && (path === undefined || call.input['path'] === path))
+  return { logs, port, ctx, mount, mountHost, calls }
 }
 
 export function createNotesMemoryActions(opts: {
@@ -568,7 +587,19 @@ export function createNotesMemoryActions(opts: {
   let [saveSeq, createSeq] = [0, 0]
   const shaPrefix = opts.shaPrefix ?? 'sha-saved'
 
+  const pending = new Map<string, Promise<void>>()
+  const holdNext = (action: 'read' | 'save' | 'rename') => {
+    assert.ok(!pending.has(action), `Already waiting for ${action}`)
+    const gate = createDeferred<void>()
+    pending.set(action, gate.promise)
+    return gate
+  }
   const onAction = async (actionId: string, input: Record<string, unknown>): Promise<unknown> => {
+    const gate = pending.get(actionId)
+    if (gate) {
+      pending.delete(actionId)
+      await gate
+    }
     const custom = opts.onAction ? await opts.onAction(actionId, input, noteStore) : undefined
     if (custom !== undefined) return custom
     if (actionId === 'index') {
@@ -606,7 +637,7 @@ export function createNotesMemoryActions(opts: {
     }
     return actionId === 'history' ? { gitAvailable: true, canInitGit: false, entries: [] } : {}
   }
-  return { noteStore, indexData, onAction, getSaveSeq: () => saveSeq, getCreateSeq: () => createSeq }
+  return { noteStore, indexData, onAction, holdNext, getSaveSeq: () => saveSeq, getCreateSeq: () => createSeq }
 }
 
 export type NotesHarness = ReturnType<typeof createHarness>

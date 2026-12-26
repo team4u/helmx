@@ -290,7 +290,7 @@ export function contentTextOf(content: unknown): string {
   return text
 }
 
-export function extractUserMessageText(entry: ConversationEntry): string {
+export function extractUserMessageText(entry: { model?: unknown }): string {
   if (!Array.isArray(entry.model)) return ''
   let text = ''
   for (const m of entry.model) if (isStringRecord(m) && m.role === 'user') text += contentTextOf(m.content)
@@ -334,10 +334,7 @@ export function lastEditableHumanInput(
 }
 
 export function sortByPriorityDescStable<T extends { spec: { priority?: number } }>(items: ReadonlyArray<T>): T[] {
-  return items
-    .map((item, index) => ({ item, index, priority: item.spec.priority ?? 0 }))
-    .sort((a, b) => (a.priority !== b.priority ? b.priority - a.priority : a.index - b.index))
-    .map((e) => e.item)
+  return [...items].sort((a, b) => (b.spec.priority ?? 0) - (a.spec.priority ?? 0))
 }
 
 function matchSortedTimelineRenderer(entry: TimelineRendererProps['entry'], sorted: ReadonlyArray<QualifiedRenderer> | undefined): QualifiedRenderer | undefined {
@@ -621,47 +618,47 @@ export function isFoldableStep(step: FoldableStep): boolean {
 
 export function foldTurnSegments(raw: ReadonlyArray<RawSegment>, live = false): AssistantSegment[] {
   const out: AssistantSegment[] = []
+  let textIndex = 0
   let buffer: FoldableStep[] = []
-  const flush = () => {
-    if (buffer.length > 0) out.push({ kind: 'step-group', key: `group:${out.length}`, stepCount: buffer.length, steps: buffer })
+  const flush = (trailing = false) => {
+    if (!buffer.length) return
+    const running = live && buffer.some(step => step.kind === 'tool' && step.tool.status === 'running')
+    const active = live && (trailing || running)
+    // Only flat thinking after the last tool can be active. Scan once even on long reasoning streams.
+    let flatActive = trailing && live && !running
+    for (let i = buffer.length - 1; i >= 0; i--) {
+      const step = buffer[i]!
+      if (step.kind === 'tool') flatActive = false
+      else step.thinking.active = step.thinking.live === 'generation' ? live : step.thinking.live === 'flat' && flatActive
+    }
+    out.push({ kind: 'step-group', key: `group:${out.length}`, stepCount: buffer.length, steps: buffer, active })
     buffer = []
   }
   for (const seg of raw) {
-    if (seg.kind === 'failure') {
+    if (seg.kind === 'thinking') {
+      const thinking: ThinkingTrace = { key: seg.key, text: seg.text ?? '' }
+      if (seg.live) thinking.live = seg.live
+      if (seg.responseDurationMs !== undefined) thinking.responseDurationMs = seg.responseDurationMs
+      buffer.push({ kind: 'thinking', thinking })
+    } else if (seg.kind === 'tool') {
+      const tool = seg.tool!
+      const step = { kind: 'tool', tool } as const
+      if (isFoldableStep(step)) buffer.push(step)
+      else {
+        flush()
+        out.push({ kind: 'tool', key: tool.key, tool })
+      }
+    } else if (seg.kind === 'failure') {
       flush()
       out.push({ kind: 'failure', key: seg.key, attempts: seg.attempts! })
-      continue
-    }
-    if (seg.kind === 'text') {
-      if (!seg.text) continue
+    } else if (seg.text) {
       flush()
       const last = out.at(-1)
       if (last?.kind === 'text' && last.interim === seg.interim) last.text += seg.text
-      else out.push({ kind: 'text', key: `text:${out.filter((item) => item.kind === 'text').length}`, text: seg.text, ...(seg.interim ? { interim: true } : {}) })
-      continue
-    }
-    const step: FoldableStep =
-      seg.kind === 'thinking'
-        ? { kind: 'thinking', thinking: { key: seg.key, text: seg.text ?? '', ...(seg.live ? { live: seg.live } : {}), ...(seg.responseDurationMs !== undefined ? { responseDurationMs: seg.responseDurationMs } : {}) } }
-        : { kind: 'tool', tool: seg.tool! }
-    if (isFoldableStep(step)) buffer.push(step)
-    else { flush(); out.push({ kind: 'tool', key: (step as { kind: 'tool'; tool: ToolTrace }).tool.key, tool: (step as { kind: 'tool'; tool: ToolTrace }).tool }) }
-  }
-  flush()
-  for (let i = 0; i < out.length; i++) {
-    const seg = out[i]!
-    if (seg.kind !== 'step-group') continue
-    const hasRunning = seg.steps.some((s) => s.kind === 'tool' && s.tool.status === 'running')
-    const isTrailing = i === out.length - 1
-    seg.active = live && (isTrailing || hasRunning)
-    for (let sIdx = 0; sIdx < seg.steps.length; sIdx++) {
-      const step = seg.steps[sIdx]!
-      if (step.kind !== 'thinking') continue
-      if (step.thinking.live === 'generation') step.thinking.active = live === true
-      else if (step.thinking.live === 'flat') step.thinking.active = seg.active && !hasRunning && isTrailing && !seg.steps.slice(sIdx + 1).some((s) => s.kind === 'tool')
-      else step.thinking.active = false
+      else out.push({ kind: 'text', key: `text:${textIndex++}`, text: seg.text, ...(seg.interim ? { interim: true } : {}) })
     }
   }
+  flush(true)
   return out
 }
 
@@ -792,51 +789,42 @@ function flushTurn(acc: TurnAcc | null, items: TimelineItem[], live: boolean, fa
     : undefined
   const turnKey = `turn:${items.at(-1)?.key ?? fallbackPrevKey}`
 
-  const pushChunk = (segments: AssistantSegment[], chunkLive: boolean, withTiming: boolean, tail = false) => {
-    items.push({
-      kind: 'assistant',
-      key: `turn:${items.at(-1)?.key ?? fallbackPrevKey}`,
-      ...(hasSplits ? { turnKey } : {}),
-      entryIds: [...acc.entryIds],
-      segments,
-      live: chunkLive,
-      ...(hasSplits ? { isFinalChunk: tail } : {}),
-      ...(remFailed !== undefined && tail ? { endedWithFailure: true } : {}),
-      ...(interrupted && tail ? { interrupted: true } : {}),
+  // A trailing steer can leave an empty final chunk. Only the last non-empty one owns timing and failures.
+  let last: AssistantTurn | undefined
+  const emit = (raw: RawSegment[], chunkLive: boolean) => {
+    if (chunkLive) for (const s of raw) if (s.kind === 'tool' && s.tool?.status === 'unknown') s.tool.status = 'running'
+    const segments = foldTurnSegments(raw, chunkLive)
+    if (!segments.length) return
+    last = {
+      kind: 'assistant', key: `turn:${items.at(-1)?.key ?? fallbackPrevKey}`,
+      ...(hasSplits ? { turnKey, isFinalChunk: false } : {}),
+      entryIds: [...acc.entryIds], segments, live: chunkLive,
       ...(turnModel ? { model: turnModel } : {}),
-      ...(withTiming && acc.startedAt !== undefined ? { startedAt: acc.startedAt } : {}),
-      ...(withTiming && acc.settledAt !== undefined ? { settledAt: acc.settledAt } : {}),
-      ...(withTiming && durationMs !== undefined ? { durationMs } : {}),
-      ...(withTiming && effModelMs !== undefined ? { modelDurationMs: effModelMs } : {}),
-      ...(withTiming && acc.toolDurationMs !== undefined ? { toolDurationMs: acc.toolDurationMs } : {}),
-      ...(withTiming && toolWallMs !== undefined ? { toolWallDurationMs: toolWallMs } : {}),
-      ...(withTiming && acc.retryDurationMs && acc.retryDurationMs > 0 ? { retryDurationMs: acc.retryDurationMs } : {}),
-    })
+    }
+    items.push(last)
   }
-
-  const promoteLive = (raw: RawSegment[], isLiveChunk: boolean) => {
-    if (isLiveChunk) for (const s of raw) if (s.kind === 'tool' && s.tool?.status === 'unknown') s.tool.status = 'running'
-    return foldTurnSegments(raw, isLiveChunk)
-  }
-
-  if (!hasSplits) {
-    const folded = promoteLive(acc.segments as RawSegment[], live)
-    if (folded.length > 0) pushChunk(folded, live, true, true)
-    return
-  }
-  const chunks: RawSegment[][] = [[]]
-  const steered: SteeredTimelineItem[] = []
-  for (const s of acc.segments) {
-    if (s.kind === 'steered-input') { steered.push(s.item); chunks.push([]) }
-    else chunks.at(-1)!.push(s)
-  }
-  const foldedChunks = chunks.map((c, ci) => promoteLive(c, live && ci === chunks.length - 1))
-  let lastNonEmpty = -1
-  foldedChunks.forEach((f, ci) => { if (f.length > 0) lastNonEmpty = ci })
-  for (let ci = 0; ci < chunks.length; ci++) {
-    if (foldedChunks[ci]!.length > 0) pushChunk(foldedChunks[ci]!, live && ci === chunks.length - 1, ci === lastNonEmpty, ci === lastNonEmpty)
-    if (ci < steered.length) items.push(steered[ci]!)
-  }
+  if (hasSplits) {
+    let chunk: RawSegment[] = []
+    for (const segment of acc.segments) {
+      if (segment.kind === 'steered-input') {
+        emit(chunk, false)
+        items.push(segment.item)
+        chunk = []
+      } else chunk.push(segment)
+    }
+    emit(chunk, live)
+  } else emit(acc.segments as RawSegment[], live)
+  if (!last) return
+  if (hasSplits) last.isFinalChunk = true
+  if (remFailed) last.endedWithFailure = true
+  if (interrupted) last.interrupted = true
+  if (acc.startedAt !== undefined) last.startedAt = acc.startedAt
+  if (acc.settledAt !== undefined) last.settledAt = acc.settledAt
+  if (durationMs !== undefined) last.durationMs = durationMs
+  if (effModelMs !== undefined) last.modelDurationMs = effModelMs
+  if (acc.toolDurationMs !== undefined) last.toolDurationMs = acc.toolDurationMs
+  if (toolWallMs !== undefined) last.toolWallDurationMs = toolWallMs
+  if (acc.retryDurationMs && acc.retryDurationMs > 0) last.retryDurationMs = acc.retryDurationMs
 }
 
 function lockTurnModel(acc: TurnAcc, id: AssistantModelIdentity | undefined): void {
@@ -848,9 +836,10 @@ function lockTurnModel(acc: TurnAcc, id: AssistantModelIdentity | undefined): vo
 }
 
 function pruneFailedAttemptSegments(acc: TurnAcc): void {
-  supersedeFailed(acc)
-  const next = acc.segments.filter((s) => s.kind === 'steered-input' || s.failedAttempt !== true)
-  if (next.length !== acc.segments.length) acc.segments = next
+  if (acc.pendingFailedAttempt) {
+    supersedeFailed(acc)
+    acc.segments = acc.segments.filter(s => s.kind === 'steered-input' || !s.failedAttempt)
+  }
   if (acc.hasNonFailedAssistant !== true) {
     acc.model = acc.modelReference = acc.modelThinkingLevel = undefined
     acc.modelThinkingMixed = undefined
@@ -973,18 +962,6 @@ function matchSettledExternalTrace(
   return undefined
 }
 
-function isEligibleProcessContent(content: unknown): boolean {
-  if (!Array.isArray(content)) return false
-  let hasThinking = false, hasTool = false, hasText = false
-  for (const b of content) {
-    if (!isStringRecord(b)) continue
-    if (b.type === 'thinking' && typeof b.thinking === 'string' && b.thinking.trim() !== '') hasThinking = true
-    else if (b.type === 'text' && typeof b.text === 'string' && b.text !== '') hasText = true
-    else if (b.type === 'toolCall' || b.type === 'tool_use') hasTool = true
-  }
-  return hasThinking && hasTool && !hasText
-}
-
 function appendFailureAttempt(acc: TurnAcc, attempt: TurnFailureAttempt): void {
   const at = acc.segments.findLastIndex((seg) => seg.kind === 'steered-input' || seg.failedAttempt !== true)
   const prev = acc.segments[at]
@@ -1073,8 +1050,8 @@ function appendAssistantEntry(
       // A tool-use message can carry progress text on either side of the call.
       const lastBlock = content.at(-1)
       const interim = msg.stopReason === 'toolUse' || (isStringRecord(lastBlock) && (lastBlock.type === 'toolCall' || lastBlock.type === 'tool_use'))
-      const responseMs = durationMs && durationMs > 0 && isEligibleProcessContent(content) ? durationMs : undefined
-      let responseAttached = responseMs === undefined
+      let firstThinking: RawSegment | undefined
+      let hasTool = false, hasText = false
       for (let bi = 0; bi < content.length; bi++) {
         emitter.atIndex(bi)
         const b = content[bi]
@@ -1083,11 +1060,16 @@ function appendAssistantEntry(
         if (b.type === 'thinking') {
           const thinking = typeof b.thinking === 'string' ? b.thinking : ''
           if (!thinking.trim()) continue
-          acc.segments.push({ kind: 'thinking', key: `think:${key}`, text: thinking, ...(!responseAttached && responseMs !== undefined ? { responseDurationMs: responseMs } : {}), ...(failed ? { failedAttempt: true } : {}) })
-          responseAttached = true
+          const segment: RawSegment = { kind: 'thinking', key: `think:${key}`, text: thinking, ...(failed ? { failedAttempt: true } : {}) }
+          firstThinking ??= segment
+          acc.segments.push(segment)
         } else if (b.type === 'text') {
-          if (typeof b.text === 'string' && b.text !== '') acc.segments.push({ kind: 'text', key: `text:${key}`, text: b.text, ...(interim ? { interim: true } : {}), ...(failed ? { failedAttempt: true } : {}) })
-        } else if ((b.type === 'toolCall' || b.type === 'tool_use') && !failed) {
+          if (typeof b.text !== 'string' || !b.text) continue
+          hasText = true
+          acc.segments.push({ kind: 'text', key: `text:${key}`, text: b.text, ...(interim ? { interim: true } : {}), ...(failed ? { failedAttempt: true } : {}) })
+        } else if (b.type === 'toolCall' || b.type === 'tool_use') {
+          hasTool = true
+          if (failed) continue
           const callId = typeof b.id === 'string' ? b.id : typeof b.callId === 'string' ? b.callId : undefined
           const toolKey = `tool:${callId ?? key}`
           appendTurnTool(acc, toolKey, typeof b.name === 'string' ? b.name : '(unknown tool)', lookupToolView, {
@@ -1099,6 +1081,8 @@ function appendAssistantEntry(
           })
         }
       }
+      // Attribute a process-only response once, even when thinking spans multiple blocks.
+      if (firstThinking && hasTool && !hasText && durationMs) firstThinking.responseDurationMs = durationMs
     }
     emitter.flushTrailing()
     if (msg.stopReason === 'error') {
@@ -1370,41 +1354,36 @@ export function buildSettledTimelinePrefix(
 
   for (const entry of activeEntries) {
     const renderer = matchSortedTimelineRenderer(entry, sortedRenderers)
-    if (renderer) {
-      const data = entry.kind === 'helmx.input' ? parseHelmxInputData(entry.data) : undefined
-      if (data) { lastHumanText = data.text; if (data.id !== undefined) seenInputIds.add(data.id) }
-      const makeCard = (): PluginCardItem => {
-        const card: PluginCardItem = { kind: 'plugin-card', key: data?.id !== undefined ? `card:id:${data.id}` : `card:${entry.id}`, entryId: entry.id, entry, renderer }
-        recordItemCreatedAt(card, entry)
-        return card
-      }
-      if (steeredIds?.has(entry.id)) { closeTurn(); deferredSteered!.set(entry.id, makeCard()); continue }
-      const prevLen = items.length
-      closeTurn()
-      const prev = items.at(-1)
-      if (renderer.spec.coalesceAdjacent === true && items.length === prevLen && prev?.kind === 'plugin-card' && prev.entry.id !== undefined && prev.renderer.pluginId === renderer.pluginId && prev.renderer.spec.id === renderer.spec.id) {
-        prev.entries = prev.entries ? [...prev.entries, entry] : [prev.entry, entry]
-      } else items.push(makeCard())
-      continue
-    }
-    if (entry.kind === 'helmx.input') {
-      const data = parseHelmxInputData(entry.data)
-      if (!data) continue
-      lastHumanText = data.text
-      if (data.id !== undefined) seenInputIds.add(data.id)
-      closeTurn()
-      const item = humanItemOf(entry, data, false)
-      if (steeredIds?.has(entry.id)) deferredSteered!.set(entry.id, item)
-      else items.push(item)
-    } else if (entry.kind === 'pi.user') {
+    let data = entry.kind === 'helmx.input' ? parseHelmxInputData(entry.data) : undefined
+    if (!renderer && entry.kind === 'pi.user') {
       const text = extractUserMessageText(entry)
-      if (text !== '' && lastHumanText !== text) {
-        lastHumanText = text
-        closeTurn()
-        const item = humanItemOf(entry, { text, origin: 'human' }, true)
-        if (steeredIds?.has(entry.id)) deferredSteered!.set(entry.id, item)
-        else items.push(item)
+      if (!text || lastHumanText === text) continue
+      data = { text, origin: 'human' }
+    }
+    if (data || renderer) {
+      if (data) {
+        lastHumanText = data.text
+        if (data.id !== undefined) seenInputIds.add(data.id)
       }
+      const previousLength = items.length
+      closeTurn()
+      const deferred = steeredIds?.has(entry.id)
+      let item: SteeredTimelineItem
+      if (renderer) {
+        const previous = items.at(-1)
+        if (!deferred && renderer.spec.coalesceAdjacent === true && items.length === previousLength &&
+            previous?.kind === 'plugin-card' && previous.entry.id !== undefined &&
+            previous.renderer.pluginId === renderer.pluginId && previous.renderer.spec.id === renderer.spec.id) {
+          previous.entries ??= [previous.entry]
+          previous.entries.push(entry)
+          continue
+        }
+        const key = data?.id !== undefined ? `card:id:${data.id}` : `card:${entry.id}`
+        item = { kind: 'plugin-card', key, entryId: entry.id, entry, renderer }
+        recordItemCreatedAt(item, entry)
+      } else item = humanItemOf(entry, data!, entry.kind === 'pi.user')
+      if (deferred) deferredSteered!.set(entry.id, item)
+      else items.push(item)
     } else if (entry.kind === 'pi.assistant') {
       const modelId = parseAssistantModelIdentity(entry)
       if (turn) {
@@ -1480,13 +1459,7 @@ export function buildLiveTimelineTail(prefix: SettledTimelinePrefix, options: Bu
   }
   let fallbackPrevKey = prefix.lastItemKey
   if (liftedIds.size > 0) {
-    fallbackPrevKey = 'root'
-    for (let i = prefix.items.length - 1; i >= 0; i--) {
-      const item = prefix.items[i]!
-      if (isLiftablePrefixSteered(item) && liftedIds.has(item.entryId)) continue
-      fallbackPrevKey = item.key
-      break
-    }
+    fallbackPrevKey = prefix.items.findLast(item => !isLiftablePrefixSteered(item) || !liftedIds.has(item.entryId))?.key ?? 'root'
   }
   flushTurn(turn, tailItems, isLive, fallbackPrevKey)
 

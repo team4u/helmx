@@ -3,7 +3,7 @@
  * `Helmx Hub: <url>` readiness gating, detached release spawning, verified control-channel shutdown,
  * and atomic commit -> start -> rollback -> blocked transaction.
  */
-import { pickDefinedFields } from '@helmx/protocol'
+import { omitUndefined, pickDefinedFields } from '@helmx/protocol'
 import { spawn, type ChildProcess } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import fsp from 'node:fs/promises';
@@ -163,9 +163,7 @@ export function resolveEffectiveLaunchConfig(input: {
   const webDistDir = webDistRaw === undefined ? undefined : (webDistRaw === 'false' || webDistRaw === '0' ? 'false' : webDistRaw);
   return {
     port, host,
-    ...(dataDir !== undefined ? { dataDir } : {}),
-    ...(model !== undefined ? { model } : {}),
-    ...(webDistDir !== undefined ? { webDistDir } : {}),
+    ...omitUndefined({ dataDir, model, webDistDir }),
   };
 }
 

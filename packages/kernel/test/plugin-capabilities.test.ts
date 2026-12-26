@@ -98,6 +98,7 @@ test('KernelRuntime ModelRegistry consumes helmx.model-tiers (mount, onChanged r
   })
   const kernel = await openTestRuntime(t, { prefix: 'helmx-cap-tiers-', useFaux: false, model: 'faux-cap/fast', providers: [faux.provider] })
 
+  let catalogReads = 0
   let currentTiers: Record<string, ModelTierSpec> = {
     worker: { model: 'faux-cap/fast', thinkingLevel: 'low', description: 'Fast worker' },
   }
@@ -106,12 +107,15 @@ test('KernelRuntime ModelRegistry consumes helmx.model-tiers (mount, onChanged r
   await kernel.plugins.register(
     makeTestPlugin('test:tiers-provider', (ctx) => {
       ctx.provide<ModelTiersCapability>('helmx.model-tiers', {
-        getTiers: () => currentTiers,
+        getTiers: () => { catalogReads += 1; return currentTiers },
         onChanged: (listener) => { listeners.add(listener); return () => { listeners.delete(listener) } },
       })
     }),
   )
 
+  const readsBefore = catalogReads
+  assert.equal(kernel.models.resolveModelRef('tier/worker').canonicalRef, 'faux-cap/fast')
+  assert.equal(catalogReads - readsBefore, 1, 'tier lookup must use one snapshot for ownership and resolution')
   const catalog = await kernel.models.listModels()
   assert.deepEqual(
     catalog.modelTiers?.map((tier) => ({ id: tier.id, model: tier.model, thinkingLevel: tier.thinkingLevel })),

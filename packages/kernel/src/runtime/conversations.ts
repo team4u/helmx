@@ -94,20 +94,22 @@ function upsertTracked(mirror: ConversationMirror, input: ConversationInput): vo
   mirror.trackedInputs.set(input.id, existing === undefined ? input : mergeInputMeta(existing, input))
 }
 
-function collectMirrorInputs(mirror: ConversationMirror, runInputs: readonly number[], excludeRequestIds?: Set<string>): ConversationInput[] {
-  const out: ConversationInput[] = []
-  const seen = new Set<string>()
-  const collect = (input: ConversationInput | undefined): void => {
-    if (input && !seen.has(input.id)) { seen.add(input.id); out.push(input) }
-  }
-  for (const subId of runInputs) {
+function collectMirrorInputs(mirror: ConversationMirror, abortInbox?: Set<string>): ConversationInput[] {
+  // Hooks see already consumed inputs first. Abort follows SDK run order and leaves queued drafts alone.
+  const ids = new Set(abortInbox ? undefined : mirror.consumedInputs)
+  for (const subId of mirror.live?.run?.inputs ?? []) {
     const reqId = mirror.submissionIndex.get(subId)
-    if (reqId !== undefined) collect(mirror.trackedInputs.get(reqId))
+    if (reqId !== undefined) ids.add(reqId)
   }
-  for (const reqId of mirror.consumedInputs ?? []) collect(mirror.trackedInputs.get(reqId))
+  if (abortInbox) for (const id of mirror.consumedInputs ?? []) ids.add(id)
   const bound = new Set(mirror.submissionIndex.values())
-  for (const [reqId, input] of mirror.trackedInputs) {
-    if (!bound.has(reqId) && !excludeRequestIds?.has(reqId)) collect(input)
+  for (const id of mirror.trackedInputs.keys()) {
+    if (!bound.has(id) && !abortInbox?.has(id)) ids.add(id)
+  }
+  const out: ConversationInput[] = []
+  for (const id of ids) {
+    const input = mirror.trackedInputs.get(id)
+    if (input) out.push(input)
   }
   return out
 }
@@ -118,9 +120,7 @@ export class ConversationTracker {
   private diagnosticSink: KernelDiagnosticSink | undefined
   private closed = false
 
-  private readonly mirrors = new Map<number, ConversationMirror>()
-  private readonly lastEntryIds = new Map<number, number>()
-  private readonly settledRuns = new Set<string>()
+  readonly mirrors = new Map<number, ConversationMirror>()
   private readonly notifiedCompactionFailures = new Map<number, number>()
 
   private readonly activityBusyListeners = new Set<() => void>()
@@ -133,25 +133,10 @@ export class ConversationTracker {
   private readonly usage: ContextUsageRefresh
   private readonly liveHost: TrackerLiveHost
 
-  /** @internal Test/diagnostic read surface preserving `tracker.core.{mirrors,store,events}` accessors. */
-  readonly core: { readonly mirrors: Map<number, ConversationMirror>; readonly store: HelmxStore; readonly events: TrackerEvents }
-  /** @internal Test/diagnostic surface preserving `tracker.settlement.{settledRuns,emitSettled,noteSettledRun}`. */
-  readonly settlement: {
-    readonly settledRuns: Set<string>
-    emitSettled: (id: number, outcome: TurnOutcome, inputs: ConversationInput[], error: string | undefined, assistantText?: string) => void
-    noteSettledRun: (conversationId: number, runKey: string) => void
-  }
-
   constructor(options: TrackerCoreOptions) {
     this.o = options
     this.redactError = options.redactError ?? ((t) => t)
     this.diagnosticSink = options.onDiagnostic
-    this.core = { mirrors: this.mirrors, store: options.store, events: options.events }
-    this.settlement = {
-      settledRuns: this.settledRuns,
-      emitSettled: (id, outcome, inputs, error, assistantText) => this.emitSettled(id, outcome, inputs, error, assistantText),
-      noteSettledRun: (cid, key) => this.noteSettledRun(cid, key),
-    }
     this.liveHost = {
       harness: options.harness, store: options.store, mirrors: this.mirrors, redactError: this.redactError,
       activeGenerationOf: options.activeGenerationOf,
@@ -184,9 +169,9 @@ export class ConversationTracker {
   private reportDiagnostic(input: KernelDiagnosticInput): void { emitDiagnostic(this.diagnosticSink, this.redactError, input) }
   setDiagnosticSink(sink: KernelDiagnosticSink | undefined): void { this.diagnosticSink = sink }
 
-  private advanceLastEntryId(id: number, candidate: number, floor = this.lastEntryIds.get(id) ?? 0): boolean {
+  private advanceLastEntryId(id: number, mirror: ConversationMirror, candidate: number, floor = mirror.lastEntryId ?? 0): boolean {
     const next = Math.max(floor, candidate)
-    this.lastEntryIds.set(id, next)
+    mirror.lastEntryId = next
     this.o.store.setLastEntryId?.(id, next)
     return next > floor
   }
@@ -268,10 +253,8 @@ export class ConversationTracker {
     this.o.onStopObserving?.(id)
     this.usage.clearConversation(id)
     for (const resolve of mirror?.settledWaiters ?? []) resolve()
-    if (mirror !== undefined) this.removeMirrorActivity(mirror)
+    if (mirror !== undefined) this.syncMirrorActivity(mirror, true)
     this.mirrors.delete(id)
-    this.lastEntryIds.delete(id)
-    for (const runKey of this.settledRuns) if (runKey.startsWith(`${id}:`)) this.settledRuns.delete(runKey)
     this.noteActivityMutation()
   }
 
@@ -304,7 +287,7 @@ export class ConversationTracker {
       : view.before === undefined || (tail !== undefined && endsAssistantHistory(tail)) ? 0 : undefined
     if (watermarks.usageWatermark >= 0) this.usage.advanceWatermarkTo(id, watermarks.usageWatermark)
     let initialLastEntryId = latestVisibleEntryIdOf(view.entries)
-    this.advanceLastEntryId(id, initialLastEntryId, this.o.store.getConv(id)?.lastEntryId ?? 0)
+    this.advanceLastEntryId(id, mirror, initialLastEntryId, this.o.store.getConv(id)?.lastEntryId ?? 0)
     const inboxItems = (view.docs['pi.inbox'] as { items?: InboxItemShape[] } | undefined)?.items ?? []
     mirror.inbox = inboxItems
     this.adoptInputsFromInbox(id, inboxItems)
@@ -313,7 +296,7 @@ export class ConversationTracker {
     if (initialLastEntryId === 0 && view.before !== undefined) {
       initialLastEntryId = await this.scanLatestVisibleEntryId(id)
       if (this.mirrors.get(id)?.observeGeneration !== generation) return
-      this.advanceLastEntryId(id, initialLastEntryId)
+      this.advanceLastEntryId(id, mirror, initialLastEntryId)
     }
     // The last durable failure may have settled just before the previous process stopped.
     await this.recordTurnFailure(id, live?.runFailure, view.entries)
@@ -414,8 +397,8 @@ export class ConversationTracker {
       void reconcileFinishedCompactions(this.liveHost, id, mirror.observeGeneration, compaction.finishedCompactionsToReconcile)
     }
 
-    const prevLast = this.lastEntryIds.get(id) ?? this.o.store.getConv(id)?.lastEntryId ?? 0
-    const lastEntryAdvanced = this.advanceLastEntryId(id, latestVisibleEntryIdOf(appended), prevLast)
+    const prevLast = mirror.lastEntryId ?? this.o.store.getConv(id)?.lastEntryId ?? 0
+    const lastEntryAdvanced = this.advanceLastEntryId(id, mirror, latestVisibleEntryIdOf(appended), prevLast)
 
     if (live?.runFailure?.taskId !== prev?.runFailure?.taskId) {
       const persisted = this.recordTurnFailure(id, live?.runFailure, appended)
@@ -477,16 +460,7 @@ export class ConversationTracker {
 
   currentRunInputs(conversationId: number): ConversationInput[] {
     const mirror = this.mirrors.get(conversationId)
-    const run = mirror?.live?.run
-    if (!run || !mirror) return []
-    const out: ConversationInput[] = []
-    const seen = new Set<string>()
-    const add = (input: ConversationInput | undefined): void => { if (input && !seen.has(input.id)) { seen.add(input.id); out.push(input) } }
-    for (const reqId of mirror.consumedInputs ?? []) add(mirror.trackedInputs.get(reqId))
-    for (const subId of run.inputs) { const r = mirror.submissionIndex.get(subId); if (r !== undefined) add(mirror.trackedInputs.get(r)) }
-    const bound = new Set(mirror.submissionIndex.values())
-    for (const [reqId, input] of mirror.trackedInputs) if (!bound.has(reqId)) add(input)
-    return out
+    return mirror?.live?.run ? collectMirrorInputs(mirror) : []
   }
 
   stageContinueInputs(conversationId: number, inputs: ReadonlyArray<ConversationInput>): void {
@@ -502,11 +476,10 @@ export class ConversationTracker {
     const mirror = this.mirrors.get(conversationId)
     if (!mirror || mirror.live?.run !== undefined) return
     const kept = collectInboxIds(mirror)
-    for (const [subId, reqId] of [...mirror.submissionIndex]) {
+    for (const subId of mirror.submissionIndex.keys()) {
       if (!kept.submissionIds.has(subId)) mirror.submissionIndex.delete(subId)
-      if (!kept.requestIds.has(reqId)) mirror.trackedInputs.delete(reqId)
     }
-    for (const reqId of [...mirror.trackedInputs.keys()]) {
+    for (const reqId of mirror.trackedInputs.keys()) {
       if (!kept.requestIds.has(reqId)) mirror.trackedInputs.delete(reqId)
     }
   }
@@ -567,7 +540,7 @@ export class ConversationTracker {
     const mirror = this.mirrors.get(conversationId)
     if (!mirror) return []
     const kept = collectInboxIds(mirror)
-    const out = collectMirrorInputs(mirror, mirror.live?.run?.inputs ?? [], kept.requestIds)
+    const out = collectMirrorInputs(mirror, kept.requestIds)
     const nextTracked = new Map<string, ConversationInput>()
     for (const reqId of kept.requestIds) {
       const existing = mirror.trackedInputs.get(reqId)
@@ -620,21 +593,17 @@ export class ConversationTracker {
       this.clearQueuedTracking(conversationId)
       return
     }
-    if (taskId !== undefined) this.noteSettledRun(conversationId, `${conversationId}:${taskId}`)
+    if (mirror && taskId !== undefined) this.noteSettledRun(mirror, taskId)
     const all = this.takeCurrentRunInputs(conversationId)
     if (mirror) mirror.consumedInputs = undefined
     this.emitSettled(conversationId, 'aborted', all, undefined)
     this.noteActivityMutation()
   }
 
-  private noteSettledRun(conversationId: number, runKey: string): void {
-    this.settledRuns.add(runKey)
-    const order = this.mirrorOf(conversationId).settledRunOrder
-    order.push(runKey)
-    while (order.length > SETTLED_RUNS_PER_CONVERSATION) {
-      const evicted = order.shift()
-      if (evicted !== undefined) this.settledRuns.delete(evicted)
-    }
+  private noteSettledRun(mirror: ConversationMirror, taskId: number): void {
+    const runs = mirror.settledRuns ??= new Set<number>()
+    runs.add(taskId)
+    if (runs.size > SETTLED_RUNS_PER_CONVERSATION) runs.delete(runs.values().next().value!)
   }
 
   private settleEndedRun(
@@ -643,19 +612,16 @@ export class ConversationTracker {
     assistant: { entryId: number; text: string } | undefined,
   ): boolean {
     if (prevRun === undefined || (live?.run && live.run.taskId === prevRun.taskId) || runContinued) return false
-    const runKey = `${id}:${prevRun.taskId}`
-    if (!this.settledRuns.has(runKey)) {
-      this.noteSettledRun(id, runKey)
+    if (!mirror.settledRuns?.has(prevRun.taskId)) {
+      this.noteSettledRun(mirror, prevRun.taskId)
       mirror.lastSettledRun = prevRun.taskId
-      const failure = live?.runFailure
-      if (failure && failure.taskId === prevRun.taskId) {
-        for (const subId of failure.inputs) this.markConsumed(id, subId)
-        const consumed = this.takeConsumed(id)
+      const failure = live?.runFailure?.taskId === prevRun.taskId ? live.runFailure : undefined
+      for (const subId of (failure ?? prevRun).inputs) this.markConsumed(id, subId)
+      const consumed = this.takeConsumed(id)
+      if (failure) {
         if (failure.reason === 'aborted') this.emitSettled(id, 'aborted', consumed, undefined)
         else this.emitSettled(id, 'failed', consumed, `${failure.reason}${failure.detail ? `: ${failure.detail}` : ''}`)
       } else {
-        for (const subId of prevRun.inputs) this.markConsumed(id, subId)
-        const consumed = this.takeConsumed(id)
         const first = Number(prevRun.first ?? mirror.runFirstEntry ?? 1)
         const tail = Number(view.entries.at(-1)?.id ?? view.before ?? 0)
         const nextFirst = live?.run?.first
@@ -673,8 +639,8 @@ export class ConversationTracker {
       }
     }
     mirror.consumedInputs = undefined
-    if (!live?.run) this.clearQueuedTracking(id)
     if (!live?.run) {
+      this.clearQueuedTracking(id)
       const tail = view.entries.length ? Number(view.entries[view.entries.length - 1]?.id) : undefined
       if (tail !== undefined && Number.isFinite(tail) && (mirror.runFirstEntry === undefined || tail + 1 > mirror.runFirstEntry)) {
         mirror.runFirstEntry = tail + 1
@@ -688,7 +654,6 @@ export class ConversationTracker {
       const meta = this.o.store.getConv(id)
       if (meta !== undefined && meta.runStartedAt === undefined) this.o.store.upsertConv({ ...meta, runStartedAt: Date.now() })
     }
-    const runKey = `${id}:${run.taskId}`
     if (mirror.runTaskId !== run.taskId) {
       mirror.runTaskId = run.taskId
       if (!runContinued) {
@@ -696,9 +661,7 @@ export class ConversationTracker {
         const staged = mirror.stagedContinueInputs
         if (staged) { mirror.stagedContinueInputs = undefined; this.adoptContinuedInputs(id, staged) }
       }
-      this.settledRuns.delete(runKey)
-      const idx = mirror.settledRunOrder.indexOf(runKey)
-      if (idx >= 0) mirror.settledRunOrder.splice(idx, 1)
+      mirror.settledRuns?.delete(run.taskId)
       const first = run.first !== undefined ? Number(run.first) : undefined
       if (first !== undefined && (mirror.runFirstEntry === undefined || first > mirror.runFirstEntry)) mirror.runFirstEntry = first
     }
@@ -807,11 +770,11 @@ export class ConversationTracker {
     return () => { this.activityBusyListeners.delete(listener) }
   }
 
-  private syncMirrorActivity(mirror: ConversationMirror): void {
-    const nextActive: 0 | 1 = mirror.live?.run !== undefined ? 1 : 0
-    const nextCompactions = mirror.live?.compactions?.length ?? 0
+  private syncMirrorActivity(mirror: ConversationMirror, removing = false): void {
+    const nextActive: 0 | 1 = !removing && mirror.live?.run !== undefined ? 1 : 0
+    const nextCompactions = removing ? 0 : mirror.live?.compactions?.length ?? 0
     const nextQueued: 0 | 1 = (nextActive > 0 || nextCompactions > 0) && (mirror.inbox?.length ?? 0) > 0 ? 1 : 0
-    const nextSettling: 0 | 1 = mirror.settledInflight > 0 ? 1 : 0
+    const nextSettling: 0 | 1 = !removing && mirror.settledInflight > 0 ? 1 : 0
     this.busyActiveTotal += nextActive - mirror.busyActive
     this.busyCompactionsTotal += nextCompactions - mirror.busyCompactions
     this.busyQueuedTotal += nextQueued - mirror.busyQueued
@@ -820,17 +783,6 @@ export class ConversationTracker {
     mirror.busyCompactions = nextCompactions
     mirror.busyQueued = nextQueued
     mirror.busySettling = nextSettling
-  }
-
-  private removeMirrorActivity(mirror: ConversationMirror): void {
-    this.busyActiveTotal -= mirror.busyActive
-    this.busyCompactionsTotal -= mirror.busyCompactions
-    this.busyQueuedTotal -= mirror.busyQueued
-    this.busySettlingTotal -= mirror.busySettling
-    mirror.busyActive = 0
-    mirror.busyCompactions = 0
-    mirror.busyQueued = 0
-    mirror.busySettling = 0
   }
 
   private noteActivityMutation(): void {
@@ -854,18 +806,18 @@ export class ConversationTracker {
     conversationId: number, meta: ConvMeta, status: ConversationStatus,
     pendingAskCount: number, doing: string | undefined,
   ): ConversationSummary {
+    const mirror = this.mirrors.get(conversationId)
     const summary = summaryOf({
       meta, status, pendingAskCount, doing,
-      lastError: status === 'error' ? lastErrorOf(this.mirrors.get(conversationId)?.live, this.redactError) : undefined,
+      lastError: status === 'error' ? lastErrorOf(mirror?.live, this.redactError) : undefined,
       failureTaskId: status === 'error' ? this.lastRunFailureTaskId(conversationId) : undefined,
-      lastEntryId: this.lastEntryIds.get(conversationId) ?? meta.lastEntryId ?? 0,
+      lastEntryId: mirror?.lastEntryId ?? meta.lastEntryId ?? 0,
       pendingAskSince: pendingAskCount > 0 ? this.o.store.earliestPendingAskCreatedAt?.(conversationId) : undefined,
       effectiveModelRef: this.o.effectiveModelRefOf?.(conversationId),
       runtimeModelOverride: this.o.hasRuntimeModelOverride?.(conversationId),
       forkedFrom: this.o.forkSourceOf?.(conversationId),
     })
     // The active run, unlike the request's busy policy or paged history, includes promoted steers.
-    const mirror = this.mirrors.get(conversationId)
     const inputs = mirror?.live?.run?.inputs
     if (doing !== undefined && inputs?.length === 1 && (mirror?.consumedInputs?.size ?? 0) <= 1) summary.runSubmissionId = inputs[0]
     const usage = this.usage.peek(conversationId)

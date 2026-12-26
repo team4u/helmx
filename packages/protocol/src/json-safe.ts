@@ -15,6 +15,18 @@ export function definePlainJsonProperty(target: Record<string, unknown>, key: st
   Object.defineProperty(target, key, { value, enumerable: true, writable: true, configurable: true })
 }
 
+/** Shallow projection of plain DTO fields. Do not forward unchecked input through this helper. */
+export function omitUndefined<T extends object>(source: T): T {
+  const fields: Record<string, unknown> = {}
+  for (const key of Object.keys(source)) {
+    const value = source[key as keyof T]
+    if (value === undefined) continue
+    if (key === '__proto__') definePlainJsonProperty(fields, key, value)
+    else fields[key] = value
+  }
+  return fields as T
+}
+
 /** Project only named fields, omitting undefined without dropping false, zero or null. */
 export function pickDefinedFields<T extends object, K extends keyof T & string>(source: T, ...keys: K[]): Partial<Pick<T, K>> {
   const result: Record<string, unknown> = {}

@@ -1,4 +1,4 @@
-import { splitSearchTerms, type OmniboxSurfaceContext } from '@helmx/protocol/browser'
+import { omitUndefined, splitSearchTerms, type OmniboxSurfaceContext } from '@helmx/protocol/browser'
 import { isConversationArchived } from '../conversation/archive-model.js'
 import type { OmniboxActiveSurfaceSpec } from './domain-module.js'
 import { computeFrecencyBonus, indexFrecencyEntries, type FrecencyEntry } from './frecency.js'
@@ -97,13 +97,7 @@ export function buildQuotaSection(input: Readonly<SectionOptions & Pick<OmniboxS
   const { key, zone, sectionId, title, icon, count, viewAllScope, filterToSurfaceAction, directoryAction } = input
   return {
     key, zone, items: picked, totalCount: eligible.length,
-    ...(sectionId !== undefined ? { sectionId } : {}),
-    ...(title !== undefined ? { title } : {}),
-    ...(icon !== undefined ? { icon } : {}),
-    ...(count !== undefined ? { count } : {}),
-    ...(viewAllScope !== undefined ? { viewAllScope } : {}),
-    ...(filterToSurfaceAction !== undefined ? { filterToSurfaceAction } : {}),
-    ...(directoryAction !== undefined ? { directoryAction } : {}),
+    ...omitUndefined({ sectionId, title, icon, count, viewAllScope, filterToSurfaceAction, directoryAction }),
   }
 }
 

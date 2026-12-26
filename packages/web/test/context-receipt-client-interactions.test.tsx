@@ -7,13 +7,14 @@ import { afterEach, beforeAll, describe, test } from 'vitest'
 import * as React from 'react'
 import { act } from 'react'
 import type { ComposerStatusSlotProps, ConversationSummary, PluginClientContext as PluginClientContextType } from '@helmx/protocol'
-import type { PluginClientHostPort, PluginSessionDocKey, PluginSessionDocState } from '@helmx/plugin-client'
+import type { PluginClientHostPort } from '@helmx/plugin-client'
 import {
   CONTEXT_RECEIPT_DOC, CONTEXT_RECEIPT_PLUGIN_ID,
   type ContextReceiptHistoryResult, type ContextReceiptRecord, type ContextReceiptSessionDoc,
 } from '../../plugins/src/context-receipt/contracts.js'
 import { parseReceiptHistoryResult, parseReceiptRecord } from '../../plugins/src/context-receipt/client/models.js'
-import { createBuiltinHostHarness, importBuiltinClientModule, mountSharedPluginNamespaces } from './helpers/builtin-clients.js'
+import { createSessionDocHost } from './helpers/plugin-session-doc.js'
+import { importBuiltinClientModule, mountSharedPluginNamespaces } from './helpers/builtin-clients.js'
 import { actClick, ensureHappyDom, mustQuery, resetHappyDom, withMountedRoot } from './helpers/dom-harness.js'
 import { makeConversation, makeSpyHost } from './helpers/fixtures.js'
 
@@ -45,34 +46,9 @@ const makeReceipt = (overrides: Partial<ContextReceiptRecord> = {}): ContextRece
 })
 
 function createSessionDocHarness(initialValue?: ContextReceiptSessionDoc | null) {
-  const base = createBuiltinHostHarness({ pluginId: CONTEXT_RECEIPT_PLUGIN_ID })
-  const states = new Map<string, PluginSessionDocState>()
-  const listeners = new Map<string, Set<() => void>>()
-  const EMPTY: PluginSessionDocState = { hasValue: false, deleted: false, connected: false }
-  const keyStr = (k: PluginSessionDocKey) => `${k.pluginId}/${k.docName}/${k.conversationId}`
-  if (initialValue !== undefined) {
-    states.set(`${CONTEXT_RECEIPT_PLUGIN_ID}/${CONTEXT_RECEIPT_DOC}/10`, { value: initialValue, hasValue: true, deleted: false, connected: true })
-  }
-  const hostPort = {
-    ...base.port,
-    subscribeSessionDoc: (key: PluginSessionDocKey, listener: () => void) => {
-      const k = keyStr(key)
-      const set = listeners.get(k) ?? new Set<() => void>()
-      listeners.set(k, set)
-      set.add(listener)
-      return () => { set.delete(listener) }
-    },
-    getSessionDocState: (key: PluginSessionDocKey) => states.get(keyStr(key)) ?? EMPTY,
-    retrySessionDoc: () => {},
-  } as unknown as PluginClientHostPort
-  return {
-    hostPort,
-    setDoc(conversationId: number, value: ContextReceiptSessionDoc | null) {
-      const k = `${CONTEXT_RECEIPT_PLUGIN_ID}/${CONTEXT_RECEIPT_DOC}/${conversationId}`
-      states.set(k, { value, hasValue: true, deleted: false, connected: true })
-      for (const l of [...(listeners.get(k) ?? [])]) l()
-    },
-  }
+  const { hostPort, setDocValue } = createSessionDocHost(CONTEXT_RECEIPT_PLUGIN_ID, CONTEXT_RECEIPT_DOC)
+  if (initialValue !== undefined) setDocValue(10, initialValue)
+  return { hostPort, setDoc: setDocValue }
 }
 
 const makeCtx = (opts: { locale?: 'en' | 'zh-CN'; onHistory?: (input: unknown) => Promise<unknown> } = {}) =>

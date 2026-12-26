@@ -3,6 +3,7 @@
  * Bearer ticket request -> WS auth -> reset/binary/status/runtime frames,
  * sequence-gap resync, foreground wake probes, and exponential reconnect backoff.
  */
+import { TimeoutSlots } from '../timeout-slots.js'
 import type { PluginClientContext } from '@helmx/protocol/browser'
 import {
   TERMINAL_CHANNEL_ID, TERMINAL_PLUGIN_ID, parseTerminalRuntimeDetail,
@@ -136,7 +137,7 @@ export class TerminalWsClient {
   private pendingFocus: boolean | null = null
   private heartbeatTimer: ReturnType<typeof setInterval> | null = null
   private lifecycleCleanup: (() => void) | null = null
-  private readonly timers: Partial<Record<TimerKey, ReturnType<typeof setTimeout>>> = {}
+  private readonly timers = new TimeoutSlots<TimerKey>()
 
   constructor(options: TerminalWsClientOptions) { this.options = options }
 
@@ -152,10 +153,6 @@ export class TerminalWsClient {
     return (typeof document === 'undefined' || document.visibilityState !== 'hidden') && (this.options.isActive ? this.options.isActive() : true)
   }
 
-  private clearTimer(key: TimerKey): void {
-    const h = this.timers[key]
-    if (h !== undefined) { clearTimeout(h); delete this.timers[key] }
-  }
 
   connect(): void {
     if (this.disposed) return
@@ -164,8 +161,8 @@ export class TerminalWsClient {
   }
 
   private startAttempt(preservePhase = false): void {
-    this.clearTimer('reconnect')
-    this.clearTimer('wake')
+    this.timers.cancel('reconnect')
+    this.timers.cancel('wake')
     this.releaseSocket()
     const generation = ++this.connectGen
     this.connectStartedAt = Date.now()
@@ -175,7 +172,7 @@ export class TerminalWsClient {
 
   reconnectNow(): void {
     if (this.disposed) return
-    this.clearTimer('wake')
+    this.timers.cancel('wake')
     if (this.isOpenAuthed() && this.statusPhase === 'reconnecting') {
       this.sendControl({ type: 'reconnect' })
       this.sendHeartbeatPing(this.resolveWakeProbeTimeoutMs(), true)
@@ -187,8 +184,8 @@ export class TerminalWsClient {
 
   notifyActive(): void {
     if (this.disposed || this.connectGen === 0 || (typeof document !== 'undefined' && document.visibilityState === 'hidden')) return
-    if (this.timers.wake !== undefined) { this.clearTimer('wake'); this.connect(); return }
-    if (this.timers.reconnect !== undefined) { this.setReconnectAttempt(0); this.connect(); return }
+    if (this.timers.has('wake')) { this.timers.cancel('wake'); this.connect(); return }
+    if (this.timers.has('reconnect')) { this.setReconnectAttempt(0); this.connect(); return }
     if (this.isOpenAuthed() && this.statusPhase === 'reconnecting') this.sendControl({ type: 'reconnect' })
   }
 
@@ -215,8 +212,8 @@ export class TerminalWsClient {
     if (this.disposed) return
     this.disposed = true
     this.connectGen += 1
-    this.clearTimer('reconnect')
-    this.clearTimer('wake')
+    this.timers.cancel('reconnect')
+    this.timers.cancel('wake')
     this.lifecycleCleanup?.(); this.lifecycleCleanup = null
     this.releaseSocket({ code: 1000, reason: 'client_disposed' })
     this.setPhase('closed')
@@ -268,7 +265,7 @@ export class TerminalWsClient {
 
   private handleMessage(data: unknown, isCurrent: () => boolean): void {
     this.lastActivityAt = Date.now()
-    this.clearTimer('hbTimeout')
+    this.timers.cancel('hbTimeout')
     if (data instanceof Uint8Array) { this.options.onBinaryData?.(data); return }
     if (data instanceof ArrayBuffer) { this.options.onBinaryData?.(new Uint8Array(data)); return }
     if (typeof Blob !== 'undefined' && data instanceof Blob) {
@@ -288,7 +285,7 @@ export class TerminalWsClient {
         this.authenticated = true
         this.setReconnectAttempt(0)
         this.statusPhase = 'ready'; this.statusReason = undefined
-        this.lastActivityAt = Date.now(); this.clearTimer('hbTimeout')
+        this.lastActivityAt = Date.now(); this.timers.cancel('hbTimeout')
         this.startHeartbeat()
         this.setPhase('connected')
         if (this.options.canControl?.() !== false && this.pendingResize && (this.ticketSentSize?.cols !== this.pendingResize.cols || this.ticketSentSize?.rows !== this.pendingResize.rows)) {
@@ -297,7 +294,7 @@ export class TerminalWsClient {
         if (this.pendingFocus !== null) this.sendFocus(this.pendingFocus)
         break
       case 'reset':
-        this.clearTimer('resync')
+        this.timers.cancel('resync')
         this.lastSeq = typeof frame.seq === 'number' ? frame.seq : 0
         this.options.onReset?.(frame)
         break
@@ -340,28 +337,26 @@ export class TerminalWsClient {
   }
 
   private scheduleResync(expectedSeq: number, receivedSeq: number): void {
-    if (this.timers.resync !== undefined) return
-    this.timers.resync = setTimeout(() => {
-      delete this.timers.resync
+    if (this.timers.has('resync')) return
+    this.timers.schedule('resync', this.options.resyncDebounceMs ?? RESYNC_DEBOUNCE_MS, () => {
       if (this.disposed || !this.authenticated) return
       this.options.onResyncRequested?.(expectedSeq, receivedSeq)
       this.requestResync()
-    }, this.options.resyncDebounceMs ?? RESYNC_DEBOUNCE_MS)
+    })
   }
 
   private scheduleReconnect(reason?: string): void {
     if (this.disposed) return
     this.setPhase('reconnecting', reason ?? this.statusReason)
-    this.clearTimer('reconnect'); this.clearTimer('wake')
+    this.timers.cancel('reconnect'); this.timers.cancel('wake')
     const delays = this.options.reconnectDelaysMs ?? DEFAULT_RECONNECT_DELAYS_MS
     const delay = delays[Math.min(this.reconnectAttempt, Math.max(0, delays.length - 1))] ?? 1000
     this.setReconnectAttempt(this.reconnectAttempt + 1)
     const gen = this.connectGen
-    this.timers.reconnect = setTimeout(() => {
-      delete this.timers.reconnect
+    this.timers.schedule('reconnect', delay, () => {
       if (this.disposed || gen !== this.connectGen) return
       this.startAttempt(true)
-    }, delay)
+    })
   }
 
   private sendControl(frame: TerminalClientControlFrame): boolean {
@@ -378,7 +373,7 @@ export class TerminalWsClient {
     this.authenticated = false
     this.managedSizeSent = null
     this.ticketSentSize = null
-    this.clearTimer('resync')
+    this.timers.cancel('resync')
     this.stopHeartbeat()
     if (!ws) return
     ws.onopen = ws.onmessage = ws.onclose = ws.onerror = null
@@ -403,15 +398,14 @@ export class TerminalWsClient {
 
   private sendHeartbeatPing(overrideTimeoutMs?: number, replacePending = false): void {
     if (this.disposed || !this.isOpenAuthed() || !this.sendControl({ type: 'ping' })) return
-    if (this.timers.hbTimeout !== undefined) {
+    if (this.timers.has('hbTimeout')) {
       if (!replacePending) return
-      this.clearTimer('hbTimeout')
+      this.timers.cancel('hbTimeout')
     }
     const timeoutMs = overrideTimeoutMs ?? (this.options.heartbeatTimeoutMs ?? DEFAULT_HEARTBEAT_TIMEOUT_MS)
     if (timeoutMs <= 0) return
     const socket = this.ws
-    this.timers.hbTimeout = setTimeout(() => {
-      delete this.timers.hbTimeout
+    this.timers.schedule('hbTimeout', timeoutMs, () => {
       if (this.disposed || this.ws !== socket) return
       this.releaseSocket({ code: HEARTBEAT_TIMEOUT_CLOSE_CODE, reason: 'heartbeat_timeout' })
       if (this.isForegroundActive() && this.reconnectAttempt === 0) {
@@ -421,7 +415,7 @@ export class TerminalWsClient {
         return
       }
       this.scheduleReconnect('heartbeat_timeout')
-    }, timeoutMs)
+    })
   }
 
   private startHeartbeat(): void {
@@ -432,7 +426,7 @@ export class TerminalWsClient {
 
   private stopHeartbeat(): void {
     if (this.heartbeatTimer !== null) { clearInterval(this.heartbeatTimer); this.heartbeatTimer = null }
-    this.clearTimer('hbTimeout')
+    this.timers.cancel('hbTimeout')
   }
 
   private ensureLifecycleListeners(): void {
@@ -468,15 +462,14 @@ export class TerminalWsClient {
       }
       this.releaseSocket()
     }
-    this.clearTimer('reconnect')
+    this.timers.cancel('reconnect')
     this.setReconnectAttempt(0)
-    if (this.isForegroundActive()) { this.clearTimer('wake'); this.connect(); return }
-    if (this.timers.wake !== undefined) return
+    if (this.isForegroundActive()) { this.timers.cancel('wake'); this.connect(); return }
+    if (this.timers.has('wake')) return
     const gen = this.connectGen
-    this.timers.wake = setTimeout(() => {
-      delete this.timers.wake
+    this.timers.schedule('wake', this.resolveBackgroundWakeDelayMs(), () => {
       if (!this.disposed && gen === this.connectGen) this.connect()
-    }, this.resolveBackgroundWakeDelayMs())
+    })
   }
 
   private setReconnectAttempt(next: number): void {
