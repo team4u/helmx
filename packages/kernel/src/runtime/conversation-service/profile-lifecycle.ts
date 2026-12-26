@@ -204,17 +204,9 @@ export async function createConversation(ctx: ConversationCtx, init: Conversatio
   if (init.tags !== undefined && (!Array.isArray(init.tags) || init.tags.some((t) => typeof t !== 'string'))) {
     throw new HelmxError('validation_error', 'conversation tags must be a string array', 400)
   }
-  let parentMeta: ConvMeta | undefined
-  if (init.parentConversationId !== undefined) {
-    if (!Number.isSafeInteger(init.parentConversationId) || init.parentConversationId <= 0) {
-      throw new HelmxError('validation_error', `invalid parentConversationId: ${String(init.parentConversationId)}`, 400, { parentConversationId: init.parentConversationId })
-    }
-    ctx.assertNotDeleting(init.parentConversationId)
-    parentMeta = ctx.store.getConv(init.parentConversationId)
-    if (parentMeta === undefined || ctx.store.isDeleted(parentMeta.id)) {
-      throw new HelmxError('not_found', `Parent conversation ${init.parentConversationId} not found`, 404, { parentConversationId: init.parentConversationId })
-    }
-  }
+  const { parentConversationId } = init
+  if (parentConversationId !== undefined) assertPositiveInt(parentConversationId, 'parentConversationId')
+  const parentMeta = parentConversationId === undefined ? undefined : ctx.requireAttachableParent(parentConversationId)
   const profileId = init.profileId ?? 'assistant'
   const profile = await readProfile(ctx, profileId)
   if (!profile) throw new HelmxError('validation_error', `profile not found: ${profileId} (create profiles/${profileId} first)`, 400)
@@ -238,12 +230,12 @@ export async function createConversation(ctx: ConversationCtx, init: Conversatio
   )
   const id = Number(conv.id)
   const convMeta = buildFreshConvMeta({
-    id, title: init.title ?? '', profileId, tags: init.tags ?? [], parentConversationId: init.parentConversationId,
+    id, title: init.title ?? '', profileId, tags: init.tags ?? [], parentConversationId,
     ownedBy: effectiveOwnedBy, nodeId, cwd: effectiveCwd, model: effectiveDetails?.canonicalRef ?? '',
     thinkingLevel: effectiveThinking ?? '', modelOverride: frozenModelOverride, thinkingLevelOverride: clampedTierThinkingOverride,
   })
-  if (init.parentConversationId === undefined) ctx.store.upsertConv(convMeta)
-  else await ctx.commitChildRegistration(init.parentConversationId, id, () => ctx.store.upsertConv(convMeta))
+  if (parentConversationId === undefined) ctx.store.upsertConv(convMeta)
+  else await ctx.commitChildRegistration(parentConversationId, id, () => ctx.store.upsertConv(convMeta))
   await ctx.store.flushPublic()
   ctx.setEffectiveModelRef(id, effectiveDetails?.rawRef)
   await ctx.tracker.observe(id)
@@ -464,18 +456,9 @@ async function reserveDeletionSubtree(ctx: ConversationCtx, id: number, options:
       if (callerId !== undefined && current.includes(callerId)) {
         assertNotSelfConversationId(callerId, callerId, 'conversation deletion', { requestedConversationId: id })
       }
-      for (const nodeId of current) {
-        ctx.assertNotDeleting(nodeId)
-        const owners = [...(ctx.managedConversations.get(nodeId) ?? [])]
-        if (owners.length > 0) {
-          throw new HelmxError(
-            'conversation_managed_by_plugin',
-            `conversation ${id} cannot be deleted: ${nodeId === id ? 'it is currently' : `its derived conversation ${nodeId} is`} managed by plugin(s) (${owners.join(', ')}); release management before deleting`,
-            409, { conversationId: nodeId, owners, ...(nodeId !== id ? { requestedConversationId: id } : {}) },
-          )
-        }
-      }
+      for (const nodeId of current) ctx.assertNotDeleting(nodeId)
       assertBeforeCommit?.()
+      for (const nodeId of current) ctx.management.assertDeletable(nodeId, id)
       if (guard !== undefined) {
         ctx.assertMutationGuard(id, guard)
         for (const nodeId of current) {
@@ -588,7 +571,6 @@ function assertOptionalStringOption(opts: unknown, field: 'handoff' | 'instructi
 
 async function prepareContextOp(
   ctx: ConversationCtx, id: number, opts: unknown, field: 'handoff' | 'instructions',
-  guard?: GuardedMutationExpectation, assertBeforeCommit?: () => void,
 ): Promise<{ conversation: Conversation; safeText?: string }> {
   ctx.assertOpen()
   assertPositiveInt(id, 'conversationId')
@@ -596,7 +578,6 @@ async function prepareContextOp(
   ctx.assertNotDeleting(id)
   requireConv(ctx.store, id)
   const conversation = await requireSdkConversation(ctx.harness, id)
-  ctx.checkGuards(id, guard, assertBeforeCommit)
   return { conversation, safeText: raw !== undefined && raw !== '' ? ctx.stash.redact(raw) : undefined }
 }
 
@@ -615,7 +596,8 @@ export async function resetConversation(
   ctx: ConversationCtx, id: number, opts?: { handoff?: string },
   guard?: GuardedMutationExpectation, assertBeforeCommit?: () => void,
 ): Promise<ConversationSummary> {
-  const { conversation, safeText } = await prepareContextOp(ctx, id, opts, 'handoff', guard, assertBeforeCommit)
+  const { conversation, safeText } = await prepareContextOp(ctx, id, opts, 'handoff')
+  ctx.checkGuards(id, guard, assertBeforeCommit)
   await conversation.reset(safeText, BACKGROUND_CONTEXT)
   ctx.onConversationContextCleared?.(id)
   if (ctx.runtimeModelOverrides.has(id)) {
@@ -629,7 +611,8 @@ export async function compactConversation(
   ctx: ConversationCtx, id: number, opts?: { instructions?: string },
   guard?: GuardedMutationExpectation, assertBeforeCommit?: () => void,
 ): Promise<{ taskId: number; conversation: ConversationSummary }> {
-  const { conversation, safeText } = await prepareContextOp(ctx, id, opts, 'instructions', guard, assertBeforeCommit)
+  const { conversation, safeText } = await prepareContextOp(ctx, id, opts, 'instructions')
+  ctx.checkGuards(id, guard, assertBeforeCommit)
   const taskId = await conversation.compact(safeText, BACKGROUND_CONTEXT)
   return { taskId: Number(taskId), conversation: settleContextOp(ctx, id) }
 }
@@ -648,9 +631,7 @@ export async function forkConversation(
   const explicitParentId = opts?.parentConversationId
   if (explicitParentId !== undefined) {
     assertPositiveInt(explicitParentId, 'parentConversationId')
-    if (!ctx.exists(explicitParentId)) {
-      throw new HelmxError('not_found', `parent conversation not found: ${explicitParentId}`, 404, { parentConversationId: explicitParentId })
-    }
+    ctx.requireAttachableParent(explicitParentId)
   }
   ctx.assertNotDeleting(id)
   const sourceMeta = requireConv(ctx.store, id)
@@ -684,13 +665,7 @@ export async function forkConversation(
   const newId = forked.id as number
   const baseTitle = sourceMeta.title !== '' ? sourceMeta.title : `conversation ${id}`
   const title = opts?.title !== undefined && opts.title.trim() !== '' ? ctx.stash.redact(opts.title.trim()) : `${baseTitle} (fork)`
-  await ctx.withMutationGates(explicitParentId !== undefined ? [id, explicitParentId] : [id], async () => {
-    if (!ctx.exists(id) || (explicitParentId !== undefined && !ctx.exists(explicitParentId))) {
-      ctx.store.deleteConv(newId)
-      await ctx.store.flushPublic()
-      if (!ctx.exists(id)) throw new HelmxError('not_found', `conversation not found: ${id}`, 404, { conversationId: id })
-      throw new HelmxError('not_found', `parent conversation not found: ${explicitParentId}`, 404, { parentConversationId: explicitParentId })
-    }
+  await ctx.commitChildRegistration(explicitParentId, newId, () => {
     ctx.recordForkSource(newId, id, entryId)
     ctx.store.upsertConv(buildFreshConvMeta({
       id: newId, title, profileId: sourceMeta.profileId, tags: [], parentConversationId: explicitParentId,
@@ -699,17 +674,9 @@ export async function forkConversation(
     }))
     // Do not yield between exposing the new mirror row and initializing its session documents.
     if (explicitParentId === undefined) {
-      try {
-        ctx.initializeFork({ sourceConversationId: id, targetConversationId: newId })
-      } catch (error) {
-        ctx.forkSources.delete(newId)
-        ctx.store.deleteConv(newId)
-        await ctx.store.flushPublic()
-        ctx.events.publish('conversation.deleted', { conversationId: newId })
-        throw error
-      }
+      ctx.initializeFork({ sourceConversationId: id, targetConversationId: newId })
     }
-  })
+  }, id)
   await ctx.store.flushPublic()
   await alignConversationModel(ctx, newId)
   if (opts?.inheritPromptPrefix === true) ctx.onForkPromptPrefix?.(newId, id)

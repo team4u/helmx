@@ -12,6 +12,7 @@ import type {
   ConversationPatch,
   ConversationSummary,
   ConversationWithdrawResponse,
+  HelmxAgentReportOptions,
   HelmxHostAgentApi,
   HelmxHostAskApi,
   HelmxHostAssetApi,
@@ -71,9 +72,10 @@ type PluginHostOptionalConversationPort =
   | 'resetConversationGuarded' | 'compactConversationGuarded'
 
 export interface PluginHostConversationBackend
-  extends Omit<HelmxHostConversationApi, 'manageConversation' | PluginHostOptionalConversationPort>,
+  extends Omit<HelmxHostConversationApi, 'manageConversation' | 'deliverAgentReport' | PluginHostOptionalConversationPort>,
     Partial<Pick<HelmxHostConversationApi, PluginHostOptionalConversationPort>> {
-  manageConversation(id: number, pluginId: string): () => void
+  manageConversation(id: number, pluginId: string, options?: Parameters<HelmxHostConversationApi['manageConversation']>[1]): () => void
+  deliverAgentReport(id: number, text: string, opts: HelmxAgentReportOptions, pluginId: string): Promise<void>
 }
 
 export interface PluginHostAssetBackend

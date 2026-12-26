@@ -221,6 +221,7 @@ function prepareStructuredSession(deps: NativeSpawnDeps, request: AgentSpawnRequ
 }
 
 function notifyResumeResolved(deps: NativeSpawnDeps, request: AgentSpawnRequest, childId: number, target: { nodeId: string; childCwd: string }): void {
+  assertChildOwnedByHelmx(deps, childId)
   if (request.parentToolCallId) deps.bindChildToolCall?.(childId, request.parentToolCallId)
   request.onResolved?.({ nodeId: target.nodeId, conversationId: childId, effectiveCwd: target.childCwd })
 }
@@ -274,6 +275,7 @@ async function runNativeReattachTurn(deps: NativeSpawnDeps, request: AgentSpawnR
     deps.installChildExtension(extension)
     const agent = await conversation.agent(bg)
     if (!agent.extensions.some((ext) => ext.name === STRUCTURED_OUTPUT_EXTENSION_NAME)) {
+      assertChildOwnedByHelmx(deps, childId)
       await conversation.configure({ extensions: { add: [extension] } }, bg)
     }
   }
@@ -423,6 +425,7 @@ async function runNativeSpawnTurn(deps: NativeSpawnDeps, request: AgentSpawnRequ
   if (resume.isResume && structured) {
     const ext = buildStructuredOutputExtension(structured.sessions)
     deps.installChildExtension(ext)
+    assertChildOwnedByHelmx(deps, childId)
     await conversation.configure({ extensions: { add: [ext] } }, bg)
   }
   return await runChildTurn(deps, request, conversation, childId, structured, target.childCwd)

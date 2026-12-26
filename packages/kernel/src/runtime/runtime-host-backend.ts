@@ -63,7 +63,7 @@ export function createPluginHostBackend(runtime: RuntimeHostBackendSource, plugi
     dispatchTrigger: (event) => runtime.triggers.dispatchTrigger(event),
 
     waitForInput: (id, submissionId, signal) => conversations.waitForInput(id, submissionId, signal),
-    deliverAgentReport: async (id, text, opts) => { await conversations.deliverAgentReport(id, text, opts) },
+    deliverAgentReport: async (id, text, opts, pluginId) => { await conversations.deliverAgentReport(id, text, opts, pluginId) },
     submitInputGuarded: async (id, text, opts, guard) => { await conversations.submitInputGuarded(id, text, opts, guard) },
     createConversation: (init) => conversations.createConversation(init),
     forkConversation: (id, opts) => conversations.forkConversation(id, opts),
@@ -82,7 +82,7 @@ export function createPluginHostBackend(runtime: RuntimeHostBackendSource, plugi
     resetConversationGuarded: (id, opts, guard) => conversations.resetConversationGuarded(id, opts, guard),
     compactConversationGuarded: (id, opts, guard) => conversations.compactConversationGuarded(id, opts, guard),
     getConversationOwnership: (id) => ownership.getOwnership(id),
-    manageConversation: (id, pluginId) => ownership.manage(id, pluginId),
+    manageConversation: (id, pluginId, options) => ownership.manage(id, pluginId, options),
     markConversationOwnership: (id, owner) => ownership.markOwnership(id, owner),
 
     createAsk: (spec) => asks.createAsk(spec),

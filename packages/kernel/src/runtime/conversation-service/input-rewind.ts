@@ -527,7 +527,10 @@ async function openInputTarget(ctx: ConversationCtx, id: number) {
   return { convMeta, conversation }
 }
 
-async function preflight(ctx: ConversationCtx, id: number, text: string, opts: SubmitInputOptions) {
+async function preflight(ctx: ConversationCtx, id: number, text: string, opts: SubmitInputOptions, reportPluginId?: string) {
+  // Only the host report port supplies this identity. Input origin, metadata and request IDs are not credentials.
+  const assertAccess = () => ctx.management.assertNotExclusive(id, reportPluginId)
+  assertAccess()
   let expectedSeq = opts.expectedStateSeq
   let assertInputScopes: (() => void) | undefined
   let assertReferences: (() => void) | undefined
@@ -540,6 +543,7 @@ async function preflight(ctx: ConversationCtx, id: number, text: string, opts: S
     }
     assertInputScopes?.()
     assertReferences?.()
+    assertAccess()
   }
   if (opts.requestId === undefined) assertBeforeCommit()
   const override = normalizeSubmitOverrides(opts)
@@ -567,6 +571,7 @@ async function preflight(ctx: ConversationCtx, id: number, text: string, opts: S
   const replaceFromEntryId = await validateReplaceTarget(conversation, id, opts.replaceFromEntryId)
   const initialAttachments = opts.attachments?.length ? await ctx.resolveAuthorizedAttachments(id, opts.attachments) : undefined
   if (opts.meta) assertInputScopes = ctx.guardInputScopes(id, opts.meta)
+  assertAccess()
   const prepared = await prepareInput(ctx, id, text, opts, initialAttachments)
   if (opts.mutationGuard !== undefined) ctx.assertMutationGuard(id, opts.mutationGuard)
   assertBeforeCommit()
@@ -673,7 +678,7 @@ async function commitInput(ctx: ConversationCtx, id: number, opts: SubmitInputOp
         plan.advance(updated.stateChangeSeq)
         rollback = () => updateConversationConfiguration(ctx, id, { model: prev.modelOverride ?? null, thinkingLevel: prev.thinkingLevelOverride ?? null })
       } else {
-        await applyRuntimeModelOverride(ctx, id, change.target)
+        await applyRuntimeModelOverride(ctx, id, change.target, plan.guard, check)
         rollback = () => applyRuntimeModelOverride(ctx, id, null)
       }
     }
@@ -699,14 +704,14 @@ export function submitInput(ctx: ConversationCtx, id: number, text: string, opts
   return admitInput(ctx, id, text, opts, false)
 }
 
-export function submitAgentReport(ctx: ConversationCtx, id: number, text: string, { quiet, ...opts }: NormalizedAgentReportOptions) {
-  return admitInput(ctx, id, text, { ...opts, origin: 'agent', preserveRejectPolicies: true }, quiet === true)
+export function submitAgentReport(ctx: ConversationCtx, id: number, text: string, { quiet, ...opts }: NormalizedAgentReportOptions, pluginId?: string) {
+  return admitInput(ctx, id, text, { ...opts, origin: 'agent', preserveRejectPolicies: true }, quiet === true, pluginId)
 }
 
-async function admitInput(ctx: ConversationCtx, id: number, text: string, opts: SubmitInputOptions, quiet: boolean): Promise<ConversationInputAdmission> {
+async function admitInput(ctx: ConversationCtx, id: number, text: string, opts: SubmitInputOptions, quiet: boolean, reportPluginId?: string): Promise<ConversationInputAdmission> {
   ctx.assertWritable()
   ctx.assertOpen()
-  const plan = await preflight(ctx, id, text, opts)
+  const plan = await preflight(ctx, id, text, opts, reportPluginId)
   if (plan.status !== 'ready') return plan
   if (quiet) plan.input.quiet = true
   const submit = () => commitInput(ctx, id, opts, plan)
@@ -738,8 +743,10 @@ export async function continueConversation(
   if (!Number.isSafeInteger(id) || id <= 0) {
     throw new HelmxError('validation_error', `conversationId must be a positive safe integer (received ${String(id)})`, 400, { conversationId: id })
   }
+  ctx.management.assertNotExclusive(id)
   const assertContinueGuards = (): void => {
     ctx.checkGuards(id, opts?.mutationGuard, opts?.assertBeforeCommit)
+    ctx.management.assertNotExclusive(id)
     assertNoPendingAsks(ctx, id, 'continue')
   }
   const { convMeta, conversation } = await openInputTarget(ctx, id)

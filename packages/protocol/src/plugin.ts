@@ -565,7 +565,9 @@ export interface HelmxHostConversationApi {
     guard?: GuardedMutationExpectation,
   ): Promise<{ taskId: number; conversation: ConversationSummary }>
   getConversationOwnership(id: number): ConversationOwnership
-  manageConversation(id: number): () => void
+  /** Protect against deletion until release. Exclusive execution reserves input for this plugin's
+   * deliverAgentReport and prevents external changes to the run. Validate the expected input ID in onInput. */
+  manageConversation(id: number, options?: { exclusive?: boolean }): () => void
   markConversationOwnership(id: number, owner: ConversationOwnership): void
 }
 

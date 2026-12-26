@@ -21,7 +21,7 @@ import type { HelmxModelSourceMeta } from '../src/runtime/models.js'
 import { assertRejectsCode, useTempDir } from './helpers.js'
 import { extractContentText, makeAssistantReply, makeTestModel } from './helpers/conv-fixture.js'
 import { submitAndWait, openTestRuntime } from './helpers/runtime-fixture.js'
-import { makeTestPlugin } from './helpers/plugin-fixture.js'
+import { captureHostApi, makeTestPlugin } from './helpers/plugin-fixture.js'
 
 const openBare = (t: TestContext, dir?: string) => openTestRuntime(t, { dir, useFaux: false, autoResume: false })
 const makeCustomModel = (providerId: string, modelId: string, extra: Partial<Model<Api>> & HelmxModelSourceMeta = {}): Model<Api> =>
@@ -200,7 +200,7 @@ describe('Dynamic Harness settings (disableAutoCompaction) and TurnRequestContex
     assert.equal((await kernel.conversations.getConversationDetail(noCompactId, { limit: 100 })).entries.some((e) => e.kind === 'pi.compaction'), false)
   })
 
-  it('blocks generation for native compaction at 470k tokens in a 500k window', async (t) => {
+  it('blocks generation for native compaction at 470k tokens in a 500k window even under exclusive management', async (t) => {
     const kernel = await openBare(t)
     const calls: string[] = []
     const model = makeCustomModel('long', 'chat', { contextWindow: 500_000, maxTokens: 128_000 })
@@ -216,9 +216,13 @@ describe('Dynamic Harness settings (disableAutoCompaction) and TurnRequestContex
     await kernel.models.registerRuntimeProvider(provider)
     await kernel.start()
     const conv = await kernel.conversations.createConversation({ model: 'long/chat' })
-    for (const input of ['first turn', 'recent text '.repeat(8_000), 'continue']) {
-      await submitAndWait(kernel.conversations, conv.id, input)
-    }
+    await submitAndWait(kernel.conversations, conv.id, 'first turn')
+    await submitAndWait(kernel.conversations, conv.id, 'recent text '.repeat(8_000))
+    const host = await captureHostApi(kernel.plugins, 'test:compaction')
+    const release = host.manageConversation(conv.id, { exclusive: true })
+    await host.deliverAgentReport(conv.id, 'continue', { requestId: 'continue', meta: { renderer: 'test:compaction' } })
+    await kernel.conversations.waitForIdle(conv.id)
+    release()
     assert.deepEqual(calls, ['reply', 'reply', 'summary', 'reply after summary'])
   })
 

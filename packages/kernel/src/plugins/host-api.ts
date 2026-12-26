@@ -466,9 +466,10 @@ export function wrapHostApi(state: PluginState, deps: HostApiDependencies): Helm
     },
     deliverAgentReport: (id: number, text: string, opts: HelmxAgentReportOptions) =>
       tracked('host.deliverAgentReport', async () => {
-        await backend.deliverAgentReport(id, text, normalizeAgentReportOptions(id, text, opts));
+        await backend.deliverAgentReport(id, text, normalizeAgentReportOptions(id, text, opts), pluginId);
       }),
-    manageConversation: (id: number) => acquire('host.manageConversation')(() => backend.manageConversation(id, pluginId)),
+    manageConversation: (id: number, options?: Parameters<HelmxHostApi['manageConversation']>[1]) =>
+      acquire('host.manageConversation')(() => backend.manageConversation(id, pluginId, options)),
 
     prepareAction: (targetPluginId: string, actionId: string, input: unknown, context?: PluginActionContext) => {
       guard('host.prepareAction');
