@@ -5,7 +5,7 @@ import { PROJECT_CONTEXT_CAPABILITY_ID, PROJECTS_PLUGIN_ID, type ProjectContextC
 import { getConversationOrUndefined, listAllKvEntries } from '../shared-helpers.js'
 import { COLLABORATION_PLUGIN_ID, discussionBase } from '../collaboration/contracts.js'
 import { PROJECT_DIRECTORY_DOC, PROJECT_MEMBERSHIP_DOC } from '../projects/contracts.js'
-import { PROJECT_CONVENTIONS, PROJECT_MEMORY_CHANGED, type ProjectConventions } from './conventions.js'
+import { MEMORY_RELAY, type MemoryRelay, PROJECT_CONVENTIONS, PROJECT_MEMORY_CHANGED, type ProjectConventions } from './conventions.js'
 import type { DreamChangePreview } from './store.js'
 import type { DreamProfileRunRecord } from './dream.js'
 
@@ -83,7 +83,7 @@ function projectNamePattern(name: string) {
 export class ProjectMemory {
   private rows?: PluginKvHandle<ProjectState>
   private names?: Array<{ id: string; name: RegExp }>
-  private readonly projectInputs: PluginSessionDocHandle<Array<{ id: string; foreign: boolean }>>
+  private readonly projectInputs: PluginSessionDocHandle<Array<{ id: string; scoped: boolean; foreign: boolean }>>
   constructor(private readonly ctx: HelmxPluginContext) {
     this.projectInputs = ctx.sessionDoc('project-inputs', [], { durable: false })
     ctx.host.onEvent('plugin.doc.updated', ({ doc }) => {
@@ -103,11 +103,10 @@ export class ProjectMemory {
   // Only before_turn sees the original text. Bind the veto to those input IDs so an edit
   // omitting the project name is still checked, without retaining any message content.
   observeInputs(conversationId: number, inputs: readonly ConversationInput[], projectId?: string | null) {
-    const vetoes = inputs.filter(i => outsideScope(i.text, undefined, this, 'input')).map(i => ({
-      id: i.id, foreign: !projectId || outsideScope(i.text, projectId, this),
-    }))
-    if (vetoes.length) this.projectInputs.set(conversationId, vetoes)
-    else this.projectInputs.delete(conversationId)
+    this.projectInputs.set(conversationId, inputs.map(i => ({
+      id: i.id, scoped: outsideScope(i.text, undefined, this, 'input'),
+      foreign: !!projectId && outsideScope(i.text, projectId, this),
+    })))
   }
 
   // Model calls carry host-stamped inputs. A relay within its own project keeps the usual
@@ -119,16 +118,26 @@ export class ProjectMemory {
     const inputs = context.turnInputs ?? []
     const foreign = referencesOtherProject(inputs, id)
     if (inputs.some(i => i.origin !== 'human')) {
-      const localRelay = id && !foreign && inputs.every(i => i.origin === 'agent') &&
-        context.conversationId !== undefined && this.resolve(context.conversationId) === id
-      if (!localRelay) throw new HelmxError('memory_human_request_required', 'A forwarded or mixed turn cannot write Profile or cross-project memory', 403)
+      const target = context.conversationId
+      const request = inputs.length === 1 && inputs[0]
+      const localRelay = target && id && !foreign && request && request.origin === 'agent' && this.resolve(target) === id &&
+        this.ctx.consume<MemoryRelay>(MEMORY_RELAY).some(({ impl }) => {
+          const source = impl.parent(target, request.id)
+          return source !== undefined && this.resolve(source) === id
+        })
+      if (!localRelay) throw new HelmxError('memory_human_request_required', 'A forwarded or mixed turn cannot grant permission to change memory', 403)
     }
     // Actions default to Profile even in project conversations. Do not let an omitted
     // selector silently promote a member's request to the Profile.
     const implicitProfile = !id && !input.profileId && !input.scope && context.conversationId !== undefined &&
       inputs.length > 0 && this.resolve(context.conversationId) !== undefined
     const scoped = context.conversationId !== undefined && inputs.length ? this.projectInputs.get(context.conversationId) : []
-    const veto = scoped.some(v => (!id || v.foreign) && inputs.some(i => i.id === v.id))
+    // An external agent can consume a steer without starting another provider request.
+    // Unobserved messages cannot safely select an implicit destination.
+    const veto = scoped.length > 0 && inputs.some(i => {
+      const observed = scoped.find(v => v.id === i.id)
+      return !observed || (id ? observed.foreign : observed.scoped)
+    })
     if (implicitProfile || ((foreign || veto) && !input.projectId)) {
       throw new HelmxError('memory_scope_ambiguous', 'Project context cannot select a memory destination. Confirm the intended project and use an explicit projectId.', 409)
     }

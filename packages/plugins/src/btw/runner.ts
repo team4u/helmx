@@ -219,6 +219,11 @@ export class BtwRunner {
     return s !== undefined && (s.readOnly || isReadOnlyGuarded(this.deps.ctx, s.parentConversationId) || isReadOnlyGuarded(this.deps.ctx, conversationId))
   }
 
+  activeQuestionParent(id: number, inputId: string) {
+    const session = this.managedByChild.get(id)
+    if (session?.activeRun && inputId === `btw:${session.runId}` && !this.isReadOnlyBtwConversation(id)) return session.parentConversationId
+  }
+
   assertAgentSpawnAllowed(parentConversationId: number): void {
     if (!this.hasToolPolicy(parentConversationId)) return
     throw new HelmxError('btw_spawn_forbidden', `Cannot spawn subagents or workflows from temporary /btw conversation #${parentConversationId}`, 409, { conversationId: parentConversationId })

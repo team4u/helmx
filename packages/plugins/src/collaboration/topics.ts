@@ -130,23 +130,28 @@ export function registerTopics(ctx: HelmxPluginContext, changed: () => void) {
     })
   }, { priority: -100 })
 
+  function routeKey({ sourceConversationId, scope, targetScope }: Pick<Row, 'sourceConversationId' | 'scope' | 'targetScope'>) {
+    const destination = targetScope ?? scope
+    return keyOf(sourceConversationId, scope?.pluginId, scope?.id, destination?.pluginId, destination?.id)
+  }
+
   async function settle(target: number, placements: Placements) {
     if (!placements.size || !getConversationOrUndefined(host, target)) return
     const inputs = pending.get(target)
     const rows = owned(target)
     const added: Row[] = []
-    const linked = new Set(rows.map(row => row.sourceConversationId))
+    const linked = new Set(rows.map(routeKey))
     for (const input of inputs) {
       const refs = placements.get(input.id)
       if (!refs?.length) continue
       for (const source of input.sources) {
         const id = source.sourceConversationId
-        if (source.targetConversationId !== target || linked.has(id) || !getConversationOrUndefined(host, id)) continue
+        if (source.targetConversationId !== target || linked.has(routeKey(source)) || !getConversationOrUndefined(host, id)) continue
         if (!refs.some(ref => isJsonObject(ref) && ref.provider === ctx.pluginId
           && ref.id === discussionReferenceId(source) && ref.target === discussionTarget(id, source))) continue
         const { recipientId: _, targetMain: _main, ...link } = source
         added.push({ ...link, createdAt: input.createdAt, receipts: {} })
-        linked.add(id)
+        linked.add(routeKey(source))
       }
     }
     if (added.length) {
@@ -283,8 +288,10 @@ export function registerTopics(ctx: HelmxPluginContext, changed: () => void) {
         topLevel(ctx, target)
         topLevel(ctx, source)
         const rows = owned(target)
-        const row = rows.find(r => r.sourceConversationId === source)
-        if (!row) throw new HelmxError('discussion_not_found', '这两个会话之间没有对应的讨论。', 404)
+        const sameSource = rows.filter(r => r.sourceConversationId === source)
+        if (!sameSource.length) throw new HelmxError('discussion_not_found', '这两个会话之间没有对应的讨论。', 404)
+        const row = sameSource.find(r => sameScope(scope, r.scope) && sameScope(input.targetScope, r.targetScope))
+        if (!row) throw scopeChanged()
         if (actor !== target && !row.conclusion) throw new HelmxError('validation_error', '首次带回结论须从讨论会话发起。', 400)
         const check = () => {
           context.signal?.throwIfAborted()

@@ -54,7 +54,7 @@ test('项目与同名角色分组，手选多个项目按 ID 解析最新摘要�
   const [second] = await complete(beta.id)
   assert.ok(first?.reference && second?.reference)
   assert.deepEqual(first.reference, {
-    provider, id: projectId, label: 'assistant', icon: 'folder', hint: first.hint,
+    provider, id: projectId, label: 'assistant', icon: 'folder',
     target: `screen:builtin:projects/projects?projectId=${projectId}&tab=home`,
   })
   assert.equal(first.insertText, '')
@@ -64,7 +64,7 @@ test('项目与同名角色分组，手选多个项目按 ID 解析最新摘要�
   assert.doesNotMatch(await send(id, '@assistant @Beta'), /referenced_context|Design brief|Research/)
   await action('update', { projectId, description: 'New <description>' })
   const prompt = await send(id, '', [first.reference, second.reference])
-  for (const value of [projectId, beta.id, 'New &lt;description&gt;', 'Research', 'mainConversationId', 'Read-only project metadata', 'builtin:projects.activity', 'targetScope=']) {
+  for (const value of [projectId, beta.id, 'New &lt;description&gt;', 'Research', 'mainConversationId', 'Read-only project metadata']) {
     assert.ok(prompt.includes(value), value)
   }
   assert.doesNotMatch(prompt, /Private|<description>|projects\.directory/)
@@ -77,6 +77,7 @@ test('主会话归档后取消可用标记，项目归档、删除、停用与�
   const submit = () => conversations.submitInput(id, 'compare', { references: [reference] })
   const resolver = plugins.consumeCapability<PluginContextResolver>(HELMX_CONTEXT_RESOLVER_CAPABILITY_ID).find(p => p.pluginId === provider)!.impl
   const resolve = (maxBytes: number) => resolver.resolve({ reference, conversation: conversations.getConversation(id), maxBytes })
+  assert.doesNotMatch(JSON.stringify(await resolve(2000)), /targetScope|builtin:collaboration|builtin:projects.activity/)
   const tiny = await resolve(25)
   assert.ok(Buffer.byteLength(tiny.content) <= 25 && tiny.totalBytes! > 25)
   assert.match(tiny.readMoreHint!, /Read-only/)

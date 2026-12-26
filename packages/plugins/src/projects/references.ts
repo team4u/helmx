@@ -73,12 +73,11 @@ function targetScope(id: string) {
   return { pluginId: PROJECTS_PLUGIN_ID, id }
 }
 
-function pointers(actions: ReturnType<typeof availableActions>, projectId?: string) {
+function pointers(actions: ReturnType<typeof availableActions>) {
   const lines = []
   if (actions.read.length) lines.push(`Query by projectId with ${actions.read.map(a => a.tool).join(', ')}.`)
   if (actions.collaborate.length) {
-    const scope = projectId ? `targetScope=${JSON.stringify(targetScope(projectId))}` : "the selected project's targetScope"
-    lines.push(`For authorized collaboration with ${actions.collaborate.map(a => a.tool).join(', ')}, use ${scope}.`)
+    lines.push(`For authorized collaboration with ${actions.collaborate.map(a => a.tool).join(', ')}, use the selected project's targetScope.`)
   }
   return lines.join(' ')
 }
@@ -101,7 +100,7 @@ export function registerProjectReferences(ctx: HelmxPluginContext, store: Direct
         const hint = [status, description, capabilities].filter(Boolean).join(' · ')
         const item = { id, label, hint, icon: 'folder' }
         const target = `screen:${PROJECTS_PLUGIN_ID}/${PROJECTS_SCREEN_ID}?projectId=${encodeURIComponent(id)}&tab=home`
-        return { ...item, insertText: '', reference: { provider: PROJECTS_PLUGIN_ID, ...item, target } }
+        return { ...item, insertText: '', reference: { provider: PROJECTS_PLUGIN_ID, id, label, icon: item.icon, target } }
       })
       return { items }
     },
@@ -115,7 +114,7 @@ export function registerProjectReferences(ctx: HelmxPluginContext, store: Direct
   }
   ctx.provide<PluginContextResolver>(HELMX_CONTEXT_RESOLVER_CAPABILITY_ID, {
     assertBeforeCommit({ reference }) { active(reference.id) },
-    async resolve({ reference, conversation, maxBytes, signal }) {
+    async resolve({ reference, maxBytes, signal }) {
       signal?.throwIfAborted()
       const project = active(reference.id)
       const { name, mainConversationId, main, description } = summary(ctx, store, project)
@@ -124,7 +123,7 @@ export function registerProjectReferences(ctx: HelmxPluginContext, store: Direct
         main ? `Main conversation ${main}` : `mainConversationId=${mainConversationId}`,
         ...(description ? [escapeXml(description)] : []),
       ].join('\n')
-      const contextHint = `${readOnlyHint} Use only tools available this turn. ${pointers(availableActions(ctx, conversation), project.id)}`
+      const contextHint = readOnlyHint
       return { ...boundMentionContent(content, maxBytes, `Metadata truncated. ${contextHint}`), contextHint }
     },
   })

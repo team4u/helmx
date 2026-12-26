@@ -11,6 +11,7 @@ import {
 } from '@helmx/protocol'
 import { resolvePluginClientAssets } from './asset-paths.js'
 import { CONVERSATION_SPAWN_GUARD_CAPABILITY_ID, type ConversationSpawnGuardCapability } from './contracts.js'
+import { MEMORY_RELAY, type MemoryRelay } from './memory/conventions.js'
 import { registerReadOnlyGuard } from './conversation-guards.js'
 import { resolveTargetConversationId } from './shared-helpers.js'
 import {
@@ -106,6 +107,9 @@ export function createBtwPlugin(options: BtwPluginOptions = {}): PluginDefinitio
         stop: () => runner.stopAll(),
       })
 
+      ctx.provide<MemoryRelay>(MEMORY_RELAY, {
+        parent: (id, input) => runner.activeQuestionParent(id, input),
+      })
       registerReadOnlyGuard(ctx, id => runner.isReadOnlyBtwConversation(id)
         ? `/btw session #${id} only allows read-only actions` : undefined)
 

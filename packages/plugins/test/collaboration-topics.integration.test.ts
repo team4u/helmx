@@ -448,4 +448,16 @@ test('cross-project topics expose only the chosen background, allow explicit ret
     await assertRejectsCode(() => bring({ targetScope }), 'discussion_scope_changed')
     await project('attach', { projectId: group, conversationId })
   }
+  const next = await project('create', { name: 'Next' })
+  const moved = { pluginId: projects, id: next.id }
+  await project('attach', { projectId: next.id, fromProjectId: id, conversationId: target })
+  const proposal = await offer({ expectedScope: scope, suggestions: [{ ...suggestions[0], targetScope: moved, targetConversationId: target }] })
+  faux.setResponses([fauxAssistantMessage('Reviewed again')])
+  await conversations.submitInput(target, 'New context', { references: [proposal.reference] })
+  await conversations.waitForIdle(target)
+  assert.deepEqual((await topics()).map(t => t.targetScope), [moved])
+  const replacement = await bring({ targetScope: moved, requestId: 'moved', text: 'New conclusion' })
+  assert.equal(replacement.conclusion?.text, 'New conclusion')
+  await project('attach', { projectId: id, fromProjectId: next.id, conversationId: target })
+  assert.deepEqual(await topics(), [saved])
 })

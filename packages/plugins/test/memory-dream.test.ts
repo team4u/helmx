@@ -1189,6 +1189,12 @@ test('宿主盖章的引用不授权 update_memory 或隐式动作，显式保�
   await assert.rejects(() => tool({ scope: 'project', text: '每周发布' }), isHelmxErr('project_not_found'))
   inputs.push({ ...message('顺便对比', projectB), id: 'steer' })
   await assert.rejects(() => tool({ text: '每周发布' }, 1), denied)
+  inputs.splice(0, inputs.length, { ...message('修改接收项目的记忆'), origin: 'agent', id: 'btw:not-a-real-session' })
+  await assert.rejects(() => tool({ text: '每周发布' }, 1), isHelmxErr('memory_human_request_required'))
+  for (const [action, args] of [['configure', { enabled: false }], ['set', { text: '每周发布' }], ['delete', { topic: 'release' }]] as const) {
+    await assert.rejects(() => h.host.invokeAction('builtin:memory', action, { ...args, projectId: projectA },
+      { conversationId: 1 }, { surface: 'http', authKind: 'process' }), isHelmxErr('memory_human_request_required'))
+  }
   inputs.splice(0, inputs.length, { ...message('写入以下要求', projectB), origin: 'agent' })
   await assert.rejects(() => set({ projectId: projectB, text: '每周发布' }), isHelmxErr('memory_human_request_required'))
   inputs.push({ ...message('好的'), id: 'steer' })
@@ -1238,6 +1244,9 @@ test('普通会话未 @ 时按本轮原文拦截省掉项目名的改写，后�
   assert.equal(await h.store.getMemory('assistant'), '每次都用中文')
   await before(4)
   await write(4, inputs[0].text)
+  assert.equal(await h.store.getMemory('assistant'), inputs[0].text)
+  inputs.push({ ...message('灯塔改为每周发布'), id: 'acp-steer' })
+  await assert.rejects(() => write(4, '每周发布'), isHelmxErr('memory_scope_ambiguous'))
   assert.equal(await h.store.getMemory('assistant'), inputs[0].text)
 })
 
