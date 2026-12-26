@@ -520,24 +520,12 @@ export function buildAcpPromptBlocksFromUsers(
   return blocks.length > 0 ? blocks : [{ type: 'text', text: '' }]
 }
 
-export type AcpTurnRouteDecision =
-  | { readonly kind: 'incremental_warm'; readonly tailUsers: UserMessage[] }
-  | { readonly kind: 'incremental_cold_resume'; readonly tailUsers: UserMessage[] }
-  | { readonly kind: 'unresumable_rebuild'; readonly prior: NonSystemMessage[]; readonly currentUsers: UserMessage[] }
-  | {
-      readonly kind: 'crash_recovery'
-      readonly canAttemptColdResume: boolean
-      readonly prefixMatched: boolean
-      readonly tailUsers: UserMessage[]
-      readonly prior: NonSystemMessage[]
-      readonly currentUsers: UserMessage[]
-    }
-  | {
-      readonly kind: 'fresh_new'
-      readonly prior: NonSystemMessage[]
-      readonly currentUsers: UserMessage[]
-      readonly reason?: 'mcp_allow_changed'
-    }
+interface AcpTurnRouteDecision {
+  kind: 'incremental_warm' | 'incremental_cold_resume' | 'unresumable_rebuild' | 'crash_recovery' | 'fresh_new'
+  resume?: AcpConversationBinding
+  tailUsers?: UserMessage[]
+  reason?: 'mcp_allow_changed'
+}
 
 export interface AcpTurnRouteInput {
   readonly binding: AcpConversationBinding | null
@@ -553,8 +541,7 @@ export interface AcpTurnRouteInput {
 /** Pure 4-case routing decision table (incremental, mismatch/fresh, unresumable rebuild, crash recovery). */
 export function decideAcpTurnRoute(input: AcpTurnRouteInput): AcpTurnRouteDecision {
   const { binding, hasWarmSlot, agentId, nodeId, cwd, mcpAllowKey, nonSystem } = input
-  const { prior, currentUsers } = splitTrailingUserMessages(nonSystem)
-  if (binding === null) return { kind: 'fresh_new', prior, currentUsers }
+  if (binding === null) return { kind: 'fresh_new' }
 
   const targetMatches = binding.agentId === agentId && binding.nodeId === nodeId && binding.cwd === cwd
   const mcpMatches = binding.mcpAllowKey === mcpAllowKey
@@ -566,24 +553,26 @@ export function decideAcpTurnRoute(input: AcpTurnRouteInput): AcpTurnRouteDecisi
     tail.every((m) => m.role === 'user') &&
     computeNonSystemPrefixHash(nonSystem, binding.syncedNonSystemCount) === binding.syncedNonSystemHash
 
-  if (binding.inFlight) {
-    return {
-      kind: 'crash_recovery',
-      canAttemptColdResume: identityMatches && (binding.resumable || binding.loadable),
-      prefixMatched: prefixMatches,
-      tailUsers: prefixMatches ? (tail as UserMessage[]) : currentUsers,
-      prior,
-      currentUsers,
-    }
-  }
-  if (!identityMatches || !prefixMatches) {
+  const resume = identityMatches && (binding.resumable || binding.loadable) ? binding : undefined
+  const tailUsers = prefixMatches ? tail as UserMessage[] : undefined
+  if (binding.inFlight) return { kind: 'crash_recovery', resume, tailUsers }
+  if (!identityMatches || !tailUsers) {
     const reason = targetMatches && prefixMatches && !mcpMatches ? 'mcp_allow_changed' : undefined
-    return { kind: 'fresh_new', prior, currentUsers, ...(reason !== undefined ? { reason } : {}) }
+    return { kind: 'fresh_new', reason }
   }
-  const tailUsers = tail as UserMessage[]
   if (hasWarmSlot) return { kind: 'incremental_warm', tailUsers }
-  if (binding.resumable || binding.loadable) return { kind: 'incremental_cold_resume', tailUsers }
-  return { kind: 'unresumable_rebuild', prior, currentUsers }
+  if (resume) return { kind: 'incremental_cold_resume', resume, tailUsers }
+  return { kind: 'unresumable_rebuild' }
+}
+
+/** A failed incremental resume hands off exactly the synced prefix. Crash rebuilds replay all trailing users. */
+export function selectTurnMessages(route: AcpTurnRouteDecision, messages: readonly NonSystemMessage[], fresh: boolean) {
+  if (route.tailUsers && (!fresh || route.kind !== 'crash_recovery')) {
+    const prior = fresh ? messages.slice(0, messages.length - route.tailUsers.length) : []
+    return { prior, currentUsers: route.tailUsers }
+  }
+  const { prior, currentUsers } = splitTrailingUserMessages(messages)
+  return { prior: fresh ? prior : [], currentUsers }
 }
 
 /** Build a concise <= 2 KiB read-only workspace change summary from unsynced archived `acp_turns`. */

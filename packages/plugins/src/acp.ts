@@ -20,7 +20,7 @@ import * as C from './acp/contracts.js'
 import { isAgentConfigDirtyForPool } from './acp/dialects.js'
 import { resolveOptionalHubUrlForNode } from './acp/mcp-config.js'
 import { AcpProcessPool } from './acp/pool.js'
-import { createAcpProvider, type AcpProviderHandle } from './acp/provider.js'
+import { createAcpProvider } from './acp/provider.js'
 import {
   ACP_RUNTIME_DOC,
   ACP_SESSION_DOC,
@@ -112,7 +112,6 @@ export function createAcpPlugin(options?: CreateAcpPluginOptions): PluginDefinit
       const writeQueue = createSerialQueue()
       let cachedAgents: C.AcpAgentConfig[] | undefined
       const unsubs: Array<() => void> = []
-      let providerHandle: AcpProviderHandle | undefined
 
       const readAgents = (): C.AcpAgentConfig[] => (cachedAgents ??= C.sanitizeAgentsDoc(agentsDoc.get()).agents)
       const getAgent = (id: string): C.AcpAgentConfig | undefined => readAgents().find((a) => a.id === id)
@@ -135,13 +134,13 @@ export function createAcpPlugin(options?: CreateAcpPluginOptions): PluginDefinit
         getAgents: readAgents,
         getAgent,
         statusDoc,
-        onSlotClosed: (slot) => providerHandle?.handleSlotClosed(slot),
+        onSlotClosed: (slot): void => docs.handleSlotClosed(slot),
         ...(options?.cancelDrainMs !== undefined ? { cancelDrainMs: options.cancelDrainMs } : {}),
         ...(options?.idleSweepIntervalMs !== undefined ? { idleSweepIntervalMs: options.idleSweepIntervalMs } : {}),
         ...(options?.probeTimeoutMs !== undefined ? { probeTimeoutMs: options.probeTimeoutMs } : {}),
       })
 
-      providerHandle = createAcpProvider({
+      const { provider, docs, syncModels, resetDispatchedGuards } = createAcpProvider({
         ctx,
         pool,
         getAgents: readAgents,
@@ -149,10 +148,9 @@ export function createAcpPlugin(options?: CreateAcpPluginOptions): PluginDefinit
         sessionDoc,
         turnsDoc,
         runtimeDoc,
-        resolveTurnRequest: (signal) => ctx.host.resolveTurnRequest(signal),
       })
 
-      ctx.provider(providerHandle.provider, {
+      ctx.provider(provider, {
         executionMode: 'agent_turn',
         disableAutoCompaction: true,
         statelessCompletionErrorCode: 'acp_stateless_completion_unsupported',
@@ -160,7 +158,7 @@ export function createAcpPlugin(options?: CreateAcpPluginOptions): PluginDefinit
       })
 
       const refreshAcpModelCatalog = async (): Promise<void> => {
-        providerHandle?.syncModels()
+        syncModels()
         if (typeof ctx.host.refreshModels !== 'function') return
         try {
           await ctx.host.refreshModels({ providers: [C.ACP_PROVIDER_ID], allowNetwork: false, force: true })
@@ -171,7 +169,7 @@ export function createAcpPlugin(options?: CreateAcpPluginOptions): PluginDefinit
       }
 
       const toSummary = (agent: C.AcpAgentConfig): C.AcpAgentSummary => {
-        const counts = pool.countsForAgent(agent.id)
+        const counts = pool.counts(agent.id)
         return { ...agent, activeExecutions: counts.active, warmIdleProcesses: counts.idle }
       }
 
@@ -192,15 +190,6 @@ export function createAcpPlugin(options?: CreateAcpPluginOptions): PluginDefinit
         const cat = existingCatalog ?? (await loadCatalogSafe())
         const model = cat?.modelTiers?.find((t) => t.id === tierId)?.model?.trim()
         return model || undefined
-      }
-
-      const isAcpModelRef = async (rawRef: string | undefined): Promise<boolean> => {
-        const trimmed = rawRef?.trim()
-        if (!trimmed) return false
-        if (C.parseAcpCanonicalModelRef(trimmed) !== undefined) return true
-        if (parseModelTierRef(trimmed) === undefined) return false
-        const concrete = await resolveConcreteModelRef(trimmed)
-        return concrete !== undefined && C.parseAcpCanonicalModelRef(concrete) !== undefined
       }
 
       const resolveEffectiveSpawnModel = async (request: AgentSpawnRequest): Promise<{ profileId: string; concreteModelRef?: string }> => {
@@ -235,21 +224,21 @@ export function createAcpPlugin(options?: CreateAcpPluginOptions): PluginDefinit
         id: 'acp-pool',
         prepare() {
           cachedAgents = C.sanitizeAgentsDoc(agentsDoc.get()).agents
-          providerHandle?.syncModels()
+          syncModels()
         },
         async start() {
           const rawAgentsDoc = agentsDoc.get()
           const sanitizedDoc = C.sanitizeAgentsDoc(rawAgentsDoc)
           cachedAgents = sanitizedDoc.agents
           if (JSON.stringify(rawAgentsDoc) !== JSON.stringify(sanitizedDoc)) await persistAgents(sanitizedDoc.agents)
-          providerHandle?.syncModels()
+          syncModels()
           await pool.start()
 
           unsubs.push(
             ctx.host.onEvent('conversation.deleted', async (payload) => {
               const convId = asDeletedConversationId(payload)
               if (convId !== undefined) {
-                providerHandle?.forgetConversation(convId)
+                docs.forgetConversation(convId)
                 await pool.handleConversationDeleted(convId)
               }
             }),
@@ -273,7 +262,7 @@ export function createAcpPlugin(options?: CreateAcpPluginOptions): PluginDefinit
               const sourceId = forkedFrom?.['conversationId']
               if (!forkedFrom || typeof sourceId !== 'number' || !Number.isSafeInteger(sourceId) || sourceId < 1) return
               const rawEntryId = forkedFrom['entryId']
-              await providerHandle?.inheritForkedTurns(convId, sourceId, typeof rawEntryId === 'number' && Number.isFinite(rawEntryId) ? rawEntryId : undefined)
+              await docs.inheritForkedTurns(convId, sourceId, typeof rawEntryId === 'number' && Number.isFinite(rawEntryId) ? rawEntryId : undefined)
             }),
             ctx.host.onEvent('conversation.entry', (payload) => {
               const entry = asConversationEntryEvent(payload)
@@ -282,17 +271,17 @@ export function createAcpPlugin(options?: CreateAcpPluginOptions): PluginDefinit
               if (entry.kind === 'pi.assistant' && rawEntry) {
                 const model0 = Array.isArray(rawEntry['model']) && isJsonObject(rawEntry['model'][0]) ? rawEntry['model'][0] : undefined
                 const responseId = typeof model0?.['responseId'] === 'string' ? model0['responseId'].trim() : ''
-                if (responseId) providerHandle?.attachAssistantEntryId(entry.conversationId, responseId, entry.entryId)
+                if (responseId) docs.attachAssistantEntryId(entry.conversationId, responseId, entry.entryId)
               } else if (entry.kind === 'pi.reset') {
-                providerHandle?.handleConversationReset(entry.conversationId)
+                docs.handleConversationReset(entry.conversationId)
               } else if (entry.kind === 'helmx.rewind') {
                 const data = rawEntry && isJsonObject(rawEntry['data']) ? rawEntry['data'] : undefined
                 const omitted = Array.isArray(data?.['omittedEntryIds'])
                   ? data['omittedEntryIds'].filter((id): id is number => typeof id === 'number' && Number.isSafeInteger(id) && id > 0)
                   : []
-                providerHandle?.handleConversationRewind(entry.conversationId, omitted)
+                docs.handleConversationRewind(entry.conversationId, omitted)
               } else if (entry.kind === 'pi.compaction') {
-                providerHandle?.invalidateConversationContextOccupancy(entry.conversationId, { clearSize: false })
+                docs.invalidateProjection(entry.conversationId, false)
               }
             }),
           )
@@ -304,7 +293,7 @@ export function createAcpPlugin(options?: CreateAcpPluginOptions): PluginDefinit
         async stop() {
           for (const unsub of unsubs.splice(0)) unsub()
           await pool.stop()
-          providerHandle?.resetDispatchedGuards()
+          resetDispatchedGuards()
           await writeQueue.drain()
           cachedAgents = undefined
         },
@@ -351,9 +340,10 @@ export function createAcpPlugin(options?: CreateAcpPluginOptions): PluginDefinit
         async (turn) => {
           const withoutHandoff = turn.sections.filter((sec) => sec.id !== C.ACP_WORKSPACE_HANDOFF_SECTION_ID)
           const hadHandoff = withoutHandoff.length !== turn.sections.length
-          const summary = await isAcpModelRef(turn.conversation.model)
+          const model = await resolveConcreteModelRef(turn.conversation.model)
+          const summary = model && C.parseAcpCanonicalModelRef(model)
             ? undefined
-            : providerHandle?.buildBeforeTurnHandoffSection(turn.conversation.id, turn.conversation)
+            : docs.buildBeforeTurnHandoffSection(turn.conversation.id, turn.conversation)
           if (summary === undefined) {
             return hadHandoff ? { action: 'transform', value: { ...turn, sections: withoutHandoff } } : { action: 'continue' }
           }
@@ -415,7 +405,10 @@ export function createAcpPlugin(options?: CreateAcpPluginOptions): PluginDefinit
       register(
         'list', true, 'List configured ACP agents and pool counts',
         SCHEMA_PRIMITIVES.emptyObject, C.ACP_LIST_OUTPUT_SCHEMA,
-        () => ({ agents: readAgents().map(toSummary), ...pool.totalCounts() }),
+        () => {
+          const { active, idle } = pool.counts()
+          return { agents: readAgents().map(toSummary), activeExecutions: active, warmIdleProcesses: idle }
+        },
       )
 
       register(

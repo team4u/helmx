@@ -23,6 +23,7 @@ import {
   buildConversationHistoryHandoff,
   computeNonSystemPrefixHash,
   decideAcpTurnRoute,
+  selectTurnMessages,
   extractNonSystemMessages,
   extractSystemSections,
   type ResolvedExternalAgentContextContribution,
@@ -131,12 +132,12 @@ describe('acp JSON-RPC 2.0 transport', () => {
       mem.pushStdout(`${JSON.stringify({ id, result })}\n`)
       if (method === 'session/prompt') mem.pipe.stdout.emit('error', new Error('stream closed in the same read'))
     })
-    const slot = await pool.openFreshSlot({
-      agent, executionId: 'conv_1', conversationId: 1, parentConversationId: 1, nodeId: 'local', cwd: process.cwd(),
-      modelOption: agent.selectedModels[0]!, dedicated: false, mcpServers: [],
+    const slot = await pool.openSlot({
+      agent, conversationId: 1, nodeId: 'local', cwd: process.cwd(),
+      modelOption: agent.selectedModels[0]!,
     })
     try {
-      await assertRejectsCode(() => pool.runSessionPrompt({ slot, agent, parentConversationId: 1, promptBlocks: [] }), 'acp_transport_error')
+      await assertRejectsCode(() => pool.runSessionPrompt({ slot, agent, promptBlocks: [] }), 'acp_transport_error')
       assert.equal(pool.getConversationSlot(1), undefined)
     } finally {
       await pool.stop()
@@ -334,8 +335,18 @@ describe('acp model whitelist, cursor routing, budgets, and read-only ask-bridge
       const route = decideAcpTurnRoute({
         ...baseBinding, binding: { ...baseBinding, inFlight }, sessionContextHash: 'changed', hasWarmSlot: true, nonSystem: ns2,
       })
-      if (inFlight) assert.ok(route.kind === 'crash_recovery' && !route.canAttemptColdResume)
+      if (inFlight) assert.ok(route.kind === 'crash_recovery' && route.resume === undefined)
       else assert.equal(route.kind, 'fresh_new')
+    }
+
+    // Only the final user input is new, but a crash rebuild needs the entire trailing run.
+    const messages = [u1, u2]
+    for (const inFlight of [false, true]) {
+      const binding = { ...baseBinding, syncedNonSystemCount: 1, syncedNonSystemHash: computeNonSystemPrefixHash(messages, 1), inFlight }
+      const route = decideAcpTurnRoute({ ...baseBinding, binding, hasWarmSlot: false, nonSystem: messages })
+      assert.equal(route.resume, binding)
+      assert.deepEqual(selectTurnMessages(route, messages, false), { prior: [], currentUsers: [u2] })
+      assert.deepEqual(selectTurnMessages(route, messages, true), inFlight ? { prior: [], currentUsers: messages } : { prior: [u1], currentUsers: [u2] })
     }
 
     const hugeMsgs = Array.from({ length: 40 }, (_, i) => i % 2 === 0

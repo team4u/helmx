@@ -28,8 +28,6 @@ export interface WakeDispatcherPorts {
   readonly onWakeupRecoveryFailed?: (groupId: string, memberName: string, fromSeq: number, toSeq: number, err: unknown) => Promise<void>
 }
 
-export type WakeDispatcher = ReturnType<typeof createWakeDispatcher>
-
 const recoveryAttemptFor = (recovery: { toSeq: number; nextAttempt: number; exhausted?: boolean } | undefined, toSeq: number): number =>
   recovery !== undefined && !recovery.exhausted && toSeq <= recovery.toSeq ? recovery.nextAttempt : 0
 

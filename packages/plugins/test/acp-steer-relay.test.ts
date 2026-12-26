@@ -4,11 +4,11 @@
 import assert from 'node:assert/strict'
 import { writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { afterEach, describe, test } from 'vitest'
+import { createMemoryDoc } from '@helmx/test-kit'
+import { describe, onTestFinished, test } from 'vitest'
 import type { Message, SimpleStreamOptions, UserMessage } from '@earendil-works/pi-ai'
 import {
   HELMX_EXTERNAL_AGENT_CONTEXT_CAPABILITY_ID,
-  type AskCreateSpec,
   type AskResult,
   type ConsumedTurnSteer,
   type ExternalAgentContextCapability,
@@ -25,11 +25,12 @@ import {
 } from '../src/acp/cursor.js'
 import { AcpProcessPool } from '../src/acp/pool.js'
 import type { AcpAgentConfig, AcpModelOption, AcpStatusDoc } from '../src/acp/contracts.js'
-import { assertRejectsCode, cleanupDir, deferred, makeTempDir, waitFor } from './helpers/plugin-test-env.js'
+import { assertRejectsCode, deferred, useTempDir, waitFor } from './helpers/plugin-test-env.js'
 import {
   FAKE_ACP_CLI_PATH,
   assistantTextOf,
   createAcpHostHarness,
+  type AcpHostHarnessOptions,
   createRealPipeProcessFactory,
   readAcpTrace,
 } from './helpers/acp-test-harness.js'
@@ -123,16 +124,15 @@ describe('ACP cursor steered turn context (<steered_turn_context>)', () => {
 })
 
 describe('AcpProcessPool.runSessionPrompt steerCancelSignal', () => {
-  const cleanups: Array<() => Promise<void> | void> = []
-  afterEach(async () => { while (cleanups.length > 0) await cleanups.pop()!() })
-
-  async function makePool(opts?: { cancelDrainMs?: number; env?: Record<string, string> }) {
-    const tmp = await makeTempDir('acp-pool-steer-')
+  async function makePool(mode?: string, cancelDrainMs = 300, waitOnCancel = false) {
+    const tmp = useTempDir({ onTestFinished }, 'acp-pool-steer-')
+    const stateFile = join(tmp, 'state.json')
     const pipes = createRealPipeProcessFactory()
-    let statusVal: AcpStatusDoc = { byAgent: {} }
     const agent: AcpAgentConfig = {
       id: 'fake-steer', name: 'Fake Steer', enabled: true, defaultNodeId: 'local',
-      command: process.execPath, args: [FAKE_ACP_CLI_PATH], env: opts?.env ?? {},
+      command: process.execPath, args: [FAKE_ACP_CLI_PATH],
+      env: mode ? { FAKE_ACP_STATE_FILE: stateFile, FAKE_ACP_STEER_GATE_MODE: mode,
+        ...(waitOnCancel ? { FAKE_ACP_CANCEL_RELEASE_FILE: join(tmp, 'cancel-release.txt') } : {}) } : {},
       secretEnvKeys: [], approvalMode: 'auto', maxConcurrentSessions: 2, idleTimeoutSec: 300,
       selectedModels: [{ id: 'fake-model-1', displayName: 'Fake Model 1' }],
     }
@@ -143,27 +143,25 @@ describe('AcpProcessPool.runSessionPrompt steerCancelSignal', () => {
       } as never,
       getAgents: () => [agent],
       getAgent: (id) => (id === agent.id ? agent : undefined),
-      statusDoc: { get: () => statusVal, set: (v: AcpStatusDoc) => { statusVal = v }, flush: async () => {} } as never,
-      cancelDrainMs: opts?.cancelDrainMs ?? 300,
+      statusDoc: createMemoryDoc<AcpStatusDoc>({ byAgent: {} }) as never,
+      cancelDrainMs,
     })
+    onTestFinished(async () => { await pool.stop(); await pipes.cleanupAll() })
     await pool.start()
-    cleanups.push(async () => { await pool.stop(); pipes.cleanupAll(); await cleanupDir(tmp) })
-    const openSlot = (convId: number) => pool.openFreshSlot({
-      agent, executionId: `conv_${convId}`, conversationId: convId, parentConversationId: convId,
-      nodeId: 'local', cwd: tmp, modelOption: agent.selectedModels[0]!, dedicated: false, mcpServers: [],
+    const openSlot = (convId: number) => pool.openSlot({
+      agent, conversationId: convId,
+      nodeId: 'local', cwd: tmp, modelOption: agent.selectedModels[0]!,
     })
-    return { tmp, pool, agent, openSlot }
+    return { stateFile, pool, agent, openSlot }
   }
 
   test.each([
     { mode: 'fast', id: 1, text: 'initial slow task', cancelDrainMs: 1000, survives: true },
     { mode: 'hang', id: 2, text: 'hung task', cancelDrainMs: 150, survives: false },
   ])('session/cancel ($mode) leaves slotSurvived=$survives', async ({ mode, id, text, cancelDrainMs, survives }) => {
-    const stateFile = join(await makeTempDir(`acp-pool-${mode}-`), 'state.json')
-    cleanups.push(() => cleanupDir(join(stateFile, '..')))
-    const { pool, agent, openSlot } = await makePool({ cancelDrainMs, env: { FAKE_ACP_STATE_FILE: stateFile, FAKE_ACP_STEER_GATE_MODE: mode } })
+    const { pool, agent, openSlot, stateFile } = await makePool(mode, cancelDrainMs)
     const slot = await openSlot(id)
-    const turn = { slot, agent, parentConversationId: id }
+    const turn = { slot, agent }
     const steerCancel = new AbortController()
     const run = pool.runSessionPrompt({ ...turn, promptBlocks: [{ type: 'text', text }], steerCancelSignal: steerCancel.signal })
     await waitEvent(stateFile, 'session/prompt')
@@ -173,7 +171,7 @@ describe('AcpProcessPool.runSessionPrompt steerCancelSignal', () => {
     assert.equal(res.cancelledForSteer, true)
     assert.equal(res.slotSurvived, survives)
     assert.equal(slot.transport.isClosed, !survives)
-    if (!survives) return assert.equal(pool.getSlot(`conv_${id}`), undefined)
+    if (!survives) return assert.equal(pool.getConversationSlot(id), undefined)
     assert.ok(res.text.includes('PRE_STEER_PARTIAL_1'))
     assert.equal(slot.status, 'idle')
     const next = await pool.runSessionPrompt({ ...turn, promptBlocks: [{ type: 'text', text: 'steered follow-on instruction' }] })
@@ -186,7 +184,7 @@ describe('AcpProcessPool.runSessionPrompt steerCancelSignal', () => {
     const slot = await openSlot(3)
     let dispatched = false
     await assertRejectsCode(() => pool.runSessionPrompt({
-      slot, agent, promptBlocks: [{ type: 'text', text: 'Do not send' }], parentConversationId: 3,
+      slot, agent, promptBlocks: [{ type: 'text', text: 'Do not send' }],
       signal: AbortSignal.abort(), onPromptDispatched: () => { dispatched = true },
     }), 'aborted')
     assert.equal(dispatched, false)
@@ -205,19 +203,13 @@ describe('AcpProcessPool.runSessionPrompt steerCancelSignal', () => {
   })
 
   test('external hard signal abort wins over an in-progress steer cancel drain and throws aborted', async () => {
-    const dir = await makeTempDir('acp-pool-abort-')
-    cleanups.push(() => cleanupDir(dir))
-    const stateFile = join(dir, 'state.json')
-    const { pool, agent, openSlot } = await makePool({
-      cancelDrainMs: 250,
-      env: { FAKE_ACP_STATE_FILE: stateFile, FAKE_ACP_STEER_GATE_MODE: 'fast', FAKE_ACP_CANCEL_RELEASE_FILE: join(dir, 'cancel-release.txt') },
-    })
+    const { pool, agent, openSlot, stateFile } = await makePool('fast', 250, true)
     const slot = await openSlot(3)
 
     const externalAbort = new AbortController()
     const steerCancel = new AbortController()
     const run = pool.runSessionPrompt({
-      slot, agent, promptBlocks: [{ type: 'text', text: 'abort during steer drain' }], parentConversationId: 3,
+      slot, agent, promptBlocks: [{ type: 'text', text: 'abort during steer drain' }],
       signal: externalAbort.signal, steerCancelSignal: steerCancel.signal,
     })
     await waitEvent(stateFile, 'session/prompt')
@@ -231,62 +223,40 @@ describe('AcpProcessPool.runSessionPrompt steerCancelSignal', () => {
 })
 
 describe('builtin:acp provider in-run steer relay loop', () => {
-  const cleanups: Array<() => Promise<void> | void> = []
-  afterEach(async () => { while (cleanups.length > 0) await cleanups.pop()!() })
-
   const THINK_MODELS: AcpModelOption[] = [
     { id: 'fake-model-1', displayName: 'Fake Model 1', thinkingOptionId: 'thought_level', supportedThinkingValues: ['low', 'medium', 'high'] },
   ]
 
-  async function setupHarness(opts?: {
-    cancelDrainMs?: number
-    onAsk?: (spec: AskCreateSpec) => Promise<AskResult>
-    isReadOnly?: () => boolean
-    extraPlugins?: readonly PluginDefinition[]
-  }) {
+  async function setupHarness({ cancelDrainMs = 500, ...options }: AcpHostHarnessOptions & { cancelDrainMs?: number } = {}) {
     const h = await createAcpHostHarness({
-      prefix: 'acp-provider-steer-',
-      pluginOpts: { cancelDrainMs: opts?.cancelDrainMs ?? 500 },
-      onAsk: opts?.onAsk,
-      isReadOnly: opts?.isReadOnly,
-      extraPlugins: opts?.extraPlugins,
-      reconcile: false,
+      ...options, t: { onTestFinished }, prefix: 'acp-provider-steer-', pluginOpts: { cancelDrainMs }, reconcile: false,
     })
-    cleanups.push(h.dispose)
-
-    const save = (id: string, env: Record<string, string>, approvalMode: 'auto' | 'ask' = 'auto', selectedModels: AcpModelOption[] = [{ id: 'fake-model-1', displayName: 'Fake Model 1' }]) =>
-      h.saveAgent({ id, name: `Agent ${id}`, env, approvalMode, maxConcurrentSessions: 2, selectedModels })
-
-    const startTurn = (input: {
-      agentId: string; modelId?: string; messages: Message[]
-      steerSim?: ReturnType<typeof createSteerQueueSim>; controller?: AbortController
-      reasoning?: SimpleStreamOptions['reasoning']; syncConversationModel?: boolean
-    }) => h.startProviderStream({
-      agentId: input.agentId, modelId: input.modelId, messages: input.messages,
-      steerHooks: input.steerSim?.hooks, controller: input.controller,
-      reasoning: input.reasoning, syncConversationModel: input.syncConversationModel !== false,
-    })
-
-    async function startSteeredTurn(agentId: string, entryId: number, content: string, env: Record<string, string> = {}) {
+    async function startSteeredTurn(
+      agentId: string, entryId: number, content: string, env: Record<string, string> = {},
+      options: { reasoning?: SimpleStreamOptions['reasoning']; syncConversationModel?: boolean; timestamp?: number; ask?: boolean } = {},
+    ) {
       const stateFile = join(h.tmp, `${agentId}.json`)
-      await save(agentId, { FAKE_ACP_STATE_FILE: stateFile, FAKE_ACP_STEER_GATE_MODE: 'fast', ...env })
+      await h.saveAgent({
+        id: agentId, name: `Agent ${agentId}`, maxConcurrentSessions: 2,
+        selectedModels: options.reasoning ? THINK_MODELS : [{ id: 'fake-model-1', displayName: 'Fake Model 1' }],
+        approvalMode: options.ask ? 'ask' : 'auto',
+        env: { FAKE_ACP_STATE_FILE: stateFile, ...(options.ask ? {} : { FAKE_ACP_STEER_GATE_MODE: 'fast' }), ...env },
+      })
       const steerSim = createSteerQueueSim(entryId)
-      const turn = startTurn({ agentId, messages: [{ role: 'user', content, timestamp: 1000 }], steerSim })
+      const initial: UserMessage = { role: 'user', content, timestamp: options.timestamp ?? 1000 }
+      const turn = h.startProviderStream({
+        agentId, messages: [initial], steerHooks: steerSim.hooks,
+        reasoning: options.reasoning, syncConversationModel: options.syncConversationModel !== false,
+      })
       await waitEvent(stateFile, 'session/prompt')
-      return { ...turn, stateFile, steerSim }
+      return { ...turn, stateFile, steerSim, initial }
     }
-    return { ...h, save, startTurn, startSteeredTurn }
+    return { ...h, startSteeredTurn }
   }
 
   test('mid-turn steer keeps warm slot, anchors live+archived steeredInputs, preserves cumulative tools, and next turn hits incremental_warm', async () => {
     const h = await setupHarness()
-    const stateFile = join(h.tmp, 'warm-steer.json')
-    await h.save('warm', { FAKE_ACP_STATE_FILE: stateFile, FAKE_ACP_STEER_GATE_MODE: 'fast' })
-
-    const steerSim = createSteerQueueSim(301)
-    const initialUser: UserMessage = { role: 'user', content: 'original task alpha', timestamp: 1000 }
-    const { stream } = h.startTurn({ agentId: 'warm', messages: [initialUser], steerSim })
-
+    const { stateFile, steerSim, stream, initial: initialUser } = await h.startSteeredTurn('warm', 301, 'original task alpha')
     await waitFor(() => h.getRuntime()?.activeTurn?.status === 'running' && (h.getRuntime()?.activeTurn?.toolSteps.length ?? 0) >= 1)
     steerSim.enqueue('pivot to beta right now')
 
@@ -331,7 +301,7 @@ describe('builtin:acp provider in-run steer relay loop', () => {
     assert.equal(binding.syncedNonSystemCount, 3)
 
     const steeredUser: UserMessage = { role: 'user', content: 'pivot to beta right now', timestamp: steerSim.consumedAll[0]!.timestamp }
-    const turn2Msg = await h.startTurn({ agentId: 'warm', messages: [initialUser, steeredUser, finalMsg, { role: 'user', content: 'third normal turn', timestamp: 5000 }] }).stream.result()
+    const turn2Msg = await h.startProviderStream({ agentId: 'warm', syncConversationModel: true, messages: [initialUser, steeredUser, finalMsg, { role: 'user', content: 'third normal turn', timestamp: 5000 }] }).stream.result()
     assert.equal(turn2Msg.stopReason, 'stop')
 
     const evs2 = readAcpTrace(stateFile)
@@ -423,10 +393,9 @@ describe('builtin:acp provider in-run steer relay loop', () => {
     const askDeferred = deferred<AskResult>()
     let askCreated = false
     const h1 = await setupHarness({ onAsk: async () => { askCreated = true; return askDeferred.promise } })
-    const f1 = join(h1.tmp, 'ask.json')
-    await h1.save('ask-agent', { FAKE_ACP_STATE_FILE: f1, FAKE_ACP_PERMISSION: '1', FAKE_ACP_PERMISSION_ON_TURN: '1' }, 'ask')
-    const s1 = createSteerQueueSim(701)
-    const { stream: st1 } = h1.startTurn({ agentId: 'ask-agent', messages: [{ role: 'user', content: 'write risky file', timestamp: 1000 }], steerSim: s1 })
+    const { stateFile: f1, stream: st1, steerSim: s1 } = await h1.startSteeredTurn('ask-agent', 701, 'write risky file', {
+      FAKE_ACP_PERMISSION: '1', FAKE_ACP_PERMISSION_ON_TURN: '1',
+    }, { ask: true })
     await waitFor(() => askCreated && h1.getRuntime()?.activeTurn?.status === 'awaiting_ask')
     askDeferred.resolve({ id: 'ask-1', status: 'superseded', answers: {} })
     s1.enqueue('stop editing, just explain the design')
@@ -459,16 +428,8 @@ describe('builtin:acp provider in-run steer relay loop', () => {
       { id: 'switch-llm', targetModel: 'openai/gpt-5', steerText: 'finish this on ordinary LLM', checkTool: false },
     ]) {
       const h = await setupHarness()
-      const stateFile = join(h.tmp, `${tc.id}.json`)
-      await h.save(tc.id, { FAKE_ACP_STATE_FILE: stateFile, FAKE_ACP_STEER_GATE_MODE: 'fast' })
-      const steerSim = createSteerQueueSim(1001)
-      const { stream } = h.startTurn({ agentId: tc.id, messages: [{ role: 'user', content: `start ${tc.id}`, timestamp: 1000 }], steerSim })
-
-      if (tc.checkTool) {
-        await waitFor(() => h.getRuntime()?.activeTurn?.status === 'running' && (h.getRuntime()?.activeTurn?.toolSteps.length ?? 0) >= 1)
-      } else {
-        await waitEvent(stateFile, 'session/prompt')
-      }
+      const { stateFile, steerSim, stream } = await h.startSteeredTurn(tc.id, 1001, `start ${tc.id}`)
+      if (tc.checkTool) await waitFor(() => h.getRuntime()?.activeTurn?.status === 'running' && (h.getRuntime()?.activeTurn?.toolSteps.length ?? 0) >= 1)
       h.setConversation({ model: tc.targetModel })
       steerSim.enqueue(tc.steerText)
 
@@ -501,13 +462,10 @@ describe('builtin:acp provider in-run steer relay loop', () => {
     { id: 'think-hung', mode: 'hang', entryId: 1301, text: 'hung low thinking', steer: 'recover on fresh slot with high thinking', sessions: 2 },
   ])('mid-turn thinkingLevel change applies on $id', async ({ id, mode, entryId, text, steer, sessions }) => {
     const h = await setupHarness(mode === 'hang' ? { cancelDrainMs: 180 } : {})
-    const file = join(h.tmp, `${id}.json`)
-    const env: Record<string, string> = { FAKE_ACP_STATE_FILE: file, FAKE_ACP_STEER_GATE_MODE: mode }
-    if (mode === 'hang') env['FAKE_ACP_HANG_ONCE_FILE'] = join(h.tmp, 'th-hang.flag')
-    await h.save(id, env, 'auto', THINK_MODELS)
-    const steerSim = createSteerQueueSim(entryId)
-    const { stream } = h.startTurn({ agentId: id, messages: [{ role: 'user', content: text, timestamp: 1000 }], steerSim, reasoning: 'low' })
-    await waitEvent(file, 'session/prompt')
+    const { stateFile: file, steerSim, stream } = await h.startSteeredTurn(id, entryId, text, {
+      FAKE_ACP_STEER_GATE_MODE: mode,
+      ...(mode === 'hang' ? { FAKE_ACP_HANG_ONCE_FILE: join(h.tmp, 'th-hang.flag') } : {}),
+    }, { reasoning: 'low' })
     h.setConversation({ model: `acp/${id}/fake-model-1`, thinkingLevel: 'high' })
     steerSim.enqueue(steer)
 
@@ -537,14 +495,11 @@ describe('builtin:acp provider in-run steer relay loop', () => {
         })
       },
     }] })
-    const file = join(h.tmp, 'steer-session.json')
     const gate = join(h.tmp, 'already-steered')
     const agentId = 'session-banner'
-    await h.save(agentId, { FAKE_ACP_STATE_FILE: file, FAKE_ACP_STEER_GATE_MODE: 'fast', FAKE_ACP_HANG_ONCE_FILE: gate })
-    const steerSim = createSteerQueueSim()
-    const initial: UserMessage = { role: 'user', content: 'initial task', timestamp: 1 }
-    const { stream } = h.startTurn({ agentId, messages: [initial], steerSim })
-    await waitEvent(file, 'session/prompt')
+    const { stateFile: file, initial, steerSim, stream } = await h.startSteeredTurn(agentId, 200, 'initial task', {
+      FAKE_ACP_HANG_ONCE_FILE: gate,
+    }, { timestamp: 1 })
     const first = h.getBinding()!
     assert.ok(first.inFlight)
     banner = 'NEW_BANNER'
@@ -568,12 +523,8 @@ describe('builtin:acp provider in-run steer relay loop', () => {
   test('empty conversation model treats model as unchanged; steer relay recomputes turn_constraint live without repeating session_open', async () => {
     // 1) Empty summary model
     const h1 = await setupHarness()
-    const f1 = join(h1.tmp, 'empty-sum.json')
-    await h1.save('empty-sum', { FAKE_ACP_STATE_FILE: f1, FAKE_ACP_STEER_GATE_MODE: 'fast' })
     h1.setConversation({ model: '', thinkingLevel: '' })
-    const s1 = createSteerQueueSim(1401)
-    const { stream: st1 } = h1.startTurn({ agentId: 'empty-sum', messages: [{ role: 'user', content: 'empty summary model', timestamp: 1000 }], steerSim: s1, syncConversationModel: false })
-    await waitEvent(f1, 'session/prompt')
+    const { stream: st1, steerSim: s1 } = await h1.startSteeredTurn('empty-sum', 1401, 'empty summary model', {}, { syncConversationModel: false })
     s1.enqueue('relay normally with empty summary')
     const msg1 = await st1.result()
     assert.equal(msg1.stopReason, 'stop')
