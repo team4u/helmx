@@ -5,7 +5,7 @@
 import * as React from 'react'
 import { createPortal } from 'react-dom'
 import {
-  Fragment, useCallback, useEffect, useId, useImperativeHandle, useMemo, useRef, useState,
+  Fragment, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState,
   type AriaAttributes, type CSSProperties, type ChangeEvent, type ClipboardEvent,
   type DragEvent, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent,
   type ReactNode,
@@ -17,40 +17,33 @@ import { joinClass } from '../join-class.js'
 import { resolveLocalizedText, useUiLocale } from '../ui-locale-context.js'
 import { Button, IconButton } from './Button.js'
 import { useFieldControlProps } from './field-context.js'
-import { Input, Textarea } from './Input.js'
+import { Textarea } from './Input.js'
 import { isImeComposingEvent } from './primitive-helpers.js'
 import { useWysiwygEditor } from './markdown-editor/use-wysiwyg-editor.js'
 import { LoadingState } from './FeedbackPrimitives.js'
 import { composeMarkdownWithFrontmatter, extractMarkdownFrontmatter } from './markdown-frontmatter-model.js'
-import { Popover, PopoverAnchor, PopoverContent, PopoverPortal, PopoverTrigger } from './Popover.js'
+import { EditorLinkPopover, type EditorLinkTarget } from './markdown-editor/EditorLinkPopover.js'
+import { useEditorCompletions } from './markdown-editor/use-editor-completions.js'
+import { useEditorFind } from './markdown-editor/use-editor-find.js'
 import { SegmentedControl } from './Tabs.js'
 import { TemplateSlotBuilderPopover, TemplateSlotQuickPick } from './TemplateSlotInserter.js'
 import { MarkdownSlashMenu } from './MarkdownSlashMenu.js'
 import { MarkdownFindBar } from './MarkdownFindBar.js'
-import type { CompletionPopoverMeasurable, CompletionPopoverRectLike } from './CompletionPopoverShell.js'
 import { CodeLanguagePicker } from './CodeLanguagePicker.js'
-import { useArrowItemNavigation, usePopoverOptions } from './roving-nav.js'
-import { SelectionAskBar, type SelectionAskAction, type SelectionAnchorRect } from './SelectionAskBar.js'
+import { isPlainNavKey, useArrowItemNavigation } from './roving-nav.js'
+import { SelectionAskBar, type SelectionAskAction } from './SelectionAskBar.js'
 import { useSelectionAsk, type SelectionAskExtracted } from './use-selection-ask.js'
 import {
-  BLOCK_TOOLBAR_GROUPS, EMPTY_ACTIVE_STATE, EMPTY_FIND_MATCH_STATE, INLINE_ACTIONS, MARKDOWN_EDITOR_COPY, MARKDOWN_TOOLBAR_GROUPS, MARKDOWN_TOOLBAR_LINK_SHORTCUT,
-  buildPresetQuickToken, extractSlashCommandQuery, filterMarkdownSlashCommands,
-  filterTemplateSlotPresets, formatMarkdownToolbarTooltip, hasTrailingDoubleBraceTrigger,
-  isStrictModModifier, resolveEditorShortcutKeyLower,
-  type MarkdownEditorCopyKey, type MarkdownEditorSlashCommand, type MarkdownSlashCommandSpec, type MarkdownToolbarItemSpec,
+  BLOCK_TOOLBAR_GROUPS, EMPTY_ACTIVE_STATE, INLINE_ACTIONS, MARKDOWN_EDITOR_COPY, MARKDOWN_TOOLBAR_GROUPS, MARKDOWN_TOOLBAR_LINK_SHORTCUT,
+  formatMarkdownToolbarTooltip, type MarkdownEditorCopyKey, type MarkdownEditorSlashCommand, type MarkdownToolbarItemSpec,
 } from './markdown-editor/config.js'
-import {
-  extractFindSeedFromSelection, findClosestMatchIndex, findLiteralRangesInText,
-  replaceAllInPlainText, stepMatchIndex, type TextMatchRange,
-} from './markdown-editor/find-replace.js'
 import { applyInlineMarkToSource, applyLinkToSource, resolveEditorKeyIntent } from './markdown-editor/keymap.js'
 import { useMarkdownEditorHost } from './markdown-editor/host-context.js'
 import type {
   CodeBlockLabels, CodeLanguagePickerRequest, GitHubAlertLabels,
   MarkdownEditorActiveState, MarkdownEditorCursorContext, MarkdownEditorFocusPoint,
   MarkdownEditorFocusPointOptions, MarkdownEditorLoader, MarkdownEditorResolvedImage,
-  MarkdownFindMatchState, MarkdownFindQuery, MarkdownHardBreakStyle,
-  MarkdownWysiwygEditorInstance,
+  MarkdownHardBreakStyle, MarkdownWysiwygEditorInstance,
 } from './markdown-editor/loader.js'
 
 export type MarkdownEditorVariant = 'document' | 'field' | 'composer'
@@ -216,24 +209,8 @@ function computeSourceCursorContext(text: string, selectionStart: number, select
   }
 }
 
-const isPlainEscape = (e: { key: string; metaKey: boolean; ctrlKey: boolean; altKey: boolean; shiftKey: boolean }): boolean =>
-  e.key === 'Escape' && !e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey
-
 const hasDraggedFiles = (dt: DataTransfer | null): boolean =>
   Boolean(dt && ((dt.files && dt.files.length > 0) || (dt.types && Array.from(dt.types).includes('Files'))))
-
-function interceptListMenuKey(
-  event: KeyboardEvent, nav: ReturnType<typeof usePopoverOptions>, onEscape: () => void,
-): boolean {
-  if (event.isComposing || event.keyCode === 229 || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return false
-  if (event.key === 'ArrowDown' || event.key === 'ArrowUp' || event.key === 'Home' || event.key === 'End' || event.key === 'Enter') {
-    nav.onKeyDown(event)
-    return true
-  }
-  if (event.key === 'Tab' && nav.activeIndex >= 0) { nav.pickActive(); event.preventDefault(); return true }
-  if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); onEscape(); return true }
-  return false
-}
 
 export const MarkdownEditor = React.forwardRef<MarkdownEditorHandle, MarkdownEditorProps>(
   function MarkdownEditor(props, ref) {
@@ -278,51 +255,28 @@ export const MarkdownEditor = React.forwardRef<MarkdownEditorHandle, MarkdownEdi
     const [fallbackError, setFallbackError] = useState<string | null>(null)
     const effectiveMode: MarkdownEditorMode = forceSourceFallback ? 'source' : !allowSourceMode && fallbackError === null ? 'wysiwyg' : (controlledMode ?? uncontrolledMode)
 
-    const [linkOpen, setLinkOpen] = useState(false)
-    const [linkDraft, setLinkDraft] = useState('')
-    const [linkTextDraft, setLinkTextDraft] = useState('')
-    const [findOpen, setFindOpen] = useState(false)
-    const [replaceExpanded, setReplaceExpanded] = useState(false)
-    const [find, setFind] = useState<MarkdownFindQuery>({ query: '', matchCase: false })
-    const [wysiwygFindMatch, setWysiwygFindMatch] = useState<MarkdownFindMatchState>(EMPTY_FIND_MATCH_STATE)
-    const [sourceFindActiveIndex, setSourceFindActiveIndex] = useState(-1)
-    const [builderOpen, setBuilderOpen] = useState(false)
+    const [linkTarget, setLinkTarget] = useState<EditorLinkTarget | null>(null)
     const [codeLangPicker, setCodeLangPicker] = useState<CodeLanguagePickerRequest | null>(null)
-    const [quickPickOpen, setQuickPickOpen] = useState(false)
-    const [slashQuery, setSlashQuery] = useState<string | null>(null)
-    const slashOpen = slashQuery !== null
     const [portalContainer, setPortalContainer] = useState<HTMLDivElement | null>(null)
     const [internalUploadingCount, setInternalUploadingCount] = useState(0)
     const [isDragOver, setIsDragOver] = useState(false)
 
-    const linkInputId = useId(), linkTextInputId = useId()
     const surfaceAnchorRef = useRef<HTMLDivElement | null>(null)
     const fileInputRef = useRef<HTMLInputElement | null>(null)
     const sourceTextareaRef = useRef<HTMLTextAreaElement | null>(null)
     const frontmatterTextareaRef = useRef<HTMLTextAreaElement | null>(null)
-    const findInputRef = useRef<HTMLInputElement | null>(null)
-    const replaceInputRef = useRef<HTMLInputElement | null>(null)
+    const sourceSelectionRef = useRef({ start: value.length, end: value.length })
 
     const initRuntime = () => {
       const { frontmatter, body } = parseEditorFrontmatter(value, supportsFrontmatter)
       return {
         frontmatter, bodyValue: body,
-        sourceSelection: { start: value.length, end: value.length },
         dragDepth: 0,
         pendingFocus: null as { pos?: 'start' | 'end' } | null,
         lastEmittedValue: null as string | null,
         prevSyncedValue: value,
         prevSyncedMode: effectiveMode,
         prevSupportsFrontmatter: supportsFrontmatter,
-        linkInitialText: '',
-        quickPickOpen: false,
-        quickPickDismissedPrefix: null as string | null,
-        slashQuery: null as string | null,
-        slashDismissedPrefix: null as string | null,
-        lastSlashCaretRect: null as CompletionPopoverRectLike | null,
-        composing: false,
-        linkAnchorRect: null as SelectionAnchorRect | null,
-        find,
       }
     }
     const runtimeRef = useRef<ReturnType<typeof initRuntime> | null>(null)
@@ -352,16 +306,16 @@ export const MarkdownEditor = React.forwardRef<MarkdownEditorHandle, MarkdownEdi
       // Serialization strips trailing YAML newlines. Keep the local draft intact while the runtime loads.
       readBody: () => rt.bodyValue,
       onRequestCodeLanguagePicker: req => { if (canEdit) setCodeLangPicker(req) },
-      onRequestLinkPopover: () => openLinkPopover(!linkOpen),
-      onRequestFind: openFindBar,
-      onFindMatchChange: setWysiwygFindMatch,
+      onRequestLinkPopover: () => openLinkPopover(!linkTarget),
+      onRequestFind: options => find.openFind(options),
+      onFindMatchChange: state => find.onFindMatchChange(state),
       onUserMarkdownChange: body => {
         rt.bodyValue = body
         emitValueChange(composeEditorMarkdown(rt.frontmatter, body))
-        if (editorRef.current) syncMenus(editorRef.current.getCursorContext(), !rt.composing)
+        if (editorRef.current) completions.sync(editorRef.current.getCursorContext(), 'edit')
       },
       onCursorContextChange: ctx => {
-        syncMenus(ctx, false)
+        completions.sync(ctx, 'selection')
         onCursorContextChange?.(ctx)
       },
       onKeyDown: (event, ctx) => interceptEditorKey(event, ctx, 'wysiwyg'),
@@ -372,7 +326,7 @@ export const MarkdownEditor = React.forwardRef<MarkdownEditorHandle, MarkdownEdi
           rt.pendingFocus = null
           instance.focus(pos)
         }
-        if (findOpen && rt.find.query !== '') setWysiwygFindMatch(instance.setFindQuery({ ...rt.find, reveal: false }))
+        find.onReady(instance)
         props.onReady?.()
       },
       onError: error => {
@@ -382,21 +336,10 @@ export const MarkdownEditor = React.forwardRef<MarkdownEditorHandle, MarkdownEdi
       },
     })
 
-    const visibleSlotPresets = useMemo(() => filterTemplateSlotPresets(templateSlotFormats), [templateSlotFormats])
-    const slashOptions = useMemo(() => ({ allowUpload: onUploadFiles !== undefined, additionalCommands: additionalSlashCommands }), [onUploadFiles, additionalSlashCommands])
-    const visibleSlashItems = useMemo(() => filterMarkdownSlashCommands(slashQuery ?? '', slashOptions), [slashQuery, slashOptions])
-    const sourceFindMatches = useMemo(() => (findOpen && effectiveMode === 'source' ? findLiteralRangesInText(value, find.query, find.matchCase) : []), [findOpen, effectiveMode, value, find])
-    const effectiveSourceActiveIndex = useMemo(() => {
-      if (sourceFindMatches.length === 0) return -1
-      return sourceFindActiveIndex >= 0 && sourceFindActiveIndex < sourceFindMatches.length
-        ? sourceFindActiveIndex
-        : findClosestMatchIndex(sourceFindMatches, rt.sourceSelection.start, 1)
-    }, [sourceFindMatches, sourceFindActiveIndex, rt])
-
     const latest = {
-      props, value, effectiveMode, editorLoading, canEdit, showToolbar,
+      props, value, effectiveMode, editorLoading, canEdit,
       supportsFrontmatter, allowSourceMode, forceSourceFallback, controlledMode,
-      openFindBar, openLinkPopover, syncMenus,
+      openFindBar: (opts?: { replace?: boolean }): boolean => find.openFind(opts), openLinkPopover,
     }
     const latestRef = useRef(latest)
     latestRef.current = latest
@@ -404,8 +347,8 @@ export const MarkdownEditor = React.forwardRef<MarkdownEditorHandle, MarkdownEdi
     const currentEditor = useCallback(() => latestRef.current.effectiveMode === 'wysiwyg' ? editorRef.current : null, [])
     const sourceSelection = useCallback(() => {
       const ta = sourceTextareaRef.current
-      return ta ? { start: ta.selectionStart, end: ta.selectionEnd } : rt.sourceSelection
-    }, [rt])
+      return ta ? { start: ta.selectionStart, end: ta.selectionEnd } : sourceSelectionRef.current
+    }, [])
 
     const syncFrontmatterState = useCallback((nextFm: FrontmatterEditorState): void => {
       rt.frontmatter = nextFm
@@ -434,7 +377,7 @@ export const MarkdownEditor = React.forwardRef<MarkdownEditorHandle, MarkdownEdi
 
     const commitSourceTextEdit = useCallback((nextValue: string, start: number, end: number, opts?: { focus?: boolean; trackEmitted?: boolean }): void => {
       const ta = sourceTextareaRef.current
-      rt.sourceSelection = { start, end }
+      sourceSelectionRef.current = { start, end }
       emitValueChange(nextValue, opts?.trackEmitted !== false)
       if (ta !== null) {
         queueMicrotask(() => {
@@ -445,7 +388,7 @@ export const MarkdownEditor = React.forwardRef<MarkdownEditorHandle, MarkdownEdi
           } catch { /* ignore */ }
         })
       }
-    }, [emitValueChange, rt])
+    }, [emitValueChange])
 
     // Shared keymap parity for Source mode: Mod+B / Mod+I / Mod+Alt+X / Mod+E / Mod+Shift+K edit Markdown syntax directly.
     const applySourceMarkdownShortcut = (ta: HTMLTextAreaElement, intent: ReturnType<typeof resolveEditorKeyIntent>): boolean => {
@@ -488,10 +431,28 @@ export const MarkdownEditor = React.forwardRef<MarkdownEditorHandle, MarkdownEdi
         if (pos === 'start' || pos === 'end') {
           const offset = pos === 'start' ? 0 : ta.value.length
           ta.setSelectionRange(offset, offset)
-          rt.sourceSelection = { start: offset, end: offset }
+          sourceSelectionRef.current = { start: offset, end: offset }
         }
       } catch { /* ignore */ }
     }, [rt])
+
+    const getCursorContext = useCallback((): MarkdownEditorCursorContext => {
+      const editor = currentEditor()
+      if (editor) return editor.getCursorContext()
+      const { start, end } = sourceSelection()
+      return computeSourceCursorContext(latestRef.current.value, start, end)
+    }, [currentEditor, sourceSelection])
+
+    const find = useEditorFind({
+      enabled: findReplaceEnabled, canEdit, source: effectiveMode === 'source', editorRef,
+      sourceRef: sourceTextareaRef, selectionRef: sourceSelectionRef, value, readValue: () => latestRef.current.value,
+      onChange: emitValueChange, onOpen: () => setLinkTarget(null), focusEditor,
+    })
+    const completions = useEditorCompletions({
+      source: effectiveMode === 'source', slots: canEdit && enableTemplateSlotInserter, slash: canEdit && slashCommandsEnabled,
+      formats: templateSlotFormats, commands: additionalSlashCommands, upload: onUploadFiles ? triggerFileUpload : undefined,
+      editorRef, surfaceRef: surfaceAnchorRef, getCursorContext, replaceBeforeCursor: replaceBeforeCursorImpl,
+    })
 
     useImperativeHandle(ref, (): MarkdownEditorHandle => ({
       focus: focusEditor,
@@ -504,12 +465,7 @@ export const MarkdownEditor = React.forwardRef<MarkdownEditorHandle, MarkdownEdi
         try { ta.focus({ preventScroll: true }); return true } catch { try { ta.focus(); return true } catch { return false } }
       },
       selectDomRange: range => !latestRef.current.editorLoading && (currentEditor()?.selectDomRange(range) ?? false),
-      getCursorContext: () => {
-        const editor = currentEditor()
-        if (editor) return editor.getCursorContext()
-        const { start, end } = sourceSelection()
-        return computeSourceCursorContext(latestRef.current.value, start, end)
-      },
+      getCursorContext,
       replaceBeforeCursor: replaceBeforeCursorImpl,
       insertText: insertTextImpl,
       insertImage: (attrs) => {
@@ -558,12 +514,14 @@ export const MarkdownEditor = React.forwardRef<MarkdownEditorHandle, MarkdownEdi
       getMarkdown: () => latestRef.current.effectiveMode === 'wysiwyg' && editorRef.current
         ? composeEditorMarkdown(rt.frontmatter, editorRef.current.getMarkdown())
         : latestRef.current.value,
-    }), [commitSourceTextEdit, currentEditor, sourceSelection, emitValueChange, focusEditor, insertTextImpl, syncMarkdown, replaceBeforeCursorImpl, rt, setMode, syncFrontmatterState])
+    }), [commitSourceTextEdit, currentEditor, sourceSelection, emitValueChange, focusEditor, getCursorContext, insertTextImpl, syncMarkdown, replaceBeforeCursorImpl, rt, setMode, syncFrontmatterState])
 
     // ---- Shared selection bar: inline formatting + "Ask AI" over the WYSIWYG text selection ----
 
-    const selectionBarEnabled = enableSelectionBar && effectiveMode === 'wysiwyg' && !editorLoading && !linkOpen && !slashOpen
-      && !quickPickOpen && codeLangPicker === null && (canEdit || onAskSelection !== undefined)
+    const linkEnabled = canEdit && showToolbar && effectiveMode === 'wysiwyg' && !editorLoading
+    if (!linkEnabled && linkTarget) setLinkTarget(null)
+    const selectionBarEnabled = enableSelectionBar && effectiveMode === 'wysiwyg' && !editorLoading && !linkTarget && !completions.open
+      && codeLangPicker === null && (canEdit || onAskSelection !== undefined)
     const extractWysiwygSelection = useCallback((_container: HTMLElement, selection: Selection, range: Range): SelectionAskExtracted<string> | null => {
       const prose = hostRef.current?.querySelector<HTMLElement>('.helmx-md-prosemirror')
       if (!prose || !prose.contains(range.startContainer) || !prose.contains(range.endContainer)) return null
@@ -596,131 +554,24 @@ export const MarkdownEditor = React.forwardRef<MarkdownEditorHandle, MarkdownEdi
     }, [collapseWysiwygSelection, selectionAsk.clear])
     const dismissSelectionBar = useCallback((): void => { selectionAsk.clear(false); collapseWysiwygSelection() }, [collapseWysiwygSelection, selectionAsk.clear])
 
-    const linkVirtualAnchorRef = useRef<{ getBoundingClientRect: () => DOMRect } | null>(null)
-    if (linkVirtualAnchorRef.current === null) {
-      linkVirtualAnchorRef.current = {
-        getBoundingClientRect: () => {
-          const anchor = rt.linkAnchorRect, box = surfaceAnchorRef.current?.getBoundingClientRect?.()
-          const width = anchor?.width ?? 1, height = anchor?.height ?? 20
-          const left = anchor?.left ?? (box !== undefined ? box.left + 8 : 0), top = anchor?.top ?? (box !== undefined ? box.top + 4 : 0)
-          return { x: left, y: top, top, left, right: left + width, bottom: top + height, width, height, toJSON: () => ({}) } as DOMRect
-        },
+    function openLinkPopover(open: boolean): boolean {
+      if (!open) {
+        setLinkTarget(null)
+        return true
       }
-    }
-
-    // ---- Template slot `{{` quick-pick & `/` slash-command menu ----
-
-    function closeQuickPick(dismissPrefix: string | null = null) {
-      rt.quickPickOpen = false
-      rt.quickPickDismissedPrefix = dismissPrefix
-      setQuickPickOpen(false)
-    }
-    const quickPickNav = usePopoverOptions(visibleSlotPresets.length + 1, quickPickOpen && enableTemplateSlotInserter, index => {
-      const preset = visibleSlotPresets[index]
-      if (!preset && index !== visibleSlotPresets.length) return
-      closeQuickPick()
-      replaceBeforeCursorImpl(2, preset ? buildPresetQuickToken(preset) : '')
-      if (!preset) setBuilderOpen(true)
-    })
-
-    const closeSlashMenu = useCallback(() => {
-      rt.slashQuery = null
-      rt.lastSlashCaretRect = null
-      setSlashQuery(null)
-    }, [rt])
-    const dismissSlashMenu = () => {
-      if (rt.slashQuery !== null) rt.slashDismissedPrefix = `/${rt.slashQuery}`
-      closeSlashMenu()
-    }
-
-    const readLiveCaretRect = (): CompletionPopoverRectLike | null => {
-      const sel = typeof window !== 'undefined' ? window.getSelection?.() : null
-      if (!sel || sel.rangeCount === 0) return null
-      const range = sel.getRangeAt(0), container = surfaceAnchorRef.current
-      if (container && (!range.commonAncestorContainer || !container.contains(range.commonAncestorContainer))) return null
-      const r = range.getBoundingClientRect?.()
-      return r && (r.top !== 0 || r.left !== 0 || r.height !== 0)
-        ? { top: r.top, left: r.left, bottom: r.bottom, right: r.right, width: r.width, height: r.height } : null
-    }
-
-    const slashAnchorRef = useRef<CompletionPopoverMeasurable | null>(null)
-    if (slashAnchorRef.current === null) {
-      slashAnchorRef.current = {
-        getBoundingClientRect: () => {
-          const live = readLiveCaretRect()
-          if (live) { rt.lastSlashCaretRect = live; return live }
-          if (rt.lastSlashCaretRect) return rt.lastSlashCaretRect
-          const box = surfaceAnchorRef.current?.getBoundingClientRect?.()
-          if (box && (box.width > 0 || box.height > 0 || box.top !== 0 || box.left !== 0)) {
-            const top = box.top + 36, left = box.left + 12
-            return { top, left, bottom: top + 20, right: left + 1, width: 1, height: 20 }
-          }
-          return { top: 0, left: 0, bottom: 20, right: 1, width: 1, height: 20 }
-        },
-      }
-    }
-    if (surfaceAnchorRef.current) slashAnchorRef.current.contextElement = surfaceAnchorRef.current
-
-    const handlePickSlashCommand = (item: MarkdownSlashCommandSpec): void => {
-      const deleteChars = (rt.slashQuery?.length ?? 0) + 1
-      rt.slashDismissedPrefix = null
-      closeSlashMenu()
-      const inst = editorRef.current
-      if (!inst) return
-      inst.replaceBeforeCursor(deleteChars, '')
-      if (item.onSelect !== undefined) item.onSelect()
-      else if (item.id === 'table') inst.insertTable()
-      else if (item.alertKind !== undefined) inst.insertAlert(item.alertKind)
-      else if (item.id === 'mermaid') inst.insertCodeBlock('mermaid')
-      else if (item.id === 'code-block') inst.insertCodeBlockWithLanguagePicker()
-      else if (item.id === 'upload') triggerFileUpload()
-    }
-
-    const slashNav = usePopoverOptions(visibleSlashItems.length, slashOpen && slashCommandsEnabled && visibleSlashItems.length > 0, index => {
-      const item = visibleSlashItems[index]
-      if (item) handlePickSlashCommand(item)
-    }, 0, `${visibleSlashItems.length}:${slashQuery}`)
-
-    function syncMenus(ctx: MarkdownEditorCursorContext, allowOpen: boolean, source = false): void {
-      const { textBeforeCursor: prefix, textAfterCursor } = ctx
-      if (!enableTemplateSlotInserter || !canEdit || ctx.hasSelection) {
-        if (rt.quickPickOpen) closeQuickPick(rt.quickPickDismissedPrefix)
-      } else if (!hasTrailingDoubleBraceTrigger(prefix, textAfterCursor)) {
-        rt.quickPickDismissedPrefix = null
-        if (rt.quickPickOpen) closeQuickPick()
-      } else if (allowOpen && rt.quickPickDismissedPrefix !== prefix) {
-        rt.quickPickOpen = true
-        setQuickPickOpen(true)
-      }
-      if (source) return
-      const enabled = slashCommandsEnabled && canEdit && effectiveMode === 'wysiwyg'
-      const query = enabled ? extractSlashCommandQuery(ctx) : null
-      if (query === null || !filterMarkdownSlashCommands(query, slashOptions).length) {
-        if (enabled && query === null) rt.slashDismissedPrefix = null
-        if (rt.slashQuery !== null) closeSlashMenu()
-      } else if (rt.slashQuery !== null || (allowOpen && rt.slashDismissedPrefix !== prefix)) {
-        rt.lastSlashCaretRect = readLiveCaretRect() ?? rt.lastSlashCaretRect
-        rt.slashQuery = query
-        setSlashQuery(query)
-      }
-    }
-
-    function interceptMenuKey(event: KeyboardEvent, ctx: MarkdownEditorCursorContext, source = false): boolean {
-      if (!source && rt.slashQuery !== null && slashCommandsEnabled && visibleSlashItems.length) {
-        if (interceptListMenuKey(event, slashNav, () => {
-          rt.slashDismissedPrefix = ctx.textBeforeCursor
-          closeSlashMenu()
-        })) return true
-      }
-      return rt.quickPickOpen && enableTemplateSlotInserter && interceptListMenuKey(event, quickPickNav, () => closeQuickPick(ctx.textBeforeCursor))
+      const editor = editorRef.current
+      if (!linkEnabled || !editor) return false
+      const { href, text } = editor.getLinkContext()
+      setLinkTarget({ href: href ?? editor.getActiveState().linkHref ?? '', text, anchor: selectionAsk.anchorRect })
+      return true
     }
 
     function interceptEditorKey(event: KeyboardEvent, ctx: MarkdownEditorCursorContext, mode: MarkdownEditorMode): boolean {
-      if (interceptMenuKey(event, ctx, mode === 'source')) return true
-      if (findOpen && isPlainEscape(event)) {
+      if (completions.onKeyDown(event, ctx)) return true
+      if (find.bar.open && event.key === 'Escape' && isPlainNavKey(event)) {
         event.preventDefault()
         event.stopPropagation()
-        closeFindBar()
+        find.bar.onClose()
         return true
       }
       return onEditorKeyDown?.(event, { ...ctx, mode }) === true || event.defaultPrevented
@@ -728,8 +579,6 @@ export const MarkdownEditor = React.forwardRef<MarkdownEditorHandle, MarkdownEdi
 
     // ---- Controlled value & UI synchronization ----
 
-    useEffect(() => { if (!slashCommandsEnabled || !canEdit || effectiveMode !== 'wysiwyg') closeSlashMenu() }, [slashCommandsEnabled, canEdit, effectiveMode, closeSlashMenu])
-    useEffect(() => { if (!enableTemplateSlotInserter || !canEdit) { setQuickPickOpen(false); setBuilderOpen(false) } }, [enableTemplateSlotInserter, canEdit])
     useEffect(() => { if (effectiveMode !== 'wysiwyg' || !canEdit) setCodeLangPicker(null) }, [effectiveMode, canEdit])
     useEffect(() => {
       if (effectiveMode !== 'wysiwyg' || !resolvedControlId || typeof document === 'undefined') return
@@ -757,85 +606,7 @@ export const MarkdownEditor = React.forwardRef<MarkdownEditorHandle, MarkdownEdi
       }
     })
 
-    // ---- Find & Replace ----
-
-    const focusFindInput = (target: 'find' | 'replace'): void => {
-      if (target === 'replace') setReplaceExpanded(true)
-      const run = () => { const el = target === 'replace' ? replaceInputRef.current : findInputRef.current; if (el) { el.focus(); try { el.select() } catch { /* ignore */ } } }
-      if (typeof queueMicrotask === 'function') queueMicrotask(run); else setTimeout(run, 0)
-    }
-    const selectSourceMatch = (ranges: readonly TextMatchRange[], index: number): void => {
-      setSourceFindActiveIndex(index)
-      const match = ranges[index]
-      if (!match) return
-      rt.sourceSelection = { start: match.from, end: match.to }
-      try { sourceTextareaRef.current?.setSelectionRange(match.from, match.to) } catch { /* ignore */ }
-    }
-    function search(change: Partial<MarkdownFindQuery>) {
-      rt.find = { ...rt.find, ...change }
-      const { query, matchCase } = rt.find
-      setFind(rt.find)
-      const editor = currentEditor()
-      if (editor) {
-        if (!query && change.query !== undefined) editor.clearFind()
-        setWysiwygFindMatch(query ? editor.setFindQuery({ query, matchCase, reveal: true }) : EMPTY_FIND_MATCH_STATE)
-      } else {
-        const ranges = findLiteralRangesInText(latestRef.current.value, query, matchCase)
-        selectSourceMatch(ranges, findClosestMatchIndex(ranges, rt.sourceSelection.start))
-      }
-    }
-    function openFindBar(opts?: { replace?: boolean }): boolean {
-      if (!findReplaceEnabled) return false
-      const wantReplace = opts?.replace === true && canEdit
-      const ta = sourceTextareaRef.current
-      const selected = currentEditor()?.getSelectedText() ?? (ta ? ta.value.slice(ta.selectionStart, ta.selectionEnd) : '')
-      const query = extractFindSeedFromSelection(selected) || rt.find.query
-      setLinkOpen(false)
-      setFindOpen(true)
-      if (wantReplace) setReplaceExpanded(true)
-      search({ query })
-      focusFindInput(wantReplace && query ? 'replace' : 'find')
-      return true
-    }
-    function closeFindBar(): void { setFindOpen(false); setWysiwygFindMatch(EMPTY_FIND_MATCH_STATE); setSourceFindActiveIndex(-1); editorRef.current?.clearFind(); focusEditor() }
-
-    function step(dir: 1 | -1) {
-      const editor = currentEditor()
-      if (editor) return setWysiwygFindMatch(dir === 1 ? editor.findNextMatch() : editor.findPrevMatch())
-      const ranges = sourceRanges()
-      selectSourceMatch(ranges, stepMatchIndex(ranges.length, effectiveSourceActiveIndex, dir))
-    }
-    function sourceRanges() {
-      const current = latestRef.current.value
-      // Imperative edits can precede React's controlled-value render.
-      return current === value && rt.find === find && effectiveMode === 'source' ? sourceFindMatches
-        : findLiteralRangesInText(current, rt.find.query, rt.find.matchCase)
-    }
-    function replace(replacement: string, all: boolean) {
-      const { query, matchCase } = rt.find
-      if (!canEdit || !query) return
-      const editor = currentEditor()
-      if (editor) return setWysiwygFindMatch(all ? editor.replaceAllMatches(replacement).state : editor.replaceCurrentMatch(replacement))
-      const text = latestRef.current.value
-      let next: string
-      let anchor = 0
-      if (all) {
-        const result = replaceAllInPlainText(text, query, replacement, matchCase)
-        if (!result.count) return
-        next = result.nextText
-      } else {
-        const ranges = sourceRanges()
-        const target = ranges[effectiveSourceActiveIndex] ?? ranges[0]
-        if (!target) return
-        next = text.slice(0, target.from) + replacement + text.slice(target.to)
-        anchor = target.from + replacement.length
-      }
-      emitValueChange(next, effectiveMode === 'source')
-      const remaining = findLiteralRangesInText(next, query, matchCase)
-      selectSourceMatch(remaining, findClosestMatchIndex(remaining, anchor))
-    }
-
-    // ---- Source, Frontmatter, Root, Link Popover & File Upload handlers ----
+    // ---- Source, Frontmatter, Root & File Upload handlers ----
 
     // Shared keymap: the same intents the WYSIWYG runtime resolves, applied to toolbar inputs, Source and frontmatter.
     const handleSharedShortcuts = (event: ReactKeyboardEvent<HTMLElement>, allowFind: boolean): boolean => {
@@ -843,23 +614,23 @@ export const MarkdownEditor = React.forwardRef<MarkdownEditorHandle, MarkdownEdi
       if (intent === 'save' && latestRef.current.props.onSave) {
         event.preventDefault(); event.stopPropagation(); latestRef.current.props.onSave(); return true
       }
-      if (allowFind && findReplaceEnabled && (intent === 'find' || intent === 'replace')) {
+      if (allowFind && (intent === 'find' || intent === 'replace') && find.openFind({ replace: intent === 'replace' })) {
         event.preventDefault()
         event.stopPropagation()
-        return openFindBar({ replace: intent === 'replace' })
+        return true
       }
       return false
     }
 
     const recordSourceSelection = (ta: HTMLTextAreaElement): MarkdownEditorCursorContext => {
       const start = ta.selectionStart ?? ta.value.length, end = ta.selectionEnd ?? start
-      rt.sourceSelection = { start, end }
+      sourceSelectionRef.current = { start, end }
       return computeSourceCursorContext(ta.value, start, end)
     }
 
     const syncSourceSelection = (event: React.SyntheticEvent<HTMLTextAreaElement>) => {
       const ctx = recordSourceSelection(event.currentTarget)
-      syncMenus(ctx, false, true)
+      completions.sync(ctx, 'selection')
       onCursorContextChange?.(ctx)
     }
 
@@ -875,39 +646,13 @@ export const MarkdownEditor = React.forwardRef<MarkdownEditorHandle, MarkdownEdi
       emitValueChange(composeEditorMarkdown(nextFm, editorRef.current ? editorRef.current.getMarkdown() : rt.bodyValue))
     }
 
-    const syncLinkDraftsFromEditor = (): void => {
-      const linkCtx = editorRef.current?.getLinkContext()
-      setLinkDraft(linkCtx?.href ?? editorRef.current?.getActiveState().linkHref ?? '')
-      const initialText = linkCtx?.text ?? ''
-      setLinkTextDraft(initialText); rt.linkInitialText = initialText
-    }
-    function openLinkPopover(nextOpen: boolean): boolean {
-      if (!latestRef.current.canEdit || !latestRef.current.showToolbar || latestRef.current.effectiveMode !== 'wysiwyg') return false
-      // Remember where the selection sits so a toolbar-less (`blocks`) layout can anchor the form to the text.
-      rt.linkAnchorRect = selectionAsk.anchorRect
-      setLinkOpen(nextOpen); if (nextOpen) syncLinkDraftsFromEditor(); return true
-    }
-    const applyLink = (): void => {
-      const trimmedText = linkTextDraft.trim()
-      editorRef.current?.setLink(linkDraft, { text: trimmedText, replaceText: trimmedText !== rt.linkInitialText.trim() })
-      setLinkOpen(false)
-    }
-    const handleLinkKeyDown = (event: ReactKeyboardEvent<HTMLInputElement>): void => {
-      // Safari reports keyCode 229 (not isComposing) for the Enter that confirms an IME candidate.
-      if (isImeComposingEvent(event)) return
-      if (event.key === 'Enter') { event.preventDefault(); applyLink() }
-      else if (event.key === 'Escape' || (isStrictModModifier(event) && event.shiftKey && !event.altKey && resolveEditorShortcutKeyLower(event) === 'k')) {
-        event.preventDefault(); event.stopPropagation(); setLinkOpen(false); editorRef.current?.focus()
-      }
-    }
-
     const dispatchFilesUpload = async (files: File[]): Promise<void> => {
       const uploader = latestRef.current.props.onUploadFiles
       if (!uploader || !latestRef.current.canEdit || files.length === 0) return
       setInternalUploadingCount((c) => c + 1)
       try { await uploader(files) } finally { setInternalUploadingCount((c) => Math.max(0, c - 1)) }
     }
-    const triggerFileUpload = (): void => { if (latestRef.current.canEdit && latestRef.current.props.onUploadFiles) fileInputRef.current?.click() }
+    function triggerFileUpload(): void { if (latestRef.current.canEdit && latestRef.current.props.onUploadFiles) fileInputRef.current?.click() }
     const handlePaste = (event: ClipboardEvent<HTMLElement>): void => {
       if (!canEdit || !onUploadFiles || !event.clipboardData) return
       const images = Array.from(event.clipboardData.files ?? []).filter((f) => f.type.startsWith('image/'))
@@ -943,12 +688,6 @@ export const MarkdownEditor = React.forwardRef<MarkdownEditorHandle, MarkdownEdi
     const preventFocusLoss = (e: ReactMouseEvent<HTMLButtonElement>): void => e.preventDefault()
     const isUploading = externalUploading || internalUploadingCount > 0
     const toolbarDisabled = !canEdit || (effectiveMode === 'wysiwyg' && editorLoading)
-    const activeFindMatchState: MarkdownFindMatchState = effectiveMode === 'source'
-      ? { count: sourceFindMatches.length, activeIndex: effectiveSourceActiveIndex }
-      : wysiwygFindMatch
-    const trimmedLinkDraft = linkDraft.trim()
-    const canOpenLinkDraft = trimmedLinkDraft !== '' && (onLinkClick !== undefined || /^https?:\/\//i.test(trimmedLinkDraft))
-
     const toolbarNav = useArrowItemNavigation<HTMLDivElement>({
       itemSelector: '.helmx-md-toolbar-controls button, .helmx-md-toolbar-actions button',
       orientation: 'horizontal', roving: true, enabled: showToolbar,
@@ -971,48 +710,12 @@ export const MarkdownEditor = React.forwardRef<MarkdownEditorHandle, MarkdownEdi
       className,
     )
 
-    const linkPopover = (anchor: ReactNode): ReactNode => (
-      <Popover open={linkOpen} onOpenChange={(open) => { setLinkOpen(open); if (open) syncLinkDraftsFromEditor() }}>
-        {anchor}
-        <PopoverPortal container={portalContainer}>
-          <PopoverContent
-            portalled={false} align="start" sideOffset={6} className="helmx-md-link-popover"
-            onCloseAutoFocus={(e) => { e.preventDefault(); editorRef.current?.focus() }}
-          >
-            <label className="helmx-md-link-label" htmlFor={linkInputId}>{t('linkUrlLabel')}</label>
-            <Input id={linkInputId} size="sm" mono value={linkDraft} placeholder={t('linkUrlPlaceholder')} onChange={(e) => setLinkDraft(e.target.value)} onKeyDown={handleLinkKeyDown} />
-            <label className="helmx-md-link-label" htmlFor={linkTextInputId}>{t('linkTextLabel')}</label>
-            <Input id={linkTextInputId} size="sm" value={linkTextDraft} placeholder={t('linkTextPlaceholder')} onChange={(e) => setLinkTextDraft(e.target.value)} onKeyDown={handleLinkKeyDown} />
-            <div className="helmx-md-link-actions">
-              {canOpenLinkDraft ? (
-                <IconButton
-                  variant="ghost" size="xs" icon="external-link" label={t('linkOpen')}
-                  onClick={(e) => {
-                    if (onLinkClick) { onLinkClick(trimmedLinkDraft, e.nativeEvent); setLinkOpen(false) }
-                    else if (/^https?:\/\//i.test(trimmedLinkDraft) && typeof window !== 'undefined') { window.open(trimmedLinkDraft, '_blank', 'noopener,noreferrer'); setLinkOpen(false) }
-                  }}
-                />
-              ) : null}
-              <span className="helmx-md-link-actions-spacer" aria-hidden="true" />
-              {activeState.linkHref !== null ? (
-                <Button variant="ghost" size="xs" onClick={() => { editorRef.current?.setLink(''); setLinkDraft(''); setLinkTextDraft(''); rt.linkInitialText = ''; setLinkOpen(false) }}>
-                  {t('linkRemove')}
-                </Button>
-              ) : null}
-              <Button variant="primary" size="xs" onClick={applyLink}>{t('linkApply')}</Button>
-            </div>
-          </PopoverContent>
-        </PopoverPortal>
-      </Popover>
-    )
-    const linkToolbarTrigger = (
-      <PopoverTrigger asChild>
-        <IconButton
-          variant="ghost" size="xs" icon="link" label={t('link')}
-          title={formatMarkdownToolbarTooltip(t('link'), MARKDOWN_TOOLBAR_LINK_SHORTCUT)}
-          active={activeState.linkHref !== null} disabled={toolbarDisabled}
-        />
-      </PopoverTrigger>
+    const linkPopover = (
+      <EditorLinkPopover
+        key="link" target={linkTarget} onOpenChange={openLinkPopover} active={activeState.linkHref !== null}
+        editorRef={editorRef} portalContainer={portalContainer} disabled={toolbarDisabled} t={t} onLinkClick={onLinkClick}
+        surfaceRef={toolbarLayout === 'blocks' ? surfaceAnchorRef : undefined}
+      />
     )
 
     const uploadButton = onUploadFiles !== undefined ? (
@@ -1025,7 +728,7 @@ export const MarkdownEditor = React.forwardRef<MarkdownEditorHandle, MarkdownEdi
         {index > 0 ? <span className="helmx-md-toolbar-sep" aria-hidden="true" /> : null}
         <div className="helmx-md-toolbar-group">
           {items.map(item => {
-            if ('kind' in item) return item.kind === 'upload' ? uploadButton : <Fragment key="link">{linkPopover(linkToolbarTrigger)}</Fragment>
+            if ('kind' in item) return item.kind === 'upload' ? uploadButton : linkPopover
             const label = t(item.labelKey)
             return (
               <IconButton
@@ -1043,9 +746,9 @@ export const MarkdownEditor = React.forwardRef<MarkdownEditorHandle, MarkdownEdi
 
     const slotBuilderPopover = enableTemplateSlotInserter ? (
       <TemplateSlotBuilderPopover
-        open={builderOpen} onOpenChange={setBuilderOpen} disabled={showToolbar ? toolbarDisabled : !canEdit}
-        showTriggerButton={showToolbar} allowedFormats={templateSlotFormats} portalContainer={portalContainer}
-        onInsertToken={insertTextImpl} onCancelFocusEditor={() => focusEditor()}
+        {...completions.builder} disabled={showToolbar ? toolbarDisabled : !canEdit}
+        showTriggerButton={showToolbar} portalContainer={portalContainer}
+        onInsertToken={insertTextImpl} onCancelFocusEditor={focusEditor}
       />
     ) : null
 
@@ -1056,15 +759,7 @@ export const MarkdownEditor = React.forwardRef<MarkdownEditorHandle, MarkdownEdi
         style={rootStyle}
         data-variant={variant}
         data-mode={effectiveMode}
-        onKeyDown={(e) => { if (!e.defaultPrevented && !e.nativeEvent.isComposing && e.keyCode !== 229) handleSharedShortcuts(e, true) }}
-        onCompositionStart={() => { rt.composing = true }}
-        onCompositionEnd={() => {
-          rt.composing = false
-          // The final IME transaction may land before compositionend; re-run the menu triggers once more.
-          queueMicrotask(() => {
-            if (editorRef.current && latestRef.current.effectiveMode === 'wysiwyg') latestRef.current.syncMenus(editorRef.current.getCursorContext(), true)
-          })
-        }}
+        onKeyDown={(e) => { if (!e.defaultPrevented && !isImeComposingEvent(e)) handleSharedShortcuts(e, true) }}
         onPaste={handlePaste}
         onDragEnter={(e) => handleDrag('enter', e)}
         onDragOver={(e) => handleDrag('over', e)}
@@ -1099,10 +794,7 @@ export const MarkdownEditor = React.forwardRef<MarkdownEditorHandle, MarkdownEdi
                   size="sm" aria-label={t('modeSwitchLabel')} value={effectiveMode} items={modeItems} disabled={disabled || forceSourceFallback}
                   onValueChange={(next) => {
                     if ((next !== 'wysiwyg' && next !== 'source') || next === effectiveMode) return
-                    setLinkOpen(false); closeQuickPick(null)
-                    if (next === 'source') editorRef.current?.clearFind()
-                    else if (forceSourceFallback) return
-                    else setFallbackError(null)
+                    if (next === 'wysiwyg') setFallbackError(null)
                     setMode(next)
                   }}
                 />
@@ -1112,16 +804,11 @@ export const MarkdownEditor = React.forwardRef<MarkdownEditorHandle, MarkdownEdi
           </div>
         ) : slotBuilderPopover}
         {/* `blocks` layout has no link trigger; anchor the same form to the selection (or the surface top) instead. */}
-        {showToolbar && effectiveMode === 'wysiwyg' && toolbarLayout === 'blocks' ? linkPopover(<PopoverAnchor virtualRef={linkVirtualAnchorRef} />) : null}
+        {showToolbar && effectiveMode === 'wysiwyg' && toolbarLayout === 'blocks' ? linkPopover : null}
 
-        <MarkdownFindBar
-          open={findReplaceEnabled && findOpen} canEdit={canEdit} t={t} {...find} {...activeFindMatchState}
-          findInputRef={findInputRef} replaceInputRef={replaceInputRef} focus={focusFindInput}
-          expanded={replaceExpanded} collapse={() => setReplaceExpanded(false)}
-          search={search} step={step} replace={replace} onClose={closeFindBar}
-        />
+        <MarkdownFindBar t={t} {...find.bar} />
 
-        {showToolbar && !findOpen && effectiveMode === 'wysiwyg' && canEdit && activeState.table !== null ? (
+        {showToolbar && !find.bar.open && effectiveMode === 'wysiwyg' && canEdit && activeState.table !== null ? (
           <div className="helmx-md-table-bar" role="toolbar" aria-label={t('tableToolbarLabel')} data-md-table-bar="true">
             {TABLE_BAR_GROUPS.map(renderToolbarGroup)}
           </div>
@@ -1181,7 +868,7 @@ export const MarkdownEditor = React.forwardRef<MarkdownEditorHandle, MarkdownEdi
                     onChange={(e) => commitFrontmatterChange({ ...rt.frontmatter, rawYaml: e.target.value })}
                     onKeyDown={(event) => {
                       const native = event.nativeEvent
-                      if (native.isComposing || event.keyCode === 229) return
+                      if (isImeComposingEvent(event)) return
                       const ta = event.currentTarget
                       if (event.key === 'ArrowDown' && !event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey && ta.selectionStart === ta.value.length && ta.selectionEnd === ta.value.length) {
                         event.preventDefault(); focusEditor('start'); return
@@ -1198,7 +885,7 @@ export const MarkdownEditor = React.forwardRef<MarkdownEditorHandle, MarkdownEdi
                 </div>
               ) : null}
               {editorLoading ? <div className="helmx-md-loading">{loadingContent ?? <LoadingState label={t('loadingEditor')} />}</div> : null}
-              <div ref={hostRef} className={editorLoading ? 'helmx-md-host helmx-md-host--hidden' : 'helmx-md-host'} />
+              <div ref={hostRef} {...completions.composition} className={editorLoading ? 'helmx-md-host helmx-md-host--hidden' : 'helmx-md-host'} />
             </div>
           ) : (
             <Textarea
@@ -1207,17 +894,16 @@ export const MarkdownEditor = React.forwardRef<MarkdownEditorHandle, MarkdownEdi
               aria-label={ariaLabelProp ?? (resolvedControlId === undefined ? t('sourceTextareaLabel') : undefined)}
               aria-describedby={resolvedDescribedBy} placeholder={placeholder} disabled={disabled} readOnly={readOnly}
               rows={minRows} className="helmx-md-source-textarea" value={value}
-              onCompositionStart={() => { rt.composing = true }}
-              onCompositionEnd={() => { rt.composing = false }}
+              {...completions.composition}
               onChange={(e) => {
                 const ctx = recordSourceSelection(e.target)
                 emitValueChange(e.target.value)
-                syncMenus(ctx, !rt.composing, true)
+                completions.sync(ctx, 'edit')
                 onCursorContextChange?.(ctx)
               }}
               onKeyDown={(event) => {
                 const native = event.nativeEvent
-                if (native.isComposing || event.keyCode === 229) return
+                if (isImeComposingEvent(event)) return
                 const ctx = recordSourceSelection(event.currentTarget)
                 if (interceptEditorKey(native, ctx, 'source')) {
                   event.preventDefault(); event.stopPropagation(); return
@@ -1231,14 +917,8 @@ export const MarkdownEditor = React.forwardRef<MarkdownEditorHandle, MarkdownEdi
             />
           )}
 
-          {slashCommandsEnabled ? (
-            <MarkdownSlashMenu
-              open={slashOpen} query={slashQuery ?? ''} items={visibleSlashItems} nav={slashNav}
-              anchor={slashAnchorRef.current} inputRef={surfaceAnchorRef} onClose={dismissSlashMenu}
-            />
-          ) : null}
-
-          {enableTemplateSlotInserter && quickPickOpen && <TemplateSlotQuickPick nav={quickPickNav} presets={visibleSlotPresets} />}
+          {completions.slashMenu && <MarkdownSlashMenu {...completions.slashMenu} />}
+          {completions.quickPick && <TemplateSlotQuickPick {...completions.quickPick} />}
 
           <CodeLanguagePicker
             open={codeLangPicker !== null} anchorEl={codeLangPicker?.anchorEl ?? null}
