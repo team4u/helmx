@@ -346,11 +346,11 @@ export function useStandbySend(input: {
       },
       notifyError: (title, err, conversationId) => pushNotice({ type: 'notification', level: 'error', title, body: errorText(err), ...(conversationId !== undefined ? { target: { kind: 'conversation', conversationId } } : {}) }),
       notifySentInBackground: (conversationId) => pushNotice({ type: 'notification', level: 'info', title: t('composer.standby.sentInBackgroundTitle'), body: t('composer.standby.sentInBackgroundBody', { id: conversationId }), target: { kind: 'conversation', conversationId } }),
-      navigateToConversation: (conversationId) => openTarget({ kind: 'conversation', conversationId }, {
+      navigateToConversation: purpose?.isDialogOpen ? purpose.onAccepted : (conversationId) => openTarget({ kind: 'conversation', conversationId }, {
         tabMode: 'pinned', ...(viewingPanel() === 'split' && { split: true }),
         ...(embedded ? { history: 'push' } : { history: 'replace', replaceTarget: target }),
       }),
-      isStillViewing: () => viewingPanel() !== null,
+      isStillViewing: purpose?.isDialogOpen ?? (() => viewingPanel() !== null),
       onCreated: uiState && ((createdProfileId) => recordLastCreatedProfile(uiState, createdProfileId)),
       onSubmitted: ({ conversationId, text, references }) => {
         const current = getStandbyDraft(draftKey)
@@ -358,9 +358,15 @@ export function useStandbySend(input: {
           if (!current.uneditedPrefill && !current.templateSession) draftPersistence.writeSavedDraft(scopeKey, current)
         } else draftPersistence.clearSavedDraft(scopeKey)
         draftPersistence.recordInputHistory(scopeKey, text, references)
-        purpose?.onAccepted(conversationId)
+        if (!purpose?.isDialogOpen) purpose?.onAccepted(conversationId)
       },
-    }, t, modelDefaultEnv, modelPreflight, profile)
+    }, t, modelDefaultEnv, modelPreflight, profile).finally(() => {
+      // A send owns the draft until settlement, even if the source tab is closed.
+      if (purpose?.isDialogOpen && !purpose.isDialogOpen()) {
+        clearStandbyDraft(draftKey)
+        uiState?.evictScope(scopeKey)
+      }
+    })
   }
 
   const submitDraft = useStableCallback(() => {

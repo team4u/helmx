@@ -5,7 +5,7 @@
 import { createContext, useContext, type ComponentType, type MouseEvent, type ReactElement, type ReactNode } from 'react'
 import type { CardVariant } from '@helmx/ui'
 import type {
-  ActionManifest, AskSpec, CloseScreenOptions, ComposerController, ConversationDetail, ConversationLive,
+  ActionManifest, AskSpec, CloseScreenOptions, ComposerController, ContextReference, ConversationDetail, ConversationLive,
   ConversationScopeTarget, ConversationSummary, DraftScope, HelmxLocale, HostModelsSlice, HostNodesSlice,
   HostProfilesSlice, LocaleTranslator, ModelProvidersRefreshResult, NodeDirectoryListing, OpenAgentStandbyOptions,
   OpenScreenOptions, PluginNotifyOptions, PluginSlotContributionSpec, UiNoticeLevel, UsePluginsResult, WhenBusy,
@@ -175,7 +175,23 @@ export interface GroupActivityProps {
   children: (counts: { needsAttention: number; running: number; attention: readonly GroupAttentionItem[] } | undefined) => ReactNode
 }
 
+export interface ConversationDraftInput {
+  profileId: string
+  nodeId?: string
+  cwd?: string
+  draftScope?: DraftScope
+  text: string
+  references: ContextReference[]
+}
+
+export interface ConversationDraftProps {
+  initial?: ConversationDraftInput
+  onAccepted: (conversationId: number) => void
+  children: (editor: ReactNode, sending: boolean) => ReactNode
+}
+
 export interface PluginClientRenderPort {
+  conversationDraft: ComponentType<ConversationDraftProps>
   groupActivity: ComponentType<GroupActivityProps & { pluginId: string }>
   groupComposer: ComponentType<{ draftScope: DraftScope; isSplit: boolean; purpose?: GroupComposerPurpose }>
   conversationPane: ComponentType<{ conversationId: number; entryId?: number; staged: boolean }>

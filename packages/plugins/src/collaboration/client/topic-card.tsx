@@ -142,7 +142,7 @@ function Conclusion({ topic }: { topic: DiscussionTopic }) {
   return query.data ? <ToolDetailText text={query.data.text} /> : <PluginQueryState query={query} />
 }
 
-function Artifacts({ conversationId, revision, close }: { conversationId: number; revision: CollaborationRevision; close: () => void }) {
+export function Artifacts({ conversationId, revision, close }: { conversationId: number; revision: CollaborationRevision; close: () => void }) {
   const ctx = usePluginContext()
   const t = useText()
   const [page, setPage] = useState(0)
