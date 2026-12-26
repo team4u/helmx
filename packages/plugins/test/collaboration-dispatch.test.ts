@@ -692,6 +692,21 @@ dispatchTest('一条委托完成不隐藏其他阻塞，用户可以关闭未完
   await assertRejectsCode(() => h.dispatch(), 'dispatch_closed')
 })
 
+dispatchTest('首次确认前输入已撤回，直接返回与响应丢失都和重试一样明确拒绝', async ({ f, h }) => {
+  for (const lost of [false, true]) {
+    f.options.after = async ({ id, opts }) => {
+      const key = `${id}/${opts.requestId}`
+      f.submissions.set(key, { ...f.submissions.get(key)!, status: 'unanswered', unplaced: true })
+      if (lost) throw new Error('response lost')
+    }
+    const dispatch = () => h.dispatch({ ...request, requestId: `withdrawn-${lost}` })
+    await assertRejectsCode(dispatch, 'dispatch_closed', 409)
+    await assertRejectsCode(dispatch, 'dispatch_closed', 409)
+    assert.equal(h.coordination.pending(2), false)
+  }
+  assert.equal(f.sent.length, 2)
+})
+
 dispatchTest('用户撤回排队输入后解除占用；忙碌负责会话的回报保留在发件箱中直至可送达', async ({ f, h }) => {
   f.options.after = async d => {
     const key = `${d.id}/${d.opts.requestId}`
@@ -1949,7 +1964,7 @@ dispatchTest('批量提交前负责人归档，恢复后未受理的成员各用
   assert.equal(f.sent.length, 4)
 })
 
-dispatchTest('旧修订的进度定时器到期时不提醒已修订的执行方', async ({ h, f, onTestFinished }) => {
+dispatchTest('新修订已完成时从新回执开始计时，旧定时器不提前触发或吞掉提醒', async ({ h, f, onTestFinished }) => {
   const { dispatchId: workId } = await h.dispatch()
   const { requestId, meta } = f.sent[0]!.opts
   vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] })
@@ -1958,16 +1973,20 @@ dispatchTest('旧修订的进度定时器到期时不提醒已修订的执行方
     conversation: h.conversations.get(2)!, outcome: 'completed', settledAt: Date.now(),
     inputs: [{ id: requestId, origin: 'agent', text: request.text, meta, createdAt: Date.now() }],
   })
-  // The new revision also ended, but only the previous revision has a timer.
+  await vi.advanceTimersByTimeAsync(10_000)
   f.options.after = async ({ id, opts }) => {
     const key = `${id}/${opts.requestId}`
     f.submissions.set(key, { ...f.submissions.get(key)!, status: 'done' })
   }
   await h.work('update', { workId, operation: 'amend', text: 'revised', expectedRevision: 1, requestId: 'edit' })
   assert.equal((await h.list()).dispatches[0]?.turnEnded, true)
-  await vi.advanceTimersByTimeAsync(31_000)
+  await vi.advanceTimersByTimeAsync(21_000)
   await f.drain()
   assert.deepEqual(f.sent.map(d => d.opts.meta.reason), [undefined, 'amend'])
+  await vi.advanceTimersByTimeAsync(10_000)
+  await f.drain()
+  assert.deepEqual(f.sent.map(d => d.opts.meta.reason), [undefined, 'amend', 'nudge'])
+  assert.equal(f.sent[2]!.opts.meta.revision, 2)
   assert.equal((await h.list()).dispatches[0]?.status, 'pending')
 })
 

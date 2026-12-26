@@ -3,7 +3,7 @@ import { scopeProvider, type FollowUps } from './contracts.js'
 import { dispatchDiagnostic, type CloseDispatchInput } from './dispatch-actions.js'
 import { active, clearWaitAndPause, latestReport, unfinished, type Dispatch, type DispatchLedger } from './dispatch-ledger.js'
 import type { createReportOutbox } from './dispatch-outbox.js'
-import type { createDispatchProgress } from './dispatch-progress.js'
+import { recordSubmission, type createDispatchProgress } from './dispatch-progress.js'
 import type { DispatchScope } from './dispatch-scope.js'
 import { assertActive, bindPeer, scopeChanged } from './dispatch-target.js'
 import { caller, topLevel } from './member.js'
@@ -20,6 +20,7 @@ export function createDispatchLifecycle(ctx: HelmxPluginContext, ledger: Dispatc
   effects: ReturnType<typeof registerWorkEffects>
   outbox: ReturnType<typeof createReportOutbox>
   background(fn: () => Promise<void>): void
+  onSubmission: ReturnType<typeof createDispatchProgress>['onSubmission']
   clearProgress(id: string): void
   changed(id: string | string[]): void
 }) {
@@ -95,16 +96,15 @@ export function createDispatchLifecycle(ctx: HelmxPluginContext, ledger: Dispatc
     const submission = await ledger.submissionFor(task)
     if (!submission) return false
     if (submission.unplaced) { await closeTask(task); return true }
-    if (submission.status === 'queued') ledger.queued.add(task)
     const others = ledger.outstanding(task.targetConversationId)
     task.autoTracked ??= followUps.get(task.targetConversationId) !== 'open' || others.some(t => t.autoTracked)
     task.state = 'pending'
     delete task.attachmentIds
     delete task.creation
-    task.submissionId = submission.id
-    if (submission.status === 'done') task.turnEnded = true
+    recordSubmission(task, submission)
     delete task.error
     await ledger.save(task)
+    deps.onSubmission(task, submission)
     changed(task.dispatchId)
     await track(task, true)
     return true

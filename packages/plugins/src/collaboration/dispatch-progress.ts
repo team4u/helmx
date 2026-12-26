@@ -1,4 +1,4 @@
-import type { HelmxPluginContext, TurnSettledPayload } from '@helmx/protocol'
+import type { ConversationSubmissionInfo, HelmxPluginContext, TurnSettledPayload } from '@helmx/protocol'
 import { armChunkedTimer, defaultSchedulerClock, type TimerHandle } from '../durable-scheduler.js'
 import { getConversationOrUndefined } from '../shared-helpers.js'
 import { active, askKey, keyOf, latestReport, submissionKey, type Dispatch, type DispatchLedger } from './dispatch-ledger.js'
@@ -8,6 +8,17 @@ import { workExecutions } from './work-index.js'
 
 // Leave time for the worker's own delivery and background execution hand-offs.
 const progressDue = () => Date.now() + 30_000
+// A fast worker can finish before the sender reads the admission receipt.
+export function recordSubmission(task: Dispatch, receipt: ConversationSubmissionInfo) {
+  task.submissionId = receipt.id
+  delete task.progressDue
+  delete task.turnEnded
+  if (receipt.status === 'done') {
+    task.turnEnded = true
+    task.progressDue = progressDue()
+  }
+}
+
 const interrupted = (task: Dispatch) => `interrupted:${task.revision}`
 const workInput = (input: TurnSettledPayload['inputs'][number]) => ['collaboration:dispatch', 'collaboration:work'].includes(String(input.meta?.['renderer']))
 
@@ -45,14 +56,21 @@ export function createDispatchProgress(ctx: HelmxPluginContext, ledger: Dispatch
   }
 
   function schedule(task: Dispatch) {
-    const { dispatchId: id, revision } = task
+    const { dispatchId: id, revision, submissionId } = task
     if (!running() || !awaitingReport(task) || timers.has(id)) return
     timers.set(id, armChunkedTimer(clock, task.progressDue ?? progressDue(), () => {
       clear(id)
       void background(async () => {
-        if (task.revision === revision && ledger.records.get(id) === task) await checkProgress(task)
+        if (task.revision === revision && task.submissionId === submissionId && ledger.records.get(id) === task) await checkProgress(task)
       })
     }))
+  }
+
+  function onSubmission(task: Dispatch, receipt: ConversationSubmissionInfo) {
+    clear(task.dispatchId)
+    if (receipt.status === 'queued') queued.add(task)
+    else queued.delete(task)
+    schedule(task)
   }
 
   async function checkProgress(task: Dispatch) {
@@ -110,5 +128,5 @@ export function createDispatchProgress(ctx: HelmxPluginContext, ledger: Dispatch
   ctx.hook.onTurnSettled(payload => {
     if (payload.inputs.some(workInput)) return background(() => settle(payload))
   })
-  return { schedule, checkBlocker, clear, stop() { for (const id of timers.keys()) clear(id) } }
+  return { schedule, onSubmission, checkBlocker, clear, stop() { for (const id of timers.keys()) clear(id) } }
 }

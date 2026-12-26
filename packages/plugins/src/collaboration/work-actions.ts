@@ -20,6 +20,7 @@ import { getConversationOrUndefined } from '../shared-helpers.js'
 import { isConsultation } from '../projects/visibility.js'
 import { hiddenMembership, sameScope, scopeProvider } from './contracts.js'
 import { active, clearWaitAndPause, keyOf, latestReport, parentLink, submissionKey, unfinished, type Dispatch, type createLedger, type Wake } from './dispatch-ledger.js'
+import { recordSubmission, type createDispatchProgress } from './dispatch-progress.js'
 import { caller, topLevel } from './member.js'
 import { mutation, workCreate, workId, workUpdate, workView, type WorkChange, type WorkUpdate } from './work-contracts.js'
 import { assertRevision, invalidWork, workExecutions, type createWorkIndex } from './work-index.js'
@@ -50,6 +51,7 @@ export function registerWorkActions(
   index: Index,
   ports: {
     exclusive<T>(fn: () => Promise<T>, recovery?: boolean): Promise<T>
+    onSubmission: ReturnType<typeof createDispatchProgress>['onSubmission']
     changed(id: string): void
     allowed(task: Dispatch): boolean
     ownerBinding(id: number): Omit<NonNullable<Dispatch['takeover']>, 'version'> | undefined
@@ -178,13 +180,11 @@ export function registerWorkActions(
         const prev = await host.getConversationSubmission(id, prior.key)
         if (prev?.status === 'queued' || prev?.status === 'placed') priorInputs.push(prior)
       }
-      const next = { ...t, priorInputs, inputKey: wake.key, submissionId: receipt.id }
-      delete next.progressDue
-      delete next.turnEnded
-      if (receipt.status === 'done') next.turnEnded = true
+      const next = { ...t, priorInputs, inputKey: wake.key }
+      recordSubmission(next, receipt)
       delete next.wake
       await save(next)
-      if (receipt.status === 'queued') ledger.queued.add(t)
+      ports.onSubmission(t, receipt)
     } catch (e) {
       const diagnostic = host.redact(String(e)).slice(0, 300)
       if (t.wake && wake.error !== diagnostic) {

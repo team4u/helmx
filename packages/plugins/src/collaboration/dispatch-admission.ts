@@ -182,6 +182,7 @@ export function createDispatchAdmission(ctx: HelmxPluginContext, ledger: Dispatc
   const { host } = ctx
   const { directory, index, work, confirm, changed } = deps
   function receipt(task: Dispatch) {
+    if (task.state === 'closed') throw closed()
     return { ...identity(task), revision: task.revision, next: index.view(task).next }
   }
 
