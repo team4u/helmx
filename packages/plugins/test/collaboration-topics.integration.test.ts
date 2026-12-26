@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { test, type TestContext } from 'vitest'
+import { test, vi, type TestContext } from 'vitest'
 import { fauxAssistantMessage, fauxToolCall } from '@earendil-works/pi-ai/providers/faux'
 import { ARCHIVED_TAG, type ContextReference } from '@helmx/protocol'
 import { COLLABORATION_PLUGIN_ID as work, createCollaborationPlugin, type CollaborationRevision } from '../src/collaboration.js'
@@ -89,6 +89,113 @@ test('only placed references link peers, preserve verified call anchors, and exp
   assert.ok(!prompt.includes(input.text))
 })
 
+test('only a bound endpoint can revise a conclusion, keeping the answer in the discussion', async t => {
+  const { plugins, conversations, faux, source, target, offer, send, input, bring, topics } = await fixture(t)
+  const entryId = await send((await offer()).reference)
+  const { id: outsider } = await conversations.createConversation({})
+  faux.setResponses([fauxAssistantMessage('Answer in source')])
+  await conversations.submitInput(source, 'Question')
+  await conversations.waitForIdle(source)
+  const sourceAnswer = (await conversations.getConversationDetail(source)).entries.find(e => e.kind === 'pi.assistant')!
+  const question = (await conversations.getConversationDetail(target)).entries.find(e => e.kind === 'helmx.input')!
+  await assertRejectsCode(() => plugins.invokeAction(work, 'bring_back', input), 'validation_error')
+  await assertRejectsCode(() => bring({}, source), 'validation_error')
+  const first = await bring({ entryId })
+  const edit = { text: 'Add Windows builds.', entryId, expectedCreatedAt: first.conclusion!.createdAt, requestId: 'source-edit' }
+  await assertRejectsCode(() => bring(edit, outsider), 'validation_error')
+  await assertRejectsCode(() => plugins.invokeAction(work, 'bring_back', { ...input, ...edit }), 'validation_error')
+  await assertRejectsCode(() => bring({ ...edit, entryId: sourceAnswer.id }, source), 'not_found')
+  await assertRejectsCode(() => bring({ ...edit, entryId: question.id }, source), 'discussion_anchor_invalid')
+  await assertRejectsCode(() => bring({ ...edit, scope: { pluginId: projects, id: 'other' } }, source), 'discussion_scope_changed')
+  const revised = await bring(edit, source)
+  assert.deepEqual([revised.targetConversationId, revised.sourceConversationId, revised.conclusion?.entryId], [target, source, entryId])
+  assert.equal(revised.conclusion?.text, edit.text)
+  assert.deepEqual(await bring(edit, source), revised)
+  assert.deepEqual(await bring(edit, target), revised)
+  await assertRejectsCode(() => bring({ ...edit, text: 'Another edit' }, source), 'request_id_conflict')
+  await assertRejectsCode(() => bring({ ...edit, requestId: 'late' }, source), 'discussion_conflict')
+  assert.deepEqual(await topics(target), [revised])
+  assert.deepEqual(await topics(source), [revised])
+})
+
+test('bring_back verifies artifact ownership within the target execution tree and replays the saved choice', async t => {
+  const { kernel, conversations, plugins, source, target, offer, send, topics, bring } = await fixture(t)
+  await send((await offer()).reference)
+  const child = await conversations.createConversation({ parentConversationId: target })
+  const fork = await conversations.forkConversation(target)
+  const upload = async (conversationId: number) => {
+    const { id } = await kernel.artifacts.writeUploaded(conversationId, { name: 'release.txt', bytes: Buffer.from('Linux') })
+    return { id, conversationId }
+  }
+  const local = await upload(target), artifact = await upload(child.id)
+  const spill = await kernel.artifacts.writeSpillArtifact(target, 'diagnostics', 'internal')
+  for (const invalid of [await upload(source), await upload(fork.id), { ...artifact, conversationId: target },
+    { id: 'missing', conversationId: target }, { id: spill.id, conversationId: target }]) {
+    await assertRejectsCode(() => bring({ artifact: invalid }), 'discussion_artifact_unavailable')
+  }
+  const saved = await bring({ artifact })
+  assert.deepEqual(saved.conclusion?.artifact, { ...artifact, name: 'release.txt' })
+  await assertRejectsCode(() => bring({ artifact: local }), 'request_id_conflict')
+  const revised = await bring({ artifact: local, expectedCreatedAt: saved.conclusion!.createdAt, requestId: 'local' }, source)
+  assert.deepEqual(revised.conclusion?.artifact, { ...local, name: 'release.txt' })
+  await plugins.disable(work)
+  await conversations.deleteConversation(child.id)
+  await plugins.enable(work)
+  assert.deepEqual(await bring({ artifact }), saved)
+  assert.deepEqual(await topics(), [revised])
+})
+
+test('a failed flush publishes neither a conclusion nor a receipt and a retry preserves other links', async t => {
+  const { kernel, plugins, conversations, faux, source, target, offer, send, topics, bring, revision } = await fixture(t)
+  await send((await offer()).reference)
+  const other = await conversations.createConversation({})
+  const second = await plugins.invokeAction(work, 'suggest_discussion', { conversationId: other.id, suggestions }) as DiscussionDestination
+  await send(second.reference)
+  const peer = await bring({ sourceConversationId: other.id, requestId: 'peer' })
+  const third = await conversations.createConversation({})
+  const { reference } = await plugins.invokeAction(work, 'suggest_discussion', { conversationId: third.id, suggestions }) as DiscussionDestination
+  const started = deferred(), resume = deferred()
+  faux.setResponses([async () => { started.resolve(); await resume.promise; return fauxAssistantMessage('Done') }, fauxAssistantMessage('Received')])
+  await conversations.submitInput(target, 'Hold')
+  await started.promise
+  await conversations.submitInput(target, 'Later', { requestId: 'late-link', references: [reference], whenBusy: 'followUp' })
+  const before = await topics(), version = revision()
+  const entered = deferred(), release = deferred()
+  const flush = vi.spyOn(kernel.sessionDocStore, 'flush').mockImplementationOnce(async () => {
+    entered.resolve()
+    await release.promise
+    throw new Error('test flush failure')
+  })
+  const failure = assert.rejects(bring(), /test flush failure/)
+  try {
+    await entered.promise
+    assert.deepEqual(await topics(), before)
+    assert.equal(revision(), version)
+    resume.resolve()
+    await waitFor(async () => (await conversations.getConversationSubmission(target, 'late-link'))?.status === 'done')
+  } finally {
+    resume.resolve()
+    release.resolve()
+    await failure
+    flush.mockRestore()
+  }
+  await conversations.waitForIdle(target)
+  await waitFor(async () => (await topics(third.id)).length === 1)
+  assert.deepEqual(await topics(), before)
+  assert.equal(revision(), version + 1)
+  await plugins.disable(work)
+  await plugins.enable(work)
+  assert.deepEqual(await topics(source), before)
+  const retry = vi.spyOn(kernel.sessionDocStore, 'flush').mockRejectedValueOnce(new Error('real retry'))
+  try { await assert.rejects(bring(), /real retry/) } finally { retry.mockRestore() }
+  const saved = await bring()
+  assert.deepEqual(await bring(), saved)
+  assert.deepEqual(await topics(source), [saved])
+  assert.deepEqual(await topics(other.id), [peer])
+  assert.equal((await topics(third.id))[0]?.targetConversationId, target)
+  assert.equal((await topics(target)).length, 3)
+})
+
 test('concurrent requests use CAS, identical retries survive reload and restart, and deletion prunes both directions', async t => {
   const { kernel, source, target, offer, send, bring, dataDir, close, input } = await fixture(t)
   await send((await offer()).reference)
@@ -106,7 +213,7 @@ test('concurrent requests use CAS, identical retries survive reload and restart,
   await close()
   const { kernel: next } = await openMinimalRuntime([createCollaborationPlugin()], { t, dataDir })
   assert.deepEqual(await next.plugins.invokeAction(work, 'topics', { conversationId: target }), { topics: [winner] })
-  assert.deepEqual(await next.plugins.invokeAction(work, 'bring_back', input), one)
+  assert.deepEqual(await next.plugins.invokeAction(work, 'bring_back', input, { conversationId: target }), one)
   await next.plugins.disable(work)
   await next.conversations.deleteConversation(source)
   await next.plugins.enable(work)
@@ -115,7 +222,7 @@ test('concurrent requests use CAS, identical retries survive reload and restart,
 })
 
 test('a project main can receive a convention, with no fallback, clobber or duplicate on retries and concurrent edits', async t => {
-  const { plugins, project, projectId, offer, send, input, topics, memory, bring, source, target } = await fixture(t, true)
+  const { kernel, plugins, project, projectId, offer, send, input, topics, memory, bring, source, target } = await fixture(t, true)
   await send((await offer()).reference)
   await memory('set', { text: 'Keep this.' })
   assert.equal((await topics())[0]?.canRemember, true)
@@ -132,7 +239,11 @@ test('a project main can receive a convention, with no fallback, clobber or dupl
   await memory('configure', { enabled: true })
   await assertRejectsCode(() => bring({ ...edit, text: 'x'.repeat(4000) }), 'memory_limit_exceeded')
   assert.deepEqual(await topics(), [saved])
-  const [a, b] = await Promise.all([bring(edit), bring(edit), memory('set', { text: 'Other rule.', mode: 'append' })])
+  const failed = vi.spyOn(kernel.sessionDocStore, 'flush').mockRejectedValueOnce(new Error('test flush failure'))
+  try { await assertRejectsCode(() => bring(edit, source), 'discussion_save_failed') } finally { failed.mockRestore() }
+  assert.deepEqual(await topics(), [saved])
+  assert.ok((await memory('get')).content.includes(input.text))
+  const [a, b] = await Promise.all([bring(edit, source), bring(edit), memory('set', { text: 'Other rule.', mode: 'append' })])
   assert.deepEqual(a, b)
   assert.ok(a.conclusion?.remembered)
   await bring({ ...edit, requestId: 'again', expectedCreatedAt: a.conclusion.createdAt })
@@ -193,6 +304,49 @@ test.for([true, false])('reconcile only placed references after downtime (withdr
   await conversations.waitForIdle(target)
   await plugins.enable(work)
   assert.equal((await topics()).length, withdrawn ? 0 : 1)
+})
+
+test.for(['steer', 'followUp'] as const)('restart checks the references actually placed during downtime (%s)', async (whenBusy, t) => {
+  const { plugins, kernel, conversations, faux, target, source, offer, project, projectId, scope, close, dataDir } = await fixture(t, true)
+  const other = await conversations.createConversation({})
+  for (const conversationId of [target, other.id]) await project('attach', { projectId, conversationId })
+  const { reference } = await offer()
+  const second = await plugins.invokeAction(work, 'suggest_discussion', { conversationId: other.id, suggestions }) as DiscussionDestination
+  await plugins.register({ id: 'test:strip-reference', definePlugin(ctx) {
+    ctx.hook.onInput(({ conversationId, input }) => {
+      if (input.references) return { action: 'transform', value: { conversationId, input: { ...input, references: [second.reference] } } }
+    }, { priority: -200 })
+  } })
+  const started = deferred(), release = deferred()
+  faux.setResponses([async () => { started.resolve(); await release.promise; return fauxAssistantMessage('Done') }, fauxAssistantMessage('Received')])
+  await conversations.submitInput(target, 'Hold')
+  try {
+    await started.promise
+    await conversations.submitInput(target, 'Later', {
+      references: [reference, second.reference], whenBusy,
+      // Force the compact input preview to drop the request id.
+      ...(whenBusy === 'steer' && { requestId: 's'.repeat(150), meta: { note: 'n'.repeat(70_000) } }),
+    })
+    assert.ok(kernel.sessionDocStore.get(work, 'topic-inputs', target))
+    await plugins.disable(work)
+  } finally { release.resolve() }
+  await conversations.waitForIdle(target)
+  await project('detach', { projectId, conversationId: other.id })
+  await close()
+  const { kernel: next } = await openMinimalRuntime([createCollaborationPlugin(), createProjectsPlugin()], { t, dataDir })
+  const detail = next.conversations.getConversationDetail.bind(next.conversations)
+  const pages = vi.spyOn(next.conversations, 'getConversationDetail').mockImplementation((id, opts) => detail(id, { ...opts, limit: 1 }))
+  try {
+    await next.plugins.enable(work)
+    assert.ok(pages.mock.calls.some(([id, opts]) => id === target && opts?.cursor))
+  } finally { pages.mockRestore() }
+  const topics = async (conversationId: number) => (await next.plugins.invokeAction(work, 'topics', { conversationId }) as TopicList).topics
+  assert.deepEqual(await topics(source), [])
+  assert.deepEqual(await topics(target), [])
+  await next.plugins.invokeAction(projects, 'attach', { projectId, conversationId: other.id })
+  const recovered = await topics(target)
+  assert.deepEqual(recovered.map(row => [row.sourceConversationId, row.scope]), [[other.id, scope]])
+  assert.equal(next.sessionDocStore.get(work, 'topic-inputs', target), undefined)
 })
 
 test('deleting a source removes only its own links and an independent pair never gains project privileges', async t => {
