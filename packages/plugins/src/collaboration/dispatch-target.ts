@@ -10,7 +10,7 @@ import {
 import { assertProfileActive } from '../shared-helpers.js'
 import { isConsultation } from '../projects/visibility.js'
 import { hiddenMembership, scopeProvider, type CollaborationScope } from './contracts.js'
-import { keyOf, type Dispatch } from './dispatch-ledger.js'
+import { keyOf, type Dispatch, type DispatchLedger } from './dispatch-ledger.js'
 import type { DispatchInput } from './dispatch-actions.js'
 import { topLevel } from './member.js'
 
@@ -66,6 +66,40 @@ export function selectTarget(
     }
   }
   return { existing, destination, defaults, checkDestination }
+}
+
+export function environmentOf({ profileId, nodeId, cwd }: ConversationSummary) {
+  return { profileId, nodeId: nodeId ?? 'local', cwd }
+}
+
+export function verifyEnvironment(task: Dispatch, c: ConversationSummary) {
+  const expected = task.environment
+  if (expected.profileId !== c.profileId || expected.nodeId !== (c.nodeId ?? 'local') || expected.cwd !== c.cwd
+    || (expected.model !== undefined && expected.model !== c.model)
+    || (expected.thinkingLevel !== undefined && expected.thinkingLevel !== c.thinkingLevel)) {
+    throw new HelmxError('dispatch_target_changed', `The environment of conversation #${c.id} changed. Review it before starting a new request.`, 409)
+  }
+}
+
+// Only a durable creation intent may attach a fresh peer. A previously bound
+// target that later left the project must never be reclaimed by a retry.
+export async function bindPeer(ctx: HelmxPluginContext, ledger: DispatchLedger, task: Dispatch) {
+  const destination = task.scope ?? task.targetScope
+  if (!task.creation?.bindingPending || !destination) return
+  const provider = scopeProvider(ctx, destination.pluginId)?.impl
+  const project = provider?.get(destination.id)
+  if (!provider || !project || project.archived) throw scopeChanged()
+  if (task.creation.projectDefaults && projectDefaults(project, task.creation.workspaceId) !== task.creation.projectDefaults) throw scopeChanged()
+  const peer = topLevel(ctx, task.targetConversationId)
+  assertActive(peer)
+  verifyEnvironment(task, peer)
+  const member = provider.resolve(peer.id)
+  if (member && member.id !== destination.id) throw scopeChanged()
+  assertFreshPeer(peer)
+  if (!member) await provider.attach(destination.id, peer.id)
+  if (scopeProvider(ctx, destination.pluginId)?.impl !== provider || provider.resolve(peer.id)?.id !== destination.id) throw scopeChanged()
+  delete task.creation.bindingPending
+  await ledger.save(task)
 }
 
 export function assertCanDispatch(ctx: HelmxPluginContext, sourceId: number) {

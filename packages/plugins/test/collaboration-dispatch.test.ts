@@ -1898,3 +1898,123 @@ dispatchTest('工作交还原负责人后回报回到原会话，执行方不能
   assert.equal((await next.report(workId, 'done')).recipientConversationId, 1)
   assert.deepEqual(f.sent.map(d => d.id), [2, 1])
 })
+
+dispatchTest('批量回报受理后丢失响应，排队期间禁止交接，重启后逐件确认原收件人', async ({ h, f }) => {
+  const first = await h.dispatch()
+  const second = await h.dispatch({ ...request, requestId: 'second' })
+  await h.upsert(1, { status: 'working' })
+  await h.report(first.dispatchId, 'one')
+  await h.report(second.dispatchId, 'two')
+  f.options.after = async ({ id, opts }) => {
+    const key = `${id}/${opts.requestId}`
+    f.submissions.set(key, { ...f.submissions.get(key)!, status: 'queued' })
+    throw new Error('lost batch response')
+  }
+  await h.upsert(1, { status: 'done' })
+  const batch = f.sent[2]!.opts.requestId
+  assert.match(batch, /^collaboration:batch:/)
+  await assertRejectsCode(() => h.takeover(first.dispatchId, 3, 1), 'work_conflict')
+  for (const item of (await h.list()).dispatches) {
+    assert.equal(item.reports[0]?.delivery, 'pending')
+    assert.match(item.reports[0]!.error!, /lost batch response/)
+  }
+  f.options.after = async () => {}
+  const key = `1/${batch}`
+  f.submissions.set(key, { ...f.submissions.get(key)!, status: 'placed' })
+  const next = await f.restart(h)
+  await next.takeover(first.dispatchId, 3, 1)
+  for (const item of (await next.list()).dispatches) {
+    assert.equal(item.reports[0]?.delivery, 'delivered')
+    assert.equal(item.reports[0]?.recipientConversationId, 1)
+    assert.equal(item.reports[0]?.error, undefined)
+  }
+  assert.deepEqual(f.sent.map(d => d.id), [2, 2, 1])
+})
+
+dispatchTest('批量提交前负责人归档，恢复后未受理的成员各用自己的请求键投递', async ({ h, f }) => {
+  const first = await h.dispatch()
+  const second = await h.dispatch({ ...request, requestId: 'second' })
+  await h.upsert(1, { status: 'working' })
+  const one = await h.report(first.dispatchId, 'one')
+  const two = await h.report(second.dispatchId, 'two')
+  f.options.before = async ({ opts }) => {
+    if (opts.meta.renderer === 'collaboration:batch') h.conversations.get(1)!.tags = ['helmx:archived']
+  }
+  await h.upsert(1, { status: 'done' })
+  assert.equal(f.sent.length, 2)
+  assert.ok((await h.list()).dispatches.every(item => item.reports[0]?.delivery === 'pending'))
+  await h.upsert(1, { tags: [] })
+  assert.deepEqual(f.sent.slice(2).map(d => d.opts.requestId), [one, two].map(r => `collaboration:report:${r.reportId}`))
+  await f.restart(h)
+  assert.equal(f.sent.length, 4)
+})
+
+dispatchTest('旧修订的进度定时器到期时不提醒已修订的执行方', async ({ h, f, onTestFinished }) => {
+  const { dispatchId: workId } = await h.dispatch()
+  const { requestId, meta } = f.sent[0]!.opts
+  vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] })
+  onTestFinished(() => { vi.useRealTimers() })
+  await h.host.runHook('turn_settled', {
+    conversation: h.conversations.get(2)!, outcome: 'completed', settledAt: Date.now(),
+    inputs: [{ id: requestId, origin: 'agent', text: request.text, meta, createdAt: Date.now() }],
+  })
+  // The new revision also ended, but only the previous revision has a timer.
+  f.options.after = async ({ id, opts }) => {
+    const key = `${id}/${opts.requestId}`
+    f.submissions.set(key, { ...f.submissions.get(key)!, status: 'done' })
+  }
+  await h.work('update', { workId, operation: 'amend', text: 'revised', expectedRevision: 1, requestId: 'edit' })
+  assert.equal((await h.list()).dispatches[0]?.turnEnded, true)
+  await vi.advanceTimersByTimeAsync(31_000)
+  await f.drain()
+  assert.deepEqual(f.sent.map(d => d.opts.meta.reason), [undefined, 'amend'])
+  assert.equal((await h.list()).dispatches[0]?.status, 'pending')
+})
+
+dispatchTest('前一份阻塞回报排队时结果不越序，撤回后只投递结果，历史重放不再核验执行输入', async ({ f, h }) => {
+  const { dispatchId } = await h.dispatch()
+  f.options.after = async ({ id, opts }) => {
+    const key = `${id}/${opts.requestId}`
+    f.submissions.set(key, { ...f.submissions.get(key)!, status: 'queued' })
+  }
+  const input = { requestId: 'blocked', kind: 'blocked', entryId: 10 }
+  const blocker = await h.report(dispatchId, 'waiting', input)
+  assert.equal(blocker.delivery, 'pending')
+  f.options.after = async () => {}
+  assert.equal((await h.report(dispatchId, 'done')).delivery, 'pending')
+  assert.equal(f.sent.length, 2)
+  const key = `1/${f.sent[1]!.opts.requestId}`
+  f.submissions.set(key, { ...f.submissions.get(key)!, status: 'unanswered', unplaced: true })
+  await h.upsert(1, { status: 'done' })
+  const next = await f.restart(h)
+  const reports = (await next.list()).dispatches[0]!.reports
+  assert.deepEqual(reports.map(r => [r.kind, r.delivery, r.recipientConversationId]), [
+    ['blocked', 'stored', undefined], ['result', 'delivered', 1],
+  ])
+  f.options.failLookup = true
+  const replay = await next.report(dispatchId, 'waiting', input)
+  assert.equal(replay.reportId, blocker.reportId)
+  assert.equal(replay.delivery, 'stored')
+  await assertRejectsCode(() => next.report(dispatchId, 'waiting', { ...input, revision: 2 }), 'request_id_conflict', 409)
+  await assertRejectsCode(() => next.report(dispatchId, 'waiting', { ...input, entryId: 23 }), 'request_id_conflict', 409)
+  await assertRejectsCode(() => next.report(dispatchId, 'waiting', { ...input, requestId: 'new', revision: 2 }), 'work_revision_conflict', 409)
+  assert.deepEqual(f.sent.map(d => d.opts.meta.kind), [undefined, 'blocked', 'result'])
+})
+
+dispatchTest('前台派工在等待项目锁时遇到提供者停用，拒绝原操作且不切换为独立派工', async ({ f, h, onTestFinished }) => {
+  const entered = deferred<void>(), release = deferred<void>()
+  const occupied = f.store.exclusive(async () => { entered.resolve(); await release.promise })
+  await entered.promise
+  const queued = vi.spyOn(f.store, 'exclusive')
+  onTestFinished(() => { queued.mockRestore() })
+  const dispatching = h.dispatch()
+  try {
+    await waitFor(() => queued.mock.calls.length === 1)
+    await h.host.disable(scope.pluginId)
+  } finally { release.resolve() }
+  await Promise.all([occupied, assertRejectsCode(() => dispatching, 'dispatch_scope_changed', 409)])
+  assert.equal((await h.list()).total, 0)
+  assert.equal(f.sent.length, 0)
+  assert.equal((await h.dispatch()).scope, undefined)
+  assert.equal(f.sent.length, 1)
+})

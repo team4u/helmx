@@ -19,13 +19,13 @@ import { compactOneLine } from '../search-utils.js'
 import { getConversationOrUndefined } from '../shared-helpers.js'
 import { isConsultation } from '../projects/visibility.js'
 import { hiddenMembership, sameScope, scopeProvider } from './contracts.js'
-import { active, keyOf, latestReport, parentLink, submissionKey, unfinished, type Dispatch, type createLedger, type Wake } from './dispatch-ledger.js'
+import { active, clearWaitAndPause, keyOf, latestReport, parentLink, submissionKey, unfinished, type Dispatch, type createLedger, type Wake } from './dispatch-ledger.js'
 import { caller, topLevel } from './member.js'
 import { mutation, workCreate, workId, workUpdate, workView, type WorkChange, type WorkUpdate } from './work-contracts.js'
 import { assertRevision, invalidWork, workExecutions, type createWorkIndex } from './work-index.js'
 import { createWorkWaits, waitDependencies, workWaitSchema } from './work-wait.js'
 import { readEntry } from './anchors.js'
-import { assertOnline } from './dispatch-target.js'
+import { assertOnline, environmentOf, verifyEnvironment } from './dispatch-target.js'
 
 const publishInput = s.object({ workIds: s.array(workId, { minItems: 1, maxItems: 50, uniqueItems: true }) })
 const waitInput = s.object({ ...mutation, wait: workWaitSchema })
@@ -54,12 +54,11 @@ export function registerWorkActions(
     allowed(task: Dispatch): boolean
     ownerBinding(id: number): Omit<NonNullable<Dispatch['takeover']>, 'version'> | undefined
     handoffEffects(id: string, worker: number, commit: () => Promise<void>): Promise<void>
-    track(task: Dispatch, admitted?: boolean): Promise<void>
+    track(task: Dispatch): Promise<void>
     drain(task: Dispatch): Promise<void>
     verifyReports(task: Dispatch): Promise<void>
     uncertain(id: string): boolean
     cancelEffect(id: string): Promise<void>
-    verifyEnvironment(task: Dispatch, target: ReturnType<typeof topLevel>): void
   },
 ) {
   const { host } = ctx
@@ -151,7 +150,7 @@ export function registerWorkActions(
         if (busy && wake.reason !== 'amend') return
         const steer = busy && !!target.runSubmissionId && target.runSubmissionId === t.submissionId
         assertOnline(ctx, target.nodeId ?? 'local')
-        if (id === t.targetConversationId) ports.verifyEnvironment(t, target)
+        if (id === t.targetConversationId) verifyEnvironment(t, target)
         if (!allowed(t)) throw invalidWork('Work scope unavailable')
         const content = wake.text ?? (wake.reason === 'amend' ? t.lastCommand?.change.text : undefined) ?? t.requirement ?? t.text
         await host.deliverAgentReport(
@@ -161,7 +160,7 @@ export function registerWorkActions(
             requestId: wake.key,
             assertBeforeCommit: () => {
               if (!allowed(t)) throw invalidWork('Work scope unavailable')
-              ports.verifyEnvironment(t, topLevel(ctx, id))
+              verifyEnvironment(t, topLevel(ctx, id))
             },
             ...(wake.reason === 'nudge' && { quiet: true }),
             whenPendingAsk: 'reject',
@@ -269,9 +268,7 @@ export function registerWorkActions(
         throw invalidWork('Unable to verify stop. Recheck before resuming.')
       if (cancel) {
         t.state = 'closed'
-        delete t.waiting
-        delete t.paused
-        delete t.pausedBy
+        clearWaitAndPause(t)
       } else t.paused = true
       delete t.stopping
       ledger.unwatch(index.resolve(t.dispatchId))
@@ -515,7 +512,7 @@ export function registerWorkActions(
           updatedAt: now,
           text: host.redact(input.text.trim()),
           title: host.redact(input.title.trim()),
-          environment: { profileId: actor.profileId, nodeId: actor.nodeId ?? 'local', cwd: actor.cwd },
+          environment: environmentOf(actor),
           reports: [],
           ...provenance(context),
           ...parentLink(parent), ...pickDefinedFields(input, 'sourceEntryId'),

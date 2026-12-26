@@ -5,6 +5,7 @@ import { compactOneLine } from '../search-utils.js'
 import { getConversationOrUndefined } from '../shared-helpers.js'
 import { scopeProvider } from './contracts.js'
 import { active, involvesScope, latestReport, submissionKey, unfinished, type createLedger, type Dispatch } from './dispatch-ledger.js'
+import { assignedScope } from './dispatch-scope.js'
 import { caller, topLevel } from './member.js'
 import { describeWait } from './work-wait.js'
 import { workPage, workQuery, type WorkPhase, type WorkQuery, type WorkView } from './work-contracts.js'
@@ -113,7 +114,7 @@ export function createWorkIndex(
   }
   function ownership(task: Dispatch) {
     const ownerConversationId = ownerOf(task)
-    const ownerScope = task.takeover ? task.takeover.scope : task.scope ?? task.sourceScope
+    const ownerScope = assignedScope(task)
     return {
       ownerVersion: task.takeover?.version ?? 0,
       ...(ownerConversationId && { ownerConversationId }),
