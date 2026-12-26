@@ -168,6 +168,6 @@ Plugin hooks, subscriptions, slots and widgets are separate from `@helmx/ui`.
 
 ### Action feedback
 
-Use `ctx.notify(message, level, { body?, view?, tag? })` for an operation result. Use `success` for completed work and `info` for submitted requests. Add a diagnostic body to `warning` and `error` when the reason is available. Show errors beside the form or control when it can display them. Pass `view` for an explicit destination on a success notice.
+Call `ctx.notify(message, level, { body?, view?, tag? })` with `success` for completed work or `info` for submitted requests. Include known causes in `warning` and `error` bodies. Show errors inline when possible. Use `view` for a success link.
 
-Search actions can declare a localized `successNotice` and `noticeLevel: 'info'` for a submitted request. The default level is `success`. Use `modelCatalogRefreshNotice(result, resolveModelPickerCopy(locale))` to format a catalog refresh outcome consistently with the model picker.
+Search actions support localized `successNotice` and `noticeLevel: 'info'` for submissions (default `success`). Format catalog refreshes with `modelCatalogRefreshNotice(result, resolveModelPickerCopy(locale))`.
