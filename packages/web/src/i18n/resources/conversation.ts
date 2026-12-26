@@ -134,6 +134,7 @@ export const conversationMessages = defineMessages({
   'conv.turn.processRunning': ['Running process', '执行中'],
   'conv.turn.stopped': ['Response interrupted', '回答已中断'],
   'conv.exec.files': ['{count} files', '{count} 个文件'],
+  'conv.exec.quietShort': ['Quiet {duration}', '静默 {duration}'],
   'conv.exec.quiet': ['No new output for {duration}', '已有 {duration} 没有新输出'],
   'conv.exec.note': ['Progress update', '进度说明'],
   'conv.turn.toolCount': ['Calls · {count}', '{count} 次调用'],

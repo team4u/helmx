@@ -7,7 +7,7 @@ import { formatDurationMs, formatStopwatchMs } from '../lib/format.js'
 import { useSseConnected } from '../lib/store-context.js'
 import { summarizeStepGroup, type StepGroupSummary } from './tool-body-model.js'
 import { appliedDiffTotals, type TurnBlock, type AssistantTurnPresentation } from './tool-execution-model.js'
-import { commandProgress, isCommand, keepSettledOutput, recentConversationActivity, stepActivity, type ActivityOutput, type ActivityRow } from './conversation-activity-model.js'
+import { commandProgress, commandQuietMs, isCommand, recentConversationActivity, stepActivity, type ActivityRow } from './conversation-activity-model.js'
 import { ActivityItem, ConversationActivityFeed } from './ConversationActivityLine.js'
 import { TraceRow } from './TimelineRows.js'
 import { useStepGroupScroll } from './use-step-group-scroll.js'
@@ -68,17 +68,12 @@ export function TurnProcess({ presentation, conversationId, elapsed, showShortcu
   const summary = useMemo(() => summarizeStepGroup(steps), [steps])
   const stats = useMemo(() => !open && !live ? appliedDiffTotals(steps.flatMap(step => step.kind === 'tool' ? [step.tool] : [])) : undefined, [open, live, steps])
   const timing = buildStepTimingTooltip(summary, showShortcutHint ? t('conv.thinking.toggleShortcutHint') : undefined, t)
-  // Keep only the lines the reader has seen. A fresh visit to history starts with the header alone.
+  // Reserve the high-water mark through settlement. Output never displaces a record in this window.
   const [reserved, reserve] = useState(0)
-  const [seen, remember] = useState<readonly ActivityOutput[]>([])
   const show = live || reserved > 0
-  const activity = useMemo(() => show ? recentConversationActivity(records, PREVIEW_LINES, now) : undefined, [records, show, now])
-  const rows = activity && keepSettledOutput(activity.rows, seen, reserved)
-  if (live && rows) {
-    if (reserved < rows.length) reserve(rows.length)
-    const output = rows.filter((row): row is ActivityOutput => row.kind === 'output' && row.quietMs === undefined)
-    if (output.length !== seen.length || output.some((line, i) => line.key !== seen[i]?.key)) remember(output)
-  }
+  const activity = useMemo(() => show ? recentConversationActivity(records, PREVIEW_LINES) : undefined, [records, show])
+  const rows = activity?.rows
+  if (live && rows && reserved < rows.length) reserve(rows.length)
   // Without tool time anchors, the cumulative duration may double-count parallel work.
   const historyDuration = summary.toolWallDurationMs === undefined ? undefined
     : formatDurationMs((summary.modelDurationMs ?? 0) + summary.toolWallDurationMs)
@@ -86,7 +81,8 @@ export function TurnProcess({ presentation, conversationId, elapsed, showShortcu
   const title = t(PROCESS_TITLES[state])
   const inspect = (key: string, trigger: HTMLButtonElement) => onOpenDetail(key, trigger, open ? scroll.inspect : onInspect)
   const renderRow = (row: ActivityRow) => {
-    if (row.kind === 'tool') return <TraceRow tool={row.tool} conversationId={conversationId} onOpenDetail={inspect} activity={{ compact: !open, fileCount: row.fileCount }} />
+    if (row.kind === 'tool') return <TraceRow tool={row.tool} conversationId={conversationId} onOpenDetail={inspect}
+      activity={{ compact: !open, fileCount: row.fileCount, quietMs: open ? undefined : commandQuietMs(row.tool, now) }} />
     if (row.kind === 'thinking') {
       const label = t(row.active ? 'status.thinking' : 'conv.thinking.label')
       return <TimelineRow title={label} icon={row.active ? 'loader' : 'lightbulb'} spinning={row.active} trailing={!row.active && row.durationMs ? formatDurationMs(row.durationMs) : undefined}

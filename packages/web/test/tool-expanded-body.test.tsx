@@ -612,6 +612,27 @@ test('注记独立打开，回答插件停用后同一调用切回宿主正文�
   } finally { model.dispose(); resetPluginClientCache() }
 })
 
+test('四行动态中间的命令连续输出、静默和完成都不挤走其他记录', async () => {
+  const commands = ['previous', 'report', 'verify', 'after']
+  const frame = (resultText?: string, settled = false) => processUi(commands.map(key => ({
+    kind: 'tool', tool: trace({ key, input: { command: key }, status: key === 'verify' && !settled ? 'running' : 'done',
+      ...(key === 'verify' && { resultText, quietSince: Date.now() - 20_000 }) }),
+  })), !settled)
+  await withMountedRoot(frame(), async ({ host, rerender }) => {
+    const rows = () => [...host.querySelectorAll<HTMLElement>('.conv-activity-feed .conv-activity-item')]
+    const initial = rows()
+    assert.deepEqual(initial.map(row => row.querySelector('.helmx-timeline-row-summary')?.textContent), commands)
+    const positions = initial.map(row => row.style.transform)
+    for (const next of [frame('Checking 10%'), frame('Checking 10%\nChecking 20%'), frame('done', true)]) {
+      await rerender(next)
+      const current = rows()
+      assert.deepEqual(current.map(row => row.style.transform), positions)
+      assert.ok(current.every((row, i) => row === initial[i]))
+      assert.ok(!host.querySelector('.conv-activity-feed [data-activity=output]'))
+    }
+  })
+})
+
 test('并行调用逆序完成时，动态行、展开记录和详情保持调用顺序', async () => {
   const frame = (first: ToolTrace['status'], second: ToolTrace['status']) => processUi([
     { kind: 'tool', tool: trace({ key: 'build', input: { command: 'pnpm build' }, status: first }) },

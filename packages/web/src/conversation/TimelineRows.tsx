@@ -5,6 +5,7 @@ import {
 } from '@helmx/ui'
 import { isRecord } from '@helmx/plugin-client'
 import { useWebLocale } from '../i18n/use-web-locale.js'
+import { formatStopwatchMs } from '../lib/format.js'
 import { conversationsApi } from '../lib/api.js'
 import { activityModel, activityTarget, hasToolTiming, isCommand } from './conversation-activity-model.js'
 import { ToolElapsed } from './ToolElapsed.js'
@@ -39,7 +40,7 @@ interface TraceRowProps {
   placement?: ToolPlacement
   tool: ToolTrace
   conversationId: number
-  activity?: { compact: boolean; fileCount?: number }
+  activity?: { compact: boolean; fileCount?: number; quietMs?: number }
   onOpenDetail?: OpenTimelineDetail
 }
 
@@ -141,6 +142,7 @@ function ToolRowContent({ tool, placement, conversationId, activity, onOpenDetai
     )
   }
 
+  const quiet = activity?.quietMs ? { duration: formatStopwatchMs(activity.quietMs) } : undefined
   const hostRow = (
     <TimelineRow
       {...line}
@@ -149,7 +151,8 @@ function ToolRowContent({ tool, placement, conversationId, activity, onOpenDetai
       errorLabel={rowFailed ? t('status.failed') : undefined}
       detail={detail}
       status={
-        !rowFailed && stats ? (
+        quiet ? <span className="tabular-nums" title={t('conv.exec.quiet', quiet)}>{t('conv.exec.quietShort', quiet)}</span>
+        : !rowFailed && stats ? (
           <span className="trace-row-stats" title={stats.title}>
             {stats.removeCount !== undefined ? <span className="trace-row-stats-remove">−{stats.removeCount}</span> : null}
             {stats.addCount !== undefined ? <span className="trace-row-stats-add">+{stats.addCount}</span> : null}

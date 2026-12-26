@@ -93,13 +93,17 @@ export function activityTarget(tool: ToolTrace, compact: boolean): string {
 const PROGRESS_LINE = /\d\s*(?:%|\/\s*\d|of\s+\d)|(?:^|[\s_-])\d+$|\b(?:pass(?:ed)?|fail(?:ed)?|skipped|running|checking|loading|building|completed|done|progress|success|error|warning)\b|进度|完成|通过|失败|正在|检查中/i
 const QUIET_AFTER_MS = 15_000
 
+export function commandQuietMs(tool: ToolTrace, now?: number) {
+  const last = tool.quietSince
+  if (now === undefined || !last || last <= 0 || now - last < QUIET_AFTER_MS || tool.status !== 'running' || !isCommand(tool)) return
+  return now - last
+}
+
 export function commandProgress(tool: ToolTrace, limit: number, now?: number): ActivityOutput[] {
   if (limit < 1 || tool.status !== 'running' || !isCommand(tool)) return []
   const output: ActivityOutput[] = []
-  const last = tool.quietSince
-  if (now !== undefined && last !== undefined && last > 0 && now - last >= QUIET_AFTER_MS) {
-    output.push({ kind: 'output', key: `${tool.key}:quiet`, toolKey: tool.key, text: '', quietMs: now - last })
-  }
+  const quietMs = commandQuietMs(tool, now)
+  if (quietMs) output.push({ kind: 'output', key: `${tool.key}:quiet`, toolKey: tool.key, text: '', quietMs })
   if (!tool.resultText || output.length === limit) return output
   const command = redactDisplayText(tool.input.command)
   if (command.mentionsCredential) return output
@@ -128,20 +132,14 @@ function isRunningTool(row: ActivityRow): row is Extract<ActivityRow, { kind: 't
 }
 
 /** Running calls take priority for space, but keep their original position as peers settle. */
-export function recentConversationActivity(blocks: readonly AssistantSegment[], maxLines: number, now?: number) {
+export function recentConversationActivity(blocks: readonly AssistantSegment[], maxLines: number) {
   const recent: ActivityRow[] = []
   let phase = '', count = 0
   let lastThought: ActivityRow | undefined
   let thinking: Extract<ActivityRow, { kind: 'thinking' }> | undefined
-  const trim = () => {
-    while (recent.length && recent.length > maxLines) {
-      const oldest = recent.findIndex(row => row.kind !== 'output' && !isRunningTool(row))
-      recent.splice(Math.max(0, oldest), 1)
-    }
-  }
   const add = (row: ActivityRow) => {
     recent.push(row)
-    trim()
+    if (recent.length > maxLines) recent.splice(Math.max(0, recent.findIndex(item => !isRunningTool(item))), 1)
   }
   // Fold adjacent successful file calls only. The first call remains the detail navigation anchor.
   let files: { row: Extract<ActivityRow, { kind: 'tool' }>; paths: Set<string> } | undefined
@@ -176,40 +174,32 @@ export function recentConversationActivity(blocks: readonly AssistantSegment[], 
       if (block.thinking.active) thinking = { kind: 'thinking', key: block.key, text: block.thinking.text, active: true }
     }
   }
-  const running = recent.filter(isRunningTool)
-  const budget = Math.min(2, maxLines - running.length)
-  const outputs = running.map(row => commandProgress(row.tool, budget, now))
-  const sources = outputs.filter(lines => lines.length).length
-  let remaining = budget
-  for (const [i, row] of running.entries()) {
-    if (!remaining) break
-    const lines = outputs[i]!.slice(sources > 1 ? -1 : -remaining)
-    recent.splice(recent.indexOf(row) + 1, 0, ...lines)
-    remaining -= lines.length
-  }
-  trim()
-  if (!running.length && thinking) add({ ...thinking, text: '' })
+  const running = recent.findLast(isRunningTool)
+  if (!running && thinking) add({ ...thinking, text: '' })
   else if (!recent.length && lastThought) add(lastThought)
   const latest = recent.at(-1)
-  const active = running.at(-1) ?? thinking
+  const active = running ?? thinking
   return { rows: recent, phase, count, active, latest }
 }
 
-/** Fill vacated lines only with progress already seen for the same call. Never read a final result for a preview. */
-export function keepSettledOutput(rows: readonly ActivityRow[], seen: readonly ActivityOutput[], reserved: number) {
-  if (!seen.length || rows.length >= reserved) return rows
-  const filled = rows.slice()
-  for (let i = rows.length - 1; i >= 0 && filled.length < reserved; i--) {
-    const row = rows[i]!
-    if (row.kind !== 'tool' || row.tool.status === 'running') continue
-    const output = seen.filter(line => line.toolKey === row.key)
-    filled.splice(i + 1, 0, ...output.slice(filled.length - reserved))
+// Only a dedicated background activity surface can spend spare rows on output.
+function withCommandProgress(rows: ActivityRow[], maxLines: number, now?: number) {
+  const running = rows.filter(isRunningTool)
+  let budget = Math.min(2, maxLines - running.length)
+  const outputs = running.map(row => commandProgress(row.tool, budget, now))
+  const shared = outputs.filter(lines => lines.length).length > 1
+  for (const [index, row] of running.entries()) {
+    if (!budget) break
+    const lines = outputs[index]!.slice(shared ? -1 : -budget)
+    rows.splice(rows.indexOf(row) + 1, 0, ...lines)
+    budget -= lines.length
   }
-  return filled
+  while (rows.length > maxLines) rows.splice(rows.findIndex(row => !isRunningTool(row) && row.kind !== 'output'), 1)
 }
 
 export function selectConversationActivity(turn: AssistantTurn | undefined, live: ConversationLive | undefined, maxLines = 1, now?: number) {
-  const { rows, active, latest } = recentConversationActivity(turn?.segments ?? [], maxLines, now)
+  const { rows, active, latest } = recentConversationActivity(turn?.segments ?? [], maxLines)
+  if (maxLines > 1 && active?.kind === 'tool') withCommandProgress(rows, maxLines, now)
   const content = live?.generation?.message?.content
   const last = content?.at(-1)
   const text = last?.type === 'text' ? last.text : !content ? live?.text : undefined

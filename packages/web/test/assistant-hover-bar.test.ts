@@ -151,7 +151,7 @@ test('执行过程总开关可以收起和重新展开', async () => {
   }
 })
 
-test('默认动态保留最后可见的命令进度，结算与重新打开历史均不预览最终工具正文', async () => {
+test('收起时命令独占一行，展开查看进度，结算与重新打开历史均不预览最终工具正文', async () => {
   const working = makeConv({ status: 'working', runStartedAt: Date.now() - 10_000 })
   const input = { command: 'pnpm verify' }
   const entries: ConversationEntry[] = [makeUserEntry('验证项目', { id: 1 }), {
@@ -166,11 +166,15 @@ test('默认动态保留最后可见的命令进度，结算与重新打开历�
   }, makeAssistantEntry('验证完成', { id: 4 })]
   await withMountedRoot(renderTimelineTree(working, entries, { live }), async ({ host, rerender }) => {
     const preview = () => Array.from(host.querySelectorAll('.conv-activity-feed .helmx-timeline-row-summary'), el => el.textContent)
-    const lines = ['pnpm verify', 'Tests 10 passed', 'Tests 20 passed']
+    const lines = ['pnpm verify']
     assert.deepEqual(preview(), lines)
     assert.ok(host.querySelector('.conv-activity-feed [data-running]'))
     assert.ok(host.querySelector('[data-process-toggle="shell"] .helmx-timeline-row-trailing')?.textContent)
     assert.ok(!host.querySelector('.conv-activity-feed .helmx-timeline-row-trailing'))
+    const toggle = host.querySelector('[data-process-toggle]')
+    await actClick(toggle)
+    assert.deepEqual(Array.from(host.querySelectorAll('.trace-group-steps .helmx-timeline-row-summary'), el => el.textContent), ['pnpm verify', 'Tests 10 passed', 'Tests 20 passed'])
+    await actClick(toggle)
     await rerender(renderTimelineTree(working, complete))
     assert.deepEqual(preview(), lines)
     await rerender(renderTimelineTree(settled, complete))
@@ -201,19 +205,21 @@ test('默认列表直接查阅进度与分组文件，静默时长只取本次�
     const toggle = host.querySelector<HTMLButtonElement>('[data-process-toggle="shell"]')!
     const feed = host.querySelector('.conv-activity-feed')!
     assert.ok(!feed.querySelector('button button') && !feed.textContent?.includes('source of'))
-    assert.doesNotMatch(feed.textContent ?? '', /No new output/)
+    assert.doesNotMatch(feed.textContent ?? '', /Quiet/)
     await rerender(project(now - 36_000))
-    assert.match(feed.textContent ?? '', /No new output for 3\ds/)
+    assert.match(feed.querySelector('[data-running] .helmx-timeline-row-status')?.textContent ?? '', /Quiet 3\ds/)
+    assert.equal(feed.querySelectorAll('.conv-activity-item').length, 2)
     await rerender(project(now - 36_000, now - 16_000, 'Building 1/2'))
-    assert.match(feed.textContent ?? '', /No new output for 1\ds/)
+    assert.match(feed.textContent ?? '', /Quiet 1\ds/)
+    assert.ok(!feed.querySelector('[data-activity=output]'))
     await actClick(feed.querySelector('[data-activity="tool"] button'))
     assert.match(findDetail()?.textContent ?? '', /source of one.ts/)
     await actClick(findDetail()?.querySelector('button[aria-label="Next step"]'))
     assert.match(findDetail()?.textContent ?? '', /source of two.ts/)
     await closeDetail()
     await rerender(project(now - 36_000, now, 'Building 2/2'))
-    assert.doesNotMatch(feed.textContent ?? '', /No new output/)
-    await actClick(feed.querySelector('[data-activity="output"] button'))
+    assert.doesNotMatch(feed.textContent ?? '', /Quiet/)
+    await actClick(feed.querySelector('[data-running] button'))
     assert.match(findDetail()?.textContent ?? '', /pnpm build.*Building 2\/2/s)
     assert.equal(toggle.getAttribute('aria-expanded'), 'false')
     await closeDetail()

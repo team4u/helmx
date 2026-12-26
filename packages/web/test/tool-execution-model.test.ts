@@ -115,7 +115,7 @@ const card = (key: string, view = chart, overrides: Partial<ToolTrace> = {}): As
 })
 const reply: AssistantTurn = { kind: 'assistant', key: 'reply', entryIds: [2], live: false, segments: [] }
 
-test('动态窗口优先保留在途调用，按原顺序展示并把输出跟在对应命令下', () => {
+test('收起时按调用顺序保留在途操作，单独的后台活动仍可展示实时输出', () => {
   const tool = (key: string, status: ToolTrace['status'], resultText?: string): AssistantSegment => ({
     kind: 'tool', key, tool: trace({ key, status, toolName: 'bash', input: { command: key }, resultText }),
   })
@@ -123,10 +123,10 @@ test('动态窗口优先保留在途调用，按原顺序展示并把输出跟�
     { kind: 'text', key: 'note', text: '检查进度', interim: true }, tool('test', 'error')]
   const preview = (limit: number) => recentConversationActivity(segments, limit).rows.map(row => row.kind === 'output' ? row.toolKey + ':output' : row.key)
   assert.deepEqual(preview(1), ['build'])
-  assert.deepEqual(preview(2), ['build', 'build:output'])
-  assert.deepEqual(preview(4), ['build', 'build:output', 'note', 'test'])
+  assert.deepEqual(preview(2), ['build', 'test'])
+  assert.deepEqual(preview(4), ['build', 'read', 'note', 'test'])
   segments.push(tool('next', 'running'), tool('last', 'done'))
-  assert.deepEqual(preview(4), ['build', 'build:output', 'next', 'last'])
+  assert.deepEqual(preview(4), ['build', 'test', 'next', 'last'])
   assert.deepEqual(preview(2), ['build', 'next'])
   assert.deepEqual(preview(1), ['next'])
   const banner = selectConversationActivity({ ...reply, segments, live: true }, undefined, 4)
@@ -157,26 +157,27 @@ test('动态窗口按调用键滚动，步骤标题、并发和命令输出不�
   assert.deepEqual(preview().rows.map(row => row.kind === 'tool' && activityTarget(row.tool, true)), ['git status', 'git diff', 'pnpm lint', 'pnpm verify'])
   assert.equal(preview().count, 5)
   current.resultText = 'initial\r20%\r40%\n\u001b[32mTests 125 passed\u001b[0m\n'
-  assert.deepEqual(preview().rows.map(row => row.kind === 'tool' ? row.key : row.text), ['3', '4', '40%', 'Tests 125 passed'])
+  assert.deepEqual(preview().rows.map(row => row.kind === 'tool' ? row.key : row.text), ['1', '2', '3', '4'])
   const parallel = run('5', 'pnpm build', 'running')
   run('6', 'git status', 'done')
   const live = selectConversationActivity({ ...reply, segments, live: true }, undefined, 3)
   assert.ok(live.current.kind === 'tool' && live.current.tool === parallel)
   assert.deepEqual(live.rows.map(row => row.kind === 'tool' ? row.key : row.text), ['4', 'Tests 125 passed', '5'])
   parallel.resultText = 'Building 10%'
-  const rows = () => preview().rows.map(row => row.kind === 'tool' ? row.key : row.text)
+  const background = () => selectConversationActivity({ ...reply, segments, live: true }, undefined, 4)
+  const rows = () => background().rows.map(row => row.kind === 'tool' ? row.key : row.text)
   assert.deepEqual(rows(), ['4', 'Tests 125 passed', '5', 'Building 10%'])
   current.resultText = 'Tests 134 passed\n'
   assert.deepEqual(rows(), ['4', 'Tests 134 passed', '5', 'Building 10%'])
   parallel.resultText = '\n'
-  const survivingKey = preview().rows.find(row => row.kind === 'output')?.key
+  const survivingKey = background().rows.find(row => row.kind === 'output')?.key
   current.resultText = 'Tests 134 passed\nTests 160 passed\n'
-  assert.equal(preview().rows.find(row => row.kind === 'output')?.key, survivingKey)
+  assert.equal(background().rows.find(row => row.kind === 'output')?.key, survivingKey)
   assert.deepEqual(rows(), ['4', 'Tests 134 passed', 'Tests 160 passed', '5'])
   current.resultText = `SESSION_ID=${'x'.repeat(4096)} 100%\nconst done = true\nexport function checking() {}\n`
   parallel.input = { path: 'config.ts' }
   parallel.resultText = '100% private file content'
-  assert.ok(!preview().rows.some(row => row.kind === 'output'))
+  assert.ok(!background().rows.some(row => row.kind === 'output'))
   segments.push({ kind: 'tool', key: 'clear', tool: trace({ toolName: 'sample', toolView: plugin, presentationMeta: {} }) })
   assert.equal(preview().phase, '')
   assert.equal(activityTarget(trace({ input: { code: 'hidden', token: 'sensitive' } }), true), '')
