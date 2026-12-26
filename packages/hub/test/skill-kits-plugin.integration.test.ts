@@ -170,15 +170,20 @@ test('conversation skill inspection, workflow save, and embedded kits resolve th
     ['ancestor-kit', 'uninstalled', 'ancestor-ui', 'missing'],
   ])
 
-  const cli = async <T>(...args: string[]) => {
+  const run = async (...args: string[]) => {
     let out = '', err = ''
-    const code = await runCli(['skill-kits', ...args, '--json'], {
+    const code = await runCli(['skill-kits', ...args], {
       cwd, env: { HELMX_HUB_URL: env.hubUrl, HELMX_TOKEN: env.token, HELMX_DATA_DIR: env.dataDir, HELMX_CONVERSATION_ID: String(conversation.id) },
       stdout: text => { out += text }, stderr: text => { err += text },
     })
     assert.equal(code, 0, err)
-    return JSON.parse(out) as T
+    return out
   }
+  const cli = async <T>(...args: string[]) => JSON.parse(await run(...args, '--json')) as T
+  const summary = await run('status', '--current')
+  assert.match(summary, /ancestor-kit.*ancestor-ui/)
+  assert.doesNotMatch(summary, /resolvedPath|sourceKey/)
+  assert.doesNotMatch(await run('export', '--skill-id', 'demo'), /SKILL.md|helmx\/kit.json/)
   assert.deepEqual(await cli('status'), { kits: [] })
   assert.deepEqual(await cli('status', '--current'), kits.body)
   assert.deepEqual(await cli('status', '--node-id', 'local', '--cwd', cwd), kits.body)

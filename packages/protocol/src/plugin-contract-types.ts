@@ -33,6 +33,8 @@ export interface PluginActionCliSpec {
   timeoutMs?: number
   /** Also set input.conversationId when the caller explicitly passes --current. */
   currentConversation?: boolean
+  /** Public field paths for human CLI output. Arrays preserve shape. --json keeps the complete result. */
+  summaryFields?: string[]
   defaultCwd?: PluginActionCliDefaultCwdSpec
   jsonFileFields?: string[]
   resultExtract?: PluginActionCliResultExtractSpec

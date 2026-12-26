@@ -155,7 +155,7 @@ export function validateActionVisibilityAndMeta<TIn, TOut>(
     if (exposeAsToolEnabled) failSpec(`${prefix} with visibility '${visibility}' cannot enable exposeAsTool`);
     if (spec.exposeToPrompt === true) failSpec(`${prefix} with visibility '${visibility}' cannot set exposeToPrompt: true`);
     const cli = spec.cli;
-    if (cli && (cli.hidden === false || cli.command !== undefined || cli.positional !== undefined || cli.defaultCwd !== undefined || cli.jsonFileFields !== undefined || cli.resultExtract !== undefined)) {
+    if (cli && (cli.hidden === false || cli.currentConversation !== undefined || cli.summaryFields !== undefined || cli.command !== undefined || cli.positional !== undefined || cli.defaultCwd !== undefined || cli.jsonFileFields !== undefined || cli.resultExtract !== undefined)) {
       failSpec(`${prefix} with visibility '${visibility}' cannot expose CLI command/positional options`);
     }
   }

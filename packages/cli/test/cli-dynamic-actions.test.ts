@@ -44,6 +44,8 @@ test('manifest validation: positional existence, readFileInto, duplicates, order
   const { fail, json } = await openActionsCli(t, [], { 'GET /api/actions': () => ({ body: manifests }) })
 
   const invalidCases: Array<[Record<string, unknown>, Record<string, unknown>, RegExp]> = [
+    [{ summaryFields: ['result.__proto__'] }, {}, /summaryFields/],
+    [{ summaryFields: [] }, {}, /summaryFields/],
     [{ positional: [{ field: 'ghost' }] }, {}, /ghost/],
     [{ positional: [{ field: 'src', readFileInto: 'missing' }] }, { src: { type: 'string' } }, /missing.*does not exist in inputSchema\.properties/],
     [{ positional: [{ field: 'src', readFileInto: 'payload' }] }, { src: { type: 'string' }, payload: { type: 'object' } }, /must be a type: string property/],
@@ -368,6 +370,17 @@ test('dynamic --current can also select the target conversation when declared by
   await fail([...command, 'demo', '--current', '--conversation-id', '9'], 'conflicting_flags', opts)
 })
 
+test('dynamic human summaries limit nested fields without truncating the JSON response', async t => {
+  const manifest = makeActionManifest({ cli: { summaryFields: ['items.name', 'items.changes.id'] } })
+  const result = { items: [{ name: 'Project', changes: [{ id: '123', body: 'private notes' }], text: 'private body' }] }
+  const { ok, json } = await openActionsCli(t, [manifest], { 'POST /api/actions/builtin%3Agadget/deploy': () => ({ body: result }) })
+  const command = ['gadget', 'deploy']
+  const text = (await ok(command)).out
+  assert.match(text, /Project.*123/)
+  assert.doesNotMatch(text, /private/)
+  assert.deepEqual(await json(command), result)
+})
+
 test('dynamic UTF-8 file output requires an explicit directory and preflights the entire tree before replacing files', async t => {
   const cwd = useTempDir(t, 'helmx-write-files-')
   const outDir = path.join(cwd, 'out')
@@ -397,6 +410,19 @@ test('dynamic UTF-8 file output requires an explicit directory and preflights th
   await fail([...command, '--write-files', path.parse(cwd).root], 'invalid_target_dir')
   await fsp.mkdir(outDir)
   await fsp.writeFile(path.join(outDir, 'a.txt'), 'old')
+  for (const [first, second] of [['Foo.ts', 'foo.ts'], ['café.ts', 'cafe\u0301.ts']] as const) {
+    await fsp.writeFile(path.join(cwd, first), '')
+    const collide = (await fsp.stat(path.join(cwd, second)).catch(() => undefined)) !== undefined
+    result = { ...good, files: { 'a.txt': 'new', [first]: 'one', [second]: 'two' } }
+    if (collide) {
+      await fail(write, 'invalid_target_dir')
+      assert.equal(await fsp.readFile(path.join(outDir, 'a.txt'), 'utf8'), 'old')
+    } else {
+      await json([...command, '--write-files', 'distinct'])
+      assert.equal(await fsp.readFile(path.join(cwd, 'distinct', second), 'utf8'), 'two')
+    }
+  }
+  result = good
   await fsp.symlink(cwd, path.join(outDir, 'nested'), 'junction')
   await fail(write, 'invalid_target_dir')
   assert.equal(await fsp.readFile(path.join(outDir, 'a.txt'), 'utf8'), 'old')

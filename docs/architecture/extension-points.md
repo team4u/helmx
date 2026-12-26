@@ -101,6 +101,8 @@ flowchart LR
 | **`presentationMeta`** | Web UI 与 `tool.view` 组件 | 落入 `toolResult.details` 的有界展示元数据（硬上限 **64 KiB / 嵌套深度 12 / 2,000 个 JSON 节点**）；前端 `ToolViewProps` 通过 `input`、`status`、`result`、`presentationMeta`、`resultTruncation`、`artifactRef` 读取数据。 |
 | **`isError` / `control`** | 运行时执行器（`PluginToolControl`） | 顶层 `isError` 标记失败状态；`control`（`{ handoff?, terminate? }`）传递执行交接或终止信号，不污染大模型自然语言输出。 |
 
+动作工具在直接调用和经 `run_action` 调用时共用 `projectPresentationMeta` 和 `presentationMetaSchema`。`run_action` 保留原始动作 JSON 文本。工具别名的 `formatOutput` 只影响直接调用。宿主先按当前会话匹配 `toolView.scope`，再按优先级选取展示声明。
+
 ### 5.2 动态 HTTP 路由（`ctx.route`）：`liveTasks` 与出站脱敏
 
 1. **流式响应生命周期绑定 `liveTasks`**：`dispatchPluginRoute` 不仅在路由处理函数运行期间占用 `liveTasks`，当响应包含非空 `ReadableStream` 时，会持续追踪到**流读完 EOF、出错或请求 `request.signal` 中止**才释放任务计数。从而保证 SSE/长下载流式接口不会被热重载或停用中途切断。

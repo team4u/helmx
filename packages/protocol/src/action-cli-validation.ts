@@ -29,6 +29,7 @@ export interface ValidatedActionCliExtensions {
   readonly positionals: PluginActionCliPositionalSpec[]
   readonly timeoutMs: number | undefined
   readonly currentConversation?: boolean
+  readonly summaryFields?: string[]
   readonly defaultCwd: PluginActionCliDefaultCwdSpec | undefined
   readonly resultExtract: PluginActionCliResultExtractSpec | undefined
   readonly jsonFileFields: ValidatedActionCliJsonFileField[]
@@ -224,6 +225,11 @@ export function validateActionCliExtensions(
       assertSafeFieldRef('conversationId', 'cli.currentConversation target', props, options, 'integer')
     }
   }
+  const summaryFields = cli.summaryFields
+  if (summaryFields !== undefined && (!Array.isArray(summaryFields) || !summaryFields.length || summaryFields.some(path =>
+    typeof path !== 'string' || path.length > 256 || path.split('.').some(key => !/^[a-zA-Z_][a-zA-Z0-9_-]*$/.test(key) || FORBIDDEN_JSON_KEY_SET.has(key))))) {
+    fail(options, 'cli.summaryFields must be a non-empty array of safe field paths')
+  }
   const rawTimeout = cli['timeoutMs']
   if (rawTimeout !== undefined && (typeof rawTimeout !== 'number' || !Number.isFinite(rawTimeout) || rawTimeout < 0)) {
     const formatted =
@@ -236,6 +242,7 @@ export function validateActionCliExtensions(
   return {
     positionals: validatePositionals(cli['positional'], inputSchema, options),
     timeoutMs: rawTimeout,
+    ...(summaryFields && { summaryFields }),
     ...(cli.currentConversation === true ? { currentConversation: true } : {}),
     defaultCwd: validateDefaultCwd(cli['defaultCwd'], inputSchema, options),
     resultExtract,

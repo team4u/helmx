@@ -187,7 +187,7 @@ export const exportInput = s.object({
   includeReferencedSkills: s.optional(s.boolean()),
   plugins: s.optional(s.array(s.object({
     id: nonEmptyString, mode: s.enum(SKILL_KIT_PLUGIN_MODES), source: s.optional(nonWhitespaceString),
-  }, { if: { required: ['source'] }, then: { properties: { mode: { const: 'reference' } } } }))),
+  }, { anyOf: [{ not: { required: ['source'] } }, { properties: { mode: { const: 'reference' } } }] }))),
   allowSuspectedSecrets: s.optional(s.boolean()),
 })
 export type SkillKitRecordInput = Infer<typeof recordInput>

@@ -1,4 +1,4 @@
-import { lstatSync, mkdirSync, type Stats } from 'node:fs'
+import { lstatSync, mkdirSync, mkdtempSync, rmSync, writeFileSync, type Stats } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { atomicWriteFile, isPathWithin, nativeRealpathSync } from '@helmx/env-io'
 import { assertSafeSkillRelativePath, compareCodeUnit, isPlainObject } from '@helmx/protocol'
@@ -36,7 +36,6 @@ export async function writeActionFiles(targetDir: string, result: unknown, requi
   }
   const { files, ...metadata } = result
   assertSafeLocalOutDir(targetDir)
-  const pathKey = (rel: string) => process.platform === 'win32' ? rel.toLowerCase() : rel
   const seen = new Set<string>()
   const entries = Object.entries(files)
     .map(([rawRel, content]) => {
@@ -48,16 +47,14 @@ export async function writeActionFiles(targetDir: string, result: unknown, requi
       if (rel.includes(':') || rel.split('/').some(part => /\.$|^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(part))) {
         throw new CliError(`Unsafe file path "${rel}"`, 'invalid_response')
       }
-      const key = pathKey(rel)
-      if (seen.has(key)) throw new CliError(`Hub returned duplicate file path "${rel}"`, 'invalid_response')
-      seen.add(key)
+      seen.add(rel)
       return { rel, content }
     })
     .sort((a, b) => compareCodeUnit(a.rel, b.rel))
 
   for (const { rel } of entries) {
     for (let i = rel.indexOf('/'); i !== -1; i = rel.indexOf('/', i + 1)) {
-      if (seen.has(pathKey(rel.slice(0, i)))) throw new CliError(`File conflicts with parent of "${rel}"`, 'invalid_response')
+      if (seen.has(rel.slice(0, i))) throw new CliError(`File conflicts with parent of "${rel}"`, 'invalid_response')
     }
   }
   const totalBytes = entries.reduce((n, entry) => n + Buffer.byteLength(entry.content), 0)
@@ -79,6 +76,20 @@ export async function writeActionFiles(targetDir: string, result: unknown, requi
       if (isLast && !st.isFile()) throw new CliError(`existing path "${rel}" inside "${targetDir}" is not a regular file`, 'invalid_target_dir')
       if (!isLast && !st.isDirectory()) throw new CliError(`existing parent path "${segs.slice(0, i + 1).join('/')}" inside "${targetDir}" is not a directory`, 'invalid_target_dir')
     }
+  }
+  // A volume can fold case or normalize Unicode regardless of the host OS.
+  // Let it resolve names in an empty sibling tree before touching existing output.
+  const probe = mkdtempSync(join(rootReal, '.helmx-check-'))
+  try {
+    for (const { rel } of entries) {
+      const file = join(probe, rel)
+      mkdirSync(dirname(file), { recursive: true })
+      writeFileSync(file, '', { flag: 'wx' })
+    }
+  } catch (error) {
+    throw new CliError(`Cannot create distinct paths on the output volume: ${errMessage(error)}`, 'invalid_target_dir')
+  } finally {
+    rmSync(probe, { recursive: true, force: true })
   }
   for (const { rel, content } of entries) {
     const dest = join(rootReal, rel)

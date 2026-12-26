@@ -66,7 +66,7 @@ helmx worktrees cleanup --worktree-id mac-node:/repo/.helmx-worktrees/repo-ab12c
 
 - **分配与路径规范**：在 `agent_spawn` around 钩子（`priority: 200`，位于 `builtin:workflow` 深度守卫 `300` 之内）拦截 `isolation: 'worktree'`、续接与重挂请求。分配时先经 `resolveSpawnTarget` 解析目标节点（支持显式 `nodeId` 覆盖）与源目录，通过单次 `git rev-parse` 与 `git worktree list --porcelain -z` 定位真正主仓（即使源目录本身已是某个 worktree，也不会嵌套创建），拒绝裸仓库与非常规布局（`400 worktree_unsupported_layout` / `not_a_git_repo`）。隔离树建在主工作树同级 `.helmx-worktrees/<repo>-<shortId>`，分支为 `helmx/spawn-<shortId>`（基于锁定瞬间 `baseCommit` 创建，并记录 `baseBranch`、`parentWorktreeId`、`dirtySource`）。
 - **续接与重挂边界**：已绑定工作树的子会话在 `resume` / `reattach` 时严格沿用原节点与原工作树路径——传 `nodeId` 报 `400 validation_error`，改写 `cwd` 或未隔离会话试图中途切隔离报 `409 resume_cwd_conflict`，目录已清理报 `409 worktree_missing`。
-- **单轨 `<worktree_context>` 注入**：`before_turn` 钩子按 `conversationId` 或 `(nodeId, cwd)` 匹配活跃记录并注入 `builtin:worktree.context` 系统段落；清理后自动撤除（`cleanup_worktree` / `worktree_attach_current` / `worktree_detach_current` 工具自身保持静态注册，不随活跃数剥离，避免触发模型前缀缓存抖动）。
+- **单轨 `<worktree_context>` 注入**：`before_turn` 钩子与外部 Agent 上下文按实际 `(nodeId, cwd)` 匹配活跃记录并注入 `builtin:worktree.context` 系统段落；清理后自动撤除（`cleanup_worktree` / `worktree_attach_current` / `worktree_detach_current` 工具自身保持静态注册，不随活跃数剥离，避免触发模型前缀缓存抖动）。
 - **当前会话原地切换**：`worktree_attach_current` 在会话级串行锁内完成 Profile 守卫与节点在线检查、分配（`rejectDirtySource`）并记录原始目录 `attachOrigin`，然后经内核 `ctx.host.updateConversation` 切换 `(nodeId, cwd)`（SDK `conversation.configure({ cwd })` + 持久化 + EnvFabric 缓存驱逐）；运行中的回合里，下一轮工具调用与下一次模型请求即真实使用新目录（`<runtime_environment>`、`<worktree_context>` 与 AGENTS.md 段落随之重投影），不派生子会话。`worktree_detach_current` 把会话切回 `attachOrigin`（会话已不在树上则保留现状并如实报告 `cwdRestored: false`）、解除绑定，再按需走 `cleanup_worktree` 门禁。
 - **子代理派生的工作树不可 detach**：没有 `attachOrigin` 的登记（子代理 / Swarm 成员）调用 detach 报 `409 worktree_not_attached`，收尾仍走 `cleanup_worktree`。
 
@@ -113,7 +113,7 @@ flowchart TD
 | `worktree_attach_current` | `public` / 模型工具 `worktree_attach_current` | `helmx worktrees attach --current` | 当前会话原地取得受管工作树并切换执行目录（幂等复用；拒绝脏源仓 / `restrictToCwd` / 离线节点 / 非 Git 目录）；不接受 `conversationId` |
 | `worktree_detach_current` | `public` / 模型工具 `worktree_detach_current` | `helmx worktrees detach --current` | 恢复原目录并解绑；默认保留工作树与分支，`cleanup: true` 复用 `cleanup_worktree` 门禁并在 `cleanupRefused` 如实报告拒绝 |
 | `cleanup_worktree` | `public` / 模型工具 `cleanup_worktree` | `helmx worktrees cleanup` | 安全清理受管工作树；支持 `--delete-branch`、`--merged-into <ref>`、`--force`、`--allow-unverified-usage` |
-| `resolve_worktree` | `public` / `exposeToPrompt: false` (`idempotent: true`) | 通用 Action，需当前会话上下文 | 读取当前会话的 `conversationId`、`nodeId`、`cwd` 和工作树识别结果 `kind` |
+| `resolve_worktree` | `public` / `exposeToPrompt: false` (`idempotent: true`, `readOnly: true`) | 通用 Action，需当前会话上下文 | 读取当前会话的 `conversationId`、`nodeId`、`cwd` 和工作树识别结果 `kind` |
 | `list_worktrees` | `public` / `exposeToPrompt: false` (`idempotent: true`) | `helmx worktrees list` | 列出全部受管工作树登记（含已清理记录与 `hold` 信息） |
 | `inspect_worktree` | `public` / `exposeToPrompt: false` (`idempotent: true`) | `helmx worktrees inspect <worktreeId>` | 只读元数据 + 两段式 Git 摘要（`scope: all \| committed \| uncommitted`、`commit`） |
 | `inspect_worktree_file` | `public` / `exposeToPrompt: false` (`idempotent: true`) | `helmx worktrees file <worktreeId> --file-path <path>` | 单文件结构化 Diff 或未跟踪文件有界安全预览（`contextLines` `0..20`） |

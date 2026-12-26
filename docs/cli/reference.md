@@ -240,6 +240,8 @@ helmx env exec --node gpu-1 --cwd /srv/project --timeout 300000 --stream -- pnpm
 
 `--current` 把 `HELMX_CONVERSATION_ID` 作为调用上下文传给 Hub。声明 `cli.currentConversation: true` 的动作还会把该值填入 `input.conversationId`，此时不能再显式传 `conversationId`。
 
+插件可通过 `cli.summaryFields` 声明普通终端展示的字段路径。路径按点分隔，遇到数组逐项投影。`--json` 保留完整结果。
+
 当输出 schema 声明 `files` 为路径到字符串的映射且输入没有同名标志时，CLI 提供 `--write-files <dir>`。默认只打印响应。显式指定目录后，CLI 预检路径和文件内容，逐文件原子替换，保留目录中的其他文件。JSON 摘要包含 `outDir`、`files` 路径列表、`fileCount`、`totalBytes` 和动作返回的其他字段。`--write-files` 与 `--result-only` 互斥。
 
 | 插件 | 动态 CLI 命令（与对应标志说明） |

@@ -40,6 +40,16 @@ function extractResponsePath(value: unknown, segments: readonly string[]): unkno
   return current
 }
 
+function summaryOf(result: unknown, fields: string[]): unknown {
+  if (Array.isArray(result)) return result.map(item => summaryOf(item, fields))
+  if (!isPlainObject(result)) throw new CliError('Expected an object for the declared CLI summary', 'invalid_response')
+  return Object.fromEntries(Object.entries(result).flatMap(([key, value]) => {
+    if (fields.includes(key)) return [[key, value]]
+    const nested = fields.filter(path => path.startsWith(`${key}.`)).map(path => path.slice(key.length + 1))
+    return nested.length ? [[key, summaryOf(value, nested)]] : []
+  }))
+}
+
 const isValidCommandSegment = (seg: unknown): seg is string =>
   typeof seg === 'string' && seg.length > 0 && !seg.startsWith('-') && !seg.includes(' ') && !seg.includes('/') && !seg.includes(':')
 
@@ -72,7 +82,7 @@ export function dynamicCommandOf(manifest: ActionManifest): CommandSpec {
       )
     }
   }
-  const { positionals, timeoutMs, defaultCwd, resultExtract, jsonFileFields, currentConversation } = validateActionCliExtensions(
+  const { positionals, timeoutMs, defaultCwd, resultExtract, jsonFileFields, currentConversation, summaryFields } = validateActionCliExtensions(
     manifest.cli,
     manifest.inputSchema,
     {
@@ -173,7 +183,8 @@ export function dynamicCommandOf(manifest: ActionManifest): CommandSpec {
         else printValue(ctx.io, extracted, ctx.json)
         return
       }
-      printValue(ctx.io, target === undefined ? result : await writeActionFiles(target, result, manifest.outputSchema.required), ctx.json)
+      const value = target === undefined ? result : await writeActionFiles(target, result, manifest.outputSchema.required)
+      printValue(ctx.io, !ctx.json && summaryFields && !target ? summaryOf(value, summaryFields) : value, ctx.json)
     },
   }
 }

@@ -338,6 +338,27 @@ describe('SkillCenter companion kits & assistant standby sync handoff', () => {
     })
   })
 
+  it('checks the latest baseline when a retained center becomes visible again', async () => {
+    seedPluginClientModule(pluginId, 'client.tsx', client)
+    const center = (mode: 'hidden' | 'visible') => <React.Activity mode={mode}><SkillCenter inlineDialog /></React.Activity>
+    const skill = makeLargeKitSkill()
+    let status = 'outdated'
+    let loads = 0
+    const { host, rerender } = await mountWithStore(center('visible'), {
+      primaryTarget: { kind: 'skills' }, skills: [skill], plugins: [kitPlugin()], uiContributions,
+      actionOverrides: { invokePluginAction: async () => {
+        loads++
+        return { kits: [{ skillId: skill.id, status, profiles: [], templates: [], plugins: [] }] }
+      } },
+    })
+    await waitForCondition(() => !!host.querySelector('[data-kit-status="outdated"]'))
+    await rerender(center('hidden'))
+    status = 'up_to_date'
+    await rerender(center('visible'))
+    await waitForCondition(() => !!host.querySelector('[data-kit-status="up_to_date"]'))
+    assert.equal(loads, 2)
+  })
+
   it('keeps identical skill IDs isolated between the hub and a split node catalog', async () => {
     const skill = makeLargeKitSkill()
     const calls: unknown[] = []
