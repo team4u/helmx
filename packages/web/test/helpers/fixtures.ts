@@ -6,23 +6,16 @@
  */
 import {
   createLocaleTranslator,
+  pickDefinedFields,
   type AskSpec,
-  type CallActionOptions,
-  type CloseScreenOptions,
   type ConversationDetail,
   type ConversationEntry,
   type ConversationSummary,
-  type HelmxLocale,
   type HelmxSnapshot,
-  type OpenAgentStandbyOptions,
-  type OpenScreenOptions,
   type PluginClientContext,
-  type PluginNotifyOptions,
-  type UiNoticeLevel,
   type PluginSummary,
   type Profile,
   type SkillSummary,
-  type WhenBusy,
 } from '@helmx/protocol/browser'
 import {
   deferred,
@@ -198,60 +191,61 @@ export function makeMockStore(overrides: TestStoreOverrides = {}): HelmxExternal
   return makeTestStore(overrides)
 }
 
-export interface SpyPluginClientContext extends PluginClientContext {
-  actionCalls: Array<{ actionId: string; input: unknown; options?: CallActionOptions }>
-  fetchRouteCalls: Array<{ path: string; init?: RequestInit }>
-  submitInputCalls: Array<{ text: string; options?: { conversationId?: number; whenBusy?: WhenBusy } }>
-  openScreenCalls: Array<{ target: string; options?: OpenScreenOptions }>
-  closeScreenCalls: Array<{ target: string; options?: CloseScreenOptions }>
-  openSplitScreenCalls: string[]
-  openAgentStandbyCalls: Array<{ profileId?: string; options?: OpenAgentStandbyOptions }>
-  openConversationInSplitCalls: number[]
-  openArtifactCalls: string[]
-  openWorkbenchCalls: Array<{ panelId?: string; params?: Record<string, unknown> }>
-  closeWorkbenchCalls: number
-  notifyCalls: Array<{
-    message: string
-    tone?: UiNoticeLevel
-    options?: PluginNotifyOptions
-  }>
+export type SpyHostOverrides = Partial<PluginClientContext>
+export type SpyPluginClientContext = ReturnType<typeof makeSpyHost>
+
+/** Record before dispatch, including calls that throw or reject. */
+function observe<Args extends unknown[], Result, Entry>(invoke: (...args: Args) => Result, entry: (...args: Args) => Entry) {
+  const calls: Entry[] = []
+  const call = (...args: Args) => {
+    calls.push(entry(...args))
+    return invoke(...args)
+  }
+  return [call, calls] as const
 }
 
-export type SpyHostOverrides = Partial<PluginClientContext>
-
-/**
- * 构造带调用记录的 `PluginClientContext` 测试桩：
- * - 所有动作/导航/通知调用均记录至 `*Calls` 数组；
- * - 覆写 `callAction` / `fetchRoute` 等回调时仍保留调用记录，避免测试手写双份桩逻辑。
- */
-export function makeSpyHost(overrides: SpyHostOverrides = {}): SpyPluginClientContext {
-  const locale: HelmxLocale = overrides.locale ?? 'en'
-  const translate = overrides.translate ?? createLocaleTranslator(locale)
-  const actionCalls: SpyPluginClientContext['actionCalls'] = []
-  const fetchRouteCalls: SpyPluginClientContext['fetchRouteCalls'] = []
-  const submitInputCalls: SpyPluginClientContext['submitInputCalls'] = []
-  const openScreenCalls: SpyPluginClientContext['openScreenCalls'] = []
-  const closeScreenCalls: SpyPluginClientContext['closeScreenCalls'] = []
-  const openSplitScreenCalls: SpyPluginClientContext['openSplitScreenCalls'] = []
-  const openAgentStandbyCalls: SpyPluginClientContext['openAgentStandbyCalls'] = []
-  const openConversationInSplitCalls: SpyPluginClientContext['openConversationInSplitCalls'] = []
-  const openArtifactCalls: SpyPluginClientContext['openArtifactCalls'] = []
-  const openWorkbenchCalls: SpyPluginClientContext['openWorkbenchCalls'] = []
-  const notifyCalls: SpyPluginClientContext['notifyCalls'] = []
-
-  const ctx: SpyPluginClientContext = {
+export function makeSpyHost(overrides: SpyHostOverrides = {}) {
+  const locale = overrides.locale ?? 'en'
+  const noop = () => {}
+  const optionsField = <T,>(options: T) => options === undefined ? {} : { options }
+  const [callAction, actionCalls] = observe(overrides.callAction ?? (async () => ({})),
+    (actionId, input, options) => ({ actionId, input, ...optionsField(options) }))
+  const [fetchRoute, fetchRouteCalls] = observe(overrides.fetchRoute ?? (async () => new Response(null, { status: 204 })),
+    (path, init) => ({ path, ...pickDefinedFields({ init }, 'init') }))
+  const [submitInput, submitInputCalls] = observe(overrides.submitInput ?? (async () => {}),
+    (text, options) => ({ text, ...optionsField(options) }))
+  const [openScreen, openScreenCalls] = observe(overrides.openScreen ?? noop,
+    (target, options) => ({ target, ...optionsField(options) }))
+  const [closeScreen, closeScreenCalls] = observe(overrides.closeScreen ?? noop,
+    (target, options) => ({ target, ...optionsField(options) }))
+  const [openSplitScreen, openSplitScreenCalls] = observe(overrides.openSplitScreen ?? noop, target => target)
+  const [openAgentStandby, openAgentStandbyCalls] = observe(overrides.openAgentStandby ?? noop,
+    (profileId, options) => ({ profileId, ...optionsField(options) }))
+  const [openConversationInSplit, openConversationInSplitCalls] = observe(overrides.openConversationInSplit ?? noop, id => id)
+  const [openArtifact, openArtifactCalls] = observe(overrides.openArtifact ?? noop, id => id)
+  const [openWorkbench, openWorkbenchCalls] = observe(overrides.openWorkbench ?? noop,
+    (panelId, params) => pickDefinedFields({ panelId, params }, 'panelId', 'params'))
+  const [notify, notifyCalls] = observe(overrides.notify ?? noop,
+    (message, tone, options) => ({ message, ...pickDefinedFields({ tone, options }, 'tone', 'options') }))
+  const ctx: PluginClientContext = {
     pluginId: overrides.pluginId ?? 'builtin:test',
     theme: overrides.theme ?? 'light',
     locale,
-    translate,
-    ...(overrides.conversationId !== undefined ? { conversationId: overrides.conversationId } : {}),
-    ...(overrides.composer !== undefined ? { composer: overrides.composer } : {}),
-    ...(overrides.requestChannelTicket !== undefined
-      ? { requestChannelTicket: overrides.requestChannelTicket }
-      : {}),
-    ...(overrides.openWorkspaceFile !== undefined
-      ? { openWorkspaceFile: overrides.openWorkspaceFile }
-      : {}),
+    translate: overrides.translate ?? createLocaleTranslator(locale),
+    ...pickDefinedFields(overrides, 'conversationId', 'composer', 'requestChannelTicket', 'openWorkspaceFile'),
+    callAction: async (...args) => callAction(...args),
+    fetchRoute: async (...args) => fetchRoute(...args),
+    submitInput: async (...args) => { await submitInput(...args) },
+    openScreen, closeScreen, openSplitScreen, openAgentStandby,
+    openConversationInSplit, openArtifact, openWorkbench, notify,
+    closeWorkbench() {
+      spy.closeWorkbenchCalls++
+      overrides.closeWorkbench?.()
+    },
+    getPluginDoc: overrides.getPluginDoc ?? (async () => undefined),
+    getPluginSessionDoc: overrides.getPluginSessionDoc ?? (async () => undefined),
+  }
+  const spy = Object.assign(ctx, {
     actionCalls,
     fetchRouteCalls,
     submitInputCalls,
@@ -264,67 +258,6 @@ export function makeSpyHost(overrides: SpyHostOverrides = {}): SpyPluginClientCo
     openWorkbenchCalls,
     closeWorkbenchCalls: 0,
     notifyCalls,
-    callAction: async (actionId, input, options) => {
-      actionCalls.push({ actionId, input, ...(options !== undefined ? { options } : {}) })
-      return overrides.callAction !== undefined ? overrides.callAction(actionId, input, options) : {}
-    },
-    fetchRoute: async (path, init) => {
-      fetchRouteCalls.push({ path, ...(init !== undefined ? { init } : {}) })
-      return overrides.fetchRoute !== undefined
-        ? overrides.fetchRoute(path, init)
-        : new Response(null, { status: 204 })
-    },
-    submitInput: async (text, options) => {
-      submitInputCalls.push({ text, ...(options !== undefined ? { options } : {}) })
-      if (overrides.submitInput !== undefined) {
-        await overrides.submitInput(text, options)
-      }
-    },
-    openScreen: (target, options) => {
-      openScreenCalls.push({ target, ...(options !== undefined ? { options } : {}) })
-      overrides.openScreen?.(target, options)
-    },
-    closeScreen: (target, options) => {
-      closeScreenCalls.push({ target, ...(options !== undefined ? { options } : {}) })
-      overrides.closeScreen?.(target, options)
-    },
-    openSplitScreen: (target) => {
-      openSplitScreenCalls.push(target)
-      overrides.openSplitScreen?.(target)
-    },
-    openAgentStandby: (profileId, options) => {
-      openAgentStandbyCalls.push({ profileId, ...(options !== undefined ? { options } : {}) })
-      overrides.openAgentStandby?.(profileId, options)
-    },
-    openConversationInSplit: (conversationId) => {
-      openConversationInSplitCalls.push(conversationId)
-      overrides.openConversationInSplit?.(conversationId)
-    },
-    openArtifact: (artifactId, options) => {
-      openArtifactCalls.push(artifactId)
-      overrides.openArtifact?.(artifactId, options)
-    },
-    openWorkbench: (panelId, params) => {
-      openWorkbenchCalls.push({
-        ...(panelId !== undefined ? { panelId } : {}),
-        ...(params !== undefined ? { params } : {}),
-      })
-      overrides.openWorkbench?.(panelId, params)
-    },
-    closeWorkbench: () => {
-      ctx.closeWorkbenchCalls += 1
-      overrides.closeWorkbench?.()
-    },
-    notify: (message, tone, options) => {
-      notifyCalls.push({
-        message,
-        ...(tone !== undefined ? { tone } : {}),
-        ...(options !== undefined ? { options } : {}),
-      })
-      overrides.notify?.(message, tone, options)
-    },
-    getPluginDoc: overrides.getPluginDoc ?? (async () => undefined),
-    getPluginSessionDoc: overrides.getPluginSessionDoc ?? (async () => undefined),
-  }
-  return ctx
+  })
+  return spy
 }

@@ -17,7 +17,8 @@ import type {
   PluginSummary,
   ScreenProps,
 } from '@helmx/protocol/browser'
-import { actClick, flushMacrotask, withMountedRoot } from './dom-harness.js'
+import { createReactivePort } from '@helmx/test-kit'
+import { actClick, flushMacrotask, mountDomRoot, withMountedRoot } from './dom-harness.js'
 import { importCompiledPluginClient, mountPluginNamespaceGlobals } from './plugin-namespace.js'
 
 export async function loadTestActivityLine() {
@@ -132,27 +133,10 @@ export function mountSharedPluginNamespaces(options: { realHooks?: boolean } = {
   mountPluginNamespaceGlobals({ ...sharedPluginClientNamespace })
 }
 
-const CLIENT_ROOTS: Record<string, string> = {
-  'builtin:changes': fileURLToPath(new URL('../../../plugins/src/changes/client', import.meta.url)),
-  'builtin:swarm': fileURLToPath(new URL('../../../plugins/src/swarm/client', import.meta.url)),
-  'builtin:triggers': fileURLToPath(new URL('../../../plugins/src/triggers/client', import.meta.url)),
-  'builtin:magpie': fileURLToPath(new URL('../../../plugins/src/magpie/client', import.meta.url)),
-  'builtin:tiers': fileURLToPath(new URL('../../../plugins/src/tiers/client', import.meta.url)),
-  'builtin:plan': fileURLToPath(new URL('../../../plugins/src/plan/client', import.meta.url)),
-  'builtin:steps': fileURLToPath(new URL('../../../plugins/src/steps/client', import.meta.url)),
-  'builtin:port-forward': fileURLToPath(new URL('../../../plugins/src/port-forward/client', import.meta.url)),
-  'builtin:notes': fileURLToPath(new URL('../../../plugins/src/notes/client', import.meta.url)),
-  'builtin:context-receipt': fileURLToPath(new URL('../../../plugins/src/context-receipt/client', import.meta.url)),
-  'builtin:btw': fileURLToPath(new URL('../../../plugins/src/btw/client', import.meta.url)),
-  'builtin:token-speed': fileURLToPath(new URL('../../../plugins/src/token-speed/client', import.meta.url)),
-}
-
-export async function importBuiltinClientModule(
-  pluginId: keyof typeof CLIENT_ROOTS | string,
-  moduleRef = 'index.tsx',
-): Promise<Record<string, unknown>> {
-  const root = CLIENT_ROOTS[pluginId]
-  if (root === undefined) throw new Error(`未知内置插件 clientRoot：${pluginId}`)
+export async function importBuiltinClientModule(pluginId: string, moduleRef = 'index.tsx'): Promise<Record<string, unknown>> {
+  const name = /^builtin:([a-z0-9-]+)$/.exec(pluginId)?.[1]
+  if (!name) throw new Error(`未知内置插件 clientRoot：${pluginId}`)
+  const root = fileURLToPath(new URL(`../../../plugins/src/${name}/client`, import.meta.url))
   return importCompiledPluginClient(pluginId, root, moduleRef)
 }
 
@@ -263,7 +247,7 @@ export interface BuiltinHostMountHandle {
   container: HTMLDivElement
   setParams: (next: Record<string, string>) => Promise<void>
   rerender: (next: React.ReactElement) => Promise<void>
-  unmount: () => void
+  unmount: () => Promise<void>
 }
 
 export function createBuiltinHostHarness(options: {
@@ -276,8 +260,7 @@ export function createBuiltinHostHarness(options: {
 }) {
   const e = React.createElement
   const locale = options.locale ?? 'en'
-  let currentConversations = [...(options.conversations ?? [])]
-  const convListeners = new Set<() => void>()
+  const conversations = createReactivePort([...(options.conversations ?? [])])
   const logs: BuiltinHostHarnessLogs = {
     actions: [],
     submissions: [],
@@ -302,16 +285,10 @@ export function createBuiltinHostHarness(options: {
     getTheme: () => 'dark',
     getLocale: () => locale,
     subscribePrefs: NOOP_SUBSCRIBE,
-    getConversations: () => currentConversations,
-    subscribeConversations: (listener) => {
-      convListeners.add(listener)
-      return () => { convListeners.delete(listener) }
-    },
-    getConversationSummary: (id) => currentConversations.find((c) => c.id === id),
-    subscribeConversationSummary: (_id, listener) => {
-      convListeners.add(listener)
-      return () => { convListeners.delete(listener) }
-    },
+    getConversations: conversations.get,
+    subscribeConversations: conversations.subscribe,
+    getConversationSummary: (id) => conversations.get().find((c) => c.id === id),
+    subscribeConversationSummary: (_id, listener) => conversations.subscribe(listener),
     getConversationDetail: () => undefined,
     subscribeConversationDetail: NOOP_SUBSCRIBE,
     getConversationLive: () => undefined,
@@ -382,67 +359,22 @@ export function createBuiltinHostHarness(options: {
     },
   }
 
-  const ctx: PluginClientContextType = {
-    pluginId: options.pluginId,
-    callAction: (actionId, input, callOpts) =>
-      port.invokePluginAction(callOpts?.pluginId ?? options.pluginId, actionId, input, callOpts?.conversationId),
-    fetchRoute: async () => { throw new Error('fetchRoute unused') },
-    submitInput: (text, submitOpts) =>
-      port.submitConversationInput(submitOpts?.conversationId ?? 1, {
-        text,
-        whenBusy: submitOpts?.whenBusy,
-      }),
-    openScreen: (target) => port.openTarget(target),
-    openSplitScreen: (target) => port.openTarget(target, { split: true }),
-    openAgentStandby: (profileId, opts) => port.openAgentStandby(profileId, opts),
-    openConversationInSplit: () => {},
-    openArtifact: () => {},
-    openWorkspaceFile: (opts) =>
-      port.openWorkspaceFile!({
-        conversationId: opts.conversationId ?? options.conversationId ?? 1,
-        path: opts.path,
-        ...(opts.startLine !== undefined ? { startLine: opts.startLine } : {}),
-        ...(opts.endLine !== undefined ? { endLine: opts.endLine } : {}),
-      }),
-    openWorkbench: (panelId, params) => {
-      const resolved =
-        panelId === undefined || panelId.trim() === ''
-          ? undefined
-          : panelId.startsWith('plugin:') || panelId === 'artifacts' || panelId === 'files'
-            ? panelId
-            : `plugin:${options.pluginId}/${panelId}`
-      port.openWorkbench?.({
-        ...(resolved !== undefined ? { tab: resolved } : {}),
-        ...(options.conversationId !== undefined ? { conversationId: options.conversationId } : {}),
-        ...(params !== undefined ? { params } : {}),
-      })
-    },
-    closeWorkbench: () => port.setWorkbenchOpen(false),
-    notify: (message, tone = 'info') => port.notify(message, tone),
-    getPluginDoc: async () => undefined,
-    getPluginSessionDoc: async () => undefined,
-    ...(options.conversationId !== undefined ? { conversationId: options.conversationId } : {}),
-    theme: 'dark',
-    locale,
-    translate: (text) => resolveLocalizedText(text, locale),
+  const ctx = HelmxPluginClient.createPluginClientContext(port, options.pluginId, options.conversationId)
+
+  function setConversationSummary(next: ConversationSummary | undefined, id = next?.id) {
+    if (id === undefined) return
+    conversations.set(current => {
+      if (!next) return current.filter(item => item.id !== id)
+      return current.some(item => item.id === id) ? current.map(item => item.id === id ? next : item) : [...current, next]
+    })
   }
 
-  const updateConversation = async (next: ConversationSummary): Promise<void> => {
-    currentConversations = currentConversations.some((c) => c.id === next.id)
-      ? currentConversations.map((c) => (c.id === next.id ? next : c))
-      : [...currentConversations, next]
-    await act(async () => { for (const listener of convListeners) listener() })
-    await act(async () => { await flushMacrotask(0) })
-  }
+  const updateConversation = (next: ConversationSummary) => runBuiltinAction(() => setConversationSummary(next))
 
   const mount = async (
     element: React.ReactElement,
     initialParams?: Record<string, string>,
   ): Promise<BuiltinHostMountHandle> => {
-    const { createRoot } = await import('react-dom/client')
-    const container = document.createElement('div')
-    document.body.appendChild(container)
-    const root = createRoot(container)
     let setExternalParams: ((next: Record<string, string>) => void) | undefined
     let setExternalElement: ((next: React.ReactElement) => void) | undefined
 
@@ -464,23 +396,13 @@ export function createBuiltinHostHarness(options: {
       )
     }
 
-    await act(async () => { root.render(e(Wrapper)) })
+    const { container, unmount } = await mountDomRoot(e(Wrapper))
     await act(async () => { await flushMacrotask(0) })
-
     return {
       container,
-      setParams: async (next) => {
-        await act(async () => { setExternalParams?.(next) })
-        await act(async () => { await flushMacrotask(0) })
-      },
-      rerender: async (next) => {
-        await act(async () => { setExternalElement?.(next) })
-        await act(async () => { await flushMacrotask(0) })
-      },
-      unmount: () => {
-        act(() => root.unmount())
-        container.remove()
-      },
+      setParams: (next) => runBuiltinAction(() => setExternalParams?.(next)),
+      rerender: (next) => runBuiltinAction(() => setExternalElement?.(next)),
+      unmount,
     }
   }
 
@@ -493,9 +415,9 @@ export function createBuiltinHostHarness(options: {
     try {
       return await fn(handle)
     } finally {
-      handle.unmount()
+      await handle.unmount()
     }
   }
 
-  return { port, ctx, logs, updateConversation, mount, withMount }
+  return { port, ctx, logs, setConversationSummary, updateConversation, mount, withMount }
 }
