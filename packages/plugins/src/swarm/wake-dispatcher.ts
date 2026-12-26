@@ -326,7 +326,6 @@ export function createWakeDispatcher(ports: WakeDispatcherPorts) {
     getLastCoordReportCompletionSeq: (groupId: string) => lastCoordReportCompletionSeq.get(groupId),
     noteCoordReportInflight: (groupId: string, seq: number) => void lastCoordReportCompletionSeq.set(groupId, seq),
     forgetCoordReportCompletion: (groupId: string) => void lastCoordReportCompletionSeq.delete(groupId),
-    resetWatermarks: () => lastCoordReportCompletionSeq.clear(),
     async drain() {
       const reports = [...scheduledReports.values()]
       for (const e of reports) e.cancel()

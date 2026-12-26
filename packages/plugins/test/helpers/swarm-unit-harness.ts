@@ -278,7 +278,7 @@ export function makeHealingHarness(
       if (opts.updateHeadSeqOnAppend) group.headSeq = p.seq
       return p
     },
-    releaseManagedWorker: () => {}, logDiagnostic: () => {},
+    logDiagnostic: () => {},
     reportLockPath: (id) => `lock-report-${id}`, wakeupLockPath: (id, name) => `lock-wake-${id}-${name}`,
     resolveMemberLive: opts.resolveMemberLive ?? (() => ({ liveState: 'idle' })),
     getBusyActiveMemberNames: () => new Set<string>(),
