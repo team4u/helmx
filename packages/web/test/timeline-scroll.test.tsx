@@ -8,7 +8,7 @@ import { TimelineFixture as ConversationTimeline } from './helpers/timeline-fixt
 import { useTimelineScroll } from '../src/conversation/use-timeline-scroll.js'
 import { actClick, makeRect } from './helpers/dom-harness.js'
 import { deferred, makeUserEntry, stubStoreActions } from './helpers/fixtures.js'
-import { HostStoreProviders } from './helpers/host-store.js'
+import { HostStoreProviders, withStoreRoot } from './helpers/host-store.js'
 import { makeTestStore } from './helpers/store.js'
 import { aEntry, hEntry, installManualRaf, makeConv, setupClampedScroll, timelineScrollHarness } from './helpers/timeline-scroll.js'
 
@@ -39,6 +39,71 @@ describe('timeline-scroll', () => {
       setEntries: (entries: ConversationEntry[]) => store.updateLive((s) => ({ ...s, conversationDetails: { ...s.conversationDetails, [conv.id]: { ...conv, entries, nextCursor: 'earlier-page' } } })),
     }
   }
+
+  test.each([true, false])('恢复请求返回时只允许仍在等待的视图回到最新（用户中断 %s）', async interrupted => {
+    const raf = installManualRaf()
+    const conv = makeConv(10)
+    const entries = [hEntry(11, '最近一问')]
+    const store = makeTestStore({ conversations: [conv], conversationDetails: { 10: { ...conv, entries } } })
+    store.uiState.set({ owner: 'host', key: 'reading-position', scopeKey: 'conv:10' }, { entryId: 2, offset: -16, savedAtEntryId: 10 })
+    const gate = deferred<'missing'>()
+    let signal: AbortSignal | undefined
+    stubStoreActions(store, { loadConversationAroundEntry: async (_id, _entryId, options) => {
+      signal = options?.signal
+      return gate.promise
+    } })
+    const host = await mount(<HostStoreProviders value={store}>
+      <ConversationTimeline conversation={conv} detailEntries={entries} readingActive onRequestEdit={() => {}} />
+    </HostStoreProviders>)
+    const el = host.querySelector<HTMLElement>('.timeline-scroll')!
+    const geometry = setupClampedScroll(el, { scrollTop: 300 })
+    assert.ok(signal && el.hasAttribute('data-restoring-position'))
+    if (interrupted) geometry.wheelTo(125)
+    assert.equal(signal.aborted, interrupted)
+    await act(async () => gate.resolve('missing'))
+    raf.flush(5)
+    assert.ok(!el.hasAttribute('data-restoring-position'))
+    assert.equal(geometry.top(), interrupted ? 125 : 1200)
+    assert.equal(el.hasAttribute('data-following-bottom'), !interrupted)
+  })
+
+  test('当前读者收到插话时保留位置，自己发送时恢复跟随', async () => {
+    const raf = installManualRaf()
+    const conv = makeConv(10, { status: 'working' })
+    const entries = [hEntry(1, '问'), aEntry(2, '答')]
+    const store = makeTestStore({ conversations: [conv], conversationDetails: { 10: { ...conv, entries } } })
+    const reader = (detailEntries: ConversationEntry[], sendingPending = false) =>
+      <ConversationTimeline conversation={conv} detailEntries={detailEntries} sendingPending={sendingPending} readingActive onRequestEdit={() => {}} />
+    await withStoreRoot(store, reader(entries), async ({ host, rerender }) => {
+      const geometry = setupClampedScroll(host.querySelector<HTMLElement>('.timeline-scroll')!)
+      exhaustInitial(raf)
+      geometry.wheelTo(400)
+      const withInput = [...entries, hEntry(3, '插话')]
+      await rerender(reader(withInput))
+      assert.equal(geometry.top(), 400)
+      assert.ok(host.querySelector('.timeline-scroll-bottom-btn.has-unread'))
+      await rerender(reader(withInput, true))
+      assert.equal(geometry.top(), 1200)
+      assert.ok(!host.querySelector('.timeline-scroll-bottom-btn'))
+    })
+  })
+
+  test('等待更早一页期间继续向上读，前插时补偿当前行', async () => {
+    const raf = installManualRaf()
+    const current = [hEntry(10, '问题'), aEntry(11, '回答')]
+    const page = await mountLivePaginated(makeConv(10), current, [hEntry(9, '早先'), ...current], undefined)
+    exhaustInitial(raf)
+    page.mock.wheelTo(400)
+    const row = page.host.querySelector<HTMLElement>('[data-entry-id="10"]')!
+    row.getBoundingClientRect = () => makeRect({ top: 240 - page.mock.top() + (page.host.querySelector('[data-entry-id="9"]') ? 150 : 0), height: 200 })
+    await withElementFromPoint(row, async () => {
+      await actClick(page.host.querySelector('.timeline-load-older-btn'))
+      page.mock.wheelTo(220)
+      await act(async () => page.resolveOlder())
+      raf.flush(3)
+      assert.equal(page.mock.top(), 370)
+    })
+  })
 
   test.each([undefined, 'turn:human:id:steer'])('a newly mounted timeline restores the selected fragment of a saved entry (%s)', async chunk => {
     const raf = installManualRaf()
@@ -333,15 +398,17 @@ describe('timeline-scroll', () => {
     const incoming = makeUserEntry('定时', { id: 12, data: { id: 'trigger-12', text: '定时', origin: 'trigger' } })
     const p2 = await mountLivePaginated(makeConv(99), cur, [...older, ...cur, incoming, aEntry(13, '新答')], undefined)
     const anchor = p2.host.querySelector<HTMLElement>('[data-entry-id="11"]')!
-    let pageH = 0
-    anchor.getBoundingClientRect = () => makeRect({ top: 730 + pageH - p2.mock.top(), height: 220 })
+    anchor.getBoundingClientRect = () => {
+      const pageHeight = p2.host.querySelector('[data-entry-id="8"]') ? 600 : 0
+      return makeRect({ top: 730 + pageHeight - p2.mock.top(), height: 220 })
+    }
     await withElementFromPoint(anchor, async () => {
       await act(async () => { exhaustInitial(raf); p2.mock.wheelTo(700) })
       await actClick(p2.host.querySelector<HTMLButtonElement>('.timeline-load-older-btn')!)
       assert.ok(p2.host.querySelector('.timeline-scroll-bottom-btn') === null)
       await act(async () => p2.setEntries([...cur, incoming]))
       assert.equal(p2.host.querySelector('.timeline-scroll-bottom-btn--pill.has-unread')?.textContent, 'New updates')
-      await act(async () => { pageH = 600; p2.mock.setHeight(2260); p2.resolveOlder() })
+      await act(async () => { p2.mock.setHeight(2260); p2.resolveOlder() })
       await act(async () => raf.flush(2))
       assert.ok(p2.mock.top() === 1300 && /^2\b/.test(p2.host.querySelector('.timeline-scroll-bottom-btn--pill')?.textContent ?? ''))
     })
