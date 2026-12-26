@@ -6,7 +6,7 @@ import { createHash } from 'node:crypto'
 import { mkdir, readdir, readFile, stat, unlink } from 'node:fs/promises'
 import { join } from 'node:path'
 import { HelmxError, splitSearchTerms, type ConversationSummary, type HelmxHostApi } from '@helmx/protocol'
-import { assertNotSymlink, memoryTarget, projectIdOf, type MemoryWritePurpose, type ProjectMemory } from './project.js'
+import { assertNotSymlink, disabledError, memoryTarget, projectIdOf, projectKey, type MemoryWritePurpose, type ProjectMemory } from './project.js'
 
 type MemoryFileHost = Pick<HelmxHostApi, 'profiles' | 'withFileLock' | 'atomicWriteFile' | 'redact'>
 
@@ -149,7 +149,15 @@ function dreamChangePreview(changes: ChangedFile[]): DreamChangePreview {
 interface RawTopicEntry { detail: MemoryTopicDetail; raw: string }
 
 export class MemoryStore {
-  constructor(private readonly host: MemoryFileHost, private readonly projects?: ProjectMemory) {}
+  constructor(private readonly host: MemoryFileHost, private readonly projects?: ProjectMemory) {
+    projects?.provideConventions(async (id, text, check) => {
+      const key = projectKey(id)
+      await this.writeCore(key, text, 'append', 'edit', () => {
+        check()
+        if (projects.read(id).enabled === false) throw disabledError(key, 'writing memory')
+      })
+    })
+  }
 
   private write<T>(key: string, memory: string, purpose: MemoryWritePurpose, fn: () => Promise<T>): Promise<T> {
     const id = projectIdOf(key)
@@ -233,10 +241,17 @@ export class MemoryStore {
   }
 
   async updateMemory(key: string, text: string, mode: 'append' | 'replace', purpose: 'edit' | 'enable' = 'edit'): Promise<string> {
+    return this.writeCore(key, text, mode, purpose)
+  }
+
+  private async writeCore(key: string, text: string, mode: 'append' | 'replace', purpose: MemoryWritePurpose, conventionGuard?: () => void): Promise<string> {
     if (typeof text !== 'string') throw new Error('memory text must be a string')
     const { memory } = await this.paths(key)
     return this.write(key, memory, purpose, async () => {
       const current = mode === 'replace' ? '' : ((await readMemoryFileOrUndefined(memory)) ?? '')
+      // The process may have stopped after the atomic rename but before the discussion receipt was saved.
+      conventionGuard?.()
+      if (conventionGuard && `\n${current}\n`.includes(`\n${text}\n`)) return current
       const next = this.redactBounded(key, combineText(current, text, mode), mode, text)
       await this.host.atomicWriteFile(memory, next)
       return next

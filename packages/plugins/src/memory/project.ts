@@ -4,6 +4,7 @@ import { HelmxError, type HelmxPluginContext, type PluginKvHandle } from '@helmx
 import { PROJECT_CONTEXT_CAPABILITY_ID, PROJECTS_PLUGIN_ID, type ProjectContextCapability } from '../contracts.js'
 import { getConversationOrUndefined, listAllKvEntries } from '../shared-helpers.js'
 import { PROJECT_MEMBERSHIP_DOC } from '../projects/contracts.js'
+import { PROJECT_CONVENTIONS, PROJECT_MEMORY_CHANGED, type ProjectConventions } from './conventions.js'
 import type { DreamChangePreview } from './store.js'
 import type { DreamProfileRunRecord } from './dream.js'
 
@@ -49,6 +50,17 @@ export class ProjectMemory {
   private rows?: PluginKvHandle<ProjectState>
   constructor(private readonly ctx: HelmxPluginContext) {}
 
+  provideConventions(append: ProjectConventions['append']) {
+    this.ctx.provide<ProjectConventions>(PROJECT_CONVENTIONS, {
+      enabled: id => !!this.provider?.get(id) && this.read(id).enabled !== false,
+      append: async (id, text, check) => {
+        await append(id, text, check)
+        this.update(id, { initialized: true })
+        await this.state.flush()
+      },
+    })
+  }
+
   private get root() { return join(this.ctx.dataDir, 'projects') }
 
   private get state() { return this.rows ??= this.ctx.kv<ProjectState>('projects') }
@@ -89,6 +101,7 @@ export class ProjectMemory {
   async configure(id: string, patch: { enabled: boolean } | { paused: boolean }): Promise<void> {
     this.update(id, patch)
     await this.state.flush()
+    if ('enabled' in patch) await this.ctx.host.emitEvent(PROJECT_MEMORY_CHANGED, { projectId: id }, { broadcast: false })
   }
 
   async directory(id: string): Promise<string> {

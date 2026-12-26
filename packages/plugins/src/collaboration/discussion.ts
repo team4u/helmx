@@ -1,12 +1,13 @@
 import {
-  CONVERSATION_DTO_SCHEMAS, HELMX_CONTEXT_RESOLVER_CAPABILITY_ID, HelmxError, isJsonObject, s,
+  CONVERSATION_DTO_SCHEMAS, HELMX_CONTEXT_RESOLVER_CAPABILITY_ID, HelmxError, isConversationArchived, isJsonObject, s,
   type ContextReference, type DraftScope, type HelmxPluginContext, type Infer, type PluginContextResolver, type Schema,
 } from '@helmx/protocol'
+import { PROJECT_MEMBERSHIP_DOC, PROJECTS_PLUGIN_ID } from '../projects/contracts.js'
 import { cid, COLLABORATION_PLUGIN_ID, COLLABORATION_SCOPE_CAPABILITY_ID, scopeProvider, scopeSchema } from './contracts.js'
+import { DISCUSSION_ACTION, DISCUSSION_TOOL, anchorFields, readAnchor, referenceId, verifyAnchor } from './anchors.js'
 import { caller, topLevel } from './member.js'
 
-export const DISCUSSION_TOOL = 'collaboration_suggest_discussion'
-export const DISCUSSION_ACTION = 'suggest_discussion'
+export { DISCUSSION_ACTION, DISCUSSION_TOOL }
 const singleLine = { minLength: 1, pattern: /^[^\x00-\x1f\x7f]+$/ }
 const item = s.object({
   title: s.string({ ...singleLine, maxLength: 120 }),
@@ -14,7 +15,7 @@ const item = s.object({
   draft: s.string({ pattern: /\S/, maxLength: 2000 }), targetConversationId: s.optional(cid),
 })
 const fields = { conversationId: cid, suggestions: s.array(item, { minItems: 1, maxItems: 5 }) }
-const suggestion = s.object(fields)
+const suggestion = s.object({ ...fields, ...anchorFields })
 // An explicit null distinguishes a standalone proposal from a replay missing its original scope.
 const proposal = { ...fields, scope: s.nullable(scopeSchema) }
 export type ScopeDirectory = { pluginId: string; doc: string }
@@ -38,22 +39,40 @@ function sourceId(id: number, scope: DraftScope | null) {
   return scope ? `${id}/${scope.pluginId}/${scope.id}` : String(id)
 }
 
+export function discussionReferenceId(source: ReturnType<typeof discussionSource>) {
+  return referenceId(sourceId(source.sourceConversationId, source.scope), source)
+}
+
+// An offline directory cannot turn a stored member into an independent conversation.
+export function hiddenMembership(ctx: HelmxPluginContext, id: number) {
+  return ctx.host.hasStoredSessionDoc(PROJECTS_PLUGIN_ID, PROJECT_MEMBERSHIP_DOC, id) === true
+}
+
+function available(ctx: HelmxPluginContext, id: number) {
+  const conversation = topLevel(ctx, id)
+  if (isConversationArchived(conversation)) throw new HelmxError('conversation_archived', `Restore conversation #${id} before discussing.`, 409)
+  if (!scopeProvider(ctx) && hiddenMembership(ctx, id)) throw new HelmxError('discussion_scope_unavailable', '请启用项目插件后核实讨论归属。', 409)
+  return conversation
+}
+
 // The first input precedes the provider's join. Resolution later requires actual membership on both sides.
-function discussionSource(ctx: HelmxPluginContext, receiver: number, ref: ContextReference, meta?: Record<string, unknown>) {
+export function discussionSource(ctx: HelmxPluginContext, receiver: number, ref: ContextReference, meta?: Record<string, unknown>) {
   const id = Number(ref.id.split('/', 1)[0])
   const invalid = () => new HelmxError('discussion_source_changed', '讨论来源已失效或归属已变更。请移除原会话引用，核对草稿后重新发送。', 409)
   if (!Number.isSafeInteger(id) || id <= 0 || id === receiver || ref.target !== `conversation:${id}`) throw invalid()
-  topLevel(ctx, id)
-  topLevel(ctx, receiver)
+  available(ctx, id)
+  available(ctx, receiver)
   const { provider, group, scope } = sourceScope(ctx, id)
-  if (group?.archived || sourceId(id, scope) !== ref.id) throw invalid()
+  const base = sourceId(id, scope)
+  if (group?.archived || (ref.id !== base && !ref.id.startsWith(`${base}/{`))) throw invalid()
+  const anchor = readAnchor(base, ref.id)
   const existing = provider?.impl.resolve(receiver)?.id
   if (existing !== undefined && existing !== scope?.id) throw invalid()
   const requested = provider && meta?.[provider.pluginId]
   if (requested === undefined) {
     if (existing !== scope?.id) throw invalid()
   } else if (!isJsonObject(requested) || requested.scopeId !== (scope?.id ?? null)) throw invalid()
-  return id
+  return { sourceConversationId: id, targetConversationId: receiver, scope, ...anchor }
 }
 
 /** A proposal is a read. Web revalidates only the chosen destination before opening it. */
@@ -72,10 +91,12 @@ export function registerDiscussion(ctx: HelmxPluginContext) {
   ctx.onCapabilityChanged(COLLABORATION_SCOPE_CAPABILITY_ID, refreshDirectory)
 
   // Run before the scope provider's default-priority join, regardless of plugin order.
-  ctx.hook.onInput(({ input, conversationId }) => {
+  ctx.hook.onInput(async ({ input, conversationId }) => {
     try {
       for (const ref of input.references ?? []) {
-        if (ref.provider === COLLABORATION_PLUGIN_ID) discussionSource(ctx, conversationId, ref, input.meta)
+        if (ref.provider !== COLLABORATION_PLUGIN_ID) continue
+        const source = discussionSource(ctx, conversationId, ref, input.meta)
+        await verifyAnchor(ctx, source.sourceConversationId, source)
       }
     } catch (error) {
       if (error instanceof HelmxError && error.status < 500) return { action: 'block', reason: error.message }
@@ -87,7 +108,7 @@ export function registerDiscussion(ctx: HelmxPluginContext) {
       discussionSource(ctx, conversationId, reference)
     },
     async resolve({ reference, conversation }) {
-      const source = discussionSource(ctx, conversation.id, reference)
+      const { sourceConversationId: source } = discussionSource(ctx, conversation.id, reference)
       return { content: `Discussion source: conversation:${source}. Check current scope before reading earlier messages. Prior suggestions do not authorize implementation.` }
     },
   })
@@ -100,9 +121,11 @@ export function registerDiscussion(ctx: HelmxPluginContext) {
       formatOutput: (_, result) => `Suggested discussions: ${result.suggestions.map(item => item.title).join(' · ')}. The user chooses which to open. Nothing was sent or started.`,
     },
     projectPresentationMeta: (_, { conversationId, suggestions, scope }) => ({ conversationId, suggestions, scope }),
-    handler({ conversationId, suggestions }, context) {
+    async handler({ conversationId, suggestions, ...anchor }, context) {
       const id = caller(conversationId, context)
-      const source = topLevel(ctx, id)
+      if (anchor.sourceEntryId || anchor.sourceCallId) available(ctx, id)
+      const verified = await verifyAnchor(ctx, id, anchor)
+      const source = available(ctx, id)
       const { provider, group, scope } = sourceScope(ctx, id)
       if (group?.archived) throw new HelmxError('scope_archived', 'Restore the archived group before suggesting a discussion.', 409)
       const checked = suggestions.map(({ title, description, draft, targetConversationId }) => {
@@ -110,7 +133,7 @@ export function registerDiscussion(ctx: HelmxPluginContext) {
         if (description !== undefined && !description.trim()) throw new HelmxError('validation_error', 'Supply a non-blank description or omit it.', 400)
         if (id === targetConversationId) throw new HelmxError('validation_error', 'Choose a different conversation or continue here.', 400)
         if (targetConversationId !== undefined) {
-          topLevel(ctx, targetConversationId)
+          available(ctx, targetConversationId)
           if (provider?.impl.resolve(targetConversationId)?.id !== group?.id) {
             throw new HelmxError('conversation_scope_violation', 'Choose a conversation in the same scope.', 403)
           }
@@ -127,7 +150,7 @@ export function registerDiscussion(ctx: HelmxPluginContext) {
         profileId: group?.defaultProfileId ?? source.profileId,
         ...(workspace && { nodeId: workspace.nodeId, cwd: workspace.cwd }),
         reference: {
-          provider: COLLABORATION_PLUGIN_ID, id: sourceId(id, scope), icon: 'message-square', target: `conversation:${id}`,
+          provider: COLLABORATION_PLUGIN_ID, id: referenceId(sourceId(id, scope), verified), icon: 'message-square', target: `conversation:${id}`,
           label: source.title.replace(/[\x00-\x1f\x7f]+/g, ' ').trim().slice(0, 180).trimEnd() || `#${id}`,
         },
       }
