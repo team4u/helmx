@@ -20,7 +20,7 @@ function isScope(value: unknown): value is DraftScope {
   return Object.keys(value).length === 2 && isSingleLine(scope.pluginId, 128) && isSingleLine(scope.id, 128)
 }
 
-function isSuggestion(value: unknown, offered = false): value is DiscussionSuggestion {
+function isSuggestion(value: unknown): value is DiscussionSuggestion {
   if (!value || typeof value !== 'object') return false
   const meta = value as Partial<DiscussionProposal>
   return isPosInt(meta.conversationId)
@@ -28,10 +28,8 @@ function isSuggestion(value: unknown, offered = false): value is DiscussionSugge
     && (!('expectedScope' in meta) || meta.expectedScope === null || isScope(meta.expectedScope))
     && Array.isArray(meta.suggestions) && meta.suggestions.length >= 1 && meta.suggestions.length <= 5
     && meta.suggestions.every(item => item && typeof item === 'object'
-      && Object.keys(item).every(k => ['title', 'description', 'draft', 'targetConversationId', 'targetScope'].includes(k) || (offered && k === 'mainConversationId'))
+      && Object.keys(item).every(k => ['title', 'description', 'draft', 'targetConversationId', 'targetScope'].includes(k))
       && (item.targetScope === undefined || isScope(item.targetScope))
-      && (item.mainConversationId === undefined || (item.targetScope && !item.targetConversationId
-        && isPosInt(item.mainConversationId) && item.mainConversationId !== meta.conversationId))
       && isSingleLine(item.title, 120) && (item.description === undefined || isSingleLine(item.description, 240))
       && typeof item.draft === 'string' && !!item.draft.trim() && Array.from(item.draft).length <= 2000 && !item.draft.trimStart().startsWith('/')
       && (item.targetConversationId === undefined || (isPosInt(item.targetConversationId) && item.targetConversationId !== meta.conversationId)))
@@ -48,7 +46,7 @@ function readProposal({ conversationId, presentationMeta, input, result }: ToolV
   if (!raw || typeof raw !== 'object') return
   const { conversationId: source, suggestions, scope } = raw as Partial<DiscussionProposal>
   const proposal = { conversationId: source, suggestions }
-  if (!isSuggestion(proposal, true) || source !== conversationId) return
+  if (!isSuggestion(proposal) || source !== conversationId) return
   if (scope !== null && !isScope(scope)) return
   if (!presentationMeta || input !== undefined) {
     const args = input && typeof input === 'object' && 'input' in input ? input.input : input
@@ -143,7 +141,7 @@ function DiscussionActions({ entryId, callId, proposal, detail, group, directory
     {multiple && <TimelineRow title={`${label} · ${suggestions.length}`} detail={detail} icon="message-square" summary={group?.label} />}
     {choice?.targetScope && binding && <ProjectDiscussion binding={binding} conversationId={conversationId} entryId={entryId} callId={callId}
       expectedScope={scope} text={choice.draft} targetScope={choice.targetScope} targetConversationId={choice.targetConversationId}
-      mainConversationId={choice.mainConversationId} close={() => selectProject(undefined)} />}
+      close={() => selectProject(undefined)} />}
     {suggestions.map((item, index) => <TopicRow key={index} item={item} multiple={multiple} showTarget={!!members} detail={multiple ? undefined : detail}
       project={binding && binding.pluginId === item.targetScope?.pluginId ? directory?.groups.find(g => g.id === item.targetScope?.id && !g.archived)?.label : undefined}
       discuss={() => selectProject(item)}

@@ -16,7 +16,6 @@ type Props = {
   text?: string
   targetScope?: DraftScope
   targetConversationId?: number
-  mainConversationId?: number
   close: (navigate?: boolean) => void
 }
 
@@ -30,7 +29,7 @@ export function ProjectDiscussion(props: Props) {
 }
 
 function Editor({ title, binding, directory, conversationId, expectedScope, sourceIssue, entryId, callId, text = '',
-  targetScope, targetConversationId, mainConversationId, close }: Props & { title: string; directory: Directory }) {
+  targetScope, targetConversationId, close }: Props & { title: string; directory: Directory }) {
   const t = useText()
   const ctx = usePluginContext()
   const split = useComparison()
@@ -45,24 +44,16 @@ function Editor({ title, binding, directory, conversationId, expectedScope, sour
   const projects = groups.filter(g => !g.archived)
   const [draft, edit] = useState(() => text.trimStart().startsWith('/') ? `> ${text}` : text)
   const [error, setError] = useState<string>()
-  // Store a concrete conversation ID even when the user chose the project's main conversation.
-  const selectProject = (id?: string) => {
-    const main = projects.find(g => g.id === id)?.mainConversationId
-    return { id, recipient: main && main !== conversationId ? main : undefined, main: !!main && main !== conversationId }
-  }
-  const [choice, choose] = useState(() => targetScope
-    ? { id: targetScope.id, recipient: targetConversationId ?? mainConversationId, main: !!mainConversationId }
-    : selectProject(projects.length === 1 ? projects[0]?.id : undefined))
+  const [choice, choose] = useState(() => ({
+    id: targetScope?.id ?? (projects.length === 1 ? projects[0]?.id : undefined), recipient: targetConversationId,
+  }))
   const project = projects.find(g => g.id === choice.id)
-  const peers = project ? conversations.filter(c => c.id !== conversationId && c.parentConversationId === undefined
-    && !isConversationArchived(c) && byConversation[c.id] === project.id) : []
-  const { recipient, main } = choice
-  const pinned = targetConversationId ?? (mainConversationId === project?.mainConversationId ? mainConversationId : undefined)
-  const options = peers.filter(c => !targetScope || c.id === pinned).map(c => {
-    const isMain = targetScope ? c.id === mainConversationId : c.id === project?.mainConversationId
-    return { value: `${isMain ? 'main' : 'peer'}/${c.id}`, label: `${isMain ? t('Main · ', '主会话 · ') : ''}${c.title} #${c.id}` }
-  })
-  const destination = recipient ? `${main ? 'main' : 'peer'}/${recipient}` : 'new'
+  const { recipient } = choice
+  const options = project ? conversations.filter(c => c.id !== conversationId && c.parentConversationId === undefined
+    && !isConversationArchived(c) && (c.ownedBy !== 'helmx' || !c.tags.includes('consult')) && byConversation[c.id] === project.id
+    && (!targetConversationId || c.id === targetConversationId))
+    .map(c => ({ value: String(c.id), label: `${c.title} #${c.id}` })) : []
+  const destination = recipient ? String(recipient) : 'new'
   const stale = recipient && !options.some(o => o.value === destination)
   const invalidSource = !source || source.parentConversationId !== undefined || isConversationArchived(source) || scope?.id !== sourceId
     || (scope && (scope.pluginId !== pluginId || !projects.some(p => p.id === scope.id)))
@@ -107,7 +98,7 @@ function Editor({ title, binding, directory, conversationId, expectedScope, sour
     setError(undefined)
     void action.run('discussion_source', { conversationId, expectedScope: scope, targetScope: { pluginId, id: project.id },
       ...(entryId && { sourceEntryId: entryId }), ...(callId && { sourceCallId: callId }),
-      ...(recipient && { targetConversationId: recipient }), ...(main && { targetMain: true }) })
+      ...(recipient && { targetConversationId: recipient }) })
   }
   function change(next: typeof choice) {
     choose(next)
@@ -126,13 +117,12 @@ function Editor({ title, binding, directory, conversationId, expectedScope, sour
     <Stack gap="md">
       <Field label={t('Project', '项目')}>
         <Select searchable value={project?.id ?? ''} placeholder={t('Choose a project', '选择项目')} disabled={!!targetScope || action.pending}
-          options={projects.map(g => ({ value: g.id, label: g.label }))} onChange={e => change(selectProject(e.target.value))} />
+          options={projects.map(g => ({ value: g.id, label: g.label }))} onChange={e => change({ id: e.target.value, recipient: undefined })} />
       </Field>
       {project && <Field label={t('Destination', '讨论位置')}>
         <Select searchable value={stale ? '' : destination} placeholder={t('Choose again', '重新选择')} disabled={action.pending}
-          options={[...options, { value: 'new', label: newTopic }]} onChange={e => {
-            const [kind, id] = e.target.value.split('/')
-            change({ id: project.id, recipient: id ? Number(id) : undefined, main: kind === 'main' })
+          options={[{ value: 'new', label: newTopic }, ...options]} onChange={e => {
+            change({ id: project.id, recipient: e.target.value === 'new' ? undefined : Number(e.target.value) })
           }} />
       </Field>}
       <Field label={t('Background', '讨论背景')}>

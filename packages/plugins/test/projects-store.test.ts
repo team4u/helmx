@@ -21,12 +21,11 @@ async function setup(t: Parameters<typeof openPluginHostHarness>[0], options: Op
   let store!: ProjectStore
   const pending = new Set<number>()
   const busy = new Set<number>()
-  const mainRoutes = new Set<string>()
   const collaboration: PluginDefinition = {
     id: 'test:collaboration', definePlugin(ctx) {
       ctx.provide<Collaboration>(COLLABORATION_CAPABILITY_ID, {
         latest: () => undefined, instruction: () => undefined, tracking: () => undefined,
-        pending: id => pending.has(id), pendingMain: scope => mainRoutes.has(scope.id),
+        pending: id => pending.has(id),
       })
     },
   }
@@ -50,13 +49,13 @@ async function setup(t: Parameters<typeof openPluginHostHarness>[0], options: Op
   const create = (name: string) => act('create', { name })
   const directory = () => h.host.getPublicDoc(pluginId, PROJECT_DIRECTORY_DOC).value as ProjectDirectory
   const membership = (id: number) => h.host.getPublicSessionDoc(pluginId, PROJECT_MEMBERSHIP_DOC, id).value as ProjectMembership | null
-  return { ...h, store, pending, busy, mainRoutes, act, create, directory, membership }
+  return { ...h, store, pending, busy, act, create, directory, membership }
 }
 
 test('projects actions are public, query safe and expose only the three context reads', async t => {
   const h = await setup(t)
   const actions = h.host.listActions().filter(a => a.pluginId === pluginId)
-  assert.deepEqual(actions.map(a => a.id).sort(), ['archive', 'attach', 'create', 'current', 'delete', 'detach', 'get', 'list', 'restore', 'set_main', 'update'])
+  assert.deepEqual(actions.map(a => a.id).sort(), ['archive', 'attach', 'create', 'current', 'delete', 'detach', 'get', 'list', 'restore', 'update'])
   for (const action of actions) {
     assert.equal(action.visibility, 'public')
     assert.equal(action.inputSchema.additionalProperties, false)
@@ -145,7 +144,6 @@ test('only roots join, descendants resolve dynamically, independent forks and un
   const a = await h.create('A'), b = await h.create('B')
   const member = { projectId: a.id, conversationId: 1 }
   await assertRejectsCode(() => h.act('attach', { ...member, conversationId: 3 }), 'validation_error')
-  await assertRejectsCode(() => h.act('set_main', member), 'project_membership_conflict')
   const joined = await h.act<ProjectMembership>('attach', member)
   assert.deepEqual(h.membership(1), joined)
   assert.deepEqual(h.store.members(a.id), [1])
@@ -156,10 +154,6 @@ test('only roots join, descendants resolve dynamically, independent forks and un
   assert.equal(h.store.resolve(5), undefined)
   assert.equal(h.store.resolve(99), undefined)
   assert.deepEqual(h.directory().byConversation, { 1: a.id })
-  assert.equal((await h.act('set_main', member)).mainConversationId, 1)
-  assert.equal(h.directory().groups.find(g => g.id === a.id)?.mainConversationId, 1)
-  assert.equal((await h.act('set_main', { ...member, conversationId: null })).mainConversationId, undefined)
-  await h.act('set_main', member)
   assert.deepEqual(await h.act('attach', member), joined)
   const move = { projectId: b.id, conversationId: 1 }
   await assertRejectsCode(() => h.act('attach', move), 'project_membership_conflict', 409)
@@ -167,12 +161,9 @@ test('only roots join, descendants resolve dynamically, independent forks and un
   await assertRejectsCode(() => h.act('attach', { ...move, conversationId: 2, fromProjectId: a.id }), 'project_membership_conflict')
   await h.act('attach', { ...move, fromProjectId: a.id })
   assert.equal(h.membership(1)?.projectId, b.id)
-  assert.equal(h.store.require(a.id).mainConversationId, undefined)
   assert.deepEqual(h.store.resolve(4), b)
   await assertRejectsCode(() => h.act('detach', member), 'project_membership_conflict')
-  await h.act('set_main', move)
   assert.deepEqual(await h.act('detach', move), { detached: true })
-  assert.equal(h.store.require(b.id).mainConversationId, undefined)
   assert.equal(h.store.resolve(4), undefined)
   assert.deepEqual(h.directory().byConversation, {})
   await h.act('attach', { ...member, conversationId: 2 })
@@ -184,7 +175,6 @@ test('tree activity, approvals, coordination and external providers guard every 
   const a = await h.create('A'), b = await h.create('B')
   const member = { projectId: a.id, conversationId: 1 }
   await h.act('attach', member)
-  await h.act('set_main', member)
   h.conversations.get(5)!.status = 'working'
   await assertRejectsCode(() => h.act('attach', { projectId: a.id, conversationId: 5 }), 'project_conversation_busy', 409)
   assert.equal(h.membership(5), null)
@@ -192,7 +182,6 @@ test('tree activity, approvals, coordination and external providers guard every 
     await assertRejectsCode(() => h.act('attach', { fromProjectId: a.id, projectId: b.id, conversationId: 1 }), 'project_conversation_busy', 409)
     await assertRejectsCode(() => h.act('detach', member), 'project_conversation_busy', 409)
     await assertRejectsCode(() => h.act('delete', { projectId: a.id }), 'project_conversation_busy', 409)
-    assert.equal(h.store.require(a.id).mainConversationId, 1)
     assert.deepEqual(h.store.members(a.id), [1])
   }
   const root = h.conversations.get(1)!, child = h.conversations.get(4)!
@@ -208,9 +197,6 @@ test('tree activity, approvals, coordination and external providers guard every 
   h.pending.add(1)
   await rejectChanges()
   h.pending.clear()
-  h.mainRoutes.add(a.id)
-  await assertRejectsCode(() => h.act('delete', { projectId: a.id }), 'project_conversation_busy', 409)
-  h.mainRoutes.clear()
   h.busy.add(4)
   await rejectChanges()
   h.busy.clear()
@@ -288,10 +274,8 @@ test('first input accepts only a strict scope for the receiving root, stays idem
   assert.equal((await input(1, scope)).action, 'transform')
   assert.deepEqual(h.directory(), before)
   assert.deepEqual(before.byConversation, { 1: a.id })
-  const main = await h.act('set_main', { projectId: a.id, conversationId: 1 })
   const archived = await h.act('archive', { projectId: a.id })
   assert.ok(archived.archivedAt)
-  assert.equal(archived.mainConversationId, main.mainConversationId)
   assert.equal(h.directory().groups.find(g => g.id === a.id)?.archived, true)
   assert.deepEqual(h.store.resolve(3), archived)
   assert.deepEqual(await h.act('list', {}), { projects: [b] })
@@ -304,23 +288,20 @@ test('first input accepts only a strict scope for the receiving root, stays idem
   await assertRejectsCode(() => h.act('attach', { projectId: a.id, conversationId: 5 }), 'project_archived')
   const restored = await h.act('restore', { projectId: a.id })
   assert.equal(restored.archivedAt, undefined)
-  assert.equal(restored.mainConversationId, 1)
   assert.deepEqual(h.directory().byConversation, before.byConversation)
 })
 
-test('conversation deletion repairs main after cascade, project deletion removes only its own data and emits an ID', async t => {
+test('conversation deletion refreshes the directory after cascade, project deletion removes only its own data and emits an ID', async t => {
   const h = await setup(t, { kv: new MemoryKvStore({ defaultListLimit: 1 }) })
   const a = await h.create('A'), b = await h.create('B')
   const target = { projectId: a.id, conversationId: 1 }
   await h.act('attach', target)
   await h.act('attach', { ...target, conversationId: 2 })
   await h.act('attach', { projectId: b.id, conversationId: 5 })
-  await h.act('set_main', target)
   assert.equal(h.directory().groups.length, 2)
   h.conversations.delete(1)
   h.sessionDocs.deleteConversation(1)
   await h.dispatchEvent('conversation.deleted', { type: 'conversation.deleted', conversationId: 1 })
-  assert.equal(h.store.require(a.id).mainConversationId, undefined)
   assert.deepEqual(h.directory().byConversation, { 2: a.id, 5: b.id })
   assert.deepEqual(await h.act('delete', { projectId: a.id }), { deleted: true })
   assert.deepEqual(h.emittedEvents.filter(e => e.type === PROJECT_DELETED_EVENT), [{ type: PROJECT_DELETED_EVENT, payload: { projectId: a.id } }])
@@ -333,12 +314,11 @@ test('conversation deletion repairs main after cascade, project deletion removes
   await assertRejectsCode(() => h.act('get', { projectId: a.id }), 'project_not_found', 404)
 })
 
-test('reconcile retries interrupted project deletion and prunes stale memberships and main references after downtime', async t => {
+test('reconcile retries interrupted project deletion and prunes stale memberships after downtime', async t => {
   const h = await setup(t, { backend: { emitEvent(type: string) { if (type === PROJECT_DELETED_EVENT) throw new Error('interrupted cleanup') } } })
   const a = await h.create('A'), b = await h.create('B')
   await h.act('attach', { projectId: a.id, conversationId: 1 })
   await h.act('attach', { projectId: b.id, conversationId: 2 })
-  await h.act('set_main', { projectId: b.id, conversationId: 2 })
   await assert.rejects(h.act('delete', { projectId: a.id }), /interrupted cleanup/)
   assert.equal(h.store.resolve(1), undefined)
   assert.equal(h.emittedEvents.filter(e => e.type === PROJECT_DELETED_EVENT).length, 0)
@@ -349,7 +329,6 @@ test('reconcile retries interrupted project deletion and prunes stale membership
   sessionDocs.setParsed(pluginId, PROJECT_MEMBERSHIP_DOC, 3, { projectId: b.id, joinedAt: 1 })
   const restarted = await setup(t, { kv, sessionDocs, seedConversations: [...h.conversations.values()].filter(c => c.id !== 2) })
   assert.deepEqual(restarted.emittedEvents.filter(e => e.type === PROJECT_DELETED_EVENT).map(e => e.payload), [{ projectId: a.id }])
-  assert.equal(restarted.store.require(b.id).mainConversationId, undefined)
   assert.equal(restarted.membership(5), null)
   assert.equal(restarted.membership(3), null)
   assert.deepEqual(restarted.directory().byConversation, {})
@@ -381,29 +360,4 @@ test('project disappears from all reads while its deletion event is pending', as
   }
   await deletion
   assert.equal(h.store.get(id), undefined)
-})
-
-test('main setup serializes competing choices and rejects stale, archived and moved members', async t => {
-  const h = await setup(t)
-  const { id: projectId } = await h.create('Planning')
-  const set = (conversationId: number | null, expectedMainConversationId: number | null = null) =>
-    h.act('set_main', { projectId, conversationId, expectedMainConversationId })
-  for (const conversationId of [1, 5]) await h.act('attach', { projectId, conversationId })
-  assert.equal(h.store.require(projectId).mainConversationId, undefined)
-  h.conversations.get(5)!.tags = ['helmx:archived']
-  await assertRejectsCode(() => set(5), 'conversation_archived', 409)
-  h.conversations.get(5)!.tags = []
-  const results = await Promise.allSettled([set(1), set(5)])
-  assert.equal(results.filter(r => r.status === 'fulfilled').length, 1)
-  assert.equal(results.find(r => r.status === 'rejected')?.reason.code, 'project_conflict')
-  const chosen = h.store.require(projectId).mainConversationId!
-  const other = chosen === 5 ? 1 : 5
-  await set(other, chosen)
-  await assertRejectsCode(() => set(null, chosen), 'project_conflict', 409)
-  assert.equal(h.directory().groups[0]?.mainConversationId, other)
-  await set(null, other)
-  await h.act('detach', { projectId, conversationId: other })
-  await assertRejectsCode(() => set(other), 'project_membership_conflict', 409)
-  await h.act('archive', { projectId })
-  await assertRejectsCode(() => set(chosen), 'project_archived', 409)
 })

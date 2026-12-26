@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react'
 import {
-  PluginQueryState, PluginSlot, nodeIssue, usePluginQuery,
+  PluginQueryState, PluginSlot, isConversationArchived, nodeIssue, usePluginQuery,
   DirectoryInput, DirectoryPickerModal, buildNodeSelectOptions, formatErrorMessage, resolveSchemaFieldCopy, useConversations,
   useHostNodes, useHostProfiles, usePluginAction, usePluginClientHost, usePluginContext, usePluginDoc, usePluginDocState, usePlugins, type UseScreenDialogResult,
 } from '@helmx/plugin-client'
@@ -10,6 +10,7 @@ import {
 } from '@helmx/ui'
 import type { ReadResourceResult } from '../context.js'
 import type { Project, ProjectDirectory, ProjectResource } from '../contracts.ts'
+import { isTemporaryConsultation } from '../visibility.js'
 import { nameKey, suggestResourceNames } from '../resource-names.js'
 import type { NoteScopeChoice, NoteSelection, NotesPickerProps, NotesSourcesDoc, NotesVaultsResult } from '../../notes/contracts.js'
 import { projectTarget, useProjectLink, useProjectStandby, useText, type Workspace } from './project-model.ts'
@@ -17,6 +18,7 @@ import { ProjectArtifacts } from './artifacts.tsx'
 import { SaveButtons } from './shared.tsx'
 
 type FileResource = Extract<ProjectResource, { kind: 'file' }>
+type ReadableResource = Extract<ProjectResource, { kind: 'file' | 'reference' }>
 type ScopeResource = Extract<ProjectResource, { kind: 'noteScope' }>
 type EditorKind = Exclude<ProjectResource['kind'], 'noteScope'>
 const notesId = 'builtin:notes'
@@ -138,24 +140,40 @@ function ResourceEditor({ project, item, close, saved, notesEnabled }: {
   </ModalDialog>
 }
 
-function FileReader({ projectId, file, close }: { projectId: string; file: FileResource; close: () => void }) {
+function ResourceReader({ projectId, resource, directory, close }: {
+  projectId: string; resource: ReadableResource; directory?: ProjectDirectory; close: () => void
+}) {
   const t = useText()
   const [pages, setPages] = useState([1])
   const offset = pages.at(-1)!
   const limit = 200
-  const query = usePluginQuery<ReadResourceResult>('read_resource', { projectId, resourceId: file.id, offset, limit })
+  const [selected, setSelected] = useState('')
+  const conversations = useConversations()
+  const reference = resource.kind === 'reference'
+  const members = reference ? conversations.filter(c => directory?.byConversation[c.id] === projectId
+    && c.parentConversationId === undefined && !isConversationArchived(c) && !isTemporaryConsultation(c)) : []
+  const conversationId = members.find(c => String(c.id) === selected)?.id
+  const query = usePluginQuery<ReadResourceResult>('read_resource', {
+    projectId, resourceId: resource.id, offset, limit, ...(conversationId && { conversationId }),
+  }, { enabled: !reference || !!conversationId })
   const { data } = query
-  return <ModalDialog open size="lg" allowFullscreen mobilePreview closeWatcher={false} title={file.name} onClose={close}
-    meta={<span className="mono">{file.nodeId} · {file.path}</span>}
+  return <ModalDialog open size="lg" allowFullscreen mobilePreview closeWatcher={false} title={resource.name} onClose={close}
+    meta={<span className="mono">{reference ? resource.reference.provider : `${resource.nodeId} · ${resource.path}`}</span>}
     footer={<>
       {data && <span className="tabular-nums">{data.totalLines ? `${offset}–${(data.nextOffset ?? data.totalLines + 1) - 1} / ` : ''}{data.totalLines}</span>}
       <div className="flex-1" />
       <IconButton size="sm" label={t('Previous page', '上一页')} disabled={offset === 1} icon="chevron-left" onClick={() => setPages(pages.slice(0, -1))} />
       <IconButton size="sm" label={t('Next page', '下一页')} disabled={!data?.nextOffset} icon="chevron-right" onClick={() => { if (data?.nextOffset) setPages([...pages, data.nextOffset]) }} />
     </>}>
+    {reference && (members.length ? <Field label={t('Read using a project conversation', '选择项目会话解析引用')}>
+      <Select searchable value={conversationId ? selected : ''} placeholder={t('Choose a conversation', '选择会话')}
+        options={members.map(c => ({ value: String(c.id), label: `${c.title} #${c.id}` }))}
+        onChange={event => { setSelected(event.target.value); setPages([1]) }} />
+    </Field> : <Callout tone="warn">{t('Link an active conversation to read this reference.', '请先关联一个未归档的项目会话，再读取此引用。')}</Callout>)}
     <PluginQueryState query={query} />
     {data && <><pre className="mono" style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{data.content}</pre>
-      {data.truncated && <Badge>{t('Partial preview', '部分预览')}</Badge>}</>}
+      {data.truncated && <Badge>{t('Partial preview', '部分预览')}</Badge>}
+      {data.readMoreHint && <Callout tone="info">{data.readMoreHint}</Callout>}</>}
   </ModalDialog>
 }
 
@@ -220,7 +238,7 @@ function ActiveScopeRow({ resource, edit, onNavigate }: RowOptions & { resource:
 }
 
 function ResourceRows({ project, directory, plugins, quick = false, preview, editResource, onNavigate }: {
-  project: Project; directory?: ProjectDirectory; plugins: ReturnType<typeof usePlugins>['plugins']; quick?: boolean; preview: (file: FileResource) => void
+  project: Project; directory?: ProjectDirectory; plugins: ReturnType<typeof usePlugins>['plugins']; quick?: boolean; preview: (file: ReadableResource) => void
   editResource?: (item: ProjectResource) => void; onNavigate?: () => void
 }) {
   const t = useText()
@@ -232,7 +250,7 @@ function ResourceRows({ project, directory, plugins, quick = false, preview, edi
   const openFile = async (file: FileResource) => {
     // Relative files cannot be resolved from another conversation's working directory.
     const absolute = /^(\/|[a-z]:[\\/]|\\\\)/i.test(file.path)
-    const member = absolute && conversations.find(c => (directory ? directory.byConversation[c.id] === projectId : c.id === project.mainConversationId)
+    const member = absolute && conversations.find(c => directory?.byConversation[c.id] === projectId && !isTemporaryConsultation(c)
       && (c.nodeId ?? 'local') === file.nodeId)
     if (!member || !ctx.openWorkspaceFile) { preview(file); return }
     try {
@@ -253,13 +271,14 @@ function ResourceRows({ project, directory, plugins, quick = false, preview, edi
           if (r.kind === 'noteScope') return <ScopeRow key={r.id} resource={r} active={plugins.some(p => p.id === notesId && p.enabled)} edit={edit} onNavigate={onNavigate} />
           if (r.kind === 'workspace') return <DirectoryRow key={r.id} project={project} resource={r} edit={edit} quick={quick} onNavigate={onNavigate} />
           const issue = r.kind === 'file' ? nodeIssue(nodes, r.nodeId, t)
-            : !r.reference.target || !plugins.some(p => p.id === r.reference.provider && p.enabled) ? t('Reference unavailable', '引用不可用') : undefined
+            : !plugins.some(p => p.id === r.reference.provider && p.enabled) ? t(`Provider unavailable · ${r.reference.provider}`, `提供方不可用 · ${r.reference.provider}`) : undefined
           return <ListRow key={r.id} leading={<HelmxIcon name={r.kind === 'file' ? 'file' : 'file-text'} size={15} />} title={r.name}
             meta={issue ? <Badge tone="warn">{issue}</Badge> : r.kind === 'file' ? r.nodeId : undefined}
             description={<span className="mono">{r.kind === 'file' ? r.path : r.reference.hint ?? r.reference.id}</span>}
             disabled={!!issue} onSelect={() => {
               if (r.kind === 'file') return void openFile(r)
-              openLink(r.reference.target!)
+              if (!r.reference.target) return preview(r)
+              openLink(r.reference.target)
               onNavigate?.()
             }} actions={edit} />
         })}</List>
@@ -284,7 +303,7 @@ export function ProjectQuickResources({ project, onNavigate }: { project: Projec
   const directory = usePluginDoc<ProjectDirectory>('directory')
   const openLink = useProjectLink()
   const { plugins } = usePlugins()
-  const manage = (file?: FileResource) => {
+  const manage = (file?: ReadableResource) => {
     const target = `${projectTarget(project.id)}&tab=resources`
     openLink(file ? `${target}&dialog=file-${encodeURIComponent(file.id)}` : target)
     onNavigate?.()
@@ -310,6 +329,6 @@ export function ProjectResources({ project, directory, dialog, refresh }: {
       editResource={canEdit ? r => dialog.openItem(`edit-${r.id}`) : undefined} />
     {canEdit && (dialog.itemId === 'add-resource' || editing) && <ResourceEditor key={dialog.itemId} project={project} item={editing}
       notesEnabled={notesEnabled} close={() => dialog.close()} saved={() => { dialog.close(); refresh() }} />}
-    {preview?.kind === 'file' && <FileReader key={preview.id} projectId={projectId} file={preview} close={() => dialog.close()} />}
+    {(preview?.kind === 'file' || preview?.kind === 'reference') && <ResourceReader key={preview.id} projectId={projectId} resource={preview} directory={directory} close={() => dialog.close()} />}
   </Stack>
 }

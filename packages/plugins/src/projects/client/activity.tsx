@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   GroupActivity, PluginQueryState, PluginSlot, questionLabel, useConversation, useConversations, usePluginAction,
   usePluginDoc, usePluginDocState, usePluginLocale, usePluginQuery, usePlugins, usePluginTranslator,
-  type UseScreenDialogResult,
+  type GroupAttentionItem, type UseScreenDialogResult,
 } from '@helmx/plugin-client'
 import type { ConversationSearchResponse, ConversationSummary, OpenScreenOptions } from '@helmx/protocol/browser'
 import {
@@ -10,6 +10,7 @@ import {
   MonoId, ScreenSection, SearchBox, Stack, StatusLight, formatTime,
 } from '@helmx/ui'
 import type { Project, ProjectActivity, ProjectActivityItem, ProjectDirectory } from '../contracts.ts'
+import { isTemporaryConsultation } from '../visibility.js'
 import { ConversationChoices, ProjectPager } from './shared.tsx'
 import { projectAncestor, projectConversationsTarget, useProjectLink, useText, type Text } from './project-model.ts'
 
@@ -61,7 +62,7 @@ export function AttachConversation({ project, directory, close, saved }: {
   const [query, setQuery] = useState('')
   const [move, setMove] = useState<{ conversation: ConversationSummary; from: string }>()
   const action = usePluginAction({ onSuccess: saved })
-  const rows = conversations.filter(c => c.parentConversationId === undefined && directory?.byConversation[c.id] !== project.id
+  const rows = conversations.filter(c => c.parentConversationId === undefined && !isTemporaryConsultation(c) && directory?.byConversation[c.id] !== project.id
     && `#${c.id} ${c.title} ${c.profileId} ${c.cwd}`.toLowerCase().includes(query.trim().toLowerCase()))
     .sort((a, b) => b.updatedAt - a.updatedAt)
   const group = (id: string) => directory?.groups.find(g => g.id === id)?.label ?? id
@@ -98,7 +99,6 @@ function ConversationDialog({ project, item, close, saved, revision }: {
   const [detach, setDetach] = useState(false)
   const action = usePluginAction({ onSuccess: saved })
   const { conversation: c, tracking, targetConversationId, report, executions } = item
-  const main = project.mainConversationId === c.id
   const canEdit = project.archivedAt === undefined
   const ids = { projectId: project.id, conversationId: c.id }
   const jump = (address: string) => {
@@ -106,8 +106,6 @@ function ConversationDialog({ project, item, close, saved, revision }: {
     openLink(address)
   }
   const remove = t('Remove from project', '移出项目')
-  const setMain = main ? t('Unset main conversation', '取消主会话') : project.mainConversationId
-    ? t(`Replace main conversation #${project.mainConversationId}`, `替换主会话 #${project.mainConversationId}`) : t('Set as main conversation', '设为主会话')
   return <ModalDialog open closeWatcher={false} title={c.title || `#${c.id}`} meta={<MonoId value={`#${c.id}`} />}
     titleExtra={<Badge>{bucketLabels(t)[item.bucket]}</Badge>} onClose={close} closeDisabled={action.pending}
     footer={<>
@@ -122,10 +120,7 @@ function ConversationDialog({ project, item, close, saved, revision }: {
         { key: t('Directory', '目录'), value: <span className="mono">{[c.nodeId, c.cwd].filter(Boolean).join(' · ')}</span> },
         { key: t('Updated', '更新于'), value: formatTime(c.updatedAt) },
       ]} />
-      {canEdit && <Stack direction="horizontal" wrap>
-        <Button size="sm" icon="star" disabled={action.pending} onClick={() => void action.run('set_main', { ...ids, conversationId: main ? null : c.id, expectedMainConversationId: project.mainConversationId ?? null })}>{setMain}</Button>
-        <PluginSlot name="builtin:collaboration/tracking" conversationId={c.id} inline slotProps={{ conversationId: c.id, tracking, saved }} />
-      </Stack>}
+      {canEdit && <PluginSlot name="builtin:collaboration/tracking" conversationId={c.id} inline slotProps={{ conversationId: c.id, tracking, saved }} />}
       {c.lastError && <Callout tone="err">{c.lastError}</Callout>}
       {(item.bucket === 'attention' || targetConversationId !== c.id) && <Button size="sm" onClick={() => jump(target(targetConversationId))}>
         {t(`Review #${targetConversationId}`, `前往处理 #${targetConversationId}`)}</Button>}
@@ -175,8 +170,12 @@ function useActivitySummaries(projectId: string, directory: ProjectDirectory | u
   return byId
 }
 
-function AttentionRow({ root, targetId, askId, main, multipleProfiles, report, execution, jump, select }: {
-  root: ConversationSummary; targetId: number; askId?: string; main: boolean; multipleProfiles?: boolean
+function visibleRequest({ root, target, askId }: GroupAttentionItem) {
+  return !isTemporaryConsultation(root) || !!askId || target.pendingAskCount > 0
+}
+
+function AttentionRow({ root, targetId, askId, multipleProfiles, report, execution, jump, select }: {
+  root: ConversationSummary; targetId: number; askId?: string; multipleProfiles?: boolean
   report?: ProjectActivityItem['report']; execution?: string; jump: (address: string, options?: OpenScreenOptions) => void; select?: () => void
 }) {
   const t = useText()
@@ -194,7 +193,7 @@ function AttentionRow({ root, targetId, askId, main, multipleProfiles, report, e
   const info = [reason, (multipleProfiles || subject?.profileId !== root.profileId) && subject?.profileId,
     subject?.nodeId && subject.nodeId !== 'local' && subject.nodeId].filter(Boolean).join(' · ')
   const reviewTarget = () => jump(target(targetId), ask && { askId: ask.id })
-  return <ListRow key={`${targetId}/${ask?.id ?? ''}`} data-conversation-id={root.id} leading={main && <Badge tone="accent">{t('Main', '主会话')}</Badge>}
+  return <ListRow key={`${targetId}/${ask?.id ?? ''}`} data-conversation-id={root.id}
     title={root.title || `#${root.id}`} description={select ? info || undefined : info && <span className="project-attention-reason line-clamp-2" title={info}>{info}</span>}
     onSelect={select ? () => jump(target(root.id)) : reviewTarget}
     trailing={<Button size="xs" variant="inline" onClick={reviewTarget}>{review}</Button>}
@@ -205,7 +204,7 @@ function AttentionRow({ root, targetId, askId, main, multipleProfiles, report, e
 type ProgressProps = { project: Project; jump: (address: string, options?: OpenScreenOptions) => void }
 
 // Only explicit blockers need a scoped lookup. The host already selected the visible roots.
-function BlockerRow({ projectId, ...row }: { projectId: string; root: ConversationSummary; main: boolean; jump: ProgressProps['jump'] }) {
+function BlockerRow({ projectId, ...row }: { projectId: string; root: ConversationSummary; jump: ProgressProps['jump'] }) {
   const changes = usePluginDocState<{ revision: number }>('revision', 'builtin:collaboration')
   const rootId = row.root.id
   const query = usePluginQuery<ProjectActivity>('activity', { projectId, rootId }, {
@@ -225,7 +224,7 @@ export function ProjectProgress({ project, jump, open }: ProgressProps & { open:
   const { plugins } = usePlugins()
   const collaboration = plugins.some(p => p.id === 'builtin:collaboration' && p.enabled)
   return <GroupActivity groupId={project.id} directoryDoc="directory" attentionLimit={previewLimit}>{counts => {
-    const rows = counts?.attention ?? []
+    const rows = counts?.attention.filter(visibleRequest) ?? []
     return <>
       <Stack direction="horizontal" gap="xs" align="center" wrap>
         {counts && <>
@@ -239,7 +238,7 @@ export function ProjectProgress({ project, jump, open }: ProgressProps & { open:
         <ProjectResults projectId={project.id} jump={jump} />
       </Stack>
       {!!rows.length && <List density="compact" label={t('Needs your attention', '需要你处理')}>{rows.map(({ root, target, tracked, askId }) => {
-        const props = { root, main: project.mainConversationId === root.id, jump }
+        const props = { root, jump }
         return collaboration && tracked && !askId && target.id === root.id && !target.pendingAskCount && target.status !== 'error'
           ? <BlockerRow key={root.id} {...props} projectId={project.id} />
           : <AttentionRow key={root.id} {...props} targetId={target.id} askId={askId} />
@@ -284,26 +283,40 @@ function Activity({ project, directory, refresh, revision, selectedId, select, p
     }
     return item
   }
-  const attention = bucketLabels(t).attention
+  const labels = bucketLabels(t)
+  const attention = labels.attention
+  const recentTitle = t('Recent topics', '最近话题')
+  const recent = data?.items.filter(i => i.bucket !== 'attention' && i.bucket !== 'resolved').map(latest) ?? []
   // The query retains data only for the same project and root during a refresh.
   const selected = visible ?? detail.data?.items.find(i => i.conversation.id === selectedId)
   return <>
     {preview && <PluginQueryState query={activity} />}
     {!!data?.unavailable.length && <Callout tone="warn">{t('Unavailable', '暂不可用')} · {data.unavailable.join(', ')} <Button variant="inline" size="xs" onClick={retry}>{t('Retry', '重试')}</Button></Callout>}
     {preview && <GroupActivity groupId={projectId} directoryDoc="directory" attentionLimit={previewLimit}>{counts => {
-      const rows = counts?.attention
-      if (!rows?.length) return null
+      const rows = counts?.attention.filter(visibleRequest) ?? []
+      const topics = recent.filter(({ conversation: c }) => !isTemporaryConsultation(c) && !rows.some(r => r.root.id === c.id))
       const multipleProfiles = rows.some(i => i.root.profileId !== rows[0]?.root.profileId)
       // Only the bounded server query knows about reports and execution details. Live requests can precede that page.
-      return <ScreenSection rule title={attention} titleExtra={rows.length === previewLimit &&
-        <Button size="sm" variant="inline" onClick={() => open(projectConversationsTarget(projectId, 'needs_attention'))}>{t('View all', '查看全部')}</Button>}>
-        <List density="compact" label={attention}>{rows.map(({ root, target, askId }) => {
-          const item = data?.items.find(i => i.conversation.id === root.id && i.targetConversationId === target.id)
-          return <AttentionRow key={root.id} root={root} targetId={target.id} askId={askId} report={item?.report}
-            execution={item?.executions[0]?.title} jump={open} main={project.mainConversationId === root.id}
-            multipleProfiles={multipleProfiles} select={() => select(root.id)} />
-        })}</List>
-      </ScreenSection>
+      return <>
+        {!!rows.length && <ScreenSection rule title={attention} titleExtra={rows.length === previewLimit &&
+          <Button size="sm" variant="inline" onClick={() => open(projectConversationsTarget(projectId, 'needs_attention'))}>{t('View all', '查看全部')}</Button>}>
+          <List density="compact" label={attention}>{rows.map(({ root, target, askId }) => {
+            const item = data?.items.find(i => i.conversation.id === root.id && i.targetConversationId === target.id)
+            return <AttentionRow key={root.id} root={root} targetId={target.id} askId={askId} report={item?.report}
+              execution={item?.executions[0]?.title} jump={open}
+              multipleProfiles={multipleProfiles} select={() => select(root.id)} />
+          })}</List>
+        </ScreenSection>}
+        {!!topics.length && <ScreenSection rule title={recentTitle} titleExtra={topics.length === previewLimit &&
+          <Button size="sm" variant="inline" onClick={() => open(projectConversationsTarget(projectId))}>{t('View all', '查看全部')}</Button>}>
+          <List density="compact" label={recentTitle}>{topics.map(({ conversation: c, bucket, report, executions }) =>
+            <ListRow key={c.id} data-conversation-id={c.id} title={c.title || `#${c.id}`} meta={bucket !== 'recent' && labels[bucket]}
+              description={c.doing || executions[0]?.title || report?.summary} trailing={<span className="text-muted tabular-nums">{formatTime(c.updatedAt)}</span>}
+              onSelect={() => open(target(c.id))}
+              actions={<IconButton size="xs" icon="info" label={t(`Conversation details #${c.id}`, `会话详情 #${c.id}`)} onClick={() => select(c.id)} />} />)}
+          </List>
+        </ScreenSection>}
+      </>
     }}</GroupActivity>}
     {lookup && !selected && <>
       <PluginQueryState query={detail} />

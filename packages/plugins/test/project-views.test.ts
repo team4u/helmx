@@ -16,7 +16,7 @@ import { makeConversationSummary, makeProfile, openPluginHostHarness } from './h
 
 async function fixture(t: TestContext) {
   const project: Project = {
-    id: 'p-1', name: 'Test <project>', instructions: 'Keep it simple', mainConversationId: 1, createdAt: 1, updatedAt: 1,
+    id: 'p-1', name: 'Test <project>', instructions: 'Keep it simple', createdAt: 1, updatedAt: 1,
     resources: [
       { id: 'w', kind: 'workspace', name: 'Sources', nodeId: 'local', cwd: '/work' },
       { id: 'f', kind: 'file', name: 'Read me', nodeId: 'local', path: '/work/README.md' },
@@ -45,7 +45,7 @@ async function fixture(t: TestContext) {
       { id: COLLABORATION_PLUGIN_ID, definePlugin(ctx) {
         ctx.provide<Collaboration>(COLLABORATION_CAPABILITY_ID, {
           tracking: id => id === 1 ? 'resolved' : undefined, latest: () => undefined, instruction: () => undefined,
-          pending: () => false, pendingMain: () => false,
+          pending: () => false,
         })
       } },
       { id: 'builtin:notes', name: 'Notes', definePlugin(ctx) {
@@ -119,7 +119,7 @@ test('搜索限定成员和实际后代，空项目不执行全局查询，命�
   assert.equal(f.queries.length, 1)
   const search = f.host.consumeCapability<PluginSearchProvider>(HELMX_SEARCH_CAPABILITY_ID)[0]!.impl
   const hits = await search.search({ query: 'sources', limit: 2 }, new AbortController().signal)
-  assert.equal(hits[0]!.target, 'screen:builtin:projects/projects?projectId=p-1')
+  assert.equal(hits[0]!.target, 'screen:builtin:projects/projects?projectId=p-1&tab=home')
 })
 
 test('原生与 ACP 动态读取项目说明，不自动加载资料；跨目录、离线和停用的资源均明确拒绝', async (t) => {
@@ -161,7 +161,7 @@ test('原生与 ACP 动态读取项目说明，不自动加载资料；跨目录
   await assert.rejects(f.invoke('read_resource', { resourceId: 'n' }, 1), { code: 'reference_provider_unavailable' })
 })
 
-test('只有当前主会话收到协调指引，回报查询随协作插件和实际 MCP 工具可用性变化', async t => {
+test('项目成员使用相同的项目说明和按需查询工具', async t => {
   const f = await fixture(t)
   const native = async (id: number) => {
     const before = await f.host.runHook('before_turn', {
@@ -172,20 +172,25 @@ test('只有当前主会话收到协调指引，回报查询随协作插件和�
     return before.value.sections[0]!.text
   }
   const initial = await native(1)
-  assert.match(initial, /builtin:collaboration.dispatches/)
-  assert.ok(initial.includes(JSON.stringify({ pluginId: PROJECTS_PLUGIN_ID, id: f.project.id })))
-  assert.match(initial, /orderBy="resultAt"/)
-  assert.doesNotMatch(await native(2), /Leave approvals|dispatches/)
-  f.project.mainConversationId = 2
-  assert.doesNotMatch(await native(1), /Leave approvals|dispatches/)
-  assert.match(await native(2), /Leave approvals/)
-  const cap = f.host.consumeCapability<ExternalAgentContextCapability>(HELMX_EXTERNAL_AGENT_CONTEXT_CAPABILITY_ID)[0]!.impl
-  const external = { conversation: f.conversations.get(2)!, nodeId: 'local', cwd: '/work', isTopLevel: true, readOnly: true }
-  const resolveActionTool = (key: string) => key === 'builtin:collaboration.dispatches' ? { kind: 'direct' as const, toolName: 'prior_requests' } : undefined
-  const prompt = async (connected: boolean) => (await cap.buildContext({ ...external, mcp: { connected, resolveActionTool } }))[0]!.text
-  assert.match(await prompt(true), /prior_requests/)
-  assert.doesNotMatch(await prompt(false), /prior_requests|dispatches|resultAt/)
-  await f.host.disable(COLLABORATION_PLUGIN_ID)
-  assert.doesNotMatch(await native(2), /dispatches|resultAt/)
-  assert.doesNotMatch(await prompt(true), /prior_requests|resultAt/)
+  assert.match(initial, /builtin:projects.activity/)
+  assert.equal(await native(2), initial)
+  assert.equal(await native(3), initial)
+})
+
+test('临时咨询及其子会话不参与项目检索和近期活动，待答和审批仍可定位', async t => {
+  const f = await fixture(t)
+  Object.assign(f.conversations.get(2)!, { ownedBy: 'helmx', tags: ['consult'], status: 'working' })
+  f.conversations.set(7, makeConversationSummary({ id: 7, parentConversationId: 2 }))
+  f.conversations.get(3)!.tags = ['consult']
+  const preview = () => f.invoke('activity', { previewLimit: 2 }) as Promise<ProjectActivity>
+  assert.deepEqual((await preview()).items.map(i => i.conversation.id), [1, 3])
+  assert.equal((await f.invoke('conversations') as ProjectActivity).total, 2)
+  for (const id of [2, 7]) {
+    f.conversations.get(id)!.pendingAskCount = 1
+    const pending = (await preview()).items.find(i => i.conversation.id === 2)
+    assert.deepEqual([pending?.bucket, pending?.targetConversationId], ['attention', id])
+    f.conversations.get(id)!.pendingAskCount = 0
+  }
+  await f.invoke('search', { q: 'original' })
+  assert.deepEqual((f.queries[0] as { conversationIds: number[] }).conversationIds.sort(), [1, 3, 4, 5])
 })

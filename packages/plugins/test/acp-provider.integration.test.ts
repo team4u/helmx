@@ -497,7 +497,6 @@ describe('builtin:acp runtime model provider (T1–T7, T12–T14, T16–T22)', (
       }
       await projects('attach', { projectId: a, conversationId })
       await turn('new', 'private-alpha')
-      await projects('set_main', { projectId: a, conversationId })
       await turn('warm')
       await park()
       await turn('resume')
@@ -507,6 +506,10 @@ describe('builtin:acp runtime model provider (T1–T7, T12–T14, T16–T22)', (
       await park()
       await projects('detach', { projectId: b, conversationId })
       await turn('new')
+      await turn('warm')
+      const personalPrompt = readStateEvents(stateFile).findLast(e => e['event'] === 'session/prompt')
+      assert.match(String(personalPrompt?.['promptText']), /Active projects/)
+      assert.doesNotMatch(String(personalPrompt?.['promptText']), /private-alpha|private-beta/)
       await projects('attach', { projectId: a, conversationId })
       await turn('new', 'private-alpha')
       await plugins.invokeAction('builtin:memory', 'configure', { projectId: a, enabled: false })

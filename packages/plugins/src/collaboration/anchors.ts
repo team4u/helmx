@@ -9,19 +9,19 @@ export const anchorFields = {
   sourceEntryId: s.optional(cid),
   sourceCallId: s.optional(s.string({ pattern: /^[^\s\x00-\x1f\x7f]+$/, maxLength: 256 })),
 }
-const schema = s.object({ ...anchorFields, targetScope: s.optional(scopeSchema), recipientId: s.optional(cid), targetMain: s.optional(s.literal(true)) })
+const schema = s.object({ ...anchorFields, targetScope: s.optional(scopeSchema), recipientId: s.optional(cid) })
 export type Anchor = Pick<Infer<typeof schema>, keyof typeof anchorFields>
 const invalid = () => new HelmxError('discussion_anchor_invalid', '无法核实来源位置，请重新选择讨论建议。', 409)
 
-export function referenceId(base: string, { sourceEntryId, sourceCallId, targetScope, recipientId, targetMain }: Infer<typeof schema>) {
-  return sourceEntryId || sourceCallId || targetScope ? `${base}/${JSON.stringify({ sourceEntryId, sourceCallId, targetScope, recipientId, targetMain })}` : base
+export function referenceId(base: string, { sourceEntryId, sourceCallId, targetScope, recipientId }: Infer<typeof schema>) {
+  return sourceEntryId || sourceCallId || targetScope ? `${base}/${JSON.stringify({ sourceEntryId, sourceCallId, targetScope, recipientId })}` : base
 }
 
 export function readAnchor(base: string, id: string): Infer<typeof schema> {
   if (id === base) return {}
   let anchor: unknown
   try { anchor = JSON.parse(id.slice(base.length + 1)) } catch { throw invalid() }
-  if (!checkSchema(schema, anchor) || (anchor.recipientId && !anchor.targetScope) || (anchor.targetMain && !anchor.recipientId)
+  if (!checkSchema(schema, anchor) || (anchor.recipientId && !anchor.targetScope)
     || id !== referenceId(base, anchor)) throw invalid()
   return anchor
 }

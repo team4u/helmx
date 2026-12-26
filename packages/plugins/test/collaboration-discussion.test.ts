@@ -131,28 +131,28 @@ test('rejects invalid discussion references before a join and checks actual memb
   await assertRejectsCode(() => h.resolve(4, reference), 'discussion_source_changed')
 })
 
-test('project proposals pin the main or a named member, recheck both scopes and never start a conversation', async t => {
+test('project proposals offer a new topic or pin a named member, recheck both scopes and never start a conversation', async t => {
   const h = await setup(t, true)
-  h.group.mainConversationId = 2
   const item = { ...topic, targetScope: scope }
   const suggest = (patch = {}) => h.act({ conversationId: 4, expectedScope: null, suggestions: [{ ...item, ...patch }] })
   const result = await suggest()
-  assert.deepEqual(result.suggestions, [{ ...item, mainConversationId: 2 }])
+  assert.deepEqual(result.suggestions, [item])
   assert.deepEqual([result.scope, result.targetScope, result.profileId, result.cwd], [null, scope, 'design', '/web'])
   assert.deepEqual((await suggest({ targetConversationId: 1 })).suggestions, [{ ...item, targetConversationId: 1 }])
   await assertRejectsCode(() => suggest({ targetConversationId: 3 }), 'conversation_scope_violation')
   await assertRejectsCode(() => suggest({ targetScope: { ...scope, pluginId: 'unknown' } }), 'discussion_scope_unavailable')
   await assertRejectsCode(() => suggest({ targetScope: { ...scope, id: 'unknown' } }), 'discussion_scope_unavailable')
-  await assertRejectsCode(() => suggest({ mainConversationId: 1 }), 'validation_error')
   const input = { conversationId: 4, expectedScope: null, targetScope: scope, targetConversationId: 2 }
-  const resolve = () => h.host.invokeAction(pluginId, 'discussion_source', { ...input, targetMain: true }) as Promise<DiscussionDestination>
-  const main = await resolve()
-  assert.equal((await h.receive(1, main.reference)).action, 'block')
-  h.group.mainConversationId = 1
-  assert.equal((await h.receive(2, main.reference)).action, 'block')
-  await assertRejectsCode(resolve, 'discussion_target_changed')
-  assert.deepEqual(result.suggestions, [{ ...item, mainConversationId: 2 }])
-  await h.host.invokeAction(pluginId, 'discussion_source', input)
+  const resolve = () => h.host.invokeAction(pluginId, 'discussion_source', input) as Promise<DiscussionDestination>
+  const { reference } = await resolve()
+  assert.equal((await h.receive(1, reference)).action, 'block')
+  assert.equal((await h.receive(2, reference)).action, 'transform')
+  h.members.set(2, h.other)
+  assert.equal((await h.receive(2, reference)).action, 'block')
+  await assertRejectsCode(resolve, 'conversation_scope_violation')
+  h.members.set(2, h.group)
+  Object.assign(h.conversations.get(2)!, { ownedBy: 'helmx', tags: ['consult'] })
+  await assertRejectsCode(resolve, 'discussion_scope_unavailable')
   h.members.set(4, h.other)
   await assertRejectsCode(() => suggest(), 'discussion_source_changed')
   h.members.delete(4)

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useRef, useState } from 'react'
 import type { ScreenProps } from '@helmx/protocol/browser'
 import {
   GroupComposer, PluginQueryState, PluginSlot, usePluginDocState, usePluginQuery,
@@ -11,25 +11,18 @@ import {
 import type { Project, ProjectDirectory } from '../contracts.ts'
 import { AttachConversation, ProjectConversationActivity, ProjectHistory, ProjectResults } from './activity.tsx'
 import { ProjectArtifacts } from './artifacts.tsx'
-import { NewMainConversation } from './main.tsx'
 import { ProjectList } from './catalog.tsx'
-import { projectConversationsTarget, useProjectLink, useProjectStandby, useProjectSummaries, useText, type ProjectSummary } from './project-model.ts'
+import { projectConversationsTarget, useProjectLink, useProjectStandby, useText } from './project-model.ts'
 import { ProjectResourceLinks, ProjectResources } from './resources.tsx'
 import { CreateProject, ProjectSettings } from './settings.tsx'
-
-function mainTarget(project: Project, summary?: ProjectSummary) {
-  const id = summary?.mainId
-  if (id && project.archivedAt === undefined && project.mainConversationId === id) return `conversation:${id}`
-}
 
 interface PageProps {
   scope: ScreenParamsScope
   directory?: ProjectDirectory
-  summary?: ProjectSummary
   dialog: UseScreenDialogResult
 }
 
-function ProjectPage({ scope, projectId, directory, summary, dialog }: PageProps & { projectId: string }) {
+function ProjectPage({ scope, projectId, directory, dialog }: PageProps & { projectId: string }) {
   const t = useText()
   const { params, setParams } = scope
   const result = usePluginQuery<Project>('get', { projectId }, { revision: directory?.revision })
@@ -47,24 +40,12 @@ function ProjectPage({ scope, projectId, directory, summary, dialog }: PageProps
   const [discard, setDiscard] = useState<'back' | 'close'>()
   const archived = project?.archivedAt !== undefined
   const q = params.q ?? ''
-  const main = project && mainTarget(project, summary)
-  const bare = !params.tab && !params.dialog && !q
-  const tab = params.tab === 'resources' || params.tab === 'new-main' ? params.tab : 'home'
-  const resources = tab === 'resources'
-  const newMain = tab === 'new-main'
-  const [entered, setEntered] = useState(false)
-  useEffect(() => {
-    // A directory refresh or reactivating a kept-alive tab must not interrupt work in progress.
-    if (!bare) { setEntered(false); return }
-    if (!active || !result.ready || !directory || entered) return
-    setEntered(true)
-    if (main && !dirtyRef.current) openLink(main, { history: 'replace' })
-  }, [active, bare, result.ready, directory, entered, main, openLink])
-
+  const resources = params.tab === 'resources'
+  const tab = resources ? 'resources' : 'home'
   const [expanded, setExpanded] = useState(false)
   const requestFocus = useRef(false)
   const search = t('Search project history', '搜索项目历史')
-  const showSearch = !newMain && (expanded || !!q)
+  const showSearch = expanded || !!q
   const changeQuery = (value: string) => setParams({ q: value || undefined, tab })
   const toggleSearch = () => {
     if (q) changeQuery('')
@@ -92,10 +73,8 @@ function ProjectPage({ scope, projectId, directory, summary, dialog }: PageProps
   const files = t('Resources', '资料')
   const addResource = t('Add resource', '添加资料')
   const returnLabel = t('Project home', '项目首页')
-  const term = newMain ? '' : q.trim()
+  const term = q.trim()
   const showHome = tab === 'home' && !term
-  // Don't start an embedded draft editor or fetch activity on the way to the main conversation.
-  if (bare && main && !entered && !memoryDirty) return null
   return <Screen layout="contained" title={title} tabTitle={title} icon="folder" tabDirty={memoryDirty}
     onBeforeTabClose={memoryDirty ? () => {
       // A hosted tab can outlive this project's slot when the same screen returns to the directory.
@@ -103,7 +82,7 @@ function ProjectPage({ scope, projectId, directory, summary, dialog }: PageProps
       setDiscard('close')
       return false
     } : undefined}
-    actions={!project ? <IconButton size="sm" icon={mergedNavigation ? 'layout-grid' : 'arrow-left'} label={all} onClick={leave} /> : newMain ? null : <>
+    actions={!project ? <IconButton size="sm" icon={mergedNavigation ? 'layout-grid' : 'arrow-left'} label={all} onClick={leave} /> : <>
       {resources ? <Button size="sm" variant="ghost" icon="home" aria-label={returnLabel} title={returnLabel} onClick={() => navigate('home')}>
         <span className="pane-action-label">{returnLabel}</span>
       </Button> : term && <Button size="sm" variant="ghost" icon="folder" aria-label={files} title={files} onClick={() => navigate('resources')}>
@@ -114,7 +93,6 @@ function ProjectPage({ scope, projectId, directory, summary, dialog }: PageProps
       <DropdownMenu>
         <DropdownMenuTrigger asChild><IconButton size="sm" icon="more-horizontal" label={t('Project actions', '项目操作')} /></DropdownMenuTrigger>
         <DropdownMenuContent portalled align="end">
-          {main && !showHome && <DropdownMenuItem icon="star" onSelect={() => openLink(main)}>{t('Open main conversation', '打开主会话')}</DropdownMenuItem>}
           <DropdownMenuItem icon="list" onSelect={() => openLink(projectConversationsTarget(projectId))}>{t('View all conversations', '查看全部会话')}</DropdownMenuItem>
           {!archived && <DropdownMenuItem icon="link" onSelect={() => dialog.openItem('attach', { tab })}>{t('Link conversation', '关联已有会话')}</DropdownMenuItem>}
           <DropdownMenuItem icon="settings" onSelect={() => dialog.openItem('settings', { tab })}>{t('Project settings', '项目设置')}</DropdownMenuItem>
@@ -131,15 +109,9 @@ function ProjectPage({ scope, projectId, directory, summary, dialog }: PageProps
     <Stack gap="md">
       <PluginQueryState query={result} />
       {archived && <div><Badge>{t('Archived', '已归档')}</Badge></div>}
-      {project && newMain && (standby.issue || project.mainConversationId ? <Stack gap="sm" align="start">
-        {!archived && standby.issue && <Callout tone="warn">{standby.issue}</Callout>}
-        {project.mainConversationId && <Callout tone="warn">{t(`Conversation #${project.mainConversationId} is already the main conversation.`, `项目已设置主会话 #${project.mainConversationId}。`)}</Callout>}
-        <Button size="sm" onClick={() => navigate('home')}>{returnLabel}</Button>
-      </Stack> : directory && <NewMainConversation groupId={project.id} cancel={() => setParams({ tab: 'home', q: undefined })} />)}
       {project && showHome && <>
         {project.description && <span className="text-muted line-clamp-2" title={project.description}>{project.description}</span>}
-        {!archived && <ScreenSection title={t('New topic', '新话题')} titleExtra={main &&
-          <Button size="sm" variant="inline" icon="arrow-up-right" onClick={() => openLink(main)}>{t('Continue main conversation', '继续主会话')}</Button>}>
+        {!archived && <ScreenSection title={t('New topic', '新话题')}>
           {standby.issue ? <Callout tone="warn">{standby.issue}</Callout> : directory && <GroupComposer groupId={project.id} />}
         </ScreenSection>}
         <ProjectResourceLinks home open={() => navigate('resources')} />
@@ -173,19 +145,12 @@ export function ProjectsScreen(props: ScreenProps) {
   const scope = useScreenParams() ?? props
   const doc = usePluginDocState<ProjectDirectory>('directory')
   const directory = doc.status === 'ready' ? doc.data : undefined
-  const summaries = useProjectSummaries(directory)
   const projectId = scope.params.projectId
-  const openLink = useProjectLink()
   const dialog = useScreenDialog({ param: 'dialog', scope })
-  const openProject = (project: Project) => {
-    const main = mainTarget(project, summaries.get(project.id))
-    if (main) openLink(main)
-    else scope.setParams({ projectId: project.id, tab: undefined, q: undefined }, { push: true })
-  }
   return <>
     {doc.error && <PluginQueryState query={doc} />}
-    {projectId ? <ProjectPage summary={summaries.get(projectId)} dialog={dialog} key={projectId} projectId={projectId} directory={directory} scope={scope} />
-      : <ProjectList summaries={summaries} openProject={openProject} dialog={dialog} scope={scope} directory={directory} />}
+    {projectId ? <ProjectPage dialog={dialog} key={projectId} projectId={projectId} directory={directory} scope={scope} />
+      : <ProjectList dialog={dialog} scope={scope} directory={directory} />}
     {dialog.itemId === 'create' && <CreateProject close={() => dialog.close()}
       created={p => dialog.close({ projectId: p.id, q: undefined, filter: undefined, archived: undefined, tab: undefined })} />}
   </>
