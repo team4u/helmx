@@ -7,7 +7,7 @@ import {
   ConfirmDialog, Dialog, DialogClose, DialogContent, DialogDescription, DialogOverlay, DialogPortal, DialogTitle,
   DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger, ModalDialog,
 } from '../src/index.js'
-import { actClick, actEvent, actKey, assertIncludesAll, flushMacrotask, flushMicrotasks, withMountedRoot } from './helpers/dom-harness.js'
+import { actClick, actEvent, actKey, assertIncludesAll, flushMacrotask, flushMicrotasks, mockMatchMedia, withMountedRoot } from './helpers/dom-harness.js'
 
 const e = React.createElement
 
@@ -126,71 +126,37 @@ test('DialogContent DOM: focuses container by default and honors explicit onOpen
 })
 
 function installCloseWatcherTestEnv(initialMobile: boolean) {
-  interface MockWatcher {
-    destroyed: boolean
-    listeners: Set<(ev: Event) => void>
-    fireClose: () => void
-  }
-  const watchers: MockWatcher[] = []
-  const origCloseWatcher = (window as unknown as { CloseWatcher?: unknown }).CloseWatcher
-  const origMatchMedia = window.matchMedia
+  const watchers: FakeCloseWatcher[] = []
+  const original = Object.getOwnPropertyDescriptor(window, 'CloseWatcher')
   let mobile = initialMobile
-  const mediaListeners = new Set<() => void>()
+  const media = mockMatchMedia(query => mobile && query.includes('max-width'))
 
-  class FakeCloseWatcher {
-    oncancel: ((event: Event) => void) | null = null
-    onclose: ((event: Event) => void) | null = null
+  class FakeCloseWatcher extends EventTarget {
     destroyed = false
-    listeners = new Set<(ev: Event) => void>()
     constructor() {
+      super()
       watchers.push(this)
     }
-    addEventListener(type: 'cancel' | 'close', listener: (ev: Event) => void) {
-      if (type === 'close') this.listeners.add(listener)
-    }
-    removeEventListener(type: 'cancel' | 'close', listener: (ev: Event) => void) {
-      if (type === 'close') this.listeners.delete(listener)
-    }
-    destroy() {
-      this.destroyed = true
-      this.listeners.clear()
-    }
-    close() {
-      this.fireClose()
-    }
+    destroy() { this.destroyed = true }
     fireClose() {
       if (this.destroyed) return
-      const ev = new Event('close')
-      const list = [...this.listeners]
       this.destroy()
-      this.onclose?.(ev)
-      for (const fn of list) fn(ev)
+      this.dispatchEvent(new Event('close'))
     }
   }
 
-  Object.defineProperty(window, 'CloseWatcher', { configurable: true, writable: true, value: FakeCloseWatcher })
-  window.matchMedia = ((query: string) => ({
-    get matches() { return query.includes('max-width') ? mobile : false },
-    media: query,
-    onchange: null,
-    addEventListener: (_type: string, fn: () => void) => { mediaListeners.add(fn) },
-    removeEventListener: (_type: string, fn: () => void) => { mediaListeners.delete(fn) },
-    addListener: () => {},
-    removeListener: () => {},
-    dispatchEvent: () => true,
-  })) as unknown as typeof window.matchMedia
-
+  Object.defineProperty(window, 'CloseWatcher', { configurable: true, value: FakeCloseWatcher })
   return {
     watchers,
     activeWatchers: () => watchers.filter((w) => !w.destroyed),
     setMobile(next: boolean) {
       mobile = next
-      for (const fn of [...mediaListeners]) fn()
+      return media.notify()
     },
     restore() {
-      if (origCloseWatcher === undefined) delete (window as unknown as { CloseWatcher?: unknown }).CloseWatcher
-      else Object.defineProperty(window, 'CloseWatcher', { configurable: true, writable: true, value: origCloseWatcher })
-      window.matchMedia = origMatchMedia
+      if (original) Object.defineProperty(window, 'CloseWatcher', original)
+      else Reflect.deleteProperty(window, 'CloseWatcher')
+      media.restore()
     },
   }
 }
@@ -215,11 +181,11 @@ test('Dialog/ConfirmDialog CloseWatcher: mobile-only, opt-out, popper-first, pen
       assert.equal(env.watchers.length, 0)
 
       // 2. Resizing into mobile arms a watcher; resizing back to desktop destroys it
-      env.setMobile(true)
+      await env.setMobile(true)
       assert.equal(env.activeWatchers().length, 1)
-      env.setMobile(false)
+      await env.setMobile(false)
       assert.equal(env.activeWatchers().length, 0)
-      env.setMobile(true)
+      await env.setMobile(true)
       assert.equal(env.activeWatchers().length, 1)
 
       // 3. Nested real Radix DropdownMenu intercepts Escape first, then watcher re-arms to close the dialog
@@ -260,7 +226,7 @@ test('Dialog/ConfirmDialog CloseWatcher: mobile-only, opt-out, popper-first, pen
     let parentOpen = true
     let childOpen = false
     env.watchers.length = 0
-    env.setMobile(false)
+    await env.setMobile(false)
     const renderNested = () =>
       e(Dialog, { open: parentOpen, inline: true, onOpenChange: (next: boolean) => { parentOpen = next } },
         e(DialogPortal, null,
@@ -275,7 +241,7 @@ test('Dialog/ConfirmDialog CloseWatcher: mobile-only, opt-out, popper-first, pen
       childOpen = true
       await rerender(renderNested())
       assert.equal(env.activeWatchers().length, 0)
-      env.setMobile(true)
+      await env.setMobile(true)
       assert.equal(env.activeWatchers().length, 1)
 
       env.activeWatchers()[0]!.fireClose()

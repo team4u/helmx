@@ -1,159 +1,114 @@
-/**
- * Sticky inline Find & Replace sub-bar for `<MarkdownEditor variant="document" />` (Fast Refresh compliant).
- */
-import { useCallback, type KeyboardEvent as ReactKeyboardEvent, type RefObject, type ReactNode } from 'react'
-import { resolveLocalizedText, useUiLocale } from '../ui-locale-context.js'
+/** Sticky inline Find & Replace sub-bar for `<MarkdownEditor variant="document" />`. */
+import { useState, type KeyboardEvent, type RefObject } from 'react'
 import { Button, IconButton } from './Button.js'
 import { Input } from './Input.js'
 import { ToggleChip } from './ToggleChip.js'
 import { isImeComposingEvent } from './primitive-helpers.js'
-import { MARKDOWN_EDITOR_COPY, type MarkdownEditorCopyKey } from './markdown-editor/config.js'
+import type { MarkdownEditorCopyKey } from './markdown-editor/config.js'
 import { isFindShortcut, isReplaceShortcut } from './markdown-editor/find-replace.js'
+import type { MarkdownFindMatchState, MarkdownFindQuery } from './markdown-editor/types.js'
 
-export interface MarkdownFindBarProps {
-  query: string
-  replacement: string
-  matchCase: boolean
-  replaceExpanded: boolean
+interface MarkdownFindBarProps extends MarkdownFindQuery, MarkdownFindMatchState {
+  open: boolean
   canEdit: boolean
-  matchCount: number
-  activeIndex: number
+  expanded: boolean
+  t: (key: MarkdownEditorCopyKey) => string
   findInputRef: RefObject<HTMLInputElement | null>
   replaceInputRef: RefObject<HTMLInputElement | null>
-  onQueryChange: (next: string) => void
-  onReplacementChange: (next: string) => void
-  onMatchCaseChange: (next: boolean) => void
-  onToggleReplaceExpanded: () => void
-  onRequestFindFocus: () => void
-  onRequestReplaceFocus: () => void
-  onFindNext: () => void
-  onFindPrev: () => void
-  onReplaceCurrent: () => void
-  onReplaceAll: () => void
+  focus: (target: 'find' | 'replace') => void
+  collapse: () => void
+  search: (change: Partial<MarkdownFindQuery>) => void
+  step: (dir: 1 | -1) => void
+  replace: (replacement: string, all: boolean) => void
   onClose: () => void
 }
 
-function handleEnterKey(
-  event: ReactKeyboardEvent<HTMLInputElement>,
-  onEnter: () => void,
-  onShiftEnter: () => void,
-): void {
-  if (isImeComposingEvent(event.nativeEvent)) return
-  if (event.key === 'Enter' && !event.metaKey && !event.ctrlKey && !event.altKey) {
+export function MarkdownFindBar({
+  open, canEdit, expanded, t, query, matchCase, count, activeIndex,
+  findInputRef, replaceInputRef, focus, collapse, search, step, replace, onClose,
+}: MarkdownFindBarProps) {
+  // Keep the draft across close/reopen without rerendering the document on every keystroke.
+  const [replacement, setReplacement] = useState('')
+  if (!open) return null
+  const countText = !query ? '' : count ? `${Math.max(1, activeIndex + 1)}/${count}` : '0/0'
+  const replaceOne = () => replace(replacement, false)
+  const handleKey = (event: KeyboardEvent<HTMLDivElement>) => {
+    if (isImeComposingEvent(event.nativeEvent)) return
+    const { target, key, metaKey, ctrlKey, altKey, shiftKey } = event
+    const plain = !metaKey && !ctrlKey && !altKey
+    let run: () => void
+    if (plain && !shiftKey && key === 'Escape') run = onClose
+    else if (plain && key === 'Enter' && (target === findInputRef.current || target === replaceInputRef.current)) {
+      run = !shiftKey && target === replaceInputRef.current ? replaceOne : () => step(shiftKey ? -1 : 1)
+    } else if (isFindShortcut(event)) run = () => focus('find')
+    else if (canEdit && isReplaceShortcut(event)) run = () => focus('replace')
+    else return
     event.preventDefault()
     event.stopPropagation()
-    if (event.shiftKey) onShiftEnter()
-    else onEnter()
+    run()
   }
-}
-
-export function MarkdownFindBar(props: MarkdownFindBarProps): ReactNode {
-  const {
-    query, replacement, matchCase, replaceExpanded, canEdit, matchCount, activeIndex,
-    findInputRef, replaceInputRef, onQueryChange, onReplacementChange, onMatchCaseChange,
-    onToggleReplaceExpanded, onRequestFindFocus, onRequestReplaceFocus,
-    onFindNext, onFindPrev, onReplaceCurrent, onReplaceAll, onClose,
-  } = props
-  const locale = useUiLocale()
-  const t = useCallback((key: MarkdownEditorCopyKey) => resolveLocalizedText(MARKDOWN_EDITOR_COPY[key], locale), [locale])
-
-  const hasQuery = query !== ''
-  const hasMatches = matchCount > 0
-  const countText = hasQuery ? (hasMatches ? `${Math.max(1, activeIndex + 1)}/${matchCount}` : '0/0') : ''
-
-  const handleBarKeyDown = useCallback((event: ReactKeyboardEvent<HTMLDivElement>): void => {
-    if (isImeComposingEvent(event.nativeEvent)) return
-    if (event.key === 'Escape' && !event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey) {
-      event.preventDefault()
-      event.stopPropagation()
-      event.nativeEvent.stopPropagation()
-      onClose()
-      return
-    }
-    if (isFindShortcut(event)) {
-      event.preventDefault()
-      event.stopPropagation()
-      onRequestFindFocus()
-    } else if (canEdit && isReplaceShortcut(event)) {
-      event.preventDefault()
-      event.stopPropagation()
-      onRequestReplaceFocus()
-    }
-  }, [canEdit, onClose, onRequestFindFocus, onRequestReplaceFocus])
+  const counter = (
+    <span
+      className={query && !count ? 'helmx-md-find-count helmx-md-find-count--empty tabular-nums' : 'helmx-md-find-count tabular-nums'}
+      aria-live="polite"
+    >
+      {countText}
+    </span>
+  )
+  const field = (isReplace: boolean) => (
+    <Input
+      ref={isReplace ? replaceInputRef : findInputRef}
+      size="sm"
+      className="helmx-md-find-input"
+      value={isReplace ? replacement : query}
+      placeholder={t(isReplace ? 'replacePlaceholder' : 'findPlaceholder')}
+      aria-label={t(isReplace ? 'replaceInputAria' : 'findInputAria')}
+      suffix={isReplace ? undefined : counter}
+      onChange={event => isReplace ? setReplacement(event.target.value) : search({ query: event.target.value })}
+    />
+  )
 
   return (
-    <div
-      className="helmx-md-find-bar"
-      role="search"
-      aria-label={t('findBarAria')}
-      data-md-find-bar="true"
-      onKeyDown={handleBarKeyDown}
-    >
+    <div className="helmx-md-find-bar" role="search" aria-label={t('findBarAria')} data-md-find-bar="true" onKeyDown={handleKey}>
       <div className="helmx-md-find-row">
-        {canEdit ? (
+        {canEdit && (
           <IconButton
             variant="ghost"
             size="sm"
-            icon={replaceExpanded ? 'chevron-down' : 'chevron-right'}
+            icon={expanded ? 'chevron-down' : 'chevron-right'}
             label={t('toggleReplaceRow')}
-            aria-expanded={replaceExpanded}
-            onClick={onToggleReplaceExpanded}
+            aria-expanded={expanded}
+            onClick={expanded ? collapse : () => focus('replace')}
           />
-        ) : null}
-        <Input
-          ref={findInputRef}
-          size="sm"
-          className="helmx-md-find-input"
-          value={query}
-          placeholder={t('findPlaceholder')}
-          aria-label={t('findInputAria')}
-          suffix={
-            <span
-              className={!hasQuery || hasMatches ? 'helmx-md-find-count tabular-nums' : 'helmx-md-find-count helmx-md-find-count--empty tabular-nums'}
-              aria-live="polite"
-            >
-              {countText}
-            </span>
-          }
-          onChange={(e) => onQueryChange(e.target.value)}
-          onKeyDown={(e) => handleEnterKey(e, onFindNext, onFindPrev)}
-        />
+        )}
+        {field(false)}
         <ToggleChip
           size="sm"
           mono
           selected={matchCase}
           title={t('matchCaseLabel')}
           aria-label={t('matchCaseLabel')}
-          onClick={() => onMatchCaseChange(!matchCase)}
+          onClick={() => search({ matchCase: !matchCase })}
         >
           Aa
         </ToggleChip>
         <div className="helmx-md-find-nav">
-          <IconButton variant="ghost" size="sm" icon="chevron-up" label={t('findPrev')} disabled={!hasMatches} onClick={onFindPrev} />
-          <IconButton variant="ghost" size="sm" icon="chevron-down" label={t('findNext')} disabled={!hasMatches} onClick={onFindNext} />
+          <IconButton variant="ghost" size="sm" icon="chevron-up" label={t('findPrev')} disabled={!count} onClick={() => step(-1)} />
+          <IconButton variant="ghost" size="sm" icon="chevron-down" label={t('findNext')} disabled={!count} onClick={() => step(1)} />
           <IconButton variant="ghost" size="sm" icon="x" label={t('closeFind')} onClick={onClose} />
         </div>
       </div>
 
-      {canEdit && replaceExpanded ? (
+      {canEdit && expanded && (
         <div className="helmx-md-find-row">
           <span className="helmx-md-find-indent" aria-hidden="true" />
-          <Input
-            ref={replaceInputRef}
-            size="sm"
-            className="helmx-md-find-input"
-            value={replacement}
-            placeholder={t('replacePlaceholder')}
-            aria-label={t('replaceInputAria')}
-            onChange={(e) => onReplacementChange(e.target.value)}
-            onKeyDown={(e) => handleEnterKey(e, onReplaceCurrent, onFindPrev)}
-          />
+          {field(true)}
           <div className="helmx-md-replace-actions">
-            <Button variant="secondary" size="sm" disabled={!hasMatches} onClick={onReplaceCurrent}>{t('replaceOne')}</Button>
-            <Button variant="secondary" size="sm" disabled={!hasMatches} onClick={onReplaceAll}>{t('replaceAll')}</Button>
+            <Button variant="secondary" size="sm" disabled={!count} onClick={replaceOne}>{t('replaceOne')}</Button>
+            <Button variant="secondary" size="sm" disabled={!count} onClick={() => replace(replacement, true)}>{t('replaceAll')}</Button>
           </div>
         </div>
-      ) : null}
+      )}
     </div>
   )
 }

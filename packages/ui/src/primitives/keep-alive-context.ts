@@ -48,51 +48,30 @@ export function useKeepAliveCleanup(cleanup: () => void): void {
   const cleanupRef = useRef(cleanup)
   cleanupRef.current = cleanup
 
-  const registrationRef = useRef<{
+  const registration = useRef<{
     boundary: KeepAliveBoundaryHandle
-    unregister: () => void
-    touch: () => void
+    handle: ReturnType<KeepAliveBoundaryHandle['registerCleanup']>
   } | null>(null)
 
   useEffect(() => {
-    if (boundary !== null) {
-      const existing = registrationRef.current
-      if (existing !== null && existing.boundary === boundary) {
-        existing.touch()
-      } else {
-        existing?.unregister()
-        const reg = boundary.registerCleanup(() => {
-          // Clear ref before running teardown so any subsequent child effect cleanup
-          // during parent-first boundary unmount will not invoke `cleanup` twice.
-          registrationRef.current = null
-          cleanupRef.current()
-        })
-        registrationRef.current = {
-          boundary,
-          unregister: reg.unregister,
-          touch: reg.touch,
-        }
-      }
-    } else if (registrationRef.current !== null) {
-      registrationRef.current.unregister()
-      registrationRef.current = null
+    const existing = registration.current
+    if (existing?.boundary !== boundary) {
+      existing?.handle.unregister()
+      registration.current = null
     }
+    if (!boundary) return () => cleanupRef.current()
 
-    return () => {
-      if (boundary === null) {
-        cleanupRef.current()
-        return
-      }
-      if (boundary.isHidden()) {
-        return
-      }
-      const reg = registrationRef.current
-      if (reg === null) {
-        return
-      }
-      registrationRef.current = null
-      reg.unregister()
+    // Parent-first teardown clears the entry before the child effect can run again.
+    const dispose = () => {
+      registration.current = null
       cleanupRef.current()
+    }
+    if (registration.current) registration.current.handle.touch()
+    else registration.current = { boundary, handle: boundary.registerCleanup(dispose) }
+    return () => {
+      if (!registration.current || boundary.isHidden()) return
+      registration.current.handle.unregister()
+      dispose()
     }
   }, [boundary])
 }

@@ -58,71 +58,37 @@ export function dispatchCloseWatcherEscape(container: HTMLElement | null): boole
   return true
 }
 
-interface CloseWatcherStackEntry {
-  readonly id: symbol
-  getHandler: () => () => void
-}
-
 // Maintain a single CloseWatcher backed by a LIFO stack so nested layers and intercepted
 // re-arms never hit the HTML spec's unactivated CloseWatcher grouping limit.
-const stack: CloseWatcherStackEntry[] = []
+const stack: Array<() => void> = []
 let activeWatcher: CloseWatcherLike | null = null
 let rearmTimer: ReturnType<typeof setTimeout> | null = null
-let mqls: MediaQueryList[] | null = null
+let mqls: MediaQueryList[] = []
 
-function clearRearm(): void {
-  if (rearmTimer !== null) {
-    clearTimeout(rearmTimer)
+function syncWatcherState(): void {
+  if (stack.length === 0 || !isCloseWatcherMobileViewport()) {
+    if (rearmTimer !== null) clearTimeout(rearmTimer)
     rearmTimer = null
+    const current = activeWatcher
+    activeWatcher = null
+    current?.destroy()
+    return
   }
-}
-
-function destroyActiveWatcher(): void {
-  clearRearm()
-  const cur = activeWatcher
-  activeWatcher = null
-  cur?.destroy()
-}
-
-function armSingleWatcher(): void {
-  if (stack.length === 0 || activeWatcher !== null || !isCloseWatcherMobileViewport()) return
+  if (activeWatcher) return
   const Ctor = readCloseWatcherCtor()
-  if (Ctor === null) return
+  if (!Ctor) return
   const instance = new Ctor()
   activeWatcher = instance
   instance.addEventListener('close', () => {
     if (activeWatcher === instance) activeWatcher = null
-    const top = stack.at(-1)
-    if (top === undefined) return
-    top.getHandler()()
-    if (stack.length === 0 || !isCloseWatcherMobileViewport()) return
-    clearRearm()
+    stack.at(-1)?.()
+    if (!stack.length || !isCloseWatcherMobileViewport()) return
+    if (rearmTimer !== null) clearTimeout(rearmTimer)
     rearmTimer = setTimeout(() => {
       rearmTimer = null
-      armSingleWatcher()
+      syncWatcherState()
     }, 0)
   })
-}
-
-function syncWatcherState(): void {
-  if (stack.length > 0 && isCloseWatcherMobileViewport()) armSingleWatcher()
-  else destroyActiveWatcher()
-}
-
-function ensureMediaListeners(): void {
-  if (mqls !== null || typeof window === 'undefined' || typeof window.matchMedia !== 'function') return
-  mqls = MOBILE_MEDIA_QUERIES.map((q) => window.matchMedia(q))
-  for (const mql of mqls) {
-    if (typeof mql.addEventListener === 'function') mql.addEventListener('change', syncWatcherState)
-  }
-}
-
-function teardownMediaListenersIfIdle(): void {
-  if (stack.length > 0 || mqls === null) return
-  for (const mql of mqls) {
-    if (typeof mql.removeEventListener === 'function') mql.removeEventListener('change', syncWatcherState)
-  }
-  mqls = null
 }
 
 /**
@@ -137,20 +103,21 @@ export function useCloseWatcher(active: boolean, onCloseRequest: () => void): vo
     if (!active || typeof window === 'undefined') return
     if (readCloseWatcherCtor() === null) return
 
-    const entry: CloseWatcherStackEntry = {
-      id: Symbol('close-watcher'),
-      getHandler: () => callbackRef.current,
-    }
+    const entry = () => callbackRef.current()
     stack.push(entry)
-    ensureMediaListeners()
+    if (!mqls.length && typeof window.matchMedia === 'function') {
+      mqls = MOBILE_MEDIA_QUERIES.map(q => window.matchMedia(q))
+      for (const mql of mqls) if (typeof mql.addEventListener === 'function') mql.addEventListener('change', syncWatcherState)
+    }
     syncWatcherState()
-
     return () => {
       const idx = stack.indexOf(entry)
       if (idx !== -1) stack.splice(idx, 1)
-      if (stack.length === 0) destroyActiveWatcher()
-      else syncWatcherState()
-      teardownMediaListenersIfIdle()
+      syncWatcherState()
+      if (!stack.length) {
+        for (const mql of mqls) if (typeof mql.removeEventListener === 'function') mql.removeEventListener('change', syncWatcherState)
+        mqls = []
+      }
     }
   }, [active])
 }
