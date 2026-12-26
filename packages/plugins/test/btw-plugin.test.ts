@@ -490,14 +490,14 @@ describe('BtwRunner lifecycle & guards', () => {
 
     // Same-profile fast path + validation failures don't destroy existing #btw
     const same = await h.open('same', { profileId: 'assistant' })
-    assert.ok(!same.crossProfile && !same.prefixInherited && h.forkParents.length === 1)
+    assert.ok(!same.crossProfile && h.forkParents.length === 1)
     await assertRejectsCode(() => h.open('@missing-role x'), 'not_found', 404)
     await assertRejectsCode(() => h.open('x', { profileId: 'disabled-prof' }), 'profile_owner_inactive', 409)
     assert.equal(h.convs.has(same.btwConversationId!), true)
 
     // Cross-profile ask builds <upstream_context> + <active_plan>
     const cross = await h.open('@reviewer Check lock ordering')
-    assert.ok(cross.crossProfile && cross.profileId === 'reviewer' && !cross.prefixInherited && h.createdInits[0]!['nodeId'] === 'node-r')
+    assert.ok(cross.crossProfile && cross.profileId === 'reviewer' && h.createdInits[0]!['nodeId'] === 'node-r')
     assert.ok(h.submitted.at(-1)!.text.includes('<upstream_context') && h.submitted.at(-1)!.text.includes('<active_plan') && h.submitted.at(-1)!.text.endsWith('\n\nCheck lock ordering'))
 
     // Offline node fails fast

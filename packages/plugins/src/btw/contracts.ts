@@ -126,7 +126,6 @@ export const BTW_ASK_OUTPUT_SCHEMA = s.object({
   model: s.optional(s.string({ description: 'Effective model identifier used for the run' })),
   profileId: s.optional(s.string({ description: 'Effective Profile ID answering the side question' })),
   crossProfile: s.optional(s.boolean({ description: 'Whether the side question targeted a different Profile than the parent conversation' })),
-  prefixInherited: s.boolean({ description: 'Whether the parent prompt prefix was frozen for cache reuse' }),
   startedAt: s.number({ description: 'Start timestamp in epoch milliseconds' }),
   settledAt: s.optional(s.number({ description: 'Settlement timestamp in epoch milliseconds' })),
   durationMs: s.optional(s.number({ description: 'Elapsed duration in milliseconds' })),

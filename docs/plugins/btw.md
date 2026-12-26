@@ -31,7 +31,7 @@
 ### 1. 同角色历史分叉与跨角色上下文包
 
 1. **防套娃分叉**：若 `ask` 收到的目标会话本身就是受管 `#btw`，自动解析到其原父会话 `#parent`，校验新请求后中止并销毁旧 `#btw`，再从 `#parent` 发起新旁问，绝不产生 `#btw -> #btw` 链。
-2. **同角色分叉**。省略 `profileId` 或指定父会话的角色时，`forkConversation` 继承历史。若父会话没有可见历史（`fork_empty_history`），则用 `createConversation` 继承父会话配置。旁问每轮独立装配系统段、工具和动作目录，`ask` 返回 `prefixInherited: false`。冻结父会话前缀会同时带入父会话的工具声明和派工指引，因此旁问放弃这项缓存优化。
+2. **同角色分叉**。省略 `profileId` 或指定父会话的角色时，`forkConversation` 继承历史。若父会话没有可见历史（`fork_empty_history`），则用 `createConversation` 继承父会话配置。旁问每轮独立装配系统段、工具和动作目录。完整复用父会话的冻结前缀会带入派工指引和不可用的工具声明，因此旁问只继承历史。
 3. **跨角色独立路径（`profileId !== parent.profileId`）**：
    - **前置强校验（先检后替）**：销毁旧 `#btw` 前先核验目标 Profile 存在（缺失报 `404 not_found`）、其 `managedByPlugin` 所属插件处于激活态（`isProfileOwnerActive`，停用报 `409 profile_owner_inactive`），并经 `ctx.host.resolveSpawnTarget({ parentConversationId, profileId, fork: false })` 解析 `(nodeId, sourceCwd)`（节点离线直接报 `409 node_offline`，绝不回落本机）。
    - **纯代码反谄媚 `<upstream_context>` 包（零额外 LLM 调用）**：不调用 `forkConversation`，而是在目标 Profile 上 `createConversation({ ownedBy: 'helmx', tags: ['btw'], ... })`，将父会话 ID / Profile ID、父会话活跃 `builtin:plan` 草稿/已批计划（经 `ctx.host.invokeAction('builtin:plan', 'get', ...)` 读取，插件停用时优雅跳过）及经 `ctx.host.redact` 脱敏且受长度/轮次上限约束的父会话近期对话序列化为中性 `<transcript>` 文本置于用户消息中，并提示可按需用只读工具查验父会话条目与产物。
@@ -69,7 +69,7 @@ BTW 按受管会话 ID 提供 `helmx.conversation-tool-policy`。内核在构建
 4. **Hub 重启生存与 `prepare()` 前置水合**：
    - 发起旁问时，经脱敏的 `question` 与读取到的分叉基线 `initialBaselineEntryId` 在提交首轮输入前即落盘并 `flush` 到 `ctx.kv('btw')`，后续每次活动刷新均完整保留，确保重启后 `btw.join` 与前端基线切片绝不误把父会话历史回复当作 `#btw` 回复。
    - **优雅停机（`ctx.host.isClosing === true`）**：`service.stop()` 仅释放定时器与内存句柄并刷盘 KV，保留 `#btw` 会话与 KV 原样不销毁、不中止在途回合。
-   - **`service.prepare()` 前置水合（早于 `harness.resume()`）**：内核按 `pluginHost.start()`（`prepare -> start`）→ `harness.resume()` → `pluginHost.reconcile()` 严格启动。`prepare()` 扫描 `ctx.kv('btw')`，跳过并登记待回收的记录（`keepOpen !== true` 的 CLI 单轮、`orphaned === true`、缺省/空 `question`、父或 `#btw` 会话缺失、`ownedBy !== 'helmx'`、同父重复只留最新一条、非在途且剩余 TTL 已到期）；对存活记录重新装配受管映射与 `btwDoc` 指针（诚实标记 `prefixInherited: false`）：
+   - **`service.prepare()` 前置水合（早于 `harness.resume()`）**：内核按 `pluginHost.start()`（`prepare -> start`）→ `harness.resume()` → `pluginHost.reconcile()` 严格启动。`prepare()` 扫描 `ctx.kv('btw')`，跳过并登记待回收的记录（`keepOpen !== true` 的 CLI 单轮、`orphaned === true`、缺省/空 `question`、父或 `#btw` 会话缺失、`ownedBy !== 'helmx'`、同父重复只留最新一条、非在途且剩余 TTL 已到期）；对存活记录重新装配受管映射与 `btwDoc` 指针：
      - 处于 `working | blocked` 的旁问恢复保护锁和守卫。交互式旁问继续不限时。若首轮显式指定了 `timeoutMs`，按原截止时间恢复剩余时限，仅对该轮生效。
      - 若 `#btw` 处于空闲/报错态，按剩余 TTL `Math.max(1_000, idleTtlMs - Math.max(0, now - lastActivityAt))` 挂闲置定时器（不重置为完整 30 分钟）。
 5. **显式停用 `orphaned` 标记与 `reconcile()` 物理回收**：

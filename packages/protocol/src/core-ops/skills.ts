@@ -44,7 +44,7 @@ export const SKILL_CORE_OPERATIONS = [
     inputSchema: s.object({ q: SKILL_Q_FILTER }),
     outputSchema: CORE_ARRAY_OUTPUT_SCHEMA,
     cli: { sharedCommand: true },
-    action: { idempotent: true },
+    action: { idempotent: true, readOnly: true },
   }),
   defineCoreOp('skills.catalog', {
     description: 'List merged skills by conversation or by explicit node and optional cwd (managed > project > node machine > Hub; supports keyword filter q)',
@@ -59,7 +59,7 @@ export const SKILL_CORE_OPERATIONS = [
       diagnostics: s.optional(s.array(s.string())),
     }),
     cli: { command: ['skills', 'list'], sharedCommand: true },
-    action: { idempotent: true },
+    action: { idempotent: true, readOnly: true },
   }),
   defineCoreOp('skills.read', {
     description: 'Read SKILL.md or a relative reference file from a skill, optionally scoped by conversation or by explicit node and cwd',
@@ -67,7 +67,7 @@ export const SKILL_CORE_OPERATIONS = [
     outputSchema: s.object({ text: s.string() }, { additionalProperties: true }),
     http: { pathValidators: { id: 'id' } },
     cli: { positional: reqPos('id', 'id') },
-    action: { idempotent: true },
+    action: { idempotent: true, readOnly: true },
   }),
   defineCoreOp('skills.save', {
     description: 'Create or update a Hub custom skill (<dataDir>/skills/<id>/SKILL.md + optional references; rejects managed skills)',

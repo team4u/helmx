@@ -123,7 +123,7 @@ test('keepOpen independent prefix, keep promotion, dismiss FTS5 cleanup, CLI bus
   const parentReceipt = env.turnContexts.filter((c) => c.conversationId === p1.id).at(-1)!
   const beforeIdx = env.turnContexts.length
   const r1 = await askBtw(kernel, p1.id, 'Check sample-note.txt quickly', { keepOpen: true })
-  assert.ok(r1.status === 'completed' && r1.keepOpen && !r1.prefixInherited && seenUserTexts[0] === 'Check sample-note.txt quickly')
+  assert.ok(r1.status === 'completed' && r1.keepOpen && seenUserTexts[0] === 'Check sample-note.txt quickly')
   const btw1 = r1.btwConversationId!
   await seedTurn(kernel, btw1, 'Follow up?')
   const receipts1 = env.turnContexts.slice(beforeIdx).filter((c) => c.conversationId === btw1)
@@ -161,7 +161,7 @@ test('keepOpen independent prefix, keep promotion, dismiss FTS5 cleanup, CLI bus
   await kernel.conversations.resetConversation(p3.id)
   env.faux.setResponses([fauxAssistantMessage('Fallback')])
   const afterRst = await askBtw(kernel, p3.id, 'After reset')
-  assert.ok(!afterRst.prefixInherited && afterRst.answer === 'Fallback')
+  assert.ok(afterRst.answer === 'Fallback')
 
   // 4) Plan Mode across turns 1 & 2
   const pPlan = await kernel.conversations.createConversation({ title: 'Planned' })
@@ -287,6 +287,7 @@ test('provider declarations protect direct tools, action aliases, discovery and 
   await assertRejectsCode(() => plugins.invokeAction('builtin:collaboration', 'dispatch', { sourceConversationId: conversationId, text: 'probe' }), 'btw_spawn_forbidden', 409)
   await assertRejectsCode(() => plugins.invokeAction('builtin:workflow', 'run_graph', { conversationId, script: 'return 1' }), 'btw_spawn_forbidden', 409)
   const actions = plugins.listActions(conversationId).map(a => `${a.pluginId}.${a.id}`)
+  for (const name of ['list', 'catalog', 'read']) assert.ok(actions.includes(`core:skills.${name}`))
   for (const name of ['work', 'work_effects']) assert.ok(actions.includes(`builtin:collaboration.${name}`))
   for (const name of ['work_create', 'work_wait', 'work_publish', 'work_effect', 'work_update']) assert.ok(!actions.includes(`builtin:collaboration.${name}`))
   for (const [owner, action] of [['collaboration', 'work'], ['workflow', 'list'], ['swarm', 'list_groups'], ['plan', 'get'], ['steps', 'get']] as const) {
@@ -362,7 +363,7 @@ test('draft uploads and references reach the side conversation, and first-turn o
       thinkingLevel: 'low', nextTurnModel: 'faux/faux-alt', nextTurnThinkingLevel: 'high',
     })
     assert.equal(result.status, 'completed', result.error)
-    assert.deepEqual([result.crossProfile, result.readOnly, result.prefixInherited, result.model], [cross, cross, false, 'faux/faux-alt'])
+    assert.deepEqual([result.crossProfile, result.readOnly, result.model], [cross, cross, 'faux/faux-alt'])
     const id = result.btwConversationId!
     const [copy] = await artifacts.list(id)
     assert.ok(copy && copy.id !== upload.id && copy.conversationId === id)
@@ -466,7 +467,6 @@ test('project /btw rebuilds its own prefix and routes default update_memory to t
   await seedTurn(kernel, parent.id, 'Set up project history')
   const before = await memory(profile)
   const result = await ask('Remember this in our project')
-  assert.equal(result.prefixInherited, false)
   const id = result.btwConversationId!
   assert.equal(conversations.getConversation(id).forkedFrom?.conversationId, parent.id)
   const main = turnContexts.find(c => c.conversationId === parent.id)!
@@ -482,7 +482,6 @@ test('project /btw rebuilds its own prefix and routes default update_memory to t
 
   await projects('detach', target)
   const detached = await ask('What context applies now?')
-  assert.equal(detached.prefixInherited, false)
   const after = turnContexts.find(c => c.conversationId === detached.btwConversationId)!
   assert.ok(!after.sections.some(s => s.id === 'projects.context' || s.id.startsWith('memory.project.')))
   await btwInvoke(kernel, BTW_ACTION_DISMISS, { conversationId: parent.id })
@@ -498,7 +497,7 @@ test('project /btw covers empty history and cross-profile peers, and preserves e
   const ask = () => askBtw(kernel, conversationId, 'Context?', { keepOpen: true })
   faux.setResponses([fauxAssistantMessage('Ready.')])
   const result = await ask()
-  assert.ok(!result.prefixInherited && result.btwConversationId)
+  assert.ok(result.btwConversationId)
   assert.equal(conversations.getConversation(result.btwConversationId).thinkingLevel, 'medium')
   const current = await plugins.invokeAction('builtin:projects', 'current', { conversationId: result.btwConversationId }) as { membership: { projectId: string } }
   assert.equal(current.membership.projectId, projectId)
@@ -506,7 +505,7 @@ test('project /btw covers empty history and cross-profile peers, and preserves e
   await env.saveProfile({ id: 'observer', name: 'Observer', model: 'faux/faux-alt' })
   faux.setResponses([fauxAssistantMessage('Cross-profile reply.')])
   const cross = await askBtw(kernel, conversationId, '@observer Review', { keepOpen: true })
-  assert.ok(cross.crossProfile && !cross.prefixInherited)
+  assert.ok(cross.crossProfile)
   const peer = await plugins.invokeAction('builtin:projects', 'current', { conversationId: cross.btwConversationId }) as { membership: { projectId: string } }
   assert.equal(peer.membership.projectId, projectId)
   await plugins.invokeAction('builtin:projects', 'archive', { projectId })

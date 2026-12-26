@@ -143,7 +143,6 @@ function buildAskResult(
     ...(session.effectiveModel !== undefined ? { model: session.effectiveModel } : {}),
     profileId: session.profileId,
     crossProfile: session.profileId !== session.parentProfileId,
-    prefixInherited: false,
     startedAt: session.startedAt,
     ...pickDefinedFields(fields, 'settledAt', 'durationMs', 'usage', 'error'),
   }

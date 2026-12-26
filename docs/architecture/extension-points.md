@@ -51,6 +51,7 @@ flowchart LR
 插件通过 `ctx.action({ id, inputSchema, outputSchema, idempotent?, ... })` 声明的动作自动同步映射到 HTTP、CLI、`run_action`、Workflow 与 Web 五端（拓扑图见 [overview.md](./overview.md)）。
 
 - **模型侧动态发现与自省**：工具 `run_action` 支持 **`{ discover: true, pluginId?, query? }`** 列出当前可用动作，传入插件或关键词时还会返回参数摘要。支持 **`{ describe: true, actionId }`** 拉取精确参数 Schema，再通过默认调用形态执行业务操作。
+- **会话工具策略**（`CONVERSATION_TOOL_POLICY_CAPABILITY_ID`）。策略提供方按会话返回 `allowsTool` 与 `readOnlyActions`。宿主在组装提示词、列出动作和执行前应用所有提供方的限制。动作提供方通过 `readOnly: true` 声明只读语义，工具提供方可用 `DISPATCH_TOOLS_CAPABILITY_ID` 和 `INTERACTION_TOOLS_CAPABILITY_ID` 声明派工与交互工具名。用法见[临时问](../plugins/btw.md)。
 - **独立分叉初始化**（`FORK_INITIALIZER_CAPABILITY_ID`）。宿主在新顶层分叉可见前同步调用 `initializeFork({ sourceConversationId, targetConversationId })`。插件可根据来源写入目标的 `sessionDoc`，禁止异步操作。抛错会撤销新会话并清理其会话文档。具有 `parentConversationId` 的执行子会话跳过这一步。
 - **跨插件动作守卫（`CONVERSATION_ACTION_GUARD_CAPABILITY_ID`）**：能力 ID `helmx.conversation-action-guard` 允许策略插件（如 `builtin:plan` 只读规划模式）拦截会话内通过 `run_action`、委托 `invokeAction` 或该会话子进程携带 `process` Token 发起的非幂等写操作，违规时返回 **`403 action_read_only_violation`**。
 
@@ -169,7 +170,7 @@ ctx.provide('helmx.context-resolver', { resolve: resolveDocumentReference })
 | `OVERVIEW_CARD_META_SLOT` | `builtin:overview/card-meta` | `OverviewCardMetaSlotProps` (`rootConversation`, `memberIds`) | `required` | 总览卡片的扩展元信息条。`trackingDoc` 可指向公开的 `ConversationTrackingDoc`。侧栏和总览通过 `byConversation` 读取跟进状态。可选的 `attentionScopes` 按会话 ID 列出需要处理的 `DraftScope`，其中 `null` 表示无指定范围。只对仍在跟进且没有活跃执行的会话生效，项目内按实际归属匹配。 |
 | `PREVIEW_TOOLBAR_SLOT` | `builtin:preview/toolbar` | `PreviewToolbarSlotProps` (`source`, `name`, `mime`, `markdown`, `loaded`, `textExceeded?`, `surface`, `onFeedback?`) | `optional` | 产物与工作区文件预览工具栏（弹窗与右侧舞台共享）的紧凑动作区（如 `builtin:notes` 转为笔记按钮） |
 
-### 6.3 插件快捷键校验与待命态（Standby）功能对等
+### 6.4 插件快捷键校验与待命态（Standby）功能对等
 
 1. **快捷键语法与冲突拦截**：
    - `command` 注册的可选 `shortcut` 由 [shortcut.ts](../../packages/protocol/src/shortcut.ts) 严格校验：最大长度 **32 字符**，必须为单一修饰键和弦（`<Mod|Ctrl>[+Alt][+Shift]+<A-Z|0-9|标点>`），并由 `normalizeCommandSpec` 归一化；

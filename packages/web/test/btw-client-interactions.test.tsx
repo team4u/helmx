@@ -54,7 +54,7 @@ const makeSpyCtx = (overrides: Partial<PluginClientContextType> = {}, nextBtwId 
       if (actionId === 'join') {
         return { joined: true, parentConversationId: 10, btwConversationId: nextBtwId, fromProfileId: 'reviewer', dismissed: Boolean((input as { dismiss?: boolean } | undefined)?.dismiss), requestId: 'btw-join:req-1' }
       }
-      return { id: 'run-1', parentConversationId: 10, btwConversationId: nextBtwId, question: 'q', status: 'working', keepOpen: true, readOnly: false, answer: '', toolCalls: [], prefixInherited: true, startedAt: 1000 }
+      return { id: 'run-1', parentConversationId: 10, btwConversationId: nextBtwId, question: 'q', status: 'working', keepOpen: true, readOnly: false, answer: '', toolCalls: [], startedAt: 1000 }
     },
     ...overrides,
   })

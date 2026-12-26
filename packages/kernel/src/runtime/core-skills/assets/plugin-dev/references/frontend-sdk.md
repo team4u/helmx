@@ -63,9 +63,9 @@ Open a document with `ctx.openArtifact(id, { conversationId, mode })` (omit opti
 
 - `timelineRenderer`, `markdownCodeBlock`, `toolView` and `composerCompleter` use highest priority first (default 0, ties in registration order). `settingsPanel` uses `order`. Unclaimed Markdown `languages` render as code.
 - **ToolViewProps** supplies bounded `presentationMeta` when present. Use `ToolCallDetails` or plain `result` on errors. Never parse result text as JSON. Match `run_action` and MCP via local `actionId`. Arguments are `input` or wrapped `input.input`. Read siblings via `useTimelineToolCalls(toolName)`.
-- `toolView.placement` defaults to `'step'` in the execution log and live preview. Use `'log'` for updates already shown in the composer dock. Failures still appear in previews. Use `'record'` to keep a row visible. Dispatch settles when the tool returns. Use `timelineRenderer` for queued messages and reports.
-- Successful `'answer'` cards interleave with prose in generation order. `'after-answer'` actions follow the answer. Both require `client` and automatically replace the row. Omit `replaceRow`. Pending and failed calls stay in the process.
-- Other placements can add a `client` below the standard row or set `replaceRow: true` with a `client` to replace it. Forward `props.detail` for host navigation and raw diagnostics. `detailClient` receives `ToolDetailProps`. Call `onClose()` before navigation.
+- `toolView.placement` defaults to `'step'` (log and preview). Use `'log'` to preview only failures, `'record'` to stay visible. Dispatch settles on tool return. Reports use `timelineRenderer`.
+- Successful `'answer'` cards interleave with prose. `'after-answer'` actions follow it. Both require `client` and forbid `replaceRow`. Pending or failed calls stay in the log.
+- Other placements render `client` below the row unless `replaceRow: true`. Forward `props.detail` on replacements. `detailClient` takes `ToolDetailProps`. Call `onClose()` before navigation.
 
 ```ts
 ctx.ui.toolView({
@@ -79,9 +79,9 @@ ctx.ui.toolView({
 })
 ```
 
-`line` maps public top-level fields from `presentationMeta` (`meta`) or tool arguments (`input`). Use 1 to 8 sources in priority order. The host picks the first valid summary, model and outcome independently. A model always takes its thinking level from the same source. Keep `summary` short and safe for cross-conversation previews. Use `LocalizedText` or a positive integer ID. On a `step`, map `outcome` from `meta` to a short localized verdict. A successful call with a verdict replaces the title and stays visible once outside the process.
+`line` lists 1–8 public field mappings from `presentationMeta` (`meta`) or tool arguments (`input`). First valid summary, model and outcome win independently. Model and thinking level stay paired. Use short `LocalizedText` or a positive ID for summaries. Only a successful `step` with a localized `meta` outcome becomes a standalone decision.
 
-Use `TimelineDetailRow` for independent reports. Put the task name on the line, with model and elapsed time when known. Keep results, copy and jumps in the detail reader. The host handles paging and focus.
+Use `TimelineDetailRow` for reports. Show task, model and elapsed time. Put results, copy and jumps in details. The host handles paging and focus.
 
 ```tsx
 import type { TimelineRendererProps } from '@helmx/protocol/browser'
@@ -110,7 +110,7 @@ A `timelineRenderer` manages its own expansion via `disclosure`. Pass `navigatio
 - `CONVERSATION_THREADS_SLOT` registers anchors in `header` for `inline` and `map`. `CONVERSATION_SELECTION_SLOT` uses `registerActions` for selections and drafts. Dispose both from effects.
 - **Conversation header**. In `CONVERSATION_HEADER_SLOT`, call `registerMenuItems(items)` in an effect while `menuOpen` and return its disposer. For row menus set `Component.supportsMenuOnly = true`. In `menuOnly` omit title UI, respect `isSplit`, call `onNavigate?.()` after navigation and retain dialogs with `useLayoutEffect(() => active ? retainMenu?.() : undefined, [active, retainMenu])`.
 - **Standby drafts**. `openAgentStandby(profileId, { draftScope, references, appendText, onlyIfEmpty: true })` returns false on conflict. Preserve edits. Opening never sends.
-- **Slots & cross-plugin composition**: `ctx.ui.slot` injects components into named host/plugin slots; host-reserved detail slots include `NODE_DETAIL_SECTION_SLOT` (`builtin:node/detail-section`, Props: `{ nodeId, isLocal, isOnline, isNew: false }` — no join tokens/commands, omit on new-node forms) and `MODEL_PROVIDER_DETAIL_SECTION_SLOT` (`builtin:model/provider-detail-section`, Props: `{ providerId, pluginId?, isDynamic, isNew: false }` — no API keys/secrets, omit on new-custom forms). Read other plugins' public docs with `usePluginDoc(name, pluginId)` and invoke cross-plugin actions with `callAction(actionId, input, { pluginId })`.
+- `ctx.ui.slot` targets host or plugin slots. `NODE_DETAIL_SECTION_SLOT` and `MODEL_PROVIDER_DETAIL_SECTION_SLOT` receive existing IDs and safe metadata. `COMPOSER_ENV_SLOT` displays read-only environment badges. Use `SKILL_CATALOG_SLOT` for file groups, `SKILL_BADGE_SLOT` for badges and `SKILL_DETAIL_SECTION_SLOT` for actions. Read public docs with `usePluginDoc(name, pluginId)` and call `callAction(actionId, input, { pluginId })`.
 
 ## `@helmx/ui` shared exports (`UI_SHARED_EXPORTS`)
 
