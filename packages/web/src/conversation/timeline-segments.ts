@@ -2,7 +2,6 @@ import { isJsonObject, type ConversationEntry, type ConversationLive, type Exter
 import { contentTextOf, nonEmptyString } from './timeline-entries.js'
 import type { AssistantResponse, AssistantSegment, ThinkingTrace } from './timeline-model.js'
 import type { ToolViewLookup } from './timeline-plugins.js'
-import type { TurnTiming } from './timeline-timing.js'
 import { TurnTools } from './timeline-tools.js'
 import { scheduleTrace, type ResolvedSteeredAnchor, type SteeredTimelineItem } from './timeline-trace-order.js'
 
@@ -11,7 +10,7 @@ type Message = {
   trace?: ExternalTurnTrace
   steers: readonly ResolvedSteeredAnchor[]
 } & (
-  | { source: 'history'; entry: ConversationEntry; index: number; failed: boolean; stopReason?: string; timestamp?: number; durationMs?: number; timing: TurnTiming }
+  | { source: 'history'; entry: ConversationEntry; index: number; failed: boolean; stopReason?: string; timestamp?: number; durationMs?: number }
   | { source: 'frame'; live?: ConversationLive; working: boolean }
 )
 
@@ -55,6 +54,10 @@ export class SegmentWriter {
     return { segments: this.segments, cuts: this.cuts, cursor: this.cursor, last: this.last, slots: this.tools.index }
   }
 
+  get chunkTail() {
+    return this.cuts.at(-1)?.at === this.segments.length ? undefined : this.segments.at(-1)
+  }
+
   failedAttempt() {
     const writer = new SegmentWriter()
     writer.cursor = { ...this.cursor }
@@ -66,11 +69,9 @@ export class SegmentWriter {
     const history = message.source === 'history' ? message : undefined
     const live = message.source === 'frame' ? message.live : undefined
     const working = message.source === 'frame' && message.working
+    const taskId = history?.entry.taskId ?? live?.generation?.taskId ?? trace?.taskId
     const steps = trace?.toolSteps ?? []
-    const events = steps.length || steers.length ? scheduleTrace(content.length, steps, steers, step => {
-      const tool = this.tools.external(step)
-      history?.timing.tool(tool, 'external')
-    }, item => {
+    const events = steps.length || steers.length ? scheduleTrace(content.length, steps, steers, step => this.tools.external(step, taskId), item => {
       this.cuts.push({ at: this.segments.length, item })
       this.cursor = { text: 0, thinking: 0 }
     }) : undefined
@@ -82,7 +83,7 @@ export class SegmentWriter {
     const callsTool = stopReason === 'toolUse' || nativeCall
     const response: AssistantResponse = {
       state: history?.failed ? 'failed' : callsTool ? 'tool' : history ? 'settled' : 'streaming',
-      stopReason, taskId: history?.entry.taskId ?? live?.generation?.taskId,
+      stopReason, taskId,
     }
     const overlap = !history ? overlaps(this.last, response) : undefined
     const frameText = overlap && (contentTextOf(content) || live?.text)
@@ -91,8 +92,8 @@ export class SegmentWriter {
     const addText = (text: string) => {
       current.text += text
       if (repeat) return
-      const tail = this.segments.at(-1)
-      if (tail?.kind === 'text' && tail.response === response && this.cuts.at(-1)?.at !== this.segments.length) tail.text += text
+      const tail = this.chunkTail
+      if (tail?.kind === 'text' && tail.response === response) tail.text += text
       else this.segments.push({ kind: 'text', key: `text:${this.cursor.text++}`, text, response })
     }
     let firstThought: ThinkingTrace | undefined
@@ -126,11 +127,11 @@ export class SegmentWriter {
       }
     }
     events?.finish()
-    if (live) this.tools.live(live.tools)
+    if (live) this.tools.live(live.tools, taskId)
     const flatText = !current.text && nonEmptyString(live?.text)
     if (flatText) addText(flatText)
     if (firstThought && nativeCall && !current.text && history?.durationMs) firstThought.responseDurationMs = history.durationMs
-    if (working && useFlat && firstThought && this.segments.at(-1)?.kind === 'thinking') {
+    if (working && useFlat && firstThought && this.chunkTail?.kind === 'thinking') {
       firstThought.active = !this.segments.some(s => s.kind === 'tool' && (s.tool.status === 'running' || s.tool.status === 'unknown'))
     }
     // A pure thought leaves the previous reply eligible for reconnect deduplication.
