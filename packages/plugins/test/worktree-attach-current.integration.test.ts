@@ -71,7 +71,7 @@ const toolResultsOf = (meta: RequestMeta, toolName: string) =>
 
 describe('worktree_attach_current / worktree_detach_current (real kernel + faux provider)', { sequential: true }, () => {
   test('只读识别使用会话实际坐标与 Git 登记，忽略目录名、旧绑定及其他节点同名目录', async t => {
-    const { kernel, repoDir, root } = envFor(useTempDir(t, 'helmx-wt-location-'))
+    const { kernel, faux, repoDir, root } = envFor(useTempDir(t, 'helmx-wt-location-'))
     const { conversations } = kernel
     const { id } = await conversations.createConversation({ cwd: repoDir })
     const lookup = async (cwd: string) => {
@@ -84,6 +84,11 @@ describe('worktree_attach_current / worktree_detach_current (real kernel + faux 
     const remote = await conversations.createConversation({ cwd: tree.path, nodeId: 'gpu-box' })
     await assertHelmxReject(() => resolveWorktree(kernel, remote.id), 'node_offline')
     assert.equal(await lookup(repoDir), 'none')
+    const requests: RequestMeta[] = []
+    faux.setResponses([ctx => { requests.push(captureRequest(ctx.messages as unknown[])); return fauxAssistantMessage('Checked.') }])
+    await conversations.submitInput(id, 'Inspect current checkout')
+    await conversations.waitForIdle(id)
+    assert.ok(!('builtin:worktree.context' in requests[0]!.sections))
     const subdir = join(tree.path, 'nested')
     mkdirSync(subdir)
     assert.equal(await lookup(subdir), 'managed')

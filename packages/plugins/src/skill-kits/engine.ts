@@ -925,7 +925,7 @@ export class KitSyncEngine {
    * Sanitize local profiles, global prompt templates, and external plugins (`bundle` / `source` / `reference`)
    * into a pure UTF-8 file map guarded by `SecretStash` hard blocking, heuristic detection, and a 4 MiB cap.
    */
-  async exportKit(input: SkillKitExportInput): Promise<SkillKitExportResult> {
+  async exportKit(input: SkillKitExportInput, conversationId?: number): Promise<SkillKitExportResult> {
     if (!isJsonObject(input)) throw kitErr('validation_error', 'kit export input must be a JSON object', 400)
     assertValidSkillIdOrThrow(input.skillId, 'skillId')
 
@@ -939,7 +939,7 @@ export class KitSyncEngine {
       input.skillId, profileIds, input.includeReferencedSkills === true, files, warnings,
     )
     const manifestTemplatesPath = await this.exportTemplates(templateIds, files, warnings)
-    const includedSkillIds = await this.bundleReferencedSkills(referencedSkillIds, files, warnings)
+    const includedSkillIds = await this.bundleReferencedSkills(referencedSkillIds, files, warnings, conversationId)
     const manifestPlugins = await this.exportPlugins(pluginInputs, files, warnings)
 
     const manifest: SkillKitManifest = omitUndefined({
@@ -1005,10 +1005,10 @@ export class KitSyncEngine {
     return path
   }
 
-  private async bundleReferencedSkills(referencedSkillIds: ReadonlySet<string>, files: Record<string, string>, warnings: string[]): Promise<string[]> {
+  private async bundleReferencedSkills(referencedSkillIds: ReadonlySet<string>, files: Record<string, string>, warnings: string[], conversationId?: number): Promise<string[]> {
     if (referencedSkillIds.size === 0) return []
     const scope: SkillScopeTarget = {}
-    const hubSkillById = new Map((await this.discoverSkills(scope)).map((skill) => [skill.id, skill]))
+    const hubSkillById = new Map((await this.discoverSkills(scope, conversationId)).map((skill) => [skill.id, skill]))
     const includedSkillIds: string[] = []
     for (const refId of [...referencedSkillIds].sort(compareCodeUnit)) {
       const summary = hubSkillById.get(refId)

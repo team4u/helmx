@@ -88,6 +88,19 @@ test('skill-kits owns its public HTTP, run_action, workflow and managed skill li
   const humanTok = env.kernel.processTokenForScope({ nodeId: 'local', conversationId: human.id })
   assert.equal((await env.call('POST', RECORD, { input: { id: 'demo-kit' } }, { token: humanTok })).status, 200)
 
+  await env.kernel.profiles.save({ id: 'kit-exporter', skills: ['demo-kit'] })
+  await env.kernel.profiles.save({ id: 'kit-limited', restrictToCwd: true, skills: ['another-skill'] })
+  const limited = await env.kernel.conversations.createConversation({ profileId: 'kit-limited', cwd: env.dataDir })
+  const exportBody = { input: { skillId: 'shared', profiles: ['kit-exporter'], includeReferencedSkills: true } }
+  const path = 'references/included-skills/demo-kit/SKILL.md'
+  const full = await env.call<SkillKitExportResult>('POST', EXPORT, exportBody)
+  assert.match(full.body.files[path]!, /Demo Kit/)
+  const token = env.kernel.processTokenForScope({ nodeId: 'local', conversationId: limited.id })!
+  const filtered = await env.call<SkillKitExportResult>('POST', EXPORT, exportBody, { token })
+  assert.equal(filtered.status, 200)
+  assert.equal(filtered.body.files[path], undefined)
+  assert.ok(filtered.body.warnings.some(message => message.includes('demo-kit')))
+
   const discover = { discover: true, pluginId: PLUGIN_ID }
   const found = JSON.parse(await runActionOk(env, discover)) as Array<{ actionId: string }>
   assert.deepEqual(found.map(i => i.actionId).sort(), ['builtin:skill-kits.export', 'builtin:skill-kits.record', 'builtin:skill-kits.status'])

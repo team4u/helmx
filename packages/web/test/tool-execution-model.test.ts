@@ -42,6 +42,10 @@ test('插件声明行的来源和优先级，宿主只读取公开字段，模�
     assert.deepEqual(result.badge, { model: 'provider/other', thinkingLevel: undefined })
     assert.equal(result.summary, 'Complete')
   }
+  for (const toolName of ['run_action', 'helmx_action', 'mcp__helmx__helmx_action']) {
+    const input = { actionId: 'demo.inspect', input: args }
+    assert.equal(toolLinePresentation(trace({ toolName, input }), 'en').summary, input.actionId)
+  }
   for (const envelope of [{ actionId: 'other.start' }, { actionId: 'demo.start', discover: true }, { actionId: 'demo.start', describe: true }]) {
     const call = trace({ toolName: 'run_action', toolView: view, input: { ...envelope, input: args } })
     const line = toolLinePresentation(call, 'en')

@@ -190,18 +190,21 @@ export class WorktreeIsolation {
     return { released }
   }
 
+  activeAt(nodeId: string, cwd: string) {
+    return this.store.findByLocation(nodeId, cwd, { activeOnly: true })
+  }
+
   async resolveWorktree(conversationId: number, signal?: AbortSignal) {
     const { nodeId = 'local', cwd } = this.deps.host.getConversation(conversationId)
     const location = { conversationId, nodeId, cwd }
     // A binding can outlive a cwd change. A retained path can also be reused by another repository.
-    const activeAt = (path: string) => this.store.findActive({ worktreeId: `${nodeId}:${path}` })
-    const record = activeAt(cwd)
-    if (record?.conversationId === conversationId) return { ...location, kind: 'managed' as const }
+    const record = this.activeAt(nodeId, cwd)
+    if (record?.conversationId === conversationId && normalizePathValue(record.path) === normalizePathValue(cwd)) return { ...location, kind: 'managed' as const }
     if (!this.deps.host.isNodeOnline(nodeId)) throw new HelmxError('node_offline', `节点 ${nodeId} 离线，无法识别 Git 工作树`, 409)
     const probe = await probeLinkedWorktree(this.execGit.bind(this), nodeId, cwd, signal)
     if (probe.kind !== 'linked') return { ...location, kind: probe.kind }
-    const registered = activeAt(probe.root)
-    return { ...location, kind: registered && normalizePathValue(registered.repoRoot) === probe.mainPath ? 'managed' as const : 'linked' as const }
+    const managed = record && normalizePathValue(record.path) === probe.root && normalizePathValue(record.repoRoot) === probe.mainPath
+    return { ...location, kind: managed ? 'managed' as const : 'linked' as const }
   }
 
   async attachCurrent(conversationId: number, signal?: AbortSignal): Promise<AttachCurrentResult> {

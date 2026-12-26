@@ -356,10 +356,11 @@ export const matchTimelineRenderer = (entry: ConversationEntry, renderers: Reado
 
 const MCP_TOOL_PREFIX = 'mcp__helmx__'
 const ACTION_TOOLS = new Set(['run_action', MCP_META_TOOL_NAME, MCP_TOOL_PREFIX + MCP_META_TOOL_NAME])
+export const isActionTool = (name: string) => ACTION_TOOLS.has(name)
 type ToolViewLookup = (toolName: string, input: unknown) => QualifiedToolView | undefined
 
 function actionEnvelope(toolName: string, input: unknown) {
-  if (ACTION_TOOLS.has(toolName) && isPlainRecord(input) && input.describe !== true && input.discover !== true && typeof input.actionId === 'string') {
+  if (isActionTool(toolName) && isPlainRecord(input) && input.describe !== true && input.discover !== true && typeof input.actionId === 'string') {
     return { actionId: input.actionId, input: input.input }
   }
 }
@@ -398,7 +399,7 @@ export const findToolView = (toolName: string, toolViews: ReadonlyArray<Qualifie
 /** Direct tools may have an ordinary argument named input. Only unwrap a matched action envelope. */
 export function actionToolInput(tool: ToolTrace): unknown {
   const actionId = tool.toolView?.spec.actionId
-  if (!actionId || !ACTION_TOOLS.has(tool.toolName)) return tool.input
+  if (!actionId || !isActionTool(tool.toolName)) return tool.input
   const envelope = actionEnvelope(tool.toolName, tool.input)
   return envelope?.actionId === `${tool.toolView?.pluginId}.${actionId}` ? envelope.input : undefined
 }

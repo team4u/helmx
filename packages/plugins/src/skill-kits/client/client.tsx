@@ -44,7 +44,7 @@ export function SkillKitsCatalog(props: SkillCatalogSlotProps) {
 
 function StatusBanner({ scope, revision }: { scope: SkillCenterScope; revision: string }) {
   const locale = usePluginLocale()
-  const query = usePluginQuery('status', scope.target, { revision, retainData: true })
+  const query = usePluginQuery('status', scope.target, { revision })
   const result = useMemo(() => {
     if (!query.ready) return { error: query.error }
     try {

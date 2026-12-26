@@ -980,8 +980,8 @@ test('ConversationTimeline 端到端装配：presentationMeta 透传与 Timeline
     },
   }, 'h-tl-1')
 
-  const baseConv = makeConversation(1, { title: '主会话', cwd: '/repo', model: 'faux/m1', createdAt: 1, updatedAt: 1 })
-  const uiContributions = [{ pluginId: 'demo:wf-probe', surface: 'tool.view' as const, spec: { id: 'sp', toolNames: ['subagent'], placement: 'record', replaceRow: true, client: { module: 'index.tsx', export: 'SubagentProbe' } } }]
+  const baseConv = makeConversation(1, { title: '主会话', tags: ['worker'], cwd: '/repo', model: 'faux/m1', createdAt: 1, updatedAt: 1 })
+  const uiContributions = [{ pluginId: 'demo:wf-probe', surface: 'tool.view' as const, spec: { id: 'sp', toolNames: ['subagent'], scope: { tags: ['worker'] }, placement: 'record', replaceRow: true, client: { module: 'index.tsx', export: 'SubagentProbe' } } }]
   const plugins = [makePlugin({ id: 'demo:wf-probe', clientHashes: { 'index.tsx': 'h-tl-1' } })]
   const metaNative = { ok: true, execution: { conversationId: 42 } }
   const metaExternal = { ok: true, execution: { executionId: 'pane-99' } }
@@ -995,12 +995,14 @@ test('ConversationTimeline 端到端装配：presentationMeta 透传与 Timeline
     toolRes(4, 'ext_1', 'subagent', { text: '外部首轮完成', details: metaExternal }),
   ]
   const noop = () => {}
-  const tlUi = (entries: ConversationEntry[], live?: ConversationLive) =>
+  const tlUi = (entries: ConversationEntry[], live?: ConversationLive, conversation = baseConv) =>
     e(HostStoreProviders, { value: makeTestStore({ conversations: [baseConv], conversationDetails: { 1: { ...baseConv, entries } }, conversationLives: live ? { 1: live } : {}, plugins, uiContributions }) },
-      e(ConversationTimeline, { conversation: live ? { ...baseConv, status: 'working' } : baseConv, detailEntries: entries, ...(live ? { live } : {}), onRequestEdit: noop }))
+      e(ConversationTimeline, { conversation: live ? { ...conversation, status: 'working' } : conversation, detailEntries: entries, ...(live ? { live } : {}), onRequestEdit: noop }))
 
   try {
-    await withMountedRoot(tlUi(initialEntries), async ({ host, rerender }) => {
+    await withMountedRoot(tlUi(initialEntries, undefined, { ...baseConv, tags: [] }), async ({ host, rerender }) => {
+      assert.ok(host.querySelector('[data-process-toggle="shell"]') && !host.querySelector('.subagent-probe'))
+      await rerender(tlUi(initialEntries))
       await waitForCondition(() => host.querySelectorAll('.subagent-probe').length === 2)
       assert.deepEqual(receivedProps.get('sub_1')!['presentationMeta'], metaNative)
       assert.deepEqual(receivedProps.get('ext_1')!['presentationMeta'], metaExternal)

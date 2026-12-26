@@ -203,13 +203,15 @@ describe('WorktreeIsolation：外部运行时 executionId 绑定、续接、租�
       assert.equal(rawRecords(kvStore).find((r) => r.id === acqHold.worktreeId)!.conversationId, undefined)
       await assertHelmxReject(() => host.invokeAction('builtin:worktree', 'cleanup_worktree', { worktreeId: acqExec.worktreeId, force: true }), 'worktree_in_use')
 
-      // External context capability: by (nodeId, cwd) & by conversationId
+      // A previous binding must not advertise an isolated checkout after leaving it.
       const byLoc = await cap.buildContext({ conversation: makeConversationSummary({ id: 77, cwd: acqHold.path, nodeId: acqHold.nodeId }), nodeId: acqHold.nodeId, cwd: acqHold.path, isTopLevel: false, readOnly: false, mcp })
       assert.ok(byLoc.length === 1 && byLoc[0]!.id === 'worktree.context' && byLoc[0]!.scope === 'session_open' && byLoc[0]!.priority === 60 && byLoc[0]!.text.includes(acqHold.worktreeId) && byLoc[0]!.text.includes(acqHold.branch))
       for (const f of ['update_memory', 'run_action', 'load_skill', 'ask_user', 'plan_save', 'plan_propose', '<available_actions>']) assert.equal(byLoc[0]!.text.includes(f), false)
 
       const byConv = await cap.buildContext({ conversation: makeConversationSummary({ id: 88, cwd: repoDir, nodeId: 'local' }), nodeId: 'local', cwd: repoDir, isTopLevel: false, readOnly: false, mcp })
-      assert.ok(byConv.length === 1 && byConv[0]!.text.includes(acqConv.worktreeId))
+      assert.deepEqual(byConv, [])
+      const current = await cap.buildContext({ conversation: makeConversationSummary({ id: 88, cwd: acqConv.path }), nodeId: 'local', cwd: acqConv.path, isTopLevel: false, readOnly: false, mcp })
+      assert.ok(current.length === 1 && current[0]!.text.includes(acqConv.worktreeId))
 
       for (const [worktreeId, holdId] of [[acqExec.worktreeId, 'g:w1'], [acqHold.worktreeId, 'g:w2'], [acqConv.worktreeId, 'g:w3']] as const) {
         assert.deepEqual(await host.invokeAction('builtin:worktree', 'release_worktree_hold', { worktreeId, holdId }, {}, caller), { released: true })

@@ -57,7 +57,7 @@ export function createSkillKitsPlugin(): PluginDefinition {
         description: 'Sanitize local profiles, global templates, and plugins (bundle/source/reference) with two-tier secret scanning and return UTF-8 skill kit files.',
         inputSchema: exportInput,
         outputSchema: s.object({ files: s.record(s.string()), totalBytes: s.integer({ minimum: 0 }), warnings: s.array(s.string()) }),
-        handler: input => engine.exportKit(input),
+        handler: (input, caller) => engine.exportKit(input, caller.conversationId),
       })
     },
   }

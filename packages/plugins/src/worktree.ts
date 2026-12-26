@@ -67,12 +67,9 @@ export function createWorktreePlugin(): PluginDefinition {
         },
       })
 
-      const activeFor = (conversationId: number, nodeId: string, cwd: string) =>
-        isolation.store.findActive({ conversationId }) ?? isolation.store.findByLocation(nodeId, cwd, { activeOnly: true })
-
       ctx.hook.onAgentSpawn(async (request, next) => { await isolation.aroundSpawn(request, next) }, { priority: 200 })
       ctx.hook.onBeforeTurn((turn) => {
-        const contextSection = resolveWorktreeContextSection(activeFor(turn.conversation.id, turn.conversation.nodeId ?? 'local', turn.conversation.cwd))
+        const contextSection = resolveWorktreeContextSection(isolation.activeAt(turn.conversation.nodeId ?? 'local', turn.conversation.cwd))
         const sections = turn.sections.filter((s) => s.id !== WORKTREE_CONTEXT_SECTION_ID)
         if (contextSection !== undefined) sections.push(contextSection)
         const changed = sections.length !== turn.sections.length || sections.some((s, i) => turn.sections[i]?.id !== s.id || turn.sections[i]?.text !== s.text)
@@ -104,7 +101,7 @@ export function createWorktreePlugin(): PluginDefinition {
       })
       ctx.provide<ExternalAgentContextCapability>(HELMX_EXTERNAL_AGENT_CONTEXT_CAPABILITY_ID, {
         buildContext: (input) => {
-          const active = activeFor(input.conversation.id, input.nodeId, input.cwd)
+          const active = isolation.activeAt(input.nodeId, input.cwd)
           return active?.status === 'active'
             ? [{ id: 'worktree.context', scope: 'session_open', priority: 60, text: worktreeContextSectionText(active) }]
             : []

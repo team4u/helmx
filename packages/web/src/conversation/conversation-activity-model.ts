@@ -1,5 +1,5 @@
 import type { ConversationLive } from '@helmx/protocol/browser'
-import { isStringRecord, type AssistantSegment, type AssistantTurn, type FoldableStep, type ToolTrace } from './timeline-model.js'
+import { isActionTool, isStringRecord, type AssistantSegment, type AssistantTurn, type FoldableStep, type ToolTrace } from './timeline-model.js'
 import { redactDisplayText } from './credential-patterns.js'
 import { formatCompactFilePath } from './turn-touched-files.js'
 
@@ -52,6 +52,7 @@ export function nativeToolSummary(tool: ToolTrace, mode: ToolLineMode = 'full'):
     return command.replace(/^cd\s+(?:"[^"]+"|'[^']+'|[^;&|]+?)\s*&&\s*(?=\S)/, '')
       .replace(/(\s(?:-e|-c|--eval|--execute)(?:\s+|=))(?![\w./-]+\.[\w-]+$).*$/, '$1…')
   }
+  if (isActionTool(tool.toolName)) return publicLine(input?.actionId ?? input?.query)
   switch (tool.toolName) {
     case 'read': case 'write': case 'edit': case 'register_artifact': {
       const path = publicLine(input?.path ?? input?.file_path ?? tool.presentationMeta?.path)
@@ -59,7 +60,6 @@ export function nativeToolSummary(tool: ToolTrace, mode: ToolLineMode = 'full'):
     }
     case 'read_artifact': return publicLine(tool.presentationMeta?.name ?? input?.id)
     case 'load_skill': return publicLine(input?.skillId)
-    case 'run_action': return publicLine(input?.actionId ?? input?.query)
     case 'ask_user': {
       const first = Array.isArray(input?.questions) && input.questions[0]
       return publicLine(isStringRecord(first) ? first.question : input?.title)

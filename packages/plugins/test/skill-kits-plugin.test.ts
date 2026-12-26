@@ -42,6 +42,7 @@ test('builtin:skill-kits registers public actions with validated inputs and a ma
     ['status', { conversationId: 0 }], ['status', { nodeId: '' }], ['status', { extra: true }],
     ['status', { nodeId: 'local', conversationId: 1 }], ['record', { id: 'demo', cwd: '/work', remove: true }],
     ['record', {}], ['record', { id: '../bad' }], ['record', { id: 'demo', profiles: [42] }],
+    ...['bundle', 'source'].map(mode => ['export', { skillId: 'demo', plugins: [{ id: 'item', mode, source: 'npm:other' }] }] as const),
     ['export', {}], ['export', { skillId: 'demo', plugins: [{ id: 'x', mode: 'zip' }] }],
     ['export', { skillId: 'demo', allowSuspectedSecrets: 'true' }],
   ] as const) {
