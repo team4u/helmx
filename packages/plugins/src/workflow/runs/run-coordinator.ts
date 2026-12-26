@@ -54,6 +54,7 @@ import { WORKFLOW_PLUGIN_ID } from '../reference-model.js'
 import type { WorkflowLaunchConfirmation } from '../references.js'
 import { materializeWorkflowDateRules } from '../date-rules.js'
 import { isAncestorOrSelf } from '../lineage.js'
+import { safeRedactDiagnostic, writeRedactedStderr } from './diagnostics.js'
 import { DslRunDriver } from './dsl-driver.js'
 import { PresetStore, WorkflowLibrary } from './library-store.js'
 import { applyTerminalResumability, inspectRunResumability, StartupRecoveryCoordinator, type RecoveryJournal, type ResumabilityContext } from './recovery.js'
@@ -103,26 +104,6 @@ export type RunOutcome =
   | { kind: 'suspended' }
   | { kind: 'completed'; value?: unknown; redactValue?: boolean }
   | { kind: 'terminated'; status: 'failed' | 'aborted'; error?: string; errorCode?: string; value?: unknown; redactValue?: boolean }
-
-export function safeRedactDiagnostic(redact: (text: string) => string, message: string, fallback = 'internal error'): string {
-  try {
-    return redact(message)
-  } catch {
-    return fallback
-  }
-}
-
-export function writeRedactedStderr(
-  redact: (text: string) => string,
-  prefix: string,
-  error: unknown,
-  fallbackLabel = 'diagnostic error',
-): string {
-  const fallback = error instanceof HelmxError && error.code !== '' ? `${fallbackLabel} (${error.code})` : fallbackLabel
-  const safeMsg = safeRedactDiagnostic(redact, errorMessageOf(error), fallback)
-  process.stderr.write(`${prefix}: ${safeMsg}\n`)
-  return safeMsg
-}
 
 function assertResumeConversationMatch(replayHeader: RunHeader, requestedConversationId: number | undefined): void {
   if (requestedConversationId === undefined) return

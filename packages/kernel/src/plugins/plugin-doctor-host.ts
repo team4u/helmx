@@ -2,10 +2,9 @@
  * Disposable doctor host: ephemeral `PluginHost` over in-memory stores whose every runtime
  * `ctx.host.*` port rejects with 501 `unsupported`.
  */
-import { HelmxError, type PluginBuildProvider, type PluginDoctorHost } from '@helmx/protocol';
+import { HelmxError, type PluginBuildProvider } from '@helmx/protocol';
 import { EphemeralDocStore, EphemeralKvStore, EphemeralSessionDocStore } from './ephemeral-stores.js';
-import { PluginHost } from './plugin-host.js';
-import type { PluginHostBackend } from './types.js';
+import type { PluginHostBackend, PluginHostOptions } from './types.js';
 
 function unavailable(what: string): never {
   throw new HelmxError(
@@ -51,8 +50,8 @@ function doctorBackend(): PluginHostBackend {
   }) as unknown as PluginHostBackend;
 }
 
-export function createPluginDoctorHost(dataDir: string, buildProvider?: PluginBuildProvider): PluginDoctorHost {
-  return new PluginHost({
+export function doctorHostOptions(dataDir: string, buildProvider?: PluginBuildProvider): PluginHostOptions {
+  return {
     dataDir,
     host: doctorBackend(),
     docs: new EphemeralDocStore(),
@@ -60,5 +59,5 @@ export function createPluginDoctorHost(dataDir: string, buildProvider?: PluginBu
     kv: new EphemeralKvStore(),
     deferServices: true,
     ...(buildProvider !== undefined ? { buildProvider } : {}),
-  });
+  };
 }

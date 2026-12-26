@@ -17,7 +17,7 @@ import {
   type ExecutionAggregate,
   type ExecutionNode,
   type ExecutionStatus,
-} from './models.js'
+} from './execution-status.js'
 
 const pairKey = (a: number | string, b: number | string): string => `${a}\0${b}`
 const pushMap = <K, V>(map: Map<K, V[]>, k: K, v: V): void => {

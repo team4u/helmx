@@ -24,9 +24,10 @@ import { extractNoteAssetReferences } from './asset-refs.js'
 import { VAULT_ID_PARAM_SCHEMA } from './contracts.js'
 import { NOTES_ASSET_DIR, MARKDOWN_EXT_RE, encodeMarkdownLinkPath, escapeMarkdownLinkLabel } from './text-primitives.js'
 import {
-  type DeleteVaultNoteWithFsDeps, FS_CONCURRENT_READS, mapScopedFsNoteError, normalizeNoteRelPath, readVaultNoteWithFs,
-  runWithConcurrency, scanVaultAssetReferencesWithFs, validateVaultRelPathSegments, withVaultCanonicalLock,
+  type DeleteVaultNoteWithFsDeps, FS_CONCURRENT_READS, mapScopedFsNoteError, readVaultNoteWithFs,
+  runWithConcurrency, scanVaultAssetReferencesWithFs, withVaultCanonicalLock,
 } from './vault.js'
+import { normalizeNoteRelPath, validateVaultRelPathSegments } from './vault-path.js'
 
 export { NOTES_ASSET_DIR }
 export const NOTES_MAX_ASSET_BYTES = 20 * 1024 * 1024

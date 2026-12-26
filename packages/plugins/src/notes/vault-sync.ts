@@ -2,7 +2,8 @@ import { HelmxError } from '@helmx/protocol'
 import { NOTES_IGNORED_DIR_NAMES, NOTES_MAX_FILE_BYTES, type NotesIndexResult } from './contracts.js'
 import type { NotesIndexSync } from './search-index.js'
 import { buildVaultDeepLinkTarget } from './sources.js'
-import { FS_CONCURRENT_READS, buildVaultTree, normalizeNoteRelPath, runWithConcurrency, scanVaultTreeEntriesWithFs, type ScannedVaultTreeSnapshot } from './vault.js'
+import { FS_CONCURRENT_READS, buildVaultTree, runWithConcurrency, scanVaultTreeEntriesWithFs, type ScannedVaultTreeSnapshot } from './vault.js'
+import { normalizeNoteRelPath } from './vault-path.js'
 import type { ResolvedVaultTarget } from './vault-registry.js'
 
 type Target = Pick<ResolvedVaultTarget, 'id' | 'nodeId' | 'fs'>

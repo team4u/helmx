@@ -4,12 +4,14 @@
 import { BACKGROUND_CONTEXT, withAbortSignal } from '@earendil-works/chord/context'
 import type { NodeForwardService } from '@helmx/envfabric'
 import {
+  computeCrossOsPosixRelative,
   omitUndefined,
   HelmxError,
   NODE_CORE_OPERATIONS,
   isAbsoluteTargetPath,
   isStrictSemver,
   pathRulesForShape,
+  stripNonRootTrailingSep,
   stripSemverVPrefix,
   targetPathShape,
   type NodeForwardSession,
@@ -18,8 +20,7 @@ import type { ProfileReader } from '../../platform-ports.js'
 import { ValidationError, requireHttpUrl } from '../../shared/request-validation.js'
 import type { ConversationService } from '../conversation-service.js'
 import type { NodeManager } from '../node-manager.js'
-import { assertDirectoryPath, isTildePath, normalizePathForTarget, normalizeResolvedDirPath, stripNonRootTrailingSep, targetPlatformForNode } from '../target-platform.js'
-import { isStrictlyInsideRoot } from '../tools/target-path.js'
+import { assertDirectoryPath, isTildePath, normalizePathForTarget, normalizeResolvedDirPath, targetPlatformForNode } from '../target-platform.js'
 import type { CoreOperationCommands } from './index.js'
 
 export type NodeCommandsDeps = {
@@ -36,15 +37,6 @@ export class ForwardSessionNotFoundError extends HelmxError {
   constructor(readonly forwardId: string) {
     super('not_found', `forwarding session not found or already stopped: ${forwardId}`, 404)
   }
-}
-
-function isEqualOrInsideRoot(target: string, root: string, shape: 'posix' | 'win32'): boolean {
-  const normTarget = normalizeResolvedDirPath(target, shape)
-  const normRoot = normalizeResolvedDirPath(root, shape)
-  if ((shape === 'win32' ? normTarget.toLowerCase() : normTarget) === (shape === 'win32' ? normRoot.toLowerCase() : normRoot)) {
-    return true
-  }
-  return isStrictlyInsideRoot(normTarget, normRoot, shape)
 }
 
 function failOutside(message: string, details: Record<string, unknown>): never {
@@ -115,7 +107,7 @@ async function assertNodesDirsCwdScope(
     normalizedTarget = normalizeResolvedDirPath(normReq.path, shape)
   }
 
-  if (!isEqualOrInsideRoot(normalizedTarget, normalizedCwd, shape)) {
+  if (computeCrossOsPosixRelative(normalizedCwd, normalizedTarget, shape) === undefined) {
     failOutside(
       `path_outside_workspace: '${requestedPath ?? normalizedTarget}' resolves to ${normalizedTarget}, outside the conversation cwd (${normalizedCwd}); this conversation is restricted to its working directory (Profile.restrictToCwd)`,
       { nodeId: targetNodeId, path: normalizedTarget, cwd: normalizedCwd },
@@ -131,7 +123,7 @@ async function assertNodesDirsCwdScope(
     const canonTargetRes = await env.canonicalPath(probe, ctx)
     if (canonTargetRes.ok) {
       const canonTarget = normalizeResolvedDirPath(canonTargetRes.value, shape)
-      if (!isEqualOrInsideRoot(canonTarget, canonCwd, shape)) {
+      if (computeCrossOsPosixRelative(canonCwd, canonTarget, shape) === undefined) {
         failOutside(
           `path_outside_workspace: '${requestedPath ?? normalizedTarget}' canonically resolves to ${canonTarget}, outside conversation cwd (${canonCwd})`,
           { nodeId: targetNodeId, path: normalizedTarget, canonicalPath: canonTarget, cwd: canonCwd },

@@ -75,7 +75,7 @@ import {
   type TerminalChannelClient,
   type TerminalPipeHandle,
   type TerminalPipeProvider,
-} from './actor.js'
+} from './actor-io.js'
 
 const RECONNECT_BACKOFF_MS = [1_000, 2_000, 5_000, 15_000] as const
 const SUBSCRIPTION_NAME = 'helmx_meta'

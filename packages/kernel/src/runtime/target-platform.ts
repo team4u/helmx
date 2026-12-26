@@ -13,7 +13,7 @@
  * (`/mnt/<drive>`, `/<drive>`, `//server/share`) to `@helmx/protocol` primitives `normalizeTargetPath` / `targetPlatformOf`.
  * All execution entries (`runShell`, `resolveExecTarget`, `read`/`write`/`edit`) route through here with zero ad-hoc rules.
  */
-import { HelmxError, isAbsoluteTargetPath, normalizeTargetPath, pathRulesForShape, targetPathShape, targetPlatformOf, type TargetPlatform } from '@helmx/protocol'
+import { HelmxError, isAbsoluteTargetPath, normalizeTargetPath, pathRulesForShape, stripNonRootTrailingSep, targetPathShape, targetPlatformOf, type TargetPlatform } from '@helmx/protocol'
 
 /** Minimal platform lookup port (implemented by EnvFabric from Hub/node platform facts; stubbed in tests). */
 interface NodePlatformSource {
@@ -75,14 +75,6 @@ export function invalidPathText(failure: Extract<TargetPathNormalization, { ok: 
 }
 
 export const isTildePath = (p: string): boolean => p === '~' || p.startsWith('~/') || p.startsWith('~\\')
-
-export function stripNonRootTrailingSep(path: string, shape: 'posix' | 'win32'): string {
-  if (shape === 'posix') return path === '/' ? '/' : (path.replace(/\/+$/, '') || '/')
-  if (path === '\\') return '\\'
-  if (/^[A-Za-z]:[\\/]?$/.test(path)) return `${path[0]!.toUpperCase()}:\\`
-  if (/^\\\\[^\\/]+\\[^\\/]+[\\/]?$/.test(path)) return `${path.replace(/[\\/]+$/, '')}\\`
-  return path.replace(/[\\/]+$/, '') || '\\'
-}
 
 export function normalizeResolvedDirPath(path: string, platform: TargetPlatform | undefined): string {
   const shape = platform ?? targetPathShape(path) ?? 'posix'

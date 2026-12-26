@@ -34,9 +34,10 @@ import { countLineBreaks } from './text-primitives.js'
 import { buildNoteDeepLinkTarget, formatNoteReferenceId, normalizeVaultIdParam } from './sources.js'
 import type { VaultRegistry } from './vault-registry.js'
 import {
-  FS_CONCURRENT_READS, normalizeNoteFolderRelPath, normalizeNoteRelPath, readScannedNote,
+  FS_CONCURRENT_READS, readScannedNote,
   runWithConcurrency, scanVaultTreeEntriesWithFs, type ScannedVaultTreeSnapshot, type RawNoteSaveResult,
 } from './vault.js'
+import { normalizeNoteFolderRelPath, normalizeNoteRelPath } from './vault-path.js'
 
 export const NOTES_SEARCH_INDEX_FILENAME = 'notes-index.sqlite' as const
 export const NOTES_INDEX_SCHEMA_VERSION = 6 as const

@@ -1,7 +1,7 @@
 import { BACKGROUND_CONTEXT, withAbortSignal } from '@earendil-works/chord/context'
 import { type ExecutionEnv, type FileChange } from '@earendil-works/pi-durable/env'
-import { HelmxError, type ScopedFileChange, type ScopedFileWatcher, type ScopedWatchTarget } from '@helmx/protocol'
-import { computeCrossOsPosixRelative, normalizeScopedRelPath } from './scoped-fs.js'
+import { HelmxError, computeCrossOsPosixRelative, type ScopedFileChange, type ScopedFileWatcher, type ScopedWatchTarget } from '@helmx/protocol'
+import { normalizeScopedRelPath } from './scoped-path.js'
 
 const MAX_HINTS = 512
 

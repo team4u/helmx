@@ -4,7 +4,7 @@
 import { createContext, Script } from 'node:vm'
 import { ENV_EXEC_MAX_TIMEOUT_MS, errorMessageOf } from '@helmx/protocol'
 import { encodeBoundedJson, MAX_WORKER_MESSAGE_BYTES, MAX_WORKFLOW_PHASES } from '../budgets.js'
-import { assertBoundarySafe, compileWorkflowObjectSchema, omitUndefined } from './boundary.js'
+import { assertBoundarySafe, compileWorkflowObjectSchema, MAX_SCRIPT_LENGTH, omitUndefined, WorkflowRuntimeError } from './boundary.js'
 import type { MetaExtraction, WorkflowMeta, WorkflowPhaseMeta, WorkflowRuntimeKind } from './types.js'
 
 export class WorkflowMetaError extends Error {}
@@ -264,5 +264,33 @@ export function extractMeta(source: string): MetaExtraction {
     inputSchema,
   })
   const body = `${source.slice(0, decl.exportAt)}${' '.repeat(6)}${source.slice(decl.exportAt + 6)}`
+  return { meta, body }
+}
+
+// eslint-disable-next-line no-control-regex
+const CONTROL_CHARACTERS = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/
+
+export function validateScript(script: string): { meta: WorkflowMeta; body: string } {
+  if (script.length > MAX_SCRIPT_LENGTH) {
+    throw new WorkflowRuntimeError(`Workflow script is ${script.length} characters, over the limit of ${MAX_SCRIPT_LENGTH}.`)
+  }
+  if (CONTROL_CHARACTERS.test(script)) {
+    throw new WorkflowRuntimeError('Workflow script contains control characters. Only tab, carriage return and newline are allowed.')
+  }
+  return extractMeta(script)
+}
+
+export function precheckScriptSyntax(script: string): { meta: WorkflowMeta; body: string } {
+  const { meta, body } = validateScript(script)
+  if (meta.runtime === 'node') {
+    if (!hasDefaultExport(script)) {
+      throw new WorkflowRuntimeError(
+        'Node runtime scripts (`meta.runtime: "node"`) must export a default async function: `export default async function ({ args, exec, sh, poll }) { ... }`.',
+      )
+    }
+    return { meta, body }
+  }
+  try { new Script(`(async () => {\n${body}\n})()`, { filename: 'workflow-syntax-precheck.js', lineOffset: -1 }) }
+  catch (error) { throw new WorkflowRuntimeError(`Workflow script has a syntax error: ${errorMessageOf(error)}`) }
   return { meta, body }
 }

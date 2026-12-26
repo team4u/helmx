@@ -111,7 +111,7 @@ import {
   type TerminalNodeDescriptor,
   type TerminalPipeProvider,
   type TerminalRedact,
-} from './actor.js'
+} from './actor-io.js'
 import { TerminalActor, type TerminalActorTiming } from './actor-session.js'
 
 export type { CreateTerminalInput, DuplicateTerminalInput, ReadTerminalInput, SendTerminalInput, WaitTerminalInput } from './contracts.js'

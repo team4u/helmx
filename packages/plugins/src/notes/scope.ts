@@ -5,7 +5,8 @@ import { NOTES_MAX_FILE_BYTES, NOTES_MAX_SCAN_FILES, NOTES_VAULT_ID_RE } from '.
 import { deriveFilenameTitle, RESERVED_FOLDER_SEGMENTS } from './text-primitives.js'
 import type { NotesScope, NotesScopeReader, NotesScopeReadResult } from './scope-contract.js'
 import { resolveVaultPathShape } from './sources.js'
-import { FS_CONCURRENT_READS, mapScopedFsNoteError, normalizeNoteFolderRelPath, normalizeNoteRelPath, runWithConcurrency } from './vault.js'
+import { FS_CONCURRENT_READS, mapScopedFsNoteError, runWithConcurrency } from './vault.js'
+import { normalizeNoteFolderRelPath, normalizeNoteRelPath } from './vault-path.js'
 import type { VaultRegistry } from './vault-registry.js'
 
 const SEARCH_LIMIT = 100

@@ -9,7 +9,7 @@ import { mkdir, readdir, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import { HelmxError, type ScopedFsTarget, type ScopedNodeFs } from '@helmx/protocol'
 import { createKeyedQueue } from '../shared-helpers.js'
-import type { TerminalExecResult, TerminalNodeDescriptor } from './actor.js'
+import type { TerminalExecResult, TerminalNodeDescriptor } from './actor-io.js'
 import type { TerminalSession } from './contracts.js'
 
 import { MAX_TERMINAL_ATTACHMENT_BYTES } from './terminal-values.js'

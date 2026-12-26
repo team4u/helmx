@@ -37,7 +37,8 @@ import { createPlanPlugin } from '../src/plan.js'
 import { NotesSearchIndex, resolveNotesIndexDbPath } from '../src/notes/search-index.js'
 import { editVaultNoteWithFs } from '../src/notes/edit.js'
 import { extractRawMarkdownHeadings, formatRemainingSectionsOutline } from '../src/notes/markdown-headings.js'
-import { createVaultNoteWithFs, normalizeNoteFolderRelPath, normalizeNoteRelPath, saveVaultNoteWithFs } from '../src/notes/vault.js'
+import { createVaultNoteWithFs, saveVaultNoteWithFs } from '../src/notes/vault.js'
+import { normalizeNoteFolderRelPath, normalizeNoteRelPath } from '../src/notes/vault-path.js'
 import {
   PNG_1X1_BYTES, SVG_BYTES, assertThrowsValidation, createNotesAssetsHttpHarness,
   createSimulatedRemoteFabricFactory, openNotesTestDir, openNotesTestVault,

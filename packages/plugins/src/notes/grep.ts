@@ -16,7 +16,8 @@ import {
   type GrepNoteMatch,
   type GrepNoteResult,
 } from './contracts.js'
-import { mapScopedFsNoteError, normalizeNoteRelPath, splitNoteLines } from './vault.js'
+import { mapScopedFsNoteError, splitNoteLines } from './vault.js'
+import { normalizeNoteRelPath } from './vault-path.js'
 
 interface NormalizedGrepParams {
   relPath: string; needles: string[]; ignoreCase: boolean; contextLines: number; maxMatches: number

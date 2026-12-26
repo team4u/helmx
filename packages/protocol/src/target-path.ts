@@ -6,7 +6,7 @@ export function targetPathShape(p: string): 'posix' | 'win32' | undefined {
 }
 
 export const isAbsoluteTargetPath = (p: string): boolean =>
-  p.startsWith('/') || p.startsWith('\\') || /^[A-Za-z]:[\\/]/.test(p)
+  targetPathShape(p) !== undefined
 
 const SLASH = 47
 const BSLASH = 92
@@ -23,6 +23,28 @@ export interface TargetPathRules {
 
 export const pathRulesForShape = (shape: 'posix' | 'win32' | undefined): TargetPathRules =>
   shape === 'win32' ? win32Rules : posixRules
+
+/** Trim normalized target paths without turning a drive or UNC root into a relative path. */
+export function stripNonRootTrailingSep(path: string, shape: TargetPlatform): string {
+  if (shape === 'posix') return path.replace(/\/+$/, '') || '/'
+  if (/^[A-Za-z]:[\\/]?$/.test(path)) return `${path[0]!.toUpperCase()}:\\`
+  if (/^\\\\[^\\/]+\\[^\\/]+[\\/]?$/.test(path)) return `${path.replace(/[\\/]+$/, '')}\\`
+  return path.replace(/[\\/]+$/, '') || '\\'
+}
+
+/** Lexical path under an absolute root, using '/' for the result. Equal paths yield '', outside paths yield undefined. */
+export function computeCrossOsPosixRelative(baseAbs: string, targetAbs: string, shape: TargetPlatform): string | undefined {
+  const rules = pathRulesForShape(shape)
+  const base = stripNonRootTrailingSep(rules.normalize(baseAbs), shape)
+  const target = stripNonRootTrailingSep(rules.normalize(targetAbs), shape)
+  const fold = (p: string) => shape === 'win32' ? p.toLowerCase() : p
+  if (fold(base) === fold(target)) return ''
+  const sep = shape === 'win32' ? '\\' : '/'
+  const prefix = base.endsWith(sep) ? base : base + sep
+  if (!fold(target).startsWith(fold(prefix))) return undefined
+  const tail = target.slice(prefix.length)
+  return shape === 'win32' ? tail.replace(/\\/g, '/') : tail
+}
 
 function collapseSegments(rawSegments: readonly string[], isAbsolute: boolean): string[] {
   const out: string[] = []

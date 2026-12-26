@@ -5,8 +5,7 @@
  * reload / package install) is NOT part of this package: see `@helmx/plugin-build`, which drives
  * the host through `PluginHost.managementHost()`.
  */
-export { PluginHost, type PluginRegisterOptions } from './plugin-host.js';
-export { createPluginDoctorHost } from './plugin-doctor-host.js';
+export { PluginHost, createPluginDoctorHost, type PluginRegisterOptions } from './plugin-host.js';
 export { PLUGIN_DATA_DIR_NAME, pluginDataDir, pluginDataDirName } from './plugin-dir-name.js';
 export { HookPipeline, HOOK_ALLOWED_ACTIONS, assertHookPayload } from './hooks.js';
 export { PluginTaskTracker } from './tracking.js';

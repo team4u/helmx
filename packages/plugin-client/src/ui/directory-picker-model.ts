@@ -3,7 +3,7 @@
  * Zero React/DOM imports — Fast Refresh safe.
  */
 import {
-  isAbsoluteTargetPath, pathRulesForShape, targetPathShape,
+  isAbsoluteTargetPath, pathRulesForShape, stripNonRootTrailingSep, targetPathShape,
   type HelmxLocale, type NodeDirectoryEntry, type NodeDirectoryListing, type NodeInfo, type TargetPlatform,
 } from '@helmx/protocol/browser'
 import { createScopedCopy, formatCopyTemplate, type ScopedCopyStrings } from '../internal/scoped-copy.js'
@@ -85,14 +85,6 @@ export const formatDirectoryPickerCopy = formatCopyTemplate
 
 export const isTildeOrAbsolutePath = (path: string): boolean =>
   path === '~' || path.startsWith('~/') || path.startsWith('~\\') || isAbsoluteTargetPath(path)
-
-function stripNonRootTrailingSep(path: string, shape: 'posix' | 'win32'): string {
-  if (shape === 'posix') return path === '/' ? '/' : path.replace(/\/+$/, '') || '/'
-  if (path === '\\') return '\\'
-  if (/^[A-Za-z]:[\\/]?$/.test(path)) return `${path[0]!.toUpperCase()}:\\`
-  if (/^\\\\[^\\/]+\\[^\\/]+[\\/]?$/.test(path)) return `${path.replace(/[\\/]+$/, '')}\\`
-  return path.replace(/[\\/]+$/, '') || '\\'
-}
 
 function appendWindowsTail(crumbs: DirectoryBreadcrumb[], prefix: string, tail: string): DirectoryBreadcrumb[] {
   let acc = prefix

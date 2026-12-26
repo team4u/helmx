@@ -2,6 +2,8 @@ import { posix, win32 } from 'node:path'
 import { describe, it } from 'vitest'
 import assert from 'node:assert/strict'
 import {
+  computeCrossOsPosixRelative,
+  stripNonRootTrailingSep,
   isAbsoluteTargetPath,
   normalizeTargetPath,
   pathRulesForShape,
@@ -112,5 +114,27 @@ describe('normalizeTargetPath & targetPlatformOf', () => {
       [targetPlatformOf('win32'), targetPlatformOf('linux'), targetPlatformOf('darwin'), targetPlatformOf('')],
       ['win32', 'posix', 'posix', 'posix'],
     )
+  })
+})
+
+describe('normalized directory identity on the target node', () => {
+  it('preserves drive, UNC and POSIX roots when removing trailing separators', () => {
+    assert.equal(stripNonRootTrailingSep('/', 'posix'), '/')
+    assert.equal(stripNonRootTrailingSep('/data\\/', 'posix'), '/data\\')
+    assert.equal(stripNonRootTrailingSep('c:/', 'win32'), 'C:\\')
+    assert.equal(stripNonRootTrailingSep('\\\\srv\\share', 'win32'), '\\\\srv\\share\\')
+    assert.equal(stripNonRootTrailingSep('D:\\work\\', 'win32'), 'D:\\work')
+  })
+
+  it('distinguishes equality, descendants and paths outside the root without folding the returned case', () => {
+    assert.equal(computeCrossOsPosixRelative('/data/', '/data/./', 'posix'), '')
+    assert.equal(computeCrossOsPosixRelative('/', '/data/a', 'posix'), 'data/a')
+    assert.equal(computeCrossOsPosixRelative('/data', '/Data/a', 'posix'), undefined)
+    assert.equal(computeCrossOsPosixRelative('/data', '/data/../data2', 'posix'), undefined)
+    assert.equal(computeCrossOsPosixRelative('D:/Root', 'd:\\root\\Docs\\A.md', 'win32'), 'Docs/A.md')
+    assert.equal(computeCrossOsPosixRelative('D:/Root', 'D:/Root2', 'win32'), undefined)
+    assert.equal(computeCrossOsPosixRelative('D:/', 'C:/Root', 'win32'), undefined)
+    assert.equal(computeCrossOsPosixRelative('\\\\srv\\share', '\\\\SRV\\Share\\A', 'win32'), 'A')
+    assert.equal(computeCrossOsPosixRelative('\\\\srv\\share', '\\\\srv\\other\\A', 'win32'), undefined)
   })
 })

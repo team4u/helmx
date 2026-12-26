@@ -31,7 +31,8 @@ import {
   inspectRunResumability,
   isExternalSubagentWithoutConversation,
 } from './recovery.js'
-import { writeRedactedStderr, type RunCoordinatorCore } from './run-coordinator.js'
+import { writeRedactedStderr } from './diagnostics.js'
+import type { RunCoordinatorCore } from './run-coordinator.js'
 import { applyNodeModelSpec, compactObj, newRunId } from './run-repository.js'
 import { abortChildConversation, deriveSubagentNameFromPrompt, readConversationModelSpec } from './spawn-bridge.js'
 import type {

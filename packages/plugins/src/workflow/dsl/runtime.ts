@@ -16,10 +16,11 @@ import type { WorkflowNodeState, WorkflowProgressEntry } from '../../contracts.j
 import {
   assertBoundarySafe, defaultWorkflowConcurrency, MAX_SCRIPT_LENGTH, normalizeWorkflowArgs, omitUndefined,
   readCallScope, redactPlainValue, ScriptCallOptionError, unawaitedLaunchMessage, validateActionCallOptions,
-  validateNodeWorkflowCallOptions, validateScript, validateSleepCallOptions, validateWorkflowInputArgs,
+  validateNodeWorkflowCallOptions, validateSleepCallOptions, validateWorkflowInputArgs,
   WORKFLOW_ACTION_CAP, WORKFLOW_AGENT_CAP, WORKFLOW_ITEM_CAP, WORKFLOW_NESTED_CAP, WORKFLOW_TIMELINE_CAP,
   WorkflowRuntimeError, type ValidatedActionCall, type ValidatedNodeWorkflowCallOptions, type ValidatedSleepCall,
 } from './boundary.js'
+import { validateScript } from './meta.js'
 import {
   actionJournalKey, journalCoordKey, JournalReplay, JournalWriteError, nodeScriptJournalKey, sleepJournalKey,
 } from './journal.js'

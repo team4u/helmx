@@ -15,7 +15,7 @@ import {
   stripCodeRegions,
   stripMarkdownDestinationTitle,
 } from './text-primitives.js'
-import { normalizeNoteRelPath } from './vault.js'
+import { normalizeNoteRelPath } from './vault-path.js'
 
 export interface ExtractedMarkdownNoteLink { toVault: string; toPath: string; rawTarget: string }
 

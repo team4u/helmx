@@ -1,9 +1,8 @@
 /**
  * dsl/boundary.ts — Single-source boundary validation, canonical JSON serialization,
- * value redaction, script precheck, JSON Schema compilation, and Gate evaluation.
+ * value redaction, JSON Schema compilation, and Gate evaluation.
  */
 import { availableParallelism } from 'node:os'
-import { Script } from 'node:vm'
 import {
   omitUndefined,
   activeSchemaFieldBranch, agentTypeSyntaxError, applySchemaDefaults, assertJsonSafe, assertSchemaCompilable, compileValidator, definePlainJsonProperty,
@@ -12,10 +11,9 @@ import {
 } from '@helmx/protocol'
 import { HARD_MAX_SUBAGENT_DEPTH } from '../../contracts.js'
 import { validateBoundaryValue } from './boundary-core.js'
-import { extractMeta, hasDefaultExport } from './meta.js'
 import type {
   CompiledSchema, JournalAgentExecution, JournalScope,
-  WorkflowGateResult, WorkflowHost, WorkflowMeta, WorkflowSpawnResult,
+  WorkflowGateResult, WorkflowHost, WorkflowSpawnResult,
 } from './types.js'
 
 export const MAX_SCHEMA_BYTES = 64 * 1024
@@ -32,9 +30,6 @@ const PREVIEW_LENGTH = 200
 /** Shared effort levels across subagent tool, DSL agent(), and kernel THINKING_LEVELS. */
 export const EFFORT_LEVELS = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'] as const
 const EFFORT_SET: ReadonlySet<string> = new Set(EFFORT_LEVELS)
-
-// eslint-disable-next-line no-control-regex
-const CONTROL_CHARACTERS = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/
 
 export class WorkflowRuntimeError extends Error {}
 
@@ -583,28 +578,3 @@ export function executionSnapshotOf(node: {
 
 export const unawaitedLaunchMessage = (labels: readonly string[]): string =>
   `workflow script completed with unawaited launch(es): ${labels.map((l) => `'${l}'`).join(', ')}. Await or return each launch.`
-
-export function validateScript(script: string): { meta: WorkflowMeta; body: string } {
-  if (script.length > MAX_SCRIPT_LENGTH) {
-    throw new WorkflowRuntimeError(`Workflow script is ${script.length} characters, over the limit of ${MAX_SCRIPT_LENGTH}.`)
-  }
-  if (CONTROL_CHARACTERS.test(script)) {
-    throw new WorkflowRuntimeError('Workflow script contains control characters. Only tab, carriage return and newline are allowed.')
-  }
-  return extractMeta(script)
-}
-
-export function precheckScriptSyntax(script: string): { meta: WorkflowMeta; body: string } {
-  const { meta, body } = validateScript(script)
-  if (meta.runtime === 'node') {
-    if (!hasDefaultExport(script)) {
-      throw new WorkflowRuntimeError(
-        'Node runtime scripts (`meta.runtime: "node"`) must export a default async function: `export default async function ({ args, exec, sh, poll }) { ... }`.',
-      )
-    }
-    return { meta, body }
-  }
-  try { new Script(`(async () => {\n${body}\n})()`, { filename: 'workflow-syntax-precheck.js', lineOffset: -1 }) }
-  catch (error) { throw new WorkflowRuntimeError(`Workflow script has a syntax error: ${errorMessageOf(error)}`) }
-  return { meta, body }
-}

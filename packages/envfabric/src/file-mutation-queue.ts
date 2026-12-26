@@ -6,7 +6,7 @@ import type { ExecutionEnv, FileError } from '@earendil-works/pi-durable/env'
 import { lstat, readlink, realpath } from 'node:fs/promises'
 import { basename, dirname, join, resolve } from 'node:path'
 import { KeyedAsyncMutex } from '@helmx/env-io'
-import { normalizeTargetPath, pathRulesForShape, targetPathShape } from '@helmx/protocol'
+import { normalizeTargetPath, pathRulesForShape, stripNonRootTrailingSep, targetPathShape } from '@helmx/protocol'
 
 const MAX_CANONICAL_SYMLINK_HOPS = 40
 const MAX_KEY_REDIRECTS = 8
@@ -29,18 +29,10 @@ export const sharedFileMutationMutex = new KeyedAsyncMutex({
 export const lockNamespaceForNodeId = (nodeId: string): string => (nodeId === 'local' ? 'node:local' : `remote:${nodeId}`)
 export const normalizeLockNamespace = (envId: string): string => (envId === 'local' ? 'node:local' : envId)
 
-export function stripLockTrailingSep(targetPath: string, shape: 'posix' | 'win32'): string {
-  if (shape === 'posix') return targetPath === '/' ? '/' : (targetPath.replace(/\/+$/, '') || '/')
-  if (targetPath === '\\') return '\\'
-  if (/^[A-Za-z]:[\\/]?$/.test(targetPath)) return `${targetPath[0]!.toUpperCase()}:\\`
-  if (/^\\\\[^\\/]+\\[^\\/]+[\\/]?$/.test(targetPath)) return `${targetPath.replace(/[\\/]+$/, '')}\\`
-  return targetPath.replace(/[\\/]+$/, '') || '\\'
-}
-
 export function normalizeRemoteLockPath(rawPath: string, shapeHint?: 'posix' | 'win32'): string {
   const shape = shapeHint ?? targetPathShape(rawPath) ?? 'posix'
   const normalized = normalizeTargetPath(rawPath, shape)
-  const stripped = stripLockTrailingSep(normalized.ok ? normalized.path : pathRulesForShape(shape).normalize(rawPath), shape)
+  const stripped = stripNonRootTrailingSep(normalized.ok ? normalized.path : pathRulesForShape(shape).normalize(rawPath), shape)
   return shape === 'win32' ? stripped.toLowerCase() : stripped
 }
 

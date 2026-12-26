@@ -4,12 +4,13 @@ import {
   HelmxError,
   isAbsoluteTargetPath,
   pathRulesForShape,
+  stripNonRootTrailingSep,
   targetPathShape,
   type NodeDirectoryEntry,
   type NodeDirectoryListing,
 } from '@helmx/protocol'
 import type { ExecutionTargetPort } from '../execution-ports.js'
-import { assertDirectoryPath, isTildePath, normalizePathForTarget, normalizeResolvedDirPath, stripNonRootTrailingSep, targetPlatformForNode } from '../target-platform.js'
+import { assertDirectoryPath, isTildePath, normalizePathForTarget, normalizeResolvedDirPath, targetPlatformForNode } from '../target-platform.js'
 
 const DIR_READER_BATCH_SIZE = 256
 const MAX_SCAN_ENTRIES = 4_000

@@ -22,7 +22,6 @@ export {
   inactiveWorkflowArgumentPaths,
   mergeWorkflowArgs,
   normalizeWorkflowArgs,
-  precheckScriptSyntax,
   preview,
   readCallScope,
   redactPlainValue,
@@ -32,7 +31,6 @@ export {
   validateActionCallOptions,
   validateAgentCallOptions,
   validateNodeWorkflowCallOptions,
-  validateScript,
   validateSleepCallOptions,
   validateWorkflowInputArgs,
   WORKFLOW_ACTION_CAP,
@@ -45,7 +43,7 @@ export {
   type ValidateWorkflowInputArgsOptions,
 } from './boundary.js'
 export * from './journal.js'
-export { DETERMINISM_PRELUDE, extractMeta, hasDefaultExport, hasMetaDeclaration, WorkflowMetaError } from './meta.js'
+export { DETERMINISM_PRELUDE, extractMeta, hasDefaultExport, hasMetaDeclaration, precheckScriptSyntax, validateScript, WorkflowMetaError } from './meta.js'
 export { settleInflightNodes } from './progress.js'
 export { runWorkflow, Semaphore } from './runtime.js'
 export { buildWorkerSource, MAX_WORKFLOW_NESTING_DEPTH, WORKER_SOURCE } from './worker-source.js'

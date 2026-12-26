@@ -35,6 +35,7 @@ import * as Cap from './notes/capture.js'
 import * as Git from './notes/git-history.js'
 import * as Idx from './notes/search-index.js'
 import * as Src from './notes/sources.js'
+import { normalizeNoteFolderRelPath, normalizeNoteRelPath } from './notes/vault-path.js'
 import * as V from './notes/vault.js'
 import { editVaultNoteWithFs } from './notes/edit.js'
 import { grepVaultNoteWithFs } from './notes/grep.js'
@@ -539,7 +540,7 @@ export function createNotesPlugin(): PluginDefinition {
         description: 'Scan a local or remote Notes Vault and return all visible notes and directory tree',
         cli: cli('index', 'Scan a Notes Vault (all visible notes and directory tree)'),
         async handler(input, target, context) {
-          const folderFilter = input?.folder?.trim() ? V.normalizeNoteFolderRelPath(input.folder) : undefined
+          const folderFilter = input?.folder?.trim() ? normalizeNoteFolderRelPath(input.folder) : undefined
           return watches.index(target, folderFilter, input.live === true, context.signal)
         },
       })
@@ -844,7 +845,7 @@ export function createNotesPlugin(): PluginDefinition {
           const notePath = url.searchParams.get('notePath')?.trim() || undefined
           const target = await registry.resolveVaultTarget(url.searchParams.get('vault') ?? undefined)
           A.sanitizeAssetFilename(rawName)
-          if (notePath !== undefined) V.normalizeNoteRelPath(notePath)
+          if (notePath !== undefined) normalizeNoteRelPath(notePath)
           const bytes = await A.readAssetUploadStreamWithLimit(req, A.NOTES_MAX_ASSET_BYTES)
           if (target.isDefault) await registry.ensureDefaultVaultSubdirsIfOnline(target.nodeId, target.vaultDir, req.signal)
           const result = await A.writeVaultAssetWithFs(target.fs, { filename: rawName, bytes, ...(notePath !== undefined ? { notePath } : {}) }, { withTargetLock, signal: req.signal })

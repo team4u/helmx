@@ -2,7 +2,8 @@ import { editableRevision, extractEditOperations } from '@helmx/env-io'
 import { computeTextEditDiff, editFidelityHints, SCOPED_EDIT_DIFF_MAX_BYTES } from '@helmx/env-io/text-edit-diff'
 import { HelmxError, type ScopedNodeFs, type ScopedFsUpdateTextResult, type ToolEditDiff } from '@helmx/protocol'
 import { NOTES_EDIT_MAX_BATCH_EDITS, NOTES_MAX_FILE_BYTES, type EditNoteInput, type EditNoteResult } from './contracts.js'
-import { mapScopedFsNoteError, normalizeNoteRelPath, splitNoteLines } from './vault.js'
+import { mapScopedFsNoteError, splitNoteLines } from './vault.js'
+import { normalizeNoteRelPath } from './vault-path.js'
 
 interface EditVaultNoteInternalResult extends Omit<EditNoteResult, 'vault' | 'nodeId' | 'target'> { content: string }
 interface EditVaultNoteWithFsDeps { redact: (text: string) => string; signal?: AbortSignal }

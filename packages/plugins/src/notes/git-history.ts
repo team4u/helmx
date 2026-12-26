@@ -3,7 +3,7 @@
  */
 import { HelmxError, type HelmxHostReadOnlyGitHistoryApi } from '@helmx/protocol'
 import { NOTES_MAX_FILE_BYTES } from './contracts.js'
-import { normalizeNoteRelPath } from './vault.js'
+import { normalizeNoteRelPath } from './vault-path.js'
 
 export interface VaultGitRepoInfo { gitAvailable: boolean; repoRoot?: string; isVaultOwnRepo: boolean; canInitGit: boolean }
 export interface NoteGitHistoryEntry { rev: string; shortRev: string; date: string; timestamp: number; author: string; subject: string; path?: string }

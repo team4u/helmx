@@ -31,6 +31,7 @@ import {
   type PluginActionContext,
   type PluginActionSpec,
   type PluginBuildProvider,
+  type PluginDoctorHost,
   type PluginChannelAuthContext,
   type PluginChannelTicketResult,
   type PluginClientBundle,
@@ -66,7 +67,7 @@ import { PluginDocRegistry } from './doc-registry.js';
 import { HOOK_ALLOWED_ACTIONS, HookPipeline, type RegisteredHook } from './hooks.js';
 import { PluginKvRegistry } from './kv-registry.js';
 import { createPluginContext } from './plugin-context.js';
-import { createPluginDoctorHost } from './plugin-doctor-host.js';
+import { doctorHostOptions } from './plugin-doctor-host.js';
 import { enabledStatesInDependencyOrder, enabledStatesInReconcileOrder } from './plugin-host-deps.js';
 import { PluginHostGate } from './plugin-host-gate.js';
 import {
@@ -814,4 +815,8 @@ export class PluginHost {
   protected assertNotDisposed(): void {
     if (this.disposed) throw new HelmxError('plugin_host_disposed', 'PluginHost has already been disposed', 409);
   }
+}
+
+export function createPluginDoctorHost(dataDir: string, buildProvider?: PluginBuildProvider): PluginDoctorHost {
+  return new PluginHost(doctorHostOptions(dataDir, buildProvider));
 }

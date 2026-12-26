@@ -6,6 +6,8 @@ import { realpath } from 'node:fs/promises'
 import path from 'node:path'
 import {
   HelmxError,
+  computeCrossOsPosixRelative,
+  stripNonRootTrailingSep,
   normalizeTargetPath,
   pathRulesForShape,
   targetPathShape,
@@ -20,21 +22,13 @@ import {
   type NotesSourcesDoc,
   type NotesVaultSource,
 } from './contracts.js'
-import { normalizeNoteRelPath } from './vault.js'
+import { normalizeNoteRelPath } from './vault-path.js'
 import { buildNoteTarget, NOTE_LINE_FRAGMENT_RE, noteLineAnchor, readVaultSources as readSources, validateNoteRevision } from './navigation.js'
 
 export { buildVaultDeepLinkTarget, formatNoteReferenceId } from './navigation.js'
 
 const isErrnoCode = (err: unknown, code: string): boolean =>
   typeof err === 'object' && err !== null && (err as NodeJS.ErrnoException).code === code
-
-export function stripNonRootTrailingSeparator(targetPath: string, shape: 'posix' | 'win32'): string {
-  if (shape === 'posix') return targetPath === '/' ? '/' : targetPath.replace(/\/+$/, '') || '/'
-  if (targetPath === '\\') return '\\'
-  if (/^[A-Za-z]:[\\/]?$/.test(targetPath)) return `${targetPath[0]!.toUpperCase()}:\\`
-  if (/^\\\\[^\\/]+\\[^\\/]+[\\/]?$/.test(targetPath)) return `${targetPath.replace(/[\\/]+$/, '')}\\`
-  return targetPath.replace(/[\\/]+$/, '') || '\\'
-}
 
 export const crossOsBasename = (rawPath: string): string =>
   rawPath.trim().replace(/[\\/]+$/, '').split(/[\\/]/).filter(Boolean).at(-1) ?? ''
@@ -131,7 +125,7 @@ export function validateAbsoluteDirPathForNode(
       nodeId, path: rawPath, reason: res.reason,
     })
   }
-  return { normalizedPath: stripNonRootTrailingSeparator(res.path, shape), shape }
+  return { normalizedPath: stripNonRootTrailingSep(res.path, shape), shape }
 }
 
 export async function resolveCanonicalPathBestEffort(targetPath: string): Promise<string> {
@@ -152,15 +146,8 @@ export async function resolveCanonicalPathBestEffort(targetPath: string): Promis
   }
 }
 
-export function isCrossOsPathInsideRoot(rootAbs: string, candidateAbs: string, shape: 'posix' | 'win32'): boolean {
-  const rules = pathRulesForShape(shape)
-  const normRoot = stripNonRootTrailingSeparator(rules.normalize(rootAbs), shape)
-  const normCand = stripNonRootTrailingSeparator(rules.normalize(candidateAbs), shape)
-  const r = shape === 'win32' ? normRoot.toLowerCase() : normRoot
-  const c = shape === 'win32' ? normCand.toLowerCase() : normCand
-  const sep = shape === 'win32' ? '\\' : '/'
-  return c === r || c.startsWith(r.endsWith(sep) ? r : `${r}${sep}`)
-}
+const isCrossOsPathInsideRoot = (root: string, candidate: string, shape: 'posix' | 'win32'): boolean =>
+  computeCrossOsPosixRelative(root, candidate, shape) !== undefined
 
 export const vaultsOverlapCrossOs = (a: string, b: string, shape: 'posix' | 'win32'): boolean =>
   isCrossOsPathInsideRoot(a, b, shape) || isCrossOsPathInsideRoot(b, a, shape)
@@ -177,7 +164,7 @@ export async function assertNoVaultOverlapOnNode(
     let existingCanon = resolveCanonical ? await resolveCanonical(existing.nodeId, trimmed).catch(() => undefined) : undefined
     if (existingCanon === undefined) {
       const norm = normalizeTargetPath(trimmed, candidate.shape)
-      existingCanon = stripNonRootTrailingSeparator(norm.ok ? norm.path : pathRulesForShape(candidate.shape).normalize(trimmed), candidate.shape)
+      existingCanon = stripNonRootTrailingSep(norm.ok ? norm.path : pathRulesForShape(candidate.shape).normalize(trimmed), candidate.shape)
     }
     if (vaultsOverlapCrossOs(candidate.canonicalPath, existingCanon, candidate.shape)) {
       throw new HelmxError(
@@ -268,8 +255,8 @@ export async function assertConversationCwdGuard(
       nodeId: targetNodeId, path: targetPath,
     })
   }
-  const normCwd = stripNonRootTrailingSeparator(normCwdRes.path, shape)
-  const normTarget = stripNonRootTrailingSeparator(normTargetRes.path, shape)
+  const normCwd = stripNonRootTrailingSep(normCwdRes.path, shape)
+  const normTarget = stripNonRootTrailingSep(normTargetRes.path, shape)
   if (!isCrossOsPathInsideRoot(normCwd, normTarget, shape)) {
     throw new HelmxError('path_outside_workspace', `path_outside_workspace: '${targetPath}' resolves outside conversation cwd '${normCwd}' on node '${convNodeId}' (Profile.restrictToCwd)`, 403, {
       nodeId: targetNodeId, path: targetPath, cwd: normCwd,

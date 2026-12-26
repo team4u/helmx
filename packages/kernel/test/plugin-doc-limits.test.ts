@@ -9,7 +9,7 @@ import { test } from 'vitest'
 import { HelmxError, type PluginDocHandle, type PluginSessionDocHandle } from '@helmx/protocol'
 import { PLUGIN_DOC_MAX_JSON_BYTES, type PluginHostBackend } from '../src/plugins/index.js'
 import { PluginDocRegistry } from '../src/plugins/doc-registry.js'
-import { createPluginDoctorHost } from '../src/plugins/plugin-doctor-host.js'
+import { createPluginDoctorHost } from '../src/plugins/plugin-host.js'
 import { MemoryDocStore, useTempDir } from './helpers.js'
 import { makeTestPlugin, MemorySessionDocStore, createTestPluginHost } from './helpers/plugin-fixture.js'
 

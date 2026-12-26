@@ -134,7 +134,7 @@ export {
   type NoteTreeNode,
 } from './notes/contracts.js';
 export { parseNoteMarkdown, type ParsedNoteMarkdown } from './notes/note-markdown.js';
-export { normalizeNoteRelPath } from './notes/vault.js';
+export { normalizeNoteRelPath } from './notes/vault-path.js';
 export {
   NOTES_ASSET_DIR,
   NOTES_MAX_ASSET_BYTES,

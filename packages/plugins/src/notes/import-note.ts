@@ -6,6 +6,7 @@ import {
   isAbsoluteTargetPath,
   normalizeTargetPath,
   pathRulesForShape,
+  stripNonRootTrailingSep,
   type HelmxHostApi,
   type ScopedNodeFs,
 } from '@helmx/protocol'
@@ -16,7 +17,6 @@ import {
   assertConversationCwdGuard,
   normalizeNodeIdParam,
   resolveVaultPathShape,
-  stripNonRootTrailingSeparator,
 } from './sources.js'
 import { createVaultNoteWithFs, type RawNoteReadResult } from './vault.js'
 
@@ -121,7 +121,7 @@ export async function readImportNoteSource(
   if (!norm.ok) {
     throw new HelmxError('validation_error', `Invalid sourcePath on node '${targetNodeId}': ${norm.reason}`, 400, { nodeId: targetNodeId, sourcePath: rawSourcePath })
   }
-  const resolvedPath = stripNonRootTrailingSeparator(norm.path, shape)
+  const resolvedPath = stripNonRootTrailingSep(norm.path, shape)
 
   await assertConversationCwdGuard(host, targetNodeId, resolvedPath, context.conversationId, context.signal)
 

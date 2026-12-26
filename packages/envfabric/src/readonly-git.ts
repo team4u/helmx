@@ -6,6 +6,8 @@ import { BACKGROUND_CONTEXT, withAbortSignal } from '@earendil-works/chord/conte
 import type { ExecutionEnv } from '@earendil-works/pi-durable/env'
 import {
   HelmxError,
+  computeCrossOsPosixRelative,
+  stripNonRootTrailingSep,
   normalizeTargetPath,
   pathRulesForShape,
   type HelmxHostReadOnlyGitHistoryApi,
@@ -17,13 +19,11 @@ import {
   type ScopedNodeFs,
 } from '@helmx/protocol'
 import {
-  computeCrossOsPosixRelative,
   isCanonicalInsideRoot,
   joinCanonicalRootAndRel,
   normalizeScopedRelPath,
   resolveTargetShape,
-  stripNonRootTrailingSep,
-} from './scoped-fs.js'
+} from './scoped-path.js'
 
 const GIT_EXEC_TIMEOUT_SEC = 10
 const DEFAULT_HISTORY_LIMIT = 30
