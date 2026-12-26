@@ -925,6 +925,53 @@ test('swarm-unit15: createCollabGroupRuntime appendPost closed-group lock re-che
   assert.equal(Array.from(store.scanPosts(created.id)).length, 2)
 })
 
+test('a rejected cursor commit retains the accepted host request for boot reconciliation', async (t) => {
+  const dir = useTempDir(t, 'helmx-swarm-cursor-fault-')
+  const group = makeGroup({ members: [] })
+  writeGroupFixture(dir, group)
+  const accepted: string[] = []
+  const { runtime } = makeMockCollabRuntime(t, dir, {
+    host: {
+      submitInputGuarded: async (_id: number, _text: string, opts: { requestId: string }) => { accepted.push(opts.requestId) },
+      getConversationSubmission: async (_id: number, id: string) => accepted.includes(id) ? { status: 'queued' } : undefined,
+    },
+  })
+  await runtime.loadAllFromDisk()
+  withSwarmDb(dir, db => db.exec(`CREATE TRIGGER reject_cursor BEFORE UPDATE ON members
+    WHEN json_extract(NEW.json, '$.readCursorSeq') = 1 BEGIN SELECT RAISE(FAIL, 'cursor fault'); END`))
+  await runtime.addMemberWithBrief(group.id, makeMember(), 'deliver once')
+  withSwarmDb(dir, db => db.exec('DROP TRIGGER reject_cursor'))
+  assert.equal(accepted.length, 1)
+  assert.equal(readStoredGroup(dir, group.id).members[0]?.inflightWakeup?.requestId, accepted[0])
+  await runtime.stopAndClear()
+  await runtime.loadAllFromDisk()
+  await runtime.reconcileRecoveredGroups()
+  const member = runtime.getGroup(group.id)!.members[0]!
+  assert.deepEqual([accepted.length, member.readCursorSeq, member.inflightWakeup], [1, 1, undefined])
+})
+
+test('failure settlement and its blocker roll back together and retry after restart', async (t) => {
+  const dir = useTempDir(t, 'helmx-swarm-failure-')
+  const group = makeGroup({ headSeq: 2, members: [makeMember({ readCursorSeq: 1, pendingWakeupSeq: 2, lastWakeTaskSeq: 2 })] })
+  writeGroupFixture(dir, group, [makePost(1), makePost(2)])
+  const { runtime } = makeMockCollabRuntime(t, dir, {
+    readConv: id => makeMockConvSummary(id, dir, id === 11 ? { status: 'error', lastError: 'failed call', completionSeq: 1 } : { status: 'working' }),
+  })
+  await runtime.loadAllFromDisk()
+  withSwarmDb(dir, db => db.exec(`CREATE TRIGGER reject_blocker AFTER INSERT ON posts
+    WHEN NEW.kind = 'blocker' BEGIN SELECT RAISE(FAIL, 'blocker fault'); END`))
+  await assert.rejects(runtime.onMemberTurnSettled({ groupId: group.id, memberName: 'author', memberKey: 'conv:11',
+    conversationId: 11, completionSeq: 1, outcome: 'failed', lastReplySummary: '' }), /blocker fault/)
+  withSwarmDb(dir, db => db.exec('DROP TRIGGER reject_blocker'))
+  assert.equal(readStoredGroup(dir, group.id).members[0]?.lastWakeTaskSeq, 2)
+  assert.equal(runtime.getGroup(group.id)?.members[0]?.pendingWakeupSeq, 2)
+  await runtime.stopAndClear()
+  await runtime.loadAllFromDisk()
+  await runtime.reconcileRecoveredGroups()
+  assert.equal(runtime.getGroup(group.id)?.members[0]?.pendingWakeupSeq, 1)
+  assert.deepEqual([...runtime.scanPosts(group.id, { kind: 'blocker' })].map(p => [p.seq, p.refs]), [[3, [1]]])
+})
+
 test('swarm-unit15b: commit boundary — pre-commit refusal & SQLite failure roll back rows and holds, post-commit release failure keeps committed state, with clean restart', async (t) => {
   const dataDir = useTempDir(t, 'helmx-swarm-commit-boundary-')
   const faults = { manage: 'none' as 'none' | 'acquire' | 'release' }
@@ -1472,7 +1519,6 @@ test('swarm-unit23: guarded 调用透传 expectedStateSeq；遇 409 state_seq_co
   const guardedInputs: Array<{ id: number; guard?: Record<string, unknown> }> = []
   const abortCalls: Array<{ id: number; guard: Record<string, unknown> }> = []
   const reportedErrors: string[] = []
-  const recoveryFailedCalls: string[] = []
   let conflict: 'once' | 'always' | undefined
   const { fakeCtx, fakeCoordinator, dispatcher, healing } = makeHealingHarness(group, convs, posts, {
     reportError: (title) => { reportedErrors.push(title) },
@@ -1492,7 +1538,6 @@ test('swarm-unit23: guarded 调用透传 expectedStateSeq；遇 409 state_seq_co
         if (cur) convs.set(id, { ...cur, status: 'idle' })
       },
     },
-    onWakeupRecoveryFailed: async (_gid, name) => { recoveryFailedCalls.push(name) },
   })
 
   const wake = group.members[0]!, nudge = group.members[1]!
@@ -1509,7 +1554,7 @@ test('swarm-unit23: guarded 调用透传 expectedStateSeq；遇 409 state_seq_co
     assert.deepEqual(guardedInputs, [initial, initial + 1].map(expectedStateSeq => ({ id, guard: { expectedOwnership: 'helmx', expectedStateSeq } })))
     const postsBefore = posts.length
     if (id === 11) {
-      assert.deepEqual([wake.readCursorSeq, wake.wakeupRecovery, recoveryFailedCalls.length, reportedErrors.length], [1, undefined, 0, 0])
+      assert.deepEqual([wake.readCursorSeq, wake.wakeupRecovery, posts.filter(p => p.kind === 'blocker').length, reportedErrors.length], [1, undefined, 0, 0])
       wake.readCursorSeq = 0
       delete wake.lastWakeCompletionSeq
       wake.wakeupRecovery = { toSeq: 1, nextAttempt: 1 }
@@ -1523,7 +1568,7 @@ test('swarm-unit23: guarded 调用透传 expectedStateSeq；遇 409 state_seq_co
     conflict = 'always'
     guardedInputs.length = 0
     await deliver()
-    if (id === 11) assert.deepEqual([guardedInputs.length, wake.readCursorSeq, wake.wakeupRecovery?.exhausted, recoveryFailedCalls.length], [3, 0, undefined, 0])
+    if (id === 11) assert.deepEqual([guardedInputs.length, wake.readCursorSeq, wake.wakeupRecovery?.exhausted, posts.filter(p => p.kind === 'blocker').length], [3, 0, undefined, 0])
     else assert.deepEqual([nudge.lastWakeTaskSeq, nudge.nudgeRecovery?.exhausted, posts.length], [2, undefined, postsBefore])
   }
 

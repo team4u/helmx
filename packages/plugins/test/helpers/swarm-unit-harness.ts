@@ -14,7 +14,7 @@ import { HelmxError, type ConversationSummary, type HelmxPluginContext, type Mod
 import { createMemoryDoc, createProxyMock, makeConversationSummary } from '@helmx/test-kit'
 import { createSwarmDispatchGuard } from '../../src/swarm/actions-group.js'
 import { createCollabGroupRuntime } from '../../src/swarm/group-store.js'
-import type { CollabGroupRuntime, SwarmCoordinator } from '../../src/swarm/contracts.js'
+import type { CollabGroupRuntime, RecordBlocker, SwarmCoordinator } from '../../src/swarm/contracts.js'
 import { createMemberHealing } from '../../src/swarm/member-healing.js'
 import {
   SWARM_PLUGIN_ID, SWARM_SKILL_ID, createSwarmPlugin, resolveSwarmConfig,
@@ -210,6 +210,10 @@ export function makeFakeGroupCoordinator(
   } = {},
 ) {
   const posts = opts.posts ?? []
+  const block: RecordBlocker = (body, refSeq) => {
+    posts.push(makePost(++group.headSeq, { groupId: group.id, from: 'system', to: ['coordinator'],
+      kind: 'blocker', body, refs: refSeq === undefined ? [] : [refSeq] }))
+  }
   return {
     isActive: () => true, isShutdown: () => false,
     getConfig: () => resolveSwarmConfig(opts.config ?? {}),
@@ -232,8 +236,8 @@ export function makeFakeGroupCoordinator(
       admitPost: async <T>(_id: string, _bytes: number, fn: () => Promise<T>): Promise<T> => fn(),
       hasInflightWakeup: () => false, awaitInflightWakeup: async () => {},
       addMemberWithBrief: opts.addMemberWithBrief ?? (async (_gid: string, member: GroupMemberState) => { group.members.push(member); return { post: { seq: 1 } } }),
-      updateGroupMeta: async (_id: string, fn: (draft: CollabGroupRecord) => void | false) => fn(group) !== false,
-      updateMember: fakeMemberUpdate(group),
+      updateGroupMeta: async (_id: string, fn: Parameters<CollabGroupRuntime['updateGroupMeta']>[1]) => await fn(group, block) !== false,
+      updateMember: fakeMemberUpdate(group, block),
       ...(opts.appendPost ? { appendPost: opts.appendPost } : {}),
       afterMemberArchived: async () => {}, syncProjections: () => {}, syncCoordinatorProjection: () => {},
       ...opts.groups,
@@ -241,9 +245,9 @@ export function makeFakeGroupCoordinator(
   } as unknown as SwarmCoordinator
 }
 
-const fakeMemberUpdate = (group: CollabGroupRecord) => async (_id: string, member: Pick<GroupMemberState, 'name' | 'conversationId'>, fn: (m: GroupMemberState) => void | false) => {
+const fakeMemberUpdate = (group: CollabGroupRecord, block: RecordBlocker): CollabGroupRuntime['updateMember'] => async (_id, member, fn) => {
   const target = group.members.find((m) => m.name === member.name && m.conversationId === member.conversationId && m.lifecycle === 'active')
-  return group.status === 'active' && target !== undefined ? fn(target) !== false : false
+  return group.status === 'active' && target !== undefined ? fn(target, block) !== false : false
 }
 
 export function makeHealingHarness(
@@ -253,7 +257,6 @@ export function makeHealingHarness(
   opts: Pick<NonNullable<Parameters<typeof makeFakeGroupCoordinator>[2]>, 'reportError' | 'waitForWorkerSettled'> & {
     host?: FakeSwarmCtxOptions['host']
     resolveMemberLive?: (member: GroupMemberState) => { liveState: 'idle' | 'working' | 'blocked' | 'done' | 'error' | 'missing' }
-    onWakeupRecoveryFailed?: (gid: string, name: string) => Promise<void>
     beforeMemberUpdate?: () => Promise<void>
     updateHeadSeqOnAppend?: boolean
   } = {},
@@ -279,7 +282,6 @@ export function makeHealingHarness(
     reportLockPath: (id) => `lock-report-${id}`, wakeupLockPath: (id, name) => `lock-wake-${id}-${name}`,
     resolveMemberLive: opts.resolveMemberLive ?? (() => ({ liveState: 'idle' })),
     getBusyActiveMemberNames: () => new Set<string>(),
-    onWakeupRecoveryFailed: opts.onWakeupRecoveryFailed,
   })
   return { fakeCtx, fakeCoordinator, dispatcher: healing.dispatcher, healing }
 }

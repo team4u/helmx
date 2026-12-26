@@ -12,7 +12,7 @@ import {
   type CollabGroupRuntime, type GroupMemberState, type MemberLiveSnapshot, type MemberRuntimeKey,
   type SwarmCoordinator,
 } from './contracts.js'
-import { findMemberBrief, synthesizeBoardView, truncateUtf8 } from './board-router.js'
+import { findMemberBrief, synthesizeBoardView } from './board-router.js'
 import { hasUnresolvedTask, reconcileOrphanConversations, reconcileOrphanWorktreeHolds } from './recovery.js'
 import { isIgnorableWorktreeError, releaseWorktreeHold } from './worktree-bridge.js'
 import { createBoardProjections } from './projections.js'
@@ -238,18 +238,35 @@ export function createCollabGroupRuntime(ctx: HelmxPluginContext, getCoordinator
     }, bytes)
 
   const updateGroupMeta: CollabGroupRuntime['updateGroupMeta'] = async (id, update) => {
+    let notify = false
     const saved = await withGroup(assertGroupId(id), async (current) => {
-      const draft = structuredClone(current)
-      if ((await update(draft)) !== false) return persistLocked(draft)
+      let draft = structuredClone(current)
+      const blockers: AppendPostDraft[] = []
+      if (await update(draft, (body, refSeq, options) => {
+        blockers.push({ from: 'system', to: ['coordinator'], resolvedTargets: ['coordinator'], kind: 'blocker',
+          wake: true, body, refs: refSeq === undefined ? [] : [refSeq] })
+        if (!options?.deferDelivery) notify = true
+      }) === false) return
+      // Recovery must never see a cleared task without the alert explaining its failure.
+      const posts = blockers.map(blocker => {
+        if (draft.status !== 'active') throw groupClosedError(id, '已结单，无法追加告警')
+        const transition = buildAppendPostTransition(draft, blocker, getCoordinator().getConfig().maxPeerHopsWithoutCoordinator, redactObject)
+        draft = transition.nextGroup
+        return transition.post
+      })
+      return persistLocked(draft, posts)
     })
-    if (saved) syncCoordinatorProjectionSafely(saved.coordinatorConversationId, { syncIndex: true })
+    if (saved) {
+      syncCoordinatorProjectionSafely(saved.coordinatorConversationId, { syncIndex: true })
+      if (notify && dispatcher.canFlushPendingReport(saved)) void dispatcher.scheduleCoordinatorReport(id, COORDINATOR_BATCH_WINDOW_MS)
+    }
     return saved !== undefined
   }
 
-  const updateMember: CollabGroupRuntime['updateMember'] = (groupId, member, update) => updateGroupMeta(groupId, (group) => {
+  const updateMember: CollabGroupRuntime['updateMember'] = (groupId, member, update) => updateGroupMeta(groupId, (group, block) => {
     if (group.status !== 'active') return false
     const target = group.members.find((m) => m.name === member.name && m.conversationId === member.conversationId && m.lifecycle === 'active')
-    return target ? update(target) : false
+    return target ? update(target, block) : false
   })
 
   const acknowledgeArchivedWorkerErrors = async (groupId: string): Promise<void> => {
@@ -328,12 +345,6 @@ export function createCollabGroupRuntime(ctx: HelmxPluginContext, getCoordinator
     reportLockPath: (id) => lockKey(id, 'report'),
     wakeupLockPath: (id, name) => lockKey(id, `wakeup-${name}`),
     resolveMemberLive, getBusyActiveMemberNames,
-    onWakeupRecoveryFailed: async (groupId, memberName, fromSeq, toSeq, err) => {
-      await appendPost(groupId, {
-        from: 'system', to: ['coordinator'], resolvedTargets: ['coordinator'], wake: true, kind: 'blocker', refs: [toSeq],
-        body: `Member @${memberName} wakeup recovery retry (#${fromSeq}..#${toSeq}) failed: ${truncateUtf8(ctx.host.redact(errorMessageOf(err)), 4096)}`,
-      })
-    },
   })
 
   const { dispatcher } = healing

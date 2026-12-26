@@ -1,6 +1,7 @@
 /**
  * builtin:swarm worker wakeup delivery & micro-batched coordinator report dispatcher.
  */
+import { errorMessageOf } from '../shared-helpers.js'
 import { taskWait } from '../task-lifetime.js'
 import { setImmediate as retryAfterIo } from 'node:timers/promises'
 import type { ScanPosts } from './board-storage.js'
@@ -14,7 +15,7 @@ import {
 } from './contracts.js'
 import {
   buildReceiptPostSnapshots, findIdleCatchupAnchorPost, formatCoordinatorReportEnvelope, formatWorkerWakeupEnvelope,
-  shouldFlushCoordinatorReport, summarizeDelivery,
+  shouldFlushCoordinatorReport, summarizeDelivery, truncateUtf8,
 } from './board-router.js'
 import { advanceWakeCursor, clearWakeLatch, completeCoordinatorReport, isWakeCompletionLatchInFlight, noteWakeLatch, submitWorkerInput } from './recovery.js'
 
@@ -26,7 +27,6 @@ export interface WakeDispatcherPorts {
   readonly reportLockPath: (groupId: string) => string; readonly wakeupLockPath: (groupId: string, memberName: string) => string
   readonly resolveMemberLive: (member: GroupMemberState) => MemberLiveSnapshot
   readonly getBusyActiveMemberNames: (group: CollabGroupRecord, excludeMemberKey?: MemberRuntimeKey) => Set<string>
-  readonly onWakeupRecoveryFailed?: (groupId: string, memberName: string, fromSeq: number, toSeq: number, err: unknown) => Promise<void>
 }
 
 const recoveryAttemptFor = (recovery: { toSeq: number; nextAttempt: number; exhausted?: boolean } | undefined, toSeq: number): number =>
@@ -119,30 +119,32 @@ export function createWakeDispatcher(ports: WakeDispatcherPorts) {
           renderer: BOARD_WAKEUP_RENDERER, groupId, workerName: memberName, fromSeq, toSeq, postCount: selected.count, posts: receipt.posts,
           ...(receipt.truncatedPostsCount > 0 ? { truncatedPostsCount: receipt.truncatedPostsCount } : {}),
         })
-        await ports.updateMember(groupId, member, (t) => {
-          if (t.inflightWakeup?.requestId !== requestId) return false
-          advanceWakeCursor(t, toSeq, selected.actionableSeq)
-          noteWakeLatch(t, intent)
-          delete t.inflightWakeup
-        })
       } catch (err) {
         const teardown = isLifecycleTeardownError(err), casConflict = isStateSeqConflictError(err)
-        await ports.updateMember(groupId, member, (t) => {
+        await ports.updateMember(groupId, member, (t, block) => {
           if (t.inflightWakeup?.requestId !== requestId) return false
           delete t.inflightWakeup
           clearWakeLatch(t, { lastWakeCompletionSeq: baseCompletionSeq, lastWakeRequestId: requestId })
-          if (!teardown && !casConflict && attempt > 0) t.wakeupRecovery = { toSeq, nextAttempt: attempt, exhausted: true }
+          if (!teardown && !casConflict && attempt > 0) {
+            t.wakeupRecovery = { toSeq, nextAttempt: attempt, exhausted: true }
+            block(`Member @${memberName} wakeup recovery retry (#${fromSeq}..#${toSeq}) failed: ${truncateUtf8(ports.ctx.host.redact(errorMessageOf(err)), 4096)}`, toSeq)
+          }
         }).catch(() => {})
         if (!teardown && casConflict) {
           if (ports.isAlive() && casConflictCount < MAX_STATE_SEQ_CONFLICT_RETRIES) return 'cas_retry'
           coord.reportError(`协作组 ${groupId} 成员 @${memberName} 唤醒投递状态水位冲突`, err)
           return
         }
-        if (!teardown) {
-          coord.reportError(`协作组 ${groupId} 成员 @${memberName} 唤醒投递失败`, err)
-          if (attempt > 0) await ports.onWakeupRecoveryFailed?.(groupId, memberName, fromSeq, toSeq, err).catch(() => {})
-        }
+        if (!teardown) coord.reportError(`协作组 ${groupId} 成员 @${memberName} 唤醒投递失败`, err)
+        return
       }
+      // A failed cursor commit after host acceptance must leave the request ID for recovery.
+      await ports.updateMember(groupId, member, (t) => {
+        if (t.inflightWakeup?.requestId !== requestId) return false
+        advanceWakeCursor(t, toSeq, selected.actionableSeq)
+        noteWakeLatch(t, intent)
+        delete t.inflightWakeup
+      })
     })
   }
 
@@ -232,10 +234,6 @@ export function createWakeDispatcher(ports: WakeDispatcherPorts) {
             ...(isIdleCatchup ? { idleCatchup: true } : {}),
           },
         })
-        await ports.updateGroupMeta(groupId, (d) => {
-          if (d.inflightReport?.requestId !== requestId) return false
-          completeCoordinatorReport(d, intent)
-        })
       } catch (err) {
         const teardown = isLifecycleTeardownError(err)
         if (lastCoordReportCompletionSeq.get(groupId) === baseCompletionSeq) lastCoordReportCompletionSeq.delete(groupId)
@@ -245,7 +243,12 @@ export function createWakeDispatcher(ports: WakeDispatcherPorts) {
           if (!teardown && attempt > 0) d.reportRecovery = { toSeq, nextAttempt: attempt, exhausted: true }
         }).catch(() => {})
         if (!teardown) coord.reportError(`协作组 ${groupId} 主控汇总投递失败`, err)
+        return
       }
+      await ports.updateGroupMeta(groupId, (d) => {
+        if (d.inflightReport?.requestId !== requestId) return false
+        completeCoordinatorReport(d, intent)
+      })
     })
   }
 

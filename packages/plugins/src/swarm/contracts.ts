@@ -90,6 +90,8 @@ export interface MemberTurnSettledInput {
   conversationId: number; completionSeq: number; outcome: TurnOutcome; error?: string; lastReplySummary: string
 }
 
+export type RecordBlocker = (body: string, refSeq?: number, options?: { deferDelivery?: boolean }) => void
+
 export interface CollabGroupRuntime {
   hydrateFromDisk(): Promise<void>
   collectRecoveryNodeIds(): Set<string>
@@ -129,8 +131,8 @@ export interface CollabGroupRuntime {
     options?: { wake?: boolean },
   ): Promise<{ group: CollabGroupRecord; member: GroupMemberState; post: BoardPost }>
   appendPost(groupId: string, draft: AppendPostDraft): Promise<BoardPost>
-  updateGroupMeta(groupId: string, fn: (group: CollabGroupRecord) => MaybePromise<void | false>): Promise<boolean>
-  updateMember(groupId: string, member: Pick<GroupMemberState, 'name' | 'conversationId'>, fn: (member: GroupMemberState) => void | false): Promise<boolean>
+  updateGroupMeta(groupId: string, fn: (group: CollabGroupRecord, block: RecordBlocker) => MaybePromise<void | false>): Promise<boolean>
+  updateMember(groupId: string, member: Pick<GroupMemberState, 'name' | 'conversationId'>, fn: (member: GroupMemberState, block: RecordBlocker) => void | false): Promise<boolean>
   onMemberTurnSettled(input: MemberTurnSettledInput): Promise<void>
   onCoordinatorTurnSettled(conversationId: number): Promise<void>
   hasInflightWakeup(groupId: string, memberName: string): boolean
