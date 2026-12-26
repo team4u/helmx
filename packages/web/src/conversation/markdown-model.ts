@@ -8,32 +8,6 @@ import {
 export { allocateHeadingSlug, extractMdastHeadingText, slugifyMarkdownHeading }
 
 export interface AstHeadingInfo { level: number; text: string; line: number; headingIndex: number }
-export interface BlockHeadingStats { headingCount: number; baseSlugs: string[] }
-
-export function encodeHeadingSlugSeed(occurrences: ReadonlyMap<string, number>, blockBaseSlugs: readonly string[]): string {
-  if (occurrences.size === 0 || blockBaseSlugs.length === 0) return ''
-  const uniqueBases = new Set(blockBaseSlugs)
-  const entries: string[] = []
-  for (const [key, count] of occurrences.entries()) {
-    let relevant = uniqueBases.has(key)
-    if (!relevant) for (const base of uniqueBases) if (key.startsWith(`${base}-`)) { relevant = true; break }
-    if (relevant) entries.push(`${encodeURIComponent(key)}=${count}`)
-  }
-  return entries.join('&')
-}
-
-function decodeHeadingSlugSeed(seed: string | undefined): Map<string, number> {
-  const occ = new Map<string, number>()
-  if (!seed) return occ
-  for (const pair of seed.split('&')) {
-    const eq = pair.indexOf('=')
-    if (eq <= 0) continue
-    const key = decodeURIComponent(pair.slice(0, eq))
-    const count = Number.parseInt(pair.slice(eq + 1), 10)
-    if (key !== '' && Number.isFinite(count) && count > 0) occ.set(key, count)
-  }
-  return occ
-}
 
 const TRAILING_NEWLINE_RE = /\r?\n$/
 const BR_HTML_ONLY_RE = /^<br\s*\/?\s*>$/i
@@ -130,38 +104,25 @@ export function rehypeMarkdownSourcePositions({ lineOffset = 0 }: { lineOffset?:
   }
 }
 
-export interface HeadingIndicesOptions { offset?: number }
-export function remarkHeadingIndices(options?: HeadingIndicesOptions) {
-  const offset = options?.offset ?? 0
-  return (tree: unknown): void => {
-    let idx = offset
-    const visit = (node: MarkdownAstNode): void => {
-      if (node.type === 'heading') {
-        node.data ??= {}
-        node.data.hProperties = { ...node.data.hProperties, 'data-heading-index': idx++ }
-      }
-      for (const child of node.children ?? []) visit(child)
-    }
-    visit(tree as MarkdownAstNode)
-  }
+function visitHeadings(node: MarkdownAstNode, visit: (heading: MarkdownAstNode) => void) {
+  if (node.type === 'heading') visit(node)
+  for (const child of node.children ?? []) visitHeadings(child, visit)
 }
 
-export interface HeadingSlugsOptions { slugSeed?: string }
-export function remarkHeadingSlugs(options?: HeadingSlugsOptions) {
-  const seed = options?.slugSeed
+function headingBase(node: MarkdownAstNode) {
+  return node.depth && node.depth >= 1 && node.depth <= 6 ? slugifyMarkdownHeading(extractMdastHeadingText(node)) : ''
+}
+
+export function remarkHeadingIndices({ offset = 0, ids }: { offset?: number; ids?: readonly string[] } = {}) {
   return (tree: unknown): void => {
-    const occ = decodeHeadingSlugSeed(seed)
-    const visit = (node: MarkdownAstNode): void => {
-      if (node.type === 'heading' && node.depth !== undefined && node.depth >= 1 && node.depth <= 6) {
-        const base = slugifyMarkdownHeading(extractMdastHeadingText(node))
-        if (base !== '') {
-          node.data ??= {}
-          node.data.hProperties = { ...node.data.hProperties, id: allocateHeadingSlug(base, occ) }
-        }
-      }
-      for (const child of node.children ?? []) visit(child)
-    }
-    visit(tree as MarkdownAstNode)
+    const occurrences = new Map<string, number>()
+    let index = 0
+    visitHeadings(tree as MarkdownAstNode, node => {
+      const base = ids ? undefined : headingBase(node)
+      const id = ids?.[index] ?? (base && allocateHeadingSlug(base, occurrences))
+      node.data ??= {}
+      node.data.hProperties = { ...node.data.hProperties, 'data-heading-index': offset + index++, ...(id && { id }) }
+    })
   }
 }
 
@@ -172,13 +133,10 @@ export function extractAstHeadings(source: string): ReadonlyArray<AstHeadingInfo
   const cached = astHeadingCache.get(source)
   if (cached !== undefined) return cached
   const out: AstHeadingInfo[] = []
-  const visit = (node: MarkdownAstNode): void => {
-    if (node.type === 'heading' && node.depth !== undefined) {
-      out.push({ level: node.depth, text: extractMdastHeadingText(node), line: node.position?.start?.line ?? 1, headingIndex: out.length })
-    }
-    for (const child of node.children ?? []) visit(child)
-  }
-  visit(parseMarkdownAst(source))
+  visitHeadings(parseMarkdownAst(source), node => {
+    if (node.depth === undefined) return
+    out.push({ level: node.depth, text: extractMdastHeadingText(node), line: node.position?.start?.line ?? 1, headingIndex: out.length })
+  })
   if (astHeadingCache.size >= 256) {
     const oldest = astHeadingCache.keys().next().value
     if (oldest !== undefined) astHeadingCache.delete(oldest)
@@ -187,20 +145,35 @@ export function extractAstHeadings(source: string): ReadonlyArray<AstHeadingInfo
   return out
 }
 
-export function extractBlockHeadingStats(source: string): BlockHeadingStats {
-  if (source === '') return { headingCount: 0, baseSlugs: [] }
-  let headingCount = 0
-  const baseSlugs: string[] = []
-  const visit = (node: MarkdownAstNode): void => {
-    if (node.type === 'heading' && node.depth !== undefined && node.depth >= 1 && node.depth <= 6) {
-      headingCount += 1
-      const base = slugifyMarkdownHeading(extractMdastHeadingText(node))
-      if (base !== '') baseSlugs.push(base)
+export interface StreamingBlock {
+  source: string
+  offset: number
+  bases?: string[]
+  ids?: string[]
+}
+
+// Only the unchanged prefix can reuse its assigned IDs. A rewritten heading can shift every later suffix.
+export function streamingBlocks(text: string, previous: readonly StreamingBlock[]): StreamingBlock[] {
+  const occurrences = new Map<string, number>()
+  let offset = 0, unchanged = true
+  return splitStreamingMarkdownBlocks(text).map((source, index, blocks) => {
+    const cached = previous[index]
+    unchanged &&= cached?.source === source
+    if (unchanged && cached?.bases) {
+      for (const base of cached.bases) if (base) allocateHeadingSlug(base, occurrences)
+      offset += cached.bases.length
+      return cached
     }
-    for (const child of node.children ?? []) visit(child)
-  }
-  visit(parseMarkdownAst(source))
-  return { headingCount, baseSlugs }
+    // With no preceding slugs the growing tail can allocate its IDs directly in remark.
+    if (index === blocks.length - 1 && occurrences.size === 0) return { source, offset }
+    // Do not retain a new global AST cache key for every token of the growing tail.
+    const bases: string[] = []
+    visitHeadings(parseMarkdownAst(source), node => bases.push(headingBase(node)))
+    const ids = bases.map(base => base && allocateHeadingSlug(base, occurrences))
+    const block = { source, offset, bases, ids }
+    offset += bases.length
+    return block
+  })
 }
 
 const CONTAINER_PREFIX_RE = /^(?:>|[ \t]+|(?:[-*+]|\d{1,9}[.)])[ \t])/

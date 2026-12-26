@@ -1,7 +1,7 @@
 /** Pure turn-level touched-file aggregator (plain .ts, zero React/DOM deps). */
 import type { ToolEditDiff } from '@helmx/protocol/browser'
 import { checkEditToolResult } from './edit-diff-model.js'
-import type { AssistantTurn, ToolTrace } from './timeline-model.js'
+import { turnTools, type AssistantTurn } from './timeline-model.js'
 import { firstChangedDiffLine, inputPathOf, writeBodyData } from './tool-body-model.js'
 import { isOutsideCwdPath, resolveWorkspaceFileRef, type WorkspaceConversationNode } from './workspace-file-url.js'
 
@@ -46,98 +46,60 @@ export function splitFilePathParts(path: string): { fileName: string; dirPath: s
  */
 export function computeCompactFileLabels(paths: ReadonlyArray<string>): string[] {
   const segmentsList = paths.map((raw) => raw.replace(/\\/g, '/').split('/').filter(Boolean))
-  const depths = paths.map(() => 1)
-  const labelAt = (i: number): string => {
-    const segs = segmentsList[i]!
-    if (segs.length === 0) return paths[i]!
-    return segs.slice(-depths[i]!).join('/')
-  }
-
-  for (let changed = true; changed;) {
-    changed = false
-    const groups = new Map<string, number[]>()
-    for (let i = 0; i < paths.length; i++) {
-      const label = labelAt(i)
-      const list = groups.get(label)
-      if (list) list.push(i)
-      else groups.set(label, [i])
+  const labels = segmentsList.map((parts, i) => parts.at(-1) ?? paths[i]!)
+  for (let depth = 2; ; depth++) {
+    const duplicates = new Set<string>()
+    const seen = new Set<string>()
+    for (const label of labels) {
+      if (seen.has(label)) duplicates.add(label)
+      seen.add(label)
     }
-    for (const indices of groups.values()) {
-      if (indices.length < 2) continue
-      for (const i of indices) {
-        if (depths[i]! < segmentsList[i]!.length) {
-          depths[i] = depths[i]! + 1
-          changed = true
-        }
-      }
+    let changed = false
+    for (const [i, parts] of segmentsList.entries()) {
+      if (depth > parts.length || !duplicates.has(labels[i]!)) continue
+      labels[i] = parts.slice(-depth).join('/')
+      changed = true
     }
+    if (!changed) return labels
   }
-
-  return paths.map((_, i) => labelAt(i))
 }
 
 export function extractTurnTouchedFiles(turn: AssistantTurn, opts: ExtractTurnTouchedFilesOptions): TurnTouchedFile[] {
-  const tools: ToolTrace[] = []
-  for (const seg of turn.segments) {
-    if (seg.kind === 'tool') tools.push(seg.tool)
-    else if (seg.kind === 'step-group') for (const s of seg.steps) if (s.kind === 'tool') tools.push(s.tool)
-  }
-
   const byKey = new Map<string, {
     conversationId: number; path: string; kind: 'edit' | 'write'
     addedLines?: number; removedLines?: number; lineCount?: number; startLine?: number; artifactId?: string; edits?: TurnTouchedFileEdit[]
   }>()
-
-  for (const tool of tools) {
+  for (const tool of turnTools(turn.segments)) {
     if (tool.status !== 'done' || tool.isError || (tool.toolName !== 'edit' && tool.toolName !== 'write')) continue
-    let rawPath: string | undefined, addedLines: number | undefined, removedLines: number | undefined, lineCount: number | undefined, startLine: number | undefined, editRecord: TurnTouchedFileEdit | undefined
-    if (tool.toolName === 'edit') {
-      const checked = checkEditToolResult(tool.presentationMeta)
-      if (checked.ok && checked.value.replaced === false) continue
-      if (checked.ok) {
-        rawPath = checked.value.path
-        addedLines = checked.value.diff.addedLines
-        removedLines = checked.value.diff.removedLines
-        startLine = firstChangedDiffLine(checked.value.diff)
-        editRecord = { diff: checked.value.diff, ...(startLine !== undefined ? { startLine } : {}) }
-      } else rawPath = inputPathOf(tool.input)
-    } else {
-      const data = writeBodyData(tool)
-      rawPath = data.path
-      lineCount = data.lineCount
-    }
-    if (!rawPath?.trim()) continue
-    const resolved = resolveWorkspaceFileRef(rawPath, { conversationId: opts.conversationId, conversationCwd: opts.conversationCwd, treeWorkspaces: opts.treeWorkspaces, scope: 'node' })
+    const edit = tool.toolName === 'edit' ? checkEditToolResult(tool.presentationMeta) : undefined
+    if (edit?.ok && !edit.value.replaced) continue
+    const path = edit?.ok ? edit.value.path : inputPathOf(tool.input)
+    if (!path?.trim()) continue
+    const resolved = resolveWorkspaceFileRef(path, { ...opts, scope: 'node' })
     if (!resolved) continue
     const key = `${resolved.conversationId}:${resolved.path}`
-    const existing = byKey.get(key)
-    if (!existing) {
-      byKey.set(key, {
-        conversationId: resolved.conversationId, path: resolved.path, kind: tool.toolName,
-        ...(addedLines !== undefined ? { addedLines } : {}), ...(removedLines !== undefined ? { removedLines } : {}),
-        ...(lineCount !== undefined ? { lineCount } : {}), ...(startLine !== undefined ? { startLine } : {}),
-        ...(tool.artifactRef !== undefined ? { artifactId: tool.artifactRef } : {}),
-        ...(editRecord ? { edits: [editRecord] } : {}),
-      })
-      continue
+    const previous = byKey.get(key)
+    const file: NonNullable<typeof previous> = previous ?? {
+      conversationId: resolved.conversationId, path: resolved.path, kind: tool.toolName,
     }
-    if (tool.toolName === 'edit') {
-      if (addedLines !== undefined) existing.addedLines = (existing.addedLines ?? 0) + addedLines
-      if (removedLines !== undefined) existing.removedLines = (existing.removedLines ?? 0) + removedLines
-      if (startLine !== undefined) existing.startLine = startLine
-      if (editRecord) existing.edits = existing.edits ? [...existing.edits, editRecord] : [editRecord]
-    } else {
-      existing.kind = 'write'
-      if (lineCount !== undefined) existing.lineCount = lineCount
-      existing.addedLines = existing.removedLines = existing.startLine = existing.edits = undefined
+    if (tool.toolName === 'write') {
+      file.kind = 'write'
+      const { lineCount } = writeBodyData(tool)
+      if (lineCount !== undefined) file.lineCount = lineCount
+      if (previous) file.addedLines = file.removedLines = file.startLine = file.edits = undefined
+    } else if (edit?.ok) {
+      const { diff } = edit.value
+      file.addedLines = (file.addedLines ?? 0) + diff.addedLines
+      file.removedLines = (file.removedLines ?? 0) + diff.removedLines
+      const startLine = firstChangedDiffLine(diff)
+      if (startLine !== undefined) file.startLine = startLine
+      file.edits ??= []
+      file.edits.push(startLine === undefined ? { diff } : { diff, startLine })
     }
-    if (tool.artifactRef !== undefined) existing.artifactId = tool.artifactRef
+    if (tool.artifactRef !== undefined) file.artifactId = tool.artifactRef
+    byKey.set(key, file)
   }
-
-  return Array.from(byKey.values(), (e) => ({
-    ...e,
-    displayPath: formatCompactFilePath(e.path),
-    outsideCwd: isOutsideCwdPath(e.path),
-    ...(e.edits?.length ? { edits: e.edits } : { edits: undefined }),
+  return Array.from(byKey.values(), file => ({
+    ...file, displayPath: formatCompactFilePath(file.path), outsideCwd: isOutsideCwdPath(file.path), edits: file.edits,
   }))
 }

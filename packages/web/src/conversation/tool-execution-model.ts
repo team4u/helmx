@@ -2,14 +2,14 @@
 import type { ConversationLive, ToolViewSpec } from '@helmx/protocol/browser'
 import type { WebMessageTranslator } from '../i18n/catalog.js'
 import { checkEditToolResult } from './edit-diff-model.js'
-import { isStringRecord, toolAnswerPlacement, toolStatusIcon, toolSummaryText, unionDurationMs, type AssistantSegment, type AssistantTurn, type FoldableStep, type ToolTrace, type TimelineItem } from './timeline-model.js'
+import { isStringRecord, toolAnswerPlacement, toolStatusIcon, toolSummaryText, ToolTiming, type AssistantSegment, type AssistantTurn, type FoldableStep, type ToolTrace, type TimelineItem } from './timeline-model.js'
 import { summarizeStepGroup, type StepGroupSummary } from './tool-body-model.js'
 import { formatCompactFilePath, type TurnTouchedFile } from './turn-touched-files.js'
 
 const MAX_TARGETS_PREVIEW = 3
 const nonEmpty = (v: unknown): string | undefined => (typeof v === 'string' && v.trim() !== '' ? v.trim() : undefined)
 const firstLine = (s: string): string => s.split(/\r?\n/, 1)[0]?.trim() ?? ''
-const isToolFailed = (t: ToolTrace): boolean => t.isError || t.status === 'error'
+export const isToolFailed = (t: ToolTrace): boolean => t.isError || t.status === 'error'
 
 export function extractToolTargetLabel(tool: ToolTrace): string {
   const input = isStringRecord(tool.input) ? tool.input : undefined
@@ -41,8 +41,8 @@ export interface ToolCollectionSummary {
 }
 
 export function summarizeToolCollection(tools: ReadonlyArray<ToolTrace>): ToolCollectionSummary {
-  let doneCount = 0, errorCount = 0, runningCount = 0, unknownCount = 0, cumulativeMs = 0, hasUnanchored = false, diffAdd = 0, diffDel = 0, hasDiff = false
-  const intervals: Array<readonly [number, number]> = []
+  let doneCount = 0, errorCount = 0, runningCount = 0, unknownCount = 0
+  const timing = new ToolTiming()
   const breakdown = new Map<string, { count: number; errorCount: number; runningCount: number }>()
   const runTargets: string[] = [], settledTargets: string[] = [], seenTargets = new Set<string>()
 
@@ -57,23 +57,15 @@ export function summarizeToolCollection(tools: ReadonlyArray<ToolTrace>): ToolCo
     b.count++; if (failed) b.errorCount++; if (running) b.runningCount++
     breakdown.set(tool.toolName, b)
 
-    const d = tool.durationMs
-    if (typeof d === 'number' && Number.isFinite(d) && d > 0) {
-      cumulativeMs += d
-      if (typeof tool.endedAt === 'number' && Number.isFinite(tool.endedAt) && tool.endedAt > 0) intervals.push([tool.endedAt - d, tool.endedAt])
-      else hasUnanchored = true
-    }
-    if (tool.toolName === 'edit' && tool.status === 'done' && !tool.isError) {
-      const checked = checkEditToolResult(tool.presentationMeta)
-      if (checked.ok && checked.value.replaced) { hasDiff = true; diffAdd += checked.value.diff.addedLines; diffDel += checked.value.diff.removedLines }
-    }
+    timing.record(tool.durationMs, tool.endedAt)
     const target = extractToolTargetLabel(tool)
     if (target && !seenTargets.has(target)) {
       seenTargets.add(target)
       ;(running ? runTargets : settledTargets).push(target)
     }
   }
-  const wallMs = !hasUnanchored ? unionDurationMs(intervals) : undefined
+  const wallMs = timing.wall
+  const cumulativeMs = timing.total ?? 0
   // 运行中目标在前表达真实进度；已结算目标按出现顺序排列，失败目标不插队、不被点名。
   const ordered = [...runTargets, ...settledTargets]
   const shown = ordered.slice(0, MAX_TARGETS_PREVIEW)
@@ -87,7 +79,7 @@ export function summarizeToolCollection(tools: ReadonlyArray<ToolTrace>): ToolCo
     isParallel: runningCount >= 2 || (wallMs !== undefined && cumulativeMs > wallMs),
     ...(cumulativeMs > 0 ? { cumulativeDurationMs: cumulativeMs } : {}),
     ...(wallMs !== undefined ? { wallDurationMs: wallMs } : {}),
-    ...(hasDiff ? { diffAddedLines: diffAdd, diffRemovedLines: diffDel } : {}),
+    ...appliedDiffTotals(tools),
     toolBreakdown: Array.from(breakdown.entries(), ([toolName, c]) => ({ toolName, ...c })),
     targetsPreview: shown.length > 0 ? (hidden > 0 ? `${shown.join(', ')} (+${hidden})` : shown.join(', ')) : '',
   }
@@ -252,18 +244,30 @@ export function selectConversationActivity(turn: AssistantTurn | undefined, live
   return { kind: 'generating' }
 }
 
+function appliedDiffTotals(tools: readonly ToolTrace[]) {
+  let totals: { diffAddedLines: number; diffRemovedLines: number } | undefined
+  for (const tool of tools) {
+    if (tool.toolName !== 'edit' || tool.status !== 'done' || tool.isError) continue
+    const checked = checkEditToolResult(tool.presentationMeta)
+    if (!checked.ok || !checked.value.replaced) continue
+    totals ??= { diffAddedLines: 0, diffRemovedLines: 0 }
+    totals.diffAddedLines += checked.value.diff.addedLines
+    totals.diffRemovedLines += checked.value.diff.removedLines
+  }
+  return totals
+}
+
 export interface StepGroupDescription {
   readonly title: string
   readonly stepSummary: StepGroupSummary
-  readonly toolSummary: ToolCollectionSummary
+  readonly diff?: { diffAddedLines: number; diffRemovedLines: number }
 }
 
 export function describeStepGroup(steps: ReadonlyArray<FoldableStep>, t: WebMessageTranslator): StepGroupDescription {
   const stepSummary = summarizeStepGroup(steps)
-  const tools = steps.flatMap((step) => step.kind === 'tool' ? [step.tool] : [])
-  const toolSummary = summarizeToolCollection(tools)
-  const title = t(tools.length === 0 ? 'conv.thinking.steps' : 'conv.thinking.exec', { count: steps.length })
-  return { title, stepSummary, toolSummary }
+  const edits = steps.flatMap(step => step.kind === 'tool' && step.tool.toolName === 'edit' ? [step.tool] : [])
+  const title = t(stepSummary.toolCount ? 'conv.thinking.exec' : 'conv.thinking.steps', { count: steps.length })
+  return { title, stepSummary, diff: appliedDiffTotals(edits) }
 }
 
 export interface TurnTouchedFilesAggregate {

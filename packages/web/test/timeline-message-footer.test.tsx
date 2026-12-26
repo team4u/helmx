@@ -12,7 +12,7 @@ import { actPointerDown, clickMenuItem, findByRole, getByRole, openMenuAndClick,
 import { makeAssistantEntry, makeAsk, makeConversation, makeTestStore, makeUserEntry } from './helpers/fixtures.js'
 
 const { HostStoreProviders } = await import('./helpers/host-store.js')
-const { TimelineFixture: ConversationTimeline } = await import('./helpers/timeline-fixture.js')
+const { timelineTree: tree } = await import('./helpers/timeline-tree.js')
 const { TimelineHumanMessage } = await import('../src/conversation/TimelineHumanMessage.js')
 const { selectModelTagTurnKeys } = await import('../src/conversation/timeline-message-meta.js')
 const { buildTimelineItems } = await import('../src/conversation/timeline-model.js')
@@ -30,8 +30,6 @@ const twoTurns = () => [
   humanAt(1, '第一问', T0 - 5_000), aiEntry(2, '第一答', { at: T0, durationMs: 3_200, model: 'glm-4.6' }),
   humanAt(3, '第二问', T0 + 60_000), aiEntry(4, '第二答', { at: T0 + 61_500, durationMs: 1_500, model: 'glm-4.6' }),
 ]
-const tree = (c: ConversationSummary, entries: ConversationEntry[], storeOverrides: Parameters<typeof makeTestStore>[0] = {}) =>
-  e(HostStoreProviders, { value: makeTestStore({ conversations: [c], ...storeOverrides }) }, e(ConversationTimeline, { conversation: c, detailEntries: entries, onRequestEdit: () => {} }))
 const turnBlocks = (host: ParentNode) => [...host.querySelectorAll<HTMLElement>('.msg-ai-block')]
 const menuLabels = () => queryAllByRole(document.body, 'menuitem').map((el) => (el.querySelector('.helmx-dropdown-item-label')?.textContent ?? el.textContent ?? '').trim())
 const moreTrigger = (scope: Element) => scope.querySelector<HTMLButtonElement>('.msg-more-trigger')!

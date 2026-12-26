@@ -17,7 +17,6 @@ import {
   buildToolViewProps,
   toolAnswerPlacement,
   toolRowView,
-  toolSummaryText,
   type FoldableStep,
   type ProcessShortcutCommand,
   type ToolTrace,
@@ -48,12 +47,12 @@ function renderToolElapsed(tool: ToolTrace): ReactNode {
     ? <RunningElapsed startedAt={startedAt} /> : undefined
 }
 
-function renderDiffStatsBadge(added: number | undefined, removed: number | undefined, title: string): ReactNode {
-  if (added === undefined && removed === undefined) return undefined
+function renderStats(added: number | undefined, removed: number | undefined, title: string, text?: string): ReactNode {
   return (
     <span className="trace-row-stats" title={title}>
-      {removed !== undefined && removed > 0 ? <span className="trace-row-stats-remove">−{removed}</span> : null}
-      {added !== undefined && added > 0 ? <span className="trace-row-stats-add">+{added}</span> : null}
+      {removed !== undefined && <span className="trace-row-stats-remove">−{removed}</span>}
+      {added !== undefined && <span className="trace-row-stats-add">+{added}</span>}
+      {text !== undefined && <span className="trace-row-stats-text">{text}</span>}
     </span>
   )
 }
@@ -88,6 +87,18 @@ const ASK_OUTCOME_BADGE: Partial<Record<AskUserToolOutcome, { key: 'conv.ask.rep
   superseded: { key: 'conv.ask.outcomeSuperseded', tone: 'neutral' },
 }
 
+function tracePresentation(tool: ToolTrace, t: WebMessageTranslator) {
+  const line = toolLinePresentation(tool)
+  const question = tool.toolName === 'ask_user' && !toolRowView(tool)
+  const ask = question ? parseAskUserToolMeta(tool.presentationMeta) : undefined
+  const error = line.error || ask?.outcome === 'error'
+  const spinning = tool.status === 'running' && !error
+  const icon = error ? 'x' : spinning ? 'loader' : !question ? line.icon : ask?.outcome === 'answered' ? 'check' : 'message-circle'
+  const title = question ? t('conv.ask.questionRowTitle') : line.title
+  const summary = question ? formatAskUserInlineSummary(ask, line.summary) : line.summary
+  return { question, ask, line: { title, icon, spinning, error, summary } }
+}
+
 export interface DetailSelection {
   key: string
   trigger: HTMLButtonElement
@@ -113,14 +124,12 @@ export function TraceDetails({ steps, selected, onSelect, conversationId }: {
   }, [step, selected, onSelect])
   if (step === undefined || selected === null) return null
 
-  const line = step.kind === 'tool' ? toolLinePresentation(step.tool) : undefined
-  const isAsk = step.kind === 'tool' && toolRowView(step.tool) === undefined && step.tool.toolName === 'ask_user'
-  const ask = isAsk ? parseAskUserToolMeta(step.tool.presentationMeta) : undefined
+  const line = step.kind === 'tool' ? tracePresentation(step.tool, t).line : undefined
   const running = step.kind === 'thinking' ? step.thinking.active === true : step.tool.status === 'running'
-  const failed = line?.error === true || ask?.outcome === 'error'
-  const title = step.kind === 'thinking' ? t(running ? 'status.thinking' : 'conv.thinking.label') : isAsk ? t('conv.ask.questionRowTitle') : line!.title
+  const failed = line?.error === true
+  const title = line?.title ?? t(running ? 'status.thinking' : 'conv.thinking.label')
   const close = () => onSelect(null)
-  const iconName = failed ? 'x' : running ? 'loader' : isAsk ? ask?.outcome === 'answered' ? 'check' : 'message-circle' : line?.icon
+  const iconName = line?.icon ?? (running ? 'loader' : undefined)
   const elapsed = step.kind === 'tool' ? renderToolElapsed(step.tool) : undefined
 
   return (
@@ -197,19 +206,15 @@ function FullAnswer({ entryId, ...props }: TraceRowProps & { entryId: number }) 
 function ToolRow({ tool, conversationId, onOpenDetail }: TraceRowProps) {
   const [selected, setSelected] = useState<DetailSelection | null>(null)
   const { t } = useWebLocale()
-  const line = toolLinePresentation(tool)
-  const rowFailed = line.error
+  const { line, question, ask } = useMemo(() => tracePresentation(tool, t), [tool, t])
   const toolView = toolRowView(tool)
-  const isAskUserRow = toolView === undefined && tool.toolName === 'ask_user'
-  const askMeta = useMemo(() => (isAskUserRow ? parseAskUserToolMeta(tool.presentationMeta) : undefined), [isAskUserRow, tool.presentationMeta])
   const elapsed = renderToolElapsed(tool)
-  const settledStatus = tool.status === 'running' || rowFailed ? undefined : elapsed === undefined && tool.status === 'done' ? t('status.completed') : undefined
   const stats = useMemo(() => toolRowStats(tool, t), [tool, t])
   const toolViewSpec = toolView?.spec
   const replaceRow = toolViewSpec?.replaceRow === true
   const outlineCardId = toolView !== undefined && toolViewSpec?.foldable !== true ? tool.key : undefined
   const detail = {
-    label: t('conv.tool.showIoAria', { name: tool.toolName }),
+    label: question ? line.title : t('conv.tool.showIoAria', { name: tool.toolName }),
     onOpen: (trigger: HTMLButtonElement) => {
       if (onOpenDetail !== undefined) onOpenDetail(tool.key, trigger)
       else setSelected({ key: tool.key, trigger })
@@ -217,49 +222,17 @@ function ToolRow({ tool, conversationId, onOpenDetail }: TraceRowProps) {
   }
   const standaloneDetail = selected !== null ? <TraceDetails steps={[{ kind: 'tool', tool }]} selected={selected} onSelect={setSelected} conversationId={conversationId} /> : null
 
-  if (isAskUserRow) {
-    const isRunning = tool.status === 'running'
-    const askFailed = rowFailed || askMeta?.outcome === 'error'
-    const outcome = !isRunning && !askFailed && askMeta ? ASK_OUTCOME_BADGE[askMeta.outcome] : undefined
-    const title = t('conv.ask.questionRowTitle')
-    return (
-      <div>
-        <TimelineRow
-          title={title}
-          icon={askFailed ? 'x' : isRunning ? 'loader' : askMeta?.outcome === 'answered' ? 'check' : 'message-circle'}
-          spinning={isRunning && !askFailed}
-          error={askFailed}
-          errorLabel={askFailed ? t('status.failed') : undefined}
-          summary={formatAskUserInlineSummary(askMeta, toolSummaryText(tool.toolName, tool.input))}
-          detail={{ ...detail, label: title }}
-          status={
-            isRunning && !askFailed ? <Badge tone="accent">{t('composer.ask.awaitingQuestion')}</Badge>
-              : outcome ? <Badge tone={outcome.tone}>{t(outcome.key)}</Badge>
-              : !askFailed && settledStatus ? <Badge tone="neutral">{settledStatus}</Badge> : undefined
-          }
-          trailing={elapsed}
-        />
-        {standaloneDetail}
-      </div>
-    )
+  const outcome = ask && ASK_OUTCOME_BADGE[ask.outcome]
+  let status: ReactNode
+  if (!line.error) {
+    if (question && line.spinning) status = <Badge tone="accent">{t('composer.ask.awaitingQuestion')}</Badge>
+    else if (outcome) status = <Badge tone={outcome.tone}>{t(outcome.key)}</Badge>
+    else if (stats) status = renderStats(stats.addCount, stats.removeCount, stats.title, stats.text)
+    else if (tool.status === 'done' && elapsed === undefined) status = <Badge tone="neutral">{t('status.completed')}</Badge>
   }
-
   const hostRow = (
-    <TimelineRow
-      {...line}
-      errorLabel={rowFailed ? t('status.failed') : undefined}
-      detail={detail}
-      status={
-        !rowFailed && stats ? (
-          <span className="trace-row-stats" title={stats.title}>
-            {stats.removeCount !== undefined ? <span className="trace-row-stats-remove">−{stats.removeCount}</span> : null}
-            {stats.addCount !== undefined ? <span className="trace-row-stats-add">+{stats.addCount}</span> : null}
-            {stats.text !== undefined ? <span className="trace-row-stats-text">{stats.text}</span> : null}
-          </span>
-        ) : settledStatus ? <Badge tone="neutral">{settledStatus}</Badge> : undefined
-      }
-      trailing={elapsed}
-    />
+    <TimelineRow {...line} errorLabel={line.error ? t('status.failed') : undefined}
+      detail={detail} status={status} trailing={elapsed} />
   )
   const view = toolView ? (
     <PluginUiView
@@ -409,7 +382,7 @@ export const StepGroup = memo(function StepGroup({
         disclosure={{ open, controls: bodyId, label: title, onToggle: toggle }}
         data-process-toggle="root"
         tooltip={timing}
-        status={!open && !active ? renderDiffStatsBadge(desc.toolSummary.diffAddedLines, desc.toolSummary.diffRemovedLines, t('conv.stats.appliedDiff')) : undefined}
+        status={!open && !active && desc.diff ? renderStats(desc.diff.diffAddedLines || undefined, desc.diff.diffRemovedLines || undefined, t('conv.stats.appliedDiff')) : undefined}
         trailing={!active && durationMs > 0 ? formatDurationMs(durationMs) : undefined}
         actions={open ? (
           <TimelineRowAction>

@@ -6,7 +6,7 @@ import type { ConversationEntry } from '@helmx/protocol'
 import { assistantEntry, collectToolTraces, toolCall } from './helpers/timeline-entries.js'
 import { makeTestStore } from './helpers/store.js'
 import { HostStoreProviders } from './helpers/host-store.js'
-import { actClick, flushMicrotasks, mountDomRoot, resetHappyDom, withMountedRoot } from './helpers/dom-harness.js'
+import { actClick, flushMicrotasks, resetHappyDom, withMountedRoot } from './helpers/dom-harness.js'
 import { jsonOk, withFetchJson } from './helpers/fetch-stub.js'
 import { buildTimelineItems, type ToolTrace } from '../src/conversation/timeline-model.js'
 import { ToolExpandedBody } from '../src/conversation/ToolExpandedBody.js'
@@ -60,17 +60,20 @@ test('截断预览、无截断、RawToolData/Artifact Spill/read 复制门禁与
     assert.ok(!/showing a preview only/.test(host.textContent ?? '') && findButton(host, 'Expand all (10 lines)') && !findButton(host, 'Expand preview'))
   })
 
-  // 3. RawToolData copy gate (truncated vs artifact spill)
-  await withMountedRoot(bodyUi(makeStore(), truncTrace()), async ({ host }) => {
-    await clickAndFlush(host, 'Raw data')
-    const gate = findButton(host, 'Copy raw output')
-    assert.ok(gate && gate.disabled && /server-truncated preview/.test(gate.title ?? '') && /showing a preview only/.test(host.textContent ?? ''))
-  })
-  await withMountedRoot(bodyUi(makeStore(), truncTrace({ resultTruncation: undefined, artifactRef: 'art_demo-1' })), async ({ host }) => {
-    await clickAndFlush(host, 'Raw data')
-    const copy = findButton(host, 'Copy raw output'), art = findButton(host, 'Open full artifact')
-    assert.ok(copy && copy.disabled && /full artifact/.test(copy.title ?? '') && art?.title === 'art_demo-1' && art.classList.contains('btn-inline'))
-  })
+  // RawToolData copy gate (truncated vs artifact spill)
+  for (const spill of [false, true]) {
+    const tool = truncTrace(spill ? { resultTruncation: undefined, artifactRef: 'art_demo-1' } : {})
+    await withMountedRoot(bodyUi(makeStore(), tool), async ({ host }) => {
+      await clickAndFlush(host, 'Raw data')
+      const gate = findButton(host, 'Copy raw output')
+      assert.ok(gate?.disabled)
+      assert.match(gate.title, spill ? /full artifact/ : /server-truncated preview/)
+      if (spill) {
+        const art = findButton(host, 'Open full artifact')
+        assert.ok(art?.title === 'art_demo-1' && art.classList.contains('btn-inline'))
+      } else assert.match(host.textContent ?? '', /showing a preview only/)
+    })
+  }
 
   // 4. read copy gate (with & without presentationMeta) + generic tool
   const s = makeStore()
@@ -84,13 +87,12 @@ test('截断预览、无截断、RawToolData/Artifact Spill/read 复制门禁与
   })
 })
 
-test('展开全文闭环、失败重试、响应 id 不一致拒绝与 canonical id 归一', async () => {
+test('展开全文闭环与失败重试', async () => {
   // 1. Success backfill loop
   const backfilled: Array<{ conversationId: number; entry: ConversationEntry }> = []
   const store = makeStore((conversationId, entry) => backfilled.push({ conversationId, entry }))
   await withFetchJson({ '/api/conversations/1/entries/42': FULL_ENTRY }, async ({ calls }) => {
-    const mounted = await mountDomRoot(bodyUi(store, traceFromEntries(truncatedEntries())))
-    try {
+    await withMountedRoot(bodyUi(store, traceFromEntries(truncatedEntries())), async mounted => {
       await clickAndFlush(mounted.host, 'Expand full text')
       assert.deepEqual(calls.map((c) => c.url), ['/api/conversations/1/entries/42'])
       assert.ok(backfilled.length === 1 && backfilled[0]!.conversationId === 1)
@@ -102,7 +104,7 @@ test('展开全文闭环、失败重试、响应 id 不一致拒绝与 canonical
       await clickAndFlush(mounted.host, 'Raw data')
       const copy = findButton(mounted.host, 'Copy raw output')
       assert.ok(copy && !copy.disabled && copy.title === 'Copy')
-    } finally { mounted.unmount() }
+    })
   }, { fallback: jsonOk({ error: { code: 'http_500' } }, 500) })
 
   // 2. Failure & retry
@@ -122,20 +124,20 @@ test('展开全文闭环、失败重试、响应 id 不一致拒绝与 canonical
     assert.equal(bfFail.length, 1)
     assert.equal(calls.length, 2)
   }), { fallback: jsonOk({ error: { code: 'http_500' } }, 500) })
+})
 
-  // 3. Mismatched entry id rejected
-  const bfBad: ConversationEntry[] = []
-  await withFetchJson({ '/api/conversations/1/entries/42': { id: 43, kind: 'pi.tool-result', model: [] } }, () =>
-    withMountedRoot(bodyUi(makeStore((_id, entry) => bfBad.push(entry)), truncTrace()), async ({ host }) => {
+test.each([
+  { id: 43, model: [], accepted: false },
+  { id: 42, model: FULL_ENTRY.model, accepted: true },
+])('工具输出回填只接受匹配的 canonical id ($id)', async ({ id, model, accepted }) => {
+  const saved: ConversationEntry[] = []
+  const store = makeStore((_id, entry) => saved.push(entry))
+  const tool = truncTrace(accepted ? { resultEntryId: 42 } : {})
+  await withFetchJson({ '/api/conversations/1/entries/42': { id, kind: 'pi.tool-result', model } }, () =>
+    withMountedRoot(bodyUi(store, tool), async ({ host }) => {
       await clickAndFlush(host, 'Expand full text')
-      assert.ok(bfBad.length === 0 && /shape or id mismatching the request/.test(host.textContent ?? ''))
-    }))
-
-  // 4. Canonical leading-zero entry id accepted
-  const bfCanon: ConversationEntry[] = []
-  await withFetchJson({ '/api/conversations/1/entries/42': { id: 42, kind: 'pi.tool-result', model: FULL_ENTRY.model } }, () =>
-    withMountedRoot(bodyUi(makeStore((_id, entry) => bfCanon.push(entry)), truncTrace({ resultEntryId: 42 })), async ({ host }) => {
-      await clickAndFlush(host, 'Expand full text')
-      assert.ok(bfCanon.length === 1 && !/与请求不一致/.test(host.textContent ?? ''))
+      assert.deepEqual(saved, accepted ? [FULL_ENTRY] : [])
+      if (accepted) assert.doesNotMatch(host.textContent ?? '', /与请求不一致|shape or id mismatching the request/)
+      else assert.match(host.textContent ?? '', /shape or id mismatching the request/)
     }))
 })

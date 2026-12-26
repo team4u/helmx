@@ -11,11 +11,12 @@ import {
 import { buildTimelineItems } from '../src/conversation/timeline-model.js'
 import { resetServerClock } from '../src/lib/server-clock.js'
 import { seedPluginClientModule } from '../src/lib/plugin-client.js'
-import { actClick, actKey, actType, flushMacrotask, makeRect, mockMatchMedia, waitForCondition, withMountedRoot } from './helpers/dom-harness.js'
+import { actClick, actKey, actType, flushMacrotask, mockMatchMedia, waitForCondition, withMountedRoot } from './helpers/dom-harness.js'
 import { clickMenuItem } from './helpers/dom-interactions.js'
 import { withFetchStub } from './helpers/fetch-stub.js'
 import { makeConversation } from './helpers/fixtures.js'
 import { HelmxExternalStoreContext, makeTestStore, type TestStoreOverrides } from './helpers/store.js'
+import { outlineGeometry } from './helpers/timeline-scroll.js'
 
 const enT = createWebTranslator('en')
 const { HostStoreProviders } = await import('./helpers/host-store.js')
@@ -194,43 +195,35 @@ describe('conversation-outline', () => {
   })
 
   test('大纲当前项粒度 is-current、实时计时、忽略嵌套卡片标题与粗指针触控聚焦', async () => {
-    const origGBCR = Element.prototype.getBoundingClientRect
-    let scrollTop = 0
-    const headingTops = new Map<Element, number>()
-    try {
-      await withPane(makeConv(12), [
-        qEntry(101, '内核架构'), aEntry(102, [{ type: 'text', text: '# 微内核\n一\n## 插件宿主\n二\n## 编排引擎\n三' }]),
-        qEntry(103, '深入'), aEntry(104, [{ type: 'text', text: '后续回答\n'.repeat(600) }]),
-      ], {}, async (host) => {
-        const sc = host.querySelector<HTMLElement>('.timeline-scroll')!
-        const hs = [...host.querySelectorAll<HTMLElement>('[data-entry-id="102"] .msg-ai-body h1, [data-entry-id="102"] .msg-ai-body h2')]
-        const wrappers = [...sc.querySelectorAll('[data-entry-id]')]
-        ;[0, 550, 1600, 1700].forEach((top, i) => headingTops.set(wrappers[i]!, top))
-        ;[600, 900, 1300].forEach((t, i) => headingTops.set(hs[i]!, t))
-        Object.defineProperties(sc, { scrollHeight: { configurable: true, get: () => 12000 }, clientHeight: { configurable: true, get: () => 800 }, scrollTop: { configurable: true, get: () => scrollTop, set: (v: number) => { scrollTop = Math.max(0, Math.min(v, 11200)) } } })
-        Element.prototype.getBoundingClientRect = function (this: Element) {
-          const b = headingTops.get(this)
-          return b !== undefined ? makeRect({ top: b - scrollTop, height: 28 }) : this === sc ? makeRect({ top: 0, height: 800 }) : origGBCR.call(this)
-        }
-        scrollTop = 810
-        await actClick(host.querySelector<HTMLButtonElement>('.conversation-outline-trigger')!)
-        const cur = () => [...document.querySelectorAll<HTMLElement>('.conversation-outline-item.is-current')]
-        assert.deepEqual(cur().map((row) => [row.textContent, row.getAttribute('aria-current')]), [['插件宿主', 'location']])
-        const pop = document.querySelector<HTMLElement>('.conversation-outline-popover')!
-        assert.equal(pop.querySelectorAll('[data-keyboard-target]').length, 0)
-        await actKey(pop.querySelector('input'), 'ArrowDown')
-        assert.equal(pop.querySelector('[data-keyboard-target]')?.textContent, '编排引擎')
-        assert.equal(cur()[0]?.textContent, '插件宿主')
-        const scrollTo = async (y: number) => { scrollTop = y; await act(async () => { sc.dispatchEvent(new Event('scroll')); await flushMacrotask(30) }) }
-        await scrollTo(1210); assert.ok(cur().length === 1 && /编排引擎/.test(cur()[0]!.textContent ?? ''))
-        await scrollTo(0); assert.equal(cur()[0]?.querySelector('.conversation-outline-item-label')?.textContent, '内核架构')
-        const trigger = host.querySelector<HTMLButtonElement>('.conversation-outline-trigger')!
-        await actKey(pop.querySelector('input'), 'Escape')
-        scrollTop = 11200
-        await actClick(trigger)
-        assert.equal(cur()[0]?.querySelector('.conversation-outline-item-label')?.textContent, '后续回答')
-      })
-    } finally { Element.prototype.getBoundingClientRect = origGBCR }
+    await withPane(makeConv(12), [
+      qEntry(101, '内核架构'), aEntry(102, [{ type: 'text', text: '# 微内核\n一\n## 插件宿主\n二\n## 编排引擎\n三' }]),
+      qEntry(103, '深入'), aEntry(104, [{ type: 'text', text: '后续回答\n'.repeat(600) }]),
+    ], {}, async (host) => {
+      const sc = host.querySelector<HTMLElement>('.timeline-scroll')!
+      const hs = [...host.querySelectorAll<HTMLElement>('[data-entry-id="102"] .msg-ai-body h1, [data-entry-id="102"] .msg-ai-body h2')]
+      const wrappers = [...sc.querySelectorAll('[data-entry-id]')]
+      const geometry = outlineGeometry(sc, 12000, [
+        ...[0, 550, 1600, 1700].map((y, i) => [wrappers[i]!, y] as const),
+        ...[600, 900, 1300].map((y, i) => [hs[i]!, y] as const),
+      ])
+      geometry.setTopSilent(810)
+      await actClick(host.querySelector<HTMLButtonElement>('.conversation-outline-trigger')!)
+      const cur = () => [...document.querySelectorAll<HTMLElement>('.conversation-outline-item.is-current')]
+      assert.deepEqual(cur().map((row) => [row.textContent, row.getAttribute('aria-current')]), [['插件宿主', 'location']])
+      const pop = document.querySelector<HTMLElement>('.conversation-outline-popover')!
+      assert.equal(pop.querySelectorAll('[data-keyboard-target]').length, 0)
+      await actKey(pop.querySelector('input'), 'ArrowDown')
+      assert.equal(pop.querySelector('[data-keyboard-target]')?.textContent, '编排引擎')
+      assert.equal(cur()[0]?.textContent, '插件宿主')
+      await geometry.scrollTo(1210, 30); assert.ok(cur().length === 1 && /编排引擎/.test(cur()[0]!.textContent ?? ''))
+      await geometry.scrollTo(0, 30); assert.equal(cur()[0]?.querySelector('.conversation-outline-item-label')?.textContent, '内核架构')
+      const trigger = host.querySelector<HTMLButtonElement>('.conversation-outline-trigger')!
+      await actKey(pop.querySelector('input'), 'Escape')
+      geometry.setTopSilent(11200)
+      await actClick(trigger)
+      assert.equal(cur()[0]?.querySelector('.conversation-outline-item-label')?.textContent, '后续回答')
+    })
+
 
     // 实时计时 + 单轮耗时
     const createdAt = new Date(2026, 10, 10, 14, 0, 0).getTime(), now = Date.now()

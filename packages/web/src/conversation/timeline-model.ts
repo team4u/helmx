@@ -173,14 +173,15 @@ export interface BuildTimelineOptions {
 }
 export interface QueuedAgentTextCollapse { collapsed: boolean; preview: string }
 export interface AssistantTurnBusyOptions { isLatestTurn?: boolean; activeToolCallIds?: ReadonlySet<string> }
-export interface ProcessShortcutCommand { open: boolean; seq: number }
+export interface ProcessShortcutCommand { readonly turnKey: string; readonly open: boolean }
 export interface SettledTimelinePrefix {
   readonly items: TimelineItem[]
-  readonly tailTurnEntries: ReadonlyArray<ConversationEntry>
+  readonly tail: TurnAcc | null
   readonly seenInputIds: ReadonlySet<string>
-  readonly lastItemKey: string
-  readonly consumedExternalTraces?: ReadonlySet<ExternalTurnTrace>
-  readonly tailSteeredItems?: ReadonlyArray<readonly [number, HumanInputItem | PluginCardItem]>
+  readonly usedTraces: ReadonlySet<ExternalTurnTrace>
+  readonly traces?: readonly ExternalTurnTrace[]
+  readonly renderers?: readonly QualifiedRenderer[]
+  readonly lookupToolView?: ToolViewLookup
 }
 
 // ============================================================================
@@ -479,6 +480,15 @@ export function buildAssistantModelBoundaries(items: ReadonlyArray<TimelineItem>
   return out
 }
 
+export function* turnTools(segments: readonly AssistantSegment[]) {
+  for (const segment of segments) {
+    if (segment.kind === 'tool') yield segment.tool
+    else if (segment.kind === 'step-group') {
+      for (const step of segment.steps) if (step.kind === 'tool') yield step.tool
+    }
+  }
+}
+
 export function collectToolCallsByName(items: ReadonlyArray<TimelineItem>): Map<string, TimelineToolCallSummary[]> {
   const byName = new Map<string, TimelineToolCallSummary[]>()
   let index = 0
@@ -498,10 +508,7 @@ export function collectToolCallsByName(items: ReadonlyArray<TimelineItem>): Map<
   }
   for (const item of items) {
     if (item.kind !== 'assistant') continue
-    for (const seg of item.segments) {
-      if (seg.kind === 'tool') push(seg.tool)
-      else if (seg.kind === 'step-group') for (const step of seg.steps) if (step.kind === 'tool') push(step.tool)
-    }
+    for (const tool of turnTools(item.segments)) push(tool)
   }
   return byName
 }
@@ -537,13 +544,10 @@ export function buildToolViewProps(tool: ToolTrace, conversationId: number): Too
   return {
     callId: tool.callId ?? '',
     toolName: tool.toolName,
-    ...(tool.input !== undefined ? { input: tool.input } : {}),
     status: mapToolViewStatus(tool.status),
     ...(tool.resultText !== undefined ? { result: tool.resultText } : {}),
-    ...(tool.resultTruncation !== undefined ? { resultTruncation: tool.resultTruncation } : {}),
-    ...(tool.presentationMeta !== undefined ? { presentationMeta: tool.presentationMeta } : {}),
     isError: tool.isError,
-    ...pickDefinedFields(tool, 'startedAt', 'durationMs', 'artifactRef'),
+    ...pickDefinedFields(tool, 'input', 'resultTruncation', 'presentationMeta', 'startedAt', 'durationMs', 'artifactRef'),
     conversationId,
   }
 }
@@ -584,17 +588,10 @@ export function unionDurationMs(intervals: ReadonlyArray<readonly [number, numbe
 // ============================================================================
 // Step-Group Folding
 // ============================================================================
-interface RawSegment {
-  kind: 'text' | 'thinking' | 'tool' | 'failure'
-  key: string
-  attempts?: TurnFailureAttempt[]
-  text?: string
-  tool?: ToolTrace
-  responseDurationMs?: number
-  live?: 'generation' | 'flat'
-  interim?: true
-  failedAttempt?: true
-}
+type RawSegment = (
+  | Extract<AssistantSegment, { kind: 'text' | 'tool' | 'failure' }>
+  | ({ kind: 'thinking' } & ThinkingTrace)
+) & { failedAttempt?: true }
 
 export function toolRowView(tool: ToolTrace): QualifiedToolView | undefined {
   const view = tool.toolView
@@ -614,7 +611,7 @@ export function isFoldableStep(step: FoldableStep): boolean {
   return step.tool.toolName !== 'ask_user' && (view === undefined || view.spec.foldable === true)
 }
 
-export function foldTurnSegments(raw: ReadonlyArray<RawSegment>, live = false): AssistantSegment[] {
+function foldTurnSegments(raw: ReadonlyArray<RawSegment>, live = false): AssistantSegment[] {
   const out: AssistantSegment[] = []
   let textIndex = 0
   let buffer: FoldableStep[] = []
@@ -639,7 +636,7 @@ export function foldTurnSegments(raw: ReadonlyArray<RawSegment>, live = false): 
       if (seg.responseDurationMs !== undefined) thinking.responseDurationMs = seg.responseDurationMs
       buffer.push({ kind: 'thinking', thinking })
     } else if (seg.kind === 'tool') {
-      const tool = seg.tool!
+      const tool = live && seg.tool.status === 'unknown' ? { ...seg.tool, status: 'running' as const } : seg.tool
       const step = { kind: 'tool', tool } as const
       if (isFoldableStep(step)) buffer.push(step)
       else {
@@ -648,7 +645,7 @@ export function foldTurnSegments(raw: ReadonlyArray<RawSegment>, live = false): 
       }
     } else if (seg.kind === 'failure') {
       flush()
-      out.push({ kind: 'failure', key: seg.key, attempts: seg.attempts! })
+      out.push({ kind: 'failure', key: seg.key, attempts: seg.attempts })
     } else if (seg.text) {
       flush()
       const last = out.at(-1)
@@ -666,45 +663,33 @@ export function foldTurnSegments(raw: ReadonlyArray<RawSegment>, live = false): 
 interface FailedAttemptTiming { readonly durationMs?: number }
 type SteeredTimelineItem = HumanInputItem | PluginCardItem
 type TurnRawItem = RawSegment | { readonly kind: 'steered-input'; readonly key: string; readonly item: SteeredTimelineItem }
-interface ResolvedSteeredAnchor { readonly entryId: number; readonly afterContentIndex: number; readonly item: SteeredTimelineItem; readonly placementTs?: number }
+interface ResolvedSteeredAnchor { readonly afterContentIndex: number; readonly item: SteeredTimelineItem; readonly placementTs?: number }
 interface TurnAcc {
   entryIds: number[]
   segments: TurnRawItem[]
   toolsByCallId: Map<string, ToolTrace[]>
-  model?: { provider: string; model: string }
-  modelReference?: { provider: string; model: string }
-  modelThinkingLevel?: string
-  modelThinkingMixed?: boolean
-  modelLocked?: boolean
+  // Unknown entries suppress the label but keep the first model as the split boundary.
+  model?: { reference?: AssistantModelIdentity; display?: AssistantModelIdentity }
   hasNonFailedAssistant?: boolean
   startedAt?: number
   settledAt?: number
   modelDurationMs?: number
-  toolDurationMs?: number
-  toolIntervals: Array<readonly [number, number]>
-  hasUnanchoredToolDuration?: boolean
+  timing: ToolTiming
   pendingFailedAttempt?: FailedAttemptTiming
   retryDurationMs?: number
-  settledExternalTurnIds: Set<string>
   settledResponseIds: Set<string>
   settledTaskIds: Set<number>
-  matchedExternalTraces: ExternalTurnTrace[]
-  consumedSteeredItems: Array<readonly [number, SteeredTimelineItem]>
 }
 
 const newTurn = (): TurnAcc => ({
   entryIds: [],
   segments: [],
   toolsByCallId: new Map(),
-  toolIntervals: [],
-  settledExternalTurnIds: new Set(),
+  timing: new ToolTiming(),
   settledResponseIds: new Set(),
   settledTaskIds: new Set(),
-  matchedExternalTraces: [],
-  consumedSteeredItems: [],
 })
 
-const liftedPrefixEntryIdsByTail = new WeakMap<ReadonlyArray<TimelineItem>, ReadonlySet<number>>()
 const entryCreatedAtByItem = new WeakMap<TimelineItem, number>()
 
 const recordItemCreatedAt = (item: TimelineItem, entry: ConversationEntry) => {
@@ -723,7 +708,7 @@ function resolveSteeredAnchors(steered: ReadonlyArray<ExternalTurnSteeredInput> 
     if (!item) continue
     available.delete(entryId)
     const placementTs = entryCreatedAtByItem.get(item)
-    out.push({ entryId, afterContentIndex: idx, item, ...(placementTs !== undefined ? { placementTs } : {}) })
+    out.push({ afterContentIndex: idx, item, placementTs })
   }
   if (out.length > 1) out.sort((a, b) => a.afterContentIndex - b.afterContentIndex)
   return out
@@ -745,15 +730,15 @@ function appendTurnTool(
   acc: TurnAcc, key: string, toolName: string, lookupToolView: ToolViewLookup | undefined,
   opts: Pick<ToolTrace, 'callId' | 'input' | 'inputEntryId' | 'startedAt'> & Partial<Pick<ToolTrace, 'status' | 'isError'>>,
 ): ToolTrace {
-  const { callId, input, startedAt, status = 'unknown', isError = status === 'error' } = opts
-  const tool: ToolTrace = { key, toolName, status, isError }
-  if (callId !== undefined) tool.callId = callId
-  if (input !== undefined) tool.input = input
-  if (opts.inputEntryId !== undefined) tool.inputEntryId = opts.inputEntryId
-  if (startedAt !== undefined) tool.startedAt = startedAt
+  const { input, status = 'unknown', isError = status === 'error' } = opts
+  const tool: ToolTrace = {
+    key, toolName, status, isError,
+    ...pickDefinedFields(opts, 'callId', 'input', 'inputEntryId', 'startedAt'),
+  }
   const view = lookupToolView?.(toolName, input)
   if (view) tool.toolView = view
   acc.segments.push({ kind: 'tool', key, tool })
+  const { callId } = tool
   if (callId) {
     const bucket = acc.toolsByCallId.get(callId)
     if (bucket) bucket.push(tool)
@@ -762,13 +747,21 @@ function appendTurnTool(
   return tool
 }
 
-function recordToolDuration(acc: TurnAcc, duration: number | undefined, end?: number, start?: number): void {
-  if (duration === undefined) return
-  acc.toolDurationMs = (acc.toolDurationMs ?? 0) + duration
-  if (duration === 0) return
-  if (end !== undefined) acc.toolIntervals.push([end - duration, end])
-  else if (start !== undefined) acc.toolIntervals.push([start, start + duration])
-  else acc.hasUnanchoredToolDuration = true
+/** A single missing time anchor makes the whole union unreliable. Keep cumulative time separately. */
+export class ToolTiming {
+  total?: number
+  private intervals: Array<readonly [number, number]> | undefined = []
+
+  record(duration?: number, end?: number, start?: number) {
+    if (duration === undefined || !Number.isFinite(duration) || duration < 0) return
+    this.total = (this.total ?? 0) + duration
+    if (!duration || !this.intervals) return
+    if (end !== undefined && Number.isFinite(end) && end > 0) this.intervals.push([end - duration, end])
+    else if (start !== undefined) this.intervals.push([start, start + duration])
+    else this.intervals = undefined
+  }
+
+  get wall() { return this.intervals && unionDurationMs(this.intervals) }
 }
 
 function flushTurn(acc: TurnAcc | null, items: TimelineItem[], live: boolean, fallbackPrevKey = 'root'): void {
@@ -777,20 +770,17 @@ function flushTurn(acc: TurnAcc | null, items: TimelineItem[], live: boolean, fa
   const remFailed = !live ? acc.pendingFailedAttempt : undefined
   const interrupted = remFailed !== undefined && acc.segments.some((s) => s.kind !== 'steered-input' && s.failedAttempt === true)
   const effModelMs = remFailed?.durationMs !== undefined ? (acc.modelDurationMs ?? 0) + remFailed.durationMs : acc.modelDurationMs
-  const toolWallMs = acc.hasUnanchoredToolDuration !== true ? unionDurationMs(acc.toolIntervals) : undefined
-  const effToolMs = toolWallMs ?? acc.toolDurationMs
+  const toolWallMs = acc.timing.wall
+  const effToolMs = toolWallMs ?? acc.timing.total
   const spanMs = acc.startedAt !== undefined && acc.settledAt !== undefined && acc.settledAt > acc.startedAt ? acc.settledAt - acc.startedAt : undefined
   const fallbackMs = effModelMs !== undefined || acc.retryDurationMs !== undefined || effToolMs !== undefined ? (effModelMs ?? 0) + (acc.retryDurationMs ?? 0) + (effToolMs ?? 0) : undefined
   const durationMs = spanMs ?? fallbackMs
-  const turnModel: AssistantModelIdentity | undefined = acc.model
-    ? { ...acc.model, ...(acc.modelThinkingMixed !== true && acc.modelThinkingLevel ? { thinkingLevel: acc.modelThinkingLevel } : {}) }
-    : undefined
+  const turnModel = acc.model?.display
   const turnKey = `turn:${items.at(-1)?.key ?? fallbackPrevKey}`
 
   // A trailing steer can leave an empty final chunk. Only the last non-empty one owns timing and failures.
   let last: AssistantTurn | undefined
   const emit = (raw: RawSegment[], chunkLive: boolean) => {
-    if (chunkLive) for (const s of raw) if (s.kind === 'tool' && s.tool?.status === 'unknown') s.tool.status = 'running'
     const segments = foldTurnSegments(raw, chunkLive)
     if (!segments.length) return
     last = {
@@ -820,17 +810,23 @@ function flushTurn(acc: TurnAcc | null, items: TimelineItem[], live: boolean, fa
   if (acc.settledAt !== undefined) last.settledAt = acc.settledAt
   if (durationMs !== undefined) last.durationMs = durationMs
   if (effModelMs !== undefined) last.modelDurationMs = effModelMs
-  if (acc.toolDurationMs !== undefined) last.toolDurationMs = acc.toolDurationMs
+  if (acc.timing.total !== undefined) last.toolDurationMs = acc.timing.total
   if (toolWallMs !== undefined) last.toolWallDurationMs = toolWallMs
   if (acc.retryDurationMs && acc.retryDurationMs > 0) last.retryDurationMs = acc.retryDurationMs
 }
 
+function changesModel(turn: TurnAcc, next: AssistantModelIdentity | undefined): boolean {
+  const first = turn.model?.reference
+  return !!first && !!next && !sameAssistantModelIdentity(first, next)
+}
+
 function lockTurnModel(acc: TurnAcc, id: AssistantModelIdentity | undefined): void {
-  if (acc.modelLocked !== true) {
-    if (id) { const core = { provider: id.provider, model: id.model }; acc.model = core; acc.modelReference = core; acc.modelThinkingLevel = id.thinkingLevel }
-    acc.modelLocked = true
-  } else if (!id) acc.model = undefined
-  else if (acc.modelReference && id.thinkingLevel !== acc.modelThinkingLevel) acc.modelThinkingMixed = true
+  if (!acc.model) acc.model = { reference: id, display: id }
+  else if (!id) acc.model.display = undefined
+  else if (acc.model.display?.thinkingLevel && id.thinkingLevel !== acc.model.display.thinkingLevel) {
+    const { provider, model } = acc.model.display
+    acc.model.display = { provider, model }
+  }
 }
 
 function pruneFailedAttemptSegments(acc: TurnAcc): void {
@@ -838,11 +834,7 @@ function pruneFailedAttemptSegments(acc: TurnAcc): void {
     supersedeFailed(acc)
     acc.segments = acc.segments.filter(s => s.kind === 'steered-input' || !s.failedAttempt)
   }
-  if (acc.hasNonFailedAssistant !== true) {
-    acc.model = acc.modelReference = acc.modelThinkingLevel = undefined
-    acc.modelThinkingMixed = undefined
-    acc.modelLocked = false
-  }
+  if (!acc.hasNonFailedAssistant) acc.model = undefined
 }
 
 function appendExternalToolStep(acc: TurnAcc, step: ExternalTurnToolStep, lookupToolView: ToolViewLookup | undefined, recordTiming: boolean): void {
@@ -862,67 +854,53 @@ function appendExternalToolStep(acc: TurnAcc, step: ExternalTurnToolStep, lookup
   if (durationMs !== undefined) tool.durationMs = durationMs
   tool.artifactRef = detectArtifactRef(resultText)
   if (recordTiming) {
-    recordToolDuration(acc, durationMs, endedAt, startedAt)
+    acc.timing.record(durationMs, endedAt, startedAt)
     if (endedAt !== undefined) advanceTurnSettledAt(acc, endedAt)
     else if (startedAt !== undefined && durationMs !== undefined) advanceTurnSettledAt(acc, startedAt + durationMs)
   }
 }
 
-/** Shared interleaver for external tool steps & steered inputs (used by both persisted & live turns). */
-function createStepSteerEmitter(
-  acc: TurnAcc,
-  externalSteps: ReadonlyArray<ExternalTurnToolStep> | undefined,
-  resolvedSteers: ReadonlyArray<ResolvedSteeredAnchor>,
-  lookupToolView: ToolViewLookup | undefined,
-  recordTiming: boolean,
+/** Schedule each external event once. Same-index tools straddle the whole steer group by start time. */
+function scheduleTrace(
+  acc: TurnAcc, contentLength: number, steps: readonly ExternalTurnToolStep[], steers: readonly ResolvedSteeredAnchor[],
+  lookup: ToolViewLookup | undefined, settled: boolean,
 ) {
-  const emitted = externalSteps?.length ? new Uint8Array(externalSteps.length) : undefined
-  let steerCursor = 0
-  const minSteerTs = (targetIdx: number): number | undefined => {
-    let minTs: number | undefined
-    for (let i = steerCursor; i < resolvedSteers.length; i++) {
-      const a = resolvedSteers[i]!
-      if (a.afterContentIndex > targetIdx) break
-      if (a.afterContentIndex === targetIdx && a.placementTs !== undefined) minTs = minTs !== undefined ? Math.min(minTs, a.placementTs) : a.placementTs
+  const slots = new Map<number, { time: number; early: ExternalTurnToolStep[]; inputs: SteeredTimelineItem[]; late: ExternalTurnToolStep[] }>()
+  const slot = (index: number) => {
+    if (!slots.has(index)) slots.set(index, { time: Infinity, early: [], inputs: [], late: [] })
+    return slots.get(index)!
+  }
+  for (const steer of steers) {
+    const group = slot(steer.afterContentIndex)
+    group.inputs.push(steer.item)
+    group.time = Math.min(group.time, steer.placementTs ?? Infinity)
+  }
+  // Past the last content block only steers create boundaries. Unplaced tools keep their source order.
+  const trailing = [...slots.keys()].filter(index => index >= contentLength)
+  let hasTrailing = trailing.length > 0
+  trailing.push(Infinity)
+  for (const step of steps) {
+    const at = Number.isFinite(step.afterContentIndex) ? step.afterContentIndex! : Infinity
+    if (at >= contentLength) hasTrailing = true
+    const index = Math.max(0, Math.ceil(at))
+    if (index >= contentLength) {
+      const boundary = trailing.find(i => i > at || (i === at && (!Number.isFinite(step.startedAt) || step.startedAt! < slot(i).time)))
+      slot(boundary ?? Infinity).early.push(step)
+    } else {
+      const group = slot(index)
+      const late = index === at && Number.isFinite(step.startedAt) && step.startedAt! >= group.time
+      if (late) group.late.push(step)
+      else group.early.push(step)
     }
-    return minTs
   }
-  const emitExternal = (maxIndex: number | null, maxStartedBeforeTs?: number) => {
-    if (!externalSteps || !emitted) return
-    for (let si = 0; si < externalSteps.length; si++) {
-      if (emitted[si] === 1) continue
-      const step = externalSteps[si]!
-      if (maxIndex !== null) {
-        if (typeof step.afterContentIndex !== 'number' || !Number.isFinite(step.afterContentIndex) || step.afterContentIndex > maxIndex) continue
-        if (step.afterContentIndex === maxIndex && maxStartedBeforeTs !== undefined && typeof step.startedAt === 'number' && Number.isFinite(step.startedAt) && step.startedAt >= maxStartedBeforeTs) continue
-      }
-      emitted[si] = 1
-      appendExternalToolStep(acc, step, lookupToolView, recordTiming)
-    }
+  const emit = (index: number) => {
+    const group = slots.get(index)
+    if (!group) return
+    for (const step of group.early) appendExternalToolStep(acc, step, lookup, settled)
+    for (const item of group.inputs) acc.segments.push({ kind: 'steered-input', key: item.key, item })
+    for (const step of group.late) appendExternalToolStep(acc, step, lookup, settled)
   }
-  const emitSteers = (maxIndex: number): boolean => {
-    let did = false
-    while (steerCursor < resolvedSteers.length && resolvedSteers[steerCursor]!.afterContentIndex <= maxIndex) {
-      const a = resolvedSteers[steerCursor++]!
-      acc.segments.push({ kind: 'steered-input', key: a.item.key, item: a.item })
-      did = true
-    }
-    return did
-  }
-  return {
-    atIndex(bi: number) {
-      emitExternal(bi, minSteerTs(bi))
-      if (emitSteers(bi)) emitExternal(bi)
-    },
-    flushTrailing() {
-      while (steerCursor < resolvedSteers.length) {
-        const idx = resolvedSteers[steerCursor]!.afterContentIndex
-        emitExternal(idx, minSteerTs(idx))
-        emitSteers(idx)
-      }
-      emitExternal(null)
-    },
-  }
+  return { emit, finish: () => trailing.forEach(emit), hasTrailing }
 }
 
 function matchSettledExternalTrace(
@@ -933,40 +911,35 @@ function matchSettledExternalTrace(
   timestamp: number | undefined,
 ): ExternalTurnTrace | undefined {
   if (!traces?.length) return undefined
-  const avail = (t: ExternalTurnTrace) => !used?.has(t)
   const responseId = nonEmptyString(msg.responseId)?.trim()
-  if (responseId) {
-    const hit = traces.find((t) => avail(t) && t.turnId === responseId)
-    if (hit) return hit
-  }
-  const entryTaskId = typeof entry.taskId === 'number' && Number.isFinite(entry.taskId) ? entry.taskId : undefined
-  if (entryTaskId !== undefined) {
-    let best: ExternalTurnTrace | undefined
-    for (const t of traces) if (avail(t) && t.taskId === entryTaskId && (!best || (t.attempt ?? 0) >= (best.attempt ?? 0))) best = t
-    if (best) return best
-  }
-  if (timestamp !== undefined) {
-    let best: ExternalTurnTrace | undefined
-    let bestDelta = EXTERNAL_TRACE_TIMESTAMP_TOLERANCE_MS + 1
-    for (const t of traces) {
-      if (!avail(t) || (entryTaskId !== undefined && t.taskId !== undefined && t.taskId !== entryTaskId)) continue
-      const ts = readPositiveTs(t.assistantTimestamp)
-      if (ts === undefined) continue
-      const delta = Math.abs(ts - timestamp)
-      if (delta <= EXTERNAL_TRACE_TIMESTAMP_TOLERANCE_MS && delta < bestDelta) { bestDelta = delta; best = t }
+  const taskId = Number.isFinite(entry.taskId) ? entry.taskId : undefined
+  let attempt: ExternalTurnTrace | undefined, nearest: ExternalTurnTrace | undefined
+  let bestDelta = Infinity
+  for (const trace of traces) {
+    if (used?.has(trace)) continue
+    if (responseId && responseId === trace.turnId) return trace
+    if (taskId !== undefined && trace.taskId !== undefined) {
+      if (taskId === trace.taskId && (!attempt || (trace.attempt ?? 0) >= (attempt.attempt ?? 0))) attempt = trace
+      continue
     }
-    if (best) return best
+    const time = readPositiveTs(trace.assistantTimestamp)
+    if (timestamp === undefined || time === undefined || attempt) continue
+    const delta = Math.abs(time - timestamp)
+    if (delta <= EXTERNAL_TRACE_TIMESTAMP_TOLERANCE_MS && delta < bestDelta) {
+      nearest = trace
+      bestDelta = delta
+    }
   }
-  return undefined
+  return attempt ?? nearest
 }
 
 function appendFailureAttempt(acc: TurnAcc, attempt: TurnFailureAttempt): void {
   const at = acc.segments.findLastIndex((seg) => seg.kind === 'steered-input' || seg.failedAttempt !== true)
   const prev = acc.segments[at]
-  const last = prev?.kind === 'failure' ? prev.attempts!.at(-1) : undefined
+  const last = prev?.kind === 'failure' ? prev.attempts.at(-1) : undefined
   if (prev?.kind === 'failure' && last && last.message?.replace(/\s+/g, ' ') === attempt.message?.replace(/\s+/g, ' ')) {
     acc.segments.splice(at, 1)
-    prev.attempts!.push(attempt)
+    prev.attempts.push(attempt)
     acc.segments.push(prev)
   } else {
     acc.segments.push({ kind: 'failure', key: attempt.key, attempts: [attempt] })
@@ -998,7 +971,6 @@ function appendAssistantEntry(
   deferredSteeredItems?: Map<number, SteeredTimelineItem>,
 ): void {
   acc.entryIds.push(entry.id)
-  pruneFailedAttemptSegments(acc)
   const model = entry.model
   if (!Array.isArray(model)) {
     acc.hasNonFailedAssistant = true
@@ -1034,24 +1006,23 @@ function appendAssistantEntry(
       const matched = matchSettledExternalTrace(settledExternalTraces, usedExternalTraces, entry, msg, ts)
       if (matched) {
         usedExternalTraces?.add(matched)
-        acc.settledExternalTurnIds.add(matched.turnId)
-        acc.matchedExternalTraces.push(matched)
+        acc.settledResponseIds.add(matched.turnId)
         if (matched.toolSteps.length > 0) externalSteps = matched.toolSteps
         resolvedSteers = resolveSteeredAnchors(matched.steeredInputs, deferredSteeredItems)
-        for (const a of resolvedSteers) acc.consumedSteeredItems.push([a.entryId, a.item])
       }
     }
 
     const content = Array.isArray(msg.content) ? msg.content : undefined
-    const emitter = createStepSteerEmitter(acc, externalSteps, resolvedSteers, lookupToolView, true)
+    const emitter = externalSteps || resolvedSteers.length
+      ? scheduleTrace(acc, content?.length ?? 0, externalSteps ?? [], resolvedSteers, lookupToolView, true) : undefined
     if (content) {
       // A tool-use message can carry progress text on either side of the call.
       const lastBlock = content.at(-1)
       const interim = msg.stopReason === 'toolUse' || (isStringRecord(lastBlock) && (lastBlock.type === 'toolCall' || lastBlock.type === 'tool_use'))
-      let firstThinking: RawSegment | undefined
+      let firstThinking: ThinkingTrace | undefined
       let hasTool = false, hasText = false
       for (let bi = 0; bi < content.length; bi++) {
-        emitter.atIndex(bi)
+        emitter?.emit(bi)
         const b = content[bi]
         if (!isStringRecord(b)) continue
         const key = `${entry.id}:${mi}:${bi}`
@@ -1082,7 +1053,7 @@ function appendAssistantEntry(
       // Attribute a process-only response once, even when thinking spans multiple blocks.
       if (firstThinking && hasTool && !hasText && durationMs) firstThinking.responseDurationMs = durationMs
     }
-    emitter.flushTrailing()
+    emitter?.finish()
     if (msg.stopReason === 'error') {
       const message = nonEmptyString(msg.errorMessage)?.trim()
       appendFailureAttempt(acc, {
@@ -1109,7 +1080,7 @@ function appendToolResultEntry(acc: TurnAcc, entry: ConversationEntry, lookupToo
     const endedAt = readPositiveTs(m.timestamp) ?? readPositiveTs(entry.createdAt)
     const durationMs = readNonNegMs(m.durationMs)
     const truncation = readResultTruncation(m)
-    recordToolDuration(acc, durationMs, endedAt)
+    acc.timing.record(durationMs, endedAt)
     const paired = callId ? acc.toolsByCallId.get(callId)?.findLast(trace =>
       trace.resultText === undefined && trace.status !== 'running') : undefined
     const trace = paired ?? appendTurnTool(
@@ -1140,7 +1111,7 @@ function isLiveExternalTraceApplicable(acc: TurnAcc, live: ConversationLive | un
   if (!ext) return false
   const genTaskId = live?.generation?.taskId
   if (genTaskId !== undefined && ext.taskId !== undefined && genTaskId !== ext.taskId) return false
-  if (acc.settledExternalTurnIds.has(ext.turnId) || acc.settledResponseIds.has(ext.turnId)) return false
+  if (acc.settledResponseIds.has(ext.turnId)) return false
   return !(ext.taskId !== undefined && acc.settledTaskIds.has(ext.taskId))
 }
 
@@ -1148,42 +1119,42 @@ function mergeLiveIntoTurn(
   acc: TurnAcc,
   live: ConversationLive | undefined,
   lookupToolView: ToolViewLookup | undefined,
-  externalLive?: ExternalTurnTrace | null,
-  liveSteeredItems?: Map<number, SteeredTimelineItem>,
+  externalLive: ExternalTurnTrace | undefined,
+  resolvedSteers: ResolvedSteeredAnchor[],
 ): void {
-  const persisted = acc.segments.slice()
-  const persistedLastThinking = persisted.findLast((s): s is RawSegment => s.kind === 'thinking')?.text
-  const persistedLastText = persisted.findLast((s): s is RawSegment => s.kind === 'text')?.text
+  const persisted = { text: new Set<string>(), thinking: new Set<string>() }
+  const last: { text?: string; thinking?: string } = {}
+  for (const segment of acc.segments) {
+    if (segment.kind !== 'text' && segment.kind !== 'thinking') continue
+    persisted[segment.kind].add(segment.text)
+    last[segment.kind] = segment.text
+  }
   const genContent = live?.generation?.message?.content
   const interim = genContent?.some((part) => part?.type === 'toolCall')
-  const applicable = isLiveExternalTraceApplicable(acc, live, externalLive)
-  const externalSteps = applicable && Array.isArray(externalLive.toolSteps) ? externalLive.toolSteps : []
-  const resolvedSteers = applicable ? resolveSteeredAnchors(externalLive.steeredInputs, liveSteeredItems) : []
-  const emitter = createStepSteerEmitter(acc, externalSteps, resolvedSteers, lookupToolView, false)
+  const externalSteps = Array.isArray(externalLive?.toolSteps) ? externalLive.toolSteps : []
+  const emitter = externalSteps.length || resolvedSteers.length
+    ? scheduleTrace(acc, genContent?.length ?? 0, externalSteps, resolvedSteers, lookupToolView, false) : undefined
 
-  if (!genContent?.some((b) => b?.type === 'thinking' && b.thinking.trim() !== '') && typeof live?.thinking === 'string' && live.thinking.trim() !== '' && !persistedLastThinking?.startsWith(live.thinking)) {
+  if (!genContent?.some((b) => b?.type === 'thinking' && b.thinking.trim() !== '') && typeof live?.thinking === 'string' && live.thinking.trim() !== '' && !last.thinking?.startsWith(live.thinking)) {
     acc.segments.push({ kind: 'thinking', key: 'think:live', text: live.thinking, live: 'flat' })
   }
 
   let sawGenText = false
   if (genContent) {
-    const hasTrailing =
-      externalSteps.some((s) => typeof s.afterContentIndex !== 'number' || !Number.isFinite(s.afterContentIndex) || s.afterContentIndex >= genContent.length) ||
-      resolvedSteers.some((a) => a.afterContentIndex >= genContent.length)
     for (let bi = 0; bi < genContent.length; bi++) {
-      emitter.atIndex(bi)
+      emitter?.emit(bi)
       const b = genContent[bi]
       if (b?.type === 'thinking') {
-        if (!b.thinking.trim() || persisted.some((s) => s.kind === 'thinking' && s.text === b.thinking)) continue
-        acc.segments.push({ kind: 'thinking', key: `think:live:${bi}`, text: b.thinking, ...(bi === genContent.length - 1 && !hasTrailing ? { live: 'generation' as const } : {}) })
+        if (!b.thinking.trim() || persisted.thinking.has(b.thinking)) continue
+        acc.segments.push({ kind: 'thinking', key: `think:live:${bi}`, text: b.thinking, ...(bi === genContent.length - 1 && !emitter?.hasTrailing ? { live: 'generation' as const } : {}) })
       } else if (b?.type === 'text') {
         if (!b.text.trim()) continue
         sawGenText = true
-        if (!persisted.some((s) => s.kind === 'text' && s.text === b.text)) acc.segments.push({ kind: 'text', key: `text:live:${bi}`, text: b.text, ...(interim ? { interim: true } : {}) })
+        if (!persisted.text.has(b.text)) acc.segments.push({ kind: 'text', key: `text:live:${bi}`, text: b.text, ...(interim ? { interim: true } : {}) })
       }
     }
   }
-  emitter.flushTrailing()
+  emitter?.finish()
 
   for (const lt of live?.tools ?? []) {
     if (typeof lt?.callId !== 'string' || typeof lt.toolName !== 'string') continue
@@ -1210,7 +1181,7 @@ function mergeLiveIntoTurn(
     if (liveResultText) tool.resultText = liveResultText
     tool.artifactRef = detectArtifactRef(tool.resultText)
   }
-  if (!sawGenText && typeof live?.text === 'string' && live.text.trim() !== '' && !persistedLastText?.startsWith(live.text)) {
+  if (!sawGenText && typeof live?.text === 'string' && live.text.trim() !== '' && !last.text?.startsWith(live.text)) {
     acc.segments.push({ kind: 'text', key: 'text:live', text: live.text, ...(interim ? { interim: true } : {}) })
   }
 }
@@ -1242,21 +1213,15 @@ function collectSettledSteeredEntryIds(entries: ReadonlyArray<ConversationEntry>
   return claimed.size > 0 ? claimed : undefined
 }
 
-function extractLiveSteeredCandidates(prefix: SettledTimelinePrefix, steered: ReadonlyArray<ExternalTurnSteeredInput> | undefined): Map<number, SteeredTimelineItem> | undefined {
-  if (!steered?.length || !prefix.items.length) return undefined
-  const wanted = new Set<number>()
-  for (const r of steered) {
-    const id = r?.entryId
-    if (id && typeof r.afterContentIndex === 'number' && Number.isSafeInteger(r.afterContentIndex) && r.afterContentIndex >= 0) wanted.add(id)
-  }
-  if (wanted.size === 0) return undefined
+function liveSteeredAnchors(items: TimelineItem[], steered?: readonly ExternalTurnSteeredInput[]) {
+  if (!steered?.length) return []
   const available = new Map<number, SteeredTimelineItem>()
-  for (let i = prefix.items.length - 1; i >= 0; i--) {
-    const item = prefix.items[i]!
+  for (let i = items.length - 1; i >= 0; i--) {
+    const item = items[i]!
     if (item.kind === 'assistant' || item.kind === 'divider') break
-    if (isLiftablePrefixSteered(item) && wanted.has(item.entryId) && !available.has(item.entryId)) available.set(item.entryId, item)
+    if (isLiftablePrefixSteered(item) && !available.has(item.entryId)) available.set(item.entryId, item)
   }
-  return available.size > 0 ? available : undefined
+  return resolveSteeredAnchors(steered, available)
 }
 
 function humanItemOf(entry: ConversationEntry, data: HelmxInputData, fallback: boolean): HumanInputItem {
@@ -1333,12 +1298,10 @@ export function buildSettledTimelinePrefix(
   const activeEntries = filterRewoundEntries(entries)
   const steeredIds = collectSettledSteeredEntryIds(activeEntries, settledTraces)
   const deferredSteered = steeredIds ? new Map<number, SteeredTimelineItem>() : undefined
-  const usedTraces = settledTraces?.length ? new Set<ExternalTurnTrace>() : undefined
-  const closedTraces = usedTraces ? new Set<ExternalTurnTrace>() : undefined
+  const usedTraces = new Set<ExternalTurnTrace>()
   const items: TimelineItem[] = []
   const seenInputIds = new Set<string>()
   let turn: TurnAcc | null = null
-  let tailTurnEntries: ConversationEntry[] = []
   let lastHumanText: string | undefined
 
   const flushDeferred = () => {
@@ -1347,10 +1310,8 @@ export function buildSettledTimelinePrefix(
     deferredSteered.clear()
   }
   const closeTurn = () => {
-    if (turn && closedTraces) for (const t of turn.matchedExternalTraces) closedTraces.add(t)
     flushTurn(turn, items, false)
     turn = null
-    tailTurnEntries = []
   }
 
   for (const entry of activeEntries) {
@@ -1389,19 +1350,16 @@ export function buildSettledTimelinePrefix(
       const modelId = parseAssistantModelIdentity(entry)
       if (turn) {
         pruneFailedAttemptSegments(turn)
-        if (turn.modelLocked && turn.modelReference && modelId && !sameAssistantModelIdentity(modelId, turn.modelReference)) closeTurn()
+        if (changesModel(turn, modelId)) closeTurn()
       }
       turn ??= newTurn()
       appendAssistantEntry(turn, entry, lookupToolView, modelId, settledTraces, usedTraces, deferredSteered)
-      tailTurnEntries.push(entry)
     } else if (entry.kind === 'pi.tool-result') {
       turn ??= newTurn()
       appendToolResultEntry(turn, entry, lookupToolView)
-      tailTurnEntries.push(entry)
     } else if (entry.kind === TURN_FAILURE_ENTRY_KIND) {
       turn ??= newTurn()
       appendTurnFailureEntry(turn, entry)
-      tailTurnEntries.push(entry)
     } else if (entry.kind === 'pi.reset' || entry.kind === 'pi.compaction') {
       const isReset = entry.kind === 'pi.reset'
       const dataText = isReset && isStringRecord(entry.data) && typeof entry.data.handoff === 'string' ? entry.data.handoff : ''
@@ -1414,59 +1372,64 @@ export function buildSettledTimelinePrefix(
   }
   flushDeferred()
   markBackgroundProgress(items)
-  const tailSteered = turn && turn.consumedSteeredItems.length > 0 ? [...turn.consumedSteeredItems] : undefined
-  return {
-    items,
-    tailTurnEntries,
-    seenInputIds,
-    lastItemKey: items.at(-1)?.key ?? 'root',
-    ...(closedTraces?.size ? { consumedExternalTraces: closedTraces } : {}),
-    ...(tailSteered ? { tailSteeredItems: tailSteered } : {}),
-  }
+  return { items, tail: turn, seenInputIds, usedTraces, traces: settledTraces, renderers: sortedRenderers, lookupToolView }
 }
 
-export function buildLiveTimelineTail(prefix: SettledTimelinePrefix, options: BuildTimelineOptions = {}): TimelineItem[] {
-  const lookupToolView = buildToolViewIndex(options.toolViews)
-  const settledTraces = options.externalTraces?.settled
-  const usedTraces = settledTraces?.length ? new Set<ExternalTurnTrace>(prefix.consumedExternalTraces) : undefined
-  const settledSteered = prefix.tailSteeredItems?.length ? new Map<number, SteeredTimelineItem>(prefix.tailSteeredItems) : undefined
-  const tailItems: TimelineItem[] = []
-  let turn: TurnAcc | null = null
-
-  for (const entry of prefix.tailTurnEntries) {
-    turn ??= newTurn()
-    if (entry.kind === 'pi.assistant') appendAssistantEntry(turn, entry, lookupToolView, parseAssistantModelIdentity(entry), settledTraces, usedTraces, settledSteered)
-    else if (entry.kind === 'pi.tool-result') appendToolResultEntry(turn, entry, lookupToolView)
-    else if (entry.kind === TURN_FAILURE_ENTRY_KIND) appendTurnFailureEntry(turn, entry)
+// Live frames only append segments and update tool traces. Keep parsed messages, timings and trace matches
+// shared, and isolate the mutable traces (including duplicate call IDs) from earlier and future frames.
+function forkLiveTurn(tail: TurnAcc, live: ConversationLive | undefined): TurnAcc {
+  const frame = { ...tail, toolsByCallId: new Map(tail.toolsByCallId), segments: tail.segments.slice() }
+  const replacements = new Map<ToolTrace, ToolTrace>()
+  for (const liveTool of live?.tools ?? []) {
+    const calls = tail.toolsByCallId.get(liveTool?.callId)
+    const first = calls?.[0]
+    if (!first || replacements.has(first)) continue
+    const copy = { ...first }
+    replacements.set(first, copy)
+    frame.toolsByCallId.set(liveTool.callId, [copy, ...calls!.slice(1)])
   }
-  if (settledSteered?.size) { for (const item of settledSteered.values()) tailItems.push(item); settledSteered.clear() }
+  if (replacements.size) {
+    for (const [i, segment] of frame.segments.entries()) {
+      if (segment.kind !== 'tool') continue
+      const tool = replacements.get(segment.tool)
+      if (tool) frame.segments[i] = { ...segment, tool }
+    }
+  }
+  return frame
+}
 
+type LiveTimelineOptions = Pick<BuildTimelineOptions, 'working' | 'live' | 'compacting'> & { externalLive?: ExternalTurnTrace | null }
+
+export function projectTimeline(prefix: SettledTimelinePrefix, options: LiveTimelineOptions = {}): TimelineItem[] {
+  const { tail, traces, lookupToolView, renderers: sortedRenderers } = prefix
+  const tailItems: TimelineItem[] = []
   const isLive = options.working ?? options.live !== undefined
   const generation = options.live?.generation
   // The archive can arrive before its assistant entry, after the live trace was cleared.
-  const extLive = options.externalTraces?.live ?? (generation && isLive
-    ? settledTraces?.findLast(trace => trace.taskId === generation.taskId && trace.attempt === generation.attempt && !usedTraces?.has(trace))
+  const extLive = options.externalLive ?? (generation && isLive
+    ? traces?.findLast(trace => trace.taskId === generation.taskId && trace.attempt === generation.attempt && !prefix.usedTraces.has(trace))
     : undefined)
-  const liftedIds = new Set<number>()
+  const merging = options.live !== undefined || (isLive && extLive != null)
+  let turn = tail && (merging ? forkLiveTurn(tail, options.live) : { ...tail })
+  let history = prefix.items
   if (isLive && turn) pruneFailedAttemptSegments(turn)
-  if (options.live !== undefined || (isLive && extLive != null)) {
+  if (merging) {
     const liveModel = parseLiveModelIdentity(options.live)
-    if (turn?.modelLocked && turn.modelReference && liveModel && !sameAssistantModelIdentity(liveModel, turn.modelReference)) {
-      flushTurn(turn, tailItems, false, prefix.lastItemKey)
+    if (turn && changesModel(turn, liveModel)) {
+      flushTurn(turn, tailItems, false, history.at(-1)?.key)
       turn = newTurn()
     }
     turn ??= newTurn()
-    if (!turn.modelLocked && liveModel) lockTurnModel(turn, liveModel)
-    const liveSteered = isLiveExternalTraceApplicable(turn, options.live, extLive) ? extractLiveSteeredCandidates(prefix, extLive.steeredInputs) : undefined
-    const candIds = liveSteered ? [...liveSteered.keys()] : []
-    mergeLiveIntoTurn(turn, options.live, lookupToolView, extLive, liveSteered)
-    if (liveSteered) for (const id of candIds) if (!liveSteered.has(id)) liftedIds.add(id)
+    if (!turn.model && liveModel) lockTurnModel(turn, liveModel)
+    const trace = isLiveExternalTraceApplicable(turn, options.live, extLive) ? extLive : undefined
+    const steers = liveSteeredAnchors(prefix.items, trace?.steeredInputs)
+    if (steers.length) {
+      const lifted = new Set(steers.map(anchor => anchor.item))
+      history = history.filter(item => !isLiftablePrefixSteered(item) || !lifted.has(item))
+    }
+    mergeLiveIntoTurn(turn, options.live, lookupToolView, trace, steers)
   }
-  let fallbackPrevKey = prefix.lastItemKey
-  if (liftedIds.size > 0) {
-    fallbackPrevKey = prefix.items.findLast(item => !isLiftablePrefixSteered(item) || !liftedIds.has(item.entryId))?.key ?? 'root'
-  }
-  flushTurn(turn, tailItems, isLive, fallbackPrevKey)
+  flushTurn(turn, tailItems, isLive, history.at(-1)?.key)
 
   if (options.compacting === true) {
     tailItems.push({ kind: 'divider', key: 'divider:compacting', divider: 'compaction', pending: true })
@@ -1474,7 +1437,6 @@ export function buildLiveTimelineTail(prefix: SettledTimelinePrefix, options: Bu
 
   const queuedInputs = options.live?.queuedInputs
   if (queuedInputs?.length) {
-    const sortedRenderers = options.timelineRenderers?.length ? sortByPriorityDescStable(options.timelineRenderers) : undefined
     const tailSeen = new Set<string>()
     for (const q of queuedInputs) {
       if (typeof q?.id !== 'string' || !q.id || typeof q.text !== 'string' || (q.mode !== 'steer' && q.mode !== 'followUp') || prefix.seenInputIds.has(q.id) || tailSeen.has(q.id)) continue
@@ -1501,18 +1463,10 @@ export function buildLiveTimelineTail(prefix: SettledTimelinePrefix, options: Bu
       tailItems.push({ kind: 'human', key: `human:id:${q.id}`, queuedSubmissionId: q.submissionId, inputId: q.id, text: q.text, origin, ...shared, fallback: false, queuedMode: q.mode, ...(q.truncated === true ? { queuedTruncated: true } : {}) })
     }
   }
-  if (liftedIds.size > 0) liftedPrefixEntryIdsByTail.set(tailItems, liftedIds)
-  return tailItems
-}
-
-export function mergeTimelinePrefixAndTail(prefix: SettledTimelinePrefix, tail: ReadonlyArray<TimelineItem>): TimelineItem[] {
-  if (tail.length === 0) return prefix.items
-  const liftedIds = liftedPrefixEntryIdsByTail.get(tail)
-  if (!liftedIds?.size) return [...prefix.items, ...tail]
-  return [...prefix.items.filter((i) => !(isLiftablePrefixSteered(i) && liftedIds.has(i.entryId))), ...tail]
+  return tailItems.length ? [...history, ...tailItems] : history
 }
 
 export function buildTimelineItems(entries: ReadonlyArray<ConversationEntry>, options: BuildTimelineOptions = {}): TimelineItem[] {
   const prefix = buildSettledTimelinePrefix(entries, options)
-  return mergeTimelinePrefixAndTail(prefix, buildLiveTimelineTail(prefix, options))
+  return projectTimeline(prefix, { ...options, externalLive: options.externalTraces?.live })
 }

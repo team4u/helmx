@@ -32,6 +32,7 @@ describe('timeline-scroll', () => {
     function LiveTimeline() { const detail = useConversationDetail(conv.id); return e(ConversationTimeline, { conversation: conv, detailEntries: detail?.entries ?? [], onRequestEdit: () => {} }) }
     const host = await mount(e(HostStoreProviders, { value: store }, e(LiveTimeline)))
     const scroller = host.querySelector<HTMLElement>('.timeline-scroll')!
+    scroller.getBoundingClientRect = () => makeRect({ top: 0, height: 800, width: 400 })
     return {
       host, scroller, mock: setupClampedScroll(scroller, { scrollHeight: 1600, clientHeight: 800, scrollTop: 0 }),
       resolveOlder: () => gate.resolve(),
@@ -280,30 +281,37 @@ describe('timeline-scroll', () => {
     assert.equal(geometry.top(), 1900)
   })
 
-  test('分页重挂载 bottom 补偿、在途合批未读计数、SSE 尾部生长保 top 与同 key 头部插入保 bottom', async () => {
-    const raf = installManualRaf(), tail = [aEntry(20, '尾段开始'), aEntry(21, '尾段结论')]
-
-    const p1 = await mountLivePaginated(makeConv(12, { lastEntryId: 21 }), tail, [hEntry(10, '发起'), aEntry(11, '早步骤'), ...tail], undefined)
-    exhaustInitial(raf); p1.mock.wheelTo(400)
-    const initTurn = p1.host.querySelector<HTMLElement>('[data-turn-tail-id="21"]')!
-    p1.scroller.getBoundingClientRect = () => makeRect({ top: 0, height: 800, width: 400 })
-    initTurn.getBoundingClientRect = () => makeRect({ top: 120, height: 200 })
-    await withElementFromPoint(initTurn, async () => {
-      await actClick(p1.host.querySelector<HTMLButtonElement>('.timeline-load-older-btn')!)
-      p1.mock.setHeight(2400)
-      await act(async () => { p1.resolveOlder(); await Promise.resolve(); await Promise.resolve(); await Promise.resolve() })
-      const remounted = p1.host.querySelector<HTMLElement>('[data-turn-tail-id="21"]')!
-      assert.ok(remounted && remounted !== initTurn && remounted.dataset.entryId === '11')
-      remounted.getBoundingClientRect = () => makeRect({ top: 180, height: 380 })
-      await act(async () => raf.flush(2)); assert.equal(p1.mock.top(), 640)
+  test.each([
+    { id: 12, prepend: [hEntry(10, '发起'), aEntry(11, '早步骤')], cursor: undefined, remount: true, top: 180, height: 380, expected: 640 },
+    { id: 14, prepend: [aEntry(11, '早 A')], cursor: 'even-older', remount: false, top: 120, height: 400, expected: 600 },
+  ])('分页头部插入保 bottom（重挂载 $remount）', async ({ id, prepend, cursor, remount, top, height, expected }) => {
+    const raf = installManualRaf()
+    const tail = [aEntry(20, '尾段开始'), aEntry(21, '尾段结论')]
+    const page = await mountLivePaginated(makeConv(id, { lastEntryId: 21 }), tail, [...prepend, ...tail], cursor)
+    exhaustInitial(raf)
+    page.mock.wheelTo(400)
+    const turn = () => page.host.querySelector<HTMLElement>('[data-turn-tail-id="21"]')!
+    const before = turn()
+    before.getBoundingClientRect = () => makeRect({ top: 120, height: 200 })
+    await withElementFromPoint(before, async () => {
+      await actClick(page.host.querySelector('.timeline-load-older-btn'))
+      page.mock.setHeight(2400)
+      await act(async () => { page.resolveOlder(); await Promise.resolve(); await Promise.resolve(); await Promise.resolve() })
+      const after = turn()
+      assert.ok(after && (before !== after) === remount && after.dataset.entryId === '11')
+      after.getBoundingClientRect = () => makeRect({ top, height })
+      await act(async () => raf.flush(2))
+      assert.equal(page.mock.top(), expected)
     })
+  })
 
+  test('分页在途合批未读计数、SSE 尾部生长保 top 与新输入跟底', async () => {
+    const raf = installManualRaf()
     const cur = [hEntry(10, '读问'), aEntry(11, '读答')], older = [hEntry(8, '历问'), aEntry(9, '历答')]
     const incoming = makeUserEntry('定时', { id: 12, data: { id: 'trigger-12', text: '定时', origin: 'trigger' } })
     const p2 = await mountLivePaginated(makeConv(99), cur, [...older, ...cur, incoming, aEntry(13, '新答')], undefined)
     const anchor = p2.host.querySelector<HTMLElement>('[data-entry-id="11"]')!
     let pageH = 0
-    p2.scroller.getBoundingClientRect = () => makeRect({ top: 0, height: 800, width: 400 })
     anchor.getBoundingClientRect = () => makeRect({ top: 730 + pageH - p2.mock.top(), height: 220 })
     await withElementFromPoint(anchor, async () => {
       await act(async () => { exhaustInitial(raf); p2.mock.wheelTo(700) })
@@ -331,7 +339,6 @@ describe('timeline-scroll', () => {
     const newInput = hEntry(12, '继续')
     const pSent = await mountLivePaginated(makeConv(15), cur, [...older, ...cur, newInput], undefined)
     const sentAnchor = pSent.host.querySelector<HTMLElement>('[data-entry-id="11"]')!
-    pSent.scroller.getBoundingClientRect = () => makeRect({ top: 0, height: 800, width: 400 })
     sentAnchor.getBoundingClientRect = () => makeRect({ top: 520 - pSent.mock.top(), height: 220 })
     await withElementFromPoint(sentAnchor, async () => {
       await act(async () => {
@@ -346,19 +353,5 @@ describe('timeline-scroll', () => {
       assert.equal(pSent.mock.top(), 1700)
     })
 
-    const p3 = await mountLivePaginated(makeConv(14, { lastEntryId: 21 }), tail, [aEntry(11, '早 A'), ...tail], 'even-older')
-    exhaustInitial(raf); p3.mock.wheelTo(400)
-    const turnB = p3.host.querySelector<HTMLElement>('[data-turn-tail-id="21"]')!
-    p3.scroller.getBoundingClientRect = () => makeRect({ top: 0, height: 800, width: 400 })
-    turnB.getBoundingClientRect = () => makeRect({ top: 120, height: 200 })
-    await withElementFromPoint(turnB, async () => {
-      await actClick(p3.host.querySelector<HTMLButtonElement>('.timeline-load-older-btn')!)
-      p3.mock.setHeight(2400)
-      await act(async () => { p3.resolveOlder(); await Promise.resolve(); await Promise.resolve(); await Promise.resolve() })
-      const same = p3.host.querySelector<HTMLElement>('[data-turn-tail-id="21"]')!
-      assert.ok(same === turnB && same.dataset.entryId === '11')
-      same.getBoundingClientRect = () => makeRect({ top: 120, height: 400 })
-      await act(async () => raf.flush(2)); assert.equal(p3.mock.top(), 600)
-    })
   })
 })

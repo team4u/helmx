@@ -8,42 +8,28 @@ import { renderToString } from 'react-dom/server'
 import type { ConversationEntry, ConversationSummary } from '@helmx/protocol'
 import { createWebTranslator } from '../src/i18n/catalog.js'
 import { conversationStatusTooltip } from '../src/shell/conversation-status-model.js'
-import { makeAssistantEntry, makeConversation, makeTestStore, makeUserEntry } from './helpers/fixtures.js'
-import { HostStoreProviders } from './helpers/host-store.js'
+import { makeAssistantEntry, makeConversation, makeUserEntry } from './helpers/fixtures.js'
 
 const enT = createWebTranslator('en')
 ;(globalThis as Record<string, unknown>).React = React
-const { TimelineFixture: ConversationTimeline } = await import('./helpers/timeline-fixture.js')
+const { timelineTree } = await import('./helpers/timeline-tree.js')
 
 const conv = (overrides: Partial<ConversationSummary> = {}) =>
   makeConversation({ id: 1, title: '测试会话', profileId: 'assistant', cwd: '/tmp', model: 'faux/faux-1', thinkingLevel: 'off', ...overrides })
 
 function renderTimelineHtml(conversation: ConversationSummary, entries: ConversationEntry[]): string {
-  const store = makeTestStore({
-    conversations: [conversation],
-    conversationDetails: { 1: { ...conversation, entries } },
-  })
-  return renderToString(
-    React.createElement(
-      HostStoreProviders,
-      { value: store },
-      React.createElement(ConversationTimeline, { conversation, detailEntries: entries, onRequestEdit: () => {} }),
-    ),
-  )
+  return renderToString(timelineTree(conversation, entries, { conversationDetails: { 1: { ...conversation, entries } } }))
 }
 
 test('timeline SSR：error 展示 lastError/缺省兜底文案，非 error 不渲染诊断块', () => {
   const humanEntry = [makeUserEntry('人类提问', { id: 1 })]
-  const withErr = renderTimelineHtml(conv({ status: 'error', lastError: 'model_error: provider 503 quota exceeded' }), humanEntry)
-  assert.match(withErr, /role="alert"/)
-  assert.match(withErr, /This turn failed/)
-  assert.match(withErr, /model_error: provider 503 quota exceeded/)
-
-  const generic = renderTimelineHtml(conv({ status: 'error' }), humanEntry)
-  assert.match(generic, /role="alert"/)
-  assert.match(generic, /This turn failed/)
-  assert.match(generic, /The model or service request failed/)
-
+  for (const [error, message] of [
+    [{ lastError: 'model_error: provider 503 quota exceeded' }, /model_error: provider 503 quota exceeded/],
+    [{}, /The model or service request failed/],
+  ] as const) {
+    const html = renderTimelineHtml(conv({ status: 'error', ...error }), humanEntry)
+    for (const pattern of [/role="alert"/, /This turn failed/, message]) assert.match(html, pattern)
+  }
   const done = renderTimelineHtml(conv({ status: 'done' }), humanEntry)
   assert.doesNotMatch(done, /This turn failed/)
   assert.doesNotMatch(done, /role="alert"/)

@@ -16,7 +16,7 @@ import { previewIntent, type PreviewOpenIntent } from '../lib/preview-model.js'
 import { isCompactTimelineContainer } from './compact-timeline.js'
 import { computeCompactFileLabels, splitFilePathParts, type TurnTouchedFile } from './turn-touched-files.js'
 import {
-  diffFilePosition, isSafeArrowPagingTarget, resolveAdjacentDiffFileKey, touchedFileKey,
+  diffFilePosition, isSafeArrowPagingTarget, touchedFileKey,
   type TouchedViewerState,
 } from './turn-touched-viewer-model.js'
 import { findWorkspaceChangesWorkbenchTab } from './workbench-model.js'
@@ -71,36 +71,23 @@ function TurnFileDiffContent({ file }: { file: TurnTouchedFile }) {
 }
 
 /** 弹窗内的「查看变更 / 打开完整文件」动作：窄栏 MobileSheet 用图标钮，桌面 ModalDialog 带文字标签。 */
-function ViewerActions({ compact, opening, viewChangesLabel, openFileLabel, onViewChanges, onOpenFile }: {
+function ViewerAction({ compact, label, icon, onClick, opening }: {
   compact: boolean
-  opening: boolean
-  viewChangesLabel: string
-  openFileLabel: string
-  onViewChanges: (() => void) | null
-  onOpenFile: ((ev: ReactMouseEvent<HTMLButtonElement>) => void) | null
+  label: string
+  icon: 'external-link' | 'git-compare'
+  onClick: (ev: ReactMouseEvent<HTMLButtonElement>) => void
+  opening?: boolean
 }) {
-  const fileIcon = opening ? <HelmxIcon name="loader" size={13} className="spin" /> : 'external-link'
-  if (compact) {
-    return (
-      <>
-        {onViewChanges !== null ? <IconButton variant="ghost" size="sm" icon="git-compare" label={viewChangesLabel} onClick={onViewChanges} /> : null}
-        {onOpenFile !== null ? <IconButton variant="secondary" size="sm" icon={fileIcon} data-turn-open-file="" aria-busy={opening || undefined} label={openFileLabel} onClick={onOpenFile} /> : null}
-      </>
-    )
+  const props = {
+    icon: opening ? <HelmxIcon name="loader" size={13} className="spin" /> : icon,
+    variant: icon === 'external-link' ? 'secondary' as const : 'ghost' as const,
+    'data-turn-open-file': icon === 'external-link' ? '' : undefined,
+    'aria-busy': opening || undefined, onClick,
   }
-  return (
-    <>
-      {onViewChanges !== null ? (
-        <Button variant="ghost" size="sm" icon="git-compare" aria-label={viewChangesLabel} title={viewChangesLabel} onClick={onViewChanges}>
-          <span className="pane-action-label">{viewChangesLabel}</span>
-        </Button>
-      ) : null}
-      {onOpenFile !== null ? (
-        <Button variant="secondary" size="sm" icon={fileIcon} data-turn-open-file="" aria-busy={opening || undefined} aria-label={openFileLabel} title={openFileLabel} onClick={onOpenFile}>
-          <span className="pane-action-label">{openFileLabel}</span>
-        </Button>
-      ) : null}
-    </>
+  return compact ? <IconButton size="sm" label={label} {...props} /> : (
+    <Button size="sm" aria-label={label} title={label} {...props}>
+      <span className="pane-action-label">{label}</span>
+    </Button>
   )
 }
 
@@ -136,16 +123,14 @@ export function TurnTouchedFilesBar({
   const handoffFocusRef = useRef(false)
   const overflow = useHorizontalOverflow(listRef, { enabled: files.length > 1, layoutKey: files.length })
 
-  const compactLabels = useMemo(() => computeCompactFileLabels(files.map((f) => f.path)), [files])
-  const labelByKey = useMemo(() => {
-    const map = new Map<string, string>()
-    files.forEach((file, idx) => map.set(touchedFileKey(file), compactLabels[idx] ?? file.displayPath))
-    return map
-  }, [files, compactLabels])
-
+  const rows = useMemo(() => {
+    const labels = computeCompactFileLabels(files.map(file => file.path))
+    return files.map((file, i) => ({ file, key: touchedFileKey(file), hasDiff: !!file.edits?.length, compactLabel: labels[i]! }))
+  }, [files])
   const isSingle = files.length === 1
   const viewerFileKey = viewer?.fileKey ?? null
-  const viewerFile = viewerFileKey !== null ? files.find((f) => touchedFileKey(f) === viewerFileKey && f.edits?.length) : undefined
+  const position = useMemo(() => diffFilePosition(files, viewerFileKey), [files, viewerFileKey])
+  const viewerFile = position?.file
   const canReturnToList = viewer !== null && viewerFile !== undefined && !isSingle && viewer.fromList
   // Unmount the local focus scope while the host displays the full file. Keep the selected Diff and reading position for the return.
   const suspended = viewer !== null && (activeModal?.kind === 'workspace-file' || activeModal?.kind === 'artifact-preview')
@@ -172,7 +157,6 @@ export function TurnTouchedFilesBar({
   const changesTabId = findWorkspaceChangesWorkbenchTab({ groupedUi, plugins, targetConversationId: conversationId, conversation })
   const hiddenCount = expanded ? 0 : Math.max(0, files.length - MAX_VISIBLE_TOUCHED_FILES)
   const agg = summarizeTurnTouchedFiles(files)
-  const position = viewerFile !== undefined && viewerFileKey !== null ? diffFilePosition(files, viewerFileKey) : null
   // 多文件详情（无论由列表钻入还是 chip 直达）都提供「返回文件列表」；Esc / 返回手势只对由列表钻入的详情先退回列表。
   const showBackToList = viewerFile !== undefined && !isSingle
   const viewerOpening = Boolean(viewerFile && openingKey === workspaceFileRequestKey(viewerFile))
@@ -201,8 +185,8 @@ export function TurnTouchedFilesBar({
     setViewer({ fileKey, fromList: fileKey === null, variant: isMobile || isCompactTimelineContainer(wrapRef.current) ? 'sheet' : 'modal' })
   }
   const stepViewerFile = (direction: -1 | 1) => {
-    if (viewer === null || viewerFileKey === null) return false
-    const next = resolveAdjacentDiffFileKey(files, viewerFileKey, direction)
+    if (!viewer || !position) return false
+    const next = position.adjacent(direction)
     if (next === null) return false
     fileHandoffRef.current = null
     setViewer({ ...viewer, fileKey: next })
@@ -291,9 +275,7 @@ export function TurnTouchedFilesBar({
 
   const fileRows = viewer !== null && viewerFile === undefined ? (
     <ul className="turn-touched-viewer-list" aria-label={t('conv.turn.modifiedFilesAria')}>
-      {files.map((file) => {
-        const key = touchedFileKey(file)
-        const hasDiff = Boolean(file.edits?.length)
+      {rows.map(({ file, key, hasDiff }) => {
         const isOpening = !hasDiff && openingKey === workspaceFileRequestKey(file)
         const { fileName, dirPath } = splitFilePathParts(file.path)
         return (
@@ -340,20 +322,16 @@ export function TurnTouchedFilesBar({
       <IconButton variant="ghost" size="sm" icon="chevron-right" label={nextFileLabel} aria-disabled={position.index >= position.count} onClick={() => stepViewerFile(1)} />
     </>
   ) : null
-  const viewerActions = (compact: boolean) => viewerFile || (changesTabId && turnEntryId) ? (
-    <ViewerActions
-      compact={compact}
-      opening={viewerOpening}
-      viewChangesLabel={viewChangesLabel}
-      openFileLabel={openFileLabel}
-      onViewChanges={changesTabId ? () => {
-        closeViewer(true)
-        openChangesWorkbench(viewerFile?.conversationId ?? conversationId, viewerFile?.path)
-      } : null}
-      onOpenFile={viewerFile ? ev => handleOpenFile(viewerFile, previewIntent(ev)) : null}
-    />
-  ) : null
-  const viewerTitle = viewerFile ? labelByKey.get(touchedFileKey(viewerFile)) ?? splitFilePathParts(viewerFile.path).fileName : modifiedFilesTitle
+  const compact = viewer?.variant === 'sheet'
+  const viewerActions = viewerFile || (changesTabId && turnEntryId) ? <>
+    {changesTabId && <ViewerAction compact={compact} label={viewChangesLabel} icon="git-compare" onClick={() => {
+      closeViewer(true)
+      openChangesWorkbench(viewerFile?.conversationId ?? conversationId, viewerFile?.path)
+    }} />}
+    {viewerFile && <ViewerAction compact={compact} label={openFileLabel} icon="external-link" opening={viewerOpening}
+      onClick={ev => handleOpenFile(viewerFile, previewIntent(ev))} />}
+  </> : null
+  const viewerTitle = viewerFile ? rows.find(row => row.file === viewerFile)!.compactLabel : modifiedFilesTitle
   const totalStats = agg.hasDiffStats && (agg.totalAddedLines > 0 || agg.totalRemovedLines > 0) ? (
     <span className="turn-touched-file-stats mono tabular-nums"><DiffCounts added={agg.totalAddedLines} removed={agg.totalRemovedLines} /></span>
   ) : undefined
@@ -422,16 +400,13 @@ export function TurnTouchedFilesBar({
         data-overflow-right={!isSingle && overflow.right ? 'true' : undefined}
         aria-label={t('conv.turn.modifiedFilesAria')}
       >
-        {files.map((file, idx) => {
-          const key = touchedFileKey(file)
-          const hasDiff = Boolean(file.edits?.length)
+        {rows.map(({ file, key, hasDiff, compactLabel }, idx) => {
           const isOpen = viewerFileKey === key
           const isOpening = !hasDiff && openingKey === workspaceFileRequestKey(file)
           const titlePath = file.outsideCwd ? `${file.path} (${t('conv.workspaceFile.outsideCwdBadge')})` : file.path
           const title = hasDiff
             ? (file.edits!.length > 1 ? t('conv.turn.clickToInspectDiffMulti', { count: file.edits!.length, path: titlePath }) : t('conv.turn.clickToInspectDiff', { path: titlePath }))
             : t('conv.attachment.clickToPreviewWorkspaceFile', { path: titlePath })
-          const compactLabel = labelByKey.get(key) ?? file.displayPath
           const isOverflowChip = !expanded && idx >= MAX_VISIBLE_TOUCHED_FILES
           return (
             <button
@@ -459,13 +434,9 @@ export function TurnTouchedFilesBar({
             </button>
           )
         })}
-        {hiddenCount > 0 ? (
-          <Button variant="inline" size="xs" className="turn-touched-more-btn" onClick={() => setExpanded(true)}>
-            {t('conv.turn.moreModifiedFiles', { count: hiddenCount })}
-          </Button>
-        ) : expanded && files.length > MAX_VISIBLE_TOUCHED_FILES ? (
-          <Button variant="inline" size="xs" className="turn-touched-more-btn" onClick={() => setExpanded(false)}>
-            {t('common.collapse')}
+        {files.length > MAX_VISIBLE_TOUCHED_FILES ? (
+          <Button variant="inline" size="xs" className="turn-touched-more-btn" onClick={() => setExpanded(!expanded)}>
+            {expanded ? t('common.collapse') : t('conv.turn.moreModifiedFiles', { count: hiddenCount })}
           </Button>
         ) : null}
       </div>
@@ -485,13 +456,13 @@ export function TurnTouchedFilesBar({
           aria-label={viewerFile ? t('conv.turn.diffPreviewAria', { path: viewerFile.path }) : modifiedFilesTitle}
           title={viewerFile ? <span className="turn-touched-viewer-title mono" title={viewerFile.path}>{viewerTitle}</span> : viewerTitle}
           titleExtra={viewerFile ? <FileBadges file={viewerFile} /> : totalStats}
-          toolbar={viewerFile || (changesTabId && turnEntryId) ? (
+          toolbar={viewerActions ? (
             <PaneToolbar
               surface="transparent"
               border="none"
               label={detailLabel}
               start={backButton || pagerNode ? <>{backButton}{pagerNode}</> : undefined}
-              actions={viewerActions(false)}
+              actions={viewerActions}
             />
           ) : undefined}
         >
@@ -513,7 +484,7 @@ export function TurnTouchedFilesBar({
                 {!viewerFile && totalStats}
               </>
             )}
-            headerActions={<>{pagerNode}{viewerActions(true)}</>}
+            headerActions={<>{pagerNode}{viewerActions}</>}
           >
             {detailBody}
           </MobileSheet>

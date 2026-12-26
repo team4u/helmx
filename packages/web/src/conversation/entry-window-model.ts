@@ -79,17 +79,8 @@ export const sumEntryBytes = (entries: ReadonlyArray<ConversationEntry>): number
 export const isEntryWindowOverBudget = (entryCount: number, bytes: number): boolean =>
   entryCount > ENTRY_WINDOW_MAX_ENTRIES || bytes > ENTRY_WINDOW_MAX_BYTES
 
-const indexOfEntryId = (entries: ReadonlyArray<ConversationEntry>, id: number): number => entries.findIndex((e) => e.id === id)
-
 /** Anchor of the page segment containing `id` (the newest anchor whose `first` is not newer than `id`). */
-const anchorAt = (anchors: ReadonlyArray<EntryWindowAnchor>, id: number): EntryWindowAnchor | undefined => {
-  let found: EntryWindowAnchor | undefined
-  for (const anchor of anchors) {
-    if (anchor.first > id) break
-    found = anchor
-  }
-  return found
-}
+const anchorAt = (anchors: readonly EntryWindowAnchor[], id: number) => anchors.findLast(anchor => anchor.first <= id)
 
 /**
  * Cursor reaching the entries immediately older than the window head. Heads outside every
@@ -105,12 +96,9 @@ export const resolveHeadCursor = (anchors: ReadonlyArray<EntryWindowAnchor>, ent
 
 /** Keep one anchor per fetched page, oldest first; re-fetching a known page keeps its record. */
 export const recordPageAnchor = (anchors: ReadonlyArray<EntryWindowAnchor>, anchor: EntryWindowAnchor): ReadonlyArray<EntryWindowAnchor> => {
-  if (anchors.some((a) => a.first === anchor.first)) return anchors
-  const next = [...anchors]
-  let at = next.length
-  while (at > 0 && next[at - 1]!.first > anchor.first) at -= 1
-  next.splice(at, 0, anchor)
-  return next
+  const index = anchors.findIndex(page => page.first >= anchor.first)
+  if (index < 0) return [...anchors, anchor]
+  return anchors[index]!.first === anchor.first ? anchors : anchors.toSpliced(index, 0, anchor)
 }
 
 /** Keep as many entries as fit from the reading end, always retaining at least one. */
@@ -127,18 +115,14 @@ function planCut(entries: readonly ConversationEntry[], drop: 'head' | 'tail'): 
   }
   kept = Math.max(1, kept)
   if (kept >= entries.length) return undefined
-  return drop === 'head' ? entries.length - kept : kept
-}
-
-const snapForwardToTurnStart = (entries: ReadonlyArray<ConversationEntry>, cut: number): number => {
+  const cut = drop === 'head' ? entries.length - kept : kept
+  const direction = drop === 'head' ? 1 : -1
   let i = cut
-  while (i < entries.length - 1 && !isTurnBoundaryKind(entries[i]!.kind) && i - cut < BOUNDARY_SCAN_LIMIT) i += 1
-  return i
-}
-
-const snapBackwardToTurnStart = (entries: ReadonlyArray<ConversationEntry>, cut: number): number => {
-  let i = cut
-  while (i > 0 && !isTurnBoundaryKind(entries[i]!.kind) && cut - i < BOUNDARY_SCAN_LIMIT) i -= 1
+  while (i > 0 && i < entries.length && Math.abs(i - cut) < BOUNDARY_SCAN_LIMIT && !isTurnBoundaryKind(entries[i]!.kind)) {
+    i += direction
+  }
+  // At the live end keep at least one entry. History prefers the original cut to an empty page.
+  if (drop === 'head') return Math.min(i, entries.length - 1)
   return i > 0 && isTurnBoundaryKind(entries[i]!.kind) ? i : cut
 }
 
@@ -149,14 +133,13 @@ const snapBackwardToTurnStart = (entries: ReadonlyArray<ConversationEntry>, cut:
  * head cannot be trimmed at all.
  */
 const trimHead = (entries: ReadonlyArray<ConversationEntry>, anchors: ReadonlyArray<EntryWindowAnchor>): { entries: ConversationEntry[]; anchors: ReadonlyArray<EntryWindowAnchor> } | undefined => {
-  const planned = planCut(entries, 'head')
-  if (planned === undefined) return undefined
-  let cut = snapForwardToTurnStart(entries, planned)
+  let cut = planCut(entries, 'head')
+  if (cut === undefined) return undefined
   const segment = anchorAt(anchors, entries[cut]!.id)
   if (!segment || (segment.before === undefined && segment.first !== entries[cut]!.id)) {
     const page = segment ?? anchors.at(-1)
     if (!page) return undefined
-    cut = indexOfEntryId(entries, page.first)
+    cut = entries.findIndex(entry => entry.id === page.first)
     if (cut <= 0) return undefined
   }
   const headId = entries[cut]!.id
@@ -165,14 +148,6 @@ const trimHead = (entries: ReadonlyArray<ConversationEntry>, anchors: ReadonlyAr
     entries: entries.slice(cut),
     anchors: anchors.filter((a) => a === headSegment || a.first >= headId),
   }
-}
-
-/** Drop the newest turns so deep paging keeps the head the user is reading. */
-const trimTail = (entries: ReadonlyArray<ConversationEntry>): ConversationEntry[] | undefined => {
-  if (!isEntryWindowOverBudget(entries.length, sumEntryBytes(entries))) return undefined
-  const planned = planCut(entries, 'tail')
-  if (planned === undefined) return undefined
-  return entries.slice(0, snapBackwardToTurnStart(entries, planned))
 }
 
 export interface LiveWindowFit {
@@ -223,13 +198,15 @@ export interface FitEntryWindowResult extends LiveWindowFit {
  */
 export function fitEntryWindow(input: FitEntryWindowInput): FitEntryWindowResult {
   if (input.olderPage) {
-    const trimmed = trimTail(input.entries)
-    const entries = trimmed ?? input.entries
-    const bytes = sumEntryBytes(entries)
+    // Drop the newest turns so deep paging keeps the head the user is reading.
+    const total = sumEntryBytes(input.entries)
+    const cut = isEntryWindowOverBudget(input.entries.length, total) ? planCut(input.entries, 'tail') : undefined
+    const entries = cut === undefined ? input.entries : input.entries.slice(0, cut)
+    const bytes = cut === undefined ? total : sumEntryBytes(entries)
     // A page without visible entries still advances past its (empty) range so the cursor never stalls.
     const nextCursor = input.pageAnchor !== undefined ? resolveHeadCursor(input.anchors, entries, input.pageCursor) : input.pageCursor
-    const anchors = trimmed ? input.anchors.filter((anchor) => anchor.first <= entries.at(-1)!.id) : input.anchors
-    return { entries, anchors, bytes, nextCursor, newerTrimmed: input.newerTrimmed || trimmed !== undefined, overflow: false }
+    const anchors = cut !== undefined ? input.anchors.filter((anchor) => anchor.first <= entries.at(-1)!.id) : input.anchors
+    return { entries, anchors, bytes, nextCursor, newerTrimmed: input.newerTrimmed || cut !== undefined, overflow: false }
   }
   const live = fitLiveEntryWindow(input.entries, input.anchors)
   if (!live.overflow) {

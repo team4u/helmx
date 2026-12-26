@@ -4,12 +4,9 @@ import * as React from 'react'
 import type { ConversationEntry, ConversationLive, ConversationSummary } from '@helmx/protocol'
 import type { OutlineAnchor } from '../../src/conversation/outline-model.js'
 import type { OutlineScrollRequest } from '../../src/conversation/ConversationTimeline.js'
-import { TimelineFixture as ConversationTimeline } from './timeline-fixture.js'
-import { mountDomRoot, resetHappyDom, type MountedDomRoot } from './dom-harness.js'
+import { timelineTree } from './timeline-tree.js'
+import { flushMacrotask, makeRect, mountDomRoot, resetHappyDom, type MountedDomRoot } from './dom-harness.js'
 import { makeAssistantEntry, makeConversation, makeUserEntry } from './fixtures.js'
-import { HostStoreProviders } from './host-store.js'
-import { makeTestStore } from './store.js'
-
 const e = React.createElement
 
 export const makeConv = (id: number, overrides: Partial<ConversationSummary> = {}) =>
@@ -17,7 +14,7 @@ export const makeConv = (id: number, overrides: Partial<ConversationSummary> = {
 export const hEntry = (id: number, text: string) => makeUserEntry(text, { id, createdAt: 1000 })
 export const aEntry = (id: number, text: string) => makeAssistantEntry(text, { id })
 
-export function setupClampedScroll(el: HTMLElement, { scrollHeight = 2000, clientHeight = 800, scrollTop = 0 } = {}) {
+export function setupClampedScroll(el: HTMLElement, { scrollHeight = 2000, clientHeight = 800, scrollTop = 0 } = {}, notifyOnWrite = true) {
   const writes: number[] = []
   const maxTop = () => Math.max(0, scrollHeight - clientHeight)
   const scroll = () => { el.dispatchEvent(new Event('scroll')) }
@@ -31,7 +28,7 @@ export function setupClampedScroll(el: HTMLElement, { scrollHeight = 2000, clien
     scrollTop: {
       configurable: true,
       get: () => scrollTop,
-      set: (v: number) => { const n = Math.max(0, Math.min(v, maxTop())); if (n !== scrollTop) { scrollTop = n; writes.push(n); scroll() } },
+      set: (v: number) => { const n = Math.max(0, Math.min(v, maxTop())); if (n !== scrollTop) { scrollTop = n; writes.push(n); if (notifyOnWrite) scroll() } },
     },
   })
   return {
@@ -41,6 +38,20 @@ export function setupClampedScroll(el: HTMLElement, { scrollHeight = 2000, clien
     wheelTo: (top: number) => { wheelUp(); setTopSilent(top); notifyScroll() },
     setHeight: (v: number) => Reflect.set(el, 'scrollHeight', v),
     setClientHeight: (v: number) => Reflect.set(el, 'clientHeight', v),
+  }
+}
+
+/** Assign geometry only to the measured nodes so unrelated dialogs retain their layout. */
+export function outlineGeometry(scroller: HTMLElement, scrollHeight: number, positions: readonly (readonly [Element, number])[]) {
+  const geometry = setupClampedScroll(scroller, { scrollHeight, clientHeight: 800 }, false)
+  scroller.getBoundingClientRect = () => makeRect({ top: 0, height: 800 })
+  for (const [node, top] of positions) node.getBoundingClientRect = () => makeRect({ top: top - scroller.scrollTop, height: 28 })
+  return {
+    ...geometry,
+    async scrollTo(top: number, waitMs: number) {
+      geometry.setTopSilent(top)
+      await React.act(async () => { scroller.dispatchEvent(new Event('scroll')); await flushMacrotask(waitMs) })
+    },
   }
 }
 
@@ -75,17 +86,10 @@ export interface RenderOpts {
 export const buildTimeline = (opts: RenderOpts) => {
   const conv = opts.conv ?? makeConv(10)
   const entries = opts.entries ?? [hEntry(1, '问'), aEntry(2, '答')]
-  const store = makeTestStore({
-    conversations: [conv],
+  const wrapped = timelineTree(conv, entries, {
     ...(opts.detailsReady === false ? {} : { conversationDetails: { [conv.id]: { ...conv, entries, ...(opts.nextCursor ? { nextCursor: opts.nextCursor } : {}) } } }),
     ...(opts.highlightedEntry !== undefined ? { highlightedEntry: opts.highlightedEntry } : {}),
-  })
-  const wrapped = e(HostStoreProviders, { value: store }, e(ConversationTimeline, {
-    conversation: conv, detailEntries: entries, onRequestEdit: () => {},
-    ...(opts.onActiveOutlineChange && { onActiveOutlineChange: opts.onActiveOutlineChange }),
-    ...(opts.live !== undefined ? { live: opts.live } : {}),
-    ...(opts.outlineScrollRequest !== undefined ? { outlineScrollRequest: opts.outlineScrollRequest } : {}),
-  }))
+  }, { live: opts.live, onActiveOutlineChange: opts.onActiveOutlineChange, outlineScrollRequest: opts.outlineScrollRequest })
   return opts.strict ? e(React.StrictMode, null, wrapped) : wrapped
 }
 

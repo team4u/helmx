@@ -3,7 +3,7 @@ import { isRecord, type ToolEditDiff } from '@helmx/protocol/browser'
 import type { WebMessageTranslator } from '../i18n/catalog.js'
 import { languageFromFilename } from './code-language.js'
 import { buildPendingEditDiff, checkEditToolResult } from './edit-diff-model.js'
-import { isSensitiveToolInputKey, toolRowView, unionDurationMs, type FoldableStep, type ToolResultTruncation, type ToolTrace } from './timeline-model.js'
+import { isSensitiveToolInputKey, toolRowView, ToolTiming, type FoldableStep, type ToolResultTruncation, type ToolTrace } from './timeline-model.js'
 
 export const asRecord = (v: unknown): Record<string, unknown> | undefined => (isRecord(v) ? v : undefined)
 const strField = (rec: Record<string, unknown> | undefined, key: string): string | undefined => (typeof rec?.[key] === 'string' ? (rec[key] as string) : undefined)
@@ -217,8 +217,8 @@ export interface StepGroupSummary {
 }
 
 export function summarizeStepGroup(steps: ReadonlyArray<FoldableStep>): StepGroupSummary {
-  let thinkingCount = 0, toolCount = 0, errorCount = 0, runningCount = 0, modelSum = 0, toolSum = 0, hasUnanchored = false
-  const intervals: Array<readonly [number, number]> = []
+  let thinkingCount = 0, toolCount = 0, errorCount = 0, runningCount = 0, modelSum = 0
+  const timing = new ToolTiming()
   for (const step of steps) {
     if (step.kind === 'thinking') {
       thinkingCount += 1
@@ -229,14 +229,9 @@ export function summarizeStepGroup(steps: ReadonlyArray<FoldableStep>): StepGrou
     toolCount += 1
     if (step.tool.isError || step.tool.status === 'error') errorCount += 1
     if (step.tool.status === 'running') runningCount += 1
-    const d = step.tool.durationMs
-    if (typeof d === 'number' && Number.isFinite(d) && d > 0) {
-      toolSum += d
-      if (typeof step.tool.endedAt === 'number' && Number.isFinite(step.tool.endedAt) && step.tool.endedAt > 0) intervals.push([step.tool.endedAt - d, step.tool.endedAt])
-      else hasUnanchored = true
-    }
+    timing.record(step.tool.durationMs, step.tool.endedAt)
   }
-  const toolWallDurationMs = !hasUnanchored ? unionDurationMs(intervals) : undefined
+  const toolWallDurationMs = timing.wall
   return {
     stepCount: steps.length,
     thinkingCount,
@@ -244,7 +239,7 @@ export function summarizeStepGroup(steps: ReadonlyArray<FoldableStep>): StepGrou
     errorCount,
     runningCount,
     ...(modelSum > 0 ? { modelDurationMs: modelSum } : {}),
-    ...(toolSum > 0 ? { toolDurationMs: toolSum } : {}),
+    ...(timing.total ? { toolDurationMs: timing.total } : {}),
     ...(toolWallDurationMs !== undefined ? { toolWallDurationMs } : {}),
   }
 }

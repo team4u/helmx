@@ -13,21 +13,19 @@ export interface TouchedViewerState {
   readonly variant: TouchedViewerVariant
 }
 
-function diffFileKeys(files: ReadonlyArray<TurnTouchedFile>): string[] {
-  return files.filter((file) => file.edits?.length).map(touchedFileKey)
-}
-
-export function resolveAdjacentDiffFileKey(files: ReadonlyArray<TurnTouchedFile>, currentKey: string, direction: -1 | 1): string | null {
-  const keys = diffFileKeys(files)
-  const index = keys.indexOf(currentKey)
+/** The title, position and page actions must agree even when only some of the files have diffs. */
+export function diffFilePosition(files: readonly TurnTouchedFile[], key: string | null) {
+  if (key === null) return null
+  const diffs = files.filter(file => file.edits?.length)
+  const index = diffs.findIndex(file => touchedFileKey(file) === key)
   if (index < 0) return null
-  return keys[index + direction] ?? null
-}
-
-export function diffFilePosition(files: ReadonlyArray<TurnTouchedFile>, currentKey: string): { index: number; count: number } | null {
-  const keys = diffFileKeys(files)
-  const index = keys.indexOf(currentKey)
-  return index < 0 ? null : { index: index + 1, count: keys.length }
+  return {
+    file: diffs[index]!, index: index + 1, count: diffs.length,
+    adjacent(direction: -1 | 1) {
+      const next = diffs[index + direction]
+      return next ? touchedFileKey(next) : null
+    },
+  }
 }
 
 function isEditableTarget(el: Element): boolean {

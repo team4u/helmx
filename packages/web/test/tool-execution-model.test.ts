@@ -37,27 +37,18 @@ test('extractToolTargetLabel & summarizeToolCollection: target extraction, sensi
   ] as const) assert.equal(extractToolTargetLabel(t), exp)
 
   const t0 = 1_700_000_000_000
-  const parallel = summarizeToolCollection([
-    trace({ key: '1', durationMs: 200, endedAt: t0 + 200 }),
-    trace({ key: '2', durationMs: 200, endedAt: t0 + 250 }),
+  const pair = (first: Partial<ToolTrace>, second: Partial<ToolTrace>) => summarizeToolCollection([
+    trace({ key: '1', ...first }), trace({ key: '2', ...second }),
   ])
-  assert.ok(parallel.isParallel && parallel.cumulativeDurationMs === 400 && parallel.wallDurationMs === 250 && parallel.doneCount === 2)
-
-  const sequential = summarizeToolCollection([
-    trace({ key: '1', startedAt: t0, durationMs: 200, endedAt: t0 + 200 }),
-    trace({ key: '2', startedAt: t0 + 200, durationMs: 150, endedAt: t0 + 350 }),
-  ])
-  assert.ok(!sequential.isParallel && sequential.cumulativeDurationMs === 350 && sequential.wallDurationMs === 350)
-
-  assert.equal(summarizeToolCollection([
-    trace({ key: '1', startedAt: t0, input: { path: 'a.ts' } }),
-    trace({ key: '2', startedAt: t0, durationMs: 0, endedAt: t0, input: { path: 'b.ts' } }),
-  ]).isParallel, false)
-
-  const running = summarizeToolCollection([
-    trace({ key: '1', toolName: 'bash', status: 'running', input: { command: 'pnpm test' } }),
-    trace({ key: '2', toolName: 'read', status: 'running', input: { path: 'src/a.ts' } }),
-  ])
+  for (const [a, b, parallel, cumulative, wall] of [
+    [{ durationMs: 200, endedAt: t0 + 200 }, { durationMs: 200, endedAt: t0 + 250 }, true, 400, 250],
+    [{ startedAt: t0, durationMs: 200, endedAt: t0 + 200 }, { startedAt: t0 + 200, durationMs: 150, endedAt: t0 + 350 }, false, 350, 350],
+    [{ startedAt: t0, input: { path: 'a.ts' } }, { startedAt: t0, durationMs: 0, endedAt: t0, input: { path: 'b.ts' } }, false, undefined, undefined],
+  ] as const) {
+    const summary = pair(a, b)
+    assert.deepEqual([summary.isParallel, summary.cumulativeDurationMs, summary.wallDurationMs, summary.doneCount], [parallel, cumulative, wall, 2])
+  }
+  const running = pair({ toolName: 'bash', status: 'running', input: { command: 'pnpm test' } }, { status: 'running', input: { path: 'src/a.ts' } })
   assert.ok(running.isParallel && running.runningCount === 2 && running.wallDurationMs === undefined)
 
   const editStats = summarizeToolCollection([
@@ -72,33 +63,23 @@ test('presentAssistantTurn separates process text and final answer while preserv
   const steps = (key: string, status: ToolTrace['status'] = 'done'): AssistantSegment => ({
     kind: 'step-group', key, stepCount: 1, steps: [{ kind: 'tool', tool: trace({ key: `${key}:tool`, status }) }],
   })
-  const plain: AssistantTurn = { kind: 'assistant', key: 'turn:plain', entryIds: [1], live: false, segments: [text('answer', '答案')] }
-  assert.deepEqual(presentAssistantTurn(plain).visibleBlocks, plain.segments)
-
-  const mixed: AssistantTurn = {
-    kind: 'assistant', key: 'turn:mixed', entryIds: [2], live: false,
-    segments: [text('intro', '先检查'), steps('work'), text('answer', '完成结果')],
-  }
-  const mixedView = presentAssistantTurn(mixed)
-  assert.deepEqual(mixedView.processBlocks.map((b) => b.kind), ['text', 'step-group'])
-  assert.deepEqual(mixedView.visibleBlocks, [mixed.segments[2]])
-  assert.equal(mixedView.answerState, 'complete')
-
   const failure: AssistantSegment = { kind: 'failure', key: 'failure:3', attempts: [{ key: 'attempt:3', message: 'Provider finish_reason: error' }] }
-  const failed: AssistantTurn = {
-    kind: 'assistant', key: 'turn:failed', entryIds: [3], live: false,
-    segments: [text('partial', '半截输出'), failure],
+  const work = [text('intro', '先检查'), steps('work')]
+  const answer = text('answer', '完成结果')
+  const mixed = { ...reply, key: 'turn:mixed', segments: [...work, answer] }
+  const recovered = { ...mixed, segments: [failure, ...mixed.segments] }
+  const plain = text('answer', '答案')
+  const partial = text('partial', '半截输出')
+  for (const [turn, process, visible, state] of [
+    [{ ...reply, key: 'turn:plain', entryIds: [1], segments: [plain] }, [], [plain], 'complete'],
+    [mixed, work, [answer], 'complete'],
+    [{ ...reply, key: 'turn:failed', entryIds: [3], segments: [partial, failure] }, [partial, failure], [], 'empty'],
+    [recovered, [failure, ...work], [answer], 'complete'],
+    [{ ...recovered, live: true }, [failure, ...work], [answer], 'provisional'],
+  ] satisfies [AssistantTurn, AssistantSegment[], AssistantSegment[], string][]) {
+    const view = presentAssistantTurn(turn)
+    assert.deepEqual([view.processBlocks, view.visibleBlocks, view.answerState], [process, visible, state], turn.key)
   }
-  const failedView = presentAssistantTurn(failed)
-  assert.deepEqual(failedView.processBlocks.map((b) => b.kind), ['text', 'failure'])
-  assert.deepEqual(failedView.visibleBlocks, [])
-
-  const recovered: AssistantTurn = { ...mixed, segments: [failure, ...mixed.segments] }
-  const recoveredView = presentAssistantTurn(recovered)
-  assert.deepEqual(recoveredView.processBlocks.map((b) => b.kind), ['failure', 'text', 'step-group'])
-  assert.deepEqual(recoveredView.visibleBlocks, [mixed.segments[2]])
-  assert.equal(recoveredView.answerState, 'complete')
-  assert.equal(presentAssistantTurn({ ...recovered, live: true }).answerState, 'provisional')
 
   assert.equal(presentAssistantTurn({ ...mixed, interrupted: true }).answerState, 'interrupted')
   assert.deepEqual(presentAssistantTurn({ ...mixed, isFinalChunk: false }).visibleBlocks, [])
@@ -361,22 +342,23 @@ test('groupTurnRenderSegments, describeStepGroup, touched files & turn execution
   const swarmView: QualifiedToolView = mkView('builtin:swarm', 'dispatch', ['swarm_dispatch_worker'], 'SwarmToolView', 'conversation.tsx')
   swarmView.spec.batch = { id: 'tasks', title: 'Swarm tasks', icon: 'network' }
   const segments: AssistantSegment[] = [
-    { kind: 'tool', key: 'tool:step1', tool: trace({ key: 'tool:step1', toolName: 'update_steps', toolView: mkView('builtin:steps', 'steps-tool-row', ['update_steps'], 'StepsToolRow') }) },
-    { kind: 'tool', key: 'tool:plan1', tool: trace({ key: 'tool:plan1', toolName: 'plan_propose', toolView: mkView('builtin:plan', 'plan-tool-row', ['plan_propose'], 'PlanToolRow') }) },
-    { kind: 'tool', key: 'tool:board1', tool: trace({ key: 'tool:board1', toolName: 'swarm_board_read', toolView: boardView }) },
-    { kind: 'tool', key: 'tool:s1', tool: trace({ key: 'tool:s1', toolName: 'subagent', toolView: subView, input: { name: 'Worker A' } }) },
-    { kind: 'tool', key: 'tool:s2', tool: trace({ key: 'tool:s2', toolName: 'subagent', toolView: subView, input: { name: 'Worker B' } }) },
-    { kind: 'tool', key: 'tool:sw1', tool: trace({ key: 'tool:sw1', toolName: 'swarm_dispatch_worker', toolView: swarmView, input: { memberName: 'reading' } }) },
-    { kind: 'tool', key: 'tool:sw2', tool: trace({ key: 'tool:sw2', toolName: 'swarm_dispatch_worker', toolView: swarmView, input: { memberName: 'bench' } }) },
+    card('tool:step1', mkView('builtin:steps', 'steps-tool-row', ['update_steps'], 'StepsToolRow')),
+    card('tool:plan1', mkView('builtin:plan', 'plan-tool-row', ['plan_propose'], 'PlanToolRow')),
+    card('tool:board1', boardView),
+    card('tool:s1', subView, { input: { name: 'Worker A' } }),
+    card('tool:s2', subView, { input: { name: 'Worker B' } }),
+    card('tool:sw1', swarmView, { input: { memberName: 'reading' } }),
+    card('tool:sw2', swarmView, { input: { memberName: 'bench' } }),
     { kind: 'tool', key: 'tool:ask', tool: trace({ key: 'tool:ask', toolName: 'ask_user', input: { title: 'Confirm?' } }) },
-    { kind: 'tool', key: 'tool:s3', tool: trace({ key: 'tool:s3', toolName: 'subagent', toolView: subView, input: { name: 'Worker C' } }) },
+    card('tool:s3', subView, { input: { name: 'Worker C' } }),
     { kind: 'text', key: 'text:1', text: 'Done.' },
   ]
 
   const blocks = groupTurnRenderSegments(segments)
   assert.deepEqual(blocks.map((b) => b.kind), ['tool', 'tool', 'tool', 'tool-batch', 'tool-batch', 'tool', 'tool', 'text'])
-  if (blocks[3]!.kind === 'tool-batch') assert.ok(blocks[3]!.batch.title === 'Subtasks' && blocks[3]!.tools.length === 2 && blocks[3]!.summary.targetsPreview === 'Worker A, Worker B')
-  if (blocks[4]!.kind === 'tool-batch') assert.ok(blocks[4]!.batch.title === 'Swarm tasks' && blocks[4]!.tools.length === 2 && blocks[4]!.summary.targetsPreview === '@reading, @bench')
+  assert.deepEqual(blocks.filter(block => block.kind === 'tool-batch').map(block => [block.batch.title, block.tools.length, block.summary.targetsPreview]), [
+    ['Subtasks', 2, 'Worker A, Worker B'], ['Swarm tasks', 2, '@reading, @bench'],
+  ])
 
   const described = describeStepGroup(steps, enT)
   assert.equal(described.title, 'Thinking and steps · 5')

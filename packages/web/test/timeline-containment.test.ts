@@ -11,8 +11,8 @@ import {
 import type { OutlineAnchor } from '../src/conversation/outline-model.js'
 import { LazyMount } from '../src/ui/LazyMount.js'
 import { buildTimelineItems, type AssistantTurn, type DividerItem, type HumanInputItem, type PluginCardItem, type ToolTrace } from '../src/conversation/timeline-model.js'
-import { aEntry, buildTimeline, hEntry, makeConv, type RenderOpts } from './helpers/timeline-scroll.js'
-import { actClick, flushMacrotask, makeRect, mountDomRoot, waitForCondition, withMountedRoot, type MountedDomRoot } from './helpers/dom-harness.js'
+import { aEntry, buildTimeline, hEntry, makeConv, outlineGeometry, type RenderOpts } from './helpers/timeline-scroll.js'
+import { actClick, mountDomRoot, waitForCondition, withMountedRoot, type MountedDomRoot } from './helpers/dom-harness.js'
 import { withFetchStub } from './helpers/fetch-stub.js'
 import { makeUserEntry } from './helpers/fixtures.js'
 
@@ -39,26 +39,6 @@ async function withFakeIO<T>(impl: typeof FakeIO | undefined, fn: () => Promise<
   const prev = [...FakeIO.instances]; FakeIO.instances = []
   ;(globalThis as { IntersectionObserver?: unknown }).IntersectionObserver = impl
   try { return await fn() } finally { (globalThis as { IntersectionObserver?: unknown }).IntersectionObserver = saved; FakeIO.instances = prev }
-}
-
-function installScrollGeometry(sc: HTMLElement, geo: { scrollHeight: number; clientHeight: number }, headingTops: Map<Element, number>) {
-  let scrollTop = 0
-  const maxTop = () => Math.max(0, geo.scrollHeight - geo.clientHeight)
-  Object.defineProperties(sc, {
-    scrollHeight: { configurable: true, get: () => geo.scrollHeight },
-    clientHeight: { configurable: true, get: () => geo.clientHeight },
-    scrollTop: { configurable: true, get: () => scrollTop, set: (v: number) => { scrollTop = Math.max(0, Math.min(v, maxTop())) } },
-  })
-  const orig = Element.prototype.getBoundingClientRect
-  Element.prototype.getBoundingClientRect = function (this: Element) {
-    const b = headingTops.get(this)
-    return b !== undefined ? makeRect({ top: b - scrollTop, height: 28 }) : this === sc ? makeRect({ top: 0, height: geo.clientHeight }) : orig.call(this)
-  }
-  return {
-    setScrollTop: (t: number) => (scrollTop = Math.max(0, Math.min(t, maxTop()))),
-    scrollAndFlush: () => act(async () => { sc.dispatchEvent(new Event('scroll')); await flushMacrotask(50) }),
-    restore: () => { Element.prototype.getBoundingClientRect = orig },
-  }
 }
 
 const div = (id: number): DividerItem => ({ kind: 'divider', key: `divider:${id}`, entryId: id, divider: 'reset' })
@@ -146,24 +126,19 @@ describe('timeline-containment', () => {
     const scroller = readingHost.querySelector<HTMLElement>('.timeline-scroll')!
     const [question, reply, followUp] = [...readingHost.querySelectorAll('[data-entry-id]')]
     const [first, last] = [...reply!.querySelectorAll('h1, h2')]
-    const geometry = installScrollGeometry(scroller, { scrollHeight: 3000, clientHeight: 800 }, new Map([
+    const geometry = outlineGeometry(scroller, 3000, [
       [question!, 0], [reply!, 1500], [first!, 1600], [last!, 2500], [followUp!, 3100],
-    ]))
-    try {
-      geometry.setScrollTop(2200)
-      await geometry.scrollAndFlush()
-      assert.deepEqual(changes.at(-1), { entryId: '2', headingIndex: 0 })
-      scroller.dispatchEvent(new WheelEvent('wheel', { deltaY: 120 }))
-      geometry.setScrollTop(2200)
-      await geometry.scrollAndFlush()
-      assert.deepEqual(changes.at(-1), { entryId: '2', headingIndex: 1 })
-      geometry.setScrollTop(2198)
-      await geometry.scrollAndFlush()
-      assert.deepEqual(changes.at(-1), { entryId: '2', headingIndex: 0 })
-      geometry.setScrollTop(0)
-      await geometry.scrollAndFlush()
-      assert.deepEqual(changes.at(-1), { entryId: '1' })
-    } finally { geometry.restore() }
+    ])
+    for (const [top, expected, interrupt] of [
+      [2200, { entryId: '2', headingIndex: 0 }, false],
+      [2200, { entryId: '2', headingIndex: 1 }, true],
+      [2198, { entryId: '2', headingIndex: 0 }, false],
+      [0, { entryId: '1' }, false],
+    ] as const) {
+      if (interrupt) scroller.dispatchEvent(new WheelEvent('wheel', { deltaY: 120 }))
+      await geometry.scrollTo(top, 50)
+      assert.deepEqual(changes.at(-1), expected)
+    }
   })
 
   test('loads the complete input and its omitted attachments only when expanded', async () => {

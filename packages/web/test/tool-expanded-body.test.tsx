@@ -80,12 +80,15 @@ const store = makeTestStore({
   },
 })
 
-const bodyUi = (tool: ToolTrace) => e(HostStoreProviders, { value: store }, e(ToolExpandedBody, { tool, conversationId: 1 }))
-const rowUi = (tool: ToolTrace) => e(HostStoreProviders, { value: store }, e(TraceRow, { tool, conversationId: 1 }))
+const bodyUi = (tool: Partial<ToolTrace>) => e(HostStoreProviders, { value: store }, e(ToolExpandedBody, { tool: trace(tool), conversationId: 1 }))
+const rowUi = (tool: Partial<ToolTrace>) => e(HostStoreProviders, { value: store }, e(TraceRow, { tool: trace(tool), conversationId: 1 }))
 const stepGroupUi = (steps: FoldableStep[], active = false) => e(HostStoreProviders, { value: store }, e(StepGroup, { steps, active, conversationId: 1 }))
 const findDetail = () => document.querySelector<HTMLElement>('.helmx-timeline-detail[role="dialog"]')
 const closeDetail = () => actClick(findDetail()?.querySelector('button[aria-label="Close"]'))
 const trace = (overrides: Partial<ToolTrace> = {}): ToolTrace => ({ key: 't1', toolName: 'bash', status: 'done', isError: false, ...overrides })
+function expectText(scope: Element, ...patterns: RegExp[]) {
+  for (const pattern of patterns) assert.match(scope.textContent ?? '', pattern)
+}
 const preLineCount = (host: HTMLElement, sel: string) => host.querySelector(sel)?.textContent?.split('\n').length ?? 0
 const ariaNameParts = (el: HTMLElement) => (el.getAttribute('aria-labelledby') ?? '').split(' ').map((id) => document.getElementById(id)?.textContent ?? '')
 
@@ -113,27 +116,24 @@ const SUMMARY_BTN_SEL = '.trace-group > .helmx-timeline-row-container .helmx-tim
 
 test('edit：pending/batch、applied diff+word highlight、artifact 入口、服务端截断与展开折叠', async () => {
   const baseInput = { path: '/a.ts', oldText: 'const a = 1\nrest', newText: 'const a = 2\nrest' }
-  await withMountedRoot(bodyUi(trace({ toolName: 'edit', status: 'running', input: baseInput })), async ({ host, rerender }) => {
+  await withMountedRoot(bodyUi({ toolName: 'edit', status: 'running', input: baseInput }), async ({ host, rerender }) => {
     assert.match(host.textContent ?? '', /Pending change hunks/)
     assert.equal(host.querySelectorAll('.trace-diff-num').length, 0)
     assert.ok(host.querySelector('.trace-diff-pending') && host.textContent?.includes('−') && host.textContent?.includes('+'))
 
     // batch edits
-    await rerender(bodyUi(trace({ toolName: 'edit', status: 'running', input: { path: '/batch.ts', edits: [{ oldText: 'const a = 1', newText: 'const a = 2' }, { oldText: 'const b = 10', newText: 'const b = 20' }] } })))
-    assert.match(host.textContent ?? '', /Pending change hunks/)
-    assert.match(host.textContent ?? '', /const b = 20/)
+    await rerender(bodyUi({ toolName: 'edit', status: 'running', input: { path: '/batch.ts', edits: [{ oldText: 'const a = 1', newText: 'const a = 2' }, { oldText: 'const b = 10', newText: 'const b = 20' }] } }))
+    expectText(host, /Pending change hunks/, /const b = 20/)
 
-    await rerender(bodyUi(trace({ toolName: 'edit', status: 'running', input: { path: '/batch.ts', edits: [
+    await rerender(bodyUi({ toolName: 'edit', status: 'running', input: { path: '/batch.ts', edits: [
       { after: 3, text: 'const name = 1' }, { start: 11, end: 15, newText: '' }, { oldText: 'first', newText: 'second' },
-    ] } })))
-    assert.match(host.textContent ?? '', /Insert after line 3/)
-    assert.match(host.textContent ?? '', /Delete lines 11–15/)
-    assert.match(host.textContent ?? '', /first → second/)
+    ] } }))
+    expectText(host, /Insert after line 3/, /Delete lines 11–15/, /first → second/)
     assert.ok(host.querySelector('.trace-diff') === null)
 
     // applied diff + word-level highlight + artifact button
     modalCalls.length = 0
-    await rerender(bodyUi(trace({
+    await rerender(bodyUi({
       toolName: 'edit', status: 'done', input: { path: '/a.ts', oldText: 'const a = 1', newText: 'const a = 2', artifact: true },
       presentationMeta: {
         ...validEditMeta([
@@ -145,9 +145,8 @@ test('edit：pending/batch、applied diff+word highlight、artifact 入口、服
         artifactId: 'art-edit-1',
       },
       artifactRef: 'art-edit-1',
-    })))
-    assert.match(host.textContent ?? '', /Applied diff/)
-    assert.match(host.textContent ?? '', /\/abs\/x\.ts/)
+    }))
+    expectText(host, /Applied diff/, /\/abs\/x\.ts/)
     assert.ok([...host.querySelectorAll('.trace-diff-num')].map((n) => n.textContent).includes('10'))
     assert.ok(host.querySelector('.trace-diff-row-remove') && host.querySelector('.trace-diff-row-add') && host.querySelector('.trace-diff-row-context'))
     assert.ok(host.querySelector('.trace-diff-pending') === null && host.querySelector('.callout-error') === null)
@@ -156,13 +155,12 @@ test('edit：pending/batch、applied diff+word highlight、artifact 入口、服
     assert.equal(host.querySelector('.trace-diff-row-add .trace-diff-content')?.textContent, '+  const a = 2')
 
     // explicit noop (replaced: false): no diff block, honest "file untouched" note, artifact entry kept
-    await rerender(bodyUi(trace({
+    await rerender(bodyUi({
       toolName: 'edit', status: 'done', input: { path: '/a.ts', oldText: 'same', newText: 'same', artifact: true },
       presentationMeta: { path: '/abs/x.ts', nodeId: 'local', replaced: false, diff: { rows: [], addedLines: 0, removedLines: 0, truncated: false }, artifactId: 'art-edit-1' },
       artifactRef: 'art-edit-1',
-    })))
-    assert.match(host.textContent ?? '', /No changes \(file untouched\)/)
-    assert.match(host.textContent ?? '', /nothing was written/)
+    }))
+    expectText(host, /No changes \(file untouched\)/, /nothing was written/)
     assert.ok(host.querySelector('.trace-diff') === null && host.querySelector('.callout-error') === null)
 
     const artBtn = buttonByText(host, /^Open full artifact$/)
@@ -173,7 +171,7 @@ test('edit：pending/batch、applied diff+word highlight、artifact 入口、服
 
     // server truncation + expand/collapse
     const rows = Array.from({ length: 40 }, (_, i) => i % 2 === 0 ? { kind: 'remove', oldLine: i + 1, text: `old ${i}` } : { kind: 'add', newLine: i, text: `new ${i}` })
-    await rerender(bodyUi(trace({ toolName: 'edit', input: { path: '/a.ts', oldText: 'x', newText: 'y' }, presentationMeta: validEditMeta(rows, true) })))
+    await rerender(bodyUi({ toolName: 'edit', input: { path: '/a.ts', oldText: 'x', newText: 'y' }, presentationMeta: validEditMeta(rows, true) }))
     assert.match(host.textContent ?? '', /cannot be recovered by expanding/)
     assert.equal(host.querySelectorAll('.trace-diff-row').length, 32)
     await actClick(buttonByText(host, 'Expand remaining'))
@@ -186,34 +184,32 @@ test('edit：pending/batch、applied diff+word highlight、artifact 入口、服
 })
 
 test('edit：failure / 非法元数据 / unknown / 超预算大输入均诚实降级', async () => {
-  await withMountedRoot(bodyUi(trace({
+  await withMountedRoot(bodyUi({
     toolName: 'edit', status: 'error', isError: true, input: { path: '/a.ts', oldText: 'x', newText: 'y' },
     resultText: 'edit_failed: oldText 在 /a.ts 中出现 2 次（需唯一匹配）',
     presentationMeta: validEditMeta([{ kind: 'add', newLine: 1, text: '伪造' }]),
-  })), async ({ host, rerender }) => {
-    assert.match(host.textContent ?? '', /edit_failed: oldText 在 \/a\.ts 中出现 2 次/)
-    assert.match(host.textContent ?? '', /Requested change hunks \(execution failed; file state undetermined\)/)
+  }), async ({ host, rerender }) => {
+    expectText(host, /edit_failed: oldText 在 \/a\.ts 中出现 2 次/, /Requested change hunks \(execution failed; file state undetermined\)/)
     assert.doesNotMatch(host.textContent ?? '', /Applied diff/)
     assert.ok(host.querySelector('.trace-diff-num') === null && host.textContent?.includes('/a.ts'))
 
     // missing/invalid meta -> explicit diagnostic + raw expanded
-    await rerender(bodyUi(trace({
+    await rerender(bodyUi({
       toolName: 'edit', input: { path: '/a.ts', oldText: 'x', newText: 'y' },
       presentationMeta: { path: '/a.ts', nodeId: 'local', replaced: true }, resultText: 'edit_ok: /a.ts（节点 local）',
-    })))
+    }))
     assert.match(host.textContent ?? '', /missing or invalid/)
     assert.ok(host.querySelector('.trace-diff') === null)
     assert.equal(host.querySelector('.trace-raw .btn-inline')?.getAttribute('aria-expanded'), 'true')
-    assert.match(host.textContent ?? '', /"oldText": "x"/)
-    assert.match(host.textContent ?? '', /edit_ok: \/a\.ts/)
+    expectText(host, /"oldText": "x"/, /edit_ok: \/a\.ts/)
 
     // unknown status
-    await rerender(bodyUi(trace({ toolName: 'edit', status: 'unknown', input: { path: '/a.ts', oldText: 'x', newText: 'y' } })))
+    await rerender(bodyUi({ toolName: 'edit', status: 'unknown', input: { path: '/a.ts', oldText: 'x', newText: 'y' } }))
     assert.match(host.textContent ?? '', /Result unknown/)
     assert.doesNotMatch(host.textContent ?? '', /Pending change hunks|Applied diff/)
 
     // oversized input (fresh key resets raw toggle state)
-    await rerender(bodyUi(trace({ key: 't-big', toolName: 'edit', status: 'running', input: { path: '/big.txt', oldText: 'x'.repeat(70_000), newText: 'y' } })))
+    await rerender(bodyUi({ key: 't-big', toolName: 'edit', status: 'running', input: { path: '/big.txt', oldText: 'x'.repeat(70_000), newText: 'y' } }))
     assert.match(host.textContent ?? '', /Hunk diff not computed/)
     assert.ok(host.querySelector('.trace-diff') === null)
     const bigRawBtn = host.querySelector<HTMLElement>('.trace-raw .btn-inline')!
@@ -226,7 +222,7 @@ test('write / read / bash / 通用工具 / 原型属性同名工具展开体行�
   await withMockClipboard(async (clip) => {
     // write: preview 12 lines -> expand 20 -> copy -> error -> done bytes
     const content = Array.from({ length: 20 }, (_, i) => `line ${i + 1}`).join('\n')
-    await withMountedRoot(bodyUi(trace({ toolName: 'write', status: 'running', input: { path: '/s/a.ts', content } })), async ({ host, rerender }) => {
+    await withMountedRoot(bodyUi({ toolName: 'write', status: 'running', input: { path: '/s/a.ts', content } }), async ({ host, rerender }) => {
       assert.match(host.textContent ?? '', /Pending write/)
       assert.equal(preLineCount(host, '.trace-code-sec pre'), 12)
       const expand = buttonByText(host, 'Expand all')
@@ -236,18 +232,19 @@ test('write / read / bash / 通用工具 / 原型属性同名工具展开体行�
       await actClick(buttonByText(host, 'Copy source'))
       assert.equal(clip.lastText(), content)
 
-      await rerender(bodyUi(trace({ toolName: 'write', status: 'error', isError: true, input: { path: '/s/a.ts', content: 'x' }, resultText: 'write_failed: node_offline: 节点 n1 离线' })))
-      assert.match(host.textContent ?? '', /Write content \(execution failed\)/)
-      assert.match(host.textContent ?? '', /write_failed/)
-      await rerender(bodyUi(trace({ toolName: 'write', input: { path: '/s/a.ts', content: 'x' }, presentationMeta: { path: '/s/a.ts', nodeId: 'local', bytesWritten: 1024 } })))
-      assert.match(host.textContent ?? '', /Write content/)
-      assert.match(host.textContent ?? '', /wrote 1\.0 KiB/)
+      await rerender(bodyUi({ toolName: 'write', status: 'error', isError: true, input: { path: '/s/a.ts', content: 'x' }, resultText: 'write_failed: node_offline: 节点 n1 离线' }))
+      expectText(host, /Write content \(execution failed\)/, /write_failed/)
+      await rerender(bodyUi({ toolName: 'write', input: { path: '/s/a.ts', content: 'x' }, presentationMeta: { path: '/s/a.ts', nodeId: 'local', bytesWritten: 1024 } }))
+      expectText(host, /Write content/, /wrote 1\.0 KiB/)
 
       // read: spill artifact / truncated spill / code / image / unsupported image
+      const read = (path: string, props: Partial<ToolTrace>) => rerender(bodyUi({
+        toolName: 'read', input: { path }, ...props,
+        presentationMeta: { path: `/abs/${path}`, nodeId: 'local', ...props.presentationMeta },
+      }))
       const spillText = 'head line\n…[输出超长，已截断…]\n[Artifact] id=abc-1 path=x（调用工具 read_artifact 获取全文）'
-      await rerender(bodyUi(trace({ toolName: 'read', input: { path: 'src/big.log' }, resultText: spillText, presentationMeta: { path: '/abs/src/big.log', nodeId: 'local' }, artifactRef: 'abc-1' })))
-      assert.match(host.textContent ?? '', /with artifact references/)
-      assert.match(host.textContent ?? '', /Showing a head preview only; full content is saved as an artifact\./)
+      await read('src/big.log', { resultText: spillText, artifactRef: 'abc-1' })
+      expectText(host, /with artifact references/, /Showing a head preview only; full content is saved as an artifact\./)
       assert.ok(host.querySelector('.trace-code-sec') === null)
       modalCalls.length = 0
       const readArt = buttonByText(host, /^Open full artifact$/)
@@ -255,26 +252,25 @@ test('write / read / bash / 通用工具 / 原型属性同名工具展开体行�
       await actClick(readArt)
       assert.equal(modalCalls[0]?.artifactId, 'abc-1')
 
-      await rerender(bodyUi(trace({ toolName: 'read', input: { path: 'src/big.log' }, resultText: spillText, resultTruncation: { truncated: true, totalLines: 120 }, resultEntryId: 42, presentationMeta: { path: '/abs/src/big.log', nodeId: 'local' }, artifactRef: 'abc-1' })))
+      await read('src/big.log', { resultText: spillText, resultTruncation: { truncated: true, totalLines: 120 }, resultEntryId: 42, artifactRef: 'abc-1' })
       assert.match(host.textContent ?? '', /Output too long; full content saved as an artifact — showing a short preview/)
       assert.doesNotMatch(host.textContent ?? '', /Showing a head preview only/)
 
-      await rerender(bodyUi(trace({ toolName: 'read', input: { path: 'src/x.py' }, resultText: 'print("hi")\n', presentationMeta: { path: '/abs/src/x.py', nodeId: 'local' } })))
+      await read('src/x.py', { resultText: 'print("hi")\n' })
       assert.match(host.textContent ?? '', /Read result/)
       assert.equal(preLineCount(host, '.trace-code-sec pre'), 1)
 
-      await rerender(bodyUi(trace({ toolName: 'read', input: { path: 'diagram.png' }, resultText: '[image: image/png]', resultTruncation: { truncated: true, totalChars: 4096, totalLines: 1 }, presentationMeta: { path: '/abs/diagram.png', nodeId: 'local', mimeType: 'image/png' } })))
-      assert.match(host.textContent ?? '', /Image attachment/)
-      assert.match(host.textContent ?? '', /image\/png/)
+      await read('diagram.png', { resultText: '[image: image/png]', resultTruncation: { truncated: true, totalChars: 4096, totalLines: 1 }, presentationMeta: { mimeType: 'image/png' } })
+      expectText(host, /Image attachment/, /image\/png/)
       assert.doesNotMatch(host.textContent ?? '', /Expand full text/)
       assert.ok(host.querySelector('.trace-code-sec') === null)
 
-      await rerender(bodyUi(trace({ toolName: 'read', input: { path: 'diagram.png' }, presentationMeta: { path: '/abs/diagram.png', nodeId: 'local', imageUnsupportedByModel: 'text-only-1' } })))
+      await read('diagram.png', { presentationMeta: { imageUnsupportedByModel: 'text-only-1' } })
       assert.match(host.textContent ?? '', /text-only-1/)
 
       // bash: tail 8 lines, expand, copy command, running no output, synthetic empty vs real newline, timeout+cwd
       const output = Array.from({ length: 20 }, (_, i) => `out ${i + 1}`).join('\n')
-      await rerender(bodyUi(trace({ toolName: 'bash', input: { command: 'pnpm test --filter @helmx/web' }, resultText: output, presentationMeta: { ok: false, exitCode: 2, timedOut: false } })))
+      await rerender(bodyUi({ toolName: 'bash', input: { command: 'pnpm test --filter @helmx/web' }, resultText: output, presentationMeta: { ok: false, exitCode: 2, timedOut: false } }))
       assert.match(host.querySelector('.trace-cmd-head code')?.textContent ?? '', /pnpm test --filter @helmx\/web/)
       assert.match(host.textContent ?? '', /Exit code 2\(non-zero\)/)
       const outPre = [...host.querySelectorAll('pre')].filter((p) => p.closest('.trace-cmd-head') === null).find((p) => p.textContent?.includes('out 20'))!
@@ -286,25 +282,28 @@ test('write / read / bash / 通用工具 / 原型属性同名工具展开体行�
       await actClick(host.querySelector('.trace-cmd-head button'))
       assert.equal(clip.lastText(), 'pnpm test --filter @helmx/web')
 
-      await rerender(bodyUi(trace({ toolName: 'bash', status: 'running', input: { command: 'sleep 1' } })))
+      await rerender(bodyUi({ toolName: 'bash', status: 'running', input: { command: 'sleep 1' } }))
       assert.match(host.textContent ?? '', /Executing; no output yet/)
 
-      const synthetic = trace({ toolName: 'bash', status: 'error', isError: true, input: { command: 'exit 7' }, resultText: '[exit code 7 (no output)]', presentationMeta: { ok: false, exitCode: 7, timedOut: false, nodeId: 'local', cwd: '/repo' } })
+      const exit7 = (command: string, suffix: string, meta = {}) => trace({
+        status: 'error', isError: true, input: { command }, resultText: `[exit code 7 (no output)]${suffix}`,
+        presentationMeta: { ok: false, exitCode: 7, timedOut: false, ...meta },
+      })
+      const synthetic = exit7('exit 7', '', { nodeId: 'local', cwd: '/repo' })
       assert.deepEqual([bashBodyData(synthetic).output, bashBodyData(synthetic).exitCode], [undefined, 7])
       await rerender(bodyUi(synthetic))
-      assert.match(host.textContent ?? '', /Exit code 7\(non-zero\)/)
-      assert.match(host.textContent ?? '', /\(no output\)/)
+      expectText(host, /Exit code 7\(non-zero\)/, /\(no output\)/)
       assert.equal(host.querySelectorAll('pre').length, 0)
       assert.equal([...host.querySelectorAll('button')].some((b) => b.textContent?.includes('Copy output')), false)
       await actClick(host.querySelector('.trace-raw .btn-inline'))
       assert.match(host.textContent ?? '', /\[exit code 7 \(no output\)\]/)
 
-      const realNl = trace({ toolName: 'bash', status: 'error', isError: true, input: { command: 'echo x; exit 7' }, resultText: '[exit code 7 (no output)]\n', presentationMeta: { ok: false, exitCode: 7, timedOut: false } })
+      const realNl = exit7('echo x; exit 7', '\n')
       assert.equal(bashBodyData(realNl).output, '[exit code 7 (no output)]\n')
       await rerender(bodyUi(realNl))
       assert.ok(host.querySelectorAll('.code-block-pre').length > 0)
 
-      await rerender(bodyUi(trace({ toolName: 'bash', status: 'error', isError: true, input: { command: 'sleep 10' }, resultText: 'timed out output', presentationMeta: { ok: false, exitCode: 124, timedOut: true, cwd: '/repo/app' } })))
+      await rerender(bodyUi({ toolName: 'bash', status: 'error', isError: true, input: { command: 'sleep 10' }, resultText: 'timed out output', presentationMeta: { ok: false, exitCode: 124, timedOut: true, cwd: '/repo/app' } }))
       const metaText = host.querySelector('.trace-tool-meta-row')?.textContent ?? ''
       assert.match(metaText, /Exit code 124\(non-zero\)/)
       assert.match(metaText, /Timed out/)
@@ -312,22 +311,31 @@ test('write / read / bash / 通用工具 / 原型属性同名工具展开体行�
       assert.ok(host.querySelector('.trace-error-pre') !== null)
 
       // generic KV + raw expand + prototype-key safety
-      await rerender(bodyUi(trace({ toolName: 'gate', input: { question: '是否继续部署？', options: ['继续', '终止'], context: 'step1\nstep2' }, resultText: 'approved', presentationMeta: { decision: '继续' } })))
+      await rerender(bodyUi({ toolName: 'gate', input: { question: '是否继续部署？', options: ['继续', '终止'], context: 'step1\nstep2' }, resultText: 'approved', presentationMeta: { decision: '继续' } }))
       assert.ok(host.querySelector('.trace-kv') && host.textContent?.includes('是否继续部署？'))
       const rawBtn = host.querySelector<HTMLElement>('.trace-raw .btn-inline')!
       if (rawBtn.getAttribute('aria-expanded') === 'false') await actClick(rawBtn)
-      assert.match(host.textContent ?? '', /"question": "是否继续部署？"/)
-      assert.match(host.textContent ?? '', /"decision": "继续"/)
-      assert.match(host.textContent ?? '', /approved/)
+      expectText(host, /"question": "是否继续部署？"/, /"decision": "继续"/, /approved/)
 
       for (const toolName of ['toString', 'constructor', '__proto__']) {
-        await rerender(bodyUi(trace({ toolName, input: { query: '真实参数' }, resultText: '真实输出' })))
-        assert.match(host.textContent ?? '', /真实参数/)
-        assert.match(host.textContent ?? '', /真实输出/)
+        await rerender(bodyUi({ toolName, input: { query: '真实参数' }, resultText: '真实输出' }))
+        expectText(host, /真实参数/, /真实输出/)
       }
     })
   })
 })
+
+const rowButton = (scope: ParentNode) => scope.querySelector<HTMLButtonElement>('button.helmx-timeline-row-body')!
+
+function assertFailureIcon(btn: HTMLButtonElement, labels: string[]) {
+  const icon = btn.querySelector<HTMLElement>('.helmx-timeline-row-icon')!
+  assert.equal(btn.getAttribute('aria-haspopup'), 'dialog')
+  assert.ok(btn.closest('.helmx-timeline-row')?.hasAttribute('data-error'))
+  assert.ok(!btn.querySelector('.helmx-timeline-row-status') && icon.querySelector('.lucide-x'))
+  assert.deepEqual([icon.title, icon.getAttribute('aria-hidden')], ['Failed', 'true'])
+  assert.deepEqual(ariaNameParts(btn), labels)
+  return icon
+}
 
 function assertRowStructure(host: HTMLElement, expected: { title: string; elapsed: string; summary: string }): void {
   const row = host.querySelector<HTMLElement>('.helmx-timeline-row')!
@@ -359,8 +367,8 @@ function assertRowStructure(host: HTMLElement, expected: { title: string; elapse
 
 test('TraceRow：展开收起、耗时秒表、inline toolView、单行统计、失败手动收起覆盖、ask_user 与结构/样式契约', async () => {
   // 1. expand/collapse + 4-zone structure + unknown status
-  await withMountedRoot(rowUi(trace({ toolName: 'bash', status: 'done', durationMs: 120, input: { command: 'ls' }, resultText: 'a\nb' })), async ({ host, rerender }) => {
-    const row = host.querySelector<HTMLButtonElement>('button.helmx-timeline-row-body')!
+  await withMountedRoot(rowUi({ toolName: 'bash', status: 'done', durationMs: 120, input: { command: 'ls' }, resultText: 'a\nb' }), async ({ host, rerender }) => {
+    const row = rowButton(host)
     assert.equal(row.tagName, 'BUTTON')
     assert.equal(row.getAttribute('aria-haspopup'), 'dialog')
     assert.deepEqual([...row.children].map((el) => el.classList[0]), ['helmx-timeline-row-leading', 'helmx-timeline-row-content', 'helmx-timeline-row-result'])
@@ -377,18 +385,18 @@ test('TraceRow：展开收起、耗时秒表、inline toolView、单行统计、
 
     // running stopwatch / missing startedAt / done duration
     resetServerClock()
-    await rerender(rowUi(trace({ status: 'running', startedAt: Date.now() - 120_000 })))
+    await rerender(rowUi({ status: 'running', startedAt: Date.now() - 120_000 }))
     assert.match(host.querySelector('.helmx-timeline-row-trailing')?.textContent ?? '', /^\d+m\d+s$/)
     assert.ok(host.querySelector('.helmx-timeline-row-trailing .tabular-nums'))
-    await rerender(rowUi(trace({ status: 'running' })))
+    await rerender(rowUi({ status: 'running' }))
     assert.equal(host.querySelector('.helmx-timeline-row-trailing')?.textContent ?? '', '')
-    await rerender(rowUi(trace({ status: 'done', durationMs: 1500 })))
+    await rerender(rowUi({ status: 'done', durationMs: 1500 }))
     assert.match(host.querySelector('.helmx-timeline-row-trailing')?.textContent ?? '', /1\.5s/)
-    await rerender(rowUi(trace({ toolName: 'bash', status: 'unknown', isError: false })))
+    await rerender(rowUi({ toolName: 'bash', status: 'unknown', isError: false }))
     assert.ok(host.querySelector('.helmx-timeline-row-trailing') === null && host.querySelector('.helmx-timeline-row-leading .lucide-circle'))
 
     // inline tool.view uses the default readable body
-    await rerender(rowUi(trace({ toolName: 'subagent', input: { prompt: '保留插件的原始输入' }, resultText: '原始派工结果', toolView: { pluginId: 'builtin:workflow', spec: { id: 'subagent-view', toolNames: ['subagent'] } } })))
+    await rerender(rowUi({ toolName: 'subagent', input: { prompt: '保留插件的原始输入' }, resultText: '原始派工结果', toolView: { pluginId: 'builtin:workflow', spec: { id: 'subagent-view', toolNames: ['subagent'] } } }))
     assert.ok(host.querySelector('.trace-toolview'))
     await actClick(host.querySelector('button.helmx-timeline-row-body'))
     assert.ok(findDetail()?.querySelector('.trace-tool-body'))
@@ -397,71 +405,69 @@ test('TraceRow：展开收起、耗时秒表、inline toolView、单行统计、
     await closeDetail()
 
     // single-line stats: write lines / edit +N -N / bash none
-    await rerender(rowUi(trace({ toolName: 'write', input: { path: '/a', content: 'a\nb\nc' } })))
+    await rerender(rowUi({ toolName: 'write', input: { path: '/a', content: 'a\nb\nc' } }))
     assert.match(host.querySelector('.trace-row-stats')?.textContent ?? '', /3 lines/)
-    await rerender(rowUi(trace({ toolName: 'edit', presentationMeta: validEditMeta([{ kind: 'remove', oldLine: 2, text: 'a' }, { kind: 'add', newLine: 2, text: 'b' }, { kind: 'add', newLine: 3, text: 'c' }]) })))
+    await rerender(rowUi({ toolName: 'edit', presentationMeta: validEditMeta([{ kind: 'remove', oldLine: 2, text: 'a' }, { kind: 'add', newLine: 2, text: 'b' }, { kind: 'add', newLine: 3, text: 'c' }]) }))
     const stats = host.querySelector('.trace-row-stats')!
-    assert.match(stats.textContent ?? '', /\+2/)
-    assert.match(stats.textContent ?? '', /−1/)
+    expectText(stats, /\+2/, /−1/)
     assert.match(stats.getAttribute('title') ?? '', /Applied diff/)
-    await rerender(rowUi(trace({ toolName: 'bash', input: { command: 'ls' } })))
+    await rerender(rowUi({ toolName: 'bash', input: { command: 'ls' } }))
     assert.ok(host.querySelector('.trace-row-stats') === null)
 
     // ask_user row contract
-    await rerender(rowUi(trace({ toolName: 'ask_user', status: 'done', input: { question: '继续采用方案 A 吗？' }, presentationMeta: { title: '继续采用方案 A 吗？', questionCount: 1, outcome: 'answered' } })))
-    const askRow = host.querySelector<HTMLButtonElement>('button.helmx-timeline-row-body')!
+    await rerender(rowUi({ toolName: 'ask_user', status: 'done', input: { question: '继续采用方案 A 吗？' }, presentationMeta: { title: '继续采用方案 A 吗？', questionCount: 1, outcome: 'answered' } }))
+    const askRow = rowButton(host)
     assert.deepEqual(ariaNameParts(askRow), ['Question', '继续采用方案 A 吗？', 'Replied'])
     assert.ok(askRow.querySelector('.helmx-timeline-row-status .badge') && !askRow.querySelector('.helmx-timeline-row-status .helmx-timeline-row-chevron'))
   })
 
-  // 2. Failed row: failure is only the left --err × (tooltip + sr label), no Failed badge, neutral summary, manual collapse preserved across running->error, never auto-expanded
-  await withHostStyles(rowUi(trace({ key: 'tr-1', toolName: 'bash', status: 'running', input: { command: 'pnpm test' } })), async ({ host, rerender }) => {
-    const btn = host.querySelector<HTMLButtonElement>('button.helmx-timeline-row-body')!
-    await actClick(btn)
-    await closeDetail()
-    assert.ok(findDetail() === null)
-    await rerender(rowUi(trace({ key: 'tr-1', toolName: 'bash', status: 'error', isError: true, durationMs: 250, input: { command: 'pnpm test' }, resultText: 'assertion boom' })))
-    const row = btn.closest<HTMLElement>('.helmx-timeline-row')!
-    const icon = btn.querySelector<HTMLElement>('.helmx-timeline-row-icon')!
-    assert.deepEqual([btn.getAttribute('aria-haspopup'), row.hasAttribute('data-error'), btn.querySelector('.helmx-timeline-row-status'), btn.querySelector('.helmx-timeline-row-trailing')?.textContent, host.querySelector('.trace-expanded-body'), icon.getAttribute('title'), icon.getAttribute('aria-hidden'), icon.querySelector('.lucide-x') !== null], ['dialog', true, null, '250ms', null, 'Failed', 'true', true])
-    assert.deepEqual(ariaNameParts(btn), ['bash', 'Failed', 'pnpm test', '250ms'])
-    const errProbe = host.appendChild(Object.assign(document.createElement('span'), { style: 'color: var(--err)' }))
-    const errRgb = getComputedStyle(errProbe).color
-    errProbe.remove()
-    // 只有左侧红叉着 --err；摘要保持中性色，不再整行报红
-    assert.equal(getComputedStyle(icon).color, errRgb)
-    assert.notEqual(getComputedStyle(btn.querySelector('.helmx-timeline-row-summary')!).color, errRgb)
-    await actClick(btn)
-    assert.match(findDetail()?.textContent ?? '', /assertion boom/)
-  })
-  await withHostStyles(rowUi(trace({ key: 'tr-2', toolName: 'bash', status: 'error', isError: true, durationMs: 420, input: { command: 'exit 2' }, resultText: 'stderr detail' })), async ({ host }) => {
-    const btn = host.querySelector<HTMLButtonElement>('button.helmx-timeline-row-body')!
-    assert.deepEqual([btn.getAttribute('aria-haspopup'), btn.closest('.helmx-timeline-row')?.hasAttribute('data-error'), btn.querySelector('.helmx-timeline-row-status'), ariaNameParts(btn)], ['dialog', true, null, ['bash', 'Failed', 'exit 2', '420ms']])
-    await actClick(btn)
-    assert.match(findDetail()?.textContent ?? '', /stderr detail/)
-  })
-  await withMountedRoot(rowUi(trace({ toolName: 'ask_user', status: 'done', input: { question: '继续吗？' }, presentationMeta: { title: '继续吗？', questionCount: 1, outcome: 'error' } })), async ({ host }) => {
-    // ask_user 的 error 结论同样只留红叉：不再出「失败」徽标
-    const btn = host.querySelector<HTMLButtonElement>('button.helmx-timeline-row-body')!
-    assert.deepEqual([btn.closest('.helmx-timeline-row')?.hasAttribute('data-error'), btn.querySelector('.helmx-timeline-row-status'), ariaNameParts(btn), btn.querySelector('.helmx-timeline-row-icon .lucide-x') !== null], [true, null, ['Question', 'Failed', '继续吗？'], true])
+  // Only the failed child's leading icon is red. The row stays closed across a running → failed transition.
+  for (const [key, command, durationMs, elapsed, resultText, inspect] of [
+    ['tr-1', 'pnpm test', 250, '250ms', 'assertion boom', true],
+    ['tr-2', 'exit 2', 420, '420ms', 'stderr detail', false],
+  ] as const) {
+    const call = { key, input: { command } }
+    const failed = rowUi({ ...call, status: 'error', isError: true, durationMs, resultText })
+    await withHostStyles(inspect ? rowUi({ ...call, status: 'running' }) : failed, async ({ host, rerender }) => {
+      const btn = rowButton(host)
+      if (inspect) {
+        await actClick(btn)
+        await closeDetail()
+        assert.ok(findDetail() === null)
+        await rerender(failed)
+      }
+      const icon = assertFailureIcon(btn, ['bash', 'Failed', command, elapsed])
+      assert.equal(btn.querySelector('.helmx-timeline-row-trailing')?.textContent, elapsed)
+      assert.ok(host.querySelector('.trace-expanded-body') === null)
+      const probe = host.appendChild(Object.assign(document.createElement('span'), { style: 'color: var(--err)' }))
+      const errRgb = getComputedStyle(probe).color
+      probe.remove()
+      assert.equal(getComputedStyle(icon).color, errRgb)
+      assert.notEqual(getComputedStyle(btn.querySelector('.helmx-timeline-row-summary')!).color, errRgb)
+      await actClick(btn)
+      assert.match(findDetail()?.textContent ?? '', new RegExp(resultText))
+    })
+  }
+  await withMountedRoot(rowUi({ toolName: 'ask_user', status: 'done', input: { question: '继续吗？' }, presentationMeta: { title: '继续吗？', questionCount: 1, outcome: 'error' } }), ({ host }) => {
+    assertFailureIcon(rowButton(host), ['Question', 'Failed', '继续吗？'])
   })
 
   // 3. CSS structure regression: long command ellipsis + subagent inner row parity
   const longCmd = 'cd /root/code/helm && (ls -l /proc/[0-9]*/cwd 2>/dev/null | rg -c helm) && pnpm --filter @helmx/web build && echo done'
-  await withHostStyles(rowUi(trace({ toolName: 'bash', status: 'done', durationMs: 1500, input: { command: `${longCmd}\n# ignored` }, resultText: 'ok' })), async ({ host, rerender }) => {
+  await withHostStyles(rowUi({ toolName: 'bash', status: 'done', durationMs: 1500, input: { command: `${longCmd}\n# ignored` }, resultText: 'ok' }), async ({ host, rerender }) => {
     assertRowStructure(host, { title: 'bash', elapsed: '1.5s', summary: longCmd })
     const summaryEl = host.querySelector<HTMLElement>('.helmx-timeline-row-summary')!
     const ss = getComputedStyle(summaryEl)
     assert.equal(ss.overflowX, 'clip')
     assert.notEqual(ss.overflowY, 'hidden')
     assert.equal(getComputedStyle(host.querySelector('.helmx-timeline-row-content')!).flexWrap, 'nowrap')
-    const body = host.querySelector<HTMLButtonElement>('button.helmx-timeline-row-body')!
+    const body = rowButton(host)
     assert.deepEqual(ariaNameParts(body), ['bash', longCmd, '1.5s'])
     await actClick(body)
     assert.equal(body.querySelector('.helmx-timeline-row-trailing')?.textContent, '1.5s')
 
     resetServerClock()
-    await rerender(rowUi(trace({ toolName: 'bash', status: 'running', startedAt: Date.now() - 120_000, input: { command: 'sleep 1' } })))
+    await rerender(rowUi({ toolName: 'bash', status: 'running', startedAt: Date.now() - 120_000, input: { command: 'sleep 1' } }))
     assertRowStructure(host, { title: 'bash', elapsed: '2m00s', summary: 'sleep 1' })
   })
 
@@ -474,7 +480,7 @@ test('TraceRow：展开收起、耗时秒表、inline toolView、单行统计、
     const wrapper = innerRow.parentElement!
     assertRowStructure(wrapper, { title: 'bash', elapsed: '2.3s', summary: 'rg -n "b..." packages/web/src && echo ok' })
     assert.ok(innerRow.querySelector('.helmx-timeline-row-actions') === null)
-    const innerBody = innerRow.querySelector<HTMLButtonElement>('button.helmx-timeline-row-body')!
+    const innerBody = rowButton(innerRow)
     assert.equal(innerBody.getAttribute('data-outline-card-id'), null)
     await actClick(innerBody)
     assert.ok(findDetail()?.querySelector('.trace-expanded-body') !== null)
@@ -500,8 +506,8 @@ test('StepGroup：失败折叠、tooltip 耗时拆分(i18n)、active 手动收�
     await actClick(btn)
     assert.equal(host.querySelectorAll('.trace-group-steps .helmx-timeline-row[data-error]').length, 1)
     const fBtn = host.querySelector<HTMLButtonElement>('.trace-group-steps .helmx-timeline-row[data-error] button.helmx-timeline-row-body')!
-    const fIcon = fBtn.querySelector<HTMLElement>('.helmx-timeline-row-icon')!
-    assert.deepEqual([fBtn.getAttribute('aria-haspopup'), fBtn.querySelector('.helmx-timeline-row-status'), fBtn.querySelector('.helmx-timeline-row-trailing')?.textContent, fIcon.getAttribute('title'), ariaNameParts(fBtn)], ['dialog', null, '1.4s', 'Failed', ['bash', 'Failed', 'pnpm test', '1.4s']])
+    assertFailureIcon(fBtn, ['bash', 'Failed', 'pnpm test', '1.4s'])
+    assert.equal(fBtn.querySelector('.helmx-timeline-row-trailing')?.textContent, '1.4s')
     assert.doesNotMatch(host.querySelector('.trace-group-steps')?.textContent ?? '', /exit 1/)
     await actClick(fBtn)
     assert.match(findDetail()?.textContent ?? '', /exit 1/)
@@ -526,9 +532,7 @@ test('StepGroup：失败折叠、tooltip 耗时拆分(i18n)、active 手动收�
       await actHover(btn)
       await waitForCondition(() => document.querySelector('[role="tooltip"]') !== null)
       const tip = document.querySelector('[role="tooltip"]')!
-      assert.match(tip.textContent ?? '', /Model 3\.2s/)
-      assert.match(tip.textContent ?? '', /Tools 10\.0s/)
-      assert.match(tip.textContent ?? '', /cumulative time/)
+      expectText(tip, /Model 3\.2s/, /Tools 10\.0s/, /cumulative time/)
       assert.equal(btn.getAttribute('aria-describedby'), tip.id)
 
       await act(async () => { localeStore.setLocale('zh-CN') })
@@ -563,16 +567,17 @@ test('StepGroup：失败折叠、tooltip 耗时拆分(i18n)、active 手动收�
     await rerender(stepGroupUi([activeSteps[0]!, { kind: 'tool', tool: trace({ key: 't2', toolName: 'read', status: 'error', isError: true, durationMs: 100 }) }, { kind: 'tool', tool: trace({ key: 't3', toolName: 'bash', status: 'running' }) }], true))
     assert.deepEqual([btn.getAttribute('aria-expanded'), btn.querySelector('.helmx-timeline-row-status'), btn.closest('.helmx-timeline-row')!.hasAttribute('data-error')], ['false', null, false])
 
-    await rerender(stepGroupUi([activeSteps[0]!, { kind: 'tool', tool: trace({ key: 't2', toolName: 'read', status: 'done', durationMs: 100 }) }], false))
+    const settled: FoldableStep[] = [activeSteps[0]!, { kind: 'tool', tool: trace({ key: 't2', toolName: 'read', durationMs: 100 }) }]
+    await rerender(stepGroupUi(settled))
     assert.equal(host.querySelector(SUMMARY_BTN_SEL)?.querySelector('.helmx-timeline-row-trailing')?.textContent, '500ms')
     assert.equal(btn.getAttribute('aria-expanded'), 'false')
 
     // 同一组跨失败结算后再次活动（重试进入原组）：人工收起保持，直到用户再次点击
-    await rerender(stepGroupUi([activeSteps[0]!, { kind: 'tool', tool: trace({ key: 't2', toolName: 'read', status: 'done', durationMs: 100 }) }, { kind: 'tool', tool: trace({ key: 't3', toolName: 'bash', status: 'running', input: { command: 'pnpm test --retry' } }) }], true))
+    await rerender(stepGroupUi([...settled, { kind: 'tool', tool: trace({ key: 't3', toolName: 'bash', status: 'running', input: { command: 'pnpm test --retry' } }) }], true))
     assert.equal(btn.getAttribute('aria-expanded'), 'false')
     await actClick(btn)
     assert.equal(btn.getAttribute('aria-expanded'), 'true')
-    await rerender(stepGroupUi([activeSteps[0]!, { kind: 'tool', tool: trace({ key: 't2', toolName: 'read', status: 'done', durationMs: 100 }) }, { kind: 'tool', tool: trace({ key: 't3', toolName: 'bash', status: 'done', durationMs: 100 }) }], false))
+    await rerender(stepGroupUi([...settled, { kind: 'tool', tool: trace({ key: 't3', toolName: 'bash', status: 'done', durationMs: 100 }) }], false))
     assert.equal(btn.getAttribute('aria-expanded'), 'true')
 
     await rerender(stepGroupUi([{ kind: 'thinking', thinking: { key: 'only', text: '单步思路' } }], false))
@@ -639,7 +644,7 @@ test('TraceRow 插件 tool.view：replaceRow 详情桥接、presentationMeta 透
       toolView: { pluginId: 'demo:tv', spec: { id: 'rr', toolNames: ['subagent'], replaceRow: true, foldable: true, client: { module: 'index.tsx', export: 'PluginToolRow' } } },
     })), async ({ host }) => {
       const row = host.querySelector<HTMLElement>('.helmx-timeline-row')!
-      const disc = row.querySelector<HTMLButtonElement>('button.helmx-timeline-row-body')!
+      const disc = rowButton(row)
       const nav = row.querySelector<HTMLButtonElement>('button.helmx-timeline-row-navigation')!
       assert.ok(disc.compareDocumentPosition(nav) & Node.DOCUMENT_POSITION_FOLLOWING)
       assert.ok(!disc.contains(nav) && !nav.contains(disc))
@@ -682,7 +687,7 @@ test('TraceRow 插件 tool.view：replaceRow 详情桥接、presentationMeta 透
       presentationMeta: { workerConversationId: 51, seq: 1 }, artifactRef: 'art_sw_1',
       toolView: { pluginId: 'demo:tv', spec: { id: 'sw', toolNames: ['swarm_dispatch_worker'], replaceRow: true, client: { module: 'index.tsx', export: 'CardRow' } } },
     })), async ({ host, rerender }) => {
-      const toggle = host.querySelector<HTMLButtonElement>('button.helmx-timeline-row-body')!
+      const toggle = rowButton(host)
       await actClick(host.querySelector('.helmx-timeline-row-navigation'))
       assert.equal(cardClicks, 1)
       assert.ok(findDetail() === null)
@@ -768,7 +773,7 @@ test('通用工具详情按文本与 JSON 展示，长行可展开，复制使�
   const input = '连续中文任务指令和很长的路径'.repeat(240) + '任务末尾'
   const resultText = '{"ok":true,"data":[1,2]}'
   await withMockClipboard(async (clipboard) => {
-    await withMountedRoot(bodyUi(trace({ toolName: 'demo_tool', input: { prompt: input }, resultText })), async ({ host }) => {
+    await withMountedRoot(bodyUi({ toolName: 'demo_tool', input: { prompt: input }, resultText }), async ({ host }) => {
       const prose = host.querySelector('.helmx-tool-detail-text')!
       assert.ok(prose.textContent?.startsWith('连续中文') && !prose.textContent.includes('任务末尾'))
       assert.ok(prose.closest('pre') === null)
@@ -1038,8 +1043,12 @@ function multiFileTurn(conv: ReturnType<typeof makeConversation>) {
   return e(AssistantTurnView, { turn: multiTurn, conversation: conv, onForkFromHere: async () => {} })
 }
 
+const actionButton = (root: ParentNode, label: string) => root.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`)!
+const viewerPosition = (dialog: HTMLElement) => dialog.querySelector('.turn-touched-viewer-pos')?.textContent ?? null
+const diffRows = (dialog: HTMLElement) => [...dialog.querySelectorAll<HTMLButtonElement>('.turn-touched-viewer-row')]
+
 async function openSecondDiff(dialog: HTMLElement) {
-  const rows = [...dialog.querySelectorAll<HTMLButtonElement>('.turn-touched-viewer-row')]
+  const rows = diffRows(dialog)
   assert.equal(rows.length, 8)
   assert.equal(rows[1]!.querySelector('.turn-touched-viewer-row-name')?.textContent, 'index.ts')
   assert.equal(rows[1]!.querySelector('.turn-touched-viewer-row-dir')?.textContent, 'packages/ui/src')
@@ -1050,14 +1059,13 @@ async function openSecondDiff(dialog: HTMLElement) {
 }
 
 test('TurnTouchedFilesBar：桌面居中 ModalDialog 预览 diff（列表/详情/返回、上一项下一项与安全左右键、完整文件固定意图、焦点归还）', async () => {
-  const { isSafeArrowPagingTarget, resolveAdjacentDiffFileKey } = await import('../src/conversation/turn-touched-viewer-model.js')
+  const { isSafeArrowPagingTarget, diffFilePosition } = await import('../src/conversation/turn-touched-viewer-model.js')
   const fileCalls: Array<Parameters<ReturnType<typeof makeTestStore>['actions']['openFilePreview']>[0]> = []
   const { store, workbenchCalls } = touchedFileWorkbench()
   stubStoreActions(store, { openFilePreview: (opts) => { if (opts.mode === 'pinned') opts.onPromote?.(); fileCalls.push(opts) } })
   const conv = makeConversation({ id: 12, status: 'idle', cwd: '/repo' })
   const viewerEl = () => document.querySelector<HTMLElement>('.turn-touched-viewer-modal[role="dialog"]')
-  const viewerPos = () => viewerEl()?.querySelector('.turn-touched-viewer-pos')?.textContent ?? null
-  const fileBtn = (label: string) => viewerEl()!.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`)!
+  const fileBtn = (label: string) => actionButton(viewerEl()!, label)
 
   await withFetchStub(async () => new Response(new Blob(['ok\n'], { type: 'text/plain; charset=utf-8' }), { status: 200 }), async () => {
     await withStoreRoot(store, multiFileTurn(conv), async ({ host }) => {
@@ -1080,21 +1088,21 @@ test('TurnTouchedFilesBar：桌面居中 ModalDialog 预览 diff（列表/详情
       assert.equal(allBtn.getAttribute('aria-expanded'), 'true')
       await openSecondDiff(viewer)
       assert.equal(viewer.querySelector('.turn-touched-viewer-detail-path')?.textContent, 'packages/ui/src/index.ts')
-      assert.deepEqual([viewerPos(), fileBtn('Previous file').getAttribute('aria-disabled'), fileBtn('Next file').getAttribute('aria-disabled')], ['2/8', 'false', 'false'])
+      assert.deepEqual([viewerPosition(viewer), fileBtn('Previous file').getAttribute('aria-disabled'), fileBtn('Next file').getAttribute('aria-disabled')], ['2/8', 'false', 'false'])
 
       // 上一项/下一项按钮翻页：标题、位置与正文随之切换
       await actClick(fileBtn('Next file'))
-      assert.deepEqual([viewerPos(), viewer.querySelector('.turn-touched-viewer-title')?.textContent], ['3/8', 'web/src/index.ts'])
+      assert.deepEqual([viewerPosition(viewer), viewer.querySelector('.turn-touched-viewer-title')?.textContent], ['3/8', 'web/src/index.ts'])
       assert.match(viewer.textContent ?? '', /change-2/)
       assert.doesNotMatch(viewer.textContent ?? '', /change-1/)
 
       // 左右键翻页：ArrowRight 下一项、ArrowLeft 上一项；带修饰键不劫持（浏览器/终端和弦照常）
       const rightEv = await actKey(viewer, 'ArrowRight')
-      assert.deepEqual([rightEv.defaultPrevented, viewerPos()], [true, '4/8'])
+      assert.deepEqual([rightEv.defaultPrevented, viewerPosition(viewer)], [true, '4/8'])
       const ctrlEv = await actKey(viewer, 'ArrowRight', { ctrlKey: true })
-      assert.deepEqual([ctrlEv.defaultPrevented, viewerPos()], [false, '4/8'])
+      assert.deepEqual([ctrlEv.defaultPrevented, viewerPosition(viewer)], [false, '4/8'])
       await actKey(viewer, 'ArrowLeft')
-      assert.equal(viewerPos(), '3/8')
+      assert.equal(viewerPosition(viewer), '3/8')
 
       // 安全左右键：可编辑控件与仍可继续横向滚动的目标上让位（纯函数直测）
       const sandbox = document.createElement('div')
@@ -1116,7 +1124,7 @@ test('TurnTouchedFilesBar：桌面居中 ModalDialog 预览 diff（列表/详情
         assert.deepEqual([isSafeArrowPagingTarget(inner, 'ArrowLeft'), isSafeArrowPagingTarget(inner, 'ArrowRight'), isSafeArrowPagingTarget(scroller, 'ArrowRight')], [false, true, true])
         assert.deepEqual([isSafeArrowPagingTarget(input, 'ArrowRight'), isSafeArrowPagingTarget(document.body, 'ArrowRight'), isSafeArrowPagingTarget(sandbox, 'ArrowRight')], [false, false, true])
       } finally { sandbox.remove() }
-      assert.deepEqual([resolveAdjacentDiffFileKey([], 'x', 1), resolveAdjacentDiffFileKey([{ conversationId: 12, path: '/a', displayPath: '/a', outsideCwd: false, kind: 'edit', edits: [] }], '/a', 1)], [null, null])
+      assert.deepEqual([diffFilePosition([], 'x'), diffFilePosition([{ conversationId: 12, path: '/a', displayPath: '/a', outsideCwd: false, kind: 'edit', edits: [] }], '/a')], [null, null])
 
       // 返回按钮回到列表；列表态 Esc 直接关闭并把焦点还给「全部」
       await actClick(fileBtn('Back to file list'))
@@ -1129,7 +1137,7 @@ test('TurnTouchedFilesBar：桌面居中 ModalDialog 预览 diff（列表/详情
 
       // 由列表钻入的详情按 Esc 先回列表，再按一次才关闭
       await actClick(allBtn)
-      await actClick(viewerEl()!.querySelectorAll<HTMLButtonElement>('.turn-touched-viewer-row')[2]!)
+      await actClick(diffRows(viewerEl()!)[2]!)
       assert.ok(viewerEl()!.querySelector('.turn-touched-viewer-detail') !== null)
       await actKey(viewerEl()!, 'Escape')
       assert.ok(viewerEl() !== null && viewerEl()!.querySelector('.turn-touched-viewer-list') !== null)
@@ -1147,9 +1155,9 @@ test('TurnTouchedFilesBar：桌面居中 ModalDialog 预览 diff（列表/详情
       assert.ok(viewerEl() === null)
       assert.ok(document.activeElement === chips[0]!)
       await actClick(chips[0]!)
-      await actClick(viewerEl()!.querySelector<HTMLButtonElement>('button[aria-label="Back to file list"]')!)
+      await actClick(actionButton(viewerEl()!, 'Back to file list'))
       assert.ok(viewerEl()!.querySelector('.turn-touched-viewer-list') !== null)
-      await actClick(viewerEl()!.querySelector<HTMLButtonElement>('button[aria-label="Close"]')!)
+      await actClick(actionButton(viewerEl()!, 'Close'))
       await flushMacrotask()
       assert.ok(viewerEl() === null)
 
@@ -1157,23 +1165,19 @@ test('TurnTouchedFilesBar：桌面居中 ModalDialog 预览 diff（列表/详情
       await actClick(chips[0]!)
       const directView = viewerEl()!
       const openFileButton = buttonByText(directView, /^Open file$/)!
-      await actClick(openFileButton)
-      await waitForCondition(() => fileCalls.length === 1)
-      const { source: fileSource, onPromote: normalPromote, ...fileRequest } = fileCalls[0]!
-      assert.ok(fileSource === openFileButton && typeof normalPromote === 'function')
-      assert.deepEqual(fileRequest, { conversationId: 12, path: 'packages/ui/src/primitives/roving-nav.ts', startLine: 1 })
-      assert.ok(viewerEl() !== null)
-      await actClick(buttonByText(directView, /^Open file$/), { shiftKey: true })
-      await waitForCondition(() => fileCalls.length === 2)
-      const { source: pinnedSource, onPromote: pinnedPromote, ...pinnedRequest } = fileCalls[1]!
-      assert.ok(pinnedSource === openFileButton && typeof pinnedPromote === 'function')
-      assert.deepEqual(pinnedRequest, { conversationId: 12, path: 'packages/ui/src/primitives/roving-nav.ts', startLine: 1, mode: 'pinned' })
-      assert.ok(viewerEl() === null)
+      for (const [shiftKey, count, mode] of [[false, 1, {}], [true, 2, { mode: 'pinned' }]] as const) {
+        await actClick(buttonByText(directView, /^Open file$/), { shiftKey })
+        await waitForCondition(() => fileCalls.length === count)
+        const { source, onPromote, ...request } = fileCalls[count - 1]!
+        assert.ok(source === openFileButton && typeof onPromote === 'function')
+        assert.deepEqual(request, { conversationId: 12, path: 'packages/ui/src/primitives/roving-nav.ts', startLine: 1, ...mode })
+        assert.ok((viewerEl() === null) === shiftKey)
+      }
       assert.equal(chips[0]!.getAttribute('aria-expanded'), 'false')
 
       // 关闭按钮收起直达详情并把焦点还给触发它的 chip
       await actClick(chips[1]!)
-      await actClick(viewerEl()!.querySelector<HTMLButtonElement>('button[aria-label="Close"]')!)
+      await actClick(actionButton(viewerEl()!, 'Close'))
       await flushMacrotask()
       assert.ok(viewerEl() === null)
       assert.ok(document.activeElement === chips[1]!)
@@ -1227,22 +1231,22 @@ test('TurnTouchedFilesBar：紧凑容器 MobileSheet 列表/详情往返与 Clos
     const sheet = sheetEl()
     assert.ok(sheet !== null)
     await openSecondDiff(sheet)
-    assert.equal(sheet.querySelector('.turn-touched-viewer-pos')?.textContent, '2/8')
-    await actClick(sheet.querySelector<HTMLButtonElement>('button[aria-label="Next file"]')!)
-    assert.equal(sheet.querySelector('.turn-touched-viewer-pos')?.textContent, '3/8')
-    const backBtn = sheet.querySelector<HTMLButtonElement>('button[aria-label="Back to file list"]')!
+    assert.equal(viewerPosition(sheet), '2/8')
+    await actClick(actionButton(sheet, 'Next file'))
+    assert.equal(viewerPosition(sheet), '3/8')
+    const backBtn = actionButton(sheet, 'Back to file list')
     await actClick(backBtn)
     assert.ok(sheet.querySelector('.turn-touched-viewer-list') !== null)
 
     // 详情态按 Esc 返回列表而非关闭抽屉
-    await actClick(sheet.querySelectorAll<HTMLButtonElement>('.turn-touched-viewer-row')[2]!)
+    await actClick(diffRows(sheet)[2]!)
     assert.ok(sheet.querySelector('.turn-touched-viewer-detail') !== null)
     await actKey(sheet, 'Escape')
     assert.ok(sheetEl() !== null)
     assert.ok(sheet.querySelector('.turn-touched-viewer-list') !== null)
 
     // 从列表点 View changes 关闭抽屉并跳转变更检查器
-    await actClick(sheet.querySelector<HTMLButtonElement>('button[aria-label="View changes"]')!)
+    await actClick(actionButton(sheet, 'View changes'))
     assert.ok(sheetEl() === null)
     assert.deepEqual(workbenchCalls[0], { tab: 'plugin:builtin:changes/changes', conversationId: 12, params: { scope: 'turn', turnEntryId: '1201' } })
 
@@ -1253,51 +1257,43 @@ test('TurnTouchedFilesBar：紧凑容器 MobileSheet 列表/详情往返与 Clos
     assert.ok(host.querySelector('.turn-touched-diff-panel') === null && document.querySelector('.turn-touched-viewer-modal') === null)
     assert.match(directSheet.textContent ?? '', /change-0/)
     await actKey(directSheet, 'ArrowRight')
-    assert.equal(directSheet.querySelector('.turn-touched-viewer-pos')?.textContent, '2/8')
-    await actClick(directSheet.querySelector<HTMLButtonElement>('button[aria-label="View changes"]')!)
+    assert.equal(viewerPosition(directSheet), '2/8')
+    await actClick(actionButton(directSheet, 'View changes'))
     assert.ok(sheetEl() === null)
     assert.deepEqual(workbenchCalls[1], { tab: 'plugin:builtin:changes/changes', conversationId: 12, params: { scope: 'turn', turnEntryId: '1201', file: 'packages/ui/src/index.ts' } })
 
     // CloseWatcher 返回手势：列表钻入详情退两步，时间线 chip 直达一步直关
     const origCloseWatcher = (window as unknown as { CloseWatcher?: unknown }).CloseWatcher
-    const watchers: Array<{ destroyed: boolean; fireClose: () => void }> = []
-    class FakeCloseWatcher {
-      oncancel: ((ev: Event) => void) | null = null
+    const watchers = new Set<FakeCloseWatcher>()
+    class FakeCloseWatcher extends EventTarget {
       onclose: ((ev: Event) => void) | null = null
-      destroyed = false
-      private listeners = new Set<(ev: Event) => void>()
-      constructor() { watchers.push(this) }
-      addEventListener(type: 'cancel' | 'close', fn: (ev: Event) => void) { if (type === 'close') this.listeners.add(fn) }
-      removeEventListener(type: 'cancel' | 'close', fn: (ev: Event) => void) { if (type === 'close') this.listeners.delete(fn) }
-      destroy() { this.destroyed = true; this.listeners.clear() }
-      close() { this.fireClose() }
-      fireClose() {
-        if (this.destroyed) return
-        const ev = new Event('close')
-        const fns = [...this.listeners]
-        this.destroy()
-        this.onclose?.(ev)
-        for (const fn of fns) fn(ev)
+      oncancel: ((ev: Event) => void) | null = null
+      constructor() { super(); watchers.add(this) }
+      destroy() { watchers.delete(this) }
+      close() {
+        if (!watchers.delete(this)) return
+        const event = new Event('close')
+        this.onclose?.(event)
+        this.dispatchEvent(event)
       }
     }
-    const activeWatchers = () => watchers.filter((w) => !w.destroyed)
     const fireBack = async () => {
-      assert.equal(activeWatchers().length, 1)
-      await act(async () => { activeWatchers()[0]!.fireClose(); await flushMacrotask(0) })
+      assert.equal(watchers.size, 1)
+      await act(async () => { [...watchers][0]!.close(); await flushMacrotask(0) })
     }
     const closeSheet = async () => {
       await fireBack()
       assert.ok(sheetEl() === null)
-      assert.equal(activeWatchers().length, 0)
+      assert.equal(watchers.size, 0)
     }
     Object.defineProperty(window, 'CloseWatcher', { configurable: true, writable: true, value: FakeCloseWatcher })
     const mm = mockMatchMedia((query) => query.includes('max-width'))
     try {
       // Path A: 全部 -> 文件详情 -> 第一次返回列表 -> 第二次关抽屉（共享单个 LIFO CloseWatcher）
       await actClick(allBtn)
-      assert.equal(activeWatchers().length, 1)
+      assert.equal(watchers.size, 1)
       const sheetA = sheetEl()!
-      await actClick(sheetA.querySelectorAll<HTMLButtonElement>('.turn-touched-viewer-row')[1]!)
+      await actClick(diffRows(sheetA)[1]!)
       assert.ok(sheetA.querySelector('.turn-touched-viewer-detail') !== null)
       await fireBack()
       assert.ok(sheetEl() !== null)
@@ -1312,8 +1308,8 @@ test('TurnTouchedFilesBar：紧凑容器 MobileSheet 列表/详情往返与 Clos
       // Path C: 直达 diff -> 点 ‹ 回列表 -> 再选文件 -> 恢复先回列表再关抽屉
       await actClick(chips[0]!)
       const sheetC = sheetEl()!
-      await actClick(sheetC.querySelector<HTMLButtonElement>('button[aria-label="Back to file list"]')!)
-      await actClick(sheetC.querySelectorAll<HTMLButtonElement>('.turn-touched-viewer-row')[2]!)
+      await actClick(actionButton(sheetC, 'Back to file list'))
+      await actClick(diffRows(sheetC)[2]!)
       await fireBack()
       assert.ok(sheetC.querySelector('.turn-touched-viewer-list') !== null)
       await closeSheet()
@@ -1355,7 +1351,7 @@ test.each([false, true])('StepGroup/TraceRow：步骤详情支持上下步切换
     assert.match(sheet.textContent ?? '', /all checks passed/)
 
     // 切到下一步（失败 bash）：仅左侧红叉染红，标题不整行染红
-    await actClick(sheet.querySelector<HTMLButtonElement>('button[aria-label="Next step"]')!)
+    await actClick(actionButton(sheet, 'Next step'))
     assert.equal(sheet.querySelector('.helmx-timeline-detail-position')?.textContent, '3/3')
     assert.equal(sheet.querySelector('button[aria-label="Next step"]')?.getAttribute('aria-disabled'), 'true')
     assert.ok(sheet.querySelector('.trace-detail-icon-err') !== null)
@@ -1378,13 +1374,13 @@ test.each([false, true])('StepGroup/TraceRow：步骤详情支持上下步切换
   await withStoreRoot(store, e(StepGroup, { steps: singleSteps, active: false, conversationId: 16 }), async ({ host }) => {
     const groupEl = host.querySelector<HTMLElement>('.trace-process-group')!
     Object.defineProperty(groupEl.querySelector('.helmx-timeline-row-container'), 'clientWidth', { configurable: true, value: compact ? 380 : 800 })
-    const rootBtn = groupEl.querySelector<HTMLButtonElement>('button.helmx-timeline-row-body')!
+    const rootBtn = rowButton(groupEl)
     await actClick(rootBtn)
     const sheet = findDetail()!
     assert.ok(sheet?.classList.contains(detailClass) && groupEl.querySelector('.thinking-expanded-body') === null)
     assert.ok(sheet.querySelector('.helmx-timeline-detail-position') === null)
     assert.match(sheet.textContent ?? '', /Solo reasoning trace/)
-    await actClick(sheet.querySelector<HTMLButtonElement>('button[aria-label="Close"]')!)
+    await actClick(actionButton(sheet, 'Close'))
     assert.ok(findDetail() === null)
   })
 
@@ -1392,11 +1388,11 @@ test.each([false, true])('StepGroup/TraceRow：步骤详情支持上下步切换
   await withStoreRoot(store, e(TraceRow, { tool: trace({ key: 't:solo', toolName: 'read', input: { path: 'src/a.ts' }, resultText: 'const x = 1', status: 'done' }), conversationId: 17 }), async ({ host }) => {
     const rowEl = host.firstElementChild as HTMLElement
     Object.defineProperty(rowEl.querySelector('.helmx-timeline-row-container'), 'clientWidth', { configurable: true, value: compact ? 360 : 800 })
-    await actClick(rowEl.querySelector<HTMLButtonElement>('button.helmx-timeline-row-body')!)
+    await actClick(rowButton(rowEl))
     const sheet = findDetail()!
     assert.ok(sheet?.classList.contains(detailClass) && rowEl.querySelector('.trace-expanded-body') === null)
     assert.match(sheet.textContent ?? '', /const x = 1/)
-    await actClick(sheet.querySelector<HTMLButtonElement>('button[aria-label="Close"]')!)
+    await actClick(actionButton(sheet, 'Close'))
     assert.ok(findDetail() === null)
   })
 })
