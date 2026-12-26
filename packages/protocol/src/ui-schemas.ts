@@ -133,7 +133,7 @@ export const UI_SPEC_SCHEMAS = Object.freeze({
   'markdown.codeBlock': openObject({ languages: s.array(field.pattern(UI_SPEC_PATTERNS.markdownLanguage), { minItems: 1 }) }),
   'tool.view': openObject({
     placement: s.optional(field.choice(TOOL_VIEW_PLACEMENTS)),
-    progressField: MetadataField,
+    hideFromPreview: field.optBool,
     summaryField: MetadataField,
     decisionField: MetadataField,
     showModel: field.optBool, replaceRow: field.optBool, foldable: field.optBool, toolNames: s.array(field.nonEmpty, { minItems: 1 }),

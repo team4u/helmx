@@ -218,8 +218,8 @@ test('收起时按调用顺序保留在途操作，单独的后台活动仍可�
   assert.ok(banner.current.kind === 'tool' && banner.current.tool.key === 'next')
 })
 
-test('动态窗口按调用键滚动，步骤标题、并发和命令输出不能遮住当前命令', () => {
-  const plugin = { pluginId: 'demo', spec: { id: 'phase', foldable: true, progressField: 'stage', toolNames: ['sample'] } }
+test('动态窗口按调用键滚动，并发和命令输出不能遮住当前命令', () => {
+  const plugin = { pluginId: 'demo', spec: { id: 'phase', foldable: true, hideFromPreview: true, toolNames: ['sample'] } }
   const steps: AssistantSegment[] = [
     { kind: 'thinking', key: 'why', thinking: { key: 'why', text: 'private reasoning' } },
     { kind: 'tool', key: 'phase', tool: trace({ key: 'phase', toolName: 'sample', toolView: plugin, presentationMeta: { stage: '核对结果', other: 'internal' } }) },
@@ -229,7 +229,6 @@ test('动态窗口按调用键滚动，步骤标题、并发和命令输出不�
     ...steps,
   ]
   const preview = () => recentConversationActivity(segments, 4)
-  assert.equal(preview().phase, '核对结果')
   assert.deepEqual(preview().rows, [{ kind: 'note', key: 'progress', text: '最近进度' }])
   const run = (key: string, command: string, status: ToolTrace['status']) => {
     const tool = trace({ key, toolName: 'shell', input: { command: `cd /root/code/.helmx-worktrees/repo && ${command}` }, status })
@@ -262,8 +261,8 @@ test('动态窗口按调用键滚动，步骤标题、并发和命令输出不�
   parallel.input = { path: 'config.ts' }
   parallel.resultText = '100% private file content'
   assert.ok(!background().rows.some(row => row.kind === 'output'))
-  segments.push({ kind: 'tool', key: 'clear', tool: trace({ toolName: 'sample', toolView: plugin, presentationMeta: {} }) })
-  assert.equal(preview().phase, '')
+  segments.push({ kind: 'tool', key: 'failed', tool: trace({ key: 'failed', toolName: 'sample', toolView: plugin, status: 'error' }) })
+  assert.equal(preview().rows.at(-1)?.key, 'failed')
   assert.equal(activityTarget(trace({ input: { code: 'hidden', token: 'sensitive' } }), true), '')
   assert.equal(activityTarget(trace({ input: { command: 'wc -c header.ts' } }), true), 'wc -c header.ts')
   assert.equal(activityTarget(trace({ input: { command: 'python -c "print(123)"' } }), true), 'python -c …')
@@ -287,7 +286,6 @@ test('字段检索与变量引用可读，跨会话预览独立限制命令和�
   assert.deepEqual(commandProgress(running('build\necho $TOKEN'), 2), [])
   assert.deepEqual(commandProgress(running('build ' + 'x'.repeat(1100) + ' --token example'), 2), [])
   assert.deepEqual(commandProgress(running('build [REDACTED]'), 2), [])
-  assert.equal(commandProgress({ ...running('build --token example'), quietSince: 1 }, 2, 16001)[0]?.quietMs, 16000)
 })
 
 test('在裁剪前遮蔽值并保留上下文，边界不确定时隐藏整条', () => {
@@ -320,15 +318,13 @@ test('在裁剪前遮蔽值并保留上下文，边界不确定时隐藏整条',
   assert.doesNotMatch(summary, /private|example/)
 })
 
-test('合并文件以节点和真实路径计数，正在执行、失败、不同操作和命令分开显示', () => {
-  const path = '/src/input.ts'
-  const files = ['a', 'b', 'b'].map((nodeId, i) => trace({ key: `f${i}`, input: { path }, presentationMeta: { nodeId, path } }))
-  const operations = [...files, trace({ key: 'failed', status: 'error', isError: true, input: { path } }),
-    trace({ key: 'edit', toolName: 'edit', input: { path } }), trace({ key: 'active', input: { path }, status: 'running' })]
-  const { rows } = recentConversationActivity(operations.map(tool => ({ kind: 'tool', key: tool.key, tool })), 4)
-  assert.deepEqual(rows.map(row => row.kind === 'tool' && [row.key, row.fileCount]), [
-    ['f0', 2], ['failed', undefined], ['edit', undefined], ['active', undefined],
-  ])
+test('连续读取同一路径的四次调用保留各自的行、顺序和结果', () => {
+  const reads = Array.from({ length: 4 }, (_, i) => {
+    const key = `read:${i}`
+    return { kind: 'tool' as const, key, tool: trace({ key, input: { path: 'src/a.ts' }, resultText: `v${i}` }) }
+  })
+  const { rows } = recentConversationActivity(reads, 4)
+  assert.deepEqual(rows, reads)
 })
 
 test('图文按生成顺序混排，后续操作稳定置尾，复制所有回答文字', () => {
@@ -550,7 +546,7 @@ test('touched files & turn execution summary', () => {
   ]
   const activity = recentConversationActivity(steps, 4)
   assert.equal(activity.count, 4)
-  assert.deepEqual(activity.rows.map(row => row.kind === 'tool' && [row.tool.key, row.fileCount]), [['r1', 3], ['b1', undefined]])
+  assert.deepEqual(activity.rows.map(row => row.key), ['r1', 'r2', 'r3', 'b1'])
 
   // summarizeTurnTouchedFiles
   const files: TurnTouchedFile[] = [

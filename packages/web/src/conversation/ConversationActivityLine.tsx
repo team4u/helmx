@@ -1,14 +1,13 @@
 import { useMemo, type ReactNode } from 'react'
-import { useSharedNowMs, type ConversationActivityLineProps } from '@helmx/plugin-client'
+import type { ConversationActivityLineProps } from '@helmx/plugin-client'
 import { HelmxIcon, resolveLocalizedText } from '@helmx/ui'
 import { useWebLocale } from '../i18n/use-web-locale.js'
-import { useConversationSummary, useHelmxSelector, useLoadError, useSseConnected } from '../lib/store-context.js'
+import { useConversationSummary, useHelmxSelector, useLoadError } from '../lib/store-context.js'
 import { TurnLiveIndicator } from './TurnLiveIndicator.js'
 import { useConversationPaneTimeline } from './conversation-pane/pane-hooks.js'
 import { isConversationTailTrimmed } from './entry-window-model.js'
 import { activityExcerpt, activityTarget, hasToolTiming, selectConversationActivity, type ActivityRow, type ConversationActivity } from './conversation-activity-model.js'
 import { toolLinePresentation } from './tool-execution-model.js'
-import { formatStopwatchMs } from '../lib/format.js'
 import { ToolElapsed } from './ToolElapsed.js'
 
 export function ConversationActivityLine({ conversationId, status, className, maxLines }: ConversationActivityLineProps) {
@@ -30,9 +29,7 @@ function WorkingConversationActivityLine({ conversationId, className, maxLines =
   const turn = timelineItems.findLast((item) => item.kind === 'assistant' && item.live)
   const { t } = useWebLocale()
   const diagnostic = loadError ? t('conv.pane.loadFailed', { id: conversationId, error: loadError }) : undefined
-  const connected = useSseConnected()
-  const now = useSharedNowMs(connected && maxLines > 1 && !!live?.tools.some(tool => tool.status === 'running'))
-  const activity = useMemo(() => selectConversationActivity(turn?.kind === 'assistant' ? turn : undefined, live, maxLines, now), [turn, live, maxLines, now])
+  const activity = useMemo(() => selectConversationActivity(turn?.kind === 'assistant' ? turn : undefined, live, maxLines), [turn, live, maxLines])
   if (maxLines === 1) return <ConversationActivityLineView activity={activity.current} className={className} diagnostic={diagnostic} />
   return <ConversationActivityFeed rows={activity.rows} className={className} diagnostic={diagnostic} />
 }
@@ -94,14 +91,14 @@ export function ConversationActivityLineView({ activity, className, diagnostic, 
       {line.error ? <span className="helmx-sr-only">{t('status.failed')}</span> : null}
       <span className="conv-activity-label helmx-timeline-row-title">{title}</span>
     </>
-    text = activity.fileCount ? t('conv.exec.files', { count: activity.fileCount }) : line.summary
-    if (detailed && !activity.fileCount && hasToolTiming(tool)) {
+    text = line.summary
+    if (detailed && hasToolTiming(tool)) {
       elapsed = <span className="conv-activity-elapsed mono tabular-nums"><ToolElapsed tool={tool} /></span>
     }
   } else if (activity.kind === 'note' || activity.kind === 'output') {
     title = activity.kind === 'output' ? t('conv.tool.output') : ''
     label = <HelmxIcon name={activity.kind === 'output' ? 'corner-down-right' : 'message-square'} size={12} aria-hidden="true" />
-    text = activity.kind === 'output' && activity.quietMs ? t('conv.exec.quiet', { duration: formatStopwatchMs(activity.quietMs) }) : activity.text
+    text = activity.text
   } else {
     title = t(activity.kind === 'thinking' ? 'status.thinking' : activity.kind === 'blocked' ? 'status.awaitingApproval' : 'status.generating')
     label = activity.kind === 'thinking'

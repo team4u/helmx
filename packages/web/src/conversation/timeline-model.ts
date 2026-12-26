@@ -58,8 +58,6 @@ export interface ToolTrace {
   inputEntryId?: number
   inputTruncated?: true
   startedAt?: number
-  /** Only an observed tool start or output can establish silence. Message timestamps cannot. */
-  quietSince?: number
   endedAt?: number
   durationMs?: number
   artifactRef?: string
@@ -763,7 +761,6 @@ function recordTool(acc: TurnAcc, update: ToolUpdate): void {
   tool.status = status
   tool.isError = status === 'error' || update.isError === true
   if (startedAt !== undefined) tool.startedAt = startedAt
-  if (update.quietSince !== undefined) tool.quietSince = update.quietSince
   if (resultText) {
     tool.resultText = resultText
     tool.artifactRef = detectArtifactRef(resultText)
@@ -998,7 +995,7 @@ function appendContent(acc: TurnAcc, content: readonly unknown[], source: Conten
     const startedAt = readPositiveTs(tool.startedAt)
     recordTool(acc, {
       source: 'live', callId: tool.callId, toolName: tool.toolName, status: tool.status, input: tool.input,
-      resultText, startedAt, quietSince: readPositiveTs(tool.lastOutputAt) ?? (resultText ? undefined : startedAt),
+      resultText, startedAt,
     })
   }
   const flatText = !hasText && nonEmptyString(live?.text)

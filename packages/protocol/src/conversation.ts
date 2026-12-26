@@ -177,8 +177,6 @@ export interface ConversationLive {
     result?: unknown
     /** 本次连续观察到工具 running 的起点（Unix 毫秒）。中途接入时只能据此计算运行时长下界。 */
     startedAt?: number
-    /** 最近观察到 pi 输出或截断计数变化的时间（Unix 毫秒）。首次接入已有输出时记接入时间。 */
-    lastOutputAt?: number
   }>
   generation?: ConversationLiveGeneration
   queuedInputs?: QueuedConversationInput[]

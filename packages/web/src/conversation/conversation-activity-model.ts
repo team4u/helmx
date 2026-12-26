@@ -4,12 +4,12 @@ import { redactDisplayText } from './credential-patterns.js'
 import { formatCompactFilePath } from './turn-touched-files.js'
 
 export type ConversationActivity =
-  | { kind: 'tool'; tool: ToolTrace; fileCount?: number }
+  | { kind: 'tool'; tool: ToolTrace }
   | { kind: 'thinking'; text: string; active?: boolean; durationMs?: number }
   | { kind: 'generating'; text?: string }
   | { kind: 'blocked'; text?: string }
   | { kind: 'note'; text: string }
-  | { kind: 'output'; toolKey: string; text: string; quietMs?: number }
+  | { kind: 'output'; toolKey: string; text: string }
 
 export type ActivityRow = { key: string } & ConversationActivity
 export type ActivityOutput = Extract<ActivityRow, { kind: 'output' }>
@@ -43,14 +43,6 @@ export function isCommand(tool: ToolTrace): tool is ToolTrace & { input: { comma
 function filePath(tool: ToolTrace) {
   const input = isStringRecord(tool.input) ? tool.input : undefined
   return input?.path ?? input?.file_path ?? tool.presentationMeta?.path
-}
-
-function fileIdentity(tool: ToolTrace) {
-  if (tool.status !== 'done' || tool.isError || tool.toolView || isCommand(tool)) return
-  const path = tool.presentationMeta?.path ?? filePath(tool)
-  const node = tool.presentationMeta?.nodeId ?? (isStringRecord(tool.input) ? tool.input.nodeId : undefined)
-  if (typeof path !== 'string' || !path || (node !== undefined && typeof node !== 'string')) return
-  return JSON.stringify([node, path])
 }
 
 function toolArguments(tool: ToolTrace) {
@@ -91,20 +83,11 @@ export function activityTarget(tool: ToolTrace, compact: boolean): string {
 
 // A command may also print a file, a diff or an environment dump. Only preview short progress lines.
 const PROGRESS_LINE = /\d\s*(?:%|\/\s*\d|of\s+\d)|(?:^|[\s_-])\d+$|\b(?:pass(?:ed)?|fail(?:ed)?|skipped|running|checking|loading|building|completed|done|progress|success|error|warning)\b|进度|完成|通过|失败|正在|检查中/i
-const QUIET_AFTER_MS = 15_000
 
-export function commandQuietMs(tool: ToolTrace, now?: number) {
-  const last = tool.quietSince
-  if (now === undefined || !last || last <= 0 || now - last < QUIET_AFTER_MS || tool.status !== 'running' || !isCommand(tool)) return
-  return now - last
-}
-
-export function commandProgress(tool: ToolTrace, limit: number, now?: number): ActivityOutput[] {
+export function commandProgress(tool: ToolTrace, limit: number): ActivityOutput[] {
   if (limit < 1 || tool.status !== 'running' || !isCommand(tool)) return []
   const output: ActivityOutput[] = []
-  const quietMs = commandQuietMs(tool, now)
-  if (quietMs) output.push({ kind: 'output', key: `${tool.key}:quiet`, toolKey: tool.key, text: '', quietMs })
-  if (!tool.resultText || output.length === limit) return output
+  if (!tool.resultText) return output
   const command = redactDisplayText(tool.input.command)
   if (command.mentionsCredential) return output
   const lines = tool.resultText.slice(-4096).replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, '').split(/[\r\n]/)
@@ -134,42 +117,22 @@ function isRunningTool(row: ActivityRow): row is Extract<ActivityRow, { kind: 't
 /** Running calls take priority for space, but keep their original position as peers settle. */
 export function recentConversationActivity(blocks: readonly AssistantSegment[], maxLines: number) {
   const recent: ActivityRow[] = []
-  let phase = '', count = 0
+  let count = 0
   let lastThought: ActivityRow | undefined
   let thinking: Extract<ActivityRow, { kind: 'thinking' }> | undefined
   const add = (row: ActivityRow) => {
     recent.push(row)
     if (recent.length > maxLines) recent.splice(Math.max(0, recent.findIndex(item => !isRunningTool(item))), 1)
   }
-  // Fold adjacent successful file calls only. The first call remains the detail navigation anchor.
-  let files: { row: Extract<ActivityRow, { kind: 'tool' }>; paths: Set<string> } | undefined
-  const inspect = (tool: ToolTrace) => {
-    const previous = files
-    files = undefined
-    count++
-    const field = tool.toolView?.spec.progressField
-    if (field && tool.status === 'done' && !tool.isError) {
-      phase = publicLine(tool.presentationMeta?.[field])
-      return
-    }
-    const file = maxLines > 1 ? fileIdentity(tool) : undefined
-    if (file && previous?.row.tool.toolName === tool.toolName) {
-      files = previous
-      files.paths.add(file)
-      files.row.fileCount = files.paths.size
-      return
-    }
-    const row: ActivityRow = { kind: 'tool', tool, key: tool.key }
-    if (file) files = { row, paths: new Set([file]) }
-    add(row)
-  }
   for (const block of blocks) {
-    if (block.kind !== 'tool') files = undefined
     if (block.kind === 'text') {
       const text = publicLine(block.text).replace(/^#{1,6}\s+/, '').replace(/\*\*|`/g, '').trim()
-      if (text && text !== phase) add({ kind: 'note', key: block.key, text })
-    } else if (block.kind === 'tool') inspect(block.tool)
-    else if (block.kind === 'thinking') {
+      if (text) add({ kind: 'note', key: block.key, text })
+    } else if (block.kind === 'tool') {
+      count++
+      const { tool } = block
+      if (!tool.toolView?.spec.hideFromPreview || tool.isError || tool.status === 'error') add(stepActivity(block))
+    } else if (block.kind === 'thinking') {
       lastThought = stepActivity(block)
       if (block.thinking.active) thinking = { kind: 'thinking', key: block.key, text: block.thinking.text, active: true }
     }
@@ -179,14 +142,14 @@ export function recentConversationActivity(blocks: readonly AssistantSegment[], 
   else if (!recent.length && lastThought) add(lastThought)
   const latest = recent.at(-1)
   const active = running ?? thinking
-  return { rows: recent, phase, count, active, latest }
+  return { rows: recent, count, active, latest }
 }
 
 // Only a dedicated background activity surface can spend spare rows on output.
-function withCommandProgress(rows: ActivityRow[], maxLines: number, now?: number) {
+function withCommandProgress(rows: ActivityRow[], maxLines: number) {
   const running = rows.filter(isRunningTool)
   let budget = Math.min(2, maxLines - running.length)
-  const outputs = running.map(row => commandProgress(row.tool, budget, now))
+  const outputs = running.map(row => commandProgress(row.tool, budget))
   const shared = outputs.filter(lines => lines.length).length > 1
   for (const [index, row] of running.entries()) {
     if (!budget) break
@@ -197,9 +160,9 @@ function withCommandProgress(rows: ActivityRow[], maxLines: number, now?: number
   while (rows.length > maxLines) rows.splice(rows.findIndex(row => !isRunningTool(row) && row.kind !== 'output'), 1)
 }
 
-export function selectConversationActivity(turn: AssistantTurn | undefined, live: ConversationLive | undefined, maxLines = 1, now?: number) {
+export function selectConversationActivity(turn: AssistantTurn | undefined, live: ConversationLive | undefined, maxLines = 1) {
   const { rows, active, latest } = recentConversationActivity(turn?.segments ?? [], maxLines)
-  if (maxLines > 1 && active?.kind === 'tool') withCommandProgress(rows, maxLines, now)
+  if (maxLines > 1 && active?.kind === 'tool') withCommandProgress(rows, maxLines)
   const content = live?.generation?.message?.content
   const last = content?.at(-1)
   const text = last?.type === 'text' ? last.text : !content ? live?.text : undefined

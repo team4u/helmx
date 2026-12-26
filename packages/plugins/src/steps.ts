@@ -98,7 +98,7 @@ export function createStepsPlugin(options: StepsPluginOptions = {}): PluginDefin
         ctx.ui.slot({ id: 'steps-active-tray', target: COMPOSER_DOCK_SLOT, order: 15, scope: STEPS_ELIGIBLE_SCOPE, client: { module: 'index.tsx', export: 'StepsActiveTray' } })
         ctx.ui.toolView({
           id: 'steps-tool-row', toolNames: [STEPS_TOOL_UPDATE], title: { en: 'Update steps', 'zh-CN': '更新步骤' },
-          foldable: true, summaryField: 'summary', progressField: 'inProgressTitle',
+          foldable: true, summaryField: 'summary', hideFromPreview: true,
           detailClient: { module: 'index.tsx', export: 'StepsToolDetail' },
         })
       }

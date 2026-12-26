@@ -207,12 +207,12 @@ test('同名并发与嵌套调用重复使用调用 ID 时，输出、计时和�
   const entries = [assistantEntry(1, [toolCall('parent/1', 'shell', { command: 'first' })])]
   const tools = collectToolTraces(buildTimelineItems(entries, { live: {
     conversationId: 1, text: '', updatedAt: 1000, tools: [
-      { callId: 'parent/1', toolName: 'shell', status: 'running', startedAt: 100, lastOutputAt: 130, result: '10%' },
-      { callId: 'parent/1', toolName: 'shell', status: 'running', input: { command: 'second' }, startedAt: 200, lastOutputAt: 300, result: '30%' },
+      { callId: 'parent/1', toolName: 'shell', status: 'running', startedAt: 100, result: '10%' },
+      { callId: 'parent/1', toolName: 'shell', status: 'running', input: { command: 'second' }, startedAt: 200, result: '30%' },
     ],
   } }))
-  assert.deepEqual(tools.map(tool => [tool.input, tool.resultText, tool.startedAt, tool.quietSince]), [
-    [{ command: 'first' }, '10%', 100, 130], [{ command: 'second' }, '30%', 200, 300],
+  assert.deepEqual(tools.map(tool => [tool.input, tool.resultText, tool.startedAt]), [
+    [{ command: 'first' }, '10%', 100], [{ command: 'second' }, '30%', 200],
   ])
   assert.notEqual(tools[0]!.key, tools[1]!.key)
 })
