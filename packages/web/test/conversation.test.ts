@@ -110,7 +110,7 @@ test('step-group 收拢、isFoldableStep、findToolView / matchTimelineRenderer 
 
   const toolViews = [
     { pluginId: 'builtin:superagent', spec: { id: 'v', toolNames: ['dispatch_worker'] } },
-    { pluginId: 'builtin:workflow', spec: { id: 'subagent', toolNames: ['subagent', 'SubagentWorkflow'] } },
+    { pluginId: 'builtin:workflow', spec: { id: 'subagent', toolNames: ['subagent', 'SubagentWorkflow'], foldable: true, detailClient: { module: 'index.tsx', export: 'Detail' } } },
     { pluginId: 'builtin:steps', spec: { id: 'steps-row', toolNames: ['update_steps'], replaceRow: true, foldable: true } },
   ]
   const foldItems = buildTimelineItems([
@@ -127,15 +127,15 @@ test('step-group 收拢、isFoldableStep、findToolView / matchTimelineRenderer 
   const traces = collectToolTraces(foldItems)
   assert.deepEqual([traces.length, traces[0]!.toolView?.pluginId, traces[1]!.toolView?.pluginId, traces[4]!.toolView?.pluginId],
     [6, 'builtin:superagent', 'builtin:workflow', 'builtin:steps'])
-  assert.deepEqual(traces.map((t) => isFoldableStep({ kind: 'tool', tool: t })), [false, false, false, true, true, false])
+  assert.deepEqual(traces.map((t) => isFoldableStep({ kind: 'tool', tool: t })), [false, true, true, true, true, false])
   const plainTraces = collectToolTraces(buildTimelineItems([assistantEntry(1, [toolCall('cx', 'subagent', { prompt: 'p' })])], {}))
   assert.deepEqual([plainTraces[0]!.toolView, isFoldableStep({ kind: 'tool', tool: plainTraces[0]! })], [undefined, true])
   const foldTurn = foldItems.find((i) => i.kind === 'assistant')!
   assert.ok(foldTurn.kind === 'assistant')
-  assert.deepEqual(foldTurn.segments.filter((s) => s.kind === 'tool').map((s) => (s.kind === 'tool' ? s.tool.callId : '')), ['c1', 'c2', 'c3', 'c5'])
+  assert.deepEqual(foldTurn.segments.filter((s) => s.kind === 'tool').map((s) => (s.kind === 'tool' ? s.tool.callId : '')), ['c1', 'c5'])
   const fg = foldTurn.segments.find((s) => s.kind === 'step-group')
   assert.ok(fg?.kind === 'step-group')
-  assert.deepEqual(fg.steps.map((s) => (s.kind === 'tool' ? s.tool.callId : undefined)), ['c4', 'c4b'])
+  assert.deepEqual(fg.steps.map((s) => (s.kind === 'tool' ? s.tool.callId : undefined)), ['c2', 'c3', 'c4', 'c4b'])
 
   // findToolView / matchTimelineRenderer / plugin-card / reset & compaction dividers
   const views = [{ pluginId: 'p1', spec: { id: 'tv', toolNames: ['dispatch_worker'] } }]
@@ -231,12 +231,13 @@ test('step-group 与思考活动不变量：活跃边、tool.view 分段、live 
   assert.equal(firstStepGroup(buildTimelineItems([assistantEntry(1, [{ type: 'thinking', thinking: '仅思考' }])])).g.active, false)
 
   // tool.view 分段折叠
-  const toolViews = [{ pluginId: 'builtin:swarm', spec: { id: 'swarm-tool-trace', toolNames: ['swarm_dispatch_worker'] } }]
+  const toolViews = [{ pluginId: 'builtin:swarm', spec: { id: 'swarm-dispatch', toolNames: ['swarm_dispatch_worker'], foldable: true } }]
   const swarmTurn = buildTimelineItems([assistantEntry(1, [{ type: 'thinking', thinking: '规划分派三个 worker' }, toolCall('c1', 'swarm_dispatch_worker', { name: 'impl', prompt: 'p' })])], { toolViews, working: true })[0]!
   assert.ok(swarmTurn.kind === 'assistant')
-  assert.deepEqual(swarmTurn.segments.map((s) => s.kind), ['step-group', 'tool'])
-  assert.ok(swarmTurn.segments[1]!.kind === 'tool' && swarmTurn.segments[1]!.tool.status === 'running' && swarmTurn.segments[1]!.tool.toolView?.pluginId === 'builtin:swarm')
-  assert.ok(swarmTurn.segments[0]!.kind === 'step-group' && !swarmTurn.segments[0]!.active && swarmTurn.segments[0]!.steps[0]!.kind === 'thinking' && !swarmTurn.segments[0]!.steps[0]!.thinking.active)
+  assert.deepEqual(swarmTurn.segments.map((s) => s.kind), ['step-group'])
+  const group = swarmTurn.segments[0]!
+  assert.ok(group.kind === 'step-group' && group.active && group.steps[0]!.kind === 'thinking' && !group.steps[0]!.thinking.active)
+  assert.ok(group.steps[1]!.kind === 'tool' && group.steps[1]!.tool.status === 'running' && group.steps[1]!.tool.toolView?.pluginId === 'builtin:swarm')
 
   const plainTurn = buildTimelineItems([assistantEntry(1, [{ type: 'thinking', thinking: '先看目录' }, toolCall('c1', 'bash', { command: 'ls' })])], { working: true })[0]!
   assert.ok(plainTurn.kind === 'assistant' && plainTurn.segments[0]!.kind === 'step-group' && plainTurn.segments[0]!.active)

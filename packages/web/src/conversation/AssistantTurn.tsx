@@ -1,33 +1,31 @@
-import { memo, useCallback, useContext, useMemo, useState, type ReactNode } from 'react'
+import { memo, useCallback, useMemo, useState, type ReactNode } from 'react'
 import type { ConversationSummary } from '@helmx/protocol/browser'
 import {
   CopyButton, DropdownMenuItem, HelmxIcon, IconButton, KvGrid, PopoverContent, PopoverRoot, PopoverTrigger,
   useModelDisplay,
 } from '@helmx/ui'
-import { ToolActivityContext, useSharedNowMs } from '@helmx/plugin-client'
+import { useSharedNowMs } from '@helmx/plugin-client'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { formatDurationMs, formatFullTimestamp, formatMessageTime, formatStopwatchMs, resolveConversationTiming } from '../lib/format.js'
 import { useConversationTreeWorkspaces } from '../lib/store-context.js'
 import { TurnFailureHistoryRow } from './TimelineAuxRows.js'
-import { isInheritedTimelineItem } from './fork-context-model.js'
 import { TimelineMessageActions } from './TimelineMessageActions.js'
 import { useMessageCopyNotice } from './use-message-copy.js'
 import { useMessageMenu } from './use-touch-context-menu.js'
 import { MarkdownView } from './MarkdownView.js'
-import { ToolBatchGroup, TraceDetails, TraceRow, type DetailSelection } from './TimelineRows.js'
+import { TraceDetails, TraceRow, type DetailSelection } from './TimelineRows.js'
 import { TurnProcess } from './TurnProcess.js'
 import { TurnLiveIndicator } from './TurnLiveIndicator.js'
-import { ToolActivityProvider } from './ToolActivityProvider.js'
 import { TurnTouchedFilesBar } from './TurnTouchedFilesBar.js'
 import {
   assistantModelFullLabel,
   assistantModelShortLabel,
-  backgroundRunId,
+  type AssistantSegment,
   isAssistantTurnBusy,
   type AssistantModelIdentity,
   type AssistantTurn,
 } from './timeline-model.js'
-import { presentAssistantTurn, type TurnRenderBlock } from './tool-execution-model.js'
+import { presentAssistantTurn } from './tool-execution-model.js'
 import { extractTurnTouchedFiles } from './turn-touched-files.js'
 import { TurnTouchedFilesContext } from './turn-touched-files-context.js'
 
@@ -63,7 +61,7 @@ export interface AssistantTurnViewProps {
 }
 
 export const AssistantTurnView = memo(function AssistantTurnView(props: AssistantTurnViewProps) {
-  return <ToolActivityProvider key={`${props.conversation.id}:${props.turn.key}`}><AssistantTurnContent {...props} /></ToolActivityProvider>
+  return <AssistantTurnContent key={`${props.conversation.id}:${props.turn.key}`} {...props} />
 })
 
 function AssistantTurnContent({
@@ -79,7 +77,6 @@ function AssistantTurnContent({
   onRegenerate,
 }: AssistantTurnViewProps) {
   const { t } = useWebLocale()
-  const activeToolCallIds = useContext(ToolActivityContext)?.activeToolCallIds
   const treeWorkspaces = useConversationTreeWorkspaces(conversation.id)
   const [regenerating, setRegenerating] = useState(false)
   const copyWithNotice = useMessageCopyNotice()
@@ -89,10 +86,7 @@ function AssistantTurnContent({
   const hasPendingAsk = typeof conversation.pendingAskCount === 'number' && Number.isFinite(conversation.pendingAskCount) && conversation.pendingAskCount > 0
   const isCurrentTurn = turn.live || (isTrailingTurn ?? isLatestTurn)
   const isBlocked = isCurrentTurn && (conversation.status === 'blocked' || hasPendingAsk)
-  const inherited = conversation.forkedFrom?.entryId !== undefined && isInheritedTimelineItem(turn, conversation.forkedFrom.entryId)
-  const backgroundActive = isCurrentTurn && !inherited && conversation.status !== 'working' && conversation.status !== 'error' &&
-    !!activeToolCallIds?.size && turn.segments.some(seg => seg.kind === 'tool' && seg.tool.callId && activeToolCallIds.has(seg.tool.callId) && backgroundRunId(seg.tool))
-  const presentation = useMemo(() => presentAssistantTurn(turn, { blocked: isBlocked, backgroundActive, activeFailureKey: activeFailure?.key }), [turn, isBlocked, backgroundActive, activeFailure?.key])
+  const presentation = useMemo(() => presentAssistantTurn(turn, { blocked: isBlocked, activeFailureKey: activeFailure?.key }), [turn, isBlocked, activeFailure?.key])
   const { processBlocks: records, visibleBlocks, processState } = presentation
   // A running tool can move from the process into the reply while its dialog is open.
   const [selected, setSelected] = useState<DetailSelection | null>(null)
@@ -113,7 +107,6 @@ function AssistantTurnContent({
   const liveTiming = liveTrackActive ? resolveConversationTiming(conversation, liveNowMs) : undefined
 
   const isGenerating = isAssistantTurnBusy(turn, conversation, { isLatestTurn: isCurrentTurn })
-  const hasBgActivity = !isGenerating && isAssistantTurnBusy(turn, conversation, { activeToolCallIds })
 
   const timeMs = turn.settledAt ?? turn.startedAt
   const displayTime = formatMessageTime(timeMs)
@@ -171,15 +164,12 @@ function AssistantTurnContent({
     </>
   ) : null
 
-  const renderBlock = (block: Exclude<TurnRenderBlock, { kind: 'step-group' }>, answerKey?: string): ReactNode => {
+  const renderBlock = (block: Exclude<AssistantSegment, { kind: 'step-group' }>, answerKey?: string): ReactNode => {
     if (block.kind === 'text') {
       return <MarkdownView key={block.key} answerBlock={answerKey} text={block.text} conversationId={conversation.id} streaming={turn.live && block === lastTextSegment} interrupted={turn.interrupted === true && block === lastTextSegment} />
     }
     if (block.kind === 'failure') {
       return <div key={block.key} data-answer-block={answerKey}>{block.key === activeFailure?.key ? activeFailure.notice : <TurnFailureHistoryRow failure={block} />}</div>
-    }
-    if (block.kind === 'tool-batch') {
-      return <ToolBatchGroup key={block.key} answerKey={answerKey} batch={block.batch} tools={block.tools} summary={block.summary} conversationId={conversation.id} activeToolCallIds={activeToolCallIds} />
     }
     const row = <TraceRow key={block.key} tool={block.tool} conversationId={conversation.id} onOpenDetail={openDetail} />
     return answerKey === undefined ? row : <div key={block.key} data-answer-block={answerKey}>{row}</div>
@@ -228,7 +218,7 @@ function AssistantTurnContent({
                 ) : (
                   <>
                     {lastText ? <CopyButton text={lastText} className="btn btn-ghost btn-icon-xs" /> : null}
-                    {isLatestTurn && onRegenerate && !hasBgActivity ? (
+                    {isLatestTurn && onRegenerate ? (
                       <IconButton
                         icon={<HelmxIcon name="rotate-cw" size={12} />}
                         variant="ghost"

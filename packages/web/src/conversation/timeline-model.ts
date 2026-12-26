@@ -98,8 +98,6 @@ export interface AssistantTurn {
   live: boolean
   /** steer 分片中只有最后一个非空分片可以承担最终回答语义。 */
   isFinalChunk?: boolean
-  /** An associated background report immediately followed this turn. */
-  followedByReport?: true
   /** 最后一次尝试以失败或中止结算，即使未产生输出。 */
   endedWithFailure?: true
   /** 输出以中止/失败收尾且保留了截断文本：未闭合代码块据此与「仍在生成」区分（闭合代码块不受影响）。 */
@@ -175,7 +173,7 @@ export interface BuildTimelineOptions {
   externalTraces?: ExternalTurnTracesInput
 }
 export interface QueuedAgentTextCollapse { collapsed: boolean; preview: string }
-export interface AssistantTurnBusyOptions { isLatestTurn?: boolean; activeToolCallIds?: ReadonlySet<string> }
+export interface AssistantTurnBusyOptions { isLatestTurn?: boolean }
 export interface SettledTimelinePrefix {
   readonly items: TimelineItem[]
   readonly tail: TurnAcc | null
@@ -533,7 +531,7 @@ export function queuedAgentTextCollapse(text: string): QueuedAgentTextCollapse {
 export function isAssistantTurnBusy(turn: AssistantTurn, conversation: { id: number; status?: string }, options?: AssistantTurnBusyOptions): boolean {
   if (turn.live || (options?.isLatestTurn && (conversation.status === 'working' || conversation.status === 'blocked'))) return true
   const isRunning = (tool: ToolTrace) =>
-    tool.status === 'running' || tool.status === 'unknown' || (tool.callId !== undefined && options?.activeToolCallIds?.has(tool.callId) === true)
+    tool.status === 'running' || tool.status === 'unknown'
   return turn.segments.some(
     (seg) => (seg.kind === 'tool' && isRunning(seg.tool)) || (seg.kind === 'step-group' && (seg.active || seg.steps.some((s) => s.kind === 'tool' && isRunning(s.tool)))),
   )
@@ -1266,49 +1264,6 @@ function humanItemOf(entry: ConversationEntry, data: HelmxInputData, fallback: b
   return item
 }
 
-export function backgroundRunId(tool: ToolTrace): string | undefined {
-  return tool.presentationMeta?.background === true && !tool.isError ? nonEmptyString(tool.presentationMeta.runId) : undefined
-}
-
-// A run can finish several turns after dispatch. Only a matching, adjacent report can demote a reply.
-function markBackgroundProgress(items: TimelineItem[]): void {
-  const pending = new Map<string, string>()
-  let missingStart = true
-  for (const [index, item] of items.entries()) {
-    if (item.kind === 'assistant') {
-      for (const segment of item.segments) {
-        if (segment.kind !== 'tool' || !segment.tool.toolView) continue
-        const id = backgroundRunId(segment.tool)
-        if (id) pending.set(id, segment.tool.toolView.pluginId)
-      }
-      continue
-    }
-    if (item.kind === 'divider' && item.divider === 'compaction') continue
-    if (item.kind === 'plugin-card' && item.entry.kind === 'helmx.input') {
-      const data = item.entry.data
-      const meta = isStringRecord(data) && data.origin === 'agent' && isStringRecord(data.meta) ? data.meta : undefined
-      const id = nonEmptyString(meta?.backgroundRunId)
-      if (id && pending.get(id) === item.renderer.pluginId) {
-        pending.delete(id)
-        const previous = items[index - 1]
-        if (previous?.kind === 'assistant' && !previous.endedWithFailure) {
-          const last = previous.segments.findLast(seg => seg.kind !== 'tool' || !toolAnswerPlacement(seg.tool))
-          if (last?.kind === 'text') previous.followedByReport = true
-        }
-        continue
-      }
-      // At a clipped page head, retain only visible launches explicitly referenced by this report.
-      if (id && missingStart && isStringRecord(meta?.report) && Array.isArray(meta.report.otherRunningTasks)) {
-        const peers = new Set(meta.report.otherRunningTasks.filter(isStringRecord).map((task) => task.runId))
-        for (const [run, owner] of pending) if (owner !== item.renderer.pluginId || !peers.has(run)) pending.delete(run)
-        continue
-      }
-    }
-    missingStart = false
-    pending.clear()
-  }
-}
-
 export function buildSettledTimelinePrefix(
   entries: ReadonlyArray<ConversationEntry>,
   options: Pick<BuildTimelineOptions, 'timelineRenderers' | 'toolViews'> & { externalTraces?: Pick<ExternalTurnTracesInput, 'settled'> } = {},
@@ -1392,7 +1347,6 @@ export function buildSettledTimelinePrefix(
     }
   }
   flushDeferred()
-  markBackgroundProgress(items)
   return { items, tail: turn, seenInputIds, usedTraces, traces: settledTraces, renderers: sortedRenderers, lookupToolView }
 }
 

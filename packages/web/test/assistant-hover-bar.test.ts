@@ -48,7 +48,7 @@ async function openProcess(host: HTMLElement) {
   }
 }
 
-test('isAssistantTurnBusy：live、最新 working/blocked、running 工具、active step-group、后台活动 callId 与无工具名特判', () => {
+test('isAssistantTurnBusy：live、最新 working/blocked、running 工具、active step-group、已结算派工', () => {
   assert.equal(isAssistantTurnBusy(makeTurn([{ kind: 'text', key: 'txt:1', text: '输出…' }], { live: true }), { id: 1, status: 'idle' }), true)
   const textTurn = makeTurn([{ kind: 'text', key: 'txt:1', text: '已有输出' }])
   assert.equal(isAssistantTurnBusy(textTurn, { id: 1, status: 'working' }, { isLatestTurn: true }), true)
@@ -59,9 +59,6 @@ test('isAssistantTurnBusy：live、最新 working/blocked、running 工具、act
   assert.equal(isAssistantTurnBusy(makeTurn([{ kind: 'step-group', key: 'g:1', stepCount: 1, active: true, steps: [{ kind: 'thinking', thinking: { key: 'th:1', text: '思考中' } }] }], { key: 'turn:2', entryIds: [2] }), { id: 1, status: 'idle' }), true)
 
   const bgTurn = makeTurn([{ kind: 'tool', key: 't:wf', tool: { key: 't:wf', toolName: 'background_job', callId: 'call_bg_1', status: 'done', isError: false } }])
-  assert.equal(isAssistantTurnBusy(bgTurn, { id: 1, status: 'idle' }, { activeToolCallIds: new Set(['call_bg_1']) }), true)
-  assert.equal(isAssistantTurnBusy(bgTurn, { id: 1, status: 'idle' }, { activeToolCallIds: new Set() }), false)
-  assert.equal(isAssistantTurnBusy(bgTurn, { id: 1, status: 'idle' }, { activeToolCallIds: new Set(['other']) }), false)
   assert.equal(isAssistantTurnBusy(bgTurn, { id: 1, status: 'working' }, { isLatestTurn: true }), true)
 
   const subTurn = makeTurn([{ kind: 'tool', key: 't:sub', tool: { key: 't:sub', toolName: 'subagent', callId: 'call_sub_1', status: 'done', isError: false } }])
@@ -79,9 +76,7 @@ test('isAssistantTurnBusy：live、最新 working/blocked、running 工具、act
       { kind: 'tool', tool: { key: 'no-id', toolName: 'custom_tool', status: 'done', isError: false } },
     ],
   }], { key: 'g' })
-  assert.equal(isAssistantTurnBusy(sgTurn, { id: 1 }, { activeToolCallIds: new Set(['call']) }), true)
-  assert.equal(isAssistantTurnBusy(sgTurn, { id: 1 }, { activeToolCallIds: new Set(['no-id']) }), false)
-  assert.equal(isAssistantTurnBusy(sgTurn, { id: 1 }, { activeToolCallIds: new Set() }), false)
+  assert.equal(isAssistantTurnBusy(sgTurn, { id: 1 }), false)
 })
 
 test('ConversationTimeline：响应中隐藏分叉按钮，多段回复复制只取最终回复且无选项菜单', async () => {

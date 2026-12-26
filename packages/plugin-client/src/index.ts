@@ -26,8 +26,6 @@ export * from './i18n.js'
 // ---- Hooks: docs, conversations, plugins, catalogs, tool activity, composer, actions, drawer ----
 export * from './docs.js'
 export * from './conversation-hooks.js'
-export { ToolActivityContext, useToolActivity } from './tool-activity.js'
-export type { ToolActivityRegistry } from './tool-activity.js'
 export { TimelineToolCallsContext, createTimelineToolCallsStore, useTimelineToolCalls } from './timeline-tool-calls.js'
 export type { TimelineToolCallsInput, TimelineToolCallsStore, TimelineToolCallsStoreController } from './timeline-tool-calls.js'
 export type { TimelineToolCallStatus, TimelineToolCallSummary } from '@helmx/protocol/browser'

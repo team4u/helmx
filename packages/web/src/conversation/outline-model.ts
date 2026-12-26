@@ -158,9 +158,7 @@ function appendAssistantNodes(
     })
   }
   for (const block of blocks) {
-    // A batch has one outline anchor per tool, in rendered order.
-    if (block.kind === 'tool-batch') block.tools.forEach(appendCard)
-    else if (block.kind === 'tool') appendCard(block.tool)
+    if (block.kind === 'tool') appendCard(block.tool)
     else if (block.kind === 'text') {
       if (line === 1 && !headings.length) {
         out.push(makeAssistantNode(turn, anchorId, summarizeOutlineText(markdown, 0, tt), markdown, parentHumanKey))

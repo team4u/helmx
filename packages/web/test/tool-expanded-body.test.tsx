@@ -871,64 +871,38 @@ test('ConversationTimeline 端到端装配：presentationMeta 透传与 Timeline
   }
 })
 
-test('AssistantTurnView：子任务批处理、TurnTouchedFilesBar 联动与防误路由、敏感入参脱敏回归', async () => {
+test('AssistantTurnView：连续派工与详情、TurnTouchedFilesBar 联动与防误路由、敏感入参脱敏回归', async () => {
   resetPluginClientCache()
   seedPluginClientModule('demo:subtasks', 'index.tsx', {
-    SubRow: (props: Record<string, unknown>) =>
-      e(TimelineRow, {
-        title: String((props['input'] as { name?: string } | undefined)?.name ?? props['toolName']),
-        icon: 'bot', summary: String(props['status']), detail: props['detail'] as ToolViewProps['detail'],
-        statusLight: e(StatusLight, { status: props['status'] === 'running' ? 'working' : props['status'] === 'error' ? 'failed' : 'done', label: String(props['status']) }),
-      }),
+    Detail: ({ input }: { input: { name: string } }) => e('span', null, input.name),
   }, 'h1')
   const { store: subStore, workbenchCalls } = touchedFileWorkbench([makePlugin({ id: 'demo:subtasks', clientHashes: { 'index.tsx': 'h1' } })])
-  const makeCardView = (toolNames: string[]) => ({ pluginId: 'demo:subtasks', spec: { id: `c-${toolNames[0]}`, toolNames, replaceRow: true, batch: toolNames.includes('subagent') ? { id: 'jobs', title: 'Subtasks', icon: 'bot' } : undefined, client: { module: 'index.tsx', export: 'SubRow' } } })
+  const toolView = { pluginId: 'demo:subtasks', spec: { id: 'dispatch', toolNames: ['subagent'], title: 'Dispatch', foldable: true, detailClient: { module: 'index.tsx', export: 'Detail' } } }
   const conv = makeConversation({ id: 9, status: 'idle', cwd: '/repo' })
-  const t0 = 1_700_000_000_000
-
-  const makeSubTurn = (running: boolean): Parameters<typeof AssistantTurnView>[0]['turn'] => ({
+  const subtasks = (running: boolean) => e(AssistantTurnView, { conversation: conv, onForkFromHere: async () => {}, turn: {
     kind: 'assistant', key: 'turn:9', entryIds: [901, 902], live: running,
-    segments: [
-      { kind: 'tool', key: 'tool:sub1', tool: trace({ key: 'tool:sub1', callId: 'sub1', toolName: 'subagent', status: running ? 'running' : 'done', startedAt: t0, ...(running ? {} : { durationMs: 2000, endedAt: t0 + 2000 }), input: { name: 'Worker Alpha' }, toolView: makeCardView(['subagent']) }) },
-      { kind: 'tool', key: 'tool:sub2', tool: trace({ key: 'tool:sub2', callId: 'sub2', toolName: 'subagent', status: running ? 'running' : 'done', startedAt: t0, ...(running ? {} : { durationMs: 2500, endedAt: t0 + 2500 }), input: { name: 'Worker Beta' }, toolView: makeCardView(['subagent']) }) },
-      { kind: 'step-group', key: 'group:2', stepCount: 1, steps: [{ kind: 'tool', tool: trace({ key: 'tool:edit1', toolName: 'edit', input: { path: '/repo/src/app.ts' }, presentationMeta: validEditMeta([{ kind: 'add', newLine: 1, text: 'new line' }]) }) }] },
-      { kind: 'text', key: 'text:3', text: 'All subtasks finished.' },
-    ],
-  })
-
-  const subtasks = (running: boolean) => e(AssistantTurnView, { turn: makeSubTurn(running), conversation: conv, onForkFromHere: async () => {} })
+    segments: [{ kind: 'step-group', key: 'group:2', stepCount: 3, steps: [
+      { kind: 'tool', tool: trace({ key: 'tool:sub1', callId: 'sub1', toolName: 'subagent', status: running ? 'running' : 'done', input: { name: 'Worker Alpha' }, toolView }) },
+      { kind: 'tool', tool: trace({ key: 'tool:sub2', callId: 'sub2', toolName: 'subagent', status: running ? 'running' : 'error', isError: !running, input: { name: 'Worker Beta' }, toolView }) },
+      { kind: 'tool', tool: trace({ key: 'tool:edit1', toolName: 'edit', input: { path: '/repo/src/app.ts' }, presentationMeta: validEditMeta([{ kind: 'add', newLine: 1, text: 'new line' }]) }) },
+    ] }],
+  } })
   try {
     await withStoreRoot(subStore, subtasks(true), async ({ host, rerender }) => {
-      const toggle = () => host.querySelector<HTMLButtonElement>('.trace-tool-batch button.helmx-timeline-row-body')!
-      const batchBtn = toggle()
-      assert.ok(!batchBtn.closest('[hidden], .msg-ai-process'))
-      assert.equal(batchBtn.getAttribute('aria-expanded'), 'false')
-      await actClick(batchBtn)
-      assert.equal(batchBtn.getAttribute('aria-expanded'), 'true')
-      assert.match(batchBtn.textContent ?? '', /Subtasks \(2\)/)
-      assert.doesNotMatch(batchBtn.textContent ?? '', /Parallel|并行|0\/2/)
-
-      // 运行中人工收起 → 结算 → 同一批次再次活动：收起保持（新失败结算不清除人工操作），用户点击才重新打开
-      await actClick(batchBtn)
-      assert.equal(batchBtn.getAttribute('aria-expanded'), 'false')
+      const toggle = host.querySelector<HTMLButtonElement>('[data-process-toggle="shell"]')!
+      assert.match(host.textContent ?? '', /Worker Alpha/)
+      await actClick(toggle)
       await rerender(subtasks(false))
-      const settledBtn = toggle()
-      assert.deepEqual([settledBtn.getAttribute('aria-expanded'), settledBtn.querySelector('.helmx-timeline-row-trailing')?.textContent], ['false', '2.5s'])
-      assert.match(settledBtn.textContent ?? '', /2\/2/)
-      await rerender(subtasks(true))
-      const rerunBtn = toggle()
-      assert.equal(rerunBtn.getAttribute('aria-expanded'), 'false')
-      await actClick(rerunBtn)
-      assert.equal(rerunBtn.getAttribute('aria-expanded'), 'true')
-
-      await rerender(subtasks(false))
-      const settledAgainBtn = toggle()
-      assert.equal(settledAgainBtn.getAttribute('aria-expanded'), 'true')
-      await actClick(settledAgainBtn)
-      assert.equal(settledAgainBtn.getAttribute('aria-expanded'), 'false')
-
-      await act(async () => { host.querySelector('.trace-tool-batch')!.dispatchEvent(new CustomEvent('helmx:reveal-outline-card', { detail: { cardId: 'tool:sub2' }, bubbles: true })) })
-      assert.equal(settledAgainBtn.getAttribute('aria-expanded'), 'true')
+      assert.equal(toggle.getAttribute('aria-expanded'), 'true')
+      const rows = [...host.querySelectorAll('.msg-ai-process-body .helmx-timeline-row')]
+      assert.deepEqual(rows.map(row => row.hasAttribute('data-error')), [false, true, false])
+      const firstTask = rows[0]!.querySelector<HTMLButtonElement>('button[aria-haspopup="dialog"]')!
+      await actClick(firstTask)
+      await waitForCondition(() => !!findDetail()?.textContent?.includes('Worker Alpha'))
+      await actKey(findDetail(), 'ArrowRight')
+      await waitForCondition(() => !!findDetail()?.textContent?.includes('Worker Beta'))
+      await closeDetail()
+      await waitForCondition(() => document.activeElement === firstTask)
 
       const touched = host.querySelector('.turn-touched-files-head')!
       assert.match(touched.textContent ?? '', /Modified files \(1\)/)
@@ -958,36 +932,14 @@ test('AssistantTurnView：子任务批处理、TurnTouchedFilesBar 联动与防�
       assert.equal([...host.querySelectorAll('button')].some((b) => b.textContent?.includes('View changes')), false)
     })
 
-    // Non-dispatch cards stay out of batch, 0ms sequential not Parallel, partially failed batch stays neutral (no auto-expand, no red, no light), secrets redacted & Raw data collapsed
     const regTurn: Parameters<typeof AssistantTurnView>[0]['turn'] = {
       kind: 'assistant', key: 'turn:22', entryIds: [2201], live: false,
       segments: [
-        ...(['update_steps', 'plan_propose', 'swarm_board_read', 'swarm_board_post'] as const).map((name) => ({ kind: 'tool' as const, key: `tool:${name}`, tool: trace({ key: `tool:${name}`, toolName: name, toolView: makeCardView([name]) }) })),
-        { kind: 'tool', key: 'tool:sub1', tool: trace({ key: 'tool:sub1', toolName: 'subagent', status: 'done', startedAt: t0, durationMs: 0, endedAt: t0, input: { name: 'Alpha' }, toolView: makeCardView(['subagent']) }) },
-        { kind: 'tool', key: 'tool:sub2', tool: trace({ key: 'tool:sub2', toolName: 'subagent', status: 'error', isError: true, startedAt: t0, input: { name: 'Beta' }, toolView: makeCardView(['subagent']) }) },
         { kind: 'step-group', key: 'group:g1', stepCount: 1, steps: [{ kind: 'tool', tool: trace({ key: 'tool:gen-err', toolName: 'webhook_call', status: 'error', isError: true, input: { token: 'super-secret-token', apiKey: 'sk-abc', endpoint: '/hooks/build' } }) }] },
       ],
     }
     await withStoreRoot(subStore, e(AssistantTurnView, { turn: regTurn, conversation: conv, onForkFromHere: async () => {} }), async ({ host }) => {
-      const batches = host.querySelectorAll('.trace-tool-batch')
-      assert.equal(batches.length, 1)
-      const bh = batches[0]!.querySelector<HTMLButtonElement>('button.helmx-timeline-row-body')!
-      const bhBadge = bh.querySelector('.helmx-timeline-row-status .badge')
-      // 部分失败的子任务批次：不因失败自动展开、不报红、不出失败灯，仅保留中性 1/2 真实进度
-      assert.deepEqual([bh.getAttribute('aria-expanded'), bhBadge?.textContent, bhBadge?.classList.contains('badge-neutral'), bh.closest('.helmx-timeline-row')!.hasAttribute('data-error'), bh.closest('.helmx-timeline-row')!.querySelector('.helmx-status-light'), batches[0]!.querySelector(':scope > [hidden]')?.hasAttribute('hidden')], ['false', '1/2', true, false, null, true])
-      assert.doesNotMatch(bh.textContent ?? '', /Parallel|failed|失败/)
-      const process = host.querySelector<HTMLButtonElement>('[data-process-toggle="shell"]')
-      if (process?.getAttribute('aria-expanded') === 'false') await actClick(process)
-      await actClick(bh)
-      const firstTask = batches[0]!.querySelector<HTMLButtonElement>('button[aria-haspopup="dialog"]')!
-      await actClick(firstTask)
-      assert.match(findDetail()?.textContent ?? '', /Alpha/)
-      await actKey(findDetail(), 'ArrowRight')
-      assert.match(findDetail()?.textContent ?? '', /Beta/)
-      await closeDetail()
-      await waitForCondition(() => document.activeElement === firstTask)
-      await actClick(bh)
-
+      await actClick(host.querySelector('[data-process-toggle="shell"]'))
       assert.doesNotMatch(host.textContent ?? '', /super-secret-token|sk-abc/)
       const errChildBtn = host.querySelector<HTMLButtonElement>('.msg-ai-process-body .trace-group-steps .helmx-timeline-row[data-error] button.helmx-timeline-row-body')!
       assert.match(errChildBtn.textContent ?? '', /\/hooks\/build/)

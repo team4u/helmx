@@ -20,8 +20,8 @@ export function registerSwarmUi(ctx: HelmxPluginContext): void {
   const dispatch = 'swarm_dispatch_worker'
   ctx.ui.toolView({ ...row, id: 'swarm-tool-trace', toolNames: SWARM_TOOL_NAMES.filter(name => name !== dispatch) })
   ctx.ui.toolView({
-    ...row, id: 'swarm-dispatch', toolNames: [dispatch],
-    batch: { id: 'tasks', title: { en: 'Swarm tasks', 'zh-CN': '协作任务' }, icon: 'network' },
+    id: 'swarm-dispatch', toolNames: [dispatch], actionId: 'dispatch_worker',
+    title: { en: 'Dispatch member', 'zh-CN': '派工' }, foldable: true, detailClient: row.detailClient,
   })
   ctx.ui.slot({
     id: 'swarm-active-tray',

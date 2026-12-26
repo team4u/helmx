@@ -7,7 +7,6 @@ import { test } from 'vitest'
 import * as React from 'react'
 import { act } from 'react'
 import type { ConversationEntry, ConversationLive, ConversationSummary, PluginUiContribution, ToolViewProps } from '@helmx/protocol'
-import { useToolActivity } from '@helmx/plugin-client'
 import { createWebTranslator } from '../src/i18n/catalog.js'
 import { groupUiContributions } from '../src/lib/types.js'
 import { resetPluginClientCache, seedPluginClientModule } from '../src/lib/plugin-client.js'
@@ -345,7 +344,7 @@ test('queuedInputs 插件卡渲染（含禁用回退）与 ConversationPane 时�
 
 const reportViews: PluginUiContribution[] = [
   makeRendererUi('ext:reports', 'report', 'ext:report', 'Report'),
-  { pluginId: 'ext:reports', surface: 'tool.view', spec: { id: 'job', toolNames: ['job'], replaceRow: true, client: { module: 'index.tsx', export: 'Job' } } },
+  { pluginId: 'ext:reports', surface: 'tool.view', spec: { id: 'job', toolNames: ['job'], title: 'Dispatch', foldable: true, detailClient: { module: 'index.tsx', export: 'Job' } } },
 ]
 const report = (id: number, runId: string, peers: string[] = []): ConversationEntry => ({
   id, kind: 'helmx.input', data: { origin: 'agent', text: runId,
@@ -354,7 +353,7 @@ const report = (id: number, runId: string, peers: string[] = []): ConversationEn
 const reply = (id: number, text: string): ConversationEntry => ({ id, kind: 'pi.assistant', model: [{ role: 'assistant', stopReason: 'stop', content: [{ type: 'text', text }] }] })
 const jobs: ConversationEntry[] = [
   { id: 1, kind: 'helmx.input', data: { origin: 'human', text: '开始' } },
-  { id: 2, kind: 'pi.assistant', model: [{ role: 'assistant', stopReason: 'toolUse', content: ['a', 'b'].map((id) => ({ type: 'toolCall', name: 'job', id, arguments: {} })) }] },
+  { id: 2, kind: 'pi.assistant', model: [{ role: 'assistant', stopReason: 'toolUse', content: ['a', 'b'].map((id) => ({ type: 'toolCall', name: 'job', id, arguments: { label: `Worker ${id}` } })) }] },
   ...['a', 'b'].map((id, i) => ({ id: 3 + i, kind: 'pi.tool-result', model: [{ role: 'toolResult', toolName: 'job', toolCallId: id, details: { background: true, runId: id }, content: [{ type: 'text', text: 'started' }] }] })),
   reply(5, '浏览器复测已通过'), report(6, 'a'), reply(7, '重连修复已集成'), report(8, 'b'), reply(9, '已合入主干'),
 ]
@@ -428,13 +427,13 @@ test('图文按生成顺序展示，建议置尾，实时结算、手动折叠�
   } finally { resetPluginClientCache() }
 })
 
-test('第三方插件的任务组按生成顺序常显，插话后大纲可定位第二段的折叠子项', async () => {
+test('插话前后的派工按普通步骤折叠，大纲只定位回答卡片', async () => {
   const pluginId = 'ext:gallery'
   const plugin = makePlugin({ id: pluginId, status: 'active', clientHashes: { 'index.tsx': 'seeded' } })
   const view = { module: 'index.tsx', export: 'Item' }
   const toolViews = [
     { pluginId, spec: { id: 'chart', toolNames: ['plot'], placement: 'answer' as const, replaceRow: true, client: view } },
-    { pluginId, spec: { id: 'build', toolNames: ['build'], batch: { id: 'jobs', title: 'Preview jobs', icon: 'bot' }, replaceRow: true, client: view } },
+    { pluginId, spec: { id: 'build', toolNames: ['build'], foldable: true, title: 'Dispatch', detailClient: view } },
   ]
   const entries: ConversationEntry[] = [jobs[0]!, { id: 2, kind: 'helmx.input', data: { origin: 'human', text: '再画一张', createdAt: 20 }, createdAt: 20 },
     { id: 3, kind: 'pi.assistant', model: [{ role: 'assistant', responseId: 'demo', content: [
@@ -450,33 +449,23 @@ test('第三方插件的任务组按生成顺序常显，插话后大纲可定�
   const conv = makeConv({ status: 'idle' })
   const store = makeTestStore({ plugins: [plugin], conversations: [conv] })
   const nodes = buildConversationOutline(items, undefined, createWebTranslator('en'))
-  const job = nodes.find(n => n.kind === 'card' && n.cardId === 'tool:job-4')!
-  const timeline = (jump: boolean) => e(ConversationTimeline, { conversation: conv, detailEntries: entries, timelineItems: items, onRequestEdit: () => {},
-    outlineScrollRequest: jump ? { entryId: job.entryId, cardId: 'tool:job-4', tick: 1 } : undefined })
+  assert.deepEqual(nodes.flatMap(node => node.kind === 'card' ? [node.cardId] : []), ['tool:job-2'])
+  const timeline = e(ConversationTimeline, { conversation: conv, detailEntries: entries, timelineItems: items, onRequestEdit: () => {} })
   seedPluginClientModule(pluginId, 'index.tsx', { Item: ({ callId }: ToolViewProps) => e('span', null, callId) })
   try {
-    await withStoreRoot(store, timeline(false), async ({ host, rerender }) => {
+    await withStoreRoot(store, timeline, async ({ host }) => {
       await flushAct()
-      const batches = host.querySelectorAll('.trace-tool-batch')
-      assert.equal(batches.length, 2)
-      assert.ok([...batches].every(batch => !batch.closest('.msg-ai-process') && batch.textContent?.includes('Preview jobs (2)')))
-      const first = mustQuery(host, '[data-outline-card-id="tool:job-0"]')
-      const last = mustQuery(host, '[data-outline-card-id="tool:job-4"]')
-      assert.ok(first.closest('[hidden]') && last.closest('[hidden]'))
-      assert.equal(last.closest('[data-entry-id]')?.getAttribute('data-entry-id'), job.entryId)
-      assert.notEqual(first.closest('[data-entry-id]')?.getAttribute('data-entry-id'), job.entryId)
-      assert.deepEqual([...host.querySelectorAll('.msg-ai-block > [data-answer-block]')].map(el => el.getAttribute('data-answer-block')), ['batch:tool:job-0', 'tool:job-2', 'batch:tool:job-3', 'text:0'])
-      await rerender(timeline(true))
-      assert.ok(first.closest('[hidden]') && !last.closest('[hidden]'))
+      const toggles = host.querySelectorAll('[data-process-toggle="shell"]')
+      assert.equal(toggles.length, 2)
+      for (const toggle of toggles) await actClick(toggle)
+      assert.deepEqual([...host.querySelectorAll('.msg-ai-process-body')].map(el => el.querySelectorAll('.helmx-timeline-row').length), [2, 2])
+      assert.deepEqual([...host.querySelectorAll('.msg-ai-block > [data-answer-block]')].map(el => el.getAttribute('data-answer-block')), ['tool:job-2', 'text:0'])
     })
   } finally { resetPluginClientCache() }
 })
 
-test('后台会话独立运行时，正文只滚动本会话命令，主会话停下后才进入等待', async () => {
+test('后台会话独立运行时，正文只滚动本会话命令，派工成功后主会话正常结算', async () => {
   const plugin = makePlugin({ id: 'ext:reports', status: 'active', clientHashes: { 'index.tsx': 'seeded' } })
-  seedPluginClientModule(plugin.id, 'index.tsx', {
-    Job({ callId }: { callId: string }) { useToolActivity(callId, true); return e('span', null, callId) },
-  })
   const entries = jobs.slice(0, 5)
   const child = makeConv({ id: 2, parentConversationId: 1, parentToolCallId: 'a', status: 'working' })
   const conversation = makeConv({ status: 'working' })
@@ -499,17 +488,18 @@ test('后台会话独立运行时，正文只滚动本会话命令，主会话�
       assert.equal(head.querySelector('.conv-activity-item:last-child .helmx-timeline-row-summary')?.textContent, 'Tests 160 passed')
       assert.doesNotMatch(head.textContent ?? '', /Collecting|child-private-command/)
       await renderConv({ ...conversation, status: 'idle' }, null)
-      assert.match(head.textContent ?? '', /Waiting for reports/)
+      assert.equal(host.querySelector('.msg-ai-block > .msg-ai-body')?.textContent, '浏览器复测已通过')
+      assert.equal(head.querySelectorAll('.spin-slow').length, 0)
     })
   } finally { resetPluginClientCache() }
 })
 
-test('等待回传的文字留在执行中，连续汇报后各回合独立收起且汇报卡和最终正文留在外面', async () => {
+test('连续汇报保留各轮正文与原有派工行，详情按需挂载', async () => {
   const conversation = makeConv({ status: 'idle' })
   const plugin = makePlugin({ id: 'ext:reports', name: 'Reports', status: 'active', clientHashes: { 'index.tsx': 'seeded' } })
   const store = makeTestStore({ conversations: [conversation], conversationDetails: { 1: { ...conversation, entries: jobs } }, uiContributions: reportViews, plugins: [plugin] })
   seedPluginClientModule('ext:reports', 'index.tsx', {
-    Job({ callId }: { callId: string }) { useToolActivity(callId, true); return e('span', null, callId) },
+    Job({ callId }: ToolViewProps) { return e('span', null, `详情 ${callId}`) },
     Report: ({ entry }: { entry: ConversationEntry }) => e('span', null, `汇报 ${entry.id}`),
   })
   const timeline = (count: number) => e(ConversationTimeline, { conversation, detailEntries: jobs.slice(0, count), onRequestEdit: () => {} })
@@ -517,53 +507,27 @@ test('等待回传的文字留在执行中，连续汇报后各回合独立收�
     await withStoreRoot(store, timeline(5), async ({ host, rerender }) => {
       await flushAct()
       const first = mustQuery<HTMLElement>(host, '.msg-ai-process-body')
-      assert.ok(first.hidden && first.textContent?.includes('浏览器复测已通过'))
-      assert.match(host.textContent ?? '', /Waiting for reports/)
-      const toggleCurrent = () => act(() => { window.dispatchEvent(new CustomEvent('helmx:shortcut', { detail: { action: 'toggle-process-groups', panel: 'primary' } })) })
-      await toggleCurrent()
-      assert.ok(!first.hidden)
-      await toggleCurrent()
+      const answer = mustQuery(host, '.msg-ai-block > .msg-ai-body')
+      assert.equal(answer.textContent, '浏览器复测已通过')
       assert.ok(first.hidden)
+      await actClick(mustQuery(host, '[data-process-toggle="shell"]'))
+      const calls = [...first.querySelectorAll('.helmx-timeline-row')]
+      assert.equal(calls.length, 2)
+      assert.match(calls[0]!.textContent ?? '', /Dispatch.*Worker a/)
       await rerender(timeline(9))
       await flushAct()
-      const bodies = [...host.querySelectorAll<HTMLElement>('.msg-ai-process-body')]
-      assert.ok(bodies.length === 2 && bodies[0] === first && bodies.every((body) => body.hidden))
-      assert.match(bodies[1]!.textContent ?? '', /重连修复已集成/)
-      assert.deepEqual([...host.querySelectorAll('.msg-ai-block > .msg-ai-body')].map((el) => el.textContent), ['已合入主干'])
+      assert.ok(!first.hidden && first.isConnected && answer.isConnected)
+      assert.deepEqual([...host.querySelectorAll('.msg-ai-block > .msg-ai-body')].map((el) => el.textContent), ['浏览器复测已通过', '重连修复已集成', '已合入主干'])
       assert.deepEqual([...host.querySelectorAll('.timeline-inner > [data-entry-id] > .plugin-card')].map((el) => el.textContent), ['汇报 6', '汇报 8'])
-      await actClick(mustQuery(host, '[data-process-toggle="shell"]'))
-      assert.ok(!first.hidden && bodies[1]!.hidden)
+      assert.ok(calls.every(row => row.isConnected && !row.hasAttribute('data-error') && !row.querySelector('.spin-slow')))
+      assert.doesNotMatch(document.body.textContent ?? '', /详情 b/)
+      await actClick(mustQuery(calls[1]!, 'button'))
+      await waitForCondition(() => !!document.body.textContent?.includes('详情 b'))
       const fork = { ...conversation, forkedFrom: { conversationId: 42, entryId: 5 } }
       await rerender(e(ConversationTimeline, { conversation: fork, detailEntries: jobs.slice(0, 5), onRequestEdit: () => {} }))
       assert.equal(host.querySelector('.msg-ai-block > .msg-ai-body')?.textContent, '浏览器复测已通过')
     })
   } finally { resetPluginClientCache() }
-})
-
-test('只有同一请求内可配对的紧邻后台汇报能收起上一条回复', () => {
-  const ui = groupUiContributions(reportViews)
-  const folded = (entries: ConversationEntry[]) => buildTimelineItems(entries, ui).flatMap((item) =>
-    item.kind === 'assistant' && item.followedByReport ? [item.entryIds.at(-1)] : [])
-  assert.deepEqual(folded(jobs), [5, 7])
-  const withAction = buildTimelineItems([...jobs.slice(0, 5),
-    { id: 6, kind: 'pi.assistant', model: [{ role: 'assistant', content: [{ type: 'toolCall', name: 'offer', id: 's', arguments: {} }] }] },
-    { id: 7, kind: 'pi.tool-result', model: [{ role: 'toolResult', toolName: 'offer', toolCallId: 's', content: 'ok' }] },
-    report(8, 'a'),
-  ], { ...ui, toolViews: [...ui.toolViews, { pluginId: 'demo', spec: {
-    id: 'offer', toolNames: ['offer'], placement: 'after-answer', replaceRow: true, client: { module: 'index.tsx', export: 'Offer' },
-  } }] })
-  assert.ok(withAction[1]?.kind === 'assistant' && withAction[1].followedByReport)
-  assert.equal(withAction[2]?.kind, 'plugin-card')
-  assert.deepEqual(folded(jobs.slice(5)), [])
-  assert.deepEqual(folded([...jobs.slice(1, 5), report(6, 'outside-page', ['b']), reply(7, '进度'), report(8, 'b')]), [7])
-  assert.deepEqual(folded([...jobs.slice(1, 5), report(6, 'unrelated'), ...jobs.slice(6)]), [])
-  assert.deepEqual(folded([...jobs.slice(0, 5), report(6, 'unrelated'), ...jobs.slice(6)]), [])
-  for (const boundary of [
-    { id: 6, kind: 'helmx.input', data: { origin: 'human', text: '另一件事' } },
-    { id: 6, kind: 'helmx.input', data: { origin: 'agent', text: '独立消息' } },
-    { id: 6, kind: 'pi.reset' },
-  ]) assert.deepEqual(folded([...jobs.slice(0, 5), boundary, ...jobs.slice(6)]), [])
-  assert.deepEqual(folded([...jobs, { id: 10, kind: 'pi.compaction' }, report(11, 'a')]), [5, 7])
 })
 
 test.each(['answer', 'after-answer'] as const)('历史卡片 %s 按条目取回超长输入，拒绝不匹配的调用并允许重试', async placement => {

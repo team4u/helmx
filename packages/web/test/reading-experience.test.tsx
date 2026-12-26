@@ -210,10 +210,8 @@ describe('reading-experience', () => {
         assert.ok(scrolledEls.includes(host.querySelector<HTMLElement>('.timeline-error-notice-wrap')!))
 
         const aWrap = host.querySelector<HTMLElement>('[data-entry-id="15"]')!
-        const reveals: unknown[] = []
-        aWrap.addEventListener('helmx:reveal-outline-card', (ev) => reveals.push((ev as CustomEvent).detail))
-        await rerender(renderTl(appended, { entryId: '15', cardId: 'batch-tool-1', tick: 1 }))
-        assert.deepEqual(reveals, [{ cardId: 'batch-tool-1' }])
+        await rerender(renderTl(appended, { entryId: '15', cardId: 'missing-card', tick: 1 }))
+        await waitForCondition(() => scrolledEls.includes(aWrap))
       })
     } finally {
       ;(globalThis as { IntersectionObserver?: unknown }).IntersectionObserver = savedIO

@@ -7,8 +7,9 @@ import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
 import { describe, test } from 'vitest'
 import * as React from 'react'
-import type { ToolViewProps } from '@helmx/protocol'
+import type { ToolDetailProps, ToolViewProps } from '@helmx/protocol'
 import { buildToolViewProps, type ToolTrace } from '../src/conversation/timeline-model.js'
+import { importBuiltinClientModule } from './helpers/builtin-clients.js'
 import { actClick, ensureHappyDom, mustQuery } from './helpers/dom-harness.js'
 import {
   DEFAULT_SWARM_CONVERSATIONS, T0, actionPairs, boardViewFixture, clickSel, convSummary, coordConv,
@@ -60,42 +61,26 @@ describe('swarm-client-interactions', () => {
     }
   })
 
-  test('SwarmToolView：dispatch 完成态点击打开成员会话抽屉，黑板发布行打开工作台面板，有目标行右侧 external-link，无目标行不可点', async () => {
+  test('SwarmToolView：派工详情可打开成员会话和任务原文，黑板发布行打开工作台面板，有目标行右侧 external-link，无目标行不可点', async () => {
     const spy = h.makeSpyCtx()
-    await mountTool({
-      toolName: 'swarm_dispatch_worker', durationMs: 4200,
-      input: { name: 'author', prompt: 'Implement token refresh in isolated worktree and post handoff when done' },
-      result: 'Dispatched @author (#51) in group grp-live, brief=#1.',
-      presentationMeta: { workerConversationId: 51, groupId: 'grp-live', memberName: 'author', seq: 1 },
-    }, async ({ host }) => {
-      expectMatches(host.textContent ?? '', [/Dispatch member/, /@author/, /#1/, /Implement token refresh/])
-      const btn = host.querySelector<HTMLButtonElement>('button.helmx-timeline-row-body')!
-      assert.ok(btn !== null && !btn.closest('.helmx-timeline-row')!.hasAttribute('data-error') && !btn.closest('.helmx-timeline-row')!.hasAttribute('data-stacked'))
-      assert.ok(host.querySelector('.helmx-timeline-row-link')?.classList.contains('lucide-external-link') === true)
-      assert.deepEqual(ariaLabelParts(btn), ['Dispatch member', '@author · Implement token refresh in isolated worktree and post handoff when done', '#1', 'Done', '4.2s'])
-      await actClick(btn)
-      assert.deepEqual([spy.openConversationInSplitCalls, spy.openWorkbenchCalls.length], [[51], 0])
-    }, { spy })
-
-    await mountTool({
-      toolName: 'swarm_dispatch_worker', durationMs: 1200, input: { name: 'author', prompt: 'Fix layout', model: 'zhipu/glm-5.1', effort: 'high' },
-      result: 'Dispatched @author (#51).', presentationMeta: { workerConversationId: 51, groupId: 'grp-live', memberName: 'author', seq: 2, model: 'zhipu/glm-5.1', effort: 'high' },
-    }, ({ host }) => {
-      const row = host.querySelector('.helmx-timeline-row')!
-      assert.deepEqual([row.hasAttribute('data-stacked'), row.querySelector('.helmx-model-badge')?.textContent], [true, 'glm-5.1·high'])
-    }, { spy })
-
-    await mountTool({
-      callId: 'call-json-only', toolName: 'swarm_dispatch_worker', input: { name: 'author', prompt: 'Implement auth' },
-      result: JSON.stringify({ workerConversationId: 99, groupId: 'grp-json', name: 'author', postSeq: 8 }),
-    }, async ({ host }) => {
-      assert.doesNotMatch(host.textContent ?? '', /#8/)
-      const row = host.querySelector<HTMLElement>('.helmx-timeline-row')!
-      assert.ok(row !== null && row.querySelector('button, .helmx-timeline-row-link, .helmx-timeline-row-chevron') === null && host.querySelector('details.tool-call-details') === null)
-      assert.deepEqual([row.getAttribute('aria-expanded'), row.getAttribute('aria-controls')], [null, null])
-      await actClick(row)
+    const { SwarmToolDetail } = await importBuiltinClientModule('builtin:swarm', 'conversation.tsx') as { SwarmToolDetail: React.ComponentType<ToolDetailProps> }
+    let closes = 0
+    const args = { name: 'author', prompt: 'Implement token refresh', model: 'zhipu/glm-5.1', effort: 'high' }
+    const props = { ...toolViewProps({ toolName: 'swarm_dispatch_worker', input: args }), onClose: () => { closes++ } }
+    const presentationMeta = { workerConversationId: 51, groupId: 'grp-live', memberName: 'author', seq: 1, wake: false }
+    await h.withMount(e(SwarmToolDetail, { ...props, presentationMeta }), async ({ host }) => {
+      expectMatches(host.textContent ?? '', [/@author/, /#51/, /#1/, /Implement token refresh/, /glm-5.1/, /high/, /Standby/])
+      await actClick([...host.querySelectorAll('button')].find(btn => btn.textContent === 'Open member conversation')!)
       assert.deepEqual(spy.openConversationInSplitCalls, [51])
-      assert.ok(host.querySelector('details.tool-call-details') === null)
+    }, { spy })
+    await h.withMount(e(SwarmToolDetail, { ...props, toolName: 'run_action', input: { actionId: 'builtin:swarm.dispatch_worker', input: args }, presentationMeta }), async ({ host }) => {
+      await clickSel(host, 'button[aria-label="Open message #1 on the board"]')
+      assert.deepEqual(spy.openWorkbenchCalls.pop(), { panelId: 'groups', params: { groupId: 'grp-live', postSeq: 1 } })
+      assert.equal(closes, 2)
+    }, { spy })
+    await h.withMount(e(SwarmToolDetail, { ...props, result: JSON.stringify({ workerConversationId: 99, postSeq: 8 }) }), ({ host }) => {
+      assert.doesNotMatch(host.textContent ?? '', /#8|#99/)
+      assert.ok(!host.querySelector('button'))
     }, { spy })
 
     const summaryCases: Array<[Partial<ToolViewProps>, RegExp]> = [
@@ -144,7 +129,7 @@ describe('swarm-client-interactions', () => {
   test('SwarmToolView：status=done+isError=true 与 status=error 同判失败（左侧红叉、错误首行优先、无失败灯/徽标），非字符串 result 不编造诊断，running/done 不回归', async () => {
     const spy = h.makeSpyCtx()
     const trace: ToolTrace = {
-      key: 'tool:call-e3', callId: 'call-e3', toolName: 'swarm_dispatch_worker', status: 'done', isError: true, durationMs: 1500,
+      key: 'tool:call-e3', callId: 'call-e3', toolName: 'swarm_inspect_worker', status: 'done', isError: true, durationMs: 1500,
       input: { name: 'author', prompt: 'Implement token refresh in isolated worktree' },
       resultText: '\n   \nswarm_node_offline: node code2 is offline (409)\nretry after the node reconnects',
       presentationMeta: { groupId: 'grp-live', workerConversationId: 51, memberName: 'author' },
@@ -162,7 +147,7 @@ describe('swarm-client-interactions', () => {
       assert.doesNotMatch(host.textContent ?? '', /Implement token refresh/)
       assert.match(host.textContent ?? '', /1\.5s/)
       const btn = host.querySelector<HTMLButtonElement>('button.helmx-timeline-row-body')!
-      assert.deepEqual(ariaLabelParts(btn), ['Dispatch member', 'Failed', firstLine, '1.5s'])
+      assert.deepEqual(ariaLabelParts(btn), ['Inspect member', 'Failed', firstLine, '1.5s'])
       await actClick(btn)
       assert.deepEqual(spy.openConversationInSplitCalls, [51])
     }, { spy })
