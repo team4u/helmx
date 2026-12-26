@@ -4,7 +4,7 @@ import {
   HelmxIcon, IconButton, ModalDialog, SearchBox, SegmentedControl, StatusLight, resolveLocalizedText, useModalWindowRegistry, useNavigationDismiss, usePersistedState, TabSwitcherDialog, VirtualRows, type TabSwitcherGroup, type TabStripItem,
 } from '@helmx/ui'
 import { useWebLocale } from '../i18n/use-web-locale.js'
-import { useGroupedUi, useHelmxExternalStore, useStoreActions, useWorkspaceTabs } from '../lib/store-context.js'
+import { useGroupedUi, useHelmxExternalStore, useRightTabMeta, useStoreActions, useWorkspaceTabs } from '../lib/store-context.js'
 import { useMaxWidthMediaQuery } from '../lib/use-media-query.js'
 import { SPLIT_NARROW_MAX_WIDTH } from '../lib/types.js'
 import type { RightStageFrame } from '../lib/right-stage-model.js'
@@ -177,7 +177,17 @@ function MobileTaskSwitcher({ model, setScope, onClose, inline, portalContainer 
     dismissItemIndicatorFromOmnibox, markAllDoneActivityReadFromOmnibox,
   } = model
   const open = scope === 'open'
+  const rightMeta = useRightTabMeta()
+  const closeRight = (keys: string[]) => {
+    if (keys.some((key) => rightMeta.get(key)?.dirty)) onClose()
+    actions.closeRightTabs(keys)
+  }
   const entries = new Map<string, TaskCardData>()
+  const closeTab = (key: string) => {
+    const card = entries.get(key)
+    if (card?.rightTabKey) closeRight([card.rightTabKey])
+    else if (card?.tabKey) controls.closeTab(card.tabKey)
+  }
   const groups: TabSwitcherGroup[] = []
   for (const section of sections) {
     const keys = section.cards.map((card) => {
@@ -187,6 +197,9 @@ function MobileTaskSwitcher({ model, setScope, onClose, inline, portalContainer 
     const markAll = section.key === 'unread_done' && section.cards.some(({ activityItem }) => resolveOmniboxItemDismissAction(activityItem))
     groups.push({
       ...section.group, id: section.key, label: section.label, itemKeys: keys,
+      ...(section.key === 'right' && {
+        onCloseGroup: () => closeRight(section.cards.flatMap((card) => card.rightTabKey ?? [])),
+      }),
       ...(markAll && { actions: <Button size="xs" variant="ghost" className="task-read-all" onClick={() => void markAllDoneActivityReadFromOmnibox()}>
         {t('shell.activity.markAllDoneRead')}
       </Button> }),
@@ -198,7 +211,7 @@ function MobileTaskSwitcher({ model, setScope, onClose, inline, portalContainer 
     const detail = card.detail && card.detail !== card.title ? card.detail : card.source
     const subtitle = [card.status, detail !== card.status && detail].filter(Boolean).join(' · ')
     return {
-      key: card.key, label: card.title, fixed: true, subtitle, title: card.search,
+      key: card.key, label: card.title, fixed: !card.rightTabKey, subtitle, title: card.search,
       ...(card.icon && { icon: card.icon }), ...(card.tone && { statusTone: card.tone, statusLabel: card.status }),
     }
   })
@@ -216,7 +229,7 @@ function MobileTaskSwitcher({ model, setScope, onClose, inline, portalContainer 
     items={items} activeKey={open ? activeKey : ''} groups={groups} groupThreshold={open ? 4 : 1} showSingleGroup={!open}
     onActivate={(key) => { const card = entries.get(key); if (card) activate(card) }}
     getItemSubtitle={(item) => subtitle(item, false)} getGroupedItemSubtitle={(item) => subtitle(item, true)}
-    {...(open ? { onClose: controls.closeTab, onPin: actions.pinWorkspaceTab, menuItems: controls.menuItems } : {})}
+    {...(open ? { onClose: closeTab, onPin: actions.pinWorkspaceTab, menuItems: controls.menuItems } : {})}
     renderItemAction={(key) => {
       const item = entries.get(key)?.activityItem
       const action = resolveOmniboxItemDismissAction(item)

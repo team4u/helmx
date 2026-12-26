@@ -225,6 +225,51 @@ describe('mobile-workspace-tabs', () => {
     assert.equal(newTopicCount, 1)
   })
 
+  test('Open closes individual right tabs without navigating, including a primary-relative workbench and a running conversation', async () => {
+    const store = makeMobileStore({
+      conversations: [makeConv(1), makeConv(2, { parentConversationId: 1, status: 'working' })],
+      rightStage: {
+        tabs: [{ kind: 'workbench', tab: 'artifacts' }, { kind: 'conversation', conversationId: 2 }],
+        activeKey: 'c:2', mru: ['c:2', 'wb:primary:artifacts'],
+      },
+      rightCollapsed: true,
+    })
+    const host = await mountMobileScreen(store, 'Primary')
+    await clickAndFlush(host.querySelector<HTMLButtonElement>('.helmx-tab-count-btn')!)
+    const sheet = host.querySelector<HTMLElement>('.task-view')!
+    const closeButtons = () => sheet.querySelectorAll<HTMLButtonElement>('.helmx-tab-switcher-close')
+    assert.equal(closeButtons().length, 3)
+    assert.ok(!sheet.querySelector('.helmx-tab-switcher-group'))
+    await clickAndFlush(closeButtons()[1]!)
+    assert.deepEqual(store.getRightStage().tabs, [{ kind: 'conversation', conversationId: 2 }])
+    assert.ok(!store.getNavSlice().rightOpen && !sheet.querySelector('.helmx-tab-switcher-group-close'))
+    await clickAndFlush(closeButtons()[1]!)
+    assert.equal(store.getRightStage().tabs.length, 0)
+    assert.equal(store.getConversations().find((conv) => conv.id === 2)?.status, 'working')
+    assert.equal(store.getWorkspaceTabs().strip.activeKey, 'c/1')
+    assert.ok(!store.getNavSlice().rightOpen && sheet.isConnected && closeButtons().length === 1)
+  })
+
+  test('Open closes only the listed right tabs when a background workspace tab already represents another one', async () => {
+    const store = makeMobileStore({ conversations: [1, 2, 3].map((id) => makeConv(id)) })
+    store.actions.openTarget({ kind: 'conversation', conversationId: 2 })
+    store.actions.activateWorkspaceTab('c/1')
+    store.actions.openRightConversation(2)
+    store.actions.openRightConversation(3)
+    store.actions.openRightWorkbench({ tab: 'artifacts' })
+    store.actions.collapseRightStage()
+    const host = await mountMobileScreen(store, 'Primary')
+    await clickAndFlush(host.querySelector<HTMLButtonElement>('.helmx-tab-count-btn')!)
+    const group = host.querySelector<HTMLElement>('[data-group-id="right"]')!
+    assert.equal(group.querySelectorAll('.helmx-tab-switcher-row').length, 2)
+    const close = group.querySelector<HTMLButtonElement>('.helmx-tab-switcher-group-close')
+    assert.ok(close)
+    await clickAndFlush(close)
+    assert.deepEqual(store.getRightStage().tabs, [{ kind: 'conversation', conversationId: 2 }])
+    assert.deepEqual(store.getWorkspaceTabs().strip.tabs.map((tab) => tab.key), ['c/1', 'c/2'])
+    assert.ok(host.querySelector('.task-view') && !group.isConnected)
+  })
+
   test('TaskView auto-dismisses when closing a dirty background tab is vetoed by close guard', async () => {
     const store = makeMobileStore({
       primaryTarget: noteTarget('dirty.md'), conversations: [makeConv(1, { title: 'Clean Chat' })],

@@ -25,6 +25,7 @@ export interface TaskCardData {
   source?: string
   target?: RightStageFrame
   tabKey?: string
+  rightTabKey?: string
   activityItem?: OmniboxItem
   members?: readonly { title: string; detail?: string; tone?: StatusLightTone }[]
   search: string
@@ -74,6 +75,7 @@ function tabFields(item: TabStripItem) {
 type OpenTasks = Pick<HelmxZustandState, 'workspaceTabs' | 'splitGroups' | 'floatingPages' | 'readingPaneTarget'> & {
   screens: HelmxZustandState['groupedUi']['screens']
   right: readonly RightStageFrame[]
+  primaryConversationId?: number
   describe: (frames: readonly RightStageFrame[]) => TabStripItem[]
   labels: Record<'open' | 'right' | 'floating' | 'minimized' | 'reading' | 'split', string>
 }
@@ -134,7 +136,9 @@ export function buildOpenSections(input: OpenTasks, groups: readonly TabSwitcher
     const label = labels[location]
     const extra: TaskCardData[] = []
     const items = describe(frames)
-    frames.forEach((target, index) => {
+    frames.forEach((frame, index) => {
+      // A workbench short link resolves against the primary conversation, but closes by its original tab key.
+      const target = location === 'right' ? scopedRightPaneTarget(frame, input.primaryConversationId) : frame
       const key = keyOf(target)
       if (inSplit.has(key)) return
       const previous = byObject.get(key)
@@ -147,7 +151,10 @@ export function buildOpenSections(input: OpenTasks, groups: readonly TabSwitcher
         return
       }
       const item = items[index]!
-      const entry = card({ ...tabFields(item), key: `${location}:${key}`, target, source: label }, [item.title ?? ''])
+      const entry = card({
+        ...tabFields(item), key: `${location}:${key}`, target, source: label,
+        ...(location === 'right' && { rightTabKey: item.key }),
+      }, [item.title ?? ''])
       extra.push(entry)
       byObject.set(key, entry)
     })
@@ -188,7 +195,7 @@ export function useTaskSections(
     const zh = locale === 'zh-CN'
     return buildOpenSections({
       workspaceTabs, splitGroups, floatingPages, readingPaneTarget, screens,
-      right: rightStage.tabs.map((frame) => scopedRightPaneTarget(frame, primaryConversationId)),
+      right: rightStage.tabs, primaryConversationId,
       labels: {
         open: paneLabel(locale, 'openTabs'), right: paneLabel(locale, 'rightTabs'),
         floating: zh ? '浮窗' : 'Floating', minimized: zh ? '最小化' : 'Minimized',
