@@ -8,7 +8,7 @@ import { PluginClientContext } from '@helmx/plugin-client'
 import type { PluginClientContext as PluginContext } from '@helmx/protocol/browser'
 import { makeNoteTabKey, type NoteReadResult } from '../src/notes/client/models.ts'
 import { ensureNotesVaultIndex, getCachedVaultIndex, resetNotesCacheForTests, seedNotesDocument } from '../src/notes/client/notes-cache.ts'
-import { NotesWorkspaceStore, type NotesWorkspaceHostBridge } from '../src/notes/client/notes-workspace-store.ts'
+import { NotesWorkspaceStore } from '../src/notes/client/notes-workspace-store.ts'
 
 ensureHappyDom()
 const { NoteActivityPreview } = await import('../src/notes/client/NoteActivityPreview.tsx')
@@ -17,7 +17,7 @@ afterEach(() => resetHappyDom())
 
 const path = 'Shared.md'
 function openNote(ctx: PluginContext, vault: string, editing: boolean) {
-  const store = new NotesWorkspaceStore(createProxyMock<NotesWorkspaceHostBridge>({ ctx, activeVaultId: vault, selectedPath: path, persistedExpandedDirs: [] }))
+  const store = new NotesWorkspaceStore(createProxyMock<ConstructorParameters<typeof NotesWorkspaceStore>[0]>({ ctx, activeVaultId: vault, selectedPath: path, persistedExpandedDirs: [] }))
   const note = createProxyMock<NoteReadResult>({ vault, path, content: `Saved ${vault}`, title: 'Shared' })
   store.markMounted()
   seedNotesDocument(makeNoteTabKey(vault, path), { note, editing })

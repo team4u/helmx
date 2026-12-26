@@ -6,6 +6,7 @@ import {
   usePersistedState,
   useScreenTabHost,
   useVisibleSubscription,
+  type MarkdownEditorHandle,
   type MarkdownEditorLoader,
 } from '@helmx/ui'
 import {
@@ -14,6 +15,7 @@ import {
   usePluginContext,
   usePluginDoc,
   usePluginLocale,
+  usePluginQuery,
   useScreenParams,
 } from '@helmx/plugin-client'
 import {
@@ -24,7 +26,6 @@ import {
   collectAncestorDirPaths,
   filterNoteTree,
   filterScopedNotes,
-  getNoteBasenameTitle,
   getParentFolder,
   isNoteInFolder,
   isNoteSessionDirty,
@@ -42,20 +43,19 @@ import {
   sanitizeExpandedNoteDirs,
   stringArraysEqual,
   type NotesVaultInfo,
+  type NotesSearchResult,
+  vaultActionParam,
 } from './models.ts'
 import { NOTES_COPY } from './copy.ts'
 import { extractVisibleCardPreviewText } from './card-markdown.ts'
 import {
+  clearNotesVaultIndexOfflineState,
   getCachedVaultIndex,
   getCachedVaultsSnapshot,
   getNotesCacheVersion,
   subscribeNotesCache,
 } from './notes-cache.ts'
-import {
-  NotesWorkspaceStore,
-  INITIAL_HISTORY,
-  type NotesWorkspaceHostBridge,
-} from './notes-workspace-store.ts'
+import { NotesWorkspaceStore } from './notes-workspace-store.ts'
 
 export const NOTES_AUTOSAVE_DELAY_MS = 800
 
@@ -65,7 +65,7 @@ export type NotesLibraryScreenProps = Partial<ScreenProps> & {
   autoSaveDelayMs?: number
 }
 
-export function useNotesLibraryModel(props: NotesLibraryScreenProps) {
+function useWorkspaceHost(props: NotesLibraryScreenProps) {
   const ctx = usePluginContext()
   const locale = usePluginLocale()
   const screenScope = useScreenParams()
@@ -153,23 +153,34 @@ export function useNotesLibraryModel(props: NotesLibraryScreenProps) {
     [vaults, locale],
   )
   const allNotes = useMemo(() => index?.notes ?? [], [index])
-  const summaryByPath = useMemo(() => new Map(allNotes.map((n) => [n.path, n] as const)), [allNotes])
-
-  const hostBridge: NotesWorkspaceHostBridge = {
+  return {
     ctx, locale, isSplit, hostTabActive, pinHostTab, closeHostTab, conversations,
     activeVaultId, folder, selectedPath, anchor, revision, metaRev, sourcesKey, vaults, index, allNotes,
     activeVaultOffline, persistedExpandedDirs, writeExpandedDirs, setPersistedVaultId,
     clearPersistedVaultId, setQueryPersisted, clearQueryPersisted, updateParams,
+    activeVaultNodeId, activeVaultInfo, cachedVaults, cachedEntry, vaultLabels, query, params,
+    persistedVaultId, hasExplicitUrlVault, editorLoader: props.editorLoader,
+    readerRef: useRef<HTMLDivElement>(null), editorRef: useRef<MarkdownEditorHandle>(null),
     autoSaveDelayMs: Math.max(0, props.autoSaveDelayMs ?? NOTES_AUTOSAVE_DELAY_MS),
   }
+}
 
-  const storeRef = useRef<NotesWorkspaceStore | null>(null)
-  if (storeRef.current === null) storeRef.current = new NotesWorkspaceStore(hostBridge)
-  const store = storeRef.current
-  store.syncHost(hostBridge)
+export type NotesWorkspaceHost = ReturnType<typeof useWorkspaceHost>
+export type NotesLibraryModel = ReturnType<typeof useNotesLibraryModel>
+
+export function useNotesLibraryModel(props: NotesLibraryScreenProps) {
+  const host = useWorkspaceHost(props)
+  const {
+    isSplit, hostTabActive, activeVaultId, selectedPath, folder, sourcesKey, metaRev, vaults, index, allNotes,
+    activeVaultOffline, persistedExpandedDirs, writeExpandedDirs, setPersistedVaultId, clearPersistedVaultId,
+    updateParams, activeVaultNodeId, activeVaultInfo, cachedVaults, cachedEntry, query, params, persistedVaultId, hasExplicitUrlVault,
+  } = host
+  const summaryByPath = useMemo(() => new Map(allNotes.map(n => [n.path, n])), [allNotes])
+  const [store] = useState(() => new NotesWorkspaceStore(host))
+  store.syncHost(host)
   const state = useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot)
 
-  const activeSession = state.document
+  const { document: activeSession, ...workspace } = state
   const activeIsDirty = isNoteSessionDirty(activeSession)
   useEffect(() => { store.markMounted(); return () => store.pause() }, [store, hostTabActive])
   useKeepAliveCleanup(() => store.dispose())
@@ -193,9 +204,8 @@ export function useNotesLibraryModel(props: NotesLibraryScreenProps) {
     const wasOnline = prevNodeOnlineRef.current
     prevNodeOnlineRef.current = onlineNow
     if (wasOnline === false && onlineNow) {
-      store.clearIndexOfflineState(activeVaultId)
-      void store.fetchVaults({ force: true })
-      void store.fetchIndex({ vaultId: activeVaultId, force: true })
+      clearNotesVaultIndexOfflineState(activeVaultId)
+      store.refresh()
     }
   }, [store, activeVaultNodeId, activeVaultInfo?.online, activeVaultId])
 
@@ -216,18 +226,18 @@ export function useNotesLibraryModel(props: NotesLibraryScreenProps) {
 
   const createParam = params['create']
   useEffect(() => {
-    if (createParam !== '1' || store.isCreating()) return
+    if (createParam !== '1' || store.getSnapshot().creating) return
     updateParams({ create: undefined })
     void store.createNote()
   }, [store, createParam, updateParams])
 
   // Debounced FTS5 search supplement & derived list state
   const trimmedQuery = query.trim()
-  const activeSearchKey = trimmedQuery ? `${activeVaultId}\0${trimmedQuery}` : ''
-  useEffect(() => { store.scheduleRemoteSearch(trimmedQuery, activeSearchKey) }, [store, activeVaultId, activeSearchKey, trimmedQuery, index, activeVaultOffline])
-
+  const search = usePluginQuery<NotesSearchResult>('search', { ...vaultActionParam(activeVaultId), query: trimmedQuery, limit: 100 }, {
+    delay: 180, enabled: hostTabActive && !!trimmedQuery && !!index && !activeVaultOffline, revision: cachedEntry?.revision,
+  })
   const { filteredNotes, filteredTree, searchAnchors, searchSnippetsByPath, globalSearchMatchCount } = useMemo(() => {
-    const hits = state.remoteSearchState?.key === activeSearchKey ? state.remoteSearchState.hits : []
+    const hits = Array.isArray(search.data?.hits) ? search.data.hits : []
     const tokens = trimmedQuery.toLowerCase().split(/\s+/).filter(Boolean)
     const searchAnchors = new Map<string, { anchor: string; revision?: string }>()
     const searchSnippetsByPath: Record<string, string> = {}
@@ -260,7 +270,7 @@ export function useNotesLibraryModel(props: NotesLibraryScreenProps) {
       globalSearchMatchCount = remotePaths.size
     }
     return { filteredNotes, filteredTree, searchAnchors, searchSnippetsByPath, globalSearchMatchCount }
-  }, [activeSearchKey, state.remoteSearchState, allNotes, summaryByPath, index, folder, query, trimmedQuery])
+  }, [search.data, allNotes, summaryByPath, index, folder, query, trimmedQuery])
 
   const openSearchResult = useCallback((path: string): void => {
     const anchor = searchAnchors.get(path)
@@ -272,26 +282,11 @@ export function useNotesLibraryModel(props: NotesLibraryScreenProps) {
     [persistedExpandedDirs, allFolders, trimmedQuery],
   )
 
-  const historyDrawer = {
-    ...(state.history ?? INITIAL_HISTORY),
-    open: state.history !== undefined,
-    noteTitle: activeSession?.note?.title ?? (selectedPath ? getNoteBasenameTitle(selectedPath) : ''),
-    notePath: activeSession?.path ?? selectedPath,
-    currentContent: activeSession?.note?.content ?? '',
-  }
-
   return {
-    store, locale, isSplit, hostTabActive, vaults, vaultLabels,
-    activeVaultId, activeVaultNodeId, activeVaultOffline, folder, query,
+    ...host, ...workspace, store, activeSession, activeIsDirty, openSearchResult,
     selectedPath: activeSession?.path ?? selectedPath,
-    anchor, revision, anchorRequest: state.anchorRequest, activeSession, activeIsDirty,
-    watchError: state.watchError, initialLoading: cachedEntry === undefined, refreshing: state.refreshing, indexError: cachedEntry?.error, index,
+    initialLoading: cachedEntry === undefined, indexError: cachedEntry?.error,
     totalNoteCount: allNotes.length, filteredNotes, searchSnippetsByPath, globalSearchMatchCount,
     filteredTree, allFolders, expandedDirs: effectiveExpandedDirs,
-    creating: state.creating, deleting: state.deleting,
-    pendingDelete: state.pendingDelete, pendingDeleteAssets: state.pendingDeleteAssets,
-    deleteOrphanAssetsChecked: state.deleteOrphanAssetsChecked,
-    pendingClose: state.pendingClose, pendingReload: state.pendingReload,
-    historyDrawer, openSearchResult,
   }
 }

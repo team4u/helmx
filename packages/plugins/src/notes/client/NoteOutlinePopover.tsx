@@ -2,7 +2,7 @@
  * Compact `28px` (`sm` tier) reading-mode Outline Popover button (`NoteOutlinePopover`).
  * Fast Refresh compliant: exports only React components and TS types.
  */
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode, type RefObject } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent, type ReactNode, type RefObject } from 'react'
 import {
   Button, EmptyState, HelmxIcon, OutlineTreeRow, Popover, PopoverContent, PopoverPortal, PopoverTrigger,
   SearchBox, findOutlineReadingIndex, formatShortcutDisplay, getOutlineHeadingParents, getOutlineReadingLine, listenForOutlineScrollInput,
@@ -206,7 +206,7 @@ export function NoteOutlinePopover({
     'toggle-outline',
     () => {
       const triggerEl = triggerRef.current
-      if (!enableShortcut || !hostActive || headingsRef.current.length < minHeadings || triggerEl === null || !isVisibleElement(triggerEl, { checkInert: true, checkVisibilityStyle: true })) {
+      if (!enableShortcut || !hostActive || headingsRef.current.length < minHeadings || triggerEl === null || !isVisibleElement(triggerEl)) {
         return false
       }
       changeOpen(!open)
@@ -268,10 +268,6 @@ export function NoteOutlinePopover({
   const { rows, currentId, toggle, cancelOpeningScroll } = useOutlineTree(treeNodes, {
     matches, open, activeId: effectiveActiveHeadingId ?? undefined, listRef,
   })
-  const visibleRowsRef = useRef(rows)
-  visibleRowsRef.current = rows
-  const showTopEntryRef = useRef(showTopEntry)
-  showTopEntryRef.current = showTopEntry
 
   const runJumpAndClose = (trackedId: string | null, performScroll: (skipIfSettled: boolean) => void): void => {
     pendingJumpRef.current = true
@@ -296,8 +292,6 @@ export function NoteOutlinePopover({
   const handleScrollToTop = (): void => {
     runJumpAndClose(null, (skip) => scrollContainerToTop(headingsRef.current, containerRef?.current ?? null, skip))
   }
-  const actionsRef = useRef({ handleSelect, handleScrollToTop })
-  actionsRef.current = { handleSelect, handleScrollToTop }
 
   const navCount = (showTopEntry ? 1 : 0) + rows.length
   const nav = useListKeyboardNav({
@@ -307,9 +301,9 @@ export function NoteOutlinePopover({
     initialIndex: navCount > 0 ? 0 : -1,
     enabled: open && navCount > 0,
     onSelect: (index) => {
-      if (showTopEntryRef.current && index === 0) { actionsRef.current.handleScrollToTop(); return }
-      const target = visibleRowsRef.current[showTopEntryRef.current ? index - 1 : index]?.node.heading
-      if (target !== undefined) actionsRef.current.handleSelect(target)
+      if (showTopEntry && index === 0) { handleScrollToTop(); return }
+      const target = rows[showTopEntry ? index - 1 : index]?.node.heading
+      if (target !== undefined) handleSelect(target)
     },
   })
 
@@ -355,6 +349,23 @@ export function NoteOutlinePopover({
     }
     nav.onKeyDown(event)
   }
+
+  const rowProps = (index: number) => ({
+    ref: nav.getItemRef(index),
+    selected: index === nav.activeIndex,
+    keyboardTarget: keyboardNavigation && index === nav.activeIndex,
+    className: 'notes-outline-item',
+    onPointerEnter(event: PointerEvent) {
+      if (event.pointerType !== 'mouse') return
+      setKeyboardNavigation(false)
+      userMovedWhileOpenRef.current = true
+      nav.hoverIndex(index, event)
+    },
+    onFocus() {
+      userMovedWhileOpenRef.current = true
+      nav.setActiveIndex(index)
+    },
+  })
 
   const outlineShortcut = formatShortcutDisplay('Mod+G')
 
@@ -403,16 +414,8 @@ export function NoteOutlinePopover({
                 {showTopEntry ? (
                   <>
                     <OutlineTreeRow
-                      item={TOP_ITEM} label={topDisplayLabel} ref={nav.getItemRef(0)} selected={nav.activeIndex === 0} keyboardTarget={keyboardNavigation && nav.activeIndex === 0}
-                      data-outline-top="true" className="notes-outline-item"
+                      {...rowProps(0)} item={TOP_ITEM} label={topDisplayLabel} data-outline-top="true"
                       title={trimmedTitle ? `${trimmedTitle} · ${t(OUTLINE_COPY.scrollToTopTitle)}` : t(OUTLINE_COPY.scrollToTopTitle)}
-                      onPointerEnter={(event) => {
-                        if (event.pointerType !== 'mouse') return
-                        setKeyboardNavigation(false)
-                        userMovedWhileOpenRef.current = true
-                        nav.hoverIndex(0, event)
-                      }}
-                      onFocus={() => { userMovedWhileOpenRef.current = true; nav.setActiveIndex(0) }}
                       onClick={handleScrollToTop}
                     >
                       <HelmxIcon name="file-text" size={12} className="notes-outline-top-icon" />
@@ -427,18 +430,9 @@ export function NoteOutlinePopover({
                   const navIndex = index + (showTopEntry ? 1 : 0)
                   return (
                     <OutlineTreeRow
-                      key={heading.id} item={item} label={heading.text} ref={nav.getItemRef(navIndex)}
-                      locale={locale} selected={navIndex === nav.activeIndex} current={heading.id === currentId}
-                      keyboardTarget={keyboardNavigation && navIndex === nav.activeIndex}
+                      {...rowProps(navIndex)} key={heading.id} item={item} label={heading.text}
+                      locale={locale} current={heading.id === currentId} data-heading-id={heading.id} title={heading.text}
                       onToggleBranch={matches === undefined ? toggle : undefined}
-                      data-heading-id={heading.id} className="notes-outline-item" title={heading.text}
-                      onPointerEnter={(event) => {
-                        if (event.pointerType !== 'mouse') return
-                        setKeyboardNavigation(false)
-                        userMovedWhileOpenRef.current = true
-                        nav.hoverIndex(navIndex, event)
-                      }}
-                      onFocus={() => { userMovedWhileOpenRef.current = true; nav.setActiveIndex(navIndex) }}
                       onClick={() => handleSelect(heading)}
                     >
                       <span className="flex-1 truncate">{heading.text}</span>

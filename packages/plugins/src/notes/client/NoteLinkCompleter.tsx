@@ -77,8 +77,8 @@ export function NoteLinkCompleter({
 }: NoteLinkCompleterProps): ReactNode {
   const { active: screenActive } = useScreenTabHost()
   const rootRef = useRef<HTMLDivElement | null>(null)
-  const latestRef = useRef({ onPick, onClose, items, anchorRect })
-  latestRef.current = { onPick, onClose, items, anchorRect }
+  const latestRef = useRef({ onClose, anchorRect })
+  latestRef.current = { onClose, anchorRect }
 
   const virtualAnchorRef = useRef<CompletionPopoverMeasurable | null>(null)
   virtualAnchorRef.current ??= { getBoundingClientRect: () => toAnchorRectLike(latestRef.current.anchorRect) }
@@ -91,7 +91,7 @@ export function NoteLinkCompleter({
     count: items.length,
     initialIndex: items.length > 0 ? 0 : -1,
     enabled: effectiveOpen && !loading && items.length > 0,
-    onSelect: (index) => { const picked = latestRef.current.items[index]; if (picked) latestRef.current.onPick(picked) },
+    onSelect: (index) => { const picked = items[index]; if (picked) onPick(picked) },
   })
 
   const setActiveIndex = nav.setActiveIndex
@@ -99,25 +99,23 @@ export function NoteLinkCompleter({
     if (effectiveOpen && !loading && items.length > 0) setActiveIndex(0)
   }, [effectiveOpen, loading, query, items.length, setActiveIndex])
 
-  const navKeyDownRef = useRef(nav.onKeyDown)
-  navKeyDownRef.current = nav.onKeyDown
-
+  const navigate = nav.onKeyDown
   useEffect(() => {
     if (!effectiveOpen || searchable || typeof document === 'undefined') return
     const handleKeyDown = (event: KeyboardEvent): void => {
-      if (isImeComposingEvent(event) || !isVisibleElement(rootRef.current, { checkInert: true, checkVisibilityStyle: true })) return
+      if (isImeComposingEvent(event) || !isVisibleElement(rootRef.current)) return
       if (event.key === 'Escape') {
         event.preventDefault(); event.stopPropagation(); latestRef.current.onClose()
         return
       }
       if (event.key === 'ArrowDown' || event.key === 'ArrowUp' || event.key === 'Home' || event.key === 'End' || event.key === 'Enter') {
-        navKeyDownRef.current(event)
+        navigate(event)
       }
     }
     // helmx-hygiene-allow(no-raw-global-keydown-in-plugin): capture-phase [[ link completer navigation while caret stays in editor (gated by open/screenActive/visibility/IME)
     document.addEventListener('keydown', handleKeyDown, true)
     return () => document.removeEventListener('keydown', handleKeyDown, true)
-  }, [effectiveOpen, searchable])
+  }, [effectiveOpen, searchable, navigate])
 
   if (!effectiveOpen) return null
 

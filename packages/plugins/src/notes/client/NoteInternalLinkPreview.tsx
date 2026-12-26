@@ -9,6 +9,7 @@ import { resolveNoteDocumentTarget } from './note-document-position.ts'
 import { NoteOutlinePopover } from './NoteOutlinePopover.tsx'
 import { extractMarkdownHeadings } from './toc.ts'
 import { NoteMarkdownView } from './NoteMarkdownView.tsx'
+import type { NotesWorkspaceStore } from './notes-workspace-store.ts'
 import { NOTES_COPY } from './copy.ts'
 
 export interface NotePreviewRequest {
@@ -18,22 +19,14 @@ export interface NotePreviewRequest {
   note?: NoteReadResult
 }
 
-export interface NotePreviewResources {
-  resolveImage: (tabKey: string) => MarkdownViewProps['resolveImage']
-  onLinkClick: (tabKey: string, ...args: Parameters<NonNullable<MarkdownViewProps['onLinkClick']>>) => void | Promise<void>
-  verify: (target: NoteLinkTarget, accept: (note: NoteReadResult) => void, preview: { source: HTMLElement }) => Promise<boolean>
-  open: (target: NoteLinkTarget, preview: { source: HTMLElement; note?: NoteReadResult }) => Promise<boolean>
-}
-
-export function NoteInternalLinkPreview({ request, read, onClose, onEnter, onLeave, onReturnFocus, focusRef, resources, portalContainer }: {
+export function NoteInternalLinkPreview({ request, store, onClose, onEnter, onLeave, onReturnFocus, focusRef, portalContainer }: {
   request: NotePreviewRequest
-  read: (target: NoteLinkTarget) => Promise<NoteReadResult>
+  store: NotesWorkspaceStore
   onClose: () => void
   onEnter: () => void
   onLeave: () => void
   onReturnFocus: (link: HTMLAnchorElement) => void
   focusRef: RefObject<HTMLDivElement | null>
-  resources: NotePreviewResources
   portalContainer?: HTMLElement | null
 }): ReactNode {
   const t = usePluginTranslator()
@@ -52,19 +45,19 @@ export function NoteInternalLinkPreview({ request, read, onClose, onEnter, onLea
   useEffect(() => {
     if (request.note) return
     let active = true
-    void read(request.target).then(
+    void store.readNotePreview(request.target).then(
       (note) => { if (active) setResult({ request, note }) },
       (error: unknown) => { if (active) setResult({ request, error: error instanceof Error ? error.message : String(error) }) },
     )
     return () => { active = false }
-  }, [request, read])
+  }, [request, store])
 
   const current = request.note ? { request, note: request.note } : result?.request === request ? result : null
   const note = current?.note
   const title = note?.title ?? t(NOTES_COPY.previewLink)
   const headings = useMemo(() => note ? extractMarkdownHeadings(note.content) : [], [note])
   const tabKey = makeNoteTabKey(request.target.vaultId, request.target.relPath)
-  const resolveImage = useMemo(() => resources.resolveImage(tabKey), [resources.resolveImage, tabKey])
+  const resolveImage = useMemo(() => store.getResolveImageForNote(tabKey), [store, tabKey])
 
   const jumpToAnchor = useCallback((anchor: string, revision?: string): void => {
     const prose = proseRef.current
@@ -81,14 +74,14 @@ export function NoteInternalLinkPreview({ request, read, onClose, onEnter, onLea
   }, [request, jumpToAnchor, outlinePortal])
 
   const open = async (target: NoteLinkTarget, source: HTMLElement, loadedNote?: NoteReadResult): Promise<void> => {
-    if (!await resources.open(target, { source, note: loadedNote })) return
+    if (!await store.openVerifiedNoteLink(target, { source, note: loadedNote })) return
     returnFocus.current = false
     onClose()
   }
   const clickLink: NonNullable<MarkdownViewProps['onLinkClick']> = (href, event) => {
     if (event.currentTarget.matches('[data-footnote-ref], [data-footnote-backref]')) return
     const target = resolveNoteLink(request.target, href)
-    if (!target) return resources.onLinkClick(tabKey, href, event)
+    if (!target) return store.handleMarkdownLinkClick(tabKey, href, event)
     event.preventDefault()
     if (target.vaultId === request.target.vaultId && target.relPath === request.target.relPath) {
       if (target.anchor) jumpToAnchor(target.anchor, target.revision)

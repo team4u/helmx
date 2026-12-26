@@ -2,40 +2,24 @@
  * Dockable side-by-side Git version history & CAS-guarded restore inspector (`NoteHistoryDrawer`).
  * Fast Refresh compliant: exports only React components and TS types.
  */
-import { useEffect, useMemo, useState, type ReactNode } from 'react'
+import { memo, useEffect, useMemo, useState, type ReactNode } from 'react'
 import {
   Badge, Button, Callout, ConfirmDialog, DiffView, EmptyState, IconButton, LoadingState, ModalDialog,
   PaneToolbar, Select, Stack, buildTextDiffHunks, resolveLocalizedText, type SelectOption,
 } from '@helmx/ui'
 import type { HelmxLocale, LocalizedText } from '@helmx/protocol/browser'
 
-import type { NoteHistoryEntryItem } from '../contracts.js'
+import { usePluginQuery } from '@helmx/plugin-client'
+import type { NoteHistoryResult, NoteRevisionResult, NoteReadResult } from '../contracts.js'
+import type { NotesLibraryModel } from './useNotesLibraryModel.ts'
+import { getNoteBasenameTitle, vaultActionParam } from './models.ts'
 
-export interface NoteHistoryEntry extends Omit<NoteHistoryEntryItem, 'path'> {}
-
-export interface NoteHistoryDrawerProps {
-  open: boolean
-  onClose: () => void
-  onCloseAutoFocus?: (event: Event) => void
-  locale: HelmxLocale
-  noteTitle: string
+interface NoteHistoryDrawerProps extends Pick<NotesLibraryModel, 'store' | 'history' | 'locale'> {
+  vaultId: string
   notePath: string
-  gitAvailable: boolean
-  canInitGit: boolean
-  initializingGit: boolean
-  entries: readonly NoteHistoryEntry[]
-  selectedRev: string | null | undefined
-  selectedContent: string | null | undefined
-  currentContent: string
-  loadingHistory: boolean
-  loadingRevision: boolean
-  restoring: boolean
-  error?: string | null
-  notice?: string
+  note?: NoteReadResult
+  onCloseAutoFocus?: (event: Event) => void
   inline?: boolean
-  onSelectRev: (rev: string) => void
-  onInitGit: () => void
-  onRestore: (rev: string) => void
 }
 
 const HISTORY_COPY = {
@@ -74,11 +58,31 @@ const formatRestoreConfirmBody = (shortRev: string, notePath: string, locale: He
     ? `将把「${notePath}」的内容替换为历史版本 ${shortRev} 并通过 CAS 保存写入磁盘（若文件已被并发修改会安全拦截）。`
     : `This will replace "${notePath}" with revision ${shortRev} and save via CAS lock (concurrent edits on disk are protected).`
 
-export function NoteHistoryDrawer({
-  open, onClose, onCloseAutoFocus, locale, noteTitle, notePath, gitAvailable, canInitGit, initializingGit,
-  entries, selectedRev, selectedContent, currentContent, loadingHistory, loadingRevision,
-  restoring, error, notice, inline, onSelectRev, onInitGit, onRestore,
+export const NoteHistoryDrawer = memo(function NoteHistoryDrawer({
+  store, history, locale, notePath, note, vaultId, inline, onCloseAutoFocus,
 }: NoteHistoryDrawerProps): ReactNode {
+  const open = !!history
+  const noteTitle = note?.title ?? getNoteBasenameTitle(notePath)
+  const currentContent = note?.content ?? ''
+  const target = { ...vaultActionParam(vaultId), path: notePath }
+  // A fresh open must not enable restore with a revision cached by a previous drawer.
+  const options = { enabled: open, revision: history?.id, retainData: true }
+  const list = usePluginQuery<NoteHistoryResult>('history', { ...target, limit: 50 }, options)
+  const { entries = [], gitAvailable, canInitGit } = list.ready ? list.data ?? {} : {}
+  const selectedRev = history?.selectedRev ?? entries[0]?.rev
+  const revision = usePluginQuery<NoteRevisionResult>('revision', { ...target, rev: selectedRev }, { ...options, enabled: !!selectedRev })
+  const selectedContent = revision.ready ? revision.data?.content : undefined
+  const loadingHistory = open && !list.ready && list.error === undefined
+  const loadingRevision = !!selectedRev && !revision.ready && revision.error === undefined
+  const error = history?.error ?? list.error ?? revision.error
+  const notice = history?.notice
+  const initializingGit = history?.pending === 'init'
+  const restoring = history?.pending === 'restore'
+  const onClose = store.closeHistory
+  const onSelectRev = (rev: string) => {
+    if (rev === selectedRev) revision.retry()
+    store.selectHistoryRev(rev)
+  }
   const [confirmOpen, setConfirmOpen] = useState(false)
   const [wrapLines, setWrapLines] = useState(true)
   useEffect(() => { if (!open) setConfirmOpen(false) }, [open])
@@ -212,7 +216,7 @@ export function NoteHistoryDrawer({
                   hint={t(canInitGit ? HISTORY_COPY.noGitDescCanInit : HISTORY_COPY.noGitDescUnavailable)}
                   action={
                     canInitGit ? (
-                      <Button variant="primary" size="sm" icon="git-branch" pending={initializingGit} disabled={initializingGit} onClick={onInitGit}>
+                      <Button variant="primary" size="sm" icon="git-branch" pending={initializingGit} disabled={initializingGit} onClick={() => history && void store.writeHistory(history.id)}>
                         {t(HISTORY_COPY.initGitButton)}
                       </Button>
                     ) : undefined
@@ -233,9 +237,13 @@ export function NoteHistoryDrawer({
         description={formatRestoreConfirmBody(selectedEntry?.shortRev ?? selectedRev ?? '', notePath, locale)}
         confirmText={t(HISTORY_COPY.confirmRestoreConfirm)} cancelText={t(HISTORY_COPY.cancel)} danger
         pending={restoring} inline={inline}
-        onConfirm={() => { if (selectedRev) { setConfirmOpen(false); onRestore(selectedRev) } }}
+        onConfirm={() => {
+          if (!history || !selectedRev) return
+          setConfirmOpen(false)
+          void store.writeHistory(history.id, { rev: selectedRev, shortRev: selectedEntry?.shortRev, content: selectedContent })
+        }}
         onCancel={() => setConfirmOpen(false)}
       />
     </>
   )
-}
+})

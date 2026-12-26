@@ -6,54 +6,30 @@
 import './editor.css'
 import {
   useCallback, useEffect, useId, useMemo, useRef, useState,
-  type ChangeEvent, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent, type ReactNode,
+  type KeyboardEvent as ReactKeyboardEvent, type ReactNode, type RefObject,
 } from 'react'
 import {
-  MarkdownEditor, UiLocaleProvider, resolveLocalizedText,
+  MarkdownEditor, UiLocaleProvider, isImeComposingEvent, resolveLocalizedText,
   type MarkdownEditorCursorContext, type MarkdownEditorHandle, type MarkdownEditorLoader,
-  type MarkdownEditorResolvedImage, type MarkdownEditorSlashCommand,
+  type MarkdownEditorSlashCommand,
 } from '@helmx/ui'
 import { usePluginLocale } from '@helmx/plugin-client'
 import { NOTES_COPY, NOTES_EDITOR_COPY } from './copy.ts'
 import { extractNoteAssetReferences, removeAssetReferencesFromMarkdown, type UploadedVaultAsset } from './asset-cache.ts'
 import { NoteAttachmentsStrip } from './NoteAttachmentsStrip.tsx'
-import { NoteLinkCompleter, type NoteLinkCompleterAnchorRect, type NoteLinkCompleterItem } from './NoteLinkCompleter.tsx'
-import { NOTES_DEFAULT_VAULT_ID, getNoteBasenameTitle, buildClientNoteLinkHref, type NoteLinkTarget, type NoteReadResult } from './models.ts'
+import { NoteLinkCompleter, type NoteLinkCompleterAnchorRect, type NoteLinkCompleterItem, type NoteLinkCompleterProps } from './NoteLinkCompleter.tsx'
+import { getNoteBasenameTitle, buildClientNoteLinkHref, type NoteTabSession, type NoteReadResult, isNoteSessionDirty } from './models.ts'
 import { extractMarkdownHeadings, type MarkdownHeadingItem } from './toc.ts'
+import type { NotesWorkspaceStore } from './notes-workspace-store.ts'
 import { isPlainEscapeKey } from './shortcuts.ts'
 
 export interface NoteWysiwygEditorProps {
-  vaultId?: string
-  notePath?: string
-  sessionKey?: string
-  noteTitle?: string
-  draftTitle?: string
-  titleError?: string
-  renamingTitle?: boolean
-  originalContent: string
-  draftContent: string
-  saving: boolean
-  completing?: boolean
-  isActiveTab?: boolean
-  isDirty: boolean
-  reloadSeq?: number
-  initialFocus?: 'title' | 'body' | null
-  portalContainer?: HTMLElement | null
-  onTitleDraftChange?: (nextTitle: string) => void
-  onCommitTitleRename?: (options?: { nextFocus?: 'title' | 'body' | null }) => Promise<string | null> | void
-  onDraftChange: (nextFullContent: string) => void
-  onComposingChange?: (composing: boolean) => void
-  onSave: () => void
-  onCompleteEdit?: () => void
-  onAskSelection?: (selectionText: string) => void
-  onLinkClick?: (href: string, event: MouseEvent<HTMLAnchorElement>) => void
-  resolveImageSrc?: (src: string, signal: AbortSignal) => Promise<MarkdownEditorResolvedImage | null>
-  onUploadAsset?: (file: File) => Promise<UploadedVaultAsset>
-  onStageRemoveAsset?: (assetPath: string) => void
-  onSearchNotes?: (query: string) => Promise<NoteLinkCompleterItem[]>
-  onReadLinkNote?: (target: NoteLinkTarget) => Promise<NoteReadResult>
-  onBodyEditorReady?: (editor: MarkdownEditorHandle) => void
-  onEditorHandleChange?: (editor: MarkdownEditorHandle | null) => void
+  session: NoteTabSession
+  note: NoteReadResult
+  store: NotesWorkspaceStore
+  editorRef: RefObject<MarkdownEditorHandle | null>
+  isActiveTab: boolean
+  onBodyEditorReady: (editor: MarkdownEditorHandle) => void
   loader?: MarkdownEditorLoader
   /** Shown inside the editor while Milkdown hydrates so the paper keeps its body during read -> edit switches. */
   loadingContent?: ReactNode
@@ -82,55 +58,16 @@ function focusAtEnd(el: HTMLTextAreaElement): void {
   try { el.setSelectionRange(end, end) } catch { /* non-interactive DOM */ }
 }
 
-interface EscapeEventLike {
-  defaultPrevented: boolean
-  key: string
-  metaKey: boolean
-  ctrlKey: boolean
-  altKey: boolean
-  shiftKey: boolean
-  repeat?: boolean
-  isComposing?: boolean
-  keyCode?: number
-  target: EventTarget | null
-  preventDefault: () => void
-  stopPropagation: () => void
-}
-
-function toEscapeEventLike(event: ReactKeyboardEvent<HTMLElement>): EscapeEventLike {
-  return {
-    defaultPrevented: event.defaultPrevented,
-    key: event.key, metaKey: event.metaKey, ctrlKey: event.ctrlKey, altKey: event.altKey, shiftKey: event.shiftKey,
-    repeat: event.repeat, isComposing: event.nativeEvent.isComposing, keyCode: event.keyCode, target: event.target,
-    preventDefault: () => event.preventDefault(),
-    stopPropagation: () => { event.stopPropagation(); event.nativeEvent.stopPropagation() },
-  }
-}
-
-export function NoteWysiwygEditor(props: NoteWysiwygEditorProps): ReactNode {
-  const {
-    vaultId = NOTES_DEFAULT_VAULT_ID, notePath, sessionKey, noteTitle, draftTitle, titleError,
-    renamingTitle = false, originalContent, draftContent, completing = false, isActiveTab = true,
-    reloadSeq = 0, onAskSelection, onLinkClick, resolveImageSrc, onUploadAsset, loader, loadingContent,
-  } = props
-
+export function NoteWysiwygEditor({ session, note, store, editorRef: hostEditorRef, isActiveTab, onBodyEditorReady, loader, loadingContent }: NoteWysiwygEditorProps): ReactNode {
+  const { vaultId, path: notePath, key, draftTitle, titleError, renamingTitle, draftContent, completing, reloadSeq } = session
   const locale = usePluginLocale()
   const titleErrorId = useId()
-  const t = useCallback(
-    (entry: (typeof NOTES_EDITOR_COPY)[keyof typeof NOTES_EDITOR_COPY]) => resolveLocalizedText(entry, locale),
-    [locale],
-  )
+  const t = (entry: (typeof NOTES_EDITOR_COPY)[keyof typeof NOTES_EDITOR_COPY]) => resolveLocalizedText(entry, locale)
 
   const [uploadingCount, setUploadingCount] = useState(0)
-  const [linkState, setLinkState] = useState<{
+  const [linkState, setLinkState] = useState<Pick<NoteLinkCompleterProps,
+    'query' | 'items' | 'sectionNote' | 'chooseNoteFirst' | 'failed' | 'loading' | 'anchorRect'> & {
     mode: 'inline' | 'search' | null
-    query: string
-    items: NoteLinkCompleterItem[]
-    sectionNote?: NoteLinkCompleterItem
-    chooseNoteFirst?: boolean
-    failed?: boolean
-    loading: boolean
-    anchorRect: NoteLinkCompleterAnchorRect | null
   }>({ mode: null, query: '', items: [], loading: false, anchorRect: null })
   const linkSearchReqSeqRef = useRef(0)
   const linkLookup = useRef<{
@@ -141,76 +78,54 @@ export function NoteWysiwygEditor(props: NoteWysiwygEditorProps): ReactNode {
   const linkTriggerRef = useRef<string | null>(null)
 
   const containerRef = useRef<HTMLDivElement | null>(null)
-  const editorRef = useRef<MarkdownEditorHandle | null>(null)
+  // Pending uploads and title commits must never target a later mount in the same pane.
+  const editorRef = useRef<MarkdownEditorHandle>(null)
+  const attachEditor = useCallback((editor: MarkdownEditorHandle | null) => {
+    hostEditorRef.current = editorRef.current = editor
+  }, [hostEditorRef])
   const titleInputRef = useRef<HTMLTextAreaElement | null>(null)
-  const didAutoFocusRef = useRef(false)
-  const didHandleBodyReadyRef = useRef(false)
+  const titleFocused = useRef(false)
+  const bodyReady = useRef(false)
   const skipNextTitleBlurCommitRef = useRef(false)
-  const originalTrailingNewlineRef = useRef(originalContent.endsWith('\n'))
+  const originalTrailingNewlineRef = useRef(note.content.endsWith('\n'))
   const prevReloadSeqRef = useRef(reloadSeq)
   const composingRef = useRef(false)
 
-  const latestRef = useRef({ props, vaultId, draftContent, linkMode: linkState.mode })
-  latestRef.current = { props, vaultId, draftContent, linkMode: linkState.mode }
+  const latestRef = useRef({ key, draftContent, linkMode: linkState.mode })
+  latestRef.current = { key, draftContent, linkMode: linkState.mode }
 
   // Shared selection bar (inline formatting + Ask AI) lives inside `@helmx/ui`; it yields to the `[[` completer and AI completion.
   const selectionBarEnabled = isActiveTab && !completing && linkState.mode === null
 
-  const assignEditorRef = useCallback((handle: MarkdownEditorHandle | null): void => {
-    editorRef.current = handle
-    latestRef.current.props.onEditorHandleChange?.(handle)
-  }, [])
-
-  useEffect(() => {
-    const onChange = latestRef.current.props.onEditorHandleChange
-    if (onChange === undefined) return
-    if (editorRef.current !== null) onChange(editorRef.current)
-    return () => { onChange(null) }
-  }, [sessionKey])
-
   const commitFullDraft = useCallback((nextFull: string): void => {
     latestRef.current.draftContent = nextFull
-    latestRef.current.props.onDraftChange(nextFull)
-  }, [])
+    store.setDraftContent(latestRef.current.key, nextFull)
+  }, [store])
 
   useEffect(() => {
     if (reloadSeq === prevReloadSeqRef.current) return
     prevReloadSeqRef.current = reloadSeq
-    originalTrailingNewlineRef.current = originalContent.endsWith('\n')
-  }, [reloadSeq, originalContent])
+    originalTrailingNewlineRef.current = note.content.endsWith('\n')
+  }, [reloadSeq, note.content])
 
   useEffect(() => {
-    if (didAutoFocusRef.current) return
-    const target = latestRef.current.props.initialFocus
-    if (!target) return
-    didAutoFocusRef.current = true
-    if (target === 'title' && titleInputRef.current !== null) focusAtEnd(titleInputRef.current)
-    else if (latestRef.current.props.onBodyEditorReady === undefined) editorRef.current?.focus('start')
+    if (!titleFocused.current && session.initialEditFocus === 'title' && titleInputRef.current) {
+      titleFocused.current = true
+      focusAtEnd(titleInputRef.current)
+    }
   }, [])
 
-  const handleMarkdownEditorReady = useCallback((): void => {
-    if (didHandleBodyReadyRef.current) return
-    didHandleBodyReadyRef.current = true
-    if (latestRef.current.props.initialFocus !== 'body') return
-    const onBodyReady = latestRef.current.props.onBodyEditorReady
-    if (onBodyReady !== undefined && editorRef.current !== null) onBodyReady(editorRef.current)
-    else editorRef.current?.focus('start')
-  }, [])
+  const handleMarkdownEditorReady = () => {
+    if (bodyReady.current) return
+    bodyReady.current = true
+    if (session.initialEditFocus === 'body' && editorRef.current) onBodyEditorReady(editorRef.current)
+  }
 
-  const handleMarkdownEditorModeChange = useCallback(
-    (nextMode: 'wysiwyg' | 'source'): void => { if (nextMode === 'source') handleMarkdownEditorReady() },
-    [handleMarkdownEditorReady],
-  )
+  const handleEditorChange = (value: string) => {
+    commitFullDraft(!originalTrailingNewlineRef.current && value.endsWith('\n') ? value.slice(0, -1) : value)
+  }
 
-  const handleEditorChange = useCallback(
-    (nextValue: string): void => {
-      commitFullDraft(!originalTrailingNewlineRef.current && nextValue.endsWith('\n') ? nextValue.slice(0, -1) : nextValue)
-    },
-    [commitFullDraft],
-  )
-
-  const fallbackTitle = noteTitle ?? (notePath !== undefined && notePath !== '' ? getNoteBasenameTitle(notePath) : '')
-  const displayTitleValue = draftTitle ?? fallbackTitle
+  const displayTitleValue = draftTitle ?? note.title ?? getNoteBasenameTitle(notePath)
 
   useEffect(() => {
     const el = titleInputRef.current
@@ -219,18 +134,14 @@ export function NoteWysiwygEditor(props: NoteWysiwygEditorProps): ReactNode {
     if (el.scrollHeight > 0) el.style.height = `${el.scrollHeight}px`
   }, [displayTitleValue])
 
-  const handleTitleChange = useCallback((event: ChangeEvent<HTMLTextAreaElement>): void => {
-    latestRef.current.props.onTitleDraftChange?.(event.target.value.replace(/[\r\n]+/g, ' '))
-  }, [])
-
-  const handleTitleBlur = useCallback((): void => {
+  const handleTitleBlur = (): void => {
     if (skipNextTitleBlurCommitRef.current) { skipNextTitleBlurCommitRef.current = false; return }
-    void latestRef.current.props.onCommitTitleRename?.({ nextFocus: null })
-  }, [])
+    void store.commitTitleRename(key, { nextFocus: null })
+  }
 
-  const triggerSaveShortcut = useCallback((): void => {
-    if (latestRef.current.props.isDirty) latestRef.current.props.onSave()
-  }, [])
+  const triggerSaveShortcut = () => {
+    if (isNoteSessionDirty(session)) void store.saveEdit(key)
+  }
 
   const closeLinkCompleter = useCallback((): void => {
     linkSearchReqSeqRef.current += 1
@@ -239,9 +150,10 @@ export function NoteWysiwygEditor(props: NoteWysiwygEditorProps): ReactNode {
     setLinkState((s) => ({ ...s, mode: null, loading: false }))
   }, [])
 
-  const handlePickNoteLink = (item: NoteLinkCompleterItem): void => {
+  const handlePickLink = (item: NoteLinkCompleterItem): void => {
+    if (linkState.chooseNoteFirst) return startSectionSelection(item)
     const trigger = linkTriggerRef.current
-    const { linkMode, vaultId, props: { notePath = '' } } = latestRef.current
+    const { mode: linkMode } = linkState
     closeLinkCompleter()
     const editor = editorRef.current
     if (!editor || (linkMode === 'inline' && (trigger === null || !editor.getCursorContext().textBeforeCursor.endsWith(trigger)))) return
@@ -251,9 +163,7 @@ export function NoteWysiwygEditor(props: NoteWysiwygEditorProps): ReactNode {
   }
 
   const searchNoteLinks = useCallback((query: string, mode: 'inline' | 'search', selected?: NoteLinkCompleterItem): void => {
-    const { onSearchNotes, onReadLinkNote } = latestRef.current.props
-    if (!onSearchNotes) return
-    const separator = onReadLinkNote ? query.lastIndexOf('#') : -1
+    const separator = query.lastIndexOf('#')
     const noteQuery = (separator < 0 ? query : query.slice(0, separator)).trim()
     const sectionQuery = separator < 0 ? '' : query.slice(separator + 1).trim().toLowerCase()
     const lookup = linkLookup.current
@@ -266,13 +176,13 @@ export function NoteWysiwygEditor(props: NoteWysiwygEditorProps): ReactNode {
 
     const resolveItems = async () => {
       const notes = selectedNote ? [selectedNote] : await (lookup.notes?.query === noteQuery
-        ? lookup.notes : (lookup.notes = { query: noteQuery, promise: onSearchNotes(noteQuery) })).promise
-      if (separator < 0 || !onReadLinkNote || reqId !== linkSearchReqSeqRef.current) return { items: notes }
+        ? lookup.notes : (lookup.notes = { query: noteQuery, promise: store.searchNotesForLink(noteQuery) })).promise
+      if (separator < 0 || reqId !== linkSearchReqSeqRef.current) return { items: notes }
       const exact = notes.filter((note) => [note.title, note.path].some((text) => text.toLowerCase() === noteQuery.toLowerCase()))
       const sectionNote = selectedNote ?? (exact.length === 1 ? exact[0] : notes.length === 1 ? notes[0] : undefined)
       if (!sectionNote) return { items: notes, chooseNoteFirst: true }
       if (lookup.sections?.vault !== sectionNote.vault || lookup.sections.path !== sectionNote.path) {
-        const promise = onReadLinkNote({ vaultId: sectionNote.vault, relPath: sectionNote.path }).then((note) => extractMarkdownHeadings(note.content))
+        const promise = store.readNotePreview({ vaultId: sectionNote.vault, relPath: sectionNote.path }).then((note) => extractMarkdownHeadings(note.content))
         lookup.sections = { vault: sectionNote.vault, path: sectionNote.path, promise }
       }
       const headings = await lookup.sections.promise
@@ -289,7 +199,7 @@ export function NoteWysiwygEditor(props: NoteWysiwygEditorProps): ReactNode {
       lookup.sections = undefined
       setLinkState((s) => ({ ...s, items: [], failed: true, loading: false }))
     })
-  }, [])
+  }, [store])
 
   const handleSearchNoteLinks = useCallback((query: string): void => searchNoteLinks(query, 'search'), [searchNoteLinks])
   const startSectionSelection = (note: NoteLinkCompleterItem): void => {
@@ -297,27 +207,22 @@ export function NoteWysiwygEditor(props: NoteWysiwygEditorProps): ReactNode {
     const query = linkState.query.includes('#') ? linkState.query : `${note.title || note.path}#`
     searchNoteLinks(query, linkState.mode, note)
   }
-  const handlePickLink = (item: NoteLinkCompleterItem): void => {
-    if (linkState.chooseNoteFirst) startSectionSelection(item)
-    else handlePickNoteLink(item)
-  }
   const restoreEditorFocus = useCallback((): boolean => {
     if (editorRef.current === null) return false
     editorRef.current.focus()
     return true
   }, [])
-  const canSearchNotes = props.onSearchNotes !== undefined
-  const additionalSlashCommands = useMemo<ReadonlyArray<MarkdownEditorSlashCommand> | undefined>(() => canSearchNotes ? [{
+  const additionalSlashCommands = useMemo<ReadonlyArray<MarkdownEditorSlashCommand>>(() => [{
     id: 'link-note',
     label: NOTES_EDITOR_COPY.insertNoteLink,
     icon: 'link',
     keywords: ['note', '笔记', '链接', '引用'],
     onSelect: () => handleSearchNoteLinks(''),
-  }] : undefined, [canSearchNotes, handleSearchNoteLinks])
+  }], [handleSearchNoteLinks])
 
   const handleCursorContextChange = useCallback((cursorCtx: MarkdownEditorCursorContext): void => {
     if (composingRef.current || latestRef.current.linkMode === 'search') return
-    const match = latestRef.current.props.onSearchNotes !== undefined && !cursorCtx.inStructuredBlock
+    const match = !cursorCtx.inStructuredBlock
       ? DOUBLE_BRACKET_TRIGGER_RE.exec(cursorCtx.textBeforeCursor)
       : null
     if (match === null) {
@@ -333,88 +238,61 @@ export function NoteWysiwygEditor(props: NoteWysiwygEditorProps): ReactNode {
     if (!isActiveTab) closeLinkCompleter()
   }, [isActiveTab, closeLinkCompleter])
 
-  const hasOpenInnerOverlay = useCallback((target: EventTarget | null): boolean => {
-    if (latestRef.current.linkMode !== null) return true
-    if (containerRef.current?.querySelector('.helmx-popover-content, [data-notes-link-completer="true"], [data-md-find-bar="true"]') !== null) {
+  const finishOnEscape = (event: KeyboardEvent | ReactKeyboardEvent): boolean => {
+    if (event.defaultPrevented || !isPlainEscapeKey(event) || linkState.mode) return false
+    const overlay = '.helmx-popover-content, [data-md-find-bar="true"]'
+    if (containerRef.current?.querySelector(`${overlay}, [data-notes-link-completer="true"]`) !== null) return false
+    if (event.target instanceof Element && event.target.closest(`${overlay}, [role="dialog"], [role="listbox"], [role="menu"]`)) return false
+    event.preventDefault()
+    event.stopPropagation()
+    void store.completeEdit(key)
+    return true
+  }
+
+  const handleEditorKeyDown = (event: KeyboardEvent, cursor: MarkdownEditorCursorContext): boolean | void => {
+    if (event.defaultPrevented) return
+    if (linkState.mode === 'inline' && ['ArrowDown', 'ArrowUp', 'Enter', 'Escape'].includes(event.key)) return true
+    if (event.key === 'ArrowUp' && !event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey &&
+        cursor.isAtDocStart && !cursor.hasSelection && !cursor.inStructuredBlock && titleInputRef.current) {
+      event.preventDefault()
+      focusAtEnd(titleInputRef.current)
       return true
     }
-    return typeof Element !== 'undefined' && target instanceof Element &&
-      target.closest('.helmx-popover-content, [data-md-find-bar="true"], [role="dialog"], [role="listbox"], [role="menu"]') !== null
-  }, [])
+    if (finishOnEscape(event)) return true
+  }
 
-  const handleEscapeDismissOrComplete = useCallback(
-    (event: EscapeEventLike): boolean => {
-      if (event.defaultPrevented || !isPlainEscapeKey(event) || hasOpenInnerOverlay(event.target)) return false
-      if (latestRef.current.props.onCompleteEdit !== undefined) {
-        event.preventDefault(); event.stopPropagation(); latestRef.current.props.onCompleteEdit()
-        return true
-      }
-      return false
-    },
-    [hasOpenInnerOverlay],
-  )
-
-  const handleEditorKeyDown = useCallback(
-    (event: KeyboardEvent, cursorCtx?: MarkdownEditorCursorContext): boolean | void => {
-      if (event.defaultPrevented) return
-      if (latestRef.current.linkMode === 'inline' && (event.key === 'ArrowDown' || event.key === 'ArrowUp' || event.key === 'Enter' || event.key === 'Escape')) {
-        return true
-      }
-      if (
-        event.key === 'ArrowUp' && !event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey &&
-        cursorCtx?.isAtDocStart === true && cursorCtx.hasSelection !== true && !cursorCtx.inStructuredBlock &&
-        titleInputRef.current !== null
-      ) {
-        event.preventDefault()
-        focusAtEnd(titleInputRef.current)
-        return true
-      }
-      if (handleEscapeDismissOrComplete(event)) return true
-    },
-    [handleEscapeDismissOrComplete],
-  )
-
-  const handleTitleKeyDown = useCallback(
-    (event: ReactKeyboardEvent<HTMLTextAreaElement>): void => {
-      if (event.defaultPrevented || event.nativeEvent.isComposing || event.keyCode === 229) return
-      if (handleEscapeDismissOrComplete(toEscapeEventLike(event))) {
-        skipNextTitleBlurCommitRef.current = true
-        return
-      }
-      const noMods = !event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey
-      if (event.key === 'Enter' && noMods) {
-        event.preventDefault()
-        skipNextTitleBlurCommitRef.current = true
-        const commit = latestRef.current.props.onCommitTitleRename
-        if (commit !== undefined) {
-          void Promise.resolve(commit({ nextFocus: 'body' })).then((resultKey) => {
-            if (resultKey !== null) editorRef.current?.focus('start')
-          })
-        } else {
-          editorRef.current?.focus('start')
-        }
-      } else if (
-        event.key === 'ArrowDown' && noMods &&
-        event.currentTarget.selectionStart === event.currentTarget.value.length &&
-        event.currentTarget.selectionEnd === event.currentTarget.value.length
-      ) {
-        event.preventDefault()
-        editorRef.current?.focus('start')
-      } else if ((event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === 's') {
-        event.preventDefault(); event.stopPropagation()
-        triggerSaveShortcut()
-      }
-    },
-    [handleEscapeDismissOrComplete, triggerSaveShortcut],
-  )
+  const handleTitleKeyDown = (event: ReactKeyboardEvent<HTMLTextAreaElement>) => {
+    if (event.defaultPrevented || isImeComposingEvent(event)) return
+    if (finishOnEscape(event)) {
+      skipNextTitleBlurCommitRef.current = true
+      return
+    }
+    const { key: pressed, metaKey, ctrlKey, altKey, shiftKey, currentTarget: title } = event
+    if (altKey || shiftKey) return
+    if (metaKey || ctrlKey) {
+      if (pressed.toLowerCase() !== 's') return
+      event.preventDefault()
+      event.stopPropagation()
+      triggerSaveShortcut()
+    } else if (pressed === 'Enter') {
+      event.preventDefault()
+      skipNextTitleBlurCommitRef.current = true
+      void store.commitTitleRename(key, { nextFocus: 'body' }).then(result => {
+        if (result !== null) editorRef.current?.focus('start')
+      })
+    } else if (pressed === 'ArrowDown' && title.selectionStart === title.value.length && title.selectionEnd === title.value.length) {
+      event.preventDefault()
+      editorRef.current?.focus('start')
+    }
+  }
 
   useEffect(() => () => {
-    if (composingRef.current) { composingRef.current = false; latestRef.current.props.onComposingChange?.(false) }
-  }, [])
+    if (composingRef.current) { composingRef.current = false; store.setEditorComposing(latestRef.current.key, false) }
+  }, [store])
 
   const setComposing = useCallback((value: boolean): void => {
     composingRef.current = value
-    latestRef.current.props.onComposingChange?.(value)
+    store.setEditorComposing(latestRef.current.key, value)
     if (value) return
     // The closing IME transaction may land before compositionend; re-run the `[[` trigger once more.
     queueMicrotask(() => {
@@ -422,19 +300,7 @@ export function NoteWysiwygEditor(props: NoteWysiwygEditorProps): ReactNode {
       const ctx = editorRef.current?.getCursorContext()
       if (ctx !== undefined) handleCursorContextChange(ctx)
     })
-  }, [handleCursorContextChange])
-
-  const handleContainerKeyDown = useCallback(
-    (event: ReactKeyboardEvent<HTMLDivElement>): void => {
-      if (event.defaultPrevented || event.nativeEvent.isComposing || event.keyCode === 229) return
-      handleEscapeDismissOrComplete(toEscapeEventLike(event))
-    },
-    [handleEscapeDismissOrComplete],
-  )
-
-  const handleEditorLinkClick = useCallback((href: string, nativeEvent: globalThis.MouseEvent): void => {
-    latestRef.current.props.onLinkClick?.(href, nativeEvent as unknown as MouseEvent<HTMLAnchorElement>)
-  }, [])
+  }, [handleCursorContextChange, store, editorRef])
 
   const insertUploadedAsset = useCallback(
     (uploaded: UploadedVaultAsset, originalName: string): void => {
@@ -455,18 +321,18 @@ export function NoteWysiwygEditor(props: NoteWysiwygEditorProps): ReactNode {
 
   const handleUploadFiles = useCallback(
     async (files: File[]): Promise<void> => {
-      const uploader = latestRef.current.props.onUploadAsset
-      if (uploader === undefined || files.length === 0) return
+      const { key } = latestRef.current
+      if (files.length === 0) return
       setUploadingCount((c) => c + files.length)
       try {
         for (const file of files) {
-          try { insertUploadedAsset(await uploader(file), file.name || '') }
+          try { insertUploadedAsset(await store.uploadAssetForNote(key, file), file.name || '') }
           catch { /* Caller notifies via ctx.notify. */ }
           finally { setUploadingCount((c) => Math.max(0, c - 1)) }
         }
       } catch { setUploadingCount(0) }
     },
-    [insertUploadedAsset],
+    [store, insertUploadedAsset],
   )
 
   const editableAttachmentLinks = useMemo(
@@ -479,11 +345,11 @@ export function NoteWysiwygEditor(props: NoteWysiwygEditorProps): ReactNode {
       if (!notePath) return
       const stripped = removeAssetReferencesFromMarkdown(notePath, latestRef.current.draftContent, assetPath)
       if (stripped.removedCount === 0) return
-      latestRef.current.props.onStageRemoveAsset?.(assetPath)
+      store.stageRemoveAssetForNote(key, assetPath)
       if (editorRef.current !== null) editorRef.current.applyMarkdownEdit(stripped.markdown)
       else commitFullDraft(stripped.markdown)
     },
-    [commitFullDraft, notePath],
+    [commitFullDraft, notePath, store, key, editorRef],
   )
 
   const uploading = uploadingCount > 0
@@ -497,9 +363,7 @@ export function NoteWysiwygEditor(props: NoteWysiwygEditorProps): ReactNode {
           placeholder={t(NOTES_EDITOR_COPY.titlePlaceholder)} aria-label={t(NOTES_EDITOR_COPY.titleLabel)}
           aria-invalid={titleError !== undefined ? true : undefined}
           aria-describedby={titleError !== undefined ? titleErrorId : undefined}
-          onCompositionStart={() => setComposing(true)}
-          onCompositionEnd={() => setComposing(false)}
-          onChange={handleTitleChange} onBlur={handleTitleBlur} onKeyDown={handleTitleKeyDown}
+          onChange={event => store.setDraftTitle(key, event.target.value.replace(/[\r\n]+/g, ' '))} onBlur={handleTitleBlur} onKeyDown={handleTitleKeyDown}
         />
       </div>
       {titleError !== undefined ? (
@@ -520,14 +384,14 @@ export function NoteWysiwygEditor(props: NoteWysiwygEditorProps): ReactNode {
       <div
         ref={containerRef}
         className="notes-wysiwyg-container flex-col flex-1"
-        onKeyDown={handleContainerKeyDown}
+        onKeyDown={finishOnEscape}
         onCompositionStart={() => setComposing(true)}
         onCompositionEnd={() => setComposing(false)}
       >
         <MarkdownEditor
-          ref={assignEditorRef} variant="document" className="notes-wysiwyg-root" allowSourceMode={false}
+          ref={attachEditor} variant="document" className="notes-wysiwyg-root" allowSourceMode={false}
           toolbarLayout="blocks" additionalSlashCommands={additionalSlashCommands} enableSelectionBar={selectionBarEnabled} loadingContent={loadingContent}
-          onAskSelection={onAskSelection} askSelectionTitle={onAskSelection !== undefined ? resolveLocalizedText(NOTES_COPY.askAi, locale) : undefined}
+          onAskSelection={text => void store.askAiForSelection(key, text)} askSelectionTitle={resolveLocalizedText(NOTES_COPY.askAi, locale)}
           value={draftContent} placeholder={t(NOTES_EDITOR_COPY.bodyPlaceholder)} onChange={handleEditorChange}
           headerSlot={headerSlot}
           belowEditorSlot={editableAttachmentsSection ?? undefined}
@@ -541,20 +405,19 @@ export function NoteWysiwygEditor(props: NoteWysiwygEditorProps): ReactNode {
           onSave={triggerSaveShortcut}
           onEditorKeyDown={handleEditorKeyDown}
           onCursorContextChange={handleCursorContextChange}
-          onLinkClick={onLinkClick !== undefined ? handleEditorLinkClick : undefined}
-          resolveImageSrc={resolveImageSrc}
-          onUploadFiles={onUploadAsset !== undefined ? handleUploadFiles : undefined}
+          onLinkClick={(href, event) => void store.handleMarkdownLinkClick(key, href, event)}
+          resolveImageSrc={store.getResolveImageForNote(key)}
+          onUploadFiles={handleUploadFiles}
           uploading={uploading}
           onReady={handleMarkdownEditorReady}
-          onModeChange={handleMarkdownEditorModeChange}
+          onModeChange={mode => { if (mode === 'source') handleMarkdownEditorReady() }}
           loader={loader}
         />
         <NoteLinkCompleter
-          open={linkState.mode !== null} query={linkState.query} items={linkState.items} loading={linkState.loading}
-          locale={locale} currentVaultId={vaultId} anchorRect={linkState.anchorRect} inputRef={containerRef}
-          sectionNote={linkState.sectionNote} chooseNoteFirst={linkState.chooseNoteFirst} failed={linkState.failed}
+          open={linkState.mode !== null} {...linkState}
+          locale={locale} currentVaultId={vaultId} inputRef={containerRef}
           onPick={handlePickLink} onClose={closeLinkCompleter}
-          onChooseSection={linkState.mode === 'search' && props.onReadLinkNote ? startSectionSelection : undefined}
+          onChooseSection={linkState.mode === 'search' ? startSectionSelection : undefined}
           onSearchChange={linkState.mode === 'search' ? handleSearchNoteLinks : undefined}
           onReturnFocus={restoreEditorFocus}
         />

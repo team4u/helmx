@@ -8,7 +8,7 @@ import { act } from 'react'
 import { importBuiltinClientModule, setBuiltinClientStub } from './helpers/builtin-clients.js'
 import {
   EMOJI_RE, MODIFIED_LINKED_MS, MODIFIED_OVERVIEW_MS, actClick, actType, activeSurface, buttonByText,
-  clickMenuItemByText, clickTabMenuItem, createNotesMemoryActions, dispatchNotesCommand, findByText,
+  clickMenuItemByText, clickTabMenuItem, createDeferred, createNotesMemoryActions, dispatchNotesCommand, findByText,
   findCardMain, findTabTrigger, flushAct, makeNoteFixture, makeNotesIndex, makePngResponse,
   makeStandbyCall, makeUploadResponse, makeVault, noteLineMeta, openDropdownMenu, queryTabMenuBtn,
   setWysiwygBody, settle, setupNotesTestSuite, uploadFileInput, waitForCondition, waitForProseMirror,
@@ -69,39 +69,29 @@ describe('notes-client-vault-attachments', () => {
   setupNotesTestSuite()
 
   test('New Note entries: Topbar CTA (honors folder filter), empty Vault/Folder CTAs, and ?create=1 StrictMode-safe deep link', async () => {
-    let seq = 0
-    const createdPayloads: Array<Record<string, unknown>> = []
-    const noteStore: Record<string, SampleNoteFixture> = {}
-    const createNote = (input: Record<string, unknown>) => {
-      seq += 1; createdPayloads.push(input)
-      const dir = String(input['folder'] ?? '').trim() || 'inbox/2026-12'
-      const newPath = `${dir}/note-${seq}.md`
-      const doc = makeNoteFixture(newPath, `note-${seq}`, '---\ntitle: ""\n---\n\n', { modifiedAt: MODIFIED_OVERVIEW_MS + seq * 1000, sha256: `sha-new-${seq}` })
-      noteStore[newPath] = doc; return structuredClone(doc)
-    }
+    const mem = createNotesMemoryActions({ notes: {} })
     const emptyOpts = (strictMode = false): NotesHarnessOptions & { metaRev: number } => ({
       locale: 'en', hostedSidebar: true, strictMode, autoSaveDelayMs: 60_000, metaRev: 1,
-      onAction: (id, input) => id === 'index' ? { vaultDir: '/tmp-vault/notes', notes: [], tree: [], tags: [] } : id === 'read' ? structuredClone(noteStore[String(input['path'] ?? '')]) : id === 'create' ? createNote(input) : {},
+      onAction: (id, input) => id === 'index' ? { vaultDir: '/tmp-vault/notes', notes: [], tree: [], tags: [] } : mem.onAction(id, input),
     })
 
-    await withNotesMounted(emptyOpts(false), {}, async ({ stageHost, getParams }) => {
+    await withNotesMounted(emptyOpts(false), {}, async ({ stageHost, getParams, harness }) => {
       const btns = [...stageHost.querySelectorAll('.empty-state button')]
       assert.ok(btns.some((b) => (b.textContent ?? '').includes('New Note')) && btns.some((b) => (b.textContent ?? '').includes('Assistant')))
       await actClick(btns.find((b) => (b.textContent ?? '').includes('New Note')))
-      assert.ok(seq === 1 && getParams()['path'] === 'inbox/2026-12/note-1.md')
-      assert.deepEqual(createdPayloads[0], { title: 'Untitled' })
+      assert.ok(mem.getCreateSeq() === 1 && getParams()['path'] === 'inbox/2026-12/note-1.md')
+      assert.deepEqual(harness.calls('create')[0]?.input, { title: 'Untitled' })
     })
 
-    const mem = createNotesMemoryActions({ notes: noteStore, onCreate: createNote })
-    await withNotesMounted({ locale: 'en', hostedSidebar: true, autoSaveDelayMs: 60_000, metaRev: 1, onAction: mem.onAction }, { folder: 'projects' }, async ({ stageHost, getParams }) => {
+    await withNotesMounted({ locale: 'en', hostedSidebar: true, autoSaveDelayMs: 60_000, metaRev: 1, onAction: mem.onAction }, { folder: 'projects' }, async ({ stageHost, getParams, harness }) => {
       await actClick(buttonByText(stageHost, 'New Note'))
-      assert.ok(seq === 2 && getParams()['path'] === 'projects/note-2.md')
-      assert.deepEqual(createdPayloads[1], { folder: 'projects', title: 'Untitled' })
+      assert.ok(mem.getCreateSeq() === 2 && getParams()['path'] === 'projects/note-2.md')
+      assert.deepEqual(harness.calls('create')[0]?.input, { folder: 'projects', title: 'Untitled' })
     })
 
-    await withNotesMounted(emptyOpts(true), { create: '1', folder: 'topics/notes' }, async ({ getParams }) => {
-      await waitForCondition(() => seq === 3); await settle()
-      assert.deepEqual(createdPayloads[2], { folder: 'topics/notes', title: 'Untitled' })
+    await withNotesMounted(emptyOpts(true), { create: '1', folder: 'topics/notes' }, async ({ getParams, harness }) => {
+      await waitForCondition(() => mem.getCreateSeq() === 3); await settle()
+      assert.deepEqual(harness.calls('create')[0]?.input, { folder: 'topics/notes', title: 'Untitled' })
       assert.ok(getParams()['create'] === undefined && getParams()['path'] === 'topics/notes/note-3.md')
     })
   })
@@ -287,7 +277,11 @@ describe('notes-client-vault-attachments', () => {
     const clientMod = await importBuiltinClientModule('builtin:notes', 'client.tsx')
     assert.ok(typeof clientMod['NotesLibraryScreen'] === 'function' && typeof clientMod['ComposerCaptureMenuItem'] === 'function')
     const noteContent = '## Overview\n\nCore architecture paragraph for reading and editing.\n\n## Details\n\nDetailed design notes.\n\n> 来源：[对话 #42](conversation:42)'
-    const saveCalls: Array<Record<string, unknown>> = []
+    const slowRevision = createDeferred<{ content: string }>()
+    const entries = ['aaaaaaa', 'bbbbbbb'].map((shortRev, i) => ({
+      rev: shortRev + '1'.repeat(33), shortRev, date: '2026-12-04T10:00:00Z', timestamp: 1_710_000_000_000,
+      author: 'Tester', subject: i === 0 ? 'Initial architecture spec' : 'Earlier spec',
+    }))
     const hubIndex = makeNotesIndex('/vaults/default', [
       { path: 'topics/overview.md', title: 'Architecture Spec', excerpt: 'Core architecture paragraph.', modifiedAt: 1_710_000_000_000, size: noteContent.length, folder: 'topics' },
       { path: 'topics/linked.md', title: 'Linked Reference', excerpt: 'Mentions Architecture Spec.', modifiedAt: 1_709_000_000_000, size: 64, folder: 'topics' },
@@ -298,9 +292,10 @@ describe('notes-client-vault-attachments', () => {
         if (id === 'vaults') return { vaults: [makeVault('default', 'Default Vault', '/vaults/default')] }
         if (id === 'index') return structuredClone(hubIndex)
         if (id === 'read' && input['path'] === 'topics/overview.md') return { ...makeNoteFixture('topics/overview.md', 'Architecture Spec', noteContent, { modifiedAt: 1_710_000_000_000, sha256: 'sha-current-v2' }), backlinks: [{ vault: 'default', path: 'topics/linked.md', title: 'Linked Reference', line: 5, excerpt: 'Mentions Architecture Spec.' }] }
-        if (id === 'history') return { gitAvailable: true, canInitGit: false, entries: [{ rev: 'aaaaaaa111111111111111111111111111111111', shortRev: 'aaaaaaa', date: '2026-12-04T10:00:00Z', timestamp: 1_710_000_000_000, author: 'Tester', subject: 'Initial architecture spec' }] }
-        if (id === 'revision') return { rev: String(input['rev'] ?? ''), path: String(input['path'] ?? ''), content: 'Old historical version.\n' }
-        if (id === 'save') { saveCalls.push(structuredClone(input)); const c = String(input['content'] ?? ''); return { path: String(input['path'] ?? ''), content: c, sha256: 'sha-restored-v3', modifiedAt: Date.now(), size: c.length } }
+        if (id === 'history') return { gitAvailable: true, canInitGit: false, entries }
+        if (id === 'revision') return input['rev'] === entries[1]!.rev ? slowRevision.promise
+          : { rev: input['rev'], path: input['path'], content: 'Old historical version.\n' }
+        if (id === 'save') return { ...input, sha256: 'sha-restored-v3', modifiedAt: Date.now(), size: String(input['content']).length }
         return {}
       },
     }, { path: 'topics/overview.md' }, async ({ stageHost, harness }) => {
@@ -315,9 +310,14 @@ describe('notes-client-vault-attachments', () => {
 
       await clickTabMenuItem(stageHost, 'Version History'); await settle()
       assert.ok((stageHost.textContent ?? '').includes('Initial architecture spec'))
+      await actClick(stageHost.querySelector('button[aria-label="Older revision"]'))
+      assert.ok(buttonByText(stageHost, 'Restore this version').disabled)
+      await actClick(stageHost.querySelector('button[aria-label="Newer revision"]'))
+      await act(async () => slowRevision.resolve({ content: 'Stale revision' }))
+      assert.deepEqual(harness.calls('revision').map(call => call.input['rev']), [entries[0]!.rev, entries[1]!.rev, entries[0]!.rev])
       await actClick(buttonByText(stageHost, 'Restore this version'))
       await actClick(buttonByText(stageHost, 'Restore version'))
-      assert.ok(saveCalls.length === 1 && saveCalls[0]!['expectedSha256'] === 'sha-current-v2')
+      assert.deepEqual(harness.calls('save').map(call => call.input), [{ path: 'topics/overview.md', content: 'Old historical version.\n', expectedSha256: 'sha-current-v2' }])
 
       const closeBtn = stageHost.querySelector('button[aria-label="Close"]')
       if (closeBtn) await actClick(closeBtn)
@@ -432,13 +432,13 @@ describe('notes-client-vault-attachments', () => {
       const ownHistory = await openHistoryFromMenu()
       await closeHistory(ownHistory, menuTrigger)
 
-      assert.deepEqual(harness.logs.actions.filter((a) => a.actionId === 'init_git').map((a) => a.input), [{ vault: 'ext-own' }])
-      assert.equal(harness.logs.actions.some((a) => a.actionId === 'revision'), false)
+      assert.deepEqual(harness.calls('init_git').map((a) => a.input), [{ vault: 'ext-own' }])
+      assert.equal(harness.calls('revision').length, 0)
 
       const edit = buttonByText(stageHost, 'Edit')
       await act(async () => { edit.focus(); dispatchNotesCommand('note-history') })
       await closeHistory(await waitForHistory(), edit)
-      assert.equal(harness.logs.actions.filter((action) => action.actionId === 'history').length, 3)
+      assert.equal(harness.calls('history').length, 3)
     })
   })
 })

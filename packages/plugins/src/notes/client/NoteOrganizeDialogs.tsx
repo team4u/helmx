@@ -7,12 +7,12 @@ import {
   Button, Callout, Checkbox, ConfirmDialog, Field, HelmxIcon, Input, ModalDialog, SearchBox, Stack, resolveLocalizedText, useIsomorphicLayoutEffect,
 } from '@helmx/ui'
 import type { HelmxLocale, LocalizedText } from '@helmx/protocol/browser'
-import { NOTES_COPY, NOTES_EDITOR_COPY, notesActionFailed, notesConfirmDeleteFolderBody, notesFolderKeptAfterMoveFailed } from './copy.ts'
+import { NOTES_COPY, NOTES_EDITOR_COPY, TITLE_ERR_COPY, notesActionFailed, notesConfirmDeleteFolderBody, notesFolderKeptAfterMoveFailed } from './copy.ts'
 import {
   getParentFolder, isAlreadyExistsError, normalizeFolderParam, validateClientFolderPath,
   type ClientFolderValidationError, type CreateFolderResult,
 } from './models.ts'
-import { validateClientNoteTitle, type NoteTitleValidationError } from './note-title.ts'
+import { validateClientNoteTitle } from './note-title.ts'
 
 export type FolderDialogMode =
   | { kind: 'create'; parentFolder: string }
@@ -61,13 +61,6 @@ const FOLDER_ERR_COPY: Record<ClientFolderValidationError, (typeof NOTES_COPY)[k
   reserved_dot: NOTES_COPY.folderReservedDotError,
   reserved_name: NOTES_COPY.folderReservedNameError,
   too_long: NOTES_COPY.folderTooLongError,
-}
-
-const TITLE_ERR_COPY: Record<NoteTitleValidationError, (typeof NOTES_EDITOR_COPY)[keyof typeof NOTES_EDITOR_COPY]> = {
-  empty: NOTES_EDITOR_COPY.titlePlaceholder,
-  illegal_chars: NOTES_EDITOR_COPY.titleIllegalCharsError,
-  reserved_dot: NOTES_EDITOR_COPY.titleReservedDotError,
-  too_long: NOTES_EDITOR_COPY.titleTooLongError,
 }
 
 export function FolderNameDialog(props: FolderNameDialogProps): ReactNode {

@@ -96,7 +96,7 @@ describe('notes-client-interactions', () => {
         assert.ok(document.querySelector('.notes-link-preview-sheet') === null)
         assert.equal(getParams()['path'], linkedPath)
         for (const path of [targetPath, linkedPath]) {
-          assert.equal(harness.logs.actions.filter((a) => a.actionId === 'read' && a.input['path'] === path).length, 1)
+          assert.equal(harness.calls('read', path).length, 1)
         }
       })
     })
@@ -260,13 +260,13 @@ describe('notes-client-interactions', () => {
       assert.ok((stageHost.textContent ?? '').includes('Modified on disk') && (stageHost.querySelector('.notes-autosave-status')?.textContent ?? '').includes('Conflict'))
 
       await actClick(buttonByText(stageHost, 'Done'))
-      const saveCalls = harness.logs.actions.filter((a) => a.actionId === 'save')
+      const saveCalls = harness.calls('save')
       assert.ok(saveCalls.length === 2 && saveCalls[1]!.input['expectedSha256'] === 'sha-idea-1')
 
       await clickTabMenuItem(stageHost, 'Delete')
       assert.ok((stageHost.textContent ?? '').includes('Delete note?'))
       await actClick([...stageHost.querySelectorAll('button')].filter((b) => (b.textContent ?? '').trim() === 'Delete').at(-1))
-      assert.ok(harness.logs.actions.filter((a) => a.actionId === 'delete').length === 1 && getParams()['path'] === undefined)
+      assert.ok(harness.calls('delete').length === 1 && getParams()['path'] === undefined)
     })
   })
 
@@ -291,8 +291,8 @@ describe('notes-client-interactions', () => {
       const dialog = document.body.querySelector('[role="dialog"]')!
       diskRevision = 'sha-remote-2'
       await actClick(buttonByText(dialog, 'Overwrite with my changes'))
-      await waitForCondition(() => harness.logs.actions.filter((entry) => entry.actionId === 'save').length === 2)
-      const attempted = harness.logs.actions.filter((entry) => entry.actionId === 'save').at(-1)
+      await waitForCondition(() => harness.calls('save').length === 2)
+      const attempted = harness.calls('save').at(-1)
       assert.equal(attempted?.input['expectedSha256'], 'sha-remote-1')
       assert.ok(getWysiwygBody(stageHost).includes('My draft stays here.'))
       assert.equal(mem.noteStore[path]?.sha256, 'sha-remote-2')
@@ -419,7 +419,7 @@ describe('notes-client-interactions', () => {
     const ticket = vi.fn(async () => ({ ticket: 'test-ticket', expiresAt: Date.now() + 5000 }))
     try {
       await withNotesMounted({ locale: 'en', observeHost: true, hostedSidebar: true, metaRev: 1, onAction: mem.onAction, requestChannelTicket: ticket }, { path }, async ({ harness, host, stageHost, setActive, sidebarSlot }) => {
-        const calls = (id: string) => harness.logs.actions.filter((a) => a.actionId === id)
+        const { calls } = harness
         assert.deepEqual(ticket.mock.calls.at(-1), ['watch', { vault: 'default' }])
         const socket = sockets.at(-1)!
         assert.match(socket.url, /\/ws\/plugins\/builtin%3Anotes\/watch$/)
@@ -523,10 +523,10 @@ describe('notes-client-interactions', () => {
       await clickMenuItemByText(stageHost, 'Open Notes Assistant')
       assert.deepEqual(harness.logs.screens, ['conversation:profile:notes']); assert.equal(harness.logs.splitScreens.length, 0)
 
-      const idxBefore = harness.logs.actions.filter((a) => a.actionId === 'index').length
+      const idxBefore = harness.calls('index').length
       serverBody = '# Vault Overview\n\nUpdated silently after assistant turn.'; serverSha = 'sha-overview-2'
       setBuiltinClientStub({ docs: { meta: { rev: 2 } }, conversations: [notesConv] }); await rerender()
-      assert.ok(harness.logs.actions.filter((a) => a.actionId === 'index').length === idxBefore + 1 && (stageHost.textContent ?? '').includes('Updated silently after assistant turn.'))
+      assert.ok(harness.calls('index').length === idxBefore + 1 && (stageHost.textContent ?? '').includes('Updated silently after assistant turn.'))
 
       await enterEdit(stageHost)
       serverBody = '# Vault Overview\n\nDisk changed while clean editor is open.'; serverSha = 'sha-overview-3'
@@ -543,7 +543,7 @@ describe('notes-client-interactions', () => {
       setBuiltinClientStub({ docs: { meta: { rev: 4 } }, conversations: [notesConv] }); await rerender()
       assert.ok(getWysiwygBody(stageHost) === 'My unsaved local draft text' && !(stageHost.textContent ?? '').includes('Modified on disk'))
       await actClick(buttonByText(stageHost, 'Done'))
-      assert.equal(harness.logs.actions.find((a) => a.actionId === 'save')?.input['expectedSha256'], 'sha-overview-4')
+      assert.equal(harness.calls('save')[0]?.input['expectedSha256'], 'sha-overview-4')
     })
   })
 
@@ -673,23 +673,23 @@ describe('notes-client-interactions', () => {
       await actClick(sidebarSlot!.querySelector('button[aria-label="New folder"]'))
       const folderInput = stageHost.querySelector<HTMLInputElement>('.helmx-modal input')!
       await actType(folderInput, 'assets'); await actClick(buttonByText(stageHost, 'Create'))
-      assert.ok((stageHost.textContent ?? '').includes('reserved') && harness.logs.actions.filter((a) => a.actionId === 'create_folder').length === 0)
+      assert.ok((stageHost.textContent ?? '').includes('reserved') && harness.calls('create_folder').length === 0)
       await actType(folderInput, 'archive'); await actClick(buttonByText(stageHost, 'Create'))
-      assert.deepEqual(harness.logs.actions.find((a) => a.actionId === 'create_folder')?.input, { path: 'archive' })
+      assert.deepEqual(harness.calls('create_folder')[0]?.input, { path: 'archive' })
 
       await openDropdownMenu(sidebarSlot!.querySelector<HTMLButtonElement>('button[aria-label="Folder actions for topics"]')!)
       await clickMenuItemByText(stageHost, 'Rename / Move')
       const renameInput = stageHost.querySelector<HTMLInputElement>('.helmx-modal input')!
       assert.equal(renameInput.value, 'topics')
       await actType(renameInput, 'guides'); await actClick(buttonByText(stageHost, 'Save'))
-      assert.deepEqual(harness.logs.actions.find((a) => a.actionId === 'rename_folder')?.input, { path: 'topics', newPath: 'guides' })
+      assert.deepEqual(harness.calls('rename_folder')[0]?.input, { path: 'topics', newPath: 'guides' })
       assert.equal(getParams()['path'], 'guides/overview.md')
 
       await openDropdownMenu(sidebarSlot!.querySelector<HTMLButtonElement>('button[aria-label="Folder actions for reading"]')!)
       await clickMenuItemByText(stageHost, 'Delete folder'); await settle()
       assert.ok((stageHost.textContent ?? '').includes('2 non-note file(s)'))
       await actClick(buttonByText(stageHost, 'Delete'))
-      assert.deepEqual(harness.logs.actions.filter((a) => a.actionId === 'delete_folder').map((a) => a.input), [{ path: 'reading' }, { path: 'reading', recursive: true }])
+      assert.deepEqual(harness.calls('delete_folder').map((a) => a.input), [{ path: 'reading' }, { path: 'reading', recursive: true }])
     })
   })
 
@@ -724,16 +724,16 @@ describe('notes-client-interactions', () => {
       await clickMenuItemByText(stageHost, 'Rename')
       const renameInput = stageHost.querySelector<HTMLInputElement>('.helmx-modal input')!; assert.equal(renameInput.value, 'Quick Architecture Idea')
       await actType(renameInput, 'Refined Idea'); await actClick(buttonByText(stageHost, 'Save'))
-      assert.deepEqual(harness.logs.actions.find((a) => a.actionId === 'rename')?.input, { path: 'inbox/2026-04/20260412-1030-idea.md', title: 'Refined Idea' })
+      assert.deepEqual(harness.calls('rename')[0]?.input, { path: 'inbox/2026-04/20260412-1030-idea.md', title: 'Refined Idea' })
 
       await openDropdownMenu(findCard(stageHost, 'Refined Idea').querySelector<HTMLButtonElement>('.notes-card-more-btn')!)
       await clickMenuItemByText(stageHost, 'Move to...'); await actClick(findByText(stageHost, '.notes-move-folder-option', 'topics')); await actClick(buttonByText(stageHost, 'Move'))
-      assert.deepEqual(harness.logs.actions.filter((a) => a.actionId === 'rename')[1]!.input, { path: 'inbox/2026-04/Refined Idea.md', newPath: 'topics/Refined Idea.md' })
+      assert.deepEqual(harness.calls('rename')[1]!.input, { path: 'inbox/2026-04/Refined Idea.md', newPath: 'topics/Refined Idea.md' })
 
       await openDropdownMenu(findCard(stageHost, 'Refined Idea').querySelector<HTMLButtonElement>('.notes-card-more-btn')!)
       await clickMenuItemByText(stageHost, 'Delete'); await settle(); assert.ok((stageHost.textContent ?? '').includes('Delete note?'))
       await actClick(buttonByText(stageHost, 'Delete'))
-      assert.deepEqual(harness.logs.actions.find((a) => a.actionId === 'delete')?.input, { path: 'topics/Refined Idea.md' })
+      assert.deepEqual(harness.calls('delete')[0]?.input, { path: 'topics/Refined Idea.md' })
     })
   })
 
@@ -751,13 +751,13 @@ describe('notes-client-interactions', () => {
       await actClick(buttonByText(stageHost, 'New folder'))
       await actType(stageHost.querySelector<HTMLInputElement>('input[placeholder="e.g. projects/alpha"]'), 'archive')
       await actClick(buttonByText(stageHost, 'Move'))
-      assert.deepEqual(harness.logs.actions.find((event) => event.actionId === 'create_folder')?.input, { vault: 'work', path: 'archive' })
+      assert.deepEqual(harness.calls('create_folder')[0]?.input, { vault: 'work', path: 'archive' })
       await act(async () => harness.ctx.openScreen('screen:builtin:notes/library?vault=personal'))
       assert.equal(getParams()['vault'], 'personal')
       assert.ok(stageHost.querySelector('[role="dialog"]') === null)
       await act(async () => folder.resolve({ created: true, path: 'archive', nodeId: 'local', vault: 'work' }))
-      await waitForCondition(() => harness.logs.actions.some((event) => event.actionId === 'rename'))
-      assert.deepEqual(harness.logs.actions.find((event) => event.actionId === 'rename')?.input, {
+      await waitForCondition(() => harness.calls('rename').length > 0)
+      assert.deepEqual(harness.calls('rename')[0]?.input, {
         vault: 'work', path: 'inbox/2026-04/20260412-1030-idea.md', newPath: 'archive/20260412-1030-idea.md',
       })
     })
