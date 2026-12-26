@@ -3,26 +3,26 @@ import assert from 'node:assert/strict'
 import { collaboration as pluginId, loadCollaborationClient } from './collaboration-fixture.js'
 import { act, type ComponentType } from 'react'
 import { beforeAll, beforeEach, test } from 'vitest'
-import type { AskSpec, TimelineRendererProps, ToolViewProps } from '@helmx/protocol/browser'
+import type { AskSpec, TimelineRendererProps, ToolDetailProps } from '@helmx/protocol/browser'
 import { createBuiltinHostHarness } from './helpers/builtin-clients.js'
 import { actClick, buttonByText, ensureHappyDom, resetHappyDom } from './helpers/dom-harness.js'
 import { deferred, makeConversation, makeConversationDetail } from './helpers/fixtures.js'
 
 ensureHappyDom()
-let Work: ComponentType<ToolViewProps>
+let Detail: ComponentType<ToolDetailProps>
 let Message: ComponentType<TimelineRendererProps>
 beforeAll(async () => {
   const timeline = await loadCollaborationClient('timeline.tsx')
-  Work = timeline.DispatchRow as typeof Work
+  Detail = timeline.CollaborationToolDetail as typeof Detail
   Message = timeline.CollaborationMessage as typeof Message
 })
 beforeEach(() => resetHappyDom())
-const props = { conversationId: 1, callId: 't1', status: 'done' as const }
+const props = { conversationId: 1, callId: 't1', status: 'done' as const, onClose() {} }
 const identity = { sourceConversationId: 1, targetConversationId: 2, dispatchId: '1'.repeat(32) }
 const request = { ...identity, renderer: 'collaboration:dispatch' }
 const blocker = { ...identity, recipientConversationId: 1, kind: 'blocked', reportId: 'b'.repeat(32), delivery: 'delivered', summary: 'Missing test device', entryId: 17 }
 const result = { ...blocker, kind: 'result', reportId: 'a'.repeat(32), entryId: 26, summary: 'Passed on tablet' }
-const dispatch = { ...identity, submissionId: 21, turnEnded: false, independent: true, text: 'Check release', status: 'pending', reports: [] as (typeof blocker & { automaticAsk?: true })[] }
+const dispatch = { ...identity, submissionId: 21, turnEnded: false, independent: true, text: 'Check release', status: 'pending', reports: [] as (typeof blocker & { automaticAsk?: true; scope?: { pluginId: string; id: string } })[] }
 const second = { ...dispatch, submissionId: 23, dispatchId: '2'.repeat(32), text: 'Verify billing' }
 const input = (meta: typeof request & { scope?: { pluginId: string; id: string } }, id = 1) => ({ id, kind: 'helmx.input', data: { id: `collaboration:dispatch:${meta.dispatchId}`, origin: 'agent', meta } })
 
@@ -65,51 +65,45 @@ function fixture(canCompare = false) {
   return { ...h, state, revise, remove, group }
 }
 
-test('work updates from the assigned conversation and the matching dispatch, with separate source and detail actions', async () => {
+test('dispatch detail closes before comparison and source navigation, independent of later work and delivery', async () => {
   const h = fixture(true)
   const scope = { pluginId: 'test:groups', id: 'team' }
   await h.group(scope)
-  h.port.loadConversationDetail = async () => assert.fail('No history query is necessary for dispatch status')
   h.state.task = { ...dispatch, scope }
-  let opened = false
-  const detail = { label: 'Tool details', onOpen() { opened = true } }
-  await h.withMount(<Work {...props} toolName="collaboration_dispatch" presentationMeta={{ ...request, scope }} detail={detail} />, async ({ container }) => {
-    await h.updateConversation(makeConversation(2, { status: 'working', runSubmissionId: 21, lastEntryId: 1, title: 'Tablet', doing: 'Running device tests' }))
-    assert.match(container.textContent!, /Tablet.*已委托.*Running device tests.*Check release.*进行中/)
-    assert.doesNotMatch(container.textContent!, /查看原文/)
-    await actClick(buttonByText(container, /已委托/))
-    await actClick(container.querySelector('[aria-label="Tool details"]'))
-    assert.ok(opened)
-    assert.deepEqual(h.logs.splitScreens, ['conversation:2'])
-    const live = { conversationId: 2, text: 'Three browsers passed', tools: [], updatedAt: 1 }
-    h.port.getConversationLive = id => id === 2 ? live : undefined
-    await h.updateConversation(makeConversation(2, { status: 'working', runSubmissionId: 21, lastEntryId: 1, doing: 'Running tests' }))
-    assert.match(container.textContent!, /Running tests/)
-    assert.doesNotMatch(container.textContent!, /Three browsers passed/)
+  const closedAt: number[] = []
+  const close = () => { closedAt.push(h.logs.splitScreens.length) }
+  await h.withMount(<Detail {...props} toolName="collaboration_dispatch" presentationMeta={{ ...request, scope }} onClose={close} />, async ({ container }) => {
+    await h.updateConversation(makeConversation(2, { status: 'working', runSubmissionId: 21, title: 'Tablet', doing: 'Running device tests' }))
+    assert.match(container.textContent!, /Tablet.*Check release/)
+    assert.doesNotMatch(container.textContent!, /Running device tests|进行中|等待回报|查看原文/)
+    await actClick(buttonByText(container, '打开会话 #2'))
+    const content = container.textContent
     h.state.task = { ...dispatch, scope, turnEnded: true }
     await h.revise()
-    for (const status of ['done', 'idle'] as const) {
-      await h.updateConversation(makeConversation(2, { status, lastEntryId: 1 }))
-      assert.match(container.textContent!, /本轮结束 · 等待回报/)
+    assert.equal(container.textContent, content)
+    for (const report of [blocker, result]) {
+      h.state.task = { ...dispatch, scope, status: report.kind, reports: [{ ...report, scope, delivery: 'pending' }] }
+      await h.revise()
+      assert.match(container.textContent!, /Check release/)
+      assert.doesNotMatch(container.textContent!, /待投递|遇到阻塞|已收到回报/)
+      await actClick(buttonByText(container, '查看原文'))
     }
-    assert.doesNotMatch(container.textContent!, /工作回报/)
-    h.state.task = { ...dispatch, scope, status: 'blocked', reports: [{ ...blocker, delivery: 'pending' }] }
-    await h.revise()
-    await h.updateConversation(makeConversation(2, { status: 'working', pendingAskCount: 1 }))
-    assert.match(container.textContent!, /Missing test device.*Check release.*遇到阻塞.*待投递/)
-    await actClick(buttonByText(container, '查看原文'))
-    h.state.task = { ...dispatch, scope, status: 'result', reports: [blocker, { ...result, delivery: 'pending' }] }
-    await h.revise()
-    assert.match(container.textContent!, /Passed on tablet.*Check release.*待投递/)
-    await actClick(buttonByText(container, '查看原文'))
     assert.deepEqual(h.logs.splitScreens, ['conversation:2', 'conversation:2?entry=17', 'conversation:2?entry=26'])
-    h.state.task = { ...dispatch, scope, status: 'result', reports: [blocker, result] }
-    await h.revise()
-    assert.match(container.textContent!, /已委托.*Check release.*已收到回报/)
-    assert.doesNotMatch(container.textContent!, /Passed on tablet|查看原文/)
+    assert.deepEqual(closedAt, [0, 1, 2])
     await h.remove(2)
-    assert.doesNotMatch(container.textContent!, /Passed on tablet|查看原文|Tablet/)
+    assert.doesNotMatch(container.textContent!, /查看原文|Tablet|Check release/)
+    assert.ok(!container.querySelector('button'))
   })
+})
+
+test('only successful calls can look up a dispatch or show navigation', async () => {
+  const h = fixture()
+  for (const outcome of [{ status: 'running' }, { status: 'unknown' }, { status: 'error' }, { isError: true }] as const) {
+    await h.withMount(<Detail {...props} {...outcome} toolName="collaboration_dispatch" presentationMeta={request} />, ({ container }) => {
+      assert.ok(!container.querySelector('button'))
+    })
+  }
+  assert.deepEqual(h.logs.actions, [])
 })
 
 test('incoming requests link to the sender, routed reports link to the reporting conversation and retain their own summary', async () => {
@@ -147,16 +141,19 @@ test('native, run_action and ACP reports verify the ledger before linking and ne
     const h = fixture()
     h.state.task = { ...dispatch, status: 'result', reports: [blocker, result] }
     const input = toolName.endsWith('action') ? { actionId: 'builtin:collaboration.report', input: { dispatchId: identity.dispatchId } } : { dispatchId: identity.dispatchId }
-    const row = { ...props, toolName, conversationId: 2, input, presentationMeta: toolName === 'collaboration_report' ? result : undefined, result: JSON.stringify(result) }
-    await h.withMount(<Work {...row} />, async ({ container, rerender }) => {
-      assert.match(container.textContent!, /Planning.*工作回报.*Passed on tablet.*已送达 #1/)
-      await actClick(buttonByText(container, /工作回报/))
+    const closedAt: number[] = []
+    const row = { ...props, toolName, conversationId: 2, input, onClose() { closedAt.push(h.logs.screens.length) }, presentationMeta: toolName === 'collaboration_report' ? result : undefined, result: JSON.stringify(result) }
+    await h.withMount(<Detail {...row} />, async ({ container, rerender }) => {
+      assert.match(container.textContent!, /Planning.*已送达 #1.*Passed on tablet/)
+      await actClick(buttonByText(container, '打开会话 #1'))
       await actClick(buttonByText(container, '查看原文'))
       assert.deepEqual(h.logs.screens, ['conversation:1', 'conversation:2?entry=26'])
-      await rerender(<Work {...row} conversationId={1} />)
+      assert.deepEqual(closedAt, [0, 1])
+      await rerender(<Detail {...row} input={{ actionId: 'builtin:collaboration.report', input: { dispatchId: second.dispatchId } }} />)
       assert.doesNotMatch(container.textContent!, /查看原文|Passed on tablet/)
-      await rerender(<Work {...row} status="error" result="Failed to deliver" />)
-      assert.match(container.textContent!, /Failed to deliver/)
+      await rerender(<Detail {...row} conversationId={1} />)
+      assert.doesNotMatch(container.textContent!, /查看原文|Passed on tablet/)
+      await rerender(<Detail {...row} status="error" result="Failed to deliver" />)
       assert.doesNotMatch(container.textContent!, /已送达|查看原文/)
       assert.deepEqual(h.logs.actions.map(a => a.actionId), ['dispatches'])
       assert.deepEqual(h.logs.submissions, [])
@@ -170,11 +167,11 @@ test('a pending or stored report does not imply that the original sender receive
     const receipt = { ...result, delivery }
     Reflect.deleteProperty(receipt, 'recipientConversationId')
     h.state.task = { ...dispatch, status: 'result', reports: [receipt] }
-    await h.withMount(<Work {...props} conversationId={2} toolName="collaboration_report" presentationMeta={receipt} />, async ({ container }) => {
-      assert.match(container.textContent!, /Release targets.*工作回报.*Passed on tablet/)
+    await h.withMount(<Detail {...props} conversationId={2} toolName="collaboration_report" presentationMeta={receipt} />, async ({ container }) => {
+      assert.match(container.textContent!, /Passed on tablet/)
       assert.match(container.textContent!, delivery === 'pending' ? /待投递/ : /已保存/)
       assert.doesNotMatch(container.textContent!, /→|Planning|已送达|已收到回报/)
-      assert.ok(!container.querySelector('[title="打开会话 #1"]'))
+      assert.doesNotMatch(container.textContent!, /打开会话 #1/)
     })
   }
 })
@@ -182,12 +179,12 @@ test('a pending or stored report does not imply that the original sender receive
 test('wrapped dispatch output is a lookup key only and cannot redirect across conversations or scopes', async () => {
   const h = fixture()
   const row = { ...props, toolName: 'run_action', presentationMeta: undefined, input: { actionId: 'builtin:collaboration.dispatch', input: { targetConversationId: 2 } } }
-  await h.withMount(<Work {...row} result={JSON.stringify(identity)} />, async ({ container, rerender }) => {
-    await actClick(buttonByText(container, /已委托/))
+  await h.withMount(<Detail {...row} result={JSON.stringify(identity)} />, async ({ container, rerender }) => {
+    await actClick(buttonByText(container, '打开会话 #2'))
     assert.deepEqual(h.logs.screens, ['conversation:2'])
     await h.revise()
     for (const result of ['truncated', JSON.stringify({ ...identity, targetConversationId: 3 }), JSON.stringify({ ...identity, scope: { pluginId: 'scope', id: 'beta' } })]) {
-      await rerender(<Work {...row} result={result} />)
+      await rerender(<Detail {...row} result={result} />)
       assert.doesNotMatch(container.textContent!, /已委托|Check release|Release targets/)
       assert.ok(!container.querySelector('button'))
     }
@@ -202,29 +199,28 @@ test('revision invalidates stale navigation until the scoped request and actual 
   await h.group(scope)
   h.state.task = scoped
   const row = { ...props, conversationId: 2, toolName: 'collaboration_report', presentationMeta: { ...routed, recipientConversationId: 1 } }
-  await h.withMount(<Work {...row} />, async ({ container, rerender }) => {
-    await actClick(buttonByText(container, /工作回报.*已送达 #3/))
+  await h.withMount(<Detail {...row} />, async ({ container, rerender }) => {
+    await actClick(buttonByText(container, '打开会话 #3'))
     assert.deepEqual(h.logs.screens, ['conversation:3'])
     await h.remove(3)
-    assert.match(container.textContent!, /工作回报.*已送达 #3/)
-    assert.ok(!container.querySelector('[title^="打开会话"]'))
+    assert.match(container.textContent!, /已送达 #3/)
+    assert.doesNotMatch(container.textContent!, /打开会话/)
     const delay = deferred<void>()
     h.state.delay = delay.promise
     await h.revise()
     assert.doesNotMatch(container.textContent!, /查看原文|Passed on tablet/)
     await act(async () => delay.resolve())
     assert.match(container.textContent!, /查看原文/)
-    await rerender(<Work {...row} presentationMeta={{ ...routed, scope: { ...scope, pluginId: 'wrong' } }} />)
+    await rerender(<Detail {...row} presentationMeta={{ ...routed, scope: { ...scope, pluginId: 'wrong' } }} />)
     assert.doesNotMatch(container.textContent!, /查看原文|Passed on tablet/)
   })
 })
-
 
 test('a direct request never displays the other conversation’s unrelated work', async () => {
   const h = fixture()
   const live = { conversationId: 2, text: 'Other private details', tools: [], updatedAt: 1 }
   h.port.getConversationLive = () => live
-  await h.withMount(<Work {...props} toolName="collaboration_dispatch" presentationMeta={request} />, async ({ container }) => {
+  await h.withMount(<Detail {...props} toolName="collaboration_dispatch" presentationMeta={request} />, async ({ container }) => {
     await h.updateConversation(makeConversation(2, { status: 'working', doing: 'Private task' }))
     assert.match(container.textContent!, /Check release/)
     assert.doesNotMatch(container.textContent!, /private details|Private task/)
@@ -239,7 +235,7 @@ for (const historical of [false, true]) {
     if (historical) h.state.task = { ...dispatch, status: 'result', reports: [result] }
     const row = historical
       ? <Message conversationId={1} entry={{ id: 3, kind: 'helmx.input', data: { id: `collaboration:report:${result.reportId}`, origin: 'agent', meta: { ...result, renderer: 'collaboration:report' } } }} />
-      : <Work {...props} toolName="collaboration_dispatch" presentationMeta={request} />
+      : <Detail {...props} toolName="collaboration_dispatch" presentationMeta={request} />
     await h.withMount(row, async ({ container }) => {
       const content = container.textContent
       assert.match(content!, historical ? /Passed on tablet/ : /Check release/)
@@ -259,19 +255,19 @@ test('replayed requests, report and receipt share one query, ignore unrelated re
     subscriptions++
     return () => { subscriptions-- }
   }
-  const outgoing = <Work {...props} toolName="collaboration_dispatch" presentationMeta={request} />
+  const outgoing = <Detail {...props} toolName="collaboration_dispatch" presentationMeta={request} />
   const incoming = <Message conversationId={2} entry={input(request)} />
   await h.withMount(<>{outgoing}{outgoing}{incoming}</>, async ({ container, rerender }) => {
     assert.equal(h.logs.actions.length, 1)
-    assert.match(container.textContent!, /已委托.*等待回报/)
+    assert.match(container.textContent!, /Check release.*收到委托/)
     h.state.task = { ...dispatch, status: 'result', reports: [result] }
     await h.revise()
     assert.equal(h.logs.actions.length, 2)
     assert.equal(subscriptions, 0)
-    const report = <Work {...props} conversationId={2} toolName="collaboration_report" presentationMeta={result} />
+    const report = <Detail {...props} conversationId={2} toolName="collaboration_report" presentationMeta={result} />
     await rerender(<>{outgoing}{report}{incoming}</>)
     assert.equal(h.logs.actions.length, 2)
-    assert.match(container.textContent!, /Check release.*已收到回报.*Passed on tablet.*已送达 #1/)
+    assert.match(container.textContent!, /Check release.*已送达 #1.*Passed on tablet.*收到委托/)
     for (const id of ['', second.dispatchId, '', 'a'.repeat(32)]) await h.revise(id)
     assert.equal(h.logs.actions.length, 2)
     assert.equal(subscriptions, 0)
@@ -287,7 +283,7 @@ test('replayed requests, report and receipt share one query, ignore unrelated re
   })
 })
 
-test('only the verified latest independent request gets progress and its current question, even on the same target', async () => {
+test('only the current verified dispatch offers question navigation and releases it when the detail closes', async () => {
   const h = fixture()
   const meta = { ...request, dispatchId: second.dispatchId }
   await h.group({ pluginId: 'test:scope', id: 'elsewhere' }, [])
@@ -296,26 +292,39 @@ test('only the verified latest independent request gets progress and its current
   const question: AskSpec = { conversationId: 2, title: 'Which plan?', kind: 'question', ownerPluginId: 'core:ask_user', id: 'q', createdAt: 10, status: 'pending', inputSchema: {}, initialValues: {} }
   const asks = [question]
   h.port.getConversationPendingAsks = () => asks
+  const events: unknown[] = []
+  h.port.openTarget = (target, options) => { events.push({ target, options }) }
+  const close = () => { events.push('closed') }
+  let subscriptions = 0
+  h.port.subscribeConversationDetail = h.port.subscribeConversationLive = () => assert.fail('Do not subscribe to conversation content')
+  h.port.subscribeConversationPendingAsks = () => {
+    subscriptions++
+    return () => { subscriptions-- }
+  }
   const working = makeConversation(2, { lastEntryId: 3, runSubmissionId: 23, runStartedAt: 5, status: 'working', doing: 'Checking invoices' })
   const blocked = { ...working, status: 'blocked' as const, pendingAskCount: 1, pendingAskSince: 10 }
   await h.withMount(<>
-    <section><Work {...props} toolName="collaboration_dispatch" presentationMeta={request} /></section>
-    <section><Work {...props} toolName="collaboration_dispatch" presentationMeta={meta} /></section>
+    <section><Detail {...props} toolName="collaboration_dispatch" presentationMeta={request} /></section>
+    <section><Detail {...props} toolName="collaboration_dispatch" presentationMeta={meta} onClose={close} /></section>
   </>, async ({ container }) => {
-    const [old, current] = container.querySelectorAll('section')
+    const [old, current] = container.children
     await h.updateConversation(working)
-    assert.match(current!.textContent!, /Checking invoices.*Verify billing.*进行中/)
-    assert.match(old!.textContent!, /Check release.*等待回报/)
+    assert.match(current!.textContent!, /Verify billing/)
+    assert.doesNotMatch(container.textContent!, /Checking invoices|进行中|等待回报/)
+    assert.match(old!.textContent!, /Check release/)
     await h.updateConversation(blocked)
-    assert.match(current!.textContent!, /Which plan\?.*前往回答/)
+    assert.match(current!.textContent!, /Which plan\?/)
     await actClick(buttonByText(current!, /前往回答/))
-    assert.deepEqual(h.logs.screens, ['conversation:2'])
+    assert.deepEqual(events, ['closed', { target: 'conversation:2', options: { askId: 'q' } }])
     assert.doesNotMatch(old!.textContent!, /Checking invoices|Which plan|等待答复|进行中/)
     assert.ok(!old!.querySelector('[data-tone]'))
     const approval = [{ ...question, kind: 'approval' as const, ownerPluginId: 'builtin:workflow', title: 'Separate job' }]
     h.port.getConversationPendingAsks = () => approval
     await h.updateConversation({ ...blocked })
     assert.doesNotMatch(current!.textContent!, /Which plan|Separate job|前往审批|前往回答/)
+    h.port.getConversationPendingAsks = () => [{ ...question, createdAt: 4 }]
+    await h.updateConversation({ ...blocked })
+    assert.doesNotMatch(current!.textContent!, /Which plan|前往回答/)
     h.port.getConversationPendingAsks = () => asks
     // A paged or stale detail that still ends in this input is not proof of the active run.
     for (const runSubmissionId of [undefined, 77]) {
@@ -323,14 +332,21 @@ test('only the verified latest independent request gets progress and its current
       assert.doesNotMatch(container.textContent!, /Which plan|等待答复|进行中|前往回答/)
       assert.ok(!container.querySelector('[data-tone]'))
     }
-    await h.updateConversation(working)
+    await h.updateConversation(blocked)
+    assert.match(current!.textContent!, /Which plan/)
+    assert.ok(subscriptions > 0)
     await h.group(null)
+    assert.equal(subscriptions, 0)
+    assert.doesNotMatch(container.textContent!, /Which plan|前往回答/)
+    await h.group({ pluginId: 'test:scope', id: 'elsewhere' }, [])
+    assert.ok(subscriptions > 0)
     assert.doesNotMatch(container.textContent!, /Checking invoices|进行中/)
     assert.equal(h.logs.actions.length, 2)
     await h.revise(second.dispatchId)
     assert.equal(h.logs.actions.length, 3)
     assert.equal(h.logs.actions.at(-1)?.input.dispatchId, second.dispatchId)
   })
+  assert.equal(subscriptions, 0)
 })
 
 test('an answered automatic blocker remains a historical report and closing the request ends monitoring', async () => {
@@ -339,18 +355,21 @@ test('an answered automatic blocker remains a historical report and closing the 
   const auto = { ...blocker, automaticAsk: true as const }
   h.state.task = { ...dispatch, status: 'blocked', reports: [auto] }
   const entry = { id: 4, kind: 'helmx.input', data: { id: `collaboration:report:${auto.reportId}`, origin: 'agent', meta: { ...auto, renderer: 'collaboration:report' } } }
-  await h.withMount(<><section><Work {...props} toolName="collaboration_dispatch" presentationMeta={request} /></section><Message entry={entry} conversationId={1} /></>, async ({ container }) => {
+  await h.withMount(<><section><Detail {...props} toolName="collaboration_dispatch" presentationMeta={request} /></section><Message entry={entry} conversationId={1} /></>, async ({ container }) => {
     const row = container.querySelector('section')!
+    const ask: AskSpec = { conversationId: 2, title: 'Confirm release', kind: 'question', ownerPluginId: 'core:ask_user', id: 'q', createdAt: 5, status: 'pending', inputSchema: {}, initialValues: {} }
+    h.port.getConversationPendingAsks = () => [ask]
     await h.updateConversation(makeConversation(2, { status: 'blocked', runSubmissionId: 21, lastEntryId: 1, runStartedAt: 3, pendingAskCount: 1, pendingAskSince: 5 }))
-    assert.match(row.textContent!, /等待答复/)
+    assert.match(row.textContent!, /Confirm release/)
+    assert.ok(buttonByText(row, '前往回答'))
     await h.updateConversation(makeConversation(2, { status: 'working', runSubmissionId: 21, lastEntryId: 1, doing: 'Testing again' }))
-    assert.match(row.textContent!, /Testing again.*进行中/)
+    assert.doesNotMatch(row.textContent!, /Testing again|进行中|前往回答|Confirm release/)
     h.state.task = { ...h.state.task, status: 'pending' }
     await h.revise()
     assert.doesNotMatch(row.textContent!, /阻塞|Missing test device|等待答复/)
     h.state.task = { ...h.state.task, status: 'closed' }
     await h.revise()
-    assert.match(row.textContent!, /Check release.*已结束/)
+    assert.match(row.textContent!, /Check release/)
     assert.doesNotMatch(row.textContent!, /Testing again|查看原文|收到回报/)
     assert.match(container.textContent!, /会话 #2 发起了答复请求。.*阻塞回报.*查看原文/)
     assert.ok(!container.querySelector('[data-tone]'))
@@ -368,8 +387,8 @@ test('a changed directory, lost identity or outdated response cannot restore a s
   h.port.getAuthenticated = () => authenticated
   h.port.subscribeAuthenticated = fn => { listeners.add(fn); return () => { listeners.delete(fn) } }
   const auth = (value: boolean) => act(async () => { authenticated = value; listeners.forEach(fn => fn()) })
-  await h.withMount(<Work {...props} toolName="collaboration_dispatch" presentationMeta={{ ...request, scope }} />, async ({ container }) => {
-    assert.match(container.textContent!, /Passed on tablet.*Check release.*已送达 #3/)
+  await h.withMount(<Detail {...props} toolName="collaboration_dispatch" presentationMeta={{ ...request, scope }} />, async ({ container }) => {
+    assert.match(container.textContent!, /查看原文.*Check release/)
     assert.doesNotMatch(container.textContent!, /已收到回报/)
     await h.group(scope, [1, 3])
     assert.doesNotMatch(container.textContent!, /查看原文|Passed on tablet|Release targets/)
@@ -384,7 +403,7 @@ test('a changed directory, lost identity or outdated response cannot restore a s
     h.state.task = { ...dispatch, scope, status: 'closed' }
     await auth(true)
     await act(async () => delayed.resolve())
-    assert.match(container.textContent!, /已结束/)
+    assert.match(container.textContent!, /Check release/)
     assert.doesNotMatch(container.textContent!, /查看原文|Passed on tablet/)
     await auth(false)
     assert.doesNotMatch(container.textContent!, /Check release|Release targets/)
@@ -395,12 +414,13 @@ test('a changed directory, lost identity or outdated response cannot restore a s
 test('direct requests across scopes never expose live work when the directory goes away', async () => {
   const h = fixture()
   h.state.task = { ...dispatch, independent: false }
+  h.port.subscribeConversationPendingAsks = () => assert.fail('A cross-project dispatch cannot observe questions')
   await h.group({ pluginId: 'test:scope', id: 'target' }, [2])
-  await h.withMount(<Work {...props} toolName="collaboration_dispatch" presentationMeta={request} />, async ({ container }) => {
-    await h.updateConversation(makeConversation(2, { status: 'working', runSubmissionId: 21, lastEntryId: 1, doing: 'Other project' }))
-    assert.match(container.textContent!, /等待回报/)
+  await h.withMount(<Detail {...props} toolName="collaboration_dispatch" presentationMeta={request} />, async ({ container }) => {
+    await h.updateConversation(makeConversation(2, { status: 'blocked', runSubmissionId: 21, runStartedAt: 5, pendingAskCount: 1, doing: 'Other project' }))
+    assert.match(container.textContent!, /Check release/)
     await h.group(null)
-    assert.match(container.textContent!, /Check release.*等待回报/)
+    assert.match(container.textContent!, /Check release/)
     assert.doesNotMatch(container.textContent!, /Other project|进行中/)
     assert.ok(!container.querySelector('[data-tone]'))
   })
@@ -408,7 +428,7 @@ test('direct requests across scopes never expose live work when the directory go
 
 test('a failed shared refresh drops old links and a retry updates all copies without accepting late responses', async () => {
   const h = fixture()
-  const row = <Work {...props} toolName="collaboration_dispatch" presentationMeta={request} />
+  const row = <Detail {...props} toolName="collaboration_dispatch" presentationMeta={request} />
   await h.withMount(<>{row}{row}</>, async ({ container }) => {
     const stale = deferred<void>()
     h.state.delay = stale.promise
@@ -419,12 +439,12 @@ test('a failed shared refresh drops old links and a retry updates all copies wit
     await act(async () => failed.reject(new Error('Lookup failed')))
     assert.match(container.textContent!, /Lookup failed/)
     assert.doesNotMatch(container.textContent!, /Check release/)
-    assert.ok(!container.querySelector('[title^="打开会话"]'))
+    assert.doesNotMatch(container.textContent!, /打开会话/)
     h.state.delay = undefined
-    h.state.task = { ...dispatch, status: 'closed' }
+    h.state.task = { ...dispatch, status: 'closed', text: 'Updated request' }
     await actClick(buttonByText(container, '重试'))
     await act(async () => stale.resolve())
-    assert.equal(container.textContent!.match(/已结束/g)?.length, 2)
+    assert.equal(container.textContent!.match(/Updated request/g)?.length, 2)
     assert.equal(h.logs.actions.length, 4)
   })
 })

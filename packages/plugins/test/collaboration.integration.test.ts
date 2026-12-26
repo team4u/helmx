@@ -105,9 +105,20 @@ test('停用项目后，独立会话仍可提议讨论、跟进、委托回报�
   const proposal = await call<DiscussionDestination>('suggest_discussion', {
     conversationId: source, suggestions: [{ title: 'Build settings', draft: 'Which profiles?', targetConversationId: target }],
   }, source)
-  const followUpViews = plugins.listUi().flatMap(view =>
-    view.pluginId === work && view.surface === 'tool.view' && isJsonObject(view.spec) && view.spec.placement === 'after-answer' ? [view.spec.actionId] : [])
-  assert.deepEqual(followUpViews, ['suggest_discussion'])
+  const ui = plugins.listUi().filter(view => view.pluginId === work)
+  const toolsByAction = ui.flatMap(view => view.surface === 'tool.view' && isJsonObject(view.spec) ? [view.spec] : [])
+  assert.deepEqual(toolsByAction.filter(view => view.placement === 'after-answer').map(view => view.actionId), ['suggest_discussion'])
+  for (const [action, en, zh] of [['dispatch', 'Delegate', '委托'], ['report', 'Report', '汇报']] as const) {
+    const view = toolsByAction.find(view => view.actionId === action)
+    assert.ok(view)
+    assert.deepEqual(view.toolNames, [`collaboration_${action}`])
+    assert.deepEqual(view.title, { en, 'zh-CN': zh })
+    assert.equal(view.foldable, true)
+    assert.equal(view.replaceRow, undefined)
+    assert.equal(view.client, undefined)
+    assert.deepEqual(view.detailClient, { module: 'timeline.tsx', export: 'CollaborationToolDetail' })
+    assert.ok(ui.some(item => item.surface === 'timeline.renderer' && isJsonObject(item.spec) && item.spec.id === action))
+  }
   assert.equal(proposal.scope, null)
   assert.equal(proposal.reference.provider, work)
   assert.equal(conversations.getConversation(target).completionSeq, 0)
