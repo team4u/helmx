@@ -5,7 +5,7 @@ import {
   EDIT_TOOL_RESULT_SCHEMA, KERNEL_TOOL_NAMES, KERNEL_TOOL_PRESENTATION_META_SCHEMAS, READ_TOOL_META_SCHEMA,
   READ_TOOL_TRUNCATION_SCHEMA, REQUEST_SCHEMAS, REQUEST_SCHEMA_PATTERNS, TOOL_DIFF_MAX_ROWS, TOOL_DIFF_MAX_ROW_CHARS,
   TOOL_PRESENTATION_META_MAX_BYTES, TOOL_PRESENTATION_META_MAX_DEPTH, TOOL_PRESENTATION_META_MAX_NODES, WRITE_TOOL_META_SCHEMA,
-  assertBoundedPresentationMeta, assertJsonSafe, assertSchemaCompilable, validateEditToolResult, validateOrThrow,
+  s, assertBoundedPresentationMeta, assertJsonSafe, assertSchemaCompilable, validateEditToolResult, validateOrThrow,
   type EditToolResult, type KernelToolName,
 } from '../src/index.js'
 import { assertHelmxError, defProp } from './helpers/assert.js'
@@ -274,7 +274,7 @@ test('kernel builtin tool presentationMeta schemas and KERNEL_TOOL_NAMES stay al
   assert.deepEqual(KERNEL_TOOL_PRESENTATION_META_SCHEMAS, {
     read: READ_TOOL_META_SCHEMA, write: WRITE_TOOL_META_SCHEMA, edit: EDIT_TOOL_RESULT_SCHEMA,
     bash: BASH_TOOL_META_SCHEMA, register_artifact: ARTIFACT_REGISTER_META_SCHEMA,
-    read_artifact: ARTIFACT_READ_META_SCHEMA, ask_user: ASK_USER_TOOL_META_SCHEMA,
+    read_artifact: ARTIFACT_READ_META_SCHEMA, ask_user: ASK_USER_TOOL_META_SCHEMA, run_action: s.anyObject(),
   })
 
   const schemaCases: Array<[Record<string, unknown>, unknown[], unknown[]]> = [

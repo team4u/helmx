@@ -1,22 +1,19 @@
-/**
- * Kernel tool factory: `run_action` meta-tool.
- *
- * `subagent` / `SubagentWorkflow` moved to the `builtin:workflow` plugin and `cleanup_worktree` to `builtin:worktree`
- * (`ctx.tool` declarations); the kernel retains only plugin-agnostic foundational meta-tools.
- */
-import { defineTool, type ToolRegistration } from '@earendil-works/pi-durable'
+/** Native discovery, inspection and invocation of registered actions. */
+import { defineTool, type ToolRegistration, type ToolExecutionResult } from '@earendil-works/pi-durable'
 import { bool, obj, opt, str, unsafe } from '@earendil-works/pi-schema'
 import {
-  CONVERSATION_ACTION_GUARD_CAPABILITY_ID, matchesConversationScope, safeResultText,
+  CONVERSATION_ACTION_GUARD_CAPABILITY_ID, matchesConversationScope,
   type ActionManifest, type ConversationActionGuardCapability, type ConversationSummary,
 } from '@helmx/protocol'
 import type { PluginHost } from '../plugins/index.js'
 import { compactActionSignature } from './action-prompts.js'
+import { actionToolResult, type ActionToolResultOptions } from './tools/tool-result-contract.js'
 import { toolTextError } from './tools/tool-target.js'
 
 type ActionHost = Pick<PluginHost, 'invokeAction' | 'listActions'> & Partial<Pick<PluginHost, 'prepareAction' | 'consumeCapability'>>
 interface ActionToolDeps {
   getPluginHost(): ActionHost | undefined
+  actionPresentation(qualifiedId: string): ActionToolResultOptions | undefined
   getConversation(id: number): ConversationSummary
   redact(text: string): string
 }
@@ -79,7 +76,7 @@ const runActionParameters = obj({
 })
 
 /** `run_action` meta-tool: discover (`discover`), inspect (`describe`), or invoke plugin/core actions on demand. */
-export function createRunActionTool({ getPluginHost, getConversation, redact }: ActionToolDeps): ToolRegistration<typeof runActionParameters> {
+export function createRunActionTool({ getPluginHost, getConversation, redact, actionPresentation }: ActionToolDeps): ToolRegistration<typeof runActionParameters> {
   return defineTool({
     name: 'run_action',
     description:
@@ -138,8 +135,10 @@ export function createRunActionTool({ getPluginHost, getConversation, redact }: 
             provider.impl?.assertActionAllowed?.({ conversationId, pluginId, actionId, idempotent, surface: 'run_action' })
           }
         }
+        // Capture the projection before the call. A plugin can reload as soon as the action settles.
+        const presentation = actionPresentation(qualified)
         const result = await host.invokeAction(pluginId, actionId, input, caller, { surface: 'run_action' })
-        return success(safeResultText(result, redact))
+        return actionToolResult(result, input, redact, presentation) as ToolExecutionResult
       } catch (error) {
         return fail(error instanceof Error ? error.message : String(error))
       }

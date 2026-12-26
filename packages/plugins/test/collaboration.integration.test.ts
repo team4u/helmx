@@ -41,6 +41,30 @@ async function fixture(t: TestContext) {
   return { kernel, conversations, plugins, faux, source, target, project, call, follow, dispatch, report }
 }
 
+test('run_action 复用动作工具的展示投影，保留原始动作结果并校验元数据', async t => {
+  const { conversations, plugins, faux, source } = await fixture(t)
+  await plugins.register({ id: 'test:line', definePlugin(ctx) {
+    ctx.action<{ caption: string }, { model: string }>({
+      id: 'resolve', description: 'Resolve the launch model', exposeAsTool: { name: 'test_resolve', formatOutput: () => 'alias output' },
+      inputSchema: { type: 'object', properties: { caption: { type: 'string' } }, required: ['caption'] },
+      outputSchema: { type: 'object', properties: { model: { type: 'string' } }, required: ['model'] },
+      presentationMetaSchema: { type: 'object', properties: { label: { type: 'string' }, actual: { type: 'string' } }, required: ['label', 'actual'] },
+      projectPresentationMeta: (input, output) => ({ label: input.caption || false, actual: output.model }),
+      handler: () => ({ model: 'faux/faux-1' }),
+    })
+  } })
+  const invoke = (caption: string) => fauxToolMsg('run_action', { actionId: 'test:line.resolve', input: { caption } })
+  faux.setResponses([invoke('Inspect'), invoke(''), fauxAssistantMessage('Checked')])
+  await conversations.submitInput(source, 'Check projection')
+  await conversations.waitForIdle(source)
+  const results = (await conversations.getConversationDetail(source)).entries.filter(entry => entry.kind === 'pi.tool-result')
+    .map(entry => entry.model?.[0] as { details?: unknown; content: unknown; isError?: boolean })
+  assert.deepEqual(results[0]?.details, { label: 'Inspect', actual: 'faux/faux-1' })
+  assert.match(JSON.stringify(results[0]!.content), /faux\/faux-1/)
+  assert.equal(results[1]?.isError, true)
+  assert.equal(results[1]?.details, undefined)
+})
+
 test('委托首轮使用临时模型、目标会话附件和引用，轮次结束后恢复建会话配置', async t => {
   const turns: string[][] = []
   const reference = { provider: 'test:brief', id: 'spec', label: 'Specification' }
