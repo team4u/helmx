@@ -40,11 +40,14 @@ const CANDIDATE_SCRIPT = [
   "ws.on('error',()=>{if(mode==='exit'){try{process.exit(0)}catch{}}else ctlReady.then(()=>send({type:'helmx-node.ready',pid:process.pid,instanceId:id,state:'starting'}));});",
   "if(mode==='starting'||mode==='exit')setTimeout(()=>ctlReady.then(()=>{send({type:'helmx-node.ready',pid:process.pid,instanceId:id,state:'starting'});if(mode==='exit')process.exit(0);}),30);",
   "let act=false;process.on('message',m=>{if(!m||m.type!=='helmx-node.activate')return;if(m.pid!==process.pid||m.attemptId!==att)return send({type:'helmx-node.activate-rejected',attemptId:m.attemptId,reason:'context mismatch'});if(mode==='no-ack'||mode==='vanish')return;act=true;send({type:'helmx-node.activated',attemptId:m.attemptId});try{if(process.connected)process.disconnect()}catch{}});",
-  "process.on('disconnect',()=>{if(!act&&mode!=='no-ack'&&mode!=='vanish')process.exit(0);});",
+  "process.on('disconnect',()=>{",
+  "  if(mode==='vanish')require('node:fs').writeFileSync(__filename+'.disconnected','');",
+  "  else if(!act&&mode!=='no-ack')process.exit(0);",
+  "});",
 ].join('\n');
 
 async function prepareWithFixture(opts: {
-  dir: string; hubUrl: string; mode: string; oldRecord?: HandoffPidRecord; activateAckTimeoutMs?: number; bindControl?: boolean;
+  dir: string; hubUrl: string; mode: 'candidate' | 'no-ack' | 'vanish' | 'starting' | 'exit'; oldRecord?: HandoffPidRecord; activateAckTimeoutMs?: number; bindControl?: boolean;
 }) {
   const scriptPath = path.join(opts.dir, 'candidate-fixture.cjs');
   await fs.writeFile(scriptPath, CANDIDATE_SCRIPT, 'utf8');
@@ -99,73 +102,59 @@ async function waitForTrackedDaemon(launcher: Launcher, dir: string): Promise<Ha
 }
 
 describe('node-upgrade-handoff', { concurrent: true }, () => {
-  it('prepareNodeReplacement: real IPC ready -> activate -> activated writes new pid on commit', async (t) => {
-    const dir = useTempDir(t, 'helmx-handoff-ok-');
-    const hub = await openTokenHub(t, { expectedToken: 'cand:s' });
-    const oldRecord: HandoffPidRecord = { pid: process.pid, instanceId: 'a'.repeat(32), endpoint: '/tmp/old.sock' };
-    const { replacement, store, error } = await prepareWithFixture({ dir, hubUrl: hub.url, mode: 'candidate', oldRecord });
-    assert.ok(replacement !== undefined, error?.message);
-    t.onTestFinished(() => replacement.abort().catch(() => undefined));
-    assert.ok(replacement.pid > 0 && realIsAlive(replacement.pid) && store.get()?.pid === process.pid);
-
-    await replacement.commit();
-    assert.ok(store.get()?.pid === replacement.pid && store.get()?.instanceId !== oldRecord.instanceId && realIsAlive(replacement.pid));
-    process.kill(replacement.pid, 'SIGKILL');
-    await waitFor(() => !realIsAlive(replacement.pid), 5_000, 'candidate exits');
+  it.for(['starting', 'exit'] as const)('rejects %s candidate without leaving a control socket', async (mode, t) => {
+    const dir = useTempDir(t, `helmx-handoff-${mode}-`);
+    const { replacement, error } = await prepareWithFixture({
+      dir, hubUrl: 'http://127.0.0.1:1', mode, bindControl: mode === 'starting',
+      oldRecord: mode === 'starting' ? { pid: 424242, instanceId: 'b'.repeat(32), endpoint: path.join(dir, 'old2.sock') } : undefined,
+    });
+    assert.equal(replacement, undefined);
+    assert.ok(error);
+    if (mode === 'starting') assert.match(error.message, /starting|registered/);
+    if (process.platform !== 'win32') assert.deepEqual((await fs.readdir(dir)).filter(n => n.endsWith('.sock')), []);
   });
 
-  it('prepareNodeReplacement rejects unready/exiting candidates and leaves no orphan control socket', async (t) => {
-    const dir1 = useTempDir(t, 'helmx-handoff-starting-');
-    const r1 = await prepareWithFixture({ dir: dir1, hubUrl: 'http://127.0.0.1:1', mode: 'starting', oldRecord: { pid: 424242, instanceId: 'b'.repeat(32), endpoint: '/tmp/old2.sock' }, bindControl: true });
-    assert.equal(r1.replacement, undefined);
-    assert.match(r1.error?.message ?? '', /starting|registered/);
-    if (process.platform !== 'win32') assert.deepEqual((await fs.readdir(dir1)).filter((n) => n.endsWith('.sock')), []);
-
-    const dir2 = useTempDir(t, 'helmx-handoff-exit-');
-    const r2 = await prepareWithFixture({ dir: dir2, hubUrl: 'http://127.0.0.1:1', mode: 'exit' });
-    assert.ok(r2.replacement === undefined && r2.error !== undefined);
-  });
-
-  it('prepareNodeReplacement throws UpgradeCommitUnconfirmedError on lost ACK without rollback or killing candidate', async (t) => {
-    const dir = useTempDir(t, 'helmx-handoff-noack-');
+  it.for([
+    { action: 'commit', mode: 'candidate', nonce: 'a', endpoint: 'old.sock' },
+    { action: 'lost ACK', mode: 'no-ack', nonce: 'c', endpoint: 'old3.sock', activateAckTimeoutMs: 400 },
+    { action: 'IPC disconnected', mode: 'vanish', nonce: 'e', endpoint: 'old5.sock', activateAckTimeoutMs: 1_500 },
+    { action: 'abort', mode: 'candidate', nonce: 'd', endpoint: 'old4.sock' },
+  ] as const)('real candidate IPC and PID ownership on $action', async (scenario, t) => {
+    const { action, nonce, endpoint } = scenario;
+    const dir = useTempDir(t, `helmx-handoff-${nonce}-`);
     const hub = await openTokenHub(t, { expectedToken: 'cand:s' });
-    const { replacement, store, error } = await prepareWithFixture({ dir, hubUrl: hub.url, mode: 'no-ack', oldRecord: { pid: process.pid, instanceId: 'c'.repeat(32), endpoint: '/tmp/old3.sock' }, activateAckTimeoutMs: 400 });
-    assert.ok(replacement !== undefined, error?.message);
-    await assert.rejects(() => replacement.commit(), (caught: unknown) => {
-      for (let cur: unknown = caught, d = 0; d < 8 && cur != null; d += 1, cur = (cur as { cause?: unknown }).cause) {
-        if (cur instanceof UpgradeCommitUnconfirmedError) return true;
+    const oldRecord = { pid: process.pid, instanceId: nonce.repeat(32), endpoint: path.join(dir, endpoint) };
+    const { replacement, store, error } = await prepareWithFixture({ ...scenario, dir, oldRecord, hubUrl: hub.url, bindControl: action === 'abort' });
+    assert.ok(replacement, error?.message);
+    const { pid } = replacement;
+    const alive = () => realIsAlive(pid);
+    assert.ok(pid > 0 && alive());
+    assert.deepEqual(store.get(), oldRecord);
+    const checkSockets = async (count: number) => {
+      if (process.platform !== 'win32') assert.equal((await fs.readdir(dir)).filter(n => n.endsWith('.sock')).length, count);
+    };
+    try {
+      if (action === 'commit' || action === 'lost ACK') {
+        if (action === 'commit') await replacement.commit();
+        else await assert.rejects(replacement.commit(), UpgradeCommitUnconfirmedError);
+        assert.ok(alive() && store.get()?.pid === pid && store.get()?.instanceId !== oldRecord.instanceId);
+        await assert.rejects(replacement.abort(), /refusing abort|was sent/);
+      } else {
+        if (action === 'IPC disconnected') {
+          const marker = path.join(dir, 'candidate-fixture.cjs.disconnected');
+          await waitFor(() => fs.access(marker).then(() => true, () => false), 5_000, 'candidate disconnected IPC');
+          await assert.rejects(replacement.commit(), (e: Error) =>
+            !(e instanceof UpgradeCommitUnconfirmedError) && /activate not sent|rolling back safely|not ready to commit/.test(e.message));
+        } else await checkSockets(1);
+        await replacement.abort();
+        await waitFor(() => !alive(), 5_000, 'safe rollback kills candidate');
+        await checkSockets(0);
+        assert.deepEqual(store.get(), oldRecord);
       }
-      return false;
-    });
-    assert.ok(store.get()?.pid === replacement.pid && realIsAlive(replacement.pid));
-    await assert.rejects(() => replacement.abort(), /refusing abort|was sent/);
-    process.kill(replacement.pid, 'SIGKILL');
-    await waitFor(() => !realIsAlive(replacement.pid), 5_000, 'candidate exits');
-  });
-
-  it('prepareNodeReplacement rolls back safely on IPC disconnect before activate and on explicit abort', async (t) => {
-    const hub = await openTokenHub(t, { expectedToken: 'cand:s' });
-    const dirV = useTempDir(t, 'helmx-handoff-vanish-');
-    const vanish = await prepareWithFixture({ dir: dirV, hubUrl: hub.url, mode: 'vanish', oldRecord: { pid: process.pid, instanceId: 'e'.repeat(32), endpoint: '/tmp/old5.sock' }, activateAckTimeoutMs: 1_500 });
-    assert.ok(vanish.replacement !== undefined && realIsAlive(vanish.replacement.pid), vanish.error?.message);
-    await new Promise((r) => setTimeout(r, 200));
-    await assert.rejects(() => vanish.replacement!.commit(), (caught: unknown) => {
-      assert.equal(caught instanceof UpgradeCommitUnconfirmedError, false);
-      assert.match(caught instanceof Error ? caught.message : String(caught), /activate not sent|rolling back safely|not ready to commit/);
-      return true;
-    });
-    await vanish.replacement.abort();
-    await waitFor(() => !realIsAlive(vanish.replacement!.pid), 5_000, 'safe rollback kills candidate');
-    assert.deepEqual([vanish.store.get()?.pid, vanish.store.get()?.instanceId], [process.pid, 'e'.repeat(32)]);
-
-    const dirA = useTempDir(t, 'helmx-handoff-abort-');
-    const aborted = await prepareWithFixture({ dir: dirA, hubUrl: hub.url, mode: 'candidate', oldRecord: { pid: process.pid, instanceId: 'd'.repeat(32), endpoint: '/tmp/old4.sock' }, bindControl: true });
-    assert.ok(aborted.replacement !== undefined, aborted.error?.message);
-    if (process.platform !== 'win32') assert.equal((await fs.readdir(dirA)).filter((n) => n.endsWith('.sock')).length, 1);
-    await aborted.replacement.abort();
-    await waitFor(() => !realIsAlive(aborted.replacement!.pid), 5_000, 'abort kills candidate');
-    if (process.platform !== 'win32') assert.deepEqual((await fs.readdir(dirA)).filter((n) => n.endsWith('.sock')), []);
-    assert.deepEqual([aborted.store.get()?.pid, aborted.store.get()?.instanceId], [process.pid, 'd'.repeat(32)]);
+    } finally {
+      if (alive()) process.kill(pid, 'SIGKILL');
+      await waitFor(() => !alive(), 5_000, 'candidate exits');
+    }
   });
 
   it('upgrade CLI: --check offline, no daemon in release mode, flag exclusivity, and USAGE/status version', async (t) => {
@@ -177,9 +166,9 @@ describe('node-upgrade-handoff', { concurrent: true }, () => {
     assert.match((await cliFail(['upgrade', '--data-dir', dir, '--json'], { installMode: 'release' })).message, /run helmx-node start/);
 
     for (const [args, pat] of [
-      [['upgrade', '--check', '--version', '1.2.3', '--data-dir', '/tmp/x', '--json'], /mutually exclusive/],
-      [['upgrade', '--check', '--force', '--data-dir', '/tmp/x', '--json'], /mutually exclusive/],
-      [['upgrade', '--no-such-flag', '--data-dir', '/tmp/x', '--json'], /unknown option/],
+      [['upgrade', '--check', '--version', '1.2.3', '--data-dir', dir, '--json'], /mutually exclusive/],
+      [['upgrade', '--check', '--force', '--data-dir', dir, '--json'], /mutually exclusive/],
+      [['upgrade', '--no-such-flag', '--data-dir', dir, '--json'], /unknown option/],
     ] as const) assert.match((await cliFail([...args])).message, pat);
 
     const help = await runCli(['--help']);
@@ -241,27 +230,21 @@ describe('node-upgrade-handoff', { concurrent: true }, () => {
     await waitFor(() => !realIsAlive(record.pid), 10_000, 'daemon exits');
   });
 
-  it('foreground launcher spawns/tracks daemon; SIGKILL leaves daemon alive, SIGTERM stops tracked daemon cleanly', async (t) => {
-    const dir1 = openDaemonDir(t, 'helmx-handoff-launcher-');
-    const hub1 = await openTokenHub(t, { expectedToken: 'upg-launch:s' });
-    await bindIdentityFromJoinToken(dir1, 'upg-launch:s', hub1.url);
-    const l1 = spawnLauncher(t, dir1, hub1.url);
-    const rec1 = await waitForTrackedDaemon(l1, dir1);
-    l1.child.kill('SIGKILL');
-    await waitFor(() => !realIsAlive(l1.child.pid ?? 0), 15_000, `launcher exits (${l1.stderr().trim()})`);
-    assert.ok(realIsAlive(rec1.pid));
-    assert.equal((await cliOk<{ outcome: string }>(['stop', '--data-dir', dir1, '--json'])).outcome, 'stopped');
-    await waitFor(() => !realIsAlive(rec1.pid), 15_000, 'daemon stops via control channel');
-
-    if (process.platform === 'win32') return;
-    const dir2 = openDaemonDir(t, 'helmx-ho-sigterm-');
-    const hub2 = await openTokenHub(t, { expectedToken: 'upg-sigterm:s' });
-    await bindIdentityFromJoinToken(dir2, 'upg-sigterm:s', hub2.url);
-    const l2 = spawnLauncher(t, dir2, hub2.url);
-    const rec2 = await waitForTrackedDaemon(l2, dir2);
-    l2.child.kill('SIGTERM');
-    await waitFor(() => !realIsAlive(l2.child.pid ?? 0), 15_000, `launcher exits (${l2.stderr().trim()})`);
-    await waitFor(() => !realIsAlive(rec2.pid), 15_000, `daemon stops via control channel (${l2.stderr().trim()})`);
+  it.for(['SIGKILL', 'SIGTERM'] as const)('foreground launcher tracks daemon through %s', async (signal, t) => {
+    if (signal === 'SIGTERM' && process.platform === 'win32') return t.skip('Windows lacks POSIX SIGTERM handling');
+    const dir = openDaemonDir(t, 'helmx-handoff-launcher-');
+    const expectedToken = signal === 'SIGKILL' ? 'upg-launch:s' : 'upg-sigterm:s';
+    const hub = await openTokenHub(t, { expectedToken });
+    await bindIdentityFromJoinToken(dir, expectedToken, hub.url);
+    const launcher = spawnLauncher(t, dir, hub.url);
+    const record = await waitForTrackedDaemon(launcher, dir);
+    launcher.child.kill(signal);
+    await waitFor(() => !realIsAlive(launcher.child.pid ?? 0), 15_000, `launcher exits (${launcher.stderr().trim()})`);
+    if (signal === 'SIGKILL') {
+      assert.ok(realIsAlive(record.pid));
+      assert.equal((await cliOk<{ outcome: string }>(['stop', '--data-dir', dir, '--json'])).outcome, 'stopped');
+    }
+    await waitFor(() => !realIsAlive(record.pid), 15_000, `daemon stops via control channel (${launcher.stderr().trim()})`);
   });
 
   it.for([

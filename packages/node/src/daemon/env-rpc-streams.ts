@@ -1,5 +1,5 @@
 /** Reverse streams live from admission through handshake and forwarding, including during drain. */
-import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
+import { destroyPipeChild, signalPipeChild, spawnPipeChild } from '@helmx/env-io/internal/pipe';
 import { once } from 'node:events';
 import net from 'node:net';
 import type { Duplex } from 'node:stream';
@@ -15,11 +15,6 @@ interface ActiveStream {
   detachable: boolean;
   close(): void;
   drain(): void;
-}
-
-function killDirectChild(child: ChildProcessWithoutNullStreams): void {
-  if (child.exitCode !== null || child.signalCode !== null) return;
-  try { child.kill('SIGTERM'); } catch { /* already exited */ }
 }
 
 /** The opener may ignore cancellation. Reclaim a late stream even after its id has been reused. */
@@ -84,7 +79,7 @@ export function createStreamHandlers(options: NodeEnvRpcServerOptions, lifecycle
     const tcp = pipe ? undefined : net.connect({ host: input.host, port: input.port });
     const controller = new AbortController();
     const { signal } = controller;
-    let child: ChildProcessWithoutNullStreams | undefined;
+    let child: ReturnType<typeof spawnPipeChild> | undefined;
     let duplex: Duplex | undefined;
     let graceTimer: NodeJS.Timeout | undefined;
     let failure: RpcEnvError | undefined;
@@ -97,12 +92,7 @@ export function createStreamHandlers(options: NodeEnvRpcServerOptions, lifecycle
       failure = error ?? { code: 'aborted', message: `${kind} aborted` };
       controller.abort(new Error(`${kind} aborted`));
       try { tcp?.destroy(); } catch { /* already destroyed */ }
-      if (child) {
-        if (!graceful) killDirectChild(child);
-        for (const stream of [child.stdin, child.stdout, child.stderr]) {
-          try { stream.destroy(); } catch { /* already closed */ }
-        }
-      }
+      if (child) destroyPipeChild(child, !graceful);
       if (!graceful) safeDestroyDuplex(duplex);
     }
     const stop = () => close();
@@ -112,7 +102,7 @@ export function createStreamHandlers(options: NodeEnvRpcServerOptions, lifecycle
       drain() {
         if (!detachable) return;
         if (!child) return stop();
-        killDirectChild(child);
+        signalPipeChild(child);
         if (graceMs === 0) stop();
         else graceTimer ??= setTimeout(stop, graceMs).unref();
       },
@@ -140,7 +130,7 @@ export function createStreamHandlers(options: NodeEnvRpcServerOptions, lifecycle
         // Only spawn after the Hub accepts the reverse stream and the generation is still current.
         const env = buildChildShellEnv(shellEnv, input.env, true, process.platform, { unsetEnv: input.unsetEnv });
         try {
-          child = spawn(input.command, input.args, { cwd: input.cwd, env, stdio: ['pipe', 'pipe', 'pipe'], detached: input.detached });
+          child = spawnPipeChild(input, env);
           await once(child, 'spawn', { signal });
         } catch (error) {
           if (!signal.aborted) {

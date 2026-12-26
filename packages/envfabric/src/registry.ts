@@ -7,6 +7,10 @@ import type { Duplex } from 'node:stream'
 import type { WebSocket as WsSocket } from 'ws'
 import type { BirpcReturn } from 'birpc'
 import {
+  DEFAULT_NODE_ID,
+  isValidNodeId,
+  errorMessageOf,
+  isJsonObject,
   omitUndefined,
   pickDefinedFields,
   HelmxError,
@@ -89,43 +93,26 @@ const isNonNegFinite = (v: unknown): v is number => typeof v === 'number' && Num
 const isFiniteNum = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v)
 
 export function sanitizeNodeHealth(raw: unknown): NodeHealthSnapshot | undefined {
-  if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) return undefined
-  const o = raw as Record<string, unknown>
-  const load = o['loadAvg']
-  if (
-    !isNonNegFinite(o['collectedAt']) || !isNonNegFinite(o['uptimeSec']) ||
-    !Array.isArray(load) || load.length !== 3 || !load.every(isFiniteNum) ||
-    !isNonNegFinite(o['memFreeBytes']) || !isNonNegFinite(o['memTotalBytes'])
-  ) {
-    return undefined
-  }
+  if (!isJsonObject(raw)) return undefined
+  const { collectedAt, uptimeSec, loadAvg, memFreeBytes, memTotalBytes, diskFreeBytes, diskTotalBytes } = raw
+  if (!isNonNegFinite(collectedAt) || !isNonNegFinite(uptimeSec) || !isNonNegFinite(memFreeBytes) || !isNonNegFinite(memTotalBytes)) return undefined
+  if (!Array.isArray(loadAvg) || loadAvg.length !== 3 || !loadAvg.every(isFiniteNum)) return undefined
   return {
-    collectedAt: o['collectedAt'],
-    uptimeSec: o['uptimeSec'],
-    loadAvg: [load[0]!, load[1]!, load[2]!],
-    memFreeBytes: o['memFreeBytes'],
-    memTotalBytes: o['memTotalBytes'],
-    ...(isNonNegFinite(o['diskFreeBytes']) ? { diskFreeBytes: o['diskFreeBytes'] } : {}),
-    ...(isNonNegFinite(o['diskTotalBytes']) ? { diskTotalBytes: o['diskTotalBytes'] } : {}),
+    collectedAt, uptimeSec, loadAvg: [loadAvg[0]!, loadAvg[1]!, loadAvg[2]!], memFreeBytes, memTotalBytes,
+    ...(isNonNegFinite(diskFreeBytes) ? { diskFreeBytes } : {}),
+    ...(isNonNegFinite(diskTotalBytes) ? { diskTotalBytes } : {}),
   }
 }
 
-const nodeHealthEquals = (a: NodeHealthSnapshot | undefined, b: NodeHealthSnapshot): boolean =>
-  a !== undefined &&
-  a.collectedAt === b.collectedAt && a.uptimeSec === b.uptimeSec &&
-  a.loadAvg[0] === b.loadAvg[0] && a.loadAvg[1] === b.loadAvg[1] && a.loadAvg[2] === b.loadAvg[2] &&
-  a.memFreeBytes === b.memFreeBytes && a.memTotalBytes === b.memTotalBytes &&
-  a.diskFreeBytes === b.diskFreeBytes && a.diskTotalBytes === b.diskTotalBytes
+function nodeHealthEquals(a: NodeHealthSnapshot | undefined, b: NodeHealthSnapshot) {
+  if (!a) return false
+  return (['collectedAt', 'uptimeSec', 'memFreeBytes', 'memTotalBytes', 'diskFreeBytes', 'diskTotalBytes'] as const)
+    .every(key => a[key] === b[key]) && a.loadAvg.every((load, i) => load === b.loadAvg[i])
+}
 
 function isValidCapabilities(value: unknown): value is NodeCapabilities {
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false
-  const o = value as Record<string, unknown>
-  return (
-    typeof o['upgrades'] === 'boolean' &&
-    (o['pipeProcess'] === undefined || typeof o['pipeProcess'] === 'boolean') &&
-    (o['envWatch'] === undefined || typeof o['envWatch'] === 'boolean') &&
-    (o['envScanTree'] === undefined || typeof o['envScanTree'] === 'boolean')
-  )
+  return isJsonObject(value) && typeof value.upgrades === 'boolean' &&
+    ['pipeProcess', 'envWatch', 'envScanTree'].every(key => value[key] === undefined || typeof value[key] === 'boolean')
 }
 
 function deepFreeze<T>(value: T): T {
@@ -151,16 +138,15 @@ export function projectNodeMetadata(conn: NodeConnection): NodeMetadata {
 }
 
 export function normalizeTunnelTarget(target: NodeTunnelTarget): NormalizedTunnelTarget {
-  if (target === null || typeof target !== 'object' || Array.isArray(target)) {
+  if (!isJsonObject(target)) {
     throw new HelmxError('validation_error', 'tunnel target must be a { host?, port } object', 400)
   }
-  const raw = target as unknown as Record<string, unknown>
-  for (const key of Object.keys(raw)) {
+  for (const key of Object.keys(target)) {
     if (key !== 'host' && key !== 'port') {
       throw new HelmxError('validation_error', `tunnel target contains unknown field '${key}' (only { host?, port } allowed)`, 400, { key })
     }
   }
-  const { host, port } = raw
+  const { host, port } = target
   if (typeof port !== 'number' || !Number.isSafeInteger(port) || port < 1 || port > 65535) {
     throw new HelmxError('validation_error', 'tunnel target port must be an integer between 1 and 65535', 400, { port })
   }
@@ -210,7 +196,7 @@ export class NodeRegistry {
     this.#heartbeatIntervalMs = options.heartbeatIntervalMs ?? 15_000
     this.#heartbeatTimeoutMs = options.heartbeatTimeoutMs ?? 45_000
     this.#authenticate = options.authenticate ?? (() => false)
-    this.#onError = options.onError ?? ((ctx, err) => console.error(`[env.registry] ${ctx}:`, err instanceof Error ? err.message : String(err)))
+    this.#onError = options.onError ?? ((ctx, err) => console.error(`[env.registry] ${ctx}:`, errorMessageOf(err)))
   }
 
   get heartbeatIntervalMs(): number { return this.#heartbeatIntervalMs }
@@ -266,7 +252,7 @@ export class NodeRegistry {
   ): Promise<RegisterOutcome> {
     if (this.#closed) return { accepted: false, reason: 'registry closed' }
     const { nodeId, token, hostname, platform, hubUrl, version, installMode, upgradeAttemptId, capabilities } = input ?? ({} as NodeRegisterInput)
-    if (typeof nodeId !== 'string' || nodeId === 'local' || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(nodeId)) {
+    if (!isValidNodeId(nodeId) || nodeId === DEFAULT_NODE_ID) {
       return { accepted: false, reason: 'invalid nodeId' }
     }
     if (typeof token !== 'string' || token.length === 0) return { accepted: false, reason: 'missing token' }
@@ -286,9 +272,10 @@ export class NodeRegistry {
     let publishEpoch = epochAtStart
     let published = false
     let rpc!: BirpcReturn<NodeSideFunctions, HubConnectionLocal>
+    const current = () => published && this.#epochOf(nodeId) === publishEpoch && this.#connections.get(nodeId)?.rpc === rpc
     rpc = attach({
       onEnvWatchEvent: (event) => {
-        if (!published || this.#epochOf(nodeId) !== publishEpoch || this.#connections.get(nodeId)?.rpc !== rpc) return
+        if (!current()) return
         const sinks = this.#watchSinks.get(rpc)
         if (!sinks) return
         if (isEnvWatchEvent(event)) sinks.get(event.watchId)?.(event)
@@ -301,7 +288,7 @@ export class NodeRegistry {
         }
       },
       onEnvExecOutput: (event) => {
-        if (!published || this.#epochOf(nodeId) !== publishEpoch || this.#connections.get(nodeId)?.rpc !== rpc) return
+        if (!current()) return
         const sinks = this.#outputSinks.get(nodeId)
         if (!sinks) return
         for (const sink of sinks) {
@@ -421,7 +408,7 @@ export class NodeRegistry {
         result = await invokeOpen()
       } catch (error) {
         if (!isPending()) return
-        const message = error instanceof Error ? error.message : String(error)
+        const message = errorMessageOf(error)
         if (pipe && /^\[birpc\] function "[^"]+" not found$/.test(message)) {
           rejectPending(new HelmxError('node_capability_unsupported', `node ${nodeId} daemon does not implement nodePipeOpen`, 501, { ...details, capability: 'pipeProcess' }))
           return
@@ -448,7 +435,7 @@ export class NodeRegistry {
     else void requestOpen().catch((error: unknown) => {
       if (!isPending()) return
       abortNode()
-      rejectPending(new HelmxError(failureCode, `node ${nodeId} ${label} RPC handler failed: ${error instanceof Error ? error.message : String(error)}`, 502, rpcDetails))
+      rejectPending(new HelmxError(failureCode, `node ${nodeId} ${label} RPC handler failed: ${errorMessageOf(error)}`, 502, rpcDetails))
     })
 
     try { return await pendingPromise } finally { signal?.removeEventListener('abort', onAbort) }
@@ -494,7 +481,7 @@ export class NodeRegistry {
 
   async openPipeProcess(nodeId: string, input: OpenPipeProcessInput, signal?: AbortSignal): Promise<PipeProcessHandle> {
     if (signal?.aborted) throw new HelmxError('aborted', 'pipe process establishment cancelled', 499, { nodeId })
-    const normalized = normalizeOpenPipeProcessInput(input)
+    const { command, cwd, timeoutMs, args, env, unsetEnv, detached, detachable } = normalizeOpenPipeProcessInput(input)
     const conn = this.#closed ? undefined : this.#connections.get(nodeId)
     if (!conn) throw new HelmxError('node_offline', `node ${nodeId} is offline; cannot open pipe process`, 409, { nodeId })
     if (conn.capabilities?.pipeProcess !== true || conn.rpc.nodePipeOpen === undefined) {
@@ -502,14 +489,13 @@ export class NodeRegistry {
     }
     const pipeId = randomUUID()
     const open = conn.rpc.nodePipeOpen
-    const openInput: NodePipeOpenInput = {
-      pipeId, command: normalized.command, cwd: normalized.cwd, timeoutMs: normalized.timeoutMs,
-      ...(normalized.args.length > 0 ? { args: [...normalized.args] } : {}),
-      ...(normalized.env !== undefined ? { env: { ...normalized.env } } : {}),
-      ...(normalized.unsetEnv !== undefined ? { unsetEnv: [...normalized.unsetEnv] } : {}),
-      ...(normalized.detached ? { detached: true } : {}),
-      ...(normalized.detachable ? { detachable: true } : {}),
-    }
+    const openInput: NodePipeOpenInput = omitUndefined({
+      pipeId, command, cwd, timeoutMs,
+      args: args.length ? [...args] : undefined,
+      env, unsetEnv,
+      detached: detached || undefined,
+      detachable: detachable || undefined,
+    })
     return this.#openRemoteStream({
       nodeId, input: openInput, signal,
       invokeOpen: () => open(openInput),
@@ -600,7 +586,6 @@ export class NodeRegistry {
     const conn = this.#connections.get(nodeId)
     for (const waiter of [...this.#waiters]) {
       if (waiter.nodeId !== nodeId) continue
-      this.#waiters.delete(waiter)
       waiter.resolve(conn?.rpc)
     }
   }
@@ -609,17 +594,17 @@ export class NodeRegistry {
     if (this.#closed || context.abortSignal?.aborted) return undefined
     const existing = this.#connections.get(nodeId)
     if (existing !== undefined) return existing.rpc
-    let resolve!: Waiter['resolve']
-    const promise = new Promise<NodeEnvRpcFunctions | undefined>((settle) => { resolve = settle })
-    const waiter = { nodeId, resolve }
-    const signal = context.abortSignal
-    const onAbort = () => resolve(undefined)
-    signal?.addEventListener('abort', onAbort, { once: true })
-    this.#waiters.add(waiter)
-    try { return await promise } finally {
-      signal?.removeEventListener('abort', onAbort)
-      this.#waiters.delete(waiter)
-    }
+    return new Promise(resolve => {
+      const signal = context.abortSignal
+      const abort = () => waiter.resolve(undefined)
+      const waiter: Waiter = { nodeId, resolve: rpc => {
+        signal?.removeEventListener('abort', abort)
+        this.#waiters.delete(waiter)
+        resolve(rpc)
+      } }
+      signal?.addEventListener('abort', abort, { once: true })
+      this.#waiters.add(waiter)
+    })
   }
 
   subscribeWatch(nodeId: string, rpc: NodeEnvRpcFunctions, watchId: string, sink: (event?: EnvWatchEvent) => void) {
@@ -661,7 +646,7 @@ export class NodeRegistry {
     this.#upgrades.rejectAll(new HelmxUpgradeCancelledError('registry closed'))
     for (const [nodeId, conn] of [...this.#connections]) this.#evict(nodeId, conn, 'registry closed')
     this.#connections.clear()
-    for (const waiter of [...this.#waiters]) { this.#waiters.delete(waiter); waiter.resolve(undefined) }
+    for (const waiter of this.#waiters) waiter.resolve(undefined)
     this.#outputSinks.clear()
     this.#nodeEpoch.clear()
     this.#nodeChangedListeners.clear()

@@ -7,7 +7,7 @@ import { test, type TestContext } from 'vitest'
 import { deferred } from '@helmx/test-kit'
 import { useTempDir } from '@helmx/test-kit/node'
 import {
-  checkLinuxLinger, controlEndpoint, controlRequest, createControlServer, CONTROL_TIMEOUT_MS,
+  checkLinuxLinger, controlEndpoint, controlRequest, createControlServer, CONTROL_TIMEOUT_MS, CONTROL_MAX_LINE_BYTES,
   decodeServiceOutput, encodeServiceFileContent, getOsServiceStatus, installOsService,
   isLinuxUnitCrashed, readLinuxServiceLogs, readLinuxUnitState, removeStaleControlEndpoint,
   renderServiceSpec, resolveStableNodePath, uninstallOsService,
@@ -88,31 +88,28 @@ test('control roundtrip: status, identity validation, stop lifecycle, reported p
   const epA = controlEndpoint(join(dir, 'a'), idA, 'helmx-test')
   await openServer(t, { endpoint: epA, instanceId: idA, onStatus: () => ({ pid: process.pid, state: 'serving', version: '1.2.3' }), onStop: async () => {} })
 
-  const status = await controlRequest(epA, { type: 'status', instanceId: idA }, CONTROL_TIMEOUT_MS, { pid: process.pid, instanceId: idA })
-  assert.ok(status !== null && status.ok === true)
-  assert.deepEqual([status.state, status.version, status.pid], ['serving', '1.2.3', process.pid])
-  const wrongInst = await controlRequest(epA, { type: 'status', instanceId: 'b'.repeat(32) })
-  assert.ok(wrongInst !== null && !wrongInst.ok && wrongInst.error === 'instance_mismatch')
-  assert.equal(await controlRequest(epA, { type: 'status', instanceId: idA }, CONTROL_TIMEOUT_MS, { pid: 999999 }), null)
-  const unknown = await controlRequest(epA, { type: 'upgrade' as const, instanceId: idA })
-  assert.ok(unknown !== null && !unknown.ok && unknown.error === 'upgrade_not_supported')
+  const identity = { pid: process.pid, instanceId: idA }
+  for (const [type, instanceId, expect, expected] of [
+    ['status', idA, identity, { ok: true, ...identity, state: 'serving', version: '1.2.3' }],
+    ['status', 'b'.repeat(32), undefined, { ok: false, error: 'instance_mismatch' }],
+    ['status', idA, { pid: 999999 }, null],
+    ['status', idA, { instanceId: 'stale' }, null],
+    ['upgrade', idA, undefined, { ok: false, error: 'upgrade_not_supported' }],
+  ] as const) {
+    assert.deepEqual(await controlRequest(epA, { type, instanceId }, CONTROL_TIMEOUT_MS, expect), expected)
+  }
 
-  // Stop runs handler, replies, and closes server
-  const idC = 'c'.repeat(32)
-  const epC = controlEndpoint(join(dir, 'c'), idC, 'helmx-test')
-  let stopped = 0
-  await openServer(t, { endpoint: epC, instanceId: idC, onStatus: () => ({ pid: process.pid, state: 'serving' }), onStop: async () => { stopped += 1 } })
-  const reply = await controlRequest(epC, { type: 'stop', instanceId: idC }, 15_000, { pid: process.pid, instanceId: idC })
-  assert.ok(reply !== null && reply.ok && reply.state === 'stopping' && stopped === 1)
-  assert.equal(await controlRequest(epC, { type: 'status', instanceId: idC }, 500), null)
-
-  // Stop aligns response pid with onStatus().pid
-  const id9 = '9'.repeat(32)
-  const ep9 = controlEndpoint(join(dir, 'p'), id9, 'helmx-test')
-  const reportedPid = process.pid + 12_345
-  await openServer(t, { endpoint: ep9, instanceId: id9, onStatus: () => ({ pid: reportedPid, state: 'serving' }), onStop: async () => {} })
-  const pidReply = await controlRequest(ep9, { type: 'stop', instanceId: id9 }, 15_000, { pid: reportedPid, instanceId: id9 })
-  assert.ok(pidReply !== null && pidReply.ok && pidReply.pid === reportedPid)
+  // Stop must reply with the PID supplied by onStatus, even for a wrapper process.
+  for (const [key, nonce, pid] of [['c', 'c', process.pid], ['p', '9', process.pid + 12_345]] as const) {
+    const instanceId = nonce.repeat(32)
+    const endpoint = controlEndpoint(join(dir, key), instanceId, 'helmx-test')
+    let stopped = 0
+    await openServer(t, { endpoint, instanceId, onStatus: () => ({ pid, state: 'serving' }), onStop: async () => { stopped++ } })
+    const reply = await controlRequest(endpoint, { type: 'stop', instanceId }, 15_000, { pid, instanceId })
+    assert.deepEqual(reply, { ok: true, pid, instanceId, state: 'stopping' })
+    assert.equal(stopped, 1)
+    assert.equal(await controlRequest(endpoint, { type: 'status', instanceId }, 500), null)
+  }
 
   // Stop settles promptly even when client vanishes before reply is written
   const idF = 'f'.repeat(32)
@@ -137,6 +134,15 @@ test('control roundtrip: status, identity validation, stop lifecycle, reported p
   assert.equal(vanishStopped, 1)
   assert.ok(Date.now() - startMs < 10_000)
   assert.equal(await controlRequest(epF, { type: 'status', instanceId: idF }, 500), null)
+})
+
+test.for([
+  ['malformed', '{'], ['null', 'null'], ['non-boolean', '{"ok":1}'],
+  ['byte limit', '中'.repeat(Math.ceil(CONTROL_MAX_LINE_BYTES / 3))],
+] as const)('controlRequest refuses %s replies', async ([, response], t) => {
+  const endpoint = controlEndpoint(useTempDir(t, 'control-'), 'bad', 'helmx-test')
+  await listenRawServer(t, endpoint, socket => socket.once('data', () => socket.end(`${response}\n`)))
+  assert.equal(await controlRequest(endpoint, { type: 'status', instanceId: 'bad' }), null)
 })
 
 test('controlRequest settles immediately on server disconnect and preserves split multi-byte UTF-8 payloads', async (t) => {

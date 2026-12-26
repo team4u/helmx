@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { mkdir, symlink, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { test } from 'vitest'
+import { BACKGROUND_CONTEXT, withAbortSignal } from '@earendil-works/chord/context'
 import { WebSocket } from 'ws'
 import { HelmxError } from '@helmx/protocol'
 import { deferred } from '@helmx/test-kit'
@@ -12,7 +13,7 @@ import * as envfabricPublic from '../src/index.js'
 import { NodeTransportClosedError } from '../src/ws-gateway.js'
 import {
   connectRawBirpcNode, createTestFabric, createTestRegistry, detailsOf, isHelmx, listenHttpServer,
-  makeRemoteMockEnv, openWs, readWebStream, rejectsHelmx, startTestHub, trackUnhandled, type MockFsEntry,
+  makeRemoteMockEnv, openWs, readWebStream, rejectsHelmx, sendWsFrame, startTestHub, trackUnhandled, type MockFsEntry,
 } from './helpers/envfabric-fixtures.js'
 
 type SendCb = (err?: Error) => void
@@ -105,7 +106,7 @@ test('scanTree synchronous cancellation wins over a queued RPC reply', async () 
   await rejectsHelmx(scan, 'aborted', 499)
 })
 
-test('withTargetLock + ScopedNodeFs (local & mocked remote Windows D:\\Docs + offline fail-fast)', async (t) => {
+test('withTargetLock + ScopedNodeFs (mocked remote Windows D:\\Docs + offline fail-fast)', async (t) => {
   const winLock = createTargetLock({ nodePlatformOf: (id) => (id === 'win-node' ? 'win32' : process.platform) })
   const order: string[] = []
   const gate = deferred<void>()
@@ -118,12 +119,48 @@ test('withTargetLock + ScopedNodeFs (local & mocked remote Windows D:\\Docs + of
   await Promise.all([p1, p2, p3])
   assert.deepEqual(order, ['first-enter', 'first-exit', 'second-run', 'third-run'])
 
+  // Mocked remote Windows target + offline 0ms fail-fast across all methods
+  let online = false
+  const winFiles = new Map<string, MockFsEntry>([
+    ['d:\\docs', { kind: 'directory', canonical: 'D:\\Docs' }],
+    ['d:\\docs\\sub', { kind: 'directory', canonical: 'D:\\Docs\\sub' }],
+    ['d:\\docs\\sub\\note.md', { kind: 'file', bytes: new TextEncoder().encode('hello windows'), canonical: 'D:\\Docs\\sub\\note.md' }],
+    ['d:\\docs\\escape.txt', { kind: 'symlink', canonical: 'C:\\Windows\\win.ini' }],
+  ])
+  const winEnv = makeRemoteMockEnv('win-box', 'win32', winFiles)
+  const winFs = createScopedNodeFs(
+    { isOnline: () => online, nodePlatformOf: () => 'win32', envFor: () => winEnv, scanTree: async () => ({ entries: [{ relPath: 'sub/note.md', size: 13, mtimeMs: 12345 }], truncated: false }), withTargetLock: createTargetLock({ nodePlatformOf: () => 'win32' }) },
+    { nodeId: 'win-box', rootPath: 'D:\\Docs' },
+  )
+  for (const op of [
+    () => winFs.canonicalRoot(), () => winFs.stat('sub/note.md'), () => winFs.readText('sub/note.md'),
+    () => winFs.writeTextCas('sub/note.md', 'x'), () => winFs.updateTextCas('sub/note.md', ({ content }) => content),
+    () => winFs.editText('sub/note.md', [{ oldText: 'hello', newText: 'hi' }]), () => winFs.createExclusive('sub/new.md', 'x'),
+    () => winFs.writeBinary('sub/a.bin', new Uint8Array([1])), () => winFs.openBinaryStream('sub/note.md'),
+    () => winFs.removeFile('sub/note.md'), () => winFs.listDir(''), () => winFs.scanTree(),
+  ]) await rejectsHelmx(op, 'node_offline', 409)
+  online = true
+  assert.equal(await winFs.canonicalRoot(), 'D:\\Docs')
+  assert.equal((await winFs.readText('sub/note.md')).content, 'hello windows')
+  await rejectsHelmx(() => winFs.readText('escape.txt'), 'path_escape', 403)
+  const pdfBytes = new TextEncoder().encode('%PDF-1.7\nwindows-pdf')
+  await winFs.writeBinary('sub/doc.pdf', pdfBytes)
+  const pdfStream = await winFs.openBinaryStream('sub/doc.pdf')
+  assert.equal(pdfStream.mimeType, 'application/pdf'); assert.equal(pdfStream.inlineSafe, true)
+  assert.deepEqual((await readWebStream(pdfStream.stream)).bytes, pdfBytes)
+  await pdfStream.close()
+})
+
+test.for(['local', 'scoped-node'] as const)('scoped filesystem and command cancellation on %s', async (nodeId, t) => {
   const base = useTempDir(t, 'helmx-scoped-fs-local-')
   const [vaultRoot, outsideDir] = [path.join(base, 'vault'), path.join(base, 'outside')]
   await mkdir(vaultRoot, { recursive: true }); await mkdir(outsideDir, { recursive: true })
   await writeFile(path.join(outsideDir, 'secret.txt'), 'top-secret', 'utf8')
 
-  const fs = createTestFabric(t).execution.scopedFs({ nodeId: 'local', rootPath: vaultRoot })
+  const hub = nodeId === 'local' ? undefined : await startTestHub(t, nodeId, 'scoped', 'all')
+  await hub?.startDaemon()
+  const { execution, control } = hub?.fabric ?? createTestFabric(t)
+  const fs = execution.scopedFs({ nodeId, rootPath: vaultRoot })
   assert.ok(path.isAbsolute(await fs.canonicalRoot()))
 
   const created = await fs.createExclusive('notes/hello.md', 'version 1', { mkdirParents: true })
@@ -173,6 +210,14 @@ test('withTargetLock + ScopedNodeFs (local & mocked remote Windows D:\\Docs + of
   assert.ok(collected.chunks.length >= 5); assert.deepEqual(collected.bytes, pngPayload)
   await streamRes.close()
 
+  const transfer = new AbortController()
+  const interrupted = await fs.openBinaryStream('assets/chart.png', { chunkBytes: 4096, signal: transfer.signal })
+  const reader = interrupted.stream.getReader()
+  assert.deepEqual((await reader.read()).value, pngPayload.slice(0, 4096))
+  transfer.abort()
+  await rejectsHelmx(reader.read(), 'aborted', 499, e => detailsOf(e)['path'] === 'assets/chart.png')
+  await interrupted.close()
+
   await fs.writeBinary('assets/fake.png', new TextEncoder().encode('<svg><script>alert(1)</script></svg>'))
   const svgStream = await fs.openBinaryStream('assets/fake.png')
   assert.equal(svgStream.mimeType, 'image/svg+xml'); assert.equal(svgStream.inlineSafe, false)
@@ -197,36 +242,17 @@ test('withTargetLock + ScopedNodeFs (local & mocked remote Windows D:\\Docs + of
   await fs.removeFile('notes/hello.md')
   await rejectsHelmx(() => fs.stat('notes/hello.md'), 'not_found', 404)
 
-  // Mocked remote Windows target + offline 0ms fail-fast across all methods
-  let online = false
-  const winFiles = new Map<string, MockFsEntry>([
-    ['d:\\docs', { kind: 'directory', canonical: 'D:\\Docs' }],
-    ['d:\\docs\\sub', { kind: 'directory', canonical: 'D:\\Docs\\sub' }],
-    ['d:\\docs\\sub\\note.md', { kind: 'file', bytes: new TextEncoder().encode('hello windows'), canonical: 'D:\\Docs\\sub\\note.md' }],
-    ['d:\\docs\\escape.txt', { kind: 'symlink', canonical: 'C:\\Windows\\win.ini' }],
-  ])
-  const winEnv = makeRemoteMockEnv('win-box', 'win32', winFiles)
-  const winFs = createScopedNodeFs(
-    { isOnline: () => online, nodePlatformOf: () => 'win32', envFor: () => winEnv, scanTree: async () => ({ entries: [{ relPath: 'sub/note.md', size: 13, mtimeMs: 12345 }], truncated: false }), withTargetLock: createTargetLock({ nodePlatformOf: () => 'win32' }) },
-    { nodeId: 'win-box', rootPath: 'D:\\Docs' },
-  )
-  for (const op of [
-    () => winFs.canonicalRoot(), () => winFs.stat('sub/note.md'), () => winFs.readText('sub/note.md'),
-    () => winFs.writeTextCas('sub/note.md', 'x'), () => winFs.updateTextCas('sub/note.md', ({ content }) => content),
-    () => winFs.editText('sub/note.md', [{ oldText: 'hello', newText: 'hi' }]), () => winFs.createExclusive('sub/new.md', 'x'),
-    () => winFs.writeBinary('sub/a.bin', new Uint8Array([1])), () => winFs.openBinaryStream('sub/note.md'),
-    () => winFs.removeFile('sub/note.md'), () => winFs.listDir(''), () => winFs.scanTree(),
-  ]) await rejectsHelmx(op, 'node_offline', 409)
-  online = true
-  assert.equal(await winFs.canonicalRoot(), 'D:\\Docs')
-  assert.equal((await winFs.readText('sub/note.md')).content, 'hello windows')
-  await rejectsHelmx(() => winFs.readText('escape.txt'), 'path_escape', 403)
-  const pdfBytes = new TextEncoder().encode('%PDF-1.7\nwindows-pdf')
-  await winFs.writeBinary('sub/doc.pdf', pdfBytes)
-  const pdfStream = await winFs.openBinaryStream('sub/doc.pdf')
-  assert.equal(pdfStream.mimeType, 'application/pdf'); assert.equal(pdfStream.inlineSafe, true)
-  assert.deepEqual((await readWebStream(pdfStream.stream)).bytes, pdfBytes)
-  await pdfStream.close()
+  const env = execution.envFor(nodeId, vaultRoot)
+  const stop = new AbortController()
+  const command = [process.execPath, '-e', 'console.log("ready");setInterval(()=>{},1000)']
+  const result = await env.exec(command, {
+    timeout: 10,
+    onOutput: text => { if (text.includes('ready')) stop.abort() },
+  }, withAbortSignal(stop.signal, BACKGROUND_CONTEXT))
+  assert.ok(stop.signal.aborted && !result.ok)
+  assert.equal(result.error.code, 'aborted')
+  assert.equal(control.hasActiveOutputSinks(nodeId), false)
+  await env.cleanup(BACKGROUND_CONTEXT)
 })
 
 test('readOnlyGitHistory: detectRepo, initRepo, --follow history, revision validation, symlink escape, offline fail-fast', async (t) => {
@@ -398,6 +424,12 @@ test('ws-gateway: internal NodeTransportClosedError, closed inbound reply absorp
   const srv = await listenHttpServer(t)
   const gw = attachNodeWsGateway(srv.server, { registry: reg, log: (m) => logs.push(m) })
   t.onTestFinished(() => gw.close())
+
+  for (const [frame, closeCode] of [['{', 1007], ['[]', 1007], ['界'.repeat(21_846), 1009]] as const) {
+    const response = await sendWsFrame(`ws://127.0.0.1:${srv.port}/ws/node`, frame)
+    assert.deepEqual(response, { frames: [], closeCode })
+    assert.equal(gw.onlineCount, 0)
+  }
 
   const sendReg = async (queryId: string, bodyId: string, reqId: string, onSent?: (ws: WebSocket) => Promise<void>) => {
     const ws = await openWs(`ws://127.0.0.1:${srv.port}/ws/node?nodeId=${queryId}`)

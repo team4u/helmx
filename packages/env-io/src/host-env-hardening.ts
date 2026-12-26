@@ -53,21 +53,21 @@ export function ensureExecOptionsNodePath<TOpts extends { inheritEnv?: boolean; 
 ): TOpts | undefined {
   if (options?.inheritEnv === false) return options
   const platform = process.platform
-  const existingPath =
-    (options?.env !== undefined ? getEnvEntry(options.env, 'PATH', platform) : undefined) ??
-    (baseEnv !== undefined ? getEnvEntry(baseEnv, 'PATH', platform) : undefined) ??
-    getEnvEntry(process.env, 'PATH', platform) ??
-    ''
+  const sources = [options?.env, baseEnv, process.env]
+  let pathKey: string | undefined
+  let existingPath = ''
+  for (const source of sources) {
+    if (!source) continue
+    pathKey ??= findEnvKey(source, 'PATH', platform)
+    const value = getEnvEntry(source, 'PATH', platform)
+    if (value !== undefined) {
+      existingPath = value
+      break
+    }
+  }
   const nextPath = ensureNodeExecDirInPath({ PATH: existingPath }, { platform })['PATH'] ?? ''
   if (nextPath === existingPath) return options
-  const pathKey =
-    platform === 'win32'
-      ? ((options?.env !== undefined ? findEnvKey(options.env, 'PATH', 'win32') : undefined) ??
-          (baseEnv !== undefined ? findEnvKey(baseEnv, 'PATH', 'win32') : undefined) ??
-          findEnvKey(process.env, 'PATH', 'win32') ??
-          'PATH')
-      : 'PATH'
-  return { ...(options ?? ({} as TOpts)), env: { ...(options?.env ?? {}), [pathKey]: nextPath } }
+  return { ...(options ?? ({} as TOpts)), env: { ...(options?.env ?? {}), [pathKey ?? 'PATH']: nextPath } }
 }
 
 export type HardenedShellResolution =

@@ -9,6 +9,8 @@ import { Duplex, PassThrough } from 'node:stream';
 import { fileURLToPath } from 'node:url';
 import { WebSocketServer, type WebSocket } from 'ws';
 import type { TestContext } from 'vitest';
+import type { RpcResult } from '@helmx/protocol';
+import { createNodeDaemon, type NodeDaemonOptions } from '../../src/daemon/index.js';
 import { sanitizedHostEnv, useTempDir as makeDir, waitFor as kitWaitFor, type CleanupRegistrar } from '@helmx/test-kit/node';
 import { defaultSpawnDaemon, runNodeCli, runNodeCliEntry, type NodeCliIo } from '../../src/cli.js';
 import { createNodeEnvRpcServer, type NodeEnvRpcServer } from '../../src/daemon/env-rpc-server.js';
@@ -171,6 +173,18 @@ export async function seedStagedRelease(
     completedAt: new Date().toISOString(), origin: opts.origin ?? 'extractor',
   }), 'utf8');
   return { candidateDir, nodePkgDir, entryPath };
+}
+
+export async function rpcValue<T>(response: Promise<RpcResult<T>>) {
+  const result = await response;
+  assert.ok(result.ok, result.ok ? undefined : `${result.error.code}: ${result.error.message}`);
+  return result.value;
+}
+
+export async function openDaemon(t: CleanupRegistrar, options: NodeDaemonOptions) {
+  const daemon = await createNodeDaemon(options);
+  t.onTestFinished(() => daemon.close());
+  return daemon;
 }
 
 export function assertRpcErr(res: { ok: boolean; error?: { code: string; message?: string } }, code: string, msgPattern?: RegExp, label?: string): void {

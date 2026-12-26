@@ -3,8 +3,10 @@ import { test } from 'vitest'
 import type { WebSocket } from 'ws'
 import { BACKGROUND_CONTEXT, withAbortSignal } from '@earendil-works/chord/context'
 import type { CleanupRegistrar } from '@helmx/test-kit/node'
-import type { HubConnectionLocal } from '../src/index.js'
-import { createTestFabric, createTestRegistry, FakeSocket, type FabricOpts } from './helpers/envfabric-fixtures.js'
+import { deferred } from '@helmx/test-kit'
+import type { EnvExecInput } from '@helmx/protocol'
+import { RemoteExecutionEnv, type HubConnectionLocal } from '../src/index.js'
+import { createTestFabric, createTestRegistry, FakeSocket, registerFakeNode, type FabricOpts } from './helpers/envfabric-fixtures.js'
 
 async function runNodeEnv(
   t: CleanupRegistrar,
@@ -51,32 +53,20 @@ test('local ScopedEnv env isolation: strips host HELMX_* vars, blocks forged/cas
 
   // 2. Host + per-call forged HELMX_TOKEN never leaks when composer omits it.
   process.env.HELMX_TOKEN = 'host-private-credential'
-  const absent = await runNodeEnv(
-    t,
-    { envOptions: () => ({ HELMX_CONVERSATION_ID: '8' }) },
-    { conversationId: 8 },
-    'process.env.HELMX_TOKEN ?? "absent"',
-    { HELMX_TOKEN: 'spoofed-credential' },
-  )
-  assert.equal(absent, 'absent')
-
-  // 3. Composer-supplied managed variables take effect; caller case variants cannot override them.
-  const bound = await runNodeEnv(
-    t,
-    { envOptions: ({ conversationId, cwd }) => ({ HELMX_CONVERSATION_ID: String(conversationId ?? 0), HELMX_CWD: cwd, HELMX_ENV: '1' }) },
-    { conversationId: 5 },
-    'process.env.HELMX_CONVERSATION_ID + "|" + process.env.HELMX_ENV',
-  )
-  assert.equal(bound, '5|1')
-
-  const guarded = await runNodeEnv(
-    t,
-    { envOptions: () => ({ HELMX_TOKEN: 'managed', HELMX_CONVERSATION_ID: '7' }) },
-    { conversationId: 7 },
-    'JSON.stringify(Object.fromEntries(Object.entries(process.env).filter(([k]) => /^helmx_(token|conversation_id|hub_url)$/i.test(k))))',
-    { helmx_token: 'spoof', Helmx_Conversation_Id: '900', helmx_hub_url: 'http://spoof' },
-  )
-  assert.deepEqual(JSON.parse(guarded), { HELMX_TOKEN: 'managed', HELMX_CONVERSATION_ID: '7' })
+  const scenarios: { id: number; options: FabricOpts; expr: string; env?: Record<string, string>; expected: string | Record<string, string> }[] = [
+    { id: 8, options: { envOptions: () => ({ HELMX_CONVERSATION_ID: '8' }) },
+      expr: 'process.env.HELMX_TOKEN ?? "absent"', env: { HELMX_TOKEN: 'spoofed-credential' }, expected: 'absent' },
+    // 3. Composer-supplied managed variables take effect. Caller case variants cannot override them.
+    { id: 5, options: { envOptions: ({ conversationId, cwd }) => ({ HELMX_CONVERSATION_ID: String(conversationId ?? 0), HELMX_CWD: cwd, HELMX_ENV: '1' }) },
+      expr: 'process.env.HELMX_CONVERSATION_ID + "|" + process.env.HELMX_ENV', expected: '5|1' },
+    { id: 7, options: { envOptions: () => ({ HELMX_TOKEN: 'managed', HELMX_CONVERSATION_ID: '7' }) },
+      expr: 'JSON.stringify(Object.fromEntries(Object.entries(process.env).filter(([k]) => /^helmx_(token|conversation_id|hub_url)$/i.test(k))))',
+      env: { helmx_token: 'spoof', Helmx_Conversation_Id: '900', helmx_hub_url: 'http://spoof' }, expected: { HELMX_TOKEN: 'managed', HELMX_CONVERSATION_ID: '7' } },
+  ]
+  for (const { options, id, expr, env, expected } of scenarios) {
+    const value = await runNodeEnv(t, options, { conversationId: id }, expr, env)
+    assert.deepEqual(typeof expected === 'string' ? value : JSON.parse(value), expected)
+  }
 })
 
 test('newer connection supersedes old connection without routing stale callbacks; aborted/closed offline wait never hangs', async (t) => {
@@ -104,4 +94,50 @@ test('newer connection supersedes old connection without routing stale callbacks
   assert.equal(await closedReg.waitForNodeOnline('offline', withAbortSignal(cancel.signal, BACKGROUND_CONTEXT)), undefined)
   await closedReg.close()
   assert.equal(await closedReg.waitForNodeOnline('offline', BACKGROUND_CONTEXT), undefined)
+})
+
+test('abort between RPC resolution and dispatch never starts a remote command', async t => {
+  const registry = createTestRegistry(t)
+  const calls: EnvExecInput[] = []
+  await registerFakeNode(registry, 'race', { rpc: {
+    envExec: async (input: EnvExecInput) => { calls.push(input); return { ok: true, value: { exitCode: 0 } } },
+  } })
+  const env = new RemoteExecutionEnv(registry, { nodeId: 'race', cwd: '/' })
+  const cancel = new AbortController()
+  const operation = env.exec('echo ignored', {}, withAbortSignal(cancel.signal, BACKGROUND_CONTEXT))
+  cancel.abort()
+  const result = await operation
+  assert.ok(!result.ok && result.error.code === 'aborted')
+  assert.deepEqual(calls, [])
+})
+
+test('late exec completion after cleanup cannot release a new output subscription', async t => {
+  const registry = createTestRegistry(t)
+  const commands = [deferred<void>(), deferred<void>()]
+  const starts = [deferred<string>(), deferred<string>()]
+  let sequence = 0
+  await registerFakeNode(registry, 'box', { rpc: {
+    envExec: async ({ execId }: EnvExecInput) => {
+      const i = sequence++
+      starts[i]!.resolve(execId)
+      await commands[i]!.promise
+      return { ok: true, value: { exitCode: 0 } }
+    },
+  } })
+  const env = new RemoteExecutionEnv(registry, { nodeId: 'box', cwd: '/' })
+  const output: string[] = []
+  const run = () => env.exec('echo hello', { onOutput: text => { output.push(text) } }, BACKGROUND_CONTEXT)
+  const first = run()
+  const stale = await starts[0]!.promise
+  await env.cleanup(BACKGROUND_CONTEXT)
+  const second = run()
+  const current = await starts[1]!.promise
+  env.onEnvExecOutput({ execId: stale, stream: 'stdout', text: 'old' })
+  commands[0]!.resolve()
+  await first
+  const subscribed = registry.hasActiveOutputSinks('box')
+  env.onEnvExecOutput({ execId: current, stream: 'stdout', text: 'new' })
+  commands[1]!.resolve()
+  await second
+  assert.deepEqual([subscribed, output, env.outputHub.size, registry.hasActiveOutputSinks('box')], [true, ['new'], 0, false])
 })

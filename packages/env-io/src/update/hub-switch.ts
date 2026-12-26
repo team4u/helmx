@@ -3,7 +3,8 @@
  * `Helmx Hub: <url>` readiness gating, detached release spawning, verified control-channel shutdown,
  * and atomic commit -> start -> rollback -> blocked transaction.
  */
-import { omitUndefined, pickDefinedFields } from '@helmx/protocol'
+import { requiredText, stateObject } from './records.js';
+import { errorMessageOf as msgOf, omitUndefined, pickDefinedFields } from '@helmx/protocol';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import fsp from 'node:fs/promises';
@@ -24,14 +25,6 @@ export const hubPidPath = (root: string): string => path.join(root, 'hub.pid');
 export const hubLaunchConfigPath = (root: string): string => path.join(root, 'launch.json');
 export const hubLogPath = (root: string): string => path.join(root, 'logs', 'hub.log');
 export const hubLifecycleLockPath = (root: string): string => path.join(root, 'lifecycle.lock');
-
-const msgOf = (e: unknown): string => (e instanceof Error ? e.message : String(e));
-
-function requireString(rec: Record<string, unknown>, key: string): string {
-  const value = rec[key];
-  if (typeof value !== 'string' || value === '') throw new Error(`expected field "${key}" to be a non-empty string`);
-  return value;
-}
 
 function requirePort(rec: Record<string, unknown>, key: string): number {
   const value = rec[key];
@@ -54,20 +47,19 @@ export interface HubPidRecord {
 }
 
 function validateHubPidRecord(raw: unknown): HubPidRecord {
-  if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) throw new Error('expected JSON object');
-  const rec = raw as Record<string, unknown>;
+  const rec = stateObject(raw);
   const pid = rec['pid'];
   if (typeof pid !== 'number' || !Number.isInteger(pid) || pid <= 0) throw new Error('expected field "pid" to be a positive integer');
   const record: HubPidRecord = {
     pid,
-    version: requireString(rec, 'version'),
-    entryPath: requireString(rec, 'entryPath'),
+    version: requiredText(rec, 'version'),
+    entryPath: requiredText(rec, 'entryPath'),
     port: requirePort(rec, 'port'),
-    startedAt: requireString(rec, 'startedAt'),
+    startedAt: requiredText(rec, 'startedAt'),
   };
   assertStrictSemver(record.version);
   for (const key of ['launchId', 'host', 'dataDir'] as const) {
-    if (rec[key] !== undefined) record[key] = requireString(rec, key);
+    if (rec[key] !== undefined) record[key] = requiredText(rec, key);
   }
   if (rec['startTime'] !== undefined) {
     const startTime = rec['startTime'];
@@ -120,12 +112,11 @@ export interface EffectiveLaunchConfig {
 }
 
 function validateLaunchConfig(raw: unknown): LaunchConfig {
-  if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) throw new Error('expected JSON object');
-  const rec = raw as Record<string, unknown>;
+  const rec = stateObject(raw);
   const config: LaunchConfig = {};
   if (rec['port'] !== undefined) config.port = requirePort(rec, 'port');
   for (const key of ['host', 'dataDir', 'model', 'webDistDir'] as const) {
-    if (rec[key] !== undefined) config[key] = requireString(rec, key);
+    if (rec[key] !== undefined) config[key] = requiredText(rec, key);
   }
   return config;
 }

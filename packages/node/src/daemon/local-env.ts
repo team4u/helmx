@@ -19,18 +19,13 @@ import {
   type ShellExecResult,
 } from '@earendil-works/pi-durable/env';
 import { NodeExecutionEnv } from '@earendil-works/pi-durable/env/node';
+import { hostFiles } from '@helmx/env-io/internal/host-files';
 import {
-  adaptDirScanner,
   buildChildShellEnv,
   ensureNodeExecDirInPath,
-  openDirScanner,
   openNoFollowVerified,
   resolveHardenedShell,
   resolveHostShellConfig,
-  scanDirectory,
-  writeHostFileAtomically,
-  writeHostFileCas,
-  type DirScanFailure,
   type DirScanIo,
   type ResolvedShellConfig,
   type ShellProbeIo,
@@ -57,8 +52,6 @@ export type StandardPathFileOps = Pick<
 const toContext = (signal?: AbortSignal): Context =>
   signal === undefined ? BACKGROUND_CONTEXT : withAbortSignal(signal, BACKGROUND_CONTEXT);
 
-const toFileError = (f: DirScanFailure): FileError => new FileError(f.code, f.message, f.path, f.cause);
-
 /** Resolve host shell configuration wrapped as an `ExecutionError` Result. */
 export async function getShellConfig(
   customShellPath: string | undefined,
@@ -80,14 +73,16 @@ export interface LocalExecutionEnvOptions {
 export class LocalExecutionEnv {
   readonly id = 'node:local';
   cwd: string;
-  readonly #options: Pick<LocalExecutionEnvOptions, 'shellPath' | 'shellEnv' | 'shellProbeIo' | 'dirScanIo'>;
+  readonly #files;
+  readonly #options: Pick<LocalExecutionEnvOptions, 'shellPath' | 'shellEnv' | 'shellProbeIo'>;
   readonly #platform: TargetPlatform;
   readonly #inner: NodeExecutionEnv;
   readonly #activeRunners = new Set<NodeExecutionEnv>();
 
   constructor(options: LocalExecutionEnvOptions) {
     this.cwd = options.cwd;
-    this.#options = pickDefinedFields(options, 'shellPath', 'shellEnv', 'shellProbeIo', 'dirScanIo');
+    this.#options = pickDefinedFields(options, 'shellPath', 'shellEnv', 'shellProbeIo');
+    this.#files = hostFiles<Context, FileError>(p => this.absolutePath(p), FileError, options.dirScanIo);
     this.#platform = targetPlatformOf(options.platform ?? process.platform);
     this.#inner = new NodeExecutionEnv({ cwd: options.cwd, ...pickDefinedFields(options, 'shellPath') });
   }
@@ -177,18 +172,12 @@ export class LocalExecutionEnv {
     });
   }
 
-  async writeFile(path: string, content: string | Uint8Array, signal?: AbortSignal): Promise<Result<void, FileError>> {
-    return this.withResolvedPath(path, async (resolved) => {
-      const written = await writeHostFileAtomically(resolved, content, signal === undefined ? undefined : { signal });
-      return written.ok ? ok(undefined) : err(toFileError(written.error));
-    });
+  writeFile(path: string, content: string | Uint8Array, signal?: AbortSignal): Promise<Result<void, FileError>> {
+    return this.#files.writeFile(path, content, toContext(signal));
   }
 
-  async writeFileCas(path: string, content: string | Uint8Array, expectedSha256: string): Promise<Result<FileCasResult, FileError>> {
-    return this.withResolvedPath(path, async (resolved) => {
-      const written = await writeHostFileCas(resolved, content, expectedSha256);
-      return written.ok ? written : err(toFileError(written.error));
-    });
+  writeFileCas(path: string, content: string | Uint8Array, expectedSha256: string): Promise<Result<FileCasResult, FileError>> {
+    return this.#files.writeFileCas(path, content, expectedSha256, BACKGROUND_CONTEXT);
   }
 
   async renameFile(sourcePath: string, destinationPath: string, signal?: AbortSignal): Promise<Result<void, FileError>> {
@@ -199,18 +188,12 @@ export class LocalExecutionEnv {
     return this.#inner.renameFile(src.value, dst.value, toContext(signal));
   }
 
-  async listDir(path: string, signal?: AbortSignal): Promise<Result<FileInfo[], FileError>> {
-    return this.withResolvedPath(path, async (resolved) => {
-      const scanned = await scanDirectory(resolved, signal, this.#options.dirScanIo);
-      return scanned.ok ? ok(scanned.value) : err(toFileError(scanned.error));
-    });
+  listDir(path: string, signal?: AbortSignal): Promise<Result<FileInfo[], FileError>> {
+    return this.#files.listDir(path, toContext(signal));
   }
 
-  async openDirReader(path: string, signal?: AbortSignal): Promise<Result<DirReader, FileError>> {
-    return this.withResolvedPath(path, async (resolved) => {
-      const opened = await openDirScanner(resolved, signal, this.#options.dirScanIo);
-      return opened.ok ? ok(adaptDirScanner(opened.value, toFileError)) : err(toFileError(opened.error));
-    });
+  openDirReader(path: string, signal?: AbortSignal): Promise<Result<DirReader, FileError>> {
+    return this.#files.openDirReader(path, toContext(signal));
   }
 
   hasActiveRunners(): boolean {

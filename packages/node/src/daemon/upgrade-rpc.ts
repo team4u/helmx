@@ -4,6 +4,8 @@
 import process from 'node:process';
 import {
   compileValidator,
+  errorMessageOf,
+  omitUndefined,
   s,
   type NodeInstallMode,
   type NodeUpgradeCheckInput,
@@ -29,21 +31,21 @@ import {
 } from './upgrader.js';
 
 const invalidError = (message: string): Error => Object.assign(new Error(message), { code: 'invalid' });
-const ATTEMPT_ID_SCHEMA = s.string({ minLength: 1, maxLength: 128 });
+const VERSION_OR_ATTEMPT = s.string({ minLength: 1, maxLength: 128 });
 const UPGRADE_CHECK_VALIDATOR = compileValidator<NodeUpgradeCheckInput>(s.object({ registryUrl: s.optional(s.string()) }));
 const UPGRADE_RPC_VALIDATOR = compileValidator<NodeUpgradeRpcInput>(
   s.object({
     targetVersion: s.optional(s.string()),
     registryUrl: s.optional(s.string()),
     force: s.optional(s.boolean()),
-    attemptId: s.optional(ATTEMPT_ID_SCHEMA),
+    attemptId: s.optional(VERSION_OR_ATTEMPT),
   }),
 );
 const UPGRADE_COMMIT_VALIDATOR = compileValidator<NodeUpgradeCommit>(
   s.object({
-    attemptId: ATTEMPT_ID_SCHEMA,
-    version: s.string({ minLength: 1, maxLength: 128 }),
-    previousVersion: s.string({ minLength: 1, maxLength: 128 }),
+    attemptId: VERSION_OR_ATTEMPT,
+    version: VERSION_OR_ATTEMPT,
+    previousVersion: VERSION_OR_ATTEMPT,
     pid: s.integer({ minimum: 1, maximum: Number.MAX_SAFE_INTEGER }),
   }),
 );
@@ -56,31 +58,19 @@ function parseUpgradeOrThrow<T>(validator: ReturnType<typeof compileValidator<T>
   return input;
 }
 
-export const assertUpgradeCheckInput = (input: unknown): NodeUpgradeCheckInput | undefined =>
-  input === undefined || input === null ? undefined : parseUpgradeOrThrow(UPGRADE_CHECK_VALIDATOR, input, 'upgradeCheck');
-
-export const assertUpgradeRpcInput = (input: unknown): NodeUpgradeRpcInput | undefined =>
-  input === undefined || input === null ? undefined : parseUpgradeOrThrow(UPGRADE_RPC_VALIDATOR, input, 'upgrade');
-
-export const assertUpgradeCommit = (input: unknown): NodeUpgradeCommit =>
-  parseUpgradeOrThrow(UPGRADE_COMMIT_VALIDATOR, input, 'upgradeCommit');
-
-const KNOWN_RPC_CODES = new Set(['invalid', 'not_supported', 'source_mode', 'cooldown', 'aborted']);
-
 function rpcErrorOf(error: unknown): RpcEnvError {
-  const message = error instanceof Error ? error.message : String(error);
-  if (error instanceof UpgradeCooldownError) {
-    return { code: 'cooldown', message, ...(Number.isFinite(error.retryAfterMs) && error.retryAfterMs > 0 ? { retryAfterMs: Math.ceil(error.retryAfterMs) } : {}) };
+  const message = errorMessageOf(error);
+  const rec = error as { code?: unknown; retryAfterMs?: unknown } | null;
+  const code = error instanceof UpgradeCooldownError ? 'cooldown' : error instanceof UpgradeRejectedError ? 'invalid' : rec?.code;
+  switch (code) {
+    case 'cooldown': {
+      const delay = rec?.retryAfterMs;
+      if (typeof delay === 'number' && Number.isFinite(delay) && delay > 0) return { code, message, retryAfterMs: Math.ceil(delay) };
+      return { code, message };
+    }
+    case 'invalid': case 'not_supported': case 'source_mode': case 'aborted': return { code, message };
+    default: return { code: 'unknown', message };
   }
-  if (error instanceof UpgradeRejectedError) return { code: 'invalid', message };
-  const rec = error as { code?: unknown; retryAfterMs?: unknown } | null | undefined;
-  if (typeof rec?.code === 'string' && KNOWN_RPC_CODES.has(rec.code)) {
-    const retryAfterMs = rec.code === 'cooldown' && typeof rec.retryAfterMs === 'number' && Number.isFinite(rec.retryAfterMs) && rec.retryAfterMs > 0
-      ? Math.ceil(rec.retryAfterMs)
-      : undefined;
-    return { code: rec.code as RpcEnvError['code'], message, ...(retryAfterMs !== undefined ? { retryAfterMs } : {}) };
-  }
-  return { code: 'unknown', message };
 }
 
 function isCommitUnconfirmed(error: unknown): boolean {
@@ -92,18 +82,16 @@ function isCommitUnconfirmed(error: unknown): boolean {
   return false;
 }
 
-const resolveUpgradeRegistry = (registryUrl: string | undefined, trusted: boolean): string | undefined =>
-  trusted ? (registryUrl || undefined) : filterRpcRegistryUrl(registryUrl);
+function registryOptions(url: string | undefined, trusted: boolean) {
+  const registryUrl = trusted ? (url || undefined) : filterRpcRegistryUrl(url);
+  return omitUndefined({ registryUrl, currentVersion: getNodeVersion() });
+}
 
 async function unwrapRpc<T>(result: Promise<RpcResult<T>>): Promise<T> {
   const settled = await result;
-  if (!settled.ok) {
-    throw Object.assign(new Error(settled.error.message), {
-      code: settled.error.code,
-      ...(settled.error.retryAfterMs !== undefined ? { retryAfterMs: settled.error.retryAfterMs } : {}),
-    });
-  }
-  return settled.value;
+  if (settled.ok) return settled.value;
+  const { code, message, retryAfterMs } = settled.error;
+  throw Object.assign(new Error(message), omitUndefined({ code, retryAfterMs }));
 }
 
 export interface DaemonUpgradeControllerDeps {
@@ -126,7 +114,6 @@ export interface DaemonUpgradeController {
   upgrade(input?: NodeUpgradeRpcInput, trustedRegistry?: boolean): Promise<NodeUpgradeResult>;
   confirmUpgrade(commit: NodeUpgradeCommit): Promise<void>;
   isUpgrading(): boolean;
-  isReconnectSuspended(): boolean;
   getUpgradeCommit(): NodeUpgradeCommit | undefined;
 }
 
@@ -134,71 +121,54 @@ export function createDaemonUpgradeController(deps: DaemonUpgradeControllerDeps)
   let upgradePhase: 'idle' | 'starting' | 'active' = 'idle';
   let upgradeCommit: NodeUpgradeCommit | undefined;
 
-  const checkUpgradeRpc = async (
-    input: NodeUpgradeCheckInput | undefined,
-    trustedRegistry: boolean,
-  ): Promise<RpcResult<NodeUpgradeCheckResult>> => {
+  const checkUpgradeRpc: DaemonUpgradeController['checkUpgradeRpc'] = async (input, trusted) => {
     try {
-      const parsed = assertUpgradeCheckInput(input);
-      const registryUrl = resolveUpgradeRegistry(parsed?.registryUrl, trustedRegistry);
-      return {
-        ok: true,
-        value: await checkNodeUpgrade(deps.dataDir, { ...(registryUrl !== undefined ? { registryUrl } : {}), currentVersion: getNodeVersion() }),
-      };
+      const parsed = parseUpgradeOrThrow(UPGRADE_CHECK_VALIDATOR, input ?? {}, 'upgradeCheck');
+      return { ok: true, value: await checkNodeUpgrade(deps.dataDir, registryOptions(parsed.registryUrl, trusted)) };
     } catch (error) {
       return { ok: false, error: rpcErrorOf(error) };
     }
   };
 
-  const upgradeRpc = (
-    input: NodeUpgradeRpcInput | undefined,
-    trustedRegistry: boolean,
-  ): Promise<RpcResult<NodeUpgradeResult>> => {
-    if (deps.isClosed()) return Promise.resolve({ ok: false, error: { code: 'invalid', message: 'daemon is closed; rejecting upgrade request' } });
-    if (deps.installMode === 'source') return Promise.resolve({ ok: false, error: { code: 'source_mode', message: SOURCE_MODE_UPGRADE_MESSAGE } });
-    if (upgradePhase !== 'idle') {
-      return Promise.resolve({ ok: false, error: { code: 'invalid', message: 'upgrade is already in progress or committed awaiting exit; rejecting concurrent request' } });
-    }
+  const upgradeRpc: DaemonUpgradeController['upgradeRpc'] = async (input, trusted) => {
+    const reject = (code: RpcEnvError['code'], message: string) => ({ ok: false as const, error: { code, message } });
+    if (deps.isClosed()) return reject('invalid', 'daemon is closed; rejecting upgrade request');
+    if (deps.installMode === 'source') return reject('source_mode', SOURCE_MODE_UPGRADE_MESSAGE);
+    if (upgradePhase !== 'idle') return reject('invalid', 'upgrade is already in progress or committed awaiting exit; rejecting concurrent request');
     const prepareReplacement = deps.prepareUpgradeReplacement;
-    if (prepareReplacement === undefined) {
-      return Promise.resolve({
-        ok: false,
-        error: { code: 'not_supported', message: 'daemon has no upgrade replacement host configured (prepareUpgradeReplacement missing); rejecting upgrade' },
-      });
-    }
-    const resumeNormal = (): void => {
-      upgradePhase = 'starting';
-      try {
-        deps.applyDraining(false);
-        deps.onResumeReconnect();
-      } finally {
-        upgradePhase = 'idle';
-      }
-    };
+    if (!prepareReplacement) return reject('not_supported', 'daemon has no upgrade replacement host configured (prepareUpgradeReplacement missing); rejecting upgrade');
+
+    // Reserve synchronously. Only the active phase suspends reconnect, including an unconfirmed handoff.
     upgradePhase = 'starting';
-    return Promise.resolve().then(async (): Promise<RpcResult<NodeUpgradeResult>> => {
-      upgradePhase = 'active';
-      try {
-        const parsed = assertUpgradeRpcInput(input);
-        const registryUrl = resolveUpgradeRegistry(parsed?.registryUrl, trustedRegistry);
-        const value = await performNodeUpgrade(deps.dataDir, {
-          ...(parsed?.targetVersion !== undefined ? { targetVersion: parsed.targetVersion } : {}),
-          ...(registryUrl !== undefined ? { registryUrl } : {}),
-          ...(parsed?.force === true ? { force: true } : {}),
-          ...(parsed?.attemptId !== undefined ? { attemptId: parsed.attemptId } : {}),
-          currentVersion: getNodeVersion(),
-          prepareReplacement,
-          getActiveExecCount: deps.getActiveWorkloadCount,
-          setDraining: deps.applyDraining,
-          onScheduleShutdown: deps.onUpgradeReplaced,
-        });
-        if (!value.upgraded) resumeNormal();
-        return { ok: true, value };
-      } catch (error) {
-        if (!isCommitUnconfirmed(error)) resumeNormal();
-        return { ok: false, error: rpcErrorOf(error) };
+    await Promise.resolve();
+    upgradePhase = 'active';
+    let yieldToCandidate = false;
+    try {
+      const { targetVersion, registryUrl, force, attemptId } = parseUpgradeOrThrow(UPGRADE_RPC_VALIDATOR, input ?? {}, 'upgrade');
+      const value = await performNodeUpgrade(deps.dataDir, {
+        ...omitUndefined({ targetVersion, attemptId, force: force || undefined }),
+        ...registryOptions(registryUrl, trusted),
+        prepareReplacement,
+        getActiveExecCount: deps.getActiveWorkloadCount,
+        setDraining: deps.applyDraining,
+        onScheduleShutdown: deps.onUpgradeReplaced,
+      });
+      yieldToCandidate = value.upgraded;
+      return { ok: true, value };
+    } catch (error) {
+      yieldToCandidate = isCommitUnconfirmed(error);
+      return { ok: false, error: rpcErrorOf(error) };
+    } finally {
+      if (!yieldToCandidate) {
+        upgradePhase = 'starting';
+        try {
+          deps.applyDraining(false);
+          deps.onResumeReconnect();
+        } finally {
+          upgradePhase = 'idle';
+        }
       }
-    });
+    }
   };
 
   return {
@@ -207,7 +177,7 @@ export function createDaemonUpgradeController(deps: DaemonUpgradeControllerDeps)
     checkUpgrade: (input?, trustedRegistry?) => unwrapRpc(checkUpgradeRpc(input, trustedRegistry === true)),
     upgrade: (input?, trustedRegistry?) => unwrapRpc(upgradeRpc(input, trustedRegistry === true)),
     confirmUpgrade: async (commit) => {
-      const validated = assertUpgradeCommit(commit);
+      const validated = parseUpgradeOrThrow(UPGRADE_COMMIT_VALIDATOR, commit, 'upgradeCommit');
       if (deps.pendingActivation === true) {
         const expectedAttempt = deps.upgradeAttemptId;
         if ((expectedAttempt !== undefined && validated.attemptId !== expectedAttempt) || validated.version !== getNodeVersion() || validated.pid !== process.pid) {
@@ -220,7 +190,6 @@ export function createDaemonUpgradeController(deps: DaemonUpgradeControllerDeps)
       deps.applyDraining(false);
     },
     isUpgrading: () => upgradePhase === 'active',
-    isReconnectSuspended: () => upgradePhase === 'active',
     getUpgradeCommit: () => upgradeCommit,
   };
 }

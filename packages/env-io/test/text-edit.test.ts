@@ -98,12 +98,12 @@ describe('text-edit: argument repair & extraction', () => {
   it('applyTextEdits rejects line-number operations unless the caller opts in (the scoped-fs / Notes path stays text-only)', () => {
     const lineOps = [[{ start: 1, end: 1, newText: 'x' }], [{ before: 1, text: 'x' }], [{ after: 1, text: 'x' }], [{ start: 1, end: 1, oldText: 'a', newText: 'b' }]] as const
     for (const ops of lineOps) {
-      const gated = expectErr(applyTextEdits('a\nb\n', ops as never), 'invalid_args')
+      const gated = expectErr(applyTextEdits('a\nb\n', ops), 'invalid_args')
       assert.equal(gated.error.editIndex, 0)
       assert.ok(gated.error.message.includes('line-number edits (start/end/before/after) are not allowed here'), gated.error.message)
-      assert.equal(expectOk(applyTextEdits('a\nb\n', ops as never, LINE_OPS)).ok, true)
+      assert.equal(expectOk(applyTextEdits('a\nb\n', ops, LINE_OPS)).ok, true)
     }
-    const mixed = expectErr(applyTextEdits('a\nb\n', [{ oldText: 'a', newText: 'A' }, { after: 1, text: 'x' }] as never), 'invalid_args')
+    const mixed = expectErr(applyTextEdits('a\nb\n', [{ oldText: 'a', newText: 'A' }, { after: 1, text: 'x' }]), 'invalid_args')
     assert.equal(mixed.error.editIndex, 1)
     // Direct operations of the new forms get the same structured invalid_args as extracted ones.
     assert.equal(expectErr(applyTextEdits('a\n', [{ before: 1, text: '' }], LINE_OPS), 'invalid_args').error.editIndex, 0)
@@ -371,40 +371,36 @@ function editLine(source: string, operation: TextEditOperation) {
 describe('text-edit: {start, end, newText} whole-line replacement', () => {
   it('replaces whole lines ("" deletes), keeps mid-file blocks terminated and preserves the file\'s EOF newline state; an empty file is one empty line', () => {
     const src = 'l1\nl2\nl3\nl4\n'
-    const mid = editLine(src, { start: 2, end: 3, newText: 'L2\nL2b\nL3' })
-    assert.equal(mid.updatedContent, 'l1\nL2\nL2b\nL3\nl4\n')
-    assert.equal(mid.lfUpdated, 'l1\nL2\nL2b\nL3\nl4\n')
-    assert.equal(mid.totalReplacements, 1)
-    assert.deepEqual(mid.appliedSpans, [{ matchOffset: 3, replacedLength: 6, insertedLength: 10 }])
-    const del = editLine(src, { start: 2, end: 3, newText: '' })
-    assert.equal(del.updatedContent, 'l1\nl4\n')
-    assert.deepEqual(del.appliedSpans, [{ matchOffset: 3, replacedLength: 6, insertedLength: 0 }])
-
-    // EOF with a final newline: an unterminated block still ends with a newline; an explicit one is honored.
-    assert.equal(editLine(src, { start: 3, end: 4, newText: 'L3' }).updatedContent, 'l1\nl2\nL3\n')
-    assert.equal(editLine(src, { start: 4, end: 4, newText: 'L4\n' }).updatedContent, 'l1\nl2\nl3\nL4\n')
-    // EOF without a final newline: preserved unless the text terminates explicitly; mid-file stays terminated.
     const noEol = 'l1\nl2\nl3'
-    assert.equal(editLine(noEol, { start: 3, end: 3, newText: 'L3' }).updatedContent, 'l1\nl2\nL3')
-    assert.equal(editLine(noEol, { start: 3, end: 3, newText: 'L3\n' }).updatedContent, 'l1\nl2\nL3\n')
-    assert.equal(editLine(noEol, { start: 2, end: 2, newText: 'L2' }).updatedContent, 'l1\nL2\nl3')
-
-    // Deleting the last line / every line, replacing the whole file, and noop detection.
-    assert.equal(editLine(src, { start: 4, end: 4, newText: '' }).updatedContent, 'l1\nl2\nl3\n')
-    const all = editLine(src, { start: 1, end: 4, newText: '' })
-    assert.equal(all.updatedContent, ''); assert.equal(all.changed, true)
-    assert.equal(editLine(src, { start: 1, end: 4, newText: 'only\n' }).updatedContent, 'only\n')
-    const noop = editLine(src, { start: 2, end: 3, newText: 'l2\nl3\n' })
-    assert.equal(noop.changed, false); assert.equal(noop.updatedContent, src)
-
-    // Empty file = one empty (unterminated) line; a lone newline = one empty terminated line; trailing blank lines are real lines.
-    assert.equal(editLine('', { start: 1, end: 1, newText: 'x' }).updatedContent, 'x')
-    assert.equal(editLine('', { start: 1, end: 1, newText: 'x\n' }).updatedContent, 'x\n')
-    const emptyDel = editLine('', { start: 1, end: 1, newText: '' })
-    assert.equal(emptyDel.changed, false); assert.deepEqual(emptyDel.appliedSpans, [{ matchOffset: 0, replacedLength: 0, insertedLength: 0 }])
-    assert.equal(editLine('\n', { start: 1, end: 1, newText: 'x' }).updatedContent, 'x\n')
-    assert.equal(editLine('a\n\n\n', { start: 2, end: 3, newText: 'b' }).updatedContent, 'a\nb\n')
-    assert.equal(editLine('a\n\n\n', { start: 3, end: 3, newText: '' }).updatedContent, 'a\n\n')
+    // Whole-line changes keep the source EOF convention unless explicitly terminated.
+    for (const [source, start, end, newText, expected, span] of [
+      [src, 2, 3, 'L2\nL2b\nL3', 'l1\nL2\nL2b\nL3\nl4\n', [3, 6, 10]],
+      [src, 2, 3, '', 'l1\nl4\n', [3, 6, 0]],
+      [src, 3, 4, 'L3', 'l1\nl2\nL3\n'],
+      [src, 4, 4, 'L4\n', 'l1\nl2\nl3\nL4\n'],
+      [noEol, 3, 3, 'L3', 'l1\nl2\nL3'],
+      [noEol, 3, 3, 'L3\n', 'l1\nl2\nL3\n'],
+      [noEol, 2, 2, 'L2', 'l1\nL2\nl3'],
+      [src, 4, 4, '', 'l1\nl2\nl3\n'],
+      [src, 1, 4, '', ''],
+      [src, 1, 4, 'only\n', 'only\n'],
+      [src, 2, 3, 'l2\nl3\n', src],
+      // Both empty and newline-only files have one addressable line.
+      ['', 1, 1, 'x', 'x'],
+      ['', 1, 1, 'x\n', 'x\n'],
+      ['', 1, 1, '', '', [0, 0, 0]],
+      ['\n', 1, 1, 'x', 'x\n'],
+      ['a\n\n\n', 2, 3, 'b', 'a\nb\n'],
+      ['a\n\n\n', 3, 3, '', 'a\n\n'],
+    ] as const) {
+      const result = editLine(source, { start, end, newText })
+      assert.deepEqual([result.updatedContent, result.lfUpdated, result.changed], [expected, expected, source !== expected])
+      assert.equal(result.totalReplacements, 1)
+      if (span) {
+        const [matchOffset, replacedLength, insertedLength] = span
+        assert.deepEqual(result.appliedSpans, [{ matchOffset, replacedLength, insertedLength }])
+      }
+    }
 
     // Out of range is rejected with the file's real line count.
     const oob = expectErr(applyTextEdits(src, [{ start: 2, end: 5, newText: 'x' }, { oldText: 'a', newText: 'b' }], { ...LINE_OPS, displayPath: 'f.ts' }), 'invalid_args')
@@ -449,28 +445,26 @@ describe('text-edit: {start, end, newText} whole-line replacement', () => {
 describe('text-edit: {before, text} / {after, text} directed insertion', () => {
   it('inserts whole-line blocks before / after a line, including EOF with and without a final newline, multi-line text and empty files', () => {
     const src = 'l1\nl2\nl3\n'
-    const before = editLine(src, { before: 2, text: 'x' })
-    assert.equal(before.updatedContent, 'l1\nx\nl2\nl3\n')
-    assert.deepEqual(before.appliedSpans, [{ matchOffset: 3, replacedLength: 0, insertedLength: 2 }])
-    assert.equal(before.changed, true)
-    assert.equal(editLine(src, { after: 2, text: 'x\ny\n' }).updatedContent, 'l1\nl2\nx\ny\nl3\n')
-    assert.equal(editLine(src, { before: 1, text: 'hdr\n' }).updatedContent, 'hdr\nl1\nl2\nl3\n')
-    assert.equal(editLine(src, { after: 3, text: 'tail' }).updatedContent, 'l1\nl2\nl3\ntail\n')
-    assert.equal(editLine(src, { after: 3, text: '\n' }).updatedContent, 'l1\nl2\nl3\n\n')
-
-    // EOF without a final newline: the last line is closed before the block; the block itself follows its own text.
     const noEol = 'l1\nl2\nl3'
-    const eofA = editLine(noEol, { after: 3, text: 'l4' })
-    assert.equal(eofA.updatedContent, 'l1\nl2\nl3\nl4')
-    assert.deepEqual(eofA.appliedSpans, [{ matchOffset: 8, replacedLength: 0, insertedLength: 3 }])
-    assert.equal(editLine(noEol, { after: 3, text: 'l4\n' }).updatedContent, 'l1\nl2\nl3\nl4\n')
-    assert.equal(editLine(noEol, { after: 2, text: 'x' }).updatedContent, 'l1\nl2\nx\nl3')
-
-    // Empty file = one empty line: `before` keeps that line after the block, `after` closes it first.
-    assert.equal(editLine('', { before: 1, text: 'x' }).updatedContent, 'x\n')
-    assert.equal(editLine('', { after: 1, text: 'x' }).updatedContent, '\nx')
-    assert.equal(editLine('\n', { after: 1, text: 'x' }).updatedContent, '\nx\n')
-    assert.equal(editLine('a\n\n\n', { after: 2, text: 'b' }).updatedContent, 'a\n\nb\n\n')
+    for (const [source, operation, expected, span] of [
+      [src, { before: 2, text: 'x' }, 'l1\nx\nl2\nl3\n', [3, 2]],
+      [src, { after: 2, text: 'x\ny\n' }, 'l1\nl2\nx\ny\nl3\n'],
+      [src, { before: 1, text: 'hdr\n' }, 'hdr\nl1\nl2\nl3\n'],
+      [src, { after: 3, text: 'tail' }, 'l1\nl2\nl3\ntail\n'],
+      [src, { after: 3, text: '\n' }, 'l1\nl2\nl3\n\n'],
+      // Insertion closes an unterminated line before adding the new block.
+      [noEol, { after: 3, text: 'l4' }, 'l1\nl2\nl3\nl4', [8, 3]],
+      [noEol, { after: 3, text: 'l4\n' }, 'l1\nl2\nl3\nl4\n'],
+      [noEol, { after: 2, text: 'x' }, 'l1\nl2\nx\nl3'],
+      ['', { before: 1, text: 'x' }, 'x\n'],
+      ['', { after: 1, text: 'x' }, '\nx'],
+      ['\n', { after: 1, text: 'x' }, '\nx\n'],
+      ['a\n\n\n', { after: 2, text: 'b' }, 'a\n\nb\n\n'],
+    ] as const) {
+      const result = editLine(source, operation)
+      assert.deepEqual([result.updatedContent, result.changed], [expected, true])
+      if (span) assert.deepEqual(result.appliedSpans, [{ matchOffset: span[0], replacedLength: 0, insertedLength: span[1] }])
+    }
 
     const oob = expectErr(applyTextEdits(src, [{ after: 4, text: 'x' }], { ...LINE_OPS, displayPath: 'f.ts' }), 'invalid_args')
     assert.equal(oob.error.message, 'invalid_edit_args: edit: after 4 is beyond the end of f.ts (3 lines); use 1-3')

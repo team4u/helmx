@@ -7,11 +7,13 @@ import { test } from 'vitest';
 import { useTempDir } from '@helmx/test-kit/node';
 import type { EnvExecOutputEvent } from '@helmx/protocol';
 import {
-  bindIdentityFromJoinToken, createNodeDaemon, parseJoinToken, readNodeIdentity,
+  bindIdentityFromJoinToken, parseJoinToken, readNodeIdentity,
   defaultServiceExec, getNodeServiceStatus, renderServiceSpec,
 } from '../src/index.js';
 import {
   assertRpcErr,
+  openDaemon,
+  rpcValue,
   cliFail,
   cliOk,
   openEnvRpcServer,
@@ -34,10 +36,13 @@ test('@helmx/node runtime dependencies stay minimal and explicit', async () => {
 
 test('env file read/write, directory listing, and Text/Binary/Dir reader lifecycle', async (t) => {
   const { dir, server } = openEnvRpcServer(t, 'helmx-node-env-');
-  assert.equal((await server.envWriteFile({ path: 'a.txt', content: 'hello helmx' })).ok, true);
-  assert.equal((await server.envReadTextFile({ path: 'a.txt' }) as { ok: true; value: string }).value, 'hello helmx');
-  assert.equal((await server.envAppendFile({ path: 'a.txt', content: '!' })).ok, true);
-  assert.equal((await server.envReadTextFile({ path: 'a.txt' }) as { ok: true; value: string }).value, 'hello helmx!');
+  for (const [op, content, expected] of [
+    ['envWriteFile', 'hello helmx', 'hello helmx'],
+    ['envAppendFile', '!', 'hello helmx!'],
+  ] as const) {
+    assert.equal(await rpcValue(server[op]({ path: 'a.txt', content })), null);
+    assert.equal(await rpcValue(server.envReadTextFile({ path: 'a.txt' })), expected);
+  }
 
   const bytes = Buffer.from([0, 1, 2, 255]);
   await server.envWriteFile({ path: 'b.bin', content: bytes.toString('base64'), encoding: 'base64' });
@@ -58,28 +63,23 @@ test('env file read/write, directory listing, and Text/Binary/Dir reader lifecyc
   await fs.writeFile(path.join(dir, 'd', 'x'), '1');
   await fs.writeFile(path.join(dir, 'd', 'y'), '2');
 
-  const tr = await server.envOpenTextLineReader({ path: 'lines.txt' });
-  assert.ok(tr.ok && /^r\d+$/.test(tr.value.readerId));
-  const tid = tr.value.readerId;
-  assert.equal((await server.envTextReaderRead({ readerId: tid }) as { ok: true; value?: { text: string } }).value?.text, 'one');
-  assert.equal((await server.envTextReaderRead({ readerId: tid }) as { ok: true; value?: { text: string } }).value?.text, 'two');
+  const text = await rpcValue(server.envOpenTextLineReader({ path: 'lines.txt' }));
+  assert.match(text.readerId, /^r\d+$/);
+  for (const line of ['one', 'two']) assert.equal((await rpcValue(server.envTextReaderRead(text)))?.text, line);
   assertRpcErr(await server.envTextReaderRead({ readerId: 'r999' }), 'not_found');
-  await server.envTextReaderClose({ readerId: tid });
-  assertRpcErr(await server.envTextReaderRead({ readerId: tid }), 'not_found');
+  await rpcValue(server.envTextReaderClose(text));
+  assertRpcErr(await server.envTextReaderRead(text), 'not_found');
 
-  const b = await server.envOpenBinaryReader({ path: 'data.bin' });
-  assert.ok(b.ok);
-  const bid = b.value.readerId;
-  const chunk = await server.envBinaryReaderRead({ readerId: bid, offset: 1, length: 2 });
-  assert.deepEqual(chunk.ok && Buffer.from(chunk.value.base64, 'base64'), Buffer.from([0x0a, 0x43]));
-  assert.equal((await server.envBinaryReaderInfo({ readerId: bid }) as { ok: true; value: { size: number } }).value.size, 4);
-  const scan = await server.envBinaryReaderScanLines({ readerId: bid, startLine: 1 });
-  assert.deepEqual(scan.ok && [scan.value.newlines, scan.value.firstLineBytes], [1, 2]);
+  const binary = await rpcValue(server.envOpenBinaryReader({ path: 'data.bin' }));
+  const chunk = await rpcValue(server.envBinaryReaderRead({ ...binary, offset: 1, length: 2 }));
+  assert.deepEqual(Buffer.from(chunk.base64, 'base64'), Buffer.from([0x0a, 0x43]));
+  assert.equal((await rpcValue(server.envBinaryReaderInfo(binary))).size, 4);
+  const scan = await rpcValue(server.envBinaryReaderScanLines({ ...binary, startLine: 1 }));
+  assert.deepEqual([scan.newlines, scan.firstLineBytes], [1, 2]);
 
-  const d = await server.envOpenDirReader({ path: 'd' });
-  assert.ok(d.ok);
-  const page = await server.envDirReaderNext({ readerId: d.value.readerId, maxEntries: 10 });
-  assert.deepEqual(page.ok && [page.value.entries.length, page.value.done], [2, true]);
+  const directory = await rpcValue(server.envOpenDirReader({ path: 'd' }));
+  const page = await rpcValue(server.envDirReaderNext({ ...directory, maxEntries: 10 }));
+  assert.deepEqual([page.entries.length, page.done], [2, true]);
 
   assert.equal(server.getOpenReaderCount(), 2);
   await server.dispose();
@@ -95,20 +95,17 @@ test('envExec streams output and envAbortExec / dispose terminate child process 
   const text = chunks.map((c) => c.text).join('');
   assert.ok(/hello-from-exec/.test(text) && /marker=from-shell-env/.test(text) && chunks.some((c) => c.stream === 'stderr'));
 
-  const start = Date.now();
-  const slow = server.envExec({ execId: 'e2', command: 'echo READY_E2 && sleep 30', timeout: 60 });
-  await waitFor(() => chunks.some((c) => c.execId === 'e2' && c.text.includes('READY_E2')), 5_000, 'e2 started');
-  assert.equal(server.getActiveExecCount(), 1);
-  await server.envAbortExec('e2');
-  assertRpcErr(await slow, 'aborted');
-  assert.ok(Date.now() - start < 10_000);
-
-  const long = server.envExec({ execId: 'e3', command: 'echo READY_E3 && sleep 60', timeout: 120 });
-  await waitFor(() => chunks.some((c) => c.execId === 'e3' && c.text.includes('READY_E3')), 5_000, 'e3 started');
-  assert.equal(server.getActiveExecCount(), 1);
-  await server.dispose();
-  assertRpcErr(await long, 'aborted');
-  assert.equal(server.getActiveExecCount(), 0);
+  for (const [execId, ready, seconds, timeout] of [['e2', 'READY_E2', 30, 60], ['e3', 'READY_E3', 60, 120]] as const) {
+    const start = Date.now();
+    const pending = server.envExec({ execId, command: `echo ${ready} && sleep ${seconds}`, timeout });
+    await waitFor(() => chunks.some(c => c.execId === execId && c.text.includes(ready)), 5_000, `${execId} started`);
+    assert.equal(server.getActiveExecCount(), 1);
+    if (execId === 'e2') await server.envAbortExec(execId);
+    else await server.dispose();
+    assertRpcErr(await pending, 'aborted');
+    assert.ok(Date.now() - start < 10_000);
+    assert.equal(server.getActiveExecCount(), 0);
+  }
 });
 
 test('parseJoinToken and bindIdentityFromJoinToken: parsing, 0600 write, rotation, cross-nodeId rejection, corrupt read', async (t) => {
@@ -135,8 +132,7 @@ test('parseJoinToken and bindIdentityFromJoinToken: parsing, 0600 write, rotatio
 test('createNodeDaemon: register + heartbeat + reverse RPC, reconnect, and auth rejection (4003)', async (t) => {
   const dir = useTempDir(t, 'helmx-node-daemon-');
   const hub = await openTokenHub(t, { expectedToken: 'work-a:secret-a', heartbeatMs: 40 });
-  const daemon = await createNodeDaemon({ hubUrl: hub.url, identity: { nodeId: 'work-a', token: 'work-a:secret-a' }, dataDir: dir });
-  t.onTestFinished(() => daemon.close());
+  const daemon = await openDaemon(t, { hubUrl: hub.url, identity: { nodeId: 'work-a', token: 'work-a:secret-a' }, dataDir: dir });
 
   assert.equal(await daemon.waitUntilRegistered(10_000), true);
   const reg = hub.registrations[0]!;
@@ -145,7 +141,7 @@ test('createNodeDaemon: register + heartbeat + reverse RPC, reconnect, and auth 
 
   const rpc = hub.nodeRpc()!;
   assert.equal((await rpc.envWriteFile({ path: 'from-hub.txt', content: 'via-ws' })).ok, true);
-  assert.equal((await rpc.envReadTextFile({ path: 'from-hub.txt' }) as { ok: true; value: string }).value, 'via-ws');
+  assert.equal(await rpcValue(rpc.envReadTextFile({ path: 'from-hub.txt' })), 'via-ws');
   assert.equal(await fs.readFile(path.join(dir, 'from-hub.txt'), 'utf8'), 'via-ws');
   hub.execOutputs.length = 0;
   const exec = await rpc.envExec({ execId: 'hub-e1', command: 'echo via-hub-exec', timeout: 30 });
@@ -154,8 +150,7 @@ test('createNodeDaemon: register + heartbeat + reverse RPC, reconnect, and auth 
 
   const dirR = useTempDir(t, 'helmx-node-daemon-reconnect-');
   const hubR = await openTokenHub(t, { expectedToken: 'work-b:secret-b', heartbeatMs: 15_000 });
-  const dR = await createNodeDaemon({ hubUrl: hubR.url, identity: { nodeId: 'work-b', token: 'work-b:secret-b' }, dataDir: dirR, reconnectBaseDelayMs: 40, reconnectMaxDelayMs: 200 });
-  t.onTestFinished(() => dR.close());
+  const dR = await openDaemon(t, { hubUrl: hubR.url, identity: { nodeId: 'work-b', token: 'work-b:secret-b' }, dataDir: dirR, reconnectBaseDelayMs: 40, reconnectMaxDelayMs: 200 });
   assert.equal(await dR.waitUntilRegistered(10_000), true);
   const port = hubR.port;
   await hubR.close();
@@ -168,8 +163,7 @@ test('createNodeDaemon: register + heartbeat + reverse RPC, reconnect, and auth 
 
   const dirAuth = useTempDir(t, 'helmx-node-daemon-auth-');
   const hubAuth = await openTokenHub(t, { expectedToken: 'right:secret', reject: true });
-  const dAuth = await createNodeDaemon({ hubUrl: hubAuth.url, identity: { nodeId: 'work-c', token: 'work-c:wrong' }, dataDir: dirAuth, reconnectBaseDelayMs: 50, reconnectMaxDelayMs: 200 });
-  t.onTestFinished(() => dAuth.close());
+  const dAuth = await openDaemon(t, { hubUrl: hubAuth.url, identity: { nodeId: 'work-c', token: 'work-c:wrong' }, dataDir: dirAuth, reconnectBaseDelayMs: 50, reconnectMaxDelayMs: 200 });
   assert.deepEqual([await dAuth.waitUntilRegistered(1_000), dAuth.isConnected(), hubAuth.registrations.length >= 1], [false, false, true]);
 });
 

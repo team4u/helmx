@@ -23,28 +23,18 @@ export interface StreamFinalizeErrors {
   readonly active: (nodeId: string, id: string) => HelmxError
 }
 
-const STREAM_RPC_ERRORS: Record<'tunnel' | 'pipe', Record<string, { code: string; status: number }>> = {
-  tunnel: {
-    timeout: { code: 'node_tunnel_timeout', status: 504 },
-    aborted: { code: 'aborted', status: 499 },
-    node_draining: { code: 'node_draining', status: 503 },
-  },
-  pipe: {
-    timeout: { code: 'node_pipe_timeout', status: 504 },
-    aborted: { code: 'aborted', status: 499 },
-    node_draining: { code: 'node_draining', status: 503 },
-    invalid: { code: 'validation_error', status: 400 },
-    not_supported: { code: 'node_capability_unsupported', status: 501 },
-    spawn_error: { code: 'node_pipe_spawn_failed', status: 502 },
-  },
-}
-
 export function streamRpcFailureOf(kind: 'tunnel' | 'pipe', errorCode: string): { code: string; status: number } {
-  const errors = STREAM_RPC_ERRORS[kind]
-  if (Object.hasOwn(errors, errorCode)) return errors[errorCode]!
-  return {
-    code: kind === 'tunnel' ? 'node_tunnel_connect_failed' : 'node_pipe_open_failed',
-    status: 502,
+  switch (errorCode) {
+    case 'timeout': return { code: `node_${kind}_timeout`, status: 504 }
+    case 'aborted': return { code: errorCode, status: 499 }
+    case 'node_draining': return { code: errorCode, status: 503 }
+  }
+  if (kind === 'tunnel') return { code: 'node_tunnel_connect_failed', status: 502 }
+  switch (errorCode) {
+    case 'invalid': return { code: 'validation_error', status: 400 }
+    case 'not_supported': return { code: 'node_capability_unsupported', status: 501 }
+    case 'spawn_error': return { code: 'node_pipe_spawn_failed', status: 502 }
+    default: return { code: 'node_pipe_open_failed', status: 502 }
   }
 }
 

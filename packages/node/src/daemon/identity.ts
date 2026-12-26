@@ -6,7 +6,7 @@
 import os from 'node:os';
 import path from 'node:path';
 import process from 'node:process';
-import { DEFAULT_NODE_ID, type NodeConnectInput } from '@helmx/protocol';
+import { DEFAULT_NODE_ID, NODE_ID_REGEX, errorMessageOf, isJsonObject, isValidNodeId, type NodeConnectInput } from '@helmx/protocol';
 import { atomicWriteJson, FileParseError, readJsonFileOptional, withCrossProcessFileLock, withFileLock } from '@helmx/env-io';
 
 export interface NodeIdentity {
@@ -15,7 +15,6 @@ export interface NodeIdentity {
   hubUrl?: string;
 }
 
-const NODE_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 const JOIN_SECRET_PATTERN = /^[^\s\x00-\x1f\x7f]+$/;
 
 export function resolveNodeDataDir(explicit?: string): string {
@@ -30,7 +29,7 @@ export function parseJoinToken(token: string): { nodeId: string; secret: string 
   if (index <= 0 || index === token.length - 1) return null;
   const nodeId = token.slice(0, index);
   const secret = token.slice(index + 1);
-  if (!NODE_ID_PATTERN.test(nodeId) || nodeId === DEFAULT_NODE_ID || !JOIN_SECRET_PATTERN.test(secret)) return null;
+  if (!isValidNodeId(nodeId) || nodeId === DEFAULT_NODE_ID || !JOIN_SECRET_PATTERN.test(secret)) return null;
   return { nodeId, secret };
 }
 
@@ -46,15 +45,14 @@ export function assertValidHubUrl(hubUrl: string): URL {
 
 export function assertValidIdentity(identity: unknown, context: string): asserts identity is NodeIdentity {
   const invalid = (detail: string): Error =>
-    new Error(`${context}: ${detail} (expected { nodeId, token[, hubUrl] } with nodeId matching ${NODE_ID_PATTERN})`);
-  if (typeof identity !== 'object' || identity === null || Array.isArray(identity)) throw invalid('value is not an object');
-  const r = identity as Record<string, unknown>;
-  if (typeof r['nodeId'] !== 'string' || !NODE_ID_PATTERN.test(r['nodeId']) || r['nodeId'] === DEFAULT_NODE_ID) throw invalid('nodeId is missing or invalid');
-  if (typeof r['token'] !== 'string' || parseJoinToken(r['token'])?.nodeId !== r['nodeId']) throw invalid('token is invalid or does not match nodeId');
-  if (r['hubUrl'] !== undefined) {
-    if (typeof r['hubUrl'] !== 'string') throw invalid('hubUrl must be a string');
-    try { assertValidHubUrl(r['hubUrl']); } catch (e) { throw invalid(e instanceof Error ? e.message : String(e)); }
-  }
+    new Error(`${context}: ${detail} (expected { nodeId, token[, hubUrl] } with nodeId matching ${NODE_ID_REGEX})`);
+  if (!isJsonObject(identity)) throw invalid('value is not an object');
+  const { nodeId, token, hubUrl } = identity;
+  if (!isValidNodeId(nodeId) || nodeId === DEFAULT_NODE_ID) throw invalid('nodeId is missing or invalid');
+  if (typeof token !== 'string' || parseJoinToken(token)?.nodeId !== nodeId) throw invalid('token is invalid or does not match nodeId');
+  if (hubUrl === undefined) return;
+  if (typeof hubUrl !== 'string') throw invalid('hubUrl must be a string');
+  try { assertValidHubUrl(hubUrl); } catch (error) { throw invalid(errorMessageOf(error)); }
 }
 
 export async function readNodeIdentity(dataDir: string): Promise<NodeIdentity | null> {
@@ -65,7 +63,7 @@ export async function readNodeIdentity(dataDir: string): Promise<NodeIdentity | 
   });
   if (parsed === undefined) return null;
   try { assertValidIdentity(parsed, `node identity file has invalid schema (${file})`); } catch (e) {
-    throw new Error(`node identity file has invalid schema (${file}): ${e instanceof Error ? e.message : String(e)}`);
+    throw new Error(`node identity file has invalid schema (${file}): ${errorMessageOf(e)}`);
   }
   return parsed;
 }
@@ -98,7 +96,7 @@ function parseAndValidateBindInput(token: string, hubUrl: string): { nodeId: str
   if (parsed === null) {
     throw new Error(`invalid JOIN token format (expected nodeId:secret, nodeId without colons and not 'local'): ${describeToken(token)}`);
   }
-  try { assertValidHubUrl(hubUrl); } catch (e) { throw new Error(`JOIN bind failed: ${e instanceof Error ? e.message : String(e)}`); }
+  try { assertValidHubUrl(hubUrl); } catch (e) { throw new Error(`JOIN bind failed: ${errorMessageOf(e)}`); }
   return parsed;
 }
 

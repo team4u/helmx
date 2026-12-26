@@ -9,10 +9,35 @@ export interface KeyedAsyncMutexOptions {
   readonly reentrantError?: (key: string) => Error
 }
 
+export interface KeyedMutex<K = string> {
+  run<T>(key: K, fn: () => Promise<T>): Promise<T>
+}
+
+/** A rejected job releases its slot just like a successful job. Only the last job removes the key. */
+class KeyQueue<K> implements KeyedMutex<K> {
+  readonly #tails = new Map<K, Promise<void>>()
+  get size() { return this.#tails.size }
+  has(key: K) { return this.#tails.has(key) }
+
+  run<T>(key: K, fn: () => Promise<T>): Promise<T> {
+    const previous = this.#tails.get(key) ?? Promise.resolve()
+    const result = previous.then(fn)
+    const release = () => { if (this.#tails.get(key) === tail) this.#tails.delete(key) }
+    const tail = result.then(release, release)
+    this.#tails.set(key, tail)
+    return result
+  }
+}
+
+export function createKeyedMutex<K = string>(): KeyedMutex<K> {
+  const queue = new KeyQueue<K>()
+  return { run: queue.run.bind(queue) }
+}
+
 export class KeyedAsyncMutex {
-  readonly #queues = new Map<string, Promise<void>>()
+  readonly #queue = new KeyQueue<string>()
   readonly #activeKeys = new AsyncLocalStorage<Set<string>>()
-  readonly #onEnqueue: ((event: { key: string; waiting: boolean }) => void) | undefined
+  readonly #onEnqueue: KeyedAsyncMutexOptions['onEnqueue']
   readonly #reentrantError: (key: string) => Error
 
   constructor(options: KeyedAsyncMutexOptions = {}) {
@@ -22,63 +47,32 @@ export class KeyedAsyncMutex {
   }
 
   get size(): number {
-    return this.#queues.size
+    return this.#queue.size
   }
 
   async withLock<T>(key: string, fn: () => Promise<T>, signal?: AbortSignal): Promise<T> {
-    if (signal?.aborted) throw new DOMException('This operation was aborted', 'AbortError')
-    if (this.#activeKeys.getStore()?.has(key)) throw this.#reentrantError(key)
+    const aborted = () => new DOMException('This operation was aborted', 'AbortError')
+    if (signal?.aborted) throw aborted()
+    const held = this.#activeKeys.getStore()
+    if (held?.has(key)) throw this.#reentrantError(key)
 
-    const previous = this.#queues.get(key) ?? Promise.resolve()
-    let release!: () => void
-    const done = new Promise<void>((r) => { release = r })
-    const waiting = this.#queues.has(key)
-    const tail = previous.then(() => done)
-    this.#queues.set(key, tail)
+    // Reject the caller immediately on cancellation. The FIFO slot still waits for its predecessor.
+    const waiting = this.#queue.has(key)
+    let admitted = false
+    let abort: (() => void) | undefined
+    const job = this.#queue.run(key, () => {
+      if (abort) signal?.removeEventListener('abort', abort)
+      if (!admitted || signal?.aborted) throw aborted()
+      return this.#activeKeys.run(new Set(held).add(key), fn)
+    })
     this.#onEnqueue?.({ key, waiting })
-    void tail.then(() => { if (this.#queues.get(key) === tail) this.#queues.delete(key) })
-
-    try {
-      if (signal === undefined) {
-        await previous
-      } else {
-        await new Promise<void>((resolve, reject) => {
-          const onAbort = () => reject(new DOMException('This operation was aborted', 'AbortError'))
-          if (signal.aborted) { onAbort(); return }
-          signal.addEventListener('abort', onAbort, { once: true })
-          void previous.then(() => { signal.removeEventListener('abort', onAbort); resolve() })
-        })
-      }
-      if (signal?.aborted) throw new DOMException('This operation was aborted', 'AbortError')
-      const held = new Set(this.#activeKeys.getStore())
-      held.add(key)
-      return await this.#activeKeys.run(held, fn)
-    } finally {
-      release()
-    }
-  }
-}
-
-export interface KeyedMutex<K = string> {
-  run<T>(key: K, fn: () => Promise<T>): Promise<T>
-}
-
-export function createKeyedMutex<K = string>(): KeyedMutex<K> {
-  const tails = new Map<K, Promise<void>>()
-  return {
-    async run<T>(key: K, fn: () => Promise<T>): Promise<T> {
-      const prev = tails.get(key) ?? Promise.resolve()
-      let release!: () => void
-      const next = new Promise<void>((r) => { release = r })
-      const tail = prev.then(() => next)
-      tails.set(key, tail)
-      await prev
-      try {
-        return await fn()
-      } finally {
-        release()
-        if (tails.get(key) === tail) tails.delete(key)
-      }
-    },
+    admitted = true
+    if (!signal) return job
+    return new Promise<T>((resolve, reject) => {
+      abort = () => reject(aborted())
+      if (signal.aborted) abort()
+      else signal.addEventListener('abort', abort, { once: true })
+      job.then(resolve, reject)
+    })
   }
 }

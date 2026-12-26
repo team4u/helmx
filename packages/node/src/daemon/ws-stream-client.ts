@@ -5,7 +5,7 @@
  */
 import type { Duplex } from 'node:stream';
 import { WebSocket, createWebSocketStream } from 'ws';
-import { NODE_PIPE_MAX_FRAME_PAYLOAD_BYTES } from '@helmx/protocol';
+import { isJsonObject, NODE_PIPE_MAX_FRAME_PAYLOAD_BYTES } from '@helmx/protocol';
 import { attachWsKeepalive, decodeWsRawData } from '@helmx/env-io';
 
 const CONNECT_TIMEOUT_MS = 10_000;
@@ -28,94 +28,63 @@ export function openNodeWsStream(options: OpenNodeWsStreamOptions): Promise<Dupl
   const { label, wsUrl, id, nodeId, token, isGenerationActive, signal } = options;
   const pipe = label === 'pipe';
   const helloPayload = pipe ? { pipeId: id, nodeId, token } : { nodeId, token, tunnelId: id };
-  if (!isGenerationActive()) return Promise.reject(codedError(`${label} transport unavailable (connection generation retired)`, 'aborted'));
-  if (signal?.aborted) return Promise.reject(codedError(`${label} handshake aborted`, 'aborted'));
+  const retired = () => codedError(`${label} transport unavailable (connection generation retired)`, 'aborted');
+  const cancelled = () => codedError(`${label} handshake aborted`, 'aborted');
+  if (!isGenerationActive()) return Promise.reject(retired());
+  if (signal?.aborted) return Promise.reject(cancelled());
 
   return new Promise<Duplex>((resolve, reject) => {
-    let settled = false;
-    let ws: WebSocket | undefined;
-    let connectTimer: NodeJS.Timeout | undefined;
-    let frameTimer: NodeJS.Timeout | undefined;
-
-    const terminateQuietly = (): void => { try { ws?.terminate(); } catch { /* already destroyed */ } };
-    const closeOrTerminate = (forceTerminate: boolean): void => {
-      ws?.once('error', terminateQuietly);
-      if (forceTerminate) { terminateQuietly(); return; }
-      try { ws?.close(); } catch { terminateQuietly(); }
+    const ws = pipe ? new WebSocket(wsUrl, { maxPayload: 1024 * 1024 }) : new WebSocket(wsUrl);
+    const timeout = (stage: string, ms: number) => setTimeout(() => fail(codedError(`${label} ${stage} timed out after ${ms}ms`, 'timeout')), ms);
+    const connectTimer = timeout('WS connect', CONNECT_TIMEOUT_MS);
+    const frameTimer = timeout('control frame', FIRST_FRAME_TIMEOUT_MS);
+    const onAbort = () => fail(cancelled());
+    const onClose = () => fail(codedError(`${label} WebSocket closed before handshake completed`, 'aborted'));
+    const onOpen = () => {
+      clearTimeout(connectTimer);
+      try { ws.send(JSON.stringify(helloPayload)); } catch (error) { fail(error); }
     };
 
-    const detachHandshake = (): void => {
-      if (frameTimer !== undefined) clearTimeout(frameTimer);
-      if (connectTimer !== undefined) clearTimeout(connectTimer);
+    function detach() {
+      clearTimeout(connectTimer);
+      clearTimeout(frameTimer);
       signal?.removeEventListener('abort', onAbort);
-      ws?.removeListener('message', onMessage);
-      ws?.removeListener('error', guardError);
-      ws?.removeListener('close', onClose);
-    };
+      ws.off('open', onOpen).off('message', onMessage).off('close', onClose).off('error', fail);
+    }
 
-    const fail = (error?: Error, terminate = signal?.aborted === true): void => {
-      if (settled) return;
-      settled = true;
-      detachHandshake();
-      ws?.removeAllListeners('open');
-      closeOrTerminate(terminate);
-      reject(error ?? codedError(`${label} WebSocket closed before handshake completed`, 'aborted'));
-    };
+    function fail(error: unknown) {
+      detach();
+      const terminate = () => { try { ws.terminate(); } catch { /* already destroyed */ } };
+      ws.once('error', terminate);
+      if (signal?.aborted) terminate();
+      else try { ws.close(); } catch { terminate(); }
+      reject(error);
+    }
 
-    const guardError = (err: Error): void => { if (settled) terminateQuietly(); else fail(err); };
-    const onAbort = (): void => fail(codedError(`${label} handshake aborted`, 'aborted'));
-    const onClose = (): void => fail();
-
-    const onMessage = (raw: unknown): void => {
-      if (settled) return;
+    function onMessage(raw: unknown) {
       let frame: unknown;
       try {
         frame = JSON.parse(decodeWsRawData(raw, FIRST_FRAME_MAX_BYTES));
-      } catch (err) {
-        const isLimit = (err as { code?: unknown } | null)?.code === 'invalid';
-        fail(codedError(isLimit ? `${label} control frame exceeds 64KiB limit` : `${label} control frame is not valid JSON`, 'invalid'));
-        return;
+      } catch (error) {
+        const limited = isJsonObject(error) && error.code === 'invalid';
+        return fail(codedError(limited ? `${label} control frame exceeds 64KiB limit` : `${label} control frame is not valid JSON`, 'invalid'));
       }
-      const record = frame as { type?: unknown; code?: unknown; message?: unknown } | null;
-      if (frame === null || typeof frame !== 'object' || typeof record?.type !== 'string') {
-        fail(codedError(`${label} control frame is not a JSON object`, 'invalid'));
-        return;
+      if (!isJsonObject(frame) || typeof frame.type !== 'string') return fail(codedError(`${label} control frame is not a JSON object`, 'invalid'));
+      if (frame.type !== 'ok') {
+        const detail = typeof frame.message === 'string' ? frame.message : JSON.stringify(frame).slice(0, 200);
+        const reason = pipe ? frame.code : frame.type;
+        const code = reason === 'timeout' || (pipe && reason === 'permission_denied') ? reason : 'invalid';
+        return fail(codedError(`${label} handshake rejected: ${detail}`, code));
       }
-      if (record.type === 'ok') {
-        if (!isGenerationActive() || signal?.aborted) {
-          fail(codedError(signal?.aborted ? `${label} handshake aborted` : `${label} transport unavailable (connection generation retired)`, 'aborted'));
-          return;
-        }
-        detachHandshake();
-        settled = true;
-        attachWsKeepalive(ws!);
-        resolve(pipe ? createWebSocketStream(ws!, { highWaterMark: NODE_PIPE_MAX_FRAME_PAYLOAD_BYTES }) : createWebSocketStream(ws!));
-        return;
-      }
-      const detail = typeof record.message === 'string' ? record.message : JSON.stringify(frame).slice(0, 200);
-      const reason = pipe ? record.code : record.type;
-      const code = reason === 'timeout' || (pipe && reason === 'permission_denied') ? reason : 'invalid';
-      fail(codedError(`${label} handshake rejected: ${detail}`, code), false);
-    };
-
-    if (signal?.aborted) { onAbort(); return; }
-    signal?.addEventListener('abort', onAbort, { once: true });
-    connectTimer = setTimeout(() => fail(codedError(`${label} WS connect timed out after ${CONNECT_TIMEOUT_MS}ms`, 'timeout')), CONNECT_TIMEOUT_MS);
-    frameTimer = setTimeout(() => fail(codedError(`${label} control frame timed out after ${FIRST_FRAME_TIMEOUT_MS}ms`, 'timeout')), FIRST_FRAME_TIMEOUT_MS);
-
-    try {
-      ws = pipe ? new WebSocket(wsUrl, { maxPayload: 1024 * 1024 }) : new WebSocket(wsUrl);
-    } catch (error) {
-      fail(error instanceof Error ? error : new Error(String(error)));
-      return;
+      if (signal?.aborted) return onAbort();
+      if (!isGenerationActive()) return fail(retired());
+      // Transfer ownership synchronously. The next message can already contain binary frames.
+      detach();
+      attachWsKeepalive(ws);
+      resolve(pipe ? createWebSocketStream(ws, { highWaterMark: NODE_PIPE_MAX_FRAME_PAYLOAD_BYTES }) : createWebSocketStream(ws));
     }
 
-    ws.on('error', guardError);
-    ws.once('open', () => {
-      if (connectTimer !== undefined) { clearTimeout(connectTimer); connectTimer = undefined; }
-      if (!settled) ws!.send(JSON.stringify(helloPayload));
-    });
-    ws.on('message', onMessage);
-    ws.once('close', onClose);
+    ws.once('open', onOpen).once('message', onMessage).once('close', onClose).once('error', fail);
+    signal?.addEventListener('abort', onAbort, { once: true });
   });
 }

@@ -2,11 +2,10 @@
  * Locked JSON config file mechanism: in-process + cross-process locked RMW over `atomicWriteJson`
  * with process-wide canonical-path write generations for zero-syscall derived cache validation.
  */
-import { realpath } from 'node:fs/promises'
-import { basename, dirname, join, resolve } from 'node:path'
+import { resolve } from 'node:path'
 import { atomicWriteJson } from './atomic-write.js'
 import { FileParseError, readJsonFileOptional } from './file-io.js'
-import { withFileLock, withProcessFileLock } from './file-lock.js'
+import { canonicalConfigPath, withFileLock, withProcessFileLock } from './file-lock.js'
 
 export type JsonConfigData = Record<string, unknown>
 
@@ -40,15 +39,8 @@ export class JsonConfigFile {
     const key = resolve(this.path)
     const cached = canonicalPaths.get(key)
     if (cached !== undefined) return cached
-    const realFile = await realpath(this.path).catch(() => undefined)
-    if (realFile !== undefined) {
-      canonicalPaths.set(key, realFile)
-      return realFile
-    }
-    const realDir = await realpath(dirname(this.path)).catch(() => undefined)
-    if (realDir === undefined) return undefined
-    const canonical = join(realDir, basename(this.path))
-    canonicalPaths.set(key, canonical)
+    const canonical = await canonicalConfigPath(this.path)
+    if (canonical !== undefined) canonicalPaths.set(key, canonical)
     return canonical
   }
 

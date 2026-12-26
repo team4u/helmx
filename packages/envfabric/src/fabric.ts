@@ -7,6 +7,9 @@ import { BACKGROUND_CONTEXT, type Context } from '@earendil-works/chord/context'
 import { createNodePathUsageIo, scanPathUsage, validatePosixScanPath } from '@helmx/env-io'
 import {
   HelmxError,
+  errorMessageOf,
+  isJsonObject,
+  omitUndefined,
   targetPathShape,
   type EnvScanTreeOptions,
   type EnvScanTreeResult,
@@ -117,43 +120,35 @@ export function internalRegistryOf(fabric: EnvFabric): NodeRegistry {
 function validatePathUsageSnapshot(nodeId: string, expectedPath: string, value: unknown): NodePathUsage {
   const fail = (reason: string) =>
     new HelmxError('node_path_usage_failed', `node ${nodeId} returned an invalid process-usage snapshot (${reason}); refusing to use it`, 502, { nodeId, expectedPath })
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) throw fail('not an object')
-  const v = value as Record<string, unknown>
-  if (v['path'] !== expectedPath) throw fail(`path does not match request (expected ${JSON.stringify(expectedPath)}, got ${JSON.stringify(String(v['path']))})`)
-  if (!Array.isArray(v['processes'])) throw fail('processes is not an array')
-  if (v['processes'].length > 512) throw fail('processes exceeds array cap of 512')
-
+  if (!isJsonObject(value)) throw fail('not an object')
+  const { path, processes: raw, matchedTotal, processesTruncated: truncated, complete, unobservable = 0, diagnostics } = value
+  if (path !== expectedPath) throw fail(`path does not match request (expected ${JSON.stringify(expectedPath)}, got ${JSON.stringify(String(path))})`)
+  if (!Array.isArray(raw)) throw fail('processes is not an array')
+  if (raw.length > 512) throw fail('processes exceeds array cap of 512')
   const processes: NodePathUsageProcess[] = []
   const seenPids = new Set<number>()
-  for (const raw of v['processes']) {
-    if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) throw fail('processes item is not an object')
-    const p = raw as Record<string, unknown>
-    if (!Number.isSafeInteger(p['pid']) || (p['pid'] as number) <= 0) throw fail('pid is not a positive integer')
-    const pid = p['pid'] as number
+  for (const entry of raw) {
+    if (!isJsonObject(entry)) throw fail('processes item is not an object')
+    const { pid, source, path, name } = entry
+    if (typeof pid !== 'number' || !Number.isSafeInteger(pid) || pid <= 0) throw fail('pid is not a positive integer')
     if (seenPids.has(pid)) throw fail(`processes contains duplicate PID ${pid} (multiple references per process must be deduplicated)`)
     seenPids.add(pid)
-    if (p['source'] !== 'cwd' && p['source'] !== 'fd') throw fail('source is not cwd|fd')
-    if (typeof p['path'] !== 'string' || p['path'] === '') throw fail('process path is not a non-empty string')
-    if (p['name'] !== undefined && typeof p['name'] !== 'string') throw fail('name is not a string')
-    processes.push({ pid, ...(p['name'] !== undefined ? { name: p['name'] as string } : {}), source: p['source'], path: p['path'] })
+    if (source !== 'cwd' && source !== 'fd') throw fail('source is not cwd|fd')
+    if (typeof path !== 'string' || path === '') throw fail('process path is not a non-empty string')
+    if (name !== undefined && typeof name !== 'string') throw fail('name is not a string')
+    processes.push(omitUndefined({ pid, name, source, path }))
   }
-  if (!Number.isSafeInteger(v['matchedTotal']) || (v['matchedTotal'] as number) < 0) throw fail('matchedTotal is not a non-negative integer')
-  const matchedTotal = v['matchedTotal'] as number
-  if (typeof v['processesTruncated'] !== 'boolean') throw fail('processesTruncated is not a boolean')
-  const truncated = v['processesTruncated'] as boolean
+  if (typeof matchedTotal !== 'number' || !Number.isSafeInteger(matchedTotal) || matchedTotal < 0) throw fail('matchedTotal is not a non-negative integer')
+  if (typeof truncated !== 'boolean') throw fail('processesTruncated is not a boolean')
   if (matchedTotal < processes.length) throw fail(`matchedTotal (${matchedTotal}) is less than list length (${processes.length})`)
   if (truncated && matchedTotal <= processes.length) throw fail(`processesTruncated=true but matchedTotal (${matchedTotal}) does not exceed list length (${processes.length})`)
   if (!truncated && matchedTotal !== processes.length) throw fail(`not truncated, but matchedTotal (${matchedTotal}) disagrees with list length (${processes.length})`)
-  if (typeof v['complete'] !== 'boolean') throw fail('complete is not a boolean')
-  if (v['unobservable'] !== undefined && (!Number.isSafeInteger(v['unobservable']) || (v['unobservable'] as number) < 0)) throw fail('unobservable is not a non-negative integer')
-  if (!Array.isArray(v['diagnostics'])) throw fail('diagnostics is not an array')
-  if (v['diagnostics'].length > 128) throw fail('diagnostics exceeds array cap of 128')
-  if (v['diagnostics'].some((d) => typeof d !== 'string')) throw fail('diagnostics item is not a string')
-  return {
-    path: v['path'] as string, processes, matchedTotal, processesTruncated: truncated,
-    complete: v['complete'] as boolean, unobservable: (v['unobservable'] as number | undefined) ?? 0,
-    diagnostics: v['diagnostics'] as string[],
-  }
+  if (typeof complete !== 'boolean') throw fail('complete is not a boolean')
+  if (typeof unobservable !== 'number' || !Number.isSafeInteger(unobservable) || unobservable < 0) throw fail('unobservable is not a non-negative integer')
+  if (!Array.isArray(diagnostics)) throw fail('diagnostics is not an array')
+  if (diagnostics.length > 128) throw fail('diagnostics exceeds array cap of 128')
+  if (diagnostics.some(d => typeof d !== 'string')) throw fail('diagnostics item is not a string')
+  return { path, processes, matchedTotal, processesTruncated: truncated, complete, unobservable, diagnostics }
 }
 
 function validatePathUsageArgument(path: string): { ok: true; shape: 'posix' | 'win32'; value: string } | { ok: false; message: string } {
@@ -176,7 +171,7 @@ async function connectLocalTunnel(host: string, port: number, signal?: AbortSign
   } catch (error) {
     socket.destroy()
     if (error instanceof Error && error.name === 'AbortError' && signal?.aborted) throw cancelled()
-    const message = error instanceof Error ? error.message : String(error)
+    const message = errorMessageOf(error)
     throw new HelmxError('node_tunnel_connect_failed', `local TCP connect to ${host}:${port} failed: ${message}`, 502, details)
   }
 }
@@ -195,7 +190,7 @@ export function createEnvFabric(options: EnvFabricOptions): EnvFabric {
     authenticate: options.authenticate ?? (() => false),
     heartbeatIntervalMs: options.heartbeatIntervalMs,
     heartbeatTimeoutMs: options.heartbeatTimeoutMs,
-    onError: (ctx, err) => logReleaseError(`${ctx}: ${err instanceof Error ? err.message : String(err)}`),
+    onError: (ctx, err) => logReleaseError(`${ctx}: ${errorMessageOf(err)}`),
   })
   const hubPlatform = (): string => options.hubPlatform?.() || process.platform
   const watches = createWatchPool(logReleaseError)
@@ -229,10 +224,12 @@ export function createEnvFabric(options: EnvFabricOptions): EnvFabric {
     hubPlatform,
 
     async openTunnel(nodeId, target, signal) {
-      const normalized = normalizeTunnelTarget(target)
+      // The remote registry owns validation on the live path. Preserve validation precedence on cancellation.
+      if (signal?.aborted || closing.signal.aborted) normalizeTunnelTarget(target)
       if (signal?.aborted) throw new HelmxError('aborted', 'tunnel establishment cancelled', 499, { nodeId })
       if (closing.signal.aborted) throw new HelmxError('node_offline', 'node tunnel service is closed', 409, { nodeId })
       if (nodeId !== 'local') return registry.openTunnel(nodeId, target, signal)
+      const normalized = normalizeTunnelTarget(target)
       const duplex = await connectLocalTunnel(normalized.host ?? '127.0.0.1', normalized.port, signal ? AbortSignal.any([signal, closing.signal]) : closing.signal)
       if (closing.signal.aborted || signal?.aborted) { duplex.destroy(); throw new HelmxError('aborted', 'tunnel establishment cancelled', 499, { nodeId }) }
       localTunnels.add(duplex)
@@ -241,14 +238,15 @@ export function createEnvFabric(options: EnvFabricOptions): EnvFabric {
     },
 
     async openPipeProcess(nodeId, input, signal) {
-      normalizeOpenPipeProcessInput(input)
+      if (signal?.aborted || closing.signal.aborted) normalizeOpenPipeProcessInput(input)
       if (signal?.aborted) throw new HelmxError('aborted', 'pipe process establishment cancelled', 499, { nodeId })
       if (closing.signal.aborted) throw new HelmxError('node_offline', 'node pipe service is closed', 409, { nodeId })
       if (nodeId !== 'local') return registry.openPipeProcess(nodeId, input, signal)
       const handle = await openLocalPipeProcess(input, { signal: signal ? AbortSignal.any([signal, closing.signal]) : closing.signal, cliBinDir })
       if (closing.signal.aborted || signal?.aborted) { handle.close(); throw new HelmxError('aborted', 'pipe process establishment cancelled', 499, { nodeId }) }
       localPipes.add(handle)
-      void handle.exited.finally(() => localPipes.delete(handle))
+      const release = () => localPipes.delete(handle)
+      void handle.exited.then(release, release)
       return handle
     },
 
@@ -287,7 +285,7 @@ export function createEnvFabric(options: EnvFabricOptions): EnvFabric {
       try {
         result = await fn({ path: expectedPath })
       } catch (error) {
-        const message = error instanceof Error ? error.message : String(error)
+        const message = errorMessageOf(error)
         if (message.includes('[birpc] function') && message.includes('not found')) throw unsupported({ cause: message })
         if (typeof error === 'object' && error !== null && !Array.isArray(error) && !(error instanceof Error) && Object.keys(error).length === 0 && isNodeTransportOpen(nodeId)) {
           throw unsupported()
@@ -426,7 +424,7 @@ export function createEnvFabric(options: EnvFabricOptions): EnvFabric {
       for (const [key, entry] of entries) {
         const [nodeId, cwd] = key.split('\u0000')
         entry.cleanup(BACKGROUND_CONTEXT).catch((err: unknown) =>
-          logReleaseError(`backend cleanup failed (node=${nodeId} cwd=${cwd}): ${err instanceof Error ? err.message : String(err)}`),
+          logReleaseError(`backend cleanup failed (node=${nodeId} cwd=${cwd}): ${errorMessageOf(err)}`),
         )
       }
     },

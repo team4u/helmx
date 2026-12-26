@@ -9,7 +9,7 @@ import { pathToFileURL } from 'node:url';
 import type { NodeInstallMode } from '@helmx/protocol';
 import {
   controlEndpoint, controlRequest, readCurrentRelease, removeStaleControlEndpoint, requireReleaseEntry,
-  STOP_EXIT_TIMEOUT_MS, waitForPidExit, withCrossProcessFileLock,
+  STOP_EXIT_TIMEOUT_MS, withCrossProcessFileLock,
 } from '@helmx/env-io';
 import {
   isAliveOf,
@@ -25,9 +25,7 @@ import {
 } from './cli-context.js';
 import {
   requestTrackedDaemon,
-  disconnectChildQuietly,
-  formatFailureWithLogTail,
-  killChildAndCleanEndpoint,
+  stopTrackedDaemon,
   NODE_CONTROL_PRODUCT,
   READY_TIMEOUT_MS,
   spawnDetachedAndAwaitReady,
@@ -50,41 +48,17 @@ export async function defaultSpawnDaemon(options: {
   const { nodePath, args, execArgv, dataDir, env, instanceId, endpoint } = options;
   const readyTimeoutMs = options.readyTimeoutMs ?? READY_TIMEOUT_MS;
   const logFile = logPathOf(dataDir);
-  const { child, logHandle, outcome } = await spawnDetachedAndAwaitReady({
+  const { pid, readyState } = await spawnDetachedAndAwaitReady({
     execPath: nodePath,
     args: [...execArgv, ...args],
     dataDir,
     logFile,
-    spawnLabel: 'background process',
+    endpoint,
     env,
     instanceId,
     readyTimeoutMs,
-    unrefTimer: true,
   });
-
-  if (outcome.kind === 'ready') {
-    disconnectChildQuietly(child);
-    child.unref();
-    await logHandle.close().catch(() => undefined);
-    if (child.pid === undefined) throw new Error('background process pid unavailable after ready report (internal error)');
-    return { pid: child.pid, readyState: outcome.state, logPath: logFile };
-  }
-
-  await killChildAndCleanEndpoint(child, endpoint);
-  await logHandle.close().catch(() => undefined);
-  if (outcome.kind === 'rejected') {
-    throw new UsageError(
-      `Hub rejected node registration: ${outcome.reason} (check token or re-issue with "helmx nodes issue <nodeId>"; log: ${logFile})`,
-      'registration_rejected',
-    );
-  }
-  const reason =
-    outcome.kind === 'error'
-      ? `background process failed to start (spawn error): ${outcome.error.message}`
-      : outcome.kind === 'exit'
-        ? `background process exited immediately after startup (code=${outcome.code ?? 'null'})`
-        : `background process did not report ready (helmx-node.ready) within ${readyTimeoutMs}ms`;
-  throw new Error(await formatFailureWithLogTail(reason, logFile));
+  return { pid, readyState, logPath: logFile };
 }
 
 function withStartLock<T>(dataDir: string, fn: () => Promise<T>): Promise<T> {
@@ -173,11 +147,10 @@ export async function startDaemon(
     try {
       await writePidRecord(dataDir, { pid, instanceId, endpoint });
     } catch (error) {
-      const stopped = await requestTrackedDaemon({ endpoint, pid, instanceId }, 'stop');
-      if (!stopped?.ok || !(await waitForPidExit(pid, STOP_EXIT_TIMEOUT_MS, isAlive))) {
+      const stopped = await stopTrackedDaemon(dataDir, { endpoint, pid, instanceId }, isAlive);
+      if (stopped.outcome !== 'stopped') {
         throw new AggregateError([error], `failed to write PID record and could not confirm background process ${pid} stopped; manual cleanup required`);
       }
-      await removePidFileIfMatch(dataDir, { pid, instanceId, endpoint });
       await removeStaleControlEndpoint(endpoint);
       throw error;
     }
@@ -186,14 +159,12 @@ export async function startDaemon(
 }
 
 async function stopTrackedInstance(io: NodeCliIo, dataDir: string, record: PidRecord): Promise<string | undefined> {
-  const response = await requestTrackedDaemon(record, 'stop');
-  if (!response?.ok) {
+  const result = await stopTrackedDaemon(dataDir, record, isAliveOf(io));
+  if (result.outcome === 'rejected') {
+    const { response } = result;
     return `failed to stop daemon (pid ${record.pid}, endpoint ${record.endpoint}): ${response === null ? 'control channel unreachable' : response.error ?? 'unknown'}; daemon may still be running — use helmx-node stop`;
   }
-  if (!(await waitForPidExit(record.pid, STOP_EXIT_TIMEOUT_MS, isAliveOf(io)))) {
-    return `pid ${record.pid} did not exit within ${STOP_EXIT_TIMEOUT_MS}ms; pid file retained for diagnostics`;
-  }
-  if (await removePidFileIfMatch(dataDir, record)) await removeStaleControlEndpoint(record.endpoint);
+  if (result.outcome === 'timeout') return `pid ${record.pid} did not exit within ${STOP_EXIT_TIMEOUT_MS}ms; pid file retained for diagnostics`;
   return undefined;
 }
 

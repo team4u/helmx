@@ -6,7 +6,7 @@ import path from 'node:path';
 import process from 'node:process';
 import { createHash } from 'node:crypto';
 import * as tar from 'tar';
-import { sleep as delay } from '@helmx/test-kit';
+import { deferred, sleep as delay, withTimeout } from '@helmx/test-kit';
 import { useTempDir } from '@helmx/test-kit/node';
 import {
   atomicWriteJson, controlEndpoint, createControlServer, HUB_CONTROL_PRODUCT,
@@ -270,6 +270,33 @@ describe('update-engine', { concurrent: true }, () => {
     await assert.rejects(() => downloadVerifiedTarball(reg, NODE_PACKAGE, '1.0.0', dest, wrongName), /package name mismatch/);
   });
 
+  test.for(['complete', 'interrupted'] as const)('tarball streaming %s preserves bytes or removes partial content', async (mode, t) => {
+    const file = path.join(useTempDir(t, 'registry-'), 'package.tgz');
+    const chunks = [Buffer.from('first'), Buffer.alloc(0), Buffer.alloc(700_000, 255), Buffer.from('last')];
+    const bytes = Buffer.concat(chunks);
+    const tarball = 'https://r/download';
+    const fetchFn: typeof fetch = async url => {
+      if (url !== tarball) return jsonResp({ name: NODE_PACKAGE, version: '1.0.0', dist: { integrity: sha512Sri(bytes), tarball } });
+      let index = 0;
+      return new Response(new ReadableStream({
+        pull(controller) {
+          if (index < chunks.length) controller.enqueue(chunks[index++]);
+          else if (mode === 'interrupted') controller.error(new Error('disconnected'));
+          else controller.close();
+        },
+      }));
+    };
+    const operation = downloadVerifiedTarball('https://r', NODE_PACKAGE, '1.0.0', file, fetchFn);
+    if (mode === 'complete') {
+      await operation;
+      assert.deepEqual(await fs.readFile(file), bytes);
+      await assertPosixMode(file, 0o600);
+    } else {
+      await assert.rejects(operation, /failed to download .*disconnected/);
+      await assert.rejects(fs.stat(file), { code: 'ENOENT' });
+    }
+  });
+
   test('stageRelease: extractor staging, .complete cache reuse, force bypass, and version-mismatch rebuild', async (t) => {
     const dir = useTempDir(t, 'helmx-update-');
     const staged = await stageRelease(dir, '1.2.3', undefined, { stageExtractor: fakeExtractor });
@@ -496,15 +523,19 @@ describe('update-engine', { concurrent: true }, () => {
     assert.deepEqual(log3.draining, [true, false]);
 
     const dirLock = useTempDir(t, 'helmx-update-');
-    let unblock: (() => void) | undefined;
-    const gate = new Promise<void>((res) => { unblock = res; });
+    const gate = deferred<void>();
+    const preparing = deferred<void>();
     let entered = 0;
-    const first = runNodeUpdate(dirLock, { targetVersion: '1.2.0', prepareReplacement: async () => { entered += 1; await gate; return makeReplacement(11).replacement; } });
-    const deadline = Date.now() + 5_000;
-    while (entered === 0 && Date.now() < deadline) await delay(20);
+    const first = runNodeUpdate(dirLock, { targetVersion: '1.2.0', prepareReplacement: async () => {
+      entered++;
+      preparing.resolve();
+      await gate.promise;
+      return makeReplacement(11).replacement;
+    } });
+    await withTimeout(preparing.promise, 5_000, 'replacement did not enter preparation');
     assert.equal(entered, 1);
     await assert.rejects(() => runNodeUpdate(dirLock, { targetVersion: '1.3.0' }), /upgrade already in progress/);
-    unblock?.();
+    gate.resolve();
     assert.equal((await first).upgraded, true);
     assert.equal((await runNodeUpdate(dirLock, { targetVersion: '1.3.0', currentVersion: '1.2.0', pid: 12 })).upgraded, true);
   });

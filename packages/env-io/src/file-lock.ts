@@ -4,19 +4,24 @@
  */
 import fsp from 'node:fs/promises'
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
+import { createKeyedMutex } from './keyed-mutex.js'
 import { withCrossProcessFileLock } from './process-utils.js'
 
-const locks = new Map<string, Promise<unknown>>()
+const locks = createKeyedMutex<string>()
 const pendingKeys = new Map<string, Promise<string>>()
 const PROCESS_LOCK_WAIT_MS = 10_000
 const PROCESS_LOCK_POLL_MS = 25
 const FRESH_LOCK_GRACE_MS = 1_500
 
-async function lockKey(path: string): Promise<string> {
+export async function canonicalConfigPath(path: string): Promise<string | undefined> {
   const real = await fsp.realpath(path).catch(() => undefined)
   if (real !== undefined) return real
   const dirReal = await fsp.realpath(dirname(path)).catch(() => undefined)
-  return dirReal !== undefined ? join(dirReal, basename(path)) : resolve(path)
+  return dirReal !== undefined ? join(dirReal, basename(path)) : undefined
+}
+
+async function lockKey(path: string): Promise<string> {
+  return await canonicalConfigPath(path) ?? resolve(path)
 }
 
 export async function withFileLock<T>(path: string, fn: () => Promise<T>): Promise<T> {
@@ -27,13 +32,7 @@ export async function withFileLock<T>(path: string, fn: () => Promise<T>): Promi
     pendingKey = lockKey(path).finally(() => { pendingKeys.delete(requestedPath) })
     pendingKeys.set(requestedPath, pendingKey)
   }
-  const key = await pendingKey
-  const prev = locks.get(key) ?? Promise.resolve()
-  const run = prev.then(fn, fn)
-  const tail = run.catch(() => undefined)
-  locks.set(key, tail)
-  void tail.then(() => { if (locks.get(key) === tail) locks.delete(key) })
-  return run
+  return locks.run(await pendingKey, fn)
 }
 
 export async function withProcessFileLock<T>(

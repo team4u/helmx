@@ -1,7 +1,7 @@
 /**
  * Remote execution environment: translates `pi-durable` `ExecutionEnv` operations into
  * node-side `NodeEnvRpcFunctions` calls with bounded reconnect waits, cross-generation reader
- * guards, reference-counted exec output sinks, and explicit unknown-outcome transport errors.
+ * guards, per-command output subscriptions, and explicit unknown-outcome transport errors.
  */
 import { withAbortSignal, type Context } from '@earendil-works/chord/context'
 import {
@@ -56,6 +56,9 @@ const execErrorFromRpc = (error: RpcEnvError): ExecutionError => {
 const unwrapFile = <T>(result: RpcResult<T>, path?: string): Result<T, FileError> =>
   result.ok ? { ok: true, value: result.value } : { ok: false, error: fileError(result.error, path) }
 
+const binaryResult = (result: Result<{ base64: string }, FileError>): Result<Uint8Array, FileError> =>
+  result.ok ? { ok: true, value: new Uint8Array(Buffer.from(result.value.base64, 'base64')) } : result
+
 const lostMessage = (nodeId: string, error: unknown): string =>
   `node ${nodeId} connection lost; operation outcome unknown (not auto-retried): ${error instanceof Error ? error.message : String(error)}`
 
@@ -67,8 +70,7 @@ export class RemoteExecutionEnv implements ExecutionEnv {
   readonly #nodeId: string
   readonly #rpcWaitTimeoutMs: number
   readonly #watches = new Set<StopWatch>()
-  #sinkRegistered = false
-  #liveExecsWithOutput = 0
+  readonly #subscriptions = new Set<string>()
 
   constructor(resolver: NodeRpcResolver, options: RemoteExecutionEnvOptions, outputHub = new ExecOutputHub()) {
     this.#resolver = resolver
@@ -79,19 +81,12 @@ export class RemoteExecutionEnv implements ExecutionEnv {
     this.#rpcWaitTimeoutMs = options.rpcWaitTimeoutMs ?? DEFAULT_RPC_WAIT_TIMEOUT_MS
   }
 
-  #acquireSink(): void {
-    this.#liveExecsWithOutput += 1
-    if (!this.#sinkRegistered && this.#resolver.addOutputSink !== undefined) {
-      this.#resolver.addOutputSink(this.#nodeId, this.onEnvExecOutput)
-      this.#sinkRegistered = true
-    }
-  }
-
-  #releaseSink(all = false): void {
-    this.#liveExecsWithOutput = all ? 0 : Math.max(0, this.#liveExecsWithOutput - 1)
-    if (this.#liveExecsWithOutput === 0 && this.#sinkRegistered) {
+  // Keep ownership by id. A completion from before cleanup must never release a newer sink.
+  #unsubscribe(execId: string) {
+    if (!this.#subscriptions.delete(execId)) return
+    this.#outputHub.unsubscribe(execId)
+    if (!this.#subscriptions.size && this.#resolver.addOutputSink) {
       this.#resolver.removeOutputSink?.(this.#nodeId, this.onEnvExecOutput)
-      this.#sinkRegistered = false
     }
   }
 
@@ -162,12 +157,9 @@ export class RemoteExecutionEnv implements ExecutionEnv {
     ) => THandle,
   ): Promise<Result<THandle, FileError>> {
     const rpc = await this.#rpcBounded(context)
-    const opened = await this.#invokeFile(async () => {
-      const result = await open(rpc)
-      return result.ok ? { ok: true, value: result.value.readerId } : result
-    }, path, context)
+    const opened = await this.#invokeFile(() => open(rpc), path, context)
     if (!opened.ok) return opened
-    const readerId = opened.value
+    const { readerId } = opened.value
     const current = () => this.#resolver.getNodeEnvRpc(this.#nodeId) === rpc
     const call = async <T>(fn: () => Promise<RpcResult<T>>, respectAbort = false): Promise<Result<T, FileError>> => {
       if (!current()) {
@@ -238,7 +230,7 @@ export class RemoteExecutionEnv implements ExecutionEnv {
 
   async readBinaryFile(path: string, context: Context): Promise<Result<Uint8Array, FileError>> {
     const r = await this.#call((rpc) => rpc.envReadBinaryFile({ path, cwd: this.cwd }), context, path)
-    return r.ok ? { ok: true, value: new Uint8Array(Buffer.from(r.value.base64, 'base64')) } : r
+    return binaryResult(r)
   }
 
   writeFile(path: string, content: string | Uint8Array, context: Context): Promise<Result<void, FileError>> {
@@ -294,9 +286,7 @@ export class RemoteExecutionEnv implements ExecutionEnv {
       (rpc, readerId, call, close) => ({
         info: () => call(() => rpc.envBinaryReaderInfo({ readerId })),
         read: (offset: number, length: number) =>
-          call(() => rpc.envBinaryReaderRead({ readerId, offset, length })).then((r) =>
-            r.ok ? { ok: true, value: new Uint8Array(Buffer.from(r.value.base64, 'base64')) } : r,
-          ),
+          call(() => rpc.envBinaryReaderRead({ readerId, offset, length })).then(binaryResult),
         scanLines: (scan: { startLine: number; endLine?: number }) =>
           call(() => rpc.envBinaryReaderScanLines({ readerId, ...scan })),
         close,
@@ -324,7 +314,7 @@ export class RemoteExecutionEnv implements ExecutionEnv {
 
   async cleanup(_context: Context): Promise<void> {
     await Promise.all([...this.#watches].map(stop => stop()))
-    this.#releaseSink(true)
+    for (const id of this.#subscriptions) this.#unsubscribe(id)
   }
 
   // ---- Shell -----------------------------------------------------------------
@@ -334,7 +324,9 @@ export class RemoteExecutionEnv implements ExecutionEnv {
     options: ShellExecOptions | undefined,
     context: Context,
   ): Promise<Result<ShellExecResult, ExecutionError>> {
-    if (context.abortSignal?.aborted) return { ok: false, error: new ExecutionError('aborted', 'Command aborted') }
+    const signal = context.abortSignal
+    const cancelled = () => ({ ok: false as const, error: new ExecutionError('aborted', 'Command aborted') })
+    if (signal?.aborted) return cancelled()
     let rpc: NodeEnvRpcFunctions
     try {
       rpc = await this.#rpc(context)
@@ -346,15 +338,16 @@ export class RemoteExecutionEnv implements ExecutionEnv {
           : new ExecutionError('unknown', `node ${this.#nodeId} is offline`),
       }
     }
+    if (signal?.aborted) return cancelled()
     const execId = `exec-${++execSeq}-${Math.random().toString(36).slice(2, 8)}`
     const onOutput = options?.onOutput
     if (onOutput !== undefined) {
-      this.#acquireSink()
+      if (!this.#subscriptions.size) this.#resolver.addOutputSink?.(this.#nodeId, this.onEnvExecOutput)
+      this.#subscriptions.add(execId)
       this.#outputHub.subscribe(execId, (ev) => {
         onOutput(ev.text, context, { stream: ev.stream, ...(ev.skipped === undefined ? {} : { skipped: ev.skipped }) })
       })
     }
-    const signal = context.abortSignal
     const onAbort = () => { void rpc.envAbortExec(execId).catch(() => undefined) }
     signal?.addEventListener('abort', onAbort, { once: true })
     try {
@@ -364,17 +357,16 @@ export class RemoteExecutionEnv implements ExecutionEnv {
         cwd: options?.cwd ?? this.cwd,
         ...pickDefinedFields(options ?? {}, 'env', 'inheritEnv', 'timeout', 'spill', 'window'),
       })
-      if (context.abortSignal?.aborted) return { ok: false, error: new ExecutionError('aborted', 'Command aborted') }
+      if (signal?.aborted) return cancelled()
       if (!result.ok) return { ok: false, error: execErrorFromRpc(result.error) }
       const { exitCode, spillPath } = result.value
       return { ok: true, value: spillPath === undefined ? { exitCode } : { exitCode, spillPath } }
     } catch (error) {
-      if (context.abortSignal?.aborted) return { ok: false, error: new ExecutionError('aborted', 'Command aborted') }
+      if (signal?.aborted) return cancelled()
       return { ok: false, error: new ExecutionError('unknown', lostMessage(this.#nodeId, error)) }
     } finally {
       signal?.removeEventListener('abort', onAbort)
-      this.#outputHub.unsubscribe(execId)
-      if (onOutput !== undefined) this.#releaseSink()
+      this.#unsubscribe(execId)
     }
   }
 

@@ -2,13 +2,11 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import process from 'node:process';
-import type { BirpcReturn } from 'birpc';
 import { test, type TestContext } from 'vitest';
 import { deferred, sleep as delay, withTimeout } from '@helmx/test-kit';
 import { useTempDir as makeDir } from '@helmx/test-kit/node';
-import type { NodeEnvRpcFunctions, NodeHeartbeatInput, NodeInstallMode } from '@helmx/protocol';
+import type { NodeHeartbeatInput, NodeInstallMode } from '@helmx/protocol';
 import {
-  createNodeDaemon,
   writeBlockedRelease,
   UpgradeCommitUnconfirmedError,
   getNodeVersion,
@@ -19,7 +17,7 @@ import {
 import {
   assertRpcErr,
   openEnvRpcServer,
-  openTokenHub,
+  openDaemon, openTokenHub,
   saveEnv,
   seedStagedRelease,
   waitFor as baseWaitFor,
@@ -32,7 +30,7 @@ const startHub = (t: TestContext, opts: { expectedToken?: string; heartbeatMs?: 
   openTokenHub(t, { expectedToken: 'up-a:secret-a', heartbeatMs: 15_000, ...opts });
 
 interface HostStub {
-  daemon: Awaited<ReturnType<typeof createNodeDaemon>>;
+  preparing: ReturnType<typeof deferred<void>>;
   prepareCalls: { release: StagedNodeRelease; context: { attemptId: string; previousVersion: string; targetVersion: string } }[];
   commitCalls: number;
   abortCalls: number;
@@ -47,12 +45,13 @@ async function bootDaemon(
 ) {
   const dir = makeDir(t, prefix);
   const hub = await startHub(t, { heartbeatMs: opts.heartbeatMs });
-  const stub: HostStub = { daemon: undefined as never, prepareCalls: [], commitCalls: 0, abortCalls: 0, replacedPids: [], behavior: {} };
-  stub.daemon = await createNodeDaemon({
+  const stub: HostStub = { preparing: deferred<void>(), prepareCalls: [], commitCalls: 0, abortCalls: 0, replacedPids: [], behavior: {} };
+  const daemon = await openDaemon(t, {
     hubUrl: hub.url, identity: { nodeId: 'up-a', token: 'up-a:secret-a' }, dataDir: dir,
     installMode: opts.installMode ?? 'release', reconnectBaseDelayMs: 30, reconnectMaxDelayMs: 120,
     ...(opts.withPrepare ? {
       prepareUpgradeReplacement: async (release, context) => {
+        stub.preparing.resolve();
         stub.prepareCalls.push({ release, context });
         return {
           pid: 424242,
@@ -65,21 +64,13 @@ async function bootDaemon(
     ...(opts.upgradeAttemptId !== undefined ? { upgradeAttemptId: opts.upgradeAttemptId } : {}),
     ...(opts.pendingActivation !== undefined ? { pendingActivation: opts.pendingActivation } : {}),
   });
-  t.onTestFinished(() => stub.daemon.close().catch(() => undefined));
-  assert.equal(await stub.daemon.waitUntilRegistered(10_000), true);
-  return { dir, hub, stub };
-}
-
-async function waitUntilDraining(rpc: BirpcReturn<NodeEnvRpcFunctions, object>, tag: string): Promise<void> {
-  const deadline = Date.now() + 10_000;
-  let lastCode = '';
-  for (let i = 0; Date.now() < deadline; i += 1) {
-    const r = await rpc.envExec({ execId: `probe-${tag}-${i}`, command: 'echo hi', timeout: 10 });
-    if (!r.ok && r.error.code === 'node_draining') return;
-    lastCode = r.ok ? 'ok' : r.error.code;
-    await delay(15);
-  }
-  assert.fail(`draining gate did not activate (last state ${lastCode})`);
+  assert.equal(await daemon.waitUntilRegistered(10_000), true);
+  const rpc = hub.nodeRpc()!;
+  const assertDraining = async (tag: string) => {
+    await withTimeout(stub.preparing.promise, 10_000, 'drain completed before replacement');
+    assertRpcErr(await rpc.envExec({ execId: `probe-${tag}`, command: 'echo hi', timeout: 10 }), 'node_draining');
+  };
+  return { dir, hub, stub: Object.assign(stub, { daemon }), rpc, assertDraining };
 }
 
 test('setDraining rejects new envExec synchronously, lets accepted calls finish, and restores on false', async (t) => {
@@ -133,11 +124,10 @@ test('source mode daemon registers installMode=source with own version and rejec
   const staleCurrent = { version: '8.8.8', updatedAt: '2026-01-01T00:00:00.000Z', entries: { entryPath: '/nonexistent/staged/dist/cli.js' } };
   await fs.writeFile(path.join(dir, 'current.json'), `${JSON.stringify(staleCurrent)}\n`, 'utf8');
   let prepareCalled = false;
-  const daemon = await createNodeDaemon({
+  const daemon = await openDaemon(t, {
     hubUrl: hub.url, identity: { nodeId: 'up-a', token: 'up-a:secret-a' }, dataDir: dir, reconnectBaseDelayMs: 60, reconnectMaxDelayMs: 250,
     prepareUpgradeReplacement: async () => { prepareCalled = true; return { pid: 999999, commit: async () => undefined, abort: async () => undefined }; },
   });
-  t.onTestFinished(() => daemon.close().catch(() => undefined));
   assert.equal(await daemon.waitUntilRegistered(10_000), true);
   assert.deepEqual([hub.registrations[0]?.installMode, hub.registrations[0]?.version], ['source', getNodeVersion()]);
 
@@ -148,30 +138,29 @@ test('source mode daemon registers installMode=source with own version and rejec
 });
 
 test('RPC input validation rejects malformed/untrusted inputs, enforces cooldown, and rejects invalid SemVer', async (t) => {
-  const { dir, hub, stub } = await bootDaemon(t, 'helmx-node-rpcbound-', { withPrepare: true });
-  const rpc = hub.nodeRpc()!;
-  const call = (fn: unknown, input: unknown) => (fn as (i: unknown) => Promise<{ ok: boolean; error?: { code: string; message: string; retryAfterMs?: number } }>)(input);
-
-  for (const { fn, input, match } of [
-    { fn: rpc.nodeCheckUpgrade, input: ['not', 'object'] },
-    { fn: rpc.nodeCheckUpgrade, input: { registryUrl: 'https://registry.npmjs.org', extra: 1 } },
-    { fn: rpc.nodeUpgrade, input: { registryUrl: 'https://evil.example.com' }, match: /untrusted npm registry rejected/ },
-    { fn: rpc.nodeUpgrade, input: { force: 'yes' } },
-  ]) assertRpcErr(await call(fn, input), 'invalid', match);
+  const { dir, rpc, stub } = await bootDaemon(t, 'helmx-node-rpcbound-', { withPrepare: true });
+  // Deliberately cross the typed boundary only at the wire call.
+  for (const [method, input, match] of [
+    ['nodeCheckUpgrade', ['not', 'object']],
+    ['nodeCheckUpgrade', { registryUrl: 'https://registry.npmjs.org', extra: 1 }],
+    ['nodeUpgrade', { registryUrl: 'https://evil.example.com' }, /untrusted npm registry rejected/],
+    ['nodeUpgrade', { force: 'yes' }],
+  ] as const) assertRpcErr(await rpc[method]!(input as never), 'invalid', match);
+  assert.equal(stub.prepareCalls.length, 0);
 
   await writeBlockedRelease(dir, { version: '9.9.9', reason: 'canary failed', at: new Date().toISOString() });
-  const blocked = await call(rpc.nodeUpgrade, { targetVersion: '9.9.9' });
+  const blocked = await rpc.nodeUpgrade!({ targetVersion: '9.9.9' });
   assertRpcErr(blocked, 'cooldown');
+  assert.ok(!blocked.ok);
   assert.ok(typeof blocked.error?.retryAfterMs === 'number' && blocked.error.retryAfterMs > 0);
   await assert.rejects(() => stub.daemon.upgrade({ targetVersion: 'not-a-version' }, true), (e: Error & { code?: string }) => e.code === 'invalid' && /invalid SemVer/.test(e.message));
 });
 
 test('upgrade success path: draining activates, commits once, invokes host callback, pauses reconnect', async (t) => {
-  const { dir, hub, stub } = await bootDaemon(t, 'helmx-node-upok-', { withPrepare: true });
+  const { dir, hub, stub, rpc, assertDraining } = await bootDaemon(t, 'helmx-node-upok-', { withPrepare: true });
   await seedStagedRelease(dir, '9.9.9', { withBinDir: true });
-  const rpc = hub.nodeRpc()!;
   const upgrading = rpc.nodeUpgrade!({ targetVersion: '9.9.9', attemptId: 'att-ok-1' });
-  await waitUntilDraining(rpc, 'ok');
+  await assertDraining('ok');
   const res = await upgrading;
   assert.equal(res.ok, true, !res.ok ? res.error.message : '');
   assert.deepEqual(res.ok && [res.value.upgraded, res.value.pid, res.value.targetVersion], [true, 424242, '9.9.9']);
@@ -216,7 +205,7 @@ test('upgrade failure rolls back, clears gate, resumes reconnect/commands; uncon
 });
 
 test('concurrent upgrade rejects as busy, retryable after invalid input, rejects after close', async (t) => {
-  const { dir, hub, stub } = await bootDaemon(t, 'helmx-node-busy-', { withPrepare: true });
+  const { dir, stub, assertDraining } = await bootDaemon(t, 'helmx-node-busy-', { withPrepare: true });
   await seedStagedRelease(dir, '9.9.9', { withBinDir: true });
   await seedStagedRelease(dir, '8.8.8', { withBinDir: true });
 
@@ -224,7 +213,7 @@ test('concurrent upgrade rejects as busy, retryable after invalid input, rejects
   stub.behavior.commitHold = hold.promise;
   let firstSettled = false;
   const first = stub.daemon.upgrade({ targetVersion: '8.8.8', attemptId: 'att-busy-1' }).finally(() => { firstSettled = true; });
-  await waitUntilDraining(hub.nodeRpc()!, 'busy');
+  await assertDraining('busy');
 
   await assert.rejects(() => stub.daemon.upgrade({ targetVersion: '9.9.9' }), (e: Error & { code?: string }) => e.code === 'invalid' && /already in progress/.test(e.message));
   assert.equal(firstSettled, false);
@@ -246,21 +235,18 @@ test('pendingActivation rejects commands until confirmUpgrade reconciles identit
   const rpc = hub.nodeRpc()!;
 
   assertRpcErr(await rpc.envExec({ execId: 'pend-1', command: 'echo hi', timeout: 10 }), 'node_draining');
-  const pid = process.pid, version = getNodeVersion();
-  for (const bad of [
-    { attemptId: 'wrong-att', version, previousVersion: '6.6.5', pid },
-    { attemptId: 'att-pend-1', version: '0.0.0', previousVersion: '6.6.5', pid },
-    { attemptId: 'att-pend-1', version, previousVersion: '6.6.5', pid: 12345 },
-  ]) await assert.rejects(() => stub.daemon.confirmUpgrade(bad));
-  assert.equal((await rpc.envExec({ execId: 'pend-2', command: 'echo hi', timeout: 10 })).ok, false);
-
-  await stub.daemon.confirmUpgrade({ attemptId: 'att-pend-1', version, previousVersion: '6.6.5', pid });
+  const candidate = { attemptId: 'att-pend-1', version: getNodeVersion(), previousVersion: '6.6.5', pid: process.pid };
+  for (const patch of [{ attemptId: 'wrong-att' }, { version: '0.0.0' }, { pid: 12345 }]) {
+    await assert.rejects(stub.daemon.confirmUpgrade({ ...candidate, ...patch }), /does not match this candidate/);
+    assertRpcErr(await rpc.envExec({ execId: 'pend-2', command: 'echo hi', timeout: 10 }), 'node_draining');
+  }
+  await stub.daemon.confirmUpgrade(candidate);
   await waitFor(() => hub.heartbeatInputs().some((i) => i.upgradeCommit !== undefined), 10_000, 'heartbeat upgradeCommit');
   const commit = hub.heartbeatInputs().find((i) => i.upgradeCommit !== undefined)?.upgradeCommit;
-  assert.deepEqual([commit?.attemptId, commit?.pid, (await rpc.envExec({ execId: 'pend-3', command: 'echo hi', timeout: 10 })).ok], ['att-pend-1', pid, true]);
-
-  await stub.daemon.confirmUpgrade({ attemptId: 'att-pend-1', version, previousVersion: '6.6.5', pid });
-  await assert.rejects(() => stub.daemon.confirmUpgrade({ attemptId: '', version: '1', previousVersion: '0', pid: -1 }));
+  assert.deepEqual(commit, candidate);
+  assert.equal((await rpc.envExec({ execId: 'pend-3', command: 'echo hi', timeout: 10 })).ok, true);
+  await stub.daemon.confirmUpgrade(candidate);
+  await assert.rejects(stub.daemon.confirmUpgrade({ attemptId: '', version: '1', previousVersion: '0', pid: -1 }));
 
   await hub.close();
   hub = await startHub(t, { heartbeatMs: 60, port });
@@ -285,8 +271,8 @@ test('upgrade commit heartbeat waits for in-flight heartbeat and stops sending a
       } finally { inFlight -= 1; }
     },
   });
-  const daemon = await createNodeDaemon({ hubUrl: hub.url, identity: { nodeId: 'hb-coord', token: 'hb-coord:sec' }, dataDir: dir, installMode: 'release' });
-  t.onTestFinished(async () => { releaseFirst.resolve(); await daemon.close().catch(() => undefined); });
+  const daemon = await openDaemon(t, { hubUrl: hub.url, identity: { nodeId: 'hb-coord', token: 'hb-coord:sec' }, dataDir: dir, installMode: 'release' });
+  t.onTestFinished(() => releaseFirst.resolve());
 
   assert.equal(await daemon.waitUntilRegistered(10_000), true);
   await firstEntered.promise;

@@ -87,6 +87,23 @@ test('openTunnel + acceptTunnel: offline 409, unimplemented 501, single-use cons
   syncFailure.close()
 })
 
+test.for(['local', 'offline'])('stream input validation precedes cancellation and disposal on %s', async (id, t) => {
+  const fabric = createTestFabric(t)
+  const { openTunnel, openPipeProcess } = fabric.execution
+  const aborted = AbortSignal.abort()
+  await rejectsHelmx(openTunnel(id, { port: 0 }, aborted), 'validation_error', 400)
+  await rejectsHelmx(openPipeProcess(id, { cwd: '/', command: '' }, aborted), 'validation_error', 400)
+  await fabric.dispose()
+  for (const signal of [aborted, undefined]) {
+    const failure = signal ? 'aborted' : 'node_offline'
+    const status = signal ? 499 : 409
+    await rejectsHelmx(openTunnel(id, { port: 0 }, signal), 'validation_error', 400)
+    await rejectsHelmx(openPipeProcess(id, { cwd: '/', command: '' }, signal), 'validation_error', 400)
+    await rejectsHelmx(openTunnel(id, { port: 80 }, signal), failure, status)
+    await rejectsHelmx(openPipeProcess(id, { cwd: '/', command: 'cat' }, signal), failure, status)
+  }
+})
+
 test('openTunnel target validation, local direct TCP pass-through, and dispose teardown', async (t) => {
   const fabric = createTestFabric(t, { authenticate: () => true })
   for (const target of [{ port: 0 }, { port: 70000 }, { host: 'bad host\n', port: 80 }, { host: '', port: 80 }, { host: 'a'.repeat(256), port: 80 }]) {

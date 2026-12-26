@@ -2,10 +2,10 @@
  * Shared command-layer context and cross-command helpers (`statusDaemon`, `stopDaemon`, `resolveHubUrl`).
  */
 import path from 'node:path';
-import { removeStaleControlEndpoint, STOP_EXIT_TIMEOUT_MS, waitForPidExit } from '@helmx/env-io';
+import { STOP_EXIT_TIMEOUT_MS } from '@helmx/env-io';
 import type { NodeInstallMode } from '@helmx/protocol';
-import { isAliveOf, pidPath, readPidRecord, removePidFileIfMatch, UsageError, type NodeCliIo } from '../cli-context.js';
-import { requestTrackedDaemon, type DaemonReadyState } from '../control.js';
+import { isAliveOf, pidPath, readPidRecord, UsageError, type NodeCliIo } from '../cli-context.js';
+import { requestTrackedDaemon, stopTrackedDaemon, type DaemonReadyState } from '../control.js';
 import { readNodeIdentity, type NodeIdentity } from '../daemon/identity.js';
 
 export interface ParsedCli {
@@ -77,17 +77,16 @@ export async function stopDaemon(io: NodeCliIo, dataDir: string): Promise<{ outc
   const isAlive = isAliveOf(io);
   const record = await readPidRecord(dataDir);
   if (record === null) throw new UsageError(`pid file not found (${pidPath(dataDir)}): background daemon is not running`, 'not_running');
-  const response = await requestTrackedDaemon(record, 'stop');
-  if (!response?.ok) {
+  const result = await stopTrackedDaemon(dataDir, record, isAlive, true);
+  if (result.outcome === 'rejected') {
+    const { response } = result;
     const reason = response === null
       ? `control channel unreachable (endpoint ${record.endpoint})`
       : `control endpoint rejected stop (${response.error ?? 'unknown'}, endpoint ${record.endpoint})`;
-    if (isAlive(record.pid)) {
-      throw new Error(`${reason}, and pid ${record.pid} is still alive: refusing to signal an unverified process; pid file preserved (${pidPath(dataDir)}) for diagnostics`);
-    }
-  } else if (!(await waitForPidExit(record.pid, STOP_EXIT_TIMEOUT_MS, isAlive))) {
+    throw new Error(`${reason}, and pid ${record.pid} is still alive: refusing to signal an unverified process; pid file preserved (${pidPath(dataDir)}) for diagnostics`);
+  }
+  if (result.outcome === 'timeout') {
     throw new Error(`stop was accepted, but pid ${record.pid} did not exit within ${STOP_EXIT_TIMEOUT_MS}ms: preserving pid file (${pidPath(dataDir)}) for diagnostics`);
   }
-  if (await removePidFileIfMatch(dataDir, record)) await removeStaleControlEndpoint(record.endpoint);
-  return { outcome: response?.ok ? 'stopped' : 'stale', pid: record.pid };
+  return result;
 }

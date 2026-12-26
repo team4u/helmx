@@ -11,6 +11,7 @@ import { UpgradeRejectedError } from './errors.js';
 import { runNpm } from './npm-runner.js';
 import { downloadVerifiedTarball, resolveRegistryUrl } from './registry.js';
 import { assertStrictSemver } from './semver.js';
+import { releaseEntries, requiredText, stateObject } from './records.js';
 import { readStateJson } from './state.js';
 
 const NPM_INSTALL_TIMEOUT_MS = 300_000;
@@ -54,21 +55,10 @@ interface CompleteMarker {
 const fileExists = (p: string): Promise<boolean> => fs.access(p).then(() => true, () => false);
 
 function validateCompleteMarker(raw: unknown): CompleteMarker {
-  if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) throw new Error('expected JSON object');
-  const rec = raw as Record<string, unknown>;
-  const str = (key: string): string => {
-    const value = rec[key];
-    if (typeof value !== 'string' || value === '') throw new Error(`field ${key} is missing or not a non-empty string`);
-    return value;
-  };
+  const rec = stateObject(raw);
+  const str = (key: string) => requiredText(rec, key, true);
   if (rec['origin'] !== 'npm' && rec['origin'] !== 'extractor') throw new Error(`invalid field origin: ${JSON.stringify(rec['origin'])}`);
-  const entriesRaw = rec['entries'];
-  if (entriesRaw === null || typeof entriesRaw !== 'object' || Array.isArray(entriesRaw)) throw new Error('field entries is missing or not an object');
-  const entries: Record<string, string> = {};
-  for (const [k, v] of Object.entries(entriesRaw)) {
-    if (typeof v !== 'string' || v === '') throw new Error(`field entries.${k} is missing or not a non-empty string`);
-    entries[k] = v;
-  }
+  const entries = releaseEntries(rec.entries);
   return { version: str('version'), candidateDir: str('candidateDir'), entries, completedAt: str('completedAt'), origin: rec['origin'] };
 }
 

@@ -1,6 +1,7 @@
 /** Node gateway: one birpc instance per `/ws/node` connection, shared by control plane and env RPC. */
 import type { Server as HttpServer } from 'node:http'
 import type { WebSocket } from 'ws'
+import { createSocketBirpcEvents } from '@helmx/env-io/internal/ws'
 import { createBirpc } from 'birpc'
 import type { NodeHeartbeatInput, NodeRegisterInput, NodeRegisterResult } from '@helmx/protocol'
 import type { HubConnectionLocal, NodeRegistry, NodeSideFunctions } from './registry.js'
@@ -125,23 +126,16 @@ export function attachNodeWsGateway(server: HttpServer, options: NodeWsGatewayOp
           throw sendError
         }
       },
-      on: (dispatch) => {
-        ws.on('message', (raw) => {
-          if (!registered) {
-            const bytes = typeof raw === 'string' ? Buffer.byteLength(raw)
-              : Array.isArray(raw) ? raw.reduce((s, b) => s + b.length, 0)
-              : raw instanceof ArrayBuffer ? raw.byteLength : raw.length
-            if (bytes > PRE_REGISTER_MAX_BYTES) { ws.close(1009, 'register frame exceeds byte limit'); return }
-          }
-          let data: unknown
-          try { data = JSON.parse(raw.toString()) } catch { ws.close(1007, 'invalid JSON'); return }
-          if (!data || typeof data !== 'object' || Array.isArray(data)) { ws.close(1007, 'invalid RPC frame'); return }
-          Promise.resolve(dispatch(data)).catch((err: unknown) => {
-            if (err instanceof NodeTransportClosedError) return
-            log(`node RPC dispatch failed: ${err instanceof Error ? err.message : String(err)}`)
-          })
-        })
-      },
+      ...createSocketBirpcEvents(ws, (_, kind) => {
+        if (kind === 'size') ws.close(1009, 'register frame exceeds byte limit')
+        else ws.close(1007, kind === 'json' ? 'invalid JSON' : 'invalid RPC frame')
+      }, {
+        maxBytes: () => registered ? undefined : PRE_REGISTER_MAX_BYTES,
+        onDispatchError(err) {
+          if (err instanceof NodeTransportClosedError) return
+          log(`node RPC dispatch failed: ${err instanceof Error ? err.message : String(err)}`)
+        },
+      }),
       onGeneralError: (error, functionName) => {
         log(`node RPC transport error (${functionName ?? 'outbound'}): ${formatTransportError(error)}`)
         terminateIfClosed()

@@ -4,6 +4,7 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import process from 'node:process';
+import { releaseEntries, requiredText, stateObject } from './records.js';
 import { atomicWriteJson } from '../atomic-write.js';
 
 export const DEFAULT_BLOCKED_COOLDOWN_MS = 30 * 60_000;
@@ -37,35 +38,18 @@ export async function readStateJson<T>(filePath: string, validate: (raw: unknown
   }
 }
 
-function asJsonObject(raw: unknown): Record<string, unknown> {
-  if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) throw new Error('expected JSON object');
-  return raw as Record<string, unknown>;
-}
-
-function requireString(raw: Record<string, unknown>, key: string): string {
-  const value = raw[key];
-  if (typeof value !== 'string' || value === '') throw new Error(`field ${key} is missing or not a non-empty string`);
-  return value;
-}
-
 function validateCurrentRecord(raw: unknown): CurrentReleaseRecord {
-  const rec = asJsonObject(raw);
-  const version = requireString(rec, 'version');
-  const updatedAt = requireString(rec, 'updatedAt');
-  const val = rec['entries'];
-  if (val === null || typeof val !== 'object' || Array.isArray(val)) throw new Error('field entries is missing or not an object');
-  const entries: Record<string, string> = {};
-  for (const [key, entry] of Object.entries(val)) {
-    if (typeof entry !== 'string' || entry === '') throw new Error(`field entries.${key} is missing or not a non-empty string`);
-    entries[key] = entry;
-  }
+  const rec = stateObject(raw);
+  const version = requiredText(rec, 'version', true);
+  const updatedAt = requiredText(rec, 'updatedAt', true);
+  const entries = releaseEntries(rec.entries);
   if (Object.keys(entries).length === 0) throw new Error('field entries must contain at least one entry path');
   return { version, updatedAt, entries };
 }
 
 function validateBlockedRecord(raw: unknown): BlockedReleaseRecord {
-  const rec = asJsonObject(raw);
-  return { version: requireString(rec, 'version'), reason: requireString(rec, 'reason'), at: requireString(rec, 'at') };
+  const rec = stateObject(raw);
+  return { version: requiredText(rec, 'version', true), reason: requiredText(rec, 'reason', true), at: requiredText(rec, 'at', true) };
 }
 
 export function requireReleaseEntry(record: Pick<CurrentReleaseRecord, 'entries'>, key: string, context = 'current.json'): string {
@@ -106,22 +90,17 @@ export const isBlockedVersionActive = (
   cooldownMs: number = DEFAULT_BLOCKED_COOLDOWN_MS,
 ): boolean => remainingBlockedCooldownMs(blocked, version, now, cooldownMs) > 0;
 
-const currentPath = (dir: string) => path.join(dir, 'current.json');
-const blockedPath = (dir: string) => path.join(dir, 'update-blocked.json');
+function releaseFile<T>(name: string, validate: (raw: unknown) => T) {
+  const file = (dir: string) => path.join(dir, name);
+  return {
+    read: (dir: string) => readStateJson(file(dir), validate, name),
+    async write(dir: string, record: T) {
+      validate(record);
+      await atomicWriteJson(file(dir), record, { mode: 0o600 });
+    },
+    remove: (dir: string) => fs.rm(file(dir), { force: true }),
+  };
+}
 
-export const readCurrentRelease = (stateDir: string) => readStateJson(currentPath(stateDir), validateCurrentRecord, 'current.json');
-export async function writeCurrentRelease(stateDir: string, record: CurrentReleaseRecord): Promise<void> {
-  validateCurrentRecord(record);
-  await atomicWriteJson(currentPath(stateDir), record, { mode: 0o600 });
-}
-export async function deleteCurrentRelease(stateDir: string): Promise<void> {
-  await fs.rm(currentPath(stateDir), { force: true });
-}
-export const readBlockedRelease = (stateDir: string) => readStateJson(blockedPath(stateDir), validateBlockedRecord, 'update-blocked.json');
-export async function writeBlockedRelease(stateDir: string, record: BlockedReleaseRecord): Promise<void> {
-  validateBlockedRecord(record);
-  await atomicWriteJson(blockedPath(stateDir), record, { mode: 0o600 });
-}
-export async function clearBlockedRelease(stateDir: string): Promise<void> {
-  await fs.rm(blockedPath(stateDir), { force: true });
-}
+export const { read: readCurrentRelease, write: writeCurrentRelease, remove: deleteCurrentRelease } = releaseFile('current.json', validateCurrentRecord);
+export const { read: readBlockedRelease, write: writeBlockedRelease, remove: clearBlockedRelease } = releaseFile('update-blocked.json', validateBlockedRecord);

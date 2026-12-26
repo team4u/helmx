@@ -1,13 +1,14 @@
 /**
  * Update orchestration: check, lock, stage, drain, activate, commit/rollback, cooldown block.
  */
+import { errorMessageOf as msgOf, pickDefinedFields } from '@helmx/protocol';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { withCrossProcessFileLock } from '../process-utils.js';
 import { UpgradeCommitUnconfirmedError, UpgradeCooldownError, UpgradeRejectedError } from './errors.js';
 import { fetchLatestVersion, resolveRegistryUrl } from './registry.js';
 import { assertStrictSemver, compareSemver, normalizeTargetVersion } from './semver.js';
-import { stageRelease, type ReleaseLayout, type StageExtractor, type StagedRelease } from './staging.js';
+import { stageRelease, type ReleaseLayout, type StageReleaseOptions, type StagedRelease } from './staging.js';
 import {
   clearBlockedRelease,
   deleteCurrentRelease,
@@ -53,16 +54,9 @@ export interface PreparedReplacement {
   abort(): Promise<void>;
 }
 
-export interface PerformUpdateOptions {
+export interface PerformUpdateOptions extends CheckForUpdateOptions, StageReleaseOptions {
   targetVersion?: string;
-  registryUrl?: string;
-  force?: boolean;
   attemptId?: string;
-  currentVersion?: string;
-  fetchFn?: typeof fetch;
-  tag?: string;
-  npmInstallArgs?: string[];
-  stageExtractor?: StageExtractor;
   prepareReplacement?: (
     release: StagedRelease,
     context: { attemptId: string; previousVersion: string; targetVersion: string },
@@ -80,8 +74,6 @@ export interface UpdateResult {
   upgraded: boolean;
   pid?: number;
 }
-
-const msgOf = (error: unknown): string => (error instanceof Error ? error.message : String(error));
 
 async function resolveCurrentVersion(stateDir: string, source: UpdateSource, explicit: string | undefined, label: string): Promise<string> {
   if (explicit) return explicit;
@@ -183,13 +175,8 @@ export function performUpdate(
 
     let reopenGate = true;
     try {
-      const staged = await stageRelease(stateDir, targetVersion, spec.layout, {
-        registryUrl: options.registryUrl,
-        fetchFn: options.fetchFn,
-        npmInstallArgs: options.npmInstallArgs,
-        force: options.force,
-        stageExtractor: options.stageExtractor,
-      });
+      const stage = pickDefinedFields(options, 'registryUrl', 'fetchFn', 'npmInstallArgs', 'force', 'stageExtractor');
+      const staged = await stageRelease(stateDir, targetVersion, spec.layout, stage);
 
       options.setDraining?.(true);
       const getActive = options.getActiveExecCount ?? (() => 0);

@@ -6,6 +6,7 @@ import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
+import { errorMessageOf, omitUndefined } from '@helmx/protocol';
 import { atomicWriteFile } from './atomic-write.js';
 import { execBounded } from './node-shell-config-io.js';
 import { getEnvEntry } from './process-env.js';
@@ -398,14 +399,10 @@ export async function readLinuxServiceLogs(exec: ServiceExec, linuxUnit: string,
   return allLines.slice(Math.max(0, allLines.length - lines)).join('\n');
 }
 
-export interface ServiceOperationResult {
+export interface ServiceOperationResult extends
+  Pick<ServiceSpec, 'platform' | 'configPath' | 'content'>,
+  Partial<Pick<ServiceSpec, 'nodePath' | 'envPath' | 'targetPath'>> {
   ok: boolean;
-  platform: NodeJS.Platform;
-  nodePath?: string;
-  envPath?: string;
-  configPath: string;
-  targetPath?: string;
-  content: string;
   installed: boolean;
   started?: boolean;
   startWarning?: string;
@@ -469,16 +466,12 @@ export async function installOsService(
   const { exec, desc, base, checkLinger } = prepareServiceOp(cliEntryPath, dataDir, profile, options, true);
 
   const probe = await exec.run(desc.statusCmd[0]!, desc.statusCmd.slice(1));
-  if (desc.platform === 'linux') {
-    if (probe.timedOut !== true && LINUX_ACTIVE_OR_TRANSITIONAL_STATES.has(probe.stdout.trim())) {
+  if (probe.timedOut !== true) {
+    if (desc.platform === 'linux' && LINUX_ACTIVE_OR_TRANSITIONAL_STATES.has(probe.stdout.trim())) {
       await runChecked(exec, ['systemctl', '--user', 'stop', profile.linuxUnit], 'service stop ');
-    }
-  } else if (desc.platform === 'darwin') {
-    if (probe.code === 0 && probe.timedOut !== true) {
+    } else if (desc.platform === 'darwin' && probe.code === 0) {
       await runChecked(exec, desc.uninstallCmd, 'service reload (unload) ');
-    }
-  } else {
-    if (parseRunningState('win32', probe, profile.darwinLabel) === 'running') {
+    } else if (desc.platform === 'win32' && parseRunningState('win32', probe, profile.darwinLabel) === 'running') {
       await runChecked(exec, ['schtasks', '/End', '/TN', profile.winTask], 'service stop ');
     }
   }
@@ -488,28 +481,25 @@ export async function installOsService(
   const hostConfigPath = toHostFsPath(desc.configPath, desc.platform);
   const hostTargetPath = toHostFsPath(desc.targetPath, desc.platform);
   const encodedContent = encodeServiceFileContent(desc.platform, desc.content);
-  const msgOf = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
   try {
     await fsp.mkdir(path.dirname(hostConfigPath), { recursive: true });
   } catch (error) {
-    throw new Error(`failed to create service config directory (${path.dirname(desc.configPath)}): ${msgOf(error)}`);
+    throw new Error(`failed to create service config directory (${path.dirname(desc.configPath)}): ${errorMessageOf(error)}`);
   }
   try {
     await atomicWriteFile(hostConfigPath, encodedContent, { mode: 0o644 });
   } catch (error) {
-    throw new Error(`failed to write service config (${desc.configPath}): ${msgOf(error)}`);
+    throw new Error(`failed to write service config (${desc.configPath}): ${errorMessageOf(error)}`);
   }
   try {
     await fsp.mkdir(path.dirname(hostTargetPath), { recursive: true });
     await atomicWriteFile(hostTargetPath, encodedContent, { mode: 0o644 });
   } catch (error) {
-    throw new Error(`failed to write platform service file (${desc.targetPath}): ${msgOf(error)}; local copy saved at ${desc.configPath}`);
+    throw new Error(`failed to write platform service file (${desc.targetPath}): ${errorMessageOf(error)}; local copy saved at ${desc.configPath}`);
   }
 
-  let linger = desc.platform === 'linux'
-    ? await checkLinger()
-    : undefined;
+  let linger = await checkLinger();
   let lingerAutoEnabled = false;
   if (linger !== undefined && !linger.enabled && isSafeLingerUsername(linger.username)) {
     const enableCmd = ['loginctl', '--no-ask-password', 'enable-linger', linger.username];
@@ -539,20 +529,11 @@ export async function installOsService(
     }
   }
   const started = startWarning === undefined;
-  if (started && options.afterStart !== undefined) {
-    await options.afterStart({ exec, desc, profile, started });
-  }
-
+  if (started) await options.afterStart?.({ exec, desc, profile, started });
   return {
-    ok: true, ...base, nodePath: desc.nodePath,
-    ...(desc.envPath !== undefined ? { envPath: desc.envPath } : {}),
-    installed: true, started,
-    ...(startWarning !== undefined ? { startWarning } : {}),
-    ...(linger !== undefined ? {
-      lingerEnabled: linger.enabled,
-      ...(lingerAutoEnabled ? { lingerAutoEnabled: true } : {}),
-      ...(linger.warning !== undefined ? { lingerWarning: linger.warning } : {}),
-    } : {}),
+    ok: true, ...base, nodePath: desc.nodePath, installed: true, started,
+    ...omitUndefined({ envPath: desc.envPath, startWarning, lingerAutoEnabled: lingerAutoEnabled || undefined }),
+    ...lingerStatus(linger),
     message: `service installed (${desc.platform})`,
   };
 }
@@ -573,7 +554,7 @@ export async function uninstallOsService(
     try {
       await fsp.rm(toHostFsPath(file, desc.platform), { force: true });
     } catch (error) {
-      throw new Error(`failed to remove config file after deregistration (${file}): ${error instanceof Error ? error.message : String(error)}`);
+      throw new Error(`failed to remove config file after deregistration (${file}): ${errorMessageOf(error)}`);
     }
   }
   return { ok: true, ...base, installed: false, message: `service uninstalled (${desc.platform})` };
@@ -581,16 +562,16 @@ export async function uninstallOsService(
 
 export type ServiceRunningState = 'running' | 'stopped' | 'unknown';
 
-export interface OsServiceStatus {
+export interface OsServiceStatus extends Pick<ServiceSpec, 'platform' | 'envPath' | 'configPath' | 'targetPath'> {
   installed: boolean | null;
   running: ServiceRunningState;
-  platform: NodeJS.Platform;
-  envPath?: string;
-  configPath: string;
-  targetPath: string;
   lingerEnabled?: boolean;
   lingerWarning?: string;
   detail?: string;
+}
+
+function lingerStatus(linger?: LinuxLingerCheck) {
+  return omitUndefined({ lingerEnabled: linger?.enabled, lingerWarning: linger?.warning });
 }
 
 function parseRunningState(platform: NodeJS.Platform, result: ExecResult, darwinLabel: string): ServiceRunningState {
@@ -631,7 +612,7 @@ export async function getOsServiceStatus(
   const hostTargetPath = toHostFsPath(desc.targetPath, desc.platform);
   const targetExists = await fsp.stat(hostTargetPath).then(() => true, (error: unknown) => {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false;
-    throw new Error(`failed to stat platform service file (${desc.targetPath}): ${error instanceof Error ? error.message : String(error)}`);
+    throw new Error(`failed to stat platform service file (${desc.targetPath}): ${errorMessageOf(error)}`);
   });
 
   const diagnostics: string[] = [];
@@ -641,7 +622,7 @@ export async function getOsServiceStatus(
       envPath = parseInstalledEnvPath(desc.platform, await fsp.readFile(hostTargetPath, 'utf8'));
     } catch (error: unknown) {
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
-        diagnostics.push(`failed to read active service file (${desc.targetPath}): ${error instanceof Error ? error.message : String(error)}`);
+        diagnostics.push(`failed to read active service file (${desc.targetPath}): ${errorMessageOf(error)}`);
       }
     }
   }
@@ -669,8 +650,6 @@ export async function getOsServiceStatus(
 
   return {
     installed, running, platform: desc.platform, configPath: desc.configPath, targetPath: desc.targetPath,
-    ...(envPath !== undefined ? { envPath } : {}),
-    ...(linger !== undefined ? { lingerEnabled: linger.enabled, ...(linger.warning !== undefined ? { lingerWarning: linger.warning } : {}) } : {}),
-    ...(fullDetail !== '' ? { detail: fullDetail } : {}),
+    ...omitUndefined({ envPath, detail: fullDetail || undefined }), ...lingerStatus(linger),
   };
 }
