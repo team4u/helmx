@@ -354,7 +354,6 @@ test('Swarm tool details replay business facts and close before navigating to re
 
   for (const [toolName, input, meta, expected] of [
     ['swarm_create_group', { objective: 'Shared goal' }, { groupId: 'grp_old', groupTitle: 'Old board' }, 'Shared goal'],
-    ['swarm_update_group', { title: 'Updated board' }, { groupId: 'grp_old', groupTitle: 'Updated board' }, 'Updated board'],
     ['swarm_board_status', {}, { groupId: 'grp_old', groupStatus: 'closed', headline: 'Old status snapshot' }, 'Old status snapshot'],
     ['swarm_abort_worker', {}, { memberName: 'coder', aborted: true, settled: false }, 'worker still settling'],
     ['swarm_switch_worker_model', { model: 'tier/coder' }, { memberName: 'coder', model: 'faux/faux-2', appliedMode: 'live' }, 'faux/faux-2'],
@@ -421,6 +420,12 @@ test('HELMX_EXTERNAL_AGENT_CONTEXT_CAPABILITY_ID: swarm provides worker session_
     ]) {
       const blocks = await buildFor(c.cid, c.mcp, c.readOnly)
       assert.deepEqual([blocks.length, blocks[0]!.scope, blocks[0]!.priority], [1, c.scope, 80])
+      if (c.cid === 10) {
+        assert.match(blocks[0]!.text, /delegate only through/)
+        assert.match(blocks[0]!.text, /make small edits, resolve conflicts and run necessary integration checks/)
+        assert.match(blocks[0]!.text, /your own managed worktree/)
+        assert.match(blocks[0]!.text, /Avoid editing the same files concurrently/)
+      }
       for (const s of c.include) assert.ok(blocks[0]!.text.includes(s), `missing ${s}`)
       for (const s of c.exclude ?? []) assert.equal(blocks[0]!.text.includes(s), false, `unexpected ${s}`)
       if (c.maxBytes !== undefined) assert.ok(Buffer.byteLength(blocks[0]!.text, 'utf8') < c.maxBytes)

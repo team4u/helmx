@@ -1,5 +1,5 @@
 /**
- * builtin:swarm single-point action & model-tool declarations (11 business tools + 1 query action + 1 UI completer).
+ * builtin:swarm single-point action & model-tool declarations.
  */
 import type { ConversationScope, HelmxPluginContext, MaybePromise, PluginActionContext, Schema } from '@helmx/protocol'
 import { DIRECT_WORK_GUIDELINE } from '../dispatch-guidelines.js'
@@ -123,13 +123,12 @@ export function registerSwarmActions(ctx: HelmxPluginContext, coordinator: Swarm
     projectPresentationMeta: groupPresentation,
   })
 
-  registerTool({
-    id: 'update_group', cli: 'Update swarm collaboration group metadata',
+  ctx.action({
+    id: 'update_group', exposeToPrompt: false,
+    cli: { command: ['swarm', 'update-group'], description: 'Update swarm collaboration group metadata' },
     description: 'Update the active swarm collaboration group title or objective.',
     scope: COORDINATOR_SCOPE, inputSchema: Schemas.updateGroupInputSchema, outputSchema: Schemas.createGroupOutputSchema,
-    handler: (input, c) => updateGroup(input, c.conversationId, readCallerPrincipal(c)),
-    formatOutput: (_i, r) => `Updated swarm group "${r.group.title}" (${r.groupId}).`,
-    projectPresentationMeta: groupPresentation,
+    handler: (input: Schemas.UpdateGroupInput, c) => updateGroup(input, c.conversationId, readCallerPrincipal(c)),
   })
 
   registerTool({

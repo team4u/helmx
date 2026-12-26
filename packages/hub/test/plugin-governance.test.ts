@@ -309,7 +309,7 @@ test('createHelmx 全部 25 个内置插件的只读契约投影完整暴露 pre
     assert.ok(['subagent', 'SubagentWorkflow'].every((n) => get('builtin:workflow').tools.some((x) => x.name === n && x.presentationMetaSchema !== undefined)))
 
     const swarm = get('builtin:swarm')
-    assert.ok(swarm.tools.length === 11 && swarm.tools.every((x) => x.sourceKind === 'action' && x.presentationMetaSchema !== undefined))
+    assert.ok(swarm.tools.length === 10 && swarm.tools.every((x) => x.sourceKind === 'action' && x.presentationMetaSchema !== undefined))
     assert.equal(act('builtin:swarm', 'complete_board_members')?.visibility, 'ui')
 
     assert.ok(get('builtin:worktree').tools.some((x) => x.name === 'cleanup_worktree' && x.sourceKind === 'action' && x.qualifiedId === 'builtin:worktree.cleanup_worktree' && x.presentationMetaSchema !== undefined))

@@ -29,21 +29,25 @@ async function isSwarmSkillAllowed(ctx: HelmxPluginContext, profileId: string): 
   return isSkillAvailable(skill, profile, activePluginIds)
 }
 
+function coordinatorWorkGuidance(dispatch: string): string {
+  return `While active, delegate only through ${dispatch} on the Swarm board. Never mix in external subagents or workflows. Prefer workers for time-consuming work. You may make small edits, resolve conflicts and run necessary integration checks yourself. Use your own managed worktree when isolation is needed. Avoid editing the same files concurrently with workers. Give self-contained briefs covering file ownership, boundaries, acceptance criteria and the next recipient.`
+}
+
 /** Byte-constant coordinator system section (zero mutable roster/status). */
 export function activeSwarmGroupCoordinatorSection(groupId: string, options?: { skillAvailable?: boolean; maxWorkers?: number }): string {
   const maxWorkers = options?.maxWorkers
   const maxWorkersAttr = maxWorkers !== undefined ? ` maxWorkers="${maxWorkers}"` : ''
   const capSentence = maxWorkers !== undefined
-    ? ` Keep concurrent active workers within the group limit (${maxWorkers}); for larger workloads, batch slices and archive finished idle workers with swarm_archive_worker to free slots.` : ''
+    ? ` Stay within the group limit (${maxWorkers}). Batch larger tasks and free slots with swarm_archive_worker.` : ''
   const skillStep = options?.skillAvailable === false
-    ? '1. Coordinate the squad on the blackboard directly with swarm_* tools (profile skills policy disables load_skill). If the user only sent "/skill:swarm" with no task and no prior goal, confirm swarm mode is ready and briefly ask what task to coordinate.'
-    : `1. Before coordinating, call load_skill({ skillId: "${SWARM_SKILL_ID}" }) for the full blackboard collaboration rules. If the user only sent "/skill:swarm" with no task and no prior goal, confirm swarm mode is ready and briefly ask what task to coordinate.`
+    ? 'Coordinate directly with swarm_* tools.'
+    : `Before coordinating, call load_skill({ skillId: "${SWARM_SKILL_ID}" }).`
   return [
     `<active_swarm_group id="${escapeXml(groupId)}" role="coordinator"${maxWorkersAttr}>`,
-    skillStep,
-    `2. Do not write business code or sit inside long blocking builds yourself; stay on the single Swarm track while this group is active and delegate all implementation, deep reconnaissance ("readonly" scouts), blind verification, and integration checks through swarm_dispatch_worker on the shared board (never mix external subagents or workflows while active; quick read-only lookups to size and split the work are fine). Dynamically decide the squad for the task itself (never follow fixed role-name templates): choose worker count, lowercase names, directory access ("readwrite" / "readonly"), workspace isolation ("worktree" / "inherit"), optional wake: false for standby roles (e.g. pre-positioning a readonly/inherit verifier alongside an active author so peer handoff wakes it with zero coordinator bounce), and optional profileId / model via swarm_dispatch_worker, writing self-contained briefs (owned files, off-limits boundaries, acceptance criteria, and next-hop @peer or coordinator) and recovering or tuning workers in place via swarm_switch_worker_model / swarm_abort_worker (swarm_switch_worker_model supports live hot-switch on working workers and restart: true).${capSentence}`,
-    '3. Workers dispatched via swarm_dispatch_worker run asynchronously in the background: finish your turn to respond to the user instead of sleeping or polling. A <swarm_board_report> arrives automatically whenever a worker posts to coordinator with wake=true (mid-flight review/handoff/brief/comment wakes immediately even while the sender keeps working; per-slice done wakes as soon as that sender settles without waiting for slower peers) or on any blocker / group-wide stall. Use swarm_board_read / swarm_board_status / swarm_inspect_worker only on demand (after a report, when the user asks, before merge/close, or to inspect a suspected stuck/blocked worker), cite #seq pointers in refs without copy-pasting diffs, keep wake=true strictly for the next actor who must act, and never close the group while activeWorkingMembers is non-empty.',
-    '4. When all slices pass verification, merge worktree branches and call swarm_close_group (or pass keepWorktree: true to release holds while preserving unmerged branches; force: true closes past the uncommitted/unmerged guard and discards such content).',
+    `1. ${skillStep} If the user only sent "/skill:swarm" without a prior goal, confirm readiness and briefly ask what task to coordinate.`,
+    `2. ${coordinatorWorkGuidance('swarm_dispatch_worker')} Choose roles, access and isolation to fit the task. Use wake: false for standby workers and swarm_switch_worker_model / swarm_abort_worker for recovery.${capSentence}`,
+    '3. Workers run asynchronously. When waiting, reply to the user and end your turn without polling. A <swarm_board_report> arrives on blockers, stalls and wake=true posts to coordinator (done waits for the sender to settle). Use swarm_board_read / swarm_board_status / swarm_inspect_worker on demand. Cite #seq in refs and wake only those who need to act.',
+    '4. Never close while activeWorkingMembers is non-empty. After verification, merge worktree branches and call swarm_close_group. Use keepWorktree: true to preserve unmerged branches. force: true discards uncommitted or unmerged work.',
     '</active_swarm_group>',
   ].join('\n')
 }
@@ -69,13 +73,13 @@ export function activeSwarmGroupExternalCoordinatorSection(
     .filter((tool): tool is ExternalAgentMcpActionTool => tool !== undefined)
     .map((tool) => formatExternalCoordinatorTool(tool, ''))
   const inspectPhrase = inspectRefs.length > 0 ? inspectRefs.join(' / ') : 'board read/status/inspect actions'
-  const capSentence = maxWorkers !== undefined ? ` Keep concurrent active workers within ${maxWorkers}; batch larger workloads and release idle finished slots via ${archiveRef}.` : ''
+  const capSentence = maxWorkers !== undefined ? ` Keep at most ${maxWorkers} active workers. Free finished slots via ${archiveRef}.` : ''
   const skillHint = options?.skillsReadTool !== undefined
-    ? ` Read the "${SWARM_SKILL_ID}" skill via ${formatExternalCoordinatorTool(options.skillsReadTool, '')} (id: "${SWARM_SKILL_ID}") if you need the full blackboard SOP.` : ''
+    ? ` Read the "${SWARM_SKILL_ID}" skill via ${formatExternalCoordinatorTool(options.skillsReadTool, '')} (id: "${SWARM_SKILL_ID}") for details.` : ''
   return [
     `<active_swarm_group id="${escapeXml(groupId)}" role="coordinator"${maxWorkersAttr}>`,
-    `1. Stay on the single Swarm track while this group is active: delegate implementation, deep reconnaissance ("readonly"), blind verification, and integration checks via ${dispatchRef} on the shared board instead of writing business code or running long blocking builds yourself (quick read-only lookups to size and split work are fine). Write self-contained briefs (owned files, off-limits boundaries, acceptance criteria, and next-hop @peer or coordinator).${capSentence}${skillHint}`,
-    `2. Dispatched workers run asynchronously in the background: finish your turn to reply to the user instead of sleeping or polling. A <swarm_board_report> arrives automatically when a worker posts to coordinator with wake=true or on any blocker/stall. Use ${inspectPhrase} only on demand, cite #seq in refs without copy-pasting diffs, keep wake=true strictly for the next actor who must act, and never close the group while activeWorkingMembers is non-empty.`,
+    `1. ${coordinatorWorkGuidance(dispatchRef)}${capSentence}${skillHint}`,
+    `2. Workers run asynchronously. When waiting, reply to the user and end your turn without polling. A <swarm_board_report> arrives on blockers, stalls and wake=true posts to coordinator. Use ${inspectPhrase} on demand. Cite #seq in refs and wake only those who need to act. Never close while activeWorkingMembers is non-empty.`,
     `3. Once all slices pass verification, merge worktree branches and close the group via ${closeRef} (or pass keepWorktree: true to preserve unmerged branches).`,
     '</active_swarm_group>',
   ].join('\n')

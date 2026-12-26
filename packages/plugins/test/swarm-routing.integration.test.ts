@@ -18,6 +18,8 @@ import { fauxAssistantMessage, fauxToolCall } from '@earendil-works/pi-ai/provid
 
 import { createHubHandler } from '@helmx/hub-http'
 import type { KernelRuntime } from '@helmx/kernel'
+import { validateOrThrow } from '@helmx/protocol'
+import { boardPostInputSchema, type BoardPostInput } from '../src/swarm/action-schemas.js'
 import { makeMockCollabRuntime, makeMockConvSummary, writeGroupFixture } from './helpers/swarm-unit-harness.js'
 import { PLANNING_ORCHESTRATION_TOOLS_CAPABILITY_ID, type PlanningOrchestrationToolsCapability } from '../src/contracts.js'
 import { assertRejectsCode, cleanupWorktreeLikeUser, deferred, makeFauxProvider, useTempDir, waitFor, type FauxProviderHandle } from './helpers/plugin-test-env.js'
@@ -433,13 +435,13 @@ describe('builtin:swarm board routing, settlement & self-healing', { concurrent:
       setSwarmRoleResponses(env.faux, {
         coordinator: [
           fauxAssistantMessage('Coordinator noted initial done'),
-          (ctx) => { coordCaptured.push(JSON.stringify(ctx.messages.slice(-1))); return fauxAssistantMessage('Coordinator noted member ref') },
-          (ctx) => { coordCaptured.push(JSON.stringify(ctx.messages.slice(-1))); return fauxAssistantMessage('Coordinator noted @all ref') },
+          (ctx) => { coordCaptured.push(extractUserText(ctx.messages.slice(-1))); return fauxAssistantMessage('Coordinator noted member ref') },
+          (ctx) => { coordCaptured.push(extractUserText(ctx.messages.slice(-1))); return fauxAssistantMessage('Coordinator noted @all ref') },
         ],
         coder: [
           fauxBoardPost(['coordinator'], 'done', 'Initial work done', { groupId }),
           fauxAssistantMessage('Initial turn complete'),
-          (ctx) => { workerCaptured.push(JSON.stringify(ctx.messages.slice(-1))); return fauxAssistantMessage('Worker noted @coordinator ref') },
+          (ctx) => { workerCaptured.push(extractUserText(ctx.messages.slice(-1))); return fauxAssistantMessage('Worker noted @coordinator ref') },
         ],
       })
 
@@ -453,7 +455,7 @@ describe('builtin:swarm board routing, settlement & self-healing', { concurrent:
       await submitRef(coordId, '请复查单元测试覆盖率', 'member:coder', '@coder', { icon: 'bot', target: `conversation:${coder.workerConversationId}` })
       await env.waitIdle(coordId)
       assert.equal(coordCaptured.length, 1)
-      assert.ok(coordCaptured[0]!.includes(`provider=\\"${SWARM_PLUGIN_ID}\\" id=\\"member:coder\\"`) && coordCaptured[0]!.includes(`conversation:${coder.workerConversationId}`) && coordCaptured[0]!.includes('swarm_board_post'))
+      assert.ok(coordCaptured[0]!.includes(`provider="${SWARM_PLUGIN_ID}" id="member:coder"`) && coordCaptured[0]!.includes(`conversation:${coder.workerConversationId}`) && coordCaptured[0]!.includes('swarm_board_post'))
 
       await submitRef(coordId, '全员暂停提交', 'member:all', '@all', { icon: 'users', target: `plugin:${SWARM_PLUGIN_ID}/groups` })
       await env.waitIdle(coordId)
@@ -464,6 +466,25 @@ describe('builtin:swarm board routing, settlement & self-healing', { concurrent:
       await env.waitIdle(coder.workerConversationId)
       assert.equal(workerCaptured.length, 1)
       assert.ok(workerCaptured[0]!.includes('Explicitly Mentioned Swarm Target: @coordinator') && workerCaptured[0]!.includes(`conversation:${coordId}`))
+
+      for (const [text, target, expected] of [
+        [coordCaptured[0]!, 'coder', [['brief', true], ['handoff', true], ['review', true], ['comment', true]]],
+        [coordCaptured[1]!, 'all', [['brief', true], ['comment', false]]],
+        [workerCaptured[0]!, 'coordinator', [['blocker', true], ['comment', true], ['done', true]]],
+      ] as const) {
+        const posts = Array.from(text.matchAll(/swarm_board_post\(([^)]+)\)/g), ([, json]) => {
+          const input = JSON.parse(json!) as BoardPostInput
+          validateOrThrow(boardPostInputSchema, input, `Invalid @${target} board post example`)
+          assert.equal(input.groupId, groupId)
+          assert.deepEqual(input.to, [target])
+          return [input.kind, input.wake]
+        })
+        assert.deepEqual(posts, expected)
+      }
+      await assertRejectsCode(
+        () => env.invoke('board_post', { groupId, to: ['coder'], kind: 'stall', body: 'Manual stall' }, coordId),
+        'validation_error', 400,
+      )
 
       for (const [convId, text, refId, label, code, status] of [
         [coder.workerConversationId, '越权广播', 'member:all', '@all', 'swarm_broadcast_forbidden', 403],
