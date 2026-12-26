@@ -55,7 +55,7 @@ test('attachmentsOfEditTarget, isHistoricalEdit, draftVersionOf/sameDraftVersion
   ]) assert.equal(shouldRestoreEditOnFailure(mutated, expected), false)
 })
 
-test('SSR 行为：human/agent/trigger 历史消息都只渲染单个「更多」入口，编辑/复制收进菜单不再内联', () => {
+test('SSR 行为：各来源消息都可复制和分叉，仅人类消息可编辑', () => {
   const entries: ConversationEntry[] = [
     { id: 1, kind: 'helmx.input', data: { text: '人类提问', origin: 'human' } },
     { id: 2, kind: 'helmx.input', data: { text: 'Worker 已完成', origin: 'agent' } },
@@ -65,7 +65,7 @@ test('SSR 行为：human/agent/trigger 历史消息都只渲染单个「更多�
   const store = makeTestStore({ conversations: [conversation], conversationDetails: { 1: { ...conversation, entries } } })
   const html = renderToString(React.createElement(HostStoreProviders, { value: store }, React.createElement(ConversationTimeline, { conversation, detailEntries: entries, onRequestEdit: () => {} })))
   assert.ok(/人类提问/.test(html) && /From agent report/.test(html) && /From trigger/.test(html))
-  // 页脚降噪：三种来源都只保留一个「消息操作」入口；编辑并重发与复制只在菜单内（human 才有编辑，见 timeline-message-footer.test）。
-  assert.equal([...html.matchAll(/aria-label="Message actions"/g)].length, 3)
-  assert.doesNotMatch(html, /title="Edit and resend"|title="Copy"/)
+  assert.equal([...html.matchAll(/aria-label="Copy"/g)].length, 3)
+  assert.equal([...html.matchAll(/aria-label="Fork a new conversation from this message"/g)].length, 3)
+  assert.equal([...html.matchAll(/aria-label="Edit and resend"/g)].length, 1)
 })

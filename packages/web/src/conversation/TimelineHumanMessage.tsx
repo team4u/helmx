@@ -2,14 +2,13 @@ import { previewIntent } from '../lib/preview-model.js'
 /** Human / queued / external-origin input pill row for ConversationTimeline. */
 import { memo, useEffect, useId, useState, type ReactNode } from 'react'
 import { parseLeadingSkillInvocations, resolveLocalizedText, type ConversationSummary } from '@helmx/protocol/browser'
-import { Button, CopyButton, DropdownMenuItem, DropdownMenuLabel, HelmxIcon, IconButton } from '@helmx/ui'
+import { Button, CopyButton, HelmxIcon, IconButton } from '@helmx/ui'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { conversationsApi } from '../lib/api.js'
 import { errorText } from '../lib/error-text.js'
 import { formatFullTimestamp, formatMessageTime } from '../lib/format.js'
 import { useOptionalGroupedUi, useOptionalPlugins, useOptionalSkills, usePluginCatalogReady, useStoreActions } from '../lib/store-context.js'
 import { TimelineMessageActions } from './TimelineMessageActions.js'
-import { useMessageCopyNotice } from './use-message-copy.js'
 import { useMessageMenu } from './use-touch-context-menu.js'
 import { contextReferenceKey, contextReferenceTooltip, resolveContextReferenceAction } from './context-references.js'
 import { MarkdownView } from './MarkdownView.js'
@@ -68,7 +67,6 @@ export const TimelineHumanMessage = memo(function TimelineHumanMessage({
   const [discarding, setDiscarding] = useState(false)
   const [loadingFullMessage, setLoadingFullMessage] = useState(false)
   const [fullMessage, setFullMessage] = useState<{ entryId: number; data: NonNullable<ReturnType<typeof parseHelmxInputData>> }>()
-  const copyWithNotice = useMessageCopyNotice()
   const settledFull = preview.truncated && fullMessage && fullMessage.entryId === preview.entryId
     ? { ...preview, ...fullMessage.data, truncated: false as const }
     : undefined
@@ -154,25 +152,13 @@ export const TimelineHumanMessage = memo(function TimelineHumanMessage({
     : canClampSettled ? <div id={clampBodyId} className={`msg-human-body-wrap${isClamped ? ' msg-human-body-clamped' : ''}`} onFocusCapture={() => { if (isClamped) setClampExpanded(true) }}>{markdownBody}</div>
     : markdownBody
 
-  // Queued inputs are transient and keep discard / withdraw inline; every other input folds its actions into one
-  // `...` menu so history stays quiet. Long-press and right-click open the same menu (context-menu alias).
-  const { triggerProps, menuProps, forking, fork: forkFromHere } = useMessageMenu(!isQueued, item.entryId, onForkFromHere)
-  const sentAtFull = item.createdAt !== undefined ? formatFullTimestamp(item.createdAt) : ''
-  const menuItems = isQueued ? null : (
-    <>
-      {sentAtFull !== '' ? <DropdownMenuLabel className="msg-more-menu-label">{t('conv.human.sentAt', { time: sentAtFull })}</DropdownMenuLabel> : null}
-      {hasText ? <DropdownMenuItem icon="copy" onSelect={() => copyWithNotice(item.text)}>{t('conv.message.copyMessage')}</DropdownMenuItem> : null}
-      {canEdit ? (
-        <DropdownMenuItem icon="edit" disabled={withdrawing || discarding} onSelect={() => void editRequest()}>{t('conv.human.editAndResend')}</DropdownMenuItem>
-      ) : null}
-      <DropdownMenuItem icon="git-fork" disabled={forking} onSelect={() => void forkFromHere()}>{t('conv.human.forkFromMessage')}</DropdownMenuItem>
-    </>
-  )
+  const menu = useMessageMenu(!isQueued, item.entryId, onForkFromHere)
+  const sentAt = item.createdAt !== undefined ? t('conv.human.sentAt', { time: formatFullTimestamp(item.createdAt) }) : undefined
 
   return (
     <div
       className={`msg-human-row${item.origin !== 'human' ? ' msg-human-row-external' : ''}${isEditing ? ' msg-human-row-editing' : ''}`}
-      {...triggerProps}
+      {...menu.triggerProps}
     >
       {isEditing ? <span className="msg-origin-tag msg-editing-tag" role="status"><HelmxIcon name="edit" size={11} />{t('conv.human.editingBadge')}</span> : null}
       {channelDisplay && channelIcon && channelLabel && channelMeta ? (
@@ -263,11 +249,11 @@ export const TimelineHumanMessage = memo(function TimelineHumanMessage({
             {canDiscardQueued ? <IconButton icon={<HelmxIcon name="x" size={12} />} variant="ghost" size="xs" pending={discarding} disabled={withdrawing} label={t('conv.human.discardQueued')} onClick={() => { setDiscarding(true); void onDiscardQueued(queuedSubmissionId).finally(() => setDiscarding(false)) }} /> : null}
           </span>
         ) : (
-          <span className="msg-hover-bar">
-            <TimelineMessageActions label={t('conv.message.moreActions')} items={menuItems} contextMenu={menuProps} />
-          </span>
+          <TimelineMessageActions kind="input" menu={menu} copyText={hasText ? item.text : ''} sentAt={sentAt}
+            trailing={canEdit ? { icon: 'edit', label: t('conv.human.editAndResend'), run: editRequest } : undefined}
+          />
         )}
-        {item.createdAt !== undefined && humanTime ? <span className="msg-time-meta" title={t('conv.human.sentAt', { time: formatFullTimestamp(item.createdAt) })}>{humanTime}</span> : null}
+        {sentAt && humanTime ? <span className="msg-time-meta" title={sentAt}>{humanTime}</span> : null}
       </div>
     </div>
   )

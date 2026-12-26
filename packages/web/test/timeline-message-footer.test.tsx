@@ -1,5 +1,5 @@
 /**
- * 历史消息页脚降噪与长按/右键「更多」菜单、等待秒表去重、模型标签去重（B1）。
+ * 消息页脚操作与长按/右键菜单、等待秒表去重、模型标签去重（B1）。
  */
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
@@ -8,8 +8,8 @@ import { act, createElement as e } from 'react'
 import type { ConversationEntry, ConversationSummary } from '@helmx/protocol'
 import { serverNow } from '../src/lib/server-clock.js'
 import { actClick, actEvent, actKey, flushMacrotask, flushMicrotasks, waitForCondition, withMockClipboard, withMountedRoot } from './helpers/dom-harness.js'
-import { actPointerDown, clickMenuItem, findByRole, getByRole, openMenuAndClick, queryAllByRole } from './helpers/dom-interactions.js'
-import { makeAssistantEntry, makeAsk, makeConversation, makeTestStore, makeUserEntry } from './helpers/fixtures.js'
+import { actPointerDown, clickMenuItem, findByRole, getByRole, queryAllByRole } from './helpers/dom-interactions.js'
+import { deferred, makeAsk, makeConversation, makeTestStore, makeUserEntry } from './helpers/fixtures.js'
 
 const { HostStoreProviders } = await import('./helpers/host-store.js')
 const { timelineTree: tree } = await import('./helpers/timeline-tree.js')
@@ -32,8 +32,11 @@ const twoTurns = () => [
 ]
 const turnBlocks = (host: ParentNode) => [...host.querySelectorAll<HTMLElement>('.msg-ai-block')]
 const menuLabels = () => queryAllByRole(document.body, 'menuitem').map((el) => (el.querySelector('.helmx-dropdown-item-label')?.textContent ?? el.textContent ?? '').trim())
-const moreTrigger = (scope: Element) => scope.querySelector<HTMLButtonElement>('.msg-more-trigger')!
-const openMore = async (scope: Element) => { await actPointerDown(moreTrigger(scope)); await findByRole(document.body, 'menu') }
+const actionLabels = (scope: Element) => [...scope.querySelectorAll('.msg-hover-bar button')].map(b => b.getAttribute('aria-label'))
+const openContextMenu = async (footer: Element) => {
+  await actEvent(footer, new MouseEvent('contextmenu', { bubbles: true, cancelable: true, button: 2, clientX: 40, clientY: 160 }))
+  await findByRole(document.body, 'menu')
+}
 const dismissMenu = async () => {
   await actKey(document.body.querySelector<HTMLElement>('[role="menu"]'), 'Escape')
   await waitForCondition(() => document.body.querySelector('[role="menu"]') === null)
@@ -62,7 +65,7 @@ test('selectModelTagTurnKeys：仅首个已知模型轮（分隔线后重新计�
   assert.deepEqual([turns.length, turns[0]!.model, [...selectModelTagTurnKeys(items)]], [3, undefined, [turns[1]!.key, turns[2]!.key]])
 })
 
-test('人类历史消息：时间 + 单个更多菜单（复制/编辑并重发/分叉/发送时间），不再常驻图标排', async () => {
+test('已发送消息直接复制、分叉、编辑并重发，快捷菜单顺序一致并显示发送时间', async () => {
   const item = { kind: 'human' as const, key: 'h:1', entryId: 1, text: '请检查 staged diff', origin: 'human' as const, fallback: false, createdAt: T0 }
   const edits: unknown[] = [], forks: number[] = []
   await withMockClipboard(async ({ copied }) => {
@@ -72,29 +75,22 @@ test('人类历史消息：时间 + 单个更多菜单（复制/编辑并重发/
     })), async ({ host }) => {
       const footer = host.querySelector<HTMLElement>('.msg-human-footer')!
       assert.match(footer.querySelector('.msg-time-meta')?.textContent ?? '', /14:28$/)
-      assert.deepEqual([...footer.querySelectorAll('button')].map((b) => b.getAttribute('aria-label')), ['Message actions'])
-      assert.ok(footer.querySelector('.msg-more-trigger')?.classList.contains('btn-icon-xs') && footer.querySelector('.msg-hover-bar button[aria-label="Copy"]') === null)
-      assert.ok(host.querySelector('[role="menu"]') === null)
-
-      await openMore(footer)
-      assert.equal(document.body.querySelector('[role="menu"] .helmx-dropdown-label')?.textContent, 'Sent at 2026-11-10 14:28:30')
-      assert.deepEqual(menuLabels(), ['Copy message', 'Edit and resend', 'Fork a new conversation from this message'])
-      await clickMenuItem(getByRole(document.body, 'menuitem', { name: 'Copy message', exact: true })); await flushMacrotask(0)
-      assert.equal(copied.at(-1), '请检查 staged diff')
-      assert.ok(store.getNotices().some((n) => n.title === 'Copied'))
-
-      await openMenuAndClick(moreTrigger(footer), 'Edit and resend', { exact: true }); await flushMacrotask(0)
-      assert.deepEqual(edits, [{ text: '请检查 staged diff', entryId: 1 }])
-      await openMenuAndClick(moreTrigger(footer), 'Fork a new conversation from this message', { exact: true }); await flushMacrotask(0)
+      assert.deepEqual(actionLabels(footer), ['Copy', 'Fork a new conversation from this message', 'Edit and resend'])
+      await actClick(getByRole(footer, 'button', { name: 'Copy' }))
+      assert.deepEqual(copied, ['请检查 staged diff'])
+      await actClick(getByRole(footer, 'button', { name: 'Fork a new conversation from this message' }))
       assert.deepEqual(forks, [1])
-      assert.ok(host.querySelector('[role="menu"]') === null)
-      // Trigger stays a single keyboard stop that reveals the row on focus.
-      const trigger = footer.querySelector<HTMLButtonElement>('.msg-more-trigger')!
-      trigger.focus()
-      assert.ok(document.activeElement === trigger && trigger.getAttribute('aria-haspopup') === 'menu')
+      await actClick(getByRole(footer, 'button', { name: 'Edit and resend' }))
+      assert.deepEqual(edits, [{ text: '请检查 staged diff', entryId: 1 }])
+
+      await openContextMenu(footer)
+      assert.equal(document.body.querySelector('[role="menu"] .helmx-dropdown-label')?.textContent, 'Sent at 2026-11-10 14:28:30')
+      assert.deepEqual(menuLabels(), ['Copy message', 'Fork a new conversation from this message', 'Edit and resend'])
+      await clickMenuItem(getByRole(document.body, 'menuitem', { name: 'Copy message', exact: true })); await flushMacrotask(0)
+      assert.deepEqual(copied, ['请检查 staged diff', '请检查 staged diff'])
+      assert.ok(store.getNotices().some((n) => n.title === 'Copied'))
     })
 
-    // Agent / trigger reports share the same single entry but never offer "edit and resend".
     const reportStore = makeTestStore({ conversations: [conv()] })
     await withMountedRoot(e(HostStoreProviders, { value: reportStore }, e('div', null,
       ...(['agent', 'trigger'] as const).map((origin) => e(TimelineHumanMessage, {
@@ -102,7 +98,8 @@ test('人类历史消息：时间 + 单个更多菜单（复制/编辑并重发/
       })))), async ({ host }) => {
       for (const row of host.querySelectorAll('.msg-human-row')) {
         assert.ok(row.querySelector('[data-msg-menu-surface].msg-origin-tag') !== null)
-        await openMore(row)
+        assert.deepEqual(actionLabels(row), ['Copy', 'Fork a new conversation from this message'])
+        await openContextMenu(row.querySelector('.msg-human-footer')!)
         assert.deepEqual(menuLabels(), ['Copy message', 'Fork a new conversation from this message'])
         await dismissMenu()
       }
@@ -129,7 +126,7 @@ test('按每轮实际引用显示目录名称，切换同名模型时消歧，�
   })
 })
 
-test('AI 历史轮：常驻只留耗时（时钟时间进浮层），模型标签仅首轮，动作收进更多；最新轮保留复制/重新生成/分叉', async () => {
+test('AI 各轮共用复制和分叉，仅最新轮追加重新生成，模型标签仅首轮', async () => {
   const entries = twoTurns()
   await withMockClipboard(async ({ copied }) => {
     await withMountedRoot(tree(conv(), entries), async ({ host }) => {
@@ -143,20 +140,18 @@ test('AI 历史轮：常驻只留耗时（时钟时间进浮层），模型标�
       const metas = [...latestFooter.querySelectorAll<HTMLElement>('.msg-time-meta')]
       assert.deepEqual(metas.map((m) => m.textContent), ['Took 1.5s'])
       assert.equal(metas[0]!.getAttribute('title'), 'Completed at 2026-11-10 14:29:33 · took 1.5s')
-      assert.deepEqual([...firstFooter.querySelectorAll('button')].map((b) => b.getAttribute('aria-label')), ['Message model and timing details', 'Message actions'])
-      assert.deepEqual([...latestFooter.querySelectorAll('.msg-hover-bar button')].map((b) => b.getAttribute('aria-label')), ['Copy', 'Regenerate response', 'Fork a new conversation from here'])
-      assert.ok(latestFooter.querySelector('.msg-more-trigger') === null)
+      assert.deepEqual(actionLabels(firstFooter), ['Copy', 'Fork a new conversation from here'])
+      assert.deepEqual(actionLabels(latestFooter), ['Copy', 'Fork a new conversation from here', 'Regenerate response'])
+      await actClick(getByRole(firstFooter, 'button', { name: 'Copy' }))
+      assert.deepEqual(copied, ['第一答'])
+      await openContextMenu(latestFooter)
+      assert.deepEqual(menuLabels(), ['Copy reply', 'Fork a new conversation from here', 'Regenerate response'])
+      await dismissMenu()
 
       // Meta popover of the untagged turn still reports the real model.
       await actClick(latestFooter.querySelector<HTMLButtonElement>('button.msg-meta-trigger')!)
       await waitForCondition(() => document.body.querySelector('.msg-meta-popover') !== null)
       assert.match(document.body.querySelector('.msg-meta-popover')?.textContent ?? '', /Model.*faux\/glm-4\.6/)
-
-      // History menu: copy reply + fork, no regenerate.
-      await openMore(firstFooter)
-      assert.deepEqual(menuLabels(), ['Copy reply', 'Fork a new conversation from here'])
-      await clickMenuItem(getByRole(document.body, 'menuitem', { name: 'Copy reply', exact: true })); await flushMacrotask(0)
-      assert.equal(copied.at(-1), '第一答')
     })
 
     // Multi-segment history turn copies the final reply only, exactly like the latest-turn copy button.
@@ -170,7 +165,7 @@ test('AI 历史轮：常驻只留耗时（时钟时间进浮层），模型标�
     await withMockClipboard(async ({ copied }) => {
       await withMountedRoot(tree(conv(), multi), async ({ host }) => {
         const history = turnBlocks(host)[0]!.querySelector<HTMLElement>('.msg-ai-footer')!
-        await openMore(history)
+        await openContextMenu(history)
         assert.deepEqual(menuLabels(), ['Copy reply', 'Fork a new conversation from here'])
         await clickMenuItem(getByRole(document.body, 'menuitem', { name: 'Copy reply', exact: true })); await flushMacrotask(0)
         assert.equal(copied.at(-1), '最终结论')
@@ -185,6 +180,30 @@ test('AI 历史轮：常驻只留耗时（时钟时间进浮层），模型标�
       assert.ok(latest!.querySelector('.msg-ai-footer .msg-time-meta .mono') === null)
       assert.deepEqual([...latest!.querySelectorAll<HTMLElement>('.msg-time-meta')].map((m) => m.textContent), ['Took 1.0s'])
     })
+  })
+})
+
+test('同一回复转为历史后仍从回合末尾分叉，按钮和快捷菜单共享进行中状态', async () => {
+  const { AssistantFixture } = await import('./helpers/timeline-fixture.js')
+  const turn = buildTimelineItems([aiEntry(2, '前段'), aiEntry(3, '后段')]).find(item => item.kind === 'assistant')!
+  const request = deferred<void>()
+  const fork = vi.fn(() => request.promise)
+  const store = makeTestStore({ conversations: [conv()] })
+  const render = (isLatestTurn: boolean) => e(HostStoreProviders, { value: store }, e(AssistantFixture, {
+    turn, conversation: conv(), isLatestTurn, onRegenerate: async () => {}, onForkFromHere: fork,
+  }))
+  await withMountedRoot(render(true), async ({ host, rerender }) => {
+    const button = getByRole<HTMLButtonElement>(host, 'button', { name: 'Fork a new conversation from here' })
+    await rerender(render(false))
+    assert.ok(button === getByRole(host, 'button', { name: 'Fork a new conversation from here' }))
+    await actClick(button)
+    assert.deepEqual(fork.mock.calls, [[3]])
+    assert.ok(button.disabled)
+    await openContextMenu(host.querySelector('.msg-ai-footer')!)
+    assert.equal(getByRole(document.body, 'menuitem', { name: 'Fork a new conversation from here' }).getAttribute('aria-disabled'), 'true')
+    await dismissMenu()
+    await act(async () => request.resolve())
+    assert.ok(!button.disabled)
   })
 })
 
@@ -209,7 +228,7 @@ test('provider 重试成功后，失败保留在折叠过程，正文可独立�
       const answer = [...recovered.querySelectorAll('p')].find((p) => p.textContent === reply)
       assert.ok(answer && answer.closest('[hidden]') === null)
 
-      await openMenuAndClick(moreTrigger(recovered), 'Copy reply', { exact: true })
+      await actClick(getByRole(recovered.querySelector('.msg-ai-footer')!, 'button', { name: 'Copy' }))
       await flushMacrotask(0)
       assert.deepEqual(copied, [reply])
     })
@@ -241,7 +260,7 @@ test('长按仅限消息外围（页脚）：正文/已有选区不触发；同�
     assert.ok(platformDuplicate.defaultPrevented === true)
     assert.ok(document.body.querySelectorAll('[role="menu"]').length === 1 && document.body.querySelector('[role="menu"]') === openedMenu)
     await dismissMenu()
-    assert.ok(history.getAttribute('data-context-menu-open') === null && document.activeElement === footer.querySelector('.msg-more-trigger'))
+    assert.ok(history.getAttribute('data-context-menu-open') === null && document.activeElement === getByRole(footer, 'button', { name: 'Copy' }))
     // The claimed gesture never swallows what the shared guards let through: Shift+right-click on the very same point...
     const shifted = await fire(footer, { button: 2, shiftKey: true, clientX: 43, clientY: 158 })
     assert.ok(shifted.defaultPrevented === false && document.body.querySelector('[role="menu"]') === null)

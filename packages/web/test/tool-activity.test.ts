@@ -1,11 +1,11 @@
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
 import { afterEach, test } from 'vitest'
-import { act, createElement as e, type ReactNode } from 'react'
+import { createElement as e, type ReactNode } from 'react'
 import type { ConversationEntry, ConversationLive, ConversationSummary } from '@helmx/protocol'
 import { TimelineFixture as ConversationTimeline } from './helpers/timeline-fixture.js'
 import type { HelmxExternalStore } from '../src/lib/helmx-store.js'
-import { actKey, flushMicrotasks, mountDomRoot, resetHappyDom } from './helpers/dom-harness.js'
+import { mountDomRoot, resetHappyDom } from './helpers/dom-harness.js'
 import { makeConversation } from './helpers/fixtures.js'
 import { makeTestStore } from './helpers/store.js'
 import { HostStoreProviders } from './helpers/host-store.js'
@@ -23,19 +23,8 @@ test('后台任务状态不影响已结算的回复操作、耗时和模型，�
       { id: start + 3, kind: 'pi.assistant', model: [{ role: 'assistant', ...idMeta, ...(startedAt !== undefined ? { timestamp: startedAt + 400, durationMs: 1_500 } : { stopReason: 'stop' }), content: [{ type: 'text', text: '已提交后台执行' }] }] },
     ]
   }
-  const REGEN = '重新生成回复'
-  // 历史轮只留一个「消息操作」入口（复制/分叉在菜单内，永不含重新生成）；最新轮保留内联复制/重新生成/分叉。
+  const commonActions = ['复制', '从此处分叉新会话']
   const inlineActions = (root: ParentNode) => [...root.querySelectorAll('.msg-hover-bar button')].map((el) => el.getAttribute('aria-label') ?? '')
-  const historyActions = (root: ParentNode) => assert.deepEqual(inlineActions(root), ['消息操作'])
-  const openMoreMenu = async (root: ParentNode) => {
-    const btn = root.querySelector<HTMLButtonElement>('.msg-more-trigger')!
-    await act(async () => { btn.dispatchEvent(new PointerEvent('pointerdown', { button: 0, bubbles: true, cancelable: true })) })
-    await flushMicrotasks()
-    const items = [...document.body.querySelectorAll<HTMLElement>('[role="menu"] [role="menuitem"]')].map((el) => (el.querySelector('.helmx-dropdown-item-label')?.textContent ?? el.textContent ?? '').trim())
-    await actKey(document.body.querySelector<HTMLElement>('[role="menu"]')!, 'Escape')
-    await flushMicrotasks()
-    return items
-  }
 
   const mounted = await mountDomRoot(e('div'))
   const render = (content: ReactNode, store: HelmxExternalStore) => mounted.rerender(e(HostStoreProviders, { value: store }, content))
@@ -48,10 +37,9 @@ test('后台任务状态不影响已结算的回复操作、耗时和模型，�
 
     for (const status of ['working', 'blocked', 'error', 'idle'] as const) {
       await render(timeline, storeFor(conversation, status))
-      historyActions(turns()[0]!)
-      assert.deepEqual(inlineActions(turns()[1]!), ['复制', REGEN, '从此处分叉新会话'])
+      assert.deepEqual(inlineActions(turns()[0]!), commonActions)
+      assert.deepEqual(inlineActions(turns()[1]!), [...commonActions, '重新生成回复'])
     }
-    assert.deepEqual(await openMoreMenu(turns()[0]!), ['复制回复', '从此处分叉新会话'])
 
     // Timed settled footer + working/blocked suppression
     const startedAt = Date.UTC(2025, 0, 15, 10, 0, 0)
@@ -66,7 +54,7 @@ test('后台任务状态不影响已结算的回复操作、耗时和模型，�
     await renderTimed(conversation)
     assert.ok(footer() !== null && /耗时 1\.9s/.test(footer()!.textContent ?? '') && /demo-model/.test(footer()!.textContent ?? ''))
     assert.ok(titles().some((t) => /^完成于 .+ · 耗时 1\.9s/.test(t)) && titles().some((t) => t === '实际生成模型：sample/demo-model'))
-    assert.deepEqual(labels(), ['复制', REGEN, '从此处分叉新会话'])
+    assert.deepEqual(labels(), [...commonActions, '重新生成回复'])
 
     await renderTimed({ ...conversation, status: 'working' }, { conversationId: 1, text: '正在输出', tools: [], updatedAt: startedAt + 2_000 })
     assert.ok(mounted.host.querySelector('.msg-live-indicator') !== null && footer() === null && hoverBar() === null)

@@ -106,8 +106,7 @@ test('发送等待态、流式正文、胶囊文案、外部来源与空闲暂�
   assert.ok(/Steer · injected at the next step boundary/.test(queuedHtml) && /Queued · sent after the current turn ends/.test(queuedHtml) && /msg-human-pill-queued/.test(queuedHtml) && /先看这个报错/.test(queuedHtml) && /顺便再跑一次测试/.test(queuedHtml) && !/Fork a new conversation from this message/.test(queuedHtml))
 
   const normalHtml = renderTimeline('idle', { entries: [{ id: 9, kind: 'helmx.input', data: { id: 'k-1', text: '正式消息', origin: 'human', createdAt: 1 } }] })
-  // 正式历史消息只有「更多」入口（分叉在菜单内），排队消息才保留内联按钮。
-  assert.ok(!/msg-human-pill-queued|msg-human-row-external/.test(normalHtml) && /正式消息/.test(normalHtml) && /aria-label="Message actions"/.test(normalHtml) && !/Fork a new conversation from this message/.test(normalHtml))
+  assert.ok(!/msg-human-pill-queued|msg-human-row-external/.test(normalHtml) && /正式消息/.test(normalHtml) && /aria-label="Fork a new conversation from this message"/.test(normalHtml))
 
   const extHtml = renderTimeline('idle', {
     entries: [

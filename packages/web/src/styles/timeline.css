@@ -39,7 +39,6 @@
 .msg-origin-tag { display: inline-flex; align-items: center; gap: 4px; font-size: 11px; color: var(--fg-muted); user-select: none; }
 /* Long-press / right-click surfaces are message chrome only (`data-msg-menu-surface`); prose keeps native selection. */
 [data-msg-menu-surface] { touch-action: manipulation; }
-.msg-more-menu-label { font-variant-numeric: tabular-nums; }
 .msg-human-pill { min-width: 0; max-width: min(88%, 840px); padding: 9px 14px; background: var(--human-pill-bg); border: 1px solid var(--human-pill-border); border-radius: var(--radius-lg) var(--radius-lg) var(--radius-xs) var(--radius-lg); color: var(--fg); font-size: var(--reading-font-size, 15px); line-height: var(--reading-human-line-height, 1.55); word-break: break-word; }
 .msg-human-leading-chips { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; max-width: 100%; }
 .msg-human-skill-chip, .msg-human-file-chip { appearance: none; display: inline-flex; align-items: center; gap: 5px; max-width: 100%; height: var(--control-h-xs); padding: 0 8px; border: 1px solid var(--border); border-radius: var(--radius-xs); background: var(--bg-elevated); color: var(--fg-secondary); font: inherit; font-size: 12px; font-weight: 500; line-height: normal; cursor: pointer; vertical-align: middle; transition: background var(--dur-fast) ease, border-color var(--dur-fast) ease, color var(--dur-fast) ease; }

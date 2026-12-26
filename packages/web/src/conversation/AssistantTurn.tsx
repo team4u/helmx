@@ -1,7 +1,7 @@
 import { memo, useMemo, useState, type ReactNode } from 'react'
 import type { ConversationSummary } from '@helmx/protocol/browser'
 import {
-  CopyButton, DropdownMenuItem, HelmxIcon, IconButton, KvGrid, PopoverContent, PopoverRoot, PopoverTrigger,
+  HelmxIcon, KvGrid, PopoverContent, PopoverRoot, PopoverTrigger,
   useModelDisplay, type OpenTimelineDetail,
 } from '@helmx/ui'
 import { useSharedNowMs } from '@helmx/plugin-client'
@@ -10,7 +10,6 @@ import { formatDurationMs, formatFullTimestamp, formatMessageTime, formatStopwat
 import { useConversationTreeWorkspaces } from '../lib/store-context.js'
 import { TurnFailureHistoryRow } from './TimelineAuxRows.js'
 import { TimelineMessageActions } from './TimelineMessageActions.js'
-import { useMessageCopyNotice } from './use-message-copy.js'
 import { useMessageMenu } from './use-touch-context-menu.js'
 import { MarkdownView } from './MarkdownView.js'
 import { TraceRow } from './TimelineRows.js'
@@ -77,7 +76,6 @@ export const AssistantTurnView = memo(function AssistantTurnView({
   const { t } = useWebLocale()
   const treeWorkspaces = useConversationTreeWorkspaces(conversation.id)
   const [regenerating, setRegenerating] = useState(false)
-  const copyWithNotice = useMessageCopyNotice()
   const touchedFiles = useMemo(() => extractTurnTouchedFiles(turn, { conversationId: conversation.id, conversationCwd: conversation.cwd, treeWorkspaces }), [turn, conversation.id, conversation.cwd, treeWorkspaces])
 
   const hasPendingAsk = typeof conversation.pendingAskCount === 'number' && Number.isFinite(conversation.pendingAskCount) && conversation.pendingAskCount > 0
@@ -111,9 +109,6 @@ export const AssistantTurnView = memo(function AssistantTurnView({
   const showModelTag = !isGenerating && modelShort !== '' && modelTagVisible
   const liveStatus = isBlocked ? 'awaitingApproval' : turn.live ? 'generating' : undefined
   const processElapsed = turn.live ? formatStopwatchMs(liveTiming?.currentRunMs) : durationText
-  // The latest turn keeps its quick actions inline; history folds them into one `...` menu.
-  const historyMenuActive = showHoverBar && !isLatestTurn
-
   const metaPopoverItems: Array<{ key: string; value: string }> = []
   if (modelShort !== '') metaPopoverItems.push({ key: t('common.model'), value: modelFull })
   if (fullTimestamp) metaPopoverItems.push({ key: t('conv.turn.metaCompletedAt'), value: fullTimestamp })
@@ -146,14 +141,7 @@ export const AssistantTurnView = memo(function AssistantTurnView({
   const baseTooltip = fullTimestamp && durationText ? t('conv.turn.completedAtTook', { time: fullTimestamp, duration: durationText }) : fullTimestamp ? t('conv.turn.completedAt', { time: fullTimestamp }) : durationText ? t('conv.turn.took', { duration: durationText }) : ''
   const tooltipText = [baseTooltip, breakdown.join(' · ')].filter(Boolean).join('\n')
 
-  const { triggerProps, menuProps, forking, fork: forkFromTail } = useMessageMenu(historyMenuActive, turn.entryIds.at(-1) || undefined, onForkFromHere)
-
-  const historyMenuItems = historyMenuActive ? (
-    <>
-      {copyText ? <DropdownMenuItem icon="copy" onSelect={() => copyWithNotice(copyText)}>{t('conv.turn.copyReply')}</DropdownMenuItem> : null}
-      <DropdownMenuItem icon="git-fork" disabled={forking || turn.entryIds.length === 0} onSelect={() => void forkFromTail()}>{t('conv.turn.forkFromHere')}</DropdownMenuItem>
-    </>
-  ) : null
+  const menu = useMessageMenu(showHoverBar, turn.entryIds.at(-1) || undefined, onForkFromHere)
 
   const renderBlock = (block: TurnBlock, openDetail?: OpenTimelineDetail, answerKey?: string): ReactNode => {
     if (block.kind === 'text') {
@@ -168,7 +156,7 @@ export const AssistantTurnView = memo(function AssistantTurnView({
 
   return (
     <TurnTouchedFilesContext.Provider value={touchedFiles}>
-      <div className="msg-ai-block" {...triggerProps}>
+      <div className="msg-ai-block" {...menu.triggerProps}>
         <TurnDetails conversationId={conversation.id} steps={presentation.steps} blocks={turn.segments} renderNote={renderBlock}>
           {openDetail => <>
             <TurnProcess presentation={presentation} elapsed={isBlocked ? undefined : processElapsed}
@@ -207,38 +195,16 @@ export const AssistantTurnView = memo(function AssistantTurnView({
               </PopoverRoot>
             ) : null}
             {showHoverBar ? (
-              <span className="msg-hover-bar">
-                {historyMenuActive ? (
-                  <TimelineMessageActions label={t('conv.message.moreActions')} items={historyMenuItems} align="start" contextMenu={menuProps} />
-                ) : (
-                  <>
-                    {copyText ? <CopyButton text={copyText} className="btn btn-ghost btn-icon-xs" /> : null}
-                    {isLatestTurn && onRegenerate ? (
-                      <IconButton
-                        icon={<HelmxIcon name="rotate-cw" size={12} />}
-                        variant="ghost"
-                        size="xs"
-                        pending={regenerating}
-                        label={t('conv.turn.regenerate')}
-                        onClick={() => {
-                          if (regenerating) return
-                          setRegenerating(true)
-                          void onRegenerate().finally(() => setRegenerating(false))
-                        }}
-                      />
-                    ) : null}
-                    <IconButton
-                      icon={<HelmxIcon name="git-fork" size={12} />}
-                      variant="ghost"
-                      size="xs"
-                      pending={forking}
-                      disabled={turn.entryIds.length === 0}
-                      label={t('conv.turn.forkFromHere')}
-                      onClick={() => void forkFromTail()}
-                    />
-                  </>
-                )}
-              </span>
+              <TimelineMessageActions kind="reply" menu={menu} copyText={copyText}
+                trailing={isLatestTurn && onRegenerate ? {
+                  icon: 'rotate-cw', label: t('conv.turn.regenerate'), pending: regenerating,
+                  run: () => {
+                    if (regenerating) return
+                    setRegenerating(true)
+                    void onRegenerate().finally(() => setRegenerating(false))
+                  },
+                } : undefined}
+              />
             ) : null}
           </div>
         ) : null}

@@ -466,7 +466,8 @@ test('ConversationTimeline：校准秒表（等待/生成/工具/阻塞/缺起�
 
   const errConv = makeConv({ title: '尺码对齐检查', status: 'error', lastError: 'model_error: timeout' })
   await withMountedRoot(renderTimelineTree(errConv, [makeUserEntry('请重试一次', { id: 1 })]), async ({ host, rerender }) => {
-    assert.ok(host.querySelector<HTMLButtonElement>('.msg-human-footer .msg-hover-bar button[aria-label="Message actions"]')?.classList.contains('btn-icon-xs'))
+    const actions = [...host.querySelectorAll('.msg-human-footer .msg-hover-bar button')]
+    assert.ok(actions.length === 3 && actions.every(b => b.classList.contains('btn-icon-xs')))
     const failBtns = [...host.querySelectorAll<HTMLButtonElement>('.callout.callout-error button')]
     assert.ok(failBtns.length === 4 && failBtns.every((b) => b.classList.contains('btn-xs') || b.classList.contains('btn-icon-xs')))
 

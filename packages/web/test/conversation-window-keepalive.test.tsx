@@ -5,7 +5,7 @@ import { Fragment, StrictMode, act, createElement as e, type ReactElement, useCo
 import type { ConversationEntry, ConversationSummary } from '@helmx/protocol'
 import { conversationFeed, stubConversationReads } from './helpers/conversation-feed.js'
 import { actClick, flushMicrotasks, mockMatchMedia, mountDomRoot, resetHappyDom, waitForCondition, type MockMatchMediaHandle, type MountedDomRoot } from './helpers/dom-harness.js'
-import { actHashChange, openMenuAndClick } from './helpers/dom-interactions.js'
+import { actHashChange, getByLabel } from './helpers/dom-interactions.js'
 import { jsonOk } from './helpers/fetch-stub.js'
 import { deferred, makeAssistantEntry, makeConversation, makeUserEntry } from './helpers/fixtures.js'
 import { findVisibleComposerEditor, readComposerText, setComposerText, waitForComposerEditor } from './helpers/composer-editor-harness.js'
@@ -235,8 +235,7 @@ describe('conversation-window-keepalive', () => {
     detailEntriesOverride = { 1: [makeUserEntry('steer message', { id: 42 })] }
     await mount('#/c/1')
     const ep = findPane(1)!
-    // 历史消息的「编辑并重发」位于页脚「更多」菜单内（Radix 浮层挂 document.body）。
-    const requestEdit = async () => { await openMenuAndClick(ep.querySelector('.msg-human-footer .msg-more-trigger'), 'Edit and resend'); await flushMicrotasks() }
+    const requestEdit = async () => { await actClick(getByLabel(ep, 'Edit and resend', { exact: true })); await flushMicrotasks() }
     await requestEdit()
     await openConv(2); await openConv(1)
     assert.ok(readComposerText(paneTextarea(ep)) === 'steer message' && ep.querySelector('.composer-edit-banner'))
@@ -286,7 +285,7 @@ describe('conversation-window-keepalive', () => {
       })
       assert.equal(pane.querySelector('.attachment-chip-name')?.textContent, file.name)
     } else {
-      await openMenuAndClick(pane.querySelector('.msg-human-footer .msg-more-trigger'), 'Edit and resend')
+      await actClick(getByLabel(pane, 'Edit and resend', { exact: true }))
       assert.ok(pane.querySelector('.composer-edit-banner'))
     }
     await act(async () => store.actions.openTarget('conversation:3', { tabMode: 'pinned' }))
@@ -314,7 +313,7 @@ describe('conversation-window-keepalive', () => {
     const right = findPane(2)!
     await openConv(2)
     const primary = findPanes(2).find(pane => pane !== right)!
-    await openMenuAndClick(primary.querySelector('.msg-human-footer .msg-more-trigger'), 'Edit and resend')
+    await actClick(getByLabel(primary, 'Edit and resend', { exact: true }))
     for (const id of [3, 1]) {
       await openConv(id)
       assert.ok(right.isConnected && primary.isConnected)

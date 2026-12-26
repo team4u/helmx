@@ -1,36 +1,46 @@
-/**
- * Historical message `...` menu. The visible trigger and the long-press / right-click point menu render the
- * exact same items (HIG context-menu alias); only one of them is open at a time.
- */
-import { useEffect, useState, type ReactNode } from 'react'
-import { DropdownMenu, DropdownMenuContent, DropdownMenuPortal, DropdownMenuTrigger, HelmxIcon, IconButton, PointDropdownMenu, type PointDropdownMenuBindingProps } from '@helmx/ui'
+import { DropdownMenuItem, DropdownMenuLabel, HelmxIcon, IconButton, CopyButton, PointDropdownMenu } from '@helmx/ui'
+import { useWebLocale } from '../i18n/use-web-locale.js'
+import { useMessageCopyNotice } from './use-message-copy.js'
+import type { useMessageMenu } from './use-touch-context-menu.js'
 
-export interface TimelineMessageActionsProps {
-  /** Accessible name of the trigger button and of both menus. */
+interface MessageAction {
+  icon: 'git-fork' | 'edit' | 'rotate-cw'
   label: string
-  items: ReactNode
-  /** Horizontal edge of the trigger the menu aligns to. */
-  align?: 'start' | 'end'
-  /** Present only when the long-press / context-menu alias is active for this message. */
-  contextMenu?: PointDropdownMenuBindingProps
+  pending?: boolean
+  disabled?: boolean
+  run: () => void
 }
 
-export function TimelineMessageActions({ label, items, align = 'end', contextMenu }: TimelineMessageActionsProps) {
-  const [buttonOpen, setButtonOpen] = useState(false)
-  const contextMenuOpen = contextMenu !== undefined && contextMenu.point !== null
-  useEffect(() => { if (contextMenuOpen) setButtonOpen(false) }, [contextMenuOpen])
+interface TimelineMessageActionsProps {
+  kind: 'input' | 'reply'
+  menu: ReturnType<typeof useMessageMenu>
+  copyText: string
+  sentAt?: string
+  trailing?: MessageAction
+}
+
+export function TimelineMessageActions({ kind, menu, copyText, sentAt, trailing }: TimelineMessageActionsProps) {
+  const { t } = useWebLocale()
+  const copyWithNotice = useMessageCopyNotice()
+  const actions: MessageAction[] = [{
+    icon: 'git-fork', label: t(kind === 'input' ? 'conv.human.forkFromMessage' : 'conv.turn.forkFromHere'),
+    pending: menu.forking, disabled: !menu.canFork, run: menu.fork,
+  }]
+  if (trailing) actions.push(trailing)
 
   return (
-    <>
-      <DropdownMenu open={buttonOpen && !contextMenuOpen} onOpenChange={(next) => { if (next) contextMenu?.onClose(); setButtonOpen(next) }}>
-        <DropdownMenuTrigger asChild>
-          <IconButton className="msg-more-trigger" variant="ghost" size="xs" icon={<HelmxIcon name="more" size={13} />} label={label} />
-        </DropdownMenuTrigger>
-        <DropdownMenuPortal>
-          <DropdownMenuContent className="pane-more-popover msg-more-popover" aria-label={label} side="top" align={align} sideOffset={4}>{items}</DropdownMenuContent>
-        </DropdownMenuPortal>
-      </DropdownMenu>
-      {contextMenu !== undefined ? <PointDropdownMenu {...contextMenu} className="pane-more-popover msg-more-popover" aria-label={label}>{items}</PointDropdownMenu> : null}
-    </>
+    <span className="msg-hover-bar">
+      {copyText ? <CopyButton text={copyText} className="btn btn-ghost btn-icon-xs" /> : null}
+      {actions.map(({ icon, label, pending, disabled, run }) => (
+        <IconButton key={icon} icon={<HelmxIcon name={icon} size={12} />} size="xs" label={label} pending={pending} disabled={disabled} onClick={run} />
+      ))}
+      <PointDropdownMenu {...menu.menuProps} className="pane-more-popover" aria-label={t('conv.message.moreActions')}>
+        {sentAt ? <DropdownMenuLabel className="tabular-nums">{sentAt}</DropdownMenuLabel> : null}
+        {copyText ? <DropdownMenuItem icon="copy" onSelect={() => copyWithNotice(copyText)}>{t(kind === 'input' ? 'conv.message.copyMessage' : 'conv.turn.copyReply')}</DropdownMenuItem> : null}
+        {actions.map(({ icon, label, pending, disabled, run }) => (
+          <DropdownMenuItem key={icon} icon={icon} disabled={pending || disabled} onSelect={run}>{label}</DropdownMenuItem>
+        ))}
+      </PointDropdownMenu>
+    </span>
   )
 }

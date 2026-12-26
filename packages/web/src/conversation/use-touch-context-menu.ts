@@ -1,5 +1,5 @@
 /**
- * Touch long-press on message chrome, kept as a supplement to the visible `...` menu.
+ * Touch long-press on message chrome, kept as a supplement to the inline buttons.
  *
  * Only `[data-msg-menu-surface]` regions arm the timer and pointer events are never `preventDefault()`ed, so a
  * long-press on prose keeps the native text selection. When the timer fires it dispatches a `contextmenu` at the
@@ -28,7 +28,7 @@ interface ClaimedTouch {
 }
 
 export interface TouchContextMenuOptions {
-  /** Armed only while the message exposes its `...` menu (history, not generating, not queued). */
+  /** Armed only for settled messages. */
   enabled: boolean
   /** The point menu of this message is open: the platform's own event already won the race for this gesture. */
   isMenuOpen: boolean
@@ -111,9 +111,9 @@ export function useTouchContextMenu({ enabled, isMenuOpen, onContextMenu }: Touc
   return { pointerProps: { onPointerDown, onPointerMove, onPointerUp: cancel, onPointerCancel: cancel }, onContextMenu: handleContextMenu }
 }
 
-/** Human and assistant history share the same menu surface and single-flight fork action. */
+/** Inputs and replies share the same menu surface and single-flight fork action. */
 export function useMessageMenu(enabled: boolean, entryId: number | undefined, onFork: (id: number) => Promise<void>) {
-  const menu = useContextMenuTrigger({ disabled: !enabled, returnFocusSelector: '.msg-more-trigger', shouldIgnoreTarget: ignoreNonMessageMenuSurfaceTarget })
+  const menu = useContextMenuTrigger({ disabled: !enabled, returnFocusSelector: '.msg-hover-bar button:not(:disabled)', shouldIgnoreTarget: ignoreNonMessageMenuSurfaceTarget })
   const touch = useTouchContextMenu({ enabled, isMenuOpen: menu.open, onContextMenu: menu.triggerProps.onContextMenu })
   const [forking, setForking] = useState(false)
   const inFlight = useRef(false)
@@ -126,6 +126,6 @@ export function useMessageMenu(enabled: boolean, entryId: number | undefined, on
   return {
     triggerProps: { ...menu.triggerProps, onContextMenu: touch.onContextMenu, ...touch.pointerProps },
     menuProps: menu.menuProps,
-    forking, fork,
+    canFork: entryId !== undefined, forking, fork,
   }
 }

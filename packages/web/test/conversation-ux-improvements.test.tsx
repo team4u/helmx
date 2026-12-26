@@ -11,8 +11,8 @@ import assert from 'node:assert/strict'
 import { afterEach, describe, it } from 'vitest'
 import { act, createElement as e, createRef, type ComponentProps, type ReactElement, useRef } from 'react'
 import type { ConversationEntry, ConversationSummary, Profile, ToolEditDiff } from '@helmx/protocol/browser'
-import { actClick, actEvent, flushMacrotask, flushMicrotasks, mockMatchMedia, resetHappyDom, waitForCondition, withMockClipboard, type MountedDomRoot } from './helpers/dom-harness.js'
-import { openMenuAndClick } from './helpers/dom-interactions.js'
+import { actClick, actEvent, flushMicrotasks, mockMatchMedia, resetHappyDom, waitForCondition, withMockClipboard, type MountedDomRoot } from './helpers/dom-harness.js'
+import { getByLabel } from './helpers/dom-interactions.js'
 import { withFetchStub } from './helpers/fetch-stub.js'
 import {
   makeConversation as makeBaseConv,
@@ -71,12 +71,6 @@ async function mountWithStore(node: ReactElement, overrides: TestStoreOverrides 
 
 const humanRow = (item: HumanInputItem, conversation: ConversationSummary, extra: Partial<ComponentProps<typeof TimelineHumanMessage>> = {}) =>
   e(TimelineHumanMessage, { item, conversation, onRequestEdit: noop, onForkFromHere: asyncNoop, onWithdrawQueuedEdit: asyncNoop, ...extra })
-
-/** 历史消息的「更多」菜单（Radix 浮层挂 document.body）；按中英文标签任一匹配菜单项。 */
-const pickMsgMenuItem = async (scope: Element, matcher: RegExp) => {
-  await openMenuAndClick(scope.querySelector('.msg-more-trigger'), matcher)
-  await flushMacrotask(0)
-}
 
 describe('WebUI conversation UX improvements', () => {
   afterEach(() => {
@@ -272,7 +266,7 @@ describe('WebUI conversation UX improvements', () => {
         model: { provider: 'openai', model: 'gpt-5', thinkingLevel: 'high' },
         segments: [{ kind: 'text', response: { state: 'tool' }, key: 's1', text: 'First step intro' }, { kind: 'text', response: { state: 'settled' }, key: 's2', text: 'Final answer' }],
       }
-      // 最新轮：多段正文也只直接复制最终回复（无选项菜单），元信息浮层保持内联（历史轮收进「更多」菜单，见 timeline-message-footer.test）。
+      // 最新轮：多段正文也只直接复制最终回复（无选项菜单），元信息浮层保持内联。
       const { host } = await mountWithStore(e(AssistantTurnView, { turn: multiTurn, conversation: conv, isLatestTurn: true, onForkFromHere: asyncNoop }))
       assert.ok(host.querySelector('button.msg-copy-all-btn') === null)
       const copyBtn = host.querySelector<HTMLButtonElement>('.msg-ai-footer .msg-hover-bar button[aria-label="Copy"]')!
@@ -404,8 +398,8 @@ describe('WebUI conversation UX improvements', () => {
       assert.ok(rows[0]!.querySelector('.msg-ai-body .msg-human-skill-chip') === null)
       await actClick(chip0)
       assert.deepEqual([openReqs.length, store.getSnapshot().activeModal], [0, { kind: 'skill-preview', skillId: 'git-commit', conversationId: 77 }])
-      await pickMsgMenuItem(rows[0]!, /复制消息|Copy message/)
-      await pickMsgMenuItem(rows[0]!, /编辑并重发|Edit and resend/)
+      await actClick(getByLabel(rows[0]!, '复制', { exact: true }))
+      await actClick(getByLabel(rows[0]!, '编辑并重发', { exact: true }))
       assert.deepEqual([copied[0], editReqs[0]], ['/skill:git-commit 请帮我检查 staged diff', { text: '/skill:git-commit 请帮我检查 staged diff', entryId: 101 }])
 
       // Rows 1..5: multi, bare, unknown, mid-sentence, agent-raw
@@ -432,8 +426,8 @@ describe('WebUI conversation UX improvements', () => {
       assert.deepEqual(filePreview, { conversationId: 77, path: 'src/app.ts', startLine: 10, endLine: 20 })
       await actClick(refChips[1])
       assert.deepEqual(openReqs[0], { target: 'screen:plugin:docs/library?path=topics%2Foverview.md', opts: { split: true } })
-      await pickMsgMenuItem(rows[6]!, /复制消息|Copy message/)
-      await pickMsgMenuItem(rows[6]!, /编辑并重发|Edit and resend/)
+      await actClick(getByLabel(rows[6]!, '复制', { exact: true }))
+      await actClick(getByLabel(rows[6]!, '编辑并重发', { exact: true }))
       assert.deepEqual([copied[1], editReqs[1]], [combinedText, { text: combinedText, entryId: 201, references: [wsRef, docRef] }])
 
       // Rows 7..8: ref-only + static ref, external link unaffected
